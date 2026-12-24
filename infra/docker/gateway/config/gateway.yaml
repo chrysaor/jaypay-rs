@@ -1345,10 +1345,6 @@ spec:
         - method: POST
           path:
             type: RegularExpression
-            value: /api/wallet/wallet/handover-comparisons
-        - method: POST
-          path:
-            type: RegularExpression
             value: /api/wallet/wallet/ledger-findings/[0-9]+/accept
         - method: POST
           path:
@@ -1882,10 +1878,6 @@ spec:
           path:
             type: RegularExpression
             value: /api/wallet/wallet/reviews/[^/]+
-        - method: GET
-          path:
-            type: RegularExpression
-            value: /api/wallet/wallet/handover-comparisons
         - method: GET
           path:
             type: RegularExpression

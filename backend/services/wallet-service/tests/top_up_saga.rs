@@ -27,14 +27,13 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 use support::{Postgres, serve};
 use time::OffsetDateTime;
-use tokio::sync::oneshot;
+use tokio::sync::{Barrier, oneshot};
 use tokio::time::{Instant, sleep};
 use uuid::Uuid;
 use wallet_service::{
     Settings,
     adapter::{
         entries::LedgerEntryRecords,
-        old_top_ups::{OldTopUps, Round},
         top_up::{Begun, Calls, INBOX_CONSUMER, Stage, StartError, TopUp, TopUpOrder, TopUpTiming},
     },
 };
@@ -73,11 +72,18 @@ struct Script {
     old_top_ups_unanswered: bool,
     old_top_ups_asked: usize,
     money_service_starts_top_ups: bool,
-    money_service_has_work_left: i64,
+    money_service_has_left: Vec<(&'static str, i64)>,
     money_service_tells_nothing_of_what_is_left: bool,
     money_service_drains_as_the_release_before: bool,
-    request_ids_money_service_used: HashSet<String>,
+    money_service_did_not_retire: bool,
+    money_service_retired_as: Option<String>,
+    money_service_retired_old_top_ups: i64,
+    money_service_counts_no_old_top_ups: bool,
+    uses_of_request_ids: HashMap<String, &'static str>,
+    request_ids_unanswered: bool,
+    request_ids_asked: Vec<String>,
     hold_the_next_page_of_old_top_ups: Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>,
+    old_top_ups_answered_together: Option<Arc<Barrier>>,
     hold_the_next_charge: Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>,
 }
 
@@ -136,24 +142,42 @@ async fn registered_account(State(world): State<World>, Path(member): Path<Strin
     })
 }
 
-const OLD_TOP_UPS_IN_A_PAGE: usize = 2;
 const ADDS_THE_LIST_OF_TOP_UPS: i64 = 3;
+const RETIRED_AS: &str = "0193e2a0-7c1d-7b6a-9d55-3f2a1c0b9e77";
+const RETIRED_OTHERWISE_AS: &str = "0193e2a0-7c1d-7b6a-9d55-3f2a1c0b9e78";
+const COUNTED_AS_LEFT: [&str; 10] = [
+    "running",
+    "inReview",
+    "unsettled",
+    "held",
+    "refunds",
+    "messages",
+    "deadlines",
+    "approvals",
+    "setAside",
+    "notices",
+];
 
-async fn old_top_ups(
-    State(world): State<World>,
-    headers: HeaderMap,
-    Query(asked): Query<HashMap<String, String>>,
-) -> Response {
+fn asked_by_wallet_service(headers: &HeaderMap) {
     assert_eq!(
         headers
             .get("x-jaypay-service")
             .and_then(|value| value.to_str().ok()),
         Some("wallet-service")
     );
-    let held = world.with(|script| {
-        script
-            .hold_the_next_page_of_old_top_ups
-            .take_if(|_| !asked.contains_key("requestId"))
+}
+
+async fn old_top_ups(
+    State(world): State<World>,
+    headers: HeaderMap,
+    Query(asked): Query<HashMap<String, String>>,
+) -> Response {
+    asked_by_wallet_service(&headers);
+    let (held, together) = world.with(|script| {
+        (
+            script.hold_the_next_page_of_old_top_ups.take(),
+            script.old_top_ups_answered_together.clone(),
+        )
     });
     let answer = world.with(|script| {
         script.old_top_ups_asked += 1;
@@ -164,71 +188,60 @@ async fn old_top_ups(
         let mut found: Vec<Value> = script
             .old_top_ups
             .iter()
-            .filter(|old| match (asked.get("requestId"), asked.get("after")) {
-                (Some(only), _) => &id(old) == only,
-                (None, Some(after)) => &id(old) > after,
-                (None, None) => true,
-            })
-            .filter(|old| {
-                asked
-                    .get("membershipId")
-                    .is_none_or(|member| old["membershipId"] == member.as_str())
-            })
+            .filter(|old| asked.get("requestId").is_none_or(|only| &id(old) == only))
             .cloned()
             .collect();
-        let taken = asked.get("requestId").is_some_and(|only| {
-            !found.is_empty() || script.request_ids_money_service_used.contains(only)
-        });
         found.sort_by_key(id);
-        for old in &mut found {
-            if old.get("inReview").is_none() {
-                let held = ["ROLLBACK_UNCONFIRMED", "CHARGE_REFUSED_BUT_MOVED"]
-                    .contains(&old["status"].as_str().unwrap_or_default());
-                old["inReview"] = json!(held && old["running"] == false);
+        let size = asked
+            .get("size")
+            .and_then(|size| size.parse::<usize>().ok())
+            .unwrap_or(usize::MAX);
+        let next = (found.len() > size).then(|| {
+            found.truncate(size);
+            id(&found[size - 1])
+        });
+        let starts = script.money_service_starts_top_ups;
+        let mut drain = json!({"version": 2, "unknown": 0, "startsTopUps": starts});
+        for counted in COUNTED_AS_LEFT {
+            drain[counted] = json!(0);
+        }
+        for (counted, left) in &script.money_service_has_left {
+            drain[counted] = json!(left);
+        }
+        let nothing_left = COUNTED_AS_LEFT
+            .iter()
+            .chain(&["unknown"])
+            .all(|counted| drain[counted] == 0);
+        drain["drained"] = json!(!starts && nothing_left);
+        if !script.money_service_did_not_retire {
+            drain["retirementId"] = json!(
+                script
+                    .money_service_retired_as
+                    .clone()
+                    .unwrap_or_else(|| RETIRED_AS.to_owned())
+            );
+            if !script.money_service_counts_no_old_top_ups {
+                drain["legacyTopUps"] = json!(script.money_service_retired_old_top_ups);
             }
         }
-        let next = (found.len() > OLD_TOP_UPS_IN_A_PAGE).then(|| {
-            found.truncate(OLD_TOP_UPS_IN_A_PAGE);
-            id(&found[OLD_TOP_UPS_IN_A_PAGE - 1])
-        });
-        let running = script
-            .old_top_ups
-            .iter()
-            .filter(|old| old["running"] == true)
-            .count();
-        let in_review = script
-            .old_top_ups
-            .iter()
-            .filter(|old| match old.get("inReview") {
-                Some(in_review) => in_review == true,
-                None => {
-                    old["running"] == false
-                        && ["ROLLBACK_UNCONFIRMED", "CHARGE_REFUSED_BUT_MOVED"]
-                            .contains(&old["status"].as_str().unwrap_or_default())
-                }
-            })
-            .count();
-        let starts = script.money_service_starts_top_ups;
-        let left = script.money_service_has_work_left;
+        if script.money_service_drains_as_the_release_before {
+            drain.as_object_mut().unwrap().remove("version");
+        }
         let mut page = json!({
             "topUps": found,
             "next": next,
             "startsTopUps": starts,
-            "requestIdTaken": taken,
-            "drain": {
-                "running": running, "inReview": in_review, "messages": left, "deadlines": 0,
-                "approvals": 0, "startsTopUps": starts,
-                "drained": !starts && running == 0 && in_review == 0 && left == 0,
-            },
+            "requestIdTaken": false,
+            "drain": drain,
         });
-        if !script.money_service_drains_as_the_release_before {
-            page["drain"]["version"] = json!(2);
-        }
         if script.money_service_tells_nothing_of_what_is_left {
             page.as_object_mut().unwrap().remove("drain");
         }
         Json(page).into_response()
     });
+    if let Some(together) = together {
+        together.wait().await;
+    }
     if let Some((read, sent_on)) = held {
         read.send(()).unwrap();
         sent_on.await.unwrap();
@@ -236,14 +249,35 @@ async fn old_top_ups(
     answer
 }
 
-fn old_top_up(request_id: &str, member: &str, status: &str, at: &str, running: bool) -> Value {
+async fn use_of_a_request_id(
+    State(world): State<World>,
+    headers: HeaderMap,
+    Path(request_id): Path<String>,
+) -> Response {
+    asked_by_wallet_service(&headers);
+    world.with(|script| {
+        script.request_ids_asked.push(request_id.clone());
+        if script.request_ids_unanswered {
+            return StatusCode::BAD_GATEWAY.into_response();
+        }
+        let used = script
+            .uses_of_request_ids
+            .get(&request_id)
+            .copied()
+            .unwrap_or("NONE");
+        Json(json!({"requestId": request_id, "use": used, "problems": []})).into_response()
+    })
+}
+
+fn old_top_up(request_id: &str, member: &str, status: &str) -> Value {
     json!({
         "requestId": request_id,
         "membershipId": member,
         "amount": AMOUNT,
         "status": status,
-        "requestedAt": at,
-        "running": running,
+        "requestedAt": "2026-12-01T10:00:00Z",
+        "running": false,
+        "inReview": false,
     })
 }
 
@@ -417,6 +451,7 @@ impl Stack {
             Router::new()
                 .route("/ledger/top-ups/{requestId}/{step}", post(ledger_step))
                 .route("/money/old-top-ups", get(old_top_ups))
+                .route("/ledger/request-ids/{requestId}", get(use_of_a_request_id))
                 .with_state(world.clone()),
         )
         .await;
@@ -428,11 +463,8 @@ impl Stack {
             timing,
             deadline_attempts: 10,
             top_ups_open: true,
-            copy_old_top_ups_every: Duration::from_millis(100),
             approval: jaypay_common::approval::Tiers::new(100_000, 1_000_000, 1_000_000).unwrap(),
             approval_waits_at_most: Duration::from_secs(3600),
-            compare_the_handover_every: std::time::Duration::from_secs(60 * 60),
-            confirm_a_difference_after: std::time::Duration::ZERO,
             ledger_pass: wallet_service::adapter::ledger_pass::PassTiming::default(),
         };
         let pool = database.pool().clone();
@@ -595,12 +627,49 @@ impl Stack {
             .unwrap()
     }
 
-    fn old_top_ups(&self) -> OldTopUps {
-        wallet_service::old_top_ups(self.pool.clone(), &self.settings, Metrics::default()).unwrap()
+    async fn copied_by_the_release_before(&self, request_id: &str, member: &str, status: &str) {
+        sqlx::query(
+            "INSERT INTO top_up (request_id, membership_id, amount, requested_at, copied_status) \
+             SELECT $1, $2, $3, '2026-12-01T10:00:00Z'::timestamptz + count(*) * interval '1 minute', $4 \
+             FROM top_up",
+        )
+        .bind(request_id)
+        .bind(member)
+        .bind(AMOUNT)
+        .bind(status)
+        .execute(&self.pool)
+        .await
+        .unwrap();
     }
 
-    async fn copy_round(&self) -> Round {
-        self.old_top_ups().round().await.unwrap()
+    async fn certified_by_the_release_before(&self, retirement_id: &str) {
+        sqlx::query(
+            "WITH compared AS (INSERT INTO handover_comparison (ended_at, copy_finished, differences) \
+                 VALUES (now(), true, 0) RETURNING comparison_id) \
+             UPDATE old_top_up_copy SET rounds = 1, rounds_started = 1, last_round_at = now(), finished_at = now(), \
+             drain_version = 2, drain_version_finished_at = now(), retirement_id = $1::uuid, certified_at = now(), \
+             final_comparison_id = compared.comparison_id, revision = revision + 1 FROM compared",
+        )
+        .bind(retirement_id)
+        .execute(&self.pool)
+        .await
+        .unwrap();
+    }
+
+    async fn kept_of_the_retirement(&self) -> Value {
+        sqlx::query_scalar(
+            "SELECT jsonb_build_object('copy', to_jsonb(copy), 'comparisons', \
+             (SELECT coalesce(jsonb_agg(to_jsonb(run) ORDER BY run.comparison_id), '[]') \
+              FROM handover_comparison run)) FROM old_top_up_copy copy",
+        )
+        .fetch_one(&self.pool)
+        .await
+        .unwrap()
+    }
+
+    fn asked_of_money_service(&self) -> (usize, usize) {
+        self.world
+            .with(|script| (script.old_top_ups_asked, script.request_ids_asked.len()))
     }
 
     async fn sagas(&self) -> i64 {
@@ -2162,710 +2231,6 @@ async fn the_route_customers_use_refuses_what_money_service_refused_and_starts_n
     stack.stop().await;
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_request_id_of_a_top_up_money_service_started_answers_that_top_up_and_starts_nothing() {
-    let stack = Stack::start().await;
-    let (request_id, member) = (new_request_id(), new_member());
-    stack.world.with(|script| {
-        script.old_top_ups.push(old_top_up(
-            &request_id,
-            &member,
-            "PENDING",
-            "2026-12-01T10:00:00Z",
-            true,
-        ));
-    });
-    let body = change_body(&request_id, &member);
-
-    let (status, repeated) = asked(&stack.route, &body).await;
-    assert_eq!(status, StatusCode::OK, "{repeated}");
-    assert_eq!(repeated, change(&request_id, 0));
-    let (status, refused) = asked(
-        &stack.route,
-        &json!({"requestId": request_id, "targetMembershipId": member, "amount": AMOUNT + 1}),
-    )
-    .await;
-    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
-    assert_eq!(refused["error"], "REQUEST_ID_REUSED");
-    assert!(matches!(
-        stack.ordered(order(&request_id, &member)).await,
-        Err(StartError::RunByMoneyService)
-    ));
-
-    assert_eq!(stack.sagas().await, 0);
-    assert_eq!(stack.waiting_messages().await, 0);
-    assert_eq!(
-        stack.world.with(|script| script.registered_accounts_asked),
-        0
-    );
-    assert!(stack.told.named(&request_id).is_empty());
-    assert_eq!(
-        ids_and_statuses(&listed(&stack.route, &member, "").await),
-        [(request_id.clone(), "PENDING".to_owned())]
-    );
-    stack.stop().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn while_money_service_does_not_say_whether_it_started_a_top_up_no_top_up_starts() {
-    let stack = Stack::start().await;
-    let (request_id, member) = (new_request_id(), new_member());
-    stack
-        .world
-        .with(|script| script.old_top_ups_unanswered = true);
-
-    let (status, refused) = asked(&stack.route, &change_body(&request_id, &member)).await;
-
-    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{refused}");
-    assert_eq!(refused["error"], "OLD_TOP_UP_NOT_CONFIRMED");
-    assert_eq!(stack.sagas().await, 0);
-    assert_eq!(
-        stack.world.with(|script| script.registered_accounts_asked),
-        0
-    );
-    stack.stop().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn the_top_ups_money_service_started_are_copied_until_it_runs_none_and_listed_with_the_new_ones()
- {
-    let stack = Stack::start().await;
-    let member = new_member();
-    let ids: Vec<String> = (1..=5).map(|number| format!("old-{number}")).collect();
-    let statuses = [
-        "SUCCEEDED",
-        "FAILED",
-        "ROLLBACK_UNCONFIRMED",
-        "CHARGE_REFUSED_BUT_MOVED",
-        "PENDING",
-    ];
-    stack.world.with(|script| {
-        for (number, (id, status)) in ids.iter().zip(statuses).enumerate() {
-            script.old_top_ups.push(old_top_up(
-                id,
-                &member,
-                status,
-                &format!("2026-12-0{}T10:00:00.25Z", number + 1),
-                status == "PENDING",
-            ));
-        }
-        script.old_top_ups.push(old_top_up(
-            "old-of-another-member",
-            &new_member(),
-            "SUCCEEDED",
-            "2026-12-01T10:00:00Z",
-            false,
-        ));
-    });
-    let own = new_request_id();
-    asked(&stack.route, &change_body(&own, &member)).await;
-
-    let first = stack.copy_round().await;
-
-    assert_eq!(
-        first,
-        Round {
-            copied: 6,
-            running: 1,
-            waiting_for_a_person: 2,
-            money_service_starts_top_ups: false,
-            money_service_drained: false
-        }
-    );
-    assert!(!stack.old_top_ups().copied().await.unwrap());
-    let newest_first = |last: &str| {
-        let mut expected = vec![(own.clone(), "PENDING".to_owned())];
-        expected.push((ids[4].clone(), last.to_owned()));
-        for (id, status) in ids[..4].iter().zip(statuses).rev() {
-            expected.push((id.clone(), status.to_owned()));
-        }
-        expected
-    };
-    let list = listed(&stack.route, &member, "").await;
-    assert_eq!(ids_and_statuses(&list), newest_first("PENDING"));
-    assert_eq!(list[1]["requestedAt"], "2026-12-05T10:00:00.250Z");
-
-    stack.world.with(|script| {
-        script.old_top_ups[4]["status"] = json!("SUCCEEDED");
-        script.old_top_ups[4]["running"] = json!(false);
-        script.money_service_starts_top_ups = true;
-    });
-    let still_starting = stack.copy_round().await;
-    assert!(!still_starting.finished(), "{still_starting:?}");
-    assert!(!stack.old_top_ups().copied().await.unwrap());
-
-    stack
-        .world
-        .with(|script| script.money_service_starts_top_ups = false);
-    let waiting = stack.copy_round().await;
-    assert_eq!(
-        (waiting.running, waiting.waiting_for_a_person),
-        (0, 2),
-        "{waiting:?}"
-    );
-    assert!(!waiting.finished());
-    assert!(!stack.old_top_ups().copied().await.unwrap());
-
-    let statuses = ["SUCCEEDED", "FAILED", "FAILED", "SUCCEEDED", "PENDING"];
-    stack.world.with(|script| {
-        for (old, status) in script.old_top_ups.iter_mut().zip(statuses).take(4) {
-            old["status"] = json!(status);
-        }
-    });
-    let newest_first = |last: &str| {
-        let mut expected = vec![(own.clone(), "PENDING".to_owned())];
-        expected.push((ids[4].clone(), last.to_owned()));
-        for (id, status) in ids[..4].iter().zip(statuses).rev() {
-            expected.push((id.clone(), status.to_owned()));
-        }
-        expected
-    };
-    let last = stack.copy_round().await;
-    assert!(last.finished(), "{last:?}");
-    assert!(stack.old_top_ups().copied().await.unwrap());
-    assert_eq!(
-        ids_and_statuses(&listed(&stack.route, &member, "").await),
-        newest_first("SUCCEEDED")
-    );
-
-    let page = listed(&stack.route, &member, "?size=4").await;
-    assert_eq!(
-        ids_and_statuses(&page["topUps"]),
-        newest_first("SUCCEEDED")[..4]
-    );
-    let next = page["nextBefore"].as_str().unwrap();
-    let rest = listed(&stack.route, &member, &format!("?size=4&before={next}")).await;
-    assert_eq!(
-        ids_and_statuses(&rest["topUps"]),
-        newest_first("SUCCEEDED")[4..]
-    );
-    assert_eq!(rest["nextBefore"], Value::Null);
-    let (status, refused) = listed_as(&stack.route, &member, "?size=0", &[]).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
-    assert_eq!(refused["error"], "INVALID_PAGE");
-
-    let asked_before = stack.world.with(|script| script.old_top_ups_asked);
-    let (status, started) = asked(&stack.route, &change_body(&new_request_id(), &member)).await;
-    assert_eq!(status, StatusCode::OK, "{started}");
-    assert_eq!(
-        stack.world.with(|script| script.old_top_ups_asked),
-        asked_before + 1,
-        "a requestId wallet-service does not know is asked of money-service after the copy too"
-    );
-    let (status, repeated) = asked(&stack.route, &change_body(&ids[0], &member)).await;
-    assert_eq!(status, StatusCode::OK, "{repeated}");
-    assert_eq!(repeated, change(&ids[0], 1));
-    stack.stop().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_top_up_money_service_left_for_a_person_keeps_the_copy_going_and_answers_as_it_was_settled()
- {
-    let stack = Stack::start().await;
-    let (request_id, member) = (new_request_id(), new_member());
-    stack.world.with(|script| {
-        script.old_top_ups.push(old_top_up(
-            &request_id,
-            &member,
-            "ROLLBACK_UNCONFIRMED",
-            "2026-12-01T10:00:00Z",
-            false,
-        ));
-    });
-
-    let waiting = stack.copy_round().await;
-
-    assert!(!waiting.finished(), "{waiting:?}");
-    assert!(!stack.old_top_ups().copied().await.unwrap());
-    let (status, repeated) = asked(&stack.route, &change_body(&request_id, &member)).await;
-    assert_eq!(status, StatusCode::OK, "{repeated}");
-    assert_eq!(repeated, change(&request_id, 3));
-
-    stack
-        .world
-        .with(|script| script.old_top_ups[0]["status"] = json!("FAILED"));
-    let (status, repeated) = asked(&stack.route, &change_body(&request_id, &member)).await;
-    assert_eq!(status, StatusCode::OK, "{repeated}");
-    assert_eq!(
-        repeated,
-        change(&request_id, 2),
-        "a repeat answers what a person settled since the last round"
-    );
-    assert_eq!(
-        ids_and_statuses(&listed(&stack.route, &member, "").await),
-        [(request_id.clone(), "FAILED".to_owned())]
-    );
-
-    let settled = stack.copy_round().await;
-    assert!(settled.finished(), "{settled:?}");
-    assert!(stack.old_top_ups().copied().await.unwrap());
-    assert_eq!(stack.sagas().await, 0);
-    stack.stop().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_request_id_money_service_used_for_another_change_is_refused_before_anything_is_charged()
-{
-    let stack = Stack::start().await;
-    let member = new_member();
-    let refused_on_both_routes = async |request_id: &str| {
-        stack.world.with(|script| {
-            script
-                .request_ids_money_service_used
-                .insert(request_id.to_owned())
-        });
-        let (status, refused) = asked(&stack.route, &change_body(request_id, &member)).await;
-        assert_eq!(status, StatusCode::CONFLICT, "{refused}");
-        assert_eq!(refused["error"], "REQUEST_ID_REUSED");
-        let (status, refused) = posted(&stack.route, &top_up_body(request_id, &member)).await;
-        assert_eq!(status, StatusCode::CONFLICT, "{refused}");
-        assert_eq!(refused["error"], "REQUEST_ID_REUSED");
-    };
-
-    refused_on_both_routes(&new_request_id()).await;
-    assert!(stack.copy_round().await.finished());
-    refused_on_both_routes(&new_request_id()).await;
-
-    assert_eq!(stack.sagas().await, 0);
-    assert_eq!(stack.waiting_messages().await, 0);
-    assert_eq!(
-        stack.world.with(|script| script.registered_accounts_asked),
-        0
-    );
-    assert_eq!(stack.world.with(|script| script.charged), 0);
-    assert!(
-        listed(&stack.route, &member, "")
-            .await
-            .as_array()
-            .unwrap()
-            .is_empty()
-    );
-    stack.stop().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn while_money_service_does_not_say_whether_a_request_id_is_used_the_route_between_services_starts_nothing()
- {
-    let stack = Stack::start().await;
-    let (request_id, member) = (new_request_id(), new_member());
-    stack
-        .world
-        .with(|script| script.old_top_ups_unanswered = true);
-
-    let (status, refused) = posted(&stack.route, &top_up_body(&request_id, &member)).await;
-
-    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{refused}");
-    assert_eq!(refused["error"], "OLD_TOP_UP_NOT_CONFIRMED");
-    assert_eq!(stack.sagas().await, 0);
-    stack.stop().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn until_the_copy_is_finished_the_list_reads_the_old_top_ups_of_the_member_from_money_service()
- {
-    let stack = Stack::start().await;
-    let member = new_member();
-    stack.world.with(|script| {
-        script.money_service_starts_top_ups = true;
-        for (number, status) in ["SUCCEEDED", "PENDING"].into_iter().enumerate() {
-            script.old_top_ups.push(old_top_up(
-                &format!("old-{number}"),
-                &member,
-                status,
-                &format!("2026-12-0{}T10:00:00Z", number + 1),
-                status == "PENDING",
-            ));
-        }
-        script.old_top_ups.push(old_top_up(
-            "old-of-another-member",
-            &new_member(),
-            "SUCCEEDED",
-            "2026-12-01T10:00:00Z",
-            false,
-        ));
-    });
-    let both = |last: &str| {
-        [
-            ("old-1".to_owned(), last.to_owned()),
-            ("old-0".to_owned(), "SUCCEEDED".to_owned()),
-        ]
-    };
-
-    assert_eq!(
-        ids_and_statuses(&listed(&stack.route, &member, "").await),
-        both("PENDING"),
-        "no round of the copy ran yet"
-    );
-    let page = listed(&stack.route, &member, "?size=1").await;
-    assert_eq!(ids_and_statuses(&page["topUps"]), both("PENDING")[..1]);
-
-    stack
-        .world
-        .with(|script| script.old_top_ups_unanswered = true);
-    let (status, list) = listed_as(&stack.route, &member, "", &[]).await;
-    assert_eq!(status, StatusCode::OK, "{list}");
-    assert_eq!(
-        ids_and_statuses(&list),
-        both("PENDING"),
-        "what was read before is answered while money-service does not answer"
-    );
-
-    stack.world.with(|script| {
-        script.old_top_ups_unanswered = false;
-        script.old_top_ups[1]["status"] = json!("SUCCEEDED");
-        script.old_top_ups[1]["running"] = json!(false);
-    });
-    assert_eq!(
-        ids_and_statuses(&listed(&stack.route, &member, "").await),
-        both("SUCCEEDED")
-    );
-
-    stack
-        .world
-        .with(|script| script.money_service_starts_top_ups = false);
-    assert!(stack.copy_round().await.finished());
-    let asked_before = stack.world.with(|script| script.old_top_ups_asked);
-    assert_eq!(
-        ids_and_statuses(&listed(&stack.route, &member, "").await),
-        both("SUCCEEDED")
-    );
-    assert_eq!(
-        stack.world.with(|script| script.old_top_ups_asked),
-        asked_before,
-        "once the copy is finished the list asks money-service nothing"
-    );
-    stack.stop().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_finished_copy_opens_again_when_money_service_starts_top_ups_again() {
-    let stack = Stack::start().await;
-    let (request_id, member) = (new_request_id(), new_member());
-    assert!(stack.copy_round().await.finished());
-    assert!(stack.old_top_ups().copied().await.unwrap());
-    stack.world.with(|script| {
-        script.money_service_starts_top_ups = true;
-        script.old_top_ups.push(old_top_up(
-            &request_id,
-            &member,
-            "PENDING",
-            "2026-12-01T10:00:00Z",
-            true,
-        ));
-    });
-
-    let (status, repeated) = asked(&stack.route, &change_body(&request_id, &member)).await;
-
-    assert_eq!(status, StatusCode::OK, "{repeated}");
-    assert_eq!(repeated, change(&request_id, 0));
-    assert_eq!(stack.sagas().await, 0);
-    assert_eq!(stack.world.with(|script| script.charged), 0);
-    assert!(
-        !stack.old_top_ups().copied().await.unwrap(),
-        "the copy is not finished while money-service starts top-ups"
-    );
-    stack.stop().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_running_instance_copies_again_once_money_service_starts_top_ups_after_the_copy_was_finished()
- {
-    let stack = Stack::start().await;
-    let member = new_member();
-    stack.running_instance().await;
-    let copied_within = async |wanted: bool, what: &str| {
-        let until = Instant::now() + Duration::from_secs(10);
-        while stack.old_top_ups().copied().await.unwrap() != wanted {
-            assert!(Instant::now() < until, "{what}");
-            sleep(Duration::from_millis(50)).await;
-        }
-    };
-    copied_within(true, "the copy did not finish").await;
-
-    stack.world.with(|script| {
-        script.money_service_starts_top_ups = true;
-        script.old_top_ups.push(old_top_up(
-            "started-after-going-back",
-            &member,
-            "SUCCEEDED",
-            "2026-12-01T10:00:00Z",
-            false,
-        ));
-    });
-    copied_within(false, "the copy did not open again").await;
-    let until = Instant::now() + Duration::from_secs(10);
-    loop {
-        let kept: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM top_up WHERE request_id = 'started-after-going-back'",
-        )
-        .fetch_one(&stack.pool)
-        .await
-        .unwrap();
-        if kept == 1 {
-            break;
-        }
-        assert!(Instant::now() < until, "the top-up was not copied");
-        sleep(Duration::from_millis(50)).await;
-    }
-
-    stack
-        .world
-        .with(|script| script.money_service_starts_top_ups = false);
-    copied_within(true, "the copy did not finish again").await;
-    stack.stop().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_round_that_read_before_another_instance_saw_money_service_start_top_ups_does_not_finish_the_copy()
- {
-    let stack = Stack::start().await;
-    let other = stack.another_instance().await;
-    let (read, page_read) = oneshot::channel();
-    let (send_on, sent_on) = oneshot::channel();
-    stack
-        .world
-        .with(|script| script.hold_the_next_page_of_old_top_ups = Some((read, sent_on)));
-    let copy = stack.old_top_ups();
-    let round = tokio::spawn(async move { copy.round().await.unwrap() });
-    page_read.await.unwrap();
-
-    stack
-        .world
-        .with(|script| script.money_service_starts_top_ups = true);
-    let (status, started) =
-        asked(&other.route, &change_body(&new_request_id(), &new_member())).await;
-    assert_eq!(status, StatusCode::OK, "{started}");
-    send_on.send(()).unwrap();
-    let round = round.await.unwrap();
-
-    assert!(
-        !round.money_service_starts_top_ups,
-        "the round read its page before money-service started top-ups: {round:?}"
-    );
-    assert!(
-        !stack.old_top_ups().copied().await.unwrap(),
-        "another instance saw money-service start top-ups while the round ran"
-    );
-
-    stack
-        .world
-        .with(|script| script.money_service_starts_top_ups = false);
-    assert!(stack.copy_round().await.finished());
-    assert!(stack.old_top_ups().copied().await.unwrap());
-    stack.stop().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_round_that_read_before_a_later_round_saw_money_service_start_top_ups_does_not_finish_the_copy()
- {
-    let stack = Stack::start().await;
-    let (read, page_read) = oneshot::channel();
-    let (send_on, sent_on) = oneshot::channel();
-    stack
-        .world
-        .with(|script| script.hold_the_next_page_of_old_top_ups = Some((read, sent_on)));
-    let copy = stack.old_top_ups();
-    let earlier = tokio::spawn(async move { copy.round().await.unwrap() });
-    page_read.await.unwrap();
-
-    stack
-        .world
-        .with(|script| script.money_service_starts_top_ups = true);
-    let later = stack.copy_round().await;
-    assert!(later.money_service_starts_top_ups, "{later:?}");
-    send_on.send(()).unwrap();
-    let earlier = earlier.await.unwrap();
-
-    assert!(
-        !earlier.money_service_starts_top_ups,
-        "the earlier round read its page before money-service started top-ups: {earlier:?}"
-    );
-    assert!(
-        !stack.old_top_ups().copied().await.unwrap(),
-        "a later round saw money-service start top-ups before the earlier round ended"
-    );
-    stack.stop().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_list_that_saw_money_service_start_top_ups_keeps_a_round_that_read_before_from_finishing_the_copy()
- {
-    let stack = Stack::start().await;
-    let (read, page_read) = oneshot::channel();
-    let (send_on, sent_on) = oneshot::channel();
-    stack
-        .world
-        .with(|script| script.hold_the_next_page_of_old_top_ups = Some((read, sent_on)));
-    let copy = stack.old_top_ups();
-    let round = tokio::spawn(async move { copy.round().await.unwrap() });
-    page_read.await.unwrap();
-
-    stack
-        .world
-        .with(|script| script.money_service_starts_top_ups = true);
-    listed(&stack.route, &new_member(), "").await;
-    send_on.send(()).unwrap();
-    round.await.unwrap();
-
-    assert!(
-        !stack.old_top_ups().copied().await.unwrap(),
-        "a list saw money-service start top-ups before the round ended"
-    );
-    stack.stop().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn an_old_top_up_no_review_of_money_service_holds_does_not_keep_the_copy_open() {
-    let stack = Stack::start().await;
-    let member = new_member();
-    stack.world.with(|script| {
-        for (id, in_review) in [("never-marked", false), ("in-review", true)] {
-            let mut old = old_top_up(
-                id,
-                &member,
-                "ROLLBACK_UNCONFIRMED",
-                "2026-12-01T10:00:00Z",
-                false,
-            );
-            old["inReview"] = json!(in_review);
-            script.old_top_ups.push(old);
-        }
-    });
-
-    let waiting = stack.copy_round().await;
-    assert_eq!(waiting.waiting_for_a_person, 1, "{waiting:?}");
-    assert!(!waiting.finished());
-
-    stack.world.with(|script| {
-        script.old_top_ups[1]["status"] = json!("FAILED");
-        script.old_top_ups[1]["inReview"] = json!(false);
-    });
-    let settled = stack.copy_round().await;
-    assert_eq!(settled.waiting_for_a_person, 0, "{settled:?}");
-    assert!(settled.finished());
-    assert!(stack.old_top_ups().copied().await.unwrap());
-    assert_eq!(
-        ids_and_statuses(&listed(&stack.route, &member, "").await),
-        [
-            ("in-review".to_owned(), "FAILED".to_owned()),
-            ("never-marked".to_owned(), "ROLLBACK_UNCONFIRMED".to_owned()),
-        ]
-    );
-    stack.stop().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn while_money_service_lists_nothing_the_list_answers_the_top_ups_wallet_service_holds() {
-    let stack = Stack::start().await;
-    let (request_id, member) = (new_request_id(), new_member());
-    let (status, started) = asked(&stack.route, &change_body(&request_id, &member)).await;
-    assert_eq!(status, StatusCode::OK, "{started}");
-    stack
-        .world
-        .with(|script| script.old_top_ups_unanswered = true);
-
-    let (status, list) = listed_as(&stack.route, &member, "", &[]).await;
-
-    assert_eq!(status, StatusCode::OK, "{list}");
-    assert_eq!(
-        ids_and_statuses(&list),
-        [(request_id.clone(), "PENDING".to_owned())]
-    );
-    let (status, page) = listed_as(&stack.route, &member, "?size=10", &[]).await;
-    assert_eq!(status, StatusCode::OK, "{page}");
-    assert_eq!(page["topUps"].as_array().unwrap().len(), 1);
-    stack.stop().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn only_the_first_page_of_a_list_reads_the_old_top_ups_of_the_member_from_money_service() {
-    let stack = Stack::start().await;
-    let member = new_member();
-    stack.world.with(|script| {
-        script.money_service_starts_top_ups = true;
-        for number in 1..=3 {
-            script.old_top_ups.push(old_top_up(
-                &format!("old-{number}"),
-                &member,
-                "SUCCEEDED",
-                &format!("2026-12-0{number}T10:00:00Z"),
-                false,
-            ));
-        }
-    });
-    let asked_of_money_service = || stack.world.with(|script| script.old_top_ups_asked);
-
-    let first = listed(&stack.route, &member, "?size=2").await;
-    assert_eq!(first["topUps"].as_array().unwrap().len(), 2);
-    let asked_for_the_first_page = asked_of_money_service();
-    assert!(asked_for_the_first_page > 0);
-
-    let next = first["nextBefore"].as_str().unwrap();
-    let second = listed(&stack.route, &member, &format!("?size=2&before={next}")).await;
-    assert_eq!(second["topUps"].as_array().unwrap().len(), 1);
-    assert_eq!(
-        asked_of_money_service(),
-        asked_for_the_first_page,
-        "a later page asks money-service nothing"
-    );
-    stack.stop().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_copy_never_replaces_a_top_up_wallet_service_started() {
-    let stack = Stack::start().await;
-    let (request_id, member) = (new_request_id(), new_member());
-    asked(&stack.route, &change_body(&request_id, &member)).await;
-    assert_eq!(stack.settle().await, None);
-    stack.world.with(|script| {
-        script.old_top_ups.push(old_top_up(
-            &request_id,
-            &member,
-            "FAILED",
-            "2026-12-01T10:00:00Z",
-            false,
-        ));
-    });
-
-    assert!(stack.copy_round().await.finished());
-
-    assert_eq!(
-        ids_and_statuses(&listed(&stack.route, &member, "").await),
-        [(request_id.clone(), "SUCCEEDED".to_owned())]
-    );
-    stack.stop().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_running_instance_copies_the_top_ups_money_service_started_by_itself() {
-    let stack = Stack::start().await;
-    let member = new_member();
-    stack.world.with(|script| {
-        for number in 1..=3 {
-            script.old_top_ups.push(old_top_up(
-                &format!("old-{number}"),
-                &member,
-                "SUCCEEDED",
-                "2026-12-01T10:00:00Z",
-                false,
-            ));
-        }
-    });
-
-    let route = stack.running_instance().await;
-
-    let until = Instant::now() + Duration::from_secs(10);
-    while !stack.old_top_ups().copied().await.unwrap() {
-        assert!(Instant::now() < until, "the old top-ups were not copied");
-        sleep(Duration::from_millis(50)).await;
-    }
-    assert_eq!(
-        listed(&route, &member, "").await.as_array().unwrap().len(),
-        3
-    );
-    stack.stop().await;
-}
-
 async fn saga_without_history(stack: &Stack, request_id: &str, member: &str) {
     let state = serde_json::to_value(wallet_service::adapter::top_up::TopUpState {
         order: order(request_id, member),
@@ -3011,136 +2376,6 @@ async fn history_repair_does_not_run_on_a_lookup_after_the_upgrade() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_read_that_is_dropped_before_it_opened_the_copy_again_keeps_nothing_of_what_it_read() {
-    let stack = Stack::start().await;
-    let member = new_member();
-    stack.world.with(|script| {
-        script.old_top_ups.push(old_top_up(
-            "old-1",
-            &member,
-            "ROLLBACK_UNCONFIRMED",
-            "2026-12-01T10:00:00Z",
-            false,
-        ));
-    });
-    let mut holds_the_copy = stack.pool.begin().await.unwrap();
-    sqlx::query("SELECT 1 FROM old_top_up_copy FOR UPDATE")
-        .execute(&mut *holds_the_copy)
-        .await
-        .unwrap();
-    let (copy, of) = (stack.old_top_ups(), member.clone());
-    let read = tokio::spawn(async move { copy.read_those_of(&of).await.map_err(|_| ()) });
-    let waiting = "SELECT count(*) FROM pg_locks WHERE NOT granted";
-    let until = Instant::now() + Duration::from_secs(10);
-    while sqlx::query_scalar::<_, i64>(waiting)
-        .fetch_one(&stack.pool)
-        .await
-        .unwrap()
-        == 0
-    {
-        assert!(Instant::now() < until, "the read did not wait for the copy");
-        sleep(Duration::from_millis(20)).await;
-    }
-
-    read.abort();
-    assert!(read.await.unwrap_err().is_cancelled());
-    let kept: i64 = sqlx::query_scalar("SELECT count(*) FROM top_up WHERE request_id = 'old-1'")
-        .fetch_one(&stack.pool)
-        .await
-        .unwrap();
-    holds_the_copy.rollback().await.unwrap();
-
-    assert_eq!(
-        kept, 0,
-        "a top-up that can still change was kept without the copy opened again"
-    );
-    stack.stop().await;
-}
-
-async fn a_list_reads_and_is_held_before_it_keeps(
-    stack: &Stack,
-    member: &str,
-) -> (tokio::task::JoinHandle<Value>, oneshot::Sender<()>) {
-    let (read, page_read) = oneshot::channel();
-    let (send_on, sent_on) = oneshot::channel();
-    stack
-        .world
-        .with(|script| script.hold_the_next_page_of_old_top_ups = Some((read, sent_on)));
-    let (route, member) = (stack.route.clone(), member.to_owned());
-    let list = tokio::spawn(async move { listed(&route, &member, "").await });
-    page_read.await.unwrap();
-    (list, send_on)
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_list_that_read_a_top_up_as_pending_does_not_put_it_back_after_a_round_copied_it_as_succeeded()
- {
-    let stack = Stack::start().await;
-    let member = new_member();
-    stack.world.with(|script| {
-        script.old_top_ups.push(old_top_up(
-            "old-1",
-            &member,
-            "PENDING",
-            "2026-12-01T10:00:00Z",
-            true,
-        ));
-    });
-    let (late_list, send_on) = a_list_reads_and_is_held_before_it_keeps(&stack, &member).await;
-
-    stack.world.with(|script| {
-        script.old_top_ups[0]["status"] = json!("SUCCEEDED");
-        script.old_top_ups[0]["running"] = json!(false);
-    });
-    assert!(stack.copy_round().await.finished());
-    send_on.send(()).unwrap();
-    late_list.await.unwrap();
-
-    assert_eq!(
-        ids_and_statuses(&listed(&stack.route, &member, "").await),
-        [("old-1".to_owned(), "SUCCEEDED".to_owned())]
-    );
-    stack.stop().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_list_that_read_an_unsettled_top_up_opens_the_copy_again_so_that_the_next_round_copies_how_it_ended()
- {
-    let stack = Stack::start().await;
-    let member = new_member();
-    stack.world.with(|script| {
-        script.old_top_ups.push(old_top_up(
-            "old-1",
-            &member,
-            "ROLLBACK_UNCONFIRMED",
-            "2026-12-01T10:00:00Z",
-            false,
-        ));
-    });
-    let (late_list, send_on) = a_list_reads_and_is_held_before_it_keeps(&stack, &member).await;
-
-    stack
-        .world
-        .with(|script| script.old_top_ups[0]["status"] = json!("FAILED"));
-    assert!(stack.copy_round().await.finished());
-    assert!(stack.old_top_ups().copied().await.unwrap());
-    send_on.send(()).unwrap();
-    late_list.await.unwrap();
-
-    assert!(
-        !stack.old_top_ups().copied().await.unwrap(),
-        "the list kept a top-up as it was before the round that finished the copy"
-    );
-    assert!(stack.copy_round().await.finished());
-    assert!(stack.old_top_ups().copied().await.unwrap());
-    assert_eq!(
-        ids_and_statuses(&listed(&stack.route, &member, "").await),
-        [("old-1".to_owned(), "FAILED".to_owned())]
-    );
-    stack.stop().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn the_first_history_migration_lists_earlier_top_ups() {
     let postgres = Postgres::start().await;
     let metrics = Metrics::default();
@@ -3175,123 +2410,630 @@ async fn the_first_history_migration_lists_earlier_top_ups() {
     postgres.container.stop().await.unwrap();
 }
 
-#[tokio::test]
-async fn the_copy_is_not_finished_while_money_service_has_work_of_a_top_up_left_or_does_not_tell() {
-    let stack = Stack::start().await;
-    stack.world.with(|script| {
-        script.old_top_ups.push(old_top_up(
-            "old-and-settled",
-            &new_member(),
-            "SUCCEEDED",
-            "2026-11-30T10:00:00Z",
-            false,
-        ));
-        script.money_service_has_work_left = 1;
-    });
+const THE_RELEASE_BEFORE_READS_IT_AS_FINISHED_AND_COMPARED: &str = "\
+SELECT copy.finished_at IS NOT NULL AND copy.drain_version = 2 AND copy.drain_version_finished_at = copy.finished_at \
+  AND copy.certified_at IS NOT NULL \
+  AND EXISTS (SELECT 1 FROM handover_comparison done WHERE done.failure IS NULL AND done.ended_at IS NOT NULL \
+      AND done.started_at >= copy.finished_at) \
+FROM old_top_up_copy copy";
 
-    let with_work_left = stack.copy_round().await;
-    assert_eq!(
-        with_work_left,
-        Round {
-            copied: 1,
-            running: 0,
-            waiting_for_a_person: 0,
-            money_service_starts_top_ups: false,
-            money_service_drained: false
-        }
-    );
-    assert!(!with_work_left.finished());
-    assert!(!stack.old_top_ups().copied().await.unwrap());
+type Scripted = Box<dyn Fn(&mut Script)>;
 
-    stack.world.with(|script| {
-        script.money_service_has_work_left = 0;
-        script.money_service_tells_nothing_of_what_is_left = true;
-    });
-    let told_nothing = stack.copy_round().await;
-    assert!(!told_nothing.finished(), "{told_nothing:?}");
-    assert!(!stack.old_top_ups().copied().await.unwrap());
-
-    stack
-        .world
-        .with(|script| script.money_service_tells_nothing_of_what_is_left = false);
-    let drained = stack.copy_round().await;
-    assert!(drained.finished(), "{drained:?}");
-    assert!(stack.old_top_ups().copied().await.unwrap());
+fn retired_and_drained(script: &mut Script) {
+    script.old_top_ups.clear();
+    script.old_top_ups_unanswered = false;
+    script.money_service_starts_top_ups = false;
+    script.money_service_has_left.clear();
+    script.money_service_tells_nothing_of_what_is_left = false;
+    script.money_service_drains_as_the_release_before = false;
+    script.money_service_did_not_retire = false;
+    script.money_service_retired_as = None;
+    script.money_service_retired_old_top_ups = 0;
+    script.money_service_counts_no_old_top_ups = false;
+    script.uses_of_request_ids.clear();
+    script.request_ids_unanswered = false;
 }
 
-#[tokio::test]
-async fn a_copy_finished_by_the_drain_of_an_earlier_release_is_finished_again_only_by_a_round_of_this_one()
- {
-    let stack = Stack::start().await;
-    stack.world.with(|script| {
-        script.old_top_ups.push(old_top_up(
-            "old-and-settled",
-            &new_member(),
-            "SUCCEEDED",
-            "2026-11-30T10:00:00Z",
-            false,
-        ));
-        script.money_service_drains_as_the_release_before = true;
-    });
+async fn on_both_routes(stack: &Stack, member: &str) -> [(StatusCode, Value); 2] {
+    [
+        asked(&stack.route, &change_body(&new_request_id(), member)).await,
+        posted(&stack.route, &top_up_body(&new_request_id(), member)).await,
+    ]
+}
 
-    let read_as_before = stack.copy_round().await;
-    assert!(!read_as_before.finished(), "{read_as_before:?}");
-    assert!(!stack.old_top_ups().copied().await.unwrap());
-
-    sqlx::query("UPDATE old_top_up_copy SET finished_at = now() - interval '1 day'")
-        .execute(&stack.pool)
-        .await
-        .unwrap();
-    assert!(
-        !stack.old_top_ups().copied().await.unwrap(),
-        "a copy finished before the drain had a version is not finished"
-    );
-
-    stack
+async fn starts_nothing_on_either_route(stack: &Stack, why: &str) {
+    let (sagas, messages) = (stack.sagas().await, stack.waiting_messages().await);
+    let (accounts_asked, charged) = stack
         .world
-        .with(|script| script.money_service_drains_as_the_release_before = false);
-    let read_now = stack.copy_round().await;
-    assert!(read_now.finished(), "{read_now:?}");
-    assert!(stack.old_top_ups().copied().await.unwrap());
-    let finished_again_now: bool =
-        sqlx::query_scalar("SELECT finished_at > now() - interval '1 minute' FROM old_top_up_copy")
-            .fetch_one(&stack.pool)
-            .await
-            .unwrap();
-    assert!(finished_again_now);
+        .with(|script| (script.registered_accounts_asked, script.charged));
 
-    sqlx::query("UPDATE old_top_up_copy SET finished_at = finished_at + interval '1 second'")
-        .execute(&stack.pool)
-        .await
-        .unwrap();
-    assert!(
-        !stack.old_top_ups().copied().await.unwrap(),
-        "a copy an instance of the release before finished again is not finished"
+    for (status, refused) in on_both_routes(stack, &new_member()).await {
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{why}: {refused}");
+        assert_eq!(refused["error"], "OLD_TOP_UP_NOT_CONFIRMED", "{why}");
+    }
+
+    assert_eq!(stack.sagas().await, sagas, "{why}");
+    assert_eq!(stack.waiting_messages().await, messages, "{why}");
+    assert_eq!(
+        stack
+            .world
+            .with(|script| (script.registered_accounts_asked, script.charged)),
+        (accounts_asked, charged),
+        "{why}"
     );
+}
+
+async fn starts_on_both_routes(stack: &Stack, why: &str) {
+    let sagas = stack.sagas().await;
+
+    for (status, started) in on_both_routes(stack, &new_member()).await {
+        assert_eq!(status, StatusCode::OK, "{why}: {started}");
+    }
+
+    assert_eq!(stack.sagas().await, sagas + 2, "{why}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_running_instance_opens_a_finished_copy_again_when_money_service_has_work_of_an_old_top_up_left_again()
+async fn the_first_top_up_keeps_the_retirement_money_service_names_and_the_next_asks_for_it_no_more()
  {
     let stack = Stack::start().await;
-    stack.running_instance().await;
-    let copied_within = async |wanted: bool, what: &str| {
-        let until = Instant::now() + Duration::from_secs(10);
-        while stack.old_top_ups().copied().await.unwrap() != wanted {
-            assert!(Instant::now() < until, "{what}");
-            sleep(Duration::from_millis(50)).await;
+    let before = stack.kept_of_the_retirement().await;
+    assert_eq!(before["copy"]["certified_at"], Value::Null);
+    assert_eq!(before["comparisons"], json!([]));
+
+    starts_on_both_routes(&stack, "the first top-ups").await;
+
+    let kept = stack.kept_of_the_retirement().await;
+    let (copy, compared) = (&kept["copy"], &kept["comparisons"][0]);
+    assert_eq!(kept["comparisons"].as_array().unwrap().len(), 1, "{kept}");
+    assert_eq!(copy["retirement_id"], RETIRED_AS);
+    assert_eq!(copy["final_comparison_id"], compared["comparison_id"]);
+    assert!(copy["certified_at"].is_string(), "{kept}");
+    assert_eq!(copy["finished_at"], copy["certified_at"]);
+    assert_eq!(copy["drain_version_finished_at"], copy["certified_at"]);
+    assert_eq!(copy["drain_version"], 2);
+    assert_eq!(compared["asked_by"], "wallet-service");
+    assert!(compared["ended_at"].is_string(), "{kept}");
+    assert_eq!(compared["failure"], Value::Null);
+    assert_eq!(
+        (
+            &compared["copy_finished"],
+            &compared["old_top_ups"],
+            &compared["old_top_ups_not_copied_yet"],
+            &compared["differences"],
+            &compared["money_service_drained"],
+        ),
+        (&json!(true), &json!(0), &json!(0), &json!(0), &json!(true))
+    );
+    assert_eq!(compared["money_service_left"]["version"], 2);
+    assert_eq!(compared["compared"], Value::Null);
+    let as_the_release_before_reads_it: bool =
+        sqlx::query_scalar(THE_RELEASE_BEFORE_READS_IT_AS_FINISHED_AND_COMPARED)
+            .fetch_one(&stack.pool)
+            .await
+            .unwrap();
+    assert!(as_the_release_before_reads_it, "{kept}");
+    assert_eq!(stack.asked_of_money_service(), (1, 2));
+
+    stack
+        .world
+        .with(|script| script.old_top_ups_unanswered = true);
+    starts_on_both_routes(&stack, "the retirement is kept").await;
+
+    assert_eq!(stack.asked_of_money_service(), (1, 4));
+    assert_eq!(stack.kept_of_the_retirement().await, kept);
+    stack.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn until_money_service_says_that_its_top_ups_are_retired_no_top_up_starts_and_nothing_is_kept()
+ {
+    let stack = Stack::start().await;
+    let before = stack.kept_of_the_retirement().await;
+    let mut not_said: Vec<(String, Scripted)> = vec![
+        (
+            "it does not answer".to_owned(),
+            Box::new(|script| script.old_top_ups_unanswered = true),
+        ),
+        (
+            "it did not retire them".to_owned(),
+            Box::new(|script| script.money_service_did_not_retire = true),
+        ),
+        (
+            "it starts top-ups".to_owned(),
+            Box::new(|script| script.money_service_starts_top_ups = true),
+        ),
+        (
+            "it tells nothing of what is left".to_owned(),
+            Box::new(|script| script.money_service_tells_nothing_of_what_is_left = true),
+        ),
+        (
+            "it counts what is left as the release before did".to_owned(),
+            Box::new(|script| script.money_service_drains_as_the_release_before = true),
+        ),
+        (
+            "it names a retirement nobody can read".to_owned(),
+            Box::new(|script| script.money_service_retired_as = Some("the-first".to_owned())),
+        ),
+        (
+            "it retired an old top-up".to_owned(),
+            Box::new(|script| script.money_service_retired_old_top_ups = 1),
+        ),
+        (
+            "it does not tell how many old top-ups it retired".to_owned(),
+            Box::new(|script| script.money_service_counts_no_old_top_ups = true),
+        ),
+    ];
+    for counted in COUNTED_AS_LEFT {
+        not_said.push((
+            format!("it has {counted} left"),
+            Box::new(move |script| script.money_service_has_left.push((counted, 1))),
+        ));
+    }
+
+    for (why, change) in &not_said {
+        stack.world.with(|script| {
+            retired_and_drained(script);
+            change(script);
+        });
+
+        starts_nothing_on_either_route(&stack, why).await;
+
+        assert_eq!(stack.kept_of_the_retirement().await, before, "{why}");
+    }
+
+    assert_eq!(stack.world.with(|script| script.request_ids_asked.len()), 0);
+    stack.world.with(retired_and_drained);
+    starts_on_both_routes(&stack, "money-service retired them").await;
+    stack.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn work_of_money_service_that_is_of_no_old_top_up_does_not_keep_the_top_ups_closed() {
+    let stack = Stack::start().await;
+    stack
+        .world
+        .with(|script| script.money_service_has_left.push(("unknown", 4)));
+
+    starts_on_both_routes(&stack, "only other work is left").await;
+
+    let kept = stack.kept_of_the_retirement().await;
+    assert_eq!(kept["copy"]["retirement_id"], RETIRED_AS);
+    assert_eq!(kept["comparisons"][0]["money_service_left"]["unknown"], 4);
+    stack.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_copy_nobody_certified_keeps_the_top_ups_closed_until_the_release_before_certifies_it() {
+    let stack = Stack::start().await;
+    let before = stack.kept_of_the_retirement().await;
+    stack
+        .copied_by_the_release_before("old-1", "77", "SUCCEEDED")
+        .await;
+
+    starts_nothing_on_either_route(&stack, "wallet-service copied one").await;
+
+    assert_eq!(stack.kept_of_the_retirement().await, before);
+    stack.certified_by_the_release_before(RETIRED_AS).await;
+    starts_on_both_routes(&stack, "the release before certified").await;
+    stack.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_retirement_is_kept_when_money_service_retired_no_old_top_up_whatever_it_lists() {
+    let stack = Stack::start().await;
+    stack.world.with(|script| {
+        script
+            .old_top_ups
+            .push(old_top_up("old-1", "77", "SUCCEEDED"));
+        script.old_top_ups.push(old_top_up("old-2", "77", "FAILED"));
+    });
+
+    starts_on_both_routes(&stack, "money-service lists what came after it retired").await;
+
+    assert_eq!(
+        stack.kept_of_the_retirement().await["copy"]["retirement_id"],
+        RETIRED_AS
+    );
+    stack.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_retirement_of_old_top_ups_is_not_kept_until_the_release_before_certifies_their_copy() {
+    let stack = Stack::start().await;
+    let before = stack.kept_of_the_retirement().await;
+    stack
+        .world
+        .with(|script| script.money_service_retired_old_top_ups = 2);
+
+    starts_nothing_on_either_route(&stack, "money-service retired two old top-ups").await;
+    starts_nothing_on_either_route(&stack, "it still retired two").await;
+
+    assert_eq!(stack.kept_of_the_retirement().await, before);
+    stack
+        .copied_by_the_release_before("old-1", "77", "SUCCEEDED")
+        .await;
+    stack
+        .copied_by_the_release_before("old-2", "77", "FAILED")
+        .await;
+    stack.certified_by_the_release_before(RETIRED_AS).await;
+    let certified = stack.kept_of_the_retirement().await;
+    starts_on_both_routes(&stack, "the release before certified their copy").await;
+    assert_eq!(stack.kept_of_the_retirement().await, certified);
+    stack.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_certification_of_the_release_before_is_left_as_it_is_and_opens_the_top_ups() {
+    let stack = Stack::start().await;
+    stack
+        .copied_by_the_release_before("old-1", "77", "SUCCEEDED")
+        .await;
+    stack.certified_by_the_release_before(RETIRED_AS).await;
+    stack.world.with(|script| {
+        script
+            .old_top_ups
+            .push(old_top_up("old-1", "77", "SUCCEEDED"))
+    });
+    let certified = stack.kept_of_the_retirement().await;
+
+    starts_on_both_routes(&stack, "the release before certified").await;
+
+    assert_eq!(stack.kept_of_the_retirement().await, certified);
+    assert_eq!(stack.asked_of_money_service().0, 0);
+    stack.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_database_that_keeps_a_retirement_starts_top_ups_whatever_money_service_says_of_its_own()
+{
+    let certified = Stack::start().await;
+    certified.certified_by_the_release_before(RETIRED_AS).await;
+    let adopted = Stack::start().await;
+    starts_on_both_routes(&adopted, "the retirement is kept").await;
+    let asked_to_keep_it = adopted.asked_of_money_service().0;
+    assert_eq!(asked_to_keep_it, 1);
+    let said_otherwise: [(&str, Scripted); 5] = [
+        (
+            "it does not answer",
+            Box::new(|script| script.old_top_ups_unanswered = true),
+        ),
+        (
+            "it names another retirement",
+            Box::new(|script| {
+                script.money_service_retired_as = Some(RETIRED_OTHERWISE_AS.to_owned())
+            }),
+        ),
+        (
+            "it did not retire them",
+            Box::new(|script| script.money_service_did_not_retire = true),
+        ),
+        (
+            "it has one running",
+            Box::new(|script| script.money_service_has_left.push(("running", 1))),
+        ),
+        (
+            "it retired an old top-up",
+            Box::new(|script| script.money_service_retired_old_top_ups = 1),
+        ),
+    ];
+
+    for (stack, asked_before) in [(&certified, 0), (&adopted, asked_to_keep_it)] {
+        let kept = stack.kept_of_the_retirement().await;
+        for (why, change) in &said_otherwise {
+            stack.world.with(|script| {
+                retired_and_drained(script);
+                change(script);
+            });
+
+            starts_on_both_routes(stack, why).await;
+            let restarted = stack.another_instance().await;
+            let (status, started) = asked(
+                &restarted.route,
+                &change_body(&new_request_id(), &new_member()),
+            )
+            .await;
+
+            assert_eq!(status, StatusCode::OK, "{why}: {started}");
+            assert_eq!(stack.kept_of_the_retirement().await, kept, "{why}");
         }
-    };
-    copied_within(true, "the copy did not finish").await;
+        assert_eq!(stack.asked_of_money_service().0, asked_before);
+    }
+    certified.stop().await;
+    adopted.stop().await;
+}
 
+#[tokio::test(flavor = "multi_thread")]
+async fn two_instances_that_read_the_retirement_at_once_keep_it_once() {
+    let stack = Stack::start().await;
+    let other = stack.another_instance().await;
     stack
         .world
-        .with(|script| script.money_service_has_work_left = 1);
-    copied_within(false, "the copy did not open again").await;
+        .with(|script| script.old_top_ups_answered_together = Some(Arc::new(Barrier::new(2))));
+    let (one, another) = (
+        change_body(&new_request_id(), &new_member()),
+        change_body(&new_request_id(), &new_member()),
+    );
 
+    let ((status, started), (also, started_too)) =
+        tokio::join!(asked(&stack.route, &one), asked(&other.route, &another));
+
+    assert_eq!(status, StatusCode::OK, "{started}");
+    assert_eq!(also, StatusCode::OK, "{started_too}");
+    let kept = stack.kept_of_the_retirement().await;
+    assert_eq!(kept["comparisons"].as_array().unwrap().len(), 1, "{kept}");
+    assert_eq!(kept["copy"]["retirement_id"], RETIRED_AS);
+    assert_eq!(kept["copy"]["revision"], 1);
+    assert_eq!(stack.sagas().await, 2);
+    stack.stop().await;
+}
+
+async fn asked_while_money_service_holds_its_answer(
+    stack: &Stack,
+) -> (
+    tokio::task::JoinHandle<(StatusCode, Value)>,
+    oneshot::Sender<()>,
+) {
+    let (read, was_read) = oneshot::channel();
+    let (send_on, sent_on) = oneshot::channel();
     stack
         .world
-        .with(|script| script.money_service_has_work_left = 0);
-    copied_within(true, "the copy did not finish again").await;
+        .with(|script| script.hold_the_next_page_of_old_top_ups = Some((read, sent_on)));
+    let (route, body) = (
+        stack.route.clone(),
+        change_body(&new_request_id(), &new_member()),
+    );
+    let asking = tokio::spawn(async move { asked(&route, &body).await });
+    was_read.await.unwrap();
+    (asking, send_on)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_the_release_before_wrote_while_the_retirement_was_read_is_seen_and_left_as_it_is() {
+    let certified_the_same = Stack::start().await;
+    let (asking, send_on) = asked_while_money_service_holds_its_answer(&certified_the_same).await;
+    certified_the_same
+        .certified_by_the_release_before(RETIRED_AS)
+        .await;
+    let certified = certified_the_same.kept_of_the_retirement().await;
+    send_on.send(()).unwrap();
+    let (status, started) = asking.await.unwrap();
+    assert_eq!(status, StatusCode::OK, "{started}");
+    assert_eq!(certified_the_same.kept_of_the_retirement().await, certified);
+    certified_the_same.stop().await;
+
+    let certified_another = Stack::start().await;
+    let (asking, send_on) = asked_while_money_service_holds_its_answer(&certified_another).await;
+    certified_another
+        .certified_by_the_release_before(RETIRED_OTHERWISE_AS)
+        .await;
+    let certified = certified_another.kept_of_the_retirement().await;
+    send_on.send(()).unwrap();
+    let (status, started) = asking.await.unwrap();
+    assert_eq!(status, StatusCode::OK, "{started}");
+    assert_eq!(certified_another.kept_of_the_retirement().await, certified);
+    assert_eq!(certified_another.sagas().await, 1);
+    certified_another.stop().await;
+
+    let copied = Stack::start().await;
+    let before = copied.kept_of_the_retirement().await;
+    let (asking, send_on) = asked_while_money_service_holds_its_answer(&copied).await;
+    copied
+        .copied_by_the_release_before("old-1", "77", "SUCCEEDED")
+        .await;
+    send_on.send(()).unwrap();
+    let (status, refused) = asking.await.unwrap();
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{refused}");
+    assert_eq!(copied.kept_of_the_retirement().await, before);
+    assert_eq!(copied.sagas().await, 0);
+    copied.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_id_of_a_top_up_money_service_started_answers_the_copy_and_asks_nobody() {
+    let stack = Stack::start().await;
+    let (request_id, member) = (new_request_id(), new_member());
+    stack
+        .copied_by_the_release_before(&request_id, &member, "SUCCEEDED")
+        .await;
+    stack.world.with(|script| {
+        script.old_top_ups_unanswered = true;
+        script.request_ids_unanswered = true;
+    });
+
+    for certified in [false, true] {
+        if certified {
+            stack.certified_by_the_release_before(RETIRED_AS).await;
+        }
+        let (status, repeated) = asked(&stack.route, &change_body(&request_id, &member)).await;
+        assert_eq!(status, StatusCode::OK, "{repeated}");
+        assert_eq!(repeated, change(&request_id, 1));
+        let (status, refused) = asked(
+            &stack.route,
+            &json!({"requestId": request_id, "targetMembershipId": member, "amount": AMOUNT + 1}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+        assert_eq!(refused["error"], "REQUEST_ID_REUSED");
+        let (status, refused) = posted(&stack.route, &top_up_body(&request_id, &member)).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+        assert_eq!(refused["error"], "REQUEST_ID_REUSED");
+        assert!(matches!(
+            stack.ordered(order(&request_id, &member)).await,
+            Err(StartError::RunByMoneyService)
+        ));
+    }
+
+    assert_eq!(stack.sagas().await, 0);
+    assert_eq!(stack.waiting_messages().await, 0);
+    assert_eq!(stack.asked_of_money_service(), (0, 0));
+    assert_eq!(
+        stack
+            .world
+            .with(|script| (script.registered_accounts_asked, script.charged)),
+        (0, 0)
+    );
+    assert!(stack.told.named(&request_id).is_empty());
+    stack.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_id_the_ledger_used_for_another_flow_is_refused_before_anything_is_charged() {
+    let stack = Stack::start().await;
+    let member = new_member();
+
+    for used in ["OTHER_CHANGE", "LEGACY_TOP_UP"] {
+        let request_id = new_request_id();
+        stack
+            .world
+            .with(|script| script.uses_of_request_ids.insert(request_id.clone(), used));
+        let (status, refused) = asked(&stack.route, &change_body(&request_id, &member)).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{used}: {refused}");
+        assert_eq!(refused["error"], "REQUEST_ID_REUSED", "{used}");
+        let (status, refused) = posted(&stack.route, &top_up_body(&request_id, &member)).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{used}: {refused}");
+        assert_eq!(refused["error"], "REQUEST_ID_REUSED", "{used}");
+    }
+
+    assert_eq!(stack.sagas().await, 0);
+    assert_eq!(stack.waiting_messages().await, 0);
+    assert_eq!(
+        stack
+            .world
+            .with(|script| (script.registered_accounts_asked, script.charged)),
+        (0, 0)
+    );
+    assert_eq!(listed(&stack.route, &member, "").await, json!([]));
+    stack.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_id_whose_use_the_ledger_does_not_settle_starts_nothing_until_it_does() {
+    let stack = Stack::start().await;
+    let (member, request_id) = (new_member(), new_request_id());
+    let (by_the_customer, between_services) = (
+        change_body(&request_id, &member),
+        top_up_body(&new_request_id(), &member),
+    );
+    let not_settled: [(&str, Scripted); 4] = [
+        ("UNKNOWN", Box::new(|_| ())),
+        ("CONTRADICTORY", Box::new(|_| ())),
+        ("A_USE_OF_A_LATER_RELEASE", Box::new(|_| ())),
+        (
+            "no answer",
+            Box::new(|script| script.request_ids_unanswered = true),
+        ),
+    ];
+
+    for (used, change) in &not_settled {
+        stack.world.with(|script| {
+            for body in [&by_the_customer, &between_services] {
+                script
+                    .uses_of_request_ids
+                    .insert(body["requestId"].as_str().unwrap().to_owned(), used);
+            }
+            change(script);
+        });
+        for (status, refused) in [
+            asked(&stack.route, &by_the_customer).await,
+            posted(&stack.route, &between_services).await,
+        ] {
+            assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{used}: {refused}");
+            assert_eq!(refused["error"], "OLD_TOP_UP_NOT_CONFIRMED", "{used}");
+        }
+        assert_eq!(stack.sagas().await, 0, "{used}");
+        assert_eq!(
+            stack
+                .world
+                .with(|script| (script.registered_accounts_asked, script.charged)),
+            (0, 0),
+            "{used}"
+        );
+    }
+
+    stack.world.with(|script| {
+        retired_and_drained(script);
+        script.uses_of_request_ids.insert(
+            between_services["requestId"].as_str().unwrap().to_owned(),
+            "WALLET_TOP_UP",
+        );
+    });
+    let (status, started) = asked(&stack.route, &by_the_customer).await;
+    assert_eq!(status, StatusCode::OK, "{started}");
+    let (status, started) = posted(&stack.route, &between_services).await;
+    assert_eq!(status, StatusCode::OK, "{started}");
+    assert_eq!(stack.sagas().await, 2);
+    stack.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_list_shows_the_copied_top_ups_with_the_new_ones_and_asks_money_service_nothing() {
+    let stack = Stack::start().await;
+    let member = new_member();
+    let copied = [
+        ("old-1", "SUCCEEDED"),
+        ("old-2", "FAILED"),
+        ("old-3", "ROLLBACK_UNCONFIRMED"),
+        ("old-4", "CHARGE_REFUSED_BUT_MOVED"),
+        ("old-5", "PENDING"),
+    ];
+    for (request_id, status) in copied {
+        stack
+            .copied_by_the_release_before(request_id, &member, status)
+            .await;
+    }
+    stack
+        .copied_by_the_release_before("old-of-another", &new_member(), "SUCCEEDED")
+        .await;
+    stack.world.with(|script| {
+        script.old_top_ups_unanswered = true;
+        script.request_ids_unanswered = true;
+    });
+    let mut expected: Vec<(String, String)> = copied
+        .iter()
+        .rev()
+        .map(|(request_id, status)| ((*request_id).to_owned(), (*status).to_owned()))
+        .collect();
+
+    for certified in [false, true] {
+        if certified {
+            stack.certified_by_the_release_before(RETIRED_AS).await;
+            stack.world.with(retired_and_drained);
+            let request_id = new_request_id();
+            let (status, started) = asked(&stack.route, &change_body(&request_id, &member)).await;
+            assert_eq!(status, StatusCode::OK, "{started}");
+            expected.insert(0, (request_id, "PENDING".to_owned()));
+        }
+        assert_eq!(
+            ids_and_statuses(&listed(&stack.route, &member, "").await),
+            expected
+        );
+        let first = listed(&stack.route, &member, "?size=4").await;
+        let next = first["nextBefore"].as_str().unwrap();
+        let second = listed(&stack.route, &member, &format!("?size=4&before={next}")).await;
+        let mut paged = ids_and_statuses(&first["topUps"]);
+        paged.extend(ids_and_statuses(&second["topUps"]));
+        assert_eq!(paged, expected);
+        assert_eq!(second["nextBefore"], Value::Null);
+    }
+
+    assert_eq!(stack.world.with(|script| script.old_top_ups_asked), 0);
+    stack.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_running_instance_asks_money_service_for_its_old_top_ups_only_when_a_top_up_comes() {
+    let stack = Stack::start().await;
+    let route = stack.running_instance().await;
+
+    sleep(Duration::from_secs(1)).await;
+    assert_eq!(stack.asked_of_money_service(), (0, 0));
+    assert_eq!(listed(&route, &new_member(), "").await, json!([]));
+    assert_eq!(stack.asked_of_money_service(), (0, 0));
+
+    let (status, started) = asked(&route, &change_body(&new_request_id(), &new_member())).await;
+
+    assert_eq!(status, StatusCode::OK, "{started}");
+    assert_eq!(stack.asked_of_money_service(), (1, 1));
     stack.stop().await;
 }

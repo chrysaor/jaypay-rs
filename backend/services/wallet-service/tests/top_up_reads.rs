@@ -122,11 +122,8 @@ impl Stack {
             timing: TIMING,
             deadline_attempts: 10,
             top_ups_open: true,
-            copy_old_top_ups_every: wallet_service::COPY_OLD_TOP_UPS_EVERY,
             approval: jaypay_common::approval::Tiers::new(100_000, 1_000_000, 1_000_000).unwrap(),
             approval_waits_at_most: Duration::from_secs(3600),
-            compare_the_handover_every: Duration::from_secs(3600),
-            confirm_a_difference_after: Duration::ZERO,
             ledger_pass: wallet_service::adapter::ledger_pass::PassTiming::default(),
         };
         let client = HttpClient::new(NAME, Metrics::default(), REQUEST_TIMEOUT).unwrap();

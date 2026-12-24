@@ -721,6 +721,9 @@ async fn the_facts_and_notices_of_today_and_the_top_ups_wallet_service_opened_do
         "INSERT INTO ledger_entry (entry_key, recorded_at) VALUES ('held:of-wallet-held', now()); \
          INSERT INTO ledger_line (entry_key, account_type, account_owner, amount) \
          VALUES ('held:of-wallet-held', 'BANK', '', 1000), ('held:of-wallet-held', 'RECHARGE_SUSPENSE', 'of-wallet-held', -1000)",
+        "INSERT INTO ledger_entry (entry_key, recorded_at) VALUES ('held:of-wallet-voided', now()); \
+         INSERT INTO ledger_line (entry_key, account_type, account_owner, amount) \
+         VALUES ('held:of-wallet-voided', 'BANK', '', 1000), ('held:of-wallet-voided', 'RECHARGE_SUSPENSE', 'of-wallet-voided', -1000)",
         "INSERT INTO outlast_saga (kind, id, state, version, ended_at) VALUES ('recharge', 'legacy-failed', '\"Failed\"', 1, now())",
         "INSERT INTO wallet_recharged_set_aside (message_id, request_id, membership_id, payload, attempts, sent_again_at) \
          VALUES (gen_random_uuid(), 'legacy-failed', '1', '{}', 3, now())",

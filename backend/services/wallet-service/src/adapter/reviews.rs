@@ -1128,7 +1128,7 @@ impl Reviews {
             }
         };
         let started = match within(self.money.one(request_id)).await {
-            Ok(asked) => Some(asked.top_up),
+            Ok(started) => Some(started),
             Err(failure) => {
                 warn!(request_id, %failure, "money-service did not answer about a top-up a person looks into");
                 None
@@ -1281,8 +1281,7 @@ impl Reviews {
         };
         let started = within(self.money.one(request_id))
             .await
-            .map_err(|failure| format!("{failure:?}"))?
-            .top_up;
+            .map_err(|failure| format!("{failure:?}"))?;
         Ok(match started {
             Some(top_up) if top_up.amount == amount => match top_up.status {
                 Listed::Succeeded => Owned::KeptByMoneyService(amount),

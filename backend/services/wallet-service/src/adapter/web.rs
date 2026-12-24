@@ -28,7 +28,8 @@ use super::{
     banking::BankingService,
     flow::Flow,
     history::{self, Known, Listed},
-    old_top_ups::{OldTopUps, UsedByMoneyService},
+    money::{MoneyService, Used},
+    retirement::Retirement,
     staff_routes::{self, Staff},
     top_up::{Begun, Failure, StartError, TopUp, TopUpOrder},
 };
@@ -49,7 +50,8 @@ pub struct TopUps {
     pub flow: Flow,
     pub steps: Option<Wake>,
     pub banking: BankingService,
-    pub old: OldTopUps,
+    pub retirement: Retirement,
+    pub money: MoneyService,
 }
 
 pub fn routes(top_ups: Arc<TopUps>) -> Router {
@@ -77,10 +79,6 @@ pub fn staff(staff: Arc<Staff>) -> Router {
         .route(
             "/wallet/reviews/{requestId}/ask-again",
             post(staff_routes::ask_again),
-        )
-        .route(
-            "/wallet/handover-comparisons",
-            get(staff_routes::comparisons).post(staff_routes::compare),
         )
         .route("/wallet/ledger-findings", get(staff_routes::findings))
         .route(
@@ -282,12 +280,10 @@ async fn started(
     let known = history::find(&top_ups.pool, &order.request_id)
         .await
         .map_err(not_read)?;
-    if known.is_none()
-        && used_by_money_service(top_ups, &order.request_id).await? != UsedByMoneyService::No
-    {
+    if known.is_none() && !free_to_start(top_ups, &order.request_id).await? {
         info!(
             request_id = order.request_id,
-            "A top-up was refused, because money-service used its requestId"
+            "A top-up was refused, because the ledger used its requestId for another flow"
         );
         return Err(reused());
     }
@@ -473,33 +469,19 @@ async fn started_from_the_registered_account(
     if !top_ups.open {
         return Err(not_open());
     }
-    let mut read_again = false;
     for _ in 0..LOOKS_AT_MOST {
         if let Some(known) = history::find(&top_ups.pool, &asked.request_id)
             .await
             .map_err(not_read)?
         {
-            if known.copied && !known.status.settled() && !read_again {
-                read_again = true;
-                match top_ups.old.used_by_money_service(&asked.request_id).await {
-                    Ok(_) => continue,
-                    Err(failure) => {
-                        warn!(request_id = asked.request_id, %failure, "money-service did not say how a top-up it started stands, so the repeat is answered as it was copied");
-                    }
-                }
-            }
             return repeated(&asked, known);
         }
-        match used_by_money_service(top_ups, &asked.request_id).await? {
-            UsedByMoneyService::ForATopUp => continue,
-            UsedByMoneyService::ForAnotherChange => {
-                info!(
-                    request_id = asked.request_id,
-                    "A top-up was refused, because money-service used its requestId for another change"
-                );
-                return Err(used_for_a_different_change());
-            }
-            UsedByMoneyService::No => {}
+        if !free_to_start(top_ups, &asked.request_id).await? {
+            info!(
+                request_id = asked.request_id,
+                "A top-up was refused, because the ledger used its requestId for another flow"
+            );
+            return Err(used_for_a_different_change());
         }
         if begun(top_ups, &asked).await? {
             return Ok(ChangeAnswer::of(
@@ -516,21 +498,29 @@ async fn started_from_the_registered_account(
     Err(Refused::Unavailable)
 }
 
-async fn used_by_money_service(
-    top_ups: &TopUps,
-    request_id: &str,
-) -> Result<UsedByMoneyService, Refused> {
-    top_ups
-        .old
-        .used_by_money_service(request_id)
-        .await
-        .map_err(|failure| {
-            warn!(request_id, %failure, "money-service did not say whether it used a requestId, so the top-up was not started");
-            not_confirmed(
+async fn free_to_start(top_ups: &TopUps, request_id: &str) -> Result<bool, Refused> {
+    if let Err(failure) = top_ups.retirement.confirmed().await {
+        if failure.needs_a_person() {
+            error!(request_id, %failure, "wallet-service starts no top-up until a person settles the retirement of the top-ups money-service started");
+        } else {
+            warn!(request_id, %failure, "The retirement of the top-ups money-service started was not confirmed, so the top-up was not started");
+        }
+        return Err(not_confirmed(
+            "OLD_TOP_UP_NOT_CONFIRMED",
+            "Whether the top-ups money-service started are retired could not be confirmed, so nothing changed. Send the same request again.",
+        ));
+    }
+    match top_ups.money.used(request_id).await {
+        Ok(Used::ByNothing | Used::ByATopUpOfWalletService) => Ok(true),
+        Ok(Used::ByAnotherFlow) => Ok(false),
+        Err(failure) => {
+            warn!(request_id, %failure, "money-service did not say whether the ledger used a requestId, so the top-up was not started");
+            Err(not_confirmed(
                 "OLD_TOP_UP_NOT_CONFIRMED",
-                "Whether money-service used this requestId could not be checked, so nothing changed. Send the same request again.",
-            )
-        })
+                "Whether the ledger used this requestId could not be checked, so nothing changed. Send the same request again.",
+            ))
+        }
+    }
 }
 
 fn used_for_a_different_change() -> Refused {
@@ -671,19 +661,6 @@ async fn top_ups_of_a_member(
     }
 }
 
-async fn read_from_money_service_until_copied(
-    top_ups: &TopUps,
-    member: &str,
-) -> Result<(), Refused> {
-    if top_ups.old.copied().await.map_err(not_read)? {
-        return Ok(());
-    }
-    if let Err(failure) = top_ups.old.read_those_of(member).await {
-        warn!(membership_id = member, %failure, "money-service did not list the top-ups it started for a member, so the list answers the top-ups wallet-service holds and may miss some that money-service started");
-    }
-    Ok(())
-}
-
 async fn listed(
     top_ups: &TopUps,
     headers: &HeaderMap,
@@ -698,7 +675,6 @@ async fn listed(
         ));
     }
     if sends_no_page(pairs) {
-        read_from_money_service_until_copied(top_ups, &member).await?;
         let found = history::of_member(&top_ups.pool, &member, None, TOP_UPS_SHOWN)
             .await
             .map_err(not_read)?;
@@ -708,9 +684,6 @@ async fn listed(
     }
     let page = HistoryPage::<String>::asked(pairs).map_err(Refused::Page)?;
     let before = page.before.clone().map(|mark| (mark.since, mark.id));
-    if before.is_none() {
-        read_from_money_service_until_copied(top_ups, &member).await?;
-    }
     let found = history::of_member(&top_ups.pool, &member, before, page.one_more())
         .await
         .map_err(not_read)?;
