@@ -75,6 +75,8 @@ async fn the_previous_writer_loses_cached_and_fresh_writes_and_its_unfinished_po
         "CREATE FUNCTION pg_temp.create_old_writer(text) RETURNS void LANGUAGE plpgsql AS $$
          BEGIN
              EXECUTE format('CREATE ROLE previous_money LOGIN PASSWORD %L', $1);
+         EXCEPTION WHEN OTHERS THEN
+             RAISE EXCEPTION 'Could not create the previous writer';
          END $$",
     )
     .execute(&mut admin)
@@ -84,10 +86,12 @@ async fn the_previous_writer_loses_cached_and_fresh_writes_and_its_unfinished_po
         .bind(&password)
         .execute(&mut admin)
         .await
+        .map_err(|error| code_of(&error))
         .unwrap();
     sqlx::raw_sql(
         "GRANT CONNECT ON DATABASE money TO previous_money;
          GRANT USAGE ON SCHEMA public TO previous_money;
+         GRANT INSERT ON payout_obligation, payout_reservation TO previous_money;
          GRANT money_service TO previous_money WITH INHERIT TRUE, SET FALSE",
     )
     .execute(&mut admin)
@@ -103,7 +107,7 @@ async fn the_previous_writer_loses_cached_and_fresh_writes_and_its_unfinished_po
         .await
         .unwrap();
 
-    sqlx::query("REVOKE INSERT ON ledger_entry, ledger_line, payout_obligation, payout_reservation FROM previous_money")
+    sqlx::query("REVOKE INSERT ON payout_obligation, payout_reservation FROM previous_money")
         .execute(&mut admin)
         .await
         .unwrap();
