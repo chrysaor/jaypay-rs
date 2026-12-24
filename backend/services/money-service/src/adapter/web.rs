@@ -7143,6 +7143,7 @@ async fn cash_starts(
     let answer = async {
         checkpoint_reader(&headers)?;
         let view = starts.view().await.map_err(|error| {
+            jaypay_common::database::noted(&error);
             tracing::warn!(%error, "The starts of the matching of the bank could not be read");
             Refused::Failed
         })?;

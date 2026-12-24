@@ -89,6 +89,7 @@ pub enum NotStarted {
 
 impl From<sqlx::Error> for NotStarted {
     fn from(error: sqlx::Error) -> Self {
+        jaypay_common::database::noted(&error);
         tracing::warn!(%error, "The store of the starts of the matching of the bank failed");
         Self::StoreFailed
     }
@@ -317,10 +318,15 @@ impl CashStarts {
                     pinned_through,
                     &self.watch,
                 );
+                let corrected_since = kept
+                    .as_ref()
+                    .zip(listed.as_ref())
+                    .is_some_and(|(kept, listed)| listed.issue.revision > kept.revision);
                 Some(StoppedAt::Corrected {
                     kept,
                     listed,
-                    new_start_day: new_start_day(day, current.first_day).filter(|_| taken),
+                    new_start_day: new_start_day(day, current.first_day)
+                        .filter(|_| taken && corrected_since),
                 })
             }
             (Some((StoppedFor::StartNotTheLedger, _)), _, Some(ledger)) => {
@@ -351,7 +357,7 @@ impl CashStarts {
         };
         timeout(self.a_step_takes_at_most, self.decided(asked, listed))
             .await
-            .unwrap_or(Err(NotStarted::StoreFailed))
+            .unwrap_or_else(|_| Err(sqlx::Error::PoolTimedOut.into()))
     }
 
     async fn decided(

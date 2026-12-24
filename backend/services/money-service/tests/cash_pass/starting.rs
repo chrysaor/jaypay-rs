@@ -1,3 +1,4 @@
+use jaypay_common::server::App;
 use money_service::{adapter::web, cash_starts};
 
 use super::*;
@@ -107,11 +108,13 @@ impl Books {
             QUICK,
         )
         .unwrap();
+        let served = App::with_database(
+            web::cash_start_routes(Arc::new(starts)),
+            Metrics::default(),
+            self.database.clone(),
+        );
         Desk {
-            service: format!(
-                "http://{}",
-                serve(web::cash_start_routes(Arc::new(starts))).await
-            ),
+            service: format!("http://{}", serve(served.service).await),
             client: reqwest::Client::new(),
         }
     }
@@ -358,6 +361,9 @@ async fn a_person_takes_the_bank_s_correction_of_the_start() {
             .await,
         2
     );
+    let view = desk.read().await;
+    assert_eq!(view["incomplete"]["reason"], CORRECTED);
+    assert_eq!(view["stopped"]["newStartDay"], Value::Null);
     assert_eq!(
         pass.turn().await.unwrap(),
         Some(Looked::Whole { pinned: 0 })
@@ -682,6 +688,92 @@ async fn two_people_starting_at_once_make_one_start() {
         ]
     );
     assert_eq!(books.starts().await.len(), 2);
+}
+
+#[tokio::test]
+async fn a_start_asked_while_the_pass_holds_its_row_is_told_to_ask_again() {
+    let (books, pass, desk) = Books::stopped_at_a_corrected(D2).await;
+    let owner = books.postgres.owner().await;
+    let mut held = owner.pool().begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM cash_pass FOR UPDATE")
+        .execute(&mut *held)
+        .await
+        .unwrap();
+    let body = asking(1, CORRECTED, D2, Some(&document(D2, 2)));
+    let asked_at = std::time::Instant::now();
+
+    let (status, answer) = desk.asks(&body).await;
+
+    assert_eq!(
+        (status, answer["error"].as_str()),
+        (StatusCode::SERVICE_UNAVAILABLE, Some("RECORD_BUSY")),
+        "{answer}"
+    );
+    assert!(asked_at.elapsed() < QUICK.a_step_takes_at_most);
+    assert_eq!(books.starts().await.len(), 1);
+
+    held.rollback().await.unwrap();
+    let (status, made) = desk.asks(&body).await;
+    assert_eq!(status, StatusCode::CREATED, "{made}");
+    assert_eq!(books.starts().await.len(), 2);
+    assert_eq!(
+        pass.turn().await.unwrap(),
+        Some(incomplete(1, Incomplete::ChainNotVerified, Some(D3)))
+    );
+}
+
+#[tokio::test]
+async fn a_look_that_ends_after_a_new_start_was_set_leaves_the_next_look_to_go_on() {
+    let (books, pass, desk) = Books::stopped_at_a_corrected(D2).await;
+    let pins = books.pins().await;
+    books.bank.forget_what_was_asked();
+    let let_go = books.bank.holds("issues".to_owned());
+    let looking = tokio::spawn(async move {
+        let looked = pass.turn().await.unwrap();
+        (pass, looked)
+    });
+    books.bank.is_asked("issues").await;
+    books.bank.state().held_at = None;
+
+    let (status, made) = desk
+        .asks(&asking(1, CORRECTED, D2, Some(&document(D2, 2))))
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{made}");
+    assert_eq!(
+        (&made["generation"], &made["statementDay"]),
+        (&json!(2), &json!(D1))
+    );
+    let_go.add_permits(100);
+
+    let (pass, looked) = tokio::time::timeout(Duration::from_secs(60), looking)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        looked,
+        Some(incomplete(0, Incomplete::FinalDayCorrected, Some(D2)))
+    );
+    assert_eq!(books.pins().await, pins);
+    assert_eq!(
+        books.state().await,
+        (Some(CORRECTED.to_owned()), Some(D2.to_owned()), true, false)
+    );
+    let view = desk.read().await;
+    assert_eq!(view["generation"], 2);
+    assert_eq!(view["stopped"]["newStartDay"], Value::Null);
+    desk.refuses(
+        &asking(2, CORRECTED, D2, Some(&document(D2, 2))),
+        StatusCode::CONFLICT,
+        "PASS_NOT_STOPPED_THERE",
+    )
+    .await;
+    assert_eq!(books.starts().await.len(), 2);
+
+    assert_eq!(
+        pass.turn().await.unwrap(),
+        Some(incomplete(1, Incomplete::ChainNotVerified, Some(D3)))
+    );
+    assert_eq!(books.pinned_under(2).await, [(D2.to_owned(), 2)]);
 }
 
 #[tokio::test]

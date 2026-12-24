@@ -9,8 +9,26 @@ use money_service::{
         },
     },
 };
-use sqlx::PgPool;
+use sqlx::{Connection, PgConnection, PgPool};
 use time::{Date, Month};
+
+const A_START_WITHOUT_ITS_BASIS: &str = "\
+SET session_replication_role = replica; \
+INSERT INTO cash_genesis (generation, account, currency, source, statement_day, revision, document, \
+  digest, bank_close, listed_at, basis_id, ledger_cut_off, ledger_watermark, ledger_balance, walk_from) \
+VALUES (1, 'settlement', 'KRW', 'bank', '2025-12-31', 1, 'prior-close', sha256('prior-close'), 0, \
+  now(), 1, now(), '5'::xid8, 0, '5'::xid8); \
+SET session_replication_role = origin";
+
+async fn started() -> Postgres {
+    let postgres = Postgres::start().await;
+    let mut owner = PgConnection::connect(&postgres.owner_url).await.unwrap();
+    sqlx::raw_sql(A_START_WITHOUT_ITS_BASIS)
+        .execute(&mut owner)
+        .await
+        .unwrap();
+    postgres
+}
 
 async fn posting(pool: &PgPool, key: &str, amount: i64) -> Expected {
     let mut tx = pool.begin().await.unwrap();
@@ -126,8 +144,8 @@ async fn pinned(pool: &PgPool, issued: &Issued) -> [u8; 32] {
     let id = &issued.statement.id;
     sqlx::query(
         "INSERT INTO cash_statement_pin (account, currency, statement_day, revision, source, document, \
-         digest, opening_balance, closing_balance, line_count, listed_at) \
-         VALUES ($1, $2, $3, $4, 'bank', $5, $6, $7, $8, $9, now()) ON CONFLICT DO NOTHING",
+         digest, opening_balance, closing_balance, line_count, listed_at, generation) \
+         VALUES ($1, $2, $3, $4, 'bank', $5, $6, $7, $8, $9, now(), 1) ON CONFLICT DO NOTHING",
     )
     .bind(&id.account)
     .bind(&id.currency)
@@ -154,7 +172,7 @@ async fn pinned(pool: &PgPool, issued: &Issued) -> [u8; 32] {
 
 #[tokio::test]
 async fn a_repeated_allocation_is_recorded_once_and_a_revision_cannot_spend_the_line_again() {
-    let postgres = Postgres::start().await;
+    let postgres = started().await;
     let database = postgres.database().await;
     let pool = database.pool();
     let one = [posting(pool, "one", 100).await];
@@ -174,7 +192,7 @@ async fn a_repeated_allocation_is_recorded_once_and_a_revision_cannot_spend_the_
 
 #[tokio::test]
 async fn two_independent_requests_cannot_take_the_same_bank_posting() {
-    let postgres = Postgres::start().await;
+    let postgres = started().await;
     let a = postgres.database().await;
     let b = postgres.database().await;
     let original = [posting(a.pool(), "shared", 700).await];
@@ -199,7 +217,7 @@ async fn two_independent_requests_cannot_take_the_same_bank_posting() {
 
 #[tokio::test]
 async fn losing_the_last_member_of_a_batch_releases_the_first_and_its_bank_transaction() {
-    let postgres = Postgres::start().await;
+    let postgres = started().await;
     let database = postgres.database().await;
     let pool = database.pool();
     let mut batch = [
@@ -218,7 +236,7 @@ async fn losing_the_last_member_of_a_batch_releases_the_first_and_its_bank_trans
 
 #[tokio::test]
 async fn an_expected_movement_must_match_the_actual_bank_line_before_it_can_be_consumed() {
-    let postgres = Postgres::start().await;
+    let postgres = started().await;
     let database = postgres.database().await;
     let pool = database.pool();
     let mut one = [posting(pool, "entry", 100).await];
@@ -244,7 +262,7 @@ async fn an_expected_movement_must_match_the_actual_bank_line_before_it_can_be_c
 
 #[tokio::test]
 async fn a_different_posting_cannot_consume_a_movement_again() {
-    let postgres = Postgres::start().await;
+    let postgres = started().await;
     let database = postgres.database().await;
     let pool = database.pool();
     let first = [posting(pool, "one", 100).await];
@@ -259,7 +277,7 @@ async fn a_different_posting_cannot_consume_a_movement_again() {
 
 #[tokio::test]
 async fn a_batch_replay_compares_each_bank_line_even_if_the_total_is_unchanged() {
-    let postgres = Postgres::start().await;
+    let postgres = started().await;
     let database = postgres.database().await;
     let pool = database.pool();
     let one = [posting(pool, "one", -300).await];
@@ -282,7 +300,7 @@ async fn a_batch_replay_compares_each_bank_line_even_if_the_total_is_unchanged()
 
 #[tokio::test]
 async fn a_late_replica_cannot_allocate_a_new_request_from_an_older_statement() {
-    let postgres = Postgres::start().await;
+    let postgres = started().await;
     let current = postgres.database().await;
     let late = postgres.database().await;
     let newer = [posting(current.pool(), "newer", 100).await];
@@ -329,7 +347,7 @@ async fn blocked_by(pool: &PgPool, blocker: i32) -> i32 {
 
 #[tokio::test]
 async fn an_overlapping_older_statement_waits_for_the_newer_allocation_to_commit() {
-    let postgres = Postgres::start().await;
+    let postgres = started().await;
     let observer = postgres.database().await;
     let current = postgres.database().await;
     let late = postgres.database().await;
