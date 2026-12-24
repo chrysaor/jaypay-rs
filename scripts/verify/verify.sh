@@ -201,6 +201,27 @@ step_render() {
     mkdir -p "$out/cluster" && cp deploy/cluster/*.yaml "$out/cluster/"
 }
 
+kubernetes_schemas() {
+  local out=$1 schemas=$2 kept=${INSTALL_CACHE:-$root/build/install}/kubernetes-schemas-$KUBERNETES_VERSION used schema status attempt
+  mkdir -p "$kept" && scripts/verify/pull-image.sh "$KUBECONFORM_IMAGE" && used=$(mktemp -d "$kept.XXXXXX") || return
+  for attempt in 1 2 3 4 5; do
+    cp -R "$kept/." "$used/" || return
+    status=0
+    docker run --rm --user "$(id -u):$(id -g)" -v "$root/$out:/rendered:ro" -v "$root/$schemas:/schemas:ro" -v "$used:/kept" "$KUBECONFORM_IMAGE" \
+      -strict -summary -cache /kept -kubernetes-version "$KUBERNETES_VERSION" -ignore-filename-pattern '\.json$' -skip CustomResourceDefinition \
+      -schema-location '/schemas/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json' -schema-location default /rendered >"$used.txt" 2>&1 || status=$?
+    for schema in "$used"/*; do
+      [ ! -f "$schema" ] || mv -f "$schema" "$kept/" || return
+    done
+    [ "$status" != 0 ] && [ "$attempt" != 5 ] && grep -q 'failed downloading schema' "$used.txt" || break
+    echo "verify: a schema of Kubernetes was not downloaded, attempt $attempt of 5" >&2
+    sleep $((attempt * 10))
+  done
+  cat "$used.txt"
+  rm -rf "$used" "$used.txt"
+  return "$status"
+}
+
 step_charts() {
   local out=build/charts schemas=build/install/schemas
   rm -rf "$schemas" && step_render &&
@@ -208,10 +229,7 @@ step_charts() {
     python3 scripts/verify/crd-schemas.py "$out/envoy-gateway.json" "$schemas" &&
     python3 scripts/verify/crd-schemas.py "$out/external-secrets.json" "$schemas" &&
     python3 scripts/verify/crd-schemas.py "$out/kyverno-cluster.json" "$schemas" &&
-    scripts/verify/pull-image.sh "$KUBECONFORM_IMAGE" &&
-    docker run --rm -v "$root/$out:/rendered:ro" -v "$root/$schemas:/schemas:ro" "$KUBECONFORM_IMAGE" \
-      -strict -summary -kubernetes-version "$KUBERNETES_VERSION" -ignore-filename-pattern '\.json$' -skip CustomResourceDefinition \
-      -schema-location default -schema-location '/schemas/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json' /rendered &&
+    kubernetes_schemas "$out" "$schemas" &&
     python3 scripts/verify/check-deploy.py . "$out" &&
     python3 scripts/verify/check-collector-logs.py . "$out" &&
     scripts/verify/pull-image.sh "$ARGOCD_IMAGE" &&
