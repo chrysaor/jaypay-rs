@@ -55,7 +55,7 @@ const LISTINGS: [Listing; 10] = [
     Listing {
         list: "/settlement/approvals",
         export: "/settlement/approvals/export",
-        rows_under: None,
+        rows_under: Some("approvals"),
         role: OPERATOR,
     },
     Listing {

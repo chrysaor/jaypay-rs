@@ -372,9 +372,9 @@ async fn a_request_is_refused_by_another_or_cancelled_by_its_requester_and_each_
 
     let (status, listed) = money.get("/money/approvals?status=REFUSED").await;
     assert_eq!(status, StatusCode::OK, "{listed}");
-    assert_eq!(listed.as_array().unwrap().len(), 1, "{listed}");
+    assert_eq!(listed["approvals"].as_array().unwrap().len(), 1, "{listed}");
     let (_, open) = money.get("/money/approvals").await;
-    assert_eq!(open, json!([]));
+    assert_eq!(open, json!({ "approvals": [], "nextBefore": null }));
     assert_eq!(adjustments(&money).await, 0);
     let changed = sqlx::query("UPDATE approval_decision SET staff = 'someone-else'")
         .execute(money.owner.pool())
@@ -407,7 +407,7 @@ async fn a_request_that_waits_longer_than_allowed_expires_and_is_counted_while_i
     money.approvals.sweep().await.unwrap();
 
     let (_, expired) = money.get("/money/approvals?status=EXPIRED").await;
-    assert_eq!(expired[0]["approvalId"], id, "{expired}");
+    assert_eq!(expired["approvals"][0]["approvalId"], id, "{expired}");
     let (status, _) = decide(&money, LEE, &json!(id), "approve").await;
     assert_eq!(status, StatusCode::CONFLICT);
     let metrics = money.metrics().await;
@@ -463,14 +463,14 @@ async fn an_approval_whose_process_dies_before_the_adjustment_is_carried_out_by_
     assert!(died.is_err(), "{died:?}");
 
     let (_, approved) = money.get("/money/approvals?status=APPROVED").await;
-    assert_eq!(approved[0]["approvalId"], id, "{approved}");
+    assert_eq!(approved["approvals"][0]["approvalId"], id, "{approved}");
     assert_eq!(adjustments(&money).await, 0);
     fail_parallel::remove(money.settings.failpoints.clone(), APPROVAL_BEFORE_CARRY_OUT);
     money.approvals.sweep().await.unwrap();
     money.approvals.sweep().await.unwrap();
     assert_eq!(adjustments(&money).await, 1);
     let (_, carried) = money.get("/money/approvals?status=CARRIED_OUT").await;
-    assert_eq!(carried[0]["approvalId"], id, "{carried}");
+    assert_eq!(carried["approvals"][0]["approvalId"], id, "{carried}");
 }
 
 #[tokio::test]

@@ -915,16 +915,12 @@ async fn list<C: CarryOut>(
     State(approvals): State<Arc<Approvals<C>>>,
     Query(pairs): Query<Vec<(String, String)>>,
 ) -> Response {
-    let page = if paging::sends_no_page(&pairs) {
-        None
-    } else {
-        match Page::asked(&pairs) {
-            Ok(_) if pairs.iter().any(|(key, _)| key == "after") => {
-                return paging::INVALID_PAGE.answer(StatusCode::BAD_REQUEST);
-            }
-            Ok(page) => Some(page),
-            Err(refused) => return *refused,
-        }
+    if pairs.iter().any(|(key, _)| key == "after") {
+        return paging::INVALID_PAGE.answer(StatusCode::BAD_REQUEST);
+    }
+    let page = match Page::asked(&pairs) {
+        Ok(page) => page,
+        Err(refused) => return *refused,
     };
     let status = pairs
         .iter()
@@ -943,32 +939,22 @@ async fn list<C: CarryOut>(
             }
         },
     };
-    let found = match page {
-        None => approvals.book.listed(&statuses).await,
-        Some(page) => {
-            approvals
-                .book
-                .listed_before(&statuses, page.before, page.one_more())
-                .await
-        }
-    };
+    let found = approvals
+        .book
+        .listed_before(&statuses, page.before, page.one_more())
+        .await;
     let Ok(requests) = found else {
         return default_error(StatusCode::INTERNAL_SERVER_ERROR, "approvals");
     };
     if let Ok(counts) = approvals.book.counts().await {
         approvals.gauges.report(counts);
     }
-    match page {
-        None => Json(requests.iter().map(ApprovalView::from).collect::<Vec<_>>()).into_response(),
-        Some(page) => {
-            let listed = page.cut(requests, |request| request.id);
-            Json(ApprovalPage {
-                approvals: listed.items.iter().map(ApprovalView::from).collect(),
-                next_before: listed.next_before,
-            })
-            .into_response()
-        }
-    }
+    let listed = page.cut(requests, |request| request.id);
+    Json(ApprovalPage {
+        approvals: listed.items.iter().map(ApprovalView::from).collect(),
+        next_before: listed.next_before,
+    })
+    .into_response()
 }
 
 async fn decided<C: CarryOut>(
