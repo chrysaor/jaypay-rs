@@ -70,7 +70,7 @@ async fn payout(money: &Money, paid: &Paid, owed: i64) -> (StatusCode, Value) {
 async fn refund(money: &Money, paid: &Paid, amount: i64) {
     let (status, body) = money
         .post_json(
-            "/ledger/refunds",
+            "/ledger/refund-decisions",
             &json!({
                 "paymentId": paid.payment_id,
                 "refundId": new_member(),
@@ -905,7 +905,7 @@ async fn offset_payout(money: &Money, offset: i64) -> PayoutObligation {
     assert_eq!(payout(money, &first, PRICE).await.0, StatusCode::OK);
     let (status, response) = money
         .post_json(
-            "/ledger/refunds",
+            "/ledger/refund-decisions",
             &json!({
                 "paymentId": first.payment_id, "refundId": new_member(),
                 "debitRequestId": first.debit, "payerId": first.payer,
