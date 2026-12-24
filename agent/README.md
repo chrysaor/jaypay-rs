@@ -1,5 +1,7 @@
 # Wallet review search exercise
 
+English · [日本語](ja/README.md) · [Korean](ko/README.md)
+
 A runbook author can check which sections a literal error or state code finds before trying a model. This local exercise reads four sections at compile time. It returns paths into this checkout. It cannot see a transaction, execute an action, publish an article or generate an answer.
 
 ## Try a question
@@ -11,7 +13,15 @@ make knowledge
 printf '%s\n' 'Can I resolve a wallet review with refundSafety UNKNOWN?' 'UNKNOWN' 'REFUND_EVIDENCE_CONFLICTS' | make -s knowledge-search
 ```
 
-Use synthetic questions only. The first line should find the [review procedure](../docs/runbooks/wallet-top-ups.md#a-top-up-waits-for-a-person) and the [state table](../docs/flow-states.md#review-of-a-top-up-of-wallet-service). Open both and compare what a person can do with what the API will refuse. The second lacks the field name and finds nothing. The third points to the [conflict procedure](../docs/runbooks/wallet-top-ups.md#the-answers-of-the-bank-about-a-refund-conflict) and the state table. An [unfinished action](../docs/runbooks/wallet-top-ups.md#an-action-on-a-review-was-not-finished) has its own procedure.
+Use synthetic questions only. Try these three questions in order. The linked procedures are in English.
+
+```text
+Can I resolve a wallet review with refundSafety UNKNOWN?
+What does UNKNOWN mean?
+What does REFUND_EVIDENCE_CONFLICTS mean?
+```
+
+The first line should find the [review procedure](../docs/runbooks/wallet-top-ups.md#a-top-up-waits-for-a-person) and the [state table](../docs/flow-states.md#review-of-a-top-up-of-wallet-service). Open both and compare what a person can do with what the API will refuse. The second lacks the field name and finds nothing. The third points to the [conflict procedure](../docs/runbooks/wallet-top-ups.md#the-answers-of-the-bank-about-a-refund-conflict) and the state table. An [unfinished action](../docs/runbooks/wallet-top-ups.md#an-action-on-a-review-was-not-finished) has its own procedure.
 
 ## Prepare a FAQ for review
 

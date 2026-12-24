@@ -67,4 +67,4 @@ Change the approach after it failed twice. After three approaches failed, stop a
 
 ## Language
 
-Code, commit messages, PR descriptions and docs in this repository are written in English. The one exception is the translations of the architecture views in `docs/architecture/ko/` and `docs/architecture/ja/`.
+Code, commit messages, PR descriptions and docs in this repository are written in English. Translate architecture views in `docs/architecture/ko/` and `docs/architecture/ja/`. Write agent guides in English first, then Japanese and Korean. Keep their Markdown translations directly in `agent/ja/` and `agent/ko/` respectively.

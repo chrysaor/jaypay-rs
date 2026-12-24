@@ -185,3 +185,25 @@ mod evaluation {
         assert!(covered >= 12);
     }
 }
+
+#[test]
+fn translated_examples_find_the_same_sources() {
+    for guide in [
+        include_str!("../README.md"),
+        include_str!("../ja/README.md"),
+        include_str!("../ko/README.md"),
+    ] {
+        let examples = guide
+            .split_once("```text\n")
+            .unwrap()
+            .1
+            .split_once("\n```")
+            .unwrap()
+            .0;
+        let results: Vec<_> = examples.lines().map(search).collect();
+        assert_eq!(
+            results,
+            [vec![REVIEW, STATES], vec![], vec![CONFLICT, STATES]]
+        );
+    }
+}

@@ -264,6 +264,15 @@ dir=$(copy_repo english-japanese-view)
 printf '\xed\x95\x9c\xea\xb8\x80\n' >>"$dir/docs/architecture/ja/system.md"
 expect english fail "$dir" "docs/architecture/ja/system.md"
 
+dir=$(copy_repo english-agent)
+mkdir -p "$dir/agent/ko" "$dir/agent/ja"
+printf '\xed\x95\x9c\xea\xb8\x80\n' >"$dir/agent/ko/README.md"
+expect english pass "$dir" ""
+cp "$dir/agent/ko/README.md" "$dir/agent/ko/main.rs"
+expect english fail "$dir" "agent/ko/main.rs"
+mv "$dir/agent/ko/main.rs" "$dir/agent/ja/README.md"
+expect english fail "$dir" "agent/ja/README.md"
+
 dir=$(copy_repo english-jamo)
 printf '\xe3\x85\x8e\xe3\x85\x8f\n' >"$dir/docs/planted-jamo.md"
 expect english fail "$dir" planted-jamo.md
