@@ -60,7 +60,6 @@ pub fn settings(membership: Url) -> Settings {
         tiers: Tiers::new(100_000, 1_000_000, 1_000_000).unwrap(),
         approval_waits_at_most: Duration::from_secs(7 * 24 * 60 * 60),
         holds_open: true,
-        top_ups_open: true,
         starts_top_ups: true,
         compares_bank_balances: true,
         failpoints: Arc::default(),

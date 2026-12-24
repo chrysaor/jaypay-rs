@@ -201,7 +201,6 @@ pub struct Settings {
     pub tiers: Tiers,
     pub approval_waits_at_most: Duration,
     pub holds_open: bool,
-    pub top_ups_open: bool,
     pub starts_top_ups: bool,
     pub compares_bank_balances: bool,
     #[cfg(feature = "failpoints")]
@@ -222,7 +221,6 @@ impl Settings {
                 APPROVAL_WAITS_AT_MOST_SECONDS,
             )?)),
             holds_open: config::switch("LEDGER_HOLDS_OPEN")?,
-            top_ups_open: config::switch("LEDGER_TOP_UPS_OPEN")?,
             starts_top_ups: !config::switch("MONEY_TOP_UPS_CLOSED")?,
             compares_bank_balances: config::switch_on_unless_false("BANK_BALANCE_COMPARISON")?,
             #[cfg(feature = "failpoints")]
@@ -696,10 +694,7 @@ pub fn router(
     let defects = money.store().pool().clone();
     let tiers = settings.tiers;
     web::routes(money.clone())
-        .merge(web::top_up_routes(Arc::new(web::TopUps {
-            money: money.clone(),
-            open: settings.top_ups_open,
-        })))
+        .merge(web::top_up_routes(money.clone()))
         .merge(web::hold_routes(Arc::new(web::Holds {
             pool: money.store().pool().clone(),
             open: settings.holds_open,
