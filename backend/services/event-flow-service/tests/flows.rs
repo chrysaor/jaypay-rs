@@ -155,7 +155,7 @@ async fn keeps_the_steps_of_a_remittance_in_the_order_of_its_flow_when_the_clock
     );
     assert_eq!(flow["lastStep"], "RECEIVER_CREDITED");
     let (_, listed) = flows.get("/flows?flowType=REMITTANCE").await;
-    let listed = listed
+    let listed = listed["flows"]
         .as_array()
         .unwrap()
         .iter()
@@ -287,8 +287,8 @@ async fn lists_the_newest_flows_first_and_filters_them_by_status() {
     assert!(failed.contains(&newer));
     assert!(!failed.contains(&older));
     let (_, all) = flows.get("/flows").await;
-    assert!(all[0].get("steps").is_none());
-    assert!(all[0]["stepCount"].as_i64().unwrap() > 0);
+    assert!(all["flows"][0].get("steps").is_none());
+    assert!(all["flows"][0]["stepCount"].as_i64().unwrap() > 0);
 }
 
 #[tokio::test]
@@ -348,16 +348,13 @@ async fn pages_the_flows_a_search_finds_newest_first_before_a_mark_that_tells_fl
     assert_eq!(page_ids(&shouted), ids, "{shouted}");
     let (_, by_member) = flows.get(&format!("/flows?size=50&q={member_id}")).await;
     assert_eq!(page_ids(&by_member).len(), 1, "{by_member}");
-    let (_, whole) = flows.get("/flows").await;
-    assert!(whole.is_array(), "{whole}");
     let (_, searched) = flows.get(&format!("/flows?q={search}")).await;
-    let searched_ids: Vec<&str> = searched
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|flow| flow["flowId"].as_str().unwrap())
-        .collect();
-    assert_eq!(searched_ids, ids, "{searched}");
+    assert_eq!(page_ids(&searched), ids, "{searched}");
+    assert_eq!(
+        searched["nextBefore"],
+        serde_json::Value::Null,
+        "{searched}"
+    );
     for refused in ["?size=0", "?before=x", "?size=2&size=3", "?after=1"] {
         let (code, body) = flows.get(&format!("/flows{refused}")).await;
         assert_eq!(code, StatusCode::BAD_REQUEST, "{refused} {body}");
@@ -666,7 +663,7 @@ async fn filters_the_list_by_type_and_by_type_and_status_together() {
     assert!(in_order(&payment_ids, &refused, &paid));
     assert!(!payment_ids.contains(&recharge_id));
     assert!(
-        payments
+        payments["flows"]
             .as_array()
             .unwrap()
             .iter()
@@ -811,7 +808,7 @@ async fn answers_every_field_in_one_order_and_its_instants_to_the_microsecond() 
     assert_eq!(
         listed,
         format!(
-            r#"[{{"flowType":"PAYMENT","flowId":"{id}","status":"FAILED","membershipId":"7","amount":-5,"startedAt":"2026-11-26T01:00:00.123456Z","updatedAt":"2026-11-26T01:00:00.123457Z","lastStep":"PAYER_DEBITED","failedStep":"PAYMENT_REQUESTED","stepCount":2}}]"#
+            r#"{{"flows":[{{"flowType":"PAYMENT","flowId":"{id}","status":"FAILED","membershipId":"7","amount":-5,"startedAt":"2026-11-26T01:00:00.123456Z","updatedAt":"2026-11-26T01:00:00.123457Z","lastStep":"PAYER_DEBITED","failedStep":"PAYMENT_REQUESTED","stepCount":2}}],"nextBefore":null}}"#
         )
     );
 }
@@ -942,7 +939,7 @@ async fn records_each_step_once_and_sums_up_every_step_when_copies_and_steps_of_
     assert!(delivered.iter().all(Result::is_ok));
     assert_eq!(flows.rows("SELECT count(*) FROM flow_step").await, 150);
     let (_, listed) = flows.get("/flows").await;
-    let listed = listed.as_array().unwrap();
+    let listed = listed["flows"].as_array().unwrap();
     assert_eq!(listed.len(), 30);
     for flow in listed {
         assert_eq!(flow["stepCount"], 5, "{flow}");
@@ -1011,7 +1008,7 @@ async fn asks_for_the_record_again_while_the_database_is_down_and_tells_a_reader
 }
 
 #[tokio::test]
-async fn lists_at_most_fifty_flows() {
+async fn a_request_without_a_page_gets_the_newest_fifty_flows_and_the_mark_of_the_next_page() {
     let flows = EventFlow::start().await;
     for minute in 0..51 {
         flows
@@ -1026,9 +1023,14 @@ async fn lists_at_most_fifty_flows() {
             .await;
     }
 
-    let (_, listed) = flows.get("/flows").await;
-    let listed = listed.as_array().unwrap();
+    let (_, first) = flows.get("/flows").await;
+    let mark = first["nextBefore"].as_str().unwrap();
+    let (_, second) = flows.get(&format!("/flows?before={mark}")).await;
+    let listed = first["flows"].as_array().unwrap();
     assert_eq!(listed.len(), 50);
     assert_eq!(listed[0]["startedAt"], "2026-11-26T01:50:00Z");
     assert_eq!(listed[49]["startedAt"], "2026-11-26T01:01:00Z");
+    assert_eq!(second["flows"].as_array().unwrap().len(), 1, "{second}");
+    assert_eq!(second["flows"][0]["startedAt"], "2026-11-26T01:00:00Z");
+    assert_eq!(second["nextBefore"], serde_json::Value::Null, "{second}");
 }

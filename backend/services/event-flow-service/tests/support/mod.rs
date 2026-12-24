@@ -289,7 +289,8 @@ pub fn steps(flow: &Value) -> Vec<String> {
 }
 
 pub fn flow_ids(body: &Value) -> Vec<String> {
-    body.as_array()
+    body["flows"]
+        .as_array()
         .unwrap()
         .iter()
         .map(|flow| flow["flowId"].as_str().unwrap().to_owned())
