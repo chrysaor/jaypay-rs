@@ -80,7 +80,7 @@ impl Sent {
             )
             .await;
         assert_eq!(status, StatusCode::OK, "{body}");
-        body.as_array().unwrap().clone()
+        body["reviews"].as_array().unwrap().clone()
     }
 
     async fn close_refused_refund(&self) -> (StatusCode, Value) {
