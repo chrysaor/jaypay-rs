@@ -25,7 +25,7 @@ use banking_service::{
 use jaypay_common::database::Database;
 use money_service::adapter::payout_reservation::{Grant, Prepared, grant};
 use money_service::adapter::payout_reservation::{
-    confirm_movement, record_return, release_cancelled,
+    confirm_movement, confirmed_movement, record_return, release_cancelled,
 };
 
 async fn bound(money: &Money, mut payout: PayoutObligation) -> PayoutObligation {
@@ -750,6 +750,13 @@ async fn movement_proof_releases_only_outstanding_usage_once() {
         .await
         .unwrap()
         .unwrap();
+    let confirmation = format!("confirmed:{}", payout.entry_key);
+    assert!(
+        confirmed_movement(&mut db.pool().acquire().await.unwrap(), &confirmation)
+            .await
+            .unwrap()
+            .is_none()
+    );
     assert!(
         !confirm_movement(db, &payout, &proof, &verifier, &HeaderMap::new())
             .await
@@ -798,6 +805,12 @@ async fn movement_proof_releases_only_outstanding_usage_once() {
         .await
         .unwrap();
     assert_eq!(count, 0);
+    assert!(
+        confirmed_movement(&mut db.pool().acquire().await.unwrap(), &confirmation)
+            .await
+            .unwrap()
+            .is_none()
+    );
 
     let peer = money.postgres.database().await;
     let (first, duplicate) = overlap(
@@ -819,6 +832,31 @@ async fn movement_proof_releases_only_outstanding_usage_once() {
             .await
             .unwrap()
     );
+    {
+        let mut reader = restarted.pool().acquire().await.unwrap();
+        let linked = confirmed_movement(&mut reader, &confirmation)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(linked.payment_id, original.payment_id);
+        assert_eq!(linked.merchant_id, original.merchant_id);
+        assert_eq!(linked.account_id, original.account_id);
+        assert_eq!(linked.attempt_key, original.attempt_key);
+        assert_eq!(linked.amount, original.amount);
+        assert_eq!(linked.currency, original.currency);
+        assert_eq!(linked.transaction_number, proof.transaction_number());
+        for wrong in [
+            payout.entry_key.clone(),
+            format!("confirmed:{}", next.entry_key),
+        ] {
+            assert!(
+                confirmed_movement(&mut reader, &wrong)
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+        }
+    }
     assert_eq!(legacy().await.0, super::StatusCode::CONFLICT);
     assert_eq!(
         grant(
@@ -1264,6 +1302,13 @@ async fn payout_return_reverses_only_the_confirmed_net_once() {
         .unwrap();
     assert_eq!(count, 0);
     let command = confirmation_record(db, &payout).await;
+    let confirmation = format!("confirmed:{}", payout.entry_key);
+    let linked = confirmed_movement(&mut db.pool().acquire().await.unwrap(), &confirmation)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(linked.amount, payout.owed - payout.offset);
+    assert_eq!(linked.transaction_number, movement.transaction_number());
     assert!(
         !record_return(db, &payout, &proof, &verifier, &HeaderMap::new())
             .await
@@ -1332,6 +1377,15 @@ async fn payout_return_reverses_only_the_confirmed_net_once() {
             .unwrap()
     );
     assert_eq!(command, confirmation_record(&restarted, &payout).await);
+    assert!(
+        confirmed_movement(
+            &mut restarted.pool().acquire().await.unwrap(),
+            &confirmation
+        )
+        .await
+        .unwrap()
+        .is_none()
+    );
     let rows: Vec<(String,String,i64)>=sqlx::query_as(
         "SELECT account_type,account_owner,amount FROM ledger_line WHERE entry_key=$1 ORDER BY account_type")
         .bind(&returned).fetch_all(restarted.pool()).await.unwrap();

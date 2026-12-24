@@ -241,6 +241,61 @@ pub async fn release_cancelled(
     Ok(inserted.rows_affected() == 1)
 }
 
+#[derive(FromRow)]
+pub struct ConfirmedMovement {
+    pub payment_id: i64,
+    pub merchant_id: i64,
+    pub account_id: i64,
+    pub attempt_key: String,
+    pub amount: i64,
+    pub currency: String,
+    pub transaction_number: i64,
+}
+
+pub async fn confirmed_movement(
+    db: &mut PgConnection,
+    confirmation_entry_key: &str,
+) -> Result<Option<ConfirmedMovement>, sqlx::Error> {
+    let Some(payout_key) = confirmation_entry_key.strip_prefix("confirmed:") else {
+        return Ok(None);
+    };
+    let Some(payment_id) = crate::domain::Entry::payment_of_the_payout(payout_key) else {
+        return Ok(None);
+    };
+    sqlx::query_as(
+        "SELECT r.payment_id, r.merchant_id, r.account_id, r.attempt_key,
+                r.sent AS amount, r.currency, m.transaction_number
+         FROM payout_obligation p
+         JOIN payout_reservation r USING (payment_id)
+         JOIN payout_movement m USING (payment_id)
+         JOIN ledger_command c ON c.scope = 'PAYOUT_CONFIRMATION' AND c.business_id = $1
+         WHERE p.entry_key = $2 AND p.payment_id::text = $1 AND p.payment_id > 0
+           AND p.provenance = 'LIVE' AND p.control_incarnation = r.incarnation
+           AND p.control_revision BETWEEN 1 AND r.control_revision
+           AND p.merchant_id = r.merchant_id AND r.merchant_id > 0 AND r.account_id > 0
+           AND p.sent = r.sent AND p.currency = r.currency
+           AND c.operation = 'PAYOUT_CONFIRMATION' AND c.caller = 'banking-service'
+           AND c.result = 'CONFIRMED' AND c.entry_keys = ARRAY[$3]::text[]
+           AND (SELECT count(*) FROM ledger_line WHERE entry_key = $3) = 2
+           AND EXISTS (SELECT 1 FROM ledger_line WHERE entry_key = $3
+                       AND account_type = 'BANK' AND account_owner = '' AND amount = -r.sent)
+           AND EXISTS (SELECT 1 FROM ledger_line WHERE entry_key = $3
+                       AND account_type = 'BANK_TRANSFER_CLEARING' AND account_owner = p.entry_key
+                       AND amount = r.sent)
+           AND NOT EXISTS (SELECT 1 FROM payout_evidence_hold
+                           WHERE payment_id = r.payment_id OR attempt_key = r.attempt_key)
+           AND NOT EXISTS (SELECT 1 FROM payout_return
+                           WHERE payment_id = r.payment_id OR return_number = m.transaction_number)
+           AND NOT EXISTS (SELECT 1 FROM payout_cancellation
+                           WHERE payment_id = r.payment_id OR transaction_number = m.transaction_number)",
+    )
+    .bind(payment_id)
+    .bind(payout_key)
+    .bind(confirmation_entry_key)
+    .fetch_optional(db)
+    .await
+}
+
 #[cfg(feature = "failpoints")]
 pub async fn confirm_movement(
     database: &Database,
