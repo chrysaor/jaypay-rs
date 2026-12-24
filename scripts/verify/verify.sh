@@ -202,16 +202,23 @@ step_render() {
 }
 
 kubernetes_schemas() {
-  local out=$1 schemas=$2 kept=${INSTALL_CACHE:-$root/build/install}/kubernetes-schemas-$KUBERNETES_VERSION used schema status=0
-  mkdir -p "$kept" && used=$(mktemp -d "$kept.XXXXXX") && cp -R "$kept/." "$used/" &&
-    scripts/verify/pull-image.sh "$KUBECONFORM_IMAGE" || return
-  docker run --rm --user "$(id -u):$(id -g)" -v "$root/$out:/rendered:ro" -v "$root/$schemas:/schemas:ro" -v "$used:/kept" "$KUBECONFORM_IMAGE" \
-    -strict -summary -cache /kept -kubernetes-version "$KUBERNETES_VERSION" -ignore-filename-pattern '\.json$' -skip CustomResourceDefinition \
-    -schema-location '/schemas/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json' -schema-location default /rendered || status=$?
-  for schema in "$used"/*; do
-    [ ! -f "$schema" ] || mv -f "$schema" "$kept/" || return
+  local out=$1 schemas=$2 kept=${INSTALL_CACHE:-$root/build/install}/kubernetes-schemas-$KUBERNETES_VERSION used schema status attempt
+  mkdir -p "$kept" && scripts/verify/pull-image.sh "$KUBECONFORM_IMAGE" && used=$(mktemp -d "$kept.XXXXXX") || return
+  for attempt in 1 2 3 4 5; do
+    cp -R "$kept/." "$used/" || return
+    status=0
+    docker run --rm --user "$(id -u):$(id -g)" -v "$root/$out:/rendered:ro" -v "$root/$schemas:/schemas:ro" -v "$used:/kept" "$KUBECONFORM_IMAGE" \
+      -strict -summary -cache /kept -kubernetes-version "$KUBERNETES_VERSION" -ignore-filename-pattern '\.json$' -skip CustomResourceDefinition \
+      -schema-location '/schemas/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json' -schema-location default /rendered >"$used.txt" 2>&1 || status=$?
+    for schema in "$used"/*; do
+      [ ! -f "$schema" ] || mv -f "$schema" "$kept/" || return
+    done
+    [ "$status" != 0 ] && [ "$attempt" != 5 ] && grep -q 'failed downloading schema' "$used.txt" || break
+    echo "verify: a schema of Kubernetes was not downloaded, attempt $attempt of 5" >&2
+    sleep $((attempt * 10))
   done
-  rm -rf "$used"
+  cat "$used.txt"
+  rm -rf "$used" "$used.txt"
   return "$status"
 }
 
