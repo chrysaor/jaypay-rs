@@ -339,13 +339,49 @@ impl Accounts for PgBanking {
     }
 }
 
+pub(super) async fn lock_request(
+    database: &Database,
+    key: &str,
+) -> Result<sqlx::Transaction<'static, sqlx::Postgres>, sqlx::Error> {
+    let mut tx = database.begin().await?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(731, hashtext($1))")
+        .bind(key)
+        .execute(&mut *tx)
+        .await?;
+    Ok(tx)
+}
+
+impl PgBanking {
+    async fn transfer_request(
+        &self,
+        key: &str,
+    ) -> Result<sqlx::Transaction<'static, sqlx::Postgres>, StoreFailed> {
+        let mut tx = lock_request(&self.database, key).await.map_err(failed)?;
+        let reserved: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM payout_attempt WHERE attempt_key = $1)",
+        )
+        .bind(key)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(failed)?;
+        if reserved {
+            error!("A payout attempt holds the transfer request");
+            return Err(StoreFailed);
+        }
+        Ok(tx)
+    }
+}
+
 impl Transfers for PgBanking {
     async fn record(
         &self,
         transfer: &BankTransfer,
         status: TransferStatus,
     ) -> Result<RecordedTransfer, StoreFailed> {
-        let mut connection = self.database.acquire().await.map_err(failed)?;
+        let mut connection = self.transfer_request(&transfer.request_id).await?;
         sqlx::query(
             "INSERT INTO bank_transfer (request_id, from_bank_name, from_bank_account_number, to_bank_name, \
              to_bank_account_number, amount, status, requested_at) \
@@ -361,7 +397,7 @@ impl Transfers for PgBanking {
         .execute(&mut *connection)
         .await
         .map_err(failed)?;
-        sqlx::query_as::<_, TransferRow>(
+        let row = sqlx::query_as::<_, TransferRow>(
             "SELECT request_id, from_bank_name, from_bank_account_number, to_bank_name, \
              to_bank_account_number, amount, status, bank_decision, money_moved, failure_reason, \
              refusal_code, refusal_message FROM bank_transfer WHERE request_id = $1",
@@ -369,8 +405,9 @@ impl Transfers for PgBanking {
         .bind(&transfer.request_id)
         .fetch_one(&mut *connection)
         .await
-        .map_err(failed)?
-        .try_into()
+        .map_err(failed)?;
+        connection.commit().await.map_err(failed)?;
+        row.try_into()
     }
 
     async fn take(&self, request_id: &str, lease: Duration) -> Result<Taken, StoreFailed> {
@@ -411,7 +448,7 @@ impl Transfers for PgBanking {
     }
 
     async fn hold(&self, request_id: &str, lease: Duration) -> Result<Option<Taken>, StoreFailed> {
-        let mut connection = self.database.acquire().await.map_err(failed)?;
+        let mut connection = self.transfer_request(request_id).await?;
         let until: Option<String> = sqlx::query_scalar(
             "UPDATE bank_transfer SET sending_until = now() + make_interval(secs => $2) \
              WHERE request_id = $1 AND status = 'PENDING' \
@@ -422,13 +459,15 @@ impl Transfers for PgBanking {
         .fetch_optional(&mut *connection)
         .await
         .map_err(failed)?;
-        if let Some(until) = until {
-            return Ok(Some(Taken::Ours(Lease { until })));
-        }
-        Ok(self
-            .settlement_of(&mut connection, request_id)
-            .await?
-            .map(taken))
+        let taken = match until {
+            Some(until) => Some(Taken::Ours(Lease { until })),
+            None => self
+                .settlement_of(&mut connection, request_id)
+                .await?
+                .map(taken),
+        };
+        connection.commit().await.map_err(failed)?;
+        Ok(taken)
     }
 
     async fn note_inquiry(
@@ -477,7 +516,7 @@ impl Transfers for PgBanking {
         closing: Closing,
         by: &ClosedBy,
     ) -> Result<TransferStatus, StoreFailed> {
-        let mut transaction = self.database.begin().await.map_err(failed)?;
+        let mut transaction = self.transfer_request(request_id).await?;
         sqlx::query(
             "INSERT INTO bank_transfer (request_id, amount, status, requested_at) \
              VALUES ($1, 0, 'CANCELLED', now()) ON CONFLICT (request_id) DO NOTHING",

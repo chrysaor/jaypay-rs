@@ -590,9 +590,119 @@ async fn void_request(banking: &Banking, key: &str) -> reqwest::StatusCode {
 }
 
 #[tokio::test]
-async fn attempt_key_fences_the_sender_close_charge_and_reversal() {
+async fn service_key_leaves_an_old_overlap_unresolved() {
     let banking = registered().await;
-    install(&banking).await.unwrap();
+    let key = new_request_id();
+    for insert in [PAYOUT, TRANSFER] {
+        sqlx::query(insert)
+            .bind(&key)
+            .execute(banking.database.pool())
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        record(&banking.database, &payment(&key)).await.unwrap(),
+        Outcome::Refused
+    );
+    assert_eq!(
+        void_request(&banking, &key).await,
+        reqwest::StatusCode::INTERNAL_SERVER_ERROR
+    );
+    assert_eq!(
+        banking.inquire(&key).await.0,
+        reqwest::StatusCode::INTERNAL_SERVER_ERROR
+    );
+    assert_eq!(banking.bank.inquired(&key), 0);
+    assert_eq!(banking.bank.cancels(&key), 0);
+    assert_eq!(banking.bank.reached(&key), 0);
+    assert_eq!(row_count(&banking).await, 1);
+    let pending: bool = sqlx::query_scalar(
+        "SELECT status = 'PENDING' AND asks = 0 FROM bank_transfer WHERE request_id = $1",
+    )
+    .bind(&key)
+    .fetch_one(banking.database.pool())
+    .await
+    .unwrap();
+    assert!(pending);
+}
+
+async fn wait_for_claims(barrier: &mut sqlx::PgConnection, count: i64) {
+    loop {
+        let waiting: i64 = sqlx::query_scalar(
+            "WITH blocked AS (SELECT DISTINCT pid FROM pg_locks WHERE NOT granted \
+             AND pg_backend_pid() = ANY(pg_blocking_pids(pid))) \
+             SELECT count(DISTINCT pid) FROM pg_locks WHERE NOT granted AND \
+             (pid IN (SELECT pid FROM blocked) OR (locktype = 'advisory' AND \
+             pg_blocking_pids(pid) && ARRAY(SELECT pid FROM blocked)))",
+        )
+        .fetch_one(&mut *barrier)
+        .await
+        .unwrap();
+        if waiting == count {
+            return;
+        }
+        tokio::task::yield_now().await;
+    }
+}
+
+#[tokio::test]
+async fn service_key_serializes_both_orders_before_the_bank_is_called() {
+    for payout_first in [true, false] {
+        let banking = registered().await;
+        let peer = banking.postgres.database().await;
+        let key = new_request_id();
+        let mut barrier = banking.database.begin().await.unwrap();
+        sqlx::query(if payout_first {
+            "LOCK TABLE payout_attempt IN SHARE MODE"
+        } else {
+            "LOCK TABLE bank_transfer IN SHARE MODE"
+        })
+        .execute(&mut *barrier)
+        .await
+        .unwrap();
+        let attempt = payment(&key);
+        let payout = record(&peer, &attempt);
+        let transfer = banking.transfer(&key, "771", "5000");
+        tokio::pin!(payout, transfer);
+        let race = async {
+            if payout_first {
+                tokio::select! {
+                    result = &mut payout => panic!("payout passed barrier {result:?}"),
+                    () = wait_for_claims(&mut barrier, 1) => {}
+                }
+            } else {
+                tokio::select! {
+                    _ = &mut transfer => panic!("transfer passed barrier"),
+                    () = wait_for_claims(&mut barrier, 1) => {}
+                }
+            }
+            let release = async {
+                wait_for_claims(&mut barrier, 2).await;
+                barrier.commit().await.unwrap();
+            };
+            tokio::join!(payout, transfer, release)
+        };
+        let (result, (status, _), ()) =
+            tokio::time::timeout(std::time::Duration::from_secs(10), race)
+                .await
+                .unwrap();
+        if payout_first {
+            assert_eq!(result.unwrap(), Outcome::Recorded);
+            assert_eq!(status, reqwest::StatusCode::INTERNAL_SERVER_ERROR);
+            assert!(banking.transfer_row(&key).await.is_none());
+            assert_eq!(banking.bank.reached(&key), 0);
+        } else {
+            assert_eq!(result.unwrap(), Outcome::Refused);
+            assert_eq!(status, reqwest::StatusCode::OK);
+            assert_eq!(row_count(&banking).await, 0);
+            assert_eq!(banking.bank.sent(&key), 1);
+        }
+    }
+}
+
+#[tokio::test]
+async fn service_key_fences_the_sender_close_charge_and_reversal() {
+    let banking = registered().await;
     let id = new_request_id();
     let charge = format!("recharge-{id}");
     assert_eq!(
@@ -755,19 +865,7 @@ async fn transfer_boundary_keeps_a_separate_remittance_to_the_same_account() {
         .await
         .unwrap();
     let release = async {
-        loop {
-            let waiting: i64 = sqlx::query_scalar(
-                "SELECT count(DISTINCT pid) FROM pg_locks WHERE relation = 'bank_transfer'::regclass \
-                 AND NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))",
-            )
-            .fetch_one(&mut *barrier)
-            .await
-            .unwrap();
-            if waiting == 2 {
-                break;
-            }
-            tokio::task::yield_now().await;
-        }
+        wait_for_claims(&mut barrier, 2).await;
         barrier.commit().await.unwrap();
     };
     let (first, second, released) = tokio::join!(

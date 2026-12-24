@@ -54,10 +54,7 @@ pub(super) async fn record_fenced(
     }
 
     let member = attempt.merchant_id.to_string();
-    let mut tx = database.begin().await?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
-        .execute(&mut *tx)
-        .await?;
+    let mut tx = super::persistence::lock_request(database, attempt.attempt_key).await?;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended(coalesce($1, ''), 292))")
         .bind(&member)
         .execute(&mut *tx)
@@ -96,6 +93,7 @@ pub(super) async fn record_fenced(
     let same: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM payout_attempt WHERE payment_id = $1 AND attempt_key = $2 \
          AND merchant_id = $3 AND account_id = $4 AND amount = $5 AND currency = $6
+           AND NOT EXISTS (SELECT 1 FROM bank_transfer WHERE request_id = $2)
            AND ($7::uuid IS NULL OR (control_incarnation = $7 AND control_revision = $8 AND obligation_revision = $9)))",
     )
     .bind(attempt.payment_id)
