@@ -27,7 +27,7 @@ CARGO_DENY_SHA256_AARCH64=e35a08517fd126a360361b316af76fbbbb55e608ce765010a9b5a5
 CARGO_DENY_SHA256_X86_64=9f831cfb5d03a5093c0810091a7bd3b5e4724a1288cbe5718d8ce8cef2590adf
 JAVA_IMAGE=eclipse-temurin:21.0.9_10-jre@sha256:d45e4719da1774b3abde398867f78a6d9b9afe4265f574f3d54062f6daeb00b3
 TLA_TOOLS_VERSION=v1.8.0
-TLA_TOOLS_SHA256=b6cd3c359d6b9f5ee8af6699fb8e0e87606cbbff644954fbe79fd8f4b68da6f7
+TLA_TOOLS_SHA256=146093074e502bcb04763af8c32bb70d29f7ce7bc1a0f1107b139725385dcf89
 ALL_STEPS=(changelog migrations docs english env scripts models terraform actionlint charts dependencies npm frontend backend)
 
 step_changelog() {
@@ -63,7 +63,7 @@ step_scripts() {
 step_models() {
   local cache jar work
   cache=${INSTALL_CACHE:-$root/build/install}
-  jar=$cache/tla2tools-$TLA_TOOLS_VERSION.jar
+  jar=$cache/tla2tools-$TLA_TOOLS_VERSION-$TLA_TOOLS_SHA256.jar
   work=$root/build/models
   mkdir -p "$cache" || return
   if [ ! -f "$jar" ]; then
