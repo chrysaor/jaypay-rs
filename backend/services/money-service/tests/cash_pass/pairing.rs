@@ -1366,3 +1366,33 @@ async fn a_look_whose_write_was_cut_off_is_recorded_and_gives_its_lease_back() {
     );
     assert!(books.items().await.is_empty());
 }
+
+#[tokio::test]
+async fn lines_taken_before_the_bank_disagreed_about_their_day_are_not_matched_until_it_is_settled()
+{
+    let (books, pass) = Books::pinned_on(&[]).await;
+    books
+        .bank
+        .issue_lines(D1, 1, OPENING, &[(1, "recharge-a", 10)]);
+    assert_eq!(turned(&pass).await, Some(Looked::Whole { pinned: 1 }));
+    assert_eq!(books.open_items().await.len(), 1);
+    books.top_up("a", 10, NOON_OF_D1).await;
+    books
+        .bank
+        .state()
+        .disagrees_about
+        .insert(D1.into(), "LIST_IS_OLDER");
+
+    assert_eq!(
+        turned(&pass).await,
+        Some(incomplete(0, Incomplete::BankDisagrees, Some(D1)))
+    );
+    assert!(books.matched().await.is_empty());
+
+    books.bank.state().disagrees_about.clear();
+    assert_eq!(turned(&pass).await, WHOLE);
+    assert_eq!(
+        books.matched().await,
+        [("recharge-a".to_owned(), 1, "a".to_owned())]
+    );
+}

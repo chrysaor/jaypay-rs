@@ -203,16 +203,9 @@ async fn issues_of_one_day_that_arrive_out_of_order_hold_that_day_and_no_other()
     books.counts_every_line_of_the_bank_once().await;
 }
 
-fn days_from_the_start(days: i64) -> Vec<String> {
-    let start = day_named(D0).unwrap();
-    (1..=days)
-        .map(|after| (start + time::Duration::days(after)).to_string())
-        .collect()
-}
-
 #[tokio::test]
 async fn the_later_of_two_held_days_is_still_held_long_after_the_earlier_one_was_settled() {
-    let days = days_from_the_start(46);
+    let days = days_after_the_start(46);
     let days: Vec<&str> = days.iter().map(String::as_str).collect();
     let books = Books::started_on(&days[..5]).await;
     let disagrees_about = |held: &[&str]| {
@@ -280,7 +273,7 @@ async fn the_later_of_two_held_days_is_still_held_long_after_the_earlier_one_was
 
 #[tokio::test]
 async fn a_day_that_does_not_follow_is_still_named_long_after_it_was_pinned() {
-    let days = days_from_the_start(45);
+    let days = days_after_the_start(45);
     let days: Vec<&str> = days.iter().map(String::as_str).collect();
     let books = Books::started_on(&[D1, D2]).await;
     let mut closing = OPENING + 400 + 1;

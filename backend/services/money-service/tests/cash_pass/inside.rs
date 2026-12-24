@@ -1296,3 +1296,38 @@ async fn more_businesses_than_a_look_reads_keep_the_older_ones_waiting_behind_th
     assert_eq!(books.pairs().await.len(), 2);
     assert!(books.open_items().await.is_empty());
 }
+
+#[tokio::test]
+async fn a_charge_and_its_refund_of_a_day_the_bank_disagrees_about_are_not_paired_until_it_is_settled()
+ {
+    let (books, pass) = Books::pinned_on(&[]).await;
+    books.bank.issue_lines(
+        D1,
+        1,
+        OPENING,
+        &[(1, "recharge-x", 300), (2, "recharge-x-refund", -300)],
+    );
+    books.sql(&given_up("x", 300).ended("PENDING").sql()).await;
+    assert_eq!(turned(&pass).await, Some(Looked::Whole { pinned: 1 }));
+    books
+        .sql(
+            "UPDATE wallet_change SET status = 'FAILED' WHERE request_id = 'x'; \
+             UPDATE ledger_command SET result = 'FAILED' WHERE business_id = 'x'",
+        )
+        .await;
+    books
+        .bank
+        .state()
+        .disagrees_about
+        .insert(D1.into(), "LIST_IS_OLDER");
+
+    assert_eq!(
+        turned(&pass).await,
+        Some(incomplete(0, Incomplete::BankDisagrees, Some(D1)))
+    );
+    assert!(books.pairs().await.is_empty());
+
+    books.bank.state().disagrees_about.clear();
+    assert_eq!(turned(&pass).await, WHOLE);
+    assert_eq!(books.pairs().await.len(), 1);
+}
