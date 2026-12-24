@@ -47,7 +47,20 @@ fn list(issues: &[Issue]) -> Vec<Listed> {
 
 fn plan(start: &Issue, pins: &[Issue], said: Said<'_>, watch: &Watch, now: OffsetDateTime) -> Plan {
     let from = Date::MIN;
+    let pins = &joined(start, pins);
     super::plan(start, Kept { from, pins }, said, watch, now)
+}
+
+fn joined(start: &Issue, issues: &[Issue]) -> Vec<Pinned> {
+    let before = std::iter::once(start).chain(issues);
+    issues
+        .iter()
+        .zip(before)
+        .map(|(issue, before)| Pinned {
+            issue: issue.clone(),
+            opening: before.closing,
+        })
+        .collect()
 }
 
 fn verified_through(
@@ -467,7 +480,10 @@ fn a_history_of_any_length_is_read_and_listed_from_one_day_and_goes_on() {
             .filter(|issue| issue.day >= from)
             .map(fresh)
             .collect();
-        let kept = Kept { from, pins: &pins };
+        let kept = Kept {
+            from,
+            pins: &joined(&start, &pins),
+        };
         assert_eq!(
             super::plan(
                 &start,
@@ -488,7 +504,10 @@ fn a_history_of_any_length_is_read_and_listed_from_one_day_and_goes_on() {
         assert!(days_of(&found).len() <= WATCH.days_at_once());
         let all: Vec<Listed> = (0..=pinned + 1).map(of).map(fresh).collect();
         let every: Vec<Issue> = (1..=pinned).map(of).collect();
-        let more = Kept { from, pins: &every };
+        let more = Kept {
+            from,
+            pins: &joined(&start, &every),
+        };
         assert_eq!(
             super::plan(&start, more, listing(&all), &WATCH, now()),
             found
@@ -558,7 +577,7 @@ fn a_kept_day_before_the_watched_days_that_the_list_no_longer_names_is_not_nothi
     let from = day(3);
     let kept = Kept {
         from,
-        pins: &issues[2..],
+        pins: &joined(&issues[0], &issues[2..]),
     };
     assert_eq!(
         super::plan(
@@ -785,4 +804,26 @@ fn a_statement_another_than_the_listed_one_is_not_verified() {
         verified_through(SOURCE, ACCOUNT, &start, &days, &received),
         0
     );
+}
+
+#[test]
+fn a_pin_that_does_not_open_with_the_close_before_it_is_never_nothing_new() {
+    let issues = first_issues(1..=8);
+    for broken in 2..=8 {
+        let mut pins = joined(&issues[0], &issues[1..]);
+        pins[usize::from(broken) - 2].opening += 50;
+        let kept = Kept {
+            from: Date::MIN,
+            pins: &pins,
+        };
+        let found = super::plan(&issues[0], kept, listing(&list(&issues)), &WATCH, now());
+        if day(broken) < day(6) {
+            assert_eq!(
+                found,
+                Plan::Incomplete(Incomplete::ChainNotVerified, day(broken))
+            );
+        } else {
+            assert_eq!(days_of(&found), [day(6), day(7), day(8)]);
+        }
+    }
 }

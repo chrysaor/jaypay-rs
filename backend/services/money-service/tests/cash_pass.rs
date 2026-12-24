@@ -1265,6 +1265,28 @@ async fn a_correction_whose_later_days_do_not_follow_pins_the_days_up_to_them() 
     );
     assert_eq!(books.pins().await.len(), 5);
     books.incomplete_for("CHAIN_NOT_VERIFIED", Some(D4)).await;
+
+    for _ in 0..2 {
+        books
+            .sql("UPDATE cash_pass SET read_again_at = now() - interval '1 second'")
+            .await;
+        assert_eq!(
+            pass.turn().await.unwrap(),
+            Some(incomplete(0, Incomplete::ChainNotVerified, Some(D4)))
+        );
+        books.incomplete_for("CHAIN_NOT_VERIFIED", Some(D4)).await;
+    }
+    assert_eq!(books.pins().await.len(), 5);
+
+    books.bank.issue(D4, 2, OPENING + 550, &[300, -100]);
+    assert!(matches!(
+        pass.turn().await.unwrap(),
+        Some(Looked::Whole { .. })
+    ));
+    assert_eq!(
+        books.pins().await.last(),
+        Some(&pin(D4, 2, OPENING + 550, OPENING + 750, 2))
+    );
 }
 
 #[tokio::test]
@@ -1708,10 +1730,14 @@ async fn a_look_longer_than_the_lease_keeps_the_lease_by_renewing_it_before_ever
     let looking = tokio::spawn(async move { one.turn().await.unwrap() });
     let started = std::time::Instant::now();
     tokio::time::sleep(Duration::from_millis(200)).await;
-    let mut refused = 0;
+    let (mut refused, mut looks_after_it) = (0, 0);
     while !looking.is_finished() {
-        if other.turn().await.unwrap().is_none() {
-            refused += 1;
+        match other.turn().await.unwrap() {
+            None => refused += 1,
+            Some(looked) => {
+                assert_eq!(looked, Looked::Whole { pinned: 0 });
+                looks_after_it += 1;
+            }
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
@@ -1719,7 +1745,8 @@ async fn a_look_longer_than_the_lease_keeps_the_lease_by_renewing_it_before_ever
     assert_eq!(looking.await.unwrap(), Some(Looked::Whole { pinned: 3 }));
     assert!(started.elapsed() > 2 * timing.leased_for);
     assert!(refused >= 10, "{refused}");
-    assert_eq!(books.bank.asked("issues"), 3);
+    assert!(looks_after_it <= 1, "{looks_after_it}");
+    assert_eq!(books.bank.asked("issues"), 3 + looks_after_it);
     assert_eq!(
         books.pins().await,
         [first_pin(D1, 0), first_pin(D2, 1), first_pin(D3, 2)]

@@ -73,10 +73,16 @@ pub struct Listed {
     pub listed_at: OffsetDateTime,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Pinned {
+    pub issue: Issue,
+    pub opening: i64,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Kept<'a> {
     pub from: Date,
-    pub pins: &'a [Issue],
+    pub pins: &'a [Pinned],
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -188,18 +194,25 @@ pub fn plan(
         .max()
         .unwrap_or(read_from);
     let watched_from = watch.from(newest_said);
-    let pinned: BTreeMap<Date, &Issue> = kept
+    let pinned: BTreeMap<Date, &Pinned> = kept
         .pins
         .iter()
-        .filter(|pin| pin.day >= read_from && pin.day != start.day)
-        .map(|pin| (pin.day, pin))
+        .filter(|pin| pin.issue.day >= read_from && pin.issue.day != start.day)
+        .map(|pin| (pin.issue.day, pin))
         .collect();
     let kept_of = |day: Date| {
         if day == start.day {
             Some(start)
         } else {
-            pinned.get(&day).copied()
+            pinned.get(&day).map(|pin| &pin.issue)
         }
+    };
+    let joins = |day: Date| {
+        let before = day.previous_day().and_then(kept_of);
+        pinned
+            .get(&day)
+            .zip(before)
+            .is_none_or(|(pin, before)| pin.opening == before.closing)
     };
     let settled = pinned.keys().next_back().copied().unwrap_or(start.day);
     let verify_from = watched_from
@@ -218,7 +231,10 @@ pub fn plan(
         let (found, pin) = (listed.get(&day), kept_of(day));
         if day < verify_from {
             match (found, pin) {
-                (Some(found), Some(pin)) if *pin == found.issue => continue,
+                (Some(found), Some(pin)) if *pin == found.issue && joins(day) => continue,
+                (Some(found), Some(pin)) if *pin == found.issue => {
+                    return Plan::Incomplete(Incomplete::ChainNotVerified, day);
+                }
                 (Some(_), Some(_)) => {
                     return Plan::Incomplete(Incomplete::FinalDayCorrected, day);
                 }
@@ -232,7 +248,7 @@ pub fn plan(
             return Plan::Incomplete(Incomplete::ListIsStale, day);
         }
         match pin {
-            Some(pin) if *pin == found.issue => {}
+            Some(pin) if *pin == found.issue => changed |= !joins(day),
             Some(pin) if pin.revision >= found.issue.revision => {
                 return Plan::Incomplete(Incomplete::ChainNotVerified, day);
             }
