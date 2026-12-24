@@ -33,6 +33,14 @@ CREATE TABLE bank_statement_listed_day (
     PRIMARY KEY (account, day)
 );
 
+CREATE TABLE bank_statement_list_unanswered (
+    account text NOT NULL,
+    day date NOT NULL,
+    unanswered_since timestamptz NOT NULL,
+    tried_at timestamptz NOT NULL,
+    PRIMARY KEY (account, day)
+);
+
 CREATE TABLE bank_statement_disagreement (
     disagreement_id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     account text NOT NULL,

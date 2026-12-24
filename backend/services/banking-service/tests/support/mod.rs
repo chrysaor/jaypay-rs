@@ -28,7 +28,12 @@ use banking_service::{
     domain::{BankDecision, BankLookup, BankTransfer, ExternalBankingInfo, Refusal, RefusalCode},
     failpoints::FailPointRegistry,
 };
-use jaypay_common::{database::Database, http_client::Url, metrics::Metrics, server::App};
+use jaypay_common::{
+    database::{Database, Pool},
+    http_client::Url,
+    metrics::Metrics,
+    server::App,
+};
 use serde_json::{Value, json};
 use sqlx::{Connection, PgConnection};
 use testcontainers::{
@@ -95,6 +100,21 @@ impl Postgres {
         Database::connect(&self.url, None, &Metrics::default())
             .await
             .unwrap()
+    }
+
+    pub async fn database_that_waits_for_locks(&self) -> Database {
+        Database::connect_sized(
+            &self.url,
+            None,
+            &Metrics::default(),
+            Duration::from_secs(30),
+            Pool {
+                lock_wait: Duration::from_secs(9),
+                ..Pool::default()
+            },
+        )
+        .await
+        .unwrap()
     }
 
     pub fn migrations(&self) -> Migrator {
