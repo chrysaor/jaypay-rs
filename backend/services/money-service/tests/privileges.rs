@@ -24,6 +24,7 @@ const INSERT_ONLY: &[&str] = &[
     "cash_allocation",
     "cash_allocation_bank",
     "cash_genesis",
+    "cash_internal_pair",
     "cash_statement_pin",
     "cash_statement_taken",
     "expected_cash_movement",

@@ -18,6 +18,7 @@ use tracing::{info, warn};
 use uuid::Uuid;
 
 mod entries;
+mod inside;
 mod lines;
 mod pairs;
 
@@ -523,16 +524,27 @@ impl CashPass {
             Walked::LedgerWentBack => return Ok(Matching::LedgerWentBack),
             Walked::LeaseLost => return Ok(Matching::LeaseLost),
         }
-        match taken {
-            Matching::Done => self.pairs_matched(lease, &start, before).await,
-            Matching::Stopped(reason, day) => {
-                Ok(match self.pairs_matched(lease, &start, day).await? {
-                    Matching::Done | Matching::Stopped(..) => Matching::Stopped(reason, day),
-                    stopped => stopped,
-                })
-            }
-            stopped => Ok(stopped),
-        }
+        let listed_before = match taken {
+            Matching::Stopped(_, day) => day,
+            _ => before,
+        };
+        let not_read_again = match self.inside_paired(lease, &start, listed_before).await? {
+            Matching::Done => None,
+            Matching::Stopped(reason, day) => Some((reason, day)),
+            stopped => return Ok(stopped),
+        };
+        let matched = match taken {
+            Matching::Done => self.pairs_matched(lease, &start, before).await?,
+            Matching::Stopped(reason, day) => match self.pairs_matched(lease, &start, day).await? {
+                Matching::Done | Matching::Stopped(..) => Matching::Stopped(reason, day),
+                stopped => stopped,
+            },
+            stopped => stopped,
+        };
+        Ok(match (matched, not_read_again) {
+            (Matching::Done, Some((reason, day))) => Matching::Stopped(reason, day),
+            (matched, _) => matched,
+        })
     }
 
     async fn statements_looked_at(

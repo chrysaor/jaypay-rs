@@ -14,7 +14,7 @@ use reqwest::StatusCode;
 use serde_json::{Value, json};
 use support::{
     Members, Money, Postgres, RECHARGE_TIMING, TEST_TIMEOUT, change_body, new_member,
-    new_request_id,
+    new_request_id, refund_body,
     request_ids::{booked_by_the_bank, named_by_the_ledger},
     serve, url,
 };
@@ -181,6 +181,22 @@ impl Stack {
         named_by_the_ledger(&self.money.database).await
     }
 
+    async fn recorded(&self, id: &str) -> Recorded {
+        let mut recorded: Recorded = sqlx::query_as(
+            "SELECT change.change_type, change.status, change.amount, change.refunded_request_id, \
+               command.operation, command.result, command.entry_keys \
+             FROM wallet_change change JOIN ledger_command command \
+               ON command.scope = 'CHANGE' AND command.business_id = change.request_id \
+             WHERE change.request_id = $1",
+        )
+        .bind(id)
+        .fetch_one(self.money.database.pool())
+        .await
+        .unwrap();
+        recorded.6.sort();
+        recorded
+    }
+
     async fn requests_named(&self) -> Vec<(String, i64)> {
         let mut requests: Vec<_> = self
             .named()
@@ -191,6 +207,35 @@ impl Stack {
         requests.sort();
         requests
     }
+}
+
+type Recorded = (
+    String,
+    String,
+    i64,
+    Option<String>,
+    String,
+    String,
+    Vec<String>,
+);
+
+fn recorded(
+    kind: &str,
+    status: &str,
+    amount: i64,
+    asked: &str,
+    mut entries: Vec<String>,
+) -> Recorded {
+    entries.sort();
+    (
+        kind.to_owned(),
+        status.to_owned(),
+        amount,
+        None,
+        asked.to_owned(),
+        status.to_owned(),
+        entries,
+    )
 }
 
 fn requested(attempt: i32) -> String {
@@ -263,6 +308,16 @@ async fn a_held_top_up_that_is_released_names_its_charge_and_the_refund_of_the_c
         booked_by_the_bank(&stack.of_banking).await,
         [(charge, 700), (refund, -700)]
     );
+    assert_eq!(
+        stack.recorded(&id).await,
+        recorded(
+            "INCREASE",
+            "FAILED",
+            700,
+            "TOP_UP",
+            vec![format!("held:{id}"), format!("released:{id}")]
+        )
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -286,6 +341,27 @@ async fn a_held_top_up_that_is_credited_after_all_posts_three_entries_for_one_li
     expected.sort_by(|one, other| one.0.cmp(&other.0));
     assert_eq!(stack.named().await, expected);
     assert_eq!(booked_by_the_bank(&stack.of_banking).await, [(charge, 700)]);
+    assert_eq!(
+        stack.recorded(&id).await,
+        recorded(
+            "INCREASE",
+            "SUCCEEDED",
+            700,
+            "TOP_UP",
+            vec![format!("held:{id}"), format!("released:{id}"), id.clone()]
+        )
+    );
+    let posted_together: bool = sqlx::query_scalar(
+        "SELECT released.posting_xid = credited.posting_xid AND held.posting_xid < released.posting_xid \
+         FROM ledger_entry held, ledger_entry released, ledger_entry credited \
+         WHERE held.entry_key = 'held:' || $1 AND released.entry_key = 'released:' || $1 \
+           AND credited.entry_key = $1",
+    )
+    .bind(&id)
+    .fetch_one(stack.money.database.pool())
+    .await
+    .unwrap();
+    assert!(posted_together);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -316,6 +392,16 @@ async fn a_remittance_between_members_names_no_request_and_the_bank_booked_none(
         booked_by_the_bank(&stack.of_banking).await,
         [(format!("recharge-{top_up}"), 700)]
     );
+    for (end, kind, asked) in [
+        ("decrease", "DECREASE", "DEBIT_TO_BANK"),
+        ("increase", "INCREASE", "CREDIT"),
+    ] {
+        let id = format!("remittance-{remittance}-{end}");
+        assert_eq!(
+            stack.recorded(&id).await,
+            recorded(kind, "SUCCEEDED", 500, asked, vec![id.clone()])
+        );
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -399,5 +485,92 @@ async fn a_payout_names_a_request_only_when_it_was_paid_again_and_its_recovery_n
                 2910
             ),
         ]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refund_of_the_debit_of_a_remittance_names_the_debit_and_reverses_its_entry() {
+    let stack = Stack::start().await;
+    let (_, member) = stack.topped_up("700").await;
+    let remittance = new_request_id();
+    let debit = format!("remittance-{remittance}-decrease");
+    let refund = format!("remittance-{remittance}-refund");
+
+    stack
+        .told_to_money("/money/decrease", &change_body(&debit, &member, "500"))
+        .await;
+    stack
+        .told_to_money("/money/refund", &refund_body(&refund, &debit))
+        .await;
+
+    assert_eq!(
+        stack.recorded(&debit).await,
+        recorded(
+            "DECREASE",
+            "SUCCEEDED",
+            500,
+            "DEBIT_TO_BANK",
+            vec![debit.clone()]
+        )
+    );
+    let mut refunded = recorded("INCREASE", "SUCCEEDED", 500, "REFUND", vec![refund.clone()]);
+    refunded.3 = Some(debit.clone());
+    assert_eq!(stack.recorded(&refund).await, refunded);
+    let reversed: bool = sqlx::query_scalar(
+        "SELECT count(*) = 2 AND bool_and(reversal.amount = -line.amount) \
+         FROM ledger_line line JOIN ledger_line reversal \
+           ON reversal.entry_key = $2 AND reversal.account_type = line.account_type \
+             AND reversal.account_owner = line.account_owner \
+         WHERE line.entry_key = $1",
+    )
+    .bind(&debit)
+    .bind(&refund)
+    .fetch_one(stack.money.database.pool())
+    .await
+    .unwrap();
+    assert!(reversed);
+    assert_eq!(
+        booked_by_the_bank(&stack.of_banking).await.len(),
+        1,
+        "the bank booked the top-up only"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_top_up_given_up_before_its_money_was_held_ends_failed_and_names_no_entry() {
+    let stack = Stack::start().await;
+    let (id, member) = (new_request_id(), new_member());
+    stack
+        .asked_of_banking(
+            "/banking/firmbanking/recharge",
+            json!({
+                "rechargeRequestId": id,
+                "fromBankName": "KB bank",
+                "fromBankAccountNumber": "1002-7",
+                "moneyAmount": 700,
+            }),
+        )
+        .await;
+    stack
+        .carried_on_the_ledger(&id, &member, "void", None)
+        .await;
+    stack
+        .asked_of_banking(
+            "/banking/firmbanking/recharge/rollback",
+            json!({ "rechargeRequestId": id }),
+        )
+        .await;
+
+    assert!(stack.named().await.is_empty());
+    assert_eq!(
+        booked_by_the_bank(&stack.of_banking).await,
+        [
+            (format!("recharge-{id}"), 700),
+            (format!("recharge-{id}-refund"), -700)
+        ]
+    );
+    assert_eq!(
+        stack.recorded(&id).await,
+        recorded("INCREASE", "FAILED", 700, "TOP_UP", Vec::new())
     );
 }

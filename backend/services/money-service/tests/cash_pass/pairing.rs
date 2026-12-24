@@ -7,16 +7,16 @@ use tokio::{sync::Semaphore, task::JoinHandle};
 use super::*;
 
 #[derive(Debug, PartialEq, sqlx::FromRow)]
-struct Item {
-    named: String,
-    request: Option<String>,
-    amount: i64,
-    state: String,
-    detail: Option<String>,
-    open: bool,
+pub(super) struct Item {
+    pub(super) named: String,
+    pub(super) request: Option<String>,
+    pub(super) amount: i64,
+    pub(super) state: String,
+    pub(super) detail: Option<String>,
+    pub(super) open: bool,
 }
 
-fn item(
+pub(super) fn item(
     named: &str,
     request: Option<&str>,
     amount: i64,
@@ -33,16 +33,16 @@ fn item(
     }
 }
 
-fn unmatched(named: &str, request: &str, amount: i64) -> Item {
+pub(super) fn unmatched(named: &str, request: &str, amount: i64) -> Item {
     item(named, Some(request), amount, "UNMATCHED", None)
 }
 
-const WHOLE: Option<Looked> = Some(Looked::Whole { pinned: 0 });
-const NOON_OF_D1: &str = "2026-01-11T03:00:00Z";
-const NOON_OF_D2: &str = "2026-01-12T03:00:00Z";
+pub(super) const WHOLE: Option<Looked> = Some(Looked::Whole { pinned: 0 });
+pub(super) const NOON_OF_D1: &str = "2026-01-11T03:00:00Z";
+pub(super) const NOON_OF_D2: &str = "2026-01-12T03:00:00Z";
 
 impl Books {
-    async fn posted(&self, entry: &Entry, at: &str) {
+    pub(super) async fn posted(&self, entry: &Entry, at: &str) {
         self.sql(&posting(entry, at, "KRW")).await;
     }
 
@@ -51,7 +51,7 @@ impl Books {
             .await;
     }
 
-    async fn items(&self) -> Vec<Item> {
+    pub(super) async fn items(&self) -> Vec<Item> {
         sqlx::query_as(
             "SELECT coalesce(entry_key, transaction_number::text) AS named, request_id AS request, amount, \
              state, detail, closed_at IS NULL AS open FROM cash_item ORDER BY side, named",
@@ -61,13 +61,13 @@ impl Books {
         .unwrap()
     }
 
-    async fn open_items(&self) -> Vec<Item> {
+    pub(super) async fn open_items(&self) -> Vec<Item> {
         let mut items = self.items().await;
         items.retain(|item| item.open);
         items
     }
 
-    async fn matched(&self) -> Vec<(String, i64, String)> {
+    pub(super) async fn matched(&self) -> Vec<(String, i64, String)> {
         sqlx::query_as(
             "SELECT request_id, transaction_number, entry_key FROM cash_allocation_bank \
              JOIN expected_cash_movement USING (account, currency, request_id) ORDER BY transaction_number",
@@ -77,7 +77,7 @@ impl Books {
         .unwrap()
     }
 
-    async fn written(&self) -> Option<String> {
+    pub(super) async fn written(&self) -> Option<String> {
         self.text(
             "SELECT string_agg(row, ',' ORDER BY row) FROM ( \
                SELECT 'item ' || item_id || ' ' || xmin AS row FROM cash_item \
@@ -89,7 +89,7 @@ impl Books {
     }
 }
 
-fn posting(entry: &Entry, at: &str, currency: &str) -> String {
+pub(super) fn posting(entry: &Entry, at: &str, currency: &str) -> String {
     let lines: Vec<String> = entry
         .lines()
         .iter()
@@ -115,7 +115,7 @@ fn request(id: &str) -> String {
     format!("recharge-{id}")
 }
 
-async fn turned(pass: &CashPass) -> Option<Looked> {
+pub(super) async fn turned(pass: &CashPass) -> Option<Looked> {
     tokio::time::timeout(Duration::from_secs(60), pass.turn())
         .await
         .unwrap()
@@ -995,7 +995,7 @@ impl Books {
     }
 }
 
-async fn until(what: &str, mut is_so: impl AsyncFnMut() -> bool) {
+pub(super) async fn until(what: &str, mut is_so: impl AsyncFnMut() -> bool) {
     tokio::time::timeout(Duration::from_secs(20), async {
         while !is_so().await {
             tokio::time::sleep(Duration::from_millis(10)).await;

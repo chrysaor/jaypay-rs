@@ -1,5 +1,7 @@
 mod support;
 
+#[path = "cash_pass/inside.rs"]
+mod inside;
 #[path = "cash_pass/pairing.rs"]
 mod pairing;
 

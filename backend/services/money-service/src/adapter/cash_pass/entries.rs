@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 
 use sqlx::{FromRow, PgConnection, Row};
 use time::{Date, OffsetDateTime};
@@ -10,7 +10,10 @@ use crate::{
     adapter::new_entries::{self, NotWalked, Place, Walk},
     domain::{
         Account, AccountType, Entry, Line,
-        cash_match::expected::{Posted, Unnamed, payout_confirmed_by, request_of},
+        cash_match::{
+            expected::{Posted, Unnamed, payout_confirmed_by, request_of},
+            inside::key_of_an_entry,
+        },
         checkpoint::PostingXid,
         statement::day_of,
     },
@@ -24,6 +27,7 @@ pub struct Movement {
     pub amount: i64,
     pub recorded_at: OffsetDateTime,
     pub request: Result<String, Unnamed>,
+    pub pair_key: Option<String>,
 }
 
 #[derive(FromRow)]
@@ -60,7 +64,7 @@ const LINES_OF_THE_BANK_ENTRIES: &str = "SELECT entry.entry_key, entry.recorded_
 const RESERVED: &str = "SELECT payment_id::text AS payment_id, attempt_key FROM payout_reservation \
      WHERE payment_id = ANY($1)";
 
-const REFUNDS: &str = "SELECT request_id FROM wallet_change \
+const REFUNDS: &str = "SELECT request_id, refunded_request_id FROM wallet_change \
      WHERE request_id = ANY($1) AND refunded_request_id IS NOT NULL";
 
 const MOVE: &str = "UPDATE cash_pass SET walked_to = $2 WHERE lease_id = $1";
@@ -73,13 +77,14 @@ const GIVE_UP_THE_PLACE: &str = "UPDATE cash_pass SET walked_to = $2, \
      WHERE lease_id = $1";
 
 const ADD: &str = "INSERT INTO cash_item (account, currency, side, line_id, entry_key, request_id, amount, \
-       occurred_at, first_day, state, detail) \
+       occurred_at, first_day, state, detail, pair_key) \
      SELECT $1, posted.currency, 'LEDGER', posted.line_id, posted.entry_key, posted.request_id, posted.amount, \
        posted.occurred_at, posted.first_day, \
-       CASE WHEN posted.request_id IS NULL THEN 'SOURCE_INCOMPLETE' ELSE 'UNMATCHED' END, posted.detail \
+       CASE WHEN posted.request_id IS NULL THEN 'SOURCE_INCOMPLETE' ELSE 'UNMATCHED' END, posted.detail, posted.pair_key \
      FROM unnest($2::text[], $3::bigint[], $4::text[], $5::text[], $6::bigint[], $7::timestamptz[], \
-       $8::date[], $9::text[]) \
-       AS posted (currency, line_id, entry_key, request_id, amount, occurred_at, first_day, detail) \
+       $8::date[], $9::text[], $10::text[]) \
+       AS posted (currency, line_id, entry_key, request_id, amount, occurred_at, first_day, detail, \
+         pair_key) \
      ORDER BY posted.line_id \
      ON CONFLICT (line_id) DO NOTHING";
 
@@ -114,44 +119,49 @@ pub async fn bank_movements(
         .into_iter()
         .collect();
     let keys: Vec<&str> = entries.keys().copied().collect();
-    let refunds: HashSet<String> = sqlx::query_scalar(REFUNDS)
+    let refunds: HashMap<String, String> = sqlx::query_as(REFUNDS)
         .bind(&keys)
         .fetch_all(&mut *connection)
         .await?
         .into_iter()
         .collect();
-    let requests: HashMap<&str, Result<String, Unnamed>> = entries
+    let found: HashMap<&str, (Result<String, Unnamed>, Option<String>)> = entries
         .into_iter()
         .map(|(key, lines)| {
             let entry = lines
                 .into_iter()
                 .collect::<Option<Vec<_>>>()
                 .and_then(|lines| Entry::found(key, lines));
-            let request = entry.map_or(Err(Unnamed::FamilyNamesNoRequest), |entry| {
-                request_of(&Posted {
+            let found = entry.map_or((Err(Unnamed::FamilyNamesNoRequest), None), |entry| {
+                let posted = Posted {
                     entry: &entry,
                     reserved_as: payout_confirmed_by(key)
                         .and_then(|payment_id| reserved.get(payment_id))
                         .map(String::as_str),
-                    refunds_another: refunds.contains(key),
-                })
+                    refunds: refunds.get(key).map(String::as_str),
+                };
+                (request_of(&posted), key_of_an_entry(&posted))
             });
-            (key, request)
+            (key, found)
         })
         .collect();
     Ok(lines
         .iter()
         .filter(|line| line.account_type == AccountType::Bank.name())
-        .map(|line| Movement {
-            line_id: line.line_id,
-            entry_key: line.entry_key.clone(),
-            currency: line.currency.clone(),
-            amount: line.amount,
-            recorded_at: line.recorded_at,
-            request: requests
+        .map(|line| {
+            let (request, pair_key) = found
                 .get(line.entry_key.as_str())
                 .cloned()
-                .unwrap_or(Err(Unnamed::FamilyNamesNoRequest)),
+                .unwrap_or((Err(Unnamed::FamilyNamesNoRequest), None));
+            Movement {
+                line_id: line.line_id,
+                entry_key: line.entry_key.clone(),
+                currency: line.currency.clone(),
+                amount: line.amount,
+                recorded_at: line.recorded_at,
+                request,
+                pair_key,
+            }
         })
         .collect())
 }
@@ -353,6 +363,12 @@ impl CashPass {
             .bind(movements.iter().map(|m| m.recorded_at).collect::<Vec<_>>())
             .bind(days)
             .bind(details)
+            .bind(
+                movements
+                    .iter()
+                    .map(|movement| movement.pair_key.as_deref())
+                    .collect::<Vec<_>>(),
+            )
             .execute(&mut *transaction)
             .await?;
         transaction.commit().await?;

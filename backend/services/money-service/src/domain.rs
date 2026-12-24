@@ -20,9 +20,9 @@ pub const LONGEST_REQUEST_ID: usize = 64;
 pub const LONGEST_NUMBER: usize = 18;
 pub const CURRENCY: &str = "KRW";
 
-const CREDIT_PREFIX: &str = "remittance-";
-const CREDIT_SUFFIX: &str = "-increase";
-const DEBIT_SUFFIX: &str = "-decrease";
+pub(crate) const CREDIT_PREFIX: &str = "remittance-";
+pub(crate) const CREDIT_SUFFIX: &str = "-increase";
+pub(crate) const DEBIT_SUFFIX: &str = "-decrease";
 const PAYOUT_PREFIX: &str = "payout:";
 const DEBIT_OF_A_PAYMENT_PREFIX: &str = "payment-";
 const DEBIT_OF_A_PAYMENT_SUFFIX: &str = "-decrease";
