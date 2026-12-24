@@ -253,6 +253,18 @@ dir=$(copy_repo images-built)
 rm -rf "$dir/backend/services/money-query-service"
 expect docs fail "$dir" "money-query-service is built in this repository"
 
+dir=$(copy_repo conflict-markers)
+marker() { printf "$1%.0s" 1 2 3 4 5 6 7; }
+for sign in '<' '|' '>'; do
+  printf '%s HEAD\n' "$(marker "$sign")" >"$dir/docs/planted-conflict.md"
+  expect docs fail "$dir" "docs/planted-conflict.md:1: a conflict marker that a merge left"
+done
+printf 'A title\n=======\n' >"$dir/docs/planted-conflict.md"
+expect docs pass "$dir"
+rm "$dir/docs/planted-conflict.md"
+printf 'fn main() {}\n%s develop\n' "$(marker '>')" >"$dir/backend/planted_conflict.rs"
+expect docs fail "$dir" "backend/planted_conflict.rs:2: a conflict marker that a merge left"
+
 dir=$(copy_repo english)
 printf '\xed\x95\x9c\xea\xb8\x80\n' >"$dir/docs/planted-hangul.md"
 expect english fail "$dir" planted-hangul.md
