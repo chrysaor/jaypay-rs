@@ -245,6 +245,8 @@ const routesWithoutAScreenYet = [
   'GET /money/top-up-retirement',
   'GET /money/top-up-retirement/notices',
   'POST /money/top-up-retirement',
+  'GET /ledger/cash-reconciliation/days',
+  'GET /ledger/cash-reconciliation/items',
   'GET /wallet/reviews',
   'GET /wallet/reviews/[^/]+',
   'POST /wallet/reviews/[^/]+/ask-again',

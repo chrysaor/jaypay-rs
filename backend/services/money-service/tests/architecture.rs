@@ -118,6 +118,23 @@ fn one_file_writes_the_journal_and_no_statement_changes_or_deletes_what_was_post
 }
 
 #[test]
+fn the_days_of_the_bank_are_shown_without_a_write_or_a_call() {
+    let shown = source("adapter/cash_days.rs").to_lowercase();
+    for word in [
+        "insert into",
+        "update ",
+        "delete from",
+        "truncate",
+        "for update",
+        "banking",
+        "http",
+    ] {
+        assert!(!shown.contains(word), "adapter/cash_days.rs: {word}");
+    }
+    assert!(shown.contains("repeatable read read only"));
+}
+
+#[test]
 fn the_pass_over_the_statements_of_the_bank_only_reads_banking_and_writes_its_own_tables() {
     let reads = source("adapter/banking_statements.rs");
     assert!(reads.contains("Method::GET"));
@@ -128,6 +145,7 @@ fn the_pass_over_the_statements_of_the_bank_only_reads_banking_and_writes_its_ow
     }
     let pass = [
         "adapter/cash_pass.rs",
+        "adapter/cash_pass/days.rs",
         "adapter/cash_pass/entries.rs",
         "adapter/cash_pass/inside.rs",
         "adapter/cash_pass/lines.rs",
@@ -164,6 +182,7 @@ fn the_pass_over_the_statements_of_the_bank_only_reads_banking_and_writes_its_ow
         [
             ("insert into", "cash_allocation".to_owned()),
             ("insert into", "cash_allocation_bank".to_owned()),
+            ("insert into", "cash_bridge_result".to_owned()),
             ("insert into", "cash_genesis".to_owned()),
             ("insert into", "cash_internal_pair".to_owned()),
             ("insert into", "cash_item".to_owned()),

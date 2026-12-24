@@ -109,6 +109,7 @@ impl CashPass {
         lease: Lease,
         start: &Start,
         not_in_force: &BTreeSet<Date>,
+        left_some: &mut bool,
     ) -> Result<Matching, sqlx::Error> {
         let not_in_force: Vec<Date> = not_in_force.iter().copied().collect();
         let mut from = Date::MIN;
@@ -140,6 +141,7 @@ impl CashPass {
             };
             from = next;
         }
+        *left_some |= left == 0;
         Ok(first_stop.map_or(Matching::Done, |(reason, day)| {
             Matching::Stopped(reason, day)
         }))

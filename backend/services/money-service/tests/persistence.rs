@@ -99,6 +99,7 @@ async fn an_empty_database_gets_the_tables_the_service_uses_and_no_others() {
             "bank_claim",
             "cash_allocation",
             "cash_allocation_bank",
+            "cash_bridge_result",
             "cash_genesis",
             "cash_internal_pair",
             "cash_item",

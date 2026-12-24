@@ -98,6 +98,8 @@ adminConsole:
     - { role: viewer, service: money, method: GET, path: "/ledger/bank-balance/differences/[0-9]+/changes" }
     - { role: operator, service: money, method: POST, path: "/ledger/bank-balance/differences/[0-9]+/investigate" }
     - { role: operator, service: money, method: POST, path: "/ledger/bank-balance/differences/[0-9]+/resolve" }
+    - { role: viewer, service: money, method: GET, path: /ledger/cash-reconciliation/days }
+    - { role: viewer, service: money, method: GET, path: /ledger/cash-reconciliation/items }
     - { role: viewer, service: money, method: GET, path: /ledger/bank-balance/checkpoint }
     - { role: viewer, service: money, method: GET, path: /ledger/bank-balance/checkpoint/works }
     - { role: operator, service: money, method: POST, path: "/ledger/bank-balance/checkpoints/candidates/[0-9]+/approval", roles: true }

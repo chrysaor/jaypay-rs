@@ -105,6 +105,7 @@ use crate::{
         bank_balance::{BalanceTiming, PgBalances},
         banking::BankingService,
         banking_statements::StatementReads,
+        cash_days::CashDays,
         cash_pass::{CashPass, CashPassGauges, CashTiming, MOST_WATCHED_DAYS, WATCHED_DAYS},
         facts::LedgerFacts,
         flow::Flow,
@@ -332,14 +333,11 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
         BALANCE_TIMING,
     )?);
     start_bank_balance_workers(&workers, &balances, &bank_balance_gauges, &settings);
-    let cash = cash_pass(
-        pool.clone(),
-        &settings,
-        metrics.clone(),
-        CashTiming::watching(watched_days(
-            std::env::var(CASH_STATEMENT_WATCHED_DAYS).ok().as_deref(),
-        )?),
-    )?;
+    let cash_timing = CashTiming::watching(watched_days(
+        std::env::var(CASH_STATEMENT_WATCHED_DAYS).ok().as_deref(),
+    )?);
+    let cash_days = Arc::new(CashDays::new(pool.clone(), cash_timing.watch));
+    let cash = cash_pass(pool.clone(), &settings, metrics.clone(), cash_timing)?;
     workers.start("pin-bank-statements", RESTART_AFTER, move || {
         cash.clone().turn_every(LOOK_AT_BANK_STATEMENTS_EVERY)
     });
@@ -400,6 +398,7 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
         router(money, approving, &settings)
             .merge(web::movement_routes(database.clone()))
             .merge(web::bank_balance_routes(balances))
+            .merge(web::cash_reconciliation_routes(cash_days))
             .merge(web::payout_ledger_lift_routes(reconciliations.clone()))
             .merge(web::reconciliation_routes(reconciliations)),
         metrics,

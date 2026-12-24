@@ -1581,6 +1581,14 @@ spec:
         - method: GET
           path:
             type: RegularExpression
+            value: /api/money/ledger/cash-reconciliation/days
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/money/ledger/cash-reconciliation/items
+        - method: GET
+          path:
+            type: RegularExpression
             value: /api/money/ledger/bank-balance/checkpoint
         - method: GET
           path:

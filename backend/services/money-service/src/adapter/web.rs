@@ -1,6 +1,6 @@
 use jaypay_common::instant::text;
 use std::{collections::BTreeSet, sync::Arc, time::SystemTime};
-use time::OffsetDateTime;
+use time::{Date, OffsetDateTime};
 
 use axum::{
     Json, Router,
@@ -36,8 +36,9 @@ use crate::{
         adjustment_requests::{self, AdjustmentAsked, Answer},
         approvals::{self, Adjustment, AdjustmentLine, StaffActions},
         balance_rows,
-        bank_balance::{PgBalances, day_text},
+        bank_balance::{PgBalances, day_named, day_text},
         banking::BankingService,
+        cash_days::{self, CashDays},
         cursor::{cursor_of, key_of_cursor},
         facts::PostedLine,
         flow::Flow,
@@ -5681,6 +5682,94 @@ async fn reconciliation_run(
         let kept: Option<KeptRun> = reconciliations.kept_run(run_id).await?;
         let run = kept.ok_or_else(run_not_found)?;
         Ok::<_, Refused>(RunView::from(run))
+    };
+    answered(uri.path(), answer.await)
+}
+
+pub fn cash_reconciliation_routes(days: Arc<CashDays>) -> Router {
+    Router::new()
+        .route("/ledger/cash-reconciliation/days", get(cash_days))
+        .route("/ledger/cash-reconciliation/items", get(cash_items))
+        .with_state(days)
+}
+
+fn cash_not_read(failure: sqlx::Error) -> Refused {
+    jaypay_common::database::noted(&failure);
+    Refused::Unavailable(Rejection::new(
+        "CASH_RECONCILIATION_NOT_READ",
+        "The results of the days could not be read, so nothing is known about them. Ask again.",
+    ))
+}
+
+fn days_asked(pairs: &[(String, String)]) -> Option<(Date, Date, bool)> {
+    let day = |name: &str| match single(pairs, name) {
+        Ok(Some(day)) => day_named(day).map(Some),
+        Ok(None) => Some(None),
+        Err(()) => None,
+    };
+    let history = match single(pairs, "history").ok()? {
+        None | Some("false") => false,
+        Some("true") => true,
+        Some(_) => return None,
+    };
+    match (day("from")?, day("to")?, day("day")?) {
+        (Some(from), Some(to), None)
+            if !history
+                && (0..cash_days::MOST_DAYS_AT_ONCE).contains(&(to - from).whole_days()) =>
+        {
+            Some((from, to, false))
+        }
+        (None, None, Some(day)) => Some((day, day, history)),
+        _ => None,
+    }
+}
+
+async fn cash_days(
+    State(days): State<Arc<CashDays>>,
+    uri: Uri,
+    Query(pairs): Query<Vec<(String, String)>>,
+) -> Response {
+    let answer = async {
+        let (from, to, history) = days_asked(&pairs).ok_or_else(|| {
+            Refused::from(Rejection::new(
+                "INVALID_DAYS",
+                "Send from and to once, as days at most 100 days apart, or day once, with history=true for every result of that day.",
+            ))
+        })?;
+        days.days(from, to, history).await.map_err(cash_not_read)
+    };
+    answered(uri.path(), answer.await)
+}
+
+async fn cash_items(
+    State(days): State<Arc<CashDays>>,
+    uri: Uri,
+    Query(pairs): Query<Vec<(String, String)>>,
+) -> Response {
+    let answer = async {
+        let invalid = || {
+            Refused::from(Rejection::new(
+                "INVALID_ITEMS_ASKED",
+                "Send day at most once, as a day, and open at most once, as true: only the open items are listed.",
+            ))
+        };
+        let on = match single(&pairs, "day") {
+            Ok(Some(day)) => Some(day_named(day).ok_or_else(invalid)?),
+            Ok(None) => None,
+            Err(()) => return Err(invalid()),
+        };
+        if !matches!(single(&pairs, "open"), Ok(None | Some("true"))) {
+            return Err(invalid());
+        }
+        let page: KeyPage = KeyPage::asked(&pairs).map_err(Refused::Answered)?;
+        let (mut shown, found) = days
+            .open_items(on, page.after, page.one_more())
+            .await
+            .map_err(cash_not_read)?;
+        let listed = page.cut(found, |(item_id, _)| *item_id);
+        shown["items"] = listed.items.into_iter().map(|(_, item)| item).collect();
+        shown["nextAfter"] = json!(listed.next_after);
+        Ok(shown)
     };
     answered(uri.path(), answer.await)
 }
