@@ -326,6 +326,7 @@ async fn a_database_nobody_used_is_born_with_the_old_top_ups_retired() {
         page["drain"]["retirementId"], state["record"]["retirementId"],
         "{page}"
     );
+    assert_eq!(page["drain"]["legacyTopUps"], 0, "{page}");
     assert_eq!(page["topUps"], json!([]), "{page}");
 
     let member = money.member_with_balance(0).await;

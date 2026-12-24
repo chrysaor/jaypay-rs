@@ -494,6 +494,46 @@ async fn a_retirement_that_waited_on_an_action_counts_what_the_action_left() {
     assert_eq!(body["drain"]["running"], 1, "{body}");
 }
 
+async fn drain_read_by_wallet_service(money: &Money) -> Value {
+    let request = money
+        .client()
+        .get(format!("{}/money/old-top-ups?size=1", money.service))
+        .header("x-jaypay-service", "wallet-service");
+    let (status, page) = money.send(request).await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+    page["drain"].clone()
+}
+
+#[tokio::test]
+async fn wallet_service_is_told_how_many_old_top_ups_were_retired_and_nothing_of_it_before() {
+    let money = Money::start_after_the_handover().await;
+    money
+        .execute(
+            "INSERT INTO wallet_change (request_id, membership_id, change_type, amount, status, requested_at) \
+             SELECT 'old-' || n, 1, 'INCREASE', 1000, 'SUCCEEDED', now() FROM generate_series(1, 3) n",
+        )
+        .await;
+
+    let before = drain_read_by_wallet_service(&money).await;
+    assert_eq!(before["drained"], true, "{before}");
+    assert_eq!(before.get("retirementId"), None, "{before}");
+    assert_eq!(before.get("legacyTopUps"), None, "{before}");
+
+    let (status, retired) = retire(&money).await;
+    assert_eq!(status, StatusCode::OK, "{retired}");
+    money
+        .execute(
+            "INSERT INTO wallet_change (request_id, membership_id, change_type, amount, status, requested_at) \
+             VALUES ('deposit-after', 1, 'INCREASE', 1000, 'SUCCEEDED', now())",
+        )
+        .await;
+
+    let after = drain_read_by_wallet_service(&money).await;
+    assert_eq!(retired["record"]["legacyTopUps"], 3, "{retired}");
+    assert_eq!(after["legacyTopUps"], 3, "{after}");
+    assert_eq!(after["retirementId"], retired["record"]["retirementId"]);
+}
+
 #[tokio::test]
 async fn a_retirement_kept_in_a_database_with_old_work_again_is_kept_but_not_safe() {
     let money = Money::start_after_the_handover().await;

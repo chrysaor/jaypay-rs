@@ -713,10 +713,15 @@ async fn drain_in(connection: &mut PgConnection) -> Result<TopUpDrain, sqlx::Err
         "WITH suspense AS (SELECT line.account_owner FROM ledger_line line WHERE line.account_type = 'RECHARGE_SUSPENSE' \
              GROUP BY line.account_owner HAVING sum(line.amount) <> 0), \
          own AS (SELECT change.request_id, change.status, change.review_needed_at FROM wallet_change change \
-         WHERE change.change_type = 'INCREASE' AND change.refunded_request_id IS NULL \
-         AND (change.request_id NOT LIKE 'remittance-%' OR change.status NOT IN ('SUCCEEDED', 'FAILED', 'VOIDED') \
-             OR change.request_id IN (SELECT suspense.account_owner FROM suspense)) \
-         AND NOT EXISTS (SELECT 1 FROM ledger_top_up_opened opened WHERE opened.request_id = change.request_id)), \
+             WHERE change.change_type = 'INCREASE' AND change.refunded_request_id IS NULL \
+             AND change.status NOT IN ('SUCCEEDED', 'FAILED', 'VOIDED') \
+             AND NOT EXISTS (SELECT 1 FROM ledger_top_up_opened opened WHERE opened.request_id = change.request_id) \
+             UNION ALL \
+             SELECT change.request_id, change.status, change.review_needed_at FROM suspense \
+             JOIN wallet_change change ON change.request_id = suspense.account_owner \
+             WHERE change.change_type = 'INCREASE' AND change.refunded_request_id IS NULL \
+             AND change.status IN ('SUCCEEDED', 'FAILED', 'VOIDED') \
+             AND NOT EXISTS (SELECT 1 FROM ledger_top_up_opened opened WHERE opened.request_id = change.request_id)), \
          running AS (SELECT saga.id FROM outlast_saga saga WHERE saga.kind = $1 AND saga.ended_at IS NULL), \
          last_asked AS (SELECT DISTINCT ON (action.request_id) action.request_id, action.observed FROM review_action action \
              WHERE action.action = 'ASK_AGAIN' ORDER BY action.request_id, action.action_id DESC) \

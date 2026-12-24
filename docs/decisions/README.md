@@ -44,6 +44,7 @@ Unreleased decisions stay here until their release ships. The release column nam
 | [0231](0231-one-alert-for-each-thing-a-person-does-about-the-bank-balance.md) | One alert for each thing a person does about the bank balance | 0.22.0 (unreleased) | accepted | [#939](https://github.com/chrysaor/jaypay-rs/issues/939) |
 | [0232](0232-each-agent-has-its-own-package.md) | Each agent has its own package | 0.22.0 (unreleased) | accepted | [#953](https://github.com/chrysaor/jaypay-rs/issues/953) |
 | [0233](0233-a-new-database-starts-with-the-old-top-ups-retired-and-money-service-does-not-start-on-one-that-is-not.md) | A new database starts with the old top-ups retired, and money-service does not start on one that is not | 0.22.0 (unreleased) | accepted | [#831](https://github.com/chrysaor/jaypay-rs/issues/831) |
+| [0234](0234-wallet-service-keeps-the-retirement-money-service-names-once-and-neither-copies-nor-compares-the-old-top-ups.md) | wallet-service keeps the retirement money-service names once, and neither copies nor compares the old top-ups | 0.22.0 (unreleased) | accepted | [#831](https://github.com/chrysaor/jaypay-rs/issues/831) |
 | [0188](0188-release-candidates-use-the-gate-of-the-same-push.md) | Release candidates use the gate of the same push | 0.24.0 | open | [#396](https://github.com/chrysaor/jaypay-rs/issues/396) |
 
 ## Archive
