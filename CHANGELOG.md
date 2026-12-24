@@ -6,6 +6,7 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 
 ### Added
 
+- Banking can report conflicting payout evidence to the ledger. The ledger keeps the posting and counts the reserved amount as unresolved. Delivery remains off ([#732](https://github.com/chrysaor/jaypay-rs/issues/732))
 - Banking can retry a verified payout receipt on another instance without sending money again. Conflicting evidence stays open for review. Delivery is off in every environment ([#731](https://github.com/chrysaor/jaypay-rs/issues/731))
 
 - The ledger accepts a confirmed merchant payout from a verified banking-service caller and records its bank transaction against the original reserved attempt. A repeat must match the same evidence. The sender remains off ([#731](https://github.com/chrysaor/jaypay-rs/issues/731))

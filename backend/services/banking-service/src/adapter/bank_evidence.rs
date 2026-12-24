@@ -73,10 +73,14 @@ pub(super) async fn hold_delivery(
     db: &mut sqlx::PgConnection,
     key: &str,
 ) -> Result<(), sqlx::Error> {
-    sqlx::query("UPDATE payout_movement_delivery SET state = 'HELD' WHERE attempt_key = $1 AND state <> 'HELD'")
-        .bind(key)
-        .execute(db)
-        .await?;
+    sqlx::query(
+        "UPDATE payout_movement_delivery SET state = 'HELD',
+            hold_queued_at = statement_timestamp(), due_at = statement_timestamp()
+         WHERE attempt_key = $1 AND state <> 'HELD'",
+    )
+    .bind(key)
+    .execute(db)
+    .await?;
     Ok(())
 }
 
