@@ -1218,8 +1218,13 @@ impl StatementBooks for PgStatements {
                SELECT DISTINCT ON (day) day, account, document, bank_sequence FROM bank_statement \
                WHERE day <= $2 ORDER BY day, revision DESC \
              ), open AS ( \
-               SELECT day, last_seen_at, disagreeing_since FROM bank_statement_disagreement \
+               SELECT said.day, disagreeing_since, greatest(last_seen_at, tried_at) AS last_asked_at \
+               FROM bank_statement_disagreement said \
+               LEFT JOIN bank_statement_list_unanswered tried USING (account, day) \
                WHERE account = $1 AND said_by = 'LIST' AND resolved_at IS NULL \
+             ), waiting AS ( \
+               SELECT day FROM bank_statement_list_unanswered \
+               WHERE account = $1 AND NOT (", asked_again!("tried_at", "unanswered_since"), ") \
              ), missing AS ( \
                SELECT day FROM newest WHERE account = $1 AND document IS NOT NULL \
                  AND NOT EXISTS (SELECT 1 FROM open WHERE open.day = newest.day) \
@@ -1228,14 +1233,15 @@ impl StatementBooks for PgStatements {
                      AND issue.sequence >= newest.bank_sequence) \
              ), whole AS ( \
                SELECT from_day FROM watched \
-               WHERE from_day <= $2 AND (EXISTS (SELECT 1 FROM missing WHERE missing.day >= from_day) \
-                 OR (SELECT count(*) FROM bank_statement_listed_day listed \
-                   WHERE listed.account = $1 AND listed.day BETWEEN from_day AND $2 \
-                     AND listed.asked_at >= ((now() AT TIME ZONE $4)::date::timestamp AT TIME ZONE $4)) \
-                   < $2::date - from_day + 1) \
+               WHERE EXISTS (SELECT 1 FROM generate_series(from_day, $2::date, interval '1 day') AS due \
+                 WHERE due::date NOT IN (SELECT day FROM waiting) \
+                   AND (due::date IN (SELECT day FROM missing) \
+                     OR NOT EXISTS (SELECT 1 FROM bank_statement_listed_day listed \
+                       WHERE listed.account = $1 AND listed.day = due::date \
+                         AND listed.asked_at >= ((now() AT TIME ZONE $4)::date::timestamp AT TIME ZONE $4)))) \
              ), alone AS ( \
-               SELECT day FROM missing \
-               UNION SELECT day FROM open WHERE ", asked_again!("last_seen_at", "disagreeing_since"), " \
+               SELECT day FROM missing WHERE day NOT IN (SELECT day FROM waiting) \
+               UNION SELECT day FROM open WHERE ", asked_again!("last_asked_at", "disagreeing_since"), " \
              ) \
              SELECT from_day, $2::date AS to_day FROM whole \
              UNION ALL \
@@ -1315,6 +1321,46 @@ impl StatementBooks for PgStatements {
             .await
             .map_err(failed)?;
         }
+        sqlx::query(
+            "DELETE FROM bank_statement_list_unanswered WHERE account = $1 AND day BETWEEN $2 AND $3",
+        )
+        .bind(account)
+        .bind(from)
+        .bind(to)
+        .execute(&mut *transaction)
+        .await
+        .map_err(failed)?;
+        transaction.commit().await.map_err(failed)
+    }
+
+    async fn list_was_not_read(
+        &self,
+        account: &str,
+        from: Date,
+        to: Date,
+        asked_at: OffsetDateTime,
+    ) -> Result<(), StoreFailed> {
+        let mut transaction = self.database.begin().await.map_err(failed)?;
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+            .bind(RECONCILIATION_LOCK)
+            .execute(&mut *transaction)
+            .await
+            .map_err(failed)?;
+        sqlx::query(
+            "INSERT INTO bank_statement_list_unanswered (account, day, unanswered_since, tried_at) \
+             SELECT $1, asked::date, at, at \
+             FROM clock_timestamp() AS at, generate_series($2::date, $3::date, interval '1 day') AS asked \
+             WHERE NOT EXISTS (SELECT 1 FROM bank_statement_listed_day listed \
+               WHERE listed.account = $1 AND listed.day = asked::date AND listed.heard_at >= $4) \
+             ON CONFLICT (account, day) DO UPDATE SET tried_at = EXCLUDED.tried_at",
+        )
+        .bind(account)
+        .bind(from)
+        .bind(to)
+        .bind(asked_at)
+        .execute(&mut *transaction)
+        .await
+        .map_err(failed)?;
         transaction.commit().await.map_err(failed)
     }
 
@@ -1715,7 +1761,10 @@ impl StatementBooks for PgStatements {
                    JOIN bank_statement_issue issue \
                      ON issue.account = kept.account AND issue.day = kept.day \
                    WHERE kept.day = run.day AND kept.revision = run.revision \
-                     AND issue.sequence > coalesce(kept.bank_sequence, 0) \
+                     AND (issue.sequence > coalesce(kept.bank_sequence, 0) \
+                       OR issue.sequence = kept.bank_sequence \
+                         AND (issue.document, issue.digest, issue.closing_balance) \
+                           <> (kept.document, kept.digest, kept.closing_balance)) \
                      AND (run.last_tried_at < issue.first_listed_at OR ",
             asked_again!("run.last_tried_at", "issue.first_listed_at"),
             ")))) \

@@ -723,6 +723,14 @@ pub trait StatementBooks: Send + Sync {
         asked_at: OffsetDateTime,
     ) -> impl Future<Output = Result<(), StoreFailed>> + Send;
 
+    fn list_was_not_read(
+        &self,
+        account: &str,
+        from: Date,
+        to: Date,
+        asked_at: OffsetDateTime,
+    ) -> impl Future<Output = Result<(), StoreFailed>> + Send;
+
     fn recheck_got_no_statement(
         &self,
         day: Date,
@@ -916,6 +924,7 @@ impl<S: StatementBooks, T: Statements> StatementReconciliation<S, T> {
                     self.store
                         .keep_issues(&self.account, from, to, &issues, asked_at)
                         .await?;
+                    continue;
                 }
                 Some(issues) => {
                     error!(%from, %to, ?issues, "The bank gave a list that does not name each day once with a document and a number, so it is not read and the bank is asked again later");
@@ -924,6 +933,9 @@ impl<S: StatementBooks, T: Statements> StatementReconciliation<S, T> {
                     warn!(%from, %to, "The bank did not list the statements it issued, so it is asked again later");
                 }
             }
+            self.store
+                .list_was_not_read(&self.account, from, to, asked_at)
+                .await?;
         }
         Ok(())
     }
