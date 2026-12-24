@@ -34,6 +34,8 @@ help:
 	@echo "make test                      run backend and frontend tests"
 	@echo "make coverage                  run the frontend tests and print their line coverage"
 	@echo "make verify [STEPS=...]        the gate: $$(sed -n 's/^ALL_STEPS=(\(.*\))/\1/p' scripts/verify/verify.sh)"
+	@echo "make knowledge                 check the offline wallet review search baseline"
+	@echo "make knowledge-search          read synthetic wallet questions from standard input"
 	@echo "make payment-budget            report 28 days of payment SLO counts from JSON on stdin"
 	@echo "make rollout-dev               rehearse a Dev rollout with JSON on stdin"
 	@echo "make rollout-dev-stage         check Dev evidence against a rollout stage on stdin"
@@ -315,3 +317,11 @@ release-branch:
 	python3 scripts/verify/changelog.py release CHANGELOG.md $(VERSION) $$(date +%F)
 	git commit --quiet --message "chore: release $(VERSION)" -- CHANGELOG.md
 	@echo "Created release/$(VERSION) with its release commit. Push it with: git push -u origin release/$(VERSION)"
+
+.PHONY: knowledge
+knowledge:
+	cd backend && cargo test --offline --locked --manifest-path ../agent/Cargo.toml -- --show-output
+
+.PHONY: knowledge-search
+knowledge-search:
+	cd backend && cargo run --offline --locked --quiet --manifest-path ../agent/Cargo.toml

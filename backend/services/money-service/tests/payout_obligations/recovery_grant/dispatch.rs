@@ -1,7 +1,7 @@
 use super::{
-    BEFORE_RESERVATION, BUDGET_LOCK, Money, Outcome, PRICE, PayoutObligation, attempt, bound,
-    control, enforcing, identity, limits, new_member, offset_payout, overlap, record,
-    recorded_usage, register, stop_every_payout,
+    BEFORE_RESERVATION, BUDGET_LOCK, Money, Outcome, PRICE, PayoutObligation, approve_limit,
+    attempt, bound, control, enforcing, identity, limits, new_member, offset_payout, overlap,
+    posted, record, recorded_usage, register, stop_every_payout,
 };
 use crate::support::{serve, url};
 use axum::{
@@ -106,14 +106,94 @@ impl PreparedPayout {
 
     async fn check(&self, usage: (i64, i64)) {
         assert_eq!(recorded_usage(&self.money).await, usage);
-        let evidence: (i64, i64) = sqlx::query_as(
-            "SELECT (SELECT count(*) FROM payout_attempt), (SELECT count(*) FROM bank_transfer)",
+        self.check_bank(1).await;
+    }
+
+    async fn check_bank(&self, attempts: i64) {
+        let evidence: (i64, i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*) FROM payout_attempt), (SELECT count(*) FROM bank_transfer),
+                    (SELECT count(*) FROM pretend_bank_received_transfer)",
         )
         .fetch_one(self.bank.pool())
         .await
         .unwrap();
-        assert_eq!(evidence, (1, 0));
+        assert_eq!(evidence, (attempts, 0, 0));
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn distinct_attempts_share_one_merchant_budget_across_dispatch_instances() {
+    let case = PreparedPayout::new().await;
+    let merchant = &case.payout.merchant_id;
+    let other = bound(&case.money, posted(&case.money, merchant).await).await;
+    approve_limit(&case.money, None, 2).await;
+    approve_limit(&case.money, Some(merchant), 1).await;
+    let key = new_member();
+    let request = case.attempt();
+    let competing = attempt(&other, case.account, &key);
+    let fence = Fence {
+        obligation_revision: other.control_revision.unwrap(),
+        ..case.fence
+    };
+    let (first, calls) = case.client(false).await;
+    let (peer, retries) = case.client(false).await;
+    let (winner, late) = overlap(
+        &case.money,
+        BEFORE_RESERVATION,
+        BUDGET_LOCK,
+        first.prepare(&request, case.fence),
+        peer.prepare(&competing, fence),
+    )
+    .await;
+    assert_eq!(winner.unwrap(), Decision::GrantedNow);
+    assert_eq!(late.unwrap(), Decision::Refused);
+    assert_eq!(
+        peer.recover(&request, case.fence).await.unwrap(),
+        Decision::InquireOnly
+    );
+    assert_eq!(
+        first.recover(&competing, fence).await.unwrap(),
+        Decision::Refused
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert_eq!(retries.load(Ordering::SeqCst), 2);
+    assert_eq!(recorded_usage(&case.money).await, (1, PRICE / 2));
+    let reserved: String = sqlx::query_scalar("SELECT attempt_key FROM payout_reservation")
+        .fetch_one(case.money.database.pool())
+        .await
+        .unwrap();
+    assert_eq!(reserved, case.key);
+    case.check_bank(2).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_after_posting_keeps_the_entry_and_refuses_dispatch_and_recovery() {
+    let case = PreparedPayout::new().await;
+    limits(&case.money, &case.payout).await;
+    let request = case.attempt();
+    let (first, calls) = case.client(false).await;
+    let (peer, retries) = case.client(false).await;
+    stop_every_payout(&case.money).await;
+    assert_eq!(
+        first.prepare(&request, case.fence).await.unwrap(),
+        Decision::Refused
+    );
+    assert_eq!(
+        peer.recover(&request, case.fence).await.unwrap(),
+        Decision::Refused
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(retries.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        case.money
+            .count(
+                "SELECT count(*) FROM ledger_entry WHERE entry_key = $1",
+                &case.payout.entry_key,
+            )
+            .await,
+        1
+    );
+    case.check((0, 0)).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
