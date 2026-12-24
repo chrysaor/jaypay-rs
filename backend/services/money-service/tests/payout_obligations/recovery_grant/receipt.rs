@@ -10,7 +10,7 @@ use jaypay_common::{
     service_identity::{Guard, guard},
     staff::SERVICE_HEADER,
 };
-use money_service::adapter::payout_reservation::movement_routes;
+use money_service::adapter::web::movement_routes;
 use serde_json::{Value, json};
 use std::net::SocketAddr;
 

@@ -18,6 +18,7 @@ CALLS_FILE = os.path.join("deploy", "envs", "local", "network-policy", "calls.ya
 
 CALL_PURPOSES = {
     ("banking-service", "membership-service"): "member check",
+    ("banking-service", "money-service"): "payout receipt",
     ("money-service", "membership-service"): "member check",
     ("money-service", "banking-service"): "registered account",
     ("remittance-service", "membership-service"): "sender and receiver check",

@@ -3,7 +3,7 @@ use jaypay_common::{database::Database, service_identity::Verifier};
 use sqlx::{FromRow, PgConnection, Postgres, Transaction};
 
 mod receipt;
-pub use receipt::movement_routes;
+pub(super) use receipt::record_movement;
 
 use super::payout_control::{Control, DispatchEvidence, WAIT_OF_A_PAYOUT, inspect_dispatch};
 use crate::domain::{
