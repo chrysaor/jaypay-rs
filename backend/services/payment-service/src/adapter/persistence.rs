@@ -1581,8 +1581,11 @@ impl Payments for PgStore {
         let stored_by_this_claim = self.changed(
             sqlx::query(
                 "INSERT INTO payment (request_id, request_membership_id, franchise_id, request_price, \
-                 fee_rate_basis_points, fee, payout, payment_status, requested_at, public_id) \
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, 'REQUESTED', now(), $8) \
+                 fee_rate_basis_points, fee, payout, payment_status, requested_at, public_id, order_id) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, 'REQUESTED', now(), $8, \
+                 (SELECT checkout_session.order_id FROM checkout_session \
+                 WHERE checkout_session.session_id = $1 AND checkout_session.merchant_id = $3 \
+                 AND checkout_session.amount = $4)) \
                  ON CONFLICT DO NOTHING",
             )
             .bind(request.request_id.as_str())
