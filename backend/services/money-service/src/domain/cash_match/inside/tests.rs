@@ -1016,7 +1016,18 @@ fn the_items_of_one_business_are_found_under_one_key() {
     );
     assert_eq!(
         key_of_an_entry(&posted(&Remittance::received().credit)).as_deref(),
-        Some(DEBIT)
+        Some(CREDIT)
+    );
+    assert_eq!(credit_of_the_remittance(DEBIT).as_deref(), Some(CREDIT));
+    assert_eq!(credit_of_the_remittance(CREDIT), None);
+    assert_eq!(credit_of_the_remittance(TOP_UP), None);
+    let named_like_a_credit = Held {
+        credit: Entry::bank_to_wallet(CREDIT, RECEIVER, 500),
+        ..Held::of_this_release()
+    };
+    assert_eq!(
+        key_of_an_entry(&posted(&named_like_a_credit.credit)).as_deref(),
+        Some(CREDIT)
     );
     assert_eq!(
         key_of_an_entry(&Posted {

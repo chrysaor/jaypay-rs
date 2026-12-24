@@ -1312,3 +1312,202 @@ async fn a_charge_of_one_top_up_and_the_refund_of_another_are_not_paired() {
     assert!(books.pairs().await.is_empty());
     assert_eq!(books.open_named().await, ["1", "3", "4"]);
 }
+
+const TOP_UPS_NAMED_LIKE_OTHER_KEYS: [&str; 7] = [
+    "x",
+    "remittance-a-increase",
+    "remittance-c-decrease",
+    "x-held",
+    "x-released",
+    "x-refund",
+    "recharge-x",
+];
+
+impl Books {
+    async fn remittances_of_the_same_names(&self) {
+        let debit = Change {
+            amount: 300,
+            ..debited("a")
+        };
+        let credit = Change {
+            amount: 300,
+            ..credited("c")
+        };
+        self.sql(&format!(
+            "{}; {}; {}; {}",
+            posting(
+                &Entry::wallet_to_bank(&debit.id, SENDER, 300),
+                NOON_OF_D1,
+                "KRW"
+            ),
+            debit.sql(),
+            posting(
+                &Entry::bank_to_wallet(&credit.id, RECEIVER, 300),
+                NOON_OF_D1,
+                "KRW"
+            ),
+            credit.sql()
+        ))
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn the_spelling_of_an_id_decides_no_kind_of_a_pair_of_entries() {
+    let (books, pass) = Books::pinned_on(&[]).await;
+    let charges: Vec<String> = TOP_UPS_NAMED_LIKE_OTHER_KEYS
+        .iter()
+        .map(|id| format!("recharge-{id}"))
+        .collect();
+    let lines: Vec<(i64, &str, i64)> = charges
+        .iter()
+        .zip(1..)
+        .map(|(charge, number)| (number, charge.as_str(), 300))
+        .collect();
+    books.bank.issue_lines(D1, 1, OPENING, &lines);
+    for id in TOP_UPS_NAMED_LIKE_OTHER_KEYS {
+        books
+            .posted(&Entry::recharge_held(id, 300), NOON_OF_D1)
+            .await;
+        books.credited_after_a_hold(id, 300).await;
+        books
+            .sql(
+                &top_up(id, 300)
+                    .naming(&[&held(id), &released(id), id])
+                    .sql(),
+            )
+            .await;
+    }
+    books.remittances_of_the_same_names().await;
+    let received = ["x-refund", "a-decrease", "recharge-x", "x-held"];
+    let returned = ["y-refund", "b-increase", "recharge-y", "y-released"];
+    for remittance in received {
+        books
+            .remitted(
+                remittance,
+                &debited(remittance),
+                &credited(remittance),
+                "KRW",
+            )
+            .await;
+    }
+    for remittance in returned {
+        books
+            .remitted(
+                remittance,
+                &debited(remittance),
+                &refunded(remittance),
+                "KRW",
+            )
+            .await;
+    }
+
+    assert_eq!(turned(&pass).await, Some(Looked::Whole { pinned: 1 }));
+
+    let mut expected: Vec<Pair> = TOP_UPS_NAMED_LIKE_OTHER_KEYS
+        .iter()
+        .map(|id| pair("HELD_TOP_UP_CREDITED", id, &released(id), id, -300))
+        .chain(received.iter().map(|remittance| {
+            pair(
+                "MEMBER_REMITTANCE_RECEIVED",
+                remittance,
+                &debit_of(remittance),
+                &credit_of(remittance),
+                -500,
+            )
+        }))
+        .chain(returned.iter().map(|remittance| {
+            pair(
+                "MEMBER_REMITTANCE_REFUNDED",
+                remittance,
+                &debit_of(remittance),
+                &format!("refund-{remittance}"),
+                -500,
+            )
+        }))
+        .collect();
+    let by_business = |pair: &Pair| (pair.kind.clone(), pair.business.clone());
+    expected.sort_by_key(by_business);
+    let mut pairs = books.pairs().await;
+    pairs.sort_by_key(by_business);
+    assert_eq!(pairs, expected);
+    assert_eq!(books.open_named().await, [debit_of("a"), credit_of("c")]);
+    assert_eq!(
+        books.matched().await.len(),
+        TOP_UPS_NAMED_LIKE_OTHER_KEYS.len()
+    );
+}
+
+#[tokio::test]
+async fn the_spelling_of_an_id_decides_no_kind_of_a_refunded_top_up() {
+    let (books, pass) = Books::pinned_on(&[]).await;
+    let requests: Vec<(String, String)> = TOP_UPS_NAMED_LIKE_OTHER_KEYS
+        .iter()
+        .map(|id| (format!("recharge-{id}"), format!("recharge-{id}-refund")))
+        .collect();
+    let lines: Vec<(i64, &str, i64)> = requests
+        .iter()
+        .zip(1..)
+        .flat_map(|((charge, refund), number)| {
+            [
+                (number * 2 - 1, charge.as_str(), 300),
+                (number * 2, refund.as_str(), -300),
+            ]
+        })
+        .collect();
+    books.bank.issue_lines(D1, 1, OPENING, &lines);
+    for id in TOP_UPS_NAMED_LIKE_OTHER_KEYS {
+        books.sql(&given_up(id, 300).sql()).await;
+    }
+    books.remittances_of_the_same_names().await;
+
+    assert_eq!(turned(&pass).await, Some(Looked::Whole { pinned: 1 }));
+
+    let by_business = |pair: &Pair| (pair.kind.clone(), pair.business.clone());
+    let mut expected: Vec<Pair> = TOP_UPS_NAMED_LIKE_OTHER_KEYS
+        .iter()
+        .zip(1..)
+        .map(|(id, number): (_, i64)| {
+            pair(
+                "TOP_UP_REFUNDED_BEFORE_ANY_ENTRY",
+                id,
+                &(number * 2 - 1).to_string(),
+                &(number * 2).to_string(),
+                300,
+            )
+        })
+        .collect();
+    expected.sort_by_key(by_business);
+    let mut pairs = books.pairs().await;
+    pairs.sort_by_key(by_business);
+    assert_eq!(pairs, expected);
+
+    for id in TOP_UPS_NAMED_LIKE_OTHER_KEYS {
+        books
+            .sql(&format!(
+                "{}; {}; UPDATE ledger_command SET entry_keys = ARRAY['{}', '{}'] WHERE business_id = '{id}'",
+                posting(&Entry::recharge_held(id, 300), NOON_OF_D2, "KRW"),
+                posting(&Entry::recharge_released(id, 300), NOON_OF_D2, "KRW"),
+                held(id),
+                released(id)
+            ))
+            .await;
+    }
+
+    assert_eq!(turned(&pass).await, WHOLE);
+
+    expected.extend(TOP_UPS_NAMED_LIKE_OTHER_KEYS.iter().map(|id| {
+        pair(
+            "HOLD_RELEASED_AFTER_ITS_REFUND",
+            id,
+            &held(id),
+            &released(id),
+            300,
+        )
+    }));
+    expected.sort_by_key(by_business);
+    let mut pairs = books.pairs().await;
+    pairs.sort_by_key(by_business);
+    assert_eq!(pairs, expected);
+    assert_eq!(books.open_named().await, [debit_of("a"), credit_of("c")]);
+}

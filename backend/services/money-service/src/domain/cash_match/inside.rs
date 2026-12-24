@@ -2,8 +2,8 @@ use jaypay_common::bank_ids::{RECHARGE_PREFIX, REFUND_SUFFIX};
 
 use super::expected::Posted;
 use crate::domain::{
-    AccountType, CREDIT_PREFIX, CURRENCY, ChangeStatus, ChangeType, DEBIT_SUFFIX, Entry,
-    checkpoint::PostingXid, debit_of_the_remittance, well_formed_request_id,
+    AccountType, CREDIT_PREFIX, CREDIT_SUFFIX, CURRENCY, ChangeStatus, ChangeType, DEBIT_SUFFIX,
+    Entry, checkpoint::PostingXid, debit_of_the_remittance, well_formed_request_id,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -92,8 +92,12 @@ pub fn key_of_an_entry(posted: &Posted<'_>) -> Option<String> {
     if let Some(refunded) = posted.refunds {
         return remittance_of_the_debit(refunded).map(|_| refunded.to_owned());
     }
-    debit_of_the_remittance(entry.key())
-        .or_else(|| well_formed_request_id(entry.key()).then(|| entry.key().to_owned()))
+    well_formed_request_id(entry.key()).then(|| entry.key().to_owned())
+}
+
+pub fn credit_of_the_remittance(debit_request_id: &str) -> Option<String> {
+    remittance_of_the_debit(debit_request_id)
+        .map(|remittance| format!("{CREDIT_PREFIX}{remittance}{CREDIT_SUFFIX}"))
 }
 
 pub fn top_up_charged_as(request_id: &str) -> Option<&str> {
