@@ -7,7 +7,7 @@ use super::{
     cash_pass::{lock_day, newest_pin},
     payout_reservation::{ConfirmedMovement, confirmed_movement},
 };
-use crate::domain::cash_match::{Allocation, Expected};
+use crate::domain::cash_match::{Allocation, Expected, expected::payout_confirmed_by};
 
 const A_RESERVED_PAYOUT_ASKED_FOR_IT: &str =
     "SELECT EXISTS (SELECT 1 FROM payout_reservation WHERE attempt_key = $1)";
@@ -183,6 +183,9 @@ async fn agrees_with_the_receipt_of_a_payout(
 ) -> Result<bool, sqlx::Error> {
     if let Some(receipt) = confirmed_movement(db, &item.entry_key).await? {
         return Ok(names(&receipt, group, item));
+    }
+    if payout_confirmed_by(&item.entry_key).is_some() {
+        return Ok(false);
     }
     let a_reserved_payout_asked_for_it: bool = sqlx::query_scalar(A_RESERVED_PAYOUT_ASKED_FOR_IT)
         .bind(group.request)

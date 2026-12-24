@@ -78,20 +78,28 @@ impl Books {
             .map(|linked| (linked.attempt_key, linked.amount, linked.transaction_number))
     }
 
-    async fn paid_out(&self, payment: i64, attempt: &str, receipt: i64) {
+    async fn posted_with_its_receipt(&self, payment: i64, attempt: &str, receipt: i64) {
         self.reserved(payment, attempt).await;
         let confirmed = Entry::payout(&payment.to_string(), "5", SENT, 0)
             .confirmed_by_the_bank()
             .unwrap();
         self.sql(&format!(
             "INSERT INTO payout_movement (payment_id, transaction_number) VALUES ({payment}, {receipt}); \
-             {}; \
-             INSERT INTO ledger_command (scope, business_id, operation, caller, fingerprint, \
+             {}",
+            pairing::posting(&confirmed, NOON_OF_D1, "KRW"),
+        ))
+        .await;
+    }
+
+    async fn paid_out(&self, payment: i64, attempt: &str, receipt: i64) {
+        self.posted_with_its_receipt(payment, attempt, receipt)
+            .await;
+        self.sql(&format!(
+            "INSERT INTO ledger_command (scope, business_id, operation, caller, fingerprint, \
                fingerprint_version, result, entry_keys) \
                VALUES ('PAYOUT_CONFIRMATION', '{payment}', 'PAYOUT_CONFIRMATION', 'banking-service', \
                  'of-the-test', 1, 'CONFIRMED', ARRAY['{}'])",
-            pairing::posting(&confirmed, NOON_OF_D1, "KRW"),
-            confirmed.key(),
+            confirmation_of(payment),
         ))
         .await;
         assert_eq!(
@@ -327,6 +335,49 @@ async fn a_line_that_carries_the_number_of_the_receipt_of_another_payout_closes_
                 Some("PAYOUT_WITHOUT_RESERVATION")
             ),
         ]
+    );
+    assert!(books.matched().await.is_empty());
+}
+
+#[tokio::test]
+async fn a_reserved_payout_without_the_command_that_confirmed_it_stays_open() {
+    let (books, pass) = Books::pinned_on(&[]).await;
+    books
+        .bank
+        .issue_lines(D1, 1, OPENING, &[(RECEIPT, ATTEMPT, -SENT)]);
+    books.posted_with_its_receipt(71, ATTEMPT, RECEIPT).await;
+    assert_eq!(books.receipt(71).await, None);
+
+    assert_eq!(turned(&pass).await, Some(Looked::Whole { pinned: 1 }));
+
+    assert_eq!(
+        books.open_items().await,
+        [refused("100", ATTEMPT), refused(CONFIRMED, ATTEMPT)]
+    );
+    assert!(books.matched().await.is_empty());
+}
+
+#[tokio::test]
+async fn a_held_payout_kept_under_a_request_no_reservation_has_stays_open() {
+    let (books, pass) = Books::pinned_on(&[]).await;
+    let kept_under = "settlement-71-1";
+    books.paid_out(71, ATTEMPT, RECEIPT).await;
+    books.held(71, ATTEMPT).await;
+    assert!(matches!(turned(&pass).await, Some(Looked::Whole { .. })));
+    books
+        .sql(&format!(
+            "UPDATE cash_item SET request_id = '{kept_under}' WHERE entry_key = '{CONFIRMED}'"
+        ))
+        .await;
+    books
+        .bank
+        .issue_lines(D1, 1, OPENING, &[(RECEIPT, kept_under, -SENT)]);
+
+    assert_eq!(turned(&pass).await, Some(Looked::Whole { pinned: 1 }));
+
+    assert_eq!(
+        books.open_items().await,
+        [refused("100", kept_under), refused(CONFIRMED, kept_under)]
     );
     assert!(books.matched().await.is_empty());
 }
