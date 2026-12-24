@@ -945,7 +945,7 @@ async fn the_old_pin_behind_a_correction_that_cannot_be_read_is_neither_taken_no
     assert_eq!(books.matched().await.len(), 2);
 }
 
-struct Paused {
+pub(super) struct Paused {
     pass: CashPass,
     reached: Arc<Semaphore>,
     goes_on: Arc<Semaphore>,
@@ -977,7 +977,11 @@ impl Books {
         )
     }
 
-    async fn paused_after_its_last_renewal(&self, question: &str, times: usize) -> Paused {
+    pub(super) async fn paused_after_its_last_renewal(
+        &self,
+        question: &str,
+        times: usize,
+    ) -> Paused {
         let (reached, goes_on) = (Arc::new(Semaphore::new(0)), Arc::new(Semaphore::new(0)));
         let asked_for = (self.bank.clone(), question.to_owned());
         let taken_since = Arc::new(AtomicUsize::new(0));
@@ -1043,7 +1047,7 @@ pub(super) async fn until(what: &str, mut is_so: impl AsyncFnMut() -> bool) {
 }
 
 impl Paused {
-    async fn looking(&self) -> JoinHandle<Option<Looked>> {
+    pub(super) async fn looking(&self) -> JoinHandle<Option<Looked>> {
         let pass = self.pass.clone();
         let looking = tokio::spawn(async move { turned(&pass).await });
         tokio::time::timeout(Duration::from_secs(20), self.reached.acquire())
@@ -1054,7 +1058,7 @@ impl Paused {
         looking
     }
 
-    fn go_on(&self) {
+    pub(super) fn go_on(&self) {
         self.goes_on.add_permits(1);
     }
 }

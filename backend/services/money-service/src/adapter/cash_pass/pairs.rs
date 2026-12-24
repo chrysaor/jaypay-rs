@@ -271,7 +271,10 @@ impl CashPass {
         match recorded {
             Recorded::Added => Ok(Paired::Matched),
             Recorded::Superseded => Ok(Paired::Overtaken),
-            refused @ (Recorded::Replay | Recorded::Conflict | Recorded::PostingMismatch) => {
+            refused @ (Recorded::Replay
+            | Recorded::Conflict
+            | Recorded::PostingMismatch
+            | Recorded::PayoutEvidenceMismatch) => {
                 let judged = self
                     .judged(lease, start, group, ALLOCATION_CONFLICT)
                     .await?;
