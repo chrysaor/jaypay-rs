@@ -176,6 +176,10 @@ pub fn waits(known: &Known, of: &OfADay) -> Option<(Waits, Option<Date>)> {
     (!of.judged_as_it_is).then_some((Waits::NotJudgedYet, Some(of.day)))
 }
 
+pub fn last_day_a_statement_can_be_missing_of(asked_to: Date, last_pinned: Date) -> Date {
+    asked_to.min(last_pinned.next_day().unwrap_or(last_pinned))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Matched {
     pub amount: i64,
@@ -197,6 +201,25 @@ pub fn a_review_adds(listed_now: Option<Matched>, matched: Matched, on: Date) ->
 mod tests {
     use super::*;
     use time::macros::{date, datetime};
+
+    #[test]
+    fn no_day_after_the_one_behind_the_last_pin_is_looked_at_for_a_missing_statement() {
+        let last_pinned = date!(2026 - 01 - 11);
+        for (asked_to, looked_to) in [
+            (date!(2026 - 01 - 10), date!(2026 - 01 - 10)),
+            (date!(2026 - 01 - 12), date!(2026 - 01 - 12)),
+            (date!(9999 - 12 - 31), date!(2026 - 01 - 12)),
+        ] {
+            assert_eq!(
+                last_day_a_statement_can_be_missing_of(asked_to, last_pinned),
+                looked_to
+            );
+        }
+        assert_eq!(
+            last_day_a_statement_can_be_missing_of(Date::MAX, Date::MAX),
+            Date::MAX
+        );
+    }
 
     const EVEN: Sides = Sides {
         ledger_balance: 1_700,

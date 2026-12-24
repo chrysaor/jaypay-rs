@@ -326,7 +326,7 @@ async fn a_line_of_the_next_day_explains_an_entry_and_the_first_result_stays_as_
     let shown = books.shows().await;
     let day = &shown.days(D1, D1).await[0];
     assert_eq!(day["result"], "BALANCED");
-    assert_eq!(day["corrected"], true);
+    assert_eq!(day["corrected"], false);
     assert_eq!(day["results"], 2);
     assert_eq!(day["first"]["result"], "DIFFERENCE");
     assert_eq!(day["first"]["exceptions"], 1);
@@ -590,6 +590,7 @@ async fn a_corrected_line_that_was_matched_is_reviewed_and_explains_its_change_b
     assert_eq!(day["statement"]["revision"], 3);
     assert_eq!(day["statement"]["pins"], 3);
     assert_eq!(day["judged"]["reviews"], 1);
+    assert_eq!(day["corrected"], true);
 }
 
 #[tokio::test]
@@ -1018,5 +1019,154 @@ async fn a_line_of_a_later_day_does_not_count_for_the_day_before_it() {
             balanced(D1, 1, "SAME"),
             judged(D2, 1, "DIFFERENCE", 0, [0, 40], [0, 1, 0, 0], "STRICTER")
         ]
+    );
+}
+
+async fn the_only_open_item(shown: &Shown) -> Value {
+    let (_, items) = shown.get("items").await;
+    let items = items["items"].as_array().unwrap().clone();
+    assert_eq!(items.len(), 1, "{items:?}");
+    items[0].clone()
+}
+
+#[tokio::test]
+async fn a_matched_line_that_moved_to_another_day_and_then_went_stays_under_review() {
+    let (books, pass) = one_matched_day().await;
+    books.bank.issue_lines(D1, 2, OPENING, &[]);
+    books
+        .bank
+        .issue_lines(D2, 1, OPENING, &[(1, "recharge-a", 300)]);
+    books.compared_as(D2, 300, KEPT_AS_THE_FIRST).await;
+    assert_eq!(turned(&pass).await, Some(Looked::Whole { pinned: 2 }));
+    let shown = books.shows().await;
+    assert_eq!(
+        the_only_open_item(&shown).await["detail"],
+        "ALLOCATED_LINE_CHANGED"
+    );
+
+    books.bank.issue_lines(D2, 2, OPENING, &[]);
+    assert_eq!(turned(&pass).await, Some(Looked::Whole { pinned: 1 }));
+
+    let review = the_only_open_item(&shown).await;
+    assert_eq!(review["detail"], "ALLOCATED_LINE_WITHDRAWN");
+    assert_eq!(review["review"]["addsToBankOnly"], "-300");
+    let results = books.results().await;
+    let last_of = |day: &str| results.iter().rfind(|result| result.day == day).unwrap();
+    for day in [D1, D2] {
+        let result = last_of(day);
+        assert_eq!(
+            (
+                result.outcome.as_str(),
+                result.gap,
+                result.bank_only,
+                result.exceptions,
+                result.reviews
+            ),
+            ("DIFFERENCE", 0, -300, 1, 1),
+            "{result:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_line_of_a_pair_that_moved_to_another_day_and_then_went_stays_under_review() {
+    let (books, pass) = Books::pinned_on(&[]).await;
+    let closing = books
+        .bank
+        .issue_lines(D1, 1, OPENING, &[(1, "recharge-x", 300)]);
+    books
+        .bank
+        .issue_lines(D2, 1, closing, &[(2, "recharge-x-refund", -300)]);
+    books.sql(&given_up("x", 300).sql()).await;
+    for day in [D1, D2] {
+        books.compared_as(day, 0, KEPT_AS_THE_FIRST).await;
+    }
+    assert_eq!(turned(&pass).await, Some(Looked::Whole { pinned: 2 }));
+    books.bank.issue_lines(D2, 2, closing, &[]);
+    books
+        .bank
+        .issue_lines(D3, 1, closing, &[(2, "recharge-x-refund", -300)]);
+    books.compared_as(D3, 0, KEPT_AS_THE_FIRST).await;
+    assert_eq!(turned(&pass).await, Some(Looked::Whole { pinned: 2 }));
+    let shown = books.shows().await;
+    assert_eq!(
+        the_only_open_item(&shown).await["detail"],
+        "ALLOCATED_LINE_CHANGED"
+    );
+
+    books.bank.issue_lines(D3, 2, closing, &[]);
+    assert_eq!(turned(&pass).await, Some(Looked::Whole { pinned: 1 }));
+
+    let review = the_only_open_item(&shown).await;
+    assert_eq!(review["detail"], "ALLOCATED_LINE_WITHDRAWN");
+    assert_eq!(review["review"]["matchedBy"], "PAIR");
+    let results = books.results().await;
+    let last = results.iter().rfind(|result| result.day == D3).unwrap();
+    assert_eq!(
+        (
+            last.outcome.as_str(),
+            last.gap,
+            last.bank_only,
+            last.exceptions,
+            last.reviews
+        ),
+        ("DIFFERENCE", 0, 300, 1, 1),
+        "{last:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_reviewed_line_the_bank_lists_again_as_it_was_matched_adds_nothing_and_stays_under_review()
+ {
+    for changed_to in [&[(1, "recharge-a", 290)][..], &[][..]] {
+        let (books, pass) = one_matched_day().await;
+        books.bank.issue_lines(D1, 2, OPENING, changed_to);
+        assert_eq!(turned(&pass).await, Some(Looked::Whole { pinned: 1 }));
+        books
+            .bank
+            .issue_lines(D1, 3, OPENING, &[(1, "recharge-a", 300)]);
+        assert_eq!(turned(&pass).await, Some(Looked::Whole { pinned: 1 }));
+
+        let review = the_only_open_item(&books.shows().await).await;
+        assert_eq!(
+            (
+                &review["detail"],
+                &review["amount"],
+                &review["review"]["addsToBankOnly"]
+            ),
+            (&json!("ALLOCATED_LINE_CHANGED"), &json!("300"), &json!("0"))
+        );
+        assert_eq!(
+            books.results().await.last().unwrap(),
+            &judged(
+                D1,
+                3,
+                "DIFFERENCE",
+                0,
+                [0, 0],
+                [0, 1, 1, 0],
+                "NOT_COMPARABLE"
+            )
+        );
+    }
+}
+
+#[tokio::test]
+async fn days_far_from_the_pinned_ones_are_answered_without_counting_the_days_between() {
+    let (books, _pass) = one_matched_day().await;
+    let shown = books.shows().await;
+
+    let began = std::time::Instant::now();
+    let asked = shown.waits("9999-09-01", "9999-12-01").await;
+    let took = began.elapsed();
+    assert!(
+        took < std::time::Duration::from_secs(1),
+        "the days up to the year 9999 were counted in {took:?}"
+    );
+
+    assert_eq!(asked.len(), 92);
+    assert_eq!(
+        asked[0],
+        waiting("9999-09-01", "STATEMENT_NOT_PINNED", Some(D2))
     );
 }

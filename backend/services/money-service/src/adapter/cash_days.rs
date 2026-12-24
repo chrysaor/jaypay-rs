@@ -5,7 +5,7 @@ use time::{Date, OffsetDateTime, format_description::well_known::Rfc3339};
 use super::cash_pass::days::{MATCHED_BEFORE, REVIEWED, Review, STARTS_AS_ACCEPTED, reviews};
 use crate::domain::{
     CURRENCY,
-    cash_day::{Known, OfADay, Waits, waits},
+    cash_day::{Known, OfADay, Waits, last_day_a_statement_can_be_missing_of, waits},
     cash_match::expected::keys_of_confirmed_payouts_begin_with,
     statement::intake::Watch,
 };
@@ -67,7 +67,7 @@ fn days_shown() -> String {
            (SELECT count(*) FROM cash_bridge_result every WHERE every.account = $1 \
               AND every.currency = $2 AND every.statement_day = day.day::date) AS results, \
            first.outcome AS first_outcome, first.gap AS first_gap, first.exceptions AS first_exceptions, \
-           first.judged_at AS first_judged_at, latest.* \
+           first.judged_at AS first_judged_at, first.statement_revision AS first_revision, latest.* \
          FROM generate_series($3::date, $4::date, interval '1 day') AS day (day) \
          LEFT JOIN LATERAL (SELECT * FROM cash_statement_pin pin WHERE pin.account = $1 \
            AND pin.currency = $2 AND pin.statement_day = day.day::date \
@@ -223,7 +223,10 @@ impl CashDays {
                 .bind(&start.account)
                 .bind(CURRENCY)
                 .bind(start.day)
-                .bind(to)
+                .bind(last_day_a_statement_can_be_missing_of(
+                    to,
+                    settled.unwrap_or(start.day),
+                ))
                 .fetch_optional(&mut *read)
                 .await?
                 .map(|row| Ok::<_, sqlx::Error>((row.try_get("day")?, row.try_get("pinned")?)))
@@ -341,7 +344,10 @@ impl CashDays {
                 let judged = judged(row)?;
                 shown["result"] = judged["result"].clone();
                 shown["judged"] = judged;
-                shown["corrected"] = json!(row.try_get::<i64, _>("results")? > 1);
+                shown["corrected"] = json!(
+                    row.try_get::<Option<i32>, _>("first_revision")?
+                        != row.try_get::<Option<i32>, _>("statement_revision")?
+                );
                 shown["first"] = json!({
                     "result": row.try_get::<Option<String>, _>("first_outcome")?,
                     "gap": amount(row, "first_gap")?,
