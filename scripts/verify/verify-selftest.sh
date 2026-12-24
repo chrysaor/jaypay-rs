@@ -399,6 +399,15 @@ dir=$(copy_repo env-site)
 perl -0pi -e 's/(\n  frontend-web:\n(?:    .*\n)*?    image: jaypay\/frontend-web\n)/$1    environment:\n      ZOOKEEPER_CONNECT: zookeeper:2181\n/' "$dir/infra/docker/compose.yaml"
 expect env fail "$dir" ZOOKEEPER_CONNECT
 
+dir=$(copy_repo env-watched-days-compose)
+perl -pi -e 's/CASH_STATEMENT_WATCHED_DAYS: "5"/CASH_STATEMENT_WATCHED_DAYS: "4"/' "$dir/infra/docker/compose.yaml"
+expect env fail "$dir" "compose.yaml: CASH_STATEMENT_WATCHED_DAYS of money-service is 4 but BANKING_STATEMENT_RECHECK_DAYS of banking-service is 5"
+
+dir=$(copy_repo env-watched-days-prod)
+perl -ni -e 'print unless /BANKING_STATEMENT_RECHECK_DAYS/' "$dir/deploy/envs/prod/service/banking-service.yaml"
+perl -pi -e 's/CASH_STATEMENT_WATCHED_DAYS: "5"/CASH_STATEMENT_WATCHED_DAYS: "7"/' "$dir/deploy/envs/prod/service/money-service.yaml"
+expect env fail "$dir" "deploy/envs/prod: CASH_STATEMENT_WATCHED_DAYS of money-service is 7 but BANKING_STATEMENT_RECHECK_DAYS of banking-service is 5"
+
 dir=$(copy_repo scripts-seed)
 printf '\n\nclass PlantedTest(unittest.TestCase):\n    def test_planted(self):\n        self.fail("planted")\n' >>"$dir/scripts/stack/test_seed.py"
 expect scripts fail "$dir" test_planted

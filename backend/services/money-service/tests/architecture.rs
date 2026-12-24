@@ -116,3 +116,44 @@ fn one_file_writes_the_journal_and_no_statement_changes_or_deletes_what_was_post
         ]
     );
 }
+
+#[test]
+fn the_pass_over_the_statements_of_the_bank_only_reads_banking_and_writes_its_own_tables() {
+    let reads = source("adapter/banking_statements.rs");
+    assert!(reads.contains("Method::GET"));
+    for method in ["Method::", ".post", ".put", ".patch", ".delete"] {
+        let found = reads.matches(method).count();
+        let allowed = usize::from(method == "Method::");
+        assert_eq!(found, allowed, "adapter/banking_statements.rs: {method}");
+    }
+    let pass = source("adapter/cash_pass.rs");
+    for adapter in ["banking::", "BankingService"] {
+        assert!(!pass.contains(adapter), "adapter/cash_pass.rs: {adapter}");
+    }
+    let statements = pass
+        .replace('\\', " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase();
+    let mut written = Vec::new();
+    for change in ["insert into ", "update ", "delete from ", "truncate "] {
+        for (at, _) in statements.match_indices(change) {
+            let table = statements[at + change.len()..]
+                .split([' ', '(', '"'])
+                .next()
+                .unwrap_or_default();
+            written.push((change.trim(), table.to_owned()));
+        }
+    }
+    written.sort();
+    written.dedup();
+    assert_eq!(
+        written,
+        [
+            ("insert into", "cash_genesis".to_owned()),
+            ("insert into", "cash_statement_pin".to_owned()),
+            ("update", "cash_pass".to_owned()),
+        ]
+    );
+}
