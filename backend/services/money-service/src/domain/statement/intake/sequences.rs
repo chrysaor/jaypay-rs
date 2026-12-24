@@ -27,6 +27,8 @@ enum Event {
     Look,
     Hours(i64),
     Correct { back: i64, by: i64 },
+    CorrectAlone { back: i64, by: i64 },
+    IssueTheRest,
     Disagree { back: i64 },
     Agree,
     LeaveOut { back: i64 },
@@ -45,6 +47,8 @@ fn event() -> impl Strategy<Value = Event> {
         12 => Just(Event::Look),
         2 => (1i64..=9).prop_map(|threes| Event::Hours(3 * threes)),
         1 => (0i64..=3, 1i64..1000).prop_map(|(back, by)| Event::Correct { back, by }),
+        1 => (0i64..=3, 1i64..1000).prop_map(|(back, by)| Event::CorrectAlone { back, by }),
+        2 => Just(Event::IssueTheRest),
         2 => (0i64..=5).prop_map(|back| Event::Disagree { back }),
         3 => Just(Event::Agree),
         2 => (0i64..=5).prop_map(|back| Event::LeaveOut { back }),
@@ -153,6 +157,37 @@ impl Bank {
         }
     }
 
+    fn correct_alone(&mut self, day: Date, by: i64) {
+        let corrected = self.number(day).unwrap();
+        self.documents[corrected].amount += by;
+        self.issue_again(corrected);
+    }
+
+    fn issue_again(&mut self, number: usize) {
+        self.documents[number].revision += 1;
+        self.documents[number].listed_at = self.now;
+        self.sealed(number);
+    }
+
+    fn issue_the_rest(&mut self) {
+        for number in 1..self.documents.len() {
+            if !self.follows(self.day(number)) {
+                let before = &self.documents[number - 1];
+                self.documents[number].opening = before.opening + before.amount;
+                self.issue_again(number);
+            }
+        }
+    }
+
+    fn follows(&self, day: Date) -> bool {
+        self.number(day)
+            .and_then(|number| number.checked_sub(1).map(|before| (number, before)))
+            .is_none_or(|(number, before)| {
+                let before = &self.documents[before];
+                self.documents[number].opening == before.opening + before.amount
+            })
+    }
+
     fn id(&self, day: Date) -> StatementId {
         StatementId {
             account: ACCOUNT.into(),
@@ -202,6 +237,13 @@ impl Bank {
         }
     }
 
+    fn pinned(&self, day: Date) -> Pinned {
+        Pinned {
+            issue: self.issue(day),
+            opening: self.documents[self.number(day).unwrap()].opening,
+        }
+    }
+
     fn names(&self, day: Date) -> bool {
         !self.disputed.contains(&day) && !self.left_out.contains(&day)
     }
@@ -220,7 +262,7 @@ impl Bank {
 
 struct Money {
     start: Issue,
-    pins: BTreeMap<Date, Issue>,
+    pins: BTreeMap<Date, Pinned>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -234,7 +276,7 @@ impl Money {
         if day == self.start.day {
             Some(&self.start)
         } else {
-            self.pins.get(&day)
+            self.pins.get(&day).map(|pin| &pin.issue)
         }
     }
 
@@ -242,7 +284,7 @@ impl Money {
         for _ in 0..MOST_STEPS_OF_A_LOOK {
             let settled = self.pins.keys().next_back().copied();
             let from = WATCH.kept_from(self.start.day, settled.unwrap_or(self.start.day));
-            let pins: Vec<Issue> = self
+            let pins: Vec<Pinned> = self
                 .pins
                 .range(from..)
                 .map(|(_, pin)| pin.clone())
@@ -278,7 +320,7 @@ impl Money {
                         bank.disputed
                     ));
                 }
-                self.pins.insert(day, listed.issue);
+                self.pins.insert(day, bank.pinned(day));
             }
         }
         Err(format!(
@@ -291,7 +333,7 @@ impl Money {
             self.start = bank.issue(from);
         }
         for (day, pin) in self.pins.range_mut(from..) {
-            *pin = bank.issue(*day);
+            *pin = bank.pinned(*day);
         }
     }
 }
@@ -300,9 +342,11 @@ fn as_it_is(bank: &Bank, money: &Money, looked: Looked) -> Result<(), String> {
     let days = || (0..bank.documents.len()).map(|number| bank.day(number));
     let said = match looked {
         Looked::Whole => {
-            return match days()
-                .find(|day| !bank.names(*day) || money.kept(*day) != Some(&bank.issue(*day)))
-            {
+            return match days().find(|day| {
+                !bank.names(*day)
+                    || !bank.follows(*day)
+                    || money.kept(*day) != Some(&bank.issue(*day))
+            }) {
                 Some(day) => Err(format!("{day} is not verified and no reason says so")),
                 None => Ok(()),
             };
@@ -329,7 +373,7 @@ fn as_it_is(bank: &Bank, money: &Money, looked: Looked) -> Result<(), String> {
                 && money.kept(day).is_some_and(|kept| *kept != bank.issue(day))
         }
         Incomplete::ChainNotVerified => {
-            bank.left_out.contains(&day) || bank.left_out.contains(&before)
+            bank.left_out.contains(&day) || bank.left_out.contains(&before) || !bank.follows(day)
         }
         _ => false,
     };
@@ -365,6 +409,8 @@ fn played(days: &[Drawn]) -> Result<(), String> {
                 }
                 Event::Hours(hours) => bank.now += Duration::hours(hours),
                 Event::Correct { back, by } => bank.correct(bank.back(back), by),
+                Event::CorrectAlone { back, by } => bank.correct_alone(bank.back(back), by),
+                Event::IssueTheRest => bank.issue_the_rest(),
                 Event::Disagree { back } => {
                     bank.disputed.insert(bank.back(back));
                 }
@@ -380,6 +426,7 @@ fn played(days: &[Drawn]) -> Result<(), String> {
     bank.left_out.clear();
     bank.now += Duration::days(1);
     bank.close_a_day(1, true);
+    bank.issue_the_rest();
     for _ in 0..=bank.documents.len() {
         let looked = money.looked(&bank)?;
         as_it_is(&bank, &money, looked)?;

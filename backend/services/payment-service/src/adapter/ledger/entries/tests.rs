@@ -5,7 +5,7 @@ use super::*;
 const ASKED: Walk<'static> = Walk {
     after: Some("100"),
     until: Some("900"),
-    size: 3,
+    size: 4,
 };
 
 fn entry(key: &str, posting_xid: &str) -> Value {
@@ -19,8 +19,9 @@ fn entry(key: &str, posting_xid: &str) -> Value {
 fn page() -> Value {
     json!({
         "entries": [entry("payment-1-decrease", "100"), entry("payment-2-decrease", "205")],
-        "ofAnotherFlow": 1, "after": "100", "until": "900", "next": "205.7061", "read": 3,
-        "counted": 3, "countedOfPayments": 2, "watermark": "1000", "incarnation": "one",
+        "refundEntries": [entry("refund:1:3", "150")],
+        "ofAnotherFlow": 1, "after": "100", "until": "900", "next": "205.7061", "read": 4,
+        "counted": 4, "countedOfPayments": 2, "countedOfRefunds": 1, "watermark": "1000", "incarnation": "one",
         "entriesWithoutATransactionId": false,
     })
 }
@@ -53,25 +54,30 @@ fn wrong(page: &Value, asked: &Walk<'_>) -> String {
 #[test]
 fn a_page_that_answers_what_was_asked_is_read_with_the_place_to_go_on_from() {
     let read = answered(StatusCode::OK, &page(), &ASKED).unwrap();
-    assert_eq!(read.read, 3);
+    assert_eq!(read.read, 4);
     assert_eq!(read.until, "900");
     assert_eq!(read.next.as_deref(), Some("205.7061"));
     assert_eq!(read.incarnation.as_deref(), Some("one"));
-    let keys: Vec<(&str, u64)> = read
-        .entries
-        .iter()
-        .map(|entry| (entry.key.as_str(), entry.posting_xid))
-        .collect();
+    let keys = |entries: &[EntryRead]| -> Vec<(String, u64)> {
+        entries
+            .iter()
+            .map(|entry| (entry.key.clone(), entry.posting_xid))
+            .collect()
+    };
     assert_eq!(
-        keys,
-        [("payment-1-decrease", 100), ("payment-2-decrease", 205)]
+        keys(&read.of_payments),
+        [
+            ("payment-1-decrease".to_owned(), 100),
+            ("payment-2-decrease".to_owned(), 205)
+        ]
     );
+    assert_eq!(keys(&read.of_refunds), [("refund:1:3".to_owned(), 150)]);
     assert!(
-        read.entries[0]
+        read.of_payments[0]
             .shown
             .contains("transaction 100, recorded 2026-12-23")
     );
-    assert!(read.entries[0].shown.contains("2 lines, [{"));
+    assert!(read.of_payments[0].shown.contains("2 lines, [{"));
 }
 
 #[test]
@@ -83,6 +89,8 @@ fn the_first_page_of_a_walk_takes_the_bound_the_ledger_tells() {
         ("read", json!(0)),
         ("counted", json!(0)),
         ("countedOfPayments", json!(0)),
+        ("refundEntries", json!([])),
+        ("countedOfRefunds", json!(0)),
         ("ofAnotherFlow", json!(0)),
         ("incarnation", Value::Null),
         ("entriesWithoutATransactionId", json!(true)),
@@ -90,7 +98,7 @@ fn the_first_page_of_a_walk_takes_the_bound_the_ledger_tells() {
     let asked = Walk {
         after: None,
         until: None,
-        size: 3,
+        size: 4,
     };
     let read = answered(StatusCode::OK, &first, &asked).unwrap();
     assert_eq!((read.until.as_str(), read.next), ("900", None));
@@ -106,8 +114,8 @@ fn a_page_that_does_not_answer_what_was_asked_is_refused() {
         vec![("until", json!("901"))],
         vec![("watermark", json!("899"))],
         vec![("watermark", json!("many"))],
-        vec![("counted", json!(4))],
-        vec![("read", json!(2)), ("counted", json!(2))],
+        vec![("counted", json!(5))],
+        vec![("read", json!(3)), ("counted", json!(3))],
         vec![("next", Value::Null)],
         vec![("next", json!("100"))],
         vec![("next", json!("205"))],
@@ -116,6 +124,30 @@ fn a_page_that_does_not_answer_what_was_asked_is_refused() {
         vec![("next", json!("0205.7061"))],
         vec![("countedOfPayments", json!(3))],
         vec![("ofAnotherFlow", json!(2))],
+        vec![("countedOfRefunds", json!(0))],
+        vec![("countedOfRefunds", json!(2))],
+        vec![("refundEntries", json!([]))],
+        vec![("refundEntries", json!([entry("payment-1-decrease", "150")]))],
+        vec![("refundEntries", json!([entry("refund:1:3", "99")]))],
+        vec![("refundEntries", json!([entry("refund:1:3", "900")]))],
+        vec![("refundEntries", json!([entry("refund:1:3", "206")]))],
+        vec![("refundEntries", json!([entry("refund:1:3", "x")]))],
+        vec![
+            (
+                "refundEntries",
+                json!([entry("refund:1:3", "150"), entry("refund:1:3", "150")]),
+            ),
+            ("countedOfRefunds", json!(2)),
+            ("ofAnotherFlow", json!(0)),
+        ],
+        vec![
+            (
+                "refundEntries",
+                json!([entry("refund:1:4", "151"), entry("refund:1:3", "150")]),
+            ),
+            ("countedOfRefunds", json!(2)),
+            ("ofAnotherFlow", json!(0)),
+        ],
         vec![("entries", json!([entry("payment-1-decrease", "100")]))],
         vec![(
             "entries",
@@ -165,7 +197,7 @@ fn transaction_ids_are_compared_as_numbers() {
     let asked = Walk {
         after: Some("99"),
         until: Some("1000"),
-        size: 3,
+        size: 4,
     };
     let answer = changed(&[
         ("after", json!("99")),
@@ -177,6 +209,7 @@ fn transaction_ids_are_compared_as_numbers() {
                 entry("payment-1-decrease", "100")
             ]),
         ),
+        ("refundEntries", json!([entry("refund:1:3", "100")])),
         ("next", json!("100.7061")),
     ]);
     assert!(answered(StatusCode::OK, &answer, &asked).is_ok());
@@ -189,6 +222,8 @@ fn a_page_cannot_give_back_the_place_it_was_asked_from() {
         ("after", json!(place)),
         ("entries", json!([])),
         ("countedOfPayments", json!(0)),
+        ("refundEntries", json!([])),
+        ("countedOfRefunds", json!(0)),
     ]);
     wrong(
         &answer,
@@ -218,8 +253,15 @@ fn only_the_code_of_the_ledger_says_that_it_went_back() {
 }
 
 #[test]
-fn a_page_without_a_field_that_may_be_null_is_not_an_answer() {
-    for field in ["after", "next", "incarnation", "watermark"] {
+fn a_page_without_a_field_is_not_an_answer() {
+    for field in [
+        "after",
+        "next",
+        "incarnation",
+        "watermark",
+        "refundEntries",
+        "countedOfRefunds",
+    ] {
         let mut page = page();
         page.as_object_mut().unwrap().remove(field);
         assert!(

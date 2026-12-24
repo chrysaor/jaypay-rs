@@ -672,10 +672,7 @@ impl Money {
                 &settings,
                 flow.clone(),
                 Metrics::default(),
-                DispatcherConfig {
-                    poll_interval,
-                    ..DispatcherConfig::default()
-                },
+                steps_polled_every(poll_interval),
             )
             .unwrap()
         });
@@ -738,15 +735,7 @@ impl Money {
                 &self.settings,
                 self.flow.clone(),
                 Metrics::default(),
-                DispatcherConfig {
-                    lease: Duration::from_secs(30),
-                    poll_interval: Duration::from_millis(20),
-                    backoff: Backoff {
-                        first: Duration::from_secs(600),
-                        max: Duration::from_secs(600),
-                    },
-                    concurrency: 1,
-                },
+                one_step_at_a_time(),
             )
             .unwrap(),
             deadlines: money_service::recharge_deadlines(pool, &self.settings, self.flow.clone()),
@@ -1219,4 +1208,19 @@ const SENT_AGAIN_WHILE_BUSY: usize = 200;
 
 fn told_to_send_again(answer: &(StatusCode, Value)) -> bool {
     answer.0 == StatusCode::SERVICE_UNAVAILABLE && answer.1["error"] == "RECORD_BUSY"
+}
+
+fn steps_polled_every(poll_interval: Duration) -> DispatcherConfig {
+    let mut config = DispatcherConfig::default();
+    config.poll_interval = poll_interval;
+    config
+}
+
+fn one_step_at_a_time() -> DispatcherConfig {
+    let mut config = DispatcherConfig::default();
+    config.lease = Duration::from_secs(30);
+    config.poll_interval = Duration::from_millis(20);
+    config.backoff = Backoff::new(Duration::from_secs(600), Duration::from_secs(600));
+    config.concurrency = 1;
+    config
 }

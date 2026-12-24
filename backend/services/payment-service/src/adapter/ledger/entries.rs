@@ -51,7 +51,8 @@ pub struct EntryRead {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EntriesRead {
-    pub entries: Vec<EntryRead>,
+    pub of_payments: Vec<EntryRead>,
+    pub of_refunds: Vec<EntryRead>,
     pub read: usize,
     pub until: String,
     pub next: Option<String>,
@@ -70,6 +71,7 @@ pub struct EntryAskedFor {
 #[serde(rename_all = "camelCase")]
 struct EntriesTold {
     entries: Vec<EntryTold>,
+    refund_entries: Vec<EntryTold>,
     of_another_flow: usize,
     #[serde(deserialize_with = "sent_even_when_null")]
     after: Option<String>,
@@ -79,6 +81,7 @@ struct EntriesTold {
     read: usize,
     counted: usize,
     counted_of_payments: usize,
+    counted_of_refunds: usize,
     watermark: String,
     #[serde(deserialize_with = "sent_even_when_null")]
     incarnation: Option<String>,
@@ -125,6 +128,13 @@ impl EntryTold {
     }
 }
 
+fn entries(told: Vec<EntryTold>) -> Result<Vec<EntryRead>, String> {
+    told.into_iter()
+        .map(EntryTold::entry)
+        .collect::<Option<_>>()
+        .ok_or_else(|| "an entry has no transaction id or shows more lines than it has".to_owned())
+}
+
 impl EntriesTold {
     fn page(self, asked: &Walk<'_>) -> Result<EntriesRead, String> {
         if self.after.as_deref() != asked.after
@@ -156,33 +166,36 @@ impl EntriesTold {
                 self.read, self.counted
             ));
         }
-        let entries = self
-            .entries
-            .into_iter()
-            .map(EntryTold::entry)
-            .collect::<Option<Vec<_>>>()
-            .ok_or("an entry has no transaction id or shows more lines than it has")?;
-        let keys: BTreeSet<&str> = entries.iter().map(|entry| entry.key.as_str()).collect();
-        if keys.len() != entries.len()
-            || entries.len() != self.counted_of_payments
-            || entries.len() + self.of_another_flow > self.read
+        let of_payments = entries(self.entries)?;
+        let of_refunds = entries(self.refund_entries)?;
+        let shown = || of_payments.iter().chain(&of_refunds);
+        let keys: BTreeSet<&str> = shown().map(|entry| entry.key.as_str()).collect();
+        let shows = of_payments.len() + of_refunds.len();
+        if keys.len() != shows
+            || of_payments.len() != self.counted_of_payments
+            || of_refunds.len() != self.counted_of_refunds
+            || shows + self.of_another_flow > self.read
         {
             return Err(format!(
-                "the page shows {} different entries of {} and {} of another flow, and the journal has {} of payments among {} there",
+                "the page shows {} entries of payments, {} of refunds, {} different ones and {} of another flow, and the journal has {} of payments and {} of refunds among {} there",
+                of_payments.len(),
+                of_refunds.len(),
                 keys.len(),
-                entries.len(),
                 self.of_another_flow,
                 self.counted_of_payments,
+                self.counted_of_refunds,
                 self.counted
             ));
         }
         let within = |transaction: u64| (from..until).contains(&transaction);
-        if !entries.iter().all(|entry| within(entry.posting_xid))
-            || !entries.is_sorted_by_key(|entry| entry.posting_xid)
+        if !shown().all(|entry| within(entry.posting_xid))
+            || ![&of_payments, &of_refunds]
+                .iter()
+                .all(|entries| entries.is_sorted_by_key(|entry| entry.posting_xid))
         {
             return Err("the page shows entries out of its order or its range".to_owned());
         }
-        let last = entries.last().map_or(from, |entry| entry.posting_xid);
+        let last = shown().map(|entry| entry.posting_xid).max().unwrap_or(from);
         let goes_on = match self.next.as_deref() {
             Some(next) => {
                 self.read == asked.size
@@ -199,7 +212,8 @@ impl EntriesTold {
             ));
         }
         Ok(EntriesRead {
-            entries,
+            of_payments,
+            of_refunds,
             read: self.read,
             until: self.until,
             next: self.next,
@@ -274,7 +288,11 @@ impl Ledger {
             })
             .await?;
         Ok(EntryAskedFor {
-            entry: page.entries.into_iter().find(|entry| entry.key == key),
+            entry: page
+                .of_payments
+                .into_iter()
+                .chain(page.of_refunds)
+                .find(|entry| entry.key == key),
             next: page.next,
             incarnation: page.incarnation,
         })

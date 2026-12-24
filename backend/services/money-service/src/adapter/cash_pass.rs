@@ -28,7 +28,7 @@ use crate::domain::{
     CURRENCY,
     statement::{
         self, Anchor, Controls, ExpectedIssue, Issued, Line, PriorClose, Statement, StatementId,
-        intake::{Following, Incomplete, Issue, Kept, Listed, Plan, Said, Watch, plan},
+        intake::{Following, Incomplete, Issue, Kept, Listed, Pinned, Plan, Said, Watch, plan},
         verify_chain,
     },
 };
@@ -238,7 +238,7 @@ const START: &str = "SELECT account, statement_day, revision, document, digest, 
      bank_close AS closing FROM cash_genesis";
 
 const NEWEST_PINS_FROM: &str = "SELECT DISTINCT ON (statement_day) statement_day, revision, document, \
-     digest, closing_balance AS closing FROM cash_statement_pin \
+     digest, opening_balance AS opening, closing_balance AS closing FROM cash_statement_pin \
      WHERE account = $1 AND currency = $2 AND statement_day >= $3 \
      ORDER BY statement_day, revision DESC";
 
@@ -664,7 +664,11 @@ impl CashPass {
         .transpose()
     }
 
-    async fn newest_pins_from(&self, account: &str, from: Date) -> Result<Vec<Issue>, sqlx::Error> {
+    async fn newest_pins_from(
+        &self,
+        account: &str,
+        from: Date,
+    ) -> Result<Vec<Pinned>, sqlx::Error> {
         let rows = self
             .within(
                 sqlx::query(NEWEST_PINS_FROM)
@@ -674,7 +678,14 @@ impl CashPass {
                     .fetch_all(&self.pool),
             )
             .await?;
-        rows.iter().map(issue_of).collect()
+        rows.iter()
+            .map(|row| {
+                Ok(Pinned {
+                    issue: issue_of(row)?,
+                    opening: row.try_get("opening")?,
+                })
+            })
+            .collect()
     }
 
     async fn kept_issue(&self, start: &Start, day: Date) -> Result<Option<Issue>, sqlx::Error> {

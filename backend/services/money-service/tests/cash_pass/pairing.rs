@@ -790,3 +790,50 @@ async fn a_pinned_day_the_bank_disagrees_about_is_neither_taken_nor_matched_unti
         [of_d1, ("recharge-b".to_owned(), 2, "b".to_owned())]
     );
 }
+
+#[tokio::test]
+async fn the_old_pin_behind_a_corrected_day_is_neither_taken_nor_matched_until_it_is_issued_again()
+{
+    let (books, pass) = Books::pinned_on(&[]).await;
+    let closing = books
+        .bank
+        .issue_lines(D1, 1, OPENING, &[(1, "recharge-a", 10)]);
+    let of_d2 = [(2, "recharge-b", 20), (3, "recharge-c", 30)];
+    books.bank.issue_lines(D2, 1, closing, &of_d2);
+    assert_eq!(turned(&pass).await, Some(Looked::Whole { pinned: 2 }));
+    books
+        .sql(&format!(
+            "DELETE FROM cash_item WHERE transaction_number = 3; \
+             DELETE FROM cash_statement_taken WHERE statement_day = '{D2}'"
+        ))
+        .await;
+
+    let corrected = books
+        .bank
+        .issue_lines(D1, 2, OPENING, &[(1, "recharge-a", 15)]);
+    books.top_up("a", 15, NOON_OF_D1).await;
+    books.top_up("b", 20, NOON_OF_D2).await;
+    for pinned in [1, 0, 0] {
+        books.the_wait_is_over().await;
+        assert_eq!(
+            turned(&pass).await,
+            Some(incomplete(pinned, Incomplete::ChainNotVerified, Some(D2)))
+        );
+        assert_eq!(
+            books.matched().await,
+            [("recharge-a".to_owned(), 1, "a".to_owned())]
+        );
+        assert_eq!(
+            books.open_items().await,
+            [
+                unmatched("2", "recharge-b", 20),
+                unmatched("b", "recharge-b", 20)
+            ]
+        );
+    }
+
+    books.bank.issue_lines(D2, 2, corrected, &of_d2);
+    assert!(matches!(turned(&pass).await, Some(Looked::Whole { .. })));
+    assert_eq!(books.matched().await.len(), 2);
+    assert_eq!(books.open_items().await, [unmatched("3", "recharge-c", 30)]);
+}

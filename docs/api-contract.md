@@ -1856,7 +1856,7 @@ Response body: `object`
 
 ### GET `/ledger/payment-entries`
 
-`GET /ledger/payment-entries` walks the entries the journal got since a place, and answers those that are of the debit of a payment in `entries` and those that are of a refund in `refundEntries`, so that payment-service can find one it knows nothing of. The gateway does not route it, and only payment-service may ask: any other caller gets 403 `PAYMENTS_NOT_FOR_THIS_SERVICE`, and one that names no service 403 `SERVICE_NOT_NAMED`. It changes no row, so it is safe to ask again, but it is no pure read: each page commits one small message to the write-ahead log of the database, see below, and a server that only reads, such as a standby, cannot answer it. The [check of the payments against the ledger](flow-states.md#check-of-the-payments-against-the-ledger) walks with it, and asks for one entry again with the transaction of the entry as `after` and the next number as `until`. It does not read `refundEntries` yet.
+`GET /ledger/payment-entries` walks the entries the journal got since a place, and answers those that are of the debit of a payment in `entries` and those that are of a refund in `refundEntries`, so that payment-service can find one it knows nothing of. The gateway does not route it, and only payment-service may ask: any other caller gets 403 `PAYMENTS_NOT_FOR_THIS_SERVICE`, and one that names no service 403 `SERVICE_NOT_NAMED`. It changes no row, so it is safe to ask again, but it is no pure read: each page commits one small message to the write-ahead log of the database, see below, and a server that only reads, such as a standby, cannot answer it. The [check of the payments against the ledger](flow-states.md#check-of-the-payments-against-the-ledger) walks with it, and asks for one entry again with the transaction of the entry as `after` and the next number as `until`.
 
 An entry is of a payment when its key is that of the debit of a payment, `payment-<number>-decrease`, whatever its lines are, or when it takes from a wallet and gives to a merchant or to the fee revenue, whatever its key is. An entry with such lines under another key is left out and counted in `ofAnotherFlow` when it is the capture of a hold or an adjustment and its command names it. When that link is broken, the entry is answered.
 
@@ -4763,7 +4763,7 @@ Response body: `object`
 
 `GET /payment/ledger-findings` lists what the [check of the payments against the ledger](flow-states.md#check-of-the-payments-against-the-ledger) found, newest first, a page at a time. `state=open`, the default, lists what `PaymentsDifferFromTheLedger`, `FailedPaymentWasDebited` and `RefundDiffersFromTheLedger` count, `accepted` what a person accepted and that still shows the same, `not-compared` the payments and refunds a pass could not compare, `still-open` the payments and refunds that had not ended, and `all` every finding, the cleared ones too. Another `state` answers 400 `INVALID_STATE`.
 
-A finding names a payment, a refund with its payment, or an entry of the journal. `refundId` is null for every finding that is not of one refund, also for `REFUNDS_OVER_THE_PAYMENT`, which is of all refunds of the payment. A refund can have two findings at once, `ENTRY_OF_A_REFUND_NOT_MADE` and `REFUND_DIFFERS`. The `state` of a `REFUND_NOT_COMPARED` is `NOT_COMPARED` and that of a `REFUND_STILL_OPEN` is `STILL_OPEN`. `paymentId` is null for a `DEBIT_WITHOUT_A_PAYMENT` whose entry has a key that no payment can have, and `entryKey` and `postingXid`, the transaction that posted the entry, are null for every other finding. `paymentService` and `ledger` are what each side showed when a pass last saw the finding. `lastAction` is the newest action on the finding and null when there is none, and names `staff` only to the admin console. A finding whose `state` is `OPEN` although its `lastAction` is an `ACCEPT` shows something else than what was accepted, which `lastAction` holds.
+A finding names a payment, a refund with its payment, or an entry of the journal. `refundId` is null for every finding that is not of one refund, also for `REFUNDS_OVER_THE_PAYMENT`, which is of all refunds of the payment. A refund can have two findings at once, `ENTRY_OF_A_REFUND_NOT_MADE` and `REFUND_DIFFERS`. The `state` of a `REFUND_NOT_COMPARED` is `NOT_COMPARED` and that of a `REFUND_STILL_OPEN` is `STILL_OPEN`. A `REFUND_ENTRY_WITHOUT_A_REFUND` always has the key of its entry in `entryKey`, and `refundId` and `paymentId` too when the key is `refund:<paymentId>:<refundId>`. `paymentId` is null for a finding of an entry whose key no payment or no refund can have, a `DEBIT_WITHOUT_A_PAYMENT` or a `REFUND_ENTRY_WITHOUT_A_REFUND`. Such a finding has an `entryKey` and a `postingXid`, the transaction that posted the entry. `postingXid` is null for every other finding, and so is `entryKey` but for the case above. `paymentService` and `ledger` are what each side showed when a pass last saw the finding. `lastAction` is the newest action on the finding and null when there is none, and names `staff` only to the admin console. A finding whose `state` is `OPEN` although its `lastAction` is an `ACCEPT` shows something else than what was accepted, which `lastAction` holds.
 
 Query parameters:
 
@@ -4841,7 +4841,7 @@ Response body: `object`
 
 `GET /payment/ledger-passes` lists the passes of that check, newest first, with what each read and counted. An empty list of findings says nothing about the ledger unless a pass ended as `PASS` here, and the Payment ledger check page of the admin console says which of the two it is and what the pass read. `result`, `findings` and `endedAt` are null while a pass runs. `findings` and `result` count an accepted finding like any other.
 
-A pass speaks only for what it read, not for every payment: the payments after `compareFrom` up to `comparedTo`, of the ones up to `compareUntil` it set out to read, the refunds after `refundCompareFrom` up to `refundComparedTo` in the same way, the payments, refunds and entries that earlier passes left with an open finding, and the entries of the journal from `walkFrom` up to `walkUntil`. A `compareFrom` of 0 begins with the first payment and a null `walkFrom` with the first entry. The places of the walk are transaction ids of the ledger, sent as strings.
+A pass speaks only for what it read, not for every payment: the payments after `compareFrom` up to `comparedTo`, of the ones up to `compareUntil` it set out to read, the refunds after `refundCompareFrom` up to `refundComparedTo` in the same way, the payments, refunds and entries that earlier passes left with an open finding, and the entries of the journal from `walkFrom` up to `walkUntil`. A `compareFrom` of 0 begins with the first payment and a null `walkFrom` with the first entry. The places of the walk are transaction ids of the ledger, sent as strings. `paymentEntries` and `refundEntries` are how many of the `entriesRead` were of a payment and of a refund.
 
 A pass that is `INCOMPLETE` says why: `gaveUp`, the ledger was silent too long, `notCompared` or `refundsNotCompared` above 0, `walked` false, with the reason in `walkStoppedBy`, `ledgerWentBack`, `entriesNotAsked` above 0, or `walkUntil` equal to `walkFrom`, the walk was held back since `walkBoundSince`. `entriesWithoutATransactionId` says that the journal has entries of before 0.21.0 that the walk does not see, and does not keep a pass from `PASS`.
 
@@ -4884,6 +4884,7 @@ Response body: `object`
 | `passes[].refundComparedTo` | `int64` |
 | `passes[].refundCompareFrom` | `int64` |
 | `passes[].refundCompareUntil` | `int64` |
+| `passes[].refundEntries` | `int64` |
 | `passes[].refundsDiffering` | `int64` |
 | `passes[].refundsMatched` | `int64` |
 | `passes[].refundsNotCompared` | `int64` |
@@ -5745,7 +5746,7 @@ Response body: `object`
 | `findingId` | `int64` |
 | `firstPassId` | `int64` |
 | `firstSeenAt` | `instant` |
-| `kind` | `one of PAYMENT_WITHOUT_A_DEBIT, DEBIT_OF_A_FAILED_PAYMENT, DEBIT_DIFFERS, DEBIT_WITHOUT_A_PAYMENT, LEDGER_EVIDENCE_BROKEN, STILL_OPEN, NOT_COMPARED` |
+| `kind` | `one of PAYMENT_WITHOUT_A_DEBIT, DEBIT_OF_A_FAILED_PAYMENT, DEBIT_DIFFERS, DEBIT_WITHOUT_A_PAYMENT, LEDGER_EVIDENCE_BROKEN, REFUND_WITHOUT_AN_ENTRY, ENTRY_OF_A_REFUND_NOT_MADE, REFUND_DIFFERS, REFUND_ENTRY_WITHOUT_A_REFUND, REFUNDS_OVER_THE_PAYMENT, REFUND_EVIDENCE_BROKEN, STILL_OPEN, NOT_COMPARED, REFUND_STILL_OPEN, REFUND_NOT_COMPARED` |
 | `lastAction` | `object, null` |
 | `lastAction.actedAt` | `instant` |
 | `lastAction.actionId` | `int64` |
@@ -5763,6 +5764,7 @@ Response body: `object`
 | `paymentId` | `int64` |
 | `paymentService` | `string` |
 | `postingXid` | `string` |
+| `refundId` | `int64` |
 | `state` | `one of OPEN, ACCEPTED, NOT_COMPARED, STILL_OPEN, CLEARED` |
 
 ### POST `/payment/ledger-findings/{findingId}/withdraw`
@@ -5787,7 +5789,7 @@ Response body: `object`
 | `findingId` | `int64` |
 | `firstPassId` | `int64` |
 | `firstSeenAt` | `instant` |
-| `kind` | `one of PAYMENT_WITHOUT_A_DEBIT, DEBIT_OF_A_FAILED_PAYMENT, DEBIT_DIFFERS, DEBIT_WITHOUT_A_PAYMENT, LEDGER_EVIDENCE_BROKEN, STILL_OPEN, NOT_COMPARED` |
+| `kind` | `one of PAYMENT_WITHOUT_A_DEBIT, DEBIT_OF_A_FAILED_PAYMENT, DEBIT_DIFFERS, DEBIT_WITHOUT_A_PAYMENT, LEDGER_EVIDENCE_BROKEN, REFUND_WITHOUT_AN_ENTRY, ENTRY_OF_A_REFUND_NOT_MADE, REFUND_DIFFERS, REFUND_ENTRY_WITHOUT_A_REFUND, REFUNDS_OVER_THE_PAYMENT, REFUND_EVIDENCE_BROKEN, STILL_OPEN, NOT_COMPARED, REFUND_STILL_OPEN, REFUND_NOT_COMPARED` |
 | `lastAction` | `object, null` |
 | `lastAction.actedAt` | `instant` |
 | `lastAction.actionId` | `int64` |
@@ -5805,6 +5807,7 @@ Response body: `object`
 | `paymentId` | `int64` |
 | `paymentService` | `string` |
 | `postingXid` | `string` |
+| `refundId` | `int64` |
 | `state` | `one of OPEN, ACCEPTED, NOT_COMPARED, STILL_OPEN, CLEARED` |
 
 ### POST `/payment/request`

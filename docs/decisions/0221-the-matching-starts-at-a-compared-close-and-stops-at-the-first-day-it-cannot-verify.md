@@ -6,7 +6,7 @@
 
 ## Status
 
-proposed
+accepted
 
 ## Context
 
@@ -30,7 +30,7 @@ The start is taken by money-service, which the owner chose. The pass stops at th
 
 - `cash_genesis` is written once, from the newest compared day that the list of the bank names. It keeps the close of the bank and the ledger balance of the same basis, with the cut-off and the watermark that say which entries are in it.
 - A statement is pinned in `cash_statement_pin` only when it is the listed one, was read whole and opens with the close of the day before. A corrected statement is a new row.
-- The first day that cannot be verified, and every later one, is not pinned. `cash_pass` keeps the day, the reason and since when. A day the list leaves out, or one in `disagreements`, is such a day and not an empty one.
+- The first day that cannot be verified, and every later one, is not pinned. A pinned day that no longer opens with the close before it, because the bank corrected only the day before, is such a day too, and its old pin stays. `cash_pass` keeps the day, the reason and since when. A day the list leaves out, or one in `disagreements`, is such a day and not an empty one.
 - The day of the start, and a pinned day before the watched days, is final. When the list names another document for it, the pass stops with `FINAL_DAY_CORRECTED`.
 - The pass decides nothing about a balance. The daily comparison still does.
 

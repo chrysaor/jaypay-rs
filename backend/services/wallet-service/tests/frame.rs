@@ -114,7 +114,7 @@ async fn the_migrations_create_the_outbox_inbox_deadline_and_saga_tables_as_the_
         outlast::saga::MIGRATIONS,
     ];
     for migration in modules.concat() {
-        sqlx::raw_sql(migration)
+        sqlx::raw_sql(migration.sql)
             .execute(&mut release)
             .await
             .unwrap();
