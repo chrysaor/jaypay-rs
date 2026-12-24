@@ -9,6 +9,7 @@ What an operator does, one page per subject. [../alerts.md](../alerts.md) says w
 | [settlement.md](settlement.md) | How a settlement run pays the merchants out, and what to do with a payout that did not end |
 | [payout-stop.md](payout-stop.md) | Payouts are stopped, or have to be stopped or let go again |
 | [payout-authority-cutover.md](payout-authority-cutover.md) | An environment is upgraded to 0.22.0, or payment-service ended with `NOT_HANDED_OVER` or `HANDOVER_NOT_ENDED` |
+| [wallet-top-ups.md](wallet-top-ups.md#before-the-upgrade-to-0220) | An environment is upgraded to 0.22.0, or money-service ended with `OLD_TOP_UPS_NOT_RETIRED` or `OLD_TOP_UP_WORK_AFTER_THE_RETIREMENT` |
 | [payout-sender-cutover.md](payout-sender-cutover.md) | Rehearse sender cutover and rollback with payouts stopped |
 | [payout-control-incarnation.md](payout-control-incarnation.md) | The database of money-service was restored, or payment-service and money-service disagree about the payout control, `PayoutAuthorityWithoutEnforcement` |
 | [merchant-reconciliation.md](merchant-reconciliation.md) | The books of a merchant and the ledger disagree, and the merchant is held |
