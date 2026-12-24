@@ -878,3 +878,95 @@ async fn a_direct_peer_requires_its_own_valid_token_for_the_receiver() {
         assert!(!verifier.verified_peer(&ambiguous, audience, expected).await);
     }
 }
+
+async fn direct(request: axum::extract::Request) -> Json<Value> {
+    let peer = request.extensions().get::<service_identity::DirectPeer>();
+    Json(json!({
+        "present": peer.is_some(),
+        "expected": peer.is_some_and(|peer| peer.matches(CALLEE, "money-service")),
+        "other": peer.is_some_and(|peer| peer.matches("wallet-service", "money-service")),
+        "token": request.headers().contains_key(TOKEN_HEADER),
+    }))
+}
+
+#[tokio::test]
+async fn only_an_unambiguous_direct_caller_reaches_the_handler_as_that_peer() {
+    let signer = Signer::generated();
+    let cluster = cluster(&[&signer]).await;
+    let metrics = Metrics::default();
+    let route = "/banking/info";
+    let routes = Router::new().route(route, post(direct));
+    let proven = Guard::proven(CALLEE, &metrics, Verifier::new(cluster.settings()).unwrap());
+    let url = serve(service_identity::guard(routes.clone(), proven.clone())).await;
+    let caller = "money-service";
+    let credential = cluster.token(&signer, &account(caller), CALLEE, 60);
+    let valid = [
+        (TOKEN_HEADER, credential.as_str()),
+        (SERVICE_HEADER, caller),
+    ];
+    let yes = json!({"present": true, "expected": true, "other": false, "token": false});
+    let no = json!({"present": false, "expected": false, "other": false, "token": false});
+    for headers in [&valid[..1], &valid[..]] {
+        assert_eq!(send(&url, Method::POST, route, headers).await.body, yes);
+    }
+    let wallet = cluster.token(&signer, &account("wallet-service"), CALLEE, 60);
+    let another = send(&url, Method::POST, route, &[(TOKEN_HEADER, &wallet)]).await;
+    assert_eq!(another.body["present"], true);
+    assert_eq!(another.body["expected"], false);
+
+    let gateway = cluster.token(&signer, &gateway_account(), CALLEE, 60);
+    for headers in [
+        vec![(TOKEN_HEADER, gateway.as_str()), (PROOF_HEADER, "PROVEN")],
+        vec![valid[0], valid[0]],
+        vec![valid[0], valid[1], valid[1]],
+    ] {
+        assert_eq!(send(&url, Method::POST, route, &headers).await.body, no);
+    }
+    let wrong = cluster.token(&signer, &account(caller), "wallet-service", 60);
+    let expired = cluster.token(&signer, &account(caller), CALLEE, -60);
+    for headers in [
+        vec![(TOKEN_HEADER, gateway.as_str()), valid[1]],
+        vec![(TOKEN_HEADER, wallet.as_str()), valid[1]],
+        vec![(TOKEN_HEADER, wrong.as_str())],
+        vec![(TOKEN_HEADER, expired.as_str())],
+        vec![valid[0], (STAFF_HEADER, caller)],
+        vec![valid[0], ("x-jaypay-customer-site", caller)],
+        vec![valid[1], (PROOF_HEADER, "PROVEN")],
+    ] {
+        assert!(
+            send(&url, Method::POST, route, &headers)
+                .await
+                .status
+                .is_client_error()
+        );
+    }
+
+    let declared = service_identity::guard(routes.clone(), Guard::declared(CALLEE, &metrics));
+    let nested = service_identity::guard(declared.clone(), proven);
+    let other_verifier = Verifier::new(Settings {
+        audience: "wallet-service".to_owned(),
+        ..cluster.settings()
+    })
+    .unwrap();
+    let mismatched =
+        service_identity::guard(routes, Guard::proven(CALLEE, &metrics, other_verifier));
+    for router in [declared, nested] {
+        assert_eq!(
+            send(&serve(router).await, Method::POST, route, &valid)
+                .await
+                .body,
+            no
+        );
+    }
+    assert_eq!(
+        send(
+            &serve(mismatched).await,
+            Method::POST,
+            route,
+            &[(TOKEN_HEADER, &wrong)]
+        )
+        .await
+        .body,
+        no
+    );
+}
