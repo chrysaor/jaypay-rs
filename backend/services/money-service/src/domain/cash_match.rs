@@ -3,6 +3,7 @@ use std::collections::HashSet;
 use super::statement::{Line, StatementId, Verified};
 
 pub mod expected;
+pub mod inside;
 pub mod revised;
 
 #[derive(Clone, PartialEq, Eq)]

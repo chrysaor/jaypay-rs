@@ -129,6 +129,7 @@ fn the_pass_over_the_statements_of_the_bank_only_reads_banking_and_writes_its_ow
     let pass = [
         "adapter/cash_pass.rs",
         "adapter/cash_pass/entries.rs",
+        "adapter/cash_pass/inside.rs",
         "adapter/cash_pass/lines.rs",
         "adapter/cash_pass/pairs.rs",
         "adapter/cash_allocation.rs",
@@ -164,6 +165,7 @@ fn the_pass_over_the_statements_of_the_bank_only_reads_banking_and_writes_its_ow
             ("insert into", "cash_allocation".to_owned()),
             ("insert into", "cash_allocation_bank".to_owned()),
             ("insert into", "cash_genesis".to_owned()),
+            ("insert into", "cash_internal_pair".to_owned()),
             ("insert into", "cash_item".to_owned()),
             ("insert into", "cash_statement_pin".to_owned()),
             ("insert into", "cash_statement_taken".to_owned()),
