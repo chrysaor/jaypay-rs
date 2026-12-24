@@ -1,5 +1,7 @@
 mod support;
 
+#[path = "cash_pass/corrections.rs"]
+mod corrections;
 #[path = "cash_pass/inside.rs"]
 mod inside;
 #[path = "cash_pass/pairing.rs"]
@@ -981,7 +983,7 @@ async fn banking_that_does_not_answer_is_named_and_the_days_before_stay_pinned()
 }
 
 #[tokio::test]
-async fn a_listed_statement_that_banking_does_not_keep_stops_the_days_from_it_on() {
+async fn a_listed_statement_that_banking_does_not_keep_is_named_and_the_other_days_are_pinned() {
     for case in [
         "not found",
         "replaced",
@@ -1018,12 +1020,16 @@ async fn a_listed_statement_that_banking_does_not_keep_stops_the_days_from_it_on
 
         assert_eq!(
             pass.turn().await.unwrap(),
-            Some(incomplete(1, Incomplete::StatementNotKept, Some(D2))),
+            Some(incomplete(2, Incomplete::StatementNotKept, Some(D2))),
             "{case}"
         );
-        assert_eq!(books.pins().await, [first_pin(D1, 0)], "{case}");
+        assert_eq!(
+            books.pins().await,
+            [first_pin(D1, 0), first_pin(D3, 2)],
+            "{case}"
+        );
         books.incomplete_for("STATEMENT_NOT_KEPT", Some(D2)).await;
-        assert_eq!(books.bank.asked(&format!("head {D3}")), 0, "{case}");
+        assert_eq!(books.bank.asked(&format!("head {D2}")), 1, "{case}");
     }
 }
 
@@ -1035,21 +1041,34 @@ async fn a_day_the_list_leaves_out_is_not_an_empty_day() {
 
     assert_eq!(
         pass.turn().await.unwrap(),
-        Some(incomplete(1, Incomplete::ChainNotVerified, Some(D3)))
+        Some(incomplete(2, Incomplete::DayNotListed, Some(D2)))
     );
-    assert_eq!(books.pins().await, [first_pin(D1, 0)]);
-    books.incomplete_for("CHAIN_NOT_VERIFIED", Some(D3)).await;
+    assert_eq!(
+        books.pins().await,
+        [
+            first_pin(D1, 0),
+            pin(D3, 1, OPENING + 200, OPENING + 400, 2)
+        ]
+    );
+    books.incomplete_for("DAY_NOT_LISTED", Some(D2)).await;
 
-    books.bank.issue(D2, 1, OPENING + 200, &[300, -300]);
+    books.bank.issue(D2, 1, OPENING + 200, &[300, -200]);
     assert_eq!(
         pass.turn().await.unwrap(),
-        Some(Looked::Whole { pinned: 2 })
+        Some(incomplete(1, Incomplete::ChainNotVerified, Some(D3)))
+    );
+    books.incomplete_for("CHAIN_NOT_VERIFIED", Some(D3)).await;
+
+    books.bank.issue(D2, 2, OPENING + 200, &[300, -300]);
+    assert_eq!(
+        pass.turn().await.unwrap(),
+        Some(Looked::Whole { pinned: 1 })
     );
     assert_eq!(books.state().await, (None, None, false, false));
 }
 
 #[tokio::test]
-async fn a_day_the_bank_disagrees_about_is_named_and_no_day_from_it_on_is_pinned() {
+async fn a_day_the_bank_disagrees_about_is_named_and_the_other_days_are_pinned() {
     for kind in ["LIST_TAKES_BACK", "A_KIND_NOT_KNOWN_YET"] {
         let books = Books::started_on(&[D1, D2, D3]).await;
         books.bank.state().disagrees_about.insert(D2.into(), kind);
@@ -1057,10 +1076,10 @@ async fn a_day_the_bank_disagrees_about_is_named_and_no_day_from_it_on_is_pinned
 
         assert_eq!(
             pass.turn().await.unwrap(),
-            Some(incomplete(1, Incomplete::BankDisagrees, Some(D2))),
+            Some(incomplete(2, Incomplete::BankDisagrees, Some(D2))),
             "{kind}"
         );
-        assert_eq!(books.pins().await, [first_pin(D1, 0)]);
+        assert_eq!(books.pins().await, [first_pin(D1, 0), first_pin(D3, 2)]);
         books.incomplete_for("BANK_DISAGREES", Some(D2)).await;
         books.bank.forget_what_was_asked();
         assert_eq!(
@@ -1072,7 +1091,7 @@ async fn a_day_the_bank_disagrees_about_is_named_and_no_day_from_it_on_is_pinned
         books.bank.state().disagrees_about.clear();
         assert_eq!(
             pass.turn().await.unwrap(),
-            Some(Looked::Whole { pinned: 2 })
+            Some(Looked::Whole { pinned: 1 })
         );
         assert_eq!(books.state().await, (None, None, false, false));
     }
@@ -1157,8 +1176,8 @@ async fn a_compared_day_the_bank_says_nothing_about_is_not_nothing_new() {
 }
 
 #[tokio::test]
-async fn statements_that_are_not_the_listed_ones_or_do_not_join_are_not_pinned() {
-    for case in ["a line of another amount", "a line less", "opens elsewhere"] {
+async fn statements_that_are_not_the_listed_ones_are_not_pinned_and_the_other_days_are() {
+    for case in ["a line of another amount", "a line less"] {
         let books = Books::started_on(&[D1, D2, D3]).await;
         match case {
             "a line of another amount" => {
@@ -1166,23 +1185,56 @@ async fn statements_that_are_not_the_listed_ones_or_do_not_join_are_not_pinned()
                     .bank
                     .serve(D2, |document| document.amounts = vec![301, -101]);
             }
-            "a line less" => books
+            _ => books
                 .bank
                 .serve(D2, |document| document.amounts = vec![200]),
-            _ => {
-                books.bank.issue(D2, 1, OPENING + 201, &[300, -100]);
-            }
         }
         let pass = books.pass(QUICK);
 
         assert_eq!(
             pass.turn().await.unwrap(),
-            Some(incomplete(1, Incomplete::ChainNotVerified, Some(D2))),
+            Some(incomplete(2, Incomplete::ChainNotVerified, Some(D2))),
             "{case}"
         );
-        assert_eq!(books.pins().await, [first_pin(D1, 0)], "{case}");
+        assert_eq!(
+            books.pins().await,
+            [first_pin(D1, 0), first_pin(D3, 2)],
+            "{case}"
+        );
         books.incomplete_for("CHAIN_NOT_VERIFIED", Some(D2)).await;
     }
+}
+
+#[tokio::test]
+async fn a_statement_that_does_not_open_with_the_close_before_it_is_pinned_and_named() {
+    let books = Books::started_on(&[D1, D2, D3]).await;
+    books.bank.issue(D2, 1, OPENING + 201, &[300, -100]);
+    let pass = books.pass(QUICK);
+
+    assert_eq!(
+        pass.turn().await.unwrap(),
+        Some(incomplete(3, Incomplete::ChainNotVerified, Some(D2)))
+    );
+    assert_eq!(
+        books.pins().await,
+        [
+            first_pin(D1, 0),
+            pin(D2, 1, OPENING + 201, OPENING + 401, 2),
+            first_pin(D3, 2)
+        ]
+    );
+    books.incomplete_for("CHAIN_NOT_VERIFIED", Some(D2)).await;
+    assert_eq!(
+        books.waits().await,
+        (0, None, false),
+        "a day that does not follow is not read again"
+    );
+
+    books.bank.issue(D2, 2, OPENING + 200, &[300, -100]);
+    assert_eq!(
+        pass.turn().await.unwrap(),
+        Some(Looked::Whole { pinned: 1 })
+    );
 }
 
 #[tokio::test]
@@ -1218,7 +1270,7 @@ async fn an_older_issue_that_comes_back_does_not_replace_the_pinned_one() {
 }
 
 #[tokio::test]
-async fn a_document_pinned_for_one_day_is_not_pinned_for_another_and_the_days_before_it_are() {
+async fn a_document_pinned_for_one_day_is_not_pinned_for_another_and_the_other_days_are() {
     let (books, pass) = Books::pinned_on(&[D1, D2]).await;
     let mut pins = books.pins().await;
     books.bank.issue(D3, 1, OPENING + 400, &[300, -100]);
@@ -1236,9 +1288,10 @@ async fn a_document_pinned_for_one_day_is_not_pinned_for_another_and_the_days_be
 
     assert_eq!(
         looked.unwrap(),
-        Some(incomplete(1, Incomplete::ChainNotVerified, Some(D4)))
+        Some(incomplete(2, Incomplete::ChainNotVerified, Some(D4)))
     );
     pins.push(first_pin(D3, 2));
+    pins.push(first_pin(D5, 4));
     assert_eq!(books.pins().await, pins);
     books.incomplete_for("CHAIN_NOT_VERIFIED", Some(D4)).await;
 }
@@ -1276,7 +1329,7 @@ async fn a_list_of_another_account_than_the_one_of_the_start_is_not_verified() {
 }
 
 #[tokio::test]
-async fn a_corrected_day_has_all_the_watched_days_verified_again_from_the_pin_before_them() {
+async fn a_corrected_day_and_the_days_issued_again_after_it_are_read_and_no_other() {
     let (books, pass) = Books::pinned_on(&[D1, D2, D3, D4]).await;
     let corrected = books.bank.issue(D3, 2, OPENING + 400, &[300, -150]);
     books.bank.issue(D4, 2, corrected, &[300, -100]);
@@ -1297,13 +1350,14 @@ async fn a_corrected_day_has_all_the_watched_days_verified_again_from_the_pin_be
             pin(D4, 2, OPENING + 550, OPENING + 750, 2),
         ]
     );
-    for (day, times) in [(D1, 0), (D2, 1), (D3, 2), (D4, 2)] {
+    for (day, times) in [(D1, 0), (D2, 0), (D3, 2), (D4, 2)] {
         assert_eq!(books.bank.asked(&format!("head {day}")), times, "{day}");
     }
 }
 
 #[tokio::test]
-async fn a_correction_whose_later_days_do_not_follow_pins_the_days_up_to_them() {
+async fn a_correction_whose_later_days_do_not_follow_is_pinned_and_they_are_named_until_they_are_issued_again()
+ {
     let (books, pass) = Books::pinned_on(&[D1, D2, D3, D4]).await;
     books.bank.issue(D3, 2, OPENING + 400, &[300, -150]);
 
@@ -1314,23 +1368,21 @@ async fn a_correction_whose_later_days_do_not_follow_pins_the_days_up_to_them() 
     assert_eq!(books.pins().await.len(), 5);
     books.incomplete_for("CHAIN_NOT_VERIFIED", Some(D4)).await;
 
+    books.bank.forget_what_was_asked();
     for _ in 0..2 {
-        books
-            .sql("UPDATE cash_pass SET read_again_at = now() - interval '1 second'")
-            .await;
         assert_eq!(
             pass.turn().await.unwrap(),
             Some(incomplete(0, Incomplete::ChainNotVerified, Some(D4)))
         );
         books.incomplete_for("CHAIN_NOT_VERIFIED", Some(D4)).await;
     }
-    assert_eq!(books.pins().await.len(), 5);
+    assert_eq!(books.bank.state().asked, ["issues", "issues"]);
 
     books.bank.issue(D4, 2, OPENING + 550, &[300, -100]);
-    assert!(matches!(
+    assert_eq!(
         pass.turn().await.unwrap(),
-        Some(Looked::Whole { .. })
-    ));
+        Some(Looked::Whole { pinned: 1 })
+    );
     assert_eq!(
         books.pins().await.last(),
         Some(&pin(D4, 2, OPENING + 550, OPENING + 750, 2))
@@ -1338,44 +1390,97 @@ async fn a_correction_whose_later_days_do_not_follow_pins_the_days_up_to_them() 
 }
 
 #[tokio::test]
-async fn a_correction_of_a_day_that_is_not_watched_any_longer_is_named_and_not_taken() {
+async fn a_correction_of_a_day_that_is_not_watched_any_longer_is_pinned_and_the_sums_wait_from_the_day_that_does_not_follow()
+ {
     let (books, pass) = Books::pinned_on(&[D1, D2, D3, D4]).await;
-    let pins = books.pins().await;
-    books.bank.issue(D1, 2, OPENING, &[300, -100]);
+    let corrected = books.bank.issue(D1, 2, OPENING, &[300, -150]);
 
     assert_eq!(
         pass.turn().await.unwrap(),
-        Some(incomplete(0, Incomplete::FinalDayCorrected, Some(D1)))
+        Some(incomplete(1, Incomplete::ChainNotVerified, Some(D2)))
     );
-    assert_eq!(books.pins().await, pins);
-    books.incomplete_for("FINAL_DAY_CORRECTED", Some(D1)).await;
-    assert_eq!(books.bank.state().asked.len(), 1);
-
-    books.bank.issue(D1, 1, OPENING, &[300, -100]);
-    books.bank.issue(D0, 2, 0, &[OPENING]);
+    assert_eq!(books.pins().await[1], pin(D1, 2, OPENING, OPENING + 150, 2));
+    books.incomplete_for("CHAIN_NOT_VERIFIED", Some(D2)).await;
     assert_eq!(
         pass.turn().await.unwrap(),
-        Some(incomplete(0, Incomplete::FinalDayCorrected, Some(D0)))
+        Some(incomplete(0, Incomplete::ChainNotVerified, Some(D2)))
     );
+
+    let mut closing = corrected;
+    for day in [D2, D3, D4] {
+        closing = books.bank.issue(day, 2, closing, &[300, -100]);
+    }
+    assert_eq!(
+        pass.turn().await.unwrap(),
+        Some(Looked::Whole { pinned: 3 })
+    );
+    assert_eq!(books.state().await, (None, None, false, false));
 }
 
 #[tokio::test]
-async fn a_correction_of_the_day_of_the_start_is_not_taken_even_while_the_bank_watches_it() {
+async fn a_correction_of_the_day_of_the_start_is_pinned_and_the_start_and_its_lines_stay() {
     let (books, pass) = Books::pinned_on(&[D1]).await;
-    books.bank.issue(D0, 2, 0, &[OPENING]);
+    let start = books
+        .text("SELECT cash_genesis::text FROM cash_genesis")
+        .await;
+    books.bank.issue(D0, 2, 0, &[OPENING - 5, 5]);
 
     assert_eq!(
         pass.turn().await.unwrap(),
-        Some(incomplete(0, Incomplete::FinalDayCorrected, Some(D0)))
+        Some(Looked::Whole { pinned: 1 })
     );
-    books.incomplete_for("FINAL_DAY_CORRECTED", Some(D0)).await;
-    assert_eq!(books.pins().await, [first_pin(D1, 0)]);
+    assert_eq!(books.pins().await[0], pin(D0, 2, 0, OPENING, 2));
+    assert_eq!(books.bank.asked(&format!("lines {D0}")), 1);
+
+    books.bank.issue(D0, 3, 0, &[OPENING + 50]);
+    assert_eq!(
+        pass.turn().await.unwrap(),
+        Some(incomplete(1, Incomplete::ChainNotVerified, Some(D1)))
+    );
+    books.incomplete_for("CHAIN_NOT_VERIFIED", Some(D1)).await;
+
+    books.bank.issue(D1, 2, OPENING + 50, &[300, -100]);
+    assert_eq!(
+        pass.turn().await.unwrap(),
+        Some(Looked::Whole { pinned: 1 })
+    );
+    assert_eq!(
+        books
+            .text("SELECT cash_genesis::text FROM cash_genesis")
+            .await,
+        start
+    );
+    assert_eq!(
+        books
+            .counted(&format!(
+                "SELECT count(*) FROM cash_item WHERE statement_day = '{D0}'"
+            ))
+            .await,
+        0
+    );
+    assert_eq!(
+        books
+            .counted(&format!(
+                "SELECT count(*) FROM cash_statement_taken WHERE statement_day = '{D0}'"
+            ))
+            .await,
+        0
+    );
+    assert_eq!(
+        books
+            .counted(
+                "SELECT (SELECT closing_balance FROM cash_statement_pin \
+                 WHERE statement_day = genesis.statement_day ORDER BY revision DESC LIMIT 1) \
+                 - bank_close FROM cash_genesis genesis"
+            )
+            .await,
+        50
+    );
 }
 
 #[tokio::test]
-async fn a_correction_that_left_the_watched_days_while_the_pass_stood_still_is_not_taken() {
+async fn a_correction_that_left_the_watched_days_while_the_pass_stood_still_is_pinned() {
     let (books, pass) = Books::pinned_on(&[D1, D2]).await;
-    let pins = books.pins().await;
     let mut closing = books.bank.issue(D2, 2, OPENING + 200, &[500, -100]);
     for day in [D3, D4, D5] {
         closing = books.bank.issue(day, 1, closing, &[300, -100]);
@@ -1383,10 +1488,13 @@ async fn a_correction_that_left_the_watched_days_while_the_pass_stood_still_is_n
 
     assert_eq!(
         pass.turn().await.unwrap(),
-        Some(incomplete(0, Incomplete::FinalDayCorrected, Some(D2)))
+        Some(Looked::Whole { pinned: 4 })
     );
-    assert_eq!(books.pins().await, pins);
-    books.incomplete_for("FINAL_DAY_CORRECTED", Some(D2)).await;
+    assert_eq!(
+        books.pins().await[2],
+        pin(D2, 2, OPENING + 200, OPENING + 600, 2)
+    );
+    assert_eq!(books.state().await, (None, None, false, false));
 }
 
 #[tokio::test]
@@ -1396,15 +1504,15 @@ async fn a_pinned_day_before_the_watched_days_that_the_list_no_longer_names_is_n
 
     assert_eq!(
         pass.turn().await.unwrap(),
-        Some(incomplete(0, Incomplete::ChainNotVerified, Some(D1)))
+        Some(incomplete(0, Incomplete::DayNotListed, Some(D1)))
     );
-    books.incomplete_for("CHAIN_NOT_VERIFIED", Some(D1)).await;
+    books.incomplete_for("DAY_NOT_LISTED", Some(D1)).await;
 
     books.bank.state().listed.insert(D1.into(), gone);
     let start = books.bank.state().listed.remove(D0).unwrap();
     assert_eq!(
         pass.turn().await.unwrap(),
-        Some(incomplete(0, Incomplete::ChainNotVerified, Some(D0)))
+        Some(incomplete(0, Incomplete::DayNotListed, Some(D0)))
     );
 
     books.bank.state().listed.insert(D0.into(), start);
@@ -1456,7 +1564,7 @@ async fn a_history_longer_than_the_days_read_at_once_goes_on_being_pinned() {
         .filter(|asked| asked.starts_with("head"))
         .cloned()
         .collect();
-    assert_eq!(read.len(), 8, "{read:?}");
+    assert_eq!(read, vec![format!("head {}", days[44]); 4]);
 }
 
 #[tokio::test]
@@ -1525,7 +1633,7 @@ async fn statements_that_keep_failing_are_read_again_ever_later_and_at_once_when
 
     assert_eq!(
         pass.turn().await.unwrap(),
-        Some(incomplete(1, Incomplete::StatementNotKept, Some(D2)))
+        Some(incomplete(2, Incomplete::StatementNotKept, Some(D2)))
     );
     let (times, wait, stopped_on) = books.waits().await;
     assert_eq!((times, stopped_on), (1, true));
@@ -1546,7 +1654,7 @@ async fn statements_that_keep_failing_are_read_again_ever_later_and_at_once_when
         books.the_wait_is_over().await;
         books.bank.forget_what_was_asked();
         assert_eq!(pass.turn().await.unwrap(), stopped);
-        assert_eq!(books.read_statements(), 2, "{times}");
+        assert_eq!(books.read_statements(), 1, "{times}");
         let (counted, wait, _) = books.waits().await;
         assert_eq!(counted, times);
         assert!(
@@ -1562,7 +1670,7 @@ async fn statements_that_keep_failing_are_read_again_ever_later_and_at_once_when
         .disagrees_about
         .insert(D3.into(), "LIST_TAKES_BACK");
     assert_eq!(pass.turn().await.unwrap(), stopped);
-    assert_eq!(books.read_statements(), 2);
+    assert_eq!(books.read_statements(), 1);
     assert_eq!(books.waits().await.0, 1);
 
     books.bank.forget_what_was_asked();
@@ -1572,20 +1680,23 @@ async fn statements_that_keep_failing_are_read_again_ever_later_and_at_once_when
         Some(incomplete(0, Incomplete::BankingDidNotAnswer, None))
     );
     assert_eq!(books.waits().await, (0, None, false));
+    books
+        .incomplete_for("BANKING_DID_NOT_ANSWER", Some(D2))
+        .await;
 
     books.bank.state().silent = false;
     books.bank.state().disagrees_about.clear();
     books.bank.state().not_kept.clear();
     assert_eq!(
         pass.turn().await.unwrap(),
-        Some(Looked::Whole { pinned: 2 })
+        Some(Looked::Whole { pinned: 1 })
     );
     assert_eq!(books.waits().await, (0, None, false));
     assert_eq!(books.state().await, (None, None, false, false));
 }
 
 #[tokio::test]
-async fn a_start_that_a_later_recount_of_its_day_contradicts_is_named() {
+async fn a_start_that_a_later_recount_of_its_day_contradicts_is_named_and_the_statements_go_on() {
     let (books, pass) = Books::pinned_on(&[D1]).await;
     let another_basis = |source: &str, proof: &str, total: i64, tail: i64| {
         format!(
@@ -1614,14 +1725,27 @@ async fn a_start_that_a_later_recount_of_its_day_contradicts_is_named() {
         .sql(&another_basis("RECOUNT", "recount_work_id", 7, 0))
         .await;
     books.bank.issue(D2, 1, OPENING + 200, &[300, -100]);
-    books.bank.forget_what_was_asked();
+    assert_eq!(
+        pass.turn().await.unwrap(),
+        Some(incomplete(1, Incomplete::StartNotTheLedger, Some(D0)))
+    );
+    books.incomplete_for("START_NOT_THE_LEDGER", Some(D0)).await;
+    assert_eq!(books.pins().await, [first_pin(D1, 0), first_pin(D2, 1)]);
+
+    books
+        .bank
+        .state()
+        .disagrees_about
+        .insert(D2.into(), "LIST_IS_OLDER");
+    assert_eq!(
+        pass.turn().await.unwrap(),
+        Some(incomplete(0, Incomplete::BankDisagrees, Some(D2)))
+    );
+    books.bank.state().disagrees_about.clear();
     assert_eq!(
         pass.turn().await.unwrap(),
         Some(incomplete(0, Incomplete::StartNotTheLedger, Some(D0)))
     );
-    books.incomplete_for("START_NOT_THE_LEDGER", Some(D0)).await;
-    assert!(books.bank.state().asked.is_empty());
-    assert_eq!(books.pins().await, [first_pin(D1, 0)]);
 }
 
 #[tokio::test]
@@ -1869,35 +1993,6 @@ async fn an_instance_that_read_an_older_list_gives_way_to_the_newer_pin() {
     assert_eq!(looking.await.unwrap(), Some(Looked::Overtaken));
     assert_eq!(books.pins().await.len(), 2);
     assert_eq!(books.state().await, (None, None, false, false));
-}
-
-#[tokio::test]
-async fn days_verified_from_a_pin_that_was_replaced_meanwhile_are_not_pinned() {
-    let (books, pass) = Books::pinned_on(&[D1, D2, D3]).await;
-    books.bank.issue(D4, 1, OPENING + 600, &[300, -100]);
-    books.bank.state().slow = Duration::from_millis(400);
-    let looking = tokio::spawn(async move { pass.turn().await.unwrap() });
-    books.bank.is_asked("issues").await;
-    books
-        .sql(&format!(
-            "INSERT INTO cash_statement_pin (account, currency, statement_day, revision, source, \
-               document, digest, opening_balance, closing_balance, line_count, listed_at) \
-             SELECT account, currency, statement_day, 2, source, document || '-newer', digest, \
-               opening_balance, closing_balance + 1, line_count, now() FROM cash_statement_pin \
-             WHERE statement_day = '{D1}'"
-        ))
-        .await;
-
-    assert_eq!(looking.await.unwrap(), Some(Looked::Overtaken));
-    assert_eq!(books.pins().await.len(), 4);
-    assert_eq!(
-        books
-            .counted(&format!(
-                "SELECT count(*) FROM cash_statement_pin WHERE statement_day = '{D4}'"
-            ))
-            .await,
-        0
-    );
 }
 
 #[tokio::test]

@@ -572,7 +572,7 @@ impl CashPass {
         &self,
         lease: Lease,
         start: &Start,
-        before: Date,
+        not_in_force: &BTreeSet<Date>,
     ) -> Result<Matching, sqlx::Error> {
         let most = self.timing.most_pairs_of_a_look;
         let candidates: Vec<(String, String)> = self
@@ -598,7 +598,7 @@ impl CashPass {
             let paired = if side == LEDGER {
                 self.within(self.entries_paired(lease, start, key)).await?
             } else {
-                self.lines_paired(lease, start, before, key, &mut read)
+                self.lines_paired(lease, start, not_in_force, key, &mut read)
                     .await?
             };
             match paired {
@@ -643,7 +643,7 @@ impl CashPass {
         &self,
         lease: Lease,
         start: &Start,
-        before: Date,
+        not_in_force: &BTreeSet<Date>,
         charge: &str,
         read: &mut Read,
     ) -> Result<Paired, sqlx::Error> {
@@ -666,7 +666,7 @@ impl CashPass {
             .iter()
             .map(|item| {
                 item.statement_day
-                    .filter(|day| (start.issue.day..before).contains(day))
+                    .filter(|day| *day > start.issue.day && !not_in_force.contains(day))
             })
             .collect::<Option<BTreeSet<Date>>>()
         else {

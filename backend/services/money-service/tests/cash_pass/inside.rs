@@ -1062,3 +1062,61 @@ async fn a_line_kept_otherwise_than_its_verified_statement_says_is_not_paired() 
         assert_eq!(books.open_items().await.len(), 2, "{kept_otherwise}");
     }
 }
+
+#[tokio::test]
+async fn a_line_of_a_pair_corrected_or_withdrawn_long_after_its_day_is_reviewed_and_the_pair_stays()
+{
+    let (books, pass) = refunded_before_any_entry("x").await;
+    let pairs = books.pairs().await;
+    for day in [D2, D3, D4, D5] {
+        books.bank.issue_lines(day, 1, OPENING, &[]);
+    }
+    assert_eq!(turned(&pass).await, Some(Looked::Whole { pinned: 4 }));
+    books.counts_every_line_of_the_bank_once().await;
+
+    books.bank.issue_lines(
+        D1,
+        2,
+        OPENING,
+        &[(1, "recharge-x", 300), (2, "recharge-x-refund", -250)],
+    );
+    let named_from_d2 = Some(incomplete(1, Incomplete::ChainNotVerified, Some(D2)));
+    assert_eq!(turned(&pass).await, named_from_d2);
+    assert_eq!(
+        books.open_items().await,
+        [item(
+            "2",
+            Some("recharge-x-refund"),
+            -250,
+            "AMBIGUOUS",
+            Some("ALLOCATED_LINE_CHANGED")
+        )]
+    );
+    assert_eq!(books.pairs().await, pairs);
+    books.counts_every_line_of_the_bank_once().await;
+
+    books
+        .bank
+        .issue_lines(D1, 3, OPENING, &[(2, "recharge-x-refund", -250)]);
+    assert_eq!(turned(&pass).await, named_from_d2);
+    let open = books.open_items().await;
+    assert_eq!(
+        open.iter()
+            .map(|item| (item.named.as_str(), item.detail.as_deref()))
+            .collect::<Vec<_>>(),
+        [
+            ("1", Some("ALLOCATED_LINE_WITHDRAWN")),
+            ("2", Some("ALLOCATED_LINE_CHANGED"))
+        ]
+    );
+    assert_eq!(books.pairs().await, pairs);
+    books.counts_every_line_of_the_bank_once().await;
+
+    let written = books.written().await;
+    assert_eq!(
+        turned(&pass).await,
+        Some(incomplete(0, Incomplete::ChainNotVerified, Some(D2)))
+    );
+    assert_eq!(books.pairs().await, pairs);
+    assert_eq!(books.written().await, written);
+}

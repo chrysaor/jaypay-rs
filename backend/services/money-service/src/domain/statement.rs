@@ -5,7 +5,7 @@ use super::CURRENCY;
 
 pub mod intake;
 mod source;
-pub use source::{Anchor, Chain, ExpectedIssue, Issued, Verified, verify_chain};
+pub use source::{Anchor, ExpectedIssue, Issued, Verified, verify_alone, verify_chain};
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct StatementId {
@@ -57,14 +57,19 @@ pub fn complete(
         return false;
     };
     let id = &statement.id;
+    prior.account == id.account
+        && prior.currency == id.currency
+        && id.day.previous_day() == Some(prior.day)
+        && prior.balance == statement.opening
+        && adds_up(controls, statement)
+}
+
+pub fn adds_up(controls: &Controls, statement: &Statement) -> bool {
+    let id = &statement.id;
     *id == controls.id
         && !id.account.trim().is_empty()
         && id.currency == CURRENCY
         && id.revision > 0
-        && prior.account == id.account
-        && prior.currency == id.currency
-        && id.day.previous_day() == Some(prior.day)
-        && prior.balance == statement.opening
         && statement.lines.len() == controls.count
         && totals(&statement.lines, id) == Some((controls.credits, controls.debits))
         && i128::from(statement.opening)

@@ -263,6 +263,7 @@ impl Bank {
 struct Money {
     start: Issue,
     pins: BTreeMap<Date, Pinned>,
+    stopped: Option<Date>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -273,17 +274,18 @@ enum Looked {
 
 impl Money {
     fn kept(&self, day: Date) -> Option<&Issue> {
-        if day == self.start.day {
-            Some(&self.start)
-        } else {
-            self.pins.get(&day).map(|pin| &pin.issue)
-        }
+        let pin = self.pins.get(&day).map(|pin| &pin.issue);
+        pin.or_else(|| (day == self.start.day).then_some(&self.start))
     }
 
     fn looked(&mut self, bank: &Bank) -> Result<Looked, String> {
+        let settled = self.pins.keys().next_back().copied();
+        let from = WATCH.kept_from(
+            self.start.day,
+            settled.unwrap_or(self.start.day),
+            self.stopped,
+        );
         for _ in 0..MOST_STEPS_OF_A_LOOK {
-            let settled = self.pins.keys().next_back().copied();
-            let from = WATCH.kept_from(self.start.day, settled.unwrap_or(self.start.day));
             let pins: Vec<Pinned> = self
                 .pins
                 .range(from..)
@@ -297,27 +299,24 @@ impl Money {
                 owed_through: Some(bank.newest()),
             };
             let kept = Kept { from, pins: &pins };
-            let (anchor, days) = match plan(&self.start, kept, said, &WATCH, bank.now) {
-                Plan::NothingNew => return Ok(Looked::Whole),
-                Plan::Incomplete(reason, day) => return Ok(Looked::Stopped(reason, day)),
-                Plan::Verify { anchor, days } => (anchor, days),
-            };
-            let mut following = Following::from(SOURCE, ACCOUNT, &anchor);
+            let plan = plan(&self.start, kept, said, &WATCH, bank.now);
+            let days = plan.next(&BTreeSet::new(), WATCH.days_at_once());
+            if days.is_empty() {
+                let stop = plan.stop();
+                self.stopped = stop.map(|(_, day)| day);
+                return Ok(stop.map_or(Looked::Whole, |(reason, day)| Looked::Stopped(reason, day)));
+            }
             for listed in days {
                 let day = listed.issue.day;
-                following = following
-                    .and_then(|following| following.followed_by(&listed.issue, &bank.issued(day)));
-                if following.is_none() {
-                    return Ok(Looked::Stopped(Incomplete::ChainNotVerified, day));
-                }
-                if bank
-                    .disputed
-                    .first()
-                    .is_some_and(|disputed| day >= *disputed)
-                {
+                if !is_the_listed(SOURCE, ACCOUNT, &listed.issue, &bank.issued(day)) {
                     return Err(format!(
-                        "{day} was pinned while the bank disagrees about {:?}",
-                        bank.disputed
+                        "{day} is listed and is not the statement of its day"
+                    ));
+                }
+                if !bank.names(day) {
+                    return Err(format!(
+                        "{day} was pinned while the bank disagrees about {:?} and leaves out {:?}",
+                        bank.disputed, bank.left_out
                     ));
                 }
                 self.pins.insert(day, bank.pinned(day));
@@ -327,39 +326,31 @@ impl Money {
             "a look did not end within {MOST_STEPS_OF_A_LOOK} steps"
         ))
     }
-
-    fn takes_the_correction_as_the_owner_would(&mut self, bank: &Bank, from: Date) {
-        if from == self.start.day {
-            self.start = bank.issue(from);
-        }
-        for (day, pin) in self.pins.range_mut(from..) {
-            *pin = bank.pinned(*day);
-        }
-    }
 }
 
 fn as_it_is(bank: &Bank, money: &Money, looked: Looked) -> Result<(), String> {
     let days = || (0..bank.documents.len()).map(|number| bank.day(number));
-    let said = match looked {
+    let as_the_bank_has_it = |day: Date| {
+        bank.names(day) && bank.follows(day) && money.kept(day) == Some(&bank.issue(day))
+    };
+    let (reason, day) = match looked {
         Looked::Whole => {
-            return match days().find(|day| {
-                !bank.names(*day)
-                    || !bank.follows(*day)
-                    || money.kept(*day) != Some(&bank.issue(*day))
-            }) {
+            return match days().find(|day| !as_the_bank_has_it(*day)) {
                 Some(day) => Err(format!("{day} is not verified and no reason says so")),
                 None => Ok(()),
             };
         }
         Looked::Stopped(reason, day) => (reason, day),
     };
-    let (reason, day) = said;
-    let before = day.previous_day().unwrap();
+    if let Some(earlier) = days().find(|earlier| *earlier < day && !as_the_bank_has_it(*earlier)) {
+        return Err(format!(
+            "{} of {day} is named and {earlier} before it is not as the bank has it",
+            reason.name()
+        ));
+    }
     let holds = match reason {
-        Incomplete::BankDisagrees => bank.disputed.first() == Some(&day),
-        Incomplete::DayNotListed => {
-            bank.disputed.is_empty() && bank.left_out.contains(&day) && day <= bank.newest()
-        }
+        Incomplete::BankDisagrees => bank.disputed.contains(&day),
+        Incomplete::DayNotListed => !bank.disputed.contains(&day) && bank.left_out.contains(&day),
         Incomplete::ListIsStale => {
             bank.names(day)
                 && day >= bank.back(i64::from(WATCH.days))
@@ -367,13 +358,8 @@ fn as_it_is(bank: &Bank, money: &Money, looked: Looked) -> Result<(), String> {
                     bank.now - bank.documents[number].listed_at > WATCH.fresh_for
                 })
         }
-        Incomplete::FinalDayCorrected => {
-            (day == money.start.day || day < bank.back(i64::from(WATCH.days)))
-                && bank.names(day)
-                && money.kept(day).is_some_and(|kept| *kept != bank.issue(day))
-        }
         Incomplete::ChainNotVerified => {
-            bank.left_out.contains(&day) || bank.left_out.contains(&before) || !bank.follows(day)
+            !bank.follows(day) && money.kept(day) == Some(&bank.issue(day))
         }
         _ => false,
     };
@@ -394,6 +380,7 @@ fn played(days: &[Drawn]) -> Result<(), String> {
     let mut money = Money {
         start: bank.issue(bank.first),
         pins: BTreeMap::new(),
+        stopped: None,
     };
     for drawn in days {
         bank.now += Duration::days(1);
@@ -403,9 +390,6 @@ fn played(days: &[Drawn]) -> Result<(), String> {
                 Event::Look => {
                     let looked = money.looked(&bank)?;
                     as_it_is(&bank, &money, looked)?;
-                    if let Looked::Stopped(Incomplete::FinalDayCorrected, day) = looked {
-                        money.takes_the_correction_as_the_owner_would(&bank, day);
-                    }
                 }
                 Event::Hours(hours) => bank.now += Duration::hours(hours),
                 Event::Correct { back, by } => bank.correct(bank.back(back), by),
@@ -427,23 +411,15 @@ fn played(days: &[Drawn]) -> Result<(), String> {
     bank.now += Duration::days(1);
     bank.close_a_day(1, true);
     bank.issue_the_rest();
-    for _ in 0..=bank.documents.len() {
-        let looked = money.looked(&bank)?;
-        as_it_is(&bank, &money, looked)?;
-        match looked {
-            Looked::Whole => return Ok(()),
-            Looked::Stopped(Incomplete::FinalDayCorrected, day) => {
-                money.takes_the_correction_as_the_owner_would(&bank, day);
-            }
-            Looked::Stopped(reason, day) => {
-                return Err(format!(
-                    "a quiet bank that agrees is not pinned up to its newest day: {} of {day}",
-                    reason.name()
-                ));
-            }
-        }
+    let looked = money.looked(&bank)?;
+    as_it_is(&bank, &money, looked)?;
+    match looked {
+        Looked::Whole => Ok(()),
+        Looked::Stopped(reason, day) => Err(format!(
+            "a quiet bank that agrees is not pinned up to its newest day in one look: {} of {day}",
+            reason.name()
+        )),
     }
-    Err("the corrections the owner took do not end".to_owned())
 }
 
 #[test]

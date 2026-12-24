@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashSet};
 
 use sha2::{Digest, Sha256};
 
-use super::{Controls, PriorClose, Statement, StatementId, complete};
+use super::{Controls, PriorClose, Statement, StatementId, adds_up, complete};
 
 #[derive(Clone)]
 pub struct Anchor {
@@ -80,36 +80,34 @@ fn is_the_issue(source: &str, issue: &ExpectedIssue, issued: &Issued) -> bool {
         && issued.digest() == issue.digest
 }
 
-pub struct Chain {
-    source: String,
+pub fn verify_alone<'a>(
+    source: &str,
+    issue: &ExpectedIssue,
+    issued: &'a Issued,
+) -> Option<Verified<'a>> {
+    (!source.trim().is_empty()
+        && !issue.document.trim().is_empty()
+        && is_the_issue(source, issue, issued)
+        && adds_up(&issued.controls, &issued.statement))
+    .then_some(Verified(&issued.statement))
+}
+
+struct Chain {
     prior: PriorClose,
-    documents: HashSet<String>,
     numbers: HashSet<i64>,
 }
 
 impl Chain {
-    pub fn from(source: &str, anchor: Option<&Anchor>) -> Option<Self> {
+    fn from(source: &str, anchor: Option<&Anchor>) -> Option<Self> {
         let anchor = anchor?;
         if source.trim().is_empty() || source != anchor.source || anchor.reference.trim().is_empty()
         {
             return None;
         }
         Some(Self {
-            source: source.to_owned(),
             prior: anchor.close.clone(),
-            documents: HashSet::new(),
             numbers: HashSet::new(),
         })
-    }
-
-    pub fn followed_by(mut self, issue: &ExpectedIssue, issued: &Issued) -> Option<Self> {
-        if issue.document.trim().is_empty()
-            || !self.documents.insert(issue.document.clone())
-            || !is_the_issue(&self.source, issue, issued)
-        {
-            return None;
-        }
-        self.closed_by(issued)
     }
 
     fn closed_by(mut self, issued: &Issued) -> Option<Self> {
