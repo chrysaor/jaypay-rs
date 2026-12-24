@@ -695,9 +695,10 @@ async fn within_limits(
                     count(*) FILTER (WHERE held) AS held_count, \
                     coalesce(sum(sent) FILTER (WHERE held), 0)::bigint AS held_amount \
              FROM (SELECT sent, incarnation = b.incarnation AND round_id = b.round_id AS current_round, \
-                          c.payment_id IS NULL AND m.payment_id IS NULL AS held \
+                          h.payment_id IS NOT NULL OR (c.payment_id IS NULL AND m.payment_id IS NULL) AS held \
                    FROM payout_reservation r LEFT JOIN payout_cancellation c ON $4 AND c.payment_id = r.payment_id \
-                   LEFT JOIN payout_movement m ON $4 AND m.payment_id = r.payment_id \
+                   LEFT JOIN payout_movement m ON m.payment_id = r.payment_id \
+                   LEFT JOIN payout_evidence_hold h ON h.payment_id = r.payment_id \
                    WHERE currency = b.currency \
                    AND (b.merchant_id IS NULL OR merchant_id = b.merchant_id)) reservations \
          ) usage \
