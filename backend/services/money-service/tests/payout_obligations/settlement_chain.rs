@@ -6,8 +6,9 @@ use axum::{
     routing::get,
 };
 use banking_service::{
+    COMPANY_BANK_ACCOUNT_NUMBER,
     adapter::{bank::PretendBank, dispatch_grant::Client, movement_delivery::Delivery},
-    application::Bank,
+    application::{Bank, StatementAnswer, Statements},
     domain::BankLookup,
 };
 use jaypay_common::{
@@ -22,8 +23,11 @@ use payment_service::adapter::{encryption::Aes, ledger_findings::LedgerFindings}
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use std::{sync::Arc, time::Duration};
-use support::{new_request_id, serve, url};
+use support::{clock::Clock, new_request_id, serve, url};
+use time::{OffsetDateTime, Time};
 use uuid::Uuid;
+
+const RETURNED_IN_PART: i64 = 9200;
 
 async fn proof(app: Router, audience: &'static str, caller: &str) -> Router {
     let (verifier, headers) = grant_identity::identity_for(audience, caller).await;
@@ -46,7 +50,15 @@ async fn other(m: &Money, name: &str) -> Database {
         .unwrap()
 }
 
-async fn exercise(cancel: bool) {
+#[derive(Clone, Copy, PartialEq)]
+enum Ending {
+    Returned,
+    ReturnedInPart,
+    Cancelled,
+}
+
+async fn exercise(ending: Ending) {
+    let cancel = ending == Ending::Cancelled;
     let m = Money::start().await;
     let db = m.database.clone();
     let bank = m.postgres.banking_database().await;
@@ -393,6 +405,27 @@ async fn exercise(cancel: bool) {
         .fetch_one(pay.pool())
         .await
         .unwrap();
+        if ending == Ending::ReturnedInPart {
+            waits_after_a_partial_return(&m, &bank, &bankledger, &key, id).await;
+            for _ in 0..2 {
+                instance(other(&m, "payment").await)
+                    .settle_paid_payments()
+                    .await
+                    .unwrap();
+            }
+            let kept = sqlx::query_as::<_, (String, String, Option<i64>)>(
+                "SELECT payment_status, settled_at::text, return_number FROM payment
+                 JOIN payout_preparation USING(payment_id) WHERE payment_id=$1",
+            )
+            .bind(id)
+            .fetch_one(pay.pool())
+            .await
+            .unwrap();
+            assert_eq!(kept, ("SETTLED".to_owned(), before, None));
+            assert_eq!(recorded_usage(&m).await, (1, 9700));
+            booked_once_and_returned_in_part(&m, &bank, &key).await;
+            return;
+        }
         let returned = linked_return(&bank, &key, 9700).await;
         expire(&bank).await;
         deliver_after_lost_reply(&m, &bank, &bankledger, &losses).await;
@@ -448,12 +481,17 @@ async fn exercise(cancel: bool) {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn settlement_and_return_survive_lost_receipts_beside_a_remittance() {
-    exercise(false).await;
+    exercise(Ending::Returned).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn cancellation_frees_only_unresolved_capacity_beside_a_remittance() {
-    exercise(true).await;
+    exercise(Ending::Cancelled).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_payout_the_bank_returned_in_part_waits_for_a_person_and_is_not_sent_or_reversed_again() {
+    exercise(Ending::ReturnedInPart).await;
 }
 
 async fn linked_return(db: &Database, key: &str, amount: i64) -> i64 {
@@ -474,6 +512,101 @@ async fn linked_return(db: &Database, key: &str, amount: i64) -> i64 {
     .fetch_one(db.pool())
     .await
     .unwrap()
+}
+
+async fn waits_after_a_partial_return(
+    m: &Money,
+    bank: &Database,
+    bankledger: &Url,
+    key: &str,
+    payment_id: i64,
+) {
+    linked_return(bank, key, RETURNED_IN_PART).await;
+    let restarted = async || {
+        Delivery::new(
+            other(m, "banking").await,
+            Metrics::default(),
+            bankledger.clone(),
+            crate::support::business_zone(),
+        )
+        .unwrap()
+        .with_simulated_returns(true)
+    };
+    let mut seen = Vec::new();
+    for _ in 0..3 {
+        expire(bank).await;
+        while restarted().await.deliver_once().await.unwrap() {}
+        let delivery = sqlx::query_as::<_, (String, bool, bool, bool, Option<i64>)>(
+            "SELECT state, acknowledged_at IS NOT NULL, hold_acknowledged_at IS NOT NULL,
+                    return_acknowledged_at IS NOT NULL, return_number
+             FROM payout_movement_delivery WHERE attempt_key=$1",
+        )
+        .bind(key)
+        .fetch_one(bank.pool())
+        .await
+        .unwrap();
+        let ledger = sqlx::query_as::<_, (i64, i64, i64, i64)>(
+            "SELECT (SELECT count(*) FROM ledger_entry WHERE entry_key=$1),
+                    (SELECT count(*) FROM ledger_entry WHERE entry_key=$2),
+                    (SELECT count(*) FROM payout_return),
+                    (SELECT count(*) FROM payout_evidence_hold)",
+        )
+        .bind(format!("confirmed:payout:{payment_id}"))
+        .bind(format!("returned:payout:{payment_id}"))
+        .fetch_one(m.database.pool())
+        .await
+        .unwrap();
+        seen.push((delivery, ledger));
+    }
+    assert_eq!(
+        seen,
+        vec![(("HELD".to_owned(), true, true, false, None), (1, 0, 0, 1)); 3]
+    );
+}
+
+async fn booked_once_and_returned_in_part(m: &Money, bank: &Database, key: &str) {
+    let zone = crate::support::business_zone();
+    let booked: Vec<OffsetDateTime> = sqlx::query_scalar(
+        "SELECT received_at FROM pretend_bank_received_transfer ORDER BY received_at",
+    )
+    .fetch_all(bank.pool())
+    .await
+    .unwrap();
+    let mut days: Vec<_> = booked
+        .into_iter()
+        .map(|at| zone.day_of(at).unwrap())
+        .collect();
+    days.dedup();
+    let after = days.last().unwrap().next_day().unwrap();
+    Clock::showing(bank, zone.clone(), after, Time::MIDNIGHT).await;
+    let reader = PretendBank::new(other(m, "banking").await, zone);
+    let mut of_the_payout = Vec::new();
+    for day in days {
+        let StatementAnswer::Issued(statement, _) =
+            reader.statement(COMPANY_BANK_ACCOUNT_NUMBER, day).await
+        else {
+            panic!("the bank issues the statement of {day}");
+        };
+        of_the_payout.extend(
+            statement
+                .lines
+                .into_iter()
+                .filter(|line| line.request_id == key || line.amount > 0)
+                .map(|line| line.amount),
+        );
+    }
+    assert_eq!(of_the_payout, [-9700, RETURNED_IN_PART]);
+    let sent: (i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM payout_attempt),
+                (SELECT count(*) FROM pretend_bank_received_transfer sent
+                 JOIN pretend_bank_received_transfer payout ON payout.request_id=$1
+                 WHERE sent.to_account=payout.to_account AND sent.money_moved)",
+    )
+    .bind(key)
+    .fetch_one(bank.pool())
+    .await
+    .unwrap();
+    assert_eq!(sent, (1, 1));
 }
 
 async fn expire(db: &Database) {

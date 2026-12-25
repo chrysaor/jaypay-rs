@@ -1,3 +1,4 @@
+import { useTimeZone } from '@jaypay/ui/timeZone'
 import { Link, Route, Routes } from 'react-router'
 import { MemberLayout, MemberShell } from './MemberLayout'
 import { ApiKeys } from './merchant/ApiKeys'
@@ -27,6 +28,7 @@ function NotFound() {
 }
 
 export function App() {
+  useTimeZone()
   return (
     <Routes>
       <Route path="/callback" element={<Callback />} />

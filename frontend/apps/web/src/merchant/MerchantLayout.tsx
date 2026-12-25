@@ -1,5 +1,6 @@
 import { Card } from '@jaypay/ui/Card'
 import { ErrorNotice } from '@jaypay/ui/ErrorNotice'
+import { TimeZoneSetting } from '@jaypay/ui/TimeZoneSetting'
 import { useQuery } from '@tanstack/react-query'
 import { Link, NavLink, Outlet } from 'react-router'
 import { findMerchantOf } from '../api/merchant'
@@ -37,6 +38,7 @@ export function MerchantLayout() {
           {merchant.data ? (
             <span className="console-account-name">Merchant {merchant.data.merchantId}</span>
           ) : null}
+          <TimeZoneSetting />
           <Link to="/">Back to wallet</Link>
           <button type="button" className="link-button" onClick={signOut}>
             Sign out

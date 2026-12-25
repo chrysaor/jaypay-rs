@@ -99,6 +99,13 @@ a {
   gap: 12px;
 }
 
+.member-footer {
+  display: flex;
+  justify-content: center;
+  padding: 0 24px 32px;
+  color: var(--muted);
+}
+
 .member-name {
   font-weight: 600;
 }

@@ -1,16 +1,10 @@
+import { addDays, dayOf, midnightOf } from '@jaypay/ui/timeZone'
 import type { Figures, Period } from '../api/merchant'
 
 const dayMs = 86_400_000
 
-function startOfDay(date: string) {
-  const [year = 0, month = 1, day = 1] = date.split('-').map(Number)
-  return new Date(year, month - 1, day)
-}
-
 export function periodOf(first: string, last: string): Period {
-  const end = startOfDay(last)
-  end.setDate(end.getDate() + 1)
-  return { from: startOfDay(first).toISOString(), to: end.toISOString() }
+  return { from: midnightOf(first).toISOString(), to: midnightOf(addDays(last, 1)).toISOString() }
 }
 
 export function daysOf(period: Period) {
@@ -18,24 +12,13 @@ export function daysOf(period: Period) {
 }
 
 export function previousPeriod(period: Period): Period {
-  const from = new Date(period.from)
-  from.setDate(from.getDate() - daysOf(period))
-  return { from: from.toISOString(), to: period.from }
+  const first = addDays(dayOf(new Date(period.from)), -daysOf(period))
+  return { from: midnightOf(first).toISOString(), to: period.from }
 }
 
-function localDate(date: Date) {
-  const pad = (value: number) => String(value).padStart(2, '0')
-  return `${String(date.getFullYear())}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
-}
-
-export function lastDays(days: number, today = new Date()) {
-  const first = new Date(today)
-  first.setDate(first.getDate() - (days - 1))
-  return { first: localDate(first), last: localDate(today) }
-}
-
-export function timeZone() {
-  return Intl.DateTimeFormat().resolvedOptions().timeZone
+export function lastDays(days: number, now = new Date()) {
+  const last = dayOf(now)
+  return { first: addDays(last, 1 - days), last }
 }
 
 export function change(now: number, before: number) {
