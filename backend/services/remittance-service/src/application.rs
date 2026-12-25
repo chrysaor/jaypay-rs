@@ -75,6 +75,12 @@ pub struct Claimed {
     pub stored_by_this_claim: bool,
 }
 
+pub struct TransferProof {
+    pub request_id: String,
+    pub destination: BankAccount,
+    pub amount: i64,
+}
+
 pub trait Remittances {
     fn find_by_request_id(
         &self,
@@ -108,6 +114,11 @@ pub trait Remittances {
     ) -> impl Future<Output = Result<bool, StoreFailed>> + Send;
 
     fn find(&self, id: Uuid) -> impl Future<Output = Result<Remittance, StoreFailed>> + Send;
+
+    fn lookup(
+        &self,
+        id: Uuid,
+    ) -> impl Future<Output = Result<Option<Remittance>, StoreFailed>> + Send;
 
     fn sent_or_received_by(
         &self,
@@ -304,6 +315,11 @@ pub trait FlowSteps {
 }
 
 pub trait RemittanceUseCases: Send + Sync + 'static {
+    fn transfer_proof(
+        &self,
+        id: Uuid,
+    ) -> impl Future<Output = Result<Option<TransferProof>, StoreFailed>> + Send;
+
     fn request(
         &self,
         requested: NewRemittance,
@@ -925,6 +941,20 @@ where
     B: Bank + Send + Sync + 'static,
     F: FlowSteps + RepeatedRequests + Send + Sync + 'static,
 {
+    async fn transfer_proof(&self, id: Uuid) -> Result<Option<TransferProof>, StoreFailed> {
+        let Some(remittance) = self.remittances.lookup(id).await? else {
+            return Ok(None);
+        };
+        let Some(Step::Transfer(account)) = remittance.next_step() else {
+            return Ok(None);
+        };
+        Ok(Some(TransferProof {
+            request_id: remittance.transfer_request_id(),
+            destination: account.clone(),
+            amount: remittance.request.amount,
+        }))
+    }
+
     async fn request(&self, requested: NewRemittance) -> Result<Remittance, RemittanceRefused> {
         self.request_once(requested).await
     }

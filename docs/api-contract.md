@@ -245,6 +245,7 @@ The two endpoints under `/banking/firmbanking/recharge` are the charge and the r
 | remittance-service | POST | `/remittance/approvals/{approvalId}/cancel` |
 | remittance-service | POST | `/remittance/approvals/{approvalId}/refuse` |
 | remittance-service | POST | `/remittance/request` |
+| remittance-service | POST | `/remittance/transfer-proof` |
 | remittance-service | POST | `/remittance/reviews/{remittanceId}/acknowledge-refunded-but-paid` |
 | remittance-service | POST | `/remittance/reviews/{remittanceId}/close-as-not-paid` |
 | remittance-service | POST | `/remittance/reviews/{remittanceId}/close-as-paid` |
@@ -704,7 +705,7 @@ The same preparation switch and verified payment-service identity apply. The req
 
 ### POST `/banking/firmbanking/request`
 
-With payout preparation enabled, only a verified direct remittance-service caller can request a transfer. The key, source, destination and amount must match an approved remittance. An earlier pending transfer cannot gain admission on a repeat.
+With payout preparation enabled, only a verified direct remittance-service caller can request a transfer. For a new request, banking reads [the recorded debit](#post-remittancetransfer-proof) before taking the request lock. It checks `remittance-{remittanceId}-transfer`, the company account, the destination and the amount. Banking commits the approval, transfer and admission together. Missing or conflicting evidence leaves the outcome unresolved. A lost reply calls for inquiry with the original key. An earlier pending transfer cannot gain admission on a repeat.
 
 `POST /banking/firmbanking/request` sends a bank transfer once per request id and returns its result.
 
@@ -737,7 +738,7 @@ Response body: `object`
 
 `POST /banking/firmbanking/void` makes a request id void, asking the bank to cancel a transfer it was sent, and says whether it could.
 
-`POST /banking/firmbanking/void` takes `requestId` and makes sure that a firm banking request with that id never reaches the bank, decision [0055](decisions/archive/0.14.0/0055-a-refund-by-hand-voids-the-credit-or-the-transfer-first.md). Without a row it stores one as `CANCELLED`. A `PENDING` row with `asks = 0` and no lease, or a lease that ran out, becomes `CANCELLED` through one `UPDATE` with those conditions, and the lease only takes a `PENDING` row, so a request and a void at once end with exactly one of them. It answers 200 with `requestId` and `outcome`: `VOIDED`, `FAILED` for a transfer the bank refused, `APPLIED` for one the bank accepted, and `BANK_ANSWER_UNKNOWN` for a `PENDING` row with `asks` above 0 or a lease that is held, which stays as it is and can be asked again. A firm banking request under a voided id answers `transferStatus` `FAILED` and the bank is not asked. remittance-service calls it before a refund by hand, and the gateway does not route it.
+`POST /banking/firmbanking/void` takes `requestId` and makes sure that a firm banking request with that id never reaches the bank, decision [0055](decisions/archive/0.14.0/0055-a-refund-by-hand-voids-the-credit-or-the-transfer-first.md). Without a row it stores one as `CANCELLED`. A `PENDING` row with `asks = 0` and no lease, or a lease that ran out, becomes `CANCELLED` through one `UPDATE` with those conditions, and the lease only takes a `PENDING` row, so a request and a void at once end with exactly one of them. It answers 200 with `requestId` and `outcome`: `VOIDED`, `FAILED` for a transfer the bank refused, `APPLIED` for one the bank accepted, and `BANK_ANSWER_UNKNOWN` for a `PENDING` row with `asks` above 0 or a lease that is held, which stays as it is and can be asked again. A late transfer under a voided id never reaches the bank. It normally answers `transferStatus` `FAILED`. With payout preparation enabled, a void that won before admission leaves a cancelled row without admission. A late request then answers 500. Inquire with the same id to resolve the outcome. remittance-service calls it before a refund by hand, and the gateway does not route it.
 
 Request body: `object`
 
@@ -6763,6 +6764,14 @@ Response body: `object`
 | `subject` | `string` |
 | `why` | `one of AMOUNT, ALONE_LIMIT_REACHED, ALONE_BOOK_UNANSWERED` |
 
+### POST `/remittance/transfer-proof`
+
+Only banking-service with a verified direct identity can read this route. The gateway does not expose it. Send a JSON object with `remittanceId`, a canonical UUID. The request carries no account details.
+
+With `REMITTANCE_TRANSFER_PROOFS=true`, a bank remittance in `TRANSFERRING` after a confirmed debit answers 200 with `remittanceId`, `requestId` (the transfer key), `destinationBank`, `destinationAccount` and `amount` in whole won. Keep the response out of logs. The read changes no state and grants no permission to send.
+
+A malformed identifier gives 400. The identity check rejects an absent or invalid credential or a different caller. A disabled route, unknown remittance or ineligible state gives 404. A storage failure gives 503.
+
 ### POST `/remittance/request`
 
 `POST /remittance/request` sends money to a member or to a bank account. It reads a JSON body and answers 415 to a form.
@@ -6952,7 +6961,7 @@ Response body: `object`
 
 ### POST `/remittance/reviews/{remittanceId}/refund`
 
-`POST /remittance/reviews/{remittanceId}/refund` first voids what could still arrive, decision [0055](decisions/archive/0.14.0/0055-a-refund-by-hand-voids-the-credit-or-the-transfer-first.md): `remittance-<remittanceId>-increase` at money-service for a `DEBITED` remittance to a member, `remittance-<remittanceId>-transfer` at banking-service for a `TRANSFERRING` one. A `DEBITED` remittance to a bank account has sent no transfer and a `REFUNDING` one has nothing left to arrive, so neither voids. Once the id is void it turns the remittance to `REFUNDING` and refunds the sender through money-service with the request id `remittance-<remittanceId>-refund`, so a repeat refunds once. A remittance that is still `REQUESTED` answers 409 with `{"error":"DEBIT_NOT_CONFIRMED"}`, because nobody knows whether the sender was debited. When the credit or the transfer was applied it answers 409 with `{"error":"REMITTANCE_ARRIVED"}`, refunds nothing and carries the remittance on, which completes it when the call answers. For a `TRANSFERRING` remittance it asks the bank first and stores the answer. After `APPLIED` or `REFUSED_BUT_MOVED` it answers 409 `REMITTANCE_ARRIVED` and completes the remittance. After `REFUSED`, `NEVER_RECEIVED` or `NO_TRANSFER` it voids and refunds. It answers 409 with `{"error":"BANK_ANSWER_UNKNOWN"}` only while the bank says it still processes the transfer, the transfer is being sent, or the bank or banking-service cannot be reached, and the sweep asks again. When the void gets no answer it answers 503 with `{"error":"VOID_NOT_CONFIRMED"}`, changes nothing, and the refund can be sent again. A try that reaches money-service or banking-service after the void is answered as refused, so the remittance goes to `REFUNDING` and is refunded under the same refund id.
+`POST /remittance/reviews/{remittanceId}/refund` first voids what could still arrive, decision [0055](decisions/archive/0.14.0/0055-a-refund-by-hand-voids-the-credit-or-the-transfer-first.md): `remittance-<remittanceId>-increase` at money-service for a `DEBITED` remittance to a member, `remittance-<remittanceId>-transfer` at banking-service for a `TRANSFERRING` one. A `DEBITED` remittance to a bank account has sent no transfer and a `REFUNDING` one has nothing left to arrive, so neither voids. Once the id is void it turns the remittance to `REFUNDING` and refunds the sender through money-service with the request id `remittance-<remittanceId>-refund`, so a repeat refunds once. A remittance that is still `REQUESTED` answers 409 with `{"error":"DEBIT_NOT_CONFIRMED"}`, because nobody knows whether the sender was debited. When the credit or the transfer was applied it answers 409 with `{"error":"REMITTANCE_ARRIVED"}`, refunds nothing and carries the remittance on, which completes it when the call answers. For a `TRANSFERRING` remittance it asks the bank first and stores the answer. After `APPLIED` or `REFUSED_BUT_MOVED` it answers 409 `REMITTANCE_ARRIVED` and completes the remittance. After `REFUSED`, `NEVER_RECEIVED` or `NO_TRANSFER` it voids and refunds. It answers 409 with `{"error":"BANK_ANSWER_UNKNOWN"}` only while the bank says it still processes the transfer, the transfer is being sent, or the bank or banking-service cannot be reached, and the sweep asks again. When the void gets no answer it answers 503 with `{"error":"VOID_NOT_CONFIRMED"}`, changes nothing, and the refund can be sent again. A late credit or transfer after the void normally answers as refused. If banking requires approval and the void preceded admission, the late transfer answers 500. Use [inquiry](#post-bankingfirmbankinginquire) to resolve the outcome and keep the same refund id.
 
 Request body: `object`
 

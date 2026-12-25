@@ -10,6 +10,7 @@ Unreleased decisions stay here until their release ships. The release column nam
 | --- | --- | --- | --- | --- |
 | [0247](0247-a-release-is-the-list-of-digests-its-tag-names.md) | A release is the list of digests its tag names, and `prod` takes only a locked one | 0.23.0 (unreleased) | open | [#945](https://github.com/chrysaor/jaypay-rs/issues/945) |
 | [0241](0241-settle-a-prepared-payment-on-ledger-evidence.md) | Settle a prepared payment on ledger evidence | 0.23.0 (unreleased) | accepted | [#995](https://github.com/chrysaor/jaypay-rs/issues/995) |
+| [0243](0243-banking-records-the-approval-with-the-transfer.md) | Banking records the approval with the transfer | 0.23.0 (unreleased) | accepted | [#995](https://github.com/chrysaor/jaypay-rs/issues/995) |
 | [0246](0246-release-flow-with-one-main-branch.md) | Release Flow with one main branch, and a backport as the only pull request into a release branch | 0.23.0 (unreleased) | open | [#945](https://github.com/chrysaor/jaypay-rs/issues/945) |
 | [0188](0188-release-candidates-use-the-gate-of-the-same-push.md) | Release candidates use the gate of the same push | 0.24.0 | open | [#396](https://github.com/chrysaor/jaypay-rs/issues/396) |
 

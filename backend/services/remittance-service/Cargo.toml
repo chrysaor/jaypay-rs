@@ -22,8 +22,10 @@ uuid.workspace = true
 failpoints = ["dep:fail-parallel", "fail-parallel/failpoints"]
 
 [dev-dependencies]
+base64.workspace = true
 proptest.workspace = true
 proptest-state-machine.workspace = true
 remittance-service = { workspace = true, features = ["failpoints"] }
+ring.workspace = true
 testcontainers.workspace = true
 tracing-subscriber.workspace = true

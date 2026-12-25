@@ -214,6 +214,8 @@ The [rules for one payment](../backend/services/payment-service/src/domain/ledge
 
 ## remittance-service
 
+`tests/transfer_proof.rs` checks which caller can read a debited bank remittance and what happens after a lost reply. In banking-service, `tests/payout_attempts/remittance_caller.rs` exercises the first approval without a seeded row and checks repeated requests against the stored terms.
+
 `tests/answers.rs` sends two remittances, a repeated request, the history of each member and 32 malformed requests, and compares the status and the body of each answer with `tests/fixtures/answers.json`.
 
 `tests/failpoints.rs` stops a process at the fail points of `remittance_service::failpoints`:

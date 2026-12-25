@@ -64,5 +64,8 @@
     "GET /ledger/holds/{holdKey}": ["payment-service"],
     "POST /ledger/bank-claims/answer": ["remittance-service"],
     "POST /ledger/staff-alone-actions": ["payment-service", "remittance-service", "wallet-service"]
+  },
+  "remittance-service": {
+    "POST /remittance/transfer-proof": ["banking-service"]
   }
 }
