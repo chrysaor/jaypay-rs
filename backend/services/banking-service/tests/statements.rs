@@ -14,20 +14,22 @@ use banking_service::{
     company_account,
     domain::{RunOutcome, StatementRun},
 };
+use jaypay_business_zone::BusinessZone;
 use jaypay_common::{database::Database, metrics::Metrics};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use support::{
-    BUSINESS_DAY_ZONE, COMPANY_BANK_ACCOUNT_NUMBER, Members, Postgres, TEST_TIMEOUT, named_client,
-    new_request_id, serve,
+    COMPANY_BANK_ACCOUNT_NUMBER, Members, Postgres, TEST_TIMEOUT, business_zone, clock::Clock,
+    named_client, new_request_id, serve,
 };
-use time::{Date, Duration as Days, Time};
+use time::{Date, Duration as Days, OffsetDateTime, Time};
 
 const STAFF: &str = "operator-kim";
 
 type Reconciliation = web::Reconciliation<PretendBank>;
 
 struct Books {
+    zone: BusinessZone,
     database: Database,
     banking: banking_service::Banking,
     reconciliation: Arc<Reconciliation>,
@@ -39,7 +41,16 @@ struct Books {
 
 impl Books {
     async fn start() -> Self {
+        let zone = business_zone();
+        let today = zone.day_of(OffsetDateTime::now_utc()).unwrap();
+        Self::start_in(zone, today, Time::from_hms(12, 0, 0).unwrap())
+            .await
+            .0
+    }
+
+    async fn start_in(zone: BusinessZone, day: Date, at: Time) -> (Self, Clock) {
         let postgres = Postgres::start().await;
+        let clock = Clock::showing(&postgres.database().await, zone.clone(), day, at).await;
         let database = postgres.database().await;
         database.migrate(postgres.migrations()).await.unwrap();
         let metrics = Metrics::default();
@@ -47,17 +58,18 @@ impl Books {
         let banking = banking_service::banking(
             database.clone(),
             members.start().await,
-            PretendBank::new(database.clone()),
+            PretendBank::new(database.clone(), zone.clone()),
             metrics.clone(),
             TEST_TIMEOUT,
         )
         .unwrap();
-        let reconciliation = Arc::new(Self::reconciliation_on(&database, &metrics));
+        let reconciliation = Arc::new(Self::reconciliation_on(&database, &zone, &metrics));
         let service = format!(
             "http://{}",
             serve(web::statement_routes(reconciliation.clone())).await
         );
-        Self {
+        let books = Self {
+            zone,
             database,
             banking,
             reconciliation,
@@ -65,14 +77,19 @@ impl Books {
             metrics,
             client: named_client(),
             postgres,
-        }
+        };
+        (books, clock)
     }
 
-    fn reconciliation_on(database: &Database, metrics: &Metrics) -> Reconciliation {
+    fn reconciliation_on(
+        database: &Database,
+        zone: &BusinessZone,
+        metrics: &Metrics,
+    ) -> Reconciliation {
         banking_service::reconciliation(
             database.clone(),
-            PretendBank::new(database.clone()),
-            BUSINESS_DAY_ZONE,
+            PretendBank::new(database.clone(), zone.clone()),
+            zone.clone(),
             Time::MIDNIGHT,
             banking_service::STATEMENT_RECHECK_DAYS_UNSET,
             metrics,
@@ -81,7 +98,7 @@ impl Books {
 
     async fn today(&self) -> Date {
         sqlx::query_scalar("SELECT (now() AT TIME ZONE $1)::date")
-            .bind(BUSINESS_DAY_ZONE)
+            .bind(self.zone.name())
             .fetch_one(self.database.pool())
             .await
             .unwrap()
@@ -96,7 +113,7 @@ impl Books {
             .bind(request_id)
             .bind(day)
             .bind(at)
-            .bind(BUSINESS_DAY_ZONE)
+            .bind(self.zone.name())
             .execute(self.database.pool())
             .await
             .unwrap();
@@ -169,7 +186,7 @@ impl Books {
         .bind(amount)
         .bind(COMPANY_BANK_ACCOUNT_NUMBER)
         .bind(day)
-        .bind(BUSINESS_DAY_ZONE)
+        .bind(self.zone.name())
         .execute(self.database.pool())
         .await
         .unwrap();
@@ -270,7 +287,7 @@ async fn the_pretend_bank_issues_the_statement_of_a_closed_day_with_its_balances
     let before = books.received_on(day - Days::days(1), 1000).await;
     let paid = books.paid_on(day, 300).await;
     let received = books.received_on(day, 200).await;
-    let bank = PretendBank::new(books.database.clone());
+    let bank = PretendBank::new(books.database.clone(), crate::support::business_zone());
 
     let StatementAnswer::Issued(statement, controls) =
         bank.statement(COMPANY_BANK_ACCOUNT_NUMBER, day).await
@@ -283,7 +300,12 @@ async fn the_pretend_bank_issues_the_statement_of_a_closed_day_with_its_balances
     assert_eq!(controls.line_count, 2);
     assert_eq!(controls.credits, 200);
     assert_eq!(controls.debits, 300);
-    assert!(statement.verified_by(&controls, COMPANY_BANK_ACCOUNT_NUMBER, day));
+    assert!(statement.verified_by(
+        &controls,
+        COMPANY_BANK_ACCOUNT_NUMBER,
+        day,
+        &crate::support::business_zone()
+    ));
     assert_eq!(statement.opening_balance, 1000);
     assert_eq!(statement.closing_balance, 900);
     assert_eq!(
@@ -551,6 +573,54 @@ async fn a_statement_the_bank_has_not_issued_leaves_the_day_not_reconciled_until
 }
 
 #[tokio::test]
+async fn a_day_closes_and_its_statement_is_issued_at_the_midnight_of_the_configured_zone() {
+    for name in ["Asia/Tokyo", "America/New_York"] {
+        let zone = BusinessZone::named(name).unwrap();
+        let day = zone.day_of(OffsetDateTime::now_utc()).unwrap();
+        let next = day.next_day().unwrap();
+        let (books, clock) =
+            Books::start_in(zone.clone(), day, Time::from_hms(23, 50, 0).unwrap()).await;
+        let bank = PretendBank::new(books.database.clone(), zone);
+        let early = books.received_on(day, 200).await;
+        books
+            .booked_on(&early, day, "23 hours 59 minutes 59 seconds")
+            .await;
+        let late = books.received_on(day, 300).await;
+        books.booked_on(&late, next, "0 hours").await;
+
+        assert_eq!(
+            bank.statement(COMPANY_BANK_ACCOUNT_NUMBER, day).await,
+            StatementAnswer::NotIssued,
+            "{name}"
+        );
+        assert_eq!(
+            books.reconciliation.reconcile(day).await,
+            Err(ReconcileFailed::DayNotClosed(day.previous_day().unwrap())),
+            "{name}"
+        );
+
+        clock.shows(next, Time::MIDNIGHT).await;
+
+        let StatementAnswer::Issued(statement, controls) =
+            bank.statement(COMPANY_BANK_ACCOUNT_NUMBER, day).await
+        else {
+            panic!("the statement of the day that ended was not issued in {name}");
+        };
+        let listed: Vec<&str> = statement
+            .lines
+            .iter()
+            .map(|line| line.request_id.as_str())
+            .collect();
+        assert_eq!(listed, [early.as_str()], "{name}");
+        assert!(
+            statement.verified_by(&controls, COMPANY_BANK_ACCOUNT_NUMBER, day, &books.zone),
+            "{name}"
+        );
+        assert!(books.reconciliation.reconcile(day).await.is_ok(), "{name}");
+    }
+}
+
+#[tokio::test]
 async fn the_schedule_catches_up_every_closed_day_once_and_tries_a_held_statement_again() {
     let books = Books::start().await;
     let first = books.day(4).await;
@@ -627,7 +697,7 @@ async fn two_instances_reconciling_at_once_run_each_day_once() {
         ))
         .await;
     let unknown = books.only_the_bank_booked(books.day(2).await, 400).await;
-    let other = Books::reconciliation_on(&books.database, &Metrics::default());
+    let other = Books::reconciliation_on(&books.database, &books.zone, &Metrics::default());
 
     for _ in 0..5 {
         let (one, two) = tokio::join!(
@@ -997,7 +1067,7 @@ async fn a_corrected_statement_is_kept_as_a_new_revision_and_what_it_took_away_i
     let paid = books.paid_on(day, 300).await;
     let unknown = books.only_the_bank_booked(day, 400).await;
     books.reconcile(day).await;
-    let bank = PretendBank::new(books.database.clone());
+    let bank = PretendBank::new(books.database.clone(), crate::support::business_zone());
     bank.correct_booking(&unknown, None).await;
     bank.correct_booking(&paid, Some(310)).await;
     books.reconciled_a_day_ago(day).await;
@@ -1088,7 +1158,7 @@ async fn a_correction_that_changes_what_a_person_resolved_shows_it_to_a_person_a
         )
         .await;
     assert_eq!(status, StatusCode::OK);
-    PretendBank::new(books.database.clone())
+    PretendBank::new(books.database.clone(), crate::support::business_zone())
         .correct_booking(&unknown, Some(450))
         .await;
     books.reconciled_a_day_ago(day).await;
@@ -1146,7 +1216,7 @@ async fn the_balance_of_a_corrected_day_is_the_closing_balance_of_the_revision_i
     let day = books.day(3).await;
     let unknown = books.only_the_bank_booked(day, 400).await;
     books.reconcile(day).await;
-    PretendBank::new(books.database.clone())
+    PretendBank::new(books.database.clone(), crate::support::business_zone())
         .correct_booking(&unknown, Some(450))
         .await;
     books.reconciled_a_day_ago(day).await;

@@ -1,11 +1,16 @@
 #![allow(dead_code)]
 
+#[path = "../../../banking-service/tests/support/bank_evidence.rs"]
+pub mod bank_evidence;
 pub mod bank_statement;
+#[path = "../../../banking-service/tests/support/clock.rs"]
+pub mod clock;
 pub mod kafka;
 pub mod ledger;
 pub mod old_top_ups;
 pub mod request_ids;
 
+use clock::Clock;
 use sqlx::migrate::Migrator;
 use std::{
     cell::RefCell,
@@ -24,6 +29,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::get,
 };
+use jaypay_business_zone::BusinessZone;
 use jaypay_common::{
     approval::Tiers,
     approval_book::Approvals,
@@ -49,6 +55,7 @@ use testcontainers::{
     core::{AccessMode, ExecCommand, IntoContainerPort, Mount, WaitFor},
     runners::AsyncRunner,
 };
+use time::{Date, Time};
 use tokio::{net::TcpListener, sync::Barrier, time::sleep};
 use uuid::Uuid;
 
@@ -74,6 +81,10 @@ pub const ASKED_AT_ONCE: AskedReads = AskedReads {
 };
 pub const NOWHERE: &str = "http://127.0.0.1:9";
 pub const APPROVAL_WAITS_AT_MOST: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+
+pub fn business_zone() -> BusinessZone {
+    jaypay_common::business_zone::from_env().unwrap()
+}
 
 pub fn owner_tiers() -> Tiers {
     Tiers::new(100_000, 1_000_000, 1_000_000).unwrap()
@@ -467,6 +478,30 @@ impl Money {
         Self::start_on(Postgres::start_used_before_the_handover().await).await
     }
 
+    pub async fn start_at_noon() -> Self {
+        let postgres = Postgres::start().await;
+        Clock::at_noon(&postgres.owner().await).await;
+        Self::start_on(postgres).await
+    }
+
+    pub async fn start_in(zone: BusinessZone, day: Date, at: Time) -> (Self, Clock) {
+        let postgres = Postgres::start().await;
+        let clock = Clock::showing(&postgres.owner().await, zone.clone(), day, at).await;
+        let members = Members::default();
+        let settings = Settings {
+            business_zone: zone,
+            membership: members.start().await,
+            banking: Url::parse(NOWHERE).unwrap(),
+            request_timeout: TEST_TIMEOUT,
+            tiers: owner_tiers(),
+            approval_waits_at_most: APPROVAL_WAITS_AT_MOST,
+            holds_open: true,
+            compares_bank_balances: true,
+            failpoints: Arc::default(),
+        };
+        (Self::start_wired(postgres, members, settings).await, clock)
+    }
+
     pub async fn start_on(postgres: Postgres) -> Self {
         let members = Members::default();
         let membership = members.start().await;
@@ -476,6 +511,7 @@ impl Money {
     pub async fn start_without_holds() -> Self {
         let members = Members::default();
         let settings = Settings {
+            business_zone: crate::support::business_zone(),
             membership: members.start().await,
             banking: Url::parse(NOWHERE).unwrap(),
             request_timeout: TEST_TIMEOUT,
@@ -490,6 +526,7 @@ impl Money {
 
     pub async fn start_with(postgres: Postgres, members: Members, membership: Url) -> Self {
         let settings = Settings {
+            business_zone: crate::support::business_zone(),
             membership,
             banking: Url::parse(NOWHERE).unwrap(),
             request_timeout: TEST_TIMEOUT,
@@ -509,6 +546,7 @@ impl Money {
     pub async fn start_waiting_for_locks_on(postgres: Postgres, lock_wait: Duration) -> Self {
         let members = Members::default();
         let settings = Settings {
+            business_zone: crate::support::business_zone(),
             membership: members.start().await,
             banking: Url::parse(NOWHERE).unwrap(),
             request_timeout: TEST_TIMEOUT,

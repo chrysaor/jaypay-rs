@@ -1,5 +1,6 @@
 use std::iter::successors;
 
+use jaypay_business_zone::BusinessZone;
 use jaypay_common::{database::Database, metrics::Gauge};
 use sqlx::{FromRow, PgExecutor, Postgres, Transaction};
 use time::{Date, OffsetDateTime, PrimitiveDateTime};
@@ -58,15 +59,15 @@ pub struct StatementGauges {
 
 pub struct PgStatements {
     database: Database,
-    zone: String,
+    zone: BusinessZone,
     gauges: StatementGauges,
 }
 
 impl PgStatements {
-    pub fn new(database: Database, zone: &str, gauges: StatementGauges) -> Self {
+    pub fn new(database: Database, zone: BusinessZone, gauges: StatementGauges) -> Self {
         Self {
             database,
-            zone: zone.to_owned(),
+            zone,
             gauges,
         }
     }
@@ -996,7 +997,7 @@ impl PgStatements {
         )
         .bind(day)
         .bind(account)
-        .bind(&self.zone)
+        .bind(self.zone.name())
         .bind(crate::COMPANY_BANK_ACCOUNT_NUMBER)
         .fetch_all(&mut **transaction)
         .await
@@ -1199,7 +1200,7 @@ impl StatementBooks for PgStatements {
 
     async fn local_now(&self) -> Result<PrimitiveDateTime, StoreFailed> {
         sqlx::query_scalar("SELECT (now() AT TIME ZONE $1)")
-            .bind(&self.zone)
+            .bind(self.zone.name())
             .fetch_one(self.database.pool())
             .await
             .map_err(failed)
@@ -1273,7 +1274,7 @@ impl StatementBooks for PgStatements {
         .bind(account)
         .bind(last_due)
         .bind(i32::try_from(recheck_days).unwrap_or(i32::MAX))
-        .bind(&self.zone)
+        .bind(self.zone.name())
         .fetch_all(self.database.pool())
         .await
         .map_err(failed)
@@ -1751,7 +1752,7 @@ impl StatementBooks for PgStatements {
         )
         .bind(day)
         .bind(account)
-        .bind(&self.zone)
+        .bind(self.zone.name())
         .bind(crate::COMPANY_BANK_ACCOUNT_NUMBER)
         .fetch_optional(&mut *transaction)
         .await
@@ -1795,7 +1796,7 @@ impl StatementBooks for PgStatements {
         ))
         .bind(last_due)
         .bind(i32::try_from(days).unwrap_or(i32::MAX))
-        .bind(&self.zone)
+        .bind(self.zone.name())
         .fetch_all(self.database.pool())
         .await
         .map_err(failed)

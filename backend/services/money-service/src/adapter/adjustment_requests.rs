@@ -1,3 +1,4 @@
+use jaypay_business_zone::BusinessZone;
 use jaypay_common::{
     approval::{AloneToday, Needed, Tiers, Why},
     approval_book::{
@@ -408,6 +409,7 @@ fn answer_of(found: &Found, asked: &AdjustmentAsked) -> Answer {
 pub async fn ask(
     pool: &PgPool,
     tiers: Tiers,
+    zone: &BusinessZone,
     asked: &AdjustmentAsked,
 ) -> Result<Answer, sqlx::Error> {
     let mut transaction = pool.begin().await?;
@@ -429,7 +431,7 @@ pub async fn ask(
         subject: &subject,
     };
     let key = alone_key(&action);
-    let day = alone_day_in(&mut transaction, asked.by.staff.trim(), &key).await?;
+    let day = alone_day_in(&mut transaction, asked.by.staff.trim(), &key, zone).await?;
     if !tiers.may_act_alone(day.total_before) {
         let (needed, why) = tiers.needed(amount, AloneToday::Total(day.total_before));
         return waiting(transaction, asked, needed, why).await;

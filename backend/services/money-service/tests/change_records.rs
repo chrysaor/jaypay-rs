@@ -70,6 +70,7 @@ async fn every_route_that_moves_a_bank_balance_difference_writes_a_row_that_name
     ))
     .await);
     let settings = Settings {
+        business_zone: crate::support::business_zone(),
         membership: Url::parse(NOWHERE).unwrap(),
         banking,
         request_timeout: TEST_TIMEOUT,

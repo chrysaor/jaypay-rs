@@ -22,7 +22,10 @@ async fn ready() -> (Banking, String, Value) {
     let attempt = payment(&key);
     assert_eq!(record(db, &attempt).await.unwrap(), Outcome::Recorded);
     landed(&banking, &attempt).await;
-    let answer = PretendBank::new(db.clone()).inquire(&key).await.unwrap();
+    let answer = PretendBank::new(db.clone(), crate::support::business_zone())
+        .inquire(&key)
+        .await
+        .unwrap();
     assert!(observe(db, &attempt, Some(&answer)).await.unwrap());
     assert!(observe(db, &attempt, Some(&answer)).await.unwrap());
     let number: i64 =
@@ -47,7 +50,13 @@ async fn ledger(status: StatusCode) -> (Url, mpsc::UnboundedReceiver<Value>) {
 }
 
 fn worker(db: &Database, url: Url) -> Delivery {
-    Delivery::new(db.clone(), Metrics::default(), url).unwrap()
+    Delivery::new(
+        db.clone(),
+        Metrics::default(),
+        url,
+        crate::support::business_zone(),
+    )
+    .unwrap()
 }
 
 async fn status(db: &Database) -> String {
@@ -286,7 +295,10 @@ async fn an_unavailable_delivery_store_rolls_back_the_landed_observation() {
     let attempt = payment(&key);
     assert_eq!(record(db, &attempt).await.unwrap(), Outcome::Recorded);
     landed(&banking, &attempt).await;
-    let answer = PretendBank::new(db.clone()).inquire(&key).await.unwrap();
+    let answer = PretendBank::new(db.clone(), crate::support::business_zone())
+        .inquire(&key)
+        .await
+        .unwrap();
     sqlx::query("ALTER TABLE payout_movement_delivery ADD CONSTRAINT fail_delivery CHECK (false)")
         .execute(db.pool())
         .await
@@ -308,7 +320,7 @@ async fn a_booking_correction_holds_acknowledged_evidence_even_if_the_bank_still
     assert!(delivery.deliver_once().await.unwrap());
     assert_eq!(status(db).await, "ACKNOWLEDGED");
     assert!(incoming.try_recv().is_ok());
-    let bank = PretendBank::new(db.clone());
+    let bank = PretendBank::new(db.clone(), crate::support::business_zone());
     bank.correct_booking(&key, Some(4500)).await;
     assert_eq!(status(db).await, "HELD");
     let answer = bank.inquire(&key).await.unwrap();
@@ -328,7 +340,7 @@ async fn a_repeat_observation_checks_the_previously_acknowledged_proof() {
     let delivery = worker(db, base);
     assert!(delivery.deliver_once().await.unwrap());
     assert!(incoming.try_recv().is_ok());
-    let bank = PretendBank::new(db.clone());
+    let bank = PretendBank::new(db.clone(), crate::support::business_zone());
     let answer = bank.inquire(&key).await.unwrap();
     assert!(observe(db, &payment(&key), Some(&answer)).await.unwrap());
     assert_eq!(status(db).await, "ACKNOWLEDGED");
@@ -353,7 +365,7 @@ async fn a_blocked_correction_cannot_miss_a_concurrent_first_observation() {
     let attempt = payment(&key);
     assert_eq!(record(db, &attempt).await.unwrap(), Outcome::Recorded);
     landed(&banking, &attempt).await;
-    let bank = PretendBank::new(db.clone());
+    let bank = PretendBank::new(db.clone(), crate::support::business_zone());
     let answer = bank.inquire(&key).await.unwrap();
     let mut barrier = db.begin().await.unwrap();
     sqlx::query("SELECT transaction_number FROM pretend_bank_received_transfer FOR UPDATE")
@@ -573,7 +585,10 @@ async fn a_hold_waiting_for_a_receiver_does_not_block_another_movement() {
     attempt.payment_id += 1;
     assert_eq!(record(db, &attempt).await.unwrap(), Outcome::Recorded);
     landed(&banking, &attempt).await;
-    let answer = PretendBank::new(db.clone()).inquire(&key).await.unwrap();
+    let answer = PretendBank::new(db.clone(), crate::support::business_zone())
+        .inquire(&key)
+        .await
+        .unwrap();
     assert!(observe(db, &attempt, Some(&answer)).await.unwrap());
     let (base, mut incoming) = ledger(StatusCode::OK).await;
     let delivery = worker(db, base);
@@ -642,7 +657,7 @@ async fn a_linked_return_is_delivered_only_after_confirmation_and_retries_the_sa
     .fetch_one(db.pool())
     .await
     .unwrap();
-    PretendBank::new(db.clone())
+    PretendBank::new(db.clone(), crate::support::business_zone())
         .correct_booking(&returned, Some(4999))
         .await;
     assert_eq!(status(db).await, "HELD");

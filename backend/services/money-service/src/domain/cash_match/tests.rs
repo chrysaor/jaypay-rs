@@ -1,5 +1,6 @@
 use super::*;
 use crate::domain::statement::{Controls, ExpectedIssue, Issued, Statement, verify_alone};
+use jaypay_business_zone::BusinessZone;
 use time::{Date, Month};
 
 fn id() -> StatementId {
@@ -75,7 +76,12 @@ impl Book {
     }
 
     fn verified(&self) -> Option<Verified<'_>> {
-        verify_alone("bank", &self.expected, &self.issued)
+        verify_alone(
+            "bank",
+            &self.expected,
+            &self.issued,
+            &BusinessZone::named("Asia/Tokyo").unwrap(),
+        )
     }
 
     fn problem(&self, candidates: &[Expected], batch: Option<&Batch>) -> Option<Problem> {

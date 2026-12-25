@@ -2662,7 +2662,7 @@ impl Asked {
 fn time_zone_unknown() -> Rejected {
     rejected(
         "TIME_ZONE_UNKNOWN",
-        "Send timeZone once, as an IANA time zone name such as Asia/Seoul or UTC.",
+        "Send timeZone once, as an IANA time zone name such as UTC.",
     )
 }
 

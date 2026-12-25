@@ -10,6 +10,7 @@ publish = false
 [workspace.dependencies]
 banking-service = { path = "services/banking-service" }
 outlast = { version = "0.7.3", default-features = false }
+jaypay-business-zone = { path = "libs/business-zone" }
 jaypay-common = { path = "libs/common" }
 jaypay-id = { path = "libs/id" }
 jaypay-top-up-review = { path = "libs/top-up-review" }
@@ -31,6 +32,7 @@ opentelemetry-http = "0.33.1"
 opentelemetry-otlp = { version = "0.33.1", default-features = false, features = ["http-proto", "reqwest-blocking-client", "trace"] }
 opentelemetry_sdk = { version = "0.33.1", default-features = false, features = ["trace"] }
 prometheus-client = "0.26.0"
+jiff = { version = "1.1.0", default-features = false, features = ["std", "tzdb-bundle-always"] }
 jsonschema = { version = "0.66.1", default-features = false }
 proptest = "1.12.0"
 proptest-state-machine = "0.9.0"

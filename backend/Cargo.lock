@@ -263,6 +263,7 @@ dependencies = [
  "banking-service",
  "base64 0.23.1",
  "fail-parallel",
+ "jaypay-business-zone",
  "jaypay-common",
  "reqwest",
  "ring",
@@ -1731,6 +1732,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 
 [[package]]
+name = "jaypay-business-zone"
+version = "0.0.0"
+dependencies = [
+ "jiff 1.1.0",
+ "time",
+]
+
+[[package]]
 name = "jaypay-common"
 version = "0.0.0"
 dependencies = [
@@ -1739,6 +1748,7 @@ dependencies = [
  "http-body-util",
  "hyper-rustls",
  "hyper-util",
+ "jaypay-business-zone",
  "jsonschema",
  "opentelemetry",
  "opentelemetry-http",
@@ -1808,6 +1818,7 @@ checksum = "379ed44bd4e16d3926160e2b3a78b79ca0952ef5c037f124f554842ba272ef92"
 dependencies = [
  "jiff-core 1.1.0",
  "jiff-static 1.1.0",
+ "jiff-tzdb 1.0.0",
  "jiff-tzdb-platform 1.0.0",
  "log",
  "portable-atomic",
@@ -2213,6 +2224,7 @@ dependencies = [
  "banking-service",
  "base64 0.23.1",
  "fail-parallel",
+ "jaypay-business-zone",
  "jaypay-common",
  "jaypay-top-up-review",
  "jsonschema",

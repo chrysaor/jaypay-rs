@@ -6,6 +6,7 @@ What each release adds and changes, newest first. Every PR into `main` that chan
 
 ### Changed
 
+- `BUSINESS_TIME_ZONE` of money-service and banking-service decides every day they count by: the day of a bank statement and the day of the limit of a staff member who acts alone. It is `Asia/Tokyo` when it is not set, which has the same midnight as `Asia/Seoul` before, and both services need the same value. banking-service no longer reads `BANKING_STATEMENT_TIME_ZONE`, so remove it from your values ([#796](https://github.com/chrysaor/jaypay-rs/issues/796))
 - The repository has one long-lived branch, `main`. A clone that follows `develop` or `master` has to change to it. A release is tagged on its own branch `release/X.Y.Z`, see [the runbook](docs/runbooks/release-flow.md) ([#945](https://github.com/chrysaor/jaypay-rs/issues/945))
 - `make deploy-dev` and `make promote-prod` refuse an image that `release.yml` did not build on the release branch and the commit of its candidate ([#945](https://github.com/chrysaor/jaypay-rs/issues/945))
 - The daily scan of the third-party images also covers those that only the newest release runs ([#945](https://github.com/chrysaor/jaypay-rs/issues/945))

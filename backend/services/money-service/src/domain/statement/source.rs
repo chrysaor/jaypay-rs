@@ -1,3 +1,4 @@
+use jaypay_business_zone::BusinessZone;
 use sha2::{Digest, Sha256};
 
 use super::{Controls, Statement, StatementId, adds_up};
@@ -75,10 +76,11 @@ pub fn verify_alone<'a>(
     source: &str,
     issue: &ExpectedIssue,
     issued: &'a Issued,
+    zone: &BusinessZone,
 ) -> Option<Verified<'a>> {
     (!source.trim().is_empty()
         && !issue.document.trim().is_empty()
         && is_the_issue(source, issue, issued)
-        && adds_up(&issued.controls, &issued.statement))
+        && adds_up(&issued.controls, &issued.statement, zone))
     .then_some(Verified(&issued.statement))
 }

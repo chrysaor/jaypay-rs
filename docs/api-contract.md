@@ -3356,7 +3356,7 @@ Response body: `object`
 
 ### POST `/ledger/staff-alone-actions`
 
-`POST /ledger/staff-alone-actions` counts an action a staff member takes alone toward the total of the day, Asia/Seoul, for every service, and answers `recorded` and `totalBefore`. It reads `staff`, `service`, `action`, `subject`, `amount` and `limit`, the `APPROVAL_ALONE_DAILY_LIMIT` of the caller, and records nothing once the total before is above it. Only remittance-service and payment-service call it, with `X-JayPay-Service`.
+`POST /ledger/staff-alone-actions` counts an action a staff member takes alone toward the total of the day in `BUSINESS_TIME_ZONE` for every service, and answers `recorded` and `totalBefore`. It reads `staff`, `service`, `action`, `subject`, `amount` and `limit`, the `APPROVAL_ALONE_DAILY_LIMIT` of the caller, and records nothing once the total before is above it. Only remittance-service and payment-service call it, with `X-JayPay-Service`.
 
 Request body: `object`
 

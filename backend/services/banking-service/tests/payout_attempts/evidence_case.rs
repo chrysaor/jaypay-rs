@@ -1,11 +1,8 @@
 use super::support::{COMPANY_BANK_ACCOUNT_NUMBER as COMPANY, COMPANY_BANK_NAME};
 use super::{Attempt, Banking, Outcome, new_request_id, observe, payment, record, registered};
-use banking_service::adapter::bank_evidence::open_evidence_case;
+use crate::support::bank_evidence::{MovementEvidence, inspect_movement, open_evidence_case};
 use banking_service::{
-    adapter::{
-        bank::PretendBank,
-        bank_evidence::{MovementEvidence, inspect_movement},
-    },
+    adapter::bank::PretendBank,
     application::{Bank, BankAnswer},
     domain::{BankLookup, BankTransfer},
 };
@@ -13,7 +10,7 @@ use jaypay_common::database::Database;
 use time::{Duration, OffsetDateTime};
 
 pub(super) async fn landed(banking: &Banking, attempt: &Attempt<'_>) {
-    let bank = PretendBank::new(banking.database.clone());
+    let bank = PretendBank::new(banking.database.clone(), crate::support::business_zone());
     let transfer = BankTransfer {
         request_id: attempt.attempt_key.to_owned(),
         from_bank_name: Some(COMPANY_BANK_NAME.into()),
@@ -47,7 +44,10 @@ async fn an_earlier_missing_reply_does_not_contradict_a_later_transfer() {
             .await
             .unwrap()
     );
-    let answer = PretendBank::new(db.clone()).inquire(&key).await.unwrap();
+    let answer = PretendBank::new(db.clone(), crate::support::business_zone())
+        .inquire(&key)
+        .await
+        .unwrap();
     assert!(observe(db, &attempt, Some(&answer)).await.unwrap());
     assert!(matches!(
         inspect_movement(db, &attempt, COMPANY).await.unwrap(),
@@ -63,7 +63,10 @@ async fn a_wrong_company_argument_does_not_contradict_a_proven_transfer() {
     let attempt = payment(&key);
     assert_eq!(record(db, &attempt).await.unwrap(), Outcome::Recorded);
     landed(&banking, &attempt).await;
-    let answer = PretendBank::new(db.clone()).inquire(&key).await.unwrap();
+    let answer = PretendBank::new(db.clone(), crate::support::business_zone())
+        .inquire(&key)
+        .await
+        .unwrap();
     assert!(observe(db, &attempt, Some(&answer)).await.unwrap());
     assert!(matches!(
         inspect_movement(db, &attempt, COMPANY).await.unwrap(),
@@ -240,13 +243,16 @@ async fn a_corrected_statement_does_not_silently_close_the_case() {
     let attempt = payment(&key);
     assert_eq!(record(db, &attempt).await.unwrap(), Outcome::Recorded);
     landed(&banking, &attempt).await;
-    let answer = PretendBank::new(db.clone()).inquire(&key).await.unwrap();
+    let answer = PretendBank::new(db.clone(), crate::support::business_zone())
+        .inquire(&key)
+        .await
+        .unwrap();
     assert!(observe(db, &attempt, Some(&answer)).await.unwrap());
     sqlx::query(
         "INSERT INTO bank_statement(day,revision,account,opening_balance,closing_balance,line_count)
-         SELECT (received_at AT TIME ZONE 'Asia/Seoul')::date,1,from_account,amount,amount,0
+         SELECT (received_at AT TIME ZONE $2)::date,1,from_account,amount,amount,0
          FROM pretend_bank_received_transfer WHERE request_id=$1"
-    ).bind(&key).execute(db.pool()).await.unwrap();
+    ).bind(&key).bind(crate::support::business_zone().name().to_owned()).execute(db.pool()).await.unwrap();
     assert!(
         open_evidence_case(db, &attempt, COMPANY, &new_request_id(), deadline())
             .await
@@ -259,9 +265,9 @@ async fn a_corrected_statement_does_not_silently_close_the_case() {
     ).execute(db.pool()).await.unwrap();
     sqlx::query(
         "INSERT INTO bank_statement_line(day,revision,transaction_number,request_id,amount,booked_at)
-         SELECT (received_at AT TIME ZONE 'Asia/Seoul')::date,2,transaction_number,request_id,-amount,received_at
+         SELECT (received_at AT TIME ZONE $2)::date,2,transaction_number,request_id,-amount,received_at
          FROM pretend_bank_received_transfer WHERE request_id=$1"
-    ).bind(&key).execute(db.pool()).await.unwrap();
+    ).bind(&key).bind(crate::support::business_zone().name().to_owned()).execute(db.pool()).await.unwrap();
     assert!(matches!(
         inspect_movement(db, &attempt, COMPANY).await.unwrap(),
         MovementEvidence::Held(_)

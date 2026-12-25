@@ -1,3 +1,4 @@
+use jaypay_business_zone::BusinessZone;
 use jaypay_common::database::Database;
 use sqlx::{FromRow, Postgres, Transaction};
 use tracing::error;
@@ -18,7 +19,6 @@ pub const UNCANCELLABLE_ACCOUNT_SUFFIX: &str = "-uncancellable";
 pub const REFUSED_BUT_MOVED_ACCOUNT_SUFFIX: &str = "-refused-moved";
 pub const PAYS_LATE_ACCOUNT_SUFFIX: &str = "-pays-late";
 pub const REFUSAL_MESSAGE: &str = "The bank refused the transfer";
-pub const BUSINESS_DAY_ZONE: &str = "Asia/Seoul";
 pub const CANCELLED_MESSAGE: &str = "The bank cancelled the transfer before it moved any money";
 
 pub fn refused_as_account_suffix(code: RefusalCode) -> String {
@@ -30,6 +30,7 @@ const REFUSED: &str = "REFUSED";
 
 pub struct PretendBank {
     database: Database,
+    zone: BusinessZone,
 }
 
 #[derive(FromRow)]
@@ -150,8 +151,8 @@ impl Received {
 }
 
 impl PretendBank {
-    pub fn new(database: Database) -> Self {
-        Self { database }
+    pub fn new(database: Database, zone: BusinessZone) -> Self {
+        Self { database, zone }
     }
 
     async fn received(&self, request_id: &str) -> Result<Option<Received>, sqlx::Error> {
@@ -436,7 +437,7 @@ impl PretendBank {
         )
         .bind(account)
         .bind(day)
-        .bind(BUSINESS_DAY_ZONE)
+        .bind(self.zone.name())
         .fetch_one(self.database.pool())
         .await
     }
@@ -463,7 +464,7 @@ impl PretendBank {
         ))
         .bind(account)
         .bind(day)
-        .bind(BUSINESS_DAY_ZONE)
+        .bind(self.zone.name())
         .fetch_one(&mut *transaction)
         .await?;
         let booked = sqlx::query_as::<_, Booked>(concat!(
@@ -477,7 +478,7 @@ impl PretendBank {
         ))
         .bind(account)
         .bind(day)
-        .bind(BUSINESS_DAY_ZONE)
+        .bind(self.zone.name())
         .fetch_all(&mut *transaction)
         .await?;
         let lines: Vec<StatementLine> = booked

@@ -1,9 +1,6 @@
 use std::{sync::Arc, time::Duration};
 
-use super::{
-    BUSINESS_DAY_ZONE, Books, Metrics, PretendBank, RunOutcome, StatementAnswer, Statements,
-    difference,
-};
+use super::{Books, Metrics, PretendBank, RunOutcome, StatementAnswer, Statements, difference};
 use banking_service::domain::StatementIssue;
 use time::{Date, Time};
 use tokio::{sync::Notify, time::timeout};
@@ -67,12 +64,12 @@ fn delayed(
     banking_service::reconciliation(
         books.database.clone(),
         DelayedBank {
-            bank: PretendBank::new(books.database.clone()),
+            bank: PretendBank::new(books.database.clone(), crate::support::business_zone()),
             day,
             pause: pause.clone(),
             expected_balance,
         },
-        BUSINESS_DAY_ZONE,
+        crate::support::business_zone(),
         reconcile_at,
         banking_service::STATEMENT_RECHECK_DAYS_UNSET,
         &Metrics::default(),
@@ -88,7 +85,7 @@ async fn a_late_first_answer_to_a_person_uses_the_revision_another_instance_kept
     let older = delayed(&books, day, &pause, -300, Time::MIDNIGHT);
     let (late, ()) = tokio::join!(older.reconcile(day), async {
         pause.after_read().await;
-        PretendBank::new(books.database.clone())
+        PretendBank::new(books.database.clone(), crate::support::business_zone())
             .correct_booking(&paid, Some(310))
             .await;
         assert_eq!(
@@ -124,7 +121,7 @@ async fn concurrent_rechecks(correct: bool) {
     let (late, kept) = tokio::join!(older.reconcile_due_days(), async {
         pause.after_read().await;
         if correct {
-            PretendBank::new(books.database.clone())
+            PretendBank::new(books.database.clone(), crate::support::business_zone())
                 .correct_booking(&paid, Some(310))
                 .await;
         }
@@ -152,7 +149,7 @@ async fn concurrent_rechecks(correct: bool) {
             )]
         );
         books.reconciled_a_day_ago(day).await;
-        PretendBank::new(books.database.clone())
+        PretendBank::new(books.database.clone(), crate::support::business_zone())
             .correct_booking(&paid, Some(300))
             .await;
         books.reconciliation.reconcile_due_days().await.unwrap();
@@ -186,7 +183,7 @@ async fn two_instances_rechecking_an_unchanged_statement_count_one_recheck() {
 async fn a_correction_arriving_after_an_unchanged_commit_cannot_spend_the_last_recheck_again() {
     let books = Books::start().await;
     let now: time::PrimitiveDateTime = sqlx::query_scalar("SELECT now() AT TIME ZONE $1")
-        .bind(BUSINESS_DAY_ZONE)
+        .bind(crate::support::business_zone().name().to_owned())
         .fetch_one(books.database.pool())
         .await
         .unwrap();
@@ -209,7 +206,7 @@ async fn a_correction_arriving_after_an_unchanged_commit_cannot_spend_the_last_r
         },
         async {
             first.after_read().await;
-            let bank = PretendBank::new(books.database.clone());
+            let bank = PretendBank::new(books.database.clone(), crate::support::business_zone());
             bank.correct_booking(&paid, Some(310)).await;
             let (late, ()) = tokio::join!(
                 super::support::logged(corrected.reconcile_due_days()),

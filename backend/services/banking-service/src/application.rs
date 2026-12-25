@@ -1,3 +1,4 @@
+use jaypay_business_zone::BusinessZone;
 use std::time::Duration;
 
 use tokio::time::{Instant, sleep, timeout};
@@ -846,6 +847,7 @@ pub struct StatementSchedule {
     pub reconcile_at: Time,
     pub bank_answer: Duration,
     pub recheck_days: u32,
+    pub zone: BusinessZone,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -985,7 +987,12 @@ impl<S: StatementBooks, T: Statements> StatementReconciliation<S, T> {
             .unwrap_or(StatementAnswer::NoAnswer);
             match answer {
                 StatementAnswer::Issued(statement, controls)
-                    if statement.verified_by(&controls, &self.account, day) =>
+                    if statement.verified_by(
+                        &controls,
+                        &self.account,
+                        day,
+                        &self.schedule.zone,
+                    ) =>
                 {
                     Fetched::Issued {
                         statement,

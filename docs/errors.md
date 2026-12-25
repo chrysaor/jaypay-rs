@@ -319,7 +319,7 @@ Send a request that moves money again under the same request id. A repeat then m
 | `STATISTICS_PERIOD_TOO_LONG` | 400 | payment-service | Send from and to at most … days apart. | Change the request. The same request gets the same answer. |
 | `STATISTICS_UNIT_UNKNOWN` | 400 | payment-service | Send unit once, as DAY, WEEK or MONTH. | Change the request. The same request gets the same answer. |
 | `STOPS_NOT_PUT_BACK` | 409 | payment-service | A merchant whose payouts were stopped at the last read of the control this service kept has no open block now, so the incarnation is not adopted and nothing changed. merchantIds names each one. | Stop the payouts of each merchant in `merchantIds` with `POST /settlement/payout-stop`, then send the same request again. |
-| `TIME_ZONE_UNKNOWN` | 400 | payment-service | Send timeZone once, as an IANA time zone name such as Asia/Seoul or UTC. | Change the request. The same request gets the same answer. |
+| `TIME_ZONE_UNKNOWN` | 400 | payment-service | Send timeZone once, as an IANA time zone name such as UTC. | Change the request. The same request gets the same answer. |
 | `TOO_MANY_WEBHOOK_ENDPOINTS` | 409 | payment-service | A merchant has at most … enabled webhook endpoints. Disable one first. | Read the record again before another attempt. Nothing changed. |
 | `TOP_UPS_NOT_FOR_THIS_SERVICE` | 403 | money-service | Only the service that runs top-ups moves the ledger for one or asks for one. | Do not send it again as the same caller. |
 | `TOP_UP_NOT_FOUND` | 404 | money-service, wallet-service | The ledger has no top-up with that requestId. | Check the id. A credit, a void or the hold of a refused charge takes a top-up the ledger has not seen. |

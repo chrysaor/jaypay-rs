@@ -36,13 +36,14 @@ impl Stack {
         let banking = banking_service::banking(
             of_banking.clone(),
             membership.clone(),
-            PretendBank::new(of_banking.clone()),
+            PretendBank::new(of_banking.clone(), crate::support::business_zone()),
             Metrics::default(),
             TEST_TIMEOUT,
         )
         .unwrap();
         let banking = url(serve(banking_service::router(Arc::new(banking))).await);
         let settings = Settings {
+            business_zone: crate::support::business_zone(),
             membership: membership.clone(),
             banking: banking.clone(),
             request_timeout: TEST_TIMEOUT,

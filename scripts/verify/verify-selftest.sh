@@ -447,6 +447,10 @@ perl -ni -e 'print unless /BANKING_STATEMENT_RECHECK_DAYS/' "$dir/deploy/envs/pr
 perl -pi -e 's/CASH_STATEMENT_WATCHED_DAYS: "5"/CASH_STATEMENT_WATCHED_DAYS: "7"/' "$dir/deploy/envs/prod/service/money-service.yaml"
 expect env fail "$dir" "deploy/envs/prod: CASH_STATEMENT_WATCHED_DAYS of money-service is 7 but BANKING_STATEMENT_RECHECK_DAYS of banking-service is 5"
 
+dir=$(copy_repo env-business-time-zone)
+perl -pi -e 's/BUSINESS_TIME_ZONE: Asia\/Tokyo/BUSINESS_TIME_ZONE: UTC/' "$dir/deploy/envs/prod/service/money-service.yaml"
+expect env fail "$dir" "deploy/envs/prod: BUSINESS_TIME_ZONE of money-service is UTC but BUSINESS_TIME_ZONE of banking-service is Asia/Tokyo"
+
 dir=$(copy_repo scripts-seed)
 printf '\n\nclass PlantedTest(unittest.TestCase):\n    def test_planted(self):\n        self.fail("planted")\n' >>"$dir/scripts/stack/test_seed.py"
 expect scripts fail "$dir" test_planted

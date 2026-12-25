@@ -4,7 +4,7 @@ use super::{
     confirm_movement, control, enforcing, grant, identity, limits, mock_transfer, new_member,
     observe, overlap, posted, prepared, prove_movement, record, recorded_usage, recover_with,
 };
-use banking_service::adapter::bank_evidence::{evidence_case, open_evidence_case};
+use crate::support::bank_evidence::{evidence_case, open_evidence_case};
 use money_service::adapter::payout_reservation::{HoldResult, apply_evidence_hold};
 use time::{Duration, OffsetDateTime};
 
@@ -172,7 +172,7 @@ async fn grant_wins_but_hold_keeps_the_charge_and_blocks_stale_proof() {
     let request = attempt(&payout, account, &key);
     let transfer = mock_transfer(&bank, &request, "").await;
     let company = transfer.from_bank_account_number.as_deref().unwrap();
-    let mock = PretendBank::new(bank.clone());
+    let mock = PretendBank::new(bank.clone(), crate::support::business_zone());
     assert_eq!(mock.send(&transfer).await, BankAnswer::Accepted);
     let lookup = mock.inquire(&key).await.unwrap();
     assert!(observe(&bank, &request, Some(&lookup)).await.unwrap());

@@ -419,7 +419,7 @@ async fn a_difference(banking: &Banking) -> i64 {
     )
     .bind(support::new_request_id())
     .bind(support::COMPANY_BANK_ACCOUNT_NUMBER)
-    .bind(support::BUSINESS_DAY_ZONE)
+    .bind(crate::support::business_zone().name().to_owned())
     .fetch_one(banking.database.pool())
     .await
     .unwrap();

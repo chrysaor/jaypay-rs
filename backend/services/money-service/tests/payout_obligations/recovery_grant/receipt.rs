@@ -277,7 +277,7 @@ async fn only_the_proven_bank_can_hold_an_exact_reservation_before_a_receipt() {
     assert_eq!(count().await.unwrap(), 0);
     let transfer = mock_transfer(&bank, &original, "").await;
     let company = transfer.from_bank_account_number.as_deref().unwrap();
-    let mock = PretendBank::new(bank.clone());
+    let mock = PretendBank::new(bank.clone(), crate::support::business_zone());
     assert_eq!(mock.send(&transfer).await, BankAnswer::Accepted);
     let lookup = mock.inquire(&key).await.unwrap();
     assert!(observe(&bank, &original, Some(&lookup)).await.unwrap());
@@ -339,7 +339,7 @@ async fn only_the_proven_bank_can_repeat_an_exact_payout_movement() {
     );
     let transfer = mock_transfer(&bank, &original, "").await;
     let company = transfer.from_bank_account_number.as_deref().unwrap();
-    let mock = PretendBank::new(bank.clone());
+    let mock = PretendBank::new(bank.clone(), crate::support::business_zone());
     assert_eq!(mock.send(&transfer).await, BankAnswer::Accepted);
     let lookup = mock.inquire(&key).await.unwrap();
     assert!(observe(&bank, &original, Some(&lookup)).await.unwrap());
@@ -478,7 +478,7 @@ async fn another_sender_delivers_the_same_receipt_after_the_ledger_commits_witho
     );
     let mut transfer = mock_transfer(&bank, &original, "").await;
     transfer.from_bank_account_number = Some(COMPANY_BANK_ACCOUNT_NUMBER.into());
-    let mock = PretendBank::new(bank.clone());
+    let mock = PretendBank::new(bank.clone(), crate::support::business_zone());
     assert_eq!(mock.send(&transfer).await, BankAnswer::Accepted);
     let lookup = mock.inquire(&key).await.unwrap();
     assert!(observe(&bank, &original, Some(&lookup)).await.unwrap());
@@ -506,6 +506,7 @@ async fn another_sender_delivers_the_same_receipt_after_the_ledger_commits_witho
             database,
             Metrics::default(),
             format!("http://{address}").parse().unwrap(),
+            crate::support::business_zone(),
         )
         .unwrap()
     };
@@ -590,7 +591,7 @@ async fn a_late_evidence_hold_keeps_the_charge_after_a_receipt_and_a_round_chang
 }
 
 async fn receipt_budget_after_restart(held: bool) {
-    use banking_service::adapter::bank_evidence::{evidence_case, open_evidence_case};
+    use crate::support::bank_evidence::{evidence_case, open_evidence_case};
     use money_service::adapter::payout_reservation::{HoldResult, apply_evidence_hold};
     use time::{Duration, OffsetDateTime};
 
@@ -618,7 +619,7 @@ async fn receipt_budget_after_restart(held: bool) {
     );
     let transfer = mock_transfer(&bank, &original, "").await;
     let company = transfer.from_bank_account_number.as_deref().unwrap();
-    let mock = PretendBank::new(bank.clone());
+    let mock = PretendBank::new(bank.clone(), crate::support::business_zone());
     assert_eq!(mock.send(&transfer).await, BankAnswer::Accepted);
     let lookup = mock.inquire(&key).await.unwrap();
     assert!(observe(&bank, &original, Some(&lookup)).await.unwrap());
