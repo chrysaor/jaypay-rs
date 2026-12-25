@@ -223,6 +223,7 @@ fn listed() -> BTreeSet<String> {
             DELETED_FROM,
             READ_ONLY,
             SELECTED_WITH_COLUMNS,
+            &["payout_limit_receipt", "payout_limit_request"],
         ]
         .concat()
         .iter()
