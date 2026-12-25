@@ -14,23 +14,23 @@ Report vulnerabilities privately through GitHub's "Report a vulnerability" butto
 | gitleaks secret scan | `security.yml` | PR (PR commits only), push to a long-lived branch (pushed commits only), weekly (full history) |
 | Trivy image scan of every image this repository builds, `make scan-images`, which fails as [Image findings](#image-findings) says. | `release.yml` | Push to `release/**` |
 | Trivy image scan of every image that Compose and the charts run and this repository does not build, `make scan-third-party-images`, which fails as [Image findings](#image-findings) says. A pull request scans only the images it adds or changes. | `images.yml` | Daily, by hand, and a PR that changes `compose.yaml`, a Dockerfile under `infra/docker`, `deploy/`, `image-exceptions.json` or the scan |
-| OWASP ZAP baseline scan of the six sites of the running stack after `make smoke`, `make zap`, which fails as [Stack findings](#stack-findings) says. The reports are the artifact `zap-reports` of the run. | `.github/actions/smoke`, used by `smoke.yml` and the amd64 job of `release.yml` | Push to `develop` and to `release/**` |
+| OWASP ZAP baseline scan of the six sites of the running stack after `make smoke`, `make zap`, which fails as [Stack findings](#stack-findings) says. The reports are the artifact `zap-reports` of the run. | `.github/actions/smoke`, used by `smoke.yml` and the amd64 job of `release.yml` | Push to `main` and to `release/**` |
 | Trivy image scan of the images of the newest release, read from the registry by the newest tag `v*`, `make scan-release-images`, with the same rules and the exceptions of the image as it is built. A vulnerability that is published after a release is found here. | `images.yml` | Daily and by hand |
 | The digest of the open alerts of code scanning and Dependabot, `scripts/verify/security_notice.py`, see [Notices](#notices) | `security-digest.yml` | Daily and by hand |
-| Dependabot version updates (cargo, npm, github-actions, docker, docker-compose, terraform) | `dependabot.yml` | Weekly, grouped, PRs into `develop`. A version update waits until the release is 5 days old, a security update does not wait |
-| Dependabot auto-merge | `dependabot-auto-merge.yml` | On every Dependabot PR. Patch and minor updates merge into `develop` once every other check of the PR passed, and stay open when one fails. Major updates wait for a person |
+| Dependabot version updates (cargo, npm, github-actions, docker, docker-compose, terraform) | `dependabot.yml` | Weekly, grouped, PRs into `main`. A version update waits until the release is 5 days old, a security update does not wait |
+| Dependabot auto-merge | `dependabot-auto-merge.yml` | On every Dependabot PR. Patch and minor updates merge into `main` once every other check of the PR passed, and stay open when one fails. Major updates wait for a person |
 | cargo-deny on `backend/Cargo.lock`: RustSec advisories, yanked and unmaintained crates, the licences `backend/deny.toml` allows, crates.io as the only source | `ci.yml`, the `dependencies` step of `make verify` | PR and push to a long-lived branch |
 | The npm packages of `frontend/package-lock.json`, development packages included: `npm audit` for the advisories npm knows, and `scripts/verify/npm_packages.py`, which fails for a package with an install script that `frontend/npm-packages.json` does not list with a reason, for a licence that file does not allow, for a package that names none, for one that does not come from the npm registry, and when `frontend/.npmrc` no longer turns install scripts off or sets no wait | `security.yml`, the `npm` step of `make verify` | Push to a long-lived branch and weekly. PR that changes `frontend/` or the check |
 | zizmor on `.github/workflows` and `.github/actions`, beside actionlint: what a workflow may be made to do, such as a credential a checkout leaves behind, an expression of a pull request inside a script, or a cache a release reads. `.github/zizmor.yml` turns off the rule `self-repository`, because actionlint 1.7.12 refuses the syntax it asks for. | `ci.yml`, the `actionlint` step of `make verify` | PR and push to a long-lived branch |
 | `make verify` steps: changelog, docs, English-only and env checks, terraform, actionlint, Helm charts, dependencies, backend, frontend | `ci.yml` | PR and push to a long-lived branch; backend and frontend only when they change |
 
-Long-lived branches are `master`, `develop` and `release/**`.
+In this table, a long-lived branch is `main` or `release/**`.
 
 In `security.yml` a job that has nothing to check is skipped, never the workflow, and the job `security` runs always and fails when a job before it failed or was cancelled. It is the one check of this workflow a branch has to require, see decision [0130](docs/decisions/archive/0.19.0/0130-the-security-jobs-run-by-what-changed-behind-one-gate.md). `scripts/verify/security_workflow.py`, in the `actionlint` step of `make verify`, fails when the gate does not need a job, when a push or the weekly run would not check everything, and when the path filter of `changes` would run a job of the backend for a pull request that changes only `frontend/`, a job of the frontend for one that changes only `backend/`, any job but the analysis of the workflows for one that changes only `.github/workflows/`, or any of them for one that changes only a document. Dependabot labels its pull requests of cargo `backend` and those of npm `frontend`.
 
 `frontend/.npmrc` sets `ignore-scripts=true`, so `npm ci` and `npm install` run no install script of a package, on a machine, in CI and in the image build, and `min-release-age=5`, so npm resolves no release that is younger than 5 days when it writes the lock file. The wait does not apply to `npm ci`, which installs what the lock file names. A package that needs its script to work is listed in `frontend/npm-packages.json` with the reason, and its script is then run by name where it is needed.
 
-The weekly run is Monday 03:00 KST. The daily image scan runs at 06:00 KST and the digest at 07:30 KST. GitHub runs a schedule only from the workflow file of the default branch, so until a release brings `images.yml` to `master`, start it by hand on `develop`.
+The weekly run is Monday 03:00 KST. The daily image scan runs at 06:00 KST and the digest at 07:30 KST. GitHub runs a schedule from the default branch, `main`. The daily scan therefore also takes the list of third-party images of the newest release tag, and its summary names those that `main` no longer runs.
 
 ## Review of a change
 
@@ -205,7 +205,7 @@ docker run --rm -v "$PWD:/repo" -w /repo aquasec/trivy:0.76.2 fs --scanners vuln
 docker run --rm -v "$PWD:/repo" ghcr.io/gitleaks/gitleaks:v8.30.1 git /repo --redact --verbose
 ```
 
-The gitleaks command scans full history, like the weekly run. Add `--log-opts=origin/develop..HEAD` to scan only your branch, like a PR run.
+The gitleaks command scans full history, like the weekly run. Add `--log-opts=origin/main..HEAD` to scan only your branch, like a PR run.
 
 `make up smoke zap` starts the stack and runs the ZAP baseline scan as `smoke.yml` does, and `make zap ZAP_SITES="web admin"` scans only the sites named.
 

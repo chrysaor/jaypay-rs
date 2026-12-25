@@ -3,7 +3,7 @@ name: CI
 on:
   pull_request:
   push:
-    branches: [master, develop, "release/**"]
+    branches: [main, develop, "release/**"]
 
 permissions:
   contents: read
@@ -55,7 +55,9 @@ jobs:
     needs: changes
     runs-on: ubuntu-latest
     env:
-      CHANGELOG_BASE: ${{ github.event_name == 'pull_request' && github.base_ref == 'develop' && github.event.pull_request.user.login != 'dependabot[bot]' && 'origin/develop' || '' }}
+      CHANGELOG_BASE: ${{ github.event_name == 'pull_request' && (github.base_ref == 'main' || github.base_ref == 'develop') && github.event.pull_request.user.login != 'dependabot[bot]' && format('origin/{0}', github.base_ref) || '' }}
+      MIGRATIONS_HEAD: ${{ github.head_ref || github.ref_name }}
+      MIGRATIONS_BASE: ${{ github.base_ref }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -144,7 +146,7 @@ jobs:
         with:
           workspaces: backend
           key: ${{ matrix.part }}
-          save-if: ${{ github.ref == 'refs/heads/develop' && (matrix.share == '' || startsWith(matrix.share, '1/')) }}
+          save-if: ${{ (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop') && (matrix.share == '' || startsWith(matrix.share, '1/')) }}
       - run: make knowledge
         if: matrix.part == 'rest'
       - run: make verify STEPS=backend

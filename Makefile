@@ -80,7 +80,7 @@ help:
 	@echo "make events                    write the events table of docs/events.md again from docs/events/asyncapi.json"
 	@echo "make terraform-docs            rewrite the table of inputs and outputs in the README.md of each module of infra/terraform/modules"
 	@echo "make lock                      refresh backend/Cargo.lock and frontend/package-lock.json"
-	@echo "make release-branch VERSION=X.Y.Z  cut release/X.Y.Z from origin/develop, Unreleased becomes X.Y.Z"
+	@echo "make release-branch VERSION=X.Y.Z  cut release/X.Y.Z from origin/main, Unreleased becomes X.Y.Z"
 
 $(FRONTEND_DEPS): frontend/package-lock.json
 	cd frontend && npm ci --no-audit --no-fund
@@ -311,10 +311,10 @@ lock:
 release-branch:
 	@echo "$(VERSION)" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$$' || { echo "usage: make release-branch VERSION=X.Y.Z"; exit 2; }
 	@git diff --quiet HEAD -- && git diff --cached --quiet -- || { echo "release-branch: commit or stash these changes first, the release commit would take them along:"; git status --short --untracked-files=no; exit 2; }
-	git fetch origin develop
-	mkdir -p build && git show origin/develop:CHANGELOG.md >build/release-CHANGELOG.md
+	git fetch origin main
+	mkdir -p build && git show origin/main:CHANGELOG.md >build/release-CHANGELOG.md
 	python3 scripts/verify/changelog.py release build/release-CHANGELOG.md $(VERSION) $$(date +%F)
-	git switch --no-track --create release/$(VERSION) origin/develop
+	git switch --no-track --create release/$(VERSION) origin/main
 	python3 scripts/verify/changelog.py release CHANGELOG.md $(VERSION) $$(date +%F)
 	git commit --quiet --message "chore: release $(VERSION)" -- CHANGELOG.md
 	@echo "Created release/$(VERSION) with its release commit. Push it with: git push -u origin release/$(VERSION)"
@@ -330,6 +330,14 @@ knowledge-search:
 .PHONY: knowledge-manual
 knowledge-manual:
 	cd backend && cargo run --offline --locked --quiet --manifest-path ../agent/Cargo.toml -- manual
+
+.PHONY: knowledge-vectors
+knowledge-vectors:
+	@python3 agent/agents/knowledge/examples/encode.py
+
+.PHONY: knowledge-benchmark
+knowledge-benchmark:
+	@cd backend && cargo run --offline --locked --quiet --manifest-path ../agent/Cargo.toml --example retrieval
 
 .PHONY: knowledge-review
 knowledge-review:

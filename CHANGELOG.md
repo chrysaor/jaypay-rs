@@ -1,13 +1,22 @@
 # Changelog
 
-What each release adds and changes, newest first. Every PR into `develop` that changes behaviour adds a line to Unreleased, and `make release-branch` turns Unreleased into the new version. The format is checked by `make verify`, and the rules are in [CONTRIBUTING.md](CONTRIBUTING.md#changelog). The releases of the Java version up to 0.9.0 are in [its changelog](https://github.com/chrysaor/JayPay/blob/v0.9.0/CHANGELOG.md).
+What each release adds and changes, newest first. Every PR into `main` that changes behaviour adds a line to Unreleased, and `make release-branch` turns Unreleased into the new version. The format is checked by `make verify`, and the rules are in [CONTRIBUTING.md](CONTRIBUTING.md#changelog). The releases of the Java version up to 0.9.0 are in [its changelog](https://github.com/chrysaor/JayPay/blob/v0.9.0/CHANGELOG.md).
 
 ## [Unreleased]
+
+### Changed
+
+- The repository has one long-lived branch, `main`. A clone that follows `develop` or `master` has to change to it. A release is tagged on its own branch `release/X.Y.Z`, see [the runbook](docs/runbooks/release-flow.md) ([#945](https://github.com/chrysaor/jaypay-rs/issues/945))
+- `make deploy-dev` and `make promote-prod` refuse an image that `release.yml` did not build on the release branch and the commit of its candidate ([#945](https://github.com/chrysaor/jaypay-rs/issues/945))
+- The daily scan of the third-party images also covers those that only the newest release runs ([#945](https://github.com/chrysaor/jaypay-rs/issues/945))
+
+## [0.22.0] - 2026-12-25
 
 ### Added
 
 - After a restore of money-service, a staff member with the role `settlement-admin` adopts the new incarnation of the payout control with `POST /settlement/payout-authority/adoption` in place of a statement in the database. It adopts only under a stop of every payout by a staff member and once the stops of the merchants are put back, so the payouts start when that stop is lifted, and the adoption is kept in `payout_authority_change`. The recovery runbook stops every payout before the adoption ([#748](https://github.com/chrysaor/jaypay-rs/issues/748))
 - Readers can search the customer, merchant and operator chapters of the offline service manual in three languages with `make knowledge-manual` ([#989](https://github.com/chrysaor/jaypay-rs/issues/989))
+- Manual authors can compare three local retrieval strategies on 378 labeled questions in English, Japanese and Korean ([#994](https://github.com/chrysaor/jaypay-rs/issues/994))
 - Runbook authors can compare top-two retrieval scores and check required wallet evidence with `make knowledge` ([#986](https://github.com/chrysaor/jaypay-rs/issues/986))
 - Banking can prepare a payout with the ledger and restrict ordinary transfers to approved remittances. Both routes for payout preparation are off by default and no payout is sent ([#731](https://github.com/chrysaor/jaypay-rs/issues/731))
 - Banking can verify a bank remittance after the sender pays and record its approval with the transfer. Verification stays off by default ([#995](https://github.com/chrysaor/jaypay-rs/issues/995))
@@ -89,7 +98,7 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 - Money migration `0066` drops `observed_since` of `bank_balance_checkpoint_state`, which only money-service 0.20.x read, so no instance of 0.20.x may run on a database migrated by this release ([#767](https://github.com/chrysaor/jaypay-rs/issues/767))
 - A Kafka reader whose group has no offset for a partition starts at the earliest record Kafka holds and no longer at the offset in `kafka_consumer_offset`, which 0.16.x wrote. `KafkaRecordsRemovedUnread` fires when Kafka had already removed records that the group has no proof of having read ([#837](https://github.com/chrysaor/jaypay-rs/issues/837))
 - Payout confirmation by payment ID returns 409 `PAYOUT_EVIDENCE_REQUIRED` when a reservation exists. Review the reservation and verified bank evidence before resolving it. Dispatch remains disabled and limits remain at zero ([#731](https://github.com/chrysaor/jaypay-rs/issues/731))
-- The backend uses outlast 0.7.2 in place of 0.6.0. Each dispatcher of the outbox that finds nothing to send asks the database about 10 times a second in place of about 40. The tables, the stored messages and the settings do not change ([#925](https://github.com/chrysaor/jaypay-rs/issues/925))
+- The backend uses outlast 0.7.3 in place of 0.6.0. Each dispatcher of the outbox that finds nothing to send asks the database about 10 times a second in place of about 40. A step of a top-up saga sends one statement less. The tables, the stored messages and the settings do not change ([#925](https://github.com/chrysaor/jaypay-rs/issues/925), [#932](https://github.com/chrysaor/jaypay-rs/issues/932))
 - A list answers its first page to a request that sends none of `size`, `before` and `after`: an object with at most 50 rows and `nextBefore` or `nextAfter`, where it answered the shape before paging, mostly an array of up to 200 rows or of every row. A caller outside this repository that reads one of these lists without a page reads the rows from the field that [api-contract.md](docs/api-contract.md) names and follows the mark to the last page. It is so for the approvals, the top-ups, remittances, payments and flows, the reviews, the parked records, the open items, the payouts, refunds, unpaid payments and payout stops, the API keys, the merchants and the pending members, and the refunds and the API keys come newest first. The parked records and the recharges that wait for a region total send `total` in place of `count`. `GET /ledger/wallet-events/mismatches` always sends `nextAfter`. The sites of 0.21.0 already send a page ([#628](https://github.com/chrysaor/jaypay-rs/issues/628))
 
 ### Fixed
@@ -110,7 +119,7 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 
 ### Security
 
-- Compose and Helm run Keycloak 26.8.3 and Prometheus 3.17.0. The image scan drops seven obsolete exceptions ([#813](https://github.com/chrysaor/jaypay-rs/pull/813))
+- Compose and Helm run Keycloak 26.8.4 and Prometheus 3.17.0. The image scan drops seven obsolete exceptions ([#813](https://github.com/chrysaor/jaypay-rs/pull/813), [#1004](https://github.com/chrysaor/jaypay-rs/pull/1004))
 - On a PostgreSQL whose administrator is not a superuser, the administrator no longer holds the owner of the database `money`: `create-databases.sh` no longer grants the membership, and `money-service bootstrap` grants it for its own run only and takes back the one 0.21.0 granted, so 0.20.x is no rollback target there ([#804](https://github.com/chrysaor/jaypay-rs/issues/804))
 
 ## [0.21.0] - 2026-12-21

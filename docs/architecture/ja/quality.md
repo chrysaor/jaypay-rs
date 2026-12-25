@@ -56,7 +56,7 @@ flowchart TB
 | 0.16.0 | 検査が変わりうるときに CI が gate の selftest を実行 | [0105](../../decisions/archive/0.16.0/0105-ci-runs-the-self-test-when-the-checks-can-change-and-the-backend-tests-in-three-jobs.md) |
 | 0.16.0 | イベントのスキーマがファイルになり、gate がコードと突き合わせる | [0109](../../decisions/archive/0.16.0/0109-the-schemas-of-the-events-are-files-in-the-repository-and-no-registry-server-runs.md) |
 | 0.17.0 | 元帳が出した事実の配達をイベント id で確認 | [0116](../../decisions/archive/0.17.0/0116-the-delivery-of-the-facts-of-the-ledger-is-checked-by-the-ids-of-the-events-not-by-their-count.md) |
-| 0.19.0 (unreleased) | テストが Java のリリースなしに、各サービスを自分の基準で記述 | [#410](https://github.com/chrysaor/jaypay-rs/issues/410) |
+| 0.19.0 | テストが Java のリリースなしに、各サービスを自分の基準で記述 | [#410](https://github.com/chrysaor/jaypay-rs/issues/410) |
 
 バグが gate を通り抜けた後に加えたテストは、[振り返り](../../retrospectives/README.md)に書かれています。
 

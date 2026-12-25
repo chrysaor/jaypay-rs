@@ -6,8 +6,8 @@
 
 ```mermaid
 flowchart LR
-  pr[Pull request] -->|gate와 보안 검사| develop
-  develop -->|전체 스택 smoke 시험| release[release/X.Y.Z]
+  pr[Pull request] -->|gate와 보안 검사| main
+  main -->|전체 스택 smoke 시험| release[release/X.Y.Z]
   release -->|한 번 빌드, 스캔, 게시| candidate[후보 이미지와 차트]
   candidate -->|태그: 같은 digest에 새 이름| version[vX.Y.Z]
   version -->|환경 저장소의 pull request| argo[Argo CD]
@@ -19,13 +19,13 @@ flowchart LR
 | 단계 | 실행되는 것 | 막는 것 |
 | --- | --- | --- |
 | 개발자 컴퓨터 | `make verify`. 모든 검사를 명령 하나로 | 개발자와 CI가 서로 다른 것을 검사하는 일 |
-| Pull request | `ci.yml`이 gate의 모든 단계를, `security.yml`이 보안 job들을 검사 하나 뒤에서 실행하고, `pull-request-labels.yml`이 바뀐 파일에 따라 `schema`, `contract`, `workload`, `gate` 라벨을 붙임. 머지되면 `closed-issues.yml`이 그 PR이 가리킨 이슈를 닫음 | 깨진 코드, 취약한 의존성, 커밋된 비밀 값 |
-| `develop`에 push | `smoke.yml`이 모든 이미지를 빌드하고 Compose로 스택을 띄워 시나리오를 실행 | 따로는 통과하고 함께는 실패하는 조합 |
+| Pull request | `ci.yml`이 gate의 모든 단계를, `security.yml`이 보안 job들을 검사 하나 뒤에서 실행하고, `pull-request-labels.yml`이 바뀐 파일에 따라 `schema`, `contract`, `workload`, `gate` 라벨을 붙임 | 깨진 코드, 취약한 의존성, 커밋된 비밀 값 |
+| `main`에 push | `smoke.yml`이 모든 이미지를 빌드하고 Compose로 스택을 띄워 시나리오를 실행 | 따로는 통과하고 함께는 실패하는 조합 |
 | `release/**`에 push | `release.yml`이 두 플랫폼을 병렬로 빌드하고 스캔합니다. amd64 이미지로 smoke 시험을 실행하고 별도의 게시 작업이 이미지 아카이브를 검증합니다. 같은 푸시의 CI와 Security가 통과해야 후보를 게시합니다 | 검사하지 않은 이미지 |
-| 태그 `vX.Y.Z` | 후보의 digest에 버전 이름을 붙일 뿐 빌드하지 않음. 후보가 없으면 실패 | 검사한 것과 다른 릴리스 |
-| 매일 | `images.yml`이 외부 이미지와 최신 릴리스 이미지를 스캔하고, 열린 알림의 요약이 채널로 감 | 릴리스 뒤에 공개된 취약점 |
+| 태그 `vX.Y.Z` | 후보의 digest에 버전 이름을 붙일 뿐 빌드하지 않음. 릴리스 브랜치의 끝이 아니거나 후보가 없으면 실패 | 검사한 것과 다른 릴리스 |
+| 매일 | `images.yml`이 `main`이나 최신 릴리스가 쓰는 외부 이미지와 최신 릴리스 이미지를 스캔하고, 열린 알림의 요약이 채널로 감 | 릴리스 뒤에 공개된 취약점 |
 
-- **브랜치**: `master`는 릴리스된 코드, `develop`은 통합 브랜치입니다. 모든 변경은 pull request로 들어오고, `master` 머지와 태그는 소유자의 확인을 기다립니다.
+- **브랜치**: 장기 브랜치는 `main` 하나이고, 모든 변경은 pull request로 들어옵니다. 릴리스 브랜치는 `main`에서 잘라 내고, 백포트만 받으며, 다시 머지하지 않습니다. 태그는 소유자의 확인을 기다립니다. 절차는 [Release Flow](../../runbooks/release-flow.md)에 있습니다.
 - **배포**: Argo CD가 환경 저장소를 읽어 스스로 맞추고, 사라진 것은 지우고, 달라진 것은 되돌립니다. 배포는 환경 저장소의 pull request 하나이고, 차트 버전과 workload마다의 digest를 고정합니다. `make deploy-dev`가 후보에서 그 내용을 써 주고, `make promote-prod`는 `dev`가 실행 중인 것을 복사합니다.
 - **릴리스 되돌리기**: 그 pull request를 revert합니다. 스키마는 되돌리지 않습니다. 이전 릴리스가 새 스키마에서 돌아야 하는 이유입니다.
 - **환경**: [로컬 kind 클러스터](../../../deploy/README.md#local-cluster)는 `platform`과 함께 작업 폴더의 `local` 또는 환경 저장소의 `dev` 중 하나를 실행합니다. AWS용 구성도 `dev`를 사용합니다. kind에서는 `staging`과 `prod`를 실행하지 않습니다.
@@ -64,12 +64,13 @@ flowchart LR
 | 0.14.0 | 환경은 local, dev, staging, prod이고, 후보가 차트를 버전으로 게시 | [0043](../../decisions/archive/0.14.0/0043-the-environments-are-local-dev-staging-and-prod.md), [0045](../../decisions/archive/0.14.0/0045-a-release-candidate-publishes-its-charts-by-version.md) |
 | 0.15.0 | 스택이 외부 이미지를 스캔 | [0084](../../decisions/archive/0.15.0/0084-the-stacks-scan-the-third-party-images-they-run.md) |
 | 0.16.0 | 검사가 바뀔 수 있을 때 CI가 selftest를 돌리고, 백엔드 테스트를 job 셋으로 나눔 | [0105](../../decisions/archive/0.16.0/0105-ci-runs-the-self-test-when-the-checks-can-change-and-the-backend-tests-in-three-jobs.md) |
-| 0.19.0 (unreleased) | 보안 job이 바뀐 부분에 따라 검사 하나 뒤에서 돌고, 알림이 두 채널로 감 | [0130](../../decisions/archive/0.19.0/0130-the-security-jobs-run-by-what-changed-behind-one-gate.md), [0132](../../decisions/archive/0.19.0/0132-security-notices-go-to-two-channels-and-hold-counts-and-links.md) |
-| 0.19.0 (unreleased) | 후보의 이미지가 출처 증명을 갖고, 태그가 이를 확인 | [0133](../../decisions/archive/0.19.0/0133-an-image-carries-its-provenance-and-two-sboms-and-a-tag-checks-the-provenance.md) |
-| 0.19.0 (unreleased) | gate의 selftest가 job 넷으로 동시에 돌고, 변경 기록 한 줄만 바뀐 경우에는 돌지 않음 | [0135](../../decisions/archive/0.19.0/0135-the-self-test-runs-in-four-jobs-and-not-for-a-line-of-the-changelog-alone.md) |
-| 0.20.0 (unreleased) | pod를 만들 때 Kyverno가 이미지의 출처 증명을 확인하고, 환경 저장소가 규칙을 어긴 pod를 거절 | [0154](../../decisions/archive/0.20.0/0154-kyverno-checks-the-provenance-of-the-images-of-this-repository-at-admission.md), [0165](../../decisions/archive/0.20.0/0165-the-environment-repository-refuses-a-pod-that-breaks-a-pod-rule-and-this-repository-warns.md) |
+| 0.19.0 | 보안 job이 바뀐 부분에 따라 검사 하나 뒤에서 돌고, 알림이 두 채널로 감 | [0130](../../decisions/archive/0.19.0/0130-the-security-jobs-run-by-what-changed-behind-one-gate.md), [0132](../../decisions/archive/0.19.0/0132-security-notices-go-to-two-channels-and-hold-counts-and-links.md) |
+| 0.19.0 | 후보의 이미지가 출처 증명을 갖고, 태그가 이를 확인 | [0133](../../decisions/archive/0.19.0/0133-an-image-carries-its-provenance-and-two-sboms-and-a-tag-checks-the-provenance.md) |
+| 0.19.0 | gate의 selftest가 job 넷으로 동시에 돌고, 변경 기록 한 줄만 바뀐 경우에는 돌지 않음 | [0135](../../decisions/archive/0.19.0/0135-the-self-test-runs-in-four-jobs-and-not-for-a-line-of-the-changelog-alone.md) |
+| 0.20.0 | pod를 만들 때 Kyverno가 이미지의 출처 증명을 확인하고, 환경 저장소가 규칙을 어긴 pod를 거절 | [0154](../../decisions/archive/0.20.0/0154-kyverno-checks-the-provenance-of-the-images-of-this-repository-at-admission.md), [0165](../../decisions/archive/0.20.0/0165-the-environment-repository-refuses-a-pod-that-breaks-a-pod-rule-and-this-repository-warns.md) |
 | 0.24.0 (unreleased) | 같은 푸시의 검증 결과를 사용하고 스캔한 amd64 이미지로 smoke 시험을 실행합니다 | [0188](../../decisions/0188-release-candidates-use-the-gate-of-the-same-push.md) |
-| 0.21.0 (unreleased) | money-service의 마이그레이션이 Deployment보다 먼저 Job에서 실행됨 | [0196](../../decisions/archive/0.21.0/0196-money-service-migrates-in-a-job-before-it-starts-and-refuses-to-start-with-too-much.md) |
+| 0.21.0 | money-service의 마이그레이션이 Deployment보다 먼저 Job에서 실행됨 | [0196](../../decisions/archive/0.21.0/0196-money-service-migrates-in-a-job-before-it-starts-and-refuses-to-start-with-too-much.md) |
+| 0.23.0 (unreleased) | 장기 브랜치는 `main` 하나이고, 릴리스는 자기 브랜치의 끝에 태그를 붙임 | [0246](../../decisions/0246-release-flow-with-one-main-branch.md) |
 
 ## 다음 단계
 

@@ -2,8 +2,8 @@
 
 # JayPay
 
-[![CI](https://github.com/chrysaor/jaypay-rs/actions/workflows/ci.yml/badge.svg?branch=develop)](https://github.com/chrysaor/jaypay-rs/actions/workflows/ci.yml?query=branch%3Adevelop)
-[![Security](https://github.com/chrysaor/jaypay-rs/actions/workflows/security.yml/badge.svg?branch=develop)](https://github.com/chrysaor/jaypay-rs/actions/workflows/security.yml?query=branch%3Adevelop)
+[![CI](https://github.com/chrysaor/jaypay-rs/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/chrysaor/jaypay-rs/actions/workflows/ci.yml?query=branch%3Amain)
+[![Security](https://github.com/chrysaor/jaypay-rs/actions/workflows/security.yml/badge.svg?branch=main)](https://github.com/chrysaor/jaypay-rs/actions/workflows/security.yml?query=branch%3Amain)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
 **A payment system in Rust, built to show financial correctness, recovery from failure and the platform that runs it.**

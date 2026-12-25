@@ -370,6 +370,7 @@ class Promotion(unittest.TestCase):
             sorted(self.verified()),
             sorted(
                 f"{self.oci(name)} --repo {REPOSITORY} --signer-workflow {REPOSITORY}/.github/workflows/release.yml "
+                f"--source-ref refs/heads/release/0.9.0 --source-digest {COMMIT} "
                 "--predicate-type https://slsa.dev/provenance/v1"
                 for name in sum(WORKLOADS.values(), [])
             ),
