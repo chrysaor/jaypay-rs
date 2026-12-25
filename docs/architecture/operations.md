@@ -26,7 +26,7 @@ Current.
 - **Health**: readiness follows PostgreSQL and liveness does not, so a database that stops takes a pod out of traffic without a restart.
 - **Protection**: a service refuses work over 64 requests at once, and a request that gets no connection or no lock is told to come again.
 - **Traffic**: a generator keeps making top-ups, remittances and payments in every environment but production, so the dashboards and alerts have something to show.
-- **After an incident**: a bug that reached `develop` or passed the gate gets a [retrospective](../retrospectives/README.md) in the pull request that fixes it.
+- **After an incident**: a bug that reached `main` or passed the gate gets a [retrospective](../retrospectives/README.md) in the pull request that fixes it.
 
 ## Assessment
 

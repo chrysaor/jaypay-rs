@@ -8,6 +8,7 @@ OWNERS = ("backend/services", "backend/libs")
 MIGRATIONS = re.compile(rf"^((?:{'|'.join(map(re.escape, OWNERS))})/[^/]+)/migrations/([^/]+)$")
 RELEASE_TAG = re.compile(r"^v(\d+)\.(\d+)\.(\d+)$")
 VERSIONED = re.compile(r"^(\d+)_\w+\.sql$")
+RELEASE_LINE = re.compile(r"^(?:release|backport)/(\d+)\.(\d+)\.(\d+)(?:-|$)")
 
 
 def git(root, *args):
@@ -17,10 +18,26 @@ def git(root, *args):
     return result.stdout
 
 
-def last_release(root):
+def numbers(match):
+    return tuple(int(part) for part in match.groups())
+
+
+def branches(root):
+    head = os.environ.get("MIGRATIONS_HEAD") or git(root, "branch", "--show-current").decode().strip()
+    return head, os.environ.get("MIGRATIONS_BASE", "")
+
+
+def release_line(head, base):
+    match = RELEASE_LINE.match(base) or RELEASE_LINE.match(head)
+    return numbers(match) if match else None
+
+
+def last_release(root, line):
     tags = [tag for tag in git(root, "tag", "--list", "v*").decode().split() if RELEASE_TAG.match(tag)]
+    if line:
+        tags = [tag for tag in tags if numbers(RELEASE_TAG.match(tag)) < line]
     if tags:
-        return max(tags, key=lambda tag: tuple(int(part) for part in RELEASE_TAG.match(tag).groups()))
+        return max(tags, key=lambda tag: numbers(RELEASE_TAG.match(tag)))
     if git(root, "rev-parse", "--is-shallow-repository").decode().strip() == "true":
         sys.exit("no release tag vX.Y.Z found in a shallow clone: fetch the history and the tags, the check compares with the last release")
     return None
@@ -49,11 +66,22 @@ def version(name):
     return int(match.group(1)) if match else None
 
 
+def backported_migrations(root, head, base, line):
+    if not (head.startswith("backport/") or base.startswith("release/")):
+        return []
+    release = f"release/{'.'.join(map(str, line))}"
+    changed = git(root, "diff", "--name-only", "--merge-base", f"origin/{release}", "--", *OWNERS).decode().splitlines()
+    return [f"{path} is a migration in a backport to {release}: correct it without one, or in the next release"
+            for path in changed if MIGRATIONS.match(path)]
+
+
 def check(root):
-    tag = last_release(root)
+    head, base = branches(root)
+    line = release_line(head, base)
+    tag = last_release(root, line)
     released = released_migrations(root, tag)
     current = current_migrations(root)
-    errors = []
+    errors = backported_migrations(root, head, base, line) if line else []
     highest = {}
     for path in released:
         owner, name = MIGRATIONS.match(path).groups()

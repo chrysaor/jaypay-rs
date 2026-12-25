@@ -2,7 +2,7 @@
 
 The stops of the payouts moved from payment-service to money-service with 0.21.0, once in each environment, decision [0175](../decisions/archive/0.21.0/0175-the-stops-of-the-payouts-are-handed-to-money-service-once-and-never-back.md). This release holds no request of that handover. It is done with 0.21.0, by [the page of 0.21.0](https://github.com/chrysaor/jaypay-rs/blob/v0.21.0/docs/runbooks/payout-authority-cutover.md), before the upgrade to 0.22.0.
 
-Read this page before that upgrade, or when payment-service ended with `NOT_HANDED_OVER` or `HANDOVER_NOT_ENDED`, decision [0211](../decisions/0211-payment-service-does-not-start-on-payout-stops-that-were-not-handed-over.md).
+Read this page before that upgrade, or when payment-service ended with `NOT_HANDED_OVER` or `HANDOVER_NOT_ENDED`, decision [0211](../decisions/archive/0.22.0/0211-payment-service-does-not-start-on-payout-stops-that-were-not-handed-over.md).
 
 ## Does this environment need it
 

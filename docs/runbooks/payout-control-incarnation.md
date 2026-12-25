@@ -4,7 +4,7 @@
 
 This page is also where `PayoutAuthorityWithoutEnforcement` leads, and 409 `ACTIVATED_FOR_ANOTHER_HANDOVER` of a handover with 0.21.0.
 
-A database that nobody used needs none of this at its start: money-service enforces its control from the migration, and payment-service adopts the first incarnation by itself, once, see decision [0210](../decisions/0210-a-new-database-starts-with-the-payout-control-enforced-and-payment-service-adopts-it-once.md). Its `activation` has `runId` 0 and a key that starts with `payment-first-control-`, and `payout_authority_change` holds one `INCARNATION_ADOPTED` by `payment-service` with `from` null. A second incarnation is never adopted by itself, so the steps below are the same for it.
+A database that nobody used needs none of this at its start: money-service enforces its control from the migration, and payment-service adopts the first incarnation by itself, once, see decision [0210](../decisions/archive/0.22.0/0210-a-new-database-starts-with-the-payout-control-enforced-and-payment-service-adopts-it-once.md). Its `activation` has `runId` 0 and a key that starts with `payment-first-control-`, and `payout_authority_change` holds one `INCARNATION_ADOPTED` by `payment-service` with `from` null. A second incarnation is never adopted by itself, so the steps below are the same for it.
 
 Three people do it: the owner of money-service changes its database, a settlement manager stops and lifts, and a staff member with the role `settlement-admin` sends the adoption. An admin of the realm gives that role for the incident and takes it back afterwards. The payouts start again at step 6 and at no step before it.
 
@@ -99,7 +99,7 @@ The Payout stop page reads the control again and lists the stop of step 2 and ea
 
 payment-service logs at `ERROR` that it never decided a payout and that the control it read is not adopted, and starts nothing, see [the states of the authority](../flow-states.md#settlement-and-payout).
 
-- `NOT_ENFORCED`: money-service was used before the handover and its control was never enforced. It records no payout until then, decision [0217](../decisions/0217-money-service-records-no-payout-while-its-payout-control-is-not-enforced.md). Hand the stops over with both services at 0.21.0 by [the handover](payout-authority-cutover.md). It starts from this state, with no stop to import. This release does not start again on a handover that was paused and not ended.
+- `NOT_ENFORCED`: money-service was used before the handover and its control was never enforced. It records no payout until then, decision [0217](../decisions/archive/0.22.0/0217-money-service-records-no-payout-while-its-payout-control-is-not-enforced.md). Hand the stops over with both services at 0.21.0 by [the handover](payout-authority-cutover.md). It starts from this state, with no stop to import. This release does not start again on a handover that was paused and not ended.
 - `ENFORCED_BY_A_HANDOVER`: money-service was handed over by another database of payment-service, so this one was made new or restored from before its first payout. Restore the database of payment-service that was handed over. Nothing adopts the control into an empty database, by a request or by itself.
 - No reason and a `WARN` that money-service did not answer: check that money-service answers `GET /ledger/payout-control`. The next read adopts it.
 

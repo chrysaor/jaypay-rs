@@ -10,19 +10,19 @@ This repository continues https://github.com/chrysaor/JayPay, which is frozen at
 
 ## Goal
 
-A change is finished when the acceptance criteria of its issue hold on `develop` and every money state it touches can be traced to its end. The agent chooses the method, the order of work and what to run locally. When it finds a better way than the issue names, it compares the two, picks one and gives the reason in the PR.
+A change is finished when the acceptance criteria of its issue hold on `main` and every money state it touches can be traced to its end. The agent chooses the method, the order of work and what to run locally. When it finds a better way than the issue names, it compares the two, picks one and gives the reason in the PR.
 
 ## Who decides
 
 | Decision | Who |
 | --- | --- |
-| The method, the tests, the commits, how the work is split into PRs, and the merge of any other change into `develop` | The agent |
+| The method, the tests, the commits, how the work is split into PRs, and the merge of any other change into `main` or of a backport into a release branch | The agent |
 | A [large change](docs/architecture/README.md#how-a-large-change-is-validated), such as a new service, another structure of the ledger or of a payment flow, or a large change of the schema | The owner, on a design before the code and again before the merge |
-| A merge into `master`, a `vX.Y.Z` tag, a release, a change in AWS, the deletion of data | The owner, every time |
+| A `vX.Y.Z` tag, a release, a change in AWS, the deletion of data | The owner, every time |
 
 - Say at the start whether the issue is a large change. Its design names the states, the invariants, the rollout and the tests that could disprove it. After the approval, ask again only about the part that new evidence changes.
-- A confirmation is explicit and in the conversation. Silence, a passed check or an earlier confirmation is none. `master` requires a PR but no approval, so nothing else stops you.
-- Never push to `master` or `develop` directly. Every change starts from an issue and reaches them through a PR. Ask for an issue if the task has none.
+- A confirmation is explicit and in the conversation. Silence, a passed check or an earlier confirmation is none. An agent acts with the account of the owner, so nothing else stops you.
+- `main` is the one long-lived branch. Never push to it directly. Every change starts from an issue and reaches it through a PR. Ask for an issue if the task has none.
 - Leave the branches, worktrees and uncommitted changes of another agent alone, see [AGENTS.md](AGENTS.md#codex-and-claude).
 
 ## Done
@@ -34,10 +34,10 @@ Report work as done when all of these hold, and name every check that was skippe
 - Every CI check of the PR passed on the commit that is merged. CI runs every step of `make verify`, the gate, on every PR.
 - The Codex review of the PR is answered and no Critical or High finding is open, by the [severity](CONTRIBUTING.md#severity) of this repository. A finding left as it is has its reason in the PR.
 - `CHANGELOG.md` says what changed for a user or an operator, or a commit carries `Changelog: none`.
-- A decision has a record in `docs/decisions/`. A bug that reached `develop`, that `make verify` missed or that took more than one attempt has a retrospective in `docs/retrospectives/`.
+- A decision has a record in `docs/decisions/`. A bug that reached `main`, that `make verify` missed or that took more than one attempt has a retrospective in `docs/retrospectives/`.
 - After the merge, the issue has the right state, and the branch and its worktree are gone.
 
-[CONTRIBUTING.md](CONTRIBUTING.md#making-a-change) has the commands, the names of branches, the labels and the milestones. Read [what else to run after a change](CONTRIBUTING.md#what-else-to-run-after-a-change) before the PR, and follow [the steps of a release or a hotfix](CONTRIBUTING.md#release-and-hotfix-step-by-step) in their order.
+[CONTRIBUTING.md](CONTRIBUTING.md#making-a-change) has the commands, the names of branches, the labels and the milestones. Read [what else to run after a change](CONTRIBUTING.md#what-else-to-run-after-a-change) before the PR, and read [Release Flow](docs/runbooks/release-flow.md) before you prepare a release, backport a fix or correct a published version.
 
 ## When to stop
 

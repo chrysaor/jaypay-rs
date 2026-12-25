@@ -4,6 +4,7 @@ What an operator does, one page per subject. [../alerts.md](../alerts.md) says w
 
 | Runbook | When to read it |
 | --- | --- |
+| [release-flow.md](release-flow.md) | Choose a branch, make a release, bring a fix into it, or correct a published version |
 | [payment-budget.md](payment-budget.md) | Check decision and latency budgets across 28 complete UTC days |
 | [rollout-dev.md](rollout-dev.md) | Rehearse a Dev rollout on synthetic payment counts |
 | [settlement.md](settlement.md) | How a settlement run pays the merchants out, and what to do with a payout that did not end |

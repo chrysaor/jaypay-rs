@@ -33,6 +33,6 @@ Review before operational access, nonzero limits, a change of control incarnatio
 ## Links
 
 - [Remaining payout connections](https://github.com/chrysaor/jaypay-rs/issues/995)
-- [Shared budget](0203-payout-reservations-share-a-durable-budget.md)
+- [Shared budget](archive/0.22.0/0203-payout-reservations-share-a-durable-budget.md)
 - [Operator procedure](../runbooks/payout-budget-limits.md)
 - PostgreSQL 18, consulted 2026-12-25. [Function privileges and search path](https://www.postgresql.org/docs/18/sql-createfunction.html), [session identity](https://www.postgresql.org/docs/18/functions-info.html), [transaction isolation](https://www.postgresql.org/docs/18/transaction-iso.html).

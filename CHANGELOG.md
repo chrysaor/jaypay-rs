@@ -1,14 +1,23 @@
 # Changelog
 
-What each release adds and changes, newest first. Every PR into `develop` that changes behaviour adds a line to Unreleased, and `make release-branch` turns Unreleased into the new version. The format is checked by `make verify`, and the rules are in [CONTRIBUTING.md](CONTRIBUTING.md#changelog). The releases of the Java version up to 0.9.0 are in [its changelog](https://github.com/chrysaor/JayPay/blob/v0.9.0/CHANGELOG.md).
+What each release adds and changes, newest first. Every PR into `main` that changes behaviour adds a line to Unreleased, and `make release-branch` turns Unreleased into the new version. The format is checked by `make verify`, and the rules are in [CONTRIBUTING.md](CONTRIBUTING.md#changelog). The releases of the Java version up to 0.9.0 are in [its changelog](https://github.com/chrysaor/JayPay/blob/v0.9.0/CHANGELOG.md).
 
 ## [Unreleased]
+
+### Changed
+
+- The repository has one long-lived branch, `main`. A clone that follows `develop` or `master` has to change to it. A release is tagged on its own branch `release/X.Y.Z`, see [the runbook](docs/runbooks/release-flow.md) ([#945](https://github.com/chrysaor/jaypay-rs/issues/945))
+- `make deploy-dev` and `make promote-prod` refuse an image that `release.yml` did not build on the release branch and the commit of its candidate ([#945](https://github.com/chrysaor/jaypay-rs/issues/945))
+- The daily scan of the third-party images also covers those that only the newest release runs ([#945](https://github.com/chrysaor/jaypay-rs/issues/945))
+
+## [0.22.0] - 2026-12-25
 
 ### Added
 
 - Operators with separately authorized database logins can request and approve a change to the global and one merchant's KRW payout limits while the staff stop is in effect and budget enforcement is active. Approval records the old and new limits and preserves existing usage ([#995](https://github.com/chrysaor/jaypay-rs/issues/995))
 - After a restore of money-service, a staff member with the role `settlement-admin` adopts the new incarnation of the payout control with `POST /settlement/payout-authority/adoption` in place of a statement in the database. It adopts only under a stop of every payout by a staff member and once the stops of the merchants are put back, so the payouts start when that stop is lifted, and the adoption is kept in `payout_authority_change`. The recovery runbook stops every payout before the adoption ([#748](https://github.com/chrysaor/jaypay-rs/issues/748))
 - Readers can search the customer, merchant and operator chapters of the offline service manual in three languages with `make knowledge-manual` ([#989](https://github.com/chrysaor/jaypay-rs/issues/989))
+- Manual authors can compare three local retrieval strategies on 378 labeled questions in English, Japanese and Korean ([#994](https://github.com/chrysaor/jaypay-rs/issues/994))
 - Runbook authors can compare top-two retrieval scores and check required wallet evidence with `make knowledge` ([#986](https://github.com/chrysaor/jaypay-rs/issues/986))
 - Banking can prepare a payout with the ledger and restrict ordinary transfers to approved remittances. Both routes for payout preparation are off by default and no payout is sent ([#731](https://github.com/chrysaor/jaypay-rs/issues/731))
 - Operators can rehearse a single merchant payout and a verified full return with the simulated bank. The new switches default to off ([#731](https://github.com/chrysaor/jaypay-rs/issues/731))
@@ -110,7 +119,7 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 
 ### Security
 
-- Compose and Helm run Keycloak 26.8.3 and Prometheus 3.17.0. The image scan drops seven obsolete exceptions ([#813](https://github.com/chrysaor/jaypay-rs/pull/813))
+- Compose and Helm run Keycloak 26.8.4 and Prometheus 3.17.0. The image scan drops seven obsolete exceptions ([#813](https://github.com/chrysaor/jaypay-rs/pull/813), [#1004](https://github.com/chrysaor/jaypay-rs/pull/1004))
 - On a PostgreSQL whose administrator is not a superuser, the administrator no longer holds the owner of the database `money`: `create-databases.sh` no longer grants the membership, and `money-service bootstrap` grants it for its own run only and takes back the one 0.21.0 granted, so 0.20.x is no rollback target there ([#804](https://github.com/chrysaor/jaypay-rs/issues/804))
 
 ## [0.21.0] - 2026-12-21
