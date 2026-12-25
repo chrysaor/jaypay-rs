@@ -1,12 +1,11 @@
 mod support;
 
-use std::time::Duration;
-
 use money_service::{
-    application::{Held, TopUpAnswer, TopUpCommand, TopUpStep, carry_top_up, need_review},
+    application::{Held, TopUpAnswer, TopUpCommand, TopUpStep, carry_top_up},
     domain::ChangeStatus,
 };
 use serde_json::Value;
+use support::ledger::{backend_pid, until_waiting, waiting_money};
 use support::{Money, new_member, new_request_id};
 
 const HOLD_REFUSED_CHARGE: TopUpStep = TopUpStep::Hold(Held::RefusedCharge);
@@ -176,13 +175,14 @@ async fn the_ledger_takes_a_top_up_it_never_saw_only_from_a_command_that_fits_a_
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn two_commands_for_a_top_up_the_ledger_never_saw_wait_for_each_other_and_agree() {
-    let money = Money::start().await;
+    let money = waiting_money().await;
     let member = new_member();
     let request_id = format!("recharge-{}", new_request_id());
     let command = TopUpCommand::new(TopUpStep::Credit, &request_id, &member, 700);
 
     let mut first = money.database.pool().begin().await.unwrap();
     let answered_first = carry_top_up(&mut *first, &command).await.unwrap();
+    let holder = backend_pid(&mut first).await;
     let pool = money.database.pool().clone();
     let second = tokio::spawn(async move {
         let mut transaction = pool.begin().await.unwrap();
@@ -190,12 +190,10 @@ async fn two_commands_for_a_top_up_the_ledger_never_saw_wait_for_each_other_and_
         transaction.commit().await.unwrap();
         answer
     });
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    let waited = !second.is_finished();
+    until_waiting(&money, 1, holder).await;
     first.commit().await.unwrap();
     let answered_second = second.await.unwrap();
 
-    assert!(waited);
     assert_eq!(
         statuses(&[answered_first, answered_second]),
         [
@@ -310,15 +308,14 @@ async fn each_hold_keeps_the_amount_in_suspense_only_from_the_state_it_names() {
     assert_eq!(held["balance"], 1000, "{held}");
     assert_eq!(held["items"], 2, "{held}");
     assert_eq!(money.balance_of(&member).await, 0);
-    let (_, top_ups) = money.get(&format!("/money/top-ups/{member}")).await;
-    let mut listed: Vec<&str> = top_ups
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|top_up| top_up["status"].as_str().unwrap())
-        .collect();
-    listed.sort_unstable();
-    assert_eq!(listed, ["CHARGE_REFUSED_BUT_MOVED", "ROLLBACK_UNCONFIRMED"]);
+    let kept: Vec<String> = sqlx::query_scalar(
+        "SELECT status FROM wallet_change WHERE membership_id = $1::bigint ORDER BY status",
+    )
+    .bind(&member)
+    .fetch_all(money.database.pool())
+    .await
+    .unwrap();
+    assert_eq!(kept, ["CHARGE_REFUSED_BUT_MOVED", "ROLLBACK_UNCONFIRMED"]);
 }
 
 #[tokio::test]
@@ -463,63 +460,6 @@ async fn a_command_with_another_member_or_amount_under_the_identity_of_a_top_up_
     );
     assert_eq!(money.balance_of(&member).await, 0);
     assert_eq!(money.reconciliation().await["bank"], 0);
-}
-
-async fn review_needed(money: &Money, request_id: &str) -> bool {
-    sqlx::query_scalar(
-        "SELECT review_needed_at IS NOT NULL FROM wallet_change WHERE request_id = $1",
-    )
-    .bind(request_id)
-    .fetch_one(money.database.pool())
-    .await
-    .unwrap()
-}
-
-async fn review(money: &Money, request_id: &str, member: &str, amount: i64) -> TopUpAnswer {
-    let mut transaction = money.database.pool().begin().await.unwrap();
-    let answer = need_review(
-        &mut *transaction,
-        &TopUpCommand::new(HOLD_REFUND_UNCONFIRMED, request_id, member, amount),
-        5,
-        "The bank refused the refund",
-    )
-    .await
-    .unwrap();
-    transaction.commit().await.unwrap();
-    answer
-}
-
-#[tokio::test]
-async fn a_top_up_that_needs_review_is_held_first_and_one_the_ledger_refuses_to_hold_is_not_reviewed()
- {
-    let money = Money::start().await;
-    let member = new_member();
-    let voided = requested(&money, &member, 700).await;
-    let credited = requested(&money, &member, 700).await;
-    let pending = requested(&money, &member, 700).await;
-    carry(&money, TopUpStep::Void, &voided, &member, 700).await;
-    carry(&money, TopUpStep::Credit, &credited, &member, 700).await;
-
-    let answers = [
-        review(&money, &voided, &member, 700).await,
-        review(&money, &voided, &member, 700).await,
-        review(&money, &credited, &member, 700).await,
-        review(&money, &pending, &member, 700).await,
-    ];
-
-    assert_eq!(
-        statuses(&answers),
-        [
-            ("now", Some(ChangeStatus::RollbackUnconfirmed)),
-            ("before", Some(ChangeStatus::RollbackUnconfirmed)),
-            ("refused", Some(ChangeStatus::Succeeded)),
-            ("refused", Some(ChangeStatus::Pending)),
-        ]
-    );
-    assert!(review_needed(&money, &voided).await);
-    assert!(!review_needed(&money, &credited).await);
-    assert!(!review_needed(&money, &pending).await);
-    assert_eq!(suspense(&money).await["balance"], 700);
 }
 
 #[tokio::test]

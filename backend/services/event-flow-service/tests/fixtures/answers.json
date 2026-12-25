@@ -450,551 +450,611 @@
     },
     {
       "ask": "GET /flows",
-      "body": [
-        {
-          "amount": 3000,
-          "failedStep": null,
-          "flowId": "s-2",
-          "flowType": "SETTLEMENT",
-          "lastStep": "PAYMENT_SETTLED",
-          "membershipId": "12",
-          "startedAt": "2026-11-20T00:10:00Z",
-          "status": "SUCCEEDED",
-          "stepCount": 3,
-          "updatedAt": "2026-11-20T00:10:02Z"
-        },
-        {
-          "amount": 3000,
-          "failedStep": null,
-          "flowId": "m-2",
-          "flowType": "REMITTANCE",
-          "lastStep": "RECEIVER_CREDITED",
-          "membershipId": "12",
-          "startedAt": "2026-11-20T00:08:00Z",
-          "status": "SUCCEEDED",
-          "stepCount": 3,
-          "updatedAt": "2026-11-20T00:08:02Z"
-        },
-        {
-          "amount": 3000,
-          "failedStep": null,
-          "flowId": "r-3",
-          "flowType": "RECHARGE",
-          "lastStep": "RECHARGE_REQUESTED",
-          "membershipId": "12",
-          "startedAt": "2026-11-20T00:07:00Z",
-          "status": "IN_PROGRESS",
-          "stepCount": 1,
-          "updatedAt": "2026-11-20T00:07:00Z"
-        },
-        {
-          "amount": -5,
-          "failedStep": "PAYMENT_REQUESTED",
-          "flowId": "p-2",
-          "flowType": "PAYMENT",
-          "lastStep": "PAYER_DEBITED",
-          "membershipId": "12",
-          "startedAt": "2026-11-20T00:06:00.100Z",
-          "status": "FAILED",
-          "stepCount": 2,
-          "updatedAt": "2026-11-20T00:06:01Z"
-        },
-        {
-          "amount": null,
-          "failedStep": null,
-          "flowId": "settlement Überweisung € 1",
-          "flowType": "SETTLEMENT",
-          "lastStep": "MERCHANT_PAID_OUT",
-          "membershipId": null,
-          "startedAt": "2026-11-20T00:05:00Z",
-          "status": "IN_PROGRESS",
-          "stepCount": 2,
-          "updatedAt": "2026-11-20T00:05:00.000001Z"
-        },
-        {
-          "amount": 3000,
-          "failedStep": null,
-          "flowId": "p-1",
-          "flowType": "PAYMENT",
-          "lastStep": "PAYER_DEBITED",
-          "membershipId": "12",
-          "startedAt": "2026-11-20T00:04:00Z",
-          "status": "SUCCEEDED",
-          "stepCount": 2,
-          "updatedAt": "2026-11-20T00:04:30Z"
-        },
-        {
-          "amount": 3000,
-          "failedStep": "BANK_TRANSFERRED",
-          "flowId": "m-1",
-          "flowType": "REMITTANCE",
-          "lastStep": "SENDER_REFUNDED",
-          "membershipId": "12",
-          "startedAt": "2026-11-20T00:03:00Z",
-          "status": "FAILED",
-          "stepCount": 4,
-          "updatedAt": "2026-11-20T00:03:01Z"
-        },
-        {
-          "amount": 3000,
-          "failedStep": "MEMBERSHIP_CHECKED",
-          "flowId": "r-2",
-          "flowType": "RECHARGE",
-          "lastStep": "CHARGE_ROLLED_BACK",
-          "membershipId": "12",
-          "startedAt": "2026-11-20T00:01:59Z",
-          "status": "FAILED",
-          "stepCount": 4,
-          "updatedAt": "2026-11-20T00:02:01Z"
-        },
-        {
-          "amount": 3000,
-          "failedStep": null,
-          "flowId": "r-1",
-          "flowType": "RECHARGE",
-          "lastStep": "WALLET_INCREASED",
-          "membershipId": "12",
-          "startedAt": "2026-11-20T00:01:00.010Z",
-          "status": "SUCCEEDED",
-          "stepCount": 5,
-          "updatedAt": "2026-11-20T00:01:00.123457Z"
-        }
-      ],
+      "body": {
+        "flows": [
+          {
+            "amount": 3000,
+            "failedStep": null,
+            "flowId": "s-2",
+            "flowType": "SETTLEMENT",
+            "lastStep": "PAYMENT_SETTLED",
+            "membershipId": "12",
+            "startedAt": "2026-11-20T00:10:00Z",
+            "status": "SUCCEEDED",
+            "stepCount": 3,
+            "updatedAt": "2026-11-20T00:10:02Z"
+          },
+          {
+            "amount": 3000,
+            "failedStep": null,
+            "flowId": "m-2",
+            "flowType": "REMITTANCE",
+            "lastStep": "RECEIVER_CREDITED",
+            "membershipId": "12",
+            "startedAt": "2026-11-20T00:08:00Z",
+            "status": "SUCCEEDED",
+            "stepCount": 3,
+            "updatedAt": "2026-11-20T00:08:02Z"
+          },
+          {
+            "amount": 3000,
+            "failedStep": null,
+            "flowId": "r-3",
+            "flowType": "RECHARGE",
+            "lastStep": "RECHARGE_REQUESTED",
+            "membershipId": "12",
+            "startedAt": "2026-11-20T00:07:00Z",
+            "status": "IN_PROGRESS",
+            "stepCount": 1,
+            "updatedAt": "2026-11-20T00:07:00Z"
+          },
+          {
+            "amount": -5,
+            "failedStep": "PAYMENT_REQUESTED",
+            "flowId": "p-2",
+            "flowType": "PAYMENT",
+            "lastStep": "PAYER_DEBITED",
+            "membershipId": "12",
+            "startedAt": "2026-11-20T00:06:00.100Z",
+            "status": "FAILED",
+            "stepCount": 2,
+            "updatedAt": "2026-11-20T00:06:01Z"
+          },
+          {
+            "amount": null,
+            "failedStep": null,
+            "flowId": "settlement Überweisung € 1",
+            "flowType": "SETTLEMENT",
+            "lastStep": "MERCHANT_PAID_OUT",
+            "membershipId": null,
+            "startedAt": "2026-11-20T00:05:00Z",
+            "status": "IN_PROGRESS",
+            "stepCount": 2,
+            "updatedAt": "2026-11-20T00:05:00.000001Z"
+          },
+          {
+            "amount": 3000,
+            "failedStep": null,
+            "flowId": "p-1",
+            "flowType": "PAYMENT",
+            "lastStep": "PAYER_DEBITED",
+            "membershipId": "12",
+            "startedAt": "2026-11-20T00:04:00Z",
+            "status": "SUCCEEDED",
+            "stepCount": 2,
+            "updatedAt": "2026-11-20T00:04:30Z"
+          },
+          {
+            "amount": 3000,
+            "failedStep": "BANK_TRANSFERRED",
+            "flowId": "m-1",
+            "flowType": "REMITTANCE",
+            "lastStep": "SENDER_REFUNDED",
+            "membershipId": "12",
+            "startedAt": "2026-11-20T00:03:00Z",
+            "status": "FAILED",
+            "stepCount": 4,
+            "updatedAt": "2026-11-20T00:03:01Z"
+          },
+          {
+            "amount": 3000,
+            "failedStep": "MEMBERSHIP_CHECKED",
+            "flowId": "r-2",
+            "flowType": "RECHARGE",
+            "lastStep": "CHARGE_ROLLED_BACK",
+            "membershipId": "12",
+            "startedAt": "2026-11-20T00:01:59Z",
+            "status": "FAILED",
+            "stepCount": 4,
+            "updatedAt": "2026-11-20T00:02:01Z"
+          },
+          {
+            "amount": 3000,
+            "failedStep": null,
+            "flowId": "r-1",
+            "flowType": "RECHARGE",
+            "lastStep": "WALLET_INCREASED",
+            "membershipId": "12",
+            "startedAt": "2026-11-20T00:01:00.010Z",
+            "status": "SUCCEEDED",
+            "stepCount": 5,
+            "updatedAt": "2026-11-20T00:01:00.123457Z"
+          }
+        ],
+        "nextBefore": null
+      },
       "status": 200
     },
     {
       "ask": "GET /flows?status=IN_PROGRESS",
-      "body": [
-        {
-          "amount": 3000,
-          "failedStep": null,
-          "flowId": "r-3",
-          "flowType": "RECHARGE",
-          "lastStep": "RECHARGE_REQUESTED",
-          "membershipId": "12",
-          "startedAt": "2026-11-20T00:07:00Z",
-          "status": "IN_PROGRESS",
-          "stepCount": 1,
-          "updatedAt": "2026-11-20T00:07:00Z"
-        },
-        {
-          "amount": null,
-          "failedStep": null,
-          "flowId": "settlement Überweisung € 1",
-          "flowType": "SETTLEMENT",
-          "lastStep": "MERCHANT_PAID_OUT",
-          "membershipId": null,
-          "startedAt": "2026-11-20T00:05:00Z",
-          "status": "IN_PROGRESS",
-          "stepCount": 2,
-          "updatedAt": "2026-11-20T00:05:00.000001Z"
-        }
-      ],
+      "body": {
+        "flows": [
+          {
+            "amount": 3000,
+            "failedStep": null,
+            "flowId": "r-3",
+            "flowType": "RECHARGE",
+            "lastStep": "RECHARGE_REQUESTED",
+            "membershipId": "12",
+            "startedAt": "2026-11-20T00:07:00Z",
+            "status": "IN_PROGRESS",
+            "stepCount": 1,
+            "updatedAt": "2026-11-20T00:07:00Z"
+          },
+          {
+            "amount": null,
+            "failedStep": null,
+            "flowId": "settlement Überweisung € 1",
+            "flowType": "SETTLEMENT",
+            "lastStep": "MERCHANT_PAID_OUT",
+            "membershipId": null,
+            "startedAt": "2026-11-20T00:05:00Z",
+            "status": "IN_PROGRESS",
+            "stepCount": 2,
+            "updatedAt": "2026-11-20T00:05:00.000001Z"
+          }
+        ],
+        "nextBefore": null
+      },
       "status": 200
     },
     {
       "ask": "GET /flows?status=SUCCEEDED",
-      "body": [
-        {
-          "amount": 3000,
-          "failedStep": null,
-          "flowId": "s-2",
-          "flowType": "SETTLEMENT",
-          "lastStep": "PAYMENT_SETTLED",
-          "membershipId": "12",
-          "startedAt": "2026-11-20T00:10:00Z",
-          "status": "SUCCEEDED",
-          "stepCount": 3,
-          "updatedAt": "2026-11-20T00:10:02Z"
-        },
-        {
-          "amount": 3000,
-          "failedStep": null,
-          "flowId": "m-2",
-          "flowType": "REMITTANCE",
-          "lastStep": "RECEIVER_CREDITED",
-          "membershipId": "12",
-          "startedAt": "2026-11-20T00:08:00Z",
-          "status": "SUCCEEDED",
-          "stepCount": 3,
-          "updatedAt": "2026-11-20T00:08:02Z"
-        },
-        {
-          "amount": 3000,
-          "failedStep": null,
-          "flowId": "p-1",
-          "flowType": "PAYMENT",
-          "lastStep": "PAYER_DEBITED",
-          "membershipId": "12",
-          "startedAt": "2026-11-20T00:04:00Z",
-          "status": "SUCCEEDED",
-          "stepCount": 2,
-          "updatedAt": "2026-11-20T00:04:30Z"
-        },
-        {
-          "amount": 3000,
-          "failedStep": null,
-          "flowId": "r-1",
-          "flowType": "RECHARGE",
-          "lastStep": "WALLET_INCREASED",
-          "membershipId": "12",
-          "startedAt": "2026-11-20T00:01:00.010Z",
-          "status": "SUCCEEDED",
-          "stepCount": 5,
-          "updatedAt": "2026-11-20T00:01:00.123457Z"
-        }
-      ],
+      "body": {
+        "flows": [
+          {
+            "amount": 3000,
+            "failedStep": null,
+            "flowId": "s-2",
+            "flowType": "SETTLEMENT",
+            "lastStep": "PAYMENT_SETTLED",
+            "membershipId": "12",
+            "startedAt": "2026-11-20T00:10:00Z",
+            "status": "SUCCEEDED",
+            "stepCount": 3,
+            "updatedAt": "2026-11-20T00:10:02Z"
+          },
+          {
+            "amount": 3000,
+            "failedStep": null,
+            "flowId": "m-2",
+            "flowType": "REMITTANCE",
+            "lastStep": "RECEIVER_CREDITED",
+            "membershipId": "12",
+            "startedAt": "2026-11-20T00:08:00Z",
+            "status": "SUCCEEDED",
+            "stepCount": 3,
+            "updatedAt": "2026-11-20T00:08:02Z"
+          },
+          {
+            "amount": 3000,
+            "failedStep": null,
+            "flowId": "p-1",
+            "flowType": "PAYMENT",
+            "lastStep": "PAYER_DEBITED",
+            "membershipId": "12",
+            "startedAt": "2026-11-20T00:04:00Z",
+            "status": "SUCCEEDED",
+            "stepCount": 2,
+            "updatedAt": "2026-11-20T00:04:30Z"
+          },
+          {
+            "amount": 3000,
+            "failedStep": null,
+            "flowId": "r-1",
+            "flowType": "RECHARGE",
+            "lastStep": "WALLET_INCREASED",
+            "membershipId": "12",
+            "startedAt": "2026-11-20T00:01:00.010Z",
+            "status": "SUCCEEDED",
+            "stepCount": 5,
+            "updatedAt": "2026-11-20T00:01:00.123457Z"
+          }
+        ],
+        "nextBefore": null
+      },
       "status": 200
     },
     {
       "ask": "GET /flows?status=FAILED",
-      "body": [
-        {
-          "amount": -5,
-          "failedStep": "PAYMENT_REQUESTED",
-          "flowId": "p-2",
-          "flowType": "PAYMENT",
-          "lastStep": "PAYER_DEBITED",
-          "membershipId": "12",
-          "startedAt": "2026-11-20T00:06:00.100Z",
-          "status": "FAILED",
-          "stepCount": 2,
-          "updatedAt": "2026-11-20T00:06:01Z"
-        },
-        {
-          "amount": 3000,
-          "failedStep": "BANK_TRANSFERRED",
-          "flowId": "m-1",
-          "flowType": "REMITTANCE",
-          "lastStep": "SENDER_REFUNDED",
-          "membershipId": "12",
-          "startedAt": "2026-11-20T00:03:00Z",
-          "status": "FAILED",
-          "stepCount": 4,
-          "updatedAt": "2026-11-20T00:03:01Z"
-        },
-        {
-          "amount": 3000,
-          "failedStep": "MEMBERSHIP_CHECKED",
-          "flowId": "r-2",
-          "flowType": "RECHARGE",
-          "lastStep": "CHARGE_ROLLED_BACK",
-          "membershipId": "12",
-          "startedAt": "2026-11-20T00:01:59Z",
-          "status": "FAILED",
-          "stepCount": 4,
-          "updatedAt": "2026-11-20T00:02:01Z"
-        }
-      ],
+      "body": {
+        "flows": [
+          {
+            "amount": -5,
+            "failedStep": "PAYMENT_REQUESTED",
+            "flowId": "p-2",
+            "flowType": "PAYMENT",
+            "lastStep": "PAYER_DEBITED",
+            "membershipId": "12",
+            "startedAt": "2026-11-20T00:06:00.100Z",
+            "status": "FAILED",
+            "stepCount": 2,
+            "updatedAt": "2026-11-20T00:06:01Z"
+          },
+          {
+            "amount": 3000,
+            "failedStep": "BANK_TRANSFERRED",
+            "flowId": "m-1",
+            "flowType": "REMITTANCE",
+            "lastStep": "SENDER_REFUNDED",
+            "membershipId": "12",
+            "startedAt": "2026-11-20T00:03:00Z",
+            "status": "FAILED",
+            "stepCount": 4,
+            "updatedAt": "2026-11-20T00:03:01Z"
+          },
+          {
+            "amount": 3000,
+            "failedStep": "MEMBERSHIP_CHECKED",
+            "flowId": "r-2",
+            "flowType": "RECHARGE",
+            "lastStep": "CHARGE_ROLLED_BACK",
+            "membershipId": "12",
+            "startedAt": "2026-11-20T00:01:59Z",
+            "status": "FAILED",
+            "stepCount": 4,
+            "updatedAt": "2026-11-20T00:02:01Z"
+          }
+        ],
+        "nextBefore": null
+      },
       "status": 200
     },
     {
       "ask": "GET /flows?flowType=RECHARGE",
-      "body": [
-        {
-          "amount": 3000,
-          "failedStep": null,
-          "flowId": "r-3",
-          "flowType": "RECHARGE",
-          "lastStep": "RECHARGE_REQUESTED",
-          "membershipId": "12",
-          "startedAt": "2026-11-20T00:07:00Z",
-          "status": "IN_PROGRESS",
-          "stepCount": 1,
-          "updatedAt": "2026-11-20T00:07:00Z"
-        },
-        {
-          "amount": 3000,
-          "failedStep": "MEMBERSHIP_CHECKED",
-          "flowId": "r-2",
-          "flowType": "RECHARGE",
-          "lastStep": "CHARGE_ROLLED_BACK",
-          "membershipId": "12",
-          "startedAt": "2026-11-20T00:01:59Z",
-          "status": "FAILED",
-          "stepCount": 4,
-          "updatedAt": "2026-11-20T00:02:01Z"
-        },
-        {
-          "amount": 3000,
-          "failedStep": null,
-          "flowId": "r-1",
-          "flowType": "RECHARGE",
-          "lastStep": "WALLET_INCREASED",
-          "membershipId": "12",
-          "startedAt": "2026-11-20T00:01:00.010Z",
-          "status": "SUCCEEDED",
-          "stepCount": 5,
-          "updatedAt": "2026-11-20T00:01:00.123457Z"
-        }
-      ],
+      "body": {
+        "flows": [
+          {
+            "amount": 3000,
+            "failedStep": null,
+            "flowId": "r-3",
+            "flowType": "RECHARGE",
+            "lastStep": "RECHARGE_REQUESTED",
+            "membershipId": "12",
+            "startedAt": "2026-11-20T00:07:00Z",
+            "status": "IN_PROGRESS",
+            "stepCount": 1,
+            "updatedAt": "2026-11-20T00:07:00Z"
+          },
+          {
+            "amount": 3000,
+            "failedStep": "MEMBERSHIP_CHECKED",
+            "flowId": "r-2",
+            "flowType": "RECHARGE",
+            "lastStep": "CHARGE_ROLLED_BACK",
+            "membershipId": "12",
+            "startedAt": "2026-11-20T00:01:59Z",
+            "status": "FAILED",
+            "stepCount": 4,
+            "updatedAt": "2026-11-20T00:02:01Z"
+          },
+          {
+            "amount": 3000,
+            "failedStep": null,
+            "flowId": "r-1",
+            "flowType": "RECHARGE",
+            "lastStep": "WALLET_INCREASED",
+            "membershipId": "12",
+            "startedAt": "2026-11-20T00:01:00.010Z",
+            "status": "SUCCEEDED",
+            "stepCount": 5,
+            "updatedAt": "2026-11-20T00:01:00.123457Z"
+          }
+        ],
+        "nextBefore": null
+      },
       "status": 200
     },
     {
       "ask": "GET /flows?flowType=RECHARGE&status=IN_PROGRESS",
-      "body": [
-        {
-          "amount": 3000,
-          "failedStep": null,
-          "flowId": "r-3",
-          "flowType": "RECHARGE",
-          "lastStep": "RECHARGE_REQUESTED",
-          "membershipId": "12",
-          "startedAt": "2026-11-20T00:07:00Z",
-          "status": "IN_PROGRESS",
-          "stepCount": 1,
-          "updatedAt": "2026-11-20T00:07:00Z"
-        }
-      ],
+      "body": {
+        "flows": [
+          {
+            "amount": 3000,
+            "failedStep": null,
+            "flowId": "r-3",
+            "flowType": "RECHARGE",
+            "lastStep": "RECHARGE_REQUESTED",
+            "membershipId": "12",
+            "startedAt": "2026-11-20T00:07:00Z",
+            "status": "IN_PROGRESS",
+            "stepCount": 1,
+            "updatedAt": "2026-11-20T00:07:00Z"
+          }
+        ],
+        "nextBefore": null
+      },
       "status": 200
     },
     {
       "ask": "GET /flows?flowType=RECHARGE&status=SUCCEEDED",
-      "body": [
-        {
-          "amount": 3000,
-          "failedStep": null,
-          "flowId": "r-1",
-          "flowType": "RECHARGE",
-          "lastStep": "WALLET_INCREASED",
-          "membershipId": "12",
-          "startedAt": "2026-11-20T00:01:00.010Z",
-          "status": "SUCCEEDED",
-          "stepCount": 5,
-          "updatedAt": "2026-11-20T00:01:00.123457Z"
-        }
-      ],
+      "body": {
+        "flows": [
+          {
+            "amount": 3000,
+            "failedStep": null,
+            "flowId": "r-1",
+            "flowType": "RECHARGE",
+            "lastStep": "WALLET_INCREASED",
+            "membershipId": "12",
+            "startedAt": "2026-11-20T00:01:00.010Z",
+            "status": "SUCCEEDED",
+            "stepCount": 5,
+            "updatedAt": "2026-11-20T00:01:00.123457Z"
+          }
+        ],
+        "nextBefore": null
+      },
       "status": 200
     },
     {
       "ask": "GET /flows?flowType=RECHARGE&status=FAILED",
-      "body": [
-        {
-          "amount": 3000,
-          "failedStep": "MEMBERSHIP_CHECKED",
-          "flowId": "r-2",
-          "flowType": "RECHARGE",
-          "lastStep": "CHARGE_ROLLED_BACK",
-          "membershipId": "12",
-          "startedAt": "2026-11-20T00:01:59Z",
-          "status": "FAILED",
-          "stepCount": 4,
-          "updatedAt": "2026-11-20T00:02:01Z"
-        }
-      ],
+      "body": {
+        "flows": [
+          {
+            "amount": 3000,
+            "failedStep": "MEMBERSHIP_CHECKED",
+            "flowId": "r-2",
+            "flowType": "RECHARGE",
+            "lastStep": "CHARGE_ROLLED_BACK",
+            "membershipId": "12",
+            "startedAt": "2026-11-20T00:01:59Z",
+            "status": "FAILED",
+            "stepCount": 4,
+            "updatedAt": "2026-11-20T00:02:01Z"
+          }
+        ],
+        "nextBefore": null
+      },
       "status": 200
     },
     {
       "ask": "GET /flows?flowType=REMITTANCE",
-      "body": [
-        {
-          "amount": 3000,
-          "failedStep": null,
-          "flowId": "m-2",
-          "flowType": "REMITTANCE",
-          "lastStep": "RECEIVER_CREDITED",
-          "membershipId": "12",
-          "startedAt": "2026-11-20T00:08:00Z",
-          "status": "SUCCEEDED",
-          "stepCount": 3,
-          "updatedAt": "2026-11-20T00:08:02Z"
-        },
-        {
-          "amount": 3000,
-          "failedStep": "BANK_TRANSFERRED",
-          "flowId": "m-1",
-          "flowType": "REMITTANCE",
-          "lastStep": "SENDER_REFUNDED",
-          "membershipId": "12",
-          "startedAt": "2026-11-20T00:03:00Z",
-          "status": "FAILED",
-          "stepCount": 4,
-          "updatedAt": "2026-11-20T00:03:01Z"
-        }
-      ],
+      "body": {
+        "flows": [
+          {
+            "amount": 3000,
+            "failedStep": null,
+            "flowId": "m-2",
+            "flowType": "REMITTANCE",
+            "lastStep": "RECEIVER_CREDITED",
+            "membershipId": "12",
+            "startedAt": "2026-11-20T00:08:00Z",
+            "status": "SUCCEEDED",
+            "stepCount": 3,
+            "updatedAt": "2026-11-20T00:08:02Z"
+          },
+          {
+            "amount": 3000,
+            "failedStep": "BANK_TRANSFERRED",
+            "flowId": "m-1",
+            "flowType": "REMITTANCE",
+            "lastStep": "SENDER_REFUNDED",
+            "membershipId": "12",
+            "startedAt": "2026-11-20T00:03:00Z",
+            "status": "FAILED",
+            "stepCount": 4,
+            "updatedAt": "2026-11-20T00:03:01Z"
+          }
+        ],
+        "nextBefore": null
+      },
       "status": 200
     },
     {
       "ask": "GET /flows?flowType=REMITTANCE&status=IN_PROGRESS",
-      "body": [],
+      "body": {
+        "flows": [],
+        "nextBefore": null
+      },
       "status": 200
     },
     {
       "ask": "GET /flows?flowType=REMITTANCE&status=SUCCEEDED",
-      "body": [
-        {
-          "amount": 3000,
-          "failedStep": null,
-          "flowId": "m-2",
-          "flowType": "REMITTANCE",
-          "lastStep": "RECEIVER_CREDITED",
-          "membershipId": "12",
-          "startedAt": "2026-11-20T00:08:00Z",
-          "status": "SUCCEEDED",
-          "stepCount": 3,
-          "updatedAt": "2026-11-20T00:08:02Z"
-        }
-      ],
+      "body": {
+        "flows": [
+          {
+            "amount": 3000,
+            "failedStep": null,
+            "flowId": "m-2",
+            "flowType": "REMITTANCE",
+            "lastStep": "RECEIVER_CREDITED",
+            "membershipId": "12",
+            "startedAt": "2026-11-20T00:08:00Z",
+            "status": "SUCCEEDED",
+            "stepCount": 3,
+            "updatedAt": "2026-11-20T00:08:02Z"
+          }
+        ],
+        "nextBefore": null
+      },
       "status": 200
     },
     {
       "ask": "GET /flows?flowType=REMITTANCE&status=FAILED",
-      "body": [
-        {
-          "amount": 3000,
-          "failedStep": "BANK_TRANSFERRED",
-          "flowId": "m-1",
-          "flowType": "REMITTANCE",
-          "lastStep": "SENDER_REFUNDED",
-          "membershipId": "12",
-          "startedAt": "2026-11-20T00:03:00Z",
-          "status": "FAILED",
-          "stepCount": 4,
-          "updatedAt": "2026-11-20T00:03:01Z"
-        }
-      ],
+      "body": {
+        "flows": [
+          {
+            "amount": 3000,
+            "failedStep": "BANK_TRANSFERRED",
+            "flowId": "m-1",
+            "flowType": "REMITTANCE",
+            "lastStep": "SENDER_REFUNDED",
+            "membershipId": "12",
+            "startedAt": "2026-11-20T00:03:00Z",
+            "status": "FAILED",
+            "stepCount": 4,
+            "updatedAt": "2026-11-20T00:03:01Z"
+          }
+        ],
+        "nextBefore": null
+      },
       "status": 200
     },
     {
       "ask": "GET /flows?flowType=PAYMENT",
-      "body": [
-        {
-          "amount": -5,
-          "failedStep": "PAYMENT_REQUESTED",
-          "flowId": "p-2",
-          "flowType": "PAYMENT",
-          "lastStep": "PAYER_DEBITED",
-          "membershipId": "12",
-          "startedAt": "2026-11-20T00:06:00.100Z",
-          "status": "FAILED",
-          "stepCount": 2,
-          "updatedAt": "2026-11-20T00:06:01Z"
-        },
-        {
-          "amount": 3000,
-          "failedStep": null,
-          "flowId": "p-1",
-          "flowType": "PAYMENT",
-          "lastStep": "PAYER_DEBITED",
-          "membershipId": "12",
-          "startedAt": "2026-11-20T00:04:00Z",
-          "status": "SUCCEEDED",
-          "stepCount": 2,
-          "updatedAt": "2026-11-20T00:04:30Z"
-        }
-      ],
+      "body": {
+        "flows": [
+          {
+            "amount": -5,
+            "failedStep": "PAYMENT_REQUESTED",
+            "flowId": "p-2",
+            "flowType": "PAYMENT",
+            "lastStep": "PAYER_DEBITED",
+            "membershipId": "12",
+            "startedAt": "2026-11-20T00:06:00.100Z",
+            "status": "FAILED",
+            "stepCount": 2,
+            "updatedAt": "2026-11-20T00:06:01Z"
+          },
+          {
+            "amount": 3000,
+            "failedStep": null,
+            "flowId": "p-1",
+            "flowType": "PAYMENT",
+            "lastStep": "PAYER_DEBITED",
+            "membershipId": "12",
+            "startedAt": "2026-11-20T00:04:00Z",
+            "status": "SUCCEEDED",
+            "stepCount": 2,
+            "updatedAt": "2026-11-20T00:04:30Z"
+          }
+        ],
+        "nextBefore": null
+      },
       "status": 200
     },
     {
       "ask": "GET /flows?flowType=PAYMENT&status=IN_PROGRESS",
-      "body": [],
+      "body": {
+        "flows": [],
+        "nextBefore": null
+      },
       "status": 200
     },
     {
       "ask": "GET /flows?flowType=PAYMENT&status=SUCCEEDED",
-      "body": [
-        {
-          "amount": 3000,
-          "failedStep": null,
-          "flowId": "p-1",
-          "flowType": "PAYMENT",
-          "lastStep": "PAYER_DEBITED",
-          "membershipId": "12",
-          "startedAt": "2026-11-20T00:04:00Z",
-          "status": "SUCCEEDED",
-          "stepCount": 2,
-          "updatedAt": "2026-11-20T00:04:30Z"
-        }
-      ],
+      "body": {
+        "flows": [
+          {
+            "amount": 3000,
+            "failedStep": null,
+            "flowId": "p-1",
+            "flowType": "PAYMENT",
+            "lastStep": "PAYER_DEBITED",
+            "membershipId": "12",
+            "startedAt": "2026-11-20T00:04:00Z",
+            "status": "SUCCEEDED",
+            "stepCount": 2,
+            "updatedAt": "2026-11-20T00:04:30Z"
+          }
+        ],
+        "nextBefore": null
+      },
       "status": 200
     },
     {
       "ask": "GET /flows?flowType=PAYMENT&status=FAILED",
-      "body": [
-        {
-          "amount": -5,
-          "failedStep": "PAYMENT_REQUESTED",
-          "flowId": "p-2",
-          "flowType": "PAYMENT",
-          "lastStep": "PAYER_DEBITED",
-          "membershipId": "12",
-          "startedAt": "2026-11-20T00:06:00.100Z",
-          "status": "FAILED",
-          "stepCount": 2,
-          "updatedAt": "2026-11-20T00:06:01Z"
-        }
-      ],
+      "body": {
+        "flows": [
+          {
+            "amount": -5,
+            "failedStep": "PAYMENT_REQUESTED",
+            "flowId": "p-2",
+            "flowType": "PAYMENT",
+            "lastStep": "PAYER_DEBITED",
+            "membershipId": "12",
+            "startedAt": "2026-11-20T00:06:00.100Z",
+            "status": "FAILED",
+            "stepCount": 2,
+            "updatedAt": "2026-11-20T00:06:01Z"
+          }
+        ],
+        "nextBefore": null
+      },
       "status": 200
     },
     {
       "ask": "GET /flows?flowType=SETTLEMENT",
-      "body": [
-        {
-          "amount": 3000,
-          "failedStep": null,
-          "flowId": "s-2",
-          "flowType": "SETTLEMENT",
-          "lastStep": "PAYMENT_SETTLED",
-          "membershipId": "12",
-          "startedAt": "2026-11-20T00:10:00Z",
-          "status": "SUCCEEDED",
-          "stepCount": 3,
-          "updatedAt": "2026-11-20T00:10:02Z"
-        },
-        {
-          "amount": null,
-          "failedStep": null,
-          "flowId": "settlement Überweisung € 1",
-          "flowType": "SETTLEMENT",
-          "lastStep": "MERCHANT_PAID_OUT",
-          "membershipId": null,
-          "startedAt": "2026-11-20T00:05:00Z",
-          "status": "IN_PROGRESS",
-          "stepCount": 2,
-          "updatedAt": "2026-11-20T00:05:00.000001Z"
-        }
-      ],
+      "body": {
+        "flows": [
+          {
+            "amount": 3000,
+            "failedStep": null,
+            "flowId": "s-2",
+            "flowType": "SETTLEMENT",
+            "lastStep": "PAYMENT_SETTLED",
+            "membershipId": "12",
+            "startedAt": "2026-11-20T00:10:00Z",
+            "status": "SUCCEEDED",
+            "stepCount": 3,
+            "updatedAt": "2026-11-20T00:10:02Z"
+          },
+          {
+            "amount": null,
+            "failedStep": null,
+            "flowId": "settlement Überweisung € 1",
+            "flowType": "SETTLEMENT",
+            "lastStep": "MERCHANT_PAID_OUT",
+            "membershipId": null,
+            "startedAt": "2026-11-20T00:05:00Z",
+            "status": "IN_PROGRESS",
+            "stepCount": 2,
+            "updatedAt": "2026-11-20T00:05:00.000001Z"
+          }
+        ],
+        "nextBefore": null
+      },
       "status": 200
     },
     {
       "ask": "GET /flows?flowType=SETTLEMENT&status=IN_PROGRESS",
-      "body": [
-        {
-          "amount": null,
-          "failedStep": null,
-          "flowId": "settlement Überweisung € 1",
-          "flowType": "SETTLEMENT",
-          "lastStep": "MERCHANT_PAID_OUT",
-          "membershipId": null,
-          "startedAt": "2026-11-20T00:05:00Z",
-          "status": "IN_PROGRESS",
-          "stepCount": 2,
-          "updatedAt": "2026-11-20T00:05:00.000001Z"
-        }
-      ],
+      "body": {
+        "flows": [
+          {
+            "amount": null,
+            "failedStep": null,
+            "flowId": "settlement Überweisung € 1",
+            "flowType": "SETTLEMENT",
+            "lastStep": "MERCHANT_PAID_OUT",
+            "membershipId": null,
+            "startedAt": "2026-11-20T00:05:00Z",
+            "status": "IN_PROGRESS",
+            "stepCount": 2,
+            "updatedAt": "2026-11-20T00:05:00.000001Z"
+          }
+        ],
+        "nextBefore": null
+      },
       "status": 200
     },
     {
       "ask": "GET /flows?flowType=SETTLEMENT&status=SUCCEEDED",
-      "body": [
-        {
-          "amount": 3000,
-          "failedStep": null,
-          "flowId": "s-2",
-          "flowType": "SETTLEMENT",
-          "lastStep": "PAYMENT_SETTLED",
-          "membershipId": "12",
-          "startedAt": "2026-11-20T00:10:00Z",
-          "status": "SUCCEEDED",
-          "stepCount": 3,
-          "updatedAt": "2026-11-20T00:10:02Z"
-        }
-      ],
+      "body": {
+        "flows": [
+          {
+            "amount": 3000,
+            "failedStep": null,
+            "flowId": "s-2",
+            "flowType": "SETTLEMENT",
+            "lastStep": "PAYMENT_SETTLED",
+            "membershipId": "12",
+            "startedAt": "2026-11-20T00:10:00Z",
+            "status": "SUCCEEDED",
+            "stepCount": 3,
+            "updatedAt": "2026-11-20T00:10:02Z"
+          }
+        ],
+        "nextBefore": null
+      },
       "status": 200
     },
     {
       "ask": "GET /flows?flowType=SETTLEMENT&status=FAILED",
-      "body": [],
+      "body": {
+        "flows": [],
+        "nextBefore": null
+      },
       "status": 200
     },
     {
@@ -1063,32 +1123,35 @@
     },
     {
       "ask": "GET /flows?flowType=PAYMENT&unknown=1",
-      "body": [
-        {
-          "amount": -5,
-          "failedStep": "PAYMENT_REQUESTED",
-          "flowId": "p-2",
-          "flowType": "PAYMENT",
-          "lastStep": "PAYER_DEBITED",
-          "membershipId": "12",
-          "startedAt": "2026-11-20T00:06:00.100Z",
-          "status": "FAILED",
-          "stepCount": 2,
-          "updatedAt": "2026-11-20T00:06:01Z"
-        },
-        {
-          "amount": 3000,
-          "failedStep": null,
-          "flowId": "p-1",
-          "flowType": "PAYMENT",
-          "lastStep": "PAYER_DEBITED",
-          "membershipId": "12",
-          "startedAt": "2026-11-20T00:04:00Z",
-          "status": "SUCCEEDED",
-          "stepCount": 2,
-          "updatedAt": "2026-11-20T00:04:30Z"
-        }
-      ],
+      "body": {
+        "flows": [
+          {
+            "amount": -5,
+            "failedStep": "PAYMENT_REQUESTED",
+            "flowId": "p-2",
+            "flowType": "PAYMENT",
+            "lastStep": "PAYER_DEBITED",
+            "membershipId": "12",
+            "startedAt": "2026-11-20T00:06:00.100Z",
+            "status": "FAILED",
+            "stepCount": 2,
+            "updatedAt": "2026-11-20T00:06:01Z"
+          },
+          {
+            "amount": 3000,
+            "failedStep": null,
+            "flowId": "p-1",
+            "flowType": "PAYMENT",
+            "lastStep": "PAYER_DEBITED",
+            "membershipId": "12",
+            "startedAt": "2026-11-20T00:04:00Z",
+            "status": "SUCCEEDED",
+            "stepCount": 2,
+            "updatedAt": "2026-11-20T00:04:30Z"
+          }
+        ],
+        "nextBefore": null
+      },
       "status": 200
     },
     {
@@ -1101,116 +1164,119 @@
     },
     {
       "ask": "GET /flows?flowtype=TRANSFER",
-      "body": [
-        {
-          "amount": 3000,
-          "failedStep": null,
-          "flowId": "s-2",
-          "flowType": "SETTLEMENT",
-          "lastStep": "PAYMENT_SETTLED",
-          "membershipId": "12",
-          "startedAt": "2026-11-20T00:10:00Z",
-          "status": "SUCCEEDED",
-          "stepCount": 3,
-          "updatedAt": "2026-11-20T00:10:02Z"
-        },
-        {
-          "amount": 3000,
-          "failedStep": null,
-          "flowId": "m-2",
-          "flowType": "REMITTANCE",
-          "lastStep": "RECEIVER_CREDITED",
-          "membershipId": "12",
-          "startedAt": "2026-11-20T00:08:00Z",
-          "status": "SUCCEEDED",
-          "stepCount": 3,
-          "updatedAt": "2026-11-20T00:08:02Z"
-        },
-        {
-          "amount": 3000,
-          "failedStep": null,
-          "flowId": "r-3",
-          "flowType": "RECHARGE",
-          "lastStep": "RECHARGE_REQUESTED",
-          "membershipId": "12",
-          "startedAt": "2026-11-20T00:07:00Z",
-          "status": "IN_PROGRESS",
-          "stepCount": 1,
-          "updatedAt": "2026-11-20T00:07:00Z"
-        },
-        {
-          "amount": -5,
-          "failedStep": "PAYMENT_REQUESTED",
-          "flowId": "p-2",
-          "flowType": "PAYMENT",
-          "lastStep": "PAYER_DEBITED",
-          "membershipId": "12",
-          "startedAt": "2026-11-20T00:06:00.100Z",
-          "status": "FAILED",
-          "stepCount": 2,
-          "updatedAt": "2026-11-20T00:06:01Z"
-        },
-        {
-          "amount": null,
-          "failedStep": null,
-          "flowId": "settlement Überweisung € 1",
-          "flowType": "SETTLEMENT",
-          "lastStep": "MERCHANT_PAID_OUT",
-          "membershipId": null,
-          "startedAt": "2026-11-20T00:05:00Z",
-          "status": "IN_PROGRESS",
-          "stepCount": 2,
-          "updatedAt": "2026-11-20T00:05:00.000001Z"
-        },
-        {
-          "amount": 3000,
-          "failedStep": null,
-          "flowId": "p-1",
-          "flowType": "PAYMENT",
-          "lastStep": "PAYER_DEBITED",
-          "membershipId": "12",
-          "startedAt": "2026-11-20T00:04:00Z",
-          "status": "SUCCEEDED",
-          "stepCount": 2,
-          "updatedAt": "2026-11-20T00:04:30Z"
-        },
-        {
-          "amount": 3000,
-          "failedStep": "BANK_TRANSFERRED",
-          "flowId": "m-1",
-          "flowType": "REMITTANCE",
-          "lastStep": "SENDER_REFUNDED",
-          "membershipId": "12",
-          "startedAt": "2026-11-20T00:03:00Z",
-          "status": "FAILED",
-          "stepCount": 4,
-          "updatedAt": "2026-11-20T00:03:01Z"
-        },
-        {
-          "amount": 3000,
-          "failedStep": "MEMBERSHIP_CHECKED",
-          "flowId": "r-2",
-          "flowType": "RECHARGE",
-          "lastStep": "CHARGE_ROLLED_BACK",
-          "membershipId": "12",
-          "startedAt": "2026-11-20T00:01:59Z",
-          "status": "FAILED",
-          "stepCount": 4,
-          "updatedAt": "2026-11-20T00:02:01Z"
-        },
-        {
-          "amount": 3000,
-          "failedStep": null,
-          "flowId": "r-1",
-          "flowType": "RECHARGE",
-          "lastStep": "WALLET_INCREASED",
-          "membershipId": "12",
-          "startedAt": "2026-11-20T00:01:00.010Z",
-          "status": "SUCCEEDED",
-          "stepCount": 5,
-          "updatedAt": "2026-11-20T00:01:00.123457Z"
-        }
-      ],
+      "body": {
+        "flows": [
+          {
+            "amount": 3000,
+            "failedStep": null,
+            "flowId": "s-2",
+            "flowType": "SETTLEMENT",
+            "lastStep": "PAYMENT_SETTLED",
+            "membershipId": "12",
+            "startedAt": "2026-11-20T00:10:00Z",
+            "status": "SUCCEEDED",
+            "stepCount": 3,
+            "updatedAt": "2026-11-20T00:10:02Z"
+          },
+          {
+            "amount": 3000,
+            "failedStep": null,
+            "flowId": "m-2",
+            "flowType": "REMITTANCE",
+            "lastStep": "RECEIVER_CREDITED",
+            "membershipId": "12",
+            "startedAt": "2026-11-20T00:08:00Z",
+            "status": "SUCCEEDED",
+            "stepCount": 3,
+            "updatedAt": "2026-11-20T00:08:02Z"
+          },
+          {
+            "amount": 3000,
+            "failedStep": null,
+            "flowId": "r-3",
+            "flowType": "RECHARGE",
+            "lastStep": "RECHARGE_REQUESTED",
+            "membershipId": "12",
+            "startedAt": "2026-11-20T00:07:00Z",
+            "status": "IN_PROGRESS",
+            "stepCount": 1,
+            "updatedAt": "2026-11-20T00:07:00Z"
+          },
+          {
+            "amount": -5,
+            "failedStep": "PAYMENT_REQUESTED",
+            "flowId": "p-2",
+            "flowType": "PAYMENT",
+            "lastStep": "PAYER_DEBITED",
+            "membershipId": "12",
+            "startedAt": "2026-11-20T00:06:00.100Z",
+            "status": "FAILED",
+            "stepCount": 2,
+            "updatedAt": "2026-11-20T00:06:01Z"
+          },
+          {
+            "amount": null,
+            "failedStep": null,
+            "flowId": "settlement Überweisung € 1",
+            "flowType": "SETTLEMENT",
+            "lastStep": "MERCHANT_PAID_OUT",
+            "membershipId": null,
+            "startedAt": "2026-11-20T00:05:00Z",
+            "status": "IN_PROGRESS",
+            "stepCount": 2,
+            "updatedAt": "2026-11-20T00:05:00.000001Z"
+          },
+          {
+            "amount": 3000,
+            "failedStep": null,
+            "flowId": "p-1",
+            "flowType": "PAYMENT",
+            "lastStep": "PAYER_DEBITED",
+            "membershipId": "12",
+            "startedAt": "2026-11-20T00:04:00Z",
+            "status": "SUCCEEDED",
+            "stepCount": 2,
+            "updatedAt": "2026-11-20T00:04:30Z"
+          },
+          {
+            "amount": 3000,
+            "failedStep": "BANK_TRANSFERRED",
+            "flowId": "m-1",
+            "flowType": "REMITTANCE",
+            "lastStep": "SENDER_REFUNDED",
+            "membershipId": "12",
+            "startedAt": "2026-11-20T00:03:00Z",
+            "status": "FAILED",
+            "stepCount": 4,
+            "updatedAt": "2026-11-20T00:03:01Z"
+          },
+          {
+            "amount": 3000,
+            "failedStep": "MEMBERSHIP_CHECKED",
+            "flowId": "r-2",
+            "flowType": "RECHARGE",
+            "lastStep": "CHARGE_ROLLED_BACK",
+            "membershipId": "12",
+            "startedAt": "2026-11-20T00:01:59Z",
+            "status": "FAILED",
+            "stepCount": 4,
+            "updatedAt": "2026-11-20T00:02:01Z"
+          },
+          {
+            "amount": 3000,
+            "failedStep": null,
+            "flowId": "r-1",
+            "flowType": "RECHARGE",
+            "lastStep": "WALLET_INCREASED",
+            "membershipId": "12",
+            "startedAt": "2026-11-20T00:01:00.010Z",
+            "status": "SUCCEEDED",
+            "stepCount": 5,
+            "updatedAt": "2026-11-20T00:01:00.123457Z"
+          }
+        ],
+        "nextBefore": null
+      },
       "status": 200
     },
     {
@@ -1637,404 +1703,464 @@
     },
     {
       "ask": "GET /flows",
-      "body": [
-        {
-          "amount": -5,
-          "failedStep": "PAYMENT_REQUESTED",
-          "flowId": "p-2",
-          "flowType": "PAYMENT",
-          "lastStep": "PAYER_DEBITED",
-          "membershipId": "12",
-          "startedAt": "2026-11-20T00:06:00.100Z",
-          "status": "FAILED",
-          "stepCount": 2,
-          "updatedAt": "2026-11-20T00:06:01Z"
-        },
-        {
-          "amount": null,
-          "failedStep": null,
-          "flowId": "settlement Überweisung € 1",
-          "flowType": "SETTLEMENT",
-          "lastStep": "MERCHANT_PAID_OUT",
-          "membershipId": null,
-          "startedAt": "2026-11-20T00:05:00Z",
-          "status": "IN_PROGRESS",
-          "stepCount": 2,
-          "updatedAt": "2026-11-20T00:05:00.000001Z"
-        },
-        {
-          "amount": 3000,
-          "failedStep": null,
-          "flowId": "p-1",
-          "flowType": "PAYMENT",
-          "lastStep": "PAYMENT_REQUESTED",
-          "membershipId": "12",
-          "startedAt": "2026-11-20T00:04:00Z",
-          "status": "IN_PROGRESS",
-          "stepCount": 1,
-          "updatedAt": "2026-11-20T00:04:00Z"
-        },
-        {
-          "amount": 3000,
-          "failedStep": "BANK_TRANSFERRED",
-          "flowId": "m-1",
-          "flowType": "REMITTANCE",
-          "lastStep": "SENDER_REFUNDED",
-          "membershipId": "12",
-          "startedAt": "2026-11-20T00:03:00Z",
-          "status": "FAILED",
-          "stepCount": 4,
-          "updatedAt": "2026-11-20T00:03:01Z"
-        },
-        {
-          "amount": 3000,
-          "failedStep": "MEMBERSHIP_CHECKED",
-          "flowId": "r-2",
-          "flowType": "RECHARGE",
-          "lastStep": "CHARGE_ROLLED_BACK",
-          "membershipId": "12",
-          "startedAt": "2026-11-20T00:01:59Z",
-          "status": "FAILED",
-          "stepCount": 4,
-          "updatedAt": "2026-11-20T00:02:01Z"
-        },
-        {
-          "amount": 3000,
-          "failedStep": null,
-          "flowId": "r-1",
-          "flowType": "RECHARGE",
-          "lastStep": "WALLET_INCREASED",
-          "membershipId": "12",
-          "startedAt": "2026-11-20T00:01:00.010Z",
-          "status": "SUCCEEDED",
-          "stepCount": 5,
-          "updatedAt": "2026-11-20T00:01:00.123457Z"
-        }
-      ],
+      "body": {
+        "flows": [
+          {
+            "amount": -5,
+            "failedStep": "PAYMENT_REQUESTED",
+            "flowId": "p-2",
+            "flowType": "PAYMENT",
+            "lastStep": "PAYER_DEBITED",
+            "membershipId": "12",
+            "startedAt": "2026-11-20T00:06:00.100Z",
+            "status": "FAILED",
+            "stepCount": 2,
+            "updatedAt": "2026-11-20T00:06:01Z"
+          },
+          {
+            "amount": null,
+            "failedStep": null,
+            "flowId": "settlement Überweisung € 1",
+            "flowType": "SETTLEMENT",
+            "lastStep": "MERCHANT_PAID_OUT",
+            "membershipId": null,
+            "startedAt": "2026-11-20T00:05:00Z",
+            "status": "IN_PROGRESS",
+            "stepCount": 2,
+            "updatedAt": "2026-11-20T00:05:00.000001Z"
+          },
+          {
+            "amount": 3000,
+            "failedStep": null,
+            "flowId": "p-1",
+            "flowType": "PAYMENT",
+            "lastStep": "PAYMENT_REQUESTED",
+            "membershipId": "12",
+            "startedAt": "2026-11-20T00:04:00Z",
+            "status": "IN_PROGRESS",
+            "stepCount": 1,
+            "updatedAt": "2026-11-20T00:04:00Z"
+          },
+          {
+            "amount": 3000,
+            "failedStep": "BANK_TRANSFERRED",
+            "flowId": "m-1",
+            "flowType": "REMITTANCE",
+            "lastStep": "SENDER_REFUNDED",
+            "membershipId": "12",
+            "startedAt": "2026-11-20T00:03:00Z",
+            "status": "FAILED",
+            "stepCount": 4,
+            "updatedAt": "2026-11-20T00:03:01Z"
+          },
+          {
+            "amount": 3000,
+            "failedStep": "MEMBERSHIP_CHECKED",
+            "flowId": "r-2",
+            "flowType": "RECHARGE",
+            "lastStep": "CHARGE_ROLLED_BACK",
+            "membershipId": "12",
+            "startedAt": "2026-11-20T00:01:59Z",
+            "status": "FAILED",
+            "stepCount": 4,
+            "updatedAt": "2026-11-20T00:02:01Z"
+          },
+          {
+            "amount": 3000,
+            "failedStep": null,
+            "flowId": "r-1",
+            "flowType": "RECHARGE",
+            "lastStep": "WALLET_INCREASED",
+            "membershipId": "12",
+            "startedAt": "2026-11-20T00:01:00.010Z",
+            "status": "SUCCEEDED",
+            "stepCount": 5,
+            "updatedAt": "2026-11-20T00:01:00.123457Z"
+          }
+        ],
+        "nextBefore": null
+      },
       "status": 200
     },
     {
       "ask": "GET /flows?status=IN_PROGRESS",
-      "body": [
-        {
-          "amount": null,
-          "failedStep": null,
-          "flowId": "settlement Überweisung € 1",
-          "flowType": "SETTLEMENT",
-          "lastStep": "MERCHANT_PAID_OUT",
-          "membershipId": null,
-          "startedAt": "2026-11-20T00:05:00Z",
-          "status": "IN_PROGRESS",
-          "stepCount": 2,
-          "updatedAt": "2026-11-20T00:05:00.000001Z"
-        },
-        {
-          "amount": 3000,
-          "failedStep": null,
-          "flowId": "p-1",
-          "flowType": "PAYMENT",
-          "lastStep": "PAYMENT_REQUESTED",
-          "membershipId": "12",
-          "startedAt": "2026-11-20T00:04:00Z",
-          "status": "IN_PROGRESS",
-          "stepCount": 1,
-          "updatedAt": "2026-11-20T00:04:00Z"
-        }
-      ],
+      "body": {
+        "flows": [
+          {
+            "amount": null,
+            "failedStep": null,
+            "flowId": "settlement Überweisung € 1",
+            "flowType": "SETTLEMENT",
+            "lastStep": "MERCHANT_PAID_OUT",
+            "membershipId": null,
+            "startedAt": "2026-11-20T00:05:00Z",
+            "status": "IN_PROGRESS",
+            "stepCount": 2,
+            "updatedAt": "2026-11-20T00:05:00.000001Z"
+          },
+          {
+            "amount": 3000,
+            "failedStep": null,
+            "flowId": "p-1",
+            "flowType": "PAYMENT",
+            "lastStep": "PAYMENT_REQUESTED",
+            "membershipId": "12",
+            "startedAt": "2026-11-20T00:04:00Z",
+            "status": "IN_PROGRESS",
+            "stepCount": 1,
+            "updatedAt": "2026-11-20T00:04:00Z"
+          }
+        ],
+        "nextBefore": null
+      },
       "status": 200
     },
     {
       "ask": "GET /flows?status=SUCCEEDED",
-      "body": [
-        {
-          "amount": 3000,
-          "failedStep": null,
-          "flowId": "r-1",
-          "flowType": "RECHARGE",
-          "lastStep": "WALLET_INCREASED",
-          "membershipId": "12",
-          "startedAt": "2026-11-20T00:01:00.010Z",
-          "status": "SUCCEEDED",
-          "stepCount": 5,
-          "updatedAt": "2026-11-20T00:01:00.123457Z"
-        }
-      ],
+      "body": {
+        "flows": [
+          {
+            "amount": 3000,
+            "failedStep": null,
+            "flowId": "r-1",
+            "flowType": "RECHARGE",
+            "lastStep": "WALLET_INCREASED",
+            "membershipId": "12",
+            "startedAt": "2026-11-20T00:01:00.010Z",
+            "status": "SUCCEEDED",
+            "stepCount": 5,
+            "updatedAt": "2026-11-20T00:01:00.123457Z"
+          }
+        ],
+        "nextBefore": null
+      },
       "status": 200
     },
     {
       "ask": "GET /flows?status=FAILED",
-      "body": [
-        {
-          "amount": -5,
-          "failedStep": "PAYMENT_REQUESTED",
-          "flowId": "p-2",
-          "flowType": "PAYMENT",
-          "lastStep": "PAYER_DEBITED",
-          "membershipId": "12",
-          "startedAt": "2026-11-20T00:06:00.100Z",
-          "status": "FAILED",
-          "stepCount": 2,
-          "updatedAt": "2026-11-20T00:06:01Z"
-        },
-        {
-          "amount": 3000,
-          "failedStep": "BANK_TRANSFERRED",
-          "flowId": "m-1",
-          "flowType": "REMITTANCE",
-          "lastStep": "SENDER_REFUNDED",
-          "membershipId": "12",
-          "startedAt": "2026-11-20T00:03:00Z",
-          "status": "FAILED",
-          "stepCount": 4,
-          "updatedAt": "2026-11-20T00:03:01Z"
-        },
-        {
-          "amount": 3000,
-          "failedStep": "MEMBERSHIP_CHECKED",
-          "flowId": "r-2",
-          "flowType": "RECHARGE",
-          "lastStep": "CHARGE_ROLLED_BACK",
-          "membershipId": "12",
-          "startedAt": "2026-11-20T00:01:59Z",
-          "status": "FAILED",
-          "stepCount": 4,
-          "updatedAt": "2026-11-20T00:02:01Z"
-        }
-      ],
+      "body": {
+        "flows": [
+          {
+            "amount": -5,
+            "failedStep": "PAYMENT_REQUESTED",
+            "flowId": "p-2",
+            "flowType": "PAYMENT",
+            "lastStep": "PAYER_DEBITED",
+            "membershipId": "12",
+            "startedAt": "2026-11-20T00:06:00.100Z",
+            "status": "FAILED",
+            "stepCount": 2,
+            "updatedAt": "2026-11-20T00:06:01Z"
+          },
+          {
+            "amount": 3000,
+            "failedStep": "BANK_TRANSFERRED",
+            "flowId": "m-1",
+            "flowType": "REMITTANCE",
+            "lastStep": "SENDER_REFUNDED",
+            "membershipId": "12",
+            "startedAt": "2026-11-20T00:03:00Z",
+            "status": "FAILED",
+            "stepCount": 4,
+            "updatedAt": "2026-11-20T00:03:01Z"
+          },
+          {
+            "amount": 3000,
+            "failedStep": "MEMBERSHIP_CHECKED",
+            "flowId": "r-2",
+            "flowType": "RECHARGE",
+            "lastStep": "CHARGE_ROLLED_BACK",
+            "membershipId": "12",
+            "startedAt": "2026-11-20T00:01:59Z",
+            "status": "FAILED",
+            "stepCount": 4,
+            "updatedAt": "2026-11-20T00:02:01Z"
+          }
+        ],
+        "nextBefore": null
+      },
       "status": 200
     },
     {
       "ask": "GET /flows?flowType=RECHARGE",
-      "body": [
-        {
-          "amount": 3000,
-          "failedStep": "MEMBERSHIP_CHECKED",
-          "flowId": "r-2",
-          "flowType": "RECHARGE",
-          "lastStep": "CHARGE_ROLLED_BACK",
-          "membershipId": "12",
-          "startedAt": "2026-11-20T00:01:59Z",
-          "status": "FAILED",
-          "stepCount": 4,
-          "updatedAt": "2026-11-20T00:02:01Z"
-        },
-        {
-          "amount": 3000,
-          "failedStep": null,
-          "flowId": "r-1",
-          "flowType": "RECHARGE",
-          "lastStep": "WALLET_INCREASED",
-          "membershipId": "12",
-          "startedAt": "2026-11-20T00:01:00.010Z",
-          "status": "SUCCEEDED",
-          "stepCount": 5,
-          "updatedAt": "2026-11-20T00:01:00.123457Z"
-        }
-      ],
+      "body": {
+        "flows": [
+          {
+            "amount": 3000,
+            "failedStep": "MEMBERSHIP_CHECKED",
+            "flowId": "r-2",
+            "flowType": "RECHARGE",
+            "lastStep": "CHARGE_ROLLED_BACK",
+            "membershipId": "12",
+            "startedAt": "2026-11-20T00:01:59Z",
+            "status": "FAILED",
+            "stepCount": 4,
+            "updatedAt": "2026-11-20T00:02:01Z"
+          },
+          {
+            "amount": 3000,
+            "failedStep": null,
+            "flowId": "r-1",
+            "flowType": "RECHARGE",
+            "lastStep": "WALLET_INCREASED",
+            "membershipId": "12",
+            "startedAt": "2026-11-20T00:01:00.010Z",
+            "status": "SUCCEEDED",
+            "stepCount": 5,
+            "updatedAt": "2026-11-20T00:01:00.123457Z"
+          }
+        ],
+        "nextBefore": null
+      },
       "status": 200
     },
     {
       "ask": "GET /flows?flowType=RECHARGE&status=IN_PROGRESS",
-      "body": [],
+      "body": {
+        "flows": [],
+        "nextBefore": null
+      },
       "status": 200
     },
     {
       "ask": "GET /flows?flowType=RECHARGE&status=SUCCEEDED",
-      "body": [
-        {
-          "amount": 3000,
-          "failedStep": null,
-          "flowId": "r-1",
-          "flowType": "RECHARGE",
-          "lastStep": "WALLET_INCREASED",
-          "membershipId": "12",
-          "startedAt": "2026-11-20T00:01:00.010Z",
-          "status": "SUCCEEDED",
-          "stepCount": 5,
-          "updatedAt": "2026-11-20T00:01:00.123457Z"
-        }
-      ],
+      "body": {
+        "flows": [
+          {
+            "amount": 3000,
+            "failedStep": null,
+            "flowId": "r-1",
+            "flowType": "RECHARGE",
+            "lastStep": "WALLET_INCREASED",
+            "membershipId": "12",
+            "startedAt": "2026-11-20T00:01:00.010Z",
+            "status": "SUCCEEDED",
+            "stepCount": 5,
+            "updatedAt": "2026-11-20T00:01:00.123457Z"
+          }
+        ],
+        "nextBefore": null
+      },
       "status": 200
     },
     {
       "ask": "GET /flows?flowType=RECHARGE&status=FAILED",
-      "body": [
-        {
-          "amount": 3000,
-          "failedStep": "MEMBERSHIP_CHECKED",
-          "flowId": "r-2",
-          "flowType": "RECHARGE",
-          "lastStep": "CHARGE_ROLLED_BACK",
-          "membershipId": "12",
-          "startedAt": "2026-11-20T00:01:59Z",
-          "status": "FAILED",
-          "stepCount": 4,
-          "updatedAt": "2026-11-20T00:02:01Z"
-        }
-      ],
+      "body": {
+        "flows": [
+          {
+            "amount": 3000,
+            "failedStep": "MEMBERSHIP_CHECKED",
+            "flowId": "r-2",
+            "flowType": "RECHARGE",
+            "lastStep": "CHARGE_ROLLED_BACK",
+            "membershipId": "12",
+            "startedAt": "2026-11-20T00:01:59Z",
+            "status": "FAILED",
+            "stepCount": 4,
+            "updatedAt": "2026-11-20T00:02:01Z"
+          }
+        ],
+        "nextBefore": null
+      },
       "status": 200
     },
     {
       "ask": "GET /flows?flowType=REMITTANCE",
-      "body": [
-        {
-          "amount": 3000,
-          "failedStep": "BANK_TRANSFERRED",
-          "flowId": "m-1",
-          "flowType": "REMITTANCE",
-          "lastStep": "SENDER_REFUNDED",
-          "membershipId": "12",
-          "startedAt": "2026-11-20T00:03:00Z",
-          "status": "FAILED",
-          "stepCount": 4,
-          "updatedAt": "2026-11-20T00:03:01Z"
-        }
-      ],
+      "body": {
+        "flows": [
+          {
+            "amount": 3000,
+            "failedStep": "BANK_TRANSFERRED",
+            "flowId": "m-1",
+            "flowType": "REMITTANCE",
+            "lastStep": "SENDER_REFUNDED",
+            "membershipId": "12",
+            "startedAt": "2026-11-20T00:03:00Z",
+            "status": "FAILED",
+            "stepCount": 4,
+            "updatedAt": "2026-11-20T00:03:01Z"
+          }
+        ],
+        "nextBefore": null
+      },
       "status": 200
     },
     {
       "ask": "GET /flows?flowType=REMITTANCE&status=IN_PROGRESS",
-      "body": [],
+      "body": {
+        "flows": [],
+        "nextBefore": null
+      },
       "status": 200
     },
     {
       "ask": "GET /flows?flowType=REMITTANCE&status=SUCCEEDED",
-      "body": [],
+      "body": {
+        "flows": [],
+        "nextBefore": null
+      },
       "status": 200
     },
     {
       "ask": "GET /flows?flowType=REMITTANCE&status=FAILED",
-      "body": [
-        {
-          "amount": 3000,
-          "failedStep": "BANK_TRANSFERRED",
-          "flowId": "m-1",
-          "flowType": "REMITTANCE",
-          "lastStep": "SENDER_REFUNDED",
-          "membershipId": "12",
-          "startedAt": "2026-11-20T00:03:00Z",
-          "status": "FAILED",
-          "stepCount": 4,
-          "updatedAt": "2026-11-20T00:03:01Z"
-        }
-      ],
+      "body": {
+        "flows": [
+          {
+            "amount": 3000,
+            "failedStep": "BANK_TRANSFERRED",
+            "flowId": "m-1",
+            "flowType": "REMITTANCE",
+            "lastStep": "SENDER_REFUNDED",
+            "membershipId": "12",
+            "startedAt": "2026-11-20T00:03:00Z",
+            "status": "FAILED",
+            "stepCount": 4,
+            "updatedAt": "2026-11-20T00:03:01Z"
+          }
+        ],
+        "nextBefore": null
+      },
       "status": 200
     },
     {
       "ask": "GET /flows?flowType=PAYMENT",
-      "body": [
-        {
-          "amount": -5,
-          "failedStep": "PAYMENT_REQUESTED",
-          "flowId": "p-2",
-          "flowType": "PAYMENT",
-          "lastStep": "PAYER_DEBITED",
-          "membershipId": "12",
-          "startedAt": "2026-11-20T00:06:00.100Z",
-          "status": "FAILED",
-          "stepCount": 2,
-          "updatedAt": "2026-11-20T00:06:01Z"
-        },
-        {
-          "amount": 3000,
-          "failedStep": null,
-          "flowId": "p-1",
-          "flowType": "PAYMENT",
-          "lastStep": "PAYMENT_REQUESTED",
-          "membershipId": "12",
-          "startedAt": "2026-11-20T00:04:00Z",
-          "status": "IN_PROGRESS",
-          "stepCount": 1,
-          "updatedAt": "2026-11-20T00:04:00Z"
-        }
-      ],
+      "body": {
+        "flows": [
+          {
+            "amount": -5,
+            "failedStep": "PAYMENT_REQUESTED",
+            "flowId": "p-2",
+            "flowType": "PAYMENT",
+            "lastStep": "PAYER_DEBITED",
+            "membershipId": "12",
+            "startedAt": "2026-11-20T00:06:00.100Z",
+            "status": "FAILED",
+            "stepCount": 2,
+            "updatedAt": "2026-11-20T00:06:01Z"
+          },
+          {
+            "amount": 3000,
+            "failedStep": null,
+            "flowId": "p-1",
+            "flowType": "PAYMENT",
+            "lastStep": "PAYMENT_REQUESTED",
+            "membershipId": "12",
+            "startedAt": "2026-11-20T00:04:00Z",
+            "status": "IN_PROGRESS",
+            "stepCount": 1,
+            "updatedAt": "2026-11-20T00:04:00Z"
+          }
+        ],
+        "nextBefore": null
+      },
       "status": 200
     },
     {
       "ask": "GET /flows?flowType=PAYMENT&status=IN_PROGRESS",
-      "body": [
-        {
-          "amount": 3000,
-          "failedStep": null,
-          "flowId": "p-1",
-          "flowType": "PAYMENT",
-          "lastStep": "PAYMENT_REQUESTED",
-          "membershipId": "12",
-          "startedAt": "2026-11-20T00:04:00Z",
-          "status": "IN_PROGRESS",
-          "stepCount": 1,
-          "updatedAt": "2026-11-20T00:04:00Z"
-        }
-      ],
+      "body": {
+        "flows": [
+          {
+            "amount": 3000,
+            "failedStep": null,
+            "flowId": "p-1",
+            "flowType": "PAYMENT",
+            "lastStep": "PAYMENT_REQUESTED",
+            "membershipId": "12",
+            "startedAt": "2026-11-20T00:04:00Z",
+            "status": "IN_PROGRESS",
+            "stepCount": 1,
+            "updatedAt": "2026-11-20T00:04:00Z"
+          }
+        ],
+        "nextBefore": null
+      },
       "status": 200
     },
     {
       "ask": "GET /flows?flowType=PAYMENT&status=SUCCEEDED",
-      "body": [],
+      "body": {
+        "flows": [],
+        "nextBefore": null
+      },
       "status": 200
     },
     {
       "ask": "GET /flows?flowType=PAYMENT&status=FAILED",
-      "body": [
-        {
-          "amount": -5,
-          "failedStep": "PAYMENT_REQUESTED",
-          "flowId": "p-2",
-          "flowType": "PAYMENT",
-          "lastStep": "PAYER_DEBITED",
-          "membershipId": "12",
-          "startedAt": "2026-11-20T00:06:00.100Z",
-          "status": "FAILED",
-          "stepCount": 2,
-          "updatedAt": "2026-11-20T00:06:01Z"
-        }
-      ],
+      "body": {
+        "flows": [
+          {
+            "amount": -5,
+            "failedStep": "PAYMENT_REQUESTED",
+            "flowId": "p-2",
+            "flowType": "PAYMENT",
+            "lastStep": "PAYER_DEBITED",
+            "membershipId": "12",
+            "startedAt": "2026-11-20T00:06:00.100Z",
+            "status": "FAILED",
+            "stepCount": 2,
+            "updatedAt": "2026-11-20T00:06:01Z"
+          }
+        ],
+        "nextBefore": null
+      },
       "status": 200
     },
     {
       "ask": "GET /flows?flowType=SETTLEMENT",
-      "body": [
-        {
-          "amount": null,
-          "failedStep": null,
-          "flowId": "settlement Überweisung € 1",
-          "flowType": "SETTLEMENT",
-          "lastStep": "MERCHANT_PAID_OUT",
-          "membershipId": null,
-          "startedAt": "2026-11-20T00:05:00Z",
-          "status": "IN_PROGRESS",
-          "stepCount": 2,
-          "updatedAt": "2026-11-20T00:05:00.000001Z"
-        }
-      ],
+      "body": {
+        "flows": [
+          {
+            "amount": null,
+            "failedStep": null,
+            "flowId": "settlement Überweisung € 1",
+            "flowType": "SETTLEMENT",
+            "lastStep": "MERCHANT_PAID_OUT",
+            "membershipId": null,
+            "startedAt": "2026-11-20T00:05:00Z",
+            "status": "IN_PROGRESS",
+            "stepCount": 2,
+            "updatedAt": "2026-11-20T00:05:00.000001Z"
+          }
+        ],
+        "nextBefore": null
+      },
       "status": 200
     },
     {
       "ask": "GET /flows?flowType=SETTLEMENT&status=IN_PROGRESS",
-      "body": [
-        {
-          "amount": null,
-          "failedStep": null,
-          "flowId": "settlement Überweisung € 1",
-          "flowType": "SETTLEMENT",
-          "lastStep": "MERCHANT_PAID_OUT",
-          "membershipId": null,
-          "startedAt": "2026-11-20T00:05:00Z",
-          "status": "IN_PROGRESS",
-          "stepCount": 2,
-          "updatedAt": "2026-11-20T00:05:00.000001Z"
-        }
-      ],
+      "body": {
+        "flows": [
+          {
+            "amount": null,
+            "failedStep": null,
+            "flowId": "settlement Überweisung € 1",
+            "flowType": "SETTLEMENT",
+            "lastStep": "MERCHANT_PAID_OUT",
+            "membershipId": null,
+            "startedAt": "2026-11-20T00:05:00Z",
+            "status": "IN_PROGRESS",
+            "stepCount": 2,
+            "updatedAt": "2026-11-20T00:05:00.000001Z"
+          }
+        ],
+        "nextBefore": null
+      },
       "status": 200
     },
     {
       "ask": "GET /flows?flowType=SETTLEMENT&status=SUCCEEDED",
-      "body": [],
+      "body": {
+        "flows": [],
+        "nextBefore": null
+      },
       "status": 200
     },
     {
       "ask": "GET /flows?flowType=SETTLEMENT&status=FAILED",
-      "body": [],
+      "body": {
+        "flows": [],
+        "nextBefore": null
+      },
       "status": 200
     },
     {
@@ -2103,32 +2229,35 @@
     },
     {
       "ask": "GET /flows?flowType=PAYMENT&unknown=1",
-      "body": [
-        {
-          "amount": -5,
-          "failedStep": "PAYMENT_REQUESTED",
-          "flowId": "p-2",
-          "flowType": "PAYMENT",
-          "lastStep": "PAYER_DEBITED",
-          "membershipId": "12",
-          "startedAt": "2026-11-20T00:06:00.100Z",
-          "status": "FAILED",
-          "stepCount": 2,
-          "updatedAt": "2026-11-20T00:06:01Z"
-        },
-        {
-          "amount": 3000,
-          "failedStep": null,
-          "flowId": "p-1",
-          "flowType": "PAYMENT",
-          "lastStep": "PAYMENT_REQUESTED",
-          "membershipId": "12",
-          "startedAt": "2026-11-20T00:04:00Z",
-          "status": "IN_PROGRESS",
-          "stepCount": 1,
-          "updatedAt": "2026-11-20T00:04:00Z"
-        }
-      ],
+      "body": {
+        "flows": [
+          {
+            "amount": -5,
+            "failedStep": "PAYMENT_REQUESTED",
+            "flowId": "p-2",
+            "flowType": "PAYMENT",
+            "lastStep": "PAYER_DEBITED",
+            "membershipId": "12",
+            "startedAt": "2026-11-20T00:06:00.100Z",
+            "status": "FAILED",
+            "stepCount": 2,
+            "updatedAt": "2026-11-20T00:06:01Z"
+          },
+          {
+            "amount": 3000,
+            "failedStep": null,
+            "flowId": "p-1",
+            "flowType": "PAYMENT",
+            "lastStep": "PAYMENT_REQUESTED",
+            "membershipId": "12",
+            "startedAt": "2026-11-20T00:04:00Z",
+            "status": "IN_PROGRESS",
+            "stepCount": 1,
+            "updatedAt": "2026-11-20T00:04:00Z"
+          }
+        ],
+        "nextBefore": null
+      },
       "status": 200
     },
     {
@@ -2141,80 +2270,83 @@
     },
     {
       "ask": "GET /flows?flowtype=TRANSFER",
-      "body": [
-        {
-          "amount": -5,
-          "failedStep": "PAYMENT_REQUESTED",
-          "flowId": "p-2",
-          "flowType": "PAYMENT",
-          "lastStep": "PAYER_DEBITED",
-          "membershipId": "12",
-          "startedAt": "2026-11-20T00:06:00.100Z",
-          "status": "FAILED",
-          "stepCount": 2,
-          "updatedAt": "2026-11-20T00:06:01Z"
-        },
-        {
-          "amount": null,
-          "failedStep": null,
-          "flowId": "settlement Überweisung € 1",
-          "flowType": "SETTLEMENT",
-          "lastStep": "MERCHANT_PAID_OUT",
-          "membershipId": null,
-          "startedAt": "2026-11-20T00:05:00Z",
-          "status": "IN_PROGRESS",
-          "stepCount": 2,
-          "updatedAt": "2026-11-20T00:05:00.000001Z"
-        },
-        {
-          "amount": 3000,
-          "failedStep": null,
-          "flowId": "p-1",
-          "flowType": "PAYMENT",
-          "lastStep": "PAYMENT_REQUESTED",
-          "membershipId": "12",
-          "startedAt": "2026-11-20T00:04:00Z",
-          "status": "IN_PROGRESS",
-          "stepCount": 1,
-          "updatedAt": "2026-11-20T00:04:00Z"
-        },
-        {
-          "amount": 3000,
-          "failedStep": "BANK_TRANSFERRED",
-          "flowId": "m-1",
-          "flowType": "REMITTANCE",
-          "lastStep": "SENDER_REFUNDED",
-          "membershipId": "12",
-          "startedAt": "2026-11-20T00:03:00Z",
-          "status": "FAILED",
-          "stepCount": 4,
-          "updatedAt": "2026-11-20T00:03:01Z"
-        },
-        {
-          "amount": 3000,
-          "failedStep": "MEMBERSHIP_CHECKED",
-          "flowId": "r-2",
-          "flowType": "RECHARGE",
-          "lastStep": "CHARGE_ROLLED_BACK",
-          "membershipId": "12",
-          "startedAt": "2026-11-20T00:01:59Z",
-          "status": "FAILED",
-          "stepCount": 4,
-          "updatedAt": "2026-11-20T00:02:01Z"
-        },
-        {
-          "amount": 3000,
-          "failedStep": null,
-          "flowId": "r-1",
-          "flowType": "RECHARGE",
-          "lastStep": "WALLET_INCREASED",
-          "membershipId": "12",
-          "startedAt": "2026-11-20T00:01:00.010Z",
-          "status": "SUCCEEDED",
-          "stepCount": 5,
-          "updatedAt": "2026-11-20T00:01:00.123457Z"
-        }
-      ],
+      "body": {
+        "flows": [
+          {
+            "amount": -5,
+            "failedStep": "PAYMENT_REQUESTED",
+            "flowId": "p-2",
+            "flowType": "PAYMENT",
+            "lastStep": "PAYER_DEBITED",
+            "membershipId": "12",
+            "startedAt": "2026-11-20T00:06:00.100Z",
+            "status": "FAILED",
+            "stepCount": 2,
+            "updatedAt": "2026-11-20T00:06:01Z"
+          },
+          {
+            "amount": null,
+            "failedStep": null,
+            "flowId": "settlement Überweisung € 1",
+            "flowType": "SETTLEMENT",
+            "lastStep": "MERCHANT_PAID_OUT",
+            "membershipId": null,
+            "startedAt": "2026-11-20T00:05:00Z",
+            "status": "IN_PROGRESS",
+            "stepCount": 2,
+            "updatedAt": "2026-11-20T00:05:00.000001Z"
+          },
+          {
+            "amount": 3000,
+            "failedStep": null,
+            "flowId": "p-1",
+            "flowType": "PAYMENT",
+            "lastStep": "PAYMENT_REQUESTED",
+            "membershipId": "12",
+            "startedAt": "2026-11-20T00:04:00Z",
+            "status": "IN_PROGRESS",
+            "stepCount": 1,
+            "updatedAt": "2026-11-20T00:04:00Z"
+          },
+          {
+            "amount": 3000,
+            "failedStep": "BANK_TRANSFERRED",
+            "flowId": "m-1",
+            "flowType": "REMITTANCE",
+            "lastStep": "SENDER_REFUNDED",
+            "membershipId": "12",
+            "startedAt": "2026-11-20T00:03:00Z",
+            "status": "FAILED",
+            "stepCount": 4,
+            "updatedAt": "2026-11-20T00:03:01Z"
+          },
+          {
+            "amount": 3000,
+            "failedStep": "MEMBERSHIP_CHECKED",
+            "flowId": "r-2",
+            "flowType": "RECHARGE",
+            "lastStep": "CHARGE_ROLLED_BACK",
+            "membershipId": "12",
+            "startedAt": "2026-11-20T00:01:59Z",
+            "status": "FAILED",
+            "stepCount": 4,
+            "updatedAt": "2026-11-20T00:02:01Z"
+          },
+          {
+            "amount": 3000,
+            "failedStep": null,
+            "flowId": "r-1",
+            "flowType": "RECHARGE",
+            "lastStep": "WALLET_INCREASED",
+            "membershipId": "12",
+            "startedAt": "2026-11-20T00:01:00.010Z",
+            "status": "SUCCEEDED",
+            "stepCount": 5,
+            "updatedAt": "2026-11-20T00:01:00.123457Z"
+          }
+        ],
+        "nextBefore": null
+      },
       "status": 200
     },
     {

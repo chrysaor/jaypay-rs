@@ -5,16 +5,20 @@ use serde_json::{Value, json};
 use support::{Payment, Postgres, id, payment};
 
 const WRITTEN: &str = include_str!("fixtures/answers.json");
-const TIMES: [&str; 5] = [
+const TIMES: [&str; 7] = [
     "approvedAt",
+    "evidenceReadAt",
+    "openedAt",
     "requestedAt",
     "stoppedAt",
     "suspendedAt",
     "timestamp",
 ];
 const A_TIME: &str = "{time}";
-const PUBLIC_ID: &str = "publicId";
-const A_PUBLIC_ID: &str = "{public id}";
+const IDS: [(&str, &str); 2] = [
+    ("incarnation", "{incarnation}"),
+    ("publicId", "{public id}"),
+];
 
 struct Ask {
     method: Method,
@@ -61,8 +65,10 @@ fn without_what_changes(value: &mut Value) {
                     *time = Value::String(A_TIME.into());
                 }
             }
-            if let Some(public_id) = fields.get_mut(PUBLIC_ID).filter(|id| id.is_string()) {
-                *public_id = Value::String(A_PUBLIC_ID.into());
+            for (name, written) in IDS {
+                if let Some(id) = fields.get_mut(name).filter(|id| id.is_string()) {
+                    *id = Value::String(written.into());
+                }
             }
             fields.values_mut().for_each(without_what_changes);
         }

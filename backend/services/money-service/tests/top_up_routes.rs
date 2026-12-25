@@ -1,10 +1,11 @@
 mod support;
 
-use jaypay_common::metrics::Metrics;
-use money_service::adapter::metrics::GaveUpGauges;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
-use support::{Money, banking::Banking, change_body, new_member, new_request_id};
+use support::{
+    Money, change_body, new_member, new_request_id,
+    old_top_ups::{self, Left},
+};
 
 const CALLER: &str = "wallet-service";
 
@@ -228,32 +229,10 @@ async fn a_step_sent_without_the_hold_it_needs_or_with_one_it_does_not_take_is_r
 }
 
 #[tokio::test]
-async fn the_steps_answer_that_they_are_not_open_until_the_switch_opens_them() {
-    let money = Money::start_with_top_ups_closed().await;
-    let (member, request_id) = (new_member(), new_request_id());
-
-    let (status, closed) = step(&money, &request_id, "credit", &top_up(&member, 3000)).await;
-
-    assert_eq!(status, StatusCode::CONFLICT, "{closed}");
-    assert_eq!(closed["error"], "TOP_UPS_NOT_OPEN");
-    assert_eq!(money.balance_of(&member).await, 0);
-    let (status, found) = asked(&money, CALLER, &request_id).await;
-    assert_eq!(status, StatusCode::NOT_FOUND, "{found}");
-}
-
-#[tokio::test]
 async fn a_top_up_the_saga_of_money_service_runs_is_left_to_that_saga() {
-    let banking = Banking::default();
-    let money = Money::start_recharging(&banking, support::TEST_TIMEOUT).await;
+    let money = Money::start().await;
     let member = money.member_with_balance(0).await;
-    let request_id = new_request_id();
-    let (status, started) = money
-        .post_json(
-            "/money/increase-eda",
-            &change_body(&request_id, &member, "700"),
-        )
-        .await;
-    assert_eq!(status, StatusCode::OK, "{started}");
+    let request_id = old_top_ups::left(&money, &member, 700, Left::Running).await;
 
     let (status, voided) = step(&money, &request_id, "void", &top_up(&member, 700)).await;
 
@@ -280,6 +259,79 @@ async fn a_top_up_the_saga_of_money_service_runs_is_left_to_that_saga() {
 }
 
 #[tokio::test]
+async fn an_old_top_up_is_closed_to_every_step_however_it_ended_and_after_its_saga_was_forgotten() {
+    let money = Money::start().await;
+    for left in Left::ENDED {
+        let member = money.member_with_balance(0).await;
+        let request_id = old_top_ups::left(&money, &member, 700, left).await;
+        let balance = money.balance_of(&member).await;
+        let lines = money
+            .count(
+                "SELECT count(*) FROM ledger_line WHERE entry_key LIKE '%' || $1",
+                &request_id,
+            )
+            .await;
+
+        for forgotten in [false, true] {
+            if forgotten {
+                sqlx::query("DELETE FROM outlast_saga WHERE id = $1")
+                    .bind(&request_id)
+                    .execute(money.owner.pool())
+                    .await
+                    .unwrap();
+            }
+            for (name, body) in [
+                ("credit", top_up(&member, 700)),
+                ("credit", top_up(&member, 800)),
+                ("void", top_up(&member, 700)),
+                ("hold", held(&member, 700, "REFUND_UNCONFIRMED")),
+                ("hold", held(&member, 700, "REFUSED_CHARGE")),
+                ("credit", held(&member, 700, "REFUND_UNCONFIRMED")),
+                ("credit", held(&member, 700, "REFUSED_CHARGE")),
+                ("release", held(&member, 700, "REFUND_UNCONFIRMED")),
+                ("release", held(&member, 700, "REFUSED_CHARGE")),
+            ] {
+                let (status, refused) = step(&money, &request_id, name, &body).await;
+                assert_eq!(
+                    status,
+                    StatusCode::CONFLICT,
+                    "{left:?} {forgotten} {name} {refused}"
+                );
+                assert_eq!(
+                    refused["error"], "TOP_UP_OPENED_ELSEWHERE",
+                    "{left:?} {forgotten} {name} {body}"
+                );
+            }
+            let (status, found) = asked(&money, CALLER, &request_id).await;
+            assert_eq!(
+                status,
+                StatusCode::NOT_FOUND,
+                "{left:?} {forgotten} {found}"
+            );
+        }
+
+        let status: String =
+            sqlx::query_scalar("SELECT status FROM wallet_change WHERE request_id = $1")
+                .bind(&request_id)
+                .fetch_one(money.database.pool())
+                .await
+                .unwrap();
+        assert_eq!(status, left.status(), "{left:?}");
+        assert_eq!(money.balance_of(&member).await, balance, "{left:?}");
+        assert_eq!(
+            money
+                .count(
+                    "SELECT count(*) FROM ledger_line WHERE entry_key LIKE '%' || $1",
+                    &request_id,
+                )
+                .await,
+            lines,
+            "{left:?}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn a_request_id_that_is_not_well_formed_is_refused_as_such() {
     let money = Money::start().await;
 
@@ -303,29 +355,6 @@ async fn marked_for_review(money: &Money, request_id: &str) -> bool {
     .unwrap()
 }
 
-async fn listed_for_review(money: &Money, request_id: &str) -> bool {
-    let (status, body) = money.get("/money/reviews").await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    body.as_array()
-        .unwrap()
-        .iter()
-        .any(|review| review["requestId"] == request_id)
-}
-
-async fn needing_review(money: &Money) -> String {
-    let metrics = Metrics::default();
-    GaveUpGauges::new(&metrics)
-        .read(money.database.pool())
-        .await
-        .unwrap();
-    metrics
-        .encode()
-        .lines()
-        .find_map(|line| line.strip_prefix("jaypay_recharges_needing_review "))
-        .unwrap()
-        .to_owned()
-}
-
 #[tokio::test]
 async fn a_refused_charge_wallet_service_held_is_not_a_review_of_money_service() {
     let money = Money::start().await;
@@ -345,7 +374,6 @@ async fn a_refused_charge_wallet_service_held_is_not_a_review_of_money_service()
         (Some("CHARGE_REFUSED_BUT_MOVED"), Some("NOW"))
     );
     assert!(!marked_for_review(&money, &request_id).await);
-    assert!(!listed_for_review(&money, &request_id).await);
 }
 
 #[tokio::test]
@@ -374,8 +402,7 @@ async fn a_refused_charge_wallet_service_held_is_credited_or_released_by_wallet_
 }
 
 #[tokio::test]
-async fn a_mark_an_earlier_build_left_on_a_top_up_of_wallet_service_neither_shows_it_nor_holds_it()
-{
+async fn a_mark_an_earlier_build_left_on_a_top_up_of_wallet_service_does_not_hold_it() {
     let money = Money::start().await;
     let member = money.member_with_balance(0).await;
     let request_id = new_request_id();
@@ -388,65 +415,10 @@ async fn a_mark_an_earlier_build_left_on_a_top_up_of_wallet_service_neither_show
         .await
         .unwrap();
 
-    assert!(!listed_for_review(&money, &request_id).await);
-    assert_eq!(needing_review(&money).await, "0.0");
-    for action in ["CHARGED", "REFUNDED"] {
-        let request = money
-            .client()
-            .post(format!(
-                "{}/money/reviews/{request_id}/resolve",
-                money.service
-            ))
-            .header("x-jaypay-staff", "operator-kim")
-            .json(&json!({
-                "outcome": action,
-                "reasonCode": "SYSTEM_FAULT",
-                "reference": "CASE-1",
-                "reason": "The statement of the bank"
-            }));
-        let (status, refused) = money.send(request).await;
-        assert_eq!(status, StatusCode::CONFLICT, "{action} {refused}");
-        assert_eq!(refused["error"], "TOP_UP_OWNED_ELSEWHERE", "{action}");
-    }
     let (status, credit) = step(&money, &request_id, "credit", &body).await;
     assert_eq!(status, StatusCode::OK, "{credit}");
     assert_eq!(answered(&credit), (Some("SUCCEEDED"), Some("NOW")));
     assert_eq!(money.balance_of(&member).await, 3000);
-}
-
-#[tokio::test]
-async fn a_refused_charge_is_neither_held_nor_marked_while_the_steps_are_not_open() {
-    let money = Money::start_with_top_ups_closed().await;
-    let (member, request_id) = (new_member(), new_request_id());
-
-    let (status, closed) = step(
-        &money,
-        &request_id,
-        "hold",
-        &held(&member, 3000, "REFUSED_CHARGE"),
-    )
-    .await;
-
-    assert_eq!(status, StatusCode::CONFLICT, "{closed}");
-    assert_eq!(closed["error"], "TOP_UPS_NOT_OPEN");
-    assert_eq!(
-        money
-            .count(
-                "SELECT count(*) FROM wallet_change WHERE request_id = $1",
-                &request_id
-            )
-            .await,
-        0
-    );
-    assert_eq!(
-        money
-            .count(
-                "SELECT count(*) FROM ledger_top_up_opened WHERE request_id = $1",
-                &request_id
-            )
-            .await,
-        0
-    );
 }
 
 #[tokio::test]
@@ -527,13 +499,11 @@ async fn a_top_up_the_routes_opened_is_not_a_repeat_of_another_flow() {
     let (status, credited) = step(&money, &request_id, "credit", &top_up(&member, 700)).await;
     assert_eq!(status, StatusCode::OK, "{credited}");
 
-    for path in ["/money/increase", "/money/increase-eda"] {
-        let (status, repeated) = money
-            .post_json(path, &change_body(&request_id, &member, "700"))
-            .await;
-        assert_eq!(status, StatusCode::CONFLICT, "{path} {repeated}");
-        assert_eq!(repeated["error"], "REQUEST_ID_REUSED", "{path}");
-    }
+    let (status, repeated) = money
+        .post_json("/money/increase", &change_body(&request_id, &member, "700"))
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{repeated}");
+    assert_eq!(repeated["error"], "REQUEST_ID_REUSED", "{repeated}");
     assert_eq!(money.balance_of(&member).await, 700);
 }
 

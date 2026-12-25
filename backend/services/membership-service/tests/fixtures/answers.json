@@ -159,18 +159,21 @@
   },
   {
     "ask": "GET /memberships/merchants",
-    "body": [
-      {
-        "corp": true,
-        "membershipId": "1",
-        "name": "Kim"
-      },
-      {
-        "corp": true,
-        "membershipId": "3",
-        "name": "Park"
-      }
-    ],
+    "body": {
+      "merchants": [
+        {
+          "corp": true,
+          "membershipId": "3",
+          "name": "Park"
+        },
+        {
+          "corp": true,
+          "membershipId": "1",
+          "name": "Kim"
+        }
+      ],
+      "nextBefore": null
+    },
     "status": 200
   },
   {

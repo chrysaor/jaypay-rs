@@ -65,12 +65,6 @@ adminConsole:
     - { role: operator, service: banking, method: POST, path: "/banking/statement-reconciliation/differences/[0-9]+/resolve" }
     - { role: viewer, service: money, method: POST, path: /money/member-money }
     - { role: viewer, service: money, moved: wallet, method: GET, path: "/money/top-ups/[0-9]+" }
-    - { role: viewer, service: money, method: GET, path: /money/reviews }
-    - { role: viewer, service: money, method: GET, path: "/money/reviews/[^/]+" }
-    - { role: viewer, service: money, method: GET, path: "/money/late-work(/(deadlines|messages|set-aside))?" }
-    - { role: operator, service: money, method: POST, path: "/money/reviews/[^/]+/ask-again" }
-    - { role: operator, service: money, method: POST, path: "/money/reviews/[^/]+/resolve" }
-    - { role: operator, service: money, method: POST, path: /ledger/adjustments }
     - { role: operator, service: money, method: POST, path: /ledger/adjustment-requests }
     - { role: viewer, service: money, method: GET, path: /ledger/clearing/direct-top-ups }
     - { role: operator, service: money, method: POST, path: "/ledger/clearing/direct-top-ups/[^/]+/settle" }
@@ -87,18 +81,13 @@ adminConsole:
     - { role: admin, service: money, method: POST, path: "/money/approvals/[0-9]+/approve-as-admin" }
     - { role: operator, service: money, method: POST, path: "/money/approvals/[0-9]+/refuse" }
     - { role: operator, service: money, method: POST, path: "/money/approvals/[0-9]+/cancel" }
-    - { role: operator, service: money, method: POST, path: "/money/late-work/deadlines/[^/]+/run-again" }
-    - { role: operator, service: money, method: POST, path: "/money/late-work/messages/[^/]+/cancel" }
-    - { role: operator, service: money, method: POST, path: "/money/late-work/messages/[^/]+/set-aside" }
-    - { role: operator, service: money, method: POST, path: "/money/late-work/set-aside/[^/]+/send-again" }
-    - { role: viewer, service: money, method: GET, path: /money/top-up-retirement }
-    - { role: viewer, service: money, method: GET, path: /money/top-up-retirement/notices }
-    - { role: admin, service: money, method: POST, path: /money/top-up-retirement }
     - { role: viewer, service: money, method: GET, path: /ledger/bank-balance/comparisons }
     - { role: viewer, service: money, method: GET, path: /ledger/bank-balance/differences }
     - { role: viewer, service: money, method: GET, path: "/ledger/bank-balance/differences/[0-9]+/changes" }
     - { role: operator, service: money, method: POST, path: "/ledger/bank-balance/differences/[0-9]+/investigate" }
     - { role: operator, service: money, method: POST, path: "/ledger/bank-balance/differences/[0-9]+/resolve" }
+    - { role: viewer, service: money, method: GET, path: /ledger/cash-reconciliation/days }
+    - { role: viewer, service: money, method: GET, path: /ledger/cash-reconciliation/items }
     - { role: viewer, service: money, method: GET, path: /ledger/bank-balance/checkpoint }
     - { role: viewer, service: money, method: GET, path: /ledger/bank-balance/checkpoint/works }
     - { role: operator, service: money, method: POST, path: "/ledger/bank-balance/checkpoints/candidates/[0-9]+/approval", roles: true }
@@ -110,8 +99,11 @@ adminConsole:
     - { role: viewer, service: wallet, method: GET, path: "/wallet/reviews/[^/]+" }
     - { role: operator, service: wallet, method: POST, path: "/wallet/reviews/[^/]+/ask-again" }
     - { role: operator, service: wallet, method: POST, path: "/wallet/reviews/[^/]+/resolve" }
-    - { role: viewer, service: wallet, method: GET, path: /wallet/handover-comparisons }
-    - { role: operator, service: wallet, method: POST, path: /wallet/handover-comparisons }
+    - { role: viewer, service: wallet, method: GET, path: /wallet/ledger-findings }
+    - { role: viewer, service: wallet, method: GET, path: "/wallet/ledger-findings/[0-9]+/actions" }
+    - { role: operator, service: wallet, method: POST, path: "/wallet/ledger-findings/[0-9]+/accept" }
+    - { role: operator, service: wallet, method: POST, path: "/wallet/ledger-findings/[0-9]+/withdraw" }
+    - { role: viewer, service: wallet, method: GET, path: /wallet/ledger-passes }
     - { role: viewer, service: wallet, method: GET, path: /wallet/approvals }
     - { role: operator, service: wallet, method: POST, path: "/wallet/approvals/[0-9]+/approve" }
     - { role: admin, service: wallet, method: POST, path: "/wallet/approvals/[0-9]+/approve-as-admin" }
@@ -135,7 +127,6 @@ adminConsole:
     - { role: viewer, service: money-aggregation, method: POST, path: /money/aggregation/get-money-sum-by-address }
     - { role: viewer, service: money-query, method: GET, path: "/money/query/get-money-sum-by-address/[^/]+" }
     - { role: viewer, service: money-query, method: GET, path: /money/query/recharges-waiting-for-address }
-    - { role: viewer, service: money-query, method: GET, path: "/money/query/messages/[0-9a-f-]+" }
     - { role: operator, service: money-query, method: POST, path: "/money/query/recharges-waiting-for-address/[0-9a-f-]+/close" }
     - { role: viewer, service: money-query, method: GET, path: /money/query/parked-records }
     - { role: operator, service: money-query, method: POST, path: "/money/query/parked-records/[a-z.-]+/[0-9]+/[0-9]+/process-again" }
@@ -144,6 +135,11 @@ adminConsole:
     - { role: viewer, service: payment, method: GET, path: /payment/reviews }
     - { role: operator, service: payment, method: POST, path: "/payment/reviews/[0-9]+/retry" }
     - { role: operator, service: payment, method: POST, path: "/payment/reviews/[0-9]+/close" }
+    - { role: viewer, service: payment, method: GET, path: /payment/ledger-findings }
+    - { role: viewer, service: payment, method: GET, path: "/payment/ledger-findings/[0-9]+/actions" }
+    - { role: operator, service: payment, method: POST, path: "/payment/ledger-findings/[0-9]+/accept" }
+    - { role: operator, service: payment, method: POST, path: "/payment/ledger-findings/[0-9]+/withdraw" }
+    - { role: viewer, service: payment, method: GET, path: /payment/ledger-passes }
     - { role: viewer, service: payment, method: GET, path: "/merchants/[0-9]+" }
     - { role: operator, service: payment, method: PUT, path: "/merchants/[0-9]+" }
     - { role: viewer, service: payment, method: GET, path: "/merchants/[0-9]+/payments" }
@@ -293,11 +289,7 @@ settlementSite:
     - { view: payout-stop, role: settlement-manager, service: payment, method: POST, path: /settlement/payout-stop }
     - { view: payout-stop, role: settlement-manager, service: payment, method: POST, path: /settlement/payout-stop/lift }
     - { view: payout-stop, role: settlement-admin, service: payment, method: GET, path: /settlement/payout-authority }
-    - { view: payout-stop, role: settlement-admin, service: payment, method: POST, path: /settlement/payout-authority/pause }
-    - { view: payout-stop, role: settlement-admin, service: payment, method: POST, path: /settlement/payout-authority/activation }
-    - { view: payout-stop, role: settlement-admin, service: payment, method: POST, path: /settlement/payout-authority/hold }
-    - { view: payout-stop, role: settlement-admin, service: payment, method: POST, path: /settlement/payout-authority/hold/release }
-    - { view: payout-stop, role: settlement-admin, service: payment, method: POST, path: "/settlement/payout-authority/permits/[0-9]+/retirement" }
+    - { view: payout-stop, role: settlement-admin, service: payment, method: POST, path: /settlement/payout-authority/adoption }
     - { view: approvals, role: settlement-operator, service: payment, method: GET, path: /settlement/approvals }
     - { view: approvals, role: settlement-manager, service: payment, method: POST, path: "/settlement/approvals/[0-9]+/approve" }
     - { view: approvals, role: settlement-manager, service: payment, method: POST, path: "/settlement/approvals/[0-9]+/approve-as-admin" }

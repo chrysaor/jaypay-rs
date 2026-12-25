@@ -43,7 +43,7 @@ const screenCalls: Record<string, (() => Promise<unknown>)[]> = {
     () => payout.findMerchantPayoutStops(null),
     () => exportCsv(exportPaths.merchantPayoutStops),
     () => payout.stopPayouts({ ...evidence, commandKey: 'stop-1', merchantId: '1009001' }),
-    () => payout.liftPayoutStop({ ...evidence, commandKey: 'lift-1', merchantId: '1009001' }),
+    () => payout.liftPayoutStop({ ...evidence, commandKey: 'lift-1', merchantId: '1009001', blockId: 4 }),
   ],
   approvals: [
     () => approval.findApprovals(null),
@@ -196,22 +196,19 @@ describe('the registry of the views of the settlement site', () => {
     }
   })
 
-  it('keeps the handover of the payout authority for a settlement admin, and no screen calls it', async () => {
-    const handover = everyRoute().filter((route) => route.role === 'settlement-admin')
-    expect(handover.map((route) => route.key)).toEqual([
+  it('lets a settlement admin alone read the payout authority and adopt an incarnation, routes nothing else to that role, and no screen calls them', async () => {
+    const authority = everyRoute().filter((route) => route.role === 'settlement-admin')
+    expect(authority.map((route) => route.key)).toEqual([
       'GET /settlement/payout-authority',
-      'POST /settlement/payout-authority/pause',
-      'POST /settlement/payout-authority/activation',
-      'POST /settlement/payout-authority/hold',
-      'POST /settlement/payout-authority/hold/release',
-      'POST /settlement/payout-authority/permits/[0-9]+/retirement',
+      'POST /settlement/payout-authority/adoption',
     ])
-    expect(handover.map((route) => route.view)).toEqual(handover.map(() => 'payout-stop'))
+    expect(everyRoute().filter((route) => route.key.includes('/settlement/payout-authority'))).toEqual(authority)
+    expect(authority.map((route) => route.view)).toEqual(authority.map(() => 'payout-stop'))
     for (const request of await requestsOf(Object.values(screenCalls).flat())) {
-      expect(handover.filter((route) => route.pattern.test(request)), request).toEqual([])
+      expect(authority.filter((route) => route.pattern.test(request)), request).toEqual([])
     }
     for (const role of settlementRoles) {
-      for (const route of handover) {
+      for (const route of authority) {
         expect(admits(route, role, [...groups]), `${role} ${route.key}`).toBe(role === 'settlement-admin')
       }
     }

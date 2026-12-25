@@ -1,45 +1,28 @@
 mod support;
 
-use std::{
-    sync::{Arc, Barrier},
-    time::Duration,
-};
+use std::sync::{Arc, Barrier};
 
-use jaypay_common::{
-    approval::Tiers, database::Database, flow::FlowEvents, http_client::Url, metrics::Metrics,
-};
 use money_service::{
-    DEADLINE_ATTEMPTS, Settings, adapter::web::reconciliation_routes,
-    application::ReconciliationTiming,
+    adapter::{
+        payment_records::{Kept, records_of},
+        refund_records::{self, RefundAsked, RefundKept},
+    },
+    domain::PaymentRefund,
+    ledger::Command,
 };
 use payment_service::{
-    Neighbours,
     application::SettlementRun,
-    domain::RefundLineActivation,
-    failpoints::{REFUND_AFTER_LEDGER, SETTLEMENT_BEFORE_RECORD},
+    failpoints::{REFUND_AFTER_LEDGER, REFUND_BEFORE_LEDGER, SETTLEMENT_BEFORE_RECORD},
 };
 use reqwest::StatusCode;
-use serde_json::{Value, json};
-use support::{JayPay, Payment, Postgres, payment, request_id, serve, test_policy};
+use serde_json::json;
+use support::{
+    Payment,
+    beside::{Beside, FEE, PRICE, Paid, REFUNDED},
+};
 use uuid::Uuid;
 
-const NOWHERE: &str = "http://127.0.0.1:9";
-const PRICE: i64 = 10_000;
-const FEE: i64 = 250;
-const REFUNDED: i64 = 2_000;
 const SHARE_REFUNDED: i64 = 1_950;
-
-struct Beside {
-    service: Arc<Payment>,
-    money: Database,
-    ledger: Url,
-}
-
-struct Paid {
-    merchant: String,
-    credential: String,
-    payment_id: i64,
-}
 
 #[derive(Debug, PartialEq)]
 struct Sides {
@@ -53,181 +36,6 @@ struct Sides {
 }
 
 impl Beside {
-    async fn start() -> Self {
-        let postgres = Postgres::start().await;
-        sqlx::raw_sql("CREATE DATABASE money")
-            .execute(postgres.database().await.pool())
-            .await
-            .unwrap();
-        let money = Database::connect(
-            &postgres.url.replace("/payment", "/money"),
-            None,
-            &Metrics::default(),
-        )
-        .await
-        .unwrap();
-        sqlx::raw_sql("CREATE ROLE money_service NOLOGIN")
-            .execute(money.pool())
-            .await
-            .unwrap();
-        money
-            .migrate(money_service::adapter::persistence::migrations())
-            .await
-            .unwrap();
-        let jaypay = JayPay::default();
-        let others = jaypay.start_beside(axum::Router::new()).await;
-        let settings = Settings {
-            membership: others.clone(),
-            banking: Url::parse(NOWHERE).unwrap(),
-            request_timeout: Duration::from_secs(5),
-            recharge: Default::default(),
-            deadline_attempts: DEADLINE_ATTEMPTS,
-            tiers: Tiers::new(100_000, 1_000_000, 1_000_000).unwrap(),
-            approval_waits_at_most: Duration::from_secs(7 * 24 * 60 * 60),
-            holds_open: true,
-            top_ups_open: true,
-            starts_top_ups: true,
-            compares_bank_balances: true,
-            failpoints: Arc::default(),
-        };
-        let metrics = Metrics::default();
-        let books = Arc::new(
-            money_service::money(
-                money.clone(),
-                &settings,
-                FlowEvents::waiting().0,
-                metrics.clone(),
-                None,
-            )
-            .unwrap(),
-        );
-        let approvals = money_service::approvals(books.clone(), &settings, &metrics);
-        let reconciliations = Arc::new(money_service::reconciliations(
-            &money,
-            &settings,
-            &metrics,
-            "beside-payment",
-            2,
-            ReconciliationTiming {
-                every: Duration::from_secs(60 * 60),
-                scheduled_budget: Duration::from_secs(5),
-                on_demand_budget: Duration::from_secs(5),
-                abandoned_after: Duration::from_millis(200),
-                asked: money_service::application::AskedReads {
-                    spacing: Duration::ZERO,
-                    ..money_service::ASKED_RECONCILIATIONS
-                },
-            },
-        ));
-        let ledger = Url::parse(&format!(
-            "http://{}",
-            serve(
-                money_service::router(books, approvals, &settings)
-                    .merge(reconciliation_routes(reconciliations))
-            )
-            .await
-        ))
-        .unwrap();
-        let neighbours = Neighbours {
-            membership: others.clone(),
-            banking: others,
-            money: ledger.clone(),
-        };
-        let service = Payment::start_among(postgres, test_policy(), jaypay, neighbours).await;
-        assert_eq!(
-            service.payments.activate_refund_line().await,
-            Ok(RefundLineActivation::Activated)
-        );
-        Self {
-            service: Arc::new(service),
-            money,
-            ledger,
-        }
-    }
-
-    async fn ledger(&self, path: &str, body: Value) -> Value {
-        let (status, answer) = self
-            .service
-            .send(
-                self.service
-                    .client()
-                    .post(format!(
-                        "{}{path}",
-                        self.ledger.as_str().trim_end_matches('/')
-                    ))
-                    .header("content-type", "application/json")
-                    .body(body.to_string()),
-            )
-            .await;
-        assert_eq!(status, StatusCode::OK, "{path}: {answer}");
-        answer
-    }
-
-    async fn paid(&self) -> Paid {
-        let service = &self.service;
-        let payer = service.jaypay.member_with_balance(0);
-        self.ledger(
-            "/money/create-member-money",
-            json!({ "membershipId": payer }),
-        )
-        .await;
-        let credited = self
-            .ledger(
-                "/money/increase",
-                json!({"requestId": request_id(), "targetMembershipId": payer, "amount": PRICE}),
-            )
-            .await;
-        assert_eq!(credited["moneyChangingResultStatus"], 1, "{credited}");
-        let merchant = service
-            .jaypay
-            .merchant_with_account("KB", &format!("acct-{}", Uuid::new_v4().simple()));
-        let answer = service
-            .pay(&payment(
-                &request_id(),
-                &payer,
-                &merchant,
-                &PRICE.to_string(),
-            ))
-            .await;
-        assert_eq!(answer["paymentStatus"], "PAID", "{answer}");
-        assert_eq!(answer["fee"], FEE, "{answer}");
-        let (status, issued) = service
-            .send(
-                service.by_staff(
-                    service
-                        .client()
-                        .post(format!("{}/merchants/{merchant}/api-keys", service.service)),
-                ),
-            )
-            .await;
-        assert_eq!(status, StatusCode::OK, "{issued}");
-        Paid {
-            merchant,
-            credential: issued["key"].as_str().unwrap().to_owned(),
-            payment_id: answer["paymentId"].as_i64().unwrap(),
-        }
-    }
-
-    async fn refunded(&self, paid: &Paid) -> Value {
-        let service = &self.service;
-        let (status, answer) = service
-            .send(
-                service
-                    .client()
-                    .post(format!(
-                        "{}/payments/{}/refunds",
-                        service.service, paid.payment_id
-                    ))
-                    .header("content-type", "application/json")
-                    .header("Idempotency-Key", Uuid::new_v4().to_string())
-                    .bearer_auth(&paid.credential)
-                    .body(json!({"amount": REFUNDED, "reason": "DUPLICATE"}).to_string()),
-            )
-            .await;
-        assert_eq!(status, StatusCode::CREATED, "{answer}");
-        answer
-    }
-
     async fn in_money<T>(&self, sql: &'static str, of: &str) -> T
     where
         T: for<'r> sqlx::Decode<'r, sqlx::Postgres> + sqlx::Type<sqlx::Postgres> + Send + Unpin,
@@ -331,6 +139,110 @@ fn after_the_payout() -> Sides {
         receivable: SHARE_REFUNDED,
         payables: 0,
         sent: vec![PRICE - FEE],
+    }
+}
+
+#[tokio::test]
+async fn the_ledger_tells_a_payment_with_the_payer_the_merchant_the_price_and_the_fee_it_kept() {
+    let beside = Beside::start().await;
+    let paid = beside.paid().await;
+    let (payer, merchant, price, fee): (String, String, i64, i64) = sqlx::query_as(
+        "SELECT request_membership_id::text, franchise_id::text, request_price::bigint, fee::bigint \
+         FROM payment WHERE payment_id = $1",
+    )
+    .bind(paid.payment_id)
+    .fetch_one(beside.service.database.pool())
+    .await
+    .unwrap();
+
+    let read = records_of(
+        beside.money.pool(),
+        "payment-service",
+        &[format!("payment-{}-decrease", paid.payment_id)],
+    )
+    .await
+    .unwrap();
+
+    assert_eq!((price, fee), (PRICE, FEE));
+    assert_eq!(read.payments.len(), 1);
+    assert_eq!(
+        read.payments[0].kept,
+        Kept::Debited {
+            payer,
+            merchant,
+            price,
+            fee,
+        }
+    );
+}
+
+#[derive(Debug, PartialEq, sqlx::FromRow)]
+struct RefundOfPayment {
+    refund_id: i64,
+    entry_key: String,
+    debit_request_id: String,
+    payer_id: String,
+    merchant_id: String,
+    amount: i64,
+    fee: i64,
+    after_payout: bool,
+    asked_after_payout: Option<bool>,
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_ledger_tells_a_refund_with_the_values_that_payment_service_kept_of_it() {
+    let beside = Beside::start().await;
+    for after_payout in [false, true] {
+        let paid = beside.paid().await;
+        if after_payout {
+            beside.service.settle().await;
+        }
+        beside.refunded(&paid).await;
+        let of_payment: RefundOfPayment = sqlx::query_as(
+            "SELECT refund_id, ledger_entry_key AS entry_key, \
+             'payment-' || payment_id || '-decrease' AS debit_request_id, payer_id::text AS payer_id, \
+             merchant_id::text AS merchant_id, amount::bigint AS amount, fee_back::bigint AS fee, \
+             after_payout, asked_after_payout FROM refund WHERE payment_id = $1 AND refund_status = 'SUCCEEDED'",
+        )
+        .bind(paid.payment_id)
+        .fetch_one(beside.service.database.pool())
+        .await
+        .unwrap();
+        assert_eq!(of_payment.after_payout, after_payout);
+        let asked = RefundAsked {
+            payment_id: paid.payment_id,
+            refund_id: of_payment.refund_id,
+        };
+
+        let read = refund_records::records_of(beside.money.pool(), &[asked].into())
+            .await
+            .unwrap();
+
+        assert_eq!(read.refunds.len(), 1);
+        let RefundKept::Refunded(told) = &read.refunds[0].kept else {
+            panic!("{:?}", read.refunds);
+        };
+        let refund = told.refund.clone();
+        assert_eq!(refund.payment_id, paid.payment_id.to_string());
+        assert_eq!(
+            RefundOfPayment {
+                refund_id: refund.refund_id.parse().unwrap(),
+                entry_key: told.entry_key.clone(),
+                debit_request_id: refund.debit_request_id,
+                payer_id: refund.payer_id,
+                merchant_id: refund.merchant_id,
+                amount: refund.amount,
+                fee: refund.fee,
+                after_payout: refund.after_payout,
+                asked_after_payout: told.asked_after_payout,
+            },
+            of_payment
+        );
+        let total = &read.payments[0];
+        assert_eq!(
+            (total.refund_count, total.amount, total.fee),
+            (1, of_payment.amount, of_payment.fee)
+        );
     }
 }
 
@@ -499,4 +411,268 @@ async fn a_refund_the_ledger_took_before_a_started_payout_whose_answer_was_lost_
 
     assert_eq!(beside.sides(&paid).await, before_the_payout());
     assert_eq!(beside.service.status_of(paid.payment_id).await, "SETTLED");
+}
+
+const FIRST_SENT_THE_EARLIER_WAY: &str =
+    "UPDATE refund SET line_mode = 'LEGACY' WHERE refund_status = 'REQUESTED'";
+const FIRST_SENT_BEFORE_THE_MODE_WAS_KEPT: &str = "UPDATE refund SET line_mode = NULL, asked_after_payout = NULL WHERE refund_status = 'REQUESTED'";
+const EARLIER_WAYS: [(Ledger, &str); 4] = [
+    (Ledger::HoldsIt, FIRST_SENT_THE_EARLIER_WAY),
+    (Ledger::NeverGotIt, FIRST_SENT_THE_EARLIER_WAY),
+    (Ledger::HoldsIt, FIRST_SENT_BEFORE_THE_MODE_WAS_KEPT),
+    (Ledger::NeverGotIt, FIRST_SENT_BEFORE_THE_MODE_WAS_KEPT),
+];
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Ledger {
+    HoldsIt,
+    NeverGotIt,
+}
+
+impl Beside {
+    async fn refund_sent_the_earlier_way(
+        &self,
+        paid: &Paid,
+        ledger: Ledger,
+        earlier_way: &str,
+    ) -> i64 {
+        let failpoints = self.service.payments.failpoints();
+        fail_parallel::cfg(failpoints.clone(), REFUND_BEFORE_LEDGER, "panic").unwrap();
+        let died = self
+            .service
+            .client()
+            .post(format!(
+                "{}/payments/{}/refunds",
+                self.service.service, paid.payment_id
+            ))
+            .bearer_auth(&paid.credential)
+            .header("Idempotency-Key", Uuid::new_v4().to_string())
+            .json(&json!({"amount": REFUNDED, "reason": "DUPLICATE"}))
+            .send()
+            .await;
+        assert!(died.is_err(), "the refund did not die before the ledger");
+        fail_parallel::remove(failpoints, REFUND_BEFORE_LEDGER);
+        sqlx::raw_sql(sqlx::AssertSqlSafe(earlier_way))
+            .execute(self.service.database.pool())
+            .await
+            .unwrap();
+        let (refund_id, payer, fee, after_payout): (i64, i64, i64, bool) = sqlx::query_as(
+            "SELECT refund_id, payer_id, fee_back, after_payout FROM refund \
+             WHERE payment_id = $1 AND line_mode IS DISTINCT FROM 'LEDGER'",
+        )
+        .bind(paid.payment_id)
+        .fetch_one(self.service.database.pool())
+        .await
+        .unwrap();
+        if ledger == Ledger::HoldsIt {
+            let chosen = PaymentRefund {
+                payment_id: paid.payment_id.to_string(),
+                refund_id: refund_id.to_string(),
+                debit_request_id: format!("payment-{}-decrease", paid.payment_id),
+                payer_id: payer.to_string(),
+                merchant_id: paid.merchant.clone(),
+                amount: REFUNDED,
+                fee,
+                after_payout,
+            };
+            let decided = self
+                .ledger(
+                    "/ledger/refund-decisions",
+                    json!({
+                        "paymentId": chosen.payment_id,
+                        "refundId": chosen.refund_id,
+                        "debitRequestId": chosen.debit_request_id,
+                        "payerId": chosen.payer_id,
+                        "merchantId": chosen.merchant_id,
+                        "amount": chosen.amount,
+                        "fee": chosen.fee,
+                        "afterPayout": chosen.after_payout,
+                    }),
+                )
+                .await;
+            assert_eq!(decided["afterPayout"], false, "{decided}");
+            self.kept_as_the_route_that_is_gone_recorded_it(&chosen)
+                .await;
+        }
+        refund_id
+    }
+
+    async fn kept_as_the_route_that_is_gone_recorded_it(&self, chosen: &PaymentRefund) {
+        let mut statements = vec![
+            "UPDATE payment_refund SET after_payout = $4, asked_after_payout = NULL \
+             WHERE entry_key = $1 AND $2 <> '' AND $3 <> ''",
+        ];
+        if chosen.after_payout {
+            statements.extend([
+                "UPDATE ledger_line SET account_type = 'MERCHANT_RECEIVABLES' \
+                 WHERE entry_key = $1 AND account_type = 'MERCHANT_PAYABLES' AND $2 <> '' AND $3 <> '' AND $4",
+                "UPDATE ledger_command SET fingerprint = $2 \
+                 WHERE business_id = $1 AND operation = 'PAYMENT_REFUND' AND $3 <> '' AND $4",
+                "UPDATE account_balance SET booked = (SELECT -sum(amount) FROM ledger_line \
+                                                      WHERE account_type = 'MERCHANT_PAYABLES' AND account_owner = $3) \
+                 WHERE account_type = 'MERCHANT_PAYABLES' AND account_owner = $3 AND $1 <> '' AND $2 <> '' AND $4",
+            ]);
+        }
+        for statement in statements {
+            let changed = sqlx::query(statement)
+                .bind(chosen.key())
+                .bind(Command::payment_refund(None, chosen).fingerprint())
+                .bind(&chosen.merchant_id)
+                .bind(chosen.after_payout)
+                .execute(self.money.pool())
+                .await
+                .unwrap();
+            assert_eq!(changed.rows_affected(), 1, "{statement}");
+        }
+    }
+
+    async fn settles_and_a_person_settles_again(&self, paid: &Paid) {
+        for _ in 0..2 {
+            self.service.sweep_refunds().await;
+            self.service.settle().await;
+            self.service
+                .send(
+                    self.service
+                        .client()
+                        .post(format!(
+                            "{}/settlement/unpaid-payments/{}/settle-again",
+                            self.service.service, paid.payment_id
+                        ))
+                        .header("x-jaypay-staff", "operator-1")
+                        .json(&json!({"reasonCode": "OTHER", "reason": "The payment waits", "reference": "CASE-748"})),
+                )
+                .await;
+        }
+    }
+
+    async fn kept_quote(&self, paid: &Paid) -> (Option<i64>, Option<String>, String) {
+        sqlx::query_as(
+            "SELECT payout_owed, settlement_hold, payment_status FROM payment WHERE payment_id = $1",
+        )
+        .bind(paid.payment_id)
+        .fetch_one(self.service.database.pool())
+        .await
+        .unwrap()
+    }
+
+    async fn counts_after_the_payout(&self, refund_id: i64) -> (String, bool) {
+        sqlx::query_as("SELECT refund_status, after_payout FROM refund WHERE refund_id = $1")
+            .bind(refund_id)
+            .fetch_one(self.service.database.pool())
+            .await
+            .unwrap()
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_open_refund_sent_the_earlier_way_before_the_payout_keeps_its_payment_from_being_paid_out()
+ {
+    for (ledger, earlier_way) in EARLIER_WAYS {
+        let beside = Beside::start().await;
+        let paid = beside.paid().await;
+        let refund = beside
+            .refund_sent_the_earlier_way(&paid, ledger, earlier_way)
+            .await;
+
+        beside.settles_and_a_person_settles_again(&paid).await;
+
+        assert_eq!(
+            beside.service.jaypay.sent(),
+            Vec::<String>::new(),
+            "{ledger:?} {earlier_way}"
+        );
+        assert_eq!(
+            beside.kept_quote(&paid).await,
+            (None, None, "PAID".to_owned()),
+            "{ledger:?} {earlier_way}"
+        );
+        assert_eq!(
+            beside.counts_after_the_payout(refund).await,
+            ("REQUESTED".to_owned(), false),
+            "{ledger:?} {earlier_way}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_open_refund_sent_the_earlier_way_after_a_started_payout_leaves_its_amount_and_holds_the_next_payout_of_the_merchant()
+ {
+    for (ledger, earlier_way) in EARLIER_WAYS {
+        let beside = Beside::start().await;
+        let paid = beside.paid().await;
+        let run = Suspended::before_the_ledger_is_asked(&beside.service).await;
+        let refund = beside
+            .refund_sent_the_earlier_way(&paid, ledger, earlier_way)
+            .await;
+
+        run.resume(&beside.service).await;
+        let next = beside.paid_to(&paid.merchant).await;
+        beside.settles_and_a_person_settles_again(&paid).await;
+
+        assert_eq!(
+            beside.service.status_of(next).await,
+            "PAID",
+            "{ledger:?} {earlier_way}"
+        );
+        let sent = beside.service.jaypay.sent();
+        assert_eq!(sent.len(), 1, "{ledger:?} {earlier_way}: {sent:?}");
+        assert_eq!(
+            beside.kept_quote(&paid).await,
+            (Some(PRICE - FEE), None, "SETTLED".to_owned()),
+            "{ledger:?} {earlier_way}"
+        );
+        assert_eq!(
+            beside.counts_after_the_payout(refund).await,
+            ("REQUESTED".to_owned(), true),
+            "{ledger:?} {earlier_way}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_later_refund_before_the_payout_beside_an_open_one_sent_the_earlier_way_after_it_keeps_the_quote_and_sends_nothing()
+ {
+    for (ledger, earlier_way) in EARLIER_WAYS {
+        let beside = Beside::start().await;
+        let paid = beside.paid().await;
+        let run = Suspended::before_the_ledger_is_asked(&beside.service).await;
+        let earlier = beside
+            .refund_sent_the_earlier_way(&paid, ledger, earlier_way)
+            .await;
+
+        let later = beside.refunded(&paid).await;
+        let once_decided = beside.kept_quote(&paid).await;
+        run.resume(&beside.service).await;
+        beside.settles_and_a_person_settles_again(&paid).await;
+
+        assert_eq!(
+            (&later["refundStatus"], &later["afterPayout"]),
+            (&json!("SUCCEEDED"), &json!(false)),
+            "{ledger:?} {earlier_way}: {later}"
+        );
+        assert_eq!(
+            once_decided.0,
+            Some(PRICE - FEE),
+            "{ledger:?} {earlier_way}"
+        );
+        assert_eq!(
+            beside.counts_after_the_payout(earlier).await,
+            ("REQUESTED".to_owned(), true),
+            "{ledger:?} {earlier_way}"
+        );
+        assert_eq!(
+            beside.service.jaypay.sent(),
+            Vec::<String>::new(),
+            "{ledger:?} {earlier_way}"
+        );
+        assert_eq!(
+            beside.kept_quote(&paid).await,
+            (
+                Some(PRICE - FEE),
+                Some("LEDGER_REFUSED".to_owned()),
+                "PAID".to_owned()
+            ),
+            "{ledger:?} {earlier_way}"
+        );
+    }
 }

@@ -262,10 +262,10 @@ def link_bank_account(seed, member, bank_name, number):
 def wait_for_the_bank(seed, member, entry_id, request_id):
     deadline = time.monotonic() + TOP_UP_WAIT_SECONDS
     while True:
-        status, text = seed.call("GET", f"/api/money/money/top-ups/{member.membership_id}", None, member.bearer())
+        status, text = seed.call("GET", f"/api/money/money/top-ups/{member.membership_id}?size=200", None, member.bearer())
         if status != 200:
             seed.fail(f"the top-ups of {member.email} answered HTTP {status}: {text[:300]}")
-        found = [top_up["status"] for top_up in json.loads(text) if top_up["requestId"] == request_id]
+        found = [top_up["status"] for top_up in json.loads(text)["topUps"] if top_up["requestId"] == request_id]
         if found == ["SUCCEEDED"]:
             return
         if found and found != ["PENDING"]:

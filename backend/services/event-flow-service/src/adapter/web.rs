@@ -16,7 +16,7 @@ use jaypay_common::{
 };
 use serde::Serialize;
 
-use jaypay_common::paging::{self, HistoryPage, Mark};
+use jaypay_common::paging::{HistoryPage, Mark};
 
 use crate::{
     application::{FlowUseCases, FlowsAsked},
@@ -142,18 +142,6 @@ async fn recent<S: FlowUseCases>(
         Some(None) => return INVALID_STATUS.answer(StatusCode::BAD_REQUEST),
     };
     let search = parameter(&query, "q").filter(|search| !search.trim().is_empty());
-    if paging::sends_no_page(&query) {
-        let asked = FlowsAsked {
-            flow_type,
-            status,
-            search,
-            before: None,
-        };
-        return match flows.recent(&asked).await {
-            Ok(found) => Json(found.iter().map(FlowView::from).collect::<Vec<_>>()).into_response(),
-            Err(_) => default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path()),
-        };
-    }
     let page = match HistoryPage::<String>::asked(&query) {
         Ok(page) => page,
         Err(refused) => return *refused,

@@ -8,7 +8,10 @@ use jaypay_id::{PaymentPublicId, PayoutPublicId, RefundPublicId};
 use sha2::{Digest, Sha256};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
+pub mod adoption;
 pub mod export;
+pub mod ledger_check;
+pub mod refund_check;
 pub mod report;
 pub mod webhook;
 
@@ -382,7 +385,7 @@ pub struct PayoutsToHandle {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LedgerAnswer {
-    Recorded(Posted),
+    Recorded(Posted, Option<PayoutFence>),
     Refused(SettlementHold),
     QuoteStale,
     NotAnswered,
@@ -425,7 +428,7 @@ impl Posted {
 pub enum AccountOnFile {
     Missing,
     NotValid(BankAccount),
-    Valid(BankAccount),
+    Valid(BankAccount, Option<i64>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -748,6 +751,12 @@ impl Page {
             next_before,
         }
     }
+
+    pub fn of_every<T>(&self, mut every: Vec<T>, id: impl Fn(&T) -> i64) -> Listed<T> {
+        every.retain(|item| self.before.is_none_or(|before| id(item) < before));
+        every.sort_unstable_by_key(|item| std::cmp::Reverse(id(item)));
+        self.cut(every, id)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1020,6 +1029,10 @@ pub struct Refunded {
     pub count: i32,
 }
 
+pub fn debit_request_id(payment_id: i64) -> String {
+    format!("payment-{payment_id}-decrease")
+}
+
 impl Payment {
     pub fn confirmation(&self, review_after_attempts: i32) -> Option<Confirmation> {
         (self.status == PaymentStatus::Requested).then_some(match self.sweep_attempts {
@@ -1089,7 +1102,7 @@ impl Payment {
     }
 
     pub fn debit_request_id(&self) -> String {
-        format!("payment-{}-decrease", self.id)
+        debit_request_id(self.id)
     }
 
     pub fn settlement_id(&self) -> String {
@@ -1254,19 +1267,8 @@ impl RefundRefusal {
             Some("PAYMENT_DEBIT_OF_ANOTHER_PAYER") => Some(Self::DebitOfAnotherPayer),
             Some("REFUND_OVER_THE_PAYMENT" | "REFUND_OVER_THE_FEE") => Some(Self::OverThePayment),
             Some("PAYMENT_REFUNDED_OTHERWISE") => Some(Self::RefundedOtherwise),
+            Some("REFUND_VOIDED") => Some(Self::ClosedByStaff),
             _ => None,
-        }
-    }
-
-    pub fn of_the_ledger(error: Option<&str>) -> Self {
-        match error {
-            Some("PAYOUT_RECORDED") => Self::PayoutStarted,
-            Some("PAYMENT_DEBIT_NOT_IN_LEDGER") => Self::DebitNotInLedger,
-            Some("PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT") => Self::DebitForAnotherMerchant,
-            Some("PAYMENT_DEBIT_OF_ANOTHER_PAYER") => Self::DebitOfAnotherPayer,
-            Some("REFUND_OVER_THE_PAYMENT" | "REFUND_OVER_THE_FEE") => Self::OverThePayment,
-            Some("PAYMENT_REFUNDED_OTHERWISE") => Self::RefundedOtherwise,
-            _ => Self::LedgerRefused,
         }
     }
 }
@@ -1568,7 +1570,7 @@ pub struct Refund {
 
 impl Refund {
     pub fn debit_request_id(&self) -> String {
-        format!("payment-{}-decrease", self.payment_id)
+        debit_request_id(self.payment_id)
     }
 
     pub fn flow_id(&self) -> String {
@@ -1590,30 +1592,8 @@ pub enum RefundAsked {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RefundLineMode {
-    Legacy,
-    Ledger,
-}
-
-impl RefundLineMode {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Legacy => "LEGACY",
-            Self::Ledger => "LEDGER",
-        }
-    }
-
-    pub fn parse(text: &str) -> Option<Self> {
-        [Self::Legacy, Self::Ledger]
-            .into_iter()
-            .find(|mode| mode.as_str() == text)
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RefundDispatch {
     pub attempt: i32,
-    pub mode: RefundLineMode,
     pub asked_after_payout: bool,
 }
 
@@ -1621,24 +1601,38 @@ pub struct RefundDispatch {
 pub enum RefundAttempt {
     Begun(RefundDispatch),
     NotRequested(Box<Refund>),
+    Withheld(Box<Refund>, LeftBeforeTheTurn),
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RefundLineWaits {
-    pub refunds: Vec<i64>,
-    pub payments: Vec<i64>,
-}
+pub const REFUNDS_SENT_BEFORE_LISTED: i64 = 20;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum RefundLineActivation {
-    Activated,
-    Active,
-    Waits(RefundLineWaits),
+pub struct RefundLineNow {
+    pub by_the_ledger: bool,
+    pub open_sent_before: Vec<i64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LeftBeforeTheTurn {
+    NotTurned,
+    RefundSentBefore,
+}
+
+impl LeftBeforeTheTurn {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::NotTurned => "REFUND_LINE_NOT_TURNED",
+            Self::RefundSentBefore => "REFUND_SENT_BEFORE_THE_TURN",
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RefundLedgerAnswer {
-    Recorded(String, Option<bool>),
+    Recorded {
+        entry_key: String,
+        after_payout: bool,
+    },
     Refused(RefundRefusal),
     NoWalletToReceive,
     NotPostable,
@@ -1684,6 +1678,23 @@ impl Debit {
             Debit::Succeeded => Some(PaymentStatus::Paid),
             Debit::Failed => Some(PaymentStatus::Failed),
             Debit::Unconfirmed | Debit::NotPostable => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RefundVoiding {
+    Voided,
+    Recorded,
+    Unconfirmed,
+}
+
+impl RefundVoiding {
+    pub fn named(outcome: &str) -> Self {
+        match outcome {
+            "VOIDED" => Self::Voided,
+            "RECORDED" => Self::Recorded,
+            _ => Self::Unconfirmed,
         }
     }
 }
@@ -2131,6 +2142,21 @@ pub struct BankAccount {
     pub account_number: String,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PayoutFence {
+    pub incarnation: uuid::Uuid,
+    pub revision: i64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PayoutPreparation {
+    pub payment_id: i64,
+    pub merchant_id: i64,
+    pub account_id: i64,
+    pub amount: i64,
+    pub fence: PayoutFence,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PayoutAttempt {
     pub payment_id: i64,
@@ -2146,15 +2172,6 @@ impl PayoutAttempt {
             format!("settlement-{}-{}", self.payment_id, self.attempt)
         }
     }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Lift {
-    pub lifted_by: String,
-    pub reason: String,
-    pub lifted_at: OffsetDateTime,
-    pub code: Option<ReasonCode>,
-    pub reference: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2175,37 +2192,6 @@ impl StopCause {
         [Self::LedgerDoesNotReconcile, Self::Staff]
             .into_iter()
             .find(|cause| cause.as_str() == value)
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct StoppedBy {
-    pub staff: String,
-    pub code: ReasonCode,
-    pub reference: Option<String>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PayoutStop {
-    pub id: i64,
-    pub reason: String,
-    pub stopped_at: OffsetDateTime,
-    pub lift: Option<Lift>,
-    pub merchant: Option<MembershipId>,
-    pub stopped_by: Option<StoppedBy>,
-}
-
-impl PayoutStop {
-    pub fn active(&self) -> bool {
-        self.lift.is_none()
-    }
-
-    pub fn cause(&self) -> StopCause {
-        if self.stopped_by.is_some() {
-            StopCause::Staff
-        } else {
-            StopCause::LedgerDoesNotReconcile
-        }
     }
 }
 
@@ -4003,32 +3989,8 @@ impl FrozenStop {
     }
 }
 
-const BETWEEN_FIELDS: char = '\u{1f}';
-const BETWEEN_STOPS: char = '\u{1e}';
-
-pub fn digest_of_the_stops(stops: &[FrozenStop]) -> String {
-    let mut hasher = Sha256::new();
-    for stop in stops {
-        let fields = [
-            stop.stop_id.to_string(),
-            stop.cause.as_str().to_owned(),
-            stop.merchant_id
-                .map(|id| id.to_string())
-                .unwrap_or_default(),
-            stop.stopped_at.clone(),
-            stop.stopped_by.clone().unwrap_or_default(),
-            stop.reason_code.clone().unwrap_or_default(),
-            stop.reason.clone(),
-            stop.reference.clone().unwrap_or_default(),
-        ];
-        for field in fields {
-            hasher.update(field.as_bytes());
-            hasher.update(BETWEEN_FIELDS.to_string().as_bytes());
-        }
-        hasher.update(BETWEEN_STOPS.to_string().as_bytes());
-    }
-    hasher
-        .finalize()
+pub fn digest_of_no_stops() -> String {
+    Sha256::digest([])
         .iter()
         .map(|byte| format!("{byte:02x}"))
         .collect()
@@ -4050,6 +4012,44 @@ pub struct PayoutAuthorityNow {
     pub state: PayoutAuthorityState,
     pub cutover: Option<Cutover>,
     pub activation: Option<Activation>,
+    pub decided_a_payout: bool,
+}
+
+impl PayoutAuthorityNow {
+    pub fn awaits_its_first_control(&self) -> bool {
+        self.state == PayoutAuthorityState::Legacy && !self.decided_a_payout
+    }
+
+    pub fn adopted(&self) -> Option<&Activation> {
+        (self.state == PayoutAuthorityState::Money)
+            .then_some(self.activation.as_ref())
+            .flatten()
+    }
+
+    pub fn left_before_the_handover(&self) -> Option<LeftBeforeTheHandover> {
+        match self.state {
+            PayoutAuthorityState::Legacy if self.decided_a_payout => {
+                Some(LeftBeforeTheHandover::NotHandedOver)
+            }
+            PayoutAuthorityState::Cutover => Some(LeftBeforeTheHandover::HandoverNotEnded),
+            PayoutAuthorityState::Legacy | PayoutAuthorityState::Money => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LeftBeforeTheHandover {
+    NotHandedOver,
+    HandoverNotEnded,
+}
+
+impl LeftBeforeTheHandover {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::NotHandedOver => "NOT_HANDED_OVER",
+            Self::HandoverNotEnded => "HANDOVER_NOT_ENDED",
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -4075,19 +4075,6 @@ pub struct ControlReceipt {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct HandoverRun {
-    pub run_id: i64,
-    pub outcome: String,
-    pub result: String,
-}
-
-impl HandoverRun {
-    pub fn completed(&self) -> bool {
-        self.outcome == "COMPLETED"
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Activation {
     pub activation_key: String,
     pub cutover_id: uuid::Uuid,
@@ -4098,14 +4085,6 @@ pub struct Activation {
     pub run_id: i64,
     pub evidence_max_age_seconds: i32,
     pub activated_at: String,
-}
-
-impl Activation {
-    pub fn of(&self, cutover: &Cutover) -> bool {
-        self.cutover_id == cutover.id
-            && self.source_digest == cutover.source_digest
-            && self.environment == cutover.environment
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -4196,9 +4175,49 @@ impl NewPayoutsHeldBy {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotAdoptedFor {
+    NotEnforced,
+    EnforcedByAHandover,
+    NoAgeOfItsEvidence,
+}
+
+impl NotAdoptedFor {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::NotEnforced => "NOT_ENFORCED",
+            Self::EnforcedByAHandover => "ENFORCED_BY_A_HANDOVER",
+            Self::NoAgeOfItsEvidence => "NO_AGE_OF_ITS_EVIDENCE",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FirstControl {
+    pub incarnation: String,
+    pub revision: i64,
+    pub evidence_max_age_seconds: i32,
+}
+
 impl MoneyControl {
     pub fn in_force(&self, activation: &Activation) -> bool {
         self.enforced && self.incarnation == activation.incarnation
+    }
+
+    pub fn of_a_new_database(&self) -> Result<FirstControl, NotAdoptedFor> {
+        if !self.enforced {
+            return Err(NotAdoptedFor::NotEnforced);
+        }
+        if self.activation.is_some() {
+            return Err(NotAdoptedFor::EnforcedByAHandover);
+        }
+        Ok(FirstControl {
+            incarnation: self.incarnation.clone(),
+            revision: self.revision,
+            evidence_max_age_seconds: self
+                .evidence_max_age_seconds
+                .ok_or(NotAdoptedFor::NoAgeOfItsEvidence)?,
+        })
     }
 
     pub fn stops_every_merchant(&self) -> bool {
@@ -4221,15 +4240,4 @@ pub enum Asked<T> {
         message: String,
     },
     NotAnswered,
-}
-
-pub struct ActivationAsked<'a> {
-    pub command_key: &'a str,
-    pub cutover: &'a Cutover,
-    pub run_id: i64,
-    pub evidence_max_age_seconds: i32,
-    pub empty_ledger_accepted: bool,
-    pub covered: &'a [ControlReceipt],
-    pub preflight: &'a str,
-    pub by: &'a Reason,
 }

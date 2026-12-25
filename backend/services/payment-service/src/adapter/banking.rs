@@ -6,7 +6,8 @@ use tracing::{info, warn};
 use crate::{
     application::{Bank, BankNotAnswered},
     domain::{
-        AccountOnFile, BankAccount, BankAnswer, BankRefusal, MembershipId, Reason, TransferCancel,
+        AccountOnFile, BankAccount, BankAnswer, BankRefusal, MembershipId, PayoutPreparation,
+        Reason, TransferCancel,
     },
 };
 
@@ -18,12 +19,34 @@ pub struct BankingService {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RegisteredAccount {
+    registered_bank_account_id: Option<String>,
+    membership_id: Option<String>,
     #[serde(default)]
     bank_name: Option<String>,
     #[serde(default)]
     bank_account_number: Option<String>,
     #[serde(default)]
     linked_status_is_valid: Option<bool>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Preparation {
+    payment_id: String,
+    merchant_id: String,
+    account_id: String,
+    amount: i64,
+    currency: &'static str,
+    attempt_key: String,
+    control_incarnation: String,
+    control_revision: i64,
+    obligation_revision: i64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PreparationInquiry {
+    attempt_key: String,
 }
 
 #[derive(Serialize)]
@@ -185,10 +208,74 @@ impl Bank for BankingService {
             account_number,
         };
         Ok(if registered.linked_status_is_valid == Some(true) {
-            AccountOnFile::Valid(account)
+            let registration = registered
+                .registered_bank_account_id
+                .filter(|_| registered.membership_id.as_deref() == Some(merchant.as_str()))
+                .and_then(|id| {
+                    id.parse::<i64>()
+                        .ok()
+                        .filter(|n| *n > 0 && n.to_string() == id)
+                });
+            AccountOnFile::Valid(account, registration)
         } else {
             AccountOnFile::NotValid(account)
         })
+    }
+
+    async fn prepare(&self, payout: PayoutPreparation) {
+        let request = Preparation {
+            payment_id: payout.payment_id.to_string(),
+            merchant_id: payout.merchant_id.to_string(),
+            account_id: payout.account_id.to_string(),
+            amount: payout.amount,
+            currency: "KRW",
+            attempt_key: format!("settlement-{}", payout.payment_id),
+            control_incarnation: payout.fence.incarnation.to_string(),
+            control_revision: payout.fence.revision,
+            obligation_revision: payout.fence.revision,
+        };
+        match self
+            .client
+            .post::<_, ()>(&self.base, "/banking/payouts/prepare", &[], &request)
+            .await
+        {
+            Ok(reply) if reply.status == StatusCode::ACCEPTED => {}
+            Ok(reply) => warn!(
+                payment_id = payout.payment_id,
+                status = reply.status.as_u16(),
+                "Payout preparation was not accepted, so only inquiry remains"
+            ),
+            Err(_) => warn!(
+                payment_id = payout.payment_id,
+                "Payout preparation was not answered, so only inquiry remains"
+            ),
+        }
+    }
+
+    async fn inquire_preparation(&self, payment_id: i64) {
+        let request = PreparationInquiry {
+            attempt_key: format!("settlement-{payment_id}"),
+        };
+        match self
+            .client
+            .post::<_, ()>(&self.base, "/banking/payouts/inquire", &[], &request)
+            .await
+        {
+            Ok(reply) if reply.status == StatusCode::ACCEPTED => {}
+            Ok(reply) => {
+                warn!(
+                    payment_id,
+                    status = reply.status.as_u16(),
+                    "Banking did not confirm the preparation and the payout remains unresolved"
+                );
+            }
+            Err(_) => {
+                warn!(
+                    payment_id,
+                    "Banking did not answer the preparation inquiry and the payout remains unresolved"
+                );
+            }
+        }
     }
 
     async fn pay(&self, request_id: &str, account: &BankAccount, amount: i64) -> BankAnswer {

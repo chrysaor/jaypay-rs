@@ -2,13 +2,14 @@ mod support;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
 use money_service::failpoints::APPROVAL_BEFORE_CARRY_OUT;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use support::{Money, concurrently};
+use support::{Money, RECONCILE_EVERY, concurrently};
 
 const KIM: &str = "operator-kim";
 const LEE: &str = "operator-lee";
@@ -81,8 +82,33 @@ async fn alone_today(money: &Money, staff: &str) -> i64 {
 
 async fn revision(money: &Money) -> i64 {
     money
-        .count("SELECT revision FROM payout_control WHERE $1 = $1", "")
+        .count(
+            "SELECT revision - (SELECT count(DISTINCT revision) FROM payout_block_event \
+               WHERE run_id IS NOT NULL) \
+             FROM payout_control WHERE $1 = $1",
+            "",
+        )
         .await
+}
+
+async fn swept(money: &Money, run_id: i64) -> bool {
+    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM payout_block_event WHERE run_id = $1)")
+        .bind(run_id)
+        .fetch_one(money.owner.pool())
+        .await
+        .unwrap()
+}
+
+async fn left_past_its_deadline_by_an_instance(money: &Money) -> i64 {
+    sqlx::query_scalar(
+        "INSERT INTO ledger_reconciliation_run \
+           (reason, slot, algorithm_version, instance, outcome, started_at, deadline_at) \
+         VALUES ('SCHEDULED', timestamptz '2000-01-01', 1, 'an instance that stopped', 'RUNNING', \
+           now() - interval '1 minute', now() - interval '30 seconds') RETURNING run_id",
+    )
+    .fetch_one(money.owner.pool())
+    .await
+    .unwrap()
 }
 
 async fn counted_alone_already(money: &Money, staff: &str, amount: i64) {
@@ -257,8 +283,7 @@ async fn a_copy_sent_on_a_later_day_answers_the_adjustment_and_counts_nothing_to
 }
 
 #[tokio::test]
-async fn the_id_is_read_before_anything_is_written_and_the_route_of_before_still_records_without_one()
- {
+async fn the_id_is_read_before_anything_is_written_and_the_route_without_one_is_gone() {
     let money = Money::start().await;
     let member = money.member_with_balance(10_000).await;
     let mut missing = moved("", &member, 5_000);
@@ -277,16 +302,9 @@ async fn the_id_is_read_before_anything_is_written_and_the_route_of_before_still
     }
     assert_eq!((requests(&money).await, adjustments(&money).await), (0, 0));
 
-    let (status, first) = by(&money, KIM, "/ledger/adjustments", &missing).await;
-    let (again, second) = by(&money, KIM, "/ledger/adjustments", &missing).await;
-    assert_eq!(
-        (status, again),
-        (StatusCode::CREATED, StatusCode::CREATED),
-        "{first} {second}"
-    );
-    assert_ne!(first["adjustmentId"], second["adjustmentId"]);
-    assert_ne!(first["requestId"], second["requestId"]);
-    assert_eq!(adjustments(&money).await, 2);
+    let (status, _) = by(&money, KIM, "/ledger/adjustments", &missing).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(adjustments(&money).await, 0);
 }
 
 #[tokio::test]
@@ -388,7 +406,7 @@ async fn an_approval_that_ended_without_an_adjustment_spends_its_request_id() {
         assert_eq!(refused["error"], "ADJUSTMENT_REQUEST_ENDED");
     }
     let (_, open) = money.get("/money/approvals").await;
-    assert_eq!(open, json!([]));
+    assert_eq!(open, json!({ "approvals": [], "nextBefore": null }));
     assert_eq!(adjustments(&money).await, 0);
 }
 
@@ -428,7 +446,7 @@ async fn an_approval_whose_process_dies_is_carried_out_once_and_a_copy_answers_w
     assert_eq!(status, StatusCode::CREATED, "{recorded}");
     assert_eq!(adjustments(&money).await, 1);
     let (_, carried) = money.get("/money/approvals?status=CARRIED_OUT").await;
-    assert_eq!(carried[0]["approvalId"], id, "{carried}");
+    assert_eq!(carried["approvals"][0]["approvalId"], id, "{carried}");
 }
 
 async fn carried_as_the_release_before_did(
@@ -477,14 +495,6 @@ async fn an_adjustment_a_carrier_of_the_release_before_wrote_is_answered_only_wh
 async fn the_id_of_an_entry_of_before_starts_a_request_of_its_own_and_a_taken_key_posts_nothing() {
     let money = Money::start().await;
     let member = money.member_with_balance(10_000).await;
-    let (status, old) = by(
-        &money,
-        KIM,
-        "/ledger/adjustments",
-        &moved("", &member, 1_000),
-    )
-    .await;
-    assert_eq!(status, StatusCode::CREATED, "{old}");
     let suffix = Uuid::now_v7();
     money
         .execute(&format!(
@@ -608,4 +618,34 @@ fn no_code_of_the_service_changes_or_deletes_a_request_row() {
             assert!(!text.contains(forbidden), "{} {forbidden}", path.display());
         }
     }
+}
+
+#[tokio::test]
+async fn a_scheduled_run_swept_beside_copies_of_a_correction_leaves_it_counted_once() {
+    let money = Arc::new(Money::start().await);
+    let member = money.member_with_balance(10_000).await;
+    let body = moved(&new_id(), &member, 5_000);
+    let before = revision(&money).await;
+
+    let run_id = left_past_its_deadline_by_an_instance(&money).await;
+    let answers = concurrently(16, || {
+        let (money, body) = (money.clone(), body.clone());
+        async move { ask(&money, KIM, &body).await }
+    })
+    .await;
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while !swept(&money, run_id).await {
+            tokio::time::sleep(RECONCILE_EVERY).await;
+        }
+    })
+    .await
+    .expect("the run left past its deadline was not swept");
+
+    assert!(
+        answers
+            .iter()
+            .all(|(status, _)| *status == StatusCode::CREATED)
+    );
+    assert_eq!(adjustments(&money).await, 1);
+    assert_eq!(revision(&money).await, before + 1);
 }

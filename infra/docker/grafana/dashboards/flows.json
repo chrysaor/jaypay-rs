@@ -554,7 +554,7 @@
       "id": 12,
       "type": "stat",
       "title": "Items that wait for a person",
-      "description": "Each count lists rows that the automatic recovery gave up on or cannot settle. The Reviews and Payouts pages of the admin console list them, and each count above 0 has an alert.",
+      "description": "Each count lists rows that the automatic recovery gave up on or cannot settle. The Reviews and Payouts pages of the admin console list them, GET /wallet/reviews lists the top-ups, and each count above 0 has an alert.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -614,7 +614,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum(jaypay_recharges_needing_review{namespace=~\"$env\"}) or vector(0)",
+          "expr": "sum(jaypay_wallet_top_ups_waiting_for_a_person{namespace=~\"$env\"}) or vector(0)",
           "legendFormat": "top-ups to review",
           "instant": true,
           "range": false

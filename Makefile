@@ -27,14 +27,19 @@ FRONTEND_DEPS := frontend/node_modules/.package-lock.json
 GIT_COMMON_DIR :=$(shell git rev-parse --path-format=absolute --git-common-dir)
 
 .DEFAULT_GOAL := help
-.PHONY: rollout-dev help events build test coverage verify verify-selftest images scan scan-images third-party-images scan-third-party-images scan-release-images image-fingerprint save-images load-images scan-notice push push-manifest subjects sboms push-charts promote deploy-dev promote-prod up up-prebuilt seed smoke zap e2e down k8s-up k8s-smoke k8s-oidc-check k8s-gitops-check k8s-policy-check k8s-down network-policy dependency-images gateway-config diagrams terraform-docs lock release-branch cluster-up cluster-down traffic load shop-key payout-handover k8s-admission-check
+.PHONY: rollout-dev rollout-dev-stage help events build test coverage verify verify-selftest images scan scan-images third-party-images scan-third-party-images scan-release-images image-fingerprint save-images load-images scan-notice push push-manifest subjects sboms push-charts promote deploy-dev promote-prod up up-prebuilt seed smoke zap e2e down k8s-up k8s-smoke k8s-oidc-check k8s-gitops-check k8s-policy-check k8s-down network-policy dependency-images gateway-config diagrams terraform-docs lock release-branch cluster-up cluster-down traffic load shop-key k8s-admission-check
 
 help:
 	@echo "make build                     compile the backend and build the frontend"
 	@echo "make test                      run backend and frontend tests"
 	@echo "make coverage                  run the frontend tests and print their line coverage"
 	@echo "make verify [STEPS=...]        the gate: $$(sed -n 's/^ALL_STEPS=(\(.*\))/\1/p' scripts/verify/verify.sh)"
+	@echo "make knowledge                 check the offline wallet review search baseline"
+	@echo "make knowledge-manual          find a phrase in one local manual chapter"
+	@echo "make knowledge-search          read synthetic wallet questions from standard input"
+	@echo "make payment-budget            report 28 days of payment SLO counts from JSON on stdin"
 	@echo "make rollout-dev               rehearse a Dev rollout with JSON on stdin"
+	@echo "make rollout-dev-stage         check Dev evidence against a rollout stage on stdin"
 	@echo "make verify-selftest           prove the gate fails on planted errors"
 	@echo "make images                    build jaypay/<service> of every service in Rust, jaypay/frontend-<app>, jaypay/grafana and jaypay/gateway"
 	@echo "make scan                      trivy fs scan and gitleaks history scan"
@@ -54,14 +59,13 @@ help:
 	@echo "make up STACK=top-up           start only the workloads the top-ups of make load use"
 	@echo "make seed                      empty the databases of the stack, then fill it with the customers, accounts and transactions of scripts/stack/seed.json"
 	@echo "make shop-key                  give the demo shop of the running stack a new API key, then revoke the key it had"
-	@echo "make payout-handover           hand the stops of the payouts of the running local stack over to money-service, which is never turned back"
 	@echo "make smoke                     drive the running stack end to end"
 	@echo "make zap [ZAP_SITES=...]       OWASP ZAP baseline scan of the sites of the running stack, fails on a finding zap-baseline.json does not accept, reports in $(ZAP_REPORTS)"
 	@echo "make traffic [TRAFFIC_ARGS=...] drive every flow at the rates of scripts/stack/traffic.json, then check the money"
 	@echo "make load [LOAD_ARGS=...]      start one flow at a rate that goes up step by step and report what the stack completed"
 	@echo "make e2e                       give the demo shop a key, drive the sites of the running stack in a browser, then delete its accounts"
 	@echo "make k8s-up | k8s-down         start or delete the local kind cluster jaypay"
-	@echo "make check-revgate             compare synthetic traces with revgate 0.6.0 in local Docker"
+	@echo "make check-revgate             compare synthetic traces and metrics with revgate 0.7.0 in local Docker"
 	@echo "make k8s-smoke                 drive the cluster end to end through its gateway"
 	@echo "make k8s-oidc-check            check two test identities against local Argo CD and Keycloak"
 	@echo "make k8s-gitops-check          prove that Argo CD follows a commit and reverts a manual change"
@@ -96,8 +100,15 @@ coverage: $(FRONTEND_DEPS)
 verify:
 	scripts/verify/verify.sh $(STEPS)
 
+.PHONY: payment-budget
+payment-budget:
+	@python3 scripts/cluster/payment_budget.py
+
 rollout-dev:
 	@python3 scripts/cluster/rollout.py
+
+rollout-dev-stage:
+	@python3 scripts/cluster/rollout.py --stage
 
 verify-selftest:
 	scripts/verify/verify-selftest.sh
@@ -223,9 +234,6 @@ shop-key: infra/docker/.env
 	cd infra/docker && docker compose up -d --wait shop-server
 	python3 scripts/stack/shop_key.py retire
 
-payout-handover: infra/docker/.env
-	python3 scripts/stack/payout_handover.py
-
 smoke:
 	scripts/stack/smoke.sh
 
@@ -310,3 +318,27 @@ release-branch:
 	python3 scripts/verify/changelog.py release CHANGELOG.md $(VERSION) $$(date +%F)
 	git commit --quiet --message "chore: release $(VERSION)" -- CHANGELOG.md
 	@echo "Created release/$(VERSION) with its release commit. Push it with: git push -u origin release/$(VERSION)"
+
+.PHONY: knowledge
+knowledge:
+	cd backend && cargo test --offline --locked --manifest-path ../agent/Cargo.toml -- --show-output
+
+.PHONY: knowledge-search
+knowledge-search:
+	cd backend && cargo run --offline --locked --quiet --manifest-path ../agent/Cargo.toml
+
+.PHONY: knowledge-manual
+knowledge-manual:
+	cd backend && cargo run --offline --locked --quiet --manifest-path ../agent/Cargo.toml -- manual
+
+.PHONY: knowledge-vectors
+knowledge-vectors:
+	@python3 agent/agents/knowledge/examples/encode.py
+
+.PHONY: knowledge-benchmark
+knowledge-benchmark:
+	@cd backend && cargo run --offline --locked --quiet --manifest-path ../agent/Cargo.toml --example retrieval
+
+.PHONY: knowledge-review
+knowledge-review:
+	cd backend && cargo run --offline --locked --quiet --manifest-path ../agent/Cargo.toml -- review

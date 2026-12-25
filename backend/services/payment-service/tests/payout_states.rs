@@ -85,7 +85,8 @@ async fn to_handle(service: &Payment, situation: &str) -> Option<String> {
 async fn reason_of(service: &Payment, payment: i64) -> Option<String> {
     let (status, body) = service.get("/settlement/unpaid-payments").await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    body.as_array()
+    body["payments"]
+        .as_array()
         .unwrap()
         .iter()
         .find(|waiting| waiting["paymentId"] == payment)
@@ -225,9 +226,12 @@ async fn a_refused_payout_keeps_the_refusal_of_the_bank_and_is_listed_with_it() 
     assert_eq!(service.jaypay.asked_ids().len(), 1);
     let (status, listed) = service.get("/settlement/payouts?status=REFUSED").await;
     assert_eq!(status, StatusCode::OK, "{listed}");
-    assert_eq!(listed[0]["refusalCode"], "LIMIT_EXCEEDED", "{listed}");
     assert_eq!(
-        listed[0]["refusalMessage"],
+        listed["payouts"][0]["refusalCode"], "LIMIT_EXCEEDED",
+        "{listed}"
+    );
+    assert_eq!(
+        listed["payouts"][0]["refusalMessage"],
         "The bank refused: LIMIT_EXCEEDED"
     );
     assert_eq!(
@@ -334,7 +338,11 @@ async fn a_refusal_whose_money_moved_is_settled_once_and_raises_its_flag_until_a
         .get("/settlement/payouts?status=PAID_DESPITE_REFUSAL")
         .await;
     assert_eq!(status, StatusCode::OK, "{listed}");
-    assert_eq!(listed[0]["acknowledgedAt"], Value::Null, "{listed}");
+    assert_eq!(
+        listed["payouts"][0]["acknowledgedAt"],
+        Value::Null,
+        "{listed}"
+    );
 
     let (status, acknowledged) = act_on_payout(&service, one, "acknowledge").await;
     assert_eq!(status, StatusCode::OK, "{acknowledged}");
@@ -373,16 +381,90 @@ async fn a_payout_the_ledger_answers_with_other_facts_than_were_asked_is_held_an
     assert_eq!(service.jaypay.asked_ids(), Vec::<String>::new());
 }
 
-#[tokio::test]
-async fn a_payout_answered_as_the_release_before_answered_it_is_sent_as_before() {
+async fn held_for_payout_reply(change: fn(&mut Value)) -> (Payment, i64) {
     let service = Payment::start().await;
     let one = service.paid(&merchant_with(&service, ACCOUNT), 9700).await;
     service
         .jaypay
-        .with(|ledger| ledger.ledger_of_the_release_before = true);
+        .with(|ledger| ledger.change_payout_reply = Some(change));
 
     service.settle().await;
 
+    assert!(service.jaypay.asked_ids().is_empty());
+    assert_eq!(
+        reason_of(&service, one).await.as_deref(),
+        Some("LEDGER_REFUSED")
+    );
+    (service, one)
+}
+
+#[tokio::test]
+async fn matching_amounts_without_a_recorded_outcome_do_not_authorize_a_payout() {
+    held_for_payout_reply(|reply| {
+        reply.as_object_mut().unwrap().remove("recorded");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn matching_owed_with_a_different_amount_does_not_authorize_a_payout() {
+    held_for_payout_reply(|reply| {
+        reply["amount"] = json!(reply["owed"].as_i64().unwrap() + 1);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_new_payout_without_its_debit_request_id_is_held() {
+    held_for_payout_reply(|reply| {
+        reply.as_object_mut().unwrap().remove("debitRequestId");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_different_payout_entry_is_refused_even_when_the_payment_id_matches() {
+    held_for_payout_reply(|reply| {
+        reply["entryKey"] = json!("payout:999999999999999999");
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_earlier_payout_with_no_proved_debit_can_still_be_settled_once() {
+    let service = Payment::start().await;
+    let one = service.paid(&merchant_with(&service, ACCOUNT), 9700).await;
+    service.jaypay.with(|ledger| {
+        ledger.change_payout_reply = Some(|reply| {
+            reply["recorded"] = json!("BEFORE");
+            reply["debitRequestId"] = Value::Null;
+        });
+    });
+
+    service.settle().await;
+    service.settle().await;
+
+    assert_eq!(service.status_of(one).await, "SETTLED");
+    assert_eq!(service.jaypay.asked_ids(), [format!("settlement-{one}")]);
+}
+
+#[tokio::test]
+async fn an_incomplete_payout_reply_holds_the_payment_until_the_ledger_confirms_the_retry() {
+    let (service, one) = held_for_payout_reply(|reply| {
+        *reply = json!({"paymentId": reply["paymentId"]});
+    })
+    .await;
+    service
+        .jaypay
+        .with(|ledger| ledger.change_payout_reply = None);
+    let (status, settled) = act(
+        &service,
+        &format!("/settlement/unpaid-payments/{one}/settle-again"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{settled}");
+    assert_eq!(settled["paymentStatus"], "SETTLED", "{settled}");
+    service.settle().await;
     assert_eq!(reason_of(&service, one).await, None);
     assert_eq!(service.jaypay.asked_ids(), [format!("settlement-{one}")]);
 }
@@ -765,20 +847,23 @@ async fn stop_payouts(service: &Payment) {
                 .client()
                 .post(format!("{}/settlement/payout-stop", service.service))
                 .header("x-jaypay-staff", "manager-kim")
-                .json(&json!({"reasonCode": "OTHER", "reason": "The payouts are looked at", "reference": "CASE-728"})),
+                .json(&service.naming_the_stop(json!({"reasonCode": "OTHER", "reason": "The payouts are looked at", "reference": "CASE-728"}))),
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{answer}");
 }
 
 async fn lift_the_stop(service: &Payment) {
+    let lift = service
+        .naming_the_block(json!({"reasonCode": "OTHER", "reason": "The payouts were looked at", "reference": "CASE-728"}))
+        .await;
     let (status, answer) = service
         .send(
             service
                 .client()
                 .post(format!("{}/settlement/payout-stop/lift", service.service))
                 .header("x-jaypay-staff", "manager-kim")
-                .json(&json!({"reasonCode": "OTHER", "reason": "The payouts were looked at", "reference": "CASE-728"})),
+                .json(&lift),
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{answer}");
@@ -1067,8 +1152,12 @@ async fn a_payout_closed_without_the_bank_that_the_bank_pays_later_settles_the_p
         .get("/settlement/payouts?status=CLOSED_BUT_PAID")
         .await;
     assert_eq!(status, StatusCode::OK, "{listed}");
-    assert_eq!(listed[0]["paymentId"], one, "{listed}");
-    assert_eq!(listed[0]["acknowledgedAt"], Value::Null, "{listed}");
+    assert_eq!(listed["payouts"][0]["paymentId"], one, "{listed}");
+    assert_eq!(
+        listed["payouts"][0]["acknowledgedAt"],
+        Value::Null,
+        "{listed}"
+    );
     let inquired = service.jaypay.inquired().len();
     service.settle().await;
     assert_eq!(service.jaypay.inquired().len(), inquired);

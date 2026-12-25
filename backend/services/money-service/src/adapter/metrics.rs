@@ -11,7 +11,6 @@ use std::{
 use outlast::projection::{Part, status};
 
 use jaypay_common::{metrics::Metrics, outlast_gauges::OutlastGauges};
-use jaypay_top_up_review::{Entered, RefundObserved, RefundSafety, refund_safety};
 use prometheus_client::{
     collector::Collector,
     encoding::{DescriptorEncoder, EncodeMetric},
@@ -30,10 +29,9 @@ use crate::{
         adjustment_requests,
         notices::{NOTICES, WORKERS_OF_THE_NOTICES},
         payout_control::{self, ControlCounted},
-        persistence::legacy_top_up_work,
         revision::RevisionCounts,
     },
-    application::{Freshness, ReadRefused, TopUpDrain},
+    application::{Freshness, ReadRefused},
     domain::{
         Clearing, ControlResult, Finding, Reconciliation, RunOutcome, RunReason, SumsState,
         checkpoint::{Eligibility, ShadowEvidence},
@@ -411,9 +409,6 @@ impl Collector for BankBalanceGauges {
 #[derive(Clone, Copy, Debug)]
 struct GaveUp {
     rollbacks_unconfirmed: i64,
-    needing_review: i64,
-    evidence_conflicts: i64,
-    set_aside: i64,
     notices: NoticesBehind,
     holds_past_their_time: i64,
     oldest_hold_past_its_time: f64,
@@ -421,8 +416,6 @@ struct GaveUp {
     obligations_unproven: i64,
     refund_lines_asked_otherwise: i64,
     refund_lines_unproven: i64,
-    legacy_work: TopUpDrain,
-    legacy_retired: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -443,30 +436,6 @@ async fn notices_behind(pool: &PgPool) -> Result<NoticesBehind, sqlx::Error> {
         behind.parts_stopped += u64::from(status.failed_event.is_some());
     }
     Ok(behind)
-}
-
-fn evidence_conflicts(asked: Vec<(String, String, String, Option<String>)>) -> i64 {
-    let mut of_each: BTreeMap<String, (Entered, Vec<RefundObserved>)> = BTreeMap::new();
-    for (request_id, status, outcome, observed) in asked {
-        let entered = match status.as_str() {
-            "CHARGE_REFUSED_BUT_MOVED" => Entered::ChargeRefusedButMoved,
-            _ => Entered::RefundUnconfirmed,
-        };
-        of_each
-            .entry(request_id)
-            .or_insert_with(|| (entered, Vec::new()))
-            .1
-            .push(match observed {
-                Some(observed) => RefundObserved::kept(&observed),
-                None => RefundObserved::kept_by_money_service_without_evidence(&outcome),
-            });
-    }
-    of_each
-        .into_values()
-        .filter(|(entered, observed)| {
-            refund_safety(*entered, observed.iter().copied()) == RefundSafety::Conflict
-        })
-        .count() as i64
 }
 
 #[derive(Clone, Debug)]
@@ -491,33 +460,6 @@ impl GaveUpGauges {
         )
         .fetch_one(pool)
         .await?;
-        let needing_review = sqlx::query_scalar(
-            "SELECT count(*) FROM wallet_change \
-             WHERE status IN ('ROLLBACK_UNCONFIRMED', 'CHARGE_REFUSED_BUT_MOVED') \
-             AND review_needed_at IS NOT NULL \
-             AND NOT EXISTS (SELECT 1 FROM ledger_top_up_opened opened \
-             WHERE opened.request_id = wallet_change.request_id)",
-        )
-        .fetch_one(pool)
-        .await?;
-        let asked: Vec<(String, String, String, Option<String>)> = sqlx::query_as(
-            "SELECT change.request_id, change.status, action.outcome, action.observed \
-             FROM wallet_change change JOIN review_action action \
-             ON action.request_id = change.request_id AND action.action = 'ASK_AGAIN' \
-             WHERE change.status IN ('ROLLBACK_UNCONFIRMED', 'CHARGE_REFUSED_BUT_MOVED') \
-             AND change.review_needed_at IS NOT NULL \
-             AND NOT EXISTS (SELECT 1 FROM ledger_top_up_opened opened \
-             WHERE opened.request_id = change.request_id) \
-             ORDER BY change.request_id, action.action_id",
-        )
-        .fetch_all(pool)
-        .await?;
-        let evidence_conflicts = evidence_conflicts(asked);
-        let set_aside = sqlx::query_scalar(
-            "SELECT count(*) FROM wallet_recharged_set_aside WHERE sent_again_at IS NULL",
-        )
-        .fetch_one(pool)
-        .await?;
         let (holds_past_their_time, oldest_hold_past_its_time) = sqlx::query_as(
             "SELECT count(*), \
              coalesce(extract(epoch FROM now() - min(expires_at)), 0)::float8 \
@@ -538,23 +480,17 @@ impl GaveUpGauges {
         )
         .fetch_one(pool)
         .await?;
-        let (legacy_work, legacy_retired) = legacy_top_up_work(pool).await?;
         let refund_lines_unproven = sqlx::query_scalar("SELECT count(*) FROM refund_line_unproven")
             .fetch_one(pool)
             .await?;
         let found = GaveUp {
             refund_lines_unproven,
             refund_lines_asked_otherwise,
-            legacy_work,
-            legacy_retired,
             entries_not_posted,
             obligations_unproven,
             holds_past_their_time,
             oldest_hold_past_its_time,
             rollbacks_unconfirmed,
-            needing_review,
-            evidence_conflicts,
-            set_aside,
             notices: notices_behind(pool).await?,
         };
         self.outlast.read(pool).await?;
@@ -584,24 +520,6 @@ impl Collector for GaveUpGauges {
             "jaypay_recharge_rollbacks_unconfirmed",
             "Top-ups whose rollback the bank never confirmed, so nobody knows whether the charge was refunded",
             found.rollbacks_unconfirmed as f64,
-        )?;
-        gauge(
-            &mut encoder,
-            "jaypay_recharges_needing_review",
-            "Top-ups whose rollback is still unconfirmed after the bank was asked for the last time, so a person has to settle them",
-            found.needing_review as f64,
-        )?;
-        gauge(
-            &mut encoder,
-            "jaypay_recharge_refund_evidence_conflicts",
-            "Top-ups in review about whose refund the bank gave answers that cannot both be true, so every route is closed until a person reads the evidence",
-            found.evidence_conflicts as f64,
-        )?;
-        gauge(
-            &mut encoder,
-            "jaypay_wallet_recharged_set_aside",
-            "Notices of a credited top-up that a person set aside and that were not sent again, so the other services do not know of the top-up",
-            found.set_aside as f64,
         )?;
         gauge(
             &mut encoder,
@@ -657,21 +575,6 @@ impl Collector for GaveUpGauges {
             "Refunds of a payment that were asked as before or after the payout and that the ledger recorded the other way, by what it holds",
             found.refund_lines_asked_otherwise as f64,
         )?;
-        gauge(
-            &mut encoder,
-            "jaypay_legacy_top_ups_retired",
-            "1 once the old top-ups of money-service were retired, 0 before",
-            f64::from(u8::from(found.legacy_retired)),
-        )?;
-        let mut work = encoder.encode_descriptor(
-            "jaypay_legacy_top_up_work",
-            "Work left of the old top-ups of money-service, by what it is, as the drain of GET /money/top-up-retirement counts it",
-            None,
-            MetricType::Gauge,
-        )?;
-        for (what, left) in found.legacy_work.by_name() {
-            ConstGauge::new(left as f64).encode(work.encode_family(&[("what", what)])?)?;
-        }
         Ok(())
     }
 }
@@ -908,7 +811,7 @@ impl Collector for ReconciliationMetrics {
             gauge(
                 &mut encoder,
                 "jaypay_payout_runs_past_their_deadline",
-                "Scheduled reconciliations of the ledger still running past their deadline, each of which closes the gate of the payouts once it is enforced",
+                "Scheduled reconciliations of the ledger still running past their deadline, each of which closes the gate of the payouts",
                 control.runs_past_their_deadline as f64,
             )?;
         }

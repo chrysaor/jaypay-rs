@@ -31,19 +31,11 @@ pub mod failpoints {
     pub const REVIEW_BEFORE_VOID: &str = "review-before-void";
     pub const SETTLEMENT_BEFORE_RECONCILIATION: &str = "settlement-before-reconciliation";
     pub const SETTLEMENT_AFTER_RECONCILIATION: &str = "settlement-after-reconciliation";
-    pub const SETTLEMENT_BEFORE_STOP: &str = "settlement-before-stop";
-    pub const SETTLEMENT_AFTER_STOP: &str = "settlement-after-stop";
     pub const SETTLEMENT_BEFORE_ACCOUNT: &str = "settlement-before-account";
     pub const SETTLEMENT_AFTER_ACCOUNT: &str = "settlement-after-account";
     pub const SETTLEMENT_BEFORE_PERMIT_TO_RECORD: &str = "settlement-before-permit-to-record";
     pub const SETTLEMENT_BEFORE_PERMIT_TO_SEND: &str = "settlement-before-permit-to-send";
     pub const SETTLEMENT_BEFORE_CONTROL_OF_THE_SEND: &str = "settlement-before-control-of-the-send";
-    pub const HANDOVER_BEFORE_IMPORT: &str = "handover-before-import";
-    pub const HANDOVER_AFTER_IMPORT: &str = "handover-after-import";
-    pub const HANDOVER_BEFORE_RECONCILIATION: &str = "handover-before-reconciliation";
-    pub const HANDOVER_BEFORE_ACTIVATION: &str = "handover-before-activation";
-    pub const HANDOVER_AFTER_ACTIVATION: &str = "handover-after-activation";
-    pub const HANDOVER_BEFORE_FINALIZE: &str = "handover-before-finalize";
     pub const SETTLEMENT_BEFORE_RECORD: &str = "settlement-before-record";
     pub const SETTLEMENT_AFTER_RECORD: &str = "settlement-after-record";
     pub const SETTLEMENT_BEFORE_ATTEMPT: &str = "settlement-before-attempt";
@@ -120,7 +112,6 @@ pub mod failpoints {
         REFUND_BEFORE_CONCLUDE,
         REFUND_AFTER_CONCLUDE,
     ];
-    pub const OF_A_PAYOUT_STOP: &[&str] = &[SETTLEMENT_BEFORE_STOP, SETTLEMENT_AFTER_STOP];
     pub const OF_AN_ASK: &[&str] = &[
         ASK_BEFORE_NOTE,
         ASK_AFTER_NOTE,
@@ -216,6 +207,9 @@ use crate::{
         banking::BankingService,
         encryption::Aes,
         flow::Flow,
+        ledger::Ledger,
+        ledger_findings::LedgerFindings,
+        ledger_pass::{LOOK_FOR_THE_PASS_EVERY, LedgerPass, PassGauges, PassTiming},
         membership::MembershipService,
         metrics::{MerchantReconciliationGauges, PublicIdGauges, SettlementRuns, UnpaidGauges},
         money::MoneyService,
@@ -231,8 +225,9 @@ use crate::{
         SettlementRun, StoreFailed, SweepPolicy,
     },
     domain::{
-        FeeRate, NEGATIVE_BALANCE_OVERDUE_AFTER, REFUND_LIMIT, REFUND_WINDOW_DAYS, ReconcileEvery,
-        RefundLineActivation, RefundLineMode, RefundPolicy, webhook::WebhookPolicy,
+        FeeRate, LeftBeforeTheTurn, NEGATIVE_BALANCE_OVERDUE_AFTER, PayoutAuthorityNow,
+        REFUND_LIMIT, REFUND_WINDOW_DAYS, REFUNDS_SENT_BEFORE_LISTED, ReconcileEvery,
+        RefundLineNow, RefundPolicy, webhook::WebhookPolicy,
     },
 };
 
@@ -252,6 +247,10 @@ pub const PUBLIC_ID_FILL_BATCH: i64 = 500;
 pub const MERCHANT_RECONCILE_EVERY: &str = "PAYMENT_MERCHANT_RECONCILE_EVERY_SECONDS";
 pub const MERCHANT_RECONCILE_EVERY_SECONDS: i64 = 3600;
 pub const MERCHANT_RECONCILE_DUE_CHECK_EVERY: Duration = Duration::from_secs(30);
+pub const HANDOVER_OF_THE_RELEASE_BEFORE: &str =
+    "https://github.com/chrysaor/jaypay-rs/blob/v0.21.0/docs/runbooks/payout-authority-cutover.md";
+pub const TURN_OF_THE_REFUNDS_OF_THE_RELEASE_BEFORE: &str =
+    "https://github.com/chrysaor/jaypay-rs/blob/v0.21.0/docs/runbooks/refund-line-by-ledger.md";
 pub const REFUND_WINDOW: &str = "PAYMENT_REFUND_WINDOW_DAYS";
 pub const REFUND_LIMIT_PER_PAYMENT: &str = "PAYMENT_REFUND_LIMIT_PER_PAYMENT";
 pub const NEGATIVE_BALANCE_OVERDUE: &str = "PAYMENT_NEGATIVE_BALANCE_OVERDUE_AFTER_SECONDS";
@@ -280,11 +279,6 @@ pub const REFUNDS_AWAITING_APPROVAL_OLDEST_HELP: &str =
     "How long the oldest refund that waits for an operator to approve it has waited, in seconds";
 pub const WEBHOOK_ENCRYPTION_KEY: &str = "PAYMENT_WEBHOOK_ENCRYPTION_KEY";
 pub const WEBHOOK_PRIVATE_ADDRESSES_ALLOWED: &str = "PAYMENT_WEBHOOK_PRIVATE_ADDRESSES_ALLOWED";
-pub const REFUND_LINE_BY_LEDGER: &str = "PAYMENT_REFUND_LINE_BY_LEDGER";
-pub const REFUND_LINE_BY_LEDGER_GAUGE: &str = "jaypay_refund_line_by_ledger";
-pub const REFUND_LINE_BY_LEDGER_GAUGE_HELP: &str = "1 when the ledger decides whether a refund is before or after the payout, 0 while payment-service chooses that side";
-pub const REFUND_LINE_WAITS: &str = "jaypay_refund_line_activation_waits";
-pub const REFUND_LINE_WAITS_HELP: &str = "Refunds and payments that kept the ledger from deciding the side of a refund when this instance started to turn that on, at most 20 of each";
 pub const WEBHOOK_DELIVER_EVERY: Duration = Duration::from_secs(1);
 pub const WEBHOOK_DELIVERIES_FAILED: &str = "jaypay_webhook_deliveries_failed";
 pub const WEBHOOK_DELIVERIES_FAILED_HELP: &str = "Webhook deliveries to merchants that failed in the last 24 hours after every attempt and wait for the merchant or an operator to resend them";
@@ -415,6 +409,7 @@ pub fn payout_policy(
             unanswered_review,
             unset.review_after,
         )?,
+        prepare_only: unset.prepare_only,
         account_lookups: unset.account_lookups,
         unanswered_inquiries: unset.unanswered_inquiries,
         unanswered_confirmations: unset.unanswered_confirmations,
@@ -434,36 +429,6 @@ pub fn webhook_private_addresses_allowed(value: Option<&str>) -> Option<bool> {
         Some("true") => Some(true),
         Some(_) => None,
     }
-}
-
-fn refund_line_by_ledger_from_env() -> Result<bool, Box<dyn Error>> {
-    let value = std::env::var(REFUND_LINE_BY_LEDGER).ok();
-    webhook_private_addresses_allowed(value.as_deref()).ok_or_else(|| {
-        format!("{REFUND_LINE_BY_LEDGER} must be true or false, and it is false when it is not set")
-            .into()
-    })
-}
-
-pub async fn turn_refund_line(
-    payments: &Payments,
-    by_ledger: bool,
-    waits: &Gauge,
-) -> Result<RefundLineMode, StoreFailed> {
-    let waiting = match by_ledger {
-        true => match payments.activate_refund_line().await? {
-            RefundLineActivation::Waits(waits) => waits.refunds.len() + waits.payments.len(),
-            RefundLineActivation::Activated | RefundLineActivation::Active => 0,
-        },
-        false => 0,
-    };
-    waits.set(i64::try_from(waiting).unwrap_or(i64::MAX));
-    let mode = payments.refund_line_mode().await?;
-    if !by_ledger && mode == RefundLineMode::Ledger {
-        warn!(
-            "{REFUND_LINE_BY_LEDGER} is not true on this instance, and the ledger decides the side of a refund in this environment since an earlier start, so refunds go on by the ledger"
-        );
-    }
-    Ok(mode)
 }
 
 fn webhook_encryption_from_env() -> Result<Aes, Box<dyn Error>> {
@@ -486,14 +451,48 @@ pub fn webhook_dispatcher(database: &Database) -> Dispatcher<WebhookFanOut> {
     )
 }
 
+pub fn refunds_start_by(line: &RefundLineNow) -> Result<(), String> {
+    if line.by_the_ledger {
+        return Ok(());
+    }
+    Err(format!(
+        "{}: this release sends a refund only by the ledger, which decides whether it is before or after the payout, and this database was not turned to that. The open refunds that were sent the earlier way, at most {REFUNDS_SENT_BEFORE_LISTED} of them, are {:?}. Nothing was changed. Run payment-service 0.21.0 on this database, beside money-service 0.21.x because this release of it records no refund sent the earlier way, conclude them and turn it with PAYMENT_REFUND_LINE_BY_LEDGER=true as {TURN_OF_THE_REFUNDS_OF_THE_RELEASE_BEFORE} says, then start this release",
+        LeftBeforeTheTurn::NotTurned.as_str(),
+        line.open_sent_before
+    ))
+}
+
+fn name_the_refunds_sent_before(line: &RefundLineNow) {
+    if line.open_sent_before.is_empty() {
+        return;
+    }
+    error!(
+        left = LeftBeforeTheTurn::RefundSentBefore.as_str(),
+        "{}: open refunds of this database were sent to the ledger the earlier way, at most {REFUNDS_SENT_BEFORE_LISTED} of them are {:?}. This release does not send them again and nothing ends them by itself, so a person looks at each as docs/runbooks/refund-controls.md says",
+        LeftBeforeTheTurn::RefundSentBefore.as_str(),
+        line.open_sent_before
+    );
+}
+
+pub fn starts_under(authority: &PayoutAuthorityNow) -> Result<(), String> {
+    match authority.left_before_the_handover() {
+        None => Ok(()),
+        Some(left) => Err(format!(
+            "{}: the stops of the payouts in this database were not handed over to money-service, and this release does not start on them. Nothing was changed. Run payment-service 0.21.0 on this database, end the handover as {HANDOVER_OF_THE_RELEASE_BEFORE} says, then start this release",
+            left.as_str()
+        )),
+    }
+}
+
 pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
     let neighbours = Neighbours::from_env()?;
     let tiers = config::approval_tiers()?;
     let money = neighbours.money.clone();
-    let payouts = payout_policy(
+    let mut payouts = payout_policy(
         std::env::var(PROCESSING_ALERT_SECONDS).ok().as_deref(),
         std::env::var(UNANSWERED_REVIEW_SECONDS).ok().as_deref(),
     )?;
+    payouts.prepare_only = config::switch("PAYMENT_PREPARE_PAYOUTS")?;
     let reconcile_every = merchant_reconcile_every(&config::required(MERCHANT_RECONCILE_EVERY)?)
         .ok_or_else(|| {
             format!(
@@ -541,15 +540,17 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
         },
         encryption,
     )?);
-    turn_refund_line(
-        &payments,
-        refund_line_by_ledger_from_env()?,
-        &metrics.gauge(REFUND_LINE_WAITS, REFUND_LINE_WAITS_HELP),
-    )
-    .await
-    .map_err(
-        |StoreFailed| "the store failed while the authority of the side of a refund was read",
-    )?;
+    let line = payments
+        .refund_line()
+        .await
+        .map_err(|StoreFailed| "the store failed while the side of the refunds was read")?;
+    refunds_start_by(&line)?;
+    name_the_refunds_sent_before(&line);
+    let authority = payments
+        .authority_after_its_first_control()
+        .await
+        .map_err(|StoreFailed| "the store failed while the authority over the payouts was read")?;
+    starts_under(&authority)?;
     run_in_background(&payments, &metrics, BACKGROUND);
     let workers = Workers::new(&metrics);
     let dispatcher = Arc::new(webhook_dispatcher(&database));
@@ -561,6 +562,19 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
             let dispatcher = dispatcher.clone();
             async move { dispatcher.run(std::future::pending::<()>()).await }
         },
+    );
+    check_payments_against_the_ledger(
+        &workers,
+        ledger_pass(
+            database.pool().clone(),
+            money.clone(),
+            &metrics,
+            instance(),
+            PassTiming::default(),
+        )?,
+        PassGauges::new(&metrics),
+        database.pool().clone(),
+        LOOK_FOR_THE_PASS_EVERY,
     );
     let approving = approvals(
         payments.clone(),
@@ -594,7 +608,14 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
         )
     });
     Ok(App::with_database(
-        router(payments, AMOUNT_MAX, approving, gate, read_model),
+        router(
+            payments,
+            AMOUNT_MAX,
+            approving,
+            gate,
+            read_model,
+            LedgerFindings::new(database.pool().clone()),
+        ),
         metrics,
         database,
     ))
@@ -611,12 +632,13 @@ pub fn payments(
     let payouts_stopped = metrics.gauge(PAYOUTS_STOPPED, PAYOUTS_STOPPED_HELP);
     let unpaid = UnpaidGauges::new(&metrics);
     let reconciliation = MerchantReconciliationGauges::new(&metrics);
-    let client = HttpClient::new(NAME, metrics, policy.request_timeout)?;
+    let client = HttpClient::new(NAME, metrics.clone(), policy.request_timeout)?;
+    let banking = HttpClient::direct(NAME, metrics, policy.request_timeout)?;
     Ok(PaymentService::new(
         PgStore::new(database, payouts_stopped, unpaid, reconciliation),
         MembershipService::new(client.clone(), neighbours.membership),
-        MoneyService::new(client.clone(), neighbours.money),
-        BankingService::new(client, neighbours.banking),
+        MoneyService::new(client, neighbours.money),
+        BankingService::new(banking, neighbours.banking),
         Flow::new(flow, NAME),
         HttpWebhookSender::new(policy.webhook.private_addresses_allowed),
         encryption,
@@ -630,6 +652,49 @@ pub fn payments(
     .with_refund_policy(policy.refund)
     .with_negative_balance_overdue_after(policy.negative_balance_overdue_after)
     .with_payouts(policy.payouts))
+}
+
+fn instance() -> String {
+    std::env::var("HOSTNAME")
+        .ok()
+        .map(|name| name.trim().chars().take(200).collect::<String>())
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| format!("{NAME}-{}", std::process::id()))
+}
+
+pub fn ledger_pass(
+    pool: sqlx::PgPool,
+    money: Url,
+    metrics: &Metrics,
+    instance: String,
+    timing: PassTiming,
+) -> Result<LedgerPass, reqwest::Error> {
+    let client = HttpClient::new(NAME, metrics.clone(), REQUEST_TIMEOUT)?;
+    Ok(LedgerPass::new(
+        pool,
+        Ledger::new(client, money),
+        instance,
+        timing,
+    ))
+}
+
+pub fn check_payments_against_the_ledger(
+    workers: &Workers,
+    pass: LedgerPass,
+    gauges: PassGauges,
+    pool: sqlx::PgPool,
+    every: Duration,
+) {
+    workers.start(
+        "check-payments-against-the-ledger",
+        RESTART_AFTER,
+        move || pass.clone().turn_every(every),
+    );
+    workers.start(
+        "watch-the-check-against-the-ledger",
+        RESTART_AFTER,
+        move || gauges.clone().read_every(pool.clone(), every),
+    );
 }
 
 pub type PaymentApprovals = Approvals<PaymentCarry<Payments>>;
@@ -674,8 +739,10 @@ pub fn router(
     approvals: Arc<PaymentApprovals>,
     gate: web::StaffGate,
     read_model: ReadModel,
+    findings: LedgerFindings,
 ) -> Router {
     web::routes(payments, amount_max, gate)
+        .merge(web::ledger_findings::routes(findings))
         .merge(
             jaypay_common::approval_book::routes("/settlement", approvals)
                 .route_layer(axum::middleware::from_fn(adapter::settlement_site::admit)),
@@ -796,7 +863,6 @@ pub struct RefundGauges {
     no_wallet_oldest: Gauge,
     awaiting_approval: Gauge,
     awaiting_approval_oldest: Gauge,
-    line_by_ledger: Gauge,
 }
 
 impl RefundGauges {
@@ -813,10 +879,6 @@ impl RefundGauges {
             awaiting_approval_oldest: metrics.gauge(
                 REFUNDS_AWAITING_APPROVAL_OLDEST,
                 REFUNDS_AWAITING_APPROVAL_OLDEST_HELP,
-            ),
-            line_by_ledger: metrics.gauge(
-                REFUND_LINE_BY_LEDGER_GAUGE,
-                REFUND_LINE_BY_LEDGER_GAUGE_HELP,
             ),
         }
     }
@@ -837,11 +899,6 @@ pub async fn sweep_refunds_once(payments: &Payments, gauges: &RefundGauges) {
         gauges
             .awaiting_approval_oldest
             .set(open.oldest_awaiting_approval_age_seconds);
-    }
-    if let Ok(mode) = payments.refund_line_mode().await {
-        gauges
-            .line_by_ledger
-            .set(i64::from(mode == RefundLineMode::Ledger));
     }
 }
 

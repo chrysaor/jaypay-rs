@@ -8,9 +8,11 @@ import { MemberDetail } from './screens/MemberDetail'
 import { Members } from './screens/Members'
 import { MyAccount } from './screens/MyAccount'
 import { ParkedRecords } from './screens/ParkedRecords'
+import { PaymentLedgerCheck } from './screens/PaymentLedgerCheck'
 import { RegionalMoney } from './screens/RegionalMoney'
 import { Reviews } from './screens/Reviews'
 import { Settlement } from './screens/Settlement'
+import { TopUpLedgerCheck } from './screens/TopUpLedgerCheck'
 import { Callback, NoRole, SignedOut, SignInAgain, SignInRedirect } from './screens/SignIn'
 import { useKeepFresh, useSession, useSignOut, type Session } from './session'
 
@@ -20,6 +22,8 @@ const menu = [
   { to: '/settlement', label: 'Settlement' },
   { to: '/ledger', label: 'Ledger' },
   { to: '/bank-statement', label: 'Bank statement' },
+  { to: '/top-up-ledger-check', label: 'Top-up ledger check' },
+  { to: '/payment-ledger-check', label: 'Payment ledger check' },
   { to: '/reviews', label: 'Reviews' },
   { to: '/parked-records', label: 'Parked records' },
   { to: '/approvals', label: 'Approvals' },
@@ -94,6 +98,8 @@ export function App() {
         <Route path="settlement" element={<Settlement />} />
         <Route path="ledger" element={<Ledger />} />
         <Route path="bank-statement" element={<BankStatement />} />
+        <Route path="top-up-ledger-check" element={<TopUpLedgerCheck />} />
+        <Route path="payment-ledger-check" element={<PaymentLedgerCheck />} />
         <Route path="reviews" element={<Reviews />} />
         <Route path="parked-records" element={<ParkedRecords />} />
         <Route path="approvals" element={<Approvals />} />

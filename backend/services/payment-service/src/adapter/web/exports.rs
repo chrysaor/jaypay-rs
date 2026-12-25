@@ -29,7 +29,7 @@ use crate::{
         csv,
         settlement_site::{Reader, SettlementRole, groups_held, mask_member_ids},
     },
-    application::{ControlNow, PaymentUseCases, StoreFailed},
+    application::{PaymentUseCases, StoreFailed},
     domain::{
         ControlBlock, Listed, PayoutStatus, RefundStatus,
         export::{
@@ -123,27 +123,6 @@ const SCHEDULE_CHANGES: Export = Export {
 };
 
 const MERCHANT_PAYOUT_STOPS: Export = Export {
-    view: "payout-stop",
-    list: "payout-stop-merchants",
-    columns: &[
-        "stopId",
-        "merchantId",
-        "stopped",
-        "cause",
-        "stoppedAt",
-        "stoppedBy",
-        "reasonCode",
-        "reason",
-        "reference",
-        "liftedAt",
-        "liftedBy",
-        "liftReasonCode",
-        "liftReason",
-        "liftReference",
-    ],
-};
-
-const MERCHANT_PAYOUT_BLOCKS: Export = Export {
     view: "payout-stop",
     list: "payout-stop-merchants",
     columns: &[
@@ -587,43 +566,27 @@ pub(super) async fn merchant_payout_stops<S: PaymentUseCases>(
         Ok(asker) => asker,
         Err(refused) => return *refused,
     };
-    match web.payments.payout_control_now().await {
-        Ok(ControlNow::Money(Some(control))) => {
-            let blocks: Vec<ControlBlock> = control
-                .blocks
-                .iter()
-                .filter(|block| !block.of_every_merchant())
-                .cloned()
-                .collect();
-            let found = match within_the_limit(blocks) {
-                Ok(blocks) => Bounded::Rows(blocks),
-                Err(read) => Bounded::TooMany(read),
-            };
-            return sent(
-                &web,
-                asker,
-                &MERCHANT_PAYOUT_BLOCKS,
-                String::new(),
-                Ok(found),
-                |block| shown(PayoutStopDetail::of_a_block(block)),
-                uri.path(),
-            )
-            .await;
-        }
-        Ok(ControlNow::Money(None)) => {
-            return CONTROL_NOT_READ.answer(StatusCode::SERVICE_UNAVAILABLE);
-        }
-        Ok(ControlNow::Legacy | ControlNow::Cutover) => {}
+    let control = match web.payments.payout_control_now().await {
+        Ok(Some(control)) => control,
+        Ok(None) => return CONTROL_NOT_READ.answer(StatusCode::SERVICE_UNAVAILABLE),
         Err(_) => return default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path()),
-    }
-    let found = web.payments.merchant_payout_stops_to_export().await;
+    };
+    let blocks: Vec<ControlBlock> = control
+        .blocks
+        .into_iter()
+        .filter(|block| !block.of_every_merchant())
+        .collect();
+    let found = match within_the_limit(blocks) {
+        Ok(blocks) => Bounded::Rows(blocks),
+        Err(read) => Bounded::TooMany(read),
+    };
     sent(
         &web,
         asker,
         &MERCHANT_PAYOUT_STOPS,
         String::new(),
-        found,
-        |stop| shown(PayoutStopDetail::from(Some(stop))),
+        Ok(found),
+        |block| shown(PayoutStopDetail::of_a_block(block)),
         uri.path(),
     )
     .await

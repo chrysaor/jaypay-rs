@@ -106,7 +106,7 @@ async fn payout(money: &Money, paid: &Paid, amount: i64, fee: i64) -> (StatusCod
 async fn refund(money: &Money, paid: &Paid, id: i64, amount: i64, fee: i64) -> (StatusCode, Value) {
     money
         .post_json(
-            "/ledger/refunds",
+            "/ledger/refund-decisions",
             &json!({
                 "paymentId": paid.payment_id,
                 "refundId": id.to_string(),
@@ -178,11 +178,9 @@ async fn an_adjustment_refused_for_held_money_counts_nothing_toward_the_day_and_
     };
 
     let (refused, answer) = by_staff(&money, "/ledger/adjustment-requests", body(4701)).await;
-    let (old_route, old_answer) = by_staff(&money, "/ledger/adjustments", body(4701)).await;
 
     assert_eq!(refused, StatusCode::CONFLICT, "{answer}");
     assert_eq!(answer["error"], "MERCHANT_MONEY_HELD");
-    assert_eq!(old_route, StatusCode::CONFLICT, "{old_answer}");
     assert_eq!(
         money
             .count(
@@ -220,8 +218,9 @@ async fn a_hold_on_what_a_merchant_is_owed_sets_it_aside_and_a_payout_or_a_refun
     let (reversed, reversal_refused) = money.refund(&new_request_id(), &paid.debit).await;
     let (adjusted, adjustment_refused) = by_staff(
         &money,
-        "/ledger/adjustments",
+        "/ledger/adjustment-requests",
         json!({
+            "requestId": new_request_id(),
             "lines": [
                 {"accountType": "MERCHANT_PAYABLES", "accountOwner": paid.merchant, "amount": 4701},
                 {"accountType": "ADJUSTMENTS", "accountOwner": "", "amount": -4701},

@@ -34,7 +34,7 @@ flowchart TB
 | Kafka가 레코드를 다시 보내거나 읽을 수 없는 레코드를 보낸다 | Verified | 두 독자의 `tests/kafka.rs` |
 | 은행 장애를 섞은 트래픽 아래의 전체 스택 | Partial | `make traffic`이 돈을 확인합니다. 사람이 시작하고, 이를 돌리는 workflow는 없습니다 |
 | 두 트랜잭션이 교착한다 | Partial | 세고 응답합니다. money-service의 `tests/lock_order.rs`가 지갑과 잔액 행의 잠금 순서를 확인하고, 그 밖의 잠금 순서를 확인하는 것은 없습니다 |
-| 정지, 해제, 은행으로의 두 번째 시도의 단계가 어떤 순서로든 온다 | Partial | `models` 단계가 모델 다섯 개의 사례 29개를 검사합니다. [테스트](../../testing.md#models)를 봅니다. 모델은 코드와 따로이고, 코드의 테스트는 [#729](https://github.com/chrysaor/jaypay-rs/issues/729), [#730](https://github.com/chrysaor/jaypay-rs/issues/730), [#731](https://github.com/chrysaor/jaypay-rs/issues/731)에서 더합니다 |
+| 정지, 해제, 은행으로의 두 번째 시도의 단계가 어떤 순서로든 온다 | Partial | `models` 단계는 [테스트](../../testing.md#models)에 설명된 정산 규칙을 검사합니다. 모델은 코드와 따로이고, 코드의 테스트는 [#729](https://github.com/chrysaor/jaypay-rs/issues/729), [#730](https://github.com/chrysaor/jaypay-rs/issues/730), [#731](https://github.com/chrysaor/jaypay-rs/issues/731)에서 더합니다 |
 | 스택을 느리게, 재시작과 튀는 시계를 섞어 돌린다 | Planned | [#344](https://github.com/chrysaor/jaypay-rs/issues/344) |
 | 사이트가 브라우저에서 동작한다 | Planned | [#343](https://github.com/chrysaor/jaypay-rs/issues/343) |
 | PostgreSQL이 장애 조치되거나 볼륨을 잃는다 | Not Implemented | [#240](https://github.com/chrysaor/jaypay-rs/issues/240)이 훈련을 계획합니다 |
@@ -52,11 +52,11 @@ flowchart TB
 
 | 릴리스 | 변경 | 기록 |
 | --- | --- | --- |
-| 0.11.0 | cargo-deny가 gate에서 돎 | [0021](../../decisions/archive/0001-0050/0021-cargo-deny-checks-the-rust-dependencies.md) |
-| 0.16.0 | 검사가 바뀔 수 있을 때 CI가 gate의 selftest를 돌림 | [0105](../../decisions/0105-ci-runs-the-self-test-when-the-checks-can-change-and-the-backend-tests-in-three-jobs.md) |
-| 0.16.0 | 이벤트 스키마가 파일이 되고 gate가 코드와 맞춰 봄 | [0109](../../decisions/0109-the-schemas-of-the-events-are-files-in-the-repository-and-no-registry-server-runs.md) |
-| 0.17.0 | 원장이 낸 사실의 전달을 이벤트 id로 확인 | [0116](../../decisions/0116-the-delivery-of-the-facts-of-the-ledger-is-checked-by-the-ids-of-the-events-not-by-their-count.md) |
-| 0.19.0 (unreleased) | 테스트가 Java 릴리스 없이 각 서비스를 자기 기준으로 설명 | [#410](https://github.com/chrysaor/jaypay-rs/issues/410) |
+| 0.11.0 | cargo-deny가 gate에서 돎 | [0021](../../decisions/archive/0.11.0/0021-cargo-deny-checks-the-rust-dependencies.md) |
+| 0.16.0 | 검사가 바뀔 수 있을 때 CI가 gate의 selftest를 돌림 | [0105](../../decisions/archive/0.16.0/0105-ci-runs-the-self-test-when-the-checks-can-change-and-the-backend-tests-in-three-jobs.md) |
+| 0.16.0 | 이벤트 스키마가 파일이 되고 gate가 코드와 맞춰 봄 | [0109](../../decisions/archive/0.16.0/0109-the-schemas-of-the-events-are-files-in-the-repository-and-no-registry-server-runs.md) |
+| 0.17.0 | 원장이 낸 사실의 전달을 이벤트 id로 확인 | [0116](../../decisions/archive/0.17.0/0116-the-delivery-of-the-facts-of-the-ledger-is-checked-by-the-ids-of-the-events-not-by-their-count.md) |
+| 0.19.0 | 테스트가 Java 릴리스 없이 각 서비스를 자기 기준으로 설명 | [#410](https://github.com/chrysaor/jaypay-rs/issues/410) |
 
 버그가 gate를 통과한 뒤 더한 테스트는 [회고](../../retrospectives/README.md)에 적혀 있습니다.
 

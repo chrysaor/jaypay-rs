@@ -1,6 +1,6 @@
 # Bank balance checkpoint
 
-money-service keeps a checkpoint of the `BANK` account of the ledger: the sums of every entry finished before a watermark of transaction ids and a cut-off. The comparison of each day with the balance of the bank goes on with its kept sums while the checkpoint is not trusted, so nothing on this page stops a payment, a payout or a comparison. `GET /ledger/bank-balance/checkpoint` answers the state, and decision [0186](../decisions/0186-a-quarantined-checkpoint-of-the-bank-balance-is-repaired-from-its-earliest-wrong-step-and-its-state-keeps-facts.md) the rules.
+money-service keeps a checkpoint of the `BANK` account of the ledger: the sums of every entry finished before a watermark of transaction ids and a cut-off. The comparison of each day with the balance of the bank goes on with its kept sums while the checkpoint is not trusted, so nothing on this page stops a payment, a payout or a comparison. `GET /ledger/bank-balance/checkpoint` answers the state, and decision [0186](../decisions/archive/0.21.0/0186-a-quarantined-checkpoint-of-the-bank-balance-is-repaired-from-its-earliest-wrong-step-and-its-state-keeps-facts.md) the rules.
 
 ## Read the state
 
@@ -11,6 +11,14 @@ money-service keeps a checkpoint of the `BANK` account of the ledger: the sums o
 5. `QUARANTINED` means a verification found the head is not what the ledger sums to. The repair runs on its own, below.
 6. `CANDIDATE_WAITS_FOR_APPROVAL` means two reads agreed on a candidate. A person approves it, below.
 7. `VERIFICATION_OWED`, `HEAD_NOT_VERIFIED` and `VERIFICATION_FAILED` clear with the next verification of `verify-bank-balance-sums`, every look of which tries again.
+
+## What the alert stands for
+
+`BankBalanceCheckpointNotTrusted` is one alert for each of these. It rings once, also when a second cause joins the first, so read them all.
+
+- A day whose `evidence` is `NEW_DIFFERS`: the checkpoint and its tail did not add up to the whole ledger. Compare `new_total`, `tail` and `reference` of its row in `bank_balance_observation`. The alert holds until the day leaves the 35 days.
+- `QUARANTINED`: compare `kept` with `counted` in the newest row of `bank_balance_checkpoint_verification` whose `state` is `SUM_MISMATCH`. The alert holds while the repair runs and while a candidate waits for the approval of a person.
+- `VERIFICATION_OWED` for more than an hour: see [when it does not move](#when-it-does-not-move).
 
 ## How the repair runs
 
@@ -23,13 +31,14 @@ The worker `repair-bank-balance-checkpoint` runs every minute on one instance at
 
 ## When it does not move
 
-- `BankBalanceCheckpointRepairStuck`: read `repair.lastFailure`, which names the kind of the failure, and the log of `repair-bank-balance-checkpoint`, which keeps what the database said. A failed attempt or an incomplete read does not count as progress, so the alert holds while they repeat. A statement of a step or a read is stopped after 60 seconds, as one of the verification of the sums; look in `pg_stat_activity` for what holds the ledger.
-- `BankBalanceRecountStuck`: read `works`, the `RECOUNT` row with its `nextDay`, and the log of `recount-bank-balance`. A day waits while a line dated before it is unsettled or unseen, so settle the findings first.
-- `BankBalanceCheckpointVerificationOwed`: read `failure` of the newest rows of `bank_balance_checkpoint_verification`.
+- The repair, when `jaypay_bank_balance_checkpoint_repair_without_progress_seconds` grows past an hour in `LOCATING` or `READING`: read `repair.lastFailure`, which names the kind of the failure, and the log of `repair-bank-balance-checkpoint`, which keeps what the database said. A failed attempt or an incomplete read does not count as progress, so the time grows while they repeat. A statement of a step or a read is stopped after 60 seconds, as one of the verification of the sums; look in `pg_stat_activity` for what holds the ledger.
+- `BankBalancePastDaysBehind`, a recount: read `works`, the `RECOUNT` row with its `nextDay`, and the log of `recount-bank-balance`. A day waits while a line dated before it is unsettled or unseen, so settle the findings first.
+- `BankBalancePastDaysBehind`, a revision or a check of late entries: read the log for the failure of the batch `REVISE_DAYS` or `CHECK_LATE_ENTRIES` of `revise-bank-balance` and `jaypay_bank_balance_revision_batches_failed_total`.
+- A verification that stays owed: read `failure` of the newest rows of `bank_balance_checkpoint_verification`.
 
 ## Steps of a person
 
-Each step is a `POST` of money-service under `/ledger/bank-balance`, in [the API contract](../api-contract.md#post-ledgerbank-balancecheckpointscandidatescandidateidapproval), decision [0187](../decisions/0187-a-person-takes-each-step-on-the-checkpoint-of-the-bank-balance-once-under-its-lock-and-the-revision-they-read.md). The admin console shows the state and takes them under the balance of the bank on the screen of the bank statement, and shows a step only to the role it needs, decision [0189](../decisions/0189-the-steps-on-the-checkpoint-of-the-bank-balance-are-granted-by-the-roles-of-the-admin-console.md): an approval needs `operator` or `admin`, and the other steps need `admin`.
+Each step is a `POST` of money-service under `/ledger/bank-balance`, in [the API contract](../api-contract.md#post-ledgerbank-balancecheckpointscandidatescandidateidapproval), decision [0187](../decisions/archive/0.21.0/0187-a-person-takes-each-step-on-the-checkpoint-of-the-bank-balance-once-under-its-lock-and-the-revision-they-read.md). The admin console shows the state and takes them under the balance of the bank on the screen of the bank statement, and shows a step only to the role it needs, decision [0189](../decisions/archive/0.21.0/0189-the-steps-on-the-checkpoint-of-the-bank-balance-are-granted-by-the-roles-of-the-admin-console.md): an approval needs `operator` or `admin`, and the other steps need `admin`.
 
 1. Read the state first and send its `revision`, a new UUID as `requestId` and the `reason`. A lost answer is taken by sending the same request again: the same person with the same body gets the same answer. The admin console keeps a step whose answer it lost, or that a busy comparison refused, in the tab of the browser of the staff member who sent it, and takes no other step until you send it again. `STATE_MOVED` means the state changed since you read it: read it again and decide again. `CHECKPOINT_BUSY` means a comparison held the lock or the findings could not be read: send the same request again.
 2. `CANDIDATE_WAITS_FOR_APPROVAL`: compare `repair.candidate` with the head and both reads, and with the bank for the days the earliest wrong step covers. An `operator` approves it with `.../checkpoints/candidates/{candidateId}/approval`. The head is then unverified until the next look of `verify-bank-balance-sums`, and `recount-bank-balance` recounts the days from the earliest wrong step on.

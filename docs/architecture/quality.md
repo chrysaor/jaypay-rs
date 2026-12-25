@@ -34,7 +34,7 @@ Current. Each layer costs more to run and runs less often than the one before it
 | Kafka delivers a record again or one that cannot be read | Verified | `tests/kafka.rs` of the two readers |
 | A whole stack under traffic with faults of the bank | Partial | `make traffic` checks the money. A person starts it, and no workflow does |
 | Two transactions deadlock | Partial | It is counted and answered. `tests/lock_order.rs` of money-service checks the order of the wallet and the balance rows, and nothing checks the order of the other locks |
-| The steps of a stop, a lift and a second attempt at the bank arrive in any order | Partial | The `models` step checks 29 cases of five models, see [testing](../testing.md#models). The models are apart from the code, and [#729](https://github.com/chrysaor/jaypay-rs/issues/729), [#730](https://github.com/chrysaor/jaypay-rs/issues/730) and [#731](https://github.com/chrysaor/jaypay-rs/issues/731) add the tests of the code |
+| The steps of a stop, a lift and a second attempt at the bank arrive in any order | Partial | The `models` step checks the settlement rules described in [testing](../testing.md#models). The models are apart from the code, and [#729](https://github.com/chrysaor/jaypay-rs/issues/729), [#730](https://github.com/chrysaor/jaypay-rs/issues/730) and [#731](https://github.com/chrysaor/jaypay-rs/issues/731) add the tests of the code |
 | The stack runs slow, with restarts and a stepping clock | Planned | [#344](https://github.com/chrysaor/jaypay-rs/issues/344) |
 | The sites work in a browser | Planned | [#343](https://github.com/chrysaor/jaypay-rs/issues/343) |
 | PostgreSQL fails over or loses its volume | Not Implemented | [#240](https://github.com/chrysaor/jaypay-rs/issues/240) plans the drill |
@@ -52,11 +52,11 @@ Current. Each layer costs more to run and runs less often than the one before it
 
 | Release | Change | Record |
 | --- | --- | --- |
-| 0.11.0 | cargo-deny runs in the gate | [0021](../decisions/archive/0001-0050/0021-cargo-deny-checks-the-rust-dependencies.md) |
-| 0.16.0 | CI runs the self-test of the gate when the checks can change | [0105](../decisions/0105-ci-runs-the-self-test-when-the-checks-can-change-and-the-backend-tests-in-three-jobs.md) |
-| 0.16.0 | The schemas of the events are files that the gate holds to the code | [0109](../decisions/0109-the-schemas-of-the-events-are-files-in-the-repository-and-no-registry-server-runs.md) |
-| 0.17.0 | The delivery of the facts of the ledger is checked by the ids of the events | [0116](../decisions/0116-the-delivery-of-the-facts-of-the-ledger-is-checked-by-the-ids-of-the-events-not-by-their-count.md) |
-| 0.19.0 (unreleased) | The tests describe each service in its own terms, without the Java release | [#410](https://github.com/chrysaor/jaypay-rs/issues/410) |
+| 0.11.0 | cargo-deny runs in the gate | [0021](../decisions/archive/0.11.0/0021-cargo-deny-checks-the-rust-dependencies.md) |
+| 0.16.0 | CI runs the self-test of the gate when the checks can change | [0105](../decisions/archive/0.16.0/0105-ci-runs-the-self-test-when-the-checks-can-change-and-the-backend-tests-in-three-jobs.md) |
+| 0.16.0 | The schemas of the events are files that the gate holds to the code | [0109](../decisions/archive/0.16.0/0109-the-schemas-of-the-events-are-files-in-the-repository-and-no-registry-server-runs.md) |
+| 0.17.0 | The delivery of the facts of the ledger is checked by the ids of the events | [0116](../decisions/archive/0.17.0/0116-the-delivery-of-the-facts-of-the-ledger-is-checked-by-the-ids-of-the-events-not-by-their-count.md) |
+| 0.19.0 | The tests describe each service in its own terms, without the Java release | [#410](https://github.com/chrysaor/jaypay-rs/issues/410) |
 
 The [retrospectives](../retrospectives/README.md) name the tests that were added after a bug passed the gate.
 

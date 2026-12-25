@@ -4,7 +4,7 @@ The services tell each other what happened through records in Kafka. This page s
 
 ## The envelope
 
-Every event has the same seven fields around its payload, decision [0108](decisions/0108-every-event-has-one-envelope-with-a-version-and-readers-learn-it-a-release-before-producers-write-it.md).
+Every event has the same seven fields around its payload, decision [0108](decisions/archive/0.16.0/0108-every-event-has-one-envelope-with-a-version-and-readers-learn-it-a-release-before-producers-write-it.md).
 
 | Field | Type | What it is |
 | --- | --- | --- |
@@ -34,7 +34,7 @@ The code is `backend/libs/common/src/event.rs`, and the schema is [`docs/events/
 
 [`docs/events/asyncapi.json`](events/asyncapi.json) is an AsyncAPI 3.0 document of every topic: its address, the services that write and read it, and its message. The shape of each payload is a JSON Schema file in [`docs/events/schemas/`](events/schemas/), named `<type>.v<version>.json`. A client of another team can be generated from these files.
 
-The gate holds them to the code, decision [0109](decisions/0109-the-schemas-of-the-events-are-files-in-the-repository-and-no-registry-server-runs.md):
+The gate holds them to the code, decision [0109](decisions/archive/0.16.0/0109-the-schemas-of-the-events-are-files-in-the-repository-and-no-registry-server-runs.md):
 
 - `scripts/verify/events.py`, in the `docs` step, fails when a service writes or reads a topic the document does not name, when the document names one the code does not use, when a schema file is missing or named by nothing, and when the table below differs from the document.
 - A test builds a record from the type each producer writes with and validates it against the schema: `tests/event_schemas.rs` of money-service and of the shared library. A producer that writes what the schema refuses fails the build.
@@ -46,7 +46,7 @@ After a change of the document, `make events` writes the table below again.
 | Type | Topic | Written by | Read by | `subject` | Newest version | Payload |
 | --- | --- | --- | --- | --- | --- | --- |
 | `wallet.recharged` | `jaypay.wallet.recharged` | money-service | money-query-service | The member | 1 | `rechargingRequestId`, `membershipId`, `amount`, `rechargedAt`, `messageId` |
-| `flow.step` | `jaypay.flow.events` | money-service, payment-service, remittance-service, wallet-service | event-flow-service | The flow id | 1 | `flowType`, `flowId`, `step`, `service`, `outcome`, `reason`, `occurredAt`, `membershipId`, `amount` |
+| `flow.step` | `jaypay.flow.events` | payment-service, remittance-service, wallet-service | event-flow-service | The flow id | 1 | `flowType`, `flowId`, `step`, `service`, `outcome`, `reason`, `occurredAt`, `membershipId`, `amount` |
 | `ledger.entry-posted` | `jaypay.ledger.entries` | money-service | wallet-service | The entry key | 1 | `entryKey`, `postedAt`, `lines` |
 
 ## Where the move to the envelope stands

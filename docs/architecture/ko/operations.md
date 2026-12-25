@@ -19,7 +19,7 @@ flowchart LR
 
 현재 모습입니다.
 
-- **신호**: JSON 로그와 trace는 ClickHouse에 72시간, 메트릭은 Prometheus에 3일 보관합니다. 로그 한 줄에는 그 요청의 trace id가 들어 있습니다. Kubernetes 애플리케이션 trace에는 Pod UID와 Deployment 리비전이 기록됩니다. [Dev 배포 리허설](../../runbooks/rollout-dev.md)에서 입력한 집계값으로 판정을 시험할 수 있습니다. Dev 결제 수집 작업은 준비된 Pod를 IP로 수집하고 리허설용 HTTP 5xx 버짓 소진율을 기록합니다. 리비전별 SLO 검증에는 신뢰할 수 있는 리비전 매핑, 누락 없는 메트릭, 더 긴 보관 기간이 필요합니다.
+- **신호**: JSON 로그와 trace는 ClickHouse에 72시간, 메트릭은 Prometheus에 3일 보관합니다. 로그 한 줄에는 그 요청의 trace id가 들어 있습니다. Kubernetes 애플리케이션 trace에는 Pod UID와 Deployment 리비전이 기록됩니다. [Dev 배포 리허설](../../runbooks/rollout-dev.md)에서 입력한 집계값으로 판정을 시험하고 단계 계획과 대조할 수 있습니다. Dev 결제 수집 작업은 준비된 Pod를 IP로 수집하고 리허설용 HTTP 5xx 버짓 소진율을 기록합니다. 리비전별 SLO 검증에는 신뢰할 수 있는 리비전 매핑, 누락 없는 메트릭, 더 긴 보관 기간이 필요합니다. [결제 에러 버짓 보고서](../../runbooks/payment-budget.md)는 입력한 일별 집계로 오프라인에서 두 목표의 잔여 예산을 계산합니다.
 - **알림**: 모든 규칙에 심각도가 있습니다. `critical`은 돈이 잘못 움직였거나 모두에게 멈췄다는 뜻이고 사람이 바로 움직입니다. `warning`은 사람의 처리를 기다리는 일이 있다는 뜻입니다. Alertmanager는 알림을 묶고, 다른 알림으로 설명되는 것은 누르고, Slack과 Discord로 보냅니다.
 - **사람을 기다리는 일**: 스스로 끝나지 않는 흐름은 모두 상태, 화면의 목록, 그리고 누가 왜 어떤 증거로 처리했는지를 남기는 조치를 갖고 있습니다. [운영 절차](../../runbooks/README.md)는 정산, 지급 중지, 원장 대사, 가맹점 대사, 환불 통제, 금액별 승인, 지급 권한 이관, 복구 뒤의 지급 제어를 다룹니다.
 - **상태 확인**: readiness는 PostgreSQL을 따르고 liveness는 따르지 않습니다. 그래서 데이터베이스가 멈추면 pod는 재시작 없이 트래픽에서만 빠집니다.
@@ -34,7 +34,7 @@ flowchart LR
 | 모든 알림 규칙이 울려야 할 때 울린다 | Verified | `charts` 단계에서 `promtool`이 규칙마다 테스트를 실행합니다 |
 | 알림이 심각도에 따라 전달된다 | Verified | `scripts/verify/check-alert-delivery.sh`가 메시지를 기록하는 로컬 서버를 상대로 확인합니다. 실제 workspace로 보내 보는 검사는 없습니다 |
 | 흐름이 멈출 수 있는 모든 상태에 목록과 조치가 있다 | Partial | [흐름별 상태](../../flow-states.md#gaps)의 Gaps 표: 하나가 열려 있습니다. [#425](https://github.com/chrysaor/jaypay-rs/issues/425) |
-| money-service를 복구한 뒤 지급 제어를 되살린다 | Partial | 새 incarnation을 받아들이는 SQL은 payment-service의 `tests/payout_handover.rs`에서 실행합니다. 복구한 데이터베이스에서 예행한 적은 없습니다. [#240](https://github.com/chrysaor/jaypay-rs/issues/240) |
+| money-service를 복구한 뒤 지급 제어를 되살린다 | Partial | 새 incarnation을 받아들이는 요청은 payment-service의 `tests/payout_adoption.rs`에서 실행합니다. 복구한 데이터베이스에서 예행한 적은 없습니다. [#240](https://github.com/chrysaor/jaypay-rs/issues/240) |
 | 스택이 초당 충전 300건을 따라간다 | Verified | [부하](../../load.md)의 2026-12-11 측정: 서비스마다 인스턴스 하나, Compose, 컴퓨터 한 대 |
 | 데이터베이스가 5초 멈춰도 실패하는 요청이 없다 | Verified | 같은 문서. 초당 충전 160건, 다시 시도하는 호출자 기준 |
 | 한 가맹점에 초당 500건 결제 | Partial | 따라가지 못합니다. [#488](https://github.com/chrysaor/jaypay-rs/issues/488) |
@@ -57,13 +57,13 @@ flowchart LR
 
 | 릴리스 | 변경 | 기록 |
 | --- | --- | --- |
-| 0.10.0 | stdout의 JSON 로그, OTLP trace, 컨테이너 로그 파일을 읽는 Collector | [0003](../../decisions/archive/0001-0050/0003-logs-on-stdout-traces-over-otlp.md), [0004](../../decisions/archive/0001-0050/0004-collector-reads-the-stdout-of-rust-services.md) |
-| 0.12.0 | readiness는 PostgreSQL을 따르고 liveness는 따르지 않음 | [0026](../../decisions/archive/0001-0050/0026-readiness-follows-postgresql-and-liveness-does-not.md) |
-| 0.12.0 | 운영을 뺀 모든 환경에서 트래픽 생성기가 돎 | [0031](../../decisions/archive/0001-0050/0031-a-traffic-generator-runs-in-every-environment-but-production.md) |
-| 0.14.0 | worker가 panic 뒤에도 살아남고 그 횟수를 셈 | [0059](../../decisions/archive/0051-0100/0059-a-worker-outlives-a-panic-and-counts-it.md) |
-| 0.15.0 | 알림이 Alertmanager를 거쳐 심각도별로 Slack과 Discord에 감 | [0081](../../decisions/archive/0051-0100/0081-alerts-reach-slack-and-discord-through-alertmanager-by-severity.md) |
-| 0.15.0 | 연결 풀 10개, 잠금 대기 1초 | [0098](../../decisions/archive/0051-0100/0098-a-pool-of-ten-connections-per-service-and-a-wait-of-three-seconds.md), [0100](../../decisions/archive/0051-0100/0100-a-wait-of-one-second-for-a-lock-and-ten-for-an-idle-transaction.md) |
-| 0.17.0 | 서비스가 동시에 64개 요청을 처리하고, 문장은 길어야 10초 실행 | [0125](../../decisions/0125-a-service-works-on-64-requests-at-once-and-refuses-the-rest.md), [0123](../../decisions/0123-a-statement-runs-for-ten-seconds-at-most.md) |
+| 0.10.0 | stdout의 JSON 로그, OTLP trace, 컨테이너 로그 파일을 읽는 Collector | [0003](../../decisions/archive/0.10.0/0003-logs-on-stdout-traces-over-otlp.md), [0004](../../decisions/archive/0.10.0/0004-collector-reads-the-stdout-of-rust-services.md) |
+| 0.12.0 | readiness는 PostgreSQL을 따르고 liveness는 따르지 않음 | [0026](../../decisions/archive/0.12.0/0026-readiness-follows-postgresql-and-liveness-does-not.md) |
+| 0.12.0 | 운영을 뺀 모든 환경에서 트래픽 생성기가 돎 | [0031](../../decisions/archive/0.12.0/0031-a-traffic-generator-runs-in-every-environment-but-production.md) |
+| 0.14.0 | worker가 panic 뒤에도 살아남고 그 횟수를 셈 | [0059](../../decisions/archive/0.14.0/0059-a-worker-outlives-a-panic-and-counts-it.md) |
+| 0.15.0 | 알림이 Alertmanager를 거쳐 심각도별로 Slack과 Discord에 감 | [0081](../../decisions/archive/0.15.0/0081-alerts-reach-slack-and-discord-through-alertmanager-by-severity.md) |
+| 0.15.0 | 연결 풀 10개, 잠금 대기 1초 | [0098](../../decisions/archive/0.15.0/0098-a-pool-of-ten-connections-per-service-and-a-wait-of-three-seconds.md), [0100](../../decisions/archive/0.15.0/0100-a-wait-of-one-second-for-a-lock-and-ten-for-an-idle-transaction.md) |
+| 0.17.0 | 서비스가 동시에 64개 요청을 처리하고, 문장은 길어야 10초 실행 | [0125](../../decisions/archive/0.17.0/0125-a-service-works-on-64-requests-at-once-and-refuses-the-rest.md), [0123](../../decisions/archive/0.17.0/0123-a-statement-runs-for-ten-seconds-at-most.md) |
 
 ## 다음 단계
 

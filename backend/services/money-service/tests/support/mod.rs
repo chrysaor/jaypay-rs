@@ -1,10 +1,10 @@
 #![allow(dead_code)]
 
 pub mod bank_statement;
-pub mod banking;
 pub mod kafka;
-pub mod previous_release;
-pub mod toxiproxy;
+pub mod ledger;
+pub mod old_top_ups;
+pub mod request_ids;
 
 use sqlx::migrate::Migrator;
 use std::{
@@ -14,7 +14,7 @@ use std::{
     net::SocketAddr,
     ops::RangeInclusive,
     sync::{Arc, Mutex, Once},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use axum::{
@@ -28,24 +28,20 @@ use jaypay_common::{
     approval::Tiers,
     approval_book::Approvals,
     database::{Database, Pool, START_WAIT},
-    flow::{FlowEvents, FlowStepEvent, Trace},
+    flow::FlowEvents,
     http_client::Url,
     metrics::Metrics,
     server::App,
 };
 use money_service::application::{AskedReads, ReconciliationTiming};
 use money_service::{
-    DEADLINE_ATTEMPTS, Reconciliations, Settings,
+    Reconciliations, Settings,
     adapter::{
         approvals::MoneyCarry,
         persistence::migrations,
-        recharge::{Calls, Recharge, RechargeTiming},
         schema::{bootstrap, migrate},
     },
 };
-use outlast::deadline::DeadlineWorker;
-use outlast::outbox::{Backoff, Dispatcher, DispatcherConfig};
-use outlast::saga::Timeouts;
 use serde_json::{Value, json};
 use sqlx::{Connection, PgConnection};
 use testcontainers::{
@@ -53,11 +49,7 @@ use testcontainers::{
     core::{AccessMode, ExecCommand, IntoContainerPort, Mount, WaitFor},
     runners::AsyncRunner,
 };
-use tokio::{
-    net::TcpListener,
-    sync::{Barrier, mpsc},
-    time::sleep,
-};
+use tokio::{net::TcpListener, sync::Barrier, time::sleep};
 use uuid::Uuid;
 
 const ATTEMPT: Duration = Duration::from_secs(2);
@@ -66,6 +58,7 @@ pub const POSTGRES_TAG: &str =
     "18.7-alpine3.24@sha256:35e905948140421ac0f2eb620a4c387d3d9de12d20e6654f14917dbd2851e0df";
 const SERVER_LISTENS: &str = "listening on IPv4 address";
 pub const TEST_TIMEOUT: Duration = Duration::from_secs(1);
+const LONGER_THAN_A_REQUEST: Duration = Duration::from_millis(2500);
 pub const TEST_PORTS: RangeInclusive<u16> = 61000..=65535;
 pub const RECONCILE_EVERY: Duration = Duration::from_millis(200);
 pub const RECONCILIATION_TIMING: ReconciliationTiming = ReconciliationTiming {
@@ -80,14 +73,6 @@ pub const ASKED_AT_ONCE: AskedReads = AskedReads {
     ..money_service::ASKED_RECONCILIATIONS
 };
 pub const NOWHERE: &str = "http://127.0.0.1:9";
-pub const RECHARGE_TIMING: RechargeTiming = RechargeTiming {
-    deadline: Duration::from_secs(60),
-    rollback_retry_after: Duration::from_secs(30),
-    rollback_attempts: 2,
-    ask_after: Duration::from_secs(300),
-    asks: 3,
-};
-
 pub const APPROVAL_WAITS_AT_MOST: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
 pub fn owner_tiers() -> Tiers {
@@ -119,6 +104,30 @@ impl Postgres {
 
     pub async fn start_without_roles() -> Self {
         Self::bare(&[]).await
+    }
+
+    pub async fn start_used_before_the_handover() -> Self {
+        let postgres = Self::bare(&[]).await;
+        postgres.roles_made().await;
+        bootstrap(&postgres.owner().await).await.unwrap();
+        let mut owner = PgConnection::connect(&postgres.owner_url).await.unwrap();
+        sqlx::raw_sql(AS_THE_OWNER_OF_MONEY)
+            .execute(&mut owner)
+            .await
+            .unwrap();
+        migrations()
+            .run_to(THE_RELEASE_BEFORE, &mut owner)
+            .await
+            .unwrap();
+        sqlx::raw_sql(USED_BY_THE_RELEASE_BEFORE)
+            .execute(&mut owner)
+            .await
+            .unwrap();
+        owner.close().await.unwrap();
+        migrate(&postgres.signed_in_as(MIGRATOR).await)
+            .await
+            .unwrap();
+        postgres
     }
 
     async fn start_with_settings(settings: &[&str]) -> Self {
@@ -193,6 +202,18 @@ impl Postgres {
             .unwrap()
     }
 
+    pub async fn banking_database(&self) -> Database {
+        let (server, _) = self.owner_url.rsplit_once('/').unwrap();
+        let database = Database::connect(&format!("{server}/banking"), None, &Metrics::default())
+            .await
+            .unwrap();
+        database
+            .migrate(banking_service::adapter::persistence::migrations())
+            .await
+            .unwrap();
+        database
+    }
+
     pub async fn database(&self) -> Database {
         self.signed_in_as(SERVICE).await
     }
@@ -214,6 +235,14 @@ impl Postgres {
     }
 }
 
+const AS_THE_OWNER_OF_MONEY: &str = "SET ROLE money_owner";
+const THE_RELEASE_BEFORE: i64 = 69;
+const USED_BY_THE_RELEASE_BEFORE: &str = "\
+INSERT INTO ledger_reconciliation_run \
+  (reason, algorithm_version, instance, outcome, result, started_at, deadline_at, ended_at, failure) \
+VALUES ('ON_DEMAND', 3, 'of the release before', 'FAILED', 'INCOMPLETE', \
+  now() - interval '2 hours', now() - interval '1 hour', now() - interval '1 hour', \
+  'The release before ran it')";
 pub const ADMINISTRATOR: &str = "jaypay";
 pub const SERVICE: &str = "money_service";
 pub const MIGRATOR: &str = "money_migrator";
@@ -368,7 +397,7 @@ async fn member(
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
     if members.silent.lock().unwrap().contains(&id) {
-        sleep(banking::LONGER_THAN_A_REQUEST).await;
+        sleep(LONGER_THAN_A_REQUEST).await;
     }
     let valid = !members.invalid.lock().unwrap().contains(&id);
     (
@@ -398,10 +427,7 @@ pub struct Money {
     pub settings: Settings,
     pub approvals: Arc<Approvals<MoneyCarry>>,
     pub reconciliations: Arc<Reconciliations>,
-    ledger: Arc<money_service::Money>,
-    flow: FlowEvents,
-    waiting_steps: Mutex<mpsc::Receiver<(FlowStepEvent, Trace)>>,
-    steps: Mutex<Vec<FlowStepEvent>>,
+    pub(super) ledger: Arc<money_service::Money>,
     client: reqwest::Client,
     _warnings: WarningsOnFailure,
 }
@@ -432,14 +458,13 @@ impl Drop for WarningsOnFailure {
     }
 }
 
-pub struct Process {
-    pub steps: Dispatcher<Calls>,
-    pub deadlines: DeadlineWorker<Timeouts<Recharge>>,
-}
-
 impl Money {
     pub async fn start() -> Self {
         Self::start_on(Postgres::start().await).await
+    }
+
+    pub async fn start_used_before_the_handover() -> Self {
+        Self::start_on(Postgres::start_used_before_the_handover().await).await
     }
 
     pub async fn start_on(postgres: Postgres) -> Self {
@@ -454,51 +479,9 @@ impl Money {
             membership: members.start().await,
             banking: Url::parse(NOWHERE).unwrap(),
             request_timeout: TEST_TIMEOUT,
-            recharge: RECHARGE_TIMING,
-            deadline_attempts: DEADLINE_ATTEMPTS,
             tiers: owner_tiers(),
             approval_waits_at_most: APPROVAL_WAITS_AT_MOST,
             holds_open: false,
-            top_ups_open: true,
-            starts_top_ups: true,
-            compares_bank_balances: true,
-            failpoints: Arc::default(),
-        };
-        Self::start_wired(Postgres::start().await, members, settings).await
-    }
-
-    pub async fn start_with_top_ups_closed() -> Self {
-        let members = Members::default();
-        let settings = Settings {
-            membership: members.start().await,
-            banking: Url::parse(NOWHERE).unwrap(),
-            request_timeout: TEST_TIMEOUT,
-            recharge: RECHARGE_TIMING,
-            deadline_attempts: DEADLINE_ATTEMPTS,
-            tiers: owner_tiers(),
-            approval_waits_at_most: APPROVAL_WAITS_AT_MOST,
-            holds_open: true,
-            top_ups_open: false,
-            starts_top_ups: true,
-            compares_bank_balances: true,
-            failpoints: Arc::default(),
-        };
-        Self::start_wired(Postgres::start().await, members, settings).await
-    }
-
-    pub async fn start_after_the_handover() -> Self {
-        let members = Members::default();
-        let settings = Settings {
-            membership: members.start().await,
-            banking: Url::parse(NOWHERE).unwrap(),
-            request_timeout: TEST_TIMEOUT,
-            recharge: RECHARGE_TIMING,
-            deadline_attempts: DEADLINE_ATTEMPTS,
-            tiers: owner_tiers(),
-            approval_waits_at_most: APPROVAL_WAITS_AT_MOST,
-            holds_open: true,
-            top_ups_open: true,
-            starts_top_ups: false,
             compares_bank_balances: true,
             failpoints: Arc::default(),
         };
@@ -510,42 +493,17 @@ impl Money {
             membership,
             banking: Url::parse(NOWHERE).unwrap(),
             request_timeout: TEST_TIMEOUT,
-            recharge: RECHARGE_TIMING,
-            deadline_attempts: DEADLINE_ATTEMPTS,
             tiers: owner_tiers(),
             approval_waits_at_most: APPROVAL_WAITS_AT_MOST,
             holds_open: true,
-            top_ups_open: true,
-            starts_top_ups: true,
             compares_bank_balances: true,
             failpoints: Arc::default(),
         };
         Self::start_wired(postgres, members, settings).await
     }
 
-    pub async fn start_recharging(banking: &banking::Banking, request_timeout: Duration) -> Self {
-        let members = Members::default();
-        let settings = Settings {
-            membership: members.start().await,
-            banking: banking.start().await,
-            request_timeout,
-            recharge: RECHARGE_TIMING,
-            deadline_attempts: DEADLINE_ATTEMPTS,
-            tiers: owner_tiers(),
-            approval_waits_at_most: APPROVAL_WAITS_AT_MOST,
-            holds_open: true,
-            top_ups_open: true,
-            starts_top_ups: true,
-            compares_bank_balances: true,
-            failpoints: Arc::default(),
-        };
-        Self::start_wired(Postgres::start().await, members, settings).await
-    }
-
     pub async fn start_wired(postgres: Postgres, members: Members, settings: Settings) -> Self {
-        Self::start_woken(postgres, members, settings, None, Pool::default())
-            .await
-            .0
+        Self::start_sized(postgres, members, settings, Pool::default()).await
     }
 
     pub async fn start_waiting_for_locks_on(postgres: Postgres, lock_wait: Duration) -> Self {
@@ -554,13 +512,9 @@ impl Money {
             membership: members.start().await,
             banking: Url::parse(NOWHERE).unwrap(),
             request_timeout: TEST_TIMEOUT,
-            recharge: RECHARGE_TIMING,
-            deadline_attempts: DEADLINE_ATTEMPTS,
             tiers: owner_tiers(),
             approval_waits_at_most: APPROVAL_WAITS_AT_MOST,
             holds_open: true,
-            top_ups_open: true,
-            starts_top_ups: true,
             compares_bank_balances: true,
             failpoints: Arc::default(),
         };
@@ -568,81 +522,25 @@ impl Money {
             lock_wait,
             ..Pool::default()
         };
-        Self::start_woken(postgres, members, settings, None, pool)
-            .await
-            .0
+        Self::start_sized(postgres, members, settings, pool).await
     }
 
-    pub async fn start_recharging_with_steps_that_poll_every(
-        banking: &banking::Banking,
-        poll_interval: Duration,
-    ) -> (Self, Dispatcher<Calls>) {
-        let members = Members::default();
-        let settings = Settings {
-            membership: members.start().await,
-            banking: banking.start().await,
-            request_timeout: TEST_TIMEOUT,
-            recharge: RECHARGE_TIMING,
-            deadline_attempts: DEADLINE_ATTEMPTS,
-            tiers: owner_tiers(),
-            approval_waits_at_most: APPROVAL_WAITS_AT_MOST,
-            holds_open: true,
-            top_ups_open: true,
-            starts_top_ups: true,
-            compares_bank_balances: true,
-            failpoints: Arc::default(),
-        };
-        let (money, steps) = Self::start_woken(
-            Postgres::start().await,
-            members,
-            settings,
-            Some(poll_interval),
-            Pool::default(),
-        )
-        .await;
-        (money, steps.unwrap())
-    }
-
-    async fn start_woken(
+    async fn start_sized(
         postgres: Postgres,
         members: Members,
         settings: Settings,
-        steps_poll_every: Option<Duration>,
         pool: Pool,
-    ) -> (Self, Option<Dispatcher<Calls>>) {
+    ) -> Self {
         let warnings = WarningsOnFailure::default();
         let metrics = Metrics::default();
         let database = Database::connect_sized(&postgres.url, None, &metrics, START_WAIT, pool)
             .await
             .unwrap();
         let owner = postgres.owner().await;
-        let (flow, waiting_steps) = FlowEvents::waiting_on(&metrics);
-        let steps = steps_poll_every.map(|poll_interval| {
-            money_service::recharge_steps(
-                database.pool().clone(),
-                &settings,
-                flow.clone(),
-                Metrics::default(),
-                DispatcherConfig {
-                    poll_interval,
-                    ..DispatcherConfig::default()
-                },
-            )
-            .unwrap()
-        });
+        let (flow, _) = FlowEvents::waiting_on(&metrics);
         let money = Arc::new(
-            money_service::money(
-                database.clone(),
-                &settings,
-                flow.clone(),
-                metrics.clone(),
-                steps.as_ref().map(Dispatcher::wake),
-            )
-            .unwrap(),
+            money_service::money(database.clone(), &settings, flow, metrics.clone()).unwrap(),
         );
-        if !settings.starts_top_ups {
-            money.close_top_ups_for_good("money-service").await.unwrap();
-        }
         let reconciliations = Arc::new(money_service::reconciliations(
             &database,
             &settings,
@@ -671,66 +569,11 @@ impl Money {
             approvals,
             reconciliations,
             ledger: money,
-            flow,
-            waiting_steps: Mutex::new(waiting_steps),
-            steps: Mutex::default(),
             client: reqwest::Client::new(),
             _warnings: warnings,
         };
-        (money, steps)
-    }
-
-    pub async fn process(&self) -> Process {
-        let pool = self.postgres.database().await.pool().clone();
-        Process {
-            steps: money_service::recharge_steps(
-                pool.clone(),
-                &self.settings,
-                self.flow.clone(),
-                Metrics::default(),
-                DispatcherConfig {
-                    lease: Duration::from_secs(30),
-                    poll_interval: Duration::from_millis(20),
-                    backoff: Backoff {
-                        first: Duration::from_secs(600),
-                        max: Duration::from_secs(600),
-                    },
-                    concurrency: 1,
-                },
-            )
-            .unwrap(),
-            deadlines: money_service::recharge_deadlines(pool, &self.settings, self.flow.clone()),
-        }
-    }
-
-    pub async fn new_steps_are_due(&self) {
-        self.execute(
-            "UPDATE outlast_outbox SET available_at = now() - interval '1 minute' \
-             WHERE attempts = 0 AND available_at > now() - interval '1 minute'",
-        )
-        .await;
-    }
-
-    pub async fn settle(&self, process: &Process) {
-        loop {
-            self.new_steps_are_due().await;
-            if process.steps.run_once().await.unwrap().is_none() {
-                return;
-            }
-        }
-    }
-
-    pub fn flow_steps(&self, flow_id: &str) -> Vec<FlowStepEvent> {
-        let mut steps = self.steps.lock().unwrap();
-        let mut waiting = self.waiting_steps.lock().unwrap();
-        while let Ok((step, _)) = waiting.try_recv() {
-            steps.push(step);
-        }
-        steps
-            .iter()
-            .filter(|step| step.flow_id == flow_id)
-            .cloned()
-            .collect()
+        money.past_its_first_reconciliation().await;
+        money
     }
 
     pub async fn metrics(&self) -> String {
@@ -873,29 +716,30 @@ impl Money {
         wallets[0]["balance"].as_i64().unwrap_or_default()
     }
 
+    async fn past_its_first_reconciliation(&self) {
+        let asked = Instant::now();
+        while sqlx::query_scalar::<_, bool>(
+            "SELECT enforced_since IS NOT NULL AND NOT EXISTS \
+               (SELECT 1 FROM ledger_reconciliation_run WHERE outcome <> 'RUNNING') \
+             FROM payout_control",
+        )
+        .fetch_optional(self.owner.pool())
+        .await
+        .unwrap()
+        .unwrap_or(false)
+        {
+            assert!(
+                asked.elapsed() < START_WAIT,
+                "money-service enforces its payout control and ended no reconciliation"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
     pub async fn reconciliation(&self) -> Value {
         let (status, body) = self.get("/ledger/reconciliation").await;
         assert_eq!(status, StatusCode::OK, "{body}");
         body
-    }
-
-    pub async fn tell_as_the_release_before_did(&self, id: &str, member: &str, amount: i64) {
-        let mut transaction = self.database.pool().begin().await.unwrap();
-        outlast::outbox::publish(
-            &mut *transaction,
-            &money_service::adapter::recharge::key_of_the_notices(member),
-            money_service::adapter::recharge::WALLET_RECHARGED,
-            &money_service::adapter::recharge::WalletRecharged {
-                recharging_request_id: id.to_owned(),
-                membership_id: member.to_owned(),
-                amount,
-                recharged_at: "2026-12-10T00:00:00.000Z".to_owned(),
-                message_id: None,
-            },
-        )
-        .await
-        .unwrap();
-        transaction.commit().await.unwrap();
     }
 
     pub async fn prove_the_payouts_recorded_before(&self) -> (u64, u64) {

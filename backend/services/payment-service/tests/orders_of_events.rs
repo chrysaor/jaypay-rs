@@ -26,7 +26,7 @@ use jaypay_common::{
 use payment_service::{
     Neighbours, Payments,
     failpoints::{
-        FailPointRegistry, OF_A_CLOSE_AS_NOT_PAID, OF_A_NEW_ATTEMPT, OF_A_PAYOUT_STOP, OF_A_REFUND,
+        FailPointRegistry, OF_A_CLOSE_AS_NOT_PAID, OF_A_NEW_ATTEMPT, OF_A_REFUND,
         OF_A_REFUND_SWEEP, OF_A_REQUEST, OF_A_REVIEW_RETRY, OF_A_SETTLEMENT, OF_A_SWEEP, OF_AN_ASK,
         OF_AN_INQUIRY,
     },
@@ -40,7 +40,11 @@ use proptest::{
 use proptest_state_machine::ReferenceStateMachine;
 use serde_json::{Value, json};
 use sqlx::PgPool;
-use support::{Postgres, TEST_SWEEP, payment as payment_body, serve, test_policy, url};
+use support::{
+    Postgres, TEST_SWEEP,
+    money::{BALANCED, Money},
+    payment as payment_body, serve, test_policy, url,
+};
 use tokio::{runtime::Runtime, sync::watch, task::JoinError, time::timeout};
 use uuid::Uuid;
 
@@ -266,6 +270,23 @@ impl Books {
                 .sum::<i64>()
     }
 
+    fn stale_quote(&self, asked: &Recorded) -> bool {
+        let Some(debit) = self.debits.get(&asked.debit) else {
+            return false;
+        };
+        let original = debit.amount - debit.fee;
+        let returned: i64 = self
+            .refunds
+            .values()
+            .filter(|refund| refund.debit == asked.debit && !refund.after_payout)
+            .map(|refund| refund.amount - refund.fee)
+            .sum();
+        debit.applied
+            && debit.merchant == asked.merchant
+            && asked.amount <= original
+            && asked.amount > original - returned
+    }
+
     fn record(&mut self, payment: &str, asked: Recorded) -> bool {
         if !self.recorded.contains_key(payment)
             && (asked.offset < 0
@@ -305,21 +326,18 @@ impl Books {
         }
     }
 
-    fn refund(&mut self, key: &str, asked: Refunded) -> Result<(), &'static str> {
+    fn refund(&mut self, key: &str, asked: Refunded) -> Result<bool, &'static str> {
         if let Some(first) = self.refunds.get(key) {
-            if *first == asked {
-                return Ok(());
+            let same = Refunded {
+                after_payout: first.after_payout,
+                ..asked.clone()
+            };
+            if *first == same {
+                return Ok(first.after_payout);
             }
             self.refund_complaints
                 .push(format!("{key} was asked as {asked:?} after {first:?}"));
             return Err("REFUND_RECORDED_OTHERWISE");
-        }
-        if !asked.after_payout && self.recorded.contains_key(&asked.payment) {
-            self.refund_complaints.push(format!(
-                "{key} was asked after the payout of payment {} was recorded",
-                asked.payment
-            ));
-            return Err("PAYOUT_RECORDED");
         }
         let Some(debit) = self
             .debits
@@ -354,8 +372,15 @@ impl Books {
             return Err("REFUND_OVER_THE_PAYMENT");
         }
         *self.balances.entry(asked.payer.clone()).or_default() += asked.amount;
-        self.refunds.insert(key.to_owned(), asked);
-        Ok(())
+        let after_payout = self.recorded.contains_key(&asked.payment);
+        self.refunds.insert(
+            key.to_owned(),
+            Refunded {
+                after_payout,
+                ..asked
+            },
+        );
+        Ok(after_payout)
     }
 
     fn refunded_to(&self, payment: i64) -> (i64, i64) {
@@ -472,18 +497,26 @@ struct Gate {
 struct World {
     books: Arc<Mutex<Books>>,
     gate: watch::Sender<Gate>,
-}
-
-impl Default for World {
-    fn default() -> Self {
-        Self {
-            books: Arc::default(),
-            gate: watch::Sender::new(Gate::default()),
-        }
-    }
+    money: Arc<Money>,
 }
 
 impl World {
+    fn beside(money: Arc<Money>) -> Self {
+        Self {
+            books: Arc::default(),
+            gate: watch::Sender::new(Gate::default()),
+            money,
+        }
+    }
+
+    async fn the_payout_control_follows_the_ledger(&self) {
+        match self.with(|books| books.reconciling) {
+            Reconciling::Balanced => self.money.the_ledger_is(true).await,
+            Reconciling::Off => self.money.the_ledger_is(false).await,
+            Reconciling::DoesNotAnswer => {}
+        }
+    }
+
     async fn start(&self) -> jaypay_common::http_client::Url {
         url(serve(
             Router::new()
@@ -494,7 +527,7 @@ impl World {
                 .route("/ledger/bank-claims/paid-twice", post(claim_paid_twice))
                 .route("/ledger/bank-claims/recover", post(recover_claim))
                 .route("/ledger/staff-alone-actions", post(acted_alone))
-                .route("/ledger/refunds", post(record_refund))
+                .route("/ledger/refund-decisions", post(record_refund))
                 .route("/ledger/reconciliation", get(reconciliation))
                 .route("/ledger/merchants", get(merchant_ledgers))
                 .route("/banking/account/{member}", get(account))
@@ -505,7 +538,8 @@ impl World {
                     "/banking/firmbanking/close-as-not-paid",
                     post(close_as_not_paid),
                 )
-                .with_state(self.clone()),
+                .with_state(self.clone())
+                .merge(self.money.routes()),
         )
         .await)
     }
@@ -669,12 +703,31 @@ async fn record_payout(State(world): State<World>, Json(request): Json<Value>) -
         if asked.offset < 0 || asked.offset > asked.amount {
             return refused(StatusCode::BAD_REQUEST, "INVALID_OFFSET");
         }
-        let recorded = books.record(&payment, asked);
+        let before = books.recorded.contains_key(&payment);
+        let stale = !before && books.stale_quote(&asked);
+        let recorded = !stale && books.record(&payment, asked);
         if books.recording == Answering::LosesTheAnswer {
             return unavailable();
         }
+        if stale {
+            return refused(StatusCode::CONFLICT, "PAYOUT_QUOTE_STALE");
+        }
         if recorded {
-            Json(json!({ "paymentId": payment })).into_response()
+            let kept = &books.recorded[&payment];
+            Json(json!({
+                "paymentId": payment,
+                "recorded": if before { "BEFORE" } else { "NOW" },
+                "entryKey": format!("payout:{payment}"),
+                "debitRequestId": kept.debit,
+                "merchantId": kept.merchant,
+                "currency": "KRW",
+                "amount": kept.amount,
+                "owed": kept.amount,
+                "offset": kept.offset,
+                "sent": kept.amount - kept.offset,
+                "controlRevision": null,
+            }))
+            .into_response()
         } else {
             refused(StatusCode::CONFLICT, "PAYOUT_RECORDED_OTHERWISE")
         }
@@ -730,7 +783,7 @@ async fn record_refund(State(world): State<World>, Json(request): Json<Value>) -
         merchant: text(&request["merchantId"]),
         amount: request["amount"].as_i64().unwrap_or_default(),
         fee: request["fee"].as_i64().unwrap_or_default(),
-        after_payout: request["afterPayout"] == true,
+        after_payout: false,
     };
     world.with(|books| {
         if books.refunding == Answering::DoesNotAnswer {
@@ -741,12 +794,13 @@ async fn record_refund(State(world): State<World>, Json(request): Json<Value>) -
             return unavailable();
         }
         match recorded {
-            Ok(()) => Json(json!({
+            Ok(after_payout) => Json(json!({
                 "paymentId": payment,
                 "refundId": refund,
                 "entryKey": key,
                 "amount": asked.amount,
                 "fee": asked.fee,
+                "afterPayout": after_payout,
             }))
             .into_response(),
             Err(error) => refused(StatusCode::CONFLICT, error),
@@ -760,6 +814,10 @@ async fn reconciliation(State(world): State<World>) -> Response {
         Reconciling::Off => 5,
         Reconciling::DoesNotAnswer => return unavailable(),
     };
+    world.the_payout_control_follows_the_ledger().await;
+    if difference != 0 {
+        world.money.reconciles().await;
+    }
     Json(json!({
         "difference": difference,
         "unbalancedEntries": 0,
@@ -1046,7 +1104,6 @@ fn points_of_a_run() -> Vec<&'static str> {
     OF_A_SETTLEMENT
         .iter()
         .chain(OF_AN_INQUIRY)
-        .chain(OF_A_PAYOUT_STOP)
         .copied()
         .collect()
 }
@@ -1544,10 +1601,11 @@ async fn answer_of(request: reqwest::RequestBuilder) -> Answer {
 
 impl Stack {
     async fn start() -> Self {
-        let world = World::default();
+        let postgres = Postgres::start().await;
+        let control = Arc::new(Money::beside(&postgres, BALANCED).await);
+        let world = World::beside(control.clone());
         let neighbour = world.start().await;
         let money = neighbour.clone();
-        let postgres = Postgres::start().await;
         let metrics = Metrics::default();
         let database = Database::connect(&postgres.url, None, &metrics)
             .await
@@ -1569,6 +1627,7 @@ impl Stack {
             )
             .unwrap(),
         );
+        control.is_adopted_by(&payments).await;
         let (router, _) =
             support::staffed_router(payments.clone(), database.pool().clone(), money, &metrics);
         let app = App::with_database(router, metrics, database.clone());
@@ -1606,6 +1665,7 @@ impl Stack {
         .await
         .unwrap();
         self.world.opens_again(opening);
+        self.world.money.stops_nothing().await;
         let mut steps = self.steps.lock().unwrap();
         while steps.try_recv().is_ok() {}
     }
@@ -1801,10 +1861,18 @@ impl Stack {
     }
 
     async fn lifts_the_stop(&self) -> StatusCode {
+        self.world.the_payout_control_follows_the_ledger().await;
+        let lift = self
+            .world
+            .money
+            .naming_the_block(
+                json!({ "reasonCode": "OTHER", "reason": "The ledger was looked at" }),
+            )
+            .await;
         self.client
             .post(format!("{}/settlement/payout-stop/lift", self.service))
             .header("x-jaypay-staff", STAFF)
-            .json(&json!({ "reasonCode": "OTHER", "reason": "The ledger was looked at" }))
+            .json(&lift)
             .send()
             .await
             .unwrap()
@@ -1877,10 +1945,7 @@ impl Stack {
     }
 
     async fn stopped(&self) -> bool {
-        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM payout_stop WHERE lifted_at IS NULL)")
-            .fetch_one(self.pool())
-            .await
-            .unwrap()
+        !self.world.money.open_blocks().await.is_empty()
     }
 
     async fn before(&self) -> Before {
@@ -2922,9 +2987,7 @@ impl Run<'_> {
         let stack = self.stack;
         let stored = stack.stored().await;
         let attempts = stack.attempts().await;
-        let in_review: BTreeSet<i64> = stack
-            .get("/payment/reviews")
-            .await
+        let in_review: BTreeSet<i64> = stack.get("/payment/reviews").await["reviews"]
             .as_array()
             .unwrap()
             .iter()
@@ -2939,14 +3002,13 @@ impl Run<'_> {
             .filter(|payment| twice.contains(&payment.id) && held.contains(&payment.merchant))
             .map(|payment| payment.merchant)
             .collect();
-        let unpaid: BTreeMap<i64, Value> = stack
-            .get("/settlement/unpaid-payments")
-            .await
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter_map(|waiting| Some((waiting["paymentId"].as_i64()?, waiting.clone())))
-            .collect();
+        let unpaid: BTreeMap<i64, Value> =
+            stack.get("/settlement/unpaid-payments").await["payments"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|waiting| Some((waiting["paymentId"].as_i64()?, waiting.clone())))
+                .collect();
         let negative = stack.negative_merchants().await;
         let unconfirmed: BTreeSet<i64> = stack
             .payouts_in("UNCONFIRMED")
@@ -3228,4 +3290,30 @@ fn a_payout_closed_without_the_bank_gets_no_new_attempt_from_the_runs_before_the
             "ACKNOWLEDGE_CLOSED_BUT_PAID -"
         ]
     );
+}
+
+#[test]
+fn a_lost_refund_answer_cannot_leave_the_old_payout_quote_recorded() {
+    let (attempts, landings, _) = runs_in_order(&[
+        Event::Pay {
+            payer: 0,
+            merchant: 0,
+            price: 1,
+            copies: 1,
+            dies_at: None,
+        },
+        Event::LedgerRecords(Answering::DoesNotAnswer),
+        Event::Settles { runs: 1 },
+        Event::LedgerRefunds(Answering::LosesTheAnswer),
+        Event::StaffRefund {
+            payment: 0,
+            amount: None,
+            copies: 1,
+            dies_at: None,
+        },
+        Event::LedgerRecords(Answering::LosesTheAnswer),
+        Event::Settles { runs: 1 },
+    ]);
+    assert!(attempts.is_empty());
+    assert_eq!(landings, 0);
 }

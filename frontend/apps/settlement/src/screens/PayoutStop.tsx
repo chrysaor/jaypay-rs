@@ -5,7 +5,7 @@ import { ErrorNotice } from '@jaypay/ui/ErrorNotice'
 import { formatDateTime } from '@jaypay/ui/format'
 import { useTrail } from '@jaypay/ui/trail'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { createContext, useContext, useState } from 'react'
+import { Activity, useState } from 'react'
 import {
   findMerchantPayoutStops,
   findPayoutStop,
@@ -70,8 +70,6 @@ const heldBy: Record<string, string> = {
     'Do not start: the last completed read of the ledger is older than it may be, and money-service refuses every new payout entry until a reconciliation completes',
 }
 
-const CommandsAreKeyed = createContext(false)
-
 function CommandError({ error, again }: { error: Error | null; again: (() => void) | null }) {
   if (error === null) return null
   if (again !== null && !(error instanceof ServerError)) return null
@@ -97,7 +95,6 @@ function useCommand<Command extends { commandKey: string }, Answer>(
   onSuccess?: () => void,
 ) {
   const refresh = useRefresh()
-  const keyed = useContext(CommandsAreKeyed)
   const sent = useMutation({
     mutationFn: send,
     onSuccess: () => {
@@ -112,7 +109,7 @@ function useCommand<Command extends { commandKey: string }, Answer>(
       sent.mutate({ ...command, commandKey: crypto.randomUUID() } as Command)
     },
     again:
-      keyed && unanswered(sent.error) && last !== undefined
+      unanswered(sent.error) && last !== undefined
         ? () => {
             sent.mutate(last)
           }
@@ -133,7 +130,7 @@ function SendAgain({ again, pending }: { again: (() => void) | null; pending: bo
   )
 }
 
-type Target = { merchantId?: string; blockId?: number; seen?: ControlSeen }
+type Target = { merchantId?: string; blockId: number; seen?: ControlSeen }
 
 function Lift({ target, subject, label, done }: { target: Target; subject: string; label: string; done: string }) {
   const lift = useCommand<LiftPayoutStop, { stopped: boolean }>(liftPayoutStop)
@@ -313,7 +310,7 @@ function MerchantStops({ commands, seen }: { commands: boolean; seen: ControlSee
     queryFn: () => findMerchantPayoutStops(trail.before),
     placeholderData: keepPreviousData,
   })
-  const rows = (stops.data?.stops ?? []).filter((stop): stop is Stop & { merchantId: string } => stop.merchantId !== null)
+  const rows = stops.data?.stops ?? []
   const lifts = acts && commands
   return (
     <section className="stack">
@@ -343,31 +340,22 @@ function MerchantStops({ commands, seen }: { commands: boolean; seen: ControlSee
           </thead>
           <tbody>
             {rows.map((stop) => (
-              <tr key={stop.blockId ?? stop.stopId ?? stop.merchantId}>
+              <tr key={stop.blockId}>
                 <td>{memberId(stop.merchantId)}</td>
                 <td>{labelOf(payoutStopCauses, stop.cause)}</td>
-                <td>{stop.stoppedAt === null ? '-' : formatDateTime(stop.stoppedAt)}</td>
+                <td>{formatDateTime(stop.stoppedAt)}</td>
                 <td>{stop.stoppedBy ?? '-'}</td>
                 <td>{labelOf(reasonCodes, stop.reasonCode)}</td>
                 <td>{stop.reason ?? '-'}</td>
                 <td>{stop.reference ?? '-'}</td>
                 {lifts ? (
                   <td>
-                    {typeof stop.blockId === 'number' ? (
-                      <ActionOnBlock
-                        cause={blockOfStop[stop.cause ?? ''] ?? 'UNKNOWN'}
-                        blockId={stop.blockId}
-                        merchantId={stop.merchantId}
-                        seen={seen}
-                      />
-                    ) : (
-                      <Lift
-                        target={{ merchantId: stop.merchantId }}
-                        subject={`lifting the stop of merchant ${stop.merchantId}`}
-                        label={`Lift the stop of merchant ${stop.merchantId}`}
-                        done={`The payouts of merchant ${stop.merchantId} run again.`}
-                      />
-                    )}
+                    <ActionOnBlock
+                      cause={blockOfStop[stop.cause] ?? 'UNKNOWN'}
+                      blockId={stop.blockId}
+                      merchantId={stop.merchantId}
+                      seen={seen}
+                    />
                   </td>
                 ) : null}
               </tr>
@@ -380,80 +368,18 @@ function MerchantStops({ commands, seen }: { commands: boolean; seen: ControlSee
   )
 }
 
-function LatestStop({ stop }: { stop: Stop }) {
-  return (
-    <dl>
-      <dt>Payouts</dt>
-      <dd>{stop.stopped ? 'Stopped' : 'Running'}</dd>
-      <dt>Cause</dt>
-      <dd>{labelOf(payoutStopCauses, stop.cause)}</dd>
-      <dt>Stopped at</dt>
-      <dd>{stop.stoppedAt === null ? '-' : formatDateTime(stop.stoppedAt)}</dd>
-      <dt>Stopped by</dt>
-      <dd>{stop.stoppedBy ?? '-'}</dd>
-      <dt>Reason code</dt>
-      <dd>{labelOf(reasonCodes, stop.reasonCode)}</dd>
-      <dt>Why</dt>
-      <dd>{stop.reason ?? '-'}</dd>
-      <dt>Reference</dt>
-      <dd>{stop.reference ?? '-'}</dd>
-      <dt>Lifted at</dt>
-      <dd>{stop.liftedAt === null ? '-' : formatDateTime(stop.liftedAt)}</dd>
-      <dt>Lifted by</dt>
-      <dd>{stop.liftedBy ?? '-'}</dd>
-      <dt>Reason for the lift</dt>
-      <dd>{stop.liftReason ?? '-'}</dd>
-      <dt>Reason code of the lift</dt>
-      <dd>{labelOf(reasonCodes, stop.liftReasonCode)}</dd>
-      <dt>Reference of the lift</dt>
-      <dd>{stop.liftReference ?? '-'}</dd>
-    </dl>
-  )
-}
-
-function UnderThisService({ stop }: { stop: Stop }) {
-  const { acts } = useAccess()
-  return (
-    <>
-      <LatestStop stop={stop} />
-      {stop.stopped && acts ? (
-        <Lift target={{}} subject="lifting the stop" label="Lift the stop" done="Payouts run again." />
-      ) : null}
-      {!stop.stopped && acts ? <StopEveryPayout /> : null}
-      <MerchantStops commands seen={null} />
-      {acts ? <StopOneMerchant /> : null}
-    </>
-  )
-}
-
-function InHandover({ stop }: { stop: Stop }) {
-  return (
-    <>
-      <p className="notice notice-info" role="status">
-        The authority over the stops of the payouts is being handed over to money-service. No new payout starts, and no
-        stop is stored or lifted until a settlement admin ends the handover. A payout the bank already took may still
-        be paid.
-      </p>
-      <h2>The latest stop before the handover</h2>
-      <LatestStop stop={stop} />
-      <MerchantStops commands={false} seen={null} />
-    </>
-  )
-}
-
-function UnderMoney({ stop }: { stop: Stop }) {
+function ControlOfMoney({ stop }: { stop: Stop }) {
   const { acts } = useAccess()
   const control = stop.control
-  const read = control?.read === true
   const seen =
-    control !== undefined && control.incarnation !== null && control.revision !== null
+    control.incarnation !== null && control.revision !== null
       ? { incarnation: control.incarnation, revision: control.revision }
       : null
-  const ofEvery = (control?.blocks ?? []).filter((block) => block.merchantId === null)
+  const ofEvery = control.blocks.filter((block) => block.merchantId === null)
   const stoppedByAPerson = ofEvery.some((block) => block.cause === 'STAFF')
   return (
-    <CommandsAreKeyed.Provider value>
-      {read ? null : (
+    <>
+      {control.read ? null : (
         <p className="notice notice-error" role="alert">
           The payout control of money-service could not be read, so no new payout starts and the open blocks are not
           known. This page reads it again every 15 seconds.
@@ -464,26 +390,24 @@ function UnderMoney({ stop }: { stop: Stop }) {
         <dd>money-service</dd>
         <dt>New payouts</dt>
         <dd>
-          {stop.newPayoutsStart === true
+          {stop.newPayoutsStart
             ? 'Start for every merchant without a block of its own'
             : (heldBy[stop.newPayoutsHeldBy ?? ''] ?? 'Do not start')}
         </dd>
         <dt>Ledger read at</dt>
-        <dd>{control?.evidenceReadAt ? formatDateTime(control.evidenceReadAt) : '-'}</dd>
+        <dd>{control.evidenceReadAt ? formatDateTime(control.evidenceReadAt) : '-'}</dd>
         <dt>Oldest ledger read that still counts</dt>
         <dd>
-          {control?.evidenceMaxAgeSeconds === null || control?.evidenceMaxAgeSeconds === undefined
-            ? '-'
-            : `${String(control.evidenceMaxAgeSeconds)} seconds`}
+          {control.evidenceMaxAgeSeconds === null ? '-' : `${String(control.evidenceMaxAgeSeconds)} seconds`}
         </dd>
         <dt>Revision of the control</dt>
-        <dd>{control?.revision ?? '-'}</dd>
+        <dd>{control.revision ?? '-'}</dd>
       </dl>
-      {read ? <BlocksOfEveryMerchant blocks={ofEvery} seen={seen} /> : null}
+      {control.read ? <BlocksOfEveryMerchant blocks={ofEvery} seen={seen} /> : null}
       {acts && !stoppedByAPerson ? <StopEveryPayout /> : null}
-      <MerchantStops commands={read} seen={seen} />
+      <MerchantStops commands={control.read} seen={seen} />
       {acts ? <StopOneMerchant /> : null}
-    </CommandsAreKeyed.Provider>
+    </>
   )
 }
 
@@ -491,9 +415,8 @@ export function PayoutStop() {
   const stop = useQuery({
     queryKey: ['payout-stop'],
     queryFn: findPayoutStop,
-    refetchInterval: (query) => (query.state.data?.authority === 'MONEY' ? controlReadEveryMs : false),
+    refetchInterval: (query) => (query.state.data === undefined ? false : controlReadEveryMs),
   })
-  const authority = stop.data?.authority ?? 'LEGACY'
   return (
     <>
       <h1>Payout stop</h1>
@@ -503,15 +426,9 @@ export function PayoutStop() {
         that does not reconcile stops by itself. Each stop is recorded with when, why and by whom.
       </p>
       <ErrorNotice error={stop.error} />
-      {stop.data && authority === 'LEGACY' ? <UnderThisService stop={stop.data} /> : null}
-      {stop.data && authority === 'CUTOVER' ? <InHandover stop={stop.data} /> : null}
-      {stop.data && authority === 'MONEY' ? <UnderMoney stop={stop.data} /> : null}
-      {stop.data && !['LEGACY', 'CUTOVER', 'MONEY'].includes(authority) ? (
-        <p className="notice notice-error" role="alert">
-          This page does not know the authority {authority} over the stops of the payouts, so it shows no state and
-          offers no action.
-        </p>
-      ) : null}
+      <Activity mode={stop.isError ? 'hidden' : 'visible'}>
+        {stop.data ? <ControlOfMoney stop={stop.data} /> : null}
+      </Activity>
     </>
   )
 }

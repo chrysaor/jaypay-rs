@@ -100,7 +100,7 @@ const fn route(
 
 use SettlementRole::{Admin, Manager, Operator, Viewer};
 
-pub const ROUTES: [SiteRoute; 54] = [
+pub const ROUTES: [SiteRoute; 50] = [
     route("GET", "/settlement/payouts", "payouts", Operator),
     route(
         "POST",
@@ -317,31 +317,7 @@ pub const ROUTES: [SiteRoute; 54] = [
     route("GET", "/settlement/payout-authority", "payout-stop", Admin),
     route(
         "POST",
-        "/settlement/payout-authority/pause",
-        "payout-stop",
-        Admin,
-    ),
-    route(
-        "POST",
-        "/settlement/payout-authority/activation",
-        "payout-stop",
-        Admin,
-    ),
-    route(
-        "POST",
-        "/settlement/payout-authority/hold",
-        "payout-stop",
-        Admin,
-    ),
-    route(
-        "POST",
-        "/settlement/payout-authority/hold/release",
-        "payout-stop",
-        Admin,
-    ),
-    route(
-        "POST",
-        "/settlement/payout-authority/permits/{permitId}/retirement",
+        "/settlement/payout-authority/adoption",
         "payout-stop",
         Admin,
     ),

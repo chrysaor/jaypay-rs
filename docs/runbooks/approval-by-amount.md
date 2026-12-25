@@ -1,6 +1,6 @@
 # Approval of an action on money
 
-Decision [0077](../decisions/archive/0051-0100/0077-actions-on-money-without-the-bank-wait-for-approval-by-amount.md). An action of staff that moves money without an answer of the bank needs the reference of the evidence at every amount, and more people above an amount. The rules are pure functions of `jaypay_common::approval`, and each service keeps its own requests in `approval_request` and `approval_decision` through `jaypay_common::approval_book`.
+Decision [0077](../decisions/archive/0.15.0/0077-actions-on-money-without-the-bank-wait-for-approval-by-amount.md). An action of staff that moves money without an answer of the bank needs the reference of the evidence at every amount, and more people above an amount. The rules are pure functions of `jaypay_common::approval`, and each service keeps its own requests in `approval_request` and `approval_decision` through `jaypay_common::approval_book`.
 
 | Service | Route | Action | Amount | Why it is a target |
 | --- | --- | --- | --- | --- |
@@ -9,10 +9,8 @@ Decision [0077](../decisions/archive/0051-0100/0077-actions-on-money-without-the
 | remittance-service | `POST /remittance/reviews/{remittanceId}/refund` | `REFUND` | the remittance | Included as unclear: it refunds only after the bank or the void says so, but a person starts it |
 | payment-service | `POST /settlement/payouts/{payoutId}/close-as-paid` | `CLOSE_AS_PAID` | the payout | Records the payout as paid without the bank |
 | payment-service | `POST /settlement/payouts/{payoutId}/close-as-not-paid` | `CLOSE_AS_NOT_PAID` | the payout | Closes the payout without the bank, so its payments are paid out again |
-| money-service | `POST /money/reviews/{requestId}/resolve` | `RESOLVE_RECHARGE_REVIEW` | the top-up | Included as unclear: `CHARGED` credits the wallet and `REFUNDED` ends the top-up, both on a person's word about the bank |
-| wallet-service | `POST /wallet/reviews/{requestId}/resolve` | `RESOLVE` | the top-up | The same resolution for a top-up wallet-service runs. The requests are listed and decided under `/wallet/approvals`, and kept in `approval_request` of the database `wallet` |
+| wallet-service | `POST /wallet/reviews/{requestId}/resolve` | `RESOLVE` | the top-up | Included as unclear: `CHARGED` credits the wallet and `REFUNDED` ends the top-up, both on a person's word about the bank. The requests are listed and decided under `/wallet/approvals`, and kept in `approval_request` of the database `wallet` |
 | money-service | `POST /ledger/adjustment-requests` | `LEDGER_ADJUSTMENT` | the sum of the debits | Changes the ledger with no bank behind it, decided once for each `requestId` |
-| money-service | `POST /ledger/adjustments` | `LEDGER_ADJUSTMENT` | the sum of the debits | Changes the ledger with no bank behind it |
 
 Not targets, because the bank answered or no money moves: retry and ask-again, which ask the bank, `confirm-bank-mismatch`, `acknowledge-refunded-but-paid`, `acknowledge` and `acknowledge-closed-but-paid`, which record what a person checked, `close-refused-refund`, which asks the ledger and moves no money, `new-attempt`, which sends to the bank, and `settle-again`, which the ledger checks.
 
@@ -24,7 +22,7 @@ Not targets, because the bank answered or no money moves: retry and ask-again, w
 - A remittance closed as not paid without an answer of the bank refunds the sender from `PAID_AHEAD_OF_BANK` and opens a `bank_claim`. The reconciliation answers `paidAheadOfBank`, `bankClaims` and `bankClaimsDifference`, and the gauges `jaypay_ledger_paid_ahead_of_bank` and `jaypay_ledger_bank_claims_difference` show them.
 - The gauges `jaypay_approval_requests{status}` and `jaypay_approval_oldest_age_seconds{status}` drive `ApprovalWaitsLong` and `ApprovalNotCarriedOut`. The admin console lists and decides the requests on the Approvals page.
 
-The approval of a refund of a payment over the limit of its merchant, decision [0073](../decisions/archive/0051-0100/0073-refunds-are-controlled-for-each-merchant-and-over-the-limit-of-a-day-wait-for-another-operator.md), stays apart, see decision [0077](../decisions/archive/0051-0100/0077-actions-on-money-without-the-bank-wait-for-approval-by-amount.md).
+The approval of a refund of a payment over the limit of its merchant, decision [0073](../decisions/archive/0.15.0/0073-refunds-are-controlled-for-each-merchant-and-over-the-limit-of-a-day-wait-for-another-operator.md), stays apart, see decision [0077](../decisions/archive/0.15.0/0077-actions-on-money-without-the-bank-wait-for-approval-by-amount.md).
 
 ## An adjustment request that does not agree
 

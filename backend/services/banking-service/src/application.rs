@@ -3,15 +3,16 @@ use std::time::Duration;
 use tokio::time::{Instant, sleep, timeout};
 use tracing::{error, info, warn};
 
-use time::{Date, PrimitiveDateTime, Time};
+use time::{Date, OffsetDateTime, PrimitiveDateTime, Time};
 
 use crate::domain::{
     AccountChange, BalanceOfADay, BankBalance, BankLookup, BankTransfer, ChangedBy, ChargeStatus,
     ClosedBy, Closing, CompanyAccount, Difference, DifferenceAction, DifferenceChange,
-    DifferenceState, Evidence, ExternalBankingInfo, Finding, Inquiry, RecordedTransfer, Refusal,
-    RegisteredBankAccount, Registration, RollbackOutcome, RunOutcome, Settlement, StaffReason,
-    Statement, StatementRevision, StatementRun, TransferStatus, Voiding, charge_request_id, judge,
-    last_due_day, refund_request_id,
+    DifferenceState, Evidence, ExternalBankingInfo, Finding, Inquiry, IssuesInForce, LinesInForce,
+    RecordedTransfer, Refusal, RegisteredBankAccount, Registration, RollbackOutcome, RunOutcome,
+    Settlement, StaffReason, Statement, StatementControls, StatementInForce, StatementIssue,
+    StatementRevision, StatementRun, TransferStatus, Voiding, charge_request_id, judge,
+    last_due_day, lists_each_day_once, refund_request_id,
 };
 
 #[derive(Debug, PartialEq, Eq)]
@@ -126,17 +127,25 @@ pub struct Inquired {
     pub settlement: Option<Settlement>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Admission {
+    Standard,
+    ApprovedRemittance,
+}
+
 pub trait Transfers: Send + Sync {
     fn record(
         &self,
         transfer: &BankTransfer,
         status: TransferStatus,
+        admission: Admission,
     ) -> impl Future<Output = Result<RecordedTransfer, StoreFailed>> + Send;
 
     fn take(
         &self,
-        request_id: &str,
+        transfer: &BankTransfer,
         lease: Duration,
+        admission: Admission,
     ) -> impl Future<Output = Result<Taken, StoreFailed>> + Send;
 
     fn hold(
@@ -309,7 +318,18 @@ impl<S: Accounts + Transfers, B: Bank, M: Members> BankingService<S, B, M> {
         &self,
         transfer: &BankTransfer,
     ) -> Result<RecordedTransfer, TransferFailed> {
-        let recorded = self.store.record(transfer, TransferStatus::Pending).await?;
+        self.transfer_with(transfer, Admission::Standard).await
+    }
+
+    pub(crate) async fn transfer_with(
+        &self,
+        transfer: &BankTransfer,
+        admission: Admission,
+    ) -> Result<RecordedTransfer, TransferFailed> {
+        let recorded = self
+            .store
+            .record(transfer, TransferStatus::Pending, admission)
+            .await?;
         if recorded.status() == TransferStatus::Cancelled {
             return Ok(RecordedTransfer {
                 transfer: transfer.clone(),
@@ -320,7 +340,7 @@ impl<S: Accounts + Transfers, B: Bank, M: Members> BankingService<S, B, M> {
         {
             return Err(TransferFailed::RequestIdReused);
         }
-        Ok(self.sent(recorded).await?)
+        Ok(self.sent(recorded, admission).await?)
     }
 
     pub async fn void(&self, request_id: &str, by: &ClosedBy) -> Result<Voiding, StoreFailed> {
@@ -410,6 +430,7 @@ impl<S: Accounts + Transfers, B: Bank, M: Members> BankingService<S, B, M> {
             .record(
                 &BankTransfer::cancelled(request_id),
                 TransferStatus::Cancelled,
+                Admission::Standard,
             )
             .await?;
         if !recorded.is_final() && self.store.cancel_unsent(request_id).await? {
@@ -419,7 +440,7 @@ impl<S: Accounts + Transfers, B: Bank, M: Members> BankingService<S, B, M> {
             );
             return Ok(TransferStatus::Cancelled);
         }
-        let original = self.sent(recorded).await?;
+        let original = self.sent(recorded, Admission::Standard).await?;
         if !original.is_final() {
             return Ok(TransferStatus::Pending);
         }
@@ -429,9 +450,9 @@ impl<S: Accounts + Transfers, B: Bank, M: Members> BankingService<S, B, M> {
         let reversal = original.transfer.reversed(reversal_request_id);
         let recorded = self
             .store
-            .record(&reversal, TransferStatus::Pending)
+            .record(&reversal, TransferStatus::Pending, Admission::Standard)
             .await?;
-        Ok(self.sent(recorded).await?.status())
+        Ok(self.sent(recorded, Admission::Standard).await?.status())
     }
 
     pub async fn recount_refused_but_moved(&self) -> Result<i64, StoreFailed> {
@@ -590,14 +611,21 @@ impl<S: Accounts + Transfers, B: Bank, M: Members> BankingService<S, B, M> {
         Ok(RollbackOutcome::of(refund))
     }
 
-    async fn sent(&self, recorded: RecordedTransfer) -> Result<RecordedTransfer, StoreFailed> {
+    async fn sent(
+        &self,
+        recorded: RecordedTransfer,
+        admission: Admission,
+    ) -> Result<RecordedTransfer, StoreFailed> {
         if recorded.is_final() {
             return Ok(recorded);
         }
-        let request_id = &recorded.transfer.request_id;
         let gives_up_at = Instant::now() + self.timing.another_sender;
         let settlement = loop {
-            match self.store.take(request_id, self.timing.lease).await? {
+            match self
+                .store
+                .take(&recorded.transfer, self.timing.lease, admission)
+                .await?
+            {
                 Taken::Ours(lease) => break self.send(&recorded.transfer, &lease).await?,
                 Taken::Settled(settlement) => break settlement,
                 Taken::Theirs if Instant::now() >= gives_up_at => break recorded.settlement,
@@ -640,19 +668,30 @@ impl<S: Accounts + Transfers, B: Bank, M: Members> BankingService<S, B, M> {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StatementAnswer {
-    Issued(Statement),
+    Issued(Statement, StatementControls),
     NotIssued,
     NoAnswer,
 }
 
 pub trait Statements: Send + Sync {
     fn statement(&self, account: &str, day: Date) -> impl Future<Output = StatementAnswer> + Send;
+
+    fn issues(
+        &self,
+        account: &str,
+        from: Date,
+        to: Date,
+    ) -> impl Future<Output = Option<Vec<StatementIssue>>> + Send;
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Fetched {
     Kept,
-    Issued(Statement),
+    Issued {
+        statement: Statement,
+        controls: StatementControls,
+        asked_at: OffsetDateTime,
+    },
     Missing(RunOutcome),
 }
 
@@ -660,7 +699,7 @@ pub enum Fetched {
 pub enum Asked {
     BySchedule,
     ByAPerson,
-    ToRecheck,
+    ToRecheck { revision: i32, rechecks: i32 },
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -694,6 +733,59 @@ pub trait StatementBooks: Send + Sync {
         &self,
         last_due: Date,
     ) -> impl Future<Output = Result<Vec<Date>, StoreFailed>> + Send;
+
+    fn days_to_list(
+        &self,
+        account: &str,
+        last_due: Date,
+        recheck_days: u32,
+    ) -> impl Future<Output = Result<Vec<(Date, Date)>, StoreFailed>> + Send;
+
+    fn keep_issues(
+        &self,
+        account: &str,
+        from: Date,
+        to: Date,
+        issues: &[StatementIssue],
+        asked_at: OffsetDateTime,
+    ) -> impl Future<Output = Result<(), StoreFailed>> + Send;
+
+    fn list_was_not_read(
+        &self,
+        account: &str,
+        from: Date,
+        to: Date,
+        asked_at: OffsetDateTime,
+    ) -> impl Future<Output = Result<(), StoreFailed>> + Send;
+
+    fn recheck_got_no_statement(
+        &self,
+        day: Date,
+    ) -> impl Future<Output = Result<(), StoreFailed>> + Send;
+
+    fn clock(&self) -> impl Future<Output = Result<OffsetDateTime, StoreFailed>> + Send;
+
+    fn issues(
+        &self,
+        account: &str,
+        from: Date,
+        to: Date,
+    ) -> impl Future<Output = Result<IssuesInForce, StoreFailed>> + Send;
+
+    fn in_force(
+        &self,
+        account: &str,
+        day: Date,
+    ) -> impl Future<Output = Result<Option<StatementInForce>, StoreFailed>> + Send;
+
+    fn lines_in_force(
+        &self,
+        account: &str,
+        day: Date,
+        revision: i32,
+        after: Option<i64>,
+        limit: i64,
+    ) -> impl Future<Output = Result<LinesInForce, StoreFailed>> + Send;
 
     fn recount(&self, last_due: Date) -> impl Future<Output = Result<(), StoreFailed>> + Send;
 
@@ -730,7 +822,7 @@ pub trait StatementBooks: Send + Sync {
         &self,
         last_due: Date,
         days: u32,
-    ) -> impl Future<Output = Result<Vec<Date>, StoreFailed>> + Send;
+    ) -> impl Future<Output = Result<Vec<(Date, i32, i32)>, StoreFailed>> + Send;
 
     fn revisions(
         &self,
@@ -825,17 +917,54 @@ impl<S: StatementBooks, T: Statements> StatementReconciliation<S, T> {
                 runs.push(run);
             }
         }
-        for day in self
+        for (day, revision, rechecks) in self
             .store
             .days_to_recheck(last_due, self.schedule.recheck_days)
             .await?
         {
-            if let Some(run) = self.reconcile_day(day, Asked::ToRecheck).await? {
+            let asked = Asked::ToRecheck { revision, rechecks };
+            if let Some(run) = self.reconcile_day(day, asked).await? {
                 runs.push(run);
             }
         }
+        self.list_issues(last_due).await?;
         self.store.recount(last_due).await?;
         Ok(runs)
+    }
+
+    async fn list_issues(&self, last_due: Date) -> Result<(), StoreFailed> {
+        for (from, to) in self
+            .store
+            .days_to_list(&self.account, last_due, self.schedule.recheck_days)
+            .await?
+        {
+            let asked_at = self.store.clock().await?;
+            let answer = timeout(
+                self.schedule.bank_answer,
+                self.bank.issues(&self.account, from, to),
+            )
+            .await
+            .ok()
+            .flatten();
+            match answer {
+                Some(issues) if lists_each_day_once(&issues, from, to) => {
+                    self.store
+                        .keep_issues(&self.account, from, to, &issues, asked_at)
+                        .await?;
+                    continue;
+                }
+                Some(issues) => {
+                    error!(%from, %to, ?issues, "The bank gave a list that does not name each day once with a document and a number, so it is not read and the bank is asked again later");
+                }
+                None => {
+                    warn!(%from, %to, "The bank did not list the statements it issued, so it is asked again later");
+                }
+            }
+            self.store
+                .list_was_not_read(&self.account, from, to, asked_at)
+                .await?;
+        }
+        Ok(())
     }
 
     async fn reconcile_day(
@@ -843,9 +972,11 @@ impl<S: StatementBooks, T: Statements> StatementReconciliation<S, T> {
         day: Date,
         asked: Asked,
     ) -> Result<Option<StatementRun>, StoreFailed> {
-        let fetched = if asked != Asked::ToRecheck && self.store.has_statement(day).await? {
+        let recheck = matches!(asked, Asked::ToRecheck { .. });
+        let fetched = if !recheck && self.store.has_statement(day).await? {
             Fetched::Kept
         } else {
+            let asked_at = self.store.clock().await?;
             let answer = timeout(
                 self.schedule.bank_answer,
                 self.bank.statement(&self.account, day),
@@ -853,10 +984,16 @@ impl<S: StatementBooks, T: Statements> StatementReconciliation<S, T> {
             .await
             .unwrap_or(StatementAnswer::NoAnswer);
             match answer {
-                StatementAnswer::Issued(statement) if statement.adds_up() => {
-                    Fetched::Issued(statement)
+                StatementAnswer::Issued(statement, controls)
+                    if statement.verified_by(&controls, &self.account, day) =>
+                {
+                    Fetched::Issued {
+                        statement,
+                        controls,
+                        asked_at,
+                    }
                 }
-                StatementAnswer::Issued(statement) => {
+                StatementAnswer::Issued(statement, _) => {
                     error!(
                         day = %day,
                         opening_balance = statement.opening_balance,
@@ -870,10 +1007,9 @@ impl<S: StatementBooks, T: Statements> StatementReconciliation<S, T> {
                 StatementAnswer::NoAnswer => Fetched::Missing(RunOutcome::BankDidNotAnswer),
             }
         };
-        if asked == Asked::ToRecheck
-            && let Fetched::Missing(outcome) = fetched
-        {
+        if recheck && let Fetched::Missing(outcome) = fetched {
             warn!(day = %day, outcome = outcome.name(), "The bank gave no statement to check a reconciled day again, so it is asked again later");
+            self.store.recheck_got_no_statement(day).await?;
             return Ok(None);
         }
         let run = self
@@ -890,6 +1026,30 @@ impl<S: StatementBooks, T: Statements> StatementReconciliation<S, T> {
             );
         }
         Ok(run)
+    }
+
+    pub fn account(&self) -> &str {
+        &self.account
+    }
+
+    pub async fn issues(&self, from: Date, to: Date) -> Result<IssuesInForce, StoreFailed> {
+        self.store.issues(&self.account, from, to).await
+    }
+
+    pub async fn in_force(&self, day: Date) -> Result<Option<StatementInForce>, StoreFailed> {
+        self.store.in_force(&self.account, day).await
+    }
+
+    pub async fn lines_in_force(
+        &self,
+        day: Date,
+        revision: i32,
+        after: Option<i64>,
+        limit: i64,
+    ) -> Result<LinesInForce, StoreFailed> {
+        self.store
+            .lines_in_force(&self.account, day, revision, after, limit)
+            .await
     }
 
     pub async fn revisions(&self, day: Date) -> Result<Vec<StatementRevision>, StoreFailed> {

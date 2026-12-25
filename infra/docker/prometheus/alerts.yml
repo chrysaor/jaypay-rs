@@ -56,22 +56,6 @@ groups:
         expr: sum by (namespace) (increase(jaypay_payout_gate_answers_total{answer="not_read"}[10m])) > 0
         annotations:
           summary: money-service could not read the control row of the payouts for {{ $value | printf "%.0f" }} new payout entries in 10 minutes and refused each, so those payouts wait for the next settlement run
-      - alert: PayoutAuthorityInHandoverTooLong
-        labels:
-          severity: critical
-          service: payment-service
-        expr: max by (namespace) (jaypay_settlement_payout_authority{state="CUTOVER"}) == 1
-        for: 30m
-        annotations:
-          summary: The handover of the payout authority has been paused for more than 30 minutes, no new payout starts until a settlement admin ends it, and the runbook of the handover says what each state waits for
-      - alert: PayoutAuthorityReadDifferently
-        labels:
-          severity: critical
-          service: payment-service
-        expr: count by (namespace) (count by (namespace, state) (jaypay_settlement_payout_authority == 1)) > 1
-        for: 5m
-        annotations:
-          summary: The instances of payment-service have read {{ $value }} different states of the payout authority for 5 minutes, so one of them decides the stops of the payouts by a state that is no longer kept
       - alert: PayoutAuthorityWithoutEnforcement
         labels:
           severity: critical
@@ -145,6 +129,66 @@ groups:
         for: 5m
         annotations:
           summary: No payment-service has reconciled the payments of each merchant for 15 minutes past its schedule, so a mismatch would hold no payout and raise no alert
+      - alert: PaymentsDifferFromTheLedger
+        labels:
+          severity: warning
+          service: payment-service
+        expr: max by (namespace, kind) (jaypay_payment_ledger_findings{kind!~"DEBIT_OF_A_FAILED_PAYMENT|REFUND_WITHOUT_AN_ENTRY|ENTRY_OF_A_REFUND_NOT_MADE|REFUND_ENTRY_WITHOUT_A_REFUND|REFUNDS_OVER_THE_PAYMENT"}) > 0
+        annotations:
+          summary: '{{ $value }} payments, refunds or entries differ between payment-service and the ledger and are not accepted as they are now, kind {{ $labels.kind }}, the check stops and mends nothing, and GET /payment/ledger-findings lists them with what both sides showed'
+      - alert: FailedPaymentWasDebited
+        labels:
+          severity: critical
+          service: payment-service
+        expr: max by (namespace) (jaypay_payment_ledger_findings{kind="DEBIT_OF_A_FAILED_PAYMENT"}) > 0
+        annotations:
+          summary: '{{ $value }} payments ended as FAILED although the ledger took their price from the wallet of the payer, so a customer may be owed money, nobody accepted them as they are now, and GET /payment/ledger-findings lists them with what both sides showed'
+      - alert: RefundDiffersFromTheLedger
+        labels:
+          severity: critical
+          service: payment-service
+        expr: max by (namespace, kind) (jaypay_payment_ledger_findings{kind=~"REFUND_WITHOUT_AN_ENTRY|ENTRY_OF_A_REFUND_NOT_MADE|REFUND_ENTRY_WITHOUT_A_REFUND|REFUNDS_OVER_THE_PAYMENT"}) > 0
+        annotations:
+          summary: '{{ $value }} refunds or payments of the kind {{ $labels.kind }} differ between payment-service and the ledger and are not accepted as they are now, so a payer may lack money or get it twice, do not close or repeat a refund before GET /payment/ledger-findings was read, the check stops and mends nothing'
+      - alert: PaymentsNotCheckedAgainstTheLedger
+        labels:
+          severity: warning
+          service: payment-service
+        expr: time() - max by (namespace) (max_over_time(jaypay_payment_ledger_checked_timestamp_seconds[1h])) > 7200 or absent(jaypay_payment_ledger_checked_timestamp_seconds)
+        for: 5m
+        annotations:
+          summary: No pass over the payments and the ledger has ended as PASS or MISMATCH for 2 hours, so nobody knows whether the newer payments agree, and GET /payment/ledger-passes shows where the last passes stopped
+      - alert: PaymentLedgerWentBack
+        labels:
+          severity: critical
+          service: payment-service
+        expr: max by (namespace) (max_over_time(jaypay_payment_ledger_went_back[1h])) > 0
+        annotations:
+          summary: The ledger is behind its journal or has another incarnation, as after a restore, so what it recorded before may be lost, and GET /payment/ledger-passes shows what the check of the payments saw
+      - alert: PaymentLedgerWalkHeldBack
+        labels:
+          severity: warning
+          service: payment-service
+        expr: max by (namespace) (jaypay_payment_ledger_walk_held_back_seconds) > 3600
+        for: 5m
+        annotations:
+          summary: A transaction on the server of the ledger has held back the walk of its new entries for {{ $value | humanizeDuration }}, so no pass of the check of the payments ends whole and nothing looks for late debits and debits without a payment meanwhile
+      - alert: PaymentStaysOpen
+        labels:
+          severity: warning
+          service: payment-service
+        expr: max by (namespace) (jaypay_payment_ledger_oldest_open_payment_age_seconds) > 3600
+        for: 10m
+        annotations:
+          summary: A payment that a pass over the payments and the ledger left open was requested {{ $value | humanizeDuration }} ago and has not ended, and GET /payment/ledger-findings with state=still-open shows what the ledger keeps of its debit
+      - alert: RefundStaysOpen
+        labels:
+          severity: warning
+          service: payment-service
+        expr: max by (namespace) (jaypay_payment_ledger_oldest_open_refund_age_seconds) > 86400
+        for: 10m
+        annotations:
+          summary: A refund that a pass over the payments and the ledger left open was requested {{ $value | humanizeDuration }} ago and has not ended, and GET /payment/ledger-findings with state=still-open shows what the ledger recorded of it
       - alert: RefundNotRecorded
         labels:
           severity: warning
@@ -238,7 +282,7 @@ groups:
         expr: jaypay_ledger_mismatched_account_balances != 0
         for: 10m
         annotations:
-          summary: The ledger that {{ $labels.instance }} reconciled holds {{ $value }} accounts whose balance row differs from the sum of their lines, so a row was changed past the journal or the release before wrote lines
+          summary: The ledger that {{ $labels.instance }} reconciled holds {{ $value }} accounts whose balance row differs from the sum of their lines, so a row was changed past the journal
       - alert: WalletReservesOtherThanItsHolds
         labels:
           severity: warning
@@ -293,20 +337,6 @@ groups:
         expr: max by (namespace) (jaypay_recharge_rollbacks_unconfirmed) > 0
         annotations:
           summary: '{{ $value }} top-ups have a rollback the bank has not confirmed, so nobody knows whether their charge was refunded'
-      - alert: RechargeNeedsReview
-        labels:
-          severity: warning
-          service: money-service
-        expr: max by (namespace) (jaypay_recharges_needing_review) > 0
-        annotations:
-          summary: '{{ $value }} top-ups wait for a person, because their refund is still unknown after the bank was asked for the last time or the bank refused their charge although the money moved'
-      - alert: RechargeRefundEvidenceConflicts
-        labels:
-          severity: critical
-          service: money-service
-        expr: max by (namespace) (jaypay_recharge_refund_evidence_conflicts) > 0
-        annotations:
-          summary: '{{ $value }} top-ups in review at money-service have answers of the bank about their refund that cannot both be true, so every route is closed, and GET /money/reviews/{requestId} shows what was kept'
       - alert: WalletTopUpWaitsForAPerson
         labels:
           severity: warning
@@ -328,13 +358,6 @@ groups:
         expr: max by (namespace) (jaypay_wallet_top_ups_moved_without_an_owner) > 0
         annotations:
           summary: '{{ $value }} top-ups the ledger refused to wallet-service have a charge the bank moved, the ledger does not keep them for wallet-service, and money-service did not start them with the amount that moved or ended them as failed, so the money is at the bank and in no wallet, and GET /wallet/reviews/{requestId} shows each'
-      - alert: HandoverTopUpsDiffer
-        labels:
-          severity: critical
-          service: wallet-service
-        expr: max by (namespace) (jaypay_wallet_handover_differences) > 0
-        annotations:
-          summary: The newest comparison of the handover found {{ $value }} top-ups that differ between wallet-service and the ledger or the top-ups of money-service, and GET /wallet/handover-comparisons lists them
       - alert: WalletTopUpRefusedByTheLedger
         labels:
           severity: warning
@@ -358,13 +381,29 @@ groups:
         for: 10m
         annotations:
           summary: '{{ $value }} actions of a person on a top-up in review at wallet-service were begun and not finished after their lease ended, so only the same action goes on, and GET /wallet/reviews lists them'
-      - alert: HandoverNotCompared
+      - alert: WalletTopUpsDifferFromTheLedger
+        labels:
+          severity: critical
+          service: wallet-service
+        expr: max by (namespace) (jaypay_wallet_top_up_ledger_findings) > 0
+        annotations:
+          summary: '{{ $value }} findings of the passes that check the top-ups of wallet-service against the ledger are open and not accepted as they are now, so a top-up differs from what the ledger keeps of it or an entry of a top-up has no top-up, the pass stops and mends nothing, and GET /wallet/ledger-findings lists them with what both sides showed'
+      - alert: WalletTopUpsNotCheckedAgainstTheLedger
         labels:
           severity: warning
           service: wallet-service
-        expr: max by (namespace) (jaypay_wallet_handover_comparison_age_seconds) > 7200
+        expr: time() - max by (namespace) (max_over_time(jaypay_wallet_top_up_ledger_checked_timestamp_seconds[1h])) > 7200 or absent(jaypay_wallet_top_up_ledger_checked_timestamp_seconds)
+        for: 5m
         annotations:
-          summary: No comparison of the handover of the top-ups has finished for {{ $value | humanizeDuration }}, so nobody knows whether wallet-service and money-service still agree
+          summary: No pass over the top-ups of wallet-service and the ledger has ended as PASS or MISMATCH for 2 hours, so nobody knows whether they still agree, and GET /wallet/ledger-passes shows where the last passes stopped
+      - alert: WalletTopUpRunsTooLong
+        labels:
+          severity: warning
+          service: wallet-service
+        expr: max by (namespace) (jaypay_wallet_top_ups_running_too_long) > 0
+        for: 10m
+        annotations:
+          summary: '{{ $value }} top-ups of wallet-service have not ended after the longest wait their saga plans for and the hour between two passes, so every pass counts them as in progress, and outlast_saga of the database wallet names them'
       - alert: OutboxMessageWaits
         labels:
           severity: warning
@@ -420,25 +459,12 @@ groups:
         expr: max by (namespace, service) (increase(jaypay_refund_lines_asked_otherwise[1h])) > 0
         annotations:
           summary: '{{ $value }} refunds of {{ $labels.service }} were recorded on the other side of the payout than payment-service asked in the last hour'
-      - alert: RefundLineActivationWaits
-        labels:
-          severity: warning
-        expr: max by (namespace, service) (jaypay_refund_line_activation_waits) > 0
-        annotations:
-          summary: '{{ $value }} refunds and payments keep {{ $labels.service }} from letting the ledger decide the side of a refund, so refunds go on as before until they are concluded and the service is started again'
       - alert: DeadlineFailed
         labels:
           severity: warning
         expr: max by (namespace, service) (jaypay_deadlines_failed) > 0
         annotations:
           summary: '{{ $value }} deadlines of {{ $labels.service }} used all their attempts and wait for a person to run them again'
-      - alert: WalletRechargedSetAside
-        labels:
-          severity: warning
-        expr: max by (namespace, service) (jaypay_wallet_recharged_set_aside) > 0
-        for: 1h
-        annotations:
-          summary: '{{ $value }} credited top-ups of {{ $labels.service }} were set aside more than an hour ago and not sent again, so the other services do not know of them'
       - alert: RemittanceSweepGaveUp
         labels:
           severity: warning
@@ -509,6 +535,12 @@ groups:
         expr: max by (namespace, service) (jaypay_kafka_parked_records) > 0
         annotations:
           summary: '{{ $value }} Kafka records of {{ $labels.service }} are parked because their handler does not take them, and its reader went on without them. Read the Parked records page of the admin console'
+      - alert: KafkaRecordsRemovedUnread
+        labels:
+          severity: warning
+        expr: max by (namespace, service, group, topic, partition) (kafka_consumer_starts_after_removed_records_total{job="jaypay"}) > 0
+        annotations:
+          summary: 'Kafka removed records of partition {{ $labels.partition }} of {{ $labels.topic }} that the group {{ $labels.group }} of {{ $labels.service }} has no proof of having read, and its reader went on at the earliest record left. Read the warning of the reader for the offsets'
       - alert: KafkaGroupReadsNoPartition
         labels:
           severity: critical
@@ -557,6 +589,14 @@ groups:
         for: 6h
         annotations:
           summary: '{{ $value }} closed days have no reconciled statement of the bank for 6 hours, because the bank has not issued it, did not answer or sent one that does not add up'
+      - alert: BankStatementDisagreementsOpen
+        labels:
+          severity: warning
+          service: banking-service
+        expr: max by (namespace) (jaypay_bank_statement_disagreements_open) > 0
+        for: 90m
+        annotations:
+          summary: '{{ $value }} answers of the bank about its statements disagree with what banking-service keeps, at least one has been open at every moment of the last 90 minutes, and the days they name are not listed'
       - alert: BankBalanceDifferencesUnresolved
         labels:
           severity: critical
@@ -586,13 +626,13 @@ groups:
         expr: max by (namespace) (jaypay_bank_balance_sums_not_verified_seconds) > 172800
         annotations:
           summary: 'No sums of the comparison of the bank balance were verified against the whole ledger for {{ $value | humanizeDuration }}, because the verification failed or did not run'
-      - alert: BankBalanceCheckpointDiffers
+      - alert: BankBalanceCheckpointNotTrusted
         labels:
           severity: warning
           service: money-service
-        expr: max by (namespace) (jaypay_bank_balance_shadow_days{evidence="NEW_DIFFERS"}) > 0
+        expr: max by (namespace) (jaypay_bank_balance_shadow_days{evidence="NEW_DIFFERS"} > 0 or jaypay_bank_balance_checkpoint_fact{fact="QUARANTINED"} > 0 or jaypay_bank_balance_checkpoint_verification_owed_seconds > 3600)
         annotations:
-          summary: 'On {{ $value }} of the days observed in the last 35 days the checkpoint of the bank balance and its tail did not add up to the whole ledger of the same snapshot, so the checkpoint must not decide a comparison, and the comparison of those days used the kept sums'
+          summary: 'The checkpoint of the bank balance is not trusted, because a day differed from the whole ledger, its verification quarantined it, or a verification has been owed for an hour, and the comparison goes on with the kept sums'
       - alert: BankBalanceCheckpointStopped
         labels:
           severity: warning
@@ -600,13 +640,6 @@ groups:
         expr: max by (namespace, eligibility) (jaypay_bank_balance_checkpoint_eligibility{eligibility=~"WATERMARK_REGRESSED|GENERATION_UNKNOWN"}) > 0
         annotations:
           summary: 'The checkpoint of the bank balance stopped as {{ $labels.eligibility }} and does not move until a person looks at why, and the comparison goes on with the kept sums'
-      - alert: BankBalanceCheckpointMismatch
-        labels:
-          severity: warning
-          service: money-service
-        expr: max by (namespace) (jaypay_bank_balance_checkpoint_fact{fact="QUARANTINED"}) > 0
-        annotations:
-          summary: 'The checkpoint of the bank balance is not what the ledger closed at its watermark and cut-off sums to, so it and every checkpoint after it are quarantined, and the comparison goes on with the kept sums'
       - alert: BankBalanceLedgerIntegrityFinding
         labels:
           severity: critical
@@ -614,20 +647,6 @@ groups:
         expr: max by (namespace) ({__name__=~"jaypay_bank_balance_integrity_findings|jaypay_bank_balance_lines_unseen"}) > 0
         annotations:
           summary: 'Lines of the ledger carry a transaction id other than the one of their entry, so they were added to an entry after it was posted, and at least {{ $value }} of them are unsettled findings or lines no scan wrote a finding for yet; the checkpoint of the bank balance is not trusted and its repair waits until a person settles them'
-      - alert: BankBalanceCheckpointRebuildWaits
-        labels:
-          severity: warning
-          service: money-service
-        expr: max by (namespace) (jaypay_bank_balance_checkpoint_candidate_seconds) > 86400
-        annotations:
-          summary: 'Two equal reads confirmed a candidate for the quarantined checkpoint of the bank balance {{ $value | humanizeDuration }} ago, and it still waits for the approval of a person'
-      - alert: BankBalanceCheckpointRepairStuck
-        labels:
-          severity: warning
-          service: money-service
-        expr: max by (namespace) (jaypay_bank_balance_checkpoint_repair_without_progress_seconds and ignoring (state) jaypay_bank_balance_checkpoint_repair_state{state=~"LOCATING|READING"} > 0) > 3600
-        annotations:
-          summary: 'The repair of the checkpoint of the bank balance has not moved for {{ $value | humanizeDuration }} while it locates the wrong step or reads the candidate'
       - alert: BankBalanceCheckpointReadsDiffer
         labels:
           severity: critical
@@ -635,28 +654,6 @@ groups:
         expr: max by (namespace) (jaypay_bank_balance_checkpoint_fact{fact="READS_DIFFER"}) > 0
         annotations:
           summary: 'Two complete reads of the candidate of the checkpoint of the bank balance differ although the ledger they read was closed, so the repair stops until a person disposes of both reads'
-      - alert: BankBalanceRecountStuck
-        labels:
-          severity: warning
-          service: money-service
-        expr: max by (namespace) (jaypay_bank_balance_recount_work_oldest_seconds) > 86400
-        annotations:
-          summary: 'A recount of the days of the bank balance started {{ $value | humanizeDuration }} ago and has not reached the end of its days'
-      - alert: BankBalanceCheckpointVerificationOwed
-        labels:
-          severity: warning
-          service: money-service
-        expr: max by (namespace) (jaypay_bank_balance_checkpoint_verification_owed_seconds) > 3600
-        annotations:
-          summary: 'The checkpoint of the bank balance has owed a verification of its head for {{ $value | humanizeDuration }}, so it is not trusted until one runs'
-      - alert: BankBalanceShadowFailed
-        labels:
-          severity: warning
-          service: money-service
-        expr: max by (namespace) (jaypay_bank_balance_shadow_failed_days) > 0
-        for: 1d
-        annotations:
-          summary: 'On {{ $value }} of the days observed in the last 35 days the comparison of the bank balance could not read or write its checkpoint, so those days give no evidence about it'
       - alert: BankBalanceComparisonBehind
         labels:
           severity: critical
@@ -688,21 +685,14 @@ groups:
         expr: max by (namespace) (jaypay_bank_balance_days_not_revisable) > 0
         annotations:
           summary: '{{ $value }} of the days of the bank balance observed in the last 35 days were completed without a watermark or a trusted generation, so an entry that becomes visible after them cannot revise them'
-      - alert: BankBalanceLateEntriesNotChecked
+      - alert: BankBalancePastDaysBehind
         labels:
           severity: warning
           service: money-service
-        expr: max by (namespace) (jaypay_bank_balance_originals_not_checked) > 0
+        expr: max by (namespace) (jaypay_bank_balance_originals_not_checked > 0 or jaypay_bank_balance_revision_work_oldest_seconds > 86400 or jaypay_bank_balance_recount_work_oldest_seconds > 86400)
         for: 1h
         annotations:
-          summary: '{{ $value }} completed days of the bank balance have waited an hour for the check of the entries that became visible after an earlier day'
-      - alert: BankBalanceRevisionWorkOld
-        labels:
-          severity: warning
-          service: money-service
-        expr: max by (namespace) (jaypay_bank_balance_revision_work_oldest_seconds) > 86400
-        annotations:
-          summary: 'A revision of the bank balance found {{ $value | humanizeDuration }} ago has not reached the end of its days, because a line added later to an entry holds it or its batches fail'
+          summary: 'The work on completed days of the bank balance is behind, because days have waited an hour for the check of their late entries, or a revision or a recount has been open for more than a day'
       - alert: BankBalanceRevisedAfterResolution
         labels:
           severity: warning

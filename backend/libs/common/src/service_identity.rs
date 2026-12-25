@@ -504,6 +504,34 @@ impl Verifier {
         self.caller(&claims.sub).ok_or(Refused::NotACaller)
     }
 
+    pub async fn verified_peer(&self, headers: &HeaderMap, audience: &str, expected: &str) -> bool {
+        if self.settings.audience != audience
+            || expected == GATEWAY
+            || STAFF_HEADERS
+                .iter()
+                .chain(&SITE_HEADERS)
+                .any(|name| headers.contains_key(*name))
+            || !single_identity(headers)
+            || headers
+                .get(SERVICE_HEADER)
+                .is_some_and(|value| value.to_str().map(str::trim).ok() != Some(expected))
+        {
+            return false;
+        }
+        let Some(token) = headers
+            .get(TOKEN_HEADER)
+            .and_then(|value| value.to_str().ok())
+            .map(str::trim)
+        else {
+            return false;
+        };
+        !token.is_empty()
+            && self
+                .verify(token)
+                .await
+                .is_ok_and(|caller| caller == expected)
+    }
+
     fn caller(&self, subject: &str) -> Option<String> {
         if let Some(suffix) = subject.strip_prefix(self.settings.gateway.as_str())
             && !suffix.is_empty()
@@ -514,6 +542,23 @@ impl Verifier {
         let (namespace, name) = subject.strip_prefix(SERVICE_ACCOUNT)?.split_once(':')?;
         (namespace == self.settings.namespace && !name.is_empty() && name != GATEWAY)
             .then(|| name.to_owned())
+    }
+}
+
+fn single_identity(headers: &HeaderMap) -> bool {
+    headers.get_all(TOKEN_HEADER).iter().count() == 1
+        && headers.get_all(SERVICE_HEADER).iter().count() <= 1
+}
+
+#[derive(Clone)]
+pub struct DirectPeer {
+    audience: &'static str,
+    caller: String,
+}
+
+impl DirectPeer {
+    pub fn matches(&self, audience: &str, expected: &str) -> bool {
+        self.audience == audience && self.caller == expected
     }
 }
 
@@ -593,6 +638,7 @@ pub fn guard(router: Router, guard: Guard) -> Router {
 }
 
 async fn admit(State(guard): State<Guard>, mut request: Request, next: Next) -> Response {
+    request.extensions_mut().remove::<DirectPeer>();
     request.headers_mut().remove(PROOF_HEADER);
     let Some(verifier) = &guard.verifier else {
         request.headers_mut().remove(TOKEN_HEADER);
@@ -602,8 +648,8 @@ async fn admit(State(guard): State<Guard>, mut request: Request, next: Next) -> 
         .extensions()
         .get::<MatchedPath>()
         .map(|route| format!("{} {}", request.method(), route.as_str()));
-    let headers = request.headers().clone();
-    match guard.caller(verifier, &headers, route).await {
+    let incoming = request.headers().clone();
+    match guard.caller(verifier, &incoming, route).await {
         Ok(caller) => {
             let headers = request.headers_mut();
             headers.remove(TOKEN_HEADER);
@@ -613,6 +659,15 @@ async fn admit(State(guard): State<Guard>, mut request: Request, next: Next) -> 
                 headers.insert(SERVICE_HEADER, name);
             }
             headers.insert(PROOF_HEADER, HeaderValue::from_static(PROVEN));
+            if caller != GATEWAY
+                && verifier.settings.audience == guard.service
+                && single_identity(&incoming)
+            {
+                request.extensions_mut().insert(DirectPeer {
+                    audience: guard.service,
+                    caller,
+                });
+            }
             next.run(request).await
         }
         Err(refused) => {

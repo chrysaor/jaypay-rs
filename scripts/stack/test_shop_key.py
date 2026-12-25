@@ -1,10 +1,12 @@
 import io
+import json
 import os
 import secrets
 import stat
 import tempfile
 import unittest
 from contextlib import redirect_stdout
+from unittest import mock
 
 import shop_key
 
@@ -31,6 +33,23 @@ class Stack:
     def revoke(self, member, key_id):
         self.calls.append(("revoke", key_id))
         next(key for key in self.keys if key["keyId"] == key_id)["revokedAt"] = "2026-12-07T00:00:00Z"
+
+
+class Member:
+    membership_id = "7"
+
+    def bearer(self):
+        return ""
+
+
+class PagedSite:
+    def __init__(self, pages):
+        self.pages = pages
+        self.asked = []
+
+    def call(self, method, path, body, bearer):
+        self.asked.append((method, path))
+        return 200, json.dumps(self.pages[path])
 
 
 class ShopKeyTest(unittest.TestCase):
@@ -106,6 +125,18 @@ class ShopKeyTest(unittest.TestCase):
 
         self.assertIn("revoked nothing", str(stopped.exception))
         self.assertEqual(stack.keys[0]["revokedAt"], None)
+
+    def test_the_keys_of_the_shop_are_read_to_the_last_page(self):
+        path = "/api/payment/merchants/7/api-keys?size=200"
+        site = PagedSite({
+            path: {"keys": [{"keyId": 3}, {"keyId": 2}], "nextBefore": 2},
+            f"{path}&before=2": {"keys": [{"keyId": 1}], "nextBefore": None},
+        })
+        with mock.patch.object(shop_key.seed, "Seed", return_value=site):
+            stack = shop_key.Stack("", "", "", "")
+
+        self.assertEqual([key["keyId"] for key in stack.listed(Member())], [3, 2, 1])
+        self.assertEqual(site.asked, [("GET", path), ("GET", f"{path}&before=2")])
 
 
 if __name__ == "__main__":

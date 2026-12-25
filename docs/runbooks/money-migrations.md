@@ -1,6 +1,6 @@
 # Migrations of money-service
 
-money-service does not change its schema. Two steps run once before it, and it refuses to start when they did not end or when it signs in with more than it may hold. Decisions [0194](../decisions/0194-money-service-signs-in-with-a-role-that-owns-nothing.md) and [0196](../decisions/0196-money-service-migrates-in-a-job-before-it-starts-and-refuses-to-start-with-too-much.md) say why.
+money-service does not change its schema. Two steps run once before it, and it refuses to start when they did not end or when it signs in with more than it may hold. Decisions [0194](../decisions/archive/0.21.0/0194-money-service-signs-in-with-a-role-that-owns-nothing.md) and [0196](../decisions/archive/0.21.0/0196-money-service-migrates-in-a-job-before-it-starts-and-refuses-to-start-with-too-much.md) say why.
 
 | Step | Signs in as | What it does | Compose | Cluster |
 | --- | --- | --- | --- | --- |
@@ -17,6 +17,7 @@ Its log names the failed check and exits. The pod restarts and stays out of traf
 | `holds more than the service may` | The service signs in with a role that is a superuser, owns an object, is a member of a role, may create in the schema or the database, or may rewrite the journal. The manifest names another user, or someone granted the role more by hand | Make `DATABASE_URL` name `money_service` and `DATABASE_PASSWORD` read `MONEY_DATABASE_PASSWORD`. Take back what was granted by hand: `REVOKE money_owner FROM money_service`, `REVOKE CREATE ON SCHEMA public FROM money_service`, or the grant the log names. No setting turns the check off |
 | `is not at the migrations of this release` and `is not applied` | The migration step did not run or did not end | Read the log of `money-migrate`, below |
 | `failed` or `was applied with another checksum` | A migration failed half way, or one was changed after it ran | Stop. A person compares `_sqlx_migrations` with the files of the release before anything runs again |
+| `OLD_TOP_UPS_NOT_RETIRED` or `OLD_TOP_UP_WORK_AFTER_THE_RETIREMENT` | The database holds top-ups that money-service started and that were not retired, or work of them after the retirement. The schema is as it should be | See [wallet-top-ups.md](wallet-top-ups.md#before-the-upgrade-to-0220). No setting turns the check off |
 | `is unknown to this release and older than its newest` | The database holds a migration that no release made | Stop. A person finds where it came from |
 
 A migration of a release after this one, newer than every one this release knows, is allowed: that is the release before running after a rollback.
@@ -41,10 +42,48 @@ To run both Jobs again in a cluster, raise `migration.runGeneration` in `deploy/
 
 A Job that completed before the restore does not run again by itself. Raise `migration.runGeneration`, so the bootstrap gives what the restore brought back to `money_owner` and the migration applies what the restored database lacks. Then follow [payout-control-incarnation.md](payout-control-incarnation.md).
 
-## Rollback to 0.20.0
+A backup taken before 0.22.0 does not give `jaypay` `CONNECT` on `money`. Where `jaypay` is not a superuser, grant it the membership of `money_owner` as the rollback section shows before the Jobs run again, so the bootstrap can sign in; the bootstrap takes it back.
 
-0.20.0 signs in as `jaypay` and migrates when it starts. It ignores the migrations it does not know, posts entries and completes no new day of the bank balance, because migration `0060` refuses a completion without its evidence: the day stays due, and `BankBalanceComparisonBehind` fires once it waits long enough. The release after catches the day up once. An image of 0.20.0 started with the password of `money_service` exits before it serves.
+### The walk of the new entries
+
+[`GET /ledger/payment-entries`](../api-contract.md#get-ledgerpayment-entries) goes on from a transaction id, so a restore makes every place a caller kept worthless. Replacing the incarnation, as above, is what tells a caller so, also when no page answers 409 `LEDGER_WENT_BACK`. Do it after every restore, and after a failover that may have lost commits. The caller, the [check of the payments](payments-against-the-ledger.md#the-walk-of-the-journal-stopped), then compares from the start.
+
+When a walk without `after` answers 409 too, the journal holds ids this server never gave. That is so after a dump was loaded into another server. See how far it is, in the database `money`:
+
+```sql
+SELECT (SELECT posting_xid FROM ledger_entry WHERE posting_xid IS NOT NULL ORDER BY posting_xid DESC LIMIT 1) AS last_of_the_journal,
+       pg_snapshot_xmax(pg_current_snapshot()) AS next_of_the_server;
+```
+
+The walk answers again, from the start, once `next_of_the_server` is larger. Until then:
+
+- Do not change `posting_xid`: the checkpoint of the bank balance reads it too, see [its runbook](bank-balance-checkpoint.md).
+- There is no tried way to raise the ids of the server. Do not try one on this database first.
+- The [reconciliation of the merchants](merchant-reconciliation.md) and that [of the ledger](ledger-reconciliation.md) do not read `posting_xid` and go on. [`POST /ledger/payment-records`](../api-contract.md#post-ledgerpayment-records) answers for payments by their ids. An entry of no payment is not looked for one by one in that time, [#899](https://github.com/chrysaor/jaypay-rs/issues/899): write that down with the incident.
+
+Where there is a choice, restore a physical backup and not a dump: it keeps the counter of the ids of the time it was taken at.
+
+## Rollback
+
+A rollback goes to 0.21.x, whose Jobs and service sign in as `money_migrator` and `money_service`. Where `jaypay` is not a superuser, the bootstrap of 0.21.x needs the membership of `money_owner` that the bootstrap of 0.22.0 took back, so grant it as `jaypay` before the Jobs of 0.21.x run, whether or not the Job `databases` rolls back with them:
+
+```sql
+GRANT money_owner TO CURRENT_USER WITH INHERIT TRUE, SET TRUE;
+```
+
+The next bootstrap of 0.22.0 or later takes it back. 0.20.x is no rollback target: it signs in as `jaypay`, which no longer acts as `money_owner` on a server where it is not a superuser, see decision [0198](../decisions/0198-the-administrator-holds-the-owner-of-money-only-for-the-run-of-the-bootstrap.md).
 
 ## Who may use the administrator
 
 `jaypay` stays in the Secret for the bootstrap, the Job `databases` and the other seven services, which still sign in with it. Use it on the database `money` only for the steps of this page. A change by hand is made as `money_migrator` after `SET ROLE money_owner`, so its objects belong to the owner.
+
+Where `jaypay` is not a superuser it holds no membership of `money_owner`, and `CONNECT` on `money` of its own so that it can sign in for the next bootstrap. The bootstrap grants it the membership for its run and takes back every membership `jaypay` granted itself at the end, also after a failure. `create-databases.sh` grants it none, and changes who may connect to a database only while `jaypay` acts as its owner: what it granted on `money` before the bootstrap gave the database away stays with it. To find a membership left behind:
+
+```sql
+SELECT grantor::regrole, inherit_option, set_option FROM pg_auth_members
+WHERE roleid = 'money_owner'::regrole AND member = current_user::regrole AND (inherit_option OR set_option);
+```
+
+A row that `jaypay` granted itself is taken back by the next bootstrap, which first makes sure `jaypay` may connect to `money` without it. Do not take it back by hand: `jaypay` may have no other way to connect. A row another role granted is taken back by that role.
+
+The bootstrap refuses to give `money` to `money_owner` while `PUBLIC` may still connect to it or one of `clickhouse_money`, `money_migrator` and `money_service` may not, which is a run of `create-databases.sh` that stopped half way: run the script again, then the bootstrap.

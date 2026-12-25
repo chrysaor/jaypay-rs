@@ -138,7 +138,7 @@ impl Stuck {
     async fn reviews(&self) -> Vec<Value> {
         let (status, body) = self.service.get("/payment/reviews").await;
         assert_eq!(status, StatusCode::OK, "{body}");
-        body.as_array().unwrap().clone()
+        body["reviews"].as_array().unwrap().clone()
     }
 
     async fn retry_of(&self, id: &str, staff: Option<&str>, body: Value) -> (StatusCode, Value) {
@@ -227,7 +227,10 @@ async fn a_payment_the_sweep_still_tries_or_that_finished_is_not_listed() {
     let (status, body) = service.get("/payment/reviews").await;
 
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body, json!([]));
+    assert_eq!(
+        body,
+        json!({ "reviews": [], "nextAfter": null, "total": 0 })
+    );
 }
 
 #[tokio::test]
@@ -670,7 +673,7 @@ async fn given_up_payments(service: &Payment) -> Vec<i64> {
 }
 
 fn payment_ids(listed: &Value) -> Vec<i64> {
-    listed
+    listed["reviews"]
         .as_array()
         .unwrap()
         .iter()
@@ -679,18 +682,19 @@ fn payment_ids(listed: &Value) -> Vec<i64> {
 }
 
 #[tokio::test]
-async fn the_payments_to_review_page_oldest_first_after_a_mark_and_a_request_without_a_page_gets_the_list()
- {
+async fn the_payments_to_review_page_oldest_first_after_a_mark_also_without_a_page_asked() {
     let service = Payment::start().await;
     let given_up = given_up_payments(&service).await;
 
     let (status, every) = service.get("/payment/reviews").await;
     assert_eq!(status, StatusCode::OK, "{every}");
     assert_eq!(payment_ids(&every), given_up, "{every}");
+    assert_eq!(every["nextAfter"], Value::Null, "{every}");
+    assert_eq!(every["total"], 3, "{every}");
 
     let (status, first) = service.get("/payment/reviews?size=2").await;
     assert_eq!(status, StatusCode::OK, "{first}");
-    assert_eq!(payment_ids(&first["reviews"]), given_up[..2], "{first}");
+    assert_eq!(payment_ids(&first), given_up[..2], "{first}");
     assert_eq!(first["total"], 3, "{first}");
     let mark = first["nextAfter"]
         .as_str()
@@ -698,7 +702,7 @@ async fn the_payments_to_review_page_oldest_first_after_a_mark_and_a_request_wit
     let (_, rest) = service
         .get(&format!("/payment/reviews?size=2&after={mark}"))
         .await;
-    assert_eq!(payment_ids(&rest["reviews"]), given_up[2..], "{rest}");
+    assert_eq!(payment_ids(&rest), given_up[2..], "{rest}");
     assert_eq!(rest["nextAfter"], Value::Null, "{rest}");
     assert_eq!(rest["total"], 3, "{rest}");
 
@@ -730,7 +734,7 @@ async fn the_history_and_the_merchant_list_say_how_far_the_confirmation_of_a_pay
             .get(&format!("/merchants/{merchant}/payments"))
             .await;
         assert_eq!(status, StatusCode::OK, "{received}");
-        let made = &history[0];
+        let made = &history["payments"][0];
         let paid = &received["payments"][0];
         assert_eq!(
             (&made["confirmation"], &made["sweepAttempts"]),

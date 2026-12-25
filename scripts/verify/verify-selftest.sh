@@ -4,7 +4,7 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 mkdir -p "$root/build"
 work=$(mktemp -d "$root/build/verify-selftest.XXXXXX")
-trap 'rm -rf "$work"' EXIT
+trap 'wait; rm -rf "$work"' EXIT
 failures=0
 later=0
 at_once=${SELFTEST_AT_ONCE:-4}
@@ -59,16 +59,15 @@ expect_later() {
   in_share || return 0
   later=$((later + 1))
   while [ "$(jobs -rp | wc -l)" -ge "$at_once" ]; do sleep 1; done
-  (expect_now "$@") >"$work/later/$(printf '%04d' "$later")" 2>&1 &
+  (failures=0; expect_now "$@"; [ "$failures" -eq 0 ]) >"$work/later/$(printf '%04d' "$later")" 2>&1 &
+  pids[$later]=$!
 }
 
 settle() {
-  local result
-  wait
-  for result in "$work"/later/*; do
-    [ -f "$result" ] || continue
-    cat "$result"
-    grep -q '^ok ' "$result" || failures=$((failures + 1))
+  local i
+  for ((i = 1; i <= later; i++)); do
+    wait "${pids[$i]}" || failures=$((failures + 1))
+    cat "$work/later/$(printf '%04d' "$i")"
   done
 }
 
@@ -87,6 +86,18 @@ expect_run() {
   failures=$((failures + 1))
 }
 
+check_background_failure() {
+  local work="$work/background" failures=0 cases=0 ran=0 later=0 share_number=1 share_count=1
+  mkdir -p "$work/later" "$work/scripts/verify" || return 1
+  printf '%s\n' '#!/usr/bin/env bash' 'echo "ok   earlier check"' 'exit 1' >"$work/scripts/verify/verify.sh" || return 1
+  chmod +x "$work/scripts/verify/verify.sh" || return 1
+  expect_later charts pass "$work"
+  settle
+  [ "$failures" -eq 1 ]
+}
+
+expect_run "a failed background check with an earlier success in its log" pass "^ok   earlier check" check_background_failure
+
 changelog() {
   python3 "$root/scripts/verify/changelog.py" "$@"
 }
@@ -101,6 +112,14 @@ dir=$(copy_repo ci-parts)
 perl -pi -e 's/^(\s+exclude: payment-service) remittance-service/$1/' "$dir/.github/workflows/ci.yml"
 expect_run "a backend package in a part of its own and in the last part" fail "remittance-service is tested in a part of its own and again in the part that excludes the others" python3 "$root/scripts/verify/ci_workflow.py" "$dir"
 
+dir=$(copy_repo backend-shares)
+echo 'fn main() {}' >"$dir/backend/services/money-service/tests/planted_binary.rs"
+expect_run "a test binary of money-service without a measured time runs in one share and is named" pass "planted_binary has no measured time" \
+  bash -c 'money_shares() { for k in 1 2 3 4; do python3 "$1" "$2" "$k/4" money-service | tr " " "\n"; done; }; money_shares "$@" 2>&1 >/dev/null; [ "$(money_shares "$@" 2>/dev/null | grep -cx planted_binary)" = 1 ]' _ "$root/scripts/verify/backend_shares.py" "$dir"
+dir=$(copy_repo backend-timings)
+perl -0pi -e 's/("money-service": \{\s*"([^"]+)": \d+,)/$1\n    "$2": 1,/' "$dir/scripts/verify/backend-timings.json"
+expect_run "a test binary of money-service measured twice" fail "is measured twice in scripts/verify/backend-timings.json" python3 "$root/scripts/verify/backend_shares.py" "$dir" 1/4 money-service
+
 compose_images() { cat "$root/infra/docker/compose.yaml" "$root/infra/docker/service-images.yaml" | sed -n 's/^ *image: jaypay\///p' | sort -u; }
 scanned_images() { make -s --no-print-directory -C "$root" -n scan-images "$@" | tr ' ' '\n' | sed -n 's/^jaypay\///p' | sort -u; }
 expect_run "make scan-images scans every jaypay image that compose.yaml runs" pass "" diff <(compose_images) <(scanned_images)
@@ -114,7 +133,7 @@ expect actionlint pass "$clean"
 expect english pass "$clean"
 expect env pass "$clean"
 expect scripts pass "$clean"
-expect charts pass "$clean"
+expect_later charts pass "$clean"
 
 dir=$(copy_repo docs-events)
 perl -pi -e 's/"x-service": "payment-service"/"x-service": "billing-service"/' "$dir/docs/events/asyncapi.json"
@@ -234,6 +253,18 @@ dir=$(copy_repo images-built)
 rm -rf "$dir/backend/services/money-query-service"
 expect docs fail "$dir" "money-query-service is built in this repository"
 
+dir=$(copy_repo conflict-markers)
+marker() { printf "$1%.0s" 1 2 3 4 5 6 7; }
+for sign in '<' '|' '>'; do
+  printf '%s HEAD\n' "$(marker "$sign")" >"$dir/docs/planted-conflict.md"
+  expect docs fail "$dir" "docs/planted-conflict.md:1: a conflict marker that a merge left"
+done
+printf 'A title\n=======\n' >"$dir/docs/planted-conflict.md"
+expect docs pass "$dir"
+rm "$dir/docs/planted-conflict.md"
+printf 'fn main() {}\n%s develop\n' "$(marker '>')" >"$dir/backend/planted_conflict.rs"
+expect docs fail "$dir" "backend/planted_conflict.rs:2: a conflict marker that a merge left"
+
 dir=$(copy_repo english)
 printf '\xed\x95\x9c\xea\xb8\x80\n' >"$dir/docs/planted-hangul.md"
 expect english fail "$dir" planted-hangul.md
@@ -244,6 +275,18 @@ expect english pass "$dir" ""
 dir=$(copy_repo english-japanese-view)
 printf '\xed\x95\x9c\xea\xb8\x80\n' >>"$dir/docs/architecture/ja/system.md"
 expect english fail "$dir" "docs/architecture/ja/system.md"
+
+dir=$(copy_repo english-agent)
+mkdir -p "$dir/agent/docs/guides"
+printf '\xed\x95\x9c\xea\xb8\x80\n' >"$dir/agent/docs/guides/example.ko.md"
+expect english pass "$dir" ""
+cp "$dir/agent/docs/guides/example.ko.md" "$dir/agent/docs/guides/example.ko.rs"
+expect english fail "$dir" "agent/docs/guides/example.ko.rs"
+mv "$dir/agent/docs/guides/example.ko.rs" "$dir/agent/docs/guides/example.ja.md"
+expect english fail "$dir" "agent/docs/guides/example.ja.md"
+
+mv "$dir/agent/docs/guides/example.ja.md" "$dir/agent/example.ko.md"
+expect english fail "$dir" "agent/example.ko.md"
 
 dir=$(copy_repo english-jamo)
 printf '\xe3\x85\x8e\xe3\x85\x8f\n' >"$dir/docs/planted-jamo.md"
@@ -379,6 +422,15 @@ expect env fail "$dir" DOCKER_HOST_IP
 dir=$(copy_repo env-site)
 perl -0pi -e 's/(\n  frontend-web:\n(?:    .*\n)*?    image: jaypay\/frontend-web\n)/$1    environment:\n      ZOOKEEPER_CONNECT: zookeeper:2181\n/' "$dir/infra/docker/compose.yaml"
 expect env fail "$dir" ZOOKEEPER_CONNECT
+
+dir=$(copy_repo env-watched-days-compose)
+perl -pi -e 's/CASH_STATEMENT_WATCHED_DAYS: "5"/CASH_STATEMENT_WATCHED_DAYS: "4"/' "$dir/infra/docker/compose.yaml"
+expect env fail "$dir" "compose.yaml: CASH_STATEMENT_WATCHED_DAYS of money-service is 4 but BANKING_STATEMENT_RECHECK_DAYS of banking-service is 5"
+
+dir=$(copy_repo env-watched-days-prod)
+perl -ni -e 'print unless /BANKING_STATEMENT_RECHECK_DAYS/' "$dir/deploy/envs/prod/service/banking-service.yaml"
+perl -pi -e 's/CASH_STATEMENT_WATCHED_DAYS: "5"/CASH_STATEMENT_WATCHED_DAYS: "7"/' "$dir/deploy/envs/prod/service/money-service.yaml"
+expect env fail "$dir" "deploy/envs/prod: CASH_STATEMENT_WATCHED_DAYS of money-service is 7 but BANKING_STATEMENT_RECHECK_DAYS of banking-service is 5"
 
 dir=$(copy_repo scripts-seed)
 printf '\n\nclass PlantedTest(unittest.TestCase):\n    def test_planted(self):\n        self.fail("planted")\n' >>"$dir/scripts/stack/test_seed.py"

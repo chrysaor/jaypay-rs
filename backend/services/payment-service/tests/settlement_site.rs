@@ -82,25 +82,32 @@ async fn as_staff(
 }
 
 async fn stop(service: &Payment, body: &str) -> (StatusCode, Value) {
+    let body = service
+        .naming_the_stop(serde_json::from_str(body).unwrap())
+        .to_string();
     as_staff(
         service,
         "POST",
         "/settlement/payout-stop",
         "settlement-manager",
         "finance",
-        Some(body),
+        Some(&body),
     )
     .await
 }
 
 async fn lift(service: &Payment, body: &str) -> (StatusCode, Value) {
+    let body = service
+        .naming_the_block(serde_json::from_str(body).unwrap())
+        .await
+        .to_string();
     as_staff(
         service,
         "POST",
         "/settlement/payout-stop/lift",
         "settlement-manager",
         "risk",
-        Some(body),
+        Some(&body),
     )
     .await
 }
@@ -244,10 +251,10 @@ async fn below_a_settlement_manager_the_api_answers_member_ids_masked() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{as_operator}");
-    assert_eq!(as_operator[0]["merchantId"], "10••••01");
+    assert_eq!(as_operator["payouts"][0]["merchantId"], "10••••01");
     let (_, as_manager) =
         as_staff(&service, "GET", path, "settlement-manager", "finance", None).await;
-    assert_eq!(as_manager[0]["merchantId"], merchant);
+    assert_eq!(as_manager["payouts"][0]["merchantId"], merchant);
     let (_, as_service) = call_as(
         &service,
         "GET",
@@ -256,7 +263,7 @@ async fn below_a_settlement_manager_the_api_answers_member_ids_masked() {
         None,
     )
     .await;
-    assert_eq!(as_service[0]["merchantId"], merchant);
+    assert_eq!(as_service["payouts"][0]["merchantId"], merchant);
 
     let (_, unpaid) = as_staff(
         &service,
@@ -267,7 +274,7 @@ async fn below_a_settlement_manager_the_api_answers_member_ids_masked() {
         None,
     )
     .await;
-    assert_eq!(unpaid[0]["franchiseId"], "10••••01");
+    assert_eq!(unpaid["payments"][0]["franchiseId"], "10••••01");
 
     let (status, stopped) = stop(&service, &with_merchant(EVIDENCE, &merchant)).await;
     assert_eq!(status, StatusCode::OK, "{stopped}");
@@ -280,8 +287,8 @@ async fn below_a_settlement_manager_the_api_answers_member_ids_masked() {
         None,
     )
     .await;
-    assert_eq!(listed[0]["merchantId"], "10••••01");
-    assert_eq!(listed[0]["stoppedBy"], MANAGER);
+    assert_eq!(listed["stops"][0]["merchantId"], "10••••01");
+    assert_eq!(listed["stops"][0]["stoppedBy"], MANAGER);
 }
 
 #[tokio::test]
@@ -293,6 +300,10 @@ async fn a_settlement_manager_stops_every_payout_with_evidence_and_only_a_lift_e
     let (status, stopped) = stop(&service, EVIDENCE).await;
 
     assert_eq!(status, StatusCode::OK, "{stopped}");
+    assert_eq!(stopped["outcome"], "OPENED");
+    assert_eq!(stopped["stopped"], true);
+    assert_eq!(stopped["cause"], "STAFF");
+    let stopped = service.payout_stop().await;
     assert_eq!(stopped["stopped"], true);
     assert_eq!(stopped["cause"], "STAFF");
     assert_eq!(stopped["stoppedBy"], MANAGER);
@@ -314,6 +325,8 @@ async fn a_settlement_manager_stops_every_payout_with_evidence_and_only_a_lift_e
     service.settle().await;
     assert_eq!(service.status_of(one).await, "PAID");
     assert!(service.jaypay.sent().is_empty());
+    assert!(service.jaypay.recorded().is_empty());
+    assert!(service.payouts().await.is_empty());
     assert_eq!(service.payout_stop().await["cause"], "STAFF");
 
     for (body, refusal) in [
@@ -329,12 +342,25 @@ async fn a_settlement_manager_stops_every_payout_with_evidence_and_only_a_lift_e
     }
     let (status, lifted) = lift(&service, LIFTED).await;
     assert_eq!(status, StatusCode::OK, "{lifted}");
-    assert_eq!(lifted["liftedBy"], MANAGER);
-    assert_eq!(lifted["liftReason"], "The review ended");
-    assert_eq!(lifted["liftReasonCode"], "CONFIRMED_WITH_THE_OTHER_SIDE");
-    assert_eq!(lifted["liftReference"], "CASE-36");
-    assert_eq!(lifted["stoppedBy"], MANAGER);
-    assert_eq!(service.payout_stop().await, lifted);
+    assert_eq!(lifted["outcome"], "LIFTED");
+    assert_eq!(lifted["stopped"], false);
+    let kept: (String, String, String, String) = sqlx::query_as(
+        "SELECT staff, reason, reason_code, reference FROM payout_control_command \
+         WHERE operation = 'LIFT'",
+    )
+    .fetch_one(service.money().database.pool())
+    .await
+    .unwrap();
+    assert_eq!(
+        kept,
+        (
+            MANAGER.to_owned(),
+            "The review ended".to_owned(),
+            "CONFIRMED_WITH_THE_OTHER_SIDE".to_owned(),
+            "CASE-36".to_owned()
+        )
+    );
+    assert_eq!(service.payout_stop().await["stopped"], false);
     service.settle().await;
     assert_eq!(service.status_of(one).await, "SETTLED");
 }
@@ -367,9 +393,11 @@ async fn a_stop_of_one_merchant_holds_only_its_payouts_names_its_cause_and_outli
     assert_eq!(service.status_of(paid).await, "SETTLED");
     assert_eq!(service.status_of(held).await, "PAID");
     assert_eq!(service.jaypay.sent(), ["200-2:4825 SUCCEEDED"]);
+    assert_eq!(service.jaypay.recorded().len(), 1);
+    assert_eq!(service.payouts().await.len(), 1);
     let (_, unpaid) = service.get("/settlement/unpaid-payments").await;
-    assert_eq!(unpaid[0]["paymentId"], held);
-    assert_eq!(unpaid[0]["reason"], "MERCHANT_PAYOUTS_STOPPED");
+    assert_eq!(unpaid["payments"][0]["paymentId"], held);
+    assert_eq!(unpaid["payments"][0]["reason"], "MERCHANT_PAYOUTS_STOPPED");
 
     let (status, not_stopped) = lift(&service, &with_merchant(LIFTED, &other)).await;
     assert_eq!(status, StatusCode::CONFLICT, "{not_stopped}");
@@ -400,42 +428,7 @@ async fn a_stop_needs_a_reason_a_known_code_and_a_merchant_id_that_is_a_number()
         assert_eq!(status, StatusCode::BAD_REQUEST, "{body}: {answer}");
         assert_eq!(error(&answer), refusal, "{body}");
     }
-    assert_eq!(service.count("SELECT count(*) FROM payout_stop").await, 0);
-}
-
-#[tokio::test]
-async fn a_stop_is_kept_as_it_was_written_and_gets_its_lift_once() {
-    let service = Payment::start().await;
-    stop(&service, EVIDENCE).await;
-    lift(&service, LIFTED).await;
-
-    for change in [
-        "UPDATE payout_stop SET reason = 'other'",
-        "UPDATE payout_stop SET stopped_by = 'someone-else'",
-        "UPDATE payout_stop SET lift_reason = 'again'",
-        "DELETE FROM payout_stop",
-    ] {
-        let refused = sqlx::raw_sql(change)
-            .execute(service.database.pool())
-            .await
-            .unwrap_err();
-        assert!(
-            refused.to_string().contains("payout_stop"),
-            "{change}: {refused}"
-        );
-    }
-    let refused = sqlx::raw_sql(
-        "INSERT INTO payout_stop (reason, stopped_at, cause) VALUES ('by nobody', now(), 'STAFF')",
-    )
-    .execute(service.database.pool())
-    .await
-    .unwrap_err();
-    assert!(
-        refused
-            .to_string()
-            .contains("payout_stop_by_staff_names_who_and_why"),
-        "{refused}"
-    );
+    assert_eq!(service.money().open_blocks().await, []);
 }
 
 fn settlement_site_of_the_gateway() -> String {
@@ -569,23 +562,35 @@ fn every_settlement_route_of_payment_service_is_in_the_registry() {
     for (method, path) in payment_service::adapter::reports::routes_served() {
         served.insert((method.to_owned(), path.to_owned()));
     }
-    let handover = std::fs::read_to_string(
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/adapter/web/handover.rs"),
+    let authority = std::fs::read_to_string(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/adapter/web/payout_authority.rs"),
     )
     .unwrap();
-    let routed = &handover[handover.find("fn routes<").unwrap()..];
-    for routed in routed[..routed.find(".route_layer(").unwrap()]
+    let routed = &authority[authority.find("fn routes<").unwrap()..];
+    let routed = &routed[..routed.find(".route_layer(").unwrap()];
+    let of_the_authority: Vec<(String, String)> = routed
         .split(".route(")
         .skip(1)
-    {
-        let path = routed.split('"').nth(1).unwrap();
-        let method = if routed.contains("get(") {
-            "GET"
-        } else {
-            "POST"
-        };
-        served.insert((method.to_owned(), path.to_owned()));
-    }
+        .map(|route| {
+            let path = route.split('"').nth(1).unwrap().to_owned();
+            let method = ["get", "post"]
+                .into_iter()
+                .find(|method| route.contains(&format!("{method}(")))
+                .unwrap();
+            (method.to_uppercase(), path)
+        })
+        .collect();
+    assert_eq!(
+        of_the_authority,
+        [
+            ("GET".to_owned(), "/settlement/payout-authority".to_owned()),
+            (
+                "POST".to_owned(),
+                "/settlement/payout-authority/adoption".to_owned()
+            ),
+        ]
+    );
+    served.extend(of_the_authority);
     let registered: BTreeSet<(String, String)> = ROUTES
         .iter()
         .map(|route| (route.method.to_owned(), route.path.to_owned()))

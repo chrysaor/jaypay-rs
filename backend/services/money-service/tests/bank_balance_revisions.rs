@@ -4,7 +4,7 @@ use std::{sync::Arc, time::Duration};
 
 use jaypay_common::{database::Database, metrics::Metrics};
 use money_service::{
-    BALANCE_TIMING, Balances, DEADLINE_ATTEMPTS, Settings,
+    BALANCE_TIMING, Balances, Settings,
     adapter::{bank_balance::BalanceTiming, metrics::BankBalanceGauges, revision::RevisionTiming},
     bank_balances,
     domain::{
@@ -14,7 +14,7 @@ use money_service::{
 };
 use sqlx::{Postgres as Pg, Transaction};
 use support::{
-    NOWHERE, Postgres, RECHARGE_TIMING, TEST_TIMEOUT,
+    NOWHERE, Postgres, TEST_TIMEOUT,
     bank_statement::{PretendBanking, reconciled},
 };
 
@@ -48,13 +48,9 @@ impl Books {
             membership: jaypay_common::http_client::Url::parse(NOWHERE).unwrap(),
             banking: banking.start().await,
             request_timeout: TEST_TIMEOUT,
-            recharge: RECHARGE_TIMING,
-            deadline_attempts: DEADLINE_ATTEMPTS,
             tiers: support::owner_tiers(),
             approval_waits_at_most: support::APPROVAL_WAITS_AT_MOST,
             holds_open: true,
-            top_ups_open: true,
-            starts_top_ups: true,
             compares_bank_balances: true,
             failpoints: Arc::default(),
         };
@@ -1740,3 +1736,6 @@ async fn a_recount_waits_for_an_incarnation_being_replaced_and_writes_nothing() 
     assert_eq!(recounting.await.unwrap().unwrap(), RecountRun::NothingOwed);
     assert_eq!(books.bases(D1).await.len(), 1);
 }
+
+#[path = "bank_balance_revisions/cash_allocation.rs"]
+mod cash_allocation;

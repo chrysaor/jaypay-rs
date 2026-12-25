@@ -14,7 +14,7 @@ JayPay is a portfolio project that one maintainer develops with coding agents. M
 
 ## Engineering highlights
 
-- **Money moves through one ledger.** money-service keeps a double-entry ledger that top-ups, payments, refunds, payouts and remittances post to, and compares its bank account each day with the closing balance of the bank statement. A change the ledger cannot post is voided by its caller and waits for a person, see [decision 0150](docs/decisions/0150-a-caller-voids-a-change-the-ledger-cannot-post-and-stops-sending-it-again.md).
+- **Money moves through one ledger.** money-service keeps a double-entry ledger that top-ups, payments, refunds, payouts and remittances post to, and compares its bank account each day with the closing balance of the bank statement. A change the ledger cannot post is voided by its caller and waits for a person, see [decision 0150](docs/decisions/archive/0.19.0/0150-a-caller-voids-a-change-the-ledger-cannot-post-and-stops-sending-it-again.md).
 - **Every request can be sent again.** The routes that move money take an idempotency key or a request id, and a sweep finishes what a request left when its answer or its process was lost. The outbox, inbox, deadlines and sagas come from [outlast](https://github.com/chrysaor/outlast), a Rust crate on PostgreSQL developed alongside JayPay.
 - **Two instances of each service are the baseline.** A sweep or a webhook sender takes its rows with `SKIP LOCKED`, and the failpoint tests stop a request or a sweep at each step and check that the next one finishes it once. [docs/testing.md](docs/testing.md) maps each fault to its test.
 - **No state that nobody can follow.** Every state of every money flow names the row that holds it, what moves it on, the alert and the page that show it, and what a person does when it stops, in [docs/flow-states.md](docs/flow-states.md). Logs, traces and metrics of every service land in ClickHouse, Prometheus and Grafana.
@@ -24,7 +24,7 @@ JayPay is a portfolio project that one maintainer develops with coding agents. M
 
 ### Current
 
-Nine Rust services sit behind one gateway, eight of them with a PostgreSQL database of their own. They call each other over HTTP, and Kafka carries the steps of each money flow and the entries of the ledger to the services that read them. money-service holds the wallets, the ledger and the top-up saga; wallet-service is a frame that will take the saga over.
+Nine Rust services sit behind one gateway, eight of them with a PostgreSQL database of their own. They call each other over HTTP, and Kafka carries the steps of each money flow and the entries of the ledger to the services that read them. money-service holds the wallets and the ledger, and wallet-service runs the top-up saga.
 
 ![JayPay today: six sites behind the gateway, the eight services it routes to with their PostgreSQL databases, Kafka, Keycloak, Vault, ClickHouse and the observability stack](docs/diagrams/overview.svg)
 

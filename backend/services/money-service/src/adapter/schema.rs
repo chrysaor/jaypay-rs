@@ -3,7 +3,7 @@ use std::{collections::BTreeMap, error::Error, fmt, time::Duration};
 use jaypay_common::database::Database;
 use sqlx::{Connection, FromRow, PgConnection, PgPool, migrate::MigrateError};
 use tokio::time::sleep;
-use tracing::{info, warn};
+use tracing::{error, info, warn};
 
 use crate::adapter::persistence::{applied, held_for_migrations, migrations, released};
 
@@ -26,6 +26,24 @@ const OWNER_MAY_CREATE_ROLES: &str =
 const DATABASE_OWNED_BY_ANOTHER: &str = "SELECT datdba <> 'money_owner'::regrole \
      FROM pg_database WHERE datname = current_database()";
 const DATABASE_GIVEN: &str = "ALTER DATABASE money OWNER TO money_owner";
+const MAY_NOT_ACT_AS_THE_OWNER: &str = "SELECT NOT (pg_has_role(current_user, 'money_owner', 'USAGE') \
+     AND pg_has_role(current_user, 'money_owner', 'SET'))";
+const OWNER_LENT: &str = "GRANT money_owner TO CURRENT_USER WITH INHERIT TRUE, SET TRUE";
+const NEEDS_CONNECT_OF_ITS_OWN: &str = "SELECT NOT r.rolsuper AND d.datdba = 'money_owner'::regrole \
+     FROM pg_roles r, pg_database d WHERE r.rolname = current_user AND d.datname = current_database()";
+const MAY_CONNECT_WITHOUT_THE_OWNER: &str = "GRANT CONNECT ON DATABASE money TO CURRENT_USER";
+const OWNER_LENT_TO_ITSELF: &str = "SELECT EXISTS (SELECT FROM pg_auth_members m \
+     JOIN pg_roles r ON r.oid = m.roleid \
+     WHERE r.rolname = 'money_owner' AND m.member = current_user::regrole AND m.grantor = m.member)";
+const NOT_YET_PROVISIONED: &str = "\
+SELECT 'PUBLIC may connect' FROM pg_database d WHERE d.datname = current_database()
+  AND (d.datacl IS NULL OR EXISTS (SELECT FROM aclexplode(d.datacl) a
+    WHERE a.grantee = 0 AND a.privilege_type IN ('CONNECT', 'TEMPORARY')))
+UNION ALL
+SELECT format('%s may not connect', account) FROM unnest(ARRAY['clickhouse_money', 'money_migrator', 'money_service']) AS account
+WHERE CASE WHEN EXISTS (SELECT FROM pg_roles WHERE rolname = account)
+  THEN NOT has_database_privilege(account, current_database(), 'CONNECT') ELSE true END";
+const OWNER_GIVEN_BACK: &str = "REVOKE money_owner FROM CURRENT_USER";
 
 const OBJECTS_OF_ANOTHER_OWNER: &str = "\
 WITH found (kind, name, owner, of_an_extension) AS (
@@ -100,6 +118,7 @@ pub enum SchemaFailed {
     NotTheOwner(String),
     BootstrapFirst,
     BootstrapNotFinished(Vec<String>),
+    NotYetProvisioned(Vec<String>),
     OwnedByAnother(Vec<String>),
     OfAnExtension(Vec<String>),
     LeftWithAnotherOwner(Vec<String>),
@@ -131,6 +150,11 @@ impl fmt::Display for SchemaFailed {
                 f,
                 "objects of {DATABASE} do not belong to {OWNER} yet; run money-service bootstrap as the administrator again: {}",
                 objects.join(", ")
+            ),
+            Self::NotYetProvisioned(found) => write!(
+                f,
+                "who may connect to {DATABASE} is not provisioned yet; run postgres/create-databases.sh, the job databases outside the cluster, again before the bootstrap gives the database away: {}",
+                found.join(", ")
             ),
             Self::OwnedByAnother(objects) => write!(
                 f,
@@ -223,6 +247,22 @@ async fn bootstrap_alone(alone: &mut PgConnection) -> Result<(), SchemaFailed> {
     }
     owner_may_not_create_roles(alone).await?;
     held_for_migrations(alone).await?;
+    let done = bootstrap_held(alone).await;
+    let given_back = owner_given_back(alone).await;
+    if let (Err(_), Err(failure)) = (&done, &given_back) {
+        error!(
+            %failure,
+            "The membership of {OWNER} that the bootstrap lent the administrator is not taken back"
+        );
+    }
+    done?;
+    given_back?;
+    Ok(())
+}
+
+async fn bootstrap_held(alone: &mut PgConnection) -> Result<(), SchemaFailed> {
+    owner_lent(alone).await?;
+    may_connect_without_the_owner(alone).await?;
     if !done(alone, LAST_MIGRATION_OF_AN_ADMINISTRATOR).await? {
         info!(
             through = LAST_MIGRATION_OF_AN_ADMINISTRATOR,
@@ -273,6 +313,39 @@ async fn migrate_alone(alone: &mut PgConnection) -> Result<(), SchemaFailed> {
         return Err(SchemaFailed::BootstrapNotFinished(left));
     }
     applied(alone, None).await?;
+    Ok(())
+}
+
+async fn owner_lent(alone: &mut PgConnection) -> Result<(), sqlx::Error> {
+    if sqlx::query_scalar::<_, bool>(MAY_NOT_ACT_AS_THE_OWNER)
+        .fetch_one(&mut *alone)
+        .await?
+    {
+        sqlx::query(OWNER_LENT).execute(&mut *alone).await?;
+    }
+    Ok(())
+}
+
+async fn may_connect_without_the_owner(alone: &mut PgConnection) -> Result<(), sqlx::Error> {
+    if sqlx::query_scalar::<_, bool>(NEEDS_CONNECT_OF_ITS_OWN)
+        .fetch_one(&mut *alone)
+        .await?
+    {
+        sqlx::query(MAY_CONNECT_WITHOUT_THE_OWNER)
+            .execute(&mut *alone)
+            .await?;
+    }
+    Ok(())
+}
+
+async fn owner_given_back(alone: &mut PgConnection) -> Result<(), sqlx::Error> {
+    may_connect_without_the_owner(alone).await?;
+    if sqlx::query_scalar::<_, bool>(OWNER_LENT_TO_ITSELF)
+        .fetch_one(&mut *alone)
+        .await?
+    {
+        sqlx::query(OWNER_GIVEN_BACK).execute(&mut *alone).await?;
+    }
     Ok(())
 }
 
@@ -332,8 +405,15 @@ async fn given_to_the_owner(alone: &mut PgConnection) -> Result<(), SchemaFailed
         .fetch_one(&mut *alone)
         .await?
     {
+        let not_yet: Vec<String> = sqlx::query_scalar(NOT_YET_PROVISIONED)
+            .fetch_all(&mut *alone)
+            .await?;
+        if !not_yet.is_empty() {
+            return Err(SchemaFailed::NotYetProvisioned(not_yet));
+        }
         given(alone, DATABASE_GIVEN).await?;
     }
+    may_connect_without_the_owner(alone).await?;
     for object in &found {
         given(
             alone,

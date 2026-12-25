@@ -45,6 +45,15 @@ async fn history_as(service: &Payment, member: &str, signed_in_as: &str) -> (Sta
         .await
 }
 
+fn ids_of(page: &Value) -> Vec<i64> {
+    page["payments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(id)
+        .collect()
+}
+
 fn now() -> OffsetDateTime {
     let now = OffsetDateTime::now_utc();
     now.replace_millisecond(now.millisecond()).unwrap()
@@ -67,14 +76,17 @@ async fn a_member_reads_their_payments_newest_first() {
     let (status, history) = history_as(&service, &member, &member).await;
 
     assert_eq!(status, StatusCode::OK, "{history}");
-    let ids: Vec<i64> = history.as_array().unwrap().iter().map(id).collect();
+    let ids = ids_of(&history);
     assert_eq!(ids, [settled, failed, paid]);
-    assert_eq!(history[2]["requestMembershipId"], member.as_str());
-    assert_eq!(history[2]["franchiseId"], merchant.as_str());
-    assert_eq!(history[2]["requestPrice"], 1000);
-    assert_eq!(history[2]["paymentStatus"], "PAID");
-    assert_eq!(history[2]["requestedAt"], text(ago(3)));
-    assert_eq!(history[1]["approvedAt"], Value::Null);
+    assert_eq!(
+        history["payments"][2]["requestMembershipId"],
+        member.as_str()
+    );
+    assert_eq!(history["payments"][2]["franchiseId"], merchant.as_str());
+    assert_eq!(history["payments"][2]["requestPrice"], 1000);
+    assert_eq!(history["payments"][2]["paymentStatus"], "PAID");
+    assert_eq!(history["payments"][2]["requestedAt"], text(ago(3)));
+    assert_eq!(history["payments"][1]["approvedAt"], Value::Null);
 }
 
 #[tokio::test]
@@ -106,13 +118,13 @@ async fn answers_the_history_with_every_field_in_its_order() {
     assert_eq!(
         history,
         format!(
-            r#"[{{"paymentId":{stored},"publicId":null,"requestId":"{request_id}","requestMembershipId":"{member}","franchiseId":"{merchant}","requestPrice":1000,"feeRateBasisPoints":300,"fee":30,"payout":970,"paymentStatus":"PAID","confirmation":null,"sweepAttempts":0,"requestedAt":"2026-05-28T20:26:40.120Z","approvedAt":"2026-05-28T20:26:40.120Z"}}]"#
+            r#"{{"payments":[{{"paymentId":{stored},"publicId":null,"requestId":"{request_id}","requestMembershipId":"{member}","franchiseId":"{merchant}","requestPrice":1000,"feeRateBasisPoints":300,"fee":30,"payout":970,"paymentStatus":"PAID","confirmation":null,"sweepAttempts":0,"requestedAt":"2026-05-28T20:26:40.120Z","approvedAt":"2026-05-28T20:26:40.120Z"}}],"nextBefore":null}}"#
         )
     );
 }
 
 #[tokio::test]
-async fn lists_the_newest_fifty_payments() {
+async fn a_request_without_a_page_gets_the_newest_fifty_payments_and_the_mark_of_the_next_page() {
     let service = Payment::start().await;
     let (member, merchant) = (
         service.jaypay.member_with_balance(0),
@@ -135,10 +147,13 @@ async fn lists_the_newest_fifty_payments() {
 
     let (_, history) = history_as(&service, &member, &member).await;
 
-    let ids: Vec<i64> = history.as_array().unwrap().iter().map(id).collect();
+    let ids = ids_of(&history);
     assert_eq!(ids.len(), 50);
     assert_eq!(ids[0], stored[50]);
-    assert!(!ids.contains(&stored[0]));
+    let mark = history["nextBefore"].as_str().unwrap();
+    let (_, rest) = page_as(&service, &member, &format!("before={mark}")).await;
+    assert_eq!(ids_of(&rest), stored[..1]);
+    assert_eq!(rest["nextBefore"], Value::Null);
 }
 
 #[tokio::test]
@@ -271,23 +286,13 @@ async fn a_member_pages_their_payments_newest_first_before_a_mark_that_tells_pay
 
     let (status, page) = page_as(&service, &member, "size=2").await;
     assert_eq!(status, StatusCode::OK, "{page}");
-    let ids: Vec<i64> = page["payments"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(id)
-        .collect();
+    let ids = ids_of(&page);
     assert_eq!(ids, [second, first]);
     let mark = page["nextBefore"].as_str().unwrap().to_owned();
 
     let (status, rest) = page_as(&service, &member, &format!("size=2&before={mark}")).await;
     assert_eq!(status, StatusCode::OK, "{rest}");
-    let ids: Vec<i64> = rest["payments"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(id)
-        .collect();
+    let ids = ids_of(&rest);
     assert_eq!(ids, [oldest]);
     assert_eq!(rest["nextBefore"], Value::Null);
 

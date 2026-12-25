@@ -3,7 +3,7 @@ use std::sync::Arc;
 use axum::{
     Json,
     body::Bytes,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::{HeaderMap, StatusCode, Uri},
     response::{IntoResponse, Response},
 };
@@ -13,18 +13,19 @@ use jaypay_common::{
         APPROVAL_ALREADY_OPEN, AloneAction, Approvals, EVIDENCE_REQUIRED, Gate, HttpAloneBook,
         NewApproval, Opened, gate, waiting_answer,
     },
-    body::{self, Sent},
+    body::{self, BodyRefused, Sent},
     database,
     error::{Refusal, default_error},
+    paging::Page,
     staff::{self, ReasonSent, StaffReason},
 };
 use jaypay_top_up_review::Refusal as Decided;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use tracing::{Instrument, error};
+use tracing::{Instrument, error, info};
 
 use super::{
-    comparison::Handover,
+    ledger_findings::{self, Finding, LedgerFindings, Shown, Sides},
     reviews::{self, Refused, ReviewCarry, Reviews},
 };
 
@@ -32,10 +33,10 @@ pub type ReviewApprovals = Approvals<ReviewCarry>;
 
 pub struct Staff {
     pub reviews: Arc<Reviews>,
+    pub findings: LedgerFindings,
     pub approvals: Arc<ReviewApprovals>,
     pub tiers: Tiers,
     pub alone: HttpAloneBook,
-    pub handover: Handover,
 }
 
 #[derive(Serialize)]
@@ -279,38 +280,220 @@ pub async fn ask_again(
     }
 }
 
-pub async fn comparisons(State(staff): State<Arc<Staff>>, uri: Uri) -> Response {
-    let read = async {
-        Ok::<_, sqlx::Error>((
-            staff.handover.shown(None).await?,
-            staff.handover.certification().await?,
-        ))
+const INVALID_STATE: Refusal = Refusal {
+    error: "INVALID_STATE",
+    message: "Send state as open, the default, accepted, not-compared or all.",
+};
+
+const ACCEPTED_WITHOUT_EVIDENCE: Refusal = Refusal {
+    error: "EVIDENCE_REQUIRED",
+    message: "Send in reference where the evidence for accepting this finding is kept, 1 to 200 characters.",
+};
+
+fn finding_refused(refused: ledger_findings::Refused, path: &str) -> Response {
+    use ledger_findings::Refused;
+    let (error, message) = match refused {
+        Refused::Unknown => {
+            return Refusal {
+                error: "FINDING_NOT_FOUND",
+                message: "No finding of the check of the top-ups against the ledger has this id.",
+            }
+            .answer(StatusCode::NOT_FOUND);
+        }
+        Refused::Database(failure) => return unavailable(failure, path),
+        Refused::Cleared => (
+            "FINDING_CLEARED",
+            "A later pass no longer found this difference, so there is nothing to accept or to withdraw.",
+        ),
+        Refused::NotJudged => (
+            "FINDING_NOT_ACCEPTABLE",
+            "This top-up was not compared, so there is no difference to accept. The next pass looks at it again.",
+        ),
+        Refused::NotShownWhole => (
+            "FINDING_NOT_ACCEPTABLE",
+            "No pass that walked the whole journal has shown this finding yet, so it may not show every entry. Read it again after a pass that did.",
+        ),
+        Refused::EvidenceCut => (
+            "FINDING_EVIDENCE_CUT",
+            "What this finding shows was cut at its longest length, so a later change behind the cut would not be seen. Mend what differs.",
+        ),
+        Refused::Changed => (
+            "FINDING_CHANGED",
+            "The finding does not show the walletService and the ledger that were sent, so nothing changed. Read it again.",
+        ),
+        Refused::AlreadyAccepted => (
+            "FINDING_ALREADY_ACCEPTED",
+            "This finding is accepted as it is now, so nothing changed. Read who accepted it.",
+        ),
+        Refused::NotAccepted => (
+            "FINDING_NOT_ACCEPTED",
+            "The last action on this finding accepted nothing, so there is nothing to withdraw.",
+        ),
     };
-    match read.await {
-        Ok((shown, certification)) => {
-            Json(json!({"comparisons": shown, "certification": certification})).into_response()
+    info!(path, error, "An action on a finding was refused");
+    Refusal { error, message }.answer(StatusCode::CONFLICT)
+}
+
+fn finding_id(sent: &str) -> Result<i64, ledger_findings::Refused> {
+    sent.parse()
+        .ok()
+        .filter(|id| *id > 0)
+        .ok_or(ledger_findings::Refused::Unknown)
+}
+
+fn state_asked(query: &[(String, String)]) -> Option<Shown> {
+    let mut states = query
+        .iter()
+        .filter(|(name, _)| name == "state")
+        .map(|(_, state)| state.as_str());
+    match (states.next(), states.next()) {
+        (None, _) => Some(Shown::Open),
+        (Some(state), None) => Shown::named(state),
+        _ => None,
+    }
+}
+
+fn acted_on(
+    acted: Result<Finding, ledger_findings::Refused>,
+    headers: &HeaderMap,
+    path: &str,
+) -> Response {
+    match acted {
+        Ok(finding) => Json(finding.for_a_reader(staff::names_staff(headers))).into_response(),
+        Err(refused) => finding_refused(refused, path),
+    }
+}
+
+pub async fn findings(
+    State(staff): State<Arc<Staff>>,
+    Query(query): Query<Vec<(String, String)>>,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response {
+    let Some(shown) = state_asked(&query) else {
+        return INVALID_STATE.answer(StatusCode::BAD_REQUEST);
+    };
+    let page = match Page::asked(&query) {
+        Ok(page) => page,
+        Err(refused) => return *refused,
+    };
+    match staff.findings.listed(shown, &page).await {
+        Ok(listed) => {
+            let names_staff = staff::names_staff(&headers);
+            let findings: Vec<Finding> = listed
+                .items
+                .into_iter()
+                .map(|finding| finding.for_a_reader(names_staff))
+                .collect();
+            Json(json!({"findings": findings, "nextBefore": listed.next_before})).into_response()
         }
         Err(failure) => unavailable(failure, uri.path()),
     }
 }
 
-pub async fn compare(State(staff): State<Arc<Staff>>, uri: Uri, headers: HeaderMap) -> Response {
-    let Some(asked_by) = staff::staff_named(&headers) else {
-        return staff::STAFF_NOT_NAMED.answer(StatusCode::FORBIDDEN);
+pub async fn actions_on_a_finding(
+    State(staff): State<Arc<Staff>>,
+    Path(id): Path<String>,
+    Query(query): Query<Vec<(String, String)>>,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response {
+    let page = match Page::asked(&query) {
+        Ok(page) => page,
+        Err(refused) => return *refused,
     };
-    let comparison_id = match staff.handover.begin(Some(asked_by)).await {
-        Ok(comparison_id) => comparison_id,
-        Err(failure) => return unavailable(failure, uri.path()),
+    let listing = async {
+        staff
+            .findings
+            .actions(finding_id(&id)?, &page, staff::names_staff(&headers))
+            .await
     };
-    let comparing = async move {
-        if let Err(failure) = staff.handover.finish(comparison_id).await {
-            error!(comparison_id, error = %failure, "Could not record how a comparison of the handover ended, so the next one records it as failed");
+    match listing.await {
+        Ok(listed) => {
+            Json(json!({"actions": listed.items, "nextBefore": listed.next_before})).into_response()
         }
+        Err(refused) => finding_refused(refused, uri.path()),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AcceptSent {
+    #[serde(default)]
+    reason: Sent<String>,
+    #[serde(default)]
+    reason_code: Sent<String>,
+    #[serde(default)]
+    reference: Sent<String>,
+    #[serde(default)]
+    wallet_service: Sent<String>,
+    #[serde(default)]
+    ledger: Sent<String>,
+}
+
+pub async fn accept_a_finding(
+    State(staff): State<Arc<Staff>>,
+    Path(id): Path<String>,
+    uri: Uri,
+    headers: HeaderMap,
+    sent: Bytes,
+) -> Response {
+    let path = uri.path();
+    let sent: AcceptSent = match body::read(&headers, &sent) {
+        Ok(sent) => sent,
+        Err(refused) => return refused.answer(path),
     };
-    tokio::spawn(comparing.in_current_span());
-    (
-        StatusCode::ACCEPTED,
-        Json(json!({"comparisonId": comparison_id})),
-    )
-        .into_response()
+    let (Ok(wallet_service), Ok(ledger)) = (sent.wallet_service.read(), sent.ledger.read()) else {
+        return BodyRefused::Unreadable.answer(path);
+    };
+    let reason = ReasonSent {
+        reason: sent.reason,
+        reason_code: sent.reason_code,
+        reference: sent.reference,
+    };
+    let by = match staff::staff_reason(reason, &headers) {
+        Ok(by) => by,
+        Err(answer) => return *answer,
+    };
+    if by.reference.is_none() {
+        return ACCEPTED_WITHOUT_EVIDENCE.answer(StatusCode::BAD_REQUEST);
+    }
+    let shown = Sides {
+        wallet_service,
+        ledger,
+    };
+    let accepting = async { staff.findings.accept(finding_id(&id)?, &shown, &by).await };
+    acted_on(accepting.await, &headers, path)
+}
+
+pub async fn withdraw_an_acceptance(
+    State(staff): State<Arc<Staff>>,
+    Path(id): Path<String>,
+    uri: Uri,
+    headers: HeaderMap,
+    sent: Bytes,
+) -> Response {
+    let by = match reason_sent(&headers, &sent, uri.path()) {
+        Ok(by) => by,
+        Err(answer) => return *answer,
+    };
+    let withdrawing = async { staff.findings.withdraw(finding_id(&id)?, &by).await };
+    acted_on(withdrawing.await, &headers, uri.path())
+}
+
+pub async fn passes(
+    State(staff): State<Arc<Staff>>,
+    Query(query): Query<Vec<(String, String)>>,
+    uri: Uri,
+) -> Response {
+    let page = match Page::asked(&query) {
+        Ok(page) => page,
+        Err(refused) => return *refused,
+    };
+    match staff.findings.passes(&page).await {
+        Ok(listed) => {
+            Json(json!({"passes": listed.items, "nextBefore": listed.next_before})).into_response()
+        }
+        Err(failure) => unavailable(failure, uri.path()),
+    }
 }

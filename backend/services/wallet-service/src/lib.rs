@@ -1,4 +1,5 @@
 pub mod adapter;
+pub mod domain;
 
 use std::{error::Error, future::pending, sync::Arc, time::Duration};
 
@@ -24,13 +25,14 @@ use tokio::time::sleep;
 
 use crate::adapter::{
     banking::BankingService,
-    comparison::{ComparisonGauges, Handover},
     entries::{LedgerEntryRecords, TOPIC},
     flow::Flow,
     ledger::Ledger,
+    ledger_findings::LedgerFindings,
+    ledger_pass::{LOOK_FOR_THE_PASS_EVERY, LedgerPass, PassGauges, PassTiming},
     membership::MembershipService,
     money::MoneyService,
-    old_top_ups::OldTopUps,
+    retirement::Retirement,
     reviews::{ReviewCarry, ReviewGauges, Reviews},
     staff_routes::{ReviewApprovals, Staff},
     top_up::{Calls, Facts, INBOX_CONSUMER, TopUp, TopUpTiming},
@@ -46,9 +48,6 @@ pub const SWEEP_EVERY: Duration = Duration::from_secs(30);
 pub const DEADLINE_ATTEMPTS: u32 = 10;
 pub const STEPS_AT_ONCE: usize = 16;
 pub const WATCH_EVERY: Duration = Duration::from_secs(30);
-pub const COPY_OLD_TOP_UPS_EVERY: Duration = Duration::from_secs(5 * 60);
-pub const COMPARE_THE_HANDOVER_EVERY: Duration = Duration::from_secs(60 * 60);
-pub const CONFIRM_A_DIFFERENCE_AFTER: Duration = Duration::from_secs(5);
 pub const LOOK_FOR_UNOWNED_TOP_UPS_EVERY: Duration = Duration::from_secs(5 * 60);
 pub const APPROVAL_WAITS_AT_MOST_SECONDS: u32 = 7 * 24 * 60 * 60;
 
@@ -60,12 +59,9 @@ pub struct Settings {
     pub request_timeout: Duration,
     pub timing: TopUpTiming,
     pub deadline_attempts: u32,
-    pub top_ups_open: bool,
-    pub copy_old_top_ups_every: Duration,
     pub approval: Tiers,
     pub approval_waits_at_most: Duration,
-    pub compare_the_handover_every: Duration,
-    pub confirm_a_difference_after: Duration,
+    pub ledger_pass: PassTiming,
 }
 
 impl Settings {
@@ -77,10 +73,7 @@ impl Settings {
             request_timeout: REQUEST_TIMEOUT,
             timing: TopUpTiming::default(),
             deadline_attempts: DEADLINE_ATTEMPTS,
-            top_ups_open: config::switch("WALLET_TOP_UPS_OPEN")?,
-            copy_old_top_ups_every: COPY_OLD_TOP_UPS_EVERY,
-            compare_the_handover_every: COMPARE_THE_HANDOVER_EVERY,
-            confirm_a_difference_after: CONFIRM_A_DIFFERENCE_AFTER,
+            ledger_pass: PassTiming::default(),
             approval: config::approval_tiers()?,
             approval_waits_at_most: Duration::from_secs(u64::from(config::count_or(
                 "APPROVAL_WAITS_AT_MOST_SECONDS",
@@ -144,10 +137,7 @@ pub fn running(
         settings,
         flow.clone(),
         metrics.clone(),
-        DispatcherConfig {
-            concurrency: STEPS_AT_ONCE,
-            ..DispatcherConfig::default()
-        },
+        several_steps_at_once(),
     )?);
     let wake = steps.wake();
     workers.start_counted("top-up-steps", steps.panics(), RESTART_AFTER, move || {
@@ -180,11 +170,6 @@ pub fn running(
             async move { deadlines.run(pending()).await }
         },
     );
-    let old = old_top_ups(database.pool().clone(), settings, metrics.clone())?;
-    let every = settings.copy_old_top_ups_every;
-    workers.start("copy-old-top-ups", RESTART_AFTER, move || {
-        old.clone().copy_every(every)
-    });
     let staff = staff(database.pool().clone(), settings, &metrics)?;
     let (gauges, watched) = (ReviewGauges::new(&metrics), database.pool().clone());
     workers.start("watch-top-up-reviews", RESTART_AFTER, move || {
@@ -194,15 +179,20 @@ pub fn running(
     workers.start("look-for-unowned-top-ups", RESTART_AFTER, move || {
         look_for_unowned_top_ups_every(reviews.clone(), LOOK_FOR_UNOWNED_TOP_UPS_EVERY)
     });
-    let (handover, compared) = (staff.handover.clone(), ComparisonGauges::new(&metrics));
-    let every = settings.compare_the_handover_every;
-    workers.start("compare-the-handover", RESTART_AFTER, move || {
-        handover.clone().compare_every(every, compared.clone())
-    });
     let approvals = staff.approvals.clone();
     workers.start("approvals", RESTART_AFTER, move || {
         approvals_every(approvals.clone(), SWEEP_EVERY)
     });
+    let pass = ledger_pass(database.pool().clone(), settings, &metrics, instance())?;
+    let checked = PassGauges::new(&metrics, settings.timing, settings.ledger_pass);
+    workers.start(
+        "check-top-ups-against-the-ledger",
+        RESTART_AFTER,
+        move || {
+            pass.clone()
+                .turn_every(LOOK_FOR_THE_PASS_EVERY, checked.clone())
+        },
+    );
     served(metrics, database, settings, flow, Some(wake), staff)
 }
 
@@ -218,7 +208,7 @@ pub fn staff(
         BankingService::new(client.clone(), settings.banking.clone()),
         MoneyService::new(client.clone(), settings.money.clone()),
     ));
-    let handed_over = pool.clone();
+    let findings = LedgerFindings::new(pool.clone());
     let approvals: Arc<ReviewApprovals> = Arc::new(Approvals {
         book: ApprovalBook::new(pool),
         carry: Arc::new(ReviewCarry {
@@ -229,25 +219,43 @@ pub fn staff(
     });
     Ok(Staff {
         reviews,
+        findings,
         approvals,
         tiers: settings.approval,
-        alone: HttpAloneBook::new(client.clone(), settings.money.clone()),
-        handover: Handover::new(
-            handed_over,
-            Ledger::new(client.clone(), settings.money.clone()),
-            MoneyService::new(client, settings.money.clone()),
-            settings.confirm_a_difference_after,
-        ),
+        alone: HttpAloneBook::new(client, settings.money.clone()),
     })
 }
 
-pub fn old_top_ups(
+fn instance() -> String {
+    std::env::var("HOSTNAME")
+        .ok()
+        .map(|name| name.trim().chars().take(200).collect::<String>())
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| format!("{NAME}-{}", std::process::id()))
+}
+
+pub fn ledger_pass(
+    pool: PgPool,
+    settings: &Settings,
+    metrics: &Metrics,
+    instance: String,
+) -> Result<LedgerPass, reqwest::Error> {
+    let client = HttpClient::new(NAME, metrics.clone(), settings.request_timeout)?;
+    Ok(LedgerPass::new(
+        pool,
+        Ledger::new(client, settings.money.clone()),
+        instance,
+        settings.ledger_pass,
+    ))
+}
+
+pub fn retirement(
     pool: PgPool,
     settings: &Settings,
     metrics: Metrics,
-) -> Result<OldTopUps, reqwest::Error> {
+) -> Result<Retirement, reqwest::Error> {
     let client = HttpClient::new(NAME, metrics, settings.request_timeout)?;
-    Ok(OldTopUps::new(
+    Ok(Retirement::new(
         pool,
         MoneyService::new(client, settings.money.clone()),
     ))
@@ -282,16 +290,16 @@ fn served(
         )),
     );
     let top_ups = TopUps {
-        open: settings.top_ups_open,
         pool: database.pool().clone(),
         saga: TopUp::new(settings.timing),
         flow: Flow::new(flow),
         steps,
         banking: BankingService::new(client.clone(), settings.banking.clone()),
-        old: OldTopUps::new(
+        retirement: Retirement::new(
             database.pool().clone(),
-            MoneyService::new(client, settings.money.clone()),
+            MoneyService::new(client.clone(), settings.money.clone()),
         ),
+        money: MoneyService::new(client, settings.money.clone()),
     };
     Ok(App::with_database(
         web::routes(Arc::new(top_ups))
@@ -325,18 +333,24 @@ pub fn top_up_steps(
     Ok(Dispatcher::new(pool, calls, retries))
 }
 
+fn several_steps_at_once() -> DispatcherConfig {
+    let mut config = DispatcherConfig::default();
+    config.concurrency = STEPS_AT_ONCE;
+    config
+}
+
+fn deadlines_of(settings: &Settings) -> WorkerConfig {
+    let mut config = WorkerConfig::default();
+    config.max_attempts = settings.deadline_attempts;
+    config.backoff = Backoff::new(Duration::from_secs(1), SWEEP_EVERY);
+    config
+}
+
 pub fn top_up_deadlines(pool: PgPool, settings: &Settings) -> DeadlineWorker<Timeouts<TopUp>> {
     DeadlineWorker::new(
         pool,
         Timeouts::new(TopUp::new(settings.timing)),
-        WorkerConfig {
-            max_attempts: settings.deadline_attempts,
-            backoff: Backoff {
-                first: Duration::from_secs(1),
-                max: SWEEP_EVERY,
-            },
-            ..WorkerConfig::default()
-        },
+        deadlines_of(settings),
     )
 }
 

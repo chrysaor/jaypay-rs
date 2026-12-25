@@ -21,16 +21,14 @@ use crate::{
         adjustment_requests::{self, RequestLink},
         payout_control,
     },
-    application::{Books, ReviewFailed},
-    domain::{Account, AccountType, Entry, Line, Reason, ReasonCode, Resolution},
+    application::Books,
+    domain::{Account, AccountType, Entry, Line, Reason, ReasonCode},
     ledger::{Command, staff_named},
 };
 
 pub const SERVICE: &str = "money-service";
 pub const LEDGER_ADJUSTMENT: &str = "LEDGER_ADJUSTMENT";
-pub const RESOLVE_REVIEW: &str = "RESOLVE_RECHARGE_REVIEW";
 pub const SETTLE_DIRECT_TOP_UP: &str = "SETTLE_DIRECT_TOP_UP";
-const MOST_OPEN_ITEMS: i64 = 200;
 const LONGEST_INCIDENT: usize = 200;
 const MOST_LINES: usize = 20;
 
@@ -40,8 +38,6 @@ pub struct MoneyCarry {
     #[cfg(feature = "failpoints")]
     pub failpoints: Arc<crate::failpoints::FailPointRegistry>,
 }
-
-pub const TOP_UPS_RETIRED: &str = "TOP_UPS_RETIRED";
 
 pub struct StaffActions {
     pub money: Arc<Money>,
@@ -375,14 +371,6 @@ macro_rules! open_items_of {
     };
 }
 
-pub async fn open_items(
-    pool: &PgPool,
-    account: AccountType,
-    older_than_seconds: i64,
-) -> Result<Vec<OpenItem>, sqlx::Error> {
-    open_items_after(pool, account, older_than_seconds, None, MOST_OPEN_ITEMS).await
-}
-
 pub async fn open_items_after(
     pool: &PgPool,
     account: AccountType,
@@ -480,13 +468,6 @@ macro_rules! open_direct_top_ups_of {
          WHERE line.account_type = 'DIRECT_TOP_UP_CLEARING' \
          GROUP BY line.account_owner HAVING sum(line.amount) <> 0"
     };
-}
-
-pub async fn open_direct_top_ups(
-    pool: &PgPool,
-    older_than_seconds: i64,
-) -> Result<Vec<OpenDirectTopUp>, sqlx::Error> {
-    open_direct_top_ups_after(pool, older_than_seconds, None, MOST_OPEN_ITEMS).await
 }
 
 pub async fn open_direct_top_ups_after(
@@ -840,44 +821,6 @@ impl MoneyCarry {
             Err(error) => CarriedOut::NotYet(error.to_string()),
         }
     }
-
-    async fn resolve_approved(&self, request: &ApprovalRequest) -> CarriedOut {
-        let (Some(request_id), Some(resolution), Some(reason)) = (
-            request.detail["requestId"].as_str(),
-            request.detail["outcome"]
-                .as_str()
-                .and_then(Resolution::named),
-            reason_of(&request.requester()),
-        ) else {
-            return CarriedOut::Overtaken("RESOLUTION_UNREADABLE".to_owned());
-        };
-        match self
-            .money
-            .resolve_review(request_id, resolution, &reason, Some(request.id))
-            .await
-        {
-            Ok(()) => CarriedOut::Done(resolution.name().to_owned()),
-            Err(ReviewFailed::NotInReview) => CarriedOut::Overtaken("NOT_IN_REVIEW".to_owned()),
-            Err(ReviewFailed::TopUpsRetired) => CarriedOut::Overtaken(TOP_UPS_RETIRED.to_owned()),
-            Err(ReviewFailed::Refused(refusal)) if refusal.may_pass_without_a_person() => {
-                CarriedOut::NotYet(refusal.name().to_owned())
-            }
-            Err(ReviewFailed::Refused(refusal)) => CarriedOut::Overtaken(refusal.name().to_owned()),
-            Err(ReviewFailed::NotPosted(defect)) => {
-                crate::adapter::defects::note(&self.pool, &defect, "approval: resolve a review")
-                    .await;
-                CarriedOut::NotYet(format!(
-                    "{}: the entry {} cannot be posted, {}",
-                    crate::domain::ENTRY_NOT_POSTABLE,
-                    defect.entry_key,
-                    defect.reason.name()
-                ))
-            }
-            Err(ReviewFailed::StoreFailed) => {
-                CarriedOut::NotYet("the store failed to resolve the review".to_owned())
-            }
-        }
-    }
 }
 
 impl CarryOut for MoneyCarry {
@@ -889,7 +832,6 @@ impl CarryOut for MoneyCarry {
         );
         match request.action.as_str() {
             LEDGER_ADJUSTMENT => self.adjust_approved(request).await,
-            RESOLVE_REVIEW => self.resolve_approved(request).await,
             SETTLE_DIRECT_TOP_UP => self.settle_approved(request).await,
             other => CarriedOut::Overtaken(format!("UNKNOWN_ACTION {other}")),
         }
@@ -897,14 +839,6 @@ impl CarryOut for MoneyCarry {
 
     async fn still_fits(&self, request: &ApprovalRequest) -> Option<bool> {
         match request.action.as_str() {
-            RESOLVE_REVIEW => {
-                let request_id = request.detail["requestId"].as_str()?;
-                self.money
-                    .in_review(request_id)
-                    .await
-                    .ok()
-                    .map(|change| change.is_some())
-            }
             SETTLE_DIRECT_TOP_UP => {
                 let request_id = request.detail["requestId"].as_str()?;
                 let mut connection = self.pool.acquire().await.ok()?;

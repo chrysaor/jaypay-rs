@@ -46,6 +46,29 @@ impl Default for TopUpTiming {
     }
 }
 
+impl TopUpTiming {
+    fn waits_for_a_rollback(&self, sent: u32) -> Duration {
+        self.rollback_retry_after * (1 << sent.min(16))
+    }
+
+    fn waits_to_ask(&self, asked: u32) -> Duration {
+        let doubled = if asked < self.asks {
+            asked.saturating_sub(1).min(16)
+        } else {
+            0
+        };
+        self.ask_after * (1 << doubled)
+    }
+
+    pub fn longest_planned_wait(&self) -> Duration {
+        let rollbacks: Duration = (0..self.rollback_attempts)
+            .map(|sent| self.waits_for_a_rollback(sent))
+            .sum();
+        let asks: Duration = (0..=self.asks).map(|asked| self.waits_to_ask(asked)).sum();
+        self.deadline + self.rollback_retry_after + rollbacks + asks
+    }
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct TopUpOrder {
     pub request_id: String,
@@ -385,7 +408,7 @@ impl TopUp {
     }
 
     fn roll_back(&self, order: TopUpOrder, sent: u32) -> TopUpStep {
-        let retry_after = self.timing.rollback_retry_after * (1 << sent.min(16));
+        let retry_after = self.timing.waits_for_a_rollback(sent);
         let command = order.clone();
         Step::to(at(order, Stage::RollingBack { sent: sent + 1 }))
             .send(ROLL_BACK, &command)
@@ -393,13 +416,7 @@ impl TopUp {
     }
 
     fn wait_to_ask(&self, order: TopUpOrder, asked: u32) -> TopUpStep {
-        let doubled = if asked < self.timing.asks {
-            asked.saturating_sub(1).min(16)
-        } else {
-            0
-        };
-        Step::to(at(order, Stage::Asking { asked }))
-            .deadline(self.timing.ask_after * (1 << doubled))
+        Step::to(at(order, Stage::Asking { asked })).deadline(self.timing.waits_to_ask(asked))
     }
 
     fn ask(&self, order: TopUpOrder, asked: u32) -> TopUpStep {

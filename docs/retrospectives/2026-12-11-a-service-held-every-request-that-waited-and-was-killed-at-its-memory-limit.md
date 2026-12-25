@@ -14,7 +14,7 @@ What made the database stop for those seconds was not found. A slow flush of the
 
 ## Fix
 
-A service works on at most 64 requests at once, `WORK_AT_ONCE`, and refuses a request over that at once with 503 `SERVICE_BUSY` and `Retry-After: 1`, decision [0125](../decisions/0125-a-service-works-on-64-requests-at-once-and-refuses-the-rest.md). Work that outlives its request keeps its place until it ends.
+A service works on at most 64 requests at once, `WORK_AT_ONCE`, and refuses a request over that at once with 503 `SERVICE_BUSY` and `Retry-After: 1`, decision [0125](../decisions/archive/0.17.0/0125-a-service-works-on-64-requests-at-once-and-refuses-the-rest.md). Work that outlives its request keeps its place until it ends.
 
 With PostgreSQL paused for 5 seconds under 160 top-ups a second, the build before was killed in 2 of 2 runs, 3 times and once. With the limit it was not killed in 3 of 3 runs, refused about 900 requests in each, and its 99th percentile was 0.5 to 0.6 seconds.
 

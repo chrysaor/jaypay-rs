@@ -416,7 +416,7 @@ describe('the ledger', () => {
     expect(screen.queryByRole('button', { name: 'Send again' })).not.toBeInTheDocument()
   })
 
-  test('a copy sent again that reaches the release before still leaves the outcome unknown', async () => {
+  test('a copy sent again that answers 404 still leaves the outcome unknown', async () => {
     const answers = [{ status: 504, body: 'Gateway Timeout' }, { status: 404 }]
     const requests = fakeRoutes({
       ...signedInAs(),

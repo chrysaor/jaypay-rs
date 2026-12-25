@@ -2,19 +2,20 @@ mod support;
 
 use std::{sync::Arc, time::Duration};
 
+use payment_service::failpoints::{
+    OF_A_REFUND, OF_A_REFUND_SWEEP, REFUND_AFTER_LEDGER, REFUND_BEFORE_LEDGER,
+};
 use payment_service::{
-    adapter::{
-        metrics::{MerchantReconciliationGauges, UnpaidGauges},
-        persistence::PgStore,
-    },
-    application::Refunds,
-    domain::{RefundAttempt, RefundLineActivation, RefundLineMode, RefundLineWaits},
-    failpoints::{OF_A_REFUND, OF_A_REFUND_SWEEP, REFUND_AFTER_LEDGER, REFUND_BEFORE_LEDGER},
+    application::{PaymentUseCases, RefundRefused, StaffRefundAction},
+    domain::{Reason, ReasonCode},
 };
 use reqwest::StatusCode;
 use serde_json::{Value, json};
-use support::{Payment, payment, request_id};
-use tokio::sync::{Barrier, Notify};
+use support::{Payment, logged, payment, request_id, test_policy};
+use tokio::{
+    sync::{Barrier, Notify},
+    time::sleep,
+};
 use uuid::Uuid;
 
 const PRICE: i64 = 10_000;
@@ -224,7 +225,7 @@ async fn reconciliation_of(service: &Payment, paid: &Paid) -> Value {
 async fn unpaid_reason_of(service: &Payment, payment_id: i64) -> Value {
     let (status, unpaid) = service.get("/settlement/unpaid-payments").await;
     assert_eq!(status, StatusCode::OK, "{unpaid}");
-    unpaid
+    unpaid["payments"]
         .as_array()
         .unwrap()
         .iter()
@@ -570,7 +571,10 @@ async fn a_merchant_that_owes_more_than_it_is_owed_is_not_paid_until_its_sales_c
     assert_eq!(service.status_of(small).await, "PAID");
     let (_, unpaid) = service.get("/settlement/unpaid-payments").await;
     assert_eq!(
-        (&unpaid[0]["paymentId"], &unpaid[0]["reason"]),
+        (
+            &unpaid["payments"][0]["paymentId"],
+            &unpaid["payments"][0]["reason"]
+        ),
         (&json!(small), &json!("MERCHANT_BALANCE_NEGATIVE")),
         "{unpaid}"
     );
@@ -672,7 +676,10 @@ async fn an_open_refund_after_the_payout_holds_every_payout_of_the_merchant() {
     assert_eq!(succeeded_transfers(&service), ["9750 SUCCEEDED"]);
     let (_, unpaid) = service.get("/settlement/unpaid-payments").await;
     assert_eq!(
-        (&unpaid[0]["paymentId"], &unpaid[0]["reason"]),
+        (
+            &unpaid["payments"][0]["paymentId"],
+            &unpaid["payments"][0]["reason"]
+        ),
         (&json!(next), &json!("REFUND_IN_PROGRESS")),
         "{unpaid}"
     );
@@ -691,7 +698,10 @@ async fn a_refund_while_the_payout_waits_for_the_bank_leaves_the_amount_sent_as_
         .with(|ledger| ledger.silent_accounts.insert(account.clone()));
     service.settle().await;
     let (_, unpaid) = service.get("/settlement/unpaid-payments").await;
-    assert_eq!(unpaid[0]["reason"], "PAYOUT_UNCONFIRMED", "{unpaid}");
+    assert_eq!(
+        unpaid["payments"][0]["reason"], "PAYOUT_UNCONFIRMED",
+        "{unpaid}"
+    );
 
     let (status, after) = refunded(&paid, &service, json!({"reason": "DUPLICATE"})).await;
 
@@ -780,7 +790,7 @@ async fn a_payment_refunded_in_full_is_neither_paid_out_nor_listed_as_unpaid() {
     assert_eq!(service.status_of(paid.payment_id).await, "PAID");
     let (status, unpaid) = service.get("/settlement/unpaid-payments").await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(unpaid, json!([]));
+    assert_eq!(unpaid["payments"], json!([]));
     let (status, answer) = service.finish(paid.payment_id).await;
     assert_eq!(
         (status, &answer["error"]),
@@ -810,7 +820,7 @@ async fn a_payment_refunded_down_to_the_fee_it_keeps_owes_the_merchant_nothing_a
     assert_eq!(service.jaypay.sent(), Vec::<String>::new());
     assert_eq!(service.status_of(paid.payment_id).await, "PAID");
     let (_, unpaid) = service.get("/settlement/unpaid-payments").await;
-    assert_eq!(unpaid, json!([]));
+    assert_eq!(unpaid["payments"], json!([]));
     assert_eq!(mismatches(&service).await, json!([]));
     let (status, last) = refunded(&paid, &service, json!({"reason": "DUPLICATE"})).await;
     assert_eq!(status, StatusCode::CREATED, "{last}");
@@ -953,8 +963,15 @@ async fn a_refund_the_ledger_did_not_answer_holds_the_payout_until_the_sweep_fin
     service.settle().await;
     assert_eq!(service.jaypay.sent(), Vec::<String>::new());
     let (_, unpaid) = service.get("/settlement/unpaid-payments").await;
-    assert_eq!(unpaid[0]["reason"], "REFUND_IN_PROGRESS", "{unpaid}");
-    assert_eq!(unpaid[0]["amount"], PRICE - FEE - 1950, "{unpaid}");
+    assert_eq!(
+        unpaid["payments"][0]["reason"], "REFUND_IN_PROGRESS",
+        "{unpaid}"
+    );
+    assert_eq!(
+        unpaid["payments"][0]["amount"],
+        PRICE - FEE - 1950,
+        "{unpaid}"
+    );
     assert_eq!(mismatches(&service).await, json!([]));
     let gauges = payment_service::RefundGauges::new(&jaypay_common::metrics::Metrics::default());
     service.refund_tries_grow_a_minute_older().await;
@@ -1349,6 +1366,276 @@ async fn a_refund_to_a_payer_without_a_wallet_waits_for_staff_who_close_it_with_
     assert_eq!(service.status_of(paid.payment_id).await, "SETTLED");
 }
 
+async fn waits_for_a_wallet_after_an_attempt_without_an_answer(
+    service: &Payment,
+    paid: &Paid,
+) -> i64 {
+    service.jaypay.with(|ledger| ledger.refunds_lost = 1);
+    let (_, asked) = refunded(
+        paid,
+        service,
+        json!({"amount": PRICE, "reason": "DUPLICATE"}),
+    )
+    .await;
+    assert_eq!(asked["refundStatus"], "REQUESTED", "{asked}");
+    let refund_id = asked["refundId"].as_i64().unwrap();
+    service.jaypay.with(|ledger| {
+        ledger.payers_without_wallet.insert(paid.payer.clone());
+    });
+    sqlx::query("UPDATE refund SET last_tried_at = now() - interval '1 hour'")
+        .execute(service.database.pool())
+        .await
+        .unwrap();
+    service.sweep_refunds().await;
+    assert_eq!(
+        status_of_refund(service, refund_id).await,
+        "NO_WALLET_TO_RECEIVE"
+    );
+    refund_id
+}
+
+fn the_first_attempt_arrives_late(service: &Payment, paid: &Paid, refund_id: i64) {
+    let record = json!({
+        "paymentId": paid.payment_id.to_string(),
+        "refundId": refund_id.to_string(),
+        "debitRequestId": format!("payment-{}-decrease", paid.payment_id),
+        "payerId": paid.payer,
+        "merchantId": paid.merchant,
+        "amount": PRICE,
+        "fee": FEE,
+        "afterPayout": false,
+    });
+    service.jaypay.with(|ledger| {
+        ledger
+            .recorded_refunds
+            .insert(format!("refund:{}:{refund_id}", paid.payment_id), record);
+    });
+}
+
+async fn by_staff(service: &Payment, refund_id: i64, action: &str) -> (StatusCode, Value) {
+    service
+        .send(
+            service
+                .client()
+                .post(format!(
+                    "{}/settlement/refunds/{refund_id}/{action}",
+                    service.service
+                ))
+                .header("x-jaypay-staff", STAFF)
+                .json(&json!({"reasonCode": "OTHER", "reason": "The payer has no wallet", "reference": "CASE-913"})),
+        )
+        .await
+}
+
+async fn started_closes(service: &Payment) -> i64 {
+    service
+        .count(
+            "SELECT count(*) FROM review_action WHERE action = 'REFUND_CLOSE_STARTED' \
+             AND reference = 'CASE-913' AND reason = 'The payer has no wallet' AND staff = 'operator-1'",
+        )
+        .await
+}
+
+async fn noted_closes(service: &Payment) -> i64 {
+    service
+        .count("SELECT count(*) FROM review_action WHERE action = 'REFUND_CLOSE'")
+        .await
+}
+
+#[tokio::test]
+async fn staff_cannot_close_a_refund_that_a_late_attempt_put_into_the_ledger() {
+    let service = Payment::start().await;
+    let paid = paid(&service).await;
+    let refund_id = waits_for_a_wallet_after_an_attempt_without_an_answer(&service, &paid).await;
+    the_first_attempt_arrives_late(&service, &paid, refund_id);
+
+    let (status, refused) = by_staff(&service, refund_id, "close").await;
+
+    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+    assert_eq!(refused["error"], "REFUND_IN_THE_LEDGER", "{refused}");
+    assert_eq!(refunded_amount_of(&service, paid.payment_id).await, PRICE);
+    assert_eq!(noted_closes(&service).await, 0);
+
+    let (status, concluded) = by_staff(&service, refund_id, "ask-again").await;
+    assert_eq!(status, StatusCode::OK, "{concluded}");
+    assert_eq!(concluded["refundStatus"], "SUCCEEDED", "{concluded}");
+    assert_eq!(service.jaypay.recorded_refunds(), 1);
+}
+
+#[tokio::test]
+async fn staff_cannot_close_a_refund_while_the_ledger_does_not_say_that_it_is_void() {
+    let service = Payment::start().await;
+    let paid = paid(&service).await;
+    let refund_id = waits_for_a_wallet_after_an_attempt_without_an_answer(&service, &paid).await;
+    let of_another =
+        json!({"paymentId": paid.payment_id.to_string(), "refundId": "0", "outcome": "VOIDED"});
+    let unknown = json!({"paymentId": paid.payment_id.to_string(), "refundId": refund_id.to_string(), "outcome": "MAYBE"});
+    let no_success = json!({"paymentId": paid.payment_id.to_string(), "refundId": refund_id.to_string(), "outcome": "VOIDED"});
+
+    for (code, body) in [
+        (503, r#"{"status":503}"#.to_owned()),
+        (404, String::new()),
+        (200, "{}".to_owned()),
+        (200, of_another.to_string()),
+        (200, unknown.to_string()),
+        (500, no_success.to_string()),
+        (409, r#"{"error":"PAYMENT_DEBIT_NOT_IN_LEDGER"}"#.to_owned()),
+    ] {
+        service
+            .jaypay
+            .with(|ledger| ledger.refund_void_answer = Some((code, body.clone())));
+        let (status, refused) = by_staff(&service, refund_id, "close").await;
+        assert_eq!(
+            status,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "{code} {body} {refused}"
+        );
+        assert_eq!(refused["error"], "REFUND_NOT_VOIDED", "{refused}");
+        assert_eq!(
+            status_of_refund(&service, refund_id).await,
+            "NO_WALLET_TO_RECEIVE"
+        );
+        assert_eq!(refunded_amount_of(&service, paid.payment_id).await, PRICE);
+        assert_eq!(noted_closes(&service).await, 0);
+    }
+    assert_eq!(started_closes(&service).await, 7);
+
+    service
+        .jaypay
+        .with(|ledger| ledger.refund_void_answer = None);
+    let (status, closed) = by_staff(&service, refund_id, "close").await;
+    assert_eq!(status, StatusCode::OK, "{closed}");
+    assert_eq!(started_closes(&service).await, 8);
+    assert_eq!(noted_closes(&service).await, 1);
+    assert_eq!(refunded_amount_of(&service, paid.payment_id).await, 0);
+}
+
+fn why_it_is_closed(staff: &str) -> Reason {
+    Reason {
+        staff: staff.to_owned(),
+        code: ReasonCode::Other,
+        note: "The payer has no wallet".to_owned(),
+        reference: Some("CASE-913".to_owned()),
+    }
+}
+
+#[tokio::test]
+async fn two_instances_close_a_refund_once_and_neither_closes_one_the_ledger_holds() {
+    let service = Payment::start().await;
+    let (one, other) = (
+        service.instance(test_policy()),
+        service.instance(test_policy()),
+    );
+    let (first, second) = (
+        why_it_is_closed("operator-1"),
+        why_it_is_closed("operator-2"),
+    );
+
+    let recorded = paid(&service).await;
+    let refund_id =
+        waits_for_a_wallet_after_an_attempt_without_an_answer(&service, &recorded).await;
+    the_first_attempt_arrives_late(&service, &recorded, refund_id);
+    let refused = tokio::join!(
+        one.act_on_refund(refund_id, StaffRefundAction::Close, first.clone()),
+        other.act_on_refund(refund_id, StaffRefundAction::Close, second.clone()),
+    );
+    assert_eq!(refused.0.unwrap_err(), RefundRefused::InTheLedger);
+    assert_eq!(refused.1.unwrap_err(), RefundRefused::InTheLedger);
+    assert_eq!(
+        refunded_amount_of(&service, recorded.payment_id).await,
+        PRICE
+    );
+    assert_eq!(noted_closes(&service).await, 0);
+
+    let unrecorded = paid(&service).await;
+    let refund_id =
+        waits_for_a_wallet_after_an_attempt_without_an_answer(&service, &unrecorded).await;
+    let closed = tokio::join!(
+        one.act_on_refund(refund_id, StaffRefundAction::Close, first),
+        other.act_on_refund(refund_id, StaffRefundAction::Close, second),
+    );
+    let (closed, refused) = match closed {
+        (Ok(closed), Err(refused)) | (Err(refused), Ok(closed)) => (closed, refused),
+        both => panic!("one of the two closes the refund: {both:?}"),
+    };
+    assert_eq!(closed.status.as_str(), "REFUSED");
+    assert_eq!(refused, RefundRefused::NotWaiting);
+    assert_eq!(noted_closes(&service).await, 1);
+    assert_eq!(refunded_amount_of(&service, unrecorded.payment_id).await, 0);
+}
+
+#[tokio::test]
+async fn a_refund_the_ledger_made_void_before_its_close_was_kept_ends_as_closed_when_staff_ask_again()
+ {
+    let service = Payment::start().await;
+    let paid = paid(&service).await;
+    let refund_id = waits_for_a_wallet_after_an_attempt_without_an_answer(&service, &paid).await;
+    service.jaypay.with(|ledger| {
+        ledger
+            .voided_refunds
+            .insert(format!("refund:{}:{refund_id}", paid.payment_id));
+        ledger.payers_without_wallet.clear();
+    });
+
+    let (status, ended) = by_staff(&service, refund_id, "ask-again").await;
+
+    assert_eq!(status, StatusCode::OK, "{ended}");
+    assert_eq!(
+        (&ended["refundStatus"], &ended["refusalReason"]),
+        (&json!("REFUSED"), &json!("CLOSED_BY_STAFF"))
+    );
+    assert_eq!(refunded_amount_of(&service, paid.payment_id).await, 0);
+    assert_eq!(service.jaypay.recorded_refunds(), 0);
+}
+
+#[tokio::test]
+async fn a_close_that_changes_nothing_makes_no_refund_void() {
+    let service = Payment::start().await;
+    let paid = paid(&service).await;
+    service.jaypay.with(|ledger| ledger.refunds_lost = 1);
+    let (_, asked) = refunded(
+        &paid,
+        &service,
+        json!({"amount": 2000, "reason": "DUPLICATE"}),
+    )
+    .await;
+    let refund_id = asked["refundId"].as_i64().unwrap();
+
+    let (status, refused) = by_staff(&service, refund_id, "close").await;
+    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+    assert_eq!(refused["error"], "REFUND_NOT_WAITING", "{refused}");
+    let (status, refused) = by_staff(&service, i64::MAX, "close").await;
+    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+    assert_eq!(refused["error"], "REFUND_NOT_WAITING", "{refused}");
+
+    in_database(
+        &service,
+        "UPDATE refund SET refund_status = 'NO_WALLET_TO_RECEIVE'",
+    )
+    .await;
+    let (status, refused) = service
+        .send(
+            service
+                .client()
+                .post(format!(
+                    "{}/settlement/refunds/{refund_id}/close",
+                    service.service
+                ))
+                .header("x-jaypay-staff", STAFF)
+                .json(&json!({"reasonCode": "OTHER", "reason": "The payer has no wallet"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+    assert_eq!(refused["error"], "REFUND_EVIDENCE_REQUIRED", "{refused}");
+    assert_eq!(started_closes(&service).await, 0);
+    assert_eq!(
+        service
+            .jaypay
+            .with(|ledger| ledger.refund_void_calls.clone()),
+        Vec::<String>::new()
+    );
+}
+
 #[tokio::test]
 async fn a_refund_and_a_settlement_run_at_once_either_refund_before_the_payout_or_leave_the_merchant_owing_its_share()
  {
@@ -1702,45 +1989,6 @@ async fn a_refund_that_waits_for_the_ledger_does_not_change_the_fee_of_the_quote
 }
 
 #[tokio::test]
-async fn a_stale_quote_is_kept_and_the_payment_held_while_a_refund_counts_on_it() {
-    let service = Payment::start().await;
-    let paid = paid(&service).await;
-    service
-        .jaypay
-        .with(|ledger| ledger.ledger_silent.insert(paid.merchant.clone()));
-    service.settle().await;
-    let (status, refund) = refunded(
-        &paid,
-        &service,
-        json!({"amount": 2000, "reason": "DUPLICATE"}),
-    )
-    .await;
-    assert_eq!(status, StatusCode::CREATED, "{refund}");
-    assert_eq!(refund["afterPayout"], true, "{refund}");
-    service.jaypay.with(|ledger| {
-        ledger.ledger_silent.remove(&paid.merchant);
-        ledger
-            .ledger_refusing_with
-            .insert(paid.merchant.clone(), "PAYOUT_QUOTE_STALE".to_owned())
-    });
-
-    service.settle().await;
-
-    assert_eq!(
-        quote_of(&service, paid.payment_id).await,
-        (Some(PRICE - FEE), 1, false)
-    );
-    let hold: Option<String> =
-        sqlx::query_scalar("SELECT settlement_hold FROM payment WHERE payment_id = $1")
-            .bind(paid.payment_id)
-            .fetch_one(service.database.pool())
-            .await
-            .unwrap();
-    assert_eq!(hold.as_deref(), Some("LEDGER_REFUSED"));
-    assert_eq!(service.jaypay.sent(), Vec::<String>::new());
-}
-
-#[tokio::test]
 async fn a_quote_the_ledger_answers_as_stale_again_for_the_same_amount_is_kept_and_the_payment_held()
  {
     let service = Payment::start().await;
@@ -1767,13 +2015,6 @@ async fn a_quote_the_ledger_answers_as_stale_again_for_the_same_amount_is_kept_a
             .unwrap();
     assert_eq!(hold.as_deref(), Some("LEDGER_REFUSED"));
     assert_eq!(service.jaypay.sent(), Vec::<String>::new());
-}
-
-async fn the_ledger_decides(service: &Payment) {
-    assert_eq!(
-        service.payments.activate_refund_line().await,
-        Ok(RefundLineActivation::Activated)
-    );
 }
 
 async fn line_of(service: &Payment, refund_id: i64) -> (Option<String>, Option<bool>, bool, i32) {
@@ -1826,48 +2067,12 @@ async fn a_payout_that_only_started(service: &Payment) -> Paid {
     paid
 }
 
-const AS_ASKED: &str = "/ledger/refunds";
 const DECIDED: &str = "/ledger/refund-decisions";
-
-#[tokio::test]
-async fn while_the_ledger_does_not_decide_a_refund_is_sent_with_the_side_this_service_chose_and_its_row_keeps_that()
- {
-    let service = Payment::start().await;
-    let paid = a_payout_that_only_started(&service).await;
-
-    let (status, refund) = refunded(
-        &paid,
-        &service,
-        json!({"amount": 2000, "reason": "DUPLICATE"}),
-    )
-    .await;
-
-    assert_eq!(status, StatusCode::CREATED, "{refund}");
-    assert_eq!(
-        (&refund["refundStatus"], &refund["afterPayout"]),
-        (&json!("SUCCEEDED"), &json!(true)),
-        "{refund}"
-    );
-    assert_eq!(refunds_asked(&service), [(AS_ASKED.to_owned(), true)]);
-    assert_eq!(
-        line_of(&service, refund["refundId"].as_i64().unwrap()).await,
-        (Some("LEGACY".to_owned()), Some(true), true, 1)
-    );
-    assert_eq!(
-        quote_of(&service, paid.payment_id).await,
-        (Some(PRICE - FEE), 1, false)
-    );
-    assert_eq!(
-        service.payments.refund_line_mode().await,
-        Ok(RefundLineMode::Legacy)
-    );
-}
 
 #[tokio::test]
 async fn a_refund_the_ledger_decides_before_a_payout_that_only_started_drops_the_quote_and_the_next_run_pays_what_is_left()
  {
     let service = Payment::start().await;
-    the_ledger_decides(&service).await;
     let paid = a_payout_that_only_started(&service).await;
 
     let (status, refund) = refunded(
@@ -1904,118 +2109,312 @@ async fn a_refund_the_ledger_decides_before_a_payout_that_only_started_drops_the
     assert_eq!(mismatches(&service).await, json!([]));
 }
 
+const BEFORE_THE_TURN: &str =
+    "UPDATE refund_line_authority SET mode = 'LEGACY', activated_at = NULL";
+const THE_RELEASE_BEFORE_TURNS_IT: &str =
+    "UPDATE refund_line_authority SET mode = 'LEDGER', activated_at = now()";
+const NEVER_SENT: &str = "UPDATE refund SET ledger_attempts = 0, line_mode = NULL, asked_after_payout = NULL \
+     WHERE refund_status = 'REQUESTED'";
+const SENT_THE_EARLIER_WAY: &str = "UPDATE refund SET line_mode = 'LEGACY'";
+const SENT_BEFORE_THE_MODE_WAS_KEPT: &str =
+    "UPDATE refund SET line_mode = NULL, asked_after_payout = NULL";
+
+async fn in_database(service: &Payment, sql: &'static str) {
+    sqlx::raw_sql(sql)
+        .execute(service.database.pool())
+        .await
+        .unwrap();
+}
+
+async fn kept_of_refund(service: &Payment, refund_id: i64) -> Value {
+    sqlx::query_scalar(
+        "SELECT to_jsonb(refund) - 'sweep_attempts' - 'last_tried_at' FROM refund WHERE refund_id = $1",
+    )
+    .bind(refund_id)
+    .fetch_one(service.database.pool())
+    .await
+    .unwrap()
+}
+
 #[tokio::test]
-async fn the_ledger_does_not_take_over_while_a_refund_sent_with_the_side_this_service_chose_is_open_or_counts_on_a_payout_the_ledger_did_not_answer()
+async fn a_refund_first_sent_while_the_ledger_does_not_decide_waits_and_is_asked_of_the_ledger_once_it_does()
  {
     let service = Payment::start().await;
     let paid = a_payout_that_only_started(&service).await;
-    service.jaypay.with(|ledger| ledger.refunds_lost = 1);
-    let (_, lost) = refunded(
+    in_database(&service, BEFORE_THE_TURN).await;
+
+    let ((status, refund), said) = logged(refunded(
         &paid,
         &service,
         json!({"amount": 2000, "reason": "DUPLICATE"}),
-    )
+    ))
     .await;
-    let refund_id = lost["refundId"].as_i64().unwrap();
-    assert_eq!(lost["refundStatus"], "REQUESTED", "{lost}");
-
-    let while_open = service.payments.activate_refund_line().await;
     service.sweep_refunds().await;
-    let while_the_payout_is_not_answered = service.payments.activate_refund_line().await;
-    let still = service.payments.refund_line_mode().await;
+
+    assert_eq!(status, StatusCode::CREATED, "{refund}");
+    assert_eq!(refund["refundStatus"], "REQUESTED", "{refund}");
+    assert!(
+        said.lines().join("\n").contains("REFUND_LINE_NOT_TURNED"),
+        "{}",
+        said.lines().join("\n")
+    );
+    let refund_id = refund["refundId"].as_i64().unwrap();
+    assert_eq!(refunds_asked(&service), []);
+    assert_eq!(line_of(&service, refund_id).await, (None, None, true, 0));
+    assert_eq!(refunded_amount_of(&service, paid.payment_id).await, 2000);
+
+    in_database(&service, THE_RELEASE_BEFORE_TURNS_IT).await;
+    service.sweep_refunds().await;
+
+    assert_eq!(status_of_refund(&service, refund_id).await, "SUCCEEDED");
+    assert_eq!(refunds_asked(&service), [(DECIDED.to_owned(), true)]);
+    assert_eq!(
+        line_of(&service, refund_id).await,
+        (Some("LEDGER".to_owned()), Some(true), false, 1)
+    );
+    assert_eq!(service.jaypay.recorded_refunds(), 1);
+}
+
+async fn asked_again_by_staff(service: &Payment, refund_id: i64) -> (StatusCode, Value) {
+    service
+        .send(
+            service
+                .client()
+                .post(format!(
+                    "{}/settlement/refunds/{refund_id}/ask-again",
+                    service.service
+                ))
+                .header("x-jaypay-staff", STAFF)
+                .json(&json!({"reasonCode": "OTHER", "reason": "The ledger did not answer", "reference": "CASE-748"})),
+        )
+        .await
+}
+
+const MARKED_AS_A_DEFECT: &str = "UPDATE refund SET ledger_defect_at = now()";
+const WITHOUT_A_WALLET: &str = "UPDATE refund SET refund_status = 'NO_WALLET_TO_RECEIVE'";
+
+#[tokio::test]
+async fn a_refund_first_sent_the_earlier_way_is_not_sent_again_and_its_row_is_left_to_the_release_before()
+ {
+    for sent in [SENT_THE_EARLIER_WAY, SENT_BEFORE_THE_MODE_WAS_KEPT] {
+        let service = Payment::start().await;
+        let paid = paid(&service).await;
+        service.jaypay.with(|ledger| ledger.refunds_lost = 1);
+        let (_, lost) = refunded(
+            &paid,
+            &service,
+            json!({"amount": 2000, "reason": "DUPLICATE"}),
+        )
+        .await;
+        let refund_id = lost["refundId"].as_i64().unwrap();
+        in_database(&service, sent).await;
+        let before = kept_of_refund(&service, refund_id).await;
+
+        let ((), said) = logged(service.sweep_refunds()).await;
+
+        let said = said.lines().join("\n");
+        assert!(
+            said.contains("REFUND_SENT_BEFORE_THE_TURN"),
+            "{sent}: {said}"
+        );
+        assert!(!said.contains("WARN"), "{sent}: {said}");
+        assert_eq!(service.jaypay.refund_calls().len(), 1, "{sent}");
+        assert_eq!(kept_of_refund(&service, refund_id).await, before, "{sent}");
+        assert_eq!(
+            refunded_amount_of(&service, paid.payment_id).await,
+            2000,
+            "{sent}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn staff_who_ask_again_for_a_refund_that_is_not_sent_are_refused_and_nothing_of_it_changes() {
+    for left in [
+        [SENT_THE_EARLIER_WAY, MARKED_AS_A_DEFECT],
+        [SENT_THE_EARLIER_WAY, WITHOUT_A_WALLET],
+        [SENT_BEFORE_THE_MODE_WAS_KEPT, MARKED_AS_A_DEFECT],
+        [NEVER_SENT, BEFORE_THE_TURN],
+    ] {
+        let service = Payment::start().await;
+        let paid = paid(&service).await;
+        service.jaypay.with(|ledger| ledger.refunds_lost = 1);
+        let (_, lost) = refunded(
+            &paid,
+            &service,
+            json!({"amount": 2000, "reason": "DUPLICATE"}),
+        )
+        .await;
+        let refund_id = lost["refundId"].as_i64().unwrap();
+        for sql in left {
+            in_database(&service, sql).await;
+        }
+        let before = kept_of_refund(&service, refund_id).await;
+
+        let (status, answer) = asked_again_by_staff(&service, refund_id).await;
+
+        assert_eq!(status, StatusCode::CONFLICT, "{left:?}: {answer}");
+        assert_eq!(answer["error"], "REFUND_NOT_WAITING", "{left:?}: {answer}");
+        assert_eq!(
+            kept_of_refund(&service, refund_id).await,
+            before,
+            "{left:?}"
+        );
+        assert_eq!(service.jaypay.refund_calls().len(), 1, "{left:?}");
+        assert_eq!(
+            service
+                .count("SELECT count(*) FROM review_action WHERE refund_id IS NOT NULL")
+                .await,
+            0,
+            "{left:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_refund_without_a_wallet_that_was_sent_the_earlier_way_is_closed_by_staff_and_given_back()
+{
+    let service = Payment::start().await;
+    let paid = paid(&service).await;
     service
         .jaypay
-        .with(|ledger| ledger.ledger_silent.remove(&paid.merchant));
-    service.settle().await;
-    let once_recorded = service.payments.activate_refund_line().await;
-    let again = service.payments.activate_refund_line().await;
-
-    assert_eq!(
-        while_open,
-        Ok(RefundLineActivation::Waits(RefundLineWaits {
-            refunds: vec![refund_id],
-            payments: vec![paid.payment_id],
-        }))
-    );
-    assert_eq!(status_of_refund(&service, refund_id).await, "SUCCEEDED");
-    assert_eq!(
-        while_the_payout_is_not_answered,
-        Ok(RefundLineActivation::Waits(RefundLineWaits {
-            refunds: vec![],
-            payments: vec![paid.payment_id],
-        }))
-    );
-    assert_eq!(still, Ok(RefundLineMode::Legacy));
-    assert_eq!(once_recorded, Ok(RefundLineActivation::Activated));
-    assert_eq!(again, Ok(RefundLineActivation::Active));
-    assert_eq!(
-        refunds_asked(&service),
-        [(AS_ASKED.to_owned(), true), (AS_ASKED.to_owned(), true)]
-    );
-}
-
-#[tokio::test]
-async fn once_the_ledger_decides_an_instance_started_without_the_switch_still_asks_the_ledger() {
-    let service = Payment::start().await;
-    the_ledger_decides(&service).await;
-    let waits = jaypay_common::metrics::Metrics::default().gauge("waits", "waits");
-
-    let mode = payment_service::turn_refund_line(&service.payments, false, &waits).await;
-    let paid = paid(&service).await;
-    let (status, refund) = refunded(
-        &paid,
-        &service,
-        json!({"amount": 2000, "reason": "DUPLICATE"}),
-    )
-    .await;
-
-    assert_eq!(mode, Ok(RefundLineMode::Ledger));
-    assert_eq!(status, StatusCode::CREATED, "{refund}");
-    assert_eq!(refund["refundStatus"], "SUCCEEDED", "{refund}");
-    assert_eq!(refunds_asked(&service), [(DECIDED.to_owned(), false)]);
-}
-
-#[tokio::test]
-async fn a_refund_taken_before_the_ledger_decides_and_never_sent_is_asked_of_the_ledger_at_its_first_attempt()
- {
-    let service = Payment::start().await;
-    let paid = paid(&service).await;
-    service.jaypay.with(|ledger| ledger.refunds_lost = 1);
+        .with(|ledger| ledger.payers_without_wallet.insert(paid.payer.clone()));
     let (_, waiting) = refunded(
         &paid,
         &service,
         json!({"amount": 2000, "reason": "DUPLICATE"}),
     )
     .await;
-    let refund_id = waiting["refundId"].as_i64().unwrap();
-    sqlx::query(
-        "UPDATE refund SET ledger_attempts = 0, line_mode = NULL, asked_after_payout = NULL WHERE refund_id = $1",
+    assert_eq!(waiting["refundStatus"], "NO_WALLET_TO_RECEIVE", "{waiting}");
+    in_database(&service, SENT_THE_EARLIER_WAY).await;
+
+    let (status, closed) = service
+        .send(
+            service
+                .client()
+                .post(format!(
+                    "{}/settlement/refunds/{}/close",
+                    service.service, waiting["refundId"]
+                ))
+                .header("x-jaypay-staff", STAFF)
+                .json(&json!({"reasonCode": "OTHER", "reason": "The ledger holds no entry", "reference": "CASE-748"})),
+        )
+        .await;
+
+    assert_eq!(status, StatusCode::OK, "{closed}");
+    assert_eq!(closed["refundStatus"], "REFUSED", "{closed}");
+    assert_eq!(refunded_amount_of(&service, paid.payment_id).await, 0);
+}
+
+#[tokio::test]
+async fn a_stale_quote_is_kept_and_the_payment_held_while_a_refund_the_ledger_did_not_answer_counts_on_it()
+ {
+    let service = Payment::start().await;
+    let paid = a_payout_that_only_started(&service).await;
+    service.jaypay.with(|ledger| ledger.refunds_lost = 1);
+    let (status, refund) = refunded(
+        &paid,
+        &service,
+        json!({"amount": 2000, "reason": "DUPLICATE"}),
     )
-    .bind(refund_id)
-    .execute(service.database.pool())
-    .await
-    .unwrap();
-    service.jaypay.with(|ledger| {
-        ledger.refund_routes.clear();
-        ledger.refund_hints.clear()
-    });
-    the_ledger_decides(&service).await;
-
-    service.sweep_refunds().await;
-
-    assert_eq!(status_of_refund(&service, refund_id).await, "SUCCEEDED");
-    assert_eq!(refunds_asked(&service), [(DECIDED.to_owned(), false)]);
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{refund}");
     assert_eq!(
-        line_of(&service, refund_id).await,
-        (Some("LEDGER".to_owned()), Some(false), false, 1)
+        (&refund["refundStatus"], &refund["afterPayout"]),
+        (&json!("REQUESTED"), &json!(true)),
+        "{refund}"
     );
+    service.jaypay.with(|ledger| {
+        ledger.ledger_silent.remove(&paid.merchant);
+        ledger
+            .ledger_refusing_with
+            .insert(paid.merchant.clone(), "PAYOUT_QUOTE_STALE".to_owned())
+    });
+
+    service.settle().await;
+
+    assert_eq!(
+        quote_of(&service, paid.payment_id).await,
+        (Some(PRICE - FEE), 1, false)
+    );
+    assert_eq!(
+        hold_of(&service, paid.payment_id).await.as_deref(),
+        Some("LEDGER_REFUSED")
+    );
+    assert_eq!(service.jaypay.sent(), Vec::<String>::new());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn workers_that_begin_the_first_attempt_of_a_refund_while_the_release_before_turns_the_line_send_it_only_by_the_ledger_and_with_one_hint()
+ {
+    let service = Payment::start().await;
+    let (one, other) = (
+        service.instance(test_policy()),
+        service.instance(test_policy()),
+    );
+    for round in 0..12 {
+        let paid = paid(&service).await;
+        service.jaypay.with(|ledger| ledger.refunds_lost = 1);
+        let (_, waiting) = refunded(
+            &paid,
+            &service,
+            json!({"amount": 2000, "reason": "DUPLICATE"}),
+        )
+        .await;
+        let refund_id = waiting["refundId"].as_i64().unwrap();
+        in_database(&service, NEVER_SENT).await;
+        in_database(&service, BEFORE_THE_TURN).await;
+        service.jaypay.with(|ledger| {
+            ledger.refund_routes.clear();
+            ledger.refund_hints.clear()
+        });
+        service.refund_tries_grow_a_minute_older().await;
+        let turn = async {
+            sleep(Duration::from_millis(round % 4)).await;
+            in_database(&service, THE_RELEASE_BEFORE_TURNS_IT).await
+        };
+
+        let (first, second, ()) = tokio::join!(one.sweep_refunds(), other.sweep_refunds(), turn);
+        let during = refunds_asked(&service).len();
+        service.sweep_refunds().await;
+
+        assert_eq!((first, second), (Ok(()), Ok(())), "round {round}");
+        assert!(during <= 2, "round {round}: {during}");
+        let asked = refunds_asked(&service);
+        assert!(!asked.is_empty(), "round {round}");
+        assert!(
+            asked
+                .iter()
+                .all(|sent| *sent == (DECIDED.to_owned(), false)),
+            "round {round}: {asked:?}"
+        );
+        assert_eq!(
+            line_of(&service, refund_id).await,
+            (
+                Some("LEDGER".to_owned()),
+                Some(false),
+                false,
+                i32::try_from(asked.len()).unwrap()
+            ),
+            "round {round}"
+        );
+        assert_eq!(
+            status_of_refund(&service, refund_id).await,
+            "SUCCEEDED",
+            "round {round}"
+        );
+        assert_eq!(
+            service.jaypay.recorded_refunds(),
+            usize::try_from(round).unwrap() + 1,
+            "round {round}"
+        );
+    }
 }
 
 #[tokio::test]
 async fn a_refund_whose_process_dies_between_the_mode_it_kept_and_the_ledger_is_sent_again_with_that_mode_and_gives_back_once()
  {
     let service = Payment::start().await;
-    the_ledger_decides(&service).await;
     let failpoints = service.payments.failpoints();
     let paid = a_payout_that_only_started(&service).await;
     fail_parallel::cfg(failpoints.clone(), REFUND_BEFORE_LEDGER, "panic").unwrap();
@@ -2056,48 +2455,6 @@ async fn a_refund_whose_process_dies_between_the_mode_it_kept_and_the_ledger_is_
 }
 
 #[tokio::test]
-async fn a_refund_an_earlier_release_sent_without_an_answer_is_sent_again_with_the_side_it_was_sent_with()
- {
-    let service = Payment::start().await;
-    let paid = a_payout_that_only_started(&service).await;
-    service.jaypay.with(|ledger| ledger.refunds_lost = 1);
-    let (_, lost) = refunded(
-        &paid,
-        &service,
-        json!({"amount": 2000, "reason": "DUPLICATE"}),
-    )
-    .await;
-    let refund_id = lost["refundId"].as_i64().unwrap();
-    sqlx::query(
-        "UPDATE refund SET line_mode = NULL, asked_after_payout = NULL WHERE refund_id = $1",
-    )
-    .bind(refund_id)
-    .execute(service.database.pool())
-    .await
-    .unwrap();
-    sqlx::query("UPDATE refund_line_authority SET mode = 'LEDGER', activated_at = now()")
-        .execute(service.database.pool())
-        .await
-        .unwrap();
-
-    service.sweep_refunds().await;
-
-    assert_eq!(status_of_refund(&service, refund_id).await, "SUCCEEDED");
-    assert_eq!(
-        refunds_asked(&service),
-        [(AS_ASKED.to_owned(), true), (AS_ASKED.to_owned(), true)]
-    );
-    assert_eq!(
-        line_of(&service, refund_id).await,
-        (Some("LEGACY".to_owned()), Some(true), true, 2)
-    );
-    assert_eq!(
-        quote_of(&service, paid.payment_id).await,
-        (Some(PRICE - FEE), 1, false)
-    );
-}
-
-#[tokio::test]
 async fn an_answer_of_the_ledger_that_does_not_say_what_it_recorded_neither_concludes_nor_refuses_the_refund()
  {
     for answer in [
@@ -2107,7 +2464,6 @@ async fn an_answer_of_the_ledger_that_does_not_say_what_it_recorded_neither_conc
         "UNHEARD_OF",
     ] {
         let service = Payment::start().await;
-        the_ledger_decides(&service).await;
         let paid = paid(&service).await;
         service.jaypay.with(|ledger| match answer {
             "no side" => ledger.refund_answers_without_the_line = true,
@@ -2145,7 +2501,6 @@ async fn an_answer_of_the_ledger_that_does_not_say_what_it_recorded_neither_conc
 async fn a_refusal_of_the_ledger_that_says_nothing_was_recorded_refuses_the_refund_the_ledger_decides()
  {
     let service = Payment::start().await;
-    the_ledger_decides(&service).await;
     let paid = paid(&service).await;
     service
         .jaypay
@@ -2164,14 +2519,12 @@ async fn a_refusal_of_the_ledger_that_says_nothing_was_recorded_refuses_the_refu
 }
 
 #[tokio::test]
-async fn a_ledger_of_the_release_before_is_asked_again_on_the_route_of_the_ledger_and_never_with_the_side_this_service_chose()
- {
+async fn when_the_refund_decision_route_returns_404_only_that_route_is_retried() {
     let service = Payment::start().await;
-    the_ledger_decides(&service).await;
     let paid = paid(&service).await;
     service
         .jaypay
-        .with(|ledger| ledger.ledger_of_the_release_before = true);
+        .with(|ledger| ledger.refund_decision_missing = true);
 
     let (status, refund) = refunded(
         &paid,
@@ -2181,15 +2534,15 @@ async fn a_ledger_of_the_release_before_is_asked_again_on_the_route_of_the_ledge
     .await;
     service.sweep_refunds().await;
     let refund_id = refund["refundId"].as_i64().unwrap();
-    let while_old = status_of_refund(&service, refund_id).await;
+    let while_missing = status_of_refund(&service, refund_id).await;
     service
         .jaypay
-        .with(|ledger| ledger.ledger_of_the_release_before = false);
+        .with(|ledger| ledger.refund_decision_missing = false);
     service.sweep_refunds().await;
 
     assert_eq!(status, StatusCode::CREATED, "{refund}");
     assert!(refund["ledgerDefectAt"].is_null(), "{refund}");
-    assert_eq!(while_old, "REQUESTED");
+    assert_eq!(while_missing, "REQUESTED");
     assert_eq!(status_of_refund(&service, refund_id).await, "SUCCEEDED");
     assert_eq!(
         service.jaypay.with(|ledger| ledger.refund_routes.clone()),
@@ -2202,7 +2555,6 @@ async fn a_ledger_of_the_release_before_is_asked_again_on_the_route_of_the_ledge
 async fn a_refund_the_ledger_decides_before_a_payout_the_ledger_answered_as_recorded_keeps_the_quote_and_holds_the_payment()
  {
     let service = Payment::start().await;
-    the_ledger_decides(&service).await;
     let paid = paid(&service).await;
     let account = service
         .jaypay
@@ -2242,7 +2594,6 @@ async fn a_refund_the_ledger_decides_before_a_payout_the_ledger_answered_as_reco
 async fn a_refund_asked_before_a_payout_only_the_ledger_holds_is_taken_as_one_after_it_and_the_payment_is_held()
  {
     let service = Payment::start().await;
-    the_ledger_decides(&service).await;
     let paid = paid(&service).await;
     service.jaypay.with(|ledger| {
         ledger.recorded_payouts.insert(
@@ -2275,7 +2626,6 @@ async fn a_refund_asked_before_a_payout_only_the_ledger_holds_is_taken_as_one_af
 async fn a_quote_dropped_for_a_refund_takes_the_refunds_that_wait_for_the_ledger_to_the_side_before_the_payout_and_keeps_what_they_were_asked_with()
  {
     let service = Payment::start().await;
-    the_ledger_decides(&service).await;
     let paid = a_payout_that_only_started(&service).await;
     service.jaypay.with(|ledger| ledger.refunds_lost = 1);
     let (_, waiting) = refunded(
@@ -2323,7 +2673,6 @@ async fn a_quote_dropped_for_a_refund_takes_the_refunds_that_wait_for_the_ledger
 async fn a_quote_dropped_for_a_refund_leaves_a_payment_held_for_an_entry_that_was_not_postable_to_a_person()
  {
     let service = Payment::start().await;
-    the_ledger_decides(&service).await;
     let paid = paid(&service).await;
     service
         .jaypay
@@ -2374,7 +2723,6 @@ async fn a_quote_dropped_for_a_refund_leaves_a_payment_held_for_an_entry_that_wa
 async fn a_payment_held_for_an_entry_that_was_not_postable_keeps_that_hold_when_the_ledger_takes_a_refund_as_one_after_a_payout()
  {
     let service = Payment::start().await;
-    the_ledger_decides(&service).await;
     let paid = paid(&service).await;
     sqlx::query(
         "UPDATE payment SET settlement_hold = 'ENTRY_NOT_POSTABLE', settlement_held_at = now() - interval '2 hours' WHERE payment_id = $1",
@@ -2412,7 +2760,6 @@ async fn a_payment_held_for_an_entry_that_was_not_postable_keeps_that_hold_when_
 #[tokio::test]
 async fn a_quote_dropped_for_a_refund_takes_the_hold_of_a_refusal_of_its_entry_with_it() {
     let service = Payment::start().await;
-    the_ledger_decides(&service).await;
     let paid = paid(&service).await;
     service.jaypay.with(|ledger| {
         ledger.ledger_refusing_with.insert(
@@ -2443,95 +2790,4 @@ async fn a_quote_dropped_for_a_refund_takes_the_hold_of_a_refusal_of_its_entry_w
     service.settle().await;
     assert_eq!(service.status_of(paid.payment_id).await, "SETTLED");
     assert_eq!(succeeded_transfers(&service), ["7800 SUCCEEDED"]);
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn workers_that_begin_the_first_attempt_of_a_refund_while_the_ledger_takes_over_send_it_with_one_mode_and_one_hint()
- {
-    let service = Payment::start().await;
-    let store = || {
-        PgStore::new(
-            service.database.clone(),
-            jaypay_common::metrics::Gauge::default(),
-            UnpaidGauges::default(),
-            MerchantReconciliationGauges::default(),
-        )
-    };
-    let (one, other) = (store(), store());
-    let mut modes = Vec::new();
-    for round in 0..12 {
-        let paid = paid(&service).await;
-        service.jaypay.with(|ledger| {
-            ledger.refunds_lost = 1;
-            ledger.refunds_decided_by_ledger = false
-        });
-        let (_, waiting) = refunded(
-            &paid,
-            &service,
-            json!({"amount": 2000, "reason": "DUPLICATE"}),
-        )
-        .await;
-        let refund_id = waiting["refundId"].as_i64().unwrap();
-        sqlx::query(
-            "UPDATE refund SET ledger_attempts = 0, line_mode = NULL, asked_after_payout = NULL WHERE refund_id = $1",
-        )
-        .bind(refund_id)
-        .execute(service.database.pool())
-        .await
-        .unwrap();
-        sqlx::query("UPDATE refund_line_authority SET mode = 'LEGACY', activated_at = NULL")
-            .execute(service.database.pool())
-            .await
-            .unwrap();
-
-        let (first, activation, second) = match round % 3 {
-            0 => tokio::join!(
-                one.begin_refund_attempt(refund_id),
-                service.payments.activate_refund_line(),
-                other.begin_refund_attempt(refund_id)
-            ),
-            1 => {
-                let (activation, first, second) = tokio::join!(
-                    service.payments.activate_refund_line(),
-                    one.begin_refund_attempt(refund_id),
-                    other.begin_refund_attempt(refund_id)
-                );
-                (first, activation, second)
-            }
-            _ => {
-                let (first, second, activation) = tokio::join!(
-                    one.begin_refund_attempt(refund_id),
-                    other.begin_refund_attempt(refund_id),
-                    service.payments.activate_refund_line()
-                );
-                (first, activation, second)
-            }
-        };
-
-        let (Ok(RefundAttempt::Begun(first)), Ok(RefundAttempt::Begun(second))) = (first, second)
-        else {
-            panic!("round {round}: an attempt of a requested refund did not begin");
-        };
-        assert_eq!(
-            (first.mode, first.asked_after_payout),
-            (second.mode, second.asked_after_payout),
-            "round {round}"
-        );
-        let mut attempts = [first.attempt, second.attempt];
-        attempts.sort_unstable();
-        assert_eq!(attempts, [1, 2], "round {round}");
-        assert_eq!(
-            activation == Ok(RefundLineActivation::Activated),
-            first.mode == RefundLineMode::Ledger,
-            "round {round}: {activation:?}"
-        );
-        modes.push(first.mode);
-        service.sweep_refunds().await;
-        assert_eq!(
-            status_of_refund(&service, refund_id).await,
-            "SUCCEEDED",
-            "round {round}"
-        );
-    }
-    assert_eq!(modes.len(), 12);
 }

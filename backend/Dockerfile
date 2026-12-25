@@ -23,7 +23,7 @@ RUN test -n "$SERVICE" || { echo "Build with --build-arg SERVICE=<directory unde
     && test -f "services/$SERVICE/Cargo.toml" || { echo "backend/services/$SERVICE holds no crate" >&2; exit 1; } \
     && cp "target/release/$SERVICE" /service
 
-FROM busybox:1.38.0-musl@sha256:80e38f9a1b39188b8bdb28879178edb322a4402b081a9aedda1924609decd6f6 AS busybox
+FROM busybox:1.38.0-musl@sha256:d08c8fa1bd2ff48a2e28bab531d5076edf66eed42730a526557206210ebe529c AS busybox
 
 FROM gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5
 COPY --from=busybox /bin/busybox /busybox

@@ -61,6 +61,10 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build/install/kubernetes-schemas-*
+          key: kubernetes-schemas-${{ hashFiles('scripts/verify/verify.sh') }}
       - run: make verify STEPS="changelog migrations docs english env scripts models terraform actionlint charts dependencies"
 
   selftest-shares:
@@ -78,6 +82,10 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build/install/kubernetes-schemas-*
+          key: kubernetes-schemas-${{ hashFiles('scripts/verify/verify.sh') }}
       - run: make verify-selftest
 
   selftest:
@@ -102,20 +110,30 @@ jobs:
         include:
           - part: payment
             packages: payment-service
+            share: 1/2
+          - part: payment
+            packages: payment-service
+            share: 2/2
           - part: transfers
             packages: remittance-service banking-service event-flow-service
           - part: money
             packages: money-service
-            half: first
+            share: 1/4
           - part: money
             packages: money-service
-            half: second
+            share: 2/4
+          - part: money
+            packages: money-service
+            share: 3/4
+          - part: money
+            packages: money-service
+            share: 4/4
           - part: rest
             exclude: payment-service remittance-service banking-service event-flow-service money-service
     env:
       VERIFY_BACKEND_PACKAGES: ${{ matrix.packages }}
       VERIFY_BACKEND_EXCLUDE: ${{ matrix.exclude }}
-      VERIFY_BACKEND_HALF: ${{ matrix.half }}
+      VERIFY_BACKEND_SHARE: ${{ matrix.share }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -126,7 +144,9 @@ jobs:
         with:
           workspaces: backend
           key: ${{ matrix.part }}
-          save-if: ${{ github.ref == 'refs/heads/develop' && matrix.half != 'second' }}
+          save-if: ${{ github.ref == 'refs/heads/develop' && (matrix.share == '' || startsWith(matrix.share, '1/')) }}
+      - run: make knowledge
+        if: matrix.part == 'rest'
       - run: make verify STEPS=backend
 
   backend:

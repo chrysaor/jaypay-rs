@@ -20,6 +20,8 @@ flowchart LR
 - **사람**: Keycloak이 realm 셋에 자격 정보를 갖고 있습니다. 게이트웨이는 모든 경로에서 토큰을, 관리자 콘솔에서는 역할을, 정산 사이트에서는 역할과 그룹을 확인합니다. 서비스는 누구도 로그인시키지 않습니다.
 - **가맹점**: 가맹점 서버는 API 키로 호출하고, JayPay는 보내는 webhook에 서명합니다.
 - **서비스**: Kubernetes에서 서비스는 service account 토큰으로 자기 이름을 증명하고, 받는 쪽은 서명, 대상, 그리고 그 호출자가 그 경로를 불러도 되는지를 확인합니다. NetworkPolicy도 같은 호출만 허용합니다. Compose에서는 호출자가 밝힌 이름을 그대로 받습니다.
+- money-service는 banking-service가 직접 보낸 것으로 검증된 지급 증거와 예약된 시도의 보류 요청만 받습니다. 인증 미들웨어는 토큰을 제거하고 검증한 호출자와 수신 서비스만 요청 내부에 남깁니다. 게이트웨이 경유 요청이나 이름만 선언한 요청에는 이 증명이 없습니다.
+- 격리된 지급 허가 처리기에도 검증된 banking-service 직접 요청이 필요합니다. 응답은 시도와 HTTP 요청을 식별합니다. 실행 중인 서비스에는 처리기를 등록하지 않습니다.
 - **사람이 하는 돈 관련 조치**: 사람, 사유, 증거와 함께 저장되고, 금액이 일정 이상이면 두 번째 사람을 기다립니다.
 - **데이터**: 회원의 이메일은 Vault의 키로 봉인합니다. 클러스터 밖의 데이터베이스에는 인증서를 확인하는 TLS로 연결합니다.
 - **비밀 값**: 환경 변수로만 받고 git에는 넣지 않습니다. AWS에서는 External Secrets Operator가 Secrets Manager에서 채웁니다.
@@ -34,15 +36,15 @@ flowchart LR
 | 서비스는 이름을 증명하지 못한 호출자를 거절한다 | Verified | 로컬 클러스터의 `make k8s-smoke`가 거절돼야 하는 토큰을 보내 봅니다. Compose는 증명을 확인하지 않습니다 |
 | 코드가 허용한 호출자와 네트워크가 허용한 호출자가 같다 | Verified | `charts` 단계가 `callers.json`과 NetworkPolicy를 비교합니다 |
 | 허용되지 않은 호출을 네트워크가 막는다 | Partial | 로컬 클러스터는 막습니다. EKS는 막지 않습니다. [#202](https://github.com/chrysaor/jaypay-rs/issues/202) |
-| 규칙을 어긴 pod를 거절한다 | Implemented | `make deploy-dev`와 `make promote-prod`가 환경 저장소에 거절을 쓰고, 로컬 클러스터는 경고하며, `charts` 단계가 둘 다 렌더합니다. [0165](../../decisions/0165-the-environment-repository-refuses-a-pod-that-breaks-a-pod-rule-and-this-repository-warns.md). AWS에서는 아직 돌지 않았습니다 |
+| 규칙을 어긴 pod를 거절한다 | Implemented | `make deploy-dev`와 `make promote-prod`가 환경 저장소에 거절을 쓰고, 로컬 클러스터는 경고하며, `charts` 단계가 둘 다 렌더합니다. [0165](../../decisions/archive/0.20.0/0165-the-environment-repository-refuses-a-pod-that-breaks-a-pod-rule-and-this-repository-warns.md). AWS에서는 아직 돌지 않았습니다 |
 | 비밀 값이 git에 들어가지 않는다 | Implemented | 모든 pull request의 commit에 gitleaks를 돌리고, 비밀처럼 읽히는 이름에는 literal을 넣지 않습니다 |
 | 알려진 취약점이 빌드나 매일의 스캔을 실패시킨다 | Implemented | [SECURITY](../../../SECURITY.md#automated-checks)의 검사들. 외부 이미지에 열린 발견이 하나 있습니다. [#479](https://github.com/chrysaor/jaypay-rs/issues/479) |
-| 이미지가 자신을 빌드한 것을 밝힌다 | Implemented | 증명 없는 digest는 `make deploy-dev`와 `make promote-prod`가 거절합니다. [0133](../../decisions/0133-an-image-carries-its-provenance-and-two-sboms-and-a-tag-checks-the-provenance.md). 첫 실행은 0.19.0의 후보입니다 |
-| 출처 증명 없는 이미지를 클러스터가 거절한다 | Implemented | AWS에서는 Kyverno가 거절하고 로컬 클러스터에서는 경고하며, `make k8s-admission-check`가 증명이 있는 pod와 없는 pod를 보냅니다. [0154](../../decisions/0154-kyverno-checks-the-provenance-of-the-images-of-this-repository-at-admission.md). AWS에서는 아직 돌지 않았습니다 |
+| 이미지가 자신을 빌드한 것을 밝힌다 | Implemented | 증명 없는 digest는 `make deploy-dev`와 `make promote-prod`가 거절합니다. [0133](../../decisions/archive/0.19.0/0133-an-image-carries-its-provenance-and-two-sboms-and-a-tag-checks-the-provenance.md). 첫 실행은 0.19.0의 후보입니다 |
+| 출처 증명 없는 이미지를 클러스터가 거절한다 | Implemented | AWS에서는 Kyverno가 거절하고 로컬 클러스터에서는 경고하며, `make k8s-admission-check`가 증명이 있는 pod와 없는 pod를 보냅니다. [0154](../../decisions/archive/0.20.0/0154-kyverno-checks-the-provenance-of-the-images-of-this-repository-at-admission.md). AWS에서는 아직 돌지 않았습니다 |
 | 직원이 두 번째 인증 수단으로 로그인한다 | Partial | 제공하지만 강제하지 않습니다 |
 | 서비스 사이의 트래픽을 암호화한다 | Planned | [#306](https://github.com/chrysaor/jaypay-rs/issues/306) |
 | 서비스마다 데이터베이스 역할이 따로 있고, Kafka가 접속자를 확인한다 | Planned | [#19](https://github.com/chrysaor/jaypay-rs/issues/19) |
-| money-service는 아무것도 소유하지 않는 역할로 접속하고, 그보다 많이 가지면 시작하지 않는다 | Verified | money-service의 `tests/privileges.rs`와 `tests/start_checks.rs`, [0194](../../decisions/0194-money-service-signs-in-with-a-role-that-owns-nothing.md), [0196](../../decisions/0196-money-service-migrates-in-a-job-before-it-starts-and-refuses-to-start-with-too-much.md). 다른 서비스는 관리자로 접속한다, [#19](https://github.com/chrysaor/jaypay-rs/issues/19) |
+| money-service는 아무것도 소유하지 않는 역할로 접속하고, 그보다 많이 가지면 시작하지 않는다 | Verified | money-service의 `tests/privileges.rs`와 `tests/start_checks.rs`, [0194](../../decisions/archive/0.21.0/0194-money-service-signs-in-with-a-role-that-owns-nothing.md), [0196](../../decisions/archive/0.21.0/0196-money-service-migrates-in-a-job-before-it-starts-and-refuses-to-start-with-too-much.md). 다른 서비스는 관리자로 접속한다, [#19](https://github.com/chrysaor/jaypay-rs/issues/19) |
 | 실행 중인 스택을 바깥에서 스캔한다 | Partial | OWASP ZAP baseline scan이 `develop`과 release 브랜치의 smoke 뒤에 여섯 사이트의 응답을 읽고, [SECURITY](../../../SECURITY.md#stack-findings)가 받아들이지 않은 발견이 있으면 실패합니다. 공격은 보내지 않습니다, [#30](https://github.com/chrysaor/jaypay-rs/issues/30) |
 | 이상해 보이는 거래를 보류한다 | Planned | [#241](https://github.com/chrysaor/jaypay-rs/issues/241) |
 | 카드 데이터를 다룬다 | Not Implemented | 카드 번호는 시스템에 들어오지 않습니다. [#237](https://github.com/chrysaor/jaypay-rs/issues/237)이 PCI DSS 환경 연습으로 카드 충전을 계획하고 있습니다 |
@@ -56,15 +58,15 @@ flowchart LR
 
 | 릴리스 | 변경 | 기록 |
 | --- | --- | --- |
-| 0.10.0 | membership-service가 이메일을 봉인 | [0009](../../decisions/archive/0001-0050/0009-membership-service-seals-emails-with-aes-gcm.md) |
-| 0.11.0 | cargo-deny가 Rust 의존성을 검사 | [0021](../../decisions/archive/0001-0050/0021-cargo-deny-checks-the-rust-dependencies.md) |
-| 0.13.0 | 클러스터 밖 데이터베이스에 검증된 TLS로 연결하고, GitHub Actions가 수명이 짧은 자격으로 Terraform을 적용 | [0037](../../decisions/archive/0001-0050/0037-a-service-connects-to-a-database-outside-the-cluster-over-verified-tls.md), [0038](../../decisions/archive/0001-0050/0038-github-actions-applies-terraform-with-short-lived-credentials-after-an-approval.md) |
-| 0.14.0 | External Secrets Operator가 Secret을 채우고, 회원·키·계좌를 누가 바꿨는지 기록 | [0040](../../decisions/archive/0001-0050/0040-external-secrets-operator-fills-the-secrets-of-a-cluster-on-aws-from-secrets-manager.md), [0069](../../decisions/archive/0051-0100/0069-who-changed-a-member-an-api-key-or-a-bank-account-is-recorded.md) |
-| 0.15.0 | 서비스가 service account 토큰으로 이름을 증명 | [0076](../../decisions/archive/0051-0100/0076-a-service-proves-its-name-with-a-kubernetes-service-account-token.md) |
-| 0.15.0 | 돈 관련 조치가 금액에 따라 승인을 기다리고, API 서버가 모든 pod를 확인 | [0077](../../decisions/archive/0051-0100/0077-actions-on-money-without-the-bank-wait-for-approval-by-amount.md), [0097](../../decisions/archive/0051-0100/0097-the-api-server-checks-every-pod-of-an-environment-against-three-rules.md) |
-| 0.19.0 (unreleased) | npm이 설치 스크립트를 실행하지 않고, 이미지가 출처 증명을 가지며, ZAP이 실행 중인 스택의 사이트를 스캔 | [0131](../../decisions/0131-npm-runs-no-install-script-and-waits-for-a-new-release.md), [0133](../../decisions/0133-an-image-carries-its-provenance-and-two-sboms-and-a-tag-checks-the-provenance.md), [0145](../../decisions/0145-the-zap-baseline-scan-fails-on-every-finding-it-does-not-accept-with-a-reason.md) |
-| 0.20.0 (unreleased) | pod를 만들 때 Kyverno가 이미지의 출처 증명을 확인하고, AWS의 환경이 규칙을 어긴 pod를 거절 | [0154](../../decisions/0154-kyverno-checks-the-provenance-of-the-images-of-this-repository-at-admission.md), [0165](../../decisions/0165-the-environment-repository-refuses-a-pod-that-breaks-a-pod-rule-and-this-repository-warns.md) |
-| 0.21.0 (unreleased) | money-service가 아무것도 소유하지 않는 역할로 접속하고, 마이그레이션이 서비스보다 먼저 실행됨 | [0194](../../decisions/0194-money-service-signs-in-with-a-role-that-owns-nothing.md), [0196](../../decisions/0196-money-service-migrates-in-a-job-before-it-starts-and-refuses-to-start-with-too-much.md) |
+| 0.10.0 | membership-service가 이메일을 봉인 | [0009](../../decisions/archive/0.10.0/0009-membership-service-seals-emails-with-aes-gcm.md) |
+| 0.11.0 | cargo-deny가 Rust 의존성을 검사 | [0021](../../decisions/archive/0.11.0/0021-cargo-deny-checks-the-rust-dependencies.md) |
+| 0.13.0 | 클러스터 밖 데이터베이스에 검증된 TLS로 연결하고, GitHub Actions가 수명이 짧은 자격으로 Terraform을 적용 | [0037](../../decisions/archive/0.13.0/0037-a-service-connects-to-a-database-outside-the-cluster-over-verified-tls.md), [0038](../../decisions/archive/0.13.0/0038-github-actions-applies-terraform-with-short-lived-credentials-after-an-approval.md) |
+| 0.14.0 | External Secrets Operator가 Secret을 채우고, 회원·키·계좌를 누가 바꿨는지 기록 | [0040](../../decisions/archive/0.14.0/0040-external-secrets-operator-fills-the-secrets-of-a-cluster-on-aws-from-secrets-manager.md), [0069](../../decisions/archive/0.14.0/0069-who-changed-a-member-an-api-key-or-a-bank-account-is-recorded.md) |
+| 0.15.0 | 서비스가 service account 토큰으로 이름을 증명 | [0076](../../decisions/archive/0.15.0/0076-a-service-proves-its-name-with-a-kubernetes-service-account-token.md) |
+| 0.15.0 | 돈 관련 조치가 금액에 따라 승인을 기다리고, API 서버가 모든 pod를 확인 | [0077](../../decisions/archive/0.15.0/0077-actions-on-money-without-the-bank-wait-for-approval-by-amount.md), [0097](../../decisions/archive/0.15.0/0097-the-api-server-checks-every-pod-of-an-environment-against-three-rules.md) |
+| 0.19.0 | npm이 설치 스크립트를 실행하지 않고, 이미지가 출처 증명을 가지며, ZAP이 실행 중인 스택의 사이트를 스캔 | [0131](../../decisions/archive/0.19.0/0131-npm-runs-no-install-script-and-waits-for-a-new-release.md), [0133](../../decisions/archive/0.19.0/0133-an-image-carries-its-provenance-and-two-sboms-and-a-tag-checks-the-provenance.md), [0145](../../decisions/archive/0.19.0/0145-the-zap-baseline-scan-fails-on-every-finding-it-does-not-accept-with-a-reason.md) |
+| 0.20.0 | pod를 만들 때 Kyverno가 이미지의 출처 증명을 확인하고, AWS의 환경이 규칙을 어긴 pod를 거절 | [0154](../../decisions/archive/0.20.0/0154-kyverno-checks-the-provenance-of-the-images-of-this-repository-at-admission.md), [0165](../../decisions/archive/0.20.0/0165-the-environment-repository-refuses-a-pod-that-breaks-a-pod-rule-and-this-repository-warns.md) |
+| 0.21.0 | money-service가 아무것도 소유하지 않는 역할로 접속하고, 마이그레이션이 서비스보다 먼저 실행됨 | [0194](../../decisions/archive/0.21.0/0194-money-service-signs-in-with-a-role-that-owns-nothing.md), [0196](../../decisions/archive/0.21.0/0196-money-service-migrates-in-a-job-before-it-starts-and-refuses-to-start-with-too-much.md) |
 
 ## 다음 단계
 

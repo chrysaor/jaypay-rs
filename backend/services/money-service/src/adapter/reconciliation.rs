@@ -15,8 +15,8 @@ use crate::{
         payout_control::{self, Completed},
     },
     application::{
-        Claim, Ended, Freshness, MISMATCHES_SHOWN, Read, ReadRefused, ReconciliationBooks,
-        StoreFailed, Unread,
+        Claim, Ended, Freshness, MISMATCHES_SHOWN, PayoutRounds, Read, ReadRefused,
+        ReconciliationBooks, StoreFailed, Unread,
     },
     domain::{
         AccountBalanceMismatch, AccountTotal, AccountType, BalanceDifferences, ControlResult,
@@ -53,8 +53,8 @@ RETURNING run_id";
 
 const STARTED: &str = "\
 INSERT INTO ledger_reconciliation_run \
-  (reason, algorithm_version, instance, outcome, started_at, deadline_at, cutover_id, source_digest) \
-VALUES ('ON_DEMAND', $1, $2, 'RUNNING', clock_timestamp(), clock_timestamp() + make_interval(secs => $3), $4, $5) \
+  (reason, algorithm_version, instance, outcome, started_at, deadline_at) \
+VALUES ('ON_DEMAND', $1, $2, 'RUNNING', clock_timestamp(), clock_timestamp() + make_interval(secs => $3)) \
 RETURNING run_id";
 
 const COMPLETED: &str = "\
@@ -453,6 +453,279 @@ impl PgReconciliations {
         self
     }
 
+    pub async fn claim_deciding_slot(
+        &self,
+        every: Duration,
+        budget: Duration,
+    ) -> Result<Option<Claim>, StoreFailed> {
+        self.start_deciding_slot(None, every, budget, false).await
+    }
+
+    pub async fn recover_deciding_slot(
+        &self,
+        previous: i64,
+        every: Duration,
+        budget: Duration,
+    ) -> Result<Option<Claim>, StoreFailed> {
+        self.start_deciding_slot(Some(previous), every, budget, false)
+            .await
+    }
+
+    async fn deciding_transaction(
+        &self,
+        started: Instant,
+        budget: Duration,
+    ) -> Result<Option<Transaction<'static, Postgres>>, StoreFailed> {
+        let mut tx = self.writes.begin().await.map_err(failed)?;
+        let wait = payout_control::WAIT_OF_A_COMMAND.min(budget);
+        let initial = wait.saturating_sub(started.elapsed());
+        if initial.is_zero() {
+            return Ok(None);
+        }
+        payout_control::wait_at_most(&mut tx, initial.max(Duration::from_millis(1)))
+            .await
+            .map_err(failed)?;
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtext('payout-budget'), hashtext($1))")
+            .bind(crate::domain::CURRENCY)
+            .execute(&mut *tx)
+            .await
+            .map_err(failed)?;
+        let left = wait.saturating_sub(started.elapsed());
+        if left.is_zero()
+            || !matches!(
+                payout_control::changing(&mut tx, left)
+                    .await
+                    .map_err(failed)?,
+                payout_control::Changing::Held(_)
+            )
+        {
+            return Ok(None);
+        }
+        let registration = wait.saturating_sub(started.elapsed());
+        if registration.is_zero() {
+            return Ok(None);
+        }
+        payout_control::wait_at_most(&mut tx, registration.max(Duration::from_millis(1)))
+            .await
+            .map_err(failed)?;
+        Ok(Some(tx))
+    }
+
+    async fn start_deciding_slot(
+        &self,
+        previous: Option<i64>,
+        every: Duration,
+        budget: Duration,
+        allow_monitoring: bool,
+    ) -> Result<Option<Claim>, StoreFailed> {
+        let started = Instant::now();
+        let Some(mut tx) = self.deciding_transaction(started, budget).await? else {
+            return Ok(None);
+        };
+        let remaining = budget.saturating_sub(started.elapsed());
+        if every.is_zero() || remaining.is_zero() {
+            return Ok(None);
+        }
+        let Some(run_id) = sqlx::query_scalar::<_, i64>(SLOT_CLAIMED)
+            .bind(seconds(every))
+            .bind(RECONCILIATION_ALGORITHM)
+            .bind(&self.instance)
+            .bind(seconds(remaining))
+            .fetch_optional(&mut *tx)
+            .await
+            .map_err(failed)?
+        else {
+            return Ok(None);
+        };
+        let held = sqlx::query(
+            "UPDATE payout_control SET deciding_run_id = $1, deciding_incarnation = incarnation,
+             deciding_revision = revision + 1, revision = revision + 1, changed_at = clock_timestamp()
+             WHERE enforced_since IS NOT NULL AND algorithm_version = $2
+               AND deciding_run_id IS NOT DISTINCT FROM $3
+               AND ($3::bigint IS NULL OR (
+                 deciding_incarnation = incarnation AND EXISTS (
+                   SELECT 1 FROM ledger_reconciliation_run previous
+                   WHERE previous.run_id = $3 AND previous.reason = 'SCHEDULED'
+                     AND previous.payout_round_id IS NULL
+                     AND (previous.outcome = 'ABANDONED' OR (
+                       previous.outcome = 'COMPLETED' AND previous.result = 'PASS'
+                       AND previous.scope = 'CLEAN' AND previous.algorithm_version = $2
+                       AND previous.observed_incarnation = incarnation
+                       AND previous.started_at <= previous.read_at
+                       AND previous.read_at <= previous.ended_at
+                       AND previous.read_at <= previous.deadline_at
+                       AND previous.ended_at <= statement_timestamp()
+                       AND deciding_revision <= previous.observed_revision
+                       AND previous.observed_revision <= previous.revision_before_publication
+                       AND previous.published_revision <= revision
+                       AND (previous.deadline_at <= statement_timestamp()
+                         OR previous.read_at < statement_timestamp() - make_interval(secs => evidence_max_age_seconds)
+                         OR previous.revision_before_publication > deciding_revision
+                         OR previous.published_revision < revision)
+                     ))
+                 )))",
+        )
+        .bind(run_id)
+        .bind(RECONCILIATION_ALGORITHM)
+        .bind(previous)
+        .execute(&mut *tx)
+        .await
+        .map_err(failed)?;
+        let decides_payout_round = held.rows_affected() == 1;
+        if !decides_payout_round {
+            if !allow_monitoring {
+                return Ok(None);
+            }
+            let monitoring = sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS (
+                   SELECT 1 FROM payout_control c
+                   WHERE c.deciding_run_id IS NOT DISTINCT FROM $1 AND (
+                       c.enforced_since IS NULL OR EXISTS (
+                           SELECT 1 FROM ledger_reconciliation_run r
+                           WHERE r.run_id = c.deciding_run_id AND r.reason = 'SCHEDULED'
+                             AND r.payout_round_id IS NULL
+                             AND (r.outcome IN ('FAILED', 'TIMED_OUT')
+                               OR (r.outcome = 'COMPLETED' AND r.result IN ('MISMATCH', 'NOT_APPLICABLE')))
+                       )
+                   )
+                 )",
+            )
+            .bind(previous)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(failed)?;
+            if !monitoring {
+                return Ok(None);
+            }
+        }
+        if started.elapsed() >= budget {
+            return Ok(None);
+        }
+        tx.commit().await.map_err(failed)?;
+        Ok(Some(Claim {
+            run_id,
+            reason: RunReason::Scheduled,
+            started,
+            budget,
+            lift: None,
+            decides_payout_round,
+        }))
+    }
+}
+
+impl PayoutRounds for PgReconciliations {
+    async fn deciding_owner(&self) -> Result<Option<i64>, StoreFailed> {
+        sqlx::query_scalar("SELECT deciding_run_id FROM payout_control")
+            .fetch_one(&self.writes)
+            .await
+            .map_err(failed)
+    }
+
+    async fn claim_round_or_monitor(
+        &self,
+        previous: Option<i64>,
+        every: Duration,
+        budget: Duration,
+    ) -> Result<Option<Claim>, StoreFailed> {
+        self.start_deciding_slot(previous, every, budget, true)
+            .await
+    }
+
+    async fn publish_deciding_round(&self, run_id: i64) -> Result<bool, StoreFailed> {
+        let Some(mut tx) = self
+            .deciding_transaction(Instant::now(), payout_control::WAIT_OF_A_COMMAND)
+            .await?
+        else {
+            return Ok(false);
+        };
+        let eligible = sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS (
+               SELECT 1 FROM payout_control c
+               JOIN ledger_reconciliation_run r ON r.run_id = c.deciding_run_id
+               WHERE r.run_id = $1 AND r.reason = 'SCHEDULED' AND r.payout_round_id IS NULL
+                 AND r.outcome = 'COMPLETED' AND r.result = 'PASS' AND r.scope = 'CLEAN'
+                 AND c.enforced_since IS NOT NULL AND c.algorithm_version = $2
+                 AND r.algorithm_version = c.algorithm_version
+                 AND c.incarnation = c.deciding_incarnation AND r.observed_incarnation = c.incarnation
+                 AND r.observed_revision = c.deciding_revision
+                 AND r.revision_before_publication = c.deciding_revision
+                 AND r.published_revision = c.revision
+                 AND (c.revision = c.deciding_revision OR (
+                   c.revision - 1 = c.deciding_revision AND EXISTS (
+                     SELECT 1 FROM payout_block_event e JOIN payout_block b USING (block_id)
+                     WHERE e.run_id = r.run_id AND e.kind = 'CLOSED' AND b.cause = 'EVIDENCE_GAP'
+                       AND e.incarnation = c.incarnation AND e.revision = c.revision)))
+                 AND r.started_at <= r.read_at AND r.read_at <= r.ended_at
+                 AND r.ended_at <= clock_timestamp() AND clock_timestamp() < r.deadline_at
+             )",
+        )
+        .bind(run_id)
+        .bind(RECONCILIATION_ALGORITHM)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(failed)?;
+        if !eligible {
+            return Ok(false);
+        }
+        let Some((round, count)) = sqlx::query_as::<_, (i64, i64)>(
+            "SELECT min(round_id), count(*) FROM payout_budget_limit
+             WHERE currency = $1
+             HAVING count(*) > 1 AND count(*) FILTER (WHERE merchant_id IS NULL) = 1
+               AND bool_and(incarnation = (SELECT incarnation FROM payout_control))
+               AND min(round_id) = max(round_id) AND max(round_id) < 9223372036854775807",
+        )
+        .bind(crate::domain::CURRENCY)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(failed)?
+        else {
+            return Ok(false);
+        };
+        let advanced = sqlx::query(
+            "UPDATE payout_budget_limit SET round_id = round_id + 1
+             WHERE currency = $1 AND round_id = $2 AND incarnation = (SELECT incarnation FROM payout_control)",
+        )
+        .bind(crate::domain::CURRENCY)
+        .bind(round)
+        .execute(&mut *tx)
+        .await
+        .map_err(failed)?;
+        if i64::try_from(advanced.rows_affected()) != Ok(count) {
+            return Ok(false);
+        }
+        let recorded = sqlx::query(
+            "UPDATE ledger_reconciliation_run r SET payout_round_id = $2
+             FROM payout_control c WHERE r.run_id = $1 AND r.run_id = c.deciding_run_id
+               AND r.payout_round_id IS NULL AND r.ended_at <= clock_timestamp()
+               AND clock_timestamp() < r.deadline_at
+               AND r.read_at >= clock_timestamp() - make_interval(secs => c.evidence_max_age_seconds)",
+        )
+        .bind(run_id)
+        .bind(round + 1)
+        .execute(&mut *tx)
+        .await
+        .map_err(failed)?;
+        if recorded.rows_affected() != 1 {
+            return Ok(false);
+        }
+        let released = sqlx::query(
+            "UPDATE payout_control SET deciding_run_id = NULL, deciding_incarnation = NULL,
+             deciding_revision = NULL, revision = revision + 1, changed_at = clock_timestamp()
+             WHERE deciding_run_id = $1",
+        )
+        .bind(run_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(failed)?;
+        if released.rows_affected() != 1 {
+            return Ok(false);
+        }
+        tx.commit().await.map_err(failed)?;
+        Ok(true)
+    }
+}
+
+impl PgReconciliations {
     pub fn writes(&self) -> &PgPool {
         &self.writes
     }
@@ -801,6 +1074,7 @@ async fn read_ledger(
         balance_differences: balance_differences(merchant_differences),
     };
     Ok(Read {
+        run_id: claim.run_id,
         ledger,
         read_at,
         snapshot_xmin,
@@ -1242,21 +1516,16 @@ impl ReconciliationBooks for PgReconciliations {
             started,
             budget,
             lift: None,
+            decides_payout_round: false,
         }))
     }
 
-    async fn start(
-        &self,
-        budget: Duration,
-        handover: Option<&crate::domain::HandoverOf>,
-    ) -> Result<Claim, StoreFailed> {
+    async fn start(&self, budget: Duration) -> Result<Claim, StoreFailed> {
         let started = Instant::now();
         let run_id: i64 = sqlx::query_scalar(STARTED)
             .bind(RECONCILIATION_ALGORITHM)
             .bind(&self.instance)
             .bind(seconds(budget))
-            .bind(handover.map(|handover| handover.cutover_id))
-            .bind(handover.map(|handover| &handover.source_digest))
             .fetch_one(&self.writes)
             .await
             .map_err(failed)?;
@@ -1266,6 +1535,7 @@ impl ReconciliationBooks for PgReconciliations {
             started,
             budget,
             lift: None,
+            decides_payout_round: false,
         })
     }
 
@@ -1280,6 +1550,9 @@ impl ReconciliationBooks for PgReconciliations {
     }
 
     async fn finish(&self, claim: &Claim, read: &Read) -> Result<Ended, StoreFailed> {
+        if read.run_id != claim.run_id {
+            return Err(StoreFailed);
+        }
         loop {
             if let Some(ended) = self.finish_once(claim, read).await? {
                 return Ok(ended);

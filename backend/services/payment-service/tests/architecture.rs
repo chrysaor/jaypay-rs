@@ -23,9 +23,15 @@ fn uses_of(file: &str) -> Vec<String> {
 
 #[test]
 fn the_domain_depends_on_neither_the_application_nor_an_adapter_nor_a_framework() {
-    for line in ["domain.rs", "domain/report.rs", "domain/webhook.rs"]
-        .iter()
-        .flat_map(|file| uses_of(file))
+    for line in [
+        "domain.rs",
+        "domain/ledger_check.rs",
+        "domain/refund_check.rs",
+        "domain/report.rs",
+        "domain/webhook.rs",
+    ]
+    .iter()
+    .flat_map(|file| uses_of(file))
     {
         for outside in [
             "application",

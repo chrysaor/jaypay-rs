@@ -1,14 +1,24 @@
-use jaypay_common::http_client::{HttpClient, Method, Url};
+use std::collections::{BTreeMap, BTreeSet};
+
+use jaypay_common::{
+    http_client::{HttpClient, Method, Reply, Unanswered, Url},
+    instant,
+};
 use reqwest::StatusCode;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
 use super::NotAnswered;
+use crate::domain::top_up_check::{Answer, Entry, Line, Records, TopUpResult};
 
-pub const TOP_UPS_NOT_OPEN: &str = "TOP_UPS_NOT_OPEN";
 pub const ENTRY_NOT_POSTABLE: &str = "ENTRY_NOT_POSTABLE";
 
+pub const TOP_UPS_ASKED_AT_ONCE: usize = 200;
+pub const ENTRIES_WALKED_AT_ONCE: usize = 1_000;
+
 const TOP_UPS: &str = "/ledger/top-ups";
+const TOP_UP_RECORDS: &str = "/ledger/top-up-records";
+const TOP_UP_ENTRIES: &str = "/ledger/top-up-entries";
 
 #[derive(Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -101,6 +111,250 @@ struct TopUpRead {
     status: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecordsRead {
+    pub top_ups: BTreeMap<String, Records>,
+    pub watermark: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EntriesPage {
+    pub entries: Vec<Entry>,
+    pub until: Option<String>,
+    pub next: Option<String>,
+    pub read: usize,
+    pub watermark: u64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RecordsAsked<'a> {
+    request_ids: &'a [String],
+}
+
+fn sent_even_when_null<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+    field: D,
+) -> Result<Option<T>, D::Error> {
+    Option::deserialize(field)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RecordsTold {
+    top_ups: Vec<TopUpTold>,
+    watermark: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TopUpTold {
+    request_id: String,
+    records: String,
+    #[serde(deserialize_with = "sent_even_when_null")]
+    membership_id: Option<String>,
+    #[serde(deserialize_with = "sent_even_when_null")]
+    amount: Option<i64>,
+    #[serde(deserialize_with = "sent_even_when_null")]
+    result: Option<String>,
+    entries: Vec<EntryTold>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct EntriesTold {
+    entries: Vec<EntryTold>,
+    #[serde(deserialize_with = "sent_even_when_null")]
+    after: Option<String>,
+    #[serde(deserialize_with = "sent_even_when_null")]
+    until: Option<String>,
+    #[serde(deserialize_with = "sent_even_when_null")]
+    next: Option<String>,
+    read: usize,
+    counted: usize,
+    counted_of_top_ups: usize,
+    watermark: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct EntryTold {
+    entry_key: String,
+    request_id: String,
+    recorded_at: String,
+    lines: Vec<LineTold>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LineTold {
+    account_type: String,
+    account_owner: String,
+    currency: String,
+    amount: i64,
+}
+
+impl EntryTold {
+    fn entry(self) -> Result<Entry, String> {
+        Ok(Entry {
+            recorded_at: instant::parse(&self.recorded_at)
+                .ok_or_else(|| format!("the entry {} has no time", self.entry_key))?,
+            key: self.entry_key,
+            request_id: self.request_id,
+            lines: self
+                .lines
+                .into_iter()
+                .map(|line| Line {
+                    account: line.account_type,
+                    owner: line.account_owner,
+                    currency: line.currency,
+                    amount: line.amount,
+                })
+                .collect(),
+        })
+    }
+}
+
+fn watermark(told: &str) -> Result<u64, String> {
+    told.parse()
+        .map_err(|_| format!("the watermark {told:?} is not a number"))
+}
+
+impl TopUpTold {
+    fn records(self) -> Result<Records, String> {
+        let id = self.request_id;
+        let entries = self
+            .entries
+            .into_iter()
+            .map(EntryTold::entry)
+            .collect::<Result<Vec<_>, _>>()?;
+        if entries.iter().any(|entry| entry.request_id != id) {
+            return Err(format!("the top-up {id} has an entry of another one"));
+        }
+        match (
+            self.records.as_str(),
+            self.membership_id,
+            self.amount,
+            self.result,
+        ) {
+            ("NOTHING", None, None, None) if entries.is_empty() => Ok(Records::Nothing),
+            ("DISAGREES", None, None, None) => Ok(Records::Disagrees(entries)),
+            ("AGREES", Some(member), Some(amount), Some(result)) => Ok(Records::Agrees(Answer {
+                member,
+                amount,
+                result: TopUpResult::named(&result)
+                    .ok_or_else(|| format!("the top-up {id} has the result {result:?}"))?,
+                entries,
+            })),
+            (records, ..) => Err(format!(
+                "the records of the top-up {id} are {records:?} and the rest of the answer does not fit that"
+            )),
+        }
+    }
+}
+
+impl RecordsTold {
+    fn read(self, asked: &[String]) -> Result<RecordsRead, String> {
+        let mut missing: BTreeSet<&str> = asked.iter().map(String::as_str).collect();
+        let mut top_ups = BTreeMap::new();
+        for told in self.top_ups {
+            let id = told.request_id.clone();
+            if !missing.remove(id.as_str()) {
+                return Err(format!("the top-up {id} was not asked for or came twice"));
+            }
+            top_ups.insert(id, told.records()?);
+        }
+        if let Some(id) = missing.first() {
+            return Err(format!("the top-up {id} was left out"));
+        }
+        Ok(RecordsRead {
+            top_ups,
+            watermark: watermark(&self.watermark)?,
+        })
+    }
+}
+
+impl EntriesTold {
+    fn page(
+        self,
+        after: Option<&str>,
+        until: Option<&str>,
+        size: usize,
+    ) -> Result<EntriesPage, String> {
+        if self.after.as_deref() != after
+            || until.is_some_and(|until| self.until.as_deref() != Some(until))
+        {
+            return Err("the page starts or ends at another entry than was asked".to_owned());
+        }
+        if self.until.is_none() && self.read > 0 {
+            return Err(format!(
+                "the page read {} entries of a walk without an end",
+                self.read
+            ));
+        }
+        if self.read != self.counted {
+            return Err(format!(
+                "the page read {} entries and the journal has {} there",
+                self.read, self.counted
+            ));
+        }
+        let goes_on = match self.next.as_deref() {
+            Some(next) => self.read == size && Some(next) != after,
+            None => self.read < size,
+        };
+        if !goes_on {
+            return Err(format!(
+                "the page read {} of {size} entries and does not go on as that says",
+                self.read
+            ));
+        }
+        let keys: BTreeSet<&str> = self
+            .entries
+            .iter()
+            .map(|entry| entry.entry_key.as_str())
+            .collect();
+        if self.entries.len() != self.counted_of_top_ups || keys.len() != self.entries.len() {
+            return Err(format!(
+                "the page shows {} different entries of {} and the journal has {} of top-ups there",
+                keys.len(),
+                self.entries.len(),
+                self.counted_of_top_ups
+            ));
+        }
+        Ok(EntriesPage {
+            watermark: watermark(&self.watermark)?,
+            until: self.until,
+            next: self.next,
+            read: self.read,
+            entries: self
+                .entries
+                .into_iter()
+                .map(EntryTold::entry)
+                .collect::<Result<Vec<_>, _>>()?,
+        })
+    }
+}
+
+fn told<T>(route: &str, reply: Result<Reply<T>, Unanswered>) -> Result<T, NotAnswered> {
+    let reply = reply.map_err(|unanswered| {
+        NotAnswered(format!(
+            "money-service did not answer {route}: {unanswered}"
+        ))
+    })?;
+    reply
+        .body
+        .filter(|_| reply.status.is_success())
+        .ok_or_else(|| {
+            NotAnswered(format!(
+                "money-service answered {route} with the status {}",
+                reply.status.as_u16()
+            ))
+        })
+}
+
+fn broken(route: &str) -> impl Fn(String) -> NotAnswered {
+    move |why| NotAnswered(format!("money-service answered {route} wrongly: {why}"))
+}
+
 const TOP_UP: &str = "/ledger/top-ups/{requestId}";
 const CREDIT: &str = "/ledger/top-ups/{requestId}/credit";
 
@@ -139,24 +393,51 @@ impl Ledger {
     }
 
     async fn page(&self, query: &[(&str, &str)]) -> Result<Page, NotAnswered> {
+        told(
+            TOP_UPS,
+            self.client
+                .get_with_query::<Page>(&self.base, TOP_UPS, &[], query)
+                .await,
+        )
+    }
+
+    pub async fn records(&self, request_ids: &[String]) -> Result<RecordsRead, NotAnswered> {
         let reply = self
             .client
-            .get_with_query::<Page>(&self.base, TOP_UPS, &[], query)
-            .await
-            .map_err(|unanswered| {
-                NotAnswered(format!(
-                    "money-service did not answer {TOP_UPS}: {unanswered}"
-                ))
-            })?;
-        reply
-            .body
-            .filter(|_| reply.status.is_success())
-            .ok_or_else(|| {
-                NotAnswered(format!(
-                    "money-service answered {TOP_UPS} with the status {}",
-                    reply.status.as_u16()
-                ))
-            })
+            .post::<_, RecordsTold>(
+                &self.base,
+                TOP_UP_RECORDS,
+                &[],
+                &RecordsAsked { request_ids },
+            )
+            .await;
+        told(TOP_UP_RECORDS, reply)?
+            .read(request_ids)
+            .map_err(broken(TOP_UP_RECORDS))
+    }
+
+    pub async fn entries_after(
+        &self,
+        after: Option<&str>,
+        until: Option<&str>,
+        size: usize,
+    ) -> Result<EntriesPage, NotAnswered> {
+        let counted = size.to_string();
+        let query: Vec<(&str, &str)> = [
+            ("size", Some(counted.as_str())),
+            ("after", after),
+            ("until", until),
+        ]
+        .into_iter()
+        .filter_map(|(name, value)| Some((name, value?)))
+        .collect();
+        let reply = self
+            .client
+            .get_with_query::<EntriesTold>(&self.base, TOP_UP_ENTRIES, &[], &query)
+            .await;
+        told(TOP_UP_ENTRIES, reply)?
+            .page(after, until, size)
+            .map_err(broken(TOP_UP_ENTRIES))
     }
 
     pub async fn top_ups(&self) -> Result<Vec<OnTheLedger>, NotAnswered> {
@@ -245,11 +526,6 @@ impl Ledger {
             .and_then(|body| body["error"].as_str().map(str::to_owned));
         let status = reply.status;
         match (status, error) {
-            (StatusCode::CONFLICT, Some(error)) if error == TOP_UPS_NOT_OPEN => {
-                Err(NotAnswered(format!(
-                    "money-service does not take the steps of a top-up yet and answered {route} with {TOP_UPS_NOT_OPEN}"
-                )))
-            }
             (StatusCode::INTERNAL_SERVER_ERROR, Some(error)) if error == ENTRY_NOT_POSTABLE => {
                 Ok(LedgerAnswer::Refused(error))
             }

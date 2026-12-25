@@ -10,7 +10,7 @@ The check that a refund or an adjustment does not take what a hold set aside loc
 
 ## Fix
 
-The refund of a payment locks the wallet of its payer first. Before a refund or an adjustment checks the holds, one function takes every balance row the entry writes in the order of their account type and owner, and creates a missing one before it takes the next. The check reads what it took. Decision [0180](../decisions/0180-money-service-takes-the-wallet-before-the-balance-rows-and-the-balance-rows-in-one-order.md) records the order. Six tests of `tests/lock_order.rs` of money-service failed before the change, the three that run commands at once with deadlocks PostgreSQL detected, and all passed six runs after it.
+The refund of a payment locks the wallet of its payer first. Before a refund or an adjustment checks the holds, one function takes every balance row the entry writes in the order of their account type and owner, and creates a missing one before it takes the next. The check reads what it took. Decision [0180](../decisions/archive/0.21.0/0180-money-service-takes-the-wallet-before-the-balance-rows-and-the-balance-rows-in-one-order.md) records the order. Six tests of `tests/lock_order.rs` of money-service failed before the change, the three that run commands at once with deadlocks PostgreSQL detected, and all passed six runs after it.
 
 ## Why the checks missed it
 

@@ -14,18 +14,13 @@ use jaypay_common::{
 use jaypay_common::{
     error::{JsonBody, Refusal, default_error},
     instant::text_in_millis,
-    paging::{self, Mark, QueuePage},
+    paging::{Mark, QueuePage},
     staff::{self, ReasonSent},
 };
 use serde::Serialize;
 use uuid::Uuid;
 
-use crate::application::{Applied, ClosedBy, Closing, Evidence, RegionTotalUseCases, Waiting};
-
-const MESSAGE_ID_INVALID: Refusal = Refusal {
-    error: "MESSAGE_ID_INVALID",
-    message: "A message id is a UUID.",
-};
+use crate::application::{ClosedBy, Closing, RegionTotalUseCases, Waiting};
 
 const RECHARGE_NOT_KEPT: Refusal = Refusal {
     error: "RECHARGE_NOT_KEPT",
@@ -51,7 +46,6 @@ pub fn routes<S: RegionTotalUseCases>(totals: Arc<S>) -> Router {
             "/money/query/recharges-waiting-for-address/{messageId}/close",
             post(close::<S>),
         )
-        .route("/money/query/messages/{messageId}", get(evidence_of::<S>))
         .with_state(totals)
 }
 
@@ -97,12 +91,6 @@ impl From<Waiting> for WaitingView {
 }
 
 #[derive(Serialize)]
-struct WaitingListView {
-    count: i64,
-    recharges: Vec<WaitingView>,
-}
-
-#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct WaitingPageView {
     recharges: Vec<WaitingView>,
@@ -115,16 +103,6 @@ async fn waiting<S: RegionTotalUseCases>(
     uri: Uri,
     Query(query): Query<Vec<(String, String)>>,
 ) -> Response {
-    if paging::sends_no_page(&query) {
-        return match totals.waiting().await {
-            Ok(list) => Json(WaitingListView {
-                count: list.count,
-                recharges: list.oldest.into_iter().map(WaitingView::from).collect(),
-            })
-            .into_response(),
-            Err(_) => default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path()),
-        };
-    }
     let page = match QueuePage::<Uuid>::asked(&query) {
         Ok(page) => page,
         Err(refused) => return *refused,
@@ -183,76 +161,6 @@ async fn close<S: RegionTotalUseCases>(
         Ok(Closing::Unknown) => RECHARGE_NOT_KEPT.answer(StatusCode::NOT_FOUND),
         Ok(Closing::NotWaiting) => RECHARGE_NOT_WAITING.answer(StatusCode::CONFLICT),
         Err(_) => default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path()),
-    }
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct EvidenceView {
-    message_id: String,
-    state: &'static str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    applied_at: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    added_to: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    closed_code: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    closed_reference: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    corroborated: Option<bool>,
-    parked: bool,
-}
-
-impl EvidenceView {
-    fn of(message_id: Uuid, evidence: Evidence) -> Self {
-        let mut view = Self {
-            message_id: message_id.to_string(),
-            state: "UNKNOWN",
-            applied_at: None,
-            added_to: None,
-            closed_code: None,
-            closed_reference: None,
-            corroborated: None,
-            parked: evidence.parked,
-        };
-        match evidence.applied {
-            Applied::Applied { at } => {
-                view.state = "APPLIED";
-                view.applied_at = Some(text_in_millis(at));
-            }
-            Applied::WaitingApplied { added_to } => {
-                view.state = "WAITING_APPLIED";
-                view.added_to = Some(added_to);
-            }
-            Applied::Waiting => view.state = "WAITING",
-            Applied::Closed {
-                code,
-                reference,
-                corroborated,
-            } => {
-                view.state = "CLOSED";
-                view.closed_code = Some(code);
-                view.closed_reference = reference;
-                view.corroborated = Some(corroborated);
-            }
-            Applied::Unknown => {}
-        }
-        view
-    }
-}
-
-async fn evidence_of<S: RegionTotalUseCases>(
-    State(totals): State<Arc<S>>,
-    Path(message_id): Path<String>,
-    uri: Uri,
-) -> Response {
-    let Ok(message_id) = Uuid::parse_str(&message_id) else {
-        return MESSAGE_ID_INVALID.answer(StatusCode::BAD_REQUEST);
-    };
-    match totals.evidence_of(message_id).await {
-        Ok(evidence) => Json(EvidenceView::of(message_id, evidence)).into_response(),
-        Err(_) => default_error(StatusCode::SERVICE_UNAVAILABLE, uri.path()),
     }
 }
 

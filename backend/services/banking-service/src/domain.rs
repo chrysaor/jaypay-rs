@@ -1,6 +1,15 @@
-use time::{Date, Month, OffsetDateTime, PrimitiveDateTime, Time};
+use std::collections::HashSet;
+
+use sha2::{Digest, Sha256};
+use time::{Date, Month, OffsetDateTime, PrimitiveDateTime, Time, UtcOffset};
 
 pub use jaypay_common::bank_ids::{LONGEST_REQUEST_ID, RECHARGE_PREFIX, REFUND_SUFFIX};
+
+mod disagreement;
+pub use disagreement::{
+    Disagreement, DisagreementKind, Held, IssuesInForce, OpenDisagreement, Said, SaidBy,
+    disagreement,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TransferStatus {
@@ -673,6 +682,8 @@ pub struct AccountChange {
     pub changed_at: OffsetDateTime,
 }
 
+pub const BANK: &str = "pretend-bank";
+pub const CURRENCY: &str = "KRW";
 pub const STATEMENT_SERVICE_REASON_CODE: &str = "BANK_STATEMENT";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -690,14 +701,149 @@ pub struct Statement {
     pub lines: Vec<StatementLine>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StatementControls {
+    pub account: String,
+    pub day: Date,
+    pub document: String,
+    pub sequence: i32,
+    pub line_count: i64,
+    pub credits: i128,
+    pub debits: i128,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StatementIssue {
+    pub day: Date,
+    pub sequence: i32,
+    pub document: String,
+    pub digest: [u8; 32],
+    pub closing_balance: i64,
+}
+
+fn digest_text(hash: &mut Sha256, value: &str) {
+    hash.update((value.len() as u64).to_be_bytes());
+    hash.update(value.as_bytes());
+}
+
+pub fn statement_digest(
+    source: &str,
+    currency: &str,
+    controls: &StatementControls,
+    statement: &Statement,
+) -> [u8; 32] {
+    let identity = |hash: &mut Sha256| {
+        digest_text(hash, &controls.account);
+        digest_text(hash, currency);
+        hash.update(controls.day.to_julian_day().to_be_bytes());
+        hash.update(controls.sequence.to_be_bytes());
+    };
+    let mut hash = Sha256::new();
+    hash.update(b"jaypay.statement.v1\0");
+    digest_text(&mut hash, source);
+    digest_text(&mut hash, &controls.document);
+    identity(&mut hash);
+    hash.update(controls.line_count.to_be_bytes());
+    hash.update(controls.credits.to_be_bytes());
+    hash.update(controls.debits.to_be_bytes());
+    identity(&mut hash);
+    hash.update(statement.opening_balance.to_be_bytes());
+    hash.update(statement.closing_balance.to_be_bytes());
+    let mut lines: Vec<_> = statement.lines.iter().collect();
+    lines.sort_unstable_by_key(|line| line.transaction_number);
+    for line in lines {
+        identity(&mut hash);
+        hash.update(line.transaction_number.to_be_bytes());
+        digest_text(&mut hash, &line.request_id);
+        hash.update(line.amount.to_be_bytes());
+        hash.update(line.booked_at.unix_timestamp_nanos().to_be_bytes());
+    }
+    hash.finalize().into()
+}
+
+impl StatementIssue {
+    pub fn of(controls: &StatementControls, statement: &Statement) -> Self {
+        Self {
+            day: controls.day,
+            sequence: controls.sequence,
+            document: controls.document.clone(),
+            digest: statement_digest(BANK, CURRENCY, controls, statement),
+            closing_balance: statement.closing_balance,
+        }
+    }
+}
+
+pub fn lists_each_day_once(issues: &[StatementIssue], from: Date, to: Date) -> bool {
+    let mut days = HashSet::new();
+    issues.iter().all(|issue| {
+        (from..=to).contains(&issue.day)
+            && days.insert(issue.day)
+            && issue.sequence > 0
+            && !issue.document.trim().is_empty()
+    })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ListedIssue {
+    pub issue: StatementIssue,
+    pub listed_at: OffsetDateTime,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StatementInForce {
+    pub revision: i32,
+    pub controls: StatementControls,
+    pub opening_balance: i64,
+    pub closing_balance: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LinesInForce {
+    NoStatement,
+    Replaced,
+    Lines(Vec<StatementLine>),
+}
+
 impl Statement {
+    fn balanced_totals(&self) -> Option<(i128, i128)> {
+        let mut numbers = HashSet::new();
+        let (mut credits, mut debits) = (0_i128, 0_i128);
+        for line in &self.lines {
+            if line.transaction_number <= 0 || !numbers.insert(line.transaction_number) {
+                return None;
+            }
+            let amount = i128::from(line.amount);
+            if amount > 0 {
+                credits = credits.checked_add(amount)?;
+            } else {
+                debits = debits.checked_sub(amount)?;
+            }
+        }
+        let closing = i128::from(self.opening_balance)
+            .checked_add(credits)?
+            .checked_sub(debits)?;
+        (closing == i128::from(self.closing_balance)).then_some((credits, debits))
+    }
+
     pub fn adds_up(&self) -> bool {
-        self.lines
-            .iter()
-            .try_fold(self.opening_balance, |balance, line| {
-                balance.checked_add(line.amount)
+        self.balanced_totals().is_some()
+    }
+
+    pub fn verified_by(&self, controls: &StatementControls, account: &str, day: Date) -> bool {
+        let Ok(seoul) = UtcOffset::from_hms(9, 0, 0) else {
+            return false;
+        };
+        controls.account == account
+            && controls.day == day
+            && !controls.document.trim().is_empty()
+            && controls.sequence > 0
+            && usize::try_from(controls.line_count) == Ok(self.lines.len())
+            && self.lines.iter().all(|line| {
+                line.booked_at
+                    .checked_to_offset(seoul)
+                    .is_some_and(|local| local.date() == day)
             })
-            == Some(self.closing_balance)
+            && self.balanced_totals() == Some((controls.credits, controls.debits))
     }
 
     pub fn same_as(&self, other: &Statement) -> bool {
@@ -1208,9 +1354,9 @@ mod tests {
         );
     }
 
-    fn line(amount: i64) -> StatementLine {
+    fn line(transaction_number: i64, amount: i64) -> StatementLine {
         StatementLine {
-            transaction_number: 1,
+            transaction_number,
             request_id: "r-1".to_owned(),
             amount,
             booked_at: OffsetDateTime::UNIX_EPOCH,
@@ -1226,9 +1372,9 @@ mod tests {
         };
 
         assert!(statement(1000, vec![]).adds_up());
-        assert!(statement(700, vec![line(200), line(-500)]).adds_up());
-        assert!(!statement(800, vec![line(200), line(-500)]).adds_up());
-        assert!(!statement(0, vec![line(i64::MAX)]).adds_up());
+        assert!(statement(700, vec![line(1, 200), line(2, -500)]).adds_up());
+        assert!(!statement(800, vec![line(1, 200), line(2, -500)]).adds_up());
+        assert!(!statement(0, vec![line(1, i64::MAX)]).adds_up());
     }
 
     fn at(day: &str, hour: u8, minute: u8) -> PrimitiveDateTime {

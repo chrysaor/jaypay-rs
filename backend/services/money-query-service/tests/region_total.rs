@@ -144,7 +144,7 @@ async fn a_recharge_membership_service_does_not_answer_for_in_time_is_kept_and_a
     assert_eq!(query.total_of(&payer).await, 0);
     assert_eq!(query.total_of(&next).await, 700);
     let waiting = query.waiting().await;
-    assert_eq!(waiting["count"], 1, "{waiting}");
+    assert_eq!(waiting["total"], 1, "{waiting}");
     let first = &waiting["recharges"][0];
     assert_eq!(first["messageId"], message_id.as_str(), "{waiting}");
     assert_eq!(first["membershipId"], payer.as_str(), "{waiting}");
@@ -165,7 +165,7 @@ async fn a_recharge_membership_service_does_not_answer_for_in_time_is_kept_and_a
     assert_eq!((again.added, again.still_waiting), (0, 0));
     assert_eq!(query.total_of(&payer).await, 3000);
     assert_eq!(query.daily(&payer).await.len(), 1);
-    assert_eq!(query.waiting().await["count"], 0);
+    assert_eq!(query.waiting().await["total"], 0);
     assert_eq!(
         query
             .text("SELECT added_to FROM recharge_waiting_for_address")
@@ -284,7 +284,7 @@ async fn a_recharge_already_in_the_total_is_not_kept_when_it_arrives_again_while
 
     query.send(&record).await;
 
-    assert_eq!(query.waiting().await["count"], 0);
+    assert_eq!(query.waiting().await["total"], 0);
     assert_eq!(query.total_of(&payer).await, 3000);
 }
 
@@ -534,11 +534,44 @@ async fn pages_the_recharges_waiting_for_an_address_oldest_first_after_a_mark_th
     assert_eq!(first["total"], 3, "{first}");
     assert_eq!(listed(&second), [same_time[1].clone()], "{second}");
     assert_eq!(second["nextAfter"], serde_json::Value::Null, "{second}");
-    assert_eq!(query.waiting().await["count"], 3);
+    assert_eq!(query.waiting().await["total"], 3);
     for refused in ["?size=0", "?after=x", "?size=2&size=3", "?before=1"] {
         let (code, body) = query.answer(&format!("{path}{refused}")).await;
         let body: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(code, StatusCode::BAD_REQUEST, "{refused} {body}");
         assert_eq!(body["error"], "INVALID_QUEUE_PAGE", "{refused} {body}");
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_without_a_page_gets_the_first_fifty_waiting_recharges_and_the_mark_of_the_next_page()
+ {
+    let query = MoneyQuery::start().await;
+    let unknown = member();
+    query.membership.unknown(&unknown);
+    for _ in 0..51 {
+        query
+            .send(&with_id(
+                &Uuid::new_v4().to_string(),
+                &unknown,
+                1000,
+                OffsetDateTime::now_utc(),
+            ))
+            .await;
+    }
+
+    let first = query.waiting().await;
+    let mark = first["nextAfter"].as_str().unwrap();
+    let (_, second) = query
+        .answer(&format!(
+            "/money/query/recharges-waiting-for-address?after={mark}"
+        ))
+        .await;
+    let second: serde_json::Value = serde_json::from_str(&second).unwrap();
+
+    assert_eq!(first["recharges"].as_array().unwrap().len(), 50);
+    assert_eq!(first["total"], 51, "{first}");
+    assert!(first.get("count").is_none(), "{first}");
+    assert_eq!(second["recharges"].as_array().unwrap().len(), 1);
+    assert_eq!(second["nextAfter"], serde_json::Value::Null, "{second}");
 }

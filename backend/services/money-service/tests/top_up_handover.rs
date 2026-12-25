@@ -2,7 +2,10 @@ mod support;
 
 use reqwest::StatusCode;
 use serde_json::{Value, json};
-use support::{Money, TEST_TIMEOUT, banking::Banking, change_body, new_member, new_request_id};
+use support::{
+    Money, new_member, new_request_id,
+    old_top_ups::{closed_and_not_retired, never_retired},
+};
 
 const CALLER: &str = "wallet-service";
 
@@ -59,63 +62,9 @@ fn ids(page: &Value) -> Vec<&str> {
 }
 
 #[tokio::test]
-async fn after_the_handover_a_new_top_up_is_refused_and_a_repeat_answers_the_one_that_was_started()
-{
-    let money = Money::start_after_the_handover().await;
-    let member = new_member();
-    let started = change(
-        &money,
-        &member,
-        &format!("started-{}", new_request_id()),
-        "INCREASE",
-        "PENDING",
-    )
-    .await;
-
-    let new = new_request_id();
-    let (status, refused) = money
-        .post_json("/money/increase-eda", &change_body(&new, &member, "1000"))
-        .await;
-    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
-    assert_eq!(refused["error"], "TOP_UPS_MOVED", "{refused}");
-    let recorded: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM wallet_change WHERE request_id = $1")
-            .bind(&new)
-            .fetch_one(money.database.pool())
-            .await
-            .unwrap();
-    assert_eq!(recorded, 0);
-    let sagas: i64 = sqlx::query_scalar("SELECT count(*) FROM outlast_saga WHERE id = $1")
-        .bind(&new)
-        .fetch_one(money.database.pool())
-        .await
-        .unwrap();
-    assert_eq!(sagas, 0);
-
-    let (status, repeated) = money
-        .post_json(
-            "/money/increase-eda",
-            &change_body(&started, &member, "1000"),
-        )
-        .await;
-    assert_eq!(status, StatusCode::OK, "{repeated}");
-    assert_eq!(repeated["moneyChangingRequestId"], started.as_str());
-    assert_eq!(repeated["moneyChangingResultStatus"], 0);
-
-    let (status, reused) = money
-        .post_json(
-            "/money/increase-eda",
-            &change_body(&started, &member, "1001"),
-        )
-        .await;
-    assert_eq!(status, StatusCode::CONFLICT, "{reused}");
-    assert_eq!(reused["error"], "REQUEST_ID_REUSED", "{reused}");
-}
-
-#[tokio::test]
 async fn the_old_top_ups_are_the_listed_top_ups_that_wallet_service_did_not_open_in_the_order_of_their_ids()
  {
-    let money = Money::start_after_the_handover().await;
+    let money = closed_and_not_retired().await;
     let (member, other) = (new_member(), new_member());
     let run = new_request_id();
     let done = change(
@@ -209,7 +158,7 @@ async fn the_old_top_ups_are_the_listed_top_ups_that_wallet_service_did_not_open
 
 #[tokio::test]
 async fn only_wallet_service_reads_the_old_top_ups_and_a_page_it_cannot_read_is_refused() {
-    let money = Money::start_after_the_handover().await;
+    let money = closed_and_not_retired().await;
 
     let (status, unnamed) = old_top_ups(&money, None, "").await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{unnamed}");
@@ -226,7 +175,7 @@ async fn only_wallet_service_reads_the_old_top_ups_and_a_page_it_cannot_read_is_
 
 #[tokio::test]
 async fn before_the_handover_the_old_top_ups_say_that_money_service_still_starts_top_ups() {
-    let money = Money::start().await;
+    let money = never_retired().await;
 
     let (status, page) = old_top_ups(&money, Some(CALLER), "").await;
 
@@ -237,7 +186,7 @@ async fn before_the_handover_the_old_top_ups_say_that_money_service_still_starts
 #[tokio::test]
 async fn a_request_id_any_change_of_money_service_used_is_taken_and_one_wallet_service_opened_is_not()
  {
-    let money = Money::start_after_the_handover().await;
+    let money = closed_and_not_retired().await;
     let member = new_member();
     let run = new_request_id();
     let top_up = change(&money, &member, &format!("a-{run}"), "INCREASE", "FAILED").await;
@@ -297,7 +246,7 @@ async fn a_request_id_any_change_of_money_service_used_is_taken_and_one_wallet_s
 
 #[tokio::test]
 async fn the_old_top_ups_of_one_member_are_read_by_themselves_a_page_at_a_time() {
-    let money = Money::start_after_the_handover().await;
+    let money = closed_and_not_retired().await;
     let (member, other) = (new_member(), new_member());
     let run = new_request_id();
     let first = change(
@@ -351,7 +300,7 @@ async fn the_old_top_ups_of_one_member_are_read_by_themselves_a_page_at_a_time()
 
 #[tokio::test]
 async fn an_old_top_up_is_in_review_only_while_a_review_of_money_service_can_settle_it() {
-    let money = Money::start_after_the_handover().await;
+    let money = closed_and_not_retired().await;
     let member = new_member();
     let run = new_request_id();
     let in_review = change(
@@ -422,7 +371,7 @@ async fn drain_now(money: &Money) -> Value {
 
 #[tokio::test]
 async fn the_page_tells_from_one_snapshot_what_money_service_has_left_of_its_top_ups() {
-    let money = Money::start().await;
+    let money = never_retired().await;
     let member = money.member_with_balance(0).await;
 
     assert_eq!(drain_now(&money).await, drain(json!({}), true));
@@ -495,7 +444,7 @@ struct Left {
 
 #[tokio::test]
 async fn each_kind_of_work_left_of_an_old_top_up_keeps_money_service_from_being_drained() {
-    let money = Money::start_after_the_handover().await;
+    let money = closed_and_not_retired().await;
     let member = new_member();
     change(&money, &member, "legacy-settled", "INCREASE", "SUCCEEDED").await;
     assert_eq!(drain_now(&money).await, drain(json!({}), false));
@@ -626,7 +575,7 @@ async fn each_kind_of_work_left_of_an_old_top_up_keeps_money_service_from_being_
 
 #[tokio::test]
 async fn a_refund_the_bank_did_not_answer_is_counted_only_while_its_review_is_open() {
-    let money = Money::start_after_the_handover().await;
+    let money = closed_and_not_retired().await;
     let member = new_member();
     change(&money, &member, "legacy-settled", "INCREASE", "SUCCEEDED").await;
     change(
@@ -673,7 +622,7 @@ async fn a_refund_the_bank_did_not_answer_is_counted_only_while_its_review_is_op
 
 #[tokio::test]
 async fn only_the_first_and_the_last_page_of_every_old_top_up_tell_what_is_left() {
-    let money = Money::start_after_the_handover().await;
+    let money = closed_and_not_retired().await;
     let member = new_member();
     for request_id in ["legacy-1", "legacy-2", "legacy-3"] {
         change(&money, &member, request_id, "INCREASE", "SUCCEEDED").await;
@@ -706,7 +655,7 @@ async fn only_the_first_and_the_last_page_of_every_old_top_up_tell_what_is_left(
 #[tokio::test]
 async fn the_facts_and_notices_of_today_and_the_top_ups_wallet_service_opened_do_not_keep_money_service_from_being_drained()
  {
-    let money = Money::start_after_the_handover().await;
+    let money = closed_and_not_retired().await;
     for sql in [
         "INSERT INTO outlast_outbox (message_id, key, kind, payload) VALUES (gen_random_uuid(), 'entry', 'ledger-entry-posted', '{}')",
         "INSERT INTO outlast_event (event_id, stream_kind, stream_id, version, event_type, payload, metadata) \
@@ -715,12 +664,15 @@ async fn the_facts_and_notices_of_today_and_the_top_ups_wallet_service_opened_do
          VALUES ('of-wallet-pending', 1, 'INCREASE', 1000, 'PENDING', now(), NULL), \
                 ('of-wallet-held', 1, 'INCREASE', 1000, 'CHARGE_REFUSED_BUT_MOVED', now(), now()), \
                 ('of-wallet-voided', 1, 'INCREASE', 1000, 'VOIDED', now(), NULL), \
-                ('remittance-1-credit', 1, 'INCREASE', 1000, 'PENDING', now(), NULL), \
+                ('remittance-1-credit', 1, 'INCREASE', 1000, 'SUCCEEDED', now(), NULL), \
                 ('legacy-failed', 1, 'INCREASE', 1000, 'FAILED', now(), NULL)",
         "INSERT INTO ledger_top_up_opened (request_id, opened_by) VALUES ('of-wallet-pending', 'wallet-service'), ('of-wallet-held', 'wallet-service'), ('of-wallet-voided', 'wallet-service')",
         "INSERT INTO ledger_entry (entry_key, recorded_at) VALUES ('held:of-wallet-held', now()); \
          INSERT INTO ledger_line (entry_key, account_type, account_owner, amount) \
          VALUES ('held:of-wallet-held', 'BANK', '', 1000), ('held:of-wallet-held', 'RECHARGE_SUSPENSE', 'of-wallet-held', -1000)",
+        "INSERT INTO ledger_entry (entry_key, recorded_at) VALUES ('held:of-wallet-voided', now()); \
+         INSERT INTO ledger_line (entry_key, account_type, account_owner, amount) \
+         VALUES ('held:of-wallet-voided', 'BANK', '', 1000), ('held:of-wallet-voided', 'RECHARGE_SUSPENSE', 'of-wallet-voided', -1000)",
         "INSERT INTO outlast_saga (kind, id, state, version, ended_at) VALUES ('recharge', 'legacy-failed', '\"Failed\"', 1, now())",
         "INSERT INTO wallet_recharged_set_aside (message_id, request_id, membership_id, payload, attempts, sent_again_at) \
          VALUES (gen_random_uuid(), 'legacy-failed', '1', '{}', 3, now())",
@@ -734,30 +686,4 @@ async fn the_facts_and_notices_of_today_and_the_top_ups_wallet_service_opened_do
 
     assert_eq!(left, drain(json!({}), false));
     assert_eq!(left["drained"], true);
-}
-
-#[tokio::test]
-async fn a_top_up_money_service_starts_is_counted_by_the_kinds_its_workers_take() {
-    let banking = Banking::default();
-    let money = Money::start_recharging(&banking, TEST_TIMEOUT).await;
-    let member = money.member_with_balance(0).await;
-    let (status, body) = money
-        .post_json(
-            "/money/increase-eda",
-            &change_body(&new_request_id(), &member, "700"),
-        )
-        .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    let (messages, deadlines): (i64, i64) = sqlx::query_as(
-        "SELECT (SELECT count(*) FROM outlast_outbox), (SELECT count(*) FROM outlast_deadline)",
-    )
-    .fetch_one(money.database.pool())
-    .await
-    .unwrap();
-    assert_eq!((messages, deadlines), (1, 1));
-
-    assert_eq!(
-        drain_now(&money).await,
-        drain(json!({"running": 1, "messages": 1, "deadlines": 1}), true)
-    );
 }

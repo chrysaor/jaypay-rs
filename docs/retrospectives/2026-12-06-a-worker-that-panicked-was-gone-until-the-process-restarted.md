@@ -10,7 +10,7 @@
 
 ## Fix
 
-`Dispatcher::run` and `DeadlineWorker::run` catch the panic, count it and retry the row like one that failed, and money-service starts a worker again when it ends and serves `jaypay_worker_panics_total` with the alert `WorkerPanicked`, decision [0059](../decisions/archive/0051-0100/0059-a-worker-outlives-a-panic-and-counts-it.md). Before the change the two new tests failed with `timed out waiting for the dispatcher to send the other key` and `timed out waiting for the worker to run the next deadline`.
+`Dispatcher::run` and `DeadlineWorker::run` catch the panic, count it and retry the row like one that failed, and money-service starts a worker again when it ends and serves `jaypay_worker_panics_total` with the alert `WorkerPanicked`, decision [0059](../decisions/archive/0.14.0/0059-a-worker-outlives-a-panic-and-counts-it.md). Before the change the two new tests failed with `timed out waiting for the dispatcher to send the other key` and `timed out waiting for the worker to run the next deadline`.
 
 ## Why the checks missed it
 

@@ -97,12 +97,17 @@ async fn an_empty_database_gets_the_tables_the_service_uses_and_no_others() {
             "bank_balance_revision_work",
             "bank_balance_sum_verification",
             "bank_claim",
-            "durably_deadline",
-            "durably_event",
-            "durably_inbox",
-            "durably_outbox",
-            "durably_saga",
+            "cash_allocation",
+            "cash_allocation_bank",
+            "cash_bridge_result",
+            "cash_genesis",
+            "cash_internal_pair",
+            "cash_item",
+            "cash_pass",
+            "cash_statement_pin",
+            "cash_statement_taken",
             "entry_not_posted",
+            "expected_cash_movement",
             "ledger_adjustment",
             "ledger_adjustment_request",
             "ledger_command",
@@ -124,11 +129,17 @@ async fn an_empty_database_gets_the_tables_the_service_uses_and_no_others() {
             "payment_refund",
             "payout_block",
             "payout_block_event",
+            "payout_budget_limit",
+            "payout_cancellation",
             "payout_control",
             "payout_control_activation",
             "payout_control_command",
+            "payout_evidence_hold",
+            "payout_movement",
             "payout_obligation",
             "payout_obligation_unproven",
+            "payout_reservation",
+            "payout_return",
             "refund_line_authority",
             "refund_line_unproven",
             "review_action",
@@ -141,4 +152,65 @@ async fn an_empty_database_gets_the_tables_the_service_uses_and_no_others() {
             "wallet_reserved_recount",
         ]
     );
+}
+
+const BEFORE_THE_ITEMS_WERE_KEYED: i64 = 79;
+const ITEMS_OF_BEFORE: &str = "\
+SET session_replication_role = replica; \
+INSERT INTO wallet_change (request_id, membership_id, change_type, status, amount, refunded_request_id, \
+  requested_at) \
+VALUES ('refund-41', 7, 'INCREASE', 'SUCCEEDED', 500, 'remittance-41-decrease', now()), \
+  ('refund-w', 7, 'INCREASE', 'SUCCEEDED', 500, 'withdrawal-w', now()); \
+INSERT INTO ledger_entry (entry_key, recorded_at) \
+SELECT entry_key, now() FROM unnest(ARRAY['held:a', 'a-released', 'a', 'remittance-41-decrease', \
+  'remittance-41-increase', 'refund-41', 'refund-w', 'payout:12', 'held:b']) AS entry_key; \
+INSERT INTO ledger_line (entry_key, account_type, account_owner, amount, currency) \
+SELECT entry_key, 'BANK', '', 500, 'KRW' FROM ledger_entry \
+  WHERE entry_key NOT LIKE 'opening:%'; \
+INSERT INTO ledger_line (entry_key, account_type, account_owner, amount, currency) \
+VALUES ('held:a', 'RECHARGE_SUSPENSE', 'a', -500, 'KRW'), \
+  ('a-released', 'RECHARGE_SUSPENSE', 'a', -500, 'KRW'), \
+  ('held:b', 'RECHARGE_SUSPENSE', '', -500, 'KRW'); \
+INSERT INTO cash_item (account, currency, side, line_id, entry_key, request_id, amount, occurred_at, \
+  first_day, state) \
+SELECT 'settlement', 'KRW', 'LEDGER', line_id, entry_key, 'asked', amount, now(), '2026-01-11', 'UNMATCHED' \
+FROM ledger_line WHERE account_type = 'BANK' AND entry_key NOT LIKE 'opening:%'; \
+INSERT INTO cash_item (account, currency, side, transaction_number, statement_day, statement_revision, \
+  request_id, amount, occurred_at, first_day, state) \
+SELECT 'settlement', 'KRW', 'BANK', number, '2026-01-11', 1, request_id, 500, now(), '2026-01-11', 'UNMATCHED' \
+FROM unnest(ARRAY['recharge-x', 'recharge-x-refund', 'recharge-', 'recharge--refund', 'payout-12']) \
+  WITH ORDINALITY AS line (request_id, number); \
+SET session_replication_role = origin";
+
+#[tokio::test]
+async fn the_items_kept_before_they_were_keyed_stay_as_they_were() {
+    let postgres = Postgres::start_unmigrated().await;
+    let mut owner = <sqlx::PgConnection as sqlx::Connection>::connect(&postgres.owner_url)
+        .await
+        .unwrap();
+    migrations()
+        .run_to(BEFORE_THE_ITEMS_WERE_KEYED, &mut owner)
+        .await
+        .unwrap();
+    sqlx::raw_sql(ITEMS_OF_BEFORE)
+        .execute(&mut owner)
+        .await
+        .unwrap();
+
+    migrations().run(&mut owner).await.unwrap();
+
+    let keyed: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM cash_item WHERE pair_key IS NOT NULL")
+            .fetch_one(&mut owner)
+            .await
+            .unwrap();
+    assert_eq!(keyed, 0);
+    let unproven: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM pg_constraint WHERE NOT convalidated \
+         AND conrelid IN ('cash_item'::regclass, 'cash_internal_pair'::regclass)",
+    )
+    .fetch_one(&mut owner)
+    .await
+    .unwrap();
+    assert_eq!(unproven, 0);
 }

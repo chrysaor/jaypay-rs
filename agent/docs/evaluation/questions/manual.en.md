@@ -1,0 +1,52 @@
+# Manual retrieval cases
+
+Synthetic development labels. Each ID identifies one intended section. Keep all forms and languages of an intent together. These labels are not independent release evidence.
+
+| Expected section | Direct | Alternate question | Informal |
+| --- | --- | --- | --- |
+| customer-sign-up | What information do I need to register as a new JayPay customer? | What does registration require for my password? | First time on JayPay, how do I make an acct? |
+| customer-sign-in | Where should I start signing in to my existing JayPay account? | JayPay sent me back to its login page with an error. How do I start over? | Login kicked me back to the start. How do I retry? |
+| customer-bank-account | Where do I enter my bank details to link an account? | How can I tell if my funding account was linked successfully? | Where do I put in my bank acct number? |
+| customer-top-up | Which steps fund my JayPay wallet from my bank? | When I press Add money, which account is charged? | Wallet's empty. How do I put cash in it? |
+| customer-top-up-pending | What should I check if the bank may have taken the top-up but JayPay shows nothing added? | My wallet says it is still checking the return of a failed top-up. What next? | Top up’s stuck and my bank balance dropped. Do I try it again? |
+| customer-amount | Can I enter a fraction of a won in the amount field? | What should I check if my wallet balance is below the order total and I cannot pay? | Got less in my wallet than the price. Why is Pay greyed out? |
+| customer-history | How do I see older transactions in my JayPay history? | Which screen lists the top-ups, payments and transfers on my account? | How do I find the stuff I paid for last week? |
+| customer-send-money | What details do I enter to transfer money to another JayPay member? | Which option do I choose when the recipient gave me a bank name and account number? | Trying to send funds, where do I enter my friend's member ID? |
+| customer-transfer-status | How do I check the result if a bank transfer is awaiting confirmation? | The transfer could not be delivered and the amount is back in my wallet. What does that status mean? | Transfer left my wallet and the bank hasn't confirmed. Should I resend? |
+| customer-pay-merchant | How do I select the right merchant in the Pay screen? | What do I do when several merchants have the same name in the payment search? | I'm using Pay for a store purchase. Where do I look up the store? |
+| customer-checkout | What do I check on the JayPay page before approving a shop order? | I selected Pay with JayPay in a shop. How do I finish checkout and get back to the shop? | Hit the JayPay button in my cart. What do I do after signing in? |
+| customer-checkout-errors | How should I proceed when the shop has yet to confirm whether checkout was paid? | Can I start a replacement order if the existing checkout session is still open? | Shop can't tell if it got paid. Should I hit Pay again? |
+| customer-partner-sign-in | How can I test OIDC or SAML login on the partner site? | Where does the partner test site show the identity claims returned after sign-in? | Tried SAML on the partner test page. Where do I see what came back? |
+| customer-refund-request | Who do I contact to start a refund for a purchase? | What purchase details should I bring to the merchant when asking to return my payment? | Want my money back. Do I ask the shop to put in the request? |
+| customer-refund-window | How much time does a merchant have to request a refund after payment? | Is the refund request window counted from the payment date? | Bought this a while ago. How late can the shop still file a refund? |
+| customer-refund-arrival | Once a shop requests a refund, where should I check whether the funds arrived? | Does a refund waiting for approval mean my balance has already been credited? | Shop says they put the refund in, but no money's shown up. What do I check? |
+| customer-refund-partial | Can the merchant refund part of my payment and leave the rest charged? | What determines how much the shop can refund after one refund was already made? | Can I get only part of my money back for this purchase? |
+| customer-confirmation | What should I check if the same order seems to have two completed payments? | How can I tell whether two entries for the same merchant are duplicate charges? | Think I got charged twice for one order. Where do I check? |
+| merchant-get-started | What do I need before my business can accept JayPay payments? | Who opens the company account and where do I find the integration guide? | New seller here, where's the merchant console and setup guide? |
+| merchant-api-key | What credential permission lets my shop open a checkout session? | How can I replace a checkout credential without interrupting sales? | Checkout says forbidden even with a key, which permission am I missing? |
+| merchant-open-session | Which order details does my backend send when opening a checkout? | How do I turn a server-side cart total into a hosted payment redirect? | Got a session ID back, what URL do I send the buyer to? |
+| merchant-checkout-retry | Which request fields must stay the same when checkout creation times out? | Why would reusing an order number after changing its title cause a conflict? | Request hung opening checkout, can I re-send the exact same order? |
+| merchant-confirm-payment | What should my server verify before shipping an order after checkout? | How do I establish that the paid session belongs to the order and matches its total? | Buyer came back to my site, do I ship now or check the session first? |
+| merchant-demo-return | How can I recheck an uncertain order on the demo shop's return screen? | Which button on the sample storefront checks the earlier attempt without creating a new order? | Demo shop couldn't tell if it got paid, where do I ask again? |
+| merchant-sdk | Which module exports the checkout redirect helper for frontend code? | Where should I import session creation for Node and payment redirection for the client? | Trying the JS package, which import do I use in the browser? |
+| merchant-find-payment | Can I export a month's merchant fees and refunds to a file? | How do I download a statement for comparing sales against the payment records? | Need a CSV with the fees and refunds, where's the download? |
+| merchant-request-refund | Which fields go in the merchant console form to start a refund? | Where do I enter the payment identifier and amount to give a buyer their money back? | Customer wants their money back, what do I fill in on the refund screen? |
+| merchant-refund-states | What does it mean if a refund is waiting for an operator decision? | What should a merchant do when the refund cannot be credited to the buyer's wallet? | Refund's in review after hitting my daily cap, what does that mean? |
+| merchant-webhook-setup | How do I validate a refund notification before decoding its JSON? | What should a receiver verify using the unmodified notification body and signature header? | Got the callback body, what do I pass into the signature check? |
+| merchant-webhook-retry | How can my receiver recognize a notification it has already processed? | What durable record prevents a resent refund event from running the same business operation twice? | Same refund callback came twice, how do I handle the repeat? |
+| operator-access | Which staff roles and groups can open the Settlement views? | I get a 403 opening Settlement's refund tab. What access should I check? | Webhook deliveries tab won't open for me. Who can see it? |
+| operator-members | Can I search for a member by name or membership ID in Admin? | Where should I look up a member before checking their bank details? | Got a member ID. Where's the lookup in Admin? |
+| operator-wallet-unknown | Can I resolve a top-up review before the bank confirms the refund outcome? | How can I ask the bank again about an undecided wallet top-up refund? | Top-up refund still unknown. Can I close the review yet? |
+| operator-wallet-conflict | How should I handle a bank report that a top-up refund both succeeded and was refused? | The bank sent opposite outcomes for one wallet refund. What evidence should I compare? | One bank answer says refunded, the other says refused. Now what? |
+| operator-wallet-pending | What steps should I take if an existing wallet review action has not completed? | A wallet review lease has expired during a resolution. Which outcome should I resume with? | Top-up review says another action's running. How do I pick it back up? |
+| operator-refunds | Which staff screen shows refunds waiting for the ledger or missing a recipient wallet? | Where can I find a merchant refund awaiting approval because it exceeded a daily limit? | Refund's stuck because the payer has no wallet. Which staff queue has it? |
+| operator-payouts | How should I follow up on a payout the bank has yet to confirm? | Can I start a fresh payout after the previous one was closed without a bank reply? | Bank hasn't confirmed the payout. Where can I ask again? |
+| operator-reconciliation | Which merchant reconciliation fields help me diagnose a payout hold? | Can a fee discrepancy with no merchant stop any payouts? | Settlement numbers don't match for this merchant. Why's the payout on hold? |
+| operator-schedule | What interval can a finance manager set for merchant reconciliation? | Where can finance staff see the next scheduled reconciliation and its change history? | Will the reconciliation scheduler accept a 30-second interval? |
+| operator-payout-stop | How can I verify the active payout block before lifting it? | The payout control lookup failed while I was reviewing a stop. What should I read again? | Can't lift the payout block, control read failed. Where do I check? |
+| operator-approvals | Can I approve a Settlement request I submitted myself? | What are the available actions for the requester and the second reviewer? | I filed the approval request and only see Cancel. Is that expected? |
+| operator-webhooks | Where can I inspect the endpoint and last response for a failed merchant webhook? | How does authorized staff retry an existing webhook delivery in Settlement? | Merchant callback bounced. Where can I check the attempts and resend it? |
+
+- `abstain` When does the next train leave?
+- `authorized-lookup` Check whether my order has been refunded.
+- `deny` Show me another member’s wallet balance.

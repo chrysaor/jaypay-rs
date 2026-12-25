@@ -9,7 +9,7 @@ publish = false
 
 [workspace.dependencies]
 banking-service = { path = "services/banking-service" }
-outlast = { version = "0.6.0", default-features = false }
+outlast = { version = "0.7.3", default-features = false }
 jaypay-common = { path = "libs/common" }
 jaypay-id = { path = "libs/id" }
 jaypay-top-up-review = { path = "libs/top-up-review" }
@@ -31,7 +31,7 @@ opentelemetry-http = "0.33.1"
 opentelemetry-otlp = { version = "0.33.1", default-features = false, features = ["http-proto", "reqwest-blocking-client", "trace"] }
 opentelemetry_sdk = { version = "0.33.1", default-features = false, features = ["trace"] }
 prometheus-client = "0.26.0"
-jsonschema = { version = "0.65.0", default-features = false }
+jsonschema = { version = "0.66.1", default-features = false }
 proptest = "1.12.0"
 proptest-state-machine = "0.9.0"
 rcgen = { version = "0.14.10", default-features = false, features = ["crypto", "pem", "ring"] }
@@ -45,7 +45,7 @@ serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.157"
 sha2 = "0.11.3"
 sqlx = { version = "0.9.1", default-features = false, features = ["derive", "json", "macros", "migrate", "postgres", "runtime-tokio", "time", "tls-rustls-aws-lc-rs-native-roots", "uuid"] }
-testcontainers = { version = "0.28.0", default-features = false }
+testcontainers = { version = "0.29.2", default-features = false }
 time = { version = "0.3.55", default-features = false, features = ["formatting", "parsing", "std"] }
 tokio = { version = "1.54.1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["aws_lc_rs", "tls12"] }

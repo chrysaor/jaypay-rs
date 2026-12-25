@@ -34,7 +34,7 @@ flowchart TB
 | Kafka がレコードを再送するか、読めないレコードを送る | Verified | 二つの読み手の `tests/kafka.rs` |
 | 銀行の障害を混ぜたトラフィックの下のスタック全体 | Partial | `make traffic` がお金を確認します。人が始め、これを実行する workflow はありません |
 | 二つのトランザクションがデッドロックする | Partial | 数えて応答します。money-service の `tests/lock_order.rs` がウォレットと残高行のロックの順序を確認し、それ以外のロックの順序を確認するものはありません |
-| 停止、解除、銀行への二度目の試行の各段階がどの順序でも来る | Partial | `models` ステップがモデル五つの 29 ケースを検査します。[テスト](../../testing.md#models) を見ます。モデルはコードとは別で、コードのテストは [#729](https://github.com/chrysaor/jaypay-rs/issues/729)、[#730](https://github.com/chrysaor/jaypay-rs/issues/730)、[#731](https://github.com/chrysaor/jaypay-rs/issues/731) で加えます |
+| 停止、解除、銀行への二度目の試行の各段階がどの順序でも来る | Partial | `models` ステップは[テスト](../../testing.md#models)に記載した精算ルールを検証します。モデルはコードとは別で、コードのテストは [#729](https://github.com/chrysaor/jaypay-rs/issues/729)、[#730](https://github.com/chrysaor/jaypay-rs/issues/730)、[#731](https://github.com/chrysaor/jaypay-rs/issues/731) で加えます |
 | スタックを遅くし、再起動と飛ぶ時計を混ぜて動かす | Planned | [#344](https://github.com/chrysaor/jaypay-rs/issues/344) |
 | サイトがブラウザーで動く | Planned | [#343](https://github.com/chrysaor/jaypay-rs/issues/343) |
 | PostgreSQL がフェイルオーバーするか、ボリュームを失う | Not Implemented | [#240](https://github.com/chrysaor/jaypay-rs/issues/240) が訓練を計画しています |
@@ -52,11 +52,11 @@ flowchart TB
 
 | リリース | 変更 | 記録 |
 | --- | --- | --- |
-| 0.11.0 | cargo-deny が gate で動く | [0021](../../decisions/archive/0001-0050/0021-cargo-deny-checks-the-rust-dependencies.md) |
-| 0.16.0 | 検査が変わりうるときに CI が gate の selftest を実行 | [0105](../../decisions/0105-ci-runs-the-self-test-when-the-checks-can-change-and-the-backend-tests-in-three-jobs.md) |
-| 0.16.0 | イベントのスキーマがファイルになり、gate がコードと突き合わせる | [0109](../../decisions/0109-the-schemas-of-the-events-are-files-in-the-repository-and-no-registry-server-runs.md) |
-| 0.17.0 | 元帳が出した事実の配達をイベント id で確認 | [0116](../../decisions/0116-the-delivery-of-the-facts-of-the-ledger-is-checked-by-the-ids-of-the-events-not-by-their-count.md) |
-| 0.19.0 (unreleased) | テストが Java のリリースなしに、各サービスを自分の基準で記述 | [#410](https://github.com/chrysaor/jaypay-rs/issues/410) |
+| 0.11.0 | cargo-deny が gate で動く | [0021](../../decisions/archive/0.11.0/0021-cargo-deny-checks-the-rust-dependencies.md) |
+| 0.16.0 | 検査が変わりうるときに CI が gate の selftest を実行 | [0105](../../decisions/archive/0.16.0/0105-ci-runs-the-self-test-when-the-checks-can-change-and-the-backend-tests-in-three-jobs.md) |
+| 0.16.0 | イベントのスキーマがファイルになり、gate がコードと突き合わせる | [0109](../../decisions/archive/0.16.0/0109-the-schemas-of-the-events-are-files-in-the-repository-and-no-registry-server-runs.md) |
+| 0.17.0 | 元帳が出した事実の配達をイベント id で確認 | [0116](../../decisions/archive/0.17.0/0116-the-delivery-of-the-facts-of-the-ledger-is-checked-by-the-ids-of-the-events-not-by-their-count.md) |
+| 0.19.0 | テストが Java のリリースなしに、各サービスを自分の基準で記述 | [#410](https://github.com/chrysaor/jaypay-rs/issues/410) |
 
 バグが gate を通り抜けた後に加えたテストは、[振り返り](../../retrospectives/README.md)に書かれています。
 

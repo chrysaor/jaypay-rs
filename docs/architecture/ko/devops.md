@@ -35,14 +35,14 @@ flowchart LR
 | 능력 | 상태 | 근거와 범위 |
 | --- | --- | --- |
 | CI와 개발자 컴퓨터가 같은 gate를 실행한다 | Implemented | `ci.yml`이 모든 단계로 `make verify`를 부르고, 개발자 컴퓨터는 같은 target을 영향받는 crate의 백엔드 테스트로 실행합니다 |
-| gate가 잡는다고 한 것을 실제로 잡는다 | Verified | `make verify-selftest`가 검사마다 결함을 심어 보고, 검사가 바뀔 수 있을 때 CI가 이를 실행합니다. [0105](../../decisions/0105-ci-runs-the-self-test-when-the-checks-can-change-and-the-backend-tests-in-three-jobs.md) |
+| gate가 잡는다고 한 것을 실제로 잡는다 | Verified | `make verify-selftest`가 검사마다 결함을 심어 보고, 검사가 바뀔 수 있을 때 CI가 이를 실행합니다. [0105](../../decisions/archive/0.16.0/0105-ci-runs-the-self-test-when-the-checks-can-change-and-the-backend-tests-in-three-jobs.md) |
 | 릴리스는 검사를 거친 그 후보다 | Implemented | `scripts/release/release_candidate.py`와 그 테스트. workflow 자체는 릴리스 브랜치에서만 돌아서, 고친 내용은 다음 릴리스 때 처음 실행됩니다 |
-| 이미지가 자신을 빌드한 workflow와 commit을 밝힌다 | Implemented | 이미지마다 증명이 붙습니다. 증명 없는 후보는 태그가, 증명 없는 digest는 `make deploy-dev`와 `make promote-prod`가 거절합니다. [0133](../../decisions/0133-an-image-carries-its-provenance-and-two-sboms-and-a-tag-checks-the-provenance.md). 첫 실행은 0.19.0의 후보입니다 |
-| 이미지가 안에 든 것의 목록을 갖고 있다 | Implemented | 플랫폼마다 목록 두 가지(CycloneDX와 SPDX)를 digest에 증명으로 붙입니다. [0133](../../decisions/0133-an-image-carries-its-provenance-and-two-sboms-and-a-tag-checks-the-provenance.md). 첫 실행은 0.19.0의 후보입니다 |
-| 유효한 증명이 없는 이미지를 클러스터가 거절한다 | Implemented | AWS의 환경에서는 Kyverno가 거절하고 로컬 클러스터에서는 경고합니다. [0154](../../decisions/0154-kyverno-checks-the-provenance-of-the-images-of-this-repository-at-admission.md). AWS에서는 아직 돌지 않았습니다 |
-| 규칙을 어긴 pod를 클러스터가 거절한다 | Implemented | `make deploy-dev`와 `make promote-prod`가 환경 저장소의 digest 옆에 거절을 쓰고, 로컬 클러스터는 경고합니다. [0165](../../decisions/0165-the-environment-repository-refuses-a-pod-that-breaks-a-pod-rule-and-this-repository-warns.md). AWS에서는 아직 돌지 않았습니다 |
+| 이미지가 자신을 빌드한 workflow와 commit을 밝힌다 | Implemented | 이미지마다 증명이 붙습니다. 증명 없는 후보는 태그가, 증명 없는 digest는 `make deploy-dev`와 `make promote-prod`가 거절합니다. [0133](../../decisions/archive/0.19.0/0133-an-image-carries-its-provenance-and-two-sboms-and-a-tag-checks-the-provenance.md). 첫 실행은 0.19.0의 후보입니다 |
+| 이미지가 안에 든 것의 목록을 갖고 있다 | Implemented | 플랫폼마다 목록 두 가지(CycloneDX와 SPDX)를 digest에 증명으로 붙입니다. [0133](../../decisions/archive/0.19.0/0133-an-image-carries-its-provenance-and-two-sboms-and-a-tag-checks-the-provenance.md). 첫 실행은 0.19.0의 후보입니다 |
+| 유효한 증명이 없는 이미지를 클러스터가 거절한다 | Implemented | AWS의 환경에서는 Kyverno가 거절하고 로컬 클러스터에서는 경고합니다. [0154](../../decisions/archive/0.20.0/0154-kyverno-checks-the-provenance-of-the-images-of-this-repository-at-admission.md). AWS에서는 아직 돌지 않았습니다 |
+| 규칙을 어긴 pod를 클러스터가 거절한다 | Implemented | `make deploy-dev`와 `make promote-prod`가 환경 저장소의 digest 옆에 거절을 쓰고, 로컬 클러스터는 경고합니다. [0165](../../decisions/archive/0.20.0/0165-the-environment-repository-refuses-a-pod-that-breaks-a-pod-rule-and-this-repository-warns.md). AWS에서는 아직 돌지 않았습니다 |
 | 배포를 되돌린다 | Implemented | [배포 안내](../../../deploy/README.md#gitops)의 절차. 실제로 해 본 기록은 여기에 없습니다 |
-| 스키마 변경이 그것을 필요로 하는 pod보다 먼저 실행된다 | Partial | money-service만 해당: `service` 차트의 Job 두 개가 sync wave로 Deployment보다 먼저 실행되고, pod는 자신이 만들어진 기준이 아닌 스키마에서 시작하지 않는다, [0196](../../decisions/0196-money-service-migrates-in-a-job-before-it-starts-and-refuses-to-start-with-too-much.md). 아직 이를 sync한 클러스터는 없다 |
+| 스키마 변경이 그것을 필요로 하는 pod보다 먼저 실행된다 | Partial | money-service만 해당: `service` 차트의 Job 두 개가 sync wave로 Deployment보다 먼저 실행되고, pod는 자신이 만들어진 기준이 아닌 스키마에서 시작하지 않는다, [0196](../../decisions/archive/0.21.0/0196-money-service-migrates-in-a-job-before-it-starts-and-refuses-to-start-with-too-much.md). 아직 이를 sync한 클러스터는 없다 |
 | 후보가 사람 없이 `dev`에 올라간다 | Not Implemented | 사람이 `make deploy-dev`를 실행하고 pull request를 엽니다 |
 | 반영 뒤에 배포를 확인한다 | Partial | `make k8s-smoke`가 있고 사람이 실행합니다 |
 | 일부 트래픽에 먼저 내보내고 스스로 멈춘다 | Planned | [#32](https://github.com/chrysaor/jaypay-rs/issues/32) |
@@ -59,17 +59,17 @@ flowchart LR
 
 | 릴리스 | 변경 | 기록 |
 | --- | --- | --- |
-| 0.10.0 | Dockerfile 하나가 모든 서비스를 distroless 위의 정적 바이너리로 빌드 | [0002](../../decisions/archive/0001-0050/0002-one-dockerfile-for-every-rust-service.md) |
-| 0.10.0 | 로컬 클러스터가 kind에서 돎 | [0016](../../decisions/archive/0001-0050/0016-the-local-cluster-runs-on-kind.md) |
-| 0.14.0 | 환경은 local, dev, staging, prod이고, 후보가 차트를 버전으로 게시 | [0043](../../decisions/archive/0001-0050/0043-the-environments-are-local-dev-staging-and-prod.md), [0045](../../decisions/archive/0001-0050/0045-a-release-candidate-publishes-its-charts-by-version.md) |
-| 0.15.0 | 스택이 외부 이미지를 스캔 | [0084](../../decisions/archive/0051-0100/0084-the-stacks-scan-the-third-party-images-they-run.md) |
-| 0.16.0 | 검사가 바뀔 수 있을 때 CI가 selftest를 돌리고, 백엔드 테스트를 job 셋으로 나눔 | [0105](../../decisions/0105-ci-runs-the-self-test-when-the-checks-can-change-and-the-backend-tests-in-three-jobs.md) |
-| 0.19.0 (unreleased) | 보안 job이 바뀐 부분에 따라 검사 하나 뒤에서 돌고, 알림이 두 채널로 감 | [0130](../../decisions/0130-the-security-jobs-run-by-what-changed-behind-one-gate.md), [0132](../../decisions/0132-security-notices-go-to-two-channels-and-hold-counts-and-links.md) |
-| 0.19.0 (unreleased) | 후보의 이미지가 출처 증명을 갖고, 태그가 이를 확인 | [0133](../../decisions/0133-an-image-carries-its-provenance-and-two-sboms-and-a-tag-checks-the-provenance.md) |
-| 0.19.0 (unreleased) | gate의 selftest가 job 넷으로 동시에 돌고, 변경 기록 한 줄만 바뀐 경우에는 돌지 않음 | [0135](../../decisions/0135-the-self-test-runs-in-four-jobs-and-not-for-a-line-of-the-changelog-alone.md) |
-| 0.20.0 (unreleased) | pod를 만들 때 Kyverno가 이미지의 출처 증명을 확인하고, 환경 저장소가 규칙을 어긴 pod를 거절 | [0154](../../decisions/0154-kyverno-checks-the-provenance-of-the-images-of-this-repository-at-admission.md), [0165](../../decisions/0165-the-environment-repository-refuses-a-pod-that-breaks-a-pod-rule-and-this-repository-warns.md) |
+| 0.10.0 | Dockerfile 하나가 모든 서비스를 distroless 위의 정적 바이너리로 빌드 | [0002](../../decisions/archive/0.10.0/0002-one-dockerfile-for-every-rust-service.md) |
+| 0.10.0 | 로컬 클러스터가 kind에서 돎 | [0016](../../decisions/archive/0.10.0/0016-the-local-cluster-runs-on-kind.md) |
+| 0.14.0 | 환경은 local, dev, staging, prod이고, 후보가 차트를 버전으로 게시 | [0043](../../decisions/archive/0.14.0/0043-the-environments-are-local-dev-staging-and-prod.md), [0045](../../decisions/archive/0.14.0/0045-a-release-candidate-publishes-its-charts-by-version.md) |
+| 0.15.0 | 스택이 외부 이미지를 스캔 | [0084](../../decisions/archive/0.15.0/0084-the-stacks-scan-the-third-party-images-they-run.md) |
+| 0.16.0 | 검사가 바뀔 수 있을 때 CI가 selftest를 돌리고, 백엔드 테스트를 job 셋으로 나눔 | [0105](../../decisions/archive/0.16.0/0105-ci-runs-the-self-test-when-the-checks-can-change-and-the-backend-tests-in-three-jobs.md) |
+| 0.19.0 | 보안 job이 바뀐 부분에 따라 검사 하나 뒤에서 돌고, 알림이 두 채널로 감 | [0130](../../decisions/archive/0.19.0/0130-the-security-jobs-run-by-what-changed-behind-one-gate.md), [0132](../../decisions/archive/0.19.0/0132-security-notices-go-to-two-channels-and-hold-counts-and-links.md) |
+| 0.19.0 | 후보의 이미지가 출처 증명을 갖고, 태그가 이를 확인 | [0133](../../decisions/archive/0.19.0/0133-an-image-carries-its-provenance-and-two-sboms-and-a-tag-checks-the-provenance.md) |
+| 0.19.0 | gate의 selftest가 job 넷으로 동시에 돌고, 변경 기록 한 줄만 바뀐 경우에는 돌지 않음 | [0135](../../decisions/archive/0.19.0/0135-the-self-test-runs-in-four-jobs-and-not-for-a-line-of-the-changelog-alone.md) |
+| 0.20.0 | pod를 만들 때 Kyverno가 이미지의 출처 증명을 확인하고, 환경 저장소가 규칙을 어긴 pod를 거절 | [0154](../../decisions/archive/0.20.0/0154-kyverno-checks-the-provenance-of-the-images-of-this-repository-at-admission.md), [0165](../../decisions/archive/0.20.0/0165-the-environment-repository-refuses-a-pod-that-breaks-a-pod-rule-and-this-repository-warns.md) |
 | 0.24.0 (unreleased) | 같은 푸시의 검증 결과를 사용하고 스캔한 amd64 이미지로 smoke 시험을 실행합니다 | [0188](../../decisions/0188-release-candidates-use-the-gate-of-the-same-push.md) |
-| 0.21.0 (unreleased) | money-service의 마이그레이션이 Deployment보다 먼저 Job에서 실행됨 | [0196](../../decisions/0196-money-service-migrates-in-a-job-before-it-starts-and-refuses-to-start-with-too-much.md) |
+| 0.21.0 | money-service의 마이그레이션이 Deployment보다 먼저 Job에서 실행됨 | [0196](../../decisions/archive/0.21.0/0196-money-service-migrates-in-a-job-before-it-starts-and-refuses-to-start-with-too-much.md) |
 
 ## 다음 단계
 

@@ -84,7 +84,7 @@ impl Action {
     }
 }
 
-fn held_for(reason: Review) -> Held {
+pub(super) fn held_for(reason: Review) -> Held {
     match reason {
         Review::ChargeRefusedButMoved => Held::RefusedCharge,
         Review::RefundRefused | Review::RefundUnconfirmed => Held::RefundUnconfirmed,
@@ -190,11 +190,18 @@ pub struct PendingAction {
     leased_until: OffsetDateTime,
 }
 
-fn instant_text<S: serde::Serializer>(
+pub(super) fn instant_text<S: serde::Serializer>(
     at: &OffsetDateTime,
     serializer: S,
 ) -> Result<S::Ok, S::Error> {
     serializer.serialize_str(&instant::text(*at))
+}
+
+pub(super) fn instant_text_or_none<S: serde::Serializer>(
+    at: &Option<OffsetDateTime>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    at.map(instant::text).serialize(serializer)
 }
 
 #[derive(Serialize)]
@@ -1121,7 +1128,7 @@ impl Reviews {
             }
         };
         let started = match within(self.money.one(request_id)).await {
-            Ok(asked) => Some(asked.top_up),
+            Ok(started) => Some(started),
             Err(failure) => {
                 warn!(request_id, %failure, "money-service did not answer about a top-up a person looks into");
                 None
@@ -1274,8 +1281,7 @@ impl Reviews {
         };
         let started = within(self.money.one(request_id))
             .await
-            .map_err(|failure| format!("{failure:?}"))?
-            .top_up;
+            .map_err(|failure| format!("{failure:?}"))?;
         Ok(match started {
             Some(top_up) if top_up.amount == amount => match top_up.status {
                 Listed::Succeeded => Owned::KeptByMoneyService(amount),

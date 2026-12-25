@@ -25,7 +25,7 @@ flowchart LR
 | --- | --- |
 | membership-service | 会員と Keycloak の会員アカウント |
 | banking-service | 登録された銀行口座と銀行へのすべての振込。銀行は代役です |
-| money-service | ウォレット、複式簿記の元帳、そして引き継ぎの前に始めて最後まで進める入金 |
+| money-service | ウォレットと複式簿記の元帳。引き継ぎの前に始めた入金のコードはなく、そのテーブルと二つの読み取りだけが 0.23.0 まで残ります |
 | wallet-service | 自分のデータベース上の入金の saga。gateway が顧客の入金をこのサービスに送り、このサービスがその手順を元帳に送り、money-service が始めた入金と合わせて一つの一覧で返します。このサービスの入金のうち人の判断を待つものは、担当者がこのサービスで処理します。[#360](https://github.com/chrysaor/jaypay-rs/issues/360) |
 | remittance-service | 会員または銀行口座への送金 |
 | payment-service | 決済、加盟店、返金、精算と支払い |
@@ -54,24 +54,24 @@ flowchart LR
 
 ## 目標アーキテクチャ
 
-[0087](../../decisions/archive/0051-0100/0087-money-service-becomes-the-ledger-and-the-journal-is-the-authority.md) で決定しました。元帳が中心です。フローはコマンドの識別子を付けて HTTP で元帳に依頼し、元帳は同じコマンドに同じ結果を答え、記録したものを事実として発行し、独立した読み手がそれを追います。 [開発の目標アーキテクチャ](README.md#開発の目標アーキテクチャ)の中心です。
+[0087](../../decisions/archive/0.16.0/0087-money-service-becomes-the-ledger-and-the-journal-is-the-authority.md) で決定しました。元帳が中心です。フローはコマンドの識別子を付けて HTTP で元帳に依頼し、元帳は同じコマンドに同じ結果を答え、記録したものを事実として発行し、独立した読み手がそれを追います。 [開発の目標アーキテクチャ](README.md#開発の目標アーキテクチャ)の中心です。
 
-- money-service は元帳サービスになり、チャージの saga はウォレットサービスへ移します。[#360](https://github.com/chrysaor/jaypay-rs/issues/360)
+- money-service は元帳サービスになります。チャージの saga は wallet-service へ移しました。[#360](https://github.com/chrysaor/jaypay-rs/issues/360)
 - 元帳に書く道はサービスの記録関数一つだけで、この関数は検査を通った仕訳だけを受け取ります。[#357](https://github.com/chrysaor/jaypay-rs/issues/357)
 - hold が、お金を確定または解放する前に別に確保します。[#358](https://github.com/chrysaor/jaypay-rs/issues/358)
-- money-service は元帳の支払い記録で一度、送信の許可でもう一度、支払いを許可します。banking-service はその許可があるときだけ送り、銀行が答えなかった支払いは送り直しません。[0172](../../decisions/0172-money-service-permits-a-payout-twice-and-a-payout-the-bank-did-not-answer-for-is-not-sent-again.md)
+- money-service は元帳の支払い記録で一度、送信の許可でもう一度、支払いを許可します。banking-service はその許可があるときだけ送り、銀行が答えなかった支払いは送り直しません。[0172](../../decisions/archive/0.21.0/0172-money-service-permits-a-payout-twice-and-a-payout-the-bank-did-not-answer-for-is-not-sent-again.md)
 - 提案の段階で、決まっていないもの: payment-service から何を切り出すか([#483](https://github.com/chrysaor/jaypay-rs/issues/483))、読み取りサービス二つをレポートサービス一つにまとめるか([#25](https://github.com/chrysaor/jaypay-rs/issues/25))。
 
 ## 変遷
 
 | リリース | 変更 | 記録 |
 | --- | --- | --- |
-| 0.10.0 | すべてのサービスが Rust のイメージで動き、Axon Server と DynamoDB Local がなくなった | [0015](../../decisions/archive/0001-0050/0015-the-stack-runs-every-service-from-the-rust-images.md) |
-| 0.10.0 | saga のステップが他のサービスを HTTP で呼ぶ | [0010](../../decisions/archive/0001-0050/0010-saga-steps-call-other-services-over-http.md) |
-| 0.14.0 | 加盟店が checkout session と API キーで決済を受ける | [0044](../../decisions/archive/0001-0050/0044-a-merchant-takes-a-payment-through-a-checkout-session.md) |
-| 0.15.0 | 精算が専用のサイトで動く | [0075](../../decisions/archive/0051-0100/0075-settlement-runs-on-a-site-of-its-own-whose-views-open-by-role-and-group.md) |
-| 0.16.0 | money-service が元帳になり、仕訳帳が基準になった | [0087](../../decisions/archive/0051-0100/0087-money-service-becomes-the-ledger-and-the-journal-is-the-authority.md) |
-| 0.17.0 | サービスが同時に 64 リクエストだけを処理し、残りを断る | [0125](../../decisions/0125-a-service-works-on-64-requests-at-once-and-refuses-the-rest.md) |
+| 0.10.0 | すべてのサービスが Rust のイメージで動き、Axon Server と DynamoDB Local がなくなった | [0015](../../decisions/archive/0.10.0/0015-the-stack-runs-every-service-from-the-rust-images.md) |
+| 0.10.0 | saga のステップが他のサービスを HTTP で呼ぶ | [0010](../../decisions/archive/0.10.0/0010-saga-steps-call-other-services-over-http.md) |
+| 0.14.0 | 加盟店が checkout session と API キーで決済を受ける | [0044](../../decisions/archive/0.14.0/0044-a-merchant-takes-a-payment-through-a-checkout-session.md) |
+| 0.15.0 | 精算が専用のサイトで動く | [0075](../../decisions/archive/0.15.0/0075-settlement-runs-on-a-site-of-its-own-whose-views-open-by-role-and-group.md) |
+| 0.16.0 | money-service が元帳になり、仕訳帳が基準になった | [0087](../../decisions/archive/0.16.0/0087-money-service-becomes-the-ledger-and-the-journal-is-the-authority.md) |
+| 0.17.0 | サービスが同時に 64 リクエストだけを処理し、残りを断る | [0125](../../decisions/archive/0.17.0/0125-a-service-works-on-64-requests-at-once-and-refuses-the-rest.md) |
 
 ## 次のステップ
 

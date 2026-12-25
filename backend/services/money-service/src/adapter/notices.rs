@@ -9,10 +9,11 @@ use outlast::{
     events::Recorded,
     relay::{BoxError, Relay, Undelivered},
 };
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use time::OffsetDateTime;
 
-use super::recharge::{TOPIC, WalletRecharged};
-
+pub const TOPIC: &str = "jaypay.wallet.recharged";
 pub const NOTICES: &str = "wallet-recharged-notices";
 pub const WORKERS_OF_THE_NOTICES: [&str; 4] = [
     "recharge-notices-0",
@@ -24,6 +25,17 @@ pub const NOTICES_OF_A_READ: u32 = 100;
 pub const TOLD_FROM: &str = "toldFrom";
 pub const THE_EVENTS: &str = "events";
 const CHARGED_FROM_BANK: &str = "wallet-charged-from-bank";
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct WalletRecharged {
+    pub recharging_request_id: String,
+    pub membership_id: String,
+    pub amount: i64,
+    pub recharged_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_id: Option<String>,
+}
 
 pub struct RechargeNotices {
     producer: Producer,
@@ -43,6 +55,7 @@ pub fn notice_of(event: &Recorded) -> Result<Option<Keyed>, BoxError> {
     {
         return Ok(None);
     }
+    let recorded_at = OffsetDateTime::from(event.recorded_at);
     let recharged = WalletRecharged {
         recharging_request_id: event.payload["requestId"]
             .as_str()
@@ -52,7 +65,7 @@ pub fn notice_of(event: &Recorded) -> Result<Option<Keyed>, BoxError> {
         amount: event.payload["amount"]
             .as_i64()
             .ok_or("a charge from the bank without an amount")?,
-        recharged_at: text_in_millis(event.recorded_at),
+        recharged_at: text_in_millis(recorded_at),
         message_id: Some(event.id.to_string()),
     };
     let trace: HashMap<String, String> = event
@@ -66,7 +79,7 @@ pub fn notice_of(event: &Recorded) -> Result<Option<Keyed>, BoxError> {
     Ok(Some(Keyed {
         key: event.stream.id.clone().into_bytes(),
         value: serde_json::to_vec(&recharged)?,
-        at: event.recorded_at,
+        at: recorded_at,
         trace,
     }))
 }

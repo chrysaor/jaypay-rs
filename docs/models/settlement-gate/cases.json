@@ -1,5 +1,190 @@
 [
   {
+    "case": "budget_local",
+    "module": "Budget",
+    "constants": {
+      "Rule": "Local",
+      "Profile": "Limits"
+    },
+    "invariants": [
+      "RoundBound"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "budget_ignore_count",
+    "module": "Budget",
+    "constants": {
+      "Rule": "IgnoreCount",
+      "Profile": "Count"
+    },
+    "invariants": [
+      "RoundBound"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "budget_ignore_merchant",
+    "module": "Budget",
+    "constants": {
+      "Rule": "IgnoreMerchant",
+      "Profile": "Limits"
+    },
+    "invariants": [
+      "RoundBound"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "budget_ignore_merchant_count",
+    "module": "Budget",
+    "constants": {
+      "Rule": "IgnoreCount",
+      "Profile": "MerchantCount"
+    },
+    "invariants": [
+      "RoundBound"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "budget_expire",
+    "module": "Budget",
+    "constants": {
+      "Rule": "Expire",
+      "Profile": "Limits"
+    },
+    "invariants": [
+      "OpenBound"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "budget_refund",
+    "module": "Budget",
+    "constants": {
+      "Rule": "Refund",
+      "Profile": "Limits"
+    },
+    "invariants": [
+      "RoundBound"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "budget_repeat",
+    "module": "Budget",
+    "constants": {
+      "Rule": "Recharge",
+      "Profile": "Limits"
+    },
+    "invariants": [
+      "OneCharge"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "budget_shared",
+    "module": "Budget",
+    "constants": {
+      "Rule": "Shared",
+      "Profile": "Limits"
+    },
+    "invariants": [
+      "RoundBound",
+      "OpenBound",
+      "Accurate",
+      "OneCharge"
+    ],
+    "expected": "PASS",
+    "distinct": 3330
+  },
+  {
+    "case": "budget_unapproved",
+    "module": "Budget",
+    "constants": {
+      "Rule": "Shared",
+      "Profile": "Zero"
+    },
+    "invariants": [
+      "RoundBound",
+      "OpenBound",
+      "Accurate",
+      "OneCharge",
+      "NoGrant"
+    ],
+    "expected": "PASS",
+    "distinct": 2
+  },
+  {
+    "case": "budget_count",
+    "module": "Budget",
+    "constants": {
+      "Rule": "Shared",
+      "Profile": "Count"
+    },
+    "invariants": [
+      "RoundBound",
+      "OpenBound",
+      "Accurate",
+      "OneCharge"
+    ],
+    "expected": "PASS",
+    "distinct": 1442
+  },
+  {
+    "case": "budget_merchant_count",
+    "module": "Budget",
+    "constants": {
+      "Rule": "Shared",
+      "Profile": "MerchantCount"
+    },
+    "invariants": [
+      "RoundBound",
+      "OpenBound",
+      "Accurate",
+      "OneCharge"
+    ],
+    "expected": "PASS",
+    "distinct": 3330
+  },
+  {
+    "case": "budget_peer",
+    "module": "Budget",
+    "constants": {
+      "Rule": "Shared",
+      "Profile": "Limits"
+    },
+    "invariants": [
+      "NoPeerRetry"
+    ],
+    "expected": "WITNESS"
+  },
+  {
+    "case": "budget_progress",
+    "module": "Budget",
+    "constants": {
+      "Rule": "Shared",
+      "Profile": "Limits"
+    },
+    "invariants": [
+      "NoProgress"
+    ],
+    "expected": "WITNESS"
+  },
+  {
+    "case": "budget_currencies",
+    "module": "Budget",
+    "constants": {
+      "Rule": "Shared",
+      "Profile": "Limits"
+    },
+    "invariants": [
+      "NoIndependentCurrency"
+    ],
+    "expected": "WITNESS"
+  },
+  {
     "case": "shadow_loss",
     "module": "Scope",
     "constants": {
@@ -357,6 +542,977 @@
     },
     "invariants": [
       "NoRefundBeforeThePayout"
+    ],
+    "expected": "WITNESS"
+  },
+  {
+    "case": "replayed_grant_after_loss",
+    "module": "Dispatch",
+    "constants": {
+      "Rule": "ReplayAfterLoss"
+    },
+    "invariants": [
+      "NoReplayedGrant"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "dispatch_ignores_stop",
+    "module": "Dispatch",
+    "constants": {
+      "Rule": "IgnoreStop"
+    },
+    "invariants": [
+      "NoCommitUnderStop"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "dispatch_once",
+    "module": "Dispatch",
+    "constants": {
+      "Rule": "Once"
+    },
+    "invariants": [
+      "OneCommit",
+      "NoCommitUnderStop",
+      "NoReplayedGrant",
+      "OnlyFirstAnswer",
+      "OneSend"
+    ],
+    "expected": "PASS",
+    "distinct": 51
+  },
+  {
+    "case": "dispatch_send_possible",
+    "module": "Dispatch",
+    "constants": {
+      "Rule": "Once"
+    },
+    "invariants": [
+      "NoOrdinarySend"
+    ],
+    "expected": "WITNESS"
+  },
+  {
+    "case": "dispatch_inquiry_after_loss",
+    "module": "Dispatch",
+    "constants": {
+      "Rule": "Once"
+    },
+    "invariants": [
+      "NoInquiryAfterLoss"
+    ],
+    "expected": "WITNESS"
+  },
+  {
+    "case": "dispatch_late_answer",
+    "module": "Dispatch",
+    "constants": {
+      "Rule": "Once"
+    },
+    "invariants": [
+      "NoLateSend"
+    ],
+    "expected": "WITNESS"
+  },
+  {
+    "case": "cutover_permit_only",
+    "module": "Cutover",
+    "constants": {
+      "Rule": "PermitOnly"
+    },
+    "invariants": [
+      "DrainedBeforeRights"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "cutover_keep_session",
+    "module": "Cutover",
+    "constants": {
+      "Rule": "KeepSession"
+    },
+    "invariants": [
+      "OldWriterFenced"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "cutover_keep_credential",
+    "module": "Cutover",
+    "constants": {
+      "Rule": "KeepCredential"
+    },
+    "invariants": [
+      "OldSenderFenced"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "cutover_reopen_p2",
+    "module": "Cutover",
+    "constants": {
+      "Rule": "ReopenP2"
+    },
+    "invariants": [
+      "AdmissionStaysClosed"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "cutover_restore_legacy",
+    "module": "Cutover",
+    "constants": {
+      "Rule": "RestoreLegacy"
+    },
+    "invariants": [
+      "RollbackSafe"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "cutover_stopped",
+    "module": "Cutover",
+    "constants": {
+      "Rule": "Stopped"
+    },
+    "invariants": [
+      "StopsHeld",
+      "DrainedBeforeRights",
+      "OldWriterFenced",
+      "OldSenderFenced",
+      "AdmissionStaysClosed",
+      "RollbackSafe"
+    ],
+    "expected": "PASS",
+    "distinct": 52
+  },
+  {
+    "case": "cutover_verified",
+    "module": "Cutover",
+    "constants": {
+      "Rule": "Stopped"
+    },
+    "invariants": [
+      "NoVerified"
+    ],
+    "expected": "WITNESS"
+  },
+  {
+    "case": "cutover_rollback",
+    "module": "Cutover",
+    "constants": {
+      "Rule": "Stopped"
+    },
+    "invariants": [
+      "NoRollback"
+    ],
+    "expected": "WITNESS"
+  },
+  {
+    "case": "cutover_rollback_after_verification",
+    "module": "Cutover",
+    "constants": {
+      "Rule": "AfterVerification"
+    },
+    "invariants": [
+      "NoRollback"
+    ],
+    "expected": "WITNESS"
+  },
+  {
+    "case": "verification_unheld",
+    "module": "Verification",
+    "constants": {
+      "Rule": "Unheld"
+    },
+    "invariants": [
+      "Hold"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "verification_early",
+    "module": "Verification",
+    "constants": {
+      "Rule": "Early"
+    },
+    "invariants": [
+      "Hold"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "verification_stale",
+    "module": "Verification",
+    "constants": {
+      "Rule": "Stale"
+    },
+    "invariants": [
+      "Fresh"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "verification_replay",
+    "module": "Verification",
+    "constants": {
+      "Rule": "Replay"
+    },
+    "invariants": [
+      "Once"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "verification_safe",
+    "module": "Verification",
+    "constants": {
+      "Rule": "Checked"
+    },
+    "invariants": [
+      "Hold",
+      "Fresh",
+      "Once"
+    ],
+    "expected": "PASS",
+    "distinct": 37
+  },
+  {
+    "case": "verification_resume",
+    "module": "Verification",
+    "constants": {
+      "Rule": "Checked"
+    },
+    "invariants": [
+      "NoResume"
+    ],
+    "expected": "WITNESS"
+  },
+  {
+    "case": "recovery_duplicate",
+    "module": "Recovery",
+    "constants": {
+      "Rule": "Duplicate"
+    },
+    "invariants": [
+      "SingleReplacement"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "recovery_drop",
+    "module": "Recovery",
+    "constants": {
+      "Rule": "Drop"
+    },
+    "invariants": [
+      "ContinuousHold"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "recovery_late",
+    "module": "Recovery",
+    "constants": {
+      "Rule": "Late"
+    },
+    "invariants": [
+      "CurrentProof"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "recovery_split",
+    "module": "Recovery",
+    "constants": {
+      "Rule": "Split"
+    },
+    "invariants": [
+      "Atomic"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "recovery_repeat",
+    "module": "Recovery",
+    "constants": {
+      "Rule": "Repeat"
+    },
+    "invariants": [
+      "Once"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "recovery_safe",
+    "module": "Recovery",
+    "constants": {
+      "Rule": "Checked"
+    },
+    "invariants": [
+      "ContinuousHold",
+      "CurrentProof",
+      "Atomic",
+      "Once",
+      "SingleReplacement"
+    ],
+    "expected": "PASS",
+    "distinct": 16
+  },
+  {
+    "case": "recovery_resume",
+    "module": "Recovery",
+    "constants": {
+      "Rule": "Checked"
+    },
+    "invariants": [
+      "NoRecovery"
+    ],
+    "expected": "WITNESS"
+  },
+  {
+    "case": "first_grant_race",
+    "module": "FirstGrant",
+    "constants": {
+      "Rule": "Race"
+    },
+    "invariants": [
+      "Unique"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "first_grant_confirmed",
+    "module": "FirstGrant",
+    "constants": {
+      "Rule": "Stale"
+    },
+    "invariants": [
+      "Rechecked"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "first_grant_gate",
+    "module": "FirstGrant",
+    "constants": {
+      "Rule": "SkipGate"
+    },
+    "invariants": [
+      "Rechecked"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "first_grant_loss",
+    "module": "FirstGrant",
+    "constants": {
+      "Rule": "Release"
+    },
+    "invariants": [
+      "Exposure"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "first_grant_movement",
+    "module": "FirstGrant",
+    "constants": {
+      "Rule": "Double"
+    },
+    "invariants": [
+      "OnePosting"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "first_grant_return",
+    "module": "FirstGrant",
+    "constants": {
+      "Rule": "Twice"
+    },
+    "invariants": [
+      "OneReversal"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "first_grant_safe",
+    "module": "FirstGrant",
+    "constants": {
+      "Rule": "Checked"
+    },
+    "invariants": [
+      "Unique",
+      "Rechecked",
+      "Exposure",
+      "OnePosting",
+      "OneReversal",
+      "Exclusive"
+    ],
+    "expected": "PASS",
+    "distinct": 64
+  },
+  {
+    "case": "first_grant_recover",
+    "module": "FirstGrant",
+    "constants": {
+      "Rule": "Checked"
+    },
+    "invariants": [
+      "NoRecovery"
+    ],
+    "expected": "WITNESS"
+  },
+  {
+    "case": "first_grant_evidence",
+    "module": "FirstGrant",
+    "constants": {
+      "Rule": "Witness"
+    },
+    "invariants": [
+      "NoEvidenceUnderHold"
+    ],
+    "expected": "WITNESS"
+  },
+  {
+    "case": "first_grant_legacy_after",
+    "module": "FirstGrant",
+    "constants": {
+      "Rule": "LegacyAfter"
+    },
+    "invariants": [
+      "Exclusive"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "fresh_early",
+    "module": "FreshVerification",
+    "constants": {
+      "Rule": "Early"
+    },
+    "invariants": [
+      "OnlyStale"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "fresh_restore",
+    "module": "FreshVerification",
+    "constants": {
+      "Rule": "Restore"
+    },
+    "invariants": [
+      "OnlyStale"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "fresh_drop",
+    "module": "FreshVerification",
+    "constants": {
+      "Rule": "Drop"
+    },
+    "invariants": [
+      "ContinuousHold"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "fresh_duplicate",
+    "module": "FreshVerification",
+    "constants": {
+      "Rule": "Duplicate"
+    },
+    "invariants": [
+      "SingleReplacement"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "fresh_late",
+    "module": "FreshVerification",
+    "constants": {
+      "Rule": "Late"
+    },
+    "invariants": [
+      "CurrentOwner"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "fresh_stale",
+    "module": "FreshVerification",
+    "constants": {
+      "Rule": "Stale"
+    },
+    "invariants": [
+      "CurrentProof"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "fresh_reuse",
+    "module": "FreshVerification",
+    "constants": {
+      "Rule": "Reuse"
+    },
+    "invariants": [
+      "FreshRead"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "fresh_repeat",
+    "module": "FreshVerification",
+    "constants": {
+      "Rule": "Repeat"
+    },
+    "invariants": [
+      "Once"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "fresh_foreign",
+    "module": "FreshVerification",
+    "constants": {
+      "Rule": "Foreign"
+    },
+    "invariants": [
+      "OwnRead"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "fresh_safe",
+    "module": "FreshVerification",
+    "constants": {
+      "Rule": "Checked"
+    },
+    "invariants": [
+      "OnlyStale",
+      "ContinuousHold",
+      "SingleReplacement",
+      "CurrentOwner",
+      "CurrentProof",
+      "FreshRead",
+      "Once",
+      "OwnRead"
+    ],
+    "expected": "PASS",
+    "distinct": 30
+  },
+  {
+    "case": "fresh_renewal",
+    "module": "FreshVerification",
+    "constants": {
+      "Rule": "Checked"
+    },
+    "invariants": [
+      "NoRenewal"
+    ],
+    "expected": "WITNESS"
+  },
+  {
+    "case": "fresh_retry",
+    "module": "FreshVerification",
+    "constants": {
+      "Rule": "Checked"
+    },
+    "invariants": [
+      "NoRetry"
+    ],
+    "expected": "WITNESS"
+  },
+  {
+    "case": "fresh_revision",
+    "module": "FreshVerification",
+    "constants": {
+      "Rule": "Checked"
+    },
+    "invariants": [
+      "NoRevision"
+    ],
+    "expected": "WITNESS"
+  },
+  {
+    "case": "inquiry_safe",
+    "module": "Inquiry",
+    "constants": {
+      "Rule": "Checked"
+    },
+    "invariants": [
+      "AllAnswers",
+      "NoRelease"
+    ],
+    "expected": "PASS",
+    "distinct": 13
+  },
+  {
+    "case": "inquiry_overwrite",
+    "module": "Inquiry",
+    "constants": {
+      "Rule": "Replace"
+    },
+    "invariants": [
+      "AllAnswers"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "inquiry_release",
+    "module": "Inquiry",
+    "constants": {
+      "Rule": "Trust"
+    },
+    "invariants": [
+      "NoRelease"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "inquiry_conflict",
+    "module": "Inquiry",
+    "constants": {
+      "Rule": "Checked"
+    },
+    "invariants": [
+      "NoConflict"
+    ],
+    "expected": "WITNESS"
+  },
+  {
+    "case": "cancellation_safe",
+    "module": "Cancellation",
+    "constants": {
+      "Rule": "Checked"
+    },
+    "invariants": [
+      "Fenced",
+      "Once",
+      "Charged"
+    ],
+    "expected": "PASS",
+    "distinct": 7
+  },
+  {
+    "case": "cancellation_report",
+    "module": "Cancellation",
+    "constants": {
+      "Rule": "ReportOnly"
+    },
+    "invariants": [
+      "Fenced"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "cancellation_late",
+    "module": "Cancellation",
+    "constants": {
+      "Rule": "Reopen"
+    },
+    "invariants": [
+      "Fenced"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "cancellation_retry",
+    "module": "Cancellation",
+    "constants": {
+      "Rule": "Replay"
+    },
+    "invariants": [
+      "Once"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "cancellation_refund",
+    "module": "Cancellation",
+    "constants": {
+      "Rule": "Refund"
+    },
+    "invariants": [
+      "Charged"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "cancellation_progress",
+    "module": "Cancellation",
+    "constants": {
+      "Rule": "Checked"
+    },
+    "invariants": [
+      "NoRelease"
+    ],
+    "expected": "WITNESS"
+  },
+  {
+    "case": "movement_safe",
+    "module": "Movement",
+    "constants": {
+      "Rule": "Checked"
+    },
+    "invariants": [
+      "Verified",
+      "Atomic",
+      "Once"
+    ],
+    "expected": "PASS",
+    "distinct": 7
+  },
+  {
+    "case": "movement_early",
+    "module": "Movement",
+    "constants": {
+      "Rule": "Early"
+    },
+    "invariants": [
+      "Atomic"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "movement_partial",
+    "module": "Movement",
+    "constants": {
+      "Rule": "Partial"
+    },
+    "invariants": [
+      "Atomic"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "movement_lookup",
+    "module": "Movement",
+    "constants": {
+      "Rule": "Lookup"
+    },
+    "invariants": [
+      "Verified"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "movement_repeat",
+    "module": "Movement",
+    "constants": {
+      "Rule": "Repeat"
+    },
+    "invariants": [
+      "Once"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "movement_progress",
+    "module": "Movement",
+    "constants": {
+      "Rule": "Checked"
+    },
+    "invariants": [
+      "NoRecovery"
+    ],
+    "expected": "WITNESS"
+  },
+  {
+    "case": "return_safe",
+    "module": "Return",
+    "constants": {
+      "Rule": "Checked"
+    },
+    "invariants": [
+      "Bound",
+      "Atomic",
+      "Once"
+    ],
+    "expected": "PASS",
+    "distinct": 9
+  },
+  {
+    "case": "return_early",
+    "module": "Return",
+    "constants": {
+      "Rule": "Early"
+    },
+    "invariants": [
+      "Bound"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "return_guess",
+    "module": "Return",
+    "constants": {
+      "Rule": "Guess"
+    },
+    "invariants": [
+      "Bound"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "return_split",
+    "module": "Return",
+    "constants": {
+      "Rule": "Split"
+    },
+    "invariants": [
+      "Atomic"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "return_repeat",
+    "module": "Return",
+    "constants": {
+      "Rule": "Repeat"
+    },
+    "invariants": [
+      "Once"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "return_erase",
+    "module": "Return",
+    "constants": {
+      "Rule": "Erase"
+    },
+    "invariants": [
+      "Bound"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "return_progress",
+    "module": "Return",
+    "constants": {
+      "Rule": "Checked"
+    },
+    "invariants": [
+      "NoRetry"
+    ],
+    "expected": "WITNESS"
+  },
+  {
+    "case": "evidence_case_safe",
+    "module": "EvidenceCase",
+    "constants": {
+      "Rule": "Checked"
+    },
+    "invariants": [
+      "Assigned",
+      "Deadline"
+    ],
+    "expected": "PASS",
+    "distinct": 10
+  },
+  {
+    "case": "evidence_case_split",
+    "module": "EvidenceCase",
+    "constants": {
+      "Rule": "Split"
+    },
+    "invariants": [
+      "Assigned"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "evidence_case_replace",
+    "module": "EvidenceCase",
+    "constants": {
+      "Rule": "Replace"
+    },
+    "invariants": [
+      "Assigned"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "evidence_case_delay",
+    "module": "EvidenceCase",
+    "constants": {
+      "Rule": "Delay"
+    },
+    "invariants": [
+      "Deadline"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "evidence_case_retry",
+    "module": "EvidenceCase",
+    "constants": {
+      "Rule": "Checked"
+    },
+    "invariants": [
+      "NoRetry"
+    ],
+    "expected": "WITNESS"
+  },
+  {
+    "case": "case_order_safe",
+    "module": "CaseOrder",
+    "constants": {
+      "Rule": "Ordered"
+    },
+    "invariants": [
+      "NoGrantAfterApply"
+    ],
+    "expected": "PASS",
+    "distinct": 14
+  },
+  {
+    "case": "case_order_cached",
+    "module": "CaseOrder",
+    "constants": {
+      "Rule": "Cached"
+    },
+    "invariants": [
+      "NoGrantAfterApply"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "case_order_local",
+    "module": "CaseOrder",
+    "constants": {
+      "Rule": "Local"
+    },
+    "invariants": [
+      "NoPendingRace"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "case_order_late",
+    "module": "CaseOrder",
+    "constants": {
+      "Rule": "Ordered"
+    },
+    "invariants": [
+      "NoLateDelivery"
+    ],
+    "expected": "WITNESS"
+  },
+  {
+    "case": "case_order_stale",
+    "module": "CaseOrder",
+    "constants": {
+      "Rule": "Ordered"
+    },
+    "invariants": [
+      "NoStaleRead"
     ],
     "expected": "WITNESS"
   }

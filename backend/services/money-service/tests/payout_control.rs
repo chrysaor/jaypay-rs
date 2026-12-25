@@ -51,7 +51,7 @@ fn payout_of(money: &Money, paid: &Paid, fee: i64) -> reqwest::RequestBuilder {
 }
 
 async fn enforcing() -> Money {
-    let money = Money::start().await;
+    let money = Money::start_used_before_the_handover().await;
     let (status, read) = money.get("/ledger/reconciliation").await;
     assert_eq!(status, StatusCode::OK, "{read}");
     sqlx::query(
@@ -162,26 +162,24 @@ async fn rows(money: &Money, table: &'static str) -> i64 {
     .unwrap()
 }
 
-async fn observed_after_every_run_of_the_test(money: &Money, block_id: i64) {
-    sqlx::query(
-        "UPDATE payout_block SET last_observed_revision = last_observed_revision + 1000000 \
-         WHERE block_id = $1",
-    )
-    .bind(block_id)
-    .execute(money.owner.pool())
-    .await
-    .unwrap();
+async fn open_block_of(money: &Money, cause: &str) -> i64 {
+    open_block_observed_ahead(money, cause, 0).await
 }
 
-async fn open_block_of(money: &Money, cause: &str) -> i64 {
+async fn open_gap_that_no_run_of_the_test_closes(money: &Money) -> i64 {
+    open_block_observed_ahead(money, "EVIDENCE_GAP", 1_000_000).await
+}
+
+async fn open_block_observed_ahead(money: &Money, cause: &str, ahead: i64) -> i64 {
     sqlx::query_scalar(
         "WITH control AS (UPDATE payout_control SET revision = revision + 1 RETURNING incarnation, revision) \
          INSERT INTO payout_block (scope, cause, opened_incarnation, opened_at, opened_revision, \
            last_observed_incarnation, last_observed_revision) \
-         SELECT 'GLOBAL', $1, incarnation, now(), revision, incarnation, revision FROM control \
+         SELECT 'GLOBAL', $1, incarnation, now(), revision, incarnation, revision + $2 FROM control \
          RETURNING block_id",
     )
     .bind(cause)
+    .bind(ahead)
     .fetch_one(money.database.pool())
     .await
     .unwrap()
@@ -584,8 +582,7 @@ async fn staff_lift_their_own_stop_and_never_a_block_of_the_ledger_or_of_missing
     let paid = paid(&money).await;
     let staff = stop(&money, &generated(12), None).await;
     let ledger = open_block_of(&money, "LEDGER").await;
-    let gap = open_block_of(&money, "EVIDENCE_GAP").await;
-    observed_after_every_run_of_the_test(&money, gap).await;
+    let gap = open_gap_that_no_run_of_the_test_closes(&money).await;
     let seen = control(&money).await;
     assert_eq!(seen["blocks"].as_array().unwrap().len(), 3, "{seen}");
 
@@ -682,7 +679,7 @@ async fn a_payout_and_a_refund_of_a_recorded_payment_are_confirmed_under_a_stop(
         .await;
     let (refund_status, refund) = money
         .post_json(
-            "/ledger/refunds",
+            "/ledger/refund-decisions",
             &json!({
                 "paymentId": refunded.payment_id,
                 "refundId": "1",
@@ -851,16 +848,17 @@ async fn a_service_that_does_not_pay_merchants_out_neither_reads_nor_commands_th
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_block_is_kept_and_refuses_nothing_before_the_control_is_enforced() {
-    let money = Money::start().await;
+async fn a_control_that_is_not_enforced_keeps_a_block_and_records_no_payout() {
+    let money = Money::start_used_before_the_handover().await;
     let paid = paid(&money).await;
 
     let stopped = stop(&money, &generated(12), None).await;
     let (status, answer) = payout(&money, &paid).await;
 
     assert_eq!(stopped["outcome"], "OPENED");
-    assert_eq!(status, StatusCode::OK, "{answer}");
-    assert_eq!(entries_of(&money, &paid).await, 1);
+    assert_eq!(status, StatusCode::CONFLICT, "{answer}");
+    assert_eq!(answer["error"], "PAYOUTS_BLOCKED", "{answer}");
+    assert_eq!(entries_of(&money, &paid).await, 0);
     let (_, control) = money
         .send_once(
             money
@@ -875,6 +873,7 @@ async fn a_block_is_kept_and_refuses_nothing_before_the_control_is_enforced() {
 
 fn correction() -> Value {
     json!({
+        "requestId": uuid::Uuid::now_v7().to_string(),
         "reasonCode": "SYSTEM_FAULT",
         "reason": "The fee of a day was booked twice",
         "reference": "ticket 729",
@@ -891,7 +890,7 @@ async fn adjusted(money: &Money) -> (StatusCode, Value) {
         .send_once(
             money
                 .client()
-                .post(format!("{}/ledger/adjustments", money.service))
+                .post(format!("{}/ledger/adjustment-requests", money.service))
                 .header("x-jaypay-staff", "kim")
                 .json(&correction()),
         )
@@ -936,7 +935,7 @@ async fn an_adjustment_waits_for_the_control_before_any_other_lock_and_is_record
         let client = money.client().clone();
         async move {
             client
-                .post(format!("{money_service}/ledger/adjustments"))
+                .post(format!("{money_service}/ledger/adjustment-requests"))
                 .header("x-jaypay-staff", "kim")
                 .json(&correction())
                 .send()
@@ -982,4 +981,57 @@ async fn an_adjustment_that_is_not_given_the_control_answers_that_nothing_change
         .unwrap();
     reading.close().await.unwrap();
     assert_eq!(alone, 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_requests_of_the_handover_are_gone() {
+    let money = Money::start().await;
+
+    for route in [
+        "/ledger/payout-blocks/imported",
+        "/ledger/payout-control/handover-reconciliations",
+        "/ledger/payout-control/activation",
+    ] {
+        let response = money
+            .client()
+            .post(format!("{}{route}", money.service))
+            .header("content-type", "application/json")
+            .header("x-jaypay-service", "payment-service")
+            .body("{}")
+            .send()
+            .await
+            .unwrap();
+        assert!(
+            matches!(
+                response.status(),
+                StatusCode::NOT_FOUND | StatusCode::METHOD_NOT_ALLOWED
+            ),
+            "{route} answered {}",
+            response.status()
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_block_of_a_handover_shows_the_stop_it_came_from_and_is_lifted_like_any_other() {
+    let money = enforcing().await;
+    let block = stop(&money, "payment-stop-7", None).await;
+    sqlx::query(
+        "UPDATE payout_control_command SET operation = 'IMPORT', source = '{\"stopId\": 7}' \
+         WHERE command_key = 'payment-stop-7'",
+    )
+    .execute(money.owner.pool())
+    .await
+    .unwrap();
+
+    let seen = control(&money).await;
+    let (status, lifted) = lift(&money, &generated(12), &block, &seen).await;
+
+    assert_eq!(
+        seen["blocks"][0]["imported"],
+        json!([{ "commandKey": "payment-stop-7", "source": { "stopId": 7 } }]),
+        "{seen}"
+    );
+    assert_eq!(status, StatusCode::OK, "{lifted}");
+    assert_eq!(lifted["outcome"], "LIFTED", "{lifted}");
 }

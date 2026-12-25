@@ -25,13 +25,13 @@ const LISTINGS: [Listing; 10] = [
     Listing {
         list: "/settlement/payouts?status=UNCONFIRMED",
         export: "/settlement/payouts/export?status=UNCONFIRMED",
-        rows_under: None,
+        rows_under: Some("payouts"),
         role: OPERATOR,
     },
     Listing {
         list: "/settlement/unpaid-payments",
         export: "/settlement/unpaid-payments/export",
-        rows_under: None,
+        rows_under: Some("payments"),
         role: OPERATOR,
     },
     Listing {
@@ -43,19 +43,19 @@ const LISTINGS: [Listing; 10] = [
     Listing {
         list: "/settlement/merchant-reconciliation/schedule/changes",
         export: "/settlement/merchant-reconciliation/schedule/changes/export",
-        rows_under: None,
+        rows_under: Some("changes"),
         role: VIEWER,
     },
     Listing {
         list: "/settlement/payout-stop/merchants",
         export: "/settlement/payout-stop/merchants/export",
-        rows_under: None,
+        rows_under: Some("stops"),
         role: VIEWER,
     },
     Listing {
         list: "/settlement/approvals",
         export: "/settlement/approvals/export",
-        rows_under: None,
+        rows_under: Some("approvals"),
         role: OPERATOR,
     },
     Listing {
@@ -224,6 +224,24 @@ async fn change_schedule(service: &Payment, seconds: i64, reason: &str) {
     assert_eq!(status, StatusCode::OK, "{answer}");
 }
 
+async fn stop_payouts_of(service: &Payment, merchant: &str) {
+    let (status, answer) = service
+        .send(
+            service
+                .client()
+                .post(format!("{}/settlement/payout-stop", service.service))
+                .header("x-jaypay-staff", "manager-kim")
+                .json(&service.naming_the_stop(json!({
+                    "merchantId": merchant,
+                    "reasonCode": "OTHER",
+                    "reason": "The merchant is under review",
+                    "reference": "CASE-37",
+                }))),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+}
+
 async fn every_list_has_a_row(service: &Payment) -> String {
     service.jaypay.with(|ledger| ledger.next_member = 1_000_000);
     let merchant = service.jaypay.merchant_with_account(ACCOUNT.0, ACCOUNT.1);
@@ -234,21 +252,7 @@ async fn every_list_has_a_row(service: &Payment) -> String {
         .with(|ledger| ledger.silent_accounts.insert(ACCOUNT.1.to_owned()));
     service.settle().await;
     change_schedule(service, 600, "The month end needs it sooner").await;
-    let (status, answer) = service
-        .send(
-            service
-                .client()
-                .post(format!("{}/settlement/payout-stop", service.service))
-                .header("x-jaypay-staff", "manager-kim")
-                .json(&json!({
-                    "merchantId": merchant,
-                    "reasonCode": "OTHER",
-                    "reason": "The merchant is under review",
-                    "reference": "CASE-37",
-                })),
-        )
-        .await;
-    assert_eq!(status, StatusCode::OK, "{answer}");
+    stop_payouts_of(service, &merchant).await;
     execute(
         service,
         &format!(
@@ -453,7 +457,7 @@ async fn an_export_holds_every_row_the_filter_selects_and_not_only_the_page_of_t
     let listing = &LISTINGS[3];
 
     let page = read(&service, listing.list, "viewer-han", VIEWER).await;
-    assert_eq!(page.json().as_array().unwrap().len(), 200);
+    assert_eq!(page.json()["changes"].as_array().unwrap().len(), 50);
 
     let exported = read(&service, listing.export, "viewer-han", VIEWER).await;
     assert_eq!(exported.status, StatusCode::OK, "{}", exported.text);
@@ -752,8 +756,6 @@ async fn the_store_reads_no_more_rows_of_a_list_than_an_export_asks_for() {
                  INSERT INTO merchant_reconciliation_mismatch \
                      (merchant_id, equation, expected, in_flight, found, first_seen_at, last_checked_at) \
                      VALUES ({merchant}, 'SALES', 10000, 0, 9700, now(), now()); \
-                 INSERT INTO payout_stop (reason, stopped_at, cause, merchant_id, stopped_by, reason_code) \
-                     VALUES ('Under review', now(), 'STAFF', {merchant}, 'manager-kim', 'OTHER'); \
                  INSERT INTO refund \
                      (payment_id, merchant_id, payer_id, idempotency_key, amount, fee_back, merchant_share, reason, \
                       memo, requester_kind, requester, refund_status, requested_at, concluded_at, after_payout) \
@@ -762,6 +764,7 @@ async fn the_store_reads_no_more_rows_of_a_list_than_an_export_asks_for() {
             ),
         )
         .await;
+        stop_payouts_of(&service, &merchant).await;
         payments.push(payment);
     }
     let metrics = Metrics::default();
@@ -790,8 +793,6 @@ async fn the_store_reads_no_more_rows_of_a_list_than_an_export_asks_for() {
     );
     assert_eq!(store.mismatches_up_to(2).await.unwrap().len(), 2);
     assert_eq!(store.mismatches_up_to(5).await.unwrap().len(), 3);
-    assert_eq!(store.merchant_stops_up_to(2).await.unwrap().len(), 2);
-    assert_eq!(store.merchant_stops_up_to(5).await.unwrap().len(), 3);
     assert_eq!(
         store.negative_balances_up_to(a_day, 2).await.unwrap().len(),
         2
@@ -800,11 +801,7 @@ async fn the_store_reads_no_more_rows_of_a_list_than_an_export_asks_for() {
         store.negative_balances_up_to(a_day, 5).await.unwrap().len(),
         3
     );
-    for selected in [
-        Selected::Mismatches,
-        Selected::MerchantStops,
-        Selected::NegativeBalances,
-    ] {
+    for selected in [Selected::Mismatches, Selected::NegativeBalances] {
         assert_eq!(
             store.rows_selected(selected).await.unwrap(),
             3,
@@ -817,6 +814,35 @@ async fn the_store_reads_no_more_rows_of_a_list_than_an_export_asks_for() {
         assert_eq!(exported.status, StatusCode::OK, "{}", exported.text);
         assert_eq!(exported.table().len(), 4, "{}", listing.export);
     }
+}
+
+#[tokio::test]
+async fn the_count_of_stopped_merchants_follows_the_blocks_of_money_service() {
+    let service = Payment::start().await;
+    execute(
+        &service,
+        "INSERT INTO payout_stop (reason, stopped_at, cause, merchant_id, stopped_by, reason_code) \
+         SELECT 'Under review before the handover', now(), 'STAFF', merchant, 'manager-kim', 'OTHER' \
+         FROM unnest(ARRAY[1009101, 1009102, 1009103]::bigint[]) AS merchant",
+    )
+    .await;
+    let merchant = service.jaypay.merchant_with_account(ACCOUNT.0, ACCOUNT.1);
+    stop_payouts_of(&service, &merchant).await;
+    let stops = &LISTINGS[4];
+
+    let listed = read(&service, stops.list, "manager-kim", MANAGER).await;
+    let exported = read(&service, stops.export, "manager-kim", MANAGER).await;
+
+    assert_eq!(
+        compared(stops, MANAGER, &listed.json(), &exported),
+        1,
+        "{}",
+        listed.text
+    );
+    assert_eq!(listed.json()["stops"][0]["merchantId"], merchant.as_str());
+    let kept = recorded(&service).await;
+    assert_eq!(kept.len(), 1);
+    assert_eq!((kept[0].7.as_str(), kept[0].8), ("EXPORTED", 1));
 }
 
 const LEAKED: [&str; 4] = ["1009001", "manager-kim", "7890", "\u{feff}"];

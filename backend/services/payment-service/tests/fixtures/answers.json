@@ -1,67 +1,76 @@
 [
   {
     "ask": "GET /payment/history/9001",
-    "body": [
-      {
-        "approvedAt": "{time}",
-        "confirmation": null,
-        "fee": 25,
-        "feeRateBasisPoints": 250,
-        "franchiseId": "9003",
-        "paymentId": 2,
-        "paymentStatus": "PAID",
-        "payout": 975,
-        "publicId": "{public id}",
-        "requestId": "answers-paid",
-        "requestMembershipId": "9001",
-        "requestPrice": 1000,
-        "requestedAt": "{time}",
-        "sweepAttempts": 0
-      },
-      {
-        "approvedAt": "{time}",
-        "confirmation": null,
-        "fee": 75,
-        "feeRateBasisPoints": 250,
-        "franchiseId": "9005",
-        "paymentId": 1,
-        "paymentStatus": "SETTLED",
-        "payout": 2925,
-        "publicId": "{public id}",
-        "requestId": "answers-settled",
-        "requestMembershipId": "9001",
-        "requestPrice": 3000,
-        "requestedAt": "{time}",
-        "sweepAttempts": 0
-      }
-    ],
+    "body": {
+      "nextBefore": null,
+      "payments": [
+        {
+          "approvedAt": "{time}",
+          "confirmation": null,
+          "fee": 25,
+          "feeRateBasisPoints": 250,
+          "franchiseId": "9003",
+          "paymentId": 2,
+          "paymentStatus": "PAID",
+          "payout": 975,
+          "publicId": "{public id}",
+          "requestId": "answers-paid",
+          "requestMembershipId": "9001",
+          "requestPrice": 1000,
+          "requestedAt": "{time}",
+          "sweepAttempts": 0
+        },
+        {
+          "approvedAt": "{time}",
+          "confirmation": null,
+          "fee": 75,
+          "feeRateBasisPoints": 250,
+          "franchiseId": "9005",
+          "paymentId": 1,
+          "paymentStatus": "SETTLED",
+          "payout": 2925,
+          "publicId": "{public id}",
+          "requestId": "answers-settled",
+          "requestMembershipId": "9001",
+          "requestPrice": 3000,
+          "requestedAt": "{time}",
+          "sweepAttempts": 0
+        }
+      ]
+    },
     "status": 200
   },
   {
     "ask": "GET /payment/history/9002",
-    "body": [
-      {
-        "approvedAt": null,
-        "confirmation": null,
-        "fee": 25,
-        "feeRateBasisPoints": 250,
-        "franchiseId": "9003",
-        "paymentId": 3,
-        "paymentStatus": "FAILED",
-        "payout": 975,
-        "publicId": "{public id}",
-        "requestId": "answers-failed",
-        "requestMembershipId": "9002",
-        "requestPrice": 1000,
-        "requestedAt": "{time}",
-        "sweepAttempts": 0
-      }
-    ],
+    "body": {
+      "nextBefore": null,
+      "payments": [
+        {
+          "approvedAt": null,
+          "confirmation": null,
+          "fee": 25,
+          "feeRateBasisPoints": 250,
+          "franchiseId": "9003",
+          "paymentId": 3,
+          "paymentStatus": "FAILED",
+          "payout": 975,
+          "publicId": "{public id}",
+          "requestId": "answers-failed",
+          "requestMembershipId": "9002",
+          "requestPrice": 1000,
+          "requestedAt": "{time}",
+          "sweepAttempts": 0
+        }
+      ]
+    },
     "status": 200
   },
   {
     "ask": "GET /payment/history/12345",
-    "body": [],
+    "body": {
+      "nextBefore": null,
+      "payments": []
+    },
     "status": 200
   },
   {
@@ -74,24 +83,28 @@
   },
   {
     "ask": "GET /payment/normal-status",
-    "body": [
-      {
-        "approvedAt": "{time}",
-        "confirmation": null,
-        "fee": 25,
-        "feeRateBasisPoints": 250,
-        "franchiseId": "9003",
-        "paymentId": 2,
-        "paymentStatus": "PAID",
-        "payout": 975,
-        "publicId": "{public id}",
-        "requestId": "answers-paid",
-        "requestMembershipId": "9001",
-        "requestPrice": 1000,
-        "requestedAt": "{time}",
-        "sweepAttempts": 0
-      }
-    ],
+    "body": {
+      "nextAfter": null,
+      "payments": [
+        {
+          "approvedAt": "{time}",
+          "confirmation": null,
+          "fee": 25,
+          "feeRateBasisPoints": 250,
+          "franchiseId": "9003",
+          "paymentId": 2,
+          "paymentStatus": "PAID",
+          "payout": 975,
+          "publicId": "{public id}",
+          "requestId": "answers-paid",
+          "requestMembershipId": "9001",
+          "requestPrice": 1000,
+          "requestedAt": "{time}",
+          "sweepAttempts": 0
+        }
+      ],
+      "total": 1
+    },
     "status": 200
   },
   {
@@ -113,18 +126,42 @@
   {
     "ask": "GET /settlement/payout-stop",
     "body": {
-      "authority": "LEGACY",
+      "authority": "MONEY",
+      "blockId": 1,
       "cause": "LEDGER_DOES_NOT_RECONCILE",
+      "control": {
+        "blocks": [
+          {
+            "blockId": 1,
+            "cause": "LEDGER",
+            "merchantId": null,
+            "openedAt": "{time}",
+            "reason": null,
+            "reasonCode": null,
+            "reference": null,
+            "scope": "GLOBAL",
+            "staff": null
+          }
+        ],
+        "evidenceMaxAgeSeconds": 300,
+        "evidenceReadAt": "{time}",
+        "incarnation": "{incarnation}",
+        "read": true,
+        "revision": 3,
+        "runsPastTheirDeadline": 0
+      },
       "liftReason": null,
       "liftReasonCode": null,
       "liftReference": null,
       "liftedAt": null,
       "liftedBy": null,
       "merchantId": null,
-      "reason": "the ledger does not reconcile: difference 0, unbalancedEntries 0, mismatchedWalletCount 3",
+      "newPayoutsHeldBy": "BLOCK",
+      "newPayoutsStart": false,
+      "reason": null,
       "reasonCode": null,
       "reference": null,
-      "stopId": 1,
+      "stopId": null,
       "stopped": true,
       "stoppedAt": "{time}",
       "stoppedBy": null

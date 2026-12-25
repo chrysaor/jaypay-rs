@@ -29,7 +29,7 @@ JayPay를 보는 여덟 가지 관점입니다. 관점 문서 하나는 한 가�
 
 ## 개발의 목표 구조
 
-2026-12-09에 소유자가 JayPay의 목표를 정했습니다. 원장을 중심에 둔 이벤트 기반 금융 플랫폼입니다. 그 리뷰에서 [0087](../../decisions/archive/0051-0100/0087-money-service-becomes-the-ledger-and-the-journal-is-the-authority.md) 위에 결정 [0116](../../decisions/0116-the-delivery-of-the-facts-of-the-ledger-is-checked-by-the-ids-of-the-events-not-by-their-count.md)부터 [0119](../../decisions/0119-a-credit-that-is-not-known-alerts-after-five-minutes-and-is-reviewed-by-a-person-after-thirty-and-the-inquiry-goes-on.md)까지가 나왔습니다. 개발은 이 목표를 향합니다. 새 설계와 새 이슈는 이것을 따르고, 여기서 벗어나는 선택은 그 이슈나 결정 기록에 이유를 적습니다. 각 관점의 목표 구조 절은 그 관점이 다루는 부분을 담고, 평가 절은 코드가 어디까지 왔는지 말합니다.
+2026-12-09에 소유자가 JayPay의 목표를 정했습니다. 원장을 중심에 둔 이벤트 기반 금융 플랫폼입니다. 그 리뷰에서 [0087](../../decisions/archive/0.16.0/0087-money-service-becomes-the-ledger-and-the-journal-is-the-authority.md) 위에 결정 [0116](../../decisions/archive/0.17.0/0116-the-delivery-of-the-facts-of-the-ledger-is-checked-by-the-ids-of-the-events-not-by-their-count.md)부터 [0119](../../decisions/archive/0.17.0/0119-a-credit-that-is-not-known-alerts-after-five-minutes-and-is-reviewed-by-a-person-after-thirty-and-the-inquiry-goes-on.md)까지가 나왔습니다. 개발은 이 목표를 향합니다. 새 설계와 새 이슈는 이것을 따르고, 여기서 벗어나는 선택은 그 이슈나 결정 기록에 이유를 적습니다. 각 관점의 목표 구조 절은 그 관점이 다루는 부분을 담고, 평가 절은 코드가 어디까지 왔는지 말합니다.
 
 ```mermaid
 flowchart LR
@@ -67,13 +67,13 @@ flowchart LR
 
 ## 큰 변경의 검증
 
-목표를 향한 큰 걸음은 남기기 전에 하나씩 확인합니다. 큰 변경, 곧 사용자나 운영자가 하나로 보는 새 기능, 새 서비스나 구성 요소, 목표 구조 절이 그리는 것의 변경은 [0155](../../decisions/0155-a-large-feature-or-a-change-of-the-architecture-is-validated-in-three-steps-and-the-owner-confirms-it-before-the-merge.md)에서 정한 세 단계를 거칩니다.
+목표를 향한 큰 걸음은 남기기 전에 하나씩 확인합니다. 큰 변경, 곧 사용자나 운영자가 하나로 보는 새 기능, 새 서비스나 구성 요소, 목표 구조 절이 그리는 것의 변경은 [0155](../../decisions/archive/0.20.0/0155-a-large-feature-or-a-change-of-the-architecture-is-validated-in-three-steps-and-the-owner-confirms-it-before-the-merge.md)에서 정한 세 단계를 거칩니다.
 
 - **1. 원하는 대로 만들었는가**: 이슈가 요구한 일을 하는지 테스트와 실행으로 보입니다.
 - **2. 내놓을 만한가**: 대체하는 것이나 목표에 대어 측정하고, 내놓을지 정합니다.
 - **3. 아니면 접는다**: 내놓을 만하지 않으면 닫고 다른 방법을 찾습니다. 배운 것은 이슈에 남깁니다.
 
-소유자가 기능을 요청하면 그것을 만드는 에이전트가 큰 변경에 드는지 말하고, 틀리면 소유자가 바로잡습니다. PR은 세 단계를 설명하고, 소유자가 그것을 읽고 머지를 확인합니다. 확인이 없으면 열어 둡니다.
+소유자가 기능을 요청하면 그것을 만드는 에이전트가 큰 변경에 드는지 말하고, 틀리면 소유자가 바로잡습니다. 큰 변경의 설계는 코드를 쓰기 전에 소유자가 확인합니다. PR은 세 단계를 설명하고, 소유자가 그것을 읽고 머지를 확인합니다. 확인이 없으면 열어 둡니다.
 
 ## 관점 문서의 다섯 절
 

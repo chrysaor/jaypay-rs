@@ -21,6 +21,14 @@ const INSERT_ONLY: &[&str] = &[
     "bank_balance_late_entry_check",
     "bank_balance_observation",
     "bank_balance_sum_verification",
+    "cash_allocation",
+    "cash_allocation_bank",
+    "cash_bridge_result",
+    "cash_genesis",
+    "cash_internal_pair",
+    "cash_statement_pin",
+    "cash_statement_taken",
+    "expected_cash_movement",
     "ledger_adjustment",
     "ledger_adjustment_request",
     "ledger_fact",
@@ -31,8 +39,13 @@ const INSERT_ONLY: &[&str] = &[
     "outlast_event",
     "payment_refund",
     "payout_block_event",
+    "payout_cancellation",
     "payout_control_activation",
+    "payout_evidence_hold",
+    "payout_movement",
     "payout_obligation",
+    "payout_reservation",
+    "payout_return",
     "review_action",
     "staff_alone_action",
     "top_up_retirement",
@@ -111,16 +124,51 @@ const COLUMNS: &[(&str, &str, &[&str])] = &[
         &["status", "approved_at", "ended_at", "outcome"],
     ),
     ("bank_balance_checkpoint", "UPDATE", &["row_lock_permit"]),
+    ("payout_budget_limit", "UPDATE", &["round_id"]),
+    (
+        "cash_pass",
+        "UPDATE",
+        &[
+            "lease_id",
+            "leased_by",
+            "leased_until",
+            "looked_at",
+            "incomplete_reason",
+            "incomplete_day",
+            "incomplete_since",
+            "stopped_on",
+            "stopped_times",
+            "read_again_at",
+            "walked_to",
+            "walked_incarnation",
+        ],
+    ),
+    (
+        "cash_item",
+        "UPDATE",
+        &[
+            "statement_day",
+            "statement_revision",
+            "request_id",
+            "amount",
+            "occurred_at",
+            "first_day",
+            "state",
+            "detail",
+            "judged_at",
+            "closed_at",
+        ],
+    ),
 ];
 
-const SELECTED_WITH_COLUMNS: &[&str] = &["ledger_entry", "ledger_line", "approval_request"];
+const INSERTED_WITH_COLUMNS: &[&str] = &["bank_balance_checkpoint", "cash_item"];
 
-const CLOSED: &[&str] = &[
-    "durably_deadline",
-    "durably_event",
-    "durably_inbox",
-    "durably_outbox",
-    "durably_saga",
+const SELECTED_WITH_COLUMNS: &[&str] = &[
+    "ledger_entry",
+    "ledger_line",
+    "approval_request",
+    "payout_budget_limit",
+    "cash_pass",
 ];
 
 const FUNCTIONS: &[&str] = &[
@@ -145,7 +193,7 @@ fn listed() -> BTreeSet<String> {
     };
     let mut list = BTreeSet::new();
     list.extend(tables(INSERT_ONLY, &["SELECT", "INSERT"]));
-    list.extend(tables(&["bank_balance_checkpoint"], &["SELECT", "INSERT"]));
+    list.extend(tables(INSERTED_WITH_COLUMNS, &["SELECT", "INSERT"]));
     list.extend(tables(CHANGED, &["SELECT", "INSERT", "UPDATE"]));
     list.extend(tables(CHANGED_NEVER_ADDED, &["SELECT", "UPDATE"]));
     list.extend(tables(
@@ -169,13 +217,12 @@ fn listed() -> BTreeSet<String> {
     list.extend(
         [
             INSERT_ONLY,
-            &["bank_balance_checkpoint"],
+            INSERTED_WITH_COLUMNS,
             CHANGED,
             CHANGED_NEVER_ADDED,
             DELETED_FROM,
             READ_ONLY,
             SELECTED_WITH_COLUMNS,
-            CLOSED,
         ]
         .concat()
         .iter()
@@ -377,6 +424,8 @@ async fn the_service_is_refused_what_would_rewrite_the_journal_or_widen_what_it_
         "INSERT INTO ledger_line (entry_key, account_type, account_owner, amount, currency) VALUES ('kept', 'CASH', 'bank', 0, 'KRW')",
         "INSERT INTO ledger_line (entry_key, account_type, account_owner, amount, posting_xid) VALUES ('kept', 'CASH', 'bank', 0, pg_current_xact_id())",
         "UPDATE approval_request SET amount = amount",
+        "UPDATE payout_budget_limit SET round_amount = 1",
+        "UPDATE payout_budget_limit SET unresolved_count = 1",
         "UPDATE bank_balance_checkpoint SET watermark = watermark",
         "SET ROLE money_owner",
         "CREATE TABLE widened (id int)",
