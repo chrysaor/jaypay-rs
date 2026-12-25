@@ -1407,6 +1407,39 @@ async fn a_top_up_the_bank_has_no_transfer_of_or_that_money_service_still_runs_i
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_top_up_money_service_names_as_one_of_wallet_service_is_an_answer_and_has_an_owner() {
+    let stack = Stack::start().await;
+    let on_the_ledger = stack.refused_by_the_ledger().await;
+    let opened_since = stack.refused_by_the_ledger().await;
+    stack.on_the_ledger(&on_the_ledger, "PENDING", AMOUNT);
+    stack.the_bank_moved(AMOUNT);
+    for request_id in [&on_the_ledger, &opened_since] {
+        stack
+            .script()
+            .money_service
+            .insert(request_id.clone(), ("WALLET_TOP_UP", "PENDING", AMOUNT));
+    }
+
+    assert_eq!(
+        stack.looked_for_owners().await,
+        LookedForOwners {
+            found: 0,
+            not_checked: 0
+        }
+    );
+    for request_id in [&on_the_ledger, &opened_since] {
+        let (_, found) = stack.get(&format!("/wallet/reviews/{request_id}")).await;
+        assert_eq!(found["movedWithoutAnOwner"], false, "{found}");
+        assert_eq!(
+            found["moneyService"],
+            json!({"started": false, "status": null, "amount": null}),
+            "{found}"
+        );
+    }
+    stack.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_use_of_the_ledger_that_is_no_old_top_up_owns_nothing_and_one_it_does_not_settle_is_asked_again()
  {
     let stack = Stack::start().await;

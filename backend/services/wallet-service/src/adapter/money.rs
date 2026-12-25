@@ -27,6 +27,13 @@ pub struct OldTopUp {
     pub status: Listed,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Started {
+    ByMoneyService(OldTopUp),
+    ByWalletService,
+    ByNobody,
+}
+
 #[derive(Clone)]
 pub struct MoneyService {
     client: HttpClient,
@@ -60,17 +67,20 @@ impl MoneyService {
             })
     }
 
-    pub async fn started(&self, request_id: &str) -> Result<Option<OldTopUp>, NotAnswered> {
+    pub async fn started(&self, request_id: &str) -> Result<Started, NotAnswered> {
         let sent = self.use_of(request_id).await?;
         match (sent.used_as.as_str(), sent.amount, sent.status.as_deref()) {
-            ("NONE" | "OTHER_CHANGE", _, _) | ("LEGACY_TOP_UP", _, Some(VOIDED)) => Ok(None),
+            ("NONE" | "OTHER_CHANGE", _, _) | ("LEGACY_TOP_UP", _, Some(VOIDED)) => {
+                Ok(Started::ByNobody)
+            }
+            ("WALLET_TOP_UP", _, _) => Ok(Started::ByWalletService),
             ("LEGACY_TOP_UP", Some(amount), Some(status)) => {
                 let status = Listed::named(status).ok_or_else(|| {
                     NotAnswered(format!(
                         "money-service answered {REQUEST_ID_ROUTE} with the status {status} for the old top-up {request_id}, which wallet-service cannot read"
                     ))
                 })?;
-                Ok(Some(OldTopUp { amount, status }))
+                Ok(Started::ByMoneyService(OldTopUp { amount, status }))
             }
             (unsettled, _, _) => Err(not_settled(unsettled, request_id)),
         }
