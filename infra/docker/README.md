@@ -108,7 +108,7 @@ Sign in to http://localhost:8091 with the `STAFF_*` values. Manage accounts, rol
 | settlement-viewer | Open the views of the settlement site that the groups of the account see, from the reconciliation schedule and the payout stop |
 | settlement-operator | Also read the payouts, the unpaid payments and the mismatches, with member ids masked |
 | settlement-manager | Also see member ids and act on payouts, payments, the reconciliation and the payout stop |
-| settlement-admin | Also read the payout authority with `GET /settlement/payout-authority`. No account holds it: an admin of the realm gives it to a person who has to read it |
+| settlement-admin | Also read the payout authority with `GET /settlement/payout-authority` and adopt an incarnation of the payout control with `POST /settlement/payout-authority/adoption`. No account holds it: an admin of the realm gives it to a person who has to read it or to adopt one |
 
 The roles of the admin console open nothing on the settlement site, and the settlement roles open nothing on the admin console. Sign in to http://localhost:8097 with the `STAFF_SETTLEMENT_*` values: the default settlement viewer and manager are in the group `finance` and the default settlement operator in `merchant-operations`. A view opens to a group as [docs/services.md](../../docs/services.md#gateway) lists.
 

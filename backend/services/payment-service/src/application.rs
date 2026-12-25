@@ -6,9 +6,13 @@ use time::OffsetDateTime;
 
 use tracing::{error, info, warn};
 
+mod adoption;
 mod exports;
 mod webhooks;
 
+pub use adoption::{
+    AdoptedAgain, AdoptionRefused, AdoptionUseCases, Adoptions, IncarnationAdoption,
+};
 pub use exports::{ExportUseCases, Exports};
 pub use webhooks::{
     AttemptResult, ClaimedDelivery, Encryption, EndpointActed, OutgoingWebhook, ResendActed,
@@ -1089,7 +1093,9 @@ impl UnpaidPage {
     }
 }
 
-pub trait PaymentUseCases: WebhookUseCases + ExportUseCases + Send + Sync + 'static {
+pub trait PaymentUseCases:
+    WebhookUseCases + ExportUseCases + AdoptionUseCases + Send + Sync + 'static
+{
     fn review_after_attempts(&self) -> i32;
 
     fn request(
@@ -1446,6 +1452,7 @@ pub trait Store:
     + Refunds
     + WebhookStore
     + Exports
+    + Adoptions
 {
 }
 
@@ -1459,7 +1466,8 @@ impl<
         + Sessions
         + Refunds
         + WebhookStore
-        + Exports,
+        + Exports
+        + Adoptions,
 > Store for T
 {
 }
