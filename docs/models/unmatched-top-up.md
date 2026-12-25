@@ -1,5 +1,7 @@
 # A bank charge with no matching top-up
 
+New charges follow [decision 0250](../decisions/0250-claim-a-top-up-before-charging-the-bank.md). The [models](top-up-claim/README.md) check admission and cutover. The settlement options below concern historical funds.
+
 Proposal for [#706](https://github.com/chrysaor/jaypay-rs/issues/706). No action, journal account or authority below is approved. The [wallet runbook](../runbooks/wallet-top-ups.md#a-charge-moved-and-the-ledger-keeps-the-top-up-for-nobody) remains in force. Follow [0169](../decisions/archive/0.20.0/0169-a-review-of-a-top-up-is-settled-by-what-the-bank-said-and-money-service-finishes-the-reviews-it-holds.md) for ordinary reviews.
 
 ## Which amount needs an owner
@@ -11,7 +13,7 @@ Suppose the ledger accepted a request for KRW 10,000 from money-service. The ban
 Separate the historical inventory from live incident handling. Start with a read-only inventory per environment. Use restricted snapshots and independent bank statements with a recorded cutoff and complete coverage. Preserve evidence references and revisions. Store the three answers, member and amount together in an access-controlled case record. Use only an opaque reference in an ordinary ticket. Keep member, account and statement details out of logs and metrics. A live wallet review can invoke a bank inquiry that advances a pending transfer. Use stored evidence for the inventory.
 
 1. Check the route, every writer and rollback image, the persisted closure of `top_up_admission` and the version 2 drain. Follow the [retirement checks](../runbooks/wallet-top-ups.md#retiring-the-old-top-ups), including the row of `top_up_retirement` and the same `retirement_id` in the wallet certification. Repeat after a restore. A flag alone cannot prove closure.
-2. The wallet review list displays at most 200 items. Check the full population, including every ledger refusal, missing or failed owner check, both services' reviews, pending work, previous manual actions, credits, holds, releases and refunds. Work in both directions from the bank statement and the applications. Include same-amount requests with different accounts. A zero alert count and a drained legacy service leave historical cases to verify.
+2. Read all pages of the wallet review list through `nextAfter` and check `total`. Check the full population, including every ledger refusal, missing or failed owner check, both services' reviews, pending work, previous manual actions, credits, holds, releases and refunds. Work in both directions from the bank statement and the applications. Include same-amount requests with different accounts. A zero alert count and a drained legacy service leave historical cases to verify.
 3. Match the original movement to its bank identity, payer, source, company destination, amount, currency and direction. Match returns to that movement, including returns outside JayPay. Require complete history through the cutoff and independent confirmation of finality. Keep contradictory, stale, partial or missing evidence open.
 
 | Evidence | Proposed disposition |

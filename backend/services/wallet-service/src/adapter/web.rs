@@ -216,7 +216,7 @@ fn order_of(sent: TopUpSent) -> Result<TopUpOrder, Refused> {
         .membership_id
         .read()
         .map_err(unreadable)?
-        .filter(|value| well_formed_number(value))
+        .filter(|value| well_formed_number(value) && (value == "0" || !value.starts_with('0')))
         .ok_or_else(|| {
             rejected(
                 "INVALID_MEMBERSHIP_ID",
@@ -405,7 +405,7 @@ fn asked(headers: &HeaderMap, sent: ChangeSent) -> Result<Asked, Refused> {
             )
         })?;
     let member = member
-        .filter(|value| well_formed_number(value))
+        .filter(|value| well_formed_number(value) && (value == "0" || !value.starts_with('0')))
         .ok_or_else(|| {
             rejected(
                 "INVALID_MEMBERSHIP_ID",

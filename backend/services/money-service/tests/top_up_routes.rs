@@ -188,20 +188,16 @@ async fn only_wallet_service_may_carry_or_ask_for_a_top_up() {
     let (member, request_id) = (new_member(), new_request_id());
     let body = top_up(&member, 3000);
 
-    let (status, unnamed) = stepped(&money, None, &request_id, "credit", &body).await;
-    assert_eq!(status, StatusCode::FORBIDDEN, "{unnamed}");
-    assert_eq!(unnamed["error"], "SERVICE_NOT_NAMED");
+    for name in ["claim", "credit"] {
+        let (status, unnamed) = stepped(&money, None, &request_id, name, &body).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{unnamed}");
+        assert_eq!(unnamed["error"], "SERVICE_NOT_NAMED");
 
-    let (status, other) = stepped(
-        &money,
-        Some("payment-service"),
-        &request_id,
-        "credit",
-        &body,
-    )
-    .await;
-    assert_eq!(status, StatusCode::FORBIDDEN, "{other}");
-    assert_eq!(other["error"], "TOP_UPS_NOT_FOR_THIS_SERVICE");
+        let (status, other) =
+            stepped(&money, Some("payment-service"), &request_id, name, &body).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{other}");
+        assert_eq!(other["error"], "TOP_UPS_NOT_FOR_THIS_SERVICE");
+    }
 
     let (status, asking) = asked(&money, "payment-service", &request_id).await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{asking}");
@@ -214,6 +210,7 @@ async fn a_step_sent_without_the_hold_it_needs_or_with_one_it_does_not_take_is_r
     let (member, request_id) = (new_member(), new_request_id());
 
     for (name, body) in [
+        ("claim", held(&member, 3000, "REFUSED_CHARGE")),
         ("hold", top_up(&member, 3000)),
         ("release", top_up(&member, 3000)),
         ("void", held(&member, 3000, "REFUSED_CHARGE")),
@@ -281,6 +278,7 @@ async fn an_old_top_up_is_closed_to_every_step_however_it_ended_and_after_its_sa
                     .unwrap();
             }
             for (name, body) in [
+                ("claim", top_up(&member, 700)),
                 ("credit", top_up(&member, 700)),
                 ("credit", top_up(&member, 800)),
                 ("void", top_up(&member, 700)),
@@ -431,6 +429,9 @@ async fn an_increase_another_flow_recorded_is_not_a_top_up_of_the_routes() {
         .await;
     assert_eq!(status, StatusCode::OK, "{increased}");
 
+    let (status, refused) = step(&money, &request_id, "claim", &top_up(&member, 700)).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+    assert_eq!(refused["error"], "TOP_UP_OPENED_ELSEWHERE");
     let (status, credited) = step(&money, &request_id, "credit", &top_up(&member, 700)).await;
 
     assert_eq!(status, StatusCode::CONFLICT, "{credited}");
@@ -602,4 +603,137 @@ async fn the_ledger_lists_to_wallet_service_the_top_ups_it_opened_with_what_each
     assert_eq!(status, StatusCode::FORBIDDEN, "{refused}");
     let (status, refused) = listed(&money, Some(CALLER), "?membershipId=1").await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+}
+
+#[tokio::test]
+async fn a_claim_blocks_another_increase_without_crediting_the_wallet() {
+    let money = Money::start().await;
+    let member = money.member_with_balance(0).await;
+    let request_id = new_request_id();
+    let body = top_up(&member, 700);
+
+    for answer in ["NOW", "BEFORE"] {
+        let (status, claim) = step(&money, &request_id, "claim", &body).await;
+        assert_eq!(status, StatusCode::OK, "{claim}");
+        assert_eq!(answered(&claim), (Some("PENDING"), Some(answer)));
+    }
+    let (status, increased) = money
+        .post_json("/money/increase", &change_body(&request_id, &member, "700"))
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{increased}");
+    assert_eq!(increased["error"], "REQUEST_ID_REUSED");
+    assert_eq!(money.balance_of(&member).await, 0);
+    let (status, used) = money
+        .send(
+            money
+                .client()
+                .get(format!("{}/ledger/request-ids/{request_id}", money.service))
+                .header("x-jaypay-service", CALLER),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{used}");
+    assert_eq!(used["use"], "WALLET_TOP_UP", "{used}");
+    assert_eq!(
+        money
+            .count(
+                "SELECT count(*) FROM ledger_line WHERE entry_key LIKE '%' || $1",
+                &request_id,
+            )
+            .await,
+        0
+    );
+
+    let (status, voided) = step(&money, &request_id, "void", &body).await;
+    assert_eq!(status, StatusCode::OK, "{voided}");
+    let (status, late) = step(&money, &request_id, "claim", &body).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{late}");
+    assert_eq!(money.balance_of(&member).await, 0);
+}
+
+#[tokio::test]
+async fn simultaneous_claims_share_one_pending_top_up_and_cannot_reopen_a_credit() {
+    let money = Money::start().await;
+    let (member, request_id) = (new_member(), new_request_id());
+    let body = top_up(&member, 700);
+    let replica = Money::start_on(money.postgres.clone()).await;
+    let (first, second) = tokio::join!(
+        step(&money, &request_id, "claim", &body),
+        step(&replica, &request_id, "claim", &body),
+    );
+    assert_eq!(first.0, StatusCode::OK, "{}", first.1);
+    assert_eq!(second.0, StatusCode::OK, "{}", second.1);
+    let mut answers = [answered(&first.1), answered(&second.1)];
+    answers.sort();
+    assert_eq!(
+        answers,
+        [
+            (Some("PENDING"), Some("BEFORE")),
+            (Some("PENDING"), Some("NOW"))
+        ]
+    );
+    for other in [top_up(&member, 701), top_up(&new_member(), 700)] {
+        let (status, refused) = step(&money, &request_id, "claim", &other).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+        assert_eq!(refused["error"], "REQUEST_ID_REUSED");
+    }
+    for answer in ["NOW", "BEFORE"] {
+        let (status, credited) = step(&money, &request_id, "credit", &body).await;
+        assert_eq!(status, StatusCode::OK, "{credited}");
+        assert_eq!(answered(&credited), (Some("SUCCEEDED"), Some(answer)));
+    }
+    let (status, late) = step(&money, &request_id, "claim", &body).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{late}");
+    assert_eq!(money.balance_of(&member).await, 700);
+}
+
+#[tokio::test]
+async fn a_claim_and_a_direct_increase_racing_on_two_instances_have_one_winner() {
+    let money = Money::start().await;
+    let replica = Money::start_on(money.postgres.clone()).await;
+    let (member, request_id) = (new_member(), new_request_id());
+    let body = top_up(&member, 700);
+    let direct = change_body(&request_id, &member, "500");
+    let ((claim_status, claim), (direct_status, increase)) = tokio::join!(
+        step(&money, &request_id, "claim", &body),
+        replica.post_json("/money/increase", &direct),
+    );
+    if claim_status == StatusCode::OK {
+        assert_eq!(answered(&claim), (Some("PENDING"), Some("NOW")));
+        assert_eq!(direct_status, StatusCode::CONFLICT, "{increase}");
+        assert_eq!(increase["error"], "REQUEST_ID_REUSED");
+        assert_eq!(money.balance_of(&member).await, 0);
+        let (status, credit) = step(&replica, &request_id, "credit", &body).await;
+        assert_eq!(status, StatusCode::OK, "{credit}");
+        assert_eq!(money.balance_of(&member).await, 700);
+    } else {
+        assert_eq!(claim_status, StatusCode::CONFLICT, "{claim}");
+        assert_eq!(claim["error"], "TOP_UP_OPENED_ELSEWHERE");
+        assert_eq!(direct_status, StatusCode::OK, "{increase}");
+        assert_eq!(money.balance_of(&member).await, 500);
+    }
+}
+
+#[tokio::test]
+async fn a_void_racing_a_claim_on_another_instance_always_closes_the_request() {
+    let money = Money::start().await;
+    let replica = Money::start_on(money.postgres.clone()).await;
+    let (member, request_id) = (new_member(), new_request_id());
+    let body = top_up(&member, 700);
+    let ((claim_status, claim), (void_status, voided)) = tokio::join!(
+        step(&money, &request_id, "claim", &body),
+        step(&replica, &request_id, "void", &body),
+    );
+    assert_eq!(void_status, StatusCode::OK, "{voided}");
+    assert_eq!(answered(&voided), (Some("FAILED"), Some("NOW")));
+    match claim_status {
+        StatusCode::OK => assert_eq!(answered(&claim), (Some("PENDING"), Some("NOW"))),
+        StatusCode::CONFLICT => assert_eq!(claim["error"], "TOP_UP_STEP_REFUSED"),
+        _ => panic!("{claim_status} {claim}"),
+    }
+    for name in ["claim", "credit"] {
+        let (status, late) = step(&money, &request_id, name, &body).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{late}");
+        assert_eq!(late["status"], "FAILED");
+    }
+    assert_eq!(money.balance_of(&member).await, 0);
 }

@@ -75,6 +75,14 @@ impl Flow {
                 FlowOutcome::Failed,
                 Some(Failure::BankAccountNotConfirmed.reason()),
             ),
+            M::Claimed {
+                answer: LedgerAnswer::Refused(_),
+                ..
+            } => (
+                "RECHARGE_FAILED",
+                FlowOutcome::Failed,
+                Some(Failure::RequestIdReused.reason()),
+            ),
             M::Charged { answer, .. } => {
                 let (outcome, reason) = charged(*answer);
                 ("BANK_CHARGED", outcome, reason)

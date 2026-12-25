@@ -14,6 +14,7 @@ What each release adds and changes, newest first. Every PR into `main` that chan
 
 ### Changed
 
+- Wallet top-ups claim their request id on the ledger before charging the bank. A conflicting ledger request cannot leave a new charge without a top-up. Operators can still investigate outstanding charges from older versions ([#706](https://github.com/chrysaor/jaypay-rs/issues/706))
 - `GET /wallet/reviews` pages to its end with `size` and `after` and answers `nextAfter` and `total`. It no longer answers `more`, and a page holds 50 top-ups unless `size` asks for up to 200 ([#999](https://github.com/chrysaor/jaypay-rs/issues/999))
 - The repository has one long-lived branch, `main`. A clone that follows `develop` or `master` has to change to it. A release is tagged on its own branch `release/X.Y.Z`, see [the runbook](docs/runbooks/release-flow.md) ([#945](https://github.com/chrysaor/jaypay-rs/issues/945))
 - `make deploy-dev` and `make promote-prod` refuse an image that `release.yml` did not build on the release branch and the commit of its candidate ([#945](https://github.com/chrysaor/jaypay-rs/issues/945))

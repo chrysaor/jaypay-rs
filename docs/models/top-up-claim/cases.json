@@ -1,0 +1,233 @@
+[
+  {
+    "module": "TopUpClaim",
+    "constants": {
+      "Rule": "Release"
+    },
+    "invariants": [
+      "OwnBeforeSend"
+    ],
+    "expected": "FAIL",
+    "case": "release"
+  },
+  {
+    "module": "TopUpClaim",
+    "constants": {
+      "Rule": "LateAck"
+    },
+    "invariants": [
+      "NoLateCharge"
+    ],
+    "expected": "FAIL",
+    "case": "lateack"
+  },
+  {
+    "module": "TopUpClaim",
+    "constants": {
+      "Rule": "Double"
+    },
+    "invariants": [
+      "Once"
+    ],
+    "expected": "FAIL",
+    "case": "double"
+  },
+  {
+    "module": "TopUpClaim",
+    "constants": {
+      "Rule": "Reserve"
+    },
+    "invariants": [
+      "NoOrphan",
+      "OwnBeforeSend",
+      "NoLateCharge",
+      "Once",
+      "Accounted",
+      "BankOnce",
+      "Proven"
+    ],
+    "expected": "PASS",
+    "case": "reserve",
+    "distinct": 139,
+    "properties": [
+      "EventuallyClosed"
+    ]
+  },
+  {
+    "module": "TopUpClaim",
+    "constants": {
+      "Rule": "Reserve"
+    },
+    "invariants": [
+      "NoCreditWitness"
+    ],
+    "expected": "WITNESS",
+    "case": "nocreditwitness"
+  },
+  {
+    "module": "TopUpClaim",
+    "constants": {
+      "Rule": "Reserve"
+    },
+    "invariants": [
+      "NoReturnWitness"
+    ],
+    "expected": "WITNESS",
+    "case": "noreturnwitness"
+  },
+  {
+    "module": "TopUpClaim",
+    "constants": {
+      "Rule": "Reserve"
+    },
+    "invariants": [
+      "NoHoldWitness"
+    ],
+    "expected": "WITNESS",
+    "case": "noholdwitness"
+  },
+  {
+    "module": "TopUpClaim",
+    "constants": {
+      "Rule": "Reserve"
+    },
+    "invariants": [
+      "NoFenceWitness"
+    ],
+    "expected": "WITNESS",
+    "case": "nofencewitness"
+  },
+  {
+    "module": "TopUpClaim",
+    "constants": {
+      "Rule": "Reserve"
+    },
+    "invariants": [
+      "NoConflictWitness"
+    ],
+    "expected": "WITNESS",
+    "case": "noconflictwitness"
+  },
+  {
+    "module": "TopUpClaim",
+    "constants": {
+      "Rule": "NoBankKey"
+    },
+    "invariants": [
+      "BankOnce"
+    ],
+    "expected": "FAIL",
+    "case": "bankonce"
+  },
+  {
+    "module": "TopUpClaim",
+    "constants": {
+      "Rule": "Reserve"
+    },
+    "invariants": [
+      "NoExpiryWitness"
+    ],
+    "expected": "WITNESS",
+    "case": "noexpirywitness"
+  },
+  {
+    "module": "TopUpClaim",
+    "constants": {
+      "Rule": "Reserve"
+    },
+    "invariants": [
+      "NoRetryWitness"
+    ],
+    "expected": "WITNESS",
+    "case": "noretrywitness"
+  },
+  {
+    "module": "TopUpClaim",
+    "constants": {
+      "Rule": "OldWorker"
+    },
+    "invariants": [
+      "Proven"
+    ],
+    "expected": "FAIL",
+    "case": "oldworker"
+  },
+  {
+    "module": "TopUpClaim",
+    "constants": {
+      "Rule": "IdOnly"
+    },
+    "invariants": [
+      "Proven"
+    ],
+    "expected": "FAIL",
+    "case": "idonly"
+  },
+  {
+    "case": "workersonly",
+    "module": "TopUpCutover",
+    "constants": {
+      "Rule": "WorkersOnly"
+    },
+    "expected": "FAIL",
+    "invariants": [
+      "NoUnclaimed"
+    ]
+  },
+  {
+    "case": "queueonly",
+    "module": "TopUpCutover",
+    "constants": {
+      "Rule": "QueueOnly"
+    },
+    "expected": "FAIL",
+    "invariants": [
+      "NoUnclaimed"
+    ]
+  },
+  {
+    "case": "rollback",
+    "module": "TopUpCutover",
+    "constants": {
+      "Rule": "Rollback"
+    },
+    "expected": "FAIL",
+    "invariants": [
+      "NoUnclaimed"
+    ]
+  },
+  {
+    "case": "drain",
+    "module": "TopUpCutover",
+    "constants": {
+      "Rule": "Drain"
+    },
+    "expected": "PASS",
+    "invariants": [
+      "NoUnclaimed"
+    ],
+    "distinct": 16
+  },
+  {
+    "case": "witness",
+    "module": "TopUpCutover",
+    "constants": {
+      "Rule": "Drain"
+    },
+    "expected": "WITNESS",
+    "invariants": [
+      "CanCharge"
+    ]
+  },
+  {
+    "module": "TopUpClaim",
+    "constants": {
+      "Rule": "OldWorker"
+    },
+    "invariants": [
+      "NoOrphan"
+    ],
+    "expected": "FAIL",
+    "case": "charge_after_losing_the_id"
+  }
+]

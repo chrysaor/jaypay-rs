@@ -7,7 +7,7 @@ use super::{cursor::key_of_cursor, facts::PostedLine, persistence::SAGA_OF_AN_OL
 use crate::{
     application::StoreFailed,
     domain::{AccountType, CURRENCY, ChangeStatus, Entry},
-    ledger::{Command, Recorded},
+    ledger::{Command, FINGERPRINT_VERSION, Operation, Recorded},
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -52,6 +52,7 @@ pub struct TopUpEntry {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TopUpRecords {
     pub request_id: String,
+    pub opened_elsewhere: bool,
     pub kept: Kept,
     pub entries: Vec<TopUpEntry>,
 }
@@ -300,11 +301,12 @@ struct RecordRow {
 }
 
 fn carried(result: ChangeStatus, postings: &[Posting]) -> bool {
-    use ChangeStatus::{ChargeRefusedButMoved, Failed, RollbackUnconfirmed, Succeeded};
+    use ChangeStatus::{ChargeRefusedButMoved, Failed, Pending, RollbackUnconfirmed, Succeeded};
     use Posting::{Credit, Hold, Release};
     matches!(
         (postings, result),
-        ([] | [Hold, Release], Failed)
+        ([], Pending)
+            | ([] | [Hold, Release], Failed)
             | ([Credit] | [Hold, Release, Credit], Succeeded)
             | ([Hold], RollbackUnconfirmed | ChargeRefusedButMoved)
     )
@@ -314,6 +316,40 @@ impl RecordRow {
     fn of_another_flow(&self, caller: &str) -> bool {
         self.opened_by.as_deref() != Some(caller)
             && (self.opened_by.is_some() || self.change_type.is_some())
+    }
+
+    fn opened_elsewhere(&self) -> bool {
+        let (Some(member), Some(amount), Some(fingerprint)) =
+            (&self.member, self.amount, &self.fingerprint)
+        else {
+            return false;
+        };
+        if self.opened_by.is_some()
+            || self.run_by_a_saga
+            || amount <= 0
+            || self.status != self.result
+            || !matches!(self.status.as_deref(), Some("SUCCEEDED" | "FAILED"))
+            || self.fingerprint_version != Some(FINGERPRINT_VERSION)
+            || fingerprint.is_empty()
+        {
+            return false;
+        }
+        let operation = self.operation.as_deref().and_then(Operation::named);
+        let command = match (self.change_type.as_deref(), self.refunds_another, operation) {
+            (Some("INCREASE"), false, Some(Operation::Credit)) => {
+                Command::credit(None, &self.request_id, member, amount)
+            }
+            (Some("DECREASE"), false, Some(Operation::DebitToBank)) => {
+                Command::debit_to_bank(None, &self.request_id, member, amount)
+            }
+            (Some("DECREASE"), false, Some(Operation::TransferToBank)) => {
+                Command::transfer_to_bank(None, &self.request_id, member, amount)
+            }
+            (Some("INCREASE"), true, Some(Operation::Refund))
+            | (Some("DECREASE"), false, Some(Operation::Payment)) => return true,
+            _ => return false,
+        };
+        command.fingerprint() == *fingerprint
     }
 
     fn kept(self, caller: &str, entries: &[TopUpEntry]) -> Kept {
@@ -421,10 +457,12 @@ pub async fn records_of(
             .map(|record| {
                 let request_id = record.request_id.clone();
                 let of_another_flow = record.of_another_flow(caller);
+                let opened_elsewhere = record.opened_elsewhere();
                 let mut entries = entries.remove(&request_id).unwrap_or_default();
                 let kept = record.kept(caller, &entries);
                 entries.retain(|entry| !of_another_flow && entry.moves_a_top_up());
                 TopUpRecords {
+                    opened_elsewhere,
                     kept,
                     request_id,
                     entries,

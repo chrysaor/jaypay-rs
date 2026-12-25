@@ -46,6 +46,7 @@ pub enum Asked {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Standing {
+    ClaimRefused,
     NothingAsked,
     Voiding,
     RollingBack,
@@ -168,7 +169,7 @@ impl Standing {
         use Hold::{RefundUnconfirmed, RefusedCharge};
         use Kept::{Credited, CreditedFromHold, Held, Nothing, Released, Voided};
         match self {
-            Self::NothingAsked => vec![Nothing],
+            Self::NothingAsked | Self::ClaimRefused => vec![Nothing],
             Self::Voiding => vec![Nothing, Voided],
             Self::RollingBack | Self::Failed => vec![Voided],
             Self::Crediting => vec![Nothing, Credited],
@@ -208,6 +209,7 @@ impl Standing {
             Self::InReview(_)
             | Self::Credited
             | Self::CreditedAfterReview
+            | Self::ClaimRefused
             | Self::Failed
             | Self::RolledBack
             | Self::RefundedAfterReview => Progress::Settled,
