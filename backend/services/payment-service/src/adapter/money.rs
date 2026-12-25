@@ -8,8 +8,8 @@ use crate::{
     domain::{
         Activation, Asked, ControlBlock, ControlReceipt, ControlSeen, Debit, DebitVoiding,
         ENTRY_NOT_POSTABLE, LedgerAnswer, MembershipId, MerchantLedger, MoneyControl, PaidTwice,
-        Payment, Posted, Reason, Reconciliation, Refund, RefundDispatch, RefundLedgerAnswer,
-        RefundRefusal, RefundVoiding, SettlementHold,
+        Payment, PayoutFence, Posted, Reason, Reconciliation, Refund, RefundDispatch,
+        RefundLedgerAnswer, RefundRefusal, RefundVoiding, SettlementHold,
     },
 };
 
@@ -141,6 +141,8 @@ struct RefundRecord<'a> {
 #[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PayoutAnswer {
+    control_incarnation: Option<String>,
+    control_revision: Option<i64>,
     #[serde(default)]
     payment_id: Option<String>,
     #[serde(default)]
@@ -176,6 +178,19 @@ struct PayoutAnswer {
 impl PayoutAnswer {
     fn posted(&self) -> Option<Posted> {
         Posted::named(self.recorded.as_deref())
+    }
+
+    fn original_fence(&self) -> Option<PayoutFence> {
+        self.debit_request_id.as_ref()?;
+        let given = self.control_incarnation.as_deref()?;
+        let incarnation = uuid::Uuid::parse_str(given).ok()?;
+        let revision = self.control_revision?;
+        (!incarnation.is_nil() && incarnation.to_string() == given && revision > 0).then_some(
+            PayoutFence {
+                incarnation,
+                revision,
+            },
+        )
     }
 
     fn of_the_payout(&self, asked: &PayoutRecord<'_>) -> bool {
@@ -353,7 +368,7 @@ impl MoneyService {
                 .filter(|answer| answer.of_payment(payment_id))
         {
             return match answer.posted().filter(|_| as_asked(answer)) {
-                Some(posted) => LedgerAnswer::Recorded(posted),
+                Some(posted) => LedgerAnswer::Recorded(posted, answer.original_fence()),
                 None => {
                     error!(
                         payment_id,
@@ -669,7 +684,7 @@ impl Wallet for MoneyService {
         matches!(
             self.ledger("/ledger/payouts/confirm", &payment_id, &request, |_| true)
                 .await,
-            LedgerAnswer::Recorded(_)
+            LedgerAnswer::Recorded(..)
         )
     }
 

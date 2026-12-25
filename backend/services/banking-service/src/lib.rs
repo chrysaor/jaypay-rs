@@ -220,6 +220,10 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
     let membership = config::url("SERVICE_MEMBERSHIP_URL")?;
     let money = config::url("SERVICE_MONEY_URL")?;
     let prepare_payouts = config::switch("BANKING_PREPARE_PAYOUTS")?;
+    let simulate_payouts = config::switch("BANKING_SIMULATE_PAYOUTS")?;
+    if simulate_payouts && !prepare_payouts {
+        return Err("BANKING_SIMULATE_PAYOUTS requires BANKING_PREPARE_PAYOUTS".into());
+    }
     let deliver_evidence = config::switch("BANKING_DELIVER_PAYOUT_EVIDENCE")?;
     let timing = send_timing(
         env::var(BANK_ANSWER_SECONDS).ok().as_deref(),
@@ -253,13 +257,20 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
     )?
     .with_timing(timing);
     let _ = banking.recount_refused_but_moved().await;
-    let dispatch = prepare_payouts
-        .then(|| {
-            adapter::dispatch_grant::Client::new(database.clone(), metrics.clone(), money.clone())
+    let dispatch = if prepare_payouts {
+        let client =
+            adapter::dispatch_grant::Client::new(database.clone(), metrics.clone(), money.clone())?;
+        Some(if simulate_payouts {
+            client.with_simulated_payouts()
+        } else {
+            client
         })
-        .transpose()?;
+    } else {
+        None
+    };
     if deliver_evidence {
-        let delivery = Delivery::new(database.clone(), metrics.clone(), money)?;
+        let delivery = Delivery::new(database.clone(), metrics.clone(), money)?
+            .with_simulated_returns(simulate_payouts);
         Workers::new(&metrics).start("deliver-payout-evidence", RESTART_AFTER, move || {
             delivery.clone().run()
         });

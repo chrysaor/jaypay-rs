@@ -90,6 +90,17 @@ impl PreparedPayout {
     }
 
     async fn proxy(&self, reply: Proxy) -> (Client, Arc<AtomicUsize>) {
+        let (address, calls) = self.ledger_peer(reply).await;
+        let client = Client::new(
+            self.money.postgres.banking_database().await,
+            Metrics::default(),
+            url(address),
+        )
+        .unwrap();
+        (client, calls)
+    }
+
+    async fn ledger_peer(&self, reply: Proxy) -> (std::net::SocketAddr, Arc<AtomicUsize>) {
         let (verifier, headers) = identity().await;
         let direct = Guard::proven("money-service", &Metrics::default(), verifier);
         let routes = guard(
@@ -141,13 +152,7 @@ impl PreparedPayout {
             }
         });
         let address = serve(routes.layer(proxy)).await;
-        let client = Client::new(
-            self.money.postgres.banking_database().await,
-            Metrics::default(),
-            url(address),
-        )
-        .unwrap();
-        (client, calls)
+        (address, calls)
     }
 
     async fn check(&self, usage: (i64, i64)) {
@@ -538,12 +543,34 @@ async fn preparation(
     case: &PreparedPayout,
     reply: Proxy,
 ) -> (reqwest::RequestBuilder, serde_json::Value, Arc<AtomicUsize>) {
+    let (prepare, _, body, calls) = payment_requests(case, reply, false).await;
+    (prepare, body, calls)
+}
+
+async fn payment_requests(
+    case: &PreparedPayout,
+    reply: Proxy,
+    simulate: bool,
+) -> (
+    reqwest::RequestBuilder,
+    reqwest::RequestBuilder,
+    serde_json::Value,
+    Arc<AtomicUsize>,
+) {
     let (client, calls) = case.proxy(reply).await;
+    let client = if simulate {
+        client.with_simulated_payouts()
+    } else {
+        client
+    };
     let (verifier, headers) =
         super::super::grant_identity::identity_for("banking-service", "payment-service").await;
     let proof = Guard::proven("banking-service", &Metrics::default(), verifier);
     let routes = banking_routes(case, Some(client));
     let address = serve(guard(routes, proof)).await;
+    let inquire = reqwest::Client::new()
+        .post(format!("http://{address}/banking/payouts/inquire"))
+        .headers(headers.clone());
     let request = reqwest::Client::new()
         .post(format!("http://{address}{PREPARE}"))
         .headers(headers);
@@ -554,7 +581,7 @@ async fn preparation(
         "controlIncarnation":case.fence.incarnation.to_string(),"controlRevision":case.fence.revision,
         "obligationRevision":case.fence.obligation_revision
     });
-    (request, body, calls)
+    (request, inquire, body, calls)
 }
 
 async fn prepare_status(request: &reqwest::RequestBuilder, body: &serde_json::Value) -> StatusCode {
@@ -700,4 +727,105 @@ async fn prepare_route_keeps_an_attempt_after_a_stop_without_asking_for_a_second
     assert_eq!(prepare_status(&request, &body).await, StatusCode::ACCEPTED);
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     case.check((0, 0)).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn simulated_route_only_the_first_grant_can_book_the_original_destination() {
+    let case = PreparedPayout::new().await;
+    limits(&case.money, &case.payout).await;
+    let gate = Arc::new(Barrier::new(2));
+    let (first, _, body, calls) =
+        payment_requests(&case, Proxy::DelayReply(gate.clone()), true).await;
+    let (peer, inquiry, _, retries) = payment_requests(&case, Proxy::Deliver, true).await;
+    let original = prepare_status(&first, &body);
+    tokio::pin!(original);
+    tokio::select! {
+        status = &mut original => panic!("reply bypassed the gate: {status}"),
+        _ = meet(&gate) => {}
+    }
+    case.check((1, PRICE / 2)).await;
+    stop_every_payout(&case.money).await;
+    let changed = register(&case.bank, &case.payout.merchant_id).await;
+    assert_ne!(changed, case.account);
+    assert_eq!(prepare_status(&peer, &body).await, StatusCode::ACCEPTED);
+    case.check((1, PRICE / 2)).await;
+    meet(&gate).await;
+    assert_eq!(original.await, StatusCode::ACCEPTED);
+    let movement: (i64, i64) = sqlx::query_as(
+        "SELECT count(*), coalesce(sum(r.amount), 0)::bigint FROM pretend_bank_received_transfer r
+         JOIN payout_attempt a ON a.attempt_key = r.request_id
+         JOIN registered_bank_account b ON b.registered_bank_account_id = a.account_id
+         WHERE r.money_moved AND r.to_account = b.bank_account_number AND a.account_id = $1",
+    )
+    .bind(case.account)
+    .fetch_one(case.bank.pool())
+    .await
+    .unwrap();
+    assert_eq!(movement, (1, PRICE / 2));
+    let query = serde_json::json!({"attemptKey":body["attemptKey"]});
+    assert_eq!(prepare_status(&inquiry, &query).await, StatusCode::ACCEPTED);
+    assert_eq!(prepare_status(&peer, &body).await, StatusCode::ACCEPTED);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(retries.load(Ordering::SeqCst), 0);
+    let counts: (i64,i64,i64,i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM pretend_bank_received_transfer), (SELECT count(*) FROM bank_transfer),
+                (SELECT count(*) FROM payout_movement_delivery), (SELECT count(*) FROM bank_evidence WHERE answer = 'LANDED')"
+    ).fetch_one(case.bank.pool()).await.unwrap();
+    assert_eq!((counts.0, counts.1, counts.2), (1, 0, 1));
+    assert!(counts.3 >= 2);
+    let (peer, deliveries) = case.ledger_peer(Proxy::Deliver).await;
+    let worker = banking_service::adapter::movement_delivery::Delivery::new(
+        case.bank.clone(),
+        Metrics::default(),
+        url(peer),
+    )
+    .unwrap()
+    .with_simulated_returns(true);
+    assert!(worker.deliver_once().await.unwrap());
+    sqlx::query(
+        "WITH receipt AS (
+        INSERT INTO pretend_bank_received_transfer
+          (request_id, bank_decision, money_moved, amount, from_account, to_account)
+        SELECT 'return-original', 'ACCEPTED', true, amount, to_account, from_account
+        FROM pretend_bank_received_transfer RETURNING transaction_number
+    ) INSERT INTO pretend_bank_return (original_number, return_number)
+      SELECT o.transaction_number, receipt.transaction_number
+      FROM pretend_bank_received_transfer o, receipt",
+    )
+    .execute(case.bank.pool())
+    .await
+    .unwrap();
+    sqlx::query("UPDATE payout_movement_delivery SET due_at=statement_timestamp()")
+        .execute(case.bank.pool())
+        .await
+        .unwrap();
+    assert!(worker.deliver_once().await.unwrap());
+    assert_eq!(deliveries.load(Ordering::SeqCst), 2);
+    let receipts: (i64, i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM payout_reservation), (SELECT count(*) FROM payout_movement),
+                (SELECT count(*) FROM payout_return)",
+    )
+    .fetch_one(case.money.database.pool())
+    .await
+    .unwrap();
+    assert_eq!(receipts, (1, 1, 1));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn simulated_route_lost_grant_and_inquiry_never_send() {
+    let case = PreparedPayout::new().await;
+    limits(&case.money, &case.payout).await;
+    let (first, _, body, calls) = payment_requests(&case, Proxy::Lose, true).await;
+    let (peer, inquiry, _, retries) = payment_requests(&case, Proxy::Deliver, true).await;
+    let query = serde_json::json!({"attemptKey":body["attemptKey"]});
+    assert_eq!(
+        prepare_status(&inquiry, &query).await,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(prepare_status(&first, &body).await, StatusCode::ACCEPTED);
+    assert_eq!(prepare_status(&inquiry, &query).await, StatusCode::ACCEPTED);
+    assert_eq!(prepare_status(&peer, &body).await, StatusCode::ACCEPTED);
+    case.check((1, PRICE / 2)).await;
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(retries.load(Ordering::SeqCst), 0);
 }

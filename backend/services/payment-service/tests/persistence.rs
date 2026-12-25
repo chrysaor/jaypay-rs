@@ -203,7 +203,7 @@ async fn refuses_rows_the_schema_does_not_allow() {
 }
 
 async fn quote_posted(store: &PgStore, id: i64) {
-    let started = store.start_payout(id).await.unwrap().unwrap();
+    let started = store.start_payout(id, false).await.unwrap().unwrap();
     assert!(
         store
             .payout_posted(id, started.payout_quote())
@@ -624,11 +624,11 @@ async fn an_answer_about_an_earlier_quote_changes_nothing_of_the_quote_that_took
     store.conclude(id, PaymentStatus::Paid).await.unwrap();
     let quote = |payment: Option<payment_service::domain::Payment>| payment.unwrap().payout_quote();
 
-    let first = quote(store.start_payout(id).await.unwrap());
+    let first = quote(store.start_payout(id, false).await.unwrap());
     let dropped = store.discard_quote(id, first).await.unwrap();
     let late_without_a_quote = store.discard_quote(id, first).await.unwrap();
     let posted_late = store.payout_posted(id, first).await.unwrap();
-    let second = quote(store.start_payout(id).await.unwrap());
+    let second = quote(store.start_payout(id, false).await.unwrap());
     let late_before_the_ledger = store.discard_quote(id, first).await.unwrap();
     let held_late = store
         .hold_the_quote(id, first, SettlementHold::LedgerRefused)

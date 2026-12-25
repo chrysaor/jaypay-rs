@@ -25,13 +25,14 @@ use crate::domain::{
     MerchantPayout, MerchantReconciliation, MerchantStanding, Mismatch, MoneyControl,
     NEGATIVE_BALANCE_OVERDUE_AFTER, NegativeBalance, NewPayment, NewPayoutsHeldBy, NewSession,
     OpenPermit, OpenRefunds, Page, PaidTwice, Payment, PaymentBooks, PaymentStatus, Payout,
-    PayoutAttempt, PayoutAuthorityNow, PayoutEffect, PayoutStatus, PayoutsToHandle, Period, Posted,
-    QuoteDiscard, RECONCILIATION_UNREAD, Reason, ReceivedFilter, ReceivedPayment, ReconcileEvery,
-    ReconcileSchedule, Reconciliation, RecordedChange, Refund, RefundAsked, RefundAttempt,
-    RefundControlChange, RefundControls, RefundDispatch, RefundLedgerAnswer, RefundLineNow,
-    RefundPolicy, RefundStatus, RefundVoiding, Refusal, RequestId, SESSION_RANDOM_BYTES, Sales,
-    ScheduleChange, SessionId, SettlementHold, Statistics, StatisticsUnit, TimeZoneName,
-    TransferCancel, UnpaidPayment, UnpaidReason, mismatches, webhook::WebhookPolicy,
+    PayoutAttempt, PayoutAuthorityNow, PayoutEffect, PayoutFence, PayoutPreparation, PayoutStatus,
+    PayoutsToHandle, Period, Posted, QuoteDiscard, RECONCILIATION_UNREAD, Reason, ReceivedFilter,
+    ReceivedPayment, ReconcileEvery, ReconcileSchedule, Reconciliation, RecordedChange, Refund,
+    RefundAsked, RefundAttempt, RefundControlChange, RefundControls, RefundDispatch,
+    RefundLedgerAnswer, RefundLineNow, RefundPolicy, RefundStatus, RefundVoiding, Refusal,
+    RequestId, SESSION_RANDOM_BYTES, Sales, ScheduleChange, SessionId, SettlementHold, Statistics,
+    StatisticsUnit, TimeZoneName, TransferCancel, UnpaidPayment, UnpaidReason, mismatches,
+    webhook::WebhookPolicy,
 };
 
 const LEDGER_NOT_READ: &str = "LEDGER_NOT_READ";
@@ -539,6 +540,14 @@ pub trait Merchants {
 }
 
 pub trait Payouts {
+    fn claim_preparation(
+        &self,
+        payout: PayoutPreparation,
+        quote: i64,
+    ) -> impl Future<Output = Result<bool, StoreFailed>> + Send;
+
+    fn claimed_preparations(&self) -> impl Future<Output = Result<Vec<i64>, StoreFailed>> + Send;
+
     fn attempt(
         &self,
         attempt: &PayoutAttempt,
@@ -800,6 +809,7 @@ pub trait Refunds {
     fn start_payout(
         &self,
         payment_id: i64,
+        prepare_only: bool,
     ) -> impl Future<Output = Result<Option<Payment>, StoreFailed>> + Send;
 
     fn refund_open(
@@ -966,6 +976,10 @@ pub trait Wallet {
 }
 
 pub trait Bank {
+    fn prepare(&self, payout: PayoutPreparation) -> impl Future<Output = ()> + Send;
+
+    fn inquire_preparation(&self, payment_id: i64) -> impl Future<Output = ()> + Send;
+
     fn registered_account(
         &self,
         merchant: &MembershipId,
@@ -1382,6 +1396,7 @@ const PERMIT_CLOSE_ATTEMPTS: usize = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PayoutPolicy {
+    pub prepare_only: bool,
     pub processing_alert: Duration,
     pub review_after: Duration,
     pub account_lookups: Duration,
@@ -1392,6 +1407,7 @@ pub struct PayoutPolicy {
 impl Default for PayoutPolicy {
     fn default() -> Self {
         Self {
+            prepare_only: false,
             processing_alert: Duration::from_secs(3600),
             review_after: Duration::from_secs(3600),
             account_lookups: Duration::from_secs(30),
@@ -1845,9 +1861,14 @@ where
             };
             match account {
                 None => {}
-                Some(AccountOnFile::Valid(account)) => {
-                    self.settle(&payment, &account, followed.asked.get(&payment.id).copied())
-                        .await?
+                Some(AccountOnFile::Valid(account, registration)) => {
+                    self.settle(
+                        &payment,
+                        &account,
+                        registration,
+                        followed.asked.get(&payment.id).copied(),
+                    )
+                    .await?
                 }
                 Some(AccountOnFile::Missing) => {
                     error!(
@@ -2010,9 +2031,14 @@ where
         &self,
         payable: &Payment,
         account: &BankAccount,
+        registration: Option<i64>,
         asked: Option<Inquired>,
     ) -> Result<(), StoreFailed> {
-        let Some(payment) = &self.store.start_payout(payable.id).await? else {
+        let Some(payment) = &self
+            .store
+            .start_payout(payable.id, self.payouts.prepare_only)
+            .await?
+        else {
             info!(
                 payment_id = payable.id,
                 "Payment {} is not paid out in this run, because a refund of it or of its merchant is open, its merchant owes more than it is owed, it is refunded in full, or another run is starting a payout of its merchant",
@@ -2020,6 +2046,12 @@ where
             );
             return Ok(());
         };
+        if self.payouts.prepare_only && payment.payout_sent() > 0 && registration.is_none() {
+            self.store
+                .hold(payment.id, SettlementHold::BankAccountNotValid)
+                .await?;
+            return Ok(());
+        }
         failpoint!(self, SETTLEMENT_BEFORE_PERMIT_TO_RECORD);
         let Some(permit) = self
             .store
@@ -2042,8 +2074,8 @@ where
         if recorded != LedgerAnswer::NotAnswered {
             self.close_permit_returned(permit, payment).await;
         }
-        match recorded {
-            LedgerAnswer::Recorded(posted) => {
+        let fence = match recorded {
+            LedgerAnswer::Recorded(posted, fence) => {
                 if posted == Posted::Before {
                     info!(
                         payment_id = payment.id,
@@ -2066,6 +2098,7 @@ where
                     return Ok(());
                 }
                 self.store.release(payment.id, &SettlementHold::ALL).await?;
+                fence
             }
             LedgerAnswer::QuoteStale => {
                 return self.quote_gone_stale(payment).await;
@@ -2105,7 +2138,7 @@ where
                     .await?;
                 return Ok(());
             }
-        }
+        };
         if payment.payout_sent() == 0 {
             if self.held_before_the_send(payment).await? {
                 return Ok(());
@@ -2122,6 +2155,9 @@ where
                 .after_the_bank_answered(payment, PayoutStatus::Paid)
                 .await;
         }
+        if self.payouts.prepare_only {
+            return self.prepare_payout(payment, registration, fence).await;
+        }
         let status = match self.store.last_attempt(payment.id).await? {
             None => self.send_attempt(payment, 1, account).await?,
             Some((attempt, last)) => {
@@ -2130,6 +2166,52 @@ where
             }
         };
         self.after_the_bank_answered(payment, status).await
+    }
+
+    async fn prepare_payout(
+        &self,
+        payment: &Payment,
+        registration: Option<i64>,
+        fence: Option<PayoutFence>,
+    ) -> Result<(), StoreFailed> {
+        let (Some(account_id), Some(fence)) = (registration, fence) else {
+            warn!(
+                payment_id = payment.id,
+                "Missing original payout control or account registration, so no preparation starts"
+            );
+            return Ok(());
+        };
+        let Some(control) = self.control_before_send(payment).await? else {
+            return Ok(());
+        };
+        if control.incarnation != fence.incarnation.to_string()
+            || control.revision != fence.revision
+        {
+            warn!(
+                payment_id = payment.id,
+                "The original payout control is no longer current, so no preparation starts"
+            );
+            return Ok(());
+        }
+        let payout = PayoutPreparation {
+            payment_id: payment.id,
+            merchant_id: payment.request.merchant.number(),
+            account_id,
+            amount: payment.payout_sent(),
+            fence,
+        };
+        failpoint!(self, SETTLEMENT_BEFORE_ATTEMPT);
+        if !self
+            .store
+            .claim_preparation(payout, payment.payout_quote())
+            .await?
+        {
+            return Ok(());
+        }
+        failpoint!(self, SETTLEMENT_AFTER_ATTEMPT);
+        self.flow.settlement_started(payment);
+        self.bank.prepare(payout).await;
+        Ok(())
     }
 
     async fn quote_gone_stale(&self, payment: &Payment) -> Result<(), StoreFailed> {
@@ -2319,6 +2401,13 @@ where
                 ledger_silent_for
             );
         }
+        let started = Instant::now();
+        for payment_id in self.store.claimed_preparations().await? {
+            followed.left_for_a_later_run.insert(payment_id);
+            if started.elapsed() < self.payouts.unanswered_inquiries {
+                self.bank.inquire_preparation(payment_id).await;
+            }
+        }
         Ok(followed)
     }
 
@@ -2445,8 +2534,7 @@ where
     }
 
     async fn held_before_the_send(&self, payment: &Payment) -> Result<bool, StoreFailed> {
-        failpoint!(self, SETTLEMENT_BEFORE_CONTROL_OF_THE_SEND);
-        Ok(!self.money_lets_send(payment).await?)
+        Ok(self.control_before_send(payment).await?.is_none())
     }
 
     async fn transfer(
@@ -2600,16 +2688,23 @@ where
         control
     }
 
-    async fn money_lets_send(&self, payment: &Payment) -> Result<bool, StoreFailed> {
+    async fn control_before_send(
+        &self,
+        payment: &Payment,
+    ) -> Result<Option<MoneyControl>, StoreFailed> {
+        failpoint!(self, SETTLEMENT_BEFORE_CONTROL_OF_THE_SEND);
         let authority = self.store.authority().await?;
         let merchant = &payment.request.merchant;
         let control = self.control_read(&authority).await;
         let held_by = match NewPayoutsHeldBy::of(control.as_ref(), OffsetDateTime::now_utc()) {
             Some(held_by) => held_by,
-            None if control.is_some_and(|control| control.stops(merchant)) => {
+            None if control
+                .as_ref()
+                .is_some_and(|control| control.stops(merchant)) =>
+            {
                 NewPayoutsHeldBy::Block
             }
-            None => return Ok(true),
+            None => return Ok(control),
         };
         let held_by = held_by.as_str();
         warn!(
@@ -2619,7 +2714,7 @@ where
             "The payout of payment {} is not sent to the bank now, because the payout control of money-service was read again before the send and holds it, for {held_by}",
             payment.id
         );
-        Ok(false)
+        Ok(None)
     }
 
     async fn control_read(&self, authority: &PayoutAuthorityNow) -> Option<MoneyControl> {
@@ -2987,6 +3082,9 @@ where
         payout_id: i64,
         reason: Reason,
     ) -> Result<Payout, ActionRefused> {
+        if self.payouts.prepare_only {
+            return Err(ActionRefused::PayoutsStopped);
+        }
         self.payouts_may_move(Moved::Payout(payout_id)).await?;
         failpoint!(self, ACTION_BEFORE_NOTE);
         let noted = self.store.note_new_attempt(payout_id, &reason).await?;
@@ -3146,7 +3244,9 @@ where
             .registered_account(&payment.request.merchant)
             .await
         {
-            Ok(AccountOnFile::Valid(account)) => self.settle(&payment, &account, None).await?,
+            Ok(AccountOnFile::Valid(account, registration)) => {
+                self.settle(&payment, &account, registration, None).await?
+            }
             Ok(AccountOnFile::Missing) => {
                 self.store
                     .hold(payment.id, SettlementHold::NoBankAccount)
