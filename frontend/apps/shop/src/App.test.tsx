@@ -216,6 +216,7 @@ describe('the orders', () => {
     expect(rows[1]).toHaveTextContent('order-2')
     expect(rows[1]).toHaveTextContent('₩32,500')
     expect(rows[1]).toHaveTextContent('Paid')
+    expect(rows[1]).toHaveTextContent(/Dec 6, 2026, 1:00\sAM UTC/)
     expect(rows[2]).toHaveTextContent('order-1')
     expect(rows[2]).toHaveTextContent('Not paid')
   })

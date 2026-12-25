@@ -7,6 +7,7 @@ import { consoleQueryClient } from './queryClient'
 import '@jaypay/ui/theme.css'
 import '@jaypay/ui/console.css'
 import '@jaypay/ui/publicId.css'
+import '@jaypay/ui/timeZone.css'
 
 const queryClient = consoleQueryClient()
 

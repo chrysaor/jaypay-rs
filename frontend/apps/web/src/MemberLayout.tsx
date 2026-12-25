@@ -1,4 +1,5 @@
 import { findMembership } from '@jaypay/api/membership'
+import { TimeZoneSetting } from '@jaypay/ui/TimeZoneSetting'
 import { useQuery } from '@tanstack/react-query'
 import { Link, NavLink, Outlet, useLocation } from 'react-router'
 import { SignInCard, SignInRedirect } from './screens/SignIn'
@@ -50,6 +51,9 @@ export function MemberShell() {
       <main className="content">
         <Outlet context={session} />
       </main>
+      <footer className="member-footer">
+        <TimeZoneSetting />
+      </footer>
     </div>
   )
 }

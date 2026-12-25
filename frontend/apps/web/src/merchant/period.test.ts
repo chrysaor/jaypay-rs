@@ -1,14 +1,34 @@
-import { describe, expect, it } from 'vitest'
-import { averagePayoutTime, change, daysOf, periodOf, previousPeriod, share } from './period'
+import { chooseTimeZone } from '@jaypay/ui/timeZone'
+import { afterEach, describe, expect, it } from 'vitest'
+import { averagePayoutTime, change, daysOf, lastDays, periodOf, previousPeriod, share } from './period'
+
+afterEach(() => {
+  chooseTimeZone('UTC')
+})
 
 describe('a period of the merchant console', () => {
   it('runs from the start of its first day to the start of the day after its last day', () => {
     const period = periodOf('2026-11-01', '2026-11-30')
-    expect(new Date(period.from).getDate()).toBe(1)
-    expect(new Date(period.from).getHours()).toBe(0)
-    expect(new Date(period.to).getDate()).toBe(1)
-    expect(new Date(period.to).getMonth()).toBe(11)
+    expect(period).toEqual({ from: '2026-11-01T00:00:00.000Z', to: '2026-12-01T00:00:00.000Z' })
     expect(daysOf(period)).toBe(30)
+  })
+
+  it('begins at the midnight of the chosen time zone', () => {
+    chooseTimeZone('Asia/Seoul')
+    expect(periodOf('2026-11-01', '2026-11-30')).toEqual({ from: '2026-10-31T15:00:00.000Z', to: '2026-11-30T15:00:00.000Z' })
+  })
+
+  it('ends today in the chosen time zone', () => {
+    const now = new Date('2026-12-25T16:00:00Z')
+    expect(lastDays(7, now)).toEqual({ first: '2026-12-19', last: '2026-12-25' })
+    chooseTimeZone('Asia/Seoul')
+    expect(lastDays(7, now)).toEqual({ first: '2026-12-20', last: '2026-12-26' })
+  })
+
+  it('is compared with as many days before it when the clock changes between them', () => {
+    chooseTimeZone('America/New_York')
+    const before = previousPeriod(periodOf('2026-03-08', '2026-03-14'))
+    expect(before).toEqual({ from: '2026-03-01T05:00:00.000Z', to: '2026-03-08T05:00:00.000Z' })
   })
 
   it('is compared with the period of the same length right before it', () => {

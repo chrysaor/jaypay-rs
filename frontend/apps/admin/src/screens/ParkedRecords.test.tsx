@@ -1,6 +1,7 @@
 import { fakeRoutes, jsonBody } from '@jaypay/api/testing'
+import { chooseTimeZone } from '@jaypay/ui/timeZone'
 import { screen, within } from '@testing-library/react'
-import { describe, expect, test } from 'vitest'
+import { afterEach, describe, expect, test } from 'vitest'
 import { region, renderApp, signedInAs } from '../test/render'
 
 const moneyRoute = 'GET /api/money-query/money/query/parked-records?size=50'
@@ -24,7 +25,24 @@ const oneParked = {
 const place = '/api/money-query/money/query/parked-records/jaypay.wallet.recharged/2/41'
 const ended = { topic: 'jaypay.wallet.recharged', partition: 2, offset: 41, endedBy: 'kim' }
 
+afterEach(() => {
+  chooseTimeZone('UTC')
+})
+
 describe('parked records', () => {
+  test('are shown in UTC, and in the time zone a person chooses without losing what they typed', async () => {
+    fakeRoutes({ ...signedInAs(), [moneyRoute]: { body: oneParked }, [flowRoute]: nothing })
+    const user = renderApp('/parked-records')
+
+    expect(await screen.findByText(/^Dec 8, 2026, 1:00\sAM UTC$/)).toBeInTheDocument()
+    const reason = screen.getByLabelText('Reason for record jaypay.wallet.recharged/2/41')
+    await user.type(reason, 'The sender was fixed')
+    await user.selectOptions(screen.getByLabelText('Times in'), 'America/New_York')
+
+    expect(screen.getByText(/^Dec 7, 2026, 8:00\sPM America\/New_York$/)).toBeInTheDocument()
+    expect(reason).toHaveValue('The sender was fixed')
+  })
+
   test('says for each reader that nothing is parked', async () => {
     fakeRoutes({ ...signedInAs(), [moneyRoute]: nothing, [flowRoute]: nothing })
     renderApp('/parked-records')
