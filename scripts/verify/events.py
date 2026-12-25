@@ -11,7 +11,7 @@ SERVICES = os.path.join("backend", "services")
 SHARED = os.path.join("backend", "libs", "common", "src", "flow.rs")
 HEADING = "## The events\n\n"
 TOPIC = re.compile(r'pub const TOPIC: &str = "([^"]+)";')
-WRITES_SHARED = "FlowEvents::start("
+WRITES_SHARED = "FlowStepEvent {"
 READS_SHARED = "flow::consume_steps("
 WRITES_OWN = "Producer::new("
 READS_OWN = "Subscription::new("

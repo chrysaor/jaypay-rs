@@ -726,48 +726,6 @@ tests:
         alertname: RechargeRollbackUnconfirmed
         exp_alerts: []
 
-  - name: a top-up that needs review raises the alert until a person settles it
-    interval: 1m
-    input_series:
-      - series: 'jaypay_recharges_needing_review{instance="money-service:9080", job="jaypay", service="money-service"}'
-        values: '0x5 1x10 0x5'
-    alert_rule_test:
-      - eval_time: 4m
-        alertname: RechargeNeedsReview
-        exp_alerts: []
-      - eval_time: 8m
-        alertname: RechargeNeedsReview
-        exp_alerts:
-          - exp_labels:
-              severity: warning
-              service: money-service
-            exp_annotations:
-              summary: 1 top-ups wait for a person, because their refund is still unknown after the bank was asked for the last time or the bank refused their charge although the money moved
-      - eval_time: 18m
-        alertname: RechargeNeedsReview
-        exp_alerts: []
-
-  - name: answers of the bank that conflict about a refund at money-service raise the alert until a person settled it outside the routes
-    interval: 1m
-    input_series:
-      - series: 'jaypay_recharge_refund_evidence_conflicts{instance="money-service:9080", job="jaypay", service="money-service"}'
-        values: '0x5 2x10 0x5'
-    alert_rule_test:
-      - eval_time: 4m
-        alertname: RechargeRefundEvidenceConflicts
-        exp_alerts: []
-      - eval_time: 8m
-        alertname: RechargeRefundEvidenceConflicts
-        exp_alerts:
-          - exp_labels:
-              severity: critical
-              service: money-service
-            exp_annotations:
-              summary: 2 top-ups in review at money-service have answers of the bank about their refund that cannot both be true, so every route is closed, and GET /money/reviews/{requestId} shows what was kept
-      - eval_time: 18m
-        alertname: RechargeRefundEvidenceConflicts
-        exp_alerts: []
-
   - name: a top-up of wallet-service that waits for a person raises the alert until a person settles it
     interval: 1m
     input_series:
@@ -1519,24 +1477,6 @@ tests:
               service: wallet-service
             exp_annotations:
               summary: A message of wallet-service has waited 6m 0s in outlast_outbox, so a step of a saga or an event is not delivered
-
-  - name: a credited top-up that stays set aside for an hour raises the alert
-    interval: 1m
-    input_series:
-      - series: 'jaypay_wallet_recharged_set_aside{instance="money-service:9080", job="jaypay", service="money-service"}'
-        values: '0x5 2x90'
-    alert_rule_test:
-      - eval_time: 60m
-        alertname: WalletRechargedSetAside
-        exp_alerts: []
-      - eval_time: 70m
-        alertname: WalletRechargedSetAside
-        exp_alerts:
-          - exp_labels:
-              severity: warning
-              service: money-service
-            exp_annotations:
-              summary: 2 credited top-ups of money-service were set aside more than an hour ago and not sent again, so the other services do not know of them
 
   - name: a remittance the sweep gave up raises the alert
     interval: 1m
@@ -2625,9 +2565,9 @@ tests:
   - name: a worker that panicked raises the alert for ten minutes after the last panic
     interval: 1m
     input_series:
-      - series: 'jaypay_worker_panics_total{instance="money-service:9080", job="jaypay", service="money-service", worker="recharge-deadlines"}'
+      - series: 'jaypay_worker_panics_total{instance="money-service:9080", job="jaypay", service="money-service", worker="ledger-facts"}'
         values: '0x5 0+1x5 5x30'
-      - series: 'jaypay_worker_panics_total{instance="money-service:9080", job="jaypay", service="money-service", worker="recharge-steps"}'
+      - series: 'jaypay_worker_panics_total{instance="money-service:9080", job="jaypay", service="money-service", worker="expire-holds"}'
         values: '0x40'
     alert_rule_test:
       - eval_time: 4m
@@ -2639,9 +2579,9 @@ tests:
           - exp_labels:
               severity: warning
               service: money-service
-              worker: recharge-deadlines
+              worker: ledger-facts
             exp_annotations:
-              summary: The worker recharge-deadlines of money-service panicked in the last 10 minutes and went on, so what it worked on failed and is tried again
+              summary: The worker ledger-facts of money-service panicked in the last 10 minutes and went on, so what it worked on failed and is tried again
       - eval_time: 30m
         alertname: WorkerPanicked
         exp_alerts: []
