@@ -149,6 +149,7 @@ function Place({ place }: { place: ApprovalPlace }) {
                 </td>
                 <td>
                   {approval.action}
+                  {approval.detail?.outcome === undefined ? null : ` as ${approval.detail.outcome}`}
                   <br />
                   {approval.reason} {approval.reference}
                 </td>

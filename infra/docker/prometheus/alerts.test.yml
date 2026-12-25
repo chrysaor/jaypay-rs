@@ -714,7 +714,7 @@ tests:
               severity: warning
               service: wallet-service
             exp_annotations:
-              summary: 2 top-ups of wallet-service wait for a person, because the ledger holds their money and the bank did not say that it refunded it, and GET /wallet/reviews lists them
+              summary: 2 top-ups of wallet-service wait for a person, because the ledger holds their money and the bank did not say that it refunded it, and the Reviews page lists them
       - eval_time: 18m
         alertname: WalletTopUpWaitsForAPerson
         exp_alerts: []
@@ -1102,7 +1102,7 @@ tests:
               severity: critical
               service: wallet-service
             exp_annotations:
-              summary: 2 top-ups in review at wallet-service have answers of the bank about their refund that cannot both be true, so every route is closed, and GET /wallet/reviews/{requestId} shows what was kept
+              summary: 2 top-ups in review at wallet-service have answers of the bank about their refund that cannot both be true, so every route is closed, and the Reviews page shows what was kept
       - eval_time: 18m
         alertname: WalletTopUpRefundEvidenceConflicts
         exp_alerts: []
@@ -1123,7 +1123,7 @@ tests:
               severity: critical
               service: wallet-service
             exp_annotations:
-              summary: 2 top-ups the ledger refused to wallet-service have a charge the bank moved, the ledger does not keep them for wallet-service, and money-service did not start them with the amount that moved or ended them as failed, so the money is at the bank and in no wallet, and GET /wallet/reviews/{requestId} shows each
+              summary: 2 top-ups the ledger refused to wallet-service have a charge the bank moved, the ledger does not keep them for wallet-service, and money-service did not start them with the amount that moved or ended them as failed, so the money is at the bank and in no wallet, and the Reviews page shows each
       - eval_time: 18m
         alertname: WalletTopUpMovedWithoutAnOwner
         exp_alerts: []
@@ -1165,7 +1165,7 @@ tests:
               severity: warning
               service: wallet-service
             exp_annotations:
-              summary: 2 top-ups of wallet-service have ended because the ledger refused one of their steps, at least one of them in the last hour, and GET /wallet/reviews lists them with the step and the error
+              summary: 2 top-ups of wallet-service have ended because the ledger refused one of their steps, at least one of them in the last hour, and the Reviews page lists them with the step and the error
       - eval_time: 160m
         alertname: WalletTopUpRefusedByTheLedger
         exp_alerts: []
@@ -1189,7 +1189,7 @@ tests:
               severity: warning
               service: wallet-service
             exp_annotations:
-              summary: 1 actions of a person on a top-up in review at wallet-service were begun and not finished after their lease ended, so only the same action goes on, and GET /wallet/reviews lists them
+              summary: 1 actions of a person on a top-up in review at wallet-service were begun and not finished after their lease ended, so only the same action goes on, and the Reviews page lists them
       - eval_time: 38m
         alertname: WalletTopUpReviewActionNotFinished
         exp_alerts: []

@@ -14,7 +14,7 @@
 
 ## operator-wallet-unknown | `refundSafety UNKNOWN` や `REFUND_NOT_SETTLED` の場合はどうしますか？
 
-リクエスト ID でチャージを開き、銀行と台帳の根拠を確認します。Admin にはこのチャージを表示する画面がないため、運用手順に沿って `GET /wallet/reviews/{requestId}` で確認します。`refundSafety` が `UNKNOWN` の場合は、運用手順の再照会で銀行にもう一度確認します。銀行が確定結果を返すまで返金済みと入金済みの確定を保留します。HTTP 409 `REFUND_NOT_SETTLED` では状態は変わりません。
+Admin の Reviews でリクエスト ID からチャージを探し、Look into it を押して銀行と台帳の根拠を確認します。`refundSafety` が `UNKNOWN` の場合、画面には返金の結果を銀行がまだ回答していないと表示されます。Ask the bank again を押して銀行にもう一度確認します。銀行が確定結果を返すまで返金済みと入金済みの確定を保留します。HTTP 409 `REFUND_NOT_SETTLED` では状態は変わりません。
 
 参照 · [wallet-top-ups.md](../../../docs/runbooks/wallet-top-ups.md) · [errors.md](../../../docs/errors.md)
 

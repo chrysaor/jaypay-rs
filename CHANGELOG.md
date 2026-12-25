@@ -6,6 +6,7 @@ What each release adds and changes, newest first. Every PR into `main` that chan
 
 ### Added
 
+- The Reviews page of the admin console lists the top-ups that wait for a person and shows what the ledger, money-service and the bank hold of one. An operator asks the bank again or resolves it as charged or refunded there, and the page offers only what the answers of the bank allow. A resolution over the amount of one person is decided under Top-ups on the Approvals page, which says how it ends the top-up ([#999](https://github.com/chrysaor/jaypay-rs/issues/999))
 - A verified cancellation at the simulated bank can release unresolved payout capacity once. The original round still counts the reservation. Delivery stays off by default ([#995](https://github.com/chrysaor/jaypay-rs/issues/995))
 - Operators with separately authorized database logins can request and approve a change to the global and one merchant's KRW payout limits while the staff stop is in effect and budget enforcement is active. Approval records the old and new limits and preserves existing usage ([#995](https://github.com/chrysaor/jaypay-rs/issues/995))
 - Banking can verify a bank remittance after the sender pays and record its approval with the transfer. Verification stays off by default ([#995](https://github.com/chrysaor/jaypay-rs/issues/995))
@@ -13,6 +14,7 @@ What each release adds and changes, newest first. Every PR into `main` that chan
 
 ### Changed
 
+- `GET /wallet/reviews` pages to its end with `size` and `after` and answers `nextAfter` and `total`. It no longer answers `more`, and a page holds 50 top-ups unless `size` asks for up to 200 ([#999](https://github.com/chrysaor/jaypay-rs/issues/999))
 - The repository has one long-lived branch, `main`. A clone that follows `develop` or `master` has to change to it. A release is tagged on its own branch `release/X.Y.Z`, see [the runbook](docs/runbooks/release-flow.md) ([#945](https://github.com/chrysaor/jaypay-rs/issues/945))
 - `make deploy-dev` and `make promote-prod` refuse an image that `release.yml` did not build on the release branch and the commit of its candidate ([#945](https://github.com/chrysaor/jaypay-rs/issues/945))
 - The daily scan of the third-party images also covers those that only the newest release runs ([#945](https://github.com/chrysaor/jaypay-rs/issues/945))

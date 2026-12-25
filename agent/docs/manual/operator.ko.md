@@ -14,7 +14,7 @@
 
 ## operator-wallet-unknown | `refundSafety UNKNOWN`이나 `REFUND_NOT_SETTLED`가 나오면 어떻게 하나요?
 
-요청 ID로 충전을 조회하고 은행과 원장 근거를 확인합니다. Admin에는 이 충전을 보여 주는 화면이 없으니 운영 절차에 따라 `GET /wallet/reviews/{requestId}`로 확인합니다. `refundSafety`가 `UNKNOWN`이면 운영 절차의 재조회 경로로 은행에 다시 묻습니다. 은행이 최종 결과를 줄 때까지 환불 및 충전 확정을 모두 보류합니다. HTTP 409 `REFUND_NOT_SETTLED`는 상태가 바뀌지 않았다는 뜻입니다.
+Admin의 Reviews에서 요청 ID로 충전을 찾고 Look into it을 눌러 은행과 원장 근거를 확인합니다. `refundSafety`가 `UNKNOWN`이면 화면에 은행이 환불 결과를 아직 알리지 않았다고 나옵니다. Ask the bank again을 눌러 은행에 다시 묻습니다. 은행이 최종 결과를 줄 때까지 환불 및 충전 확정을 모두 보류합니다. HTTP 409 `REFUND_NOT_SETTLED`는 상태가 바뀌지 않았다는 뜻입니다.
 
 근거 · [wallet-top-ups.md](../../../docs/runbooks/wallet-top-ups.md) · [errors.md](../../../docs/errors.md)
 

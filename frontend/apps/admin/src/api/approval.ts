@@ -26,6 +26,7 @@ export const approvalSchema = z.object({
   status: z.string(),
   outcome: z.string().nullable(),
   requestedAt: z.string(),
+  detail: z.object({ outcome: z.string().optional() }).nullish(),
   decisions: z.array(decisionSchema),
 })
 
@@ -39,6 +40,11 @@ export const approvalPlaces = {
     service: 'remittance',
     prefix: '/remittance',
     label: 'Remittances',
+  },
+  wallet: {
+    service: 'wallet',
+    prefix: '/wallet',
+    label: 'Top-ups',
   },
 } as const
 
