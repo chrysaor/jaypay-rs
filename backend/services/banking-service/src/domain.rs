@@ -1,8 +1,9 @@
 use std::collections::HashSet;
 
 use sha2::{Digest, Sha256};
-use time::{Date, Month, OffsetDateTime, PrimitiveDateTime, Time, UtcOffset};
+use time::{Date, Month, OffsetDateTime, PrimitiveDateTime, Time};
 
+use jaypay_business_zone::BusinessZone;
 pub use jaypay_common::bank_ids::{LONGEST_REQUEST_ID, RECHARGE_PREFIX, REFUND_SUFFIX};
 
 mod disagreement;
@@ -829,20 +830,22 @@ impl Statement {
         self.balanced_totals().is_some()
     }
 
-    pub fn verified_by(&self, controls: &StatementControls, account: &str, day: Date) -> bool {
-        let Ok(seoul) = UtcOffset::from_hms(9, 0, 0) else {
-            return false;
-        };
+    pub fn verified_by(
+        &self,
+        controls: &StatementControls,
+        account: &str,
+        day: Date,
+        zone: &BusinessZone,
+    ) -> bool {
         controls.account == account
             && controls.day == day
             && !controls.document.trim().is_empty()
             && controls.sequence > 0
             && usize::try_from(controls.line_count) == Ok(self.lines.len())
-            && self.lines.iter().all(|line| {
-                line.booked_at
-                    .checked_to_offset(seoul)
-                    .is_some_and(|local| local.date() == day)
-            })
+            && self
+                .lines
+                .iter()
+                .all(|line| zone.day_of(line.booked_at) == Some(day))
             && self.balanced_totals() == Some((controls.credits, controls.debits))
     }
 

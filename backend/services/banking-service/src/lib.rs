@@ -41,8 +41,9 @@ pub mod failpoints {
 use std::{env, error::Error, sync::Arc, time::Duration};
 
 use axum::Router;
+use jaypay_business_zone::BusinessZone;
 use jaypay_common::{
-    config,
+    business_zone, config,
     database::Database,
     http_client::{HttpClient, REQUEST_TIMEOUT, Url},
     metrics::Metrics,
@@ -80,9 +81,7 @@ pub const REFUSED_BUT_MOVED: &str = "jaypay_bank_transfers_refused_but_moved";
 pub const REFUSED_BUT_MOVED_HELP: &str =
     "Bank transfers the bank refused although their money moved, which are never sent again";
 pub const STATEMENT_RECONCILE_AT: &str = "BANKING_STATEMENT_RECONCILE_AT";
-pub const STATEMENT_TIME_ZONE: &str = "BANKING_STATEMENT_TIME_ZONE";
 pub const STATEMENT_RECONCILE_AT_UNSET: &str = "06:00";
-pub const STATEMENT_TIME_ZONE_UNSET: &str = "Asia/Seoul";
 pub const STATEMENT_RECHECK_DAYS: &str = "BANKING_STATEMENT_RECHECK_DAYS";
 pub const STATEMENT_RECHECK_DAYS_UNSET: u32 = 5;
 pub const STATEMENT_RECHECK_DAYS_MOST: u32 = 31;
@@ -163,7 +162,7 @@ pub fn recheck_days(set: Option<&str>) -> Result<u32, String> {
 pub fn reconciliation<T: Statements>(
     database: Database,
     bank: T,
-    zone: &str,
+    zone: BusinessZone,
     reconcile_at: Time,
     recheck_days: u32,
     metrics: &Metrics,
@@ -171,7 +170,7 @@ pub fn reconciliation<T: Statements>(
     StatementReconciliation::new(
         PgStatements::new(
             database,
-            zone,
+            zone.clone(),
             StatementGauges {
                 differences_open: metrics
                     .gauge(DIFFERENCES_UNRESOLVED, DIFFERENCES_UNRESOLVED_HELP),
@@ -185,6 +184,7 @@ pub fn reconciliation<T: Statements>(
             reconcile_at,
             bank_answer: SendTiming::default().bank_answer,
             recheck_days,
+            zone,
         },
     )
 }
@@ -202,19 +202,6 @@ async fn reconcile_statements_on_schedule(reconciliation: Arc<Reconciliation>, e
         reconcile_statements_once(&reconciliation).await;
         sleep(every).await;
     }
-}
-
-async fn time_zone_known(database: &Database, zone: &str) -> Result<(), String> {
-    sqlx::query("SELECT now() AT TIME ZONE $1")
-        .bind(zone)
-        .execute(database.pool())
-        .await
-        .map(|_| ())
-        .map_err(|_| {
-            format!(
-                "{STATEMENT_TIME_ZONE} is {zone}, which PostgreSQL does not know as a time zone"
-            )
-        })
 }
 
 pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
@@ -235,15 +222,14 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
     )?;
     let reconcile_at = reconcile_at(env::var(STATEMENT_RECONCILE_AT).ok().as_deref())?;
     let recheck_days = recheck_days(env::var(STATEMENT_RECHECK_DAYS).ok().as_deref())?;
-    let zone =
-        env::var(STATEMENT_TIME_ZONE).unwrap_or_else(|_| STATEMENT_TIME_ZONE_UNSET.to_owned());
+    let zone = business_zone::from_env()?;
     let database = Database::from_env(&metrics).await?;
     database.migrate(migrations()).await?;
-    time_zone_known(&database, &zone).await?;
+    business_zone::known_to(database.pool(), &zone).await?;
     let statements = Arc::new(reconciliation(
         database.clone(),
-        PretendBank::new(database.clone()),
-        &zone,
+        PretendBank::new(database.clone(), zone.clone()),
+        zone.clone(),
         reconcile_at,
         recheck_days,
         &metrics,
@@ -255,7 +241,7 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
     let banking = banking_with_remittance(
         database.clone(),
         membership,
-        PretendBank::new(database.clone()),
+        PretendBank::new(database.clone(), zone.clone()),
         metrics.clone(),
         REQUEST_TIMEOUT,
         remittance,
@@ -263,8 +249,12 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
     .with_timing(timing);
     let _ = banking.recount_refused_but_moved().await;
     let dispatch = if prepare_payouts {
-        let client =
-            adapter::dispatch_grant::Client::new(database.clone(), metrics.clone(), money.clone())?;
+        let client = adapter::dispatch_grant::Client::new(
+            database.clone(),
+            metrics.clone(),
+            money.clone(),
+            zone.clone(),
+        )?;
         Some(if simulate_payouts {
             client.with_simulated_payouts()
         } else {
@@ -274,7 +264,7 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
         None
     };
     if deliver_evidence {
-        let delivery = Delivery::new(database.clone(), metrics.clone(), money)?
+        let delivery = Delivery::new(database.clone(), metrics.clone(), money, zone)?
             .with_simulated_returns(simulate_payouts);
         Workers::new(&metrics).start("deliver-payout-evidence", RESTART_AFTER, move || {
             delivery.clone().run()

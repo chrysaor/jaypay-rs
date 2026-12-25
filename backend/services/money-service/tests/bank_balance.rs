@@ -89,6 +89,7 @@ impl Books {
     async fn started_on(postgres: Postgres, database: Database) -> Self {
         let banking = PretendBanking::default();
         let settings = Settings {
+            business_zone: crate::support::business_zone(),
             membership: Url::parse(NOWHERE).unwrap(),
             banking: banking.start().await,
             request_timeout: TEST_TIMEOUT,

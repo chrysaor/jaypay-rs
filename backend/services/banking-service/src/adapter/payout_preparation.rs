@@ -7,6 +7,7 @@ use axum::{
     http::StatusCode,
     routing::post,
 };
+use jaypay_business_zone::BusinessZone;
 use jaypay_common::{body, database::Database, service_identity::DirectPeer};
 use serde::{Deserialize, de::DeserializeOwned};
 use sqlx::{PgConnection, Postgres, Transaction, types::Uuid};
@@ -109,7 +110,7 @@ async fn prepare(
     let (attempt, fence) = preparation.terms()?;
     match client.prepare(&attempt, fence).await {
         Ok(Decision::GrantedNow) if client.simulate_payouts => {
-            book(&client.database, &attempt, fence)
+            book(&client.database, &attempt, fence, &client.zone)
                 .await
                 .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
             Ok(StatusCode::ACCEPTED)
@@ -136,7 +137,7 @@ async fn inquire(
         key.strip_prefix("settlement-")
             .ok_or(StatusCode::BAD_REQUEST)?,
     )?;
-    record_inquiry(&client.database, key, payment)
+    record_inquiry(&client.database, key, payment, &client.zone)
         .await
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)
 }
@@ -216,7 +217,12 @@ impl Stored {
     }
 }
 
-async fn book(database: &Database, attempt: &Attempt<'_>, fence: Fence) -> Result<(), sqlx::Error> {
+async fn book(
+    database: &Database,
+    attempt: &Attempt<'_>,
+    fence: Fence,
+    zone: &BusinessZone,
+) -> Result<(), sqlx::Error> {
     let key = attempt.attempt_key;
     let Some(mut tx) = lock_attempt(database, key).await? else {
         return Ok(());
@@ -241,7 +247,7 @@ async fn book(database: &Database, attempt: &Attempt<'_>, fence: Fence) -> Resul
             money_moved: false,
         }),
     };
-    if !observe_in(&mut tx, attempt, response.as_ref()).await? {
+    if !observe_in(&mut tx, attempt, response.as_ref(), zone).await? {
         return tx.rollback().await;
     }
     tx.commit().await
@@ -251,6 +257,7 @@ async fn record_inquiry(
     database: &Database,
     key: &str,
     payment_id: i64,
+    zone: &BusinessZone,
 ) -> Result<StatusCode, sqlx::Error> {
     let Some(mut tx) = lock_attempt(database, key).await? else {
         return Ok(StatusCode::NOT_FOUND);
@@ -279,7 +286,7 @@ async fn record_inquiry(
         attempt_key: key,
     };
     if let Some(answer) = PretendBank::inquire_payout(&mut tx, &stored.transfer(key)).await?
-        && observe_in(&mut tx, &attempt, Some(&answer)).await?
+        && observe_in(&mut tx, &attempt, Some(&answer), zone).await?
     {
         tx.commit().await?;
         return Ok(StatusCode::ACCEPTED);

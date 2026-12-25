@@ -1,5 +1,8 @@
 #![allow(dead_code)]
 
+pub mod bank_evidence;
+pub mod clock;
+
 use sqlx::migrate::Migrator;
 use std::{
     cell::RefCell,
@@ -28,6 +31,7 @@ use banking_service::{
     domain::{BankDecision, BankLookup, BankTransfer, ExternalBankingInfo, Refusal, RefusalCode},
     failpoints::FailPointRegistry,
 };
+use jaypay_business_zone::BusinessZone;
 use jaypay_common::{
     database::{Database, Pool},
     http_client::Url,
@@ -59,7 +63,10 @@ pub const COMPANY_BANK_NAME: &str = "jaypay-company";
 pub const COMPANY_BANK_ACCOUNT_NUMBER: &str = "123-333-9999";
 
 pub const CALLER: &str = "money-service";
-pub const BUSINESS_DAY_ZONE: &str = "Asia/Seoul";
+
+pub fn business_zone() -> BusinessZone {
+    BusinessZone::named("Asia/Tokyo").unwrap()
+}
 
 pub fn named_client() -> reqwest::Client {
     let mut headers = reqwest::header::HeaderMap::new();
@@ -722,8 +729,8 @@ impl Banking {
         .with_failpoints(failpoints.clone());
         let statements = Arc::new(banking_service::reconciliation(
             database.clone(),
-            PretendBank::new(database.clone()),
-            BUSINESS_DAY_ZONE,
+            PretendBank::new(database.clone(), crate::support::business_zone()),
+            business_zone(),
             time::Time::MIDNIGHT,
             banking_service::STATEMENT_RECHECK_DAYS_UNSET,
             &metrics,

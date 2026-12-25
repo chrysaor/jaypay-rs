@@ -14,6 +14,11 @@ const WATCH: Watch = Watch {
     fresh_for: Duration::hours(26),
 };
 
+fn is_the_listed(source: &str, account: &str, listed: &Issue, issued: &Issued) -> bool {
+    let tokyo = BusinessZone::named("Asia/Tokyo").unwrap();
+    super::is_the_listed(source, account, listed, issued, &tokyo)
+}
+
 fn day(of_january: u8) -> Date {
     Date::from_calendar_date(2026, Month::January, of_january).unwrap()
 }

@@ -1,3 +1,4 @@
+use jaypay_business_zone::BusinessZone;
 use jaypay_common::{
     database::Database,
     http_client::{HttpClient, REQUEST_TIMEOUT, Url},
@@ -14,6 +15,7 @@ use crate::NAME;
 pub struct Client {
     pub(super) database: Database,
     pub(super) simulate_payouts: bool,
+    pub(super) zone: BusinessZone,
     client: HttpClient,
     money: Url,
 }
@@ -65,10 +67,16 @@ fn decision(status: StatusCode, body: &[u8], call: &str, attempt: &str) -> Decis
 }
 
 impl Client {
-    pub fn new(database: Database, metrics: Metrics, money: Url) -> Result<Self, reqwest::Error> {
+    pub fn new(
+        database: Database,
+        metrics: Metrics,
+        money: Url,
+        zone: BusinessZone,
+    ) -> Result<Self, reqwest::Error> {
         Ok(Self {
             database,
             simulate_payouts: false,
+            zone,
             client: HttpClient::direct(NAME, metrics, REQUEST_TIMEOUT)?,
             money,
         })

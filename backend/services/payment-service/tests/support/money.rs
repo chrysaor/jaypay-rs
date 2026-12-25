@@ -52,6 +52,7 @@ pub struct Money {
 
 pub fn settings(membership: Url) -> Settings {
     Settings {
+        business_zone: jaypay_business_zone::BusinessZone::named("Asia/Tokyo").unwrap(),
         membership,
         banking: Url::parse(NOWHERE).unwrap(),
         request_timeout: Duration::from_secs(5),

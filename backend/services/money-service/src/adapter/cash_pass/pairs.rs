@@ -11,7 +11,7 @@ use crate::{
     domain::{
         CURRENCY,
         cash_match::{Expected, Problem, match_request},
-        statement::{Verified, day_of, intake::Incomplete},
+        statement::{Verified, intake::Incomplete},
     },
 };
 
@@ -251,7 +251,9 @@ impl CashPass {
         };
         let evidence = Evidence {
             digest,
-            ledger_day: day_of(group.occurred_at)
+            ledger_day: self
+                .zone
+                .day_of(group.occurred_at)
                 .ok_or_else(|| sqlx::Error::Decode("a time without a day".into()))?,
             items: &group.items(),
         };

@@ -95,6 +95,7 @@ impl PreparedPayout {
             self.money.postgres.banking_database().await,
             Metrics::default(),
             url(address),
+            crate::support::business_zone(),
         )
         .unwrap();
         (client, calls)
@@ -529,7 +530,10 @@ fn banking_routes(case: &PreparedPayout, client: Option<Client>) -> axum::Router
             banking_service::banking(
                 case.bank.clone(),
                 crate::support::NOWHERE.parse().unwrap(),
-                banking_service::adapter::bank::PretendBank::new(case.bank.clone()),
+                banking_service::adapter::bank::PretendBank::new(
+                    case.bank.clone(),
+                    crate::support::business_zone(),
+                ),
                 Metrics::default(),
                 REQUEST_TIMEOUT,
             )
@@ -778,6 +782,7 @@ async fn simulated_route_only_the_first_grant_can_book_the_original_destination(
         case.bank.clone(),
         Metrics::default(),
         url(peer),
+        crate::support::business_zone(),
     )
     .unwrap()
     .with_simulated_returns(true);

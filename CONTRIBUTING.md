@@ -34,7 +34,7 @@ Docker must be running for `make verify`. The terraform, terraform-docs, actionl
 
 | Path | What it holds |
 | --- | --- |
-| `backend/` | Cargo workspace: the Rust services and the crates they share, on the toolchain of `rust-toolchain.toml`. It holds the nine services in `services/`, the crate every service shares, `libs/common`, and the crate of the typed public ids, `libs/id`. The services take the outbox, the inbox, the deadlines, the sagas and the event store on PostgreSQL from the crate [outlast](https://github.com/chrysaor/outlast) on crates.io, at the version `backend/Cargo.toml` names |
+| `backend/` | Cargo workspace: the Rust services and the crates they share, on the toolchain of `rust-toolchain.toml`. It holds the nine services in `services/`, the crate every service shares, `libs/common`, the crate of the typed public ids, `libs/id`, and the crate that takes a business day in the configured time zone, `libs/business-zone`. The services take the outbox, the inbox, the deadlines, the sagas and the event store on PostgreSQL from the crate [outlast](https://github.com/chrysaor/outlast) on crates.io, at the version `backend/Cargo.toml` names |
 | `frontend/` | npm workspace with the three sites and their shared packages, see [frontend/README.md](frontend/README.md) |
 | `infra/docker/` | `compose.yaml`, `service-images.yaml` and the configuration of every container, see [infra/docker/README.md](infra/docker/README.md) |
 | `infra/terraform/` | The Terraform modules and examples, see [infra/terraform/README.md](infra/terraform/README.md) |

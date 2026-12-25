@@ -97,7 +97,12 @@ async fn record_lines(
         document: format!("statement-{revision}"),
         digest: issued[0].digest(),
     };
-    let verified = verify_alone("bank", &expected_issue, &issued[0]);
+    let verified = verify_alone(
+        "bank",
+        &expected_issue,
+        &issued[0],
+        &crate::support::business_zone(),
+    );
     let allocation = match_request(verified, request, expected, batch.as_ref()).unwrap();
     let evidence = Evidence {
         digest: pinned(pool, &issued[0]).await,

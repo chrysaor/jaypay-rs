@@ -1,11 +1,14 @@
 mod support;
 
+use jaypay_business_zone::BusinessZone;
 use std::sync::Arc;
 
 use money_service::failpoints::APPROVAL_BEFORE_CARRY_OUT;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use std::sync::atomic::{AtomicUsize, Ordering};
+
+use time::{Date, OffsetDateTime, Time};
 
 use support::{Money, concurrently, new_request_id};
 
@@ -274,7 +277,7 @@ async fn above_the_admin_tier_a_second_person_alone_or_an_admin_alone_does_not_w
 #[tokio::test]
 async fn once_an_operator_acted_alone_on_more_than_the_limit_of_a_day_every_further_action_waits_for_approval()
  {
-    let money = Money::start().await;
+    let money = Money::start_at_noon().await;
     let member = money.member_with_balance(10_000).await;
     for _ in 0..10 {
         let (status, answer) = propose(&money, KIM, &member, 100_000).await;
@@ -295,8 +298,49 @@ async fn once_an_operator_acted_alone_on_more_than_the_limit_of_a_day_every_furt
 }
 
 #[tokio::test]
+async fn the_limit_of_a_day_starts_again_at_the_midnight_of_the_configured_zone() {
+    for zone in ["Asia/Tokyo", "America/New_York"] {
+        let zone = BusinessZone::named(zone).unwrap();
+        let day = zone.day_of(OffsetDateTime::now_utc()).unwrap();
+        let (money, clock) =
+            Money::start_in(zone.clone(), day, Time::from_hms(23, 50, 0).unwrap()).await;
+        let member = money.member_with_balance(10_000).await;
+        for _ in 0..10 {
+            let (status, answer) = propose(&money, KIM, &member, 100_000).await;
+            assert_eq!(status, StatusCode::CREATED, "{zone:?} {answer}");
+        }
+        let (status, answer) = propose(&money, KIM, &member, 1).await;
+        assert_eq!(
+            status,
+            StatusCode::CREATED,
+            "at the limit {zone:?} {answer}"
+        );
+        let (status, answer) = propose(&money, KIM, &member, 1).await;
+        assert_eq!(status, StatusCode::ACCEPTED, "{zone:?} {answer}");
+        assert_eq!(answer["why"], "ALONE_LIMIT_REACHED", "{zone:?} {answer}");
+
+        clock.shows(day.next_day().unwrap(), Time::MIDNIGHT).await;
+
+        let (status, answer) = propose(&money, KIM, &member, 1).await;
+        assert_eq!(status, StatusCode::CREATED, "{zone:?} {answer}");
+        let days: Vec<(Date, i64)> = sqlx::query_as(
+            "SELECT business_day, sum(amount)::bigint FROM staff_alone_action \
+             GROUP BY business_day ORDER BY business_day",
+        )
+        .fetch_all(money.owner.pool())
+        .await
+        .unwrap();
+        assert_eq!(
+            days,
+            [(day, 1_000_001), (day.next_day().unwrap(), 1)],
+            "{zone:?}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn the_actions_an_operator_took_alone_in_other_services_count_toward_the_same_day() {
-    let money = Money::start().await;
+    let money = Money::start_at_noon().await;
     let member = money.member_with_balance(10_000).await;
     let alone = |subject: String, amount: i64| {
         json!({

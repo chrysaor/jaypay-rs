@@ -1,3 +1,4 @@
+use jaypay_business_zone::BusinessZone;
 use jaypay_common::database::Database;
 use time::OffsetDateTime;
 
@@ -8,9 +9,10 @@ pub async fn observe(
     database: &Database,
     attempt: &Attempt<'_>,
     answer: Option<&BankLookup>,
+    zone: &BusinessZone,
 ) -> Result<bool, sqlx::Error> {
     let mut tx = database.begin().await?;
-    let recorded = observe_in(&mut tx, attempt, answer).await?;
+    let recorded = observe_in(&mut tx, attempt, answer, zone).await?;
     if recorded {
         tx.commit().await?;
     } else {
@@ -23,6 +25,7 @@ pub(super) async fn observe_in(
     db: &mut sqlx::PgConnection,
     attempt: &Attempt<'_>,
     answer: Option<&BankLookup>,
+    zone: &BusinessZone,
 ) -> Result<bool, sqlx::Error> {
     let refusal_code = match answer {
         Some(BankLookup::Received { decision, .. }) => {
@@ -70,7 +73,7 @@ pub(super) async fn observe_in(
         .await?;
         if let Some(number) = pinned
             && !matches!(
-                movement_in(db, attempt, crate::COMPANY_BANK_ACCOUNT_NUMBER).await?,
+                movement_in(db, attempt, crate::COMPANY_BANK_ACCOUNT_NUMBER, zone).await?,
                 Some(proof) if proof.transaction_number() == number
             )
         {
@@ -265,9 +268,10 @@ pub async fn prove_movement<'a>(
     database: &Database,
     attempt: &'a Attempt<'a>,
     company_account: &str,
+    zone: &BusinessZone,
 ) -> Result<Option<Movement<'a>>, sqlx::Error> {
     Ok(
-        match inspect_movement(database, attempt, company_account).await? {
+        match inspect_movement(database, attempt, company_account, zone).await? {
             MovementEvidence::Proven(movement) => Some(movement),
             MovementEvidence::Absent | MovementEvidence::Held(_) => None,
         },
@@ -278,6 +282,7 @@ pub async fn inspect_movement<'a>(
     database: &Database,
     attempt: &'a Attempt<'a>,
     company_account: &str,
+    zone: &BusinessZone,
 ) -> Result<MovementEvidence<'a>, sqlx::Error> {
     if company_account.trim().is_empty() {
         return Ok(MovementEvidence::Absent);
@@ -286,7 +291,7 @@ pub async fn inspect_movement<'a>(
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         .execute(&mut *tx)
         .await?;
-    let evidence = inspect_in(&mut tx, attempt, company_account).await?;
+    let evidence = inspect_in(&mut tx, attempt, company_account, zone).await?;
     tx.commit().await?;
     Ok(evidence)
 }
@@ -326,13 +331,23 @@ pub async fn open_evidence_case(
     database: &Database,
     attempt: &Attempt<'_>,
     company_account: &str,
+    zone: &BusinessZone,
     assignee: &str,
     review_at: OffsetDateTime,
 ) -> Result<bool, sqlx::Error> {
     if company_account.trim().is_empty() || !well_formed_request_id(assignee) {
         return Ok(false);
     }
-    let open = || open_case_once(database, attempt, company_account, assignee, review_at);
+    let open = || {
+        open_case_once(
+            database,
+            attempt,
+            company_account,
+            zone,
+            assignee,
+            review_at,
+        )
+    };
     match open().await {
         Err(sqlx::Error::Database(error)) if error.code().as_deref() == Some("40001") => {
             open().await
@@ -345,6 +360,7 @@ async fn open_case_once(
     database: &Database,
     attempt: &Attempt<'_>,
     company_account: &str,
+    zone: &BusinessZone,
     assignee: &str,
     review_at: OffsetDateTime,
 ) -> Result<bool, sqlx::Error> {
@@ -352,7 +368,7 @@ async fn open_case_once(
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
         .execute(&mut *tx)
         .await?;
-    let reason = match inspect_in(&mut tx, attempt, company_account).await? {
+    let reason = match inspect_in(&mut tx, attempt, company_account, zone).await? {
         MovementEvidence::Held(MovementHold::Multiple) => "MULTIPLE",
         MovementEvidence::Held(MovementHold::Contradictory) => "CONTRADICTORY",
         MovementEvidence::Absent | MovementEvidence::Proven(_) => return Ok(false),
@@ -377,8 +393,9 @@ pub(super) async fn inspect_in<'a>(
     db: &mut sqlx::PgConnection,
     attempt: &'a Attempt<'a>,
     company_account: &str,
+    zone: &BusinessZone,
 ) -> Result<MovementEvidence<'a>, sqlx::Error> {
-    let movement = movement_in(db, attempt, company_account).await?;
+    let movement = movement_in(db, attempt, company_account, zone).await?;
     if let Some(movement) = movement {
         return Ok(MovementEvidence::Proven(movement));
     }
@@ -431,6 +448,7 @@ async fn movement_in<'a>(
     db: &mut sqlx::PgConnection,
     attempt: &'a Attempt<'a>,
     company_account: &str,
+    zone: &BusinessZone,
 ) -> Result<Option<Movement<'a>>, sqlx::Error> {
     let number = sqlx::query_scalar(
         "SELECT r.transaction_number FROM payout_attempt a
@@ -472,7 +490,7 @@ async fn movement_in<'a>(
     .bind(attempt.amount)
     .bind(attempt.currency)
     .bind(company_account)
-    .bind(super::bank::BUSINESS_DAY_ZONE)
+    .bind(zone.name())
     .fetch_optional(db)
     .await?;
     Ok(number.map(|transaction_number| Movement {
@@ -500,6 +518,7 @@ pub async fn prove_return<'a>(
     database: &Database,
     attempt: &'a Attempt<'a>,
     company_account: &str,
+    zone: &BusinessZone,
 ) -> Result<Option<Return<'a>>, sqlx::Error> {
     if company_account.trim().is_empty() {
         return Ok(None);
@@ -508,7 +527,7 @@ pub async fn prove_return<'a>(
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         .execute(&mut *tx)
         .await?;
-    let proof = return_in(&mut tx, attempt, company_account).await?;
+    let proof = return_in(&mut tx, attempt, company_account, zone).await?;
     tx.commit().await?;
     Ok(proof)
 }
@@ -517,8 +536,9 @@ pub(super) async fn return_in<'a>(
     db: &mut sqlx::PgConnection,
     attempt: &'a Attempt<'a>,
     company_account: &str,
+    zone: &BusinessZone,
 ) -> Result<Option<Return<'a>>, sqlx::Error> {
-    let Some(original) = movement_in(db, attempt, company_account).await? else {
+    let Some(original) = movement_in(db, attempt, company_account, zone).await? else {
         return Ok(None);
     };
     let number = sqlx::query_scalar(
@@ -551,7 +571,7 @@ pub(super) async fn return_in<'a>(
                                    AND l.transaction_number = r.transaction_number))",
     )
     .bind(original.transaction_number)
-    .bind(super::bank::BUSINESS_DAY_ZONE)
+    .bind(zone.name())
     .fetch_optional(db)
     .await?;
     Ok(number.map(|return_number| Return {

@@ -24,7 +24,7 @@ fn to(request_id: &str, account: &str) -> BankTransfer {
 async fn started(postgres: &Postgres) -> PretendBank {
     let database = postgres.database().await;
     database.migrate(postgres.migrations()).await.unwrap();
-    PretendBank::new(database)
+    PretendBank::new(database, crate::support::business_zone())
 }
 
 #[tokio::test]

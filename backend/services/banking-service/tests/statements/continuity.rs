@@ -93,7 +93,7 @@ async fn a_corrected_close_breaks_continuity_until_the_opening_is_corrected_too(
         (Some(1), Some(1), "CONTINUOUS".into())
     );
 
-    PretendBank::new(books.database.clone())
+    PretendBank::new(books.database.clone(), crate::support::business_zone())
         .correct_booking(&paid, Some(310))
         .await;
     books.sql(&format!(
