@@ -56,14 +56,6 @@ groups:
         expr: sum by (namespace) (increase(jaypay_payout_gate_answers_total{answer="not_read"}[10m])) > 0
         annotations:
           summary: money-service could not read the control row of the payouts for {{ $value | printf "%.0f" }} new payout entries in 10 minutes and refused each, so those payouts wait for the next settlement run
-      - alert: PayoutAuthorityReadDifferently
-        labels:
-          severity: critical
-          service: payment-service
-        expr: count by (namespace) (count by (namespace, state) (jaypay_settlement_payout_authority == 1)) > 1
-        for: 5m
-        annotations:
-          summary: The instances of payment-service have read {{ $value }} different states of the payout authority for 5 minutes, so one of them decides the stops of the payouts by a state that is no longer kept
       - alert: PayoutAuthorityWithoutEnforcement
         labels:
           severity: critical

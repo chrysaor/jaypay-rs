@@ -63,7 +63,6 @@ The page says that the payout control was not read and shows no list: do not tak
 | `PayoutEvidenceGapOpen`, `PayoutEvidenceGettingOld`, `PayoutReconciliationPastItsDeadline` | The reconciliation of the ledger does not complete in time, and new payout entries are refused or will be |
 | `PayoutControlNotRead` | money-service could not read its control row for a new payout entry |
 | `PayoutAuthorityWithoutEnforcement` | payment-service handed over and money-service does not enforce |
-| `PayoutAuthorityReadDifferently` | Instances of payment-service disagree about `authority` |
 
 ### Who stopped and lifted what
 
