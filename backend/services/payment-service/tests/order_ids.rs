@@ -107,25 +107,6 @@ async fn stored_order(service: &Payment, payment_id: i64) -> Option<String> {
         .unwrap()
 }
 
-async fn stored_the_way_of_the_release_before(
-    service: &Payment,
-    request_id: &str,
-    merchant: &str,
-    price: i64,
-) -> i64 {
-    sqlx::query_scalar(
-        "INSERT INTO payment (request_id, request_membership_id, franchise_id, request_price, \
-         fee_rate_basis_points, fee, payout, payment_status, requested_at) \
-         VALUES ($1, 7, $2, $3, 250, 0, $3, 'REQUESTED', now()) RETURNING payment_id",
-    )
-    .bind(request_id)
-    .bind(merchant.parse::<i64>().unwrap())
-    .bind(price)
-    .fetch_one(service.database.pool())
-    .await
-    .unwrap()
-}
-
 #[tokio::test]
 async fn a_payment_stores_the_order_of_its_session_and_the_merchant_finds_it_by_the_order_alone() {
     let service = Payment::start().await;
@@ -164,52 +145,6 @@ async fn a_payment_stores_the_order_of_its_session_and_the_merchant_finds_it_by_
     let all = read_by_key(&service, &own, &format!("/merchants/{merchant}/payments")).await;
     assert_eq!(all["payments"][0]["orderId"], Value::Null, "{all}");
     assert_eq!(all["payments"][1]["orderId"], order.as_str(), "{all}");
-}
-
-#[tokio::test]
-async fn a_payment_the_release_before_stores_takes_the_order_of_its_session() {
-    let service = Payment::start().await;
-    let merchant = service.jaypay.merchant();
-    let other = service.jaypay.merchant();
-    let own = credential(&service, &merchant).await;
-    let (taken, cheaper, elsewhere) = (order_id(), order_id(), order_id());
-    let of_the_order = open(&service, &own, &taken, 3000).await;
-    let of_another_amount = open(&service, &own, &cheaper, 3000).await;
-    let of_another_merchant = open(&service, &own, &elsewhere, 3000).await;
-
-    let ordered =
-        stored_the_way_of_the_release_before(&service, session_id(&of_the_order), &merchant, 3000)
-            .await;
-    let underpaid = stored_the_way_of_the_release_before(
-        &service,
-        session_id(&of_another_amount),
-        &merchant,
-        1,
-    )
-    .await;
-    let misdirected = stored_the_way_of_the_release_before(
-        &service,
-        session_id(&of_another_merchant),
-        &other,
-        3000,
-    )
-    .await;
-    let without_a_session =
-        stored_the_way_of_the_release_before(&service, &request_id(), &merchant, 3000).await;
-
-    assert_eq!(stored_order(&service, ordered).await, Some(taken));
-    assert_eq!(stored_order(&service, underpaid).await, None);
-    assert_eq!(stored_order(&service, misdirected).await, None);
-    assert_eq!(stored_order(&service, without_a_session).await, None);
-}
-
-async fn without_the_trigger() -> Payment {
-    let service = Payment::start().await;
-    sqlx::query("DROP TRIGGER payment_takes_the_order_of_its_session ON payment")
-        .execute(service.database.pool())
-        .await
-        .unwrap();
-    service
 }
 
 async fn answers_to_more_payments_of_an_order(service: &Payment) -> Vec<(StatusCode, String)> {
@@ -254,8 +189,9 @@ async fn answers_to_more_payments_of_an_order(service: &Payment) -> Vec<(StatusC
 }
 
 #[tokio::test]
-async fn the_service_names_the_order_of_a_payment_without_the_trigger() {
-    let service = without_the_trigger().await;
+async fn the_service_names_the_order_of_a_payment_only_for_the_amount_and_merchant_of_its_session()
+{
+    let service = Payment::start().await;
     let merchant = service.jaypay.merchant();
     let other = service.jaypay.merchant();
     let payer = service.jaypay.member_with_balance(100_000);
@@ -292,12 +228,9 @@ async fn the_service_names_the_order_of_a_payment_without_the_trigger() {
 }
 
 #[tokio::test]
-async fn more_payments_of_an_order_are_answered_the_same_with_and_without_the_trigger() {
-    let with_the_trigger = answers_to_more_payments_of_an_order(&Payment::start().await).await;
-    let without = answers_to_more_payments_of_an_order(&without_the_trigger().await).await;
-
+async fn more_payments_of_an_order_are_refused_and_a_repeat_answers_the_first() {
     assert_eq!(
-        with_the_trigger,
+        answers_to_more_payments_of_an_order(&Payment::start().await).await,
         [
             (StatusCode::OK, String::new()),
             (StatusCode::CONFLICT, "SESSION_ALREADY_APPROVED".to_owned()),
@@ -307,12 +240,11 @@ async fn more_payments_of_an_order_are_answered_the_same_with_and_without_the_tr
             ),
         ]
     );
-    assert_eq!(without, with_the_trigger);
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn members_who_approve_an_order_at_the_same_moment_leave_one_payment_with_its_order() {
-    let service = Arc::new(without_the_trigger().await);
+    let service = Arc::new(Payment::start().await);
     let merchant = service.jaypay.merchant();
     let own = credential(&service, &merchant).await;
     let order = order_id();

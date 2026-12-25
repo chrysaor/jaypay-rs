@@ -137,30 +137,6 @@
       "staff": "admin-kim"
     }
   ],
-  "payout_handover_receipt": [
-    {
-      "block_id": 1,
-      "cause": "STAFF",
-      "cutover_id": "01a2a0e9-882b-7005-b88a-55a66cac4e36",
-      "incarnation": "ea9b27d3-37f7-4ca4-9568-7b437b8904b6",
-      "kept_at": "2026-12-23T03:19:49.126548+00:00",
-      "merchant_id": null,
-      "outcome": "OPENED",
-      "revision": 2,
-      "scope": "GLOBAL"
-    },
-    {
-      "block_id": 2,
-      "cause": "STAFF",
-      "cutover_id": "01a2a0e9-882b-7005-b88a-55a66cac4e36",
-      "incarnation": "ea9b27d3-37f7-4ca4-9568-7b437b8904b6",
-      "kept_at": "2026-12-23T03:19:49.13678+00:00",
-      "merchant_id": "9001",
-      "outcome": "OPENED",
-      "revision": 3,
-      "scope": "MERCHANT"
-    }
-  ],
   "payout_stop": [
     {
       "cause": "STAFF",
