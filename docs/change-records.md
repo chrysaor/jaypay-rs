@@ -124,6 +124,7 @@ A member who reads its own history through the customer site gets every row with
 | event-flow-service | `POST /flows/parked-records/{topic}/{partition}/{offset}/process-again` | Exempt | Already recorded in `kafka_parked_record` with the staff member, the reason and the reference, and the row stays |
 | event-flow-service | `POST /flows/parked-records/{topic}/{partition}/{offset}/close` | Exempt | Already recorded in `kafka_parked_record` with the staff member, the reason and the reference, and the row stays |
 | remittance-service | `POST /remittance/request` | Exempt | Moves money. The `remittance` row keeps the remittance, its request id and its state |
+| remittance-service | `POST /remittance/transfer-proof` | Exempt | Reads the terms of a bank remittance after the debit |
 | remittance-service | `POST /remittance/reviews/{remittanceId}/retry` | Exempt | Already recorded in `review_action` with the staff member and the reason |
 | remittance-service | `POST /remittance/reviews/{remittanceId}/refund` | Exempt | Already recorded in `review_action` with the staff member and the reason |
 | remittance-service | `POST /remittance/reviews/{remittanceId}/confirm-bank-mismatch` | Exempt | Already recorded in `review_action` with the staff member, the reason and the reference |

@@ -4,6 +4,7 @@ use tokio::time::{Instant, sleep, timeout};
 use tracing::{error, info, warn};
 
 use time::{Date, OffsetDateTime, PrimitiveDateTime, Time};
+use uuid::Uuid;
 
 use crate::domain::{
     AccountChange, BalanceOfADay, BankBalance, BankLookup, BankTransfer, ChangedBy, ChargeStatus,
@@ -131,6 +132,14 @@ pub struct Inquired {
 pub enum Admission {
     Standard,
     ApprovedRemittance,
+    ProvenRemittance(Uuid),
+}
+
+pub trait Remittances: Send + Sync {
+    fn prove(
+        &self,
+        transfer: &BankTransfer,
+    ) -> impl Future<Output = Result<Uuid, StoreFailed>> + Send;
 }
 
 pub trait Transfers: Send + Sync {
@@ -228,22 +237,30 @@ pub struct Charge {
     pub settlement: Settlement,
 }
 
-pub struct BankingService<S, B, M> {
+pub struct BankingService<S, B, M, R> {
     store: S,
     bank: B,
     members: M,
+    remittances: Option<R>,
     company: CompanyAccount,
     timing: SendTiming,
     #[cfg(feature = "failpoints")]
     failpoints: std::sync::Arc<crate::failpoints::FailPointRegistry>,
 }
 
-impl<S: Accounts + Transfers, B: Bank, M: Members> BankingService<S, B, M> {
-    pub fn new(store: S, bank: B, members: M, company: CompanyAccount) -> Self {
+impl<S: Accounts + Transfers, B: Bank, M: Members, R: Remittances> BankingService<S, B, M, R> {
+    pub fn new(
+        store: S,
+        bank: B,
+        members: M,
+        company: CompanyAccount,
+        remittances: Option<R>,
+    ) -> Self {
         Self {
             store,
             bank,
             members,
+            remittances,
             company,
             timing: SendTiming::default(),
             #[cfg(feature = "failpoints")]
@@ -326,9 +343,17 @@ impl<S: Accounts + Transfers, B: Bank, M: Members> BankingService<S, B, M> {
         transfer: &BankTransfer,
         admission: Admission,
     ) -> Result<RecordedTransfer, TransferFailed> {
+        let recording = if admission == Admission::ApprovedRemittance
+            && self.store.amount_of(&transfer.request_id).await?.is_none()
+        {
+            let remittances = self.remittances.as_ref().ok_or(StoreFailed)?;
+            Admission::ProvenRemittance(remittances.prove(transfer).await?)
+        } else {
+            admission
+        };
         let recorded = self
             .store
-            .record(transfer, TransferStatus::Pending, admission)
+            .record(transfer, TransferStatus::Pending, recording)
             .await?;
         if recorded.status() == TransferStatus::Cancelled {
             return Ok(RecordedTransfer {
