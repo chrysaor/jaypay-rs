@@ -265,6 +265,26 @@ class FakeReleases:
         self._did("verify")
 
 
+class FindTest(unittest.TestCase):
+    DRAFT = {"id": 5, "tag_name": "v1.2.3", "draft": True}
+
+    def find(self, listed, viewed):
+        answers = {f"repos/{REPOSITORY}/releases?per_page=100": listed, f"repos/{REPOSITORY}/releases/5": self.DRAFT}
+        github = SimpleNamespace(repository=REPOSITORY, api=answers.__getitem__)
+        with patch.object(release_publication.subprocess, "run", return_value=viewed):
+            return release_publication.Releases(github).find("v1.2.3")
+
+    def test_a_draft_that_the_list_does_not_show_yet_is_found(self):
+        viewed = SimpleNamespace(returncode=0, stdout='{"databaseId": 5}', stderr="")
+
+        self.assertEqual(self.find([], viewed), [self.DRAFT])
+
+    def test_a_tag_without_a_release_is_told_apart_from_an_answer_that_failed(self):
+        self.assertEqual(self.find([], SimpleNamespace(returncode=1, stdout="", stderr="release not found\n")), [])
+        with self.assertRaises(release_candidate.ReleaseError):
+            self.find([], SimpleNamespace(returncode=1, stdout="", stderr="HTTP 503"))
+
+
 class PublishTest(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()

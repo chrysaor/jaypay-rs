@@ -59,7 +59,15 @@ class Releases:
 
     def find(self, tag):
         found = self.github.api(f"repos/{self.repository}/releases?per_page=100")
-        return [release for release in found if release["tag_name"] == tag]
+        return [release for release in found if release["tag_name"] == tag] or self.unlisted(tag)
+
+    def unlisted(self, tag):
+        viewed = subprocess.run(["gh", "release", "view", tag, "--repo", self.repository, "--json", "databaseId"], capture_output=True, text=True)
+        if viewed.returncode == 0:
+            return [self.github.api(f"repos/{self.repository}/releases/{json.loads(viewed.stdout)['databaseId']}")]
+        if viewed.stderr.strip() == "release not found":
+            return []
+        raise ReleaseError(f"cannot tell whether {tag} has a release: {viewed.stderr.strip()}")
 
     def create_draft(self, tag, notes):
         run("gh", "release", "create", tag, "--repo", self.repository, "--draft", "--verify-tag", "--title", tag, "--notes-file", str(notes))
