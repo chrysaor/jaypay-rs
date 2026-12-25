@@ -120,7 +120,7 @@ describe('reports of the settlement site', () => {
 
     const sales = within(await screen.findByRole('region', { name: 'Sales, fees and payouts' }))
     expect(await sales.findByRole('status')).toHaveTextContent(
-      'As of 2026-12-07 05:00:00 UTC, under a minute ago, read from the copies payment and payout.',
+      'As of Dec 7, 2026, 5:00 AM UTC, under a minute ago, read from the copies payment and payout.',
     )
     const row = within(sales.getByRole('row', { name: /2026-12-06 1009001/ }))
     expect(row.getByText('₩30,000')).toBeInTheDocument()
@@ -129,7 +129,7 @@ describe('reports of the settlement site', () => {
     const copies = within(screen.getByRole('region', { name: 'Copies' }))
     expect(
       await copies.findByRole('row', {
-        name: /ledger_line Current 2026-12-07 05:00:00 UTC under a minute 1.5 s None/,
+        name: /ledger_line Current Dec 7, 2026, 5:00\sAM UTC under a minute 1.5 s None/,
       }),
     ).toBeInTheDocument()
     expect(copies.getByRole('row', { name: /payout Current .* under a minute Unknown None/ })).toBeInTheDocument()
@@ -230,7 +230,7 @@ describe('reports of the settlement site', () => {
 
     const sales = within(await screen.findByRole('region', { name: 'Sales, fees and payouts' }))
     const status = await sales.findByRole('status')
-    expect(status).toHaveTextContent('As of 2026-12-07 02:55:00 UTC, 2 h 5 min ago')
+    expect(status).toHaveTextContent('As of Dec 7, 2026, 2:55 AM UTC, 2 h 5 min ago')
     expect(status).toHaveTextContent('The copy is behind, so newer payments are missing.')
     expect(status).toHaveTextContent('The last copy of payment failed.')
     expect(status).toHaveTextContent('Only the newest 1000 rows are shown.')

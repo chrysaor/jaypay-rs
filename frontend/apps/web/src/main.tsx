@@ -5,6 +5,7 @@ import { BrowserRouter } from 'react-router'
 import { App } from './App'
 import '@jaypay/ui/theme.css'
 import '@jaypay/ui/publicId.css'
+import '@jaypay/ui/timeZone.css'
 import './styles.css'
 
 const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })

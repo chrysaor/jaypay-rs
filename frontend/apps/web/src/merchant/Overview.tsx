@@ -2,12 +2,13 @@ import { Card } from '@jaypay/ui/Card'
 import { ErrorNotice } from '@jaypay/ui/ErrorNotice'
 import { readForm } from '@jaypay/ui/form'
 import { formatDateTime, formatWon } from '@jaypay/ui/format'
+import { timeZone } from '@jaypay/ui/timeZone'
 import { useQuery } from '@tanstack/react-query'
 import { useState } from 'react'
 import { findReconciliation, findStatistics, findSummary, type Figures, type Unit } from '../api/merchant'
 import { BarChart } from './Chart'
 import { useMerchant } from './useMerchant'
-import { averagePayoutTime, change, daysOf, lastDays, periodOf, previousPeriod, share, timeZone } from './period'
+import { averagePayoutTime, change, daysOf, lastDays, periodOf, previousPeriod, share } from './period'
 
 const measures = [
   { key: 'sales', label: 'Sales', money: true },
@@ -39,10 +40,10 @@ function shown(value: number, money: boolean) {
 }
 
 const bucketDate = {
-  DAY: new Intl.DateTimeFormat('en-US', { dateStyle: 'medium' }),
-  WEEK: new Intl.DateTimeFormat('en-US', { dateStyle: 'medium' }),
-  MONTH: new Intl.DateTimeFormat('en-US', { year: 'numeric', month: 'long' }),
-}
+  DAY: { dateStyle: 'medium' },
+  WEEK: { dateStyle: 'medium' },
+  MONTH: { year: 'numeric', month: 'long' },
+} as const
 
 export function Overview() {
   const merchantId = useMerchant()
@@ -61,7 +62,7 @@ export function Overview() {
   const reconciliation = useQuery({ queryKey: ['merchant-reconciliation', merchantId], queryFn: () => findReconciliation(merchantId) })
   const chosen = measures.find((item) => item.key === measure) ?? measures[0]
   const buckets = statistics.data?.buckets ?? []
-  const labelOf = (start: string) => bucketDate[unit].format(new Date(start))
+  const labelOf = (start: string) => new Intl.DateTimeFormat('en-US', { ...bucketDate[unit], timeZone: zone }).format(new Date(start))
   return (
     <>
       <Card title="Period">

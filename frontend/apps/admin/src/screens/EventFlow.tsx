@@ -2,7 +2,7 @@ import { StatusBadge } from "@jaypay/ui/StatusBadge";
 import { Card } from "@jaypay/ui/Card";
 import { ErrorNotice } from "@jaypay/ui/ErrorNotice";
 import { readForm } from "@jaypay/ui/form";
-import { formatDateTime, formatWon } from "@jaypay/ui/format";
+import { formatDateTime, formatTime, formatWon } from "@jaypay/ui/format";
 import { useQuery } from "@tanstack/react-query";
 import { Link, useSearchParams } from "react-router";
 import {
@@ -32,8 +32,6 @@ const outcomes: Record<
 
 const listInterval = 5000;
 const flowInterval = 2000;
-
-const clock = new Intl.DateTimeFormat("en-US", { timeStyle: "medium" });
 
 type Selection = { flowType: string; flowId: string };
 
@@ -101,7 +99,7 @@ function Steps({ flow }: { flow: FlowDetail }) {
               <div className="step-meta">
                 <span>{step.service}</span>
                 <time dateTime={step.occurredAt}>
-                  {clock.format(new Date(step.occurredAt))}
+                  {formatTime(step.occurredAt)}
                 </time>
                 {previous ? (
                   <span>{formatGap(previous.occurredAt, step.occurredAt)}</span>

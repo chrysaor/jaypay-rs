@@ -1,7 +1,8 @@
 import { fakeRoutes, type ReceivedRequest } from '@jaypay/api/testing'
-import { waitFor } from '@testing-library/react'
+import { chooseTimeZone } from '@jaypay/ui/timeZone'
+import { screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { describe, expect, test } from 'vitest'
+import { afterEach, describe, expect, test } from 'vitest'
 import { region, renderApp, signedInRoutes } from '../test/render'
 
 function topUpPage(rows: unknown[], nextBefore: string | null = null) {
@@ -84,7 +85,25 @@ async function expectEntries(...expected: string[][]) {
   })
 }
 
+afterEach(() => {
+  chooseTimeZone('UTC')
+})
+
 describe('history', () => {
+  test('is shown in UTC, and in the time zone the member chooses', async () => {
+    fakeRoutes({
+      ...signedInRoutes,
+      [topUpsRoute]: { body: topUpPage([topUp({ requestedAt: '2026-11-24T16:01:00.000Z' })]) },
+      [remittancesRoute]: { body: remittancePage([]) },
+      [paymentsRoute]: { body: paymentPage([]) },
+    })
+    renderApp('/history', { signedIn: true })
+
+    expect(await screen.findByText(/^Nov 24, 2026, 4:01\sPM UTC$/)).toBeInTheDocument()
+    await userEvent.selectOptions(screen.getByLabelText('Times in'), 'Asia/Seoul')
+    expect(screen.getByText(/^Nov 25, 2026, 1:01\sAM Asia\/Seoul$/)).toBeInTheDocument()
+  })
+
   test('lists the top-ups, the remittances sent and received and the payments of the member, newest first', async () => {
     fakeRoutes({
       ...signedInRoutes,

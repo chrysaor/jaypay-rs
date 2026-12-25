@@ -1,7 +1,8 @@
 import { fakeRoutes } from '@jaypay/api/testing'
+import { chooseTimeZone } from '@jaypay/ui/timeZone'
 import { screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { describe, expect, test } from 'vitest'
+import { afterEach, describe, expect, test } from 'vitest'
 import { renderApp, signedInAs } from '../test/render'
 
 const recordRoute = 'GET /api/payment/settlement/exports?size=50'
@@ -23,7 +24,23 @@ const exported = {
 }
 const refused = { ...exported, exportId: 13, staff: 'lee', role: 'settlement-manager', memberIds: 'WHOLE', outcome: 'TOO_MANY_ROWS', rows: 50002, fileName: null, filter: '' }
 
+afterEach(() => {
+  chooseTimeZone('UTC')
+})
+
 describe('the export record of the settlement site', () => {
+  test('is shown in UTC, and in the time zone a person chooses', async () => {
+    fakeRoutes({
+      ...signedInAs('settlement-manager', ['risk']),
+      [recordRoute]: { body: { exports: [exported], nextBefore: null } },
+    })
+    renderApp('/exports')
+
+    expect(await screen.findByText(/^Dec 7, 2026, 10:15\sAM UTC$/)).toBeInTheDocument()
+    await userEvent.selectOptions(screen.getByLabelText('Times in'), 'Pacific/Auckland')
+    expect(screen.getByText(/^Dec 7, 2026, 11:15\sPM Pacific\/Auckland$/)).toBeInTheDocument()
+  })
+
   test('a settlement manager reads who exported which list with which filter and how many rows', async () => {
     fakeRoutes({
       ...signedInAs('settlement-manager', ['risk']),

@@ -4,6 +4,7 @@ import { readForm } from '@jaypay/ui/form'
 import { formatDateTime, formatWon } from '@jaypay/ui/format'
 import { pastedId, useRowIdShortcut } from '@jaypay/ui/ids'
 import { CopiedNotice, PublicId } from '@jaypay/ui/PublicId'
+import { timeZone } from '@jaypay/ui/timeZone'
 import { useQuery } from '@tanstack/react-query'
 import { useState } from 'react'
 import { Link, useNavigate } from 'react-router'
@@ -68,6 +69,7 @@ export function Payments() {
           </label>
           <button className="primary">Show</button>
         </form>
+        <p className="muted">Days start at midnight in {timeZone()}.</p>
       </Card>
       <Card title="Payments">
         <form

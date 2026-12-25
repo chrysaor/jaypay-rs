@@ -1,3 +1,5 @@
+import { TimeZoneSetting } from '@jaypay/ui/TimeZoneSetting'
+import { useTimeZone } from '@jaypay/ui/timeZone'
 import { Link, Navigate, NavLink, Outlet, Route, Routes, useLocation } from 'react-router'
 import { groupLabels, roleLabels } from './roles'
 import { Callback, NoRole, SignedOut, SignInAgain, SignInRedirect } from './screens/SignIn'
@@ -27,6 +29,7 @@ function Site({ session }: { session: Session }) {
           <span className="staff-name">{staff.username}</span>
           <span className="staff-role">{roleLabels[staff.role]}</span>
           <span className="staff-role">{staff.groups.map((group) => groupLabels[group]).join(', ')}</span>
+          <TimeZoneSetting />
           <button type="button" className="link-button" onClick={signOut}>
             Sign out
           </button>
@@ -86,6 +89,7 @@ function NotFound() {
 }
 
 export function App() {
+  useTimeZone()
   return (
     <Routes>
       <Route path="/callback" element={<Callback />} />
