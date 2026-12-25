@@ -4,7 +4,7 @@ use std::{sync::Arc, time::Duration};
 
 use banking_service::adapter::bank::PretendBank;
 use jaypay_common::{database::Database, flow::FlowEvents, http_client::Url, metrics::Metrics};
-use money_service::{DEADLINE_ATTEMPTS, Settings, domain::cash_match::expected::Unnamed};
+use money_service::{Settings, domain::cash_match::expected::Unnamed};
 use remittance_service::{
     Neighbours,
     application::{RemittanceUseCases, SweepPolicy},
@@ -13,8 +13,7 @@ use remittance_service::{
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use support::{
-    Members, Money, Postgres, RECHARGE_TIMING, TEST_TIMEOUT, change_body, new_member,
-    new_request_id, refund_body,
+    Members, Money, Postgres, TEST_TIMEOUT, change_body, new_member, new_request_id, refund_body,
     request_ids::{booked_by_the_bank, named_by_the_ledger},
     serve, url,
 };
@@ -47,12 +46,9 @@ impl Stack {
             membership: membership.clone(),
             banking: banking.clone(),
             request_timeout: TEST_TIMEOUT,
-            recharge: RECHARGE_TIMING,
-            deadline_attempts: DEADLINE_ATTEMPTS,
             tiers: support::owner_tiers(),
             approval_waits_at_most: support::APPROVAL_WAITS_AT_MOST,
             holds_open: true,
-            starts_top_ups: true,
             compares_bank_balances: true,
             failpoints: Arc::default(),
         };

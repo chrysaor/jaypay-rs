@@ -2217,8 +2217,6 @@ dependencies = [
  "jaypay-top-up-review",
  "jsonschema",
  "money-service",
- "opentelemetry",
- "opentelemetry_sdk",
  "outlast",
  "payment-service",
  "prometheus-client",
@@ -2236,7 +2234,6 @@ dependencies = [
  "time",
  "tokio",
  "tracing",
- "tracing-opentelemetry",
  "tracing-subscriber",
  "uuid",
 ]

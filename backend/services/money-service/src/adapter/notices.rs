@@ -9,11 +9,11 @@ use outlast::{
     events::Recorded,
     relay::{BoxError, Relay, Undelivered},
 };
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use time::OffsetDateTime;
 
-use super::recharge::{TOPIC, WalletRecharged};
-
+pub const TOPIC: &str = "jaypay.wallet.recharged";
 pub const NOTICES: &str = "wallet-recharged-notices";
 pub const WORKERS_OF_THE_NOTICES: [&str; 4] = [
     "recharge-notices-0",
@@ -25,6 +25,17 @@ pub const NOTICES_OF_A_READ: u32 = 100;
 pub const TOLD_FROM: &str = "toldFrom";
 pub const THE_EVENTS: &str = "events";
 const CHARGED_FROM_BANK: &str = "wallet-charged-from-bank";
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct WalletRecharged {
+    pub recharging_request_id: String,
+    pub membership_id: String,
+    pub amount: i64,
+    pub recharged_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_id: Option<String>,
+}
 
 pub struct RechargeNotices {
     producer: Producer,

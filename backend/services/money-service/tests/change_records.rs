@@ -5,11 +5,11 @@ use std::sync::Arc;
 use axum::{Json, Router, extract::Query, routing::get};
 use jaypay_common::{http_client::Url, metrics::Metrics};
 use money_service::{
-    DEADLINE_ATTEMPTS, Settings,
+    Settings,
     adapter::{metrics::BankBalanceGauges, web},
 };
 use serde_json::{Value, json};
-use support::{NOWHERE, Postgres, RECHARGE_TIMING, TEST_TIMEOUT, serve, url};
+use support::{NOWHERE, Postgres, TEST_TIMEOUT, serve, url};
 
 const STAFF: &str = "operator-kim";
 const DAY: &str = "2026-01-10";
@@ -73,12 +73,9 @@ async fn every_route_that_moves_a_bank_balance_difference_writes_a_row_that_name
         membership: Url::parse(NOWHERE).unwrap(),
         banking,
         request_timeout: TEST_TIMEOUT,
-        recharge: RECHARGE_TIMING,
-        deadline_attempts: DEADLINE_ATTEMPTS,
         tiers: support::owner_tiers(),
         approval_waits_at_most: support::APPROVAL_WAITS_AT_MOST,
         holds_open: true,
-        starts_top_ups: true,
         compares_bank_balances: true,
         failpoints: Arc::default(),
     };
