@@ -78,7 +78,8 @@ impl Merchants {
     async fn reason_of(&self, payment: i64) -> Option<String> {
         let (status, body) = self.service.get("/settlement/unpaid-payments").await;
         assert_eq!(status, StatusCode::OK, "{body}");
-        body.as_array()
+        body["payments"]
+            .as_array()
             .unwrap()
             .iter()
             .find(|waiting| waiting["paymentId"] == payment)

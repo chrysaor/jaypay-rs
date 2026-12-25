@@ -2987,9 +2987,7 @@ impl Run<'_> {
         let stack = self.stack;
         let stored = stack.stored().await;
         let attempts = stack.attempts().await;
-        let in_review: BTreeSet<i64> = stack
-            .get("/payment/reviews")
-            .await
+        let in_review: BTreeSet<i64> = stack.get("/payment/reviews").await["reviews"]
             .as_array()
             .unwrap()
             .iter()
@@ -3004,14 +3002,13 @@ impl Run<'_> {
             .filter(|payment| twice.contains(&payment.id) && held.contains(&payment.merchant))
             .map(|payment| payment.merchant)
             .collect();
-        let unpaid: BTreeMap<i64, Value> = stack
-            .get("/settlement/unpaid-payments")
-            .await
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter_map(|waiting| Some((waiting["paymentId"].as_i64()?, waiting.clone())))
-            .collect();
+        let unpaid: BTreeMap<i64, Value> =
+            stack.get("/settlement/unpaid-payments").await["payments"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter_map(|waiting| Some((waiting["paymentId"].as_i64()?, waiting.clone())))
+                .collect();
         let negative = stack.negative_merchants().await;
         let unconfirmed: BTreeSet<i64> = stack
             .payouts_in("UNCONFIRMED")

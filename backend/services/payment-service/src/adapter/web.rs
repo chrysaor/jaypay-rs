@@ -20,7 +20,7 @@ use jaypay_common::{
     customer::{MEMBER_HEADER, NotYourMembership, SITE_HEADER, may_act_for},
     error::{Refusal as Answer, default_error},
     java,
-    paging::{HistoryPage, Mark, QueuePage, sends_no_page},
+    paging::{HistoryPage, Mark, QueuePage},
     staff::{self, ReasonSent, STAFF_HEADER},
 };
 use jaypay_id::PaymentPublicId;
@@ -38,12 +38,12 @@ use crate::{
     },
     domain::{
         ApiKey, CLOSE_NOT_FINISHED, ChangedBy, Checkout, CloseOutcome, Confirmation,
-        DEBIT_NOT_CONFIRMED, FeeRate, IssuedKey, KeyChange, LARGEST_PAGE, Listed, MembershipId,
-        Merchant, MerchantPayout, MerchantReconciliation, MerchantStanding, MerchantStatus,
-        NewPayment, NewSession, OrderId, Page, Payment, PaymentStatus, Payout, PayoutStatus,
-        Period, Price, Reason, ReasonCode, ReceivedFilter, ReceivedPayment, ReconcileEvery,
-        ReconcileSchedule, RecordedChange, Refusal, RequestId, ReturnUrl, Sales, ScheduleChange,
-        SessionId, StoredMismatch, UnpaidPayment, UnpaidReason,
+        DEBIT_NOT_CONFIRMED, FeeRate, IssuedKey, KeyChange, Listed, MembershipId, Merchant,
+        MerchantPayout, MerchantReconciliation, MerchantStanding, MerchantStatus, NewPayment,
+        NewSession, OrderId, Page, Payment, PaymentStatus, Payout, PayoutStatus, Period, Price,
+        Reason, ReasonCode, ReceivedFilter, ReceivedPayment, ReconcileEvery, ReconcileSchedule,
+        RecordedChange, Refusal, RequestId, ReturnUrl, Sales, ScheduleChange, SessionId,
+        StoredMismatch, UnpaidPayment, UnpaidReason,
     },
     domain::{
         ApprovalDecision, KeyHolder, KeyScope, LONGEST_REFUND_REFERENCE, RefundControlChange,
@@ -376,16 +376,6 @@ struct PaymentDetail<'a> {
 impl<S: PaymentUseCases> Web<S> {
     fn detail<'a>(&self, payment: &'a Payment) -> PaymentDetail<'a> {
         PaymentDetail::of(payment, self.payments.review_after_attempts())
-    }
-
-    fn details(&self, payments: &[Payment]) -> Response {
-        Json(
-            payments
-                .iter()
-                .map(|payment| self.detail(payment))
-                .collect::<Vec<_>>(),
-        )
-        .into_response()
     }
 }
 
@@ -899,12 +889,6 @@ async fn keys<S: PaymentUseCases>(
         Err(refused) => return refused.into_response(),
     };
     let asked = Asked(asked);
-    if asked.sends_no_page() {
-        return match web.payments.keys(&merchant).await {
-            Ok(keys) => Json(keys.iter().map(KeyDetail::from).collect::<Vec<_>>()).into_response(),
-            Err(_) => default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path()),
-        };
-    }
     let page = match asked.page() {
         Ok(page) => page,
         Err(rejection) => return rejection.into_response(),
@@ -1164,12 +1148,6 @@ async fn payable<S: PaymentUseCases>(
     uri: Uri,
     Query(pairs): Query<Vec<(String, String)>>,
 ) -> Response {
-    if sends_no_page(&pairs) {
-        return match web.payments.payable().await {
-            Ok(payable) => web.details(&payable),
-            Err(_) => default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path()),
-        };
-    }
     let page = match QueuePage::asked(&pairs) {
         Ok(page) => page,
         Err(refused) => return *refused,
@@ -1247,14 +1225,6 @@ async fn reviews<S: PaymentUseCases>(
     uri: Uri,
     Query(pairs): Query<Vec<(String, String)>>,
 ) -> Response {
-    if sends_no_page(&pairs) {
-        return match web.payments.reviews().await {
-            Ok(waiting) => {
-                Json(waiting.iter().map(ReviewDetail::from).collect::<Vec<_>>()).into_response()
-            }
-            Err(_) => default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path()),
-        };
-    }
     let page = match QueuePage::asked(&pairs) {
         Ok(page) => page,
         Err(refused) => return *refused,
@@ -1447,14 +1417,6 @@ async fn unpaid<S: PaymentUseCases>(
     uri: Uri,
     Query(pairs): Query<Vec<(String, String)>>,
 ) -> Response {
-    if sends_no_page(&pairs) {
-        return match web.payments.unpaid().await {
-            Ok(unpaid) => {
-                Json(unpaid.iter().map(UnpaidDetail::from).collect::<Vec<_>>()).into_response()
-            }
-            Err(_) => default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path()),
-        };
-    }
     let page = match QueuePage::asked(&pairs) {
         Ok(page) => page,
         Err(refused) => return *refused,
@@ -1574,22 +1536,11 @@ async fn payouts<S: PaymentUseCases>(
     else {
         return payout_status_unknown().into_response();
     };
-    let before_paging = asked.sends_no_page();
-    let page = if before_paging {
-        Page {
-            before: None,
-            size: LARGEST_PAGE,
-        }
-    } else {
-        match asked.page() {
-            Ok(page) => page,
-            Err(rejection) => return rejection.into_response(),
-        }
+    let page = match asked.page() {
+        Ok(page) => page,
+        Err(rejection) => return rejection.into_response(),
     };
     match web.payments.payouts(status, page).await {
-        Ok(Listed { items, .. }) if before_paging => {
-            Json(items.iter().map(PayoutDetail::from).collect::<Vec<_>>()).into_response()
-        }
         Ok(Listed { items, next_before }) => Json(PayoutList {
             payouts: items.iter().map(PayoutDetail::from).collect(),
             next_before,
@@ -2138,43 +2089,31 @@ async fn reconcile_schedule_changes<S: PaymentUseCases>(
     uri: Uri,
     Query(pairs): Query<Vec<(String, String)>>,
 ) -> Response {
-    if !sends_no_page(&pairs) {
-        let page = match HistoryPage::<i64>::asked(&pairs) {
-            Ok(page) => page,
-            Err(refused) => return *refused,
-        };
-        let before = page.before.map(|mark| (mark.since, mark.id));
-        return match web
-            .payments
-            .reconcile_schedule_changes_page(before, page.one_more())
-            .await
-        {
-            Ok(found) => {
-                let listed = page.cut(found, |change: &ScheduleChange| Mark {
-                    since: change.changed_at,
-                    id: change.change_id,
-                });
-                Json(ScheduleChangePage {
-                    changes: listed
-                        .items
-                        .iter()
-                        .map(ScheduleChangeDetail::from)
-                        .collect(),
-                    next_before: listed.next_before,
-                })
-                .into_response()
-            }
-            Err(_) => default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path()),
-        };
-    }
-    match web.payments.reconcile_schedule_changes().await {
-        Ok(changes) => Json(
-            changes
-                .iter()
-                .map(ScheduleChangeDetail::from)
-                .collect::<Vec<_>>(),
-        )
-        .into_response(),
+    let page = match HistoryPage::<i64>::asked(&pairs) {
+        Ok(page) => page,
+        Err(refused) => return *refused,
+    };
+    let before = page.before.map(|mark| (mark.since, mark.id));
+    match web
+        .payments
+        .reconcile_schedule_changes_page(before, page.one_more())
+        .await
+    {
+        Ok(found) => {
+            let listed = page.cut(found, |change: &ScheduleChange| Mark {
+                since: change.changed_at,
+                id: change.change_id,
+            });
+            Json(ScheduleChangePage {
+                changes: listed
+                    .items
+                    .iter()
+                    .map(ScheduleChangeDetail::from)
+                    .collect(),
+                next_before: listed.next_before,
+            })
+            .into_response()
+        }
         Err(_) => default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path()),
     }
 }
@@ -2270,12 +2209,6 @@ async fn history<S: PaymentUseCases>(
         )
         .into_response();
     };
-    if sends_no_page(&pairs) {
-        return match web.payments.history(&membership_id).await {
-            Ok(history) => web.details(&history),
-            Err(_) => default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path()),
-        };
-    }
     let page = match HistoryPage::<i64>::asked(&pairs) {
         Ok(page) => page,
         Err(refused) => return *refused,
@@ -2382,13 +2315,6 @@ impl Asked {
             return Err(invalid());
         };
         Period::new(from, to).ok_or_else(invalid)
-    }
-
-    fn sends_no_page(&self) -> bool {
-        !self
-            .0
-            .iter()
-            .any(|(key, _)| key == "size" || key == "before")
     }
 
     fn page(&self) -> Result<Page, Rejected> {
@@ -2993,7 +2919,7 @@ async fn merchant_payout_stops<S: PaymentUseCases>(
     Query(asked): Query<Vec<(String, String)>>,
 ) -> Response {
     let asked = Asked(asked);
-    let page = match (!asked.sends_no_page()).then(|| asked.page()).transpose() {
+    let page = match asked.page() {
         Ok(page) => page,
         Err(rejection) => return rejection.into_response(),
     };
@@ -3007,15 +2933,6 @@ async fn merchant_payout_stops<S: PaymentUseCases>(
         .iter()
         .filter(|block| !block.of_every_merchant())
         .collect();
-    let Some(page) = page else {
-        return Json(
-            blocks
-                .into_iter()
-                .map(PayoutStopDetail::of_a_block)
-                .collect::<Vec<_>>(),
-        )
-        .into_response();
-    };
     let Listed { items, next_before } = page.of_every(blocks, |block| block.block_id);
     Json(PayoutStopList {
         stops: items
@@ -3682,16 +3599,6 @@ async fn refunds_in<S: PaymentUseCases>(
     else {
         return refund_status_unknown().into_response();
     };
-    if asked.sends_no_page() {
-        return match web.payments.oldest_refunds_in(status).await {
-            Ok(refunds) => Json(RefundList {
-                refunds: refunds.iter().map(RefundDetail::from).collect(),
-                next_before: None,
-            })
-            .into_response(),
-            Err(_) => default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path()),
-        };
-    }
     let page = match asked.page() {
         Ok(page) => page,
         Err(rejection) => return rejection.into_response(),
