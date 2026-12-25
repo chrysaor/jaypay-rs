@@ -25,7 +25,7 @@ The builder is right, and another entry holds its key with other lines. Before 0
 3. Settle that top-up with the bank by hand and keep the reference.
 4. Close the row with the reference.
 
-The recharge saga tries the step again, so a closed row of a top-up opens again with the next attempt and the alert fires again. A top-up that met this before 0.20.0 posts its release under `released:{requestId}` once 0.20.0 runs, so its next attempt goes through. A request answers 500 `ENTRY_NOT_POSTABLE` once for each attempt and leaves no step behind.
+wallet-service sends the step of a top-up again, so a closed row of a top-up opens again with the next attempt and the alert fires again. A top-up that met this before 0.20.0 posts its release under `released:{requestId}` once 0.20.0 runs, so its next attempt goes through. A request answers 500 `ENTRY_NOT_POSTABLE` once for each attempt and leaves no step behind.
 
 A release of a top-up posted without its hold, which the code before 0.19.0 could do when a change took the key of the hold, leaves the suspense account of the top-up below 0. Nothing corrects the ledger yet, see [#34](https://github.com/chrysaor/jaypay-rs/issues/34). Report it with the key.
 

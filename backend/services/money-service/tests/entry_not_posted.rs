@@ -5,12 +5,11 @@ use money_service::failpoints::{
 };
 use reqwest::StatusCode;
 use serde_json::{Value, json};
-use support::{Money, TEST_TIMEOUT, banking::Banking, change_body, new_request_id};
+use support::{Money, change_body, new_request_id};
 
 type Noted = (String, String, String, i64);
 type ClosedRow = (i64, Option<String>, Option<String>, Option<String>);
 
-const STEPS_AT_MOST: usize = 50;
 const KIM: &str = "operator-kim";
 
 async fn noted(money: &Money, part_of_the_key: &str) -> Vec<Noted> {
@@ -224,46 +223,4 @@ async fn closed_by(
         request = request.header("x-jaypay-staff", staff);
     }
     money.send(request.body(body.to_string())).await
-}
-
-#[tokio::test]
-async fn a_step_of_the_recharge_that_meets_such_an_entry_leaves_a_row_and_its_message_shows_why() {
-    let banking = Banking::default();
-    let money = Money::start_recharging(&banking, TEST_TIMEOUT).await;
-    let process = money.process().await;
-    let member = money.member_with_balance(0).await;
-    let id = new_request_id();
-    entries_holding_are_not_postable(&id);
-
-    let (status, body) = money
-        .post_json("/money/increase-eda", &change_body(&id, &member, "700"))
-        .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    let mut settled = false;
-    for _ in 0..STEPS_AT_MOST {
-        money.new_steps_are_due().await;
-        if let Ok(None) = process.steps.run_once().await {
-            settled = true;
-            break;
-        }
-    }
-    assert!(settled, "the steps of the recharge never came to rest");
-
-    assert_eq!(money.balance_of(&member).await, 0);
-    let rows = noted(&money, &id).await;
-    assert_eq!(rows.len(), 1, "{rows:?}");
-    assert_eq!(rows[0].1, "NOT_BALANCED");
-    assert_eq!(rows[0].2, "recharge saga: Credit");
-    let errors: Vec<Option<String>> =
-        sqlx::query_scalar("SELECT last_error FROM outlast_outbox WHERE attempts > 0")
-            .fetch_all(money.database.pool())
-            .await
-            .unwrap();
-    assert!(
-        errors
-            .iter()
-            .flatten()
-            .any(|error| error.contains("ENTRY_NOT_POSTABLE") && error.contains(&id)),
-        "{errors:?}"
-    );
 }

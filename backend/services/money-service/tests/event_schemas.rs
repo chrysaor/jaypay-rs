@@ -1,7 +1,7 @@
 use jaypay_common::instant::{text, text_in_millis};
 use money_service::adapter::{
     facts::{EntryPosted, PostedLine},
-    recharge::WalletRecharged,
+    notices::WalletRecharged,
 };
 use serde_json::{Value, json};
 use time::macros::datetime;

@@ -7,8 +7,8 @@ import * as approval from './approval'
 import * as bankBalance from './bankBalance'
 import * as bankStatement from './bankStatement'
 import * as checkpoint from './checkpoint'
+import * as directTopUp from './directTopUp'
 import * as eventFlow from './eventFlow'
-import * as lateWork from './lateWork'
 import * as ledger from './ledger'
 import * as ledgerCheck from './ledgerCheck'
 import * as member from './member'
@@ -19,7 +19,6 @@ import * as parked from './parked'
 import * as paymentLedgerCheck from './paymentLedgerCheck'
 import * as paymentReview from './paymentReview'
 import * as remittanceReview from './remittanceReview'
-import * as review from './review'
 import * as settlement from './settlement'
 
 const ledgerFinding: ledgerCheck.LedgerFinding = {
@@ -111,10 +110,6 @@ const screenCalls: Record<string, () => Promise<unknown>> = {
   closeWaitingRecharge: () =>
     money.closeWaitingRecharge({ messageId: '0b0e7d3c-5a55-4e0f-9d53-0d2f6f0c1a11', reasonCode: 'OTHER', reason: 'Checked', reference: '' }),
   findAwaitingSettlement: () => settlement.findAwaitingSettlement(null),
-  findReviews: () => review.findReviews(null),
-  findLateDeadlines: () => lateWork.findLateDeadlines(null),
-  findLateMessages: () => lateWork.findLateMessages(null),
-  findSetAside: () => lateWork.findSetAside(null),
   findStatementRuns: () => bankStatement.findStatementRuns(null),
   findStatementDifferences: () => bankStatement.findStatementDifferences(null),
   findStatementRevisions: () => bankStatement.findStatementRevisions('2026-12-05'),
@@ -145,21 +140,9 @@ const screenCalls: Record<string, () => Promise<unknown>> = {
     await bankStatement.actOnDifference({ ...evidence, differenceId: 7, action: 'investigate' }).catch(() => undefined)
     await bankStatement.actOnDifference({ ...evidence, differenceId: 7, action: 'resolve' })
   },
-  actOnLateWork: async () => {
-    const evidence = { reasonCode: 'SYSTEM_FAULT' as const, reason: 'Checked', reference: '' }
-    await lateWork.actOnLateWork({ ...evidence, work: { deadlineId: 'd-1' } }).catch(() => undefined)
-    await lateWork.actOnLateWork({ ...evidence, work: { messageId: 'm-1' } }).catch(() => undefined)
-    await lateWork.actOnLateWork({ ...evidence, work: { noticeId: 'm-2' } }).catch(() => undefined)
-    await lateWork.actOnLateWork({ ...evidence, work: { setAsideId: 'm-3' } })
-  },
-  actOnReview: async () => {
-    const evidence = { requestId: 'r-1', reasonCode: 'SYSTEM_FAULT' as const, reason: 'Checked', reference: '' }
-    await review.actOnReview({ ...evidence, action: 'ask-again' }).catch(() => undefined)
-    await review.actOnReview({ ...evidence, action: 'REFUNDED' })
-  },
-  findOpenDirectTopUps: () => review.findOpenDirectTopUps(null),
+  findOpenDirectTopUps: () => directTopUp.findOpenDirectTopUps(null),
   settleDirectTopUp: () =>
-    review.settleDirectTopUp({
+    directTopUp.settleDirectTopUp({
       requestId: 'r-1',
       outcome: 'WRITTEN_OFF',
       reasonCode: 'OTHER',
@@ -241,10 +224,6 @@ const screenCalls: Record<string, () => Promise<unknown>> = {
 const labels = ['flowTypeLabel', 'formatGap', 'isApproval', 'stepLabel', 'waitingFor']
 
 const routesWithoutAScreenYet = [
-  'GET /money/reviews/[^/]+',
-  'GET /money/top-up-retirement',
-  'GET /money/top-up-retirement/notices',
-  'POST /money/top-up-retirement',
   'GET /ledger/cash-reconciliation/days',
   'GET /ledger/cash-reconciliation/items',
   'GET /wallet/reviews',
@@ -256,7 +235,6 @@ const routesWithoutAScreenYet = [
   'POST /wallet/approvals/[0-9]+/approve-as-admin',
   'POST /wallet/approvals/[0-9]+/refuse',
   'POST /wallet/approvals/[0-9]+/cancel',
-  'GET /money/query/messages/[0-9a-f-]+',
   'GET /merchants/[0-9]+/payments',
   'GET /merchants/[0-9]+/payments/summary',
   'GET /merchants/[0-9]+/payouts',
@@ -301,7 +279,7 @@ async function screenRequests() {
 
 describe('the admin console routes of the gateway', () => {
   it('lists every API call the screens make', () => {
-    const apiCalls = functionsOf(approval, bankBalance, bankStatement, checkpoint, eventFlow, lateWork, ledger, ledgerCheck, member, membership, membershipShared, merchant, money, parked, paymentLedgerCheck, paymentReview, remittanceReview, review, settlement).filter(
+    const apiCalls = functionsOf(approval, bankBalance, bankStatement, checkpoint, directTopUp, eventFlow, ledger, ledgerCheck, member, membership, membershipShared, merchant, money, parked, paymentLedgerCheck, paymentReview, remittanceReview, settlement).filter(
       (name) => !labels.includes(name),
     )
     expect(Object.keys(screenCalls).sort()).toEqual(apiCalls.sort())
@@ -321,7 +299,7 @@ describe('the admin console routes of the gateway', () => {
     expect(unused.map((route) => route.key)).toEqual(routesWithoutAScreenYet)
   })
 
-  it('lets every staff role read, only an operator or an admin change a member or a merchant, act on a review, control the refunds of a merchant, refund a payment, disable the webhook endpoint of a merchant, revoke an API key of a merchant, adjust the ledger, compare the handover of the top-ups, accept a finding of the check of the top-ups or of the payments against the ledger or withdraw that, or approve, refuse or cancel an action on money, only an admin approve as admin, only an operator or an admin approve a candidate of the checkpoint of the bank balance, only an admin take the other steps on it, and nothing of the settlement site', () => {
+  it('lets every staff role read, only an operator or an admin change a member or a merchant, act on a review, control the refunds of a merchant, refund a payment, disable the webhook endpoint of a merchant, revoke an API key of a merchant, adjust the ledger, accept a finding of the check of the top-ups or of the payments against the ledger or withdraw that, or approve, refuse or cancel an action on money, only an admin approve as admin, only an operator or an admin approve a candidate of the checkpoint of the bank balance, only an admin take the other steps on it, and nothing of the settlement site', () => {
     const table = routes()
     expect(table.length).toBeGreaterThan(0)
     expect(table.filter((route) => route.key.includes(' /settlement/'))).toEqual([])
@@ -330,8 +308,6 @@ describe('the admin console routes of the gateway', () => {
       'operator POST /memberships/pending-accounts/[0-9]+/check-again',
       'operator POST /banking/statement-reconciliation/differences/[0-9]+/investigate',
       'operator POST /banking/statement-reconciliation/differences/[0-9]+/resolve',
-      'operator POST /money/reviews/[^/]+/ask-again',
-      'operator POST /money/reviews/[^/]+/resolve',
       'operator POST /ledger/adjustment-requests',
       'operator POST /ledger/clearing/direct-top-ups/[^/]+/settle',
       'operator POST /ledger/entries-not-posted/[0-9]+/close',
@@ -342,11 +318,6 @@ describe('the admin console routes of the gateway', () => {
       'admin POST /money/approvals/[0-9]+/approve-as-admin',
       'operator POST /money/approvals/[0-9]+/refuse',
       'operator POST /money/approvals/[0-9]+/cancel',
-      'operator POST /money/late-work/deadlines/[^/]+/run-again',
-      'operator POST /money/late-work/messages/[^/]+/cancel',
-      'operator POST /money/late-work/messages/[^/]+/set-aside',
-      'operator POST /money/late-work/set-aside/[^/]+/send-again',
-      'admin POST /money/top-up-retirement',
       'operator POST /ledger/bank-balance/differences/[0-9]+/investigate',
       'operator POST /ledger/bank-balance/differences/[0-9]+/resolve',
       'operator POST /ledger/bank-balance/checkpoints/candidates/[0-9]+/approval',

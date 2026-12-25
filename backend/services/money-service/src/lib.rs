@@ -1,19 +1,4 @@
 #[cfg(feature = "failpoints")]
-macro_rules! failpoint {
-    ($recharge:expr, $name:ident) => {
-        fail_parallel::fail_point!(
-            outlast::saga::Saga::failpoints(&$recharge),
-            $crate::failpoints::$name
-        )
-    };
-}
-
-#[cfg(not(feature = "failpoints"))]
-macro_rules! failpoint {
-    ($recharge:expr, $name:ident) => {};
-}
-
-#[cfg(feature = "failpoints")]
 macro_rules! failpoint_in {
     ($registry:expr, $name:ident) => {
         fail_parallel::fail_point!($registry.clone(), $crate::failpoints::$name)
@@ -33,11 +18,6 @@ pub mod ledger;
 #[cfg(feature = "failpoints")]
 pub mod failpoints {
     pub use fail_parallel::FailPointRegistry;
-
-    pub const RECHARGE_BEFORE_CALL: &str = "recharge-before-call";
-    pub const RECHARGE_AFTER_CALL: &str = "recharge-after-call";
-    pub const RECHARGE_BEFORE_COMMIT: &str = "recharge-before-commit";
-    pub const RECHARGE_AFTER_COMMIT: &str = "recharge-after-commit";
     pub const MONEY_BEFORE_COMMIT: &str = "money-before-commit";
     pub const MONEY_AFTER_COMMIT: &str = "money-after-commit";
     pub const APPROVAL_BEFORE_CARRY_OUT: &str = "approval-before-carry-out";
@@ -68,13 +48,6 @@ pub mod failpoints {
             .iter()
             .any(|part| entry_key.contains(part.as_str()))
     }
-
-    pub const OF_A_RECHARGE_STEP: &[&str] = &[
-        RECHARGE_BEFORE_CALL,
-        RECHARGE_AFTER_CALL,
-        RECHARGE_BEFORE_COMMIT,
-        RECHARGE_AFTER_COMMIT,
-    ];
     pub const OF_A_REQUEST: &[&str] = &[MONEY_BEFORE_COMMIT, MONEY_AFTER_COMMIT];
 }
 
@@ -92,10 +65,8 @@ use jaypay_common::{
     server::App,
     workers::{RESTART_AFTER, Workers},
 };
-use outlast::deadline::{Backoff, DeadlineWorker, WorkerConfig};
-use outlast::outbox::{Dispatcher, DispatcherConfig, Wake};
+use outlast::outbox::{Dispatcher, DispatcherConfig};
 use outlast::relay::{Part, Runner, RunnerConfig};
-use outlast::saga::{Timeouts, forget_ended};
 use sqlx::PgPool;
 use tokio::time::sleep;
 
@@ -114,7 +85,6 @@ use crate::{
         metrics::{BankBalanceGauges, GaveUpGauges, LedgerGauges},
         notices::{NOTICES, NOTICES_OF_A_READ, RechargeNotices, WORKERS_OF_THE_NOTICES},
         persistence::PgMoney,
-        recharge::{Calls, Recharge, RechargeTiming, WalletRecharges},
         reconciliation::{PgReconciliations, RECONCILIATION_POOL, reconciliation_pool},
         revision::RevisionTiming,
         web,
@@ -150,11 +120,6 @@ pub const COMPARE_BANK_BALANCE_EVERY: Duration = Duration::from_secs(60);
 pub const WATCH_EVERY: Duration = Duration::from_secs(30);
 pub const LOOK_AT_BANK_STATEMENTS_EVERY: Duration = Duration::from_secs(60);
 pub const CASH_STATEMENT_WATCHED_DAYS: &str = "CASH_STATEMENT_WATCHED_DAYS";
-pub const KEEP_ENDED_RECHARGES: Duration = Duration::from_secs(30 * 24 * 60 * 60);
-pub const FORGET_EVERY: Duration = Duration::from_secs(60 * 60);
-const FORGET_AT_ONCE: u32 = 1000;
-pub const SWEEP_EVERY: Duration = Duration::from_secs(30);
-pub const DEADLINE_ATTEMPTS: u32 = 10;
 pub const STEPS_AT_ONCE: usize = 16;
 pub const BALANCE_READS_THE_LEDGER_FOR_AT_MOST: Duration = Duration::from_secs(30);
 pub const VERIFY_BANK_BALANCE_SUMS_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
@@ -196,12 +161,9 @@ pub struct Settings {
     pub membership: Url,
     pub banking: Url,
     pub request_timeout: Duration,
-    pub recharge: RechargeTiming,
-    pub deadline_attempts: u32,
     pub tiers: Tiers,
     pub approval_waits_at_most: Duration,
     pub holds_open: bool,
-    pub starts_top_ups: bool,
     pub compares_bank_balances: bool,
     #[cfg(feature = "failpoints")]
     pub failpoints: Arc<failpoints::FailPointRegistry>,
@@ -213,15 +175,12 @@ impl Settings {
             membership: config::url("SERVICE_MEMBERSHIP_URL")?,
             banking: config::url("SERVICE_BANKING_URL")?,
             request_timeout: REQUEST_TIMEOUT,
-            recharge: RechargeTiming::default(),
-            deadline_attempts: config::count_or("RECHARGE_DEADLINE_ATTEMPTS", DEADLINE_ATTEMPTS)?,
             tiers: config::approval_tiers()?,
             approval_waits_at_most: Duration::from_secs(u64::from(config::count_or(
                 "APPROVAL_WAITS_AT_MOST_SECONDS",
                 APPROVAL_WAITS_AT_MOST_SECONDS,
             )?)),
             holds_open: config::switch("LEDGER_HOLDS_OPEN")?,
-            starts_top_ups: !config::switch("MONEY_TOP_UPS_CLOSED")?,
             compares_bank_balances: config::switch_on_unless_false("BANK_BALANCE_COMPARISON")?,
             #[cfg(feature = "failpoints")]
             failpoints: Arc::default(),
@@ -281,30 +240,7 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
     let flow = FlowEvents::start(&kafka, &metrics);
     let pool = database.pool().clone();
     let workers = Workers::new(&metrics);
-    let steps = Arc::new(recharge_steps(
-        pool.clone(),
-        &settings,
-        flow.clone(),
-        metrics.clone(),
-        several_steps_at_once(),
-    )?);
-    let money = Arc::new(money(
-        database.clone(),
-        &settings,
-        flow.clone(),
-        metrics.clone(),
-        Some(steps.wake()),
-    )?);
-    if !settings.starts_top_ups {
-        money
-            .close_top_ups_for_good(NAME)
-            .await
-            .map_err(|_| "the store failed to close the top-ups of money-service for good")?;
-    }
-    workers.start_counted("recharge-steps", steps.panics(), RESTART_AFTER, move || {
-        let steps = steps.clone();
-        async move { steps.run(pending()).await }
-    });
+    let money = Arc::new(money(database.clone(), &settings, flow, metrics.clone())?);
     for (worker, notices) in
         WORKERS_OF_THE_NOTICES
             .into_iter()
@@ -316,31 +252,11 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
             async move { notices.run(pending()).await }
         });
     }
-    let relay = Arc::new(wallet_recharges(pool.clone(), &kafka, &metrics));
-    workers.start_counted(
-        "wallet-recharges",
-        relay.panics(),
-        RESTART_AFTER,
-        move || {
-            let relay = relay.clone();
-            async move { relay.run(pending()).await }
-        },
-    );
     let facts = Arc::new(ledger_facts(pool.clone(), &kafka, &metrics));
     workers.start_counted("ledger-facts", facts.panics(), RESTART_AFTER, move || {
         let facts = facts.clone();
         async move { facts.run(pending()).await }
     });
-    let deadlines = Arc::new(recharge_deadlines(pool.clone(), &settings, flow));
-    workers.start_counted(
-        "recharge-deadlines",
-        deadlines.panics(),
-        RESTART_AFTER,
-        move || {
-            let deadlines = deadlines.clone();
-            async move { deadlines.run(pending()).await }
-        },
-    );
     let reconciliations = Arc::new(
         reconciliations(
             &database,
@@ -388,9 +304,6 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
     let holding = pool.clone();
     workers.start("expire-holds", RESTART_AFTER, move || {
         expire_holds_every(holding.clone(), EXPIRE_HOLDS_EVERY)
-    });
-    workers.start("forget-ended-recharges", RESTART_AFTER, move || {
-        forget_ended_recharges_every(pool.clone(), KEEP_ENDED_RECHARGES, FORGET_EVERY)
     });
     let proving = money.clone();
     workers.start("prove-payout-obligations", RESTART_AFTER, move || {
@@ -443,19 +356,15 @@ pub fn money(
     settings: &Settings,
     flow: FlowEvents,
     metrics: Metrics,
-    steps: Option<Wake>,
 ) -> Result<Money, reqwest::Error> {
     let client = HttpClient::new(NAME, metrics, settings.request_timeout)?;
-    let flow = Flow::new(flow);
+    let store = PgMoney::new(database);
+    #[cfg(feature = "failpoints")]
+    let store = store.with_failpoints(settings.failpoints.clone());
     Ok(MoneyService::new(
-        PgMoney::new(
-            database.clone(),
-            recharge(settings, flow.clone(), database.pool().clone()),
-            steps,
-        ),
-        MembershipService::new(client.clone(), settings.membership.clone()),
-        BankingService::new(client, settings.banking.clone()),
-        flow,
+        store,
+        MembershipService::new(client, settings.membership.clone()),
+        Flow::new(flow),
     ))
 }
 
@@ -589,56 +498,10 @@ pub async fn verify_bank_balance_sums_every(balances: Arc<Balances>, every: Dura
     }
 }
 
-pub fn recharge_steps(
-    pool: PgPool,
-    settings: &Settings,
-    flow: FlowEvents,
-    metrics: Metrics,
-    retries: DispatcherConfig,
-) -> Result<Dispatcher<Calls>, reqwest::Error> {
-    let client = HttpClient::new(NAME, metrics, settings.request_timeout)?;
-    let calls = Calls::new(
-        pool.clone(),
-        recharge(settings, Flow::new(flow), pool.clone()),
-        MembershipService::new(client.clone(), settings.membership.clone()),
-        BankingService::new(client, settings.banking.clone()),
-    );
-    let steps = Dispatcher::new(pool, calls, retries);
-    #[cfg(feature = "failpoints")]
-    let steps = steps.with_failpoints(settings.failpoints.clone());
-    Ok(steps)
-}
-
-fn recharge(settings: &Settings, flow: Flow, defects: PgPool) -> Recharge {
-    let recharge = Recharge::new(settings.recharge, flow, defects);
-    #[cfg(feature = "failpoints")]
-    let recharge = recharge.with_failpoints(settings.failpoints.clone());
-    recharge
-}
-
 fn several_steps_at_once() -> DispatcherConfig {
     let mut config = DispatcherConfig::default();
     config.concurrency = STEPS_AT_ONCE;
     config
-}
-
-fn deadlines_of(settings: &Settings) -> WorkerConfig {
-    let mut config = WorkerConfig::default();
-    config.max_attempts = settings.deadline_attempts;
-    config.backoff = Backoff::new(Duration::from_secs(1), SWEEP_EVERY);
-    config
-}
-
-pub fn recharge_deadlines(
-    pool: PgPool,
-    settings: &Settings,
-    flow: FlowEvents,
-) -> DeadlineWorker<Timeouts<Recharge>> {
-    DeadlineWorker::new(
-        pool.clone(),
-        Timeouts::new(recharge(settings, Flow::new(flow), pool)),
-        deadlines_of(settings),
-    )
 }
 
 fn notices_of_a_read() -> RunnerConfig {
@@ -664,18 +527,6 @@ pub fn recharge_notices(
             )
         })
         .collect()
-}
-
-pub fn wallet_recharges(
-    pool: PgPool,
-    bootstrap_servers: &str,
-    metrics: &Metrics,
-) -> Dispatcher<WalletRecharges> {
-    Dispatcher::new(
-        pool,
-        WalletRecharges::new(bootstrap_servers, metrics),
-        several_steps_at_once(),
-    )
 }
 
 pub fn ledger_facts(
@@ -869,39 +720,6 @@ pub async fn expire_holds_every(pool: PgPool, every: Duration) {
     loop {
         if let Err(error) = expire_holds_past_their_time(&pool).await {
             tracing::warn!(%error, "Could not expire the holds past their time");
-        }
-        sleep(every).await;
-    }
-}
-
-pub async fn forget_ended_recharges(
-    pool: &PgPool,
-    older_than: Duration,
-) -> Result<u64, outlast::saga::Error> {
-    let mut conn = pool.acquire().await?;
-    let mut forgotten = 0;
-    loop {
-        let deleted = forget_ended::<Recharge>(&mut conn, older_than, FORGET_AT_ONCE).await?;
-        if deleted == 0 {
-            return Ok(forgotten);
-        }
-        forgotten += deleted;
-    }
-}
-
-pub async fn forget_ended_recharges_every(pool: PgPool, older_than: Duration, every: Duration) {
-    loop {
-        match forget_ended_recharges(&pool, older_than).await {
-            Ok(0) => {}
-            Ok(forgotten) => {
-                tracing::info!(
-                    forgotten,
-                    "Deleted the rows of recharges that ended long ago"
-                );
-            }
-            Err(error) => {
-                tracing::warn!(%error, "Could not delete the rows of recharges that ended long ago");
-            }
         }
         sleep(every).await;
     }

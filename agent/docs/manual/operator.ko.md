@@ -14,13 +14,13 @@
 
 ## operator-wallet-unknown | `refundSafety UNKNOWN`이나 `REFUND_NOT_SETTLED`가 나오면 어떻게 하나요?
 
-요청 ID로 충전을 조회하고 은행과 원장 근거를 확인합니다. Admin의 `Reviews` → `Top-ups`는 `GET /money/reviews`를 통해 money-service 대기열을 보여 줍니다. wallet-service가 맡은 충전은 운영 절차에 따라 `GET /wallet/reviews/{requestId}`로 확인합니다. `refundSafety`가 `UNKNOWN`이면 Admin의 해당 행에서 `Ask the bank again`을 선택하거나, wallet-service 건이면 운영 절차의 재조회 경로를 사용합니다. 은행이 최종 결과를 줄 때까지 환불 및 충전 확정을 모두 보류합니다. HTTP 409 `REFUND_NOT_SETTLED`는 상태가 바뀌지 않았다는 뜻입니다.
+요청 ID로 충전을 조회하고 은행과 원장 근거를 확인합니다. Admin에는 이 충전을 보여 주는 화면이 없으니 운영 절차에 따라 `GET /wallet/reviews/{requestId}`로 확인합니다. `refundSafety`가 `UNKNOWN`이면 운영 절차의 재조회 경로로 은행에 다시 묻습니다. 은행이 최종 결과를 줄 때까지 환불 및 충전 확정을 모두 보류합니다. HTTP 409 `REFUND_NOT_SETTLED`는 상태가 바뀌지 않았다는 뜻입니다.
 
-근거 · [wallet-top-ups.md](../../../docs/runbooks/wallet-top-ups.md) · [Reviews.tsx](../../../frontend/apps/admin/src/screens/Reviews.tsx) · [review.ts](../../../frontend/apps/admin/src/api/review.ts) · [errors.md](../../../docs/errors.md)
+근거 · [wallet-top-ups.md](../../../docs/runbooks/wallet-top-ups.md) · [errors.md](../../../docs/errors.md)
 
 ## operator-wallet-conflict | `REFUND_EVIDENCE_CONFLICTS`는 어떻게 처리하나요?
 
-같은 충전 환불에 대해 은행이 완료와 거절을 모두 회신한 상태입니다. wallet-service 상세에는 `refundSafety CONFLICT`, money-service의 기록에는 `The bank said that the refund finished and that it was refused`가 표시될 수 있습니다. 검토를 보류하고 기록된 증거를 보존하세요. 은행 회신과 원장을 대조해 장애 대응 절차로 전달합니다. 이 충돌을 강제로 확정하는 엔드포인트는 없습니다.
+같은 충전 환불에 대해 은행이 완료와 거절을 모두 회신한 상태입니다. wallet-service 상세에는 `refundSafety CONFLICT`가 표시됩니다. 검토를 보류하고 기록된 증거를 보존하세요. 은행 회신과 원장을 대조해 장애 대응 절차로 전달합니다. 이 충돌을 강제로 확정하는 엔드포인트는 없습니다.
 
 근거 · [wallet-top-ups.md](../../../docs/runbooks/wallet-top-ups.md) · [errors.md](../../../docs/errors.md)
 

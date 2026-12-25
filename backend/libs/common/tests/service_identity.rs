@@ -290,20 +290,23 @@ async fn a_token_of_the_cluster_proves_the_name_of_the_calling_service() {
     let signer = Signer::generated();
     let cluster = cluster(&[&signer]).await;
     let callee = proven_callee(&cluster, &Metrics::default()).await;
-    let token = cluster.token(&signer, &account("money-service"), CALLEE, 600);
+    let token = cluster.token(&signer, &account("remittance-service"), CALLEE, 600);
 
     let answer = send(
         &callee,
         Method::POST,
         "/banking/info",
-        &[(TOKEN_HEADER, &token), (SERVICE_HEADER, "money-service")],
+        &[
+            (TOKEN_HEADER, &token),
+            (SERVICE_HEADER, "remittance-service"),
+        ],
     )
     .await;
 
     assert_eq!(answer.status, StatusCode::OK);
     assert_eq!(
         answer.body,
-        json!({"service": "money-service", "staff": null, "proof": "PROVEN", "token": null})
+        json!({"service": "remittance-service", "staff": null, "proof": "PROVEN", "token": null})
     );
 }
 
@@ -318,7 +321,7 @@ async fn a_request_without_a_token_is_refused_by_name_and_counted() {
         &callee,
         Method::POST,
         "/banking/info",
-        &[(SERVICE_HEADER, "money-service")],
+        &[(SERVICE_HEADER, "remittance-service")],
     )
     .await;
 
@@ -339,7 +342,7 @@ async fn a_token_signed_by_a_key_the_cluster_does_not_publish_is_refused() {
     let forged = Signer::generated_as(&published.kid);
     let cluster = cluster(&[&published]).await;
     let callee = proven_callee(&cluster, &Metrics::default()).await;
-    let token = cluster.token(&forged, &account("money-service"), CALLEE, 600);
+    let token = cluster.token(&forged, &account("remittance-service"), CALLEE, 600);
 
     let answer = send(
         &callee,
@@ -360,7 +363,7 @@ async fn a_token_for_another_audience_is_refused() {
     let callee = proven_callee(&cluster, &Metrics::default()).await;
     let token = cluster.token(
         &signer,
-        &account("money-service"),
+        &account("remittance-service"),
         "membership-service",
         600,
     );
@@ -382,7 +385,7 @@ async fn an_expired_token_is_refused() {
     let signer = Signer::generated();
     let cluster = cluster(&[&signer]).await;
     let callee = proven_callee(&cluster, &Metrics::default()).await;
-    let token = cluster.token(&signer, &account("money-service"), CALLEE, -5);
+    let token = cluster.token(&signer, &account("remittance-service"), CALLEE, -5);
 
     let answer = send(
         &callee,
@@ -403,7 +406,7 @@ async fn a_token_of_another_issuer_is_refused() {
     let callee = proven_callee(&cluster, &Metrics::default()).await;
     let token = signer.signed(&claims(
         "https://another-cluster.test",
-        &account("money-service"),
+        &account("remittance-service"),
         CALLEE,
         600,
     ));
@@ -425,16 +428,13 @@ async fn a_service_that_names_another_service_than_its_token_is_refused() {
     let signer = Signer::generated();
     let cluster = cluster(&[&signer]).await;
     let callee = proven_callee(&cluster, &Metrics::default()).await;
-    let token = cluster.token(&signer, &account("money-service"), CALLEE, 600);
+    let token = cluster.token(&signer, &account("remittance-service"), CALLEE, 600);
 
     let answer = send(
         &callee,
         Method::POST,
         "/banking/info",
-        &[
-            (TOKEN_HEADER, &token),
-            (SERVICE_HEADER, "remittance-service"),
-        ],
+        &[(TOKEN_HEADER, &token), (SERVICE_HEADER, "wallet-service")],
     )
     .await;
 
@@ -514,7 +514,7 @@ async fn a_service_account_of_another_namespace_is_no_caller() {
     let callee = proven_callee(&cluster, &Metrics::default()).await;
     let token = cluster.token(
         &signer,
-        "system:serviceaccount:dev:money-service",
+        "system:serviceaccount:dev:remittance-service",
         CALLEE,
         600,
     );
@@ -536,7 +536,7 @@ async fn only_the_gateway_may_name_a_staff_member() {
     let signer = Signer::generated();
     let cluster = cluster(&[&signer]).await;
     let callee = proven_callee(&cluster, &Metrics::default()).await;
-    let service = cluster.token(&signer, &account("money-service"), CALLEE, 600);
+    let service = cluster.token(&signer, &account("remittance-service"), CALLEE, 600);
     let gateway = cluster.token(&signer, &gateway_account(), CALLEE, 600);
 
     let from_a_service = send(
@@ -606,13 +606,17 @@ async fn the_sender_reads_its_token_file_again_for_every_request() {
     let cluster = cluster(&[&signer]).await;
     let callee = proven_callee(&cluster, &Metrics::default()).await;
     let host = callee.host_str().unwrap().to_owned();
-    let client = HttpClient::new("money-service", Metrics::default(), Duration::from_secs(2))
-        .unwrap()
-        .with_tokens(cluster.files.join("tokens"));
+    let client = HttpClient::new(
+        "remittance-service",
+        Metrics::default(),
+        Duration::from_secs(2),
+    )
+    .unwrap()
+    .with_tokens(cluster.files.join("tokens"));
     let written = cluster.files.join("tokens").join(&host);
     std::fs::write(
         &written,
-        cluster.token(&signer, &account("money-service"), CALLEE, -5),
+        cluster.token(&signer, &account("remittance-service"), CALLEE, -5),
     )
     .unwrap();
 
@@ -626,7 +630,7 @@ async fn the_sender_reads_its_token_file_again_for_every_request() {
         &written,
         format!(
             "{}\n",
-            cluster.token(&signer, &account("money-service"), CALLEE, 600)
+            cluster.token(&signer, &account("remittance-service"), CALLEE, 600)
         ),
     )
     .unwrap();
@@ -651,9 +655,13 @@ async fn the_sender_sends_no_token_where_it_has_none() {
             .unwrap()
     });
     let empty = std::env::temp_dir().join(format!("service-identity-{}", random_text(9)));
-    let client = HttpClient::new("money-service", Metrics::default(), Duration::from_secs(2))
-        .unwrap()
-        .with_tokens(empty);
+    let client = HttpClient::new(
+        "remittance-service",
+        Metrics::default(),
+        Duration::from_secs(2),
+    )
+    .unwrap()
+    .with_tokens(empty);
     let base = Url::parse(&format!("http://{address}")).unwrap();
 
     let reply = client
@@ -663,7 +671,7 @@ async fn the_sender_sends_no_token_where_it_has_none() {
 
     let body: Value = serde_json::from_str(std::str::from_utf8(&reply.body).unwrap()).unwrap();
     assert_eq!(body["token"], Value::Null);
-    assert_eq!(body["service"], "money-service");
+    assert_eq!(body["service"], "remittance-service");
 }
 
 #[tokio::test]
@@ -673,8 +681,8 @@ async fn a_new_key_of_the_cluster_is_fetched_when_a_token_names_it_and_a_dropped
     let new = Signer::generated();
     let cluster = cluster(&[&old]).await;
     let callee = proven_callee(&cluster, &Metrics::default()).await;
-    let by_old = cluster.token(&old, &account("money-service"), CALLEE, 600);
-    let by_new = cluster.token(&new, &account("money-service"), CALLEE, 600);
+    let by_old = cluster.token(&old, &account("remittance-service"), CALLEE, 600);
+    let by_new = cluster.token(&new, &account("remittance-service"), CALLEE, 600);
 
     let before = send(
         &callee,
@@ -710,7 +718,7 @@ async fn keys_are_kept_between_requests() {
     let signer = Signer::generated();
     let cluster = cluster(&[&signer]).await;
     let callee = proven_callee(&cluster, &Metrics::default()).await;
-    let token = cluster.token(&signer, &account("money-service"), CALLEE, 600);
+    let token = cluster.token(&signer, &account("remittance-service"), CALLEE, 600);
 
     for _ in 0..3 {
         let answer = send(
@@ -732,7 +740,7 @@ async fn keys_the_cluster_does_not_hand_out_answer_service_unavailable() {
     let cluster = cluster(&[&signer]).await;
     *cluster.issuer.up.lock().unwrap() = false;
     let callee = proven_callee(&cluster, &Metrics::default()).await;
-    let token = cluster.token(&signer, &account("money-service"), CALLEE, 600);
+    let token = cluster.token(&signer, &account("remittance-service"), CALLEE, 600);
 
     let answer = send(
         &callee,
@@ -883,8 +891,8 @@ async fn direct(request: axum::extract::Request) -> Json<Value> {
     let peer = request.extensions().get::<service_identity::DirectPeer>();
     Json(json!({
         "present": peer.is_some(),
-        "expected": peer.is_some_and(|peer| peer.matches(CALLEE, "money-service")),
-        "other": peer.is_some_and(|peer| peer.matches("wallet-service", "money-service")),
+        "expected": peer.is_some_and(|peer| peer.matches(CALLEE, "remittance-service")),
+        "other": peer.is_some_and(|peer| peer.matches("wallet-service", "remittance-service")),
         "token": request.headers().contains_key(TOKEN_HEADER),
     }))
 }
@@ -898,7 +906,7 @@ async fn only_an_unambiguous_direct_caller_reaches_the_handler_as_that_peer() {
     let routes = Router::new().route(route, post(direct));
     let proven = Guard::proven(CALLEE, &metrics, Verifier::new(cluster.settings()).unwrap());
     let url = serve(service_identity::guard(routes.clone(), proven.clone())).await;
-    let caller = "money-service";
+    let caller = "remittance-service";
     let credential = cluster.token(&signer, &account(caller), CALLEE, 60);
     let valid = [
         (TOKEN_HEADER, credential.as_str()),

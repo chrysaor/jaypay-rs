@@ -1,6 +1,6 @@
 use money_service::application::{Held, TopUpAnswer, TopUpCommand, TopUpStep, carry_top_up};
 
-use super::{Money, new_request_id};
+use super::{Money, Postgres, new_request_id};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Left {
@@ -160,4 +160,29 @@ async fn running(money: &Money, request_id: &str, member: &str, amount: i64) {
     .execute(money.owner.pool())
     .await
     .unwrap();
+}
+
+const NEVER_RETIRED: &str = "\
+WITH born AS (DELETE FROM top_up_retirement WHERE method = 'FRESH_INSTALL' RETURNING 1) \
+UPDATE top_up_admission SET closed_at = NULL, closed_by = NULL WHERE EXISTS (SELECT 1 FROM born)";
+const CLOSED: &str = "\
+UPDATE top_up_admission SET closed_at = now(), closed_by = 'money-service' WHERE closed_at IS NULL";
+
+pub async fn never_retired_in(postgres: &Postgres) {
+    sqlx::query(NEVER_RETIRED)
+        .execute(postgres.owner().await.pool())
+        .await
+        .unwrap();
+}
+
+pub async fn never_retired() -> Money {
+    let postgres = Postgres::start().await;
+    never_retired_in(&postgres).await;
+    Money::start_on(postgres).await
+}
+
+pub async fn closed_and_not_retired() -> Money {
+    let money = never_retired().await;
+    money.execute(CLOSED).await;
+    money
 }

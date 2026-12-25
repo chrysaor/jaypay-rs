@@ -72,19 +72,12 @@ A member who reads its own history through the customer site gets every row with
 | payment-service | `POST /merchants/{merchantId}/webhook-deliveries/{deliveryId}/resend` | Exempt | Already recorded in `webhook_delivery_action` with `changed_by`, the merchant or the staff member, the reason code and the reason |
 | payment-service | `POST /settlement/webhook-deliveries/{deliveryId}/resend` | Exempt | Already recorded in `webhook_delivery_action` with `changed_by`, the staff member, the reason code and the reason |
 | money-service | `POST /money/increase` | Exempt | Moves money. `wallet_change` and the ledger keep each change with its request id, and `ledger_command` keeps the service that sent it |
-| money-service | `POST /money/increase-eda` | Exempt | Moves money. `wallet_change` and the ledger keep each change with its request id, and `ledger_command` keeps the service that sent it |
 | money-service | `POST /money/decrease` | Exempt | Moves money. `wallet_change` and the ledger keep each change with its request id, and `ledger_command` keeps the service that sent it |
 | money-service | `POST /money/refund` | Exempt | Moves money. `wallet_change` and the ledger keep each change with its request id, and `ledger_command` keeps the service that sent it |
 | money-service | `POST /money/increase/void` | Exempt | Makes the request id of a credit void. `wallet_change` keeps the void with its request id, and `ledger_command` keeps the service that sent it |
 | money-service | `POST /money/decrease/void` | Exempt | Makes the request id of a debit void. `wallet_change` keeps the void with its request id. payment-service records who asked in `review_action`, and payment-service and remittance-service void a debit by themselves after 500 `ENTRY_NOT_POSTABLE`, which their logs keep with the request id |
 | money-service | `POST /money/create-member-money` | Exempt | Opens the empty wallet of a member. Nobody chooses a value, and the `wallet` row is the record |
 | money-service | `POST /money/member-money` | Exempt | Reads wallets and changes nothing |
-| money-service | `POST /money/reviews/{requestId}/ask-again` | Exempt | Already recorded in `review_action` with the staff member and the reason |
-| money-service | `POST /money/reviews/{requestId}/resolve` | Exempt | Already recorded in `review_action` with the staff member and the reason |
-| money-service | `POST /money/late-work/deadlines/{deadlineId}/run-again` | Exempt | Already recorded in `review_action` with the staff member and the reason |
-| money-service | `POST /money/late-work/messages/{messageId}/cancel` | Exempt | Already recorded in `review_action` with the staff member and the reason |
-| money-service | `POST /money/late-work/messages/{messageId}/set-aside` | Exempt | Already recorded in `review_action` with the staff member and the reason |
-| money-service | `POST /money/late-work/set-aside/{messageId}/send-again` | Exempt | Already recorded in `review_action` with the staff member and the reason |
 | money-service | `POST /ledger/payouts` | Exempt | Moves money. The ledger keeps each payout with its request id |
 | money-service | `POST /ledger/payouts/dispatch-grants` | Exempt | The ledger keeps the payout grant and its budget charge in `payout_reservation` with the reserved attempt and control version |
 | money-service | `POST /ledger/payouts/evidence-holds` | Exempt | The ledger keeps the verified banking-service hold in `payout_evidence_hold` with the payment, reserved attempt, destination and time |

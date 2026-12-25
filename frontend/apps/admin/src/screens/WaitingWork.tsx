@@ -1,14 +1,13 @@
 import { ErrorNotice } from '@jaypay/ui/ErrorNotice'
 import { formatDateTime, formatWon } from '@jaypay/ui/format'
 import { useQuery } from '@tanstack/react-query'
+import { findOpenDirectTopUps } from '../api/directTopUp'
 import { findPendingAccounts } from '../api/membership'
 import { findPaymentReviews } from '../api/paymentReview'
-import { findLateDeadlines, findLateMessages, findSetAside } from '../api/lateWork'
 import { findRemittanceReviews, reviewReasons } from '../api/remittanceReview'
-import { findOpenDirectTopUps, findReviews } from '../api/review'
 import { Paged } from './Paged'
 import { useSearchParams } from 'react-router'
-import { sections, topUpStates } from './waiting'
+import { sections } from './waiting'
 
 type Work = {
   key: string
@@ -26,7 +25,6 @@ function oldestFirst(rows: Work[]) {
 }
 
 export function WaitingWork() {
-  const topUps = useQuery({ queryKey: ['reviews', null], queryFn: () => findReviews(null) })
   const directTopUps = useQuery({
     queryKey: ['direct-top-ups', null],
     queryFn: () => findOpenDirectTopUps(null),
@@ -39,33 +37,19 @@ export function WaitingWork() {
     queryKey: ['payment-reviews', null],
     queryFn: () => findPaymentReviews(null),
   })
-  const lateDeadlines = useQuery({
-    queryKey: ['late-work', 'deadlines', null],
-    queryFn: () => findLateDeadlines(null),
-  })
-  const lateMessages = useQuery({
-    queryKey: ['late-work', 'messages', null],
-    queryFn: () => findLateMessages(null),
-  })
-  const setAside = useQuery({
-    queryKey: ['late-work', 'set-aside', null],
-    queryFn: () => findSetAside(null),
-  })
   const [, setParams] = useSearchParams()
-  const marks: Partial<Record<string, string[]>> = {
-    [sections.pendingAccounts]: ['pendingAfter'],
-    [sections.remittances]: ['remittanceAfter'],
-    [sections.payments]: ['paymentAfter'],
-    [sections.topUps]: ['topUpAfter'],
-    [sections.directTopUps]: ['directAfter'],
-    [sections.lateWork]: ['deadlinesAfter', 'messagesAfter', 'setAsideAfter'],
+  const marks: Partial<Record<string, string>> = {
+    [sections.pendingAccounts]: 'pendingAfter',
+    [sections.remittances]: 'remittanceAfter',
+    [sections.payments]: 'paymentAfter',
+    [sections.directTopUps]: 'directAfter',
   }
   const toOldest = (section: string) => {
-    const names = marks[section] ?? []
+    const name = marks[section]
     setParams((current) => {
-      if (!names.some((name) => current.has(name))) return current
+      if (name === undefined || !current.has(name)) return current
       const next = new URLSearchParams(current)
-      for (const name of names) next.delete(name)
+      next.delete(name)
       return next
     })
   }
@@ -73,18 +57,8 @@ export function WaitingWork() {
     queryKey: ['pending-accounts', null],
     queryFn: () => findPendingAccounts(null),
   })
-  const sources = [topUps, directTopUps, remittances, payments, lateDeadlines, lateMessages, setAside, pendingAccounts]
+  const sources = [directTopUps, remittances, payments, pendingAccounts]
   const merged = oldestFirst([
-    ...(topUps.data?.reviews ?? []).map((review) => ({
-      key: `top-up ${review.requestId}`,
-      kind: 'Top-up',
-      id: review.requestId,
-      member: review.membershipId,
-      amount: review.amount,
-      why: topUpStates[review.state] ?? review.state,
-      since: review.reviewNeededAt,
-      section: sections.topUps,
-    })),
     ...(directTopUps.data?.directTopUps ?? []).map((item) => ({
       key: `direct ${item.requestId}`,
       kind: 'Direct top-up',
@@ -115,36 +89,6 @@ export function WaitingWork() {
       since: review.requestedAt,
       section: sections.payments,
     })),
-    ...(lateDeadlines.data?.deadlines ?? []).map((deadline) => ({
-      key: `deadline ${deadline.deadlineId}`,
-      kind: 'Late deadline',
-      id: deadline.requestId ?? deadline.deadlineId,
-      member: null,
-      amount: null,
-      why: deadline.failed ? 'Stopped after its attempts' : 'Past its time',
-      since: deadline.dueAt,
-      section: sections.lateWork,
-    })),
-    ...(lateMessages.data?.messages ?? []).map((message) => ({
-      key: `message ${message.messageId}`,
-      kind: 'Unsent message',
-      id: message.requestId ?? message.messageId,
-      member: null,
-      amount: null,
-      why: message.lastError ?? 'Not sent yet',
-      since: message.publishedAt,
-      section: sections.lateWork,
-    })),
-    ...(setAside.data?.setAside ?? []).map((message) => ({
-      key: `set-aside ${message.messageId}`,
-      kind: 'Set-aside message',
-      id: message.requestId,
-      member: message.membershipId,
-      amount: null,
-      why: message.lastError ?? 'Set aside',
-      since: message.setAsideAt,
-      section: sections.lateWork,
-    })),
     ...(pendingAccounts.data?.pendingAccounts ?? []).map((account) => ({
       key: `account ${account.membershipId}`,
       kind: 'Pending account',
@@ -160,11 +104,7 @@ export function WaitingWork() {
     { rows: pendingAccounts.data?.pendingAccounts.map((account) => account.pendingSince), more: pendingAccounts.data?.nextAfter },
     { rows: remittances.data?.reviews.map((review) => review.requestedAt), more: remittances.data?.nextAfter },
     { rows: payments.data?.reviews.map((review) => review.requestedAt), more: payments.data?.nextAfter },
-    { rows: topUps.data?.reviews.map((review) => review.reviewNeededAt), more: topUps.data?.nextAfter },
     { rows: directTopUps.data?.directTopUps.map((item) => item.openedAt), more: directTopUps.data?.nextAfter },
-    { rows: lateDeadlines.data?.deadlines.map((deadline) => deadline.dueAt), more: lateDeadlines.data?.nextAfter },
-    { rows: lateMessages.data?.messages.map((message) => message.publishedAt), more: lateMessages.data?.nextAfter },
-    { rows: setAside.data?.setAside.map((message) => message.setAsideAt), more: setAside.data?.nextAfter },
   ]
   const cuts = queues.flatMap((queue) => (queue.more ? [Date.parse(queue.rows?.at(-1) ?? '')] : []))
   const cut = Math.min(...cuts)
@@ -173,11 +113,7 @@ export function WaitingWork() {
     { shown: pendingAccounts.data?.pendingAccounts.length ?? 0, total: pendingAccounts.data?.total ?? 0 },
     { shown: remittances.data?.reviews.length ?? 0, total: remittances.data?.total ?? 0 },
     { shown: payments.data?.reviews.length ?? 0, total: payments.data?.total ?? 0 },
-    { shown: topUps.data?.reviews.length ?? 0, total: topUps.data?.total ?? 0 },
     { shown: directTopUps.data?.directTopUps.length ?? 0, total: directTopUps.data?.total ?? 0 },
-    { shown: lateDeadlines.data?.deadlines.length ?? 0, total: lateDeadlines.data?.total ?? 0 },
-    { shown: lateMessages.data?.messages.length ?? 0, total: lateMessages.data?.total ?? 0 },
-    { shown: setAside.data?.setAside.length ?? 0, total: setAside.data?.total ?? 0 },
   ]
   const total = counted.reduce((sum, queue) => sum - queue.shown + queue.total, merged.length)
   const loading = sources.some((source) => source.isPending)
