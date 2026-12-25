@@ -79,7 +79,6 @@ fn settings(failpoints: Arc<FailPointRegistry>) -> Settings {
         tiers: owner_tiers(),
         approval_waits_at_most: APPROVAL_WAITS_AT_MOST,
         holds_open: true,
-        top_ups_open: true,
         starts_top_ups: true,
         compares_bank_balances: true,
         failpoints,
