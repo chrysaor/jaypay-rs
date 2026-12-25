@@ -2,7 +2,7 @@ use super::{
     BUDGET_LOCK, Grant, PRICE, attempt, bound, control, enforcing, grant, identity, limits,
     new_member, offset_payout, overlap, posted, prepared, recorded_usage, stop_every_payout,
 };
-use crate::support::serve;
+use crate::{grant_identity::identity_for, support::serve};
 use axum::http::StatusCode;
 use jaypay_common::{
     metrics::Metrics,
@@ -59,6 +59,28 @@ async fn only_a_proven_exact_cancellation_releases_the_reservation_once() {
     assert_eq!(cancel(declared, &body).await, StatusCode::FORBIDDEN);
     assert_eq!(cancel(first, &body).await, StatusCode::CONFLICT);
     assert_eq!(reserve().await.unwrap(), Grant::GrantedNow);
+    let (proof, payment) = identity_for("money-service", "payment-service").await;
+    let payment_peer = serve(guard(
+        payout_routes(db.clone(), true),
+        Guard::proven("money-service", &Metrics::default(), proof),
+    ))
+    .await;
+    let denied = money
+        .client()
+        .post(format!(
+            "http://{payment_peer}/ledger/payouts/cancellations"
+        ))
+        .headers(payment)
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+    let count = || {
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM payout_cancellation")
+            .fetch_one(db.pool())
+    };
+    assert_eq!(count().await.unwrap(), 0);
     for (field, value) in [
         ("transactionNumber", json!("0")),
         ("transactionNumber", json!("071")),
@@ -121,10 +143,6 @@ async fn only_a_proven_exact_cancellation_releases_the_reservation_once() {
     .await
     .unwrap();
     assert_eq!(cancel(first, &body).await, StatusCode::SERVICE_UNAVAILABLE);
-    let count = || {
-        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM payout_cancellation")
-            .fetch_one(db.pool())
-    };
     assert_eq!(count().await.unwrap(), 0);
     sqlx::query("DROP TRIGGER fail_cancellation ON payout_cancellation")
         .execute(money.owner.pool())
