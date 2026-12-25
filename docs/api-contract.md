@@ -7237,7 +7237,16 @@ Response body:
 
 ### GET `/wallet/reviews`
 
-`GET /wallet/reviews` lists the top-ups of wallet-service that wait for a person, the oldest first and at most 200, with `more` true when there are more: the ones whose saga ended as `ReviewNeeded`, `status` `REVIEW_NEEDED` with `reason` and `attempts`, the refunds asked so far, and the ones the ledger refused, `status` `LEDGER_REFUSED` with the `step` and the `error` of the ledger, which no action here settles. Each has `actions`, every row of `top_up_review_action` for it, oldest first, `pending`, the action that began and has not ended with the staff member and the end of its lease, `approvalId`, the request that waits for a second person, and `refundSafety`, what the answers of the bank kept in `actions` say about the refund: `NEVER_REQUESTED`, `UNKNOWN`, `TERMINAL_NO_REFUND`, `ROLLBACK_COMPLETED` or `CONFLICT`. The states and what each allows are in [flow-states.md](flow-states.md#review-of-a-top-up-of-wallet-service).
+`GET /wallet/reviews` lists the top-ups of wallet-service that wait for a person, the oldest first: the ones whose saga ended as `ReviewNeeded`, `status` `REVIEW_NEEDED` with `reason` and `attempts`, the refunds asked so far, and the ones the ledger refused, `status` `LEDGER_REFUSED` with the `step` and the `error` of the ledger, which no action here settles. Each has `actions`, every row of `top_up_review_action` for it, oldest first, `pending`, the action that began and has not ended with the staff member and the end of its lease, `approvalId`, the request that waits for a second person, and `refundSafety`, what the answers of the bank kept in `actions` say about the refund: `NEVER_REQUESTED`, `UNKNOWN`, `TERMINAL_NO_REFUND`, `ROLLBACK_COMPLETED` or `CONFLICT`. The states and what each allows are in [flow-states.md](flow-states.md#review-of-a-top-up-of-wallet-service). The Reviews page of the admin console reads it.
+
+It pages as every queue of work does, by `waitingSince` and then `requestId`, the oldest first so the top-up that waited longest is on the first page: `size`, 1 to 200 and 50 when it is not sent, and `after`, the `nextAfter` of the page before, an opaque mark of the time and the id of the last top-up. It answers `reviews`, `nextAfter`, null on the last page, and `total`, the top-ups of the whole queue. Another `size` or `after`, one sent twice, or `before` answers 400 `INVALID_QUEUE_PAGE`.
+
+Query parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `after` | `string` | no |
+| `size` | `int32` | no |
 
 Request body: none
 
@@ -7245,7 +7254,7 @@ Response body: `object`
 
 | Field | Type |
 | --- | --- |
-| `more` | `boolean` |
+| `nextAfter` | `string` |
 | `reviews` | `list of object` |
 | `reviews[].actions` | `list of object` |
 | `reviews[].actions[].action` | `one of RESOLVE, ASK_AGAIN` |
@@ -7274,6 +7283,7 @@ Response body: `object`
 | `reviews[].status` | `one of REVIEW_NEEDED, LEDGER_REFUSED` |
 | `reviews[].step` | `string` |
 | `reviews[].waitingSince` | `instant` |
+| `total` | `int64` |
 
 ### GET `/wallet/reviews/{requestId}`
 

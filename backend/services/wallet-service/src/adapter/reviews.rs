@@ -4,6 +4,7 @@ use jaypay_common::{
     approval_book::{ApprovalRequest, CarriedOut, CarryOut},
     instant,
     metrics::{Gauge, Metrics},
+    paging::{Mark, QueuePage},
     staff::{REASON_CODES, StaffReason},
 };
 use jaypay_top_up_review::{
@@ -31,7 +32,6 @@ use super::{
 pub const SERVICE: &str = "wallet-service";
 pub const RESOLVE: &str = "RESOLVE";
 pub const ASK_AGAIN: &str = "ASK_AGAIN";
-pub const REVIEWS_SHOWN: i64 = 200;
 pub const UNOWNED_CHECKED_AT_ONCE: i64 = 50;
 const ACTED_WITHIN: Duration = Duration::from_secs(60);
 pub const ACTION_LEASED_FOR: Duration = Duration::from_secs(5 * 60);
@@ -216,7 +216,8 @@ pub struct InReview {
     step: Option<String>,
     error: Option<String>,
     requested_at: String,
-    waiting_since: String,
+    #[serde(serialize_with = "instant_text")]
+    waiting_since: OffsetDateTime,
     refund_safety: Option<&'static str>,
     approval_id: Option<i64>,
     pending: Option<PendingAction>,
@@ -227,7 +228,8 @@ pub struct InReview {
 #[serde(rename_all = "camelCase")]
 pub struct ReviewList {
     pub reviews: Vec<InReview>,
-    pub more: bool,
+    pub next_after: Option<String>,
+    pub total: i64,
 }
 
 #[derive(Serialize)]
@@ -1010,7 +1012,12 @@ impl Reviews {
         .await
     }
 
-    async fn shown(&self, only: Option<&str>, limit: i64) -> Result<Vec<InReview>, Refused> {
+    async fn shown(
+        &self,
+        only: Option<&str>,
+        after: Option<&Mark<String>>,
+        limit: i64,
+    ) -> Result<Vec<InReview>, Refused> {
         let rows: Vec<ReviewRow> = sqlx::query_as(
             "SELECT saga.id, saga.state, saga.started_at, saga.ended_at, \
              (SELECT approval.approval_id FROM approval_request approval \
@@ -1019,11 +1026,14 @@ impl Reviews {
              AND jsonb_typeof(saga.state -> 'stage') = 'object' \
              AND (jsonb_exists(saga.state -> 'stage', 'ReviewNeeded') OR jsonb_exists(saga.state -> 'stage', 'LedgerRefused')) \
              AND ($3::text IS NULL OR saga.id = $3) \
-             ORDER BY saga.ended_at, saga.id LIMIT $4",
+             AND ($4::timestamptz IS NULL OR (saga.ended_at, saga.id) > ($4, $5)) \
+             ORDER BY saga.ended_at, saga.id LIMIT $6",
         )
         .bind(TopUp::KIND)
         .bind(SUBJECT_PREFIX)
         .bind(only)
+        .bind(after.map(|mark| mark.since))
+        .bind(after.map(|mark| mark.id.as_str()))
         .bind(limit)
         .fetch_all(&self.pool)
         .await?;
@@ -1074,7 +1084,7 @@ impl Reviews {
                 step,
                 error,
                 requested_at: instant::text(row.started_at),
-                waiting_since: instant::text(row.ended_at),
+                waiting_since: row.ended_at,
                 refund_safety,
                 approval_id: row.approval_id,
                 pending,
@@ -1084,15 +1094,31 @@ impl Reviews {
         Ok(reviews)
     }
 
-    pub async fn listed(&self) -> Result<ReviewList, Refused> {
-        let mut reviews = self.shown(None, REVIEWS_SHOWN + 1).await?;
-        let more = reviews.len() as i64 > REVIEWS_SHOWN;
-        reviews.truncate(REVIEWS_SHOWN as usize);
-        Ok(ReviewList { reviews, more })
+    pub async fn listed(&self, page: &QueuePage<String>) -> Result<ReviewList, Refused> {
+        let found = self
+            .shown(None, page.after.as_ref(), page.one_more())
+            .await?;
+        let queued = page.cut(found, |review| Mark {
+            since: review.waiting_since,
+            id: review.request_id.clone(),
+        });
+        let total = sqlx::query_scalar(
+            "SELECT count(*) FROM outlast_saga WHERE kind = $1 AND ended_at IS NOT NULL \
+             AND jsonb_typeof(state -> 'stage') = 'object' \
+             AND (jsonb_exists(state -> 'stage', 'ReviewNeeded') OR jsonb_exists(state -> 'stage', 'LedgerRefused'))",
+        )
+        .bind(TopUp::KIND)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok(ReviewList {
+            reviews: queued.items,
+            next_after: queued.next_after,
+            total,
+        })
     }
 
     pub async fn investigated(&self, request_id: &str) -> Result<Investigated, Refused> {
-        let Some(review) = self.shown(Some(request_id), 1).await?.pop() else {
+        let Some(review) = self.shown(Some(request_id), None, 1).await?.pop() else {
             return Err(match self.waiting(request_id).await {
                 Err(Refused::Unknown) => Refused::Unknown,
                 _ => Refused::Decided(Refusal::NotInReview),

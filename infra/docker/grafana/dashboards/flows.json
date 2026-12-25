@@ -554,7 +554,7 @@
       "id": 12,
       "type": "stat",
       "title": "Items that wait for a person",
-      "description": "Each count lists rows that the automatic recovery gave up on or cannot settle. The Reviews and Payouts pages of the admin console list them, GET /wallet/reviews lists the top-ups, and each count above 0 has an alert.",
+      "description": "Each count lists rows that the automatic recovery gave up on or cannot settle. The Reviews and Payouts pages of the admin console list them, and each count above 0 has an alert.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
