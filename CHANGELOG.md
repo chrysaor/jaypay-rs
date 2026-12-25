@@ -6,6 +6,7 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 
 ### Added
 
+- After a restore of money-service, a staff member with the role `settlement-admin` adopts the new incarnation of the payout control with `POST /settlement/payout-authority/adoption` in place of a statement in the database. It adopts only under a stop of every payout by a staff member and once the stops of the merchants are put back, so the payouts start when that stop is lifted, and the adoption is kept in `payout_authority_change`. The recovery runbook stops every payout before the adoption ([#748](https://github.com/chrysaor/jaypay-rs/issues/748))
 - Readers can search the customer, merchant and operator chapters of the offline service manual in three languages with `make knowledge-manual` ([#989](https://github.com/chrysaor/jaypay-rs/issues/989))
 - Runbook authors can compare top-two retrieval scores and check required wallet evidence with `make knowledge` ([#986](https://github.com/chrysaor/jaypay-rs/issues/986))
 - Banking can prepare a payout with the ledger and restrict ordinary transfers to approved remittances. Both routes for payout preparation are off by default and no payout is sent ([#731](https://github.com/chrysaor/jaypay-rs/issues/731))
