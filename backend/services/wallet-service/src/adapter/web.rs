@@ -44,7 +44,6 @@ const LONGEST_NUMBER: usize = 18;
 const LONGEST_BANK_FIELD: usize = 100;
 
 pub struct TopUps {
-    pub open: bool,
     pub pool: PgPool,
     pub saga: TopUp,
     pub flow: Flow,
@@ -273,9 +272,6 @@ async fn started(
     headers: &HeaderMap,
     sent: &[u8],
 ) -> Result<TopUpAnswer, Refused> {
-    if !top_ups.open {
-        return Err(not_open());
-    }
     let order = order_of(body::read(headers, sent).map_err(Refused::Body)?)?;
     let known = history::find(&top_ups.pool, &order.request_id)
         .await
@@ -340,13 +336,6 @@ async fn started(
         membership_id: first.member,
         amount: first.amount,
         status,
-    })
-}
-
-fn not_open() -> Refused {
-    Refused::Conflict(Refusal {
-        error: "TOP_UPS_NOT_OPEN",
-        message: "wallet-service does not start top-ups yet, and nothing changed.".to_owned(),
     })
 }
 
@@ -466,9 +455,6 @@ async fn started_from_the_registered_account(
     sent: &[u8],
 ) -> Result<ChangeAnswer, Refused> {
     let asked = asked(headers, body::read(headers, sent)?)?;
-    if !top_ups.open {
-        return Err(not_open());
-    }
     for _ in 0..LOOKS_AT_MOST {
         if let Some(known) = history::find(&top_ups.pool, &asked.request_id)
             .await

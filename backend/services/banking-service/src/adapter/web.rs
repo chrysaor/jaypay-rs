@@ -23,7 +23,7 @@ use tracing::Instrument;
 use crate::{
     adapter::{membership::MembershipService, persistence::PgBanking, statements::PgStatements},
     application::{
-        ActFailed, Bank, BankingService, Inquired, Recharge, RegisterFailed,
+        ActFailed, Admission, Bank, BankingService, Inquired, Recharge, RegisterFailed,
         StatementReconciliation, Statements, StoreFailed, TransferFailed,
     },
     domain::{
@@ -43,6 +43,14 @@ pub type Banking<B> = BankingService<PgBanking, B, MembershipService>;
 type Service<B> = State<Arc<Banking<B>>>;
 
 pub fn routes<B: Bank + 'static>(banking: Arc<Banking<B>>) -> Router {
+    transfer_routes::<B, false>(banking)
+}
+
+pub fn remittance_router<B: Bank + 'static>(banking: Arc<Banking<B>>) -> Router {
+    transfer_routes::<B, true>(banking)
+}
+
+fn transfer_routes<B: Bank + 'static, const RESTRICTED: bool>(banking: Arc<Banking<B>>) -> Router {
     Router::new()
         .route("/banking/account/{membershipId}", get(account::<B>))
         .route(
@@ -51,7 +59,10 @@ pub fn routes<B: Bank + 'static>(banking: Arc<Banking<B>>) -> Router {
         )
         .route("/banking/account/register", post(register::<B>))
         .route("/banking/info", post(info::<B>))
-        .route("/banking/firmbanking/request", post(firm_banking::<B>))
+        .route(
+            "/banking/firmbanking/request",
+            post(firm_banking::<B, RESTRICTED>),
+        )
         .route("/banking/firmbanking/void", post(void::<B>))
         .route(
             "/banking/firmbanking/close-as-not-paid",
@@ -557,13 +568,22 @@ impl TransferRequest {
     }
 }
 
-async fn firm_banking<B: Bank + 'static>(
+async fn firm_banking<B: Bank + 'static, const RESTRICTED: bool>(
+    peer: Option<axum::Extension<service_identity::DirectPeer>>,
     State(banking): Service<B>,
     uri: Uri,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
     let path = uri.path();
+    let admission = if RESTRICTED {
+        if !peer.is_some_and(|peer| peer.matches(crate::NAME, "remittance-service")) {
+            return StatusCode::FORBIDDEN.into_response();
+        }
+        Admission::ApprovedRemittance
+    } else {
+        Admission::Standard
+    };
     let request: TransferRequest = match body::read(&headers, &body) {
         Ok(request) => request,
         Err(BodyRefused::Unreadable) => return invalid_request(),
@@ -573,7 +593,9 @@ async fn firm_banking<B: Bank + 'static>(
         Ok(transfer) => transfer,
         Err(rejected) => return rejected.answer(StatusCode::BAD_REQUEST),
     };
-    match outliving_its_caller(async move { banking.transfer(&transfer).await }).await {
+    match outliving_its_caller(async move { banking.transfer_with(&transfer, admission).await })
+        .await
+    {
         Ok(recorded) if recorded.is_final() => {
             Json(TransferDetail::from(&recorded)).into_response()
         }

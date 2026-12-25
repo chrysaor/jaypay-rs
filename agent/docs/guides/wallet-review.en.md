@@ -39,9 +39,27 @@ The first line should find the [review procedure](../../../docs/runbooks/wallet-
 
 ## Rehearse approval and withdrawal
 
-Run `make knowledge`. The in-memory test models one FAQ. A reviewer other than the author approves a synthetic revision. The test checks the revision number and both required section paths, without comparing their contents. It revokes access before a new search and before reopening an earlier result. It also withdraws the FAQ while indexing is in progress.
+Run `make -s knowledge-review` in a Git checkout. It checks both embedded documents byte for byte against the local commit and prints `Draft ID SHA`. Replace ID and SHA below with the two values it printed. Replace END with a future Unix time in seconds. Enter each command on its own line.
 
-Use `make knowledge-search` for literal lookup in the local checkout. It reads the embedded sections directly. The simulation supplies evidence for reviewing the proposed workflow. Publishing, staff access controls and index deletion still need integration tests. If the assistant is unavailable or a source cannot be verified, open the authorized runbook and state table manually and follow the existing review procedure.
+```
+approve reviewer ID SHA END
+grant reader
+search reader refundSafety UNKNOWN
+register ID SHA
+search reader refundSafety UNKNOWN
+revoke reader
+open reader ID
+grant reader
+withdraw reviewer ID
+register ID SHA
+open reader ID
+```
+
+The first search returns `Denied` while registration is pending. The second returns both links at the reviewed commit. Revoking access blocks reopening. Withdrawal clears the index entry and blocks both a delayed job and a previous result. Try `edit author ID` before withdrawal to start a new draft that needs another review. A source change requires a new committed version and a new session.
+
+These roles are simulated. Anyone at the terminal can play them. The session checks access and expiry on every search and reopen. It writes events to standard error without the question. Exit with Ctrl-D. A restart begins with a new draft and no grants. There is no shared registry, durable withdrawal record or control over links already copied. The separate `make knowledge-search` experiment reads embedded documents directly.
+
+Run `make knowledge` for the crash and replay tests, index rollback, altered passages and approval to search timing. If verification fails, use the authorized runbook and state table manually.
 
 ## Read the score
 

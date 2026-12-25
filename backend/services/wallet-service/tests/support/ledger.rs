@@ -28,7 +28,7 @@ use money_service::{
         membership::MembershipService,
         persistence::{PgMoney, migrations},
         recharge::{Recharge, RechargeTiming},
-        web::{TopUps, top_up_routes},
+        web::top_up_routes,
     },
     application::MoneyService,
 };
@@ -241,11 +241,8 @@ impl MoneyLedger {
         );
         let faults = Faults::default();
         let url = serve(
-            top_up_routes(Arc::new(TopUps {
-                money: Arc::new(money),
-                open: true,
-            }))
-            .layer(middleware::from_fn_with_state(faults.clone(), with_faults)),
+            top_up_routes(Arc::new(money))
+                .layer(middleware::from_fn_with_state(faults.clone(), with_faults)),
         )
         .await;
         Self {

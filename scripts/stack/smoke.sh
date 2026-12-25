@@ -210,9 +210,9 @@ bank_account_registered() {
 }
 
 payment_settled() {
-  call GET "$admin/api/payment/payment/normal-status" "$(hex 16)"
+  call GET "$admin/api/payment/payment/normal-status?size=200" "$(hex 16)"
   observed "HTTP $http_status: $(response)"
-  [ "$http_status" = 200 ] && python3 -c 'import json, sys; sys.exit(0 if all(p["paymentId"] != int(sys.argv[2]) for p in json.load(open(sys.argv[1]))) else 1)' "$work/body" "$1"
+  [ "$http_status" = 200 ] && python3 -c 'import json, sys; page = json.load(open(sys.argv[1])); sys.exit(0 if all(p["paymentId"] != int(sys.argv[2]) for p in page["payments"]) and page["nextAfter"] is None else 1)' "$work/body" "$1"
 }
 
 region_total_is() {
@@ -828,23 +828,15 @@ wallet_top_up_is() {
 }
 
 wallet_top_up='{"requestId":"smoke-wallet-'$run'","membershipId":"'$sync_member'","amount":1500,"bankName":"Jay Bank","bankAccountNumber":"2002-'$run'"}'
-wallet_top_ups_open=true
-region_expected=22500
 call POST "$wallet/wallet/top-ups" "$(hex 16)" "$wallet_top_up"
-if [ "$http_status" = 409 ] && [ "$(json_field error)" = TOP_UPS_NOT_OPEN ]; then
-  log "wallet-service does not start top-ups in this environment, so its top-up is left out"
-  wallet_top_ups_open=false
-  region_expected=21000
-else
-  log "top the second member up 1500 more through the saga of wallet-service, which credits the wallet once"
-  [ "$http_status" = 200 ] && [ "$(json_field status)" = PENDING ] || fail "the top-up through wallet-service returned HTTP $http_status: $(response)"
-  eventually 90 "the top-up through wallet-service never reached the wallet" wallet_balance_is "$sync_member" 5500
-  eventually 30 "a repeated top-up through wallet-service never answered SUCCEEDED" wallet_top_up_is "$wallet_top_up" SUCCEEDED
-  wallet_balance_is "$sync_member" 5500 || fail "a repeated top-up through wallet-service changed the wallet: $(cat "$work/last")"
-  expect "the requestId of a top-up through wallet-service for another amount" 409 POST "$wallet/wallet/top-ups" "$(hex 16)" \
-    '{"requestId":"smoke-wallet-'$run'","membershipId":"'$sync_member'","amount":1501,"bankName":"Jay Bank","bankAccountNumber":"2002-'$run'"}'
-  [ "$(json_field error)" = REQUEST_ID_REUSED ] || fail "the reused requestId of wallet-service answered $(response)"
-fi
+log "top the second member up 1500 more through the saga of wallet-service, which credits the wallet once"
+[ "$http_status" = 200 ] && [ "$(json_field status)" = PENDING ] || fail "the top-up through wallet-service returned HTTP $http_status: $(response)"
+eventually 90 "the top-up through wallet-service never reached the wallet" wallet_balance_is "$sync_member" 5500
+eventually 30 "a repeated top-up through wallet-service never answered SUCCEEDED" wallet_top_up_is "$wallet_top_up" SUCCEEDED
+wallet_balance_is "$sync_member" 5500 || fail "a repeated top-up through wallet-service changed the wallet: $(cat "$work/last")"
+expect "the requestId of a top-up through wallet-service for another amount" 409 POST "$wallet/wallet/top-ups" "$(hex 16)" \
+  '{"requestId":"smoke-wallet-'$run'","membershipId":"'$sync_member'","amount":1501,"bankName":"Jay Bank","bankAccountNumber":"2002-'$run'"}'
+[ "$(json_field error)" = REQUEST_ID_REUSED ] || fail "the reused requestId of wallet-service answered $(response)"
 
 recharge_failed() {
   call POST "$wallet/money/increase-eda" "$(hex 16)" "$1"
@@ -1083,7 +1075,8 @@ lists() {
   python3 - "$work/body" "$@" <<'PY' 2>/dev/null
 import json, sys
 entries = json.load(open(sys.argv[1]))
-entries = entries["merchants"] if isinstance(entries, dict) else entries
+if isinstance(entries, dict):
+    [entries] = [value for value in entries.values() if isinstance(value, list)]
 wanted = dict(pair.split("=", 1) for pair in sys.argv[2:])
 sys.exit(0 if any(all(str(entry.get(key)) == value for key, value in wanted.items()) for entry in entries) else 1)
 PY
@@ -1095,16 +1088,16 @@ entries = json.load(open(sys.argv[1]))["merchants"]
 sys.exit(0 if entries and all(set(entry) == {"membershipId", "name", "corp"} for entry in entries) else 1)
 PY
 }
-as_member "$membership_id" request "the top-ups of the member" GET "$web/api/money/money/top-ups/$membership_id" "$(hex 16)"
+as_member "$membership_id" request "the top-ups of the member" GET "$web/api/money/money/top-ups/$membership_id?size=200" "$(hex 16)"
 lists "requestId=smoke-site-$run" amount=2000 status=SUCCEEDED || fail "the top-ups of the member lack the top-up through the customer site: $(response)"
 lists "requestId=smoke-saga-$run" amount=10000 status=SUCCEEDED || fail "the top-ups of the member lack the saga top-up: $(response)"
 ! lists "requestId=smoke-overdraw-$run" || fail "the top-ups of the member list a decrease: $(response)"
-as_member "$membership_id" request "the remittances of the member" GET "$web/api/remittance/remittance/$membership_id" "$(hex 16)"
+as_member "$membership_id" request "the remittances of the member" GET "$web/api/remittance/remittance/$membership_id?size=200" "$(hex 16)"
 lists "requestId=smoke-remit-$run" "toMembershipId=$receiver" remittanceStatus=COMPLETED || fail "the remittances of the member lack the one sent: $(response)"
-as_member "$receiver" request "the remittances of the receiver" GET "$web/api/remittance/remittance/$receiver" "$(hex 16)"
+as_member "$receiver" request "the remittances of the receiver" GET "$web/api/remittance/remittance/$receiver?size=200" "$(hex 16)"
 lists "requestId=smoke-remit-$run" "fromMembershipId=$membership_id" remittanceStatus=COMPLETED || fail "the remittances of the receiver lack the one received: $(response)"
 lists "requestId=smoke-bank-remit-$run" toBankName="Jay Bank" || fail "the remittances of the receiver lack the bank remittance: $(response)"
-as_member "$membership_id" request "the payments of the member" GET "$web/api/payment/payment/history/$membership_id" "$(hex 16)"
+as_member "$membership_id" request "the payments of the member" GET "$web/api/payment/payment/history/$membership_id?size=200" "$(hex 16)"
 lists "requestId=smoke-pay-$run" "franchiseId=$merchant" paymentStatus=PAID || lists "requestId=smoke-pay-$run" "franchiseId=$merchant" paymentStatus=SETTLED ||
   fail "the payments of the member lack the payment: $(response)"
 not_yours "the top-ups of another member" GET "$web/api/money/money/top-ups/$receiver" "$(hex 16)"
@@ -1162,7 +1155,7 @@ as_staff VIEWER request "admin member lookup by a viewer" GET "$member_url" "$ga
 [ "$(json_field membershipId)" = "$membership_id" ] || fail "admin member lookup returned $(response)"
 ! json_has refreshToken || fail "admin member lookup answered with a refresh token: $(response)"
 member=$(python3 -c 'import json, sys; member = json.load(open(sys.argv[1])); member.update(reasonCode="CUSTOMER_REQUEST", reason="The smoke test edits a member"); print(json.dumps(member))' "$work/body")
-as_staff VIEWER request "settlement list for a viewer" GET "$admin/api/payment/payment/normal-status" "$(hex 16)"
+as_staff VIEWER request "settlement list for a viewer" GET "$admin/api/payment/payment/normal-status?size=200" "$(hex 16)"
 as_staff VIEWER expect "member edit by a viewer" 403 PUT "$member_url" "$(hex 16)" "$member"
 [ "$(json_field error)" = FORBIDDEN ] || fail "member edit by a viewer answered $(response)"
 for role in VIEWER OPERATOR; do
@@ -1194,11 +1187,11 @@ as_staff VIEWER request "the balance of the member for a viewer" POST "$admin/ap
 [ "$(json_field 0.membershipId)" = "$membership_id" ] || fail "the balance of the member for a viewer answered $(response)"
 as_staff VIEWER request "the bank account of the member for a viewer" GET "$admin/api/banking/banking/account/$membership_id" "$(hex 16)"
 [ "$(json_field bankAccountNumber)" = "1002-$run" ] || fail "the bank account of the member for a viewer answered $(response)"
-as_staff VIEWER request "the top-ups of the member for a viewer" GET "$admin/api/money/money/top-ups/$membership_id" "$(hex 16)"
+as_staff VIEWER request "the top-ups of the member for a viewer" GET "$admin/api/money/money/top-ups/$membership_id?size=200" "$(hex 16)"
 lists "requestId=smoke-saga-$run" amount=10000 || fail "the top-ups of the member for a viewer lack the saga top-up: $(response)"
-as_staff VIEWER request "the remittances of the member for a viewer" GET "$admin/api/remittance/remittance/$membership_id" "$(hex 16)"
+as_staff VIEWER request "the remittances of the member for a viewer" GET "$admin/api/remittance/remittance/$membership_id?size=200" "$(hex 16)"
 lists "requestId=smoke-remit-$run" "toMembershipId=$receiver" || fail "the remittances of the member for a viewer lack the one sent: $(response)"
-as_staff VIEWER request "the payments of the member for a viewer" GET "$admin/api/payment/payment/history/$membership_id" "$(hex 16)"
+as_staff VIEWER request "the payments of the member for a viewer" GET "$admin/api/payment/payment/history/$membership_id?size=200" "$(hex 16)"
 lists "requestId=smoke-pay-$run" "franchiseId=$merchant" || fail "the payments of the member for a viewer lack the payment: $(response)"
 as_staff VIEWER request "the changes of a member for a viewer" GET "$staff_members/$merchant/changes?size=1" "$(hex 16)"
 [ "$(json_field changes.0.field)" = CORP ] && [ "$(json_field changes.0.changedBy)" = STAFF ] && [ -n "$(json_field changes.0.staff)" ] ||
@@ -1227,18 +1220,16 @@ as_member "$membership_id" expect "the event flows with a customer token" 401 GE
 as_staff VIEWER eventually 60 "the saga top-up smoke-saga-$run never showed every step as SUCCEEDED" flow_is RECHARGE "smoke-saga-$run" SUCCEEDED "" \
   "RECHARGE_REQUESTED MEMBERSHIP_CHECKED BANK_ACCOUNT_CHECKED BANK_CHARGED WALLET_INCREASED"
 [ "$(json_field membershipId)" = "$membership_id" ] && [ "$(json_field amount)" = 10000 ] || fail "the flow smoke-saga-$run names $(response)"
-if [ "$wallet_top_ups_open" = true ]; then
-  as_staff VIEWER eventually 60 "the top-up smoke-wallet-$run of wallet-service never showed every step as SUCCEEDED" flow_is RECHARGE "smoke-wallet-$run" SUCCEEDED "" \
-    "RECHARGE_REQUESTED MEMBERSHIP_CHECKED BANK_ACCOUNT_CHECKED BANK_CHARGED WALLET_INCREASED"
-  ! grep -q -e "2002-$run" -e "Jay Bank" "$work/body" || fail "the flow smoke-wallet-$run shows the bank account: $(response)"
-fi
+as_staff VIEWER eventually 60 "the top-up smoke-wallet-$run of wallet-service never showed every step as SUCCEEDED" flow_is RECHARGE "smoke-wallet-$run" SUCCEEDED "" \
+  "RECHARGE_REQUESTED MEMBERSHIP_CHECKED BANK_ACCOUNT_CHECKED BANK_CHARGED WALLET_INCREASED"
+! grep -q -e "2002-$run" -e "Jay Bank" "$work/body" || fail "the flow smoke-wallet-$run shows the bank account: $(response)"
 as_staff VIEWER eventually 60 "the saga top-up of the unknown member never failed at its request" flow_is RECHARGE "smoke-unknown-$run" FAILED RECHARGE_REQUESTED \
   "RECHARGE_REQUESTED"
 as_staff VIEWER eventually 60 "the saga top-up the bank refused never failed at the charge" flow_is RECHARGE "smoke-refused-$run" FAILED BANK_CHARGED \
   "RECHARGE_REQUESTED MEMBERSHIP_CHECKED BANK_ACCOUNT_CHECKED BANK_CHARGED RECHARGE_FAILED"
 ! grep -q -e "5002-$run" -e "smoke-refused-$run@" -e "Smoke Refused" "$work/body" || fail "the flow smoke-refused-$run shows personal data: $(response)"
-as_staff VIEWER request "the failed event flows" GET "$flows?status=FAILED" "$(hex 16)"
-python3 -c 'import json, sys; ids = [f["flowId"] for f in json.load(open(sys.argv[1]))]; sys.exit(0 if {sys.argv[2], sys.argv[3]} <= set(ids) and sys.argv[4] not in ids else 1)' \
+as_staff VIEWER request "the failed event flows" GET "$flows?status=FAILED&size=200" "$(hex 16)"
+python3 -c 'import json, sys; ids = [f["flowId"] for f in json.load(open(sys.argv[1]))["flows"]]; sys.exit(0 if {sys.argv[2], sys.argv[3]} <= set(ids) and sys.argv[4] not in ids else 1)' \
   "$work/body" "smoke-unknown-$run" "smoke-refused-$run" "smoke-saga-$run" || fail "the failed event flows were $(response)"
 as_staff VIEWER expect "an event flow nobody started" 404 GET "$flows/RECHARGE/smoke-nothing-$run" "$(hex 16)"
 
@@ -1258,8 +1249,8 @@ as_staff VIEWER eventually 60 "the payment above the balance never failed at the
   "PAYMENT_REQUESTED PAYER_DEBITED"
 as_staff VIEWER eventually 60 "the payment to a personal member never failed at the request" flow_is PAYMENT "smoke-personal-$run" FAILED PAYMENT_REQUESTED \
   "PAYMENT_REQUESTED"
-as_staff VIEWER request "the payment event flows" GET "$flows?flowType=PAYMENT" "$(hex 16)"
-python3 -c 'import json, sys; flows = json.load(open(sys.argv[1])); ids = [f["flowId"] for f in flows]; sys.exit(0 if {sys.argv[2], sys.argv[3]} <= set(ids) and all(f["flowType"] == "PAYMENT" for f in flows) else 1)' \
+as_staff VIEWER request "the payment event flows" GET "$flows?flowType=PAYMENT&size=200" "$(hex 16)"
+python3 -c 'import json, sys; flows = json.load(open(sys.argv[1]))["flows"]; ids = [f["flowId"] for f in flows]; sys.exit(0 if {sys.argv[2], sys.argv[3]} <= set(ids) and all(f["flowType"] == "PAYMENT" for f in flows) else 1)' \
   "$work/body" "smoke-pay-$run" "smoke-overpay-$run" || fail "the payment event flows were $(response)"
 as_staff VIEWER expect "the event flows of a type nobody knows" 400 GET "$flows?flowType=TRANSFER" "$(hex 16)"
 [ "$(json_field error)" = INVALID_FLOW_TYPE ] || fail "the event flows of an unknown type answered $(response)"
@@ -1278,7 +1269,7 @@ as_staff VIEWER eventually 60 "the settlement of payment $payment_id never showe
 ! grep -q -e "3002-$run" -e "$company_account" "$work/body" || fail "the flow settlement-$payment_id shows a bank account: $(response)"
 
 log "a viewer reads the saga top-ups of region $region"
-as_staff VIEWER eventually 60 "the region total never reached $region_expected" region_total_is "$region_expected"
+as_staff VIEWER eventually 60 "the region total never reached 22500" region_total_is "22500"
 
 log "an operator edits a member"
 as_staff OPERATOR request "member edit by an operator" PUT "$member_url" "$(hex 16)" "$member"
@@ -1320,14 +1311,14 @@ import json, sys
 changes = json.load(open(sys.argv[1]))["changes"]
 assert len(changes) == 3 and all(c["staff"] is None for c in changes), changes
 PY
-as_staff VIEWER request "the settlement list with a merchant switched off" GET "$admin/api/payment/payment/normal-status" "$(hex 16)"
+as_staff VIEWER request "the settlement list with a merchant switched off" GET "$admin/api/payment/payment/normal-status?size=200" "$(hex 16)"
 ! lists "paymentId=$shop_payment_id" || fail "the settlement list holds the payment of a switched-off merchant: $(response)"
 as_member "$membership_id" expect "a payment to a switched-off merchant" 400 POST "$web/api/payment/payment/request" "$(hex 16)" \
   "$(shop_payment off)"
 [ "$(json_field error)" = MERCHANT_SUSPENDED ] || fail "a payment to a switched-off merchant answered $(response)"
 as_staff OPERATOR request "switching a merchant on at 1%" PUT "$shop_url" "$(hex 16)" \
   '{"feeRateBasisPoints":100,"merchantStatus":"ACTIVE","reasonCode":"CUSTOMER_REQUEST","reason":"Smoke switches it on at 1%"}'
-as_staff VIEWER request "the settlement list with the merchant switched on again" GET "$admin/api/payment/payment/normal-status" "$(hex 16)"
+as_staff VIEWER request "the settlement list with the merchant switched on again" GET "$admin/api/payment/payment/normal-status?size=200" "$(hex 16)"
 lists "paymentId=$shop_payment_id" || fail "the settlement list lacks the payment of a merchant switched on again: $(response)"
 as_member "$membership_id" request "a payment to a merchant at 1%" POST "$web/api/payment/payment/request" "$(hex 16)" \
   "$(shop_payment on)"
@@ -1393,7 +1384,7 @@ as_staff OPERATOR expect "creating an API key on the admin console" 404 POST "$s
 issue_api_key
 api_key=$issued_key
 api_key_id=$issued_key_id
-as_staff VIEWER request "the API keys of the merchant for a viewer" GET "$staff_keys_url" "$(hex 16)"
+as_staff VIEWER request "the API keys of the merchant for a viewer" GET "$staff_keys_url?size=200" "$(hex 16)"
 ! grep -q -F "$api_key" "$work/body" || fail "the list of API keys shows a key"
 grep -q "\"keyId\":$api_key_id," "$work/body" || fail "the list of API keys lacks the new key: $(response)"
 as "$api_key" request "a checkout session" POST "$sessions_url" "$(hex 16)" "$(checkout_order first)"
@@ -1457,7 +1448,7 @@ assert ledger["unbalancedEntries"] == 0 and ledger["mismatchedWalletCount"] == 0
 PY
 
 log "the events of each wallet give the balance that the wallet recorded with them"
-request "the check of the wallet events" GET "$money/ledger/wallet-events/mismatches" "$(hex 16)"
+request "the check of the wallet events" GET "$money/ledger/wallet-events/mismatches?size=200" "$(hex 16)"
 [ "$(json_field mismatchedWalletCount)" = 0 ] || fail "the events of a wallet do not give its balance: $(response)"
 [ "$(json_field walletsNotMatchingTheJournalCount)" = 0 ] || fail "the events of a wallet and the lines of its account differ: $(response)"
 
@@ -1466,13 +1457,13 @@ request "the settlement site" GET "$settlement/" "$(hex 16)"
 as_settlement SETTLEMENT_VIEWER request "the payout stop for a settlement viewer in finance" GET "$settlement/api/payment/settlement/payout-stop" "$(hex 16)"
 [ "$(json_field stopped)" = False ] || fail "settlement stopped its payouts on a ledger that reconciles: $(response)"
 [ "$(token_claim "$signed_in" groups)" = finance ] || fail "the default settlement viewer is in the groups $(token_claim "$signed_in" groups)"
-as "$signed_in" request "the merchants whose payouts are stopped for a settlement viewer in finance" GET "$settlement/api/payment/settlement/payout-stop/merchants" "$(hex 16)"
-python3 -c 'import json, sys; sys.exit(len(json.load(open(sys.argv[1]))))' "$work/body" || fail "a merchant has its payouts stopped on a stack nobody stopped: $(response)"
+as "$signed_in" request "the merchants whose payouts are stopped for a settlement viewer in finance" GET "$settlement/api/payment/settlement/payout-stop/merchants?size=200" "$(hex 16)"
+python3 -c 'import json, sys; sys.exit(len(json.load(open(sys.argv[1]))["stops"]))' "$work/body" || fail "a merchant has its payouts stopped on a stack nobody stopped: $(response)"
 as "$signed_in" expect "stopping the payouts as a settlement viewer" 403 POST "$settlement/api/payment/settlement/payout-stop" "$(hex 16)" '{"reasonCode":"OTHER","reason":"smoke"}'
-as "$signed_in" expect "the payouts for a settlement viewer" 403 GET "$settlement/api/payment/settlement/payouts?status=PAID" "$(hex 16)"
+as "$signed_in" expect "the payouts for a settlement viewer" 403 GET "$settlement/api/payment/settlement/payouts?status=PAID&size=200" "$(hex 16)"
 [ "$(json_field error)" = FORBIDDEN ] || fail "the payouts for a settlement viewer answered $(response)"
 as "$signed_in" expect "lifting the payout stop as a settlement viewer" 403 POST "$settlement/api/payment/settlement/payout-stop/lift" "$(hex 16)" '{"reasonCode":"OTHER","reason":"smoke"}'
-as_settlement SETTLEMENT_OPERATOR request "the payouts for a settlement operator in merchant operations" GET "$settlement/api/payment/settlement/payouts?status=PAID" "$(hex 16)"
+as_settlement SETTLEMENT_OPERATOR request "the payouts for a settlement operator in merchant operations" GET "$settlement/api/payment/settlement/payouts?status=PAID&size=200" "$(hex 16)"
 as "$signed_in" expect "the payout stop for a settlement operator in merchant operations" 403 GET "$settlement/api/payment/settlement/payout-stop" "$(hex 16)"
 as "$signed_in" expect "the reconciliation schedule for a settlement operator in merchant operations" 403 GET "$settlement/api/payment/settlement/merchant-reconciliation/schedule" "$(hex 16)"
 as_settlement SETTLEMENT_MANAGER expect "lifting the payout stop while none is in force" 409 POST "$settlement/api/payment/settlement/payout-stop/lift" "$(hex 16)" '{"reasonCode":"OTHER","reason":"smoke","commandKey":"smoke-lift-'"$(hex 8)"'","blockId":1}'

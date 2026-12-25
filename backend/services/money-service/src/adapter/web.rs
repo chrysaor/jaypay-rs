@@ -4023,12 +4023,7 @@ fn top_up_conflict(error: &'static str, message: &'static str, change: &WalletCh
     ))
 }
 
-pub struct TopUps {
-    pub money: Arc<Money>,
-    pub open: bool,
-}
-
-pub fn top_up_routes(top_ups: Arc<TopUps>) -> Router {
+pub fn top_up_routes(money: Arc<Money>) -> Router {
     Router::new()
         .route("/ledger/top-up-entries", get(top_up_entries_after))
         .route("/ledger/top-up-records", post(top_up_records_of))
@@ -4038,23 +4033,17 @@ pub fn top_up_routes(top_ups: Arc<TopUps>) -> Router {
         .route("/ledger/top-ups/{requestId}/void", post(void_top_up))
         .route("/ledger/top-ups/{requestId}/hold", post(hold_top_up))
         .route("/ledger/top-ups/{requestId}/release", post(release_top_up))
-        .with_state(top_ups)
+        .with_state(money)
 }
 
 async fn carried(
-    top_ups: &TopUps,
+    money: &Money,
     to: TopUpRoute,
     request_id: String,
     headers: &HeaderMap,
     body: &Bytes,
 ) -> Result<LedgerTopUp, Refused> {
     let caller = top_up_caller(headers, to.route())?;
-    if !top_ups.open {
-        return Err(Refused::Conflict(Rejection::new(
-            "TOP_UPS_NOT_OPEN",
-            "This service does not take the steps of a top-up from another service yet. Its own saga runs every top-up until the saga moves to wallet-service.",
-        )));
-    }
     let request_id = self::request_id(Some(request_id))?;
     let sent: TopUpSent = body::read(headers, body)?;
     let membership_id = member_number(sent.membership_id.read()?, "membershipId")?;
@@ -4063,7 +4052,7 @@ async fn carried(
         .step(held_named(sent.held.read()?)?)
         .ok_or_else(invalid_top_up_step)?;
     let command = TopUpCommand::new(step, &request_id, &membership_id, amount);
-    let answer = match top_ups.money.carry_top_up_asked(caller, &command).await? {
+    let answer = match money.carry_top_up_asked(caller, &command).await? {
         WalletStep::Answered(answer) => answer,
         WalletStep::OpenedElsewhere => {
             return Err(Refused::Conflict(Rejection::new(
@@ -4090,51 +4079,51 @@ async fn carried(
 }
 
 async fn credit_top_up(
-    State(top_ups): State<Arc<TopUps>>,
+    State(money): State<Arc<Money>>,
     Path(request_id): Path<String>,
     uri: Uri,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let answer = carried(&top_ups, TopUpRoute::Credit, request_id, &headers, &body).await;
+    let answer = carried(&money, TopUpRoute::Credit, request_id, &headers, &body).await;
     answered(uri.path(), answer)
 }
 
 async fn void_top_up(
-    State(top_ups): State<Arc<TopUps>>,
+    State(money): State<Arc<Money>>,
     Path(request_id): Path<String>,
     uri: Uri,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let answer = carried(&top_ups, TopUpRoute::Void, request_id, &headers, &body).await;
+    let answer = carried(&money, TopUpRoute::Void, request_id, &headers, &body).await;
     answered(uri.path(), answer)
 }
 
 async fn hold_top_up(
-    State(top_ups): State<Arc<TopUps>>,
+    State(money): State<Arc<Money>>,
     Path(request_id): Path<String>,
     uri: Uri,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let answer = carried(&top_ups, TopUpRoute::Hold, request_id, &headers, &body).await;
+    let answer = carried(&money, TopUpRoute::Hold, request_id, &headers, &body).await;
     answered(uri.path(), answer)
 }
 
 async fn release_top_up(
-    State(top_ups): State<Arc<TopUps>>,
+    State(money): State<Arc<Money>>,
     Path(request_id): Path<String>,
     uri: Uri,
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let answer = carried(&top_ups, TopUpRoute::Release, request_id, &headers, &body).await;
+    let answer = carried(&money, TopUpRoute::Release, request_id, &headers, &body).await;
     answered(uri.path(), answer)
 }
 
 async fn top_up_of(
-    State(top_ups): State<Arc<TopUps>>,
+    State(money): State<Arc<Money>>,
     Path(request_id): Path<String>,
     uri: Uri,
     headers: HeaderMap,
@@ -4142,8 +4131,7 @@ async fn top_up_of(
     let answer = async {
         let caller = top_up_caller(&headers, "GET /ledger/top-ups/{requestId}")?;
         let request_id = self::request_id(Some(request_id))?;
-        let change = top_ups
-            .money
+        let change = money
             .top_up(caller, &request_id)
             .await?
             .ok_or_else(top_up_not_found)?;
@@ -4171,7 +4159,7 @@ struct OpenedTopUpsPage {
 }
 
 async fn top_ups_opened_by_the_caller(
-    State(top_ups): State<Arc<TopUps>>,
+    State(money): State<Arc<Money>>,
     uri: Uri,
     headers: HeaderMap,
     Query(pairs): Query<Vec<(String, String)>>,
@@ -4186,8 +4174,7 @@ async fn top_ups_opened_by_the_caller(
             OldTopUpsAsked::OfMember { .. } => return Err(invalid()),
         };
         let shown = usize::try_from(size).unwrap_or(usize::MAX);
-        let mut found = top_ups
-            .money
+        let mut found = money
             .top_ups_opened_by(caller, after, only, size + 1)
             .await?;
         let more = found.len() > shown;
@@ -4313,7 +4300,7 @@ fn request_ids_asked(sent: Sent<Vec<String>>, at_once: usize) -> Option<Vec<Stri
 }
 
 async fn top_up_records_of(
-    State(top_ups): State<Arc<TopUps>>,
+    State(money): State<Arc<Money>>,
     uri: Uri,
     headers: HeaderMap,
     body: Bytes,
@@ -4327,7 +4314,7 @@ async fn top_up_records_of(
                 "Send requestIds as 1 to 200 different ids of 1 to 64 letters, digits, '-' or '_'.",
             )
         })?;
-        let read = top_up_entries::records_of(top_ups.money.store().pool(), caller, &ids).await?;
+        let read = top_up_entries::records_of(money.store().pool(), caller, &ids).await?;
         Ok(TopUpRecordsRead {
             top_ups: read
                 .top_ups
@@ -4903,7 +4890,7 @@ async fn payment_entries_after(
 }
 
 async fn top_up_entries_after(
-    State(top_ups): State<Arc<TopUps>>,
+    State(money): State<Arc<Money>>,
     uri: Uri,
     headers: HeaderMap,
     Query(pairs): Query<Vec<(String, String)>>,
@@ -4913,10 +4900,9 @@ async fn top_up_entries_after(
         let invalid = || Refused::Answered(Box::new(INVALID_PAGE.answer(StatusCode::BAD_REQUEST)));
         let asked = top_up_entries_asked(&pairs).ok_or_else(invalid)?;
         let after = asked.after.as_deref().map(cursor_of);
-        let read =
-            top_up_entries::entries_after(top_ups.money.store().pool(), caller, &asked, cursor_of)
-                .await?
-                .ok_or_else(invalid)?;
+        let read = top_up_entries::entries_after(money.store().pool(), caller, &asked, cursor_of)
+            .await?
+            .ok_or_else(invalid)?;
         Ok(TopUpEntriesPage {
             entries: read.entries.into_iter().map(Into::into).collect(),
             of_another_flow: read.of_another_flow,

@@ -29,7 +29,6 @@ async fn the_frame_reports_its_database_and_answers_only_its_routes() {
         request_timeout: jaypay_common::http_client::REQUEST_TIMEOUT,
         timing: Default::default(),
         deadline_attempts: wallet_service::DEADLINE_ATTEMPTS,
-        top_ups_open: false,
         approval: jaypay_common::approval::Tiers::new(100_000, 1_000_000, 1_000_000).unwrap(),
         approval_waits_at_most: std::time::Duration::from_secs(3600),
         ledger_pass: wallet_service::adapter::ledger_pass::PassTiming::default(),

@@ -102,7 +102,6 @@ impl Stack {
             request_timeout: Duration::from_secs(5),
             timing: TopUpTiming::default(),
             deadline_attempts: 10,
-            top_ups_open: true,
             approval: Tiers::new(100_000, 1_000_000, 10_000_000).unwrap(),
             approval_waits_at_most: Duration::from_secs(3600),
             ledger_pass: AT_ONCE,

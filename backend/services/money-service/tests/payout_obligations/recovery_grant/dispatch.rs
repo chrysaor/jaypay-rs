@@ -21,7 +21,7 @@ use jaypay_common::{
     metrics::Metrics,
     service_identity::{Guard, TOKEN_HEADER, guard},
 };
-use money_service::adapter::web::dispatch_routes;
+use money_service::payout_routes;
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
@@ -93,7 +93,7 @@ impl PreparedPayout {
         let (verifier, headers) = identity().await;
         let direct = Guard::proven("money-service", &Metrics::default(), verifier);
         let routes = guard(
-            dispatch_routes(self.money.postgres.database().await),
+            payout_routes(self.money.postgres.database().await, true),
             direct,
         );
         let credential = headers[TOKEN_HEADER].clone();
@@ -502,5 +502,202 @@ async fn a_failed_bank_evidence_read_before_dispatch_is_reported_without_contact
         Some("42P01")
     );
     assert_eq!(calls.load(Ordering::SeqCst), 0);
+    case.check((0, 0)).await;
+}
+
+const PREPARE: &str = "/banking/payouts/prepare";
+
+#[test]
+fn prepare_route_accepts_only_payment_service() {
+    let allowed = jaypay_common::service_identity::callers()
+        .get("banking-service")
+        .and_then(|routes| routes.get(&format!("POST {PREPARE}")));
+    assert_eq!(
+        allowed.map(Vec::as_slice),
+        Some(["payment-service".to_string()].as_slice())
+    );
+}
+
+fn banking_routes(case: &PreparedPayout, client: Option<Client>) -> axum::Router {
+    banking_service::banking_routes(
+        Arc::new(
+            banking_service::banking(
+                case.bank.clone(),
+                crate::support::NOWHERE.parse().unwrap(),
+                banking_service::adapter::bank::PretendBank::new(case.bank.clone()),
+                Metrics::default(),
+                REQUEST_TIMEOUT,
+            )
+            .unwrap(),
+        ),
+        client,
+    )
+}
+
+async fn preparation(
+    case: &PreparedPayout,
+    reply: Proxy,
+) -> (reqwest::RequestBuilder, serde_json::Value, Arc<AtomicUsize>) {
+    let (client, calls) = case.proxy(reply).await;
+    let (verifier, headers) =
+        super::super::grant_identity::identity_for("banking-service", "payment-service").await;
+    let proof = Guard::proven("banking-service", &Metrics::default(), verifier);
+    let routes = banking_routes(case, Some(client));
+    let address = serve(guard(routes, proof)).await;
+    let request = reqwest::Client::new()
+        .post(format!("http://{address}{PREPARE}"))
+        .headers(headers);
+    let body = serde_json::json!({
+        "paymentId":case.payout.payment_id,"merchantId":case.payout.merchant_id,
+        "accountId":case.account.to_string(),"amount":case.attempt().amount,"currency":"KRW",
+        "attemptKey":format!("settlement-{}",case.payout.payment_id),
+        "controlIncarnation":case.fence.incarnation.to_string(),"controlRevision":case.fence.revision,
+        "obligationRevision":case.fence.obligation_revision
+    });
+    (request, body, calls)
+}
+
+async fn prepare_status(request: &reqwest::RequestBuilder, body: &serde_json::Value) -> StatusCode {
+    let reply = request
+        .try_clone()
+        .unwrap()
+        .json(body)
+        .send()
+        .await
+        .unwrap();
+    let status = reply.status();
+    if status == StatusCode::ACCEPTED {
+        assert!(reply.bytes().await.unwrap().is_empty());
+    }
+    status
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn prepare_route_never_forwards_a_grant_even_after_a_late_reply_or_restart() {
+    let case = PreparedPayout::new().await;
+    limits(&case.money, &case.payout).await;
+    let gate = Arc::new(Barrier::new(2));
+    let (request, body, calls) = preparation(&case, Proxy::DelayReply(gate.clone())).await;
+    let (peer, _, retries) = preparation(&case, Proxy::Deliver).await;
+    let original = prepare_status(&request, &body);
+    tokio::pin!(original);
+    tokio::select! {
+        status = &mut original => panic!("reply bypassed the gate: {status}"),
+        _ = meet(&gate) => {}
+    }
+    case.check((1, PRICE / 2)).await;
+    stop_every_payout(&case.money).await;
+    assert_eq!(prepare_status(&peer, &body).await, StatusCode::ACCEPTED);
+    meet(&gate).await;
+    assert_eq!(original.await, StatusCode::ACCEPTED);
+    let mut changed = body.clone();
+    changed["amount"] = PRICE.into();
+    assert_eq!(prepare_status(&peer, &changed).await, StatusCode::CONFLICT);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(retries.load(Ordering::SeqCst), 0);
+    case.check((1, PRICE / 2)).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn prepare_route_rejects_bad_terms_and_keeps_a_lost_grant_inquiry_only() {
+    let case = PreparedPayout::new().await;
+    limits(&case.money, &case.payout).await;
+    let (request, body, calls) = preparation(&case, Proxy::Lose).await;
+    for (field, value) in [
+        ("paymentId", "01".into()),
+        ("merchantId", "0".into()),
+        ("accountId", "-1".into()),
+        ("currency", "USD".into()),
+        (
+            "attemptKey",
+            format!("remittance-{}-transfer", case.payout.payment_id).into(),
+        ),
+        (
+            "attemptKey",
+            format!("settlement-{}-2", case.payout.payment_id).into(),
+        ),
+        ("amount", 0.into()),
+        ("amount", (banking_service::AMOUNT_MAX + 1).into()),
+        ("controlRevision", 0.into()),
+        ("obligationRevision", 0.into()),
+        ("controlIncarnation", uuid::Uuid::nil().to_string().into()),
+        ("callId", new_member().into()),
+    ] {
+        let mut invalid = body.clone();
+        invalid[field] = value;
+        assert_eq!(
+            prepare_status(&request, &invalid).await,
+            StatusCode::BAD_REQUEST
+        );
+    }
+    case.check_bank(0).await;
+    assert_eq!(prepare_status(&request, &body).await, StatusCode::ACCEPTED);
+    assert_eq!(prepare_status(&request, &body).await, StatusCode::ACCEPTED);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    case.check((1, PRICE / 2)).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn prepare_route_and_grants_stay_closed_when_disabled_or_only_declared() {
+    let case = PreparedPayout::new().await;
+    let (client, calls) = case.client(false).await;
+    let http = reqwest::Client::new();
+    for (routes, path, caller, status) in [
+        (
+            banking_routes(&case, None),
+            PREPARE,
+            "payment-service",
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            payout_routes(case.money.database.clone(), false),
+            "/ledger/payouts/dispatch-grants",
+            "banking-service",
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            banking_routes(&case, Some(client)),
+            PREPARE,
+            "payment-service",
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            payout_routes(case.money.database.clone(), true),
+            "/ledger/payouts/dispatch-grants",
+            "banking-service",
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            payout_routes(case.money.database.clone(), false),
+            "/ledger/payouts/movements",
+            "banking-service",
+            StatusCode::FORBIDDEN,
+        ),
+    ] {
+        let address = serve(routes).await;
+        let response = http
+            .post(format!("http://{address}{path}"))
+            .header("x-jaypay-service", caller)
+            .header("x-jaypay-service-proof", "PROVEN")
+            .json(&serde_json::json!({}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), status);
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    case.check_bank(0).await;
+    assert_eq!(recorded_usage(&case.money).await, (0, 0));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn prepare_route_keeps_an_attempt_after_a_stop_without_asking_for_a_second_grant() {
+    let case = PreparedPayout::new().await;
+    limits(&case.money, &case.payout).await;
+    let (request, body, calls) = preparation(&case, Proxy::Deliver).await;
+    stop_every_payout(&case.money).await;
+    assert_eq!(prepare_status(&request, &body).await, StatusCode::CONFLICT);
+    assert_eq!(prepare_status(&request, &body).await, StatusCode::ACCEPTED);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
     case.check((0, 0)).await;
 }

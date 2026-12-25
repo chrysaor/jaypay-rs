@@ -127,17 +127,25 @@ pub struct Inquired {
     pub settlement: Option<Settlement>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Admission {
+    Standard,
+    ApprovedRemittance,
+}
+
 pub trait Transfers: Send + Sync {
     fn record(
         &self,
         transfer: &BankTransfer,
         status: TransferStatus,
+        admission: Admission,
     ) -> impl Future<Output = Result<RecordedTransfer, StoreFailed>> + Send;
 
     fn take(
         &self,
-        request_id: &str,
+        transfer: &BankTransfer,
         lease: Duration,
+        admission: Admission,
     ) -> impl Future<Output = Result<Taken, StoreFailed>> + Send;
 
     fn hold(
@@ -310,7 +318,18 @@ impl<S: Accounts + Transfers, B: Bank, M: Members> BankingService<S, B, M> {
         &self,
         transfer: &BankTransfer,
     ) -> Result<RecordedTransfer, TransferFailed> {
-        let recorded = self.store.record(transfer, TransferStatus::Pending).await?;
+        self.transfer_with(transfer, Admission::Standard).await
+    }
+
+    pub(crate) async fn transfer_with(
+        &self,
+        transfer: &BankTransfer,
+        admission: Admission,
+    ) -> Result<RecordedTransfer, TransferFailed> {
+        let recorded = self
+            .store
+            .record(transfer, TransferStatus::Pending, admission)
+            .await?;
         if recorded.status() == TransferStatus::Cancelled {
             return Ok(RecordedTransfer {
                 transfer: transfer.clone(),
@@ -321,7 +340,7 @@ impl<S: Accounts + Transfers, B: Bank, M: Members> BankingService<S, B, M> {
         {
             return Err(TransferFailed::RequestIdReused);
         }
-        Ok(self.sent(recorded).await?)
+        Ok(self.sent(recorded, admission).await?)
     }
 
     pub async fn void(&self, request_id: &str, by: &ClosedBy) -> Result<Voiding, StoreFailed> {
@@ -411,6 +430,7 @@ impl<S: Accounts + Transfers, B: Bank, M: Members> BankingService<S, B, M> {
             .record(
                 &BankTransfer::cancelled(request_id),
                 TransferStatus::Cancelled,
+                Admission::Standard,
             )
             .await?;
         if !recorded.is_final() && self.store.cancel_unsent(request_id).await? {
@@ -420,7 +440,7 @@ impl<S: Accounts + Transfers, B: Bank, M: Members> BankingService<S, B, M> {
             );
             return Ok(TransferStatus::Cancelled);
         }
-        let original = self.sent(recorded).await?;
+        let original = self.sent(recorded, Admission::Standard).await?;
         if !original.is_final() {
             return Ok(TransferStatus::Pending);
         }
@@ -430,9 +450,9 @@ impl<S: Accounts + Transfers, B: Bank, M: Members> BankingService<S, B, M> {
         let reversal = original.transfer.reversed(reversal_request_id);
         let recorded = self
             .store
-            .record(&reversal, TransferStatus::Pending)
+            .record(&reversal, TransferStatus::Pending, Admission::Standard)
             .await?;
-        Ok(self.sent(recorded).await?.status())
+        Ok(self.sent(recorded, Admission::Standard).await?.status())
     }
 
     pub async fn recount_refused_but_moved(&self) -> Result<i64, StoreFailed> {
@@ -591,14 +611,21 @@ impl<S: Accounts + Transfers, B: Bank, M: Members> BankingService<S, B, M> {
         Ok(RollbackOutcome::of(refund))
     }
 
-    async fn sent(&self, recorded: RecordedTransfer) -> Result<RecordedTransfer, StoreFailed> {
+    async fn sent(
+        &self,
+        recorded: RecordedTransfer,
+        admission: Admission,
+    ) -> Result<RecordedTransfer, StoreFailed> {
         if recorded.is_final() {
             return Ok(recorded);
         }
-        let request_id = &recorded.transfer.request_id;
         let gives_up_at = Instant::now() + self.timing.another_sender;
         let settlement = loop {
-            match self.store.take(request_id, self.timing.lease).await? {
+            match self
+                .store
+                .take(&recorded.transfer, self.timing.lease, admission)
+                .await?
+            {
                 Taken::Ours(lease) => break self.send(&recorded.transfer, &lease).await?,
                 Taken::Settled(settlement) => break settlement,
                 Taken::Theirs if Instant::now() >= gives_up_at => break recorded.settlement,

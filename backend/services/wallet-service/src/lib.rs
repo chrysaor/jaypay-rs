@@ -59,7 +59,6 @@ pub struct Settings {
     pub request_timeout: Duration,
     pub timing: TopUpTiming,
     pub deadline_attempts: u32,
-    pub top_ups_open: bool,
     pub approval: Tiers,
     pub approval_waits_at_most: Duration,
     pub ledger_pass: PassTiming,
@@ -74,7 +73,6 @@ impl Settings {
             request_timeout: REQUEST_TIMEOUT,
             timing: TopUpTiming::default(),
             deadline_attempts: DEADLINE_ATTEMPTS,
-            top_ups_open: config::switch("WALLET_TOP_UPS_OPEN")?,
             ledger_pass: PassTiming::default(),
             approval: config::approval_tiers()?,
             approval_waits_at_most: Duration::from_secs(u64::from(config::count_or(
@@ -292,7 +290,6 @@ fn served(
         )),
     );
     let top_ups = TopUps {
-        open: settings.top_ups_open,
         pool: database.pool().clone(),
         saga: TopUp::new(settings.timing),
         flow: Flow::new(flow),
