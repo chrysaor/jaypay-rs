@@ -325,3 +325,7 @@ knowledge:
 .PHONY: knowledge-search
 knowledge-search:
 	cd backend && cargo run --offline --locked --quiet --manifest-path ../agent/Cargo.toml
+
+.PHONY: knowledge-review
+knowledge-review:
+	cd backend && cargo run --offline --locked --quiet --manifest-path ../agent/Cargo.toml -- review
