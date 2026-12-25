@@ -14,6 +14,10 @@ use ring::{
 use serde_json::json;
 
 pub(super) async fn identity() -> (Verifier, HeaderMap) {
+    identity_for("money-service", "banking-service").await
+}
+
+pub(super) async fn identity_for(audience: &str, service: &str) -> (Verifier, HeaderMap) {
     let rng = SystemRandom::new();
     let algorithm = &ECDSA_P256_SHA256_FIXED_SIGNING;
     let document = EcdsaKeyPair::generate_pkcs8(algorithm, &rng).unwrap();
@@ -34,7 +38,7 @@ pub(super) async fn identity() -> (Verifier, HeaderMap) {
         .route("/openid/v1/jwks", get(|| async move { Json(keys) }));
     tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
     let verifier = Verifier::new(Settings {
-        audience: "money-service".into(),
+        audience: audience.into(),
         namespace: "local".into(),
         gateway: "system:serviceaccount:envoy-gateway-system:envoy-local-gateway-".into(),
         api: api.parse().unwrap(),
@@ -45,7 +49,7 @@ pub(super) async fn identity() -> (Verifier, HeaderMap) {
     })
     .unwrap();
     let claims = json!({
-        "iss":api, "aud":"money-service", "sub":"system:serviceaccount:local:banking-service",
+        "iss":api, "aud":audience, "sub":format!("system:serviceaccount:local:{service}"),
         "exp": SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs()+300
     });
     let message = format!(

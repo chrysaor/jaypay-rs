@@ -49,6 +49,7 @@ The two endpoints under `/banking/firmbanking/recharge` are the charge and the r
 | banking-service | POST | `/banking/firmbanking/recharge/rollback` |
 | banking-service | POST | `/banking/firmbanking/request` |
 | banking-service | POST | `/banking/firmbanking/void` |
+| banking-service | POST | `/banking/payouts/prepare` |
 | banking-service | POST | `/banking/info` |
 | banking-service | POST | `/banking/statement-reconciliation/differences/{differenceId}/investigate` |
 | banking-service | POST | `/banking/statement-reconciliation/differences/{differenceId}/resolve` |
@@ -706,7 +707,15 @@ Response body: `object`
 | `outcome` | `one of FINISHED, UNCONFIRMED, REFUSED` |
 | `rechargeRequestId` | `string` |
 
+### POST `/banking/payouts/prepare`
+
+Only a verified direct payment-service request can prepare an attempt. Banking registers this route only with `BANKING_PREPARE_PAYOUTS=true`. It reads the [dispatch grant fields](#post-ledgerpayoutsdispatch-grants) except `callId`, which banking generates. The only accepted key is `settlement-{paymentId}`. The amount is 1 through 10000000 KRW. The body must fit in 4096 bytes.
+
+Banking records the attempt before requesting a grant. A 202 with an empty body means inquiry only, including on a first grant, a repeat or a lost reply. This endpoint never sends to the bank. A refusal or conflicting attempt gives 409. A malformed request gives 400, an unverified caller gives 403 at the handler and a storage error gives 503. No status proves the absence of an earlier grant.
+
 ### POST `/banking/firmbanking/request`
+
+With payout preparation enabled, only a verified direct remittance-service caller can request a transfer. The key, source, destination and amount must match an approved remittance. An earlier pending transfer cannot gain admission on a repeat.
 
 `POST /banking/firmbanking/request` sends a bank transfer once per request id and returns its result.
 
@@ -3412,7 +3421,7 @@ Response body: `object`
 
 ### POST `/ledger/payouts/dispatch-grants`
 
-The isolated dispatch grant route accepts only a verified direct banking-service request to money-service. The running services leave this route unregistered.
+The dispatch grant route accepts only a verified direct banking-service request to money-service. It is registered only with `MONEY_PAYOUT_DISPATCH_GRANTS=true`.
 
 Request body: `object`
 
