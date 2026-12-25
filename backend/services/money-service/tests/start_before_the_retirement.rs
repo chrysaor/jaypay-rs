@@ -126,3 +126,18 @@ async fn the_service_on_a_database_that_was_born_retired_goes_on_past_the_old_to
     );
     assert_eq!(kept(&postgres).await, before);
 }
+
+#[tokio::test]
+async fn a_malformed_payout_round_switch_refuses_startup_before_the_retirement_check() {
+    let postgres = Postgres::start().await;
+    postgres.before_its_top_ups_were_retired().await;
+    let ended = ran(&postgres, None, &[("PAYOUT_DECIDING_ROUNDS", "yes")]).await;
+
+    assert!(!ended.succeeded);
+    assert!(
+        ended
+            .output
+            .contains("PAYOUT_DECIDING_ROUNDS must be true or false")
+    );
+    assert!(!ended.output.contains(OLD_TOP_UPS_NOT_RETIRED));
+}

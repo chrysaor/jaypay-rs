@@ -15,8 +15,8 @@ use crate::{
         payout_control::{self, Completed},
     },
     application::{
-        Claim, Ended, Freshness, MISMATCHES_SHOWN, Read, ReadRefused, ReconciliationBooks,
-        StoreFailed, Unread,
+        Claim, Ended, Freshness, MISMATCHES_SHOWN, PayoutRounds, Read, ReadRefused,
+        ReconciliationBooks, StoreFailed, Unread,
     },
     domain::{
         AccountBalanceMismatch, AccountTotal, AccountType, BalanceDifferences, ControlResult,
@@ -458,7 +458,7 @@ impl PgReconciliations {
         every: Duration,
         budget: Duration,
     ) -> Result<Option<Claim>, StoreFailed> {
-        self.start_deciding_slot(None, every, budget).await
+        self.start_deciding_slot(None, every, budget, false).await
     }
 
     pub async fn recover_deciding_slot(
@@ -467,7 +467,7 @@ impl PgReconciliations {
         every: Duration,
         budget: Duration,
     ) -> Result<Option<Claim>, StoreFailed> {
-        self.start_deciding_slot(Some(previous), every, budget)
+        self.start_deciding_slot(Some(previous), every, budget, false)
             .await
     }
 
@@ -516,6 +516,7 @@ impl PgReconciliations {
         previous: Option<i64>,
         every: Duration,
         budget: Duration,
+        allow_monitoring: bool,
     ) -> Result<Option<Claim>, StoreFailed> {
         let started = Instant::now();
         let Some(mut tx) = self.deciding_transaction(started, budget).await? else {
@@ -570,7 +571,34 @@ impl PgReconciliations {
         .execute(&mut *tx)
         .await
         .map_err(failed)?;
-        if held.rows_affected() != 1 || started.elapsed() >= budget {
+        let decides_payout_round = held.rows_affected() == 1;
+        if !decides_payout_round {
+            if !allow_monitoring {
+                return Ok(None);
+            }
+            let monitoring = sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS (
+                   SELECT 1 FROM payout_control c
+                   WHERE c.deciding_run_id IS NOT DISTINCT FROM $1 AND (
+                       c.enforced_since IS NULL OR EXISTS (
+                           SELECT 1 FROM ledger_reconciliation_run r
+                           WHERE r.run_id = c.deciding_run_id AND r.reason = 'SCHEDULED'
+                             AND r.payout_round_id IS NULL
+                             AND (r.outcome IN ('FAILED', 'TIMED_OUT')
+                               OR (r.outcome = 'COMPLETED' AND r.result IN ('MISMATCH', 'NOT_APPLICABLE')))
+                       )
+                   )
+                 )",
+            )
+            .bind(previous)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(failed)?;
+            if !monitoring {
+                return Ok(None);
+            }
+        }
+        if started.elapsed() >= budget {
             return Ok(None);
         }
         tx.commit().await.map_err(failed)?;
@@ -580,10 +608,30 @@ impl PgReconciliations {
             started,
             budget,
             lift: None,
+            decides_payout_round,
         }))
     }
+}
 
-    pub async fn publish_deciding_round(&self, run_id: i64) -> Result<bool, StoreFailed> {
+impl PayoutRounds for PgReconciliations {
+    async fn deciding_owner(&self) -> Result<Option<i64>, StoreFailed> {
+        sqlx::query_scalar("SELECT deciding_run_id FROM payout_control")
+            .fetch_one(&self.writes)
+            .await
+            .map_err(failed)
+    }
+
+    async fn claim_round_or_monitor(
+        &self,
+        previous: Option<i64>,
+        every: Duration,
+        budget: Duration,
+    ) -> Result<Option<Claim>, StoreFailed> {
+        self.start_deciding_slot(previous, every, budget, true)
+            .await
+    }
+
+    async fn publish_deciding_round(&self, run_id: i64) -> Result<bool, StoreFailed> {
         let Some(mut tx) = self
             .deciding_transaction(Instant::now(), payout_control::WAIT_OF_A_COMMAND)
             .await?
@@ -675,7 +723,9 @@ impl PgReconciliations {
         tx.commit().await.map_err(failed)?;
         Ok(true)
     }
+}
 
+impl PgReconciliations {
     pub fn writes(&self) -> &PgPool {
         &self.writes
     }
@@ -1466,6 +1516,7 @@ impl ReconciliationBooks for PgReconciliations {
             started,
             budget,
             lift: None,
+            decides_payout_round: false,
         }))
     }
 
@@ -1484,6 +1535,7 @@ impl ReconciliationBooks for PgReconciliations {
             started,
             budget,
             lift: None,
+            decides_payout_round: false,
         })
     }
 
