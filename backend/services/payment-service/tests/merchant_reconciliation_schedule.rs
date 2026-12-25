@@ -49,7 +49,7 @@ async fn the_schedule_starts_at_the_value_of_the_environment_until_an_operator_c
     assert_eq!(body["dueAt"], Value::Null, "{body}");
     let (status, body) = service.get(&format!("{SCHEDULE}/changes")).await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body, json!([]));
+    assert_eq!(body, json!({ "changes": [], "nextBefore": null }));
 }
 
 #[tokio::test]
@@ -65,7 +65,7 @@ async fn an_operator_changes_the_schedule_and_the_change_is_recorded_with_its_re
     assert_eq!(read["everySeconds"], 600, "{read}");
     let (status, changes) = service.get(&format!("{SCHEDULE}/changes")).await;
     assert_eq!(status, StatusCode::OK, "{changes}");
-    let changes = changes.as_array().unwrap();
+    let changes = changes["changes"].as_array().unwrap();
     assert_eq!(changes.len(), 1, "{changes:?}");
     assert_eq!(changes[0]["everySecondsBefore"], 3600);
     assert_eq!(changes[0]["everySecondsAfter"], 600);
@@ -89,9 +89,15 @@ async fn an_operator_changes_the_schedule_and_the_change_is_recorded_with_its_re
     let (status, body) = change(&service, Some(STAFF), every(json!(86400))).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let (_, changes) = service.get(&format!("{SCHEDULE}/changes")).await;
-    assert_eq!(changes[0]["everySecondsBefore"], 600, "{changes}");
-    assert_eq!(changes[0]["everySecondsAfter"], 86400, "{changes}");
-    assert_eq!(changes.as_array().unwrap().len(), 2, "{changes}");
+    assert_eq!(
+        changes["changes"][0]["everySecondsBefore"], 600,
+        "{changes}"
+    );
+    assert_eq!(
+        changes["changes"][0]["everySecondsAfter"], 86400,
+        "{changes}"
+    );
+    assert_eq!(changes["changes"].as_array().unwrap().len(), 2, "{changes}");
 }
 
 #[tokio::test]
@@ -136,7 +142,7 @@ async fn a_change_without_a_staff_member_a_reason_or_a_schedule_in_range_changes
     assert_eq!(read["everySeconds"], 3600, "{read}");
     assert_eq!(read["changedAt"], Value::Null, "{read}");
     let (_, changes) = service.get(&format!("{SCHEDULE}/changes")).await;
-    assert_eq!(changes, json!([]));
+    assert_eq!(changes, json!({ "changes": [], "nextBefore": null }));
 }
 
 #[tokio::test]
@@ -337,5 +343,6 @@ async fn the_changes_of_the_schedule_page_newest_first_before_a_mark_that_tells_
         assert_eq!(answer["error"], "INVALID_PAGE", "{refused}");
     }
     let (_, whole) = service.get(&changes).await;
-    assert_eq!(whole.as_array().unwrap().len(), 3, "{whole}");
+    assert_eq!(reasons(&whole), ["third", "second", "first"], "{whole}");
+    assert_eq!(whole["nextBefore"], Value::Null, "{whole}");
 }

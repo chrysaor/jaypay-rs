@@ -29,11 +29,11 @@ use crate::{
         KeyAction, KeyChange, KeyDigest, LastPayout, MembershipId, Merchant, MerchantPayments,
         MerchantPayout, MerchantPayouts, MerchantReconciliation, MerchantStanding, MerchantStatus,
         Mismatch, NewPayment, NewSession, OrderId, PaidTwice, Payment, PaymentBooks, PaymentStatus,
-        Payout, PayoutAttempt, PayoutSituation, PayoutStatus, PayoutsToHandle, Period, Price,
-        QuoteDiscard, Reason, ReceivedFilter, ReceivedPayment, ReconcileEvery, ReconcileSchedule,
-        RecordedChange, RequestId, ReturnUrl, Sales, ScheduleChange, SessionId, SettlementHold,
-        StatisticsUnit, StoredMismatch, Term, TermChange, TimeZoneName, UnpaidPayment,
-        UnpaidReason, unpaid_by_reason,
+        Payout, PayoutAttempt, PayoutPreparation, PayoutSituation, PayoutStatus, PayoutsToHandle,
+        Period, Price, QuoteDiscard, Reason, ReceivedFilter, ReceivedPayment, ReconcileEvery,
+        ReconcileSchedule, RecordedChange, RequestId, ReturnUrl, Sales, ScheduleChange, SessionId,
+        SettlementHold, StatisticsUnit, StoredMismatch, Term, TermChange, TimeZoneName,
+        UnpaidPayment, UnpaidReason, unpaid_by_reason,
     },
 };
 
@@ -1370,21 +1370,6 @@ impl ApiKeys for PgStore {
         .collect()
     }
 
-    async fn keys_of(&self, merchant: &MembershipId) -> Result<Vec<IssuedKey>, StoreFailed> {
-        self.rows(
-            sqlx::query(concat!(
-                "SELECT ",
-                key_columns!(),
-                " FROM merchant_api_key WHERE merchant_id = $1 ORDER BY key_id"
-            ))
-            .bind(merchant.number()),
-        )
-        .await?
-        .iter()
-        .map(issued_key)
-        .collect()
-    }
-
     async fn keys_before(
         &self,
         merchant: &MembershipId,
@@ -1581,8 +1566,11 @@ impl Payments for PgStore {
         let stored_by_this_claim = self.changed(
             sqlx::query(
                 "INSERT INTO payment (request_id, request_membership_id, franchise_id, request_price, \
-                 fee_rate_basis_points, fee, payout, payment_status, requested_at, public_id) \
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, 'REQUESTED', now(), $8) \
+                 fee_rate_basis_points, fee, payout, payment_status, requested_at, public_id, order_id) \
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, 'REQUESTED', now(), $8, \
+                 (SELECT checkout_session.order_id FROM checkout_session \
+                 WHERE checkout_session.session_id = $1 AND checkout_session.merchant_id = $3 \
+                 AND checkout_session.amount = $4)) \
                  ON CONFLICT DO NOTHING",
             )
             .bind(request.request_id.as_str())
@@ -1654,24 +1642,6 @@ impl Payments for PgStore {
         .fetch_one(&mut *connection)
         .await
         .map_err(failed)
-    }
-
-    async fn reviews(&self, attempts: i32) -> Result<Vec<Swept>, StoreFailed> {
-        let rows = self
-            .rows(
-                sqlx::query(concat!(
-                    "SELECT ",
-                    columns!(),
-                    ", ",
-                    close_unfinished!(),
-                    " AS close_unfinished FROM payment \
-                     WHERE payment_status = 'REQUESTED' AND sweep_attempts >= $1 \
-                     ORDER BY requested_at, payment_id"
-                ))
-                .bind(attempts),
-            )
-            .await?;
-        swept(&rows)
     }
 
     async fn reviews_after(
@@ -2222,6 +2192,41 @@ impl Merchants for PgStore {
 }
 
 impl Payouts for PgStore {
+    async fn claim_preparation(
+        &self,
+        payout: PayoutPreparation,
+        quote: i64,
+    ) -> Result<bool, StoreFailed> {
+        self.changed(
+            sqlx::query(
+                "UPDATE payout_preparation p SET claimed_at = now(), account_id = $2,
+                        control_incarnation = $3, obligation_revision = $4
+                 FROM payment
+                 WHERE p.payment_id = $1 AND p.claimed_at IS NULL
+                   AND payment.payment_id = p.payment_id AND payment.payment_status = 'PAID'
+                   AND payment.payout_posted_at IS NOT NULL AND payment.payout_quote = $5
+                   AND payment.franchise_id = $6 AND payment.payout_owed - payment.payout_offset = $7
+                   AND NOT EXISTS (SELECT 1 FROM payout_payment WHERE payment_id = p.payment_id)",
+            )
+            .bind(payout.payment_id)
+            .bind(payout.account_id)
+            .bind(payout.fence.incarnation)
+            .bind(payout.fence.revision)
+            .bind(quote)
+            .bind(payout.merchant_id)
+            .bind(payout.amount),
+        ).await
+    }
+
+    async fn claimed_preparations(&self) -> Result<Vec<i64>, StoreFailed> {
+        sqlx::query_scalar(
+            "SELECT payment_id FROM payout_preparation WHERE claimed_at IS NOT NULL ORDER BY random()",
+        )
+        .fetch_all(self.database.pool())
+        .await
+        .map_err(failed)
+    }
+
     async fn attempt(
         &self,
         attempt: &PayoutAttempt,
@@ -3718,24 +3723,6 @@ impl Refunds for PgStore {
         .collect()
     }
 
-    async fn oldest_refunds_in(
-        &self,
-        status: RefundStatus,
-        limit: i64,
-    ) -> Result<Vec<Refund>, StoreFailed> {
-        self.rows(
-            sqlx::query(select_refunds_where!(
-                "refund_status = $1 ORDER BY refund_id LIMIT $2"
-            ))
-            .bind(status.as_str())
-            .bind(limit),
-        )
-        .await?
-        .iter()
-        .map(refund)
-        .collect()
-    }
-
     async fn open_refunds(&self) -> Result<OpenRefunds, StoreFailed> {
         let row = self
             .row(sqlx::query(
@@ -4021,7 +4008,11 @@ impl Refunds for PgStore {
         .map_err(failed)
     }
 
-    async fn start_payout(&self, payment_id: i64) -> Result<Option<Payment>, StoreFailed> {
+    async fn start_payout(
+        &self,
+        payment_id: i64,
+        prepare_only: bool,
+    ) -> Result<Option<Payment>, StoreFailed> {
         let mut transaction = self.database.begin().await.map_err(failed)?;
         let Some(row) = sqlx::query(concat!(
             select_where!("payment_id = $1 AND payment_status = 'PAID'"),
@@ -4035,7 +4026,20 @@ impl Refunds for PgStore {
             return Ok(None);
         };
         let mut paid = payment(&row)?;
+        let preparation: Option<bool> = sqlx::query_scalar(
+            "SELECT claimed_at IS NOT NULL FROM payout_preparation WHERE payment_id = $1",
+        )
+        .bind(payment_id)
+        .fetch_optional(&mut *transaction)
+        .await
+        .map_err(failed)?;
+        if preparation.is_some_and(|claimed| claimed || !prepare_only) {
+            return Ok(None);
+        }
         if paid.payout.is_some() {
+            if prepare_only && paid.payout_sent() > 0 && preparation.is_none() {
+                return Ok(None);
+            }
             transaction.commit().await.map_err(failed)?;
             return Ok(Some(paid));
         }
@@ -4101,6 +4105,13 @@ impl Refunds for PgStore {
         .await
         .map_err(failed)?;
         let started = started.quoted(quote, fee);
+        if prepare_only && started.sent() > 0 && preparation.is_none() {
+            sqlx::query("INSERT INTO payout_preparation (payment_id) VALUES ($1)")
+                .bind(payment_id)
+                .execute(&mut *transaction)
+                .await
+                .map_err(failed)?;
+        }
         transaction.commit().await.map_err(failed)?;
         paid.payout = Some(started);
         Ok(Some(paid))

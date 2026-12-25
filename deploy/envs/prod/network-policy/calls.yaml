@@ -32,7 +32,7 @@ calls:
   money-query-service:
     management: [platform/prometheus]
   money-service:
-    http: [money-aggregation-service, payment-service, remittance-service, wallet-service]
+    http: [banking-service, money-aggregation-service, payment-service, remittance-service, wallet-service]
     management: [platform/prometheus]
   payment-service:
     management: [platform/prometheus]

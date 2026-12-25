@@ -1,8 +1,16 @@
 use std::collections::BTreeSet;
 
-use sqlx::{PgConnection, PgPool};
+use sqlx::{PgConnection, Postgres, Transaction};
+use time::Date;
 
-use crate::domain::cash_match::Allocation;
+use super::{
+    cash_pass::{lock_day, newest_pin},
+    payout_reservation::{ConfirmedMovement, confirmed_movement},
+};
+use crate::domain::cash_match::{Allocation, Expected, expected::payout_confirmed_by};
+
+const A_RESERVED_PAYOUT_ASKED_FOR_IT: &str =
+    "SELECT EXISTS (SELECT 1 FROM payout_reservation WHERE attempt_key = $1)";
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Recorded {
@@ -10,14 +18,26 @@ pub enum Recorded {
     Replay,
     Conflict,
     PostingMismatch,
+    PayoutEvidenceMismatch,
+    Superseded,
 }
 
-pub async fn allocate(pool: &PgPool, group: &Allocation<'_>) -> Result<Recorded, sqlx::Error> {
-    let mut tx = pool.begin().await?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
-        .execute(&mut *tx)
-        .await?;
-    let outcome = record(&mut tx, group).await?;
+#[derive(Clone, Copy, Debug)]
+pub struct Evidence<'a> {
+    pub digest: [u8; 32],
+    pub ledger_day: Date,
+    pub items: &'a [i64],
+}
+
+pub async fn allocate(
+    mut tx: Transaction<'_, Postgres>,
+    group: &Allocation<'_>,
+    evidence: &Evidence<'_>,
+) -> Result<Recorded, sqlx::Error> {
+    let mut outcome = record(&mut tx, group, evidence).await?;
+    if outcome == Recorded::Added && !closed(&mut tx, group, evidence.items).await? {
+        outcome = Recorded::Superseded;
+    }
     if outcome == Recorded::Added {
         tx.commit().await?;
     } else {
@@ -35,21 +55,37 @@ fn posting_locks(lines: impl IntoIterator<Item = i64>) -> Vec<i64> {
         .collect()
 }
 
-async fn record(db: &mut PgConnection, group: &Allocation<'_>) -> Result<Recorded, sqlx::Error> {
-    let id = group.id;
-    sqlx::query(
-        "SELECT pg_advisory_xact_lock(hashtext('cash-statement'), \
-         hashtext($1::text || ':' || $2::text || ':' || ($3::date - DATE '2000-01-01')::text))",
+async fn closed(
+    db: &mut PgConnection,
+    Allocation { id, request, .. }: &Allocation<'_>,
+    items: &[i64],
+) -> Result<bool, sqlx::Error> {
+    let closed = sqlx::query(
+        "UPDATE cash_item SET closed_at = now(), judged_at = now(), state = 'UNMATCHED', detail = NULL \
+         WHERE item_id = ANY($1) AND closed_at IS NULL AND request_id = $4 \
+           AND (side = 'LEDGER' OR (statement_day = $2 AND statement_revision = $3))",
     )
-    .bind(&id.account)
-    .bind(&id.currency)
+    .bind(items)
     .bind(id.day)
-    .execute(&mut *db)
-    .await?;
+    .bind(id.revision)
+    .bind(request)
+    .execute(db)
+    .await?
+    .rows_affected();
+    Ok(usize::try_from(closed).is_ok_and(|closed| closed == items.len()))
+}
+
+async fn record(
+    db: &mut PgConnection,
+    group: &Allocation<'_>,
+    evidence: &Evidence<'_>,
+) -> Result<Recorded, sqlx::Error> {
+    let id = group.id;
+    lock_day(db, &id.account, id.day).await?;
 
     let added = sqlx::query(
-        "INSERT INTO cash_allocation (account, currency, request_id, statement_day, revision, batch_id) \
-         VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT DO NOTHING",
+        "INSERT INTO cash_allocation (account, currency, request_id, statement_day, revision, batch_id, ledger_day) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT DO NOTHING",
     )
     .bind(&id.account)
     .bind(&id.currency)
@@ -57,6 +93,7 @@ async fn record(db: &mut PgConnection, group: &Allocation<'_>) -> Result<Recorde
     .bind(id.day)
     .bind(id.revision)
     .bind(group.batch)
+    .bind(evidence.ledger_day)
     .execute(&mut *db)
     .await?;
     if added.rows_affected() == 0 {
@@ -67,18 +104,9 @@ async fn record(db: &mut PgConnection, group: &Allocation<'_>) -> Result<Recorde
         });
     }
 
-    let superseded: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM cash_allocation WHERE account = $1 AND currency = $2 \
-         AND statement_day = $3 AND revision > $4)",
-    )
-    .bind(&id.account)
-    .bind(&id.currency)
-    .bind(id.day)
-    .bind(id.revision)
-    .fetch_one(&mut *db)
-    .await?;
-    if superseded {
-        return Ok(Recorded::Conflict);
+    let pinned = newest_pin(db, &id.account, id.day).await?;
+    if pinned != Some((id.revision, evidence.digest)) {
+        return Ok(Recorded::Superseded);
     }
 
     for line in &group.bank {
@@ -124,6 +152,9 @@ async fn record(db: &mut PgConnection, group: &Allocation<'_>) -> Result<Recorde
         if !posted {
             return Ok(Recorded::PostingMismatch);
         }
+        if !agrees_with_the_receipt_of_a_payout(db, group, item).await? {
+            return Ok(Recorded::PayoutEvidenceMismatch);
+        }
         let saved = sqlx::query(
             "INSERT INTO expected_cash_movement \
              (account, currency, request_id, movement, line_id, entry_key, amount) \
@@ -143,6 +174,35 @@ async fn record(db: &mut PgConnection, group: &Allocation<'_>) -> Result<Recorde
         }
     }
     Ok(Recorded::Added)
+}
+
+async fn agrees_with_the_receipt_of_a_payout(
+    db: &mut PgConnection,
+    group: &Allocation<'_>,
+    item: &Expected,
+) -> Result<bool, sqlx::Error> {
+    if let Some(receipt) = confirmed_movement(db, &item.entry_key).await? {
+        return Ok(names(&receipt, group, item));
+    }
+    if payout_confirmed_by(&item.entry_key).is_some() {
+        return Ok(false);
+    }
+    let a_reserved_payout_asked_for_it: bool = sqlx::query_scalar(A_RESERVED_PAYOUT_ASKED_FOR_IT)
+        .bind(group.request)
+        .fetch_one(db)
+        .await?;
+    Ok(!a_reserved_payout_asked_for_it)
+}
+
+fn names(receipt: &ConfirmedMovement, group: &Allocation<'_>, item: &Expected) -> bool {
+    receipt.attempt_key == group.request
+        && receipt.currency == group.id.currency
+        && receipt.amount.checked_neg() == Some(item.amount)
+        && matches!(
+            group.bank.as_slice(),
+            [line] if line.transaction_number == receipt.transaction_number
+                && line.amount == item.amount
+        )
 }
 
 async fn same_group(db: &mut PgConnection, group: &Allocation<'_>) -> Result<bool, sqlx::Error> {
@@ -201,7 +261,114 @@ async fn same_group(db: &mut PgConnection, group: &Allocation<'_>) -> Result<boo
 
 #[cfg(test)]
 mod tests {
+    use time::{Date, Month};
+
     use super::*;
+    use crate::domain::statement::{Line, StatementId};
+
+    #[test]
+    fn a_receipt_names_one_line_of_its_number_request_amount_and_currency_and_no_other() {
+        let id = StatementId {
+            account: "settlement".into(),
+            currency: "KRW".into(),
+            day: Date::from_calendar_date(2026, Month::January, 11).unwrap(),
+            revision: 1,
+        };
+        let line = |transaction_number, amount| Line {
+            source: id.clone(),
+            transaction_number,
+            request_id: "settlement-71-2".into(),
+            amount,
+            booked_at: id.day.midnight().assume_utc(),
+        };
+        let entry = |amount| Expected {
+            movement: "confirmed:payout:71".into(),
+            account: id.account.clone(),
+            currency: id.currency.clone(),
+            request_id: "settlement-71-2".into(),
+            line_id: 1,
+            entry_key: "confirmed:payout:71".into(),
+            amount,
+        };
+        let whole = receipt();
+        let named = |receipt: &ConfirmedMovement, request: &str, bank: &[Line], amount| {
+            let item = entry(amount);
+            let group = Allocation {
+                id: &id,
+                request,
+                batch: None,
+                bank: bank.iter().collect(),
+                expected: vec![&item],
+            };
+            names(receipt, &group, &item)
+        };
+
+        assert!(named(&whole, "settlement-71-2", &[line(100, -3000)], -3000));
+        assert!(!named(
+            &whole,
+            "settlement-71-2",
+            &[line(101, -3000)],
+            -3000
+        ));
+        assert!(!named(
+            &whole,
+            "settlement-71-3",
+            &[line(100, -3000)],
+            -3000
+        ));
+        assert!(!named(
+            &whole,
+            "settlement-71-2",
+            &[line(100, -2900)],
+            -3000
+        ));
+        assert!(!named(
+            &whole,
+            "settlement-71-2",
+            &[line(100, -2900)],
+            -2900
+        ));
+        assert!(!named(&whole, "settlement-71-2", &[line(100, 3000)], 3000));
+        assert!(!named(&whole, "settlement-71-2", &[], -3000));
+        assert!(!named(
+            &whole,
+            "settlement-71-2",
+            &[line(100, -3000), line(101, -3000)],
+            -3000
+        ));
+        let dollars = ConfirmedMovement {
+            currency: "USD".into(),
+            ..receipt()
+        };
+        assert!(!named(
+            &dollars,
+            "settlement-71-2",
+            &[line(100, -3000)],
+            -3000
+        ));
+        let least = ConfirmedMovement {
+            amount: i64::MIN,
+            ..receipt()
+        };
+        assert!(!named(
+            &least,
+            "settlement-71-2",
+            &[line(100, i64::MIN)],
+            i64::MIN
+        ));
+    }
+
+    fn receipt() -> ConfirmedMovement {
+        ConfirmedMovement {
+            payment_id: 71,
+            merchant_id: 5,
+            account_id: 9,
+            attempt_key: "settlement-71-2".into(),
+            amount: 3000,
+            currency: "KRW".into(),
+            transaction_number: 100,
+        }
+    }
 
     #[test]
     fn posting_locks_are_bounded_and_ordered_even_for_a_large_or_reversed_batch() {

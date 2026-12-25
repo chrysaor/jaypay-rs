@@ -14,6 +14,8 @@ pub mod adapter;
 pub mod application;
 pub mod domain;
 
+pub use adapter::web::remittance_router;
+
 #[cfg(feature = "failpoints")]
 pub mod failpoints {
     pub use fail_parallel::FailPointRegistry;
@@ -45,6 +47,7 @@ use jaypay_common::{
     http_client::{HttpClient, REQUEST_TIMEOUT, Url},
     metrics::Metrics,
     server::App,
+    workers::{RESTART_AFTER, Workers},
 };
 
 use time::Time;
@@ -55,6 +58,7 @@ use crate::{
     adapter::{
         bank::PretendBank,
         membership::MembershipService,
+        movement_delivery::Delivery,
         persistence::{PgBanking, migrations},
         statements::{PgStatements, StatementGauges},
         web,
@@ -85,6 +89,9 @@ pub const STATEMENT_DUE_CHECK_EVERY: Duration = Duration::from_secs(60);
 pub const DIFFERENCES_UNRESOLVED: &str = "jaypay_bank_statement_differences_unresolved";
 pub const DIFFERENCES_UNRESOLVED_HELP: &str =
     "Differences between the statement of the bank and the bank transfers that nobody has resolved";
+pub const DISAGREEMENTS_OPEN: &str = "jaypay_bank_statement_disagreements_open";
+pub const DISAGREEMENTS_OPEN_HELP: &str =
+    "Open disagreements between what the bank said of its statements and what is kept";
 pub const DAYS_NOT_RECONCILED: &str = "jaypay_bank_statement_days_not_reconciled";
 pub const DAYS_NOT_RECONCILED_HELP: &str =
     "Closed days whose statement of the bank has not been reconciled with the bank transfers";
@@ -167,6 +174,7 @@ pub fn reconciliation<T: Statements>(
             StatementGauges {
                 differences_open: metrics
                     .gauge(DIFFERENCES_UNRESOLVED, DIFFERENCES_UNRESOLVED_HELP),
+                disagreements_open: metrics.gauge(DISAGREEMENTS_OPEN, DISAGREEMENTS_OPEN_HELP),
                 days_not_reconciled: metrics.gauge(DAYS_NOT_RECONCILED, DAYS_NOT_RECONCILED_HELP),
             },
         ),
@@ -210,6 +218,13 @@ async fn time_zone_known(database: &Database, zone: &str) -> Result<(), String> 
 
 pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
     let membership = config::url("SERVICE_MEMBERSHIP_URL")?;
+    let money = config::url("SERVICE_MONEY_URL")?;
+    let prepare_payouts = config::switch("BANKING_PREPARE_PAYOUTS")?;
+    let simulate_payouts = config::switch("BANKING_SIMULATE_PAYOUTS")?;
+    if simulate_payouts && !prepare_payouts {
+        return Err("BANKING_SIMULATE_PAYOUTS requires BANKING_PREPARE_PAYOUTS".into());
+    }
+    let deliver_evidence = config::switch("BANKING_DELIVER_PAYOUT_EVIDENCE")?;
     let timing = send_timing(
         env::var(BANK_ANSWER_SECONDS).ok().as_deref(),
         env::var(TRANSFER_LEASE_SECONDS).ok().as_deref(),
@@ -242,8 +257,26 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
     )?
     .with_timing(timing);
     let _ = banking.recount_refused_but_moved().await;
+    let dispatch = if prepare_payouts {
+        let client =
+            adapter::dispatch_grant::Client::new(database.clone(), metrics.clone(), money.clone())?;
+        Some(if simulate_payouts {
+            client.with_simulated_payouts()
+        } else {
+            client
+        })
+    } else {
+        None
+    };
+    if deliver_evidence {
+        let delivery = Delivery::new(database.clone(), metrics.clone(), money)?
+            .with_simulated_returns(simulate_payouts);
+        Workers::new(&metrics).start("deliver-payout-evidence", RESTART_AFTER, move || {
+            delivery.clone().run()
+        });
+    }
     Ok(App::with_database(
-        router(Arc::new(banking)).merge(web::statement_routes(statements)),
+        banking_routes(Arc::new(banking), dispatch).merge(web::statement_routes(statements)),
         metrics,
         database,
     ))
@@ -265,6 +298,18 @@ pub fn banking<B: Bank>(
         MembershipService::new(HttpClient::new(NAME, metrics, request_timeout)?, membership),
         company_account(),
     ))
+}
+
+pub fn banking_routes<B: Bank + 'static>(
+    banking: Arc<web::Banking<B>>,
+    dispatch: Option<adapter::dispatch_grant::Client>,
+) -> Router {
+    match dispatch {
+        Some(client) => {
+            remittance_router(banking).merge(adapter::payout_preparation::routes(client))
+        }
+        None => router(banking),
+    }
 }
 
 pub fn router<B: Bank + 'static>(banking: Arc<web::Banking<B>>) -> Router {

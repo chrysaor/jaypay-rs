@@ -157,7 +157,7 @@ fn json_post(money: &Money, path: &str, body: &Value) -> RequestBuilder {
 fn refund_of(money: &Money, paid: &Paid, refund_id: usize) -> RequestBuilder {
     json_post(
         money,
-        "/ledger/refunds",
+        "/ledger/refund-decisions",
         &json!({
             "paymentId": paid.payment_id,
             "refundId": refund_id.to_string(),

@@ -71,12 +71,6 @@ pub struct Queued<T> {
     pub next_after: Option<String>,
 }
 
-pub fn sends_no_page(query: &[(String, String)]) -> bool {
-    !query
-        .iter()
-        .any(|(key, _)| matches!(key.as_str(), "size" | "before" | "after"))
-}
-
 fn one_value<'a>(query: &'a [(String, String)], name: &str) -> Result<Option<&'a str>, ()> {
     let mut values = query
         .iter()
@@ -495,20 +489,6 @@ mod tests {
                 QueuePage::<String>::asked(&query(refused)).is_err(),
                 "{refused}"
             );
-        }
-    }
-
-    #[test]
-    fn a_request_without_size_before_or_after_sends_no_page() {
-        let sent = |pairs: &[(&str, &str)]| -> Vec<(String, String)> {
-            pairs
-                .iter()
-                .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
-                .collect()
-        };
-        assert!(sends_no_page(&sent(&[("state", "all")])));
-        for paged in ["size", "before", "after"] {
-            assert!(!sends_no_page(&sent(&[(paged, "1")])), "{paged}");
         }
     }
 

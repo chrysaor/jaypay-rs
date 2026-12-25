@@ -52,13 +52,6 @@
       },
       "x-service": "money-query-service"
     },
-    "moneyServiceWritesFlowStep": {
-      "action": "send",
-      "channel": {
-        "$ref": "#/channels/flowEvents"
-      },
-      "x-service": "money-service"
-    },
     "remittanceServiceWritesFlowStep": {
       "action": "send",
       "channel": {

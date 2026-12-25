@@ -2,6 +2,8 @@
 
 #[path = "../../../../libs/common/tests/support/group.rs"]
 pub mod group;
+#[path = "../../../../libs/common/tests/support/topic.rs"]
+pub mod topic;
 
 use jaypay_common::instant::text;
 use sqlx::migrate::Migrator;
@@ -287,7 +289,8 @@ pub fn steps(flow: &Value) -> Vec<String> {
 }
 
 pub fn flow_ids(body: &Value) -> Vec<String> {
-    body.as_array()
+    body["flows"]
+        .as_array()
         .unwrap()
         .iter()
         .map(|flow| flow["flowId"].as_str().unwrap().to_owned())

@@ -338,7 +338,7 @@ impl Stack {
     async fn in_review(&self) -> Vec<i64> {
         let (status, listed) = self.payment.get("/payment/reviews").await;
         assert_eq!(status, StatusCode::OK, "{listed}");
-        listed
+        listed["reviews"]
             .as_array()
             .unwrap()
             .iter()

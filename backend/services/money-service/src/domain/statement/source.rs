@@ -1,15 +1,6 @@
-use std::collections::{BTreeMap, HashSet};
-
 use sha2::{Digest, Sha256};
 
-use super::{Controls, PriorClose, Statement, StatementId, complete};
-
-#[derive(Clone)]
-pub struct Anchor {
-    pub source: String,
-    pub reference: String,
-    pub close: PriorClose,
-}
+use super::{Controls, Statement, StatementId, adds_up};
 
 #[derive(Clone)]
 pub struct ExpectedIssue {
@@ -73,60 +64,21 @@ impl<'a> Verified<'a> {
     }
 }
 
-pub fn verify_chain<'a>(
+fn is_the_issue(source: &str, issue: &ExpectedIssue, issued: &Issued) -> bool {
+    issued.source == source
+        && issued.document == issue.document
+        && issued.statement.id == issue.id
+        && issued.digest() == issue.digest
+}
+
+pub fn verify_alone<'a>(
     source: &str,
-    target: &StatementId,
-    anchor: Option<&Anchor>,
-    expected: &[ExpectedIssue],
-    received: &'a [Issued],
+    issue: &ExpectedIssue,
+    issued: &'a Issued,
 ) -> Option<Verified<'a>> {
-    let anchor = anchor?;
-    if source.trim().is_empty() || source != anchor.source || anchor.reference.trim().is_empty() {
-        return None;
-    }
-    let mut documents = HashSet::new();
-    let mut inventory = BTreeMap::new();
-    for issue in expected {
-        if issue.document.trim().is_empty()
-            || !documents.insert(&issue.document)
-            || inventory.insert(issue.id.day, issue).is_some()
-        {
-            return None;
-        }
-    }
-    let mut statements = BTreeMap::new();
-    for issued in received {
-        let statement = &issued.statement;
-        let issue = inventory.get(&statement.id.day)?;
-        if issued.source != source
-            || issued.document != issue.document
-            || statement.id != issue.id
-            || issued.digest() != issue.digest
-        {
-            return None;
-        }
-        statements.insert(statement.id.day, issued);
-    }
-    if statements.len() != inventory.len() {
-        return None;
-    }
-    let mut prior = anchor.close.clone();
-    let mut numbers = HashSet::new();
-    let mut last = None;
-    for issued in statements.into_values() {
-        let statement = &issued.statement;
-        if !complete(&issued.controls, Some(&prior), Some(statement))
-            || statement
-                .lines
-                .iter()
-                .any(|line| !numbers.insert(line.transaction_number))
-        {
-            return None;
-        }
-        prior.day = statement.id.day;
-        prior.balance = statement.closing;
-        last = Some(statement);
-    }
-    let last = last?;
-    (&last.id == target).then_some(Verified(last))
+    (!source.trim().is_empty()
+        && !issue.document.trim().is_empty()
+        && is_the_issue(source, issue, issued)
+        && adds_up(&issued.controls, &issued.statement))
+    .then_some(Verified(&issued.statement))
 }

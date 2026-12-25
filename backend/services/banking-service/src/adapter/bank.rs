@@ -1,5 +1,5 @@
 use jaypay_common::database::Database;
-use sqlx::FromRow;
+use sqlx::{FromRow, Postgres, Transaction};
 use tracing::error;
 
 use time::{Date, OffsetDateTime};
@@ -7,8 +7,8 @@ use time::{Date, OffsetDateTime};
 use crate::{
     application::{Bank, BankAnswer, StatementAnswer, Statements},
     domain::{
-        BankDecision, BankLookup, BankTransfer, ExternalBankingInfo, Refusal, RefusalCode,
-        Statement, StatementControls, StatementLine,
+        BANK, BankDecision, BankLookup, BankTransfer, CURRENCY, ExternalBankingInfo, Refusal,
+        RefusalCode, Statement, StatementControls, StatementIssue, StatementLine, statement_digest,
     },
 };
 
@@ -47,6 +47,37 @@ macro_rules! received {
     () => {
         "bank_decision, money_moved, refusal_code, refusal_message, cancelled, answers_cancel, pays_late"
     };
+}
+
+macro_rules! book {
+    ($transfer:ident, $decided:ident, $conflict:literal) => {
+        sqlx::query_as::<_, Received>(concat!(
+            "INSERT INTO pretend_bank_received_transfer \
+             (request_id, bank_decision, money_moved, refusal_code, refusal_message, answers_cancel, pays_late, \
+              amount, from_account, to_account) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) \
+             ON CONFLICT (request_id) ", $conflict, " \
+             RETURNING ",
+            received!()
+        ))
+        .bind(&$transfer.request_id)
+        .bind(&$decided.bank_decision)
+        .bind($decided.money_moved)
+        .bind(&$decided.refusal_code)
+        .bind(&$decided.refusal_message)
+        .bind($decided.answers_cancel)
+        .bind($decided.pays_late)
+        .bind($transfer.amount)
+        .bind(&$transfer.from_bank_account_number)
+        .bind(&$transfer.to_bank_account_number)
+    };
+}
+
+#[derive(FromRow)]
+struct PayoutReceipt {
+    #[sqlx(flatten)]
+    received: Received,
+    matches: bool,
 }
 
 impl Received {
@@ -166,6 +197,42 @@ impl PretendBank {
         received
     }
 
+    pub(super) async fn book_payout(
+        db: &mut sqlx::PgConnection,
+        transfer: &BankTransfer,
+    ) -> Result<Option<BankAnswer>, sqlx::Error> {
+        let decided = Self::received_for(transfer);
+        let received = book!(transfer, decided, "DO NOTHING")
+            .fetch_optional(db)
+            .await?;
+        Ok(received.map(Received::answer))
+    }
+
+    pub(super) async fn inquire_payout(
+        db: &mut sqlx::PgConnection,
+        transfer: &BankTransfer,
+    ) -> Result<Option<BankLookup>, sqlx::Error> {
+        let receipt = sqlx::query_as::<_, PayoutReceipt>(concat!(
+            "SELECT ",
+            received!(),
+            ", (amount = $2 AND from_account = $3 AND to_account = $4
+              AND transaction_number > 0 AND bank_decision IN ('ACCEPTED', 'REFUSED')
+              AND NOT (cancelled AND money_moved)) IS TRUE AS matches
+             FROM pretend_bank_received_transfer WHERE request_id = $1 FOR UPDATE"
+        ))
+        .bind(&transfer.request_id)
+        .bind(transfer.amount)
+        .bind(&transfer.from_bank_account_number)
+        .bind(&transfer.to_bank_account_number)
+        .fetch_optional(db)
+        .await?;
+        Ok(match receipt {
+            None => Some(BankLookup::NeverReceived),
+            Some(row) if row.matches => Some(row.received.lookup()),
+            Some(_) => None,
+        })
+    }
+
     pub fn decides(transfer: &BankTransfer) -> BankAnswer {
         if let Some(code) = Self::refusal_named(transfer) {
             BankAnswer::Refused(Refusal {
@@ -206,25 +273,11 @@ impl Bank for PretendBank {
 
     async fn send(&self, transfer: &BankTransfer) -> BankAnswer {
         let decided = Self::received_for(transfer);
-        let received = sqlx::query_as::<_, Received>(concat!(
-            "INSERT INTO pretend_bank_received_transfer \
-             (request_id, bank_decision, money_moved, refusal_code, refusal_message, answers_cancel, pays_late, \
-              amount, from_account, to_account) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) \
-             ON CONFLICT (request_id) DO UPDATE SET request_id = EXCLUDED.request_id \
-             RETURNING ",
-            received!()
-        ))
-        .bind(&transfer.request_id)
-        .bind(&decided.bank_decision)
-        .bind(decided.money_moved)
-        .bind(&decided.refusal_code)
-        .bind(&decided.refusal_message)
-        .bind(decided.answers_cancel)
-        .bind(decided.pays_late)
-        .bind(transfer.amount)
-        .bind(&transfer.from_bank_account_number)
-        .bind(&transfer.to_bank_account_number)
+        let received = book!(
+            transfer,
+            decided,
+            "DO UPDATE SET request_id = EXCLUDED.request_id"
+        )
         .fetch_one(self.database.pool())
         .await;
         match received {
@@ -327,18 +380,50 @@ macro_rules! signed {
 
 impl PretendBank {
     pub async fn correct_booking(&self, request_id: &str, amount: Option<i64>) {
+        if let Err(failure) = self.record_correction(request_id, amount).await {
+            error!(request_id, error = %failure, "The pretend bank did not correct its booking");
+        }
+    }
+
+    async fn record_correction(
+        &self,
+        request_id: &str,
+        amount: Option<i64>,
+    ) -> Result<(), sqlx::Error> {
+        let mut tx = self.database.begin().await?;
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query("SELECT attempt_key FROM payout_attempt WHERE attempt_key = $1 FOR UPDATE")
+            .bind(request_id)
+            .execute(&mut *tx)
+            .await?;
         let corrected = sqlx::query(
-            "INSERT INTO pretend_bank_booking_correction (transaction_number, amount) \
-             SELECT transaction_number, $2 FROM pretend_bank_received_transfer WHERE request_id = $1 \
+            "INSERT INTO pretend_bank_booking_correction (transaction_number, amount)
+             SELECT transaction_number, $2 FROM pretend_bank_received_transfer WHERE request_id = $1
              ON CONFLICT (transaction_number) DO UPDATE SET amount = EXCLUDED.amount, corrected_at = now()",
         )
         .bind(request_id)
         .bind(amount)
-        .execute(self.database.pool())
-        .await;
-        if let Err(failure) = corrected {
-            error!(request_id, error = %failure, "The pretend bank did not correct its booking");
+        .execute(&mut *tx)
+        .await?;
+        if corrected.rows_affected() == 1 {
+            super::bank_evidence::hold_delivery(&mut tx, request_id).await?;
+            let original: Option<String> = sqlx::query_scalar(
+                "SELECT original.request_id FROM pretend_bank_received_transfer corrected
+                 JOIN pretend_bank_return link ON link.return_number = corrected.transaction_number
+                 JOIN pretend_bank_received_transfer original
+                   ON original.transaction_number = link.original_number
+                 WHERE corrected.request_id = $1",
+            )
+            .bind(request_id)
+            .fetch_optional(&mut *tx)
+            .await?;
+            if let Some(key) = original {
+                super::bank_evidence::hold_delivery(&mut tx, &key).await?;
+            }
         }
+        tx.commit().await
     }
 }
 
@@ -356,9 +441,12 @@ impl PretendBank {
         .await
     }
 
-    async fn statement_of(&self, account: &str, day: Date) -> Result<StatementAnswer, sqlx::Error> {
+    async fn issue(&self, account: &str, day: Date) -> Result<StatementAnswer, sqlx::Error> {
         let mut transaction = self.database.begin().await?;
         sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+            .execute(&mut *transaction)
+            .await?;
+        sqlx::query("LOCK TABLE pretend_bank_statement_issue IN SHARE ROW EXCLUSIVE MODE")
             .execute(&mut *transaction)
             .await?;
         let totals = sqlx::query_as::<_, StatementTotals>(concat!(
@@ -392,7 +480,6 @@ impl PretendBank {
         .bind(BUSINESS_DAY_ZONE)
         .fetch_all(&mut *transaction)
         .await?;
-        transaction.commit().await?;
         let lines: Vec<StatementLine> = booked
             .into_iter()
             .map(|line| StatementLine {
@@ -407,9 +494,11 @@ impl PretendBank {
             closing_balance: totals.closing_balance,
             lines,
         };
-        let controls = StatementControls {
+        let mut controls = StatementControls {
             account: account.to_owned(),
             day,
+            document: String::new(),
+            sequence: 0,
             line_count: totals.line_count,
             credits: totals
                 .credits
@@ -420,14 +509,114 @@ impl PretendBank {
                 .parse::<i128>()
                 .map_err(|error| sqlx::Error::Decode(error.into()))?,
         };
+        Self::number(&mut transaction, &mut controls, &statement).await?;
+        transaction.commit().await?;
         Ok(StatementAnswer::Issued(statement, controls))
+    }
+}
+
+impl PretendBank {
+    async fn number(
+        transaction: &mut Transaction<'_, Postgres>,
+        controls: &mut StatementControls,
+        statement: &Statement,
+    ) -> Result<(), sqlx::Error> {
+        let last: Option<(i32, String, Vec<u8>)> = sqlx::query_as(
+            "SELECT sequence, document, digest FROM pretend_bank_statement_issue \
+             WHERE account = $1 AND day = $2 ORDER BY sequence DESC LIMIT 1",
+        )
+        .bind(&controls.account)
+        .bind(controls.day)
+        .fetch_optional(&mut **transaction)
+        .await?;
+        if let Some((sequence, document, digest)) = last {
+            controls.sequence = sequence;
+            controls.document = document;
+            if digest == statement_digest(BANK, CURRENCY, controls, statement) {
+                return Ok(());
+            }
+        }
+        controls.sequence = controls.sequence.checked_add(1).ok_or_else(|| {
+            sqlx::Error::Protocol("the sequence of the statement is out of range".to_owned())
+        })?;
+        controls.document = format!(
+            "{BANK}/{}/{}/{}",
+            controls.account, controls.day, controls.sequence
+        );
+        sqlx::query(
+            "INSERT INTO pretend_bank_statement_issue \
+             (account, day, sequence, document, digest, closing_balance) \
+             VALUES ($1, $2, $3, $4, $5, $6)",
+        )
+        .bind(&controls.account)
+        .bind(controls.day)
+        .bind(controls.sequence)
+        .bind(&controls.document)
+        .bind(statement_digest(BANK, CURRENCY, controls, statement).as_slice())
+        .bind(statement.closing_balance)
+        .execute(&mut **transaction)
+        .await
+        .map(|_| ())
+    }
+
+    async fn issue_list(
+        &self,
+        account: &str,
+        from: Date,
+        to: Date,
+    ) -> Result<Vec<StatementIssue>, sqlx::Error> {
+        let days = std::iter::successors(Some(from), |day| day.next_day());
+        for day in days.take_while(|day| *day <= to) {
+            if self.issued(account, day).await? {
+                self.issue(account, day).await?;
+            }
+        }
+        sqlx::query_as::<_, IssueOfTheBank>(
+            "SELECT DISTINCT ON (day) day, sequence, document, digest, closing_balance \
+             FROM pretend_bank_statement_issue WHERE account = $1 AND day BETWEEN $2 AND $3 \
+             ORDER BY day, sequence DESC",
+        )
+        .bind(account)
+        .bind(from)
+        .bind(to)
+        .fetch_all(self.database.pool())
+        .await?
+        .into_iter()
+        .map(StatementIssue::try_from)
+        .collect()
+    }
+}
+
+#[derive(FromRow)]
+struct IssueOfTheBank {
+    day: Date,
+    sequence: i32,
+    document: String,
+    digest: Vec<u8>,
+    closing_balance: i64,
+}
+
+impl TryFrom<IssueOfTheBank> for StatementIssue {
+    type Error = sqlx::Error;
+
+    fn try_from(row: IssueOfTheBank) -> Result<Self, sqlx::Error> {
+        Ok(Self {
+            day: row.day,
+            sequence: row.sequence,
+            digest: row
+                .digest
+                .try_into()
+                .map_err(|_| sqlx::Error::Protocol("the digest is not 32 bytes".to_owned()))?,
+            document: row.document,
+            closing_balance: row.closing_balance,
+        })
     }
 }
 
 impl Statements for PretendBank {
     async fn statement(&self, account: &str, day: Date) -> StatementAnswer {
         let answer = match self.issued(account, day).await {
-            Ok(true) => self.statement_of(account, day).await,
+            Ok(true) => self.issue(account, day).await,
             Ok(false) => Ok(StatementAnswer::NotIssued),
             Err(failure) => Err(failure),
         };
@@ -435,5 +624,14 @@ impl Statements for PretendBank {
             error!(day = %day, error = %failure, "The pretend bank did not read its statement");
             StatementAnswer::NoAnswer
         })
+    }
+
+    async fn issues(&self, account: &str, from: Date, to: Date) -> Option<Vec<StatementIssue>> {
+        self.issue_list(account, from, to)
+            .await
+            .inspect_err(|failure| {
+                error!(%from, %to, error = %failure, "The pretend bank did not list the statements it issued");
+            })
+            .ok()
     }
 }

@@ -46,29 +46,8 @@ async fn counts_a_change_sent_again_as_the_same_request_and_one_with_other_conte
             "{path}"
         );
     }
-    let recharge_body = change_body(&increase, &member, "300");
-    assert_eq!(
-        answers(&money, "/money/increase-eda", &recharge_body).await,
-        StatusCode::OK
-    );
-    assert_eq!(
-        answers(
-            &money,
-            "/money/increase-eda",
-            &change_body(&increase, &member, "304")
-        )
-        .await,
-        StatusCode::CONFLICT
-    );
-
     let metrics = money.metrics().await;
-    for request in [
-        "INCREASE",
-        "DECREASE",
-        "INCREASE_VOID",
-        "DECREASE_VOID",
-        "RECHARGE",
-    ] {
+    for request in ["INCREASE", "DECREASE", "INCREASE_VOID", "DECREASE_VOID"] {
         assert_eq!(
             counted(&metrics, request, "SAME_REQUEST"),
             1,

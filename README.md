@@ -24,7 +24,7 @@ JayPay is a portfolio project that one maintainer develops with coding agents. M
 
 ### Current
 
-Nine Rust services sit behind one gateway, eight of them with a PostgreSQL database of their own. They call each other over HTTP, and Kafka carries the steps of each money flow and the entries of the ledger to the services that read them. money-service holds the wallets, the ledger and the top-up saga; wallet-service is a frame that will take the saga over.
+Nine Rust services sit behind one gateway, eight of them with a PostgreSQL database of their own. They call each other over HTTP, and Kafka carries the steps of each money flow and the entries of the ledger to the services that read them. money-service holds the wallets and the ledger, and wallet-service runs the top-up saga.
 
 ![JayPay today: six sites behind the gateway, the eight services it routes to with their PostgreSQL databases, Kafka, Keycloak, Vault, ClickHouse and the observability stack](docs/diagrams/overview.svg)
 

@@ -3,7 +3,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 
-pub mod cash_bridge;
+pub mod cash_day;
 pub mod cash_match;
 pub mod checkpoint;
 pub mod dispatch;
@@ -12,17 +12,15 @@ pub mod repair;
 pub mod statement;
 pub mod steps;
 
-use jaypay_top_up_review::RefundObserved;
-use sha2::{Digest, Sha256};
 use time::{Date, OffsetDateTime};
 
 pub const LONGEST_REQUEST_ID: usize = 64;
 pub const LONGEST_NUMBER: usize = 18;
 pub const CURRENCY: &str = "KRW";
 
-const CREDIT_PREFIX: &str = "remittance-";
-const CREDIT_SUFFIX: &str = "-increase";
-const DEBIT_SUFFIX: &str = "-decrease";
+pub(crate) const CREDIT_PREFIX: &str = "remittance-";
+pub(crate) const CREDIT_SUFFIX: &str = "-increase";
+pub(crate) const DEBIT_SUFFIX: &str = "-decrease";
 const PAYOUT_PREFIX: &str = "payout:";
 const DEBIT_OF_A_PAYMENT_PREFIX: &str = "payment-";
 const DEBIT_OF_A_PAYMENT_SUFFIX: &str = "-decrease";
@@ -270,33 +268,6 @@ impl WalletChange {
         self.membership_id == other.membership_id
             && self.change_type == other.change_type
             && self.amount == other.amount
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RegisteredAccount {
-    pub bank_name: String,
-    pub bank_account_number: String,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RechargeFailure {
-    NoBankAccount,
-    MemberNotConfirmed,
-    BankAccountNotConfirmed,
-    ChargeRefused,
-    DeadlinePassed,
-}
-
-impl RechargeFailure {
-    pub fn reason(self) -> &'static str {
-        match self {
-            Self::NoBankAccount => "The member has no registered bank account",
-            Self::MemberNotConfirmed => "membership-service did not confirm the member",
-            Self::BankAccountNotConfirmed => "The bank did not confirm the account",
-            Self::ChargeRefused => "The bank refused the charge",
-            Self::DeadlinePassed => "The recharge did not finish before its deadline",
-        }
     }
 }
 
@@ -1601,159 +1572,10 @@ pub struct Wallet {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Review {
-    pub request_id: String,
-    pub membership_id: String,
-    pub amount: i64,
-    pub state: ReviewState,
-    pub review_needed_at: SystemTime,
-    pub attempts: i32,
-    pub last_error: Option<String>,
-    pub deadline_id: Option<String>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OpenedTopUp {
     pub change: WalletChange,
     pub credited: i64,
     pub held: i64,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ReviewEvidence {
-    pub change: WalletChange,
-    pub review_needed_at: Option<SystemTime>,
-    pub attempts: i32,
-    pub last_error: Option<String>,
-    pub opened_by: Option<String>,
-    pub actions: Vec<ReviewActionKept>,
-    pub entries: Vec<(String, SystemTime)>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ReviewActionKept {
-    pub action: String,
-    pub outcome: String,
-    pub observed: Option<String>,
-    pub staff: String,
-    pub reason_code: Option<String>,
-    pub reference: Option<String>,
-    pub reason: String,
-    pub acted_at: SystemTime,
-}
-
-impl ReviewEvidence {
-    pub fn in_review(&self) -> bool {
-        self.review_needed_at.is_some()
-            && matches!(
-                self.change.status,
-                ChangeStatus::RollbackUnconfirmed | ChangeStatus::ChargeRefusedButMoved
-            )
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ReviewState {
-    RollbackUnconfirmed,
-    ChargeRefusedButMoved,
-    DeadlineFailed,
-}
-
-impl ReviewState {
-    pub const ALL: [ReviewState; 3] = [
-        ReviewState::RollbackUnconfirmed,
-        ReviewState::ChargeRefusedButMoved,
-        ReviewState::DeadlineFailed,
-    ];
-
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::RollbackUnconfirmed => "ROLLBACK_UNCONFIRMED",
-            Self::ChargeRefusedButMoved => CHARGE_REFUSED_BUT_MOVED,
-            Self::DeadlineFailed => "DEADLINE_FAILED",
-        }
-    }
-
-    pub fn named(name: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|state| state.name() == name)
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum DeadlineRunAgain {
-    Scheduled { request_id: String },
-    NotFailed,
-    NamesNoTopUp,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum MessageCancelled {
-    Cancelled { request_id: String, kind: String },
-    NotWaiting,
-    BeingSent,
-    NoCall,
-    TopUpHasNoDeadline,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct LateDeadline {
-    pub deadline_id: String,
-    pub request_id: Option<String>,
-    pub kind: String,
-    pub attempts: u32,
-    pub last_error: Option<String>,
-    pub late: Duration,
-    pub failed: bool,
-    pub since: OffsetDateTime,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct LateMessage {
-    pub message_id: String,
-    pub request_id: Option<String>,
-    pub kind: String,
-    pub attempts: u32,
-    pub last_error: Option<String>,
-    pub waited: Duration,
-    pub since: OffsetDateTime,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SetAsideMessage {
-    pub message_id: String,
-    pub request_id: String,
-    pub membership_id: String,
-    pub attempts: u32,
-    pub last_error: Option<String>,
-    pub set_aside: Duration,
-    pub since: OffsetDateTime,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct LateWork {
-    pub deadlines: Vec<LateDeadline>,
-    pub messages: Vec<LateMessage>,
-    pub set_aside: Vec<SetAsideMessage>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct MessageNamed {
-    pub message_id: String,
-    pub request_id: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum MessageSetAside {
-    SetAside(MessageNamed),
-    NotWaiting,
-    BeingSent,
-    NoNotice,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum MessageSentAgain {
-    Waiting(MessageNamed),
-    NotSetAside,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1832,74 +1654,6 @@ pub struct PaidTwice {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Resolution {
-    Refunded,
-    Charged,
-}
-
-impl Resolution {
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Refunded => "REFUNDED",
-            Self::Charged => "CHARGED",
-        }
-    }
-
-    pub fn asked(self) -> jaypay_top_up_review::Resolution {
-        match self {
-            Self::Refunded => jaypay_top_up_review::Resolution::Refunded,
-            Self::Charged => jaypay_top_up_review::Resolution::Charged,
-        }
-    }
-
-    pub fn named(name: &str) -> Option<Self> {
-        [Self::Refunded, Self::Charged]
-            .into_iter()
-            .find(|resolution| resolution.name() == name)
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RefundAsked {
-    Finished,
-    Unconfirmed,
-    Refused,
-    NotAnswered,
-}
-
-pub const REFUND_EVIDENCE_CONFLICTS: &str =
-    "The bank said that the refund finished and that it was refused";
-
-impl RefundAsked {
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Finished => "REFUNDED",
-            Self::Unconfirmed => "UNCONFIRMED",
-            Self::Refused => "REFUSED",
-            Self::NotAnswered => "NOT_ANSWERED",
-        }
-    }
-
-    pub fn observed(self) -> RefundObserved {
-        match self {
-            Self::Finished => RefundObserved::Finished,
-            Self::Unconfirmed => RefundObserved::Unconfirmed,
-            Self::Refused => RefundObserved::Refused,
-            Self::NotAnswered => RefundObserved::NotAnswered,
-        }
-    }
-
-    pub fn error(self) -> &'static str {
-        match self {
-            Self::Finished => "The bank confirmed the refund",
-            Self::Unconfirmed => "The bank has not confirmed the refund",
-            Self::Refused => "The bank refused the refund",
-            Self::NotAnswered => "banking-service did not answer",
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReviewActionKind {
     AskAgain,
     Resolve,
@@ -1971,14 +1725,6 @@ pub struct ReviewAction {
     pub outcome: &'static str,
     pub reason: Reason,
     pub subject: Option<String>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct TopUp {
-    pub request_id: String,
-    pub amount: i64,
-    pub status: ChangeStatus,
-    pub requested_at: SystemTime,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -4293,125 +4039,6 @@ mod tests {
     }
 }
 
-pub const RETIREMENT_OF_THE_TOP_UPS: &str = "top-up-retirement";
-
-const NOTICE_SET_FORMAT: &[u8] = b"jaypay-legacy-notices/1\n";
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct LegacyNotice {
-    pub message_id: String,
-    pub request_id: String,
-    pub membership_id: String,
-    pub amount: String,
-    pub recharged_at: String,
-}
-
-impl LegacyNotice {
-    fn line(&self) -> String {
-        format!(
-            "{}\t{}\t{}\t{}\t{}",
-            self.message_id, self.request_id, self.membership_id, self.amount, self.recharged_at
-        )
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct LegacyNotices {
-    pub notices: Vec<LegacyNotice>,
-    pub digest: String,
-}
-
-impl LegacyNotices {
-    pub fn of(mut notices: Vec<LegacyNotice>) -> Self {
-        notices.sort_by(|one, other| one.message_id.cmp(&other.message_id));
-        let mut hasher = Sha256::new();
-        hasher.update(NOTICE_SET_FORMAT);
-        for notice in &notices {
-            hasher.update(notice.line().as_bytes());
-            hasher.update(b"\n");
-        }
-        let digest = hasher
-            .finalize()
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect();
-        Self { notices, digest }
-    }
-
-    pub fn count(&self) -> i64 {
-        i64::try_from(self.notices.len()).unwrap_or(i64::MAX)
-    }
-
-    pub fn bound_by(&self, count: i64, digest: &str) -> bool {
-        self.count() == count && self.digest == digest
-    }
-}
-
-pub fn well_formed_digest(digest: &str) -> bool {
-    digest.len() == 64
-        && digest
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-}
-
-#[cfg(test)]
-mod legacy_notices {
-    use super::*;
-
-    fn notice(message_id: &str) -> LegacyNotice {
-        LegacyNotice {
-            message_id: message_id.to_owned(),
-            request_id: "r".to_owned(),
-            membership_id: "7".to_owned(),
-            amount: "700".to_owned(),
-            recharged_at: "2026-12-01T10:00:00Z".to_owned(),
-        }
-    }
-
-    #[test]
-    fn the_digest_does_not_depend_on_the_order_the_notices_were_read_in() {
-        let one = LegacyNotices::of(vec![notice("b"), notice("a")]);
-        let other = LegacyNotices::of(vec![notice("a"), notice("b")]);
-
-        assert_eq!(one, other);
-        assert!(one.bound_by(2, &other.digest));
-        assert!(!one.bound_by(1, &other.digest));
-    }
-
-    #[test]
-    fn a_notice_more_or_changed_changes_the_digest() {
-        let two = LegacyNotices::of(vec![notice("a"), notice("b")]);
-        let mut changed = notice("b");
-        changed.amount = "701".to_owned();
-
-        assert_ne!(two.digest, LegacyNotices::of(vec![notice("a")]).digest);
-        assert_ne!(
-            two.digest,
-            LegacyNotices::of(vec![notice("a"), changed]).digest
-        );
-    }
-
-    #[test]
-    fn the_digest_is_the_one_the_release_script_computes() {
-        assert_eq!(
-            LegacyNotices::of(vec![notice("b"), notice("a")]).digest,
-            "98938a59ce634415ba950d6111b16195e10ab1d8808cd9e94c915e08ac1abf45"
-        );
-        assert_eq!(
-            LegacyNotices::of(Vec::new()).digest,
-            "1eba745cc84d5fee0c6465016ef2f0a02990243ed4448b8f9cb1a55112976b5c"
-        );
-    }
-
-    #[test]
-    fn only_a_digest_of_64_small_hex_digits_is_well_formed() {
-        assert!(well_formed_digest(&"0a".repeat(32)));
-        assert!(!well_formed_digest(&"0A".repeat(32)));
-        assert!(!well_formed_digest(&"0a".repeat(31)));
-        assert!(!well_formed_digest(&"0g".repeat(32)));
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ControlSeen {
     pub incarnation: uuid::Uuid,
@@ -4473,6 +4100,7 @@ pub struct PayoutObligation {
     pub owed: i64,
     pub offset: i64,
     pub entry_key: String,
+    pub control_incarnation: Option<uuid::Uuid>,
     pub control_revision: Option<i64>,
 }
 
@@ -4491,6 +4119,7 @@ impl PayoutObligation {
             owed,
             offset,
             entry_key: Entry::payout_key(payment_id),
+            control_incarnation: None,
             control_revision: None,
         }
     }

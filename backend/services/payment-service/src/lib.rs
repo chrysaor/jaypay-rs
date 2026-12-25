@@ -409,6 +409,7 @@ pub fn payout_policy(
             unanswered_review,
             unset.review_after,
         )?,
+        prepare_only: unset.prepare_only,
         account_lookups: unset.account_lookups,
         unanswered_inquiries: unset.unanswered_inquiries,
         unanswered_confirmations: unset.unanswered_confirmations,
@@ -455,7 +456,7 @@ pub fn refunds_start_by(line: &RefundLineNow) -> Result<(), String> {
         return Ok(());
     }
     Err(format!(
-        "{}: this release sends a refund only by the ledger, which decides whether it is before or after the payout, and this database was not turned to that. The open refunds that were sent the earlier way, at most {REFUNDS_SENT_BEFORE_LISTED} of them, are {:?}. Nothing was changed. Run payment-service 0.21.0 on this database, conclude them and turn it with PAYMENT_REFUND_LINE_BY_LEDGER=true as {TURN_OF_THE_REFUNDS_OF_THE_RELEASE_BEFORE} says, then start this release",
+        "{}: this release sends a refund only by the ledger, which decides whether it is before or after the payout, and this database was not turned to that. The open refunds that were sent the earlier way, at most {REFUNDS_SENT_BEFORE_LISTED} of them, are {:?}. Nothing was changed. Run payment-service 0.21.0 on this database, beside money-service 0.21.x because this release of it records no refund sent the earlier way, conclude them and turn it with PAYMENT_REFUND_LINE_BY_LEDGER=true as {TURN_OF_THE_REFUNDS_OF_THE_RELEASE_BEFORE} says, then start this release",
         LeftBeforeTheTurn::NotTurned.as_str(),
         line.open_sent_before
     ))
@@ -487,10 +488,11 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
     let neighbours = Neighbours::from_env()?;
     let tiers = config::approval_tiers()?;
     let money = neighbours.money.clone();
-    let payouts = payout_policy(
+    let mut payouts = payout_policy(
         std::env::var(PROCESSING_ALERT_SECONDS).ok().as_deref(),
         std::env::var(UNANSWERED_REVIEW_SECONDS).ok().as_deref(),
     )?;
+    payouts.prepare_only = config::switch("PAYMENT_PREPARE_PAYOUTS")?;
     let reconcile_every = merchant_reconcile_every(&config::required(MERCHANT_RECONCILE_EVERY)?)
         .ok_or_else(|| {
             format!(
@@ -630,12 +632,13 @@ pub fn payments(
     let payouts_stopped = metrics.gauge(PAYOUTS_STOPPED, PAYOUTS_STOPPED_HELP);
     let unpaid = UnpaidGauges::new(&metrics);
     let reconciliation = MerchantReconciliationGauges::new(&metrics);
-    let client = HttpClient::new(NAME, metrics, policy.request_timeout)?;
+    let client = HttpClient::new(NAME, metrics.clone(), policy.request_timeout)?;
+    let banking = HttpClient::direct(NAME, metrics, policy.request_timeout)?;
     Ok(PaymentService::new(
         PgStore::new(database, payouts_stopped, unpaid, reconciliation),
         MembershipService::new(client.clone(), neighbours.membership),
-        MoneyService::new(client.clone(), neighbours.money),
-        BankingService::new(client, neighbours.banking),
+        MoneyService::new(client, neighbours.money),
+        BankingService::new(banking, neighbours.banking),
         Flow::new(flow, NAME),
         HttpWebhookSender::new(policy.webhook.private_addresses_allowed),
         encryption,

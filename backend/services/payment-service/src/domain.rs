@@ -384,7 +384,7 @@ pub struct PayoutsToHandle {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LedgerAnswer {
-    Recorded(Posted),
+    Recorded(Posted, Option<PayoutFence>),
     Refused(SettlementHold),
     QuoteStale,
     NotAnswered,
@@ -427,7 +427,7 @@ impl Posted {
 pub enum AccountOnFile {
     Missing,
     NotValid(BankAccount),
-    Valid(BankAccount),
+    Valid(BankAccount, Option<i64>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -2139,6 +2139,21 @@ pub enum Refusal {
 pub struct BankAccount {
     pub bank_name: String,
     pub account_number: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PayoutFence {
+    pub incarnation: uuid::Uuid,
+    pub revision: i64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PayoutPreparation {
+    pub payment_id: i64,
+    pub merchant_id: i64,
+    pub account_id: i64,
+    pub amount: i64,
+    pub fence: PayoutFence,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

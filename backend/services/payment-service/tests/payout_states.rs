@@ -85,7 +85,8 @@ async fn to_handle(service: &Payment, situation: &str) -> Option<String> {
 async fn reason_of(service: &Payment, payment: i64) -> Option<String> {
     let (status, body) = service.get("/settlement/unpaid-payments").await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    body.as_array()
+    body["payments"]
+        .as_array()
         .unwrap()
         .iter()
         .find(|waiting| waiting["paymentId"] == payment)
@@ -225,9 +226,12 @@ async fn a_refused_payout_keeps_the_refusal_of_the_bank_and_is_listed_with_it() 
     assert_eq!(service.jaypay.asked_ids().len(), 1);
     let (status, listed) = service.get("/settlement/payouts?status=REFUSED").await;
     assert_eq!(status, StatusCode::OK, "{listed}");
-    assert_eq!(listed[0]["refusalCode"], "LIMIT_EXCEEDED", "{listed}");
     assert_eq!(
-        listed[0]["refusalMessage"],
+        listed["payouts"][0]["refusalCode"], "LIMIT_EXCEEDED",
+        "{listed}"
+    );
+    assert_eq!(
+        listed["payouts"][0]["refusalMessage"],
         "The bank refused: LIMIT_EXCEEDED"
     );
     assert_eq!(
@@ -334,7 +338,11 @@ async fn a_refusal_whose_money_moved_is_settled_once_and_raises_its_flag_until_a
         .get("/settlement/payouts?status=PAID_DESPITE_REFUSAL")
         .await;
     assert_eq!(status, StatusCode::OK, "{listed}");
-    assert_eq!(listed[0]["acknowledgedAt"], Value::Null, "{listed}");
+    assert_eq!(
+        listed["payouts"][0]["acknowledgedAt"],
+        Value::Null,
+        "{listed}"
+    );
 
     let (status, acknowledged) = act_on_payout(&service, one, "acknowledge").await;
     assert_eq!(status, StatusCode::OK, "{acknowledged}");
@@ -1144,8 +1152,12 @@ async fn a_payout_closed_without_the_bank_that_the_bank_pays_later_settles_the_p
         .get("/settlement/payouts?status=CLOSED_BUT_PAID")
         .await;
     assert_eq!(status, StatusCode::OK, "{listed}");
-    assert_eq!(listed[0]["paymentId"], one, "{listed}");
-    assert_eq!(listed[0]["acknowledgedAt"], Value::Null, "{listed}");
+    assert_eq!(listed["payouts"][0]["paymentId"], one, "{listed}");
+    assert_eq!(
+        listed["payouts"][0]["acknowledgedAt"],
+        Value::Null,
+        "{listed}"
+    );
     let inquired = service.jaypay.inquired().len();
     service.settle().await;
     assert_eq!(service.jaypay.inquired().len(), inquired);

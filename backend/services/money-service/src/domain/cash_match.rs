@@ -2,8 +2,9 @@ use std::collections::HashSet;
 
 use super::statement::{Line, StatementId, Verified};
 
-mod shadow;
-pub use shadow::{Inventory, LedgerControls, LedgerDay, Report, shadow};
+pub mod expected;
+pub mod inside;
+pub mod revised;
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct Expected {

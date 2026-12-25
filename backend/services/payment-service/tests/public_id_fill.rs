@@ -104,11 +104,11 @@ async fn rows_without_a_public_id_get_one_and_the_answers_carry_it() {
     let history = read(&service, &format!("/payment/history/{payer}")).await;
     let payouts = read(&service, "/settlement/payouts?status=PAID").await;
     let refunds = read(&service, "/settlement/refunds?status=SUCCEEDED").await;
-    for payment in history.as_array().unwrap() {
+    for payment in history["payments"].as_array().unwrap() {
         let public_id: PaymentPublicId = payment["publicId"].as_str().unwrap().parse().unwrap();
         assert!(public_id.to_string().starts_with("pay_"), "{payment}");
     }
-    for payout in payouts.as_array().unwrap() {
+    for payout in payouts["payouts"].as_array().unwrap() {
         let public_id: PayoutPublicId = payout["publicId"].as_str().unwrap().parse().unwrap();
         assert!(public_id.to_string().starts_with("po_"), "{payout}");
     }

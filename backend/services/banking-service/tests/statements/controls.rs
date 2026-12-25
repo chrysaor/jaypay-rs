@@ -6,7 +6,7 @@ use std::sync::{
 use super::{
     BUSINESS_DAY_ZONE, Books, Metrics, PretendBank, RunOutcome, StatementAnswer, Statements,
 };
-use banking_service::domain::{Statement, StatementControls, StatementLine};
+use banking_service::domain::{Statement, StatementControls, StatementIssue, StatementLine};
 use time::OffsetDateTime;
 use time::{Date, Duration, Time};
 
@@ -34,6 +34,8 @@ fn controls() -> StatementControls {
     StatementControls {
         account: "company".to_owned(),
         day: OffsetDateTime::UNIX_EPOCH.date(),
+        document: "document-1".to_owned(),
+        sequence: 1,
         line_count: 2,
         credits: 200,
         debits: 200,
@@ -120,6 +122,28 @@ fn the_bank_must_confirm_the_requested_account_and_day() {
 }
 
 #[test]
+fn a_statement_without_a_document_or_a_sequence_of_the_bank_is_not_taken() {
+    let statement = Statement {
+        opening_balance: 1000,
+        closing_balance: 1000,
+        lines: vec![line(1, 200), line(2, -200)],
+    };
+
+    for source in [
+        StatementControls {
+            document: " ".to_owned(),
+            ..controls()
+        },
+        StatementControls {
+            sequence: 0,
+            ..controls()
+        },
+    ] {
+        assert!(!verified(&statement, &source));
+    }
+}
+
+#[test]
 fn a_day_can_move_more_than_a_balance_can_hold_in_each_direction() {
     let statement = Statement {
         opening_balance: 0,
@@ -176,6 +200,10 @@ impl Statements for MissingPair {
             self.calls.fetch_add(1, Ordering::SeqCst);
         }
         answer
+    }
+
+    async fn issues(&self, account: &str, from: Date, to: Date) -> Option<Vec<StatementIssue>> {
+        self.bank.issues(account, from, to).await
     }
 }
 

@@ -130,7 +130,7 @@ impl Waiting {
             )))
             .await;
         assert_eq!(code, StatusCode::OK, "{body}");
-        body
+        body["approvals"].clone()
     }
 
     fn debit_id(&self) -> String {
@@ -189,9 +189,19 @@ async fn the_approvals_page_newest_first_before_the_approval_a_page_ended_on() {
         .await;
     assert_eq!(ids(&older), vec![first], "{older}");
     assert_eq!(older["nextBefore"], Value::Null, "{older}");
-    let (whole_code, whole) = page("").await;
-    assert_eq!(whole_code, StatusCode::OK);
-    assert_eq!(whole.as_array().unwrap().len(), 3, "{whole}");
+    sqlx::query(
+        "INSERT INTO approval_request (action, subject, amount, needed, why, requested_by, reason_code, reason, reference, detail, status) \
+         SELECT action, subject || '-more-' || number, amount, needed, why, requested_by, reason_code, reason, reference, detail, status \
+         FROM approval_request, generate_series(1, 48) AS number WHERE approval_id = $1",
+    )
+    .bind(first)
+    .execute(waiting.remittance.database.pool())
+    .await
+    .unwrap();
+    let (code, unasked) = page("").await;
+    assert_eq!(code, StatusCode::OK, "{unasked}");
+    assert_eq!(ids(&unasked).len(), 50);
+    assert_eq!(unasked["nextBefore"], first + 1);
     for refused in [
         "?size=0",
         "?before=0",

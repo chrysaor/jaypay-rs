@@ -501,4 +501,5 @@ async fn the_wallets_whose_events_and_journal_lines_differ_page_by_member_after_
     }
     let (_, whole) = money.get(path).await;
     assert_eq!(listed(&whole), members);
+    assert_eq!(whole.get("nextAfter"), Some(&Value::Null), "{whole}");
 }

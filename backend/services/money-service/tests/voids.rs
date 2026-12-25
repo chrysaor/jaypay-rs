@@ -281,15 +281,3 @@ async fn a_void_with_a_malformed_body_is_refused_and_stores_nothing() {
         0
     );
 }
-
-#[tokio::test]
-async fn a_voided_increase_is_not_listed_as_a_top_up() {
-    let money = Money::start().await;
-    let member = money.member_with_balance(0).await;
-    ask(&money, VOID, &new_request_id(), &member).await;
-
-    let (status, top_ups) = money.get(&format!("/money/top-ups/{member}")).await;
-
-    assert_eq!(status, StatusCode::OK, "{top_ups}");
-    assert_eq!(top_ups, json!([]));
-}

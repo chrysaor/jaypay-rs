@@ -14,7 +14,7 @@ import {
   settleDirectTopUp,
   type DirectTopUpSettlement,
   type OpenDirectTopUp,
-} from '../api/review'
+} from '../api/directTopUp'
 import { useAccess } from '../permissions'
 import { sections } from './waiting'
 

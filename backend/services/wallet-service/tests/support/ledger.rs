@@ -23,12 +23,10 @@ use jaypay_common::{
 };
 use money_service::{
     adapter::{
-        banking::BankingService,
         flow::Flow,
         membership::MembershipService,
         persistence::{PgMoney, migrations},
-        recharge::{Recharge, RechargeTiming},
-        web::{TopUps, top_up_routes},
+        web::top_up_routes,
     },
     application::MoneyService,
 };
@@ -228,24 +226,15 @@ impl MoneyLedger {
         let client = HttpClient::new("money-service", Metrics::default(), REQUEST_TIMEOUT).unwrap();
         let nowhere = Url::parse(NOWHERE).unwrap();
         let (events, _waiting) = FlowEvents::waiting();
-        let flow = Flow::new(events);
         let money = MoneyService::new(
-            PgMoney::new(
-                database,
-                Recharge::new(RechargeTiming::default(), flow.clone(), pool.clone()),
-                None,
-            ),
-            MembershipService::new(client.clone(), nowhere.clone()),
-            BankingService::new(client, nowhere),
-            flow,
+            PgMoney::new(database),
+            MembershipService::new(client, nowhere),
+            Flow::new(events),
         );
         let faults = Faults::default();
         let url = serve(
-            top_up_routes(Arc::new(TopUps {
-                money: Arc::new(money),
-                open: true,
-            }))
-            .layer(middleware::from_fn_with_state(faults.clone(), with_faults)),
+            top_up_routes(Arc::new(money))
+                .layer(middleware::from_fn_with_state(faults.clone(), with_faults)),
         )
         .await;
         Self {

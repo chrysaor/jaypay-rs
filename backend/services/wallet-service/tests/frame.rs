@@ -29,12 +29,8 @@ async fn the_frame_reports_its_database_and_answers_only_its_routes() {
         request_timeout: jaypay_common::http_client::REQUEST_TIMEOUT,
         timing: Default::default(),
         deadline_attempts: wallet_service::DEADLINE_ATTEMPTS,
-        top_ups_open: false,
-        copy_old_top_ups_every: wallet_service::COPY_OLD_TOP_UPS_EVERY,
         approval: jaypay_common::approval::Tiers::new(100_000, 1_000_000, 1_000_000).unwrap(),
         approval_waits_at_most: std::time::Duration::from_secs(3600),
-        compare_the_handover_every: std::time::Duration::from_secs(60 * 60),
-        confirm_a_difference_after: std::time::Duration::ZERO,
         ledger_pass: wallet_service::adapter::ledger_pass::PassTiming::default(),
     };
     let app = wallet_service::serving(metrics, database, &settings, FlowEvents::waiting().0, None)

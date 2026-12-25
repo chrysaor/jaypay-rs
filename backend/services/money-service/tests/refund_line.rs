@@ -1,5 +1,6 @@
 mod support;
 
+use money_service::{domain::PaymentRefund, ledger::Command};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use support::{Money, new_member};
@@ -351,41 +352,6 @@ async fn a_refund_for_another_merchant_of_a_paid_out_payment_is_refused_for_good
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_caller_that_does_not_ask_the_ledger_to_decide_keeps_the_line_it_asked() {
-    let money = Money::start().await;
-    let (early, late) = (paid(&money).await, paid(&money).await);
-    let (posted, payout) = payout(&money, &late, PRICE).await;
-    let asked = |paid: &Paid, after_payout: bool| {
-        json!({
-            "paymentId": paid.payment_id,
-            "refundId": "1",
-            "debitRequestId": paid.debit,
-            "payerId": paid.payer,
-            "merchantId": paid.merchant,
-            "amount": 2_000,
-            "fee": 0,
-            "afterPayout": after_payout,
-        })
-        .to_string()
-    };
-
-    let (kept, as_asked) = money
-        .post_json("/ledger/refunds", &asked(&early, true))
-        .await;
-    let (refused, answer) = money
-        .post_json("/ledger/refunds", &asked(&late, false))
-        .await;
-
-    assert_eq!(posted, StatusCode::OK, "{payout}");
-    assert_eq!(kept, StatusCode::OK, "{as_asked}");
-    assert_eq!(as_asked.get("afterPayout"), None, "{as_asked}");
-    assert_eq!(receivable_of(&money, &early.merchant).await, 2_000);
-    assert_eq!(refused, StatusCode::CONFLICT, "{answer}");
-    assert_eq!(answer["error"], "PAYOUT_RECORDED", "{answer}");
-    assert_eq!(refunds_asked_otherwise(&money, &early).await, 0);
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn a_refund_without_the_debit_of_its_payment_is_refused_and_writes_nothing() {
     let money = Money::start().await;
     let payment_id = new_member();
@@ -403,12 +369,30 @@ async fn a_refund_without_the_debit_of_its_payment_is_refused_and_writes_nothing
     assert_eq!(refunds_recorded(&money, &never_paid).await, 0);
 }
 
+async fn written_for(money: &Money, paid: &Paid) -> i64 {
+    money
+        .count(
+            "SELECT (SELECT count(*) FROM ledger_entry WHERE entry_key LIKE 'refund:' || $1 || ':%') \
+                  + (SELECT count(*) FROM ledger_command WHERE business_id LIKE 'refund:' || $1 || ':%') \
+                  + (SELECT count(*) FROM payment_refund WHERE payment_id = $1::bigint) \
+                  + (SELECT count(*) FROM refund_line_unproven WHERE payment_id = $1::bigint)",
+            &paid.payment_id,
+        )
+        .await
+}
+
+async fn decided_by_the_ledger_since(money: &Money) -> bool {
+    sqlx::query_scalar("SELECT by_ledger_since IS NOT NULL FROM refund_line_authority")
+        .fetch_one(money.database.pool())
+        .await
+        .unwrap()
+}
+
 #[tokio::test(flavor = "multi_thread")]
-async fn once_the_ledger_decided_a_refund_the_route_of_the_side_a_caller_chose_records_nothing() {
+async fn the_route_of_the_side_a_caller_chose_is_gone_and_writes_nothing() {
     let money = Money::start().await;
-    let (decided, other) = (paid(&money).await, paid(&money).await);
-    let (status, recorded) = refund(&money, &decided, 1, 2_000, true).await;
-    let chosen_by_the_caller = |paid: &Paid| {
+    let (first, decided, later) = (paid(&money).await, paid(&money).await, paid(&money).await);
+    let chosen_by_the_caller = |paid: &Paid, after_payout: bool| {
         json!({
             "paymentId": paid.payment_id,
             "refundId": "1",
@@ -417,30 +401,121 @@ async fn once_the_ledger_decided_a_refund_the_route_of_the_side_a_caller_chose_r
             "merchantId": paid.merchant,
             "amount": 2_000,
             "fee": 0,
-            "afterPayout": true,
+            "afterPayout": after_payout,
         })
         .to_string()
     };
 
-    let (repeat, answer) = money
-        .post_json("/ledger/refunds", &chosen_by_the_caller(&decided))
+    let (before_a_decision, _) = money
+        .post_json("/ledger/refunds", &chosen_by_the_caller(&first, true))
         .await;
-    let (first, first_answer) = money
-        .post_json("/ledger/refunds", &chosen_by_the_caller(&other))
+    let written_before_a_decision = written_for(&money, &first).await;
+    let turned_by_the_route_that_is_gone = decided_by_the_ledger_since(&money).await;
+    let (status, recorded) = refund(&money, &decided, 1, 2_000, false).await;
+    let (repeated, _) = money
+        .post_json("/ledger/refunds", &chosen_by_the_caller(&decided, false))
+        .await;
+    let (after_a_decision, _) = money
+        .post_json("/ledger/refunds", &chosen_by_the_caller(&later, false))
         .await;
 
+    assert_eq!(before_a_decision, StatusCode::NOT_FOUND);
+    assert_eq!(written_before_a_decision, 0);
+    assert!(!turned_by_the_route_that_is_gone);
     assert_eq!(status, StatusCode::OK, "{recorded}");
-    assert_eq!(recorded["afterPayout"], false, "{recorded}");
-    assert_eq!(repeat, StatusCode::SERVICE_UNAVAILABLE, "{answer}");
-    assert_eq!(answer["error"], "REFUNDS_DECIDED_BY_THE_LEDGER", "{answer}");
-    assert_eq!(first, StatusCode::SERVICE_UNAVAILABLE, "{first_answer}");
-    assert_eq!(
-        first_answer["error"], "REFUNDS_DECIDED_BY_THE_LEDGER",
-        "{first_answer}"
-    );
+    assert_eq!(repeated, StatusCode::NOT_FOUND);
+    assert_eq!(after_a_decision, StatusCode::NOT_FOUND);
+    assert_eq!(written_for(&money, &first).await, 0);
+    assert_eq!(written_for(&money, &later).await, 0);
+    assert_eq!(money.balance_of(&first.payer).await, 0);
+    assert_eq!(money.balance_of(&later.payer).await, 0);
     assert_eq!(money.balance_of(&decided.payer).await, 2_000);
-    assert_eq!(money.balance_of(&other.payer).await, 0);
-    assert_eq!(refunds_recorded(&money, &other).await, 0);
+    assert_eq!(refunds_recorded(&money, &decided).await, 1);
+    assert_eq!(payables_of(&money, &first.merchant).await, PRICE);
+    assert_eq!(payables_of(&money, &later.merchant).await, PRICE);
+}
+
+async fn kept_as_the_route_that_is_gone_recorded_it_after_the_payout(
+    money: &Money,
+    paid: &Paid,
+    refund_id: i64,
+    amount: i64,
+) {
+    let chosen = PaymentRefund {
+        payment_id: paid.payment_id.clone(),
+        refund_id: refund_id.to_string(),
+        debit_request_id: paid.debit.clone(),
+        payer_id: paid.payer.clone(),
+        merchant_id: paid.merchant.clone(),
+        amount,
+        fee: 0,
+        after_payout: true,
+    };
+    for statement in [
+        "UPDATE ledger_line SET account_type = 'MERCHANT_RECEIVABLES' \
+         WHERE entry_key = $1 AND account_type = 'MERCHANT_PAYABLES' AND $2 <> '' AND $3 <> ''",
+        "UPDATE payment_refund SET after_payout = true, asked_after_payout = NULL \
+         WHERE entry_key = $1 AND $2 <> '' AND $3 <> ''",
+        "UPDATE ledger_command SET fingerprint = $2 \
+         WHERE business_id = $1 AND operation = 'PAYMENT_REFUND' AND $3 <> ''",
+        "UPDATE account_balance SET booked = (SELECT -sum(amount) FROM ledger_line \
+                                              WHERE account_type = 'MERCHANT_PAYABLES' AND account_owner = $3) \
+         WHERE account_type = 'MERCHANT_PAYABLES' AND account_owner = $3 AND $1 <> '' AND $2 <> ''",
+    ] {
+        let changed = sqlx::query(statement)
+            .bind(chosen.key())
+            .bind(Command::payment_refund(None, &chosen).fingerprint())
+            .bind(&paid.merchant)
+            .execute(money.owner.pool())
+            .await
+            .unwrap();
+        assert!(changed.rows_affected() > 0, "{statement}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refund_kept_on_the_side_its_caller_chose_before_0_22_0_is_answered_as_it_was_recorded_and_gives_back_once()
+ {
+    let money = Money::start().await;
+    let paid = paid(&money).await;
+    let (first, recorded) = refund(&money, &paid, 1, 2_000, true).await;
+    kept_as_the_route_that_is_gone_recorded_it_after_the_payout(&money, &paid, 1, 2_000).await;
+
+    let (again, repeated) = refund(&money, &paid, 1, 2_000, true).await;
+    let (hinted_otherwise, same) = refund(&money, &paid, 1, 2_000, false).await;
+    let (other, refused) = refund(&money, &paid, 1, 2_001, true).await;
+
+    assert_eq!(first, StatusCode::OK, "{recorded}");
+    assert_eq!(recorded["afterPayout"], false, "{recorded}");
+    assert_eq!(again, StatusCode::OK, "{repeated}");
+    assert_eq!(repeated["afterPayout"], true, "{repeated}");
+    assert_eq!(repeated["entryKey"], recorded["entryKey"], "{repeated}");
+    assert_eq!(hinted_otherwise, StatusCode::OK, "{same}");
+    assert_eq!(same, repeated);
+    assert_eq!(other, StatusCode::CONFLICT, "{refused}");
+    assert_eq!(refused["error"], "REFUND_RECORDED_OTHERWISE", "{refused}");
+    assert_eq!(refunds_recorded(&money, &paid).await, 1);
+    assert_eq!(money.balance_of(&paid.payer).await, 2_000);
+    assert_eq!(receivable_of(&money, &paid.merchant).await, 2_000);
+    assert_eq!(payables_of(&money, &paid.merchant).await, PRICE);
+    assert_eq!(money.reconciliation().await["difference"], 0);
+    assert_eq!(
+        money.reconciliation().await["mismatchedAccountBalanceCount"],
+        0
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_first_refund_the_ledger_decides_is_noted_for_the_release_before() {
+    let money = Money::start().await;
+    let paid = paid(&money).await;
+    let before = decided_by_the_ledger_since(&money).await;
+
+    let (status, recorded) = refund(&money, &paid, 1, 2_000, false).await;
+
+    assert!(!before);
+    assert_eq!(status, StatusCode::OK, "{recorded}");
+    assert!(decided_by_the_ledger_since(&money).await);
 }
 
 #[tokio::test(flavor = "multi_thread")]

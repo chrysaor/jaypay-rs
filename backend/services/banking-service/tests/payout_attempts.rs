@@ -1,3 +1,7 @@
+#[path = "payout_attempts/remittance_caller.rs"]
+mod remittance_caller;
+#[path = "payout_attempts/simulation.rs"]
+mod simulation;
 mod support;
 
 use banking_service::adapter::bank_evidence::observe;
@@ -83,16 +87,27 @@ async fn upgrading_an_existing_attempt_removes_the_trigger_and_keeps_the_binding
     drop(connection);
     let key = new_request_id();
     let original = payment(&key);
-    assert_eq!(
-        record(&database, &original).await.unwrap(),
-        Outcome::Recorded
-    );
+    let inserted = sqlx::query(PAYOUT)
+        .bind(&key)
+        .execute(database.pool())
+        .await
+        .unwrap();
+    assert_eq!(inserted.rows_affected(), 1);
     database.migrate(postgres.migrations()).await.unwrap();
     let after: (bool, bool) = sqlx::query_as(objects)
         .fetch_one(database.pool())
         .await
         .unwrap();
     assert_eq!(after, (false, false));
+    let original_has_no_control: bool = sqlx::query_scalar(
+        "SELECT control_incarnation IS NULL AND control_revision IS NULL AND obligation_revision IS NULL
+         FROM payout_attempt WHERE attempt_key = $1",
+    )
+    .bind(&key)
+    .fetch_one(database.pool())
+    .await
+    .unwrap();
+    assert!(original_has_no_control);
     let changed = Attempt {
         amount: 4999,
         ..payment(&key)
@@ -579,9 +594,119 @@ async fn void_request(banking: &Banking, key: &str) -> reqwest::StatusCode {
 }
 
 #[tokio::test]
-async fn attempt_key_fences_the_sender_close_charge_and_reversal() {
+async fn service_key_leaves_an_old_overlap_unresolved() {
     let banking = registered().await;
-    install(&banking).await.unwrap();
+    let key = new_request_id();
+    for insert in [PAYOUT, TRANSFER] {
+        sqlx::query(insert)
+            .bind(&key)
+            .execute(banking.database.pool())
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        record(&banking.database, &payment(&key)).await.unwrap(),
+        Outcome::Refused
+    );
+    assert_eq!(
+        void_request(&banking, &key).await,
+        reqwest::StatusCode::INTERNAL_SERVER_ERROR
+    );
+    assert_eq!(
+        banking.inquire(&key).await.0,
+        reqwest::StatusCode::INTERNAL_SERVER_ERROR
+    );
+    assert_eq!(banking.bank.inquired(&key), 0);
+    assert_eq!(banking.bank.cancels(&key), 0);
+    assert_eq!(banking.bank.reached(&key), 0);
+    assert_eq!(row_count(&banking).await, 1);
+    let pending: bool = sqlx::query_scalar(
+        "SELECT status = 'PENDING' AND asks = 0 FROM bank_transfer WHERE request_id = $1",
+    )
+    .bind(&key)
+    .fetch_one(banking.database.pool())
+    .await
+    .unwrap();
+    assert!(pending);
+}
+
+async fn wait_for_claims(barrier: &mut sqlx::PgConnection, count: i64) {
+    loop {
+        let waiting: i64 = sqlx::query_scalar(
+            "WITH blocked AS (SELECT DISTINCT pid FROM pg_locks WHERE NOT granted \
+             AND pg_backend_pid() = ANY(pg_blocking_pids(pid))) \
+             SELECT count(DISTINCT pid) FROM pg_locks WHERE NOT granted AND \
+             (pid IN (SELECT pid FROM blocked) OR (locktype = 'advisory' AND \
+             pg_blocking_pids(pid) && ARRAY(SELECT pid FROM blocked)))",
+        )
+        .fetch_one(&mut *barrier)
+        .await
+        .unwrap();
+        if waiting == count {
+            return;
+        }
+        tokio::task::yield_now().await;
+    }
+}
+
+#[tokio::test]
+async fn service_key_serializes_both_orders_before_the_bank_is_called() {
+    for payout_first in [true, false] {
+        let banking = registered().await;
+        let peer = banking.postgres.database().await;
+        let key = new_request_id();
+        let mut barrier = banking.database.begin().await.unwrap();
+        sqlx::query(if payout_first {
+            "LOCK TABLE payout_attempt IN SHARE MODE"
+        } else {
+            "LOCK TABLE bank_transfer IN SHARE MODE"
+        })
+        .execute(&mut *barrier)
+        .await
+        .unwrap();
+        let attempt = payment(&key);
+        let payout = record(&peer, &attempt);
+        let transfer = banking.transfer(&key, "771", "5000");
+        tokio::pin!(payout, transfer);
+        let race = async {
+            if payout_first {
+                tokio::select! {
+                    result = &mut payout => panic!("payout passed barrier {result:?}"),
+                    () = wait_for_claims(&mut barrier, 1) => {}
+                }
+            } else {
+                tokio::select! {
+                    _ = &mut transfer => panic!("transfer passed barrier"),
+                    () = wait_for_claims(&mut barrier, 1) => {}
+                }
+            }
+            let release = async {
+                wait_for_claims(&mut barrier, 2).await;
+                barrier.commit().await.unwrap();
+            };
+            tokio::join!(payout, transfer, release)
+        };
+        let (result, (status, _), ()) =
+            tokio::time::timeout(std::time::Duration::from_secs(10), race)
+                .await
+                .unwrap();
+        if payout_first {
+            assert_eq!(result.unwrap(), Outcome::Recorded);
+            assert_eq!(status, reqwest::StatusCode::INTERNAL_SERVER_ERROR);
+            assert!(banking.transfer_row(&key).await.is_none());
+            assert_eq!(banking.bank.reached(&key), 0);
+        } else {
+            assert_eq!(result.unwrap(), Outcome::Refused);
+            assert_eq!(status, reqwest::StatusCode::OK);
+            assert_eq!(row_count(&banking).await, 0);
+            assert_eq!(banking.bank.sent(&key), 1);
+        }
+    }
+}
+
+#[tokio::test]
+async fn service_key_fences_the_sender_close_charge_and_reversal() {
+    let banking = registered().await;
     let id = new_request_id();
     let charge = format!("recharge-{id}");
     assert_eq!(
@@ -744,19 +869,7 @@ async fn transfer_boundary_keeps_a_separate_remittance_to_the_same_account() {
         .await
         .unwrap();
     let release = async {
-        loop {
-            let waiting: i64 = sqlx::query_scalar(
-                "SELECT count(DISTINCT pid) FROM pg_locks WHERE relation = 'bank_transfer'::regclass \
-                 AND NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))",
-            )
-            .fetch_one(&mut *barrier)
-            .await
-            .unwrap();
-            if waiting == 2 {
-                break;
-            }
-            tokio::task::yield_now().await;
-        }
+        wait_for_claims(&mut barrier, 2).await;
         barrier.commit().await.unwrap();
     };
     let (first, second, released) = tokio::join!(
@@ -823,6 +936,47 @@ async fn transfer_boundary_cannot_spend_a_payout_key_as_an_approved_remittance()
             .await
             .is_empty()
     );
+}
+
+#[tokio::test]
+async fn transfer_boundary_rechecks_the_terms_of_an_admitted_remittance_before_retry() {
+    let banking = registered().await;
+    restrict_transfers(&banking).await;
+    let id = new_request_id();
+    let key = format!("remittance-{id}-transfer");
+    approve_remittance(&banking, &id).await;
+    banking.bank.lose_answers("100-1");
+    assert_eq!(
+        banking.transfer(&key, "100-1", "5000").await.0,
+        reqwest::StatusCode::SERVICE_UNAVAILABLE
+    );
+    assert_eq!(
+        banking
+            .rows("SELECT request_id FROM admitted_remittance")
+            .await,
+        [key.as_str()]
+    );
+    assert_eq!(banking.asks_of(&key).await, Some((1, true)));
+    assert_eq!(banking.bank.reached(&key), 1);
+    assert_eq!(banking.bank.sent(&key), 1);
+
+    sqlx::query("UPDATE approved_remittance SET amount = amount + 1 WHERE request_id = $1")
+        .bind(&key)
+        .execute(banking.database.pool())
+        .await
+        .unwrap();
+    assert_eq!(
+        banking.transfer(&key, "100-1", "5000").await.0,
+        reqwest::StatusCode::INTERNAL_SERVER_ERROR
+    );
+    assert_eq!(banking.asks_of(&key).await, Some((1, true)));
+    assert_eq!(banking.bank.reached(&key), 1);
+    let (status, answer) = banking.inquire(&key).await;
+    assert_eq!(status, reqwest::StatusCode::OK, "{answer}");
+    assert_eq!(answer["outcome"], "APPLIED");
+    assert_eq!(banking.bank.inquired(&key), 1);
+    assert_eq!(banking.bank.reached(&key), 1);
+    assert_eq!(banking.bank.sent(&key), 1);
 }
 
 #[tokio::test]
@@ -977,3 +1131,9 @@ async fn bank_evidence_requires_the_original_attempt_and_no_legacy_transfer() {
             .unwrap();
     assert_eq!(rows, vec![(key, "NEVER_RECEIVED".to_owned())]);
 }
+
+#[path = "payout_attempts/evidence_case.rs"]
+mod evidence_case;
+
+#[path = "payout_attempts/delivery.rs"]
+mod delivery;

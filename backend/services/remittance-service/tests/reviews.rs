@@ -116,7 +116,7 @@ impl Stuck {
             )
             .await;
         assert_eq!(status, StatusCode::OK, "{body}");
-        body.as_array().unwrap().clone()
+        body["reviews"].as_array().unwrap().clone()
     }
 
     async fn act_on(
@@ -267,7 +267,10 @@ async fn a_remittance_the_sweep_still_tries_or_that_finished_is_not_listed() {
         .await;
 
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body, json!([]));
+    assert_eq!(
+        body,
+        json!({ "reviews": [], "nextAfter": null, "total": 0 })
+    );
 }
 
 #[tokio::test]
@@ -687,7 +690,7 @@ async fn an_audit_row_is_neither_changed_nor_deleted_and_an_action_without_a_ref
 }
 
 fn remittance_ids(listed: &Value) -> Vec<String> {
-    listed
+    listed["reviews"]
         .as_array()
         .unwrap()
         .iter()
@@ -706,8 +709,7 @@ async fn listed(remittance: &Remittance, query: &str) -> (StatusCode, Value) {
 }
 
 #[tokio::test]
-async fn the_remittances_to_review_page_oldest_first_after_a_mark_and_a_request_without_a_page_gets_the_list()
- {
+async fn the_remittances_to_review_page_oldest_first_after_a_mark_also_without_a_page_asked() {
     let remittance = Remittance::start().await;
     let mut given_up = Vec::new();
     for _ in 0..3 {
@@ -730,16 +732,18 @@ async fn the_remittances_to_review_page_oldest_first_after_a_mark_and_a_request_
     let (status, every) = listed(&remittance, "").await;
     assert_eq!(status, StatusCode::OK, "{every}");
     assert_eq!(remittance_ids(&every), given_up, "{every}");
+    assert_eq!(every["nextAfter"], Value::Null, "{every}");
+    assert_eq!(every["total"], 3, "{every}");
 
     let (status, first) = listed(&remittance, "?size=2").await;
     assert_eq!(status, StatusCode::OK, "{first}");
-    assert_eq!(remittance_ids(&first["reviews"]), given_up[..2], "{first}");
+    assert_eq!(remittance_ids(&first), given_up[..2], "{first}");
     assert_eq!(first["total"], 3, "{first}");
     let mark = first["nextAfter"]
         .as_str()
         .expect("a mark after a full page");
     let (_, rest) = listed(&remittance, &format!("?size=2&after={mark}")).await;
-    assert_eq!(remittance_ids(&rest["reviews"]), given_up[2..], "{rest}");
+    assert_eq!(remittance_ids(&rest), given_up[2..], "{rest}");
     assert_eq!(rest["nextAfter"], Value::Null, "{rest}");
     assert_eq!(rest["total"], 3, "{rest}");
 

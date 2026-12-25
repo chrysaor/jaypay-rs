@@ -4,8 +4,8 @@ use jaypay_common::metrics::Metrics;
 use std::{sync::Arc, time::Duration};
 
 use money_service::adapter::{
+    notices::TOPIC,
     notices::{NOTICES, RechargeNotices, WORKERS_OF_THE_NOTICES},
-    recharge::{TOPIC, WALLET_RECHARGED, WalletRecharged, key_of_the_notices},
 };
 use outlast::{
     events::{Expected, NewEvent, Recorded, Stream, append},
@@ -14,9 +14,7 @@ use outlast::{
 };
 use serde_json::{Value, json};
 use support::{
-    Money, Process, TEST_TIMEOUT,
-    banking::Banking,
-    change_body,
+    Money,
     kafka::{kafka, one_partition_topic, records},
     new_request_id,
 };
@@ -31,27 +29,27 @@ const ASK_AGAIN_AFTER: Duration = Duration::from_millis(200);
 
 struct Recharging {
     money: Money,
-    process: Process,
 }
 
 impl Recharging {
     async fn start() -> Self {
-        let money = Money::start_recharging(&Banking::default(), TEST_TIMEOUT).await;
-        let process = money.process().await;
-        Self { money, process }
+        Self {
+            money: Money::start().await,
+        }
     }
 
     async fn credit(&self, member: &str, amount: i64) -> String {
         let id = new_request_id();
-        let (status, body) = self
+        let request = self
             .money
-            .post_json(
-                "/money/increase-eda",
-                &change_body(&id, member, &amount.to_string()),
-            )
-            .await;
+            .client()
+            .post(format!("{}/ledger/top-ups/{id}/credit", self.money.service))
+            .header("x-jaypay-service", "wallet-service")
+            .header("content-type", "application/json")
+            .body(json!({"membershipId": member, "amount": amount}).to_string());
+        let (status, body) = self.money.send(request).await;
         assert_eq!(status, reqwest::StatusCode::OK, "{body}");
-        self.money.settle(&self.process).await;
+        assert_eq!(body["status"], "SUCCEEDED", "{body}");
         id
     }
 
@@ -420,84 +418,6 @@ async fn a_notice_that_kafka_is_slow_to_take_holds_no_connection_of_the_database
     let told = told.unwrap();
     assert!(matches!(told, Some(Outcome::Applied { .. })), "{told:?}");
     assert_eq!(told_once_each(&broker).await.len(), 1);
-}
-
-async fn credited_by_the_release_before(
-    recharging: &Recharging,
-    member: &str,
-    amount: i64,
-) -> String {
-    let id = new_request_id();
-    let mut transaction = recharging.money.database.pool().begin().await.unwrap();
-    append(
-        &mut transaction,
-        &Stream::new("wallet", member),
-        Expected::Any,
-        &[NewEvent::new(
-            "wallet-charged-from-bank",
-            &json!({"requestId": id, "amount": amount}),
-        )
-        .unwrap()],
-    )
-    .await
-    .unwrap();
-    outlast::outbox::publish(
-        &mut *transaction,
-        &key_of_the_notices(member),
-        WALLET_RECHARGED,
-        &WalletRecharged {
-            recharging_request_id: id.clone(),
-            membership_id: member.to_owned(),
-            amount,
-            recharged_at: "2026-12-10T00:00:00.000Z".to_owned(),
-            message_id: None,
-        },
-    )
-    .await
-    .unwrap();
-    transaction.commit().await.unwrap();
-    id
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn recharges_credited_by_the_release_before_and_by_this_one_in_turn_are_each_told_once() {
-    let (_kafka, broker) = kafka().await;
-    one_partition_topic(&broker, TOPIC).await;
-    let recharging = Recharging::start().await;
-    let member = recharging.money.member_with_balance(0).await;
-    let mut credited = Vec::new();
-    for amount in [100, 200] {
-        credited.push(credited_by_the_release_before(&recharging, &member, amount).await);
-        credited.push(recharging.credit(&member, amount + 50).await);
-    }
-    recharging.money.new_steps_are_due().await;
-
-    let relay = money_service::wallet_recharges(
-        recharging.money.database.pool().clone(),
-        &broker,
-        &Metrics::default(),
-    );
-    timeout(KAFKA_ANSWERS_WITHIN, async {
-        let mut sent = 0;
-        while sent < 2 {
-            match relay.run_once().await.unwrap() {
-                Some(outlast::outbox::Outcome::Delivered(_)) => sent += 1,
-                _ => sleep(ASK_AGAIN_AFTER).await,
-            }
-        }
-    })
-    .await
-    .expect("Kafka did not take the notices of the release before");
-    recharging.read_to_the_end(&broker).await;
-
-    let mut told: Vec<String> = told_once_each(&broker)
-        .await
-        .iter()
-        .map(|notice| notice["rechargingRequestId"].as_str().unwrap().to_owned())
-        .collect();
-    told.sort();
-    credited.sort();
-    assert_eq!(told, credited);
 }
 
 fn a_lease_of(lease: Duration) -> RunnerConfig {

@@ -26,8 +26,8 @@ CARGO_DENY_VERSION=0.22.2
 CARGO_DENY_SHA256_AARCH64=e35a08517fd126a360361b316af76fbbbb55e608ce765010a9b5a537851b80fd
 CARGO_DENY_SHA256_X86_64=9f831cfb5d03a5093c0810091a7bd3b5e4724a1288cbe5718d8ce8cef2590adf
 JAVA_IMAGE=eclipse-temurin:21.0.9_10-jre@sha256:d45e4719da1774b3abde398867f78a6d9b9afe4265f574f3d54062f6daeb00b3
-TLA_TOOLS_VERSION=v1.8.0
-TLA_TOOLS_SHA256=b6cd3c359d6b9f5ee8af6699fb8e0e87606cbbff644954fbe79fd8f4b68da6f7
+TLA_TOOLS_VERSION=v1.7.4
+TLA_TOOLS_SHA256=936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e88
 ALL_STEPS=(changelog migrations docs english env scripts models terraform actionlint charts dependencies npm frontend backend)
 
 step_changelog() {
@@ -40,7 +40,8 @@ step_migrations() {
 }
 
 step_docs() {
-  python3 scripts/verify/check-docs.py . &&
+  python3 scripts/verify/check-conflict-markers.py . &&
+    python3 scripts/verify/check-docs.py . &&
     python3 scripts/verify/events.py . &&
     python3 scripts/verify/architecture_views.py .
 }
@@ -63,7 +64,7 @@ step_scripts() {
 step_models() {
   local cache jar work
   cache=${INSTALL_CACHE:-$root/build/install}
-  jar=$cache/tla2tools-$TLA_TOOLS_VERSION.jar
+  jar=$cache/tla2tools-$TLA_TOOLS_VERSION-$TLA_TOOLS_SHA256.jar
   work=$root/build/models
   mkdir -p "$cache" || return
   if [ ! -f "$jar" ]; then
@@ -201,6 +202,27 @@ step_render() {
     mkdir -p "$out/cluster" && cp deploy/cluster/*.yaml "$out/cluster/"
 }
 
+kubernetes_schemas() {
+  local out=$1 schemas=$2 kept=${INSTALL_CACHE:-$root/build/install}/kubernetes-schemas-$KUBERNETES_VERSION used schema status attempt
+  mkdir -p "$kept" && scripts/verify/pull-image.sh "$KUBECONFORM_IMAGE" && used=$(mktemp -d "$kept.XXXXXX") || return
+  for attempt in 1 2 3 4 5; do
+    cp -R "$kept/." "$used/" || return
+    status=0
+    docker run --rm --user "$(id -u):$(id -g)" -v "$root/$out:/rendered:ro" -v "$root/$schemas:/schemas:ro" -v "$used:/kept" "$KUBECONFORM_IMAGE" \
+      -strict -summary -cache /kept -kubernetes-version "$KUBERNETES_VERSION" -ignore-filename-pattern '\.json$' -skip CustomResourceDefinition \
+      -schema-location '/schemas/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json' -schema-location default /rendered >"$used.txt" 2>&1 || status=$?
+    for schema in "$used"/*; do
+      [ ! -f "$schema" ] || mv -f "$schema" "$kept/" || return
+    done
+    [ "$status" != 0 ] && [ "$attempt" != 5 ] && grep -q 'failed downloading schema' "$used.txt" || break
+    echo "verify: a schema of Kubernetes was not downloaded, attempt $attempt of 5" >&2
+    sleep $((attempt * 10))
+  done
+  cat "$used.txt"
+  rm -rf "$used" "$used.txt"
+  return "$status"
+}
+
 step_charts() {
   local out=build/charts schemas=build/install/schemas
   rm -rf "$schemas" && step_render &&
@@ -208,10 +230,7 @@ step_charts() {
     python3 scripts/verify/crd-schemas.py "$out/envoy-gateway.json" "$schemas" &&
     python3 scripts/verify/crd-schemas.py "$out/external-secrets.json" "$schemas" &&
     python3 scripts/verify/crd-schemas.py "$out/kyverno-cluster.json" "$schemas" &&
-    scripts/verify/pull-image.sh "$KUBECONFORM_IMAGE" &&
-    docker run --rm -v "$root/$out:/rendered:ro" -v "$root/$schemas:/schemas:ro" "$KUBECONFORM_IMAGE" \
-      -strict -summary -kubernetes-version "$KUBERNETES_VERSION" -ignore-filename-pattern '\.json$' -skip CustomResourceDefinition \
-      -schema-location default -schema-location '/schemas/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json' /rendered &&
+    kubernetes_schemas "$out" "$schemas" &&
     python3 scripts/verify/check-deploy.py . "$out" &&
     python3 scripts/verify/check-collector-logs.py . "$out" &&
     scripts/verify/pull-image.sh "$ARGOCD_IMAGE" &&

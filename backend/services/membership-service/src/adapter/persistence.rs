@@ -331,13 +331,6 @@ impl Members for PgMembers {
             .await
     }
 
-    async fn merchants(&self) -> Result<Vec<Membership>, StoreFailed> {
-        self.members(sqlx::query_as(select_where!(
-            "is_corp AND is_valid ORDER BY name, membership_id"
-        )))
-        .await
-    }
-
     async fn merchants_named(
         &self,
         name: Option<&str>,

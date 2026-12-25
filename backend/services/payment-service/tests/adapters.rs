@@ -153,11 +153,11 @@ async fn reads_the_registered_account_from_the_banking_service() {
 
     assert_eq!(
         banking.registered_account(&member("9")).await.unwrap(),
-        AccountOnFile::Valid(account_at("jaybank", "123-456-789"))
+        AccountOnFile::Valid(account_at("jaybank", "123-456-789"), Some(3))
     );
     assert_eq!(
         banking.registered_account(&member("12")).await.unwrap(),
-        AccountOnFile::Valid(account_at("", "777"))
+        AccountOnFile::Valid(account_at("", "777"), None)
     );
 }
 

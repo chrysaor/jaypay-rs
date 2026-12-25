@@ -102,12 +102,8 @@ impl Stack {
             request_timeout: Duration::from_secs(5),
             timing: TopUpTiming::default(),
             deadline_attempts: 10,
-            top_ups_open: true,
-            copy_old_top_ups_every: wallet_service::COPY_OLD_TOP_UPS_EVERY,
             approval: Tiers::new(100_000, 1_000_000, 10_000_000).unwrap(),
             approval_waits_at_most: Duration::from_secs(3600),
-            compare_the_handover_every: Duration::from_secs(3600),
-            confirm_a_difference_after: Duration::ZERO,
             ledger_pass: AT_ONCE,
         };
         let (flow, _waiting) = FlowEvents::waiting();

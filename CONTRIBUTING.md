@@ -193,7 +193,7 @@ The first `make up` writes `infra/docker/.env` with random secrets. `make smoke`
 
 ### Before a push and while CI runs
 
-CI runs every step on every pull request, the backend tests in seven jobs, whatever files the pull request changes. Each of them restores the Cargo registry and the build of its part that the last run on `develop` saved, see decision 0153. The tests of money-service run in four shares balanced by the measured time of each test binary, see [docs/testing.md](docs/testing.md#what-the-test-files-share) and decision 0199. `scripts/verify/ci_workflow.py` fails when the backend or the frontend job runs only for some changes. The self-test keeps its own filter. Before a push, run:
+CI runs every step on every pull request, the backend tests in eight jobs, whatever files the pull request changes. Each of them restores the Cargo registry and the build of its part that the last run on `develop` saved, see decision 0153. The tests of money-service run in four shares and those of payment-service in two, balanced by the measured time of each test binary, see [docs/testing.md](docs/testing.md#what-the-test-files-share) and decisions 0199 and 0240. `scripts/verify/ci_workflow.py` fails when the backend or the frontend job runs only for some changes. The self-test keeps its own filter. Before a push, run:
 
 - the affected scope: `make verify STEPS=backend` and the steps that check what changed, such as `docs`, `frontend` or `charts`;
 - a new test five times when it waits on a processor, Kafka, a scheduler or polling;
@@ -202,7 +202,7 @@ CI runs every step on every pull request, the backend tests in seven jobs, whate
 
 Then open the pull request as a draft, which CI checks and Codex does not review, and work on something else while CI runs. When a check fails, reproduce the step or the test that failed locally, fix it, run that part again, or everything when the fix is wide, and push. Once every check passes, mark the pull request ready. See [decision 0151](docs/decisions/archive/0.19.0/0151-ci-runs-the-whole-gate-on-every-pull-request-and-an-agent-runs-the-affected-scope.md).
 
-The `docs` step also checks `docs/architecture/`: the eight views and their index exist in English, in `ko/` and in `ja/`, a view has its five sections, a translation names the same states in its assessment and links to the same files as the English view, and every link leads to a file. It cannot tell whether a translation says the same as the original. A PR that changes what a view describes changes the view and both translations, see [decision 0134](docs/decisions/archive/0.19.0/0134-the-architecture-is-eight-views-of-five-sections-in-three-languages.md). The `english` step leaves out `docs/architecture/ko/` and nothing else.
+The `docs` step fails on a conflict marker that a merge left in any file. It also checks `docs/architecture/`: the eight views and their index exist in English, in `ko/` and in `ja/`, a view has its five sections, a translation names the same states in its assessment and links to the same files as the English view, and every link leads to a file. It cannot tell whether a translation says the same as the original. A PR that changes what a view describes changes the view and both translations, see [decision 0134](docs/decisions/archive/0.19.0/0134-the-architecture-is-eight-views-of-five-sections-in-three-languages.md). The `english` step leaves out `docs/architecture/ko/` and nothing else.
 
 ## Service images
 

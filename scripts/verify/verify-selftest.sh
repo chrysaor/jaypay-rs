@@ -253,6 +253,18 @@ dir=$(copy_repo images-built)
 rm -rf "$dir/backend/services/money-query-service"
 expect docs fail "$dir" "money-query-service is built in this repository"
 
+dir=$(copy_repo conflict-markers)
+marker() { printf "$1%.0s" 1 2 3 4 5 6 7; }
+for sign in '<' '|' '>'; do
+  printf '%s HEAD\n' "$(marker "$sign")" >"$dir/docs/planted-conflict.md"
+  expect docs fail "$dir" "docs/planted-conflict.md:1: a conflict marker that a merge left"
+done
+printf 'A title\n=======\n' >"$dir/docs/planted-conflict.md"
+expect docs pass "$dir"
+rm "$dir/docs/planted-conflict.md"
+printf 'fn main() {}\n%s develop\n' "$(marker '>')" >"$dir/backend/planted_conflict.rs"
+expect docs fail "$dir" "backend/planted_conflict.rs:2: a conflict marker that a merge left"
+
 dir=$(copy_repo english)
 printf '\xed\x95\x9c\xea\xb8\x80\n' >"$dir/docs/planted-hangul.md"
 expect english fail "$dir" planted-hangul.md
@@ -263,6 +275,18 @@ expect english pass "$dir" ""
 dir=$(copy_repo english-japanese-view)
 printf '\xed\x95\x9c\xea\xb8\x80\n' >>"$dir/docs/architecture/ja/system.md"
 expect english fail "$dir" "docs/architecture/ja/system.md"
+
+dir=$(copy_repo english-agent)
+mkdir -p "$dir/agent/docs/guides"
+printf '\xed\x95\x9c\xea\xb8\x80\n' >"$dir/agent/docs/guides/example.ko.md"
+expect english pass "$dir" ""
+cp "$dir/agent/docs/guides/example.ko.md" "$dir/agent/docs/guides/example.ko.rs"
+expect english fail "$dir" "agent/docs/guides/example.ko.rs"
+mv "$dir/agent/docs/guides/example.ko.rs" "$dir/agent/docs/guides/example.ja.md"
+expect english fail "$dir" "agent/docs/guides/example.ja.md"
+
+mv "$dir/agent/docs/guides/example.ja.md" "$dir/agent/example.ko.md"
+expect english fail "$dir" "agent/example.ko.md"
 
 dir=$(copy_repo english-jamo)
 printf '\xe3\x85\x8e\xe3\x85\x8f\n' >"$dir/docs/planted-jamo.md"
@@ -398,6 +422,15 @@ expect env fail "$dir" DOCKER_HOST_IP
 dir=$(copy_repo env-site)
 perl -0pi -e 's/(\n  frontend-web:\n(?:    .*\n)*?    image: jaypay\/frontend-web\n)/$1    environment:\n      ZOOKEEPER_CONNECT: zookeeper:2181\n/' "$dir/infra/docker/compose.yaml"
 expect env fail "$dir" ZOOKEEPER_CONNECT
+
+dir=$(copy_repo env-watched-days-compose)
+perl -pi -e 's/CASH_STATEMENT_WATCHED_DAYS: "5"/CASH_STATEMENT_WATCHED_DAYS: "4"/' "$dir/infra/docker/compose.yaml"
+expect env fail "$dir" "compose.yaml: CASH_STATEMENT_WATCHED_DAYS of money-service is 4 but BANKING_STATEMENT_RECHECK_DAYS of banking-service is 5"
+
+dir=$(copy_repo env-watched-days-prod)
+perl -ni -e 'print unless /BANKING_STATEMENT_RECHECK_DAYS/' "$dir/deploy/envs/prod/service/banking-service.yaml"
+perl -pi -e 's/CASH_STATEMENT_WATCHED_DAYS: "5"/CASH_STATEMENT_WATCHED_DAYS: "7"/' "$dir/deploy/envs/prod/service/money-service.yaml"
+expect env fail "$dir" "deploy/envs/prod: CASH_STATEMENT_WATCHED_DAYS of money-service is 7 but BANKING_STATEMENT_RECHECK_DAYS of banking-service is 5"
 
 dir=$(copy_repo scripts-seed)
 printf '\n\nclass PlantedTest(unittest.TestCase):\n    def test_planted(self):\n        self.fail("planted")\n' >>"$dir/scripts/stack/test_seed.py"

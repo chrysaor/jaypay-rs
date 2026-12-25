@@ -25,7 +25,6 @@ use tokio::time::sleep;
 
 use crate::adapter::{
     banking::BankingService,
-    comparison::{ComparisonGauges, Handover},
     entries::{LedgerEntryRecords, TOPIC},
     flow::Flow,
     ledger::Ledger,
@@ -33,7 +32,7 @@ use crate::adapter::{
     ledger_pass::{LOOK_FOR_THE_PASS_EVERY, LedgerPass, PassGauges, PassTiming},
     membership::MembershipService,
     money::MoneyService,
-    old_top_ups::OldTopUps,
+    retirement::Retirement,
     reviews::{ReviewCarry, ReviewGauges, Reviews},
     staff_routes::{ReviewApprovals, Staff},
     top_up::{Calls, Facts, INBOX_CONSUMER, TopUp, TopUpTiming},
@@ -49,9 +48,6 @@ pub const SWEEP_EVERY: Duration = Duration::from_secs(30);
 pub const DEADLINE_ATTEMPTS: u32 = 10;
 pub const STEPS_AT_ONCE: usize = 16;
 pub const WATCH_EVERY: Duration = Duration::from_secs(30);
-pub const COPY_OLD_TOP_UPS_EVERY: Duration = Duration::from_secs(5 * 60);
-pub const COMPARE_THE_HANDOVER_EVERY: Duration = Duration::from_secs(60 * 60);
-pub const CONFIRM_A_DIFFERENCE_AFTER: Duration = Duration::from_secs(5);
 pub const LOOK_FOR_UNOWNED_TOP_UPS_EVERY: Duration = Duration::from_secs(5 * 60);
 pub const APPROVAL_WAITS_AT_MOST_SECONDS: u32 = 7 * 24 * 60 * 60;
 
@@ -63,12 +59,8 @@ pub struct Settings {
     pub request_timeout: Duration,
     pub timing: TopUpTiming,
     pub deadline_attempts: u32,
-    pub top_ups_open: bool,
-    pub copy_old_top_ups_every: Duration,
     pub approval: Tiers,
     pub approval_waits_at_most: Duration,
-    pub compare_the_handover_every: Duration,
-    pub confirm_a_difference_after: Duration,
     pub ledger_pass: PassTiming,
 }
 
@@ -81,10 +73,6 @@ impl Settings {
             request_timeout: REQUEST_TIMEOUT,
             timing: TopUpTiming::default(),
             deadline_attempts: DEADLINE_ATTEMPTS,
-            top_ups_open: config::switch("WALLET_TOP_UPS_OPEN")?,
-            copy_old_top_ups_every: COPY_OLD_TOP_UPS_EVERY,
-            compare_the_handover_every: COMPARE_THE_HANDOVER_EVERY,
-            confirm_a_difference_after: CONFIRM_A_DIFFERENCE_AFTER,
             ledger_pass: PassTiming::default(),
             approval: config::approval_tiers()?,
             approval_waits_at_most: Duration::from_secs(u64::from(config::count_or(
@@ -182,11 +170,6 @@ pub fn running(
             async move { deadlines.run(pending()).await }
         },
     );
-    let old = old_top_ups(database.pool().clone(), settings, metrics.clone())?;
-    let every = settings.copy_old_top_ups_every;
-    workers.start("copy-old-top-ups", RESTART_AFTER, move || {
-        old.clone().copy_every(every)
-    });
     let staff = staff(database.pool().clone(), settings, &metrics)?;
     let (gauges, watched) = (ReviewGauges::new(&metrics), database.pool().clone());
     workers.start("watch-top-up-reviews", RESTART_AFTER, move || {
@@ -195,11 +178,6 @@ pub fn running(
     let reviews = staff.reviews.clone();
     workers.start("look-for-unowned-top-ups", RESTART_AFTER, move || {
         look_for_unowned_top_ups_every(reviews.clone(), LOOK_FOR_UNOWNED_TOP_UPS_EVERY)
-    });
-    let (handover, compared) = (staff.handover.clone(), ComparisonGauges::new(&metrics));
-    let every = settings.compare_the_handover_every;
-    workers.start("compare-the-handover", RESTART_AFTER, move || {
-        handover.clone().compare_every(every, compared.clone())
     });
     let approvals = staff.approvals.clone();
     workers.start("approvals", RESTART_AFTER, move || {
@@ -231,7 +209,6 @@ pub fn staff(
         MoneyService::new(client.clone(), settings.money.clone()),
     ));
     let findings = LedgerFindings::new(pool.clone());
-    let handed_over = pool.clone();
     let approvals: Arc<ReviewApprovals> = Arc::new(Approvals {
         book: ApprovalBook::new(pool),
         carry: Arc::new(ReviewCarry {
@@ -245,13 +222,7 @@ pub fn staff(
         findings,
         approvals,
         tiers: settings.approval,
-        alone: HttpAloneBook::new(client.clone(), settings.money.clone()),
-        handover: Handover::new(
-            handed_over,
-            Ledger::new(client.clone(), settings.money.clone()),
-            MoneyService::new(client, settings.money.clone()),
-            settings.confirm_a_difference_after,
-        ),
+        alone: HttpAloneBook::new(client, settings.money.clone()),
     })
 }
 
@@ -278,13 +249,13 @@ pub fn ledger_pass(
     ))
 }
 
-pub fn old_top_ups(
+pub fn retirement(
     pool: PgPool,
     settings: &Settings,
     metrics: Metrics,
-) -> Result<OldTopUps, reqwest::Error> {
+) -> Result<Retirement, reqwest::Error> {
     let client = HttpClient::new(NAME, metrics, settings.request_timeout)?;
-    Ok(OldTopUps::new(
+    Ok(Retirement::new(
         pool,
         MoneyService::new(client, settings.money.clone()),
     ))
@@ -319,16 +290,16 @@ fn served(
         )),
     );
     let top_ups = TopUps {
-        open: settings.top_ups_open,
         pool: database.pool().clone(),
         saga: TopUp::new(settings.timing),
         flow: Flow::new(flow),
         steps,
         banking: BankingService::new(client.clone(), settings.banking.clone()),
-        old: OldTopUps::new(
+        retirement: Retirement::new(
             database.pool().clone(),
-            MoneyService::new(client, settings.money.clone()),
+            MoneyService::new(client.clone(), settings.money.clone()),
         ),
+        money: MoneyService::new(client, settings.money.clone()),
     };
     Ok(App::with_database(
         web::routes(Arc::new(top_ups))

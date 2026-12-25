@@ -9,10 +9,7 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::{
-    application::{
-        Applied, ClosedBy, Closing, Evidence, NoAddress, RegionTotals, StoreFailed, Waiting,
-        WaitingList,
-    },
+    application::{ClosedBy, Closing, NoAddress, RegionTotals, StoreFailed, Waiting, WaitingList},
     domain::Recharge,
 };
 
@@ -292,54 +289,6 @@ impl RegionTotals for PgRegionTotals {
         } else {
             Closing::Unknown
         })
-    }
-
-    async fn evidence_of(&self, message_id: Uuid) -> Result<Evidence, StoreFailed> {
-        let mut connection = self.database.acquire().await.map_err(failed)?;
-        let mut transaction = connection.begin().await.map_err(failed)?;
-        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-            .execute(&mut *transaction)
-            .await
-            .map_err(failed)?;
-        let received: Option<OffsetDateTime> = sqlx::query_scalar(
-            "SELECT received_at FROM outlast_inbox WHERE consumer = $1 AND message_id = $2",
-        )
-        .bind(INBOX_CONSUMER)
-        .bind(message_id)
-        .fetch_optional(&mut *transaction)
-        .await
-        .map_err(failed)?;
-        type Kept = (Option<String>, Option<String>, Option<String>);
-        let kept: Option<Kept> = sqlx::query_as(
-            "SELECT added_to, closed_code, closed_reference FROM recharge_waiting_for_address \
-             WHERE message_id = $1",
-        )
-        .bind(message_id)
-        .fetch_optional(&mut *transaction)
-        .await
-        .map_err(failed)?;
-        let parked: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM kafka_parked_record WHERE consumer_group = $1 \
-             AND ended_at IS NULL AND position(convert_to($2, 'UTF8') IN coalesce(record_value, ''::bytea)) > 0)",
-        )
-        .bind(INBOX_CONSUMER)
-        .bind(message_id.to_string())
-        .fetch_one(&mut *transaction)
-        .await
-        .map_err(failed)?;
-        transaction.commit().await.map_err(failed)?;
-        let applied = match (kept, received) {
-            (Some((Some(added_to), _, _)), _) => Applied::WaitingApplied { added_to },
-            (Some((None, Some(code), reference)), received) => Applied::Closed {
-                code,
-                reference,
-                corroborated: received.is_some(),
-            },
-            (Some((None, None, _)), _) => Applied::Waiting,
-            (None, Some(at)) => Applied::Applied { at },
-            (None, None) => Applied::Unknown,
-        };
-        Ok(Evidence { applied, parked })
     }
 
     async fn total_at(&self, address: &str) -> Result<i64, StoreFailed> {

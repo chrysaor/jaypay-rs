@@ -35,7 +35,7 @@ fn settlement(outcome: &str) -> Value {
 async fn open_items(money: &Money) -> Vec<Value> {
     let (status, listed) = money.get(LIST).await;
     assert_eq!(status, StatusCode::OK, "{listed}");
-    listed.as_array().unwrap().clone()
+    listed["directTopUps"].as_array().unwrap().clone()
 }
 
 async fn settle(money: &Money, staff: &str, item: &Value, outcome: &str) -> (StatusCode, Value) {
@@ -97,7 +97,7 @@ async fn a_direct_top_up_is_an_open_item_with_its_member_and_its_age_until_it_is
     assert_eq!(listed[0]["amount"], 700, "{listed:?}");
     assert!(listed[0]["ageSeconds"].as_i64().unwrap() >= 0, "{listed:?}");
     assert!(listed[0]["openedAt"].is_string(), "{listed:?}");
-    assert_eq!(none_that_old, json!([]));
+    assert_eq!(none_that_old["directTopUps"], json!([]));
     assert_eq!(before, (0, 0, 700, 0));
     assert_eq!(first, StatusCode::OK, "{settled}");
     assert_eq!(settled["outcome"], "RECEIVED_BY_THE_BANK", "{settled}");

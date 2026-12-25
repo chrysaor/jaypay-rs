@@ -29,6 +29,8 @@ found = 0
 for folder, dirs, files in os.walk(root):
     dirs[:] = [d for d in dirs if d not in SKIPPED_DIRS and os.path.relpath(os.path.join(folder, d), root) not in KOREAN_DIRS]
     for name in files:
+        if name.endswith(".ko.md") and os.path.relpath(folder, root).startswith(os.path.join("agent", "docs", "")):
+            continue
         path = os.path.join(folder, name)
         try:
             with open(path, "rb") as handle:

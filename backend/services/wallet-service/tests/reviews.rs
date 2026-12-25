@@ -293,12 +293,8 @@ impl Stack {
             request_timeout: Duration::from_secs(5),
             timing: TopUpTiming::default(),
             deadline_attempts: 10,
-            top_ups_open: true,
-            copy_old_top_ups_every: wallet_service::COPY_OLD_TOP_UPS_EVERY,
             approval: Tiers::new(ALONE_UP_TO, 1_000_000, 10_000_000).unwrap(),
             approval_waits_at_most: Duration::from_secs(3600),
-            compare_the_handover_every: std::time::Duration::from_secs(60 * 60),
-            confirm_a_difference_after: std::time::Duration::ZERO,
             ledger_pass: wallet_service::adapter::ledger_pass::PassTiming::default(),
         };
         let pool = database.pool().clone();

@@ -165,7 +165,7 @@ impl Waiting {
             )
             .await;
         assert_eq!(status, StatusCode::OK, "{body}");
-        body.as_array().unwrap().clone()
+        body["reviews"].as_array().unwrap().clone()
     }
 
     async fn act_as(&self, action: &str, staff: Option<&str>, body: Value) -> (StatusCode, Value) {

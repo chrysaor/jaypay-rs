@@ -10,8 +10,6 @@ use crate::domain::{
     ReviewOutcome, ReviewReason, Settles, Status, Step, Voiding,
 };
 
-pub const HISTORY_SIZE: i64 = 50;
-
 #[derive(Debug, PartialEq, Eq)]
 pub struct StoreFailed;
 
@@ -311,19 +309,12 @@ pub trait RemittanceUseCases: Send + Sync + 'static {
         requested: NewRemittance,
     ) -> impl Future<Output = Result<Remittance, RemittanceRefused>> + Send;
 
-    fn history(
-        &self,
-        membership_id: &MembershipId,
-    ) -> impl Future<Output = Result<Vec<Remittance>, StoreFailed>> + Send;
-
     fn history_page(
         &self,
         membership_id: &MembershipId,
         before: Option<(OffsetDateTime, Uuid)>,
         limit: i64,
     ) -> impl Future<Output = Result<Vec<Remittance>, StoreFailed>> + Send;
-
-    fn reviews(&self) -> impl Future<Output = Result<Vec<Review>, StoreFailed>> + Send;
 
     fn review_page(
         &self,
@@ -938,12 +929,6 @@ where
         self.request_once(requested).await
     }
 
-    async fn history(&self, membership_id: &MembershipId) -> Result<Vec<Remittance>, StoreFailed> {
-        self.remittances
-            .sent_or_received_by(membership_id, None, HISTORY_SIZE)
-            .await
-    }
-
     async fn history_page(
         &self,
         membership_id: &MembershipId,
@@ -953,10 +938,6 @@ where
         self.remittances
             .sent_or_received_by(membership_id, before, limit)
             .await
-    }
-
-    async fn reviews(&self) -> Result<Vec<Review>, StoreFailed> {
-        self.remittances.reviews(self.sweep).await
     }
 
     async fn review_page(

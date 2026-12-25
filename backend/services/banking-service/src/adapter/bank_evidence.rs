@@ -1,10 +1,26 @@
 use jaypay_common::database::Database;
+use time::OffsetDateTime;
 
 use super::payout_attempt::Attempt;
-use crate::domain::BankLookup;
+use crate::domain::{BankLookup, well_formed_request_id};
 
 pub async fn observe(
     database: &Database,
+    attempt: &Attempt<'_>,
+    answer: Option<&BankLookup>,
+) -> Result<bool, sqlx::Error> {
+    let mut tx = database.begin().await?;
+    let recorded = observe_in(&mut tx, attempt, answer).await?;
+    if recorded {
+        tx.commit().await?;
+    } else {
+        tx.rollback().await?;
+    }
+    Ok(recorded)
+}
+
+pub(super) async fn observe_in(
+    db: &mut sqlx::PgConnection,
     attempt: &Attempt<'_>,
     answer: Option<&BankLookup>,
 ) -> Result<bool, sqlx::Error> {
@@ -14,12 +30,13 @@ pub async fn observe(
         }
         _ => None,
     };
+    let answer = answer.map_or("NO_ANSWER", BankLookup::name);
     let inserted = sqlx::query(
         "INSERT INTO bank_evidence (attempt_key, answer, refusal_code)
          SELECT attempt_key, $7, $8 FROM payout_attempt
          WHERE payment_id = $1 AND attempt_key = $2 AND merchant_id = $3
            AND account_id = $4 AND amount = $5 AND currency = $6
-           AND NOT EXISTS (SELECT 1 FROM bank_transfer WHERE request_id = $2)",
+           AND NOT EXISTS (SELECT 1 FROM bank_transfer WHERE request_id = $2) FOR UPDATE",
     )
     .bind(attempt.payment_id)
     .bind(attempt.attempt_key)
@@ -27,11 +44,56 @@ pub async fn observe(
     .bind(attempt.account_id)
     .bind(attempt.amount)
     .bind(attempt.currency)
-    .bind(answer.map_or("NO_ANSWER", BankLookup::name))
+    .bind(answer)
     .bind(refusal_code)
-    .execute(database.pool())
+    .execute(&mut *db)
     .await?;
-    Ok(inserted.rows_affected() == 1)
+    if inserted.rows_affected() != 1 {
+        return Ok(false);
+    }
+    if answer == "LANDED" {
+        sqlx::query(
+            "INSERT INTO payout_movement_delivery (attempt_key) VALUES ($1)
+             ON CONFLICT (attempt_key) DO NOTHING",
+        )
+        .bind(attempt.attempt_key)
+        .execute(&mut *db)
+        .await?;
+        let pinned: Option<i64> = sqlx::query_scalar(
+            "SELECT transaction_number FROM payout_movement_delivery
+             WHERE attempt_key = $1 AND state <> 'HELD' AND transaction_number IS NOT NULL
+             FOR UPDATE",
+        )
+        .bind(attempt.attempt_key)
+        .fetch_optional(&mut *db)
+        .await?;
+        if let Some(number) = pinned
+            && !matches!(
+                movement_in(db, attempt, crate::COMPANY_BANK_ACCOUNT_NUMBER).await?,
+                Some(proof) if proof.transaction_number() == number
+            )
+        {
+            hold_delivery(db, attempt.attempt_key).await?;
+        }
+    } else if matches!(answer, "CANCELLED" | "REFUSED" | "REFUSED_BUT_MOVED") {
+        hold_delivery(db, attempt.attempt_key).await?;
+    }
+    Ok(true)
+}
+
+pub(super) async fn hold_delivery(
+    db: &mut sqlx::PgConnection,
+    key: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE payout_movement_delivery SET state = 'HELD',
+            hold_queued_at = statement_timestamp(), due_at = statement_timestamp()
+         WHERE attempt_key = $1 AND state <> 'HELD'",
+    )
+    .bind(key)
+    .execute(db)
+    .await?;
+    Ok(())
 }
 
 pub struct Cancellation<'a> {
@@ -63,6 +125,7 @@ pub async fn prove_cancellation<'a>(
          JOIN pretend_bank_received_transfer r ON r.request_id = a.attempt_key
          WHERE a.payment_id = $1 AND a.attempt_key = $2 AND a.merchant_id = $3
            AND a.account_id = $4 AND a.amount = $5 AND a.currency = $6
+           AND NOT EXISTS (SELECT 1 FROM payout_evidence_case WHERE attempt_key = a.attempt_key)
            AND b.membership_id = a.merchant_id::text AND b.bank_account_number = r.to_account
            AND r.from_account = $7 AND r.amount = a.amount AND r.transaction_number > 0
            AND r.bank_decision = 'ACCEPTED' AND r.cancelled AND NOT r.money_moved
@@ -143,12 +206,104 @@ pub async fn inspect_movement<'a>(
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         .execute(&mut *tx)
         .await?;
-    let movement = movement_in(&mut tx, attempt, company_account).await?;
-    let evidence = if let Some(movement) = movement {
-        MovementEvidence::Proven(movement)
-    } else {
-        let held: Option<String> = sqlx::query_scalar(
-            "SELECT CASE
+    let evidence = inspect_in(&mut tx, attempt, company_account).await?;
+    tx.commit().await?;
+    Ok(evidence)
+}
+
+pub struct EvidenceCase<'a> {
+    attempt: &'a Attempt<'a>,
+}
+
+impl EvidenceCase<'_> {
+    pub fn attempt(&self) -> &Attempt<'_> {
+        self.attempt
+    }
+}
+
+pub async fn evidence_case<'a>(
+    database: &Database,
+    attempt: &'a Attempt<'a>,
+) -> Result<Option<EvidenceCase<'a>>, sqlx::Error> {
+    let recorded: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM payout_attempt a
+         JOIN payout_evidence_case c USING (attempt_key)
+         WHERE a.payment_id = $1 AND a.attempt_key = $2 AND a.merchant_id = $3
+           AND a.account_id = $4 AND a.amount = $5 AND a.currency = $6)",
+    )
+    .bind(attempt.payment_id)
+    .bind(attempt.attempt_key)
+    .bind(attempt.merchant_id)
+    .bind(attempt.account_id)
+    .bind(attempt.amount)
+    .bind(attempt.currency)
+    .fetch_one(database.pool())
+    .await?;
+    Ok(recorded.then_some(EvidenceCase { attempt }))
+}
+
+pub async fn open_evidence_case(
+    database: &Database,
+    attempt: &Attempt<'_>,
+    company_account: &str,
+    assignee: &str,
+    review_at: OffsetDateTime,
+) -> Result<bool, sqlx::Error> {
+    if company_account.trim().is_empty() || !well_formed_request_id(assignee) {
+        return Ok(false);
+    }
+    let open = || open_case_once(database, attempt, company_account, assignee, review_at);
+    match open().await {
+        Err(sqlx::Error::Database(error)) if error.code().as_deref() == Some("40001") => {
+            open().await
+        }
+        result => result,
+    }
+}
+
+async fn open_case_once(
+    database: &Database,
+    attempt: &Attempt<'_>,
+    company_account: &str,
+    assignee: &str,
+    review_at: OffsetDateTime,
+) -> Result<bool, sqlx::Error> {
+    let mut tx = database.begin().await?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+        .execute(&mut *tx)
+        .await?;
+    let reason = match inspect_in(&mut tx, attempt, company_account).await? {
+        MovementEvidence::Held(MovementHold::Multiple) => "MULTIPLE",
+        MovementEvidence::Held(MovementHold::Contradictory) => "CONTRADICTORY",
+        MovementEvidence::Absent | MovementEvidence::Proven(_) => return Ok(false),
+    };
+    let inserted = sqlx::query(
+        "INSERT INTO payout_evidence_case (attempt_key, initial_reason, assignee, review_at)
+         SELECT $1, $2, $3, $4::timestamptz WHERE $4 > statement_timestamp()
+         ON CONFLICT (attempt_key) DO NOTHING",
+    )
+    .bind(attempt.attempt_key)
+    .bind(reason)
+    .bind(assignee)
+    .bind(review_at)
+    .execute(&mut *tx)
+    .await?;
+    hold_delivery(&mut tx, attempt.attempt_key).await?;
+    tx.commit().await?;
+    Ok(inserted.rows_affected() == 1)
+}
+
+pub(super) async fn inspect_in<'a>(
+    db: &mut sqlx::PgConnection,
+    attempt: &'a Attempt<'a>,
+    company_account: &str,
+) -> Result<MovementEvidence<'a>, sqlx::Error> {
+    let movement = movement_in(db, attempt, company_account).await?;
+    if let Some(movement) = movement {
+        return Ok(MovementEvidence::Proven(movement));
+    }
+    let held: Option<String> = sqlx::query_scalar(
+            "SELECT coalesce((SELECT initial_reason FROM payout_evidence_case WHERE attempt_key = $2), CASE
                WHEN (SELECT count(DISTINCT transaction_number)
                      FROM bank_statement_line_in_force WHERE request_id = $2) > 1
                  THEN 'MULTIPLE'
@@ -161,18 +316,19 @@ pub async fn inspect_movement<'a>(
                  OR (EXISTS (SELECT 1 FROM pretend_bank_received_transfer
                              WHERE request_id = $2 AND money_moved)
                      AND EXISTS (SELECT 1 FROM bank_evidence WHERE attempt_key = $2
-                                 AND answer IN ('CANCELLED', 'REFUSED', 'REFUSED_BUT_MOVED',
-                                                'NEVER_RECEIVED')))
+                                 AND answer IN ('CANCELLED', 'REFUSED', 'REFUSED_BUT_MOVED')))
                  OR (EXISTS (SELECT 1 FROM bank_evidence
                              WHERE attempt_key = $2 AND answer = 'LANDED')
                      AND EXISTS (SELECT 1 FROM pretend_bank_received_transfer
                                  WHERE request_id = $2 AND money_moved))
                  OR EXISTS (SELECT 1 FROM bank_transfer WHERE request_id = $2)
                  THEN 'CONTRADICTORY'
-             END
+             END)
              FROM payout_attempt
              WHERE payment_id = $1 AND attempt_key = $2 AND merchant_id = $3
-               AND account_id = $4 AND amount = $5 AND currency = $6",
+               AND account_id = $4 AND amount = $5 AND currency = $6
+               AND NOT EXISTS (SELECT 1 FROM pretend_bank_received_transfer
+                               WHERE request_id = $2 AND from_account <> $7)",
         )
         .bind(attempt.payment_id)
         .bind(attempt.attempt_key)
@@ -180,17 +336,15 @@ pub async fn inspect_movement<'a>(
         .bind(attempt.account_id)
         .bind(attempt.amount)
         .bind(attempt.currency)
-        .fetch_optional(&mut *tx)
+        .bind(company_account)
+        .fetch_optional(db)
         .await?
         .flatten();
-        match held.as_deref() {
-            Some("MULTIPLE") => MovementEvidence::Held(MovementHold::Multiple),
-            Some(_) => MovementEvidence::Held(MovementHold::Contradictory),
-            None => MovementEvidence::Absent,
-        }
-    };
-    tx.commit().await?;
-    Ok(evidence)
+    Ok(match held.as_deref() {
+        Some("MULTIPLE") => MovementEvidence::Held(MovementHold::Multiple),
+        Some(_) => MovementEvidence::Held(MovementHold::Contradictory),
+        None => MovementEvidence::Absent,
+    })
 }
 
 async fn movement_in<'a>(
@@ -204,6 +358,7 @@ async fn movement_in<'a>(
          JOIN pretend_bank_received_transfer r ON r.request_id = a.attempt_key
          WHERE a.payment_id = $1 AND a.attempt_key = $2 AND a.merchant_id = $3
            AND a.account_id = $4 AND a.amount = $5 AND a.currency = $6
+           AND NOT EXISTS (SELECT 1 FROM payout_evidence_case WHERE attempt_key = a.attempt_key)
            AND b.membership_id = a.merchant_id::text AND b.bank_account_number = r.to_account
            AND r.from_account = $7 AND r.from_account <> r.to_account
            AND r.amount = a.amount AND r.transaction_number > 0
@@ -273,7 +428,17 @@ pub async fn prove_return<'a>(
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         .execute(&mut *tx)
         .await?;
-    let Some(original) = movement_in(&mut tx, attempt, company_account).await? else {
+    let proof = return_in(&mut tx, attempt, company_account).await?;
+    tx.commit().await?;
+    Ok(proof)
+}
+
+pub(super) async fn return_in<'a>(
+    db: &mut sqlx::PgConnection,
+    attempt: &'a Attempt<'a>,
+    company_account: &str,
+) -> Result<Option<Return<'a>>, sqlx::Error> {
+    let Some(original) = movement_in(db, attempt, company_account).await? else {
         return Ok(None);
     };
     let number = sqlx::query_scalar(
@@ -307,9 +472,8 @@ pub async fn prove_return<'a>(
     )
     .bind(original.transaction_number)
     .bind(super::bank::BUSINESS_DAY_ZONE)
-    .fetch_optional(&mut *tx)
+    .fetch_optional(db)
     .await?;
-    tx.commit().await?;
     Ok(number.map(|return_number| Return {
         original,
         return_number,

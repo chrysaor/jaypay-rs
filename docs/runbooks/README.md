@@ -9,6 +9,7 @@ What an operator does, one page per subject. [../alerts.md](../alerts.md) says w
 | [settlement.md](settlement.md) | How a settlement run pays the merchants out, and what to do with a payout that did not end |
 | [payout-stop.md](payout-stop.md) | Payouts are stopped, or have to be stopped or let go again |
 | [payout-authority-cutover.md](payout-authority-cutover.md) | An environment is upgraded to 0.22.0, or payment-service ended with `NOT_HANDED_OVER` or `HANDOVER_NOT_ENDED` |
+| [wallet-top-ups.md](wallet-top-ups.md#before-the-upgrade-to-0220) | An environment is upgraded to 0.22.0, or money-service ended with `OLD_TOP_UPS_NOT_RETIRED` or `OLD_TOP_UP_WORK_AFTER_THE_RETIREMENT` |
 | [payout-sender-cutover.md](payout-sender-cutover.md) | Rehearse sender cutover and rollback with payouts stopped |
 | [payout-control-incarnation.md](payout-control-incarnation.md) | The database of money-service was restored, or payment-service and money-service disagree about the payout control, `PayoutAuthorityWithoutEnforcement` |
 | [merchant-reconciliation.md](merchant-reconciliation.md) | The books of a merchant and the ledger disagree, and the merchant is held |
@@ -16,8 +17,8 @@ What an operator does, one page per subject. [../alerts.md](../alerts.md) says w
 | [revgate.md](revgate.md) | Check revision comparisons with synthetic traces and counter snapshots |
 | [refund-controls.md](refund-controls.md) | A refund waits for approval, the limits of the refunds of a merchant change, or payment-service logs `REFUND_SENT_BEFORE_THE_TURN` |
 | [ledger-reconciliation.md](ledger-reconciliation.md) | The reconciliation of the ledger does not complete or minutes are not claimed, `LedgerNotReconciled`, `LedgerReconciliationSlotsMissed` |
-| [bank-balance-checkpoint.md](bank-balance-checkpoint.md) | The checkpoint of the bank balance is not trusted or its repair does not move, `BankBalanceCheckpointMismatch`, `BankBalanceCheckpointRepairStuck`, `BankBalanceCheckpointReadsDiffer`, `BankBalanceCheckpointRebuildWaits`, `BankBalanceRecountStuck`, `BankBalanceCheckpointVerificationOwed` |
-| [statement-continuity.md](statement-continuity.md) | Compare the opening balance of a saved statement with the previous day's close |
+| [bank-balance-checkpoint.md](bank-balance-checkpoint.md) | The checkpoint of the bank balance is not trusted or its repair does not move, `BankBalanceCheckpointNotTrusted`, `BankBalanceCheckpointReadsDiffer`, `BankBalancePastDaysBehind` |
+| [statement-continuity.md](statement-continuity.md) | Compare the opening balance of a saved statement with the previous day's close, and look at an answer of the bank that disagrees with what is kept |
 | [money-migrations.md](money-migrations.md) | money-service does not start, its bootstrap or its migration did not end, or its database was restored |
 | [entry-not-posted.md](entry-not-posted.md) | An entry of the ledger was not posted, `EntryNotPosted` |
 | [payout-obligation-unproven.md](payout-obligation-unproven.md) | A payout has no proved obligation, `PayoutObligationUnproven`, a refund the ledger cannot place, `RefundLineUnproven`, or a refund was recorded on the other side of the payout, `RefundLineAskedOtherwise` |

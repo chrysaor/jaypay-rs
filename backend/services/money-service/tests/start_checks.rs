@@ -191,7 +191,7 @@ async fn the_service_does_not_start_beside_an_unknown_migration_between_those_it
 }
 
 #[tokio::test]
-async fn the_release_before_signed_in_as_money_service_cannot_run_its_migration() {
+async fn the_role_money_service_signs_in_as_cannot_run_the_migrations() {
     let postgres = Postgres::start().await;
 
     let failed = postgres
