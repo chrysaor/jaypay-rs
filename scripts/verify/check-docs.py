@@ -40,7 +40,7 @@ TOPIC_PURPOSES = {
     "jaypay.ledger.entries": "one record for each posted entry",
 }
 PRODUCERS = {
-    "FlowEvents::start": "jaypay.flow.events",
+    "FlowStepEvent {": "jaypay.flow.events",
     "RechargeNotices": "jaypay.wallet.recharged",
     "LedgerFacts": "jaypay.ledger.entries",
 }

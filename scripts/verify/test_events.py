@@ -58,7 +58,7 @@ class EventsTest(unittest.TestCase):
 
     def test_a_service_that_starts_to_write_steps_without_the_document_is_a_problem(self):
         root = self.repository()
-        self.source(root, "new-service", "lib.rs", "let flow = FlowEvents::start(&kafka, &metrics);\n")
+        self.source(root, "new-service", "lib.rs", "self.events.publish(FlowStepEvent { flow_id });\n")
         self.assertEqual(
             events.problems(root),
             [f"new-service writes jaypay.flow.events and {events.DOCUMENT} does not say so"],
