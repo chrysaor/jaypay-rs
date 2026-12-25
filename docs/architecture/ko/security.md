@@ -45,7 +45,7 @@ flowchart LR
 | 서비스 사이의 트래픽을 암호화한다 | Planned | [#306](https://github.com/chrysaor/jaypay-rs/issues/306) |
 | 서비스마다 데이터베이스 역할이 따로 있고, Kafka가 접속자를 확인한다 | Planned | [#19](https://github.com/chrysaor/jaypay-rs/issues/19) |
 | money-service는 아무것도 소유하지 않는 역할로 접속하고, 그보다 많이 가지면 시작하지 않는다 | Verified | money-service의 `tests/privileges.rs`와 `tests/start_checks.rs`, [0194](../../decisions/archive/0.21.0/0194-money-service-signs-in-with-a-role-that-owns-nothing.md), [0196](../../decisions/archive/0.21.0/0196-money-service-migrates-in-a-job-before-it-starts-and-refuses-to-start-with-too-much.md). 다른 서비스는 관리자로 접속한다, [#19](https://github.com/chrysaor/jaypay-rs/issues/19) |
-| 실행 중인 스택을 바깥에서 스캔한다 | Partial | OWASP ZAP baseline scan이 `develop`과 release 브랜치의 smoke 뒤에 여섯 사이트의 응답을 읽고, [SECURITY](../../../SECURITY.md#stack-findings)가 받아들이지 않은 발견이 있으면 실패합니다. 공격은 보내지 않습니다, [#30](https://github.com/chrysaor/jaypay-rs/issues/30) |
+| 실행 중인 스택을 바깥에서 스캔한다 | Partial | OWASP ZAP baseline scan이 `main`과 release 브랜치의 smoke 뒤에 여섯 사이트의 응답을 읽고, [SECURITY](../../../SECURITY.md#stack-findings)가 받아들이지 않은 발견이 있으면 실패합니다. 공격은 보내지 않습니다, [#30](https://github.com/chrysaor/jaypay-rs/issues/30) |
 | 이상해 보이는 거래를 보류한다 | Planned | [#241](https://github.com/chrysaor/jaypay-rs/issues/241) |
 | 카드 데이터를 다룬다 | Not Implemented | 카드 번호는 시스템에 들어오지 않습니다. [#237](https://github.com/chrysaor/jaypay-rs/issues/237)이 PCI DSS 환경 연습으로 카드 충전을 계획하고 있습니다 |
 

@@ -295,7 +295,7 @@ backend_packages() {
   elif [ "${VERIFY_BACKEND:-$([ -n "${CI:-}" ] && echo all || echo affected)}" = all ]; then
     echo all
   else
-    python3 scripts/verify/affected_crates.py . "${VERIFY_BACKEND_BASE:-origin/develop}"
+    python3 scripts/verify/affected_crates.py . "${VERIFY_BACKEND_BASE:-origin/main}"
   fi
 }
 
@@ -303,7 +303,7 @@ step_backend() {
   local scope=(--workspace) linted package packages
   packages=$(backend_packages) || return
   if [ -z "$packages" ]; then
-    echo "no backend crate changed against ${VERIFY_BACKEND_BASE:-origin/develop}; VERIFY_BACKEND=all tests them all"
+    echo "no backend crate changed against ${VERIFY_BACKEND_BASE:-origin/main}; VERIFY_BACKEND=all tests them all"
     return 0
   fi
   if [ "$packages" != all ]; then

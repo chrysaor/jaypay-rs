@@ -1,8 +1,14 @@
 # Changelog
 
-What each release adds and changes, newest first. Every PR into `develop` that changes behaviour adds a line to Unreleased, and `make release-branch` turns Unreleased into the new version. The format is checked by `make verify`, and the rules are in [CONTRIBUTING.md](CONTRIBUTING.md#changelog). The releases of the Java version up to 0.9.0 are in [its changelog](https://github.com/chrysaor/JayPay/blob/v0.9.0/CHANGELOG.md).
+What each release adds and changes, newest first. Every PR into `main` that changes behaviour adds a line to Unreleased, and `make release-branch` turns Unreleased into the new version. The format is checked by `make verify`, and the rules are in [CONTRIBUTING.md](CONTRIBUTING.md#changelog). The releases of the Java version up to 0.9.0 are in [its changelog](https://github.com/chrysaor/JayPay/blob/v0.9.0/CHANGELOG.md).
 
 ## [Unreleased]
+
+### Changed
+
+- The repository has one long-lived branch, `main`. A clone that follows `develop` or `master` has to change to it. A release is tagged on its own branch `release/X.Y.Z`, see [the runbook](docs/runbooks/release-flow.md) ([#945](https://github.com/chrysaor/jaypay-rs/issues/945))
+- `make deploy-dev` and `make promote-prod` refuse an image that `release.yml` did not build on the release branch and the commit of its candidate ([#945](https://github.com/chrysaor/jaypay-rs/issues/945))
+- The daily scan of the third-party images also covers those that only the newest release runs ([#945](https://github.com/chrysaor/jaypay-rs/issues/945))
 
 ## [0.22.0] - 2026-12-25
 

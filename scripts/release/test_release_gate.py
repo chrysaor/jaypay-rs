@@ -29,7 +29,7 @@ class ReleaseGate(unittest.TestCase):
         self.assertIn("head_sha=" + self.sha, path)
         self.assertIn("branch=release%2F0.24.0", path)
         self.assertIn("event=push", path)
-        for change in ({"head_sha": "b" * 40}, {"head_branch": "develop"}, {"event": "pull_request"}):
+        for change in ({"head_sha": "b" * 40}, {"head_branch": "main"}, {"event": "pull_request"}):
             with self.subTest(change=change), self.assertRaises(release_gate.GateError):
                 self.check([{**self.run, **change}])
 

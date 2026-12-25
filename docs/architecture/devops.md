@@ -6,8 +6,8 @@ How a change is checked, built, released, deployed and taken back. The detail is
 
 ```mermaid
 flowchart LR
-  pr[Pull request] -->|gate and security checks| develop
-  develop -->|whole stack smoke test| release[release/X.Y.Z]
+  pr[Pull request] -->|gate and security checks| main
+  main -->|whole stack smoke test| release[release/X.Y.Z]
   release -->|build once, scan, publish| candidate[Candidate images and charts]
   candidate -->|tag: same digests, new name| version[vX.Y.Z]
   version -->|pull request in the environment repository| argo[Argo CD]
@@ -19,13 +19,13 @@ Current.
 | Stage | What runs | What it stops |
 | --- | --- | --- |
 | A machine | `make verify`, one command for every check | A difference between what a developer and CI check |
-| Pull request | `ci.yml` runs every step of the gate, `security.yml` the security jobs behind one check, and `pull-request-labels.yml` labels it `schema`, `contract`, `workload` or `gate` by the files it changes. `closed-issues.yml` closes the issue a merged one names | Broken code, a vulnerable dependency, a committed secret |
-| Push to `develop` | `smoke.yml` builds every image, starts the stack on Compose and runs the scenarios | Parts that pass alone and fail together |
+| Pull request | `ci.yml` runs every step of the gate, `security.yml` the security jobs behind one check, and `pull-request-labels.yml` labels it `schema`, `contract`, `workload` or `gate` by the files it changes. | Broken code, a vulnerable dependency, a committed secret |
+| Push to `main` | `smoke.yml` builds every image, starts the stack on Compose and runs the scenarios | Parts that pass alone and fail together |
 | Push to `release/**` | `release.yml` builds and scans both platforms in parallel, runs smoke on the amd64 images and verifies image archives in separate publishing jobs. The candidate checks CI and Security for the same push | An image that was not checked |
-| Tag `vX.Y.Z` | The tag gives the version to the digests of the candidate and builds nothing. It fails when the candidate is missing | A release that differs from what was checked |
-| Every day | `images.yml` scans the images of others and of the newest release, and a digest of the open alerts goes to a channel | A vulnerability published after a release |
+| Tag `vX.Y.Z` | The tag gives the version to the digests of the candidate and builds nothing. It fails when it is not on the tip of its release branch, or when the candidate is missing | A release that differs from what was checked |
+| Every day | `images.yml` scans the images of others that `main` or the newest release runs, and those of the newest release, and a digest of the open alerts goes to a channel | A vulnerability published after a release |
 
-- **Branches**: `master` holds released code and `develop` integrates. Every change arrives through a pull request, and a merge into `master` and a tag wait for the word of the owner.
+- **Branches**: `main` is the one long-lived branch and takes every change through a pull request. A release branch is cut from it, takes only backports and is not merged back. A tag waits for the word of the owner. [Release Flow](../runbooks/release-flow.md) has the steps.
 - **Deployment**: Argo CD reads the environment repository and syncs by itself, prunes and heals. A deployment is a pull request there that pins the chart version and the digest of every workload. `make deploy-dev` writes it from a candidate, and `make promote-prod` copies what `dev` runs.
 - **Taking a release back**: a revert of that pull request. The schema is never reverted, which is why the previous release must run on it.
 - **Environments**: The [local kind cluster](../../deploy/README.md#local-cluster) runs `platform` with the working tree in `local` or with the environment repository in `dev`. AWS also uses the `dev` configuration. Kind excludes `staging` and `prod`.
@@ -70,6 +70,7 @@ Current.
 | 0.20.0 | Kyverno checks the provenance of an image when a pod is created, and the environment repository refuses a pod that breaks a pod rule | [0154](../decisions/archive/0.20.0/0154-kyverno-checks-the-provenance-of-the-images-of-this-repository-at-admission.md), [0165](../decisions/archive/0.20.0/0165-the-environment-repository-refuses-a-pod-that-breaks-a-pod-rule-and-this-repository-warns.md) |
 | 0.24.0 (unreleased) | The candidate reuses the gate of its push and the scanned amd64 images for smoke | [0188](../decisions/0188-release-candidates-use-the-gate-of-the-same-push.md) |
 | 0.21.0 | The migrations of money-service run in Jobs before its Deployment | [0196](../decisions/archive/0.21.0/0196-money-service-migrates-in-a-job-before-it-starts-and-refuses-to-start-with-too-much.md) |
+| 0.23.0 (unreleased) | One long-lived branch, `main`, and a release is tagged on the tip of its own branch | [0246](../decisions/0246-release-flow-with-one-main-branch.md) |
 
 ## Next Steps
 

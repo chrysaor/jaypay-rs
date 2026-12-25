@@ -45,7 +45,7 @@ Current.
 | The traffic between services is encrypted | Planned | [#306](https://github.com/chrysaor/jaypay-rs/issues/306) |
 | Each service has its own database role, and Kafka asks who connects | Planned | [#19](https://github.com/chrysaor/jaypay-rs/issues/19) |
 | money-service signs in with a role that owns nothing, and refuses to start with more | Verified | `tests/privileges.rs` and `tests/start_checks.rs` of money-service, [0194](../decisions/archive/0.21.0/0194-money-service-signs-in-with-a-role-that-owns-nothing.md), [0196](../decisions/archive/0.21.0/0196-money-service-migrates-in-a-job-before-it-starts-and-refuses-to-start-with-too-much.md). The other services sign in as the administrator, [#19](https://github.com/chrysaor/jaypay-rs/issues/19) |
-| A running stack is scanned from the outside | Partial | The OWASP ZAP baseline scan reads what the six sites answer after the smoke on `develop` and on a release branch, and fails on a finding [SECURITY](../../SECURITY.md#stack-findings) does not accept. It sends no attack, [#30](https://github.com/chrysaor/jaypay-rs/issues/30) |
+| A running stack is scanned from the outside | Partial | The OWASP ZAP baseline scan reads what the six sites answer after the smoke on `main` and on a release branch, and fails on a finding [SECURITY](../../SECURITY.md#stack-findings) does not accept. It sends no attack, [#30](https://github.com/chrysaor/jaypay-rs/issues/30) |
 | A transaction that looks wrong is held | Planned | [#241](https://github.com/chrysaor/jaypay-rs/issues/241) |
 | Card data is handled | Not Implemented | No card number enters the system. [#237](https://github.com/chrysaor/jaypay-rs/issues/237) plans a top-up by card as practice of a PCI DSS environment |
 

@@ -13,7 +13,7 @@ import urllib.request
 import release_candidate
 
 
-CANDIDATE = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+-rc\.([0-9a-f]{7,40})")
+CANDIDATE = re.compile(r"([0-9]+\.[0-9]+\.[0-9]+)-rc\.([0-9a-f]{7,40})")
 FULL_COMMIT = re.compile(r"[0-9a-f]{40}")
 CHARTS = ("service", "frontend")
 ADMISSION_POLICY = "admission-policy"
@@ -212,7 +212,7 @@ def candidate_commit(tag, github):
     match = CANDIDATE.fullmatch(tag or "")
     if not match:
         raise PromotionError(f"{tag} is no release candidate X.Y.Z-rc.<sha>")
-    return github.commit(match.group(1))
+    return github.commit(match.group(2))
 
 
 def check_rows(run, jobs):
@@ -273,8 +273,8 @@ def body(summary, registry, tag, commit, revision, digests, served, charts, env_
     return "\n".join(text) + "\n", problems
 
 
-def check_provenance(registry, repository, digests):
-    attestations = release_candidate.Attestations(repository)
+def check_provenance(registry, repository, tag, commit, digests):
+    attestations = release_candidate.Attestations(repository, CANDIDATE.fullmatch(tag).group(1), commit)
     for name, digest in sorted(digests.items()):
         try:
             attestations.verify(registry.repository(name), digest)
@@ -293,7 +293,7 @@ def deploy(args, registry, github):
         raise PromotionError(f"{env_dir} has no workload of {' or '.join(CHARTS)}")
     served = {name: registry.image_list(name, args.candidate) for name in names}
     digests = {name: digest for name, (digest, _) in served.items()}
-    check_provenance(registry, args.repository, digests)
+    check_provenance(registry, args.repository, args.candidate, commit, digests)
     charts = {name: registry.chart(name, args.candidate) for name in charts_of(env_dir)} if revision == commit else {}
     version = args.candidate if charts and all(charts.values()) else ""
     summary = (f"Deploys the release candidate `{args.candidate}` to `{args.env}`: each image by the digest of its image list, "
@@ -323,7 +323,7 @@ def promote(args, registry, github):
     summary = (f"Promotes what `{args.source}` runs to `{args.target}`: the release candidate `{tag}` by the same digests, "
                f"and the charts of [{revision[:12]}]({github.commit_url(revision)}).")
     names = [name for chart in CHARTS for name in workloads(target, chart)]
-    check_provenance(registry, args.repository, {name: digests[name] for name in names})
+    check_provenance(registry, args.repository, tag, commit, {name: digests[name] for name in names})
     served = {name: registry.image_list(name, tag) for name in names}
     version = charts_setting(source, "chartVersion")
     if version and version != tag:

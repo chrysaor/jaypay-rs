@@ -41,6 +41,17 @@ jobs:
       - name: List the images that Compose and the charts run and this repository does not build
         run: make third-party-images | tee "$RUNNER_TEMP/images.txt"
 
+      - name: Add the images that only the newest release runs
+        if: github.event_name != 'pull_request'
+        run: |
+          set -o pipefail
+          release=$(git tag --list 'v*' --sort=-v:refname | head -1)
+          git worktree add --detach "$RUNNER_TEMP/release" "$release"
+          make --no-print-directory -C "$RUNNER_TEMP/release" third-party-images | sort >"$RUNNER_TEMP/release-images.txt"
+          sort "$RUNNER_TEMP/images.txt" | comm -13 - "$RUNNER_TEMP/release-images.txt" | tee "$RUNNER_TEMP/only-release.txt"
+          { echo "Images that only $release runs:"; sed 's/^/- /' "$RUNNER_TEMP/only-release.txt"; } >>"$GITHUB_STEP_SUMMARY"
+          cat "$RUNNER_TEMP/only-release.txt" >>"$RUNNER_TEMP/images.txt"
+
       - name: Keep the images that the pull request adds or changes
         if: github.event_name == 'pull_request'
         env:
