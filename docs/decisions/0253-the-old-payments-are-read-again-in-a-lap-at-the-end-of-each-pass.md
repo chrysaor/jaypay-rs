@@ -47,7 +47,7 @@ Between two steps of the lap nothing waits, so for up to 20 minutes of every hou
 
 After a restore the payments the lap read before it are not read again by the lap until the next one. The pass that saw the restore read them once.
 
-The fields of the lap in `GET /payment/ledger-passes` are the lap as it is now. What a single pass read of it is only in its counters.
+The fields of the lap in `GET /payment/ledger-passes` are the lap as it is now. What a single pass read of it is only in its counters. An old payment with an open finding is read twice in the pass whose lap reaches it and counts twice there. The result and the metrics come from the rows of the findings and count it once.
 
 A payment that is `NOT_COMPARED` by the lap makes the pass `INCOMPLETE`, as it does in the other phases.
 
