@@ -2,7 +2,7 @@
 
 ## Agents
 
-The [Cargo workspace](Cargo.toml) discovers one package per directory under `agents/`. Each agent owns its source and tests. Keep the workspace lockfile here. The [knowledge agent](agents/knowledge/) is the default offline package for `make knowledge` and `make knowledge-search`. Give the next agent its own directory and command so adding it cannot change which program handles a knowledge query. Keep its approval and withdrawal fixture in the same package so a move cannot leave those checks behind.
+The [Cargo workspace](Cargo.toml) discovers one package per directory under `agents/`. Each agent owns its source and tests. Keep the workspace lockfile here. The [knowledge agent](agents/knowledge/) is the default offline package for `make knowledge` and `make knowledge-search`. Use `make knowledge-review` to rehearse registration and withdrawal with one committed FAQ. Give the next agent its own directory and command so adding it cannot change which program handles a knowledge query. Keep its approval and withdrawal fixture in the same package so a move cannot leave those checks behind.
 
 ## Documents
 
