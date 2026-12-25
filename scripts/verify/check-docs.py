@@ -41,7 +41,7 @@ TOPIC_PURPOSES = {
 }
 PRODUCERS = {
     "FlowEvents::start": "jaypay.flow.events",
-    "WalletRecharges": "jaypay.wallet.recharged",
+    "RechargeNotices": "jaypay.wallet.recharged",
     "LedgerFacts": "jaypay.ledger.entries",
 }
 CONSUMERS = {

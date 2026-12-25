@@ -535,7 +535,6 @@ services:
       LEDGER_TOP_UPS_OPEN: "true"
       SERVICE_MEMBERSHIP_URL: http://membership-service:8080
       SERVICE_BANKING_URL: http://banking-service:8080
-      RECHARGE_DEADLINE_ATTEMPTS: "10"
     depends_on:
       <<: *kafka-depends-on
       money-migrate:
