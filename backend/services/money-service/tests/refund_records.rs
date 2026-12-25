@@ -18,7 +18,6 @@ use support::{Money, new_member, new_request_id};
 const CALLER: &str = "payment-service";
 const RECORDS: &str = "/ledger/refund-records";
 const DECIDED_BY_THE_LEDGER: &str = "/ledger/refund-decisions";
-const DECIDED_BY_THE_CALLER: &str = "/ledger/refunds";
 const PRICE: i64 = 10_000;
 const FEE: i64 = 300;
 
@@ -241,21 +240,23 @@ async fn refunds_before_and_after_the_payout_are_told_with_every_split_of_the_fe
 }
 
 #[tokio::test]
-async fn a_refund_whose_caller_chose_the_side_as_before_0_22_0_is_told_the_same_way() {
+async fn a_refund_recorded_before_0_22_0_without_what_its_caller_asked_is_told_the_same_way() {
     let money = Money::start().await;
     let (before, after) = (paid(&money, 1).await, paid(&money, 2).await);
     after.paid_out(&money, PRICE - FEE, FEE).await;
     for (refund, amount, fee) in [(1, 4000, 120), (2, 1000, 0), (3, 180, 180)] {
         for (paid, side) in [(&before, false), (&after, true)] {
-            let (status, answer) = money
-                .post_json(
-                    DECIDED_BY_THE_CALLER,
-                    &paid.asks(refund, amount, fee, side).to_string(),
-                )
-                .await;
-            assert_eq!(status, StatusCode::OK, "{answer}");
+            done(
+                &money,
+                DECIDED_BY_THE_LEDGER,
+                &paid.asks(refund, amount, fee, side),
+            )
+            .await;
         }
     }
+    money
+        .execute("UPDATE payment_refund SET asked_after_payout = NULL")
+        .await;
 
     for (refund, amount, fee) in [(1, 4000, 120), (2, 1000, 0), (3, 180, 180)] {
         for (payment, paid, side) in [(1, &before, false), (2, &after, true)] {

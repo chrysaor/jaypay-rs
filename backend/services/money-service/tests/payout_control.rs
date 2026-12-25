@@ -679,7 +679,7 @@ async fn a_payout_and_a_refund_of_a_recorded_payment_are_confirmed_under_a_stop(
         .await;
     let (refund_status, refund) = money
         .post_json(
-            "/ledger/refunds",
+            "/ledger/refund-decisions",
             &json!({
                 "paymentId": refunded.payment_id,
                 "refundId": "1",

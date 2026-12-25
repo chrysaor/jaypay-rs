@@ -42,7 +42,6 @@
     "GET /ledger/commands/{scope}/{businessId}": ["payment-service", "remittance-service"],
     "GET /ledger/merchants": ["payment-service"],
     "POST /ledger/transfers/confirm": ["remittance-service"],
-    "POST /ledger/refunds": ["payment-service"],
     "POST /ledger/refunds/void": ["payment-service"],
     "POST /ledger/refund-decisions": ["payment-service"],
     "GET /ledger/payment-entries": ["payment-service"],

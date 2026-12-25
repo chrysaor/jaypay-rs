@@ -140,7 +140,7 @@ async fn a_payout_its_confirmation_and_a_refund_of_a_payment_each_leave_one_reco
     .await;
     recorded_once(
         &money,
-        "/ledger/refunds",
+        "/ledger/refund-decisions",
         &refund,
         "PAYMENT_REFUND",
         &format!("refund:{}:1", refunded.payment_id),

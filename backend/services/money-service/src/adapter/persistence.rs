@@ -30,8 +30,8 @@ use crate::{
     },
     application::{
         Books, ChangeKept, CommandKept, DRAIN_VERSION, LineKept, NewRetirement, OldTopUpsAsked,
-        RecordsAsked, RefundLineBy, RequestIdRecords, Retirement, RetirementMethod,
-        RetirementState, Store, StoreFailed, SuspenseKept, TopUpDrain, Work,
+        RecordsAsked, RequestIdRecords, Retirement, RetirementMethod, RetirementState, Store,
+        StoreFailed, SuspenseKept, TopUpDrain, Work,
     },
     domain::{
         Account, AccountType, BalanceRow, BankClaim, ChangeStatus, ChangeType, ClaimOf,
@@ -2753,7 +2753,7 @@ impl Books for PgConnection {
     async fn note_refund(
         &mut self,
         refund: &PaymentRefund,
-        asked_after_payout: Option<bool>,
+        asked_after_payout: bool,
     ) -> Result<(), StoreFailed> {
         sqlx::query(
             "INSERT INTO payment_refund \
@@ -2796,26 +2796,14 @@ impl Books for PgConnection {
         Ok(())
     }
 
-    async fn refund_lines_by_ledger(&mut self, asked: RefundLineBy) -> Result<bool, StoreFailed> {
-        let by_ledger: bool = sqlx::query_scalar(match asked {
-            RefundLineBy::Caller => {
-                "SELECT by_ledger_since IS NOT NULL FROM refund_line_authority FOR SHARE"
-            }
-            RefundLineBy::Ledger => "SELECT by_ledger_since IS NOT NULL FROM refund_line_authority",
-        })
-        .fetch_one(&mut *self)
+    async fn note_refunds_decided_by_the_ledger(&mut self) -> Result<(), StoreFailed> {
+        sqlx::query(
+            "UPDATE refund_line_authority SET by_ledger_since = now() WHERE by_ledger_since IS NULL",
+        )
+        .execute(&mut *self)
         .await
         .map_err(failed)?;
-        if asked == RefundLineBy::Ledger && !by_ledger {
-            sqlx::query(
-                "UPDATE refund_line_authority SET by_ledger_since = now() WHERE by_ledger_since IS NULL",
-            )
-            .execute(&mut *self)
-            .await
-            .map_err(failed)?;
-            return Ok(true);
-        }
-        Ok(by_ledger)
+        Ok(())
     }
 
     async fn forget_refund_line_unproven(&mut self, entry_key: &str) -> Result<(), StoreFailed> {

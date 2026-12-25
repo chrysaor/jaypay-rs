@@ -2,9 +2,13 @@ mod support;
 
 use std::sync::{Arc, Barrier};
 
-use money_service::adapter::{
-    payment_records::{Kept, records_of},
-    refund_records::{self, RefundAsked, RefundKept},
+use money_service::{
+    adapter::{
+        payment_records::{Kept, records_of},
+        refund_records::{self, RefundAsked, RefundKept},
+    },
+    domain::PaymentRefund,
+    ledger::Command,
 };
 use payment_service::{
     application::SettlementRun,
@@ -461,22 +465,65 @@ impl Beside {
         .await
         .unwrap();
         if ledger == Ledger::HoldsIt {
-            self.ledger(
-                "/ledger/refunds",
-                json!({
-                    "paymentId": paid.payment_id.to_string(),
-                    "refundId": refund_id.to_string(),
-                    "debitRequestId": format!("payment-{}-decrease", paid.payment_id),
-                    "payerId": payer.to_string(),
-                    "merchantId": paid.merchant,
-                    "amount": REFUNDED,
-                    "fee": fee,
-                    "afterPayout": after_payout,
-                }),
-            )
-            .await;
+            let chosen = PaymentRefund {
+                payment_id: paid.payment_id.to_string(),
+                refund_id: refund_id.to_string(),
+                debit_request_id: format!("payment-{}-decrease", paid.payment_id),
+                payer_id: payer.to_string(),
+                merchant_id: paid.merchant.clone(),
+                amount: REFUNDED,
+                fee,
+                after_payout,
+            };
+            let decided = self
+                .ledger(
+                    "/ledger/refund-decisions",
+                    json!({
+                        "paymentId": chosen.payment_id,
+                        "refundId": chosen.refund_id,
+                        "debitRequestId": chosen.debit_request_id,
+                        "payerId": chosen.payer_id,
+                        "merchantId": chosen.merchant_id,
+                        "amount": chosen.amount,
+                        "fee": chosen.fee,
+                        "afterPayout": chosen.after_payout,
+                    }),
+                )
+                .await;
+            assert_eq!(decided["afterPayout"], false, "{decided}");
+            self.kept_as_the_route_that_is_gone_recorded_it(&chosen)
+                .await;
         }
         refund_id
+    }
+
+    async fn kept_as_the_route_that_is_gone_recorded_it(&self, chosen: &PaymentRefund) {
+        let mut statements = vec![
+            "UPDATE payment_refund SET after_payout = $4, asked_after_payout = NULL \
+             WHERE entry_key = $1 AND $2 <> '' AND $3 <> ''",
+        ];
+        if chosen.after_payout {
+            statements.extend([
+                "UPDATE ledger_line SET account_type = 'MERCHANT_RECEIVABLES' \
+                 WHERE entry_key = $1 AND account_type = 'MERCHANT_PAYABLES' AND $2 <> '' AND $3 <> '' AND $4",
+                "UPDATE ledger_command SET fingerprint = $2 \
+                 WHERE business_id = $1 AND operation = 'PAYMENT_REFUND' AND $3 <> '' AND $4",
+                "UPDATE account_balance SET booked = (SELECT -sum(amount) FROM ledger_line \
+                                                      WHERE account_type = 'MERCHANT_PAYABLES' AND account_owner = $3) \
+                 WHERE account_type = 'MERCHANT_PAYABLES' AND account_owner = $3 AND $1 <> '' AND $2 <> '' AND $4",
+            ]);
+        }
+        for statement in statements {
+            let changed = sqlx::query(statement)
+                .bind(chosen.key())
+                .bind(Command::payment_refund(None, chosen).fingerprint())
+                .bind(&chosen.merchant_id)
+                .bind(chosen.after_payout)
+                .execute(self.money.pool())
+                .await
+                .unwrap();
+            assert_eq!(changed.rows_affected(), 1, "{statement}");
+        }
     }
 
     async fn settles_and_a_person_settles_again(&self, paid: &Paid) {
