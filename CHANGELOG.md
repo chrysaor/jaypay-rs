@@ -4,6 +4,11 @@ What each release adds and changes, newest first. Every PR into `main` that chan
 
 ## [Unreleased]
 
+### Added
+
+- Banking can verify a bank remittance after the sender pays and record its approval with the transfer. Verification stays off by default ([#995](https://github.com/chrysaor/jaypay-rs/issues/995))
+- Merchants can see a returned payout separately from its settled payment in the isolated payout rehearsal ([#995](https://github.com/chrysaor/jaypay-rs/issues/995))
+
 ### Changed
 
 - `BUSINESS_TIME_ZONE` of money-service and banking-service decides every day they count by: the day of a bank statement and the day of the limit of a staff member who acts alone. It is `Asia/Tokyo` when it is not set, which has the same midnight as `Asia/Seoul` before, and both services need the same value. banking-service no longer reads `BANKING_STATEMENT_TIME_ZONE`, so remove it from your values ([#796](https://github.com/chrysaor/jaypay-rs/issues/796))

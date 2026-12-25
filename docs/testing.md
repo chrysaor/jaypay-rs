@@ -7,6 +7,7 @@ What each fault is answered with, and the test that shows it. The sections below
 | Fault | Guarantee | Evidence | Covered |
 | --- | --- | --- | --- |
 | The first payout grant is delayed or lost | Only its original caller may book the stored destination. Repeats only inquire | `tests/payout_obligations/recovery_grant/dispatch.rs` of money-service and `tests/payout_preparation.rs` of payment-service | yes |
+| The ledger confirms or returns a prepared payout before payment reads the proof | One settlement survives a lost reply, a second instance, a switch change and a late return | `tests/payout_preparation.rs` and `tests/prepared_books.rs` of payment-service and `tests/payout_obligations/recovery_grant/receipt.rs` of money-service | yes |
 | A process dies between two writes or around a call to another service | The flow ends as it would have, with each move of money applied once | `tests/failpoints.rs` of money-service, remittance-service, payment-service and banking-service | yes |
 | Requests, repeats and background rounds arrive in any order | The balances, the ledger and the stand-in books agree after every case | `tests/orders_of_events.rs` of money-service, remittance-service and payment-service | yes |
 | The same request is sent again, also at the same moment | One row, one move of money, the first answer again | `tests/repeated_requests.rs` of money-service, `tests/first_request.rs` of remittance-service and payment-service, `tests/order_ids.rs` of payment-service | yes |
@@ -212,6 +213,8 @@ The [rules for one payment](../backend/services/payment-service/src/domain/ledge
 `tests/bank_balance.rs` holds a second property test, for the sums the comparison of the bank balance keeps. It draws up to 39 entries of eleven kinds of key and of accounts, each with a time and a delay of less than 2 days before it is committed, and the days that are compared. After each comparison it verifies the kept sums and checks that the verification is `VERIFIED` and that the kept sums, the sums of the whole ledger and the counts of the entries and the lines are what the test itself adds up from the entries it drew. The other tests of the verification and the tests of the quarantine order their steps with a lock on a table or the advisory lock of the comparison that a statement waits for, and none sleeps for a time it guesses. A failure prints the day, the row and what was expected, and the command that repeats the run: `PROPTEST_RNG_SEED=<seed> PROPTEST_CASES=<cases> cargo test -p money-service --test bank_balance any_entries`, run in `backend/`.
 
 ## remittance-service
+
+`tests/transfer_proof.rs` checks which caller can read a debited bank remittance and what happens after a lost reply. In banking-service, `tests/payout_attempts/remittance_caller.rs` exercises the first approval without a seeded row and checks repeated requests against the stored terms.
 
 `tests/answers.rs` sends two remittances, a repeated request, the history of each member and 32 malformed requests, and compares the status and the body of each answer with `tests/fixtures/answers.json`.
 

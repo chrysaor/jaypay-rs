@@ -64,6 +64,7 @@ async fn answers_a_first_request_that_sends_a_flow_step_without_waiting_for_kafk
         AMOUNT_MAX,
         approvals,
         gate,
+        false,
     ))
     .await;
 

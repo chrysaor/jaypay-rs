@@ -61,6 +61,7 @@ use crate::{
         membership::MembershipService,
         movement_delivery::Delivery,
         persistence::{PgBanking, migrations},
+        remittance::RemittanceService,
         statements::{PgStatements, StatementGauges},
         web,
     },
@@ -207,6 +208,9 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
     let membership = config::url("SERVICE_MEMBERSHIP_URL")?;
     let money = config::url("SERVICE_MONEY_URL")?;
     let prepare_payouts = config::switch("BANKING_PREPARE_PAYOUTS")?;
+    let remittance = prepare_payouts
+        .then(|| config::url("SERVICE_REMITTANCE_URL"))
+        .transpose()?;
     let simulate_payouts = config::switch("BANKING_SIMULATE_PAYOUTS")?;
     if simulate_payouts && !prepare_payouts {
         return Err("BANKING_SIMULATE_PAYOUTS requires BANKING_PREPARE_PAYOUTS".into());
@@ -234,12 +238,13 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
         statements.clone(),
         STATEMENT_DUE_CHECK_EVERY,
     ));
-    let banking = banking(
+    let banking = banking_with_remittance(
         database.clone(),
         membership,
         PretendBank::new(database.clone(), zone.clone()),
         metrics.clone(),
         REQUEST_TIMEOUT,
+        remittance,
     )?
     .with_timing(timing);
     let _ = banking.recount_refused_but_moved().await;
@@ -279,6 +284,23 @@ pub fn banking<B: Bank>(
     metrics: Metrics,
     request_timeout: Duration,
 ) -> Result<web::Banking<B>, Box<dyn Error>> {
+    banking_with_remittance(database, membership, bank, metrics, request_timeout, None)
+}
+
+pub fn banking_with_remittance<B: Bank>(
+    database: Database,
+    membership: Url,
+    bank: B,
+    metrics: Metrics,
+    request_timeout: Duration,
+    remittance: Option<Url>,
+) -> Result<web::Banking<B>, Box<dyn Error>> {
+    let remittances = remittance
+        .map(|url| {
+            HttpClient::direct(NAME, metrics.clone(), request_timeout)
+                .map(|client| RemittanceService::new(client, url))
+        })
+        .transpose()?;
     Ok(BankingService::new(
         PgBanking::new(
             database,
@@ -287,6 +309,7 @@ pub fn banking<B: Bank>(
         bank,
         MembershipService::new(HttpClient::new(NAME, metrics, request_timeout)?, membership),
         company_account(),
+        remittances,
     ))
 }
 

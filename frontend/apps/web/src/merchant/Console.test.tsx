@@ -222,6 +222,35 @@ describe('the merchant console', () => {
     await waitFor(() => { expect(orders()).toEqual(['No order id', 'order-290']) })
   })
 
+  test('shows a returned payout separately from the settled payment status', async () => {
+    const settled = {
+      amount: 3000,
+      fee: 75,
+      payout: 2925,
+      paymentStatus: 'SETTLED',
+      unpaidReason: null,
+      requestedAt: '2026-11-02T01:00:00Z',
+      refundedAmount: 0,
+      refundableAmount: 3000,
+    }
+    const payments = [
+      { ...settled, paymentId: 9, orderId: 'order-9', payoutReturned: true },
+      { ...settled, paymentId: 8, orderId: 'order-8', payoutReturned: false },
+      { ...settled, paymentId: 7, orderId: 'order-7' },
+    ]
+    serve({
+      'GET /api/payment/merchants/1/payments': { body: { payments, nextBefore: null } },
+      'GET /api/payment/merchants/1/payouts': { body: { payouts: [], nextBefore: null } },
+    })
+    renderApp('/merchant/payments', { signedIn: true })
+    const card = await region('Payments')
+    const returned = within(await card.findByRole('row', { name: /order-9/ }))
+    expect(returned.getByRole('cell', { name: 'SETTLED' })).toBeInTheDocument()
+    expect(returned.getByRole('cell', { name: 'Payout returned' })).toBeInTheDocument()
+    expect(card.getAllByRole('cell', { name: 'Payout returned' })).toHaveLength(1)
+    expect(card.getAllByRole('cell', { name: 'SETTLED' })).toHaveLength(3)
+  })
+
   test('shows the public id of each payment and payout, and the internal id of a row made before public ids', async () => {
     const payment = (paymentId: number, publicId: string | null) => ({
       paymentId,

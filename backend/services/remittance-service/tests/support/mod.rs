@@ -196,7 +196,13 @@ impl Remittance {
         )
         .unwrap();
         let app = App::with_database(
-            remittance_service::router(remittances.clone(), AMOUNT_MAX, approvals.clone(), gate),
+            remittance_service::router(
+                remittances.clone(),
+                AMOUNT_MAX,
+                approvals.clone(),
+                gate,
+                false,
+            ),
             metrics,
             database.clone(),
         );

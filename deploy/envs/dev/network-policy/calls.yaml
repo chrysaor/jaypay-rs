@@ -41,6 +41,7 @@ calls:
   postgres:
     postgres: [banking-service, event-flow-service, keycloak, membership-service, money-bootstrap, money-migrate, money-query-service, money-service, payment-service, remittance-service, settlement-clickhouse, wallet-service]
   remittance-service:
+    http: [banking-service]
     management: [platform/prometheus]
   settlement-clickhouse:
     http: [payment-service]

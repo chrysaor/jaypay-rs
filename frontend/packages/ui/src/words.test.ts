@@ -53,6 +53,10 @@ describe('the words of the codes the API answers', () => {
     expect(Object.keys(merchantUnpaidReasons).sort()).toEqual([...values].sort())
   })
 
+  test('a merchant sees that payout confirmation is pending without attributing the delay to the bank', () => {
+    expect(wordsOf(merchantUnpaidReasons, 'PAYOUT_UNCONFIRMED')).toBe('Payout confirmation pending')
+  })
+
   test('the words a merchant reads name neither the ledger nor a defect inside JayPay', () => {
     for (const words of Object.values(merchantUnpaidReasons)) {
       expect(words).not.toMatch(/ledger|defect|entry|debit|post/i)
