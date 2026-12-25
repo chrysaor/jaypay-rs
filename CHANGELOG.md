@@ -4,6 +4,8 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 
 ## [Unreleased]
 
+## [0.22.0] - 2026-12-25
+
 ### Added
 
 - After a restore of money-service, a staff member with the role `settlement-admin` adopts the new incarnation of the payout control with `POST /settlement/payout-authority/adoption` in place of a statement in the database. It adopts only under a stop of every payout by a staff member and once the stops of the merchants are put back, so the payouts start when that stop is lifted, and the adoption is kept in `payout_authority_change`. The recovery runbook stops every payout before the adoption ([#748](https://github.com/chrysaor/jaypay-rs/issues/748))
@@ -110,7 +112,7 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 
 ### Security
 
-- Compose and Helm run Keycloak 26.8.3 and Prometheus 3.17.0. The image scan drops seven obsolete exceptions ([#813](https://github.com/chrysaor/jaypay-rs/pull/813))
+- Compose and Helm run Keycloak 26.8.4 and Prometheus 3.17.0. The image scan drops seven obsolete exceptions ([#813](https://github.com/chrysaor/jaypay-rs/pull/813), [#1004](https://github.com/chrysaor/jaypay-rs/pull/1004))
 - On a PostgreSQL whose administrator is not a superuser, the administrator no longer holds the owner of the database `money`: `create-databases.sh` no longer grants the membership, and `money-service bootstrap` grants it for its own run only and takes back the one 0.21.0 granted, so 0.20.x is no rollback target there ([#804](https://github.com/chrysaor/jaypay-rs/issues/804))
 
 ## [0.21.0] - 2026-12-21
