@@ -6,7 +6,7 @@
 
 ## Status
 
-accepted
+accepted. [0236](../../0236-payment-service-names-the-order-of-a-payment-in-its-insert-and-the-trigger-stays-one-more-release.md) replaces what it says of who sets the column: from 0.22.0 the code of payment-service names it in its insert, and the trigger goes in 0.23.0. The rule and the one payment of an order are as it says.
 
 ## Context
 

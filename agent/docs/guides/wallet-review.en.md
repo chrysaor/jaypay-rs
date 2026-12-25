@@ -39,7 +39,7 @@ The first line should find the [review procedure](../../../docs/runbooks/wallet-
 
 ## Rehearse approval and withdrawal
 
-Run `make knowledge`. The in-memory test models one FAQ. A reviewer other than the author approves a synthetic revision. The test checks the revision number and both required section paths, without comparing their contents. It revokes access before a new search and before reopening an earlier result. It also withdraws the FAQ while indexing is in progress.
+Run `make knowledge`. The in-memory test models one FAQ. A reviewer other than the author approves a synthetic revision. The test records both section paths and their exact text at approval. At registration it checks the revision and both passages. It rejects an added instruction, a missing passage or swapped text even when both paths still match. It revokes access before a new search and before reopening an earlier result. It also withdraws the FAQ while indexing is in progress.
 
 Use `make knowledge-search` for literal lookup in the local checkout. It reads the embedded sections directly. The simulation supplies evidence for reviewing the proposed workflow. Publishing, staff access controls and index deletion still need integration tests. If the assistant is unavailable or a source cannot be verified, open the authorized runbook and state table manually and follow the existing review procedure.
 
