@@ -6,6 +6,8 @@ mod first_grant;
 mod grant_identity;
 #[path = "payout_obligations/recovery_grant.rs"]
 mod recovery_grant;
+#[path = "payout_obligations/settlement_chain.rs"]
+mod settlement_chain;
 mod support;
 #[path = "payout_obligations/verification.rs"]
 mod verification;
