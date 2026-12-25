@@ -70,19 +70,8 @@ async fn counts_what_money_service_sends_once_and_once_more_after_reading_the_to
     read_through(&kafka, 4).await;
     let first = (query.total_of(&seocho).await, query.total_of(&mapo).await);
     consumer.stop();
-    let read = support::group::committed(&kafka.broker, money_query_service::GROUP, TOPIC).await;
     support::group::forgets(&kafka.broker, money_query_service::GROUP).await;
     send(&money, &credited(&mapo, 50)).await;
-    for (partition, next) in read {
-        sqlx::query("INSERT INTO kafka_consumer_offset VALUES ($1, $2, $3, $4)")
-            .bind(money_query_service::GROUP)
-            .bind(TOPIC)
-            .bind(partition)
-            .bind(next + 1)
-            .execute(query.database.pool())
-            .await
-            .unwrap();
-    }
 
     let again = money_query_service::consume_wallet_recharges(
         &kafka.broker,

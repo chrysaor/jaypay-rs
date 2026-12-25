@@ -166,7 +166,7 @@ Read model of the money that saga top-ups added per address, kept in PostgreSQL.
 | --- | --- |
 | Host port | none |
 | Memory limit | `64m` |
-| Database | PostgreSQL `money_query`, tables `region_total`, `region_daily_total`, `recharge_waiting_for_address`, `outlast_inbox`, `kafka_parked_record` and `kafka_consumer_offset` |
+| Database | PostgreSQL `money_query`, tables `region_total`, `region_daily_total`, `recharge_waiting_for_address`, `outlast_inbox` and `kafka_parked_record` |
 | Calls | `membership-service` |
 | Called by | `gateway` |
 | Kafka | Consumes `jaypay.wallet.recharged` in the group `money-query-service`, the event `wallet.recharged` of [events.md](events.md) |
@@ -190,7 +190,7 @@ Read model of the flows that move money: it collects the step records of each sa
 | --- | --- |
 | Host port | none |
 | Memory limit | `64m`. The process held 7 MiB while it read 284,803 records again, which took 141 seconds |
-| Database | PostgreSQL `event_flow`, tables `flow_step`, `flow`, `kafka_parked_record` and `kafka_consumer_offset` |
+| Database | PostgreSQL `event_flow`, tables `flow_step`, `flow` and `kafka_parked_record` |
 | Calls | none |
 | Called by | `gateway` |
 | Kafka | Consumes `jaypay.flow.events` in the group `event-flow-service`, the event `flow.step` of [events.md](events.md) |
@@ -216,7 +216,7 @@ The service that owns the top-up saga, its deadlines and its calls to banking-se
 | --- | --- |
 | Host port | none |
 | Memory limit | `64m` |
-| Database | PostgreSQL `wallet`, which the user `wallet` owns and signs in to, and no database of another service, tables `outlast_outbox`, `outlast_inbox`, `outlast_deadline` and `outlast_saga`, as the outlast version that `backend/Cargo.toml` names defines them, `top_up`, `old_top_up_copy`, `top_up_review_action`, `top_up_review_pending`, `top_up_owner_check`, `approval_request`, `approval_decision`, `handover_comparison`, `handover_difference`, `top_up_ledger_pass`, `top_up_ledger_finding`, `top_up_ledger_finding_action` and `kafka_parked_record` |
+| Database | PostgreSQL `wallet`, which the user `wallet` owns and signs in to, and no database of another service, tables `outlast_outbox`, `outlast_inbox`, `outlast_deadline` and `outlast_saga`, as the outlast version that `backend/Cargo.toml` names defines them, `top_up`, `old_top_up_copy`, `top_up_review_action`, `top_up_review_pending`, `top_up_owner_check`, `approval_request`, `approval_decision`, `handover_comparison`, `top_up_ledger_pass`, `top_up_ledger_finding`, `top_up_ledger_finding_action` and `kafka_parked_record` |
 | Calls | `membership-service`: the member check; `banking-service`: the registered account of the member, the account check, the charge, the question about a charge and the refund; `money-service`: the steps of a top-up on the ledger under `/ledger/top-ups/{requestId}`, the top-ups it opened there, `GET /ledger/top-ups`, the records the ledger keeps of named top-ups, `POST /ledger/top-up-records`, the entries of top-ups in its journal, `GET /ledger/top-up-entries`, what the ledger used a `requestId` for, `GET /ledger/request-ids/{requestId}`, the retirement of the top-ups money-service started and one of them by its `requestId`, `GET /money/old-top-ups`, and the count of an action a person takes alone, `POST /ledger/staff-alone-actions` |
 | Called by | `gateway` |
 | Kafka | produces `jaypay.flow.events`, one record for each step of a top-up it runs. It does not produce `jaypay.wallet.recharged`: the credit it sends records the event that money-service tells the topic from, so a top-up is told once. Consumes `jaypay.ledger.entries` in the group `wallet-service`, the event `ledger.entry-posted` of [events.md](events.md), the first reader of the facts of the ledger |

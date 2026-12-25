@@ -20,12 +20,8 @@ UPDATE payout_authority SET state = 'CUTOVER', cutover_id = gen_random_uuid(), s
   paused_by = 'admin-kim', pause_reason_code = 'OTHER', pause_reason = 'Handover of the stops', \
   activation = NULL, finalized_at = NULL, finalized_by = NULL";
 const HANDED_OVER_BY_THE_RELEASE_BEFORE: &str = include_str!("fixtures/handed_over_by_0_21_0.json");
-const TABLES_OF_A_HANDOVER: [&str; 4] = [
-    "payout_authority",
-    "payout_authority_change",
-    "payout_handover_receipt",
-    "payout_stop",
-];
+const TABLES_OF_A_HANDOVER: [&str; 3] =
+    ["payout_authority", "payout_authority_change", "payout_stop"];
 const ENFORCED_FOR_THE_HANDOVER: &str = "\
 INSERT INTO payout_control_activation \
   (activation_key, cutover_id, source_digest, environment, incarnation, activation_revision, run_id, \
@@ -444,14 +440,11 @@ fn rows_of_the_release_before() -> Value {
         let activation = kept.pointer_mut(activation).unwrap();
         activation["activationKey"] = handover(activation);
     }
-    for (receipts, block, command) in [
-        (
-            "/payout_authority_change/1/detail/receipts",
-            "blockId",
-            "commandKey",
-        ),
-        ("/payout_handover_receipt", "block_id", "command_key"),
-    ] {
+    for (receipts, block, command) in [(
+        "/payout_authority_change/1/detail/receipts",
+        "blockId",
+        "commandKey",
+    )] {
         for receipt in kept.pointer_mut(receipts).unwrap().as_array_mut().unwrap() {
             receipt[command] = json!(format!("payment-stop-{}", receipt[block]));
         }
