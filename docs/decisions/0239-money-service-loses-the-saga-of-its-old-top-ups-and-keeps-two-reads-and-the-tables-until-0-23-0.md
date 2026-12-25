@@ -1,4 +1,4 @@
-# 0238. money-service loses the saga of its old top-ups and keeps two reads and the tables until 0.23.0
+# 0239. money-service loses the saga of its old top-ups and keeps two reads and the tables until 0.23.0
 
 ## Release
 
