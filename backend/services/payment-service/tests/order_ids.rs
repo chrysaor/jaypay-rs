@@ -3,8 +3,10 @@ mod support;
 use payment_service::adapter::persistence::migrations;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
-use support::{Payment, Postgres, payment, request_id};
+use std::sync::Arc;
+use support::{CONCURRENT_REQUESTS, Payment, Postgres, error, payment, request_id};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+use tokio::sync::Barrier;
 use uuid::Uuid;
 
 const RETURN_URL: &str = "https://shop.example/orders/done";
@@ -199,6 +201,150 @@ async fn a_payment_the_release_before_stores_takes_the_order_of_its_session() {
     assert_eq!(stored_order(&service, underpaid).await, None);
     assert_eq!(stored_order(&service, misdirected).await, None);
     assert_eq!(stored_order(&service, without_a_session).await, None);
+}
+
+async fn without_the_trigger() -> Payment {
+    let service = Payment::start().await;
+    sqlx::query("DROP TRIGGER payment_takes_the_order_of_its_session ON payment")
+        .execute(service.database.pool())
+        .await
+        .unwrap();
+    service
+}
+
+async fn answers_to_more_payments_of_an_order(service: &Payment) -> Vec<(StatusCode, String)> {
+    let merchant = service.jaypay.merchant();
+    let payer = service.jaypay.member_with_balance(100_000);
+    let other = service.jaypay.member_with_balance(100_000);
+    let own = credential(service, &merchant).await;
+    let order = order_id();
+    let session = open(service, &own, &order, 3000).await;
+    let (status, first) = approve(service, &session, &payer).await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    assert_eq!(
+        stored_order(service, first["paymentId"].as_i64().unwrap())
+            .await
+            .as_deref(),
+        Some(order.as_str())
+    );
+
+    let (again, same) = approve(service, &session, &payer).await;
+    assert_eq!(same, first);
+    let by_another_member = approve(service, &session, &other).await;
+    sqlx::query("DELETE FROM checkout_session WHERE session_id = $1")
+        .bind(session_id(&session))
+        .execute(service.database.pool())
+        .await
+        .unwrap();
+    let opened_again = open(service, &own, &order, 3000).await;
+    assert_ne!(session_id(&opened_again), session_id(&session));
+    let of_the_session_opened_again = approve(service, &opened_again, &other).await;
+
+    assert_eq!(service.jaypay.balance(&payer), 100_000 - 3000);
+    assert_eq!(service.jaypay.balance(&other), 100_000);
+    assert_eq!(service.count("SELECT count(*) FROM payment").await, 1);
+    [
+        (again, same),
+        by_another_member,
+        of_the_session_opened_again,
+    ]
+    .into_iter()
+    .map(|(status, answer)| (status, error(&answer).to_owned()))
+    .collect()
+}
+
+#[tokio::test]
+async fn the_service_names_the_order_of_a_payment_without_the_trigger() {
+    let service = without_the_trigger().await;
+    let merchant = service.jaypay.merchant();
+    let other = service.jaypay.merchant();
+    let payer = service.jaypay.member_with_balance(100_000);
+    let own = credential(&service, &merchant).await;
+    let (approved, requested, cheaper, elsewhere) =
+        (order_id(), order_id(), order_id(), order_id());
+    let of_the_approval = open(&service, &own, &approved, 3000).await;
+    let of_the_request = open(&service, &own, &requested, 3000).await;
+    let of_another_amount = open(&service, &own, &cheaper, 3000).await;
+    let of_another_merchant = open(&service, &own, &elsewhere, 3000).await;
+    let paid = async |request_id: &str, merchant: &str, price: &str| {
+        service
+            .pay(&payment(request_id, &payer, merchant, price))
+            .await["paymentId"]
+            .as_i64()
+            .unwrap()
+    };
+
+    let (status, by_approval) = approve(&service, &of_the_approval, &payer).await;
+    assert_eq!(status, StatusCode::OK, "{by_approval}");
+    let by_request = paid(session_id(&of_the_request), &merchant, "3000").await;
+    let underpaid = paid(session_id(&of_another_amount), &merchant, "2999").await;
+    let misdirected = paid(session_id(&of_another_merchant), &other, "3000").await;
+    let without_a_session = paid(&request_id(), &merchant, "3000").await;
+
+    assert_eq!(
+        stored_order(&service, by_approval["paymentId"].as_i64().unwrap()).await,
+        Some(approved)
+    );
+    assert_eq!(stored_order(&service, by_request).await, Some(requested));
+    assert_eq!(stored_order(&service, underpaid).await, None);
+    assert_eq!(stored_order(&service, misdirected).await, None);
+    assert_eq!(stored_order(&service, without_a_session).await, None);
+}
+
+#[tokio::test]
+async fn more_payments_of_an_order_are_answered_the_same_with_and_without_the_trigger() {
+    let with_the_trigger = answers_to_more_payments_of_an_order(&Payment::start().await).await;
+    let without = answers_to_more_payments_of_an_order(&without_the_trigger().await).await;
+
+    assert_eq!(
+        with_the_trigger,
+        [
+            (StatusCode::OK, String::new()),
+            (StatusCode::CONFLICT, "SESSION_ALREADY_APPROVED".to_owned()),
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Internal Server Error".to_owned()
+            ),
+        ]
+    );
+    assert_eq!(without, with_the_trigger);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn members_who_approve_an_order_at_the_same_moment_leave_one_payment_with_its_order() {
+    let service = Arc::new(without_the_trigger().await);
+    let merchant = service.jaypay.merchant();
+    let own = credential(&service, &merchant).await;
+    let order = order_id();
+    let session = Arc::new(open(&service, &own, &order, 3000).await);
+    let start = Arc::new(Barrier::new(CONCURRENT_REQUESTS));
+
+    let mut pending = Vec::new();
+    for _ in 0..CONCURRENT_REQUESTS {
+        let payer = service.jaypay.member_with_balance(3000);
+        let (service, start, session) = (service.clone(), start.clone(), session.clone());
+        pending.push(tokio::spawn(async move {
+            start.wait().await;
+            let (status, answer) = approve(&service, &session, &payer).await;
+            (payer, status, answer)
+        }));
+    }
+    let mut paid = Vec::new();
+    for answer in pending {
+        let (payer, status, answer) = answer.await.unwrap();
+        if status == StatusCode::OK {
+            assert_eq!(service.jaypay.balance(&payer), 0, "{answer}");
+            paid.push(answer["paymentId"].as_i64().unwrap());
+        } else {
+            assert_eq!(status, StatusCode::CONFLICT, "{answer}");
+            assert_eq!(error(&answer), "SESSION_ALREADY_APPROVED");
+            assert_eq!(service.jaypay.balance(&payer), 3000, "{answer}");
+        }
+    }
+
+    assert_eq!(paid.len(), 1, "{paid:?}");
+    assert_eq!(stored_order(&service, paid[0]).await, Some(order));
+    assert_eq!(service.count("SELECT count(*) FROM payment").await, 1);
 }
 
 #[tokio::test]
