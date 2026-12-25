@@ -39,7 +39,7 @@ async fn a_record_that_is_not_a_recharge_is_parked_and_the_recharge_behind_it_is
 
     assert_eq!(query.total_of(&payer).await, 3000);
     let parked = query.parked().await;
-    assert_eq!(parked["count"], 1);
+    assert_eq!(parked["total"], 1);
     let record = &parked["records"][0];
     assert_eq!(record["topic"], TOPIC);
     assert_eq!(record["partition"], 0);
@@ -76,7 +76,7 @@ async fn a_parked_recharge_processed_again_is_counted_once_and_leaves_the_list()
     assert_eq!(again, StatusCode::CONFLICT);
     assert_eq!(refused["error"], "RECORD_NOT_OPEN");
     assert_eq!(query.total_of(&payer).await, 3000);
-    assert_eq!(query.parked().await["count"], 0);
+    assert_eq!(query.parked().await["total"], 0);
     assert_eq!(
         query
             .text("SELECT ended_by || ' ' || ended_code || ' ' || ended_note || ' ' || ended_reference FROM kafka_parked_record")
@@ -117,11 +117,11 @@ async fn a_record_that_is_still_refused_stays_in_the_list_until_it_is_closed_wit
 
     assert_eq!(still, StatusCode::CONFLICT);
     assert_eq!(refused["error"], "RECORD_STILL_REFUSED");
-    assert_eq!(listed["count"], 1);
+    assert_eq!(listed["total"], 1);
     assert_eq!(listed["records"][0]["tries"], 2);
     assert_eq!(closed, StatusCode::OK, "{body}");
     assert_eq!(body["endedHow"], "CLOSED");
-    assert_eq!(query.parked().await["count"], 0);
+    assert_eq!(query.parked().await["total"], 0);
     assert_eq!(
         query.rows("SELECT count(*) FROM kafka_parked_record").await,
         1
@@ -154,5 +154,5 @@ async fn ending_a_parked_record_needs_a_staff_member_a_reason_and_a_record_that_
             assert_eq!(body["error"], "RECORD_NOT_PARKED");
         }
     }
-    assert_eq!(query.parked().await["count"], 1);
+    assert_eq!(query.parked().await["total"], 1);
 }

@@ -291,5 +291,5 @@ async fn a_voided_increase_is_not_listed_as_a_top_up() {
     let (status, top_ups) = money.get(&format!("/money/top-ups/{member}")).await;
 
     assert_eq!(status, StatusCode::OK, "{top_ups}");
-    assert_eq!(top_ups, json!([]));
+    assert_eq!(top_ups, json!({ "topUps": [], "nextBefore": null }));
 }

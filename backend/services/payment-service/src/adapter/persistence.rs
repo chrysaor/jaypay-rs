@@ -1370,21 +1370,6 @@ impl ApiKeys for PgStore {
         .collect()
     }
 
-    async fn keys_of(&self, merchant: &MembershipId) -> Result<Vec<IssuedKey>, StoreFailed> {
-        self.rows(
-            sqlx::query(concat!(
-                "SELECT ",
-                key_columns!(),
-                " FROM merchant_api_key WHERE merchant_id = $1 ORDER BY key_id"
-            ))
-            .bind(merchant.number()),
-        )
-        .await?
-        .iter()
-        .map(issued_key)
-        .collect()
-    }
-
     async fn keys_before(
         &self,
         merchant: &MembershipId,
@@ -1657,24 +1642,6 @@ impl Payments for PgStore {
         .fetch_one(&mut *connection)
         .await
         .map_err(failed)
-    }
-
-    async fn reviews(&self, attempts: i32) -> Result<Vec<Swept>, StoreFailed> {
-        let rows = self
-            .rows(
-                sqlx::query(concat!(
-                    "SELECT ",
-                    columns!(),
-                    ", ",
-                    close_unfinished!(),
-                    " AS close_unfinished FROM payment \
-                     WHERE payment_status = 'REQUESTED' AND sweep_attempts >= $1 \
-                     ORDER BY requested_at, payment_id"
-                ))
-                .bind(attempts),
-            )
-            .await?;
-        swept(&rows)
     }
 
     async fn reviews_after(
@@ -3748,24 +3715,6 @@ impl Refunds for PgStore {
             ))
             .bind(status.as_str())
             .bind(before)
-            .bind(limit),
-        )
-        .await?
-        .iter()
-        .map(refund)
-        .collect()
-    }
-
-    async fn oldest_refunds_in(
-        &self,
-        status: RefundStatus,
-        limit: i64,
-    ) -> Result<Vec<Refund>, StoreFailed> {
-        self.rows(
-            sqlx::query(select_refunds_where!(
-                "refund_status = $1 ORDER BY refund_id LIMIT $2"
-            ))
-            .bind(status.as_str())
             .bind(limit),
         )
         .await?

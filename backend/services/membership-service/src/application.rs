@@ -95,8 +95,6 @@ pub trait Members {
         address: &str,
     ) -> impl Future<Output = Result<Vec<Membership>, StoreFailed>> + Send;
 
-    fn merchants(&self) -> impl Future<Output = Result<Vec<Membership>, StoreFailed>> + Send;
-
     fn merchants_named(
         &self,
         name: Option<&str>,
@@ -405,10 +403,6 @@ where
             .collect()
     }
 
-    pub async fn pending_accounts(&self) -> Result<Vec<PendingAccount>, StoreFailed> {
-        self.members.pending_accounts().await
-    }
-
     pub async fn pending_accounts_after(
         &self,
         after: Option<(OffsetDateTime, MembershipId)>,
@@ -552,10 +546,6 @@ where
 
     pub async fn public(&self, id: MembershipId) -> Result<Option<Membership>, StoreFailed> {
         Ok(self.members.find(id).await?.filter(|member| member.valid))
-    }
-
-    pub async fn merchants(&self) -> Result<Vec<Membership>, StoreFailed> {
-        self.members.merchants().await
     }
 
     pub async fn merchants_named(

@@ -47,7 +47,7 @@ async fn leave_pending(service: &Membership, name: &str, email: &str) -> i64 {
 async fn pending(service: &Membership) -> Vec<Value> {
     let (status, listed) = service.get_as_staff("/memberships/pending-accounts").await;
     assert_eq!(status, StatusCode::OK, "{listed}");
-    listed.as_array().unwrap().clone()
+    listed["pendingAccounts"].as_array().unwrap().clone()
 }
 
 async fn actions(service: &Membership, id: i64) -> Vec<(String, String, String, Option<String>)> {
@@ -604,4 +604,34 @@ async fn the_pending_members_page_oldest_first_after_the_mark_of_the_page_before
         assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
         assert_eq!(answer["error"], "INVALID_QUEUE_PAGE", "{refused}");
     }
+}
+
+#[tokio::test]
+async fn a_request_without_a_page_gets_the_first_fifty_pending_members_and_the_mark_of_the_next_page()
+ {
+    let service = Membership::start().await;
+    for id in 1..=51 {
+        service.insert(id, Some("Kim"), "Seoul", true, false).await;
+    }
+    sqlx::query(
+        "UPDATE membership SET account_state = 'PENDING', account_checks = 0, \
+         account_pending_since = timestamptz '2026-12-01 00:00:00+00'",
+    )
+    .execute(service.database.pool())
+    .await
+    .unwrap();
+
+    let (status, first) = service.get_as_staff("/memberships/pending-accounts").await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    let after = first["nextAfter"].as_str().unwrap();
+    let (_, second) = service
+        .get_as_staff(&format!("/memberships/pending-accounts?after={after}"))
+        .await;
+
+    assert_eq!(first["pendingAccounts"].as_array().unwrap().len(), 50);
+    assert_eq!(first["pendingAccounts"][0]["membershipId"], "1");
+    assert_eq!(first["total"], 51);
+    assert_eq!(second["pendingAccounts"].as_array().unwrap().len(), 1);
+    assert_eq!(second["pendingAccounts"][0]["membershipId"], "51");
+    assert_eq!(second["nextAfter"], Value::Null);
 }

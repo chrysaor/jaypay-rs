@@ -1847,7 +1847,8 @@ async fn a_record_parked_for_the_entries_of_the_ledger_is_listed_and_taken_again
         .await
         .unwrap();
 
-    assert_eq!(listed["count"], json!(1));
+    assert_eq!(listed["total"], json!(1));
+    assert_eq!(listed["nextAfter"], Value::Null);
     assert_eq!(
         listed["records"][0]["topic"],
         json!("jaypay.ledger.entries")
@@ -1938,8 +1939,13 @@ async fn listed(route: &str, member: &str, query: &str) -> Value {
     list
 }
 
+fn no_top_ups() -> Value {
+    json!({ "topUps": [], "nextBefore": null })
+}
+
 fn ids_and_statuses(list: &Value) -> Vec<(String, String)> {
-    list.as_array()
+    list["topUps"]
+        .as_array()
         .unwrap()
         .iter()
         .map(|top_up| {
@@ -1991,10 +1997,10 @@ async fn the_route_customers_use_charges_the_registered_account_and_answers_as_m
         ids_and_statuses(&list),
         [(request_id.clone(), "SUCCEEDED".to_owned())]
     );
-    assert_eq!(list[0]["amount"], AMOUNT);
+    assert_eq!(list["topUps"][0]["amount"], AMOUNT);
     assert!(
         OffsetDateTime::parse(
-            list[0]["requestedAt"].as_str().unwrap(),
+            list["topUps"][0]["requestedAt"].as_str().unwrap(),
             &time::format_description::well_known::Rfc3339
         )
         .is_ok(),
@@ -2060,7 +2066,7 @@ async fn a_registered_account_the_bank_does_not_confirm_starts_nothing_and_the_s
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{refused}");
     assert_eq!(refused["error"], "REGISTERED_ACCOUNT_NOT_CONFIRMED");
     assert_eq!(stack.sagas().await, 0);
-    assert_eq!(listed(&stack.route, &member, "").await, json!([]));
+    assert_eq!(listed(&stack.route, &member, "").await, no_top_ups());
     assert!(stack.told.named(&request_id).is_empty());
 
     stack
@@ -2142,7 +2148,7 @@ async fn the_route_customers_use_refuses_what_money_service_refused_and_starts_n
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{own}");
-    assert_eq!(own.as_array().unwrap().len(), 1);
+    assert_eq!(own["topUps"].as_array().unwrap().len(), 1);
 
     assert_eq!(stack.sagas().await, 1);
     stack.stop().await;
@@ -2820,7 +2826,7 @@ async fn a_request_id_the_ledger_used_for_another_flow_is_refused_before_anythin
             .with(|script| (script.registered_accounts_asked, script.charged)),
         (0, 0)
     );
-    assert_eq!(listed(&stack.route, &member, "").await, json!([]));
+    assert_eq!(listed(&stack.route, &member, "").await, no_top_ups());
     stack.stop().await;
 }
 
@@ -2928,8 +2934,8 @@ async fn the_list_shows_the_copied_top_ups_with_the_new_ones_and_asks_money_serv
         let first = listed(&stack.route, &member, "?size=4").await;
         let next = first["nextBefore"].as_str().unwrap();
         let second = listed(&stack.route, &member, &format!("?size=4&before={next}")).await;
-        let mut paged = ids_and_statuses(&first["topUps"]);
-        paged.extend(ids_and_statuses(&second["topUps"]));
+        let mut paged = ids_and_statuses(&first);
+        paged.extend(ids_and_statuses(&second));
         assert_eq!(paged, expected);
         assert_eq!(second["nextBefore"], Value::Null);
     }
@@ -2945,12 +2951,41 @@ async fn a_running_instance_asks_money_service_for_its_old_top_ups_only_when_a_t
 
     sleep(Duration::from_secs(1)).await;
     assert_eq!(stack.asked_of_money_service(), (0, 0));
-    assert_eq!(listed(&route, &new_member(), "").await, json!([]));
+    assert_eq!(listed(&route, &new_member(), "").await, no_top_ups());
     assert_eq!(stack.asked_of_money_service(), (0, 0));
 
     let (status, started) = asked(&route, &change_body(&new_request_id(), &new_member())).await;
 
     assert_eq!(status, StatusCode::OK, "{started}");
     assert_eq!(stack.asked_of_money_service(), (1, 1));
+    stack.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_without_a_page_gets_the_newest_fifty_top_ups_and_the_mark_of_the_next_page() {
+    let stack = Stack::start().await;
+    let member = new_member();
+    sqlx::query(
+        "INSERT INTO top_up (request_id, membership_id, amount, requested_at, copied_status) \
+         SELECT 'top-up-' || number, $1, $2, now() - make_interval(secs => number), 'SUCCEEDED' \
+         FROM generate_series(1, 51) AS number",
+    )
+    .bind(&member)
+    .bind(AMOUNT)
+    .execute(&stack.pool)
+    .await
+    .unwrap();
+
+    let first = listed(&stack.route, &member, "").await;
+    let mark = first["nextBefore"].as_str().unwrap();
+    let second = listed(&stack.route, &member, &format!("?before={mark}")).await;
+
+    assert_eq!(ids_and_statuses(&first).len(), 50);
+    assert_eq!(first["topUps"][0]["requestId"], "top-up-1");
+    assert_eq!(
+        ids_and_statuses(&second),
+        [("top-up-51".to_owned(), "SUCCEEDED".to_owned())]
+    );
+    assert_eq!(second["nextBefore"], Value::Null);
     stack.stop().await;
 }

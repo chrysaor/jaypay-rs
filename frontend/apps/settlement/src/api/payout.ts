@@ -188,10 +188,10 @@ export function findUnpaidPayments(reason: string, after: string | null) {
   return call('payment', `/settlement/unpaid-payments?${query.toString()}`, unpaidQueueSchema)
 }
 
-const payoutPageSchema = z.union([
-  z.object({ payouts: z.array(payoutSchema), nextBefore: z.number().nullable() }),
-  z.array(payoutSchema).transform((payouts) => ({ payouts, nextBefore: null })),
-])
+const payoutPageSchema = z.object({
+  payouts: z.array(payoutSchema),
+  nextBefore: z.number().nullable(),
+})
 
 export function findPayouts(status: PayoutStatus, before: number | null) {
   const page = before === null ? '' : `&before=${String(before)}`

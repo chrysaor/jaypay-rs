@@ -74,13 +74,16 @@
     "status": 200
   },
   {
-    "answer": [
-      {
-        "amount": 5000,
-        "requestId": "first-1",
-        "status": "SUCCEEDED"
-      }
-    ],
+    "answer": {
+      "nextBefore": null,
+      "topUps": [
+        {
+          "amount": 5000,
+          "requestId": "first-1",
+          "status": "SUCCEEDED"
+        }
+      ]
+    },
     "body": null,
     "contentType": "application/json",
     "headers": [],
@@ -89,13 +92,16 @@
     "status": 200
   },
   {
-    "answer": [
-      {
-        "amount": 3000,
-        "requestId": "first-2",
-        "status": "SUCCEEDED"
-      }
-    ],
+    "answer": {
+      "nextBefore": null,
+      "topUps": [
+        {
+          "amount": 3000,
+          "requestId": "first-2",
+          "status": "SUCCEEDED"
+        }
+      ]
+    },
     "body": null,
     "contentType": "application/json",
     "headers": [],
@@ -104,7 +110,10 @@
     "status": 200
   },
   {
-    "answer": [],
+    "answer": {
+      "nextBefore": null,
+      "topUps": []
+    },
     "body": null,
     "contentType": "application/json",
     "headers": [],
@@ -2319,13 +2328,16 @@
     "status": 400
   },
   {
-    "answer": [
-      {
-        "amount": 10,
-        "requestId": "{id}",
-        "status": "FAILED"
-      }
-    ],
+    "answer": {
+      "nextBefore": null,
+      "topUps": [
+        {
+          "amount": 10,
+          "requestId": "{id}",
+          "status": "FAILED"
+        }
+      ]
+    },
     "body": null,
     "contentType": "application/json",
     "headers": [],
@@ -2434,33 +2446,36 @@
     "status": 404
   },
   {
-    "answer": [
-      {
-        "amount": 10,
-        "requestId": "{id}",
-        "status": "SUCCEEDED"
-      },
-      {
-        "amount": 1,
-        "requestId": "{id}",
-        "status": "SUCCEEDED"
-      },
-      {
-        "amount": 10000000,
-        "requestId": "{id}",
-        "status": "SUCCEEDED"
-      },
-      {
-        "amount": 100,
-        "requestId": "{id}",
-        "status": "SUCCEEDED"
-      },
-      {
-        "amount": 5000,
-        "requestId": "first-1",
-        "status": "SUCCEEDED"
-      }
-    ],
+    "answer": {
+      "nextBefore": null,
+      "topUps": [
+        {
+          "amount": 10,
+          "requestId": "{id}",
+          "status": "SUCCEEDED"
+        },
+        {
+          "amount": 1,
+          "requestId": "{id}",
+          "status": "SUCCEEDED"
+        },
+        {
+          "amount": 10000000,
+          "requestId": "{id}",
+          "status": "SUCCEEDED"
+        },
+        {
+          "amount": 100,
+          "requestId": "{id}",
+          "status": "SUCCEEDED"
+        },
+        {
+          "amount": 5000,
+          "requestId": "first-1",
+          "status": "SUCCEEDED"
+        }
+      ]
+    },
     "body": null,
     "contentType": "application/json",
     "headers": [

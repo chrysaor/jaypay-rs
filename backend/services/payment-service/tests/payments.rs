@@ -1093,7 +1093,7 @@ async fn a_payment_charges_the_fee_rate_of_its_merchant_and_keeps_the_rate_it_wa
     assert_eq!(after["fee"], 30);
     assert_eq!(after["payout"], 2970);
     let (_, history) = service.get(&format!("/payment/history/{payer}")).await;
-    let fees: Vec<i64> = history
+    let fees: Vec<i64> = history["payments"]
         .as_array()
         .unwrap()
         .iter()

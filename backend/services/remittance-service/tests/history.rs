@@ -128,23 +128,25 @@ async fn a_member_reads_what_they_sent_and_what_reached_them_newest_first() {
     let (status, history) = history_as(&remittance, &member, &member).await;
 
     assert_eq!(status, StatusCode::OK, "{history}");
-    let ids: Vec<&str> = history.as_array().unwrap().iter().map(id).collect();
     assert_eq!(
-        ids,
+        ids_of(&history),
         [
             sent_to_bank.as_str(),
             received.as_str(),
             sent_to_member.as_str()
         ]
     );
-    assert_eq!(history[1]["fromMembershipId"], other.as_str());
-    assert_eq!(history[1]["toMembershipId"], member.as_str());
-    assert_eq!(history[1]["amount"], 1000);
-    assert_eq!(history[1]["remittanceStatus"], "COMPLETED");
-    assert_eq!(history[1]["requestedAt"], text(ago(4)));
-    assert_eq!(history[0]["toBankName"], "Jay Bank");
-    assert_eq!(history[0]["toMembershipId"], Value::Null);
-    assert_eq!(history[1]["toBankName"], Value::Null);
+    assert_eq!(
+        history["remittances"][1]["fromMembershipId"],
+        other.as_str()
+    );
+    assert_eq!(history["remittances"][1]["toMembershipId"], member.as_str());
+    assert_eq!(history["remittances"][1]["amount"], 1000);
+    assert_eq!(history["remittances"][1]["remittanceStatus"], "COMPLETED");
+    assert_eq!(history["remittances"][1]["requestedAt"], text(ago(4)));
+    assert_eq!(history["remittances"][0]["toBankName"], "Jay Bank");
+    assert_eq!(history["remittances"][0]["toMembershipId"], Value::Null);
+    assert_eq!(history["remittances"][1]["toBankName"], Value::Null);
 }
 
 #[tokio::test]
@@ -179,13 +181,14 @@ async fn answers_the_history_with_every_field_in_its_order() {
     assert_eq!(
         history,
         format!(
-            r#"[{{"remittanceId":"{stored}","requestId":"history-{stored}","fromMembershipId":"{member}","remittanceType":0,"toMembershipId":"{other}","toBankName":null,"toBankAccountNumber":null,"amount":1000,"remittanceStatus":"COMPLETED","requestedAt":"2026-05-28T20:26:40.120Z"}}]"#
+            r#"{{"remittances":[{{"remittanceId":"{stored}","requestId":"history-{stored}","fromMembershipId":"{member}","remittanceType":0,"toMembershipId":"{other}","toBankName":null,"toBankAccountNumber":null,"amount":1000,"remittanceStatus":"COMPLETED","requestedAt":"2026-05-28T20:26:40.120Z"}}],"nextBefore":null}}"#
         )
     );
 }
 
 #[tokio::test]
-async fn lists_the_newest_fifty_remittances() {
+async fn a_request_without_a_page_gets_the_newest_fifty_remittances_and_the_mark_of_the_next_page()
+{
     let remittance = Remittance::start().await;
     let (member, other) = (
         remittance.jaypay.new_member_id(),
@@ -208,12 +211,16 @@ async fn lists_the_newest_fifty_remittances() {
         );
     }
 
-    let history = remittance.history(&member).await;
+    let (status, first) = history_as(&remittance, &member, &member).await;
+    let mark = first["nextBefore"].as_str().unwrap();
+    let (_, second) = page_as(&remittance, &member, &format!("before={mark}")).await;
 
-    let ids: Vec<&str> = history.as_array().unwrap().iter().map(id).collect();
+    assert_eq!(status, StatusCode::OK, "{first}");
+    let ids = ids_of(&first);
     assert_eq!(ids.len(), 50);
     assert_eq!(ids[0], stored[50]);
-    assert!(!ids.contains(&stored[0].as_str()));
+    assert_eq!(ids_of(&second), stored[..1]);
+    assert_eq!(second["nextBefore"], Value::Null);
 }
 
 #[tokio::test]

@@ -387,8 +387,8 @@ async fn a_stop_of_one_merchant_is_one_command_and_holds_only_its_payouts() {
         .get("/settlement/payout-stop/merchants")
         .await;
     assert_eq!(status, StatusCode::OK, "{merchants}");
-    assert_eq!(merchants[0]["merchantId"], stopped);
-    assert_eq!(merchants[0]["blockId"], opened["blockId"]);
+    assert_eq!(merchants["stops"][0]["merchantId"], stopped);
+    assert_eq!(merchants["stops"][0]["blockId"], opened["blockId"]);
     let export = reqwest::Client::new()
         .get(format!(
             "{}/settlement/payout-stop/merchants/export",
@@ -416,7 +416,7 @@ async fn a_stop_of_one_merchant_is_one_command_and_holds_only_its_payouts() {
     );
     let (status, unpaid) = controlled.service.get("/settlement/unpaid-payments").await;
     assert_eq!(status, StatusCode::OK, "{unpaid}");
-    let waiting: Vec<(i64, &str)> = unpaid
+    let waiting: Vec<(i64, &str)> = unpaid["payments"]
         .as_array()
         .unwrap()
         .iter()
@@ -451,7 +451,7 @@ async fn a_stop_of_one_merchant_is_one_command_and_holds_only_its_payouts() {
             .contains(&format!("settlement-{held}"))
     );
     let (_, unpaid) = controlled.service.get("/settlement/unpaid-payments").await;
-    assert_eq!(unpaid, json!([]));
+    assert_eq!(unpaid["payments"], json!([]));
 
     let history: Vec<(i64, String, Option<String>)> = sqlx::query(closed_blocks_of_the_runbook())
         .fetch_all(controlled.money.database.pool())

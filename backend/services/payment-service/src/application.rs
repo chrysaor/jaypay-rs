@@ -20,23 +20,21 @@ use crate::domain::{
     API_KEY_RANDOM_BYTES, AccountOnFile, Activation, ApiKey, ApprovalDecision, Asked, AskedRefund,
     BankAccount, BankAnswer, Bucket, ChangedBy, Charge, Checkout, CheckoutSession, CloseOutcome,
     ClosedReview, ControlReceipt, ControlSeen, Debit, DebitVoiding, FeeRate, FirstControl,
-    IssuedKey, KeyChange, KeyDigest, KeyHolder, KeyScope, LARGEST_PAGE, LONGEST_STATISTICS,
-    LastPayout, LedgerAnswer, LedgerBooks, Listed, Membership, MembershipId, Merchant,
-    MerchantLedger, MerchantPayout, MerchantReconciliation, MerchantStanding, Mismatch,
-    MoneyControl, NEGATIVE_BALANCE_OVERDUE_AFTER, NegativeBalance, NewPayment, NewPayoutsHeldBy,
-    NewSession, OpenPermit, OpenRefunds, Page, PaidTwice, Payment, PaymentBooks, PaymentStatus,
-    Payout, PayoutAttempt, PayoutAuthorityNow, PayoutEffect, PayoutFence, PayoutPreparation,
-    PayoutStatus, PayoutsToHandle, Period, Posted, QuoteDiscard, RECONCILIATION_UNREAD, Reason,
-    ReceivedFilter, ReceivedPayment, ReconcileEvery, ReconcileSchedule, Reconciliation,
-    RecordedChange, Refund, RefundAsked, RefundAttempt, RefundControlChange, RefundControls,
-    RefundDispatch, RefundLedgerAnswer, RefundLineNow, RefundPolicy, RefundStatus, RefundVoiding,
-    Refusal, RequestId, SESSION_RANDOM_BYTES, Sales, ScheduleChange, SessionId, SettlementHold,
-    Statistics, StatisticsUnit, TimeZoneName, TransferCancel, UnpaidPayment, UnpaidReason,
-    mismatches, webhook::WebhookPolicy,
+    IssuedKey, KeyChange, KeyDigest, KeyHolder, KeyScope, LONGEST_STATISTICS, LastPayout,
+    LedgerAnswer, LedgerBooks, Listed, Membership, MembershipId, Merchant, MerchantLedger,
+    MerchantPayout, MerchantReconciliation, MerchantStanding, Mismatch, MoneyControl,
+    NEGATIVE_BALANCE_OVERDUE_AFTER, NegativeBalance, NewPayment, NewPayoutsHeldBy, NewSession,
+    OpenPermit, OpenRefunds, Page, PaidTwice, Payment, PaymentBooks, PaymentStatus, Payout,
+    PayoutAttempt, PayoutAuthorityNow, PayoutEffect, PayoutFence, PayoutPreparation, PayoutStatus,
+    PayoutsToHandle, Period, Posted, QuoteDiscard, RECONCILIATION_UNREAD, Reason, ReceivedFilter,
+    ReceivedPayment, ReconcileEvery, ReconcileSchedule, Reconciliation, RecordedChange, Refund,
+    RefundAsked, RefundAttempt, RefundControlChange, RefundControls, RefundDispatch,
+    RefundLedgerAnswer, RefundLineNow, RefundPolicy, RefundStatus, RefundVoiding, Refusal,
+    RequestId, SESSION_RANDOM_BYTES, Sales, ScheduleChange, SessionId, SettlementHold, Statistics,
+    StatisticsUnit, TimeZoneName, TransferCancel, UnpaidPayment, UnpaidReason, mismatches,
+    webhook::WebhookPolicy,
 };
 
-pub const HISTORY_SIZE: i64 = 50;
-pub const SCHEDULE_CHANGE_LIST_SIZE: i64 = 200;
 const LEDGER_NOT_READ: &str = "LEDGER_NOT_READ";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -429,11 +427,6 @@ pub trait Payments {
 
     fn given_up(&self, attempts: i32) -> impl Future<Output = Result<i64, StoreFailed>> + Send;
 
-    fn reviews(
-        &self,
-        attempts: i32,
-    ) -> impl Future<Output = Result<Vec<Swept>, StoreFailed>> + Send;
-
     fn reviews_after(
         &self,
         attempts: i32,
@@ -772,12 +765,6 @@ pub trait Refunds {
         limit: i64,
     ) -> impl Future<Output = Result<Vec<Refund>, StoreFailed>> + Send;
 
-    fn oldest_refunds_in(
-        &self,
-        status: RefundStatus,
-        limit: i64,
-    ) -> impl Future<Output = Result<Vec<Refund>, StoreFailed>> + Send;
-
     fn open_refunds(&self) -> impl Future<Output = Result<OpenRefunds, StoreFailed>> + Send;
 
     fn start_refund_close(
@@ -908,11 +895,6 @@ pub trait ApiKeys {
         scopes: &[KeyScope],
         by: &ChangedBy,
     ) -> impl Future<Output = Result<IssuedKey, StoreFailed>> + Send;
-
-    fn keys_of(
-        &self,
-        merchant: &MembershipId,
-    ) -> impl Future<Output = Result<Vec<IssuedKey>, StoreFailed>> + Send;
 
     fn keys_before(
         &self,
@@ -1115,11 +1097,6 @@ pub trait PaymentUseCases: WebhookUseCases + ExportUseCases + Send + Sync + 'sta
         requested: NewPayment,
     ) -> impl Future<Output = Result<Payment, PaymentRefused>> + Send;
 
-    fn history(
-        &self,
-        membership_id: &MembershipId,
-    ) -> impl Future<Output = Result<Vec<Payment>, StoreFailed>> + Send;
-
     fn history_page(
         &self,
         membership_id: &MembershipId,
@@ -1127,15 +1104,11 @@ pub trait PaymentUseCases: WebhookUseCases + ExportUseCases + Send + Sync + 'sta
         limit: i64,
     ) -> impl Future<Output = Result<Vec<Payment>, StoreFailed>> + Send;
 
-    fn payable(&self) -> impl Future<Output = Result<Vec<Payment>, StoreFailed>> + Send;
-
     fn payable_page(
         &self,
         after: Option<(OffsetDateTime, i64)>,
         limit: i64,
     ) -> impl Future<Output = Result<(Vec<Payment>, i64), StoreFailed>> + Send;
-
-    fn reviews(&self) -> impl Future<Output = Result<Vec<Swept>, StoreFailed>> + Send;
 
     fn review_page(
         &self,
@@ -1276,11 +1249,6 @@ pub trait PaymentUseCases: WebhookUseCases + ExportUseCases + Send + Sync + 'sta
         page: Page,
     ) -> impl Future<Output = Result<Listed<IssuedKey>, StoreFailed>> + Send;
 
-    fn keys(
-        &self,
-        merchant: &MembershipId,
-    ) -> impl Future<Output = Result<Vec<IssuedKey>, StoreFailed>> + Send;
-
     fn revoke_key(
         &self,
         merchant: &MembershipId,
@@ -1337,11 +1305,6 @@ pub trait PaymentUseCases: WebhookUseCases + ExportUseCases + Send + Sync + 'sta
         status: RefundStatus,
         page: Page,
     ) -> impl Future<Output = Result<Listed<Refund>, StoreFailed>> + Send;
-
-    fn oldest_refunds_in(
-        &self,
-        status: RefundStatus,
-    ) -> impl Future<Output = Result<Vec<Refund>, StoreFailed>> + Send;
 
     fn act_on_refund(
         &self,
@@ -1410,10 +1373,6 @@ pub trait PaymentUseCases: WebhookUseCases + ExportUseCases + Send + Sync + 'sta
         every: ReconcileEvery,
         reason: Reason,
     ) -> impl Future<Output = Result<ReconcileSchedule, ScheduleRefused>> + Send;
-
-    fn reconcile_schedule_changes(
-        &self,
-    ) -> impl Future<Output = Result<Vec<ScheduleChange>, StoreFailed>> + Send;
 
     fn reconcile_schedule_changes_page(
         &self,
@@ -2946,10 +2905,6 @@ where
         Ok(concluded)
     }
 
-    async fn history(&self, membership_id: &MembershipId) -> Result<Vec<Payment>, StoreFailed> {
-        self.store.paid_by(membership_id, None, HISTORY_SIZE).await
-    }
-
     async fn history_page(
         &self,
         membership_id: &MembershipId,
@@ -2959,10 +2914,6 @@ where
         self.store.paid_by(membership_id, before, limit).await
     }
 
-    async fn payable(&self) -> Result<Vec<Payment>, StoreFailed> {
-        self.store.payable().await
-    }
-
     async fn payable_page(
         &self,
         after: Option<(OffsetDateTime, i64)>,
@@ -2970,10 +2921,6 @@ where
     ) -> Result<(Vec<Payment>, i64), StoreFailed> {
         let found = self.store.payable_after(after, limit).await?;
         Ok((found, self.store.payable_count().await?))
-    }
-
-    async fn reviews(&self) -> Result<Vec<Swept>, StoreFailed> {
-        self.store.reviews(self.sweep.attempts).await
     }
 
     async fn review_page(
@@ -3439,10 +3386,6 @@ where
         Ok((key, issued))
     }
 
-    async fn keys(&self, merchant: &MembershipId) -> Result<Vec<IssuedKey>, StoreFailed> {
-        self.store.keys_of(merchant).await
-    }
-
     async fn key_page(
         &self,
         merchant: &MembershipId,
@@ -3645,10 +3588,6 @@ where
             .refunds_in(status, page.before, page.one_more())
             .await?;
         Ok(page.cut(found, |refund| refund.id))
-    }
-
-    async fn oldest_refunds_in(&self, status: RefundStatus) -> Result<Vec<Refund>, StoreFailed> {
-        self.store.oldest_refunds_in(status, LARGEST_PAGE).await
     }
 
     async fn act_on_refund(
@@ -3858,12 +3797,6 @@ where
             every.seconds()
         );
         Ok(changed)
-    }
-
-    async fn reconcile_schedule_changes(&self) -> Result<Vec<ScheduleChange>, StoreFailed> {
-        self.store
-            .schedule_changes(None, SCHEDULE_CHANGE_LIST_SIZE)
-            .await
     }
 
     async fn reconcile_schedule_changes_page(

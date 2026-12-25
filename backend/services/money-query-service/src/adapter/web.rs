@@ -14,7 +14,7 @@ use jaypay_common::{
 use jaypay_common::{
     error::{JsonBody, Refusal, default_error},
     instant::text_in_millis,
-    paging::{self, Mark, QueuePage},
+    paging::{Mark, QueuePage},
     staff::{self, ReasonSent},
 };
 use serde::Serialize;
@@ -97,12 +97,6 @@ impl From<Waiting> for WaitingView {
 }
 
 #[derive(Serialize)]
-struct WaitingListView {
-    count: i64,
-    recharges: Vec<WaitingView>,
-}
-
-#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct WaitingPageView {
     recharges: Vec<WaitingView>,
@@ -115,16 +109,6 @@ async fn waiting<S: RegionTotalUseCases>(
     uri: Uri,
     Query(query): Query<Vec<(String, String)>>,
 ) -> Response {
-    if paging::sends_no_page(&query) {
-        return match totals.waiting().await {
-            Ok(list) => Json(WaitingListView {
-                count: list.count,
-                recharges: list.oldest.into_iter().map(WaitingView::from).collect(),
-            })
-            .into_response(),
-            Err(_) => default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path()),
-        };
-    }
     let page = match QueuePage::<Uuid>::asked(&query) {
         Ok(page) => page,
         Err(refused) => return *refused,

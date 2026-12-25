@@ -17,14 +17,13 @@ use crate::{
     database::Database,
     error::{JsonBody, Refusal, default_error},
     instant::text_in_millis,
-    paging::{self, Mark, MarkId, QueuePage},
+    paging::{Mark, MarkId, QueuePage},
     staff::{self, ReasonSent, StaffReason},
 };
 
 pub const PARKED_RECORDS: &str = "jaypay_kafka_parked_records";
 pub const PARKED_RECORDS_HELP: &str = "Records a Kafka reader of this service parked because their handler does not take them, and that nobody processed again or closed yet";
 pub const COUNT_EVERY: Duration = Duration::from_secs(30);
-pub const LISTED: i64 = 100;
 pub const PROCESSED: &str = "PROCESSED";
 pub const CLOSED: &str = "CLOSED";
 
@@ -114,8 +113,17 @@ impl ParkedRecords {
         Self { database, group }
     }
 
-    pub async fn open(&self) -> Result<ParkedList, sqlx::Error> {
-        self.page(None, LISTED).await
+    pub async fn count(&self) -> Result<i64, sqlx::Error> {
+        self.counted(&mut *self.database.acquire().await?).await
+    }
+
+    async fn counted(&self, connection: &mut sqlx::PgConnection) -> Result<i64, sqlx::Error> {
+        sqlx::query_scalar(
+            "SELECT count(*) FROM kafka_parked_record WHERE consumer_group = $1 AND ended_at IS NULL",
+        )
+        .bind(self.group)
+        .fetch_one(connection)
+        .await
     }
 
     pub async fn page(
@@ -124,12 +132,7 @@ impl ParkedRecords {
         limit: i64,
     ) -> Result<ParkedList, sqlx::Error> {
         let mut connection = self.database.acquire().await?;
-        let count = sqlx::query_scalar(
-            "SELECT count(*) FROM kafka_parked_record WHERE consumer_group = $1 AND ended_at IS NULL",
-        )
-        .bind(self.group)
-        .fetch_one(&mut *connection)
-        .await?;
+        let count = self.counted(&mut connection).await?;
         let rows: Vec<Row> = sqlx::query_as(
             "SELECT topic, kafka_partition, kafka_offset, record_value, error, tries, parked_at \
              FROM kafka_parked_record WHERE consumer_group = $1 AND ended_at IS NULL \
@@ -303,9 +306,9 @@ impl ParkedRecords {
 
 pub async fn count_every(records: ParkedRecords, gauge: Gauge, every: Duration) {
     loop {
-        match records.open().await {
-            Ok(list) => {
-                gauge.set(list.count);
+        match records.count().await {
+            Ok(count) => {
+                gauge.set(count);
             }
             Err(failure) => {
                 crate::database::noted(&failure);
@@ -337,13 +340,6 @@ struct ParkedView {
     error: String,
     tries: i32,
     parked_at: String,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct ParkedListView {
-    count: i64,
-    records: Vec<ParkedView>,
 }
 
 #[derive(Serialize)]
@@ -384,16 +380,6 @@ pub async fn open<H: Handler>(
     uri: Uri,
     Query(query): Query<Vec<(String, String)>>,
 ) -> Response {
-    if paging::sends_no_page(&query) {
-        return match reader.records.open().await {
-            Ok(list) => Json(ParkedListView {
-                count: list.count,
-                records: list.oldest.into_iter().map(view).collect(),
-            })
-            .into_response(),
-            Err(failure) => failed(&failure, &uri),
-        };
-    }
     let page = match QueuePage::<RecordKey>::asked(&query) {
         Ok(page) => page,
         Err(refused) => return *refused,

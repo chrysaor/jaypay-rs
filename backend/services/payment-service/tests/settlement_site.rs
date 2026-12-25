@@ -251,10 +251,10 @@ async fn below_a_settlement_manager_the_api_answers_member_ids_masked() {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{as_operator}");
-    assert_eq!(as_operator[0]["merchantId"], "10••••01");
+    assert_eq!(as_operator["payouts"][0]["merchantId"], "10••••01");
     let (_, as_manager) =
         as_staff(&service, "GET", path, "settlement-manager", "finance", None).await;
-    assert_eq!(as_manager[0]["merchantId"], merchant);
+    assert_eq!(as_manager["payouts"][0]["merchantId"], merchant);
     let (_, as_service) = call_as(
         &service,
         "GET",
@@ -263,7 +263,7 @@ async fn below_a_settlement_manager_the_api_answers_member_ids_masked() {
         None,
     )
     .await;
-    assert_eq!(as_service[0]["merchantId"], merchant);
+    assert_eq!(as_service["payouts"][0]["merchantId"], merchant);
 
     let (_, unpaid) = as_staff(
         &service,
@@ -274,7 +274,7 @@ async fn below_a_settlement_manager_the_api_answers_member_ids_masked() {
         None,
     )
     .await;
-    assert_eq!(unpaid[0]["franchiseId"], "10••••01");
+    assert_eq!(unpaid["payments"][0]["franchiseId"], "10••••01");
 
     let (status, stopped) = stop(&service, &with_merchant(EVIDENCE, &merchant)).await;
     assert_eq!(status, StatusCode::OK, "{stopped}");
@@ -287,8 +287,8 @@ async fn below_a_settlement_manager_the_api_answers_member_ids_masked() {
         None,
     )
     .await;
-    assert_eq!(listed[0]["merchantId"], "10••••01");
-    assert_eq!(listed[0]["stoppedBy"], MANAGER);
+    assert_eq!(listed["stops"][0]["merchantId"], "10••••01");
+    assert_eq!(listed["stops"][0]["stoppedBy"], MANAGER);
 }
 
 #[tokio::test]
@@ -396,8 +396,8 @@ async fn a_stop_of_one_merchant_holds_only_its_payouts_names_its_cause_and_outli
     assert_eq!(service.jaypay.recorded().len(), 1);
     assert_eq!(service.payouts().await.len(), 1);
     let (_, unpaid) = service.get("/settlement/unpaid-payments").await;
-    assert_eq!(unpaid[0]["paymentId"], held);
-    assert_eq!(unpaid[0]["reason"], "MERCHANT_PAYOUTS_STOPPED");
+    assert_eq!(unpaid["payments"][0]["paymentId"], held);
+    assert_eq!(unpaid["payments"][0]["reason"], "MERCHANT_PAYOUTS_STOPPED");
 
     let (status, not_stopped) = lift(&service, &with_merchant(LIFTED, &other)).await;
     assert_eq!(status, StatusCode::CONFLICT, "{not_stopped}");

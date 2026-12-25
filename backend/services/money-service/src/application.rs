@@ -34,7 +34,6 @@ use crate::domain::{
 use crate::ledger::{Command, Operation, Recorded, Scope, staff_named};
 
 pub const MISMATCHES_SHOWN: i64 = 50;
-pub const TOP_UPS_SHOWN: i64 = 50;
 pub const LATE_AFTER: Duration = Duration::from_secs(60);
 pub const LATE_WORK_SHOWN: i64 = 100;
 pub const DEADLINE_SCHEDULED: &str = "SCHEDULED";
@@ -453,7 +452,7 @@ pub trait Store: Send + Sync {
     fn reviews(
         &self,
         after: Option<(OffsetDateTime, String)>,
-        limit: Option<i64>,
+        limit: i64,
     ) -> impl Future<Output = Result<Vec<Review>, StoreFailed>> + Send;
 
     fn reviews_count(&self) -> impl Future<Output = Result<i64, StoreFailed>> + Send;
@@ -1859,10 +1858,6 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
         self.store.wallets(membership_ids).await
     }
 
-    pub async fn top_ups(&self, membership_id: &str) -> Result<Vec<TopUp>, StoreFailed> {
-        self.store.top_ups(membership_id, None, TOP_UPS_SHOWN).await
-    }
-
     pub async fn old_top_ups(
         &self,
         asked: &OldTopUpsAsked,
@@ -3067,16 +3062,12 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
             }))
     }
 
-    pub async fn reviews(&self) -> Result<Vec<Review>, StoreFailed> {
-        self.store.reviews(None, None).await
-    }
-
     pub async fn review_page(
         &self,
         after: Option<(OffsetDateTime, String)>,
         limit: i64,
     ) -> Result<(Vec<Review>, i64), StoreFailed> {
-        let found = self.store.reviews(after, Some(limit)).await?;
+        let found = self.store.reviews(after, limit).await?;
         Ok((found, self.store.reviews_count().await?))
     }
 
@@ -3247,12 +3238,6 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
             "The notice of a credited top-up that was set aside waits to be sent again"
         );
         Ok(named)
-    }
-
-    pub async fn wallets_not_matching_events(&self) -> Result<WalletEventMismatches, StoreFailed> {
-        self.store
-            .wallets_not_matching_events(None, MISMATCHES_SHOWN)
-            .await
     }
 
     pub async fn wallets_not_matching_events_after(

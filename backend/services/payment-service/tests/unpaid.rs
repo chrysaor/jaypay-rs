@@ -43,7 +43,7 @@ async fn switch(service: &Payment, merchant: &str, status: &str) {
 async fn unpaid(service: &Payment) -> Vec<Value> {
     let (status, body) = service.get("/settlement/unpaid-payments").await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    body.as_array().unwrap().clone()
+    body["payments"].as_array().unwrap().clone()
 }
 
 async fn reasons(service: &Payment) -> Vec<(i64, String)> {
@@ -64,7 +64,7 @@ async fn payouts(service: &Payment, status: &str) -> Vec<Value> {
         .get(&format!("/settlement/payouts?status={status}"))
         .await;
     assert_eq!(answered, StatusCode::OK, "{body}");
-    body.as_array().unwrap().clone()
+    body["payouts"].as_array().unwrap().clone()
 }
 
 async fn payout_id_of(service: &Payment, payment: i64) -> i64 {

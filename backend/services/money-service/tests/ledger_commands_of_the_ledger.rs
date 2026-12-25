@@ -311,7 +311,10 @@ async fn an_adjustment_and_the_settlement_of_a_direct_top_up_are_recorded_with_t
     .await;
     assert_eq!(status, StatusCode::CREATED, "{adjusted}");
     let (_, open) = money.get("/ledger/clearing/direct-top-ups").await;
-    let request_id = open[0]["requestId"].as_str().unwrap().to_owned();
+    let request_id = open["directTopUps"][0]["requestId"]
+        .as_str()
+        .unwrap()
+        .to_owned();
     let (status, settled) = by_staff(
         &money,
         &format!("/ledger/clearing/direct-top-ups/{request_id}/settle"),

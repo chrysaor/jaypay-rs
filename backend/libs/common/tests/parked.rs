@@ -92,7 +92,7 @@ async fn lists_the_open_records_of_its_own_group_oldest_first_with_their_number(
     park(&database, "another-group", 1, "theirs").await;
     let records = ParkedRecords::new(database.clone(), GROUP);
 
-    let list = records.open().await.unwrap();
+    let list = records.page(None, 50).await.unwrap();
 
     assert_eq!(list.count, 2);
     assert_eq!(
@@ -120,7 +120,7 @@ async fn a_record_its_handler_takes_now_leaves_the_list_and_keeps_who_processed_
         .unwrap();
 
     assert_eq!(ending, Ending::Ended);
-    assert_eq!(records.open().await.unwrap().count, 0);
+    assert_eq!(records.count().await.unwrap(), 0);
     assert_eq!(
         row(&database, 4).await,
         (
@@ -154,7 +154,7 @@ async fn a_record_its_handler_still_refuses_stays_in_the_list_with_the_new_error
         .unwrap();
 
     assert_eq!((never, later), (Ending::StillRefused, Ending::StillRefused));
-    assert_eq!(records.open().await.unwrap().count, 1);
+    assert_eq!(records.count().await.unwrap(), 1);
     let (how, by, _, _, _, tries, error) = row(&database, 4).await;
     assert_eq!((how, by, tries), (None, None, 3));
     assert_eq!(error, "The handler asked to get the record again later");

@@ -17,7 +17,7 @@ use jaypay_common::{
     body::{self, Whole},
     customer::may_act_for,
     error::{Refusal as Answer, default_error},
-    paging::{HistoryPage, Mark, QueuePage, sends_no_page},
+    paging::{HistoryPage, Mark, QueuePage},
     staff::{self, ReasonSent, StaffReason},
 };
 use serde::{Deserialize, Serialize};
@@ -237,18 +237,6 @@ async fn history<S: RemittanceUseCases>(
         )
         .into_response();
     };
-    if sends_no_page(&pairs) {
-        return match web.remittances.history(&membership_id).await {
-            Ok(remittances) => Json(
-                remittances
-                    .iter()
-                    .map(RemittanceDetail::from)
-                    .collect::<Vec<_>>(),
-            )
-            .into_response(),
-            Err(_) => default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path()),
-        };
-    }
     let page = match HistoryPage::<uuid::Uuid>::asked(&pairs) {
         Ok(page) => page,
         Err(refused) => return *refused,
@@ -383,14 +371,6 @@ async fn reviews<S: RemittanceUseCases>(
     uri: Uri,
     Query(pairs): Query<Vec<(String, String)>>,
 ) -> Response {
-    if sends_no_page(&pairs) {
-        return match web.remittances.reviews().await {
-            Ok(waiting) => {
-                Json(waiting.iter().map(ReviewDetail::from).collect::<Vec<_>>()).into_response()
-            }
-            Err(_) => default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path()),
-        };
-    }
     let page = match QueuePage::asked(&pairs) {
         Ok(page) => page,
         Err(refused) => return *refused,
