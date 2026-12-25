@@ -131,15 +131,7 @@
           "package": "golang.org/x/net"
         },
         {
-          "id": "CVE-2026-97047",
-          "package": "golang.org/x/net"
-        },
-        {
           "id": "CVE-2026-97044",
-          "package": "stdlib"
-        },
-        {
-          "id": "CVE-2026-97047",
           "package": "stdlib"
         },
         {
@@ -163,7 +155,7 @@
     {
       "image": "hashicorp/vault",
       "severity": "HIGH",
-      "reason": "hashicorp/vault 2.2.2 is the newest Vault release and no later 2.x tag exists, so the Alpine packages of its image stay until upstream publishes a rebuild.",
+      "reason": "Only release 0.22.0 still runs Vault 2.2.2, and the daily scan covers it with this file. Vault 2.2.3, which main runs, has none of these findings, so this entry goes when 0.23.0 is released.",
       "issue": "https://github.com/chrysaor/jaypay-rs/issues/21",
       "expires": "2027-03-01",
       "findings": [
@@ -200,7 +192,7 @@
     {
       "image": "hashicorp/vault",
       "severity": "HIGH",
-      "reason": "vault 2.2.2, the newest release, is built with Go 1.27.4. Go 1.27.5 and golang.org/x/net 0.64.0 fix these findings, CVE-2026-97050 among them since the database of 2026-12-17, and no release of it built with them exists on 2026-12-17, so they stay until upstream publishes one.",
+      "reason": "Only release 0.22.0 still runs Vault 2.2.2, and the daily scan covers it with this file. Vault 2.2.3, which main runs, has none of these findings, so this entry goes when 0.23.0 is released.",
       "issue": "https://github.com/chrysaor/jaypay-rs/issues/704",
       "expires": "2027-01-31",
       "findings": [
@@ -209,15 +201,7 @@
           "package": "golang.org/x/net"
         },
         {
-          "id": "CVE-2026-97047",
-          "package": "golang.org/x/net"
-        },
-        {
           "id": "CVE-2026-97044",
-          "package": "stdlib"
-        },
-        {
-          "id": "CVE-2026-97047",
           "package": "stdlib"
         },
         {
@@ -450,10 +434,6 @@
           "package": "stdlib"
         },
         {
-          "id": "CVE-2026-97047",
-          "package": "stdlib"
-        },
-        {
           "id": "CVE-2026-97048",
           "package": "stdlib"
         },
@@ -492,15 +472,7 @@
           "package": "golang.org/x/net"
         },
         {
-          "id": "CVE-2026-97047",
-          "package": "golang.org/x/net"
-        },
-        {
           "id": "CVE-2026-97044",
-          "package": "stdlib"
-        },
-        {
-          "id": "CVE-2026-97047",
           "package": "stdlib"
         },
         {
@@ -557,7 +529,7 @@
     {
       "image": "public.ecr.aws/docker/library/redis",
       "severity": "HIGH",
-      "reason": "Argo CD v3.6.6, the newest 3.x release, installs this Redis image in core-install.yaml, which verify.sh pins by its SHA-256, so it moves with the next Argo CD release.",
+      "reason": "Argo CD v3.6.7, the newest 3.6 release, installs this Redis image in core-install.yaml, which verify.sh pins by its SHA-256, so it moves with the next Argo CD release.",
       "issue": "https://github.com/chrysaor/jaypay-rs/issues/21",
       "expires": "2027-03-01",
       "findings": [
@@ -606,7 +578,7 @@
     {
       "image": "quay.io/argoproj/argocd",
       "severity": "HIGH",
-      "reason": "Argo CD v3.6.6 is the newest 3.x release, so the Go modules and the Go runtime of its binaries stay until upstream publishes a release.",
+      "reason": "Argo CD v3.6.7 is the newest 3.6 release, so the Go modules and the Go runtime of its binaries stay until upstream publishes a release.",
       "issue": "https://github.com/chrysaor/jaypay-rs/issues/21",
       "expires": "2027-03-01",
       "findings": [
@@ -673,15 +645,7 @@
           "package": "golang.org/x/net"
         },
         {
-          "id": "CVE-2026-97047",
-          "package": "golang.org/x/net"
-        },
-        {
           "id": "CVE-2026-97044",
-          "package": "stdlib"
-        },
-        {
-          "id": "CVE-2026-97047",
           "package": "stdlib"
         },
         {
@@ -731,15 +695,7 @@
           "package": "golang.org/x/net"
         },
         {
-          "id": "CVE-2026-97047",
-          "package": "golang.org/x/net"
-        },
-        {
           "id": "CVE-2026-97044",
-          "package": "stdlib"
-        },
-        {
-          "id": "CVE-2026-97047",
           "package": "stdlib"
         },
         {
@@ -763,7 +719,7 @@
     {
       "image": "quay.io/argoproj/argocd",
       "severity": "HIGH",
-      "reason": "Argo CD v3.6.6, the newest 3.x release, still builds with klauspost/compress 1.19.1, so it stays until upstream publishes a release built with 1.20.2. Argo CD runs only in the clusters.",
+      "reason": "Argo CD v3.6.7, the newest 3.6 release, still builds with klauspost/compress 1.19.1, so it stays until upstream publishes a release built with 1.20.2. Argo CD runs only in the clusters.",
       "issue": "https://github.com/chrysaor/jaypay-rs/issues/479",
       "expires": "2027-01-31",
       "findings": [
@@ -776,7 +732,7 @@
     {
       "image": "quay.io/argoproj/argocd",
       "severity": "HIGH",
-      "reason": "argocd v3.6.6 is built with Go 1.27.4, and v3.6.7, the newest release, carries the same findings. Go 1.27.5 and golang.org/x/net 0.64.0 fix these findings, CVE-2026-97050 among them since the database of 2026-12-17, and no release of it built with them exists on 2026-12-17, so they stay until upstream publishes one.",
+      "reason": "argocd v3.6.7, the newest 3.6 release, is built with Go 1.27.4. Go 1.27.5 and golang.org/x/net 0.64.0 fix these findings, CVE-2026-97050 among them since the database of 2026-12-17, and no release of it built with them exists on 2026-12-17, so they stay until upstream publishes one.",
       "issue": "https://github.com/chrysaor/jaypay-rs/issues/704",
       "expires": "2027-01-31",
       "findings": [
@@ -785,15 +741,7 @@
           "package": "golang.org/x/net"
         },
         {
-          "id": "CVE-2026-97047",
-          "package": "golang.org/x/net"
-        },
-        {
           "id": "CVE-2026-97044",
-          "package": "stdlib"
-        },
-        {
-          "id": "CVE-2026-97047",
           "package": "stdlib"
         },
         {
@@ -851,10 +799,6 @@
           "package": "stdlib"
         },
         {
-          "id": "CVE-2026-97047",
-          "package": "stdlib"
-        },
-        {
           "id": "CVE-2026-97048",
           "package": "stdlib"
         },
@@ -884,15 +828,7 @@
           "package": "golang.org/x/net"
         },
         {
-          "id": "CVE-2026-97047",
-          "package": "golang.org/x/net"
-        },
-        {
           "id": "CVE-2026-97044",
-          "package": "stdlib"
-        },
-        {
-          "id": "CVE-2026-97047",
           "package": "stdlib"
         },
         {
@@ -999,7 +935,7 @@
     {
       "image": "hashicorp/vault",
       "severity": "HIGH",
-      "reason": "Vault 2.2.2 is the latest 2.2 image. Its Alpine BusyBox packages are at 1.37.0-r31 and both fixes require a rebuild with r35 or later.",
+      "reason": "Only release 0.22.0 still runs Vault 2.2.2, and the daily scan covers it with this file. Vault 2.2.3, which main runs, has none of these findings, so this entry goes when 0.23.0 is released.",
       "issue": "https://github.com/chrysaor/jaypay-rs/issues/742",
       "expires": "2027-01-03",
       "findings": [
@@ -1163,6 +1099,44 @@
         {
           "id": "CVE-2026-150246",
           "package": "passwd"
+        }
+      ]
+    },
+    {
+      "image": "apache/kafka",
+      "severity": "HIGH",
+      "reason": "Kafka 4.4.0 is the newest release and ships snappy-java 1.1.10.7. The fix needs 1.1.10.9, and 4.4.1 is only a release candidate on 2026-12-25. The overflow is in the compression of a direct buffer, and no producer of this repository asks for Snappy.",
+      "issue": "https://github.com/chrysaor/jaypay-rs/issues/855",
+      "expires": "2027-01-31",
+      "findings": [
+        {
+          "id": "CVE-2026-93452",
+          "package": "org.xerial.snappy:snappy-java"
+        }
+      ]
+    },
+    {
+      "image": "kafbat/kafka-ui",
+      "severity": "HIGH",
+      "reason": "Kafka UI v1.5.1 is the newest release. The fixes need Spring Framework 7.0.9 and snappy-java 1.1.10.9, so they wait for its next release. It runs only in Compose, on 127.0.0.1, and reads the cluster without writing.",
+      "issue": "https://github.com/chrysaor/jaypay-rs/issues/855",
+      "expires": "2027-01-31",
+      "findings": [
+        {
+          "id": "CVE-2026-47889",
+          "package": "org.springframework:spring-web"
+        },
+        {
+          "id": "CVE-2026-47893",
+          "package": "org.springframework:spring-webflux"
+        },
+        {
+          "id": "CVE-2026-59282",
+          "package": "org.springframework:spring-beans"
+        },
+        {
+          "id": "CVE-2026-93452",
+          "package": "org.xerial.snappy:snappy-java"
         }
       ]
     }

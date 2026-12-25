@@ -9,6 +9,7 @@ What each release adds and changes, newest first. Every PR into `main` that chan
 - The repository has one long-lived branch, `main`. A clone that follows `develop` or `master` has to change to it. A release is tagged on its own branch `release/X.Y.Z`, see [the runbook](docs/runbooks/release-flow.md) ([#945](https://github.com/chrysaor/jaypay-rs/issues/945))
 - `make deploy-dev` and `make promote-prod` refuse an image that `release.yml` did not build on the release branch and the commit of its candidate ([#945](https://github.com/chrysaor/jaypay-rs/issues/945))
 - The daily scan of the third-party images also covers those that only the newest release runs ([#945](https://github.com/chrysaor/jaypay-rs/issues/945))
+- Vault moves to 2.2.3 and Argo CD to 3.6.7, which fixes faults in its status badge, its extensions and its handling of Git repositories. The findings of Kafka 4.4.0 and Kafka UI 1.5.1 that no release fixes yet are accepted until 2027-01-31 ([#855](https://github.com/chrysaor/jaypay-rs/issues/855))
 
 ## [0.22.0] - 2026-12-25
 
