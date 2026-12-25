@@ -3,7 +3,7 @@ mod support;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use support::{EventFlow, flow_id, step};
-use time::OffsetDateTime;
+use time::{Duration, OffsetDateTime, macros::datetime};
 
 const TOPIC: &str = jaypay_common::flow::TOPIC;
 
@@ -87,15 +87,14 @@ async fn a_parked_record_that_is_no_step_is_still_refused_and_can_be_closed() {
     );
 }
 
-async fn park_at(flows: &EventFlow, offset: i64, seconds_ago: i64) {
+async fn park_at(flows: &EventFlow, offset: i64, parked_at: OffsetDateTime) {
     sqlx::query(
         "INSERT INTO kafka_parked_record (consumer_group, topic, kafka_partition, kafka_offset, record_value, error, tries, parked_at) \
-         VALUES ('event-flow-service', $1, 2, $2, 'not json', 'PostgreSQL refuses a value of the record', 1, \
-         date_trunc('second', now()) - make_interval(secs => $3))",
+         VALUES ('event-flow-service', $1, 2, $2, 'not json', 'PostgreSQL refuses a value of the record', 1, $3)",
     )
     .bind(TOPIC)
     .bind(offset)
-    .bind(seconds_ago as f64)
+    .bind(parked_at)
     .execute(flows.database.pool())
     .await
     .unwrap();
@@ -105,9 +104,10 @@ async fn park_at(flows: &EventFlow, offset: i64, seconds_ago: i64) {
 async fn pages_the_parked_records_oldest_first_after_a_mark_that_tells_records_of_the_same_time_apart()
  {
     let flows = EventFlow::start().await;
-    park_at(&flows, 9, 300).await;
-    park_at(&flows, 5, 100).await;
-    park_at(&flows, 6, 100).await;
+    let same_time = datetime!(2026-12-01 00:00 UTC);
+    park_at(&flows, 9, same_time - Duration::seconds(200)).await;
+    park_at(&flows, 6, same_time).await;
+    park_at(&flows, 5, same_time).await;
     let offsets = |body: &Value| {
         body["records"]
             .as_array()
@@ -143,8 +143,9 @@ async fn pages_the_parked_records_oldest_first_after_a_mark_that_tells_records_o
 async fn a_request_without_a_page_gets_the_first_fifty_parked_records_and_the_mark_of_the_next_page()
  {
     let flows = EventFlow::start().await;
+    let oldest = datetime!(2026-12-01 00:00 UTC);
     for offset in 0..51 {
-        park_at(&flows, offset, 1000 - offset).await;
+        park_at(&flows, offset, oldest + Duration::seconds(offset)).await;
     }
 
     let first = parked(&flows).await;

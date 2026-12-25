@@ -55,6 +55,9 @@ pub struct Ledger {
     pub preparations: Vec<Value>,
     pub preparation_status: Option<StatusCode>,
     pub preparation_inquiries: Vec<Value>,
+    pub outcome_queries: Vec<Value>,
+    pub prepared_outcome: Option<(StatusCode, Value)>,
+    pub outcome_silent: bool,
     pub inquiry_status: Option<StatusCode>,
     pub change_registration: Option<fn(&mut Value)>,
     pub confirmations_lost: HashSet<String>,
@@ -310,6 +313,7 @@ impl JayPay {
             .route("/money/decrease/void", post(void_decrease))
             .route("/ledger/payouts", post(record_payout))
             .route("/ledger/payouts/confirm", post(confirm_payout))
+            .route("/ledger/payouts/outcome", post(prepared_outcome))
             .route("/ledger/bank-claims/paid-twice", post(claim_paid_twice))
             .route("/ledger/bank-claims/recover", post(recover_claim))
             .route("/ledger/staff-alone-actions", post(alone_action))
@@ -822,6 +826,21 @@ async fn prepare(State(jaypay): State<JayPay>, body: Bytes) -> Response {
     }
 }
 
+async fn prepared_outcome(State(jaypay): State<JayPay>, body: Bytes) -> Response {
+    let (silent, reply) = jaypay.with(|ledger| {
+        ledger.outcome_queries.push(read(&body));
+        (ledger.outcome_silent, ledger.prepared_outcome.clone())
+    });
+    if silent {
+        sleep(Duration::from_secs(3)).await;
+    }
+    let (status, answer) = reply.unwrap_or((StatusCode::CONFLICT, Value::Null));
+    if status.is_redirection() {
+        return (status, [("location", "/banking/payouts/prepare")]).into_response();
+    }
+    (status, axum::Json(answer)).into_response()
+}
+
 async fn inquire_preparation(State(jaypay): State<JayPay>, body: Bytes) -> StatusCode {
     jaypay.with(|ledger| {
         ledger.preparation_inquiries.push(read(&body));
@@ -983,14 +1002,15 @@ async fn agreeing_ledger(database: &PgPool, up_to: i64) -> Value {
     let rows: Vec<(i64, i64, i64, i64, i64, i64, i64)> = sqlx::query_as(
         "SELECT franchise_id, \
                 coalesce(sum(payout - before_shares) FILTER (WHERE payment_status = 'PAID' AND NOT tried), 0)::bigint, \
-                coalesce(sum(payout - before_shares - offset_kept) FILTER (WHERE payment_status = 'PAID' AND tried), 0)::bigint, \
-                coalesce(sum(payout - before_shares - offset_kept) FILTER (WHERE payment_status = 'SETTLED'), 0)::bigint, \
+                coalesce(sum(payout - before_shares - offset_kept) FILTER (WHERE (payment_status = 'PAID' AND tried) OR returned), 0)::bigint, \
+                coalesce(sum(payout - before_shares - offset_kept) FILTER (WHERE payment_status = 'SETTLED' AND NOT returned), 0)::bigint, \
                 coalesce(sum(fee - fees_back), 0)::bigint, \
                 coalesce(sum(entries), 0)::bigint, \
                 coalesce(sum(after_shares), 0)::bigint \
                   - coalesce(sum(offset_kept) FILTER (WHERE payment_status = 'SETTLED' OR tried), 0)::bigint \
-         FROM (SELECT payment.*, EXISTS (SELECT 1 FROM payout_payment \
-                                         WHERE payout_payment.payment_id = payment.payment_id) AS tried, \
+         FROM (SELECT payment.*, prep.return_number IS NOT NULL AS returned, \
+                      (prep.claimed_at IS NOT NULL OR EXISTS (SELECT 1 FROM payout_payment \
+                                         WHERE payout_payment.payment_id = payment.payment_id)) AS tried, \
                       coalesce(payment.payout_offset, 0) AS offset_kept, \
                       coalesce((SELECT sum(merchant_share) FROM refund WHERE refund.payment_id = payment.payment_id \
                                 AND refund.refund_status = 'SUCCEEDED' AND NOT refund.after_payout), 0) AS before_shares, \
@@ -1000,7 +1020,8 @@ async fn agreeing_ledger(database: &PgPool, up_to: i64) -> Value {
                                 AND refund.refund_status = 'SUCCEEDED'), 0) AS fees_back, \
                       (SELECT count(*) FROM refund WHERE refund.payment_id = payment.payment_id \
                        AND refund.refund_status = 'SUCCEEDED' AND refund.merchant_share > 0) AS entries \
-               FROM payment WHERE payment_status IN ('PAID', 'SETTLED') AND payment_id <= $1) paid \
+               FROM payment LEFT JOIN payout_preparation prep USING (payment_id) \
+               WHERE payment_status IN ('PAID', 'SETTLED') AND payment_id <= $1) paid \
          GROUP BY franchise_id ORDER BY franchise_id::text",
     )
     .bind(up_to)

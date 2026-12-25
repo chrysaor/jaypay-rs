@@ -18,6 +18,7 @@ use jaypay_common::{
     customer::may_act_for,
     error::{Refusal as Answer, default_error},
     paging::{HistoryPage, Mark, QueuePage},
+    service_identity::DirectPeer,
     staff::{self, ReasonSent, StaffReason},
 };
 use serde::{Deserialize, Serialize};
@@ -50,15 +51,18 @@ struct Web<S> {
     remittances: Arc<S>,
     amount_max: i64,
     gate: StaffGate,
+    transfer_proofs: bool,
 }
 
 pub fn routes<S: RemittanceUseCases>(
     remittances: Arc<S>,
     amount_max: i64,
     gate: StaffGate,
+    transfer_proofs: bool,
 ) -> Router {
     Router::new()
         .route("/remittance/request", post(request::<S>))
+        .route("/remittance/transfer-proof", post(transfer_proof::<S>))
         .route("/remittance/reviews", get(reviews::<S>))
         .route("/remittance/reviews/{remittanceId}/retry", post(retry::<S>))
         .route(
@@ -90,7 +94,61 @@ pub fn routes<S: RemittanceUseCases>(
             remittances,
             amount_max,
             gate,
+            transfer_proofs,
         }))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ProofRequest {
+    remittance_id: String,
+}
+
+async fn transfer_proof<S: RemittanceUseCases>(
+    State(web): State<Arc<Web<S>>>,
+    peer: Option<axum::Extension<DirectPeer>>,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if !web.transfer_proofs {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    if !peer.is_some_and(|peer| peer.matches(crate::NAME, "banking-service")) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let request: ProofRequest = match body::read(&headers, &body) {
+        Ok(request) => request,
+        Err(refused) => return refused.answer(uri.path()),
+    };
+    let Ok(id) = uuid::Uuid::parse_str(&request.remittance_id) else {
+        return INVALID_REQUEST.answer(StatusCode::BAD_REQUEST);
+    };
+    if id.to_string() != request.remittance_id {
+        return INVALID_REQUEST.answer(StatusCode::BAD_REQUEST);
+    }
+    let proof = match web.remittances.transfer_proof(id).await {
+        Ok(Some(proof)) => proof,
+        Ok(None) => return StatusCode::NOT_FOUND.into_response(),
+        Err(_) => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    };
+    let (Some(bank), Some(account)) = (
+        bank_field(Some(proof.destination.bank_name)),
+        bank_field(Some(proof.destination.account_number)),
+    ) else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    if !(1..=web.amount_max).contains(&proof.amount) {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    Json(json!({
+        "remittanceId": id.to_string(),
+        "requestId": proof.request_id,
+        "destinationBank": bank,
+        "destinationAccount": account,
+        "amount": proof.amount,
+    }))
+    .into_response()
 }
 
 #[derive(Serialize)]

@@ -257,6 +257,7 @@ impl Neighbours {
 }
 
 pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
+    let transfer_proofs = config::switch("REMITTANCE_TRANSFER_PROOFS")?;
     let neighbours = Neighbours::from_env()?;
     let tiers = config::approval_tiers()?;
     let money = neighbours.money.clone();
@@ -287,7 +288,7 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
         approvals_every(swept.clone(), SWEEP_EVERY)
     });
     Ok(App::with_database(
-        router(remittances, AMOUNT_MAX, approving, gate),
+        router(remittances, AMOUNT_MAX, approving, gate, transfer_proofs),
         metrics,
         database,
     ))
@@ -300,12 +301,13 @@ pub fn remittances(
     metrics: Metrics,
     sweep: SweepPolicy,
 ) -> Result<Remittances, reqwest::Error> {
+    let banking = HttpClient::direct(NAME, metrics.clone(), REQUEST_TIMEOUT)?;
     let client = HttpClient::new(NAME, metrics, REQUEST_TIMEOUT)?;
     Ok(RemittanceService::new(
         PgRemittances::new(database),
         MembershipService::new(client.clone(), neighbours.membership),
-        MoneyService::new(client.clone(), neighbours.money),
-        BankingService::new(client, neighbours.banking),
+        MoneyService::new(client, neighbours.money),
+        BankingService::new(banking, neighbours.banking),
         Flow::new(flow, NAME),
         sweep,
     ))
@@ -352,11 +354,11 @@ pub fn router(
     amount_max: i64,
     approvals: Arc<RemittanceApprovals>,
     gate: web::StaffGate,
+    transfer_proofs: bool,
 ) -> Router {
-    web::routes(remittances, amount_max, gate).merge(jaypay_common::approval_book::routes(
-        "/remittance",
-        approvals,
-    ))
+    web::routes(remittances, amount_max, gate, transfer_proofs).merge(
+        jaypay_common::approval_book::routes("/remittance", approvals),
+    )
 }
 
 pub async fn sweep_once(remittances: &Remittances, gauges: &Gauges) {

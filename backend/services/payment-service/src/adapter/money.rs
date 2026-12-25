@@ -1,4 +1,7 @@
-use jaypay_common::http_client::{HttpClient, Method, Url};
+use jaypay_common::{
+    body::Sent,
+    http_client::{HttpClient, Method, Url},
+};
 use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
 use tracing::{error, warn};
@@ -8,8 +11,8 @@ use crate::{
     domain::{
         Activation, Asked, ControlBlock, ControlReceipt, ControlSeen, Debit, DebitVoiding,
         ENTRY_NOT_POSTABLE, LedgerAnswer, MembershipId, MerchantLedger, MoneyControl, PaidTwice,
-        Payment, PayoutFence, Posted, Reason, Reconciliation, Refund, RefundDispatch,
-        RefundLedgerAnswer, RefundRefusal, RefundVoiding, SettlementHold,
+        Payment, PayoutFence, PayoutPreparation, Posted, PreparedOutcome, Reason, Reconciliation,
+        Refund, RefundDispatch, RefundLedgerAnswer, RefundRefusal, RefundVoiding, SettlementHold,
     },
 };
 
@@ -51,6 +54,7 @@ const VOIDED: i64 = 4;
 
 pub struct MoneyService {
     client: HttpClient,
+    outcome_client: HttpClient,
     base: Url,
 }
 
@@ -123,6 +127,72 @@ struct PayoutRecord<'a> {
 #[serde(rename_all = "camelCase")]
 struct PayoutConfirmation<'a> {
     payment_id: &'a str,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct OutcomeAnswer {
+    payment_id: String,
+    merchant_id: String,
+    account_id: String,
+    attempt_key: String,
+    amount: i64,
+    currency: String,
+    transaction_number: String,
+    control_incarnation: String,
+    obligation_revision: i64,
+    outcome: String,
+    #[serde(default)]
+    return_number: Sent<String>,
+}
+
+impl OutcomeAnswer {
+    fn for_payment(self, payment_id: i64) -> Option<PreparedOutcome> {
+        fn positive(value: &str) -> Option<i64> {
+            let number = value.parse::<i64>().ok()?;
+            (number > 0 && number.to_string() == value).then_some(number)
+        }
+
+        let incarnation = uuid::Uuid::parse_str(&self.control_incarnation).ok()?;
+        if positive(&self.payment_id)? != payment_id
+            || self.attempt_key != format!("settlement-{payment_id}")
+            || self.currency != "KRW"
+            || self.amount <= 0
+            || incarnation.is_nil()
+            || incarnation.to_string() != self.control_incarnation
+            || self.obligation_revision <= 0
+        {
+            return None;
+        }
+        let transaction_number = positive(&self.transaction_number)?;
+        let return_number = match (self.outcome.as_str(), self.return_number) {
+            ("CONFIRMED", Sent::Not) => None,
+            ("RETURNED", Sent::As(value)) => {
+                let number = positive(&value)?;
+                if number == transaction_number {
+                    return None;
+                }
+                Some(number)
+            }
+            _ => return None,
+        };
+        Some(PreparedOutcome {
+            payout: PayoutPreparation {
+                payment_id,
+                merchant_id: positive(&self.merchant_id)?,
+                account_id: positive(&self.account_id)?,
+                amount: self.amount,
+                fence: PayoutFence {
+                    incarnation,
+                    revision: self.obligation_revision,
+                },
+            },
+            attempt_key: self.attempt_key,
+            currency: self.currency,
+            transaction_number,
+            return_number,
+        })
+    }
 }
 
 #[derive(Serialize)]
@@ -325,7 +395,16 @@ impl MerchantLedgersAnswer {
 
 impl MoneyService {
     pub fn new(client: HttpClient, base: Url) -> Self {
-        Self { client, base }
+        Self {
+            outcome_client: client.clone(),
+            client,
+            base,
+        }
+    }
+
+    pub fn with_outcome_client(mut self, client: HttpClient) -> Self {
+        self.outcome_client = client;
+        self
     }
 
     async fn ledger_reply(
@@ -445,6 +524,27 @@ impl MoneyService {
 }
 
 impl Wallet for MoneyService {
+    async fn prepared_outcome(&self, payment_id: i64) -> Option<PreparedOutcome> {
+        let request = PayoutConfirmation {
+            payment_id: &payment_id.to_string(),
+        };
+        match self
+            .outcome_client
+            .post::<_, OutcomeAnswer>(&self.base, "/ledger/payouts/outcome", &[], &request)
+            .await
+        {
+            Ok(reply) if reply.status == StatusCode::OK => reply.body?.for_payment(payment_id),
+            Ok(_) => None,
+            Err(_) => {
+                warn!(
+                    payment_id,
+                    "money-service did not answer about a prepared payout"
+                );
+                None
+            }
+        }
+    }
+
     async fn debit(&self, payment: &Payment) -> Debit {
         let request_id = payment.debit_request_id();
         let request = MoneyChangingRequest {

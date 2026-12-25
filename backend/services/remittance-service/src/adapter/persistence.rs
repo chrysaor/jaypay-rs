@@ -345,9 +345,14 @@ impl Remittances for PgRemittances {
     }
 
     async fn find(&self, id: Uuid) -> Result<Remittance, StoreFailed> {
-        self.one(sqlx::query(select_where!("remittance_id = $1")).bind(id))
+        self.lookup(id)
             .await?
             .ok_or_else(|| unreadable("remittance_id"))
+    }
+
+    async fn lookup(&self, id: Uuid) -> Result<Option<Remittance>, StoreFailed> {
+        self.one(sqlx::query(select_where!("remittance_id = $1")).bind(id))
+            .await
     }
 
     async fn sent_or_received_by(

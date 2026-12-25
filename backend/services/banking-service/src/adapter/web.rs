@@ -21,7 +21,10 @@ use serde::{Deserialize, Serialize};
 use tracing::Instrument;
 
 use crate::{
-    adapter::{membership::MembershipService, persistence::PgBanking, statements::PgStatements},
+    adapter::{
+        membership::MembershipService, persistence::PgBanking, remittance::RemittanceService,
+        statements::PgStatements,
+    },
     application::{
         ActFailed, Admission, Bank, BankingService, Inquired, Recharge, RegisterFailed,
         StatementReconciliation, Statements, StoreFailed, TransferFailed,
@@ -38,7 +41,7 @@ use crate::{
 
 pub use jaypay_common::bank_ids::LONGEST_RECHARGE_REQUEST_ID;
 
-pub type Banking<B> = BankingService<PgBanking, B, MembershipService>;
+pub type Banking<B> = BankingService<PgBanking, B, MembershipService, RemittanceService>;
 
 type Service<B> = State<Arc<Banking<B>>>;
 
