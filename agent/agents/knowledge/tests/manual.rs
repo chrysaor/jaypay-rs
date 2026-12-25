@@ -1,0 +1,80 @@
+use std::io::Write;
+use std::process::{Command, Stdio};
+
+fn search(input: &str) -> String {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_jaypay-knowledge-baseline"))
+        .env_clear()
+        .arg("manual")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success());
+    String::from_utf8(output.stdout).unwrap()
+}
+
+#[test]
+fn a_screen_message_finds_the_customer_steps_in_the_requested_language() {
+    let message = "Link a bank account first. The money comes from it.";
+    assert!(include_str!("../../../../frontend/apps/web/src/screens/Wallet.tsx").contains(message));
+    for language in ["en", "ja", "ko"] {
+        let result = search(&format!("customer {language} {message}"));
+        assert!(result.contains("customer-top-up |"));
+        assert!(result.contains(&format!("customer.{language}.md")));
+        assert!(result.contains("Add money"));
+    }
+}
+
+#[test]
+fn an_invalid_or_unmatched_scope_never_falls_back_to_another_chapter() {
+    let input = "customer ko operator-wallet-unknown\noperator xx UNKNOWN\n../operator en UNKNOWN\ncustomer ko\nmerchant en NOT_ORDER_ID_REUSED\n";
+    assert_eq!(search(input), "No exact match\n".repeat(5));
+}
+
+#[test]
+fn codes_and_local_words_reach_only_the_selected_chapter() {
+    for index in [
+        include_str!("../../../docs/manual/index.en.md"),
+        include_str!("../../../docs/manual/index.ja.md"),
+        include_str!("../../../docs/manual/index.ko.md"),
+    ] {
+        let queries = index
+            .split_once("```text\n")
+            .unwrap()
+            .1
+            .split_once("```")
+            .unwrap()
+            .0;
+        let expected = [
+            "customer-top-up |",
+            "merchant-checkout-retry |",
+            "operator-wallet-conflict |",
+        ];
+        assert_eq!(queries.lines().count(), expected.len());
+        for (query, answer) in queries.lines().zip(expected) {
+            assert!(search(query).contains(answer), "{query}");
+        }
+    }
+}
+
+#[test]
+fn a_retry_button_is_not_proof_that_the_original_checkout_cannot_be_paid() {
+    let screen = include_str!("../../../../frontend/apps/shop/src/screens/Return.tsx");
+    assert!(screen.contains("The order is not paid"));
+    assert!(screen.contains("Pay again"));
+    for role in ["customer", "merchant"] {
+        for language in ["en", "ja", "ko"] {
+            let result = search(&format!("{role} {language} The order is not paid"));
+            for marker in ["Pay again", "PENDING", "OPEN", "FAILED", "EXPIRED"] {
+                assert!(result.contains(marker), "{role} {language} {marker}");
+            }
+        }
+    }
+}
