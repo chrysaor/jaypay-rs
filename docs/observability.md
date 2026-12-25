@@ -295,7 +295,7 @@ payment-service and remittance-service count the repeats of the payments and rem
 
 ### The series of jaypay_repeated_requests_total
 
-Each label of `jaypay_repeated_requests_total` is a fixed string in the code, never a request id or a member id, so the series are the kinds of request that `Repeatable` names in `backend/services/<service>/src/application.rs` with the answers they can get: at most 20 series in each environment, 16 from money-service, 2 from payment-service and 2 from remittance-service. A confirmation of a payout or a transfer names only the earlier entry, so it can only be the same request. `scripts/verify/check-docs.py` reads the names of `Repeatable` in these services and fails when this table misses one or lists one the code no longer names, when a row of the failure path table names a request money-service does not count, and when the number above differs from its rows.
+Each label of `jaypay_repeated_requests_total` is a fixed string in the code, never a request id or a member id, so the series are the kinds of request that `Repeatable` names in `backend/services/<service>/src/application.rs` with the answers they can get: at most 18 series in each environment, 14 from money-service, 2 from payment-service and 2 from remittance-service. A confirmation of a payout or a transfer names only the earlier entry, so it can only be the same request. `scripts/verify/check-docs.py` reads the names of `Repeatable` in these services and fails when this table misses one or lists one the code no longer names, when a row of the failure path table names a request money-service does not count, and when the number above differs from its rows.
 
 | Service | Request | Answer |
 | --- | --- | --- |
@@ -310,8 +310,6 @@ Each label of `jaypay_repeated_requests_total` is a fixed string in the code, ne
 | `money-service` | `PAYOUT` | `SAME_REQUEST` |
 | `money-service` | `PAYOUT` | `OTHER_CONTENT` |
 | `money-service` | `PAYOUT_CONFIRMATION` | `SAME_REQUEST` |
-| `money-service` | `RECHARGE` | `SAME_REQUEST` |
-| `money-service` | `RECHARGE` | `OTHER_CONTENT` |
 | `money-service` | `REFUND` | `SAME_REQUEST` |
 | `money-service` | `REFUND` | `OTHER_CONTENT` |
 | `money-service` | `TRANSFER_CONFIRMATION` | `SAME_REQUEST` |
