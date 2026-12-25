@@ -4,27 +4,14 @@ import userEvent from '@testing-library/user-event'
 import { describe, expect, test } from 'vitest'
 import { renderApp, signedInAs } from '../test/render'
 
-type LateRows = { deadlines: object[]; messages: object[]; setAside: object[] }
-
-function lateRoutes({ deadlines, messages, setAside }: LateRows) {
-  const queue = (field: string, rows: object[]) => ({ body: { [field]: rows, nextAfter: null, total: rows.length } })
-  return {
-    'GET /api/money/money/late-work/deadlines?size=50': queue('deadlines', deadlines),
-    'GET /api/money/money/late-work/messages?size=50': queue('messages', messages),
-    'GET /api/money/money/late-work/set-aside?size=50': queue('setAside', setAside),
-  }
-}
-
 function reviewQueue<T>(reviews: T[]) {
   return { reviews, nextAfter: null, total: reviews.length }
 }
 
 const others = {
-  'GET /api/money/money/reviews?size=50': { body: reviewQueue([]) },
   'GET /api/money/ledger/clearing/direct-top-ups?size=50': { body: { directTopUps: [], nextAfter: null, total: 0 } },
   'GET /api/remittance/remittance/reviews?size=50': { body: reviewQueue([]) },
   'GET /api/payment/payment/reviews?size=50': { body: reviewQueue([]) },
-  ...lateRoutes({ deadlines: [], messages: [], setAside: [] }),
 }
 const listRoute = 'GET /api/membership/memberships/pending-accounts?size=50'
 const queued = (rows: object[], nextAfter: string | null = null) => ({ body: { pendingAccounts: rows, nextAfter, total: rows.length } })
