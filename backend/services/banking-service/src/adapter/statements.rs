@@ -19,6 +19,24 @@ use crate::{
 };
 
 const RECONCILIATION_LOCK: &str = "bank-statement-reconciliation";
+macro_rules! statement_transfers {
+    () => {
+        "WITH transfers AS NOT MATERIALIZED (
+           SELECT request_id, requested_at, status, amount, from_bank_account_number,
+                  to_bank_account_number, NULL::bigint AS transaction_number
+           FROM bank_transfer
+           UNION ALL
+           SELECT a.attempt_key, a.recorded_at, 'SUCCEEDED', a.amount, $4::text,
+                  NULL::text, d.transaction_number
+           FROM payout_attempt a JOIN payout_movement_delivery d USING (attempt_key)
+           WHERE d.state = 'ACKNOWLEDGED' AND d.transaction_number IS NOT NULL
+             AND EXISTS (SELECT FROM bank_evidence e WHERE e.attempt_key = a.attempt_key AND e.answer = 'LANDED')
+             AND NOT EXISTS (SELECT FROM payout_evidence_case c WHERE c.attempt_key = a.attempt_key)
+             AND NOT EXISTS (SELECT FROM bank_transfer t WHERE t.request_id = a.attempt_key)
+         ), "
+    };
+}
+
 macro_rules! asked_again {
     ($last:literal, $since:literal) => {
         concat!(
@@ -952,10 +970,10 @@ impl PgStatements {
         day: Date,
         account: &str,
     ) -> Result<Vec<EvidenceRow>, sqlx::Error> {
-        sqlx::query_as::<_, EvidenceRow>(
-            "WITH of_the_day AS ( \
+        sqlx::query_as::<_, EvidenceRow>(concat!(statement_transfers!(),
+            "of_the_day AS ( \
                SELECT request_id FROM bank_statement_line_in_force WHERE day = $1 \
-               UNION SELECT request_id FROM bank_transfer \
+               UNION SELECT request_id FROM transfers \
                  WHERE requested_at >= (($1::date - 1)::timestamp AT TIME ZONE $3) \
                    AND requested_at < (($1::date + 1)::timestamp AT TIME ZONE $3) \
              ), asked AS ( \
@@ -970,12 +988,16 @@ impl PgStatements {
                  FROM bank_statement_line_in_force line WHERE line.request_id = asked.request_id), '{}') AS bank_amounts, \
                coalesce(EXISTS (SELECT 1 FROM bank_statement statement \
                  WHERE statement.day = (transfer.requested_at AT TIME ZONE $3)::date + 1), false) AS window_closed \
-             FROM asked LEFT JOIN bank_transfer transfer ON transfer.request_id = asked.request_id \
-             ORDER BY asked.request_id",
+             FROM asked LEFT JOIN transfers transfer ON transfer.request_id = asked.request_id
+               AND (transfer.transaction_number IS NULL OR NOT EXISTS (
+                    SELECT FROM bank_statement_line_in_force l WHERE l.request_id = asked.request_id
+                    AND l.transaction_number <> transfer.transaction_number)) \
+             ORDER BY asked.request_id"),
         )
         .bind(day)
         .bind(account)
         .bind(&self.zone)
+        .bind(crate::COMPANY_BANK_ACCOUNT_NUMBER)
         .fetch_all(&mut **transaction)
         .await
     }
@@ -1680,8 +1702,8 @@ impl StatementBooks for PgStatements {
             .execute(&mut *transaction)
             .await
             .map_err(failed)?;
-        let row = sqlx::query_as::<_, BalanceRow>(
-            "WITH bounds AS ( \
+        let row = sqlx::query_as::<_, BalanceRow>(concat!(statement_transfers!(),
+            "bounds AS ( \
                SELECT (($1::date + 1)::timestamp AT TIME ZONE $3) AS cut_off, \
                  ($1::date::timestamp AT TIME ZONE $3) AS day_start, \
                  first.day AS first_day, (first.day::timestamp AT TIME ZONE $3) AS first_start \
@@ -1691,7 +1713,7 @@ impl StatementBooks for PgStatements {
                  CASE WHEN transfer.to_bank_account_number = $2 THEN transfer.amount \
                       WHEN transfer.from_bank_account_number = $2 THEN -transfer.amount \
                       ELSE 0 END AS amount \
-               FROM bank_transfer transfer, bounds \
+               FROM transfers transfer, bounds \
                WHERE transfer.status IN ('SUCCEEDED', 'REFUSED_BUT_MOVED') \
                  AND transfer.requested_at < bounds.cut_off \
              ), lines AS ( \
@@ -1725,11 +1747,12 @@ impl StatementBooks for PgStatements {
              WHERE EXISTS (SELECT 1 FROM bank_statement_run run \
                  WHERE run.day = $1 AND run.reconciled_at IS NOT NULL) \
                AND (SELECT count(*) FROM bank_statement_in_force \
-                 WHERE day BETWEEN bounds.first_day AND $1) = $1::date - bounds.first_day + 1",
+                 WHERE day BETWEEN bounds.first_day AND $1) = $1::date - bounds.first_day + 1"),
         )
         .bind(day)
         .bind(account)
         .bind(&self.zone)
+        .bind(crate::COMPANY_BANK_ACCOUNT_NUMBER)
         .fetch_optional(&mut *transaction)
         .await
         .map_err(failed)?;

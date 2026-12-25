@@ -50,6 +50,7 @@ The two endpoints under `/banking/firmbanking/recharge` are the charge and the r
 | banking-service | POST | `/banking/firmbanking/request` |
 | banking-service | POST | `/banking/firmbanking/void` |
 | banking-service | POST | `/banking/payouts/prepare` |
+| banking-service | POST | `/banking/payouts/inquire` |
 | banking-service | POST | `/banking/info` |
 | banking-service | POST | `/banking/statement-reconciliation/differences/{differenceId}/investigate` |
 | banking-service | POST | `/banking/statement-reconciliation/differences/{differenceId}/resolve` |
@@ -130,6 +131,7 @@ The two endpoints under `/banking/firmbanking/recharge` are the charge and the r
 | money-service | POST | `/ledger/payouts/dispatch-grants` |
 | money-service | POST | `/ledger/payouts/evidence-holds` |
 | money-service | POST | `/ledger/payouts/movements` |
+| money-service | POST | `/ledger/payouts/returns` |
 | money-service | POST | `/ledger/refund-decisions` |
 | money-service | POST | `/ledger/refund-records` |
 | money-service | POST | `/ledger/refunds/void` |
@@ -710,7 +712,11 @@ Response body: `object`
 
 Only a verified direct payment-service request can prepare an attempt. Banking registers this route only with `BANKING_PREPARE_PAYOUTS=true`. It reads the [dispatch grant fields](#post-ledgerpayoutsdispatch-grants) except `callId`, which banking generates. The only accepted key is `settlement-{paymentId}`. The amount is 1 through 10000000 KRW. The body must fit in 4096 bytes.
 
-Banking records the attempt before requesting a grant. A 202 with an empty body means inquiry only, including on a first grant, a repeat or a lost reply. This endpoint never sends to the bank. A refusal or conflicting attempt gives 409. A malformed request gives 400, an unverified caller gives 403 at the handler and a storage error gives 503. No status proves the absence of an earlier grant.
+Banking records the attempt before requesting a grant. A 202 with an empty body means inquiry only, including on a first grant, a repeat or a lost reply. Only with `BANKING_SIMULATE_PAYOUTS=true` can the first grant book the original destination once in the simulated bank. A refusal or conflicting attempt gives 409. A malformed request gives 400, an unverified caller gives 403 at the handler and a storage error gives 503. No status proves the absence of an earlier grant.
+
+### POST `/banking/payouts/inquire`
+
+The same preparation switch and verified payment-service identity apply. The request contains only `attemptKey`, a string of the form `settlement-{paymentId}`. Banking checks the stored attempt and records available evidence. It cannot request a grant or send money. An empty 202 leaves the payment unresolved. A missing attempt gives 404 and a conflict gives 409. Invalid input gives 400, an unverified peer gives 403 and unavailable storage gives 503.
 
 ### POST `/banking/firmbanking/request`
 
@@ -3385,6 +3391,7 @@ Response body: `object`
 | Field | Type |
 | --- | --- |
 | `amount` | `int64` |
+| `controlIncarnation` | `string` (optional UUID for a verified direct payment-service caller on a live obligation) |
 | `controlRevision` | `int64` |
 | `currency` | `string` |
 | `debitRequestId` | `string` |
@@ -3482,6 +3489,10 @@ Request body: `object`
 The four IDs and numbers are positive canonical decimal strings. The account is the registered destination. The attempt key identifies the original reservation. The amount is the positive net payout in KRW. Only `LANDED` qualifies. The ledger checks the obligation, destination, reservation and posting under the budget and obligation locks. It records the bank transaction, balanced entry and confirmation command together.
 
 An exact repeat of a confirmed, unheld movement also returns 200. A conflict, missing reservation, hold, cancellation or return gives 409. A malformed request gives 400. A missing direct peer gives 403 at the handler. Authentication can reject the request earlier. Storage failure gives 503. An unanswered request remains unresolved. Retry the same evidence only. If a hold or return intervenes after a lost reply, a retry can give 409 even after a successful commit. Check the original movement and refer unresolved evidence for review. Never infer a failed transfer or resend money from this response. This route cannot grant permission to send or raise a limit.
+
+### POST `/ledger/payouts/returns`
+
+With `MONEY_PAYOUT_DISPATCH_GRANTS=true`, verified banking-service may submit the [movement fields](#post-ledgerpayoutsmovements) with outcome `RETURNED`, the original transaction number and a distinct `returnNumber` as a positive canonical decimal string. Only the full amount of a confirmed movement qualifies. One reversal and an exact repeat give an empty 200. Conflicting or unconfirmed evidence gives 409. Invalid input gives 400, an unverified peer gives 403 and unavailable storage gives 503. A lost reply permits a retry of the same proof only.
 
 ### POST `/ledger/refund-decisions`
 

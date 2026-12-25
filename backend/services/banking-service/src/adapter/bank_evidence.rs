@@ -9,13 +9,27 @@ pub async fn observe(
     attempt: &Attempt<'_>,
     answer: Option<&BankLookup>,
 ) -> Result<bool, sqlx::Error> {
+    let mut tx = database.begin().await?;
+    let recorded = observe_in(&mut tx, attempt, answer).await?;
+    if recorded {
+        tx.commit().await?;
+    } else {
+        tx.rollback().await?;
+    }
+    Ok(recorded)
+}
+
+pub(super) async fn observe_in(
+    db: &mut sqlx::PgConnection,
+    attempt: &Attempt<'_>,
+    answer: Option<&BankLookup>,
+) -> Result<bool, sqlx::Error> {
     let refusal_code = match answer {
         Some(BankLookup::Received { decision, .. }) => {
             decision.refusal().map(|refusal| refusal.code.name())
         }
         _ => None,
     };
-    let mut tx = database.begin().await?;
     let answer = answer.map_or("NO_ANSWER", BankLookup::name);
     let inserted = sqlx::query(
         "INSERT INTO bank_evidence (attempt_key, answer, refusal_code)
@@ -32,10 +46,9 @@ pub async fn observe(
     .bind(attempt.currency)
     .bind(answer)
     .bind(refusal_code)
-    .execute(&mut *tx)
+    .execute(&mut *db)
     .await?;
     if inserted.rows_affected() != 1 {
-        tx.rollback().await?;
         return Ok(false);
     }
     if answer == "LANDED" {
@@ -44,7 +57,7 @@ pub async fn observe(
              ON CONFLICT (attempt_key) DO NOTHING",
         )
         .bind(attempt.attempt_key)
-        .execute(&mut *tx)
+        .execute(&mut *db)
         .await?;
         let pinned: Option<i64> = sqlx::query_scalar(
             "SELECT transaction_number FROM payout_movement_delivery
@@ -52,20 +65,19 @@ pub async fn observe(
              FOR UPDATE",
         )
         .bind(attempt.attempt_key)
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut *db)
         .await?;
         if let Some(number) = pinned
             && !matches!(
-                movement_in(&mut tx, attempt, crate::COMPANY_BANK_ACCOUNT_NUMBER).await?,
+                movement_in(db, attempt, crate::COMPANY_BANK_ACCOUNT_NUMBER).await?,
                 Some(proof) if proof.transaction_number() == number
             )
         {
-            hold_delivery(&mut tx, attempt.attempt_key).await?;
+            hold_delivery(db, attempt.attempt_key).await?;
         }
     } else if matches!(answer, "CANCELLED" | "REFUSED" | "REFUSED_BUT_MOVED") {
-        hold_delivery(&mut tx, attempt.attempt_key).await?;
+        hold_delivery(db, attempt.attempt_key).await?;
     }
-    tx.commit().await?;
     Ok(true)
 }
 
@@ -416,7 +428,17 @@ pub async fn prove_return<'a>(
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         .execute(&mut *tx)
         .await?;
-    let Some(original) = movement_in(&mut tx, attempt, company_account).await? else {
+    let proof = return_in(&mut tx, attempt, company_account).await?;
+    tx.commit().await?;
+    Ok(proof)
+}
+
+pub(super) async fn return_in<'a>(
+    db: &mut sqlx::PgConnection,
+    attempt: &'a Attempt<'a>,
+    company_account: &str,
+) -> Result<Option<Return<'a>>, sqlx::Error> {
+    let Some(original) = movement_in(db, attempt, company_account).await? else {
         return Ok(None);
     };
     let number = sqlx::query_scalar(
@@ -450,9 +472,8 @@ pub async fn prove_return<'a>(
     )
     .bind(original.transaction_number)
     .bind(super::bank::BUSINESS_DAY_ZONE)
-    .fetch_optional(&mut *tx)
+    .fetch_optional(db)
     .await?;
-    tx.commit().await?;
     Ok(number.map(|return_number| Return {
         original,
         return_number,

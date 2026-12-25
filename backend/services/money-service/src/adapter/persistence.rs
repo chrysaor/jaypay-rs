@@ -2919,7 +2919,8 @@ async fn refund_entries(
 
 macro_rules! obligation_columns {
     () => {
-        "payment_id, debit_request_id, entry_key, merchant_id, owed, offset_kept, control_revision"
+        "payment_id, debit_request_id, entry_key, merchant_id, owed, offset_kept, \
+         control_incarnation, control_revision"
     };
 }
 use obligation_columns;
@@ -2932,6 +2933,7 @@ struct ObligationRow {
     merchant_id: i64,
     owed: i64,
     offset_kept: i64,
+    control_incarnation: Option<Uuid>,
     control_revision: Option<i64>,
 }
 
@@ -2944,6 +2946,7 @@ impl From<ObligationRow> for PayoutObligation {
             owed: row.owed,
             offset: row.offset_kept,
             entry_key: row.entry_key,
+            control_incarnation: row.control_incarnation,
             control_revision: row.control_revision,
         }
     }

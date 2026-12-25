@@ -11,7 +11,7 @@ use tokio::time::sleep;
 use tracing::warn;
 
 use super::{
-    bank_evidence::{MovementEvidence, hold_delivery, inspect_in},
+    bank_evidence::{MovementEvidence, hold_delivery, inspect_in, return_in},
     payout_attempt::Attempt,
 };
 use crate::{COMPANY_BANK_ACCOUNT_NUMBER, NAME};
@@ -21,6 +21,7 @@ pub struct Delivery {
     database: Database,
     client: HttpClient,
     money: Url,
+    simulated_returns: bool,
 }
 
 #[derive(sqlx::FromRow)]
@@ -33,6 +34,8 @@ struct Claim {
     attempt_key: String,
     transaction_number: Option<i64>,
     held: bool,
+    is_return: bool,
+    return_number: Option<i64>,
 }
 
 #[derive(Serialize)]
@@ -53,18 +56,33 @@ struct Receipt<'a> {
     attempt: EvidenceHold<'a>,
     transaction_number: String,
     outcome: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    return_number: Option<String>,
 }
 
 impl Claim {
-    async fn proven_number(&self, db: &mut sqlx::PgConnection) -> Result<Option<i64>, sqlx::Error> {
-        let attempt = Attempt {
+    fn attempt(&self) -> Attempt<'_> {
+        Attempt {
             payment_id: self.payment_id,
             merchant_id: self.merchant_id,
             account_id: self.account_id,
             attempt_key: &self.attempt_key,
             amount: self.amount,
             currency: &self.currency,
-        };
+        }
+    }
+
+    async fn proven_number(&self, db: &mut sqlx::PgConnection) -> Result<Option<i64>, sqlx::Error> {
+        let attempt = self.attempt();
+        if self.is_return {
+            let proof = return_in(db, &attempt, COMPANY_BANK_ACCOUNT_NUMBER).await?;
+            return Ok(proof
+                .filter(|p| {
+                    self.transaction_number == Some(p.original().transaction_number())
+                        && self.return_number.is_none_or(|n| n == p.return_number())
+                })
+                .map(|p| p.return_number()));
+        }
         match inspect_in(db, &attempt, COMPANY_BANK_ACCOUNT_NUMBER).await? {
             MovementEvidence::Proven(proof)
                 if self
@@ -95,7 +113,14 @@ impl Delivery {
             database,
             client: HttpClient::direct(NAME, metrics, REQUEST_TIMEOUT)?,
             money,
+            simulated_returns: false,
         })
+    }
+
+    #[must_use]
+    pub fn with_simulated_returns(mut self, enabled: bool) -> Self {
+        self.simulated_returns = enabled;
+        self
     }
 
     pub async fn run(self) {
@@ -116,13 +141,19 @@ impl Delivery {
             .await?;
         let claim: Option<Claim> = match sqlx::query_as(
             "SELECT a.payment_id, a.merchant_id, a.account_id, a.amount, a.currency,
-                    a.attempt_key, d.transaction_number, d.state = 'HELD' AS held
+                    a.attempt_key, d.transaction_number, d.state = 'HELD' AS held,
+                    d.state = 'ACKNOWLEDGED' AS is_return, d.return_number
              FROM payout_movement_delivery d JOIN payout_attempt a USING (attempt_key)
              WHERE d.due_at <= statement_timestamp()
-               AND (d.state = 'PENDING' OR (d.state = 'HELD' AND d.hold_queued_at IS NOT NULL
+               AND (d.state = 'PENDING' OR
+                    ($1 AND d.state = 'ACKNOWLEDGED' AND EXISTS (
+                       SELECT FROM pretend_bank_return r WHERE r.original_number = d.transaction_number
+                       AND (d.return_acknowledged_at IS NULL OR r.return_number <> d.return_number)))
+                    OR (d.state = 'HELD' AND d.hold_queued_at IS NOT NULL
                                             AND d.hold_acknowledged_at IS NULL))
              ORDER BY d.due_at, d.attempt_key LIMIT 1 FOR UPDATE OF d SKIP LOCKED",
         )
+        .bind(self.simulated_returns)
         .fetch_optional(&mut *tx)
         .await
         {
@@ -150,11 +181,13 @@ impl Delivery {
         let generation: i64 = sqlx::query_scalar(
             "UPDATE payout_movement_delivery SET
                 transaction_number = coalesce(transaction_number, $2),
+                return_number = CASE WHEN $3 THEN $2 ELSE return_number END,
                 generation = generation + 1, due_at = statement_timestamp() + interval '30 seconds'
              WHERE attempt_key = $1 RETURNING generation",
         )
         .bind(&claim.attempt_key)
         .bind(number)
+        .bind(claim.is_return)
         .fetch_one(&mut *tx)
         .await?;
         tx.commit().await?;
@@ -162,20 +195,22 @@ impl Delivery {
             self.deliver_hold(&claim, generation).await?;
             return Ok(true);
         };
+        let (path, outcome) = if claim.is_return {
+            ("/ledger/payouts/returns", "RETURNED")
+        } else {
+            ("/ledger/payouts/movements", "LANDED")
+        };
         let receipt = Receipt {
             attempt: claim.hold(),
-            transaction_number: number.to_string(),
-            outcome: "LANDED",
+            transaction_number: claim.transaction_number.unwrap_or(number).to_string(),
+            outcome,
+            return_number: claim.is_return.then(|| number.to_string()),
         };
         let reply = self
             .client
-            .exchange(
-                Method::POST,
-                &self.money,
-                "/ledger/payouts/movements",
-                &[],
-                |request| request.json(&receipt),
-            )
+            .exchange(Method::POST, &self.money, path, &[], |request| {
+                request.json(&receipt)
+            })
             .await;
         let acknowledged = match reply {
             Ok(reply) if reply.status == StatusCode::OK && reply.body.is_empty() => true,
@@ -195,17 +230,20 @@ impl Delivery {
         let changed = sqlx::query(
             "UPDATE payout_movement_delivery SET
                 state = CASE WHEN $4 THEN 'ACKNOWLEDGED' ELSE 'HELD' END,
-                acknowledged_at = CASE WHEN $5 THEN statement_timestamp() END,
+                acknowledged_at = CASE WHEN $5 AND NOT $6 THEN statement_timestamp() ELSE acknowledged_at END,
+                return_acknowledged_at = CASE WHEN $5 AND $6 THEN statement_timestamp() ELSE return_acknowledged_at END,
                 hold_queued_at = CASE WHEN NOT $4 THEN statement_timestamp() END,
                 due_at = CASE WHEN $4 THEN due_at ELSE statement_timestamp() END
-             WHERE attempt_key = $1 AND generation = $2 AND transaction_number = $3
-               AND state = 'PENDING'",
+             WHERE attempt_key = $1 AND generation = $2
+               AND (($6 AND state = 'ACKNOWLEDGED' AND return_number = $3 AND return_acknowledged_at IS NULL)
+                 OR (NOT $6 AND state = 'PENDING' AND transaction_number = $3))",
         )
         .bind(&claim.attempt_key)
         .bind(generation)
         .bind(number)
         .bind(accepted)
         .bind(acknowledged)
+        .bind(claim.is_return)
         .execute(&mut *tx)
         .await?;
         tx.commit().await?;

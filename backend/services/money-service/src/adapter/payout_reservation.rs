@@ -7,7 +7,7 @@ pub(super) use receipt::{record_evidence_hold, record_movement};
 
 use super::payout_control::{Control, DispatchEvidence, WAIT_OF_A_PAYOUT, inspect_dispatch};
 use crate::domain::{
-    CURRENCY, PayoutObligation,
+    CURRENCY, PayoutObligation, PayoutRecordedWhen,
     payout_budget::{Bucket, Scope, Totals, Usage, propose},
     well_formed_request_id,
 };
@@ -85,6 +85,7 @@ pub(super) async fn request_dispatch(
         owed,
         offset,
         merchant_id: prepared.merchant_id.to_string(),
+        control_incarnation: Some(seen.incarnation),
         control_revision: Some(obligation_revision),
     };
     grant_verified(database, seen, &binding, prepared).await
@@ -472,14 +473,9 @@ pub async fn record_return(
     verifier: &Verifier,
     headers: &HeaderMap,
 ) -> Result<bool, sqlx::Error> {
-    use crate::{
-        application::{Books, posting},
-        domain::Entry,
-    };
-
     let original = proof.original();
     let attempt = original.attempt();
-    let Some(mut tx) = resolution(
+    let Some(tx) = resolution(
         database,
         binding,
         attempt,
@@ -492,6 +488,29 @@ pub async fn record_return(
     else {
         return Ok(false);
     };
+    Ok(commit_return(
+        tx,
+        binding,
+        attempt.payment_id,
+        attempt.amount,
+        proof.return_number(),
+    )
+    .await?
+        == Some(PayoutRecordedWhen::Now))
+}
+
+async fn commit_return(
+    mut tx: Transaction<'_, Postgres>,
+    binding: &PayoutObligation,
+    payment_id: i64,
+    amount: i64,
+    return_number: i64,
+) -> Result<Option<PayoutRecordedWhen>, sqlx::Error> {
+    use crate::{
+        application::{Books, posting},
+        domain::Entry,
+    };
+
     let failed = |_| sqlx::Error::Protocol("Could not record the payout return".into());
     let expected = Entry::payout(
         &binding.payment_id,
@@ -500,9 +519,9 @@ pub async fn record_return(
         binding.offset,
     );
     let Some(confirmed) = expected.confirmed_by_the_bank() else {
-        return Ok(false);
+        return Ok(None);
     };
-    if !confirmed.credits_the_bank(attempt.amount)
+    if !confirmed.credits_the_bank(amount)
         || !tx
             .find_entry(&binding.entry_key)
             .await
@@ -514,7 +533,7 @@ pub async fn record_return(
             .map_err(failed)?
             .is_some_and(|entry| entry.same_as(&confirmed))
     {
-        return Ok(false);
+        return Ok(None);
     }
     let reversal = confirmed.reversed_as(&format!("returned:{}", binding.entry_key));
     let checked = posting(&reversal)
@@ -523,15 +542,23 @@ pub async fn record_return(
         "INSERT INTO payout_return (payment_id, return_number) VALUES ($1, $2)
          ON CONFLICT DO NOTHING",
     )
-    .bind(attempt.payment_id)
-    .bind(proof.return_number())
+    .bind(payment_id)
+    .bind(return_number)
     .execute(&mut *tx)
     .await?;
-    if inserted.rows_affected() == 0 || !tx.record(checked).await.map_err(failed)? {
-        return Ok(false);
+    if inserted.rows_affected() == 0 {
+        let same = tx
+            .find_entry(reversal.key())
+            .await
+            .map_err(failed)?
+            .is_some_and(|entry| entry.same_as(&reversal));
+        return Ok(same.then_some(PayoutRecordedWhen::Before));
+    }
+    if !tx.record(checked).await.map_err(failed)? {
+        return Ok(None);
     }
     tx.commit().await?;
-    Ok(true)
+    Ok(Some(PayoutRecordedWhen::Now))
 }
 
 #[cfg(feature = "failpoints")]
@@ -592,7 +619,9 @@ async fn eligible(
            AND NOT EXISTS (SELECT 1 FROM payout_evidence_hold
                            WHERE payment_id = r.payment_id OR attempt_key = r.attempt_key)
            AND NOT EXISTS (SELECT 1 FROM payout_return
-                           WHERE payment_id = r.payment_id OR return_number IN ($1, $13))
+                           WHERE (payment_id = r.payment_id OR return_number IN ($1, $13))
+                             AND NOT ($13::bigint IS NOT NULL AND payment_id = r.payment_id
+                                      AND return_number = $1))
            AND NOT EXISTS (SELECT 1 FROM payout_cancellation
                            WHERE payment_id = r.payment_id OR transaction_number IN ($1, $13))
            AND NOT EXISTS (SELECT 1 FROM payout_movement WHERE transaction_number = $1)
@@ -604,7 +633,8 @@ async fn eligible(
                        WHERE payment_id = r.payment_id AND transaction_number = $13)
                AND EXISTS (SELECT 1 FROM ledger_command
                            WHERE scope = 'PAYOUT_CONFIRMATION' AND business_id = p.payment_id::text
-                             AND result = 'CONFIRMED' AND ('confirmed:' || p.entry_key) = ANY(entry_keys))
+                             AND operation = 'PAYOUT_CONFIRMATION' AND caller = 'banking-service'
+                             AND result = 'CONFIRMED' AND entry_keys = ARRAY['confirmed:' || p.entry_key]::text[])
            END)",
     )
     .bind(transaction_number)

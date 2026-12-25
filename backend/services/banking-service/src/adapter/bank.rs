@@ -49,6 +49,37 @@ macro_rules! received {
     };
 }
 
+macro_rules! book {
+    ($transfer:ident, $decided:ident, $conflict:literal) => {
+        sqlx::query_as::<_, Received>(concat!(
+            "INSERT INTO pretend_bank_received_transfer \
+             (request_id, bank_decision, money_moved, refusal_code, refusal_message, answers_cancel, pays_late, \
+              amount, from_account, to_account) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) \
+             ON CONFLICT (request_id) ", $conflict, " \
+             RETURNING ",
+            received!()
+        ))
+        .bind(&$transfer.request_id)
+        .bind(&$decided.bank_decision)
+        .bind($decided.money_moved)
+        .bind(&$decided.refusal_code)
+        .bind(&$decided.refusal_message)
+        .bind($decided.answers_cancel)
+        .bind($decided.pays_late)
+        .bind($transfer.amount)
+        .bind(&$transfer.from_bank_account_number)
+        .bind(&$transfer.to_bank_account_number)
+    };
+}
+
+#[derive(FromRow)]
+struct PayoutReceipt {
+    #[sqlx(flatten)]
+    received: Received,
+    matches: bool,
+}
+
 impl Received {
     fn of(answer: &BankAnswer, answers_cancel: bool) -> Self {
         let (bank_decision, money_moved, refusal) = match answer {
@@ -166,6 +197,42 @@ impl PretendBank {
         received
     }
 
+    pub(super) async fn book_payout(
+        db: &mut sqlx::PgConnection,
+        transfer: &BankTransfer,
+    ) -> Result<Option<BankAnswer>, sqlx::Error> {
+        let decided = Self::received_for(transfer);
+        let received = book!(transfer, decided, "DO NOTHING")
+            .fetch_optional(db)
+            .await?;
+        Ok(received.map(Received::answer))
+    }
+
+    pub(super) async fn inquire_payout(
+        db: &mut sqlx::PgConnection,
+        transfer: &BankTransfer,
+    ) -> Result<Option<BankLookup>, sqlx::Error> {
+        let receipt = sqlx::query_as::<_, PayoutReceipt>(concat!(
+            "SELECT ",
+            received!(),
+            ", (amount = $2 AND from_account = $3 AND to_account = $4
+              AND transaction_number > 0 AND bank_decision IN ('ACCEPTED', 'REFUSED')
+              AND NOT (cancelled AND money_moved)) IS TRUE AS matches
+             FROM pretend_bank_received_transfer WHERE request_id = $1 FOR UPDATE"
+        ))
+        .bind(&transfer.request_id)
+        .bind(transfer.amount)
+        .bind(&transfer.from_bank_account_number)
+        .bind(&transfer.to_bank_account_number)
+        .fetch_optional(db)
+        .await?;
+        Ok(match receipt {
+            None => Some(BankLookup::NeverReceived),
+            Some(row) if row.matches => Some(row.received.lookup()),
+            Some(_) => None,
+        })
+    }
+
     pub fn decides(transfer: &BankTransfer) -> BankAnswer {
         if let Some(code) = Self::refusal_named(transfer) {
             BankAnswer::Refused(Refusal {
@@ -206,25 +273,11 @@ impl Bank for PretendBank {
 
     async fn send(&self, transfer: &BankTransfer) -> BankAnswer {
         let decided = Self::received_for(transfer);
-        let received = sqlx::query_as::<_, Received>(concat!(
-            "INSERT INTO pretend_bank_received_transfer \
-             (request_id, bank_decision, money_moved, refusal_code, refusal_message, answers_cancel, pays_late, \
-              amount, from_account, to_account) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) \
-             ON CONFLICT (request_id) DO UPDATE SET request_id = EXCLUDED.request_id \
-             RETURNING ",
-            received!()
-        ))
-        .bind(&transfer.request_id)
-        .bind(&decided.bank_decision)
-        .bind(decided.money_moved)
-        .bind(&decided.refusal_code)
-        .bind(&decided.refusal_message)
-        .bind(decided.answers_cancel)
-        .bind(decided.pays_late)
-        .bind(transfer.amount)
-        .bind(&transfer.from_bank_account_number)
-        .bind(&transfer.to_bank_account_number)
+        let received = book!(
+            transfer,
+            decided,
+            "DO UPDATE SET request_id = EXCLUDED.request_id"
+        )
         .fetch_one(self.database.pool())
         .await;
         match received {
