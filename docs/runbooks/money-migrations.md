@@ -71,7 +71,7 @@ A rollback goes to 0.21.x, whose Jobs and service sign in as `money_migrator` an
 GRANT money_owner TO CURRENT_USER WITH INHERIT TRUE, SET TRUE;
 ```
 
-The next bootstrap of 0.22.0 or later takes it back. 0.20.x is no rollback target: it signs in as `jaypay`, which no longer acts as `money_owner` on a server where it is not a superuser, see decision [0198](../decisions/0198-the-administrator-holds-the-owner-of-money-only-for-the-run-of-the-bootstrap.md).
+The next bootstrap of 0.22.0 or later takes it back. 0.20.x is no rollback target: it signs in as `jaypay`, which no longer acts as `money_owner` on a server where it is not a superuser, see decision [0198](../decisions/archive/0.22.0/0198-the-administrator-holds-the-owner-of-money-only-for-the-run-of-the-bootstrap.md).
 
 ## Who may use the administrator
 

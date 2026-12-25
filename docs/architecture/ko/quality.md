@@ -56,7 +56,7 @@ flowchart TB
 | 0.16.0 | 검사가 바뀔 수 있을 때 CI가 gate의 selftest를 돌림 | [0105](../../decisions/archive/0.16.0/0105-ci-runs-the-self-test-when-the-checks-can-change-and-the-backend-tests-in-three-jobs.md) |
 | 0.16.0 | 이벤트 스키마가 파일이 되고 gate가 코드와 맞춰 봄 | [0109](../../decisions/archive/0.16.0/0109-the-schemas-of-the-events-are-files-in-the-repository-and-no-registry-server-runs.md) |
 | 0.17.0 | 원장이 낸 사실의 전달을 이벤트 id로 확인 | [0116](../../decisions/archive/0.17.0/0116-the-delivery-of-the-facts-of-the-ledger-is-checked-by-the-ids-of-the-events-not-by-their-count.md) |
-| 0.19.0 (unreleased) | 테스트가 Java 릴리스 없이 각 서비스를 자기 기준으로 설명 | [#410](https://github.com/chrysaor/jaypay-rs/issues/410) |
+| 0.19.0 | 테스트가 Java 릴리스 없이 각 서비스를 자기 기준으로 설명 | [#410](https://github.com/chrysaor/jaypay-rs/issues/410) |
 
 버그가 gate를 통과한 뒤 더한 테스트는 [회고](../../retrospectives/README.md)에 적혀 있습니다.
 

@@ -25,7 +25,7 @@ flowchart LR
 - **상태 확인**: readiness는 PostgreSQL을 따르고 liveness는 따르지 않습니다. 그래서 데이터베이스가 멈추면 pod는 재시작 없이 트래픽에서만 빠집니다.
 - **보호**: 서비스는 동시에 64개를 넘는 요청을 거절하고, 연결이나 잠금을 얻지 못한 요청에는 다시 오라고 답합니다.
 - **트래픽**: 운영을 뺀 모든 환경에서 생성기가 충전, 송금, 결제를 계속 만들어서 대시보드와 알림이 보여 줄 것이 있습니다.
-- **사고 뒤**: `develop`에 닿았거나 gate를 통과한 버그는 고치는 pull request에 [회고](../../retrospectives/README.md)를 함께 남깁니다.
+- **사고 뒤**: `main`에 닿았거나 gate를 통과한 버그는 고치는 pull request에 [회고](../../retrospectives/README.md)를 함께 남깁니다.
 
 ## 평가
 

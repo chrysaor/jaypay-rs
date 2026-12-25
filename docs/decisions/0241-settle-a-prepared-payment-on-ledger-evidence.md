@@ -10,7 +10,7 @@ accepted
 
 ## Context
 
-The [single sender](0238-one-grant-for-one-simulated-payout.md) can confirm a payout in money-service while payment-service still shows `PAID`. A full return can reach the ledger before the first read. The existing movement reader excludes returns, holds and cancellations.
+The [single sender](archive/0.22.0/0238-one-grant-for-one-simulated-payout.md) can confirm a payout in money-service while payment-service still shows `PAID`. A full return can reach the ledger before the first read. The existing movement reader excludes returns, holds and cancellations.
 
 ## Options
 

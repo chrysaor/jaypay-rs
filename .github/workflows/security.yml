@@ -3,7 +3,7 @@ name: Security
 on:
   pull_request:
   push:
-    branches: [master, develop, "release/**"]
+    branches: [main, develop, "release/**"]
   schedule:
     - cron: "0 18 * * 0"
 

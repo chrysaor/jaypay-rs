@@ -5,6 +5,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 
 import release_candidate
 
@@ -14,7 +15,7 @@ SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "release_candi
 class Repository:
     def __init__(self, path):
         self.path = path
-        self.git("init", "--quiet", "--initial-branch", "master")
+        self.git("init", "--quiet", "--initial-branch", "main")
         self.commit("base", "base")
 
     def git(self, *args):
@@ -30,12 +31,8 @@ class Repository:
         self.git("commit", "--quiet", "-m", f"change {name}")
         return self.git("rev-parse", "HEAD")
 
-    def merge_release(self):
-        self.git("checkout", "--quiet", "master")
-        self.git("merge", "--quiet", "--no-ff", "-m", "Merge release", "release/1.2.3")
-        merge = self.git("rev-parse", "HEAD")
-        self.git("update-ref", "refs/remotes/origin/master", merge)
-        return merge
+    def push(self, branch):
+        self.git("update-ref", f"refs/remotes/origin/{branch}", branch)
 
     def resolve(self, ref_type, ref_name):
         result = subprocess.run(
@@ -53,6 +50,7 @@ class ResolveTest(unittest.TestCase):
         self.repo = Repository(directory.name)
         self.repo.git("checkout", "--quiet", "-b", "release/1.2.3")
         self.release_head = self.repo.commit("CHANGELOG.md", "1.2.3")
+        self.repo.push("release/1.2.3")
 
     def test_release_branch_publishes_a_candidate_named_after_its_commit(self):
         status, outputs, _ = self.repo.resolve("branch", "release/1.2.3")
@@ -60,10 +58,7 @@ class ResolveTest(unittest.TestCase):
         self.assertEqual(status, 0)
         self.assertEqual(outputs, {"version": "1.2.3", "image-tag": f"1.2.3-rc.{self.release_head[:7]}"})
 
-    def test_tag_on_the_merge_of_the_release_branch_publishes_the_candidate_of_its_release_head(self):
-        merge = self.repo.merge_release()
-        self.repo.git("checkout", "--quiet", merge)
-
+    def test_tag_on_the_tip_of_its_release_branch_publishes_the_candidate_of_that_commit(self):
         status, outputs, _ = self.repo.resolve("tag", "v1.2.3")
 
         self.assertEqual(status, 0)
@@ -73,37 +68,43 @@ class ResolveTest(unittest.TestCase):
             "candidate-tag": f"1.2.3-rc.{self.release_head[:7]}",
         })
 
-    def test_tag_on_a_release_commit_that_master_fast_forwarded_to_publishes_its_own_candidate(self):
-        self.repo.git("update-ref", "refs/remotes/origin/master", self.release_head)
+    def test_tag_on_a_tip_that_merged_a_backport_publishes_the_candidate_of_the_merge(self):
+        self.repo.git("checkout", "--quiet", "-b", "backport/1.2.3-7")
+        self.repo.commit("fix", "backport")
+        self.repo.git("checkout", "--quiet", "release/1.2.3")
+        self.repo.git("merge", "--quiet", "--no-ff", "-m", "Merge backport", "backport/1.2.3-7")
+        merge = self.repo.git("rev-parse", "HEAD")
+        self.repo.push("release/1.2.3")
 
         status, outputs, _ = self.repo.resolve("tag", "v1.2.3")
 
         self.assertEqual(status, 0)
-        self.assertEqual(outputs["candidate-tag"], f"1.2.3-rc.{self.release_head[:7]}")
+        self.assertEqual(outputs["candidate-tag"], f"1.2.3-rc.{merge[:7]}")
 
-    def test_tag_fails_when_master_holds_a_change_that_no_candidate_was_built_with(self):
-        self.repo.git("checkout", "--quiet", "master")
-        self.repo.commit("hotfix", "untested")
-        merge = self.repo.merge_release()
-        self.repo.git("checkout", "--quiet", merge)
-
-        status, outputs, error = self.repo.resolve("tag", "v1.2.3")
-
-        self.assertNotEqual(status, 0)
-        self.assertNotIn("candidate-tag", outputs)
-        self.assertIn(self.release_head[:7], error)
-
-    def test_tag_fails_off_master(self):
-        self.repo.git("update-ref", "refs/remotes/origin/master", self.repo.git("rev-parse", "master"))
+    def test_tag_on_a_commit_that_is_not_the_tip_of_its_release_branch_fails(self):
+        self.repo.commit("fix", "backport")
+        self.repo.push("release/1.2.3")
+        self.repo.git("checkout", "--quiet", self.release_head)
 
         status, outputs, error = self.repo.resolve("tag", "v1.2.3")
 
         self.assertNotEqual(status, 0)
         self.assertEqual(outputs, {})
-        self.assertIn("master", error)
+        self.assertIn(self.release_head, error)
+
+    def test_tag_on_main_or_of_another_version_fails(self):
+        self.repo.git("checkout", "--quiet", "main")
+        self.repo.push("main")
+        for ref_name in ("v1.2.3", "v1.2.4"):
+            with self.subTest(ref_name=ref_name):
+                status, outputs, error = self.repo.resolve("tag", ref_name)
+
+                self.assertNotEqual(status, 0)
+                self.assertEqual(outputs, {})
+                self.assertIn(f"release/{ref_name[1:]}", error)
 
     def test_refs_that_name_no_version_fail(self):
-        for ref_type, ref_name in (("branch", "release/1.2"), ("branch", "develop"), ("tag", "1.2.3"), ("tag", "v1.2.3-rc.1")):
+        for ref_type, ref_name in (("branch", "release/1.2"), ("branch", "main"), ("tag", "1.2.3"), ("tag", "v1.2.3-rc.1")):
             with self.subTest(ref_name=ref_name):
                 status, outputs, _ = self.repo.resolve(ref_type, ref_name)
 
@@ -214,6 +215,28 @@ class PromoteTest(unittest.TestCase):
     def test_a_tag_that_lands_on_another_digest_fails(self):
         with self.assertRaises(release_candidate.ReleaseError):
             self.promote(RebuildingRegistry(self.CANDIDATES))
+
+
+class AttestationsTest(unittest.TestCase):
+    COMMIT = "abcdef1" + "0" * 33
+
+    def verify(self, returncode):
+        attestations = release_candidate.Attestations("test/jaypay", "1.2.3", self.COMMIT)
+        result = subprocess.CompletedProcess([], returncode, "", "expected SourceRepositoryRef to be another")
+        with unittest.mock.patch.object(subprocess, "run", return_value=result) as run:
+            attestations.verify("ghcr.io/test/jaypay-rs-money-service", "sha256:money")
+        return run.call_args.args[0]
+
+    def test_an_image_is_accepted_from_the_release_branch_and_the_commit_of_its_candidate_only(self):
+        command = self.verify(0)
+
+        self.assertEqual(command[command.index("--source-ref") + 1], "refs/heads/release/1.2.3")
+        self.assertEqual(command[command.index("--source-digest") + 1], self.COMMIT)
+        self.assertEqual(command[command.index("--signer-workflow") + 1], "test/jaypay/.github/workflows/release.yml")
+
+    def test_an_image_that_another_branch_or_commit_built_fails(self):
+        with self.assertRaisesRegex(release_candidate.ReleaseError, "release/1.2.3"):
+            self.verify(1)
 
 
 class PlatformsTest(unittest.TestCase):

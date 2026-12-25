@@ -316,7 +316,7 @@ class AClusterThatExists(unittest.TestCase):
         self.assertNotIn("create namespace", calls)
 
     def test_an_environment_without_a_pinned_chart_revision_is_refused_before_the_cluster_changes(self):
-        self.write("dev/charts.yaml", "chartRevision: develop\n")
+        self.write("dev/charts.yaml", "chartRevision: main\n")
 
         result, calls = self.handed_over()
 
