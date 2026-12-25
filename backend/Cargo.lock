@@ -2559,6 +2559,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "jaypay-business-zone",
  "jaypay-common",
  "jaypay-id",
  "money-service",

@@ -65,7 +65,7 @@ pub const COMPANY_BANK_ACCOUNT_NUMBER: &str = "123-333-9999";
 pub const CALLER: &str = "money-service";
 
 pub fn business_zone() -> BusinessZone {
-    jaypay_common::business_zone::from_env().unwrap()
+    BusinessZone::named("Asia/Tokyo").unwrap()
 }
 
 pub fn named_client() -> reqwest::Client {

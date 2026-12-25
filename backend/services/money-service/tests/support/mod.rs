@@ -83,7 +83,7 @@ pub const NOWHERE: &str = "http://127.0.0.1:9";
 pub const APPROVAL_WAITS_AT_MOST: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
 pub fn business_zone() -> BusinessZone {
-    jaypay_common::business_zone::from_env().unwrap()
+    BusinessZone::named("Asia/Tokyo").unwrap()
 }
 
 pub fn owner_tiers() -> Tiers {
