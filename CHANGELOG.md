@@ -7,6 +7,7 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 ### Added
 
 - Readers can search the customer, merchant and operator chapters of the offline service manual in three languages with `make knowledge-manual` ([#989](https://github.com/chrysaor/jaypay-rs/issues/989))
+- Manual authors can compare three local retrieval strategies on 378 labeled questions in English, Japanese and Korean ([#994](https://github.com/chrysaor/jaypay-rs/issues/994))
 - Runbook authors can compare top-two retrieval scores and check required wallet evidence with `make knowledge` ([#986](https://github.com/chrysaor/jaypay-rs/issues/986))
 - Banking can prepare a payout with the ledger and restrict ordinary transfers to approved remittances. Both routes for payout preparation are off by default and no payout is sent ([#731](https://github.com/chrysaor/jaypay-rs/issues/731))
 - Runbook authors can rehearse FAQ approval, expiry and withdrawal offline with `make knowledge` ([#953](https://github.com/chrysaor/jaypay-rs/issues/953))
