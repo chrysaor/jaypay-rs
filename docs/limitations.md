@@ -226,7 +226,6 @@ JayPay is not safe to run with real money or real users: the bank is a fake insi
 - A record is read only in the shape the producers write: an amount that is a string or a fraction, or a time that is a number, makes it parked.
 - A parked record is listed as text, so a value that is not UTF-8 shows replacement characters. The row holds the bytes.
 - A database that answers some statements and fails others for about a minute can park a record that is whole. Processing it again adds it.
-- The list of parked records shows the oldest 100. The count is of all.
 - `GET /flows/{flowType}/{flowId}` with an encoded `/` in the id answers 404 `FLOW_NOT_FOUND`.
 
 ### frontend-web
