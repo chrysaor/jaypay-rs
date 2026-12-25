@@ -8,6 +8,7 @@ use jaypay_id::{PaymentPublicId, PayoutPublicId, RefundPublicId};
 use sha2::{Digest, Sha256};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
+pub mod adoption;
 pub mod export;
 pub mod ledger_check;
 pub mod refund_check;

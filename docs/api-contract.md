@@ -218,6 +218,7 @@ The two endpoints under `/banking/firmbanking/recharge` are the charge and the r
 | payment-service | POST | `/settlement/approvals/{approvalId}/cancel` |
 | payment-service | POST | `/settlement/approvals/{approvalId}/refuse` |
 | payment-service | POST | `/settlement/merchant-reconciliation/{merchantId}/reconcile-again` |
+| payment-service | POST | `/settlement/payout-authority/adoption` |
 | payment-service | POST | `/settlement/payout-stop` |
 | payment-service | POST | `/settlement/payout-stop/lift` |
 | payment-service | POST | `/settlement/payouts/{payoutId}/acknowledge` |
@@ -4754,7 +4755,7 @@ Response body: `object`
 
 ### GET `/settlement/payout-authority`
 
-`GET /settlement/payout-authority` answers who holds the authority over the stops of the payouts, what its handover to money-service kept and which effects of a payout have not reported back. The gateway routes it on the settlement site, in the view `payout-stop`, to the role `settlement-admin` alone: a staff member below it or outside the groups of the view answers 403 `VIEW_NOT_OPEN`, and a service inside the network, which every other route of the settlement site answers, answers 403 `HANDOVER_NEEDS_AN_ADMIN`. The realm of the staff defines the role and gives it to no account: an admin of the realm gives it to the person who has to read this and takes it back afterwards. `authority` is `MONEY` once this service follows the payout control of money-service, and it never goes back. It is `LEGACY` while no control is adopted, and in a database that was not handed over, and `CUTOVER` when 0.21.0 paused a handover beside this release. No request of this release changes it, see [the handover of the payout authority](runbooks/payout-authority-cutover.md). `newEffectsAdmitted` is true in `MONEY` alone: in `LEGACY` and `CUTOVER` this release asks for no ledger entry of a payout and sends no payout to the bank. `openPermits` lists the ledger entries and the bank sends that were permitted and have not reported back, and `drained` is true when there is none. `cutover` is the pause of the handover with the stops that were open at it, without stops for a control that a new database adopted, and `null` in `LEGACY`. `activation` names the control this service follows, `null` before `MONEY`.
+`GET /settlement/payout-authority` answers who holds the authority over the stops of the payouts, what its handover to money-service kept and which effects of a payout have not reported back. The gateway routes it on the settlement site, in the view `payout-stop`, to the role `settlement-admin` alone: a staff member below it or outside the groups of the view answers 403 `VIEW_NOT_OPEN`, and a service inside the network, which every other route of the settlement site answers, answers 403 `HANDOVER_NEEDS_AN_ADMIN`. The realm of the staff defines the role and gives it to no account: an admin of the realm gives it to the person who has to read this and takes it back afterwards. `authority` is `MONEY` once this service follows the payout control of money-service, and it never goes back. It is `LEGACY` while no control is adopted, and in a database that was not handed over, and `CUTOVER` when 0.21.0 paused a handover beside this release. No request of this release changes it, see [the handover of the payout authority](runbooks/payout-authority-cutover.md). `newEffectsAdmitted` is true in `MONEY` alone: in `LEGACY` and `CUTOVER` this release asks for no ledger entry of a payout and sends no payout to the bank. `openPermits` lists the ledger entries and the bank sends that were permitted and have not reported back, and `drained` is true when there is none. `cutover` is the pause of the handover with the stops that were open at it, without stops for a control that a new database adopted, and `null` in `LEGACY`. `activation` names the control this service follows, `null` before `MONEY`. Its `incarnation` is replaced by [`POST /settlement/payout-authority/adoption`](#post-settlementpayout-authorityadoption) alone, after the database of money-service was restored.
 
 Request body: none
 
@@ -5878,6 +5879,56 @@ Response body: `object`
 | `mismatches[].mismatchId` | `int64` |
 | `since` | `instant` |
 | `status` | `one of NOT_CHECKED, RECONCILED, NOT_RECONCILED` |
+
+### POST `/settlement/payout-authority/adoption`
+
+`POST /settlement/payout-authority/adoption` adopts a new incarnation of the payout control of money-service in place of the one this service keeps, after the database of money-service was restored and its incarnation replaced, see [a payout control after a recovery](runbooks/payout-control-incarnation.md). The gateway routes it on the settlement site as [`GET /settlement/payout-authority`](#get-settlementpayout-authority), to the role `settlement-admin` alone, with the same 403 `VIEW_NOT_OPEN` and 403 `HANDOVER_NEEDS_AN_ADMIN`. No page of the settlement site sends it. `from` is the incarnation in `activation.incarnation` of this service and `to` the one money-service has now, both UUIDs, and `reasonCode` and `reason` are required as for every action of staff. A body without `from` or `to`, or with one that is no UUID, answers 400 `INVALID_REQUEST`. It takes no `commandKey`: `from` and `to` name one adoption.
+
+It adopts only when all of this holds, and a refusal changed nothing:
+
+- This service adopted a control before. Otherwise 409 `NOTHING_ADOPTED_YET`: nothing adopts a control into a database that never had one.
+- It keeps `from`. Otherwise 409 `NOT_THE_INCARNATION_KEPT` with the one it keeps in `incarnation`.
+- money-service answers [`GET /ledger/payout-control`](#get-ledgerpayout-control). Otherwise 503 `PAYOUT_CONTROL_NOT_READ`, after which the same request is sent again.
+- That control is of the incarnation `to`. Otherwise 409 `NOT_THE_INCARNATION_OF_THE_CONTROL` with the one it answered in `incarnation`.
+- The control is enforced. Otherwise 409 `PAYOUT_CONTROL_NOT_ENFORCED`.
+- A reconciliation of that incarnation completed, so that `evidenceReadAt` is set. Otherwise 409 `NO_RECONCILIATION_OF_THE_INCARNATION`. The age of that read is not looked at: an old one keeps the payouts waiting after the adoption as it does at any other time.
+- A block of every payout with the cause `STAFF` is open. Otherwise 409 `PAYOUTS_NOT_STOPPED_FOR_THE_ADOPTION`. A block of the ledger or of an evidence gap does not count. So the adoption itself starts no payout: they start when a staff member lifts that stop with [`POST /settlement/payout-stop/lift`](#post-settlementpayout-stoplift).
+- Each merchant whose block this service kept at its last read of the control before, in `payout_block_read`, has an open block in the control now. Otherwise 409 `STOPS_NOT_PUT_BACK` with those merchants in `merchantIds`. Merchants are compared by their number, whatever the `blockId` and the cause of the block.
+
+The last check, the change of `activation.incarnation` and the record are one transaction that holds the row of `payout_authority`, and the control is read before it, so no lock is held while money-service is asked. The other fields of `activation` stay as they are. The record is one row of `payout_authority_change` with the change `INCARNATION_ADOPTED`, the staff member, and in `detail` `from`, `to`, `reasonCode`, `reason`, `reference`, `revision` and `evidenceReadAt` of the control, its open `blocks`, and in `blocksReadBefore` the rows of `payout_block_read` as they were, which the next read of the control replaces.
+
+`outcome` is `ADOPTED` with `from`, `to`, the `revision` and `evidenceReadAt` of the control and its open `blocks`. When this service keeps `to` already, by the same request sent before or at the same moment on another instance, `outcome` is `ADOPTED_BEFORE` and nothing is written: `from`, `adoptedBy` and `adoptedAt` are those of the record of that adoption, left out when this service keeps `to` without one, as is `from` for the first control, which this service adopted by itself in place of none. money-service is not asked then.
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `from` | `string` |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+| `to` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `adoptedAt` | `instant` |
+| `adoptedBy` | `string` |
+| `blocks[].blockId` | `int64` |
+| `blocks[].cause` | `one of STAFF, LEDGER, EVIDENCE_GAP` |
+| `blocks[].merchantId` | `string` |
+| `blocks[].openedAt` | `instant` |
+| `blocks[].reason` | `string` |
+| `blocks[].reasonCode` | `string` |
+| `blocks[].reference` | `string` |
+| `blocks[].scope` | `one of GLOBAL, MERCHANT` |
+| `blocks[].staff` | `string` |
+| `evidenceReadAt` | `instant` |
+| `from` | `string` |
+| `outcome` | `one of ADOPTED, ADOPTED_BEFORE` |
+| `revision` | `int64` |
+| `to` | `string` |
 
 ### POST `/settlement/payout-stop`
 

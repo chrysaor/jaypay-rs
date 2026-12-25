@@ -51,7 +51,7 @@
       },
       {
         "name": "settlement-admin",
-        "description": "Also reads the payout authority, held by nobody until an admin of the realm gives it"
+        "description": "Also reads the payout authority and adopts an incarnation of the payout control, held by nobody until an admin of the realm gives it"
       }
     ]
   },

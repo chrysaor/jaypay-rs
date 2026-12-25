@@ -111,7 +111,7 @@ const controlSchema = z.object({
 })
 
 const payoutStopSchema = z.object({
-  authority: z.literal('MONEY'),
+  authority: z.literal('MONEY').optional(),
   newPayoutsStart: z.boolean(),
   newPayoutsHeldBy: z.string().optional(),
   control: controlSchema,

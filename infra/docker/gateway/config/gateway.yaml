@@ -2652,6 +2652,10 @@ spec:
           path:
             type: RegularExpression
             value: /api/payment/settlement/payout-authority
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/payment/settlement/payout-authority/adoption
       filters:
         - type: ExtensionRef
           extensionRef:

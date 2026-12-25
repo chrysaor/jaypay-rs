@@ -459,6 +459,7 @@ On the listener `settlement`, port 8097:
 | `POST /api/payment/settlement/payout-stop` | payout-stop | settlement-manager |
 | `POST /api/payment/settlement/payout-stop/lift` | payout-stop | settlement-manager |
 | `GET /api/payment/settlement/payout-authority` | payout-stop | settlement-admin |
+| `POST /api/payment/settlement/payout-authority/adoption` | payout-stop | settlement-admin |
 | `GET /api/payment/settlement/payouts/export`, `unpaid-payments/export`, `merchant-reconciliation/export`, `approvals/export`, `refunds/export`, `negative-balances/export`, `webhook-deliveries/export` | the view of the list | settlement-operator |
 | `GET /api/payment/settlement/merchant-reconciliation/schedule/changes/export` | reconciliation-schedule | settlement-viewer |
 | `GET /api/payment/settlement/payout-stop/merchants/export` | payout-stop | settlement-viewer |

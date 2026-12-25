@@ -289,6 +289,7 @@ settlementSite:
     - { view: payout-stop, role: settlement-manager, service: payment, method: POST, path: /settlement/payout-stop }
     - { view: payout-stop, role: settlement-manager, service: payment, method: POST, path: /settlement/payout-stop/lift }
     - { view: payout-stop, role: settlement-admin, service: payment, method: GET, path: /settlement/payout-authority }
+    - { view: payout-stop, role: settlement-admin, service: payment, method: POST, path: /settlement/payout-authority/adoption }
     - { view: approvals, role: settlement-operator, service: payment, method: GET, path: /settlement/approvals }
     - { view: approvals, role: settlement-manager, service: payment, method: POST, path: "/settlement/approvals/[0-9]+/approve" }
     - { view: approvals, role: settlement-manager, service: payment, method: POST, path: "/settlement/approvals/[0-9]+/approve-as-admin" }
