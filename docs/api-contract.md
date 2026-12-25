@@ -121,6 +121,7 @@ The two endpoints under `/banking/firmbanking/recharge` are the charge and the r
 | money-service | POST | `/ledger/payouts/dispatch-grants` |
 | money-service | POST | `/ledger/payouts/evidence-holds` |
 | money-service | POST | `/ledger/payouts/movements` |
+| money-service | POST | `/ledger/payouts/outcome` |
 | money-service | POST | `/ledger/payouts/returns` |
 | money-service | POST | `/ledger/refund-decisions` |
 | money-service | POST | `/ledger/refund-records` |
@@ -3196,6 +3197,14 @@ The four IDs and numbers are positive canonical decimal strings. The account is 
 
 An exact repeat of a confirmed, unheld movement also returns 200. A conflict, missing reservation, hold, cancellation or return gives 409. A malformed request gives 400. A missing direct peer gives 403 at the handler. Authentication can reject the request earlier. Storage failure gives 503. An unanswered request remains unresolved. Retry the same evidence only. If a hold or return intervenes after a lost reply, a retry can give 409 even after a successful commit. Check the original movement and refer unresolved evidence for review. Never infer a failed transfer or resend money from this response. This route cannot grant permission to send or raise a limit.
 
+### POST `/ledger/payouts/outcome`
+
+Only a verified direct payment-service request can read this internal route. It is registered with `MONEY_PAYOUT_DISPATCH_GRANTS=true`. The body contains only `paymentId`, a positive canonical decimal string. The query makes no change and grants no permission to send money.
+
+A 200 returns the [movement fields](#post-ledgerpayoutsmovements) with `outcome` set to `CONFIRMED` or `RETURNED`, plus the original `controlIncarnation` (UUID string) and `obligationRevision` (positive integer). Only a return includes `returnNumber`, a positive decimal string distinct from the original transaction number. The ledger must verify the original posting and its full reversal together for a return.
+
+Missing or conflicting proof, cancellation or a hold gives 409. Malformed input gives 400, an unverified peer gives 403 at the handler and unavailable storage gives 503. A timeout leaves the payment unchanged. Repeat the read with the same payment number.
+
 ### POST `/ledger/payouts/returns`
 
 With `MONEY_PAYOUT_DISPATCH_GRANTS=true`, verified banking-service may submit the [movement fields](#post-ledgerpayoutsmovements) with outcome `RETURNED`, the original transaction number and a distinct `returnNumber` as a positive canonical decimal string. Only the full amount of a confirmed movement qualifies. One reversal and an exact repeat give an empty 200. Conflicting or unconfirmed evidence gives 409. Invalid input gives 400, an unverified peer gives 403 and unavailable storage gives 503. A lost reply permits a retry of the same proof only.
@@ -4056,6 +4065,8 @@ Response body: `object`
 
 `GET /merchants/{merchantId}/payments` lists the payments a merchant received, newest first, a page at a time.
 
+For a prepared payout the payment stays `PAID` until the ledger proves the movement. A full return keeps `paymentStatus` at `SETTLED` and adds `payoutReturned: true`. The original settlement time and gross payout remain in the summary. No bank number is exposed.
+
 Query parameters:
 
 | Name | Type | Required |
@@ -4091,6 +4102,7 @@ Response body: `object`
 | `payments[].requestId` | `string` |
 | `payments[].requestedAt` | `instant` |
 | `payments[].sweepAttempts` | `int32` |
+| `payments[].payoutReturned` | `boolean` (only present for a verified return) |
 | `payments[].unpaidReason` | `one of MERCHANT_SWITCHED_OFF, MERCHANT_PAYOUTS_STOPPED, MERCHANT_NOT_RECONCILED, REFUND_IN_PROGRESS, MERCHANT_BALANCE_NEGATIVE, NO_BANK_ACCOUNT, BANK_ACCOUNT_NOT_VALID, LEDGER_REFUSED, PAYMENT_DEBIT_NOT_IN_LEDGER, PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT, PAYMENT_DEBIT_OF_ANOTHER_AMOUNT, PAYMENT_DEBIT_OF_ANOTHER_FEE, ENTRY_NOT_POSTABLE, PAYOUT_UNCONFIRMED, PAYOUT_PROCESSING, PAYOUT_NEEDS_REVIEW, PAYOUT_NOT_SENT, PAYOUT_CLOSED_WITHOUT_THE_BANK, PAYOUT_REFUSED, PAYOUT_CLOSED_BUT_PAID, PAYOUT_NOT_SETTLED, NOT_TRIED` |
 
 ### GET `/merchants/{merchantId}/payments/summary`

@@ -1,8 +1,14 @@
 mod support;
 
+use jaypay_common::{http_client::HttpClient, metrics::Metrics};
 use payment_service::{
     Policy,
-    failpoints::{SETTLEMENT_AFTER_ATTEMPT, SETTLEMENT_AFTER_RECORD},
+    adapter::{money::MoneyService, persistence::PgStore},
+    application::{Payouts, Wallet},
+    failpoints::{
+        SETTLEMENT_AFTER_ATTEMPT, SETTLEMENT_AFTER_RECORD, SETTLEMENT_AFTER_SETTLE,
+        SETTLEMENT_BEFORE_SETTLE,
+    },
 };
 use reqwest::StatusCode;
 use serde_json::{Value, json};
@@ -32,6 +38,10 @@ async fn fixture() -> (Payment, String, i64, String, i64) {
 
 async fn unresolved(service: &Payment, payment: i64) {
     assert_eq!(service.status_of(payment).await, "PAID");
+    no_legacy_transfer(service).await;
+}
+
+async fn no_legacy_transfer(service: &Payment) {
     assert!(service.payouts().await.is_empty());
     service.jaypay.with(|ledger| {
         assert!(ledger.asked.is_empty());
@@ -40,6 +50,208 @@ async fn unresolved(service: &Payment, payment: i64) {
         assert!(ledger.closings.is_empty());
         assert!(ledger.confirmed_payouts.is_empty());
     });
+}
+
+async fn prepared() -> (Payment, i64, Value) {
+    let (service, _, payment, _, _) = fixture().await;
+    service.settle().await;
+    let mut proof = service.jaypay.with(|ledger| ledger.preparations[0].clone());
+    proof.as_object_mut().unwrap().remove("controlRevision");
+    proof["transactionNumber"] = json!("101");
+    proof["outcome"] = json!("CONFIRMED");
+    (service, payment, proof)
+}
+
+#[tokio::test]
+async fn a_confirmed_preparation_settles_once_even_with_two_instances_and_the_switch_off() {
+    let (service, payment, mut proof) = prepared().await;
+    service.jaypay.with(|ledger| {
+        ledger.prepared_outcome = Some((StatusCode::OK, proof.clone()));
+        ledger.accounts.clear();
+    });
+    let other = service.instance(test_policy());
+    let ((), second) = tokio::join!(service.settle(), other.settle_paid_payments());
+    second.unwrap();
+    assert_eq!(service.status_of(payment).await, "SETTLED");
+    let original = saved(&service).await;
+    assert_eq!((original.0, original.1), (101, None));
+    service.settle().await;
+    assert_eq!(saved(&service).await, original);
+    assert_eq!(service.status_of(payment).await, "SETTLED");
+    service.jaypay.with(|ledger| {
+        let query = json!({"paymentId": payment.to_string()});
+        assert_eq!(
+            ledger.outcome_queries,
+            [query.clone(), query.clone(), query]
+        );
+        assert!(ledger.preparation_inquiries.is_empty());
+        assert_eq!(ledger.preparations.len(), 1);
+    });
+    proof["outcome"] = json!("RETURNED");
+    proof["returnNumber"] = json!("102");
+    proof["transactionNumber"] = json!("103");
+    service
+        .jaypay
+        .with(|ledger| ledger.prepared_outcome = Some((StatusCode::OK, proof.clone())));
+    service.settle().await;
+    assert_eq!(saved(&service).await, original);
+    proof["transactionNumber"] = json!("101");
+    service
+        .jaypay
+        .with(|ledger| ledger.prepared_outcome = Some((StatusCode::OK, proof)));
+    let mut returns_only = test_policy();
+    returns_only.payouts.unanswered_inquiries = std::time::Duration::ZERO;
+    service
+        .instance(returns_only)
+        .settle_paid_payments()
+        .await
+        .unwrap();
+    assert_eq!(saved(&service).await, (101, Some(102), original.2));
+    assert!(
+        service
+            .jaypay
+            .with(|ledger| ledger.preparation_inquiries.is_empty())
+    );
+    no_legacy_transfer(&service).await;
+}
+
+#[tokio::test]
+async fn silence_a_hold_a_redirect_and_mismatched_evidence_cannot_settle_a_preparation() {
+    let (service, payment, proof) = prepared().await;
+    service.jaypay.with(|ledger| {
+        ledger.outcome_silent = true;
+        ledger.prepared_outcome = Some((StatusCode::OK, proof.clone()));
+    });
+    service.settle().await;
+    unresolved(&service, payment).await;
+    service.jaypay.with(|ledger| ledger.outcome_silent = false);
+    for status in [
+        StatusCode::CONFLICT,
+        StatusCode::TEMPORARY_REDIRECT,
+        StatusCode::ACCEPTED,
+    ] {
+        service
+            .jaypay
+            .with(|ledger| ledger.prepared_outcome = Some((status, proof.clone())));
+        service.settle().await;
+        unresolved(&service, payment).await;
+    }
+    for (field, wrong) in [
+        ("paymentId", json!((payment + 1).to_string())),
+        ("merchantId", json!("99999")),
+        ("accountId", json!("2")),
+        ("accountId", json!("01")),
+        ("attemptKey", json!(format!("settlement-{payment}-2"))),
+        ("amount", json!(9701)),
+        ("currency", json!("USD")),
+        (
+            "controlIncarnation",
+            json!(uuid::Uuid::new_v4().to_string()),
+        ),
+        (
+            "obligationRevision",
+            json!(proof["obligationRevision"].as_i64().unwrap() + 1),
+        ),
+        ("transactionNumber", json!("0")),
+        ("transactionNumber", json!("0101")),
+        ("transactionNumber", json!("9223372036854775808")),
+        ("outcome", json!("LANDED")),
+        ("outcome", json!("RETURNED")),
+        ("returnNumber", json!("102")),
+        ("returnNumber", Value::Null),
+    ] {
+        let mut mismatch = proof.clone();
+        mismatch[field] = wrong;
+        service
+            .jaypay
+            .with(|ledger| ledger.prepared_outcome = Some((StatusCode::OK, mismatch)));
+        service.settle().await;
+        unresolved(&service, payment).await;
+    }
+    service.jaypay.with(|ledger| {
+        assert_eq!(ledger.preparations.len(), 1);
+        assert!(!ledger.preparation_inquiries.is_empty());
+        ledger.prepared_outcome = Some((StatusCode::OK, proof));
+    });
+    service
+        .instance(test_policy())
+        .settle_paid_payments()
+        .await
+        .unwrap();
+    assert_eq!(service.status_of(payment).await, "SETTLED");
+}
+
+async fn saved(service: &Payment) -> (i64, Option<i64>, time::OffsetDateTime) {
+    sqlx::query_as(
+        "SELECT transaction_number, return_number, settled_at FROM payout_preparation JOIN payment USING (payment_id)"
+    ).fetch_one(service.database.pool()).await.unwrap()
+}
+
+#[tokio::test]
+async fn a_return_can_arrive_first_and_replays_and_crashes_never_erase_or_replace_it() {
+    for point in [SETTLEMENT_BEFORE_SETTLE, SETTLEMENT_AFTER_SETTLE] {
+        let (service, payment, confirmed) = prepared().await;
+        let mut returned = confirmed.clone();
+        returned["outcome"] = json!("RETURNED");
+        for number in ["101", "0102", "0"] {
+            returned["returnNumber"] = json!(number);
+            service
+                .jaypay
+                .with(|ledger| ledger.prepared_outcome = Some((StatusCode::OK, returned.clone())));
+            service.settle().await;
+            unresolved(&service, payment).await;
+        }
+        returned["returnNumber"] = json!("102");
+        service
+            .jaypay
+            .with(|ledger| ledger.prepared_outcome = Some((StatusCode::OK, returned.clone())));
+        let payments = service.payments.clone();
+        fail_parallel::cfg(payments.failpoints(), point, "1*panic").unwrap();
+        let interrupted = tokio::spawn(async move { payments.settle_paid_payments().await }).await;
+        assert!(interrupted.unwrap_err().is_panic());
+        if point == SETTLEMENT_BEFORE_SETTLE {
+            unresolved(&service, payment).await;
+        } else {
+            assert_eq!(service.status_of(payment).await, "SETTLED");
+        }
+        service
+            .instance(test_policy())
+            .settle_paid_payments()
+            .await
+            .unwrap();
+        let original = saved(&service).await;
+        assert_eq!((original.0, original.1), (101, Some(102)));
+        let mut conflicting = returned.clone();
+        conflicting["returnNumber"] = json!("103");
+        let mut other = returned.clone();
+        other["transactionNumber"] = json!("104");
+        let wallet = MoneyService::new(
+            HttpClient::direct(
+                "payment-service",
+                Metrics::default(),
+                test_policy().request_timeout,
+            )
+            .unwrap(),
+            service.jaypay.start().await,
+        );
+        let store = PgStore::new(
+            service.database.clone(),
+            Default::default(),
+            Default::default(),
+            Default::default(),
+        );
+        for reply in [confirmed, returned, conflicting, other] {
+            service
+                .jaypay
+                .with(|ledger| ledger.prepared_outcome = Some((StatusCode::OK, reply)));
+            let replay = wallet.prepared_outcome(payment).await.unwrap();
+            assert!(!store.record_prepared_outcome(&replay).await.unwrap());
+            assert_eq!(service.status_of(payment).await, "SETTLED");
+            assert_eq!(saved(&service).await, original);
+        }
+        assert!(store.claimed_preparations().await.unwrap().is_empty());
+        no_legacy_transfer(&service).await;
+    }
 }
 
 #[tokio::test]

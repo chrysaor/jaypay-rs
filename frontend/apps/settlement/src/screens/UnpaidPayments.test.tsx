@@ -51,7 +51,7 @@ describe('unpaid payments', () => {
     expect(row.getByText('The merchant has no registered bank account')).toBeInTheDocument()
     expect(row.getByText('None')).toBeInTheDocument()
     const other = within(screen.getByRole('row', { name: /#42/ }))
-    expect(other.getByText('The bank has not answered the payout')).toBeInTheDocument()
+    expect(other.getByText('Payout confirmation pending')).toBeInTheDocument()
     expect(other.getByText('Payout 5, UNCONFIRMED')).toBeInTheDocument()
     const notValid = within(screen.getByRole('row', { name: /#43/ }))
     expect(notValid.getByText('The bank account of the merchant is not valid')).toBeInTheDocument()

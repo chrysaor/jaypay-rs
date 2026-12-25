@@ -40,12 +40,14 @@ def resolve(ref_type, ref_name):
     head = git("rev-parse", "HEAD")
     if ref_type != "tag":
         version = version_of(ref_name, "release/")
+        if git("tag", "--list", f"v{version}"):
+            raise ReleaseError(f"v{version} is tagged, so release/{version} builds no candidate any more. A correction is a new version")
         return {"version": version, "image-tag": candidate_tag(version, head)}
     version = version_of(ref_name, "v")
     tip = release_tip(version)
     if tip != head:
         raise ReleaseError(f"{ref_name} points at {head}, and the tip of release/{version} is {tip}")
-    return {"version": version, "image-tag": ref_name, "candidate-tag": candidate_tag(version, head)}
+    return {"version": version, "image-tag": ref_name}
 
 
 def platforms_of(ref, manifest):
@@ -75,9 +77,6 @@ class Buildx:
     def platforms(self, ref):
         return platforms_of(ref, self.manifest(ref))
 
-    def tag(self, source, target):
-        subprocess.run(["docker", "buildx", "imagetools", "create", "--tag", target, source], check=True)
-
 
 class Attestations:
     PROVENANCE = "https://slsa.dev/provenance/v1"
@@ -88,7 +87,7 @@ class Attestations:
         self.branch = f"release/{version}"
         self.commit = commit
 
-    def verify(self, repository, digest):
+    def verify(self, repository, digest, predicate=PROVENANCE):
         result = subprocess.run(
             [
                 "gh", "attestation", "verify", f"oci://{repository}@{digest}",
@@ -96,13 +95,13 @@ class Attestations:
                 "--signer-workflow", f"{self.source}/{self.WORKFLOW}",
                 "--source-ref", f"refs/heads/{self.branch}",
                 "--source-digest", self.commit,
-                "--predicate-type", self.PROVENANCE,
+                "--predicate-type", predicate,
             ],
             capture_output=True, text=True,
         )
         if result.returncode != 0:
             raise ReleaseError(
-                f"{repository}@{digest} has no provenance from {self.WORKFLOW} of {self.source} "
+                f"{repository}@{digest} has no {predicate} from {self.WORKFLOW} of {self.source} "
                 f"at {self.commit} of {self.branch}: {result.stderr.strip()}"
             )
 
@@ -121,26 +120,6 @@ def subjects(registry, tag, names, images):
     ]
 
 
-def promote(registry, candidate, tag, names, images, provenance):
-    candidates = {f"{registry}/jaypay-rs-{name}": digest for name, digest in digests(registry, candidate, names, images).items()}
-    for repository, digest in candidates.items():
-        provenance.verify(repository, digest)
-    for repository, digest in candidates.items():
-        images.tag(f"{repository}@{digest}", f"{repository}:{tag}")
-        published = images.digest(f"{repository}:{tag}")
-        if published != digest:
-            raise ReleaseError(f"{repository}:{tag} is {published}, not {digest} of {candidate}")
-        print(f"{repository}:{tag} is {digest} of {candidate}")
-
-
-def candidate_provenance(source, candidate):
-    version, _, _ = candidate.partition("-rc.")
-    commit = git("rev-parse", "HEAD")
-    if candidate != candidate_tag(version, commit):
-        raise ReleaseError(f"{candidate} is not the candidate of {commit}, the commit that is checked out")
-    return Attestations(source, version, commit)
-
-
 def main(argv):
     try:
         if argv[:1] == ["resolve"] and len(argv) == 3:
@@ -148,13 +127,10 @@ def main(argv):
                 print(f"{key}={value}")
         elif argv[:1] == ["subjects"] and len(argv) >= 4:
             print(f"subjects={json.dumps(subjects(argv[1], argv[2], argv[3:], Buildx()))}")
-        elif argv[:1] == ["promote"] and len(argv) >= 6:
-            promote(argv[1], argv[3], argv[4], argv[5:], Buildx(), candidate_provenance(argv[2], argv[3]))
         else:
             print(
                 "usage: release_candidate.py resolve <ref type> <ref name>\n"
-                "       release_candidate.py subjects <registry> <tag> <image>...\n"
-                "       release_candidate.py promote <registry> <source repository> <candidate tag> <tag> <image>...",
+                "       release_candidate.py subjects <registry> <tag> <image>...",
                 file=sys.stderr,
             )
             return 2

@@ -4,11 +4,20 @@ What each release adds and changes, newest first. Every PR into `main` that chan
 
 ## [Unreleased]
 
+### Added
+
+- Banking can verify a bank remittance after the sender pays and record its approval with the transfer. Verification stays off by default ([#995](https://github.com/chrysaor/jaypay-rs/issues/995))
+- Merchants can see a returned payout separately from its settled payment in the isolated payout rehearsal ([#995](https://github.com/chrysaor/jaypay-rs/issues/995))
+
 ### Changed
 
 - The repository has one long-lived branch, `main`. A clone that follows `develop` or `master` has to change to it. A release is tagged on its own branch `release/X.Y.Z`, see [the runbook](docs/runbooks/release-flow.md) ([#945](https://github.com/chrysaor/jaypay-rs/issues/945))
 - `make deploy-dev` and `make promote-prod` refuse an image that `release.yml` did not build on the release branch and the commit of its candidate ([#945](https://github.com/chrysaor/jaypay-rs/issues/945))
 - The daily scan of the third-party images also covers those that only the newest release runs ([#945](https://github.com/chrysaor/jaypay-rs/issues/945))
+- Vault moves to 2.2.3 and Argo CD to 3.6.7, which fixes faults in its status badge, its extensions and its handling of Git repositories. The findings of Kafka 4.4.0 and Kafka UI 1.5.1 that no release fixes yet are accepted until 2027-01-31 ([#855](https://github.com/chrysaor/jaypay-rs/issues/855))
+- A release carries `release-manifest.json` with the digest of every image and chart. Its tag is annotated and names the SHA-256 of that file, and a tag without it publishes nothing, see [the runbook](docs/runbooks/release-flow.md#make-a-release) ([#945](https://github.com/chrysaor/jaypay-rs/issues/945))
+- `make promote TAG=<tag>` takes the digests of that list and no longer `FROM=<rc>` ([#945](https://github.com/chrysaor/jaypay-rs/issues/945))
+- `make promote-prod` writes nothing unless `dev` runs the images and charts of a published, immutable release. Versions up to 0.22.0 have no list, so `prod` cannot take them ([#945](https://github.com/chrysaor/jaypay-rs/issues/945))
 
 ## [0.22.0] - 2026-12-25
 
@@ -19,7 +28,6 @@ What each release adds and changes, newest first. Every PR into `main` that chan
 - Manual authors can compare three local retrieval strategies on 378 labeled questions in English, Japanese and Korean ([#994](https://github.com/chrysaor/jaypay-rs/issues/994))
 - Runbook authors can compare top-two retrieval scores and check required wallet evidence with `make knowledge` ([#986](https://github.com/chrysaor/jaypay-rs/issues/986))
 - Banking can prepare a payout with the ledger and restrict ordinary transfers to approved remittances. Both routes for payout preparation are off by default and no payout is sent ([#731](https://github.com/chrysaor/jaypay-rs/issues/731))
-- Banking can verify a bank remittance after the sender pays and record its approval with the transfer. Verification stays off by default ([#995](https://github.com/chrysaor/jaypay-rs/issues/995))
 - Operators can rehearse a single merchant payout and a verified full return with the simulated bank. The new switches default to off ([#731](https://github.com/chrysaor/jaypay-rs/issues/731))
 - Runbook authors can rehearse FAQ approval, expiry and withdrawal offline with `make knowledge` ([#953](https://github.com/chrysaor/jaypay-rs/issues/953))
 - The isolated payout rehearsal now connects banking's original attempt to the ledger's first dispatch grant. Recovery uses the stored control version and an uncertain reply leads to inquiry. The running services keep the new route off ([#731](https://github.com/chrysaor/jaypay-rs/issues/731))

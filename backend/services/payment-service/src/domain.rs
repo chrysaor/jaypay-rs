@@ -778,6 +778,7 @@ pub struct ReceivedFilter {
 pub struct ReceivedPayment {
     pub payment: Payment,
     pub unpaid: Option<UnpaidReason>,
+    pub payout_returned: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -2158,6 +2159,15 @@ pub struct PayoutPreparation {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PreparedOutcome {
+    pub payout: PayoutPreparation,
+    pub attempt_key: String,
+    pub currency: String,
+    pub transaction_number: i64,
+    pub return_number: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PayoutAttempt {
     pub payment_id: i64,
     pub attempt: i32,
@@ -2283,6 +2293,7 @@ pub struct MerchantPayments {
     pub requested_payouts: i64,
     pub given_up_payouts: i64,
     pub payouts_out_of_step: i64,
+    pub returned_payouts: i64,
     pub refunds: i64,
     pub refunded_shares_in_flight: i64,
     pub refunded_shares_unrecorded: i64,
@@ -2409,7 +2420,7 @@ pub fn mismatches(payments: &PaymentBooks, ledger: &LedgerBooks) -> Vec<Mismatch
                 Mismatch::of(
                     Some(merchant),
                     Equation::ConfirmedPayouts,
-                    paid.paid_out,
+                    paid.paid_out - paid.returned_payouts,
                     paid.not_paid_out + paid.requested_payouts,
                     held.confirmed_payouts,
                 ),
@@ -3233,6 +3244,7 @@ mod tests {
                     tried_payouts: 1940,
                     requested_payouts: 0,
                     payouts_out_of_step: 0,
+                    returned_payouts: 0,
                     ..MerchantPayments::default()
                 },
             )]),

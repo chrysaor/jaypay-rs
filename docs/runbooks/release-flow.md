@@ -24,8 +24,8 @@ The owner confirms the tag and the release in the conversation, each time. A gre
 1. `make release-branch VERSION=X.Y.Z` starts `release/X.Y.Z` from `origin/main` with one commit, `chore: release X.Y.Z`, that turns Unreleased into `## [X.Y.Z] - <today>`. It stops when the working tree or the index holds uncommitted changes, and when Unreleased is empty.
 2. On the branch, drop `(unreleased)` from the decision records of the release and from their rows in `docs/decisions/README.md`. Commit, and push the branch: `git push -u origin release/X.Y.Z`.
 3. The push starts CI, Security and Release. Release builds and scans the images on amd64 and arm64, runs the smoke, ZAP and the end-to-end tests on the amd64 images, and publishes the candidate `X.Y.Z-rc.<sha>` once CI and Security passed for the same push, see [Rerun a release](#rerun-a-release). Deploy the candidate and check it.
-4. Give the owner the version, the full commit, the run and the open risks, and ask for the tag.
-5. Tag the tip of the release branch: `git fetch origin && git tag vX.Y.Z origin/release/X.Y.Z && git push origin vX.Y.Z`. `release.yml` builds nothing for a tag. It fails when the tag is not on the tip of `release/X.Y.Z`, when a candidate image is missing, and when `release.yml` did not sign an image on that branch at that commit. It gives `vX.Y.Z` to the digests of the candidate and creates the GitHub Release with the section of `CHANGELOG.md` as its notes.
+4. Give the owner the version, the full commit, the run, the open risks and the line `release-manifest sha256:<hash>` from the summary of the Release run, and ask for the tag. The line stands for `release-manifest.json`, the digests of every image and chart of the candidate.
+5. Tag the tip of the release branch with that line in the message: `git fetch origin && git tag -a vX.Y.Z -m "vX.Y.Z" -m "release-manifest sha256:<hash>" origin/release/X.Y.Z && git push origin vX.Y.Z`. `release.yml` builds nothing for a tag. It stops before it writes anything when the tag is not on the tip of `release/X.Y.Z`, when its message names no list or another one than the candidate run wrote, when `release.yml` did not sign an image or its lists of contents on that branch at that commit, and when an image has the version at another digest. Then it gives `vX.Y.Z` to the digests of the list, makes the GitHub Release as a draft with the section of `CHANGELOG.md` as its notes, attaches the list and publishes it.
 6. Bring the records to `main`, see [After the release](#after-the-release).
 
 ## Bring a fix into a candidate
@@ -63,7 +63,10 @@ Open one pull request into `main` with the records of the release only. Never me
 
 - The candidate job needs one successful push run each of CI and Security for the branch and the commit, with the npm check. After a transient failure, rerun the failed checks first and then the candidate job. When the same commit was pushed twice to the branch, push a new commit.
 - The build jobs hand their images on as artifacts that are kept for one day. When one expired, rerun all jobs of the Release workflow.
-- A rerun of the tag gives the same digests the same name again, and passes when the GitHub Release exists.
+- A rerun of the tag writes only what is missing. It finishes a draft that an interrupted run left, and passes when the release is published with the same list. It stops when the release holds another file or another list.
+- A rerun of the candidate job writes a new list. Take the line for the tag from the newest attempt, and after the tag do not rerun the candidate job: the tag no longer finds the list the owner approved.
+- The list of a candidate is kept for 90 days. After that build a new candidate with a new commit.
+- A push to a release branch builds nothing once its version is tagged.
 - When a candidate is missing or another digest answers, stop. Do not build an image by hand under a release tag.
 
 ## Keep and delete branches

@@ -5,6 +5,7 @@ import json
 import os
 import tempfile
 import unittest
+from unittest import mock
 
 import image_scan
 
@@ -236,6 +237,32 @@ class EvaluateTest(unittest.TestCase):
         for result in (gone, without_fix):
             self.assertEqual([(e["id"], e["package"]) for e in result["unused"]], [("CVE-2026-0001", "sqlite-libs")])
             self.assertTrue(image_scan.fails([result]))
+
+    def scan(self, main_file, release_file, reports):
+        with tempfile.TemporaryDirectory() as folder:
+            paths = {}
+            for name, entries in (("main", main_file), ("release", release_file)):
+                paths[name] = f"{folder}/{name}.json"
+                with open(paths[name], "w", encoding="utf-8") as handle:
+                    json.dump({"exceptions": entries}, handle)
+            images = list(reports)
+            with (mock.patch.object(image_scan, "trivy_report", lambda args, image: reports[image]),
+                  mock.patch.object(image_scan, "today", lambda: TODAY),
+                  mock.patch.dict("os.environ", {"GITHUB_STEP_SUMMARY": ""}),
+                  mock.patch("builtins.print"),
+                  self.assertRaises(SystemExit) as stopped):
+                image_scan.main(["scan", "--trivy", "t", "--cache", "c", "--source", "remote", "--exceptions", paths["main"],
+                                 "--released-exceptions", paths["release"], f"--released={images[1]}", images[0]])
+        return stopped.exception.code
+
+    def test_an_image_that_only_the_release_runs_is_judged_with_the_exceptions_of_that_release(self):
+        found = report(finding("CVE-2026-0001", "sqlite-libs", "HIGH", "3.50"))
+        new, old = f"quay.io/keycloak/keycloak:27@{DIGEST}", f"quay.io/keycloak/keycloak:26@{DIGEST}"
+        other = exception(findings=[{"id": "CVE-2026-0009", "package": "gone"}])
+
+        self.assertEqual(self.scan([], [exception(), other], {new: report(), old: found}), 0)
+        self.assertEqual(self.scan([exception()], [], {new: found, old: found}), 1)
+        self.assertEqual(self.scan([exception()], [exception()], {new: report(), old: found}), 1)
 
     def test_a_released_image_is_judged_with_the_exceptions_of_the_image_as_it_is_built(self):
         exceptions = self.exceptions(exception(image="jaypay/grafana"))

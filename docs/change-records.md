@@ -83,6 +83,7 @@ A member who reads its own history through the customer site gets every row with
 | money-service | `POST /ledger/payouts/dispatch-grants` | Exempt | The ledger keeps the payout grant and its budget charge in `payout_reservation` with the reserved attempt and control version |
 | money-service | `POST /ledger/payouts/evidence-holds` | Exempt | The ledger keeps the verified banking-service hold in `payout_evidence_hold` with the payment, reserved attempt, destination and time |
 | money-service | `POST /ledger/payouts/movements` | Exempt | The ledger records the bank transaction and confirmation against the reserved attempt in the same commit |
+| money-service | `POST /ledger/payouts/outcome` | Exempt | A read of the ledger proof for one prepared payment changes nothing |
 | money-service | `POST /ledger/payouts/returns` | Exempt | The ledger records the return number in `payout_return` and posts the reversal of the confirmed movement in the same commit |
 | money-service | `POST /ledger/payouts/confirm` | Exempt | Moves money. The ledger keeps each payout with its request id |
 | money-service | `POST /ledger/transfers/confirm` | Exempt | Moves money. The ledger keeps each transfer with its request id |
