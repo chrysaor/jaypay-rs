@@ -25,7 +25,7 @@ flowchart LR
 | --- | --- |
 | membership-service | 회원과 Keycloak의 회원 계정 |
 | banking-service | 등록된 은행 계좌와 은행으로 가는 모든 이체. 은행은 대역입니다 |
-| money-service | 지갑, 복식부기 원장, 그리고 넘겨주기 전에 시작해 마저 끝내는 충전 |
+| money-service | 지갑과 복식부기 원장. 넘겨주기 전에 시작한 충전의 코드는 없고, 그 테이블과 읽기 두 개만 0.23.0까지 남습니다 |
 | wallet-service | 자기 데이터베이스 위의 충전 saga. gateway가 고객의 충전을 이 서비스로 보내고, 이 서비스가 그 단계를 원장에 보내며, money-service가 시작한 충전과 함께 한 목록으로 보여 줍니다. 이 서비스의 충전 가운데 사람을 기다리는 건은 직원이 이 서비스에서 처리합니다. [#360](https://github.com/chrysaor/jaypay-rs/issues/360) |
 | remittance-service | 회원 또는 은행 계좌로 보내는 송금 |
 | payment-service | 결제, 가맹점, 환불, 정산과 지급 |
@@ -56,7 +56,7 @@ flowchart LR
 
 [0087](../../decisions/archive/0.16.0/0087-money-service-becomes-the-ledger-and-the-journal-is-the-authority.md)에서 결정했습니다. 원장이 중심입니다. 흐름은 명령의 식별자를 붙여 HTTP로 원장에 요청하고, 원장은 같은 명령에 같은 결과를 답하며, 기록한 것을 사실로 발행해 독립된 독자들이 따라갑니다. [개발의 목표 구조](README.md#개발의-목표-구조)의 중심입니다.
 
-- money-service는 원장 서비스가 되고, 충전 saga는 지갑 서비스로 옮깁니다. [#360](https://github.com/chrysaor/jaypay-rs/issues/360)
+- money-service는 원장 서비스가 됩니다. 충전 saga는 wallet-service로 옮겼습니다. [#360](https://github.com/chrysaor/jaypay-rs/issues/360)
 - 원장에 쓰는 길은 서비스의 기록 함수 하나뿐이고, 이 함수는 검사를 거친 항목만 받습니다. [#357](https://github.com/chrysaor/jaypay-rs/issues/357)
 - hold가 돈을 확정하거나 풀기 전에 따로 잡아 둡니다. [#358](https://github.com/chrysaor/jaypay-rs/issues/358)
 - money-service는 원장의 지급 기록에서 한 번, 송신 허가에서 다시 한 번 지급을 허가합니다. banking-service는 그 허가가 있을 때만 보내고, 은행이 답하지 않은 지급은 다시 보내지 않습니다. [0172](../../decisions/archive/0.21.0/0172-money-service-permits-a-payout-twice-and-a-payout-the-bank-did-not-answer-for-is-not-sent-again.md)

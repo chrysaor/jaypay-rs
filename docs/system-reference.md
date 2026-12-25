@@ -35,13 +35,13 @@ The services then call each other over HTTP. Each row is a caller, each column t
 
 Kafka carries a record for each step of a saga top-up, a remittance, a payment and its settlement, which the admin console shows as the event flow, a record for each credited top-up, which money-query-service adds to the total of its address, and a record for each entry the ledger posted, which wallet-service reads to learn the steps of its top-ups.
 
-![money-service, payment-service, remittance-service, wallet-service write one record for each flow step to jaypay.flow.events, which event-flow-service reads. money-service writes one record for each posted entry to jaypay.ledger.entries, which wallet-service reads. money-service writes one record for each credited top-up to jaypay.wallet.recharged, which money-query-service reads.](diagrams/kafka.svg)
+![payment-service, remittance-service, wallet-service write one record for each flow step to jaypay.flow.events, which event-flow-service reads. money-service writes one record for each posted entry to jaypay.ledger.entries, which wallet-service reads. money-service writes one record for each credited top-up to jaypay.wallet.recharged, which money-query-service reads.](diagrams/kafka.svg)
 
-money-service runs the top-up saga on the crate outlast in its own database and calls membership-service and banking-service over HTTP for its steps.
+wallet-service runs the top-up saga on the crate outlast in its own database and calls membership-service, banking-service and the ledger of money-service over HTTP for its steps.
 
 ![Seven services each use their own PostgreSQL database, and membership-service reads the email encryption key from Vault.](diagrams/storage.svg)
 
-`make diagrams` draws these four pictures from `deploy/envs/local/network-policy/calls.yaml`, `infra/docker/compose.yaml`, `infra/docker/service-images.yaml` and the Kafka producers and consumers that `scripts/verify/check-docs.py` finds in the code of the services, and `make verify` fails when a committed picture differs from what the script draws. [docs/services.md](services.md#money-service) walks through the saga top-up step by step.
+`make diagrams` draws these four pictures from `deploy/envs/local/network-policy/calls.yaml`, `infra/docker/compose.yaml`, `infra/docker/service-images.yaml` and the Kafka producers and consumers that `scripts/verify/check-docs.py` finds in the code of the services, and `make verify` fails when a committed picture differs from what the script draws. [flow-states.md](flow-states.md#how-wallet-service-does-it) walks through a top-up step by step.
 
 ## Components
 
@@ -51,7 +51,7 @@ Every service and site has a section in [services.md](services.md) with what it 
 | --- | --- | --- |
 | [membership-service](services.md#membership-service) | Members and their customer accounts in Keycloak | none |
 | [banking-service](services.md#banking-service) | Bank accounts and firm banking against a fake bank | none |
-| [money-service](services.md#money-service) | Wallet balances, top-ups through a saga and the double-entry ledger | none |
+| [money-service](services.md#money-service) | Wallet balances and the double-entry ledger | none |
 | [remittance-service](services.md#remittance-service) | Sends money to a member or a bank account | none |
 | [payment-service](services.md#payment-service) | Payments to merchants and their settlement every 30 seconds | none |
 | [money-aggregation-service](services.md#money-aggregation-service) | Sums the wallet balances of one address | none |
@@ -132,7 +132,7 @@ No transaction is open while a service calls another service or the bank, and a 
 
 Every service reads a request body into a struct of its own through `backend/libs/common/src/body.rs`, each field in its JSON type only: text as a string, an amount as an integer, a flag as `true` or `false`. A body that does not fit answers 400 and a content type that is not JSON 415, and a field the struct does not name is ignored, decision [0099](decisions/archive/0.15.0/0099-a-request-body-is-read-into-a-struct-in-its-own-json-types.md).
 
-money-service, remittance-service and payment-service hand each flow step to a queue of 1024 steps and never wait for Kafka on the request thread, in a saga step or in a settlement run. One task sends the steps in order and connects to the broker on the first one, so the service starts and answers while Kafka does not answer. A send that gets no answer within 2 seconds is dropped with a `WARN` line, and the next step connects again. A step that finds the queue full is dropped with a `WARN` line too, so a flow can miss steps in the admin console while Kafka is down, and the top-up, the remittance or the payment itself is not held back.
+wallet-service, remittance-service and payment-service hand each flow step to a queue of 1024 steps and never wait for Kafka on the request thread, in a saga step or in a settlement run. One task sends the steps in order and connects to the broker on the first one, so the service starts and answers while Kafka does not answer. A send that gets no answer within 2 seconds is dropped with a `WARN` line, and the next step connects again. A step that finds the queue full is dropped with a `WARN` line too, so a flow can miss steps in the admin console while Kafka is down, and the top-up, the remittance or the payment itself is not held back.
 
 ## Database connections
 
