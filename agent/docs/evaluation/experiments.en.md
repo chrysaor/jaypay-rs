@@ -2,6 +2,12 @@
 
 English · [日本語](experiments.ja.md) · [Korean](experiments.ko.md)
 
+## Run the offline evaluation
+
+Run `make knowledge` at the repository root. The [wallet cases](../../agents/knowledge/src/main.rs) exercise the actual literal search in source order. The report averages Precision@2, Recall@2, reciprocal rank and binary nDCG@2 over positive questions, including misses. Precision divides by two even for a shorter list. Each relevant section earns credit once. Duplicate results consume slots. Complete evidence requires every labeled section. Code questions must each retain complete evidence at two. Paraphrases show gaps. Negative cases must return no matches and stay outside the averages.
+
+The [scorer tests](../../agents/knowledge/src/evaluation_tests.rs) use synthetic observations. A reranked list may omit candidates but cannot introduce or repeat them. Compare facts and citations as exact sets, tools in execution order including repetitions, and abstention separately. These checks require labeled observations. They do not infer facts from prose, execute tools or measure a trained reranker. For a new case, label the expected sections independently of search results and keep denied cases separate from answerable ones.
+
 ## Establish a baseline
 
 The [exercise](../guides/wallet-review.en.md) measures complete section matches on development questions. The following evaluation is proposed. Freeze a source revision and separate development questions from unseen cases by intent, keeping translations and paraphrases together. Include codes, natural questions without codes, ambiguous fields, conflicting evidence, denied requests and questions with no answer. Score English, Japanese and Korean separately, including questions against English sources.
