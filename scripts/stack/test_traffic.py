@@ -150,6 +150,7 @@ class ExplainTest(unittest.TestCase):
     def test_a_leftover_of_an_injected_fault_is_explained_and_any_other_is_not(self):
         ops = [
             op("top_up", "t1", "1", 100, fault="top_up_bank_no_answer"),
+            op("top_up", "t2", "1", 100, fault="top_up_bank_no_answer"),
             op("remittance", "r1", "1", 100, to_bank="9-processing", fault="send_to_bank_no_answer"),
             op("payment", "p1", "2", 100, merchant="5", fault="pay_merchant_without_account"),
             op("payment", "p2", "2", 100, merchant="6"),
@@ -157,15 +158,15 @@ class ExplainTest(unittest.TestCase):
         ]
         leftovers = [
             {"kind": "top_up", "id": "t1", "request_id": "t1", "state": "PENDING"},
-            {"kind": "money_review", "id": "d1", "request_id": "t1", "state": "DEADLINE_FAILED"},
+            {"kind": "top_up", "id": "t2", "request_id": "t2", "state": "ROLLBACK_UNCONFIRMED"},
             {"kind": "remittance_review", "id": "40", "request_id": "r1", "state": "BANK_STILL_PROCESSING"},
             {"kind": "unpaid_payment", "id": "71", "request_id": "p1", "state": "NO_BANK_ACCOUNT"},
             {"kind": "unpaid_payment", "id": "72", "request_id": "p2", "state": "NOT_TRIED"},
             {"kind": "remittance", "id": "41", "request_id": "r2", "state": "DEBITED"},
-            {"kind": "late_message", "id": "m9", "request_id": "unknown", "state": "UNPUBLISHED"},
+            {"kind": "remittance", "id": "m9", "request_id": "unknown", "state": "DEBITED"},
         ]
         explained, unexplained = explain(leftovers, ops)
-        self.assertEqual([item["id"] for item in explained], ["t1", "d1", "40", "71"])
+        self.assertEqual([item["id"] for item in explained], ["t1", "t2", "40", "71"])
         self.assertEqual([item["id"] for item in unexplained], ["72", "41", "m9"])
         self.assertEqual([item["fault"] for item in explained], ["top_up_bank_no_answer", "top_up_bank_no_answer", "send_to_bank_no_answer", "pay_merchant_without_account"])
 
@@ -352,7 +353,7 @@ class StaffDeskTest(unittest.TestCase):
             self.assertEqual(staff_desk(path), "settlement", path)
 
     def test_every_other_path_goes_to_the_admin_console(self):
-        for path in ("/payment/payment/reviews", "/money/money/reviews", "/remittance/remittance/reviews/7/close-as-not-paid", "/payment/merchants/3"):
+        for path in ("/payment/payment/reviews", "/money/money/approvals", "/remittance/remittance/reviews/7/close-as-not-paid", "/payment/merchants/3"):
             self.assertEqual(staff_desk(path), "admin", path)
 
 

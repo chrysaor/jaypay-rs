@@ -14,13 +14,13 @@ Source · [Members.tsx](../../../frontend/apps/admin/src/screens/Members.tsx) ·
 
 ## operator-wallet-unknown | What should I do about `refundSafety UNKNOWN` or `REFUND_NOT_SETTLED`?
 
-Read the top-up by request ID and check the bank and ledger evidence. Admin `Reviews` → `Top-ups` shows the money-service queue from `GET /money/reviews`. The wallet-service runbook uses `GET /wallet/reviews/{requestId}` for wallet-owned top-ups. When `refundSafety` is `UNKNOWN`, use `Ask the bank again` on the matching Admin record or the wallet runbook's inquiry route for a wallet-owned top-up. Leave both resolutions on hold until the bank gives a final result. HTTP 409 `REFUND_NOT_SETTLED` leaves the state unchanged.
+Read the top-up by request ID and check the bank and ledger evidence. Admin has no page for these top-ups, so follow the runbook and read `GET /wallet/reviews/{requestId}`. When `refundSafety` is `UNKNOWN`, use the runbook's inquiry route to ask the bank again. Leave both resolutions on hold until the bank gives a final result. HTTP 409 `REFUND_NOT_SETTLED` leaves the state unchanged.
 
-Source · [wallet-top-ups.md](../../../docs/runbooks/wallet-top-ups.md) · [Reviews.tsx](../../../frontend/apps/admin/src/screens/Reviews.tsx) · [review.ts](../../../frontend/apps/admin/src/api/review.ts) · [errors.md](../../../docs/errors.md)
+Source · [wallet-top-ups.md](../../../docs/runbooks/wallet-top-ups.md) · [errors.md](../../../docs/errors.md)
 
 ## operator-wallet-conflict | How do I handle `REFUND_EVIDENCE_CONFLICTS`?
 
-The bank reported that the same top-up refund finished and that it was refused. The wallet detail can show `refundSafety CONFLICT`, and the current money-service record can show `The bank said that the refund finished and that it was refused`. Keep the review open. Preserve the recorded evidence, compare the bank answers with the ledger, and escalate through the incident procedure. The conflict has no force-resolution endpoint.
+The bank reported that the same top-up refund finished and that it was refused. The wallet detail shows `refundSafety CONFLICT`. Keep the review open. Preserve the recorded evidence, compare the bank answers with the ledger, and escalate through the incident procedure. The conflict has no force-resolution endpoint.
 
 Source · [wallet-top-ups.md](../../../docs/runbooks/wallet-top-ups.md) · [errors.md](../../../docs/errors.md)
 

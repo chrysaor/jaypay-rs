@@ -30,7 +30,7 @@ const merchantStop = {
 }
 
 describe('the payout stop', () => {
-  test.each([undefined, 'UNKNOWN', 'LEGACY', 'CUTOVER'])('offers no action for authority %s', async (authority) => {
+  test.each(['UNKNOWN', 'LEGACY', 'CUTOVER'])('offers no action for authority %s', async (authority) => {
     const received = fakeRoutes({
       ...signedInAs(),
       [stopRoute]: { body: { ...running, authority } },
@@ -41,6 +41,19 @@ describe('the payout stop', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent(/authority/)
     expect(screen.queryAllByRole('button', { name: /^(Lift|Stop)/ })).toHaveLength(0)
     expect(received.some((request) => request.url.includes('/payout-stop/merchants'))).toBe(false)
+  })
+
+  test('reads an answer without authority and offers its actions', async () => {
+    fakeRoutes({
+      ...signedInAs('settlement-manager', ['finance']),
+      [stopRoute]: { body: { ...running, authority: undefined } },
+      [merchantStopsRoute]: { body: { stops: [], nextBefore: null } },
+    })
+    renderApp('/payout-stop')
+
+    expect(await screen.findByLabelText('Reason for stopping every payout')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Stop every payout' })).toBeInTheDocument()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   })
 
   test('a failed refresh hides the commands from the previous read', async () => {

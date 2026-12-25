@@ -49,8 +49,10 @@ Unreleased decisions stay here until their release ships. The release column nam
 | [0236](0236-payment-service-names-the-order-of-a-payment-in-its-insert-and-the-trigger-stays-one-more-release.md) | payment-service names the order of a payment in its insert, and the trigger stays one more release | 0.22.0 (unreleased) | accepted | [#831](https://github.com/chrysaor/jaypay-rs/issues/831) |
 | [0237](0237-money-service-drops-the-route-on-which-a-caller-chose-the-side-of-a-refund.md) | money-service drops the route on which a caller chose the side of a refund | 0.22.0 (unreleased) | accepted | [#748](https://github.com/chrysaor/jaypay-rs/issues/748) |
 | [0238](0238-one-grant-for-one-simulated-payout.md) | One grant for one simulated payout | 0.22.0 (unreleased) | accepted | [#731](https://github.com/chrysaor/jaypay-rs/issues/731) |
+| [0239](0239-money-service-loses-the-saga-of-its-old-top-ups-and-keeps-two-reads-and-the-tables-until-0-23-0.md) | money-service loses the saga of its old top-ups and keeps two reads and the tables until 0.23.0 | 0.22.0 (unreleased) | accepted | [#831](https://github.com/chrysaor/jaypay-rs/issues/831) |
 | [0240](0240-the-tests-of-payment-service-run-in-two-shares.md) | The tests of payment-service run in two shares | 0.22.0 (unreleased) | accepted | [#797](https://github.com/chrysaor/jaypay-rs/issues/797) |
 | [0241](0241-settle-a-prepared-payment-on-ledger-evidence.md) | Settle a prepared payment on ledger evidence | 0.23.0 (unreleased) | accepted | [#995](https://github.com/chrysaor/jaypay-rs/issues/995) |
+| [0242](0242-a-new-incarnation-of-the-payout-control-is-adopted-by-a-request-under-a-stop-of-every-payout.md) | A new incarnation of the payout control is adopted by a request under a stop of every payout | 0.22.0 (unreleased) | accepted | [#748](https://github.com/chrysaor/jaypay-rs/issues/748) |
 | [0188](0188-release-candidates-use-the-gate-of-the-same-push.md) | Release candidates use the gate of the same push | 0.24.0 | open | [#396](https://github.com/chrysaor/jaypay-rs/issues/396) |
 
 ## Archive

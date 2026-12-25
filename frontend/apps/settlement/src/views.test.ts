@@ -196,9 +196,12 @@ describe('the registry of the views of the settlement site', () => {
     }
   })
 
-  it('lets a settlement admin alone read the payout authority, routes nothing else to that role, and no screen calls it', async () => {
+  it('lets a settlement admin alone read the payout authority and adopt an incarnation, routes nothing else to that role, and no screen calls them', async () => {
     const authority = everyRoute().filter((route) => route.role === 'settlement-admin')
-    expect(authority.map((route) => route.key)).toEqual(['GET /settlement/payout-authority'])
+    expect(authority.map((route) => route.key)).toEqual([
+      'GET /settlement/payout-authority',
+      'POST /settlement/payout-authority/adoption',
+    ])
     expect(everyRoute().filter((route) => route.key.includes('/settlement/payout-authority'))).toEqual(authority)
     expect(authority.map((route) => route.view)).toEqual(authority.map(() => 'payout-stop'))
     for (const request of await requestsOf(Object.values(screenCalls).flat())) {

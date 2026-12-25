@@ -100,7 +100,7 @@ const fn route(
 
 use SettlementRole::{Admin, Manager, Operator, Viewer};
 
-pub const ROUTES: [SiteRoute; 49] = [
+pub const ROUTES: [SiteRoute; 50] = [
     route("GET", "/settlement/payouts", "payouts", Operator),
     route(
         "POST",
@@ -315,6 +315,12 @@ pub const ROUTES: [SiteRoute; 49] = [
     route("GET", "/settlement/exports", "exports", Manager),
     route("GET", "/settlement/exports/export", "exports", Manager),
     route("GET", "/settlement/payout-authority", "payout-stop", Admin),
+    route(
+        "POST",
+        "/settlement/payout-authority/adoption",
+        "payout-stop",
+        Admin,
+    ),
 ];
 
 pub const VIEW_NOT_REGISTERED: Refusal = Refusal {

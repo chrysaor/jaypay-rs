@@ -567,6 +567,22 @@ struct ControlBlockDetail<'a> {
     reference: Option<&'a str>,
 }
 
+impl<'a> From<&'a ControlBlock> for ControlBlockDetail<'a> {
+    fn from(block: &'a ControlBlock) -> Self {
+        Self {
+            block_id: block.block_id,
+            scope: &block.scope,
+            merchant_id: block.merchant_id.as_deref(),
+            cause: &block.cause,
+            opened_at: &block.opened_at,
+            staff: block.staff.as_deref(),
+            reason_code: block.reason_code.as_deref(),
+            reason: block.reason.as_deref(),
+            reference: block.reference.as_deref(),
+        }
+    }
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ControlDetail<'a> {
@@ -593,17 +609,7 @@ impl<'a> From<Option<&'a MoneyControl>> for ControlDetail<'a> {
                     control
                         .blocks
                         .iter()
-                        .map(|block| ControlBlockDetail {
-                            block_id: block.block_id,
-                            scope: &block.scope,
-                            merchant_id: block.merchant_id.as_deref(),
-                            cause: &block.cause,
-                            opened_at: &block.opened_at,
-                            staff: block.staff.as_deref(),
-                            reason_code: block.reason_code.as_deref(),
-                            reason: block.reason.as_deref(),
-                            reference: block.reference.as_deref(),
-                        })
+                        .map(ControlBlockDetail::from)
                         .collect()
                 })
                 .unwrap_or_default(),

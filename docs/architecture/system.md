@@ -25,7 +25,7 @@ Current. The generated pictures of every call, topic and store are in the [syste
 | --- | --- |
 | membership-service | Members and their accounts in Keycloak |
 | banking-service | Registered bank accounts and every transfer to the bank, which is a stand-in |
-| money-service | Wallets, the double-entry ledger, and the top-ups it started before the handover, which it finishes |
+| money-service | Wallets and the double-entry ledger. It has no code of the top-ups it started before the handover, only their tables and two reads until 0.23.0 |
 | wallet-service | The top-up saga on its own database: the gateway sends the top-ups of customers to it, it sends their steps to the ledger, it lists them next to the ones money-service started, and staff settle there the ones of its own that wait for a person, [#360](https://github.com/chrysaor/jaypay-rs/issues/360) |
 | remittance-service | Remittances to a member or to a bank account |
 | payment-service | Payments, merchants, refunds, settlement and payouts |
@@ -56,7 +56,7 @@ Current. The generated pictures of every call, topic and store are in the [syste
 
 Decided in [0087](../decisions/archive/0.16.0/0087-money-service-becomes-the-ledger-and-the-journal-is-the-authority.md): the ledger is the centre. A flow asks the ledger over HTTP with the identity of its command, the ledger answers the same result to the same command, and it publishes each posting as a fact that independent readers follow. It is the centre of [the target we build toward](README.md#the-target-we-build-toward).
 
-- money-service becomes the ledger service, and the top-up saga moves to a wallet service, [#360](https://github.com/chrysaor/jaypay-rs/issues/360).
+- money-service becomes the ledger service. The top-up saga has moved to wallet-service, [#360](https://github.com/chrysaor/jaypay-rs/issues/360).
 - One function of the service is the only writer of the ledger and takes only an entry that was checked, [#357](https://github.com/chrysaor/jaypay-rs/issues/357).
 - A hold sets money aside before it is captured or released, [#358](https://github.com/chrysaor/jaypay-rs/issues/358).
 - money-service permits a payout at its entry in the ledger and again at the permission to send, banking-service sends only on that permission, and a payout the bank did not answer for is not sent again, [0172](../decisions/archive/0.21.0/0172-money-service-permits-a-payout-twice-and-a-payout-the-bank-did-not-answer-for-is-not-sent-again.md).

@@ -810,10 +810,6 @@ spec:
           path:
             type: RegularExpression
             value: /api/money/money/approvals/[0-9]+/approve-as-admin
-        - method: POST
-          path:
-            type: RegularExpression
-            value: /api/money/money/top-up-retirement
       filters:
         - type: ExtensionRef
           extensionRef:
@@ -1047,14 +1043,6 @@ spec:
         - method: POST
           path:
             type: RegularExpression
-            value: /api/money/money/reviews/[^/]+/ask-again
-        - method: POST
-          path:
-            type: RegularExpression
-            value: /api/money/money/reviews/[^/]+/resolve
-        - method: POST
-          path:
-            type: RegularExpression
             value: /api/money/ledger/adjustment-requests
         - method: POST
           path:
@@ -1088,22 +1076,6 @@ spec:
           path:
             type: RegularExpression
             value: /api/money/money/approvals/[0-9]+/cancel
-        - method: POST
-          path:
-            type: RegularExpression
-            value: /api/money/money/late-work/deadlines/[^/]+/run-again
-        - method: POST
-          path:
-            type: RegularExpression
-            value: /api/money/money/late-work/messages/[^/]+/cancel
-        - method: POST
-          path:
-            type: RegularExpression
-            value: /api/money/money/late-work/messages/[^/]+/set-aside
-        - method: POST
-          path:
-            type: RegularExpression
-            value: /api/money/money/late-work/set-aside/[^/]+/send-again
         - method: POST
           path:
             type: RegularExpression
@@ -1521,18 +1493,6 @@ spec:
         - method: GET
           path:
             type: RegularExpression
-            value: /api/money/money/reviews
-        - method: GET
-          path:
-            type: RegularExpression
-            value: /api/money/money/reviews/[^/]+
-        - method: GET
-          path:
-            type: RegularExpression
-            value: /api/money/money/late-work(/(deadlines|messages|set-aside))?
-        - method: GET
-          path:
-            type: RegularExpression
             value: /api/money/ledger/clearing/direct-top-ups
         - method: GET
           path:
@@ -1554,14 +1514,6 @@ spec:
           path:
             type: RegularExpression
             value: /api/money/money/approvals
-        - method: GET
-          path:
-            type: RegularExpression
-            value: /api/money/money/top-up-retirement
-        - method: GET
-          path:
-            type: RegularExpression
-            value: /api/money/money/top-up-retirement/notices
         - method: GET
           path:
             type: RegularExpression
@@ -1654,10 +1606,6 @@ spec:
           path:
             type: RegularExpression
             value: /api/money-query/money/query/recharges-waiting-for-address
-        - method: GET
-          path:
-            type: RegularExpression
-            value: /api/money-query/money/query/messages/[0-9a-f-]+
         - method: GET
           path:
             type: RegularExpression
@@ -2704,6 +2652,10 @@ spec:
           path:
             type: RegularExpression
             value: /api/payment/settlement/payout-authority
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/payment/settlement/payout-authority/adoption
       filters:
         - type: ExtensionRef
           extensionRef:

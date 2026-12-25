@@ -1,7 +1,5 @@
 mod support;
 
-use jaypay_common::metrics::Metrics;
-use money_service::adapter::metrics::GaveUpGauges;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use support::{
@@ -357,30 +355,6 @@ async fn marked_for_review(money: &Money, request_id: &str) -> bool {
     .unwrap()
 }
 
-async fn listed_for_review(money: &Money, request_id: &str) -> bool {
-    let (status, body) = money.get("/money/reviews").await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    body["reviews"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|review| review["requestId"] == request_id)
-}
-
-async fn needing_review(money: &Money) -> String {
-    let metrics = Metrics::default();
-    GaveUpGauges::new(&metrics)
-        .read(money.database.pool())
-        .await
-        .unwrap();
-    metrics
-        .encode()
-        .lines()
-        .find_map(|line| line.strip_prefix("jaypay_recharges_needing_review "))
-        .unwrap()
-        .to_owned()
-}
-
 #[tokio::test]
 async fn a_refused_charge_wallet_service_held_is_not_a_review_of_money_service() {
     let money = Money::start().await;
@@ -400,7 +374,6 @@ async fn a_refused_charge_wallet_service_held_is_not_a_review_of_money_service()
         (Some("CHARGE_REFUSED_BUT_MOVED"), Some("NOW"))
     );
     assert!(!marked_for_review(&money, &request_id).await);
-    assert!(!listed_for_review(&money, &request_id).await);
 }
 
 #[tokio::test]
@@ -429,8 +402,7 @@ async fn a_refused_charge_wallet_service_held_is_credited_or_released_by_wallet_
 }
 
 #[tokio::test]
-async fn a_mark_an_earlier_build_left_on_a_top_up_of_wallet_service_neither_shows_it_nor_holds_it()
-{
+async fn a_mark_an_earlier_build_left_on_a_top_up_of_wallet_service_does_not_hold_it() {
     let money = Money::start().await;
     let member = money.member_with_balance(0).await;
     let request_id = new_request_id();
@@ -443,26 +415,6 @@ async fn a_mark_an_earlier_build_left_on_a_top_up_of_wallet_service_neither_show
         .await
         .unwrap();
 
-    assert!(!listed_for_review(&money, &request_id).await);
-    assert_eq!(needing_review(&money).await, "0.0");
-    for action in ["CHARGED", "REFUNDED"] {
-        let request = money
-            .client()
-            .post(format!(
-                "{}/money/reviews/{request_id}/resolve",
-                money.service
-            ))
-            .header("x-jaypay-staff", "operator-kim")
-            .json(&json!({
-                "outcome": action,
-                "reasonCode": "SYSTEM_FAULT",
-                "reference": "CASE-1",
-                "reason": "The statement of the bank"
-            }));
-        let (status, refused) = money.send(request).await;
-        assert_eq!(status, StatusCode::CONFLICT, "{action} {refused}");
-        assert_eq!(refused["error"], "TOP_UP_OWNED_ELSEWHERE", "{action}");
-    }
     let (status, credit) = step(&money, &request_id, "credit", &body).await;
     assert_eq!(status, StatusCode::OK, "{credit}");
     assert_eq!(answered(&credit), (Some("SUCCEEDED"), Some("NOW")));
@@ -547,13 +499,11 @@ async fn a_top_up_the_routes_opened_is_not_a_repeat_of_another_flow() {
     let (status, credited) = step(&money, &request_id, "credit", &top_up(&member, 700)).await;
     assert_eq!(status, StatusCode::OK, "{credited}");
 
-    for path in ["/money/increase", "/money/increase-eda"] {
-        let (status, repeated) = money
-            .post_json(path, &change_body(&request_id, &member, "700"))
-            .await;
-        assert_eq!(status, StatusCode::CONFLICT, "{path} {repeated}");
-        assert_eq!(repeated["error"], "REQUEST_ID_REUSED", "{path}");
-    }
+    let (status, repeated) = money
+        .post_json("/money/increase", &change_body(&request_id, &member, "700"))
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{repeated}");
+    assert_eq!(repeated["error"], "REQUEST_ID_REUSED", "{repeated}");
     assert_eq!(money.balance_of(&member).await, 700);
 }
 

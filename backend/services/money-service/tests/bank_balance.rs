@@ -10,7 +10,7 @@ use jaypay_common::{
     workers::Workers,
 };
 use money_service::{
-    BALANCE_TIMING, Balances, DEADLINE_ATTEMPTS, Settings,
+    BALANCE_TIMING, Balances, Settings,
     adapter::{bank_balance::BalanceTiming, metrics::BankBalanceGauges, web},
     bank_balances,
     domain::{
@@ -26,7 +26,7 @@ use proptest::{
 };
 use serde_json::{Value, json};
 use support::{
-    NOWHERE, Postgres, RECHARGE_TIMING, TEST_TIMEOUT,
+    NOWHERE, Postgres, TEST_TIMEOUT,
     bank_statement::{PretendBanking, reconciled},
     serve,
 };
@@ -92,12 +92,9 @@ impl Books {
             membership: Url::parse(NOWHERE).unwrap(),
             banking: banking.start().await,
             request_timeout: TEST_TIMEOUT,
-            recharge: RECHARGE_TIMING,
-            deadline_attempts: DEADLINE_ATTEMPTS,
             tiers: support::owner_tiers(),
             approval_waits_at_most: support::APPROVAL_WAITS_AT_MOST,
             holds_open: true,
-            starts_top_ups: true,
             compares_bank_balances: true,
             failpoints: Arc::default(),
         };
