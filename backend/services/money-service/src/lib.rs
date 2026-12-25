@@ -269,6 +269,7 @@ pub async fn migrate(metrics: Metrics) -> Result<(), Box<dyn Error>> {
 
 pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
     let settings = Settings::from_env()?;
+    let decides_payout_rounds = config::switch("PAYOUT_DECIDING_ROUNDS")?;
     let kafka = config::required("KAFKA_BOOTSTRAP_SERVERS")?;
     let database = Database::from_env(&metrics).await?;
     adapter::schema::ready_to_serve(database.pool()).await?;
@@ -341,14 +342,17 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
             async move { deadlines.run(pending()).await }
         },
     );
-    let reconciliations = Arc::new(reconciliations(
-        &database,
-        &settings,
-        &metrics,
-        &instance(),
-        config::count_or("DATABASE_RECONCILIATION_POOL_SIZE", RECONCILIATION_POOL)?,
-        RECONCILIATION_TIMING,
-    ));
+    let reconciliations = Arc::new(
+        reconciliations(
+            &database,
+            &settings,
+            &metrics,
+            &instance(),
+            config::count_or("DATABASE_RECONCILIATION_POOL_SIZE", RECONCILIATION_POOL)?,
+            RECONCILIATION_TIMING,
+        )
+        .with_deciding_rounds(decides_payout_rounds),
+    );
     let reconciling = reconciliations.clone();
     workers.start("reconcile", RESTART_AFTER, move || {
         reconcile_every(reconciling.clone())
