@@ -25,7 +25,7 @@ flowchart LR
 | --- | --- |
 | membership-service | 会員と Keycloak の会員アカウント |
 | banking-service | 登録された銀行口座と銀行へのすべての振込。銀行は代役です |
-| money-service | ウォレット、複式簿記の元帳、そして引き継ぎの前に始めて最後まで進める入金 |
+| money-service | ウォレットと複式簿記の元帳。引き継ぎの前に始めた入金のコードはなく、そのテーブルと二つの読み取りだけが 0.23.0 まで残ります |
 | wallet-service | 自分のデータベース上の入金の saga。gateway が顧客の入金をこのサービスに送り、このサービスがその手順を元帳に送り、money-service が始めた入金と合わせて一つの一覧で返します。このサービスの入金のうち人の判断を待つものは、担当者がこのサービスで処理します。[#360](https://github.com/chrysaor/jaypay-rs/issues/360) |
 | remittance-service | 会員または銀行口座への送金 |
 | payment-service | 決済、加盟店、返金、精算と支払い |
@@ -56,7 +56,7 @@ flowchart LR
 
 [0087](../../decisions/archive/0.16.0/0087-money-service-becomes-the-ledger-and-the-journal-is-the-authority.md) で決定しました。元帳が中心です。フローはコマンドの識別子を付けて HTTP で元帳に依頼し、元帳は同じコマンドに同じ結果を答え、記録したものを事実として発行し、独立した読み手がそれを追います。 [開発の目標アーキテクチャ](README.md#開発の目標アーキテクチャ)の中心です。
 
-- money-service は元帳サービスになり、チャージの saga はウォレットサービスへ移します。[#360](https://github.com/chrysaor/jaypay-rs/issues/360)
+- money-service は元帳サービスになります。チャージの saga は wallet-service へ移しました。[#360](https://github.com/chrysaor/jaypay-rs/issues/360)
 - 元帳に書く道はサービスの記録関数一つだけで、この関数は検査を通った仕訳だけを受け取ります。[#357](https://github.com/chrysaor/jaypay-rs/issues/357)
 - hold が、お金を確定または解放する前に別に確保します。[#358](https://github.com/chrysaor/jaypay-rs/issues/358)
 - money-service は元帳の支払い記録で一度、送信の許可でもう一度、支払いを許可します。banking-service はその許可があるときだけ送り、銀行が答えなかった支払いは送り直しません。[0172](../../decisions/archive/0.21.0/0172-money-service-permits-a-payout-twice-and-a-payout-the-bank-did-not-answer-for-is-not-sent-again.md)

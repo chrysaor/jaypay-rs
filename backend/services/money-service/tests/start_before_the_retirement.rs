@@ -3,7 +3,7 @@ mod support;
 use std::{process::Stdio, time::Duration};
 
 use money_service::{OLD_TOP_UPS_NOT_RETIRED, RETIREMENT_OF_THE_RELEASE_BEFORE};
-use support::{MIGRATOR, Postgres, generated};
+use support::{MIGRATOR, Postgres, generated, old_top_ups::never_retired_in};
 use tokio::{process::Command, time::timeout};
 
 const NOBODY_ANSWERS: &str = "http://127.0.0.1:9";
@@ -68,7 +68,7 @@ async fn kept(postgres: &Postgres) -> String {
 async fn the_service_on_a_database_whose_old_top_ups_were_not_retired_does_not_start_and_no_switch_closes_them()
  {
     let postgres = Postgres::start().await;
-    postgres.before_its_top_ups_were_retired().await;
+    never_retired_in(&postgres).await;
     let before = kept(&postgres).await;
 
     for switch in [None, Some("true")] {
@@ -97,7 +97,7 @@ async fn the_service_on_a_database_whose_old_top_ups_were_not_retired_does_not_s
 async fn the_migration_of_a_database_whose_old_top_ups_were_not_retired_ends_well_and_leaves_them()
 {
     let postgres = Postgres::start().await;
-    postgres.before_its_top_ups_were_retired().await;
+    never_retired_in(&postgres).await;
     let before = kept(&postgres).await;
 
     let ended = ran(&postgres, Some("migrate"), &[]).await;
@@ -130,7 +130,7 @@ async fn the_service_on_a_database_that_was_born_retired_goes_on_past_the_old_to
 #[tokio::test]
 async fn a_malformed_payout_round_switch_refuses_startup_before_the_retirement_check() {
     let postgres = Postgres::start().await;
-    postgres.before_its_top_ups_were_retired().await;
+    never_retired_in(&postgres).await;
     let ended = ran(&postgres, None, &[("PAYOUT_DECIDING_ROUNDS", "yes")]).await;
 
     assert!(!ended.succeeded);

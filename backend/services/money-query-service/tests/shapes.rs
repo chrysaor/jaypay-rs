@@ -1,7 +1,7 @@
 use jaypay_common::event::Envelope;
 use jaypay_common::instant::text_in_millis;
 use money_query_service::adapter::kafka::{KIND, NEWEST_VERSION, recharge};
-use money_service::adapter::recharge::WalletRecharged;
+use money_service::adapter::notices::WalletRecharged;
 use serde_json::{Value, json};
 use time::macros::datetime;
 use uuid::Uuid;

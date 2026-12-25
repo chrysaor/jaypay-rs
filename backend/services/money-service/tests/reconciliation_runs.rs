@@ -7,7 +7,7 @@ use std::{
 
 use jaypay_common::{database::Database, http_client::Url, metrics::Metrics, staff::StaffReason};
 use money_service::{
-    DEADLINE_ATTEMPTS, Reconciliations, Settings,
+    Reconciliations, Settings,
     adapter::{
         payout_control::{
             LedgerLift, LiftAsked, corrected, gate_until_the_commit, ledger_lift_asked,
@@ -30,7 +30,7 @@ use reqwest::StatusCode;
 use serde_json::Value;
 use sqlx::{Connection, PgConnection};
 use support::{
-    APPROVAL_WAITS_AT_MOST, ASKED_AT_ONCE, Money, NOWHERE, Postgres, RECHARGE_TIMING, TEST_TIMEOUT,
+    APPROVAL_WAITS_AT_MOST, ASKED_AT_ONCE, Money, NOWHERE, Postgres, TEST_TIMEOUT,
     WarningsOnFailure, new_request_id, owner_tiers, serve,
 };
 use tokio::time::sleep;
@@ -74,12 +74,9 @@ fn settings(failpoints: Arc<FailPointRegistry>) -> Settings {
         membership: Url::parse(NOWHERE).unwrap(),
         banking: Url::parse(NOWHERE).unwrap(),
         request_timeout: TEST_TIMEOUT,
-        recharge: RECHARGE_TIMING,
-        deadline_attempts: DEADLINE_ATTEMPTS,
         tiers: owner_tiers(),
         approval_waits_at_most: APPROVAL_WAITS_AT_MOST,
         holds_open: true,
-        starts_top_ups: true,
         compares_bank_balances: true,
         failpoints,
     }

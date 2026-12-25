@@ -55,7 +55,6 @@ impl Beside {
                 &settings,
                 FlowEvents::waiting().0,
                 metrics.clone(),
-                None,
             )
             .unwrap(),
         );

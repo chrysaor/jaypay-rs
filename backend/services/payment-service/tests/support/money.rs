@@ -3,7 +3,7 @@ use std::{sync::Arc, time::Duration};
 use axum::Router;
 use jaypay_common::{approval::Tiers, database::Database, http_client::Url, metrics::Metrics};
 use money_service::{
-    ASKED_RECONCILIATIONS, DEADLINE_ATTEMPTS, Reconciliations, Settings,
+    ASKED_RECONCILIATIONS, Reconciliations, Settings,
     adapter::web::{payout_control_routes, payout_ledger_lift_routes},
     application::{AskedReads, Freshness, ReconciliationTiming},
 };
@@ -55,12 +55,9 @@ pub fn settings(membership: Url) -> Settings {
         membership,
         banking: Url::parse(NOWHERE).unwrap(),
         request_timeout: Duration::from_secs(5),
-        recharge: Default::default(),
-        deadline_attempts: DEADLINE_ATTEMPTS,
         tiers: Tiers::new(100_000, 1_000_000, 1_000_000).unwrap(),
         approval_waits_at_most: Duration::from_secs(7 * 24 * 60 * 60),
         holds_open: true,
-        starts_top_ups: true,
         compares_bank_balances: true,
         failpoints: Arc::default(),
     }

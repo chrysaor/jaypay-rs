@@ -1,10 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use outlast::saga::Saga;
 use sqlx::{FromRow, PgPool, Postgres, Transaction, types::Json};
 use time::OffsetDateTime;
 
-use super::{cursor::key_of_cursor, facts::PostedLine, recharge::Recharge};
+use super::{cursor::key_of_cursor, facts::PostedLine, persistence::SAGA_OF_AN_OLD_TOP_UP};
 use crate::{
     application::StoreFailed,
     domain::{AccountType, CURRENCY, ChangeStatus, Entry},
@@ -399,7 +398,7 @@ pub async fn records_of(
     .map_err(failed)?;
     let records: Vec<RecordRow> = sqlx::query_as(RECORDS_OF)
         .bind(request_ids)
-        .bind(Recharge::KIND)
+        .bind(SAGA_OF_AN_OLD_TOP_UP)
         .fetch_all(&mut *snapshot)
         .await
         .map_err(failed)?;

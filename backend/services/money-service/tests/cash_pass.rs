@@ -28,7 +28,7 @@ use axum::{
 };
 use jaypay_common::{database::Database, instant, metrics::Metrics};
 use money_service::{
-    BALANCE_TIMING, Balances, DEADLINE_ATTEMPTS, Settings,
+    BALANCE_TIMING, Balances, Settings,
     adapter::{
         bank_balance::day_named,
         cash_pass::{CashPass, CashPassGauges, CashTiming, Looked, STATEMENT_SOURCE},
@@ -43,9 +43,7 @@ use money_service::{
 };
 use serde_json::{Value, json};
 use sqlx::{Postgres as Pg, Transaction};
-use support::{
-    NOWHERE, Postgres, RECHARGE_TIMING, TEST_TIMEOUT, bank_statement::reconciled, serve, url,
-};
+use support::{NOWHERE, Postgres, TEST_TIMEOUT, bank_statement::reconciled, serve, url};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
@@ -495,12 +493,9 @@ impl Books {
             membership: jaypay_common::http_client::Url::parse(NOWHERE).unwrap(),
             banking: bank.start().await,
             request_timeout: TEST_TIMEOUT,
-            recharge: RECHARGE_TIMING,
-            deadline_attempts: DEADLINE_ATTEMPTS,
             tiers: support::owner_tiers(),
             approval_waits_at_most: support::APPROVAL_WAITS_AT_MOST,
             holds_open: true,
-            starts_top_ups: true,
             compares_bank_balances: true,
             failpoints: Arc::default(),
         };

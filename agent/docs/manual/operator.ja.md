@@ -14,13 +14,13 @@
 
 ## operator-wallet-unknown | `refundSafety UNKNOWN` や `REFUND_NOT_SETTLED` の場合はどうしますか？
 
-リクエスト ID でチャージを開き、銀行と台帳の根拠を確認します。Admin の `Reviews` → `Top-ups` は `GET /money/reviews` の money-service キューを表示します。wallet-service が管理するチャージは運用手順に沿って `GET /wallet/reviews/{requestId}` で確認します。`refundSafety` が `UNKNOWN` の場合は、Admin の該当行で `Ask the bank again` を使うか、wallet-service の場合は運用手順の再照会を行います。銀行が確定結果を返すまで返金済みと入金済みの確定を保留します。HTTP 409 `REFUND_NOT_SETTLED` では状態は変わりません。
+リクエスト ID でチャージを開き、銀行と台帳の根拠を確認します。Admin にはこのチャージを表示する画面がないため、運用手順に沿って `GET /wallet/reviews/{requestId}` で確認します。`refundSafety` が `UNKNOWN` の場合は、運用手順の再照会で銀行にもう一度確認します。銀行が確定結果を返すまで返金済みと入金済みの確定を保留します。HTTP 409 `REFUND_NOT_SETTLED` では状態は変わりません。
 
-参照 · [wallet-top-ups.md](../../../docs/runbooks/wallet-top-ups.md) · [Reviews.tsx](../../../frontend/apps/admin/src/screens/Reviews.tsx) · [review.ts](../../../frontend/apps/admin/src/api/review.ts) · [errors.md](../../../docs/errors.md)
+参照 · [wallet-top-ups.md](../../../docs/runbooks/wallet-top-ups.md) · [errors.md](../../../docs/errors.md)
 
 ## operator-wallet-conflict | `REFUND_EVIDENCE_CONFLICTS` にはどう対応しますか？
 
-同じチャージの返金について、銀行から完了と拒否の両方が報告されています。wallet-service の詳細には `refundSafety CONFLICT`、money-service の記録には `The bank said that the refund finished and that it was refused` が表示される場合があります。レビューを保留し、記録された根拠を残します。銀行の回答と台帳を照合し、インシデント対応手順に沿って報告してください。この状態を強制確定するエンドポイントはありません。
+同じチャージの返金について、銀行から完了と拒否の両方が報告されています。wallet-service の詳細には `refundSafety CONFLICT` が表示されます。レビューを保留し、記録された根拠を残します。銀行の回答と台帳を照合し、インシデント対応手順に沿って報告してください。この状態を強制確定するエンドポイントはありません。
 
 参照 · [wallet-top-ups.md](../../../docs/runbooks/wallet-top-ups.md) · [errors.md](../../../docs/errors.md)
 
