@@ -8,6 +8,7 @@ use payment_service::{
     domain::{
         PaymentStatus, Price,
         ledger_check::{CURRENCY, Debit, PaymentSeen},
+        payout_check::{PayoutSeen, Prepared, Recorded, Transfer},
     },
 };
 use sqlx::{AssertSqlSafe, PgPool};
@@ -56,8 +57,56 @@ fn seen(id: i64, status: PaymentStatus, price: i64, fee: i64) -> (i64, Look) {
             CURRENCY.to_owned(),
         )
         .unwrap(),
+        payout: match status {
+            PaymentStatus::Settled => by_attempts(price - fee, 0, false),
+            _ => PayoutSeen::NotStarted,
+        },
     };
     (id, Ok(payment))
+}
+
+fn recorded(owed: i64, offset: i64, transfer: Transfer) -> PayoutSeen {
+    PayoutSeen::Recorded(Recorded {
+        owed,
+        offset,
+        transfer,
+    })
+}
+
+fn by_attempts(owed: i64, offset: i64, paid: bool) -> PayoutSeen {
+    recorded(owed, offset, Transfer::ByAttempts { paid })
+}
+
+async fn payout_of(pool: &PgPool, id: i64) -> PayoutSeen {
+    let mut read = read_these(pool, &[id]).await.unwrap();
+    let of_the_range = read_after(pool, id - 1, id, 1).await.unwrap();
+    assert_eq!(of_the_range, [(id, read[&id].clone())]);
+    read.remove(&id).unwrap().unwrap().payout
+}
+
+async fn attempted(pool: &PgPool, id: i64, attempt: i32, status: &str) {
+    sqlx::query(
+        "WITH sent AS (INSERT INTO payout (request_id, merchant_id, amount, bank_name, \
+             bank_account_number, payout_status, requested_at, public_id) \
+             VALUES (gen_random_uuid()::text, 8, 97, 'KB', 'account', $3, now(), gen_random_uuid()) \
+             RETURNING payout_id) \
+         INSERT INTO payout_payment (payout_id, payment_id, attempt) SELECT payout_id, $1, $2 FROM sent",
+    )
+    .bind(id)
+    .bind(attempt)
+    .bind(status)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+async fn execute(pool: &PgPool, sql: &str, id: i64) {
+    let done = sqlx::query(AssertSqlSafe(sql.to_owned()))
+        .bind(id)
+        .execute(pool)
+        .await
+        .unwrap();
+    assert_eq!(done.rows_affected(), 1, "{sql}");
 }
 
 #[tokio::test]
@@ -126,14 +175,12 @@ async fn only_a_change_of_what_is_judged_makes_a_payment_read_differently() {
     let before = read().await;
 
     for unjudged in [
-        "payout_owed = 97, payout_offset = 0, payout_fee = 3, payout_quote = payout_quote + 1, \
-         payout_started_at = now()",
-        "payout_posted_at = now()",
         "settlement_hold = 'LEDGER_REFUSED', settlement_held_at = now()",
         "refunded_amount = 40, refunded_fee = 1, refund_count = 1",
         "sweep_attempts = sweep_attempts + 1",
         "close_requested_at = now()",
         "approved_at = now()",
+        "payout_stale_owed = 97",
     ] {
         change(&pool, id, unjudged).await;
         assert_eq!(read().await, before, "{unjudged}");
@@ -144,6 +191,12 @@ async fn only_a_change_of_what_is_judged_makes_a_payment_read_differently() {
         "franchise_id = 9",
         "refunded_amount = 0, refunded_fee = 0, refund_count = 0, fee = 4, payout = 96",
         "request_price = 101, payout = 97",
+        "payment_status = 'PAID', payout_started_at = now(), payout_owed = 97, payout_offset = 0, \
+         payout_fee = 4, payout_quote = payout_quote + 1",
+        "payout_posted_at = now()",
+        "payout_owed = 96",
+        "payout_offset = 6",
+        "payment_status = 'SETTLED'",
     ] {
         let earlier = read().await;
         change(&pool, id, judged).await;
@@ -173,4 +226,131 @@ async fn a_payment_with_a_status_nobody_knows_is_told_by_name_and_the_others_are
     let why = look.as_ref().unwrap_err().to_string();
     assert!(why.contains(&format!("payment {unknown} ")), "{why}");
     assert!(why.contains("\"LOST\""), "{why}");
+}
+
+#[tokio::test]
+async fn what_a_payment_keeps_of_its_payout_is_read_with_the_payment() {
+    let postgres = Postgres::start().await;
+    let pool = migrated(&postgres).await;
+    let id = stored(&pool, "PAID", 100, 3).await;
+    assert_eq!(payout_of(&pool, id).await, PayoutSeen::NotStarted);
+
+    change(
+        &pool,
+        id,
+        "payout_started_at = now(), payout_owed = 97, payout_offset = 7, payout_fee = 3",
+    )
+    .await;
+    assert_eq!(payout_of(&pool, id).await, PayoutSeen::Quoted);
+
+    change(&pool, id, "payout_posted_at = now()").await;
+    assert_eq!(payout_of(&pool, id).await, by_attempts(97, 7, false));
+
+    for (attempt, status, paid) in [
+        (1, "REFUSED", false),
+        (2, "UNCONFIRMED", false),
+        (3, "PAID", true),
+    ] {
+        attempted(&pool, id, attempt, status).await;
+        assert_eq!(payout_of(&pool, id).await, by_attempts(97, 7, paid));
+    }
+    for status in ["PAID_DESPITE_REFUSAL", "CLOSED_AS_PAID", "CLOSED_BUT_PAID"] {
+        let other = stored(&pool, "PAID", 100, 3).await;
+        attempted(&pool, other, 1, "NOT_SENT").await;
+        assert_eq!(payout_of(&pool, other).await, PayoutSeen::Quoted);
+        change(&pool, other, "payout_posted_at = now()").await;
+        assert_eq!(payout_of(&pool, other).await, by_attempts(97, 0, false));
+        attempted(&pool, other, 2, status).await;
+        assert_eq!(payout_of(&pool, other).await, by_attempts(97, 0, true));
+    }
+
+    change(&pool, id, "payment_status = 'SETTLED', settled_at = now()").await;
+    assert_eq!(payout_of(&pool, id).await, by_attempts(97, 7, true));
+}
+
+#[tokio::test]
+async fn a_settled_payment_that_kept_no_payout_columns_is_read_as_recorded_with_what_it_owed() {
+    let postgres = Postgres::start().await;
+    let pool = migrated(&postgres).await;
+    let id = stored(&pool, "SETTLED", 100, 3).await;
+    assert_eq!(payout_of(&pool, id).await, by_attempts(97, 0, false));
+
+    attempted(&pool, id, 1, "PAID").await;
+    assert_eq!(payout_of(&pool, id).await, by_attempts(97, 0, true));
+
+    change(
+        &pool,
+        id,
+        "payout_owed = payout - refunded_amount + refunded_fee, payout_offset = 0, payout_fee = 3",
+    )
+    .await;
+    change(
+        &pool,
+        id,
+        "refunded_amount = 40, refunded_fee = 1, refund_count = 1",
+    )
+    .await;
+    assert_eq!(payout_of(&pool, id).await, by_attempts(97, 0, true));
+}
+
+#[tokio::test]
+async fn a_prepared_payout_is_read_with_the_numbers_of_its_movement_and_of_its_return() {
+    let postgres = Postgres::start().await;
+    let pool = migrated(&postgres).await;
+    let id = stored(&pool, "PAID", 100, 3).await;
+    change(
+        &pool,
+        id,
+        "payout_started_at = now(), payout_owed = 97, payout_offset = 0, payout_fee = 3, \
+         payout_posted_at = now()",
+    )
+    .await;
+    let prepared = |prepared: Prepared| recorded(97, 0, Transfer::Prepared(prepared));
+
+    execute(
+        &pool,
+        "INSERT INTO payout_preparation (payment_id) VALUES ($1)",
+        id,
+    )
+    .await;
+    assert_eq!(payout_of(&pool, id).await, prepared(Prepared::Waiting));
+
+    execute(
+        &pool,
+        "UPDATE payout_preparation SET claimed_at = now(), account_id = 5, \
+         control_incarnation = gen_random_uuid(), obligation_revision = 1 WHERE payment_id = $1",
+        id,
+    )
+    .await;
+    assert_eq!(payout_of(&pool, id).await, prepared(Prepared::Waiting));
+
+    execute(
+        &pool,
+        "UPDATE payout_preparation SET transaction_number = 41 WHERE payment_id = $1",
+        id,
+    )
+    .await;
+    assert_eq!(
+        payout_of(&pool, id).await,
+        prepared(Prepared::Moved {
+            transaction_number: 41
+        })
+    );
+
+    execute(
+        &pool,
+        "UPDATE payout_preparation SET return_number = 42 WHERE payment_id = $1",
+        id,
+    )
+    .await;
+    assert_eq!(
+        payout_of(&pool, id).await,
+        prepared(Prepared::Returned {
+            transaction_number: 41,
+            return_number: 42
+        })
+    );
+
+    attempted(&pool, id, 1, "UNCONFIRMED").await;
+    assert_eq!(payout_of(&pool, id).await, by_attempts(97, 0, false));
 }
