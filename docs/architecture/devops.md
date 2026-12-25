@@ -22,11 +22,11 @@ Current.
 | Pull request | `ci.yml` runs every step of the gate, `security.yml` the security jobs behind one check, and `pull-request-labels.yml` labels it `schema`, `contract`, `workload` or `gate` by the files it changes. | Broken code, a vulnerable dependency, a committed secret |
 | Push to `main` | `smoke.yml` builds every image, starts the stack on Compose and runs the scenarios | Parts that pass alone and fail together |
 | Push to `release/**` | `release.yml` builds and scans both platforms in parallel, runs smoke on the amd64 images and verifies image archives in separate publishing jobs. The candidate checks CI and Security for the same push | An image that was not checked |
-| Tag `vX.Y.Z` | The tag gives the version to the digests of the candidate and builds nothing. It fails when it is not on the tip of its release branch, or when the candidate is missing | A release that differs from what was checked |
+| Tag `vX.Y.Z` | The tag gives the version to the digests of the candidate and builds nothing. It fails when it is not on the tip of its release branch, or when its message does not name the list of digests of that candidate | A release that differs from what was checked |
 | Every day | `images.yml` scans the images of others that `main` or the newest release runs, and those of the newest release, and a digest of the open alerts goes to a channel | A vulnerability published after a release |
 
 - **Branches**: `main` is the one long-lived branch and takes every change through a pull request. A release branch is cut from it, takes only backports and is not merged back. A tag waits for the word of the owner. [Release Flow](../runbooks/release-flow.md) has the steps.
-- **Deployment**: Argo CD reads the environment repository and syncs by itself, prunes and heals. A deployment is a pull request there that pins the chart version and the digest of every workload. `make deploy-dev` writes it from a candidate, and `make promote-prod` copies what `dev` runs.
+- **Deployment**: Argo CD reads the environment repository and syncs by itself, prunes and heals. A deployment is a pull request there that pins the chart version and the digest of every workload. `make deploy-dev` writes it from a candidate, and `make promote-prod` copies what `dev` runs once that version is released.
 - **Taking a release back**: a revert of that pull request. The schema is never reverted, which is why the previous release must run on it.
 - **Environments**: The [local kind cluster](../../deploy/README.md#local-cluster) runs `platform` with the working tree in `local` or with the environment repository in `dev`. AWS also uses the `dev` configuration. Kind excludes `staging` and `prod`.
 
@@ -36,7 +36,7 @@ Current.
 | --- | --- | --- |
 | CI and a machine run the same gate | Implemented | `ci.yml` calls `make verify` with every step, and a machine runs the same target with the backend tests of the affected crates |
 | The gate catches what it claims to catch | Verified | `make verify-selftest` plants a fault for each check, and CI runs it when a check can change, [0105](../decisions/archive/0.16.0/0105-ci-runs-the-self-test-when-the-checks-can-change-and-the-backend-tests-in-three-jobs.md) |
-| A release is the candidate that was checked | Implemented | `scripts/release/release_candidate.py` and its tests. The workflow itself runs only on a release branch, so a change of it first runs at the next release |
+| A release is the candidate that was checked | Implemented | `scripts/release/release_publication.py` and its tests. The release holds the list of digests that the tag names, [0247](../decisions/0247-a-release-is-the-list-of-digests-its-tag-names.md). The workflow itself runs only on a release branch, so a change of it first runs at the next release |
 | An image names the workflow and the commit that built it | Implemented | An attestation for each image. The tag refuses a candidate without one, and `make deploy-dev` and `make promote-prod` a digest without one, [0133](../decisions/archive/0.19.0/0133-an-image-carries-its-provenance-and-two-sboms-and-a-tag-checks-the-provenance.md). Its first run is the candidate of 0.19.0 |
 | An image carries the list of what is in it | Implemented | Two lists for each platform, CycloneDX and SPDX, attested to the digest. [0133](../decisions/archive/0.19.0/0133-an-image-carries-its-provenance-and-two-sboms-and-a-tag-checks-the-provenance.md). The first run is the candidate of 0.19.0 |
 | The cluster refuses an image without a valid attestation | Implemented | Kyverno refuses it in the environments on AWS and warns on the local cluster, [0154](../decisions/archive/0.20.0/0154-kyverno-checks-the-provenance-of-the-images-of-this-repository-at-admission.md). It has not run on AWS yet |
@@ -71,6 +71,7 @@ Current.
 | 0.24.0 (unreleased) | The candidate reuses the gate of its push and the scanned amd64 images for smoke | [0188](../decisions/0188-release-candidates-use-the-gate-of-the-same-push.md) |
 | 0.21.0 | The migrations of money-service run in Jobs before its Deployment | [0196](../decisions/archive/0.21.0/0196-money-service-migrates-in-a-job-before-it-starts-and-refuses-to-start-with-too-much.md) |
 | 0.23.0 (unreleased) | One long-lived branch, `main`, and a release is tagged on the tip of its own branch | [0246](../decisions/0246-release-flow-with-one-main-branch.md) |
+| 0.23.0 (unreleased) | A release holds the list of its digests, and `prod` takes only a locked release | [0247](../decisions/0247-a-release-is-the-list-of-digests-its-tag-names.md) |
 
 ## Next Steps
 

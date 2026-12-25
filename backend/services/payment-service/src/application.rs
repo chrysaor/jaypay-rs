@@ -30,13 +30,13 @@ use crate::domain::{
     NEGATIVE_BALANCE_OVERDUE_AFTER, NegativeBalance, NewPayment, NewPayoutsHeldBy, NewSession,
     OpenPermit, OpenRefunds, Page, PaidTwice, Payment, PaymentBooks, PaymentStatus, Payout,
     PayoutAttempt, PayoutAuthorityNow, PayoutEffect, PayoutFence, PayoutPreparation, PayoutStatus,
-    PayoutsToHandle, Period, Posted, QuoteDiscard, RECONCILIATION_UNREAD, Reason, ReceivedFilter,
-    ReceivedPayment, ReconcileEvery, ReconcileSchedule, Reconciliation, RecordedChange, Refund,
-    RefundAsked, RefundAttempt, RefundControlChange, RefundControls, RefundDispatch,
-    RefundLedgerAnswer, RefundLineNow, RefundPolicy, RefundStatus, RefundVoiding, Refusal,
-    RequestId, SESSION_RANDOM_BYTES, Sales, ScheduleChange, SessionId, SettlementHold, Statistics,
-    StatisticsUnit, TimeZoneName, TransferCancel, UnpaidPayment, UnpaidReason, mismatches,
-    webhook::WebhookPolicy,
+    PayoutsToHandle, Period, Posted, PreparedOutcome, QuoteDiscard, RECONCILIATION_UNREAD, Reason,
+    ReceivedFilter, ReceivedPayment, ReconcileEvery, ReconcileSchedule, Reconciliation,
+    RecordedChange, Refund, RefundAsked, RefundAttempt, RefundControlChange, RefundControls,
+    RefundDispatch, RefundLedgerAnswer, RefundLineNow, RefundPolicy, RefundStatus, RefundVoiding,
+    Refusal, RequestId, SESSION_RANDOM_BYTES, Sales, ScheduleChange, SessionId, SettlementHold,
+    Statistics, StatisticsUnit, TimeZoneName, TransferCancel, UnpaidPayment, UnpaidReason,
+    mismatches, webhook::WebhookPolicy,
 };
 
 const LEDGER_NOT_READ: &str = "LEDGER_NOT_READ";
@@ -550,7 +550,14 @@ pub trait Payouts {
         quote: i64,
     ) -> impl Future<Output = Result<bool, StoreFailed>> + Send;
 
-    fn claimed_preparations(&self) -> impl Future<Output = Result<Vec<i64>, StoreFailed>> + Send;
+    fn claimed_preparations(
+        &self,
+    ) -> impl Future<Output = Result<Vec<(i64, bool)>, StoreFailed>> + Send;
+
+    fn record_prepared_outcome(
+        &self,
+        outcome: &PreparedOutcome,
+    ) -> impl Future<Output = Result<bool, StoreFailed>> + Send;
 
     fn attempt(
         &self,
@@ -949,6 +956,11 @@ pub trait Members {
 }
 
 pub trait Wallet {
+    fn prepared_outcome(
+        &self,
+        payment_id: i64,
+    ) -> impl Future<Output = Option<PreparedOutcome>> + Send;
+
     fn debit(&self, payment: &Payment) -> impl Future<Output = Debit> + Send;
 
     fn void_debit(&self, payment: &Payment) -> impl Future<Output = DebitVoiding> + Send;
@@ -2409,14 +2421,49 @@ where
                 ledger_silent_for
             );
         }
-        let started = Instant::now();
-        for payment_id in self.store.claimed_preparations().await? {
-            followed.left_for_a_later_run.insert(payment_id);
-            if started.elapsed() < self.payouts.unanswered_inquiries {
-                self.bank.inquire_preparation(payment_id).await;
+        let mut pending = self.payouts.unanswered_inquiries;
+        let mut returns = self.payouts.unanswered_confirmations;
+        for (payment_id, settled) in self.store.claimed_preparations().await? {
+            let remaining = if settled { &mut returns } else { &mut pending };
+            let started = Instant::now();
+            let resolved =
+                !remaining.is_zero() && self.follow_preparation(payment_id, settled).await?;
+            if !settled && !resolved {
+                followed.left_for_a_later_run.insert(payment_id);
+                if started.elapsed() < *remaining {
+                    self.bank.inquire_preparation(payment_id).await;
+                }
             }
+            *remaining = remaining.saturating_sub(started.elapsed());
         }
         Ok(followed)
+    }
+
+    async fn follow_preparation(
+        &self,
+        payment_id: i64,
+        settled: bool,
+    ) -> Result<bool, StoreFailed> {
+        let Some(outcome) = self.wallet.prepared_outcome(payment_id).await else {
+            return Ok(false);
+        };
+        if settled && outcome.return_number.is_none() {
+            return Ok(true);
+        }
+        failpoint!(self, SETTLEMENT_BEFORE_SETTLE);
+        let first = self.store.record_prepared_outcome(&outcome).await?;
+        failpoint!(self, SETTLEMENT_AFTER_SETTLE);
+        if settled {
+            return Ok(true);
+        }
+        let payment = self.store.find(payment_id).await?.ok_or(StoreFailed)?;
+        if first {
+            if outcome.return_number.is_none() {
+                self.flow.paid_out(&payment, PayoutStatus::Paid);
+            }
+            self.flow.settled(&payment);
+        }
+        Ok(payment.status == PaymentStatus::Settled)
     }
 
     async fn follow_the_bank(

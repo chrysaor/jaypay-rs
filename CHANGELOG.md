@@ -4,17 +4,26 @@ What each release adds and changes, newest first. Every PR into `main` that chan
 
 ## [Unreleased]
 
+### Added
+
+- Operators with separately authorized database logins can request and approve a change to the global and one merchant's KRW payout limits while the staff stop is in effect and budget enforcement is active. Approval records the old and new limits and preserves existing usage ([#995](https://github.com/chrysaor/jaypay-rs/issues/995))
+- Banking can verify a bank remittance after the sender pays and record its approval with the transfer. Verification stays off by default ([#995](https://github.com/chrysaor/jaypay-rs/issues/995))
+- Merchants can see a returned payout separately from its settled payment in the isolated payout rehearsal ([#995](https://github.com/chrysaor/jaypay-rs/issues/995))
+
 ### Changed
 
 - The repository has one long-lived branch, `main`. A clone that follows `develop` or `master` has to change to it. A release is tagged on its own branch `release/X.Y.Z`, see [the runbook](docs/runbooks/release-flow.md) ([#945](https://github.com/chrysaor/jaypay-rs/issues/945))
 - `make deploy-dev` and `make promote-prod` refuse an image that `release.yml` did not build on the release branch and the commit of its candidate ([#945](https://github.com/chrysaor/jaypay-rs/issues/945))
 - The daily scan of the third-party images also covers those that only the newest release runs ([#945](https://github.com/chrysaor/jaypay-rs/issues/945))
+- Vault moves to 2.2.3 and Argo CD to 3.6.7, which fixes faults in its status badge, its extensions and its handling of Git repositories. The findings of Kafka 4.4.0 and Kafka UI 1.5.1 that no release fixes yet are accepted until 2027-01-31 ([#855](https://github.com/chrysaor/jaypay-rs/issues/855))
+- A release carries `release-manifest.json` with the digest of every image and chart. Its tag is annotated and names the SHA-256 of that file, and a tag without it publishes nothing, see [the runbook](docs/runbooks/release-flow.md#make-a-release) ([#945](https://github.com/chrysaor/jaypay-rs/issues/945))
+- `make promote TAG=<tag>` takes the digests of that list and no longer `FROM=<rc>` ([#945](https://github.com/chrysaor/jaypay-rs/issues/945))
+- `make promote-prod` writes nothing unless `dev` runs the images and charts of a published, immutable release. Versions up to 0.22.0 have no list, so `prod` cannot take them ([#945](https://github.com/chrysaor/jaypay-rs/issues/945))
 
 ## [0.22.0] - 2026-12-25
 
 ### Added
 
-- Operators with separately authorized database logins can request and approve a change to the global and one merchant's KRW payout limits while the staff stop is in effect and budget enforcement is active. Approval records the old and new limits and preserves existing usage ([#995](https://github.com/chrysaor/jaypay-rs/issues/995))
 - After a restore of money-service, a staff member with the role `settlement-admin` adopts the new incarnation of the payout control with `POST /settlement/payout-authority/adoption` in place of a statement in the database. It adopts only under a stop of every payout by a staff member and once the stops of the merchants are put back, so the payouts start when that stop is lifted, and the adoption is kept in `payout_authority_change`. The recovery runbook stops every payout before the adoption ([#748](https://github.com/chrysaor/jaypay-rs/issues/748))
 - Readers can search the customer, merchant and operator chapters of the offline service manual in three languages with `make knowledge-manual` ([#989](https://github.com/chrysaor/jaypay-rs/issues/989))
 - Manual authors can compare three local retrieval strategies on 378 labeled questions in English, Japanese and Korean ([#994](https://github.com/chrysaor/jaypay-rs/issues/994))

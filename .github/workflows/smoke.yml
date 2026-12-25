@@ -2,7 +2,7 @@ name: Smoke
 
 on:
   push:
-    branches: [main, develop]
+    branches: [main]
   workflow_dispatch:
   workflow_call:
 

@@ -27,7 +27,7 @@ FRONTEND_DEPS := frontend/node_modules/.package-lock.json
 GIT_COMMON_DIR :=$(shell git rev-parse --path-format=absolute --git-common-dir)
 
 .DEFAULT_GOAL := help
-.PHONY: rollout-dev rollout-dev-stage help events build test coverage verify verify-selftest images scan scan-images third-party-images scan-third-party-images scan-release-images image-fingerprint save-images load-images scan-notice push push-manifest subjects sboms push-charts promote deploy-dev promote-prod up up-prebuilt seed smoke zap e2e down k8s-up k8s-smoke k8s-oidc-check k8s-gitops-check k8s-policy-check k8s-down network-policy dependency-images gateway-config diagrams terraform-docs lock release-branch cluster-up cluster-down traffic load shop-key k8s-admission-check
+.PHONY: rollout-dev rollout-dev-stage help events build test coverage verify verify-selftest images scan scan-images third-party-images scan-third-party-images scan-release-images image-fingerprint save-images load-images scan-notice push push-manifest subjects sboms push-charts release-manifest approved-manifest promote publish-release deploy-dev promote-prod up up-prebuilt seed smoke zap e2e down k8s-up k8s-smoke k8s-oidc-check k8s-gitops-check k8s-policy-check k8s-down network-policy dependency-images gateway-config diagrams terraform-docs lock release-branch cluster-up cluster-down traffic load shop-key k8s-admission-check
 
 help:
 	@echo "make build                     compile the backend and build the frontend"
@@ -52,9 +52,12 @@ help:
 	@echo "make subjects TAG=<tag>        print the images of <tag> with their digests and those of their platforms, as the provenance job reads them"
 	@echo "make sboms IMAGE=<repository>@<digest> NAME=<file name>  write the CycloneDX and the SPDX list of what that image holds to build/sbom"
 	@echo "make push-charts TAG=<version> publish each chart of deploy/charts but gitops as <version> under $(REGISTRY)/jaypay-rs-charts"
-	@echo "make promote FROM=<rc> TAG=<tag>  give <tag> to the digest of the release candidate <rc>, fails when one is missing"
+	@echo "make release-manifest VERSION=<X.Y.Z> RUN=<id> ATTEMPT=<n>  write the digests of the images and charts of the candidate of this commit"
+	@echo "make approved-manifest TAG=<tag>  fetch the list of digests that the message of <tag> names"
+	@echo "make promote TAG=<tag>         give <tag> to the digests of that list, fails before any write when one is missing or differs"
+	@echo "make publish-release TAG=<tag> NOTES=<file>  publish the GitHub Release with that list"
 	@echo "make deploy-dev ENV_REPO_DIR=<clone> FROM=<rc> [CHART_REVISION=<commit>]  pin dev in the environment repository to the digests of <rc>"
-	@echo "make promote-prod ENV_REPO_DIR=<clone>  copy the charts and digests of dev to prod in the environment repository"
+	@echo "make promote-prod ENV_REPO_DIR=<clone>  copy the charts and digests of dev to prod in the environment repository, once their version is released"
 	@echo "make up | down                 start or stop the local stack in infra/docker"
 	@echo "make up STACK=top-up           start only the workloads the top-ups of make load use"
 	@echo "make seed                      empty the databases of the stack, then fill it with the customers, accounts and transactions of scripts/stack/seed.json"
@@ -139,7 +142,7 @@ scan-third-party-images:
 	if [ -z "$$images" ]; then \
 	  scripts/verify/verify.sh render >/dev/null && images=$$(python3 scripts/verify/image_scan.py list . build/charts $(REGISTRY)) || exit 1; \
 	fi; \
-	$(IMAGE_SCAN) --source remote --platform $(THIRD_PARTY_PLATFORM) $$images
+	$(IMAGE_SCAN) --source remote --platform $(THIRD_PARTY_PLATFORM) $(if $(RELEASED_IMAGES),--released-exceptions $(RELEASED_EXCEPTIONS) $(addprefix --released=,$(RELEASED_IMAGES))) $$images
 
 scan-release-images:
 	@test -n "$(RELEASE)" || { echo "usage: make scan-release-images RELEASE=<vX.Y.Z>, no tag v* found"; exit 2; }
@@ -188,9 +191,23 @@ push-charts:
 	@test -n "$(TAG)" || { echo "usage: make push-charts TAG=<version>"; exit 2; }
 	scripts/release/push-charts.sh $(REGISTRY) $(TAG) $(CHARTS)
 
+RELEASE_MANIFEST ?= build/release/release-manifest.json
+
+release-manifest:
+	@test -n "$(VERSION)" && test -n "$(RUN)" && test -n "$(ATTEMPT)" || { echo "usage: make release-manifest VERSION=<X.Y.Z> RUN=<run id> ATTEMPT=<number>"; exit 2; }
+	@python3 scripts/release/release_publication.py build $(REGISTRY) $(VERSION) $(RUN) $(ATTEMPT) $(RELEASE_MANIFEST) $(filter-out gateway,$(IMAGES)) --charts $(notdir $(CHARTS))
+
+approved-manifest:
+	@test -n "$(TAG)" || { echo "usage: make approved-manifest TAG=<vX.Y.Z>"; exit 2; }
+	python3 scripts/release/release_publication.py approved $(GITHUB_REPOSITORY) $(TAG) $(dir $(RELEASE_MANIFEST))
+
 promote:
-	@test -n "$(FROM)" && test -n "$(TAG)" || { echo "usage: make promote FROM=<release candidate tag> TAG=<tag>"; exit 2; }
-	python3 scripts/release/release_candidate.py promote $(REGISTRY) $(GITHUB_REPOSITORY) $(FROM) $(TAG) $(filter-out gateway,$(IMAGES))
+	@test -n "$(TAG)" || { echo "usage: make promote TAG=<vX.Y.Z>, after make approved-manifest"; exit 2; }
+	python3 scripts/release/release_publication.py promote $(REGISTRY) $(GITHUB_REPOSITORY) $(TAG) $(RELEASE_MANIFEST) $(filter-out gateway,$(IMAGES))
+
+publish-release:
+	@test -n "$(TAG)" && test -n "$(NOTES)" || { echo "usage: make publish-release TAG=<vX.Y.Z> NOTES=<file>, after make promote"; exit 2; }
+	python3 scripts/release/release_publication.py publish $(GITHUB_REPOSITORY) $(TAG) $(NOTES) $(RELEASE_MANIFEST)
 
 deploy-dev:
 	@test -n "$(ENV_REPO_DIR)" && test -n "$(FROM)" || { echo "usage: make deploy-dev ENV_REPO_DIR=<clone of the environment repository> FROM=<release candidate tag> [CHART_REVISION=<commit>]"; exit 2; }

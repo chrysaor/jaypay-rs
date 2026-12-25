@@ -633,12 +633,12 @@ pub fn payments(
     let unpaid = UnpaidGauges::new(&metrics);
     let reconciliation = MerchantReconciliationGauges::new(&metrics);
     let client = HttpClient::new(NAME, metrics.clone(), policy.request_timeout)?;
-    let banking = HttpClient::direct(NAME, metrics, policy.request_timeout)?;
+    let direct = HttpClient::direct(NAME, metrics, policy.request_timeout)?;
     Ok(PaymentService::new(
         PgStore::new(database, payouts_stopped, unpaid, reconciliation),
         MembershipService::new(client.clone(), neighbours.membership),
-        MoneyService::new(client, neighbours.money),
-        BankingService::new(banking, neighbours.banking),
+        MoneyService::new(client, neighbours.money).with_outcome_client(direct.clone()),
+        BankingService::new(direct, neighbours.banking),
         Flow::new(flow, NAME),
         HttpWebhookSender::new(policy.webhook.private_addresses_allowed),
         encryption,
