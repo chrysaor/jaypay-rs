@@ -1,8 +1,13 @@
 use super::{
     BUDGET, ControlResult, Ended, OTHER_SLOT, PgReconciliations, ReconciliationBooks, RunOutcome,
-    SLOT, checked_owner, published_round, zero_limits,
+    SLOT, YEAR, checked_owner, published_round, zero_limits,
 };
 use std::time::Duration;
+
+use money_service::{
+    RECONCILIATION_TIMING, Reconciliations,
+    application::{ReconciliationTiming, SlotRun},
+};
 
 async fn owner(store: &PgReconciliations) -> Option<i64> {
     sqlx::query_scalar("SELECT deciding_run_id FROM payout_control")
@@ -11,33 +16,20 @@ async fn owner(store: &PgReconciliations) -> Option<i64> {
         .unwrap()
 }
 
-async fn tick(store: &PgReconciliations, every: Duration) -> bool {
-    store.sweep(Duration::ZERO).await.unwrap();
-    let claim = match owner(store).await {
-        Some(run) => {
-            if store.publish_deciding_round(run).await.unwrap() {
-                return true;
-            }
-            store
-                .recover_deciding_slot(run, every, BUDGET)
-                .await
-                .unwrap()
-        }
-        None => store.claim_deciding_slot(every, BUDGET).await.unwrap(),
-    };
-    let Some(claim) = claim else {
-        return false;
-    };
-    let read = match store.read(&claim).await {
-        Ok(read) => read,
-        Err(error) => {
-            store.not_read(&claim, &error).await.unwrap();
-            return false;
-        }
-    };
-    store.finish(&claim, &read).await.unwrap()
-        == Ended::Kept(RunOutcome::Completed, ControlResult::Pass)
-        && store.publish_deciding_round(claim.run_id).await.unwrap()
+fn scheduler(store: PgReconciliations, every: Duration) -> Reconciliations {
+    Reconciliations::new(
+        store,
+        ReconciliationTiming {
+            every,
+            abandoned_after: Duration::ZERO,
+            ..RECONCILIATION_TIMING
+        },
+    )
+    .with_deciding_rounds(true)
+}
+
+async fn published(worker: &Reconciliations) -> bool {
+    matches!(worker.run_slot().await.unwrap(), SlotRun::Published(_))
 }
 
 async fn check(store: &PgReconciliations, runs: i64, published: bool) {
@@ -64,10 +56,12 @@ async fn check(store: &PgReconciliations, runs: i64, published: bool) {
 #[tokio::test(flavor = "multi_thread")]
 async fn two_instances_publish_the_same_slot_only_once() {
     let (_postgres, _admin, store, peer) = zero_limits().await;
-    let (one, two) = tokio::join!(tick(&store, SLOT), tick(&peer, SLOT));
+    let store = scheduler(store, SLOT);
+    let peer = scheduler(peer, SLOT);
+    let (one, two) = tokio::join!(published(&store), published(&peer));
     assert_ne!(one, two);
-    assert!(!tick(&peer, SLOT).await);
-    check(&store, 1, true).await;
+    assert!(!published(&peer).await);
+    check(store.store(), 1, true).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -75,7 +69,11 @@ async fn restart_publishes_a_kept_pass_without_claiming_another_slot() {
     let (_postgres, _admin, store, peer) = zero_limits().await;
     let old = checked_owner(&store).await;
     check(&store, 1, false).await;
-    assert!(tick(&peer, OTHER_SLOT).await);
+    let worker = scheduler(peer, OTHER_SLOT);
+    assert_eq!(
+        worker.run_slot().await.unwrap(),
+        SlotRun::Published(old.run_id)
+    );
     assert_eq!(published_round(&store, old.run_id).await, Some(2));
     check(&store, 1, true).await;
 }
@@ -97,22 +95,27 @@ async fn an_abandoned_owner_is_swept_and_replaced_once() {
     .execute(admin.pool())
     .await
     .unwrap();
-    let (one, two) = tokio::join!(tick(&store, OTHER_SLOT), tick(&peer, OTHER_SLOT));
+    let store = scheduler(store, OTHER_SLOT);
+    let peer = scheduler(peer, OTHER_SLOT);
+    let (one, two) = tokio::join!(published(&store), published(&peer));
+    let store = store.store();
     assert_ne!(one, two);
     assert_eq!(store.finish(&old, &late).await.unwrap(), Ended::Fenced);
-    assert_eq!(published_round(&store, old.run_id).await, None);
-    check(&store, 2, true).await;
+    assert_eq!(published_round(store, old.run_id).await, None);
+    check(store, 2, true).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_failed_read_keeps_the_owner_and_excludes_later_slots() {
+async fn a_failed_read_keeps_the_owner_but_allows_later_monitoring() {
     let (_postgres, admin, store, peer) = zero_limits().await;
     sqlx::query("ALTER TABLE ledger_line RENAME TO unavailable_ledger_line")
         .execute(admin.pool())
         .await
         .unwrap();
-    assert!(!tick(&store, SLOT).await);
-    let run = owner(&store).await.unwrap();
+    let worker = scheduler(store, SLOT);
+    assert!(!published(&worker).await);
+    let store = worker.store();
+    let run = owner(store).await.unwrap();
     let outcome: String =
         sqlx::query_scalar("SELECT outcome FROM ledger_reconciliation_run WHERE run_id = $1")
             .bind(run)
@@ -124,9 +127,14 @@ async fn a_failed_read_keeps_the_owner_and_excludes_later_slots() {
         .execute(admin.pool())
         .await
         .unwrap();
-    assert!(!tick(&peer, OTHER_SLOT).await);
-    assert_eq!(owner(&peer).await, Some(run));
-    check(&store, 1, false).await;
+    check(store, 1, false).await;
+    let peer = scheduler(peer, OTHER_SLOT);
+    assert_eq!(
+        peer.run_slot().await.unwrap(),
+        SlotRun::Ended(Ended::Kept(RunOutcome::Completed, ControlResult::Pass))
+    );
+    assert_eq!(owner(peer.store()).await, Some(run));
+    check(store, 2, false).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -150,7 +158,7 @@ async fn an_expired_pass_needs_a_fresh_read_and_cannot_cover_a_mismatch() {
     .execute(admin.pool())
     .await
     .unwrap();
-    assert!(!tick(&peer, OTHER_SLOT).await);
+    assert!(!published(&scheduler(peer, OTHER_SLOT)).await);
     let fresh = owner(&store).await.unwrap();
     assert_ne!(fresh, old.run_id);
     let result: String =
@@ -161,4 +169,70 @@ async fn an_expired_pass_needs_a_fresh_read_and_cannot_cover_a_mismatch() {
             .unwrap();
     assert_eq!(result, "MISMATCH");
     check(&store, 2, false).await;
+    let worker = scheduler(store, Duration::from_secs(40 * YEAR));
+    assert_eq!(
+        worker.run_slot().await.unwrap(),
+        SlotRun::Ended(Ended::Kept(RunOutcome::Completed, ControlResult::Mismatch))
+    );
+    assert_eq!(owner(worker.store()).await, Some(fresh));
+    check(worker.store(), 3, false).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ordinary_reconciliation_preserves_a_pending_hold_on_rollback() {
+    let (_postgres, _admin, store, peer) = zero_limits().await;
+    let old = checked_owner(&store).await;
+    let worker = Reconciliations::new(
+        peer,
+        ReconciliationTiming {
+            every: OTHER_SLOT,
+            ..RECONCILIATION_TIMING
+        },
+    );
+    assert!(matches!(
+        worker.run_slot().await.unwrap(),
+        SlotRun::Ended(_)
+    ));
+    assert_eq!(published_round(&store, old.run_id).await, None);
+    assert_eq!(owner(&store).await, Some(old.run_id));
+    check(&store, 2, false).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_empty_ledger_keeps_its_hold_while_one_worker_monitors_the_next_slot() {
+    let (_postgres, _admin, store, peer) = super::limits_without_entries().await;
+    let claim = store
+        .claim_deciding_slot(SLOT, BUDGET)
+        .await
+        .unwrap()
+        .unwrap();
+    let read = store.read(&claim).await.unwrap();
+    let empty = Ended::Kept(RunOutcome::Completed, ControlResult::NotApplicable);
+    assert_eq!(store.finish(&claim, &read).await.unwrap(), empty);
+    let one = scheduler(store, OTHER_SLOT);
+    let two = scheduler(peer, OTHER_SLOT);
+    let (left, right) = tokio::join!(one.run_slot(), two.run_slot());
+    let mut outcomes = [left.unwrap(), right.unwrap()];
+    outcomes.sort_by_key(|outcome| !matches!(outcome, SlotRun::Ended(_)));
+    assert_eq!(outcomes[0], SlotRun::Ended(empty));
+    assert!(!matches!(outcomes[1], SlotRun::Published(_)));
+    assert_eq!(owner(one.store()).await, Some(claim.run_id));
+    check(one.store(), 2, false).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn before_enforcement_the_scheduler_only_monitors() {
+    let postgres = super::super::support::Postgres::start_used_before_the_handover().await;
+    let worker = scheduler(super::instance(&postgres.database().await), SLOT);
+    assert!(matches!(
+        worker.run_slot().await.unwrap(),
+        SlotRun::Ended(Ended::Kept(RunOutcome::Completed, _))
+    ));
+    assert_eq!(owner(worker.store()).await, None);
+    let published: i64 =
+        sqlx::query_scalar("SELECT count(payout_round_id) FROM ledger_reconciliation_run")
+            .fetch_one(worker.store().writes())
+            .await
+            .unwrap();
+    assert_eq!(published, 0);
 }

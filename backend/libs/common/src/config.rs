@@ -48,7 +48,7 @@ fn parse_count_at_least(
 }
 
 pub fn switch(name: &str) -> Result<bool, ConfigError> {
-    parse_switch(name, env::var(name).ok())
+    parse_switch(name, set(name, env::var(name))?)
 }
 
 pub fn switch_on_unless_false(name: &str) -> Result<bool, ConfigError> {

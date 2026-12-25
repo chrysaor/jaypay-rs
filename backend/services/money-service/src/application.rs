@@ -4313,6 +4313,7 @@ pub struct Claim {
     pub started: Instant,
     pub budget: Duration,
     pub lift: Option<LiftOf>,
+    pub decides_payout_round: bool,
 }
 
 impl Claim {
@@ -4346,6 +4347,8 @@ pub enum Ended {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SlotRun {
     ClaimedElsewhere,
+    Published(i64),
+    NoDecision,
     Ended(Ended),
 }
 
@@ -4368,7 +4371,23 @@ pub enum ReadRefused {
     Overloaded(Duration),
 }
 
-pub trait ReconciliationBooks: Send + Sync + 'static {
+pub trait PayoutRounds {
+    fn deciding_owner(&self) -> impl Future<Output = Result<Option<i64>, StoreFailed>> + Send;
+
+    fn claim_round_or_monitor(
+        &self,
+        previous: Option<i64>,
+        every: Duration,
+        budget: Duration,
+    ) -> impl Future<Output = Result<Option<Claim>, StoreFailed>> + Send;
+
+    fn publish_deciding_round(
+        &self,
+        run_id: i64,
+    ) -> impl Future<Output = Result<bool, StoreFailed>> + Send;
+}
+
+pub trait ReconciliationBooks: PayoutRounds + Send + Sync + 'static {
     fn sweep(
         &self,
         abandoned_after: Duration,
@@ -4522,6 +4541,7 @@ enum Turn {
 pub struct LedgerReconciliations<S> {
     store: S,
     timing: ReconciliationTiming,
+    decides_payout_rounds: bool,
     generations: Mutex<Generations>,
     hurried: tokio::sync::Notify,
     lifting: Arc<tokio::sync::Semaphore>,
@@ -4571,6 +4591,7 @@ impl<S: ReconciliationBooks> LedgerReconciliations<S> {
         Self {
             store,
             timing,
+            decides_payout_rounds: false,
             generations: Mutex::default(),
             hurried: tokio::sync::Notify::new(),
             lifting: Arc::new(tokio::sync::Semaphore::new(1)),
@@ -4586,6 +4607,12 @@ impl<S: ReconciliationBooks> LedgerReconciliations<S> {
         failpoints: std::sync::Arc<crate::failpoints::FailPointRegistry>,
     ) -> Self {
         self.failpoints = failpoints;
+        self
+    }
+
+    #[must_use]
+    pub fn with_deciding_rounds(mut self, enabled: bool) -> Self {
+        self.decides_payout_rounds = enabled;
         self
     }
 
@@ -4605,15 +4632,38 @@ impl<S: ReconciliationBooks> LedgerReconciliations<S> {
                 "Reconciliations of the ledger did not end by their deadline and are marked abandoned"
             );
         }
-        let Some(claim) = self
-            .store
-            .claim_slot(self.timing.every, self.timing.scheduled_budget)
-            .await?
-        else {
-            return Ok(SlotRun::ClaimedElsewhere);
+        let every = self.timing.every;
+        let budget = self.timing.scheduled_budget;
+        let claim = if self.decides_payout_rounds {
+            let owner = self.store.deciding_owner().await?;
+            if let Some(run_id) = owner
+                && self.store.publish_deciding_round(run_id).await?
+            {
+                return Ok(SlotRun::Published(run_id));
+            }
+            let Some(claim) = self
+                .store
+                .claim_round_or_monitor(owner, every, budget)
+                .await?
+            else {
+                return Ok(SlotRun::NoDecision);
+            };
+            claim
+        } else {
+            let Some(claim) = self.store.claim_slot(every, budget).await? else {
+                return Ok(SlotRun::ClaimedElsewhere);
+            };
+            claim
         };
         failpoint_in!(self.failpoints, RECONCILE_AFTER_CLAIM);
-        Ok(SlotRun::Ended(self.read_and_keep(&claim).await?.0))
+        let ended = self.read_and_keep(&claim).await?.0;
+        if claim.decides_payout_round
+            && ended == Ended::Kept(RunOutcome::Completed, ControlResult::Pass)
+            && self.store.publish_deciding_round(claim.run_id).await?
+        {
+            return Ok(SlotRun::Published(claim.run_id));
+        }
+        Ok(SlotRun::Ended(ended))
     }
 
     pub async fn recount(&self) -> Result<(), StoreFailed> {
