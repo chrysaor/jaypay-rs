@@ -396,6 +396,15 @@ undo_migrations
 echo '-- edited' >>"$crate_migrations/0001_crate.sql"
 expect_run "migrations with a released one of a crate changed" fail "0001_crate.sql was released in v9.0.0 and changed" check_migrations
 undo_migrations
+rm "$crate_migrations/0001_crate.sql"
+expect_run "migrations with a released one of a crate removed" fail "0001_crate.sql was released in v9.0.0 and is gone" check_migrations
+undo_migrations
+echo 'alter table planted_crate add column name text;' >"$crate_migrations/0001_name.sql"
+expect_run "migrations with a new one of a crate at a released number" fail "0001_name.sql is numbered below or at 1" check_migrations
+undo_migrations
+echo 'alter table planted_crate add column name text;' >"$crate_migrations/0002_name.sql"
+expect_run "migrations with a new one of a crate above the released" pass "" check_migrations
+undo_migrations
 echo 'alter table planted add column city text;' >"$migrations/0005_city.sql"
 in_migrations add . && in_migrations commit --quiet -m "feat: planted city" && in_migrations tag v9.1.0
 in_migrations switch --quiet --create release/9.0.1 v9.0.0
@@ -411,15 +420,6 @@ expect_run "migrations with one in the pull request of a backport" fail "0006_st
   env MIGRATIONS_HEAD=backport/9.0.1-7 MIGRATIONS_BASE=release/9.0.1 python3 "$root/scripts/verify/check-migrations.py" "$repo"
 expect_run "migrations with one in a pull request into a release branch from another branch" fail "is a migration in a backport to release/9.0.1" \
   env MIGRATIONS_HEAD=feature/7-street MIGRATIONS_BASE=release/9.0.1 python3 "$root/scripts/verify/check-migrations.py" "$repo"
-rm "$crate_migrations/0001_crate.sql"
-expect_run "migrations with a released one of a crate removed" fail "0001_crate.sql was released in v9.0.0 and is gone" check_migrations
-undo_migrations
-echo 'alter table planted_crate add column name text;' >"$crate_migrations/0001_name.sql"
-expect_run "migrations with a new one of a crate at a released number" fail "0001_name.sql is numbered below or at 1" check_migrations
-undo_migrations
-echo 'alter table planted_crate add column name text;' >"$crate_migrations/0002_name.sql"
-expect_run "migrations with a new one of a crate above the released" pass "" check_migrations
-undo_migrations
 
 dir=$(copy_repo migrations-edited)
 in_copy() { git -C "$dir" -c user.name=selftest -c user.email=selftest@example.invalid "$@"; }
