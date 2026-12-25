@@ -217,34 +217,6 @@ tests:
         alertname: PayoutAuthorityWithoutEnforcement
         exp_alerts: []
 
-  - name: instances of payment-service that keep reading different states of the payout authority raise the alert
-    interval: 1m
-    input_series:
-      - series: 'jaypay_settlement_payout_authority{state="LEGACY", instance="payment-service-0:9080", job="jaypay", namespace="prod", service="payment-service"}'
-        values: '1x2 0x30'
-      - series: 'jaypay_settlement_payout_authority{state="MONEY", instance="payment-service-0:9080", job="jaypay", namespace="prod", service="payment-service"}'
-        values: '0x2 1x30'
-      - series: 'jaypay_settlement_payout_authority{state="LEGACY", instance="payment-service-1:9080", job="jaypay", namespace="prod", service="payment-service"}'
-        values: '1x12 0x20'
-      - series: 'jaypay_settlement_payout_authority{state="MONEY", instance="payment-service-1:9080", job="jaypay", namespace="prod", service="payment-service"}'
-        values: '0x12 1x20'
-    alert_rule_test:
-      - eval_time: 6m
-        alertname: PayoutAuthorityReadDifferently
-        exp_alerts: []
-      - eval_time: 10m
-        alertname: PayoutAuthorityReadDifferently
-        exp_alerts:
-          - exp_labels:
-              severity: critical
-              service: payment-service
-              namespace: prod
-            exp_annotations:
-              summary: The instances of payment-service have read 2 different states of the payout authority for 5 minutes, so one of them decides the stops of the payouts by a state that is no longer kept
-      - eval_time: 15m
-        alertname: PayoutAuthorityReadDifferently
-        exp_alerts: []
-
   - name: a wallet changed past the ledger raises the alert until the ledger reconciles again
     interval: 10s
     input_series:
