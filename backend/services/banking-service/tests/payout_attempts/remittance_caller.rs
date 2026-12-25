@@ -23,7 +23,7 @@ use std::{
 const REMITTANCE: &str = "remittance-service";
 const PAYMENT: &str = "payment-service";
 
-async fn callers() -> (Verifier, HeaderValue, HeaderValue) {
+pub(super) async fn callers() -> (Verifier, HeaderValue, HeaderValue) {
     let rng = SystemRandom::new();
     let algorithm = &ECDSA_P256_SHA256_FIXED_SIGNING;
     let document = EcdsaKeyPair::generate_pkcs8(algorithm, &rng).unwrap();

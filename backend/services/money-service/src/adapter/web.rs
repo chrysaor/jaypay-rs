@@ -3,7 +3,7 @@ use std::{collections::BTreeSet, sync::Arc, time::SystemTime};
 use time::{Date, OffsetDateTime};
 
 use axum::{
-    Json, Router,
+    Extension, Json, Router,
     body::Bytes,
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode, Uri},
@@ -20,7 +20,7 @@ use jaypay_common::{
     customer::{NotYourMembership, SITE_HEADER, may_act_for},
     error::{Refusal, default_error},
     paging::{INVALID_PAGE, KeyPage, Mark, MarkId, Page, QueuePage},
-    service_identity::may_call,
+    service_identity::{DirectPeer, may_call},
     staff::{
         LONGEST_STAFF, ReasonSent, Requester, SERVICE_HEADER, SERVICE_NOT_NAMED, STAFF_NOT_NAMED,
         StaffReason, reason_of, requester, service_named, staff_named, staff_reason,
@@ -2905,11 +2905,14 @@ struct PayoutDetail {
     owed: i64,
     offset: i64,
     sent: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    control_incarnation: Option<String>,
     control_revision: Option<i64>,
 }
 
 async fn record_payout(
     State(money): Service,
+    peer: Option<Extension<DirectPeer>>,
     uri: Uri,
     headers: HeaderMap,
     body: Bytes,
@@ -2942,8 +2945,19 @@ async fn record_payout(
             owed,
             offset,
             entry_key,
+            control_incarnation,
             control_revision,
         } = fact.obligation;
+        let control_incarnation = control_incarnation
+            .filter(|id| {
+                !id.is_nil()
+                    && fact.debit_proved
+                    && sent > 0
+                    && control_revision.is_some_and(|revision| revision > 0)
+                    && peer
+                        .is_some_and(|Extension(peer)| peer.matches(crate::NAME, "payment-service"))
+            })
+            .map(|id| id.to_string());
         Ok(PayoutDetail {
             payment_id,
             merchant_id,
@@ -2955,6 +2969,7 @@ async fn record_payout(
             owed,
             offset,
             sent,
+            control_incarnation,
             control_revision,
         })
     };

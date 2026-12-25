@@ -66,7 +66,7 @@ pub(super) async fn record_fenced(
              SELECT registered_bank_account_id, linked_status_is_valid, bank_name, bank_account_number \
              FROM registered_bank_account WHERE membership_id = $7 \
              ORDER BY registered_bank_account_id DESC LIMIT 1 \
-         ) latest WHERE registered_bank_account_id = $4 AND linked_status_is_valid \
+         ) latest WHERE registered_bank_account_id = $4 AND linked_status_is_valid AND bank_account_number <> $11 \
            AND bank_name ~ '[^[:space:]]' AND bank_account_number ~ '[^[:space:]]' \
            AND registered_bank_account_id = (SELECT account_after FROM bank_account_change \
                WHERE membership_id = $7 ORDER BY change_id DESC LIMIT 1) \
@@ -83,6 +83,7 @@ pub(super) async fn record_fenced(
     .bind(fence.map(|f| f.incarnation))
     .bind(fence.map(|f| f.revision))
     .bind(fence.map(|f| f.obligation_revision))
+    .bind(crate::COMPANY_BANK_ACCOUNT_NUMBER)
     .execute(&mut *tx)
     .await?;
     if inserted.rows_affected() == 1 {

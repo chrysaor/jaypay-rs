@@ -427,7 +427,7 @@ pub struct Money {
     pub settings: Settings,
     pub approvals: Arc<Approvals<MoneyCarry>>,
     pub reconciliations: Arc<Reconciliations>,
-    ledger: Arc<money_service::Money>,
+    pub(super) ledger: Arc<money_service::Money>,
     client: reqwest::Client,
     _warnings: WarningsOnFailure,
 }

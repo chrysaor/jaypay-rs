@@ -12,7 +12,8 @@ use super::payout_attempt::{Attempt, Outcome, record_fenced, recover_fenced};
 use crate::NAME;
 
 pub struct Client {
-    database: Database,
+    pub(super) database: Database,
+    pub(super) simulate_payouts: bool,
     client: HttpClient,
     money: Url,
 }
@@ -67,9 +68,15 @@ impl Client {
     pub fn new(database: Database, metrics: Metrics, money: Url) -> Result<Self, reqwest::Error> {
         Ok(Self {
             database,
+            simulate_payouts: false,
             client: HttpClient::direct(NAME, metrics, REQUEST_TIMEOUT)?,
             money,
         })
+    }
+
+    pub fn with_simulated_payouts(mut self) -> Self {
+        self.simulate_payouts = true;
+        self
     }
 
     pub async fn prepare(
@@ -102,16 +109,21 @@ impl Client {
     }
 
     async fn clear_to_request(&self, key: &str) -> Result<bool, sqlx::Error> {
+        Self::clear(&mut *self.database.acquire().await?, key).await
+    }
+
+    pub(super) async fn clear(db: &mut sqlx::PgConnection, key: &str) -> Result<bool, sqlx::Error> {
         sqlx::query_scalar(
             "SELECT NOT EXISTS (SELECT 1 FROM payout_evidence_case WHERE attempt_key = $1)
                 AND NOT EXISTS (SELECT 1 FROM payout_movement_delivery WHERE attempt_key = $1)
                 AND NOT EXISTS (SELECT 1 FROM bank_evidence WHERE attempt_key = $1
                                 AND answer NOT IN ('NO_ANSWER', 'NEVER_RECEIVED'))
                 AND NOT EXISTS (SELECT 1 FROM bank_transfer WHERE request_id = $1)
-                AND NOT EXISTS (SELECT 1 FROM pretend_bank_received_transfer WHERE request_id = $1)",
+                AND NOT EXISTS (SELECT 1 FROM pretend_bank_received_transfer WHERE request_id = $1)
+                AND NOT EXISTS (SELECT 1 FROM bank_statement_line WHERE request_id = $1)",
         )
         .bind(key)
-        .fetch_one(self.database.pool())
+        .fetch_one(db)
         .await
     }
 

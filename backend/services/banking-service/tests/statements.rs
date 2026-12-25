@@ -1165,3 +1165,56 @@ async fn the_balance_of_a_corrected_day_is_the_closing_balance_of_the_revision_i
 
 #[path = "statements/continuity.rs"]
 mod continuity;
+
+async fn confirmed_payout() -> Books {
+    let books = Books::start().await;
+    let day = books.day(2).await;
+    books.sql("INSERT INTO registered_bank_account (registered_bank_account_id,membership_id,bank_name,bank_account_number,linked_status_is_valid)
+              VALUES (1,'13','KB','100-1',true)").await;
+    books.sql("INSERT INTO payout_attempt (payment_id,attempt_key,merchant_id,account_id,amount,currency)
+              VALUES (77,'settlement-77',13,1,500,'KRW')").await;
+    books.execute("UPDATE payout_attempt SET recorded_at = ($2::timestamp + $3::interval) AT TIME ZONE $4 WHERE attempt_key = $1",
+        "settlement-77", day, "10 hours").await;
+    sqlx::query(
+        "INSERT INTO pretend_bank_received_transfer
+        (request_id, bank_decision, money_moved, amount, from_account, to_account)
+        VALUES ('settlement-77','ACCEPTED',true,500,$1,'100-1')",
+    )
+    .bind(COMPANY_BANK_ACCOUNT_NUMBER)
+    .execute(books.database.pool())
+    .await
+    .unwrap();
+    books.booked_on("settlement-77", day, "10 hours").await;
+    books
+        .sql(
+            "INSERT INTO bank_evidence (attempt_key,answer)
+               VALUES ('settlement-77','LANDED'), ('settlement-77','LANDED')",
+        )
+        .await;
+    books.sql("INSERT INTO payout_movement_delivery (attempt_key,transaction_number,state,acknowledged_at)
+              SELECT request_id, transaction_number, 'ACKNOWLEDGED', now() FROM pretend_bank_received_transfer").await;
+    books
+}
+
+#[tokio::test]
+async fn a_different_bank_number_cannot_match_the_payout() {
+    let books = confirmed_payout().await;
+    books
+        .sql("UPDATE payout_movement_delivery SET transaction_number = transaction_number + 1")
+        .await;
+    let run = books.reconcile(books.day(2).await).await;
+    assert_eq!((run.matched, run.differences), (0, 1));
+}
+
+#[tokio::test]
+async fn one_payout_with_repeated_landed_evidence_matches_without_a_general_transfer() {
+    let books = confirmed_payout().await;
+    let day = books.day(2).await;
+    let run = books.reconcile(day).await;
+    assert_eq!((run.matched, run.differences), (1, 0));
+    let (_, balance) = books
+        .balance(&format!("?after={}", day - Days::days(1)))
+        .await;
+    assert_eq!(balance["movedPayouts"], -500);
+    assert_eq!(balance["statementDifferences"], 0);
+}
