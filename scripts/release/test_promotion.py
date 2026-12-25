@@ -469,6 +469,16 @@ class Promotion(unittest.TestCase):
 
                 self.assertIn(name, self.refused_promotion())
 
+    def test_promote_of_charts_from_another_commit_than_the_release_changes_no_file(self):
+        self.deploy("--chart-revision", "2" * 40)
+        before = self.snapshot()
+
+        result, _ = self.promote()
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("2" * 40, result.stderr)
+        self.assertEqual(self.snapshot(), before)
+
     def test_promote_of_a_version_that_was_released_from_another_commit_changes_no_file(self):
         self.release({**self.manifest(), "commit": "f" * 40})
 

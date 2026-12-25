@@ -349,6 +349,8 @@ def promote(args, registry, github):
     summary = (f"Promotes what `{args.source}` runs to `{args.target}`: the release candidate `{tag}` by the same digests, "
                f"and the charts of [{revision[:12]}]({github.commit_url(revision)}).")
     names = [name for chart in CHARTS for name in workloads(target, chart)]
+    if revision != commit:
+        raise PromotionError(f"{source / 'charts.yaml'} runs the charts of {revision}, and {tag} was built and released from {commit}")
     manifest = released_manifest(github, tag, commit)
     check_released(manifest, "images", {name: digests[name] for name in names})
     check_provenance(registry, args.repository, tag, commit, {name: digests[name] for name in names})
@@ -361,8 +363,6 @@ def promote(args, registry, github):
     if lost:
         raise PromotionError(f"{args.source} runs the charts of version {version}, and the registry has no {', '.join(lost)} of it")
     check_released(manifest, "charts", {name: digest for name, digest in charts.items() if digest})
-    if revision != commit:
-        charts = {}
     text, problems = body(summary, registry, tag, commit, revision, {name: digests[name] for name in names}, served,
                           charts, target, args.target, github)
     write_version(target, revision, version, tag, digests)
