@@ -66,6 +66,9 @@ fn search(question: &str) -> Vec<&'static str> {
 
 fn main() -> io::Result<()> {
     if let Some(mode) = std::env::args_os().nth(1) {
+        if mode == "manual" {
+            return manual::run();
+        }
         if mode == "review" {
             return review::run();
         }
@@ -291,4 +294,5 @@ fn translated_examples_find_the_same_sources() {
     }
 }
 
+mod manual;
 mod review;
