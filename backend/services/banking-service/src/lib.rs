@@ -14,6 +14,8 @@ pub mod adapter;
 pub mod application;
 pub mod domain;
 
+pub use adapter::web::remittance_router;
+
 #[cfg(feature = "failpoints")]
 pub mod failpoints {
     pub use fail_parallel::FailPointRegistry;
@@ -217,6 +219,7 @@ async fn time_zone_known(database: &Database, zone: &str) -> Result<(), String> 
 pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
     let membership = config::url("SERVICE_MEMBERSHIP_URL")?;
     let money = config::url("SERVICE_MONEY_URL")?;
+    let prepare_payouts = config::switch("BANKING_PREPARE_PAYOUTS")?;
     let deliver_evidence = config::switch("BANKING_DELIVER_PAYOUT_EVIDENCE")?;
     let timing = send_timing(
         env::var(BANK_ANSWER_SECONDS).ok().as_deref(),
@@ -250,6 +253,11 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
     )?
     .with_timing(timing);
     let _ = banking.recount_refused_but_moved().await;
+    let dispatch = prepare_payouts
+        .then(|| {
+            adapter::dispatch_grant::Client::new(database.clone(), metrics.clone(), money.clone())
+        })
+        .transpose()?;
     if deliver_evidence {
         let delivery = Delivery::new(database.clone(), metrics.clone(), money)?;
         Workers::new(&metrics).start("deliver-payout-evidence", RESTART_AFTER, move || {
@@ -257,7 +265,7 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
         });
     }
     Ok(App::with_database(
-        router(Arc::new(banking)).merge(web::statement_routes(statements)),
+        banking_routes(Arc::new(banking), dispatch).merge(web::statement_routes(statements)),
         metrics,
         database,
     ))
@@ -279,6 +287,18 @@ pub fn banking<B: Bank>(
         MembershipService::new(HttpClient::new(NAME, metrics, request_timeout)?, membership),
         company_account(),
     ))
+}
+
+pub fn banking_routes<B: Bank + 'static>(
+    banking: Arc<web::Banking<B>>,
+    dispatch: Option<adapter::dispatch_grant::Client>,
+) -> Router {
+    match dispatch {
+        Some(client) => {
+            remittance_router(banking).merge(adapter::payout_preparation::routes(client))
+        }
+        None => router(banking),
+    }
 }
 
 pub fn router<B: Bank + 'static>(banking: Arc<web::Banking<B>>) -> Router {

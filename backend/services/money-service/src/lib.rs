@@ -268,6 +268,7 @@ pub async fn migrate(metrics: Metrics) -> Result<(), Box<dyn Error>> {
 }
 
 pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
+    let dispatch_grants = config::switch("MONEY_PAYOUT_DISPATCH_GRANTS")?;
     let settings = Settings::from_env()?;
     let kafka = config::required("KAFKA_BOOTSTRAP_SERVERS")?;
     let database = Database::from_env(&metrics).await?;
@@ -425,7 +426,7 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
     });
     Ok(App::with_database(
         router(money, approving, &settings)
-            .merge(web::movement_routes(database.clone()))
+            .merge(payout_routes(database.clone(), dispatch_grants))
             .merge(web::bank_balance_routes(balances))
             .merge(web::cash_reconciliation_routes(cash_days))
             .merge(web::payout_ledger_lift_routes(reconciliations.clone()))
@@ -685,6 +686,15 @@ pub fn ledger_facts(
         LedgerFacts::new(bootstrap_servers, metrics),
         several_steps_at_once(),
     )
+}
+
+pub fn payout_routes(database: Database, dispatch_grants: bool) -> Router {
+    let routes = web::movement_routes(database.clone());
+    if dispatch_grants {
+        routes.merge(web::dispatch_routes(database))
+    } else {
+        routes
+    }
 }
 
 pub fn router(

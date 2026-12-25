@@ -6,6 +6,7 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 
 ### Added
 
+- Banking can prepare a payout with the ledger and restrict ordinary transfers to approved remittances. Both routes for payout preparation are off by default and no payout is sent ([#731](https://github.com/chrysaor/jaypay-rs/issues/731))
 - Runbook authors can rehearse FAQ approval, expiry and withdrawal offline with `make knowledge` ([#953](https://github.com/chrysaor/jaypay-rs/issues/953))
 - The isolated payout rehearsal now connects banking's original attempt to the ledger's first dispatch grant. Recovery uses the stored control version and an uncertain reply leads to inquiry. The running services keep the new route off ([#731](https://github.com/chrysaor/jaypay-rs/issues/731))
 - Runbook authors can check which wallet review sections a question finds offline with `make knowledge-search` ([#953](https://github.com/chrysaor/jaypay-rs/issues/953))
