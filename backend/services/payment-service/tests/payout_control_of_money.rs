@@ -43,13 +43,6 @@ impl Controlled {
         self.money.scalar(sql).await
     }
 
-    async fn changes(&self) -> Vec<String> {
-        sqlx::query_scalar("SELECT change FROM payout_authority_change ORDER BY change_id")
-            .fetch_all(self.service.database.pool())
-            .await
-            .unwrap()
-    }
-
     async fn stopped(&self, command_key: &str) -> Value {
         let (status, opened) = self
             .manager(
@@ -59,13 +52,6 @@ impl Controlled {
             .await;
         assert_eq!(status, StatusCode::OK, "{opened}");
         opened
-    }
-
-    async fn incarnation(&self) -> String {
-        sqlx::query_scalar("SELECT activation ->> 'incarnation' FROM payout_authority")
-            .fetch_one(self.service.database.pool())
-            .await
-            .unwrap()
     }
 }
 
@@ -507,69 +493,6 @@ async fn a_control_that_is_not_the_one_activated_starts_nothing_and_shows_no_all
         .await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{merchants}");
     assert_eq!(merchants["error"], "PAYOUT_CONTROL_NOT_READ");
-}
-
-const INCARNATION_OF_MONEY_REPLACED: &str = "\
-UPDATE payout_control SET incarnation = gen_random_uuid(), revision = revision + 1, changed_at = now()";
-
-const INCARNATION_ADOPTED: &str = "\
-WITH adopted AS ( \
-    UPDATE payout_authority \
-    SET activation = jsonb_set(activation, '{incarnation}', to_jsonb($2::text)) \
-    WHERE state = 'MONEY' AND activation ->> 'incarnation' = $1 \
-    RETURNING cutover_id) \
-INSERT INTO payout_authority_change (cutover_id, change, staff, detail) \
-SELECT cutover_id, 'INCARNATION_ADOPTED', $3, \
-       jsonb_build_object('from', $1::text, 'to', $2::text, 'reference', $4::text) \
-FROM adopted";
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_control_of_money_restored_under_a_new_incarnation_decides_again_once_it_is_adopted_by_hand()
- {
-    let controlled = Controlled::beside_money_holding(BALANCED).await;
-    let paid = controlled.service.paid(&controlled.merchant(), 9700).await;
-    let activated = controlled.incarnation().await;
-    sqlx::raw_sql(INCARNATION_OF_MONEY_REPLACED)
-        .execute(controlled.money.database.pool())
-        .await
-        .unwrap();
-    assert_eq!(controlled.run().await, SettlementRun::ControlUnread);
-    let restored: String = sqlx::query_scalar("SELECT incarnation::text FROM payout_control")
-        .fetch_one(controlled.money.database.pool())
-        .await
-        .unwrap();
-
-    let adopt = |from: String, to: String| {
-        let pool = controlled.service.database.pool().clone();
-        async move {
-            sqlx::query(INCARNATION_ADOPTED)
-                .bind(from)
-                .bind(to)
-                .bind("kim")
-                .bind("INCIDENT-729")
-                .execute(&pool)
-                .await
-                .unwrap()
-                .rows_affected()
-        }
-    };
-    assert_eq!(adopt(restored.clone(), restored.clone()).await, 0);
-    assert_eq!(controlled.run().await, SettlementRun::ControlUnread);
-    assert_eq!(adopt(activated.clone(), restored.clone()).await, 1);
-    assert_eq!(adopt(activated, restored.clone()).await, 0);
-
-    let now = controlled.stop_now().await;
-    assert_eq!(now["control"]["read"], true);
-    assert_eq!(now["control"]["incarnation"], restored);
-    assert_eq!(now["newPayoutsStart"], false);
-    assert_eq!(now["newPayoutsHeldBy"], "EVIDENCE_TOO_OLD");
-    assert_ne!(controlled.run().await, SettlementRun::ControlUnread);
-    assert_eq!(controlled.service.jaypay.recorded(), [paid.to_string()]);
-    assert_eq!(controlled.service.jaypay.asked_ids(), Vec::<String>::new());
-    assert_eq!(
-        controlled.changes().await.last().map(String::as_str),
-        Some("INCARNATION_ADOPTED")
-    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

@@ -3,10 +3,12 @@ use sqlx::{PgConnection, Row};
 
 use super::{PgStore, failed, unreadable};
 use crate::{
-    application::{Adopted, PayoutAuthority, StoreFailed},
+    application::{Adopted, AdoptedAgain, Adoptions, PayoutAuthority, StoreFailed},
     domain::{
         Activation, ControlBlock, Cutover, FirstControl, FrozenStop, MoneyControl, OpenPermit,
-        PayoutAuthorityNow, PayoutAuthorityState, PayoutEffect, StopCause, digest_of_no_stops,
+        PayoutAuthorityNow, PayoutAuthorityState, PayoutEffect, Reason, StopCause,
+        adoption::{AdoptionRecord, BlockReadBefore},
+        digest_of_no_stops,
     },
 };
 
@@ -170,6 +172,142 @@ async fn authority_now(connection: &mut PgConnection) -> Result<PayoutAuthorityN
             held_by: row.try_get("held_by").map_err(failed)?,
         }),
     })
+}
+
+const BLOCKS_READ_BEFORE: &str = "SELECT block_id, merchant_number, cause, \
+     to_char(opened_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') AS opened_at \
+     FROM payout_block_read ORDER BY merchant_number, block_id";
+
+const ADOPTION_OF: &str = "SELECT detail ->> 'from' AS adopted_from, staff, changed_at \
+     FROM payout_authority_change \
+     WHERE change = 'INCARNATION_ADOPTED' AND detail ->> 'to' = $1 \
+     ORDER BY change_id DESC LIMIT 1";
+
+async fn adoption_of(
+    connection: &mut PgConnection,
+    incarnation: &str,
+) -> Result<Option<AdoptionRecord>, StoreFailed> {
+    sqlx::query(ADOPTION_OF)
+        .bind(incarnation)
+        .fetch_optional(connection)
+        .await
+        .map_err(failed)?
+        .map(|row| {
+            Ok(AdoptionRecord {
+                from: row.try_get("adopted_from").map_err(failed)?,
+                staff: row.try_get("staff").map_err(failed)?,
+                adopted_at: row.try_get("changed_at").map_err(failed)?,
+            })
+        })
+        .transpose()
+}
+
+fn detail_of_an_adoption(
+    from: &str,
+    control: &MoneyControl,
+    by: &Reason,
+    read_before: &[BlockReadBefore],
+) -> serde_json::Value {
+    serde_json::json!({
+        "from": from,
+        "to": control.incarnation,
+        "reasonCode": by.code.as_str(),
+        "reason": by.note,
+        "reference": by.reference,
+        "revision": control.revision,
+        "evidenceReadAt": control.evidence_read_at,
+        "blocks": control.blocks.iter().map(|block| serde_json::json!({
+            "blockId": block.block_id,
+            "scope": block.scope,
+            "merchantId": block.merchant_id,
+            "cause": block.cause,
+            "openedAt": block.opened_at,
+            "staff": block.staff,
+            "reasonCode": block.reason_code,
+            "reason": block.reason,
+            "reference": block.reference,
+        })).collect::<Vec<_>>(),
+        "blocksReadBefore": read_before.iter().map(|block| serde_json::json!({
+            "blockId": block.block_id,
+            "merchantId": block.merchant_number.to_string(),
+            "cause": block.cause,
+            "openedAt": block.opened_at,
+        })).collect::<Vec<_>>(),
+    })
+}
+
+impl Adoptions for PgStore {
+    async fn adoption_of(&self, incarnation: &str) -> Result<Option<AdoptionRecord>, StoreFailed> {
+        let mut connection = self.database.acquire().await.map_err(failed)?;
+        adoption_of(&mut connection, incarnation).await
+    }
+
+    async fn adopt_again(
+        &self,
+        from: &str,
+        control: &MoneyControl,
+        by: &Reason,
+    ) -> Result<AdoptedAgain, StoreFailed> {
+        let mut transaction = self.database.begin().await.map_err(failed)?;
+        if state_held(&mut transaction, Held::Alone).await? != PayoutAuthorityState::Money {
+            return Ok(AdoptedAgain::NothingAdopted);
+        }
+        let kept: Option<String> =
+            sqlx::query_scalar("SELECT activation ->> 'incarnation' FROM payout_authority")
+                .fetch_one(&mut *transaction)
+                .await
+                .map_err(failed)?;
+        let Some(kept) = kept else {
+            return Ok(AdoptedAgain::NothingAdopted);
+        };
+        if kept == control.incarnation {
+            return Ok(AdoptedAgain::Before(
+                adoption_of(&mut transaction, &kept).await?,
+            ));
+        }
+        if kept != from {
+            return Ok(AdoptedAgain::AnotherKept(kept));
+        }
+        let read_before = sqlx::query(BLOCKS_READ_BEFORE)
+            .fetch_all(&mut *transaction)
+            .await
+            .map_err(failed)?
+            .iter()
+            .map(|row| {
+                Ok(BlockReadBefore {
+                    block_id: row.try_get("block_id").map_err(failed)?,
+                    merchant_number: row.try_get("merchant_number").map_err(failed)?,
+                    cause: row.try_get("cause").map_err(failed)?,
+                    opened_at: row.try_get("opened_at").map_err(failed)?,
+                })
+            })
+            .collect::<Result<Vec<_>, StoreFailed>>()?;
+        let not_put_back = control.merchants_not_stopped_again(&read_before);
+        if !not_put_back.is_empty() {
+            return Ok(AdoptedAgain::StopsNotPutBack(not_put_back));
+        }
+        let cutover_id: uuid::Uuid = sqlx::query_scalar(
+            "UPDATE payout_authority \
+             SET activation = jsonb_set(activation, '{incarnation}', to_jsonb($1::text)) \
+             RETURNING cutover_id",
+        )
+        .bind(&control.incarnation)
+        .fetch_one(&mut *transaction)
+        .await
+        .map_err(failed)?;
+        sqlx::query(
+            "INSERT INTO payout_authority_change (cutover_id, change, staff, detail) \
+             VALUES ($1, 'INCARNATION_ADOPTED', $2, $3::jsonb)",
+        )
+        .bind(cutover_id)
+        .bind(&by.staff)
+        .bind(detail_of_an_adoption(from, control, by, &read_before).to_string())
+        .execute(&mut *transaction)
+        .await
+        .map_err(failed)?;
+        transaction.commit().await.map_err(failed)?;
+        Ok(AdoptedAgain::Now)
+    }
 }
 
 impl PayoutAuthority for PgStore {

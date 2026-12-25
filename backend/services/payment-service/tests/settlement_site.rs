@@ -568,10 +568,29 @@ fn every_settlement_route_of_payment_service_is_in_the_registry() {
     .unwrap();
     let routed = &authority[authority.find("fn routes<").unwrap()..];
     let routed = &routed[..routed.find(".route_layer(").unwrap()];
-    assert_eq!(routed.matches(".route(").count(), 1, "{routed}");
-    assert!(routed.contains("get("), "{routed}");
-    let path = routed.split('"').nth(1).unwrap();
-    served.insert(("GET".to_owned(), path.to_owned()));
+    let of_the_authority: Vec<(String, String)> = routed
+        .split(".route(")
+        .skip(1)
+        .map(|route| {
+            let path = route.split('"').nth(1).unwrap().to_owned();
+            let method = ["get", "post"]
+                .into_iter()
+                .find(|method| route.contains(&format!("{method}(")))
+                .unwrap();
+            (method.to_uppercase(), path)
+        })
+        .collect();
+    assert_eq!(
+        of_the_authority,
+        [
+            ("GET".to_owned(), "/settlement/payout-authority".to_owned()),
+            (
+                "POST".to_owned(),
+                "/settlement/payout-authority/adoption".to_owned()
+            ),
+        ]
+    );
+    served.extend(of_the_authority);
     let registered: BTreeSet<(String, String)> = ROUTES
         .iter()
         .map(|route| (route.method.to_owned(), route.path.to_owned()))
