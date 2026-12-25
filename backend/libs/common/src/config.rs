@@ -192,20 +192,23 @@ mod tests {
     #[test]
     fn reads_a_count_and_takes_the_default_when_it_is_not_set() {
         assert_eq!(
-            parse_count("RECHARGE_DEADLINE_ATTEMPTS", Some("3".into()), 10),
+            parse_count("APPROVAL_WAITS_AT_MOST_SECONDS", Some("3".into()), 10),
             Ok(3)
         );
-        assert_eq!(parse_count("RECHARGE_DEADLINE_ATTEMPTS", None, 10), Ok(10));
+        assert_eq!(
+            parse_count("APPROVAL_WAITS_AT_MOST_SECONDS", None, 10),
+            Ok(10)
+        );
     }
 
     #[test]
     fn refuses_a_count_that_is_no_whole_number_above_zero() {
         for value in ["0", "-1", "ten", "", "1.5"] {
             assert_eq!(
-                parse_count("RECHARGE_DEADLINE_ATTEMPTS", Some(value.into()), 10)
+                parse_count("APPROVAL_WAITS_AT_MOST_SECONDS", Some(value.into()), 10)
                     .unwrap_err()
                     .to_string(),
-                "RECHARGE_DEADLINE_ATTEMPTS must be a whole number above 0",
+                "APPROVAL_WAITS_AT_MOST_SECONDS must be a whole number above 0",
                 "{value}"
             );
         }
