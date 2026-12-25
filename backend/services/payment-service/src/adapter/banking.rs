@@ -252,7 +252,7 @@ impl Bank for BankingService {
         }
     }
 
-    async fn inquire_preparation(&self, payment_id: i64) -> bool {
+    async fn inquire_preparation(&self, payment_id: i64) {
         let request = PreparationInquiry {
             attempt_key: format!("settlement-{payment_id}"),
         };
@@ -261,21 +261,19 @@ impl Bank for BankingService {
             .post::<_, ()>(&self.base, "/banking/payouts/inquire", &[], &request)
             .await
         {
-            Ok(reply) if reply.status == StatusCode::ACCEPTED => true,
+            Ok(reply) if reply.status == StatusCode::ACCEPTED => {}
             Ok(reply) => {
                 warn!(
                     payment_id,
                     status = reply.status.as_u16(),
                     "Banking did not confirm the preparation and the payout remains unresolved"
                 );
-                false
             }
             Err(_) => {
                 warn!(
                     payment_id,
                     "Banking did not answer the preparation inquiry and the payout remains unresolved"
                 );
-                false
             }
         }
     }

@@ -635,6 +635,17 @@ async fn a_linked_return_is_delivered_only_after_confirmation_and_retries_the_sa
     }
     expire(db).await;
     assert_eq!(status(db).await, "ACKNOWLEDGED");
+    let returned: String = sqlx::query_scalar(
+        "SELECT request_id FROM pretend_bank_received_transfer WHERE transaction_number = $1",
+    )
+    .bind(number)
+    .fetch_one(db.pool())
+    .await
+    .unwrap();
+    PretendBank::new(db.clone())
+        .correct_booking(&returned, Some(4999))
+        .await;
+    assert_eq!(status(db).await, "HELD");
 }
 
 #[tokio::test]

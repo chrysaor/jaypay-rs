@@ -996,7 +996,7 @@ pub trait Wallet {
 pub trait Bank {
     fn prepare(&self, payout: PayoutPreparation) -> impl Future<Output = ()> + Send;
 
-    fn inquire_preparation(&self, payment_id: i64) -> impl Future<Output = bool> + Send;
+    fn inquire_preparation(&self, payment_id: i64) -> impl Future<Output = ()> + Send;
 
     fn registered_account(
         &self,
@@ -2442,14 +2442,11 @@ where
                 ledger_silent_for
             );
         }
-        let mut preparation_silent_for = Duration::ZERO;
+        let started = Instant::now();
         for payment_id in self.store.claimed_preparations().await? {
             followed.left_for_a_later_run.insert(payment_id);
-            if preparation_silent_for < self.payouts.unanswered_inquiries {
-                let started = Instant::now();
-                if !self.bank.inquire_preparation(payment_id).await {
-                    preparation_silent_for += started.elapsed();
-                }
+            if started.elapsed() < self.payouts.unanswered_inquiries {
+                self.bank.inquire_preparation(payment_id).await;
             }
         }
         Ok(followed)

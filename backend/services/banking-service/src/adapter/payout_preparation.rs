@@ -259,6 +259,17 @@ async fn record_inquiry(
         tx.rollback().await?;
         return Ok(StatusCode::CONFLICT);
     };
+    let confirmed: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT FROM payout_movement_delivery
+                        WHERE attempt_key = $1 AND state = 'ACKNOWLEDGED')",
+    )
+    .bind(key)
+    .fetch_one(&mut *tx)
+    .await?;
+    if confirmed {
+        tx.rollback().await?;
+        return Ok(StatusCode::ACCEPTED);
+    }
     let attempt = Attempt {
         payment_id,
         merchant_id: stored.merchant_id,

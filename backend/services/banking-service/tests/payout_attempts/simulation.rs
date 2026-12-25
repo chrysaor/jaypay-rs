@@ -215,6 +215,16 @@ async fn booking_uses_the_granted_destination_even_if_the_merchant_registers_ano
         (COMPANY_BANK_ACCOUNT_NUMBER.into(), "100-1".into(), 5000)
     );
     assert_eq!(counts(&banking).await, (0, 1, 1, 1));
+    sqlx::query("UPDATE payout_movement_delivery SET state = 'ACKNOWLEDGED',
+                 transaction_number = (SELECT transaction_number FROM pretend_bank_received_transfer),
+                 acknowledged_at = now()")
+        .execute(banking.database.pool()).await.unwrap();
+    let query = json!({"attemptKey":body["attemptKey"]});
+    assert_eq!(
+        simulator.request(INQUIRE, &query).await,
+        StatusCode::ACCEPTED
+    );
+    assert_eq!(counts(&banking).await, (0, 1, 1, 1));
 }
 
 #[tokio::test]
@@ -312,4 +322,21 @@ async fn inquiry_rejects_other_terms_and_an_unrelated_receipt() {
         StatusCode::CONFLICT
     );
     assert_eq!(counts(&banking).await, (0, 1, 0, 0));
+}
+
+#[tokio::test]
+async fn the_company_account_is_refused_before_reserving_a_payout() {
+    let banking = registered().await;
+    let account = register(&banking, COMPANY_BANK_ACCOUNT_NUMBER).await;
+    let simulator = Simulator::start(&banking, None).await;
+    let request = preparation(10, account);
+    assert_eq!(
+        simulator.request(PREPARE, &request).await,
+        StatusCode::CONFLICT
+    );
+    let attempts: i64 = sqlx::query_scalar("SELECT count(*) FROM payout_attempt")
+        .fetch_one(banking.database.pool())
+        .await
+        .unwrap();
+    assert_eq!(attempts, 0);
 }
