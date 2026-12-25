@@ -35,6 +35,7 @@ help:
 	@echo "make coverage                  run the frontend tests and print their line coverage"
 	@echo "make verify [STEPS=...]        the gate: $$(sed -n 's/^ALL_STEPS=(\(.*\))/\1/p' scripts/verify/verify.sh)"
 	@echo "make knowledge                 check the offline wallet review search baseline"
+	@echo "make knowledge-manual          find a phrase in one local manual chapter"
 	@echo "make knowledge-search          read synthetic wallet questions from standard input"
 	@echo "make payment-budget            report 28 days of payment SLO counts from JSON on stdin"
 	@echo "make rollout-dev               rehearse a Dev rollout with JSON on stdin"
@@ -325,6 +326,10 @@ knowledge:
 .PHONY: knowledge-search
 knowledge-search:
 	cd backend && cargo run --offline --locked --quiet --manifest-path ../agent/Cargo.toml
+
+.PHONY: knowledge-manual
+knowledge-manual:
+	cd backend && cargo run --offline --locked --quiet --manifest-path ../agent/Cargo.toml -- manual
 
 .PHONY: knowledge-review
 knowledge-review:
