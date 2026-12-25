@@ -11,6 +11,7 @@ import urllib.parse
 import urllib.request
 
 import release_candidate
+import release_manifest
 
 
 CANDIDATE = re.compile(r"([0-9]+\.[0-9]+\.[0-9]+)-rc\.([0-9a-f]{7,40})")
@@ -100,11 +101,14 @@ class GitHub:
     def __init__(self, repository):
         self.repository = repository
 
-    def api(self, path):
-        result = subprocess.run(["gh", "api", path], capture_output=True, text=True)
+    def text(self, path, *options):
+        result = subprocess.run(["gh", "api", path, *options], capture_output=True, text=True)
         if result.returncode != 0:
             raise PromotionError(f"gh api {path}: {result.stderr.strip()}")
-        return json.loads(result.stdout)
+        return result.stdout
+
+    def api(self, path):
+        return json.loads(self.text(path))
 
     def commit(self, short):
         return self.api(f"repos/{self.repository}/commits/{short}")["sha"]
@@ -282,6 +286,28 @@ def check_provenance(registry, repository, tag, commit, digests):
             raise PromotionError(str(error)) from error
 
 
+def released_manifest(github, tag, commit):
+    version = CANDIDATE.fullmatch(tag).group(1)
+    release = github.api(f"repos/{github.repository}/releases/tags/v{version}")
+    if release["draft"] or not release["immutable"]:
+        raise PromotionError(f"the release v{version} is not published and immutable, so its list of images can still change")
+    held = [asset["id"] for asset in release["assets"] if asset["name"] == release_manifest.NAME]
+    if len(held) != 1:
+        raise PromotionError(f"the release v{version} holds no {release_manifest.NAME}")
+    content = github.text(f"repos/{github.repository}/releases/assets/{held[0]}", "--header", "Accept: application/octet-stream")
+    try:
+        return release_manifest.parse(content, version, commit)
+    except release_candidate.ReleaseError as error:
+        raise PromotionError(f"the release v{version}: {error}") from error
+
+
+def check_released(manifest, kind, pinned):
+    released = release_manifest.digests(manifest, kind)
+    other = sorted(name for name, digest in pinned.items() if released.get(name) != digest)
+    if other:
+        raise PromotionError(f"v{manifest['version']} was not released with these {kind}: {', '.join(other)}")
+
+
 def deploy(args, registry, github):
     env_dir = args.environments / args.env
     commit = candidate_commit(args.candidate, github)
@@ -323,6 +349,10 @@ def promote(args, registry, github):
     summary = (f"Promotes what `{args.source}` runs to `{args.target}`: the release candidate `{tag}` by the same digests, "
                f"and the charts of [{revision[:12]}]({github.commit_url(revision)}).")
     names = [name for chart in CHARTS for name in workloads(target, chart)]
+    if revision != commit:
+        raise PromotionError(f"{source / 'charts.yaml'} runs the charts of {revision}, and {tag} was built and released from {commit}")
+    manifest = released_manifest(github, tag, commit)
+    check_released(manifest, "images", {name: digests[name] for name in names})
     check_provenance(registry, args.repository, tag, commit, {name: digests[name] for name in names})
     served = {name: registry.image_list(name, tag) for name in names}
     version = charts_setting(source, "chartVersion")
@@ -332,8 +362,7 @@ def promote(args, registry, github):
     lost = [registry.chart_repository(name) for name in sorted(charts) if version and charts[name] is None]
     if lost:
         raise PromotionError(f"{args.source} runs the charts of version {version}, and the registry has no {', '.join(lost)} of it")
-    if revision != commit:
-        charts = {}
+    check_released(manifest, "charts", {name: digest for name, digest in charts.items() if digest})
     text, problems = body(summary, registry, tag, commit, revision, {name: digests[name] for name in names}, served,
                           charts, target, args.target, github)
     write_version(target, revision, version, tag, digests)

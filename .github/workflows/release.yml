@@ -17,7 +17,6 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       image-tag: ${{ steps.version.outputs.image-tag }}
-      candidate-tag: ${{ steps.version.outputs.candidate-tag }}
       version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -167,6 +166,9 @@ jobs:
   candidate:
     if: github.ref_type == 'branch'
     needs: [version, publish]
+    concurrency:
+      group: release-images-${{ needs.version.outputs.version }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -200,6 +202,21 @@ jobs:
       - run: make push-charts TAG="$IMAGE_TAG"
         env:
           IMAGE_TAG: ${{ needs.version.outputs.image-tag }}
+
+      - name: Write the list of the images and the charts of this candidate
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          set -o pipefail
+          approval=$(make --no-print-directory -s release-manifest VERSION="$VERSION" RUN="$GITHUB_RUN_ID" ATTEMPT="$GITHUB_RUN_ATTEMPT")
+          { echo "What the owner approves with the tag \`v$VERSION\` on \`$GITHUB_SHA\`:"; echo; echo "    $approval"; } | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-manifest
+          path: build/release/release-manifest.json
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 90
 
   provenance:
     if: github.ref_type == 'branch'
@@ -286,8 +303,12 @@ jobs:
   release:
     if: github.ref_type == 'tag'
     needs: [version]
+    concurrency:
+      group: release-images-${{ needs.version.outputs.version }}
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     permissions:
+      actions: read
       contents: write
       packages: write
       attestations: read
@@ -307,24 +328,16 @@ jobs:
           TOKEN: ${{ secrets.GITHUB_TOKEN }}
           ACTOR: ${{ github.actor }}
         run: echo "$TOKEN" | docker login ghcr.io --username "$ACTOR" --password-stdin
-      - run: make promote FROM="$CANDIDATE_TAG" TAG="$IMAGE_TAG"
+      - name: Fetch the list the owner approved in the message of the tag
         env:
           GH_TOKEN: ${{ github.token }}
-          CANDIDATE_TAG: ${{ needs.version.outputs.candidate-tag }}
-          IMAGE_TAG: ${{ needs.version.outputs.image-tag }}
-
-      - name: Create the GitHub Release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
-        run: |
-          for delay in 0 15 30 60 120; do
-            sleep "$delay"
-            if gh release view "$TAG" >/dev/null 2>&1; then
-              echo "$TAG already has a GitHub Release"
-              exit 0
-            fi
-            gh release create "$TAG" --verify-tag --title "$TAG" --notes-file "$RUNNER_TEMP/release-notes.md" && exit 0
-          done
-          exit 1
+        run: make approved-manifest TAG="$TAG"
+      - run: make promote TAG="$TAG"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+      - run: make publish-release TAG="$TAG" NOTES="$RUNNER_TEMP/release-notes.md"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}

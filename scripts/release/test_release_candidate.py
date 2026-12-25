@@ -1,5 +1,3 @@
-import contextlib
-import io
 import os
 import subprocess
 import sys
@@ -58,28 +56,40 @@ class ResolveTest(unittest.TestCase):
         self.assertEqual(status, 0)
         self.assertEqual(outputs, {"version": "1.2.3", "image-tag": f"1.2.3-rc.{self.release_head[:7]}"})
 
-    def test_tag_on_the_tip_of_its_release_branch_publishes_the_candidate_of_that_commit(self):
+    def test_a_release_branch_builds_no_candidate_once_its_version_is_tagged(self):
+        self.repo.git("tag", "v1.2.3")
+
+        status, outputs, error = self.repo.resolve("branch", "release/1.2.3")
+
+        self.assertNotEqual(status, 0)
+        self.assertEqual(outputs, {})
+        self.assertIn("v1.2.3", error)
+
+    def test_tag_on_the_tip_of_its_release_branch_is_accepted(self):
         status, outputs, _ = self.repo.resolve("tag", "v1.2.3")
 
         self.assertEqual(status, 0)
-        self.assertEqual(outputs, {
-            "version": "1.2.3",
-            "image-tag": "v1.2.3",
-            "candidate-tag": f"1.2.3-rc.{self.release_head[:7]}",
-        })
+        self.assertEqual(outputs, {"version": "1.2.3", "image-tag": "v1.2.3"})
 
-    def test_tag_on_a_tip_that_merged_a_backport_publishes_the_candidate_of_the_merge(self):
+    def test_a_tag_with_a_message_is_read_as_the_commit_it_is_on(self):
+        self.repo.git("tag", "-a", "v1.2.3", "-m", "v1.2.3")
+
+        status, outputs, error = self.repo.resolve("tag", "v1.2.3")
+
+        self.assertEqual(status, 0, error)
+        self.assertEqual(outputs["image-tag"], "v1.2.3")
+
+    def test_tag_on_a_tip_that_merged_a_backport_is_accepted(self):
         self.repo.git("checkout", "--quiet", "-b", "backport/1.2.3-7")
         self.repo.commit("fix", "backport")
         self.repo.git("checkout", "--quiet", "release/1.2.3")
         self.repo.git("merge", "--quiet", "--no-ff", "-m", "Merge backport", "backport/1.2.3-7")
-        merge = self.repo.git("rev-parse", "HEAD")
         self.repo.push("release/1.2.3")
 
         status, outputs, _ = self.repo.resolve("tag", "v1.2.3")
 
         self.assertEqual(status, 0)
-        self.assertEqual(outputs["candidate-tag"], f"1.2.3-rc.{merge[:7]}")
+        self.assertEqual(outputs["image-tag"], "v1.2.3")
 
     def test_tag_on_a_commit_that_is_not_the_tip_of_its_release_branch_fails(self):
         self.repo.commit("fix", "backport")
@@ -115,7 +125,6 @@ class ResolveTest(unittest.TestCase):
 class FakeRegistry:
     def __init__(self, tags):
         self.tags = dict(tags)
-        self.created = []
 
     def digest(self, ref):
         if ref not in self.tags:
@@ -125,75 +134,12 @@ class FakeRegistry:
     def platforms(self, ref):
         return {architecture: f"{ref.split('@')[1]}-{architecture}" for architecture in ("amd64", "arm64")}
 
-    def tag(self, source, target):
-        repository, digest = source.split("@")
-        self.created.append(target)
-        self.tags[target] = digest
 
-
-class RebuildingRegistry(FakeRegistry):
-    def tag(self, source, target):
-        super().tag(source, target)
-        self.tags[target] = "sha256:rebuilt"
-
-
-class Provenance:
-    def __init__(self, attested):
-        self.attested = set(attested)
-        self.asked = []
-
-    def verify(self, repository, digest):
-        self.asked.append(f"{repository}@{digest}")
-        if digest not in self.attested:
-            raise release_candidate.ReleaseError(f"{repository}@{digest} has no provenance")
-
-
-class PromoteTest(unittest.TestCase):
+class SubjectsTest(unittest.TestCase):
     CANDIDATES = {
         "ghcr.io/test/jaypay-rs-money-service:1.2.3-rc.abcdef1": "sha256:money",
         "ghcr.io/test/jaypay-rs-frontend-web:1.2.3-rc.abcdef1": "sha256:web",
     }
-
-    def promote(self, registry, provenance=None):
-        with contextlib.redirect_stdout(io.StringIO()):
-            release_candidate.promote(
-                "ghcr.io/test", "1.2.3-rc.abcdef1", "v1.2.3", ["money-service", "frontend-web"], registry,
-                provenance or Provenance(self.CANDIDATES.values()),
-            )
-
-    def test_the_tag_points_at_the_digest_of_the_candidate(self):
-        registry = FakeRegistry(self.CANDIDATES)
-
-        self.promote(registry)
-
-        self.assertEqual(registry.tags["ghcr.io/test/jaypay-rs-money-service:v1.2.3"], "sha256:money")
-        self.assertEqual(registry.tags["ghcr.io/test/jaypay-rs-frontend-web:v1.2.3"], "sha256:web")
-
-    def test_a_missing_candidate_fails_before_any_image_gets_the_tag(self):
-        registry = FakeRegistry({"ghcr.io/test/jaypay-rs-money-service:1.2.3-rc.abcdef1": "sha256:money"})
-
-        with self.assertRaises(release_candidate.ReleaseError):
-            self.promote(registry)
-
-        self.assertEqual(registry.created, [])
-
-    def test_the_provenance_of_every_candidate_is_verified_by_its_digest(self):
-        provenance = Provenance(self.CANDIDATES.values())
-
-        self.promote(FakeRegistry(self.CANDIDATES), provenance)
-
-        self.assertEqual(provenance.asked, [
-            "ghcr.io/test/jaypay-rs-money-service@sha256:money",
-            "ghcr.io/test/jaypay-rs-frontend-web@sha256:web",
-        ])
-
-    def test_a_candidate_without_provenance_fails_before_any_image_gets_the_tag(self):
-        registry = FakeRegistry(self.CANDIDATES)
-
-        with self.assertRaises(release_candidate.ReleaseError):
-            self.promote(registry, Provenance(["sha256:money"]))
-
-        self.assertEqual(registry.created, [])
 
     def test_the_subjects_of_a_candidate_are_its_images_with_their_digests(self):
         subjects = release_candidate.subjects(
@@ -210,11 +156,6 @@ class PromoteTest(unittest.TestCase):
                 "platforms": {"amd64": "sha256:web-amd64", "arm64": "sha256:web-arm64"},
             },
         ])
-
-
-    def test_a_tag_that_lands_on_another_digest_fails(self):
-        with self.assertRaises(release_candidate.ReleaseError):
-            self.promote(RebuildingRegistry(self.CANDIDATES))
 
 
 class AttestationsTest(unittest.TestCase):

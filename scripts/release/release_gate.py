@@ -10,6 +10,7 @@ REQUIRED = {
     "ci.yml": {"checks", "frontend", "backend", "selftest"},
     "security.yml": {"security", "npm"},
 }
+CANDIDATE = {"release.yml": {"version", "candidate"}}
 
 
 class GateError(Exception):
@@ -20,22 +21,22 @@ def passed(api, workflow, branch, sha):
     query = urllib.parse.urlencode({"branch": branch, "head_sha": sha, "event": "push", "per_page": 2})
     runs = api(f"actions/workflows/{workflow}/runs?{query}")["workflow_runs"]
     if not runs:
-        return False
+        return None
     if len(runs) != 1:
         raise GateError(f"{workflow} has multiple pushes for {branch} at {sha}. Push a new commit.")
     run = runs[0]
     if run["head_branch"] != branch or run["head_sha"] != sha or run["event"] != "push":
         raise GateError(f"{workflow} reported another push")
     if run["status"] != "completed":
-        return False
+        return None
     if run["conclusion"] != "success":
         raise GateError(f"{workflow} run {run['id']} ended in {run['conclusion']}")
     jobs = api(f"actions/runs/{run['id']}/jobs?filter=latest&per_page=100")["jobs"]
-    missing = REQUIRED[workflow] - {job["name"] for job in jobs if job["conclusion"] == "success"}
+    missing = (REQUIRED | CANDIDATE)[workflow] - {job["name"] for job in jobs if job["conclusion"] == "success"}
     if missing:
         raise GateError(f"{workflow} lacks successful jobs: {', '.join(sorted(missing))}")
     print(f"{workflow} passed for {branch} at {sha}: {run['html_url']}/attempts/{run['run_attempt']}", flush=True)
-    return True
+    return run
 
 
 def wait(api, branch, sha, sleep, attempts=120):
