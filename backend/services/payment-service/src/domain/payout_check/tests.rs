@@ -90,7 +90,7 @@ fn finding(verdict: PayoutVerdict) -> Finding {
 }
 
 use PaymentStatus::{Failed, Paid, Requested, Settled};
-use PayoutVerdict::{Agrees, InProgress, NotJudged};
+use PayoutVerdict::{Agrees, CanStillStart, InProgress, NotJudged};
 
 #[test]
 fn a_payout_the_ledger_was_not_asked_about_is_not_judged_whatever_the_service_keeps() {
@@ -121,10 +121,14 @@ fn a_payout_that_moved_between_the_two_reads_is_not_judged() {
 
 #[test]
 fn a_payment_without_a_payout_agrees_with_a_ledger_that_keeps_none() {
-    for status in [Requested, Failed, Paid] {
+    for (status, verdict) in [
+        (Requested, CanStillStart),
+        (Paid, CanStillStart),
+        (Failed, Agrees),
+    ] {
         assert_eq!(
             judged(status, PayoutSeen::NotStarted, PayoutTold::Nothing),
-            Agrees
+            verdict
         );
     }
     assert_eq!(judge(None, &PayoutTold::Nothing, None), Agrees);
@@ -150,7 +154,7 @@ fn an_entry_of_a_payout_that_was_not_started_is_found() {
 
 #[test]
 fn an_entry_of_a_payout_of_a_payment_that_failed_or_is_still_asked_is_found() {
-    for status in [Failed, Requested] {
+    for (status, without_an_entry) in [(Failed, Agrees), (Requested, CanStillStart)] {
         for payout in [
             PayoutSeen::NotStarted,
             PayoutSeen::Quoted,
@@ -165,7 +169,10 @@ fn an_entry_of_a_payout_of_a_payment_that_failed_or_is_still_asked_is_found() {
                         .to_owned()
                 )
             );
-            assert_eq!(judged(status, payout, PayoutTold::Nothing), Agrees);
+            assert_eq!(
+                judged(status, payout, PayoutTold::Nothing),
+                without_an_entry
+            );
         }
     }
 }

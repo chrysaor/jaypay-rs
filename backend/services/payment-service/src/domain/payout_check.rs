@@ -56,6 +56,7 @@ pub enum PayoutTold {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PayoutVerdict {
     NotJudged,
+    CanStillStart,
     InProgress,
     Agrees,
     Differs(Found),
@@ -230,7 +231,9 @@ impl PayoutTold {
 
 enum Held<'a> {
     NoPayment,
-    NoPayout,
+    NoPayout {
+        can_still_start: bool,
+    },
     Quoted,
     Recorded {
         merchant: &'a str,
@@ -252,14 +255,16 @@ impl<'a> Held<'a> {
                 settled: payment.status == PaymentStatus::Settled,
             },
             PayoutSeen::Quoted if pays_out => Self::Quoted,
-            _ => Self::NoPayout,
+            _ => Self::NoPayout {
+                can_still_start: payment.status != PaymentStatus::Failed,
+            },
         }
     }
 
     fn evidence(&self, bank: Bank) -> String {
         match self {
             Self::NoPayment => NO_PAYMENT.to_owned(),
-            Self::NoPayout | Self::Quoted => NO_PAYOUT.to_owned(),
+            Self::NoPayout { .. } | Self::Quoted => NO_PAYOUT.to_owned(),
             Self::Recorded {
                 merchant, payout, ..
             } => payout.evidence(merchant, bank),
@@ -285,8 +290,14 @@ impl<'a> Held<'a> {
         };
         match (self, kept) {
             (Self::Quoted, _) => Ok(PayoutVerdict::InProgress),
-            (Self::NoPayment | Self::NoPayout, None) => Ok(PayoutVerdict::Agrees),
-            (Self::NoPayment | Self::NoPayout, Some(_)) => {
+            (
+                Self::NoPayout {
+                    can_still_start: true,
+                },
+                None,
+            ) => Ok(PayoutVerdict::CanStillStart),
+            (Self::NoPayment | Self::NoPayout { .. }, None) => Ok(PayoutVerdict::Agrees),
+            (Self::NoPayment | Self::NoPayout { .. }, Some(_)) => {
                 Err(entries(Finding::EntryOfAPayoutNotMade))
             }
             (Self::Recorded { .. }, None) => Err(amounts(Finding::PayoutWithoutAnEntry)),

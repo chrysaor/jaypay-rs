@@ -414,7 +414,7 @@ impl Looked {
     fn compares(&mut self, payment_id: i64, compared: Compared) {
         let differing = match compared.payout {
             PayoutVerdict::NotJudged => None,
-            PayoutVerdict::InProgress => {
+            PayoutVerdict::CanStillStart | PayoutVerdict::InProgress => {
                 self.payouts_judged.push(payment_id);
                 None
             }

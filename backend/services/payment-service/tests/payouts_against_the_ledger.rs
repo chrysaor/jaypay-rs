@@ -305,7 +305,7 @@ async fn a_payout_the_ledger_keeps_of_a_payment_that_started_none_is_found_and_o
     stack.beside.faults.answers_are_right();
     let pass = stack.ended(&worker).await;
     assert_eq!(stack.open_payments().await, [], "{pass}");
-    assert_eq!(waiting_for_their_payout(&stack).await, NONE);
+    assert_eq!(waiting_for_their_payout(&stack).await, [not_started]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -324,6 +324,26 @@ async fn a_payout_of_a_payment_that_has_not_ended_is_a_difference_of_the_pass() 
     );
     assert_eq!(counts(&pass), [1, 0, 0, 1, 0], "{pass}");
     assert_eq!(pass["result"], "MISMATCH", "{pass}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_payment_whose_payout_can_still_start_is_not_taken_out_of_the_list_by_a_step_that_saw_none()
+ {
+    let stack = Stack::start().await;
+    let worker = stack.worker("a");
+    let id = stack.beside.paid().await.payment_id;
+    sqlx::query("INSERT INTO payment_ledger_late_payout (payment_id) VALUES ($1)")
+        .bind(id)
+        .execute(stack.pool())
+        .await
+        .unwrap();
+
+    compared_without_a_finding(&stack, &worker, "before its payout started").await;
+    assert_eq!(waiting_for_their_payout(&stack).await, [id]);
+
+    stack.beside.service.settle().await;
+    compared_without_a_finding(&stack, &worker, "after its payout").await;
+    assert_eq!(waiting_for_their_payout(&stack).await, NONE);
 }
 
 #[tokio::test]
