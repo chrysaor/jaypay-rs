@@ -10,6 +10,7 @@ use support::Postgres;
 use tokio::time::{Instant, sleep};
 
 const THE_RELEASE_BEFORE: i64 = 48;
+const THE_MIGRATION: i64 = 49;
 const THE_TURN: &str = include_str!("../migrations/0049_refund_line_of_a_new_database.sql");
 const LINE: &str = "SELECT mode, activated_at::text FROM refund_line_authority";
 const A_REFUND_THAT_WAS_NEVER_SENT: &str = "\
@@ -83,7 +84,11 @@ async fn a_database_that_never_sent_a_refund_lets_the_ledger_decide() {
         ran(&mut connection, before).await;
         assert_eq!(line(&mut connection).await, ("LEGACY".to_owned(), None));
 
-        postgres.migrations().run(&mut connection).await.unwrap();
+        postgres
+            .migrations()
+            .run_to(THE_MIGRATION, &mut connection)
+            .await
+            .unwrap();
 
         let (mode, activated_at) = line(&mut connection).await;
         assert_eq!(mode, "LEDGER", "after {before}");
@@ -104,7 +109,11 @@ async fn a_database_that_sent_a_refund_is_left_as_it_is() {
         ran(&mut connection, A_REFUND_THAT_WAS_NEVER_SENT).await;
         ran(&mut connection, sent).await;
 
-        postgres.migrations().run(&mut connection).await.unwrap();
+        postgres
+            .migrations()
+            .run_to(THE_MIGRATION, &mut connection)
+            .await
+            .unwrap();
 
         assert_eq!(
             line(&mut connection).await,
@@ -121,7 +130,11 @@ async fn a_database_the_release_before_turned_keeps_the_time_it_was_turned() {
     ran(&mut connection, THE_RELEASE_BEFORE_TURNED_IT).await;
     let before = line(&mut connection).await;
 
-    postgres.migrations().run(&mut connection).await.unwrap();
+    postgres
+        .migrations()
+        .run_to(THE_MIGRATION, &mut connection)
+        .await
+        .unwrap();
 
     assert_eq!(line(&mut connection).await, before);
 }
@@ -139,7 +152,10 @@ async fn a_refund_the_release_before_sends_while_the_migration_waits_keeps_the_d
     let mut migrator = PgConnection::connect(&postgres.url).await.unwrap();
     let ended = AtomicBool::new(false);
     let migration = async {
-        migrations.run(&mut migrator).await.unwrap();
+        migrations
+            .run_to(THE_MIGRATION, &mut migrator)
+            .await
+            .unwrap();
         ended.store(true, Ordering::SeqCst);
     };
     let sent = async {
