@@ -21,8 +21,8 @@ fn section<'a>(document: &'a str, heading: &str) -> &'a str {
     body
 }
 
-fn search(question: &str) -> Vec<&'static str> {
-    let sources = [
+fn sources() -> [(&'static str, &'static str); 4] {
+    [
         (REVIEW, section(RUNBOOK, "## A top-up waits for a person")),
         (
             CONFLICT,
@@ -39,7 +39,10 @@ fn search(question: &str) -> Vec<&'static str> {
             STATES,
             section(FLOW, "### Review of a top-up of wallet-service"),
         ),
-    ];
+    ]
+}
+
+fn search(question: &str) -> Vec<&'static str> {
     let words: Vec<_> = question
         .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
         .collect();
@@ -47,7 +50,7 @@ fn search(question: &str) -> Vec<&'static str> {
         .iter()
         .any(|word| word.eq_ignore_ascii_case("refundSafety"));
     let mut hits = Vec::new();
-    for (link, body) in sources {
+    for (link, body) in sources() {
         let matches = body.split('`').skip(1).step_by(2).any(|code| {
             let specific = code.contains('_')
                 || code.starts_with("WalletTopUp")
