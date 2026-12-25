@@ -5,7 +5,7 @@ use sqlx::{FromRow, PgConnection, Postgres, Transaction};
 mod outcome;
 mod receipt;
 pub(super) use outcome::payout_outcome;
-pub(super) use receipt::{record_evidence_hold, record_movement};
+pub(super) use receipt::{record_cancellation, record_evidence_hold, record_movement};
 
 use super::payout_control::{Control, DispatchEvidence, WAIT_OF_A_PAYOUT, inspect_dispatch};
 use crate::domain::{
@@ -292,7 +292,7 @@ pub async fn release_cancelled(
     headers: &HeaderMap,
 ) -> Result<bool, sqlx::Error> {
     let attempt = proof.attempt();
-    let Some(mut tx) = resolution(
+    let Some(tx) = resolution(
         database,
         binding,
         attempt,
@@ -305,12 +305,21 @@ pub async fn release_cancelled(
     else {
         return Ok(false);
     };
+    commit_cancellation(tx, attempt.payment_id, proof.transaction_number()).await
+}
+
+async fn commit_cancellation(
+    mut tx: Transaction<'_, Postgres>,
+    payment_id: i64,
+    transaction_number: i64,
+) -> Result<bool, sqlx::Error> {
     let inserted = sqlx::query(
-        "INSERT INTO payout_cancellation (payment_id, transaction_number) VALUES ($1, $2)
+        "INSERT INTO payout_cancellation (payment_id, transaction_number, verified_control_revision)
+         SELECT payment_id, $2, control_revision FROM payout_reservation WHERE payment_id = $1
          ON CONFLICT DO NOTHING",
     )
-    .bind(attempt.payment_id)
-    .bind(proof.transaction_number())
+    .bind(payment_id)
+    .bind(transaction_number)
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -797,8 +806,10 @@ async fn within_limits(
                     count(*) FILTER (WHERE held) AS held_count, \
                     coalesce(sum(sent) FILTER (WHERE held), 0)::bigint AS held_amount \
              FROM (SELECT sent, incarnation = b.incarnation AND round_id = b.round_id AS current_round, \
-                          h.payment_id IS NOT NULL OR (c.payment_id IS NULL AND m.payment_id IS NULL) AS held \
-                   FROM payout_reservation r LEFT JOIN payout_cancellation c ON $4 AND c.payment_id = r.payment_id \
+                          h.payment_id IS NOT NULL OR (c.payment_id IS NULL AND m.payment_id IS NULL) \
+                          OR (c.payment_id IS NOT NULL AND (m.payment_id IS NOT NULL \
+                              OR c.verified_control_revision IS DISTINCT FROM r.control_revision)) AS held \
+                   FROM payout_reservation r LEFT JOIN payout_cancellation c ON c.payment_id = r.payment_id \
                    LEFT JOIN payout_movement m ON m.payment_id = r.payment_id \
                    LEFT JOIN payout_evidence_hold h ON h.payment_id = r.payment_id \
                    WHERE currency = b.currency \
@@ -810,7 +821,6 @@ async fn within_limits(
     .bind(seen.incarnation)
     .bind(CURRENCY)
     .bind(merchant)
-    .bind(cfg!(feature = "failpoints"))
     .fetch_all(db)
     .await?;
     let [all, one] = budgets.as_slice() else {

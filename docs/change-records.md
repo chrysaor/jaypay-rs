@@ -80,6 +80,7 @@ A member who reads its own history through the customer site gets every row with
 | money-service | `POST /money/create-member-money` | Exempt | Opens the empty wallet of a member. Nobody chooses a value, and the `wallet` row is the record |
 | money-service | `POST /money/member-money` | Exempt | Reads wallets and changes nothing |
 | money-service | `POST /ledger/payouts` | Exempt | Moves money. The ledger keeps each payout with its request id |
+| money-service | `POST /ledger/payouts/cancellations` | Exempt | The ledger stores the verified cancellation and original reservation revision in `payout_cancellation` |
 | money-service | `POST /ledger/payouts/dispatch-grants` | Exempt | The ledger keeps the payout grant and its budget charge in `payout_reservation` with the reserved attempt and control version |
 | money-service | `POST /ledger/payouts/evidence-holds` | Exempt | The ledger keeps the verified banking-service hold in `payout_evidence_hold` with the payment, reserved attempt, destination and time |
 | money-service | `POST /ledger/payouts/movements` | Exempt | The ledger records the bank transaction and confirmation against the reserved attempt in the same commit |
