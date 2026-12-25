@@ -30,6 +30,7 @@
     "GET /ledger/request-ids/{requestId}": ["wallet-service"],
     "GET /ledger/legacy-top-ups": ["wallet-service"],
     "POST /ledger/payouts": ["payment-service"],
+    "POST /ledger/payouts/cancellations": ["banking-service"],
     "POST /ledger/payouts/confirm": ["payment-service"],
     "POST /ledger/payouts/dispatch-grants": ["banking-service"],
     "POST /ledger/payouts/evidence-holds": ["banking-service"],

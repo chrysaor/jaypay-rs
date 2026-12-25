@@ -1,6 +1,6 @@
 use crate::adapter::{
     payout_control::Control,
-    payout_reservation::{Grant, request_dispatch},
+    payout_reservation::{Grant, record_cancellation, request_dispatch},
 };
 use axum::{
     Router,
@@ -166,6 +166,7 @@ pub fn dispatch_routes(database: Database) -> Router {
     Router::new()
         .route("/ledger/payouts/dispatch-grants", post(dispatch))
         .route("/ledger/payouts/returns", post(returned))
+        .route("/ledger/payouts/cancellations", post(cancelled))
         .with_state(database)
 }
 
@@ -227,4 +228,50 @@ async fn dispatch(
     Ok(axum::Json(serde_json::json!({
         "callId": body.call_id, "attemptKey": terms.attempt_key, "decision": decision
     })))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Cancellation {
+    payment_id: String,
+    merchant_id: String,
+    account_id: String,
+    attempt_key: String,
+    amount: i64,
+    currency: String,
+    transaction_number: String,
+    outcome: String,
+    control_incarnation: String,
+    control_revision: i64,
+    obligation_revision: i64,
+}
+
+async fn cancelled(
+    State(database): State<Database>,
+    request: Request,
+) -> Result<StatusCode, StatusCode> {
+    let body = read::<Cancellation>(request).await?;
+    if body.outcome != "CANCELLED"
+        || body.obligation_revision <= 0
+        || body.control_revision < body.obligation_revision
+    {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let seen = Control {
+        incarnation: canonical_uuid(&body.control_incarnation)?,
+        revision: body.control_revision,
+    };
+    let number = positive(&body.transaction_number).ok_or(StatusCode::BAD_REQUEST)?;
+    let terms = Terms {
+        payment_id: body.payment_id,
+        merchant_id: body.merchant_id,
+        account_id: body.account_id,
+        attempt_key: body.attempt_key,
+        amount: body.amount,
+        currency: body.currency,
+    };
+    let prepared = terms.attempt().ok_or(StatusCode::BAD_REQUEST)?;
+    Ok(response(
+        record_cancellation(&database, seen, body.obligation_revision, &prepared, number).await,
+    ))
 }

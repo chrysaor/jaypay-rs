@@ -10,7 +10,7 @@ pub struct Fence {
 }
 
 impl Fence {
-    fn invalid(self) -> bool {
+    pub(super) fn invalid(self) -> bool {
         self.incarnation.is_nil()
             || self.obligation_revision <= 0
             || self.obligation_revision > self.revision

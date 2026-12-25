@@ -1,11 +1,12 @@
 use jaypay_common::database::Database;
+use sqlx::{FromRow, PgConnection, Postgres, Transaction};
 
 use super::{
     ConfirmedMovement, Prepared, commit_movement, commit_return, confirmed_movement, eligible,
     lock_budget,
 };
 use crate::{
-    adapter::payout_control::lock_obligation,
+    adapter::payout_control::{Control, lock_obligation},
     domain::{Entry, PayoutObligation},
 };
 
@@ -64,6 +65,12 @@ pub(in crate::adapter) async fn record_movement(
     )
     .await?
     {
+        if reservation(&mut tx, &attempt, &binding.entry_key)
+            .await?
+            .is_some_and(|r| r.cancelled_number.is_some())
+        {
+            hold_reservation(tx, &attempt).await?;
+        }
         return Ok(false);
     }
     if let Some(number) = return_number {
@@ -90,15 +97,37 @@ pub(in crate::adapter) async fn record_evidence_hold(
     let mut tx = lock_budget(database).await?;
     let entry_key = Entry::payout_key(&attempt.payment_id.to_string());
     lock_obligation(&mut tx, &entry_key).await?;
-    let reserved: bool = sqlx::query_scalar(
-        "SELECT EXISTS (
-            SELECT 1 FROM payout_obligation p JOIN payout_reservation r USING (payment_id)
+    if reservation(&mut tx, attempt, &entry_key).await?.is_none() {
+        return Ok(false);
+    }
+    hold_reservation(tx, attempt).await
+}
+
+#[derive(FromRow)]
+struct Reserved {
+    incarnation: uuid::Uuid,
+    control_revision: i64,
+    obligation_revision: i64,
+    cancelled_number: Option<i64>,
+    verified_control_revision: Option<i64>,
+}
+
+async fn reservation(
+    db: &mut PgConnection,
+    attempt: &Prepared<'_>,
+    entry_key: &str,
+) -> Result<Option<Reserved>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT r.incarnation, r.control_revision, p.control_revision AS obligation_revision,
+                c.transaction_number AS cancelled_number, c.verified_control_revision
+            FROM payout_obligation p JOIN payout_reservation r USING (payment_id)
+            LEFT JOIN payout_cancellation c USING (payment_id)
             WHERE r.payment_id = $1 AND r.attempt_key = $2 AND r.merchant_id = $3
               AND r.account_id = $4 AND r.sent = $5 AND r.currency = $6
               AND p.entry_key = $7 AND p.provenance = 'LIVE'
               AND p.merchant_id = r.merchant_id AND p.sent = r.sent AND p.currency = r.currency
               AND p.control_incarnation = r.incarnation
-              AND p.control_revision BETWEEN 1 AND r.control_revision)",
+              AND p.control_revision BETWEEN 1 AND r.control_revision",
     )
     .bind(attempt.payment_id)
     .bind(attempt.attempt_key)
@@ -107,11 +136,14 @@ pub(in crate::adapter) async fn record_evidence_hold(
     .bind(attempt.amount)
     .bind(attempt.currency)
     .bind(entry_key)
-    .fetch_one(&mut *tx)
-    .await?;
-    if !reserved {
-        return Ok(false);
-    }
+    .fetch_optional(db)
+    .await
+}
+
+async fn hold_reservation(
+    tx: Transaction<'_, Postgres>,
+    attempt: &Prepared<'_>,
+) -> Result<bool, sqlx::Error> {
     super::keep_hold(
         tx,
         attempt.payment_id,
@@ -120,4 +152,52 @@ pub(in crate::adapter) async fn record_evidence_hold(
         true,
     )
     .await
+}
+
+pub(in crate::adapter) async fn record_cancellation(
+    database: &Database,
+    seen: Control,
+    obligation_revision: i64,
+    attempt: &Prepared<'_>,
+    transaction_number: i64,
+) -> Result<bool, sqlx::Error> {
+    let mut tx = lock_budget(database).await?;
+    let entry_key = Entry::payout_key(&attempt.payment_id.to_string());
+    lock_obligation(&mut tx, &entry_key).await?;
+    let Some(reserved) = reservation(&mut tx, attempt, &entry_key).await? else {
+        return Ok(false);
+    };
+    if reserved.incarnation != seen.incarnation
+        || reserved.control_revision != seen.revision
+        || reserved.obligation_revision != obligation_revision
+    {
+        return Ok(false);
+    }
+    let (moved, conflict): (bool, bool) = sqlx::query_as(
+        "SELECT EXISTS (SELECT 1 FROM payout_movement WHERE payment_id = $1)
+             OR EXISTS (SELECT 1 FROM ledger_entry WHERE entry_key = 'confirmed:' || $2)
+             OR EXISTS (SELECT 1 FROM ledger_command WHERE scope = 'PAYOUT_CONFIRMATION'
+                        AND business_id = $1::bigint::text),
+                EXISTS (SELECT 1 FROM payout_evidence_hold WHERE payment_id = $1 OR attempt_key = $3)
+             OR EXISTS (SELECT 1 FROM payout_movement WHERE transaction_number = $4)
+             OR EXISTS (SELECT 1 FROM payout_return WHERE return_number = $4)",
+    )
+    .bind(attempt.payment_id)
+    .bind(entry_key)
+    .bind(attempt.attempt_key)
+    .bind(transaction_number)
+    .fetch_one(&mut *tx)
+    .await?;
+    if moved {
+        hold_reservation(tx, attempt).await?;
+        return Ok(false);
+    }
+    if conflict {
+        return Ok(false);
+    }
+    if let Some(prior) = reserved.cancelled_number {
+        return Ok(prior == transaction_number
+            && reserved.verified_control_revision == Some(seen.revision));
+    }
+    super::commit_cancellation(tx, attempt.payment_id, transaction_number).await
 }
