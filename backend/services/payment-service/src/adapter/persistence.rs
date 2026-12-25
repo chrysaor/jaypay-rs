@@ -18,10 +18,9 @@ use crate::{
         RefundControlChange, RefundControls, RefundUsage,
     },
     domain::{
-        AskedRefund, LeftBeforeTheTurn, NegativeBalance, OpenRefunds, REFUNDS_SENT_BEFORE_LISTED,
-        Refund, RefundAsked, RefundAttempt, RefundDispatch, RefundLedgerAnswer, RefundLineNow,
-        RefundPolicy, RefundReason, RefundRefusal, RefundSplit, RefundStatus, Refunded, Requester,
-        StartedPayout,
+        AskedRefund, NegativeBalance, OpenRefunds, REFUNDS_SENT_BEFORE_LISTED, Refund, RefundAsked,
+        RefundAttempt, RefundDispatch, RefundLedgerAnswer, RefundPolicy, RefundReason,
+        RefundRefusal, RefundSplit, RefundStatus, Refunded, Requester, StartedPayout,
     },
     domain::{
         BankAccount, BankAnswer, BankRefusal, Bucket, ChangedBy, Charge, CheckoutSession,
@@ -829,26 +828,18 @@ async fn hold_the_payment_the_ledger_paid_out(
     Ok(())
 }
 
-async fn withheld_from_the_ledger(
+async fn sent_before_the_turn(
     transaction: &mut Transaction<'_>,
     refund_id: i64,
-) -> Result<Option<LeftBeforeTheTurn>, StoreFailed> {
-    let (sent, by_the_ledger): (bool, bool) = sqlx::query_as(
-        "SELECT ledger_attempts > 0, line_mode IS NOT DISTINCT FROM 'LEDGER' \
+) -> Result<bool, StoreFailed> {
+    sqlx::query_scalar(
+        "SELECT ledger_attempts > 0 AND line_mode IS DISTINCT FROM 'LEDGER' \
          FROM refund WHERE refund_id = $1",
     )
     .bind(refund_id)
     .fetch_one(&mut **transaction)
     .await
-    .map_err(failed)?;
-    if sent {
-        return Ok((!by_the_ledger).then_some(LeftBeforeTheTurn::RefundSentBefore));
-    }
-    let turned: bool = sqlx::query_scalar("SELECT mode = 'LEDGER' FROM refund_line_authority")
-        .fetch_one(&mut **transaction)
-        .await
-        .map_err(failed)?;
-    Ok((!turned).then_some(LeftBeforeTheTurn::NotTurned))
+    .map_err(failed)
 }
 
 async fn give_back(transaction: &mut Transaction<'_>, held: &Refund) -> Result<(), StoreFailed> {
@@ -3569,8 +3560,8 @@ impl Refunds for PgStore {
         if held.status != RefundStatus::Requested {
             return Ok(RefundAttempt::NotRequested(Box::new(held)));
         }
-        if let Some(left) = withheld_from_the_ledger(&mut transaction, id).await? {
-            return Ok(RefundAttempt::Withheld(Box::new(held), left));
+        if sent_before_the_turn(&mut transaction, id).await? {
+            return Ok(RefundAttempt::SentBeforeTheTurn(Box::new(held)));
         }
         let (attempt, asked_after_payout): (i32, bool) = sqlx::query_as(
             "UPDATE refund SET ledger_attempts = ledger_attempts + 1, ledger_defect_at = NULL, \
@@ -3589,23 +3580,17 @@ impl Refunds for PgStore {
         }))
     }
 
-    async fn refund_line(&self) -> Result<RefundLineNow, StoreFailed> {
-        let (by_the_ledger, open_sent_before): (bool, Vec<i64>) = sqlx::query_as(
-            "SELECT mode = 'LEDGER', \
-                    ARRAY(SELECT refund_id FROM refund \
-                          WHERE refund_status IN ('REQUESTED', 'NO_WALLET_TO_RECEIVE') AND ledger_attempts > 0 \
-                            AND line_mode IS DISTINCT FROM 'LEDGER' \
-                          ORDER BY refund_id LIMIT $1) \
-             FROM refund_line_authority",
+    async fn refunds_sent_before(&self) -> Result<Vec<i64>, StoreFailed> {
+        sqlx::query_scalar(
+            "SELECT refund_id FROM refund \
+             WHERE refund_status IN ('REQUESTED', 'NO_WALLET_TO_RECEIVE') AND ledger_attempts > 0 \
+               AND line_mode IS DISTINCT FROM 'LEDGER' \
+             ORDER BY refund_id LIMIT $1",
         )
         .bind(REFUNDS_SENT_BEFORE_LISTED)
-        .fetch_one(self.database.pool())
+        .fetch_all(self.database.pool())
         .await
-        .map_err(failed)?;
-        Ok(RefundLineNow {
-            by_the_ledger,
-            open_sent_before,
-        })
+        .map_err(failed)
     }
 
     async fn conclude_refund(
@@ -3864,9 +3849,7 @@ impl Refunds for PgStore {
             return Ok(RefundActed::EvidenceRequired);
         }
         if action == StaffRefundAction::AskAgain
-            && withheld_from_the_ledger(&mut transaction, id)
-                .await?
-                .is_some()
+            && sent_before_the_turn(&mut transaction, id).await?
         {
             return Ok(RefundActed::NotWaiting);
         }

@@ -82,7 +82,6 @@ async fn the_service_on_a_database_whose_old_top_ups_were_not_retired_does_not_s
         assert!(!ended.succeeded, "{}", ended.output);
         for said in [
             OLD_TOP_UPS_NOT_RETIRED,
-            "starts_top_ups 1",
             "Nothing was changed",
             "money-service 0.21.0",
             RETIREMENT_OF_THE_RELEASE_BEFORE,

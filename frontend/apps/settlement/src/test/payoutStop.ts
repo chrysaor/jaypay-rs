@@ -1,5 +1,4 @@
 export const running = {
-  authority: 'MONEY',
   blockId: null,
   stopId: null,
   stopped: false,

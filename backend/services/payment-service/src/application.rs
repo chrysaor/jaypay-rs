@@ -30,13 +30,13 @@ use crate::domain::{
     NEGATIVE_BALANCE_OVERDUE_AFTER, NegativeBalance, NewPayment, NewPayoutsHeldBy, NewSession,
     OpenPermit, OpenRefunds, Page, PaidTwice, Payment, PaymentBooks, PaymentStatus, Payout,
     PayoutAttempt, PayoutAuthorityNow, PayoutEffect, PayoutFence, PayoutPreparation, PayoutStatus,
-    PayoutsToHandle, Period, Posted, PreparedOutcome, QuoteDiscard, RECONCILIATION_UNREAD, Reason,
-    ReceivedFilter, ReceivedPayment, ReconcileEvery, ReconcileSchedule, Reconciliation,
-    RecordedChange, Refund, RefundAsked, RefundAttempt, RefundControlChange, RefundControls,
-    RefundDispatch, RefundLedgerAnswer, RefundLineNow, RefundPolicy, RefundStatus, RefundVoiding,
-    Refusal, RequestId, SESSION_RANDOM_BYTES, Sales, ScheduleChange, SessionId, SettlementHold,
-    Statistics, StatisticsUnit, TimeZoneName, TransferCancel, UnpaidPayment, UnpaidReason,
-    mismatches, webhook::WebhookPolicy,
+    PayoutsToHandle, Period, Posted, PreparedOutcome, QuoteDiscard, RECONCILIATION_UNREAD,
+    REFUND_SENT_BEFORE_THE_TURN, Reason, ReceivedFilter, ReceivedPayment, ReconcileEvery,
+    ReconcileSchedule, Reconciliation, RecordedChange, Refund, RefundAsked, RefundAttempt,
+    RefundControlChange, RefundControls, RefundDispatch, RefundLedgerAnswer, RefundPolicy,
+    RefundStatus, RefundVoiding, Refusal, RequestId, SESSION_RANDOM_BYTES, Sales, ScheduleChange,
+    SessionId, SettlementHold, Statistics, StatisticsUnit, TimeZoneName, TransferCancel,
+    UnpaidPayment, UnpaidReason, mismatches, webhook::WebhookPolicy,
 };
 
 const LEDGER_NOT_READ: &str = "LEDGER_NOT_READ";
@@ -739,7 +739,7 @@ pub trait Refunds {
         id: i64,
     ) -> impl Future<Output = Result<RefundAttempt, StoreFailed>> + Send;
 
-    fn refund_line(&self) -> impl Future<Output = Result<RefundLineNow, StoreFailed>> + Send;
+    fn refunds_sent_before(&self) -> impl Future<Output = Result<Vec<i64>, StoreFailed>> + Send;
 
     fn conclude_refund(
         &self,
@@ -1708,8 +1708,8 @@ where
         }
     }
 
-    pub async fn refund_line(&self) -> Result<RefundLineNow, StoreFailed> {
-        self.store.refund_line().await
+    pub async fn refunds_sent_before(&self) -> Result<Vec<i64>, StoreFailed> {
+        self.store.refunds_sent_before().await
     }
 
     pub async fn open_refunds(&self) -> Result<OpenRefunds, StoreFailed> {
@@ -1760,15 +1760,14 @@ where
                 );
                 return Ok(AskedAbout::Sent(*left));
             }
-            RefundAttempt::Withheld(held, left) => {
+            RefundAttempt::SentBeforeTheTurn(held) => {
                 error!(
                     refund_id = held.id,
                     payment_id = held.payment_id,
-                    left = left.as_str(),
-                    "Refund {} of payment {} is not sent to the ledger: {}, so it stays REQUESTED and a person looks",
+                    left = REFUND_SENT_BEFORE_THE_TURN,
+                    "Refund {} of payment {} is not sent to the ledger: {REFUND_SENT_BEFORE_THE_TURN}, so it stays REQUESTED and a person looks",
                     held.id,
-                    held.payment_id,
-                    left.as_str()
+                    held.payment_id
                 );
                 return Ok(AskedAbout::Withheld(*held));
             }
@@ -2674,7 +2673,7 @@ where
             error!(
                 authority = now.state.as_str(),
                 left,
-                "The database of this service holds payouts or stops of before the handover, for {left}, so nothing new of a payout starts here and the stops of payout_stop are not followed. This service does not start again on it until 0.21.0 ended the handover"
+                "The database of this service holds payouts of before the handover, for {left}, so nothing new of a payout starts here. This service does not start again on it until 0.21.0 ended the handover"
             );
         }
         if !now.awaits_its_first_control() {

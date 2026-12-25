@@ -176,7 +176,7 @@ async fn the_payout_stops_of_merchants_are_the_open_blocks_of_one_merchant_and_p
         .unwrap()
         .iter()
         .map(|stop| {
-            assert_eq!(stop["authority"], "MONEY", "{stop}");
+            assert_eq!(stop.get("authority"), None, "{stop}");
             assert_eq!(stop["stopId"], Value::Null, "{stop}");
             assert!(stop["blockId"].is_i64(), "{stop}");
             stop["merchantId"].as_str().unwrap()

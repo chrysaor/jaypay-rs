@@ -29,7 +29,6 @@ use super::{
     flow::Flow,
     history::{self, Known, Listed},
     money::{MoneyService, Used},
-    retirement::Retirement,
     staff_routes::{self, Staff},
     top_up::{Begun, Failure, StartError, TopUp, TopUpOrder},
 };
@@ -48,7 +47,6 @@ pub struct TopUps {
     pub flow: Flow,
     pub steps: Option<Wake>,
     pub banking: BankingService,
-    pub retirement: Retirement,
     pub money: MoneyService,
 }
 
@@ -484,17 +482,6 @@ async fn started_from_the_registered_account(
 }
 
 async fn free_to_start(top_ups: &TopUps, request_id: &str) -> Result<bool, Refused> {
-    if let Err(failure) = top_ups.retirement.confirmed().await {
-        if failure.needs_a_person() {
-            error!(request_id, %failure, "wallet-service starts no top-up until a person settles the retirement of the top-ups money-service started");
-        } else {
-            warn!(request_id, %failure, "The retirement of the top-ups money-service started was not confirmed, so the top-up was not started");
-        }
-        return Err(not_confirmed(
-            "OLD_TOP_UP_NOT_CONFIRMED",
-            "Whether the top-ups money-service started are retired could not be confirmed, so nothing changed. Send the same request again.",
-        ));
-    }
     match top_ups.money.used(request_id).await {
         Ok(Used::ByNothing | Used::ByATopUpOfWalletService) => Ok(true),
         Ok(Used::ByAnotherFlow) => Ok(false),

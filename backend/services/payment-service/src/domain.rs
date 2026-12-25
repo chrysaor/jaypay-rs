@@ -1602,31 +1602,12 @@ pub struct RefundDispatch {
 pub enum RefundAttempt {
     Begun(RefundDispatch),
     NotRequested(Box<Refund>),
-    Withheld(Box<Refund>, LeftBeforeTheTurn),
+    SentBeforeTheTurn(Box<Refund>),
 }
 
 pub const REFUNDS_SENT_BEFORE_LISTED: i64 = 20;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RefundLineNow {
-    pub by_the_ledger: bool,
-    pub open_sent_before: Vec<i64>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LeftBeforeTheTurn {
-    NotTurned,
-    RefundSentBefore,
-}
-
-impl LeftBeforeTheTurn {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::NotTurned => "REFUND_LINE_NOT_TURNED",
-            Self::RefundSentBefore => "REFUND_SENT_BEFORE_THE_TURN",
-        }
-    }
-}
+pub const REFUND_SENT_BEFORE_THE_TURN: &str = "REFUND_SENT_BEFORE_THE_TURN";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RefundLedgerAnswer {

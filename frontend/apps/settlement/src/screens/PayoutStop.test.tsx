@@ -11,7 +11,6 @@ const merchantStopsRoute = 'GET /api/payment/settlement/payout-stop/merchants?si
 const liftRoute = 'POST /api/payment/settlement/payout-stop/lift'
 
 const merchantStop = {
-  authority: 'MONEY',
   blockId: 4,
   stopId: null,
   stopped: true,
@@ -30,23 +29,23 @@ const merchantStop = {
 }
 
 describe('the payout stop', () => {
-  test.each(['UNKNOWN', 'LEGACY', 'CUTOVER'])('offers no action for authority %s', async (authority) => {
+  test('offers no action when the answer cannot be read', async () => {
     const received = fakeRoutes({
       ...signedInAs(),
-      [stopRoute]: { body: { ...running, authority } },
+      [stopRoute]: { body: { ...running, newPayoutsStart: 'UNKNOWN' } },
       [merchantStopsRoute]: { body: { stops: [merchantStop], nextBefore: null } },
     })
     renderApp('/payout-stop')
 
-    expect(await screen.findByRole('alert')).toHaveTextContent(/authority/)
+    expect(await screen.findByRole('alert')).toHaveTextContent(/newPayoutsStart/)
     expect(screen.queryAllByRole('button', { name: /^(Lift|Stop)/ })).toHaveLength(0)
     expect(received.some((request) => request.url.includes('/payout-stop/merchants'))).toBe(false)
   })
 
-  test('reads an answer without authority and offers its actions', async () => {
+  test('reads an answer and offers its actions', async () => {
     fakeRoutes({
       ...signedInAs('settlement-manager', ['finance']),
-      [stopRoute]: { body: { ...running, authority: undefined } },
+      [stopRoute]: { body: running },
       [merchantStopsRoute]: { body: { stops: [], nextBefore: null } },
     })
     renderApp('/payout-stop')
@@ -243,7 +242,6 @@ const underMoney = {
 }
 
 const commanded = {
-  authority: 'MONEY',
   commandKey: 'kept',
   outcome: 'LIFTED',
   stopped: false,
@@ -319,7 +317,7 @@ describe('the payout control of money-service', () => {
     })
   })
 
-  test('an unanswered command keeps its key through a network failure and an unknown authority', async () => {
+  test('an unanswered command keeps its key through a network failure and an answer that cannot be read', async () => {
     const valid = { body: { ...underMoney, stopped: false, cause: null, blockId: null, newPayoutsStart: true, control: { ...control, blocks: [] } } }
     const routes: Record<string, Reply> = {
       ...signedInAs('settlement-manager', ['finance']),
@@ -342,9 +340,9 @@ describe('the payout control of money-service', () => {
     expect(await screen.findByText('Could not reach the server.')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Send the same command again' })).not.toBeInTheDocument()
 
-    routes[stopRoute] = { body: { ...valid.body, authority: 'UNKNOWN' } }
+    routes[stopRoute] = { body: { ...valid.body, newPayoutsStart: 'UNKNOWN' } }
     window.dispatchEvent(new Event('visibilitychange'))
-    expect(await screen.findByText(/authority/)).toBeInTheDocument()
+    expect(await screen.findByText(/newPayoutsStart/)).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Send the same command again' })).not.toBeInTheDocument()
 
     routes[stopRoute] = valid

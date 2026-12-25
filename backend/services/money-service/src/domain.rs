@@ -1,6 +1,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
-    time::{Duration, SystemTime},
+    time::Duration,
 };
 
 pub mod cash_day;
@@ -34,20 +34,6 @@ const HELD_PREFIX: &str = "held:";
 const RELEASED_PREFIX: &str = "released:";
 const RELEASED_BEFORE_SUFFIX: &str = "-released";
 const HELD_BEFORE_SUFFIX: &str = "-held";
-
-pub const KEY_PREFIXES_OF_THE_LEDGER: [&str; 11] = [
-    "opening:",
-    "adjustment:",
-    "direct-top-up-settlement:",
-    "hold:",
-    PAYOUT_PREFIX,
-    CONFIRMED_PREFIX,
-    NOT_PAID_PREFIX,
-    RECOVERED_PREFIX,
-    REFUND_PREFIX,
-    HELD_PREFIX,
-    RELEASED_PREFIX,
-];
 
 pub fn well_formed_request_id(value: &str) -> bool {
     (1..=LONGEST_REQUEST_ID).contains(&value.len())
@@ -1725,17 +1711,6 @@ pub struct ReviewAction {
     pub outcome: &'static str,
     pub reason: Reason,
     pub subject: Option<String>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct OldTopUp {
-    pub request_id: String,
-    pub membership_id: String,
-    pub amount: i64,
-    pub status: ChangeStatus,
-    pub requested_at: SystemTime,
-    pub running: bool,
-    pub in_review: bool,
 }
 
 pub const BANK_BALANCE_REASON_CODE: &str = "BANK_BALANCE";

@@ -487,12 +487,9 @@ struct ChangeList<'a> {
     next_before: Option<i64>,
 }
 
-const HELD_BY_MONEY: &str = "MONEY";
-
 #[derive(Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct PayoutStopDetail<'a> {
-    authority: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     block_id: Option<i64>,
     stop_id: Option<i64>,
@@ -514,7 +511,6 @@ struct PayoutStopDetail<'a> {
 impl<'a> PayoutStopDetail<'a> {
     fn of_a_block(block: &'a ControlBlock) -> Self {
         Self {
-            authority: HELD_BY_MONEY,
             block_id: Some(block.block_id),
             stopped: true,
             reason: block.reason.as_deref(),
@@ -545,7 +541,6 @@ impl<'a> PayoutStopDetail<'a> {
         match of_all(true).or_else(|| of_all(false)) {
             Some(block) => Self::of_a_block(block),
             None => Self {
-                authority: HELD_BY_MONEY,
                 stopped: control.is_none(),
                 ..Self::default()
             },
@@ -631,7 +626,6 @@ struct PayoutStopNow<'a> {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct CommandedDetail<'a> {
-    authority: &'static str,
     command_key: &'a str,
     outcome: &'a str,
     stopped: bool,
@@ -645,7 +639,6 @@ struct CommandedDetail<'a> {
 
 fn commanded(receipt: &ControlReceipt) -> Response {
     Json(CommandedDetail {
-        authority: HELD_BY_MONEY,
         command_key: &receipt.command_key,
         outcome: &receipt.outcome,
         stopped: receipt.outcome == "OPENED",

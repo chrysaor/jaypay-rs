@@ -1153,7 +1153,7 @@ impl Reviews {
                 None
             }
         };
-        let started = match within(self.money.one(request_id)).await {
+        let started = match within(self.money.started(request_id)).await {
             Ok(started) => Some(started),
             Err(failure) => {
                 warn!(request_id, %failure, "money-service did not answer about a top-up a person looks into");
@@ -1305,7 +1305,7 @@ impl Reviews {
                 return Err("the bank has not settled the charge".to_owned());
             }
         };
-        let started = within(self.money.one(request_id))
+        let started = within(self.money.started(request_id))
             .await
             .map_err(|failure| format!("{failure:?}"))?;
         Ok(match started {

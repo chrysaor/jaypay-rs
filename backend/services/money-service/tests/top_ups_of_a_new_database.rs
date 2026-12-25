@@ -6,17 +6,11 @@ use std::{
 };
 
 use money_service::{
-    OLD_TOP_UP_WORK_AFTER_THE_RETIREMENT, OLD_TOP_UPS_NOT_RETIRED,
-    RETIREMENT_OF_THE_RELEASE_BEFORE,
-    adapter::persistence::{
-        APPROVAL_OF_AN_OLD_TOP_UP, DEADLINE_OF_AN_OLD_TOP_UP, NOTICE_OF_AN_OLD_TOP_UP,
-        SAGA_OF_AN_OLD_TOP_UP, STEPS_OF_AN_OLD_TOP_UP, legacy_top_up_work,
-    },
-    application::DRAIN_VERSION,
-    starts_after_the_old_top_ups,
+    OLD_TOP_UPS_NOT_RETIRED, RETIREMENT_OF_THE_RELEASE_BEFORE,
+    adapter::persistence::old_top_ups_are_retired, starts_after_the_old_top_ups,
 };
 use reqwest::StatusCode;
-use serde_json::{Value, json};
+use serde_json::json;
 use sqlx::{Connection, PgConnection, PgPool};
 use support::{
     Money, Postgres, change_body, new_request_id,
@@ -207,8 +201,7 @@ async fn born(connection: &mut PgConnection) -> bool {
 }
 
 async fn it_starts_on(pool: &PgPool) -> Result<(), String> {
-    let (drain, retired) = legacy_top_up_work(pool).await.unwrap();
-    starts_after_the_old_top_ups(drain, retired)
+    starts_after_the_old_top_ups(old_top_ups_are_retired(pool).await.unwrap())
 }
 
 fn names_the_retirement_of_the_release_before(refusal: &str) {
@@ -222,7 +215,7 @@ fn names_the_retirement_of_the_release_before(refusal: &str) {
     }
 }
 
-async fn left_as_it_is_and_not_started_on(money: &Money, what: &str, says: &str) {
+async fn left_as_it_is_and_not_started_on(money: &Money, what: &str) {
     let mut connection = owner(&money.postgres).await;
     let before = kept(&mut connection).await;
 
@@ -232,18 +225,7 @@ async fn left_as_it_is_and_not_started_on(money: &Money, what: &str, says: &str)
     assert!(!born(&mut connection).await, "{what}");
     let refusal = it_starts_on(money.database.pool()).await.unwrap_err();
     names_the_retirement_of_the_release_before(&refusal);
-    assert!(refusal.contains(says), "{what}: {refusal}");
     assert_eq!(kept(&mut connection).await, before, "{what}");
-}
-
-async fn old_top_ups_read_by_wallet_service(money: &Money) -> Value {
-    let request = money
-        .client()
-        .get(format!("{}/money/old-top-ups?size=1", money.service))
-        .header("x-jaypay-service", "wallet-service");
-    let (status, page) = money.send(request).await;
-    assert_eq!(status, StatusCode::OK, "{page}");
-    page
 }
 
 async fn credited_by_wallet_service(money: &Money, member: &str) -> String {
@@ -260,32 +242,13 @@ async fn credited_by_wallet_service(money: &Money, member: &str) -> String {
     id
 }
 
-#[test]
-fn the_migration_names_what_the_drain_counts_as_work_of_an_old_top_up() {
-    let quoted = |name: &str| format!("'{name}'");
-    for kind in STEPS_OF_AN_OLD_TOP_UP {
-        assert!(THE_MIGRATION.contains(&quoted(kind)), "{kind}");
-    }
-    for name in [
-        SAGA_OF_AN_OLD_TOP_UP,
-        NOTICE_OF_AN_OLD_TOP_UP,
-        DEADLINE_OF_AN_OLD_TOP_UP,
-        APPROVAL_OF_AN_OLD_TOP_UP,
-    ] {
-        assert!(THE_MIGRATION.contains(&quoted(name)), "{name}");
-    }
-    assert!(THE_MIGRATION.contains(&quoted(THE_DIGEST_OF_NO_NOTICE)));
-    assert!(THE_MIGRATION.contains(&format!("'version', {DRAIN_VERSION},")));
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn a_database_nobody_used_is_born_with_the_old_top_ups_retired() {
     let money = Money::start().await;
     let mut connection = owner(&money.postgres).await;
 
     assert!(born(&mut connection).await);
-    let (retirement_id, closed_by, drain_version, legacy, notices, set, evidence): (
-        uuid::Uuid,
+    let (closed_by, drain_version, legacy, notices, set, evidence): (
         String,
         i32,
         i64,
@@ -293,7 +256,7 @@ async fn a_database_nobody_used_is_born_with_the_old_top_ups_retired() {
         String,
         String,
     ) = sqlx::query_as(
-        "SELECT retirement.retirement_id, admission.closed_by, retirement.drain_version, retirement.legacy_top_ups, \
+        "SELECT admission.closed_by, retirement.drain_version, retirement.legacy_top_ups, \
            retirement.notices_expected, retirement.notice_set_digest, retirement.notice_evidence_digest \
          FROM top_up_retirement retirement, top_up_admission admission",
     )
@@ -301,7 +264,7 @@ async fn a_database_nobody_used_is_born_with_the_old_top_ups_retired() {
     .await
     .unwrap();
     assert_eq!(closed_by, "money-service");
-    assert_eq!(i64::from(drain_version), i64::from(DRAIN_VERSION));
+    assert_eq!(drain_version, 2);
     assert_eq!((legacy, notices), (0, 0));
     assert_eq!(
         (set.as_str(), evidence.as_str()),
@@ -309,16 +272,6 @@ async fn a_database_nobody_used_is_born_with_the_old_top_ups_retired() {
     );
     assert_eq!(it_starts_on(money.database.pool()).await, Ok(()));
 
-    let page = old_top_ups_read_by_wallet_service(&money).await;
-    assert_eq!(page["startsTopUps"], false, "{page}");
-    assert_eq!(page["drain"]["drained"], true, "{page}");
-    assert_eq!(
-        page["drain"]["retirementId"],
-        retirement_id.to_string(),
-        "{page}"
-    );
-    assert_eq!(page["drain"]["legacyTopUps"], 0, "{page}");
-    assert_eq!(page["topUps"], json!([]), "{page}");
     let second = sqlx::query("INSERT INTO top_up_admission (the_only_row) VALUES (false)")
         .execute(money.owner.pool())
         .await;
@@ -396,12 +349,7 @@ async fn a_retirement_that_is_kept_beside_an_open_admission_is_left_as_it_is() {
 
     assert_eq!(kept(&mut connection).await, before);
     let pool = postgres.owner().await.pool().clone();
-    let refusal = it_starts_on(&pool).await.unwrap_err();
-    assert!(
-        refusal.contains(OLD_TOP_UP_WORK_AFTER_THE_RETIREMENT),
-        "{refusal}"
-    );
-    assert!(refusal.contains("starts_top_ups 1"), "{refusal}");
+    assert_eq!(it_starts_on(&pool).await, Ok(()));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -409,8 +357,7 @@ async fn a_database_whose_top_ups_were_closed_and_not_retired_is_left_to_the_per
  {
     let money = old_top_ups::closed_and_not_retired().await;
 
-    left_as_it_is_and_not_started_on(&money, "closed and not retired", "Left of them: no work")
-        .await;
+    left_as_it_is_and_not_started_on(&money, "closed and not retired").await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -420,7 +367,6 @@ async fn a_database_that_still_starts_top_ups_is_not_started_on() {
     let refusal = it_starts_on(money.database.pool()).await.unwrap_err();
 
     names_the_retirement_of_the_release_before(&refusal);
-    assert!(refusal.contains("starts_top_ups 1"), "{refusal}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -431,7 +377,7 @@ async fn a_database_with_an_old_top_up_is_left_as_it_is_and_not_started_on_howev
         let member = money.member_with_balance(0).await;
         old_top_ups::left(&money, &member, 700, ended).await;
 
-        left_as_it_is_and_not_started_on(&money, ended.status(), "starts_top_ups 1").await;
+        left_as_it_is_and_not_started_on(&money, ended.status()).await;
     }
 }
 
@@ -443,7 +389,7 @@ async fn a_database_with_an_old_top_up_whose_saga_was_forgotten_is_left_as_it_is
         let member = money.member_with_balance(0).await;
         old_top_ups::forgotten(&money, &member, 700, ended).await;
 
-        left_as_it_is_and_not_started_on(&money, ended.status(), "starts_top_ups 1").await;
+        left_as_it_is_and_not_started_on(&money, ended.status()).await;
     }
 }
 
@@ -453,15 +399,15 @@ async fn a_database_with_a_top_up_that_still_runs_is_left_as_it_is_and_not_start
     let member = money.member_with_balance(0).await;
     old_top_ups::left(&money, &member, 700, Left::Running).await;
 
-    left_as_it_is_and_not_started_on(&money, "running", "running 1").await;
+    left_as_it_is_and_not_started_on(&money, "running").await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_unfinished_old_top_up_is_found_also_when_its_id_reads_as_one_of_a_remittance() {
-    for (left, says) in [
-        (Left::Running, "unsettled 1"),
-        (Left::RefundUnconfirmed, "in_review 1"),
-        (Left::ChargeRefusedButMoved, "in_review 1"),
+    for left in [
+        Left::Running,
+        Left::RefundUnconfirmed,
+        Left::ChargeRefusedButMoved,
     ] {
         let money = old_top_ups::never_retired().await;
         let member = money.member_with_balance(0).await;
@@ -469,7 +415,7 @@ async fn an_unfinished_old_top_up_is_found_also_when_its_id_reads_as_one_of_a_re
         old_top_ups::left_as(&money, &request_id, &member, 700, left).await;
         money.execute("DELETE FROM outlast_saga").await;
 
-        left_as_it_is_and_not_started_on(&money, left.status(), says).await;
+        left_as_it_is_and_not_started_on(&money, left.status()).await;
     }
 }
 
@@ -485,7 +431,7 @@ async fn money_still_held_for_an_ended_top_up_is_found_also_when_its_id_reads_as
         .execute("UPDATE wallet_change SET status = 'FAILED', review_needed_at = NULL WHERE status = 'ROLLBACK_UNCONFIRMED'")
         .await;
 
-    left_as_it_is_and_not_started_on(&money, "held", "held 1").await;
+    left_as_it_is_and_not_started_on(&money, "held").await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -503,38 +449,6 @@ async fn a_database_whose_old_top_ups_a_person_retired_keeps_that_retirement_and
 
     assert_eq!(kept(&mut connection).await, before);
     assert_eq!(it_starts_on(money.database.pool()).await, Ok(()));
-    let page = old_top_ups_read_by_wallet_service(&money).await;
-    assert_eq!(page["drain"]["drained"], true, "{page}");
-    assert_eq!(page["drain"]["legacyTopUps"], 3, "{page}");
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_retired_database_in_which_work_of_an_old_top_up_is_there_again_is_not_started_on() {
-    for (found_again, counted) in [
-        (Left::Running, "running 1"),
-        (Left::RefundUnconfirmed, "in_review 1"),
-        (Left::ChargeRefusedButMoved, "in_review 1"),
-    ] {
-        let money = Money::start().await;
-        let member = money.member_with_balance(0).await;
-        assert_eq!(it_starts_on(money.database.pool()).await, Ok(()));
-        old_top_ups::left(&money, &member, 700, found_again).await;
-        let mut connection = owner(&money.postgres).await;
-        let before = kept(&mut connection).await;
-
-        let refusal = it_starts_on(money.database.pool()).await.unwrap_err();
-
-        for said in [
-            OLD_TOP_UP_WORK_AFTER_THE_RETIREMENT,
-            counted,
-            "Nothing was changed",
-            RETIREMENT_OF_THE_RELEASE_BEFORE,
-        ] {
-            assert!(refusal.contains(said), "{said}: {refusal}");
-        }
-        assert!(!refusal.contains(OLD_TOP_UPS_NOT_RETIRED), "{refusal}");
-        assert_eq!(kept(&mut connection).await, before);
-    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

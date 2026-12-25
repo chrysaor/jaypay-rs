@@ -87,7 +87,7 @@ impl KeptActivation {
 
 const AUTHORITY: &str = "SELECT state, cutover_id, source::text AS source, source_digest, environment, \
      paused_at, paused_by, held_by, activation::text AS activation, \
-     EXISTS (SELECT 1 FROM payout_stop) OR EXISTS (SELECT 1 FROM payout_effect_permit) \
+     EXISTS (SELECT 1 FROM payout_effect_permit) \
        OR EXISTS (SELECT 1 FROM payout_authority_change) OR EXISTS (SELECT 1 FROM payout) \
        AS decided_a_payout \
      FROM payout_authority";

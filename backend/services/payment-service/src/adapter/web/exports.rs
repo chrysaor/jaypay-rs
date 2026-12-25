@@ -140,7 +140,6 @@ const MERCHANT_PAYOUT_STOPS: Export = Export {
         "liftReasonCode",
         "liftReason",
         "liftReference",
-        "authority",
         "blockId",
     ],
 };

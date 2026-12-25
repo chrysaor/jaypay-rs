@@ -126,7 +126,6 @@
   {
     "ask": "GET /settlement/payout-stop",
     "body": {
-      "authority": "MONEY",
       "blockId": 1,
       "cause": "LEDGER_DOES_NOT_RECONCILE",
       "control": {

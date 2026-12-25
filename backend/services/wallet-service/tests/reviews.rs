@@ -11,7 +11,7 @@ use std::{
 
 use axum::{
     Json, Router,
-    extract::{Path, Query, State},
+    extract::{Path, State},
     http::StatusCode,
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -94,7 +94,7 @@ struct Script {
     refunds_asked: usize,
     inquiries: usize,
     ledger: HashMap<String, (String, i64)>,
-    money_service: HashMap<String, (&'static str, i64)>,
+    money_service: HashMap<String, (&'static str, &'static str, i64)>,
     credits: usize,
     releases: usize,
     lose_the_next_answer_of_the_ledger: bool,
@@ -146,11 +146,10 @@ async fn rollback(State(world): State<World>, Json(sent): Json<Value>) -> Respon
     }
 }
 
-async fn old_top_ups(
+async fn use_of_a_request_id(
     State(world): State<World>,
-    Query(asked): Query<HashMap<String, String>>,
+    Path(request_id): Path<String>,
 ) -> Json<Value> {
-    let request_id = asked.get("requestId").cloned().unwrap_or_default();
     let started = world
         .script
         .lock()
@@ -158,26 +157,15 @@ async fn old_top_ups(
         .money_service
         .get(&request_id)
         .copied();
-    let top_ups: Vec<Value> = started
-        .iter()
-        .map(|(status, amount)| {
-            json!({
-                "requestId": request_id,
-                "membershipId": "1",
-                "amount": amount,
-                "status": status,
-                "requestedAt": "2026-12-01T00:00:00Z",
-                "running": false,
-                "inReview": false,
-            })
-        })
-        .collect();
-    Json(json!({
-        "topUps": top_ups,
-        "next": null,
-        "startsTopUps": false,
-        "requestIdTaken": started.is_some(),
-    }))
+    Json(match started {
+        Some((used, status, amount)) => json!({
+            "requestId": request_id,
+            "use": used,
+            "amount": amount,
+            "status": status,
+        }),
+        None => json!({"requestId": request_id, "use": "NONE", "amount": null, "status": null}),
+    })
 }
 
 async fn ledger_top_up(State(world): State<World>, Path(request_id): Path<String>) -> Response {
@@ -282,7 +270,7 @@ impl Stack {
                 .route("/ledger/top-ups/{requestId}", get(ledger_top_up))
                 .route("/ledger/top-ups/{requestId}/{step}", post(ledger_step))
                 .route("/ledger/staff-alone-actions", post(alone))
-                .route("/money/old-top-ups", get(old_top_ups))
+                .route("/ledger/request-ids/{request_id}", get(use_of_a_request_id))
                 .with_state(world.clone()),
         )
         .await;
@@ -1173,11 +1161,12 @@ async fn a_top_up_the_ledger_refused_whose_charge_moved_and_that_the_ledger_keep
         let mut script = stack.script();
         script.money_service.insert(
             credited_by_money_service.clone(),
-            ("SUCCEEDED", AMOUNT + 700),
+            ("LEGACY_TOP_UP", "SUCCEEDED", AMOUNT + 700),
         );
-        script
-            .money_service
-            .insert(started_with_another_amount.clone(), ("FAILED", AMOUNT));
+        script.money_service.insert(
+            started_with_another_amount.clone(),
+            ("LEGACY_TOP_UP", "FAILED", AMOUNT),
+        );
     }
     stack.the_bank_moved(AMOUNT + 700);
 
@@ -1349,9 +1338,10 @@ async fn a_top_up_whose_owner_is_settled_is_not_asked_about_again() {
         script
             .charge_of
             .insert(refused_by_the_bank.clone(), Some(("REFUSED", None)));
-        script
-            .money_service
-            .insert(credited_by_money_service.clone(), ("SUCCEEDED", AMOUNT));
+        script.money_service.insert(
+            credited_by_money_service.clone(),
+            ("LEGACY_TOP_UP", "SUCCEEDED", AMOUNT),
+        );
     }
     assert_eq!(stack.looked_for_owners().await, LookedForOwners::default());
     assert_eq!(stack.inquiries(), 2);
@@ -1381,9 +1371,10 @@ async fn a_top_up_the_bank_has_no_transfer_of_or_that_money_service_still_runs_i
         script
             .charge_of
             .insert(no_transfer.clone(), Some(("NO_TRANSFER", None)));
-        script
-            .money_service
-            .insert(run_by_money_service.clone(), ("PENDING", AMOUNT));
+        script.money_service.insert(
+            run_by_money_service.clone(),
+            ("LEGACY_TOP_UP", "PENDING", AMOUNT),
+        );
     }
     assert_eq!(stack.looked_for_owners().await, LookedForOwners::default());
     assert_eq!(stack.inquiries(), 2);
@@ -1401,10 +1392,61 @@ async fn a_top_up_the_bank_has_no_transfer_of_or_that_money_service_still_runs_i
     );
     assert_eq!(stack.inquiries(), 4);
 
+    stack.script().money_service.insert(
+        run_by_money_service.clone(),
+        ("LEGACY_TOP_UP", "FAILED", AMOUNT),
+    );
+    assert_eq!(
+        stack.looked_for_owners().await,
+        LookedForOwners {
+            found: 2,
+            not_checked: 0
+        }
+    );
+    stack.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_use_of_the_ledger_that_is_no_old_top_up_owns_nothing_and_one_it_does_not_settle_is_asked_again()
+ {
+    let stack = Stack::start().await;
+    let direct_credit = stack.refused_by_the_ledger().await;
+    let voided = stack.refused_by_the_ledger().await;
+    let not_settled = stack.refused_by_the_ledger().await;
+    stack.the_bank_moved(AMOUNT);
+    {
+        let mut script = stack.script();
+        for (request_id, used, status) in [
+            (&direct_credit, "OTHER_CHANGE", "SUCCEEDED"),
+            (&voided, "LEGACY_TOP_UP", "VOIDED"),
+            (&not_settled, "UNKNOWN", "SUCCEEDED"),
+        ] {
+            script
+                .money_service
+                .insert(request_id.clone(), (used, status, AMOUNT));
+        }
+    }
+
+    assert_eq!(
+        stack.looked_for_owners().await,
+        LookedForOwners {
+            found: 2,
+            not_checked: 1
+        }
+    );
+    for (request_id, moved) in [
+        (&direct_credit, json!(true)),
+        (&voided, json!(true)),
+        (&not_settled, Value::Null),
+    ] {
+        let (_, found) = stack.get(&format!("/wallet/reviews/{request_id}")).await;
+        assert_eq!(found["movedWithoutAnOwner"], moved, "{found}");
+    }
+
     stack
         .script()
         .money_service
-        .insert(run_by_money_service.clone(), ("FAILED", AMOUNT));
+        .insert(not_settled, ("LEGACY_TOP_UP", "SUCCEEDED", AMOUNT));
     assert_eq!(
         stack.looked_for_owners().await,
         LookedForOwners {
@@ -1470,10 +1512,10 @@ async fn a_top_up_without_an_owner_that_the_ledger_or_money_service_takes_later_
     stack.on_the_ledger(&taken_by_the_ledger, "PENDING", AMOUNT);
     assert_eq!(stack.looked_for_owners().await.found, 1);
 
-    stack
-        .script()
-        .money_service
-        .insert(taken_by_money_service, ("SUCCEEDED", AMOUNT));
+    stack.script().money_service.insert(
+        taken_by_money_service,
+        ("LEGACY_TOP_UP", "SUCCEEDED", AMOUNT),
+    );
     assert_eq!(stack.looked_for_owners().await, LookedForOwners::default());
     let asked = stack.inquiries();
     assert_eq!(stack.looked_for_owners().await, LookedForOwners::default());
