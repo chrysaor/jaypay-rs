@@ -22,11 +22,11 @@ flowchart LR
 | Pull request | `ci.yml`이 gate의 모든 단계를, `security.yml`이 보안 job들을 검사 하나 뒤에서 실행하고, `pull-request-labels.yml`이 바뀐 파일에 따라 `schema`, `contract`, `workload`, `gate` 라벨을 붙임 | 깨진 코드, 취약한 의존성, 커밋된 비밀 값 |
 | `main`에 push | `smoke.yml`이 모든 이미지를 빌드하고 Compose로 스택을 띄워 시나리오를 실행 | 따로는 통과하고 함께는 실패하는 조합 |
 | `release/**`에 push | `release.yml`이 두 플랫폼을 병렬로 빌드하고 스캔합니다. amd64 이미지로 smoke 시험을 실행하고 별도의 게시 작업이 이미지 아카이브를 검증합니다. 같은 푸시의 CI와 Security가 통과해야 후보를 게시합니다 | 검사하지 않은 이미지 |
-| 태그 `vX.Y.Z` | 후보의 digest에 버전 이름을 붙일 뿐 빌드하지 않음. 릴리스 브랜치의 끝이 아니거나 후보가 없으면 실패 | 검사한 것과 다른 릴리스 |
+| 태그 `vX.Y.Z` | 후보의 digest에 버전 이름을 붙일 뿐 빌드하지 않음. 릴리스 브랜치의 끝이 아니거나, 태그 메시지가 그 후보의 digest 목록을 가리키지 않으면 실패 | 검사한 것과 다른 릴리스 |
 | 매일 | `images.yml`이 `main`이나 최신 릴리스가 쓰는 외부 이미지와 최신 릴리스 이미지를 스캔하고, 열린 알림의 요약이 채널로 감 | 릴리스 뒤에 공개된 취약점 |
 
 - **브랜치**: 장기 브랜치는 `main` 하나이고, 모든 변경은 pull request로 들어옵니다. 릴리스 브랜치는 `main`에서 잘라 내고, 백포트만 받으며, 다시 머지하지 않습니다. 태그는 소유자의 확인을 기다립니다. 절차는 [Release Flow](../../runbooks/release-flow.md)에 있습니다.
-- **배포**: Argo CD가 환경 저장소를 읽어 스스로 맞추고, 사라진 것은 지우고, 달라진 것은 되돌립니다. 배포는 환경 저장소의 pull request 하나이고, 차트 버전과 workload마다의 digest를 고정합니다. `make deploy-dev`가 후보에서 그 내용을 써 주고, `make promote-prod`는 `dev`가 실행 중인 것을 복사합니다.
+- **배포**: Argo CD가 환경 저장소를 읽어 스스로 맞추고, 사라진 것은 지우고, 달라진 것은 되돌립니다. 배포는 환경 저장소의 pull request 하나이고, 차트 버전과 workload마다의 digest를 고정합니다. `make deploy-dev`가 후보에서 그 내용을 써 주고, `make promote-prod`는 그 버전이 정식으로 나온 뒤에 `dev`가 실행 중인 것을 복사합니다.
 - **릴리스 되돌리기**: 그 pull request를 revert합니다. 스키마는 되돌리지 않습니다. 이전 릴리스가 새 스키마에서 돌아야 하는 이유입니다.
 - **환경**: [로컬 kind 클러스터](../../../deploy/README.md#local-cluster)는 `platform`과 함께 작업 폴더의 `local` 또는 환경 저장소의 `dev` 중 하나를 실행합니다. AWS용 구성도 `dev`를 사용합니다. kind에서는 `staging`과 `prod`를 실행하지 않습니다.
 
@@ -36,7 +36,7 @@ flowchart LR
 | --- | --- | --- |
 | CI와 개발자 컴퓨터가 같은 gate를 실행한다 | Implemented | `ci.yml`이 모든 단계로 `make verify`를 부르고, 개발자 컴퓨터는 같은 target을 영향받는 crate의 백엔드 테스트로 실행합니다 |
 | gate가 잡는다고 한 것을 실제로 잡는다 | Verified | `make verify-selftest`가 검사마다 결함을 심어 보고, 검사가 바뀔 수 있을 때 CI가 이를 실행합니다. [0105](../../decisions/archive/0.16.0/0105-ci-runs-the-self-test-when-the-checks-can-change-and-the-backend-tests-in-three-jobs.md) |
-| 릴리스는 검사를 거친 그 후보다 | Implemented | `scripts/release/release_candidate.py`와 그 테스트. workflow 자체는 릴리스 브랜치에서만 돌아서, 고친 내용은 다음 릴리스 때 처음 실행됩니다 |
+| 릴리스는 검사를 거친 그 후보다 | Implemented | `scripts/release/release_publication.py`와 그 테스트. 릴리스에는 태그가 가리킨 digest 목록이 붙습니다. [0247](../../decisions/0247-a-release-is-the-list-of-digests-its-tag-names.md). workflow 자체는 릴리스 브랜치에서만 돌아서, 고친 내용은 다음 릴리스 때 처음 실행됩니다 |
 | 이미지가 자신을 빌드한 workflow와 commit을 밝힌다 | Implemented | 이미지마다 증명이 붙습니다. 증명 없는 후보는 태그가, 증명 없는 digest는 `make deploy-dev`와 `make promote-prod`가 거절합니다. [0133](../../decisions/archive/0.19.0/0133-an-image-carries-its-provenance-and-two-sboms-and-a-tag-checks-the-provenance.md). 첫 실행은 0.19.0의 후보입니다 |
 | 이미지가 안에 든 것의 목록을 갖고 있다 | Implemented | 플랫폼마다 목록 두 가지(CycloneDX와 SPDX)를 digest에 증명으로 붙입니다. [0133](../../decisions/archive/0.19.0/0133-an-image-carries-its-provenance-and-two-sboms-and-a-tag-checks-the-provenance.md). 첫 실행은 0.19.0의 후보입니다 |
 | 유효한 증명이 없는 이미지를 클러스터가 거절한다 | Implemented | AWS의 환경에서는 Kyverno가 거절하고 로컬 클러스터에서는 경고합니다. [0154](../../decisions/archive/0.20.0/0154-kyverno-checks-the-provenance-of-the-images-of-this-repository-at-admission.md). AWS에서는 아직 돌지 않았습니다 |
@@ -71,6 +71,7 @@ flowchart LR
 | 0.24.0 (unreleased) | 같은 푸시의 검증 결과를 사용하고 스캔한 amd64 이미지로 smoke 시험을 실행합니다 | [0188](../../decisions/0188-release-candidates-use-the-gate-of-the-same-push.md) |
 | 0.21.0 | money-service의 마이그레이션이 Deployment보다 먼저 Job에서 실행됨 | [0196](../../decisions/archive/0.21.0/0196-money-service-migrates-in-a-job-before-it-starts-and-refuses-to-start-with-too-much.md) |
 | 0.23.0 (unreleased) | 장기 브랜치는 `main` 하나이고, 릴리스는 자기 브랜치의 끝에 태그를 붙임 | [0246](../../decisions/0246-release-flow-with-one-main-branch.md) |
+| 0.23.0 (unreleased) | 릴리스에 digest 목록을 붙이고, `prod`는 잠긴 릴리스만 받음 | [0247](../../decisions/0247-a-release-is-the-list-of-digests-its-tag-names.md) |
 
 ## 다음 단계
 

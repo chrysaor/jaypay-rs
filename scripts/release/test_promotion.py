@@ -34,7 +34,8 @@ if sys.argv[1:3] == ["attestation", "verify"]:
 if sys.argv[1:2] != ["api"] or sys.argv[2] not in responses:
     print(f"gh: HTTP 404: {sys.argv[1:]}", file=sys.stderr)
     sys.exit(1)
-print(json.dumps(responses[sys.argv[2]]))
+answer = responses[sys.argv[2]]
+print(answer if isinstance(answer, str) else json.dumps(answer))
 """
 
 
@@ -152,6 +153,7 @@ class Promotion(unittest.TestCase):
                 ]},
             f"repos/{REPOSITORY}/actions/runs/7/jobs?per_page=100": {"jobs": passing_jobs()},
         }
+        self.release(self.manifest())
         self.environments = self.work / "environments"
         for env in ("dev", "prod"):
             self.write(f"{env}/charts.yaml", f"chartRevision: {OLD_CHARTS}\n")
@@ -164,6 +166,23 @@ class Promotion(unittest.TestCase):
             for chart, names in WORKLOADS.items():
                 for name in names:
                     self.write(f"{env}/{chart}/{name}.yaml", "replicas: 1\n")
+
+    def manifest(self):
+        return {
+            "version": "0.9.0", "commit": COMMIT, "run": 7, "attempt": 2,
+            "images": [{"name": name, "digest": self.digest(name),
+                        "platforms": {entry["platform"]["architecture"]: entry["digest"]
+                                      for entry in json.loads(image_list(name, CANDIDATE))["manifests"]
+                                      if entry["platform"]["os"] == "linux"}}
+                       for name in sum(WORKLOADS.values(), [])],
+            "charts": [{"name": chart, "digest": digest_of(chart_manifest(chart, CANDIDATE))}
+                       for chart in (*WORKLOADS, "admission-policy")],
+        }
+
+    def release(self, manifest, **changes):
+        self.responses[f"repos/{REPOSITORY}/releases/tags/v0.9.0"] = {
+            "draft": False, "immutable": True, "assets": [{"id": 3, "name": "release-manifest.json"}], **changes}
+        self.responses[f"repos/{REPOSITORY}/releases/assets/3"] = json.dumps(manifest)
 
     def write(self, path, content):
         target = self.environments / path
@@ -415,6 +434,55 @@ class Promotion(unittest.TestCase):
         self.assertEqual(self.read("prod/admission-policy.yaml"), REFUSAL)
         self.assertIn(f"{RUN_URL}/job/2#step:9:1", body)
         self.assertNotIn("Not checked", body)
+
+    def refused_promotion(self):
+        self.deploy()
+        before = self.snapshot()
+        (self.work / "body.md").unlink(missing_ok=True)
+
+        result, body = self.promote()
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("v0.9.0", result.stderr)
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(body, "")
+        return result.stderr
+
+    def test_promote_of_a_candidate_that_was_not_released_changes_no_file(self):
+        del self.responses[f"repos/{REPOSITORY}/releases/tags/v0.9.0"]
+
+        self.refused_promotion()
+
+    def test_promote_of_a_release_that_can_still_change_changes_no_file(self):
+        for changes in ({"draft": True}, {"immutable": False}, {"assets": []}):
+            with self.subTest(changes=changes):
+                self.release(self.manifest(), **changes)
+
+                self.refused_promotion()
+
+    def test_promote_of_an_image_or_a_chart_that_was_not_released_changes_no_file(self):
+        for kind, name in (("images", "second-service"), ("charts", "admission-policy")):
+            with self.subTest(kind=kind):
+                manifest = self.manifest()
+                next(entry for entry in manifest[kind] if entry["name"] == name)["digest"] = "sha256:" + "e" * 64
+                self.release(manifest)
+
+                self.assertIn(name, self.refused_promotion())
+
+    def test_promote_of_charts_from_another_commit_than_the_release_changes_no_file(self):
+        self.deploy("--chart-revision", "2" * 40)
+        before = self.snapshot()
+
+        result, _ = self.promote()
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("2" * 40, result.stderr)
+        self.assertEqual(self.snapshot(), before)
+
+    def test_promote_of_a_version_that_was_released_from_another_commit_changes_no_file(self):
+        self.release({**self.manifest(), "commit": "f" * 40})
+
+        self.refused_promotion()
 
     def test_promote_names_a_tag_that_now_points_at_another_image_list(self):
         self.deploy()
