@@ -1,4 +1,4 @@
-# 0250. The pass over the payments judges their payouts, and a payout that started waits in a list
+# 0251. The pass over the payments judges their payouts, and a payout that started waits in a list
 
 ## Release
 
