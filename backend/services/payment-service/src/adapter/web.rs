@@ -2396,6 +2396,8 @@ struct ReceivedDetail<'a> {
     payment_status: &'static str,
     confirmation: Option<&'static str>,
     sweep_attempts: i32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    payout_returned: Option<bool>,
     unpaid_reason: Option<&'static str>,
     requested_at: String,
     approved_at: Option<String>,
@@ -2420,6 +2422,7 @@ impl<'a> ReceivedDetail<'a> {
                 .confirmation(review_after_attempts)
                 .map(Confirmation::as_str),
             sweep_attempts: payment.sweep_attempts,
+            payout_returned: received.payout_returned.then_some(true),
             unpaid_reason: received.unpaid.map(|reason| reason.as_str()),
             requested_at: instant(&payment.requested_at),
             approved_at: payment.approved_at.as_ref().map(instant),

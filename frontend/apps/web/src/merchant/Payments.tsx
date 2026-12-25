@@ -110,7 +110,7 @@ export function Payments() {
                 <th scope="col">Fee</th>
                 <th scope="col">Refunded</th>
                 <th scope="col">Status</th>
-                <th scope="col">Why not paid out</th>
+                <th scope="col">Payout details</th>
                 <th scope="col">Details</th>
               </tr>
             </thead>
@@ -126,7 +126,9 @@ export function Payments() {
                   <td>{formatWon(payment.fee)}</td>
                   <td>{formatWon(payment.refundedAmount)}</td>
                   <td>{payment.paymentStatus}</td>
-                  <td>{payment.unpaidReason ? wordsOf(merchantUnpaidReasons, payment.unpaidReason) : '-'}</td>
+                  <td>
+                    {payment.payoutReturned ? 'Payout returned' : payment.unpaidReason ? wordsOf(merchantUnpaidReasons, payment.unpaidReason) : '-'}
+                  </td>
                   <td>
                     <Link to={paymentPath(payment)} aria-label={`Open payment ${payment.publicId ?? String(payment.paymentId)}`}>
                       Open

@@ -7,6 +7,7 @@ What each fault is answered with, and the test that shows it. The sections below
 | Fault | Guarantee | Evidence | Covered |
 | --- | --- | --- | --- |
 | The first payout grant is delayed or lost | Only its original caller may book the stored destination. Repeats only inquire | `tests/payout_obligations/recovery_grant/dispatch.rs` of money-service and `tests/payout_preparation.rs` of payment-service | yes |
+| The ledger confirms or returns a prepared payout before payment reads the proof | One settlement survives a lost reply, a second instance, a switch change and a late return | `tests/payout_preparation.rs` and `tests/prepared_books.rs` of payment-service and `tests/payout_obligations/recovery_grant/receipt.rs` of money-service | yes |
 | A process dies between two writes or around a call to another service | The flow ends as it would have, with each move of money applied once | `tests/failpoints.rs` of money-service, remittance-service, payment-service and banking-service | yes |
 | Requests, repeats and background rounds arrive in any order | The balances, the ledger and the stand-in books agree after every case | `tests/orders_of_events.rs` of money-service, remittance-service and payment-service | yes |
 | The same request is sent again, also at the same moment | One row, one move of money, the first answer again | `tests/repeated_requests.rs` of money-service, `tests/first_request.rs` of remittance-service and payment-service, `tests/order_ids.rs` of payment-service | yes |
