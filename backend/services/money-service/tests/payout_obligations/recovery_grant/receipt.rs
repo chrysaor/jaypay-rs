@@ -45,6 +45,151 @@ async fn hold(money: &Money, address: SocketAddr, headers: &HeaderMap, body: &Va
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_full_return_receipt_reverses_the_original_net_once_across_ledger_instances() {
+    use money_service::payout_routes;
+
+    let money = enforcing().await;
+    let bank = money.postgres.banking_database().await;
+    let payout = bound(&money, offset_payout(&money, PRICE / 2).await).await;
+    limits(&money, &payout).await;
+    let account = register(&bank, &payout.merchant_id).await;
+    let key = format!("settlement-{}", payout.payment_id);
+    let original = attempt(&payout, account, &key);
+    let db = &money.database;
+    let (verifier, headers) = identity().await;
+    let seen = control(&money).await;
+    let request = prepared(&original);
+    let reserve = || grant(db, seen, &payout, &request, &verifier, &headers);
+    assert_eq!(reserve().await.unwrap(), Grant::GrantedNow);
+    let metrics = Metrics::default();
+    let direct = Guard::proven("money-service", &metrics, verifier.clone());
+    let first = serve(guard(payout_routes(db.clone(), true), direct.clone())).await;
+    let second = serve(guard(
+        payout_routes(money.postgres.database().await, true),
+        direct.clone(),
+    ))
+    .await;
+    let disabled = serve(payout_routes(db.clone(), false)).await;
+    let declared = serve(guard(
+        payout_routes(db.clone(), true),
+        Guard::declared("money-service", &metrics),
+    ))
+    .await;
+    let body = json!({
+        "paymentId": payout.payment_id, "merchantId": payout.merchant_id,
+        "accountId": account.to_string(), "attemptKey": key, "amount": original.amount,
+        "currency": "KRW", "transactionNumber": "71", "returnNumber": "72",
+        "outcome": "RETURNED"
+    });
+    let returned = async |address: SocketAddr, body: &Value| {
+        let response = money
+            .client()
+            .post(format!("http://{address}/ledger/payouts/returns"))
+            .headers(headers.clone())
+            .json(body)
+            .send()
+            .await
+            .unwrap();
+        let status = response.status();
+        if status == StatusCode::OK {
+            assert!(response.bytes().await.unwrap().is_empty());
+        }
+        status
+    };
+    assert_eq!(returned(disabled, &body).await, StatusCode::NOT_FOUND);
+    assert_eq!(returned(declared, &body).await, StatusCode::FORBIDDEN);
+    assert_eq!(returned(first, &body).await, StatusCode::CONFLICT);
+    let mut landed = body.clone();
+    landed.as_object_mut().unwrap().remove("returnNumber");
+    landed["outcome"] = json!("LANDED");
+    assert_eq!(send(&money, first, &headers, &landed).await, StatusCode::OK);
+    for (field, value) in [
+        ("returnNumber", json!("71")),
+        ("returnNumber", json!("072")),
+        ("returnNumber", json!(72)),
+        ("transactionNumber", json!("0")),
+        ("outcome", json!("LANDED")),
+        ("extra", json!(true)),
+    ] {
+        let mut wrong = body.clone();
+        wrong[field] = value;
+        assert_eq!(
+            returned(first, &wrong).await,
+            StatusCode::BAD_REQUEST,
+            "{field}"
+        );
+    }
+    for (field, value) in [
+        ("transactionNumber", json!("73")),
+        ("paymentId", json!(new_member())),
+        ("merchantId", json!(new_member())),
+        ("accountId", json!((account + 1).to_string())),
+        ("attemptKey", json!(new_member())),
+        ("amount", json!(original.amount - 1)),
+        ("amount", json!(payout.owed)),
+    ] {
+        let mut wrong = body.clone();
+        wrong[field] = value;
+        assert_eq!(
+            returned(first, &wrong).await,
+            StatusCode::CONFLICT,
+            "{field}"
+        );
+    }
+    let count =
+        || sqlx::query_scalar::<_, i64>("SELECT count(*) FROM payout_return").fetch_one(db.pool());
+    assert_eq!(count().await.unwrap(), 0);
+    let (one, two) = overlap(
+        &money,
+        (
+            "LOCK TABLE payout_return IN SHARE MODE",
+            "INSERT INTO payout_return",
+        ),
+        BUDGET_LOCK,
+        returned(first, &body),
+        returned(second, &body),
+    )
+    .await;
+    assert_eq!((one, two), (StatusCode::OK, StatusCode::OK));
+    let restarted = serve(guard(
+        payout_routes(money.postgres.database().await, true),
+        direct,
+    ))
+    .await;
+    assert_eq!(returned(restarted, &body).await, StatusCode::OK);
+    for (field, value) in [
+        ("returnNumber", json!("73")),
+        ("transactionNumber", json!("73")),
+        ("amount", json!(original.amount - 1)),
+        ("accountId", json!((account + 1).to_string())),
+    ] {
+        let mut wrong = body.clone();
+        wrong[field] = value;
+        assert_eq!(
+            returned(restarted, &wrong).await,
+            StatusCode::CONFLICT,
+            "{field}"
+        );
+    }
+    assert_eq!(count().await.unwrap(), 1);
+    let lines: Vec<(String, i64)> = sqlx::query_as(
+        "SELECT account_type, amount FROM ledger_line WHERE entry_key = $1 ORDER BY account_type",
+    )
+    .bind(format!("returned:{}", payout.entry_key))
+    .fetch_all(db.pool())
+    .await
+    .unwrap();
+    assert_eq!(
+        lines,
+        [
+            ("BANK".into(), original.amount),
+            ("BANK_TRANSFER_CLEARING".into(), -original.amount)
+        ]
+    );
+    assert_eq!(reserve().await.unwrap(), Grant::InquireOnly);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn only_the_proven_bank_can_hold_an_exact_reservation_before_a_receipt() {
     let money = enforcing().await;
     let bank = money.postgres.banking_database().await;

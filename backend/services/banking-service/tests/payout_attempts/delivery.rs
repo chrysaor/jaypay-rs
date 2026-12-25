@@ -583,3 +583,82 @@ async fn a_hold_waiting_for_a_receiver_does_not_block_another_movement() {
     assert_eq!(incoming.try_recv().unwrap()["attemptKey"], key);
     assert!(!delivery.deliver_once().await.unwrap());
 }
+
+async fn linked_return(db: &Database, key: &str, amount: i64) -> i64 {
+    sqlx::query_scalar(
+        "WITH receipt AS (
+           INSERT INTO pretend_bank_received_transfer
+             (request_id, bank_decision, money_moved, amount, from_account, to_account)
+           SELECT $2, 'ACCEPTED', true, $3, to_account, from_account
+           FROM pretend_bank_received_transfer WHERE request_id = $1 RETURNING transaction_number
+         ) INSERT INTO pretend_bank_return (original_number, return_number)
+         SELECT o.transaction_number, receipt.transaction_number
+         FROM pretend_bank_received_transfer o, receipt WHERE o.request_id = $1
+         RETURNING return_number",
+    )
+    .bind(key)
+    .bind(new_request_id())
+    .bind(amount)
+    .fetch_one(db.pool())
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn a_linked_return_is_delivered_only_after_confirmation_and_retries_the_same_proof() {
+    let (banking, key, mut receipt) = ready().await;
+    let db = &banking.database;
+    let number = linked_return(db, &key, 5000).await;
+    let (base, mut movements) = ledger(StatusCode::OK).await;
+    let sender = worker(db, base);
+    assert!(sender.deliver_once().await.unwrap());
+    assert_eq!(movements.try_recv().unwrap(), receipt);
+    assert!(!sender.deliver_once().await.unwrap());
+    receipt["returnNumber"] = number.to_string().into();
+    receipt["outcome"] = "RETURNED".into();
+    for code in [StatusCode::SERVICE_UNAVAILABLE, StatusCode::OK] {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let server = Router::new().route(
+            "/ledger/payouts/returns",
+            post(move |Json(body): Json<Value>| async move {
+                tx.send(body).unwrap();
+                code
+            }),
+        );
+        let peer = banking.postgres.database().await;
+        let delivery =
+            worker(&peer, support::url(support::serve(server).await)).with_simulated_returns(true);
+        expire(db).await;
+        assert!(delivery.deliver_once().await.unwrap());
+        assert_eq!(rx.try_recv().unwrap(), receipt);
+        assert!(!delivery.deliver_once().await.unwrap());
+    }
+    expire(db).await;
+    assert_eq!(status(db).await, "ACKNOWLEDGED");
+    let returned: String = sqlx::query_scalar(
+        "SELECT request_id FROM pretend_bank_received_transfer WHERE transaction_number = $1",
+    )
+    .bind(number)
+    .fetch_one(db.pool())
+    .await
+    .unwrap();
+    PretendBank::new(db.clone())
+        .correct_booking(&returned, Some(4999))
+        .await;
+    assert_eq!(status(db).await, "HELD");
+}
+
+#[tokio::test]
+async fn a_partial_linked_return_is_held_without_a_reversal() {
+    let (banking, key, _) = ready().await;
+    let db = &banking.database;
+    let (base, mut movements) = ledger(StatusCode::OK).await;
+    let sender = worker(db, base).with_simulated_returns(true);
+    assert!(sender.deliver_once().await.unwrap());
+    movements.try_recv().unwrap();
+    linked_return(db, &key, 4999).await;
+    expire(db).await;
+    assert!(sender.deliver_once().await.unwrap());
+    assert_eq!(status(db).await, "HELD");
+    assert!(movements.try_recv().is_err());
+}

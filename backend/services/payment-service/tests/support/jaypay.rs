@@ -51,6 +51,12 @@ pub struct Ledger {
     pub recorded_payouts: HashMap<String, Value>,
     pub recorded: Vec<String>,
     pub payout_records: Vec<String>,
+    pub payout_control: Option<(String, i64)>,
+    pub preparations: Vec<Value>,
+    pub preparation_status: Option<StatusCode>,
+    pub preparation_inquiries: Vec<Value>,
+    pub inquiry_status: Option<StatusCode>,
+    pub change_registration: Option<fn(&mut Value)>,
     pub confirmations_lost: HashSet<String>,
     pub confirmed_payouts: Vec<String>,
     pub claims: Vec<Value>,
@@ -312,6 +318,8 @@ impl JayPay {
             .route("/ledger/reconciliation", get(reconciliation))
             .route("/ledger/merchants", get(merchant_ledgers))
             .route("/banking/account/{member}", get(account))
+            .route("/banking/payouts/prepare", post(prepare))
+            .route("/banking/payouts/inquire", post(inquire_preparation))
             .route("/banking/firmbanking/request", post(firmbanking))
             .route("/banking/firmbanking/inquire", post(inquire))
             .route("/banking/firmbanking/void", post(void))
@@ -540,6 +548,10 @@ async fn record_payout(State(jaypay): State<JayPay>, body: Bytes) -> Response {
             "sent": owed - offset,
             "controlRevision": null,
         });
+        if let Some((incarnation, revision)) = &ledger.payout_control {
+            fact["controlIncarnation"] = json!(incarnation);
+            fact["controlRevision"] = json!(revision);
+        }
         if let Some(change) = ledger.change_payout_reply {
             change(&mut fact);
         }
@@ -781,12 +793,39 @@ async fn account(State(jaypay): State<JayPay>, Path(member): Path<String>) -> Re
         }
         let valid = !ledger.invalid_accounts.contains(&member);
         match ledger.accounts.get(&member) {
-            Some((bank, number)) => respond(
-                200,
-                json!({"registeredBankAccountId": "1", "membershipId": member, "bankName": bank, "bankAccountNumber": number, "linkedStatusIsValid": valid}).to_string(),
-            ),
+            Some((bank, number)) => {
+                let mut registration = json!({"registeredBankAccountId": "1", "membershipId": member, "bankName": bank, "bankAccountNumber": number, "linkedStatusIsValid": valid});
+                if let Some(change) = ledger.change_registration {
+                    change(&mut registration);
+                }
+                respond(200, registration.to_string())
+            }
             None => respond(404, ""),
         }
+    })
+}
+
+async fn prepare(State(jaypay): State<JayPay>, body: Bytes) -> Response {
+    let answer = jaypay.with(|ledger| {
+        ledger.preparations.push(read(&body));
+        ledger.preparation_status
+    });
+    match answer {
+        Some(status) if status.is_redirection() => {
+            (status, [("location", "/banking/payouts/inquire")]).into_response()
+        }
+        Some(status) => status.into_response(),
+        None => {
+            sleep(Duration::from_secs(3)).await;
+            StatusCode::ACCEPTED.into_response()
+        }
+    }
+}
+
+async fn inquire_preparation(State(jaypay): State<JayPay>, body: Bytes) -> StatusCode {
+    jaypay.with(|ledger| {
+        ledger.preparation_inquiries.push(read(&body));
+        ledger.inquiry_status.unwrap_or(StatusCode::ACCEPTED)
     })
 }
 

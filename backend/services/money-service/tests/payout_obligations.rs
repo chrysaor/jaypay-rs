@@ -175,6 +175,73 @@ async fn a_stop_committed_between_two_payouts_refuses_the_second_and_keeps_no_ob
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn the_payout_control_incarnation_is_original_and_only_for_the_proven_payment_service() {
+    use jaypay_common::{
+        metrics::Metrics,
+        service_identity::{Guard, PROOF_HEADER, guard},
+    };
+    let money = enforcing().await;
+    let paid = paid(&money).await;
+    let requested = binding(&paid);
+    let fully_offset = offset_payout(&money, PRICE).await;
+    let original = control(&money).await;
+    let (verifier, headers) =
+        grant_identity::identity_for("money-service", "payment-service").await;
+    let direct = Guard::proven("money-service", &Metrics::default(), verifier);
+    let routes = money_service::adapter::web::routes(money.ledger.clone());
+    let address = support::serve(guard(routes, direct)).await;
+    let post = |payout: &PayoutObligation| {
+        money.send_once(
+            money
+                .client()
+                .post(format!("http://{address}/ledger/payouts"))
+                .headers(headers.clone())
+                .json(&json!({
+                    "paymentId": payout.payment_id, "debitRequestId": payout.debit_request_id,
+                    "merchantId": payout.merchant_id, "amount": payout.owed, "offset": payout.offset,
+                })),
+        )
+    };
+    let (status, first) = post(&requested).await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    assert_eq!(first["recorded"], "NOW");
+    assert_eq!(
+        first["controlIncarnation"],
+        original.incarnation.to_string()
+    );
+    assert_eq!(first["controlRevision"], original.revision);
+
+    stop_every_payout(&money).await;
+    money
+        .execute("UPDATE payout_control SET incarnation = gen_random_uuid()")
+        .await;
+    let (status, again) = post(&requested).await;
+    assert_eq!(status, StatusCode::OK, "{again}");
+    assert_eq!(again["recorded"], "BEFORE");
+    assert_eq!(again["controlIncarnation"], first["controlIncarnation"]);
+    assert_eq!(again["controlRevision"], original.revision);
+
+    let (status, declared) = money
+        .send_once(payout_of(&money, &paid, PRICE).header(PROOF_HEADER, "PROVEN"))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{declared}");
+    assert!(declared.get("controlIncarnation").is_none());
+    assert_eq!(declared["controlRevision"], original.revision);
+
+    let (status, offset) = post(&fully_offset).await;
+    assert_eq!(status, StatusCode::OK, "{offset}");
+    assert_eq!(offset["sent"], 0);
+    assert!(offset.get("controlIncarnation").is_none());
+
+    money.execute("DELETE FROM payout_obligation").await;
+    let (status, legacy) = post(&requested).await;
+    assert_eq!(status, StatusCode::OK, "{legacy}");
+    assert_eq!(legacy["debitRequestId"], paid.debit);
+    assert!(legacy.get("controlIncarnation").is_none());
+    assert!(legacy["controlRevision"].is_null());
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_recorded_payout_asked_again_under_a_stop_is_answered_as_recorded_before() {
     let money = enforcing().await;
     let paid = paid(&money).await;

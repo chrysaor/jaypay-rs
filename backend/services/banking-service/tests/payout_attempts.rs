@@ -1,5 +1,7 @@
 #[path = "payout_attempts/remittance_caller.rs"]
 mod remittance_caller;
+#[path = "payout_attempts/simulation.rs"]
+mod simulation;
 mod support;
 
 use banking_service::adapter::bank_evidence::observe;

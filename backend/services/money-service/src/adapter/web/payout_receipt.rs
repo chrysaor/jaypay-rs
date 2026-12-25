@@ -34,6 +34,8 @@ struct Receipt {
     merchant_id: String,
     account_id: String,
     transaction_number: String,
+    #[serde(default)]
+    return_number: body::Sent<String>,
     attempt_key: String,
     amount: i64,
     currency: String,
@@ -46,8 +48,8 @@ fn positive(value: &str) -> Option<i64> {
 }
 
 impl Receipt {
-    fn movement(self) -> Option<ConfirmedMovement> {
-        if self.outcome != "LANDED"
+    fn movement(self, outcome: &str) -> Option<ConfirmedMovement> {
+        if self.outcome != outcome
             || self.currency != CURRENCY
             || self.amount <= 0
             || !well_formed_request_id(&self.attempt_key)
@@ -115,11 +117,32 @@ async fn receive(
     State(database): State<Database>,
     request: Request,
 ) -> Result<StatusCode, StatusCode> {
-    let movement = read::<Receipt>(request)
-        .await?
-        .movement()
+    let receipt = read::<Receipt>(request).await?;
+    if receipt.return_number.was_sent() {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let movement = receipt.movement("LANDED").ok_or(StatusCode::BAD_REQUEST)?;
+    Ok(response(record_movement(&database, &movement, None).await))
+}
+
+async fn returned(
+    State(database): State<Database>,
+    request: Request,
+) -> Result<StatusCode, StatusCode> {
+    let receipt = read::<Receipt>(request).await?;
+    let body::Sent::As(number) = &receipt.return_number else {
+        return Err(StatusCode::BAD_REQUEST);
+    };
+    let number = positive(number).ok_or(StatusCode::BAD_REQUEST)?;
+    let original = receipt
+        .movement("RETURNED")
         .ok_or(StatusCode::BAD_REQUEST)?;
-    Ok(response(record_movement(&database, &movement).await))
+    if number == original.transaction_number {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    Ok(response(
+        record_movement(&database, &original, Some(number)).await,
+    ))
 }
 
 async fn hold(
@@ -142,6 +165,7 @@ fn response(result: Result<bool, sqlx::Error>) -> StatusCode {
 pub fn dispatch_routes(database: Database) -> Router {
     Router::new()
         .route("/ledger/payouts/dispatch-grants", post(dispatch))
+        .route("/ledger/payouts/returns", post(returned))
         .with_state(database)
 }
 

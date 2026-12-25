@@ -4473,6 +4473,7 @@ pub struct PayoutObligation {
     pub owed: i64,
     pub offset: i64,
     pub entry_key: String,
+    pub control_incarnation: Option<uuid::Uuid>,
     pub control_revision: Option<i64>,
 }
 
@@ -4491,6 +4492,7 @@ impl PayoutObligation {
             owed,
             offset,
             entry_key: Entry::payout_key(payment_id),
+            control_incarnation: None,
             control_revision: None,
         }
     }
