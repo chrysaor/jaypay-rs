@@ -15,7 +15,7 @@ use uuid::Uuid;
 
 use crate::{
     adapter::payout_reservation::{
-        ConfirmedMovement, Prepared, record_evidence_hold, record_movement,
+        ConfirmedMovement, Prepared, payout_outcome, record_evidence_hold, record_movement,
     },
     domain::{CURRENCY, well_formed_request_id},
 };
@@ -98,11 +98,14 @@ impl Terms {
     }
 }
 
-async fn read<T: serde::de::DeserializeOwned>(request: Request) -> Result<T, StatusCode> {
+async fn read<T: serde::de::DeserializeOwned>(
+    request: Request,
+    caller: &str,
+) -> Result<T, StatusCode> {
     if !request
         .extensions()
         .get::<DirectPeer>()
-        .is_some_and(|peer| peer.matches("money-service", "banking-service"))
+        .is_some_and(|peer| peer.matches("money-service", caller))
     {
         return Err(StatusCode::FORBIDDEN);
     }
@@ -117,7 +120,7 @@ async fn receive(
     State(database): State<Database>,
     request: Request,
 ) -> Result<StatusCode, StatusCode> {
-    let receipt = read::<Receipt>(request).await?;
+    let receipt = read::<Receipt>(request, "banking-service").await?;
     if receipt.return_number.was_sent() {
         return Err(StatusCode::BAD_REQUEST);
     }
@@ -129,7 +132,7 @@ async fn returned(
     State(database): State<Database>,
     request: Request,
 ) -> Result<StatusCode, StatusCode> {
-    let receipt = read::<Receipt>(request).await?;
+    let receipt = read::<Receipt>(request, "banking-service").await?;
     let body::Sent::As(number) = &receipt.return_number else {
         return Err(StatusCode::BAD_REQUEST);
     };
@@ -149,7 +152,7 @@ async fn hold(
     State(database): State<Database>,
     request: Request,
 ) -> Result<StatusCode, StatusCode> {
-    let hold = read::<Terms>(request).await?;
+    let hold = read::<Terms>(request, "banking-service").await?;
     let attempt = hold.attempt().ok_or(StatusCode::BAD_REQUEST)?;
     Ok(response(record_evidence_hold(&database, &attempt).await))
 }
@@ -166,6 +169,7 @@ pub fn dispatch_routes(database: Database) -> Router {
     Router::new()
         .route("/ledger/payouts/dispatch-grants", post(dispatch))
         .route("/ledger/payouts/returns", post(returned))
+        .route("/ledger/payouts/outcome", post(outcome))
         .route("/ledger/payouts/cancellations", post(cancelled))
         .with_state(database)
 }
@@ -196,7 +200,7 @@ async fn dispatch(
     State(database): State<Database>,
     request: Request,
 ) -> Result<axum::Json<serde_json::Value>, StatusCode> {
-    let body = read::<Dispatch>(request).await?;
+    let body = read::<Dispatch>(request, "banking-service").await?;
     let call = canonical_uuid(&body.call_id)?;
     if call.get_version_num() != 4
         || call.get_variant() != uuid::Variant::RFC4122
@@ -232,6 +236,41 @@ async fn dispatch(
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct OutcomeRequest {
+    payment_id: String,
+}
+
+async fn outcome(
+    State(database): State<Database>,
+    request: Request,
+) -> Result<axum::Json<serde_json::Value>, StatusCode> {
+    let body = read::<OutcomeRequest>(request, "payment-service").await?;
+    let payment_id = positive(&body.payment_id).ok_or(StatusCode::BAD_REQUEST)?;
+    let result = payout_outcome(&database, payment_id)
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+        .ok_or(StatusCode::CONFLICT)?;
+    let movement = result.movement;
+    let mut body = serde_json::json!({
+        "paymentId": movement.payment_id.to_string(),
+        "merchantId": movement.merchant_id.to_string(),
+        "accountId": movement.account_id.to_string(),
+        "attemptKey": movement.attempt_key,
+        "amount": movement.amount,
+        "currency": movement.currency,
+        "transactionNumber": movement.transaction_number.to_string(),
+        "controlIncarnation": result.control_incarnation.to_string(),
+        "obligationRevision": result.obligation_revision,
+        "outcome": if result.return_number.is_some() { "RETURNED" } else { "CONFIRMED" }
+    });
+    if let Some(number) = result.return_number {
+        body["returnNumber"] = serde_json::json!(number.to_string());
+    }
+    Ok(axum::Json(body))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Cancellation {
     payment_id: String,
     merchant_id: String,
@@ -250,7 +289,7 @@ async fn cancelled(
     State(database): State<Database>,
     request: Request,
 ) -> Result<StatusCode, StatusCode> {
-    let body = read::<Cancellation>(request).await?;
+    let body = read::<Cancellation>(request, "banking-service").await?;
     if body.outcome != "CANCELLED"
         || body.obligation_revision <= 0
         || body.control_revision < body.obligation_revision

@@ -35,6 +35,7 @@
     "POST /ledger/payouts/dispatch-grants": ["banking-service"],
     "POST /ledger/payouts/evidence-holds": ["banking-service"],
     "POST /ledger/payouts/movements": ["banking-service"],
+    "POST /ledger/payouts/outcome": ["payment-service"],
     "POST /ledger/payouts/returns": ["banking-service"],
     "GET /ledger/payout-control": ["payment-service"],
     "POST /ledger/payout-blocks": ["payment-service"],
@@ -64,5 +65,8 @@
     "GET /ledger/holds/{holdKey}": ["payment-service"],
     "POST /ledger/bank-claims/answer": ["remittance-service"],
     "POST /ledger/staff-alone-actions": ["payment-service", "remittance-service", "wallet-service"]
+  },
+  "remittance-service": {
+    "POST /remittance/transfer-proof": ["banking-service"]
   }
 }

@@ -2,7 +2,9 @@ use axum::http::HeaderMap;
 use jaypay_common::{database::Database, service_identity::Verifier};
 use sqlx::{FromRow, PgConnection, Postgres, Transaction};
 
+mod outcome;
 mod receipt;
+pub(super) use outcome::payout_outcome;
 pub(super) use receipt::{record_cancellation, record_evidence_hold, record_movement};
 
 use super::payout_control::{Control, DispatchEvidence, WAIT_OF_A_PAYOUT, inspect_dispatch};

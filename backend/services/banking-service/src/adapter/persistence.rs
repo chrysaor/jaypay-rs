@@ -378,7 +378,7 @@ impl PgBanking {
 async fn require_approval(
     connection: &mut sqlx::PgConnection,
     transfer: &BankTransfer,
-    taking_lease: bool,
+    require_admission: bool,
 ) -> Result<(), StoreFailed> {
     let approved = sqlx::query_scalar::<_, bool>(
         "SELECT true FROM approved_remittance a WHERE a.request_id = $1 \
@@ -393,11 +393,39 @@ async fn require_approval(
     .bind(transfer.to_bank_name.as_deref())
     .bind(transfer.to_bank_account_number.as_deref())
     .bind(transfer.amount)
-    .bind(taking_lease)
+    .bind(require_admission)
     .fetch_optional(connection)
     .await
     .map_err(failed)?;
     approved.map(|_| ()).ok_or(StoreFailed)
+}
+
+async fn admit_remittance(
+    connection: &mut sqlx::PgConnection,
+    transfer: &BankTransfer,
+    remittance_id: uuid::Uuid,
+) -> Result<(), StoreFailed> {
+    sqlx::query(
+        "INSERT INTO approved_remittance (remittance_id, source_bank, source_account, \
+         destination_bank, destination_account, amount) \
+         VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (remittance_id) DO NOTHING",
+    )
+    .bind(remittance_id)
+    .bind(transfer.from_bank_name.as_deref())
+    .bind(transfer.from_bank_account_number.as_deref())
+    .bind(transfer.to_bank_name.as_deref())
+    .bind(transfer.to_bank_account_number.as_deref())
+    .bind(transfer.amount)
+    .execute(&mut *connection)
+    .await
+    .map_err(failed)?;
+    require_approval(connection, transfer, false).await?;
+    sqlx::query("INSERT INTO admitted_remittance (request_id) VALUES ($1)")
+        .bind(&transfer.request_id)
+        .execute(connection)
+        .await
+        .map_err(failed)?;
+    Ok(())
 }
 
 impl PgBanking {
@@ -451,9 +479,6 @@ impl Transfers for PgBanking {
         admission: Admission,
     ) -> Result<RecordedTransfer, StoreFailed> {
         let mut connection = self.transfer_request(&transfer.request_id).await?;
-        if admission == Admission::ApprovedRemittance {
-            require_approval(&mut connection, transfer, false).await?;
-        }
         let inserted = sqlx::query(
             "INSERT INTO bank_transfer (request_id, from_bank_name, from_bank_account_number, to_bank_name, \
              to_bank_account_number, amount, status, requested_at) \
@@ -469,12 +494,13 @@ impl Transfers for PgBanking {
         .execute(&mut *connection)
         .await
         .map_err(failed)?;
-        if admission == Admission::ApprovedRemittance && inserted.rows_affected() == 1 {
-            sqlx::query("INSERT INTO admitted_remittance (request_id) VALUES ($1)")
-                .bind(&transfer.request_id)
-                .execute(&mut *connection)
-                .await
-                .map_err(failed)?;
+        match (admission, inserted.rows_affected()) {
+            (Admission::Standard, _) => {}
+            (Admission::ProvenRemittance(id), 1) => {
+                admit_remittance(&mut connection, transfer, id).await?;
+            }
+            (_, 0) => require_approval(&mut connection, transfer, true).await?,
+            _ => return Err(StoreFailed),
         }
         let row = sqlx::query_as::<_, TransferRow>(
             "SELECT request_id, from_bank_name, from_bank_account_number, to_bank_name, \

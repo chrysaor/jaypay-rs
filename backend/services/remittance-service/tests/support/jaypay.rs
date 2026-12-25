@@ -42,6 +42,7 @@ pub struct Ledger {
     pub refused_accounts: HashSet<String>,
     pub silent_accounts: HashSet<String>,
     pub failing_accounts: HashSet<String>,
+    pub redirect_next_transfer: bool,
     pub transfer_results: HashMap<String, String>,
     pub asked: Vec<Value>,
     pub landed: HashMap<String, Value>,
@@ -604,6 +605,10 @@ async fn firmbanking(State(jaypay): State<JayPay>, body: Bytes) -> Response {
     let transfer = read(&body);
     jaypay.with(|ledger| {
         ledger.asked.push(transfer.clone());
+        if std::mem::take(&mut ledger.redirect_next_transfer) {
+            return axum::response::Redirect::temporary("/banking/firmbanking/request")
+                .into_response();
+        }
         let account = text(&transfer["toBankAccountNumber"]);
         if ledger.failing_accounts.contains(&account) {
             return respond(500, r#"{"status":500}"#);

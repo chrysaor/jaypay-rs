@@ -4,11 +4,22 @@ What each release adds and changes, newest first. Every PR into `main` that chan
 
 ## [Unreleased]
 
+### Added
+
+- A verified cancellation at the simulated bank can release unresolved payout capacity once. The original round still counts the reservation. Delivery stays off by default ([#995](https://github.com/chrysaor/jaypay-rs/issues/995))
+- Operators with separately authorized database logins can request and approve a change to the global and one merchant's KRW payout limits while the staff stop is in effect and budget enforcement is active. Approval records the old and new limits and preserves existing usage ([#995](https://github.com/chrysaor/jaypay-rs/issues/995))
+- Banking can verify a bank remittance after the sender pays and record its approval with the transfer. Verification stays off by default ([#995](https://github.com/chrysaor/jaypay-rs/issues/995))
+- Merchants can see a returned payout separately from its settled payment in the isolated payout rehearsal ([#995](https://github.com/chrysaor/jaypay-rs/issues/995))
+
 ### Changed
 
 - The repository has one long-lived branch, `main`. A clone that follows `develop` or `master` has to change to it. A release is tagged on its own branch `release/X.Y.Z`, see [the runbook](docs/runbooks/release-flow.md) ([#945](https://github.com/chrysaor/jaypay-rs/issues/945))
 - `make deploy-dev` and `make promote-prod` refuse an image that `release.yml` did not build on the release branch and the commit of its candidate ([#945](https://github.com/chrysaor/jaypay-rs/issues/945))
 - The daily scan of the third-party images also covers those that only the newest release runs ([#945](https://github.com/chrysaor/jaypay-rs/issues/945))
+- Vault moves to 2.2.3 and Argo CD to 3.6.7, which fixes faults in its status badge, its extensions and its handling of Git repositories. The findings of Kafka 4.4.0 and Kafka UI 1.5.1 that no release fixes yet are accepted until 2027-01-31 ([#855](https://github.com/chrysaor/jaypay-rs/issues/855))
+- A release carries `release-manifest.json` with the digest of every image and chart. Its tag is annotated and names the SHA-256 of that file, and a tag without it publishes nothing, see [the runbook](docs/runbooks/release-flow.md#make-a-release) ([#945](https://github.com/chrysaor/jaypay-rs/issues/945))
+- `make promote TAG=<tag>` takes the digests of that list and no longer `FROM=<rc>` ([#945](https://github.com/chrysaor/jaypay-rs/issues/945))
+- `make promote-prod` writes nothing unless `dev` runs the images and charts of a published, immutable release. Versions up to 0.22.0 have no list, so `prod` cannot take them ([#945](https://github.com/chrysaor/jaypay-rs/issues/945))
 
 ## [0.22.0] - 2026-12-25
 
@@ -24,7 +35,6 @@ What each release adds and changes, newest first. Every PR into `main` that chan
 - The isolated payout rehearsal now connects banking's original attempt to the ledger's first dispatch grant. Recovery uses the stored control version and an uncertain reply leads to inquiry. The running services keep the new route off ([#731](https://github.com/chrysaor/jaypay-rs/issues/731))
 - Runbook authors can check which wallet review sections a question finds offline with `make knowledge-search` ([#953](https://github.com/chrysaor/jaypay-rs/issues/953))
 - Runbook authors can use `make knowledge-review` to register and withdraw a wallet FAQ against a local Git commit ([#953](https://github.com/chrysaor/jaypay-rs/issues/953))
-- A verified cancellation at the simulated bank can release unresolved payout capacity once. The original round still counts the reservation. Delivery stays off by default ([#995](https://github.com/chrysaor/jaypay-rs/issues/995))
 - Banking can report conflicting payout evidence to the ledger. The ledger keeps the posting and counts the reserved amount as unresolved. Delivery remains off ([#732](https://github.com/chrysaor/jaypay-rs/issues/732))
 - Banking can retry a verified payout receipt on another instance without sending money again. Conflicting evidence stays open for review. Delivery is off in every environment ([#731](https://github.com/chrysaor/jaypay-rs/issues/731))
 

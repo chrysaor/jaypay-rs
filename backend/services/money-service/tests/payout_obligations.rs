@@ -99,7 +99,7 @@ async fn enforcing() -> Money {
     money
 }
 
-async fn stop_every_payout(money: &Money) {
+async fn stop_every_payout(money: &Money) -> Value {
     let (status, answer) = money
         .send_once(
             money
@@ -122,6 +122,7 @@ async fn stop_every_payout(money: &Money) {
         .await;
     assert_eq!(status, StatusCode::OK, "{answer}");
     assert_eq!(answer["outcome"], "OPENED", "{answer}");
+    answer
 }
 
 async fn entries_of(money: &Money, paid: &Paid) -> i64 {

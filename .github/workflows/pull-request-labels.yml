@@ -2,7 +2,7 @@ name: Pull request labels
 
 on:
   pull_request:
-    branches: [main, develop, 'release/**']
+    branches: [main, 'release/**']
 
 permissions:
   contents: read
