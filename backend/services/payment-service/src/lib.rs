@@ -455,7 +455,7 @@ pub fn refunds_start_by(line: &RefundLineNow) -> Result<(), String> {
         return Ok(());
     }
     Err(format!(
-        "{}: this release sends a refund only by the ledger, which decides whether it is before or after the payout, and this database was not turned to that. The open refunds that were sent the earlier way, at most {REFUNDS_SENT_BEFORE_LISTED} of them, are {:?}. Nothing was changed. Run payment-service 0.21.0 on this database, conclude them and turn it with PAYMENT_REFUND_LINE_BY_LEDGER=true as {TURN_OF_THE_REFUNDS_OF_THE_RELEASE_BEFORE} says, then start this release",
+        "{}: this release sends a refund only by the ledger, which decides whether it is before or after the payout, and this database was not turned to that. The open refunds that were sent the earlier way, at most {REFUNDS_SENT_BEFORE_LISTED} of them, are {:?}. Nothing was changed. Run payment-service 0.21.0 on this database, beside money-service 0.21.x because this release of it records no refund sent the earlier way, conclude them and turn it with PAYMENT_REFUND_LINE_BY_LEDGER=true as {TURN_OF_THE_REFUNDS_OF_THE_RELEASE_BEFORE} says, then start this release",
         LeftBeforeTheTurn::NotTurned.as_str(),
         line.open_sent_before
     ))

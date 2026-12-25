@@ -67,7 +67,7 @@ use crate::{
         DEADLINE_SCHEDULED, DRAIN_VERSION, Freshness, Held, LateWorkFailed, LedgerReconciliations,
         MESSAGE_CANCELLED, MESSAGE_SET_ASIDE, MESSAGE_WAITING, MoneyService, OldTopUpsAsked,
         OnDemand, Pace, PaidTwiceFailed, PayoutFailed, PayoutRequest, ReadRefused, RefundFailed,
-        RefundLineBy, RequestIdUse, RequestIdUsed, Retirement, RetirementAsked, RetirementFailed,
+        RequestIdUse, RequestIdUsed, Retirement, RetirementAsked, RetirementFailed,
         RetirementState, ReviewFailed, StoreFailed, TopUpAnswer, TopUpCommand, TopUpDrain,
         TopUpStep, VoidFailed, WalletStep,
     },
@@ -148,12 +148,8 @@ pub fn routes(money: Arc<Money>) -> Router {
         .route("/money/reviews/{requestId}/ask-again", post(ask_again))
         .route("/ledger/payouts", post(record_payout))
         .route("/ledger/payouts/confirm", post(confirm_payout))
-        .route("/ledger/refunds", post(record_refund))
         .route("/ledger/refunds/void", post(void_refund))
-        .route(
-            "/ledger/refund-decisions",
-            post(record_refund_the_ledger_decides),
-        )
+        .route("/ledger/refund-decisions", post(record_refund))
         .route("/ledger/transfers/confirm", post(confirm_transfer))
         .route("/ledger/commands/{scope}/{businessId}", get(command_of))
         .route(REQUEST_IDS_ROUTE, get(request_id_used))
@@ -546,14 +542,6 @@ impl From<RefundFailed> for Refused {
                 "The refund of this paymentId and refundId was already recorded with other fields.",
             ),
             RefundFailed::LineUnproven => Self::Failed,
-            RefundFailed::DecidedByLedger => Self::Unavailable(Rejection::new(
-                "REFUNDS_DECIDED_BY_THE_LEDGER",
-                "The ledger decides whether a refund is before or after the payout here, so the refund was not recorded on this route. Ask on /ledger/refund-decisions.",
-            )),
-            RefundFailed::PayoutRecorded => conflict(
-                "PAYOUT_RECORDED",
-                "The payout of this payment is recorded, so the refund was not recorded.",
-            ),
             RefundFailed::MoneyHeld => conflict(
                 MERCHANT_MONEY_HELD,
                 "The refund takes what an open hold set aside of what the merchant is owed, so it was not recorded.",
@@ -3762,8 +3750,7 @@ struct RefundDetail {
     entry_key: String,
     amount: i64,
     fee: i64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    after_payout: Option<bool>,
+    after_payout: bool,
 }
 
 fn refund_id(value: Option<String>) -> Result<String, Rejection> {
@@ -3810,25 +3797,6 @@ async fn record_refund(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    refund_recorded(money, uri, headers, body, RefundLineBy::Caller).await
-}
-
-async fn record_refund_the_ledger_decides(
-    State(money): Service,
-    uri: Uri,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    refund_recorded(money, uri, headers, body, RefundLineBy::Ledger).await
-}
-
-async fn refund_recorded(
-    money: Arc<Money>,
-    uri: Uri,
-    headers: HeaderMap,
-    body: Bytes,
-    line: RefundLineBy,
-) -> Response {
     let answer = async {
         let fields: PaymentRefundSent = body::read(&headers, &body)?;
         let sent = amount(fields.amount.read()?)?;
@@ -3842,11 +3810,9 @@ async fn refund_recorded(
             fee: refund_fee(fields.fee.read()?, sent)?,
             after_payout: fields.after_payout.read()?.unwrap_or(false),
         };
-        let after_payout = money
-            .record_refund(service_named(&headers), &asked, line)
-            .await?;
+        let after_payout = money.record_refund(service_named(&headers), &asked).await?;
         Ok(RefundDetail {
-            after_payout: (line == RefundLineBy::Ledger).then_some(after_payout),
+            after_payout,
             entry_key: asked.key(),
             payment_id: asked.payment_id,
             refund_id: asked.refund_id,

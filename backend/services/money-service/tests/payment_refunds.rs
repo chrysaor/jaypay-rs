@@ -6,8 +6,11 @@ use reqwest::StatusCode;
 use serde_json::{Value, json};
 use support::{Money, assert_refused, concurrently, new_member, new_request_id};
 
+const REFUNDS: &str = "/ledger/refund-decisions";
 const CONCURRENT_REQUESTS: usize = 16;
 const PAYMENTS_PAID_OUT_AND_REFUNDED_TOGETHER: usize = 20;
+const PAYOUT: &str = "payout";
+const REFUND: &str = "refund";
 
 struct Paid {
     payment_id: String,
@@ -47,10 +50,7 @@ fn refund_body(paid: &Paid, refund_id: i64, amount: i64, fee: i64) -> String {
 
 async fn refund(money: &Money, paid: &Paid, refund_id: i64, amount: i64, fee: i64) -> Value {
     let (status, body) = money
-        .post_json(
-            "/ledger/refunds",
-            &refund_body(paid, refund_id, amount, fee),
-        )
+        .post_json(REFUNDS, &refund_body(paid, refund_id, amount, fee))
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     body
@@ -102,6 +102,7 @@ async fn a_refund_moves_money_back_from_the_payables_and_the_fee_revenue_to_the_
             "entryKey": format!("refund:{}:1", paid.payment_id),
             "amount": 4000,
             "fee": 120,
+            "afterPayout": false,
         })
     );
     let after = money.reconciliation().await;
@@ -220,7 +221,7 @@ async fn refuses_a_refund_the_debit_of_its_payment_does_not_back_and_writes_noth
             "The refund of this paymentId and refundId was already recorded with other fields.",
         ),
     ] {
-        let (status, refused) = money.post_json("/ledger/refunds", &body).await;
+        let (status, refused) = money.post_json(REFUNDS, &body).await;
         assert_eq!(status, StatusCode::CONFLICT, "{error} {refused}");
         assert_refused(&refused, error, message);
     }
@@ -230,39 +231,6 @@ async fn refuses_a_refund_the_debit_of_its_payment_does_not_back_and_writes_noth
     assert_eq!(after["merchantPayables"], before["merchantPayables"]);
     assert_eq!(after["feeRevenue"], before["feeRevenue"]);
     assert_eq!(entries_of(&money, &paid).await, 1);
-}
-
-#[tokio::test]
-async fn refuses_a_refund_of_a_payment_whose_payout_is_recorded() {
-    let money = Money::start().await;
-    let paid = paid(&money, 10000, 300).await;
-    let (status, body) = money
-        .post_json(
-            "/ledger/payouts",
-            &json!({
-                "paymentId": paid.payment_id,
-                "debitRequestId": paid.debit,
-                "merchantId": paid.merchant,
-                "amount": 9700,
-                "fee": 300,
-            })
-            .to_string(),
-        )
-        .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    money.members.invalid(&paid.payer);
-
-    let (status, refused) = money
-        .post_json("/ledger/refunds", &refund_body(&paid, 1, 1000, 30))
-        .await;
-
-    assert_eq!(status, StatusCode::CONFLICT);
-    assert_refused(
-        &refused,
-        "PAYOUT_RECORDED",
-        "The payout of this payment is recorded, so the refund was not recorded.",
-    );
-    assert_eq!(money.balance_of(&paid.payer).await, 0);
 }
 
 #[tokio::test]
@@ -297,12 +265,12 @@ async fn a_member_who_can_no_longer_receive_gets_no_refund_and_nothing_changes()
     money.members.invalid(&paid.payer);
 
     let (status, refused) = money
-        .post_json("/ledger/refunds", &refund_body(&paid, 1, 1000, 30))
+        .post_json(REFUNDS, &refund_body(&paid, 1, 1000, 30))
         .await;
     money.members.recover(&paid.payer);
     money.members.unanswered(&paid.payer);
     let (unanswered, unconfirmed) = money
-        .post_json("/ledger/refunds", &refund_body(&paid, 1, 1000, 30))
+        .post_json(REFUNDS, &refund_body(&paid, 1, 1000, 30))
         .await;
 
     assert_eq!(status, StatusCode::CONFLICT);
@@ -329,7 +297,7 @@ async fn a_payment_refunded_in_part_is_not_refunded_whole_and_one_refunded_whole
 
     let (not_whole, refused_whole) = money.refund(&new_request_id(), &in_part.debit).await;
     let (not_in_part, refused_in_part) = money
-        .post_json("/ledger/refunds", &refund_body(&whole, 1, 1000, 30))
+        .post_json(REFUNDS, &refund_body(&whole, 1, 1000, 30))
         .await;
 
     assert_eq!(not_whole, StatusCode::CONFLICT);
@@ -358,7 +326,7 @@ async fn concurrent_refunds_of_one_payment_never_give_back_more_than_it_took() {
             async move {
                 let id = ids.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
                 money
-                    .post_json("/ledger/refunds", &refund_body(&paid, id, 3000, 90))
+                    .post_json(REFUNDS, &refund_body(&paid, id, 3000, 90))
                     .await
                     .0
             }
@@ -393,7 +361,7 @@ async fn concurrent_copies_of_one_refund_record_it_once() {
             let (money, paid) = (money.clone(), paid.clone());
             async move {
                 money
-                    .post_json("/ledger/refunds", &refund_body(&paid, 1, 3000, 90))
+                    .post_json(REFUNDS, &refund_body(&paid, 1, 3000, 90))
                     .await
                     .0
             }
@@ -426,7 +394,7 @@ async fn refuses_a_refund_without_its_fields_and_changes_nothing() {
         (without("fee", json!(1001)), "INVALID_FEE"),
         (without("fee", Value::Null), "INVALID_FEE"),
     ] {
-        let (status, refused) = money.post_json("/ledger/refunds", &body).await;
+        let (status, refused) = money.post_json(REFUNDS, &body).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
         assert_eq!(refused["error"], error, "{body}");
     }
@@ -502,7 +470,7 @@ async fn a_refund_after_the_payout_is_held_as_a_receivable_from_the_merchant() {
     let before = money.reconciliation().await;
 
     let (status, recorded) = money
-        .post_json("/ledger/refunds", &after_payout(&paid, 1, 4000, 120))
+        .post_json(REFUNDS, &after_payout(&paid, 1, 4000, 120))
         .await;
 
     assert_eq!(status, StatusCode::OK, "{recorded}");
@@ -535,28 +503,31 @@ async fn a_refund_after_the_payout_is_held_as_a_receivable_from_the_merchant() {
 }
 
 #[tokio::test]
-async fn a_refund_after_the_payout_may_reach_the_ledger_before_the_payout_and_never_gives_back_more_than_the_payment()
- {
+async fn refunds_before_and_after_the_payout_of_one_payment_never_give_back_more_than_the_payment()
+{
     let money = Money::start().await;
     let paid = paid(&money, 10000, 300).await;
 
-    let (early, _) = money
-        .post_json("/ledger/refunds", &after_payout(&paid, 1, 4000, 120))
+    let (early, before) = money
+        .post_json(REFUNDS, &after_payout(&paid, 1, 4000, 120))
         .await;
-    paid_out(&money, &paid, 9700, 300, None).await;
+    paid_out(&money, &paid, 5820, 180, None).await;
     let (over, refused) = money
-        .post_json("/ledger/refunds", &after_payout(&paid, 2, 6001, 180))
+        .post_json(REFUNDS, &refund_body(&paid, 2, 6001, 180))
         .await;
-    let (rest, _) = money
-        .post_json("/ledger/refunds", &after_payout(&paid, 3, 6000, 180))
+    let (rest, after) = money
+        .post_json(REFUNDS, &refund_body(&paid, 3, 6000, 180))
         .await;
 
-    assert_eq!(early, StatusCode::OK);
+    assert_eq!(early, StatusCode::OK, "{before}");
+    assert_eq!(before["afterPayout"], false, "{before}");
     assert_eq!(over, StatusCode::CONFLICT);
     assert_eq!(refused["error"], "REFUND_OVER_THE_PAYMENT");
-    assert_eq!(rest, StatusCode::OK);
-    assert_eq!(receivable_of(&money, &paid.merchant).await, 9700);
+    assert_eq!(rest, StatusCode::OK, "{after}");
+    assert_eq!(after["afterPayout"], true, "{after}");
+    assert_eq!(receivable_of(&money, &paid.merchant).await, 5820);
     assert_eq!(payables_of(&money, &paid.merchant).await, 0);
+    assert_eq!(money.balance_of(&paid.payer).await, 10000);
     assert_eq!(money.reconciliation().await["difference"], 0);
 }
 
@@ -566,7 +537,7 @@ async fn a_payout_keeps_back_what_the_merchant_owes_and_sends_only_the_rest() {
     let first = paid(&money, 10000, 300).await;
     paid_out(&money, &first, 9700, 300, None).await;
     money
-        .post_json("/ledger/refunds", &after_payout(&first, 1, 4000, 120))
+        .post_json(REFUNDS, &after_payout(&first, 1, 4000, 120))
         .await;
     let second = another_sale(&money, &first, 10000, 300).await;
 
@@ -611,7 +582,7 @@ async fn refuses_to_keep_back_more_than_the_merchant_owes_or_more_than_the_payou
     let first = paid(&money, 10000, 300).await;
     paid_out(&money, &first, 9700, 300, None).await;
     money
-        .post_json("/ledger/refunds", &after_payout(&first, 1, 4000, 120))
+        .post_json(REFUNDS, &after_payout(&first, 1, 4000, 120))
         .await;
     let second = another_sale(&money, &first, 1000, 30).await;
 
@@ -649,7 +620,7 @@ async fn concurrent_payouts_of_one_merchant_never_keep_back_more_than_it_owes() 
     let first = paid(&money, 10000, 300).await;
     paid_out(&money, &first, 9700, 300, None).await;
     money
-        .post_json("/ledger/refunds", &after_payout(&first, 1, 4000, 120))
+        .post_json(REFUNDS, &after_payout(&first, 1, 4000, 120))
         .await;
     let mut sales = Vec::new();
     for _ in 0..CONCURRENT_REQUESTS {
@@ -701,15 +672,15 @@ async fn a_payout_and_a_refund_of_one_payment_sent_together_never_pay_the_mercha
                 let (money, paid, turn) = (money.clone(), paid.clone(), turn.clone());
                 async move {
                     if turn.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
-                        money
+                        let (status, _) = money
                             .post_json("/ledger/payouts", &payout_body(&paid, 9700, 300, None))
-                            .await
-                            .0
+                            .await;
+                        (PAYOUT, status)
                     } else {
-                        money
-                            .post_json("/ledger/refunds", &refund_body(&paid, 1, 10000, 300))
-                            .await
-                            .0
+                        let (status, _) = money
+                            .post_json(REFUNDS, &refund_body(&paid, 1, 10000, 300))
+                            .await;
+                        (REFUND, status)
                     }
                 }
             }
@@ -731,18 +702,14 @@ async fn a_payout_and_a_refund_of_one_payment_sent_together_never_pay_the_mercha
                 &paid.merchant,
             )
             .await;
-        assert_eq!(
-            answers
-                .iter()
-                .filter(|status| **status == StatusCode::OK)
-                .count(),
-            1,
+        let receivable = receivable_of(&money, &paid.merchant).await;
+        assert!(
+            answers.contains(&(REFUND, StatusCode::OK)),
             "round {round}: {answers:?}"
         );
         assert!(
-            answers
-                .iter()
-                .all(|status| [StatusCode::OK, StatusCode::CONFLICT].contains(status)),
+            answers.contains(&(PAYOUT, StatusCode::OK))
+                || answers.contains(&(PAYOUT, StatusCode::CONFLICT)),
             "round {round}: {answers:?}"
         );
         assert_eq!(
@@ -751,11 +718,17 @@ async fn a_payout_and_a_refund_of_one_payment_sent_together_never_pay_the_mercha
             "round {round}"
         );
         assert_eq!(row, 0, "round {round}");
+        assert_eq!(refunded, 10000, "round {round}");
         assert_eq!(
-            refunded + sent_to_the_bank,
-            10000 - 300 + if refunded > 0 { 300 } else { 0 },
-            "round {round}"
+            sent_to_the_bank,
+            if answers.contains(&(PAYOUT, StatusCode::OK)) {
+                9700
+            } else {
+                0
+            },
+            "round {round}: {answers:?}"
         );
+        assert_eq!(receivable, sent_to_the_bank, "round {round}: {answers:?}");
     }
     assert_eq!(
         money.reconciliation().await["mismatchedAccountBalanceCount"],
@@ -788,13 +761,13 @@ async fn a_refund_holds_no_transaction_while_membership_service_checks_the_payer
     let (_, held) = money
         .transactions_held_while_membership_service_answers(
             &paid.payer,
-            money.post_json("/ledger/refunds", &refund_body(&paid, 1, 1000, 30)),
+            money.post_json(REFUNDS, &refund_body(&paid, 1, 1000, 30)),
         )
         .await;
 
     assert_eq!(held, Vec::<String>::new());
     let (status, recorded) = money
-        .post_json("/ledger/refunds", &refund_body(&paid, 1, 1000, 30))
+        .post_json(REFUNDS, &refund_body(&paid, 1, 1000, 30))
         .await;
     assert_eq!(status, StatusCode::OK, "{recorded}");
     assert_eq!(money.balance_of(&paid.payer).await, 1000);

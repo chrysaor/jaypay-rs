@@ -106,7 +106,7 @@ async fn payout(money: &Money, paid: &Paid, amount: i64, fee: i64) -> (StatusCod
 async fn refund(money: &Money, paid: &Paid, id: i64, amount: i64, fee: i64) -> (StatusCode, Value) {
     money
         .post_json(
-            "/ledger/refunds",
+            "/ledger/refund-decisions",
             &json!({
                 "paymentId": paid.payment_id,
                 "refundId": id.to_string(),
