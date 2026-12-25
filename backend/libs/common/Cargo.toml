@@ -9,6 +9,7 @@ publish.workspace = true
 axum.workspace = true
 base64.workspace = true
 http-body-util.workspace = true
+jaypay-business-zone.workspace = true
 hyper-rustls.workspace = true
 hyper-util.workspace = true
 outlast = { workspace = true, features = ["deadline", "outbox"] }

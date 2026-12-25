@@ -48,7 +48,7 @@ impl Stack {
         let banking = banking_service::banking(
             database.clone(),
             Url::parse("http://127.0.0.1:9").unwrap(),
-            PretendBank::new(database),
+            PretendBank::new(database, crate::support::business_zone()),
             Metrics::default(),
             TEST_TIMEOUT,
         )
@@ -110,7 +110,7 @@ impl Stack {
 #[tokio::test]
 async fn an_account_named_for_a_refusal_code_is_refused_with_that_code() {
     let postgres = Postgres::start().await;
-    let bank = PretendBank::new(migrated(&postgres).await);
+    let bank = PretendBank::new(migrated(&postgres).await, crate::support::business_zone());
 
     for code in RefusalCode::ALL {
         let request_id = new_request_id();
@@ -212,7 +212,7 @@ async fn an_account_that_pays_late_ignores_the_cancel_and_lands_after_a_person_c
 #[tokio::test]
 async fn the_accounts_that_existed_keep_their_answers() {
     let postgres = Postgres::start().await;
-    let bank = PretendBank::new(migrated(&postgres).await);
+    let bank = PretendBank::new(migrated(&postgres).await, crate::support::business_zone());
     let refused = new_request_id();
     let uncancellable = new_request_id();
 

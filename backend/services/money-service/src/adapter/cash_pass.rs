@@ -6,6 +6,7 @@ use std::{
     time::Duration,
 };
 
+use jaypay_business_zone::BusinessZone;
 use jaypay_common::metrics::Metrics;
 use prometheus_client::{
     collector::Collector,
@@ -208,11 +209,12 @@ enum Fetched {
 struct KeptStatement {
     expected: ExpectedIssue,
     issued: Issued,
+    zone: BusinessZone,
 }
 
 impl KeptStatement {
     fn verified(&self) -> Option<statement::Verified<'_>> {
-        verify_alone(STATEMENT_SOURCE, &self.expected, &self.issued)
+        verify_alone(STATEMENT_SOURCE, &self.expected, &self.issued, &self.zone)
     }
 }
 
@@ -334,6 +336,7 @@ pub struct CashPass {
     banking: StatementReads,
     instance: String,
     timing: CashTiming,
+    zone: BusinessZone,
 }
 
 impl CashPass {
@@ -342,12 +345,14 @@ impl CashPass {
         banking: StatementReads,
         instance: String,
         timing: CashTiming,
+        zone: BusinessZone,
     ) -> Self {
         Self {
             pool,
             banking,
             instance,
             timing,
+            zone,
         }
     }
 
@@ -763,8 +768,9 @@ impl CashPass {
                 Fetched::LeaseLost => return Ok(Step::LeaseLost),
             };
             let (account, issue) = (start.account.clone(), listed.issue.clone());
+            let zone = self.zone.clone();
             let is_the_listed = tokio::task::spawn_blocking(move || {
-                is_the_listed(STATEMENT_SOURCE, &account, &issue, &issued)
+                is_the_listed(STATEMENT_SOURCE, &account, &issue, &issued, &zone)
             })
             .await
             .unwrap_or(false);
@@ -897,6 +903,7 @@ impl CashPass {
                 digest: issue.digest,
             },
             issued,
+            zone: self.zone.clone(),
         };
         Ok(if kept.verified().is_some() {
             ReadAgain::Kept(Box::new(kept))

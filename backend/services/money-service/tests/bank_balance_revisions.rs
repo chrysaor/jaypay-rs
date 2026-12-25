@@ -45,6 +45,7 @@ impl Books {
         let database = postgres.database().await;
         let banking = PretendBanking::default();
         let settings = Settings {
+            business_zone: crate::support::business_zone(),
             membership: jaypay_common::http_client::Url::parse(NOWHERE).unwrap(),
             banking: banking.start().await,
             request_timeout: TEST_TIMEOUT,

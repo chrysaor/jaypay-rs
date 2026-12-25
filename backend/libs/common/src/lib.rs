@@ -2,6 +2,7 @@ pub mod approval;
 pub mod approval_book;
 pub mod bank_ids;
 pub mod body;
+pub mod business_zone;
 pub mod config;
 pub mod consumer;
 pub mod customer;

@@ -4,7 +4,7 @@ mod remittance_caller;
 mod simulation;
 mod support;
 
-use banking_service::adapter::bank_evidence::observe;
+use crate::support::bank_evidence::observe;
 use banking_service::adapter::payout_attempt::{Attempt, Outcome, record};
 use banking_service::domain::{BankDecision, BankLookup, Refusal, RefusalCode};
 use support::{Banking, Postgres, Reply, new_request_id, registration};

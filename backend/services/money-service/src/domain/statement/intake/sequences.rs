@@ -22,6 +22,11 @@ const WATCH: Watch = Watch {
 const CASES: u32 = 1000;
 const MOST_STEPS_OF_A_LOOK: usize = 200;
 
+fn is_the_listed(source: &str, account: &str, listed: &Issue, issued: &Issued) -> bool {
+    let tokyo = BusinessZone::named("Asia/Tokyo").unwrap();
+    super::is_the_listed(source, account, listed, issued, &tokyo)
+}
+
 #[derive(Clone, Debug)]
 enum Event {
     Look,
@@ -200,7 +205,7 @@ impl Bank {
     fn issued(&self, day: Date) -> Issued {
         let document = &self.documents[self.number(day).unwrap()];
         let id = self.id(day);
-        let seoul = UtcOffset::from_hms(9, 0, 0).unwrap();
+        let tokyo = UtcOffset::from_hms(9, 0, 0).unwrap();
         Issued {
             source: SOURCE.into(),
             document: format!("{SOURCE}/{ACCOUNT}/{day}/{}", document.revision),
@@ -220,7 +225,7 @@ impl Bank {
                         + i64::from(document.revision),
                     request_id: format!("recharge-{day}"),
                     amount: document.amount,
-                    booked_at: day.midnight().assume_offset(seoul) + Duration::hours(1),
+                    booked_at: day.midnight().assume_offset(tokyo) + Duration::hours(1),
                 }],
             },
         }

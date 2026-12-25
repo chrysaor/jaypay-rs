@@ -33,7 +33,7 @@ async fn processing() -> (support::Banking, Simulator, Value) {
 async fn confirmed() -> (support::Banking, Value) {
     let (banking, simulator, mut body) = processing().await;
     let db = &banking.database;
-    let bank = PretendBank::new(db.clone());
+    let bank = PretendBank::new(db.clone(), crate::support::business_zone());
     assert_eq!(bank.cancel(ATTEMPT).await, Some(BankLookup::Cancelled));
     let inquiry = json!({"attemptKey":body["attemptKey"]});
     assert_eq!(
@@ -60,9 +60,14 @@ async fn ledger(route: &'static str, status: StatusCode) -> (Url, mpsc::Unbounde
 }
 
 fn worker(db: &Database, base: Url) -> Delivery {
-    Delivery::new(db.clone(), Metrics::default(), base)
-        .unwrap()
-        .with_simulated_returns(true)
+    Delivery::new(
+        db.clone(),
+        Metrics::default(),
+        base,
+        crate::support::business_zone(),
+    )
+    .unwrap()
+    .with_simulated_returns(true)
 }
 
 async fn state(db: &Database) -> (String, bool, bool) {
@@ -81,7 +86,13 @@ async fn a_confirmed_cancellation_reaches_money_with_the_original_grant() {
     let (banking, body) = confirmed().await;
     let db = &banking.database;
     let (base, mut rx) = ledger(CANCEL, StatusCode::OK).await;
-    let disabled = Delivery::new(db.clone(), Metrics::default(), base.clone()).unwrap();
+    let disabled = Delivery::new(
+        db.clone(),
+        Metrics::default(),
+        base.clone(),
+        crate::support::business_zone(),
+    )
+    .unwrap();
     assert!(!disabled.deliver_once().await.unwrap());
     let sender = worker(db, base);
     assert!(
@@ -132,7 +143,7 @@ async fn neither_uncertainty_nor_a_cancellation_answer_without_a_matching_bookin
 async fn a_failed_enqueue_rolls_back_the_observation_and_two_inquiries_recover_one_delivery() {
     let (banking, simulator, _) = processing().await;
     let db = &banking.database;
-    let bank = PretendBank::new(db.clone());
+    let bank = PretendBank::new(db.clone(), crate::support::business_zone());
     assert_eq!(bank.cancel(ATTEMPT).await, Some(BankLookup::Cancelled));
     let inquiry = json!({"attemptKey":ATTEMPT});
     sqlx::query(
@@ -280,7 +291,7 @@ async fn a_legacy_attempt_without_the_original_versions_cannot_release_money() {
     let (banking, simulator, _) = processing().await;
     let db = &banking.database;
     sqlx::query("UPDATE payout_attempt SET control_incarnation=NULL, control_revision=NULL, obligation_revision=NULL").execute(db.pool()).await.unwrap();
-    let bank = PretendBank::new(db.clone());
+    let bank = PretendBank::new(db.clone(), crate::support::business_zone());
     assert_eq!(bank.cancel(ATTEMPT).await, Some(BankLookup::Cancelled));
     let inquiry = json!({"attemptKey":ATTEMPT});
     assert_eq!(
@@ -370,7 +381,7 @@ async fn a_due_recheck_does_not_delay_the_next_pending_cancellation() {
         simulator.request(PREPARE, &second).await,
         StatusCode::ACCEPTED
     );
-    let bank = PretendBank::new(db.clone());
+    let bank = PretendBank::new(db.clone(), crate::support::business_zone());
     assert_eq!(
         bank.cancel("settlement-11").await,
         Some(BankLookup::Cancelled)

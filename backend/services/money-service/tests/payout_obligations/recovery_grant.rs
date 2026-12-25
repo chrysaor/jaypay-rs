@@ -6,19 +6,17 @@ use super::{
     grant_identity::identity,
     new_member, offset_payout, posted, recorded_usage, stop_every_payout,
 };
+use crate::support::bank_evidence::{
+    MovementEvidence, MovementHold, inspect_movement, observe, prove_cancellation, prove_movement,
+    prove_return,
+};
 use crate::support::request_ids::{booked_on, named_by_the_ledger};
 use axum::http::HeaderMap;
 use banking_service::adapter::payout_attempt::{Attempt, Outcome, record, recover_with};
 use banking_service::{
-    adapter::{
-        bank::{
-            PAYS_LATE_ACCOUNT_SUFFIX, PROCESSING_ACCOUNT_SUFFIX, PretendBank,
-            REFUSED_BUT_MOVED_ACCOUNT_SUFFIX,
-        },
-        bank_evidence::{
-            MovementEvidence, MovementHold, inspect_movement, observe, prove_cancellation,
-            prove_movement, prove_return,
-        },
+    adapter::bank::{
+        PAYS_LATE_ACCOUNT_SUFFIX, PROCESSING_ACCOUNT_SUFFIX, PretendBank,
+        REFUSED_BUT_MOVED_ACCOUNT_SUFFIX,
     },
     application::{Bank, BankAnswer},
     domain::{BankDecision, BankLookup, BankTransfer},
@@ -445,7 +443,7 @@ async fn a_proven_cancellation_releases_only_outstanding_usage_once() {
 
     let transfer = mock_transfer(&bank, &original, PROCESSING_ACCOUNT_SUFFIX).await;
     let company = transfer.from_bank_account_number.as_deref().unwrap();
-    let mock = PretendBank::new(bank.clone());
+    let mock = PretendBank::new(bank.clone(), crate::support::business_zone());
     assert_eq!(mock.send(&transfer).await, BankAnswer::NoAnswer);
     assert_eq!(mock.cancel(&key).await, Some(BankLookup::Cancelled));
     assert!(
@@ -622,7 +620,7 @@ async fn cancellation_requires_a_matching_received_transfer_and_no_evidence_of_m
     let bank = money.postgres.banking_database().await;
     let payout = posted(&money, &new_member()).await;
     let account = register(&bank, &payout.merchant_id).await;
-    let mock = PretendBank::new(bank.clone());
+    let mock = PretendBank::new(bank.clone(), crate::support::business_zone());
     for (i, case) in [
         "empty",
         "late",
@@ -732,7 +730,7 @@ async fn movement_proof_releases_only_outstanding_usage_once() {
     assert_eq!(count, 0);
     let transfer = mock_transfer(&bank, &original, "").await;
     let company = transfer.from_bank_account_number.as_deref().unwrap();
-    let mock = PretendBank::new(bank.clone());
+    let mock = PretendBank::new(bank.clone(), crate::support::business_zone());
     assert_eq!(mock.send(&transfer).await, BankAnswer::Accepted);
     assert!(
         prove_movement(&bank, &original, company)
@@ -958,19 +956,19 @@ async fn movement_proof_releases_only_outstanding_usage_once() {
     let number = proof.transaction_number();
     sqlx::query(
         "INSERT INTO bank_statement(day,revision,account,opening_balance,closing_balance,line_count)
-         SELECT (received_at AT TIME ZONE 'Asia/Seoul')::date,1,from_account,amount,0,1
+         SELECT (received_at AT TIME ZONE $2)::date,1,from_account,amount,0,1
          FROM pretend_bank_received_transfer WHERE transaction_number = $1",
     )
-    .bind(number)
+    .bind(number).bind(crate::support::business_zone().name().to_owned())
     .execute(bank.pool())
     .await
     .unwrap();
     sqlx::query(
         "INSERT INTO bank_statement_line(day,revision,transaction_number,request_id,amount,booked_at)
-         SELECT (received_at AT TIME ZONE 'Asia/Seoul')::date,1,transaction_number,request_id,-amount,received_at
+         SELECT (received_at AT TIME ZONE $2)::date,1,transaction_number,request_id,-amount,received_at
          FROM pretend_bank_received_transfer WHERE transaction_number = $1",
     )
-    .bind(number)
+    .bind(number).bind(crate::support::business_zone().name().to_owned())
     .execute(bank.pool())
     .await
     .unwrap();
@@ -1001,7 +999,7 @@ async fn movement_proof_rejects_unsupported_and_contradictory_reports() {
     let bank = money.postgres.banking_database().await;
     let payout = posted(&money, &new_member()).await;
     let account = register(&bank, &payout.merchant_id).await;
-    let mock = PretendBank::new(bank.clone());
+    let mock = PretendBank::new(bank.clone(), crate::support::business_zone());
     let landed = BankLookup::Received {
         decision: BankDecision::Accepted,
         money_moved: true,
@@ -1105,7 +1103,7 @@ async fn contradictory_evidence_and_multiple_movements_keep_the_payout_outstandi
         );
         let transfer = mock_transfer(&bank, &request, "").await;
         let company = transfer.from_bank_account_number.as_deref().unwrap();
-        let mock = PretendBank::new(bank.clone());
+        let mock = PretendBank::new(bank.clone(), crate::support::business_zone());
         assert_eq!(mock.send(&transfer).await, BankAnswer::Accepted);
         let landed = BankLookup::Received {
             decision: BankDecision::Accepted,
@@ -1121,28 +1119,28 @@ async fn contradictory_evidence_and_multiple_movements_keep_the_payout_outstandi
                 assert!(observe(&bank, &request, Some(&landed)).await.unwrap());
                 sqlx::query(
                     "INSERT INTO bank_statement(day,revision,account,opening_balance,closing_balance,line_count)
-                     SELECT (received_at AT TIME ZONE 'Asia/Seoul')::date,1,from_account,amount*2,0,2
+                     SELECT (received_at AT TIME ZONE $2)::date,1,from_account,amount*2,0,2
                      FROM pretend_bank_received_transfer WHERE request_id=$1",
                 )
-                .bind(&key)
+                .bind(&key).bind(crate::support::business_zone().name().to_owned())
                 .execute(bank.pool())
                 .await
                 .unwrap();
                 sqlx::query(
                     "INSERT INTO bank_statement_line(day,revision,transaction_number,request_id,amount,booked_at)
-                     SELECT (received_at AT TIME ZONE 'Asia/Seoul')::date,1,transaction_number,request_id,-amount,received_at
+                     SELECT (received_at AT TIME ZONE $2)::date,1,transaction_number,request_id,-amount,received_at
                      FROM pretend_bank_received_transfer WHERE request_id=$1",
                 )
-                .bind(&key)
+                .bind(&key).bind(crate::support::business_zone().name().to_owned())
                 .execute(bank.pool())
                 .await
                 .unwrap();
                 sqlx::query(
                     "INSERT INTO bank_statement_line(day,revision,transaction_number,request_id,amount,booked_at)
-                     SELECT (received_at AT TIME ZONE 'Asia/Seoul')::date,1,transaction_number+100000,request_id,-amount,received_at
+                     SELECT (received_at AT TIME ZONE $2)::date,1,transaction_number+100000,request_id,-amount,received_at
                      FROM pretend_bank_received_transfer WHERE request_id=$1",
                 )
-                .bind(&key)
+                .bind(&key).bind(crate::support::business_zone().name().to_owned())
                 .execute(bank.pool())
                 .await
                 .unwrap();
@@ -1201,7 +1199,7 @@ async fn unknown_inquiries_stay_absent_until_a_refusal_reports_movement() {
     }
     let transfer = mock_transfer(&bank, &request, REFUSED_BUT_MOVED_ACCOUNT_SUFFIX).await;
     let company = transfer.from_bank_account_number.as_deref().unwrap();
-    let mock = PretendBank::new(bank.clone());
+    let mock = PretendBank::new(bank.clone(), crate::support::business_zone());
     assert_eq!(mock.send(&transfer).await, BankAnswer::NoAnswer);
     let refused_but_moved = mock.inquire(&key).await.unwrap();
     assert!(
@@ -1268,7 +1266,7 @@ async fn payout_return_reverses_only_the_confirmed_net_once() {
     );
     let transfer = mock_transfer(&bank, &original, "").await;
     let company = transfer.from_bank_account_number.as_deref().unwrap();
-    let mock = PretendBank::new(bank.clone());
+    let mock = PretendBank::new(bank.clone(), crate::support::business_zone());
     assert_eq!(mock.send(&transfer).await, BankAnswer::Accepted);
     let lookup = mock.inquire(&key).await.unwrap();
     assert!(observe(&bank, &original, Some(&lookup)).await.unwrap());
@@ -1466,7 +1464,7 @@ async fn payout_return_rejects_wrong_amount_removed_booking_and_multiple_receipt
     let bank = money.postgres.banking_database().await;
     let payout = posted(&money, &new_member()).await;
     let account = register(&bank, &payout.merchant_id).await;
-    let mock = PretendBank::new(bank.clone());
+    let mock = PretendBank::new(bank.clone(), crate::support::business_zone());
     for (index, case) in ["removed", "amount", "multiple"].into_iter().enumerate() {
         let key = new_member();
         let mut request = attempt(&payout, account, &key);

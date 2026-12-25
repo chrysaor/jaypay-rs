@@ -115,9 +115,10 @@ async fn counted_alone_already(money: &Money, staff: &str, amount: i64) {
     money
         .execute(&format!(
             "INSERT INTO staff_alone_action (action_key, staff, business_day, service, action, subject, amount) \
-             VALUES ('remittance-service:CLOSE_AS_PAID:{key}:{staff}', '{staff}', (now() AT TIME ZONE 'Asia/Seoul')::date, \
+             VALUES ('remittance-service:CLOSE_AS_PAID:{key}:{staff}', '{staff}', (now() AT TIME ZONE '{zone}')::date, \
              'remittance-service', 'CLOSE_AS_PAID', '{key}', {amount})",
             key = Uuid::now_v7(),
+            zone = support::business_zone().name(),
         ))
         .await;
 }
@@ -180,7 +181,7 @@ async fn copies_of_one_request_sent_at_once_record_one_adjustment_and_count_it_o
 #[tokio::test]
 async fn two_requests_at_the_limit_of_the_day_are_decided_one_after_the_other() {
     for _ in 0..5 {
-        let money = Arc::new(Money::start().await);
+        let money = Arc::new(Money::start_at_noon().await);
         let member = money.member_with_balance(10_000).await;
         counted_alone_already(&money, KIM, 1_000_000).await;
         let next = Arc::new(AtomicUsize::new(0));
@@ -210,7 +211,7 @@ async fn two_requests_at_the_limit_of_the_day_are_decided_one_after_the_other() 
 
 #[tokio::test]
 async fn a_request_past_the_limit_of_the_day_waits_for_approval_while_the_payout_control_is_held() {
-    let money = Money::start().await;
+    let money = Money::start_at_noon().await;
     let member = money.member_with_balance(10_000).await;
     counted_alone_already(&money, KIM, 1_000_001).await;
     let before = revision(&money).await;
@@ -259,7 +260,7 @@ async fn a_request_id_sent_again_with_another_body_or_by_another_staff_member_ch
 
 #[tokio::test]
 async fn a_copy_sent_on_a_later_day_answers_the_adjustment_and_counts_nothing_toward_that_day() {
-    let money = Money::start().await;
+    let money = Money::start_at_noon().await;
     let member = money.member_with_balance(10_000).await;
     let body = moved(&new_id(), &member, 5_000);
     let (_, recorded) = ask(&money, KIM, &body).await;
@@ -274,8 +275,9 @@ async fn a_copy_sent_on_a_later_day_answers_the_adjustment_and_counts_nothing_to
     assert_eq!(
         money
             .count(
-                "SELECT count(*) FROM staff_alone_action WHERE business_day = (now() AT TIME ZONE 'Asia/Seoul')::date AND staff = $1",
-                KIM,
+                "SELECT count(*) FROM staff_alone_action WHERE business_day = \
+                   (now() AT TIME ZONE split_part($1, '|', 1))::date AND staff = split_part($1, '|', 2)",
+                &format!("{}|{KIM}", support::business_zone().name()),
             )
             .await,
         0

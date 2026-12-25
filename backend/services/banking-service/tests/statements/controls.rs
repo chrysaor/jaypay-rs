@@ -1,11 +1,10 @@
+use jaypay_business_zone::BusinessZone;
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
 };
 
-use super::{
-    BUSINESS_DAY_ZONE, Books, Metrics, PretendBank, RunOutcome, StatementAnswer, Statements,
-};
+use super::{Books, Metrics, PretendBank, RunOutcome, StatementAnswer, Statements};
 use banking_service::domain::{Statement, StatementControls, StatementIssue, StatementLine};
 use time::OffsetDateTime;
 use time::{Date, Duration, Time};
@@ -42,8 +41,13 @@ fn controls() -> StatementControls {
     }
 }
 
+fn verified_in(zone: &str, statement: &Statement, source: &StatementControls) -> bool {
+    let zone = BusinessZone::named(zone).unwrap();
+    statement.verified_by(source, "company", OffsetDateTime::UNIX_EPOCH.date(), &zone)
+}
+
 fn verified(statement: &Statement, source: &StatementControls) -> bool {
-    statement.verified_by(source, "company", OffsetDateTime::UNIX_EPOCH.date())
+    verified_in("Asia/Tokyo", statement, source)
 }
 
 #[test]
@@ -117,8 +121,9 @@ fn the_bank_must_confirm_the_requested_account_and_day() {
     };
     let source = controls();
 
-    assert!(!statement.verified_by(&source, "another", source.day));
-    assert!(!statement.verified_by(&source, "company", source.day.next_day().unwrap()));
+    let tokyo = BusinessZone::named("Asia/Tokyo").unwrap();
+    assert!(!statement.verified_by(&source, "another", source.day, &tokyo));
+    assert!(!statement.verified_by(&source, "company", source.day.next_day().unwrap(), &tokyo));
 }
 
 #[test]
@@ -167,19 +172,21 @@ fn a_day_can_move_more_than_a_balance_can_hold_in_each_direction() {
 }
 
 #[test]
-fn the_seoul_booking_day_includes_its_first_instant_but_excludes_the_next_midnight() {
-    let mut statement = Statement {
-        opening_balance: 1000,
-        closing_balance: 1000,
-        lines: vec![line(1, 200), line(2, -200)],
-    };
-    let next_midnight = OffsetDateTime::UNIX_EPOCH + Duration::hours(15);
-    statement.lines[0].booked_at = next_midnight - Duration::days(1);
-    statement.lines[1].booked_at = next_midnight - Duration::microseconds(1);
-    assert!(verified(&statement, &controls()));
+fn the_booking_day_of_the_zone_includes_its_first_instant_but_excludes_the_next_midnight() {
+    for (zone, next_midnight) in [("Asia/Tokyo", 15), ("UTC", 24), ("America/New_York", 29)] {
+        let mut statement = Statement {
+            opening_balance: 1000,
+            closing_balance: 1000,
+            lines: vec![line(1, 200), line(2, -200)],
+        };
+        let next_midnight = OffsetDateTime::UNIX_EPOCH + Duration::hours(next_midnight);
+        statement.lines[0].booked_at = next_midnight - Duration::days(1);
+        statement.lines[1].booked_at = next_midnight - Duration::microseconds(1);
+        assert!(verified_in(zone, &statement, &controls()), "{zone}");
 
-    statement.lines[1].booked_at = next_midnight;
-    assert!(!verified(&statement, &controls()));
+        statement.lines[1].booked_at = next_midnight;
+        assert!(!verified_in(zone, &statement, &controls()), "{zone}");
+    }
 }
 
 struct MissingPair {
@@ -217,11 +224,11 @@ async fn a_missing_pair_neither_creates_a_revision_nor_replaces_one_after_a_good
     let incomplete = banking_service::reconciliation(
         books.database.clone(),
         MissingPair {
-            bank: PretendBank::new(books.database.clone()),
+            bank: PretendBank::new(books.database.clone(), crate::support::business_zone()),
             day,
             calls: calls.clone(),
         },
-        BUSINESS_DAY_ZONE,
+        crate::support::business_zone(),
         Time::MIDNIGHT,
         banking_service::STATEMENT_RECHECK_DAYS_UNSET,
         &Metrics::default(),

@@ -1,5 +1,6 @@
+use jaypay_business_zone::BusinessZone;
 use std::collections::HashSet;
-use time::{Date, OffsetDateTime, UtcOffset};
+use time::{Date, OffsetDateTime};
 
 use super::CURRENCY;
 
@@ -40,29 +41,21 @@ pub struct Line {
     pub booked_at: OffsetDateTime,
 }
 
-pub fn adds_up(controls: &Controls, statement: &Statement) -> bool {
+pub fn adds_up(controls: &Controls, statement: &Statement, zone: &BusinessZone) -> bool {
     let id = &statement.id;
     *id == controls.id
         && !id.account.trim().is_empty()
         && id.currency == CURRENCY
         && id.revision > 0
         && statement.lines.len() == controls.count
-        && totals(&statement.lines, id) == Some((controls.credits, controls.debits))
+        && totals(&statement.lines, id, zone) == Some((controls.credits, controls.debits))
         && i128::from(statement.opening)
             .checked_add(controls.credits)
             .and_then(|balance| balance.checked_sub(controls.debits))
             == Some(i128::from(statement.closing))
 }
 
-fn business_offset() -> Option<UtcOffset> {
-    UtcOffset::from_hms(9, 0, 0).ok()
-}
-
-pub fn day_of(at: OffsetDateTime) -> Option<Date> {
-    Some(at.checked_to_offset(business_offset()?)?.date())
-}
-
-fn totals(lines: &[Line], id: &StatementId) -> Option<(i128, i128)> {
+fn totals(lines: &[Line], id: &StatementId, zone: &BusinessZone) -> Option<(i128, i128)> {
     let mut numbers = HashSet::new();
     let (mut credits, mut debits) = (0_i128, 0_i128);
     for line in lines {
@@ -71,7 +64,7 @@ fn totals(lines: &[Line], id: &StatementId) -> Option<(i128, i128)> {
             || !numbers.insert(line.transaction_number)
             || line.request_id.trim().is_empty()
             || line.amount == 0
-            || day_of(line.booked_at)? != id.day
+            || zone.day_of(line.booked_at)? != id.day
         {
             return None;
         }

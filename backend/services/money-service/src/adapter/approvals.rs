@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use jaypay_business_zone::BusinessZone;
 use jaypay_common::paging::{Mark, MarkId};
 use jaypay_common::{
     approval::{AloneToday, Tiers},
@@ -595,6 +596,7 @@ pub async fn settle_direct_top_up(
 #[derive(Clone)]
 pub struct PgAloneBook {
     pool: PgPool,
+    zone: BusinessZone,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -605,8 +607,12 @@ pub struct AloneRecorded {
 }
 
 impl PgAloneBook {
-    pub fn new(pool: PgPool) -> Self {
-        Self { pool }
+    pub fn new(pool: PgPool, zone: BusinessZone) -> Self {
+        Self { pool, zone }
+    }
+
+    pub fn zone(&self) -> &BusinessZone {
+        &self.zone
     }
 
     pub async fn record(
@@ -617,7 +623,8 @@ impl PgAloneBook {
         let staff = action.staff.trim();
         let key = alone_key(action);
         let mut transaction = self.pool.begin().await?;
-        let AloneDay { day, total_before } = alone_day_in(&mut transaction, staff, &key).await?;
+        let AloneDay { day, total_before } =
+            alone_day_in(&mut transaction, staff, &key, &self.zone).await?;
         let earlier: Option<i64> =
             sqlx::query_scalar("SELECT amount FROM staff_alone_action WHERE action_key = $1")
                 .bind(&key)
@@ -667,8 +674,10 @@ pub async fn alone_day_in(
     connection: &mut PgConnection,
     staff: &str,
     key: &str,
+    zone: &BusinessZone,
 ) -> Result<AloneDay, sqlx::Error> {
-    let day: String = sqlx::query_scalar("SELECT ((now() AT TIME ZONE 'Asia/Seoul')::date)::text")
+    let day: String = sqlx::query_scalar("SELECT ((now() AT TIME ZONE $1)::date)::text")
+        .bind(zone.name())
         .fetch_one(&mut *connection)
         .await?;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")

@@ -4,10 +4,7 @@ use banking_service::{
     application::{StatementAnswer, Statements},
 };
 use jaypay_common::database::Database;
-use money_service::{
-    adapter::cash_pass::bank_movements,
-    domain::{cash_match::expected::Unnamed, statement::day_of},
-};
+use money_service::{adapter::cash_pass::bank_movements, domain::cash_match::expected::Unnamed};
 use time::{Duration, OffsetDateTime};
 
 pub async fn named_by_the_ledger(
@@ -39,8 +36,11 @@ pub async fn booked_on(banking: &Database, account: &str) -> Vec<(String, i64)> 
         .execute(banking.pool())
         .await
         .unwrap();
-    let statement = PretendBank::new(banking.clone())
-        .statement(account, day_of(two_days_ago).unwrap())
+    let statement = PretendBank::new(banking.clone(), crate::support::business_zone())
+        .statement(
+            account,
+            super::business_zone().day_of(two_days_ago).unwrap(),
+        )
         .await;
     let StatementAnswer::Issued(statement, _) = statement else {
         panic!("the bank issued no statement");

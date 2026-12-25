@@ -50,6 +50,7 @@ async fn inquiry_requires_proof_even_on_a_preparation_only_instance() {
         banking.database.clone(),
         Metrics::default(),
         banking.members.start().await,
+        support::business_zone(),
     )
     .unwrap();
     let address = support::serve(routes(client)).await;
@@ -85,6 +86,7 @@ impl Simulator {
             banking.database.clone(),
             metrics.clone(),
             support::url(support::serve(ledger).await),
+            support::business_zone(),
         )
         .unwrap()
         .with_simulated_payouts();

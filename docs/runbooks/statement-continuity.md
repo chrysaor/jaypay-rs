@@ -8,7 +8,7 @@ Use an authorized connection to the banking-service PostgreSQL database. Use a r
 
 | Parameter | Value |
 | --- | --- |
-| `$1` | Target statement date in the Seoul business calendar, as a PostgreSQL date |
+| `$1` | Target statement date in `BUSINESS_TIME_ZONE`, as a PostgreSQL date |
 | `$2` | Expected bank account, as text. Bind it privately and keep the value out of SQL literals and logs. |
 | `$3` | `KRW`, the currency assumed by the current statement schema |
 

@@ -140,15 +140,20 @@ async fn exercise(cancel: bool) {
         let b = banking_service::banking_with_remittance(
             bank.clone(),
             members.clone(),
-            PretendBank::new(bank.clone()),
+            PretendBank::new(bank.clone(), crate::support::business_zone()),
             Metrics::default(),
             Duration::from_secs(10),
             Some(remurl.clone()),
         )
         .unwrap();
-        let c = Client::new(bank.clone(), Metrics::default(), bankledger.clone())
-            .unwrap()
-            .with_simulated_payouts();
+        let c = Client::new(
+            bank.clone(),
+            Metrics::default(),
+            bankledger.clone(),
+            crate::support::business_zone(),
+        )
+        .unwrap()
+        .with_simulated_payouts();
         banking_service::banking_routes(Arc::new(b), Some(c))
     };
     let paymentbank =
@@ -309,7 +314,9 @@ async fn exercise(cancel: bool) {
     let p2 = instance(other(&m, "payment").await);
     if cancel {
         assert_eq!(
-            PretendBank::new(bank.clone()).cancel(&key).await,
+            PretendBank::new(bank.clone(), crate::support::business_zone())
+                .cancel(&key)
+                .await,
             Some(BankLookup::Cancelled)
         );
         p2.settle_paid_payments().await.unwrap();
@@ -483,9 +490,14 @@ async fn deliver_after_lost_reply(
     losses: &std::sync::atomic::AtomicUsize,
 ) {
     let sender = |connection| {
-        Delivery::new(connection, Metrics::default(), bankledger.clone())
-            .unwrap()
-            .with_simulated_returns(true)
+        Delivery::new(
+            connection,
+            Metrics::default(),
+            bankledger.clone(),
+            crate::support::business_zone(),
+        )
+        .unwrap()
+        .with_simulated_returns(true)
     };
     assert!(
         sender(other(m, "banking").await)

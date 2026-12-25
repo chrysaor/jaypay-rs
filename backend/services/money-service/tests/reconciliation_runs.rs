@@ -71,6 +71,7 @@ fn timing(budget: Duration) -> ReconciliationTiming {
 
 fn settings(failpoints: Arc<FailPointRegistry>) -> Settings {
     Settings {
+        business_zone: crate::support::business_zone(),
         membership: Url::parse(NOWHERE).unwrap(),
         banking: Url::parse(NOWHERE).unwrap(),
         request_timeout: TEST_TIMEOUT,

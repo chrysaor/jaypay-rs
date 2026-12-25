@@ -15,7 +15,6 @@ use crate::{
             inside::key_of_an_entry,
         },
         checkpoint::PostingXid,
-        statement::day_of,
     },
 };
 
@@ -342,7 +341,7 @@ impl CashPass {
             .ok_or_else(|| unreadable("a movement of an entry that was not read"))?;
         let days = movements
             .iter()
-            .map(|movement| day_of(movement.recorded_at))
+            .map(|movement| self.zone.day_of(movement.recorded_at))
             .collect::<Option<Vec<Date>>>()
             .ok_or_else(|| unreadable("a time without a day"))?;
         let mut transaction = self.pool.begin().await?;

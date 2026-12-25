@@ -2,6 +2,7 @@ mod cancellation;
 
 use std::time::Duration;
 
+use jaypay_business_zone::BusinessZone;
 use jaypay_common::{
     database::Database,
     http_client::{HttpClient, REQUEST_TIMEOUT, Url},
@@ -23,6 +24,7 @@ pub struct Delivery {
     database: Database,
     client: HttpClient,
     money: Url,
+    zone: BusinessZone,
     simulated_returns: bool,
 }
 
@@ -93,10 +95,14 @@ impl Terms {
 }
 
 impl Claim {
-    async fn proven_number(&self, db: &mut sqlx::PgConnection) -> Result<Option<i64>, sqlx::Error> {
+    async fn proven_number(
+        &self,
+        db: &mut sqlx::PgConnection,
+        zone: &BusinessZone,
+    ) -> Result<Option<i64>, sqlx::Error> {
         let attempt = self.terms.attempt();
         if self.is_return {
-            let proof = return_in(db, &attempt, COMPANY_BANK_ACCOUNT_NUMBER).await?;
+            let proof = return_in(db, &attempt, COMPANY_BANK_ACCOUNT_NUMBER, zone).await?;
             return Ok(proof
                 .filter(|p| {
                     self.transaction_number == Some(p.original().transaction_number())
@@ -104,7 +110,7 @@ impl Claim {
                 })
                 .map(|p| p.return_number()));
         }
-        match inspect_in(db, &attempt, COMPANY_BANK_ACCOUNT_NUMBER).await? {
+        match inspect_in(db, &attempt, COMPANY_BANK_ACCOUNT_NUMBER, zone).await? {
             MovementEvidence::Proven(proof)
                 if self
                     .transaction_number
@@ -118,11 +124,17 @@ impl Claim {
 }
 
 impl Delivery {
-    pub fn new(database: Database, metrics: Metrics, money: Url) -> Result<Self, reqwest::Error> {
+    pub fn new(
+        database: Database,
+        metrics: Metrics,
+        money: Url,
+        zone: BusinessZone,
+    ) -> Result<Self, reqwest::Error> {
         Ok(Self {
             database,
             client: HttpClient::direct(NAME, metrics, REQUEST_TIMEOUT)?,
             money,
+            zone,
             simulated_returns: false,
         })
     }
@@ -186,7 +198,7 @@ impl Delivery {
         };
         let number = if claim.held {
             None
-        } else if let Some(number) = claim.proven_number(&mut tx).await? {
+        } else if let Some(number) = claim.proven_number(&mut tx, &self.zone).await? {
             Some(number)
         } else {
             hold_delivery(&mut tx, &claim.terms.attempt_key).await?;
@@ -229,7 +241,8 @@ impl Delivery {
         sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
             .execute(&mut *tx)
             .await?;
-        let accepted = acknowledged && claim.proven_number(&mut tx).await? == Some(number);
+        let accepted =
+            acknowledged && claim.proven_number(&mut tx, &self.zone).await? == Some(number);
         let changed = sqlx::query(
             "UPDATE payout_movement_delivery SET
                 state = CASE WHEN $4 THEN 'ACKNOWLEDGED' ELSE 'HELD' END,

@@ -11,16 +11,14 @@ use serde_json::{Value, json};
 use time::{Date, Duration as Days, Month, Time};
 use tokio::sync::Notify;
 
-use super::{
-    BUSINESS_DAY_ZONE, Books, COMPANY_BANK_ACCOUNT_NUMBER, PretendBank, StatementAnswer, Statements,
-};
+use super::{Books, COMPANY_BANK_ACCOUNT_NUMBER, PretendBank, StatementAnswer, Statements};
 
 const LISTED_A_DAY_AGO: &str = "UPDATE bank_statement_listed_day SET \
     asked_at = asked_at - interval '1 day', heard_at = heard_at - interval '1 day'";
 const ISSUES: &str = "/banking/statement-reconciliation/issues";
 
 fn bank(books: &Books) -> PretendBank {
-    PretendBank::new(books.database.clone())
+    PretendBank::new(books.database.clone(), crate::support::business_zone())
 }
 
 async fn issued(books: &Books, day: Date) -> (Statement, StatementControls) {
@@ -171,7 +169,7 @@ async fn two_instances_asking_for_the_same_day_at_once_get_one_sequence() {
 
     let asked: Vec<_> = (0..4)
         .map(|_| {
-            let bank = PretendBank::new(waits.clone());
+            let bank = PretendBank::new(waits.clone(), crate::support::business_zone());
             tokio::spawn(async move { bank.statement(COMPANY_BANK_ACCOUNT_NUMBER, day).await })
         })
         .collect();
@@ -193,7 +191,7 @@ async fn two_instances_asking_for_the_same_day_at_once_get_one_sequence() {
         .execute(&mut *held)
         .await
         .unwrap();
-    let waiting = PretendBank::new(waits);
+    let waiting = PretendBank::new(waits, crate::support::business_zone());
     let late =
         tokio::spawn(async move { waiting.statement(COMPANY_BANK_ACCOUNT_NUMBER, day).await });
     waits_for_a_lock(&books, 1).await;
@@ -437,7 +435,7 @@ impl Scripted {
         banking_service::reconciliation(
             books.database.clone(),
             self.clone(),
-            BUSINESS_DAY_ZONE,
+            crate::support::business_zone(),
             Time::MIDNIGHT,
             self.recheck_days,
             &books.metrics,

@@ -1,3 +1,4 @@
+use jaypay_business_zone::BusinessZone;
 use std::collections::{BTreeMap, BTreeSet};
 
 use sha2::{Digest, Sha256};
@@ -257,7 +258,13 @@ pub fn plan(
     plan
 }
 
-pub fn is_the_listed(source: &str, account: &str, listed: &Issue, issued: &Issued) -> bool {
+pub fn is_the_listed(
+    source: &str,
+    account: &str,
+    listed: &Issue,
+    issued: &Issued,
+    zone: &BusinessZone,
+) -> bool {
     let expected = ExpectedIssue {
         id: StatementId {
             account: account.to_owned(),
@@ -268,7 +275,8 @@ pub fn is_the_listed(source: &str, account: &str, listed: &Issue, issued: &Issue
         document: listed.document.clone(),
         digest: listed.digest,
     };
-    listed.closing == issued.statement.closing && verify_alone(source, &expected, issued).is_some()
+    listed.closing == issued.statement.closing
+        && verify_alone(source, &expected, issued, zone).is_some()
 }
 
 #[cfg(test)]

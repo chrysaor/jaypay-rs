@@ -54,10 +54,11 @@ pub mod failpoints {
 use std::{error::Error, future::pending, sync::Arc, time::Duration};
 
 use axum::Router;
+use jaypay_business_zone::BusinessZone;
 use jaypay_common::{
     approval::Tiers,
     approval_book::{ApprovalBook, ApprovalGauges, Approvals},
-    config,
+    business_zone, config,
     database::Database,
     flow::FlowEvents,
     http_client::{HttpClient, REQUEST_TIMEOUT, Url},
@@ -158,6 +159,7 @@ pub type Reconciliations = web::Reconciliations;
 
 #[derive(Clone, Debug)]
 pub struct Settings {
+    pub business_zone: BusinessZone,
     pub membership: Url,
     pub banking: Url,
     pub request_timeout: Duration,
@@ -172,6 +174,7 @@ pub struct Settings {
 impl Settings {
     pub fn from_env() -> Result<Self, config::ConfigError> {
         Ok(Self {
+            business_zone: business_zone::from_env()?,
             membership: config::url("SERVICE_MEMBERSHIP_URL")?,
             banking: config::url("SERVICE_BANKING_URL")?,
             request_timeout: REQUEST_TIMEOUT,
@@ -230,6 +233,7 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
     let decides_payout_rounds = config::switch("PAYOUT_DECIDING_ROUNDS")?;
     let kafka = config::required("KAFKA_BOOTSTRAP_SERVERS")?;
     let database = Database::from_env(&metrics).await?;
+    business_zone::known_to(database.pool(), &settings.business_zone).await?;
     adapter::schema::ready_to_serve(database.pool()).await?;
     let reconciling_pool = reconciliation_pool(&database, 1);
     let ready = adapter::schema::ready_to_serve(&reconciling_pool).await;
@@ -408,6 +412,7 @@ pub fn cash_pass(
         StatementReads::new(client, settings.banking.clone()),
         instance(),
         timing,
+        settings.business_zone.clone(),
     ))
 }
 
@@ -555,7 +560,7 @@ pub fn router(
     approvals: Arc<Approvals<MoneyCarry>>,
     settings: &Settings,
 ) -> Router {
-    let alone = PgAloneBook::new(money.store().pool().clone());
+    let alone = PgAloneBook::new(money.store().pool().clone(), settings.business_zone.clone());
     let defects = money.store().pool().clone();
     let tiers = settings.tiers;
     web::routes(money.clone())

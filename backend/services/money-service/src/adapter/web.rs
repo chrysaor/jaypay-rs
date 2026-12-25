@@ -2626,7 +2626,7 @@ async fn adjustment_asked(
         by: staff_reason_of(&acting.reason),
     };
     let pool = staff.money.store().pool();
-    match adjustment_requests::ask(pool, staff.tiers, &asked).await {
+    match adjustment_requests::ask(pool, staff.tiers, staff.alone.zone(), &asked).await {
         Ok(Answer::Recorded(adjusted)) => (StatusCode::CREATED, Json(adjusted)).into_response(),
         Ok(Answer::Opened(request)) => waiting_answer(&request),
         Ok(Answer::StillWaiting(approval_id)) => {

@@ -1,6 +1,22 @@
 use super::*;
 use time::{Duration, Month};
 
+fn tokyo() -> BusinessZone {
+    BusinessZone::named("Asia/Tokyo").unwrap()
+}
+
+fn adds_up(controls: &Controls, statement: &Statement) -> bool {
+    super::adds_up(controls, statement, &tokyo())
+}
+
+fn verify_alone<'a>(
+    source: &str,
+    issue: &ExpectedIssue,
+    issued: &'a Issued,
+) -> Option<Verified<'a>> {
+    super::verify_alone(source, issue, issued, &tokyo())
+}
+
 fn day() -> Date {
     Date::from_calendar_date(2026, Month::January, 1).unwrap()
 }
@@ -137,17 +153,27 @@ fn each_line_needs_a_bank_number_and_a_request() {
 }
 
 #[test]
-fn the_seoul_day_includes_only_its_first_midnight() {
-    let (controls, mut statement) = evidence();
-    let next = opening() + Duration::DAY;
-    for (instant, accepted) in [
-        (opening() - Duration::NANOSECOND, false),
-        (opening(), true),
-        (next - Duration::NANOSECOND, true),
-        (next, false),
-    ] {
-        statement.lines[0].booked_at = instant;
-        assert_eq!(adds_up(&controls, &statement), accepted);
+fn the_day_of_the_zone_includes_only_its_first_midnight() {
+    for (name, hours_after_utc) in [("Asia/Tokyo", 9), ("UTC", 0), ("America/New_York", -5)] {
+        let zone = BusinessZone::named(name).unwrap();
+        let (controls, mut statement) = evidence();
+        let first = day().midnight().assume_utc() - Duration::hours(hours_after_utc);
+        let next = first + Duration::DAY;
+        for (instant, accepted) in [
+            (first - Duration::NANOSECOND, false),
+            (first, true),
+            (next - Duration::NANOSECOND, true),
+            (next, false),
+        ] {
+            for line in &mut statement.lines {
+                line.booked_at = instant;
+            }
+            assert_eq!(
+                super::adds_up(&controls, &statement, &zone),
+                accepted,
+                "{name} {instant}"
+            );
+        }
     }
 }
 
