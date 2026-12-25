@@ -546,6 +546,8 @@ A read checks each currency by itself, decision [0164](decisions/archive/0.20.0/
 
 ## Blocks of the payouts
 
+A [budget request](runbooks/payout-budget-limits.md) stays pending until a different login approves it. Both limits take effect together with the receipt. The stop remains open. A stale request can no longer take effect. Replaying an approved request returns its original receipt without restoring old amounts.
+
 money-service holds what stops a new payout entry, decision [0174](decisions/archive/0.21.0/0174-a-new-payout-entry-reads-one-control-row-and-a-block-of-the-payouts-has-one-cause.md). The truth is `payout_control`, one row with `incarnation`, `revision`, `algorithm_version`, `enforced_since` and `evidence_max_age_seconds`, `payout_block`, one row for each block with its cause and scope, `payout_block_event`, each command and run kept on a block, and `payout_control_command`, each command of staff with its key and its answer. While `enforced_since` is null, `POST /ledger/payouts` records no new payout, decision [0217](decisions/archive/0.22.0/0217-money-service-records-no-payout-while-its-payout-control-is-not-enforced.md). A block stops new payout entries only. A payout recorded before it is still sent and confirmed.
 
 | State | Row | What moves it on | When recovery gives up | What a person can do | Missing |

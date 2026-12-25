@@ -7,9 +7,12 @@ use money_service::{
     domain::{ControlResult, RunOutcome},
 };
 
+use serde_json::json;
+
 use super::{
     Money, PRICE, Reservation, StatusCode, approve_limit, blocked_by, control, enforcing,
-    entries_of, new_member, paid_by, payout, posted, recorded_usage, reserve, stop_every_payout,
+    entries_of, generated, new_member, paid_by, payout, posted, recorded_usage, reserve,
+    stop_every_payout,
 };
 
 #[path = "verification/scheduler.rs"]
@@ -1270,4 +1273,98 @@ async fn fresh_verification_a_pass_finished_just_after_deadline_only_allows_a_ne
     checked_pass(store, &fresh).await;
     assert!(store.publish_deciding_round(fresh.run_id).await.unwrap());
     assert_eq!(rounds(&money).await, [2, 2]);
+}
+
+async fn apply_budget(money: &Money, merchant: &str, count: i64) {
+    let stopped = stop_every_payout(money).await;
+    let key = generated(12);
+    let requested = money.postgres.signed_in_as("budget_proposer").await;
+    let approved = money.postgres.signed_in_as("budget_reviewer").await;
+    sqlx::query(
+        "SELECT request_payout_limit($1, $2, $3, $3, 'Check reservation capacity', 'CASE-1')",
+    )
+    .bind(&key)
+    .bind(merchant.parse::<i64>().unwrap())
+    .bind(vec![count, count * PRICE, count, count * PRICE])
+    .execute(requested.pool())
+    .await
+    .unwrap();
+    sqlx::query("SELECT approve_payout_limit($1)")
+        .bind(&key)
+        .execute(approved.pool())
+        .await
+        .unwrap();
+    let (status, answer) = money
+        .send_once(
+            money
+                .client()
+                .post(format!(
+                    "{}/ledger/payout-blocks/{}/lift",
+                    money.service, stopped["blockId"]
+                ))
+                .header("content-type", "application/json")
+                .header("x-jaypay-service", "payment-service")
+                .body(
+                    json!({
+                        "commandKey": generated(12),
+                        "revision": stopped["revision"],
+                        "incarnation": stopped["incarnation"],
+                        "staff": "lee",
+                        "reasonCode": "OTHER",
+                        "reason": "The budget was checked.",
+                    })
+                    .to_string(),
+                ),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer["outcome"], "LIFTED", "{answer}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn approved_limits_reach_reservations_without_erasing_usage() {
+    let money = enforcing().await;
+    let merchant = new_member();
+    let first = posted(&money, &merchant).await;
+    let second = posted(&money, &merchant).await;
+    let key = new_member();
+    let next = new_member();
+    sqlx::raw_sql("CREATE ROLE budget_proposer LOGIN;
+         CREATE ROLE budget_reviewer LOGIN;
+         GRANT CONNECT ON DATABASE money TO budget_proposer, budget_reviewer;
+         GRANT EXECUTE ON FUNCTION request_payout_limit(text,bigint,bigint[],bigint[],text,text) TO budget_proposer;
+         GRANT EXECUTE ON FUNCTION approve_payout_limit(text) TO budget_reviewer;")
+        .execute(money.owner.pool()).await.unwrap();
+    apply_budget(&money, &merchant, 1).await;
+    let seen = control(&money).await;
+    assert_eq!(
+        reserve(&money.database, seen, &first, &key).await.unwrap(),
+        Reservation::Recorded
+    );
+    for count in [0, 1] {
+        apply_budget(&money, &merchant, count).await;
+        let seen = control(&money).await;
+        assert_eq!(
+            reserve(&money.database, seen, &second, &next)
+                .await
+                .unwrap(),
+            Reservation::Refused
+        );
+        assert_eq!(recorded_usage(&money).await, (1, PRICE));
+    }
+    apply_budget(&money, &merchant, 2).await;
+    let seen = control(&money).await;
+    assert_eq!(
+        reserve(&money.database, seen, &second, &next)
+            .await
+            .unwrap(),
+        Reservation::Recorded
+    );
+    assert_eq!(recorded_usage(&money).await, (2, 2 * PRICE));
+    let store = money.reconciliations.store();
+    let claim = checked_owner(store).await;
+    assert!(store.publish_deciding_round(claim.run_id).await.unwrap());
+    apply_budget(&money, &merchant, 0).await;
+    assert_eq!(rounds(&money).await, [2, 2]);
+    assert_eq!(recorded_usage(&money).await, (2, 2 * PRICE));
 }

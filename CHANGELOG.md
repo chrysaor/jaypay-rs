@@ -6,6 +6,7 @@ What each release adds and changes, newest first. Every PR into `main` that chan
 
 ### Added
 
+- Operators with separately authorized database logins can request and approve a change to the global and one merchant's KRW payout limits while the staff stop is in effect and budget enforcement is active. Approval records the old and new limits and preserves existing usage ([#995](https://github.com/chrysaor/jaypay-rs/issues/995))
 - Banking can verify a bank remittance after the sender pays and record its approval with the transfer. Verification stays off by default ([#995](https://github.com/chrysaor/jaypay-rs/issues/995))
 - Merchants can see a returned payout separately from its settled payment in the isolated payout rehearsal ([#995](https://github.com/chrysaor/jaypay-rs/issues/995))
 
