@@ -24,7 +24,7 @@ A day can be taken by PostgreSQL or in the code. The check of a statement is a r
 
 - `BUSINESS_TIME_ZONE` is the one setting. It is `Asia/Tokyo` when it is not set. The owner decided the default on 2026-12-21.
 - `jaypay-common` reads it into `BusinessZone`, a crate of its own without a database, so that the domain may use it. The domain takes the day of an instant from it, and each query gets its name as a parameter.
-- A service does not start when the name is not an IANA zone, or when PostgreSQL does not know it.
+- A service does not start when the name is not an IANA zone, when PostgreSQL does not know it, or when the two see another midnight on a day of the year before or after the start. PostgreSQL reads `CET` as an abbreviation without daylight saving time, so its days in summer would begin an hour late.
 - `BANKING_STATEMENT_TIME_ZONE` is gone. `make verify STEPS=env` fails when the two services differ in an environment.
 - No data changes. `Asia/Seoul` and `Asia/Tokyo` have the same midnight, so instances of the release before count the same days during the rollout.
 

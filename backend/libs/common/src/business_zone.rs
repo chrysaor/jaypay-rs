@@ -2,6 +2,7 @@ use std::env::{self, VarError};
 
 use jaypay_business_zone::BusinessZone;
 use sqlx::PgPool;
+use time::{Date, Duration, OffsetDateTime};
 
 use crate::config::ConfigError;
 
@@ -27,17 +28,37 @@ fn read(set: Result<String, VarError>) -> Result<BusinessZone, ConfigError> {
 }
 
 pub async fn known_to(database: &PgPool, zone: &BusinessZone) -> Result<(), ConfigError> {
-    sqlx::query("SELECT now() AT TIME ZONE $1")
-        .bind(zone.name())
-        .execute(database)
-        .await
-        .map(|_| ())
-        .map_err(|refused| {
-            ConfigError::because(format!(
-                "PostgreSQL did not take {BUSINESS_TIME_ZONE} {}: {refused}",
-                zone.name()
-            ))
-        })
+    let midnights: Vec<(Date, OffsetDateTime)> = sqlx::query_as(
+        "SELECT day::date, day AT TIME ZONE $1 \
+         FROM generate_series(now()::timestamp - interval '1 year', \
+                              now()::timestamp + interval '1 year', interval '1 day') AS at, \
+              date_trunc('day', at) AS day",
+    )
+    .bind(zone.name())
+    .fetch_all(database)
+    .await
+    .map_err(|refused| {
+        ConfigError::because(format!(
+            "PostgreSQL did not take {BUSINESS_TIME_ZONE} {}: {refused}",
+            zone.name()
+        ))
+    })?;
+    match midnights
+        .into_iter()
+        .find(|&(day, midnight)| !begins(zone, day, midnight))
+    {
+        None => Ok(()),
+        Some((day, _)) => Err(ConfigError::because(format!(
+            "PostgreSQL and the service disagree about the midnight of {} on {day}, \
+             so {BUSINESS_TIME_ZONE} needs another name",
+            zone.name()
+        ))),
+    }
+}
+
+fn begins(zone: &BusinessZone, day: Date, midnight: OffsetDateTime) -> bool {
+    zone.day_of(midnight) == Some(day)
+        && zone.day_of(midnight - Duration::MICROSECOND) == day.previous_day()
 }
 
 #[cfg(test)]
