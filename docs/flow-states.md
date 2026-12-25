@@ -235,6 +235,8 @@ One pass at a time compares the payments with what the ledger keeps of their deb
 
 In the optional [isolated rehearsal](runbooks/payout-sender-cutover.md), payment claims preparation once. A lost reply or a 202 leaves the payment open for inquiry. The ledger confirms from bank evidence alone. A verified full return reverses that confirmation once and cannot authorize another send.
 
+Payment-service compares the ledger outcome with the posted net amount, merchant, registered account, original control version, attempt and currency. It stores the movement and moves `PAID` to `SETTLED` once. A full return can arrive on the first read or later. It adds the return number without changing the settlement time. Merchant reconciliation counts the original payout once and subtracts the return from confirmed funds. A stale confirmation cannot remove a return.
+
 payment-service settles `PAID` payments every 30 seconds. The truth is `payment`, `payout`, `payout_payment`, `payout_stop` and the ledger. Since [#279](https://github.com/chrysaor/jaypay-rs/issues/279) every situation of a payout has a state of its own in `payout.payout_status` and a handling, decision [0067](decisions/archive/0.14.0/0067-every-situation-of-a-payout-has-a-state-and-its-handling.md). A run asks the bank about an open payout with `POST /banking/firmbanking/inquire` and never sends it again, and a new attempt under a new request id follows only `NOT_SENT`, `REFUSED` or `CLOSED_AS_NOT_PAID`. Every action of a person writes a row of `review_action` with the reason code, the reason, the reference and the staff member in the transaction of the change, and no route changes or deletes those rows.
 
 | State | Row | What moves it on | When recovery gives up | What a person can do | Missing |

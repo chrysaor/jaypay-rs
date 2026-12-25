@@ -43,6 +43,7 @@ const receivedSchema = z.object({
       fee: z.number(),
       payout: z.number(),
       paymentStatus: z.string(),
+      payoutReturned: z.boolean().optional(),
       unpaidReason: z.string().nullable(),
       requestedAt: z.string(),
       refundedAmount: z.number(),
