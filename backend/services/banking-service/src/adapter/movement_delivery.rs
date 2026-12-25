@@ -1,3 +1,5 @@
+mod cancellation;
+
 use std::time::Duration;
 
 use jaypay_business_zone::BusinessZone;
@@ -27,13 +29,19 @@ pub struct Delivery {
 }
 
 #[derive(sqlx::FromRow)]
-struct Claim {
+struct Terms {
     payment_id: i64,
     merchant_id: i64,
     account_id: i64,
     amount: i64,
     currency: String,
     attempt_key: String,
+}
+
+#[derive(sqlx::FromRow)]
+struct Claim {
+    #[sqlx(flatten)]
+    terms: Terms,
     transaction_number: Option<i64>,
     held: bool,
     is_return: bool,
@@ -62,7 +70,7 @@ struct Receipt<'a> {
     return_number: Option<String>,
 }
 
-impl Claim {
+impl Terms {
     fn attempt(&self) -> Attempt<'_> {
         Attempt {
             payment_id: self.payment_id,
@@ -74,12 +82,25 @@ impl Claim {
         }
     }
 
+    fn hold(&self) -> EvidenceHold<'_> {
+        EvidenceHold {
+            payment_id: self.payment_id.to_string(),
+            merchant_id: self.merchant_id.to_string(),
+            account_id: self.account_id.to_string(),
+            amount: self.amount,
+            currency: &self.currency,
+            attempt_key: &self.attempt_key,
+        }
+    }
+}
+
+impl Claim {
     async fn proven_number(
         &self,
         db: &mut sqlx::PgConnection,
         zone: &BusinessZone,
     ) -> Result<Option<i64>, sqlx::Error> {
-        let attempt = self.attempt();
+        let attempt = self.terms.attempt();
         if self.is_return {
             let proof = return_in(db, &attempt, COMPANY_BANK_ACCOUNT_NUMBER, zone).await?;
             return Ok(proof
@@ -98,17 +119,6 @@ impl Claim {
                 Ok(Some(proof.transaction_number()))
             }
             _ => Ok(None),
-        }
-    }
-
-    fn hold(&self) -> EvidenceHold<'_> {
-        EvidenceHold {
-            payment_id: self.payment_id.to_string(),
-            merchant_id: self.merchant_id.to_string(),
-            account_id: self.account_id.to_string(),
-            amount: self.amount,
-            currency: &self.currency,
-            attempt_key: &self.attempt_key,
         }
     }
 }
@@ -147,6 +157,12 @@ impl Delivery {
     }
 
     pub async fn deliver_once(&self) -> Result<bool, sqlx::Error> {
+        let moved = self.deliver_movement().await?;
+        let cancelled = self.simulated_returns && self.deliver_cancellation().await?;
+        Ok(moved || cancelled)
+    }
+
+    async fn deliver_movement(&self) -> Result<bool, sqlx::Error> {
         let mut tx = self.database.begin().await?;
         sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
             .execute(&mut *tx)
@@ -185,7 +201,7 @@ impl Delivery {
         } else if let Some(number) = claim.proven_number(&mut tx, &self.zone).await? {
             Some(number)
         } else {
-            hold_delivery(&mut tx, &claim.attempt_key).await?;
+            hold_delivery(&mut tx, &claim.terms.attempt_key).await?;
             tx.commit().await?;
             warn!("The payout movement has no consistent bank evidence for delivery");
             return Ok(true);
@@ -197,7 +213,7 @@ impl Delivery {
                 generation = generation + 1, due_at = statement_timestamp() + interval '30 seconds'
              WHERE attempt_key = $1 RETURNING generation",
         )
-        .bind(&claim.attempt_key)
+        .bind(&claim.terms.attempt_key)
         .bind(number)
         .bind(claim.is_return)
         .fetch_one(&mut *tx)
@@ -213,26 +229,13 @@ impl Delivery {
             ("/ledger/payouts/movements", "LANDED")
         };
         let receipt = Receipt {
-            attempt: claim.hold(),
+            attempt: claim.terms.hold(),
             transaction_number: claim.transaction_number.unwrap_or(number).to_string(),
             outcome,
             return_number: claim.is_return.then(|| number.to_string()),
         };
-        let reply = self
-            .client
-            .exchange(Method::POST, &self.money, path, &[], |request| {
-                request.json(&receipt)
-            })
-            .await;
-        let acknowledged = match reply {
-            Ok(reply) if reply.status == StatusCode::OK && reply.body.is_empty() => true,
-            Ok(reply) if reply.status == StatusCode::CONFLICT => false,
-            _ => {
-                warn!(
-                    "The ledger did not acknowledge the payout evidence, the same evidence is due again"
-                );
-                return Ok(true);
-            }
+        let Some(acknowledged) = self.submit(path, &receipt).await else {
+            return Ok(true);
         };
         let mut tx = self.database.begin().await?;
         sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
@@ -251,7 +254,7 @@ impl Delivery {
                AND (($6 AND state = 'ACKNOWLEDGED' AND return_number = $3 AND return_acknowledged_at IS NULL)
                  OR (NOT $6 AND state = 'PENDING' AND transaction_number = $3))",
         )
-        .bind(&claim.attempt_key)
+        .bind(&claim.terms.attempt_key)
         .bind(generation)
         .bind(number)
         .bind(accepted)
@@ -266,31 +269,40 @@ impl Delivery {
         Ok(true)
     }
 
-    async fn deliver_hold(&self, claim: &Claim, generation: i64) -> Result<(), sqlx::Error> {
+    async fn submit(&self, path: &'static str, body: &impl Serialize) -> Option<bool> {
         let reply = self
             .client
-            .exchange(
-                Method::POST,
-                &self.money,
-                "/ledger/payouts/evidence-holds",
-                &[],
-                |request| request.json(&claim.hold()),
-            )
+            .exchange(Method::POST, &self.money, path, &[], |request| {
+                request.json(body)
+            })
             .await;
-        if matches!(reply, Ok(reply) if reply.status == StatusCode::OK && reply.body.is_empty()) {
+        match reply {
+            Ok(reply) if reply.status == StatusCode::OK && reply.body.is_empty() => Some(true),
+            Ok(reply) if reply.status == StatusCode::CONFLICT => Some(false),
+            _ => {
+                warn!(
+                    "The ledger did not acknowledge the payout evidence, the same evidence is due again"
+                );
+                None
+            }
+        }
+    }
+
+    async fn deliver_hold(&self, claim: &Claim, generation: i64) -> Result<(), sqlx::Error> {
+        if self
+            .submit("/ledger/payouts/evidence-holds", &claim.terms.hold())
+            .await
+            == Some(true)
+        {
             sqlx::query(
                 "UPDATE payout_movement_delivery SET hold_acknowledged_at = statement_timestamp()
                  WHERE attempt_key = $1 AND generation = $2 AND state = 'HELD'
                    AND hold_queued_at IS NOT NULL AND hold_acknowledged_at IS NULL",
             )
-            .bind(&claim.attempt_key)
+            .bind(&claim.terms.attempt_key)
             .bind(generation)
             .execute(self.database.pool())
             .await?;
-        } else {
-            warn!(
-                "The ledger did not acknowledge the payout evidence hold, the same hold is due again"
-            );
         }
         Ok(())
     }

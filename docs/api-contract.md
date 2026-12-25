@@ -118,6 +118,7 @@ The two endpoints under `/banking/firmbanking/recharge` are the charge and the r
 | money-service | POST | `/ledger/open-holds/{holdKey}/release` |
 | money-service | POST | `/ledger/payouts` |
 | money-service | POST | `/ledger/payouts/confirm` |
+| money-service | POST | `/ledger/payouts/cancellations` |
 | money-service | POST | `/ledger/payouts/dispatch-grants` |
 | money-service | POST | `/ledger/payouts/evidence-holds` |
 | money-service | POST | `/ledger/payouts/movements` |
@@ -3131,6 +3132,14 @@ Response body: `object`
 | Field | Type |
 | --- | --- |
 | `paymentId` | `string` |
+
+### POST `/ledger/payouts/cancellations`
+
+Only a verified direct banking-service caller can present a final cancellation. The route is internal and registered only with `MONEY_PAYOUT_DISPATCH_GRANTS=true`. It records evidence of a completed cancellation. It cannot order a bank to cancel or send money.
+
+Use the [dispatch grant fields](#post-ledgerpayoutsdispatch-grants) except `callId`. Include `transactionNumber` as a positive canonical decimal string and `outcome` as `CANCELLED`. The original control incarnation, both revisions, payment, attempt, merchant, account, net amount and currency must match. The body must fit in 4096 bytes.
+
+An empty 200 acknowledges a verified cancellation or its exact repeat in the absence of a conflict. A missing direct identity gives 403 at the handler. Authentication can reject a request earlier. Malformed input gives 400, conflicting evidence or a missing reservation gives 409 and unavailable storage gives 503. Retry an unanswered request with the same terms and number. On conflict keep the payment under review and deliver an [evidence hold](#post-ledgerpayoutsevidence-holds).
 
 ### POST `/ledger/payouts/dispatch-grants`
 

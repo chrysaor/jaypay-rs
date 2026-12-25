@@ -6,6 +6,8 @@ mod first_grant;
 mod grant_identity;
 #[path = "payout_obligations/recovery_grant.rs"]
 mod recovery_grant;
+#[path = "payout_obligations/settlement_chain.rs"]
+mod settlement_chain;
 mod support;
 #[path = "payout_obligations/verification.rs"]
 mod verification;
@@ -99,7 +101,7 @@ async fn enforcing() -> Money {
     money
 }
 
-async fn stop_every_payout(money: &Money) {
+async fn stop_every_payout(money: &Money) -> Value {
     let (status, answer) = money
         .send_once(
             money
@@ -122,6 +124,7 @@ async fn stop_every_payout(money: &Money) {
         .await;
     assert_eq!(status, StatusCode::OK, "{answer}");
     assert_eq!(answer["outcome"], "OPENED", "{answer}");
+    answer
 }
 
 async fn entries_of(money: &Money, paid: &Paid) -> i64 {

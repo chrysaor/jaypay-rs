@@ -342,3 +342,5 @@ async fn the_company_account_is_refused_before_reserving_a_payout() {
         .unwrap();
     assert_eq!(attempts, 0);
 }
+
+mod cancellation;

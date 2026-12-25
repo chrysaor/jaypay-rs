@@ -97,7 +97,7 @@ async fn only_the_same_proof_reaches_the_ledger_after_an_unavailable_reply() {
     assert_eq!(counts, (1, 0));
 }
 
-async fn delayed(
+pub(super) async fn delayed(
     route: &'static str,
 ) -> (
     Url,
