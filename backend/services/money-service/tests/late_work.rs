@@ -113,7 +113,7 @@ impl Stack {
     async fn reviews(&self) -> Vec<Value> {
         let (status, body) = self.money.get("/money/reviews").await;
         assert_eq!(status, StatusCode::OK, "{body}");
-        body.as_array().unwrap().clone()
+        body["reviews"].as_array().unwrap().clone()
     }
 
     async fn act(&self, path: &str, staff: Option<&str>) -> (StatusCode, Value) {

@@ -32,7 +32,7 @@ async fn line(pool: &PgPool, key: &str, kind: &str, owner: &str, amount: i64, ag
 }
 
 fn owners_and_amounts(listed: &Value) -> Vec<(String, i64)> {
-    listed
+    listed["openItems"]
         .as_array()
         .unwrap()
         .iter()
@@ -107,11 +107,17 @@ async fn two_open_items_that_cancel_in_the_sum_of_a_clearing_account_are_each_li
         owners_and_amounts(&transfers),
         vec![("payout-1".to_owned(), 400), ("payout-2".to_owned(), -400)]
     );
-    assert_eq!(transfers[0]["accountType"], "BANK_TRANSFER_CLEARING");
-    assert_eq!(transfers[0]["currency"], "KRW");
-    assert!(transfers[0]["ageSeconds"].as_i64().unwrap() >= 7200);
-    assert!(transfers[1]["ageSeconds"].as_i64().unwrap() < 3600);
-    assert!(transfers[0]["openedAt"].is_string(), "{transfers}");
+    assert_eq!(
+        transfers["openItems"][0]["accountType"],
+        "BANK_TRANSFER_CLEARING"
+    );
+    assert_eq!(transfers["openItems"][0]["currency"], "KRW");
+    assert!(transfers["openItems"][0]["ageSeconds"].as_i64().unwrap() >= 7200);
+    assert!(transfers["openItems"][1]["ageSeconds"].as_i64().unwrap() < 3600);
+    assert!(
+        transfers["openItems"][0]["openedAt"].is_string(),
+        "{transfers}"
+    );
     assert_eq!(owners_and_amounts(&old), vec![("payout-1".to_owned(), 400)]);
     assert_eq!(
         owners_and_amounts(&suspense),
@@ -149,7 +155,10 @@ async fn open_items_are_listed_only_for_a_clearing_or_a_suspense_account_named_o
     assert_eq!(age, StatusCode::BAD_REQUEST);
     assert_eq!(of_the_age["error"], "INVALID_AGE", "{of_the_age}");
     assert_eq!(empty, StatusCode::OK);
-    assert_eq!(nothing, json!([]));
+    assert_eq!(
+        nothing,
+        json!({ "openItems": [], "nextAfter": null, "total": 0 })
+    );
 }
 
 async fn line_at(pool: &PgPool, key: &str, kind: &str, owner: &str, amount: i64, at: &str) {
@@ -247,8 +256,50 @@ async fn open_items_and_open_direct_top_ups_page_oldest_first_after_a_mark_that_
             assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
             assert_eq!(answer["error"], "INVALID_QUEUE_PAGE", "{refused}");
         }
-        let (_, whole) = money.get(path).await;
-        assert_eq!(whole.as_array().unwrap().len(), 3, "{whole}");
+        let (_, unasked) = money.get(path).await;
+        assert_eq!(owners(&unasked, field, owner).len(), 3, "{unasked}");
+        assert_eq!(unasked["nextAfter"], Value::Null, "{unasked}");
+        assert_eq!(unasked["total"], 3, "{unasked}");
+    }
+}
+
+#[tokio::test]
+async fn a_request_without_a_page_gets_the_first_fifty_open_items_and_the_mark_of_the_next_page() {
+    let money = Money::start().await;
+    let pool = money.database.pool();
+    for number in 0..51 {
+        for (kind, prefix) in [
+            ("BANK_TRANSFER_CLEARING", "payout"),
+            ("DIRECT_TOP_UP_CLEARING", "top-up"),
+        ] {
+            let name = format!("{prefix}-{number:02}");
+            line_at(pool, &name, kind, &name, 100, "2026-12-01T00:00:00Z").await;
+        }
+    }
+
+    for (path, field, owner, last) in [
+        (
+            "/ledger/open-items?account=BANK_TRANSFER_CLEARING&",
+            "openItems",
+            "accountOwner",
+            "payout-50",
+        ),
+        (
+            "/ledger/clearing/direct-top-ups?",
+            "directTopUps",
+            "requestId",
+            "top-up-50",
+        ),
+    ] {
+        let (status, first) = money.get(path.trim_end_matches(['&', '?'])).await;
+        assert_eq!(status, StatusCode::OK, "{first}");
+        let mark = urlencoding(first["nextAfter"].as_str().unwrap());
+        let (_, second) = money.get(&format!("{path}after={mark}")).await;
+
+        assert_eq!(owners(&first, field, owner).len(), 50);
+        assert_eq!(first["total"], 51);
+        assert_eq!(owners(&second, field, owner), [last]);
+        assert_eq!(second["nextAfter"], Value::Null);
     }
 }
 

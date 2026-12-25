@@ -112,7 +112,7 @@ impl Waiting {
             .get(&format!("/settlement/approvals?status={status}"))
             .await;
         assert_eq!(code, StatusCode::OK, "{body}");
-        body
+        body["approvals"].clone()
     }
 }
 

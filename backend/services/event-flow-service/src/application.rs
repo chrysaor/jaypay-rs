@@ -3,8 +3,6 @@ use time::OffsetDateTime;
 
 use crate::domain::{Flow, FlowRef, FlowStatus, FlowSummary, FlowType, RecordedStep, ReportedStep};
 
-pub const RECENT: i64 = 50;
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StoreFailed {
     Unavailable,
@@ -39,11 +37,6 @@ pub trait FlowUseCases: Send + Sync + 'static {
         &self,
         reported: &ReportedStep,
     ) -> impl Future<Output = Result<(), StoreFailed>> + Send;
-
-    fn recent(
-        &self,
-        asked: &FlowsAsked,
-    ) -> impl Future<Output = Result<Vec<FlowSummary>, StoreFailed>> + Send;
 
     fn page(
         &self,
@@ -81,10 +74,6 @@ impl<S: FlowStore> FlowService<S> {
 impl<S: FlowStore> FlowUseCases for FlowService<S> {
     async fn record(&self, reported: &ReportedStep) -> Result<(), StoreFailed> {
         self.store.record(reported).await
-    }
-
-    async fn recent(&self, asked: &FlowsAsked) -> Result<Vec<FlowSummary>, StoreFailed> {
-        self.store.recent(asked, RECENT).await
     }
 
     async fn page(&self, asked: &FlowsAsked, limit: i64) -> Result<Vec<FlowSummary>, StoreFailed> {

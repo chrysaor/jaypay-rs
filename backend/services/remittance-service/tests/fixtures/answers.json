@@ -46,47 +46,53 @@
   },
   {
     "ask": "GET /remittance/9001",
-    "body": [
-      {
-        "amount": 2000,
-        "fromMembershipId": "9001",
-        "remittanceId": "{remittanceId}",
-        "remittanceStatus": "COMPLETED",
-        "remittanceType": 1,
-        "requestId": "answers-bank",
-        "toBankAccountNumber": "1002-9001",
-        "toBankName": "Jay Bank",
-        "toMembershipId": null
-      },
-      {
-        "amount": 1000,
-        "fromMembershipId": "9001",
-        "remittanceId": "{remittanceId}",
-        "remittanceStatus": "COMPLETED",
-        "remittanceType": 0,
-        "requestId": "answers-member",
-        "toBankAccountNumber": null,
-        "toBankName": null,
-        "toMembershipId": "9002"
-      }
-    ],
+    "body": {
+      "nextBefore": null,
+      "remittances": [
+        {
+          "amount": 2000,
+          "fromMembershipId": "9001",
+          "remittanceId": "{remittanceId}",
+          "remittanceStatus": "COMPLETED",
+          "remittanceType": 1,
+          "requestId": "answers-bank",
+          "toBankAccountNumber": "1002-9001",
+          "toBankName": "Jay Bank",
+          "toMembershipId": null
+        },
+        {
+          "amount": 1000,
+          "fromMembershipId": "9001",
+          "remittanceId": "{remittanceId}",
+          "remittanceStatus": "COMPLETED",
+          "remittanceType": 0,
+          "requestId": "answers-member",
+          "toBankAccountNumber": null,
+          "toBankName": null,
+          "toMembershipId": "9002"
+        }
+      ]
+    },
     "status": 200
   },
   {
     "ask": "GET /remittance/9002",
-    "body": [
-      {
-        "amount": 1000,
-        "fromMembershipId": "9001",
-        "remittanceId": "{remittanceId}",
-        "remittanceStatus": "COMPLETED",
-        "remittanceType": 0,
-        "requestId": "answers-member",
-        "toBankAccountNumber": null,
-        "toBankName": null,
-        "toMembershipId": "9002"
-      }
-    ],
+    "body": {
+      "nextBefore": null,
+      "remittances": [
+        {
+          "amount": 1000,
+          "fromMembershipId": "9001",
+          "remittanceId": "{remittanceId}",
+          "remittanceStatus": "COMPLETED",
+          "remittanceType": 0,
+          "requestId": "answers-member",
+          "toBankAccountNumber": null,
+          "toBankName": null,
+          "toMembershipId": "9002"
+        }
+      ]
+    },
     "status": 200
   },
   {
@@ -356,30 +362,33 @@
   },
   {
     "ask": "GET /remittance/9001",
-    "body": [
-      {
-        "amount": 2000,
-        "fromMembershipId": "9001",
-        "remittanceId": "{remittanceId}",
-        "remittanceStatus": "COMPLETED",
-        "remittanceType": 1,
-        "requestId": "answers-bank",
-        "toBankAccountNumber": "1002-9001",
-        "toBankName": "Jay Bank",
-        "toMembershipId": null
-      },
-      {
-        "amount": 1000,
-        "fromMembershipId": "9001",
-        "remittanceId": "{remittanceId}",
-        "remittanceStatus": "COMPLETED",
-        "remittanceType": 0,
-        "requestId": "answers-member",
-        "toBankAccountNumber": null,
-        "toBankName": null,
-        "toMembershipId": "9002"
-      }
-    ],
+    "body": {
+      "nextBefore": null,
+      "remittances": [
+        {
+          "amount": 2000,
+          "fromMembershipId": "9001",
+          "remittanceId": "{remittanceId}",
+          "remittanceStatus": "COMPLETED",
+          "remittanceType": 1,
+          "requestId": "answers-bank",
+          "toBankAccountNumber": "1002-9001",
+          "toBankName": "Jay Bank",
+          "toMembershipId": null
+        },
+        {
+          "amount": 1000,
+          "fromMembershipId": "9001",
+          "remittanceId": "{remittanceId}",
+          "remittanceStatus": "COMPLETED",
+          "remittanceType": 0,
+          "requestId": "answers-member",
+          "toBankAccountNumber": null,
+          "toBankName": null,
+          "toMembershipId": "9002"
+        }
+      ]
+    },
     "status": 200
   }
 ]

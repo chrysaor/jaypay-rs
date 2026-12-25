@@ -406,7 +406,7 @@ async fn an_approval_that_ended_without_an_adjustment_spends_its_request_id() {
         assert_eq!(refused["error"], "ADJUSTMENT_REQUEST_ENDED");
     }
     let (_, open) = money.get("/money/approvals").await;
-    assert_eq!(open, json!([]));
+    assert_eq!(open, json!({ "approvals": [], "nextBefore": null }));
     assert_eq!(adjustments(&money).await, 0);
 }
 
@@ -446,7 +446,7 @@ async fn an_approval_whose_process_dies_is_carried_out_once_and_a_copy_answers_w
     assert_eq!(status, StatusCode::CREATED, "{recorded}");
     assert_eq!(adjustments(&money).await, 1);
     let (_, carried) = money.get("/money/approvals?status=CARRIED_OUT").await;
-    assert_eq!(carried[0]["approvalId"], id, "{carried}");
+    assert_eq!(carried["approvals"][0]["approvalId"], id, "{carried}");
 }
 
 async fn carried_as_the_release_before_did(

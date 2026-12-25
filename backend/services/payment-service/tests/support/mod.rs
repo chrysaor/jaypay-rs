@@ -537,7 +537,7 @@ impl Payment {
     pub async fn payable_ids(&self) -> Vec<i64> {
         let (status, answer) = self.get("/payment/normal-status").await;
         assert_eq!(status, StatusCode::OK, "{answer}");
-        answer
+        answer["payments"]
             .as_array()
             .unwrap()
             .iter()

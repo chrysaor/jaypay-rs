@@ -97,9 +97,15 @@ async fn a_new_payment_gets_a_public_id_that_every_answer_with_it_carries() {
         Some(public_id.as_uuid())
     );
     let history = read(&service, &format!("/payment/history/{payer}")).await;
-    assert_eq!(history[0]["publicId"], paid["publicId"], "{history}");
+    assert_eq!(
+        history["payments"][0]["publicId"], paid["publicId"],
+        "{history}"
+    );
     let payable = read(&service, "/payment/normal-status").await;
-    assert_eq!(payable[0]["publicId"], paid["publicId"], "{payable}");
+    assert_eq!(
+        payable["payments"][0]["publicId"], paid["publicId"],
+        "{payable}"
+    );
     let received = as_merchant(
         &service,
         &credential,
@@ -111,7 +117,10 @@ async fn a_new_payment_gets_a_public_id_that_every_answer_with_it_carries() {
         "{received}"
     );
     let unpaid = read(&service, "/settlement/unpaid-payments").await;
-    assert_eq!(unpaid[0]["publicId"], paid["publicId"], "{unpaid}");
+    assert_eq!(
+        unpaid["payments"][0]["publicId"], paid["publicId"],
+        "{unpaid}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -201,7 +210,7 @@ async fn a_new_payout_gets_a_public_id_and_a_second_run_leaves_it() {
     service.settle().await;
 
     let listed = read(&service, "/settlement/payouts?status=PAID").await;
-    let payout = &listed[0];
+    let payout = &listed["payouts"][0];
     let public_id: PayoutPublicId = text(&payout["publicId"]).parse().unwrap();
     assert!(text(&payout["publicId"]).starts_with("po_"), "{payout}");
     assert_eq!(
@@ -227,8 +236,11 @@ async fn a_new_payout_gets_a_public_id_and_a_second_run_leaves_it() {
     service.settle().await;
 
     let again = read(&service, "/settlement/payouts?status=PAID").await;
-    assert_eq!(again.as_array().unwrap().len(), 1, "{again}");
-    assert_eq!(again[0]["publicId"], payout["publicId"], "{again}");
+    assert_eq!(again["payouts"].as_array().unwrap().len(), 1, "{again}");
+    assert_eq!(
+        again["payouts"][0]["publicId"], payout["publicId"],
+        "{again}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -291,10 +303,10 @@ async fn rows_the_release_before_writes_without_a_public_id_are_answered_with_nu
     .await;
 
     for (rows, id) in [
-        (&history, "paymentId"),
+        (&history["payments"], "paymentId"),
         (&received["payments"], "paymentId"),
         (&refunds["refunds"], "refundId"),
-        (&payouts, "payoutId"),
+        (&payouts["payouts"], "payoutId"),
         (&paid_out["payouts"], "payoutId"),
     ] {
         let rows = rows.as_array().unwrap();

@@ -101,11 +101,14 @@ async fn the_public_name_and_the_merchants_show_valid_members_only_and_no_email(
         service.get("/memberships/merchants").await,
         (
             StatusCode::OK,
-            json!([
-                { "membershipId": "2", "name": "Alpha", "corp": true },
-                { "membershipId": "3", "name": "Alpha", "corp": true },
-                { "membershipId": "1", "name": "Beta", "corp": true },
-            ])
+            json!({
+                "merchants": [
+                    { "membershipId": "3", "name": "Alpha", "corp": true },
+                    { "membershipId": "2", "name": "Alpha", "corp": true },
+                    { "membershipId": "1", "name": "Beta", "corp": true },
+                ],
+                "nextBefore": null,
+            })
         )
     );
     assert_eq!(
@@ -329,4 +332,29 @@ async fn the_merchants_page_newest_first_and_are_found_by_a_part_of_their_name_o
             .await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
     }
+}
+
+#[tokio::test]
+async fn a_request_without_a_page_gets_the_newest_fifty_merchants_and_the_mark_of_the_next_page() {
+    let service = Membership::start().await;
+    for id in 1..=51 {
+        service.insert(id, Some("Shop"), "Seoul", true, true).await;
+    }
+
+    let (status, first) = service.get("/memberships/merchants").await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    let (_, second) = service
+        .get(&format!(
+            "/memberships/merchants?before={}",
+            first["nextBefore"]
+        ))
+        .await;
+
+    assert_eq!(first["merchants"].as_array().unwrap().len(), 50);
+    assert_eq!(first["merchants"][0]["membershipId"], "51");
+    assert_eq!(first["nextBefore"], 2);
+    assert_eq!(
+        second,
+        json!({ "merchants": [{ "membershipId": "1", "name": "Shop", "corp": true }], "nextBefore": null })
+    );
 }

@@ -60,7 +60,7 @@ impl Refused {
             )
             .await;
         assert_eq!(status, StatusCode::OK, "{body}");
-        body.as_array().unwrap().clone()
+        body["reviews"].as_array().unwrap().clone()
     }
 
     async fn act(&self, action: &str, body: Value) -> (StatusCode, Value) {

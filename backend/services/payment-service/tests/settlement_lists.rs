@@ -54,7 +54,7 @@ async fn three_unconfirmed_payouts_and_three_succeeded_refunds(service: &Payment
 }
 
 async fn pages_newest_first(service: &Payment, list: &str, rows_under: &str, id: &str) {
-    let all = listed(service, &format!("{list}&size=50")).await;
+    let all = listed(service, list).await;
     let every = ids(&all[rows_under], id);
     assert_eq!(every.len(), 3, "{all}");
     assert!(every.is_sorted_by(|newer, older| newer > older), "{all}");
@@ -81,7 +81,7 @@ async fn pages_newest_first(service: &Payment, list: &str, rows_under: &str, id:
 }
 
 #[tokio::test]
-async fn the_payouts_of_a_status_page_newest_first_from_a_cursor() {
+async fn the_payouts_of_a_status_page_newest_first_from_a_cursor_also_without_a_page_asked() {
     let service = Payment::start().await;
     three_unconfirmed_payouts_and_three_succeeded_refunds(&service).await;
 
@@ -95,35 +95,7 @@ async fn the_payouts_of_a_status_page_newest_first_from_a_cursor() {
 }
 
 #[tokio::test]
-async fn the_payouts_of_a_status_asked_without_a_page_are_the_list_the_site_before_paging_reads() {
-    let service = Payment::start().await;
-    three_unconfirmed_payouts_and_three_succeeded_refunds(&service).await;
-
-    let paged = listed(&service, "/settlement/payouts?status=UNCONFIRMED&size=50").await;
-    let bare = listed(&service, "/settlement/payouts?status=UNCONFIRMED").await;
-    assert_eq!(
-        ids(&bare, "payoutId"),
-        ids(&paged["payouts"], "payoutId"),
-        "{bare}"
-    );
-}
-
-#[tokio::test]
-async fn the_refunds_of_a_status_asked_without_a_page_are_the_oldest_first_the_site_before_paging_reads()
- {
-    let service = Payment::start().await;
-    three_unconfirmed_payouts_and_three_succeeded_refunds(&service).await;
-
-    let paged = listed(&service, "/settlement/refunds?status=SUCCEEDED&size=50").await;
-    let mut newest_first = ids(&paged["refunds"], "refundId");
-    newest_first.reverse();
-    let bare = listed(&service, "/settlement/refunds?status=SUCCEEDED").await;
-    assert_eq!(ids(&bare["refunds"], "refundId"), newest_first, "{bare}");
-    assert_eq!(bare["nextBefore"], Value::Null, "{bare}");
-}
-
-#[tokio::test]
-async fn the_refunds_of_a_status_page_newest_first_from_a_cursor() {
+async fn the_refunds_of_a_status_page_newest_first_from_a_cursor_also_without_a_page_asked() {
     let service = Payment::start().await;
     three_unconfirmed_payouts_and_three_succeeded_refunds(&service).await;
 
@@ -137,7 +109,7 @@ async fn the_refunds_of_a_status_page_newest_first_from_a_cursor() {
 }
 
 async fn pages_newest_first_by(service: &Payment, list: &str, rows_under: &str, id: &str) {
-    let all = listed(service, &format!("{list}?size=50")).await;
+    let all = listed(service, list).await;
     let every = ids(&all[rows_under], id);
     assert_eq!(every.len(), 3, "{all}");
     assert!(every.is_sorted_by(|newer, older| newer > older), "{all}");
@@ -156,7 +128,7 @@ async fn pages_newest_first_by(service: &Payment, list: &str, rows_under: &str, 
 }
 
 #[tokio::test]
-async fn the_keys_of_a_merchant_page_newest_first_and_without_a_page_are_the_list_before_paging() {
+async fn the_keys_of_a_merchant_page_newest_first_also_without_a_page_asked() {
     let service = Payment::start().await;
     let merchant = service.jaypay.merchant();
     for _ in 0..3 {
@@ -174,10 +146,6 @@ async fn the_keys_of_a_merchant_page_newest_first_and_without_a_page_are_the_lis
     let list = format!("/merchants/{merchant}/api-keys");
 
     pages_newest_first_by(&service, &list, "keys", "keyId").await;
-    let before_paging = listed(&service, &list).await;
-    let oldest_first = ids(&before_paging, "keyId");
-    assert_eq!(oldest_first.len(), 3, "{before_paging}");
-    assert!(oldest_first.is_sorted(), "{before_paging}");
 }
 
 #[tokio::test]
@@ -203,11 +171,7 @@ async fn the_payout_stops_of_merchants_are_the_open_blocks_of_one_merchant_and_p
     let list = "/settlement/payout-stop/merchants";
     pages_newest_first_by(&service, list, "stops", "blockId").await;
     let bare = listed(&service, list).await;
-    let mut every = ids(&bare, "blockId");
-    every.sort_unstable_by(|one, other| other.cmp(one));
-    let paged = listed(&service, &format!("{list}?size=50")).await;
-    assert_eq!(ids(&paged["stops"], "blockId"), every);
-    let mut merchants: Vec<&str> = bare
+    let mut merchants: Vec<&str> = bare["stops"]
         .as_array()
         .unwrap()
         .iter()
@@ -220,4 +184,50 @@ async fn the_payout_stops_of_merchants_are_the_open_blocks_of_one_merchant_and_p
         .collect();
     merchants.sort_unstable();
     assert_eq!(merchants, ["10", "20", "30"], "{bare}");
+}
+
+#[tokio::test]
+async fn a_request_without_a_page_gets_the_newest_fifty_of_a_settlement_list_and_the_cursor_of_the_next_page()
+ {
+    let service = Payment::start().await;
+    let merchant = service.jaypay.merchant();
+    execute(
+        &service,
+        &format!(
+            "INSERT INTO payout (request_id, merchant_id, amount, bank_name, bank_account_number, \
+                 payout_status, requested_at, answered_at) \
+             SELECT 'settlement-' || number, {merchant}, 970, 'jaybank', '100-1', 'PAID', now(), now() \
+             FROM generate_series(1, 51) AS number; \
+             WITH paid AS (INSERT INTO payment (request_id, request_membership_id, franchise_id, \
+                 request_price, fee_rate_basis_points, fee, payout, payment_status, requested_at, approved_at) \
+                 SELECT 'paid-' || number, 1000007, {merchant}, 1000, 300, 30, 970, 'PAID', now(), now() \
+                 FROM generate_series(1, 51) AS number RETURNING payment_id) \
+             INSERT INTO payout_payment (payout_id, payment_id, attempt) \
+             SELECT payout.payout_id, paid.payment_id, 1 \
+             FROM (SELECT payout_id, row_number() OVER (ORDER BY payout_id) AS place FROM payout) payout \
+             JOIN (SELECT payment_id, row_number() OVER (ORDER BY payment_id) AS place FROM paid) paid USING (place); \
+             INSERT INTO refund (payment_id, merchant_id, payer_id, idempotency_key, amount, fee_back, \
+                 merchant_share, reason, requester_kind, requester, refund_status, requested_at, concluded_at) \
+             SELECT payment_id, franchise_id, request_membership_id, 'refund-' || payment_id, 100, 3, 97, \
+                 'DUPLICATE', 'STAFF', 'manager-kim', 'SUCCEEDED', now(), now() FROM payment"
+        ),
+    )
+    .await;
+
+    for (list, rows_under, id) in [
+        ("/settlement/payouts?status=PAID", "payouts", "payoutId"),
+        (
+            "/settlement/refunds?status=SUCCEEDED",
+            "refunds",
+            "refundId",
+        ),
+    ] {
+        let first = listed(&service, list).await;
+        let newest = ids(&first[rows_under], id);
+        assert_eq!(newest.len(), 50, "{list}");
+        assert_eq!(first["nextBefore"], newest[49], "{list}");
+        let rest = listed(&service, &format!("{list}&before={}", newest[49])).await;
+        assert_eq!(ids(&rest[rows_under], id).len(), 1, "{list}");
+        assert_eq!(rest["nextBefore"], Value::Null, "{list}");
+    }
 }

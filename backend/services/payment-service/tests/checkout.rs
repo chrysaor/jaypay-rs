@@ -51,7 +51,7 @@ async fn listed(service: &Payment, merchant: &str) -> Value {
         .get(&format!("/merchants/{merchant}/api-keys"))
         .await;
     assert_eq!(status, StatusCode::OK, "{keys}");
-    keys
+    keys["keys"].clone()
 }
 
 async fn revoke(service: &Payment, merchant: &str, key_id: &Value) -> (StatusCode, Value) {
@@ -181,12 +181,12 @@ async fn shows_a_key_once_and_stores_only_its_hash() {
 
     let keys = listed(&service, &merchant).await;
     assert_eq!(keys.as_array().unwrap().len(), 2);
-    assert_eq!(keys[0]["keyId"], issued["keyId"]);
-    assert_eq!(keys[0]["prefix"], issued["prefix"]);
-    assert_eq!(keys[0]["createdAt"], issued["createdAt"]);
-    assert_eq!(keys[0]["revokedAt"], Value::Null);
-    assert_eq!(keys[0]["scopes"], json!(["CHECKOUT", "READ", "REFUND"]));
-    assert_eq!(keys[0].as_object().unwrap().len(), 5, "{keys}");
+    assert_eq!(keys[1]["keyId"], issued["keyId"]);
+    assert_eq!(keys[1]["prefix"], issued["prefix"]);
+    assert_eq!(keys[1]["createdAt"], issued["createdAt"]);
+    assert_eq!(keys[1]["revokedAt"], Value::Null);
+    assert_eq!(keys[1]["scopes"], json!(["CHECKOUT", "READ", "REFUND"]));
+    assert_eq!(keys[1].as_object().unwrap().len(), 5, "{keys}");
     assert!(!keys.to_string().contains(&credential[11..]), "{keys}");
 
     let stored: (bool, String) = sqlx::query_as(
@@ -262,7 +262,7 @@ async fn takes_the_key_of_a_merchant_and_refuses_a_missing_an_unknown_and_a_revo
     assert_eq!(status, StatusCode::OK, "{again}");
     assert_eq!(again["revokedAt"], revoked["revokedAt"]);
     assert_eq!(
-        listed(&service, &merchant).await[0]["revokedAt"],
+        listed(&service, &merchant).await[1]["revokedAt"],
         revoked["revokedAt"]
     );
     open(&service, &other, "3000").await;
@@ -431,7 +431,7 @@ async fn a_key_belongs_to_a_corporate_member_and_only_that_merchant_revokes_it()
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{own}");
-    assert_eq!(own.as_array().unwrap().len(), 1);
+    assert_eq!(own["keys"].as_array().unwrap().len(), 1);
 }
 
 #[tokio::test]
@@ -801,11 +801,14 @@ async fn an_approved_session_takes_the_price_once_and_reads_paid() {
     assert_eq!(status_for_merchant(&service, &credential, id).await, paid);
     assert_eq!(read_as_customer(&service, id).await.1, paid);
     let (_, history) = service.get(&format!("/payment/history/{payer}")).await;
-    assert_eq!(history[0]["paymentId"], payment_id);
-    assert_eq!(history[0]["franchiseId"], merchant.as_str());
-    assert_eq!(history[0]["paymentStatus"], "PAID");
-    assert!(history[0]["publicId"].is_string(), "{history}");
-    assert_eq!(paid["paymentPublicId"], history[0]["publicId"], "{paid}");
+    assert_eq!(history["payments"][0]["paymentId"], payment_id);
+    assert_eq!(history["payments"][0]["franchiseId"], merchant.as_str());
+    assert_eq!(history["payments"][0]["paymentStatus"], "PAID");
+    assert!(history["payments"][0]["publicId"].is_string(), "{history}");
+    assert_eq!(
+        paid["paymentPublicId"], history["payments"][0]["publicId"],
+        "{paid}"
+    );
 
     expire(&service, id).await;
     assert_eq!(
