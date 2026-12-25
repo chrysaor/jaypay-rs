@@ -6,7 +6,7 @@ use payment_service::{
     domain::debit_request_id,
     ledger_pass,
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 use tokio::time::{sleep, timeout};
 
@@ -134,6 +134,34 @@ impl Stack {
         let id = self.one(status).await;
         self.beside.is_debited_as(id, &self.terms).await;
         id
+    }
+
+    pub async fn is_paid_out(&self, id: i64, terms: &Terms) {
+        let payment = id.to_string();
+        self.beside
+            .ledger(
+                "/ledger/payouts",
+                json!({
+                    "paymentId": payment, "debitRequestId": debit_request_id(id),
+                    "merchantId": terms.merchant, "amount": terms.price - terms.fee,
+                    "fee": terms.fee, "offset": 0,
+                }),
+            )
+            .await;
+        self.beside
+            .ledger("/ledger/payouts/confirm", json!({ "paymentId": payment }))
+            .await;
+    }
+
+    pub async fn costs_another_fee(&self, id: i64) {
+        let changed = sqlx::query(
+            "UPDATE payment SET fee = fee + 1, payout = payout - 1 WHERE payment_id = $1",
+        )
+        .bind(id)
+        .execute(self.pool())
+        .await
+        .unwrap();
+        assert_eq!(changed.rows_affected(), 1);
     }
 
     pub async fn in_the_ledger(&self, sql: &'static str, of: &str) {
@@ -274,7 +302,8 @@ impl Stack {
                  (SELECT jsonb_agg(pass ORDER BY pass_id) FROM payment_ledger_pass pass), \
                  (SELECT jsonb_agg(kept ORDER BY finding_id) FROM payment_ledger_finding kept), \
                  (SELECT jsonb_agg(late ORDER BY payment_id) FROM payment_ledger_late_debit late), \
-                 (SELECT jsonb_agg(late ORDER BY refund_id, payment_id) FROM payment_ledger_late_refund late))",
+                 (SELECT jsonb_agg(late ORDER BY refund_id, payment_id) FROM payment_ledger_late_refund late), \
+                 (SELECT jsonb_agg(late ORDER BY payment_id) FROM payment_ledger_late_payout late))",
         )
         .fetch_one(self.pool())
         .await

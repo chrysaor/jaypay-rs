@@ -385,7 +385,7 @@ async fn a_finding_that_shows_something_else_on_either_side_counts_again() {
     let (id, finding) = desk.missing().await;
     desk.accepted(&finding).await;
 
-    desk.stack.become_(&[id], "SETTLED").await;
+    desk.stack.costs_another_fee(id).await;
     desk.ended().await;
     let changed = desk.only("open").await;
     assert_eq!(changed["findingId"], finding["findingId"]);
@@ -672,7 +672,7 @@ async fn a_step_and_an_action_on_the_same_payment_follow_each_other_in_either_or
             let pass = desk.at(Phase::LookingBack).await;
             match judged {
                 Judged::TheSame => {}
-                Judged::Another => desk.stack.become_(&[id], "SETTLED").await,
+                Judged::Another => desk.stack.costs_another_fee(id).await,
                 Judged::Mended => desk.stack.beside.is_debited_as(id, &desk.stack.terms).await,
             }
 
@@ -1052,7 +1052,7 @@ async fn a_withdrawn_acceptance_counts_again_and_can_be_given_again() {
     desk.accepted(&finding).await;
     assert_eq!(desk.counted().await, [0, 1]);
 
-    desk.stack.become_(&[id], "SETTLED").await;
+    desk.stack.costs_another_fee(id).await;
     desk.ended().await;
     let (status, _) = desk.withdraw(&finding).await;
     assert_eq!(status, StatusCode::OK);

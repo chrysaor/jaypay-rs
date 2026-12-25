@@ -34,6 +34,7 @@ use walk::{Walked, log_entries};
 use crate::domain::{
     debit_request_id,
     ledger_check::{Finding, Found, Kept, PaymentSeen, Verdict, cut, judge},
+    payout_check::{self, PayoutTold, PayoutVerdict},
     refund_check::RefundNamed,
 };
 
@@ -380,6 +381,9 @@ struct Looked {
     counts: Counts,
     shown: Vec<Shown>,
     judged: Vec<i64>,
+    payouts_judged: Vec<i64>,
+    payouts_agreed: Vec<i64>,
+    payouts_differing: Vec<i64>,
     refunds: RefundsLooked,
     walked: Walked,
 }
@@ -405,6 +409,38 @@ impl Looked {
             self.judged.push(shown.payment_id);
         }
         self.shown.push(shown);
+    }
+
+    fn compares(&mut self, payment_id: i64, compared: Compared) {
+        let differing = match compared.payout {
+            PayoutVerdict::NotJudged => None,
+            PayoutVerdict::InProgress => {
+                self.payouts_judged.push(payment_id);
+                None
+            }
+            PayoutVerdict::Agrees => {
+                self.payouts_judged.push(payment_id);
+                self.payouts_agreed.push(payment_id);
+                None
+            }
+            PayoutVerdict::Differs(found) => {
+                self.payouts_judged.push(payment_id);
+                self.payouts_differing.push(payment_id);
+                Some(Shown::found(payment_id, None, found))
+            }
+        };
+        match (compared.payment, differing) {
+            (None, None) => self.matches(payment_id),
+            (None, Some(shown)) | (Some(shown), None) => self.shows(shown),
+            (Some(payment), Some(payout)) => {
+                let (counted, beside) = match payment.kind {
+                    Kind::Differs(_) => (payment, payout),
+                    _ => (payout, payment),
+                };
+                self.shows(counted);
+                self.shown.push(beside);
+            }
+        }
     }
 
     fn counted_once_in(self, phase: Phase) -> Self {
@@ -441,44 +477,64 @@ fn evidence_of(payment: Option<&PaymentSeen>) -> String {
     payment.map_or_else(|| "no payment".to_owned(), PaymentSeen::evidence)
 }
 
-fn compared(payment_id: i64, before: Option<Look>, kept: &Kept, after: Option<Look>) -> Compared {
-    let not_compared = |payment_service: String, ledger: String| {
-        Compared::Shows(Shown {
+fn evidence_with_the_payout(payment: Option<&PaymentSeen>) -> String {
+    payment.map_or_else(
+        || "no payment".to_owned(),
+        |payment| format!("{}, {}", payment.evidence(), payment.payout.evidence()),
+    )
+}
+
+fn compared(
+    payment_id: i64,
+    before: Option<Look>,
+    told: (&Kept, &PayoutTold),
+    after: Option<Look>,
+) -> Compared {
+    let (kept, payout) = told;
+    let not_compared = |payment_service: String, ledger: String| Compared {
+        payment: Some(Shown {
             payment_id,
             refund_id: None,
             kind: Kind::NotCompared,
             payment_service,
             ledger,
-        })
+        }),
+        payout: PayoutVerdict::NotJudged,
     };
     let (before, after) = match (before.transpose(), after.transpose()) {
         (Ok(before), Ok(after)) => (before, after),
         (Err(why), _) | (_, Err(why)) => return not_compared(why.to_string(), kept.evidence()),
     };
-    match judge(before.as_ref(), kept, after.as_ref()) {
-        Verdict::Agrees => Compared::Matches,
-        Verdict::Deferred => not_compared(
-            format!(
-                "{} before the ledger was asked and {} after it",
-                evidence_of(before.as_ref()),
-                evidence_of(after.as_ref())
-            ),
-            kept.evidence(),
-        ),
-        Verdict::Open => Compared::Shows(Shown {
+    let payment = match judge(before.as_ref(), kept, after.as_ref()) {
+        Verdict::Agrees => None,
+        Verdict::Deferred => {
+            return not_compared(
+                format!(
+                    "{} before the ledger was asked and {} after it",
+                    evidence_with_the_payout(before.as_ref()),
+                    evidence_with_the_payout(after.as_ref())
+                ),
+                kept.evidence(),
+            );
+        }
+        Verdict::Open => Some(Shown {
             payment_id,
             refund_id: None,
             kind: Kind::StillOpen,
             payment_service: evidence_of(before.as_ref()),
             ledger: kept.evidence(),
         }),
-        Verdict::Differs(found) => Compared::Shows(Shown::found(payment_id, None, found)),
+        Verdict::Differs(found) => Some(Shown::found(payment_id, None, found)),
+    };
+    Compared {
+        payment,
+        payout: payout_check::judge(before.as_ref(), payout, after.as_ref()),
     }
 }
 
-enum Compared {
-    Matches,
-    Shows(Shown),
+struct Compared {
+    payment: Option<Shown>,
+    payout: PayoutVerdict,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, FromRow)]
@@ -650,6 +706,10 @@ const KEPT_OPEN_OR_DEBITED_LATE: &str = "(SELECT DISTINCT payment_id FROM paymen
          WHERE payment_id > $1 AND (payment_id <= $2 \
              OR NOT EXISTS (SELECT 1 FROM payment WHERE payment.payment_id = late.payment_id)) \
          ORDER BY payment_id LIMIT $3) \
+     UNION (SELECT payment_id FROM payment_ledger_late_payout late \
+         WHERE payment_id > $1 AND (payment_id <= $2 \
+             OR NOT EXISTS (SELECT 1 FROM payment WHERE payment.payment_id = late.payment_id)) \
+         ORDER BY payment_id LIMIT $3) \
      ORDER BY payment_id LIMIT $3";
 
 const LEFT_BY_THE_PASS: &str = "SELECT payment_id FROM payment_ledger_finding \
@@ -671,10 +731,14 @@ const SEEN: &str = "INSERT INTO payment_ledger_finding \
 const CLEAR_WHAT_A_JUDGED_PAYMENT_NO_LONGER_SHOWS: &str = "UPDATE payment_ledger_finding SET cleared_pass_id = $1, cleared_at = now() \
      WHERE payment_id = ANY($2) AND cleared_at IS NULL \
      AND refund_id IS NULL AND kind <> 'REFUNDS_OVER_THE_PAYMENT' \
+     AND (kind <> ALL($5) OR payment_id = ANY($6)) \
      AND (payment_id, kind) NOT IN (SELECT shown.payment_id, shown.kind \
          FROM unnest($3::bigint[], $4::text[]) AS shown (payment_id, kind))";
 
-const NO_LONGER_LATE: &str = "DELETE FROM payment_ledger_late_debit WHERE payment_id = ANY($1)";
+const NO_LONGER_LATE: &str = "WITH paid_out AS (DELETE FROM payment_ledger_late_payout WHERE payment_id = ANY($2)), \
+     found AS (INSERT INTO payment_ledger_late_payout (payment_id) SELECT unnest($3::bigint[]) \
+         ON CONFLICT DO NOTHING) \
+     DELETE FROM payment_ledger_late_debit WHERE payment_id = ANY($1)";
 
 #[derive(Clone)]
 pub struct LedgerPass {
@@ -795,6 +859,8 @@ impl LedgerPass {
                 .bind(&looked.judged)
                 .bind(&seen.payment_ids)
                 .bind(&seen.kinds)
+                .bind(Finding::OF_A_PAYOUT.map(Finding::name).as_slice())
+                .bind(&looked.payouts_judged)
                 .execute(&mut *transaction)
                 .await?;
         }
@@ -806,6 +872,8 @@ impl LedgerPass {
         if !looked_at.is_empty() {
             sqlx::query(NO_LONGER_LATE)
                 .bind(looked_at)
+                .bind(&looked.payouts_agreed)
+                .bind(&looked.payouts_differing)
                 .execute(&mut *transaction)
                 .await?;
         }
@@ -875,18 +943,20 @@ impl LedgerPass {
             .filter(|(_, look)| !matches!(look, Some(Err(_))))
             .map(|(id, _)| *id)
             .collect();
-        let (mut answers, mut second) = (BTreeMap::new(), BTreeMap::new());
+        let (mut answers, mut payouts, mut second) =
+            (BTreeMap::new(), BTreeMap::new(), BTreeMap::new());
         if !asked.is_empty() {
             let debits: Vec<String> = asked.iter().map(|id| debit_request_id(*id)).collect();
-            answers = match self.ledger.records(&debits).await {
-                Ok(read) => read.payments,
+            (answers, payouts) = match self.ledger.records(&debits).await {
+                Ok(read) => (read.payments, read.payouts),
                 Err(why) => return self.ask_failed(pass, first, why.to_string()).await,
             };
             second = read_these(&self.pool, &asked).await?;
         }
         let mut looked = Looked::default();
         for (id, before) in first {
-            let Some(kept) = answers.get(&debit_request_id(id)) else {
+            let debit = debit_request_id(id);
+            let Some(kept) = answers.get(&debit) else {
                 looked.shows(Shown {
                     payment_id: id,
                     refund_id: None,
@@ -898,10 +968,8 @@ impl LedgerPass {
                 });
                 continue;
             };
-            match compared(id, before, kept, second.remove(&id)) {
-                Compared::Matches => looked.matches(id),
-                Compared::Shows(shown) => looked.shows(shown),
-            }
+            let payout = payouts.get(&debit).unwrap_or(&PayoutTold::NotTold);
+            looked.compares(id, compared(id, before, (kept, payout), second.remove(&id)));
         }
         let next = Pass {
             asks_failed: 0,
