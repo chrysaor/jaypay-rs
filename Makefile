@@ -331,6 +331,14 @@ knowledge-search:
 knowledge-manual:
 	cd backend && cargo run --offline --locked --quiet --manifest-path ../agent/Cargo.toml -- manual
 
+.PHONY: knowledge-vectors
+knowledge-vectors:
+	@python3 agent/agents/knowledge/examples/encode.py
+
+.PHONY: knowledge-benchmark
+knowledge-benchmark:
+	@cd backend && cargo run --offline --locked --quiet --manifest-path ../agent/Cargo.toml --example retrieval
+
 .PHONY: knowledge-review
 knowledge-review:
 	cd backend && cargo run --offline --locked --quiet --manifest-path ../agent/Cargo.toml -- review
