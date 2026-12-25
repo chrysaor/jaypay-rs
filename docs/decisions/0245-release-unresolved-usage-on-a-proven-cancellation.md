@@ -33,5 +33,5 @@ Review before connecting a real bank, changing its finality rules or enabling th
 ## Links
 
 - [Remaining payout connections](https://github.com/chrysaor/jaypay-rs/issues/995)
-- [Recovery and cancellation](0206-recover-a-prepared-payout-without-repeating-permission-to-send.md)
-- [Late evidence](0226-banking-reports-conflicting-payout-evidence-to-the-ledger.md)
+- [Recovery and cancellation](archive/0.22.0/0206-recover-a-prepared-payout-without-repeating-permission-to-send.md)
+- [Late evidence](archive/0.22.0/0226-banking-reports-conflicting-payout-evidence-to-the-ledger.md)

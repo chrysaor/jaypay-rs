@@ -26,17 +26,14 @@ def version_of(ref_name, prefix):
     return version
 
 
-def tested_commit(commit):
-    parents = git("rev-list", "--parents", "--max-count=1", commit).split()[1:]
-    if len(parents) > 2:
-        raise ReleaseError(f"{commit} merges {len(parents)} parents, not a release branch into master")
-    tested = parents[1] if len(parents) == 2 else commit
-    if git("rev-parse", f"{tested}^{{tree}}") != git("rev-parse", f"{commit}^{{tree}}"):
-        raise ReleaseError(
-            f"{commit} differs from {tested}, the head of the release branch it merges, "
-            f"so no release candidate was built from what it holds"
-        )
-    return tested
+def release_tip(version):
+    tip = subprocess.run(
+        ["git", "rev-parse", "--verify", "--quiet", f"refs/remotes/origin/release/{version}^{{commit}}"],
+        capture_output=True, text=True,
+    ).stdout.strip()
+    if not tip:
+        raise ReleaseError(f"release/{version} is not on origin, so nothing says which candidate v{version} publishes")
+    return tip
 
 
 def resolve(ref_type, ref_name):
@@ -45,9 +42,10 @@ def resolve(ref_type, ref_name):
         version = version_of(ref_name, "release/")
         return {"version": version, "image-tag": candidate_tag(version, head)}
     version = version_of(ref_name, "v")
-    if subprocess.run(["git", "merge-base", "--is-ancestor", head, "origin/master"]).returncode != 0:
-        raise ReleaseError(f"{ref_name} must point at a commit on master")
-    return {"version": version, "image-tag": ref_name, "candidate-tag": candidate_tag(version, tested_commit(head))}
+    tip = release_tip(version)
+    if tip != head:
+        raise ReleaseError(f"{ref_name} points at {head}, and the tip of release/{version} is {tip}")
+    return {"version": version, "image-tag": ref_name, "candidate-tag": candidate_tag(version, head)}
 
 
 def platforms_of(ref, manifest):
@@ -85,8 +83,10 @@ class Attestations:
     PROVENANCE = "https://slsa.dev/provenance/v1"
     WORKFLOW = ".github/workflows/release.yml"
 
-    def __init__(self, source):
+    def __init__(self, source, version, commit):
         self.source = source
+        self.branch = f"release/{version}"
+        self.commit = commit
 
     def verify(self, repository, digest):
         result = subprocess.run(
@@ -94,13 +94,16 @@ class Attestations:
                 "gh", "attestation", "verify", f"oci://{repository}@{digest}",
                 "--repo", self.source,
                 "--signer-workflow", f"{self.source}/{self.WORKFLOW}",
+                "--source-ref", f"refs/heads/{self.branch}",
+                "--source-digest", self.commit,
                 "--predicate-type", self.PROVENANCE,
             ],
             capture_output=True, text=True,
         )
         if result.returncode != 0:
             raise ReleaseError(
-                f"{repository}@{digest} has no provenance from {self.WORKFLOW} of {self.source}: {result.stderr.strip()}"
+                f"{repository}@{digest} has no provenance from {self.WORKFLOW} of {self.source} "
+                f"at {self.commit} of {self.branch}: {result.stderr.strip()}"
             )
 
 
@@ -130,6 +133,14 @@ def promote(registry, candidate, tag, names, images, provenance):
         print(f"{repository}:{tag} is {digest} of {candidate}")
 
 
+def candidate_provenance(source, candidate):
+    version, _, _ = candidate.partition("-rc.")
+    commit = git("rev-parse", "HEAD")
+    if candidate != candidate_tag(version, commit):
+        raise ReleaseError(f"{candidate} is not the candidate of {commit}, the commit that is checked out")
+    return Attestations(source, version, commit)
+
+
 def main(argv):
     try:
         if argv[:1] == ["resolve"] and len(argv) == 3:
@@ -138,7 +149,7 @@ def main(argv):
         elif argv[:1] == ["subjects"] and len(argv) >= 4:
             print(f"subjects={json.dumps(subjects(argv[1], argv[2], argv[3:], Buildx()))}")
         elif argv[:1] == ["promote"] and len(argv) >= 6:
-            promote(argv[1], argv[3], argv[4], argv[5:], Buildx(), Attestations(argv[2]))
+            promote(argv[1], argv[3], argv[4], argv[5:], Buildx(), candidate_provenance(argv[2], argv[3]))
         else:
             print(
                 "usage: release_candidate.py resolve <ref type> <ref name>\n"

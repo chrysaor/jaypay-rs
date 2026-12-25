@@ -6,8 +6,8 @@
 
 ```mermaid
 flowchart LR
-  pr[Pull request] -->|gate とセキュリティ検査| develop
-  develop -->|スタック全体の smoke 試験| release[release/X.Y.Z]
+  pr[Pull request] -->|gate とセキュリティ検査| main
+  main -->|スタック全体の smoke 試験| release[release/X.Y.Z]
   release -->|一度だけビルド、スキャン、公開| candidate[候補のイメージとチャート]
   candidate -->|タグ: 同じ digest に新しい名前| version[vX.Y.Z]
   version -->|環境リポジトリの pull request| argo[Argo CD]
@@ -19,13 +19,13 @@ flowchart LR
 | 段階 | 実行されるもの | 防ぐもの |
 | --- | --- | --- |
 | 開発者のマシン | `make verify`。すべての検査をコマンド一つで | 開発者と CI が別々のものを検査すること |
-| Pull request | `ci.yml` が gate のすべてのステップを、`security.yml` がセキュリティの job を検査一つの後ろで実行し、`pull-request-labels.yml` が変わったファイルに応じて `schema`、`contract`、`workload`、`gate` のラベルを付ける。マージされると `closed-issues.yml` がその PR の指す issue を閉じる | 壊れたコード、脆弱な依存、コミットされた秘密の値 |
-| `develop` への push | `smoke.yml` がすべてのイメージをビルドし、Compose でスタックを起動してシナリオを実行 | 別々には通り、一緒には失敗する組み合わせ |
+| Pull request | `ci.yml` が gate のすべてのステップを、`security.yml` がセキュリティの job を検査一つの後ろで実行し、`pull-request-labels.yml` が変わったファイルに応じて `schema`、`contract`、`workload`、`gate` のラベルを付ける | 壊れたコード、脆弱な依存、コミットされた秘密の値 |
+| `main` への push | `smoke.yml` がすべてのイメージをビルドし、Compose でスタックを起動してシナリオを実行 | 別々には通り、一緒には失敗する組み合わせ |
 | `release/**` への push | `release.yml` が両プラットフォームのビルドとスキャンを並行して実行し、amd64 イメージで smoke 試験を行い、公開専用のジョブがイメージのアーカイブを検証し、同じ push の CI と Security の成功を確認してから候補を公開します | 検査していないイメージ |
-| タグ `vX.Y.Z` | 候補の digest にバージョンの名前を付けるだけでビルドしない。候補がなければ失敗 | 検査したものと違うリリース |
-| 毎日 | `images.yml` が外部のイメージと最新リリースのイメージをスキャンし、開いているアラートの要約がチャンネルへ届く | リリース後に公開された脆弱性 |
+| タグ `vX.Y.Z` | 候補の digest にバージョンの名前を付けるだけでビルドしない。リリースブランチの先端でない場合や候補がない場合は失敗 | 検査したものと違うリリース |
+| 毎日 | `images.yml` が `main` または最新リリースの使う外部のイメージと、最新リリースのイメージをスキャンし、開いているアラートの要約がチャンネルへ届く | リリース後に公開された脆弱性 |
 
-- **ブランチ**: `master` はリリース済みのコード、`develop` は統合ブランチです。すべての変更は pull request で入り、`master` へのマージとタグは所有者の確認を待ちます。
+- **ブランチ**: 長く続くブランチは `main` 一つで、すべての変更は pull request で入ります。リリースブランチは `main` から切り出し、バックポートだけを受け取り、マージして戻すことはありません。タグは所有者の確認を待ちます。手順は [Release Flow](../../runbooks/release-flow.md) にあります。
 - **デプロイ**: Argo CD が環境リポジトリを読んで自動で同期し、消えたものは削除し、ずれたものは戻します。デプロイは環境リポジトリの pull request 一つで、チャートのバージョンと workload ごとの digest を固定します。`make deploy-dev` が候補からその内容を書き、`make promote-prod` は `dev` が動かしているものをコピーします。
 - **リリースを戻す**: その pull request を revert します。スキーマは戻しません。前のリリースが新しいスキーマで動かなければならない理由です。
 - **環境**: [ローカルの kind クラスター](../../../deploy/README.md#local-cluster)では、`platform` とともに作業ツリーの `local` または環境リポジトリの `dev` を実行します。AWS 用の構成も `dev` を使います。kind では `staging` と `prod` を実行しません。
@@ -64,12 +64,13 @@ flowchart LR
 | 0.14.0 | 環境は local、dev、staging、prod で、候補がチャートをバージョンで公開 | [0043](../../decisions/archive/0.14.0/0043-the-environments-are-local-dev-staging-and-prod.md)、[0045](../../decisions/archive/0.14.0/0045-a-release-candidate-publishes-its-charts-by-version.md) |
 | 0.15.0 | スタックが外部のイメージをスキャン | [0084](../../decisions/archive/0.15.0/0084-the-stacks-scan-the-third-party-images-they-run.md) |
 | 0.16.0 | 検査が変わりうるときに CI が selftest を実行し、バックエンドのテストを三つの job に分割 | [0105](../../decisions/archive/0.16.0/0105-ci-runs-the-self-test-when-the-checks-can-change-and-the-backend-tests-in-three-jobs.md) |
-| 0.19.0 (unreleased) | セキュリティの job が変わった部分に応じて検査一つの後ろで動き、アラートが二つのチャンネルへ届く | [0130](../../decisions/archive/0.19.0/0130-the-security-jobs-run-by-what-changed-behind-one-gate.md)、[0132](../../decisions/archive/0.19.0/0132-security-notices-go-to-two-channels-and-hold-counts-and-links.md) |
-| 0.19.0 (unreleased) | 候補のイメージが出所の証明を持ち、タグがこれを確認 | [0133](../../decisions/archive/0.19.0/0133-an-image-carries-its-provenance-and-two-sboms-and-a-tag-checks-the-provenance.md) |
-| 0.19.0 (unreleased) | gate の selftest が四つの job で同時に動き、変更履歴の一行だけの変更では動かない | [0135](../../decisions/archive/0.19.0/0135-the-self-test-runs-in-four-jobs-and-not-for-a-line-of-the-changelog-alone.md) |
-| 0.20.0 (unreleased) | pod を作るときに Kyverno がイメージの出所の証明を確認し、環境リポジトリが規則に反した pod を拒否 | [0154](../../decisions/archive/0.20.0/0154-kyverno-checks-the-provenance-of-the-images-of-this-repository-at-admission.md)、[0165](../../decisions/archive/0.20.0/0165-the-environment-repository-refuses-a-pod-that-breaks-a-pod-rule-and-this-repository-warns.md) |
+| 0.19.0 | セキュリティの job が変わった部分に応じて検査一つの後ろで動き、アラートが二つのチャンネルへ届く | [0130](../../decisions/archive/0.19.0/0130-the-security-jobs-run-by-what-changed-behind-one-gate.md)、[0132](../../decisions/archive/0.19.0/0132-security-notices-go-to-two-channels-and-hold-counts-and-links.md) |
+| 0.19.0 | 候補のイメージが出所の証明を持ち、タグがこれを確認 | [0133](../../decisions/archive/0.19.0/0133-an-image-carries-its-provenance-and-two-sboms-and-a-tag-checks-the-provenance.md) |
+| 0.19.0 | gate の selftest が四つの job で同時に動き、変更履歴の一行だけの変更では動かない | [0135](../../decisions/archive/0.19.0/0135-the-self-test-runs-in-four-jobs-and-not-for-a-line-of-the-changelog-alone.md) |
+| 0.20.0 | pod を作るときに Kyverno がイメージの出所の証明を確認し、環境リポジトリが規則に反した pod を拒否 | [0154](../../decisions/archive/0.20.0/0154-kyverno-checks-the-provenance-of-the-images-of-this-repository-at-admission.md)、[0165](../../decisions/archive/0.20.0/0165-the-environment-repository-refuses-a-pod-that-breaks-a-pod-rule-and-this-repository-warns.md) |
 | 0.24.0 (unreleased) | 同じ push の検査結果を利用し、スキャン済みの amd64 イメージで smoke 試験を実行します | [0188](../../decisions/0188-release-candidates-use-the-gate-of-the-same-push.md) |
-| 0.21.0 (unreleased) | money-service のマイグレーションが Deployment より先に Job で実行される | [0196](../../decisions/archive/0.21.0/0196-money-service-migrates-in-a-job-before-it-starts-and-refuses-to-start-with-too-much.md) |
+| 0.21.0 | money-service のマイグレーションが Deployment より先に Job で実行される | [0196](../../decisions/archive/0.21.0/0196-money-service-migrates-in-a-job-before-it-starts-and-refuses-to-start-with-too-much.md) |
+| 0.23.0 (unreleased) | 長く続くブランチは `main` 一つで、リリースは自分のブランチの先端にタグを付ける | [0246](../../decisions/0246-release-flow-with-one-main-branch.md) |
 
 ## 次のステップ
 

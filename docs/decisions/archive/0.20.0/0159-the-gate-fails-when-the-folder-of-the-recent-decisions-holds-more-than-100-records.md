@@ -6,7 +6,7 @@
 
 ## Status
 
-The limit remains accepted. [Decision 0202](../../0202-archive-decisions-by-release.md) supersedes the archive layout.
+The limit remains accepted. [Decision 0202](../0.22.0/0202-archive-decisions-by-release.md) supersedes the archive layout.
 
 ## Context
 
