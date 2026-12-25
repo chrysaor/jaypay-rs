@@ -1,3 +1,5 @@
+#[path = "payout_attempts/remittance_caller.rs"]
+mod remittance_caller;
 mod support;
 
 use banking_service::adapter::bank_evidence::observe;
@@ -932,6 +934,47 @@ async fn transfer_boundary_cannot_spend_a_payout_key_as_an_approved_remittance()
             .await
             .is_empty()
     );
+}
+
+#[tokio::test]
+async fn transfer_boundary_rechecks_the_terms_of_an_admitted_remittance_before_retry() {
+    let banking = registered().await;
+    restrict_transfers(&banking).await;
+    let id = new_request_id();
+    let key = format!("remittance-{id}-transfer");
+    approve_remittance(&banking, &id).await;
+    banking.bank.lose_answers("100-1");
+    assert_eq!(
+        banking.transfer(&key, "100-1", "5000").await.0,
+        reqwest::StatusCode::SERVICE_UNAVAILABLE
+    );
+    assert_eq!(
+        banking
+            .rows("SELECT request_id FROM admitted_remittance")
+            .await,
+        [key.as_str()]
+    );
+    assert_eq!(banking.asks_of(&key).await, Some((1, true)));
+    assert_eq!(banking.bank.reached(&key), 1);
+    assert_eq!(banking.bank.sent(&key), 1);
+
+    sqlx::query("UPDATE approved_remittance SET amount = amount + 1 WHERE request_id = $1")
+        .bind(&key)
+        .execute(banking.database.pool())
+        .await
+        .unwrap();
+    assert_eq!(
+        banking.transfer(&key, "100-1", "5000").await.0,
+        reqwest::StatusCode::INTERNAL_SERVER_ERROR
+    );
+    assert_eq!(banking.asks_of(&key).await, Some((1, true)));
+    assert_eq!(banking.bank.reached(&key), 1);
+    let (status, answer) = banking.inquire(&key).await;
+    assert_eq!(status, reqwest::StatusCode::OK, "{answer}");
+    assert_eq!(answer["outcome"], "APPLIED");
+    assert_eq!(banking.bank.inquired(&key), 1);
+    assert_eq!(banking.bank.reached(&key), 1);
+    assert_eq!(banking.bank.sent(&key), 1);
 }
 
 #[tokio::test]
