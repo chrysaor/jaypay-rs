@@ -4,6 +4,7 @@ import { DirectTopUps } from './DirectTopUps'
 import { PaymentReviews } from './PaymentReviews'
 import { PendingAccounts } from './PendingAccounts'
 import { RemittanceReviews } from './RemittanceReviews'
+import { TopUpReviews } from './TopUpReviews'
 import { WaitingWork } from './WaitingWork'
 
 export function Reviews() {
@@ -24,6 +25,7 @@ export function Reviews() {
         </button>
       </div>
       <WaitingWork />
+      <TopUpReviews />
       <DirectTopUps />
       <RemittanceReviews />
       <PaymentReviews />

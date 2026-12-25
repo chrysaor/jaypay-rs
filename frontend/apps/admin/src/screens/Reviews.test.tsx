@@ -20,6 +20,7 @@ const directTopUp = {
 }
 
 const nothingWaits = {
+  'GET /api/wallet/wallet/reviews?size=50': { body: { reviews: [], nextAfter: null, total: 0 } },
   [directRoute]: { body: { directTopUps: [], nextAfter: null, total: 0 } },
   'GET /api/remittance/remittance/reviews?size=50': { body: queued([]) },
   'GET /api/payment/payment/reviews?size=50': { body: queued([]) },

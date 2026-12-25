@@ -5,6 +5,7 @@ import { findOpenDirectTopUps } from '../api/directTopUp'
 import { findPendingAccounts } from '../api/membership'
 import { findPaymentReviews } from '../api/paymentReview'
 import { findRemittanceReviews, reviewReasons } from '../api/remittanceReview'
+import { findTopUpReviews, whyTopUpWaits } from '../api/topUpReview'
 import { Paged } from './Paged'
 import { useSearchParams } from 'react-router'
 import { sections } from './waiting'
@@ -25,6 +26,10 @@ function oldestFirst(rows: Work[]) {
 }
 
 export function WaitingWork() {
+  const topUps = useQuery({
+    queryKey: ['top-up-reviews', null],
+    queryFn: () => findTopUpReviews(null),
+  })
   const directTopUps = useQuery({
     queryKey: ['direct-top-ups', null],
     queryFn: () => findOpenDirectTopUps(null),
@@ -43,6 +48,7 @@ export function WaitingWork() {
     [sections.remittances]: 'remittanceAfter',
     [sections.payments]: 'paymentAfter',
     [sections.directTopUps]: 'directAfter',
+    [sections.topUps]: 'topUpAfter',
   }
   const toOldest = (section: string) => {
     const name = marks[section]
@@ -57,8 +63,18 @@ export function WaitingWork() {
     queryKey: ['pending-accounts', null],
     queryFn: () => findPendingAccounts(null),
   })
-  const sources = [directTopUps, remittances, payments, pendingAccounts]
+  const sources = [topUps, directTopUps, remittances, payments, pendingAccounts]
   const merged = oldestFirst([
+    ...(topUps.data?.reviews ?? []).map((review) => ({
+      key: `top-up ${review.requestId}`,
+      kind: 'Top-up',
+      id: review.requestId,
+      member: review.membershipId,
+      amount: review.amount,
+      why: whyTopUpWaits(review),
+      since: review.waitingSince,
+      section: sections.topUps,
+    })),
     ...(directTopUps.data?.directTopUps ?? []).map((item) => ({
       key: `direct ${item.requestId}`,
       kind: 'Direct top-up',
@@ -101,6 +117,7 @@ export function WaitingWork() {
     })),
   ])
   const queues = [
+    { rows: topUps.data?.reviews.map((review) => review.waitingSince), more: topUps.data?.nextAfter },
     { rows: pendingAccounts.data?.pendingAccounts.map((account) => account.pendingSince), more: pendingAccounts.data?.nextAfter },
     { rows: remittances.data?.reviews.map((review) => review.requestedAt), more: remittances.data?.nextAfter },
     { rows: payments.data?.reviews.map((review) => review.requestedAt), more: payments.data?.nextAfter },
@@ -110,6 +127,7 @@ export function WaitingWork() {
   const cut = Math.min(...cuts)
   const rows = merged.filter((work) => Date.parse(work.since) <= cut)
   const counted = [
+    { shown: topUps.data?.reviews.length ?? 0, total: topUps.data?.total ?? 0 },
     { shown: pendingAccounts.data?.pendingAccounts.length ?? 0, total: pendingAccounts.data?.total ?? 0 },
     { shown: remittances.data?.reviews.length ?? 0, total: remittances.data?.total ?? 0 },
     { shown: payments.data?.reviews.length ?? 0, total: payments.data?.total ?? 0 },

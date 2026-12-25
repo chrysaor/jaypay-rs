@@ -20,6 +20,7 @@ import * as paymentLedgerCheck from './paymentLedgerCheck'
 import * as paymentReview from './paymentReview'
 import * as remittanceReview from './remittanceReview'
 import * as settlement from './settlement'
+import * as topUpReview from './topUpReview'
 
 const ledgerFinding: ledgerCheck.LedgerFinding = {
   findingId: 7,
@@ -56,14 +57,23 @@ const paymentLedgerFinding: paymentLedgerCheck.PaymentLedgerFinding = {
 
 const screenCalls: Record<string, () => Promise<unknown>> = {
   findApprovals: async () => {
-    for (const place of ['money', 'remittance'] as const) await approval.findApprovals(place, null).catch(() => undefined)
+    for (const place of ['money', 'remittance', 'wallet'] as const) await approval.findApprovals(place, null).catch(() => undefined)
   },
   decideApproval: async () => {
     const evidence = { approvalId: 3, reasonCode: 'OTHER' as const, reason: 'Checked', reference: '' }
-    for (const place of ['money', 'remittance'] as const) {
+    for (const place of ['money', 'remittance', 'wallet'] as const) {
       for (const decision of ['approve', 'approve-as-admin', 'refuse', 'cancel'] as const) {
         await approval.decideApproval({ ...evidence, place, decision }).catch(() => undefined)
       }
+    }
+  },
+  findTopUpReviews: () => topUpReview.findTopUpReviews(null),
+  investigateTopUp: () => topUpReview.investigateTopUp('w-1'),
+  actOnTopUp: async () => {
+    for (const action of ['ASK_AGAIN', 'CHARGED', 'REFUNDED'] as const) {
+      await topUpReview
+        .actOnTopUp({ requestId: 'w-1', action, reasonCode: 'OTHER', reason: 'Checked', reference: 'BANK-1' })
+        .catch(() => undefined)
     }
   },
   findMembership: () => membershipShared.findMembership('12'),
@@ -221,20 +231,11 @@ const screenCalls: Record<string, () => Promise<unknown>> = {
   findFlow: () => eventFlow.findFlow('PAYMENT', 'r-1'),
 }
 
-const labels = ['flowTypeLabel', 'formatGap', 'isApproval', 'stepLabel', 'waitingFor']
+const labels = ['actionsOn', 'allowedByRefund', 'chargeConfirmed', 'flowTypeLabel', 'formatGap', 'isApproval', 'stepLabel', 'waitingFor', 'whyTopUpWaits']
 
 const routesWithoutAScreenYet = [
   'GET /ledger/cash-reconciliation/days',
   'GET /ledger/cash-reconciliation/items',
-  'GET /wallet/reviews',
-  'GET /wallet/reviews/[^/]+',
-  'POST /wallet/reviews/[^/]+/ask-again',
-  'POST /wallet/reviews/[^/]+/resolve',
-  'GET /wallet/approvals',
-  'POST /wallet/approvals/[0-9]+/approve',
-  'POST /wallet/approvals/[0-9]+/approve-as-admin',
-  'POST /wallet/approvals/[0-9]+/refuse',
-  'POST /wallet/approvals/[0-9]+/cancel',
   'GET /merchants/[0-9]+/payments',
   'GET /merchants/[0-9]+/payments/summary',
   'GET /merchants/[0-9]+/payouts',
@@ -279,7 +280,7 @@ async function screenRequests() {
 
 describe('the admin console routes of the gateway', () => {
   it('lists every API call the screens make', () => {
-    const apiCalls = functionsOf(approval, bankBalance, bankStatement, checkpoint, directTopUp, eventFlow, ledger, ledgerCheck, member, membership, membershipShared, merchant, money, parked, paymentLedgerCheck, paymentReview, remittanceReview, settlement).filter(
+    const apiCalls = functionsOf(approval, bankBalance, bankStatement, checkpoint, directTopUp, eventFlow, ledger, ledgerCheck, member, membership, membershipShared, merchant, money, parked, paymentLedgerCheck, paymentReview, remittanceReview, settlement, topUpReview).filter(
       (name) => !labels.includes(name),
     )
     expect(Object.keys(screenCalls).sort()).toEqual(apiCalls.sort())
