@@ -294,10 +294,17 @@ def scan_command(args):
     exceptions = checked_exceptions(args.exceptions)
     if not args.images:
         sys.exit("image-scan: no image to scan")
+    if args.released and not args.released_exceptions:
+        sys.exit("image-scan: --released needs --released-exceptions")
     results = []
     for image in args.images:
         results.append(evaluate(image, trivy_report(args, image), exceptions, today(), exception_image(image, args.ours)))
         print_result(results[-1])
+    if args.released:
+        accepted = checked_exceptions(args.released_exceptions)
+        for image in args.released:
+            results.append({**evaluate(image, trivy_report(args, image), accepted, today()), "unused": []})
+            print_result(results[-1])
     if args.result:
         with open(args.result, "w", encoding="utf-8") as handle:
             json.dump(result_records(results), handle)
@@ -331,6 +338,8 @@ def main(argv):
     scan.add_argument("--platform")
     scan.add_argument("--ours")
     scan.add_argument("--result")
+    scan.add_argument("--released", action="append", default=[])
+    scan.add_argument("--released-exceptions")
     scan.add_argument("images", nargs="*")
     check = commands.add_parser("check")
     check.add_argument("exceptions")

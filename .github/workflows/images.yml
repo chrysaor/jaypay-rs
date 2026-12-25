@@ -50,7 +50,6 @@ jobs:
           make --no-print-directory -C "$RUNNER_TEMP/release" third-party-images | sort >"$RUNNER_TEMP/release-images.txt"
           sort "$RUNNER_TEMP/images.txt" | comm -13 - "$RUNNER_TEMP/release-images.txt" | tee "$RUNNER_TEMP/only-release.txt"
           { echo "Images that only $release runs:"; sed 's/^/- /' "$RUNNER_TEMP/only-release.txt"; } >>"$GITHUB_STEP_SUMMARY"
-          cat "$RUNNER_TEMP/only-release.txt" >>"$RUNNER_TEMP/images.txt"
 
       - name: Keep the images that the pull request adds or changes
         if: github.event_name == 'pull_request'
@@ -69,7 +68,12 @@ jobs:
             echo "No image to scan: the pull request adds or changes none." | tee -a "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          make scan-third-party-images THIRD_PARTY_IMAGES="$images" SCAN_RESULT="$RUNNER_TEMP/scan.json"
+          released=""
+          if [ -f "$RUNNER_TEMP/only-release.txt" ]; then
+            released=$(tr '\n' ' ' <"$RUNNER_TEMP/only-release.txt")
+          fi
+          make scan-third-party-images THIRD_PARTY_IMAGES="$images" RELEASED_IMAGES="${released% }" \
+            RELEASED_EXCEPTIONS="$RUNNER_TEMP/release/image-exceptions.json" SCAN_RESULT="$RUNNER_TEMP/scan.json"
 
       - name: Tell the alerts channel and open an issue
         if: failure() && github.event_name != 'pull_request'

@@ -153,76 +153,6 @@
       ]
     },
     {
-      "image": "hashicorp/vault",
-      "severity": "HIGH",
-      "reason": "Only release 0.22.0 still runs Vault 2.2.2, and the daily scan covers it with this file. Vault 2.2.3, which main runs, has none of these findings, so this entry goes when 0.23.0 is released.",
-      "issue": "https://github.com/chrysaor/jaypay-rs/issues/21",
-      "expires": "2027-03-01",
-      "findings": [
-        {
-          "id": "CVE-2026-107494",
-          "package": "libcrypto3"
-        },
-        {
-          "id": "CVE-2026-107494",
-          "package": "libssl3"
-        },
-        {
-          "id": "CVE-2026-124709",
-          "package": "libcrypto3"
-        },
-        {
-          "id": "CVE-2026-124709",
-          "package": "libssl3"
-        },
-        {
-          "id": "CVE-2026-140044",
-          "package": "busybox"
-        },
-        {
-          "id": "CVE-2026-140044",
-          "package": "busybox-binsh"
-        },
-        {
-          "id": "CVE-2026-140044",
-          "package": "ssl_client"
-        }
-      ]
-    },
-    {
-      "image": "hashicorp/vault",
-      "severity": "HIGH",
-      "reason": "Only release 0.22.0 still runs Vault 2.2.2, and the daily scan covers it with this file. Vault 2.2.3, which main runs, has none of these findings, so this entry goes when 0.23.0 is released.",
-      "issue": "https://github.com/chrysaor/jaypay-rs/issues/704",
-      "expires": "2027-01-31",
-      "findings": [
-        {
-          "id": "CVE-2026-97044",
-          "package": "golang.org/x/net"
-        },
-        {
-          "id": "CVE-2026-97044",
-          "package": "stdlib"
-        },
-        {
-          "id": "CVE-2026-97048",
-          "package": "stdlib"
-        },
-        {
-          "id": "CVE-2026-97049",
-          "package": "stdlib"
-        },
-        {
-          "id": "CVE-2026-97053",
-          "package": "stdlib"
-        },
-        {
-          "id": "CVE-2026-97050",
-          "package": "stdlib"
-        }
-      ]
-    },
-    {
       "image": "kafbat/kafka-ui",
       "severity": "HIGH",
       "reason": "kafbat/kafka-ui v1.5.1 is the newest release and no later 1.x tag exists, so the Alpine packages and Java libraries of its image stay until upstream publishes a rebuild. It runs only in Compose, on 127.0.0.1.",
@@ -903,39 +833,6 @@
       "image": "apache/kafka",
       "severity": "HIGH",
       "reason": "Kafka 4.4.0 is the latest 4.x image. Its Alpine BusyBox packages are at 1.37.0-r31 and both fixes require a rebuild with r35 or later.",
-      "issue": "https://github.com/chrysaor/jaypay-rs/issues/742",
-      "expires": "2027-01-03",
-      "findings": [
-        {
-          "id": "CVE-2026-124747",
-          "package": "busybox"
-        },
-        {
-          "id": "CVE-2026-124747",
-          "package": "busybox-binsh"
-        },
-        {
-          "id": "CVE-2026-124747",
-          "package": "ssl_client"
-        },
-        {
-          "id": "CVE-2026-38754",
-          "package": "busybox"
-        },
-        {
-          "id": "CVE-2026-38754",
-          "package": "busybox-binsh"
-        },
-        {
-          "id": "CVE-2026-38754",
-          "package": "ssl_client"
-        }
-      ]
-    },
-    {
-      "image": "hashicorp/vault",
-      "severity": "HIGH",
-      "reason": "Only release 0.22.0 still runs Vault 2.2.2, and the daily scan covers it with this file. Vault 2.2.3, which main runs, has none of these findings, so this entry goes when 0.23.0 is released.",
       "issue": "https://github.com/chrysaor/jaypay-rs/issues/742",
       "expires": "2027-01-03",
       "findings": [

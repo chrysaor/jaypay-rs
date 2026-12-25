@@ -139,7 +139,7 @@ scan-third-party-images:
 	if [ -z "$$images" ]; then \
 	  scripts/verify/verify.sh render >/dev/null && images=$$(python3 scripts/verify/image_scan.py list . build/charts $(REGISTRY)) || exit 1; \
 	fi; \
-	$(IMAGE_SCAN) --source remote --platform $(THIRD_PARTY_PLATFORM) $$images
+	$(IMAGE_SCAN) --source remote --platform $(THIRD_PARTY_PLATFORM) $(if $(RELEASED_IMAGES),--released-exceptions $(RELEASED_EXCEPTIONS) $(addprefix --released=,$(RELEASED_IMAGES))) $$images
 
 scan-release-images:
 	@test -n "$(RELEASE)" || { echo "usage: make scan-release-images RELEASE=<vX.Y.Z>, no tag v* found"; exit 2; }
