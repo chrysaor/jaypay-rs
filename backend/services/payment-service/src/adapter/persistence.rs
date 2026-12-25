@@ -41,6 +41,7 @@ mod exports;
 mod public_ids;
 mod webhooks;
 
+pub use authority::left_for_the_release_before;
 pub use public_ids::PublicIdFill;
 pub use webhooks::{WebhookFanOut, merchant_webhook_key};
 

@@ -4034,6 +4034,7 @@ impl PayoutAuthorityNow {
 pub enum LeftBeforeTheHandover {
     NotHandedOver,
     HandoverNotEnded,
+    RefundLineNotTurned,
 }
 
 impl LeftBeforeTheHandover {
@@ -4041,6 +4042,7 @@ impl LeftBeforeTheHandover {
         match self {
             Self::NotHandedOver => "NOT_HANDED_OVER",
             Self::HandoverNotEnded => "HANDOVER_NOT_ENDED",
+            Self::RefundLineNotTurned => "REFUND_LINE_NOT_TURNED",
         }
     }
 }

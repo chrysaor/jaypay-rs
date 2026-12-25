@@ -1,10 +1,10 @@
 mod support;
 
+use payment_service::{LAST_MIGRATION_OF_0_22_0, upgrade};
 use serde_json::Value;
 use sqlx::{AssertSqlSafe, Connection, PgConnection};
 use support::Postgres;
 
-const THE_LAST_OF_0_22_0: i64 = 56;
 const A_REFUND_LINE_THAT_WAS_NOT_TURNED: &str =
     "UPDATE refund_line_authority SET mode = 'LEGACY', activated_at = NULL";
 const A_STOP_IN_FORCE: &str = "\
@@ -34,7 +34,7 @@ async fn as_0_22_0_leaves_it(postgres: &Postgres) -> PgConnection {
     let mut connection = PgConnection::connect(&postgres.url).await.unwrap();
     postgres
         .migrations()
-        .run_to(THE_LAST_OF_0_22_0, &mut connection)
+        .run_to(LAST_MIGRATION_OF_0_22_0, &mut connection)
         .await
         .unwrap();
     connection
@@ -57,9 +57,7 @@ async fn a_database_0_22_0_did_not_start_on_is_refused_and_keeps_what_0_21_0_nee
             .await
             .unwrap();
 
-        let refused = postgres
-            .migrations()
-            .run(&mut connection)
+        let refused = upgrade(&postgres.database().await)
             .await
             .expect_err(left_before)
             .to_string();
@@ -75,7 +73,7 @@ async fn a_database_0_22_0_did_not_start_on_is_refused_and_keeps_what_0_21_0_nee
             .fetch_one(&mut connection)
             .await
             .unwrap();
-        assert_eq!(newest, THE_LAST_OF_0_22_0, "{left_before}");
+        assert_eq!(newest, LAST_MIGRATION_OF_0_22_0, "{left_before}");
     }
 }
 
@@ -103,7 +101,7 @@ async fn a_database_that_was_handed_over_goes_on_with_its_stops_as_history() {
         .await
         .unwrap();
 
-    postgres.migrations().run(&mut connection).await.unwrap();
+    upgrade(&postgres.database().await).await.unwrap();
 
     let stops: i64 = sqlx::query_scalar("SELECT count(*) FROM payout_stop")
         .fetch_one(&mut connection)
