@@ -64,7 +64,13 @@ fn search(question: &str) -> Vec<&'static str> {
     hits
 }
 
-fn main() {
+fn main() -> io::Result<()> {
+    if let Some(mode) = std::env::args_os().nth(1) {
+        if mode == "review" {
+            return review::run();
+        }
+        return Err(io::Error::other("unknown mode"));
+    }
     for line in io::stdin().lock().lines() {
         let sources = search(&line.expect("read a synthetic question"));
         if sources.is_empty() {
@@ -73,6 +79,7 @@ fn main() {
             println!("{}", sources.join(" "));
         }
     }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -242,5 +249,4 @@ fn translated_examples_find_the_same_sources() {
     }
 }
 
-#[cfg(test)]
 mod review;
