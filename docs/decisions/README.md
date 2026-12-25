@@ -8,6 +8,7 @@ Unreleased decisions stay here until their release ships. The release column nam
 
 | # | Decision | Release | Status | Evidence |
 | --- | --- | --- | --- | --- |
+| [0252](0252-the-code-kept-for-0-21-0-is-gone-and-a-database-that-was-not-handed-over-is-refused-before-its-tables-are-dropped.md) | The code kept for 0.21.0 is gone, and a database that was not handed over is refused before its tables are dropped | 0.23.0 (unreleased) | accepted | [#963](https://github.com/chrysaor/jaypay-rs/issues/963) |
 | [0249](0249-times-on-a-screen-are-in-utc-until-a-person-chooses-a-zone.md) | Times on a screen are in UTC until a person chooses a zone | 0.23.0 (unreleased) | accepted | [#785](https://github.com/chrysaor/jaypay-rs/issues/785) |
 | [0247](0247-a-release-is-the-list-of-digests-its-tag-names.md) | A release is the list of digests its tag names, and `prod` takes only a locked one | 0.23.0 (unreleased) | open | [#945](https://github.com/chrysaor/jaypay-rs/issues/945) |
 | [0241](0241-settle-a-prepared-payment-on-ledger-evidence.md) | Settle a prepared payment on ledger evidence | 0.23.0 (unreleased) | accepted | [#995](https://github.com/chrysaor/jaypay-rs/issues/995) |
