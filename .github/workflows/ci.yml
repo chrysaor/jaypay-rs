@@ -110,6 +110,10 @@ jobs:
         include:
           - part: payment
             packages: payment-service
+            share: 1/2
+          - part: payment
+            packages: payment-service
+            share: 2/2
           - part: transfers
             packages: remittance-service banking-service event-flow-service
           - part: money
