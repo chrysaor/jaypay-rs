@@ -8,6 +8,7 @@ Unreleased decisions stay here until their release ships. The release column nam
 
 | # | Decision | Release | Status | Evidence |
 | --- | --- | --- | --- | --- |
+| [0246](0246-release-flow-with-one-main-branch.md) | Release Flow with one main branch, and a backport as the only pull request into a release branch | 0.23.0 (unreleased) | open | [#945](https://github.com/chrysaor/jaypay-rs/issues/945) |
 | [0188](0188-release-candidates-use-the-gate-of-the-same-push.md) | Release candidates use the gate of the same push | 0.24.0 | open | [#396](https://github.com/chrysaor/jaypay-rs/issues/396) |
 
 ## Archive
@@ -36,7 +37,7 @@ The [Java index](archive/legacy/README.md) groups the original records by releas
 
 ### After a release
 
-Move the records for the released version to `archive/X.Y.Z/` with their index rows. Keep each number, filename, status and evidence. Update relative links in the records and all incoming links, including translated views. Add the release to the table above and run `make verify STEPS=docs`. The limit of 100 records in this folder still applies. See [decision 0202](archive/0.22.0/0202-archive-decisions-by-release.md).
+On `main`, move the records for the released version to `archive/X.Y.Z/` with their index rows. Keep each number, filename, status and evidence. Update relative links in the records and all incoming links, including translated views. Add the release to the table above and run `make verify STEPS=docs`. The limit of 100 records in this folder still applies. See [decision 0202](archive/0.22.0/0202-archive-decisions-by-release.md).
 
 ## When to write one
 
@@ -55,7 +56,7 @@ Name the file `NNNN-short-name.md` with the next free number, and add it to the 
 
 | Section | What it says |
 | --- | --- |
-| Release | The release the decision went into, as `X.Y.Z`. For a new decision on `develop`, use `X.Y.Z (unreleased)` in the record and its row until release |
+| Release | The release the decision went into, as `X.Y.Z`. For a new decision on `main`, use `X.Y.Z (unreleased)` in the record and its row until release |
 | Status | `accepted`, `proposed`, `superseded by NNNN`, or `open` |
 | Context | The situation and the problem, with the evidence |
 | Options | The options that were on the table. Say so when only one was recorded |

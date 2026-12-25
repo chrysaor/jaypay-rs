@@ -262,7 +262,7 @@ done
 printf 'A title\n=======\n' >"$dir/docs/planted-conflict.md"
 expect docs pass "$dir"
 rm "$dir/docs/planted-conflict.md"
-printf 'fn main() {}\n%s develop\n' "$(marker '>')" >"$dir/backend/planted_conflict.rs"
+printf 'fn main() {}\n%s main\n' "$(marker '>')" >"$dir/backend/planted_conflict.rs"
 expect docs fail "$dir" "backend/planted_conflict.rs:2: a conflict marker that a merge left"
 
 dir=$(copy_repo english)
@@ -337,7 +337,7 @@ expect_run "changelog release of an empty Unreleased" fail "Unreleased has no en
 expect_run "changelog notes of a missing version" fail "no section for 8.8.8" changelog notes "$root/CHANGELOG.md" 8.8.8
 
 repo="$work/changelog-entry"
-git init --quiet --initial-branch develop "$repo"
+git init --quiet --initial-branch main "$repo"
 cp "$root/CHANGELOG.md" "$repo/"
 in_repo() { git -C "$repo" -c user.name=selftest -c user.email=selftest@example.invalid "$@"; }
 entry() { (cd "$repo" && changelog entry CHANGELOG.md base); }
@@ -361,7 +361,7 @@ crate_migrations="$repo/backend/libs/planted-crate/migrations"
 in_migrations() { git -C "$repo" -c user.name=selftest -c user.email=selftest@example.invalid "$@"; }
 check_migrations() { python3 "$root/scripts/verify/check-migrations.py" "$repo"; }
 undo_migrations() { in_migrations checkout --quiet -- . && in_migrations clean --quiet -fd; }
-git init --quiet --initial-branch develop "$repo"
+git init --quiet --initial-branch main "$repo"
 mkdir -p "$migrations" "$crate_migrations"
 echo 'create table planted (id bigint primary key);' >"$migrations/0001_schema.sql"
 echo 'alter table planted add column name text;' >"$migrations/0003_name.sql"
@@ -396,6 +396,21 @@ undo_migrations
 echo '-- edited' >>"$crate_migrations/0001_crate.sql"
 expect_run "migrations with a released one of a crate changed" fail "0001_crate.sql was released in v9.0.0 and changed" check_migrations
 undo_migrations
+echo 'alter table planted add column city text;' >"$migrations/0005_city.sql"
+in_migrations add . && in_migrations commit --quiet -m "feat: planted city" && in_migrations tag v9.1.0
+in_migrations switch --quiet --create release/9.0.1 v9.0.0
+expect_run "migrations of a release branch compared with the release before it" pass "none of those released in v9.0.0 changed" check_migrations
+in_migrations update-ref refs/remotes/origin/release/9.0.1 HEAD
+in_migrations switch --quiet --create backport/9.0.1-7
+expect_run "migrations of a backport without one" pass "none of those released in v9.0.0 changed" check_migrations
+echo 'alter table planted add column street text;' >"$migrations/0006_street.sql"
+in_migrations add . && in_migrations commit --quiet -m "fix: planted street"
+expect_run "migrations with one in a backport" fail "0006_street.sql is a migration in a backport to release/9.0.1" check_migrations
+in_migrations switch --quiet --detach
+expect_run "migrations with one in the pull request of a backport" fail "0006_street.sql is a migration in a backport to release/9.0.1" \
+  env MIGRATIONS_HEAD=backport/9.0.1-7 MIGRATIONS_BASE=release/9.0.1 python3 "$root/scripts/verify/check-migrations.py" "$repo"
+expect_run "migrations with one in a pull request into a release branch from another branch" fail "is a migration in a backport to release/9.0.1" \
+  env MIGRATIONS_HEAD=feature/7-street MIGRATIONS_BASE=release/9.0.1 python3 "$root/scripts/verify/check-migrations.py" "$repo"
 rm "$crate_migrations/0001_crate.sql"
 expect_run "migrations with a released one of a crate removed" fail "0001_crate.sql was released in v9.0.0 and is gone" check_migrations
 undo_migrations
@@ -408,7 +423,7 @@ undo_migrations
 
 dir=$(copy_repo migrations-edited)
 in_copy() { git -C "$dir" -c user.name=selftest -c user.email=selftest@example.invalid "$@"; }
-in_copy init --quiet --initial-branch develop && in_copy add -A && in_copy commit --quiet -m "chore: copy" && in_copy tag v9.0.0
+in_copy init --quiet --initial-branch main && in_copy add -A && in_copy commit --quiet -m "chore: copy" && in_copy tag v9.0.0
 echo '-- edited' >>"$dir/backend/services/remittance-service/migrations/0001_schema_of_java_0_9_0.sql"
 expect migrations fail "$dir" "0001_schema_of_java_0_9_0.sql was released in v9.0.0 and changed"
 in_copy checkout --quiet -- .
@@ -765,7 +780,7 @@ expect_later charts fail "$dir" "accepts https://example.com/https://github.com/
 
 dir=$(copy_repo charts-image-policy-ref)
 perl -pi -e 's{release\\\.yml\@refs/.*\$$}{release\\.yml\@}' "$dir/deploy/kyverno/policy.yaml"
-expect_later charts fail "$dir" "release.yml@refs/heads/develop, which is not"
+expect_later charts fail "$dir" "release.yml@refs/heads/main, which is not"
 
 dir=$(copy_repo charts-image-policy-containers)
 perl -pi -e 's{expression: images\.all\(kind, images\[kind\]\.all\(image, (.*) > 0\)\)$}{expression: images.containers.map(image, $1).all(count, count > 0)}' "$dir/deploy/kyverno/policy.yaml"

@@ -45,7 +45,7 @@ flowchart LR
 | サービス間のトラフィックを暗号化する | Planned | [#306](https://github.com/chrysaor/jaypay-rs/issues/306) |
 | サービスごとにデータベースのロールが分かれ、Kafka が接続者を確認する | Planned | [#19](https://github.com/chrysaor/jaypay-rs/issues/19) |
 | money-service は何も所有しないロールで接続し、それ以上を持つと起動しない | Verified | money-service の `tests/privileges.rs` と `tests/start_checks.rs`、[0194](../../decisions/archive/0.21.0/0194-money-service-signs-in-with-a-role-that-owns-nothing.md)、[0196](../../decisions/archive/0.21.0/0196-money-service-migrates-in-a-job-before-it-starts-and-refuses-to-start-with-too-much.md)。ほかのサービスは管理者で接続する、[#19](https://github.com/chrysaor/jaypay-rs/issues/19) |
-| 動いているスタックを外からスキャンする | Partial | OWASP ZAP baseline scan が `develop` と release ブランチの smoke の後に 6 つのサイトの応答を読み、[SECURITY](../../../SECURITY.md#stack-findings) が受け入れていない発見があれば失敗します。攻撃は送りません、[#30](https://github.com/chrysaor/jaypay-rs/issues/30) |
+| 動いているスタックを外からスキャンする | Partial | OWASP ZAP baseline scan が `main` と release ブランチの smoke の後に 6 つのサイトの応答を読み、[SECURITY](../../../SECURITY.md#stack-findings) が受け入れていない発見があれば失敗します。攻撃は送りません、[#30](https://github.com/chrysaor/jaypay-rs/issues/30) |
 | 不審に見える取引を保留する | Planned | [#241](https://github.com/chrysaor/jaypay-rs/issues/241) |
 | カードのデータを扱う | Not Implemented | カード番号はシステムに入りません。[#237](https://github.com/chrysaor/jaypay-rs/issues/237) が PCI DSS 環境の練習としてカードでのチャージを計画しています |
 
