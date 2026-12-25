@@ -791,11 +791,14 @@ def check_failure_paths(root):
 def flow_step_sources(root):
     steps, reasons = set(), set()
     for service in FLOW_SERVICES:
-        text = read(os.path.join(root, "backend", "services", service, "src", "adapter", "flow.rs"))
+        path = os.path.join(root, "backend", "services", service, "src", "adapter", "flow.rs")
+        if not os.path.exists(path):
+            continue
+        text = read(path)
         steps |= set(re.findall(r'"([A-Z]+(?:_[A-Z]+)+)"', text))
         reasons |= set(re.findall(r'"([^"\n]* [^"\n]*)"', text))
-    domain = read(os.path.join(root, "backend", "services", "money-service", "src", "domain.rs"))
-    failure = re.search(r"impl RechargeFailure \{(.*?)\n\}", domain, re.DOTALL)
+    top_up = read(os.path.join(root, "backend", "services", "wallet-service", "src", "adapter", "top_up.rs"))
+    failure = re.search(r"impl Failure \{(.*?)\n\}", top_up, re.DOTALL)
     reasons |= set(re.findall(r'=> "([^"]+)"', failure.group(1))) if failure else set()
     payment = read(os.path.join(root, "backend", "services", "payment-service", "src", "domain.rs"))
     refusal = re.search(r"impl RefundRefusal \{.*?pub fn as_str\(self\)[^{]*\{(.*?)\n    \}", payment, re.DOTALL)
@@ -806,6 +809,7 @@ def flow_step_sources(root):
 def service_sources(root):
     paths = glob.glob(os.path.join(root, "backend", "services", "*", "src", "**", "*.rs"), recursive=True)
     paths += glob.glob(os.path.join(root, "backend", "libs", "common", "src", "**", "*.rs"), recursive=True)
+    paths += glob.glob(os.path.join(root, "backend", "libs", "top-up-review", "src", "**", "*.rs"), recursive=True)
     return {path: read(path).split("#[cfg(test)]")[0] for path in sorted(paths)}
 
 
@@ -813,7 +817,7 @@ def answered_error_codes(sources):
     codes = {}
     for path, text in sources.items():
         parts = os.path.normpath(path).split(os.sep)
-        owner = parts[parts.index("services") + 1] if "services" in parts else "libs/common"
+        owner = parts[parts.index("services") + 1] if "services" in parts else "libs"
         for form in ERROR_CODE_FORMS:
             for code in re.findall(form, text):
                 if code not in FINDING_RESOLUTIONS:
