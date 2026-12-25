@@ -22,11 +22,11 @@ flowchart LR
 | Pull request | `ci.yml` が gate のすべてのステップを、`security.yml` がセキュリティの job を検査一つの後ろで実行し、`pull-request-labels.yml` が変わったファイルに応じて `schema`、`contract`、`workload`、`gate` のラベルを付ける | 壊れたコード、脆弱な依存、コミットされた秘密の値 |
 | `main` への push | `smoke.yml` がすべてのイメージをビルドし、Compose でスタックを起動してシナリオを実行 | 別々には通り、一緒には失敗する組み合わせ |
 | `release/**` への push | `release.yml` が両プラットフォームのビルドとスキャンを並行して実行し、amd64 イメージで smoke 試験を行い、公開専用のジョブがイメージのアーカイブを検証し、同じ push の CI と Security の成功を確認してから候補を公開します | 検査していないイメージ |
-| タグ `vX.Y.Z` | 候補の digest にバージョンの名前を付けるだけでビルドしない。リリースブランチの先端でない場合や候補がない場合は失敗 | 検査したものと違うリリース |
+| タグ `vX.Y.Z` | 候補の digest にバージョンの名前を付けるだけでビルドしない。リリースブランチの先端でない場合や、タグのメッセージがその候補の digest の一覧を示さない場合は失敗 | 検査したものと違うリリース |
 | 毎日 | `images.yml` が `main` または最新リリースの使う外部のイメージと、最新リリースのイメージをスキャンし、開いているアラートの要約がチャンネルへ届く | リリース後に公開された脆弱性 |
 
 - **ブランチ**: 長く続くブランチは `main` 一つで、すべての変更は pull request で入ります。リリースブランチは `main` から切り出し、バックポートだけを受け取り、マージして戻すことはありません。タグは所有者の確認を待ちます。手順は [Release Flow](../../runbooks/release-flow.md) にあります。
-- **デプロイ**: Argo CD が環境リポジトリを読んで自動で同期し、消えたものは削除し、ずれたものは戻します。デプロイは環境リポジトリの pull request 一つで、チャートのバージョンと workload ごとの digest を固定します。`make deploy-dev` が候補からその内容を書き、`make promote-prod` は `dev` が動かしているものをコピーします。
+- **デプロイ**: Argo CD が環境リポジトリを読んで自動で同期し、消えたものは削除し、ずれたものは戻します。デプロイは環境リポジトリの pull request 一つで、チャートのバージョンと workload ごとの digest を固定します。`make deploy-dev` が候補からその内容を書き、`make promote-prod` はそのバージョンが正式に公開された後に、`dev` が動かしているものをコピーします。
 - **リリースを戻す**: その pull request を revert します。スキーマは戻しません。前のリリースが新しいスキーマで動かなければならない理由です。
 - **環境**: [ローカルの kind クラスター](../../../deploy/README.md#local-cluster)では、`platform` とともに作業ツリーの `local` または環境リポジトリの `dev` を実行します。AWS 用の構成も `dev` を使います。kind では `staging` と `prod` を実行しません。
 
@@ -36,7 +36,7 @@ flowchart LR
 | --- | --- | --- |
 | CI と開発者のマシンが同じ gate を実行する | Implemented | `ci.yml` がすべてのステップで `make verify` を呼び、開発者のマシンは同じ target を影響を受ける crate のバックエンドテストで実行します |
 | gate が、捕まえると言ったものを実際に捕まえる | Verified | `make verify-selftest` が検査ごとに欠陥を仕込み、検査が変わりうるときに CI がこれを実行します。[0105](../../decisions/archive/0.16.0/0105-ci-runs-the-self-test-when-the-checks-can-change-and-the-backend-tests-in-three-jobs.md) |
-| リリースは検査を通ったその候補である | Implemented | `scripts/release/release_candidate.py` とそのテスト。workflow 自体はリリースブランチでしか動かないため、直した内容は次のリリースで初めて実行されます |
+| リリースは検査を通ったその候補である | Implemented | `scripts/release/release_publication.py` とそのテスト。リリースには、タグが示した digest の一覧が付きます。[0247](../../decisions/0247-a-release-is-the-list-of-digests-its-tag-names.md)。workflow 自体はリリースブランチでしか動かないため、直した内容は次のリリースで初めて実行されます |
 | イメージが、自分をビルドした workflow と commit を示す | Implemented | イメージごとに証明が付きます。証明のない候補はタグが、証明のない digest は `make deploy-dev` と `make promote-prod` が拒否します。[0133](../../decisions/archive/0.19.0/0133-an-image-carries-its-provenance-and-two-sboms-and-a-tag-checks-the-provenance.md)。最初の実行は 0.19.0 の候補です |
 | イメージが中身の一覧を持つ | Implemented | プラットフォームごとに一覧二種類(CycloneDX と SPDX)を digest への証明として付けます。[0133](../../decisions/archive/0.19.0/0133-an-image-carries-its-provenance-and-two-sboms-and-a-tag-checks-the-provenance.md)。最初の実行は 0.19.0 の候補です |
 | 有効な証明のないイメージをクラスターが拒否する | Implemented | AWS の環境では Kyverno が拒否し、ローカルクラスターでは警告します。[0154](../../decisions/archive/0.20.0/0154-kyverno-checks-the-provenance-of-the-images-of-this-repository-at-admission.md)。AWS ではまだ動いていません |
@@ -71,6 +71,7 @@ flowchart LR
 | 0.24.0 (unreleased) | 同じ push の検査結果を利用し、スキャン済みの amd64 イメージで smoke 試験を実行します | [0188](../../decisions/0188-release-candidates-use-the-gate-of-the-same-push.md) |
 | 0.21.0 | money-service のマイグレーションが Deployment より先に Job で実行される | [0196](../../decisions/archive/0.21.0/0196-money-service-migrates-in-a-job-before-it-starts-and-refuses-to-start-with-too-much.md) |
 | 0.23.0 (unreleased) | 長く続くブランチは `main` 一つで、リリースは自分のブランチの先端にタグを付ける | [0246](../../decisions/0246-release-flow-with-one-main-branch.md) |
+| 0.23.0 (unreleased) | リリースに digest の一覧を付け、`prod` はロックされたリリースだけを受け取る | [0247](../../decisions/0247-a-release-is-the-list-of-digests-its-tag-names.md) |
 
 ## 次のステップ
 

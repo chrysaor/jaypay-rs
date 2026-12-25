@@ -9,6 +9,9 @@ What each release adds and changes, newest first. Every PR into `main` that chan
 - The repository has one long-lived branch, `main`. A clone that follows `develop` or `master` has to change to it. A release is tagged on its own branch `release/X.Y.Z`, see [the runbook](docs/runbooks/release-flow.md) ([#945](https://github.com/chrysaor/jaypay-rs/issues/945))
 - `make deploy-dev` and `make promote-prod` refuse an image that `release.yml` did not build on the release branch and the commit of its candidate ([#945](https://github.com/chrysaor/jaypay-rs/issues/945))
 - The daily scan of the third-party images also covers those that only the newest release runs ([#945](https://github.com/chrysaor/jaypay-rs/issues/945))
+- A release carries `release-manifest.json` with the digest of every image and chart. Its tag is annotated and names the SHA-256 of that file, and a tag without it publishes nothing, see [the runbook](docs/runbooks/release-flow.md#make-a-release) ([#945](https://github.com/chrysaor/jaypay-rs/issues/945))
+- `make promote TAG=<tag>` takes the digests of that list and no longer `FROM=<rc>` ([#945](https://github.com/chrysaor/jaypay-rs/issues/945))
+- `make promote-prod` writes nothing unless `dev` runs the images and charts of a published, immutable release. Versions up to 0.22.0 have no list, so `prod` cannot take them ([#945](https://github.com/chrysaor/jaypay-rs/issues/945))
 
 ## [0.22.0] - 2026-12-25
 

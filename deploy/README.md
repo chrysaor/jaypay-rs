@@ -587,7 +587,7 @@ git -C ../environments push -u origin HEAD
 (cd ../environments && gh pr merge --merge --delete-branch)
 ```
 
-`make promote-prod` fails when `dev` pins no digest for a workload of `prod` or a digest has no attestation of its provenance, sets `validationActions: [Deny, Audit]` in `prod/admission-policy.yaml` as `make deploy-dev` does in `dev`, and writes `build/promotion/prod.md` from the same release run. It copies from `dev` while `staging` is empty. Once `staging` runs, it becomes the step between the two.
+`make promote-prod` takes only a version that is released. It fails when the GitHub Release `vX.Y.Z` of the candidate is not published and immutable, when a digest of an image or a chart differs from its `release-manifest.json`, when `dev` pins no digest for a workload of `prod` and when a digest has no attestation of its provenance. Releases up to 0.22.0 hold no such list. It sets `validationActions: [Deny, Audit]` in `prod/admission-policy.yaml` as `make deploy-dev` does in `dev`, and it writes `build/promotion/prod.md` from the same release run. It copies from `dev` while `staging` is empty. Once `staging` runs, it becomes the step between the two.
 
 Roll back with a pull request that reverts the merge commit of the deployment:
 
