@@ -30,7 +30,7 @@ async fn change(
 }
 
 fn ids(top_ups: &Value) -> Vec<&str> {
-    top_ups
+    top_ups["topUps"]
         .as_array()
         .unwrap()
         .iter()
@@ -110,7 +110,7 @@ async fn a_member_reads_their_top_ups_newest_first_and_no_other_change() {
 
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
-        top_ups,
+        top_ups["topUps"],
         json!([
             { "requestId": failed, "amount": 1000, "status": "FAILED", "requestedAt": "2026-11-30T09:59:58.123Z" },
             { "requestId": added, "amount": 1000, "status": "SUCCEEDED", "requestedAt": "2026-11-30T09:59:54.123Z" },
@@ -141,7 +141,7 @@ async fn writes_the_time_of_a_top_up_with_the_shortest_fraction_that_loses_nothi
 
     let (_, top_ups) = money.get(&format!("/money/top-ups/{member}")).await;
 
-    let times: Vec<_> = top_ups
+    let times: Vec<_> = top_ups["topUps"]
         .as_array()
         .unwrap()
         .iter()
@@ -164,7 +164,7 @@ async fn writes_the_time_of_a_top_up_with_the_shortest_fraction_that_loses_nothi
 }
 
 #[tokio::test]
-async fn lists_the_newest_fifty_top_ups() {
+async fn a_request_without_a_page_gets_the_newest_fifty_top_ups_and_the_mark_of_the_next_page() {
     let money = Money::start().await;
     let member = new_member();
     let oldest = change(
@@ -208,7 +208,12 @@ async fn lists_the_newest_fifty_top_ups() {
     let listed = ids(&top_ups);
     assert_eq!(listed.len(), 50);
     assert_eq!(listed[0], newest);
-    assert!(!listed.contains(&oldest.as_str()));
+    let mark = top_ups["nextBefore"].as_str().unwrap();
+    let (_, rest) = money
+        .get_as(&format!("/money/top-ups/{member}?before={mark}"), &member)
+        .await;
+    assert_eq!(ids(&rest), [oldest]);
+    assert_eq!(rest["nextBefore"], Value::Null);
 }
 
 #[tokio::test]
@@ -270,7 +275,10 @@ async fn refuses_a_member_id_that_is_not_a_member_number() {
     }
 
     let (status, body) = money.get("/money/top-ups/007").await;
-    assert_eq!((status, body), (StatusCode::OK, json!([])));
+    assert_eq!(
+        (status, body),
+        (StatusCode::OK, json!({ "topUps": [], "nextBefore": null }))
+    );
 }
 
 #[tokio::test]
@@ -297,7 +305,7 @@ async fn a_member_pages_their_top_ups_newest_first_before_a_mark_that_keeps_top_
         .get_as(&format!("/money/top-ups/{member}?size=2"), &member)
         .await;
     assert_eq!(status, StatusCode::OK, "{page}");
-    assert_eq!(ids(&page["topUps"]), [named("a"), named("b")]);
+    assert_eq!(ids(&page), [named("a"), named("b")]);
     let mark = page["nextBefore"].as_str().unwrap().to_owned();
 
     let (status, rest) = money
@@ -307,7 +315,7 @@ async fn a_member_pages_their_top_ups_newest_first_before_a_mark_that_keeps_top_
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{rest}");
-    assert_eq!(ids(&rest["topUps"]), [named("c"), named("d")]);
+    assert_eq!(ids(&rest), [named("c"), named("d")]);
     assert_eq!(rest["nextBefore"], Value::Null);
 
     for refused in ["size=0", "before=7", "after=1.a"] {

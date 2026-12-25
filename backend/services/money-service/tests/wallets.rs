@@ -724,7 +724,7 @@ async fn a_customer_does_not_start_a_top_up_from_the_bank_of_another_member() {
     assert_eq!(body["error"], "NOT_YOUR_MEMBERSHIP");
     let (status, top_ups) = money.get(&format!("/money/top-ups/{other}")).await;
     assert_eq!(status, StatusCode::OK);
-    let started = top_ups
+    let started = top_ups["topUps"]
         .as_array()
         .unwrap()
         .iter()

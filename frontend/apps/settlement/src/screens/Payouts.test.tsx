@@ -334,14 +334,6 @@ describe('payouts', () => {
     ]))
   })
 
-  test('the list a payment-service from before the paging answers shows its payouts on one page', async () => {
-    fakeRoutes({ ...signedInAs('settlement-operator'), [unconfirmedRoute]: { body: [payout] } })
-    renderApp('/payouts')
-
-    expect(await screen.findByRole('row', { name: /settlement-42/ })).toBeInTheDocument()
-    expect(screen.queryByRole('navigation', { name: 'Pages' })).not.toBeInTheDocument()
-  })
-
   test('a trail that is not a list of ids opens the newest page', async () => {
     fakeRoutes({ ...signedInAs('settlement-operator'), [unconfirmedRoute]: { body: { payouts: [payout], nextBefore: null } } })
     renderApp('/payouts?status=UNCONFIRMED&trail=5,x')

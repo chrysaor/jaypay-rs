@@ -996,7 +996,7 @@ impl Store for PgMoney {
     async fn reviews(
         &self,
         after: Option<(OffsetDateTime, String)>,
-        limit: Option<i64>,
+        limit: i64,
     ) -> Result<Vec<Review>, StoreFailed> {
         let (since, key) = after.unzip();
         let rows = sqlx::query_as::<_, ReviewRow>(concat!(

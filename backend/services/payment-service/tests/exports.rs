@@ -25,13 +25,13 @@ const LISTINGS: [Listing; 10] = [
     Listing {
         list: "/settlement/payouts?status=UNCONFIRMED",
         export: "/settlement/payouts/export?status=UNCONFIRMED",
-        rows_under: None,
+        rows_under: Some("payouts"),
         role: OPERATOR,
     },
     Listing {
         list: "/settlement/unpaid-payments",
         export: "/settlement/unpaid-payments/export",
-        rows_under: None,
+        rows_under: Some("payments"),
         role: OPERATOR,
     },
     Listing {
@@ -43,19 +43,19 @@ const LISTINGS: [Listing; 10] = [
     Listing {
         list: "/settlement/merchant-reconciliation/schedule/changes",
         export: "/settlement/merchant-reconciliation/schedule/changes/export",
-        rows_under: None,
+        rows_under: Some("changes"),
         role: VIEWER,
     },
     Listing {
         list: "/settlement/payout-stop/merchants",
         export: "/settlement/payout-stop/merchants/export",
-        rows_under: None,
+        rows_under: Some("stops"),
         role: VIEWER,
     },
     Listing {
         list: "/settlement/approvals",
         export: "/settlement/approvals/export",
-        rows_under: None,
+        rows_under: Some("approvals"),
         role: OPERATOR,
     },
     Listing {
@@ -457,7 +457,7 @@ async fn an_export_holds_every_row_the_filter_selects_and_not_only_the_page_of_t
     let listing = &LISTINGS[3];
 
     let page = read(&service, listing.list, "viewer-han", VIEWER).await;
-    assert_eq!(page.json().as_array().unwrap().len(), 200);
+    assert_eq!(page.json()["changes"].as_array().unwrap().len(), 50);
 
     let exported = read(&service, listing.export, "viewer-han", VIEWER).await;
     assert_eq!(exported.status, StatusCode::OK, "{}", exported.text);
@@ -839,7 +839,7 @@ async fn the_count_of_stopped_merchants_follows_the_blocks_of_money_service() {
         "{}",
         listed.text
     );
-    assert_eq!(listed.json()[0]["merchantId"], merchant.as_str());
+    assert_eq!(listed.json()["stops"][0]["merchantId"], merchant.as_str());
     let kept = recorded(&service).await;
     assert_eq!(kept.len(), 1);
     assert_eq!((kept[0].7.as_str(), kept[0].8), ("EXPORTED", 1));

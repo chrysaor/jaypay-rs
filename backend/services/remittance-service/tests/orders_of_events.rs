@@ -1337,7 +1337,7 @@ impl Stack {
             )
             .await;
         assert_eq!(status, StatusCode::OK, "{listed}");
-        listed
+        listed["reviews"]
             .as_array()
             .unwrap()
             .iter()

@@ -30,7 +30,7 @@ async fn three_paid_payments(service: &Payment) -> Vec<i64> {
 }
 
 async fn pages_oldest_first(service: &Payment, list: &str, paid: &[i64]) {
-    let all = listed(service, &format!("{list}?size=50")).await;
+    let all = listed(service, list).await;
     assert_eq!(ids(&all["payments"]), paid, "{all}");
     assert_eq!(all["nextAfter"], Value::Null, "{all}");
     assert_eq!(all["total"], 3, "{all}");
@@ -62,7 +62,8 @@ async fn pages_oldest_first(service: &Payment, list: &str, paid: &[i64]) {
 }
 
 #[tokio::test]
-async fn the_payments_waiting_for_settlement_page_oldest_first_after_a_mark_with_their_total() {
+async fn the_payments_waiting_for_settlement_page_oldest_first_after_a_mark_with_their_total_also_without_a_page_asked()
+ {
     let service = Payment::start().await;
     let paid = three_paid_payments(&service).await;
 
@@ -70,29 +71,12 @@ async fn the_payments_waiting_for_settlement_page_oldest_first_after_a_mark_with
 }
 
 #[tokio::test]
-async fn the_payments_waiting_for_settlement_without_a_page_are_the_list_before_paging() {
-    let service = Payment::start().await;
-    let paid = three_paid_payments(&service).await;
-
-    let all = listed(&service, "/payment/normal-status").await;
-    assert_eq!(ids(&all), paid, "{all}");
-}
-
-#[tokio::test]
-async fn the_unpaid_payments_page_oldest_first_after_a_mark_with_their_total() {
+async fn the_unpaid_payments_page_oldest_first_after_a_mark_with_their_total_also_without_a_page_asked()
+ {
     let service = Payment::start().await;
     let paid = three_paid_payments(&service).await;
 
     pages_oldest_first(&service, "/settlement/unpaid-payments", &paid).await;
-}
-
-#[tokio::test]
-async fn the_unpaid_payments_without_a_page_are_the_list_before_paging() {
-    let service = Payment::start().await;
-    let paid = three_paid_payments(&service).await;
-
-    let all = listed(&service, "/settlement/unpaid-payments").await;
-    assert_eq!(ids(&all), paid, "{all}");
 }
 
 #[tokio::test]
@@ -114,7 +98,7 @@ async fn the_unpaid_payments_of_one_reason_page_apart_and_every_page_counts_the_
         { "reason": "NOT_TRIED", "payments": 3 },
     ]);
 
-    let every = listed(&service, "/settlement/unpaid-payments?size=50").await;
+    let every = listed(&service, "/settlement/unpaid-payments").await;
     assert_eq!(
         ids(&every["payments"]),
         [behind_the_switch, paid[0], paid[1], paid[2]],
@@ -147,4 +131,31 @@ async fn the_unpaid_payments_of_one_reason_page_apart_and_every_page_counts_the_
         .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert_eq!(body["error"], "UNPAID_REASON_UNKNOWN", "{body}");
+}
+
+#[tokio::test]
+async fn a_request_without_a_page_gets_the_oldest_fifty_payments_and_the_mark_of_the_next_page() {
+    let service = Payment::start().await;
+    let merchant = service.jaypay.merchant_with_account(ACCOUNT.0, ACCOUNT.1);
+    let paid: Vec<i64> = sqlx::query_scalar(
+        "INSERT INTO payment (request_id, request_membership_id, franchise_id, request_price, \
+         fee_rate_basis_points, fee, payout, payment_status, requested_at, approved_at) \
+         SELECT 'paid-' || number, 1000007, $1, 1000, 300, 30, 970, 'PAID', \
+                now() - make_interval(mins => 60 - number), now() \
+         FROM generate_series(1, 51) AS number RETURNING payment_id",
+    )
+    .bind(merchant.parse::<i64>().unwrap())
+    .fetch_all(service.database.pool())
+    .await
+    .unwrap();
+
+    for list in ["/payment/normal-status", "/settlement/unpaid-payments"] {
+        let first = listed(&service, list).await;
+        assert_eq!(ids(&first["payments"]), paid[..50], "{list}");
+        assert_eq!(first["total"], 51, "{list}");
+        let mark = first["nextAfter"].as_str().unwrap();
+        let rest = listed(&service, &format!("{list}?after={mark}")).await;
+        assert_eq!(ids(&rest["payments"]), paid[50..], "{list}");
+        assert_eq!(rest["nextAfter"], Value::Null, "{list}");
+    }
 }

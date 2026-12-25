@@ -255,7 +255,7 @@ impl Remittance {
             )
             .await;
         assert_eq!(status, StatusCode::OK, "{answer}");
-        answer
+        answer["remittances"].clone()
     }
 
     pub async fn send(&self, request: reqwest::RequestBuilder) -> (StatusCode, Value) {

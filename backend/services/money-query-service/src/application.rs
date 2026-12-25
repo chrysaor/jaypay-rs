@@ -144,8 +144,6 @@ pub trait RegionTotalUseCases: Send + Sync + 'static {
 
     fn add_waiting(&self) -> impl Future<Output = Result<Round, StoreFailed>> + Send;
 
-    fn waiting(&self) -> impl Future<Output = Result<WaitingList, StoreFailed>> + Send;
-
     fn waiting_page(
         &self,
         after: Option<(OffsetDateTime, Uuid)>,
@@ -164,7 +162,6 @@ pub trait RegionTotalUseCases: Send + Sync + 'static {
     ) -> impl Future<Output = Result<Evidence, StoreFailed>> + Send;
 }
 
-pub const LISTED_AT_MOST: i64 = 100;
 const TRIED_IN_A_ROUND: i64 = 100;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -248,10 +245,6 @@ impl<M: Members, T: RegionTotals> RegionTotalUseCases for RegionTotalService<M, 
             added,
             still_waiting,
         })
-    }
-
-    async fn waiting(&self) -> Result<WaitingList, StoreFailed> {
-        self.totals.waiting(None, LISTED_AT_MOST).await
     }
 
     async fn waiting_page(

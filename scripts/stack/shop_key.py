@@ -35,7 +35,14 @@ class Stack:
         return self.answer("creating an API key", self.seed.call("POST", self.keys_path(member), {"scopes": scopes}, member.bearer()))
 
     def listed(self, member):
-        return self.answer("the API keys of the shop", self.seed.call("GET", self.keys_path(member), None, member.bearer()))
+        first = f"{self.keys_path(member)}?size=200"
+        keys, asked = [], first
+        while True:
+            page = self.answer("the API keys of the shop", self.seed.call("GET", asked, None, member.bearer()))
+            keys.extend(page["keys"])
+            if page["nextBefore"] is None:
+                return keys
+            asked = f"{first}&before={page['nextBefore']}"
 
     def revoke(self, member, key_id):
         self.answer(f"revoking the API key {key_id}", self.seed.call("DELETE", f"{self.keys_path(member)}/{key_id}", None, member.bearer()))

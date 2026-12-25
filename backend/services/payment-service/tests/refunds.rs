@@ -225,7 +225,7 @@ async fn reconciliation_of(service: &Payment, paid: &Paid) -> Value {
 async fn unpaid_reason_of(service: &Payment, payment_id: i64) -> Value {
     let (status, unpaid) = service.get("/settlement/unpaid-payments").await;
     assert_eq!(status, StatusCode::OK, "{unpaid}");
-    unpaid
+    unpaid["payments"]
         .as_array()
         .unwrap()
         .iter()
@@ -571,7 +571,10 @@ async fn a_merchant_that_owes_more_than_it_is_owed_is_not_paid_until_its_sales_c
     assert_eq!(service.status_of(small).await, "PAID");
     let (_, unpaid) = service.get("/settlement/unpaid-payments").await;
     assert_eq!(
-        (&unpaid[0]["paymentId"], &unpaid[0]["reason"]),
+        (
+            &unpaid["payments"][0]["paymentId"],
+            &unpaid["payments"][0]["reason"]
+        ),
         (&json!(small), &json!("MERCHANT_BALANCE_NEGATIVE")),
         "{unpaid}"
     );
@@ -673,7 +676,10 @@ async fn an_open_refund_after_the_payout_holds_every_payout_of_the_merchant() {
     assert_eq!(succeeded_transfers(&service), ["9750 SUCCEEDED"]);
     let (_, unpaid) = service.get("/settlement/unpaid-payments").await;
     assert_eq!(
-        (&unpaid[0]["paymentId"], &unpaid[0]["reason"]),
+        (
+            &unpaid["payments"][0]["paymentId"],
+            &unpaid["payments"][0]["reason"]
+        ),
         (&json!(next), &json!("REFUND_IN_PROGRESS")),
         "{unpaid}"
     );
@@ -692,7 +698,10 @@ async fn a_refund_while_the_payout_waits_for_the_bank_leaves_the_amount_sent_as_
         .with(|ledger| ledger.silent_accounts.insert(account.clone()));
     service.settle().await;
     let (_, unpaid) = service.get("/settlement/unpaid-payments").await;
-    assert_eq!(unpaid[0]["reason"], "PAYOUT_UNCONFIRMED", "{unpaid}");
+    assert_eq!(
+        unpaid["payments"][0]["reason"], "PAYOUT_UNCONFIRMED",
+        "{unpaid}"
+    );
 
     let (status, after) = refunded(&paid, &service, json!({"reason": "DUPLICATE"})).await;
 
@@ -781,7 +790,7 @@ async fn a_payment_refunded_in_full_is_neither_paid_out_nor_listed_as_unpaid() {
     assert_eq!(service.status_of(paid.payment_id).await, "PAID");
     let (status, unpaid) = service.get("/settlement/unpaid-payments").await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(unpaid, json!([]));
+    assert_eq!(unpaid["payments"], json!([]));
     let (status, answer) = service.finish(paid.payment_id).await;
     assert_eq!(
         (status, &answer["error"]),
@@ -811,7 +820,7 @@ async fn a_payment_refunded_down_to_the_fee_it_keeps_owes_the_merchant_nothing_a
     assert_eq!(service.jaypay.sent(), Vec::<String>::new());
     assert_eq!(service.status_of(paid.payment_id).await, "PAID");
     let (_, unpaid) = service.get("/settlement/unpaid-payments").await;
-    assert_eq!(unpaid, json!([]));
+    assert_eq!(unpaid["payments"], json!([]));
     assert_eq!(mismatches(&service).await, json!([]));
     let (status, last) = refunded(&paid, &service, json!({"reason": "DUPLICATE"})).await;
     assert_eq!(status, StatusCode::CREATED, "{last}");
@@ -954,8 +963,15 @@ async fn a_refund_the_ledger_did_not_answer_holds_the_payout_until_the_sweep_fin
     service.settle().await;
     assert_eq!(service.jaypay.sent(), Vec::<String>::new());
     let (_, unpaid) = service.get("/settlement/unpaid-payments").await;
-    assert_eq!(unpaid[0]["reason"], "REFUND_IN_PROGRESS", "{unpaid}");
-    assert_eq!(unpaid[0]["amount"], PRICE - FEE - 1950, "{unpaid}");
+    assert_eq!(
+        unpaid["payments"][0]["reason"], "REFUND_IN_PROGRESS",
+        "{unpaid}"
+    );
+    assert_eq!(
+        unpaid["payments"][0]["amount"],
+        PRICE - FEE - 1950,
+        "{unpaid}"
+    );
     assert_eq!(mismatches(&service).await, json!([]));
     let gauges = payment_service::RefundGauges::new(&jaypay_common::metrics::Metrics::default());
     service.refund_tries_grow_a_minute_older().await;

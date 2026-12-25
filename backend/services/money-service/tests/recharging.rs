@@ -309,7 +309,7 @@ async fn each_hold_keeps_the_amount_in_suspense_only_from_the_state_it_names() {
     assert_eq!(held["items"], 2, "{held}");
     assert_eq!(money.balance_of(&member).await, 0);
     let (_, top_ups) = money.get(&format!("/money/top-ups/{member}")).await;
-    let mut listed: Vec<&str> = top_ups
+    let mut listed: Vec<&str> = top_ups["topUps"]
         .as_array()
         .unwrap()
         .iter()

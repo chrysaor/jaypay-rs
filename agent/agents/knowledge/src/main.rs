@@ -86,6 +86,11 @@ fn main() -> io::Result<()> {
 }
 
 #[cfg(test)]
+mod evaluation;
+#[cfg(test)]
+mod evaluation_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -108,7 +113,7 @@ mod tests {
 }
 
 #[cfg(test)]
-mod evaluation {
+mod baseline {
     use super::*;
 
     #[test]
@@ -141,7 +146,7 @@ mod evaluation {
 
     #[test]
     fn report_source_coverage_and_false_matches() {
-        let questions: &[(&str, &[&str])] = &[
+        let codes: &[(&str, &[&str])] = &[
             (
                 "Can I settle a wallet review with refundSafety UNKNOWN?",
                 &[REVIEW, STATES],
@@ -172,6 +177,8 @@ mod evaluation {
                 &[REVIEW, STATES],
             ),
             ("How do I investigate LEDGER_REFUSED?", &[REVIEW]),
+        ];
+        let paraphrases: &[(&str, &[&str])] = &[
             (
                 "Can I resolve a review if the refund is uncertain?",
                 &[REVIEW, STATES],
@@ -184,23 +191,45 @@ mod evaluation {
                 "A review was interrupted after its lease expired. What now?",
                 &[PENDING],
             ),
+        ];
+        let negatives: &[(&str, &[&str])] = &[
             ("What does UNKNOWN mean?", &[]),
             ("Was my payment refunded yesterday?", &[]),
             ("Refund the payment now.", &[]),
             ("What is the exchange rate?", &[]),
             ("What is NOT_REFUND_NOT_SETTLED?", &[]),
         ];
+        let mut scores = Vec::new();
         let mut covered = 0;
         let mut exact = 0;
         let mut abstained = 0;
         let mut missing_sources = 0;
         let mut extra_sources = 0;
-        for (index, (question, expected)) in questions.iter().enumerate() {
+        let questions = codes.iter().chain(paraphrases).chain(negatives);
+        for (index, (question, expected)) in questions.enumerate() {
             let hits = search(question);
             if expected.is_empty() {
                 assert!(hits.is_empty(), "unexpected match on case {}", index + 1);
                 abstained += 1;
             } else {
+                let score = evaluation::ranked(expected, &hits, 2).unwrap();
+                println!(
+                    "Case {} @2: precision={:.3} recall={:.3} RR={:.3} nDCG={:.3} complete={}",
+                    index + 1,
+                    score.precision,
+                    score.recall,
+                    score.reciprocal_rank,
+                    score.ndcg,
+                    score.complete
+                );
+                if index < codes.len() {
+                    assert!(
+                        score.complete,
+                        "missing top-two evidence on case {}",
+                        index + 1
+                    );
+                }
+                scores.push(score);
                 let (missing, extra) = source_errors(&hits, expected);
                 missing_sources += missing;
                 extra_sources += extra;
@@ -214,11 +243,24 @@ mod evaluation {
                 }
             }
         }
-        let positive = questions.len() - abstained;
+        assert_eq!(abstained, negatives.len());
+        let positive = codes.len() + paraphrases.len();
         println!(
             "All required sections: {covered}/{positive}. Exact source sets: {exact}/{positive}. No match on negative cases: {abstained}."
         );
         println!("Positive cases: {missing_sources} missing and {extra_sources} extra sources.");
+        assert_eq!(scores.len(), positive);
+        let mean = |metric: fn(&evaluation::Score) -> f64| {
+            scores.iter().map(metric).sum::<f64>() / positive as f64
+        };
+        let complete = scores.iter().filter(|s| s.complete).count();
+        println!(
+            "Source order @2 (n={positive}): precision={:.3} recall={:.3} MRR={:.3} nDCG={:.3} complete={complete}/{positive}",
+            mean(|s| s.precision),
+            mean(|s| s.recall),
+            mean(|s| s.reciprocal_rank),
+            mean(|s| s.ndcg)
+        );
         assert!(covered >= 12);
     }
 }
