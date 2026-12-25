@@ -14,7 +14,7 @@ Source · [Members.tsx](../../../frontend/apps/admin/src/screens/Members.tsx) ·
 
 ## operator-wallet-unknown | What should I do about `refundSafety UNKNOWN` or `REFUND_NOT_SETTLED`?
 
-Read the top-up by request ID and check the bank and ledger evidence. Admin has no page for these top-ups, so follow the runbook and read `GET /wallet/reviews/{requestId}`. When `refundSafety` is `UNKNOWN`, use the runbook's inquiry route to ask the bank again. Leave both resolutions on hold until the bank gives a final result. HTTP 409 `REFUND_NOT_SETTLED` leaves the state unchanged.
+Open Reviews in Admin, find the top-up by request ID and press Look into it to check the bank and ledger evidence. When `refundSafety` is `UNKNOWN`, the page says that the bank has not said how the refund ended. Press Ask the bank again. Leave both resolutions on hold until the bank gives a final result. HTTP 409 `REFUND_NOT_SETTLED` leaves the state unchanged.
 
 Source · [wallet-top-ups.md](../../../docs/runbooks/wallet-top-ups.md) · [errors.md](../../../docs/errors.md)
 

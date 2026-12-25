@@ -7,6 +7,8 @@ import { region, renderApp, signedInAs } from '../test/render'
 const moneyList = 'GET /api/money/money/approvals?size=50'
 const remittanceList = 'GET /api/remittance/remittance/approvals?size=50'
 
+const walletList = 'GET /api/wallet/wallet/approvals?size=50'
+
 function page(approvals: unknown[], nextBefore: number | null = null) {
   return { approvals, nextBefore }
 }
@@ -60,10 +62,11 @@ const large = {
   ],
 }
 
-function lists(remittance: unknown[], money: unknown[] = []) {
+function lists(remittance: unknown[], money: unknown[] = [], wallet: unknown[] = []) {
   return {
     [moneyList]: { body: page(money) },
     [remittanceList]: { body: page(remittance) },
+    [walletList]: { body: page(wallet) },
   }
 }
 
@@ -72,6 +75,7 @@ describe('approvals', () => {
     fakeRoutes({
       ...signedInAs('OPERATOR'),
       [moneyList]: { body: page([]) },
+      [walletList]: { body: page([]) },
       [remittanceList]: { body: page([{ ...waiting, approvalId: 8 }], 8) },
       [`${remittanceList}&before=8`]: { body: page([{ ...waiting, approvalId: 7 }]) },
     })
@@ -133,6 +137,32 @@ describe('approvals', () => {
       reason: 'Checked with the bank',
       reference: 'BANK-CASE-7',
     })
+  })
+
+  test.each(['approve', 'refuse'] as const)('a second person reads how a top-up is to be resolved and can %s it', async (decision) => {
+    const route = `POST /api/wallet/wallet/approvals/12/${decision}`
+    const topUp = {
+      ...waiting,
+      approvalId: 12,
+      action: 'RESOLVE',
+      subject: 'wallet:top-up:w-1',
+      detail: { requestId: 'w-1', outcome: 'REFUNDED' },
+    }
+    const received = fakeRoutes({
+      ...signedInAs('OPERATOR'),
+      ...lists([], [], [topUp]),
+      [route]: { body: { ...topUp, status: decision === 'approve' ? 'CARRIED_OUT' : 'REFUSED' } },
+    })
+    renderApp('/approvals')
+    const user = userEvent.setup()
+
+    const topUps = await region('Top-ups')
+    expect(await topUps.findByText(/RESOLVE as REFUNDED/)).toBeInTheDocument()
+    await user.type(topUps.getByLabelText('Reason for approval 12'), 'The statement shows it')
+    await user.click(topUps.getByRole('button', { name: decision === 'approve' ? 'Approve' : 'Refuse' }))
+
+    expect(await topUps.findByRole('status')).toHaveTextContent('Approval 12 is now')
+    expect(received.some((request) => `${request.method} ${request.url}` === route)).toBe(true)
   })
 
   test('an admin approves a large request as admin', async () => {

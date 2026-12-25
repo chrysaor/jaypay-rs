@@ -8,6 +8,7 @@ function queued<T>(reviews: T[]) {
   return { reviews, nextAfter: null, total: reviews.length }
 }
 
+const topUpsRoute = 'GET /api/wallet/wallet/reviews?size=50'
 const directRoute = 'GET /api/money/ledger/clearing/direct-top-ups?size=50'
 const remittancesRoute = 'GET /api/remittance/remittance/reviews?size=50'
 const paymentsRoute = 'GET /api/payment/payment/reviews?size=50'
@@ -19,6 +20,7 @@ function openDirect<T>(directTopUps: T[]) {
 }
 
 const nothingWaits = {
+  [topUpsRoute]: { body: queued([]) },
   [directRoute]: { body: openDirect([]) },
   [remittancesRoute]: { body: queued([]) },
   [paymentsRoute]: { body: queued([]) },
@@ -34,6 +36,26 @@ const directTopUp = {
 }
 
 const everySource = {
+  [topUpsRoute]: {
+    body: queued([
+      {
+        requestId: 'w-1',
+        membershipId: '7',
+        amount: 5000,
+        status: 'REVIEW_NEEDED',
+        reason: 'REFUND_UNCONFIRMED',
+        attempts: 1,
+        step: null,
+        error: null,
+        requestedAt: '2026-12-06T00:00:00.000Z',
+        waitingSince: '2026-12-06T04:00:00.000Z',
+        refundSafety: 'UNKNOWN',
+        approvalId: null,
+        pending: null,
+        actions: [],
+      },
+    ]),
+  },
   [directRoute]: { body: openDirect([directTopUp]) },
   [remittancesRoute]: {
     body: queued([
@@ -104,12 +126,13 @@ describe('waiting work', () => {
       .getAllByRole('row')
       .slice(1)
       .map((row) => within(row).getAllByRole('cell')[2]?.textContent)
-    expect(items).toEqual(['41', 't-9', '12', 'id-1'])
+    expect(items).toEqual(['41', 't-9', '12', 'w-1', 'id-1'])
     expect(waiting.getByRole('link', { name: 'Open payment 41' })).toHaveAttribute('href', '#waiting-payments')
     expect(waiting.getByRole('link', { name: 'Open pending account 12' })).toHaveAttribute(
       'href',
       '#waiting-pending-accounts',
     )
+    expect(waiting.getByRole('link', { name: 'Open top-up w-1' })).toHaveAttribute('href', '#waiting-top-ups')
     expect(document.getElementById('waiting-payments')).toHaveTextContent('Payments')
     expect(document.getElementById('waiting-direct-top-ups')).toHaveTextContent('Direct top-ups')
     expect(within(waiting.getByRole('row', { name: /id-1/ })).getByText('The sweep gave up')).toBeInTheDocument()
@@ -145,7 +168,7 @@ describe('waiting work', () => {
     await user.click(screen.getByRole('button', { name: 'Refresh' }))
 
     await waitFor(() => {
-      expect(Object.keys(nothingWaits).map(reads)).toEqual([2, 2, 2, 2])
+      expect(Object.keys(nothingWaits).map(reads)).toEqual([2, 2, 2, 2, 2])
     })
     expect(screen.getByRole('button', { name: 'Sign out' })).toBeInTheDocument()
   })

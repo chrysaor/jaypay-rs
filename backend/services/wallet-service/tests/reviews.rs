@@ -1121,7 +1121,8 @@ async fn the_reviews_list_what_waits_with_what_was_done_and_what_is_safe_to_do()
     let (status, listed) = stack.get("/wallet/reviews").await;
 
     assert_eq!(status, StatusCode::OK, "{listed}");
-    assert_eq!(listed["more"], false);
+    assert_eq!(listed["nextAfter"], Value::Null);
+    assert_eq!(listed["total"], 2);
     let reviews = listed["reviews"].as_array().unwrap();
     assert_eq!(reviews.len(), 2, "{listed}");
     assert_eq!(reviews[0]["requestId"], waiting.as_str());
@@ -1522,4 +1523,52 @@ fn the_actions_kept_are_only_ever_added() {
         assert!(!source.contains("update top_up_review_action"));
         assert!(!source.contains("delete from top_up_review_action"));
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_reviews_page_to_the_end_of_the_queue_and_name_each_top_up_once() {
+    let stack = Stack::start().await;
+    let mut waiting = Vec::new();
+    for _ in 0..5 {
+        waiting.push(stack.in_review(Review::RefundUnconfirmed).await);
+    }
+    sqlx::query(
+        "UPDATE outlast_saga SET ended_at = '2026-12-20T00:00:00.123456Z' WHERE id = ANY($1)",
+    )
+    .bind(&waiting[1..4])
+    .execute(&stack.pool)
+    .await
+    .unwrap();
+    let mut expected = waiting[1..4].to_vec();
+    expected.sort();
+    expected.extend([waiting[0].clone(), waiting[4].clone()]);
+
+    let (mut seen, mut pages) = (Vec::new(), 0);
+    let mut path = "/wallet/reviews?size=2".to_owned();
+    loop {
+        let (status, page) = stack.get(&path).await;
+        assert_eq!(status, StatusCode::OK, "{page}");
+        assert_eq!(page["total"], 5);
+        pages += 1;
+        seen.extend(
+            page["reviews"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|review| review["requestId"].as_str().unwrap().to_owned()),
+        );
+        match page["nextAfter"].as_str() {
+            Some(after) => path = format!("/wallet/reviews?size=2&after={after}"),
+            None => break,
+        }
+    }
+
+    assert_eq!(pages, 3);
+    assert_eq!(seen, expected);
+    for refused in ["size=0", "size=201", "after=x", "before=1", "size=2&size=3"] {
+        let (status, body) = stack.get(&format!("/wallet/reviews?{refused}")).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}: {body}");
+        assert_eq!(body["error"], "INVALID_QUEUE_PAGE", "{refused}");
+    }
+    stack.stop().await;
 }

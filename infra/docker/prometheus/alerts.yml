@@ -343,28 +343,28 @@ groups:
           service: wallet-service
         expr: max by (namespace) (jaypay_wallet_top_ups_waiting_for_a_person) > 0
         annotations:
-          summary: '{{ $value }} top-ups of wallet-service wait for a person, because the ledger holds their money and the bank did not say that it refunded it, and GET /wallet/reviews lists them'
+          summary: '{{ $value }} top-ups of wallet-service wait for a person, because the ledger holds their money and the bank did not say that it refunded it, and the Reviews page lists them'
       - alert: WalletTopUpRefundEvidenceConflicts
         labels:
           severity: critical
           service: wallet-service
         expr: max by (namespace) (jaypay_wallet_top_up_refund_evidence_conflicts) > 0
         annotations:
-          summary: '{{ $value }} top-ups in review at wallet-service have answers of the bank about their refund that cannot both be true, so every route is closed, and GET /wallet/reviews/{requestId} shows what was kept'
+          summary: '{{ $value }} top-ups in review at wallet-service have answers of the bank about their refund that cannot both be true, so every route is closed, and the Reviews page shows what was kept'
       - alert: WalletTopUpMovedWithoutAnOwner
         labels:
           severity: critical
           service: wallet-service
         expr: max by (namespace) (jaypay_wallet_top_ups_moved_without_an_owner) > 0
         annotations:
-          summary: '{{ $value }} top-ups the ledger refused to wallet-service have a charge the bank moved, the ledger does not keep them for wallet-service, and money-service did not start them with the amount that moved or ended them as failed, so the money is at the bank and in no wallet, and GET /wallet/reviews/{requestId} shows each'
+          summary: '{{ $value }} top-ups the ledger refused to wallet-service have a charge the bank moved, the ledger does not keep them for wallet-service, and money-service did not start them with the amount that moved or ended them as failed, so the money is at the bank and in no wallet, and the Reviews page shows each'
       - alert: WalletTopUpRefusedByTheLedger
         labels:
           severity: warning
           service: wallet-service
         expr: max by (namespace) (jaypay_wallet_top_ups_ledger_refused) > max by (namespace) (jaypay_wallet_top_ups_ledger_refused offset 1h)
         annotations:
-          summary: '{{ $value }} top-ups of wallet-service have ended because the ledger refused one of their steps, at least one of them in the last hour, and GET /wallet/reviews lists them with the step and the error'
+          summary: '{{ $value }} top-ups of wallet-service have ended because the ledger refused one of their steps, at least one of them in the last hour, and the Reviews page lists them with the step and the error'
       - alert: WalletTopUpsNotCheckedForAnOwner
         labels:
           severity: warning
@@ -380,7 +380,7 @@ groups:
         expr: max by (namespace) (jaypay_wallet_top_up_review_actions_not_finished) > 0
         for: 10m
         annotations:
-          summary: '{{ $value }} actions of a person on a top-up in review at wallet-service were begun and not finished after their lease ended, so only the same action goes on, and GET /wallet/reviews lists them'
+          summary: '{{ $value }} actions of a person on a top-up in review at wallet-service were begun and not finished after their lease ended, so only the same action goes on, and the Reviews page lists them'
       - alert: WalletTopUpsDifferFromTheLedger
         labels:
           severity: critical
