@@ -80,7 +80,7 @@ impl Stack {
     async fn reviews(&self) -> usize {
         let (status, body) = self.money.get("/money/reviews").await;
         assert_eq!(status, StatusCode::OK, "{body}");
-        body.as_array().unwrap().len()
+        body["reviews"].as_array().unwrap().len()
     }
 
     fn acting(&self, action: &str, body: Value) -> reqwest::RequestBuilder {
@@ -383,7 +383,7 @@ async fn a_bank_that_says_refused_and_then_finished_stops_every_resolution_and_e
     stack.nothing_moved_on_the_ledger().await;
     let (_, listed) = stack.money.get("/money/reviews").await;
     assert_eq!(
-        listed[0]["lastError"],
+        listed["reviews"][0]["lastError"],
         "The bank said that the refund finished and that it was refused"
     );
     assert_eq!(

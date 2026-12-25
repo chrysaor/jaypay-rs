@@ -100,7 +100,7 @@ impl Stack {
     async fn reviews(&self) -> Vec<Value> {
         let (status, body) = self.money.get("/money/reviews").await;
         assert_eq!(status, StatusCode::OK, "{body}");
-        body.as_array().unwrap().clone()
+        body["reviews"].as_array().unwrap().clone()
     }
 
     async fn act(&self, action: &str, staff: Option<&str>, mut body: Value) -> (StatusCode, Value) {
@@ -209,7 +209,10 @@ async fn a_recharge_the_bank_is_still_asked_about_is_not_listed() {
     let (status, body) = money.get("/money/reviews").await;
 
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body, json!([]));
+    assert_eq!(
+        body,
+        json!({ "reviews": [], "nextAfter": null, "total": 0 })
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -590,7 +593,7 @@ async fn a_charge_the_bank_still_processes_when_asked_fails_and_is_rolled_back_a
 }
 
 fn rows_of(listed: &Value) -> Vec<(String, String)> {
-    listed
+    listed["reviews"]
         .as_array()
         .unwrap()
         .iter()
@@ -634,6 +637,8 @@ async fn the_top_ups_to_review_page_oldest_first_after_a_mark_that_tells_a_deadl
 
     let (status, every) = money.get("/money/reviews").await;
     assert_eq!(status, StatusCode::OK, "{every}");
+    assert_eq!(every["nextAfter"], Value::Null, "{every}");
+    assert_eq!(every["total"], 4, "{every}");
     let every = rows_of(&every);
     assert_eq!(every.len(), 4, "{every:?}");
     assert_eq!(every[0], (first.clone(), "ROLLBACK_UNCONFIRMED".to_owned()));
@@ -641,7 +646,7 @@ async fn the_top_ups_to_review_page_oldest_first_after_a_mark_that_tells_a_deadl
     let (status, page) = money.get("/money/reviews?size=2").await;
     assert_eq!(status, StatusCode::OK, "{page}");
     assert_eq!(page["total"], 4, "{page}");
-    let mut paged = rows_of(&page["reviews"]);
+    let mut paged = rows_of(&page);
     let mark = page["nextAfter"]
         .as_str()
         .expect("a mark after a full page")
@@ -654,7 +659,7 @@ async fn the_top_ups_to_review_page_oldest_first_after_a_mark_that_tells_a_deadl
         .await;
     assert_eq!(rest["nextAfter"], Value::Null, "{rest}");
     assert_eq!(rest["total"], 4, "{rest}");
-    paged.extend(rows_of(&rest["reviews"]));
+    paged.extend(rows_of(&rest));
     assert_eq!(paged, every);
 
     for wrong in ["size=0", "size=201", "after=x", "after=1.", "before=5"] {

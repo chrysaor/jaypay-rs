@@ -374,7 +374,8 @@ async fn marked_for_review(money: &Money, request_id: &str) -> bool {
 async fn listed_for_review(money: &Money, request_id: &str) -> bool {
     let (status, body) = money.get("/money/reviews").await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    body.as_array()
+    body["reviews"]
+        .as_array()
         .unwrap()
         .iter()
         .any(|review| review["requestId"] == request_id)

@@ -30,7 +30,6 @@ pub const SERVICE: &str = "money-service";
 pub const LEDGER_ADJUSTMENT: &str = "LEDGER_ADJUSTMENT";
 pub const RESOLVE_REVIEW: &str = "RESOLVE_RECHARGE_REVIEW";
 pub const SETTLE_DIRECT_TOP_UP: &str = "SETTLE_DIRECT_TOP_UP";
-const MOST_OPEN_ITEMS: i64 = 200;
 const LONGEST_INCIDENT: usize = 200;
 const MOST_LINES: usize = 20;
 
@@ -375,14 +374,6 @@ macro_rules! open_items_of {
     };
 }
 
-pub async fn open_items(
-    pool: &PgPool,
-    account: AccountType,
-    older_than_seconds: i64,
-) -> Result<Vec<OpenItem>, sqlx::Error> {
-    open_items_after(pool, account, older_than_seconds, None, MOST_OPEN_ITEMS).await
-}
-
 pub async fn open_items_after(
     pool: &PgPool,
     account: AccountType,
@@ -480,13 +471,6 @@ macro_rules! open_direct_top_ups_of {
          WHERE line.account_type = 'DIRECT_TOP_UP_CLEARING' \
          GROUP BY line.account_owner HAVING sum(line.amount) <> 0"
     };
-}
-
-pub async fn open_direct_top_ups(
-    pool: &PgPool,
-    older_than_seconds: i64,
-) -> Result<Vec<OpenDirectTopUp>, sqlx::Error> {
-    open_direct_top_ups_after(pool, older_than_seconds, None, MOST_OPEN_ITEMS).await
 }
 
 pub async fn open_direct_top_ups_after(

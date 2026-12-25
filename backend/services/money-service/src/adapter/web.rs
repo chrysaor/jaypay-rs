@@ -19,7 +19,7 @@ use jaypay_common::{
     body::{self, BodyRefused, Sent, Unreadable, Whole},
     customer::{NotYourMembership, SITE_HEADER, may_act_for},
     error::{Refusal, default_error},
-    paging::{HistoryPage, INVALID_PAGE, KeyPage, Mark, MarkId, Page, QueuePage, sends_no_page},
+    paging::{HistoryPage, INVALID_PAGE, KeyPage, Mark, MarkId, Page, QueuePage},
     service_identity::may_call,
     staff::{
         LONGEST_STAFF, ReasonSent, Requester, SERVICE_HEADER, SERVICE_NOT_NAMED, STAFF_NOT_NAMED,
@@ -986,13 +986,6 @@ struct TopUpHistory {
     next_before: Option<String>,
 }
 
-#[derive(Serialize)]
-#[serde(untagged)]
-enum TopUpsAnswer {
-    Whole(Vec<TopUpDetail>),
-    Paged(TopUpHistory),
-}
-
 async fn top_ups(
     State(money): Service,
     uri: Uri,
@@ -1003,12 +996,6 @@ async fn top_ups(
     let answer = async {
         may_act_for(&headers, Some(&membership_id))?;
         let membership_id = member_number(Some(membership_id), "membershipId")?;
-        if sends_no_page(&pairs) {
-            let top_ups = money.top_ups(&membership_id).await?;
-            return Ok(TopUpsAnswer::Whole(
-                top_ups.into_iter().map(TopUpDetail::from).collect(),
-            ));
-        }
         let page = HistoryPage::<String>::asked(&pairs).map_err(Refused::Answered)?;
         let before = page.before.clone().map(|mark| (mark.since, mark.id));
         let found = money
@@ -1018,10 +1005,10 @@ async fn top_ups(
             since: OffsetDateTime::from(top_up.requested_at),
             id: top_up.request_id.clone(),
         });
-        Ok(TopUpsAnswer::Paged(TopUpHistory {
+        Ok(TopUpHistory {
             top_ups: listed.items.into_iter().map(TopUpDetail::from).collect(),
             next_before: listed.next_before,
-        }))
+        })
     };
     answered(uri.path(), answer.await)
 }
@@ -1414,17 +1401,6 @@ async fn reviews(
     uri: Uri,
     Query(pairs): Query<Vec<(String, String)>>,
 ) -> Response {
-    if sends_no_page(&pairs) {
-        let answer = async {
-            Ok(money
-                .reviews()
-                .await?
-                .into_iter()
-                .map(ReviewDetail::from)
-                .collect::<Vec<_>>())
-        };
-        return answered(uri.path(), answer.await);
-    }
     let page: QueuePage<String> = match QueuePage::asked(&pairs) {
         Ok(page) => page,
         Err(refused) => return *refused,
@@ -2844,12 +2820,6 @@ async fn open_items(
             })?;
         let older_than = older_than(&pairs)?;
         let pool = staff.money.store().pool();
-        if sends_no_page(&pairs) {
-            let items = approvals::open_items(pool, account, older_than)
-                .await
-                .map_err(store_failed)?;
-            return Ok(json!(items));
-        }
         let page: QueuePage<approvals::OpenItemKey> =
             QueuePage::asked(&pairs).map_err(Refused::Answered)?;
         let found = approvals::open_items_after(
@@ -3077,12 +3047,6 @@ async fn open_direct_top_ups(
     let answer = async {
         let older_than = older_than(&pairs)?;
         let pool = staff.money.store().pool();
-        if sends_no_page(&pairs) {
-            let items = approvals::open_direct_top_ups(pool, older_than)
-                .await
-                .map_err(store_failed)?;
-            return Ok(json!(items));
-        }
         let page: QueuePage<String> = QueuePage::asked(&pairs).map_err(Refused::Answered)?;
         let found = approvals::open_direct_top_ups_after(
             pool,
@@ -5232,8 +5196,7 @@ struct WalletEventMismatchesAnswer {
     mismatched_wallet_count: i64,
     wallets_not_matching_the_journal_count: i64,
     wallets_not_matching_the_journal: Vec<EventsAndJournalAnswer>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    next_after: Option<Option<String>>,
+    next_after: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -5249,36 +5212,22 @@ async fn wallet_event_mismatches(
     uri: Uri,
     Query(pairs): Query<Vec<(String, String)>>,
 ) -> Response {
-    let page = if sends_no_page(&pairs) {
-        None
-    } else {
-        match KeyPage::<i64>::asked(&pairs) {
-            Ok(page) => Some(page),
-            Err(refused) => return *refused,
-        }
+    let page = match KeyPage::<i64>::asked(&pairs) {
+        Ok(page) => page,
+        Err(refused) => return *refused,
     };
     let answer = async {
-        let found = match page {
-            None => money.wallets_not_matching_events().await?,
-            Some(page) => {
-                money
-                    .wallets_not_matching_events_after(page.after, page.one_more())
-                    .await?
-            }
-        };
-        let (wallets, next_after) = match page {
-            None => (found.not_matching_the_journal, None),
-            Some(page) => {
-                let queued = page.cut(found.not_matching_the_journal, |wallet| {
-                    wallet.membership_id.parse().unwrap_or_default()
-                });
-                (queued.items, Some(queued.next_after))
-            }
-        };
+        let found = money
+            .wallets_not_matching_events_after(page.after, page.one_more())
+            .await?;
+        let queued = page.cut(found.not_matching_the_journal, |wallet| {
+            wallet.membership_id.parse().unwrap_or_default()
+        });
         Ok(WalletEventMismatchesAnswer {
             mismatched_wallet_count: found.not_matching_the_wallet,
             wallets_not_matching_the_journal_count: found.not_matching_the_journal_count,
-            wallets_not_matching_the_journal: wallets
+            wallets_not_matching_the_journal: queued
+                .items
                 .into_iter()
                 .map(|wallet| EventsAndJournalAnswer {
                     membership_id: wallet.membership_id,
@@ -5286,7 +5235,7 @@ async fn wallet_event_mismatches(
                     journal_balance: wallet.journal_balance,
                 })
                 .collect(),
-            next_after,
+            next_after: queued.next_after,
         })
     };
     answered(uri.path(), answer.await)
