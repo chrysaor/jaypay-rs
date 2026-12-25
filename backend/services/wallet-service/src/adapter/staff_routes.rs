@@ -16,7 +16,7 @@ use jaypay_common::{
     body::{self, BodyRefused, Sent},
     database,
     error::{Refusal, default_error},
-    paging::Page,
+    paging::{Page, QueuePage},
     staff::{self, ReasonSent, StaffReason},
 };
 use jaypay_top_up_review::Refusal as Decided;
@@ -143,8 +143,16 @@ fn reason_sent(
     staff::staff_reason(sent, headers)
 }
 
-pub async fn listed(State(staff): State<Arc<Staff>>, uri: Uri) -> Response {
-    match staff.reviews.listed().await {
+pub async fn listed(
+    State(staff): State<Arc<Staff>>,
+    Query(query): Query<Vec<(String, String)>>,
+    uri: Uri,
+) -> Response {
+    let page = match QueuePage::asked(&query) {
+        Ok(page) => page,
+        Err(refused) => return *refused,
+    };
+    match staff.reviews.listed(&page).await {
         Ok(list) => Json(list).into_response(),
         Err(refusal) => refused(refusal, uri.path()),
     }
