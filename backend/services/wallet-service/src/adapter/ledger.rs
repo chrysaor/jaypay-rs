@@ -11,7 +11,6 @@ use serde_json::Value;
 use super::NotAnswered;
 use crate::domain::top_up_check::{Answer, Entry, Line, Records, TopUpResult};
 
-pub const TOP_UPS_NOT_OPEN: &str = "TOP_UPS_NOT_OPEN";
 pub const ENTRY_NOT_POSTABLE: &str = "ENTRY_NOT_POSTABLE";
 
 pub const TOP_UPS_ASKED_AT_ONCE: usize = 200;
@@ -527,11 +526,6 @@ impl Ledger {
             .and_then(|body| body["error"].as_str().map(str::to_owned));
         let status = reply.status;
         match (status, error) {
-            (StatusCode::CONFLICT, Some(error)) if error == TOP_UPS_NOT_OPEN => {
-                Err(NotAnswered(format!(
-                    "money-service does not take the steps of a top-up yet and answered {route} with {TOP_UPS_NOT_OPEN}"
-                )))
-            }
             (StatusCode::INTERNAL_SERVER_ERROR, Some(error)) if error == ENTRY_NOT_POSTABLE => {
                 Ok(LedgerAnswer::Refused(error))
             }

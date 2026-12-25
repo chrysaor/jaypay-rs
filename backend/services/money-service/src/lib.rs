@@ -201,7 +201,6 @@ pub struct Settings {
     pub tiers: Tiers,
     pub approval_waits_at_most: Duration,
     pub holds_open: bool,
-    pub top_ups_open: bool,
     pub starts_top_ups: bool,
     pub compares_bank_balances: bool,
     #[cfg(feature = "failpoints")]
@@ -222,7 +221,6 @@ impl Settings {
                 APPROVAL_WAITS_AT_MOST_SECONDS,
             )?)),
             holds_open: config::switch("LEDGER_HOLDS_OPEN")?,
-            top_ups_open: config::switch("LEDGER_TOP_UPS_OPEN")?,
             starts_top_ups: !config::switch("MONEY_TOP_UPS_CLOSED")?,
             compares_bank_balances: config::switch_on_unless_false("BANK_BALANCE_COMPARISON")?,
             #[cfg(feature = "failpoints")]
@@ -268,7 +266,9 @@ pub async fn migrate(metrics: Metrics) -> Result<(), Box<dyn Error>> {
 }
 
 pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
+    let dispatch_grants = config::switch("MONEY_PAYOUT_DISPATCH_GRANTS")?;
     let settings = Settings::from_env()?;
+    let decides_payout_rounds = config::switch("PAYOUT_DECIDING_ROUNDS")?;
     let kafka = config::required("KAFKA_BOOTSTRAP_SERVERS")?;
     let database = Database::from_env(&metrics).await?;
     adapter::schema::ready_to_serve(database.pool()).await?;
@@ -341,14 +341,17 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
             async move { deadlines.run(pending()).await }
         },
     );
-    let reconciliations = Arc::new(reconciliations(
-        &database,
-        &settings,
-        &metrics,
-        &instance(),
-        config::count_or("DATABASE_RECONCILIATION_POOL_SIZE", RECONCILIATION_POOL)?,
-        RECONCILIATION_TIMING,
-    ));
+    let reconciliations = Arc::new(
+        reconciliations(
+            &database,
+            &settings,
+            &metrics,
+            &instance(),
+            config::count_or("DATABASE_RECONCILIATION_POOL_SIZE", RECONCILIATION_POOL)?,
+            RECONCILIATION_TIMING,
+        )
+        .with_deciding_rounds(decides_payout_rounds),
+    );
     let reconciling = reconciliations.clone();
     workers.start("reconcile", RESTART_AFTER, move || {
         reconcile_every(reconciling.clone())
@@ -425,7 +428,7 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
     });
     Ok(App::with_database(
         router(money, approving, &settings)
-            .merge(web::movement_routes(database.clone()))
+            .merge(payout_routes(database.clone(), dispatch_grants))
             .merge(web::bank_balance_routes(balances))
             .merge(web::cash_reconciliation_routes(cash_days))
             .merge(web::payout_ledger_lift_routes(reconciliations.clone()))
@@ -687,6 +690,15 @@ pub fn ledger_facts(
     )
 }
 
+pub fn payout_routes(database: Database, dispatch_grants: bool) -> Router {
+    let routes = web::movement_routes(database.clone());
+    if dispatch_grants {
+        routes.merge(web::dispatch_routes(database))
+    } else {
+        routes
+    }
+}
+
 pub fn router(
     money: Arc<Money>,
     approvals: Arc<Approvals<MoneyCarry>>,
@@ -696,10 +708,7 @@ pub fn router(
     let defects = money.store().pool().clone();
     let tiers = settings.tiers;
     web::routes(money.clone())
-        .merge(web::top_up_routes(Arc::new(web::TopUps {
-            money: money.clone(),
-            open: settings.top_ups_open,
-        })))
+        .merge(web::top_up_routes(money.clone()))
         .merge(web::hold_routes(Arc::new(web::Holds {
             pool: money.store().pool().clone(),
             open: settings.holds_open,

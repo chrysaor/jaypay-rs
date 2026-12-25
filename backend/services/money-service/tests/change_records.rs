@@ -78,7 +78,6 @@ async fn every_route_that_moves_a_bank_balance_difference_writes_a_row_that_name
         tiers: support::owner_tiers(),
         approval_waits_at_most: support::APPROVAL_WAITS_AT_MOST,
         holds_open: true,
-        top_ups_open: true,
         starts_top_ups: true,
         compares_bank_balances: true,
         failpoints: Arc::default(),

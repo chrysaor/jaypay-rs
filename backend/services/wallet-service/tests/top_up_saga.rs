@@ -462,7 +462,6 @@ impl Stack {
             request_timeout: Duration::from_secs(5),
             timing,
             deadline_attempts: 10,
-            top_ups_open: true,
             approval: jaypay_common::approval::Tiers::new(100_000, 1_000_000, 1_000_000).unwrap(),
             approval_waits_at_most: Duration::from_secs(3600),
             ledger_pass: wallet_service::adapter::ledger_pass::PassTiming::default(),
@@ -677,26 +676,6 @@ impl Stack {
             .fetch_one(&self.pool)
             .await
             .unwrap()
-    }
-
-    async fn closed_route(&self) -> String {
-        let metrics = Metrics::default();
-        let closed = Settings {
-            top_ups_open: false,
-            ..self.settings.clone()
-        };
-        serve(
-            wallet_service::serving(
-                metrics.clone(),
-                self.postgres.database(&metrics).await,
-                &closed,
-                self.flow.clone(),
-                None,
-            )
-            .unwrap()
-            .service,
-        )
-        .await
     }
 
     fn entries(&self) -> LedgerEntryRecords {
@@ -1112,32 +1091,6 @@ async fn a_top_up_money_service_holds_on_the_ledger_is_charged_once_and_never_ro
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn while_the_ledger_takes_no_top_ups_from_wallet_service_the_step_waits_and_is_sent_again() {
-    let stack = Stack::start().await;
-    let (request_id, member) = (new_request_id(), new_member());
-    stack.world.with(|script| {
-        script
-            .ledger_answers
-            .push_back((StatusCode::CONFLICT, json!({"error": "TOP_UPS_NOT_OPEN"})))
-    });
-
-    stack.start_top_up(&request_id, &member).await;
-    assert!(matches!(
-        stack.settle().await,
-        Some(Sent::Retrying { attempt: 1, .. })
-    ));
-    assert_eq!(stack.waiting_messages().await, 1);
-    assert_eq!(stack.settle().await, None);
-
-    assert_eq!(
-        stack.world.steps_on_the_ledger(),
-        [step("credit"), step("credit")]
-    );
-    assert_eq!(stack.state(&request_id).await, (json!("Recharged"), true));
-    stack.stop().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn a_top_up_started_twice_runs_once() {
     let stack = Stack::start().await;
     let (request_id, member) = (new_request_id(), new_member());
@@ -1541,37 +1494,6 @@ async fn the_workers_of_two_running_instances_carry_a_top_up_to_its_end_once() {
     assert_eq!(credited.len(), 2, "{credited:?}");
     assert!(credited.contains(&(first.clone(), "credit".to_owned())));
     assert!(credited.contains(&(second.clone(), "credit".to_owned())));
-    stack.stop().await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_closed_route_refuses_every_top_up_and_starts_nothing() {
-    let stack = Stack::start().await;
-    let metrics = Metrics::default();
-    let closed = Settings {
-        top_ups_open: false,
-        ..stack.settings.clone()
-    };
-    let route = serve(
-        wallet_service::serving(
-            metrics.clone(),
-            stack.postgres.database(&metrics).await,
-            &closed,
-            stack.flow.clone(),
-            None,
-        )
-        .unwrap()
-        .service,
-    )
-    .await;
-    let request_id = new_request_id();
-
-    let (status, refused) = posted(&route, &top_up_body(&request_id, &new_member())).await;
-
-    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
-    assert_eq!(refused["error"], "TOP_UPS_NOT_OPEN", "{refused}");
-    assert_eq!(stack.waiting_messages().await, 0);
-    assert!(stack.told.named(&request_id).is_empty());
     stack.stop().await;
 }
 
@@ -2227,11 +2149,6 @@ async fn the_route_customers_use_refuses_what_money_service_refused_and_starts_n
     .await;
     assert_eq!(status, StatusCode::OK, "{own}");
     assert_eq!(own["topUps"].as_array().unwrap().len(), 1);
-
-    let closed = stack.closed_route().await;
-    let (status, refused) = asked(&closed, &change_body(&new_request_id(), &member)).await;
-    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
-    assert_eq!(refused["error"], "TOP_UPS_NOT_OPEN");
 
     assert_eq!(stack.sagas().await, 1);
     stack.stop().await;

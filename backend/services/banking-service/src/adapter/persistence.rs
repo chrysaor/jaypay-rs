@@ -9,7 +9,7 @@ use time::OffsetDateTime;
 use tracing::error;
 
 use crate::{
-    application::{Accounts, Lease, StoreFailed, Taken, Transfers},
+    application::{Accounts, Admission, Lease, StoreFailed, Taken, Transfers},
     domain::{
         AccountChange, BankDecision, BankLookup, BankTransfer, ChangedBy, ClosedBy, Closing,
         FailureReason, RecordedTransfer, Refusal, RefusalCode, RegisteredBankAccount, Registration,
@@ -375,43 +375,38 @@ impl PgBanking {
     }
 }
 
-impl Transfers for PgBanking {
-    async fn record(
-        &self,
-        transfer: &BankTransfer,
-        status: TransferStatus,
-    ) -> Result<RecordedTransfer, StoreFailed> {
-        let mut connection = self.transfer_request(&transfer.request_id).await?;
-        sqlx::query(
-            "INSERT INTO bank_transfer (request_id, from_bank_name, from_bank_account_number, to_bank_name, \
-             to_bank_account_number, amount, status, requested_at) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, now()) ON CONFLICT (request_id) DO NOTHING",
-        )
-        .bind(&transfer.request_id)
-        .bind(transfer.from_bank_name.as_deref())
-        .bind(transfer.from_bank_account_number.as_deref())
-        .bind(transfer.to_bank_name.as_deref())
-        .bind(transfer.to_bank_account_number.as_deref())
-        .bind(transfer.amount)
-        .bind(status.name())
-        .execute(&mut *connection)
-        .await
-        .map_err(failed)?;
-        let row = sqlx::query_as::<_, TransferRow>(
-            "SELECT request_id, from_bank_name, from_bank_account_number, to_bank_name, \
-             to_bank_account_number, amount, status, bank_decision, money_moved, failure_reason, \
-             refusal_code, refusal_message FROM bank_transfer WHERE request_id = $1",
-        )
-        .bind(&transfer.request_id)
-        .fetch_one(&mut *connection)
-        .await
-        .map_err(failed)?;
-        connection.commit().await.map_err(failed)?;
-        row.try_into()
-    }
+async fn require_approval(
+    connection: &mut sqlx::PgConnection,
+    transfer: &BankTransfer,
+    taking_lease: bool,
+) -> Result<(), StoreFailed> {
+    let approved = sqlx::query_scalar::<_, bool>(
+        "SELECT true FROM approved_remittance a WHERE a.request_id = $1 \
+         AND source_bank = $2 AND source_account = $3 AND destination_bank = $4 \
+         AND destination_account = $5 AND amount = $6 \
+         AND (NOT $7 OR EXISTS (SELECT 1 FROM admitted_remittance WHERE request_id = a.request_id)) \
+         FOR SHARE",
+    )
+    .bind(&transfer.request_id)
+    .bind(transfer.from_bank_name.as_deref())
+    .bind(transfer.from_bank_account_number.as_deref())
+    .bind(transfer.to_bank_name.as_deref())
+    .bind(transfer.to_bank_account_number.as_deref())
+    .bind(transfer.amount)
+    .bind(taking_lease)
+    .fetch_optional(connection)
+    .await
+    .map_err(failed)?;
+    approved.map(|_| ()).ok_or(StoreFailed)
+}
 
-    async fn take(&self, request_id: &str, lease: Duration) -> Result<Taken, StoreFailed> {
-        let mut connection = self.database.acquire().await.map_err(failed)?;
+impl PgBanking {
+    async fn take_lease(
+        &self,
+        connection: &mut sqlx::PgConnection,
+        request_id: &str,
+        lease: Duration,
+    ) -> Result<Taken, StoreFailed> {
         let until: Option<String> = sqlx::query_scalar(
             "UPDATE bank_transfer SET sending_until = now() + make_interval(secs => $2), \
              asked_at = now(), asks = asks + 1 \
@@ -427,7 +422,7 @@ impl Transfers for PgBanking {
             return Ok(Taken::Ours(Lease { until }));
         }
         let settlement = self
-            .settlement_of(&mut connection, request_id)
+            .settlement_of(connection, request_id)
             .await?
             .ok_or_else(|| {
                 error!(request_id, "A bank transfer to send has no row");
@@ -445,6 +440,74 @@ impl Transfers for PgBanking {
         } else {
             taken(settlement)
         })
+    }
+}
+
+impl Transfers for PgBanking {
+    async fn record(
+        &self,
+        transfer: &BankTransfer,
+        status: TransferStatus,
+        admission: Admission,
+    ) -> Result<RecordedTransfer, StoreFailed> {
+        let mut connection = self.transfer_request(&transfer.request_id).await?;
+        if admission == Admission::ApprovedRemittance {
+            require_approval(&mut connection, transfer, false).await?;
+        }
+        let inserted = sqlx::query(
+            "INSERT INTO bank_transfer (request_id, from_bank_name, from_bank_account_number, to_bank_name, \
+             to_bank_account_number, amount, status, requested_at) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, now()) ON CONFLICT (request_id) DO NOTHING",
+        )
+        .bind(&transfer.request_id)
+        .bind(transfer.from_bank_name.as_deref())
+        .bind(transfer.from_bank_account_number.as_deref())
+        .bind(transfer.to_bank_name.as_deref())
+        .bind(transfer.to_bank_account_number.as_deref())
+        .bind(transfer.amount)
+        .bind(status.name())
+        .execute(&mut *connection)
+        .await
+        .map_err(failed)?;
+        if admission == Admission::ApprovedRemittance && inserted.rows_affected() == 1 {
+            sqlx::query("INSERT INTO admitted_remittance (request_id) VALUES ($1)")
+                .bind(&transfer.request_id)
+                .execute(&mut *connection)
+                .await
+                .map_err(failed)?;
+        }
+        let row = sqlx::query_as::<_, TransferRow>(
+            "SELECT request_id, from_bank_name, from_bank_account_number, to_bank_name, \
+             to_bank_account_number, amount, status, bank_decision, money_moved, failure_reason, \
+             refusal_code, refusal_message FROM bank_transfer WHERE request_id = $1",
+        )
+        .bind(&transfer.request_id)
+        .fetch_one(&mut *connection)
+        .await
+        .map_err(failed)?;
+        connection.commit().await.map_err(failed)?;
+        row.try_into()
+    }
+
+    async fn take(
+        &self,
+        transfer: &BankTransfer,
+        lease: Duration,
+        admission: Admission,
+    ) -> Result<Taken, StoreFailed> {
+        if admission == Admission::Standard {
+            let mut connection = self.database.acquire().await.map_err(failed)?;
+            return self
+                .take_lease(&mut connection, &transfer.request_id, lease)
+                .await;
+        }
+        let mut tx = self.database.begin().await.map_err(failed)?;
+        require_approval(&mut tx, transfer, true).await?;
+        let taken = self
+            .take_lease(&mut tx, &transfer.request_id, lease)
+            .await?;
+        tx.commit().await.map_err(failed)?;
+        Ok(taken)
     }
 
     async fn hold(&self, request_id: &str, lease: Duration) -> Result<Option<Taken>, StoreFailed> {

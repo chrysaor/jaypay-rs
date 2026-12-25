@@ -231,20 +231,6 @@ async fn a_step_sent_without_the_hold_it_needs_or_with_one_it_does_not_take_is_r
 }
 
 #[tokio::test]
-async fn the_steps_answer_that_they_are_not_open_until_the_switch_opens_them() {
-    let money = Money::start_with_top_ups_closed().await;
-    let (member, request_id) = (new_member(), new_request_id());
-
-    let (status, closed) = step(&money, &request_id, "credit", &top_up(&member, 3000)).await;
-
-    assert_eq!(status, StatusCode::CONFLICT, "{closed}");
-    assert_eq!(closed["error"], "TOP_UPS_NOT_OPEN");
-    assert_eq!(money.balance_of(&member).await, 0);
-    let (status, found) = asked(&money, CALLER, &request_id).await;
-    assert_eq!(status, StatusCode::NOT_FOUND, "{found}");
-}
-
-#[tokio::test]
 async fn a_top_up_the_saga_of_money_service_runs_is_left_to_that_saga() {
     let money = Money::start().await;
     let member = money.member_with_balance(0).await;
@@ -481,41 +467,6 @@ async fn a_mark_an_earlier_build_left_on_a_top_up_of_wallet_service_neither_show
     assert_eq!(status, StatusCode::OK, "{credit}");
     assert_eq!(answered(&credit), (Some("SUCCEEDED"), Some("NOW")));
     assert_eq!(money.balance_of(&member).await, 3000);
-}
-
-#[tokio::test]
-async fn a_refused_charge_is_neither_held_nor_marked_while_the_steps_are_not_open() {
-    let money = Money::start_with_top_ups_closed().await;
-    let (member, request_id) = (new_member(), new_request_id());
-
-    let (status, closed) = step(
-        &money,
-        &request_id,
-        "hold",
-        &held(&member, 3000, "REFUSED_CHARGE"),
-    )
-    .await;
-
-    assert_eq!(status, StatusCode::CONFLICT, "{closed}");
-    assert_eq!(closed["error"], "TOP_UPS_NOT_OPEN");
-    assert_eq!(
-        money
-            .count(
-                "SELECT count(*) FROM wallet_change WHERE request_id = $1",
-                &request_id
-            )
-            .await,
-        0
-    );
-    assert_eq!(
-        money
-            .count(
-                "SELECT count(*) FROM ledger_top_up_opened WHERE request_id = $1",
-                &request_id
-            )
-            .await,
-        0
-    );
 }
 
 #[tokio::test]

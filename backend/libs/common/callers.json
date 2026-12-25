@@ -5,6 +5,7 @@
     "GET /banking/statement-reconciliation/issues": ["money-service"],
     "GET /banking/statement-reconciliation/statements/{day}/in-force": ["money-service"],
     "GET /banking/statement-reconciliation/statements/{day}/in-force/lines": ["money-service"],
+    "POST /banking/payouts/prepare": ["payment-service"],
     "POST /banking/info": ["money-service", "remittance-service", "wallet-service"],
     "POST /banking/firmbanking/recharge": ["money-service", "wallet-service"],
     "POST /banking/firmbanking/recharge/rollback": ["money-service", "wallet-service"],

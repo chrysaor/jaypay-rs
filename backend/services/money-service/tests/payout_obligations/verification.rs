@@ -3,7 +3,7 @@ use std::time::Duration;
 use jaypay_common::metrics::Metrics;
 use money_service::{
     adapter::reconciliation::PgReconciliations,
-    application::{Claim, Ended, ReconciliationBooks, Unread},
+    application::{Claim, Ended, PayoutRounds, ReconciliationBooks, Unread},
     domain::{ControlResult, RunOutcome},
 };
 
@@ -11,6 +11,9 @@ use super::{
     Money, PRICE, Reservation, StatusCode, approve_limit, blocked_by, control, enforcing,
     entries_of, new_member, paid_by, payout, posted, recorded_usage, reserve, stop_every_payout,
 };
+
+#[path = "verification/scheduler.rs"]
+mod scheduler;
 
 pub(super) struct Run {
     id: i64,
@@ -740,7 +743,10 @@ async fn ready_to_publish(money: &Money) -> Claim {
     posted(money, &merchant).await;
     approve_limit(money, None, 1).await;
     approve_limit(money, Some(&merchant), 1).await;
-    let store = money.reconciliations.store();
+    checked_owner(money.reconciliations.store()).await
+}
+
+async fn checked_owner(store: &PgReconciliations) -> Claim {
     let claim = store
         .claim_deciding_slot(SLOT, BUDGET)
         .await
@@ -814,28 +820,48 @@ async fn fresh_verification_replaces_a_pass_when_another_run_closed_the_gap() {
     recover_with_gap(true).await;
 }
 
-async fn recover_with_gap(another_closes: bool) {
-    use money_service::adapter::metrics::{LedgerGauges, ReconciliationMetrics};
-    let postgres = super::support::Postgres::start().await;
-    let owner = postgres.owner().await;
-    let db = postgres.database().await;
-    let instance = || {
-        let metrics = Metrics::default();
-        PgReconciliations::new(
-            db.pool().clone(),
-            db.pool().clone(),
-            &new_member(),
-            LedgerGauges::new(&metrics),
-            ReconciliationMetrics::new(&metrics),
-        )
-    };
-    let store = instance();
-    let peer = instance();
+async fn zero_limits() -> (
+    super::support::Postgres,
+    jaypay_common::database::Database,
+    PgReconciliations,
+    PgReconciliations,
+) {
+    let (postgres, owner, store, peer) = limits_without_entries().await;
     sqlx::raw_sql(
         "INSERT INTO ledger_entry (entry_key, recorded_at) VALUES ('balanced', now());
          INSERT INTO ledger_line (entry_key, account_type, account_owner, amount, currency)
-         VALUES ('balanced', 'BANK', '', 1, 'KRW'), ('balanced', 'FEE_REVENUE', '', -1, 'KRW');
-         INSERT INTO payout_budget_limit (incarnation, round_id, currency, merchant_id, round_count,
+         VALUES ('balanced', 'BANK', '', 1, 'KRW'), ('balanced', 'FEE_REVENUE', '', -1, 'KRW')",
+    )
+    .execute(owner.pool())
+    .await
+    .unwrap();
+    (postgres, owner, store, peer)
+}
+
+fn instance(db: &jaypay_common::database::Database) -> PgReconciliations {
+    use money_service::adapter::metrics::{LedgerGauges, ReconciliationMetrics};
+    let metrics = Metrics::default();
+    PgReconciliations::new(
+        db.pool().clone(),
+        db.pool().clone(),
+        &new_member(),
+        LedgerGauges::new(&metrics),
+        ReconciliationMetrics::new(&metrics),
+    )
+}
+
+async fn limits_without_entries() -> (
+    super::support::Postgres,
+    jaypay_common::database::Database,
+    PgReconciliations,
+    PgReconciliations,
+) {
+    let postgres = super::support::Postgres::start().await;
+    let owner = postgres.owner().await;
+    let store = instance(&postgres.database().await);
+    let peer = instance(&postgres.database().await);
+    sqlx::raw_sql(
+        "INSERT INTO payout_budget_limit (incarnation, round_id, currency, merchant_id, round_count,
               round_amount, unresolved_count, unresolved_amount)
          SELECT incarnation, 1, 'KRW', merchant, 0, 0, 0, 0 FROM payout_control
          CROSS JOIN (VALUES (NULL::bigint), (1)) AS merchants(merchant)",
@@ -843,6 +869,11 @@ async fn recover_with_gap(another_closes: bool) {
     .execute(owner.pool())
     .await
     .unwrap();
+    (postgres, owner, store, peer)
+}
+
+async fn recover_with_gap(another_closes: bool) {
+    let (_postgres, owner, store, peer) = zero_limits().await;
     let old = store
         .claim_deciding_slot(SLOT, BUDGET)
         .await

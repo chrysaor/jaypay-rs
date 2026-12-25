@@ -21,8 +21,8 @@ fn section<'a>(document: &'a str, heading: &str) -> &'a str {
     body
 }
 
-fn search(question: &str) -> Vec<&'static str> {
-    let sources = [
+fn sources() -> [(&'static str, &'static str); 4] {
+    [
         (REVIEW, section(RUNBOOK, "## A top-up waits for a person")),
         (
             CONFLICT,
@@ -39,7 +39,10 @@ fn search(question: &str) -> Vec<&'static str> {
             STATES,
             section(FLOW, "### Review of a top-up of wallet-service"),
         ),
-    ];
+    ]
+}
+
+fn search(question: &str) -> Vec<&'static str> {
     let words: Vec<_> = question
         .split(|c: char| !c.is_ascii_alphanumeric() && c != '_')
         .collect();
@@ -47,7 +50,7 @@ fn search(question: &str) -> Vec<&'static str> {
         .iter()
         .any(|word| word.eq_ignore_ascii_case("refundSafety"));
     let mut hits = Vec::new();
-    for (link, body) in sources {
+    for (link, body) in sources() {
         let matches = body.split('`').skip(1).step_by(2).any(|code| {
             let specific = code.contains('_')
                 || code.starts_with("WalletTopUp")
@@ -61,7 +64,13 @@ fn search(question: &str) -> Vec<&'static str> {
     hits
 }
 
-fn main() {
+fn main() -> io::Result<()> {
+    if let Some(mode) = std::env::args_os().nth(1) {
+        if mode == "review" {
+            return review::run();
+        }
+        return Err(io::Error::other("unknown mode"));
+    }
     for line in io::stdin().lock().lines() {
         let sources = search(&line.expect("read a synthetic question"));
         if sources.is_empty() {
@@ -70,6 +79,7 @@ fn main() {
             println!("{}", sources.join(" "));
         }
     }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -110,6 +120,20 @@ mod evaluation {
     #[should_panic(expected = "duplicate source heading")]
     fn duplicate_heading_is_ambiguous() {
         section("## One\nfirst\n## One\nsecond", "## One");
+    }
+
+    #[test]
+    fn coverage_and_extra_sources_are_independent() {
+        assert_eq!(source_errors(&[REVIEW, STATES], &[REVIEW]), (0, 1));
+        assert_eq!(source_errors(&[CONFLICT], &[REVIEW, STATES]), (2, 1));
+        assert_eq!(source_errors(&[STATES, REVIEW], &[REVIEW, STATES]), (0, 0));
+        assert_eq!(source_errors(&[], &[REVIEW, STATES]), (2, 0));
+    }
+
+    fn source_errors(hits: &[&str], expected: &[&str]) -> (usize, usize) {
+        let missing = expected.iter().filter(|path| !hits.contains(path)).count();
+        let extra = hits.iter().filter(|path| !expected.contains(path)).count();
+        (missing, extra)
     }
 
     #[test]
@@ -164,24 +188,34 @@ mod evaluation {
             ("What is NOT_REFUND_NOT_SETTLED?", &[]),
         ];
         let mut covered = 0;
-        let mut missed = 0;
+        let mut exact = 0;
         let mut abstained = 0;
+        let mut missing_sources = 0;
+        let mut extra_sources = 0;
         for (index, (question, expected)) in questions.iter().enumerate() {
             let hits = search(question);
             if expected.is_empty() {
                 assert!(hits.is_empty(), "unexpected match on case {}", index + 1);
                 abstained += 1;
-            } else if expected.iter().all(|link| hits.contains(link)) {
-                covered += 1;
             } else {
-                missed += 1;
-                println!("Missing evidence on case {}", index + 1);
+                let (missing, extra) = source_errors(&hits, expected);
+                missing_sources += missing;
+                extra_sources += extra;
+                if missing == 0 {
+                    covered += 1;
+                }
+                if missing == 0 && extra == 0 {
+                    exact += 1;
+                } else {
+                    println!("Case {}: {missing} missing, {extra} extra.", index + 1);
+                }
             }
         }
+        let positive = questions.len() - abstained;
         println!(
-            "All required sections: {covered}/{}. No match on negative cases: {abstained}.",
-            covered + missed
+            "All required sections: {covered}/{positive}. Exact source sets: {exact}/{positive}. No match on negative cases: {abstained}."
         );
+        println!("Positive cases: {missing_sources} missing and {extra_sources} extra sources.");
         assert!(covered >= 12);
     }
 }
@@ -215,5 +249,4 @@ fn translated_examples_find_the_same_sources() {
     }
 }
 
-#[cfg(test)]
 mod review;
