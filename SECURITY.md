@@ -30,7 +30,7 @@ In `security.yml` a job that has nothing to check is skipped, never the workflow
 
 `frontend/.npmrc` sets `ignore-scripts=true`, so `npm ci` and `npm install` run no install script of a package, on a machine, in CI and in the image build, and `min-release-age=5`, so npm resolves no release that is younger than 5 days when it writes the lock file. The wait does not apply to `npm ci`, which installs what the lock file names. A package that needs its script to work is listed in `frontend/npm-packages.json` with the reason, and its script is then run by name where it is needed.
 
-The weekly run is Monday 03:00 KST. The daily image scan runs at 06:00 KST and the digest at 07:30 KST. GitHub runs a schedule from the default branch, `main`. The daily scan therefore also takes the list of third-party images of the newest release tag, and its summary names those that `main` no longer runs.
+The weekly run is Monday 03:00 KST. The daily image scan runs at 06:00 KST and the digest at 07:30 KST. GitHub runs a schedule from the default branch, `main`. The daily scan therefore also takes the list of third-party images of the newest release tag, and its summary names those that `main` no longer runs. Those are judged with `image-exceptions.json` of that release, because an image that `main` already updated needs no exception there any more, and an exception of the release that nothing needs does not fail the scan.
 
 ## Review of a change
 
