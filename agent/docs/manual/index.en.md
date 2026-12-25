@@ -16,6 +16,9 @@ From the repository root, run `make -s knowledge-manual`. Enter one line per que
 
 ```text
 customer en Link a bank account first. The money comes from it.
+customer en How does a top-up work?
+customer en Is there a refund deadline?
+customer en When will I get my money back?
 merchant en ORDER_ID_REUSED
 operator en REFUND_EVIDENCE_CONFLICTS
 ```

@@ -16,6 +16,9 @@
 
 ```text
 customer ja チャージ
+customer ja チャージの仕組みは？
+customer ja 返金の期限はありますか？
+customer ja 返金はいつ反映されますか？
 merchant ja ORDER_ID_REUSED
 operator ja REFUND_EVIDENCE_CONFLICTS
 ```

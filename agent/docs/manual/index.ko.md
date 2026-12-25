@@ -16,6 +16,9 @@
 
 ```text
 customer ko 충전
+customer ko 충전은 어떻게 되는건가요?
+customer ko 환불 기한이 있나요?
+customer ko 환불금은 언제 들어오나요?
 merchant ko ORDER_ID_REUSED
 operator ko REFUND_EVIDENCE_CONFLICTS
 ```

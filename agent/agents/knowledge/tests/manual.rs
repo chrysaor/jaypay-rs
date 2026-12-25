@@ -54,6 +54,9 @@ fn codes_and_local_words_reach_only_the_selected_chapter() {
             .0;
         let expected = [
             "customer-top-up |",
+            "customer-top-up |",
+            "customer-refund-window |",
+            "customer-refund-arrival |",
             "merchant-checkout-retry |",
             "operator-wallet-conflict |",
         ];
@@ -76,5 +79,25 @@ fn a_retry_button_is_not_proof_that_the_original_checkout_cannot_be_paid() {
                 assert!(result.contains(marker), "{role} {language} {marker}");
             }
         }
+    }
+}
+
+#[test]
+fn customer_refund_window_tracks_the_configured_merchant_request_period() {
+    for settings in [
+        include_str!("../../../../deploy/envs/local/service/payment-service.yaml"),
+        include_str!("../../../../deploy/envs/dev/service/payment-service.yaml"),
+        include_str!("../../../../deploy/envs/prod/service/payment-service.yaml"),
+    ] {
+        assert!(
+            settings
+                .lines()
+                .any(|line| line.trim() == "PAYMENT_REFUND_WINDOW_DAYS: \"180\"")
+        );
+    }
+    for language in ["en", "ja", "ko"] {
+        let result = search(&format!("customer {language} customer-refund-window"));
+        assert!(result.contains("REFUND_WINDOW_EXPIRED"));
+        assert!(result.split(" [JayPay]").next().unwrap().contains("180"));
     }
 }
