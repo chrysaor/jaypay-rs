@@ -4,6 +4,7 @@ use sqlx::{FromRow, Postgres, Transaction};
 
 use super::{
     Counts, Kind, LedgerPass, Looked, NOT_ASKED, Pass, Phase, SeenByTheStep, Shown, Stepped,
+    lap::Lap,
 };
 use crate::{
     adapter::{
@@ -238,7 +239,7 @@ impl LedgerPass {
         let first = self
             .refunds_kept(pass, KEPT_OPEN_OR_RECORDED_LATE, pass.refund_compare_from)
             .await?;
-        self.look_at_refunds(pass, first).await
+        self.look_at_refunds(pass, first, None).await
     }
 
     pub(super) async fn compare_refunds(&self, pass: &Pass) -> Result<Stepped, sqlx::Error> {
@@ -252,14 +253,14 @@ impl LedgerPass {
         .into_iter()
         .map(|(named, look)| (named, Some(look)))
         .collect();
-        self.look_at_refunds(pass, first).await
+        self.look_at_refunds(pass, first, None).await
     }
 
     pub(super) async fn look_again_at_refunds(&self, pass: &Pass) -> Result<Stepped, sqlx::Error> {
         let first = self
             .refunds_kept(pass, REFUNDS_LEFT_BY_THE_PASS, pass.pass_id)
             .await?;
-        self.look_at_refunds(pass, first).await
+        self.look_at_refunds(pass, first, None).await
     }
 
     async fn refunds_kept(
@@ -293,7 +294,12 @@ impl LedgerPass {
             .collect())
     }
 
-    async fn look_at_refunds(&self, pass: &Pass, first: First) -> Result<Stepped, sqlx::Error> {
+    pub(super) async fn look_at_refunds(
+        &self,
+        pass: &Pass,
+        first: First,
+        lap: Option<Lap>,
+    ) -> Result<Stepped, sqlx::Error> {
         let Some((last, _)) = first.last() else {
             return self.next_phase(pass).await;
         };
@@ -309,7 +315,7 @@ impl LedgerPass {
                 Ok(read) => read,
                 Err(why) => {
                     return self
-                        .refunds_not_answered(pass, first, why.to_string())
+                        .refunds_not_answered(pass, first, why.to_string(), lap)
                         .await;
                 }
             };
@@ -321,11 +327,7 @@ impl LedgerPass {
             let after = second.remove(&named);
             refunds.compares(named, before, &read, after);
         }
-        let next = Pass {
-            asks_failed: 0,
-            ..pass.past_refund(last)
-        };
-        self.commit_refunds(&next, refunds).await
+        self.commit_refunds(pass, (last, 0), refunds, lap).await
     }
 
     async fn refunds_not_answered(
@@ -333,6 +335,7 @@ impl LedgerPass {
         pass: &Pass,
         first: First,
         why: String,
+        lap: Option<Lap>,
     ) -> Result<Stepped, sqlx::Error> {
         let [(alone, _)] = first[..] else {
             return self.ask_for_half(pass).await;
@@ -349,22 +352,36 @@ impl LedgerPass {
             };
             refunds.not_compared(*named, seen, cut(why.clone()));
         }
-        self.commit_refunds(&pass.past_refund(alone), refunds).await
+        self.commit_refunds(pass, (alone, pass.asks_failed), refunds, lap)
+            .await
     }
 
     async fn commit_refunds(
         &self,
-        next: &Pass,
+        pass: &Pass,
+        (last, asks_failed): (RefundNamed, i16),
         refunds: RefundsLooked,
+        lap: Option<Lap>,
     ) -> Result<Stepped, sqlx::Error> {
-        self.commit(
-            next,
-            &Looked {
-                refunds: refunds.counted_once_in(next.phase),
+        let asks_again = |next: Pass| Pass {
+            asks_failed,
+            ..next
+        };
+        let Some(lap) = lap else {
+            let looked = Looked {
+                refunds: refunds.counted_once_in(pass.phase),
                 ..Looked::default()
-            },
-        )
-        .await
+            };
+            return self
+                .commit(&asks_again(pass.past_refund(last)), &looked)
+                .await;
+        };
+        let read_again = Looked {
+            refunds,
+            lap: Some(lap.past_refund(last.refund_id)),
+            ..Looked::default()
+        };
+        self.commit(&asks_again(pass.clone()), &read_again).await
     }
 
     async fn the_ledger_answers_about_refunds(&self) -> bool {
