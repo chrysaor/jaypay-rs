@@ -11,6 +11,7 @@ What an operator does, one page per subject. [../alerts.md](../alerts.md) says w
 | [payout-authority-cutover.md](payout-authority-cutover.md) | An environment is upgraded to 0.22.0, or payment-service ended with `NOT_HANDED_OVER` or `HANDOVER_NOT_ENDED` |
 | [wallet-top-ups.md](wallet-top-ups.md#before-the-upgrade-to-0220) | An environment is upgraded to 0.22.0, or money-service ended with `OLD_TOP_UPS_NOT_RETIRED` or `OLD_TOP_UP_WORK_AFTER_THE_RETIREMENT` |
 | [payout-sender-cutover.md](payout-sender-cutover.md) | Rehearse sender cutover and rollback with payouts stopped |
+| [payout-budget-limits.md](payout-budget-limits.md) | Rehearse a request and independent approval for global and merchant limits |
 | [payout-control-incarnation.md](payout-control-incarnation.md) | The database of money-service was restored, or payment-service and money-service disagree about the payout control, `PayoutAuthorityWithoutEnforcement` |
 | [merchant-reconciliation.md](merchant-reconciliation.md) | The books of a merchant and the ledger disagree, and the merchant is held |
 | [payments-against-the-ledger.md](payments-against-the-ledger.md) | A payment differs from its debit in the ledger or a refund from its entry, or the check does not end, `PaymentsDifferFromTheLedger`, `FailedPaymentWasDebited`, `RefundDiffersFromTheLedger`, `PaymentsNotCheckedAgainstTheLedger`, `PaymentLedgerWentBack`, `PaymentLedgerWalkHeldBack`, `PaymentStaysOpen`, `RefundStaysOpen` |

@@ -21,6 +21,7 @@ Current.
 - **Merchants**: a server of a merchant calls with an API key, and JayPay signs the webhooks it sends.
 - **Services**: on Kubernetes a service proves its name with a token of its service account, and the receiver checks the signature, the audience and whether that caller may call that route. A NetworkPolicy allows the same calls. On Compose a service takes the name a caller declares.
 - Only a direct, verified banking-service request to money-service can present a payout receipt or report a hold for a reserved attempt. The guard strips the credential and keeps the verified identities inside the request. Gateway and declared identities have no such proof.
+- The database owner functions `request_payout_limit` and `approve_payout_limit` require distinct individual database logins for the request and its approval. The migration grants no new execute permissions.
 - The isolated dispatch grant handler also requires a verified direct banking-service request. The reply identifies the attempt and the HTTP call. The running services leave the handler unregistered.
 - **Actions on money by a person**: stored with the person, the reason and the proof, and above an amount they wait for a second person.
 - **Data**: the email of a member is sealed with a key from Vault. A database outside the cluster is reached over TLS with a checked certificate.
