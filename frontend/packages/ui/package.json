@@ -23,6 +23,9 @@
     "./theme.css": "./src/theme.css",
     "./timeline": "./src/timeline.ts",
     "./TimelinePager": "./src/TimelinePager.tsx",
+    "./timeZone": "./src/timeZone.ts",
+    "./timeZone.css": "./src/timeZone.css",
+    "./TimeZoneSetting": "./src/TimeZoneSetting.tsx",
     "./tones": "./src/tones.ts",
     "./trail": "./src/trail.ts",
     "./words": "./src/words.ts"

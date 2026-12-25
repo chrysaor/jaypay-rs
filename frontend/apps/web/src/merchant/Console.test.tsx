@@ -154,7 +154,7 @@ describe('the merchant console', () => {
     const asked = requests.filter((request) => request.url.includes('/summary')).map((request) => new URL(request.url, 'http://x').searchParams)
     expect(asked).toHaveLength(2)
     expect(asked[1]?.get('to')).toBe(asked[0]?.get('from'))
-    expect(requests.find((request) => request.url.includes('/statistics'))?.url).toMatch(/unit=DAY&timeZone=/)
+    expect(requests.find((request) => request.url.includes('/statistics'))?.url).toMatch(/unit=DAY&timeZone=UTC/)
   })
 
   test('downloads a statement whose lines add up, and refuses one that does not', async () => {

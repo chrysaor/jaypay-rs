@@ -1,6 +1,6 @@
 import { ErrorNotice } from '@jaypay/ui/ErrorNotice'
 import { readForm } from '@jaypay/ui/form'
-import { formatWon } from '@jaypay/ui/format'
+import { formatDateTime, formatWon } from '@jaypay/ui/format'
 import { Pager, PastLastPage } from '@jaypay/ui/Pager'
 import { pageOf, rowsOfPage } from '@jaypay/ui/pages'
 import { ledgerDomains, wordsOf } from '@jaypay/ui/words'
@@ -27,8 +27,8 @@ const stateLabels: Partial<Record<string, string>> = {
   NEVER_COPIED: 'Never copied',
 }
 
-function utc(value: string | null) {
-  return value === null ? 'Never' : `${value.slice(0, 19).replace('T', ' ')} UTC`
+function copiedAt(value: string | null) {
+  return value === null ? 'Never' : formatDateTime(value)
 }
 
 function took(milliseconds: number | null) {
@@ -53,7 +53,7 @@ function CopyRows({ copies }: { copies: Copy[] }) {
           <tr key={copy.copy}>
             <td>{copy.copy}</td>
             <td>{stateLabels[copy.state] ?? copy.state}</td>
-            <td>{utc(copy.copiedAt)}</td>
+            <td>{copiedAt(copy.copiedAt)}</td>
             <td>{formatWaiting(copy.ageSeconds)}</td>
             <td>{took(copy.tookMilliseconds)}</td>
             <td>{copy.failure ?? 'None'}</td>
@@ -134,7 +134,7 @@ function Report<Row>({
       {report ? (
         <>
           <p className={report.state === 'CURRENT' ? 'notice notice-info' : 'notice notice-error'} role="status">
-            As of {utc(report.copiedAt)}, {formatWaiting(report.ageSeconds)} ago, read from the copies{' '}
+            As of {copiedAt(report.copiedAt)}, {formatWaiting(report.ageSeconds)} ago, read from the copies{' '}
             {report.copies.map((copy) => copy.copy).join(' and ')}.
             {report.state === 'CURRENT' ? '' : ' The copy is behind, so newer payments are missing.'}
             {failing.length > 0 ? ` The last copy of ${failing.map((copy) => copy.copy).join(' and ')} failed.` : ''}

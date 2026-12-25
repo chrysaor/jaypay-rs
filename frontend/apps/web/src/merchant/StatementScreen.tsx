@@ -2,6 +2,7 @@ import { Card } from '@jaypay/ui/Card'
 import { ErrorNotice } from '@jaypay/ui/ErrorNotice'
 import { readForm } from '@jaypay/ui/form'
 import { formatWon } from '@jaypay/ui/format'
+import { timeZone } from '@jaypay/ui/timeZone'
 import { useMutation } from '@tanstack/react-query'
 import { findStatement, type Statement } from '../api/merchant'
 import { useMerchant } from './useMerchant'
@@ -32,7 +33,7 @@ export function StatementScreen() {
     <Card title="Statement">
       <p className="muted">
         A statement lists every sale and every refund of a period of at most 31 days, each with its fee, and ends with the totals the lines add up to. A
-        sale is dated when it was asked and a refund when it succeeded.
+        sale is dated when it was asked and a refund when it succeeded. Days start at midnight in {timeZone()}, and the times in the file are in UTC.
       </p>
       <form
         className="inline-form"
