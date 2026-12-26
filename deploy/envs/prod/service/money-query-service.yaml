@@ -9,3 +9,6 @@ resources:
     memory: 64Mi
   limits:
     memory: 64Mi
+scheduledJob:
+  name: forget-handled-recharges
+  schedule: "5 * * * *"

@@ -26,6 +26,12 @@ def keycloak(size="10"):
                 {"name": "keycloak", "env": [{"name": "KC_DB_POOL_MAX_SIZE", "value": size}]}]}}}}
 
 
+def cron_job(name, database):
+    return {"kind": "CronJob", "metadata": {"name": name},
+            "spec": {"jobTemplate": {"spec": {"template": {"spec": {"containers": [
+                {"name": name, "env": [{"name": "DATABASE_URL", "value": f"postgres://jaypay@postgres:5432/{database}"}]}]}}}}}}
+
+
 class MaxConnections(unittest.TestCase):
     def test_reads_the_setting_from_the_arguments(self):
         self.assertEqual(database_connections.max_connections(["-c", "max_connections=200"]), 200)
@@ -36,6 +42,11 @@ class MaxConnections(unittest.TestCase):
 
 
 class Problems(unittest.TestCase):
+    def test_a_cron_job_holds_the_one_connection_of_its_one_pod(self):
+        manifests = [postgres(["-c", "max_connections=100", "-c", "jit=off"]), service("query"), cron_job("query-forget", "query")]
+
+        self.assertEqual(database_connections.held(manifests), {"query": 20, "query-forget": 1})
+
     def test_seven_services_and_keycloak_fit_in_200(self):
         manifests = [postgres(["-c", "max_connections=200", "-c", "jit=off"]), keycloak()] + [service(f"s{n}") for n in range(7)]
 

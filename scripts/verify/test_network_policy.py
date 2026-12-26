@@ -13,7 +13,24 @@ def deployment(name, env):
         "spec": {"containers": [{"env": [{"name": key, "value": value} for key, value in env.items()]}]}}}}
 
 
+def cron_job(name, env, account):
+    return {"kind": "CronJob", "metadata": {"name": name}, "spec": {"jobTemplate": {"spec": {"template": {
+        "metadata": {"labels": {network_policy.NAME: name}},
+        "spec": {"serviceAccountName": account, "containers": [{"env": [{"name": key, "value": value} for key, value in env.items()]}]}}}}}}
+
+
 PLATFORM = [service("otel-collector", 4318, "otlp-http")]
+
+
+class CronJobTest(unittest.TestCase):
+    def test_the_pod_of_a_cron_job_calls_under_its_own_label_and_runs_as_the_account_of_its_service(self):
+        forgets = cron_job("query-forget", {"DATABASE_URL": "postgres://jaypay@postgres:5432/query"}, "query")
+
+        edges, problems = network_policy.derived_calls([("jaypay", [service("postgres", 5432, "postgres"), forgets], {})])
+
+        self.assertEqual(problems, [])
+        self.assertEqual(edges, {("jaypay", "postgres", "postgres", "query-forget")})
+        self.assertEqual(network_policy.accounts([forgets]), {"query-forget": "query"})
 
 
 class CallerProblemsTest(unittest.TestCase):
