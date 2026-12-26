@@ -1,13 +1,13 @@
 # The check of the remittances against the ledger
 
-`RemittancesDifferFromTheLedger` and `RemittancesNotCheckedAgainstTheLedger`. remittance-service compares each listed remittance with the entries its state asks for, entry by entry, and looks for the remittance of each entry of a remittance the journal got since the pass before, in passes that start every hour at a quarter past. It stops no remittance, changes no remittance and writes nothing to the ledger. The states and the rules are in [../flow-states.md](../flow-states.md#check-of-the-remittances-of-remittance-service-against-the-ledger), and what a `PASS` does not say is in [../limitations.md](../limitations.md#remittance-service).
+`RemittancesDifferFromTheLedger` and `RemittancesNotCheckedAgainstTheLedger`. remittance-service compares each listed remittance with the entries its state asks for, entry by entry, and looks for the remittance of each entry of a remittance the journal got since the pass before, in passes that start every hour at a quarter past. At its end a pass reads a part of the remittances that are not listed again, in a lap over all of them. It stops no remittance, changes no remittance and writes nothing to the ledger. The states and the rules are in [../flow-states.md](../flow-states.md#check-of-the-remittances-of-remittance-service-against-the-ledger), and what a `PASS` does not say is in [../limitations.md](../limitations.md#remittance-service).
 
 Read it on the Remittance ledger check page of the admin console, which shows the passes with what each read and why one is not whole, how many remittances wait on the list, and the findings, or through the gateway:
 
 - `GET /remittance/ledger-findings` lists the findings the alert counts, with `state=accepted`, `not-compared` or `all` the others, see [the contract](../api-contract.md#get-remittanceledger-findings).
-- `GET /remittance/ledger-passes` lists the passes, the newest first, and the size of the list in `listed`.
+- `GET /remittance/ledger-passes` lists the passes, the newest first, the size of the list in `listed`, and the lap each pass read in `lap`.
 
-Do not change or delete a row of `remittance_ledger_pass`, `remittance_ledger_place`, `remittance_ledger_finding`, `remittance_ledger_finding_action` or `remittance_ledger_to_compare`. A finding is cleared only by a step of a pass that judges the same remittance, or asks the ledger about the same id, and no longer finds it, up to an hour after what differed was mended. One that nothing can mend is [accepted](#accept-a-finding-nothing-can-mend).
+Do not change or delete a row of `remittance_ledger_pass`, `remittance_ledger_place`, `remittance_ledger_lap`, `remittance_ledger_finding`, `remittance_ledger_finding_action` or `remittance_ledger_to_compare`. A finding is cleared only by a step of a pass that judges the same remittance, or asks the ledger about the same id, and no longer finds it, up to an hour after what differed was mended. One that nothing can mend is [accepted](#accept-a-finding-nothing-can-mend).
 
 ## A remittance differs
 
@@ -55,10 +55,27 @@ An accepted finding counts again in the minute after a step wrote another value 
 
 ## The ledger went back
 
-A pass with `ledgerWentBack` got 409 `LEDGER_WENT_BACK` for a page of the walk, another `incarnation` than the place holds, or a lower `watermark` than before. It gave its place up, found a new one at the bound the ledger told, compared the listed remittances and ended `INCOMPLETE`.
+A pass with `ledgerWentBack` got 409 `LEDGER_WENT_BACK` for a page of the walk, another `incarnation` than the place holds, or a lower `watermark` than before. After a refused page or another `incarnation` it gave its place up, found a new one at the bound the ledger told, compared the listed remittances and ended `INCOMPLETE`. The same step gave the lap up and began a new one.
 
 1. Find out what the ledger lost: a restore of the database of money-service, or another ledger behind the same address. A ledger that was restored on purpose needs [a new incarnation](payout-control-incarnation.md).
-2. The remittances that were listed are compared by the same pass. A remittance that agreed and rests had left the list and is not read again, so an entry of it that the restore lost is found by no pass, see [the limits](../limitations.md#remittance-service). Do not rely on a `PASS` for the remittances from before the restore.
+2. The remittances that were listed are compared by the same pass. A remittance that agreed and rests had left the list, and the new lap reads it: each pass reads that lap after its own work until the pass is 55 minutes old, and what the restore lost of an old remittance becomes a `MISSING` when the lap comes to it. Do not rely on a `PASS` for the remittances from before the restore until [the lap](#the-lap-over-the-old-remittances) that began after it has ended.
+3. A lower `watermark` alone gives up neither the place nor the lap, and neither does a restore while the place is empty, see [the limits](../limitations.md#remittance-service). When no lap with `afterTheLedgerWentBack` began after the pass, report it, and compare the old remittances by hand if the ledger did lose something.
+4. The lap does not read the journal. An entry from before the new place that names a remittance remittance-service does not have is found by nothing.
+
+## The lap over the old remittances
+
+The page says where the newest lap is under Old remittances read again, and `lap` of a pass in `GET /remittance/ledger-passes` tells the same. No alert reads it.
+
+1. `lap.remittancesRead` grows from pass to pass while the lap is read. A pass reads of it for 20 minutes after its own work, 200 remittances a step, and takes none once it is 55 minutes old.
+2. `lap.heldBy` holds the answer of the ledger that kept the last step from moving the lap. The pass that wrote it ended, and the next pass reads from the same place. Bring money-service back.
+3. A lap with `givenUpBy` ended because [the ledger went back](#the-ledger-went-back), and the lap after it has `afterTheLedgerWentBack`.
+4. No pass has a `lap`: every pass is 55 minutes old before it has compared the list, or ends before, see [no pass ends whole](#no-pass-ends-whole).
+5. A finding the lap opened is like any other: the remittance is on the list again, and the next pass compares it first.
+
+```sql
+SELECT lap_id, started_at, moved_at, ended_at, after_the_ledger_went_back, remittances_read, remittances_read_to, remittances_until, held_by, given_up_by
+FROM remittance_ledger_lap ORDER BY lap_id DESC LIMIT 5;
+```
 
 ## The list does not shrink
 

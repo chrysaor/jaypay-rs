@@ -84,8 +84,11 @@ const ACTIONS: &str = "SELECT action_id, action, staff, reason_code, reason, ref
 const PASSES: &str = "SELECT pass_id, phase, result, started_at, started_by, moved_at, ended_at, walked, \
      entries_from, entries_until, entries_not_asked, stop_asked_by_change IS NOT NULL AS stop_asked, \
      ledger_went_back, asks_failed, leased_by, leased_until, entries_walked, entries_of_remittances, \
-     remittances_read, matched, in_progress, differing, not_compared, findings \
+     remittances_read, matched, in_progress, differing, not_compared, findings, lap_id, lap_read_since \
      FROM remittance_ledger_pass WHERE ($1::bigint IS NULL OR pass_id < $1) ORDER BY pass_id DESC LIMIT $2";
+
+const LAPS: &str = "SELECT lap_id, started_at, moved_at, ended_at, after_the_ledger_went_back, remittances_read, \
+     held_by, given_up_by FROM remittance_ledger_lap WHERE lap_id = ANY($1)";
 
 const WAITING: &str = "SELECT count(*) AS remittances, min(listed_at) AS oldest_listed_at FROM remittance_ledger_to_compare";
 
@@ -311,6 +314,28 @@ pub struct PassKept {
     differing: i64,
     not_compared: i64,
     findings: Option<i64>,
+    #[serde(skip)]
+    lap_id: Option<i64>,
+    #[serde(serialize_with = "instant_text_or_none")]
+    lap_read_since: Option<OffsetDateTime>,
+    #[sqlx(skip)]
+    lap: Option<LapKept>,
+}
+
+#[derive(Clone, Debug, Serialize, FromRow)]
+#[serde(rename_all = "camelCase")]
+pub struct LapKept {
+    lap_id: i64,
+    #[serde(serialize_with = "instant_text")]
+    started_at: OffsetDateTime,
+    #[serde(serialize_with = "instant_text")]
+    moved_at: OffsetDateTime,
+    #[serde(serialize_with = "instant_text_or_none")]
+    ended_at: Option<OffsetDateTime>,
+    after_the_ledger_went_back: bool,
+    remittances_read: i64,
+    held_by: Option<String>,
+    given_up_by: Option<String>,
 }
 
 #[derive(Debug, Serialize, FromRow)]
@@ -384,11 +409,22 @@ impl LedgerFindings {
     }
 
     pub async fn passes(&self, page: &Page) -> Result<(Listed<PassKept>, Waiting), sqlx::Error> {
-        let passes: Vec<PassKept> = sqlx::query_as(PASSES)
+        let mut passes: Vec<PassKept> = sqlx::query_as(PASSES)
             .bind(page.before)
             .bind(page.one_more())
             .fetch_all(&self.pool)
             .await?;
+        let read: Vec<i64> = passes.iter().filter_map(|pass| pass.lap_id).collect();
+        let laps: Vec<LapKept> = sqlx::query_as(LAPS)
+            .bind(read)
+            .fetch_all(&self.pool)
+            .await?;
+        for pass in &mut passes {
+            pass.lap = laps
+                .iter()
+                .find(|lap| Some(lap.lap_id) == pass.lap_id)
+                .cloned();
+        }
         let waiting = sqlx::query_as(WAITING).fetch_one(&self.pool).await?;
         Ok((page.cut(passes, |pass: &PassKept| pass.pass_id), waiting))
     }

@@ -68,7 +68,22 @@ const pass = {
   differing: 1,
   notCompared: 0,
   findings: 1,
+  lapReadSince: null,
+  lap: null,
 }
+
+const lap = {
+  lapId: 3,
+  startedAt: '2026-12-21T22:00:00.000Z',
+  movedAt: '2026-12-22T03:01:00.000Z',
+  endedAt: null,
+  afterTheLedgerWentBack: false,
+  remittancesRead: 52000,
+  heldBy: null,
+  givenUpBy: null,
+}
+
+const reading = { ...pass, result: 'PASS', findings: 0, differing: 0, lapReadSince: '2026-12-22T03:00:30.000Z', lap }
 
 const waiting = { remittances: 37, oldestListedAt: '2026-12-21T23:30:00.000Z' }
 
@@ -146,13 +161,54 @@ describe('the check of the remittances against the ledger', () => {
     expect(taken.getByText(/operator-kim/)).toHaveTextContent('System fault: Settled by hand, evidence INC-7')
     expect(await (await region('Remittances not compared')).findByRole('row', { name: /r-6/ })).toBeInTheDocument()
 
-    expect(screen.queryByRole('columnheader', { name: /lap/i })).not.toBeInTheDocument()
-    expect(screen.queryByRole('region', { name: /read again/ })).not.toBeInTheDocument()
+    expect(recent.getByRole('columnheader', { name: 'Lap read' })).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Accept' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Withdraw' })).not.toBeInTheDocument()
     expect(screen.queryByLabelText(/^Reason for/)).not.toBeInTheDocument()
     expect(screen.getAllByRole('button', { name: 'Show history' })).toHaveLength(2)
     expect(screen.getByRole('link', { name: 'Remittance ledger check' })).toHaveAttribute('aria-current', 'page')
+  })
+
+  test.each([
+    ['no pass read one', passes(running, pass), ['No pass on this page read an old remittance.']],
+    [
+      'it reads the remittances',
+      passes({ ...reading, passId: 13, result: null, endedAt: null, findings: null, phase: 'LOOKING_AGAIN' }, pass),
+      ['Lap 3, begun Dec 21, 2026, 10:00 PM UTC, reads the old remittances: 52000 read.', 'Pass 13 read it last. It last moved Dec 22, 2026, 3:01 AM UTC.'],
+    ],
+    [
+      'it waits for the ledger',
+      passes({ ...reading, lap: { ...lap, heldBy: 'POST /ledger/remittance-entries-by-id: 503' } }),
+      ['Lap 3, begun Dec 21, 2026, 10:00 PM UTC, reads the old remittances: 52000 read.', 'It stands still: POST /ledger/remittance-entries-by-id: 503'],
+    ],
+    [
+      'it ended',
+      passes(pass, { ...reading, passId: 11, lap: { ...lap, remittancesRead: 990000, endedAt: '2026-12-22T02:30:00.000Z' } }),
+      ['Lap 3 read every old remittance from Dec 21, 2026, 10:00 PM UTC to Dec 22, 2026, 2:30 AM UTC: 990000 remittances.', 'Pass 11 read it last.'],
+    ],
+    [
+      'it was given up and the next began after the ledger went back',
+      passes({ ...reading, lap: { ...lap, lapId: 4, afterTheLedgerWentBack: true, remittancesRead: 10 } }, { ...reading, passId: 11, lap: { ...lap, givenUpBy: 'the ledger went back or is another ledger' } }),
+      ['Lap 4, begun Dec 21, 2026, 10:00 PM UTC, reads the old remittances: 10 read.', 'It began because the ledger went back, so each pass reads it until the pass is 55 minutes old.'],
+    ],
+    ['the newest was given up', passes({ ...reading, lap: { ...lap, endedAt: '2026-12-22T02:30:00.000Z', givenUpBy: 'the ledger went back or is another ledger' } }), ['Lap 3 was given up Dec 22, 2026, 2:30 AM UTC after 52000 remittances: the ledger went back or is another ledger']],
+  ])('says where the lap over the old remittances is when %s', async (_, listed, said) => {
+    fakeRoutes({ ...routesOf(), [passesRoute]: listed })
+    renderApp('/remittance-ledger-check')
+
+    const old = await region('Old remittances read again')
+    for (const line of said) expect(await old.findByText(line)).toBeInTheDocument()
+  })
+
+  test('a pass tells the lap it read and a running one that it reads the old remittances', async () => {
+    fakeRoutes({ ...routesOf(), [passesRoute]: passes({ ...reading, passId: 13, result: null, endedAt: null, findings: null, phase: 'LOOKING_AGAIN' }, pass) })
+    renderApp('/remittance-ledger-check')
+
+    const recent = await region('Recent passes')
+    const goesOn = within(await recent.findByRole('row', { name: /^13 / }))
+    expect(goesOn.getByText('Running: reads the old remittances again')).toBeInTheDocument()
+    expect(goesOn.getByRole('cell', { name: '3' })).toBeInTheDocument()
+    expect(within(recent.getByRole('row', { name: /^12 / })).getByRole('cell', { name: '-' })).toBeInTheDocument()
   })
 
   test.each([
