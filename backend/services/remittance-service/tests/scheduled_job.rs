@@ -3,7 +3,7 @@ mod support;
 use std::time::Duration;
 
 use jaypay_common::{
-    jobs::{self, Admitted, Asked, Change, Refused},
+    jobs::{self, Admitted, Asked, Change, Refused, State},
     staff::StaffReason,
 };
 use remittance_service::adapter::{
@@ -366,4 +366,33 @@ async fn a_pass_stopped_in_its_walk_leaves_the_place_and_the_next_pass_walks_the
         stack.open().await,
         [(alone, "ENTRY_WITHOUT_A_REMITTANCE".to_owned())]
     );
+}
+
+#[tokio::test]
+async fn the_state_of_the_job_tells_the_open_pass_and_the_pause_that_asked_it_to_stop() {
+    let stack = Stack::start().await;
+    let worker = stack.worker("a");
+    let states = async || {
+        let status = jobs::status(&stack.pool, &*worker).await.unwrap();
+        (status.states(), status.open_run)
+    };
+    assert_eq!(states().await, (vec![State::Idle], None));
+
+    let pass = worker.leased().await.unwrap().unwrap();
+    let (running, open) = states().await;
+    assert_eq!(running, [State::Running]);
+    let open = open.unwrap();
+    assert_eq!(open.run_id, pass.pass_id);
+    assert_eq!(open.started_by, "TIMER");
+    assert_eq!(open.leased_by.as_deref(), Some("a"));
+    assert_eq!(open.stop_asked_by_change, None);
+
+    let pause = paused(&stack, &worker).await;
+    let (stopping, open) = states().await;
+    assert_eq!(stopping, [State::Paused, State::Stopping]);
+    assert_eq!(open.unwrap().stop_asked_by_change, Some(pause.change_id));
+
+    worker.release(&pass).await.unwrap();
+    worker.turn().await.unwrap();
+    assert_eq!(states().await, (vec![State::Paused], None));
 }

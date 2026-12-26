@@ -236,6 +236,18 @@ const labels = ['actionsOn', 'allowedByRefund', 'chargeConfirmed', 'flowTypeLabe
 const routesWithoutAScreenYet = [
   'GET /ledger/cash-reconciliation/days',
   'GET /ledger/cash-reconciliation/items',
+  'GET /wallet/jobs',
+  'GET /wallet/jobs/[a-z-]+',
+  'GET /wallet/jobs/[a-z-]+/changes',
+  'POST /wallet/jobs/[a-z-]+/pause',
+  'POST /wallet/jobs/[a-z-]+/resume',
+  'POST /wallet/jobs/[a-z-]+/run-now',
+  'GET /payment/jobs',
+  'GET /payment/jobs/[a-z-]+',
+  'GET /payment/jobs/[a-z-]+/changes',
+  'POST /payment/jobs/[a-z-]+/pause',
+  'POST /payment/jobs/[a-z-]+/resume',
+  'POST /payment/jobs/[a-z-]+/run-now',
   'GET /merchants/[0-9]+/payments',
   'GET /merchants/[0-9]+/payments/summary',
   'GET /merchants/[0-9]+/payouts',
@@ -300,7 +312,7 @@ describe('the admin console routes of the gateway', () => {
     expect(unused.map((route) => route.key)).toEqual(routesWithoutAScreenYet)
   })
 
-  it('lets every staff role read, only an operator or an admin change a member or a merchant, act on a review, control the refunds of a merchant, refund a payment, disable the webhook endpoint of a merchant, revoke an API key of a merchant, adjust the ledger, accept a finding of the check of the top-ups or of the payments against the ledger or withdraw that, or approve, refuse or cancel an action on money, only an admin approve as admin, only an operator or an admin approve a candidate of the checkpoint of the bank balance, only an admin take the other steps on it, and nothing of the settlement site', () => {
+  it('lets every staff role read, only an operator or an admin change a member or a merchant, act on a review, control the refunds of a merchant, refund a payment, disable the webhook endpoint of a merchant, revoke an API key of a merchant, adjust the ledger, accept a finding of the check of the top-ups or of the payments against the ledger or withdraw that, or approve, refuse or cancel an action on money, only an admin approve as admin, only an operator or an admin resume a scheduled job or ask for a run of it, only an admin pause one, only an operator or an admin approve a candidate of the checkpoint of the bank balance, only an admin take the other steps on it, and nothing of the settlement site', () => {
     const table = routes()
     expect(table.length).toBeGreaterThan(0)
     expect(table.filter((route) => route.key.includes(' /settlement/'))).toEqual([])
@@ -330,6 +342,9 @@ describe('the admin console routes of the gateway', () => {
       'operator POST /wallet/reviews/[^/]+/resolve',
       'operator POST /wallet/ledger-findings/[0-9]+/accept',
       'operator POST /wallet/ledger-findings/[0-9]+/withdraw',
+      'admin POST /wallet/jobs/[a-z-]+/pause',
+      'operator POST /wallet/jobs/[a-z-]+/resume',
+      'operator POST /wallet/jobs/[a-z-]+/run-now',
       'operator POST /wallet/approvals/[0-9]+/approve',
       'admin POST /wallet/approvals/[0-9]+/approve-as-admin',
       'operator POST /wallet/approvals/[0-9]+/refuse',
@@ -352,6 +367,9 @@ describe('the admin console routes of the gateway', () => {
       'operator POST /payment/reviews/[0-9]+/close',
       'operator POST /payment/ledger-findings/[0-9]+/accept',
       'operator POST /payment/ledger-findings/[0-9]+/withdraw',
+      'admin POST /payment/jobs/[a-z-]+/pause',
+      'operator POST /payment/jobs/[a-z-]+/resume',
+      'operator POST /payment/jobs/[a-z-]+/run-now',
       'operator PUT /merchants/[0-9]+',
       'operator DELETE /merchants/[0-9]+/api-keys/[0-9]+',
       'operator POST /payments/[0-9]+/refunds',

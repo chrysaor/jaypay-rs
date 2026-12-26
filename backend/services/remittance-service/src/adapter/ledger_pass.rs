@@ -6,7 +6,7 @@ use std::{
 use jaypay_common::{
     database::{POOL_WAIT, STATEMENT},
     http_client::REQUEST_TIMEOUT,
-    jobs::{Begun, Definition, Every, Job, Standing},
+    jobs::{Begun, Definition, Every, Job, OpenRun, Standing},
     metrics::{Gauge, Metrics},
 };
 use serde_json::Value;
@@ -281,6 +281,10 @@ const STANDING: &str = "SELECT EXISTS (SELECT 1 FROM remittance_ledger_pass WHER
 const START: &str = "INSERT INTO remittance_ledger_pass (started_at, moved_at, started_by, asked_by_change, ledger_watermark) \
      SELECT $1, $1, $2, $3, (SELECT ledger_watermark FROM remittance_ledger_pass ORDER BY pass_id DESC LIMIT 1) \
      ON CONFLICT DO NOTHING";
+
+const OPEN_RUN: &str = "SELECT pass_id AS run_id, started_at, started_by, moved_at, stop_asked_by_change, \
+         leased_by, leased_until \
+     FROM remittance_ledger_pass WHERE ended_at IS NULL";
 
 const ASK_TO_STOP: &str = "UPDATE remittance_ledger_pass SET stop_asked_by_change = $1 \
      WHERE ended_at IS NULL AND stop_asked_by_change IS NULL";
@@ -1124,6 +1128,10 @@ impl Job for LedgerPass {
     async fn standing(&self, holding_the_job: &mut PgConnection) -> Result<Standing, sqlx::Error> {
         let (open, started_last) = sqlx::query_as(STANDING).fetch_one(holding_the_job).await?;
         Ok(Standing { open, started_last })
+    }
+
+    async fn open_run(&self, reading: &mut PgConnection) -> Result<Option<OpenRun>, sqlx::Error> {
+        sqlx::query_as(OPEN_RUN).fetch_optional(reading).await
     }
 
     async fn begin(

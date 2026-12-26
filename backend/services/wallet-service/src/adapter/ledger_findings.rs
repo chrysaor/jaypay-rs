@@ -261,6 +261,10 @@ pub struct PassKept {
     moved_at: OffsetDateTime,
     #[serde(serialize_with = "instant_text_or_none")]
     ended_at: Option<OffsetDateTime>,
+    started_by: String,
+    asked_by_change: Option<i64>,
+    stop_asked_by_change: Option<i64>,
+    stopped: bool,
     walk_verified: bool,
     walked: bool,
     entries_from: Option<String>,
@@ -378,7 +382,9 @@ impl LedgerFindings {
 
     pub async fn passes(&self, page: &Page) -> Result<Listed<PassKept>, sqlx::Error> {
         let mut passes: Vec<PassKept> = sqlx::query_as(
-            "SELECT pass_id, phase, result, started_at, moved_at, ended_at, walk_verified, walked, entries_from, \
+            "SELECT pass_id, phase, result, started_at, moved_at, ended_at, started_by, asked_by_change, \
+             stop_asked_by_change, coalesce(result = 'INCOMPLETE' AND stop_asked_by_change IS NOT NULL, false) AS stopped, \
+             walk_verified, walked, entries_from, \
              entries_until, entries_not_asked, \
              moved_at <> coalesce(own_moved_at, started_at) AS moved_by_another_build, ledger_went_back, \
              asks_failed, leased_by, leased_until, entries_walked, entries_of_top_ups, top_ups_read, matched, \

@@ -157,7 +157,7 @@ groups:
         expr: time() - max by (namespace) (max_over_time(jaypay_payment_ledger_checked_timestamp_seconds[1h])) > 7200 or absent(jaypay_payment_ledger_checked_timestamp_seconds)
         for: 5m
         annotations:
-          summary: No pass over the payments and the ledger has ended as PASS or MISMATCH for 2 hours, so nobody knows whether the newer payments agree, and GET /payment/ledger-passes shows where the last passes stopped
+          summary: No pass over the payments and the ledger has ended as PASS or MISMATCH for 2 hours, so nobody knows whether the newer payments agree, GET /payment/ledger-passes shows where the last passes stopped, and GET /payment/jobs whether a staff member paused the check
       - alert: PaymentLedgerWentBack
         labels:
           severity: critical
@@ -395,7 +395,7 @@ groups:
         expr: time() - max by (namespace) (max_over_time(jaypay_wallet_top_up_ledger_checked_timestamp_seconds[1h])) > 7200 or absent(jaypay_wallet_top_up_ledger_checked_timestamp_seconds)
         for: 5m
         annotations:
-          summary: No pass over the top-ups of wallet-service and the ledger has ended as PASS or MISMATCH for 2 hours, so nobody knows whether they still agree, and GET /wallet/ledger-passes shows where the last passes stopped
+          summary: No pass over the top-ups of wallet-service and the ledger has ended as PASS or MISMATCH for 2 hours, so nobody knows whether they still agree, GET /wallet/ledger-passes shows where the last passes stopped, and GET /wallet/jobs whether a staff member paused the check
       - alert: WalletTopUpRunsTooLong
         labels:
           severity: warning

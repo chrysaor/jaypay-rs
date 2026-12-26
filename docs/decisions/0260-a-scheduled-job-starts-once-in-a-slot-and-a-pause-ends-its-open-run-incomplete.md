@@ -41,7 +41,7 @@ For what such a pass tells:
 
 ## Decision
 
-`jaypay_common::jobs` holds the contract. A job has a name and a schedule, `Every { period, offset }`, and implements `Job`: `standing`, `begin`, `ask_to_stop` and `turn`. Each service that runs a job has the tables `scheduled_job`, one row for a job, and `scheduled_job_change`, one row for an action of staff.
+`jaypay_common::jobs` holds the contract. A job has a name and a schedule, `Every { period, offset }`, and implements `Job`: `standing`, `begin`, `ask_to_stop`, `turn` and `open_run`. Each service that runs a job has the tables `scheduled_job`, one row for a job, and `scheduled_job_change`, one row for an action of staff.
 
 A look is one transaction. It locks the row of the job, reads `clock_timestamp()` in a statement after the lock, asks the job for its standing and decides:
 
@@ -77,7 +77,9 @@ A request to run that finds another one waiting is answered with that one and is
 
 A pause is not checked against the time of the caller, only against the clock of the database.
 
-`gave_up` of a pass over the payments no longer says only that the ledger was silent for 30 minutes. `GET /payment/ledger-passes` and the page of the admin console show a pass a pause stopped with the words of a silent ledger until they read `stop_asked_by_change`, which the changes with the routes and the page do.
+`gave_up` of a pass over the payments no longer says only that the ledger was silent for 30 minutes. `GET /payment/ledger-passes` reads `stop_asked_by_change` beside it: `stopped` is a pass that ended `INCOMPLETE` after a pause asked it to stop, and `gaveUp` is true only without that request. The page of the admin console reads neither yet.
+
+The routes of a job are the same in every service, `routes` of `jaypay_common::jobs`: the job with its states, its changes, and `pause`, `resume` and `run-now`. A service names no role. The gateway keeps the reads for a viewer, a resume and a run for an operator and a pause for an admin, and the service refuses a request that names no staff member. The states are computed at the read from the row of the job and the open run, which `Job` tells with `open_run`, and are not stored. The runs of a job are not a route of the job: each check lists its passes itself, and the answer got `startedBy`, `askedByChange`, `stopAskedByChange` and `stopped`.
 
 While the check of the payments is paused nothing compares a payment with the ledger, for seven days at most. No payout waits for the check and no finding is cleared by a pause, so the cost is the time until a difference is seen. The alert for two hours without a whole pass fires during a pause and is not silenced by it.
 
