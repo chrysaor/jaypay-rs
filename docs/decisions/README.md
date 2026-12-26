@@ -8,6 +8,7 @@ Unreleased decisions stay here until their release ships. The release column nam
 
 | # | Decision | Release | Status | Evidence |
 | --- | --- | --- | --- | --- |
+| [0262](0262-a-pass-over-the-remittances-walks-the-new-entries-compares-the-listed-remittances-and-looks-again-at-those-that-moved.md) | A pass over the remittances walks the new entries, compares the listed remittances and looks again at those that moved | 0.23.0 (unreleased) | accepted | [#899](https://github.com/chrysaor/jaypay-rs/issues/899) |
 | [0261](0261-replay-a-stable-dev-payment-window.md) | Replay a stable Dev payment window | 0.23.0 (unreleased) | accepted | [#788](https://github.com/chrysaor/jaypay-rs/issues/788) |
 | [0260](0260-a-scheduled-job-starts-once-in-a-slot-and-a-pause-ends-its-open-run-incomplete.md) | A scheduled job starts once in a slot, and a pause ends its open run incomplete | 0.23.0 (unreleased) | accepted | [#1038](https://github.com/chrysaor/jaypay-rs/issues/1038) |
 | [0259](0259-a-remittance-is-judged-against-the-entries-its-state-asks-for-and-stays-listed-until-both-rest.md) | A remittance is judged against the entries its state asks for and stays listed until both rest | 0.23.0 (unreleased) | accepted | [#899](https://github.com/chrysaor/jaypay-rs/issues/899) |
