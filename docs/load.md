@@ -195,7 +195,7 @@ The time of a top-up grew with the ledger. The median went from 0.026 s to betwe
 
 The reconciliation, the sum of the bank lines and the cash pass read every row of the day or of the ledger, so their time grows in a straight line with the entries. At 1,724 ms for 387,000 entries the reconciliation reaches its budget between 5 and 6 million.
 
-One scheduled reconciliation of 53 did not end. At 19:05:05 UTC, with about 206,000 entries, PostgreSQL answered `could not resize shared memory segment ... to 8388608 bytes: No space left on device`, three times in one statement. A parallel query takes its shared memory from `/dev/shm`, which is 64 MiB in the pod of PostgreSQL. The run was recorded as `FAILED` and `INCOMPLETE` with this failure, and the run of the next minute passed.
+One scheduled reconciliation of 53 did not end. At 19:05:05 UTC, with about 206,000 entries, PostgreSQL answered `could not resize shared memory segment ... to 8388608 bytes: No space left on device`, three times in one statement. A parallel query takes its shared memory from `/dev/shm`, which is 64 MiB in the pod of PostgreSQL. The run was recorded as `FAILED` and `INCOMPLETE` with this failure, and the run of the next minute passed. After this measurement PostgreSQL got 256 MiB there, see [the retrospective](retrospectives/2026-12-27-a-parallel-query-found-no-room-in-dev-shm.md).
 
 ### Where the memory of PostgreSQL stops
 
@@ -210,7 +210,9 @@ The memory of the pod reached its limit of 1 GiB at about 50,000 entries, 9 minu
 
 So the memory does not grow without an end. It stops at the limit, and the part that gives way is the page cache. That is what a larger ledger pays for: the databases held 2.9 GB at the end, 947 MB in wallet, 902 MB in money and 714 MB in event_flow, and about 400 MiB of page cache and 128 MB of `shared_buffers` held them. The kernel took 32.8 million pages back from the pod and read 19.0 million of them from the disk again. At 190,000 entries a backend waited on `IO:DataFileRead` in 3 of 20 samples, and at 320,000 one waited in every sample, each time in the insert into `outlast_inbox` of wallet-service. That table held 2,721,307 rows in 607 MB, seven for a top-up, with identifiers in no order, and wallet-service keeps a row for 30 days.
 
-The tool added to the anonymous memory. `make load --stack kubernetes` left two `psql` processes with an idle connection in the pod of PostgreSQL after every step, 30 after 15 steps, with 52 MiB of private memory. They ended with the cluster. PostgreSQL allows 200 connections, so about 70 steps on one cluster would use them up.
+The tool added to the anonymous memory. `make load --stack kubernetes` left two `psql` processes with an idle connection in the pod of PostgreSQL after every step, 30 after 15 steps, with 52 MiB of private memory. They ended with the cluster. PostgreSQL allows 200 connections, so about 70 steps on one cluster would have used them up. Ending the `kubectl` of the tool on this machine did not end the `psql` in the pod. After this measurement the tool names the session of each `psql` it starts, on the cluster and on Compose, and ends the backend of that name when the step ends, fails or is interrupted, and `psql` then leaves because its statement failed.
+
+What grows with the ledger and is not changed is in [the limits](limitations.md#money-service): the reconciliation of every minute and the rows of `outlast_inbox`.
 
 ## Payout stops and recovery, measured on 2026-12-27
 
