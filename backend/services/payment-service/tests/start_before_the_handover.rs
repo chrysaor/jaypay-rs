@@ -3,11 +3,7 @@ mod support;
 use std::{process::Stdio, time::Duration};
 
 use payment_service::domain::digest_of_no_stops;
-use support::{
-    Postgres, decided_payouts_before_the_handover,
-    money::{BALANCED, Money},
-    serve, url,
-};
+use support::{Postgres, decided_payouts_before_the_handover};
 use tokio::{process::Command, time::timeout};
 
 const NOBODY_ANSWERS: &str = "http://127.0.0.1:9";
@@ -17,17 +13,10 @@ const IN_THE_MIDDLE_OF_THE_HANDOVER: &str = "HANDOVER_NOT_ENDED";
 const HANDOVER: &str = "blob/v0.21.0/docs/runbooks/payout-authority-cutover.md";
 const KEPT: &str = "\
 SELECT jsonb_build_array((SELECT to_jsonb(kept) FROM payout_authority kept), \
-  (SELECT to_jsonb(kept) FROM refund_line_authority kept), \
   (SELECT jsonb_agg(kept ORDER BY refund_id) FROM refund kept))::text";
-const TURN_OF_THE_REFUNDS: &str = "blob/v0.21.0/docs/runbooks/refund-line-by-ledger.md";
-const THE_LINE_WAS_NOT_TURNED: &str = "REFUND_LINE_NOT_TURNED";
 const A_REFUND_OF_BEFORE_IS_OPEN: &str = "REFUND_SENT_BEFORE_THE_TURN";
 const THE_SWITCH_OF_THE_RELEASE_BEFORE: &str = "PAYMENT_REFUND_LINE_BY_LEDGER";
 const READ_AFTER_THE_REFUNDS: &str = "APPROVAL_WAITS_AT_MOST_SECONDS";
-const BEFORE_THE_TURN: &str =
-    "UPDATE refund_line_authority SET mode = 'LEGACY', activated_at = NULL";
-const A_STOP_IN_FORCE: &str = "\
-INSERT INTO payout_stop (reason, stopped_at) VALUES ('The ledger does not reconcile', now())";
 const A_HANDOVER_THAT_WAS_RESUMED: &str = "\
 INSERT INTO payout_authority_change (cutover_id, change, staff, detail) \
 VALUES (gen_random_uuid(), 'RESUMED', 'admin-kim', '{}')";
@@ -121,11 +110,7 @@ async fn migrated() -> Postgres {
 
 #[tokio::test]
 async fn the_service_on_a_database_that_decided_a_payout_before_the_handover_does_not_start() {
-    for of_before in [
-        A_STOP_IN_FORCE,
-        A_HANDOVER_THAT_WAS_RESUMED,
-        A_PAYOUT_THAT_WAS_PAID,
-    ] {
+    for of_before in [A_HANDOVER_THAT_WAS_RESUMED, A_PAYOUT_THAT_WAS_PAID] {
         let postgres = migrated().await;
         sqlx::raw_sql(of_before)
             .execute(postgres.database().await.pool())
@@ -172,34 +157,6 @@ async fn refund_sent(postgres: &Postgres, status: &str, line_mode: Option<&str>)
 }
 
 #[tokio::test]
-async fn the_service_on_a_database_whose_refunds_it_would_still_place_itself_does_not_start_and_no_switch_turns_it()
- {
-    let postgres = migrated().await;
-    sqlx::raw_sql(BEFORE_THE_TURN)
-        .execute(postgres.database().await.pool())
-        .await
-        .unwrap();
-
-    for switch in [
-        &[][..],
-        &[(THE_SWITCH_OF_THE_RELEASE_BEFORE, "true")],
-        &[(THE_SWITCH_OF_THE_RELEASE_BEFORE, "false")],
-    ] {
-        does_not_start_on(
-            &postgres,
-            switch,
-            &[
-                "ERROR",
-                THE_LINE_WAS_NOT_TURNED,
-                TURN_OF_THE_REFUNDS,
-                "PAYMENT_REFUND_LINE_BY_LEDGER=true",
-            ],
-        )
-        .await;
-    }
-}
-
-#[tokio::test]
 async fn the_service_beside_open_refunds_that_were_sent_the_earlier_way_starts_and_names_them_once()
 {
     let postgres = migrated().await;
@@ -229,65 +186,6 @@ async fn the_service_beside_open_refunds_that_were_sent_the_earlier_way_starts_a
         "{}",
         named[0]
     );
-}
-
-#[tokio::test]
-async fn the_service_that_does_not_start_for_its_refunds_names_the_open_ones_that_were_sent() {
-    let postgres = migrated().await;
-    let refund = refund_sent(&postgres, "REQUESTED", Some("LEGACY")).await;
-    sqlx::raw_sql(BEFORE_THE_TURN)
-        .execute(postgres.database().await.pool())
-        .await
-        .unwrap();
-
-    does_not_start_on(
-        &postgres,
-        &[],
-        &[
-            THE_LINE_WAS_NOT_TURNED,
-            TURN_OF_THE_REFUNDS,
-            &format!("[{refund}]"),
-        ],
-    )
-    .await;
-}
-
-#[tokio::test]
-async fn the_service_that_does_not_start_for_its_refunds_adopts_no_payout_control_of_a_money_service_that_answers()
- {
-    let postgres = migrated().await;
-    let money = Money::beside(&postgres, BALANCED).await;
-    money.reconciles().await;
-    let answering = url(serve(money.routes()).await).to_string();
-    sqlx::raw_sql(BEFORE_THE_TURN)
-        .execute(postgres.database().await.pool())
-        .await
-        .unwrap();
-
-    does_not_start_on(
-        &postgres,
-        &[("SERVICE_MONEY_URL", &answering)],
-        &[THE_LINE_WAS_NOT_TURNED],
-    )
-    .await;
-
-    sqlx::raw_sql("UPDATE refund_line_authority SET mode = 'LEDGER', activated_at = now()")
-        .execute(postgres.database().await.pool())
-        .await
-        .unwrap();
-    let ended = started_on(
-        &postgres,
-        &[
-            ("SERVICE_MONEY_URL", &answering),
-            (READ_AFTER_THE_REFUNDS, "never"),
-        ],
-    )
-    .await;
-    let adopted: String = sqlx::query_scalar("SELECT state FROM payout_authority")
-        .fetch_one(postgres.database().await.pool())
-        .await
-        .unwrap();
-    assert_eq!(adopted, "MONEY", "{}", ended.output);
 }
 
 #[tokio::test]

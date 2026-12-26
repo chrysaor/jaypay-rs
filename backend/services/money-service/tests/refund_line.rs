@@ -381,13 +381,6 @@ async fn written_for(money: &Money, paid: &Paid) -> i64 {
         .await
 }
 
-async fn decided_by_the_ledger_since(money: &Money) -> bool {
-    sqlx::query_scalar("SELECT by_ledger_since IS NOT NULL FROM refund_line_authority")
-        .fetch_one(money.database.pool())
-        .await
-        .unwrap()
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn the_route_of_the_side_a_caller_chose_is_gone_and_writes_nothing() {
     let money = Money::start().await;
@@ -410,7 +403,6 @@ async fn the_route_of_the_side_a_caller_chose_is_gone_and_writes_nothing() {
         .post_json("/ledger/refunds", &chosen_by_the_caller(&first, true))
         .await;
     let written_before_a_decision = written_for(&money, &first).await;
-    let turned_by_the_route_that_is_gone = decided_by_the_ledger_since(&money).await;
     let (status, recorded) = refund(&money, &decided, 1, 2_000, false).await;
     let (repeated, _) = money
         .post_json("/ledger/refunds", &chosen_by_the_caller(&decided, false))
@@ -421,7 +413,6 @@ async fn the_route_of_the_side_a_caller_chose_is_gone_and_writes_nothing() {
 
     assert_eq!(before_a_decision, StatusCode::NOT_FOUND);
     assert_eq!(written_before_a_decision, 0);
-    assert!(!turned_by_the_route_that_is_gone);
     assert_eq!(status, StatusCode::OK, "{recorded}");
     assert_eq!(repeated, StatusCode::NOT_FOUND);
     assert_eq!(after_a_decision, StatusCode::NOT_FOUND);
@@ -503,19 +494,6 @@ async fn a_refund_kept_on_the_side_its_caller_chose_before_0_22_0_is_answered_as
         money.reconciliation().await["mismatchedAccountBalanceCount"],
         0
     );
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn the_first_refund_the_ledger_decides_is_noted_for_the_release_before() {
-    let money = Money::start().await;
-    let paid = paid(&money).await;
-    let before = decided_by_the_ledger_since(&money).await;
-
-    let (status, recorded) = refund(&money, &paid, 1, 2_000, false).await;
-
-    assert!(!before);
-    assert_eq!(status, StatusCode::OK, "{recorded}");
-    assert!(decided_by_the_ledger_since(&money).await);
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -24,12 +24,6 @@ const ACCOUNT: (&str, &str) = ("jaybank", "100-1");
 const PAYOUT: i64 = 9_700;
 const INSTANCES: usize = 4;
 const THE_ADOPTION_WAITS_WITHIN: Duration = Duration::from_secs(10);
-const A_STOP_THAT_WAS_LIFTED: &str = "\
-INSERT INTO payout_stop (reason, stopped_at, lifted_at, lifted_by, lift_reason) \
-VALUES ('The ledger did not reconcile', now() - interval '2 days', now() - interval '1 day', \
-  'manager-kim', 'The ledger reconciles again')";
-const A_STOP_IN_FORCE: &str = "\
-INSERT INTO payout_stop (reason, stopped_at) VALUES ('The ledger does not reconcile', now())";
 const A_PERMIT_THAT_WAS_CLOSED: &str = "\
 INSERT INTO payout_effect_permit (effect, payment_id, request_id, executor, closed_at, closed_as) \
 VALUES ('BANK_SEND', 0, 'settlement-of-before', 'of-before', now(), 'RETURNED')";
@@ -312,7 +306,7 @@ impl New {
         }
 
         let now = self.service.payout_stop().await;
-        assert_eq!(now["authority"], "MONEY", "{now}");
+        assert_eq!(now.get("authority"), None, "{now}");
         assert_eq!(now["stopped"], true, "{now}");
         assert_eq!(now["newPayoutsStart"], false, "{now}");
         assert_eq!(now["newPayoutsHeldBy"], "CONTROL_NOT_READ", "{now}");
@@ -399,24 +393,6 @@ async fn a_stop_asked_of_a_new_database_is_a_block_of_money_from_the_first_one()
     );
     new.something_to_pay().await;
     assert_eq!(new.run().await, SettlementRun::PayoutsStopped);
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_database_with_a_stop_of_its_own_adopts_nothing_and_pays_nothing() {
-    let new = New::database().await;
-    new.in_payment(A_STOP_THAT_WAS_LIFTED).await;
-
-    new.is_closed().await;
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_database_with_a_stop_of_its_own_in_force_adopts_nothing_and_keeps_the_stop() {
-    let new = New::database().await;
-    new.in_payment(A_STOP_IN_FORCE).await;
-
-    new.is_closed().await;
-
-    assert_eq!(new.authority().await["state"], "LEGACY");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -632,7 +608,7 @@ async fn the_row_of_a_birth_keeps_every_field_the_release_before_reads() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_stop_written_while_the_adoption_waits_leaves_nothing_adopted_and_nothing_paid() {
+async fn a_permit_written_while_the_adoption_waits_leaves_nothing_adopted_and_nothing_paid() {
     let new = New::database().await;
     let mut of_the_release_before = sqlx::PgConnection::connect(&new.service.postgres.url)
         .await
@@ -640,7 +616,7 @@ async fn a_stop_written_while_the_adoption_waits_leaves_nothing_adopted_and_noth
     let mut stopping = of_the_release_before.begin().await.unwrap();
     for statement in [
         "SELECT state FROM payout_authority FOR SHARE",
-        A_STOP_IN_FORCE,
+        A_PERMIT_THAT_WAS_CLOSED,
     ] {
         sqlx::raw_sql(statement)
             .execute(&mut *stopping)
@@ -661,7 +637,7 @@ async fn a_stop_written_while_the_adoption_waits_leaves_nothing_adopted_and_noth
     while new.service.count(WAITS_FOR_THE_AUTHORITY).await == 0 {
         assert!(
             !adopting.is_finished(),
-            "the adoption did not wait for the stop that was being written"
+            "the adoption did not wait for the permit that was being written"
         );
         assert!(
             asked.elapsed() < THE_ADOPTION_WAITS_WITHIN,

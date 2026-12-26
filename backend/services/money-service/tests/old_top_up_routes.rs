@@ -80,6 +80,7 @@ async fn the_routes_of_the_old_top_ups_are_gone_and_a_request_to_one_writes_noth
     let gone = [
         (Method::POST, "/money/increase-eda".to_owned(), &top_up),
         (Method::GET, format!("/money/top-ups/{member}"), &top_up),
+        (Method::GET, "/money/old-top-ups".to_owned(), &top_up),
         (
             Method::GET,
             "/money/top-up-retirement".to_owned(),
@@ -148,19 +149,4 @@ async fn the_routes_of_the_old_top_ups_are_gone_and_a_request_to_one_writes_noth
 
     assert_eq!(kept(&money).await, before);
     assert_eq!(money.balance_of(&member).await, 1300, "{credited}");
-}
-
-#[tokio::test]
-async fn the_reads_that_wallet_service_of_the_release_before_calls_still_answer() {
-    let money = Money::start().await;
-    let member = money.member_with_balance(0).await;
-    let credited = left(&money, &member, 300, Left::Credited).await;
-
-    for path in [
-        format!("/money/old-top-ups?membershipId={member}"),
-        format!("/ledger/request-ids/{credited}"),
-    ] {
-        let status = asked(&money, Method::GET, &path, &Value::Null).await;
-        assert_eq!(status, StatusCode::OK, "{path}");
-    }
 }

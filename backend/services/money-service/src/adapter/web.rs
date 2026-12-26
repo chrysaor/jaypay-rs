@@ -64,11 +64,10 @@ use crate::{
         top_up_entries::{self, TopUpEntry, TopUpRecords, Walk},
     },
     application::{
-        Asked, BalanceActFailed, BankBalances, Caller, ChangeFailed, ClaimFailed, DRAIN_VERSION,
-        Freshness, Held, LedgerReconciliations, MoneyService, OldTopUpsAsked, OnDemand, Pace,
-        PaidTwiceFailed, PayoutFailed, PayoutRequest, ReadRefused, RefundFailed, RequestIdUse,
-        RequestIdUsed, StoreFailed, TopUpAnswer, TopUpCommand, TopUpDrain, TopUpStep, VoidFailed,
-        WalletStep,
+        Asked, BalanceActFailed, BankBalances, Caller, ChangeFailed, ClaimFailed, Freshness, Held,
+        LedgerReconciliations, MoneyService, OldTopUpsAsked, OnDemand, Pace, PaidTwiceFailed,
+        PayoutFailed, PayoutRequest, ReadRefused, RefundFailed, RequestIdUse, RequestIdUsed,
+        StoreFailed, TopUpAnswer, TopUpCommand, TopUpStep, VoidFailed, WalletStep,
     },
     domain::{
         Account, AccountBalanceMismatch, AccountType, BalanceDifference, BalanceDifferenceAction,
@@ -113,7 +112,6 @@ pub fn routes(money: Arc<Money>) -> Router {
         .route("/money/refund", post(refund))
         .route("/money/create-member-money", post(create_member_money))
         .route("/money/member-money", post(member_money))
-        .route(OLD_TOP_UPS_ROUTE, get(old_top_ups))
         .route("/ledger/payouts", post(record_payout))
         .route("/ledger/payouts/confirm", post(confirm_payout))
         .route("/ledger/refunds/void", post(void_refund))
@@ -783,85 +781,16 @@ fn instant(at: SystemTime) -> String {
     text(OffsetDateTime::from(at))
 }
 
-pub const OLD_TOP_UPS_ROUTE: &str = "/money/old-top-ups";
 pub const OLD_TOP_UPS_PAGE: i64 = 500;
 pub const LARGEST_OLD_TOP_UPS_PAGE: i64 = 1000;
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct OldTopUpDetail {
-    request_id: String,
-    membership_id: String,
-    amount: i64,
-    status: &'static str,
-    requested_at: String,
-    running: bool,
-    in_review: bool,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct OldTopUpsPage {
-    top_ups: Vec<OldTopUpDetail>,
-    next: Option<String>,
-    starts_top_ups: bool,
-    request_id_taken: bool,
-    drain: Option<Drain>,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct Drain {
-    version: u32,
-    running: i64,
-    in_review: i64,
-    unsettled: i64,
-    held: i64,
-    refunds: i64,
-    messages: i64,
-    deadlines: i64,
-    approvals: i64,
-    set_aside: i64,
-    notices: i64,
-    unknown: i64,
-    starts_top_ups: bool,
-    drained: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    retirement_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    legacy_top_ups: Option<i64>,
-}
-
-impl From<TopUpDrain> for Drain {
-    fn from(left: TopUpDrain) -> Self {
-        Self {
-            version: DRAIN_VERSION,
-            running: left.running,
-            in_review: left.in_review,
-            unsettled: left.unsettled,
-            held: left.held,
-            refunds: left.refunds,
-            messages: left.messages,
-            deadlines: left.deadlines,
-            approvals: left.approvals,
-            set_aside: left.set_aside,
-            notices: left.notices,
-            unknown: left.unknown,
-            starts_top_ups: left.starts_top_ups,
-            drained: left.drained(),
-            retirement_id: None,
-            legacy_top_ups: None,
-        }
-    }
-}
-
 fn old_top_ups_asked(pairs: &[(String, String)]) -> Option<(OldTopUpsAsked, i64)> {
-    let (mut after, mut only, mut size, mut member) = (None, None, None, None);
+    let (mut after, mut only, mut size) = (None, None, None);
     for (key, value) in pairs {
         let slot = match key.as_str() {
             "after" => &mut after,
             "requestId" => &mut only,
-            "membershipId" => &mut member,
+            "membershipId" => return None,
             "size" => &mut size,
             _ => continue,
         };
@@ -881,84 +810,12 @@ fn old_top_ups_asked(pairs: &[(String, String)]) -> Option<(OldTopUpsAsked, i64)
         Some(after) => Some(named(after)?),
         None => None,
     };
-    let asked = match (only, member) {
-        (Some(_), Some(_)) => return None,
-        (Some(_), None) if after.is_some() => return None,
-        (Some(only), None) => OldTopUpsAsked::Only(named(only)?),
-        (None, Some(member)) => OldTopUpsAsked::OfMember {
-            member: member
-                .parse()
-                .ok()
-                .filter(|_| member.bytes().all(|byte| byte.is_ascii_digit()))?,
-            after,
-        },
-        (None, None) => OldTopUpsAsked::After(after),
+    let asked = match only {
+        Some(_) if after.is_some() => return None,
+        Some(only) => OldTopUpsAsked::Only(named(only)?),
+        None => OldTopUpsAsked::After(after),
     };
     Some((asked, size))
-}
-
-async fn old_top_ups(
-    State(money): Service,
-    uri: Uri,
-    headers: HeaderMap,
-    Query(pairs): Query<Vec<(String, String)>>,
-) -> Response {
-    let answer = async {
-        let caller = top_up_caller(&headers, "GET /money/old-top-ups")?;
-        let (asked, size) = old_top_ups_asked(&pairs).ok_or_else(|| {
-            Refused::Answered(Box::new(INVALID_PAGE.answer(StatusCode::BAD_REQUEST)))
-        })?;
-        let request_id_taken = match &asked {
-            OldTopUpsAsked::Only(request_id) => money.request_id_taken(request_id, caller).await?,
-            _ => false,
-        };
-        let mut found = money.old_top_ups(&asked, size + 1).await?;
-        let more = found.len() > usize::try_from(size).unwrap_or(usize::MAX);
-        found.truncate(usize::try_from(size).unwrap_or(usize::MAX));
-        let next = more
-            .then(|| found.last().map(|last| last.request_id.clone()))
-            .flatten();
-        let ends_a_walk_of_every_top_up = match &asked {
-            OldTopUpsAsked::After(after) => after.is_none() || next.is_none(),
-            OldTopUpsAsked::Only(_) | OldTopUpsAsked::OfMember { .. } => false,
-        };
-        let retirement = if ends_a_walk_of_every_top_up {
-            Some(money.retirement().await?)
-        } else {
-            None
-        };
-        let starts_top_ups = match &retirement {
-            Some(retirement) => retirement.drain.starts_top_ups,
-            None => money.starts_top_ups().await?,
-        };
-        let drain = retirement.map(|retirement| Drain {
-            retirement_id: retirement
-                .record
-                .as_ref()
-                .map(|record| record.retirement_id.to_string()),
-            legacy_top_ups: retirement.record.map(|record| record.legacy_top_ups),
-            ..Drain::from(retirement.drain)
-        });
-        Ok(OldTopUpsPage {
-            top_ups: found
-                .into_iter()
-                .map(|top_up| OldTopUpDetail {
-                    request_id: top_up.request_id,
-                    membership_id: top_up.membership_id,
-                    amount: top_up.amount,
-                    status: top_up.status.name(),
-                    requested_at: instant(top_up.requested_at),
-                    running: top_up.running,
-                    in_review: top_up.in_review,
-                })
-                .collect(),
-            next,
-            starts_top_ups,
-            request_id_taken,
-            drain,
-        })
-    };
-    answered(uri.path(), answer.await)
 }
 
 pub const REQUEST_IDS_ROUTE: &str = "/ledger/request-ids/{requestId}";
@@ -3350,7 +3207,6 @@ async fn top_ups_opened_by_the_caller(
         let (after, only) = match &asked {
             OldTopUpsAsked::After(after) => (after.as_deref(), None),
             OldTopUpsAsked::Only(request_id) => (None, Some(request_id.as_str())),
-            OldTopUpsAsked::OfMember { .. } => return Err(invalid()),
         };
         let shown = usize::try_from(size).unwrap_or(usize::MAX);
         let mut found = money

@@ -648,7 +648,7 @@ async fn a_ledger_that_does_not_reconcile_pays_nothing_and_stops_the_payouts() {
             )],
         );
         let stop = service.payout_stop().await;
-        assert_eq!(stop["authority"], "MONEY");
+        assert_eq!(stop.get("authority"), None);
         assert_eq!(stop["stopped"], true);
         assert_eq!(stop["cause"], "LEDGER_DOES_NOT_RECONCILE");
         assert!(stop["blockId"].is_i64(), "{stop}");
@@ -742,7 +742,7 @@ async fn nobody_lifts_payouts_that_are_not_stopped() {
         )
         .await;
 
-    assert_eq!(stop["authority"], "MONEY");
+    assert_eq!(stop.get("authority"), None);
     assert_eq!(stop["stopped"], false);
     for field in [
         "blockId",
@@ -824,7 +824,7 @@ async fn a_stop_holds_the_payouts_after_the_ledger_reconciles_until_an_admin_lif
     assert_eq!(lifted, StatusCode::OK, "{answer}");
     assert_eq!(answer["outcome"], "LIFTED");
     assert_eq!(answer["stopped"], false);
-    assert_eq!(answer["authority"], "MONEY");
+    assert_eq!(answer.get("authority"), None);
     assert_eq!(answer["cause"], "LEDGER");
     assert_eq!(service.payout_stop().await["stopped"], false);
     assert_logged(&output, &[("INFO", "ops-admin lifted block ")]);

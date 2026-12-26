@@ -26,7 +26,6 @@
     "POST /money/increase/void": ["remittance-service"],
     "POST /money/decrease/void": ["payment-service", "remittance-service"],
     "POST /money/refund": ["remittance-service"],
-    "GET /money/old-top-ups": ["wallet-service"],
     "GET /ledger/request-ids/{requestId}": ["wallet-service"],
     "POST /ledger/payouts": ["payment-service"],
     "POST /ledger/payouts/cancellations": ["banking-service"],

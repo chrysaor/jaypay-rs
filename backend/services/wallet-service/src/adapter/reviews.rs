@@ -25,7 +25,7 @@ use super::{
     banking::{BankingService, ChargeSeen, RefundAnswer},
     history::Listed,
     ledger::{Held, Ledger, LedgerAnswer, LedgerStep, LedgerTopUp},
-    money::{MoneyService, OldTopUp},
+    money::{MoneyService, Started},
     top_up::{Review, Stage, TopUp, TopUpOrder, TopUpState},
 };
 
@@ -388,8 +388,14 @@ pub struct Reviews {
     money: MoneyService,
 }
 
-fn kept_by_money_service(started: Option<&OldTopUp>, moved: i64) -> bool {
-    started.is_some_and(|top_up| top_up.amount == moved && top_up.status != Listed::Failed)
+fn has_an_owner(started: &Started, moved: i64) -> bool {
+    match started {
+        Started::ByMoneyService(top_up) => {
+            top_up.amount == moved && top_up.status != Listed::Failed
+        }
+        Started::ByWalletService => true,
+        Started::ByNobody => false,
+    }
 }
 
 impl Reviews {
@@ -1153,7 +1159,7 @@ impl Reviews {
                 None
             }
         };
-        let started = match within(self.money.one(request_id)).await {
+        let started = match within(self.money.started(request_id)).await {
             Ok(started) => Some(started),
             Err(failure) => {
                 warn!(request_id, %failure, "money-service did not answer about a top-up a person looks into");
@@ -1163,17 +1169,23 @@ impl Reviews {
         let moved_without_an_owner = match (&ledger, &bank, &started) {
             (Some(ledger), Some(bank), Some(started)) => Some(match bank.amount {
                 Some(moved) if bank.charge == "MOVED" => {
-                    !ledger.owned_by_wallet_service
-                        && !kept_by_money_service(started.as_ref(), moved)
+                    !ledger.owned_by_wallet_service && !has_an_owner(started, moved)
                 }
                 _ => false,
             }),
             _ => None,
         };
-        let money_service = started.map(|started| AtMoneyService {
-            started: started.is_some(),
-            status: started.as_ref().map(|top_up| top_up.status.name()),
-            amount: started.as_ref().map(|top_up| top_up.amount),
+        let money_service = started.map(|started| match started {
+            Started::ByMoneyService(top_up) => AtMoneyService {
+                started: true,
+                status: Some(top_up.status.name()),
+                amount: Some(top_up.amount),
+            },
+            Started::ByWalletService | Started::ByNobody => AtMoneyService {
+                started: false,
+                status: None,
+                amount: None,
+            },
         });
         Ok(Investigated {
             review,
@@ -1305,18 +1317,19 @@ impl Reviews {
                 return Err("the bank has not settled the charge".to_owned());
             }
         };
-        let started = within(self.money.one(request_id))
+        let started = within(self.money.started(request_id))
             .await
             .map_err(|failure| format!("{failure:?}"))?;
         Ok(match started {
-            Some(top_up) if top_up.amount == amount => match top_up.status {
+            Started::ByWalletService => Owned::KeptByTheLedger,
+            Started::ByMoneyService(top_up) if top_up.amount == amount => match top_up.status {
                 Listed::Succeeded => Owned::KeptByMoneyService(amount),
                 Listed::Failed => Owned::ByNobody(amount),
                 Listed::Pending | Listed::RollbackUnconfirmed | Listed::ChargeRefusedButMoved => {
                     Owned::RunByMoneyService(amount)
                 }
             },
-            _ => Owned::ByNobody(amount),
+            Started::ByMoneyService(_) | Started::ByNobody => Owned::ByNobody(amount),
         })
     }
 }

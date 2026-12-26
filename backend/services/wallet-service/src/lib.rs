@@ -32,7 +32,6 @@ use crate::adapter::{
     ledger_pass::{LOOK_FOR_THE_PASS_EVERY, LedgerPass, PassGauges, PassTiming},
     membership::MembershipService,
     money::MoneyService,
-    retirement::Retirement,
     reviews::{ReviewCarry, ReviewGauges, Reviews},
     staff_routes::{ReviewApprovals, Staff},
     top_up::{Calls, Facts, INBOX_CONSUMER, TopUp, TopUpTiming},
@@ -249,18 +248,6 @@ pub fn ledger_pass(
     ))
 }
 
-pub fn retirement(
-    pool: PgPool,
-    settings: &Settings,
-    metrics: Metrics,
-) -> Result<Retirement, reqwest::Error> {
-    let client = HttpClient::new(NAME, metrics, settings.request_timeout)?;
-    Ok(Retirement::new(
-        pool,
-        MoneyService::new(client, settings.money.clone()),
-    ))
-}
-
 pub fn serving(
     metrics: Metrics,
     database: Database,
@@ -295,10 +282,6 @@ fn served(
         flow: Flow::new(flow),
         steps,
         banking: BankingService::new(client.clone(), settings.banking.clone()),
-        retirement: Retirement::new(
-            database.pool().clone(),
-            MoneyService::new(client.clone(), settings.money.clone()),
-        ),
         money: MoneyService::new(client, settings.money.clone()),
     };
     Ok(App::with_database(

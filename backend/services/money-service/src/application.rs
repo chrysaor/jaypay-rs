@@ -6,19 +6,17 @@ use std::{
 use time::{Date, OffsetDateTime};
 use tokio::sync::watch;
 use tracing::{error, info, warn};
-use uuid::Uuid;
 
 use crate::domain::{
     AccountType, BalanceComparison, BalanceDifference, BalanceDifferenceAction,
     BalanceDifferenceChange, BalanceRow, BankClaim, BankDay, BankSide, ChangeStatus, ChangeType,
     ClaimOf, ClaimStatus, ComparedDay, ControlResult, ControlSeen, DayCompared, DebitMismatch,
     Entry, Finding, KeptRun, LedgerRead, LiftOf, MerchantLedgerPage, MerchantLedgers, NotPosted,
-    NotRefundable, ObligationProvenance, ObligationUnproven, OldTopUp, OpenedTopUp, PaidTwice,
-    PayableCover, Payee, PaymentRefund, PayoutFact, PayoutGate, PayoutObligation,
-    PayoutRecordedWhen, Posting, Reason, Reconciliation, RefundMismatch, ReviewAction,
-    ReviewActionKind, RunOutcome, RunReason, Scoped, SumsRun, VerifyWhen, Voiding, Wallet,
-    WalletChange, WalletEvent, WalletEventMismatches, debit_of_the_remittance,
-    holds_the_recharge_of,
+    NotRefundable, ObligationProvenance, ObligationUnproven, OpenedTopUp, PaidTwice, PayableCover,
+    Payee, PaymentRefund, PayoutFact, PayoutGate, PayoutObligation, PayoutRecordedWhen, Posting,
+    Reason, Reconciliation, RefundMismatch, ReviewAction, ReviewActionKind, RunOutcome, RunReason,
+    Scoped, SumsRun, VerifyWhen, Voiding, Wallet, WalletChange, WalletEvent, WalletEventMismatches,
+    debit_of_the_remittance, holds_the_recharge_of,
 };
 use crate::domain::{
     checkpoint::RevisionRun,
@@ -294,8 +292,6 @@ pub trait Store: Send + Sync {
         at_most: i64,
     ) -> impl Future<Output = Result<Vec<String>, StoreFailed>> + Send;
 
-    fn admits_top_ups(&self) -> impl Future<Output = Result<bool, StoreFailed>> + Send;
-
     fn command(
         &self,
         scope: Scope,
@@ -306,16 +302,6 @@ pub trait Store: Send + Sync {
         &self,
         membership_ids: &[String],
     ) -> impl Future<Output = Result<Vec<Wallet>, StoreFailed>> + Send;
-
-    fn old_top_ups(
-        &self,
-        asked: &OldTopUpsAsked,
-        shown: i64,
-    ) -> impl Future<Output = Result<Vec<OldTopUp>, StoreFailed>> + Send;
-
-    fn top_up_drain(&self) -> impl Future<Output = Result<TopUpDrain, StoreFailed>> + Send;
-
-    fn retirement(&self) -> impl Future<Output = Result<RetirementState, StoreFailed>> + Send;
 
     fn request_id_records(
         &self,
@@ -329,12 +315,6 @@ pub trait Store: Send + Sync {
         only: Option<&str>,
         shown: i64,
     ) -> impl Future<Output = Result<Vec<OpenedTopUp>, StoreFailed>> + Send;
-
-    fn request_id_taken(
-        &self,
-        request_id: &str,
-        caller: &str,
-    ) -> impl Future<Output = Result<bool, StoreFailed>> + Send;
 
     fn wallets_not_matching_events(
         &self,
@@ -493,10 +473,6 @@ pub trait Books: Send {
         entry_key: &str,
     ) -> impl Future<Output = Result<(), StoreFailed>> + Send;
 
-    fn note_refunds_decided_by_the_ledger(
-        &mut self,
-    ) -> impl Future<Output = Result<(), StoreFailed>> + Send;
-
     fn refunds_before_payout_of(
         &mut self,
         debit_request_id: &str,
@@ -578,86 +554,10 @@ pub struct MoneyService<S, M, F> {
     repeats: F,
 }
 
-pub const DRAIN_VERSION: u32 = 2;
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Retirement {
-    pub retirement_id: Uuid,
-    pub legacy_top_ups: i64,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct RetirementState {
-    pub record: Option<Retirement>,
-    pub drain: TopUpDrain,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct TopUpDrain {
-    pub running: i64,
-    pub in_review: i64,
-    pub unsettled: i64,
-    pub held: i64,
-    pub refunds: i64,
-    pub messages: i64,
-    pub deadlines: i64,
-    pub approvals: i64,
-    pub set_aside: i64,
-    pub notices: i64,
-    pub unknown: i64,
-    pub starts_top_ups: bool,
-}
-
-impl TopUpDrain {
-    pub fn by_name(self) -> [(&'static str, i64); 12] {
-        [
-            ("running", self.running),
-            ("in_review", self.in_review),
-            ("unsettled", self.unsettled),
-            ("held", self.held),
-            ("refunds", self.refunds),
-            ("messages", self.messages),
-            ("deadlines", self.deadlines),
-            ("approvals", self.approvals),
-            ("set_aside", self.set_aside),
-            ("notices", self.notices),
-            ("unknown", self.unknown),
-            ("starts_top_ups", i64::from(self.starts_top_ups)),
-        ]
-    }
-
-    pub fn left_of_the_old_top_ups(self) -> Vec<(&'static str, i64)> {
-        self.by_name()
-            .into_iter()
-            .filter(|(what, left)| *what != "unknown" && *left != 0)
-            .collect()
-    }
-
-    pub fn drained(self) -> bool {
-        !self.starts_top_ups
-            && [
-                self.running,
-                self.in_review,
-                self.unsettled,
-                self.held,
-                self.refunds,
-                self.messages,
-                self.deadlines,
-                self.approvals,
-                self.set_aside,
-                self.notices,
-                self.unknown,
-            ]
-            .iter()
-            .all(|left| *left == 0)
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum OldTopUpsAsked {
     After(Option<String>),
     Only(String),
-    OfMember { member: i64, after: Option<String> },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1060,10 +960,6 @@ impl<S: Store, M: Members, F: RepeatedRequests> MoneyService<S, M, F> {
         }
     }
 
-    pub async fn starts_top_ups(&self) -> Result<bool, StoreFailed> {
-        self.store.admits_top_ups().await
-    }
-
     pub async fn increase(
         &self,
         caller: Option<&str>,
@@ -1445,14 +1341,6 @@ impl<S: Store, M: Members, F: RepeatedRequests> MoneyService<S, M, F> {
         self.store.wallets(membership_ids).await
     }
 
-    pub async fn old_top_ups(
-        &self,
-        asked: &OldTopUpsAsked,
-        shown: i64,
-    ) -> Result<Vec<OldTopUp>, StoreFailed> {
-        self.store.old_top_ups(asked, shown).await
-    }
-
     pub async fn top_ups_opened_by(
         &self,
         caller: &str,
@@ -1465,25 +1353,9 @@ impl<S: Store, M: Members, F: RepeatedRequests> MoneyService<S, M, F> {
             .await
     }
 
-    pub async fn top_up_drain(&self) -> Result<TopUpDrain, StoreFailed> {
-        self.store.top_up_drain().await
-    }
-
-    pub async fn retirement(&self) -> Result<RetirementState, StoreFailed> {
-        self.store.retirement().await
-    }
-
     pub async fn request_id_used(&self, request_id: &str) -> Result<RequestIdUsed, StoreFailed> {
         let records = self.store.request_id_records(request_id).await?;
         Ok(RequestIdUsed::of(records))
-    }
-
-    pub async fn request_id_taken(
-        &self,
-        request_id: &str,
-        caller: &str,
-    ) -> Result<bool, StoreFailed> {
-        self.store.request_id_taken(request_id, caller).await
     }
 
     pub async fn record_payout(
@@ -1984,7 +1856,6 @@ impl<S: Store, M: Members, F: RepeatedRequests> MoneyService<S, M, F> {
             Err(failed)
         };
         let outcome: Result<bool, RefundFailed> = async {
-        books.note_refunds_decided_by_the_ledger().await?;
         let debit_locked = books
             .find_for_update(&hinted.debit_request_id)
             .await?

@@ -9,7 +9,6 @@ pub mod ledger_findings;
 pub mod ledger_pass;
 pub mod membership;
 pub mod money;
-pub mod retirement;
 pub mod reviews;
 pub mod staff_routes;
 pub mod top_up;

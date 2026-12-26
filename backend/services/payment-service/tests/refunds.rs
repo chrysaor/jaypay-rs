@@ -12,10 +12,7 @@ use payment_service::{
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use support::{Payment, logged, payment, request_id, test_policy};
-use tokio::{
-    sync::{Barrier, Notify},
-    time::sleep,
-};
+use tokio::sync::{Barrier, Notify};
 use uuid::Uuid;
 
 const PRICE: i64 = 10_000;
@@ -2109,10 +2106,6 @@ async fn a_refund_the_ledger_decides_before_a_payout_that_only_started_drops_the
     assert_eq!(mismatches(&service).await, json!([]));
 }
 
-const BEFORE_THE_TURN: &str =
-    "UPDATE refund_line_authority SET mode = 'LEGACY', activated_at = NULL";
-const THE_RELEASE_BEFORE_TURNS_IT: &str =
-    "UPDATE refund_line_authority SET mode = 'LEDGER', activated_at = now()";
 const NEVER_SENT: &str = "UPDATE refund SET ledger_attempts = 0, line_mode = NULL, asked_after_payout = NULL \
      WHERE refund_status = 'REQUESTED'";
 const SENT_THE_EARLIER_WAY: &str = "UPDATE refund SET line_mode = 'LEGACY'";
@@ -2134,45 +2127,6 @@ async fn kept_of_refund(service: &Payment, refund_id: i64) -> Value {
     .fetch_one(service.database.pool())
     .await
     .unwrap()
-}
-
-#[tokio::test]
-async fn a_refund_first_sent_while_the_ledger_does_not_decide_waits_and_is_asked_of_the_ledger_once_it_does()
- {
-    let service = Payment::start().await;
-    let paid = a_payout_that_only_started(&service).await;
-    in_database(&service, BEFORE_THE_TURN).await;
-
-    let ((status, refund), said) = logged(refunded(
-        &paid,
-        &service,
-        json!({"amount": 2000, "reason": "DUPLICATE"}),
-    ))
-    .await;
-    service.sweep_refunds().await;
-
-    assert_eq!(status, StatusCode::CREATED, "{refund}");
-    assert_eq!(refund["refundStatus"], "REQUESTED", "{refund}");
-    assert!(
-        said.lines().join("\n").contains("REFUND_LINE_NOT_TURNED"),
-        "{}",
-        said.lines().join("\n")
-    );
-    let refund_id = refund["refundId"].as_i64().unwrap();
-    assert_eq!(refunds_asked(&service), []);
-    assert_eq!(line_of(&service, refund_id).await, (None, None, true, 0));
-    assert_eq!(refunded_amount_of(&service, paid.payment_id).await, 2000);
-
-    in_database(&service, THE_RELEASE_BEFORE_TURNS_IT).await;
-    service.sweep_refunds().await;
-
-    assert_eq!(status_of_refund(&service, refund_id).await, "SUCCEEDED");
-    assert_eq!(refunds_asked(&service), [(DECIDED.to_owned(), true)]);
-    assert_eq!(
-        line_of(&service, refund_id).await,
-        (Some("LEDGER".to_owned()), Some(true), false, 1)
-    );
-    assert_eq!(service.jaypay.recorded_refunds(), 1);
 }
 
 async fn asked_again_by_staff(service: &Payment, refund_id: i64) -> (StatusCode, Value) {
@@ -2234,7 +2188,6 @@ async fn staff_who_ask_again_for_a_refund_that_is_not_sent_are_refused_and_nothi
         [SENT_THE_EARLIER_WAY, MARKED_AS_A_DEFECT],
         [SENT_THE_EARLIER_WAY, WITHOUT_A_WALLET],
         [SENT_BEFORE_THE_MODE_WAS_KEPT, MARKED_AS_A_DEFECT],
-        [NEVER_SENT, BEFORE_THE_TURN],
     ] {
         let service = Payment::start().await;
         let paid = paid(&service).await;
@@ -2345,7 +2298,7 @@ async fn a_stale_quote_is_kept_and_the_payment_held_while_a_refund_the_ledger_di
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn workers_that_begin_the_first_attempt_of_a_refund_while_the_release_before_turns_the_line_send_it_only_by_the_ledger_and_with_one_hint()
+async fn workers_that_begin_the_first_attempt_of_a_refund_send_it_only_by_the_ledger_and_with_one_hint()
  {
     let service = Payment::start().await;
     let (one, other) = (
@@ -2363,18 +2316,12 @@ async fn workers_that_begin_the_first_attempt_of_a_refund_while_the_release_befo
         .await;
         let refund_id = waiting["refundId"].as_i64().unwrap();
         in_database(&service, NEVER_SENT).await;
-        in_database(&service, BEFORE_THE_TURN).await;
         service.jaypay.with(|ledger| {
             ledger.refund_routes.clear();
             ledger.refund_hints.clear()
         });
         service.refund_tries_grow_a_minute_older().await;
-        let turn = async {
-            sleep(Duration::from_millis(round % 4)).await;
-            in_database(&service, THE_RELEASE_BEFORE_TURNS_IT).await
-        };
-
-        let (first, second, ()) = tokio::join!(one.sweep_refunds(), other.sweep_refunds(), turn);
+        let (first, second) = tokio::join!(one.sweep_refunds(), other.sweep_refunds());
         let during = refunds_asked(&service).len();
         service.sweep_refunds().await;
 
@@ -2436,10 +2383,6 @@ async fn a_refund_whose_process_dies_between_the_mode_it_kept_and_the_ledger_is_
         .await
         .unwrap();
     let kept = line_of(&service, refund_id).await;
-    sqlx::query("UPDATE refund_line_authority SET mode = 'LEGACY', activated_at = NULL")
-        .execute(service.database.pool())
-        .await
-        .unwrap();
 
     service.sweep_refunds().await;
 

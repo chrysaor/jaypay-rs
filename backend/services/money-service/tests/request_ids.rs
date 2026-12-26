@@ -26,30 +26,6 @@ async fn used(money: &Money, request_id: &str) -> Value {
     body
 }
 
-async fn every_old_top_up(money: &Money) -> Vec<String> {
-    let mut found = Vec::new();
-    let mut after: Option<String> = None;
-    loop {
-        let query = match &after {
-            Some(after) => format!("?size=2&after={after}"),
-            None => "?size=2".to_owned(),
-        };
-        let request = money
-            .client()
-            .get(format!("{}/money/old-top-ups{query}", money.service))
-            .header("x-jaypay-service", CALLER);
-        let (status, page) = money.send(request).await;
-        assert_eq!(status, StatusCode::OK, "{page}");
-        for item in page["topUps"].as_array().unwrap() {
-            found.push(item["requestId"].as_str().unwrap().to_owned());
-        }
-        match page["next"].as_str() {
-            Some(next) => after = Some(next.to_owned()),
-            None => return found,
-        }
-    }
-}
-
 async fn wallet_step(money: &Money, request_id: &str, step: &str, body: &Value) -> Value {
     let request = money
         .client()
@@ -247,12 +223,6 @@ async fn a_top_up_wallet_service_steps_on_the_ledger_is_its_own_and_one_the_saga
     assert_eq!(body["inReview"], false, "{body}");
     assert!(body["requestedAt"].as_str().is_some(), "{body}");
     assert_eq!(problems(&body), Vec::<&str>::new(), "{body}");
-
-    let old = every_old_top_up(&money).await;
-    assert!(old.contains(&recharged), "{old:?}");
-    for wallet in [&credited, &voided, &held, &credited_from_the_hold] {
-        assert!(!old.contains(wallet), "{old:?}");
-    }
 }
 
 #[tokio::test]
@@ -423,17 +393,6 @@ async fn a_top_up_from_before_the_ledger_kept_commands_is_told_by_what_is_left_o
         assert_eq!(shown(&body), ("OTHER_CHANGE", None, None), "{body}");
         assert_eq!(body["changeType"], change_type, "{body}");
     }
-
-    let mut expected = vec![
-        without_saga.clone(),
-        with_saga.clone(),
-        before_the_journal.clone(),
-        in_review.clone(),
-    ];
-    expected.sort();
-    let mut old = every_old_top_up(&money).await;
-    old.retain(|id| id != &direct);
-    assert_eq!(old, expected);
 }
 
 #[tokio::test]

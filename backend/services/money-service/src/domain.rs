@@ -1,6 +1,6 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
-    time::{Duration, SystemTime},
+    time::Duration,
 };
 
 pub mod cash_day;
@@ -1753,17 +1753,6 @@ pub struct ReviewAction {
     pub outcome: &'static str,
     pub reason: Reason,
     pub subject: Option<String>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct OldTopUp {
-    pub request_id: String,
-    pub membership_id: String,
-    pub amount: i64,
-    pub status: ChangeStatus,
-    pub requested_at: SystemTime,
-    pub running: bool,
-    pub in_review: bool,
 }
 
 pub const BANK_BALANCE_REASON_CODE: &str = "BANK_BALANCE";

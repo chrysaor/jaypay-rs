@@ -246,7 +246,7 @@ async fn the_stop_is_the_block_of_money_and_a_lift_names_the_block_and_what_was_
     controlled.stopped("stop-of-every-payout").await;
 
     let now = controlled.stop_now().await;
-    assert_eq!(now["authority"], "MONEY");
+    assert_eq!(now.get("authority"), None);
     assert_eq!(now["stopped"], true);
     assert_eq!(now["cause"], "STAFF");
     assert_eq!(now["newPayoutsStart"], false);
@@ -298,7 +298,7 @@ async fn the_stop_is_the_block_of_money_and_a_lift_names_the_block_and_what_was_
         .await;
     assert_eq!(status, StatusCode::OK, "{lifted}");
     assert_eq!(lifted["outcome"], "LIFTED");
-    assert_eq!(lifted["authority"], "MONEY");
+    assert_eq!(lifted.get("authority"), None);
     let replayed = controlled
         .manager("/settlement/payout-stop/lift", lift.clone())
         .await;
@@ -390,9 +390,9 @@ async fn a_stop_of_one_merchant_is_one_command_and_holds_only_its_payouts() {
     let exported = export.text().await.unwrap();
     let lines: Vec<&str> = exported.lines().collect();
     assert_eq!(lines.len(), 2, "{exported}");
-    assert!(lines[0].ends_with(",authority,blockId"), "{exported}");
+    assert!(lines[0].ends_with(",liftReference,blockId"), "{exported}");
     assert!(
-        lines[1].ends_with(&format!(",MONEY,{}", opened["blockId"])),
+        lines[1].ends_with(&format!(",,{}", opened["blockId"])),
         "{exported}"
     );
     controlled.run().await;
@@ -477,7 +477,7 @@ async fn a_control_that_is_not_the_one_activated_starts_nothing_and_shows_no_all
 
     let now = controlled.stop_now().await;
 
-    assert_eq!(now["authority"], "MONEY");
+    assert_eq!(now.get("authority"), None);
     assert_eq!(now["stopped"], true);
     assert_eq!(now["newPayoutsStart"], false);
     assert_eq!(now["control"]["read"], false);

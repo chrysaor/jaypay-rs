@@ -214,7 +214,8 @@ use crate::{
         metrics::{MerchantReconciliationGauges, PublicIdGauges, SettlementRuns, UnpaidGauges},
         money::MoneyService,
         persistence::{
-            PAYOUTS_STOPPED, PAYOUTS_STOPPED_HELP, PgStore, PublicIdFill, WebhookFanOut, migrations,
+            PAYOUTS_STOPPED, PAYOUTS_STOPPED_HELP, PgStore, PublicIdFill, WebhookFanOut,
+            left_for_the_release_before, migrations,
         },
         reports::{self, CopyGauges, ReadModel},
         web,
@@ -225,9 +226,9 @@ use crate::{
         SettlementRun, StoreFailed, SweepPolicy,
     },
     domain::{
-        FeeRate, LeftBeforeTheTurn, NEGATIVE_BALANCE_OVERDUE_AFTER, PayoutAuthorityNow,
-        REFUND_LIMIT, REFUND_WINDOW_DAYS, REFUNDS_SENT_BEFORE_LISTED, ReconcileEvery,
-        RefundLineNow, RefundPolicy, webhook::WebhookPolicy,
+        FeeRate, LeftBeforeTheHandover, NEGATIVE_BALANCE_OVERDUE_AFTER, PayoutAuthorityNow,
+        REFUND_LIMIT, REFUND_SENT_BEFORE_THE_TURN, REFUND_WINDOW_DAYS, REFUNDS_SENT_BEFORE_LISTED,
+        ReconcileEvery, RefundPolicy, webhook::WebhookPolicy,
     },
 };
 
@@ -249,8 +250,9 @@ pub const MERCHANT_RECONCILE_EVERY_SECONDS: i64 = 3600;
 pub const MERCHANT_RECONCILE_DUE_CHECK_EVERY: Duration = Duration::from_secs(30);
 pub const HANDOVER_OF_THE_RELEASE_BEFORE: &str =
     "https://github.com/chrysaor/jaypay-rs/blob/v0.21.0/docs/runbooks/payout-authority-cutover.md";
-pub const TURN_OF_THE_REFUNDS_OF_THE_RELEASE_BEFORE: &str =
+pub const TURN_OF_THE_REFUND_LINE: &str =
     "https://github.com/chrysaor/jaypay-rs/blob/v0.21.0/docs/runbooks/refund-line-by-ledger.md";
+pub const LAST_MIGRATION_OF_0_22_0: i64 = 55;
 pub const REFUND_WINDOW: &str = "PAYMENT_REFUND_WINDOW_DAYS";
 pub const REFUND_LIMIT_PER_PAYMENT: &str = "PAYMENT_REFUND_LIMIT_PER_PAYMENT";
 pub const NEGATIVE_BALANCE_OVERDUE: &str = "PAYMENT_NEGATIVE_BALANCE_OVERDUE_AFTER_SECONDS";
@@ -451,37 +453,54 @@ pub fn webhook_dispatcher(database: &Database) -> Dispatcher<WebhookFanOut> {
     )
 }
 
-pub fn refunds_start_by(line: &RefundLineNow) -> Result<(), String> {
-    if line.by_the_ledger {
-        return Ok(());
-    }
-    Err(format!(
-        "{}: this release sends a refund only by the ledger, which decides whether it is before or after the payout, and this database was not turned to that. The open refunds that were sent the earlier way, at most {REFUNDS_SENT_BEFORE_LISTED} of them, are {:?}. Nothing was changed. Run payment-service 0.21.0 on this database, beside money-service 0.21.x because this release of it records no refund sent the earlier way, conclude them and turn it with PAYMENT_REFUND_LINE_BY_LEDGER=true as {TURN_OF_THE_REFUNDS_OF_THE_RELEASE_BEFORE} says, then start this release",
-        LeftBeforeTheTurn::NotTurned.as_str(),
-        line.open_sent_before
-    ))
-}
-
-fn name_the_refunds_sent_before(line: &RefundLineNow) {
-    if line.open_sent_before.is_empty() {
+fn name_the_refunds_sent_before(refunds: &[i64]) {
+    if refunds.is_empty() {
         return;
     }
     error!(
-        left = LeftBeforeTheTurn::RefundSentBefore.as_str(),
-        "{}: open refunds of this database were sent to the ledger the earlier way, at most {REFUNDS_SENT_BEFORE_LISTED} of them are {:?}. This release does not send them again and nothing ends them by itself, so a person looks at each as docs/runbooks/refund-controls.md says",
-        LeftBeforeTheTurn::RefundSentBefore.as_str(),
-        line.open_sent_before
+        left = REFUND_SENT_BEFORE_THE_TURN,
+        "{REFUND_SENT_BEFORE_THE_TURN}: open refunds of this database were sent to the ledger the earlier way, at most {REFUNDS_SENT_BEFORE_LISTED} of them are {refunds:?}. This release does not send them again and nothing ends them by itself, so a person looks at each as docs/runbooks/refund-controls.md says"
     );
 }
 
+fn refused(left: LeftBeforeTheHandover) -> String {
+    let (what, page) = match left {
+        LeftBeforeTheHandover::RefundLineNotTurned => (
+            "this database was not turned to refunds whose side the ledger decides",
+            TURN_OF_THE_REFUND_LINE,
+        ),
+        LeftBeforeTheHandover::NotHandedOver | LeftBeforeTheHandover::HandoverNotEnded => (
+            "the stops of the payouts in this database were not handed over to money-service",
+            HANDOVER_OF_THE_RELEASE_BEFORE,
+        ),
+    };
+    format!(
+        "{}: {what}, and this release does not start on it. Nothing was changed. Run payment-service 0.21.0 beside money-service 0.21.0 on it, do what {page} says, start 0.22.0, then start this release",
+        left.as_str()
+    )
+}
+
 pub fn starts_under(authority: &PayoutAuthorityNow) -> Result<(), String> {
-    match authority.left_before_the_handover() {
-        None => Ok(()),
-        Some(left) => Err(format!(
-            "{}: the stops of the payouts in this database were not handed over to money-service, and this release does not start on them. Nothing was changed. Run payment-service 0.21.0 on this database, end the handover as {HANDOVER_OF_THE_RELEASE_BEFORE} says, then start this release",
-            left.as_str()
-        )),
+    authority
+        .left_before_the_handover()
+        .map_or(Ok(()), |left| Err(refused(left)))
+}
+
+pub async fn upgrade(database: &Database) -> Result<(), Box<dyn Error>> {
+    let mut of_0_22_0 = migrations();
+    of_0_22_0
+        .migrations
+        .to_mut()
+        .retain(|migration| migration.version <= LAST_MIGRATION_OF_0_22_0);
+    database.migrate(of_0_22_0).await?;
+    let left = left_for_the_release_before(database.pool())
+        .await
+        .map_err(|StoreFailed| "the store failed while what 0.21.0 left was read")?;
+    if let Some(left) = left {
+        return Err(refused(left).into());
     }
+    database.migrate(migrations()).await?;
+    Ok(())
 }
 
 pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
@@ -521,7 +540,7 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
     )?;
     let flow = FlowEvents::start(&config::required("KAFKA_BOOTSTRAP_SERVERS")?, &metrics);
     let database = Database::from_env(&metrics).await?;
-    database.migrate(migrations()).await?;
+    upgrade(&database).await?;
     let payments = Arc::new(payments(
         database.clone(),
         neighbours,
@@ -540,12 +559,11 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
         },
         encryption,
     )?);
-    let line = payments
-        .refund_line()
+    let sent_before = payments
+        .refunds_sent_before()
         .await
-        .map_err(|StoreFailed| "the store failed while the side of the refunds was read")?;
-    refunds_start_by(&line)?;
-    name_the_refunds_sent_before(&line);
+        .map_err(|StoreFailed| "the store failed while the refunds sent before were read")?;
+    name_the_refunds_sent_before(&sent_before);
     let authority = payments
         .authority_after_its_first_control()
         .await

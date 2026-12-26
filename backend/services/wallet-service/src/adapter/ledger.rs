@@ -106,12 +106,16 @@ pub struct LedgerTopUp {
     pub status: String,
 }
 
+pub fn keeps_money(status: &str) -> bool {
+    matches!(
+        status,
+        "SUCCEEDED" | "CHARGE_REFUSED_BUT_MOVED" | "ROLLBACK_UNCONFIRMED"
+    )
+}
+
 impl LedgerTopUp {
     pub fn keeps_money(&self) -> bool {
-        matches!(
-            self.status.as_str(),
-            "SUCCEEDED" | "CHARGE_REFUSED_BUT_MOVED" | "ROLLBACK_UNCONFIRMED"
-        )
+        keeps_money(&self.status)
     }
 }
 

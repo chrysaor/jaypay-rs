@@ -1,12 +1,13 @@
 use serde::{Deserialize, Serialize};
-use sqlx::{PgConnection, Row};
+use sqlx::{PgConnection, PgPool, Row};
 
 use super::{PgStore, failed, unreadable};
 use crate::{
     application::{Adopted, AdoptedAgain, Adoptions, PayoutAuthority, StoreFailed},
     domain::{
-        Activation, ControlBlock, Cutover, FirstControl, FrozenStop, MoneyControl, OpenPermit,
-        PayoutAuthorityNow, PayoutAuthorityState, PayoutEffect, Reason, StopCause,
+        Activation, ControlBlock, Cutover, FirstControl, FrozenStop, LeftBeforeTheHandover,
+        MoneyControl, OpenPermit, PayoutAuthorityNow, PayoutAuthorityState, PayoutEffect, Reason,
+        StopCause,
         adoption::{AdoptionRecord, BlockReadBefore},
         digest_of_no_stops,
     },
@@ -87,10 +88,37 @@ impl KeptActivation {
 
 const AUTHORITY: &str = "SELECT state, cutover_id, source::text AS source, source_digest, environment, \
      paused_at, paused_by, held_by, activation::text AS activation, \
-     EXISTS (SELECT 1 FROM payout_stop) OR EXISTS (SELECT 1 FROM payout_effect_permit) \
+     EXISTS (SELECT 1 FROM payout_effect_permit) \
        OR EXISTS (SELECT 1 FROM payout_authority_change) OR EXISTS (SELECT 1 FROM payout) \
        AS decided_a_payout \
      FROM payout_authority";
+
+const LEFT_FOR_THE_RELEASE_BEFORE: &str = "\
+SELECT EXISTS (SELECT 1 FROM refund_line_authority WHERE mode <> 'LEDGER') AS refund_line_not_turned, \
+  EXISTS (SELECT 1 FROM payout_authority WHERE state = 'CUTOVER') AS handover_not_ended, \
+  EXISTS (SELECT 1 FROM payout_authority WHERE state = 'LEGACY') \
+    AND (EXISTS (SELECT 1 FROM payout_stop) OR EXISTS (SELECT 1 FROM payout_effect_permit) \
+      OR EXISTS (SELECT 1 FROM payout_authority_change) OR EXISTS (SELECT 1 FROM payout)) \
+    AS not_handed_over";
+
+pub async fn left_for_the_release_before(
+    pool: &PgPool,
+) -> Result<Option<LeftBeforeTheHandover>, StoreFailed> {
+    let (refund_line_not_turned, handover_not_ended, not_handed_over): (bool, bool, bool) =
+        sqlx::query_as(LEFT_FOR_THE_RELEASE_BEFORE)
+            .fetch_one(pool)
+            .await
+            .map_err(failed)?;
+    Ok(if refund_line_not_turned {
+        Some(LeftBeforeTheHandover::RefundLineNotTurned)
+    } else if handover_not_ended {
+        Some(LeftBeforeTheHandover::HandoverNotEnded)
+    } else if not_handed_over {
+        Some(LeftBeforeTheHandover::NotHandedOver)
+    } else {
+        None
+    })
+}
 
 const ADOPTED_BY: &str = "payment-service";
 const ENVIRONMENT_OF_A_FIRST_CONTROL: &str = "new-database";
