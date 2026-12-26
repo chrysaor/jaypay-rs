@@ -26,7 +26,7 @@ use money_service::{
         flow::Flow,
         membership::MembershipService,
         persistence::{PgMoney, migrations},
-        web::top_up_routes,
+        web::{Money, top_up_routes},
     },
     application::MoneyService,
 };
@@ -36,8 +36,6 @@ use tokio::{sync::Semaphore, time::sleep};
 use wallet_service::{NAME, adapter::ledger::Ledger};
 
 use super::{Postgres, serve};
-
-const NOWHERE: &str = "http://127.0.0.1:9";
 
 pub fn asking(base: &str) -> Ledger {
     Ledger::new(
@@ -206,6 +204,7 @@ async fn with_faults(State(faults): State<Faults>, request: Request, next: Next)
 }
 
 pub struct MoneyLedger {
+    pub service: Arc<Money>,
     pub url: String,
     pub pool: PgPool,
     pub faults: Faults,
@@ -224,20 +223,25 @@ impl MoneyLedger {
         database.migrate(migrations()).await.unwrap();
         let pool = database.pool().clone();
         let client = HttpClient::new("money-service", Metrics::default(), REQUEST_TIMEOUT).unwrap();
-        let nowhere = Url::parse(NOWHERE).unwrap();
+        let members = serve(axum::Router::new().route(
+            "/memberships/{id}",
+            axum::routing::get(|| async { Json(json!({"valid":true})) }),
+        ))
+        .await;
         let (events, _waiting) = FlowEvents::waiting();
-        let money = MoneyService::new(
+        let money = Arc::new(MoneyService::new(
             PgMoney::new(database),
-            MembershipService::new(client, nowhere),
+            MembershipService::new(client, Url::parse(&members).unwrap()),
             Flow::new(events),
-        );
+        ));
         let faults = Faults::default();
         let url = serve(
-            top_up_routes(Arc::new(money))
+            top_up_routes(money.clone())
                 .layer(middleware::from_fn_with_state(faults.clone(), with_faults)),
         )
         .await;
         Self {
+            service: money,
             ledger: asking(&url),
             url,
             pool,

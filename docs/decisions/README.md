@@ -19,6 +19,7 @@ Unreleased decisions stay here until their release ships. The release column nam
 | [0245](0245-release-unresolved-usage-on-a-proven-cancellation.md) | Release unresolved usage on a proven cancellation | 0.23.0 (unreleased) | accepted | [#995](https://github.com/chrysaor/jaypay-rs/issues/995) |
 | [0248](0248-one-business-time-zone-for-every-day-the-services-count-by.md) | One business time zone, `Asia/Tokyo` unless set, decides every day the services count by | 0.23.0 (unreleased) | open | [#796](https://github.com/chrysaor/jaypay-rs/issues/796) |
 | [0246](0246-release-flow-with-one-main-branch.md) | Release Flow with one main branch, and a backport as the only pull request into a release branch | 0.23.0 (unreleased) | open | [#945](https://github.com/chrysaor/jaypay-rs/issues/945) |
+| [0250](0250-claim-a-top-up-before-charging-the-bank.md) | Claim a top-up before charging the bank | 0.23.0 (unreleased) | accepted | [#706](https://github.com/chrysaor/jaypay-rs/issues/706) |
 | [0188](0188-release-candidates-use-the-gate-of-the-same-push.md) | Release candidates use the gate of the same push | 0.24.0 | open | [#396](https://github.com/chrysaor/jaypay-rs/issues/396) |
 
 ## Archive

@@ -7,6 +7,7 @@ pub const LONGEST_LEDGER_EVIDENCE: usize = 4_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TopUpResult {
+    Pending,
     Failed,
     Succeeded,
     ChargeRefusedButMoved,
@@ -25,7 +26,10 @@ pub struct Answer {
 pub enum Records {
     Nothing,
     Agrees(Answer),
-    Disagrees(Vec<Entry>),
+    Disagrees {
+        entries: Vec<Entry>,
+        opened_elsewhere: bool,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -92,7 +96,8 @@ impl Found {
 }
 
 impl TopUpResult {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
+        Self::Pending,
         Self::Failed,
         Self::Succeeded,
         Self::ChargeRefusedButMoved,
@@ -101,6 +106,7 @@ impl TopUpResult {
 
     pub fn name(self) -> &'static str {
         match self {
+            Self::Pending => "PENDING",
             Self::Failed => "FAILED",
             Self::Succeeded => "SUCCEEDED",
             Self::ChargeRefusedButMoved => "CHARGE_REFUSED_BUT_MOVED",
@@ -128,6 +134,7 @@ impl Answer {
         use TopUpResult::{ChargeRefusedButMoved, Failed, RollbackUnconfirmed, Succeeded};
         let named: Vec<Posting> = postings.iter().map(|(posting, _)| *posting).collect();
         match (self.result, named.as_slice()) {
+            (TopUpResult::Pending, []) => Some(Kept::Nothing),
             (Failed, []) => Some(Kept::Voided),
             (Succeeded, [Posting::Credit]) => Some(Kept::Credited),
             (ChargeRefusedButMoved, [Posting::Hold]) => Some(Kept::Held(Hold::RefusedCharge)),
@@ -145,9 +152,18 @@ impl TopUp {
     fn kept_by(&self, ledger: &Records) -> Result<Kept, Finding> {
         let answer = match ledger {
             Records::Nothing => return Ok(Kept::Nothing),
-            Records::Disagrees(_) => return Err(Finding::LedgerRecordsDisagree),
+            Records::Disagrees {
+                opened_elsewhere: true,
+                entries,
+            } if entries.is_empty() && self.standing == Standing::ClaimRefused => {
+                return Ok(Kept::Nothing);
+            }
+            Records::Disagrees { .. } => return Err(Finding::LedgerRecordsDisagree),
             Records::Agrees(answer) => answer,
         };
+        if answer.result == TopUpResult::Pending && self.standing == Standing::ClaimRefused {
+            return Err(Finding::Unexpected);
+        }
         let postings = answer.postings().ok_or(Finding::LedgerRecordsDisagree)?;
         let kept = answer
             .kept(&postings)
@@ -228,7 +244,7 @@ impl Records {
         };
         match self {
             Self::Nothing => "NOTHING".to_owned(),
-            Self::Disagrees(entries) => format!("DISAGREES, {}", posted(entries)),
+            Self::Disagrees { entries, .. } => format!("DISAGREES, {}", posted(entries)),
             Self::Agrees(answer) => format!(
                 "AGREES, {}, member {}, amount {}, {}",
                 answer.result.name(),

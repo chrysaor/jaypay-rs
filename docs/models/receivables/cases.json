@@ -1,0 +1,174 @@
+[
+  {
+    "case": "action_strict",
+    "module": "Action",
+    "constants": {
+      "Rule": "Strict"
+    },
+    "invariants": [
+      "OneReceipt",
+      "OneEffect",
+      "Fresh",
+      "Books",
+      "Protected"
+    ],
+    "expected": "PASS",
+    "distinct": 1806
+  },
+  {
+    "case": "action_idonly",
+    "module": "Action",
+    "constants": {
+      "Rule": "IdOnly"
+    },
+    "invariants": [
+      "OneReceipt"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "action_localonly",
+    "module": "Action",
+    "constants": {
+      "Rule": "LocalOnly"
+    },
+    "invariants": [
+      "OneReceipt"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "action_replay",
+    "module": "Action",
+    "constants": {
+      "Rule": "Replay"
+    },
+    "invariants": [
+      "OneEffect"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "action_stale",
+    "module": "Action",
+    "constants": {
+      "Rule": "Stale"
+    },
+    "invariants": [
+      "Fresh"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "action_ignoredue",
+    "module": "Action",
+    "constants": {
+      "Rule": "IgnoreDue"
+    },
+    "invariants": [
+      "Protected"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "action_nopartial",
+    "module": "Action",
+    "constants": {
+      "Rule": "Strict"
+    },
+    "invariants": [
+      "NoPartial"
+    ],
+    "expected": "WITNESS"
+  },
+  {
+    "case": "action_nosettlement",
+    "module": "Action",
+    "constants": {
+      "Rule": "Strict"
+    },
+    "invariants": [
+      "NoSettlement"
+    ],
+    "expected": "WITNESS"
+  },
+  {
+    "case": "quote_strict",
+    "module": "Quote",
+    "constants": {
+      "Rule": "Strict"
+    },
+    "invariants": [
+      "Current",
+      "Monotone"
+    ],
+    "expected": "PASS",
+    "distinct": 55
+  },
+  {
+    "case": "quote_projection",
+    "module": "Quote",
+    "constants": {
+      "Rule": "Projection"
+    },
+    "invariants": [
+      "Current"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "quote_skipzero",
+    "module": "Quote",
+    "constants": {
+      "Rule": "SkipZero"
+    },
+    "invariants": [
+      "Current"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "quote_checkamount",
+    "module": "Quote",
+    "constants": {
+      "Rule": "CheckAmount"
+    },
+    "invariants": [
+      "Current"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "quote_arrivalorder",
+    "module": "Quote",
+    "constants": {
+      "Rule": "ArrivalOrder"
+    },
+    "invariants": [
+      "Monotone"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "quote_nocatchup",
+    "module": "Quote",
+    "constants": {
+      "Rule": "Strict"
+    },
+    "invariants": [
+      "NoCatchup"
+    ],
+    "expected": "WITNESS"
+  },
+  {
+    "case": "quote_nozero",
+    "module": "Quote",
+    "constants": {
+      "Rule": "Strict"
+    },
+    "invariants": [
+      "NoZero"
+    ],
+    "expected": "WITNESS"
+  }
+]
