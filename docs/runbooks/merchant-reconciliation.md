@@ -26,3 +26,29 @@ The schedule is stored in `merchant_reconciliation_schedule`, one row with `ever
 - `POST /settlement/merchant-reconciliation/{merchantId}/reconcile-again` reads `reasonCode`, `reason` and an optional `reference` and names the staff member as the ask about a payout does, reconciles every merchant once, and then writes a row to `review_action` with `merchant_id`, no `payment_id`, the action `RECONCILE_AGAIN`, the status before, `NOT_CHECKED`, `RECONCILED` or `NOT_RECONCILED`, and in `outcome` what the reconciliation found for the merchant, `RECONCILED` or `NOT_RECONCILED`, or `LEDGER_NOT_READ` when money-service did not answer, so the row never says a person reconciled again when nothing was read. It answers the merchant as `GET /merchants/{merchantId}/reconciliation` does, with its open `mismatches`, and 503 `LEDGER_NOT_READ` when money-service does not answer. It changes no money and no entry: a mismatch is fixed by a new entry in the ledger or by a payment that moves on, and this action only saves the wait for the next reconciliation. The settlement site routes it for a settlement manager in finance, merchant operations or risk.
 - `GET /merchants/{merchantId}/reconciliation` answers `merchantId`, `status`, `NOT_CHECKED` before the first reconciliation, `RECONCILED`, or `NOT_RECONCILED` while an open mismatch holds its payouts, `checkedAt`, and `since`, when the oldest open mismatch of the merchant was first seen. It answers the same callers as the other reads of a merchant.
 - After every reconciliation payment-service serves `jaypay_merchant_reconciliation_mismatched_merchants`, the merchants held, `jaypay_merchant_reconciliation_oldest_mismatch_age_seconds`, the age of the oldest open mismatch, `FEES` included, 0 when there is none, and `jaypay_merchant_reconciliation_timestamp_seconds`, when the last reconciliation of any instance ended. None of them exists before the first reconciliation. In `alerts.yml`, `MerchantPaymentsDoNotReconcile` fires while a merchant is held, `MerchantMismatchUnresolved` while an open mismatch is older than an hour, and `MerchantsNotReconciled` once no instance has reconciled for 15 minutes past the schedule, or for 5 minutes no instance reports a reconciliation at all.
+
+## Check a negative balance
+
+Use this check for a merchant on the negative balance list. It grants no authority to collect, write off or change a payout. Use restricted, isolated copies of the money and payment databases from the same quiet interval. Record both snapshot references and the cutoff. If writes or messages could have crossed the cutoff, reconcile them and take fresh copies. Two separate read transactions cannot establish a common cutoff.
+
+Run each file in a read-only transaction with a role limited to reading the required tables. Keep results private. The files scan history for all merchants. In separate `psql` sessions from the repository root, run the following on the **money** copy first.
+
+```sql
+BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
+\i docs/runbooks/merchant-receivables.sql
+COMMIT;
+```
+
+Then run this on the **payment** copy.
+
+```sql
+BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
+\i docs/runbooks/merchant-receivables-payment.sql
+COMMIT;
+```
+
+1. Match by merchant ID. The money query pairs each positive refund share after payout and each positive offset with its KRW receivable line by entry key and merchant. Investigate any `unmatched_entries`, including a missing side, repeated line, wrong sign, unsupported currency or amount difference. Opposite discrepancies can sum to zero. Retain the evidence and check unproven payout obligations separately.
+2. Compare `refund_shares` and `posted_offsets` independently. The payment query counts successful refunds after payout and offsets acknowledged as posted. A pending refund or an unacknowledged payout quote, even at zero offset, needs review. A legacy payout attempt without quote fields also needs review and contributes nothing to unstarted payouts. Stop on any `unresolved` rows, missing evidence, outstanding reconciliation mismatch, negative receivable or disagreement between the reports. Never substitute zero for a missing merchant. Matching totals alone cannot prove individual payment identities.
+3. Check that the money report's `receivable` equals refund shares less posted offsets, `collected` and `written_off`. The latter two come from completed approvals with a linked posting. For example, a collection of 970 against 9,700 leaves 8,730. The payment report does not yet project those actions. Subtract only `unstarted_payouts` from that residual to estimate the shortfall, with a floor of zero. For example, KRW 3,880 less a posted offset of 970 leaves 2,910. With another 1,000 awaiting payout, the shortfall is 1,910. Do not deduct the 970 again.
+
+Only the [isolated exercise](../models/merchant-receivables.md) can record a collection or loss. Stop if a deployed environment shows either action. A matched snapshot can become stale before the next action.

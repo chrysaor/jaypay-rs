@@ -29,6 +29,7 @@ pub mod payout_control;
 pub mod payout_records;
 pub mod payout_reservation;
 pub mod persistence;
+pub mod receivables;
 pub mod reconciliation;
 mod recount;
 pub mod refund_records;

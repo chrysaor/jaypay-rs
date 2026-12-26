@@ -263,6 +263,7 @@ pub enum AccountType {
     Wallet,
     MerchantPayables,
     MerchantReceivables,
+    MerchantWriteOffExpense,
     FeeRevenue,
     Bank,
     DirectTopUpClearing,
@@ -347,10 +348,11 @@ impl Control {
 }
 
 impl AccountType {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 11] = [
         Self::Wallet,
         Self::MerchantPayables,
         Self::MerchantReceivables,
+        Self::MerchantWriteOffExpense,
         Self::FeeRevenue,
         Self::Bank,
         Self::DirectTopUpClearing,
@@ -389,7 +391,9 @@ impl AccountType {
                     Invariant::AccountBalanceDiffers,
                 ],
             },
-            Self::MerchantReceivables => Control::of_the_journal(Polarity::Debit, Owner::Merchant),
+            Self::MerchantReceivables | Self::MerchantWriteOffExpense => {
+                Control::of_the_journal(Polarity::Debit, Owner::Merchant)
+            }
             Self::FeeRevenue => Control::of_the_journal(Polarity::Credit, Owner::Nobody),
             Self::Bank | Self::Adjustments => {
                 Control::of_the_journal(Polarity::Debit, Owner::Nobody)
@@ -426,6 +430,7 @@ impl AccountType {
             Self::Wallet => "WALLET",
             Self::MerchantPayables => "MERCHANT_PAYABLES",
             Self::MerchantReceivables => "MERCHANT_RECEIVABLES",
+            Self::MerchantWriteOffExpense => "MERCHANT_WRITE_OFF_EXPENSE",
             Self::FeeRevenue => "FEE_REVENUE",
             Self::Bank => "BANK",
             Self::DirectTopUpClearing => "DIRECT_TOP_UP_CLEARING",
@@ -491,6 +496,10 @@ impl Account {
 
     pub fn merchant_receivables(merchant_id: &str) -> Self {
         Self::of(AccountType::MerchantReceivables, merchant_id)
+    }
+
+    pub fn merchant_write_off_expense(merchant_id: &str) -> Self {
+        Self::of(AccountType::MerchantWriteOffExpense, merchant_id)
     }
 
     pub fn direct_top_up_clearing(entry_key: &str) -> Self {
@@ -1032,6 +1041,29 @@ impl Entry {
         )
     }
 
+    pub fn merchant_receivable_action(
+        key: &str,
+        merchant_id: &str,
+        amount: i64,
+        write_off: bool,
+    ) -> Self {
+        if amount <= 0 {
+            return Self::of(key, []);
+        }
+        let against = if write_off {
+            Account::merchant_write_off_expense(merchant_id)
+        } else {
+            Account::bank()
+        };
+        Self::of(
+            key,
+            [
+                debit(against, amount),
+                credit(Account::merchant_receivables(merchant_id), amount),
+            ],
+        )
+    }
+
     pub fn refunds_prefix(payment_id: &str) -> String {
         format!("{REFUND_PREFIX}{payment_id}:")
     }
@@ -1355,6 +1387,7 @@ pub struct Reconciliation {
     pub wallets: i64,
     pub merchant_payables: i64,
     pub merchant_receivables: i64,
+    pub merchant_write_off_expense: i64,
     pub fee_revenue: i64,
     pub direct_top_up_clearing: Clearing,
     pub bank_transfer_clearing: Clearing,
@@ -1425,6 +1458,7 @@ impl Reconciliation {
         let wallets = balance_of(AccountType::Wallet);
         let merchant_payables = balance_of(AccountType::MerchantPayables);
         let merchant_receivables = balance_of(AccountType::MerchantReceivables);
+        let merchant_write_off_expense = balance_of(AccountType::MerchantWriteOffExpense);
         let fee_revenue = balance_of(AccountType::FeeRevenue);
         let direct_top_ups = clearing(
             AccountType::DirectTopUpClearing,
@@ -1445,6 +1479,7 @@ impl Reconciliation {
             wallets,
             merchant_payables,
             merchant_receivables,
+            merchant_write_off_expense,
             fee_revenue,
             direct_top_up_clearing: direct_top_ups,
             bank_transfer_clearing: bank_transfers,
@@ -1454,15 +1489,18 @@ impl Reconciliation {
             bank_claims,
             bank_claims_difference: paid_ahead_of_bank - bank_claims,
             wallet_balances,
-            difference: bank + direct_top_ups.balance
-                - bank_transfers.balance
-                - held_recharges.balance
-                - wallet_balances
-                - merchant_payables
-                + merchant_receivables
-                - fee_revenue
-                + paid_ahead_of_bank
-                + adjustments,
+            difference: at_most_its_edge(
+                i128::from(bank) + i128::from(direct_top_ups.balance)
+                    - i128::from(bank_transfers.balance)
+                    - i128::from(held_recharges.balance)
+                    - i128::from(wallet_balances)
+                    - i128::from(merchant_payables)
+                    + i128::from(merchant_receivables)
+                    + i128::from(merchant_write_off_expense)
+                    - i128::from(fee_revenue)
+                    + i128::from(paid_ahead_of_bank)
+                    + i128::from(adjustments),
+            ),
             unbalanced_entries,
             mismatched_wallet_count,
             mismatched_wallets,
@@ -3641,7 +3679,8 @@ mod tests {
             None => Some(AccountType::Wallet),
             Some(AccountType::Wallet) => Some(AccountType::MerchantPayables),
             Some(AccountType::MerchantPayables) => Some(AccountType::MerchantReceivables),
-            Some(AccountType::MerchantReceivables) => Some(AccountType::FeeRevenue),
+            Some(AccountType::MerchantReceivables) => Some(AccountType::MerchantWriteOffExpense),
+            Some(AccountType::MerchantWriteOffExpense) => Some(AccountType::FeeRevenue),
             Some(AccountType::FeeRevenue) => Some(AccountType::Bank),
             Some(AccountType::Bank) => Some(AccountType::DirectTopUpClearing),
             Some(AccountType::DirectTopUpClearing) => Some(AccountType::BankTransferClearing),
@@ -3909,6 +3948,56 @@ mod tests {
                 AccountType::RechargeSuspense
             ]
         );
+    }
+
+    #[test]
+    fn collected_and_written_off_receivables_reduce_the_same_debt_with_different_debits() {
+        for (write_off, debit) in [
+            (false, Account::bank()),
+            (true, Account::merchant_write_off_expense("17")),
+        ] {
+            let entry = Entry::merchant_receivable_action("case", "17", 600, write_off);
+            assert!(entry.posting().is_ok());
+            assert_eq!(
+                entry.lines(),
+                [
+                    Line {
+                        account: debit,
+                        amount: 600
+                    },
+                    Line {
+                        account: Account::merchant_receivables("17"),
+                        amount: -600
+                    },
+                ]
+            );
+            for amount in [i64::MIN, -1, 0] {
+                assert!(
+                    Entry::merchant_receivable_action("case", "17", amount, write_off)
+                        .posting()
+                        .is_err()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_merchant_loss_replaces_the_receivable_without_increasing_the_bank() {
+        let read = LedgerRead {
+            totals: vec![
+                total(AccountType::MerchantReceivables, "KRW", 400),
+                total(AccountType::MerchantWriteOffExpense, "KRW", 600),
+                total(AccountType::Wallet, "KRW", -1000),
+            ],
+            wallet_balances: 1000,
+            ..LedgerRead::default()
+        };
+        let result = read.reconciliation();
+        assert_eq!(result.merchant_receivables, 400);
+        assert_eq!(result.merchant_write_off_expense, 600);
+        assert_eq!(result.bank, 0);
+        assert_eq!(result.difference, 0);
+        assert!(read.findings().is_empty());
     }
 
     #[test]

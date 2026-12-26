@@ -292,6 +292,8 @@ describe('the ledger', () => {
     const user = renderApp('/ledger?view=adjustment')
 
     await user.type(await screen.findByLabelText('Incident'), 'INC-31')
+    expect(screen.queryAllByRole('option', { name: 'Merchant receivables' })).toHaveLength(0)
+    expect(screen.queryAllByRole('option', { name: 'Merchant write-off expense' })).toHaveLength(0)
     await user.selectOptions(screen.getByLabelText('Account of line 1'), 'Merchant payables')
     await user.type(screen.getByLabelText('Owner of line 1'), '71')
     await user.type(screen.getByLabelText('Amount of line 1'), '3000')

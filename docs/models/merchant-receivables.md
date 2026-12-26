@@ -1,8 +1,17 @@
 # Merchant receivables collection and write-off
 
-This proposal addresses [#425](https://github.com/chrysaor/jaypay-rs/issues/425). Begin with a read-only comparison against posted ledger entries. The subsequent staff actions qualify as a large change under [architecture validation](../architecture/README.md#how-a-large-change-is-validated).
+[Decision 0254](../decisions/0254-review-merchant-receivables-before-posting.md) covers the isolated exercise for [#425](https://github.com/chrysaor/jaypay-rs/issues/425). Start with the [read-only comparison](../runbooks/merchant-reconciliation.md#check-a-negative-balance). The [bounded checks and counterexamples](receivables/README.md) show why a snapshot cannot authorize a live action.
 
-See the [bounded checks and counterexamples](receivables/README.md) for the proposed rules. They neither implement nor authorize either action.
+## Exercise the two actions
+
+The [PostgreSQL tests](../../backend/services/money-service/tests/payment_refunds.rs) provide the only enabled staff router. They construct a separate instance with synthetic receipt evidence. A normal server has neither this route nor a switch to open it. No bank instruction is sent.
+
+The exercise submits `POST /ledger/receivable-requests` with an immutable UUID, merchant number, positive KRW amount, reason and evidence reference. The existing staff approval book records the requester, reviewers and decisions. A repeated request with identical terms returns its approval or posted entry. Reusing the UUID with changed terms fails. A receipt also needs a trusted match on the company account, transaction number, merchant and amount. A replica that lacks this proof leaves the approval retryable.
+
+- `COLLECTION` records a verified incoming receipt once. A partial receipt reduces only the unpaid portion. A prior loss holds further receipts for separate investigation.
+- `WRITE_OFF` requires evidence that the requested amount cannot be recovered. It reduces the balance available for later offsets. It cannot restore a debt or authorize a second payment.
+
+For the exercise, outstanding merchant payables in the ledger bound the amount to set aside for offsets. The check rejects missing or inconsistent journal evidence, reserved payables and a change in the snapshot before posting. A lock timeout leaves the approval retryable. The [remaining dependencies](#dependencies-that-keep-writes-off) prevent this from being used as a live eligibility decision.
 
 ## Current behavior
 
@@ -32,7 +41,7 @@ Keep gross refund debt and original offsets in the sales equation. Reconcile res
 
 ## Approval and retries
 
-Apply the configured [approval tiers and staff-day limits](../runbooks/approval-by-amount.md). Require a reviewer distinct from the requester for both actions at every amount and preserve the stricter administrator tier. This minimum awaits approval. Record the authenticated staff identity, reason and opaque evidence reference. Keep bank details out of logs, metrics and events.
+Apply the configured [approval tiers and staff-day limits](../runbooks/approval-by-amount.md). Require a reviewer distinct from the requester for both actions at every amount and preserve the stricter administrator tier. Record the authenticated staff identity, reason and opaque evidence reference. Keep bank details out of logs, metrics and events.
 
 Make money-service the sole writer. Claim a stable action ID and compare the command fields on retry. Claim each bank movement once across cases and statement revisions. Take the existing receivables lock shared with payout offsets and lock the payable balance in a consistent order. Recheck the ledger and approved case version under lock. Send changed eligibility back for review. Commit the journal, approval result, audit and outbox together. Perform remote calls outside the transaction.
 
@@ -43,7 +52,7 @@ A timeout leads to lookup or retry under the same ID. A retry after commit retur
 - The existing [cash classifier](../../backend/services/money-service/src/domain/cash_match/expected.rs) does not identify an incoming receivables collection. The evidence key in [cash allocation](../../backend/services/money-service/migrations/0067_cash_allocation.sql) is the company account, currency and bank transaction number. A statement revision cannot give the same movement a second use. Require one exclusive allocation across all consumers before opening collection. A read-only receipt comparison remains possible.
 - The [current payout check](../../backend/services/money-service/src/application.rs) tests a positive offset against the receivable. Require a current revision even for zero. A revision must cover changes to eligible payables as well as the receivable. If the two services cannot establish a common boundary, defer posting. A maximum payment id alone misses later changes.
 - Acquire the payout control lock first, then the merchant receivable and payable locks in the order used by payout entry. Advance both the control and merchant revisions at commit. Keep old results available on retry. Ensure general ledger adjustments and previously approved but unexecuted adjustments cannot bypass the dedicated action.
-- Use the seven-day alert for triage only. The date of the first negative observation can change independently of posted debt. Base a proposed loss on dated recovery evidence and the specific amount no longer expected to be recovered. These policy choices await approval.
+- Use the seven-day alert for triage only. The date of the first negative observation can change independently of posted debt. Base a proposed loss on dated recovery evidence and the specific amount no longer expected to be recovered.
 
 ## Validation and rollout
 
@@ -51,4 +60,4 @@ A timeout leads to lookup or retry under the same ID. A retry after commit retur
 2. Compare with cases that currently wait for new sales. Measure resolved and unresolved amounts, oldest pending case, projection delay, reconciliation differences, lock waits and payout latency. Establish a baseline before setting operating thresholds.
 3. Add compatible readers and tables first. Exercise mixed versions and keep postings disabled until all readers can reconcile the new entries. On rollback, stop accepting new actions and keep readers and retries working for committed actions. If receipt identity or collection uniqueness cannot be verified, retain the read-only comparison.
 
-Before enabling either action, the owner needs to decide write-off eligibility, whether write-off ends collection rights, minimum approval, acceptable bank evidence and handling of partial, excess and late receipts. Keep [gap 15](../flow-states.md#gaps) open until both actions and their replay checks pass.
+Before live use, confirm the accounting treatment, collection rights and bank evidence with the owner. Prove that a late receipt cannot be applied twice. Keep [gap 15](../flow-states.md#gaps) open until both actions and their replay checks pass.

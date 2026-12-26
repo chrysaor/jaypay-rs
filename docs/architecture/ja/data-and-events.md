@@ -31,6 +31,7 @@ flowchart LR
 - **古いチャージ**: wallet-service がチャージを引き継ぐ前に money-service が始めたチャージは、何も変更しない 1 行の下で一度だけ引退します。[0170](../../decisions/archive/0.20.0/0170-money-service-retires-its-old-top-ups-once-under-a-record-and-wallet-service-certifies-its-copy-against-it.md) を参照してください。money-service がチャージを一度も始めたことのないデータベースは引退した状態で始まります。マイグレーションが admission を閉じ、その行を書きます。古いチャージが 1 件でもあるデータベースは 0.21.0 で引退し、それまで money-service は起動しません。[0233](../../decisions/archive/0.22.0/0233-a-new-database-starts-with-the-old-top-ups-retired-and-money-service-does-not-start-on-one-that-is-not.md) を参照してください。 それ以降のリリースも、そのようなデータベースでは起動しません。wallet-service はもう何もコピーも比較もしません。コピーされた `top_up` の行が一覧と再送に答え、新しい `requestId` は銀行に尋ねる前に台帳がその用途を示します。データベースに残る認証は、0.22.0 がその上でチャージを始められるようにするためだけのものです。
 - **チャージのリクエスト ID の確保**: wallet-service が銀行への請求を送る前に、money-service がリクエスト ID を確保する。残高の変更と同じ元帳の一意制約を使う。確保の時点で仕訳は起きない。[処理の状態](../../flow-states.md#how-wallet-service-does-it)を参照。
 - **保持期間**: 終わった saga と処理済みのメッセージは 30 日、ブローカーは 7 日、金融コマンドの識別子はその記録が残っている間。
+- **加盟店未収金の償却**。仕訳帳は該当する加盟店の `MERCHANT_WRITE_OFF_EXPENSE` を借方に、同額の `MERCHANT_RECEIVABLES` を貸方に記録します。費用は元帳の照合に含まれます。回収と償却は無効の状態で、隔離した環境で模擬証憑を使って検証します。[元帳の運用手順](../../runbooks/ledger-reconciliation.md#read-the-runs)を参照してください。
 
 ## 評価
 

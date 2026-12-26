@@ -1,0 +1,80 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 376" width="880" height="376" role="img" aria-labelledby="title desc">
+<title id="title">Current top-up recovery after a missing charge reply</title>
+<desc id="desc">After the gateway routes a top-up to wallet-service, a successful ledger claim allows the charge. If the charge was sent and the top-up remains unfinished at the 60-second deadline, the workflow asks the simulated bank once. Applied means credit. A refusal with money moved requires a hold and review. Otherwise the workflow voids the top-up and requests a refund if needed.</desc>
+<style>
+  text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; fill: #182c45; font-size: 15px }
+  .bg { fill: #f6f8fc }
+  .box { fill: #fff; stroke: #cbd6e2 }
+  .title { font-size: 22px; font-weight: 700 }
+  .head { font-size: 17px; font-weight: 650 }
+  .tag { font-weight: 700; font-size: 13px; letter-spacing: 1px }
+  .small { font-size: 14px; fill: #445970 }
+  .navy { fill: #183450 }
+  .white { fill: #fff }
+  .ice { fill: #cce6ff }
+  .line { fill: none; stroke: #617790; stroke-width: 2; stroke-linejoin: round }
+  .tip { fill: #617790 }
+  .blue { fill: #175fb8 }
+  .mint { fill: #e1f7ef; stroke: #83cbb6 }
+  .green { fill: #08664f }
+  .gold { fill: #fff3d7; stroke: #e3bc60 }
+  .amber { fill: #854509 }
+  @media (prefers-color-scheme: dark) {
+    text { fill: #ecf3ff }
+    .bg { fill: #0e1724 }
+    .navy { fill: #1e4066 }
+    .box { fill: #162336; stroke: #445974 }
+    .small { fill: #c0d0e2 }
+    .line { stroke: #8ea8c3 }
+    .tip { fill: #8ea8c3 }
+    .blue { fill: #8cc7ff }
+    .mint { fill: #103632; stroke: #347963 }
+    .green { fill: #83e7c4 }
+    .gold { fill: #3d2c1d; stroke: #997445 }
+    .amber { fill: #ffd08c }
+  }
+</style>
+<defs>
+  <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="5" markerHeight="5" orient="auto">
+    <path class="tip" d="M0 0 10 5 0 10Z"/>
+  </marker>
+</defs>
+<rect class="bg" width="880" height="376" rx="14"/>
+<text class="tag blue" x="24" y="31">CURRENT   /   WALLET TOP-UP</text>
+<text class="title" x="24" y="61">What if the bank reply never arrives?</text>
+<g text-anchor="middle">
+  <rect class="box" x="24" y="82" width="172" height="72" rx="10"/>
+  <text class="head" x="110" y="111">Gateway</text>
+  <text class="small" x="110" y="134">Route the request</text>
+  <rect class="box" x="224" y="82" width="188" height="72" rx="10"/>
+  <text class="head" x="318" y="111">wallet-service</text>
+  <text class="small" x="318" y="134">Start the workflow</text>
+  <rect class="box" x="440" y="82" width="192" height="72" rx="10"/>
+  <text class="head" x="536" y="111">money-service</text>
+  <text class="small" x="536" y="134">Grant the claim</text>
+  <rect class="box" x="660" y="82" width="196" height="72" rx="10"/>
+  <text class="head" x="758" y="111">banking-service</text>
+  <text class="small" x="758" y="134">Receive the charge</text>
+</g>
+<g class="line" marker-end="url(#arrow)">
+  <path d="M196 118H222"/><path d="M412 118H438"/><path d="M632 118H658"/>
+  <path d="M758 154V177"/>
+  <path d="M150 231V257"/><path d="M440 231V257"/><path d="M730 231V257"/>
+</g>
+<rect class="navy" x="24" y="179" width="832" height="52" rx="10"/>
+<text class="white head" x="440" y="211" text-anchor="middle">Still open at the 60 s deadline?  wallet-service asks the bank once.</text>
+<g text-anchor="middle">
+  <rect class="mint" x="24" y="259" width="252" height="94" rx="10"/>
+  <text class="tag green" x="150" y="285">APPLIED</text>
+  <text class="head" x="150" y="312">Credit the wallet</text>
+  <text class="small" x="150" y="335">Use the original request ID</text>
+  <rect class="gold" x="294" y="259" width="292" height="94" rx="10"/>
+  <text class="tag amber" x="440" y="285">REFUSED_BUT_MOVED</text>
+  <text class="head" x="440" y="312">Hold for staff review</text>
+  <text class="small" x="440" y="335">RECHARGE_SUSPENSE</text>
+  <rect class="box" x="604" y="259" width="252" height="94" rx="10"/>
+  <text class="tag" x="730" y="285">OTHER OR SILENT FOR 30 S</text>
+  <text class="head" x="730" y="312">Void the top-up</text>
+  <text class="small" x="730" y="335">Request a rollback at the bank</text>
+</g>
+</svg>
