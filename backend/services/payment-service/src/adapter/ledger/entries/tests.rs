@@ -273,3 +273,132 @@ fn a_page_without_a_field_is_not_an_answer() {
         );
     }
 }
+
+fn payout_entry(key: &str, posting_xid: &str, payment_id: Value) -> Value {
+    let mut told = entry(key, posting_xid);
+    told["paymentId"] = payment_id;
+    told
+}
+
+fn with_payouts(payouts: Value) -> Value {
+    changed(&[("payoutEntries", payouts)])
+}
+
+#[test]
+fn a_page_of_a_ledger_that_tells_no_entries_of_payouts_is_read_without_them() {
+    let read = answered(StatusCode::OK, &page(), &ASKED).unwrap();
+
+    assert_eq!(read.of_payouts, None);
+    assert_eq!(read.of_payments.len(), 2);
+    assert_eq!(read.of_refunds.len(), 1);
+}
+
+#[test]
+fn the_entries_of_payouts_are_read_beside_the_others_with_the_payment_each_names() {
+    let told = with_payouts(json!([
+        payout_entry("payout:7", "120", json!("7")),
+        payout_entry("payment-2-decrease", "205", Value::Null),
+        payout_entry("confirmed:payout:7:again:transfer", "205", json!("7")),
+        payout_entry("recovered:transfer", "205", json!("9223372036854775807")),
+    ]));
+
+    let read = answered(StatusCode::OK, &told, &ASKED).unwrap();
+
+    let without = answered(StatusCode::OK, &page(), &ASKED).unwrap();
+    assert_eq!(read.of_payments, without.of_payments);
+    assert_eq!(read.of_refunds, without.of_refunds);
+    assert_eq!((read.read, &read.next), (without.read, &without.next));
+    let named: Vec<(&str, u64, Option<i64>)> = read
+        .of_payouts
+        .as_deref()
+        .unwrap()
+        .iter()
+        .map(|told| {
+            (
+                told.entry.key.as_str(),
+                told.entry.posting_xid,
+                told.payment_id,
+            )
+        })
+        .collect();
+    assert_eq!(
+        named,
+        [
+            ("payout:7", 120, Some(7)),
+            ("payment-2-decrease", 205, None),
+            ("confirmed:payout:7:again:transfer", 205, Some(7)),
+            ("recovered:transfer", 205, Some(i64::MAX)),
+        ]
+    );
+    assert_eq!(
+        answered(StatusCode::OK, &with_payouts(json!([])), &ASKED)
+            .unwrap()
+            .of_payouts,
+        Some(Vec::new())
+    );
+}
+
+#[test]
+fn a_payment_named_by_no_positive_number_as_it_is_written_is_none() {
+    for unread in [
+        "0",
+        "-5",
+        "007",
+        "+7",
+        "7 ",
+        "seven",
+        "",
+        "9223372036854775808",
+    ] {
+        let told = with_payouts(json!([payout_entry("payout:x", "120", json!(unread))]));
+        let read = answered(StatusCode::OK, &told, &ASKED).unwrap();
+        assert_eq!(read.of_payouts.unwrap()[0].payment_id, None, "{unread:?}");
+    }
+}
+
+#[test]
+fn entries_of_payouts_that_are_not_in_the_form_of_the_contract_are_not_an_answer() {
+    let mut nameless = payout_entry("payout:7", "120", json!("7"));
+    nameless.as_object_mut().unwrap().remove("paymentId");
+    let mut without_lines = payout_entry("payout:7", "120", json!("7"));
+    without_lines.as_object_mut().unwrap().remove("lines");
+    for payouts in [
+        Value::Null,
+        json!("none"),
+        json!({}),
+        json!([nameless]),
+        json!([without_lines]),
+        json!([payout_entry("payout:7", "120", json!(7))]),
+    ] {
+        let told = with_payouts(payouts);
+        assert!(
+            matches!(
+                answered(StatusCode::OK, &told, &ASKED),
+                Err(NotWalked::NotAnswered(_))
+            ),
+            "{told}"
+        );
+    }
+}
+
+#[test]
+fn entries_of_payouts_that_do_not_fit_the_page_are_refused() {
+    let of = |key: &str, posting_xid: &str| payout_entry(key, posting_xid, json!("7"));
+    let five: Vec<Value> = (1..=5)
+        .map(|payment| of(&format!("payout:{payment}"), "120"))
+        .collect();
+    for payouts in [
+        json!([of("payout:7", "99")]),
+        json!([of("payout:7", "900")]),
+        json!([of("payout:7", "x")]),
+        json!([of("payout:7", "205"), of("payout:8", "120")]),
+        json!([of("payout:7", "120"), of("payout:7", "120")]),
+        json!(five),
+    ] {
+        let told = with_payouts(payouts);
+        let why = wrong(&told, &ASKED);
+        assert!(why.contains("of payouts"), "{why}");
+    }
+    let behind_the_next = with_payouts(json!([of("payout:7", "206")]));
+    assert!(wrong(&behind_the_next, &ASKED).contains("does not go on"));
+}

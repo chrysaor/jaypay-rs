@@ -1933,6 +1933,8 @@ An entry is of a payment when its key is that of the debit of a payment, `paymen
 
 An entry is of a refund when its key is `refund:<number>:<number>`, whatever its lines are, or when it takes from a merchant, its payables or its receivables, or from the fee revenue and gives to a wallet, whatever its key is, as when `POST /money/refund` takes back the whole debit of a payment. An adjustment with such lines is left out and counted in `ofAnotherFlow` in the same way. No entry is in both lists: one that is of a payment by the rule above is in `entries` only, also when its key is that of a refund.
 
+`payoutEntries` holds the entries whose key is one the ledger gives to a payout, from 0.23.0 ([#899](https://github.com/chrysaor/jaypay-rs/issues/899)): `payout:<paymentId>`, `confirmed:payout:<paymentId>`, `returned:payout:<paymentId>`, `confirmed:payout:<paymentId>:again:<requestId>` for a second transfer of the bank, and `recovered:<requestId>` when a bank claim says that the request was such a second transfer. `paymentId` is the payment the key names, or the one of the claim. It is `null` when the key begins like one of these and names no payment, such as `payout:seven`, or when the claim names none, so that such an entry is told and not passed over. The ledger does not look whether the payment exists, and tells `payout:0` with the `paymentId` `0`. Only the key decides, whatever the lines are, so an entry can be here and in `entries` or `refundEntries` at once. The list changes nothing else of the answer: `entries`, `refundEntries`, `ofAnotherFlow` and the four counts are what they are without it, an entry of a payout that is in neither of the two lists is not in `ofAnotherFlow`, and no count says how many entries of payouts the page must hold. A caller that does not know the field reads the page as before. A money-service before 0.23.0 does not send the field, which is not the same as an empty list: its pages say nothing about payouts.
+
 The walk goes in the order of the transactions that posted the entries, `postingXid`, and of the keys within one transaction. A place in it is a string that the caller keeps and sends back:
 
 - `until` ends the walk before a transaction. Without it the ledger takes the oldest transaction that is still running, `watermark`, so every entry before it is there and none can still arrive. Every page answers the `until` it used, and a walk sends the one of its first page with every later one.
@@ -1994,6 +1996,17 @@ Response body: `object`
 | `incarnation` | `string` |
 | `next` | `string` |
 | `ofAnotherFlow` | `int32` |
+| `payoutEntries` | `list of object` |
+| `payoutEntries[].entryKey` | `string` |
+| `payoutEntries[].lineCount` | `int64` |
+| `payoutEntries[].lines` | `list of object` |
+| `payoutEntries[].lines[].accountOwner` | `string` |
+| `payoutEntries[].lines[].accountType` | `string` |
+| `payoutEntries[].lines[].amount` | `int64` |
+| `payoutEntries[].lines[].currency` | `string` |
+| `payoutEntries[].paymentId` | `string` |
+| `payoutEntries[].postingXid` | `string` |
+| `payoutEntries[].recordedAt` | `instant` |
 | `read` | `int32` |
 | `refundEntries` | `list of object` |
 | `refundEntries[].entryKey` | `string` |
@@ -4469,7 +4482,7 @@ Response body: `object`
 
 `GET /payment/ledger-findings` lists what the [check of the payments against the ledger](flow-states.md#check-of-the-payments-against-the-ledger) found, newest first, a page at a time. `state=open`, the default, lists what `PaymentsDifferFromTheLedger`, `FailedPaymentWasDebited` and `RefundDiffersFromTheLedger` count, `accepted` what a person accepted and that still shows the same, `not-compared` the payments and refunds a pass could not compare, `still-open` the payments and refunds that had not ended, and `all` every finding, the cleared ones too. Another `state` answers 400 `INVALID_STATE`.
 
-A finding names a payment, a refund with its payment, or an entry of the journal. `refundId` is null for every finding that is not of one refund, also for `REFUNDS_OVER_THE_PAYMENT`, which is of all refunds of the payment. A refund can have two findings at once, `ENTRY_OF_A_REFUND_NOT_MADE` and `REFUND_DIFFERS`. A payment can have one about its debit and one about its payout at once, `PAYOUT_WITHOUT_AN_ENTRY`, `ENTRY_OF_A_PAYOUT_NOT_MADE` or `PAYOUT_DIFFERS`. The `state` of a `REFUND_NOT_COMPARED` is `NOT_COMPARED` and that of a `REFUND_STILL_OPEN` is `STILL_OPEN`. A `REFUND_ENTRY_WITHOUT_A_REFUND` always has the key of its entry in `entryKey`, and `refundId` and `paymentId` too when the key is `refund:<paymentId>:<refundId>`. `paymentId` is null for a finding of an entry whose key no payment or no refund can have, a `DEBIT_WITHOUT_A_PAYMENT` or a `REFUND_ENTRY_WITHOUT_A_REFUND`. Such a finding has an `entryKey` and a `postingXid`, the transaction that posted the entry. `postingXid` is null for every other finding, and so is `entryKey` but for the case above. `paymentService` and `ledger` are what each side showed when a pass last saw the finding. `lastAction` is the newest action on the finding and null when there is none, and names `staff` only to the admin console. A finding whose `state` is `OPEN` although its `lastAction` is an `ACCEPT` shows something else than what was accepted, which `lastAction` holds.
+A finding names a payment, a refund with its payment, or an entry of the journal. `refundId` is null for every finding that is not of one refund, also for `REFUNDS_OVER_THE_PAYMENT`, which is of all refunds of the payment. A refund can have two findings at once, `ENTRY_OF_A_REFUND_NOT_MADE` and `REFUND_DIFFERS`. A payment can have one about its debit and one about its payout at once, `PAYOUT_WITHOUT_AN_ENTRY`, `ENTRY_OF_A_PAYOUT_NOT_MADE` or `PAYOUT_DIFFERS`. The `state` of a `REFUND_NOT_COMPARED` is `NOT_COMPARED` and that of a `REFUND_STILL_OPEN` is `STILL_OPEN`. A `REFUND_ENTRY_WITHOUT_A_REFUND` always has the key of its entry in `entryKey`, and `refundId` and `paymentId` too when the key is `refund:<paymentId>:<refundId>`. `paymentId` is null for a finding of an entry whose key no payment or no refund can have, a `DEBIT_WITHOUT_A_PAYMENT` or a `REFUND_ENTRY_WITHOUT_A_REFUND`. An entry with the key of a payout that names no payment is a `DEBIT_WITHOUT_A_PAYMENT` too, and its `paymentService` says that the ledger gives no payout this key. Such a finding has an `entryKey` and a `postingXid`, the transaction that posted the entry. `postingXid` is null for every other finding, and so is `entryKey` but for the case above. `paymentService` and `ledger` are what each side showed when a pass last saw the finding. `lastAction` is the newest action on the finding and null when there is none, and names `staff` only to the admin console. A finding whose `state` is `OPEN` although its `lastAction` is an `ACCEPT` shows something else than what was accepted, which `lastAction` holds.
 
 Query parameters:
 
