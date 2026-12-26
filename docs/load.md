@@ -315,8 +315,143 @@ No item of a payout that was sent back or held closed, in any seed. A payout hel
 
 The four tests ran together in 24 minutes 59 seconds with four test threads, and one seed took 10 to 15 seconds. The run of the payouts sent back or held is a second run, after its expectation of a return on a later day was corrected.
 
+## Payouts under load, stops, lost receipts and ended processes, measured on 2026-12-27
+
+For [#735](https://github.com/chrysaor/jaypay-rs/issues/735), six tests measured what the ledger does with payouts before the stop of one merchant is switched on: grants at a steady rate, stops while grants are asked, receipts that never come, a ledger process that ends around a commit, the reconciliation of a large ledger and the look that judges the days read again. The limits each number was compared with were written down before the run and were not changed after it.
+
+The product is `main` at [a03c3fea](https://github.com/chrysaor/jaypay-rs/commit/a03c3fea). The tests are those under [Running it again](#running-it-again), built without optimisation as every test is, with at most four build jobs and one test thread. Each test had a disposable PostgreSQL 18.7 on Colima, on a shared machine of 14 cores and 36 GiB that ran nothing else of this repository. Its load average of one minute was 4.27 at the start, between 2.6 and 5.5 while the tests ran and 3.94 at the end. The whole run took 61 minutes. `make load` does not reproduce these numbers.
+
+The ledger ran as two instances on one PostgreSQL, each asked through the client of banking-service, with payouts of KRW 10,000 of 50 merchants. No bank was called: a receipt was sent to the ledger as banking-service would send it. Times are milliseconds unless a column says otherwise. The p99 is the value at rank 0.99 times the sample count rounded up in ascending order.
+
+### Grants at a steady rate
+
+Two minutes at each rate, every grant confirmed by its receipt.
+
+| Asked a second | Asked | Granted | Refused or inquire | p50 | p95 | p99 | Maximum | Slower than 2 s |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 5 | 600 | 600 | 0 | 14.799 | 16.106 | 17.944 | 40.360 | 0 |
+| 10 | 1,200 | 1,200 | 0 | 16.666 | 18.367 | 19.037 | 45.568 | 0 |
+| 20 | 2,400 | 2,400 | 0 | 16.571 | 18.586 | 21.396 | 56.840 | 0 |
+| 40 | 4,800 | 4,800 | 0 | 16.252 | 18.690 | 20.807 | 84.743 | 0 |
+
+The limit was a p99 of 250 ms at 10 a second, no grant slower than 2 seconds and no payout reserved twice. All three held, and the 9,000 payouts left 9,000 reservations, one for each attempt. The p99 did not rise up to 40 a second, so the rate at which it does was not found.
+
+### Stops while grants are asked
+
+Grants were asked at 10 a second for 309 seconds. Every 7 seconds a stop was set and lifted 500 ms later, 20 of one merchant and 20 of everyone in turn. During each stop one more grant was asked inside its scope, and one after its lift.
+
+| Measurement | Value |
+| --- | ---: |
+| Stops, of one merchant and of everyone | 40 |
+| Grants asked beside the stops | 3,090 |
+| Of these granted | 2,977 |
+| Of these refused | 113 |
+| Grants asked in the scope of a stop while it held | 140 |
+| Of these granted | 0 |
+| Reservations whose revision lies inside a stop of their merchant or of everyone | 0 |
+| Asked during a stop for that purpose, refused | 40 of 40 |
+| Asked after the lift for that purpose, granted | 40 of 40 |
+| p99 of a grant beside the stops | 19.955 |
+| Stop request, p50 | 8.518 |
+| Stop request, p99 and maximum | 13.804 |
+| Stop requests over 5 s | 0 |
+
+The limit was no grant in the scope of a stop after its commit, a p99 of the stop request of 1 second and none over 5 seconds. All three held. The 140 asked in the scope of a stop are 100 of the steady load and the 40 asked for that purpose. The other 13 of the 113 refusals were asked outside a stop and were not looked at one by one: a grant that carries the revision from before a stop or a lift is refused, and the test does not ask it again.
+
+Two earlier runs of this test do not count. Its identity for the ledger lasted 300 seconds and the run takes 327. In the first, a grant asked during a stop after that time was answered inquire only where the test expected a refusal, and the test stopped. In the second, the 96 grants asked after 299.6 seconds were answered inquire only and none of them left a reservation: 2,926 were granted and 2,926 reserved, with 0 reservations inside a stop. The identity of the test now lasts an hour. An identity that ended gives no grant.
+
+The count goes by the revision a reservation carries, so it cannot see a grant asked before a stop and committed after it under the older revision. The lock of the control rules that out and not this measurement: a grant holds the control shared until its commit and compares the revision under that lock, and a stop takes it alone. A grant that came first ends before the stop commits, and one that waited finds the new revision and is refused.
+
+### Receipts that never come
+
+Five minutes at 10 a second with the receipt of every 100th payout left out, and again with every 20th. The unresolved payouts were counted at the end and once more a minute later.
+
+| Receipts lost | Granted | Lost | Unresolved at the end | Unresolved KRW | A minute later | Oldest then, seconds | p99 of a grant |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 in 100 | 3,000 | 30 | 30 | 300,000 | 30 | 359.978 | 19.834 |
+| 1 in 20 | 3,000 | 150 | 150 | 1,500,000 | 150 | 359.874 | 19.872 |
+
+The limit was a count within one of the share lost times the count, that does not shrink by itself, and a refusal of the next grant once the count is the limit of unresolved payouts. All held: with the limit set to the count, the next grant was refused in both runs. Nothing but a receipt or a person resolves such a payout, so the count grows with the time it takes someone to look.
+
+### A ledger process ended around a commit
+
+The ledger ran as a process of its own and was killed while a trigger held it before or inside a commit, or after the commit with its answer held back, twice at each boundary. The counts were read after the database session of the dead process was gone, and again after the caller sent the same request once more.
+
+| Commit | Ended | Rows after the end | After the request was sent again | Runs |
+| --- | --- | ---: | ---: | ---: |
+| Record of a payout | Before the commit | 0 | 1 | 2 |
+| Record of a payout | Inside the commit | 1 | 1 | 2 |
+| Record of a payout | After the commit | 1 | 1 | 2 |
+| Receipt of a payout | Before the commit | 0 | 1 | 2 |
+| Receipt of a payout | Inside the commit | 1 | 1 | 2 |
+| Receipt of a payout | After the commit | 1 | 1 | 2 |
+| Lift of a block by reconciliation | Before the commit | 0 | 1 | 2 |
+| Lift of a block by reconciliation | Inside the commit | 1 | 1 | 2 |
+| Lift of a block by reconciliation | After the commit | 1 | 1 | 2 |
+
+The limit was a count of 0 or 1 for every row the commit writes and at most one attempt at the bank. It held in all 18 ends, and each of the six payouts whose receipt was ended had one bank attempt. A commit that the process was killed inside was found committed in all six cases, which is what this probe saw and not a rule: read the ledger after a crash.
+
+A lift ended before its commit is not free at once. Its key answered `PAYOUT_LIFT_NOT_ENDED` for 60.019 and 60.018 seconds, 526 and 532 times at the pace of the test, then let go, and a lift under a new key closed the block. A lift ended inside or after its commit answered the same key in 3 ms. The reservation of a grant ended around its commit is in [Interruptions and restore](#interruptions-and-restore).
+
+### Reconciliation of a large ledger
+
+A ledger of entries of two lines each, made by SQL for 1,000 merchants, was reconciled through the endpoint that an operator asks, with its budget of 8 seconds.
+
+| Entries | Merchants that differ | Scope | Result | Run, seconds | Answered in, seconds |
+| ---: | ---: | --- | --- | ---: | ---: |
+| 100,000 | 0 | `CLEAN` | `PASS` | 0.154 | 0.165 |
+| 100,000 | 1 | `MERCHANT_ONLY` | `MISMATCH` | 0.132 | 0.141 |
+| 100,000 | 100 | `MERCHANT_ONLY` | `MISMATCH` | 0.133 | 0.141 |
+| 100,000 | 101 | `GLOBAL` | `MISMATCH` | 0.132 | 0.138 |
+| 1,000,000 | 0 | `CLEAN` | `PASS` | 1.238 | 1.248 |
+| 1,000,000 | 1 | `MERCHANT_ONLY` | `MISMATCH` | 0.974 | 0.984 |
+| 1,000,000 | 100 | `MERCHANT_ONLY` | `MISMATCH` | 1.057 | 1.067 |
+| 1,000,000 | 101 | `GLOBAL` | `MISMATCH` | 0.974 | 1.030 |
+
+The limit was a run of 10 seconds at a million entries and these four scopes. Both held. The run grew tenfold with the entries, so the 8 seconds of a read asked for would be reached near seven million entries of this shape on this machine, which was not run.
+
+### The look that judges the days read again
+
+40 days were played from a seed. Then matches that close two items each were added by SQL behind the walk of the entries, spread over the days, every tenth across two days, and the pass looked until it judged. The longest statement was sampled from `pg_stat_activity` every 10 ms.
+
+| Items added | Looks that judged nothing first | The look that judged, seconds | Its longest statement, seconds | Days judged again |
+| ---: | ---: | ---: | ---: | ---: |
+| 500,000 | 0 | 2.458 | 2.192 | 37 |
+| 1,000,000 | 1 | 4.993 | 4.850 | 37 |
+| 1,000,000 | 1 | 4.953 | 4.813 | 37 |
+| 2,000,000 | 2 | 9.784 | 9.553 | 37 |
+| 4,000,000 | 4 | None in eight looks | 10.114, ended by the limit | 0 |
+
+The limit was 5 seconds at the size to promise, half of the 10 seconds after which `DATABASE_STATEMENT_MS` ends a statement. A million items passed it with 0.15 seconds to spare and two million did not. The statement grew with the items, about 4.8 seconds for each million. At four million the statement was ended at 10 seconds in each of the four looks that tried, every one of them ended `Incomplete` with `StoreFailed`, and no day was judged again. Nothing in the pass makes the next look smaller, so at that size the days read stay as they were judged before until someone acts. Between two and four million the size at which this begins was not looked for, and 4.8 seconds a million puts it near 2.1 million on this machine.
+
+Each look before the one that judged took 0.5 to 0.7 seconds and judged no day, one such look for every 500,000 entries added. Why was not looked for. The first run of this test asked for one look and so measured nothing at a million items and more, and its fill was ended by the lock timeout of the owner at two million. The test now looks up to eight times and fills without that timeout.
+
+### What the numbers say about limits
+
+None of these is a limit of real money. They are values of this machine and of a ledger that calls no bank, and the limits of [#735](https://github.com/chrysaor/jaypay-rs/issues/735) are not decided. As a proposal, with the rate, the share lost, the time until a person looks and the cap of one payout as the inputs someone has to choose:
+
+| Limit | How it follows | With 10 a second, 1 in 100 lost, an hour to look and KRW 10,000 a payout |
+| --- | --- | ---: |
+| Payouts of everyone in one round | 60 seconds × the rate × 2 | 1,200 |
+| Payouts of one merchant in one round | 60 seconds × the rate of that merchant × 2 | 24 for one of 50 equal merchants |
+| Unresolved payouts | The share lost × the rate × the time until a person looks | 360 |
+| Amount of each | The count × the cap of one payout | KRW 12,000,000, 240,000 and 3,600,000 |
+
+The measured side of this is that 40 a second, four times the rate of the example, kept the p99 of a grant at 21 ms, and that 300 seconds with 1 in 100 and 1 in 20 lost left 30 and 150 unresolved, which is the share times the rate times the time. With 1 in 20 lost the hour gives 1,800. The limit of one merchant in one round is the most that can leave for a merchant whose books differ before a stop holds.
+
+### What was not measured
+
+- A bank. No transfer was sent, so the time of a payout from its grant to its receipt is not in these numbers.
+- The rate at which grants slow down. 40 a second was the highest asked.
+- More than two instances of the ledger.
+- The reconciliation after a restore to a point in time against the evidence of the bank, a run across a real midnight, and AWS.
+- How long the record and the grant of a payout wait while the blocks of 100 merchants are opened in one transaction. That code does not exist yet.
+- Open lines in the look that judges again. Every item added was closed by a match.
+- A build with optimisation. The services ran as the tests build them.
+
 ## What is open
 
+- The look that judges the days read again runs one statement over every item of those days. It took 4.8 seconds for a million items and 9.6 for two million, and at four million the limit of 10 seconds ended it in every look, so the days were not judged again, see [the look that judges the days read again](#the-look-that-judges-the-days-read-again). No issue holds this yet.
 - payment-service and remittance-service reach their limit of 64 MiB and start again, at 160 payments and at 320 remittances a second. money-service that had been idle and got 320 top-ups a second at once was killed at 64 MiB in three of about ten runs, and at 256 MiB it held 19 MiB, so what filled its memory is not known, [#449](https://github.com/chrysaor/jaypay-rs/issues/449).
 - What stops the top-ups at 600 a second was not looked for. A pool of 30 connections in place of 10 changed nothing at 400 a second, [#450](https://github.com/chrysaor/jaypay-rs/issues/450) and [#461](https://github.com/chrysaor/jaypay-rs/issues/461).
 
@@ -338,3 +473,26 @@ The two judgements of the bank on made days run without the stack, from `backend
 ```
 CASH_DAYS=45 CASH_DAYS_SEEDS=20 cargo test -p money-service --test cash_pass seeded -- --test-threads 4
 ```
+
+The payouts of [#735](https://github.com/chrysaor/jaypay-rs/issues/735) are measured the same way, without the stack and with a PostgreSQL of their own, by tests that run short in every `cargo test` and long when these variables are set. Each prints lines that begin with `measured`. Run one at a time on a quiet machine, from `backend/`, with `-- --test-threads 1 --nocapture` after each command:
+
+```
+PAYOUT_LOAD_RATES=5,10,20,40 PAYOUT_LOAD_SECONDS=120 PAYOUT_LOAD_MERCHANTS=50 cargo test -p money-service --test payout_obligations measured::every_grant
+PAYOUT_STOP_RATE=10 PAYOUT_STOPS=20 PAYOUT_STOP_APART_MS=7000 PAYOUT_STOP_HELD_MS=500 PAYOUT_LOAD_MERCHANTS=50 cargo test -p money-service --test payout_obligations measured::no_grant
+PAYOUT_LOAD_RATE=10 PAYOUT_LOAD_SECONDS=300 PAYOUT_LOST_EVERY=100 PAYOUT_UNRESOLVED_WAIT_SECONDS=60 PAYOUT_LOAD_MERCHANTS=50 cargo test -p money-service --test payout_obligations measured::a_payout_whose
+PAYOUT_PROCESS_ENDS=6 cargo test -p money-service --test payout_obligations measured::a_ledger_process_ended
+PAYOUT_PROCESS_ENDS=6 cargo test -p money-service --test reconciliation_runs a_ledger_process_ended
+RECONCILED_ENTRIES=1000000 cargo test -p money-service --test reconciliation_scope a_large_ledger
+CASH_JUDGED_DAYS=40 CASH_JUDGED_MATCHES=500000 CASH_JUDGED_OPEN=0 cargo test -p money-service --test cash_pass measured
+```
+
+| Test | What it does | What the long run changes |
+| --- | --- | --- |
+| `every_grant` | Asks two ledger instances for grants at a steady rate, each through the client of banking-service, and confirms each with its receipt | The rates, the seconds at each rate and the merchants |
+| `no_grant` | Stops one merchant and then everyone, again and again, while grants are asked, and counts the reservations whose revision lies inside a stop of their merchant or of everyone | The rate, the stops of each kind, how long one holds and how far apart they are |
+| `a_payout_whose` | Leaves the receipt of every `PAYOUT_LOST_EVERY`th payout out, counts the unresolved payouts twice with a wait between, and sets the limit of unresolved payouts to that count | The rate, the seconds, the share that is lost and the wait |
+| `a_ledger_process_ended` | Starts the ledger as a process of its own, pauses it by a trigger before or inside the commit of the record, the receipt or the lift by reconciliation, or holds its answer back after the commit, and kills it there | How often each commit is ended. The boundaries follow each other: inside the commit, before it, after it |
+| `a_large_ledger` | Reconciles a ledger made by SQL with 0, 1, 100 and 101 merchants that differ | The entries, of two lines each, and `RECONCILIATION_BUDGET_SECONDS` when the read takes longer than the 8 seconds of a read asked for |
+| `cash_pass measured` | Plays days from a seed, adds matches that close two items each and open lines by SQL, and looks until the days read are judged again, at most eight times, timing each look and its longest statement | The days, the matches and the open lines |
+
+A lift that was ended before its commit answers `PAYOUT_LIFT_NOT_ENDED` for a minute, so each such end takes a minute. The bank is not called by any of these: a receipt is sent to the ledger as banking-service would send it. The matches of `cash_pass measured` are rows no flow wrote, placed behind the walk of the entries, and every tenth lies across two days.

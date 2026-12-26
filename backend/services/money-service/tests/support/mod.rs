@@ -5,6 +5,7 @@ pub mod bank_evidence;
 pub mod bank_statement;
 #[path = "../../../banking-service/tests/support/clock.rs"]
 pub mod clock;
+pub mod ended_process;
 pub mod kafka;
 pub mod ledger;
 pub mod old_top_ups;
@@ -312,6 +313,39 @@ pub async fn serve(router: Router) -> SocketAddr {
 
 pub fn url(address: SocketAddr) -> Url {
     Url::parse(&format!("http://{address}")).unwrap()
+}
+
+pub async fn ledger_service_on(database: Database) -> Router {
+    let metrics = Metrics::default();
+    let settings = Settings {
+        business_zone: business_zone(),
+        membership: Members::default().start().await,
+        banking: Url::parse(NOWHERE).unwrap(),
+        request_timeout: TEST_TIMEOUT,
+        tiers: owner_tiers(),
+        approval_waits_at_most: APPROVAL_WAITS_AT_MOST,
+        holds_open: true,
+        compares_bank_balances: true,
+        failpoints: Arc::default(),
+    };
+    let (flow, _) = FlowEvents::waiting_on(&metrics);
+    let money =
+        Arc::new(money_service::money(database.clone(), &settings, flow, metrics.clone()).unwrap());
+    let approvals = money_service::approvals(money.clone(), &settings, &metrics);
+    App::with_database(
+        money_service::router(money, approvals, &settings),
+        metrics,
+        database,
+    )
+    .service
+}
+
+pub fn asked<T: std::str::FromStr>(name: &str, otherwise: T) -> T {
+    std::env::var(name).map_or(otherwise, |asked| {
+        asked
+            .parse()
+            .unwrap_or_else(|_| panic!("{name} is {asked}"))
+    })
 }
 
 pub fn generated(length: usize) -> String {

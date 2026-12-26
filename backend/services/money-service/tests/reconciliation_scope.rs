@@ -4,7 +4,7 @@ use std::{net::SocketAddr, sync::Arc, time::Duration};
 
 use jaypay_common::{database::Database, metrics::Metrics};
 use money_service::{
-    Reconciliations,
+    ON_DEMAND_RECONCILIATION_BUDGET, Reconciliations,
     adapter::{
         metrics::{LedgerGauges, ReconciliationMetrics},
         reconciliation::{PgReconciliations, reconciliation_pool},
@@ -14,7 +14,7 @@ use money_service::{
 };
 use reqwest::StatusCode;
 use serde_json::{Value, json};
-use support::{ASKED_AT_ONCE, Postgres, WarningsOnFailure, serve};
+use support::{ASKED_AT_ONCE, Postgres, WarningsOnFailure, asked, serve};
 
 const BALANCED_IN_WON: &str = "\
 INSERT INTO ledger_entry (entry_key, recorded_at) VALUES ('opening', now()); \
@@ -30,6 +30,10 @@ struct Books {
 
 impl Books {
     async fn start() -> Self {
+        Self::answering_within(Duration::from_secs(5)).await
+    }
+
+    async fn answering_within(budget: Duration) -> Self {
         let warnings = WarningsOnFailure::default();
         let postgres = Postgres::start().await;
         let database = postgres.database().await;
@@ -48,8 +52,8 @@ impl Books {
             ),
             ReconciliationTiming {
                 every: Duration::from_secs(60 * 60),
-                scheduled_budget: Duration::from_secs(5),
-                on_demand_budget: Duration::from_secs(5),
+                scheduled_budget: budget,
+                on_demand_budget: budget,
                 abandoned_after: Duration::from_millis(200),
                 asked: ASKED_AT_ONCE,
             },
@@ -311,4 +315,82 @@ async fn a_completed_run_of_algorithm_3_cannot_be_kept_without_its_scope() {
 
     assert!(refused.is_err());
     assert!(contradicting.is_err());
+}
+
+fn sold(entries: u64, merchants: u64) -> String {
+    format!(
+        "SET statement_timeout = 0; \
+         INSERT INTO ledger_entry (entry_key, recorded_at) \
+           SELECT 'sale-' || n, now() FROM generate_series(1, {entries}) n; \
+         INSERT INTO ledger_line (entry_key, account_type, account_owner, amount, currency) \
+           SELECT 'sale-' || n, side.account_type, \
+             CASE WHEN side.account_type = 'BANK' THEN '' ELSE (1 + n % {merchants})::text END, \
+             side.amount, 'KRW' \
+           FROM generate_series(1, {entries}) n, (VALUES ('BANK', 1), ('MERCHANT_PAYABLES', -1)) \
+             side (account_type, amount); \
+         INSERT INTO account_balance (account_type, account_owner, currency, booked) \
+           SELECT account_type, account_owner, currency, -sum(amount) FROM ledger_line \
+           WHERE account_type = 'MERCHANT_PAYABLES' \
+           GROUP BY account_type, account_owner, currency; \
+         ANALYZE; \
+         RESET statement_timeout"
+    )
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_large_ledger_is_reconciled_within_the_time_of_a_read_and_the_merchants_that_differ_set_the_scope()
+ {
+    let entries: u64 = asked("RECONCILED_ENTRIES", 10_000);
+    let merchants: u64 = asked("RECONCILED_MERCHANTS", 1000);
+    let budget = Duration::from_secs(asked(
+        "RECONCILIATION_BUDGET_SECONDS",
+        ON_DEMAND_RECONCILIATION_BUDGET.as_secs(),
+    ));
+    let books = Books::answering_within(budget).await;
+    let began = std::time::Instant::now();
+    books
+        .holding(Box::leak(sold(entries, merchants).into_boxed_str()))
+        .await;
+    println!(
+        "measured ledger: entries={entries} merchants={merchants} filled_in={:.1}s",
+        began.elapsed().as_secs_f64()
+    );
+    let mut differing = 0;
+    for (differ, scope) in [
+        (0, "CLEAN"),
+        (1, "MERCHANT_ONLY"),
+        (100, "MERCHANT_ONLY"),
+        (101, "GLOBAL"),
+    ] {
+        sqlx::query(
+            "UPDATE account_balance SET booked = booked + 1 WHERE account_type = 'MERCHANT_PAYABLES' \
+             AND account_owner::bigint > $1 AND account_owner::bigint <= $2",
+        )
+        .bind(differing)
+        .bind(differ)
+        .execute(books._postgres.owner().await.pool())
+        .await
+        .unwrap();
+        differing = differ;
+        let began = std::time::Instant::now();
+        let read = books.read().await;
+        let answered = began.elapsed();
+        let run: f64 = sqlx::query_scalar(
+            "SELECT extract(epoch FROM ended_at - started_at)::float8 FROM ledger_reconciliation_run \
+             WHERE run_id = $1",
+        )
+        .bind(read["runId"].as_i64().unwrap())
+        .fetch_one(books.database.pool())
+        .await
+        .unwrap();
+        println!(
+            "measured reconciliation: entries={entries} differing={differ} scope={} result={} \
+             run={run:.3}s answered_in={:.3}s",
+            read["scope"],
+            read["result"],
+            answered.as_secs_f64()
+        );
+        assert_eq!(read["scope"], scope, "{read}");
+        assert_eq!(read["merchantDifferenceCount"], differ, "{read}");
+    }
 }

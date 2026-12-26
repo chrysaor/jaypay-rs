@@ -31,9 +31,14 @@ use serde_json::Value;
 use sqlx::{Connection, PgConnection};
 use support::{
     APPROVAL_WAITS_AT_MOST, ASKED_AT_ONCE, Money, NOWHERE, Postgres, TEST_TIMEOUT,
-    WarningsOnFailure, new_request_id, owner_tiers, serve,
+    WarningsOnFailure, asked,
+    ended_process::{
+        Boundary, COMMITS_WITHIN, DATABASE_OF_THE_PROCESS, Paused, Process, once_or_never,
+        replying_as_the_process, serves_until_it_is_killed,
+    },
+    new_request_id, owner_tiers, serve,
 };
-use tokio::time::sleep;
+use tokio::time::{sleep, timeout};
 
 const AN_HOUR: Duration = Duration::from_secs(60 * 60);
 const RECONCILIATION_CONNECTIONS: &str = "SELECT count(*) FROM pg_stat_activity \
@@ -1751,12 +1756,16 @@ impl Lifting {
             .unwrap();
     }
 
-    async fn lift_as(&self, block: i64, key: &str, staff: &str) -> (StatusCode, Value) {
-        let answer = self
-            .client
+    fn lift_asked_of(
+        &self,
+        address: &str,
+        block: i64,
+        key: &str,
+        staff: &str,
+    ) -> reqwest::RequestBuilder {
+        self.client
             .post(format!(
-                "http://{}/ledger/payout-blocks/{block}/lift-by-reconciliation",
-                self.address
+                "http://{address}/ledger/payout-blocks/{block}/lift-by-reconciliation"
             ))
             .header("content-type", "application/json")
             .header("x-jaypay-service", "payment-service")
@@ -1770,6 +1779,11 @@ impl Lifting {
                 })
                 .to_string(),
             )
+    }
+
+    async fn lift_as(&self, block: i64, key: &str, staff: &str) -> (StatusCode, Value) {
+        let answer = self
+            .lift_asked_of(&self.address.to_string(), block, key, staff)
             .send()
             .await
             .unwrap();
@@ -2406,5 +2420,125 @@ async fn a_run_that_passed_keeps_no_scope_that_is_not_clean() {
             refused.is_err(),
             "the scope {scope:?} was kept on a run that passed"
         );
+    }
+}
+
+const PROCESS: &str = "a_ledger_process_that_a_test_ends";
+const A_LIFT_ENDS_WITHIN: Duration = Duration::from_secs(90);
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "started and ended by the test of a ledger process that ends"]
+async fn a_ledger_process_that_a_test_ends() {
+    let database = Database::connect(
+        &asked(DATABASE_OF_THE_PROCESS, String::new()),
+        None,
+        &Metrics::default(),
+    )
+    .await
+    .unwrap();
+    let instance = Arc::new(money_service::reconciliations(
+        &database,
+        &settings(Arc::default()),
+        &Metrics::default(),
+        "ended",
+        2,
+        timing(Duration::from_secs(5)),
+    ));
+    let lifts = serve(replying_as_the_process(payout_ledger_lift_routes(instance))).await;
+    serves_until_it_is_killed(&[lifts]).await;
+}
+
+async fn lifted(lifting: &Lifting, block: i64, before: i64) -> Vec<i64> {
+    vec![
+        sqlx::query_scalar(
+            "SELECT count(*) FROM payout_block WHERE block_id = $1 AND closed_at IS NOT NULL",
+        )
+        .bind(block)
+        .fetch_one(lifting.bare.database.pool())
+        .await
+        .unwrap(),
+        lifting
+            .bare
+            .scalar("SELECT count(*) FROM payout_block_event WHERE kind = 'LIFTED'")
+            .await,
+        lifting.bare.revision().await - before,
+    ]
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_ledger_process_ended_around_a_lift_by_reconciliation_leaves_the_block_closed_once_or_open()
+ {
+    let ends: usize = asked("PAYOUT_PROCESS_ENDS", 1);
+    for nth in 0..ends {
+        let boundary = Boundary::of_the(nth);
+        let (lifting, block) = Lifting::with_a_mismatch_found().await;
+        lifting.sql(BALANCED_AGAIN).await;
+        let before = lifting.bare.revision().await;
+        let postgres = &lifting.bare.postgres;
+        let paused = Paused::on(
+            &postgres.owner().await,
+            &postgres.owner_url,
+            "payout_block",
+            "UPDATE",
+            boundary,
+        )
+        .await;
+        let process = Process::started(PROCESS, &postgres.url, boundary).await;
+        let reply = tokio::spawn(
+            lifting
+                .lift_asked_of(&process.serves[0], block, "lift-1", "lee")
+                .send(),
+        );
+        match paused {
+            Some(paused) => {
+                let session = paused.reached().await;
+                process.killed().await;
+                paused.lifted_until_the_session_is_gone(session).await;
+            }
+            None => {
+                timeout(COMMITS_WITHIN, async {
+                    while once_or_never(&lifted(&lifting, block, before).await) != Ok(true) {
+                        sleep(Duration::from_millis(5)).await;
+                    }
+                })
+                .await
+                .expect("the process did not commit");
+                process.killed().await;
+            }
+        }
+        let reply_lost = reply.await.unwrap().is_err();
+        let after = lifted(&lifting, block, before).await;
+        let sent_again = Instant::now();
+        let (mut again, mut answer) = lifting.lift(block, "lift-1").await;
+        let mut not_ended = 0;
+        while answer["error"] == "PAYOUT_LIFT_NOT_ENDED"
+            && sent_again.elapsed() < A_LIFT_ENDS_WITHIN
+        {
+            not_ended += 1;
+            sleep(Duration::from_millis(100)).await;
+            (again, answer) = lifting.lift(block, "lift-1").await;
+        }
+        let answered_after = sent_again.elapsed();
+        let given_up = answer["error"] == "LEDGER_NOT_READ_FOR_THE_LIFT";
+        if given_up {
+            (again, answer) = lifting.lift(block, "lift-2").await;
+        }
+        let then = lifted(&lifting, block, before).await;
+        println!(
+            "measured end of a process: commit=lift boundary={boundary:?} reply_lost={reply_lost} \
+             after_the_end={after:?} not_ended={not_ended} answered_after={:.3}s given_up={given_up} \
+             lifted_at_last={again} then={then:?}",
+            answered_after.as_secs_f64()
+        );
+        assert!(reply_lost);
+        let kept = once_or_never(&after);
+        match boundary {
+            Boundary::Before => assert_eq!(kept, Ok(false)),
+            Boundary::Committed => assert_eq!(kept, Ok(true)),
+            Boundary::InCommit => assert!(kept.is_ok(), "{kept:?}"),
+        }
+        assert_eq!(again, StatusCode::OK, "{answer}");
+        assert_eq!(once_or_never(&then), Ok(true));
+        assert_eq!(lifting.bare.open_blocks().await, [] as [String; 0]);
     }
 }
