@@ -197,8 +197,14 @@ async fn exercise(ending: Ending) {
     );
     let gate =
         remittance_service::staff_gate(apps.clone(), tiers(), wallet.clone(), &metrics).unwrap();
-    let remroutes =
-        remittance_service::router(rem, remittance_service::AMOUNT_MAX, apps, gate, true);
+    let remroutes = remittance_service::router(
+        rem,
+        remittance_service::AMOUNT_MAX,
+        apps,
+        gate,
+        true,
+        remittance_service::adapter::ledger_findings::LedgerFindings::new(remit.pool().clone()),
+    );
     let public_remit = serve(remroutes.clone()).await;
     let app = proof(remroutes, "remittance-service", "banking-service").await;
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });

@@ -507,6 +507,21 @@ groups:
         expr: max by (namespace) (jaypay_remittance_refunds_refused) > 0
         annotations:
           summary: '{{ $value }} remittances wait for a refund of the sender that money-service refuses. An operator tries them again or closes the refused refund from the review list with the evidence of what was done for the sender'
+      - alert: RemittancesDifferFromTheLedger
+        labels:
+          severity: critical
+          service: remittance-service
+        expr: max by (namespace) (jaypay_remittance_ledger_findings) > 0
+        annotations:
+          summary: '{{ $value }} findings of the passes that check the remittances of remittance-service against the ledger are open and not accepted as they are now, so a remittance differs from what the ledger keeps of it or an entry of a remittance has no remittance, the pass stops and mends nothing, and GET /remittance/ledger-findings lists them with what both sides showed'
+      - alert: RemittancesNotCheckedAgainstTheLedger
+        labels:
+          severity: warning
+          service: remittance-service
+        expr: time() - max by (namespace) (max_over_time(jaypay_remittance_ledger_checked_timestamp_seconds[1h])) > 7200 or absent(jaypay_remittance_ledger_checked_timestamp_seconds)
+        for: 5m
+        annotations:
+          summary: No pass over the remittances of remittance-service and the ledger has ended as PASS or MISMATCH for 2 hours, so nobody knows whether they still agree, and GET /remittance/ledger-passes shows where the last passes stopped
       - alert: PaymentSweepGaveUp
         labels:
           severity: warning

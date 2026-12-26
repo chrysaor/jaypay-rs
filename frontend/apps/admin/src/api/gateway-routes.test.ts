@@ -18,6 +18,7 @@ import * as money from './money'
 import * as parked from './parked'
 import * as paymentLedgerCheck from './paymentLedgerCheck'
 import * as paymentReview from './paymentReview'
+import * as remittanceLedgerCheck from './remittanceLedgerCheck'
 import * as remittanceReview from './remittanceReview'
 import * as settlement from './settlement'
 import * as topUpReview from './topUpReview'
@@ -33,6 +34,21 @@ const ledgerFinding: ledgerCheck.LedgerFinding = {
   firstSeenAt: '2026-12-22T01:00:00.000Z',
   lastSeenAt: '2026-12-22T01:00:00.000Z',
   walletService: 'Credited',
+  ledger: 'NOTHING',
+  lastAction: null,
+}
+
+const remittanceLedgerFinding: remittanceLedgerCheck.RemittanceLedgerFinding = {
+  findingId: 11,
+  namedId: 'r-1',
+  kind: 'MISSING',
+  state: 'OPEN',
+  passesSeen: 1,
+  firstPassId: 1,
+  lastPassId: 1,
+  firstSeenAt: '2026-12-22T01:00:00.000Z',
+  lastSeenAt: '2026-12-22T01:00:00.000Z',
+  remittanceService: 'COMPLETED',
   ledger: 'NOTHING',
   lastAction: null,
 }
@@ -228,6 +244,13 @@ const screenCalls: Record<string, () => Promise<unknown>> = {
     paymentLedgerCheck.acceptPaymentFinding(paymentLedgerFinding, { reasonCode: 'OTHER', reason: 'Checked', reference: 'INC-1' }),
   withdrawPaymentAcceptance: () =>
     paymentLedgerCheck.withdrawPaymentAcceptance(paymentLedgerFinding, { reasonCode: 'OTHER', reason: 'Checked', reference: '' }),
+  findRemittanceLedgerPasses: () => remittanceLedgerCheck.findRemittanceLedgerPasses(null),
+  findRemittanceLedgerFindings: () => remittanceLedgerCheck.findRemittanceLedgerFindings('open', null),
+  findRemittanceFindingActions: () => remittanceLedgerCheck.findRemittanceFindingActions(11, null),
+  acceptRemittanceFinding: () =>
+    remittanceLedgerCheck.acceptRemittanceFinding(remittanceLedgerFinding, { reasonCode: 'OTHER', reason: 'Checked', reference: 'INC-1' }),
+  withdrawRemittanceAcceptance: () =>
+    remittanceLedgerCheck.withdrawRemittanceAcceptance(remittanceLedgerFinding, { reasonCode: 'OTHER', reason: 'Checked', reference: '' }),
   findFlow: () => eventFlow.findFlow('PAYMENT', 'r-1'),
 }
 
@@ -280,7 +303,7 @@ async function screenRequests() {
 
 describe('the admin console routes of the gateway', () => {
   it('lists every API call the screens make', () => {
-    const apiCalls = functionsOf(approval, bankBalance, bankStatement, checkpoint, directTopUp, eventFlow, ledger, ledgerCheck, member, membership, membershipShared, merchant, money, parked, paymentLedgerCheck, paymentReview, remittanceReview, settlement, topUpReview).filter(
+    const apiCalls = functionsOf(approval, bankBalance, bankStatement, checkpoint, directTopUp, eventFlow, ledger, ledgerCheck, member, membership, membershipShared, merchant, money, parked, paymentLedgerCheck, paymentReview, remittanceLedgerCheck, remittanceReview, settlement, topUpReview).filter(
       (name) => !labels.includes(name),
     )
     expect(Object.keys(screenCalls).sort()).toEqual(apiCalls.sort())
@@ -300,7 +323,7 @@ describe('the admin console routes of the gateway', () => {
     expect(unused.map((route) => route.key)).toEqual(routesWithoutAScreenYet)
   })
 
-  it('lets every staff role read, only an operator or an admin change a member or a merchant, act on a review, control the refunds of a merchant, refund a payment, disable the webhook endpoint of a merchant, revoke an API key of a merchant, adjust the ledger, accept a finding of the check of the top-ups or of the payments against the ledger or withdraw that, or approve, refuse or cancel an action on money, only an admin approve as admin, only an operator or an admin approve a candidate of the checkpoint of the bank balance, only an admin take the other steps on it, and nothing of the settlement site', () => {
+  it('lets every staff role read, only an operator or an admin change a member or a merchant, act on a review, control the refunds of a merchant, refund a payment, disable the webhook endpoint of a merchant, revoke an API key of a merchant, adjust the ledger, accept a finding of the check of the top-ups, of the remittances or of the payments against the ledger or withdraw that, or approve, refuse or cancel an action on money, only an admin approve as admin, only an operator or an admin approve a candidate of the checkpoint of the bank balance, only an admin take the other steps on it, and nothing of the settlement site', () => {
     const table = routes()
     expect(table.length).toBeGreaterThan(0)
     expect(table.filter((route) => route.key.includes(' /settlement/'))).toEqual([])
@@ -341,6 +364,8 @@ describe('the admin console routes of the gateway', () => {
       'operator POST /remittance/reviews/[^/]+/close-as-not-paid',
       'operator POST /remittance/reviews/[^/]+/acknowledge-refunded-but-paid',
       'operator POST /remittance/reviews/[^/]+/close-refused-refund',
+      'operator POST /remittance/ledger-findings/[0-9]+/accept',
+      'operator POST /remittance/ledger-findings/[0-9]+/withdraw',
       'operator POST /remittance/approvals/[0-9]+/approve',
       'admin POST /remittance/approvals/[0-9]+/approve-as-admin',
       'operator POST /remittance/approvals/[0-9]+/refuse',

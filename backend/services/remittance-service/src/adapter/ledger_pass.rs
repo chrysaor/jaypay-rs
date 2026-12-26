@@ -19,6 +19,7 @@ use super::{
     ledger::{
         ENTRIES_WALKED_AT_ONCE, Ledger, NotWalked, REMITTANCES_ASKED_AT_ONCE, Walk, can_be_asked,
     },
+    ledger_findings,
     remittance_reads::{Read, as_the_check_reads_it, own_among, read_due, read_left, read_these},
 };
 use crate::domain::ledger_check::{
@@ -371,16 +372,6 @@ const STILL_ALONE: &str = "UPDATE remittance_ledger_finding finding SET \
 
 const CLEAR_ENTRIES_NO_LONGER_ALONE: &str = "UPDATE remittance_ledger_finding SET cleared_pass_id = $1, cleared_at = now() \
      WHERE finding_id = ANY($2) AND cleared_at IS NULL";
-
-const COUNTED: &str = "SELECT count(*) FILTER (WHERE NOT accepted), count(*) FILTER (WHERE accepted) FROM ( \
-     SELECT coalesce(latest.action = 'ACCEPT' \
-         AND latest.remittance_service IS NOT DISTINCT FROM finding.remittance_service \
-         AND latest.ledger IS NOT DISTINCT FROM finding.ledger, false) AS accepted \
-     FROM remittance_ledger_finding finding \
-     LEFT JOIN LATERAL (SELECT taken.action, taken.remittance_service, taken.ledger \
-         FROM remittance_ledger_finding_action taken WHERE taken.finding_id = finding.finding_id \
-         ORDER BY taken.action_id DESC LIMIT 1) latest ON true \
-     WHERE finding.cleared_at IS NULL AND finding.kind <> 'NOT_COMPARED') counted";
 
 const CHECKED_AND_RUNNING: &str = "SELECT floor(coalesce( \
          (SELECT extract(epoch FROM max(ended_at)) FROM remittance_ledger_pass WHERE result IN ('PASS', 'MISMATCH')), \
@@ -1164,13 +1155,13 @@ impl PassGauges {
     }
 
     pub async fn read(&self, pool: &PgPool) -> Result<(), sqlx::Error> {
-        let (open, accepted): (i64, i64) = sqlx::query_as(COUNTED).fetch_one(pool).await?;
+        let counted = ledger_findings::counted(pool).await?;
         let (checked, running_too_long): (i64, i64) = sqlx::query_as(CHECKED_AND_RUNNING)
             .bind(self.too_long.as_secs_f64())
             .fetch_one(pool)
             .await?;
-        self.findings.set(open);
-        self.accepted.set(accepted);
+        self.findings.set(counted.open);
+        self.accepted.set(counted.accepted);
         self.checked.set(checked);
         self.running_too_long.set(running_too_long);
         Ok(())

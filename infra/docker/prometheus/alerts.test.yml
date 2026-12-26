@@ -1558,6 +1558,117 @@ tests:
             exp_annotations:
               summary: 1 remittances wait for a refund of the sender that money-service refuses. An operator tries them again or closes the refused refund from the review list with the evidence of what was done for the sender
 
+  - name: findings of the passes over the remittances and the ledger raise the alert until none is open
+    interval: 1m
+    input_series:
+      - series: 'jaypay_remittance_ledger_findings{instance="remittance-service:9080", job="jaypay", service="remittance-service"}'
+        values: '0x5 2x10 0x5'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: RemittancesDifferFromTheLedger
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: RemittancesDifferFromTheLedger
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              service: remittance-service
+            exp_annotations:
+              summary: 2 findings of the passes that check the remittances of remittance-service against the ledger are open and not accepted as they are now, so a remittance differs from what the ledger keeps of it or an entry of a remittance has no remittance, the pass stops and mends nothing, and GET /remittance/ledger-findings lists them with what both sides showed
+      - eval_time: 18m
+        alertname: RemittancesDifferFromTheLedger
+        exp_alerts: []
+
+  - name: a last whole pass over the remittances and the ledger older than 2 hours raises the alert until a pass ends whole
+    interval: 1m
+    input_series:
+      - series: 'jaypay_remittance_ledger_checked_timestamp_seconds{instance="remittance-service:9080", job="jaypay", service="remittance-service"}'
+        values: '-7100+60x10 -6500x20 1860+60x10'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: RemittancesNotCheckedAgainstTheLedger
+        exp_alerts: []
+      - eval_time: 16m
+        alertname: RemittancesNotCheckedAgainstTheLedger
+        exp_alerts: []
+      - eval_time: 18m
+        alertname: RemittancesNotCheckedAgainstTheLedger
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: remittance-service
+            exp_annotations:
+              summary: No pass over the remittances of remittance-service and the ledger has ended as PASS or MISMATCH for 2 hours, so nobody knows whether they still agree, and GET /remittance/ledger-passes shows where the last passes stopped
+      - eval_time: 33m
+        alertname: RemittancesNotCheckedAgainstTheLedger
+        exp_alerts: []
+
+  - name: a time of the last whole pass that stops moving raises the alert 2 hours later
+    interval: 1m
+    input_series:
+      - series: 'jaypay_remittance_ledger_checked_timestamp_seconds{instance="remittance-service:9080", job="jaypay", service="remittance-service"}'
+        values: '0+60x10 600x135'
+    alert_rule_test:
+      - eval_time: 129m
+        alertname: RemittancesNotCheckedAgainstTheLedger
+        exp_alerts: []
+      - eval_time: 137m
+        alertname: RemittancesNotCheckedAgainstTheLedger
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: remittance-service
+            exp_annotations:
+              summary: No pass over the remittances of remittance-service and the ledger has ended as PASS or MISMATCH for 2 hours, so nobody knows whether they still agree, and GET /remittance/ledger-passes shows where the last passes stopped
+
+  - name: no remittance-service reporting its last whole pass raises the alert after 5 minutes
+    interval: 1m
+    input_series:
+      - series: 'jaypay_remittance_ledger_checked_timestamp_seconds{instance="remittance-service:9080", job="jaypay", service="remittance-service"}'
+        values: '0+60x5 stale'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: RemittancesNotCheckedAgainstTheLedger
+        exp_alerts: []
+      - eval_time: 13m
+        alertname: RemittancesNotCheckedAgainstTheLedger
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: remittance-service
+            exp_annotations:
+              summary: No pass over the remittances of remittance-service and the ledger has ended as PASS or MISMATCH for 2 hours, so nobody knows whether they still agree, and GET /remittance/ledger-passes shows where the last passes stopped
+
+  - name: a remittance-service that never had a pass reports 0 and raises the alert after 5 minutes
+    interval: 1m
+    input_series:
+      - series: 'jaypay_remittance_ledger_checked_timestamp_seconds{instance="remittance-service:9080", job="jaypay", service="remittance-service"}'
+        values: '-1000000x10'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: RemittancesNotCheckedAgainstTheLedger
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: RemittancesNotCheckedAgainstTheLedger
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: remittance-service
+            exp_annotations:
+              summary: No pass over the remittances of remittance-service and the ledger has ended as PASS or MISMATCH for 2 hours, so nobody knows whether they still agree, and GET /remittance/ledger-passes shows where the last passes stopped
+
+  - name: findings of the remittances that were all accepted as they are now raise no alert
+    interval: 1m
+    input_series:
+      - series: 'jaypay_remittance_ledger_findings{instance="remittance-service:9080", job="jaypay", service="remittance-service"}'
+        values: '0x20'
+      - series: 'jaypay_remittance_ledger_findings_accepted{instance="remittance-service:9080", job="jaypay", service="remittance-service"}'
+        values: '0x5 3x15'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: RemittancesDifferFromTheLedger
+        exp_alerts: []
+
   - name: a payment the sweep gave up raises the alert
     interval: 1m
     input_series:
