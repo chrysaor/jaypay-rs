@@ -42,3 +42,22 @@ The [initial objectives](https://github.com/chrysaor/jaypay-rs/issues/788) allow
 | `STOP` | A confirmed financial error takes priority over missing days and remaining budget. For verified observed data, stop exposure and reconcile. A synthetic stop only rehearses the response. |
 
 Only `AVAILABLE` exits successfully. Even this result is a shadow calculation. Read `mode` and `source` before interpreting the counts. If the source is missing, verify the origin of the report immediately before acting on it. The [Dev rehearsal](rollout-dev.md) and [HTTP burn signals](../observability.md#dev-payment-http-error-budget) answer separate questions.
+
+## Rehearse a fixed sample before a canary
+
+Plan each stage separately from the 28-day budget. These examples use the proposed production thresholds in [#788](https://github.com/chrysaor/jaypay-rs/issues/788). They grant no approval. A confirmed financial error always stops the rehearsal, even on the first payment.
+
+Choose one row **before** observing outcomes. Count distinct eligible payments per revision, with one technical decision per payment and the same deadline as above. A failure here is a missing or incorrect technical decision by that deadline. For example, one failure among 3,000 payments meets the observed 99.9% objective but leaves too much uncertainty for the zero-failure plan. Do not switch rows or keep sampling until the result looks favorable.
+
+| Allowed failures | Exact minimum | Planned payments | 1% | 5% | 25% | 50% |
+| --- | --- | --- | --- | --- | --- | --- |
+| 0 | 2995 | 3000 | 30000 | 6000 | 1200 | 900 |
+| 1 | 4742 | 4742 | 47420 | 9484 | 1897 | 949 |
+| 2 | 6294 | 6294 | 62940 | 12588 | 2518 | 1259 |
+| 3 | 7752 | 7752 | 77520 | 15504 | 3101 | 1551 |
+
+The last four columns give **seconds** at a steady 10 eligible payments per second across both revisions. Divide the planned count by the candidate rate, round up and allow at least 900 seconds. The baseline receives the remaining share. At 1%, the zero-failure plan takes 8 hours 20 minutes just for the payment floor. At 100% there is no concurrent baseline. Continue monitoring separately. Never increase exposure to collect samples.
+
+The exact minimum is the smallest sample size for which the [one-sided exact binomial upper limit](https://itl.nist.gov/div898/software/dataplot/refman2/auxillar/exacbino.htm) at 95% confidence is at most 0.1%. Equivalently, at a true failure probability of 0.001 the probability of observing at most the allowed failures is at most 0.05. The planned count also enforces the 3,000-payment floor. Run `make verify STEPS=scripts` to check each boundary and the time estimates.
+
+These estimates assume independent outcomes at a constant failure rate and one fixed assessment per sample. They give no joint guarantee across stages or revisions. Agree on a separate plan for clustered merchants, repeated comparisons and differences from baseline. Allow time for both revisions to reach 10,000 HTTP requests each, for decisions to mature and for reconciliation. Hold if the evidence is incomplete or the approved observation window is too short.
