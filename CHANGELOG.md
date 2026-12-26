@@ -21,6 +21,7 @@ What each release adds and changes, newest first. Every PR into `main` that chan
 
 ### Changed
 
+- The [payment budget report](docs/runbooks/payment-budget.md) now holds observed counts without an explicit target environment and matching daily replica coverage. Synthetic v1 rehearsals still work ([#788](https://github.com/chrysaor/jaypay-rs/issues/788))
 - Each cluster monitors one workload environment. Prometheus retains 3 days in Local, 7 in Dev and 35 in Prod. External bootstrap requires `K8S_ENVIRONMENT`. Follow the [transition procedure](docs/runbooks/observability-isolation.md) before upgrading a shared installation ([#788](https://github.com/chrysaor/jaypay-rs/issues/788))
 - Wallet top-ups claim their request id on the ledger before charging the bank. A conflicting ledger request cannot leave a new charge without a top-up. Operators can still investigate outstanding charges from older versions ([#706](https://github.com/chrysaor/jaypay-rs/issues/706))
 - The admin console, the settlement site, the merchant console, the pages of a member and the demo shop show every time in UTC and name the time zone. Except in the demo shop, a person can choose another zone under Times in, and the browser keeps it. The days of the merchant console start at midnight of that zone, where they started at midnight of the browser ([#785](https://github.com/chrysaor/jaypay-rs/issues/785))
