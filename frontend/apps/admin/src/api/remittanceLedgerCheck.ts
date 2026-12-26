@@ -30,6 +30,17 @@ const findingSchema = z.object({
   lastAction: actionSchema.nullable(),
 })
 
+const lapSchema = z.object({
+  lapId: z.number(),
+  startedAt: z.string(),
+  movedAt: z.string(),
+  endedAt: z.string().nullable(),
+  afterTheLedgerWentBack: z.boolean(),
+  remittancesRead: z.number(),
+  heldBy: z.string().nullable(),
+  givenUpBy: z.string().nullable(),
+})
+
 const passSchema = z.object({
   passId: z.number(),
   phase: z.string(),
@@ -50,6 +61,7 @@ const passSchema = z.object({
   differing: z.number(),
   notCompared: z.number(),
   findings: z.number().nullable(),
+  lap: lapSchema.nullable(),
 })
 
 const waitingSchema = z.object({ remittances: z.number(), oldestListedAt: z.string().nullable() })
@@ -57,6 +69,7 @@ const waitingSchema = z.object({ remittances: z.number(), oldestListedAt: z.stri
 export type RemittanceFindingAction = z.output<typeof actionSchema>
 export type RemittanceLedgerFinding = z.output<typeof findingSchema>
 export type RemittanceLedgerPass = z.output<typeof passSchema>
+export type RemittanceLedgerLap = z.output<typeof lapSchema>
 export type RemittancesWaiting = z.output<typeof waitingSchema>
 export type RemittanceListedState = 'open' | 'accepted' | 'not-compared'
 

@@ -1,9 +1,13 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::Duration,
+};
 
 use serde_json::Value;
-use sqlx::{PgPool, Row as _, postgres::PgRow};
+use sqlx::{FromRow as _, PgPool, Row as _, postgres::PgRow};
 use uuid::Uuid;
 
+use super::ledger_pass::Lap;
 use crate::domain::ledger_check::Row;
 
 macro_rules! as_the_check_reads_it {
@@ -49,6 +53,22 @@ pub const READ_THESE: &str = concat!(
     "SELECT seen.remittance_id AS listed_id, seen.*, to_jsonb(seen) AS as_read FROM (",
     as_the_check_reads_it!(),
     " WHERE remittance.remittance_id = ANY($1)) seen"
+);
+
+pub const READ_BY_THE_LAP: &str = concat!(
+    "SELECT lap.lap_id, lap.remittances_read_to, lap.remittances_until, \
+     (lap.ended_at IS NOT NULL OR now() >= pass.started_at + make_interval(secs => $3) \
+         OR (NOT lap.after_the_ledger_went_back AND now() >= pass.lap_read_since + make_interval(secs => $2))) \
+         AS reads_no_more, old.* \
+     FROM remittance_ledger_pass pass JOIN remittance_ledger_lap lap USING (lap_id) LEFT JOIN LATERAL ( \
+         SELECT seen.remittance_id AS listed_id, seen.*, to_jsonb(seen) AS as_read FROM (",
+    as_the_check_reads_it!(),
+    " WHERE (lap.remittances_read_to IS NULL OR remittance.remittance_id > lap.remittances_read_to) \
+         AND remittance.remittance_id <= lap.remittances_until \
+         AND NOT EXISTS (SELECT 1 FROM remittance_ledger_to_compare listed \
+             WHERE listed.remittance_id = remittance.remittance_id) \
+         ORDER BY remittance.remittance_id LIMIT $4) seen) old ON true \
+     WHERE pass.pass_id = $1 ORDER BY old.listed_id"
 );
 
 pub const OWN_AMONG: &str = "SELECT remittance_id FROM remittance WHERE remittance_id = ANY($1)";
@@ -118,6 +138,41 @@ pub async fn read_left(
         .fetch_all(pool)
         .await?;
     rows.iter().map(read).collect()
+}
+
+pub struct ReadByTheLap {
+    pub lap: Lap,
+    pub reads_no_more: bool,
+    pub remittances: Vec<(Uuid, Option<Read>)>,
+}
+
+pub async fn read_by_the_lap(
+    pool: &PgPool,
+    pass_id: i64,
+    reads_for: Duration,
+    reads_until_the_pass_is: Duration,
+    size: usize,
+) -> Result<ReadByTheLap, sqlx::Error> {
+    let rows = sqlx::query(READ_BY_THE_LAP)
+        .bind(pass_id)
+        .bind(reads_for.as_secs_f64())
+        .bind(reads_until_the_pass_is.as_secs_f64())
+        .bind(at_most(size))
+        .fetch_all(pool)
+        .await?;
+    let first = rows.first().ok_or(sqlx::Error::RowNotFound)?;
+    let (lap, reads_no_more) = (Lap::from_row(first)?, first.try_get("reads_no_more")?);
+    let mut remittances = Vec::new();
+    for row in &rows {
+        if row.try_get::<Option<Uuid>, _>("listed_id")?.is_some() {
+            remittances.push(read(row)?);
+        }
+    }
+    Ok(ReadByTheLap {
+        lap,
+        reads_no_more,
+        remittances,
+    })
 }
 
 pub async fn read_these(pool: &PgPool, ids: &[Uuid]) -> Result<BTreeMap<Uuid, Read>, sqlx::Error> {
