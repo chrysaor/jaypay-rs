@@ -772,3 +772,75 @@ async fn a_refund_holds_no_transaction_while_membership_service_checks_the_payer
     assert_eq!(status, StatusCode::OK, "{recorded}");
     assert_eq!(money.balance_of(&paid.payer).await, 1000);
 }
+
+async fn receivables_report(money: &Money) -> Vec<(String, i64, i64, i64, i64)> {
+    let mut snapshot = money.database.pool().begin().await.unwrap();
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        .execute(&mut *snapshot)
+        .await
+        .unwrap();
+    let rows = sqlx::query_as(include_str!(
+        "../../../../docs/runbooks/merchant-receivables.sql"
+    ))
+    .fetch_all(&mut *snapshot)
+    .await
+    .unwrap();
+    snapshot.commit().await.unwrap();
+    rows
+}
+
+#[tokio::test]
+async fn the_receivables_report_counts_posted_offsets_once_until_the_whole_share_is_offset() {
+    let money = Money::start().await;
+    let first = paid(&money, 10000, 300).await;
+    paid_out(&money, &first, 9700, 300, None).await;
+    assert!(receivables_report(&money).await.is_empty());
+
+    for _ in 0..2 {
+        refund(&money, &first, 1, 4000, 120).await;
+    }
+    assert_eq!(
+        receivables_report(&money).await,
+        [(first.merchant.clone(), 3880, 0, 3880, 0)]
+    );
+
+    let second = another_sale(&money, &first, 1000, 30).await;
+    for _ in 0..2 {
+        paid_out(&money, &second, 970, 30, Some(970)).await;
+    }
+    assert_eq!(
+        receivables_report(&money).await,
+        [(first.merchant.clone(), 3880, 970, 2910, 0)]
+    );
+
+    let third = another_sale(&money, &first, 5000, 150).await;
+    paid_out(&money, &third, 4850, 150, Some(2910)).await;
+    assert_eq!(
+        receivables_report(&money).await,
+        [(first.merchant, 3880, 3880, 0, 0)]
+    );
+}
+
+#[tokio::test]
+async fn the_receivables_report_finds_unexplained_entries_even_when_the_balance_is_zero() {
+    let money = Money::start().await;
+    let merchant = new_member();
+    for (key, amount) in [("refund:11:1", 970_i64), ("payout:12", -970)] {
+        sqlx::query("INSERT INTO ledger_entry (entry_key, recorded_at) VALUES ($1, now())")
+            .bind(key)
+            .execute(money.database.pool())
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO ledger_line (entry_key, account_type, account_owner, amount) VALUES \
+             ($1, 'MERCHANT_RECEIVABLES', $2, $3), ($1, 'MERCHANT_PAYABLES', $2, -$3::bigint)",
+        )
+        .bind(key)
+        .bind(&merchant)
+        .bind(amount)
+        .execute(money.database.pool())
+        .await
+        .unwrap();
+    }
+    assert_eq!(receivables_report(&money).await, [(merchant, 0, 0, 0, 2)]);
+}

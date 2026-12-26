@@ -553,6 +553,44 @@ async fn a_refund_after_the_payout_leaves_the_merchant_owing_its_share_which_the
     assert_eq!(negative_balances(&service).await, json!([]));
 }
 
+async fn receivables_snapshot(service: &Payment) -> Vec<(String, i64, i64, i64, i64)> {
+    let mut transaction = service.database.pool().begin().await.unwrap();
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        .execute(&mut *transaction)
+        .await
+        .unwrap();
+    let rows = sqlx::query_as(include_str!(
+        "../../../../docs/runbooks/merchant-receivables-payment.sql"
+    ))
+    .fetch_all(&mut *transaction)
+    .await
+    .unwrap();
+    transaction.commit().await.unwrap();
+    rows
+}
+
+#[tokio::test]
+async fn a_legacy_payout_attempt_without_a_quote_is_not_available_to_offset_debt() {
+    let service = Payment::start().await;
+    let paid = paid(&service).await;
+    service.settle().await;
+    let changed = sqlx::query(
+        "UPDATE payment SET payment_status = 'PAID', payout_started_at = NULL,
+                payout_owed = NULL, payout_offset = NULL, payout_posted_at = NULL,
+                payout_fee = NULL, payout_quote = 0
+         WHERE payment_id = $1 AND EXISTS (SELECT 1 FROM payout_payment WHERE payment_id = $1)",
+    )
+    .bind(paid.payment_id)
+    .execute(service.database.pool())
+    .await
+    .unwrap();
+    assert_eq!(changed.rows_affected(), 1);
+    assert_eq!(
+        receivables_snapshot(&service).await,
+        [(paid.merchant, 0, 0, 0, 1)]
+    );
+}
+
 #[tokio::test]
 async fn a_merchant_that_owes_more_than_it_is_owed_is_not_paid_until_its_sales_cover_what_it_owes()
 {
@@ -577,6 +615,10 @@ async fn a_merchant_that_owes_more_than_it_is_owed_is_not_paid_until_its_sales_c
         ),
         (&json!(small), &json!("MERCHANT_BALANCE_NEGATIVE")),
         "{unpaid}"
+    );
+    assert_eq!(
+        receivables_snapshot(&service).await,
+        [(paid.merchant.clone(), 9750, 0, 4875, 0)]
     );
     let negative = negative_balances(&service).await;
     assert_eq!(
@@ -609,6 +651,10 @@ async fn a_merchant_that_owes_more_than_it_is_owed_is_not_paid_until_its_sales_c
     assert_eq!(service.status_of(small).await, "SETTLED");
     assert_eq!(service.status_of(large).await, "SETTLED");
     assert_eq!(negative_balances(&service).await, json!([]));
+    assert_eq!(
+        receivables_snapshot(&service).await,
+        [(paid.merchant.clone(), 9750, 9750, 0, 0)]
+    );
     let settled = summary(&service, &paid).await;
     assert_eq!(settled["receivable"], 0, "{settled}");
     sales_add_up(&settled);
@@ -674,6 +720,10 @@ async fn an_open_refund_after_the_payout_holds_every_payout_of_the_merchant() {
     service.settle().await;
 
     assert_eq!(succeeded_transfers(&service), ["9750 SUCCEEDED"]);
+    assert_eq!(
+        receivables_snapshot(&service).await,
+        [(paid.merchant.clone(), 0, 0, 9750, 1)]
+    );
     let (_, unpaid) = service.get("/settlement/unpaid-payments").await;
     assert_eq!(
         (
@@ -2074,6 +2124,10 @@ async fn a_refund_the_ledger_decides_before_a_payout_that_only_started_drops_the
  {
     let service = Payment::start().await;
     let paid = a_payout_that_only_started(&service).await;
+    assert_eq!(
+        receivables_snapshot(&service).await,
+        [(paid.merchant.clone(), 0, 0, 0, 1)]
+    );
 
     let (status, refund) = refunded(
         &paid,
