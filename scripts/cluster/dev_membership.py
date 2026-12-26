@@ -37,6 +37,10 @@ def endpoints(slices):
     for shard in slices:
         require(shard["metadata"]["labels"]["kubernetes.io/service-name"] == SERVICE)
         require(shard["addressType"] == "IPv4" and isinstance(shard["endpoints"], list))
+        ports = shard["ports"]
+        require(isinstance(ports, list) and len(ports) == 2)
+        require(all(type(p["port"]) is int and p["protocol"] == "TCP" for p in ports))
+        require({p["name"]: p["port"] for p in ports} == {"http": 8080, "management": 9080})
         for endpoint in shard["endpoints"]:
             ref, state = endpoint["targetRef"], endpoint["conditions"]
             require(ref["kind"] == "Pod" and ref["namespace"] == "dev")

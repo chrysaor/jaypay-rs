@@ -48,7 +48,8 @@ def capture():
         endpoints.append(dict(targetRef=dict(kind="Pod", **ref), addresses=[ip],
                               conditions=dict(ready=True, serving=True, terminating=False)))
     metadata = dict(namespace="dev", name="payment-svc-a", labels={"kubernetes.io/service-name": SERVICE})
-    shard = dict(metadata=metadata, addressType="IPv4", endpoints=endpoints)
+    ports = [dict(name="http", protocol="TCP", port=8080), dict(name="management", protocol="TCP", port=9080)]
+    shard = dict(metadata=metadata, addressType="IPv4", endpoints=endpoints, ports=ports)
     return dict(expected=expected, observed=observed, context="dev", artifacts=artifacts,
                 pods=history("PodList", pods), slices=history("EndpointSliceList", [shard]),
                 up=matrix("up", addresses), requests=matrix(REQUESTS, addresses))
@@ -64,6 +65,25 @@ class Observer(unittest.TestCase):
             self.assertEqual(observe(self.data, now), "PASS")
             self.assertEqual(self.data, original)
         self.assertEqual(observe(self.data, 1061), "HOLD")
+
+    def test_each_slice_must_publish_the_payment_service_ports(self):
+        slices = self.data["slices"]["listing"]["items"]
+        first = slices[0]
+        second = deepcopy(first)
+        second["metadata"]["name"] = "payment-svc-b"
+        second["endpoints"] = [first["endpoints"].pop()]
+        slices.append(second)
+        second["ports"].reverse()
+        self.assertEqual(observe(self.data, 1001), "PASS")
+        http, management = first["ports"]
+        for ports in ([], [management], [http], [http, http], [http, management, http],
+                      [http | dict(protocol="UDP"), management], [http | dict(port=9080), management],
+                      [http | dict(port=8080.0), management], [http, management | dict(port=8080)]):
+            with self.subTest(ports=ports):
+                second["ports"] = ports
+                self.assertEqual(observe(self.data, 1001), "HOLD")
+        del second["ports"]
+        self.assertEqual(observe(self.data, 1001), "HOLD")
 
     def test_incomplete_or_foreign_capture_holds(self):
         for key in self.data:

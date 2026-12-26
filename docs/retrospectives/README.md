@@ -95,3 +95,4 @@ One file for each bug that was worth learning from, in the format of [the Java v
 | 2026-12-26 | [A lock timeout ended a receivable approval](2026-12-26-a-lock-timeout-ended-a-receivable-approval.md) | [#1030](https://github.com/chrysaor/jaypay-rs/pull/1030) |
 | 2026-12-26 | [The reconciliation of the bank statements stayed stopped after a panic](2026-12-26-the-reconciliation-of-the-bank-statements-stayed-stopped-after-a-panic.md) | [#1038](https://github.com/chrysaor/jaypay-rs/issues/1038) |
 | 2026-12-26 | [An unreadable image report could hide a failed scan](2026-12-26-unreadable-image-scans.md) | [#1021](https://github.com/chrysaor/jaypay-rs/issues/1021) |
+| 2026-12-27 | [A Dev replay passed without the payment port](2026-12-27-missing-payment-port.md) | [#788](https://github.com/chrysaor/jaypay-rs/issues/788) |
