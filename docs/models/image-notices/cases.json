@@ -1,0 +1,8 @@
+[
+  {"case":"claimed_once","module":"Delivery","constants":{"Rule":"Guarded"},"invariants":["OneEffect","NoFalseReceipt"],"expected":"PASS","distinct":794},
+  {"case":"race","module":"Delivery","constants":{"Rule":"StaleRead"},"invariants":["OneEffect"],"expected":"FAIL"},
+  {"case":"retry_silence","module":"Delivery","constants":{"Rule":"BlindRetry"},"invariants":["OneEffect"],"expected":"FAIL"},
+  {"case":"unfenced","module":"Delivery","constants":{"Rule":"LiveOwner"},"invariants":["OneEffect"],"expected":"FAIL"},
+  {"case":"assume_success","module":"Delivery","constants":{"Rule":"AssumeSuccess"},"invariants":["NoFalseReceipt"],"expected":"FAIL"},
+  {"case":"recover_both","module":"Delivery","constants":{"Rule":"Guarded"},"invariants":["NoRecovery"],"expected":"WITNESS"}
+]
