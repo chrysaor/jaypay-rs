@@ -41,6 +41,8 @@ pub const START_A_PASS_AFTER: Duration = Duration::from_secs(15 * 60);
 pub const LOOK_FOR_THE_PASS_EVERY: Duration = Duration::from_secs(60);
 pub const PASS_LEASED_FOR: Duration = Duration::from_secs(5 * 60);
 pub const LEDGER_WAITED_FOR_AT_MOST: Duration = Duration::from_secs(30 * 60);
+pub const READ_AGAIN_FOR: Duration = Duration::from_secs(20 * 60);
+pub const READ_AGAIN_UNTIL_THE_PASS_IS: Duration = Duration::from_secs(55 * 60);
 pub const FINDINGS_LOGGED_AT_ONCE: usize = 20;
 pub const LONGEST_STEP: Duration = Duration::from_secs(
     2 * (POOL_WAIT.as_secs() + STATEMENT.as_secs())
@@ -56,6 +58,8 @@ pub struct PassTiming {
     pub start_after: Duration,
     pub leased_for: Duration,
     pub ledger_waited_for_at_most: Duration,
+    pub reads_again_for: Duration,
+    pub reads_again_until_it_is: Duration,
 }
 
 impl Default for PassTiming {
@@ -65,6 +69,8 @@ impl Default for PassTiming {
             start_after: START_A_PASS_AFTER,
             leased_for: PASS_LEASED_FOR,
             ledger_waited_for_at_most: LEDGER_WAITED_FOR_AT_MOST,
+            reads_again_for: READ_AGAIN_FOR,
+            reads_again_until_it_is: READ_AGAIN_UNTIL_THE_PASS_IS,
         }
     }
 }

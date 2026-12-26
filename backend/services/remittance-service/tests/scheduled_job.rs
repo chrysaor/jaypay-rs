@@ -12,7 +12,7 @@ use remittance_service::adapter::{
 };
 use serde_json::{Value, json};
 use sqlx::PgPool;
-use support::passes::{AMOUNT, AT_ONCE, Stack, Worker, count, counts, moved, ordered};
+use support::passes::{AMOUNT, AT_ONCE, READS_AGAIN, Stack, Worker, count, counts, moved, ordered};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
@@ -366,4 +366,80 @@ async fn a_pass_stopped_in_its_walk_leaves_the_place_and_the_next_pass_walks_the
         stack.open().await,
         [(alone, "ENTRY_WITHOUT_A_REMITTANCE".to_owned())]
     );
+}
+
+#[tokio::test]
+async fn a_pass_stopped_while_it_reads_the_old_ones_again_is_incomplete_and_the_next_pass_goes_on_from_the_place_of_the_lap()
+ {
+    let stack = Stack::start().await;
+    let reading = stack.timed("a", READS_AGAIN);
+    let old = stack.at_rest_long_ago(3, 450).await;
+    let mut pass = stack.reads_the_lap(&reading).await;
+    pass = moved(reading.step(&pass).await.unwrap());
+
+    let pause = paused(&stack, &reading).await;
+    let marked = moved(reading.step(&pass).await.unwrap());
+    let asked = stack.asked();
+    let ended = reading.step(&marked).await.unwrap();
+
+    assert!(matches!(ended, Stepped::Ended(_)), "{ended:?}");
+    assert_eq!(stack.asked(), asked);
+    let stopped = stack.pass().await;
+    stopped_by(&stopped, &pause);
+    assert_eq!(counts(&stopped), [400, 400, 0, 0, 0]);
+    let left = stack.lap().await;
+    assert_eq!(left["remittances_read_to"], json!(old[399].to_string()));
+    assert_eq!(left["remittances_read"], 400);
+    assert_eq!(left["ended_at"], Value::Null);
+    assert_eq!(left["held_by"], Value::Null);
+    assert_eq!(left["given_up_by"], Value::Null);
+    assert_eq!(
+        jobs::look(&stack.pool, &*reading).await.unwrap(),
+        Admitted::Paused
+    );
+    assert_eq!(stack.lap().await, left);
+
+    resumed(&stack, &reading).await.unwrap();
+    let next = stack.ended(&reading).await;
+    assert_eq!(next["result"], "PASS", "{next}");
+    assert_eq!(next["lap_id"], 1);
+    assert_eq!(counts(&next), [50, 50, 0, 0, 0]);
+    let read = stack.lap().await;
+    assert_eq!(read["remittances_read"], 450);
+    assert!(read["ended_at"].is_string(), "{read}");
+    assert_eq!(stack.laps().await, 1);
+}
+
+#[tokio::test]
+async fn a_lap_does_not_ask_whether_the_ledger_lives_once_a_pause_is_kept_while_its_question_fails_and_stays_where_it_is()
+ {
+    let stack = Stack::start().await;
+    let reading = stack.timed("a", READS_AGAIN);
+    let old = stack.at_rest_long_ago(3, 1).await;
+    let pass = stack.reads_the_lap(&reading).await;
+    let reads = &stack.money.reads;
+    reads.fail_for(&[old[0].to_string()]);
+
+    reads.failed.hold_the_next();
+    let stepping = tokio::spawn({
+        let (reading, pass) = (reading.clone(), pass.clone());
+        async move { reading.step(&pass).await }
+    });
+    reads.failed.reached().await;
+    let pause = paused(&stack, &reading).await;
+    let asked = stack.asked();
+    reads.failed.let_through();
+    let stepped = stepping.await.unwrap().unwrap();
+
+    assert_eq!(stack.asked(), asked);
+    assert!(matches!(stepped, Stepped::Ended(_)), "{stepped:?}");
+    stopped_by(&stack.pass().await, &pause);
+    assert_eq!(counts(&stack.pass().await), [0, 0, 0, 0, 0]);
+    let left = stack.lap().await;
+    assert_eq!(left["remittances_read_to"], Value::Null);
+    assert_eq!(left["remittances_read"], 0);
+    assert_eq!(left["held_by"], Value::Null);
+    assert_eq!(left["ended_at"], Value::Null);
+    assert!(stack.open().await.is_empty());
+    assert!(stack.listed().await.is_empty());
 }
