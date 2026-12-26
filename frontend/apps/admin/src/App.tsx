@@ -14,6 +14,7 @@ import { PaymentLedgerCheck } from './screens/PaymentLedgerCheck'
 import { RegionalMoney } from './screens/RegionalMoney'
 import { RemittanceLedgerCheck } from './screens/RemittanceLedgerCheck'
 import { Reviews } from './screens/Reviews'
+import { ScheduledJobs } from './screens/ScheduledJobs'
 import { Settlement } from './screens/Settlement'
 import { TopUpLedgerCheck } from './screens/TopUpLedgerCheck'
 import { Callback, NoRole, SignedOut, SignInAgain, SignInRedirect } from './screens/SignIn'
@@ -28,6 +29,7 @@ const menu = [
   { to: '/top-up-ledger-check', label: 'Top-up ledger check' },
   { to: '/remittance-ledger-check', label: 'Remittance ledger check' },
   { to: '/payment-ledger-check', label: 'Payment ledger check' },
+  { to: '/scheduled-jobs', label: 'Scheduled jobs' },
   { to: '/reviews', label: 'Reviews' },
   { to: '/parked-records', label: 'Parked records' },
   { to: '/approvals', label: 'Approvals' },
@@ -107,6 +109,7 @@ export function App() {
         <Route path="top-up-ledger-check" element={<TopUpLedgerCheck />} />
         <Route path="remittance-ledger-check" element={<RemittanceLedgerCheck />} />
         <Route path="payment-ledger-check" element={<PaymentLedgerCheck />} />
+        <Route path="scheduled-jobs" element={<ScheduledJobs />} />
         <Route path="reviews" element={<Reviews />} />
         <Route path="parked-records" element={<ParkedRecords />} />
         <Route path="approvals" element={<Approvals />} />

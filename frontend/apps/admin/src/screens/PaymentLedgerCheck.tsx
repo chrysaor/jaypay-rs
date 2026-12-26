@@ -159,6 +159,7 @@ function whatAPersonHasToKnow(pass: PaymentLedgerPass) {
       ? [`Entries without a payment or a refund that could not be asked for again, so that their findings stay as they were: ${String(pass.entriesNotAsked)}`]
       : []),
     ...(pass.gaveUp ? ['The ledger answered nothing for too long, so the pass gave up'] : []),
+    ...(pass.stopped ? ['A pause of the check stopped the pass before its end. Scheduled jobs says who paused it and why'] : []),
     ...(pass.entriesWithoutATransactionId ? [entriesNoWalkSees] : []),
     ...(ended && !pass.walked && pass.walkStoppedBy === null ? ['The walk of the journal did not reach its end'] : []),
     ...(ended && pass.notCompared > 0 ? [`Payments that could not be compared: ${String(pass.notCompared)}`] : []),
@@ -203,6 +204,9 @@ function Passes() {
         A pass speaks only for what it read: the new payments and refunds, the new entries of the journal, and what earlier
         passes left open.
       </p>
+      <p className="summary">
+        <Link to="/scheduled-jobs">Scheduled jobs</Link> shows what the check does now, who paused it or asked for a pass, and why.
+      </p>
       <ErrorNotice error={listed.error} />
       {listed.data && passes.length === 0 ? <p className="empty">No pass has run yet.</p> : null}
       {passes.length > 0 ? (
@@ -243,7 +247,12 @@ function Passes() {
                     <div>Refunds: {refundsReadBy(pass)}</div>
                     <div>Entries of the journal: {entriesReadBy(pass)}</div>
                   </td>
-                  <td>{formatDateTime(pass.startedAt)}</td>
+                  <td>
+                    <div>{formatDateTime(pass.startedAt)}</div>
+                    {pass.startedBy === 'STAFF' ? (
+                      <div>{`Asked for by a staff member${pass.askedByChange === null ? '' : `, change ${String(pass.askedByChange)}`}`}</div>
+                    ) : null}
+                  </td>
                   <td>
                     <div>{pass.endedAt === null ? 'Not yet' : formatDateTime(pass.endedAt)}</div>
                     {pass.endedAt === null ? <div>Last moved {formatDateTime(pass.movedAt)}</div> : null}
