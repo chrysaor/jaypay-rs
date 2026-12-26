@@ -42,6 +42,7 @@ fn reconciliation(
         wallets: 90_000,
         merchant_payables: 9_000,
         merchant_receivables: 0,
+        merchant_write_off_expense: 0,
         fee_revenue: 1_000,
         direct_top_up_clearing: direct_top_ups,
         bank_transfer_clearing: bank_transfers,

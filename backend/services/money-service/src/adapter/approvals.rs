@@ -34,6 +34,7 @@ const LONGEST_INCIDENT: usize = 200;
 const MOST_LINES: usize = 20;
 
 pub struct MoneyCarry {
+    pub receivables: super::receivables::Actions,
     pub money: Arc<Money>,
     pub pool: PgPool,
     #[cfg(feature = "failpoints")]
@@ -104,6 +105,15 @@ impl Adjustment {
         })
     }
 
+    pub(super) fn restricted(&self) -> bool {
+        self.lines.iter().any(|line| {
+            matches!(
+                AccountType::named(&line.account_type),
+                Some(AccountType::MerchantReceivables | AccountType::MerchantWriteOffExpense)
+            )
+        })
+    }
+
     pub fn detail(&self) -> Value {
         json!({"lines": self.lines, "incident": self.incident})
     }
@@ -113,11 +123,12 @@ fn ledger_lines(lines: &[AdjustmentLine]) -> Option<Vec<Line>> {
     lines
         .iter()
         .map(|line| {
+            let kind = AccountType::named(&line.account_type)?;
+            if kind == AccountType::MerchantWriteOffExpense {
+                return None;
+            }
             Some(Line {
-                account: Account::new(
-                    AccountType::named(&line.account_type)?,
-                    line.account_owner.trim(),
-                )?,
+                account: Account::new(kind, line.account_owner.trim())?,
                 amount: line.amount,
             })
         })
@@ -214,6 +225,11 @@ async fn adjust_under(
         control_revision,
         link,
     } = corrected;
+    if adjustment.restricted() {
+        return Err(sqlx::Error::Protocol(
+            "merchant receivables require a dedicated review".to_owned(),
+        ));
+    }
     let entry = ledger_lines(&adjustment.lines)
         .and_then(|lines| Entry::adjustment(&key, lines))
         .ok_or_else(|| sqlx::Error::Protocol("an adjustment that does not balance".to_owned()))?;
@@ -764,9 +780,15 @@ impl MoneyCarry {
             .fetch_optional(&mut *transaction)
             .await?;
             if earlier.is_none() {
+                if adjustment.restricted() {
+                    return Ok(CarriedOut::Overtaken("ADJUSTMENT_RESTRICTED".to_owned()));
+                }
                 let control_revision = payout_control::corrected(&mut transaction).await?;
                 if takes_held_money(&mut transaction, &adjustment).await? {
-                    return Ok(false);
+                    return Ok(CarriedOut::NotYet(
+                        "MERCHANT_MONEY_HELD: the adjustment takes what an open hold set aside of what a merchant is owed"
+                            .to_owned(),
+                    ));
                 }
                 adjust(
                     &mut transaction,
@@ -779,14 +801,10 @@ impl MoneyCarry {
             }
             carried_out_in(&mut transaction, request.id, "ADJUSTED").await?;
             transaction.commit().await?;
-            Ok::<_, sqlx::Error>(true)
+            Ok::<_, sqlx::Error>(CarriedOut::Done("ADJUSTED".to_owned()))
         };
         match written.await {
-            Ok(true) => CarriedOut::Done("ADJUSTED".to_owned()),
-            Ok(false) => CarriedOut::NotYet(
-                "MERCHANT_MONEY_HELD: the adjustment takes what an open hold set aside of what a merchant is owed"
-                    .to_owned(),
-            ),
+            Ok(carried) => carried,
             Err(error) => CarriedOut::NotYet(error.to_string()),
         }
     }
@@ -840,6 +858,7 @@ impl CarryOut for MoneyCarry {
             crate::failpoints::APPROVAL_BEFORE_CARRY_OUT
         );
         match request.action.as_str() {
+            "MERCHANT_COLLECTION" | "MERCHANT_WRITE_OFF" => self.receivables.carry(request).await,
             LEDGER_ADJUSTMENT => self.adjust_approved(request).await,
             SETTLE_DIRECT_TOP_UP => self.settle_approved(request).await,
             other => CarriedOut::Overtaken(format!("UNKNOWN_ACTION {other}")),
@@ -857,6 +876,41 @@ impl CarryOut for MoneyCarry {
                     .map(|open| open.is_some())
             }
             _ => Some(true),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn neither_a_new_adjustment_nor_a_saved_approval_can_change_merchant_receivables_or_losses() {
+        for account in ["MERCHANT_RECEIVABLES", "MERCHANT_WRITE_OFF_EXPENSE"] {
+            for amount in [100, -100] {
+                let lines = vec![
+                    AdjustmentLine {
+                        account_type: account.to_owned(),
+                        account_owner: "45".to_owned(),
+                        amount,
+                    },
+                    AdjustmentLine {
+                        account_type: "BANK".to_owned(),
+                        account_owner: String::new(),
+                        amount: -amount,
+                    },
+                ];
+                let saved = json!({"lines": lines, "incident": "refunded after payout"});
+                let asked = Adjustment::read(lines, Some("refund".to_owned()));
+                let stored = Adjustment::of(&saved);
+                for adjustment in [asked, stored] {
+                    if account == "MERCHANT_RECEIVABLES" {
+                        assert!(adjustment.unwrap().restricted());
+                    } else {
+                        assert!(adjustment.is_none());
+                    }
+                }
+            }
         }
     }
 }

@@ -2008,7 +2008,11 @@ async fn payout_control_read(
 }
 
 pub fn staff_routes(staff: Arc<StaffActions>) -> Router {
-    Router::new()
+    let mut routes = Router::new();
+    if staff.approvals.carry.receivables.enabled() {
+        routes = routes.route("/ledger/receivable-requests", post(ask_receivable));
+    }
+    routes
         .route("/ledger/adjustment-requests", post(ask_adjustment))
         .route("/ledger/clearing/direct-top-ups", get(open_direct_top_ups))
         .route("/ledger/open-items", get(open_items))
@@ -2524,6 +2528,87 @@ async fn settle_direct_top_up(
     }
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ReceivableSent {
+    request_id: String,
+    merchant_id: String,
+    amount: i64,
+    action: String,
+    account: Option<String>,
+    transaction_number: Option<i64>,
+    reason_code: String,
+    reason: String,
+    reference: String,
+}
+
+async fn ask_receivable(
+    State(staff): Staff,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    use super::receivables::{Action, Kind, Outcome};
+    let invalid = || {
+        Refused::Rejected(Rejection::new(
+            "INVALID_RECEIVABLE_REQUEST",
+            "Send the request ID, merchant, amount, action and evidence.",
+        ))
+        .answer(uri.path())
+    };
+    let Ok(sent) = body::read::<ReceivableSent>(&headers, &body) else {
+        return invalid();
+    };
+    let (Ok(request_id), Ok(merchant_id)) = (
+        Uuid::parse_str(&sent.request_id),
+        sent.merchant_id.parse::<i64>(),
+    ) else {
+        return invalid();
+    };
+    if merchant_id.to_string() != sent.merchant_id || request_id.to_string() != sent.request_id {
+        return invalid();
+    }
+    let kind = match (sent.action.as_str(), sent.account, sent.transaction_number) {
+        ("WRITE_OFF", None, None) => Kind::WriteOff,
+        ("COLLECTION", Some(account), Some(transaction_number)) => Kind::Collection {
+            account,
+            transaction_number,
+        },
+        _ => return invalid(),
+    };
+    let by = match staff_reason(
+        ReasonSent {
+            reason_code: Sent::As(sent.reason_code),
+            reason: Sent::As(sent.reason),
+            reference: Sent::As(sent.reference),
+        },
+        &headers,
+    ) {
+        Ok(by) => by,
+        Err(refusal) => return *refusal,
+    };
+    let action = Action {
+        request_id,
+        merchant_id,
+        amount: sent.amount,
+        kind,
+    };
+    match staff.approvals.carry.receivables.ask(&action, &by).await {
+        Ok(Outcome::Waiting(id)) => match staff.approvals.book.find(id).await {
+            Ok(Some(approval)) => waiting_answer(&approval),
+            _ => default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path()),
+        },
+        Ok(Outcome::Posted(key)) => Json(json!({"entryKey":key})).into_response(),
+        Ok(Outcome::Conflict | Outcome::Held) => Refused::Conflict(Rejection::new(
+            "RECEIVABLE_REVIEW_REQUIRED",
+            "Review the evidence and remaining receivable.",
+        ))
+        .answer(uri.path()),
+        Ok(Outcome::Disabled) => StatusCode::NOT_FOUND.into_response(),
+        Err(_) => default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path()),
+    }
+}
+
 async fn ask_adjustment(
     State(staff): Staff,
     uri: Uri,
@@ -2605,6 +2690,7 @@ async fn adjustment_asked(
             "This requestId was sent with another adjustment or by another staff member. Send the first one again, or a new requestId for a new adjustment.",
         ))
         .answer(path),
+        Ok(Answer::Restricted) => invalid_adjustment("Merchant receivables require a dedicated review.").answer(path),
         Ok(Answer::Held) => Refused::Conflict(Rejection::new(
             MERCHANT_MONEY_HELD,
             "The adjustment takes what an open hold set aside of what the merchant is owed, so it was not recorded.",
@@ -4227,6 +4313,7 @@ struct ReconciliationDetail {
     mismatched_wallets: Vec<MismatchDetail>,
     recharge_suspense: ClearingDetail,
     merchant_receivables: i64,
+    merchant_write_off_expense: i64,
     paid_ahead_of_bank: i64,
     adjustments: i64,
     bank_claims: i64,
@@ -4321,6 +4408,7 @@ impl From<OnDemand> for ReconciliationDetail {
             wallets: reconciliation.wallets,
             merchant_payables: reconciliation.merchant_payables,
             merchant_receivables: reconciliation.merchant_receivables,
+            merchant_write_off_expense: reconciliation.merchant_write_off_expense,
             fee_revenue: reconciliation.fee_revenue,
             direct_top_up_clearing: reconciliation.direct_top_up_clearing.into(),
             bank_transfer_clearing: reconciliation.bank_transfer_clearing.into(),

@@ -178,6 +178,7 @@ export const ledgerAccounts = {
   WALLET: { label: 'Wallet', owner: 'Member number' },
   MERCHANT_PAYABLES: { label: 'Merchant payables', owner: 'Merchant number' },
   MERCHANT_RECEIVABLES: { label: 'Merchant receivables', owner: 'Merchant number' },
+  MERCHANT_WRITE_OFF_EXPENSE: { label: 'Merchant write-off expense', owner: 'Merchant number' },
   FEE_REVENUE: { label: 'Fee revenue', owner: null },
   BANK: { label: 'Bank', owner: null },
   DIRECT_TOP_UP_CLEARING: { label: 'Direct top-ups not yet seen at the bank', owner: 'Entry key' },
@@ -186,6 +187,10 @@ export const ledgerAccounts = {
   PAID_AHEAD_OF_BANK: { label: 'Paid ahead of the bank', owner: 'Request id' },
   ADJUSTMENTS: { label: 'Adjustments', owner: null },
 } as const
+
+export const adjustmentAccounts = Object.entries(ledgerAccounts).filter(
+  ([type]) => type !== 'MERCHANT_RECEIVABLES' && type !== 'MERCHANT_WRITE_OFF_EXPENSE',
+)
 
 export type LedgerAccount = keyof typeof ledgerAccounts
 

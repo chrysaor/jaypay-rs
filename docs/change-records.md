@@ -90,6 +90,7 @@ A member who reads its own history through the customer site gets every row with
 | money-service | `POST /ledger/transfers/confirm` | Exempt | Moves money. The ledger keeps each transfer with its request id |
 | money-service | `POST /ledger/refund-decisions` | Exempt | Moves money. The ledger keeps each refund with its request id and the side it decided, and only payment-service calls it |
 | money-service | `POST /ledger/refunds/void` | Exempt | Makes a refund void. `ledger_command` keeps the void with the refund and the service. payment-service records in `review_action` who closes the refund, before it asks for the void |
+| money-service | `POST /ledger/receivable-requests` | Exempt | Isolated rehearsal only. `merchant_receivable_request` links the action to its requester, evidence and reason in `approval_request`. The decisions are in `approval_decision` and `merchant_receivable_posting` links the approved request to its journal entry. |
 | money-service | `POST /ledger/adjustment-requests` | Exempt | Moves money. `ledger_adjustment_request` keeps each request with the staff member, its approval and a digest of its body, `ledger_adjustment` keeps the adjustment with the reason and the reference, and `approval_decision` keeps every decision on it |
 | money-service | `POST /ledger/payment-records` | Exempt | Reads the records of the debits of payments and changes nothing |
 | money-service | `POST /ledger/refund-records` | Exempt | Reads the records of the refunds of payments and changes nothing |

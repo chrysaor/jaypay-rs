@@ -595,6 +595,10 @@ pub fn approvals(
     Arc::new(Approvals {
         book: ApprovalBook::new(money.store().pool().clone()),
         carry: Arc::new(MoneyCarry {
+            receivables: adapter::receivables::Actions::disabled(
+                money.store().pool().clone(),
+                settings.tiers,
+            ),
             pool: money.store().pool().clone(),
             money,
             #[cfg(feature = "failpoints")]

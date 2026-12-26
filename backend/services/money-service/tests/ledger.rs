@@ -1136,7 +1136,7 @@ async fn the_reconciliation_answers_its_fields_in_one_order() {
 
     assert_eq!(
         figures,
-        r#"{"bank":0,"wallets":0,"merchantPayables":0,"feeRevenue":0,"directTopUpClearing":{"balance":0,"items":0,"oldestItemAgeSeconds":null},"bankTransferClearing":{"balance":0,"items":0,"oldestItemAgeSeconds":null},"walletBalances":0,"difference":0,"unbalancedEntries":0,"mismatchedWalletCount":0,"mismatchedWallets":[],"rechargeSuspense":{"balance":0,"items":0,"oldestItemAgeSeconds":null},"merchantReceivables":0,"paidAheadOfBank":0,"adjustments":0,"bankClaims":0,"bankClaimsDifference":0,"mismatchedAccountBalanceCount":0,"mismatchedAccountBalances":[],"mismatchedReservedCount":0,"mismatchedReserved":[]"#
+        r#"{"bank":0,"wallets":0,"merchantPayables":0,"feeRevenue":0,"directTopUpClearing":{"balance":0,"items":0,"oldestItemAgeSeconds":null},"bankTransferClearing":{"balance":0,"items":0,"oldestItemAgeSeconds":null},"walletBalances":0,"difference":0,"unbalancedEntries":0,"mismatchedWalletCount":0,"mismatchedWallets":[],"rechargeSuspense":{"balance":0,"items":0,"oldestItemAgeSeconds":null},"merchantReceivables":0,"merchantWriteOffExpense":0,"paidAheadOfBank":0,"adjustments":0,"bankClaims":0,"bankClaimsDifference":0,"mismatchedAccountBalanceCount":0,"mismatchedAccountBalances":[],"mismatchedReservedCount":0,"mismatchedReserved":[]"#
     );
     assert!(run_id.parse::<i64>().unwrap() > 0, "{response}");
     assert!(
