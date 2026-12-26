@@ -36,6 +36,8 @@ const INSERT_ONLY: &[&str] = &[
     "ledger_reconciliation_merchant_difference",
     "ledger_reconciliation_total",
     "ledger_top_up_opened",
+    "merchant_receivable_posting",
+    "merchant_receivable_request",
     "outlast_event",
     "payment_refund",
     "payout_block_event",
@@ -92,7 +94,11 @@ const DELETED_FROM: &[&str] = &[
     "refund_line_unproven",
 ];
 
-const READ_ONLY: &[&str] = &["_sqlx_migrations", "bank_balance_checkpoint_activation"];
+const READ_ONLY: &[&str] = &[
+    "_sqlx_migrations",
+    "bank_balance_checkpoint_activation",
+    "merchant_receivable_check",
+];
 
 const COLUMNS: &[(&str, &str, &[&str])] = &[
     ("ledger_entry", "INSERT", &["entry_key", "recorded_at"]),
