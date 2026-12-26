@@ -68,6 +68,14 @@ class LocalClusterTest(unittest.TestCase):
         self.assertEqual(len(kubectl.commands), 1)
         started.assert_not_called()
 
+    def test_a_start_that_fails_after_a_port_was_forwarded_leaves_no_forward_behind(self):
+        found, _ = cluster("https://127.0.0.1:52341", {"get service --output": "service/envoy-local-gateway\n", '@.name=="web"': "8090"})
+        with mock.patch.object(local_cluster, "Forward") as forward, self.assertRaises(base.ConfigError):
+            forward.return_value.port = 8090
+            found.__enter__()
+        forward.assert_called_once()
+        forward.return_value.stop.assert_called_once_with()
+
     def test_the_load_ends_with_the_refusal_and_signs_nobody_up(self):
         kubectl = FakeKubectl(ELSEWHERE)
         said = io.StringIO()

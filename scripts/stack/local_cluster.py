@@ -261,6 +261,14 @@ class Cluster:
 
     def __enter__(self):
         self.confirm()
+        try:
+            self.open()
+        except BaseException:
+            self.__exit__()
+            raise
+        return self
+
+    def open(self):
         args = self.args
         selector = f"gateway.envoyproxy.io/owning-gateway-namespace={self.namespace},gateway.envoyproxy.io/owning-gateway-name=gateway"
         gateway = self.kubectl("--namespace", GATEWAYS, "get", "service", "--output", "name", "--selector", selector).split()
@@ -274,7 +282,6 @@ class Cluster:
             setattr(args, site, f"http://localhost:{port}")
         args.prometheus = f"http://127.0.0.1:{self.forward(self.platform, 'service/prometheus', ':9090')}"
         self.money = f"http://127.0.0.1:{self.forward(self.namespace, 'service/money-service', ':8080')}"
-        return self
 
     def __exit__(self, *_):
         for forward in self.forwards:
