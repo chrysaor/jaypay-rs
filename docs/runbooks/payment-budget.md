@@ -11,6 +11,29 @@ Use the exact fields below. Supply one UTF-8 JSON object of at most 64 KiB. Set 
 - Count confirmed duplicate debits, unbalanced entries and unexplained discrepancies in `financial_errors`. Set `complete` only after the deadline has elapsed and all sources are accounted for. Set `reconciled` only after checking bank and ledger outcomes. A day with no traffic still needs an explicit, verified row.
 - Use nonnegative integer counts below 2^63. Do not infer logical payments from HTTP response counters, sampled traces or terminal steps alone. Local and Dev retain fewer than 28 days. Even with the [35-day Prod setting](observability-isolation.md), confirm continuity, per-replica coverage and reconciliation against the payment records before counting a day.
 
+## Check observed coverage
+
+Select the expected environment independently of the input. For example, run `PAYMENT_BUDGET_ENVIRONMENT=prod make payment-budget < counts.json` for Prod. The supported values are `local`, `dev` and `prod`. A successful Dev report describes Dev only.
+
+Use `payment-28d-v2` with `source` set to `observed`. Include the following fields on **each** of the 28 days, alongside the counts and flags above.
+
+```json
+{
+  "environment": "prod",
+  "source": "observed",
+  "expected": {"pod-a": [0, 86400], "pod-b": [0, 40000], "pod-c": [39000, 86400]},
+  "covered": {"pod-a": [0, 86400], "pod-b": [0, 40000], "pod-c": [39000, 86400]}
+}
+```
+
+Use the Pod UID as the key. The example shortens the IDs. Record seconds from the start of the UTC day, including the first second and excluding the end. Clip a lifetime at midnight. The example has an overlap during replacement.
+
+- Build `expected` from an independent inventory of payment replicas that could receive requests. Build `covered` from independently verified, continuous observation of each replica. Never infer continuity from the first and last samples alone.
+- Require an exact match for each replica, even when another replica covers the whole day. If the union has a gap, a UID is missing or a day belongs to another environment, hold the report. Use a verified empty payment count for quiet days.
+- This format allows one continuous interval per UID per day. If a restart splits coverage, the evidence is too large or an interval cannot be verified, set `complete` to false and investigate. Never fill a gap or discard a replica to make the report fit.
+
+An observed v1 report lacks this evidence and returns `HOLD`. Rebuild it from its sources. Keep the expected environment unset for synthetic v1 rehearsals. The command checks the supplied records offline. It cannot authenticate their origin, identify a release or authorize traffic.
+
 ## Try a synthetic window
 
 ```sh
