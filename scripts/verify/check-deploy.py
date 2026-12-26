@@ -184,11 +184,13 @@ def compare_security(name, service, pod):
         problems.append(f"{name}: deploy/envs/local does not drop every capability")
     if bool(context.get("readOnlyRootFilesystem")) != bool(service.get("read_only")):
         problems.append(f"{name}: readOnlyRootFilesystem is {bool(context.get('readOnlyRootFilesystem'))} in deploy/envs/local, read_only is {bool(service.get('read_only'))} in compose.yaml")
-    empty_dirs = {volume["name"] for volume in pod.get("volumes") or [] if "emptyDir" in volume and volume["emptyDir"].get("medium") != "Memory"}
+    empty_dirs = {volume["name"] for volume in pod.get("volumes") or [] if "emptyDir" in volume}
     scratch = {mount["mountPath"] for mount in container.get("volumeMounts") or [] if mount["name"] in empty_dirs}
     tmpfs = {entry.split(":", 1)[0] for entry in service.get("tmpfs") or []}
     if reads_docker_logs(service):
         tmpfs |= kept_paths(service)
+    if service.get("shm_size"):
+        tmpfs.add("/dev/shm")
     if scratch != tmpfs:
         problems.append(f"{name}: deploy/envs/local mounts emptyDir volumes at {sorted(scratch)}, compose.yaml tmpfs at {sorted(tmpfs)}")
     return problems
