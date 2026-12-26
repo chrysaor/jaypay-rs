@@ -1,22 +1,17 @@
-import { ServerError } from "@jaypay/api/client";
-import { CursorPager } from "@jaypay/ui/CursorPager";
-import { ErrorNotice } from "@jaypay/ui/ErrorNotice";
-import { useEvidence } from "@jaypay/ui/evidence";
-import { EvidenceFields } from "@jaypay/ui/EvidenceFields";
-import { formatDateTime } from "@jaypay/ui/format";
-import { StatusBadge } from "@jaypay/ui/StatusBadge";
-import type { Tone } from "@jaypay/ui/tones";
-import { useTrail } from "@jaypay/ui/trail";
-import { wordsOf } from "@jaypay/ui/words";
-import {
-  keepPreviousData,
-  useMutation,
-  useQuery,
-  useQueryClient,
-} from "@tanstack/react-query";
-import { useState } from "react";
-import { Link } from "react-router";
-import { reasonCodes, type ReasonCode } from "../api/remittanceReview";
+import { ServerError } from '@jaypay/api/client'
+import { CursorPager } from '@jaypay/ui/CursorPager'
+import { ErrorNotice } from '@jaypay/ui/ErrorNotice'
+import { useEvidence } from '@jaypay/ui/evidence'
+import { EvidenceFields } from '@jaypay/ui/EvidenceFields'
+import { formatDateTime } from '@jaypay/ui/format'
+import { StatusBadge } from '@jaypay/ui/StatusBadge'
+import type { Tone } from '@jaypay/ui/tones'
+import { useTrail } from '@jaypay/ui/trail'
+import { wordsOf } from '@jaypay/ui/words'
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useState } from 'react'
+import { Link } from 'react-router'
+import { reasonCodes, type ReasonCode } from '../api/remittanceReview'
 import {
   findJobChanges,
   findJobs,
@@ -29,294 +24,233 @@ import {
   type JobChanged,
   type JobPlace,
   type ScheduledJob,
-} from "../api/scheduledJobs";
-import { useAccess } from "../permissions";
+} from '../api/scheduledJobs'
+import { useAccess } from '../permissions'
 
-const key = "scheduled-jobs";
-const readEvery = 15_000;
+const key = 'scheduled-jobs'
+const readEvery = 15_000
 
 type Known = {
-  title: string;
-  subject: string;
-  passes: string | null;
-  job: string;
-  again: string;
-  whenStalled: string;
-  startsARun: string;
-  beforeARun: string | null;
-  beforeAPause: readonly string[];
-};
+  title: string
+  subject: string
+  passes: string | null
+  job: string
+  again: string
+  startsARun: string
+  beforeARun: string | null
+  whenStalled: string
+  beforeAPause: readonly string[]
+}
 
-function checkOf(
-  title: string,
-  subject: string,
-  compared: string,
-  passes: string | null,
-): Known {
+function checkOf(title: string, subject: string, compared: string, passes: string | null): Known {
   return {
     title,
     subject,
     passes,
-    job: "the check",
-    again: "compare",
-    whenStalled:
-      "A pass that waits for the ledger reads the same: read the passes of this check and the log of its worker.",
-    startsARun: "The next look of a worker starts it, a minute later at most",
+    job: 'the check',
+    again: 'compare',
+    startsARun: 'The next look of a worker starts it, a minute later at most',
     beforeARun: null,
+    whenStalled: 'A pass that waits for the ledger reads the same: read the passes of this check and the log of its worker.',
     beforeAPause: [
       `While the check is paused, nothing compares ${compared} with the ledger, so a difference stays unseen until a pass runs again.`,
-      "After two hours without a pass that ended, the alert of this check fires, and the pause does not silence it. Name the pause in the incident.",
-      "The pause holds no payout to a merchant, no top-up and no payment back. It stops this check and nothing else.",
-      "A pass the pause stopped does not come back with the resume. The next pass goes on from where it got to.",
+      'After two hours without a pass that ended, the alert of this check fires, and the pause does not silence it. Name the pause in the incident.',
+      'The pause holds no payout to a merchant, no top-up and no payment back. It stops this check and nothing else.',
+      'A pass the pause stopped does not come back with the resume. The next pass goes on from where it got to.',
     ],
-  };
+  }
 }
 
 const known: Record<string, Known> = {
-  "check-top-ups-against-the-ledger": checkOf(
-    "Check of the top-ups against the ledger",
-    "the check of the top-ups",
-    "the top-ups",
-    "/top-up-ledger-check",
+  'check-top-ups-against-the-ledger': checkOf('Check of the top-ups against the ledger', 'the check of the top-ups', 'the top-ups', '/top-up-ledger-check'),
+  'check-remittances-against-the-ledger': checkOf(
+    'Check of the remittances against the ledger',
+    'the check of the remittances',
+    'the remittances',
+    '/remittance-ledger-check',
   ),
-  "check-remittances-against-the-ledger": checkOf(
-    "Check of the remittances against the ledger",
-    "the check of the remittances",
-    "the remittances",
-    "/remittance-ledger-check",
+  'check-payments-against-the-ledger': checkOf(
+    'Check of the payments against the ledger',
+    'the check of the payments',
+    'the payments and the refunds',
+    '/payment-ledger-check',
   ),
-  "check-payments-against-the-ledger": checkOf(
-    "Check of the payments against the ledger",
-    "the check of the payments",
-    "the payments and the refunds",
-    "/payment-ledger-check",
-  ),
-  "forget-handled-recharges": {
-    title: "Deletion of the old records of counted top-ups",
-    subject: "the deletion of the old records of counted top-ups",
+  'forget-handled-recharges': {
+    title: 'Deletion of the old records of counted top-ups',
+    subject: 'the deletion of the old records of counted top-ups',
     passes: null,
-    job: "the job",
-    again: "delete",
-    startsARun:
-      "The next wake of its CronJob starts it, up to an hour later, or the service within a minute where it starts the job itself",
+    job: 'the job',
+    again: 'delete',
+    startsARun: 'The next wake of its CronJob starts it, up to an hour later, or the service within a minute where it starts the job itself',
     beforeARun:
-      "In a cluster the CronJob of this job starts the run at its next wake, minute 5 of the next hour at the latest, so up to an hour from now. Where the service starts the job itself, as in Compose, it begins within a minute.",
-    whenStalled:
-      "The next start of the job takes it up: read the log of the last pod of its CronJob, or of the service where no CronJob runs.",
+      'In a cluster the CronJob of this job starts the run at its next wake, minute 5 of the next hour at the latest, so up to an hour from now. Where the service starts the job itself, as in Compose, it begins within a minute.',
+    whenStalled: 'The next start of the job takes it up: read the log of the last pod of its CronJob, or of the service where no CronJob runs.',
     beforeAPause: [
-      "While the deletion is paused, the records that say which top-ups were counted stay past their 30 days, and the table grows. No total changes.",
-      "No alert fires for a deletion that is paused. This page shows the pause until it ends.",
-      "The pause holds no payout to a merchant, no top-up and no payment back. It stops this deletion and nothing else.",
-      "A pass the pause stopped does not come back with the resume. The pass of the next hour deletes what it left.",
+      'While the deletion is paused, the records that say which top-ups were counted stay past their 30 days, and the table grows. No total changes.',
+      'No alert fires for a deletion that is paused. This page shows the pause until it ends.',
+      'The pause holds no payout to a merchant, no top-up and no payment back. It stops this deletion and nothing else.',
+      'A pass the pause stopped does not come back with the resume. The pass of the next hour deletes what it left.',
     ],
   },
-};
+}
 
 function knownOf(name: string): Known {
-  return known[name] ?? checkOf(name, `the job ${name}`, "its records", null);
+  return known[name] ?? checkOf(name, `the job ${name}`, 'its records', null)
 }
 
 const states: Record<string, { label: string; tone: Tone }> = {
-  PAUSED: { label: "Paused", tone: "warn" },
-  STOPPING: { label: "Stopping", tone: "warn" },
-  RUNNING: { label: "Running", tone: "ok" },
-  WAITING: { label: "Between two turns", tone: "ok" },
-  STALLED: { label: "Not moving", tone: "danger" },
-  RUN_ASKED: { label: "Run asked for", tone: "ok" },
-  IDLE: { label: "Waits for its slot", tone: "off" },
-};
+  PAUSED: { label: 'Paused', tone: 'warn' },
+  STOPPING: { label: 'Stopping', tone: 'warn' },
+  RUNNING: { label: 'Running', tone: 'ok' },
+  WAITING: { label: 'Between two turns', tone: 'ok' },
+  STALLED: { label: 'Not moving', tone: 'danger' },
+  RUN_ASKED: { label: 'Run asked for', tone: 'ok' },
+  IDLE: { label: 'Waits for its slot', tone: 'off' },
+}
 
 function scheduleOf(job: ScheduledJob) {
-  if (job.periodSeconds === 3600 && job.offsetSeconds % 60 === 0)
-    return `every hour at minute ${String(job.offsetSeconds / 60)}`;
-  return `every ${String(job.periodSeconds)} seconds, ${String(job.offsetSeconds)} seconds into each`;
+  if (job.periodSeconds === 3600 && job.offsetSeconds % 60 === 0) return `every hour at minute ${String(job.offsetSeconds / 60)}`
+  return `every ${String(job.periodSeconds)} seconds, ${String(job.offsetSeconds)} seconds into each`
 }
 
 function whyOf(change: JobChange) {
-  const reference =
-    change.reference === null ? "" : `, reference ${change.reference}`;
-  return `${wordsOf(reasonCodes, change.reasonCode)}: ${change.reason}${reference}`;
+  const reference = change.reference === null ? '' : `, reference ${change.reference}`
+  return `${wordsOf(reasonCodes, change.reasonCode)}: ${change.reason}${reference}`
 }
 
 function whoOf(change: JobChange) {
-  return change.staff ?? "A staff member who is not named";
+  return change.staff ?? 'A staff member who is not named'
 }
 
 function saidOf(job: ScheduledJob, state: string) {
-  const { openRun: run, paused, runAsked } = job;
+  const { openRun: run, paused, runAsked } = job
   const pass =
-    run === null
-      ? ""
-      : `Pass ${String(run.runId)}, started ${formatDateTime(run.startedAt)} by ${run.startedBy === "STAFF" ? "a staff member" : "the timer"},`;
+    run === null ? '' : `Pass ${String(run.runId)}, started ${formatDateTime(run.startedAt)} by ${run.startedBy === 'STAFF' ? 'a staff member' : 'the timer'},`
   switch (state) {
-    case "IDLE":
-      return `The next pass starts in the slot that begins ${formatDateTime(job.nextSlotAt)}.`;
-    case "RUN_ASKED":
+    case 'IDLE':
+      return `The next pass starts in the slot that begins ${formatDateTime(job.nextSlotAt)}.`
+    case 'RUN_ASKED':
       return runAsked === null
         ? null
-        : `${whoOf(runAsked)} asked for a pass ${formatDateTime(runAsked.changedAt)}: ${whyOf(runAsked)}. ${knownOf(job.name).startsARun}.`;
-    case "RUNNING":
+        : `${whoOf(runAsked)} asked for a pass ${formatDateTime(runAsked.changedAt)}: ${whyOf(runAsked)}. ${knownOf(job.name).startsARun}.`
+    case 'RUNNING':
+      return run === null ? null : `${pass} runs. ${run.leasedBy ?? 'An instance'} holds it until ${formatDateTime(run.leasedUntil)}.`
+    case 'WAITING':
+      return run === null ? null : `${pass} is open and no instance holds it now, as between two turns. It last moved ${formatDateTime(run.movedAt)}.`
+    case 'STALLED':
       return run === null
         ? null
-        : `${pass} runs. ${run.leasedBy ?? "An instance"} holds it until ${formatDateTime(run.leasedUntil)}.`;
-    case "WAITING":
+        : `${pass} has not moved since ${formatDateTime(run.movedAt)}. ${knownOf(job.name).whenStalled}`
+    case 'STOPPING':
       return run === null
         ? null
-        : `${pass} is open and no instance holds it now, as between two turns. It last moved ${formatDateTime(run.movedAt)}.`;
-    case "STALLED":
-      return run === null
-        ? null
-        : `${pass} has not moved since ${formatDateTime(run.movedAt)}. ${knownOf(job.name).whenStalled}`;
-    case "STOPPING":
-      return run === null
-        ? null
-        : `${pass} was asked to stop. It ends as not complete after the step it is in.${paused === null ? " No run can be asked for before it ended." : ""}`;
-    case "PAUSED":
+        : `${pass} was asked to stop. It ends as not complete after the step it is in.${paused === null ? ' No run can be asked for before it ended.' : ''}`
+    case 'PAUSED':
       return paused === null
         ? null
-        : `Paused until ${formatDateTime(paused.pausedUntil)} by ${paused.staff ?? "a staff member who is not named"}, ${formatDateTime(paused.changedAt)}: ${whyOf(paused)}. No pass starts before then, and the pause ends by itself.`;
+        : `Paused until ${formatDateTime(paused.pausedUntil)} by ${paused.staff ?? 'a staff member who is not named'}, ${formatDateTime(paused.changedAt)}: ${whyOf(paused)}. No pass starts before then, and the pause ends by itself.`
     default:
-      return null;
+      return null
   }
 }
 
-type Action = "PAUSE" | "RESUME" | "RUN_NOW";
+type Action = 'PAUSE' | 'RESUME' | 'RUN_NOW'
 
-type Sent = JobAsk & { until?: string };
+type Sent = JobAsk & { until?: string }
 
-const acts: Record<
-  Action,
-  {
-    button: string;
-    noun: string;
-    send: string;
-    sends: (place: JobPlace, name: string, sent: Sent) => Promise<JobChanged>;
-  }
-> = {
+const acts: Record<Action, { button: string; noun: string; send: string; sends: (place: JobPlace, name: string, sent: Sent) => Promise<JobChanged> }> = {
   PAUSE: {
-    button: "Pause",
-    noun: "the pause",
-    send: "Send the pause",
-    sends: (place, name, sent) =>
-      pauseJob(place, name, { ...sent, until: sent.until ?? "" }),
+    button: 'Pause',
+    noun: 'the pause',
+    send: 'Send the pause',
+    sends: (place, name, sent) => pauseJob(place, name, { ...sent, until: sent.until ?? '' }),
   },
-  RESUME: {
-    button: "Resume",
-    noun: "the resume",
-    send: "Send the resume",
-    sends: resumeJob,
-  },
-  RUN_NOW: {
-    button: "Run now",
-    noun: "the run",
-    send: "Ask for the run",
-    sends: runJobNow,
-  },
-};
+  RESUME: { button: 'Resume', noun: 'the resume', send: 'Send the resume', sends: resumeJob },
+  RUN_NOW: { button: 'Run now', noun: 'the run', send: 'Ask for the run', sends: runJobNow },
+}
 
-function doneOf(
-  action: Action,
-  { subject, job, again, startsARun }: Known,
-  { change }: JobChanged,
-) {
-  const as = `as change ${String(change.changeId)}`;
-  const now = `What ${job} does now is shown above.`;
+function doneOf(action: Action, { subject, job, again, startsARun }: Known, { change }: JobChanged) {
+  const as = `as change ${String(change.changeId)}`
+  const now = `What ${job} does now is shown above.`
   switch (action) {
-    case "PAUSE":
+    case 'PAUSE':
       return `The server kept the pause of ${subject} until ${formatDateTime(change.pausedUntil)} ${as}. A pass that was open ends as not complete after the step it is in.${
-        change.withdrewChange === null
-          ? ""
-          : ` The run asked for by change ${String(change.withdrewChange)} is withdrawn.`
-      } ${now}`;
-    case "RESUME":
-      return `The server kept the resume of ${subject} ${as}. A pass the pause stopped does not come back, and its hour gets no second pass by the timer. Press Run now to ${again} now. ${now}`;
-    case "RUN_NOW":
-      return `The server kept the request for a run of ${subject} ${as}. ${startsARun}, unless a pause withdraws it. ${now}`;
+        change.withdrewChange === null ? '' : ` The run asked for by change ${String(change.withdrewChange)} is withdrawn.`
+      } ${now}`
+    case 'RESUME':
+      return `The server kept the resume of ${subject} ${as}. A pass the pause stopped does not come back, and its hour gets no second pass by the timer. Press Run now to ${again} now. ${now}`
+    case 'RUN_NOW':
+      return `The server kept the request for a run of ${subject} ${as}. ${startsARun}, unless a pause withdraws it. ${now}`
   }
 }
 
 const refusals: Record<string, string> = {
   PAUSE_TOO_LONG:
-    "The end of a pause has to be later than now and at most seven days from now, by the clock of the server, so nothing was paused. Give another end.",
-  INVALID_PAUSE_UNTIL:
-    "The server could not read the end of the pause, so nothing was paused. Give a date and a time.",
-  JOB_PAUSED:
-    "A pause is in force, so nothing changed. The page shows who paused the job and until when. Resume it before you ask for a run.",
-  JOB_RUNNING:
-    "A pass is open, so no run was asked for. A pass a pause stopped stays open until its step ended: ask again a minute later.",
-  JOB_NOT_PAUSED:
-    "No pause is in force, also when its end has passed, so there was nothing to resume.",
-  REQUEST_KEY_REUSED:
-    "The server keeps another request under the key of this one, so nothing changed. Send it again: it goes with a new key.",
-};
+    'The end of a pause has to be later than now and at most seven days from now, by the clock of the server, so nothing was paused. Give another end.',
+  INVALID_PAUSE_UNTIL: 'The server could not read the end of the pause, so nothing was paused. Give a date and a time.',
+  JOB_PAUSED: 'A pause is in force, so nothing changed. The page shows who paused the job and until when. Resume it before you ask for a run.',
+  JOB_RUNNING: 'A pass is open, so no run was asked for. A pass a pause stopped stays open until its step ended: ask again a minute later.',
+  JOB_NOT_PAUSED: 'No pause is in force, also when its end has passed, so there was nothing to resume.',
+  REQUEST_KEY_REUSED: 'The server keeps another request under the key of this one, so nothing changed. Send it again: it goes with a new key.',
+}
 
 const notKnown =
-  "No answer says what happened, so it is not known whether the server kept this. Send the same request again: the server keeps it once and answers what it kept.";
+  'No answer says what happened, so it is not known whether the server kept this. Send the same request again: the server keeps it once and answers what it kept.'
 
 function refused(error: Error): error is ServerError {
-  return error instanceof ServerError && error.status < 500;
+  return error instanceof ServerError && error.status < 500
 }
 
 function meaningOf(error: Error, place: JobPlace) {
-  if (!refused(error)) return notKnown;
-  const said = refusals[error.code ?? ""];
-  if (said !== undefined) return said;
-  if (error.code === "JOB_NOT_FOUND")
-    return `${place.label} does not know this job, so nothing changed. Refresh the page.`;
-  if (error.status === 403)
-    return "Your account may not do this, so nothing changed. Sign in again, or ask an admin.";
-  return `Nothing changed. ${error.message}`;
+  if (!refused(error)) return notKnown
+  const said = refusals[error.code ?? '']
+  if (said !== undefined) return said
+  if (error.code === 'JOB_NOT_FOUND') return `${place.label} does not know this job, so nothing changed. Refresh the page.`
+  if (error.status === 403) return 'Your account may not do this, so nothing changed. Sign in again, or ask an admin.'
+  return `Nothing changed. ${error.message}`
 }
 
 function utcOf(until: string) {
-  return until.length === 16 ? `${until}:00Z` : `${until}Z`;
+  return until.length === 16 ? `${until}:00Z` : `${until}Z`
 }
 
-type ActProps = {
-  place: JobPlace;
-  job: ScheduledJob;
-  action: Action;
-  onDone: (message: string) => void;
-  onClosed: () => void;
-};
+type ActProps = { place: JobPlace; job: ScheduledJob; action: Action; onDone: (message: string) => void; onClosed: () => void }
 
 function JobAct({ place, job, action, onDone, onClosed }: ActProps) {
-  const queryClient = useQueryClient();
-  const about = knownOf(job.name);
-  const { subject } = about;
-  const evidence = useEvidence<ReasonCode>("SYSTEM_FAULT");
-  const [until, setUntil] = useState("");
-  const [unanswered, setUnanswered] = useState<Sent | null>(null);
-  const [refusal, setRefusal] = useState<Error | null>(null);
-  const act = acts[action];
+  const queryClient = useQueryClient()
+  const about = knownOf(job.name)
+  const { subject } = about
+  const evidence = useEvidence<ReasonCode>('SYSTEM_FAULT')
+  const [until, setUntil] = useState('')
+  const [unanswered, setUnanswered] = useState<Sent | null>(null)
+  const [refusal, setRefusal] = useState<Error | null>(null)
+  const act = acts[action]
   const send = useMutation({
     mutationFn: (sent: Sent) => act.sends(place, job.name, sent),
     onMutate: () => {
-      setRefusal(null);
+      setRefusal(null)
     },
     onSuccess: (changed) => {
-      onDone(doneOf(action, about, changed));
+      onDone(doneOf(action, about, changed))
     },
     onError: (error, sent) => {
-      setUnanswered(refused(error) ? null : sent);
-      setRefusal(new Error(meaningOf(error, place)));
+      setUnanswered(refused(error) ? null : sent)
+      setRefusal(new Error(meaningOf(error, place)))
     },
     onSettled: () => {
-      void queryClient.invalidateQueries({ queryKey: [key, place.service] });
+      void queryClient.invalidateQueries({ queryKey: [key, place.service] })
     },
-  });
-  const complete = evidence.given && (action !== "PAUSE" || until !== "");
+  })
+  const complete = evidence.given && (action !== 'PAUSE' || until !== '')
   return (
     <div className="stack">
-      {action === "PAUSE" && job.paused !== null ? (
+      {action === 'PAUSE' && job.paused !== null ? (
         <p>
-          {`${about.job === "the check" ? "The check" : "The job"} is paused until ${formatDateTime(job.paused.pausedUntil)}. The end you give takes the place of that one, and ${about.job} stays paused in between.`}
+          {`${about.job === 'the check' ? 'The check' : 'The job'} is paused until ${formatDateTime(job.paused.pausedUntil)}. The end you give takes the place of that one, and ${about.job} stays paused in between.`}
         </p>
       ) : null}
-      {action === "RUN_NOW" && about.beforeARun !== null ? (
-        <p className="notice notice-info">{about.beforeARun}</p>
-      ) : null}
-      {action === "PAUSE" ? (
+      {action === 'RUN_NOW' && about.beforeARun !== null ? <p className="notice notice-info">{about.beforeARun}</p> : null}
+      {action === 'PAUSE' ? (
         <div className="notice notice-info">
           Before you pause {subject}:
           <ul>
@@ -326,33 +260,22 @@ function JobAct({ place, job, action, onDone, onClosed }: ActProps) {
           </ul>
         </div>
       ) : null}
-      <fieldset
-        className="stack"
-        disabled={unanswered !== null || send.isPending}
-      >
-        <EvidenceFields
-          subject={`${act.noun} of ${subject}`}
-          codes={reasonCodes}
-          evidence={evidence}
-        />
-        {action === "PAUSE" ? (
+      <fieldset className="stack" disabled={unanswered !== null || send.isPending}>
+        <EvidenceFields subject={`${act.noun} of ${subject}`} codes={reasonCodes} evidence={evidence} />
+        {action === 'PAUSE' ? (
           <label>
             Pause {subject} until (UTC)
             <input
               type="datetime-local"
               value={until}
               onChange={(event) => {
-                setUntil(event.target.value);
+                setUntil(event.target.value)
               }}
             />
           </label>
         ) : null}
       </fieldset>
-      {action === "PAUSE" && until !== "" ? (
-        <p className="summary">
-          The pause would end {formatDateTime(utcOf(until))}.
-        </p>
-      ) : null}
+      {action === 'PAUSE' && until !== '' ? <p className="summary">The pause would end {formatDateTime(utcOf(until))}.</p> : null}
       <div className="toolbar">
         <button
           type="button"
@@ -362,12 +285,12 @@ function JobAct({ place, job, action, onDone, onClosed }: ActProps) {
               unanswered ?? {
                 ...evidence.taken(),
                 requestKey: crypto.randomUUID(),
-                ...(action === "PAUSE" ? { until: utcOf(until) } : {}),
+                ...(action === 'PAUSE' ? { until: utcOf(until) } : {}),
               },
-            );
+            )
           }}
         >
-          {unanswered === null ? act.send : "Send the same request again"}
+          {unanswered === null ? act.send : 'Send the same request again'}
         </button>
         <button type="button" disabled={send.isPending} onClick={onClosed}>
           Cancel
@@ -375,42 +298,32 @@ function JobAct({ place, job, action, onDone, onClosed }: ActProps) {
       </div>
       <ErrorNotice error={refusal} />
     </div>
-  );
+  )
 }
 
-const changed: Record<string, string> = {
-  RESUME: "Resumed",
-  RUN_NOW: "Asked for a run",
-};
+const changed: Record<string, string> = { RESUME: 'Resumed', RUN_NOW: 'Asked for a run' }
 
 function whatOf(change: JobChange) {
-  if (change.action !== "PAUSE") return wordsOf(changed, change.action);
-  const withdrew =
-    change.withdrewChange === null
-      ? ""
-      : `, and withdrew the run asked for by change ${String(change.withdrewChange)}`;
-  return `Paused until ${formatDateTime(change.pausedUntil)}${withdrew}`;
+  if (change.action !== 'PAUSE') return wordsOf(changed, change.action)
+  const withdrew = change.withdrewChange === null ? '' : `, and withdrew the run asked for by change ${String(change.withdrewChange)}`
+  return `Paused until ${formatDateTime(change.pausedUntil)}${withdrew}`
 }
 
 function Changes({ place, job }: { place: JobPlace; job: ScheduledJob }) {
-  const trail = useTrail(`${place.service}.${job.name}`);
+  const trail = useTrail(`${place.service}.${job.name}`)
   const listed = useQuery({
-    queryKey: [key, place.service, "changes", job.name, trail.before],
+    queryKey: [key, place.service, 'changes', job.name, trail.before],
     queryFn: () => findJobChanges(place, job.name, trail.before),
     placeholderData: keepPreviousData,
     refetchInterval: readEvery,
-  });
-  const changes = listed.data?.changes ?? [];
-  const { subject } = knownOf(job.name);
+  })
+  const changes = listed.data?.changes ?? []
+  const { subject } = knownOf(job.name)
   return (
     <>
       <h3>What staff did</h3>
       <ErrorNotice error={listed.error} />
-      {listed.data && changes.length === 0 ? (
-        <p className="empty">
-          No staff member paused, resumed or asked for a run yet.
-        </p>
-      ) : null}
+      {listed.data && changes.length === 0 ? <p className="empty">No staff member paused, resumed or asked for a run yet.</p> : null}
       {changes.length > 0 ? (
         <div className="table-scroll">
           <table>
@@ -429,7 +342,7 @@ function Changes({ place, job }: { place: JobPlace; job: ScheduledJob }) {
                   <td>{change.changeId}</td>
                   <td>{formatDateTime(change.changedAt)}</td>
                   <td>{whatOf(change)}</td>
-                  <td>{change.staff ?? "Not named"}</td>
+                  <td>{change.staff ?? 'Not named'}</td>
                   <td className="evidence">{whyOf(change)}</td>
                 </tr>
               ))}
@@ -437,32 +350,22 @@ function Changes({ place, job }: { place: JobPlace; job: ScheduledJob }) {
           </table>
         </div>
       ) : null}
-      <CursorPager
-        trail={trail}
-        nextBefore={listed.data?.nextBefore}
-        busy={listed.isFetching}
-        label={`Pages of what staff did with ${subject}`}
-      />
+      <CursorPager trail={trail} nextBefore={listed.data?.nextBefore} busy={listed.isFetching} label={`Pages of what staff did with ${subject}`} />
     </>
-  );
+  )
 }
 
 function JobCard({ place, job }: { place: JobPlace; job: ScheduledJob }) {
-  const access = useAccess();
-  const [open, setOpen] = useState<Action | null>(null);
-  const [done, setDone] = useState<string | null>(null);
-  const { title, subject, passes } = knownOf(job.name);
-  const paused = job.paused !== null;
+  const access = useAccess()
+  const [open, setOpen] = useState<Action | null>(null)
+  const [done, setDone] = useState<string | null>(null)
+  const { title, subject, passes } = knownOf(job.name)
+  const paused = job.paused !== null
   const offered: Action[] = [
-    ...(access.runJobs && paused ? (["RESUME"] as const) : []),
-    ...(access.pauseJobs ? (["PAUSE"] as const) : []),
-    ...(access.runJobs &&
-    !paused &&
-    job.openRun === null &&
-    job.runAsked === null
-      ? (["RUN_NOW"] as const)
-      : []),
-  ];
+    ...(access.runJobs && paused ? (['RESUME'] as const) : []),
+    ...(access.pauseJobs ? (['PAUSE'] as const) : []),
+    ...(access.runJobs && !paused && job.openRun === null && job.runAsked === null ? (['RUN_NOW'] as const) : []),
+  ]
   return (
     <section aria-label={title} className="card job">
       <h2>{title}</h2>
@@ -470,15 +373,13 @@ function JobCard({ place, job }: { place: JobPlace; job: ScheduledJob }) {
       <ul className="badges" aria-label={`States of ${subject}`}>
         {job.states.map((state) => (
           <li key={state}>
-            <StatusBadge tone={states[state]?.tone}>
-              {states[state]?.label ?? state}
-            </StatusBadge>
+            <StatusBadge tone={states[state]?.tone}>{states[state]?.label ?? state}</StatusBadge>
           </li>
         ))}
       </ul>
       {job.states.map((state) => {
-        const said = saidOf(job, state);
-        return said === null ? null : <p key={state}>{said}</p>;
+        const said = saidOf(job, state)
+        return said === null ? null : <p key={state}>{said}</p>
       })}
       <dl className="facts">
         <dt>Next slot begins</dt>
@@ -504,13 +405,11 @@ function JobCard({ place, job }: { place: JobPlace; job: ScheduledJob }) {
                 key={action}
                 type="button"
                 onClick={() => {
-                  setDone(null);
-                  setOpen(action);
+                  setDone(null)
+                  setOpen(action)
                 }}
               >
-                {action === "PAUSE" && paused
-                  ? "Change the end"
-                  : acts[action].button}
+                {action === 'PAUSE' && paused ? 'Change the end' : acts[action].button}
               </button>
             ))}
           </div>
@@ -521,25 +420,21 @@ function JobCard({ place, job }: { place: JobPlace; job: ScheduledJob }) {
           job={job}
           action={open}
           onDone={(message) => {
-            setOpen(null);
-            setDone(message);
+            setOpen(null)
+            setDone(message)
           }}
           onClosed={() => {
-            setOpen(null);
+            setOpen(null)
           }}
         />
       )}
       <Changes place={place} job={job} />
     </section>
-  );
+  )
 }
 
 function JobsOf({ place }: { place: JobPlace }) {
-  const listed = useQuery({
-    queryKey: [key, place.service, "jobs"],
-    queryFn: () => findJobs(place),
-    refetchInterval: readEvery,
-  });
+  const listed = useQuery({ queryKey: [key, place.service, 'jobs'], queryFn: () => findJobs(place), refetchInterval: readEvery })
   return (
     <>
       {listed.error ? (
@@ -555,7 +450,7 @@ function JobsOf({ place }: { place: JobPlace }) {
         <JobCard key={job.name} place={place} job={job} />
       ))}
     </>
-  );
+  )
 }
 
 export function ScheduledJobs() {
@@ -563,15 +458,13 @@ export function ScheduledJobs() {
     <>
       <h1>Scheduled jobs</h1>
       <p className="summary">
-        The jobs that a timer starts in each service: what each does now, when
-        its next slot begins, and what staff did with it. A pause stops a job
-        until a time an admin gives, at most seven days later. An operator
-        resumes it or asks for a pass now. Each needs a reason, and the service
-        keeps who did it.
+        The jobs that a timer starts in each service: what each does now, when its next slot begins, and what staff did with it. A pause
+        stops a job until a time an admin gives, at most seven days later. An operator resumes it or asks for a pass now. Each needs a
+        reason, and the service keeps who did it.
       </p>
       {jobPlaces.map((place) => (
         <JobsOf key={place.service} place={place} />
       ))}
     </>
-  );
+  )
 }
