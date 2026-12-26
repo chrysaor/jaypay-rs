@@ -1,4 +1,4 @@
-# 0257. The old top-ups and the old entries are read again in a lap that begins anew when the ledger went back
+# 0258. The old top-ups and the old entries are read again in a lap that begins anew when the ledger went back
 
 ## Release
 
@@ -10,11 +10,11 @@ accepted
 
 ## Context
 
-Since [0256](0256-a-pass-over-the-top-ups-reads-the-new-entries-the-listed-top-ups-and-the-open-findings.md) a pass of wallet-service over its top-ups and the ledger reads the new entries of the journal, the listed top-ups and the open findings. A top-up that agreed and can move no more leaves the list, and nothing read it again. A record the ledger lost of it afterwards, an entry from before the first place, and an entry of a transaction the walk passed were found by nothing. After a restore of the ledger the old top-ups had to be compared by hand.
+Since [0257](0257-a-pass-over-the-top-ups-reads-the-new-entries-the-listed-top-ups-and-the-open-findings.md) a pass of wallet-service over its top-ups and the ledger reads the new entries of the journal, the listed top-ups and the open findings. A top-up that agreed and can move no more leaves the list, and nothing read it again. A record the ledger lost of it afterwards, an entry from before the first place, and an entry of a transaction the walk passed were found by nothing. After a restore of the ledger the old top-ups had to be compared by hand.
 
 payment-service has the same gap and closed it with a lap at the end of each pass, [0253](0253-the-old-payments-are-read-again-in-a-lap-at-the-end-of-each-pass.md).
 
-A step of the pass may take a quarter of its lease: two reads, one question to the ledger and three statements, [0256](0256-a-pass-over-the-top-ups-reads-the-new-entries-the-listed-top-ups-and-the-open-findings.md). Several instances run the pass, and an instance of 0.22.0 may hold it during a rollout.
+A step of the pass may take a quarter of its lease: two reads, one question to the ledger and three statements, [0257](0257-a-pass-over-the-top-ups-reads-the-new-entries-the-listed-top-ups-and-the-open-findings.md). Several instances run the pass, and an instance of 0.22.0 may hold it during a rollout.
 
 The owner decided three things before the code: the old entries of the journal are read again as well as the old top-ups, after the ledger went back a pass compares the new top-ups first and reads the old ones from the first for the time it has left, and a top-up an instance of 0.22.0 begins during a rollout may be found late.
 
@@ -27,7 +27,7 @@ For what a lap reads:
 
 For what the part over the journal does with an entry of a top-up wallet-service has:
 
-- List the top-up, as the walk of the new entries does. Every lap would list every top-up again, and the passes after it would read all of them at the cost 0256 took away.
+- List the top-up, as the walk of the new entries does. Every lap would list every top-up again, and the passes after it would read all of them at the cost 0257 took away.
 - Nothing, because the part over the top-ups compared that top-up with every record the ledger keeps of it.
 
 For the ledger that went back:
@@ -86,7 +86,7 @@ When a lap was measured in production and takes longer than a loss may stay unse
 ## Links
 
 - [#899](https://github.com/chrysaor/jaypay-rs/issues/899)
-- [0253](0253-the-old-payments-are-read-again-in-a-lap-at-the-end-of-each-pass.md), [0256](0256-a-pass-over-the-top-ups-reads-the-new-entries-the-listed-top-ups-and-the-open-findings.md)
+- [0253](0253-the-old-payments-are-read-again-in-a-lap-at-the-end-of-each-pass.md), [0257](0257-a-pass-over-the-top-ups-reads-the-new-entries-the-listed-top-ups-and-the-open-findings.md)
 - [States](../flow-states.md#check-of-the-top-ups-of-wallet-service-against-the-ledger)
 - [Runbook](../runbooks/wallet-top-ups.md#the-check-of-the-top-ups-against-the-ledger)
 - [Limits](../limitations.md#wallet-service)
