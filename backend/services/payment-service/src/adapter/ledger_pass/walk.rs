@@ -23,7 +23,6 @@ const NO_PAYMENT_CAN_HAVE_IT: &str =
     "no payment, because payment-service gives no debit this key, so the entry names none";
 const NO_REFUND_CAN_HAVE_IT: &str =
     "no refund, because payment-service gives no refund this key, so the entry names none";
-
 const NO_PAYOUT_CAN_HAVE_IT: &str =
     "no payment, because the ledger gives no payout this key, so the entry names none";
 
