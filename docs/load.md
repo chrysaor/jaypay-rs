@@ -209,6 +209,45 @@ Three existing tests passed five times each on the same revision. The [lost repl
 
 These trials establish no operating limit. The batches finished before the stop. Sustained load, grants racing the stop, crashes around the other commits and reconciliation against bank evidence after restoring a snapshot from before the grant remain open. Changing the control incarnation in a test does not restore that snapshot.
 
+## Both judgements of the bank on 45 made days, played on 2026-12-27
+
+For [#961](https://github.com/chrysaor/jaypay-rs/issues/961), the [seeded tests](testing.md#money-service) played the daily comparison of the balances and the matching of each line on the same ledger and the same statements, for seeds 1 to 20 over 45 days each, followed by two quiet days. The bank is the mock of the tests and each seed has a disposable PostgreSQL on Colima. `make load` does not reproduce these numbers. The line under [Running it again](#running-it-again) does.
+
+Days of top-ups, transfers between members and payouts that settle, without a fault:
+
+| Seeds | Results of the matching | `SAME` | `STRICTER` | `MISSED` | `NOT_COMPARABLE` | Open items at the end | Seconds |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 20 | 1,144 | 895 | 0 | 249 | 0 | 0 | 235 |
+
+Every seed ended `BALANCED` on every day. Each of the 249 `MISSED` results is on a day with a line that the bank listed a day after its entry. The sums called that day `DIFFERENCE_FOUND`, and a later result of the matching, which had the line by then, took it as one of timing. No `MISSED` was on any other day.
+
+One fault on the middle day, 20 seeds for each fault:
+
+| Fault | The sums | The matching |
+| --- | --- | --- |
+| An entry without its line | `DIFFERENCE_FOUND` 20 of 20 | `DIFFERENCE` 20 of 20 |
+| A line without its entry | `DIFFERENCE_FOUND` 20 of 20 | `DIFFERENCE` 20 of 20 |
+| A line of another amount | `DIFFERENCE_FOUND` 20 of 20 | `DIFFERENCE` 20 of 20 |
+| A top-up listed twice | `DIFFERENCE_FOUND` 20 of 20 | `DIFFERENCE` 20 of 20 |
+| A payout paid twice | `DIFFERENCE_FOUND` 20 of 20 | `DIFFERENCE` 20 of 20 |
+| Two payouts with each other's amounts | `AGREES` 20 of 20 | `DIFFERENCE` 20 of 20 |
+| A line that names another request | `AGREES` 20 of 20 | `DIFFERENCE` 20 of 20 |
+| Two lines apart by as much as each other | `AGREES` 20 of 20 | `DIFFERENCE` 20 of 20 |
+| A payout under another number than its receipt | `AGREES` 20 of 20 | `DIFFERENCE` 20 of 20 |
+| A statement that does not follow the day before | `AGREES` 20 of 20 | No result from that day on, 20 of 20 |
+
+The matching called no day with a fault `BALANCED`. The day with a fault has no line listed a day later and no entry at the end of the day of the bank, so that the sums judge the fault alone.
+
+Days on which a payout was sent back or held:
+
+| Seeds | Seeds that stayed a `DIFFERENCE` to the end | Open items at the end | `STRICTER` | `MISSED` | Seconds |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 20 | 20 | 1,196 | 676 | 8 | 242 |
+
+No item of a payout that was sent back or held closed, in any seed. A payout held leaves two items. A payout sent back on its own day leaves four, and one sent back a day after it was matched leaves the line and the entry of its return. The 8 `MISSED` results are on days before the first such payout, each with a line listed a day later.
+
+The four tests ran together in 24 minutes 59 seconds with four test threads, and one seed took 10 to 15 seconds. The run of the payouts sent back or held is a second run, after its expectation of a return on a later day was corrected.
+
 ## What is open
 
 - payment-service and remittance-service reach their limit of 64 MiB and start again, at 160 payments and at 320 remittances a second. money-service that had been idle and got 320 top-ups a second at once was killed at 64 MiB in three of about ten runs, and at 256 MiB it held 19 MiB, so what filled its memory is not known, [#449](https://github.com/chrysaor/jaypay-rs/issues/449).
@@ -226,3 +265,9 @@ make load LOAD_ARGS="--scenario remittance --rates 5,10,20,40,80,160,320"
 `make up STACK=top-up` starts only what the top-ups use: the gateway, membership-service, banking-service, money-service and Prometheus, with Keycloak, PostgreSQL, Kafka, Vault and the collector they depend on, 13 containers in place of 28. The sites, the other services, Grafana and Alertmanager do not run, so `make smoke` and `make e2e` do not pass on it. Use it when only top-ups are measured, and say in the numbers which stack ran.
 
 A run leaves its members and every request it made in the databases, 19,200 requests for one step at 320 a second. Start from empty volumes when the numbers are compared with these.
+
+The two judgements of the bank on made days run without the stack, from `backend/`:
+
+```
+CASH_DAYS=45 CASH_DAYS_SEEDS=20 cargo test -p money-service --test cash_pass seeded -- --test-threads 4
+```

@@ -92,6 +92,10 @@ fn credited(remittance: &str) -> Change {
     Change::of(&credit_of(remittance), RECEIVER, "INCREASE", "CREDIT")
 }
 
+pub(super) fn transfer(remittance: &str, amount: i64) -> [Change; 2] {
+    [debited(remittance), credited(remittance)].map(|change| Change { amount, ..change })
+}
+
 fn refunded(remittance: &str) -> Change {
     Change {
         refunds: Some(debit_of(remittance)),
@@ -136,6 +140,18 @@ fn pair(kind: &str, business: &str, first: &str, second: &str, amount: i64) -> P
 
 impl Books {
     async fn remitted(&self, remittance: &str, debit: &Change, credit: &Change, currency: &str) {
+        self.remitted_at(remittance, debit, credit, currency, NOON_OF_D1)
+            .await;
+    }
+
+    pub(super) async fn remitted_at(
+        &self,
+        remittance: &str,
+        debit: &Change,
+        credit: &Change,
+        currency: &str,
+        at: &str,
+    ) {
         let debit_entry = Entry::wallet_to_bank(&debit.id, SENDER, debit.amount);
         let credit_entry = if credit.refunds.is_some() {
             Entry::wallet_to_bank(&debit_of(remittance), SENDER, credit.amount)
@@ -145,13 +161,13 @@ impl Books {
         };
         self.sql(&format!(
             "{}; {}",
-            posting(&debit_entry, NOON_OF_D1, "KRW"),
+            posting(&debit_entry, at, "KRW"),
             debit.sql()
         ))
         .await;
         self.sql(&format!(
             "{}; {}",
-            posting(&credit_entry, NOON_OF_D1, currency),
+            posting(&credit_entry, at, currency),
             credit.sql()
         ))
         .await;
