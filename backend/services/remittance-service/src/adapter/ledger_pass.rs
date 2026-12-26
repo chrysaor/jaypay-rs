@@ -204,6 +204,19 @@ fn log(pass_id: i64, kept: &[Kept]) {
     }
 }
 
+fn told_as_ended(ended: Option<Ended>) -> Stepped {
+    let Some(ended) = ended else {
+        return Stepped::Lost;
+    };
+    info!(
+        pass_id = ended.pass_id,
+        result = %ended.result,
+        findings = ended.findings,
+        "A pass over the remittances and the ledger ended"
+    );
+    Stepped::Ended(ended)
+}
+
 fn many(count: usize) -> i64 {
     i64::try_from(count).unwrap_or(i64::MAX)
 }
@@ -1034,10 +1047,13 @@ impl LedgerPass {
             },
             ..Moving::to(pass)
         };
-        match self.commit(&moving, &Evidence::new(), &[]).await? {
-            Stepped::Moved(moved) => self.end(&moved).await,
-            other => Ok(other),
+        let mut transaction = self.pool.begin().await?;
+        if self.moved(&mut transaction, &moving).await?.is_none() {
+            return Ok(Stepped::Lost);
         }
+        let ended = Self::ended(&mut transaction, pass).await?;
+        transaction.commit().await?;
+        Ok(told_as_ended(ended))
     }
 
     async fn next_phase(&self, pass: &Pass) -> Result<Stepped, sqlx::Error> {
@@ -1054,21 +1070,19 @@ impl LedgerPass {
     }
 
     async fn end(&self, pass: &Pass) -> Result<Stepped, sqlx::Error> {
-        let ended: Option<Ended> = sqlx::query_as(END)
+        let mut connection = self.pool.acquire().await?;
+        Self::ended(&mut connection, pass).await.map(told_as_ended)
+    }
+
+    async fn ended(
+        connection: &mut PgConnection,
+        pass: &Pass,
+    ) -> Result<Option<Ended>, sqlx::Error> {
+        sqlx::query_as(END)
             .bind(pass.pass_id)
             .bind(pass.lease_id)
-            .fetch_optional(&self.pool)
-            .await?;
-        let Some(ended) = ended else {
-            return Ok(Stepped::Lost);
-        };
-        info!(
-            pass_id = ended.pass_id,
-            result = %ended.result,
-            findings = ended.findings,
-            "A pass over the remittances and the ledger ended"
-        );
-        Ok(Stepped::Ended(ended))
+            .fetch_optional(connection)
+            .await
     }
 
     pub async fn turn(&self) -> Result<Option<Stepped>, sqlx::Error> {
