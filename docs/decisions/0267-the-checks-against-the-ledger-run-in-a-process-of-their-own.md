@@ -22,7 +22,7 @@ One measurement ran on the local cluster on 2026-12-26, with the checks inside t
 | PostgreSQL | Used 93% to 98% of its limit of 512 MiB before any pass, and the kernel killed it twice, each time a few seconds after a pass began. The requests then took 5 seconds, 270 callers got no connection, and money-service reached 99% of its limit |
 | The passes | 12.5 seconds for the top-ups, 71 seconds for the remittances with the restart of PostgreSQL in it, 1.8 seconds for the payments |
 
-It did not show what a pass costs the requests of its own pod. The passes were short, so the p99 during the pass of the top-ups stands on 63 requests. The pass of the payments compared no payment, because a pass compares the payments up to the place the pass before reached, so the cost of that comparison was not measured. The checks in a process of their own were not measured at all. What failed was PostgreSQL, which both ways read alike, and its limit is the matter of [#457](https://github.com/chrysaor/jaypay-rs/issues/457).
+It did not show what a pass costs the requests of its own pod. The passes were short, so the p99 during the pass of the top-ups stands on 63 requests. The pass of the payments compared no payment, because a pass compares the payments up to the place the pass before reached, so the cost of that comparison was not measured. What failed was PostgreSQL, which both ways read alike, and its limit is the matter of [#457](https://github.com/chrysaor/jaypay-rs/issues/457).
 
 PostgreSQL gives 197 connections, `max_connections=200` less the 3 it keeps for a superuser, and the workloads of an environment held 180 of them while a rollout ran the old and the new pod of each service, see [system-reference.md](../system-reference.md#what-every-service-shares).
 
@@ -54,7 +54,9 @@ Twelve more connections while rollouts run: the workloads of an environment can 
 
 A service without its process of the jobs checks nothing, and only the two alerts above tell. Before, the check came with the service.
 
-The decision does not rest on a number. Nobody measured the checks apart, nor a pass long enough to press on the requests of its pod.
+The decision does not rest on a number. The processes ran on the local cluster on 2026-12-27, after it, with 1 GiB for PostgreSQL and other tests on the same machine, so the latency of that run is not compared with the first. It showed that they work: each used 5 MiB of its 64 at most and one of its two connections, a pass of the payments compared 18,378 of them in 2.0 seconds, and the requests of the customers were answered while no process of the jobs ran.
+
+A process that is killed keeps its pass for the rest of the lease of five minutes. In that run the next process took the pass of the top-ups over and ended it 317 seconds after the kill.
 
 No test starts the binary with `jobs` and looks at its ports, because a test that binds 9080 of the machine fails beside any other stack. The command hands `server::work` a database and no routes, and that function listens on the management port only.
 
