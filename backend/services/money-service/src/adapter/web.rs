@@ -45,7 +45,7 @@ use crate::{
         holds,
         membership::MembershipService,
         new_entries::{self, NotWalked, Place},
-        payment_entries::{self, EntryShown},
+        payment_entries::{self, EntryShown, PayoutEntryShown},
         payment_records::{
             self, ChangeShown, CommandKept, Disagreement, EntryKept, EventKept, Evidence, Kept,
             PaymentRecords,
@@ -4074,9 +4074,27 @@ impl From<EntryShown> for EntryShownDetail {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
+struct PayoutEntryShownDetail {
+    #[serde(flatten)]
+    entry: EntryShownDetail,
+    payment_id: Option<String>,
+}
+
+impl From<PayoutEntryShown> for PayoutEntryShownDetail {
+    fn from(of_a_payout: PayoutEntryShown) -> Self {
+        Self {
+            entry: of_a_payout.shown.into(),
+            payment_id: of_a_payout.payment_id,
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct PaymentEntriesPage {
     entries: Vec<EntryShownDetail>,
     refund_entries: Vec<EntryShownDetail>,
+    payout_entries: Vec<PayoutEntryShownDetail>,
     of_another_flow: usize,
     after: Option<String>,
     until: String,
@@ -4145,6 +4163,7 @@ async fn payment_entries_after(
         Ok(PaymentEntriesPage {
             entries: read.of_payments.into_iter().map(Into::into).collect(),
             refund_entries: read.of_refunds.into_iter().map(Into::into).collect(),
+            payout_entries: read.of_payouts.into_iter().map(Into::into).collect(),
             of_another_flow: read.of_another_flow,
             after: asked.after.as_ref().map(Place::text),
             until: read.walked.until.text(),

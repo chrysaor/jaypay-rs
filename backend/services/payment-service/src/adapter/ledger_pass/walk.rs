@@ -24,11 +24,14 @@ const NO_PAYMENT_CAN_HAVE_IT: &str =
 const NO_REFUND_CAN_HAVE_IT: &str =
     "no refund, because payment-service gives no refund this key, so the entry names none";
 
+const NO_PAYOUT_CAN_HAVE_IT: &str =
+    "no payment, because the ledger gives no payout this key, so the entry names none";
+
 const THERE_IS_A_PAYMENT: &str = "SELECT payment_id FROM payment WHERE payment_id = ANY($1)";
 
 const THESE_REFUNDS: &str = "SELECT payment_id, refund_id FROM refund WHERE refund_id = ANY($1)";
 
-const ENTRY_TO_ASK_FOR: &str = "SELECT finding_id, entry_key, posting_xid, kind FROM payment_ledger_finding \
+const ENTRY_TO_ASK_FOR: &str = "SELECT finding_id, entry_key, posting_xid, kind, payment_service FROM payment_ledger_finding \
      WHERE cleared_at IS NULL AND entry_key IS NOT NULL AND payment_id IS NULL AND last_pass_id < $1 AND finding_id > $2 \
      ORDER BY finding_id LIMIT 1";
 
@@ -53,16 +56,22 @@ const DEBITED_LATE: &str = "INSERT INTO payment_ledger_late_debit (payment_id) \
 const REFUNDED_LATE: &str = "INSERT INTO payment_ledger_late_refund (payment_id, refund_id) \
      SELECT * FROM unnest($1::bigint[], $2::bigint[]) ON CONFLICT DO NOTHING";
 
-#[derive(Clone, Copy, Debug)]
+const PAID_OUT_LATE: &str = "INSERT INTO payment_ledger_late_payout (payment_id) \
+     SELECT unnest($1::bigint[]) ON CONFLICT DO NOTHING";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Flow {
     Payments,
     Refunds,
+    Payouts,
 }
 
 impl Flow {
-    fn of(kind: &str) -> Self {
-        if kind == Finding::RefundEntryWithoutARefund.name() {
+    fn of(kept: &EntryKept) -> Self {
+        if kept.kind == Finding::RefundEntryWithoutARefund.name() {
             Self::Refunds
+        } else if kept.payment_service == NO_PAYOUT_CAN_HAVE_IT {
+            Self::Payouts
         } else {
             Self::Payments
         }
@@ -70,7 +79,7 @@ impl Flow {
 
     fn finding(self) -> Finding {
         match self {
-            Self::Payments => Finding::DebitWithoutAPayment,
+            Self::Payments | Self::Payouts => Finding::DebitWithoutAPayment,
             Self::Refunds => Finding::RefundEntryWithoutARefund,
         }
     }
@@ -79,6 +88,7 @@ impl Flow {
         match self {
             Self::Payments => NO_PAYMENT_CAN_HAVE_IT,
             Self::Refunds => NO_REFUND_CAN_HAVE_IT,
+            Self::Payouts => NO_PAYOUT_CAN_HAVE_IT,
         }
     }
 }
@@ -93,6 +103,7 @@ pub(super) struct Walked {
     of_nobody: Vec<(Flow, EntryRead)>,
     debited_late: Vec<i64>,
     refunded_late: Vec<RefundNamed>,
+    paid_out_late: Vec<i64>,
     gone: Option<i64>,
 }
 
@@ -109,6 +120,7 @@ struct EntryKept {
     entry_key: String,
     posting_xid: String,
     kind: String,
+    payment_service: String,
 }
 
 impl Walked {
@@ -155,6 +167,12 @@ impl Walked {
                 .execute(&mut **transaction)
                 .await?;
         }
+        if !self.paid_out_late.is_empty() {
+            sqlx::query(PAID_OUT_LATE)
+                .bind(&self.paid_out_late)
+                .execute(&mut **transaction)
+                .await?;
+        }
         if let Some(finding_id) = self.gone {
             sqlx::query(CLEAR_AN_ENTRY_THE_LEDGER_NO_LONGER_HAS)
                 .bind(pass_id)
@@ -180,7 +198,7 @@ pub(super) fn log_entries(pass_id: i64, written: &[EntryWritten]) {
             pass_id,
             entry_key,
             kind,
-            "The journal has an entry of a payment or a refund under a key that none has"
+            "The journal has an entry of a payment, a refund or a payout under a key that none has"
         );
     }
     if !others.is_empty() {
@@ -317,6 +335,16 @@ impl LedgerPass {
                 None => of_nobody.push((Flow::Refunds, entry.clone())),
             }
         }
+        let mut paid_out = BTreeSet::new();
+        for told in page.of_payouts.iter().flatten() {
+            match told.payment_id {
+                Some(payment_id) => _ = paid_out.insert(payment_id),
+                None if of_nobody
+                    .iter()
+                    .any(|(_, entry)| entry.key == told.entry.key) => {}
+                None => of_nobody.push((Flow::Payouts, told.entry.clone())),
+            }
+        }
         let named: Vec<i64> = named.into_iter().collect();
         let paid: BTreeSet<i64> = if named.is_empty() {
             BTreeSet::new()
@@ -359,6 +387,7 @@ impl LedgerPass {
                     !(made.contains(refund) && pass.compares_the_refund_later(refund.refund_id))
                 })
                 .collect(),
+            paid_out_late: paid_out.into_iter().collect(),
             ..Walked::default()
         })
     }
@@ -440,7 +469,19 @@ impl LedgerPass {
                     .await;
             }
             Ok(told) => match (told.entry, told.next) {
-                (Some(entry), _) => walked.of_nobody.push((Flow::of(&kept.kind), entry)),
+                (Some(entry), _) => walked.of_nobody.push((Flow::of(&kept), entry)),
+                (None, _) if told.of_the_payout_of.is_some() => {
+                    walked.paid_out_late.extend(told.of_the_payout_of);
+                    walked.gone = Some(kept.finding_id);
+                }
+                (None, None) if Flow::of(&kept) == Flow::Payouts && !told.tells_the_payouts => {
+                    warn!(
+                        pass_id = pass.pass_id,
+                        entry_key = kept.entry_key,
+                        "The ledger tells no entries of payouts, so an entry of a payout that names no payment could not be asked for again and its finding stays open"
+                    );
+                    walked.entries_not_asked = 1;
+                }
                 (None, None) => walked.gone = Some(kept.finding_id),
                 (None, next) => {
                     let goes_on = Pass {

@@ -1028,6 +1028,261 @@ async fn every_entry_the_ledger_can_write_is_told_as_what_it_is() {
     assert_eq!(keys(&answer), [payment.key()]);
     assert_eq!(refund_keys(&answer), expected);
     assert_eq!(counts(&answer), [23, 23, 1, 0]);
+    assert_eq!(
+        payout_entries(&answer),
+        of_payment_1(&[
+            "confirmed:payout:1",
+            "confirmed:payout:1:again:transfer",
+            "payout:1"
+        ])
+    );
+}
+
+fn payout_entries(answer: &Value) -> Vec<(String, Option<String>)> {
+    let mut told: Vec<_> = answer["payoutEntries"]
+        .as_array()
+        .unwrap_or_else(|| panic!("payoutEntries of {answer}"))
+        .iter()
+        .map(|entry| {
+            (
+                text(entry, "entryKey"),
+                entry["paymentId"].as_str().map(str::to_owned),
+            )
+        })
+        .collect();
+    told.sort();
+    told
+}
+
+fn of_payment_1(keys: &[&str]) -> Vec<(String, Option<String>)> {
+    keys.iter()
+        .map(|key| ((*key).to_owned(), Some("1".to_owned())))
+        .collect()
+}
+
+fn without_the_payouts(answer: &Value) -> Value {
+    let mut before = answer.clone();
+    before
+        .as_object_mut()
+        .unwrap()
+        .remove("payoutEntries")
+        .unwrap_or_else(|| panic!("payoutEntries of {answer}"));
+    before
+}
+
+async fn returned_by_the_bank(money: &Money, payment: &str) {
+    let mut together = opened(money).await;
+    let returned = format!("returned:payout:{payment}");
+    sqlx::query("INSERT INTO ledger_entry (entry_key, recorded_at) VALUES ($1, now())")
+        .bind(&returned)
+        .execute(&mut *together)
+        .await
+        .unwrap();
+    let copied = sqlx::query(
+        "INSERT INTO ledger_line (entry_key, account_type, account_owner, amount) \
+         SELECT $1, account_type, account_owner, -amount FROM ledger_line WHERE entry_key = $2 \
+         ORDER BY line_id",
+    )
+    .bind(&returned)
+    .bind(format!("confirmed:payout:{payment}"))
+    .execute(&mut *together)
+    .await
+    .unwrap();
+    assert_eq!(copied.rows_affected(), 2);
+    together.commit().await.unwrap();
+}
+
+#[tokio::test]
+async fn the_entries_of_a_payout_are_told_with_their_payment_and_change_nothing_else_of_the_page() {
+    let money = Money::start().await;
+    let payer = money.member_with_balance(5_000).await;
+    let merchant = new_member();
+    paid(&money, "payment-1-decrease", &payer, &merchant, 9).await;
+    closed(&money).await;
+    let from = walked(&money, 100, None).await.until;
+    let before = page(&money, 100, Some(&from), None).await;
+    assert_eq!(counts(&before), [0, 0, 0, 0], "{before}");
+
+    let sent = PRICE - 9;
+    let payout = json!({
+        "paymentId": "1", "debitRequestId": "payment-1-decrease", "merchantId": merchant,
+        "amount": sent, "fee": 9, "offset": 0,
+    });
+    done(&money, CALLER, "/ledger/payouts", &payout).await;
+    done(
+        &money,
+        CALLER,
+        "/ledger/payouts/confirm",
+        &json!({"paymentId": "1"}),
+    )
+    .await;
+    for transfer in ["second-transfer", "third-transfer"] {
+        let twice = json!({"requestId": transfer, "paymentId": "1", "merchantId": merchant, "amount": sent});
+        let (status, claimed) = money
+            .post_json("/ledger/bank-claims/paid-twice", &twice.to_string())
+            .await;
+        assert_eq!(status, StatusCode::OK, "{claimed}");
+    }
+    let recovery = json!({
+        "requestId": "second-transfer", "staff": "operator-kim",
+        "reasonCode": "CONFIRMED_WITH_THE_OTHER_SIDE",
+        "reason": "The merchant sent the second payout back", "reference": "BANK-STATEMENT-1209",
+    });
+    let (status, recovered) = money
+        .post_json("/ledger/bank-claims/recover", &recovery.to_string())
+        .await;
+    assert_eq!(status, StatusCode::OK, "{recovered}");
+    returned_by_the_bank(&money, "1").await;
+    closed(&money).await;
+
+    let answer = page(&money, 100, Some(&from), None).await;
+
+    assert_eq!(
+        payout_entries(&answer),
+        of_payment_1(&[
+            "confirmed:payout:1",
+            "confirmed:payout:1:again:second-transfer",
+            "confirmed:payout:1:again:third-transfer",
+            "payout:1",
+            "recovered:second-transfer",
+            "returned:payout:1",
+        ])
+    );
+    let told = answer["payoutEntries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["entryKey"] == "payout:1")
+        .unwrap();
+    assert_eq!(
+        told["postingXid"],
+        transaction_of(&money, "payout:1").await.to_string()
+    );
+    assert!(told["recordedAt"].is_string());
+    assert_eq!(
+        told["lines"][0],
+        json!({"accountType": PAYABLES, "accountOwner": merchant, "currency": "KRW", "amount": sent})
+    );
+    assert_eq!(payout_entries(&before), []);
+    let mut expected = without_the_payouts(&before);
+    for field in ["read", "counted"] {
+        expected[field] = json!(6);
+    }
+    for field in ["until", "watermark"] {
+        expected[field] = answer[field].clone();
+    }
+    assert_eq!(without_the_payouts(&answer), expected);
+    assert_eq!(keys(&answer), Vec::<String>::new());
+    assert_eq!(refund_keys(&answer), Vec::<String>::new());
+    assert_eq!(counts(&answer), [6, 6, 0, 0]);
+}
+
+#[tokio::test]
+async fn a_key_that_begins_as_one_of_a_payout_and_names_no_payment_is_told_without_one() {
+    let money = Money::start().await;
+    let clearing = ("BANK_TRANSFER_CLEARING", "payout:1");
+    let ahead = ("PAID_AHEAD_OF_BANK", "refund-ahead");
+    let unread = [
+        "confirmed:payout:1:again:",
+        "confirmed:payout:1:again:two words",
+        "confirmed:payout:x",
+        "payout:",
+        "payout:007",
+        "payout:1:again:transfer",
+        "payout:seven",
+        "returned:payout:1:again:transfer",
+        "returned:payout:1x",
+    ];
+    let of_other_flows = [
+        "confirmed:remittance-1-decrease",
+        "not-paid:refund-ahead",
+        "recovered:nobody-claimed",
+        "recovered:refund-ahead",
+        "xpayout:1",
+    ];
+    let mut entries: Vec<_> = unread
+        .iter()
+        .chain(&of_other_flows)
+        .map(|key| (*key, (PAYABLES, "9"), clearing))
+        .collect();
+    entries.push(("payout:0", (PAYABLES, "9"), clearing));
+    entries.push(("payout:1", (WALLET, "7"), (PAYABLES, "9")));
+    entries.push(("payout:2", (PAYABLES, "9"), (WALLET, "7")));
+    entries.push(("recovered:claimed-without-a-payment", ("BANK", ""), ahead));
+    posted(&money, &entries).await;
+    for (request, kind, payment) in [
+        ("refund-ahead", "REFUND_AHEAD_OF_BANK", None),
+        (
+            "claimed-without-a-payment",
+            "PAYOUT_PAID_TWICE",
+            None::<&str>,
+        ),
+    ] {
+        sqlx::query(
+            "INSERT INTO bank_claim (debit_request_id, amount, status, kind, payment_id) \
+             VALUES ($1, 300, 'RECOVERED', $2, $3)",
+        )
+        .bind(request)
+        .bind(kind)
+        .bind(payment)
+        .execute(money.owner.pool())
+        .await
+        .unwrap();
+    }
+    closed(&money).await;
+
+    let answer = page(&money, 100, None, None).await;
+
+    let mut expected: Vec<(String, Option<String>)> =
+        unread.iter().map(|key| ((*key).to_owned(), None)).collect();
+    expected.push(("payout:0".to_owned(), Some("0".to_owned())));
+    expected.push(("payout:1".to_owned(), Some("1".to_owned())));
+    expected.push(("payout:2".to_owned(), Some("2".to_owned())));
+    expected.push(("recovered:claimed-without-a-payment".to_owned(), None));
+    expected.sort();
+    assert_eq!(payout_entries(&answer), expected);
+    assert_eq!(keys(&answer), ["payout:1"]);
+    assert_eq!(refund_keys(&answer), ["payout:2"]);
+    assert_eq!(counts(&answer), [18, 18, 1, 0]);
+}
+
+#[tokio::test]
+async fn pages_tell_each_entry_of_a_payout_once_whatever_their_size() {
+    let money = Money::start().await;
+    let entries: Vec<String> = (1..=7)
+        .flat_map(|payment| {
+            [
+                format!("payout:{payment}"),
+                format!("confirmed:payout:{payment}"),
+            ]
+        })
+        .collect();
+    let posted_together: Vec<_> = entries
+        .iter()
+        .map(|key| (key.as_str(), (PAYABLES, "9"), ("BANK", "")))
+        .collect();
+    posted(&money, &posted_together[..5]).await;
+    posted(&money, &posted_together[5..]).await;
+    closed(&money).await;
+    let mut expected = entries.clone();
+    expected.sort();
+
+    for size in [1, 2, 3, 5, 14, 100] {
+        let (mut after, mut until, mut told) = (None::<String>, None::<String>, Vec::new());
+        loop {
+            let answer = page(&money, size, after.as_deref(), until.as_deref()).await;
+            let of_the_page = payout_entries(&answer);
+            assert!(of_the_page.len() <= size, "{answer}");
+            told.extend(of_the_page.into_iter().map(|(key, _)| key));
+            until = Some(text(&answer, "until"));
+            match answer["next"].as_str() {
+                Some(next) => after = Some(next.to_owned()),
+                None => break,
+            }
+        }
+        told.sort();
+        assert_eq!(told, expected, "pages of {size}");
+    }
 }
 
 #[tokio::test]
