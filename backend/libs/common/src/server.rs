@@ -221,7 +221,7 @@ async fn listen_on(port: u16) -> std::io::Result<TcpListener> {
     TcpListener::bind(SocketAddr::from(([0, 0, 0, 0], port))).await
 }
 
-async fn terminated() {
+pub async fn terminated() {
     let interrupted = async {
         let _ = tokio::signal::ctrl_c().await;
     };

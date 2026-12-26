@@ -4,8 +4,8 @@ use jaypay_common::consumer::{Handler, Refused};
 use jaypay_common::instant::parse;
 use jaypay_common::metrics::Metrics;
 use money_query_service::{
-    KEEP_HANDLED_RECHARGES, RECHARGES_WAITING, RECHARGES_WAITING_HELP, add_waiting_recharges_every,
-    application::RegionTotalUseCases, application::Round, forget_handled_recharges,
+    RECHARGES_WAITING, RECHARGES_WAITING_HELP, add_waiting_recharges_every,
+    application::RegionTotalUseCases, application::Round,
 };
 use reqwest::StatusCode;
 use std::{sync::Arc, time::Duration};
@@ -441,9 +441,7 @@ async fn the_records_of_recharges_handled_long_ago_are_deleted_and_the_totals_st
         .unwrap();
     query.send(&recharged(&payer, 500)).await;
 
-    let forgotten = forget_handled_recharges(query.database.pool(), KEEP_HANDLED_RECHARGES)
-        .await
-        .unwrap();
+    let forgotten = query.forget().await;
 
     assert_eq!(forgotten, 1);
     assert_eq!(query.rows("SELECT count(*) FROM outlast_inbox").await, 1);
@@ -461,9 +459,7 @@ async fn a_recharge_that_comes_again_within_the_kept_period_is_refused_and_one_t
         .execute(query.database.pool())
         .await
         .unwrap();
-    forget_handled_recharges(query.database.pool(), KEEP_HANDLED_RECHARGES)
-        .await
-        .unwrap();
+    query.forget().await;
     query.send(&record).await;
     let within = query.total_of(&payer).await;
 
@@ -471,9 +467,7 @@ async fn a_recharge_that_comes_again_within_the_kept_period_is_refused_and_one_t
         .execute(query.database.pool())
         .await
         .unwrap();
-    forget_handled_recharges(query.database.pool(), KEEP_HANDLED_RECHARGES)
-        .await
-        .unwrap();
+    query.forget().await;
     query.send(&record).await;
 
     assert_eq!(within, 3000);

@@ -4,7 +4,6 @@ pub mod domain;
 
 use std::{error::Error, sync::Arc, time::Duration};
 
-use sqlx::PgPool;
 use tokio::time::sleep;
 
 use jaypay_common::parked::{
@@ -16,16 +15,18 @@ use jaypay_common::{
     consumer::{Consumer, Subscription},
     database::Database,
     http_client::{HttpClient, REQUEST_TIMEOUT, Url},
+    jobs::{self, Admitted, Every},
     metrics::{Gauge, Metrics},
-    server::App,
+    server::{self, App},
     workers::{RESTART_AFTER, Workers},
 };
 
 use crate::{
     adapter::{
+        forgetting::{Forgetting, JOB, Pace, ToldToEnd},
         kafka::{TOPIC, WalletRechargedRecords},
         membership::MembershipService,
-        persistence::{INBOX_CONSUMER, PgRegionTotals, TRY_AGAIN_AFTER, migrations},
+        persistence::{PgRegionTotals, TRY_AGAIN_AFTER, migrations},
         web,
     },
     application::{Patience, RegionTotalService, RegionTotalUseCases},
@@ -40,7 +41,20 @@ pub const PATIENCE: Patience = Patience {
 
 pub const KEEP_HANDLED_RECHARGES: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 pub const FORGET_EVERY: Duration = Duration::from_secs(60 * 60);
-const FORGET_AT_ONCE: u32 = 1000;
+pub const FORGET_AFTER_THE_HOUR: Duration = Duration::from_secs(5 * 60);
+pub const FORGET_AT_ONCE: u32 = 1000;
+pub const FORGET_LEASE: Duration = Duration::from_secs(120);
+pub const SCHEDULED_JOBS_HERE: &str = "SCHEDULED_JOBS_HERE";
+pub const LOOK_TO_FORGET_EVERY: Duration = Duration::from_secs(60);
+pub const FORGETTING: Pace = Pace {
+    keep: KEEP_HANDLED_RECHARGES,
+    every: Every {
+        period: FORGET_EVERY,
+        offset: FORGET_AFTER_THE_HOUR,
+    },
+    at_once: FORGET_AT_ONCE,
+    lease: FORGET_LEASE,
+};
 pub const ADD_WAITING_EVERY: Duration = Duration::from_secs(30);
 pub const RECHARGES_WAITING: &str = "jaypay_recharges_waiting_for_address";
 pub const RECHARGES_WAITING_HELP: &str = "Recharges that are not in the region total because the address of their member could not be read, and that are tried again";
@@ -50,6 +64,7 @@ pub type Totals = RegionTotalService<MembershipService, PgRegionTotals>;
 pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
     let bootstrap_servers = config::required("KAFKA_BOOTSTRAP_SERVERS")?;
     let membership = config::url("SERVICE_MEMBERSHIP_URL")?;
+    let forgets_here = config::switch_on_unless_false(SCHEDULED_JOBS_HERE)?;
     let database = Database::from_env(&metrics).await?;
     database.migrate(migrations()).await?;
     let client = HttpClient::new(NAME, metrics.clone(), REQUEST_TIMEOUT)?;
@@ -66,11 +81,10 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
         &metrics,
         totals.clone(),
     );
-    let pool = database.pool().clone();
     let workers = Workers::new(&metrics);
-    workers.start("forget-handled-recharges", RESTART_AFTER, move || {
-        forget_handled_recharges_every(pool.clone(), KEEP_HANDLED_RECHARGES, FORGET_EVERY)
-    });
+    if forgets_here {
+        forget_in_the_service(&workers, &database);
+    }
     let (waiting, gauge) = (
         totals.clone(),
         metrics.gauge(RECHARGES_WAITING, RECHARGES_WAITING_HELP),
@@ -146,38 +160,54 @@ pub fn serving<S: RegionTotalUseCases>(
         ParkedRecords::new(database.clone(), GROUP),
         Arc::new(WalletRechargedRecords::new(totals.clone())),
     );
-    App::with_database(web::routes(totals).merge(parked), metrics, database)
+    let scheduled = jobs::routes(
+        "/money/query",
+        database.pool().clone(),
+        forgetting(&database, ToldToEnd::default()),
+    );
+    App::with_database(
+        web::routes(totals).merge(parked).merge(scheduled),
+        metrics,
+        database,
+    )
 }
 
-pub async fn forget_handled_recharges(
-    pool: &PgPool,
-    older_than: Duration,
-) -> Result<u64, sqlx::Error> {
-    let mut forgotten = 0;
-    loop {
-        let deleted =
-            outlast::inbox::forget(pool, INBOX_CONSUMER, older_than, FORGET_AT_ONCE).await?;
-        if deleted == 0 {
-            return Ok(forgotten);
-        }
-        forgotten += deleted;
-    }
+fn instance() -> String {
+    std::env::var("HOSTNAME")
+        .ok()
+        .map(|name| name.trim().chars().take(200).collect::<String>())
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| format!("{NAME}-{}", std::process::id()))
 }
 
-pub async fn forget_handled_recharges_every(pool: PgPool, older_than: Duration, every: Duration) {
-    loop {
-        match forget_handled_recharges(&pool, older_than).await {
-            Ok(0) => {}
-            Ok(forgotten) => {
-                tracing::info!(
-                    forgotten,
-                    "Deleted the records of recharges handled long ago"
-                );
-            }
-            Err(error) => {
-                tracing::warn!(%error, "Could not delete the records of recharges handled long ago");
-            }
-        }
-        sleep(every).await;
+pub fn forgetting(database: &Database, told_to_end: ToldToEnd) -> Forgetting {
+    Forgetting::new(database.pool().clone(), instance(), FORGETTING, told_to_end)
+}
+
+pub fn forget_in_the_service(workers: &Workers, database: &Database) {
+    let (pool, forgetting) = (
+        database.pool().clone(),
+        forgetting(database, ToldToEnd::default()),
+    );
+    workers.start(JOB, RESTART_AFTER, move || {
+        jobs::look_every(pool.clone(), forgetting.clone(), LOOK_TO_FORGET_EVERY)
+    });
+}
+
+pub async fn forget_handled_recharges(metrics: Metrics) -> Result<(), Box<dyn Error>> {
+    let database = Database::one_from_env(&metrics).await?;
+    database.migrate(migrations()).await?;
+    let told_to_end = ToldToEnd::default();
+    let hears = told_to_end.clone();
+    tokio::spawn(async move {
+        server::terminated().await;
+        hears.tell();
+    });
+    let admitted = jobs::look(database.pool(), &forgetting(&database, told_to_end)).await?;
+    match admitted {
+        Admitted::Began(_) | Admitted::GoesOn => {}
+        Admitted::Paused => tracing::info!("{JOB} is paused, so nothing was deleted"),
+        Admitted::Rests => tracing::info!("{JOB} ran in this slot before, so nothing was deleted"),
     }
+    Ok(())
 }

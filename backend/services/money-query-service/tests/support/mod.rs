@@ -21,6 +21,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::get,
 };
+use jaypay_common::jobs::{self, Every};
 use jaypay_common::{
     consumer::{Handler, Refused},
     database::Database,
@@ -28,7 +29,10 @@ use jaypay_common::{
     metrics::Metrics,
 };
 use money_query_service::{
-    Totals, adapter::kafka::WalletRechargedRecords, adapter::persistence::migrations,
+    FORGETTING, Totals,
+    adapter::forgetting::{Forgetting, Pace, ToldToEnd},
+    adapter::kafka::WalletRechargedRecords,
+    adapter::persistence::migrations,
     application::Patience,
 };
 use serde_json::{Value, json};
@@ -296,6 +300,27 @@ pub struct MoneyQuery {
 }
 
 impl MoneyQuery {
+    pub async fn forget(&self) -> i64 {
+        let at_every_wake = Pace {
+            every: Every {
+                period: Duration::ZERO,
+                offset: Duration::ZERO,
+            },
+            ..FORGETTING
+        };
+        let forgetting = Forgetting::new(
+            self.database.pool().clone(),
+            "a".to_owned(),
+            at_every_wake,
+            ToldToEnd::default(),
+        );
+        jobs::look(self.database.pool(), &forgetting).await.unwrap();
+        sqlx::query_scalar("SELECT done FROM scheduled_job_run ORDER BY run_id DESC LIMIT 1")
+            .fetch_one(self.database.pool())
+            .await
+            .unwrap()
+    }
+
     pub async fn start() -> Self {
         Self::start_on(Postgres::start().await).await
     }
