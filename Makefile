@@ -27,7 +27,7 @@ FRONTEND_DEPS := frontend/node_modules/.package-lock.json
 GIT_COMMON_DIR :=$(shell git rev-parse --path-format=absolute --git-common-dir)
 
 .DEFAULT_GOAL := help
-.PHONY: rollout-dev rollout-dev-stage rollout-dev-stage-pods help events build test coverage verify verify-selftest images scan scan-images third-party-images scan-third-party-images scan-release-images image-fingerprint save-images load-images scan-notice push push-manifest subjects sboms push-charts release-manifest approved-manifest promote publish-release deploy-dev promote-prod up up-prebuilt seed smoke zap e2e down k8s-up k8s-smoke k8s-oidc-check k8s-gitops-check k8s-policy-check k8s-down network-policy dependency-images gateway-config diagrams terraform-docs lock release-branch cluster-up cluster-down traffic load shop-key k8s-admission-check
+.PHONY: rollout-dev-observe rollout-dev rollout-dev-stage rollout-dev-stage-pods help events build test coverage verify verify-selftest images scan scan-images third-party-images scan-third-party-images scan-release-images image-fingerprint save-images load-images scan-notice push push-manifest subjects sboms push-charts release-manifest approved-manifest promote publish-release deploy-dev promote-prod up up-prebuilt seed smoke zap e2e down k8s-up k8s-smoke k8s-oidc-check k8s-gitops-check k8s-policy-check k8s-down network-policy dependency-images gateway-config diagrams terraform-docs lock release-branch cluster-up cluster-down traffic load shop-key k8s-admission-check
 
 help:
 	@echo "make build                     compile the backend and build the frontend"
@@ -40,6 +40,7 @@ help:
 	@echo "make payment-budget            report 28 days of payment SLO counts from JSON on stdin"
 	@echo "make rollout-dev               rehearse a Dev rollout with JSON on stdin"
 	@echo "make rollout-dev-stage         check Dev evidence against a rollout stage on stdin"
+	@echo "make rollout-dev-observe       replay a simulated Dev observation on stdin"
 	@echo "make rollout-dev-stage-pods    check Dev stage evidence and Pod coverage on stdin"
 	@echo "make verify-selftest           prove the gate fails on planted errors"
 	@echo "make images                    build jaypay/<service> of every service in Rust, jaypay/frontend-<app>, jaypay/grafana and jaypay/gateway"
@@ -116,6 +117,9 @@ rollout-dev-stage:
 
 rollout-dev-stage-pods:
 	@python3 scripts/cluster/rollout.py --stage-pods
+
+rollout-dev-observe:
+	@python3 scripts/cluster/dev_observer.py
 
 verify-selftest:
 	scripts/verify/verify-selftest.sh
