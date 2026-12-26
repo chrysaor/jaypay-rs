@@ -77,7 +77,7 @@ A request to run that finds another one waiting is answered with that one and is
 
 A pause is not checked against the time of the caller, only against the clock of the database.
 
-`gave_up` of a pass over the payments no longer says only that the ledger was silent for 30 minutes. `GET /payment/ledger-passes` reads `stop_asked_by_change` beside it: `stopped` is a pass that ended `INCOMPLETE` after a pause asked it to stop, and `gaveUp` is true only without that request. The page of the admin console reads neither yet.
+`gave_up` of a pass over the payments no longer says only that the ledger was silent for 30 minutes. `GET /payment/ledger-passes` reads `stop_asked_by_change` beside it: `stopped` is a pass that ended `INCOMPLETE` after a pause asked it to stop, and `gaveUp` is true only without that request. The Payment ledger check page of the admin console says each in words of its own.
 
 The routes of a job are the same in every service, `routes` of `jaypay_common::jobs`: the job with its states, its changes, and `pause`, `resume` and `run-now`. A service names no role. The gateway keeps the reads for a viewer, a resume and a run for an operator and a pause for an admin, and the service refuses a request that names no staff member. The states are computed at the read from the row of the job and the open run, which `Job` tells with `open_run`, and are not stored. The runs of a job are not a route of the job: each check lists its passes itself, and the answer got `startedBy`, `askedByChange`, `stopAskedByChange` and `stopped`.
 

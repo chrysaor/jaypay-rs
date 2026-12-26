@@ -1,6 +1,6 @@
 # Pause, resume or run a check
 
-Two checks run as scheduled jobs: `check-top-ups-against-the-ledger` of wallet-service, every hour from the full hour, and `check-payments-against-the-ledger` of payment-service, every hour from half past, decision [0260](../decisions/0260-a-scheduled-job-starts-once-in-a-slot-and-a-pause-ends-its-open-run-incomplete.md). The paths below are those of wallet-service. Those of payment-service begin with `/payment` and go through `/api/payment` of the admin listener of the gateway. No page of the admin console sends them yet, so a staff member sends them with the token of the admin console, see [limitations](../limitations.md).
+Two checks run as scheduled jobs that staff can pause: `check-top-ups-against-the-ledger` of wallet-service, every hour from the full hour, and `check-payments-against-the-ledger` of payment-service, every hour from half past, decision [0260](../decisions/0260-a-scheduled-job-starts-once-in-a-slot-and-a-pause-ends-its-open-run-incomplete.md). The paths below are those of wallet-service. Those of payment-service begin with `/payment` and go through `/api/payment` of the admin listener of the gateway. The check of the remittances is a scheduled job as well and has no such route yet, see [its runbook](remittances-against-the-ledger.md). The Scheduled jobs page of the admin console reads and sends them: it shows each state below in words, a viewer gets no button, an operator Resume and Run now, and an admin Pause as well. It keeps the `requestKey` of a request whose answer was lost and sends the same request again on the next press, see [limitations](../limitations.md). The Top-up ledger check and the Payment ledger check pages say of a pass that a pause stopped it, and which pass a staff member asked for.
 
 ## Read what a job does
 
@@ -25,7 +25,7 @@ Pause a check before the ledger is restored or taken down on purpose, so that it
 1. Send `POST /wallet/jobs/check-top-ups-against-the-ledger/pause` with `until`, at most seven days from now, `reasonCode`, `reason`, `reference` and a new `requestKey`. Send the same body again when the answer was lost: the same key answers the change that was kept.
 2. The answer holds the change and the job. `states` holds `PAUSED`, and `STOPPING` when a pass was open. A run that was asked for and had not begun is withdrawn, and `change.withdrewChange` names it.
 3. Read `GET /wallet/jobs/{name}` a minute later. Without `STOPPING` the pass has ended, as `stopped` in `GET /wallet/ledger-passes`, after one more question to the ledger at most.
-4. 400 `PAUSE_TOO_LONG` says that `until` is not after the clock of the database or more than seven days later. A longer stop is a second pause before the first ends, with a new key.
+4. 400 `PAUSE_TOO_LONG` says that `until` is not after the clock of the database or more than seven days later. A longer stop is a second pause before the first ends, with a new key: **Change the end** on the Scheduled jobs page. Do not resume in between, because a pass can start then.
 
 A pause holds no payout and no top-up back and clears no finding. `WalletTopUpsNotCheckedAgainstTheLedger` and `PaymentsNotCheckedAgainstTheLedger` fire two hours into a pause and are not silenced by it, so name the pause in the incident.
 

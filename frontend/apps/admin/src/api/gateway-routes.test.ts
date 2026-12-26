@@ -20,6 +20,7 @@ import * as paymentLedgerCheck from './paymentLedgerCheck'
 import * as paymentReview from './paymentReview'
 import * as remittanceLedgerCheck from './remittanceLedgerCheck'
 import * as remittanceReview from './remittanceReview'
+import * as scheduledJobs from './scheduledJobs'
 import * as settlement from './settlement'
 import * as topUpReview from './topUpReview'
 
@@ -70,6 +71,9 @@ const paymentLedgerFinding: paymentLedgerCheck.PaymentLedgerFinding = {
   ledger: 'DEBITED, price 500',
   lastAction: null,
 }
+
+const jobName = 'check-of-something'
+const jobEvidence = { reasonCode: 'OTHER' as const, reason: 'Checked', reference: '', requestKey: crypto.randomUUID() }
 
 const screenCalls: Record<string, () => Promise<unknown>> = {
   findApprovals: async () => {
@@ -252,6 +256,23 @@ const screenCalls: Record<string, () => Promise<unknown>> = {
   withdrawRemittanceAcceptance: () =>
     remittanceLedgerCheck.withdrawRemittanceAcceptance(remittanceLedgerFinding, { reasonCode: 'OTHER', reason: 'Checked', reference: '' }),
   findFlow: () => eventFlow.findFlow('PAYMENT', 'r-1'),
+  findJobs: async () => {
+    for (const place of scheduledJobs.jobPlaces) await scheduledJobs.findJobs(place).catch(() => undefined)
+  },
+  findJobChanges: async () => {
+    for (const place of scheduledJobs.jobPlaces) await scheduledJobs.findJobChanges(place, jobName, null).catch(() => undefined)
+  },
+  pauseJob: async () => {
+    for (const place of scheduledJobs.jobPlaces) {
+      await scheduledJobs.pauseJob(place, jobName, { ...jobEvidence, until: '2026-12-27T00:00:00Z' }).catch(() => undefined)
+    }
+  },
+  resumeJob: async () => {
+    for (const place of scheduledJobs.jobPlaces) await scheduledJobs.resumeJob(place, jobName, jobEvidence).catch(() => undefined)
+  },
+  runJobNow: async () => {
+    for (const place of scheduledJobs.jobPlaces) await scheduledJobs.runJobNow(place, jobName, jobEvidence).catch(() => undefined)
+  },
 }
 
 const labels = ['actionsOn', 'allowedByRefund', 'chargeConfirmed', 'flowTypeLabel', 'formatGap', 'isApproval', 'stepLabel', 'waitingFor', 'whyTopUpWaits']
@@ -259,18 +280,8 @@ const labels = ['actionsOn', 'allowedByRefund', 'chargeConfirmed', 'flowTypeLabe
 const routesWithoutAScreenYet = [
   'GET /ledger/cash-reconciliation/days',
   'GET /ledger/cash-reconciliation/items',
-  'GET /wallet/jobs',
   'GET /wallet/jobs/[a-z-]+',
-  'GET /wallet/jobs/[a-z-]+/changes',
-  'POST /wallet/jobs/[a-z-]+/pause',
-  'POST /wallet/jobs/[a-z-]+/resume',
-  'POST /wallet/jobs/[a-z-]+/run-now',
-  'GET /payment/jobs',
   'GET /payment/jobs/[a-z-]+',
-  'GET /payment/jobs/[a-z-]+/changes',
-  'POST /payment/jobs/[a-z-]+/pause',
-  'POST /payment/jobs/[a-z-]+/resume',
-  'POST /payment/jobs/[a-z-]+/run-now',
   'GET /merchants/[0-9]+/payments',
   'GET /merchants/[0-9]+/payments/summary',
   'GET /merchants/[0-9]+/payouts',
@@ -315,7 +326,7 @@ async function screenRequests() {
 
 describe('the admin console routes of the gateway', () => {
   it('lists every API call the screens make', () => {
-    const apiCalls = functionsOf(approval, bankBalance, bankStatement, checkpoint, directTopUp, eventFlow, ledger, ledgerCheck, member, membership, membershipShared, merchant, money, parked, paymentLedgerCheck, paymentReview, remittanceLedgerCheck, remittanceReview, settlement, topUpReview).filter(
+    const apiCalls = functionsOf(approval, bankBalance, bankStatement, checkpoint, directTopUp, eventFlow, ledger, ledgerCheck, member, membership, membershipShared, merchant, money, parked, paymentLedgerCheck, paymentReview, remittanceLedgerCheck, remittanceReview, scheduledJobs, settlement, topUpReview).filter(
       (name) => !labels.includes(name),
     )
     expect(Object.keys(screenCalls).sort()).toEqual(apiCalls.sort())
