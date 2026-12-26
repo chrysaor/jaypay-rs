@@ -51,6 +51,11 @@ const pass = {
   movedAt: '2026-12-22T03:02:00.000Z',
   endedAt: '2026-12-22T03:02:00.000Z',
   walkVerified: true,
+  walked: true,
+  entriesFrom: '100',
+  entriesUntil: '900',
+  entriesNotAsked: 0,
+  movedByAnotherBuild: false,
   ledgerWentBack: false,
   asksFailed: 0,
   leasedBy: null,
@@ -64,7 +69,24 @@ const pass = {
   differing: 1,
   notCompared: 0,
   findings: 1,
+  lapReadSince: null,
+  lap: null,
 }
+
+const lap = {
+  lapId: 3,
+  startedAt: '2026-12-21T22:00:00.000Z',
+  movedAt: '2026-12-22T03:01:00.000Z',
+  endedAt: null,
+  afterTheLedgerWentBack: false,
+  reads: 'TOP_UPS',
+  topUpsRead: 52000,
+  entriesRead: 0,
+  heldBy: null,
+  givenUpBy: null,
+}
+
+const reading = { ...pass, result: 'PASS', findings: 0, differing: 0, lapReadSince: '2026-12-22T03:00:30.000Z', lap }
 
 const running = { ...pass, passId: 13, phase: 'COMPARING', result: null, endedAt: null, findings: null }
 
@@ -109,7 +131,7 @@ describe('the check of the top-ups against the ledger', () => {
       ...routesOf('VIEWER'),
       [passesRoute]: passes(
         { ...running, asksFailed: 8 },
-        { ...pass, result: 'INCOMPLETE', walkVerified: false, ledgerWentBack: true, notCompared: 4 },
+        { ...pass, result: 'INCOMPLETE', walked: false, entriesNotAsked: 2, movedByAnotherBuild: true, ledgerWentBack: true, notCompared: 4 },
         { ...pass, passId: 11, result: 'PASS', findings: 0, differing: 0 },
       ),
       [acceptedRoute]: findings({ ...accepted, findingId: 5, requestId: 'r-5' }),
@@ -128,6 +150,8 @@ describe('the check of the top-ups against the ledger', () => {
     expect(incomplete.getByText('The walk of the journal did not reach its end')).toBeInTheDocument()
     expect(incomplete.getByText('4 top-ups could not be compared')).toBeInTheDocument()
     expect(incomplete.getByText('The ledger answered from an earlier state than before')).toBeInTheDocument()
+    expect(incomplete.getByText('The ledger did not answer about 2 entries without a top-up')).toBeInTheDocument()
+    expect(incomplete.getByText('An instance of the release before moved the pass')).toBeInTheDocument()
     const goesOn = within(recent.getByRole('row', { name: /^13 / }))
     expect(goesOn.getByText('Running: compares the top-ups')).toBeInTheDocument()
     expect(goesOn.getByText('Not yet')).toBeInTheDocument()
@@ -148,8 +172,8 @@ describe('the check of the top-ups against the ledger', () => {
   test.each([
     ['no pass ran', passes(), /No pass has run yet, so nothing is known about the ledger/],
     ['the first pass still runs', passes(running), /No pass has ended yet, so nothing is known about the ledger/],
-    ['a pass found nothing', passes(running, { ...pass, result: 'PASS', findings: 0 }), /Pass 12, which ended .*, looked at everything and found no difference/],
-    ['a pass did not look at everything', passes({ ...pass, result: 'INCOMPLETE', walkVerified: false }), /Pass 12, the newest that ended, did not look at everything/],
+    ['a pass found nothing', passes(running, { ...pass, result: 'PASS', findings: 0 }), /Pass 12, which ended .*, looked at what was new or listed and found no difference/],
+    ['a pass did not look at everything', passes({ ...pass, result: 'INCOMPLETE', walked: false }), /Pass 12, the newest that ended, did not look at everything/],
     ['every difference was accepted or mended', passes(pass), /Pass 12, the newest that ended, found differences\. Each was accepted or mended since/],
     ['the passes cannot be read', { status: 503 }, /The passes could not be read, so it is not known whether one looked/],
   ])('an empty list says what it means when %s', async (_, listed, said) => {
@@ -157,6 +181,37 @@ describe('the check of the top-ups against the ledger', () => {
     renderApp('/top-up-ledger-check')
 
     expect(await (await open()).findByText(said)).toBeInTheDocument()
+  })
+
+  test.each([
+    ['no pass read one', passes(running, pass), ['No pass on this page read an old top-up.']],
+    [
+      'it reads the top-ups',
+      passes(running, reading),
+      ['Lap 3, begun Dec 21, 2026, 10:00 PM UTC, reads the old top-ups: 52000 read.', 'Pass 12 read it last. It last moved Dec 22, 2026, 3:01 AM UTC.'],
+    ],
+    [
+      'it reads the journal and waits for the ledger',
+      passes({ ...reading, lap: { ...lap, reads: 'ENTRIES', entriesRead: 880000, heldBy: 'GET /ledger/top-up-entries: 503' } }),
+      ['Lap 3, begun Dec 21, 2026, 10:00 PM UTC, read 52000 old top-ups and reads the journal: 880000 entries read.', 'It stands still: GET /ledger/top-up-entries: 503'],
+    ],
+    [
+      'it ended',
+      passes(pass, { ...reading, passId: 11, lap: { ...lap, reads: 'ENTRIES', entriesRead: 990000, endedAt: '2026-12-22T02:30:00.000Z' } }),
+      ['Lap 3 read every old top-up and every entry of the journal from Dec 21, 2026, 10:00 PM UTC to Dec 22, 2026, 2:30 AM UTC: 52000 top-ups and 990000 entries.', 'Pass 11 read it last.'],
+    ],
+    [
+      'it was given up and the next began after the ledger went back',
+      passes({ ...reading, lap: { ...lap, lapId: 4, afterTheLedgerWentBack: true, topUpsRead: 10 } }, { ...reading, passId: 11, lap: { ...lap, givenUpBy: 'the ledger went back or is another ledger' } }),
+      ['Lap 4, begun Dec 21, 2026, 10:00 PM UTC, reads the old top-ups: 10 read.', 'It began because the ledger went back, so each pass reads it until the pass is 55 minutes old.'],
+    ],
+    ['the newest was given up', passes({ ...reading, lap: { ...lap, endedAt: '2026-12-22T02:30:00.000Z', givenUpBy: 'the ledger went back or is another ledger' } }), ['Lap 3 was given up Dec 22, 2026, 2:30 AM UTC after 52000 top-ups and 0 entries: the ledger went back or is another ledger']],
+  ])('says where the lap over the old top-ups is when %s', async (_, listed, said) => {
+    fakeRoutes({ ...routesOf(), [passesRoute]: listed })
+    renderApp('/top-up-ledger-check')
+
+    const old = await region('Old top-ups read again')
+    for (const line of said) expect(await old.findByText(line)).toBeInTheDocument()
   })
 
   test('marks a finding the newest pass that ended did not see, and not one a running pass has yet to reach', async () => {

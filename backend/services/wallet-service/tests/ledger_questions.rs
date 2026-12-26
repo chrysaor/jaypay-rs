@@ -18,8 +18,8 @@ use support::{
 use uuid::Uuid;
 use wallet_service::{
     adapter::ledger::{
-        ENTRIES_WALKED_AT_ONCE, EntriesPage, Held, LedgerAnswer, LedgerStep, RecordsRead,
-        TOP_UPS_ASKED_AT_ONCE,
+        ENTRIES_WALKED_AT_ONCE, EntriesNamed, Held, LedgerAnswer, LedgerStep, NewEntries,
+        NotWalked, RecordsRead, TOP_UPS_ASKED_AT_ONCE, Walk,
     },
     domain::top_up_check::{Records, TopUpResult},
 };
@@ -221,48 +221,66 @@ async fn an_answer_of_the_money_service_before_is_refused_whatever_its_records_a
     }
 }
 
+fn posted(id: &str, transaction: u64) -> Value {
+    let mut entry = credit(id);
+    entry["postingXid"] = json!(transaction.to_string());
+    entry
+}
+
 fn page(entries: &[Value], read: usize, next: Option<&str>) -> Value {
     json!({
-        "entries": entries, "ofAnotherFlow": 0, "after": "aa", "until": "ff", "next": next,
+        "entries": entries, "ofAnotherFlow": 0, "after": "700", "until": "800", "next": next,
         "read": read, "counted": read, "countedOfTopUps": entries.len(), "watermark": "812",
+        "incarnation": "one", "entriesWithoutATransactionId": false,
     })
 }
 
-async fn walked(body: Value) -> Result<EntriesPage, String> {
-    asked_for(body, Some("aa"), Some("ff")).await
+async fn walked(body: Value) -> Result<NewEntries, String> {
+    asked_for(body, Some("700"), Some("800")).await
 }
 
 async fn asked_for(
     body: Value,
     after: Option<&str>,
     until: Option<&str>,
-) -> Result<EntriesPage, String> {
+) -> Result<NewEntries, String> {
     let (url, _) = answering(StatusCode::OK, body).await;
+    let walk = Walk {
+        after,
+        until,
+        size: 3,
+    };
     asking(&url)
-        .entries_after(after, until, 3)
+        .new_entries(&walk)
         .await
         .map_err(|failure| failure.to_string())
 }
 
 #[tokio::test]
 async fn a_page_of_the_walk_that_covers_its_part_of_the_journal_is_read() {
-    let full = page(&[credit("r-1"), credit("r-2")], 3, Some("bb"));
+    let full = page(
+        &[posted("r-1", 700), posted("r-2", 750)],
+        3,
+        Some("750.7231"),
+    );
     let read = walked(full).await.unwrap();
     assert_eq!(
-        (read.read, read.next.as_deref(), read.until.as_deref()),
-        (3, Some("bb"), Some("ff"))
+        (read.read, read.next.as_deref(), read.until.as_str()),
+        (3, Some("750.7231"), "800")
     );
     assert_eq!((read.entries.len(), read.watermark), (2, 812));
+    assert_eq!(read.incarnation.as_deref(), Some("one"));
+    assert_eq!(read.entries[1].request_id, "r-2");
 
     let last = walked(page(&[], 2, None)).await.unwrap();
     assert_eq!((last.read, last.next), (2, None));
 
-    let first = with(page(&[], 2, None), "/after", Value::Null);
+    let first = with(page(&[posted("r-1", 3)], 2, None), "/after", Value::Null);
     let read = asked_for(first.clone(), None, None).await.unwrap();
-    assert_eq!(read.until.as_deref(), Some("ff"));
-    let empty = with(with(first, "/until", Value::Null), "/read", json!(0));
-    let empty = with(empty, "/counted", json!(0));
-    assert_eq!(asked_for(empty, None, None).await.unwrap().until, None);
+    assert_eq!(read.until, "800");
+    let of_no_incarnation = with(first, "/incarnation", Value::Null);
+    let read = asked_for(of_no_incarnation, None, None).await.unwrap();
+    assert_eq!(read.incarnation, None);
 }
 
 #[tokio::test]
@@ -275,7 +293,9 @@ async fn a_page_without_one_of_the_fields_that_tell_what_it_covers_is_refused() 
         "read",
         "counted",
         "countedOfTopUps",
+        "ofAnotherFlow",
         "watermark",
+        "incarnation",
     ] {
         let read = walked(without(last.clone(), field)).await;
         assert!(
@@ -283,26 +303,41 @@ async fn a_page_without_one_of_the_fields_that_tell_what_it_covers_is_refused() 
             "{field}: {read:?}"
         );
     }
+    let read = walked(page(&[credit("r-1")], 2, None)).await;
+    assert!(
+        read.as_ref()
+            .is_err_and(|failure| failure.contains("postingXid")),
+        "{read:?}"
+    );
 }
 
 #[tokio::test]
 async fn a_page_that_does_not_cover_what_was_asked_is_refused() {
-    let ten: Vec<Value> = (0..3).map(|entry| credit(&format!("r-{entry}"))).collect();
-    let full = page(&ten, 3, Some("bb"));
+    let three: Vec<Value> = (0..3)
+        .map(|entry| posted(&format!("r-{entry}"), 700 + entry))
+        .collect();
+    let full = page(&three, 3, Some("702.7231"));
     let last = page(&[], 2, None);
     assert!(walked(full.clone()).await.is_ok());
     assert!(walked(last.clone()).await.is_ok());
     for (why, body) in [
         (
-            "the page of another cursor",
-            with(last.clone(), "/after", json!("ab")),
+            "the page of another place",
+            with(last.clone(), "/after", json!("701")),
         ),
         (
             "the first page of a walk",
             with(last.clone(), "/after", Value::Null),
         ),
-        ("another end", with(last.clone(), "/until", json!("fe"))),
-        ("no end", with(last.clone(), "/until", Value::Null)),
+        ("another end", with(last.clone(), "/until", json!("799"))),
+        (
+            "an end behind the watermark",
+            with(last.clone(), "/watermark", json!("799")),
+        ),
+        (
+            "a watermark that is no transaction",
+            with(last.clone(), "/watermark", json!("eight")),
+        ),
         (
             "a next that skips entries",
             with(full.clone(), "/counted", json!(2_000)),
@@ -312,8 +347,20 @@ async fn a_page_that_does_not_cover_what_was_asked_is_refused() {
             with(full.clone(), "/counted", json!(0)),
         ),
         (
-            "the cursor that was sent",
-            with(full.clone(), "/next", json!("aa")),
+            "the place that was sent",
+            with(full.clone(), "/next", json!("700")),
+        ),
+        (
+            "a next that names no entry",
+            with(full.clone(), "/next", json!("702")),
+        ),
+        (
+            "a next before the last entry shown",
+            with(full.clone(), "/next", json!("701.7231")),
+        ),
+        (
+            "a next behind the end",
+            with(full.clone(), "/next", json!("800.7231")),
         ),
         (
             "a full page that says it is the last",
@@ -321,30 +368,150 @@ async fn a_page_that_does_not_cover_what_was_asked_is_refused() {
         ),
         (
             "a page that is not full and goes on",
-            with(last.clone(), "/next", json!("bb")),
+            with(last.clone(), "/next", json!("702.7231")),
         ),
-        ("more than was asked for", page(&ten, 4, None)),
+        ("more than was asked for", page(&three, 4, None)),
         (
             "an entry of a top-up left out",
             with(full.clone(), "/countedOfTopUps", json!(4)),
         ),
         (
+            "more entries than were read",
+            with(full.clone(), "/ofAnotherFlow", json!(1)),
+        ),
+        (
             "an entry shown twice in place of another",
-            with(full.clone(), "/entries/2", credit("r-1")),
+            with(full.clone(), "/entries/2", posted("r-1", 702)),
+        ),
+        (
+            "an entry before the place",
+            with(full.clone(), "/entries/0", posted("r-0", 699)),
+        ),
+        (
+            "an entry at the end",
+            with(full.clone(), "/entries/2", posted("r-2", 800)),
+        ),
+        (
+            "entries out of their order",
+            with(full.clone(), "/entries/0", posted("r-0", 702)),
+        ),
+        (
+            "an entry of no transaction",
+            with(full.clone(), "/entries/0/postingXid", json!("07")),
         ),
     ] {
         let read = walked(body).await;
         assert!(read.is_err(), "{why}: {read:?}");
     }
-    let endless = with(with(last, "/after", Value::Null), "/until", Value::Null);
-    assert!(
-        asked_for(endless, None, None).await.is_err(),
-        "a page with entries names no end"
-    );
+    let from_nowhere = asked_for(last, Some("seven"), Some("800")).await;
+    assert!(from_nowhere.is_err(), "{from_nowhere:?}");
+}
+
+#[tokio::test]
+async fn only_the_refusal_that_says_so_is_read_as_a_ledger_that_went_back() {
+    let walk = Walk {
+        after: Some("700"),
+        until: None,
+        size: 3,
+    };
+    let (url, _) = answering(StatusCode::CONFLICT, json!({"error": "LEDGER_WENT_BACK"})).await;
+    let refused = asking(&url).new_entries(&walk).await;
+    assert!(matches!(refused, Err(NotWalked::WentBack)), "{refused:?}");
+
+    for (status, body) in [
+        (StatusCode::CONFLICT, json!({"error": "ANOTHER"})),
+        (
+            StatusCode::BAD_REQUEST,
+            json!({"error": "LEDGER_WENT_BACK"}),
+        ),
+        (StatusCode::OK, json!({"error": "LEDGER_WENT_BACK"})),
+        (StatusCode::SERVICE_UNAVAILABLE, json!({})),
+    ] {
+        let (url, _) = answering(status, body).await;
+        let refused = asking(&url).new_entries(&walk).await;
+        assert!(
+            matches!(refused, Err(NotWalked::NotAnswered(_))),
+            "{status}: {refused:?}"
+        );
+    }
+}
+
+fn named(top_ups: &[(&str, Vec<Value>)]) -> Value {
+    let top_ups: Vec<Value> = top_ups
+        .iter()
+        .map(|(id, entries)| json!({"requestId": id, "entries": entries}))
+        .collect();
+    json!({
+        "topUps": top_ups, "readAt": "2026-12-20T01:02:03Z", "watermark": "812",
+        "incarnation": "one",
+    })
+}
+
+async fn named_told(body: Value, ids: &[&str]) -> Result<EntriesNamed, String> {
+    let ids: Vec<String> = ids.iter().map(|id| (*id).to_owned()).collect();
+    let (url, _) = answering(StatusCode::OK, body).await;
+    asking(&url)
+        .entries_named(&ids)
+        .await
+        .map_err(|failure| failure.to_string())
+}
+
+fn keyed(id: &str, key: &str) -> Value {
+    with(credit(id), "/entryKey", json!(key))
+}
+
+#[tokio::test]
+async fn the_entries_of_the_ids_that_were_asked_are_read_in_the_order_they_were_sent() {
+    let told = named(&[
+        ("r-2", vec![keyed("r-2", "held:r-2"), keyed("r-2", "r-2")]),
+        ("", vec![keyed("", "opening:8")]),
+        ("r-1", vec![]),
+    ]);
+    let read = named_told(told.clone(), &["r-2", "", "r-1"]).await.unwrap();
+    assert_eq!(read.watermark, 812);
+    let keys: Vec<Vec<&str>> = read
+        .top_ups
+        .iter()
+        .map(|entries| entries.iter().map(|entry| entry.key.as_str()).collect())
+        .collect();
+    assert_eq!(keys, [vec!["held:r-2", "r-2"], vec!["opening:8"], vec![]]);
+
+    for (why, body, ids) in [
+        ("another order", told.clone(), vec!["", "r-2", "r-1"]),
+        (
+            "an id left out",
+            told.clone(),
+            vec!["r-2", "", "r-1", "r-3"],
+        ),
+        ("an id that was not asked", told.clone(), vec!["r-2", ""]),
+        (
+            "an entry of another id",
+            named(&[("r-1", vec![credit("r-2")])]),
+            vec!["r-1"],
+        ),
+        (
+            "an entry told twice",
+            named(&[("r-1", vec![credit("r-1"), credit("r-1")])]),
+            vec!["r-1"],
+        ),
+        (
+            "no watermark",
+            without(named(&[("r-1", vec![])]), "watermark"),
+            vec!["r-1"],
+        ),
+    ] {
+        let read = named_told(body, &ids).await;
+        assert!(read.is_err(), "{why}: {read:?}");
+    }
 }
 
 #[tokio::test]
 async fn a_question_the_ledger_does_not_answer_is_sent_once() {
+    let walk = Walk {
+        after: None,
+        until: None,
+        size: 3,
+    };
     for status in [
         StatusCode::INTERNAL_SERVER_ERROR,
         StatusCode::SERVICE_UNAVAILABLE,
@@ -354,8 +521,10 @@ async fn a_question_the_ledger_does_not_answer_is_sent_once() {
         let ledger = asking(&url);
         assert!(ledger.records(&["r-1".to_owned()]).await.is_err());
         assert_eq!(asked.load(Ordering::SeqCst), 1);
-        assert!(ledger.entries_after(None, None, 3).await.is_err());
+        assert!(ledger.new_entries(&walk).await.is_err());
         assert_eq!(asked.load(Ordering::SeqCst), 2);
+        assert!(ledger.entries_named(&["r-1".to_owned()]).await.is_err());
+        assert_eq!(asked.load(Ordering::SeqCst), 3);
     }
 }
 
@@ -370,8 +539,14 @@ async fn carried(money: &MoneyLedger, step: LedgerStep, id: &str) {
 async fn the_answers_of_money_service_are_read_as_what_they_say() {
     let postgres = Postgres::start().await;
     let money = MoneyLedger::start(&postgres).await;
-    let empty = money.ledger.entries_after(None, None, 2).await.unwrap();
-    assert_eq!((empty.read, empty.until, empty.next), (0, None, None));
+    let from_the_start = |size| Walk {
+        after: None,
+        until: None,
+        size,
+    };
+    let empty = money.ledger.new_entries(&from_the_start(2)).await.unwrap();
+    assert_eq!((empty.read, empty.next), (0, None));
+    assert!(empty.incarnation.is_some());
 
     let [credited, voided, released, unknown] = std::array::from_fn(|_| Uuid::new_v4().to_string());
     carried(&money, LedgerStep::Credit, &credited).await;
@@ -406,44 +581,57 @@ async fn the_answers_of_money_service_are_read_as_what_they_say() {
         matches!(&read.top_ups[&credited], Records::Disagrees { entries, .. } if entries.len() == 1)
     );
 
+    let of_the_released = [format!("held:{released}"), format!("released:{released}")];
+    let asked = [&released, &unknown, &credited].map(Clone::clone);
+    let named = money.ledger.entries_named(&asked).await.unwrap();
+    let keys: Vec<Vec<&str>> = named
+        .top_ups
+        .iter()
+        .map(|entries| entries.iter().map(|entry| entry.key.as_str()).collect())
+        .collect();
+    assert_eq!(
+        keys,
+        [
+            of_the_released.iter().map(String::as_str).collect(),
+            vec![],
+            vec![credited.as_str()]
+        ]
+    );
+
     for size in [1, 2, 3, ENTRIES_WALKED_AT_ONCE] {
         let (mut after, mut until, mut keys) = (None::<String>, None::<String>, BTreeSet::new());
         loop {
-            let page = money
-                .ledger
-                .entries_after(after.as_deref(), until.as_deref(), size)
-                .await
-                .unwrap();
+            let walk = Walk {
+                after: after.as_deref(),
+                until: until.as_deref(),
+                size,
+            };
+            let page = money.ledger.new_entries(&walk).await.unwrap();
+            assert_eq!(page.incarnation, empty.incarnation);
             for entry in page.entries {
                 assert!(keys.insert(entry.key));
             }
-            until = page.until;
+            until = Some(page.until);
             match page.next {
                 Some(next) => after = Some(next),
                 None => break,
             }
         }
-        assert_eq!(
-            keys,
-            BTreeSet::from([
-                credited.clone(),
-                format!("held:{released}"),
-                format!("released:{released}")
-            ]),
-            "{size}"
-        );
+        let mut posted = BTreeSet::from(of_the_released.clone());
+        posted.insert(credited.clone());
+        assert_eq!(keys, posted, "{size}");
     }
 }
 
 #[tokio::test]
 async fn as_many_top_ups_are_asked_at_once_as_money_service_answers() {
     use money_service::adapter::web::{
-        LARGEST_OLD_TOP_UPS_PAGE, TOP_UPS_ASKED_AT_ONCE as ANSWERED,
+        LARGEST_PAGE_OF_NEW_ENTRIES, TOP_UPS_ASKED_AT_ONCE as ANSWERED,
     };
     assert_eq!(TOP_UPS_ASKED_AT_ONCE, ANSWERED);
     assert_eq!(
         i64::try_from(ENTRIES_WALKED_AT_ONCE).unwrap(),
-        LARGEST_OLD_TOP_UPS_PAGE
+        LARGEST_PAGE_OF_NEW_ENTRIES
     );
     let postgres = Postgres::start().await;
     let money = MoneyLedger::start(&postgres).await;
@@ -458,11 +646,12 @@ async fn as_many_top_ups_are_asked_at_once_as_money_service_answers() {
 
     ids.push(Uuid::new_v4().to_string());
     assert!(money.ledger.records(&ids).await.is_err());
-    assert!(
-        money
-            .ledger
-            .entries_after(None, None, ENTRIES_WALKED_AT_ONCE + 1)
-            .await
-            .is_err()
-    );
+    assert!(money.ledger.entries_named(&ids).await.is_err());
+    assert!(money.ledger.entries_named(&ids[..200]).await.is_ok());
+    let too_large = Walk {
+        after: None,
+        until: None,
+        size: ENTRIES_WALKED_AT_ONCE + 1,
+    };
+    assert!(money.ledger.new_entries(&too_large).await.is_err());
 }

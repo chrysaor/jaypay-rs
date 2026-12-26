@@ -176,6 +176,62 @@ mod tests {
     }
 
     #[test]
+    fn only_a_stage_that_neither_the_saga_nor_a_person_moves_again_leaves_the_list_of_the_pass() {
+        for (stage, moves_no_more) in [
+            (Stage::CheckingMembership, false),
+            (Stage::CheckingAccount, false),
+            (Stage::Charging, false),
+            (Stage::AskingAboutCharge, false),
+            (Stage::Voiding(Failure::ChargeRefused), false),
+            (Stage::VoidingBeforeRollback, false),
+            (Stage::RollingBack { sent: 1 }, false),
+            (Stage::Crediting, false),
+            (Stage::HoldingToAsk, false),
+            (holding_for(Review::ChargeRefusedButMoved), false),
+            (holding_for(Review::RefundRefused), false),
+            (holding_for(Review::RefundUnconfirmed), false),
+            (Stage::Asking { asked: 2 }, false),
+            (Stage::Releasing, false),
+            (in_review_for(Review::ChargeRefusedButMoved), false),
+            (in_review_for(Review::RefundRefused), false),
+            (in_review_for(Review::RefundUnconfirmed), false),
+            (Stage::Recharged, true),
+            (Stage::Failed(Failure::DeadlinePassed), true),
+            (Stage::Failed(Failure::RequestIdReused), true),
+            (Stage::RolledBack, true),
+            (refused(LedgerStep::Credit), true),
+            (refused(LedgerStep::Void), true),
+            (refused(LedgerStep::Hold(Held::RefusedCharge)), true),
+            (refused(LedgerStep::Hold(Held::RefundUnconfirmed)), true),
+            (refused(LedgerStep::Release(Held::RefusedCharge)), true),
+            (refused(LedgerStep::Release(Held::RefundUnconfirmed)), true),
+        ] {
+            let standing = standing(&stage, NOT_REVIEWED).unwrap();
+            assert_eq!(standing.moves_no_more(), moves_no_more, "{stage:?}");
+        }
+        use Resolution::{Charged, Refunded};
+        for (stage, settling, settled, moves_no_more) in [
+            (
+                in_review_for(Review::RefundRefused),
+                Some(Refunded),
+                None,
+                false,
+            ),
+            (
+                in_review_for(Review::RefundRefused),
+                Some(Charged),
+                None,
+                false,
+            ),
+            (Stage::Recharged, None, Some(Charged), true),
+            (Stage::RolledBack, None, Some(Refunded), true),
+        ] {
+            let standing = standing(&stage, ReviewTrail { settling, settled }).unwrap();
+            assert_eq!(standing.moves_no_more(), moves_no_more, "{stage:?}");
+        }
+    }
+
+    #[test]
     fn a_review_settles_only_the_way_a_person_chose() {
         use Resolution::{Charged, Refunded};
         for (stage, settling, settled, expected) in [

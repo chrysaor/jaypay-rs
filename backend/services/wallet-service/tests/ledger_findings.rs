@@ -13,6 +13,7 @@ use uuid::Uuid;
 use wallet_service::{
     Settings,
     adapter::{
+        history::OPEN,
         ledger::{Held, LedgerAnswer, LedgerStep},
         ledger_pass::{LedgerPass, Pass, PassGauges, PassTiming, Phase, Stepped},
         top_up::{Stage, TopUp, TopUpOrder, TopUpTiming},
@@ -26,6 +27,8 @@ const AT_ONCE: PassTiming = PassTiming {
     start_every: Duration::ZERO,
     leased_for: Duration::from_secs(300),
     walk_waits_at_most: Duration::from_secs(1800),
+    reads_again_for: Duration::ZERO,
+    reads_again_until_it_is: Duration::from_secs(3300),
 };
 const FINDINGS: &str = "jaypay_wallet_top_up_ledger_findings";
 const ACCEPTED: &str = "jaypay_wallet_top_up_ledger_findings_accepted";
@@ -125,7 +128,7 @@ impl Stack {
 
     async fn at(&self, stage: &Stage) -> String {
         let id = Uuid::new_v4().to_string();
-        sqlx::query("INSERT INTO top_up (request_id, membership_id, amount) VALUES ($1, $2, $3)")
+        sqlx::query(OPEN)
             .bind(&id)
             .bind(MEMBER)
             .bind(AMOUNT)
@@ -201,14 +204,13 @@ impl Stack {
         assert_eq!(named.rows_affected(), 1);
     }
 
-    async fn held_alone_with_a_page_before_and_after_it(&self) -> String {
+    async fn held_alone_before_a_page_of_other_entries(&self) -> String {
+        self.ended().await;
         let id = Uuid::new_v4().to_string();
         self.carried(&id, LedgerStep::Hold(Held::RefusedCharge), AMOUNT)
             .await;
-        for pad in ["g", "k"] {
-            let keys: Vec<String> = (0..1_000).map(|place| format!("{pad}{place:06}")).collect();
-            self.journals(&keys).await;
-        }
+        let keys: Vec<String> = (0..1_000).map(|place| format!("g{place:06}")).collect();
+        self.journals(&keys).await;
         id
     }
 
@@ -357,18 +359,19 @@ impl Stack {
         pass
     }
 
-    async fn walks(&self, pages: usize) -> Pass {
+    async fn walks(&self, steps: usize) -> Pass {
         let mut pass = self.worker.leased().await.unwrap().unwrap();
-        for _ in 0..pages {
+        for _ in 0..steps {
             pass = moved(self.worker.step(&pass).await.unwrap());
         }
         assert_eq!(pass.phase, Phase::Walking);
         pass
     }
 
-    async fn gives_the_walk_up(&self, pass: Pass) {
+    async fn stops_asking_the_ledger(&self, pass: Pass) {
         self.worker.release(&pass).await.unwrap();
         self.money.faults.reads.entries_fail(true);
+        self.money.faults.reads.named_fail(true);
         let impatient = LedgerPass::new(
             self.pool.clone(),
             self.money.ledger.clone(),
@@ -380,12 +383,14 @@ impl Stack {
         );
         let ended = impatient.turn().await.unwrap();
         self.money.faults.reads.entries_fail(false);
+        self.money.faults.reads.named_fail(false);
         assert!(matches!(ended, Some(Stepped::Ended(_))), "{ended:?}");
         let given_up = self.pass().await;
         assert_eq!(
             (&given_up["pass_id"], &given_up["result"]),
             (&json!(pass.pass_id), &json!("INCOMPLETE"))
         );
+        assert_eq!(given_up["entries_not_asked"], 1);
     }
 
     async fn walking(&self) -> String {
@@ -514,6 +519,11 @@ async fn a_finding_that_was_mended_and_comes_back_the_same_is_not_accepted() {
     assert!(cleared["clearedAt"].is_string() && cleared["clearedPassId"].is_i64());
 
     stack.stands_at(&id, &Stage::Charging).await;
+    sqlx::query("INSERT INTO top_up_ledger_to_compare (request_id) VALUES ($1)")
+        .bind(&id)
+        .execute(&stack.pool)
+        .await
+        .unwrap();
     stack.ended().await;
     let again = stack.only("open").await;
     assert_ne!(again["findingId"], finding["findingId"]);
@@ -632,6 +642,10 @@ async fn a_step_and_an_action_on_the_same_finding_follow_each_other_in_either_or
             assert_eq!(stack.counted().await, counted, "{case}");
 
             sqlx::query("DELETE FROM outlast_saga")
+                .execute(&stack.pool)
+                .await
+                .unwrap();
+            sqlx::query("DELETE FROM top_up_ledger_to_compare")
                 .execute(&stack.pool)
                 .await
                 .unwrap();
@@ -1014,6 +1028,10 @@ async fn the_passes_are_listed_newest_first_with_what_they_counted() {
         ("phase", "phase"),
         ("result", "result"),
         ("walkVerified", "walk_verified"),
+        ("walked", "walked"),
+        ("entriesFrom", "entries_from"),
+        ("entriesUntil", "entries_until"),
+        ("entriesNotAsked", "entries_not_asked"),
         ("ledgerWentBack", "ledger_went_back"),
         ("asksFailed", "asks_failed"),
         ("topUpsRead", "top_ups_read"),
@@ -1030,6 +1048,8 @@ async fn the_passes_are_listed_newest_first_with_what_they_counted() {
         assert_eq!(ended[field], kept[column], "{field}");
     }
     assert_eq!(ended["result"], "MISMATCH");
+    assert_eq!(ended["movedByAnotherBuild"], false);
+    assert!(ended["entriesUntil"].is_string(), "{ended}");
     for at in ["startedAt", "movedAt", "endedAt"] {
         assert!(ended[at].is_string(), "{at}");
     }
@@ -1043,9 +1063,71 @@ async fn the_passes_are_listed_newest_first_with_what_they_counted() {
 }
 
 #[tokio::test]
-async fn an_entry_that_joins_an_accepted_entry_alone_on_an_earlier_page_counts_again() {
+async fn a_pass_is_listed_with_the_lap_it_read_as_the_lap_is_now() {
     let stack = Stack::start().await;
-    let id = stack.held_alone_with_a_page_before_and_after_it().await;
+    let agreed = stack.at(&Stage::Recharged).await;
+    stack.carried(&agreed, LedgerStep::Credit, AMOUNT).await;
+    stack.ended().await;
+    let reading = LedgerPass::new(
+        stack.pool.clone(),
+        stack.money.ledger.clone(),
+        "b".to_owned(),
+        PassTiming {
+            reads_again_for: Duration::from_secs(1200),
+            ..AT_ONCE
+        },
+    );
+    let mut pass = reading.leased().await.unwrap().unwrap();
+    while stack.pass().await["lap_id"].is_null() {
+        pass = moved(reading.step(&pass).await.unwrap());
+    }
+
+    let listed = stack.get("/wallet/ledger-passes").await;
+    let [open, without] = listed["passes"].as_array().unwrap().as_slice() else {
+        panic!("{listed}");
+    };
+    assert_eq!(without["lap"], Value::Null);
+    assert_eq!(without["lapReadSince"], Value::Null);
+    assert!(open["lapReadSince"].is_string(), "{open}");
+    let lap = &open["lap"];
+    assert_eq!(
+        json!([
+            lap["lapId"],
+            lap["reads"],
+            lap["topUpsRead"],
+            lap["entriesRead"],
+            lap["afterTheLedgerWentBack"],
+            lap["endedAt"],
+            lap["heldBy"],
+            lap["givenUpBy"]
+        ]),
+        json!([1, "TOP_UPS", 0, 0, false, null, null, null]),
+        "{lap}"
+    );
+    for at in ["startedAt", "movedAt"] {
+        assert!(lap[at].is_string(), "{at}");
+    }
+    assert_eq!(lap.as_object().unwrap().len(), 10);
+
+    pass = moved(reading.step(&pass).await.unwrap());
+    let half = stack.get("/wallet/ledger-passes").await["passes"][0]["lap"].clone();
+    assert_eq!(
+        json!([half["reads"], half["topUpsRead"], half["endedAt"]]),
+        json!(["ENTRIES", 1, null])
+    );
+    while let Stepped::Moved(next) = reading.step(&pass).await.unwrap() {
+        pass = next;
+    }
+    let ended = stack.get("/wallet/ledger-passes").await["passes"][0]["lap"].clone();
+    assert!(ended["endedAt"].is_string(), "{ended}");
+    assert_eq!(ended["entriesRead"], 1);
+    assert!(open.get("lapId").is_none());
+}
+
+#[tokio::test]
+async fn an_entry_that_joins_an_accepted_entry_alone_counts_again() {
+    let stack = Stack::start().await;
+    let id = stack.held_alone_before_a_page_of_other_entries().await;
     stack.ended().await;
     let finding = stack.only("open").await;
     assert_eq!(finding["kind"], "ENTRY_WITHOUT_A_TOP_UP");
@@ -1067,32 +1149,32 @@ async fn an_entry_that_joins_an_accepted_entry_alone_on_an_earlier_page_counts_a
 }
 
 #[tokio::test]
-async fn an_accepted_entry_alone_stays_accepted_while_a_walk_goes_on_and_after_one_was_given_up() {
+async fn an_accepted_entry_alone_stays_accepted_while_a_pass_walks_and_after_one_could_not_ask_about_it()
+ {
     let stack = Stack::start().await;
-    stack.held_alone_with_a_page_before_and_after_it().await;
+    stack.held_alone_before_a_page_of_other_entries().await;
     stack.ended().await;
     let finding = stack.only("open").await;
     stack.accepted(&finding).await;
 
     let mut pass = stack.worker.leased().await.unwrap().unwrap();
-    let mut pages = 0;
+    let mut steps = 0;
     while pass.phase == Phase::Walking {
         pass = moved(stack.worker.step(&pass).await.unwrap());
-        pages += 1;
+        steps += 1;
         assert_eq!(
             stack.only("accepted").await["ledger"],
             finding["ledger"],
-            "{pages}"
+            "{steps}"
         );
-        assert_eq!(stack.counted().await, [0, 1], "{pages}");
+        assert_eq!(stack.counted().await, [0, 1], "{steps}");
     }
-    assert_eq!(pages, 3);
+    assert_eq!(steps, 3);
     stack.finished(pass).await;
     assert_eq!(stack.counted().await, [0, 1]);
 
-    let pass = stack.walks(2).await;
-    assert_eq!(stack.only("accepted").await["lastPassId"], pass.pass_id);
-    stack.gives_the_walk_up(pass).await;
+    let pass = stack.walks(1).await;
+    stack.stops_asking_the_ledger(pass).await;
     assert_eq!(stack.counted().await, [0, 1]);
 
     let pass = stack.walks(2).await;
@@ -1107,24 +1189,24 @@ async fn an_accepted_entry_alone_stays_accepted_while_a_walk_goes_on_and_after_o
     stack.accepted(&finding).await;
     stack.finished(pass).await;
     assert_eq!(stack.counted().await, [0, 1]);
-    assert_eq!(stack.only("accepted").await["passesSeen"], 4);
+    assert_eq!(stack.only("accepted").await["passesSeen"], 3);
 }
 
 #[tokio::test]
-async fn the_part_a_walk_that_was_given_up_saw_of_an_accepted_entry_alone_is_not_what_it_shows() {
+async fn the_part_a_page_of_the_walk_shows_of_an_accepted_entry_alone_is_not_what_it_shows() {
     let stack = Stack::start().await;
-    let id = stack.held_alone_with_a_page_before_and_after_it().await;
+    let id = stack.held_alone_before_a_page_of_other_entries().await;
     stack.ended().await;
     let finding = stack.only("open").await;
     stack.accepted(&finding).await;
 
     stack.posts(&id, &id).await;
-    let pass = stack.walks(2).await;
+    let pass = stack.walks(1).await;
     let part = stack.only("accepted").await;
     assert_eq!(part["lastPassId"], pass.pass_id);
     assert_eq!(part["ledger"], finding["ledger"]);
     assert_ne!(json!(stack.walking().await), finding["ledger"]);
-    stack.gives_the_walk_up(pass).await;
+    stack.stops_asking_the_ledger(pass).await;
     assert_eq!(stack.only("accepted").await["ledger"], finding["ledger"]);
     assert_eq!(stack.counted().await, [0, 1]);
 
@@ -1143,37 +1225,34 @@ async fn the_part_a_walk_that_was_given_up_saw_of_an_accepted_entry_alone_is_not
 }
 
 #[tokio::test]
-async fn an_entry_that_joined_after_the_acceptance_counts_from_the_end_of_its_walk_through_the_walks_that_follow()
+async fn an_entry_that_joined_after_the_acceptance_counts_from_the_step_that_asked_about_it_through_the_passes_that_follow()
  {
     let stack = Stack::start().await;
-    let id = stack.held_alone_with_a_page_before_and_after_it().await;
+    let id = stack.held_alone_before_a_page_of_other_entries().await;
     stack.ended().await;
     let finding = stack.only("open").await;
     stack.accepted(&finding).await;
 
     stack.posts(&format!("released:{id}"), &id).await;
-    let pass = stack.walks(2).await;
+    let pass = stack.walks(1).await;
     assert_eq!(stack.counted().await, [0, 1]);
     let pass = moved(stack.worker.step(&pass).await.unwrap());
-    assert_eq!(pass.phase, Phase::Comparing);
+    assert_eq!(pass.phase, Phase::Walking);
     assert_eq!(stack.counted().await, [1, 0]);
     let joined = stack.only("open").await;
     assert_ne!(joined["ledger"], finding["ledger"]);
     assert_eq!(joined["lastAction"]["ledger"], finding["ledger"]);
     stack.finished(pass).await;
 
-    let pass = stack.walks(2).await;
-    assert_eq!(json!(stack.walking().await), finding["ledger"]);
-    let part = stack.only("open").await;
-    assert_eq!(part["lastPassId"], pass.pass_id);
-    assert_eq!(part["ledger"], joined["ledger"]);
+    let pass = stack.walks(1).await;
+    assert_eq!(stack.only("open").await["ledger"], joined["ledger"]);
     assert_eq!(stack.counted().await, [1, 0]);
     refused(
         stack.accept(&finding).await,
         StatusCode::CONFLICT,
         "FINDING_CHANGED",
     );
-    stack.gives_the_walk_up(pass).await;
+    stack.stops_asking_the_ledger(pass).await;
     assert_eq!(stack.only("open").await["ledger"], joined["ledger"]);
     assert_eq!(stack.counted().await, [1, 0]);
 
@@ -1188,7 +1267,7 @@ async fn an_entry_that_joined_after_the_acceptance_counts_from_the_end_of_its_wa
 #[tokio::test]
 async fn an_entry_that_left_an_accepted_entry_alone_counts_again() {
     let stack = Stack::start().await;
-    let id = stack.held_alone_with_a_page_before_and_after_it().await;
+    let id = stack.held_alone_before_a_page_of_other_entries().await;
     stack.posts(&id, &id).await;
     stack.ended().await;
     let finding = stack.only("open").await;
@@ -1203,7 +1282,7 @@ async fn an_entry_that_left_an_accepted_entry_alone_counts_again() {
         .await
         .unwrap();
     }
-    let pass = stack.walks(2).await;
+    let pass = stack.walks(1).await;
     assert_eq!(stack.counted().await, [0, 1]);
     stack.finished(pass).await;
     let left = stack.only("open").await;
@@ -1217,9 +1296,9 @@ async fn an_entry_that_left_an_accepted_entry_alone_counts_again() {
 }
 
 #[tokio::test]
-async fn an_entry_alone_that_no_whole_walk_has_shown_is_not_accepted() {
+async fn an_entry_alone_is_not_accepted_before_a_step_asked_the_ledger_for_all_its_entries() {
     let stack = Stack::start().await;
-    stack.held_alone_with_a_page_before_and_after_it().await;
+    stack.held_alone_before_a_page_of_other_entries().await;
     let not_shown_whole = async || {
         let part = stack.only("open").await;
         assert!(part["ledger"].is_string(), "{part}");
@@ -1230,9 +1309,9 @@ async fn an_entry_alone_that_no_whole_walk_has_shown_is_not_accepted() {
         );
     };
 
-    let pass = stack.walks(2).await;
+    let pass = stack.walks(1).await;
     not_shown_whole().await;
-    stack.gives_the_walk_up(pass).await;
+    stack.stops_asking_the_ledger(pass).await;
     not_shown_whole().await;
     let pass = stack.walks(2).await;
     not_shown_whole().await;

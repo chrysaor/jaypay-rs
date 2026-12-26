@@ -194,6 +194,28 @@ impl Standing {
         }
     }
 
+    pub fn moves_no_more(self) -> bool {
+        match self {
+            Self::NothingAsked
+            | Self::Voiding
+            | Self::RollingBack
+            | Self::Crediting
+            | Self::HoldingARefusedCharge
+            | Self::HoldingARefund
+            | Self::HeldForARefund
+            | Self::Releasing
+            | Self::InReview(_)
+            | Self::Settling(..) => false,
+            Self::ClaimRefused
+            | Self::Credited
+            | Self::CreditedAfterReview
+            | Self::Failed
+            | Self::RolledBack
+            | Self::RefundedAfterReview
+            | Self::Refused(_) => true,
+        }
+    }
+
     fn progress(self) -> Progress {
         match self {
             Self::NothingAsked
