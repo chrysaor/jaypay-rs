@@ -328,6 +328,33 @@ async fn a_pass_asks_the_ledger_nothing_more_once_a_pause_is_kept_while_the_ledg
     assert_eq!(count(&pass, "top_ups_read"), 0);
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pass_does_not_ask_whether_the_ledger_lives_once_a_pause_is_kept_while_a_question_fails()
+{
+    let stack = Stack::start().await;
+    let worker = stack.worker("a");
+    let id = stack.at(&Stage::Charging).await;
+    let comparing = stack.walked(&worker).await;
+    let reads = &stack.money.faults.reads;
+    reads.fail_for(std::slice::from_ref(&id));
+
+    reads.failed.hold_the_next();
+    let stepping = tokio::spawn({
+        let (worker, comparing) = (worker.clone(), comparing.clone());
+        async move { worker.step(&comparing).await }
+    });
+    reads.failed.reached().await;
+    let pause = paused(&stack, &worker).await;
+    let asked = stack.asked().await;
+    reads.failed.let_through();
+    let stepped = stepping.await.unwrap().unwrap();
+
+    assert_eq!(stack.asked().await, asked);
+    assert!(matches!(stepped, Stepped::Ended(_)), "{stepped:?}");
+    stopped_by(&stack.pass().await, &pause);
+    assert_eq!(stack.listed().await, [id]);
+}
+
 #[tokio::test]
 async fn a_pass_takes_one_step_at_most_after_a_pause_and_the_next_pass_compares_what_it_left() {
     let stack = Stack::start().await;
