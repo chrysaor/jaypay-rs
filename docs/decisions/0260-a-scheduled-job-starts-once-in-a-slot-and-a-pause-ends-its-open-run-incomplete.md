@@ -10,7 +10,7 @@ accepted
 
 ## Context
 
-Two checks run on a timer in every instance: the pass of wallet-service over its top-ups and the ledger, [0257](0257-a-pass-over-the-top-ups-reads-the-new-entries-the-listed-top-ups-and-the-open-findings.md), and the pass of payment-service over its payments. A third, the check of the transfers of remittance-service, is planned with a start every 15 minutes. Each kept its own rule for when a pass starts, and nobody could stop one, start one or see why none ran. The owner asked for one contract for jobs that run on a schedule, with a pause, a resume and a run that staff ask for, kept in the database of the service and without a scheduler outside it.
+Two checks run on a timer in every instance: the pass of wallet-service over its top-ups and the ledger, [0257](0257-a-pass-over-the-top-ups-reads-the-new-entries-the-listed-top-ups-and-the-open-findings.md), and the pass of payment-service over its payments. A third, the check of the remittances of remittance-service, is planned, with a start at a quarter past each hour. Each kept its own rule for when a pass starts, and nobody could stop one, start one or see why none ran. The owner asked for one contract for jobs that run on a schedule, with a pause, a resume and a run that staff ask for, kept in the database of the service and without a scheduler outside it.
 
 A pass already is a kept run with a lease, a place and a result. Several instances run it, and an instance of 0.22.0 may hold it during a rollout and after a rollback.
 
@@ -70,6 +70,8 @@ A pass no longer starts an hour after the one before. After the release the firs
 A step that already asked the ledger when the pause was kept ends its transaction. The pass asks the ledger at most that one time after the pause.
 
 An instance of 0.22.0 does not know the request. It starts a pass while the job is paused, and it ends a pass that was asked to stop by its own rules, which may be `PASS`. The row keeps `stop_asked_by_change`, so the record tells that it happened. A CHECK that refuses it would fail the statement of 0.22.0 on the schema of 0.23.0. An instance of 0.23.0 asks a pass that 0.22.0 started during a pause to stop at its next look and ends it when its lease is free.
+
+A request to run that finds another one waiting is answered with that one and is not kept under its own key. Sent again after that run began and ended, it asks for one more run, which reads and changes no money.
 
 A pause is not checked against the time of the caller, only against the clock of the database.
 
