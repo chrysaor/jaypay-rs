@@ -8,6 +8,7 @@ Unreleased decisions stay here until their release ships. The release column nam
 
 | # | Decision | Release | Status | Evidence |
 | --- | --- | --- | --- | --- |
+| [0255](0255-the-walk-of-the-journal-hands-the-entries-of-payouts-to-the-list-of-the-payouts.md) | The walk of the journal hands the entries of payouts to the list of the payouts | 0.23.0 (unreleased) | accepted | [#899](https://github.com/chrysaor/jaypay-rs/issues/899) |
 | [0254](0254-review-merchant-receivables-before-posting.md) | Review merchant receivables before posting | 0.23.0 (unreleased) | accepted | [#425](https://github.com/chrysaor/jaypay-rs/issues/425) |
 | [0253](0253-the-old-payments-are-read-again-in-a-lap-at-the-end-of-each-pass.md) | The old payments are read again in a lap at the end of each pass | 0.23.0 (unreleased) | accepted | [#899](https://github.com/chrysaor/jaypay-rs/issues/899) |
 | [0251](0251-the-pass-over-the-payments-judges-their-payouts-and-a-payout-that-started-waits-in-a-list.md) | The pass over the payments judges their payouts, and a payout that started waits in a list until it agrees | 0.23.0 (unreleased) | accepted | [#899](https://github.com/chrysaor/jaypay-rs/issues/899) |

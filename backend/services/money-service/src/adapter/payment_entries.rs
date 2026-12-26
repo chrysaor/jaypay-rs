@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use sqlx::{FromRow, PgConnection, PgPool, types::Json};
 
 use super::{
@@ -6,13 +8,22 @@ use super::{
     payment_records::MOST_SHOWN,
     top_up_entries::failed,
 };
-use crate::application::StoreFailed;
+use crate::{
+    application::StoreFailed,
+    domain::{Entry, PayoutEntryOf, canonical_number},
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EntryShown {
     pub entry: NewEntry,
     pub lines: Vec<PostedLine>,
     pub line_count: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PayoutEntryShown {
+    pub shown: EntryShown,
+    pub payment_id: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -26,6 +37,7 @@ pub struct Counted {
 pub struct EntriesRead {
     pub of_payments: Vec<EntryShown>,
     pub of_refunds: Vec<EntryShown>,
+    pub of_payouts: Vec<PayoutEntryShown>,
     pub of_another_flow: usize,
     pub read: usize,
     pub counted: Counted,
@@ -89,6 +101,9 @@ const COUNTED_BETWEEN: &str = concat!(
     "SELECT count(*), count(*) FILTER (WHERE of_a_payment), count(*) FILTER (WHERE of_a_refund) FROM named"
 );
 
+const PAYMENTS_PAID_TWICE_BY: &str = "SELECT debit_request_id, payment_id FROM bank_claim \
+     WHERE kind = 'PAYOUT_PAID_TWICE' AND debit_request_id = ANY($1)";
+
 #[derive(FromRow)]
 struct NamedRow {
     of_a_payment: bool,
@@ -112,6 +127,43 @@ pub async fn counted_between(
     })
 }
 
+async fn payments_paid_twice_by(
+    snapshot: &mut PgConnection,
+    entries: &[NewEntry],
+) -> Result<BTreeMap<String, Option<String>>, StoreFailed> {
+    let transfers: Vec<&str> = entries
+        .iter()
+        .filter_map(|entry| match Entry::named_as_of_a_payout(&entry.key)? {
+            PayoutEntryOf::SecondTransfer(transfer) => Some(transfer),
+            _ => None,
+        })
+        .collect();
+    if transfers.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let claimed: Vec<(String, Option<String>)> = sqlx::query_as(PAYMENTS_PAID_TWICE_BY)
+        .bind(&transfers)
+        .fetch_all(snapshot)
+        .await
+        .map_err(failed)?;
+    Ok(claimed.into_iter().collect())
+}
+
+fn payment_of_the_payout(
+    entry_key: &str,
+    paid_twice_by: &BTreeMap<String, Option<String>>,
+) -> Option<Option<String>> {
+    match Entry::named_as_of_a_payout(entry_key)? {
+        PayoutEntryOf::Payment(payment_id) => Some(Some(payment_id.to_owned())),
+        PayoutEntryOf::NoPayment => Some(None),
+        PayoutEntryOf::SecondTransfer(transfer) => paid_twice_by.get(transfer).map(|payment_id| {
+            payment_id
+                .clone()
+                .filter(|payment_id| canonical_number(payment_id))
+        }),
+    }
+}
+
 pub async fn entries_after(pool: &PgPool, walk: &Walk) -> Result<EntriesRead, NotWalked> {
     let (mut snapshot, mut walked) = new_entries::read(pool, walk).await?;
     let entries = std::mem::take(&mut walked.entries);
@@ -123,25 +175,34 @@ pub async fn entries_after(pool: &PgPool, walk: &Walk) -> Result<EntriesRead, No
         .await
         .map_err(failed)?;
     let counted = counted_between(&mut snapshot, &walked.from, &walked.read_to()).await?;
+    let paid_twice_by = payments_paid_twice_by(&mut snapshot, &entries).await?;
     snapshot.commit().await.map_err(failed)?;
     let read = entries.len();
     let of_another_flow = rows.iter().filter(|row| row.of_another_flow).count();
-    let (mut of_payments, mut of_refunds) = (Vec::new(), Vec::new());
+    let (mut of_payments, mut of_refunds, mut of_payouts) = (Vec::new(), Vec::new(), Vec::new());
     for (entry, row) in entries.into_iter().zip(rows) {
-        let told = match (row.of_a_payment, row.of_a_refund) {
-            (true, _) => &mut of_payments,
-            (false, true) => &mut of_refunds,
-            (false, false) => continue,
-        };
-        told.push(EntryShown {
+        let of_a_payout = payment_of_the_payout(&entry.key, &paid_twice_by);
+        let shown = EntryShown {
             entry,
             lines: row.lines.0,
             line_count: row.line_count,
-        });
+        };
+        if let Some(payment_id) = of_a_payout {
+            of_payouts.push(PayoutEntryShown {
+                shown: shown.clone(),
+                payment_id,
+            });
+        }
+        match (row.of_a_payment, row.of_a_refund) {
+            (true, _) => of_payments.push(shown),
+            (false, true) => of_refunds.push(shown),
+            (false, false) => {}
+        }
     }
     Ok(EntriesRead {
         of_payments,
         of_refunds,
+        of_payouts,
         of_another_flow,
         read,
         counted,

@@ -2,7 +2,7 @@ use std::{collections::BTreeSet, fmt};
 
 use jaypay_common::http_client::RawReply;
 use reqwest::{Method, StatusCode};
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 
 use super::{Ledger, NotAnswered, sent_even_when_null};
@@ -50,9 +50,16 @@ pub struct EntryRead {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PayoutEntryRead {
+    pub entry: EntryRead,
+    pub payment_id: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EntriesRead {
     pub of_payments: Vec<EntryRead>,
     pub of_refunds: Vec<EntryRead>,
+    pub of_payouts: Option<Vec<PayoutEntryRead>>,
     pub read: usize,
     pub until: String,
     pub next: Option<String>,
@@ -63,6 +70,8 @@ pub struct EntriesRead {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EntryAskedFor {
     pub entry: Option<EntryRead>,
+    pub of_the_payout_of: Option<i64>,
+    pub tells_the_payouts: bool,
     pub next: Option<String>,
     pub incarnation: Option<String>,
 }
@@ -72,6 +81,8 @@ pub struct EntryAskedFor {
 struct EntriesTold {
     entries: Vec<EntryTold>,
     refund_entries: Vec<EntryTold>,
+    #[serde(default, deserialize_with = "when_the_ledger_tells_them")]
+    payout_entries: Option<Vec<PayoutEntryTold>>,
     of_another_flow: usize,
     #[serde(deserialize_with = "sent_even_when_null")]
     after: Option<String>,
@@ -96,6 +107,21 @@ struct EntryTold {
     recorded_at: String,
     lines: Vec<Value>,
     line_count: usize,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PayoutEntryTold {
+    #[serde(flatten)]
+    entry: EntryTold,
+    #[serde(deserialize_with = "sent_even_when_null")]
+    payment_id: Option<String>,
+}
+
+fn when_the_ledger_tells_them<'de, D: Deserializer<'de>>(
+    field: D,
+) -> Result<Option<Vec<PayoutEntryTold>>, D::Error> {
+    Vec::deserialize(field).map(Some)
 }
 
 #[derive(Deserialize)]
@@ -133,6 +159,49 @@ fn entries(told: Vec<EntryTold>) -> Result<Vec<EntryRead>, String> {
         .map(EntryTold::entry)
         .collect::<Option<_>>()
         .ok_or_else(|| "an entry has no transaction id or shows more lines than it has".to_owned())
+}
+
+fn payment_named(payment_id: &str) -> Option<i64> {
+    payment_id
+        .parse()
+        .ok()
+        .filter(|id: &i64| *id > 0 && id.to_string() == payment_id)
+}
+
+fn payout_entries(
+    told: Vec<PayoutEntryTold>,
+    read: usize,
+    within: impl Fn(u64) -> bool,
+) -> Result<Vec<PayoutEntryRead>, String> {
+    let of_payouts: Vec<PayoutEntryRead> = told
+        .into_iter()
+        .map(|told| {
+            Some(PayoutEntryRead {
+                payment_id: told.payment_id.as_deref().and_then(payment_named),
+                entry: told.entry.entry()?,
+            })
+        })
+        .collect::<Option<_>>()
+        .ok_or_else(|| {
+            "an entry of payouts has no transaction id or shows more lines than it has".to_owned()
+        })?;
+    let keys: BTreeSet<&str> = of_payouts
+        .iter()
+        .map(|told| told.entry.key.as_str())
+        .collect();
+    if keys.len() != of_payouts.len() || of_payouts.len() > read {
+        return Err(format!(
+            "the page shows {} entries of payouts, {} different ones, and read {read} entries",
+            of_payouts.len(),
+            keys.len()
+        ));
+    }
+    if !of_payouts.iter().all(|told| within(told.entry.posting_xid))
+        || !of_payouts.is_sorted_by_key(|told| told.entry.posting_xid)
+    {
+        return Err("the page shows entries of payouts out of its order or its range".to_owned());
+    }
+    Ok(of_payouts)
 }
 
 impl EntriesTold {
@@ -195,7 +264,15 @@ impl EntriesTold {
         {
             return Err("the page shows entries out of its order or its range".to_owned());
         }
-        let last = shown().map(|entry| entry.posting_xid).max().unwrap_or(from);
+        let of_payouts = self
+            .payout_entries
+            .map(|told| payout_entries(told, self.read, within))
+            .transpose()?;
+        let last = shown()
+            .chain(of_payouts.iter().flatten().map(|told| &told.entry))
+            .map(|entry| entry.posting_xid)
+            .max()
+            .unwrap_or(from);
         let goes_on = match self.next.as_deref() {
             Some(next) => {
                 self.read == asked.size
@@ -214,6 +291,7 @@ impl EntriesTold {
         Ok(EntriesRead {
             of_payments,
             of_refunds,
+            of_payouts,
             read: self.read,
             until: self.until,
             next: self.next,
@@ -287,12 +365,25 @@ impl Ledger {
                 size: ENTRIES_READ_AT_ONCE,
             })
             .await?;
+        let tells_the_payouts = page.of_payouts.is_some();
+        let of_a_payout = page
+            .of_payouts
+            .into_iter()
+            .flatten()
+            .find(|told| told.entry.key == key);
+        let of_the_payout_of = of_a_payout.as_ref().and_then(|told| told.payment_id);
+        let names_no_payment = of_a_payout
+            .filter(|told| told.payment_id.is_none())
+            .map(|told| told.entry);
         Ok(EntryAskedFor {
             entry: page
                 .of_payments
                 .into_iter()
                 .chain(page.of_refunds)
-                .find(|entry| entry.key == key),
+                .find(|entry| entry.key == key)
+                .or(names_no_payment),
+            of_the_payout_of,
+            tells_the_payouts,
             next: page.next,
             incarnation: page.incarnation,
         })
