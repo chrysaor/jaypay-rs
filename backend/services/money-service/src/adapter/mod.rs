@@ -21,6 +21,7 @@ pub mod holds;
 pub mod membership;
 pub mod metrics;
 pub mod new_entries;
+pub mod new_top_up_entries;
 pub mod notices;
 pub mod payment_entries;
 pub mod payment_records;

@@ -45,6 +45,7 @@ use crate::{
         holds,
         membership::MembershipService,
         new_entries::{self, NotWalked, Place},
+        new_top_up_entries::{self, EntriesOfARequest, NewTopUpEntry, a_walk_can_name},
         payment_entries::{self, EntryShown, PayoutEntryShown},
         payment_records::{
             self, ChangeShown, CommandKept, Disagreement, EntryKept, EventKept, Evidence, Kept,
@@ -3044,7 +3045,12 @@ fn top_up_conflict(error: &'static str, message: &'static str, change: &WalletCh
 
 pub fn top_up_routes(money: Arc<Money>) -> Router {
     Router::new()
+        .route("/ledger/new-top-up-entries", get(new_top_up_entries_after))
         .route("/ledger/top-up-entries", get(top_up_entries_after))
+        .route(
+            "/ledger/top-up-entries-by-request-id",
+            post(top_up_entries_named),
+        )
         .route("/ledger/top-up-records", post(top_up_records_of))
         .route("/ledger/top-ups", get(top_ups_opened_by_the_caller))
         .route("/ledger/top-ups/{requestId}", get(top_up_of))
@@ -3329,11 +3335,19 @@ fn top_up_entries_asked(pairs: &[(String, String)]) -> Option<Walk> {
 }
 
 fn request_ids_asked(sent: Sent<Vec<String>>, at_once: usize) -> Option<Vec<String>> {
+    ids_asked(sent, at_once, well_formed_request_id)
+}
+
+fn ids_asked(
+    sent: Sent<Vec<String>>,
+    at_once: usize,
+    well_formed: fn(&str) -> bool,
+) -> Option<Vec<String>> {
     let ids = sent.read().ok().flatten()?;
     let different: BTreeSet<&str> = ids.iter().map(String::as_str).collect();
     ((1..=at_once).contains(&ids.len())
         && different.len() == ids.len()
-        && ids.iter().all(|id| well_formed_request_id(id)))
+        && ids.iter().all(|id| well_formed(id)))
     .then_some(ids)
 }
 
@@ -4043,6 +4057,129 @@ async fn top_up_entries_after(
             counted: read.counted,
             counted_of_top_ups: read.counted_of_top_ups,
             watermark: read.watermark,
+        })
+    };
+    answered(uri.path(), answer.await)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct NewTopUpEntryDetail {
+    #[serde(flatten)]
+    entry: TopUpEntryDetail,
+    posting_xid: String,
+}
+
+impl From<NewTopUpEntry> for NewTopUpEntryDetail {
+    fn from(posted: NewTopUpEntry) -> Self {
+        Self {
+            entry: posted.entry.into(),
+            posting_xid: posted.posting_xid.text(),
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct NewTopUpEntriesPage {
+    entries: Vec<NewTopUpEntryDetail>,
+    of_another_flow: usize,
+    after: Option<String>,
+    until: String,
+    next: Option<String>,
+    read: usize,
+    counted: i64,
+    counted_of_top_ups: i64,
+    watermark: String,
+    incarnation: Option<String>,
+    entries_without_a_transaction_id: bool,
+}
+
+async fn new_top_up_entries_after(
+    State(money): State<Arc<Money>>,
+    uri: Uri,
+    headers: HeaderMap,
+    Query(pairs): Query<Vec<(String, String)>>,
+) -> Response {
+    let answer = async {
+        let caller = top_up_caller(&headers, "GET /ledger/new-top-up-entries")?;
+        let refused = |refusal: Refusal, status: StatusCode| {
+            Refused::Answered(Box::new(refusal.answer(status)))
+        };
+        let asked = new_entries_asked(&pairs)
+            .ok_or_else(|| refused(INVALID_PAGE, StatusCode::BAD_REQUEST))?;
+        let read = new_top_up_entries::entries_after(money.store().pool(), caller, &asked)
+            .await
+            .map_err(|failure| match failure {
+                NotWalked::EndsBeforeItStarts => refused(INVALID_PAGE, StatusCode::BAD_REQUEST),
+                NotWalked::LedgerWentBack => refused(LEDGER_WENT_BACK, StatusCode::CONFLICT),
+                NotWalked::StoreFailed => StoreFailed.into(),
+            })?;
+        Ok(NewTopUpEntriesPage {
+            entries: read.entries.into_iter().map(Into::into).collect(),
+            of_another_flow: read.of_another_flow,
+            after: asked.after.as_ref().map(Place::text),
+            until: read.walked.until.text(),
+            next: read.walked.next.as_ref().map(Place::text),
+            read: read.read,
+            counted: read.counted,
+            counted_of_top_ups: read.counted_of_top_ups,
+            watermark: read.walked.watermark.text(),
+            incarnation: read.walked.incarnation,
+            entries_without_a_transaction_id: read.walked.some_have_no_transaction_id,
+        })
+    };
+    answered(uri.path(), answer.await)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TopUpEntriesOfARequest {
+    request_id: String,
+    entries: Vec<TopUpEntryDetail>,
+}
+
+impl From<EntriesOfARequest> for TopUpEntriesOfARequest {
+    fn from(named: EntriesOfARequest) -> Self {
+        Self {
+            request_id: named.request_id,
+            entries: named.entries.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TopUpEntriesNamed {
+    top_ups: Vec<TopUpEntriesOfARequest>,
+    read_at: String,
+    watermark: String,
+    incarnation: Option<String>,
+}
+
+async fn top_up_entries_named(
+    State(money): State<Arc<Money>>,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let answer = async {
+        let caller = top_up_caller(&headers, "POST /ledger/top-up-entries-by-request-id")?;
+        let sent: RecordsSent = body::read(&headers, &body)?;
+        let ids = ids_asked(sent.request_ids, TOP_UPS_ASKED_AT_ONCE, a_walk_can_name).ok_or_else(
+            || {
+                Rejection::new(
+                    "INVALID_REQUEST_IDS",
+                    "Send requestIds as 1 to 200 different texts of at most 255 characters.",
+                )
+            },
+        )?;
+        let read = new_top_up_entries::entries_named(money.store().pool(), caller, &ids).await?;
+        Ok(TopUpEntriesNamed {
+            top_ups: read.top_ups.into_iter().map(Into::into).collect(),
+            read_at: text(read.read_at),
+            watermark: read.watermark,
+            incarnation: read.incarnation,
         })
     };
     answered(uri.path(), answer.await)

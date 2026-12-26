@@ -93,6 +93,7 @@ A member who reads its own history through the customer site gets every row with
 | money-service | `POST /ledger/adjustment-requests` | Exempt | Moves money. `ledger_adjustment_request` keeps each request with the staff member, its approval and a digest of its body, `ledger_adjustment` keeps the adjustment with the reason and the reference, and `approval_decision` keeps every decision on it |
 | money-service | `POST /ledger/payment-records` | Exempt | Reads the records of the debits of payments and changes nothing |
 | money-service | `POST /ledger/refund-records` | Exempt | Reads the records of the refunds of payments and changes nothing |
+| money-service | `POST /ledger/top-up-entries-by-request-id` | Exempt | Reads the entries of top-ups by the ids a walk names them with and changes nothing |
 | money-service | `POST /ledger/top-up-records` | Exempt | Reads the records and the entries of top-ups and changes nothing |
 | money-service | `POST /ledger/top-ups/{requestId}/claim` | Exempt | wallet-service reserves the requestId before charging the bank. `ledger_top_up_opened` records the service and time, `wallet_change` holds the pending reservation and `ledger_command` records the command. No money moves here. |
 | money-service | `POST /ledger/top-ups/{requestId}/credit` | Exempt | A service carries it, not a person. `ledger_top_up_opened` keeps the service that opened the top-up and when, `wallet_change` keeps its state, and the ledger entry of each move is keyed by the requestId |

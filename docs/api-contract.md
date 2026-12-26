@@ -83,6 +83,7 @@ The two endpoints under `/banking/firmbanking/recharge` are the charge and the r
 | money-service | GET | `/ledger/commands/{scope}/{businessId}` |
 | money-service | GET | `/ledger/entries-not-posted` |
 | money-service | GET | `/ledger/merchants` |
+| money-service | GET | `/ledger/new-top-up-entries` |
 | money-service | GET | `/ledger/open-holds` |
 | money-service | GET | `/ledger/payout-control` |
 | money-service | GET | `/ledger/payout-control/commands/{commandKey}` |
@@ -126,6 +127,7 @@ The two endpoints under `/banking/firmbanking/recharge` are the charge and the r
 | money-service | POST | `/ledger/refund-records` |
 | money-service | POST | `/ledger/refunds/void` |
 | money-service | POST | `/ledger/staff-alone-actions` |
+| money-service | POST | `/ledger/top-up-entries-by-request-id` |
 | money-service | POST | `/ledger/top-up-records` |
 | money-service | POST | `/ledger/top-ups/{requestId}/claim` |
 | money-service | POST | `/ledger/top-ups/{requestId}/credit` |
@@ -2202,6 +2204,49 @@ Response body: `object`
 | `status` | `string` |
 | `use` | `one of NONE, WALLET_TOP_UP, LEGACY_TOP_UP, OTHER_CHANGE, UNKNOWN, CONTRADICTORY` |
 
+### GET `/ledger/new-top-up-entries`
+
+`GET /ledger/new-top-up-entries` walks the entries the journal got since a place, in the order of the transactions that posted them, and answers those that are of a top-up, from 0.23.0 ([#899](https://github.com/chrysaor/jaypay-rs/issues/899)). Nothing calls it in this release yet: the pass of wallet-service still walks the whole journal with [`GET /ledger/top-up-entries`](#get-ledgertop-up-entries), and is to walk only what is new with this one. The gateway does not route it, and only wallet-service may ask: any other caller gets 403 `TOP_UPS_NOT_FOR_THIS_SERVICE`, and one that names no service 403 `SERVICE_NOT_NAMED`. It changes no row, so it is safe to ask again, but it is no pure read: each page commits one small message to the write-ahead log of the database, as a page of [`GET /ledger/payment-entries`](#get-ledgerpayment-entries) does, and a server that only reads, such as a standby, cannot answer it.
+
+Which entry is of a top-up, which is of another flow and what its `requestId` is follow the rule of [`GET /ledger/top-up-entries`](#get-ledgertop-up-entries), and both walks build it from the same text of SQL. Over one journal the two tell the same entries, apart from an entry from before 0.21.0, which carries no transaction id and is in no page of this walk.
+
+The places `after`, `until` and `next`, the bound that a transaction left open holds back, `size`, 400 `INVALID_PAGE`, 409 `LEDGER_WENT_BACK`, `incarnation` and the rule a caller follows after either are those of [`GET /ledger/payment-entries`](#get-ledgerpayment-entries), and so are `watermark`, `read`, `counted` and `entriesWithoutATransactionId`. `countedOfTopUps` is how many of the counted entries are of a top-up and not of another flow, which is how many `entries` must hold. `entries[].postingXid` is the transaction that posted the entry. `lines` holds every line of an entry.
+
+Query parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `after` | `string` | no |
+| `size` | `int32` | no |
+| `until` | `string` | no |
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `after` | `string` |
+| `counted` | `int64` |
+| `countedOfTopUps` | `int64` |
+| `entries` | `list of object` |
+| `entries[].entryKey` | `string` |
+| `entries[].lines` | `list of object` |
+| `entries[].lines[].accountOwner` | `string` |
+| `entries[].lines[].accountType` | `string` |
+| `entries[].lines[].amount` | `int64` |
+| `entries[].lines[].currency` | `string` |
+| `entries[].postingXid` | `string` |
+| `entries[].recordedAt` | `instant` |
+| `entries[].requestId` | `string` |
+| `entriesWithoutATransactionId` | `boolean` |
+| `incarnation` | `string` |
+| `next` | `string` |
+| `ofAnotherFlow` | `int32` |
+| `read` | `int32` |
+| `until` | `string` |
+| `watermark` | `string` |
+
 ### GET `/ledger/top-up-entries`
 
 `GET /ledger/top-up-entries` walks the journal in the order of its entry keys and answers the entries that are of a top-up by their accounts, from `BANK` to a wallet or through the `RECHARGE_SUSPENSE` account of a top-up, so that wallet-service can find one it knows nothing of. `requestId` is the owner of that suspense account, or the entry key when there is none. An entry of a wallet increase wallet-service did not open, of an adjustment linked to its command or of the opening balance of a wallet is of another flow: it is left out and counted in `ofAnotherFlow`. The gateway does not route it, and only wallet-service may ask: any other caller gets 403 `TOP_UPS_NOT_FOR_THIS_SERVICE`, and one that names no service 403 `SERVICE_NOT_NAMED`. It reads and changes nothing. The [pass of wallet-service over its top-ups and the ledger](flow-states.md#check-of-the-top-ups-of-wallet-service-against-the-ledger) calls it.
@@ -3347,6 +3392,41 @@ Response body: `object`
 | --- | --- |
 | `recorded` | `boolean` |
 | `totalBefore` | `int64` |
+
+### POST `/ledger/top-up-entries-by-request-id`
+
+`POST /ledger/top-up-entries-by-request-id` answers, for each id in `requestIds`, the entries that a walk of the journal names with it as `requestId`, from 0.23.0 ([#899](https://github.com/chrysaor/jaypay-rs/issues/899)). Nothing calls it in this release yet: it is for a caller that found an entry without a top-up in a walk and asks later whether the ledger still has it. It is a question and changes nothing: the ids are in the body because 200 of them do not fit a path. The gateway does not route it, and only wallet-service may ask: any other caller gets 403 `TOP_UPS_NOT_FOR_THIS_SERVICE`, and one that names no service 403 `SERVICE_NOT_NAMED`.
+
+The rule is that of [`GET /ledger/top-up-entries`](#get-ledgertop-up-entries) and of [`GET /ledger/new-top-up-entries`](#get-ledgernew-top-up-entries), from the same text of SQL: an entry is answered when it is of a top-up by its accounts, is not of another flow, and its `requestId`, the owner of its `RECHARGE_SUSPENSE` account or else its key, is the id asked for. This is not the rule of [`POST /ledger/top-up-records`](#post-ledgertop-up-records), which shows no entry of an id that another flow used: an entry from `BANK` to a wallet under the id of a wallet decrease is answered here and by the walks, and not there. An entry without a transaction id is answered too.
+
+`topUps` holds one object for each id, in the order they were sent, and `entries` is empty when the ledger has no such entry. The entries of an id are in the order of their keys. All ids are read in one transaction that sees one state of the ledger, taken at `readAt`. `watermark` is the oldest transaction that was still running then, and is no place for a walk. `incarnation` is the one of the [payout control](runbooks/payout-control-incarnation.md), as a page of the walk tells it.
+
+An id is whatever a walk can name: the key of an entry or the owner of an account, so any text of at most 255 characters, the empty one included, and not only the form of a request id. `requestIds` that is missing, empty, longer than 200, holds an id twice, one longer than that or one that is no text answers 400 `INVALID_REQUEST_IDS`.
+
+Request body: `object`
+
+| Field | Type | Required |
+| --- | --- | --- |
+| `requestIds` | `list of string` | yes |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `incarnation` | `string` |
+| `readAt` | `instant` |
+| `topUps` | `list of object` |
+| `topUps[].entries` | `list of object` |
+| `topUps[].entries[].entryKey` | `string` |
+| `topUps[].entries[].lines` | `list of object` |
+| `topUps[].entries[].lines[].accountOwner` | `string` |
+| `topUps[].entries[].lines[].accountType` | `string` |
+| `topUps[].entries[].lines[].amount` | `int64` |
+| `topUps[].entries[].lines[].currency` | `string` |
+| `topUps[].entries[].recordedAt` | `instant` |
+| `topUps[].entries[].requestId` | `string` |
+| `topUps[].requestId` | `string` |
+| `watermark` | `string` |
 
 ### POST `/ledger/top-up-records`
 

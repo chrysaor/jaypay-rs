@@ -1,4 +1,8 @@
-use sqlx::{FromRow, PgConnection, PgPool, Postgres, Transaction};
+use sqlx::{
+    FromRow, PgConnection, PgPool, Postgres, Transaction,
+    postgres::{PgArguments, PgRow},
+    query::QueryAs,
+};
 use time::OffsetDateTime;
 
 use super::{
@@ -223,17 +227,28 @@ pub async fn read(
     Ok((snapshot, walked))
 }
 
+pub fn between<Counts>(
+    counts_between: &'static str,
+    from: &Place,
+    to: &Place,
+) -> QueryAs<'static, Postgres, Counts, PgArguments>
+where
+    Counts: for<'row> FromRow<'row, PgRow>,
+{
+    sqlx::query_as(counts_between)
+        .bind(from.transaction.text())
+        .bind(from.entry_key.clone())
+        .bind(to.transaction.text())
+        .bind(to.entry_key.clone())
+}
+
 pub async fn counted(
     snapshot: &mut PgConnection,
     counts_between: &'static str,
     from: &Place,
     to: &Place,
 ) -> Result<(i64, i64, i64), StoreFailed> {
-    sqlx::query_as(counts_between)
-        .bind(from.transaction.text())
-        .bind(&from.entry_key)
-        .bind(to.transaction.text())
-        .bind(&to.entry_key)
+    between(counts_between, from, to)
         .fetch_one(snapshot)
         .await
         .map_err(failed)

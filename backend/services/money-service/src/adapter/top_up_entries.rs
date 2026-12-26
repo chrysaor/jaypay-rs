@@ -186,7 +186,7 @@ const RECORDS_OF: &str = "SELECT asked.request_id, opened.opened_by, change.memb
      ORDER BY asked.request_id";
 
 macro_rules! named_of {
-    ($page:literal) => {
+    ($page:expr) => {
         concat!(
             "WITH page AS (",
             $page,
@@ -208,14 +208,16 @@ macro_rules! named_of {
 }
 
 macro_rules! of_another_flow {
-    () => {
+    ($caller:literal) => {
         concat!(
             "(",
             adjusted!("named.entry_key"),
             " OR EXISTS (SELECT 1 FROM ledger_line line WHERE line.entry_key = named.entry_key \
                   AND line.account_type = 'WALLET' AND line.entry_key = 'opening:' || line.account_owner) \
               OR EXISTS (SELECT 1 FROM ledger_top_up_opened opened WHERE opened.request_id = named.request_id \
-                  AND opened.opened_by <> $3) \
+                  AND opened.opened_by <> ",
+            $caller,
+            ") \
               OR (NOT EXISTS (SELECT 1 FROM ledger_top_up_opened opened WHERE opened.request_id = named.request_id) \
                   AND EXISTS (SELECT 1 FROM wallet_change change WHERE change.request_id = named.request_id \
                   AND change.change_type = 'INCREASE')))"
@@ -223,34 +225,53 @@ macro_rules! of_another_flow {
     };
 }
 
+macro_rules! walked_of {
+    ($page:expr, $caller:literal) => {
+        concat!(
+            named_of!($page),
+            "SELECT named.entry_key, named.recorded_at, named.request_id, named.of_a_top_up, named.of_a_top_up AND ",
+            of_another_flow!($caller),
+            " AS of_another_flow, ",
+            lines_of!("named.entry_key"),
+            " FROM named"
+        )
+    };
+}
+
+macro_rules! counted_of {
+    ($page:expr, $caller:literal) => {
+        concat!(
+            named_of!($page),
+            "SELECT count(*), count(*) FILTER (WHERE named.of_a_top_up AND NOT ",
+            of_another_flow!($caller),
+            ") FROM named"
+        )
+    };
+}
+
+pub(super) use {adjusted, counted_of, lines_of, named_of, of_another_flow, walked_of};
+
 const WALK_STARTS: &str = "SELECT coalesce($2::text, (SELECT max(entry_key) FROM ledger_entry)) AS until, \
      coalesce($1::text > $2::text, false) AS ends_before_it_starts, \
      pg_snapshot_xmin(pg_current_snapshot())::text AS watermark";
 
 const ENTRIES_AFTER: &str = concat!(
-    named_of!(
+    walked_of!(
         "SELECT entry_key, recorded_at FROM ledger_entry \
-         WHERE entry_key > coalesce($1::text, '') AND entry_key <= $2::text ORDER BY entry_key LIMIT $4"
+         WHERE entry_key > coalesce($1::text, '') AND entry_key <= $2::text ORDER BY entry_key LIMIT $4",
+        "$3"
     ),
-    "SELECT named.entry_key, named.recorded_at, named.request_id, named.of_a_top_up, named.of_a_top_up AND ",
-    of_another_flow!(),
-    " AS of_another_flow, ",
-    lines_of!("named.entry_key"),
-    " FROM named ORDER BY named.entry_key"
+    " ORDER BY named.entry_key"
 );
 
-const COUNTED_AFTER: &str = concat!(
-    named_of!(
-        "SELECT entry_key, recorded_at FROM ledger_entry \
-         WHERE entry_key > coalesce($1::text, '') AND entry_key <= $2::text"
-    ),
-    "SELECT count(*), count(*) FILTER (WHERE named.of_a_top_up AND NOT ",
-    of_another_flow!(),
-    ") FROM named"
+const COUNTED_AFTER: &str = counted_of!(
+    "SELECT entry_key, recorded_at FROM ledger_entry \
+     WHERE entry_key > coalesce($1::text, '') AND entry_key <= $2::text",
+    "$3"
 );
 
 #[derive(FromRow)]
-struct EntryRow {
+pub(super) struct EntryRow {
     entry_key: String,
     request_id: String,
     recorded_at: OffsetDateTime,
@@ -276,11 +297,21 @@ struct WalkStart {
 }
 
 #[derive(FromRow)]
-struct WalkedRow {
+pub(super) struct WalkedRow {
     #[sqlx(flatten)]
     entry: EntryRow,
     of_a_top_up: bool,
-    of_another_flow: bool,
+    pub(super) of_another_flow: bool,
+}
+
+impl WalkedRow {
+    pub(super) fn key(&self) -> &str {
+        &self.entry.entry_key
+    }
+
+    pub(super) fn told(self) -> Option<TopUpEntry> {
+        (self.of_a_top_up && !self.of_another_flow).then(|| self.entry.into())
+    }
 }
 
 #[derive(FromRow)]
@@ -521,11 +552,7 @@ pub async fn entries_after(
     Ok(Some(EntriesRead {
         of_another_flow: walked.iter().filter(|row| row.of_another_flow).count(),
         read: walked.len(),
-        entries: walked
-            .into_iter()
-            .filter(|row| row.of_a_top_up && !row.of_another_flow)
-            .map(|row| row.entry.into())
-            .collect(),
+        entries: walked.into_iter().filter_map(WalkedRow::told).collect(),
         until: start.until,
         next,
         counted,
