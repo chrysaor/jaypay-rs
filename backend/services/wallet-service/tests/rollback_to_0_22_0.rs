@@ -2,16 +2,20 @@ mod support;
 
 use std::time::Duration;
 
-use jaypay_common::metrics::Metrics;
+use jaypay_common::{
+    jobs::{self, Admitted, Asked, Change, StartedBy},
+    metrics::Metrics,
+    staff::StaffReason,
+};
 use outlast::saga::Saga;
 use serde_json::{Value, json};
 use sqlx::{AssertSqlSafe, PgPool, Row, postgres::PgRow};
-use support::{Postgres, ledger::MoneyLedger};
+use support::{Postgres, ledger::MoneyLedger, passes::Worker};
 use uuid::Uuid;
 use wallet_service::adapter::{
     history::OPEN,
     ledger::{Held, LedgerAnswer, LedgerStep},
-    ledger_pass::{LedgerPass, PassTiming, Phase, Stepped},
+    ledger_pass::{PassTiming, Phase, Stepped},
     top_up::{Stage, TopUp, TopUpOrder},
 };
 
@@ -277,7 +281,7 @@ struct Mixed {
     postgres: Postgres,
     pool: PgPool,
     money: MoneyLedger,
-    of_0_23_0: LedgerPass,
+    of_0_23_0: Worker,
 }
 
 struct LeasedBy0_22_0 {
@@ -323,7 +327,7 @@ impl Mixed {
         let pool = database.pool().clone();
         let money = MoneyLedger::start(&postgres).await;
         Self {
-            of_0_23_0: LedgerPass::new(
+            of_0_23_0: Worker::new(
                 pool.clone(),
                 money.ledger.clone(),
                 "new".to_owned(),
@@ -434,6 +438,10 @@ impl Mixed {
     }
 
     async fn moved_by_0_22_0(&self, pass: &LeasedBy0_22_0, to: &MoveOf0_22_0<'_>) -> PgRow {
+        self.moves_by_0_22_0(pass, to).await.unwrap()
+    }
+
+    async fn moves_by_0_22_0(&self, pass: &LeasedBy0_22_0, to: &MoveOf0_22_0<'_>) -> Option<PgRow> {
         sqlx::query(MOVE_OF_0_22_0)
             .bind(pass.pass_id)
             .bind(pass.lease_id)
@@ -454,7 +462,7 @@ impl Mixed {
             .bind(0_i64)
             .bind(0_i64)
             .bind(0_i64)
-            .fetch_one(&self.pool)
+            .fetch_optional(&self.pool)
             .await
             .unwrap()
     }
@@ -773,7 +781,7 @@ impl Mixed {
         .unwrap()
     }
 
-    async fn reads_a_lap_and_loses_the_lease(&self, reading: &LedgerPass) {
+    async fn reads_a_lap_and_loses_the_lease(&self, reading: &Worker) {
         let mut pass = reading.leased().await.unwrap().unwrap();
         while self.pass().await["lap_id"].is_null() {
             pass = match reading.step(&pass).await.unwrap() {
@@ -791,7 +799,7 @@ impl Mixed {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_lap_stays_where_it_is_while_0_22_0_runs_the_pass_that_read_it() {
     let mixed = Mixed::start().await;
-    let reading = LedgerPass::new(
+    let reading = Worker::new(
         mixed.pool.clone(),
         mixed.money.ledger.clone(),
         "reading".to_owned(),
@@ -840,5 +848,252 @@ async fn a_lap_stays_where_it_is_while_0_22_0_runs_the_pass_that_read_it() {
     assert_eq!(read["lap_id"], begun["lap_id"]);
     assert!(read["ended_at"].is_string(), "{read}");
     assert_eq!(read["top_ups_read"], 1);
+    mixed.postgres.container.stop().await.unwrap();
+}
+
+const HOUR_OF_0_22_0: f64 = 3600.0;
+const WALKED_BY_0_22_0: MoveOf0_22_0<'static> = MoveOf0_22_0 {
+    phase: "COMPARING",
+    walk_verified: true,
+    compare_after: None,
+    bounds_the_comparison: true,
+    top_ups_read: 0,
+    matched: 0,
+};
+const COMPARED_BY_0_22_0: MoveOf0_22_0<'static> = MoveOf0_22_0 {
+    phase: "LOOKING_AGAIN",
+    walk_verified: true,
+    compare_after: None,
+    bounds_the_comparison: false,
+    top_ups_read: 0,
+    matched: 0,
+};
+
+impl Mixed {
+    fn hourly(&self) -> Worker {
+        Worker::new(
+            self.pool.clone(),
+            self.money.ledger.clone(),
+            "hourly".to_owned(),
+            PassTiming {
+                start_every: Duration::from_secs(60 * 60),
+                ..AT_ONCE
+            },
+        )
+    }
+
+    async fn paused(&self) -> Change {
+        let until = sqlx::query_scalar("SELECT clock_timestamp() + interval '1 hour'")
+            .fetch_one(&self.pool)
+            .await
+            .unwrap();
+        let request_key = Uuid::now_v7().to_string();
+        let reason = StaffReason {
+            code: "SYSTEM_FAULT",
+            note: "the ledger is restored during the rollout".to_owned(),
+            reference: None,
+            staff: "operator-kim".to_owned(),
+        };
+        let asked = Asked {
+            request_key: &request_key,
+            reason: &reason,
+        };
+        jobs::pause(&self.pool, &*self.of_0_23_0, asked, until)
+            .await
+            .unwrap()
+            .unwrap()
+    }
+
+    async fn looked(&self, worker: &Worker) -> Admitted {
+        jobs::look(&self.pool, &**worker).await.unwrap()
+    }
+
+    async fn starts_by_0_22_0(&self) -> Option<PgRow> {
+        sqlx::query(START_OF_0_22_0)
+            .bind(Uuid::new_v4())
+            .bind("old")
+            .bind(300_f64)
+            .bind(HOUR_OF_0_22_0)
+            .fetch_optional(&self.pool)
+            .await
+            .unwrap()
+    }
+
+    async fn passes(&self) -> (i64, i64) {
+        sqlx::query_as(
+            "SELECT count(*), count(*) FILTER (WHERE ended_at IS NULL) FROM top_up_ledger_pass",
+        )
+        .fetch_one(&self.pool)
+        .await
+        .unwrap()
+    }
+
+    async fn the_lease_runs_out(&self) {
+        let expired = sqlx::query(
+            "UPDATE top_up_ledger_pass SET leased_until = now() - interval '1 second' WHERE lease_id IS NOT NULL",
+        )
+        .execute(&self.pool)
+        .await
+        .unwrap();
+        assert_eq!(expired.rows_affected(), 1);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pass_0_22_0_began_and_ended_in_a_slot_is_the_pass_of_that_slot_for_0_23_0() {
+    let mixed = Mixed::start().await;
+    let hourly = mixed.hourly();
+
+    let pass = mixed.started_by_0_22_0().await;
+    mixed.moved_by_0_22_0(&pass, &WALKED_BY_0_22_0).await;
+    mixed.moved_by_0_22_0(&pass, &COMPARED_BY_0_22_0).await;
+    let ended = mixed.ended_by_0_22_0(&pass).await;
+    assert_eq!(ended["result"], "PASS");
+    assert_eq!(ended["started_by"], "TIMER");
+    assert_eq!(
+        (&ended["asked_by_change"], &ended["stop_asked_by_change"]),
+        (&Value::Null, &Value::Null)
+    );
+
+    assert_eq!(mixed.looked(&hourly).await, Admitted::Rests);
+    assert_eq!(mixed.passes().await, (1, 0));
+    mixed.postgres.container.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn instances_of_0_22_0_and_0_23_0_that_start_at_once_open_one_pass() {
+    let mixed = Mixed::start().await;
+    let hourly = mixed.hourly();
+
+    for round in 1..=5 {
+        let by_0_23_0: Vec<_> = (0..2)
+            .map(|_| {
+                let (pool, hourly) = (mixed.pool.clone(), hourly.clone());
+                tokio::spawn(async move { jobs::admit(&pool, &*hourly).await })
+            })
+            .collect();
+        let by_0_22_0 = mixed.starts_by_0_22_0().await;
+        let mut began = usize::from(by_0_22_0.is_some());
+        for admitted in by_0_23_0 {
+            match admitted.await.unwrap().unwrap() {
+                Admitted::Began(by) => {
+                    assert_eq!(by, StartedBy::Timer);
+                    began += 1;
+                }
+                Admitted::GoesOn => {}
+                other => panic!("round {round}: {other:?}"),
+            }
+        }
+
+        assert_eq!(began, 1, "round {round}");
+        assert_eq!(mixed.passes().await, (round, 1), "round {round}");
+        sqlx::query(
+            "UPDATE top_up_ledger_pass SET phase = 'ENDED', ended_at = now(), findings = 0, result = 'INCOMPLETE', \
+                 lease_id = NULL, leased_by = NULL, leased_until = NULL WHERE ended_at IS NULL",
+        )
+        .execute(&mixed.pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "UPDATE top_up_ledger_pass SET started_at = started_at - interval '61 minutes'",
+        )
+        .execute(&mixed.pool)
+        .await
+        .unwrap();
+    }
+    mixed.postgres.container.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pass_0_22_0_starts_while_the_check_is_paused_is_asked_to_stop_and_ended_incomplete_once_its_lease_is_free()
+ {
+    let mixed = Mixed::start().await;
+    mixed.credited(OPEN).await;
+    let pause = mixed.paused().await;
+
+    let old = mixed.started_by_0_22_0().await;
+    let asked = mixed.asked();
+    assert_eq!(mixed.looked(&mixed.of_0_23_0).await, Admitted::GoesOn);
+    let held = mixed.pass().await;
+    assert_eq!(held["ended_at"], Value::Null);
+    assert_eq!(held["leased_by"], "old");
+    assert_eq!(held["stop_asked_by_change"], json!(pause.change_id));
+
+    mixed.released_by_0_22_0(&old).await;
+    assert_eq!(mixed.looked(&mixed.of_0_23_0).await, Admitted::GoesOn);
+    let ended = mixed.pass().await;
+    assert_eq!(ended["pass_id"], json!(old.pass_id));
+    assert_eq!(ended["result"], "INCOMPLETE");
+    assert_eq!(ended["walk_verified"], false);
+    assert_eq!(mixed.asked(), asked);
+    assert_eq!(mixed.looked(&mixed.of_0_23_0).await, Admitted::Paused);
+    assert_eq!(mixed.passes().await, (1, 0));
+    mixed.postgres.container.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pass_ended_by_a_stop_is_not_moved_ended_taken_or_begun_again_by_0_22_0_that_held_it_before()
+ {
+    let mixed = Mixed::start().await;
+    mixed.credited(OPEN).await;
+    let old = mixed.started_by_0_22_0().await;
+    mixed.moved_by_0_22_0(&old, &WALKED_BY_0_22_0).await;
+    let pause = mixed.paused().await;
+    mixed.the_lease_runs_out().await;
+
+    assert_eq!(mixed.looked(&mixed.of_0_23_0).await, Admitted::GoesOn);
+    let stopped = mixed.pass().await;
+    assert_eq!(stopped["result"], "INCOMPLETE");
+    assert_eq!(stopped["walk_verified"], false);
+    assert_eq!(stopped["stop_asked_by_change"], json!(pause.change_id));
+
+    assert!(
+        mixed
+            .moves_by_0_22_0(&old, &COMPARED_BY_0_22_0)
+            .await
+            .is_none()
+    );
+    let ended = sqlx::query(END_OF_0_22_0)
+        .bind(old.pass_id)
+        .bind(old.lease_id)
+        .execute(&mixed.pool)
+        .await
+        .unwrap();
+    assert_eq!(ended.rows_affected(), 0);
+    let taken = sqlx::query(LEASE_OF_0_22_0)
+        .bind(Uuid::new_v4())
+        .bind("old")
+        .bind(300_f64)
+        .fetch_optional(&mixed.pool)
+        .await
+        .unwrap();
+    assert!(taken.is_none());
+    assert!(mixed.starts_by_0_22_0().await.is_none());
+    assert_eq!(mixed.pass().await, stopped);
+    assert_eq!(mixed.passes().await, (1, 0));
+    mixed.postgres.container.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pass_asked_to_stop_that_0_22_0_takes_first_ends_by_the_rules_of_0_22_0_and_keeps_the_request()
+ {
+    let mixed = Mixed::start().await;
+    let hourly = mixed.hourly();
+    assert_eq!(
+        jobs::admit(&mixed.pool, &*hourly).await.unwrap(),
+        Admitted::Began(StartedBy::Timer)
+    );
+    let pause = mixed.paused().await;
+
+    let old = mixed.leased_by_0_22_0().await;
+    mixed.moved_by_0_22_0(&old, &WALKED_BY_0_22_0).await;
+    mixed.moved_by_0_22_0(&old, &COMPARED_BY_0_22_0).await;
+    let ended = mixed.ended_by_0_22_0(&old).await;
+
+    assert_eq!(ended["result"], "PASS");
+    assert_eq!(ended["leased_by"], Value::Null);
+    assert_eq!(ended["stop_asked_by_change"], json!(pause.change_id));
+    assert_eq!(mixed.looked(&hourly).await, Admitted::Paused);
+    assert_eq!(mixed.passes().await, (1, 0));
     mixed.postgres.container.stop().await.unwrap();
 }

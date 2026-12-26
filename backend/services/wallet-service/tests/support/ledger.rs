@@ -91,6 +91,7 @@ const OLD_ENTRIES: &str = "/ledger/top-up-entries";
 pub struct Reads {
     pub asked: Gate,
     pub answered: Gate,
+    pub failed: Gate,
     records_fail: Arc<AtomicBool>,
     entries_fail: Arc<AtomicBool>,
     named_fail: Arc<AtomicBool>,
@@ -175,6 +176,7 @@ impl Reads {
             .iter()
             .any(|id| named.contains(id.as_str()));
         if refused || fails.load(Ordering::SeqCst) {
+            self.failed.pass().await;
             return StatusCode::SERVICE_UNAVAILABLE.into_response();
         }
         if path == NEW_ENTRIES && self.walk_goes_back.load(Ordering::SeqCst) {

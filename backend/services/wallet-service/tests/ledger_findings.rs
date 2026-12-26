@@ -7,7 +7,7 @@ use outlast::saga::Saga;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use sqlx::{AssertSqlSafe, PgPool};
-use support::{Postgres, ledger::MoneyLedger, serve};
+use support::{Postgres, ledger::MoneyLedger, passes::Worker, serve};
 use tokio::{task::JoinHandle, time::sleep};
 use uuid::Uuid;
 use wallet_service::{
@@ -15,7 +15,7 @@ use wallet_service::{
     adapter::{
         history::OPEN,
         ledger::{Held, LedgerAnswer, LedgerStep},
-        ledger_pass::{LedgerPass, Pass, PassGauges, PassTiming, Phase, Stepped},
+        ledger_pass::{Pass, PassGauges, PassTiming, Phase, Stepped},
         top_up::{Stage, TopUp, TopUpOrder, TopUpTiming},
     },
 };
@@ -37,7 +37,7 @@ struct Stack {
     _postgres: Postgres,
     pool: PgPool,
     money: MoneyLedger,
-    worker: LedgerPass,
+    worker: Worker,
     route: String,
     client: reqwest::Client,
 }
@@ -117,7 +117,7 @@ impl Stack {
         )
         .await;
         Self {
-            worker: LedgerPass::new(pool.clone(), money.ledger.clone(), "a".to_owned(), AT_ONCE),
+            worker: Worker::new(pool.clone(), money.ledger.clone(), "a".to_owned(), AT_ONCE),
             _postgres: postgres,
             pool,
             money,
@@ -372,7 +372,7 @@ impl Stack {
         self.worker.release(&pass).await.unwrap();
         self.money.faults.reads.entries_fail(true);
         self.money.faults.reads.named_fail(true);
-        let impatient = LedgerPass::new(
+        let impatient = Worker::new(
             self.pool.clone(),
             self.money.ledger.clone(),
             "b".to_owned(),
@@ -1068,7 +1068,7 @@ async fn a_pass_is_listed_with_the_lap_it_read_as_the_lap_is_now() {
     let agreed = stack.at(&Stage::Recharged).await;
     stack.carried(&agreed, LedgerStep::Credit, AMOUNT).await;
     stack.ended().await;
-    let reading = LedgerPass::new(
+    let reading = Worker::new(
         stack.pool.clone(),
         stack.money.ledger.clone(),
         "b".to_owned(),

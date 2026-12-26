@@ -11,6 +11,7 @@ use jaypay_common::{
     database::Database,
     flow::FlowEvents,
     http_client::{HttpClient, REQUEST_TIMEOUT, Url},
+    jobs,
     metrics::Metrics,
     outlast_gauges::OutlastGauges,
     parked::{self, COUNT_EVERY, PARKED_RECORDS, PARKED_RECORDS_HELP, ParkedRecords},
@@ -29,7 +30,7 @@ use crate::adapter::{
     flow::Flow,
     ledger::Ledger,
     ledger_findings::LedgerFindings,
-    ledger_pass::{LOOK_FOR_THE_PASS_EVERY, LedgerPass, PassGauges, PassTiming},
+    ledger_pass::{self, LOOK_FOR_THE_PASS_EVERY, LedgerPass, PassGauges, PassTiming},
     membership::MembershipService,
     money::MoneyService,
     reviews::{ReviewCarry, ReviewGauges, Reviews},
@@ -183,13 +184,19 @@ pub fn running(
         approvals_every(approvals.clone(), SWEEP_EVERY)
     });
     let pass = ledger_pass(database.pool().clone(), settings, &metrics, instance())?;
+    let looked = database.pool().clone();
+    workers.start(ledger_pass::JOB, RESTART_AFTER, move || {
+        jobs::look_every(looked.clone(), pass.clone(), LOOK_FOR_THE_PASS_EVERY)
+    });
     let checked = PassGauges::new(&metrics, settings.timing, settings.ledger_pass);
+    let watched = database.pool().clone();
     workers.start(
-        "check-top-ups-against-the-ledger",
+        "watch-the-check-against-the-ledger",
         RESTART_AFTER,
         move || {
-            pass.clone()
-                .turn_every(LOOK_FOR_THE_PASS_EVERY, checked.clone())
+            checked
+                .clone()
+                .read_every(watched.clone(), LOOK_FOR_THE_PASS_EVERY)
         },
     );
     served(metrics, database, settings, flow, Some(wake), staff)
