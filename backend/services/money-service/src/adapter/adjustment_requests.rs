@@ -160,6 +160,7 @@ pub enum Answer {
     StillWaiting(i64),
     Ended,
     UsedForAnother,
+    Restricted,
     Held,
     Inconsistent(&'static str),
 }
@@ -417,6 +418,9 @@ pub async fn ask(
     if let Some(found) = found_in(&mut transaction, asked.request_id).await? {
         return Ok(noted(asked, answer_of(&found, asked)));
     }
+    if asked.adjustment.restricted() {
+        return Ok(Answer::Restricted);
+    }
     let amount = asked.adjustment.amount;
     if tiers.by_amount(amount) != Needed::Alone {
         let (needed, why) = tiers.needed(amount, AloneToday::Total(0));
@@ -582,6 +586,9 @@ async fn post_approved(
     request_id: Uuid,
     adjustment: &Adjustment,
 ) -> Result<CarriedOut, sqlx::Error> {
+    if adjustment.restricted() {
+        return Ok(CarriedOut::Overtaken("ADJUSTMENT_RESTRICTED".to_owned()));
+    }
     payout_control::held_for_a_correction(&mut transaction).await?;
     if takes_held_money(&mut transaction, adjustment).await? {
         return Ok(CarriedOut::NotYet(

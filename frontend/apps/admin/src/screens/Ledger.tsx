@@ -18,6 +18,7 @@ import {
   findOpenHolds,
   findOpenItems,
   findReconciliation,
+  adjustmentAccounts,
   ledgerAccounts,
   holdAccountTypes,
   openItemAccounts,
@@ -815,7 +816,7 @@ function AdjustmentForm() {
                         change(line.key, { accountType: event.target.value as LedgerAccount })
                       }}
                     >
-                      {Object.entries(ledgerAccounts).map(([code, account]) => (
+                      {adjustmentAccounts.map(([code, account]) => (
                         <option key={code} value={code}>
                           {account.label}
                         </option>

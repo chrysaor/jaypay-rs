@@ -493,6 +493,95 @@ async fn an_adjustment_a_carrier_of_the_release_before_wrote_is_answered_only_wh
     assert_eq!(refused["error"], "ADJUSTMENT_REQUEST_INCONSISTENT");
 }
 
+async fn legacy_receivable_request(money: &Money, linked: bool) -> (Value, Value) {
+    use jaypay_common::staff::StaffReason;
+    use money_service::adapter::{adjustment_requests::AdjustmentAsked, approvals::Adjustment};
+
+    let request_id = Uuid::now_v7();
+    let mut body = moved(&request_id.to_string(), "77", 200_000);
+    body["lines"][1]["accountType"] = json!("MERCHANT_RECEIVABLES");
+    let asked = AdjustmentAsked {
+        request_id,
+        adjustment: Adjustment {
+            lines: serde_json::from_value(body["lines"].clone()).unwrap(),
+            amount: 200_000,
+            incident: "INC-718".to_owned(),
+        },
+        by: StaffReason {
+            code: "SYSTEM_FAULT",
+            note: body["reason"].as_str().unwrap().to_owned(),
+            reference: Some("ticket 718".to_owned()),
+            staff: KIM.to_owned(),
+        },
+    };
+    let mut detail = asked.adjustment.detail();
+    if linked {
+        detail["requestId"] = json!(request_id.to_string());
+    }
+    let id: i64 = sqlx::query_scalar(
+        "INSERT INTO approval_request (action, subject, amount, needed, why, requested_by,
+             reason_code, reason, reference, detail, status)
+         VALUES ('LEDGER_ADJUSTMENT', $1, 200000, 'SECOND_PERSON', 'AMOUNT', $2,
+                 'SYSTEM_FAULT', $3, 'ticket 718', $4, 'WAITING') RETURNING approval_id",
+    )
+    .bind(asked.subject())
+    .bind(KIM)
+    .bind(&asked.by.note)
+    .bind(detail)
+    .fetch_one(money.database.pool())
+    .await
+    .unwrap();
+    if linked {
+        sqlx::query(
+            "INSERT INTO ledger_adjustment_request
+             (request_id, path, approval_id, digest_version, body_digest, staff, amount)
+             VALUES ($1, 'APPROVAL', $2, 1, $3, $4, 200000)",
+        )
+        .bind(request_id)
+        .bind(id)
+        .bind(asked.digest())
+        .bind(KIM)
+        .execute(money.database.pool())
+        .await
+        .unwrap();
+    }
+    (body, json!(id))
+}
+
+#[tokio::test]
+async fn a_generic_receivable_adjustment_can_only_replay_a_prior_posting() {
+    let money = Money::start().await;
+    let (mut body, id) = legacy_receivable_request(&money, true).await;
+    let key = carried_as_the_release_before_did(&money, &id, 200_000, "INC-718").await;
+    let before = revision(&money).await;
+
+    let (status, recorded) = ask(&money, KIM, &body).await;
+    assert_eq!(status, StatusCode::CREATED, "{recorded}");
+    assert_eq!(recorded["entryKey"], key);
+    assert_eq!(recorded["approvalId"], id);
+    assert_eq!(ask(&money, LEE, &body).await.0, StatusCode::CONFLICT);
+    body["requestId"] = json!(new_id());
+    let (status, refused) = ask(&money, KIM, &body).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+    assert_eq!(refused["error"], "INVALID_ADJUSTMENT");
+    assert_eq!((requests(&money).await, adjustments(&money).await), (1, 1));
+    assert_eq!(revision(&money).await, before);
+}
+
+#[tokio::test]
+async fn an_unposted_receivable_adjustment_saved_by_an_earlier_release_cannot_be_carried_out() {
+    let money = Money::start().await;
+    let before = revision(&money).await;
+    for linked in [true, false] {
+        let (_, id) = legacy_receivable_request(&money, linked).await;
+        let (status, result) = decide(&money, LEE, &id, "approve").await;
+        assert_eq!(status, StatusCode::OK, "{result}");
+        assert_eq!(result["status"], "OVERTAKEN", "{result}");
+    }
+    assert_eq!(adjustments(&money).await, 0);
+    assert_eq!(revision(&money).await, before);
+}
+
 #[tokio::test]
 async fn the_id_of_an_entry_of_before_starts_a_request_of_its_own_and_a_taken_key_posts_nothing() {
     let money = Money::start().await;

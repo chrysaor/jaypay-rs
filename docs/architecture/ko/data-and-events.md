@@ -31,6 +31,7 @@ flowchart LR
 - **옛 충전**: wallet-service가 충전을 넘겨받기 전에 money-service가 시작한 충전은 아무것도 바꾸지 않는 행 하나 아래에서 한 번 은퇴합니다. [0170](../../decisions/archive/0.20.0/0170-money-service-retires-its-old-top-ups-once-under-a-record-and-wallet-service-certifies-its-copy-against-it.md)을 봅니다. money-service가 충전을 한 번도 시작한 적 없는 데이터베이스는 은퇴한 채로 시작합니다. 마이그레이션이 admission을 닫고 그 행을 씁니다. 옛 충전이 하나라도 있는 데이터베이스는 0.21.0으로 은퇴하며, 그 전에는 money-service가 시작하지 않습니다. [0233](../../decisions/archive/0.22.0/0233-a-new-database-starts-with-the-old-top-ups-retired-and-money-service-does-not-start-on-one-that-is-not.md)를 봅니다. 그 뒤의 릴리스도 그런 데이터베이스에서는 시작하지 않습니다. wallet-service는 이제 아무것도 복사하거나 비교하지 않습니다. 복사된 `top_up` 행이 목록과 반복 요청에 답하고, 새 `requestId`는 은행에 묻기 전에 원장이 그 쓰임을 알려 줍니다. 데이터베이스에 남는 인증은 0.22.0이 그 위에서 충전을 시작할 수 있게 하는 용도뿐입니다.
 - **충전 요청 번호 선점**: wallet-service가 은행 출금을 요청하기 전에 money-service가 요청 번호를 선점한다. 선점과 잔액 변경에 원장의 같은 고유 제약이 적용된다. 선점은 분개하지 않는다. [흐름 상태](../../flow-states.md#how-wallet-service-does-it)를 참고한다.
 - **보관 기간**: 끝난 saga와 처리한 메시지 30일, 브로커 7일, 금융 명령의 식별자는 그 기록이 남아 있는 동안.
+- **가맹점 미수금 손실 처리**. 분개장은 해당 가맹점의 `MERCHANT_WRITE_OFF_EXPENSE`를 차변에, 같은 금액의 `MERCHANT_RECEIVABLES`를 대변에 기록합니다. 비용은 원장 대사에 반영됩니다. 회수와 손실 처리는 비활성 상태이며 격리된 모의 증빙으로 검증합니다. [원장 운영 절차](../../runbooks/ledger-reconciliation.md#read-the-runs)를 참고하세요.
 
 ## 평가
 

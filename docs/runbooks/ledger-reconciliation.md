@@ -7,6 +7,8 @@ money-service keeps every reconciliation of the ledger as a run, see [flow-state
 - `GET /ledger/reconciliation/runs` on the service port of money-service lists the runs newest first, 50 a page, with `size` and `before`. `GET /ledger/reconciliation/runs/{runId}` shows one with its findings.
 - The `outcome` and `failure` of the newest runs say why they did not complete. `instance` names the pod that ran each.
 
+- `GET /ledger/reconciliation` includes `merchantWriteOffExpense`, the debit balance of `MERCHANT_WRITE_OFF_EXPENSE` summed across merchants. A write-off credits the merchant receivable and debits the expense for the same amount. The expense contributes positively to `difference`, so a balanced write-off leaves that difference unchanged.
+
 ## No run completes, `LedgerNotReconciled`
 
 1. When the newest runs are `TIMED_OUT`, the read takes longer than its 25 seconds. Look for a statement that holds a lock on `ledger_line`, `ledger_entry`, `wallet`, `ledger_hold` or `account_balance` in `pg_stat_activity`, and for a load that slows the database. `jaypay_ledger_reconciliation_duration_seconds` shows how long the reads take.
