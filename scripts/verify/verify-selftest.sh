@@ -751,7 +751,7 @@ perl -pi -e 's/^  goTemplate: true/  templatePatch: |\n    spec:\n      destinat
 expect_later charts fail "$dir" "ApplicationSet local must use the checked template"
 
 dir=$(copy_repo charts-argocd-identity)
-perl -pi -e 's/^environment: local$/environment: platform/' "$dir/deploy/envs/local/gitops.yaml"
+perl -pi -e 's/^environment: local$/environment: dev/' "$dir/deploy/envs/local/gitops.yaml"
 expect_later charts fail "$dir" "expected one AppProject and ApplicationSet named local in argocd"
 
 dir=$(copy_repo charts-argocd-matrix)

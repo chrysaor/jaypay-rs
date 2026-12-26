@@ -26,27 +26,37 @@ metric_relabel_configs:
 {{- $jobs := list }}
 {{- range $job := $config.scrape_configs }}
 {{- if eq $job.job_name "jaypay" }}
-{{- $static := list }}
-{{- range $namespace := $.Values.scrapeNamespaces | required "prometheus needs scrapeNamespaces" }}
+{{- $namespace := required "prometheus needs clusterEnvironment" $.Values.clusterEnvironment }}
 {{- $targets := list }}
 {{- range (index $job.static_configs 0).targets }}
 {{- $address := splitList ":" . }}
 {{- $targets = append $targets (printf "%s.%s.svc.cluster.local:%s" (index $address 0) $namespace (index $address 1)) }}
 {{- end }}
-{{- $static = append $static (dict "targets" $targets "labels" (dict "namespace" $namespace)) }}
-{{- end }}
-{{- $_ := set $job "static_configs" $static }}
+{{- $_ := set $job "static_configs" (list (dict "targets" $targets "labels" (dict "namespace" $namespace))) }}
 {{- end }}
 {{- $jobs = append $jobs $job }}
 {{- end }}
-{{- if has "dev" .Values.scrapeNamespaces }}
+{{- if eq "dev" .Values.clusterEnvironment }}
 {{- $jobs = append $jobs (include "dependency.rolloutJob" . | fromYaml) }}
 {{- end }}
 {{- $_ := set $config "scrape_configs" $jobs }}
+{{- $_ := set $config.global "external_labels" (dict "environment" .Values.clusterEnvironment) }}
 {{- toYaml $config -}}
 {{- end }}
 
+{{- define "dependency.prometheusRules" -}}
+{{- $rules := .Files.Get "files/prometheus/alerts.yml" | required "missing alerts.yml" | fromYaml }}
+{{- $groups := list }}
+{{- range $rules.groups | required "missing alert groups" }}
+{{- if or (ne .name "rollout-http-shadow") (eq $.Values.clusterEnvironment "dev") }}
+{{- $groups = append $groups . }}
+{{- end }}
+{{- end }}
+{{- toYaml (dict "groups" $groups) -}}
+{{- end }}
+
 {{- if eq .Release.Name "prometheus" }}
+{{- $retention := get (dict "local" "3d" "dev" "7d" "prod" "35d") .Values.clusterEnvironment | required "unknown cluster environment" }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -55,7 +65,7 @@ metadata:
     {{- include "dependency.labels" . | nindent 4 }}
 data:
   prometheus.yml: {{ include "dependency.prometheusConfig" . | quote }}
-  alerts.yml: {{ .Files.Get "files/prometheus/alerts.yml" | required "files/prometheus/alerts.yml is empty or missing" | quote }}
+  alerts.yml: {{ include "dependency.prometheusRules" . | quote }}
 ---
 {{ include "dependency.service" . }}
     - name: http
@@ -65,7 +75,7 @@ data:
 {{ include "dependency.statefulSet" . }}
       containers:
         - {{- include "dependency.container" . | nindent 10 }}
-          args: [--config.file=/etc/prometheus/prometheus.yml, --storage.tsdb.path=/prometheus, --storage.tsdb.retention.time=3d]
+          args: [--config.file=/etc/prometheus/prometheus.yml, --storage.tsdb.path=/prometheus, --storage.tsdb.retention.time={{ $retention }}]
           ports:
             - name: http
               containerPort: 9090

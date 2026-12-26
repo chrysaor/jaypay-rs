@@ -1,6 +1,7 @@
 repoURL: file:///jaypay/git/jaypay.git
 revision: local
 environment: platform
+clusterEnvironment: local
 namespace: platform
 pollSeconds: 20
 chartRepoURL: https://github.com/chrysaor/jaypay-rs.git

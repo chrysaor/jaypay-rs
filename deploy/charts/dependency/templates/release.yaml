@@ -2,3 +2,6 @@
 {{- if not (has .Release.Name $known) }}
 {{- fail (printf "dependency: no template for release %s, known releases: %s" .Release.Name (join ", " $known)) }}
 {{- end }}
+{{- if has .Release.Name (list "prometheus" "grafana" "alertmanager" "clickhouse" "otel-collector") }}
+{{- $_ := required "platform needs clusterEnvironment" .Values.clusterEnvironment }}
+{{- end }}

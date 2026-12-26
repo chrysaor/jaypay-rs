@@ -49,6 +49,12 @@ spec:
           path: '{{`deploy/charts/{{ .path.basename }}`}}'
           helm:
             releaseName: '{{`{{ trimSuffix ".yaml" .path.filename }}`}}'
+            {{- if eq .Values.environment "platform" }}
+            parameters:
+              - name: clusterEnvironment
+                value: {{ required "platform needs clusterEnvironment" .Values.clusterEnvironment | quote }}
+                forceString: true
+            {{- end }}
             valueFiles:
               - '{{`$values/{{ .path.path }}.yaml`}}'
               - '{{`$values/{{ .path.path }}/{{ .path.filename }}`}}'
@@ -62,6 +68,12 @@ spec:
         path: '{{`deploy/charts/{{ .path.basename }}`}}'
         helm:
           releaseName: '{{`{{ trimSuffix ".yaml" .path.filename }}`}}'
+          {{- if eq .Values.environment "platform" }}
+          parameters:
+            - name: clusterEnvironment
+              value: {{ required "platform needs clusterEnvironment" .Values.clusterEnvironment | quote }}
+              forceString: true
+          {{- end }}
           valueFiles:
             - '{{`../../../{{ .path.path }}.yaml`}}'
             - '{{`../../../{{ .path.path }}/{{ .path.filename }}`}}'

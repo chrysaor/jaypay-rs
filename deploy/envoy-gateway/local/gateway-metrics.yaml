@@ -6,6 +6,7 @@ metadata:
 spec:
   clusterIP: None
   selector:
+    gateway.envoyproxy.io/owning-gateway-namespace: local
     gateway.envoyproxy.io/owning-gateway-name: gateway
   ports:
     - name: metrics

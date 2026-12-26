@@ -31,7 +31,9 @@ COMPONENT_LABEL = ("jaypay.logs", "component")
 COLLECTOR = "otel-collector"
 CLUSTER_COMPONENTS = [("platform", "postgres-0", "postgres"), ("platform", "keycloak-5b6c7d8e9f-k2k4z", "wait-for-postgres"),
                       ("envoy-gateway-system", "gateway-local-7c9d8e6f5-p2p4z", "envoy"),
-                      ("local", "frontend-web-6d5f7c8b9-x2x4z", "frontend-web")]
+                      ("local", "frontend-web-6d5f7c8b9-x2x4z", "frontend-web"),
+                      ("dev", "frontend-web-6d5f7c8b9-abcde", "frontend-web"),
+                      ("prod", "frontend-web-6d5f7c8b9-zyxwv", "frontend-web")]
 CLUSTER_SKIPPED = [("platform", f"{COLLECTOR}-x2x4z", COLLECTOR), ("kube-system", "etcd-jaypay-control-plane", "etcd"),
                    ("argocd", "argocd-application-controller-0", "argocd-application-controller"),
                    ("envoy-gateway-system", "envoy-gateway-5f6d7c8b9-q2q4z", "envoy-gateway"),
@@ -43,7 +45,7 @@ OVERRIDE = {
     "exporters": {"file/check": {"path": "/out/records.json", "flush_interval": "100ms"}},
     "service": {"pipelines": {"logs": {"exporters": ["file/check"]}, "traces": {"exporters": ["file/check"]}}},
 }
-POD_NAMES = {"local": "6d5f7c8b9-x2x4z", "dev": "6d5f7c8b9-abcde"}
+POD_NAMES = {"local": "6d5f7c8b9-x2x4z", "dev": "6d5f7c8b9-abcde", "prod": "6d5f7c8b9-zyxwv"}
 
 
 def read(path):
@@ -186,24 +188,26 @@ def compose_inputs(work, root, built):
     return records
 
 
-def cluster_inputs(work, built, runtime_line):
+def cluster_inputs(work, built, runtime_line, scope):
     records = []
     for number, service in enumerate(built):
         for place, (environment, pod) in enumerate(POD_NAMES.items()):
             order = number + place * len(built)
             directory = os.path.join(work, "pods", f"{environment}_{service}-{pod}_00000000-0000-4000-8000-{order:012d}", service)
             write(os.path.join(directory, "0.log"), "".join(runtime_line(text, stream, stamp) for text, stream, stamp in rust_lines(order)))
-            records += expected(service, environment, order)
+            if environment == scope:
+                records += expected(service, environment, order)
     for number, (namespace, pod, container) in enumerate(CLUSTER_COMPONENTS + CLUSTER_SKIPPED):
         directory = os.path.join(work, "pods", f"{namespace}_{pod}_00000000-0000-4000-9000-{number:012d}", container)
         write(os.path.join(directory, "0.log"), "".join(runtime_line(text, stream, stamp) for text, stream, stamp in written_by_a_component(number)))
-        if (namespace, pod, container) in CLUSTER_COMPONENTS:
+        if namespace in (scope, "platform", "envoy-gateway-system") and (namespace, pod, container) in CLUSTER_COMPONENTS:
             records += expected_of_component(container, namespace, number)
     return records
 
 
-def cluster_config(rendered_dir):
-    for line in read(os.path.join(rendered_dir, "config", "platform.json")).splitlines():
+def cluster_config(rendered_dir, scope):
+    platform = "platform" if scope == "local" else f"platform-{scope}"
+    for line in read(os.path.join(rendered_dir, "config", platform + ".json")).splitlines():
         entry = json.loads(line)
         if entry["configMap"] == "otel-collector-files" and entry["key"] == "config.yaml":
             return json.dumps(entry["content"])
@@ -264,15 +268,16 @@ def main():
     base = os.path.join(root, "build", "collector-logs")
     shutil.rmtree(base, ignore_errors=True)
     problems = []
-    for stack, runtime_line in [("compose", None)] + list(CLUSTER_RUNTIMES.items()):
+    cases = [(f"{name} in {scope}", runtime, scope) for name, runtime in CLUSTER_RUNTIMES.items() for scope in POD_NAMES]
+    for stack, runtime_line, scope in [("compose", None, None)] + cases:
         work = os.path.join(base, stack)
         os.makedirs(work)
         if runtime_line is None:
             want = compose_inputs(work, root, built)
             config = read(os.path.join(root, "infra", "docker", "otel-collector", "config.yaml"))
         else:
-            want = cluster_inputs(work, built, runtime_line)
-            config = cluster_config(rendered_dir)
+            want = cluster_inputs(work, built, runtime_line, scope)
+            config = cluster_config(rendered_dir, scope)
         got, collector_log = collect(work, image, config, want)
         problems += judge(stack, want, got, collector_log, built)
     for problem in problems:

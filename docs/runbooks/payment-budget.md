@@ -9,7 +9,7 @@ Use the exact fields below. Supply one UTF-8 JSON object of at most 64 KiB. Set 
 - Use the UTC date of the first eligible attempt. Count one logical payment across retries, including retries on another day. Include timeouts, failed requests and payments still missing a decision at the agreed deadline in `eligible`. An operation that recovers after the deadline still used the budget.
 - Count a technically correct decision by the deadline in `decided`. A correct business refusal counts here. Count the subset completed within two seconds of the first attempt in `within_2s`. The two objectives share the full eligible denominator.
 - Count confirmed duplicate debits, unbalanced entries and unexplained discrepancies in `financial_errors`. Set `complete` only after the deadline has elapsed and all sources are accounted for. Set `reconciled` only after checking bank and ledger outcomes. A day with no traffic still needs an explicit, verified row.
-- Use nonnegative integer counts below 2^63. Do not infer logical payments from HTTP response counters, sampled traces or terminal steps alone. The current three-day Prometheus history cannot supply this report.
+- Use nonnegative integer counts below 2^63. Do not infer logical payments from HTTP response counters, sampled traces or terminal steps alone. Local and Dev retain fewer than 28 days. Even with the [35-day Prod setting](observability-isolation.md), confirm continuity, per-replica coverage and reconciliation against the payment records before counting a day.
 
 ## Try a synthetic window
 

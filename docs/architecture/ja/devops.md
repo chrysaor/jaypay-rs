@@ -28,7 +28,7 @@ flowchart LR
 - **ブランチ**: 長く続くブランチは `main` 一つで、すべての変更は pull request で入ります。リリースブランチは `main` から切り出し、バックポートだけを受け取り、マージして戻すことはありません。タグは所有者の確認を待ちます。手順は [Release Flow](../../runbooks/release-flow.md) にあります。
 - **デプロイ**: Argo CD が環境リポジトリを読んで自動で同期し、消えたものは削除し、ずれたものは戻します。デプロイは環境リポジトリの pull request 一つで、チャートのバージョンと workload ごとの digest を固定します。`make deploy-dev` が候補からその内容を書き、`make promote-prod` はそのバージョンが正式に公開された後に、`dev` が動かしているものをコピーします。
 - **リリースを戻す**: その pull request を revert します。スキーマは戻しません。前のリリースが新しいスキーマで動かなければならない理由です。
-- **環境**: [ローカルの kind クラスター](../../../deploy/README.md#local-cluster)では、`platform` とともに作業ツリーの `local` または環境リポジトリの `dev` を実行します。AWS 用の構成も `dev` を使います。kind では `staging` と `prod` を実行しません。
+- **環境**: 各クラスターは `platform` と一つのワークロード環境を実行します。[kind](../../../deploy/README.md#local-cluster) は作業ツリーの `local` または環境リポジトリの `dev` を選びます。[外部クラスター](../../../deploy/README.md#a-cluster-that-exists)では `K8S_ENVIRONMENT` に `dev` または `prod` を指定します。
 
 ## 評価
 
