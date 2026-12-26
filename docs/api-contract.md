@@ -2179,6 +2179,51 @@ Response body: `object`
 | `runs[].snapshotXmin` | `int64` |
 | `runs[].startedAt` | `instant` |
 
+### GET `/ledger/new-remittance-entries`
+
+`GET /ledger/new-remittance-entries` walks the entries the journal got since a place, in the order of the transactions that posted them, and answers those that name a remittance, each with the id of that remittance, from 0.23.0 ([#899](https://github.com/chrysaor/jaypay-rs/issues/899)). Nothing calls it in this release yet: it is for a check of the remittances of remittance-service against the ledger, which learns from it which remittances to look at. The gateway does not route it, and only remittance-service may ask: any other caller gets 403 `REMITTANCES_NOT_FOR_THIS_SERVICE`, and one that names no service 403 `SERVICE_NOT_NAMED`. It changes no row, so it is safe to ask again, but it is no pure read: each page commits one small message to the write-ahead log of the database, as a page of [`GET /ledger/payment-entries`](#get-ledgerpayment-entries) does, and a server that only reads, such as a standby, cannot answer it.
+
+An entry names a remittance by the first of these rules that gives an id, and `remittanceId` is the `<id>` of that rule:
+
+1. Its key is `confirmed:remittance-<id>-decrease`, `not-paid:remittance-<id>-decrease` or `recovered:remittance-<id>-decrease`.
+2. Its key is `remittance-<id>-decrease`, `remittance-<id>-increase` or `remittance-<id>-refund`.
+3. One of its lines is on `BANK_TRANSFER_CLEARING` or `PAID_AHEAD_OF_BANK` and the owner of that account is `remittance-<id>-decrease`. When two such lines name different remittances, the smaller id is answered.
+4. The wallet change under its key refunds the request `remittance-<id>-decrease`.
+
+The id is whatever text stands there, at least one character, and need not be a UUID: `remittance-7-decrease` names the remittance `7`, and `remittance-a-increase-decrease` names `a-increase`. A key such as `remittance--decrease`, `remittance-7-transfer` or `confirmed:remittance-7-increase` names none. The ledger does not look whether remittance-service has such a remittance, and it does not look at the lines of an entry that its key already names. An entry of a payout is not answered: its accounts belong to `payout:<paymentId>` or to the request of a second transfer, and not to a request of a remittance. An entry of an adjustment is answered when rule 3 names a remittance for it.
+
+The answer carries no line: the lines of the entries of a remittance are those of [`POST /ledger/remittance-entries-by-id`](#post-ledgerremittance-entries-by-id). The two are read in different transactions, so an entry posted between them is in one and not in the other.
+
+The places `after`, `until` and `next`, the bound that a transaction left open holds back, `size`, 400 `INVALID_PAGE`, 409 `LEDGER_WENT_BACK`, `incarnation` and the rule a caller follows after either are those of [`GET /ledger/payment-entries`](#get-ledgerpayment-entries), and so are `watermark`, `read`, `counted` and `entriesWithoutATransactionId`. `countedOfRemittances` is how many of the counted entries name a remittance, which is how many `entries` must hold. `entries[].postingXid` is the transaction that posted the entry.
+
+Query parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `after` | `string` | no |
+| `size` | `int32` | no |
+| `until` | `string` | no |
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `after` | `string` |
+| `counted` | `int64` |
+| `countedOfRemittances` | `int64` |
+| `entries` | `list of object` |
+| `entries[].key` | `string` |
+| `entries[].postingXid` | `string` |
+| `entries[].remittanceId` | `string` |
+| `entriesWithoutATransactionId` | `boolean` |
+| `incarnation` | `string` |
+| `next` | `string` |
+| `read` | `int32` |
+| `until` | `string` |
+| `watermark` | `string` |
+
 ### GET `/ledger/request-ids/{requestId}`
 
 `GET /ledger/request-ids/{requestId}` says what the ledger used a request id for, from the records it keeps, so that wallet-service can tell a top-up it opened from one money-service started and from another change. It answers 200 for every well-formed id, `NONE` included, and never 404, and a `requestId` that is not well formed answers 400 `INVALID_REQUEST_ID`. The gateway does not route it, only wallet-service may ask, and any other caller gets 403 `TOP_UPS_NOT_FOR_THIS_SERVICE`, and one that names no service 403 `SERVICE_NOT_NAMED`. It reads one snapshot and changes nothing: it is a question, not a claim of the id, and the steps under `/ledger/top-ups/{requestId}` still refuse an id another flow keeps with 409 `TOP_UP_OPENED_ELSEWHERE`. wallet-service asks it before it starts a top-up under a `requestId` it does not know: `NONE` and `WALLET_TOP_UP` start the top-up, `OTHER_CHANGE` and `LEGACY_TOP_UP` are answered 409 `REQUEST_ID_REUSED`, and `UNKNOWN`, `CONTRADICTORY` or no answer 503 `OLD_TOP_UP_NOT_CONFIRMED`. wallet-service also asks it for a top-up the ledger refused after the bank was charged: `LEGACY_TOP_UP` with a status other than `VOIDED` is a top-up money-service started, with its `amount` and `status`, `NONE` and `OTHER_CHANGE` are none, and any other answer is no answer.
@@ -3385,6 +3430,61 @@ Response body: `object`
 | `outcome` | `string` |
 | `paymentId` | `string` |
 | `refundId` | `string` |
+
+### POST `/ledger/remittance-entries-by-id`
+
+`POST /ledger/remittance-entries-by-id` answers, for each remittance in `remittances`, the entries the ledger keeps under the keys of that remittance, each with its lines, and the bank claim of the remittance, from 0.23.0 ([#899](https://github.com/chrysaor/jaypay-rs/issues/899)). Nothing calls it in this release yet: it is for a check of the remittances of remittance-service against the ledger. It is a question and changes nothing: the ids are in the body because 200 of them do not fit a path. The gateway does not route it, and only remittance-service may ask: any other caller gets 403 `REMITTANCES_NOT_FOR_THIS_SERVICE`, and one that names no service 403 `SERVICE_NOT_NAMED`.
+
+Each entry is found by its key, and `role` says which key it is:
+
+| `role` | Key |
+| --- | --- |
+| `DEBIT` | `remittance-<id>-decrease` |
+| `CREDIT` | `remittance-<id>-increase` |
+| `REFUND` | `remittance-<id>-refund` |
+| `CONFIRMED` | `confirmed:remittance-<id>-decrease` |
+| `NOT_PAID` | `not-paid:remittance-<id>-decrease` |
+| `RECOVERED` | `recovered:remittance-<id>-decrease` |
+| `REFUND_BY_ANOTHER` | the request id of the wallet change that refunded `remittance-<id>-decrease`, when it is none of the six keys above |
+
+The ledger finds the refund under another request id itself: it looks for the wallet change that refunded `remittance-<id>-decrease`, of which there is one at most, and answers the entry under the request id of that change as `REFUND_BY_ANOTHER`, with the debit it refunded in `refunds`. Only an entry with that role has `refunds`, and it is never `null`. So a debit that was refunded under another request id is seen whatever remittance-service knows of it, also when the remittance was credited to its receiver. A remittance has each entry once: when the request id of the refund is one of the six keys, the entry is answered with the role of that key alone, and the usual refund under `remittance-<id>-refund` is `REFUND`. An entry with the role `REFUND` is answered as it is kept, and the ledger does not tell here whether a wallet change under that key refunded the debit. A refund without an entry in the journal is not answered. The refunds of a payment, which give back a part of a debit, are not looked for, because the ledger refuses one against a debit that credits no merchant and no fee.
+
+The answer holds one object for each id in `remittances`, in the order they were sent. `entries` is in the order of the table above and is empty when the ledger has none of the keys. `lines` holds the first four lines of an entry in the order they were posted, and `lineCount` is how many lines the entry has, so that a fifth line is seen. The owner of a `BANK` line is the empty string. `bankClaim` is the claim on the bank that a refund ahead of the bank opened for `remittance-<id>-decrease`, with its `status`, one of `OPEN`, `SETTLED`, `RECOVERABLE` and `RECOVERED`, the `refundRequestId` that opened it and its `amount`, or `null` when there is none. The ledger tells what it keeps and judges nothing: it does not look whether the lines are those of a remittance, and it does not compare them with its own wallet changes or commands.
+
+All remittances are read in one transaction that sees one state of the ledger, taken at `readAt`. `watermark` is the oldest transaction that was still running then, and is no place for a walk. `incarnation` is the one of the [payout control](runbooks/payout-control-incarnation.md), as a page of the walk tells it.
+
+An id is a text of 1 to 225 characters, so that every key of it fits an entry key, and need not be a UUID. `remittances` that is missing, empty, longer than 200 or holds an id twice, and an id that is not such a text answer 400 `INVALID_REMITTANCES`.
+
+Request body: `object`
+
+| Field | Type | Required |
+| --- | --- | --- |
+| `remittances` | `list of string` | yes |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `incarnation` | `string` |
+| `readAt` | `instant` |
+| `remittances` | `list of object` |
+| `remittances[].bankClaim` | `object` |
+| `remittances[].bankClaim.amount` | `int64` |
+| `remittances[].bankClaim.refundRequestId` | `string` |
+| `remittances[].bankClaim.status` | `one of OPEN, SETTLED, RECOVERABLE, RECOVERED` |
+| `remittances[].entries` | `list of object` |
+| `remittances[].entries[].key` | `string` |
+| `remittances[].entries[].lineCount` | `int64` |
+| `remittances[].entries[].lines` | `list of object` |
+| `remittances[].entries[].lines[].accountOwner` | `string` |
+| `remittances[].entries[].lines[].accountType` | `string` |
+| `remittances[].entries[].lines[].amount` | `int64` |
+| `remittances[].entries[].lines[].currency` | `string` |
+| `remittances[].entries[].recordedAt` | `instant` |
+| `remittances[].entries[].refunds` | `string` |
+| `remittances[].entries[].role` | `one of DEBIT, CREDIT, REFUND, CONFIRMED, NOT_PAID, RECOVERED, REFUND_BY_ANOTHER` |
+| `remittances[].id` | `string` |
+| `watermark` | `string` |
 
 ### POST `/ledger/staff-alone-actions`
 
