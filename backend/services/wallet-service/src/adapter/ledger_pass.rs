@@ -34,6 +34,8 @@ pub const START_A_PASS_EVERY: Duration = Duration::from_secs(60 * 60);
 pub const LOOK_FOR_THE_PASS_EVERY: Duration = Duration::from_secs(60);
 pub const PASS_LEASED_FOR: Duration = Duration::from_secs(5 * 60);
 pub const WALK_WAITS_AT_MOST: Duration = Duration::from_secs(30 * 60);
+pub const READ_AGAIN_FOR: Duration = Duration::from_secs(20 * 60);
+pub const READ_AGAIN_UNTIL_THE_PASS_IS: Duration = Duration::from_secs(55 * 60);
 pub const FINDINGS_LOGGED_AT_ONCE: usize = 20;
 pub const LONGEST_STEP: Duration = Duration::from_secs(
     2 * (POOL_WAIT.as_secs() + STATEMENT.as_secs())
@@ -48,6 +50,8 @@ pub struct PassTiming {
     pub start_every: Duration,
     pub leased_for: Duration,
     pub walk_waits_at_most: Duration,
+    pub reads_again_for: Duration,
+    pub reads_again_until_it_is: Duration,
 }
 
 impl Default for PassTiming {
@@ -56,6 +60,8 @@ impl Default for PassTiming {
             start_every: START_A_PASS_EVERY,
             leased_for: PASS_LEASED_FOR,
             walk_waits_at_most: WALK_WAITS_AT_MOST,
+            reads_again_for: READ_AGAIN_FOR,
+            reads_again_until_it_is: READ_AGAIN_UNTIL_THE_PASS_IS,
         }
     }
 }
@@ -99,6 +105,13 @@ pub struct Pass {
     asks_failed: i16,
     ledger_went_back: bool,
     moved_by_another_build: bool,
+    lap_id: Option<i64>,
+}
+
+impl Pass {
+    fn looks_again_at_what_it_left(&self) -> bool {
+        self.phase == Phase::LookingAgain && self.lap_id.is_none()
+    }
 }
 
 impl TryFrom<String> for Phase {
@@ -224,6 +237,7 @@ struct Moving<'a> {
     counted: Counted,
     listed: &'a [String],
     agreed_for_good: &'a [String],
+    lap: Option<&'a LapMoved>,
 }
 
 impl<'a> Moving<'a> {
@@ -237,6 +251,7 @@ impl<'a> Moving<'a> {
             counted: Counted::default(),
             listed: &[],
             agreed_for_good: &[],
+            lap: None,
         }
     }
 }
@@ -245,7 +260,7 @@ macro_rules! leased {
     () => {
         "pass_id, phase, lease_id, entries_from, entries_until, entries_after, walked, entries_asked_after, \
          looked_after, looked_until, asks_failed, ledger_went_back, \
-         moved_at <> coalesce(own_moved_at, started_at) AS moved_by_another_build"
+         moved_at <> coalesce(own_moved_at, started_at) AS moved_by_another_build, lap_id"
     };
 }
 
@@ -255,6 +270,11 @@ macro_rules! shown_whole {
          AND pass.moved_at = coalesce(pass.own_moved_at, pass.started_at)"
     };
 }
+
+mod lap;
+
+pub use lap::Lap;
+use lap::{BEGIN, GIVEN_UP_AS_THE_LEDGER_WENT_BACK, LapMoved};
 
 const LEASE: &str = concat!(
     "UPDATE top_up_ledger_pass SET lease_id = $1, leased_by = $2, leased_until = now() + make_interval(secs => $3) \
@@ -295,8 +315,14 @@ const MOVE: &str = concat!(
      listed AS (INSERT INTO top_up_ledger_to_compare (request_id) \
          SELECT request_id FROM top_up \
          WHERE request_id = ANY($25) AND copied_status IS NULL AND EXISTS (SELECT 1 FROM moved) \
-         ON CONFLICT (request_id) DO NOTHING) \
-     SELECT * FROM moved"
+         ON CONFLICT (request_id) DO NOTHING), \
+     lap_moved AS (UPDATE top_up_ledger_lap SET top_ups_read_to = $29, entries_until = $30, entries_read_to = $31, \
+         top_ups_read = top_ups_read + $18, entries_read = entries_read + $16, held_by = left($32::text, 4000), \
+         moved_at = CASE WHEN $32::text IS NULL THEN now() ELSE moved_at END, \
+         ended_at = CASE WHEN $33 THEN now() END \
+         WHERE lap_id = $26 AND top_ups_read_to = $27 AND entries_read_to IS NOT DISTINCT FROM $28 \
+         AND ended_at IS NULL AND EXISTS (SELECT 1 FROM moved) RETURNING lap_id) \
+     SELECT * FROM moved WHERE $26::bigint IS NULL OR EXISTS (SELECT 1 FROM lap_moved)"
 );
 
 const END: &str = concat!(
@@ -326,8 +352,11 @@ const PLACE: &str = "SELECT walk_from, ledger_incarnation FROM top_up_ledger_pla
 const PLACE_MOVED: &str = "UPDATE top_up_ledger_place SET walk_from = $1, ledger_incarnation = $2, moved_at = now() \
      WHERE walk_from IS NOT DISTINCT FROM $3";
 
-const PLACE_GIVEN_UP: &str = "UPDATE top_up_ledger_place SET walk_from = NULL, ledger_incarnation = NULL, moved_at = now() \
-     WHERE walk_from IS NOT NULL";
+const PLACE_GIVEN_UP: &str = "WITH given_up AS (UPDATE top_up_ledger_place \
+         SET walk_from = NULL, ledger_incarnation = NULL, moved_at = now() WHERE walk_from IS NOT NULL RETURNING only_row), \
+     lap_given_up AS (UPDATE top_up_ledger_lap SET ended_at = now(), given_up_by = $1, held_by = NULL \
+         WHERE ended_at IS NULL AND EXISTS (SELECT 1 FROM given_up)) \
+     SELECT count(*) FROM given_up";
 
 const SEEN: &str = "INSERT INTO top_up_ledger_finding (request_id, kind, first_pass_id, last_pass_id, wallet_service, ledger) \
      SELECT found.request_id, found.kind, $1, $1, found.wallet_service, found.ledger \
@@ -446,6 +475,18 @@ impl LedgerPass {
             .bind(counted.not_compared)
             .bind(moving.agreed_for_good)
             .bind(moving.listed)
+            .bind(moving.lap.map(|lap| lap.from.lap_id))
+            .bind(moving.lap.map(|lap| lap.from.top_ups_read_to.as_str()))
+            .bind(
+                moving
+                    .lap
+                    .and_then(|lap| lap.from.entries_read_to.as_deref()),
+            )
+            .bind(moving.lap.map(|lap| lap.to.top_ups_read_to.as_str()))
+            .bind(moving.lap.and_then(|lap| lap.to.entries_until.as_deref()))
+            .bind(moving.lap.and_then(|lap| lap.to.entries_read_to.as_deref()))
+            .bind(moving.lap.and_then(|lap| lap.held_by.as_deref()))
+            .bind(moving.lap.is_some_and(|lap| lap.ends))
             .fetch_optional(&mut **transaction)
             .await
     }
@@ -532,8 +573,9 @@ impl LedgerPass {
                     .into_iter()
                     .filter_map(|(id, look)| Some((id, look?)))
                     .collect();
-                self.compare(pass, own, last).await
+                self.compare(pass, own, last, None).await
             }
+            (Phase::LookingAgain, _) if pass.lap_id.is_some() => self.read_again(pass, size).await,
             (Phase::LookingAgain, _) => {
                 let left =
                     read_left(&self.pool, pass.pass_id, pass.looked_after.as_deref(), size).await?;
@@ -541,7 +583,7 @@ impl LedgerPass {
                     return self.next_phase(pass).await;
                 };
                 let last = last.clone();
-                self.compare(pass, left, last).await
+                self.compare(pass, left, last, None).await
             }
         }
     }
@@ -696,9 +738,16 @@ impl LedgerPass {
             return self.commit(&Moving::to(&next), &Evidence::new(), &[]).await;
         }
         let mut transaction = self.pool.begin().await?;
-        sqlx::query(PLACE_GIVEN_UP)
-            .execute(&mut *transaction)
+        let given_up: i64 = sqlx::query_scalar(PLACE_GIVEN_UP)
+            .bind(GIVEN_UP_AS_THE_LEDGER_WENT_BACK)
+            .fetch_one(&mut *transaction)
             .await?;
+        if given_up == 1 {
+            sqlx::query(BEGIN)
+                .bind(true)
+                .execute(&mut *transaction)
+                .await?;
+        }
         let moving = Moving {
             ledger_went_back: true,
             ..Moving::to(&without_a_range)
@@ -710,7 +759,7 @@ impl LedgerPass {
         error!(
             pass_id = pass.pass_id,
             place = place.walk_from.as_deref(),
-            "The ledger is behind the place of the walk or is another ledger, so the place is given up and the pass ends INCOMPLETE"
+            "The ledger is behind the place of the walk or is another ledger, so the place is given up, the old top-ups and entries are read again from the first and the pass ends INCOMPLETE"
         );
         Ok(Stepped::Moved(moved))
     }
@@ -821,11 +870,18 @@ impl LedgerPass {
         pass: &Pass,
         first: Vec<(String, Look)>,
         last: String,
+        lap: Option<Lap>,
     ) -> Result<Stepped, sqlx::Error> {
-        let read = Pass {
-            looked_after: Some(last),
-            asks_failed: 0,
-            ..pass.clone()
+        let read = match &lap {
+            Some(_) => Pass {
+                asks_failed: 0,
+                ..pass.clone()
+            },
+            None => Pass {
+                looked_after: Some(last.clone()),
+                asks_failed: 0,
+                ..pass.clone()
+            },
         };
         if first.is_empty() {
             return self.commit(&Moving::to(&read), &Evidence::new(), &[]).await;
@@ -833,7 +889,7 @@ impl LedgerPass {
         let ids: Vec<String> = first.iter().map(|(id, _)| id.clone()).collect();
         let answers = match self.ledger.records(&ids).await {
             Ok(answers) => answers,
-            Err(why) => return self.ask_failed(pass, &ids, why.to_string()).await,
+            Err(why) => return self.ask_failed(pass, &ids, why.to_string(), lap).await,
         };
         let second = read_these(&self.pool, &ids).await?;
         let (mut counted, mut evidence, mut judged) =
@@ -842,7 +898,7 @@ impl LedgerPass {
         for (id, look) in &first {
             let Some(kept) = answers.top_ups.get(id) else {
                 let why = format!("money-service left out the top-up {id}");
-                return self.ask_failed(pass, &ids, why).await;
+                return self.ask_failed(pass, &ids, why, lap).await;
             };
             let verdict = judge(look, kept, second.get(id));
             counted.judged(&verdict);
@@ -869,21 +925,24 @@ impl LedgerPass {
                 }
             }
         }
-        let counted = match pass.phase {
-            Phase::LookingAgain => Counted {
+        let counted = if pass.looks_again_at_what_it_left() {
+            Counted {
                 not_compared: -i64::try_from(judged.len()).unwrap_or(i64::MAX),
                 ..counted
-            },
-            Phase::Walking | Phase::Comparing => Counted {
+            }
+        } else {
+            Counted {
                 top_ups_read: i64::try_from(first.len()).unwrap_or(i64::MAX),
                 ..counted
-            },
+            }
         };
+        let lap = lap.map(|lap| lap.past_top_up(last));
         let moving = Moving {
             watermark: Some(answers.watermark),
             counted,
             listed: &listed,
             agreed_for_good: &agreed_for_good,
+            lap: lap.as_ref(),
             ..Moving::to(&read)
         };
         self.commit(&moving, &evidence, &judged).await
@@ -894,6 +953,7 @@ impl LedgerPass {
         pass: &Pass,
         ids: &[String],
         why: String,
+        lap: Option<Lap>,
     ) -> Result<Stepped, sqlx::Error> {
         let none = Evidence::new();
         let [alone] = ids else {
@@ -911,48 +971,67 @@ impl LedgerPass {
             {
                 answer.watermark
             }
-            _ if pass.asks_failed == ASKS_FAILED_AND_THE_LEDGER_IS_SILENT => {
-                return Ok(Stepped::Waits(why));
-            }
-            _ => {
-                let silent = Pass {
-                    asks_failed: ASKS_FAILED_AND_THE_LEDGER_IS_SILENT,
-                    ..pass.clone()
-                };
-                return Ok(match self.commit(&Moving::to(&silent), &none, &[]).await? {
-                    Stepped::Moved(_) => Stepped::Waits(why),
-                    other => other,
-                });
-            }
+            _ => return self.finds_the_ledger_silent(pass, why, lap).await,
         };
-        let counted = match pass.phase {
-            Phase::LookingAgain => Counted::default(),
-            Phase::Walking | Phase::Comparing => Counted {
+        let counted = if pass.looks_again_at_what_it_left() {
+            Counted::default()
+        } else {
+            Counted {
                 top_ups_read: 1,
                 not_compared: 1,
                 ..Counted::default()
-            },
+            }
         };
         let evidence = Evidence::from([(
             (alone.clone(), Finding::NotCompared),
             Found::not_answered_for(&why),
         )]);
-        let next = Pass {
-            looked_after: Some(alone.clone()),
-            ..pass.clone()
+        let next = match &lap {
+            Some(_) => pass.clone(),
+            None => Pass {
+                looked_after: Some(alone.clone()),
+                ..pass.clone()
+            },
         };
+        let lap = lap.map(|lap| lap.past_top_up(alone.clone()));
         let moving = Moving {
             watermark: Some(alive),
             counted,
             listed: ids,
+            lap: lap.as_ref(),
             ..Moving::to(&next)
         };
         self.commit(&moving, &evidence, &[]).await
     }
 
+    async fn finds_the_ledger_silent(
+        &self,
+        pass: &Pass,
+        why: String,
+        lap: Option<Lap>,
+    ) -> Result<Stepped, sqlx::Error> {
+        if let Some(lap) = lap {
+            return self.hold_the_lap(pass, lap, why).await;
+        }
+        if pass.asks_failed == ASKS_FAILED_AND_THE_LEDGER_IS_SILENT {
+            return Ok(Stepped::Waits(why));
+        }
+        let silent = Pass {
+            asks_failed: ASKS_FAILED_AND_THE_LEDGER_IS_SILENT,
+            ..pass.clone()
+        };
+        let kept = self
+            .commit(&Moving::to(&silent), &Evidence::new(), &[])
+            .await?;
+        Ok(match kept {
+            Stepped::Moved(_) => Stepped::Waits(why),
+            other => other,
+        })
+    }
+
     async fn next_phase(&self, pass: &Pass) -> Result<Stepped, sqlx::Error> {
         if pass.phase == Phase::LookingAgain {
-            return self.end(pass).await;
+            return self.begin_to_read_again(pass).await;
         }
         let next = Pass {
             phase: Phase::LookingAgain,
@@ -1062,6 +1141,7 @@ impl PassGauges {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::adapter::top_up_reads::READ_BY_THE_LAP;
 
     #[test]
     fn a_step_logs_twenty_of_the_findings_it_saw_first_and_counts_the_others() {
@@ -1093,9 +1173,10 @@ mod tests {
     fn the_lease_of_a_pass_is_four_times_its_longest_step() {
         assert_eq!(LONGEST_STEP, Duration::from_secs(69));
         let (reads_before_the_writes, writes) = (2, 3);
-        for statements_of_a_step in [
-            [PLACE, "own_among", "", PLACE_MOVED, MOVE, SEEN],
-            [
+        let steps: [&[&str]; 8] = [
+            &[PLACE, "own_among", "", PLACE_MOVED, MOVE, SEEN],
+            &[PLACE, "", PLACE_GIVEN_UP, BEGIN, MOVE],
+            &[
                 ENTRIES_ALONE,
                 "own_among",
                 "",
@@ -1103,7 +1184,7 @@ mod tests {
                 STILL_ALONE,
                 CLEAR_ENTRIES_NO_LONGER_ALONE,
             ],
-            [
+            &[
                 "read_due",
                 "read_these",
                 "",
@@ -1111,11 +1192,32 @@ mod tests {
                 SEEN,
                 CLEAR_WHAT_A_JUDGED_TOP_UP_NO_LONGER_SHOWS,
             ],
-        ] {
+            &[lap::TO_BEGIN, "", MOVE, BEGIN, lap::READ_BY_THE_PASS],
+            &[
+                READ_BY_THE_LAP,
+                "read_these",
+                "",
+                MOVE,
+                SEEN,
+                CLEAR_WHAT_A_JUDGED_TOP_UP_NO_LONGER_SHOWS,
+            ],
+            &[
+                READ_BY_THE_LAP,
+                "own_among",
+                "",
+                MOVE,
+                lap::FOUND_BY_THE_LAP,
+            ],
+            &[READ_BY_THE_LAP, "", MOVE, END],
+        ];
+        for statements_of_a_step in steps {
             let mut halves = statements_of_a_step.split(|statement| statement.is_empty());
-            assert_eq!(halves.next().unwrap().len(), reads_before_the_writes);
-            assert_eq!(halves.next().unwrap().len(), writes);
+            assert!(halves.next().unwrap().len() <= reads_before_the_writes);
+            assert!(halves.next().unwrap().len() <= writes);
         }
+        assert!(
+            MOVE.contains("UPDATE top_up_ledger_lap") && MOVE.contains("top_up_ledger_to_compare")
+        );
         assert!(PASS_LEASED_FOR >= 4 * LONGEST_STEP);
         assert_eq!((TOP_UPS_ASKED_AT_ONCE >> 7).max(1), 1);
         assert_eq!(ASKS_FAILED_AND_THE_LEDGER_IS_SILENT, 8);

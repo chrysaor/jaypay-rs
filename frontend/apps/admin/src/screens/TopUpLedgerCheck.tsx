@@ -12,6 +12,7 @@ import {
   withdrawAcceptance,
   type FindingAction,
   type LedgerFinding,
+  type LedgerLap,
   type LedgerPass,
 } from '../api/ledgerCheck'
 import { useFindings, type LedgerCheck } from './ledgerCheck'
@@ -47,13 +48,14 @@ const results: Record<string, string> = {
 }
 
 const phases: Record<string, string> = {
-  WALKING: 'walks the journal',
+  WALKING: 'walks the new entries of the journal',
   COMPARING: 'compares the top-ups',
   LOOKING_AGAIN: 'looks again at what it could not compare',
 }
 
 function resultOf(pass: LedgerPass) {
-  return pass.result === null ? `Running: ${wordsOf(phases, pass.phase)}` : wordsOf(results, pass.result)
+  if (pass.result !== null) return wordsOf(results, pass.result)
+  return `Running: ${pass.lap === null ? wordsOf(phases, pass.phase) : 'reads the old top-ups again'}`
 }
 
 function whyOf(pass: LedgerPass) {
@@ -62,9 +64,11 @@ function whyOf(pass: LedgerPass) {
   }
   if (pass.result !== 'INCOMPLETE') return []
   return [
-    ...(pass.walkVerified ? [] : ['The walk of the journal did not reach its end']),
+    ...(pass.walked ? [] : ['The walk of the journal did not reach its end']),
+    ...(pass.entriesNotAsked > 0 ? [`The ledger did not answer about ${String(pass.entriesNotAsked)} entries without a top-up`] : []),
     ...(pass.notCompared > 0 ? [`${String(pass.notCompared)} top-ups could not be compared`] : []),
     ...(pass.ledgerWentBack ? ['The ledger answered from an earlier state than before'] : []),
+    ...(pass.movedByAnotherBuild ? ['An instance of the release before moved the pass'] : []),
   ]
 }
 
@@ -82,12 +86,47 @@ function whatNoDifferenceMeans(newest: LedgerPass | undefined) {
   const pass = `Pass ${String(newest.passId)}`
   switch (newest.result) {
     case 'PASS':
-      return `${nothingWaits} ${pass}, which ended ${formatDateTime(newest.endedAt)}, looked at everything and found no difference.`
+      return `${nothingWaits} ${pass}, which ended ${formatDateTime(newest.endedAt)}, looked at what was new or listed and found no difference.`
     case 'MISMATCH':
       return `${nothingWaits} ${pass}, the newest that ended, found differences. Each was accepted or mended since.`
     default:
       return `${nothingWaits} ${pass}, the newest that ended, did not look at everything, so this does not say that the two sides agree.`
   }
+}
+
+function placeOf(lap: LedgerLap) {
+  const name = `Lap ${String(lap.lapId)}`
+  const began = formatDateTime(lap.startedAt)
+  const read = `${String(lap.topUpsRead)} top-ups and ${String(lap.entriesRead)} entries`
+  if (lap.givenUpBy !== null) return `${name} was given up ${formatDateTime(lap.endedAt)} after ${read}: ${lap.givenUpBy}`
+  if (lap.endedAt !== null) return `${name} read every old top-up and every entry of the journal from ${began} to ${formatDateTime(lap.endedAt)}: ${read}.`
+  if (lap.reads === 'TOP_UPS') return `${name}, begun ${began}, reads the old top-ups: ${String(lap.topUpsRead)} read.`
+  return `${name}, begun ${began}, read ${String(lap.topUpsRead)} old top-ups and reads the journal: ${String(lap.entriesRead)} entries read.`
+}
+
+function OldTopUps({ passes }: { passes: LedgerPass[] | undefined }) {
+  const last = passes?.find((pass) => pass.lap !== null)
+  const lap = last?.lap ?? null
+  return (
+    <section aria-label="Old top-ups read again">
+      <h2>Old top-ups read again</h2>
+      <p className="summary">
+        A top-up that agreed is not read by the next pass. At its end a pass reads the old top-ups and then the whole journal a part at a
+        time, and a lap is one round over both. What the ledger loses or changes of an old top-up is found when the lap comes to it.
+      </p>
+      {passes !== undefined && lap === null ? <p className="empty">No pass on this page read an old top-up.</p> : null}
+      {last !== undefined && lap !== null ? (
+        <>
+          <p>{placeOf(lap)}</p>
+          <p>{`Pass ${String(last.passId)} read it last.${lap.endedAt === null ? ` It last moved ${formatDateTime(lap.movedAt)}.` : ''}`}</p>
+          {lap.heldBy === null ? null : <p>{`It stands still: ${lap.heldBy}`}</p>}
+          {lap.afterTheLedgerWentBack && lap.endedAt === null ? (
+            <p>It began because the ledger went back, so each pass reads it until the pass is 55 minutes old.</p>
+          ) : null}
+        </>
+      ) : null}
+    </section>
+  )
 }
 
 function Passes() {
@@ -117,6 +156,7 @@ function Passes() {
                 <th>Not compared</th>
                 <th>Entries walked</th>
                 <th>Entries of top-ups</th>
+                <th>Lap read</th>
               </tr>
             </thead>
             <tbody>
@@ -143,6 +183,7 @@ function Passes() {
                   <td>{pass.notCompared}</td>
                   <td>{pass.entriesWalked}</td>
                   <td>{pass.entriesOfTopUps}</td>
+                  <td>{pass.lap?.lapId ?? '-'}</td>
                 </tr>
               ))}
             </tbody>
@@ -171,12 +212,14 @@ export function TopUpLedgerCheck() {
     <>
       <h1>Top-up ledger check</h1>
       <p className="summary">
-        Every hour a pass compares each top-up of wallet-service with what the ledger keeps of it, and each entry of a
-        top-up in the journal with the top-ups. It stops and mends nothing. A difference stays until a later pass sees it
-        mended, or until an operator accepts it as it is shown, with a reason and the evidence.
+        Every hour a pass reads the new entries of a top-up in the journal of the ledger, and compares the top-ups that have not
+        agreed yet and those with an open difference with what the ledger keeps of them. It stops and mends nothing. A
+        difference stays until a later pass sees it mended, or until an operator accepts it as it is shown, with a reason and
+        the evidence.
       </p>
       {notices}
       <Passes />
+      <OldTopUps passes={newest.data?.passes} />
       <Findings
         check={check}
         title="Differences a person looks at"

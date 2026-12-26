@@ -8,6 +8,7 @@ Unreleased decisions stay here until their release ships. The release column nam
 
 | # | Decision | Release | Status | Evidence |
 | --- | --- | --- | --- | --- |
+| [0257](0257-the-old-top-ups-and-the-old-entries-are-read-again-in-a-lap-that-begins-anew-when-the-ledger-went-back.md) | The old top-ups and the old entries are read again in a lap that begins anew when the ledger went back | 0.23.0 (unreleased) | accepted | [#899](https://github.com/chrysaor/jaypay-rs/issues/899) |
 | [0252](0252-the-code-kept-for-0-21-0-is-gone-and-a-database-that-was-not-handed-over-is-refused-before-its-tables-are-dropped.md) | The code kept for 0.21.0 is gone, and a database that was not handed over is refused before its tables are dropped | 0.23.0 (unreleased) | accepted | [#963](https://github.com/chrysaor/jaypay-rs/issues/963) |
 | [0256](0256-a-pass-over-the-top-ups-reads-the-new-entries-the-listed-top-ups-and-the-open-findings.md) | A pass over the top-ups reads the new entries, the listed top-ups and the open findings | 0.23.0 (unreleased) | accepted | [#899](https://github.com/chrysaor/jaypay-rs/issues/899) |
 | [0255](0255-the-walk-of-the-journal-hands-the-entries-of-payouts-to-the-list-of-the-payouts.md) | The walk of the journal hands the entries of payouts to the list of the payouts | 0.23.0 (unreleased) | accepted | [#899](https://github.com/chrysaor/jaypay-rs/issues/899) |
