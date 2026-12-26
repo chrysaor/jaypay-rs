@@ -58,6 +58,28 @@ PY
 
 The synthetic example yields PASS. Set `stage_started_at=start + 1` to simulate evidence that overlaps a previous stage and yields HOLD. The check depends on a trusted stage plan and reports a verdict without storing decisions or changing traffic.
 
+## Check Pod coverage for one stage
+
+Run `make rollout-dev-stage-pods` when a rehearsal requires Pod evidence. This command keeps the Dev thresholds and requires a `pods` object inside both `expected` and `observed`. The original stage command accepts only the original shape. Choose the command before reading the report. Never retry with weaker evidence to obtain PASS.
+
+For a synthetic example, use the stage example above with the new command and replace its final print statement with these lines.
+
+```python
+expected["pods"] = {
+    "pod-a": dict(**baseline, cohort="baseline", start=start, end=end),
+    "pod-b": dict(**candidate, cohort="candidate", start=start, end=end),
+}
+observed = dict(**stage, report=report, pods={
+    "pod-a": dict(**baseline, cohort="baseline", start=start, end=end),
+    "pod-b": dict(**candidate, cohort="candidate", start=start, end=end),
+})
+print(json.dumps(dict(expected=expected, observed=observed)))
+```
+
+For a real comparison, derive expected membership independently from the Dev payment workload history. Build observed membership from coverage records. Use Pod UIDs as keys. For each UID give the traffic group, Pod template hash, digest of the running platform manifest and one continuous interval in whole Unix seconds within the report window. Include the start and exclude the end. Both groups must cover the entire window. Replacement Pods may overlap. Every UID and interval must agree even if another Pod covered the gap. Shorten only the observed interval of pod-b by one second to rehearse HOLD.
+
+Hold if a Pod leaves and rejoins during the window, if serving during drain is uncertain or if you cannot link the platform manifest to the release. DNS addresses may be reused. The current Dev scrape alone cannot establish this history. Matching records do not prove their origin or which payments a Pod handled.
+
 ## Prepare evidence
 
 For each stage observe both revisions concurrently for at least 180 seconds. Use Unix seconds for start and end. This rehearsal accepts a report for 60 seconds after the end. Use different Pod template hashes and image digests. Check them against the workload and the running image before preparing the report. A local tag by itself cannot identify an image.

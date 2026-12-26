@@ -6,6 +6,7 @@ What each release adds and changes, newest first. Every PR into `main` that chan
 
 ### Added
 
+- `make rollout-dev-stage-pods` checks the supplied Pod identities and coverage of both revisions in a Dev rehearsal. A missing interval or an unexpected replica holds the stage ([#788](https://github.com/chrysaor/jaypay-rs/issues/788))
 - The ledger reports merchant write-off expense separately. A staff exercise records a verified receipt or a loss after approval. Both actions stay disabled in normal servers. General adjustments can replay a recorded receivable change but cannot create one ([#425](https://github.com/chrysaor/jaypay-rs/issues/425))
 - Operators can compare posted merchant refund shares and payout offsets with the ledger on isolated snapshots. The [read-only checks](docs/runbooks/merchant-reconciliation.md#check-a-negative-balance) show unresolved entries even when their amounts cancel ([#425](https://github.com/chrysaor/jaypay-rs/issues/425))
 - The Reviews page of the admin console lists the top-ups that wait for a person and shows what the ledger, money-service and the bank hold of one. An operator asks the bank again or resolves it as charged or refunded there, and the page offers only what the answers of the bank allow. A resolution over the amount of one person is decided under Top-ups on the Approvals page, which says how it ends the top-up ([#999](https://github.com/chrysaor/jaypay-rs/issues/999))
