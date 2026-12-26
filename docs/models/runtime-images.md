@@ -47,3 +47,21 @@ Combine daily and runtime evidence privately by repository, child digest, platfo
 | One scan fails while another reports a blocking finding | Preserve both the gap and the finding |
 | A daily report races a runtime report and GitHub loses the create reply | One issue after recovery, or a hold while the result is unknown |
 | The cluster is deleted and a previous snapshot arrives again | Historical evidence remains until expiry and cannot refresh current coverage |
+
+## Recover a notification attempt
+
+Run `make verify STEPS=models` to check [Delivery](image-notices/Delivery.tla) with the [six cases](image-notices/cases.json). This is an offline proposal. The publisher still checks issue titles and sends a message at each call.
+
+Two workers represent the daily and runtime sources. They share one issue for an open category (key 0) and one alert per distinct batch (keys 1 and 2). Both sources must agree on the batch identity before competing for the same key. A new batch may alert again. The model assumes the issue remains open and the attempt record survives a restart.
+
+Claim each key atomically before sending. A claim remains recorded even after confirmation. An owner represents every process or request still capable of delivering that attempt. Finish can stop before sending, deliver without a reply or deliver with a receipt. Only a confirmed issue unlocks alert attempts.
+
+| Evidence after an interruption | Recovery |
+| --- | --- |
+| The exact issue or message is confirmed | Record the receipt without sending again. |
+| Nothing was delivered and the previous attempt can no longer deliver | Release the claim for another attempt. Both facts need independent proof. |
+| Only a timeout, a missing search result or an uncertain Discord reply | Retain the claim and escalate. Never infer failure or success from silence. |
+
+TLC explored 794 distinct states under the guarded rule. No key produced two effects or a receipt without delivery. The recovery case reaches one issue and two alerts after reconciling the issue, releasing an unsent first alert and reconciling the second alert. Four deliberately weaker rules give counterexamples for stale reads, blind retries, an earlier sender still able to act and assumed success.
+
+The model uses the true delivery count to describe what an authoritative check must establish. A worker cannot read that count directly. If proof is unavailable an unsent alert can stay on hold indefinitely. This safety check gives no delivery deadline. It does not establish durable storage across runners, a provider lookup by attempt, issue reopening semantics or recovery after loss of the attempt store. Resolve those before enabling a publisher.
