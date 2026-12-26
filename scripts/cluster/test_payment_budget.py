@@ -1,4 +1,5 @@
 import json
+import os
 import unittest
 from copy import deepcopy
 from datetime import date, timedelta, timezone
@@ -19,6 +20,10 @@ def report(eligible=1000):
 
 
 class PaymentBudget(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch.dict(os.environ))
+        os.environ.pop("PAYMENT_BUDGET_ENVIRONMENT", None)
+
     def test_event_totals_across_the_year_boundary_are_stable_on_replay_and_reordering(self):
         data = report(0)
         data["days"][0].update(eligible=1)
@@ -119,6 +124,77 @@ class PaymentBudget(unittest.TestCase):
                 self.assertEqual(result["start"], "2026-12-11")
                 self.assertEqual(result["end_exclusive"], "2027-01-08")
             return result
+
+    def measured(self):
+        data = report() | {"source": "observed", "policy": "payment-28d-v2"}
+        for day in data["days"]:
+            day.update(environment="prod", source="observed",
+                       expected={"pod-a": [0, 86400], "pod-b": [0, 40000], "pod-c": [39000, 86400]})
+            day["covered"] = deepcopy(day["expected"])
+        return data
+
+    def test_observed_counts_without_replica_evidence_cannot_report_available(self):
+        self.hold(report() | {"source": "observed"})
+
+    def test_same_totals_with_missing_or_extra_pod_time_hold(self):
+        for replica, interval in (("pod-b", [0, 39999]), ("pod-c", [38999, 86400]),
+                                  ("pod-a", [False, 86400]), ("pod-a", [0, 86400.0])):
+            data = self.measured()
+            data["days"][0]["covered"][replica] = interval
+            self.assertEqual(payment_budget.evaluate(data, TODAY, "prod")["status"], "HOLD")
+        for key in ("covered", "expected"):
+            data = self.measured()
+            pods = data["days"][0][key]
+            pods["pod-d"] = pods.pop("pod-b")
+            self.assertEqual(payment_budget.evaluate(data, TODAY, "prod")["status"], "HOLD")
+
+    def test_even_matching_inventories_cannot_leave_an_empty_interval(self):
+        for interval in ([], [0, 0], [0, 86401], [-1, 86400], [0, 86399], [1, 86400], [0, True], None):
+            data = self.measured()
+            day = data["days"][0]
+            day["expected"] = day["covered"] = {"pod-a": interval}
+            self.assertEqual(payment_budget.evaluate(data, TODAY, "prod")["status"], "HOLD")
+        data = self.measured()
+        day = data["days"][0]
+        day["expected"] = day["covered"] = {"pod-b": [0, 40000], "pod-c": [40001, 86400]}
+        self.assertEqual(payment_budget.evaluate(data, TODAY, "prod")["status"], "HOLD")
+        day["covered"]["pod-c"][0] = 40000
+        self.assertEqual(payment_budget.evaluate(data, TODAY, "prod")["status"], "AVAILABLE")
+
+    def test_target_comes_from_the_operator_and_every_day_must_agree(self):
+        data = self.measured()
+        for target in (None, "", "dev", "staging", "private-marker"):
+            self.assertEqual(payment_budget.evaluate(data, TODAY, target)["status"], "HOLD")
+        for change in (dict(environment="dev"), dict(source="synthetic"), dict(environment=None),
+                       dict(expected={}), dict(covered=[]), dict(covered={"": [0, 86400]})):
+            mixed = deepcopy(data)
+            mixed["days"][3].update(change)
+            self.assertEqual(payment_budget.evaluate(mixed, TODAY, "prod")["status"], "HOLD")
+        self.assertEqual(payment_budget.evaluate(report(), TODAY, "prod")["status"], "HOLD")
+        result = payment_budget.evaluate(data, TODAY, "prod")
+        self.assertEqual(result["environment"], "prod")
+        self.assertEqual(result["policy"], "payment-28d-v2")
+        self.assertEqual(result["decision"], payment_budget.evaluate(report(), TODAY)["decision"])
+        data["days"].reverse()
+        self.assertEqual(payment_budget.evaluate(data, TODAY, "prod"), result)
+        data["days"][0]["financial_errors"] = 1
+        self.assertEqual(payment_budget.evaluate(data, TODAY, "dev")["status"], "STOP")
+
+    def test_measured_command_rejects_duplicate_pods_and_wrong_environment(self):
+        valid = json.dumps(self.measured()).encode()
+        with patch.dict("os.environ", PAYMENT_BUDGET_ENVIRONMENT="prod"):
+            self.check_command(valid, "AVAILABLE", 0)
+            self.check_command(valid.replace(b'"pod-a":', b'"pod-a":[0,1],"pod-a":'), "HOLD", 1)
+        with patch.dict("os.environ", PAYMENT_BUDGET_ENVIRONMENT="private-marker"):
+            self.check_command(valid, "HOLD", 1)
+
+    def test_a_conflicting_daily_source_cannot_label_a_financial_stop_synthetic(self):
+        data = self.measured()
+        data["source"] = "synthetic"
+        data["days"][0]["financial_errors"] = 1
+        result = payment_budget.evaluate(data, TODAY, "prod")
+        self.assertEqual(result["status"], "STOP")
+        self.assertNotIn("source", result)
 
     def test_command_labels_stops_and_holds_only_with_known_sources(self):
         for source in ("synthetic", "observed", "private-marker"):
