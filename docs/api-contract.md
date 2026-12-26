@@ -167,6 +167,9 @@ The two endpoints under `/banking/firmbanking/recharge` are the charge and the r
 | payment-service | GET | `/merchants/{merchantId}/webhook-endpoints/{endpointId}/changes` |
 | payment-service | GET | `/payment/checkout/{sessionId}` |
 | payment-service | GET | `/payment/history/{membershipId}` |
+| payment-service | GET | `/payment/jobs` |
+| payment-service | GET | `/payment/jobs/{name}` |
+| payment-service | GET | `/payment/jobs/{name}/changes` |
 | payment-service | GET | `/payment/ledger-findings` |
 | payment-service | GET | `/payment/ledger-findings/{findingId}/actions` |
 | payment-service | GET | `/payment/ledger-passes` |
@@ -210,6 +213,9 @@ The two endpoints under `/banking/firmbanking/recharge` are the charge and the r
 | payment-service | POST | `/merchants/{merchantId}/webhook-endpoints/{endpointId}/rotate-signing-secret` |
 | payment-service | POST | `/payment/checkout/{sessionId}/approve` |
 | payment-service | POST | `/payment/finish-settlement` |
+| payment-service | POST | `/payment/jobs/{name}/pause` |
+| payment-service | POST | `/payment/jobs/{name}/resume` |
+| payment-service | POST | `/payment/jobs/{name}/run-now` |
 | payment-service | POST | `/payment/ledger-findings/{findingId}/accept` |
 | payment-service | POST | `/payment/ledger-findings/{findingId}/withdraw` |
 | payment-service | POST | `/payment/request` |
@@ -262,6 +268,9 @@ The two endpoints under `/banking/firmbanking/recharge` are the charge and the r
 | remittance-service | POST | `/remittance/reviews/{remittanceId}/retry` |
 | wallet-service | GET | `/money/top-ups/{membershipId}` |
 | wallet-service | GET | `/wallet/approvals` |
+| wallet-service | GET | `/wallet/jobs` |
+| wallet-service | GET | `/wallet/jobs/{name}` |
+| wallet-service | GET | `/wallet/jobs/{name}/changes` |
 | wallet-service | GET | `/wallet/ledger-findings` |
 | wallet-service | GET | `/wallet/ledger-findings/{findingId}/actions` |
 | wallet-service | GET | `/wallet/ledger-passes` |
@@ -273,6 +282,9 @@ The two endpoints under `/banking/firmbanking/recharge` are the charge and the r
 | wallet-service | POST | `/wallet/approvals/{approvalId}/approve-as-admin` |
 | wallet-service | POST | `/wallet/approvals/{approvalId}/cancel` |
 | wallet-service | POST | `/wallet/approvals/{approvalId}/refuse` |
+| wallet-service | POST | `/wallet/jobs/{name}/pause` |
+| wallet-service | POST | `/wallet/jobs/{name}/resume` |
+| wallet-service | POST | `/wallet/jobs/{name}/run-now` |
 | wallet-service | POST | `/wallet/ledger-findings/{findingId}/accept` |
 | wallet-service | POST | `/wallet/ledger-findings/{findingId}/withdraw` |
 | wallet-service | POST | `/wallet/parked-records/{topic}/{partition}/{offset}/close` |
@@ -4666,6 +4678,147 @@ Response body: `object`
 | `payments[].requestedAt` | `instant` |
 | `payments[].sweepAttempts` | `int32` |
 
+### GET `/payment/jobs`
+
+`GET /payment/jobs` lists the scheduled jobs of payment-service, which is one: `check-payments-against-the-ledger`, the [check against the ledger](flow-states.md#check-of-the-payments-against-the-ledger), decision [0260](decisions/0260-a-scheduled-job-starts-once-in-a-slot-and-a-pause-ends-its-open-run-incomplete.md). Each job is answered as by [`GET /payment/jobs/{name}`](#get-paymentjobsname). No page of the admin console reads it yet.
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `jobs` | `list of object` |
+| `jobs[].name` | `string` |
+| `jobs[].nextSlotAt` | `instant` |
+| `jobs[].offsetSeconds` | `int64` |
+| `jobs[].openRun` | `object, null` |
+| `jobs[].openRun.leasedBy` | `string` |
+| `jobs[].openRun.leasedUntil` | `instant` |
+| `jobs[].openRun.movedAt` | `instant` |
+| `jobs[].openRun.runId` | `int64` |
+| `jobs[].openRun.startedAt` | `instant` |
+| `jobs[].openRun.startedBy` | `one of TIMER, STAFF` |
+| `jobs[].openRun.stopAskedByChange` | `int64` |
+| `jobs[].paused` | `object, null` |
+| `jobs[].paused.action` | `one of PAUSE, RESUME, RUN_NOW` |
+| `jobs[].paused.changeId` | `int64` |
+| `jobs[].paused.changedAt` | `instant` |
+| `jobs[].paused.pausedUntil` | `instant` |
+| `jobs[].paused.reason` | `string` |
+| `jobs[].paused.reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `jobs[].paused.reference` | `string` |
+| `jobs[].paused.requestKey` | `string` |
+| `jobs[].paused.staff` | `string` |
+| `jobs[].paused.withdrewChange` | `int64` |
+| `jobs[].periodSeconds` | `int64` |
+| `jobs[].readAt` | `instant` |
+| `jobs[].runAsked` | `object, null` |
+| `jobs[].runAsked.action` | `one of PAUSE, RESUME, RUN_NOW` |
+| `jobs[].runAsked.changeId` | `int64` |
+| `jobs[].runAsked.changedAt` | `instant` |
+| `jobs[].runAsked.pausedUntil` | `instant` |
+| `jobs[].runAsked.reason` | `string` |
+| `jobs[].runAsked.reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `jobs[].runAsked.reference` | `string` |
+| `jobs[].runAsked.requestKey` | `string` |
+| `jobs[].runAsked.staff` | `string` |
+| `jobs[].runAsked.withdrewChange` | `int64` |
+| `jobs[].states` | `list of one of PAUSED, STOPPING, RUNNING, WAITING, STALLED, RUN_ASKED, IDLE` |
+
+### GET `/payment/jobs/{name}`
+
+`GET /payment/jobs/{name}` answers one scheduled job with what it does at `readAt`, the clock of the database, read in one snapshot. Nothing of it is stored as a state. `periodSeconds` and `offsetSeconds` are its schedule: one run starts in each period of the clock, at the first look after the offset, and `nextSlotAt` is when the next period begins.
+
+`states` holds `PAUSED` while a pause is in force, with the change in `paused`, and beside it at most one of the others. With an open run, `openRun`: `STOPPING` when a pause asked it to stop, `stopAskedByChange`, else `RUNNING` while an instance holds its lease, else `STALLED` when it did not move for 600 seconds, else `WAITING`. Without one: `RUN_ASKED` when a staff member asked for a run that has not begun, with the change in `runAsked`, else `IDLE` when the job is not paused. `STALLED` is a word for a reader and nothing acts on it. `STOPPING` stays until the run ended, also after a resume. `staff` of a change is null for a caller that is not the admin console.
+
+It answers 404 `JOB_NOT_FOUND` for a name payment-service runs no job under.
+
+Path parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `name` | `string` | yes |
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `name` | `string` |
+| `nextSlotAt` | `instant` |
+| `offsetSeconds` | `int64` |
+| `openRun` | `object, null` |
+| `openRun.leasedBy` | `string` |
+| `openRun.leasedUntil` | `instant` |
+| `openRun.movedAt` | `instant` |
+| `openRun.runId` | `int64` |
+| `openRun.startedAt` | `instant` |
+| `openRun.startedBy` | `one of TIMER, STAFF` |
+| `openRun.stopAskedByChange` | `int64` |
+| `paused` | `object, null` |
+| `paused.action` | `one of PAUSE, RESUME, RUN_NOW` |
+| `paused.changeId` | `int64` |
+| `paused.changedAt` | `instant` |
+| `paused.pausedUntil` | `instant` |
+| `paused.reason` | `string` |
+| `paused.reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `paused.reference` | `string` |
+| `paused.requestKey` | `string` |
+| `paused.staff` | `string` |
+| `paused.withdrewChange` | `int64` |
+| `periodSeconds` | `int64` |
+| `readAt` | `instant` |
+| `runAsked` | `object, null` |
+| `runAsked.action` | `one of PAUSE, RESUME, RUN_NOW` |
+| `runAsked.changeId` | `int64` |
+| `runAsked.changedAt` | `instant` |
+| `runAsked.pausedUntil` | `instant` |
+| `runAsked.reason` | `string` |
+| `runAsked.reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `runAsked.reference` | `string` |
+| `runAsked.requestKey` | `string` |
+| `runAsked.staff` | `string` |
+| `runAsked.withdrewChange` | `int64` |
+| `states` | `list of one of PAUSED, STOPPING, RUNNING, WAITING, STALLED, RUN_ASKED, IDLE` |
+
+### GET `/payment/jobs/{name}/changes`
+
+`GET /payment/jobs/{name}/changes` lists what staff did to the job, newest first: every `PAUSE`, `RESUME` and `RUN_NOW` with the reason, the reference, the key of the request and the time. `pausedUntil` is set on a `PAUSE`, and `withdrewChange` on a `PAUSE` that withdrew a run that was asked for. `staff` is null for a caller that is not the admin console. A request that was refused keeps no change. It answers 404 `JOB_NOT_FOUND` and 400 `INVALID_PAGE`.
+
+Path parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `name` | `string` | yes |
+
+Query parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `before` | `int64` | no |
+| `size` | `int32` | no |
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `changes` | `list of object` |
+| `changes[].action` | `one of PAUSE, RESUME, RUN_NOW` |
+| `changes[].changeId` | `int64` |
+| `changes[].changedAt` | `instant` |
+| `changes[].pausedUntil` | `instant` |
+| `changes[].reason` | `string` |
+| `changes[].reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `changes[].reference` | `string` |
+| `changes[].requestKey` | `string` |
+| `changes[].staff` | `string` |
+| `changes[].withdrewChange` | `int64` |
+| `nextBefore` | `int64` |
+
 ### GET `/payment/ledger-findings`
 
 `GET /payment/ledger-findings` lists what the [check of the payments against the ledger](flow-states.md#check-of-the-payments-against-the-ledger) found, newest first, a page at a time. `state=open`, the default, lists what `PaymentsDifferFromTheLedger`, `FailedPaymentWasDebited` and `RefundDiffersFromTheLedger` count, `accepted` what a person accepted and that still shows the same, `not-compared` the payments and refunds a pass could not compare, `still-open` the payments and refunds that had not ended, and `all` every finding, the cleared ones too. Another `state` answers 400 `INVALID_STATE`.
@@ -4754,7 +4907,9 @@ A pass speaks only for what it read, not for every payment: the payments after `
 
 A pass with a `lapId` also read old payments and refunds again, since `lapReadSince`, and counts them in `paymentsRead` and `refundsRead` like the others. The counters count reads: an old payment with an open finding is read when the pass looks back and again by the lap, and counts twice. The other fields that begin with `lap` are the lap as it is at the time of the answer and not as that pass left it: the payments up to `lapPaymentsReadTo` of those up to `lapPaymentsUntil`, then the refunds up to `lapRefundsReadTo` of those up to `lapRefundsUntil`, were read since `lapStartedAt`. `lapEndedAt` is set once both bounds are reached, and `lapHeldBy` says why the lap stands still. All of them are null for a pass that read no old payment.
 
-A pass that is `INCOMPLETE` says why: `gaveUp`, the ledger was silent too long or, from 0.23.0, a [pause of the check](flow-states.md#check-of-the-payments-against-the-ledger) asked the pass to stop, which the answer does not tell apart, `notCompared` or `refundsNotCompared` above 0, `walked` false, with the reason in `walkStoppedBy`, `ledgerWentBack`, `entriesNotAsked` above 0, or `walkUntil` equal to `walkFrom`, the walk was held back since `walkBoundSince`. `entriesWithoutATransactionId` says that the journal has entries of before 0.21.0 that the walk does not see, and does not keep a pass from `PASS`.
+`startedBy` says whether the timer or a staff member started the pass, `TIMER` or `STAFF`, and `askedByChange` names the request to run, a change of [`GET /payment/jobs/{name}/changes`](#get-paymentjobsnamechanges). `stopAskedByChange` names the pause that asked the pass to stop, also while it still runs, and `stopped` is true once such a pass ended `INCOMPLETE`.
+
+A pass that is `INCOMPLETE` says why: `stopped`, a [pause of the check](flow-states.md#check-of-the-payments-against-the-ledger) asked the pass to stop, `gaveUp`, the ledger was silent too long and no pause asked, `notCompared` or `refundsNotCompared` above 0, `walked` false, with the reason in `walkStoppedBy`, `ledgerWentBack`, `entriesNotAsked` above 0, or `walkUntil` equal to `walkFrom`, the walk was held back since `walkBoundSince`. `entriesWithoutATransactionId` says that the journal has entries of before 0.21.0 that the walk does not see, and does not keep a pass from `PASS`.
 
 Query parameters:
 
@@ -4771,6 +4926,7 @@ Response body: `object`
 | --- | --- |
 | `nextBefore` | `int64` |
 | `passes` | `list of object` |
+| `passes[].askedByChange` | `int64` |
 | `passes[].asksFailed` | `int32` |
 | `passes[].comparedTo` | `int64` |
 | `passes[].compareFrom` | `int64` |
@@ -4813,7 +4969,10 @@ Response body: `object`
 | `passes[].refundsRead` | `int64` |
 | `passes[].result` | `one of PASS, MISMATCH, INCOMPLETE` |
 | `passes[].startedAt` | `instant` |
+| `passes[].startedBy` | `one of TIMER, STAFF` |
 | `passes[].stillOpen` | `int64` |
+| `passes[].stopAskedByChange` | `int64` |
+| `passes[].stopped` | `boolean` |
 | `passes[].walkAfter` | `string` |
 | `passes[].walkBoundSince` | `instant` |
 | `passes[].walked` | `boolean` |
@@ -5640,6 +5799,229 @@ Response body: `object`
 | `alreadySettled` | `boolean` |
 | `paymentId` | `int64` |
 | `paymentStatus` | `one of REQUESTED, PAID, FAILED, SETTLED` |
+
+### POST `/payment/jobs/{name}/pause`
+
+`POST /payment/jobs/{name}/pause` keeps the job from starting a run until `until`, and only an admin may send it through the gateway. `until` is an instant after the clock of the database and at most seven days later: without one that can be read it answers 400 `INVALID_PAUSE_UNTIL`, and outside that range 400 `PAUSE_TOO_LONG`. A pause is over at `until` without a resume. It withdraws a run that was asked for and has not begun, which `change.withdrewChange` names, and asks the open run to stop: that run asks the ledger at most once more and ends `INCOMPLETE`, as `stopped` in [`GET /payment/ledger-passes`](#get-paymentledger-passes). A pause of a paused job is kept as a new pause with its own end. It moves no money and clears no finding. `until` belongs to the request, so the same key with another `until` is refused.
+
+It needs `reasonCode`, `reason` and `requestKey`, 1 to 100 characters that the caller makes up once for the action, and answers 400 `REVIEW_REASON_REQUIRED`, 400 `REVIEW_REASON_CODE_UNKNOWN` or 400 `INVALID_REQUEST_KEY` without them, 403 `STAFF_NOT_NAMED` for a caller that names no staff member, and 404 `JOB_NOT_FOUND`. The same `requestKey` with the same action, reason, reference and staff member answers the change that was kept, so send the same body again when an answer was lost. With anything else it answers 409 `REQUEST_KEY_REUSED` and changes nothing. The answer is the change and the job as [`GET /payment/jobs/{name}`](#get-paymentjobsname) shows it afterwards.
+
+Path parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `name` | `string` | yes |
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+| `requestKey` | `string` |
+| `until` | `instant` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `change` | `object` |
+| `change.action` | `one of PAUSE, RESUME, RUN_NOW` |
+| `change.changeId` | `int64` |
+| `change.changedAt` | `instant` |
+| `change.pausedUntil` | `instant` |
+| `change.reason` | `string` |
+| `change.reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `change.reference` | `string` |
+| `change.requestKey` | `string` |
+| `change.staff` | `string` |
+| `change.withdrewChange` | `int64` |
+| `job` | `object` |
+| `job.name` | `string` |
+| `job.nextSlotAt` | `instant` |
+| `job.offsetSeconds` | `int64` |
+| `job.openRun` | `object, null` |
+| `job.openRun.leasedBy` | `string` |
+| `job.openRun.leasedUntil` | `instant` |
+| `job.openRun.movedAt` | `instant` |
+| `job.openRun.runId` | `int64` |
+| `job.openRun.startedAt` | `instant` |
+| `job.openRun.startedBy` | `one of TIMER, STAFF` |
+| `job.openRun.stopAskedByChange` | `int64` |
+| `job.paused` | `object, null` |
+| `job.paused.action` | `one of PAUSE, RESUME, RUN_NOW` |
+| `job.paused.changeId` | `int64` |
+| `job.paused.changedAt` | `instant` |
+| `job.paused.pausedUntil` | `instant` |
+| `job.paused.reason` | `string` |
+| `job.paused.reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `job.paused.reference` | `string` |
+| `job.paused.requestKey` | `string` |
+| `job.paused.staff` | `string` |
+| `job.paused.withdrewChange` | `int64` |
+| `job.periodSeconds` | `int64` |
+| `job.readAt` | `instant` |
+| `job.runAsked` | `object, null` |
+| `job.runAsked.action` | `one of PAUSE, RESUME, RUN_NOW` |
+| `job.runAsked.changeId` | `int64` |
+| `job.runAsked.changedAt` | `instant` |
+| `job.runAsked.pausedUntil` | `instant` |
+| `job.runAsked.reason` | `string` |
+| `job.runAsked.reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `job.runAsked.reference` | `string` |
+| `job.runAsked.requestKey` | `string` |
+| `job.runAsked.staff` | `string` |
+| `job.runAsked.withdrewChange` | `int64` |
+| `job.states` | `list of one of PAUSED, STOPPING, RUNNING, WAITING, STALLED, RUN_ASKED, IDLE` |
+
+### POST `/payment/jobs/{name}/resume`
+
+`POST /payment/jobs/{name}/resume` ends the pause of the job before its time. It answers 409 `JOB_NOT_PAUSED` when no pause is in force, also when the end of one has passed. It starts nothing: the next look starts a run in a period in which none started. A run that a pause asked to stop is not taken up again, however soon the resume comes, and [`POST /payment/jobs/{name}/run-now`](#post-paymentjobsnamerun-now) asks for the run of that period.
+
+It needs `reasonCode`, `reason` and `requestKey`, 1 to 100 characters that the caller makes up once for the action, and answers 400 `REVIEW_REASON_REQUIRED`, 400 `REVIEW_REASON_CODE_UNKNOWN` or 400 `INVALID_REQUEST_KEY` without them, 403 `STAFF_NOT_NAMED` for a caller that names no staff member, and 404 `JOB_NOT_FOUND`. The same `requestKey` with the same action, reason, reference and staff member answers the change that was kept, so send the same body again when an answer was lost. With anything else it answers 409 `REQUEST_KEY_REUSED` and changes nothing. The answer is the change and the job as [`GET /payment/jobs/{name}`](#get-paymentjobsname) shows it afterwards.
+
+Path parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `name` | `string` | yes |
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+| `requestKey` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `change` | `object` |
+| `change.action` | `one of PAUSE, RESUME, RUN_NOW` |
+| `change.changeId` | `int64` |
+| `change.changedAt` | `instant` |
+| `change.pausedUntil` | `instant` |
+| `change.reason` | `string` |
+| `change.reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `change.reference` | `string` |
+| `change.requestKey` | `string` |
+| `change.staff` | `string` |
+| `change.withdrewChange` | `int64` |
+| `job` | `object` |
+| `job.name` | `string` |
+| `job.nextSlotAt` | `instant` |
+| `job.offsetSeconds` | `int64` |
+| `job.openRun` | `object, null` |
+| `job.openRun.leasedBy` | `string` |
+| `job.openRun.leasedUntil` | `instant` |
+| `job.openRun.movedAt` | `instant` |
+| `job.openRun.runId` | `int64` |
+| `job.openRun.startedAt` | `instant` |
+| `job.openRun.startedBy` | `one of TIMER, STAFF` |
+| `job.openRun.stopAskedByChange` | `int64` |
+| `job.paused` | `object, null` |
+| `job.paused.action` | `one of PAUSE, RESUME, RUN_NOW` |
+| `job.paused.changeId` | `int64` |
+| `job.paused.changedAt` | `instant` |
+| `job.paused.pausedUntil` | `instant` |
+| `job.paused.reason` | `string` |
+| `job.paused.reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `job.paused.reference` | `string` |
+| `job.paused.requestKey` | `string` |
+| `job.paused.staff` | `string` |
+| `job.paused.withdrewChange` | `int64` |
+| `job.periodSeconds` | `int64` |
+| `job.readAt` | `instant` |
+| `job.runAsked` | `object, null` |
+| `job.runAsked.action` | `one of PAUSE, RESUME, RUN_NOW` |
+| `job.runAsked.changeId` | `int64` |
+| `job.runAsked.changedAt` | `instant` |
+| `job.runAsked.pausedUntil` | `instant` |
+| `job.runAsked.reason` | `string` |
+| `job.runAsked.reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `job.runAsked.reference` | `string` |
+| `job.runAsked.requestKey` | `string` |
+| `job.runAsked.staff` | `string` |
+| `job.runAsked.withdrewChange` | `int64` |
+| `job.states` | `list of one of PAUSED, STOPPING, RUNNING, WAITING, STALLED, RUN_ASKED, IDLE` |
+
+### POST `/payment/jobs/{name}/run-now`
+
+`POST /payment/jobs/{name}/run-now` asks for one run of the job outside its schedule, which the next look of an instance starts, a minute later at most. It answers 409 `JOB_PAUSED` while a pause is in force and 409 `JOB_RUNNING` while a run is open, also one that was asked to stop and has not ended. When another request waits, it answers the change of that one and keeps nothing under its own key. The run it starts has `startedBy` `STAFF` and `askedByChange`, reads what the run of the timer reads, and moves no money.
+
+It needs `reasonCode`, `reason` and `requestKey`, 1 to 100 characters that the caller makes up once for the action, and answers 400 `REVIEW_REASON_REQUIRED`, 400 `REVIEW_REASON_CODE_UNKNOWN` or 400 `INVALID_REQUEST_KEY` without them, 403 `STAFF_NOT_NAMED` for a caller that names no staff member, and 404 `JOB_NOT_FOUND`. The same `requestKey` with the same action, reason, reference and staff member answers the change that was kept, so send the same body again when an answer was lost. With anything else it answers 409 `REQUEST_KEY_REUSED` and changes nothing. The answer is the change and the job as [`GET /payment/jobs/{name}`](#get-paymentjobsname) shows it afterwards.
+
+Path parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `name` | `string` | yes |
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+| `requestKey` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `change` | `object` |
+| `change.action` | `one of PAUSE, RESUME, RUN_NOW` |
+| `change.changeId` | `int64` |
+| `change.changedAt` | `instant` |
+| `change.pausedUntil` | `instant` |
+| `change.reason` | `string` |
+| `change.reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `change.reference` | `string` |
+| `change.requestKey` | `string` |
+| `change.staff` | `string` |
+| `change.withdrewChange` | `int64` |
+| `job` | `object` |
+| `job.name` | `string` |
+| `job.nextSlotAt` | `instant` |
+| `job.offsetSeconds` | `int64` |
+| `job.openRun` | `object, null` |
+| `job.openRun.leasedBy` | `string` |
+| `job.openRun.leasedUntil` | `instant` |
+| `job.openRun.movedAt` | `instant` |
+| `job.openRun.runId` | `int64` |
+| `job.openRun.startedAt` | `instant` |
+| `job.openRun.startedBy` | `one of TIMER, STAFF` |
+| `job.openRun.stopAskedByChange` | `int64` |
+| `job.paused` | `object, null` |
+| `job.paused.action` | `one of PAUSE, RESUME, RUN_NOW` |
+| `job.paused.changeId` | `int64` |
+| `job.paused.changedAt` | `instant` |
+| `job.paused.pausedUntil` | `instant` |
+| `job.paused.reason` | `string` |
+| `job.paused.reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `job.paused.reference` | `string` |
+| `job.paused.requestKey` | `string` |
+| `job.paused.staff` | `string` |
+| `job.paused.withdrewChange` | `int64` |
+| `job.periodSeconds` | `int64` |
+| `job.readAt` | `instant` |
+| `job.runAsked` | `object, null` |
+| `job.runAsked.action` | `one of PAUSE, RESUME, RUN_NOW` |
+| `job.runAsked.changeId` | `int64` |
+| `job.runAsked.changedAt` | `instant` |
+| `job.runAsked.pausedUntil` | `instant` |
+| `job.runAsked.reason` | `string` |
+| `job.runAsked.reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `job.runAsked.reference` | `string` |
+| `job.runAsked.requestKey` | `string` |
+| `job.runAsked.staff` | `string` |
+| `job.runAsked.withdrewChange` | `int64` |
+| `job.states` | `list of one of PAUSED, STOPPING, RUNNING, WAITING, STALLED, RUN_ASKED, IDLE` |
 
 ### POST `/payment/ledger-findings/{findingId}/accept`
 
@@ -7462,6 +7844,147 @@ Response body: `object`
 | `approvals[].why` | `one of AMOUNT, ALONE_LIMIT_REACHED, ALONE_BOOK_UNANSWERED` |
 | `nextBefore` | `int64` |
 
+### GET `/wallet/jobs`
+
+`GET /wallet/jobs` lists the scheduled jobs of wallet-service, which is one: `check-top-ups-against-the-ledger`, the [check against the ledger](flow-states.md#check-of-the-top-ups-of-wallet-service-against-the-ledger), decision [0260](decisions/0260-a-scheduled-job-starts-once-in-a-slot-and-a-pause-ends-its-open-run-incomplete.md). Each job is answered as by [`GET /wallet/jobs/{name}`](#get-walletjobsname). No page of the admin console reads it yet.
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `jobs` | `list of object` |
+| `jobs[].name` | `string` |
+| `jobs[].nextSlotAt` | `instant` |
+| `jobs[].offsetSeconds` | `int64` |
+| `jobs[].openRun` | `object, null` |
+| `jobs[].openRun.leasedBy` | `string` |
+| `jobs[].openRun.leasedUntil` | `instant` |
+| `jobs[].openRun.movedAt` | `instant` |
+| `jobs[].openRun.runId` | `int64` |
+| `jobs[].openRun.startedAt` | `instant` |
+| `jobs[].openRun.startedBy` | `one of TIMER, STAFF` |
+| `jobs[].openRun.stopAskedByChange` | `int64` |
+| `jobs[].paused` | `object, null` |
+| `jobs[].paused.action` | `one of PAUSE, RESUME, RUN_NOW` |
+| `jobs[].paused.changeId` | `int64` |
+| `jobs[].paused.changedAt` | `instant` |
+| `jobs[].paused.pausedUntil` | `instant` |
+| `jobs[].paused.reason` | `string` |
+| `jobs[].paused.reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `jobs[].paused.reference` | `string` |
+| `jobs[].paused.requestKey` | `string` |
+| `jobs[].paused.staff` | `string` |
+| `jobs[].paused.withdrewChange` | `int64` |
+| `jobs[].periodSeconds` | `int64` |
+| `jobs[].readAt` | `instant` |
+| `jobs[].runAsked` | `object, null` |
+| `jobs[].runAsked.action` | `one of PAUSE, RESUME, RUN_NOW` |
+| `jobs[].runAsked.changeId` | `int64` |
+| `jobs[].runAsked.changedAt` | `instant` |
+| `jobs[].runAsked.pausedUntil` | `instant` |
+| `jobs[].runAsked.reason` | `string` |
+| `jobs[].runAsked.reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `jobs[].runAsked.reference` | `string` |
+| `jobs[].runAsked.requestKey` | `string` |
+| `jobs[].runAsked.staff` | `string` |
+| `jobs[].runAsked.withdrewChange` | `int64` |
+| `jobs[].states` | `list of one of PAUSED, STOPPING, RUNNING, WAITING, STALLED, RUN_ASKED, IDLE` |
+
+### GET `/wallet/jobs/{name}`
+
+`GET /wallet/jobs/{name}` answers one scheduled job with what it does at `readAt`, the clock of the database, read in one snapshot. Nothing of it is stored as a state. `periodSeconds` and `offsetSeconds` are its schedule: one run starts in each period of the clock, at the first look after the offset, and `nextSlotAt` is when the next period begins.
+
+`states` holds `PAUSED` while a pause is in force, with the change in `paused`, and beside it at most one of the others. With an open run, `openRun`: `STOPPING` when a pause asked it to stop, `stopAskedByChange`, else `RUNNING` while an instance holds its lease, else `STALLED` when it did not move for 600 seconds, else `WAITING`. Without one: `RUN_ASKED` when a staff member asked for a run that has not begun, with the change in `runAsked`, else `IDLE` when the job is not paused. `STALLED` is a word for a reader and nothing acts on it. `STOPPING` stays until the run ended, also after a resume. `staff` of a change is null for a caller that is not the admin console.
+
+It answers 404 `JOB_NOT_FOUND` for a name wallet-service runs no job under.
+
+Path parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `name` | `string` | yes |
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `name` | `string` |
+| `nextSlotAt` | `instant` |
+| `offsetSeconds` | `int64` |
+| `openRun` | `object, null` |
+| `openRun.leasedBy` | `string` |
+| `openRun.leasedUntil` | `instant` |
+| `openRun.movedAt` | `instant` |
+| `openRun.runId` | `int64` |
+| `openRun.startedAt` | `instant` |
+| `openRun.startedBy` | `one of TIMER, STAFF` |
+| `openRun.stopAskedByChange` | `int64` |
+| `paused` | `object, null` |
+| `paused.action` | `one of PAUSE, RESUME, RUN_NOW` |
+| `paused.changeId` | `int64` |
+| `paused.changedAt` | `instant` |
+| `paused.pausedUntil` | `instant` |
+| `paused.reason` | `string` |
+| `paused.reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `paused.reference` | `string` |
+| `paused.requestKey` | `string` |
+| `paused.staff` | `string` |
+| `paused.withdrewChange` | `int64` |
+| `periodSeconds` | `int64` |
+| `readAt` | `instant` |
+| `runAsked` | `object, null` |
+| `runAsked.action` | `one of PAUSE, RESUME, RUN_NOW` |
+| `runAsked.changeId` | `int64` |
+| `runAsked.changedAt` | `instant` |
+| `runAsked.pausedUntil` | `instant` |
+| `runAsked.reason` | `string` |
+| `runAsked.reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `runAsked.reference` | `string` |
+| `runAsked.requestKey` | `string` |
+| `runAsked.staff` | `string` |
+| `runAsked.withdrewChange` | `int64` |
+| `states` | `list of one of PAUSED, STOPPING, RUNNING, WAITING, STALLED, RUN_ASKED, IDLE` |
+
+### GET `/wallet/jobs/{name}/changes`
+
+`GET /wallet/jobs/{name}/changes` lists what staff did to the job, newest first: every `PAUSE`, `RESUME` and `RUN_NOW` with the reason, the reference, the key of the request and the time. `pausedUntil` is set on a `PAUSE`, and `withdrewChange` on a `PAUSE` that withdrew a run that was asked for. `staff` is null for a caller that is not the admin console. A request that was refused keeps no change. It answers 404 `JOB_NOT_FOUND` and 400 `INVALID_PAGE`.
+
+Path parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `name` | `string` | yes |
+
+Query parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `before` | `int64` | no |
+| `size` | `int32` | no |
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `changes` | `list of object` |
+| `changes[].action` | `one of PAUSE, RESUME, RUN_NOW` |
+| `changes[].changeId` | `int64` |
+| `changes[].changedAt` | `instant` |
+| `changes[].pausedUntil` | `instant` |
+| `changes[].reason` | `string` |
+| `changes[].reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `changes[].reference` | `string` |
+| `changes[].requestKey` | `string` |
+| `changes[].staff` | `string` |
+| `changes[].withdrewChange` | `int64` |
+| `nextBefore` | `int64` |
+
 ### GET `/wallet/ledger-findings`
 
 `GET /wallet/ledger-findings` lists what the [check of the top-ups against the ledger](flow-states.md#check-of-the-top-ups-of-wallet-service-against-the-ledger) found, newest first, a page at a time. `state=open`, the default, lists what `WalletTopUpsDifferFromTheLedger` counts, `accepted` what a person accepted and that still shows the same, `not-compared` the top-ups a pass could not compare and `all` every finding, the cleared ones too. Another `state` answers 400 `INVALID_STATE`. `walletService` and `ledger` are what each side showed when a pass last saw the finding. For an `ENTRY_WITHOUT_A_TOP_UP`, `ledger` is every entry the last walk that reached the end of the journal saw under that id, also while a later walk goes on or after one was given up, and what the walks saw so far when none has reached the end yet. `lastAction` is the newest action on the finding and null when there is none, and names `staff` only to the admin console. A finding whose `state` is `OPEN` although its `lastAction` is an `ACCEPT` shows something else than what was accepted, which `lastAction` holds.
@@ -7541,6 +8064,8 @@ Response body: `object`
 
 From 0.23.0 a pass reads the new entries of the journal, the listed top-ups and the open findings ([#899](https://github.com/chrysaor/jaypay-rs/issues/899)). `entriesFrom` is the place its walk started from and `entriesUntil` the end the ledger told, both transaction ids as text and null until the walk has them, or when the pass had no place to walk from. `walked` says that the walk reached that end and moved the place. `entriesNotAsked` is how many open `ENTRY_WITHOUT_A_TOP_UP` the pass could not ask the ledger about. `movedByAnotherBuild` says that a build that does not know these fields, such as 0.22.0, moved the pass, which then ends `INCOMPLETE`. `walkVerified` is true only on a pass that ended and showed everything it was to show, and false while a pass runs. `entriesWalked` counts the entries the walk read and `topUpsRead` the top-ups the pass compared, so both are small beside the journal and the top-ups of wallet-service, except on a pass that read old ones: the top-ups and the entries a pass reads in the lap are counted in the same fields.
 
+`startedBy` says whether the timer or a staff member started the pass, `TIMER` or `STAFF`, and `askedByChange` names the request to run, a change of [`GET /wallet/jobs/{name}/changes`](#get-walletjobsnamechanges). `stopAskedByChange` names the pause that asked the pass to stop, also while it still runs, and `stopped` is true once such a pass ended `INCOMPLETE`.
+
 `lap` is the lap over the old top-ups and the old entries the pass read from at its end, as the lap is now, and null on a pass that read none. `lapReadSince` is when the pass began to read it. `lap.reads` is `TOP_UPS` while the lap reads the top-ups and `ENTRIES` once it reads the journal. `lap.topUpsRead` and `lap.entriesRead` count what every pass read of it. `lap.endedAt` without `lap.givenUpBy` says that the lap read every top-up there was when it began and the journal up to the end the ledger told. `lap.givenUpBy` says why a lap ended before that, which is that the ledger went back. `lap.heldBy` is the answer of the ledger that kept the last step from moving the lap. `lap.afterTheLedgerWentBack` marks a lap that began when the pass gave its place up.
 
 Query parameters:
@@ -7558,6 +8083,7 @@ Response body: `object`
 | --- | --- |
 | `nextBefore` | `int64` |
 | `passes` | `list of object` |
+| `passes[].askedByChange` | `int64` |
 | `passes[].asksFailed` | `int32` |
 | `passes[].differing` | `int64` |
 | `passes[].endedAt` | `instant` |
@@ -7592,6 +8118,9 @@ Response body: `object`
 | `passes[].refused` | `int64` |
 | `passes[].result` | `one of PASS, MISMATCH, INCOMPLETE` |
 | `passes[].startedAt` | `instant` |
+| `passes[].startedBy` | `one of TIMER, STAFF` |
+| `passes[].stopAskedByChange` | `int64` |
+| `passes[].stopped` | `boolean` |
 | `passes[].topUpsRead` | `int64` |
 | `passes[].walkVerified` | `boolean` |
 | `passes[].walked` | `boolean` |
@@ -7896,6 +8425,229 @@ Response body: `object`
 | `status` | `one of WAITING, APPROVED, CARRIED_OUT, REFUSED, CANCELLED, EXPIRED, OVERTAKEN` |
 | `subject` | `string` |
 | `why` | `one of AMOUNT, ALONE_LIMIT_REACHED, ALONE_BOOK_UNANSWERED` |
+
+### POST `/wallet/jobs/{name}/pause`
+
+`POST /wallet/jobs/{name}/pause` keeps the job from starting a run until `until`, and only an admin may send it through the gateway. `until` is an instant after the clock of the database and at most seven days later: without one that can be read it answers 400 `INVALID_PAUSE_UNTIL`, and outside that range 400 `PAUSE_TOO_LONG`. A pause is over at `until` without a resume. It withdraws a run that was asked for and has not begun, which `change.withdrewChange` names, and asks the open run to stop: that run asks the ledger at most once more and ends `INCOMPLETE`, as `stopped` in [`GET /wallet/ledger-passes`](#get-walletledger-passes). A pause of a paused job is kept as a new pause with its own end. It moves no money and clears no finding. `until` belongs to the request, so the same key with another `until` is refused.
+
+It needs `reasonCode`, `reason` and `requestKey`, 1 to 100 characters that the caller makes up once for the action, and answers 400 `REVIEW_REASON_REQUIRED`, 400 `REVIEW_REASON_CODE_UNKNOWN` or 400 `INVALID_REQUEST_KEY` without them, 403 `STAFF_NOT_NAMED` for a caller that names no staff member, and 404 `JOB_NOT_FOUND`. The same `requestKey` with the same action, reason, reference and staff member answers the change that was kept, so send the same body again when an answer was lost. With anything else it answers 409 `REQUEST_KEY_REUSED` and changes nothing. The answer is the change and the job as [`GET /wallet/jobs/{name}`](#get-walletjobsname) shows it afterwards.
+
+Path parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `name` | `string` | yes |
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+| `requestKey` | `string` |
+| `until` | `instant` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `change` | `object` |
+| `change.action` | `one of PAUSE, RESUME, RUN_NOW` |
+| `change.changeId` | `int64` |
+| `change.changedAt` | `instant` |
+| `change.pausedUntil` | `instant` |
+| `change.reason` | `string` |
+| `change.reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `change.reference` | `string` |
+| `change.requestKey` | `string` |
+| `change.staff` | `string` |
+| `change.withdrewChange` | `int64` |
+| `job` | `object` |
+| `job.name` | `string` |
+| `job.nextSlotAt` | `instant` |
+| `job.offsetSeconds` | `int64` |
+| `job.openRun` | `object, null` |
+| `job.openRun.leasedBy` | `string` |
+| `job.openRun.leasedUntil` | `instant` |
+| `job.openRun.movedAt` | `instant` |
+| `job.openRun.runId` | `int64` |
+| `job.openRun.startedAt` | `instant` |
+| `job.openRun.startedBy` | `one of TIMER, STAFF` |
+| `job.openRun.stopAskedByChange` | `int64` |
+| `job.paused` | `object, null` |
+| `job.paused.action` | `one of PAUSE, RESUME, RUN_NOW` |
+| `job.paused.changeId` | `int64` |
+| `job.paused.changedAt` | `instant` |
+| `job.paused.pausedUntil` | `instant` |
+| `job.paused.reason` | `string` |
+| `job.paused.reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `job.paused.reference` | `string` |
+| `job.paused.requestKey` | `string` |
+| `job.paused.staff` | `string` |
+| `job.paused.withdrewChange` | `int64` |
+| `job.periodSeconds` | `int64` |
+| `job.readAt` | `instant` |
+| `job.runAsked` | `object, null` |
+| `job.runAsked.action` | `one of PAUSE, RESUME, RUN_NOW` |
+| `job.runAsked.changeId` | `int64` |
+| `job.runAsked.changedAt` | `instant` |
+| `job.runAsked.pausedUntil` | `instant` |
+| `job.runAsked.reason` | `string` |
+| `job.runAsked.reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `job.runAsked.reference` | `string` |
+| `job.runAsked.requestKey` | `string` |
+| `job.runAsked.staff` | `string` |
+| `job.runAsked.withdrewChange` | `int64` |
+| `job.states` | `list of one of PAUSED, STOPPING, RUNNING, WAITING, STALLED, RUN_ASKED, IDLE` |
+
+### POST `/wallet/jobs/{name}/resume`
+
+`POST /wallet/jobs/{name}/resume` ends the pause of the job before its time. It answers 409 `JOB_NOT_PAUSED` when no pause is in force, also when the end of one has passed. It starts nothing: the next look starts a run in a period in which none started. A run that a pause asked to stop is not taken up again, however soon the resume comes, and [`POST /wallet/jobs/{name}/run-now`](#post-walletjobsnamerun-now) asks for the run of that period.
+
+It needs `reasonCode`, `reason` and `requestKey`, 1 to 100 characters that the caller makes up once for the action, and answers 400 `REVIEW_REASON_REQUIRED`, 400 `REVIEW_REASON_CODE_UNKNOWN` or 400 `INVALID_REQUEST_KEY` without them, 403 `STAFF_NOT_NAMED` for a caller that names no staff member, and 404 `JOB_NOT_FOUND`. The same `requestKey` with the same action, reason, reference and staff member answers the change that was kept, so send the same body again when an answer was lost. With anything else it answers 409 `REQUEST_KEY_REUSED` and changes nothing. The answer is the change and the job as [`GET /wallet/jobs/{name}`](#get-walletjobsname) shows it afterwards.
+
+Path parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `name` | `string` | yes |
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+| `requestKey` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `change` | `object` |
+| `change.action` | `one of PAUSE, RESUME, RUN_NOW` |
+| `change.changeId` | `int64` |
+| `change.changedAt` | `instant` |
+| `change.pausedUntil` | `instant` |
+| `change.reason` | `string` |
+| `change.reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `change.reference` | `string` |
+| `change.requestKey` | `string` |
+| `change.staff` | `string` |
+| `change.withdrewChange` | `int64` |
+| `job` | `object` |
+| `job.name` | `string` |
+| `job.nextSlotAt` | `instant` |
+| `job.offsetSeconds` | `int64` |
+| `job.openRun` | `object, null` |
+| `job.openRun.leasedBy` | `string` |
+| `job.openRun.leasedUntil` | `instant` |
+| `job.openRun.movedAt` | `instant` |
+| `job.openRun.runId` | `int64` |
+| `job.openRun.startedAt` | `instant` |
+| `job.openRun.startedBy` | `one of TIMER, STAFF` |
+| `job.openRun.stopAskedByChange` | `int64` |
+| `job.paused` | `object, null` |
+| `job.paused.action` | `one of PAUSE, RESUME, RUN_NOW` |
+| `job.paused.changeId` | `int64` |
+| `job.paused.changedAt` | `instant` |
+| `job.paused.pausedUntil` | `instant` |
+| `job.paused.reason` | `string` |
+| `job.paused.reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `job.paused.reference` | `string` |
+| `job.paused.requestKey` | `string` |
+| `job.paused.staff` | `string` |
+| `job.paused.withdrewChange` | `int64` |
+| `job.periodSeconds` | `int64` |
+| `job.readAt` | `instant` |
+| `job.runAsked` | `object, null` |
+| `job.runAsked.action` | `one of PAUSE, RESUME, RUN_NOW` |
+| `job.runAsked.changeId` | `int64` |
+| `job.runAsked.changedAt` | `instant` |
+| `job.runAsked.pausedUntil` | `instant` |
+| `job.runAsked.reason` | `string` |
+| `job.runAsked.reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `job.runAsked.reference` | `string` |
+| `job.runAsked.requestKey` | `string` |
+| `job.runAsked.staff` | `string` |
+| `job.runAsked.withdrewChange` | `int64` |
+| `job.states` | `list of one of PAUSED, STOPPING, RUNNING, WAITING, STALLED, RUN_ASKED, IDLE` |
+
+### POST `/wallet/jobs/{name}/run-now`
+
+`POST /wallet/jobs/{name}/run-now` asks for one run of the job outside its schedule, which the next look of an instance starts, a minute later at most. It answers 409 `JOB_PAUSED` while a pause is in force and 409 `JOB_RUNNING` while a run is open, also one that was asked to stop and has not ended. When another request waits, it answers the change of that one and keeps nothing under its own key. The run it starts has `startedBy` `STAFF` and `askedByChange`, reads what the run of the timer reads, and moves no money.
+
+It needs `reasonCode`, `reason` and `requestKey`, 1 to 100 characters that the caller makes up once for the action, and answers 400 `REVIEW_REASON_REQUIRED`, 400 `REVIEW_REASON_CODE_UNKNOWN` or 400 `INVALID_REQUEST_KEY` without them, 403 `STAFF_NOT_NAMED` for a caller that names no staff member, and 404 `JOB_NOT_FOUND`. The same `requestKey` with the same action, reason, reference and staff member answers the change that was kept, so send the same body again when an answer was lost. With anything else it answers 409 `REQUEST_KEY_REUSED` and changes nothing. The answer is the change and the job as [`GET /wallet/jobs/{name}`](#get-walletjobsname) shows it afterwards.
+
+Path parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `name` | `string` | yes |
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+| `requestKey` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `change` | `object` |
+| `change.action` | `one of PAUSE, RESUME, RUN_NOW` |
+| `change.changeId` | `int64` |
+| `change.changedAt` | `instant` |
+| `change.pausedUntil` | `instant` |
+| `change.reason` | `string` |
+| `change.reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `change.reference` | `string` |
+| `change.requestKey` | `string` |
+| `change.staff` | `string` |
+| `change.withdrewChange` | `int64` |
+| `job` | `object` |
+| `job.name` | `string` |
+| `job.nextSlotAt` | `instant` |
+| `job.offsetSeconds` | `int64` |
+| `job.openRun` | `object, null` |
+| `job.openRun.leasedBy` | `string` |
+| `job.openRun.leasedUntil` | `instant` |
+| `job.openRun.movedAt` | `instant` |
+| `job.openRun.runId` | `int64` |
+| `job.openRun.startedAt` | `instant` |
+| `job.openRun.startedBy` | `one of TIMER, STAFF` |
+| `job.openRun.stopAskedByChange` | `int64` |
+| `job.paused` | `object, null` |
+| `job.paused.action` | `one of PAUSE, RESUME, RUN_NOW` |
+| `job.paused.changeId` | `int64` |
+| `job.paused.changedAt` | `instant` |
+| `job.paused.pausedUntil` | `instant` |
+| `job.paused.reason` | `string` |
+| `job.paused.reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `job.paused.reference` | `string` |
+| `job.paused.requestKey` | `string` |
+| `job.paused.staff` | `string` |
+| `job.paused.withdrewChange` | `int64` |
+| `job.periodSeconds` | `int64` |
+| `job.readAt` | `instant` |
+| `job.runAsked` | `object, null` |
+| `job.runAsked.action` | `one of PAUSE, RESUME, RUN_NOW` |
+| `job.runAsked.changeId` | `int64` |
+| `job.runAsked.changedAt` | `instant` |
+| `job.runAsked.pausedUntil` | `instant` |
+| `job.runAsked.reason` | `string` |
+| `job.runAsked.reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `job.runAsked.reference` | `string` |
+| `job.runAsked.requestKey` | `string` |
+| `job.runAsked.staff` | `string` |
+| `job.runAsked.withdrewChange` | `int64` |
+| `job.states` | `list of one of PAUSED, STOPPING, RUNNING, WAITING, STALLED, RUN_ASKED, IDLE` |
 
 ### POST `/wallet/ledger-findings/{findingId}/accept`
 

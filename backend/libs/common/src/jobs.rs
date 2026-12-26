@@ -1,6 +1,8 @@
 mod admit;
 mod control;
+mod routes;
 mod runner;
+mod status;
 
 use std::{future::Future, time::Duration};
 
@@ -8,8 +10,10 @@ use sqlx::PgConnection;
 use time::OffsetDateTime;
 
 pub use admit::{Admitted, admit};
-pub use control::{Asked, Change, LONGEST_PAUSE, Refused, pause, resume, run_now};
+pub use control::{Asked, Change, LONGEST_PAUSE, Refused, changes, pause, resume, run_now};
+pub use routes::routes;
 pub use runner::{look, look_every};
+pub use status::{OpenRun, STALLED_AFTER, State, Status, status};
 
 const NANOS_OF_A_SECOND: i128 = 1_000_000_000;
 
@@ -94,6 +98,11 @@ pub trait Job: Send + Sync + 'static {
     ) -> impl Future<Output = Result<(), sqlx::Error>> + Send;
 
     fn turn(&self) -> impl Future<Output = Result<(), sqlx::Error>> + Send;
+
+    fn open_run(
+        &self,
+        reading: &mut PgConnection,
+    ) -> impl Future<Output = Result<Option<OpenRun>, sqlx::Error>> + Send;
 }
 
 const HOLD: &str = "SELECT job_name FROM scheduled_job WHERE job_name = $1 FOR UPDATE";

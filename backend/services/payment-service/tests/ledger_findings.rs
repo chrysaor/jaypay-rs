@@ -1173,10 +1173,13 @@ fn as_answered(pass: &Value) -> Map<String, Value> {
         "lease_id",
         "entry_asked_after",
         "ledger_incarnation",
-        "started_by",
-        "asked_by_change",
-        "stop_asked_by_change",
     ];
+    let asked_to_stop = pass["stop_asked_by_change"] != Value::Null;
+    let told_apart = [
+        ("stopped", pass["result"] == "INCOMPLETE" && asked_to_stop),
+        ("gave_up", pass["gave_up"] == true && !asked_to_stop),
+    ]
+    .map(|(column, value)| (column.to_owned(), json!(value)));
     let of_the_lap = [
         "lap_started_at",
         "lap_moved_at",
@@ -1192,9 +1195,10 @@ fn as_answered(pass: &Value) -> Map<String, Value> {
     pass.as_object()
         .unwrap()
         .iter()
-        .filter(|(column, _)| !hidden.contains(&column.as_str()))
+        .filter(|(column, _)| !hidden.contains(&column.as_str()) && column.as_str() != "gave_up")
         .map(|(column, value)| (column.clone(), value.clone()))
         .chain(of_the_lap)
+        .chain(told_apart)
         .map(|(column, value)| {
             let mut words = column.split('_');
             let first = words.next().unwrap().to_owned();

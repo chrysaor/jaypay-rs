@@ -19,7 +19,7 @@ use jaypay_common::{
     metrics::Metrics,
     service_identity::{Guard, TOKEN_HEADER, guard},
 };
-use payment_service::adapter::{encryption::Aes, ledger_findings::LedgerFindings};
+use payment_service::adapter::encryption::Aes;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use std::{sync::Arc, time::Duration};
@@ -247,6 +247,14 @@ async fn exercise(ending: Ending) {
     );
     let gate =
         payment_service::staff_gate(approvals.clone(), tiers(), wallet.clone(), &metrics).unwrap();
+    let checked = payment_service::ledger_pass(
+        pay.pool().clone(),
+        wallet.clone(),
+        &metrics,
+        "payment-service-under-test".to_owned(),
+        payment_service::adapter::ledger_pass::PassTiming::default(),
+    )
+    .unwrap();
     let read =
         payment_service::read_model(&metrics, Url::parse("http://127.0.0.1:9").unwrap(), &enc)
             .unwrap();
@@ -256,7 +264,8 @@ async fn exercise(ending: Ending) {
         approvals,
         gate,
         read,
-        LedgerFindings::new(pay.pool().clone()),
+        pay.pool().clone(),
+        checked,
     ))
     .await;
     let payer = m.member_with_balance(20000).await;
