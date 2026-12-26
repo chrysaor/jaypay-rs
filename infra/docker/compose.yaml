@@ -135,7 +135,7 @@ services:
       - /var/run/postgresql:uid=70,gid=70
       - /tmp
     restart: unless-stopped
-    mem_limit: 512m
+    mem_limit: 1g
     logging: *logging
     command: ["-c", "max_connections=200", "-c", "jit=off"]
     ports:
