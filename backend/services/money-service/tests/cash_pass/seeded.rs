@@ -37,13 +37,13 @@ impl Seeded {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Flows {
+pub(super) enum Flows {
     ThatSettle,
     WithPayoutsSentBackOrHeld,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Fault {
+pub(super) enum Fault {
     AnEntryWithoutItsLine,
     ALineWithoutItsEntry,
     ALineOfAnotherAmount,
@@ -82,7 +82,7 @@ impl Fault {
     }
 }
 
-struct Played {
+pub(super) struct Played {
     seed: u64,
     days: Vec<Day>,
     late: Vec<bool>,
@@ -312,7 +312,7 @@ fn moved_as(request: &str) -> usize {
     }
 }
 
-fn made(seed: u64, days: usize, flows: Flows, fault: Option<Fault>) -> Played {
+pub(super) fn made(seed: u64, days: usize, flows: Flows, fault: Option<Fault>) -> Played {
     let named = days_after_the_start(i64::try_from(days + QUIET_DAYS).unwrap());
     let mut making = Making {
         random: Seeded(seed),
@@ -430,8 +430,11 @@ impl Played {
         }
     }
 
-    async fn ended(&self) -> Ended {
-        let (books, pass) = Books::pinned_on(&[]).await;
+    pub(super) async fn played_out(&self, timing: CashTiming) -> (Books, CashPass) {
+        let books = Books::started_on(&[]).await;
+        let pass = books.pass(timing);
+        assert_eq!(turned(&pass).await, Some(Looked::Whole { pinned: 0 }));
+        books.bank.forget_what_was_asked();
         let (mut closing, mut not_listed) = (OPENING, Vec::new());
         for (day, late) in self.days.iter().zip(&self.late) {
             books.has(day).await;
@@ -447,6 +450,11 @@ impl Played {
         for _ in 0..2 {
             turned(&pass).await;
         }
+        (books, pass)
+    }
+
+    async fn ended(&self) -> Ended {
+        let (books, _pass) = self.played_out(QUICK).await;
         let said = sqlx::query_as(
             "SELECT statement_day::text AS day, outcome, agreement FROM cash_bridge_result \
              ORDER BY statement_day, number",

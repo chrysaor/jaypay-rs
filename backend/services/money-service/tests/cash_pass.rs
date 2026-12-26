@@ -8,6 +8,8 @@ mod corrections;
 mod days;
 #[path = "cash_pass/inside.rs"]
 mod inside;
+#[path = "cash_pass/measured.rs"]
+mod measured;
 #[path = "cash_pass/pairing.rs"]
 mod pairing;
 #[path = "cash_pass/payouts.rs"]
