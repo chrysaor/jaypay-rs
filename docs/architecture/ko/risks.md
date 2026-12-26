@@ -14,7 +14,7 @@ JayPay는 실제 돈으로 운영하기에 안전하지 않습니다. 은행은 
 | 규칙을 어긴 pod의 거절이 AWS에서 아직 돌지 않았다 | 그 전까지는 digest가 없는 이미지나 root 사용자가 거기서 시작될 수 있습니다 | [#386](https://github.com/chrysaor/jaypay-rs/issues/386) |
 | payment-service와 remittance-service가 부하에서 메모리 한도에 닿는다 | 재시작합니다 | [#449](https://github.com/chrysaor/jaypay-rs/issues/449) |
 | 한 가맹점에 대한 결제가 그 잔액 행을 기다린다 | 초당 500건을 따라가지 못합니다 | [#488](https://github.com/chrysaor/jaypay-rs/issues/488) |
-| 비교 작업이 실행할 때마다 테이블 전체를 읽는다 | 원장이 커질수록 느려지고, 한 번은 outbox를 멈췄습니다 | [#457](https://github.com/chrysaor/jaypay-rs/issues/457), [#465](https://github.com/chrysaor/jaypay-rs/issues/465) |
+| 비교 작업이 실행할 때마다 테이블 전체를 읽는다 | 원장이 커질수록 느려지고, 한 번은 outbox를 멈췄습니다 | [#465](https://github.com/chrysaor/jaypay-rs/issues/465) |
 | 흐름 단계는 최선을 다해 보낼 뿐이다 | Kafka가 내려가 있는 동안 Event flow 화면에 단계가 빠집니다. 돈은 여기에 기대지 않습니다 | [#38](https://github.com/chrysaor/jaypay-rs/issues/38) |
 | 가맹점이 받을 돈보다 줄 돈이 많다 | 새 매출을 기다릴 뿐, 받아내거나 손실 처리할 조치가 없습니다 | [#425](https://github.com/chrysaor/jaypay-rs/issues/425) |
 | 지급 권한 이관은 되돌릴 수 없다 | 이관 뒤의 결함은 앞으로 고치고, 그 전 릴리스는 다시 배포하지 않습니다 | [0175](../../decisions/archive/0.21.0/0175-the-stops-of-the-payouts-are-handed-to-money-service-once-and-never-back.md) |
