@@ -874,7 +874,7 @@ tests:
               severity: warning
               service: payment-service
             exp_annotations:
-              summary: No pass over the payments and the ledger has ended as PASS or MISMATCH for 2 hours, so nobody knows whether the newer payments agree, and GET /payment/ledger-passes shows where the last passes stopped
+              summary: No pass over the payments and the ledger has ended as PASS or MISMATCH for 2 hours, so nobody knows whether the newer payments agree, GET /payment/ledger-passes shows where the last passes stopped, and GET /payment/jobs whether a staff member paused the check
       - eval_time: 33m
         alertname: PaymentsNotCheckedAgainstTheLedger
         exp_alerts: []
@@ -895,7 +895,7 @@ tests:
               severity: warning
               service: payment-service
             exp_annotations:
-              summary: No pass over the payments and the ledger has ended as PASS or MISMATCH for 2 hours, so nobody knows whether the newer payments agree, and GET /payment/ledger-passes shows where the last passes stopped
+              summary: No pass over the payments and the ledger has ended as PASS or MISMATCH for 2 hours, so nobody knows whether the newer payments agree, GET /payment/ledger-passes shows where the last passes stopped, and GET /payment/jobs whether a staff member paused the check
 
   - name: a ledger that went back is told at once, and for an hour after a pass found it where it was
     interval: 1m
@@ -1009,7 +1009,7 @@ tests:
               severity: warning
               service: wallet-service
             exp_annotations:
-              summary: No pass over the top-ups of wallet-service and the ledger has ended as PASS or MISMATCH for 2 hours, so nobody knows whether they still agree, and GET /wallet/ledger-passes shows where the last passes stopped
+              summary: No pass over the top-ups of wallet-service and the ledger has ended as PASS or MISMATCH for 2 hours, so nobody knows whether they still agree, GET /wallet/ledger-passes shows where the last passes stopped, and GET /wallet/jobs whether a staff member paused the check
       - eval_time: 33m
         alertname: WalletTopUpsNotCheckedAgainstTheLedger
         exp_alerts: []
@@ -1030,7 +1030,7 @@ tests:
               severity: warning
               service: wallet-service
             exp_annotations:
-              summary: No pass over the top-ups of wallet-service and the ledger has ended as PASS or MISMATCH for 2 hours, so nobody knows whether they still agree, and GET /wallet/ledger-passes shows where the last passes stopped
+              summary: No pass over the top-ups of wallet-service and the ledger has ended as PASS or MISMATCH for 2 hours, so nobody knows whether they still agree, GET /wallet/ledger-passes shows where the last passes stopped, and GET /wallet/jobs whether a staff member paused the check
 
   - name: no wallet-service reporting its last whole pass raises the alert after 5 minutes
     interval: 1m
@@ -1048,7 +1048,7 @@ tests:
               severity: warning
               service: wallet-service
             exp_annotations:
-              summary: No pass over the top-ups of wallet-service and the ledger has ended as PASS or MISMATCH for 2 hours, so nobody knows whether they still agree, and GET /wallet/ledger-passes shows where the last passes stopped
+              summary: No pass over the top-ups of wallet-service and the ledger has ended as PASS or MISMATCH for 2 hours, so nobody knows whether they still agree, GET /wallet/ledger-passes shows where the last passes stopped, and GET /wallet/jobs whether a staff member paused the check
 
   - name: a wallet-service that never had a pass reports 0 and raises the alert after 5 minutes
     interval: 1m
@@ -1066,7 +1066,7 @@ tests:
               severity: warning
               service: wallet-service
             exp_annotations:
-              summary: No pass over the top-ups of wallet-service and the ledger has ended as PASS or MISMATCH for 2 hours, so nobody knows whether they still agree, and GET /wallet/ledger-passes shows where the last passes stopped
+              summary: No pass over the top-ups of wallet-service and the ledger has ended as PASS or MISMATCH for 2 hours, so nobody knows whether they still agree, GET /wallet/ledger-passes shows where the last passes stopped, and GET /wallet/jobs whether a staff member paused the check
 
   - name: a top-up of wallet-service that runs too long for ten minutes raises the alert
     interval: 1m

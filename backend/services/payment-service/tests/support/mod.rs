@@ -34,8 +34,7 @@ use jaypay_common::{
 use payment_service::{
     AMOUNT_MAX, Neighbours, PaymentApprovals, Payments, Policy,
     adapter::{
-        encryption::Aes, ledger_findings::LedgerFindings, persistence::migrations,
-        reports::ReadModel,
+        encryption::Aes, ledger_pass::PassTiming, persistence::migrations, reports::ReadModel,
     },
     application::{PayoutPolicy, SweepPolicy},
     domain::{FeeRate, ReconcileEvery, RefundPolicy, webhook::WebhookPolicy},
@@ -233,6 +232,14 @@ pub fn staffed_router_reading(
         metrics,
         Duration::from_secs(7 * 24 * 60 * 60),
     );
+    let checked = payment_service::ledger_pass(
+        pool.clone(),
+        money.clone(),
+        metrics,
+        "payment-service-under-test".to_owned(),
+        PassTiming::default(),
+    )
+    .unwrap();
     let gate =
         payment_service::staff_gate(approvals.clone(), owner_tiers(), money, metrics).unwrap();
     (
@@ -242,7 +249,8 @@ pub fn staffed_router_reading(
             approvals.clone(),
             gate,
             read_model,
-            LedgerFindings::new(pool),
+            pool,
+            checked,
         ),
         approvals,
     )

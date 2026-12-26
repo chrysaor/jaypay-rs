@@ -4,7 +4,11 @@ use sqlx::{FromRow, PgConnection, PgPool};
 use time::OffsetDateTime;
 
 use super::{Job, held};
-use crate::{instant::rounded_to_micros, staff::StaffReason};
+use crate::{
+    instant::rounded_to_micros,
+    paging::{Listed, Page},
+    staff::StaffReason,
+};
 
 pub const LONGEST_PAUSE: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 
@@ -21,7 +25,7 @@ const SAID_BEFORE: &str = concat!(
     " FROM scheduled_job_change WHERE job_name = $1 AND request_key = $2"
 );
 
-const ASKED_TO_RUN: &str = concat!(
+const CHANGED: &str = concat!(
     "SELECT ",
     change!(),
     " FROM scheduled_job_change WHERE change_id = $1"
@@ -90,6 +94,31 @@ pub enum Refused {
 }
 
 type Answer = Result<Change, Refused>;
+
+pub(super) async fn changed(reader: &mut PgConnection, change: i64) -> Result<Change, sqlx::Error> {
+    sqlx::query_as(CHANGED).bind(change).fetch_one(reader).await
+}
+
+const CHANGES: &str = concat!(
+    "SELECT ",
+    change!(),
+    " FROM scheduled_job_change WHERE job_name = $1 AND ($2::bigint IS NULL OR change_id < $2) \
+     ORDER BY change_id DESC LIMIT $3"
+);
+
+pub async fn changes(
+    pool: &PgPool,
+    job_name: &str,
+    page: &Page,
+) -> Result<Listed<Change>, sqlx::Error> {
+    let found: Vec<Change> = sqlx::query_as(CHANGES)
+        .bind(job_name)
+        .bind(page.before)
+        .bind(page.one_more())
+        .fetch_all(pool)
+        .await?;
+    Ok(page.cut(found, |change| change.change_id))
+}
 
 struct Request<'a> {
     job_name: &'a str,
@@ -231,11 +260,7 @@ pub async fn run_now<J: Job>(
         return Ok(Err(Refused::Running));
     }
     if let Some(waiting) = held.run_asked_by_change {
-        let waiting = sqlx::query_as(ASKED_TO_RUN)
-            .bind(waiting)
-            .fetch_one(&mut *transaction)
-            .await?;
-        return Ok(Ok(waiting));
+        return Ok(Ok(changed(&mut transaction, waiting).await?));
     }
     let change = request.record(&mut transaction, None).await?;
     sqlx::query(RUN_ASKED)
