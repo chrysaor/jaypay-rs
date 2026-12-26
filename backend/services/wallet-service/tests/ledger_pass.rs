@@ -129,7 +129,7 @@ async fn a_pass_asks_the_ledger_as_often_beside_two_thousand_old_top_ups_as_besi
 }
 
 #[tokio::test]
-async fn a_pass_does_not_start_before_the_time_between_two_passes_is_over() {
+async fn a_pass_does_not_start_twice_in_a_slot_of_its_schedule_and_starts_in_the_next() {
     let stack = Stack::start().await;
     let hourly = stack.timed("a", PassTiming::default());
 
