@@ -296,6 +296,9 @@ const START: &str = "INSERT INTO top_up_ledger_pass (started_at, moved_at, start
 const ASK_TO_STOP: &str = "UPDATE top_up_ledger_pass SET stop_asked_by_change = $1 \
      WHERE ended_at IS NULL AND stop_asked_by_change IS NULL";
 
+const STOP_ASKED: &str =
+    "SELECT stop_asked_by_change IS NOT NULL FROM top_up_ledger_pass WHERE pass_id = $1";
+
 const MOVE: &str = concat!(
     "WITH moved AS (UPDATE top_up_ledger_pass SET leased_until = now() + make_interval(secs => $3), \
      moved_at = now(), own_moved_at = now(), phase = $4, asks_failed = $5, \
@@ -965,6 +968,13 @@ impl LedgerPass {
             };
             return self.commit(&Moving::to(&next), &none, &[]).await;
         };
+        let stop_asked: bool = sqlx::query_scalar(STOP_ASKED)
+            .bind(pass.pass_id)
+            .fetch_one(&self.pool)
+            .await?;
+        if stop_asked {
+            return self.end(pass).await;
+        }
         let unknown = Uuid::new_v4().to_string();
         let alive = match self.ledger.records(std::slice::from_ref(&unknown)).await {
             Ok(answer)
