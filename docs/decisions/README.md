@@ -8,6 +8,7 @@ Unreleased decisions stay here until their release ships. The release column nam
 
 | # | Decision | Release | Status | Evidence |
 | --- | --- | --- | --- | --- |
+| [0265](0265-the-old-remittances-are-read-again-in-a-lap-and-what-it-finds-is-listed.md) | The old remittances are read again in a lap, and what it finds is listed | 0.23.0 (unreleased) | accepted | [#899](https://github.com/chrysaor/jaypay-rs/issues/899) |
 | [0263](0263-a-finding-of-a-remittance-is-accepted-as-it-is-shown-and-an-entry-alone-only-after-the-ledger-was-asked.md) | A finding of a remittance is accepted as it is shown, and an entry alone only after the ledger was asked | 0.23.0 (unreleased) | accepted | [#899](https://github.com/chrysaor/jaypay-rs/issues/899) |
 | [0262](0262-a-pass-over-the-remittances-walks-the-new-entries-compares-the-listed-remittances-and-looks-again-at-those-that-moved.md) | A pass over the remittances walks the new entries, compares the listed remittances and looks again at those that moved | 0.23.0 (unreleased) | accepted | [#899](https://github.com/chrysaor/jaypay-rs/issues/899) |
 | [0261](0261-replay-a-stable-dev-payment-window.md) | Replay a stable Dev payment window | 0.23.0 (unreleased) | accepted | [#788](https://github.com/chrysaor/jaypay-rs/issues/788) |

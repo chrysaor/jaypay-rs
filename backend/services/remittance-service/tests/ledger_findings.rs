@@ -12,7 +12,7 @@ use reqwest::StatusCode;
 use serde_json::{Value, json};
 use support::{
     Remittance,
-    passes::{ALONE, AMOUNT, AT_ONCE, Sent, Stack, Worker, credit_of, debit_of},
+    passes::{ALONE, AMOUNT, AT_ONCE, READS_AGAIN, Sent, Stack, Worker, credit_of, debit_of},
     serve,
 };
 use tokio::{task::JoinHandle, time::sleep};
@@ -771,6 +771,69 @@ async fn the_actions_on_a_finding_are_listed_newest_first_by_page_and_an_unknown
         StatusCode::NOT_FOUND,
         "FINDING_NOT_FOUND",
     );
+}
+
+#[tokio::test]
+async fn a_pass_is_listed_with_the_lap_it_read_as_the_lap_is_now() {
+    let desk = Desk::start().await;
+    desk.stack.at_rest_long_ago(3, 450).await;
+    assert_eq!(desk.ended().await["result"], "PASS");
+    let reading = desk.stack.timed("b", READS_AGAIN);
+    let mut pass = desk.stack.reads_the_lap(&reading).await;
+
+    let listed = desk.get("/remittance/ledger-passes").await;
+    let [open, without] = listed["passes"].as_array().unwrap().as_slice() else {
+        panic!("{listed}");
+    };
+    assert_eq!(without["lap"], Value::Null);
+    assert_eq!(without["lapReadSince"], Value::Null);
+    assert!(
+        open["lapReadSince"].as_str().unwrap().ends_with('Z'),
+        "{open}"
+    );
+    assert!(open.get("lapId").is_none());
+    let lap = &open["lap"];
+    assert_eq!(
+        json!([
+            lap["lapId"],
+            lap["remittancesRead"],
+            lap["afterTheLedgerWentBack"],
+            lap["endedAt"],
+            lap["heldBy"],
+            lap["givenUpBy"]
+        ]),
+        json!([1, 0, false, null, null, null]),
+        "{lap}"
+    );
+    for at in ["startedAt", "movedAt"] {
+        assert!(lap[at].as_str().unwrap().ends_with('Z'), "{lap}");
+    }
+    assert_eq!(lap.as_object().unwrap().len(), 8);
+
+    pass = support::passes::moved(reading.step(&pass).await.unwrap());
+    let part = desk.get("/remittance/ledger-passes").await["passes"][0]["lap"].clone();
+    assert_eq!(
+        json!([part["remittancesRead"], part["endedAt"]]),
+        json!([200, null])
+    );
+    desk.stack.money.reads.by_id_fail(true);
+    desk.stack.finished(&reading, pass).await;
+    let held = desk.get("/remittance/ledger-passes").await["passes"][0].clone();
+    assert_eq!(held["phase"], "ENDED");
+    assert_eq!(held["lap"]["remittancesRead"], 200);
+    assert_eq!(held["lap"]["endedAt"], Value::Null);
+    assert!(held["lap"]["heldBy"].is_string(), "{held}");
+
+    desk.stack.money.reads.by_id_fail(false);
+    desk.stack.ended(&reading).await;
+    let passes = desk.get("/remittance/ledger-passes").await["passes"].clone();
+    for pass in [&passes[0], &passes[1]] {
+        assert_eq!(pass["lap"]["lapId"], 1);
+        assert_eq!(pass["lap"]["remittancesRead"], 450);
+        assert_eq!(pass["lap"]["heldBy"], Value::Null);
+        assert!(pass["lap"]["endedAt"].is_string(), "{pass}");
+    }
+    assert_eq!(passes[2]["lap"], Value::Null);
 }
 
 #[tokio::test]

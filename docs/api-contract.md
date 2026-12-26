@@ -7315,6 +7315,8 @@ Response body: `object`
 
 `startedBy` says whether the timer or a staff member started the pass, `TIMER` or `STAFF`, and `askedByChange` names the request to run, a change of [`GET /remittance/jobs/{name}/changes`](#get-remittancejobsnamechanges). `entriesFrom` is the place the walk started from and `entriesUntil` the bound the ledger told, both transaction ids as text and null until the walk has them. `walked` says that the walk reached that bound and moved the place. `entriesNotAsked` is how many open `ENTRY_WITHOUT_A_REMITTANCE` the pass did not ask the ledger about. `stopAskedByChange` names the pause that asked the pass to stop, also while it still runs, and `stopped` is true once such a pass ended `INCOMPLETE`. `ledgerWentBack` says that the ledger answered from an earlier state than before. `asksFailed` counts the questions in a row the ledger did not answer, and `leasedBy` and `leasedUntil` name the instance that works on the pass now. `entriesWalked` counts the entries the walk read, `entriesOfRemittances` those that name a remittance, and `remittancesRead` the listed remittances the pass compared, which is `matched`, `inProgress`, `differing` and `notCompared` together.
 
+`lap` is the lap over the old remittances the pass read from at its end, as the lap is now and not as that pass left it, and null on a pass that read none. `lapReadSince` is when the pass began to read it. `lap.remittancesRead` counts what every pass read of it, and `remittancesRead` of the pass counts what this pass read of it too. `lap.endedAt` without `lap.givenUpBy` says that the lap read every remittance there was when it began. `lap.givenUpBy` says why a lap ended before that, which is that the ledger went back. `lap.heldBy` is the answer of the ledger that kept the last step from moving the lap. `lap.afterTheLedgerWentBack` marks a lap that began when the pass gave its place up.
+
 `listed` is the list of the remittances that wait to be compared as it is now, whatever page of the passes is asked for: `remittances` is how many rows `remittance_ledger_to_compare` holds and `oldestListedAt` when the oldest of them was listed, null for an empty list.
 
 Query parameters:
@@ -7346,6 +7348,16 @@ Response body: `object`
 | `passes[].entriesWalked` | `int64` |
 | `passes[].findings` | `int64` |
 | `passes[].inProgress` | `int64` |
+| `passes[].lap` | `object` |
+| `passes[].lap.afterTheLedgerWentBack` | `boolean` |
+| `passes[].lap.endedAt` | `instant` |
+| `passes[].lap.givenUpBy` | `string` |
+| `passes[].lap.heldBy` | `string` |
+| `passes[].lap.lapId` | `int64` |
+| `passes[].lap.movedAt` | `instant` |
+| `passes[].lap.remittancesRead` | `int64` |
+| `passes[].lap.startedAt` | `instant` |
+| `passes[].lapReadSince` | `instant` |
 | `passes[].leasedBy` | `string` |
 | `passes[].leasedUntil` | `instant` |
 | `passes[].ledgerWentBack` | `boolean` |

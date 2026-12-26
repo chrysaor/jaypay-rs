@@ -18,6 +18,12 @@ pub const AT_ONCE: PassTiming = PassTiming {
     start_after: Duration::ZERO,
     leased_for: Duration::from_secs(300),
     ledger_waited_for_at_most: Duration::from_secs(1800),
+    reads_again_for: Duration::ZERO,
+    reads_again_until_it_is: Duration::from_secs(3300),
+};
+pub const READS_AGAIN: PassTiming = PassTiming {
+    reads_again_for: Duration::from_secs(20 * 60),
+    ..AT_ONCE
 };
 pub const ALONE: &str = "ENTRY_WITHOUT_A_REMITTANCE";
 
@@ -273,6 +279,64 @@ impl Stack {
         .execute(&self.pool)
         .await
         .unwrap();
+    }
+
+    pub async fn at_rest_long_ago(&self, batch: u32, many: usize) -> Vec<Uuid> {
+        let ids: Vec<Uuid> = (0..many).map(|place| ordered(batch, place)).collect();
+        sqlx::query(
+            "INSERT INTO remittance (remittance_id, request_id, from_membership_id, remittance_type, \
+             to_membership_id, amount, remittance_status, requested_at, updated_at) \
+             SELECT id, id::text, 1, 'MEMBER', 2, $2, 'FAILED', now(), now() FROM unnest($1::uuid[]) id",
+        )
+        .bind(&ids)
+        .bind(AMOUNT)
+        .execute(&self.pool)
+        .await
+        .unwrap();
+        ids
+    }
+
+    pub async fn lap(&self) -> Value {
+        sqlx::query_scalar(
+            "SELECT to_jsonb(lap) - 'started_at' - 'moved_at' FROM remittance_ledger_lap lap ORDER BY lap_id DESC LIMIT 1",
+        )
+        .fetch_one(&self.pool)
+        .await
+        .unwrap()
+    }
+
+    pub async fn laps(&self) -> i64 {
+        sqlx::query_scalar("SELECT count(*) FROM remittance_ledger_lap")
+            .fetch_one(&self.pool)
+            .await
+            .unwrap()
+    }
+
+    pub async fn reads_the_lap(&self, worker: &Worker) -> Pass {
+        let mut pass = worker.leased().await.unwrap().unwrap();
+        while self.pass().await["lap_id"].is_null() {
+            pass = moved(worker.step(&pass).await.unwrap());
+        }
+        pass
+    }
+
+    pub async fn the_pass_has_read_the_lap_for(&self, minutes: i32) {
+        self.back_by("lap_read_since", minutes).await;
+    }
+
+    pub async fn the_pass_started(&self, minutes_ago: i32) {
+        self.back_by("started_at", minutes_ago).await;
+    }
+
+    async fn back_by(&self, column: &str, minutes: i32) {
+        let moved = sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE remittance_ledger_pass SET {column} = now() - make_interval(mins => $1) WHERE ended_at IS NULL"
+        )))
+        .bind(minutes)
+        .execute(&self.pool)
+        .await
+        .unwrap();
+        assert_eq!(moved.rows_affected(), 1);
     }
 
     pub async fn requested(&self) -> Uuid {
