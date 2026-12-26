@@ -659,6 +659,13 @@ impl PaymentRefund {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PayoutEntryOf<'a> {
+    Payment(&'a str),
+    SecondTransfer(&'a str),
+    NoPayment,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Entry {
     key: String,
@@ -979,6 +986,32 @@ impl Entry {
             .strip_prefix(DEBIT_OF_A_PAYMENT_PREFIX)?
             .strip_suffix(DEBIT_OF_A_PAYMENT_SUFFIX)
             .filter(|payment_id| canonical_number(payment_id))
+    }
+
+    pub fn named_as_of_a_payout(entry_key: &str) -> Option<PayoutEntryOf<'_>> {
+        if let Some(transfer) = entry_key.strip_prefix(RECOVERED_PREFIX) {
+            return Some(PayoutEntryOf::SecondTransfer(transfer));
+        }
+        let (step, of_the_payout) = [CONFIRMED_PREFIX, RETURNED_PREFIX, ""]
+            .into_iter()
+            .find_map(|step| {
+                let of_the_payout = entry_key.strip_prefix(step)?.strip_prefix(PAYOUT_PREFIX)?;
+                Some((step, of_the_payout))
+            })?;
+        let payment_id = match of_the_payout.split_once(PAID_AGAIN_BY) {
+            Some((payment_id, transfer))
+                if step == CONFIRMED_PREFIX && well_formed_request_id(transfer) =>
+            {
+                payment_id
+            }
+            Some(_) => return Some(PayoutEntryOf::NoPayment),
+            None => of_the_payout,
+        };
+        Some(if canonical_number(payment_id) {
+            PayoutEntryOf::Payment(payment_id)
+        } else {
+            PayoutEntryOf::NoPayment
+        })
     }
 
     pub fn payment_of_the_payout(entry_key: &str) -> Option<&str> {
@@ -2687,6 +2720,63 @@ pub struct KeptRun {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_key_the_ledger_gives_an_entry_of_a_payout_names_its_payment() {
+        let payout = Entry::payout("71", "9", 300, 10);
+        let confirmed = payout.confirmed_by_the_bank().unwrap();
+        let returned = confirmed.reversed_as(&Entry::returned_payout_key("71"));
+        let again = Entry::paid_twice("71", "settlement-71_2", 290);
+        for entry in [&payout, &confirmed, &returned, &again] {
+            assert_eq!(
+                Entry::named_as_of_a_payout(entry.key()),
+                Some(PayoutEntryOf::Payment("71")),
+                "{}",
+                entry.key()
+            );
+        }
+        assert_eq!(
+            Entry::named_as_of_a_payout(Entry::recovered("settlement-71_2", 290).key()),
+            Some(PayoutEntryOf::SecondTransfer("settlement-71_2"))
+        );
+        assert_eq!(
+            Entry::named_as_of_a_payout("payout:-5"),
+            Some(PayoutEntryOf::Payment("-5"))
+        );
+    }
+
+    #[test]
+    fn a_key_that_begins_as_one_of_a_payout_and_names_no_payment_is_not_left_out() {
+        for key in [
+            "payout:",
+            "payout:007",
+            "payout:seven",
+            "payout:71:again:settlement-71",
+            "confirmed:payout:",
+            "confirmed:payout:71:again:",
+            "confirmed:payout:71:again:two words",
+            "confirmed:payout:x:again:settlement-71",
+            "returned:payout:71:again:settlement-71",
+            "returned:payout:71 ",
+        ] {
+            assert_eq!(
+                Entry::named_as_of_a_payout(key),
+                Some(PayoutEntryOf::NoPayment),
+                "{key}"
+            );
+        }
+        for key in [
+            "payment-71-decrease",
+            "refund:71:1",
+            "xpayout:71",
+            "confirmed:remittance-71-decrease",
+            "not-paid:settlement-71",
+            "returned:71",
+            "opening:payment:71",
+        ] {
+            assert_eq!(Entry::named_as_of_a_payout(key), None, "{key}");
+        }
+    }
 
     fn payable_of(owner: &str, booked: i64, reserved: i64) -> BalanceRow {
         BalanceRow {

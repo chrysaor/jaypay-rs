@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use jaypay_common::metrics::Metrics;
+use money_service::domain::Entry;
 use payment_service::{
     adapter::ledger_pass::{LedgerPass, Pass, PassTiming, Phase, Stepped},
     domain::debit_request_id,
@@ -253,6 +254,36 @@ impl Stack {
             .await
             .unwrap();
         }
+    }
+
+    pub async fn journals(&self, entry: &Entry) {
+        let mut together = self.beside.money.pool().begin().await.unwrap();
+        sqlx::query("INSERT INTO ledger_entry (entry_key, recorded_at) VALUES ($1, now())")
+            .bind(entry.key())
+            .execute(&mut *together)
+            .await
+            .unwrap();
+        for line in entry.lines() {
+            sqlx::query(
+                "INSERT INTO ledger_line (entry_key, account_type, account_owner, amount) \
+                 VALUES ($1, $2, $3, $4)",
+            )
+            .bind(entry.key())
+            .bind(line.account.kind.name())
+            .bind(&line.account.owner)
+            .bind(line.amount)
+            .execute(&mut *together)
+            .await
+            .unwrap();
+        }
+        together.commit().await.unwrap();
+    }
+
+    pub async fn waiting_for_their_payout(&self) -> Vec<i64> {
+        sqlx::query_scalar("SELECT payment_id FROM payment_ledger_late_payout ORDER BY payment_id")
+            .fetch_all(self.pool())
+            .await
+            .unwrap()
     }
 
     pub async fn is_taken_out_of_the_journal(&self, key: &str) {
