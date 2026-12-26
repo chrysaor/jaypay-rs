@@ -73,11 +73,11 @@ The check writes only its own tables and the list. The gauges are read by a work
 
 A fault of the engine is mended in three places.
 
-A remittance that agreed and rests is not read again until the lap that reads the old ones exists. An entry posted under its id later brings it back through the walk. An entry of it that is changed or lost later is not seen.
+A remittance that agreed and rests is not read again by the pass over the list. An entry posted under its id later brings it back through the walk. An entry of it that is changed or lost later was not seen until the lap of [0265](0265-the-old-remittances-are-read-again-in-a-lap-and-what-it-finds-is-listed.md) read the old ones again, and is seen now when that lap comes to it.
 
 A remittance that changes between the read of the deleting statement and its commit leaves the list as it was judged. No rule misses such a change today. The bank can still answer that it paid for a remittance whose refund was closed or was made by another request, and a person can acknowledge that, but the rules for these two read neither. A remittance refunded ahead of the bank, for which they do read both, rests only after the ledger took the answer of the bank and, when the bank had paid, after the acknowledgement.
 
-A remittance stored by 0.22.0 before the first pass and without a new entry since is not on the list, and the pass does not see it.
+A remittance stored by 0.22.0 before the first pass and without a new entry since is not on the list, and the pass over the list does not see it. The lap of [0265](0265-the-old-remittances-are-read-again-in-a-lap-and-what-it-finds-is-listed.md) reads it.
 
 A pass has no common cutoff. A remittance is compared with what the ledger answers at that step.
 
@@ -87,11 +87,11 @@ The start moved from an hour after the pass before to a slot of the clock, with 
 
 ## When to decide again
 
-When the lap over the old remittances is built: it writes findings for remittances that are not on the list, and a pass compares only the list. When the three engines have the same phases. When a pass over the list takes longer than the hour between two passes.
+The lap over the old remittances was built with [0265](0265-the-old-remittances-are-read-again-in-a-lap-and-what-it-finds-is-listed.md), which lists what the lap finds, so an open finding of a remittance is still on the list. When the lap reads the old entries of the journal too. When the three engines have the same phases. When a pass over the list takes longer than the hour between two passes.
 
 ## Links
 
 - [#899](https://github.com/chrysaor/jaypay-rs/issues/899)
-- [0259](0259-a-remittance-is-judged-against-the-entries-its-state-asks-for-and-stays-listed-until-both-rest.md), [0260](0260-a-scheduled-job-starts-once-in-a-slot-and-a-pause-ends-its-open-run-incomplete.md), [0257](0257-a-pass-over-the-top-ups-reads-the-new-entries-the-listed-top-ups-and-the-open-findings.md)
+- [0265](0265-the-old-remittances-are-read-again-in-a-lap-and-what-it-finds-is-listed.md), [0259](0259-a-remittance-is-judged-against-the-entries-its-state-asks-for-and-stays-listed-until-both-rest.md), [0260](0260-a-scheduled-job-starts-once-in-a-slot-and-a-pause-ends-its-open-run-incomplete.md), [0257](0257-a-pass-over-the-top-ups-reads-the-new-entries-the-listed-top-ups-and-the-open-findings.md)
 - [States](../flow-states.md#check-of-the-remittances-of-remittance-service-against-the-ledger)
 - [Limits](../limitations.md#remittance-service)

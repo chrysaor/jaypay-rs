@@ -2,7 +2,7 @@ use sqlx::FromRow;
 use tracing::{info, warn};
 use uuid::Uuid;
 
-use super::{Evidence, LedgerPass, Moving, Pass, Stepped};
+use super::{Evidence, LedgerPass, Moving, Pass, Stepped, told_as_ended};
 use crate::adapter::remittance_reads::read_by_the_lap;
 
 pub(super) const GIVEN_UP_AS_THE_LEDGER_WENT_BACK: &str =
@@ -36,7 +36,7 @@ pub(super) struct LapMoved {
 }
 
 impl Lap {
-    pub(super) fn past(self, last: Uuid) -> LapMoved {
+    fn past(self, last: Uuid) -> LapMoved {
         LapMoved {
             from: self,
             to: Some(last),
@@ -45,7 +45,7 @@ impl Lap {
         }
     }
 
-    pub(super) fn past_the_last(self) -> LapMoved {
+    fn past_the_last(self) -> LapMoved {
         LapMoved {
             to: self.remittances_until,
             from: self,
@@ -129,25 +129,17 @@ impl LedgerPass {
         if read.reads_no_more {
             return self.end(pass).await;
         }
-        let lap_id = read.lap.lap_id;
-        let stepped = if read.remittances.is_empty() {
-            self.lap_moves(pass, &read.lap.past_the_last()).await?
-        } else {
-            let lap = match read.remittances.last() {
-                Some((last, _)) if read.remittances.len() == size => read.lap.past(*last),
-                _ => read.lap.past_the_last(),
-            };
-            self.compare(pass, read.remittances, Some(lap)).await?
-        };
-        if let Stepped::Moved(moved) = &stepped
-            && moved.lap_ended
-        {
-            info!(
-                pass_id = pass.pass_id,
-                lap_id, "A lap over the old remittances ended"
-            );
+        match read.remittances.last() {
+            None => self.lap_moves(pass, &read.lap.past_the_last()).await,
+            Some((last, _)) => {
+                let lap = if read.remittances.len() == size {
+                    read.lap.past(*last)
+                } else {
+                    read.lap.past_the_last()
+                };
+                self.compare(pass, read.remittances, Some(lap)).await
+            }
         }
-        Ok(stepped)
     }
 
     async fn lap_moves(&self, pass: &Pass, lap: &LapMoved) -> Result<Stepped, sqlx::Error> {
@@ -169,16 +161,27 @@ impl LedgerPass {
         why: String,
     ) -> Result<Stepped, sqlx::Error> {
         let lap_id = lap.lap_id;
-        let held = match self.lap_moves(pass, &lap.held_by(why.clone())).await? {
-            Stepped::Moved(held) => held,
-            other => return Ok(other),
+        let held = lap.held_by(why.clone());
+        let next = Pass {
+            asks_failed: 0,
+            ..pass.clone()
         };
+        let moving = Moving {
+            lap: Some(&held),
+            ..Moving::to(&next)
+        };
+        let mut transaction = self.pool.begin().await?;
+        if self.moved(&mut transaction, &moving).await?.is_none() {
+            return Ok(Stepped::Lost);
+        }
+        let ended = Self::ended(&mut transaction, pass).await?;
+        transaction.commit().await?;
         warn!(
             pass_id = pass.pass_id,
             lap_id,
             why,
             "The lap over the old remittances stays where it is, and the next pass reads from the same place"
         );
-        self.end(&held).await
+        Ok(told_as_ended(ended))
     }
 }

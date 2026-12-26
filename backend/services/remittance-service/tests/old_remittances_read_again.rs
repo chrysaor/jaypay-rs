@@ -633,6 +633,89 @@ async fn a_ledger_that_refuses_every_walk_gives_one_lap_up_and_the_next_passes_g
 }
 
 #[tokio::test]
+async fn a_step_of_the_lap_that_cannot_move_the_lap_counts_and_keeps_nothing_and_the_step_after_counts_each_remittance_once()
+ {
+    let stack = Stack::start().await;
+    let reading = stack.timed("a", READS_AGAIN);
+    let old = stack.agreed_long_ago(&[SMALL, LARGE]).await;
+    stack
+        .swaps(
+            &debit_of(&old[0].id.to_string()),
+            &debit_of(&old[1].id.to_string()),
+            Swapped::Amounts,
+        )
+        .await;
+    let pass = stack.reads_the_lap(&reading).await;
+    let (before, lap) = (stack.pass().await, stack.lap().await);
+    sqlx::raw_sql(
+        "ALTER TABLE remittance_ledger_lap ADD CONSTRAINT no_lap_moves CHECK (remittances_read = 0) NOT VALID",
+    )
+    .execute(&stack.pool)
+    .await
+    .unwrap();
+
+    let failed = reading.step(&pass).await;
+
+    assert!(failed.is_err(), "{failed:?}");
+    let open = stack.pass().await;
+    assert_eq!(counts(&open), [0; 5]);
+    assert_eq!(open["moved_at"], before["moved_at"]);
+    assert_eq!(stack.lap().await, lap);
+    assert_eq!(stack.kept().await, []);
+    assert_eq!(stack.listed().await, NONE);
+    sqlx::raw_sql("ALTER TABLE remittance_ledger_lap DROP CONSTRAINT no_lap_moves")
+        .execute(&stack.pool)
+        .await
+        .unwrap();
+    let ended = stack.finished(&reading, pass).await;
+    assert_eq!(ended["result"], "MISMATCH", "{ended}");
+    assert_eq!(counts(&ended), [2, 0, 0, 2, 0]);
+    assert_eq!(stack.lap().await["remittances_read"], 2);
+    assert_eq!(stack.kept().await.len(), 2);
+}
+
+#[tokio::test]
+async fn a_lap_is_held_only_in_the_transaction_that_ends_its_pass() {
+    let stack = Stack::start().await;
+    let reading = stack.timed("a", READS_AGAIN);
+    stack.at_rest_long_ago(3, 450).await;
+    let mut pass = stack.reads_the_lap(&reading).await;
+    pass = moved(reading.step(&pass).await.unwrap());
+    stack.money.reads.by_id_fail(true);
+    sqlx::raw_sql(
+        "ALTER TABLE remittance_ledger_pass ADD CONSTRAINT no_pass_ends CHECK (ended_at IS NULL) NOT VALID",
+    )
+    .execute(&stack.pool)
+    .await
+    .unwrap();
+
+    let failed = loop {
+        match reading.step(&pass).await {
+            Ok(Stepped::Moved(next)) => pass = next,
+            other => break other,
+        }
+    };
+
+    assert!(failed.is_err(), "{failed:?}");
+    let open = stack.pass().await;
+    assert_eq!(open["ended_at"], Value::Null);
+    assert_eq!(counts(&open), [AT_ONCE, AT_ONCE, 0, 0, 0]);
+    let lap = stack.lap().await;
+    assert_eq!(lap["held_by"], Value::Null);
+    assert_eq!(lap["remittances_read"], AT_ONCE);
+    sqlx::raw_sql("ALTER TABLE remittance_ledger_pass DROP CONSTRAINT no_pass_ends")
+        .execute(&stack.pool)
+        .await
+        .unwrap();
+    let ended = stack.finished(&reading, pass).await;
+    assert_eq!(ended["result"], "PASS", "{ended}");
+    assert_eq!(counts(&ended), [AT_ONCE, AT_ONCE, 0, 0, 0]);
+    let held = stack.lap().await;
+    assert!(held["held_by"].is_string(), "{held}");
+    assert_eq!(held["remittances_read"], AT_ONCE);
+}
+
+#[tokio::test]
 async fn the_table_of_the_laps_refuses_a_second_open_lap_and_a_lap_that_ends_without_having_read_its_range()
  {
     let stack = Stack::start().await;

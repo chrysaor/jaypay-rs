@@ -121,7 +121,14 @@ pub struct Pass {
     looked_until: Option<Uuid>,
     asks_failed: i16,
     ledger_went_back: bool,
+    lap_id: Option<i64>,
     stop_asked: bool,
+}
+
+impl Pass {
+    fn looks_again_at_what_it_left(&self) -> bool {
+        self.phase == Phase::LookingAgain && self.lap_id.is_none()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, FromRow)]
@@ -250,6 +257,7 @@ struct Moving<'a> {
     settled: &'a [(Uuid, Value)],
     gone: &'a [Uuid],
     listed: &'a [Uuid],
+    lap: Option<&'a LapMoved>,
 }
 
 impl<'a> Moving<'a> {
@@ -264,6 +272,7 @@ impl<'a> Moving<'a> {
             settled: &[],
             gone: &[],
             listed: &[],
+            lap: None,
         }
     }
 }
@@ -271,10 +280,15 @@ impl<'a> Moving<'a> {
 macro_rules! leased {
     () => {
         "pass_id, phase, lease_id, entries_from, entries_until, entries_after, walked, entries_asked_after, \
-         looked_after, looked_until, asks_failed, ledger_went_back, \
+         looked_after, looked_until, asks_failed, ledger_went_back, lap_id, \
          stop_asked_by_change IS NOT NULL AS stop_asked"
     };
 }
+
+mod lap;
+
+pub use lap::Lap;
+use lap::{BEGIN, GIVEN_UP_AS_THE_LEDGER_WENT_BACK, LapMoved};
 
 const LEASE: &str = concat!(
     "UPDATE remittance_ledger_pass SET lease_id = $1, leased_by = $2, leased_until = now() + make_interval(secs => $3) \
@@ -330,8 +344,14 @@ const MOVE: &str = concat!(
      listed AS (INSERT INTO remittance_ledger_to_compare (remittance_id) \
          SELECT remittance_id FROM remittance \
          WHERE remittance_id = ANY($26) AND EXISTS (SELECT 1 FROM moved) \
-         ON CONFLICT (remittance_id) DO NOTHING) \
-     SELECT * FROM moved"
+         ON CONFLICT (remittance_id) DO NOTHING), \
+     lap_moved AS (UPDATE remittance_ledger_lap SET remittances_read_to = $29::uuid, \
+         remittances_read = remittances_read + $18, held_by = left($30::text, 4000), \
+         moved_at = CASE WHEN $30::text IS NULL THEN now() ELSE moved_at END, \
+         ended_at = CASE WHEN $31 THEN now() END \
+         WHERE lap_id = $27 AND remittances_read_to IS NOT DISTINCT FROM $28::uuid \
+         AND ended_at IS NULL AND EXISTS (SELECT 1 FROM moved) RETURNING lap_id) \
+     SELECT * FROM moved WHERE $27::bigint IS NULL OR EXISTS (SELECT 1 FROM lap_moved)"
 );
 
 const END: &str = "UPDATE remittance_ledger_pass pass SET phase = 'ENDED', ended_at = now(), \
@@ -357,8 +377,11 @@ const PLACE: &str = "SELECT walk_from, ledger_incarnation FROM remittance_ledger
 const PLACE_MOVED: &str = "UPDATE remittance_ledger_place SET walk_from = $1, ledger_incarnation = $2, moved_at = now() \
      WHERE walk_from IS NOT DISTINCT FROM $3";
 
-const PLACE_GIVEN_UP: &str = "UPDATE remittance_ledger_place \
-     SET walk_from = NULL, ledger_incarnation = NULL, moved_at = now() WHERE walk_from IS NOT NULL";
+const PLACE_GIVEN_UP: &str = "WITH given_up AS (UPDATE remittance_ledger_place \
+         SET walk_from = NULL, ledger_incarnation = NULL, moved_at = now() WHERE walk_from IS NOT NULL RETURNING only_row), \
+     lap_given_up AS (UPDATE remittance_ledger_lap SET ended_at = now(), given_up_by = $1, held_by = NULL \
+         WHERE ended_at IS NULL AND EXISTS (SELECT 1 FROM given_up)) \
+     SELECT count(*) FROM given_up";
 
 const SEEN: &str = "INSERT INTO remittance_ledger_finding (named_id, kind, first_pass_id, last_pass_id, remittance_service, ledger) \
      SELECT found.named_id, found.kind, $1, $1, found.remittance_service, found.ledger \
@@ -472,6 +495,11 @@ impl LedgerPass {
             .bind(as_read)
             .bind(moving.gone)
             .bind(moving.listed)
+            .bind(moving.lap.map(|lap| lap.from.lap_id))
+            .bind(moving.lap.and_then(|lap| lap.from.remittances_read_to))
+            .bind(moving.lap.and_then(|lap| lap.to))
+            .bind(moving.lap.and_then(|lap| lap.held_by.as_deref()))
+            .bind(moving.lap.is_some_and(|lap| lap.ends))
             .fetch_optional(&mut **transaction)
             .await
     }
@@ -530,6 +558,13 @@ impl LedgerPass {
         }
         transaction.commit().await?;
         log(pass_id, &kept);
+        if let Some(lap) = moving.lap.filter(|lap| lap.ends) {
+            info!(
+                pass_id,
+                lap_id = lap.from.lap_id,
+                "A lap over the old remittances ended"
+            );
+        }
         Ok(Stepped::Moved(moved))
     }
 
@@ -550,11 +585,12 @@ impl LedgerPass {
                     return self.next_phase(pass).await;
                 };
                 let due = read_due(&self.pool, pass.looked_after, until, size).await?;
-                self.compare(pass, due).await
+                self.compare(pass, due, None).await
             }
+            (Phase::LookingAgain, _) if pass.lap_id.is_some() => self.read_again(pass, size).await,
             (Phase::LookingAgain, _) => {
                 let left = read_left(&self.pool, pass.pass_id, pass.looked_after, size).await?;
-                self.compare(pass, left).await
+                self.compare(pass, left, None).await
             }
         }
     }
@@ -707,9 +743,16 @@ impl LedgerPass {
             return self.commit(&Moving::to(&next), &Evidence::new(), &[]).await;
         }
         let mut transaction = self.pool.begin().await?;
-        sqlx::query(PLACE_GIVEN_UP)
-            .execute(&mut *transaction)
+        let given_up: i64 = sqlx::query_scalar(PLACE_GIVEN_UP)
+            .bind(GIVEN_UP_AS_THE_LEDGER_WENT_BACK)
+            .fetch_one(&mut *transaction)
             .await?;
+        if given_up == 1 {
+            sqlx::query(BEGIN)
+                .bind(true)
+                .execute(&mut *transaction)
+                .await?;
+        }
         let moving = Moving {
             ledger_went_back: true,
             ..Moving::to(&without_a_range)
@@ -721,7 +764,7 @@ impl LedgerPass {
         error!(
             pass_id = pass.pass_id,
             place = place.walk_from.as_deref(),
-            "The ledger is behind the place of the walk or is another ledger, so the place is given up and the pass ends INCOMPLETE"
+            "The ledger is behind the place of the walk or is another ledger, so the place is given up, the old remittances are read again from the first and the pass ends INCOMPLETE"
         );
         Ok(Stepped::Moved(moved))
     }
@@ -847,12 +890,17 @@ impl LedgerPass {
         &self,
         pass: &Pass,
         first: Vec<(Uuid, Option<Read>)>,
+        lap: Option<LapMoved>,
     ) -> Result<Stepped, sqlx::Error> {
         let Some((last, _)) = first.last() else {
             return self.next_phase(pass).await;
         };
         let read = Pass {
-            looked_after: Some(*last),
+            looked_after: if lap.is_some() {
+                pass.looked_after
+            } else {
+                Some(*last)
+            },
             asks_failed: 0,
             ..pass.clone()
         };
@@ -860,7 +908,7 @@ impl LedgerPass {
         let names: Vec<String> = ids.iter().map(Uuid::to_string).collect();
         let answers = match self.ledger.kept_of(&names).await {
             Ok(answers) => answers,
-            Err(why) => return self.ask_failed(pass, &ids, why.to_string()).await,
+            Err(why) => return self.ask_failed(pass, &ids, why.to_string(), lap).await,
         };
         let second = read_these(&self.pool, &ids).await?;
         let (mut counted, mut evidence, mut judged) =
@@ -908,7 +956,12 @@ impl LedgerPass {
                             counted.matched += 1;
                             settled.push((*id, first.as_read.clone()));
                         }
-                        Progress::Open => counted.in_progress += 1,
+                        Progress::Open => {
+                            counted.in_progress += 1;
+                            if lap.is_some() {
+                                listed.push(*id);
+                            }
+                        }
                     }
                 }
                 Verdict::Differs(found) => {
@@ -920,7 +973,7 @@ impl LedgerPass {
                 }
             }
         }
-        let counted = if pass.phase == Phase::LookingAgain {
+        let counted = if pass.looks_again_at_what_it_left() {
             Counted {
                 remittances_read: 0,
                 not_compared: -judged_now,
@@ -935,6 +988,7 @@ impl LedgerPass {
             settled: &settled,
             gone: &gone,
             listed: &listed,
+            lap: lap.as_ref(),
             ..Moving::to(&read)
         };
         self.commit(&moving, &evidence, &judged).await
@@ -945,6 +999,7 @@ impl LedgerPass {
         pass: &Pass,
         ids: &[Uuid],
         why: String,
+        lap: Option<LapMoved>,
     ) -> Result<Stepped, sqlx::Error> {
         let none = Evidence::new();
         let [alone] = ids else {
@@ -969,11 +1024,14 @@ impl LedgerPass {
                 answer.watermark
             }
             _ => {
+                if let Some(lap) = lap {
+                    return self.hold_the_lap(pass, lap.from, why).await;
+                }
                 let left = waited_too_long.then_some(left);
                 return self.finds_the_ledger_silent(pass, why, left).await;
             }
         };
-        let counted = if pass.phase == Phase::LookingAgain {
+        let counted = if pass.looks_again_at_what_it_left() {
             Counted::default()
         } else {
             Counted {
@@ -987,13 +1045,18 @@ impl LedgerPass {
             Found::not_answered_for(&why),
         )]);
         let next = Pass {
-            looked_after: Some(*alone),
+            looked_after: if lap.is_some() {
+                pass.looked_after
+            } else {
+                Some(*alone)
+            },
             ..pass.clone()
         };
         let moving = Moving {
             watermark: Some(alive),
             counted,
             listed: ids,
+            lap: lap.as_ref(),
             ..Moving::to(&next)
         };
         self.commit(&moving, &evidence, &[]).await
@@ -1055,7 +1118,7 @@ impl LedgerPass {
 
     async fn next_phase(&self, pass: &Pass) -> Result<Stepped, sqlx::Error> {
         if pass.phase == Phase::LookingAgain {
-            return self.end(pass).await;
+            return self.begin_to_read_again(pass).await;
         }
         let next = Pass {
             phase: Phase::LookingAgain,
@@ -1200,7 +1263,9 @@ impl PassGauges {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::adapter::remittance_reads::{OWN_AMONG, READ_DUE, READ_LEFT, READ_THESE};
+    use crate::adapter::remittance_reads::{
+        OWN_AMONG, READ_BY_THE_LAP, READ_DUE, READ_LEFT, READ_THESE,
+    };
 
     #[test]
     fn a_step_logs_twenty_of_the_findings_it_saw_first_and_counts_the_others() {
@@ -1233,10 +1298,10 @@ mod tests {
         assert_eq!(LONGEST_STEP, Duration::from_secs(69));
         let (reads, writes) = (2, 3);
         let asks = "ask";
-        let steps: [&[&str]; 9] = [
+        let steps: [&[&str]; 14] = [
             &[PLACE, asks, OWN_AMONG, "", PLACE_MOVED, MOVE, SEEN],
             &[PLACE, asks, "", PLACE_MOVED, MOVE],
-            &[PLACE, asks, "", PLACE_GIVEN_UP, MOVE],
+            &[PLACE, asks, "", PLACE_GIVEN_UP, BEGIN, MOVE],
             &[PLACE, asks, WAITED_TOO_LONG, "", MOVE],
             &[
                 ENTRIES_ALONE,
@@ -1267,6 +1332,35 @@ mod tests {
             ],
             &[READ_DUE, asks, BEFORE_IT_ASKS_AGAIN, asks, "", MOVE, SEEN],
             &[READ_DUE, asks, BEFORE_IT_ASKS_AGAIN, asks, "", MOVE, END],
+            &[lap::TO_BEGIN, "", MOVE, BEGIN, lap::READ_BY_THE_PASS],
+            &[
+                READ_BY_THE_LAP,
+                asks,
+                READ_THESE,
+                "",
+                MOVE,
+                SEEN,
+                CLEAR_WHAT_A_JUDGED_REMITTANCE_NO_LONGER_SHOWS,
+            ],
+            &[
+                READ_BY_THE_LAP,
+                asks,
+                BEFORE_IT_ASKS_AGAIN,
+                asks,
+                "",
+                MOVE,
+                SEEN,
+            ],
+            &[
+                READ_BY_THE_LAP,
+                asks,
+                BEFORE_IT_ASKS_AGAIN,
+                asks,
+                "",
+                MOVE,
+                END,
+            ],
+            &[READ_BY_THE_LAP, "", END],
         ];
         for (number, statements_of_a_step) in steps.into_iter().enumerate() {
             let mut halves = statements_of_a_step.split(|statement| statement.is_empty());
@@ -1290,7 +1384,14 @@ mod tests {
             assert!(!writes_nothing_else.contains("INTO remittance "));
             assert!(!writes_nothing_else.contains("DELETE FROM remittance "));
         }
+        for writes_nothing_else in [BEGIN, lap::READ_BY_THE_PASS] {
+            assert!(!writes_nothing_else.contains("UPDATE remittance "));
+            assert!(!writes_nothing_else.contains("INTO remittance "));
+        }
         assert!(MOVE.contains("DELETE FROM remittance_ledger_to_compare"));
+        assert!(MOVE.contains("UPDATE remittance_ledger_lap"));
+        let with_a_second_question = LONGEST_STEP + REQUEST_TIMEOUT + POOL_WAIT + STATEMENT;
+        assert!(PASS_LEASED_FOR >= 3 * with_a_second_question);
         assert!(PASS_LEASED_FOR >= 4 * LONGEST_STEP);
         assert_eq!((REMITTANCES_ASKED_AT_ONCE >> 7).max(1), 1);
         assert_eq!(ASKS_FAILED_AND_THE_LEDGER_IS_SILENT, 8);
