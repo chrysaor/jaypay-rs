@@ -36,6 +36,10 @@ What each release adds and changes, newest first. Every PR into `main` that chan
 - `make promote TAG=<tag>` takes the digests of that list and no longer `FROM=<rc>` ([#945](https://github.com/chrysaor/jaypay-rs/issues/945))
 - `make promote-prod` writes nothing unless `dev` runs the images and charts of a published, immutable release. Versions up to 0.22.0 have no list, so `prod` cannot take them ([#945](https://github.com/chrysaor/jaypay-rs/issues/945))
 
+### Fixed
+
+- banking-service starts the reconciliation of the bank statements again after a panic and counts the panic in `jaypay_worker_panics_total`. It stayed stopped until a restart of the process before ([#1038](https://github.com/chrysaor/jaypay-rs/issues/1038))
+
 ## [0.22.0] - 2026-12-25
 
 ### Added
