@@ -13,6 +13,7 @@ import {
   withdrawRemittanceAcceptance,
   type RemittanceFindingAction,
   type RemittanceLedgerFinding,
+  type RemittanceLedgerLap,
   type RemittanceLedgerPass,
   type RemittancesWaiting,
 } from '../api/remittanceLedgerCheck'
@@ -53,7 +54,8 @@ const phases: Record<string, string> = {
 }
 
 function resultOf(pass: RemittanceLedgerPass) {
-  return pass.result === null ? `Running: ${wordsOf(phases, pass.phase)}` : wordsOf(results, pass.result)
+  if (pass.result !== null) return wordsOf(results, pass.result)
+  return `Running: ${pass.lap === null ? wordsOf(phases, pass.phase) : 'reads the old remittances again'}`
 }
 
 function whyOf(pass: RemittanceLedgerPass) {
@@ -113,6 +115,41 @@ function Waiting({ listed }: { listed: RemittancesWaiting | undefined }) {
   )
 }
 
+function placeOf(lap: RemittanceLedgerLap) {
+  const name = `Lap ${String(lap.lapId)}`
+  const began = formatDateTime(lap.startedAt)
+  const read = `${String(lap.remittancesRead)} remittances`
+  if (lap.givenUpBy !== null) return `${name} was given up ${formatDateTime(lap.endedAt)} after ${read}: ${lap.givenUpBy}`
+  if (lap.endedAt !== null) return `${name} read every old remittance from ${began} to ${formatDateTime(lap.endedAt)}: ${read}.`
+  return `${name}, begun ${began}, reads the old remittances: ${String(lap.remittancesRead)} read.`
+}
+
+function OldRemittances({ passes }: { passes: RemittanceLedgerPass[] | undefined }) {
+  const last = passes?.find((pass) => pass.lap !== null)
+  const lap = last?.lap ?? null
+  return (
+    <section aria-label="Old remittances read again">
+      <h2>Old remittances read again</h2>
+      <p className="summary">
+        A remittance that agreed and rests is not read by the next pass. At its end a pass reads the remittances that are not listed a
+        part at a time, and a lap is one round over all of them. What the ledger loses or changes of an old remittance is found when the
+        lap comes to it, and the remittance is listed again. The lap does not read the old entries of the journal.
+      </p>
+      {passes !== undefined && lap === null ? <p className="empty">No pass on this page read an old remittance.</p> : null}
+      {last !== undefined && lap !== null ? (
+        <>
+          <p>{placeOf(lap)}</p>
+          <p>{`Pass ${String(last.passId)} read it last.${lap.endedAt === null ? ` It last moved ${formatDateTime(lap.movedAt)}.` : ''}`}</p>
+          {lap.heldBy === null ? null : <p>{`It stands still: ${lap.heldBy}`}</p>}
+          {lap.afterTheLedgerWentBack && lap.endedAt === null ? (
+            <p>It began because the ledger went back, so each pass reads it until the pass is 55 minutes old.</p>
+          ) : null}
+        </>
+      ) : null}
+    </section>
+  )
+}
+
 function Passes() {
   const trail = useTrail('passesTrail')
   const listed = useQuery(passesPage(trail.before))
@@ -142,6 +179,7 @@ function Passes() {
                 <th>Not compared</th>
                 <th>Entries walked</th>
                 <th>Entries of remittances</th>
+                <th>Lap read</th>
               </tr>
             </thead>
             <tbody>
@@ -172,6 +210,7 @@ function Passes() {
                   <td>{pass.notCompared}</td>
                   <td>{pass.entriesWalked}</td>
                   <td>{pass.entriesOfRemittances}</td>
+                  <td>{pass.lap?.lapId ?? '-'}</td>
                 </tr>
               ))}
             </tbody>
@@ -201,13 +240,15 @@ export function RemittanceLedgerCheck() {
       <h1>Remittance ledger check</h1>
       <p className="summary">
         Every hour a pass reads the new entries of a remittance in the journal of the ledger, and compares the remittances that
-        have not agreed yet and those with an open difference with what the ledger keeps of them. It stops and mends nothing:
+        have not agreed yet and those with an open difference with what the ledger keeps of them. Then it reads a part of the
+        remittances that agreed long ago. It stops and mends nothing:
         a remittance is mended on the Reviews page or by an adjustment of the ledger. A difference stays until a later pass
         sees it mended, or until an operator accepts it as it is shown, with a reason and the evidence.
       </p>
       {notices}
       <Passes />
       <Waiting listed={newest.data?.listed} />
+      <OldRemittances passes={newest.data?.passes} />
       <Findings
         check={check}
         title="Differences a person looks at"

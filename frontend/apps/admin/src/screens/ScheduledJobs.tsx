@@ -128,20 +128,18 @@ const acts: Record<Action, { button: string; noun: string; send: string; sends: 
   RUN_NOW: { button: 'Run now', noun: 'the run', send: 'Ask for the run', sends: runJobNow },
 }
 
-function sentenceOf(subject: string) {
-  return `${subject.charAt(0).toUpperCase()}${subject.slice(1)}`
-}
-
 function doneOf(action: Action, subject: string, { change }: JobChanged) {
+  const as = `as change ${String(change.changeId)}`
+  const now = 'What the check does now is shown above.'
   switch (action) {
     case 'PAUSE':
-      return `${sentenceOf(subject)} is paused until ${formatDateTime(change.pausedUntil)}. A pass that is open ends as not complete after the step it is in.${
+      return `The server kept the pause of ${subject} until ${formatDateTime(change.pausedUntil)} ${as}. A pass that was open ends as not complete after the step it is in.${
         change.withdrewChange === null ? '' : ` The run asked for by change ${String(change.withdrewChange)} is withdrawn.`
-      }`
+      } ${now}`
     case 'RESUME':
-      return `${sentenceOf(subject)} is resumed. A pass the pause stopped does not come back, and its hour gets no second pass by the timer. Press Run now to compare now.`
+      return `The server kept the resume of ${subject} ${as}. A pass the pause stopped does not come back, and its hour gets no second pass by the timer. Press Run now to compare now. ${now}`
     case 'RUN_NOW':
-      return `A run of ${subject} is asked for. The next look of a worker starts it, a minute later at most.`
+      return `The server kept the request for a run of ${subject} ${as}. The next look of a worker starts it, a minute later at most, unless a pause withdraws it. ${now}`
   }
 }
 
@@ -213,6 +211,11 @@ function JobAct({ place, job, action, onDone, onClosed }: ActProps) {
   const complete = evidence.given && (action !== 'PAUSE' || until !== '')
   return (
     <div className="stack">
+      {action === 'PAUSE' && job.paused !== null ? (
+        <p>
+          {`The check is paused until ${formatDateTime(job.paused.pausedUntil)}. The end you give takes the place of that one, and the check stays paused in between.`}
+        </p>
+      ) : null}
       {action === 'PAUSE' ? (
         <div className="notice notice-info">
           Before you pause {subject}:
@@ -278,6 +281,7 @@ function Changes({ place, job }: { place: JobPlace; job: ScheduledJob }) {
     queryKey: [key, place.service, 'changes', job.name, trail.before],
     queryFn: () => findJobChanges(place, job.name, trail.before),
     placeholderData: keepPreviousData,
+    refetchInterval: readEvery,
   })
   const changes = listed.data?.changes ?? []
   const { subject } = knownOf(job.name)
@@ -324,8 +328,8 @@ function JobCard({ place, job }: { place: JobPlace; job: ScheduledJob }) {
   const { title, subject, passes } = knownOf(job.name)
   const paused = job.paused !== null
   const offered: Action[] = [
-    ...(access.pauseJobs && !paused ? (['PAUSE'] as const) : []),
     ...(access.runJobs && paused ? (['RESUME'] as const) : []),
+    ...(access.pauseJobs ? (['PAUSE'] as const) : []),
     ...(access.runJobs && !paused && job.openRun === null && job.runAsked === null ? (['RUN_NOW'] as const) : []),
   ]
   return (
@@ -371,7 +375,7 @@ function JobCard({ place, job }: { place: JobPlace; job: ScheduledJob }) {
                   setOpen(action)
                 }}
               >
-                {acts[action].button}
+                {action === 'PAUSE' && paused ? 'Change the end' : acts[action].button}
               </button>
             ))}
           </div>
