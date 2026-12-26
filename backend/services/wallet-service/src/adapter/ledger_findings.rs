@@ -281,6 +281,30 @@ pub struct PassKept {
     differing: i64,
     not_compared: i64,
     findings: Option<i64>,
+    #[serde(skip)]
+    lap_id: Option<i64>,
+    #[serde(serialize_with = "instant_text_or_none")]
+    lap_read_since: Option<OffsetDateTime>,
+    #[sqlx(skip)]
+    lap: Option<LapKept>,
+}
+
+#[derive(Clone, Debug, Serialize, FromRow)]
+#[serde(rename_all = "camelCase")]
+pub struct LapKept {
+    lap_id: i64,
+    #[serde(serialize_with = "instant_text")]
+    started_at: OffsetDateTime,
+    #[serde(serialize_with = "instant_text")]
+    moved_at: OffsetDateTime,
+    #[serde(serialize_with = "instant_text_or_none")]
+    ended_at: Option<OffsetDateTime>,
+    after_the_ledger_went_back: bool,
+    reads: String,
+    top_ups_read: i64,
+    entries_read: i64,
+    held_by: Option<String>,
+    given_up_by: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -353,18 +377,34 @@ impl LedgerFindings {
     }
 
     pub async fn passes(&self, page: &Page) -> Result<Listed<PassKept>, sqlx::Error> {
-        let passes = sqlx::query_as(
+        let mut passes: Vec<PassKept> = sqlx::query_as(
             "SELECT pass_id, phase, result, started_at, moved_at, ended_at, walk_verified, walked, entries_from, \
              entries_until, entries_not_asked, \
              moved_at <> coalesce(own_moved_at, started_at) AS moved_by_another_build, ledger_went_back, \
              asks_failed, leased_by, leased_until, entries_walked, entries_of_top_ups, top_ups_read, matched, \
-             in_progress, refused, differing, not_compared, findings \
+             in_progress, refused, differing, not_compared, findings, lap_id, lap_read_since \
              FROM top_up_ledger_pass WHERE ($1::bigint IS NULL OR pass_id < $1) ORDER BY pass_id DESC LIMIT $2",
         )
         .bind(page.before)
         .bind(page.one_more())
         .fetch_all(&self.pool)
         .await?;
+        let read: Vec<i64> = passes.iter().filter_map(|pass| pass.lap_id).collect();
+        let laps: Vec<LapKept> = sqlx::query_as(
+            "SELECT lap_id, started_at, moved_at, ended_at, after_the_ledger_went_back, \
+             CASE WHEN top_ups_read_to < top_ups_until THEN 'TOP_UPS' ELSE 'ENTRIES' END AS reads, \
+             top_ups_read, entries_read, held_by, given_up_by \
+             FROM top_up_ledger_lap WHERE lap_id = ANY($1)",
+        )
+        .bind(read)
+        .fetch_all(&self.pool)
+        .await?;
+        for pass in &mut passes {
+            pass.lap = laps
+                .iter()
+                .find(|lap| Some(lap.lap_id) == pass.lap_id)
+                .cloned();
+        }
         Ok(page.cut(passes, |pass: &PassKept| pass.pass_id))
     }
 

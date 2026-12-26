@@ -11,8 +11,10 @@ use serde_json::Value;
 use super::NotAnswered;
 use crate::domain::top_up_check::{Answer, Entry, Line, Records, TopUpResult};
 
+mod journal;
 mod walk;
 
+pub use journal::{Journal, OldEntries};
 pub use walk::{ENTRIES_WALKED_AT_ONCE, EntriesNamed, NewEntries, NotWalked, Walk};
 
 pub const ENTRY_NOT_POSTABLE: &str = "ENTRY_NOT_POSTABLE";
@@ -22,6 +24,7 @@ pub const TOP_UPS_ASKED_AT_ONCE: usize = 200;
 const CLAIM: &str = "/ledger/top-ups/{requestId}/claim";
 const TOP_UPS: &str = "/ledger/top-ups";
 const TOP_UP_RECORDS: &str = "/ledger/top-up-records";
+const TOP_UP_ENTRIES: &str = "/ledger/top-up-entries";
 const NEW_TOP_UP_ENTRIES: &str = "/ledger/new-top-up-entries";
 const TOP_UP_ENTRIES_NAMED: &str = "/ledger/top-up-entries-by-request-id";
 

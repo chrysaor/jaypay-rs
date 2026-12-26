@@ -35,7 +35,7 @@ use wallet_service::{
         money::MoneyService,
         reviews::{Acted, Refused, Reviews},
         top_up::{Begun, Stage, TopUp, TopUpMessage, TopUpOrder, TopUpTiming},
-        top_up_reads::{READ_DUE, own_among, read_due, read_these},
+        top_up_reads::{READ_BY_THE_LAP, READ_DUE, own_among, read_due, read_these},
     },
     domain::top_up_check::{Finding, Look, Mark, Progress, Standing, Verdict, judge},
 };
@@ -746,6 +746,53 @@ async fn a_page_of_the_top_ups_a_pass_reads_is_read_by_its_indexes_whatever_it_i
         "top_up_review_action",
         "top_up_ledger_to_compare",
         "top_up_ledger_finding",
+    ] {
+        assert!(!plan.contains(&format!("Seq Scan on {table} ")), "{plan}");
+    }
+}
+
+#[tokio::test]
+async fn a_page_of_the_old_top_ups_a_lap_reads_is_read_by_its_indexes_beside_many_listed_ones() {
+    let postgres = Postgres::start().await;
+    let pool = &migrated(&postgres).await;
+    for fill in [
+        "INSERT INTO top_up (request_id, membership_id, amount) \
+         SELECT gen_random_uuid()::text, '7', 7000 FROM generate_series(1, 20000)",
+        "INSERT INTO outlast_saga (kind, id, state, version) \
+         SELECT 'top-up', request_id, '{}', 1 FROM top_up",
+        "INSERT INTO top_up_review_action (request_id, action, outcome, staff, reason_code, reason) \
+         SELECT request_id, 'RESOLVE', 'CHARGED', 'kim', 'OTHER', 'seen at the bank' FROM top_up",
+        "INSERT INTO top_up_ledger_to_compare (request_id) SELECT request_id FROM top_up WHERE request_id < '8'",
+        "WITH lap AS (INSERT INTO top_up_ledger_lap (top_ups_until) SELECT max(request_id) FROM top_up RETURNING lap_id) \
+         INSERT INTO top_up_ledger_pass (phase, lap_id, lap_read_since) SELECT 'LOOKING_AGAIN', lap_id, now() FROM lap",
+        "ANALYZE top_up, outlast_saga, top_up_review_pending, top_up_review_action, \
+         top_up_ledger_to_compare, top_up_ledger_pass, top_up_ledger_lap",
+    ] {
+        sqlx::raw_sql(fill).execute(pool).await.unwrap();
+    }
+
+    let plan: Vec<String> = sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "EXPLAIN (GENERIC_PLAN) {READ_BY_THE_LAP}"
+    )))
+    .fetch_all(pool)
+    .await
+    .unwrap()
+    .iter()
+    .map(|row| sqlx::Row::get(row, 0))
+    .collect();
+    let plan = plan.join("\n");
+
+    assert!(
+        plan.contains(
+            "Index Cond: ((request_id > lap.top_ups_read_to) AND (request_id <= lap.top_ups_until))"
+        ),
+        "{plan}"
+    );
+    for table in [
+        "top_up",
+        "outlast_saga",
+        "top_up_review_action",
+        "top_up_ledger_to_compare",
     ] {
         assert!(!plan.contains(&format!("Seq Scan on {table} ")), "{plan}");
     }

@@ -85,6 +85,7 @@ impl Gate {
 const RECORDS: &str = "/ledger/top-up-records";
 const NEW_ENTRIES: &str = "/ledger/new-top-up-entries";
 const ENTRIES_NAMED: &str = "/ledger/top-up-entries-by-request-id";
+const OLD_ENTRIES: &str = "/ledger/top-up-entries";
 
 #[derive(Clone, Default)]
 pub struct Reads {
@@ -93,6 +94,7 @@ pub struct Reads {
     records_fail: Arc<AtomicBool>,
     entries_fail: Arc<AtomicBool>,
     named_fail: Arc<AtomicBool>,
+    old_entries_fail: Arc<AtomicBool>,
     walk_goes_back: Arc<AtomicBool>,
     failing_for: Arc<Mutex<BTreeSet<String>>>,
     slow_by: Arc<Mutex<Duration>>,
@@ -100,6 +102,7 @@ pub struct Reads {
     records: Arc<AtomicUsize>,
     entries: Arc<AtomicUsize>,
     named: Arc<AtomicUsize>,
+    old_entries: Arc<AtomicUsize>,
 }
 
 impl Reads {
@@ -113,6 +116,10 @@ impl Reads {
 
     pub fn named_fail(&self, fail: bool) {
         self.named_fail.store(fail, Ordering::SeqCst);
+    }
+
+    pub fn old_entries_fail(&self, fail: bool) {
+        self.old_entries_fail.store(fail, Ordering::SeqCst);
     }
 
     pub fn walk_goes_back(&self, back: bool) {
@@ -143,11 +150,16 @@ impl Reads {
         self.named.load(Ordering::SeqCst)
     }
 
+    pub fn asked_for_old_entries(&self) -> usize {
+        self.old_entries.load(Ordering::SeqCst)
+    }
+
     async fn read(&self, request: Request, next: Next) -> Response {
         let path = request.uri().path().to_owned();
         let (asked, fails) = match path.as_str() {
             RECORDS => (&self.records, &self.records_fail),
             NEW_ENTRIES => (&self.entries, &self.entries_fail),
+            OLD_ENTRIES => (&self.old_entries, &self.old_entries_fail),
             _ => (&self.named, &self.named_fail),
         };
         asked.fetch_add(1, Ordering::SeqCst);
@@ -205,7 +217,7 @@ impl Faults {
 }
 
 async fn with_faults(State(faults): State<Faults>, request: Request, next: Next) -> Response {
-    if [RECORDS, NEW_ENTRIES, ENTRIES_NAMED].contains(&request.uri().path()) {
+    if [RECORDS, NEW_ENTRIES, ENTRIES_NAMED, OLD_ENTRIES].contains(&request.uri().path()) {
         return faults.reads.read(request, next).await;
     }
     if request.method() != Method::POST || !request.uri().path().starts_with("/ledger/top-ups/") {

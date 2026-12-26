@@ -30,6 +30,19 @@ const findingSchema = z.object({
   lastAction: actionSchema.nullable(),
 })
 
+const lapSchema = z.object({
+  lapId: z.number(),
+  startedAt: z.string(),
+  movedAt: z.string(),
+  endedAt: z.string().nullable(),
+  afterTheLedgerWentBack: z.boolean(),
+  reads: z.string(),
+  topUpsRead: z.number(),
+  entriesRead: z.number(),
+  heldBy: z.string().nullable(),
+  givenUpBy: z.string().nullable(),
+})
+
 const passSchema = z.object({
   passId: z.number(),
   phase: z.string(),
@@ -37,7 +50,9 @@ const passSchema = z.object({
   startedAt: z.string(),
   movedAt: z.string(),
   endedAt: z.string().nullable(),
-  walkVerified: z.boolean(),
+  walked: z.boolean(),
+  entriesNotAsked: z.number(),
+  movedByAnotherBuild: z.boolean(),
   ledgerWentBack: z.boolean(),
   asksFailed: z.number(),
   entriesWalked: z.number(),
@@ -49,11 +64,13 @@ const passSchema = z.object({
   differing: z.number(),
   notCompared: z.number(),
   findings: z.number().nullable(),
+  lap: lapSchema.nullable(),
 })
 
 export type FindingAction = z.output<typeof actionSchema>
 export type LedgerFinding = z.output<typeof findingSchema>
 export type LedgerPass = z.output<typeof passSchema>
+export type LedgerLap = z.output<typeof lapSchema>
 export type ListedState = 'open' | 'accepted' | 'not-compared'
 
 const nextBefore = z.number().nullable()

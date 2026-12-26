@@ -154,6 +154,8 @@ const AT_ONCE: PassTiming = PassTiming {
     start_every: Duration::ZERO,
     leased_for: Duration::from_secs(300),
     walk_waits_at_most: Duration::from_secs(1800),
+    reads_again_for: Duration::ZERO,
+    reads_again_until_it_is: Duration::from_secs(3300),
 };
 
 async fn on_schema(postgres: &Postgres, name: &str, version: i64) -> PgPool {
@@ -758,5 +760,85 @@ async fn an_accepted_entry_alone_is_accepted_as_0_22_0_shows_it_at_every_step_of
         );
         assert_eq!(mixed.states_as_0_22_0_shows_them().await, ["ACCEPTED"]);
     }
+    mixed.postgres.container.stop().await.unwrap();
+}
+
+impl Mixed {
+    async fn lap(&self) -> Value {
+        sqlx::query_scalar(
+            "SELECT to_jsonb(lap) FROM top_up_ledger_lap lap ORDER BY lap_id DESC LIMIT 1",
+        )
+        .fetch_one(&self.pool)
+        .await
+        .unwrap()
+    }
+
+    async fn reads_a_lap_and_loses_the_lease(&self, reading: &LedgerPass) {
+        let mut pass = reading.leased().await.unwrap().unwrap();
+        while self.pass().await["lap_id"].is_null() {
+            pass = match reading.step(&pass).await.unwrap() {
+                Stepped::Moved(pass) => pass,
+                other => panic!("{other:?}"),
+            };
+        }
+        sqlx::query("UPDATE top_up_ledger_pass SET leased_until = now() WHERE ended_at IS NULL")
+            .execute(&self.pool)
+            .await
+            .unwrap();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_lap_stays_where_it_is_while_0_22_0_runs_the_pass_that_read_it() {
+    let mixed = Mixed::start().await;
+    let reading = LedgerPass::new(
+        mixed.pool.clone(),
+        mixed.money.ledger.clone(),
+        "reading".to_owned(),
+        PassTiming {
+            reads_again_for: Duration::from_secs(1200),
+            ..AT_ONCE
+        },
+    );
+    mixed.credited(OPEN).await;
+    mixed.ended_by_0_23_0().await;
+    let past_the_comparison = MoveOf0_22_0 {
+        phase: "LOOKING_AGAIN",
+        walk_verified: true,
+        compare_after: None,
+        bounds_the_comparison: false,
+        top_ups_read: 0,
+        matched: 0,
+    };
+
+    mixed.reads_a_lap_and_loses_the_lease(&reading).await;
+    let begun = mixed.lap().await;
+    assert_eq!(begun["ended_at"], Value::Null);
+    let pass = mixed.leased_by_0_22_0().await;
+    mixed.moved_by_0_22_0(&pass, &past_the_comparison).await;
+    let ended = mixed.ended_by_0_22_0(&pass).await;
+    assert_eq!(ended["lap_id"], begun["lap_id"]);
+    assert_eq!(mixed.lap().await, begun);
+
+    mixed.reads_a_lap_and_loses_the_lease(&reading).await;
+    assert_eq!(mixed.lap().await, begun);
+    let pass = mixed.leased_by_0_22_0().await;
+    mixed.moved_by_0_22_0(&pass, &past_the_comparison).await;
+    mixed.released_by_0_22_0(&pass).await;
+    let asked_before = mixed.asked();
+    let turned = reading.turn().await.unwrap();
+    assert!(matches!(turned, Some(Stepped::Ended(_))), "{turned:?}");
+    let ended = mixed.pass().await;
+    assert_eq!(ended["pass_id"], json!(pass.pass_id));
+    assert_eq!(ended["result"], "INCOMPLETE");
+    assert_eq!(mixed.asked(), asked_before);
+    assert_eq!(mixed.lap().await, begun);
+
+    let turned = reading.turn().await.unwrap();
+    assert!(matches!(turned, Some(Stepped::Ended(_))), "{turned:?}");
+    let read = mixed.lap().await;
+    assert_eq!(read["lap_id"], begun["lap_id"]);
+    assert!(read["ended_at"].is_string(), "{read}");
+    assert_eq!(read["top_ups_read"], 1);
     mixed.postgres.container.stop().await.unwrap();
 }

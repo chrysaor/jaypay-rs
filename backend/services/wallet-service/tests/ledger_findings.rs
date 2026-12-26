@@ -27,6 +27,8 @@ const AT_ONCE: PassTiming = PassTiming {
     start_every: Duration::ZERO,
     leased_for: Duration::from_secs(300),
     walk_waits_at_most: Duration::from_secs(1800),
+    reads_again_for: Duration::ZERO,
+    reads_again_until_it_is: Duration::from_secs(3300),
 };
 const FINDINGS: &str = "jaypay_wallet_top_up_ledger_findings";
 const ACCEPTED: &str = "jaypay_wallet_top_up_ledger_findings_accepted";
@@ -1058,6 +1060,68 @@ async fn the_passes_are_listed_newest_first_with_what_they_counted() {
         StatusCode::BAD_REQUEST,
         "INVALID_PAGE",
     );
+}
+
+#[tokio::test]
+async fn a_pass_is_listed_with_the_lap_it_read_as_the_lap_is_now() {
+    let stack = Stack::start().await;
+    let agreed = stack.at(&Stage::Recharged).await;
+    stack.carried(&agreed, LedgerStep::Credit, AMOUNT).await;
+    stack.ended().await;
+    let reading = LedgerPass::new(
+        stack.pool.clone(),
+        stack.money.ledger.clone(),
+        "b".to_owned(),
+        PassTiming {
+            reads_again_for: Duration::from_secs(1200),
+            ..AT_ONCE
+        },
+    );
+    let mut pass = reading.leased().await.unwrap().unwrap();
+    while stack.pass().await["lap_id"].is_null() {
+        pass = moved(reading.step(&pass).await.unwrap());
+    }
+
+    let listed = stack.get("/wallet/ledger-passes").await;
+    let [open, without] = listed["passes"].as_array().unwrap().as_slice() else {
+        panic!("{listed}");
+    };
+    assert_eq!(without["lap"], Value::Null);
+    assert_eq!(without["lapReadSince"], Value::Null);
+    assert!(open["lapReadSince"].is_string(), "{open}");
+    let lap = &open["lap"];
+    assert_eq!(
+        json!([
+            lap["lapId"],
+            lap["reads"],
+            lap["topUpsRead"],
+            lap["entriesRead"],
+            lap["afterTheLedgerWentBack"],
+            lap["endedAt"],
+            lap["heldBy"],
+            lap["givenUpBy"]
+        ]),
+        json!([1, "TOP_UPS", 0, 0, false, null, null, null]),
+        "{lap}"
+    );
+    for at in ["startedAt", "movedAt"] {
+        assert!(lap[at].is_string(), "{at}");
+    }
+    assert_eq!(lap.as_object().unwrap().len(), 10);
+
+    pass = moved(reading.step(&pass).await.unwrap());
+    let half = stack.get("/wallet/ledger-passes").await["passes"][0]["lap"].clone();
+    assert_eq!(
+        json!([half["reads"], half["topUpsRead"], half["endedAt"]]),
+        json!(["ENTRIES", 1, null])
+    );
+    while let Stepped::Moved(next) = reading.step(&pass).await.unwrap() {
+        pass = next;
+    }
+    let ended = stack.get("/wallet/ledger-passes").await["passes"][0]["lap"].clone();
+    assert!(ended["endedAt"].is_string(), "{ended}");
+    assert_eq!(ended["entriesRead"], 1);
+    assert!(open.get("lapId").is_none());
 }
 
 #[tokio::test]

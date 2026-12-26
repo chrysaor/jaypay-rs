@@ -1,4 +1,7 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    time::Duration,
+};
 
 use jaypay_top_up_review::Resolution;
 use outlast::saga::Saga;
@@ -7,6 +10,7 @@ use sqlx::{FromRow, PgPool};
 use uuid::Uuid;
 
 use super::{
+    ledger_pass::Lap,
     reviews::{ASK_AGAIN, resolution_named},
     top_up::{TopUp as TopUpSaga, TopUpState},
     top_up_evidence::{ReviewTrail, standing},
@@ -114,6 +118,20 @@ const READ_LEFT: &str = looks_at!(
      ORDER BY request_id LIMIT $4)"
 );
 
+pub const READ_BY_THE_LAP: &str = concat!(
+    "SELECT lap.lap_id, lap.top_ups_read_to, lap.top_ups_until, lap.entries_read_to, lap.entries_until, \
+     (lap.ended_at IS NOT NULL OR now() >= pass.started_at + make_interval(secs => $4) \
+         OR (NOT lap.after_the_ledger_went_back AND now() >= pass.lap_read_since + make_interval(secs => $3))) \
+         AS reads_no_more, old.* \
+     FROM top_up_ledger_pass pass JOIN top_up_ledger_lap lap USING (lap_id) LEFT JOIN LATERAL (",
+    looks_at!(
+        "request_id > lap.top_ups_read_to AND request_id <= lap.top_ups_until \
+         AND NOT EXISTS (SELECT 1 FROM top_up_ledger_to_compare listed WHERE listed.request_id = top_up.request_id) \
+         ORDER BY request_id LIMIT $5"
+    ),
+    ") old ON true WHERE pass.pass_id = $2 ORDER BY old.request_id"
+);
+
 pub const READ_DUE: &str = "SELECT due.request_id, own.membership_id, own.amount, saga.state, saga.version, \
      pending.action AS pending, pending.lease_id, \
      ARRAY(SELECT outcome FROM top_up_review_action action WHERE action.request_id = own.request_id \
@@ -179,6 +197,74 @@ pub async fn read_due(
         .fetch_all(pool)
         .await?;
     Ok(rows.into_iter().map(DueRow::look).collect())
+}
+
+#[derive(FromRow)]
+struct OldRow {
+    #[sqlx(flatten)]
+    lap: Lap,
+    reads_no_more: bool,
+    request_id: Option<String>,
+    membership_id: Option<String>,
+    amount: Option<i64>,
+    state: Option<Value>,
+    pending: Option<String>,
+    settled: Option<Vec<String>>,
+    version: Option<i64>,
+    lease_id: Option<Uuid>,
+}
+
+impl OldRow {
+    fn look(self) -> Option<(String, Look)> {
+        Some(
+            MarkedRow {
+                row: Row {
+                    request_id: self.request_id?,
+                    membership_id: self.membership_id?,
+                    amount: self.amount?,
+                    state: self.state,
+                    pending: self.pending,
+                    settled: self.settled.unwrap_or_default(),
+                },
+                version: self.version,
+                lease_id: self.lease_id,
+            }
+            .look(),
+        )
+    }
+}
+
+pub struct ReadByTheLap {
+    pub lap: Lap,
+    pub reads_no_more: bool,
+    pub top_ups: Vec<(String, Look)>,
+}
+
+pub async fn read_by_the_lap(
+    pool: &PgPool,
+    pass_id: i64,
+    reads_for: Duration,
+    reads_until_the_pass_is: Duration,
+    size: usize,
+) -> Result<ReadByTheLap, sqlx::Error> {
+    let mut rows: Vec<OldRow> = sqlx::query_as(READ_BY_THE_LAP)
+        .bind(TopUpSaga::KIND)
+        .bind(pass_id)
+        .bind(reads_for.as_secs_f64())
+        .bind(reads_until_the_pass_is.as_secs_f64())
+        .bind(i64::try_from(size).unwrap_or(i64::MAX))
+        .fetch_all(pool)
+        .await?;
+    let Some(first) = rows.pop() else {
+        return Err(sqlx::Error::RowNotFound);
+    };
+    let (lap, reads_no_more) = (first.lap.clone(), first.reads_no_more);
+    rows.push(first);
+    Ok(ReadByTheLap {
+        lap,
+        reads_no_more,
+        top_ups: rows.into_iter().filter_map(OldRow::look).collect(),
+    })
 }
 
 pub async fn read_left(

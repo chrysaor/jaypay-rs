@@ -2250,7 +2250,7 @@ Response body: `object`
 
 ### GET `/ledger/top-up-entries`
 
-`GET /ledger/top-up-entries` walks the journal in the order of its entry keys and answers the entries that are of a top-up by their accounts, from `BANK` to a wallet or through the `RECHARGE_SUSPENSE` account of a top-up, so that wallet-service can find one it knows nothing of. `requestId` is the owner of that suspense account, or the entry key when there is none. An entry of a wallet increase wallet-service did not open, of an adjustment linked to its command or of the opening balance of a wallet is of another flow: it is left out and counted in `ofAnotherFlow`. The gateway does not route it, and only wallet-service may ask: any other caller gets 403 `TOP_UPS_NOT_FOR_THIS_SERVICE`, and one that names no service 403 `SERVICE_NOT_NAMED`. It reads and changes nothing. wallet-service 0.22.0 walks the whole journal with it in every [pass over its top-ups and the ledger](flow-states.md#check-of-the-top-ups-of-wallet-service-against-the-ledger). wallet-service 0.23.0 does not call it: its pass walks [`GET /ledger/new-top-up-entries`](#get-ledgernew-top-up-entries), and the slow walk over the old entries that is to call it does not exist yet ([#899](https://github.com/chrysaor/jaypay-rs/issues/899)).
+`GET /ledger/top-up-entries` walks the journal in the order of its entry keys and answers the entries that are of a top-up by their accounts, from `BANK` to a wallet or through the `RECHARGE_SUSPENSE` account of a top-up, so that wallet-service can find one it knows nothing of. `requestId` is the owner of that suspense account, or the entry key when there is none. An entry of a wallet increase wallet-service did not open, of an adjustment linked to its command or of the opening balance of a wallet is of another flow: it is left out and counted in `ofAnotherFlow`. The gateway does not route it, and only wallet-service may ask: any other caller gets 403 `TOP_UPS_NOT_FOR_THIS_SERVICE`, and one that names no service 403 `SERVICE_NOT_NAMED`. It reads and changes nothing. wallet-service 0.22.0 walks the whole journal with it in every [pass over its top-ups and the ledger](flow-states.md#check-of-the-top-ups-of-wallet-service-against-the-ledger). The pass of wallet-service 0.23.0 walks [`GET /ledger/new-top-up-entries`](#get-ledgernew-top-up-entries) for the new entries, and calls this one only at its end, a page of 1,000 at a time, in the [lap over the old top-ups and the old entries](flow-states.md#check-of-the-top-ups-of-wallet-service-against-the-ledger) ([#899](https://github.com/chrysaor/jaypay-rs/issues/899)).
 
 It pages forward: `size`, 1 to 1000 and 500 when it is not sent, is how many entries of the journal a page reads, so a page can hold fewer entries, none included, while `next` is not null, and `after` is the `next` of the page before. `next` is an opaque mark of the last key read, its UTF-8 bytes in lowercase hexadecimal, and is null on the last page. Another `size`, an `after` that is not such a mark, an empty one included, `requestId`, `membershipId` or a parameter sent twice answers 400 `INVALID_PAGE`. Each page reads the journal as it is then, so an entry posted behind the walk is found by the next walk.
 
@@ -7226,7 +7226,9 @@ Response body: `object`
 
 `GET /wallet/ledger-passes` lists the passes of that check, newest first, with what each counted. An empty list of findings says nothing about the ledger unless a pass ended as `PASS` here, and the Top-up ledger check page of the admin console says which of the two it is. `result`, `findings` and `endedAt` are null while a pass runs. `findings` and `result` count an accepted finding like any other.
 
-From 0.23.0 a pass reads the new entries of the journal, the listed top-ups and the open findings ([#899](https://github.com/chrysaor/jaypay-rs/issues/899)). `entriesFrom` is the place its walk started from and `entriesUntil` the end the ledger told, both transaction ids as text and null until the walk has them, or when the pass had no place to walk from. `walked` says that the walk reached that end and moved the place. `entriesNotAsked` is how many open `ENTRY_WITHOUT_A_TOP_UP` the pass could not ask the ledger about. `movedByAnotherBuild` says that a build that does not know these fields, such as 0.22.0, moved the pass, which then ends `INCOMPLETE`. `walkVerified` is true only on a pass that ended and showed everything it was to show, and false while a pass runs. `entriesWalked` counts the entries the walk read and `topUpsRead` the top-ups the pass compared, so both are small beside the journal and the top-ups of wallet-service.
+From 0.23.0 a pass reads the new entries of the journal, the listed top-ups and the open findings ([#899](https://github.com/chrysaor/jaypay-rs/issues/899)). `entriesFrom` is the place its walk started from and `entriesUntil` the end the ledger told, both transaction ids as text and null until the walk has them, or when the pass had no place to walk from. `walked` says that the walk reached that end and moved the place. `entriesNotAsked` is how many open `ENTRY_WITHOUT_A_TOP_UP` the pass could not ask the ledger about. `movedByAnotherBuild` says that a build that does not know these fields, such as 0.22.0, moved the pass, which then ends `INCOMPLETE`. `walkVerified` is true only on a pass that ended and showed everything it was to show, and false while a pass runs. `entriesWalked` counts the entries the walk read and `topUpsRead` the top-ups the pass compared, so both are small beside the journal and the top-ups of wallet-service, except on a pass that read old ones: the top-ups and the entries a pass reads in the lap are counted in the same fields.
+
+`lap` is the lap over the old top-ups and the old entries the pass read from at its end, as the lap is now, and null on a pass that read none. `lapReadSince` is when the pass began to read it. `lap.reads` is `TOP_UPS` while the lap reads the top-ups and `ENTRIES` once it reads the journal. `lap.topUpsRead` and `lap.entriesRead` count what every pass read of it. `lap.endedAt` without `lap.givenUpBy` says that the lap read every top-up there was when it began and the journal up to the end the ledger told. `lap.givenUpBy` says why a lap ended before that, which is that the ledger went back. `lap.heldBy` is the answer of the ledger that kept the last step from moving the lap. `lap.afterTheLedgerWentBack` marks a lap that began when the pass gave its place up.
 
 Query parameters:
 
@@ -7253,6 +7255,18 @@ Response body: `object`
 | `passes[].entriesWalked` | `int64` |
 | `passes[].findings` | `int64` |
 | `passes[].inProgress` | `int64` |
+| `passes[].lap` | `object` |
+| `passes[].lap.afterTheLedgerWentBack` | `boolean` |
+| `passes[].lap.endedAt` | `instant` |
+| `passes[].lap.entriesRead` | `int64` |
+| `passes[].lap.givenUpBy` | `string` |
+| `passes[].lap.heldBy` | `string` |
+| `passes[].lap.lapId` | `int64` |
+| `passes[].lap.movedAt` | `instant` |
+| `passes[].lap.reads` | `one of TOP_UPS, ENTRIES` |
+| `passes[].lap.startedAt` | `instant` |
+| `passes[].lap.topUpsRead` | `int64` |
+| `passes[].lapReadSince` | `instant` |
 | `passes[].leasedBy` | `string` |
 | `passes[].leasedUntil` | `instant` |
 | `passes[].ledgerWentBack` | `boolean` |
