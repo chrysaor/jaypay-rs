@@ -582,15 +582,16 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
             async move { dispatcher.run(std::future::pending::<()>()).await }
         },
     );
+    let checked = ledger_pass(
+        database.pool().clone(),
+        money.clone(),
+        &metrics,
+        instance(),
+        PassTiming::default(),
+    )?;
     check_payments_against_the_ledger(
         &workers,
-        ledger_pass(
-            database.pool().clone(),
-            money.clone(),
-            &metrics,
-            instance(),
-            PassTiming::default(),
-        )?,
+        checked.clone(),
         PassGauges::new(&metrics),
         database.pool().clone(),
         LOOK_FOR_THE_PASS_EVERY,
@@ -633,7 +634,8 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
             approving,
             gate,
             read_model,
-            LedgerFindings::new(database.pool().clone()),
+            database.pool().clone(),
+            checked,
         ),
         metrics,
         database,
@@ -757,10 +759,14 @@ pub fn router(
     approvals: Arc<PaymentApprovals>,
     gate: web::StaffGate,
     read_model: ReadModel,
-    findings: LedgerFindings,
+    pool: sqlx::PgPool,
+    checked: LedgerPass,
 ) -> Router {
     web::routes(payments, amount_max, gate)
-        .merge(web::ledger_findings::routes(findings))
+        .merge(web::ledger_findings::routes(LedgerFindings::new(
+            pool.clone(),
+        )))
+        .merge(jobs::routes("/payment", pool, checked))
         .merge(
             jaypay_common::approval_book::routes("/settlement", approvals)
                 .route_layer(axum::middleware::from_fn(adapter::settlement_site::admit)),

@@ -8,7 +8,7 @@ use std::{
 use jaypay_common::{
     database::{POOL_WAIT, STATEMENT},
     http_client::REQUEST_TIMEOUT,
-    jobs::{Begun, Definition, Every, Job, Standing},
+    jobs::{Begun, Definition, Every, Job, OpenRun, Standing},
     metrics::{Gauge, Metrics},
 };
 use prometheus_client::{
@@ -678,6 +678,10 @@ const START: &str = "INSERT INTO payment_ledger_pass (started_at, moved_at, star
 const STOP_ASKED: &str =
     "SELECT stop_asked_by_change IS NOT NULL FROM payment_ledger_pass WHERE pass_id = $1";
 
+const OPEN_RUN: &str = "SELECT pass_id AS run_id, started_at, started_by, moved_at, stop_asked_by_change, \
+         leased_by, leased_until \
+     FROM payment_ledger_pass WHERE ended_at IS NULL";
+
 const ASK_TO_STOP: &str = "UPDATE payment_ledger_pass SET stop_asked_by_change = $1 \
      WHERE ended_at IS NULL AND stop_asked_by_change IS NULL";
 
@@ -1253,6 +1257,10 @@ impl Job for LedgerPass {
 
     async fn turn(&self) -> Result<(), sqlx::Error> {
         LedgerPass::turn(self).await.map(|_| ())
+    }
+
+    async fn open_run(&self, reading: &mut PgConnection) -> Result<Option<OpenRun>, sqlx::Error> {
+        sqlx::query_as(OPEN_RUN).fetch_optional(reading).await
     }
 }
 

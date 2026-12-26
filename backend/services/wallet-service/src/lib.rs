@@ -283,6 +283,12 @@ fn served(
             flow.clone(),
         )),
     );
+    let checked = LedgerPass::new(
+        database.pool().clone(),
+        Ledger::new(client.clone(), settings.money.clone()),
+        instance(),
+        settings.ledger_pass,
+    );
     let top_ups = TopUps {
         pool: database.pool().clone(),
         saga: TopUp::new(settings.timing),
@@ -297,6 +303,11 @@ fn served(
             .merge(jaypay_common::approval_book::routes(
                 "/wallet",
                 staff.approvals.clone(),
+            ))
+            .merge(jaypay_common::jobs::routes(
+                "/wallet",
+                database.pool().clone(),
+                checked,
             ))
             .merge(web::staff(Arc::new(staff))),
         metrics,

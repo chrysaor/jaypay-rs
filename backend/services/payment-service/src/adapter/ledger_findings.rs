@@ -264,6 +264,10 @@ pub struct PassKept {
     moved_at: OffsetDateTime,
     #[serde(serialize_with = "instant_text_or_none")]
     ended_at: Option<OffsetDateTime>,
+    started_by: String,
+    asked_by_change: Option<i64>,
+    stop_asked_by_change: Option<i64>,
+    stopped: bool,
     gave_up: bool,
     asks_failed: i16,
     leased_by: Option<String>,
@@ -390,7 +394,9 @@ impl LedgerFindings {
     pub async fn passes(&self, page: &Page) -> Result<Listed<PassKept>, sqlx::Error> {
         let passes = sqlx::query_as(
             "SELECT pass.pass_id, pass.phase, pass.result, pass.started_at, pass.moved_at, pass.ended_at, \
-             pass.gave_up, pass.asks_failed, pass.leased_by, pass.leased_until, pass.walk_from, pass.walk_until, \
+             pass.started_by, pass.asked_by_change, pass.stop_asked_by_change, \
+             coalesce(pass.result = 'INCOMPLETE' AND pass.stop_asked_by_change IS NOT NULL, false) AS stopped, \
+             pass.gave_up AND pass.stop_asked_by_change IS NULL AS gave_up, pass.asks_failed, pass.leased_by, pass.leased_until, pass.walk_from, pass.walk_until, \
              pass.walk_after, pass.walk_bound_since, pass.walked, pass.walk_stopped_by, pass.ledger_went_back, \
              pass.entries_read, pass.payment_entries, pass.refund_entries, pass.entries_not_asked, \
              pass.entries_without_a_transaction_id, pass.compare_from, pass.compared_to, pass.compare_until, \

@@ -107,6 +107,8 @@ FROM outlast_saga WHERE kind = 'top-up' AND ended_at IS NULL ORDER BY started_at
 9. After an action on a review was refused, a release the ledger kept from an earlier send is found one pass later.
 10. The lap over the old top-ups and the old entries: `lap` of a pass in `GET /wallet/ledger-passes` is the lap the pass read at its end, as the lap is now, and the Top-up ledger check page shows the newest. `reads` says whether it is at the top-ups or at the journal, `topUpsRead` and `entriesRead` how far, `startedAt` since when. A lap whose `movedAt` does not move over several passes stands still: `heldBy` holds the answer of the ledger that stopped the last step, and the `WARN` of the worker holds it as `why`. A pass with a null `lap` read no old top-up, because it was 55 minutes old or because an instance of 0.22.0 or one without time for the lap ended it. Nothing has to be done for a lap that moves. A finding a lap made is handled like any other.
 
+A pass with `stopped` ended `INCOMPLETE` because a pause of the check asked it to stop, and `stopAskedByChange` names the pause. [Pause, resume or run a check](scheduled-jobs.md) has the steps and what `GET /wallet/jobs` says.
+
 ### Accept a finding nothing can mend
 
 An operator accepts a finding whose cause is known and that stays as it is, such as one of a top-up the ledger refused. It mends nothing and settles no money. It says that a person looked at exactly these two values, and it takes the finding out of the alert until a pass sees another value.
