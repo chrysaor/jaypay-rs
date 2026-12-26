@@ -1,13 +1,13 @@
 # The check of the payments against the ledger
 
-`PaymentsDifferFromTheLedger`, `FailedPaymentWasDebited`, `RefundDiffersFromTheLedger`, `PaymentsNotCheckedAgainstTheLedger`, `PaymentLedgerWentBack`, `PaymentLedgerWalkHeldBack`, `PaymentStaysOpen` and `RefundStaysOpen`. payment-service compares each payment with what the ledger keeps of its debit, each refund with what the ledger recorded of it, and looks for the payment or the refund of each new entry of the journal, in passes that start every hour. It stops no payment, no refund and no payout, and mends nothing. The states are in [../flow-states.md](../flow-states.md#check-of-the-payments-against-the-ledger), and what a `PASS` does not say is in [../limitations.md](../limitations.md#payment-service).
+`PaymentsDifferFromTheLedger`, `FailedPaymentWasDebited`, `RefundDiffersFromTheLedger`, `PaymentsNotCheckedAgainstTheLedger`, `PaymentLedgerWentBack`, `PaymentLedgerWalkHeldBack`, `PaymentStaysOpen` and `RefundStaysOpen`. payment-service compares each payment with what the ledger keeps of its debit and of its payout, each refund with what the ledger recorded of it, and looks for the payment or the refund of each new entry of the journal, in passes that start every hour. It stops no payment, no refund and no payout, and mends nothing. The states are in [../flow-states.md](../flow-states.md#check-of-the-payments-against-the-ledger), and what a `PASS` does not say is in [../limitations.md](../limitations.md#payment-service).
 
 Read it on the Payment ledger check page of the admin console, which shows the passes with what each read and why one is not whole, and the findings, or through the gateway:
 
 - `GET /payment/ledger-findings` lists the findings the alerts count, with `state=accepted`, `not-compared`, `still-open` or `all` the others, see [the contract](../api-contract.md#get-paymentledger-findings).
 - `GET /payment/ledger-passes` lists the passes, the newest first. The names of the columns below are its fields in camel case, such as `walkStoppedBy` for `walk_stopped_by`.
 
-Do not change or delete a row of `payment_ledger_pass`, `payment_ledger_finding`, `payment_ledger_finding_action`, `payment_ledger_late_debit` or `payment_ledger_late_refund`. A finding is cleared only by a pass that reads the same payment or refund or asks for the same entry again and no longer finds it, up to an hour after what differed was mended. One that nothing can mend is [accepted](#accept-a-finding-nothing-can-mend).
+Do not change or delete a row of `payment_ledger_pass`, `payment_ledger_finding`, `payment_ledger_finding_action`, `payment_ledger_late_debit`, `payment_ledger_late_refund` or `payment_ledger_late_payout`. A finding is cleared only by a pass that reads the same payment or refund or asks for the same entry again and no longer finds it, up to an hour after what differed was mended. One that nothing can mend is [accepted](#accept-a-finding-nothing-can-mend).
 
 ## A payment differs
 
@@ -42,6 +42,17 @@ A finding with a `refundId`, and `REFUNDS_OVER_THE_PAYMENT`, which names the pay
 4. `REFUNDS_OVER_THE_PAYMENT`: the refunds in the ledger add up to more than the price or the fee of the payment, or the debit was given back whole beside them. Read the other findings of the payment first, it is mostly the result of one of them.
 5. `REFUND_DIFFERS`: the payer, the merchant, the amount, the fee, the currency, the debit, the key of the entry or the side of the payout is not the same. The payer of `ledger` is the one who got the money.
 6. `REFUND_EVIDENCE_BROKEN`: the records the ledger has of the refund contradict each other or one is missing, for the reason in `ledger`, see [the contract](../api-contract.md#post-ledgerrefund-records). `NO_COMMAND` for a refund from before 0.18.0 says only that the release of that time did not write the record.
+
+## A payout differs
+
+`PAYOUT_WITHOUT_AN_ENTRY`, `ENTRY_OF_A_PAYOUT_NOT_MADE` and `PAYOUT_DIFFERS` are about the payout of the payment to its merchant. `paymentService` holds the merchant, what was owed, what was kept back for refunds after earlier payouts, what was sent and whether the bank paid, and `ledger` the same of the ledger with whether the payout is confirmed, returned or paid again. The finding stops no payout. A payout that is under way is no finding, so these stay until one side changes.
+
+1. `PAYOUT_WITHOUT_AN_ENTRY`: payment-service started and recorded the payout, or says that the bank paid or that the payment is `SETTLED`, and the ledger keeps no payout, or keeps one without the confirmation or the return that payment-service has. The merchant has the money, and the ledger still owes it. Read the payout on the Payouts page and the entries `payout:<id>` and `confirmed:payout:<id>` in the ledger. Do not send the payout again.
+2. `ENTRY_OF_A_PAYOUT_NOT_MADE`: the ledger keeps a payout, a confirmation or a return, and payment-service has not started the payout, has no attempt that the bank paid, or settled the payment without sending anything. The ledger says that money left which payment-service did not send. Find in money-service what posted the entry, and ask the bank about the account of the merchant before anything is paid.
+3. `PAYOUT_DIFFERS`: the merchant, what was owed or what was kept back is not the same, the ledger counts a second payment of the bank without a confirmed first one, or its own records of the payout contradict each other, and `ledger` then starts with `DISAGREES` and the reason of [the contract](../api-contract.md#post-ledgerpayment-records). When two payments show it at once, compare them with each other.
+4. Keep both values and report the payment id. Correct the ledger only through an [adjustment](approval-by-amount.md), and [accept](#accept-a-finding-nothing-can-mend) what nothing can mend.
+
+A payout that payment-service did not start in 0.23.0 or later, and one whose ledger entries change after it agreed, are not read again, see [the limits](../limitations.md#payment-service).
 
 ## Accept a finding nothing can mend
 

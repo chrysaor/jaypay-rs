@@ -1,4 +1,4 @@
-use super::{PaymentStatus, Price, debit_request_id};
+use super::{PaymentStatus, Price, debit_request_id, payout_check::PayoutSeen};
 
 pub const CURRENCY: &str = "KRW";
 pub const LONGEST_LEDGER_EVIDENCE: usize = 4_000;
@@ -55,6 +55,7 @@ pub struct PaymentSeen {
     pub id: i64,
     pub status: PaymentStatus,
     pub debit: Debit,
+    pub payout: PayoutSeen,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,10 +71,19 @@ pub enum Finding {
     RefundEntryWithoutARefund,
     RefundsOverThePayment,
     RefundEvidenceBroken,
+    PayoutWithoutAnEntry,
+    EntryOfAPayoutNotMade,
+    PayoutDiffers,
 }
 
 impl Finding {
-    pub const ALL: [Self; 11] = [
+    pub const OF_A_PAYOUT: [Self; 3] = [
+        Self::PayoutWithoutAnEntry,
+        Self::EntryOfAPayoutNotMade,
+        Self::PayoutDiffers,
+    ];
+
+    pub const ALL: [Self; 14] = [
         Self::PaymentWithoutADebit,
         Self::DebitOfAFailedPayment,
         Self::DebitDiffers,
@@ -85,6 +95,9 @@ impl Finding {
         Self::RefundEntryWithoutARefund,
         Self::RefundsOverThePayment,
         Self::RefundEvidenceBroken,
+        Self::PayoutWithoutAnEntry,
+        Self::EntryOfAPayoutNotMade,
+        Self::PayoutDiffers,
     ];
 
     pub fn name(self) -> &'static str {
@@ -100,6 +113,9 @@ impl Finding {
             Self::RefundEntryWithoutARefund => "REFUND_ENTRY_WITHOUT_A_REFUND",
             Self::RefundsOverThePayment => "REFUNDS_OVER_THE_PAYMENT",
             Self::RefundEvidenceBroken => "REFUND_EVIDENCE_BROKEN",
+            Self::PayoutWithoutAnEntry => "PAYOUT_WITHOUT_AN_ENTRY",
+            Self::EntryOfAPayoutNotMade => "ENTRY_OF_A_PAYOUT_NOT_MADE",
+            Self::PayoutDiffers => "PAYOUT_DIFFERS",
         }
     }
 }
@@ -135,6 +151,10 @@ impl Debit {
             fee,
             currency,
         })
+    }
+
+    pub fn merchant(&self) -> &str {
+        &self.merchant
     }
 
     fn evidence(&self) -> String {

@@ -44,7 +44,8 @@ async fn payments_that_agree_end_a_pass_as_pass_and_each_is_compared_by_one_pass
     assert_eq!(counts(&empty), [0; 5]);
 
     let first = stack.debited("PAID").await;
-    stack.debited("SETTLED").await;
+    let settled = stack.debited("SETTLED").await;
+    stack.is_paid_out(settled, &stack.terms).await;
     let last = stack.one("FAILED").await;
     let reads = stack.ended(&worker).await;
     assert_eq!(range(&reads), [0, 0, 0, last]);
@@ -326,6 +327,7 @@ async fn payments_settled_while_the_ledger_answers_are_judged_again_by_the_same_
     let ids = stack.these_of(&small, "PAID", 200).await;
     for id in &ids {
         stack.beside.is_debited_as(*id, &small).await;
+        stack.is_paid_out(*id, &small).await;
     }
     stack.reads_the_ceiling(&worker).await;
 
@@ -351,6 +353,7 @@ async fn a_payment_that_moves_at_both_looks_leaves_the_pass_incomplete_and_the_n
     let stack = Stack::start().await;
     let worker = stack.worker("a");
     let id = stack.debited("REQUESTED").await;
+    stack.is_paid_out(id, &stack.terms).await;
     stack.reads_the_ceiling(&worker).await;
 
     let pass = stack.begun_comparing(&worker).await;

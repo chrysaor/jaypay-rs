@@ -25,6 +25,7 @@ use payment_service::{
     domain::{
         Price,
         ledger_check::{Debit, Kept, NotDebited},
+        payout_check::{PayoutKept, PayoutTold},
         refund_check::{RefundKept, RefundNamed, RefundPosted, RefundTerms, RefundTotal},
     },
 };
@@ -167,6 +168,139 @@ async fn each_debit_asked_for_is_read_with_what_the_ledger_keeps_of_it() {
         serde_json::from_str::<Value>(&evidence.shown).unwrap(),
         sent
     );
+}
+
+fn paid_out() -> Value {
+    json!({
+        "records": "KEPT", "merchantId": "8", "amount": 97, "offset": 7, "sent": 90,
+        "confirmed": true, "returned": false, "paidAgain": [], "evidence": null,
+    })
+}
+
+fn payout_disagrees() -> Value {
+    json!({
+        "records": "DISAGREES", "merchantId": null, "amount": null, "offset": null, "sent": null,
+        "confirmed": null, "returned": null, "paidAgain": [],
+        "evidence": {"reason": "ENTRY_DIFFERS", "entryKey": "payout-record:1", "entry": {"lines": 3}},
+    })
+}
+
+fn with_payout(id: &str, payout: Value) -> Value {
+    let mut payment = debited(id);
+    payment["payout"] = payout;
+    payment
+}
+
+#[tokio::test]
+async fn the_payout_of_each_debit_is_read_and_a_money_service_that_tells_none_is_told_apart_from_no_payout()
+ {
+    let again = with(
+        with(paid_out(), "/returned", json!(true)),
+        "/paidAgain",
+        json!([{"requestId": "a", "recovered": true}, {"requestId": "b", "recovered": false}]),
+    );
+    let payments = [
+        debited(DEBIT),
+        with_payout(OTHER, Value::Null),
+        with_payout(THIRD, paid_out()),
+        with_payout(FOURTH, again),
+        with_payout(FIFTH, payout_disagrees()),
+    ];
+
+    let read = told(answer(&payments), &[DEBIT, OTHER, THIRD, FOURTH, FIFTH])
+        .await
+        .unwrap();
+
+    let kept = PayoutKept {
+        merchant: "8".to_owned(),
+        amount: 97,
+        offset: 7,
+        confirmed: true,
+        returned: false,
+        paid_again: 0,
+    };
+    assert_eq!(read.payouts.len(), 5);
+    assert_eq!(read.payouts[DEBIT], PayoutTold::NotTold);
+    assert_eq!(read.payouts[OTHER], PayoutTold::Nothing);
+    assert_eq!(read.payouts[THIRD], PayoutTold::Kept(kept.clone()));
+    assert_eq!(
+        read.payouts[FOURTH],
+        PayoutTold::Kept(PayoutKept {
+            returned: true,
+            paid_again: 2,
+            ..kept
+        })
+    );
+    let PayoutTold::Disagrees(evidence) = &read.payouts[FIFTH] else {
+        panic!("{read:?}");
+    };
+    assert_eq!(evidence.reason, "ENTRY_DIFFERS");
+    assert_eq!(
+        serde_json::from_str::<Value>(&evidence.shown).unwrap(),
+        json!({"entryKey": "payout-record:1", "entry": {"lines": 3}})
+    );
+}
+
+#[tokio::test]
+async fn a_payout_that_breaks_the_contract_is_no_answer_and_not_a_finding() {
+    let broken = [
+        ("no merchant", with(paid_out(), "/merchantId", Value::Null)),
+        (
+            "an empty merchant",
+            with(paid_out(), "/merchantId", json!("")),
+        ),
+        ("no amount", with(paid_out(), "/amount", Value::Null)),
+        ("nothing owed", with(paid_out(), "/amount", json!(0))),
+        (
+            "an offset below zero",
+            with(paid_out(), "/offset", json!(-1)),
+        ),
+        (
+            "an offset over what is owed",
+            with(paid_out(), "/offset", json!(98)),
+        ),
+        (
+            "a sum that is not what is left",
+            with(paid_out(), "/sent", json!(97)),
+        ),
+        (
+            "no word of the confirmation",
+            with(paid_out(), "/confirmed", Value::Null),
+        ),
+        (
+            "no word of the return",
+            with(paid_out(), "/returned", Value::Null),
+        ),
+        (
+            "a payout with evidence",
+            with(
+                paid_out(),
+                "/evidence",
+                payout_disagrees()["evidence"].clone(),
+            ),
+        ),
+        (
+            "records nobody knows",
+            with(paid_out(), "/records", json!("LOST")),
+        ),
+        ("a field left out", without(paid_out(), "", "confirmed")),
+        (
+            "no evidence",
+            with(payout_disagrees(), "/evidence", Value::Null),
+        ),
+        (
+            "no reason",
+            with(payout_disagrees(), "/evidence/reason", json!("")),
+        ),
+        (
+            "a disagreement with values",
+            with(payout_disagrees(), "/amount", json!(97)),
+        ),
+    ];
+    for (what, payout) in broken {
+        let answered = told(answer(&[with_payout(DEBIT, payout)]), &[DEBIT]).await;
+        assert!(answered.is_err(), "{what}: {answered:?}");
+    }
 }
 
 #[tokio::test]
