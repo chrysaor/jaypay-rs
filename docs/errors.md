@@ -149,7 +149,7 @@ Send a request that moves money again under the same request id. A repeat then m
 | `INVALID_REFUNDS` | 400 | money-service | Send refunds as 1 to 200 different pairs of a paymentId and a refundId, each the number as text without a leading zero. | Change the request. The same request gets the same answer. |
 | `INVALID_REFUND_CONTROLS` | 400 | payment-service | Send refundsEnabled as true or false, dailyAmountLimit as null or a whole number from 0 to …, and dailyCountLimit as null or a whole number from 0 to …. | Change the request. The same request gets the same answer. |
 | `INVALID_REFUND_ID` | 400 | money-service | Send the refundId as the number of the refund. | Change the request. The same request gets the same answer. |
-| `INVALID_REMITTANCES` | 400 | money-service | Send remittances as 1 to 200 objects with different ids of 1 to 225 characters, each with refundedBy left out or a text of 1 to 255 characters. | Change the request. The same request gets the same answer. |
+| `INVALID_REMITTANCES` | 400 | money-service | Send remittances as 1 to 200 different ids of 1 to 225 characters. | Change the request. The same request gets the same answer. |
 | `INVALID_REMITTANCE_TYPE` | 400 | remittance-service | Send a remittanceType of 0 for a member or 1 for a bank account. | Change the request. The same request gets the same answer. |
 | `INVALID_REPAIR_ID` | 400 | money-service | Send the id of the repair, a number from 1. | Change the request. The same request gets the same answer. |
 | `INVALID_REQUEST` | 400 | banking-service, money-service, payment-service, remittance-service | Send a JSON body with requestId, both bank accounts and moneyAmount. | Change the request. The same request gets the same answer. |

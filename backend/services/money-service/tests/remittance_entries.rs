@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use money_service::adapter::{
     new_remittance_entries::{COUNTED_BETWEEN, WALKED_AMONG},
-    remittance_entries::{CLAIMS_KEPT, ENTRIES_KEPT},
+    remittance_entries::{CLAIMS_KEPT, ENTRIES_KEPT, REFUNDS_KEPT},
 };
 use reqwest::StatusCode;
 use serde_json::{Value, json};
@@ -239,18 +239,11 @@ async fn asked(money: &Money, header: Option<(&str, &str)>, body: &Value) -> (St
     money.send(request).await
 }
 
-async fn named(money: &Money, remittances: &[(&str, Option<&str>)]) -> Value {
-    let sent: Vec<Value> = remittances
-        .iter()
-        .map(|(id, refunded_by)| match refunded_by {
-            Some(refunded_by) => json!({"id": id, "refundedBy": refunded_by}),
-            None => json!({"id": id}),
-        })
-        .collect();
+async fn named(money: &Money, remittances: &[&str]) -> Value {
     let (status, answer) = asked(
         money,
         Some(("x-jaypay-service", CALLER)),
-        &json!({"remittances": sent}),
+        &json!({"remittances": remittances}),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{answer}");
@@ -322,7 +315,7 @@ async fn every_entry_of_a_remittance_is_told_with_its_role_and_its_lines() {
 
     let answer = named(
         &money,
-        &ids.iter().map(|id| (id.as_str(), None)).collect::<Vec<_>>(),
+        &ids.iter().map(|id| id.as_str()).collect::<Vec<_>>(),
     )
     .await;
     let remittances = answer["remittances"].as_array().unwrap();
@@ -438,54 +431,58 @@ async fn every_entry_of_a_remittance_is_told_with_its_role_and_its_lines() {
     );
 }
 
+fn refund_by_another(
+    key: &str,
+    debited: (&str, &str),
+    sender: (&str, &str),
+    refunds: &str,
+) -> Value {
+    let mut entry = entry("REFUND_BY_ANOTHER", key, debited, sender);
+    entry["refunds"] = json!(refunds);
+    entry
+}
+
 #[tokio::test]
-async fn a_refund_under_another_request_id_is_told_only_when_the_caller_names_it() {
+async fn the_ledger_finds_the_refund_under_another_request_id_and_tells_each_entry_once() {
     let money = Money::start().await;
     let made = a_remittance_of_every_path(&money).await;
     let sender = ("WALLET", made.sender.as_str());
     let (member, by_another) = &made.refunded_by_another;
     let (sent, by_another_after) = &made.sent_and_refunded_by_another;
     let waiting = debit_of(sent);
+    let under_the_key_of_the_credit = debited(&money, &made.sender, false).await;
+    refunded(
+        &money,
+        &credit_of(&under_the_key_of_the_credit),
+        &under_the_key_of_the_credit,
+        false,
+    )
+    .await;
     let nothing = new_request_id();
-    let payment = "payment-71-decrease";
-    money
-        .pay(payment, &made.sender, &new_member(), 3_000, "90")
-        .await;
 
-    let unnamed = named(&money, &[(member, None)]).await;
     let answer = named(
         &money,
         &[
-            (member.as_str(), Some(by_another.as_str())),
-            (sent, Some(by_another_after)),
-            (&made.refunded, Some(&refund_of(&made.refunded))),
-            (&made.credited, Some(&nothing)),
-            (&made.confirmed, Some(payment)),
-            (&nothing, Some(by_another)),
+            member,
+            sent,
+            &made.refunded,
+            &under_the_key_of_the_credit,
+            &made.credited,
+            &nothing,
         ],
     )
     .await;
-    let mut remittances = unnamed["remittances"].as_array().unwrap().clone();
-    remittances.extend(answer["remittances"].as_array().unwrap().iter().cloned());
-    let refund_by_another = |key: &str, debited, credited, refunds: Value| {
-        let mut entry = entry("REFUND_BY_ANOTHER", key, debited, credited);
-        entry["refunds"] = refunds;
-        entry
-    };
+    let remittances = answer["remittances"].as_array().unwrap();
 
     assert_eq!(
         told(&remittances[0]),
-        [entry("DEBIT", &debit_of(member), sender, BANK)]
-    );
-    assert_eq!(
-        told(&remittances[1]),
         [
             entry("DEBIT", &debit_of(member), sender, BANK),
-            refund_by_another(by_another, BANK, sender, json!(debit_of(member))),
+            refund_by_another(by_another, BANK, sender, &debit_of(member)),
         ]
     );
     assert_eq!(
-        told(&remittances[2]),
+        told(&remittances[1]),
         [
             entry(
                 "DEBIT",
@@ -497,38 +494,60 @@ async fn a_refund_under_another_request_id_is_told_only_when_the_caller_names_it
                 by_another_after,
                 ("BANK_TRANSFER_CLEARING", &waiting),
                 sender,
-                json!(waiting)
+                &waiting
             ),
+        ]
+    );
+    assert_eq!(
+        told(&remittances[2]),
+        [
+            entry("DEBIT", &debit_of(&made.refunded), sender, BANK),
+            entry("REFUND", &refund_of(&made.refunded), BANK, sender),
         ]
     );
     assert_eq!(
         told(&remittances[3]),
         [
-            entry("DEBIT", &debit_of(&made.refunded), sender, BANK),
-            entry("REFUND", &refund_of(&made.refunded), BANK, sender),
-            refund_by_another(
-                &refund_of(&made.refunded),
-                BANK,
+            entry(
+                "DEBIT",
+                &debit_of(&under_the_key_of_the_credit),
                 sender,
-                json!(debit_of(&made.refunded))
+                BANK
+            ),
+            entry(
+                "CREDIT",
+                &credit_of(&under_the_key_of_the_credit),
+                BANK,
+                sender
             ),
         ]
     );
     assert_eq!(told(&remittances[4]).len(), 2, "{answer}");
-    let of_a_payment = &told(&remittances[5])[2];
-    assert_eq!(of_a_payment["role"], "REFUND_BY_ANOTHER", "{answer}");
-    assert_eq!(of_a_payment["key"], payment, "{answer}");
-    assert_eq!(of_a_payment["lineCount"], 3, "{answer}");
-    assert_eq!(of_a_payment["refunds"], Value::Null, "{answer}");
-    assert!(of_a_payment.as_object().unwrap().contains_key("refunds"));
+    assert_eq!(told(&remittances[5]), Vec::<Value>::new(), "{answer}");
+}
+
+#[tokio::test]
+async fn a_completed_remittance_refunded_under_another_request_id_tells_the_refund_by_another() {
+    let money = Money::start().await;
+    let sender = money.member_with_balance(100_000).await;
+    let receiver = money.member_with_balance(0).await;
+    let completed = debited(&money, &sender, false).await;
+    money
+        .applied("/money/increase", &credit_of(&completed), &receiver, AMOUNT)
+        .await;
+    let by_another = new_request_id();
+    refunded(&money, &by_another, &completed, false).await;
+    let (sender, receiver) = (("WALLET", sender.as_str()), ("WALLET", receiver.as_str()));
+
+    let answer = named(&money, &[&completed]).await;
+
     assert_eq!(
-        told(&remittances[6]),
-        [refund_by_another(
-            by_another,
-            BANK,
-            sender,
-            json!(debit_of(member))
-        )]
+        told(&answer["remittances"][0]),
+        [
+            entry("DEBIT", &debit_of(&completed), sender, BANK),
+            entry("CREDIT", &credit_of(&completed), BANK, receiver),
+            refund_by_another(&by_another, BANK, sender, &debit_of(&completed)),
+        ]
     );
 }
 
@@ -831,19 +850,7 @@ async fn the_walk_names_the_remittance_of_each_entry_and_tells_no_entry_of_anoth
                 keys.entry(id.as_str()).or_default().insert(key.as_str());
                 keys
             });
-    let asked: Vec<(&str, Option<&str>)> = by_remittance
-        .keys()
-        .map(|id| {
-            let refunded_by = [
-                &made.refunded_by_another,
-                &made.sent_and_refunded_by_another,
-            ]
-            .into_iter()
-            .find(|(refunded, _)| refunded == id)
-            .map(|(_, by)| by.as_str());
-            (*id, refunded_by)
-        })
-        .collect();
+    let asked: Vec<&str> = by_remittance.keys().copied().collect();
     let answer = named(&money, &asked).await;
     for (remittance, keys) in answer["remittances"]
         .as_array()
@@ -898,7 +905,7 @@ async fn the_remittances_are_answered_in_the_order_sent_with_four_lines_at_most_
         [second.as_str(), wide, &unknown, &first, &longest],
         [&longest, &first, &unknown, wide, &second],
     ] {
-        let answer = named(&money, &asked.map(|id| (id, None))).await;
+        let answer = named(&money, &asked).await;
         let remittances = answer["remittances"].as_array().unwrap();
         let ids: Vec<&str> = remittances
             .iter()
@@ -924,7 +931,7 @@ async fn the_remittances_are_answered_in_the_order_sent_with_four_lines_at_most_
             assert!(!entries[0].as_object().unwrap().contains_key("refunds"));
         }
     }
-    let answer = named(&money, &[(wide, None)]).await;
+    let answer = named(&money, &[wide]).await;
     let shown: Vec<i64> = answer["remittances"][0]["entries"][0]["lines"]
         .as_array()
         .unwrap()
@@ -959,7 +966,7 @@ async fn an_entry_posted_between_the_walk_and_the_question_by_id_is_behind_the_w
     let while_open = walked(&money, 10, Some(&from)).await;
     assert_eq!((while_open.found.len(), while_open.read), (0, 0));
     assert!(while_open.until.parse::<u64>().unwrap() <= held);
-    let answer = named(&money, &[(&early, None), (&late, None)]).await;
+    let answer = named(&money, &[&early, &late]).await;
     assert_eq!(answer["remittances"][0]["entries"], json!([]));
     assert_eq!(
         answer["remittances"][1]["entries"][0]["key"],
@@ -986,7 +993,7 @@ async fn an_entry_posted_between_the_walk_and_the_question_by_id_is_behind_the_w
         .collect();
     assert_eq!(after.found, both);
     assert_eq!(after.read, 2);
-    let answer = named(&money, &[(&early, None), (&late, None)]).await;
+    let answer = named(&money, &[&early, &late]).await;
     assert_eq!(
         answer["remittances"][0]["entries"][0]["key"],
         debit_of(&early).as_str()
@@ -1035,7 +1042,7 @@ async fn a_ledger_that_went_back_refuses_the_walk_and_still_answers_the_question
     let (status, refused) = page(&money, Some(CALLER), "").await;
     assert_eq!(status, StatusCode::CONFLICT, "{refused}");
     assert_eq!(refused["error"], "LEDGER_WENT_BACK");
-    let answer = named(&money, &[(&id, None)]).await;
+    let answer = named(&money, &[&id]).await;
     assert_eq!(
         answer["remittances"][0]["entries"][0]["key"],
         debit_of(&id).as_str()
@@ -1047,7 +1054,7 @@ async fn only_the_service_of_the_remittances_may_ask_and_only_in_the_form_of_eac
     let money = Money::start().await;
     let ids = |count: usize| {
         (0..count)
-            .map(|_| json!({"id": new_request_id()}))
+            .map(|_| json!(new_request_id()))
             .collect::<Vec<_>>()
     };
     let one = json!({"remittances": ids(1)});
@@ -1079,20 +1086,15 @@ async fn only_the_service_of_the_remittances_may_ask_and_only_in_the_form_of_eac
         json!({"remittances": null}),
         json!({"remittances": "r-1"}),
         json!({"remittances": []}),
-        json!({"remittances": [{"id": twice}, {"id": twice}]}),
-        json!({"remittances": [{"id": twice}, {"id": twice, "refundedBy": "r-1"}]}),
-        json!({"remittances": [{"id": ""}]}),
-        json!({"remittances": [{"id": "a".repeat(226)}]}),
-        json!({"remittances": [{"id": "a\u{0}b"}]}),
-        json!({"remittances": [{"id": 7}]}),
-        json!({"remittances": [{"id": null}]}),
-        json!({"remittances": [{}]}),
+        json!({"remittances": [twice, twice]}),
+        json!({"remittances": [""]}),
+        json!({"remittances": ["a".repeat(226)]}),
+        json!({"remittances": ["a\u{0}b"]}),
+        json!({"remittances": [7]}),
         json!({"remittances": [null]}),
-        json!({"remittances": [twice]}),
-        json!({"remittances": [{"id": twice, "refundedBy": ""}]}),
-        json!({"remittances": [{"id": twice, "refundedBy": 7}]}),
-        json!({"remittances": [{"id": twice, "refundedBy": "a".repeat(256)}]}),
-        json!({"remittances": [{"id": twice, "refundedBy": "a\u{0}b"}]}),
+        json!({"remittances": [{"id": twice}]}),
+        json!({"remittances": [{"id": twice, "refundedBy": "r-1"}]}),
+        json!({"remittances": [[twice]]}),
         json!({"remittances": ids(201)}),
     ] {
         let (status, refused) = asked(&money, Some(("x-jaypay-service", CALLER)), &wrong).await;
@@ -1111,17 +1113,12 @@ async fn only_the_service_of_the_remittances_may_ask_and_only_in_the_form_of_eac
             &remittance["id"]
         })
         .collect();
-    let sent: Vec<&Value> = most["remittances"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|remittance| &remittance["id"])
-        .collect();
+    let sent: Vec<&Value> = most["remittances"].as_array().unwrap().iter().collect();
     assert_eq!(told, sent);
     let (status, answer) = asked(
         &money,
         Some(("x-jaypay-service", CALLER)),
-        &json!({"remittances": [{"id": twice, "refundedBy": null}, {"id": "a".repeat(225), "refundedBy": "a".repeat(255)}]}),
+        &json!({"remittances": [twice, "a".repeat(225)]}),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{answer}");
@@ -1189,12 +1186,9 @@ async fn the_two_questions_about_remittances_change_no_row_of_the_ledger() {
     named(
         &money,
         &[
-            (&made.recovered, None),
-            (
-                &made.refunded_by_another.0,
-                Some(&made.refunded_by_another.1),
-            ),
-            (&new_request_id(), None),
+            &made.recovered,
+            &made.refunded_by_another.0,
+            &new_request_id(),
         ],
     )
     .await;
@@ -1212,7 +1206,13 @@ async fn the_two_questions_about_remittances_find_every_row_by_an_index() {
         .execute(&mut *session)
         .await
         .unwrap();
-    for question in [WALKED_AMONG, COUNTED_BETWEEN, ENTRIES_KEPT, CLAIMS_KEPT] {
+    for question in [
+        WALKED_AMONG,
+        COUNTED_BETWEEN,
+        REFUNDS_KEPT,
+        ENTRIES_KEPT,
+        CLAIMS_KEPT,
+    ] {
         let plan: Vec<String> =
             sqlx::raw_sql(AssertSqlSafe(format!("EXPLAIN (GENERIC_PLAN) {question}")))
                 .fetch_all(&mut *session)

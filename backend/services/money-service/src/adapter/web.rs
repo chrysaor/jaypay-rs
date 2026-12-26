@@ -4374,24 +4374,16 @@ async fn new_remittance_entries_after(
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct RemittanceNamed {
-    id: String,
-    #[serde(default)]
-    refunded_by: Option<String>,
-}
-
-#[derive(Deserialize)]
 struct RemittanceEntriesSent {
     #[serde(default)]
-    remittances: Sent<Vec<RemittanceNamed>>,
+    remittances: Sent<Vec<String>>,
 }
 
-fn remittances_asked(sent: Sent<Vec<RemittanceNamed>>) -> Option<Vec<remittance_entries::Asked>> {
+fn remittances_asked(sent: Sent<Vec<String>>) -> Option<Vec<remittance_entries::Asked>> {
     let named = sent.read().ok().flatten()?;
     let asked = named
         .into_iter()
-        .map(|named| remittance_entries::Asked::named(named.id, named.refunded_by))
+        .map(remittance_entries::Asked::named)
         .collect::<Option<Vec<_>>>()?;
     let different: BTreeSet<&str> = asked.iter().map(|asked| asked.id.as_str()).collect();
     ((1..=REMITTANCES_ASKED_AT_ONCE).contains(&asked.len()) && different.len() == asked.len())
@@ -4407,7 +4399,7 @@ struct RemittanceEntryDetail {
     lines: Vec<PostedLine>,
     line_count: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
-    refunds: Option<Option<String>>,
+    refunds: Option<String>,
 }
 
 impl From<RemittanceEntry> for RemittanceEntryDetail {
@@ -4418,8 +4410,7 @@ impl From<RemittanceEntry> for RemittanceEntryDetail {
             recorded_at: text(entry.recorded_at),
             lines: entry.lines,
             line_count: entry.line_count,
-            refunds: (entry.role == remittance_entries::Role::RefundByAnother)
-                .then_some(entry.refunds),
+            refunds: entry.refunds,
         }
     }
 }
@@ -4475,7 +4466,7 @@ async fn remittance_entries_named(
         let asked = remittances_asked(sent.remittances).ok_or_else(|| {
             Rejection::new(
                 "INVALID_REMITTANCES",
-                "Send remittances as 1 to 200 objects with different ids of 1 to 225 characters, each with refundedBy left out or a text of 1 to 255 characters.",
+                "Send remittances as 1 to 200 different ids of 1 to 225 characters.",
             )
         })?;
         let read = remittance_entries::entries_named(&pool, &asked).await?;

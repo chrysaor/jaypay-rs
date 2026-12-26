@@ -47,28 +47,22 @@ impl Role {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Asked {
     pub id: String,
-    pub refunded_by: Option<String>,
-}
-
-fn names_an_entry(text: &str, longest: usize) -> bool {
-    !text.is_empty() && !text.contains('\0') && text.chars().count() <= longest
 }
 
 impl Asked {
-    pub fn named(id: String, refunded_by: Option<String>) -> Option<Self> {
+    pub fn named(id: String) -> Option<Self> {
         let around_the_id = RECOVERED_PREFIX.len() + CREDIT_PREFIX.len() + DEBIT_SUFFIX.len();
-        let well_formed = names_an_entry(&id, LONGEST_ENTRY_KEY - around_the_id)
-            && refunded_by
-                .as_deref()
-                .is_none_or(|request_id| names_an_entry(request_id, LONGEST_ENTRY_KEY));
-        well_formed.then_some(Self { id, refunded_by })
+        let well_formed = !id.is_empty()
+            && !id.contains('\0')
+            && id.chars().count() <= LONGEST_ENTRY_KEY - around_the_id;
+        well_formed.then_some(Self { id })
     }
 
     fn debit(&self) -> String {
         format!("{CREDIT_PREFIX}{}{DEBIT_SUFFIX}", self.id)
     }
 
-    fn entries(&self) -> Vec<(Role, String)> {
+    fn entries(&self, refunded_by: Option<&String>) -> Vec<(Role, String)> {
         let (id, debit) = (&self.id, self.debit());
         let mut entries = vec![
             (Role::Debit, debit.clone()),
@@ -78,11 +72,11 @@ impl Asked {
             (Role::NotPaid, format!("{NOT_PAID_PREFIX}{debit}")),
             (Role::Recovered, format!("{RECOVERED_PREFIX}{debit}")),
         ];
-        entries.extend(
-            self.refunded_by
-                .iter()
-                .map(|request_id| (Role::RefundByAnother, request_id.clone())),
-        );
+        if let Some(request_id) = refunded_by
+            && entries.iter().all(|(_, key)| key != request_id)
+        {
+            entries.push((Role::RefundByAnother, request_id.clone()));
+        }
         entries
     }
 }
@@ -145,10 +139,11 @@ pub const ENTRIES_KEPT: &str = "SELECT entry.entry_key, entry.recorded_at, \
      (SELECT count(*) FROM ledger_line line WHERE line.entry_key = entry.entry_key) AS line_count, \
      (SELECT coalesce(jsonb_agg(line), '[]'::jsonb) FROM ( \
          SELECT account_type AS \"accountType\", account_owner AS \"accountOwner\", currency, amount \
-         FROM ledger_line WHERE entry_key = entry.entry_key ORDER BY line_id LIMIT $2) line) AS lines, \
-     (SELECT change.refunded_request_id FROM wallet_change change \
-         WHERE change.request_id = entry.entry_key) AS refunds \
+         FROM ledger_line WHERE entry_key = entry.entry_key ORDER BY line_id LIMIT $2) line) AS lines \
      FROM ledger_entry entry WHERE entry.entry_key = ANY($1::text[])";
+
+pub const REFUNDS_KEPT: &str = "SELECT refunded_request_id, request_id FROM wallet_change \
+     WHERE refunded_request_id = ANY($1::text[])";
 
 pub const CLAIMS_KEPT: &str = "SELECT debit_request_id::text, status, refund_request_id::text, amount \
      FROM bank_claim WHERE debit_request_id = ANY($1::text[])";
@@ -162,7 +157,6 @@ struct EntryRow {
     recorded_at: OffsetDateTime,
     line_count: i64,
     lines: Json<Vec<PostedLine>>,
-    refunds: Option<String>,
 }
 
 #[derive(FromRow)]
@@ -173,12 +167,6 @@ struct ClaimRow {
 }
 
 pub async fn entries_named(pool: &PgPool, asked: &[Asked]) -> Result<EntriesNamed, StoreFailed> {
-    let named: Vec<Vec<(Role, String)>> = asked.iter().map(Asked::entries).collect();
-    let keys: Vec<&str> = named
-        .iter()
-        .flatten()
-        .map(|(_, key)| key.as_str())
-        .collect();
     let debits: Vec<String> = asked.iter().map(Asked::debit).collect();
     let mut snapshot = snapshot_of(pool).await?;
     let (read_at, watermark, incarnation): (OffsetDateTime, String, Option<String>) =
@@ -186,6 +174,23 @@ pub async fn entries_named(pool: &PgPool, asked: &[Asked]) -> Result<EntriesName
             .fetch_one(&mut *snapshot)
             .await
             .map_err(failed)?;
+    let refunded_by: BTreeMap<String, String> = sqlx::query_as(REFUNDS_KEPT)
+        .bind(&debits)
+        .fetch_all(&mut *snapshot)
+        .await
+        .map_err(failed)?
+        .into_iter()
+        .collect();
+    let named: Vec<Vec<(Role, String)>> = asked
+        .iter()
+        .zip(&debits)
+        .map(|(asked, debit)| asked.entries(refunded_by.get(debit)))
+        .collect();
+    let keys: Vec<&str> = named
+        .iter()
+        .flatten()
+        .map(|(_, key)| key.as_str())
+        .collect();
     let rows: Vec<EntryRow> = sqlx::query_as(ENTRIES_KEPT)
         .bind(&keys)
         .bind(MOST_SHOWN)
@@ -222,10 +227,7 @@ pub async fn entries_named(pool: &PgPool, asked: &[Asked]) -> Result<EntriesName
                         recorded_at: row.recorded_at,
                         lines: row.lines.0.clone(),
                         line_count: row.line_count,
-                        refunds: row
-                            .refunds
-                            .clone()
-                            .filter(|_| *role == Role::RefundByAnother),
+                        refunds: (*role == Role::RefundByAnother).then(|| debit.clone()),
                     })
                 })
                 .collect(),
