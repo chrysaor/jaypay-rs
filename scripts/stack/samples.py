@@ -152,11 +152,22 @@ class Stream:
             self.thread.join(timeout=10)
         finally:
             if self.removed is not None:
-                subprocess.run(self.removed, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30, check=False)
+                subprocess.run(self.removed, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30, check=False, env=self.env)
+
+
+def session_name():
+    return f"jaypay-load-{os.getpid()}-{uuid.uuid4().hex[:12]}"
+
+
+def watched_statement(reach, given, env=None):
+    session = session_name()
+    watching = [*reach, "psql", "-U", "jaypay", "-d", f"dbname=postgres application_name={session}", "-v", "ON_ERROR_STOP=1", "-tA", "-F", "\t"]
+    ending = [*reach, "psql", "-U", "jaypay", "-d", "postgres", "-tA", "-c", f"SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name = '{session}' AND pid <> pg_backend_pid()"]
+    return Stream(watching, given, removed=ending, env=env)
 
 
 def watched_activity(postgres):
-    return Stream(["docker", "exec", "-i", postgres, "psql", "-U", "jaypay", "-d", "postgres", "-tA", "-F", "\t"], f"{ACTIVITY} \\watch {SAMPLE_INTERVAL}\n")
+    return watched_statement(["docker", "exec", "-i", postgres], f"{ACTIVITY} \\watch {SAMPLE_INTERVAL}\n")
 
 
 def probe_name():

@@ -60,6 +60,7 @@ What each release adds and changes, newest first. Every PR into `main` that chan
 
 ### Fixed
 
+- PostgreSQL gets 256 MiB at `/dev/shm` in Compose and in `local`, `dev` and `prod`. With the 64 MiB a container starts with, a parallel query on a large ledger ended with `could not resize shared memory segment` and one reconciliation of money-service was recorded as incomplete ([#457](https://github.com/chrysaor/jaypay-rs/issues/457))
 - `make rollout-dev-observe` holds a Dev rehearsal if any EndpointSlice omits or changes a payment Service port ([#788](https://github.com/chrysaor/jaypay-rs/issues/788))
 
 - An unreadable Trivy image report or unavailable scanner now fails that image and the batch while preserving results for the other images ([#1021](https://github.com/chrysaor/jaypay-rs/issues/1021))

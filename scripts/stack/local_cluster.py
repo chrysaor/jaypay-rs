@@ -1,3 +1,4 @@
+import contextlib
 import json
 import os
 import re
@@ -204,16 +205,17 @@ class Watch:
             self.stopped.wait(SAMPLE_SECONDS)
 
     def __enter__(self):
-        self.activity.__enter__()
-        self.addresses.__enter__()
+        with contextlib.ExitStack() as entered:
+            entered.enter_context(self.activity)
+            entered.enter_context(self.addresses)
+            self.entered = entered.pop_all()
         self.thread.start()
         return self
 
-    def __exit__(self, *_):
+    def __exit__(self, *raised):
         self.stopped.set()
         self.thread.join(timeout=30)
-        self.addresses.__exit__()
-        self.activity.__exit__()
+        return self.entered.__exit__(*raised)
 
     def containers(self):
         self.after = stated(self.cluster.pods())
@@ -245,7 +247,7 @@ class Cluster:
         return out.stdout
 
     def stream(self, given):
-        return taken.Stream(self.command("--namespace", self.namespace, "exec", "-i", POSTGRES, "--", "psql", "-U", "jaypay", "-d", "postgres", "-tA", "-F", "\t"), given, env=surroundings())
+        return taken.watched_statement(self.command("--namespace", self.namespace, "exec", "-i", POSTGRES, "--"), given, env=surroundings())
 
     def read(self, *words):
         return json.loads(self.kubectl(*words, "--output", "json"))
