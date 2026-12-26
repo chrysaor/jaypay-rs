@@ -116,6 +116,9 @@ volumeClaimTemplates:
       name: data
       labels:
         {{- include "dependency.labels" . | nindent 8 }}
+        {{- with .Values.clusterEnvironment }}
+        jaypay.io/environment: {{ . | quote }}
+        {{- end }}
     spec:
       accessModes: [ReadWriteOnce]
       resources:
@@ -139,7 +142,7 @@ data:
 {{- define "dependency.filesChecksum" -}}
 {{- $content := "" }}
 {{- if eq .Release.Name "prometheus" }}
-{{- $content = printf "%s\n%s" (include "dependency.prometheusConfig" .) (.Files.Get "files/prometheus/alerts.yml") }}
+{{- $content = printf "%s\n%s" (include "dependency.prometheusConfig" .) (include "dependency.prometheusRules" .) }}
 {{- else }}
 {{- range $path, $_ := .Files.Glob (printf "files/%s**" .Release.Name) }}
 {{- $content = printf "%s%s\n%s\n" $content $path ($.Files.Get $path) }}

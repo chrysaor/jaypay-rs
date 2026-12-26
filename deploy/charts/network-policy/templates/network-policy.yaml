@@ -24,6 +24,17 @@ spec:
   policyTypes: [Ingress]
   ingress:
     {{- range $port, $callers := get $.Values.calls $callee | default dict }}
+    {{- if and (eq $callee "otel-collector") (eq $port "otlp-http") }}
+    {{- $prefix := printf "%s/" (required "platform needs clusterEnvironment" $.Values.clusterEnvironment) }}
+    {{- $selected := list }}
+    {{- range $callers }}
+    {{- if hasPrefix $prefix . }}
+    {{- $selected = append $selected . }}
+    {{- end }}
+    {{- end }}
+    {{- if not $selected }}{{ fail "missing OTLP callers for this environment" }}{{ end }}
+    {{- $callers = $selected }}
+    {{- end }}
     - from:
         {{- range $callers }}
         {{- if contains "/" . }}

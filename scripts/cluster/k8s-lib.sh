@@ -24,6 +24,45 @@ with_retries() {
 
 argocd() { cluster --namespace argocd "$@"; }
 
+check_environment() {
+  local existing crd resource env claims
+  local columns='custom-columns=NAME:.metadata.name,ENV:.metadata.labels.jaypay\.io/environment'
+  local inactive=()
+  for env in local dev staging prod; do
+    if [ "$env" != "$app_env" ]; then inactive+=("$env"); fi
+  done
+  existing=$(cluster get namespace "${inactive[@]}" --ignore-not-found -o name)
+  [ -z "$existing" ] || fail "cannot run $app_env alongside $existing"
+  for resource in applicationsets appprojects applications; do
+    crd=$(cluster get crd "$resource.argoproj.io" --ignore-not-found -o name)
+    [ -n "$crd" ] || continue
+    if [ "$resource" = applications ]; then
+      existing=$(argocd get applications.argoproj.io -o 'custom-columns=PROJECT:.spec.project,DESTINATION:.spec.destination.namespace' --no-headers)
+      existing=$(awk -v app="$app_env" '
+        function foreign(value) {return value != app && value ~ /^(local|dev|staging|prod)$/}
+        foreign($1) || foreign($2)' <<<"$existing")
+    else
+      existing=$(argocd get "$resource.argoproj.io" "${inactive[@]}" --ignore-not-found -o name)
+    fi
+    [ -z "$existing" ] || fail "cannot run $app_env alongside $existing"
+  done
+  platform_binding=$(cluster get namespace platform --ignore-not-found --no-headers -o "$columns")
+  if [ -n "$platform_binding" ]; then
+    awk -v env="$app_env" 'NF != 2 || $1 != "platform" || $2 != env {exit 1}' <<<"$platform_binding" ||
+      fail "the platform namespace does not belong to $app_env, preserve the existing data"
+  fi
+  claims=$(cluster --namespace platform get pvc --no-headers -o "$columns")
+  awk -v env="$app_env" 'NF && (NF != 2 || $2 != env) {exit 1}' <<<"$claims" ||
+    fail "a platform volume does not belong to $app_env, preserve the existing data"
+}
+
+bind_platform() {
+  [ -z "$platform_binding" ] || return 0
+  cluster create namespace platform --dry-run=client --output yaml |
+    cluster label --local --filename - "jaypay.io/environment=$app_env" --output yaml |
+    cluster create --filename - >/dev/null
+}
+
 applications() {
   argocd get applications --selector "app.kubernetes.io/part-of=jaypay${1:+,app.kubernetes.io/component=$1}" \
     --output jsonpath='{range .items[*]}{.metadata.name} {.status.sync.revision}{.status.sync.revisions[*]} {.status.sync.status} {.status.health.status}{"\n"}{end}'
@@ -50,8 +89,16 @@ install_argocd() {
   cluster apply --server-side --force-conflicts --filename "$argocd_install" >/dev/null
 }
 
+render_gateway() {
+  local source=build/charts/envoy-gateway/local.yaml
+  local selector='gateway[.]envoyproxy[.]io/owning-gateway-namespace: '
+  [ "$(grep -cE "^[[:space:]]+${selector}local$" "$source")" = 1 ] ||
+    fail "gateway-metrics needs a single local gateway namespace selector"
+  sed -E "s|^([[:space:]]+${selector})local$|\1$app_env|" "$source" >"$state/gateway-$app_env.yaml"
+}
+
 install_envoy_gateway() {
-  cluster apply --server-side --force-conflicts --filename build/charts/envoy-gateway/local.yaml >/dev/null
+  cluster apply --server-side --force-conflicts --filename "$state/gateway-$app_env.yaml" >/dev/null
 }
 
 gateway_system() { cluster --namespace envoy-gateway-system "$@"; }

@@ -274,6 +274,11 @@ render_repository_gitops() {
       template gitops deploy/charts/gitops --namespace "$(env_namespace "$env")" -f "deploy/envs/$env/gitops.yaml" \
       --set-string "environmentRepoURL=$K8S_ENV_REPO" >"$state/$env-gitops.yaml"
   done
+  if [ "$app_env" = dev ]; then
+    docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$root:/repo" -w /repo "$helm_image" \
+      template gitops deploy/charts/gitops --namespace "$platform_namespace" -f deploy/envs/platform/gitops.yaml \
+      --set-string "clusterEnvironment=$app_env" >"$state/platform-gitops.yaml"
+  fi
 }
 
 connect_environment_repository() {
@@ -294,10 +299,14 @@ up() {
   scripts/verify/verify.sh charts
   read_environment_repository
   render_repository_gitops
+  render_gateway
   start_cluster
   check_environment
+  bind_platform
   for env in "${envs[@]}"; do
-    cluster create namespace "$(env_namespace "$env")" --dry-run=client --output yaml | cluster apply --server-side --filename - >/dev/null
+    if [ "$env" != platform ]; then
+      cluster create namespace "$(env_namespace "$env")" --dry-run=client --output yaml | cluster apply --server-side --filename - >/dev/null
+    fi
     cluster --namespace "$(env_namespace "$env")" create secret generic jaypay --from-env-file=infra/docker/.env --dry-run=client --output yaml |
       cluster --namespace "$(env_namespace "$env")" apply --server-side --filename - >/dev/null
     checks_provenance "$(env_namespace "$env")" warn
@@ -323,7 +332,7 @@ up() {
   log "Kyverno ready after $((SECONDS - started))s"
   for env in "${envs[@]}"; do
     manifest=build/charts/$env/gitops.yaml
-    if is_repository_env "$env"; then
+    if [ "$app_env" = dev ]; then
       manifest=$state/$env-gitops.yaml
     fi
     cluster apply --server-side --filename "$manifest" >/dev/null
@@ -348,23 +357,6 @@ up() {
   log "$(cat "$state/last") after $((SECONDS - started))s, the local mirror at ${published:0:12}"
   report_restarts
   log "KUBECONFIG=$KUBECONFIG kubectl --namespace $(env_namespace "$app_env") get pods"
-}
-
-check_environment() {
-  local existing crd resource
-  existing=$(cluster get namespace "${inactive[@]}" --ignore-not-found -o name)
-  [ -z "$existing" ] || fail "cannot run $app_env alongside $existing, preserve any data before recreating the kind cluster"
-  for resource in applicationsets appprojects applications; do
-    crd=$(cluster get crd "$resource.argoproj.io" --ignore-not-found -o name)
-    [ -n "$crd" ] || continue
-    if [ "$resource" = applications ]; then
-      existing=$(argocd get applications.argoproj.io -o 'custom-columns=PROJECT:.spec.project,DESTINATION:.spec.destination.namespace' --no-headers)
-      existing=$(awk -v other="$other_env" '$1 == other || $2 == other || $1 == "prod" || $2 == "prod" || $1 == "staging" || $2 == "staging"' <<<"$existing")
-    else
-      existing=$(argocd get "$resource.argoproj.io" "${inactive[@]}" --ignore-not-found -o name)
-    fi
-    [ -z "$existing" ] || fail "cannot run $app_env alongside $existing"
-  done
 }
 
 policies_accepted() {
@@ -578,11 +570,13 @@ replicas: $scaled")
 }
 
 policy_check() {
-  local env
+  local env manifest
   check_environment
   for env in "${envs[@]}"; do
-    [ -f "build/charts/$env.json" ] || fail "build/charts/$env.json is missing, run make k8s-up first"
-    python3 scripts/cluster/policy-check.py "$root" "build/charts/$env.json" "$(env_namespace "$env")" "$context" "${inactive[@]}"
+    manifest=build/charts/$env.json
+    if [ "$env" = platform ] && [ "$app_env" = dev ]; then manifest=build/charts/platform-dev.json; fi
+    [ -f "$manifest" ] || fail "$manifest is missing, run make k8s-up first"
+    python3 scripts/cluster/policy-check.py "$root" "$manifest" "$(env_namespace "$env")" "$context" "${inactive[@]}"
   done
 }
 

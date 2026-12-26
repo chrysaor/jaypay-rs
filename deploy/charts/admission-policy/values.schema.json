@@ -4,6 +4,7 @@
   "additionalProperties": false,
   "required": ["validationActions", "unpinnedImages"],
   "properties": {
+    "clusterEnvironment": { "enum": ["local", "dev", "prod"] },
     "validationActions": {
       "type": "array",
       "minItems": 1,
