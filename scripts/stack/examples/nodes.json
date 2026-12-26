@@ -1,0 +1,7 @@
+{
+  "apiVersion": "v1",
+  "kind": "List",
+  "items": [
+    {"metadata": {"name": "jaypay-control-plane"}, "status": {"capacity": {"cpu": "4", "memory": "8128940Ki", "pods": "110"}, "allocatable": {"cpu": "4", "memory": "8128940Ki"}}}
+  ]
+}

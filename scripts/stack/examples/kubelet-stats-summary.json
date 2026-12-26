@@ -1,0 +1,24 @@
+{
+  "node": {"nodeName": "jaypay-control-plane", "cpu": {"usageNanoCores": 912345678}, "memory": {"workingSetBytes": 5368709120}},
+  "pods": [
+    {
+      "podRef": {"name": "wallet-service-7c9f8d6b5-x2x4q", "namespace": "local", "uid": "0d4c6f0e-1111-4222-8333-444455556666"},
+      "cpu": {"time": "2026-12-26T09:00:03Z", "usageNanoCores": 123456789, "usageCoreNanoSeconds": 9876543210},
+      "memory": {"time": "2026-12-26T09:00:03Z", "usageBytes": 52428800, "workingSetBytes": 41943040, "rssBytes": 30408704},
+      "containers": [{"name": "wallet-service", "cpu": {"usageNanoCores": 123456789}, "memory": {"workingSetBytes": 41943040}}]
+    },
+    {
+      "podRef": {"name": "postgres-0", "namespace": "local", "uid": "0d4c6f0e-aaaa-4bbb-8ccc-ddddeeeeffff"},
+      "cpu": {"time": "2026-12-26T09:00:03Z", "usageNanoCores": 1500000000, "usageCoreNanoSeconds": 99876543210},
+      "memory": {"time": "2026-12-26T09:00:03Z", "usageBytes": 734003200, "workingSetBytes": 629145600, "rssBytes": 314572800}
+    },
+    {
+      "podRef": {"name": "prometheus-0", "namespace": "platform", "uid": "0d4c6f0e-9999-4888-8777-666655554444"},
+      "cpu": {"usageNanoCores": 50000000},
+      "memory": {"workingSetBytes": 209715200}
+    },
+    {
+      "podRef": {"name": "money-service-5b8d7c6f4-starting", "namespace": "local", "uid": "0d4c6f0e-2222-4333-8444-555566667777"}
+    }
+  ]
+}

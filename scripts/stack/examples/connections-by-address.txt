@@ -1,0 +1,8 @@
+tick	0	0
+10.244.0.31	3	10
+10.244.0.32	1	10
+10.244.0.99	0	2
+\watch says nothing here, and a line of another shape is left out
+tick	0	0
+10.244.0.31	7	10
+10.244.0.32	0	10

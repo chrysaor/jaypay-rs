@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import argparse
 import concurrent.futures
+import contextlib
 import json
 import math
 import os
@@ -13,10 +14,12 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+import local_cluster
 import samples as taken
 import traffic as base
 
 SCENARIOS = ("top_up", "payment", "remittance")
+STACKS = ("compose", "kubernetes")
 FOLLOWED_SHARE = 0.95
 BUSY_SHARE = 0.9
 BACKLOG_SECONDS = 5
@@ -221,9 +224,79 @@ def cores_of(names):
     return limits
 
 
+class ComposeWatch:
+    def __init__(self, compose_file):
+        self.watched = [name for name in compose(compose_file, "ps", "--format", "{{.Name}}").split() if name]
+        self.kills_before = kills_of(self.watched)
+        postgres = compose(compose_file, "ps", "-q", "postgres").strip()
+        image = subprocess.run(["docker", "inspect", "--format", "{{.Config.Image}}", postgres], capture_output=True, text=True, check=False).stdout.strip()
+        self.ids = {}
+        for name in self.watched:
+            if any(service in name for service in SERVICES) or name.endswith("postgres-1"):
+                found = subprocess.run(["docker", "inspect", "--format", "{{.Id}}", name], capture_output=True, text=True, check=False).stdout.strip()
+                if found:
+                    self.ids[found] = name
+        self.sampled = Containers()
+        self.activity = taken.watched_activity(postgres)
+        self.machine = taken.watched_machine(image, list(self.ids))
+        self.entered = contextlib.ExitStack()
+
+    @property
+    def activity_lines(self):
+        return self.activity.lines
+
+    @property
+    def machine_lines(self):
+        return self.machine.lines
+
+    def __enter__(self):
+        with contextlib.ExitStack() as entered:
+            for each in (self.sampled, self.activity, self.machine):
+                entered.enter_context(each)
+            self.entered = entered.pop_all()
+        return self
+
+    def __exit__(self, *raised):
+        return self.entered.__exit__(*raised)
+
+    def containers(self):
+        kills = {name: count - self.kills_before.get(name, 0) for name, count in kills_of(self.watched).items()}
+        busiest, fullest = self.sampled.busiest, self.sampled.fullest
+        names = [name for name in busiest if name.startswith("jaypay-")]
+        cores = cores_of(names)
+        return {name: {"cpu": busiest[name], "cores": cores[name], "memory": fullest.get(name, 0.0), "killed": kills.get(name, 0) > 0} for name in names}
+
+    def also(self, begun, duration):
+        return {}
+
+
+class Compose:
+    def __init__(self, compose_file):
+        self.compose_file = compose_file
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        return False
+
+    def rows(self, database, sql):
+        return rows(self.compose_file, database, sql)
+
+    def watch(self):
+        return ComposeWatch(self.compose_file)
+
+    def capacity(self):
+        return subprocess.run(["docker", "info", "--format", "{{.NCPU}} CPUs and {{.MemTotal}} bytes for Docker"], capture_output=True, text=True, check=False).stdout.strip()
+
+    def ledger(self, traffic):
+        return traffic.internal("/ledger/reconciliation")
+
+
 class Load:
-    def __init__(self, args, traffic):
+    def __init__(self, args, traffic, stack):
         self.args = args
+        self.stack = stack
         self.traffic = traffic
         self.members = []
         self.merchant = None
@@ -253,14 +326,13 @@ class Load:
         raise base.ConfigError("payment-service did not take a payment of the new merchant in time")
 
     def clock(self):
-        return float(rows(self.args.compose_file, "money", "SELECT extract(epoch FROM now())")[0][0])
+        return float(self.stack.rows("money", "SELECT extract(epoch FROM now())")[0][0])
 
     def top_ups(self, ids, since):
         if not ids:
             return {}
         wanted = set(ids)
-        found = rows(
-            self.args.compose_file,
+        found = self.stack.rows(
             "wallet",
             "SELECT id, extract(epoch FROM started_at), coalesce(extract(epoch FROM ended_at)::text, ''), "
             "CASE WHEN state -> 'stage' = '\"Recharged\"' THEN 'SUCCEEDED' WHEN state -> 'stage' ? 'ReviewNeeded' THEN 'ROLLBACK_UNCONFIRMED' WHEN ended_at IS NULL THEN 'PENDING' ELSE 'FAILED' END "
@@ -302,19 +374,10 @@ class Load:
         commits_before = self.commits()
         unnamed_before = len(self.traffic.answers)
         since = self.clock()
-        watched = [name for name in compose(self.args.compose_file, "ps", "--format", "{{.Name}}").split() if name]
-        kills_before = kills_of(watched)
+        watch = self.stack.watch()
         sent = []
-        postgres = compose(self.args.compose_file, "ps", "-q", "postgres").strip()
-        image = subprocess.run(["docker", "inspect", "--format", "{{.Config.Image}}", postgres], capture_output=True, text=True, check=False).stdout.strip()
-        ids = {}
-        for name in watched:
-            if any(service in name for service in SERVICES) or name.endswith("postgres-1"):
-                found = subprocess.run(["docker", "inspect", "--format", "{{.Id}}", name], capture_output=True, text=True, check=False).stdout.strip()
-                if found:
-                    ids[found] = name
         once_before = self.once()
-        with Containers() as containers, taken.watched_activity(postgres) as activity, taken.watched_machine(image, list(ids)) as machine, concurrent.futures.ThreadPoolExecutor(max_workers=WORKERS) as pool:
+        with watch, concurrent.futures.ThreadPoolExecutor(max_workers=WORKERS) as pool:
             begun = time.monotonic()
             for index, offset in enumerate(offsets(rate, duration)):
                 time.sleep(max(0, begun + offset - time.monotonic()))
@@ -346,12 +409,11 @@ class Load:
             refused = answers_not_taken(op.answer for (op, _, _), _ in answers if op is not None and op.request_id not in stored)
         result["refused"] = refused
         result["unnamed"] = unnamed_answers(self.traffic.answers[unnamed_before:])
-        kills = {name: count - kills_before.get(name, 0) for name, count in kills_of(watched).items()}
-        result["evidence"] = self.evidence(containers, kills, window, commits_before, ended - begun)
+        result["evidence"] = self.evidence(watch.containers(), window, commits_before, ended - begun)
         result["saturated"] = saturated(result["evidence"], rate)
         done = [sample["done"] for sample in samples if sample["outcome"] == "completed" and sample["done"] is not None]
         result["falls"] = taken.falls(done, rate, duration)
-        result["samples"] = self.sampled(activity.lines, machine.lines, begun, duration, ids, result["falls"], once_before, window)
+        result["samples"] = {**self.sampled(watch.activity_lines, watch.machine_lines, begun, duration, watch.ids, result["falls"], once_before, window), **watch.also(begun, duration)}
         self.traffic.log(f"{result['completedRate']:g} completed a second, p95 {result['p95']}, {result['failed']} failed, {result['unfinished']} unfinished, {result['notTaken']} not taken")
         return result
 
@@ -359,12 +421,12 @@ class Load:
         found = {}
         for name, sql in taken.ONCE_A_STEP.items():
             try:
-                values = rows(self.args.compose_file, "postgres", sql)[0]
+                values = self.stack.rows("postgres", sql)[0]
                 found[name] = dict(zip(taken.ONCE_A_STEP_NAMES[name], (float(value) for value in values)))
             except (base.ConfigError, IndexError, ValueError):
                 found[name] = {}
         try:
-            parts = rows(self.args.compose_file, "money", "SELECT name, coalesce(lease_token::text, ''), applied, failures FROM outlast_projection ORDER BY name")
+            parts = self.stack.rows("money", "SELECT name, coalesce(lease_token::text, ''), applied, failures FROM outlast_projection ORDER BY name")
             found["reader"] = {name: {"lease": lease, "applied": float(applied), "failures": float(failures)} for name, lease, applied, failures in parts}
         except (base.ConfigError, ValueError):
             found["reader"] = {}
@@ -416,18 +478,17 @@ class Load:
         return found
 
     def money(self):
-        status, ledger = self.traffic.internal("/ledger/reconciliation")
+        status, ledger = self.stack.ledger(self.traffic)
         if status != 200 or not isinstance(ledger, dict):
             return {"ok": False, "detail": f"GET /ledger/reconciliation answered {status}"}
         counted = {name: ledger.get(name) for name in ("difference", "unbalancedEntries", "mismatchedWalletCount")}
         return {"ok": all(value == 0 for value in counted.values()), "detail": ", ".join(f"{name} {value}" for name, value in counted.items())}
 
     def commits(self):
-        found = rows(self.args.compose_file, "postgres", "SELECT datname, xact_commit FROM pg_stat_database WHERE datname IN ('money', 'wallet', 'banking', 'membership', 'payment', 'remittance')")
+        found = self.stack.rows("postgres", "SELECT datname, xact_commit FROM pg_stat_database WHERE datname IN ('money', 'wallet', 'banking', 'membership', 'payment', 'remittance')")
         return {name: int(count) for name, count in found}
 
-    def evidence(self, containers, kills, window, commits_before, seconds):
-        busiest, fullest = containers.busiest, containers.fullest
+    def evidence(self, containers, window, commits_before, seconds):
         prometheus = self.args.prometheus.rstrip("/")
         chosen = "|".join(SERVICES)
         pending = measured(prometheus, f'max by (service) (max_over_time(db_pool_connections_pending{{service=~"{chosen}"}}[{window}s]))')
@@ -436,17 +497,12 @@ class Load:
         timeouts = measured(prometheus, f'sum by (service) (increase({{__name__=~"db_pool_timeouts(_total)?",service=~"{chosen}"}}[{window}s]))')
         backlog = measured(prometheus, f'max by (service) (max_over_time(jaypay_outbox_messages{{service="money-service"}}[{window}s]))')
         oldest = measured(prometheus, f'max by (service) (max_over_time(db_oldest_transaction_seconds{{service=~"{chosen}"}}[{window}s]))')
-        names = [name for name in busiest if name.startswith("jaypay-")]
-        cores = cores_of(names)
+        busiest = sorted(containers, key=lambda name: -containers[name]["cpu"])[:8]
         after = self.commits()
-        dead = rows(self.args.compose_file, "money", "SELECT coalesce(n_dead_tup, 0), coalesce(n_live_tup, 0) FROM pg_stat_user_tables WHERE relname = 'outlast_outbox'")
+        dead = self.stack.rows("money", "SELECT coalesce(n_dead_tup, 0), coalesce(n_live_tup, 0) FROM pg_stat_user_tables WHERE relname = 'outlast_outbox'")
         return {
             "pools": {service: {"pending": pending.get(service, 0), "active": active.get(service, 0), "max": most.get(service, 0), "timeouts": round(timeouts.get(service, 0), 1)} for service in SERVICES if service in most},
-            "containers": {
-                name: {"cpu": busiest[name], "cores": cores[name], "memory": fullest.get(name, 0.0), "killed": kills.get(name, 0) > 0}
-                for name in names
-                if name in sorted(names, key=lambda name: -busiest[name])[:8] or fullest.get(name, 0.0) >= FULL_SHARE * 100 or kills.get(name, 0) > 0
-            },
+            "containers": {name: container for name, container in containers.items() if name in busiest or container["memory"] >= FULL_SHARE * 100 or container["killed"]},
             "outbox": backlog.get("money-service", 0),
             "oldestTransaction": {service: round(seconds, 1) for service, seconds in sorted(oldest.items())},
             "commitsASecond": {name: round((after.get(name, 0) - before) / seconds, 1) for name, before in commits_before.items()},
@@ -454,9 +510,8 @@ class Load:
         }
 
 
-def machine():
-    docker = subprocess.run(["docker", "info", "--format", "{{.NCPU}} CPUs and {{.MemTotal}} bytes for Docker"], capture_output=True, text=True, check=False).stdout.strip()
-    return f"{platform.system()} {platform.machine()}, {os.cpu_count()} CPUs, {docker}"
+def machine(stack):
+    return f"{platform.system()} {platform.machine()}, {os.cpu_count()} CPUs, {stack.capacity()}"
 
 
 def arguments(argv):
@@ -468,6 +523,7 @@ def arguments(argv):
     parser.add_argument("--members", type=int, default=40)
     parser.add_argument("--settle-timeout", dest="settle_timeout", type=float, default=180)
     parser.add_argument("--every-step", dest="every_step", action="store_true")
+    parser.add_argument("--stack", choices=STACKS, default="compose")
     parser.add_argument("--web", default=os.environ.get("TRAFFIC_WEB_URL", "http://localhost:8090"))
     parser.add_argument("--admin", default=os.environ.get("TRAFFIC_ADMIN_URL", "http://localhost:8091"))
     parser.add_argument("--settlement", default=os.environ.get("TRAFFIC_SETTLEMENT_URL", "http://localhost:8097"))
@@ -495,15 +551,17 @@ def main(argv):
         with open(os.path.join(here, "traffic.json")) as file:
             config = base.load_config(json.load(file), {"settle_timeout": args.settle_timeout})
         config.amounts["top_up"] = AMOUNT["top_up"] if args.scenario == "top_up" else config.amounts["top_up"]
-        traffic = base.Traffic(config, args)
-        load = Load(args, traffic)
-        load.prepare()
-        steps = []
-        for rate in args.rate_steps:
-            steps.append(load.step(rate))
-            if not followed(steps[-1]) and not args.every_step:
-                break
-        money = load.money()
+        with local_cluster.Cluster(os.path.normpath(os.path.join(here, "../..")), args) if args.stack == "kubernetes" else Compose(args.compose_file) as stack:
+            traffic = base.Traffic(config, args)
+            load = Load(args, traffic, stack)
+            load.prepare()
+            steps = []
+            for rate in args.rate_steps:
+                steps.append(load.step(rate))
+                if not followed(steps[-1]) and not args.every_step:
+                    break
+            money = load.money()
+            described = machine(stack)
     except base.ConfigError as error:
         print(f"load: {error}", file=sys.stderr)
         return 2
@@ -511,7 +569,7 @@ def main(argv):
     report = {
         "run": traffic.run_id,
         "scenario": args.scenario,
-        "machine": machine(),
+        "machine": described,
         "members": args.members,
         "steps": steps,
         "highestFollowed": None if held is None else held["rate"],
