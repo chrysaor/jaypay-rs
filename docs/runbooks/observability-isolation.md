@@ -24,6 +24,17 @@ Compose retains 3 days. The bootstrap supports Local, Dev and Prod.
 - Send an isolated synthetic alert and verify its destination and environment label. Check that another environment's Grafana, monitoring identity and alert receivers cannot read or receive this cluster's signals.
 - Record the image digest, observation window, sample coverage per replica, missing intervals and oldest retained timestamp. A retention setting by itself supplies no 28-day evidence. Dev supports rehearsal. A Prod decision needs evidence from Prod and a complete measurement window.
 
+## Rehearse a snapshot locally
+
+Use the same pinned Prometheus image for the writer and reader. Give each instance a fresh directory, disable container networking and publish no ports. Use only synthetic samples.
+
+1. For each environment, generate six OpenMetrics gauge samples ten seconds apart, starting three hours before the test. Label them with the selected namespace. Use `promtool tsdb create-blocks-from openmetrics` to load them into an empty directory.
+2. Start the writer with that environment's rendered configuration. Bind to loopback inside the container. Enable the admin API only on this disposable writer. Query the last six hours from inside the container and check the complete series against the input.
+3. Request a snapshot with `POST /api/v1/admin/tsdb/snapshot`. Stop the writer. Start timing, copy the named snapshot to an empty directory and start the reader on that copy with the admin API disabled.
+4. Stop timing when the reader answers the same query. Compare every timestamp, value and namespace. Fail on any additional series, missing sample or changed value.
+
+On 2026-12-26 the isolated exercise recovered all 18 samples. Copy to first verified query took 0.62 seconds in Local, 0.64 in Dev and 0.63 in Prod configuration. These small fixtures measure only the local restore procedure. They exclude backup transfer, cluster provisioning and live ingestion.
+
 ## Restore and verify again
 
 Restore in an isolated cluster with the same environment mapping and verify the source and ownership of each volume before attaching it. Apply the pinned charts, inspect the targets and repeat the data source and alert checks. Compare the oldest and newest recovered samples with the inventory. Record the time until monitoring returns and the interval of data lost, including gaps in SLO evidence. Resume using the restored metrics as release evidence only after that evidence meets the coverage and freshness checks.
