@@ -197,7 +197,22 @@ pub async fn reconcile_statements_once<T: Statements>(reconciliation: &web::Reco
     }
 }
 
-async fn reconcile_statements_on_schedule(reconciliation: Arc<Reconciliation>, every: Duration) {
+pub fn reconcile_statements_in_background<T: Statements + 'static>(
+    reconciliation: &Arc<web::Reconciliation<T>>,
+    metrics: &Metrics,
+    every: Duration,
+    restart_after: Duration,
+) {
+    let reconciling = reconciliation.clone();
+    Workers::new(metrics).start("reconcile-bank-statements", restart_after, move || {
+        reconcile_statements_on_schedule(reconciling.clone(), every)
+    });
+}
+
+async fn reconcile_statements_on_schedule<T: Statements>(
+    reconciliation: Arc<web::Reconciliation<T>>,
+    every: Duration,
+) {
     loop {
         reconcile_statements_once(&reconciliation).await;
         sleep(every).await;
@@ -234,10 +249,12 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
         recheck_days,
         &metrics,
     ));
-    tokio::spawn(reconcile_statements_on_schedule(
-        statements.clone(),
+    reconcile_statements_in_background(
+        &statements,
+        &metrics,
         STATEMENT_DUE_CHECK_EVERY,
-    ));
+        RESTART_AFTER,
+    );
     let banking = banking_with_remittance(
         database.clone(),
         membership,

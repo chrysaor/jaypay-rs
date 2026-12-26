@@ -16,6 +16,7 @@ use wallet_service::adapter::{
 };
 
 const THE_RELEASE_BEFORE: i64 = 12;
+const ADDS_THE_CHECK_OF_A_FINDING: i64 = 15;
 const RETIREMENT_AS_0_22_0_READS_IT: &str =
     "SELECT retirement_id FROM old_top_up_copy WHERE certified_at IS NOT NULL";
 const KEPT: &str = "\
@@ -234,6 +235,41 @@ async fn a_database_of_the_release_before_is_certified_only_when_nothing_was_eve
         assert_eq!(kept(&used).await, before, "{what}");
         used.close().await;
     }
+    postgres.container.stop().await.unwrap();
+}
+
+async fn check_of_the_id_of_a_finding(pool: &PgPool) -> (bool, bool) {
+    let validated = sqlx::query_scalar(
+        "SELECT convalidated FROM pg_constraint \
+         WHERE conname = 'top_up_ledger_finding_names_what_an_entry_names'",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let refused = sqlx::query(
+        "WITH pass AS (INSERT INTO top_up_ledger_pass DEFAULT VALUES RETURNING pass_id) \
+         INSERT INTO top_up_ledger_finding \
+             (request_id, kind, first_pass_id, last_pass_id, wallet_service, ledger) \
+         SELECT repeat('r', 256), 'MISSING', pass_id, pass_id, 'one', 'other' FROM pass",
+    )
+    .execute(pool)
+    .await
+    .unwrap_err();
+    let refused_by_the_check = refused.as_database_error().unwrap().constraint()
+        == Some("top_up_ledger_finding_names_what_an_entry_names");
+    (validated, refused_by_the_check)
+}
+
+#[tokio::test]
+async fn the_check_of_the_id_of_a_finding_holds_for_new_rows_before_a_later_migration_reads_the_old_ones()
+ {
+    let postgres = Postgres::start().await;
+    let pool = on_schema(&postgres, "findings", ADDS_THE_CHECK_OF_A_FINDING).await;
+    assert_eq!(check_of_the_id_of_a_finding(&pool).await, (false, true));
+
+    wallet_service::migrations().run(&pool).await.unwrap();
+
+    assert_eq!(check_of_the_id_of_a_finding(&pool).await, (true, true));
     postgres.container.stop().await.unwrap();
 }
 

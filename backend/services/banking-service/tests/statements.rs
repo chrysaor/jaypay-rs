@@ -4,6 +4,8 @@ mod controls;
 mod issues;
 #[path = "statements/order.rs"]
 mod order;
+#[path = "statements/restart.rs"]
+mod restart;
 mod support;
 
 use std::sync::Arc;

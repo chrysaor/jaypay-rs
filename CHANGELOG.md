@@ -40,6 +40,7 @@ What each release adds and changes, newest first. Every PR into `main` that chan
 ### Fixed
 
 - An entry of a top-up whose suspense account has an empty owner no longer stops the check of the top-ups of wallet-service against the ledger. The pass could not keep its finding, failed at that page of the journal in every turn and ended no pass, which `WalletTopUpsNotCheckedAgainstTheLedger` told after two hours. It is now kept as an `ENTRY_WITHOUT_A_TOP_UP` with an empty `requestId`. 0.22.0 has the fault too, and no longer on a database this release migrated ([#899](https://github.com/chrysaor/jaypay-rs/issues/899))
+- banking-service starts the reconciliation of the bank statements again after a panic and counts the panic in `jaypay_worker_panics_total`. It stayed stopped until a restart of the process before ([#1038](https://github.com/chrysaor/jaypay-rs/issues/1038))
 
 ## [0.22.0] - 2026-12-25
 

@@ -34,4 +34,4 @@ ALTER TABLE top_up_ledger_pass
 
 ALTER TABLE top_up_ledger_finding
     DROP CONSTRAINT top_up_ledger_finding_request_id_check,
-    ADD CONSTRAINT top_up_ledger_finding_names_what_an_entry_names CHECK (length(request_id) <= 255);
+    ADD CONSTRAINT top_up_ledger_finding_names_what_an_entry_names CHECK (length(request_id) <= 255) NOT VALID;
