@@ -10,7 +10,7 @@ The constraint was written for the id of a request. The finding of an entry is n
 
 ## Fix
 
-Migration 0015 of wallet-service lets `request_id` of a finding be empty, up to 255 letters. 0.22.0 runs on that schema and no longer fails there.
+Migration 0015 of wallet-service lets `request_id` of a finding be empty, up to 255 letters, and 0016 checks the rows there were, so that no scan of the findings holds back a pass or a person. 0.22.0 runs on that schema and no longer fails there.
 
 ## Why the checks missed it
 
