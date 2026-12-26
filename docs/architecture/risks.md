@@ -14,7 +14,7 @@ JayPay is not safe to run with real money: the bank is a stand-in inside banking
 | The refusal of a pod that breaks a rule has not run on AWS yet | Until it has, an image without a digest or a root user may start there | [#386](https://github.com/chrysaor/jaypay-rs/issues/386) |
 | payment-service and remittance-service reach their memory limit under load | They start again | [#449](https://github.com/chrysaor/jaypay-rs/issues/449) |
 | Payments to one merchant wait for its balance row | 500 a second is not followed | [#488](https://github.com/chrysaor/jaypay-rs/issues/488) |
-| Comparisons read a whole table at every run | They slow down as the ledger grows and once stopped the outbox | [#457](https://github.com/chrysaor/jaypay-rs/issues/457), [#465](https://github.com/chrysaor/jaypay-rs/issues/465) |
+| Comparisons read a whole table at every run | They slow down as the ledger grows and once stopped the outbox | [#465](https://github.com/chrysaor/jaypay-rs/issues/465) |
 | Flow steps are best effort | The Event flow page misses steps while Kafka is down. No money depends on it | [#38](https://github.com/chrysaor/jaypay-rs/issues/38) |
 | A merchant owes more than it is owed | It waits for new sales, with no action to collect or write off | [#425](https://github.com/chrysaor/jaypay-rs/issues/425) |
 | The handover of the payout authority has no way back | A fault after it is fixed forward, and the release before it is not deployed again | [0175](../decisions/archive/0.21.0/0175-the-stops-of-the-payouts-are-handed-to-money-service-once-and-never-back.md) |

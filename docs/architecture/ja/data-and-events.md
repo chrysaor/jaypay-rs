@@ -47,7 +47,7 @@ flowchart LR
 | 古いチャージのないデータベースは引退した状態で始まり、古いチャージの痕跡が 1 つでもあるデータベースはそのまま残り、money-service は引退済みのデータベースでだけ起動する | Verified | saga の終わり方ごとに残る行で実行する money-service の `tests/top_ups_of_a_new_database.rs`、マイグレーションの実行中に始まるチャージと同時に走る 2 つのマイグレーションを含む、およびバイナリを実行する `tests/start_before_the_retirement.rs`、[0233](../../decisions/archive/0.22.0/0233-a-new-database-starts-with-the-old-top-ups-retired-and-money-service-does-not-start-on-one-that-is-not.md)。このマイグレーションが引退させたデータベースで 0.21.0 のコードを手で一度実行しましたが、残してあるテストがそれを繰り返すことはありません |
 | 新しい `requestId` は、ほかのフローが使っていないと台帳が答えた後にだけチャージを始め、コピーされた古いチャージは再び請求されず、wallet-service 0.22.0 はこのリリースが作ったデータベースでチャージを始める | Verified | ローカルサーバーが money-service を演じる wallet-service の `tests/top_up_saga.rs`: 一覧と再送での 0.21.0 のコピー行、誰も認証していないコピー、台帳が示す用途のそれぞれ。および 0.22.0 の文で認証を読む `tests/rollback_to_0_22_0.rs`。0.22.0 のバイナリを実行するテストはありません |
 | 通貨ごとにその通貨の行だけで合計が 0 になり、行のない entry と未知の account type の行を検出し、すべての account type が自分の統制を明示する | Verified | money-service の `tests/reconciliation_invariants.rs`、[0164](../../decisions/archive/0.20.0/0164-the-reconciliation-of-the-ledger-checks-each-currency-by-itself-and-every-account-type-states-its-control.md) |
-| 元帳を銀行の残高と比べる | Implemented | [0080](../../decisions/archive/0.15.0/0080-money-service-compares-the-bank-account-of-the-ledger-with-the-balance-of-the-bank.md)。元帳全体を読みます。[#457](https://github.com/chrysaor/jaypay-rs/issues/457) |
+| 元帳を銀行の残高と比べる | Implemented | [0080](../../decisions/archive/0.15.0/0080-money-service-compares-the-bank-account-of-the-ledger-with-the-balance-of-the-bank.md)。一日分の照合は、前日に保存した合計より後の記録だけを読みます。[0121](../../decisions/archive/0.17.0/0121-the-comparison-of-the-bank-balance-keeps-its-sums-and-reads-what-came-since.md)。大きな元帳で負荷をかけた速度は測り直していません。[#457](https://github.com/chrysaor/jaypay-rs/issues/457) |
 | すべてのイベントが封筒に入って書かれる | Partial | 読み手は二つの形を両方読みます。発行側がどこまで進んだかは[イベント](../../events.md)にあります。[#413](https://github.com/chrysaor/jaypay-rs/issues/413) |
 | リリース済みのマイグレーションは変わらない | Verified | gate の `migrations` ステップ |
 | money-service は自分が作られたマイグレーションの上でのみサービスする | Verified | money-service の `tests/start_checks.rs`、[0196](../../decisions/archive/0.21.0/0196-money-service-migrates-in-a-job-before-it-starts-and-refuses-to-start-with-too-much.md) |
@@ -103,5 +103,6 @@ flowchart LR
 - [#357](https://github.com/chrysaor/jaypay-rs/issues/357)、[#358](https://github.com/chrysaor/jaypay-rs/issues/358)、[#359](https://github.com/chrysaor/jaypay-rs/issues/359)、[#453](https://github.com/chrysaor/jaypay-rs/issues/453): 0.19.0 の元帳の各段階。
 - [#413](https://github.com/chrysaor/jaypay-rs/issues/413): 発行側が封筒を書きます。
 - [#219](https://github.com/chrysaor/jaypay-rs/issues/219)、[#218](https://github.com/chrysaor/jaypay-rs/issues/218): projection runner と会員の一覧。
-- [#457](https://github.com/chrysaor/jaypay-rs/issues/457)、[#465](https://github.com/chrysaor/jaypay-rs/issues/465): 実行のたびにテーブル全体を読む照合の仕事。
+- [#465](https://github.com/chrysaor/jaypay-rs/issues/465): 実行のたびにテーブル全体を読む照合の仕事。
+- [#457](https://github.com/chrysaor/jaypay-rs/issues/457): 記録が 300,000 件の元帳で、負荷テストの速度を測り直していません。
 - [#240](https://github.com/chrysaor/jaypay-rs/issues/240): 復元を実際に行い、その後でお金を確認します。

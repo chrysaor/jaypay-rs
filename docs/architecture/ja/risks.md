@@ -14,7 +14,7 @@ JayPay は実際のお金で運用するには安全ではありません。銀�
 | 規則に反した pod の拒否が AWS でまだ動いていない | それまでは digest のないイメージや root のユーザーがそこで起動することがあります | [#386](https://github.com/chrysaor/jaypay-rs/issues/386) |
 | payment-service と remittance-service が負荷の下でメモリの上限に達する | 再起動します | [#449](https://github.com/chrysaor/jaypay-rs/issues/449) |
 | 一つの加盟店への決済がその残高の行を待つ | 毎秒 500 件に追いつきません | [#488](https://github.com/chrysaor/jaypay-rs/issues/488) |
-| 照合の仕事が実行のたびにテーブル全体を読む | 元帳が大きくなるほど遅くなり、一度は outbox を止めました | [#457](https://github.com/chrysaor/jaypay-rs/issues/457)、[#465](https://github.com/chrysaor/jaypay-rs/issues/465) |
+| 照合の仕事が実行のたびにテーブル全体を読む | 元帳が大きくなるほど遅くなり、一度は outbox を止めました | [#465](https://github.com/chrysaor/jaypay-rs/issues/465) |
 | フローのステップはベストエフォートで送るだけ | Kafka が落ちている間、Event flow の画面にステップが抜けます。お金はこれに頼りません | [#38](https://github.com/chrysaor/jaypay-rs/issues/38) |
 | 加盟店の支払うべき額が受け取る額より多い | 新しい売上を待つだけで、回収や損失処理の操作がありません | [#425](https://github.com/chrysaor/jaypay-rs/issues/425) |
 | 支払い権限の引き継ぎは元に戻せない | 引き継ぎ後の不具合は前に直し、その前のリリースは再びデプロイしません | [0175](../../decisions/archive/0.21.0/0175-the-stops-of-the-payouts-are-handed-to-money-service-once-and-never-back.md) |

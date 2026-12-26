@@ -47,7 +47,7 @@ flowchart LR
 | 옛 충전이 없는 데이터베이스는 은퇴한 채로 시작하고, 옛 충전의 흔적이 하나라도 있는 데이터베이스는 그대로 남으며, money-service는 은퇴한 데이터베이스에서만 시작한다 | Verified | saga의 끝마다 남는 행으로 실행하는 money-service의 `tests/top_ups_of_a_new_database.rs`, 마이그레이션이 도는 동안 시작되는 충전과 동시에 도는 두 마이그레이션 포함, 그리고 바이너리를 실행하는 `tests/start_before_the_retirement.rs`, [0233](../../decisions/archive/0.22.0/0233-a-new-database-starts-with-the-old-top-ups-retired-and-money-service-does-not-start-on-one-that-is-not.md). 이 마이그레이션이 은퇴시킨 데이터베이스에서 0.21.0의 코드를 손으로 한 번 실행했고, 남겨 둔 테스트가 이를 반복하지는 않습니다 |
 | 새 `requestId`는 다른 흐름이 쓰지 않았다고 원장이 답한 뒤에만 충전을 시작하고, 복사된 옛 충전은 다시 청구되지 않으며, wallet-service 0.22.0은 이 릴리스가 만든 데이터베이스에서 충전을 시작한다 | Verified | 로컬 서버가 money-service 역할을 하는 wallet-service의 `tests/top_up_saga.rs`: 목록과 반복 요청에서의 0.21.0 사본 행, 아무도 인증하지 않은 사본, 원장이 알려 주는 쓰임 각각. 그리고 0.22.0의 문장으로 인증을 읽는 `tests/rollback_to_0_22_0.rs`. 0.22.0의 바이너리를 실행하는 테스트는 없습니다 |
 | 통화마다 그 통화의 줄만으로 합이 0이 되고, 줄이 없는 entry와 모르는 account type의 줄을 찾아내며, 모든 account type이 자기 통제를 밝힌다 | Verified | money-service의 `tests/reconciliation_invariants.rs`, [0164](../../decisions/archive/0.20.0/0164-the-reconciliation-of-the-ledger-checks-each-currency-by-itself-and-every-account-type-states-its-control.md) |
-| 원장을 은행 잔액과 비교한다 | Implemented | [0080](../../decisions/archive/0.15.0/0080-money-service-compares-the-bank-account-of-the-ledger-with-the-balance-of-the-bank.md). 원장 전체를 읽습니다. [#457](https://github.com/chrysaor/jaypay-rs/issues/457) |
+| 원장을 은행 잔액과 비교한다 | Implemented | [0080](../../decisions/archive/0.15.0/0080-money-service-compares-the-bank-account-of-the-ledger-with-the-balance-of-the-bank.md). 하루치 비교는 전날 저장한 합계 뒤의 기록만 읽습니다. [0121](../../decisions/archive/0.17.0/0121-the-comparison-of-the-bank-balance-keeps-its-sums-and-reads-what-came-since.md). 큰 원장에서 부하를 준 속도는 다시 재지 않았습니다. [#457](https://github.com/chrysaor/jaypay-rs/issues/457) |
 | 모든 이벤트가 봉투에 담겨 쓰인다 | Partial | 독자는 두 모양을 모두 읽습니다. 발행자가 어디까지 왔는지는 [이벤트](../../events.md)에 있습니다. [#413](https://github.com/chrysaor/jaypay-rs/issues/413) |
 | 릴리스된 마이그레이션은 바뀌지 않는다 | Verified | gate의 `migrations` 단계 |
 | money-service는 자신이 만들어진 마이그레이션 위에서만 서비스한다 | Verified | money-service의 `tests/start_checks.rs`, [0196](../../decisions/archive/0.21.0/0196-money-service-migrates-in-a-job-before-it-starts-and-refuses-to-start-with-too-much.md) |
@@ -103,5 +103,6 @@ flowchart LR
 - [#357](https://github.com/chrysaor/jaypay-rs/issues/357), [#358](https://github.com/chrysaor/jaypay-rs/issues/358), [#359](https://github.com/chrysaor/jaypay-rs/issues/359), [#453](https://github.com/chrysaor/jaypay-rs/issues/453): 0.19.0의 원장 단계들.
 - [#413](https://github.com/chrysaor/jaypay-rs/issues/413): 발행자가 봉투를 씁니다.
 - [#219](https://github.com/chrysaor/jaypay-rs/issues/219), [#218](https://github.com/chrysaor/jaypay-rs/issues/218): projection runner와 회원의 목록.
-- [#457](https://github.com/chrysaor/jaypay-rs/issues/457), [#465](https://github.com/chrysaor/jaypay-rs/issues/465): 실행할 때마다 테이블 전체를 읽는 비교 작업.
+- [#465](https://github.com/chrysaor/jaypay-rs/issues/465): 실행할 때마다 테이블 전체를 읽는 비교 작업.
+- [#457](https://github.com/chrysaor/jaypay-rs/issues/457): 기록이 300,000건인 원장에서 부하 테스트의 속도를 다시 재지 않았습니다.
 - [#240](https://github.com/chrysaor/jaypay-rs/issues/240): 복구를 실제로 해 보고, 그 뒤에 돈을 확인합니다.

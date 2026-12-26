@@ -30,7 +30,7 @@ Follow the same `requestId` across the workflow and the double-entry ledger.
 
 One gateway serves six sites and routes requests to nine Rust services. Eight have their own PostgreSQL database. Services call each other over HTTP. Kafka carries workflow events and ledger entries to independent readers.
 
-![The gateway routes requests to nine services including wallet-service. Eight services use PostgreSQL. The diagram also shows Kafka, identity, reporting and monitoring.](docs/diagrams/overview.svg)
+![JayPay today: six sites behind the gateway, the nine services it routes to, eight with a PostgreSQL database of their own, Kafka, Keycloak, Vault, ClickHouse and the observability stack](docs/diagrams/overview.svg)
 
 [Service responsibilities](docs/services.md) · [Routes, stores and topics](docs/system-reference.md) · [Architecture in English](docs/architecture/README.md) · [Korean](docs/architecture/ko/README.md) · [Japanese](docs/architecture/ja/README.md)
 
