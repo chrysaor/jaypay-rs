@@ -319,8 +319,8 @@ pub trait Store: Send + Sync {
 
     fn request_id_records(
         &self,
-        asked: RecordsAsked<'_>,
-    ) -> impl Future<Output = Result<Vec<RequestIdRecords>, StoreFailed>> + Send;
+        request_id: &str,
+    ) -> impl Future<Output = Result<RequestIdRecords, StoreFailed>> + Send;
 
     fn top_ups_opened_by(
         &self,
@@ -661,21 +661,6 @@ pub enum OldTopUpsAsked {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct LegacyTopUps {
-    pub top_ups: Vec<RequestIdUsed>,
-    pub next: Option<String>,
-}
-
-pub const RECORDS_READ_AT_ONCE: i64 = 500;
-pub const RECORDS_READ_FOR_A_PAGE: usize = 10_000;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RecordsAsked<'a> {
-    Of(&'a str),
-    After(Option<&'a str>, i64),
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ChangeKept {
     pub membership_id: String,
     pub change_type: String,
@@ -895,13 +880,6 @@ impl RequestIdUsed {
             operation,
             problems,
         }
-    }
-
-    pub fn listed_as_legacy(&self) -> bool {
-        matches!(
-            self.used_as,
-            RequestIdUse::LegacyTopUp(_) | RequestIdUse::Unknown | RequestIdUse::Contradictory
-        )
     }
 
     pub fn in_review(&self) -> bool {
@@ -1496,59 +1474,8 @@ impl<S: Store, M: Members, F: RepeatedRequests> MoneyService<S, M, F> {
     }
 
     pub async fn request_id_used(&self, request_id: &str) -> Result<RequestIdUsed, StoreFailed> {
-        let records = self
-            .store
-            .request_id_records(RecordsAsked::Of(request_id))
-            .await?
-            .pop()
-            .unwrap_or_else(|| RequestIdRecords::none(request_id));
+        let records = self.store.request_id_records(request_id).await?;
         Ok(RequestIdUsed::of(records))
-    }
-
-    pub async fn legacy_top_ups(
-        &self,
-        after: Option<&str>,
-        size: usize,
-    ) -> Result<LegacyTopUps, StoreFailed> {
-        let mut read_after = after.map(str::to_owned);
-        let mut listed = Vec::new();
-        let mut read = 0;
-        loop {
-            let records = self
-                .store
-                .request_id_records(RecordsAsked::After(
-                    read_after.as_deref(),
-                    RECORDS_READ_AT_ONCE,
-                ))
-                .await?;
-            let last = records.len() < usize::try_from(RECORDS_READ_AT_ONCE).unwrap_or(0);
-            for records in records {
-                read += 1;
-                read_after = Some(records.request_id.clone());
-                let used = RequestIdUsed::of(records);
-                if used.listed_as_legacy() {
-                    listed.push(used);
-                    if listed.len() >= size {
-                        return Ok(LegacyTopUps {
-                            top_ups: listed,
-                            next: read_after,
-                        });
-                    }
-                }
-            }
-            if last {
-                return Ok(LegacyTopUps {
-                    top_ups: listed,
-                    next: None,
-                });
-            }
-            if read >= RECORDS_READ_FOR_A_PAGE {
-                return Ok(LegacyTopUps {
-                    top_ups: listed,
-                    next: read_after,
-                });
-            }
-        }
     }
 
     pub async fn request_id_taken(
@@ -2702,21 +2629,33 @@ impl<S: Store, M: Members, F: RepeatedRequests> MoneyService<S, M, F> {
         let request_id = command.request_id.as_str();
         let mut work = self.store.begin().await?;
         let books = work.books();
-        if books.find_for_update(request_id).await?.is_some() {
-            if books.opened_by(request_id).await?.as_deref() != Some(caller) {
-                return Ok(WalletStep::OpenedElsewhere);
-            }
+        let fresh = if books.find_for_update(request_id).await?.is_some() {
+            false
         } else if !command.step.may_open_the_top_up() {
             return Ok(WalletStep::Answered(TopUpAnswer::Unknown));
-        } else if books.claim(&command.pending()).await?.is_none() {
+        } else {
+            books.claim(&command.pending()).await?.is_none()
+        };
+        if fresh {
+            if books.opened_by(request_id).await?.is_some()
+                || books.command(Scope::Change, request_id).await?.is_some()
+            {
+                return Ok(WalletStep::OpenedElsewhere);
+            }
             books.note_opened(request_id, caller).await?;
         } else if books.opened_by(request_id).await?.as_deref() != Some(caller) {
             return Ok(WalletStep::OpenedElsewhere);
         }
-        let answer = carry_top_up(books, command).await?;
         if books.run_by_the_saga(request_id).await? {
             return Ok(WalletStep::OpenedElsewhere);
         }
+        let answer = if fresh && command.step == TopUpStep::Claim {
+            let pending = command.pending();
+            top_up_recorded(books, &pending, &[]).await?;
+            TopUpAnswer::Now(pending)
+        } else {
+            carry_top_up(books, command).await?
+        };
         work.commit().await?;
         Ok(WalletStep::Answered(answer))
     }
@@ -2743,6 +2682,7 @@ pub enum WalletStep {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TopUpStep {
+    Claim,
     Credit,
     Void,
     Hold(Held),
@@ -2754,7 +2694,7 @@ impl TopUpStep {
     fn may_open_the_top_up(self) -> bool {
         matches!(
             self,
-            Self::Credit | Self::Void | Self::Hold(Held::RefusedCharge)
+            Self::Claim | Self::Credit | Self::Void | Self::Hold(Held::RefusedCharge)
         )
     }
 }
@@ -2873,6 +2813,23 @@ pub async fn carry_top_up<B: Books>(
             }
         }
     };
+    if command.step == TopUpStep::Claim {
+        let expected = Command::top_up(request_id, &change.membership_id, change.amount);
+        return Ok(
+            if change.status == ChangeStatus::Pending
+                && books
+                    .command(Scope::Change, request_id)
+                    .await?
+                    .is_some_and(|stored| {
+                        stored.result == change.status.name() && expected.is(&stored) == Some(true)
+                    })
+            {
+                TopUpAnswer::Before(change)
+            } else {
+                TopUpAnswer::Refused(change)
+            },
+        );
+    }
     let released = Entry::recharge_released(request_id, change.amount);
     let released_before = matches!(
         change.status,

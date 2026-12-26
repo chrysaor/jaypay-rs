@@ -88,7 +88,6 @@ The two endpoints under `/banking/firmbanking/recharge` are the charge and the r
 | money-service | GET | `/ledger/payout-control/commands/{commandKey}` |
 | money-service | GET | `/ledger/open-items` |
 | money-service | GET | `/ledger/holds/{holdKey}` |
-| money-service | GET | `/ledger/legacy-top-ups` |
 | money-service | GET | `/ledger/payment-entries` |
 | money-service | GET | `/ledger/reconciliation` |
 | money-service | GET | `/ledger/reconciliation/runs` |
@@ -129,6 +128,7 @@ The two endpoints under `/banking/firmbanking/recharge` are the charge and the r
 | money-service | POST | `/ledger/refunds/void` |
 | money-service | POST | `/ledger/staff-alone-actions` |
 | money-service | POST | `/ledger/top-up-records` |
+| money-service | POST | `/ledger/top-ups/{requestId}/claim` |
 | money-service | POST | `/ledger/top-ups/{requestId}/credit` |
 | money-service | POST | `/ledger/top-ups/{requestId}/hold` |
 | money-service | POST | `/ledger/top-ups/{requestId}/release` |
@@ -1764,48 +1764,6 @@ Response body: `object`
 | `endedReason` | string | no |
 | `entryKey` | string | no |
 
-### GET `/ledger/legacy-top-ups`
-
-`GET /ledger/legacy-top-ups` lists, in the order of their `requestId`, every request id that [`GET /ledger/request-ids/{requestId}`](#get-ledgerrequest-idsrequestid) answers as `LEGACY_TOP_UP`, `UNKNOWN` or `CONTRADICTORY`, each as that endpoint answers it, so that wallet-service can find a top-up the ledger keeps for money-service that its copy lacks. A top-up wallet-service opened on the ledger whose records agree, another change and an id nobody used are not listed. The gateway does not route it, only wallet-service may ask, and any other caller gets 403 as on `GET /money/old-top-ups`. It reads and changes nothing, and nothing calls it in this release.
-
-The request ids it reads are those of the changes of a wallet, of the commands in the scope `CHANGE`, of `ledger_top_up_opened`, of the sagas of money-service, the owners of `RECHARGE_SUSPENSE`, and the keys of the entries that move money between `BANK` and a wallet. The keys the ledger gives its own entries, those that start with `opening:`, `adjustment:`, `direct-top-up-settlement:`, `hold:`, `payout:`, `confirmed:`, `not-paid:`, `recovered:`, `refund:`, `held:` or `released:`, are not read, and any other key is, whatever its form, so a key of the Java release that is no request id is listed as `UNKNOWN`. An entry that holds or releases the money of another top-up, such as `<id>-held`, is a record of that top-up and of no request id its key reads as. An id that only the journal knows is listed by the rule of 1.
-
-wallet-service 0.21.0 reads it before it certifies its copy, and the route stays until 0.23.0 for it. This list and [`GET /money/old-top-ups`](#get-moneyold-top-ups), which that copy reads, do not take the same changes. `old-top-ups` takes every increase that refunds nothing, is not `VOIDED`, is not a remittance and that wallet-service did not open, so it also takes a direct credit of `POST /money/increase`, which this list answers `OTHER_CHANGE`. Such a credit is then shown among the top-ups of its member in wallet-service and moves no money. wallet-service 0.21.0 certifies its copy only when the two lists differ by such credits alone.
-
-It pages forward: `size`, 1 to 1000 and 500 when it is not sent, and `after`, the `next` of the page before. `next` is an opaque mark of the last request id read, its UTF-8 bytes in lowercase hexadecimal, so a page can end on an id the ledger kept from the Java release that is not well formed, and the caller sends it back as it came. `next` is null on the last page. A page reads at most 10000 request ids of the ledger, so it can hold fewer than `size` items, none included, while `next` is not null: the caller goes on until `next` is null. Another `size`, an `after` that is not such a mark, an empty one included, `requestId`, `membershipId` or a parameter sent twice answers 400 `INVALID_PAGE`.
-
-Query parameters:
-
-| Name | Type | Required |
-| --- | --- | --- |
-| `after` | `string` | no |
-| `size` | `int32` | no |
-
-Request body: none
-
-Response body: `object`
-
-| Field | Type |
-| --- | --- |
-| `next` | `string` |
-| `topUps` | `list of object` |
-| `topUps[].amount` | `int64` |
-| `topUps[].changeType` | `one of INCREASE, DECREASE` |
-| `topUps[].commands` | `list of object` |
-| `topUps[].commands[].operation` | `string` |
-| `topUps[].commands[].scope` | `string` |
-| `topUps[].inReview` | `boolean` |
-| `topUps[].membershipId` | `string` |
-| `topUps[].openedBy` | `string` |
-| `topUps[].operation` | `string` |
-| `topUps[].problems` | `list of one of OPENED_AND_RUN_BY_THE_SAGA, NOT_AN_INCREASE, COMMAND_OF_ANOTHER_OPERATION, COMMAND_CONTENT_DIFFERS, RESULT_DIFFERS, JOURNAL_DIFFERS, CHANGE_MISSING, CHANGE_TYPE_UNKNOWN, STATUS_UNKNOWN, OPERATION_UNKNOWN, SCOPE_UNKNOWN, FINGERPRINT_VERSION_UNKNOWN, COMMAND_MISSING, JOURNAL_MISSING, KIND_NOT_PROVABLE` |
-| `topUps[].registeredIn` | `one of LEDGER_COMMAND, SAGA, WALLET_CHANGE_ONLY` |
-| `topUps[].requestId` | `string` |
-| `topUps[].requestedAt` | `instant` |
-| `topUps[].running` | `boolean` |
-| `topUps[].status` | `string` |
-| `topUps[].use` | `one of NONE, WALLET_TOP_UP, LEGACY_TOP_UP, OTHER_CHANGE, UNKNOWN, CONTRADICTORY` |
-
 ### GET `/ledger/merchants`
 
 `GET /ledger/merchants` answers the payables, the open payouts, the confirmed payouts and the receivable of each merchant and the fee revenue. Only payment-service calls it.
@@ -2236,7 +2194,7 @@ Response body: `object`
 
 `GET /ledger/top-up-entries` walks the journal in the order of its entry keys and answers the entries that are of a top-up by their accounts, from `BANK` to a wallet or through the `RECHARGE_SUSPENSE` account of a top-up, so that wallet-service can find one it knows nothing of. `requestId` is the owner of that suspense account, or the entry key when there is none. An entry of a wallet increase wallet-service did not open, of an adjustment linked to its command or of the opening balance of a wallet is of another flow: it is left out and counted in `ofAnotherFlow`. The gateway does not route it, and only wallet-service may ask: any other caller gets 403 `TOP_UPS_NOT_FOR_THIS_SERVICE`, and one that names no service 403 `SERVICE_NOT_NAMED`. It reads and changes nothing. The [pass of wallet-service over its top-ups and the ledger](flow-states.md#check-of-the-top-ups-of-wallet-service-against-the-ledger) calls it.
 
-It pages forward as [`GET /ledger/legacy-top-ups`](#get-ledgerlegacy-top-ups) does, with `size`, `after` and an opaque `next`, except that `size` is how many entries of the journal a page reads, so a page can hold fewer entries, none included, while `next` is not null. Each page reads the journal as it is then, so an entry posted behind the walk is found by the next walk.
+It pages forward with `size`, `after` and an opaque `next`. The caller sends the `next` of the previous page as `after`. Here `size` is how many entries of the journal a page reads, so a page can hold fewer entries, none included, while `next` is not null. Each page reads the journal as it is then, so an entry posted behind the walk is found by the next walk.
 
 `until` is the cursor of the last entry the walk reads. Without it the ledger takes the last entry of the journal as it is then. Every page answers the `until` it used, so a walk that sends the `until` of its first page with every later one ends while entries are still posted. `until` takes the cursors `after` takes. One that comes before `after` answers 400 `INVALID_PAGE`, so that it is not read as the end of a walk, and one equal to `after` answers an empty page.
 
@@ -3399,7 +3357,7 @@ Response body: `object`
 
 `POST /ledger/top-up-records` answers, for each top-up named in `requestIds`, whether the records the ledger keeps for it agree, and the entries it posted for it. It is a question and changes nothing: the ids are in the body because 200 of them do not fit a path. All of them are read in one transaction that sees one state of the ledger, taken at `readAt`, and `watermark` is the oldest transaction that was still running then. The gateway does not route it, and only wallet-service may ask: any other caller gets 403 `TOP_UPS_NOT_FOR_THIS_SERVICE`, and one that names no service 403 `SERVICE_NOT_NAMED`. The [pass of wallet-service over its top-ups and the ledger](flow-states.md#check-of-the-top-ups-of-wallet-service-against-the-ledger) calls it.
 
-`records` is `NOTHING` when the ledger has no record of the id, `AGREES` when its wallet change, command, result, opener and entries tell one story of a top-up the caller opened, and `DISAGREES` for anything else, such as a missing command, a result its entries do not carry or an id another flow used. `entries` holds the entries of a top-up alone: an id of another flow, such as a payment or a wallet increase the caller did not open, disagrees and shows none of its entries. `membershipId`, `amount` and `result` are those of the top-up when its records agree, with `result` one of `FAILED`, `SUCCEEDED`, `CHARGE_REFUSED_BUT_MOVED` and `ROLLBACK_UNCONFIRMED`. For `NOTHING` and `DISAGREES` the three are in the answer and `null`. `requestIds` that are missing, empty, more than 200, repeated or not well formed answer 400 `INVALID_REQUEST_IDS`.
+`records` is `NOTHING` when the ledger has no record of the id, `AGREES` when its wallet change, command, result, opener and entries tell one story of a top-up the caller opened, and `DISAGREES` for anything else, such as a missing command, a result its entries do not carry or an id another flow used. `entries` holds the entries of a top-up alone: an id of another flow, such as a payment or a wallet increase the caller did not open, disagrees and shows none of its entries. `membershipId`, `amount` and `result` are those of the top-up when its records agree, with `result` one of `PENDING`, `FAILED`, `SUCCEEDED`, `CHARGE_REFUSED_BUT_MOVED` and `ROLLBACK_UNCONFIRMED`. A pending claim has no entries. When a separate balance change owns the id, `openedElsewhere` can accompany `DISAGREES` with no entries. Only a claim refused before charging can use this evidence to explain a collision. For `NOTHING` and `DISAGREES` the three are in the answer and `null`. `requestIds` that are missing, empty, more than 200, repeated or not well formed answer 400 `INVALID_REQUEST_IDS`.
 
 Request body: `object`
 
@@ -3424,10 +3382,15 @@ Response body: `object`
 | `topUps[].entries[].recordedAt` | `instant` |
 | `topUps[].entries[].requestId` | `string` |
 | `topUps[].membershipId` | `string` |
+| `topUps[].openedElsewhere` | `boolean` |
 | `topUps[].records` | `one of NOTHING, AGREES, DISAGREES` |
 | `topUps[].requestId` | `string` |
-| `topUps[].result` | `one of FAILED, SUCCEEDED, CHARGE_REFUSED_BUT_MOVED, ROLLBACK_UNCONFIRMED` |
+| `topUps[].result` | `one of PENDING, FAILED, SUCCEEDED, CHARGE_REFUSED_BUT_MOVED, ROLLBACK_UNCONFIRMED` |
 | `watermark` | `string` |
+
+### POST `/ledger/top-ups/{requestId}/claim`
+
+wallet-service claims the request id on the ledger before asking the bank for a charge. The request uses the same `membershipId` and `amount` as [a credit](#post-ledgertop-upsrequestidcredit). The gateway does not route the claim, and it has the same caller and input checks as a credit without `held`. The member number must have no leading zeros. The claim records a top-up as `PENDING` without moving money or posting an entry. A successful first claim answers 200 with `status` `PENDING` and `answer` `NOW`. A claim for the same member and amount that is still pending answers 200 with `answer` `BEFORE`. A claim after the top-up has left `PENDING` is refused, and a different member, amount or owner is refused as on a credit.
 
 ### POST `/ledger/top-ups/{requestId}/credit`
 
@@ -7673,7 +7636,7 @@ Response body: `object`
 
 `POST /wallet/top-ups` starts a top-up in the saga of wallet-service and answers at once with the top-up and its status.
 
-`POST /wallet/top-ups` starts the saga of a top-up under `requestId`, the identity of the top-up, see decision [0147](decisions/archive/0.19.0/0147-the-top-up-saga-moves-to-a-new-wallet-service-that-calls-the-ledger-under-the-identity-of-the-top-up.md), and answers 200 with the status `PENDING`. The saga checks the member at membership-service and the account at banking-service, charges the account and credits the wallet through `POST /ledger/top-ups/{requestId}/credit`, or voids the top-up on the ledger when a check or the charge fails. The gateway does not route it: a customer starts a top-up through `POST /money/increase-eda`, which reads the account the member registered. A `requestId` wallet-service does not know is asked of money-service first, as on that route: one of a top-up money-service started, or one the ledger used for another change, answers 409 `REQUEST_ID_REUSED`, and while the retirement of the old top-ups is not kept or the ledger does not say what it used the `requestId` for, the request answers 503 `OLD_TOP_UP_NOT_CONFIRMED` and nothing changed. A repeat with the same `requestId` and the same order starts nothing and answers the first top-up with its status as it stands: `PENDING` while it runs, `SUCCEEDED` once the wallet is credited, `FAILED` once it ended without money moved or with the charge refunded, `REVIEW_NEEDED` when a person settles it and `LEDGER_REFUSED` when the ledger refused a step. The same `requestId` with another member, amount, bank or account answers 409 `REQUEST_ID_REUSED` and changes nothing. Requests with the same `requestId` at once, also on several instances, start one top-up. A `requestId` that is not 1 to 48 letters, digits, '-' or '_', the longest that banking-service takes for a charge and its refund, answers 400 `INVALID_REQUEST_ID`, a `membershipId` that is not a member number 400 `INVALID_MEMBERSHIP_ID`, an amount that is not from 1 to 10000000 400 `INVALID_AMOUNT`, and a missing or blank `bankName` or `bankAccountNumber` 400 `INVALID_BANK_ACCOUNT`.
+`POST /wallet/top-ups` starts the saga of a top-up under `requestId`, the identity of the top-up, see decision [0147](decisions/archive/0.19.0/0147-the-top-up-saga-moves-to-a-new-wallet-service-that-calls-the-ledger-under-the-identity-of-the-top-up.md), and answers 200 with the status `PENDING`. The saga checks the member and account, [claims the request id on the ledger](#post-ledgertop-upsrequestidclaim), charges the account, and credits the wallet. A failed claim for a request id another flow owns ends the top-up as `FAILED` without a bank charge. The gateway does not route it: a customer starts a top-up through `POST /money/increase-eda`, which reads the account the member registered. A `requestId` wallet-service does not know is asked of money-service first, as on that route: one of a top-up money-service started, or one the ledger used for another change, answers 409 `REQUEST_ID_REUSED`, and while the retirement of the old top-ups is not kept or the ledger does not say what it used the `requestId` for, the request answers 503 `OLD_TOP_UP_NOT_CONFIRMED` and nothing changed. A repeat with the same `requestId` and the same order starts nothing and answers the first top-up with its status as it stands: `PENDING` while it runs, `SUCCEEDED` once the wallet is credited, `FAILED` once it ended without money moved or with the charge refunded, `REVIEW_NEEDED` when a person settles it and `LEDGER_REFUSED` when the ledger refused a step. The same `requestId` with another member, amount, bank or account answers 409 `REQUEST_ID_REUSED` and changes nothing. Requests with the same `requestId` at once, also on several instances, start one top-up. A `requestId` that is not 1 to 48 letters, digits, '-' or '_', the longest that banking-service takes for a charge and its refund, answers 400 `INVALID_REQUEST_ID`, a `membershipId` that is not a member number 400 `INVALID_MEMBERSHIP_ID`, an amount that is not from 1 to 10000000 400 `INVALID_AMOUNT`, and a missing or blank `bankName` or `bankAccountNumber` 400 `INVALID_BANK_ACCOUNT`.
 
 Request body: `object`
 

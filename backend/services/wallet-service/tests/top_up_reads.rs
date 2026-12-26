@@ -263,6 +263,17 @@ impl Stack {
         ] {
             self.moves(&id, message).await;
         }
+        let answer = self.money.ledger.claim(&id, MEMBER, AMOUNT).await.unwrap();
+        assert_eq!(answer, LedgerAnswer::Carried);
+        self.agrees(&id, "after the ledger claimed the id").await;
+        self.moves(
+            &id,
+            TopUpMessage::Claimed {
+                request_id: id.clone(),
+                answer,
+            },
+        )
+        .await;
         id
     }
 

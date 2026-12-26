@@ -116,7 +116,9 @@ async fn each_top_up_asked_for_is_read_with_what_the_ledger_keeps_of_it() {
     assert_eq!(answer.entries[0].lines[1].account, "WALLET");
     assert_eq!(answer.entries[0].lines[1].amount, -AMOUNT);
     assert_eq!(read.top_ups["r-2"], Records::Nothing);
-    assert!(matches!(&read.top_ups["r-3"], Records::Disagrees(entries) if entries.len() == 1));
+    assert!(
+        matches!(&read.top_ups["r-3"], Records::Disagrees { entries, .. } if entries.len() == 1)
+    );
 }
 
 #[tokio::test]
@@ -183,7 +185,7 @@ async fn records_that_break_the_contract_are_a_failed_request_and_not_a_finding(
         ),
         (
             "a result nobody knows",
-            with(agrees("r-1"), "/result", json!("PENDING")),
+            with(agrees("r-1"), "/result", json!("UNKNOWN")),
         ),
         (
             "records nobody knows",
@@ -386,7 +388,7 @@ async fn the_answers_of_money_service_are_read_as_what_they_say() {
             Some((answer.result, answer.entries.len()))
         }
         Records::Nothing => None,
-        Records::Disagrees(_) => panic!("{read:?}"),
+        Records::Disagrees { .. } => panic!("{read:?}"),
     };
     assert_eq!(told(&credited), Some((TopUpResult::Succeeded, 1)));
     assert_eq!(told(&voided), Some((TopUpResult::Failed, 0)));
@@ -400,7 +402,9 @@ async fn the_answers_of_money_service_are_read_as_what_they_say() {
         .unwrap();
     let alone = std::slice::from_ref(&credited);
     let read = money.ledger.records(alone).await.unwrap();
-    assert!(matches!(&read.top_ups[&credited], Records::Disagrees(entries) if entries.len() == 1));
+    assert!(
+        matches!(&read.top_ups[&credited], Records::Disagrees { entries, .. } if entries.len() == 1)
+    );
 
     for size in [1, 2, 3, ENTRIES_WALKED_AT_ONCE] {
         let (mut after, mut until, mut keys) = (None::<String>, None::<String>, BTreeSet::new());

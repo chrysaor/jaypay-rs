@@ -309,7 +309,7 @@ async fn a_result_that_its_entries_do_not_carry_disagrees() {
     };
     let held = Some("REFUND_UNCONFIRMED");
     step(&money, &id, &member, "void", None).await;
-    results(&["FAILED"]).await;
+    results(&["FAILED", "PENDING"]).await;
     step(&money, &id, &member, "hold", held).await;
     results(&["ROLLBACK_UNCONFIRMED", "CHARGE_REFUSED_BUT_MOVED"]).await;
     step(&money, &id, &member, "release", held).await;
@@ -583,8 +583,15 @@ async fn records_that_agree_tell_the_member_the_amount_and_the_result_and_others
     let member = new_member();
     const REFUSED: Option<&str> = Some("REFUSED_CHARGE");
     const UNCONFIRMED: Option<&str> = Some("REFUND_UNCONFIRMED");
-    let paths: [Path; 7] = [
+    let paths: [Path; 10] = [
         (&[], None, &[]),
+        (&[("claim", None)], Some("PENDING"), &[]),
+        (
+            &[("claim", None), ("credit", None)],
+            Some("SUCCEEDED"),
+            &[""],
+        ),
+        (&[("claim", None), ("void", None)], Some("FAILED"), &[]),
         (&[("void", None)], Some("FAILED"), &[]),
         (&[("credit", None)], Some("SUCCEEDED"), &[""]),
         (
@@ -825,4 +832,57 @@ async fn an_entry_posted_between_the_page_and_its_count_is_in_neither() {
     assert_eq!(journaled(&money, None, "k000002").await, 3);
     assert_eq!((page.read, page.entries.len()), (2, 2));
     assert_eq!((page.counted, page.counted_of_top_ups), (2, 2));
+}
+
+#[tokio::test]
+async fn a_claim_refuses_a_member_number_that_would_change_when_read_back() {
+    let money = Money::start().await;
+    let id = new_request_id();
+    let path = format!("/ledger/top-ups/{id}/claim");
+    let body = json!({"membershipId": "007", "amount": AMOUNT});
+    let (status, answer) = posted(&money, ("x-jaypay-service", CALLER), &path, &body).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
+    assert_eq!(answer["error"], "INVALID_MEMBERSHIP_ID");
+    assert_eq!(record(&money, &id).await, kept("NOTHING", &[]));
+}
+
+#[tokio::test]
+async fn a_missing_top_up_opener_is_not_proof_that_another_flow_claimed_it() {
+    let money = Money::start().await;
+    let id = new_request_id();
+    let member = money.member_with_balance(0).await;
+    let body = support::change_body(&id, &member, "700");
+    let (status, reply) = money.post_json("/money/increase", &body).await;
+    assert_eq!(status, StatusCode::OK, "{reply}");
+    let answer = records(&money, &[&id]).await.remove(0);
+    assert_eq!(answer["records"], "DISAGREES");
+    assert_eq!(answer["openedElsewhere"], true, "{answer}");
+    assert_eq!(answer["entries"], json!([]));
+    assert_eq!(answer["membershipId"], Value::Null);
+    owner_runs(
+        &money,
+        "DELETE FROM ledger_command WHERE business_id = $1",
+        &id,
+    )
+    .await;
+    let damaged = credited(&money).await;
+    owner_runs(
+        &money,
+        "DELETE FROM ledger_top_up_opened WHERE request_id = $1",
+        &damaged,
+    )
+    .await;
+    for broken in [&id, &damaged] {
+        let answer = records(&money, &[broken]).await.remove(0);
+        assert_eq!(answer["records"], "DISAGREES");
+        assert!(answer.get("openedElsewhere").is_none(), "{answer}");
+    }
+    owner_runs(
+        &money,
+        "UPDATE ledger_command SET operation = 'CREDIT' WHERE business_id = $1",
+        &damaged,
+    )
+    .await;
+    let answer = records(&money, &[&damaged]).await.remove(0);
+    assert!(answer.get("openedElsewhere").is_none(), "{answer}");
 }
