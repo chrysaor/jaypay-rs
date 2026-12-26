@@ -188,7 +188,8 @@
     "case": "shadow_loss",
     "module": "Scope",
     "constants": {
-      "Rule": "Shadow"
+      "Rule": "Shadow",
+      "Round": "Off"
     },
     "invariants": [
       "Safe"
@@ -199,7 +200,8 @@
     "case": "scope_release",
     "module": "Scope",
     "constants": {
-      "Rule": "Separate"
+      "Rule": "Separate",
+      "Round": "Off"
     },
     "invariants": [
       "Retained",
@@ -215,7 +217,8 @@
     "case": "stale_resolution",
     "module": "Scope",
     "constants": {
-      "Rule": "Ignore"
+      "Rule": "Ignore",
+      "Round": "Off"
     },
     "invariants": [
       "Safe"
@@ -226,10 +229,237 @@
     "case": "isolation_possible",
     "module": "Scope",
     "constants": {
-      "Rule": "Separate"
+      "Rule": "Separate",
+      "Round": "Off"
     },
     "invariants": [
       "NeverPaidOther"
+    ],
+    "expected": "WITNESS"
+  },
+  {
+    "case": "split_release",
+    "module": "Scope",
+    "constants": {
+      "Rule": "Split",
+      "Round": "Off"
+    },
+    "invariants": [
+      "Sound"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "narrowed_by_itself",
+    "module": "Scope",
+    "constants": {
+      "Rule": "Narrowed",
+      "Round": "Off"
+    },
+    "invariants": [
+      "Sound"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "off_without_promotion",
+    "module": "Scope",
+    "constants": {
+      "Rule": "Drop",
+      "Round": "Off"
+    },
+    "invariants": [
+      "Sound"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "switch_read_outside_the_lock",
+    "module": "Scope",
+    "constants": {
+      "Rule": "Unlocked",
+      "Round": "Off"
+    },
+    "invariants": [
+      "GlobalWhenOff"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "round_without_the_block",
+    "module": "Scope",
+    "constants": {
+      "Rule": "Whole",
+      "Round": "Bare"
+    },
+    "invariants": [
+      "Sound"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "merchant_stop",
+    "module": "Scope",
+    "constants": {
+      "Rule": "Whole",
+      "Round": "Off"
+    },
+    "invariants": [
+      "Sound",
+      "Safe",
+      "GlobalWhenOff"
+    ],
+    "expected": "PASS",
+    "distinct": 44277
+  },
+  {
+    "case": "round_after_clean_pass",
+    "module": "Scope",
+    "constants": {
+      "Rule": "Whole",
+      "Round": "Clean"
+    },
+    "invariants": [
+      "Sound",
+      "Safe",
+      "GlobalWhenOff",
+      "NeverAdvanced"
+    ],
+    "expected": "PASS",
+    "distinct": 144440
+  },
+  {
+    "case": "round_beside_a_block",
+    "module": "Scope",
+    "constants": {
+      "Rule": "Whole",
+      "Round": "Blocked"
+    },
+    "invariants": [
+      "Sound",
+      "Safe",
+      "GlobalWhenOff"
+    ],
+    "expected": "PASS",
+    "distinct": 169548
+  },
+  {
+    "case": "narrowed_in_one_commit",
+    "module": "Scope",
+    "constants": {
+      "Rule": "Whole",
+      "Round": "Off"
+    },
+    "invariants": [
+      "NeverNarrowed"
+    ],
+    "expected": "WITNESS"
+  },
+  {
+    "case": "global_again_after_narrowing",
+    "module": "Scope",
+    "constants": {
+      "Rule": "Whole",
+      "Round": "Off"
+    },
+    "invariants": [
+      "NeverReturned"
+    ],
+    "expected": "WITNESS"
+  },
+  {
+    "case": "merchant_block_cleared",
+    "module": "Scope",
+    "constants": {
+      "Rule": "Whole",
+      "Round": "Off"
+    },
+    "invariants": [
+      "NeverCleared"
+    ],
+    "expected": "WITNESS"
+  },
+  {
+    "case": "promoted_when_switched_off",
+    "module": "Scope",
+    "constants": {
+      "Rule": "Whole",
+      "Round": "Off"
+    },
+    "invariants": [
+      "NeverPromoted"
+    ],
+    "expected": "WITNESS"
+  },
+  {
+    "case": "merchant_stops_alone",
+    "module": "Scope",
+    "constants": {
+      "Rule": "Whole",
+      "Round": "Off"
+    },
+    "invariants": [
+      "NeverPaidOther"
+    ],
+    "expected": "WITNESS"
+  },
+  {
+    "case": "two_causes_of_one_merchant",
+    "module": "Scope",
+    "constants": {
+      "Rule": "Whole",
+      "Round": "Off"
+    },
+    "invariants": [
+      "NeverTwoCauses"
+    ],
+    "expected": "WITNESS"
+  },
+  {
+    "case": "round_released_by_clean_pass",
+    "module": "Scope",
+    "constants": {
+      "Rule": "Whole",
+      "Round": "Clean"
+    },
+    "invariants": [
+      "NeverReleased"
+    ],
+    "expected": "WITNESS"
+  },
+  {
+    "case": "round_waits_for_everyone",
+    "module": "Scope",
+    "constants": {
+      "Rule": "Whole",
+      "Round": "Clean"
+    },
+    "invariants": [
+      "NeverStalled"
+    ],
+    "expected": "WITNESS"
+  },
+  {
+    "case": "round_opens_beside_a_block",
+    "module": "Scope",
+    "constants": {
+      "Rule": "Whole",
+      "Round": "Blocked"
+    },
+    "invariants": [
+      "NeverAdvanced"
+    ],
+    "expected": "WITNESS"
+  },
+  {
+    "case": "other_merchant_paid_in_the_new_round",
+    "module": "Scope",
+    "constants": {
+      "Rule": "Whole",
+      "Round": "Blocked"
+    },
+    "invariants": [
+      "NeverResumed"
     ],
     "expected": "WITNESS"
   },

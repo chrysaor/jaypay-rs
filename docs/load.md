@@ -249,7 +249,69 @@ The commit outcome in the middle row is what this probe observed. Determine the 
 
 Five logical restores of the committed ledger into a new database on the same server took 540 to 598 ms including dump and database creation. Each retained one reservation, refused a new grant and balanced every tested entry by currency. Ten races between two schedulers published one verification round each. The two calls took 44.469 to 73.383 ms together, with a median of 59.799 ms.
 
-This trial establishes no operating limit. Sustained payout load, accumulation of unresolved amounts, crashes around the other commits and reconciliation against bank evidence after a point-in-time restore remain open.
+### Unresolved payouts and pool contention
+
+A second experiment on [bc1ef5ce](https://github.com/chrysaor/jaypay-rs/commit/bc1ef5ce) used a temporary probe in the [grant tests](../backend/services/money-service/tests/payout_obligations/recovery_grant.rs). Each run used a fresh PostgreSQL container on a shared local Colima VM. For one merchant, prepare two equal batches and one spare attempt, each for KRW 10,000. Allow room for all of them in the test budgets. Grant each batch concurrently, finish the first before starting the second and leave both unresolved. Keep the spare ungranted.
+
+After both batches, check out all ten connections in the ledger pool. Either return them before timing the HTTP stop or hold them for at least the first 25 ms of the request. The stop time includes the hold and ends at the response. It does not isolate pool wait time. Measure age from the earliest reservation timestamp to the database clock at inspection after the response.
+
+Each row summarizes five runs. Times are in milliseconds. The last column is the greatest age observed in those five runs.
+
+| Unresolved count | Unresolved KRW | Pool at stop | Median stop | Maximum stop | Oldest after stop |
+| ---: | ---: | --- | ---: | ---: | ---: |
+| 4 | 40,000 | Free | 13.201 | 14.686 | 128.846 |
+| 4 | 40,000 | Held | 40.869 | 45.572 | 130.431 |
+| 16 | 160,000 | Free | 11.928 | 20.339 | 276.227 |
+| 16 | 160,000 | Held | 37.935 | 39.949 | 256.915 |
+| 32 | 320,000 | Free | 11.562 | 15.619 | 514.222 |
+| 32 | 320,000 | Held | 38.309 | 39.416 | 367.610 |
+
+Retry every attempt with the pre-stop control, first through a fresh ledger pool and then through the original pool. Across the 30 runs, all 520 grants returned inquiry only on both retries. The spare was refused twice in every run. No reservation count or sum changed. The oldest reservation reached 838.472 ms after retries. The probe used Rust functions for grants and recovery and recorded no transfers, simulated bank receipts or ledger confirmations.
+
+### Recovery checks and limits
+
+Three existing tests passed five times each on the same revision. The [lost reply test](../backend/services/money-service/tests/payout_obligations/recovery_grant/dispatch.rs) kept one reservation after a restart of the client and a stop. After the control incarnation changed, the [expired verification](../backend/services/money-service/tests/payout_obligations/verification.rs) could not resume and a [clean reconciliation](../backend/services/money-service/tests/reconciliation_runs.rs) could not lift a block even at the same revision.
+
+These trials establish no operating limit. The batches finished before the stop. Sustained load, grants racing the stop, crashes around the other commits and reconciliation against bank evidence after restoring a snapshot from before the grant remain open. Changing the control incarnation in a test does not restore that snapshot.
+
+## Both judgements of the bank on 45 made days, played on 2026-12-27
+
+For [#961](https://github.com/chrysaor/jaypay-rs/issues/961), the [seeded tests](testing.md#money-service) played the daily comparison of the balances and the matching of each line on the same ledger and the same statements, for seeds 1 to 20 over 45 days each, followed by two quiet days. The bank is the mock of the tests and each seed has a disposable PostgreSQL on Colima. `make load` does not reproduce these numbers. The line under [Running it again](#running-it-again) does.
+
+Days of top-ups, transfers between members and payouts that settle, without a fault:
+
+| Seeds | Results of the matching | `SAME` | `STRICTER` | `MISSED` | `NOT_COMPARABLE` | Open items at the end | Seconds |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 20 | 1,144 | 895 | 0 | 249 | 0 | 0 | 235 |
+
+Every seed ended `BALANCED` on every day. Each of the 249 `MISSED` results is on a day with a line that the bank listed a day after its entry. The sums called that day `DIFFERENCE_FOUND`, and a later result of the matching, which had the line by then, took it as one of timing. No `MISSED` was on any other day.
+
+One fault on the middle day, 20 seeds for each fault:
+
+| Fault | The sums | The matching |
+| --- | --- | --- |
+| An entry without its line | `DIFFERENCE_FOUND` 20 of 20 | `DIFFERENCE` 20 of 20 |
+| A line without its entry | `DIFFERENCE_FOUND` 20 of 20 | `DIFFERENCE` 20 of 20 |
+| A line of another amount | `DIFFERENCE_FOUND` 20 of 20 | `DIFFERENCE` 20 of 20 |
+| A top-up listed twice | `DIFFERENCE_FOUND` 20 of 20 | `DIFFERENCE` 20 of 20 |
+| A payout paid twice | `DIFFERENCE_FOUND` 20 of 20 | `DIFFERENCE` 20 of 20 |
+| Two payouts with each other's amounts | `AGREES` 20 of 20 | `DIFFERENCE` 20 of 20 |
+| A line that names another request | `AGREES` 20 of 20 | `DIFFERENCE` 20 of 20 |
+| Two lines apart by as much as each other | `AGREES` 20 of 20 | `DIFFERENCE` 20 of 20 |
+| A payout under another number than its receipt | `AGREES` 20 of 20 | `DIFFERENCE` 20 of 20 |
+| A statement that does not follow the day before | `AGREES` 20 of 20 | No result from that day on, 20 of 20 |
+
+The matching called no day with a fault `BALANCED`. The day with a fault has no line listed a day later and no entry at the end of the day of the bank, so that the sums judge the fault alone.
+
+Days on which a payout was sent back or held:
+
+| Seeds | Seeds that stayed a `DIFFERENCE` to the end | Open items at the end | `STRICTER` | `MISSED` | Seconds |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 20 | 20 | 1,196 | 676 | 8 | 242 |
+
+No item of a payout that was sent back or held closed, in any seed. A payout held leaves two items. A payout sent back on its own day leaves four, and one sent back a day after it was matched leaves the line and the entry of its return. The 8 `MISSED` results are on days before the first such payout, each with a line listed a day later.
+
+The four tests ran together in 24 minutes 59 seconds with four test threads, and one seed took 10 to 15 seconds. The run of the payouts sent back or held is a second run, after its expectation of a return on a later day was corrected.
 
 ## What is open
 
@@ -268,3 +330,9 @@ make load LOAD_ARGS="--scenario remittance --rates 5,10,20,40,80,160,320"
 `make up STACK=top-up` starts only what the top-ups use: the gateway, membership-service, banking-service, money-service and Prometheus, with Keycloak, PostgreSQL, Kafka, Vault and the collector they depend on, 13 containers in place of 28. The sites, the other services, Grafana and Alertmanager do not run, so `make smoke` and `make e2e` do not pass on it. Use it when only top-ups are measured, and say in the numbers which stack ran.
 
 A run leaves its members and every request it made in the databases, 19,200 requests for one step at 320 a second. Start from empty volumes when the numbers are compared with these.
+
+The two judgements of the bank on made days run without the stack, from `backend/`:
+
+```
+CASH_DAYS=45 CASH_DAYS_SEEDS=20 cargo test -p money-service --test cash_pass seeded -- --test-threads 4
+```
