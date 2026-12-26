@@ -69,16 +69,17 @@ async fn payments_that_agree_end_a_pass_as_pass_and_each_is_compared_by_one_pass
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_pass_starts_an_hour_after_the_last_one_and_compares_up_to_the_ceiling_that_one_read() {
+async fn a_pass_starts_once_in_a_slot_of_its_schedule_and_compares_up_to_the_ceiling_the_last_one_read()
+ {
     let stack = Stack::start().await;
-    let hourly = stack.timed("a", PassTiming::default());
+    let hourly = stack.timed("a", stack.hourly().await);
     let id = stack.debited("PAID").await;
 
     stack.reads_the_ceiling(&hourly).await;
     assert_eq!(hourly.turn().await.unwrap(), None);
-    stack.the_last_pass_was(3_590).await;
+    stack.the_last_pass_was(1_500).await;
     assert_eq!(hourly.turn().await.unwrap(), None);
-    stack.the_last_pass_was(11).await;
+    stack.the_last_pass_was(600).await;
     let pass = stack.ended(&hourly).await;
     assert_eq!(range(&pass), [0, id, id, id]);
     assert_eq!(counts(&pass), [1, 1, 0, 0, 0]);
@@ -495,10 +496,7 @@ async fn two_instances_that_keep_taking_the_pass_from_each_other_count_and_find_
     stack.reads_the_ceiling(&stack.worker("a")).await;
     stack.beside.faults.take(Duration::from_millis(20));
     stack.the_last_pass_was(3601).await;
-    let hourly = PassTiming {
-        start_every: Duration::from_secs(3600),
-        ..AT_ONCE
-    };
+    let hourly = stack.hourly().await;
     let lost = Arc::new(AtomicUsize::new(0));
 
     let mut turning = JoinSet::new();
@@ -869,7 +867,7 @@ async fn the_workers_of_the_service_run_a_pass_and_read_its_gauges() {
     let metrics = Metrics::default();
     check_payments_against_the_ledger(
         &Workers::new(&metrics),
-        stack.worker("a"),
+        (*stack.worker("a")).clone(),
         PassGauges::new(&metrics),
         stack.pool().clone(),
         Duration::from_millis(50),

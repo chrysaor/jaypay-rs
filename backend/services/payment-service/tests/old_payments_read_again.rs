@@ -1,13 +1,13 @@
 mod support;
 
 use payment_service::{
-    adapter::ledger_pass::{LedgerPass, PassTiming, Phase, Stepped},
+    adapter::ledger_pass::{PassTiming, Phase, Stepped},
     domain::debit_request_id,
 };
 use serde_json::Value;
 use support::{
     beside::Paid,
-    passes::{ENDS_WITHIN, READS_AGAIN, Stack, count, counts, moved, named, range},
+    passes::{ENDS_WITHIN, READS_AGAIN, Stack, Worker, count, counts, moved, named, range},
     refunds::{kinds, refund_counts},
 };
 use tokio::time::timeout;
@@ -23,7 +23,7 @@ async fn a_settled_payment(stack: &Stack) -> i64 {
     id
 }
 
-async fn agreed(stack: &Stack, worker: &LedgerPass) -> Value {
+async fn agreed(stack: &Stack, worker: &Worker) -> Value {
     let pass = stack.compared(worker).await;
     assert_eq!(pass["result"], "PASS", "{pass}");
     assert_eq!(stack.findings().await, [], "{pass}");
