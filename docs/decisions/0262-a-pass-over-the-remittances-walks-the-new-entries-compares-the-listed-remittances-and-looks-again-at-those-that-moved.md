@@ -87,7 +87,7 @@ The start moved from an hour after the pass before to a slot of the clock, with 
 
 ## When to decide again
 
-The lap over the old remittances was built with [0265](0265-the-old-remittances-are-read-again-in-a-lap-and-what-it-finds-is-listed.md), which lists what the lap finds, so an open finding of a remittance is still on the list. When the lap reads the old entries of the journal too, which it does since [0266](0266-the-lap-over-the-remittances-reads-the-whole-journal-by-key-and-keeps-only-entries-alone-that-are-new.md). When the three engines have the same phases. When a pass over the list takes longer than the hour between two passes.
+The lap over the old remittances was built with [0265](0265-the-old-remittances-are-read-again-in-a-lap-and-what-it-finds-is-listed.md), which lists what the lap finds, so an open finding of a remittance is still on the list. When the lap reads the old entries of the journal too, which it does since [0264](0264-the-lap-over-the-remittances-reads-the-whole-journal-by-key-and-keeps-only-entries-alone-that-are-new.md). When the three engines have the same phases. When a pass over the list takes longer than the hour between two passes.
 
 ## Links
 

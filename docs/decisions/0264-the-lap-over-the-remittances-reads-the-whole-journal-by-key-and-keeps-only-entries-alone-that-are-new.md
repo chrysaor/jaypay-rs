@@ -1,4 +1,4 @@
-# 0266. The lap over the remittances reads the whole journal by key, and keeps only entries alone that are new
+# 0264. The lap over the remittances reads the whole journal by key, and keeps only entries alone that are new
 
 ## Release
 
