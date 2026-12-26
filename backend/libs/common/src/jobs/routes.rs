@@ -479,8 +479,7 @@ mod tests {
             PAUSE_TOO_LONG,
         ]
         .map(|refusal| refusal.error);
-        let mut apart = codes.to_vec();
-        apart.dedup();
+        let apart = std::collections::BTreeSet::from(codes);
         assert_eq!(apart.len(), codes.len());
     }
 }
