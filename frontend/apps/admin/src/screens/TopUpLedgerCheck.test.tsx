@@ -50,6 +50,10 @@ const pass = {
   startedAt: '2026-12-22T03:00:00.000Z',
   movedAt: '2026-12-22T03:02:00.000Z',
   endedAt: '2026-12-22T03:02:00.000Z',
+  startedBy: 'TIMER',
+  askedByChange: null,
+  stopAskedByChange: null,
+  stopped: false,
   walkVerified: true,
   walked: true,
   entriesFrom: '100',
@@ -167,6 +171,33 @@ describe('the check of the top-ups against the ledger', () => {
     expect(screen.queryByLabelText(/^Reason for/)).not.toBeInTheDocument()
     expect(screen.getAllByRole('button', { name: 'Show history' })).toHaveLength(2)
     expect(screen.getByRole('link', { name: 'Top-up ledger check' })).toHaveAttribute('aria-current', 'page')
+  })
+
+  test('tells a pass a pause stopped from one the ledger left incomplete, and says who started a pass', async () => {
+    const stoppedByAPause = /A pause of the check stopped the pass before its end\. Scheduled jobs says who paused it and why/
+    const byStaff = 'Asked for by a staff member, change 7'
+    fakeRoutes({
+      ...routesOf(),
+      [passesRoute]: passes(
+        { ...pass, passId: 14, result: 'PASS', findings: 0, startedBy: 'STAFF', askedByChange: 7 },
+        { ...pass, passId: 13, result: 'INCOMPLETE', walked: false, stopAskedByChange: 5, stopped: true },
+        { ...pass, result: 'INCOMPLETE', walked: false },
+        { ...pass, passId: 11, result: 'MISMATCH', stopAskedByChange: 5 },
+      ),
+    })
+    renderApp('/top-up-ledger-check')
+
+    const recent = await region('Recent passes')
+    const stopped = within(await recent.findByRole('row', { name: /^13 / }))
+    expect(stopped.getByText('Did not look at everything')).toBeInTheDocument()
+    expect(stopped.getByText(stoppedByAPause)).toBeInTheDocument()
+    expect(stopped.queryByText(byStaff)).not.toBeInTheDocument()
+    const leftByTheLedger = within(recent.getByRole('row', { name: /^12 / }))
+    expect(leftByTheLedger.getByText('The walk of the journal did not reach its end')).toBeInTheDocument()
+    expect(leftByTheLedger.queryByText(stoppedByAPause)).not.toBeInTheDocument()
+    expect(within(recent.getByRole('row', { name: /^11 / })).queryByText(stoppedByAPause)).not.toBeInTheDocument()
+    expect(within(recent.getByRole('row', { name: /^14 / })).getByText(byStaff)).toBeInTheDocument()
+    expect(recent.getByRole('link', { name: 'Scheduled jobs' })).toHaveAttribute('href', '/scheduled-jobs')
   })
 
   test.each([

@@ -1,0 +1,38 @@
+{
+  "apiVersion": "v1",
+  "kind": "List",
+  "items": [
+    {
+      "apiVersion": "v1",
+      "kind": "Node",
+      "metadata": {
+        "name": "jaypay-control-plane"
+      },
+      "status": {
+        "allocatable": {
+          "cpu": "6",
+          "ephemeral-storage": "102624184Ki",
+          "hugepages-1Gi": "0",
+          "hugepages-2Mi": "0",
+          "hugepages-32Mi": "0",
+          "hugepages-64Ki": "0",
+          "memory": "16340876Ki",
+          "pods": "110"
+        },
+        "capacity": {
+          "cpu": "6",
+          "ephemeral-storage": "102624184Ki",
+          "hugepages-1Gi": "0",
+          "hugepages-2Mi": "0",
+          "hugepages-32Mi": "0",
+          "hugepages-64Ki": "0",
+          "memory": "16340876Ki",
+          "pods": "110"
+        }
+      }
+    }
+  ],
+  "metadata": {
+    "resourceVersion": ""
+  }
+}

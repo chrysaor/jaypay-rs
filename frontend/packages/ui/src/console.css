@@ -24,6 +24,10 @@ a {
   color: var(--link);
 }
 
+section + section:not([class]) {
+  margin-top: 20px;
+}
+
 .console {
   display: grid;
   grid-template-columns: 220px 1fr;
@@ -516,11 +520,17 @@ tr.clickable:hover td {
 }
 
 td.evidence {
-  min-width: 200px;
+  min-width: 190px;
   max-width: 420px;
   vertical-align: top;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+td.evidence input,
+td.evidence select {
+  width: 100%;
+  min-width: 0;
 }
 
 .amount-in {
@@ -541,7 +551,7 @@ td.evidence {
 
 @media (max-width: 760px) {
   .console {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .sidebar nav {
@@ -561,4 +571,13 @@ td.evidence {
   .member-layout {
     grid-template-columns: 1fr;
   }
+}
+
+.badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 12px 0;
+  padding: 0;
+  list-style: none;
 }

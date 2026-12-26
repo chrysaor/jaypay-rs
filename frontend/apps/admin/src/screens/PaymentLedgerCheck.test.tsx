@@ -64,6 +64,10 @@ const pass = {
   startedAt: '2026-12-22T03:00:00.000Z',
   movedAt: '2026-12-22T03:02:00.000Z',
   endedAt: '2026-12-22T03:02:00.000Z' as string | null,
+  startedBy: 'TIMER',
+  askedByChange: null as number | null,
+  stopAskedByChange: null as number | null,
+  stopped: false,
   gaveUp: false,
   asksFailed: 0,
   leasedBy: null,
@@ -321,6 +325,16 @@ describe('the check of the payments against the ledger', () => {
     expect((await passRow(/^11 /)).getByText('Refunds: no new one')).toBeInTheDocument()
   })
 
+  test('says which pass a staff member asked for', async () => {
+    fakeRoutes({ ...routesOf(), [passesRoute]: passes({ ...whole, passId: 13, startedBy: 'STAFF', askedByChange: 7 }, whole) })
+    renderApp(page)
+
+    const byStaff = 'Asked for by a staff member, change 7'
+    expect((await passRow(/^13 /)).getByText(byStaff)).toBeInTheDocument()
+    expect((await passRow(/^12 /)).queryByText(byStaff)).not.toBeInTheDocument()
+    expect((await region('Recent passes')).getByRole('link', { name: 'Scheduled jobs' })).toHaveAttribute('href', '/scheduled-jobs')
+  })
+
   test('does not ask for an adjustment again where the acceptance is withdrawn', async () => {
     fakeRoutes({ ...routesOf(), [openRoute]: findings(), [acceptedRoute]: findings({ ...accepted, kind: 'DEBIT_OF_A_FAILED_PAYMENT' }) })
     renderApp(page)
@@ -367,10 +381,11 @@ describe('the check of the payments against the ledger', () => {
   const notAsked = /could not be asked for again/
   const noTransactionId = /entries of before 0\.21\.0 that no walk sees/
   const gaveUp = /so the pass gave up/
+  const stoppedByAPause = /A pause of the check stopped the pass before its end\. Scheduled jobs says who paused it and why/
   const didNotReach = /did not reach its end/
   const notComparedFact = /^Payments that could not be compared: 4$/
   const refundsNotComparedFact = /^Refunds that could not be compared: 5$/
-  const facts = [refundsNotComparedFact, wentBack, stopped, heldBack, notAsked, noTransactionId, gaveUp, didNotReach, notComparedFact]
+  const facts = [refundsNotComparedFact, wentBack, stopped, heldBack, notAsked, noTransactionId, gaveUp, stoppedByAPause, didNotReach, notComparedFact]
 
   test.each([
     ['the ledger went back', { ...incomplete, ledgerWentBack: true }, [wentBack]],
@@ -379,6 +394,8 @@ describe('the check of the payments against the ledger', () => {
     ['entries were not asked for', { ...incomplete, entriesNotAsked: 2 }, [notAsked, /could not be asked for again.*: 2$/]],
     ['entries have no transaction id', { ...whole, entriesWithoutATransactionId: true }, [noTransactionId]],
     ['the pass gave up in the walk', { ...incomplete, gaveUp: true, walked: false, walkUntil: null }, [gaveUp, didNotReach]],
+    ['a pause stopped the pass in the walk', { ...incomplete, stopped: true, stopAskedByChange: 5, walked: false, walkUntil: null }, [stoppedByAPause, didNotReach]],
+    ['a pass that was asked to stop ended whole', { ...whole, stopAskedByChange: 5 }, []],
     ['payments were not compared', { ...incomplete, notCompared: 4 }, [notComparedFact]],
     ['refunds were not compared', { ...incomplete, refundsNotCompared: 5 }, [refundsNotComparedFact]],
     ['nothing is wrong', whole, []],

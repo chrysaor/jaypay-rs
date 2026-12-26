@@ -203,7 +203,9 @@ async fn exercise(ending: Ending) {
         apps,
         gate,
         true,
-        remittance_service::adapter::ledger_findings::LedgerFindings::new(remit.pool().clone()),
+        remit.pool().clone(),
+        remittance_service::ledger_pass(remit.pool().clone(), m.service.parse().unwrap(), &metrics)
+            .unwrap(),
     );
     let public_remit = serve(remroutes.clone()).await;
     let app = proof(remroutes, "remittance-service", "banking-service").await;
