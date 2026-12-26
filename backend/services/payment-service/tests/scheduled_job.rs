@@ -26,6 +26,7 @@ const AN_HOUR: i32 = 60 * 60;
 const A_DAY: i32 = 24 * AN_HOUR;
 const ON_THE_HOUR: i64 = 1_800_000_000;
 const NONE: [i64; 0] = [];
+const NOTHING_MORE: [Vec<String>; 0] = [];
 const PAGES_FAIL_BEFORE_THE_LEDGER_IS_ASKED_ABOUT_PAYMENTS: usize = 7;
 
 fn reason() -> StaffReason {
@@ -575,7 +576,7 @@ async fn a_pass_does_not_ask_whether_the_ledger_lives_once_a_pause_is_kept_while
     })
     .await;
 
-    assert_eq!(faults.asked(), [[String::new(); 0]; 0]);
+    assert_eq!(faults.asked(), NOTHING_MORE);
     assert!(matches!(stepped, Stepped::Ended(_)), "{stepped:?}");
     let stopped = stack.pass().await;
     stopped_by(&stopped, &pause);
@@ -603,7 +604,7 @@ async fn a_pass_does_not_ask_whether_the_ledger_lives_once_a_pause_is_kept_while
     })
     .await;
 
-    assert_eq!(refunds.asked(), [[String::new(); 0]; 0]);
+    assert_eq!(refunds.asked(), NOTHING_MORE);
     assert!(matches!(stepped, Stepped::Ended(_)), "{stepped:?}");
     stopped_by(&stack.pass().await, &pause);
     assert_eq!(stack.open_of_refunds().await, []);
@@ -633,7 +634,7 @@ async fn a_pass_does_not_ask_whether_the_ledger_lives_once_a_pause_is_kept_while
     .await;
 
     assert_eq!(faults.walked().len(), 1);
-    assert_eq!(faults.asked(), [[String::new(); 0]; 0]);
+    assert_eq!(faults.asked(), NOTHING_MORE);
     assert!(matches!(stepped, Stepped::Ended(_)), "{stepped:?}");
     let stopped = stack.pass().await;
     stopped_by(&stopped, &pause);
@@ -663,7 +664,7 @@ async fn a_pass_does_not_ask_whether_the_ledger_lives_once_a_pause_is_kept_while
     .await;
 
     assert_eq!(faults.walked().len(), 1);
-    assert_eq!(faults.asked(), [[String::new(); 0]; 0]);
+    assert_eq!(faults.asked(), NOTHING_MORE);
     assert!(matches!(stepped, Stepped::Ended(_)), "{stepped:?}");
     stopped_by(&stack.pass().await, &pause);
     assert_eq!(stack.entries_found().await, found);

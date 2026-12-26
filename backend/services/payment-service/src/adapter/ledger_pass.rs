@@ -72,7 +72,7 @@ pub const JOB: &str = "check-payments-against-the-ledger";
 pub const START_A_PASS_EVERY: Duration = Duration::from_secs(60 * 60);
 pub const START_A_PASS_AFTER: Duration = Duration::from_secs(30 * 60);
 pub const LOOK_FOR_THE_PASS_EVERY: Duration = Duration::from_secs(60);
-pub const PASS_LEASED_FOR: Duration = Duration::from_secs(5 * 60);
+pub const PASS_LEASED_FOR: Duration = Duration::from_secs(6 * 60);
 pub const CEILING_WAITS_FOR: Duration = Duration::from_secs(6 * 60);
 pub const LEDGER_SILENT_AT_MOST: Duration = Duration::from_secs(30 * 60);
 pub const READ_AGAIN_FOR: Duration = Duration::from_secs(20 * 60);
@@ -96,12 +96,12 @@ const A_BATCH_IS_COMPARED: StepTaken = StepTaken {
 };
 const A_QUESTION_IS_NOT_ANSWERED: StepTaken = StepTaken {
     written_by_the_step_before: 4,
-    reads: 2,
+    reads: 3,
     questions: 2,
 };
 const A_SILENT_LEDGER_ENDS_THE_PASS: StepTaken = StepTaken {
     written_by_the_step_before: 1,
-    reads: 4,
+    reads: 5,
     questions: 2,
 };
 pub const LONGEST_STEPS: [StepTaken; 3] = [
@@ -1403,9 +1403,9 @@ mod tests {
     fn the_lease_of_a_pass_is_three_times_the_longest_time_between_two_renewals() {
         assert_eq!(
             LONGEST_STEPS.map(|step| step.at_most().as_secs()),
-            [92, 89, 85]
+            [92, 102, 98]
         );
-        assert_eq!(LONGEST_BETWEEN_TWO_RENEWALS, Duration::from_secs(92));
+        assert_eq!(LONGEST_BETWEEN_TWO_RENEWALS, Duration::from_secs(102));
         assert!(PASS_LEASED_FOR >= 3 * LONGEST_BETWEEN_TWO_RENEWALS);
         assert_eq!((PAYMENTS_ASKED_AT_ONCE >> 7).max(1), 1);
         assert_eq!(ASKS_FAILED_AND_THE_LEDGER_IS_SILENT, 8);
