@@ -174,7 +174,7 @@ describe('the signed-in console', () => {
     renderApp('/members')
 
     await screen.findByRole('heading', { name: 'Members' })
-    expect(menuLabels()).toEqual(['Members', 'Event flow', 'Settlement', 'Ledger', 'Bank statement', 'Top-up ledger check', 'Payment ledger check', 'Reviews', 'Parked records', 'Approvals', 'Regional money', 'My account'])
+    expect(menuLabels()).toEqual(['Members', 'Event flow', 'Settlement', 'Ledger', 'Bank statement', 'Top-up ledger check', 'Payment ledger check', 'Scheduled jobs', 'Reviews', 'Parked records', 'Approvals', 'Regional money', 'My account'])
   })
 
   test('the staff accounts address is gone', async () => {

@@ -541,7 +541,7 @@ td.evidence {
 
 @media (max-width: 760px) {
   .console {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .sidebar nav {
@@ -561,4 +561,13 @@ td.evidence {
   .member-layout {
     grid-template-columns: 1fr;
   }
+}
+
+.badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 12px 0;
+  padding: 0;
+  list-style: none;
 }

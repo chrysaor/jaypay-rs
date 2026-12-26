@@ -4675,7 +4675,7 @@ Response body: `object`
 
 ### GET `/payment/jobs`
 
-`GET /payment/jobs` lists the scheduled jobs of payment-service, which is one: `check-payments-against-the-ledger`, the [check against the ledger](flow-states.md#check-of-the-payments-against-the-ledger), decision [0260](decisions/0260-a-scheduled-job-starts-once-in-a-slot-and-a-pause-ends-its-open-run-incomplete.md). Each job is answered as by [`GET /payment/jobs/{name}`](#get-paymentjobsname). No page of the admin console reads it yet.
+`GET /payment/jobs` lists the scheduled jobs of payment-service, which is one: `check-payments-against-the-ledger`, the [check against the ledger](flow-states.md#check-of-the-payments-against-the-ledger), decision [0260](decisions/0260-a-scheduled-job-starts-once-in-a-slot-and-a-pause-ends-its-open-run-incomplete.md). Each job is answered as by [`GET /payment/jobs/{name}`](#get-paymentjobsname). The Scheduled jobs page of the admin console reads it every 15 seconds, and shows the jobs of the services that answered when another did not.
 
 Request body: none
 
@@ -7633,7 +7633,7 @@ Response body: `object`
 
 ### GET `/wallet/jobs`
 
-`GET /wallet/jobs` lists the scheduled jobs of wallet-service, which is one: `check-top-ups-against-the-ledger`, the [check against the ledger](flow-states.md#check-of-the-top-ups-of-wallet-service-against-the-ledger), decision [0260](decisions/0260-a-scheduled-job-starts-once-in-a-slot-and-a-pause-ends-its-open-run-incomplete.md). Each job is answered as by [`GET /wallet/jobs/{name}`](#get-walletjobsname). No page of the admin console reads it yet.
+`GET /wallet/jobs` lists the scheduled jobs of wallet-service, which is one: `check-top-ups-against-the-ledger`, the [check against the ledger](flow-states.md#check-of-the-top-ups-of-wallet-service-against-the-ledger), decision [0260](decisions/0260-a-scheduled-job-starts-once-in-a-slot-and-a-pause-ends-its-open-run-incomplete.md). Each job is answered as by [`GET /wallet/jobs/{name}`](#get-walletjobsname). The Scheduled jobs page of the admin console reads it every 15 seconds, and shows the jobs of the services that answered when another did not.
 
 Request body: none
 
