@@ -30,6 +30,8 @@ Current.
 - **Taking a release back**: a revert of that pull request. The schema is never reverted, which is why the previous release must run on it.
 - **Environments**: Each cluster runs `platform` and one workload environment. [Kind](../../deploy/README.md#local-cluster) selects working-tree `local` or repository-backed `dev`. An [external cluster](../../deploy/README.md#a-cluster-that-exists) requires `K8S_ENVIRONMENT=dev` or `prod`.
 
+The [Dev inventory rehearsal](../runbooks/runtime-image-inventory.md) groups synthetic running containers by repository, platform and child digest. No cluster collector is installed.
+
 ## Assessment
 
 | Capability | State | Evidence and scope |
