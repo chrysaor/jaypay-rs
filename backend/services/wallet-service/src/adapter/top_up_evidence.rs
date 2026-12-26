@@ -68,6 +68,7 @@ pub fn standing(stage: &Stage, review: ReviewTrail) -> Result<Standing, Contradi
             S::Releasing => Standing::Releasing,
             S::ReviewNeeded { reason, .. } => Standing::InReview(hold(held_for(*reason))),
             S::Recharged => Standing::Credited,
+            S::Failed(super::top_up::Failure::RequestIdReused) => Standing::ClaimRefused,
             S::Failed(_) => Standing::Failed,
             S::RolledBack => Standing::RolledBack,
             S::LedgerRefused { step, .. } => Standing::Refused(asked(*step)),

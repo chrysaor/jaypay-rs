@@ -2,6 +2,8 @@
 
 This proposal addresses [#425](https://github.com/chrysaor/jaypay-rs/issues/425). Begin with a read-only comparison against posted ledger entries. The subsequent staff actions qualify as a large change under [architecture validation](../architecture/README.md#how-a-large-change-is-validated).
 
+See the [bounded checks and counterexamples](receivables/README.md) for the proposed rules. They neither implement nor authorize either action.
+
 ## Current behavior
 
 A refund after payout debits `MERCHANT_RECEIVABLES` for the merchant's share. Later payouts credit it through offsets. Keep that account and those offsets. The negative balance list includes pending refunds and may reflect offsets the ledger has yet to accept. Use it to find cases for review. Use the ledger and reconciled payout evidence to establish what can be collected.
@@ -24,15 +26,24 @@ Calculate residual receivables per merchant and currency from posted refund shar
 - **Record collection.** Verify an incoming bank movement and match its identity, merchant, currency and amount. Debit `BANK` and credit `MERCHANT_RECEIVABLES` for a receipt that has yet to be booked. If it was booked to a dedicated clearing account, debit that clearing item instead. Hold excess, disputed, returned and late receipts for review. Posting depends on [#687](https://github.com/chrysaor/jaypay-rs/issues/687) or equivalent trusted evidence.
 - **Write off.** Debit a proposed loss account for the merchant, `MERCHANT_WRITE_OFF_EXPENSE`, and credit `MERCHANT_RECEIVABLES`. Preserve the history and use separately approved linked entries for corrections and later recoveries.
 
+A write-off by itself grants no authority to waive or resume collection. Exclude the written-off portion from automatic offsets. If money arrives later, keep the receipt unallocated until a reviewer establishes the right to collect and links the receipt to the original loss, less prior recoveries. Do not reopen the original debt. Confirm the treatment of existing allowances with the accounting owner before posting any expense.
+
 Keep gross refund debt and original offsets in the sales equation. Reconcile residual receivables separately and account for the expense in the global ledger equation. Trace every action to its journal and approval and every collection to its bank movement. Include later action revisions in reconciliation boundaries.
 
 ## Approval and retries
 
-Apply the configured [approval tiers and staff-day limits](../runbooks/approval-by-amount.md). Propose requiring a second reviewer for every write-off while preserving the administrator tier. Record the authenticated staff identity, reason and opaque evidence reference. Keep bank details out of logs, metrics and events.
+Apply the configured [approval tiers and staff-day limits](../runbooks/approval-by-amount.md). Require a reviewer distinct from the requester for both actions at every amount and preserve the stricter administrator tier. This minimum awaits approval. Record the authenticated staff identity, reason and opaque evidence reference. Keep bank details out of logs, metrics and events.
 
 Make money-service the sole writer. Claim a stable action ID and compare the command fields on retry. Claim each bank movement once across cases and statement revisions. Take the existing receivables lock shared with payout offsets and lock the payable balance in a consistent order. Recheck the ledger and approved case version under lock. Send changed eligibility back for review. Commit the journal, approval result, audit and outbox together. Perform remote calls outside the transaction.
 
 A timeout leads to lookup or retry under the same ID. A retry after commit returns the recorded result. Payment-service applies events once through its inbox. Advance a merchant revision with each posting. Before accepting a new payout entry (P1), money-service must lock the receivable even for a zero offset and reject a missing or stale quote revision. This closes the window before the event reaches payment-service. A repeat of a recorded payout still returns its original result. Block payout quotes for the affected merchant while results are unknown, the projection is behind or reconciliation fails.
+
+## Dependencies that keep writes off
+
+- The existing [cash classifier](../../backend/services/money-service/src/domain/cash_match/expected.rs) does not identify an incoming receivables collection. The evidence key in [cash allocation](../../backend/services/money-service/migrations/0067_cash_allocation.sql) is the company account, currency and bank transaction number. A statement revision cannot give the same movement a second use. Require one exclusive allocation across all consumers before opening collection. A read-only receipt comparison remains possible.
+- The [current payout check](../../backend/services/money-service/src/application.rs) tests a positive offset against the receivable. Require a current revision even for zero. A revision must cover changes to eligible payables as well as the receivable. If the two services cannot establish a common boundary, defer posting. A maximum payment id alone misses later changes.
+- Acquire the payout control lock first, then the merchant receivable and payable locks in the order used by payout entry. Advance both the control and merchant revisions at commit. Keep old results available on retry. Ensure general ledger adjustments and previously approved but unexecuted adjustments cannot bypass the dedicated action.
+- Use the seven-day alert for triage only. The date of the first negative observation can change independently of posted debt. Base a proposed loss on dated recovery evidence and the specific amount no longer expected to be recovered. These policy choices await approval.
 
 ## Validation and rollout
 

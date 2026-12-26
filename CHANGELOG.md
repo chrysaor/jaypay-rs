@@ -17,6 +17,7 @@ What each release adds and changes, newest first. Every PR into `main` that chan
 
 ### Changed
 
+- Wallet top-ups claim their request id on the ledger before charging the bank. A conflicting ledger request cannot leave a new charge without a top-up. Operators can still investigate outstanding charges from older versions ([#706](https://github.com/chrysaor/jaypay-rs/issues/706))
 - The admin console, the settlement site, the merchant console, the pages of a member and the demo shop show every time in UTC and name the time zone. Except in the demo shop, a person can choose another zone under Times in, and the browser keeps it. The days of the merchant console start at midnight of that zone, where they started at midnight of the browser ([#785](https://github.com/chrysaor/jaypay-rs/issues/785))
 - `GET /wallet/reviews` pages to its end with `size` and `after` and answers `nextAfter` and `total`. It no longer answers `more`, and a page holds 50 top-ups unless `size` asks for up to 200 ([#999](https://github.com/chrysaor/jaypay-rs/issues/999))
 - The repository has one long-lived branch, `main`. A clone that follows `develop` or `master` has to change to it. A release is tagged on its own branch `release/X.Y.Z`, see [the runbook](docs/runbooks/release-flow.md) ([#945](https://github.com/chrysaor/jaypay-rs/issues/945))

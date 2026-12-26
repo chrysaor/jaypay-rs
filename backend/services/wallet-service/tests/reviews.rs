@@ -1162,7 +1162,7 @@ async fn a_top_up_the_ledger_refused_whose_charge_moved_and_that_the_ledger_keep
         .ended_as(refused("TOP_UP_OPENED_ELSEWHERE"), AMOUNT)
         .await;
     let owned = stack.ended_as(refused("TOP_UP_STEP_REFUSED"), AMOUNT).await;
-    stack.on_the_ledger(&owned, "PENDING", AMOUNT);
+    stack.on_the_ledger(&owned, "SUCCEEDED", AMOUNT + 700);
     let credited_by_money_service = stack
         .ended_as(refused("TOP_UP_OPENED_ELSEWHERE"), AMOUNT + 700)
         .await;
@@ -1340,7 +1340,7 @@ async fn a_top_up_found_without_an_owner_stays_counted_while_nobody_answers_abou
 async fn a_top_up_whose_owner_is_settled_is_not_asked_about_again() {
     let stack = Stack::start().await;
     let kept_by_the_ledger = stack.refused_by_the_ledger().await;
-    stack.on_the_ledger(&kept_by_the_ledger, "PENDING", AMOUNT);
+    stack.on_the_ledger(&kept_by_the_ledger, "SUCCEEDED", AMOUNT);
     let refused_by_the_bank = stack.refused_by_the_ledger().await;
     let credited_by_money_service = stack.refused_by_the_ledger().await;
     {
@@ -1467,7 +1467,7 @@ async fn a_top_up_without_an_owner_that_the_ledger_or_money_service_takes_later_
     stack.the_bank_moved(AMOUNT);
     assert_eq!(stack.looked_for_owners().await.found, 2);
 
-    stack.on_the_ledger(&taken_by_the_ledger, "PENDING", AMOUNT);
+    stack.on_the_ledger(&taken_by_the_ledger, "SUCCEEDED", AMOUNT);
     assert_eq!(stack.looked_for_owners().await.found, 1);
 
     stack
@@ -1570,5 +1570,17 @@ async fn the_reviews_page_to_the_end_of_the_queue_and_name_each_top_up_once() {
         assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}: {body}");
         assert_eq!(body["error"], "INVALID_QUEUE_PAGE", "{refused}");
     }
+    stack.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_claim_alone_cannot_hide_a_charge_without_an_owner() {
+    let stack = Stack::start().await;
+    let id = stack.refused_by_the_ledger().await;
+    stack.the_bank_moved(AMOUNT);
+    stack.on_the_ledger(&id, "PENDING", AMOUNT);
+    assert_eq!(stack.looked_for_owners().await.found, 1);
+    let (_, detail) = stack.get(&format!("/wallet/reviews/{id}")).await;
+    assert_eq!(detail["movedWithoutAnOwner"], true, "{detail}");
     stack.stop().await;
 }

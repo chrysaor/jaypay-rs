@@ -1452,3 +1452,28 @@ async fn a_step_that_cannot_keep_what_it_found_counts_nothing_and_stays_where_it
     assert_eq!(stack.open().await, [(id, "MISSING".to_owned())]);
     assert_eq!(stack.passes().await, 1);
 }
+
+#[tokio::test]
+async fn a_claim_without_a_posting_and_a_lost_claim_both_reconcile() {
+    let stack = Stack::start().await;
+    let worker = stack.worker("claims");
+    let id = stack.at(&Stage::CheckingAccount).await;
+    assert_eq!(
+        stack.money.ledger.claim(&id, MEMBER, AMOUNT).await.unwrap(),
+        LedgerAnswer::Carried
+    );
+    let lost = stack.at(&Stage::Failed(Failure::RequestIdReused)).await;
+    stack
+        .money
+        .service
+        .increase(None, &lost, MEMBER, AMOUNT + 1)
+        .await
+        .unwrap();
+    assert!(
+        matches!(stack.money.ledger.claim(&lost,MEMBER,AMOUNT).await.unwrap(),LedgerAnswer::Refused(error) if error == "TOP_UP_OPENED_ELSEWHERE")
+    );
+    let pass = stack.ended(&worker).await;
+    assert_eq!(pass["result"], "PASS", "{pass}");
+    assert_eq!(counts(&pass), [2, 1, 1, 0, 0, 0]);
+    assert_eq!(count(&pass, "entries_of_top_ups"), 0);
+}
