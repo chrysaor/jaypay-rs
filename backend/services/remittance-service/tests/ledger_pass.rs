@@ -623,6 +623,13 @@ async fn an_id_that_is_no_uuid_as_the_service_writes_it_is_an_entry_without_a_re
     assert_eq!(count(&next, "entries_not_asked"), 0);
     assert!(stack.kept().await.iter().all(|kept| kept.passes_seen == 2));
     assert_eq!(stack.evidence(&long).await.1, walked);
+
+    stack.posts(&credit_of(&long), &lines).await;
+    stack.ended(&worker).await;
+    assert_eq!(
+        stack.evidence(&long).await.1,
+        format!("{walked}; entries walked {}", credit_of(&long))
+    );
 }
 
 #[tokio::test]
