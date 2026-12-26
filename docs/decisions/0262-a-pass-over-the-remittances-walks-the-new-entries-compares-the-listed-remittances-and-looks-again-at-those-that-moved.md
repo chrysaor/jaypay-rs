@@ -75,7 +75,7 @@ A fault of the engine is mended in three places.
 
 A remittance that agreed and rests is not read again until the lap that reads the old ones exists. An entry posted under its id later brings it back through the walk. An entry of it that is changed or lost later is not seen.
 
-A remittance that changes between the read of the deleting statement and its commit leaves the list as it was judged. The only such change of a remittance at rest is the acknowledgement of a payment after the refund, which names a remittance that did not rest.
+A remittance that changes between the read of the deleting statement and its commit leaves the list as it was judged. No rule misses such a change today. The bank can still answer that it paid for a remittance whose refund was closed or was made by another request, and a person can acknowledge that, but the rules for these two read neither. A remittance refunded ahead of the bank, for which they do read both, rests only after the ledger took the answer of the bank and, when the bank had paid, after the acknowledgement.
 
 A remittance stored by 0.22.0 before the first pass and without a new entry since is not on the list, and the pass does not see it.
 
