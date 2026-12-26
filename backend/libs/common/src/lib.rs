@@ -13,6 +13,7 @@ pub mod flow;
 pub mod http_client;
 pub mod instant;
 pub mod java;
+pub mod jobs;
 pub mod metrics;
 pub mod observability;
 pub mod outlast_gauges;

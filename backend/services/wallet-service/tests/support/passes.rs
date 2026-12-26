@@ -1,13 +1,13 @@
-use std::time::Duration;
+use std::{ops::Deref, time::Duration};
 
-use jaypay_common::metrics::Metrics;
+use jaypay_common::{jobs, metrics::Metrics};
 use outlast::saga::Saga;
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use uuid::Uuid;
 use wallet_service::{
     adapter::{
-        ledger::{LedgerAnswer, LedgerStep},
+        ledger::{Ledger, LedgerAnswer, LedgerStep},
         ledger_pass::{LedgerPass, Pass, PassTiming, Phase, Stepped},
         top_up::{Stage, TopUp, TopUpOrder},
     },
@@ -29,6 +29,39 @@ pub const AT_ONCE: PassTiming = PassTiming {
     reads_again_for: Duration::ZERO,
     reads_again_until_it_is: Duration::from_secs(3300),
 };
+
+#[derive(Clone)]
+pub struct Worker {
+    pool: PgPool,
+    pass: LedgerPass,
+}
+
+impl Worker {
+    pub fn new(pool: PgPool, ledger: Ledger, instance: String, timing: PassTiming) -> Self {
+        Self {
+            pass: LedgerPass::new(pool.clone(), ledger, instance, timing),
+            pool,
+        }
+    }
+
+    pub async fn leased(&self) -> Result<Option<Pass>, sqlx::Error> {
+        jobs::admit(&self.pool, &self.pass).await?;
+        self.pass.leased().await
+    }
+
+    pub async fn turn(&self) -> Result<Option<Stepped>, sqlx::Error> {
+        jobs::admit(&self.pool, &self.pass).await?;
+        self.pass.turn().await
+    }
+}
+
+impl Deref for Worker {
+    type Target = LedgerPass;
+
+    fn deref(&self) -> &LedgerPass {
+        &self.pass
+    }
+}
 
 pub struct Stack {
     pub _postgres: Postgres,
@@ -92,8 +125,8 @@ impl Stack {
         }
     }
 
-    pub fn timed(&self, instance: &str, timing: PassTiming) -> LedgerPass {
-        LedgerPass::new(
+    pub fn timed(&self, instance: &str, timing: PassTiming) -> Worker {
+        Worker::new(
             self.pool.clone(),
             self.money.ledger.clone(),
             instance.to_owned(),
@@ -101,7 +134,7 @@ impl Stack {
         )
     }
 
-    pub fn worker(&self, instance: &str) -> LedgerPass {
+    pub fn worker(&self, instance: &str) -> Worker {
         self.timed(instance, AT_ONCE)
     }
 
@@ -256,7 +289,7 @@ impl Stack {
         .unwrap()
     }
 
-    pub async fn ended(&self, worker: &LedgerPass) -> Value {
+    pub async fn ended(&self, worker: &Worker) -> Value {
         let turned = worker.turn().await.unwrap();
         assert!(matches!(turned, Some(Stepped::Ended(_))), "{turned:?}");
         let pass = self.pass().await;
@@ -270,7 +303,7 @@ impl Stack {
         pass
     }
 
-    pub async fn walked(&self, worker: &LedgerPass) -> Pass {
+    pub async fn walked(&self, worker: &Worker) -> Pass {
         let mut pass = worker.leased().await.unwrap().unwrap();
         while pass.phase == Phase::Walking {
             pass = moved(worker.step(&pass).await.unwrap());
@@ -278,12 +311,7 @@ impl Stack {
         pass
     }
 
-    pub async fn step_while_they_move(
-        &self,
-        worker: &LedgerPass,
-        pass: &Pass,
-        ids: &[String],
-    ) -> Pass {
+    pub async fn step_while_they_move(&self, worker: &Worker, pass: &Pass, ids: &[String]) -> Pass {
         let answered = &self.money.faults.reads.answered;
         answered.hold_the_next();
         let stepping = tokio::spawn({
@@ -298,7 +326,7 @@ impl Stack {
 
     pub async fn ended_while_they_move_at_both_looks(
         &self,
-        worker: &LedgerPass,
+        worker: &Worker,
         ids: &[String],
     ) -> Value {
         let pass = self.walked(worker).await;
@@ -309,7 +337,7 @@ impl Stack {
         self.finished(worker, pass).await
     }
 
-    pub async fn finished(&self, worker: &LedgerPass, mut pass: Pass) -> Value {
+    pub async fn finished(&self, worker: &Worker, mut pass: Pass) -> Value {
         loop {
             match worker.step(&pass).await.unwrap() {
                 Stepped::Moved(next) => pass = next,
@@ -353,7 +381,7 @@ impl Stack {
             .unwrap()
     }
 
-    pub async fn agreed_long_ago(&self, worker: &LedgerPass, many: usize) -> Vec<String> {
+    pub async fn agreed_long_ago(&self, worker: &Worker, many: usize) -> Vec<String> {
         let mut ids = Vec::new();
         for _ in 0..many {
             ids.push(self.credited().await);
@@ -365,7 +393,7 @@ impl Stack {
         ids
     }
 
-    pub async fn reads_the_lap(&self, worker: &LedgerPass) -> Pass {
+    pub async fn reads_the_lap(&self, worker: &Worker) -> Pass {
         let mut pass = worker.leased().await.unwrap().unwrap();
         while self.pass().await["lap_id"].is_null() {
             pass = moved(worker.step(&pass).await.unwrap());
