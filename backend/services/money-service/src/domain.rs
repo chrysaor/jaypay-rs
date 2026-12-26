@@ -28,6 +28,7 @@ const CONFIRMED_PREFIX: &str = "confirmed:";
 const NOT_PAID_PREFIX: &str = "not-paid:";
 const PAID_AGAIN_BY: &str = ":again:";
 const RECOVERED_PREFIX: &str = "recovered:";
+const RETURNED_PREFIX: &str = "returned:";
 const REFUND_PREFIX: &str = "refund:";
 
 const HELD_PREFIX: &str = "held:";
@@ -968,6 +969,14 @@ impl Entry {
 
     pub fn payout_key(payment_id: &str) -> String {
         format!("{PAYOUT_PREFIX}{payment_id}")
+    }
+
+    pub fn confirmed_payout_key(payment_id: &str) -> String {
+        format!("{CONFIRMED_PREFIX}{PAYOUT_PREFIX}{payment_id}")
+    }
+
+    pub fn returned_payout_key(payment_id: &str) -> String {
+        format!("{RETURNED_PREFIX}{PAYOUT_PREFIX}{payment_id}")
     }
 
     pub fn debit_of_the_payment(payment_id: &str) -> String {

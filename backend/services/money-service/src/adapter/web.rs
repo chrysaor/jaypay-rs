@@ -54,6 +54,7 @@ use crate::{
             self, Activation, Commanded, Control, LedgerLift, Lift, LiftAsked, OpenBlock, Receipt,
             Stop, WholeControl,
         },
+        payout_records::{PaidAgain, PayoutDisagreement, PayoutEvidence, PayoutRecords},
         persistence::PgMoney,
         reconciliation::PgReconciliations,
         refund_records::{
@@ -3745,6 +3746,77 @@ impl From<Evidence> for EvidenceDetail {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
+struct PaidAgainDetail {
+    request_id: String,
+    recovered: bool,
+}
+
+impl From<PaidAgain> for PaidAgainDetail {
+    fn from(paid: PaidAgain) -> Self {
+        Self {
+            request_id: paid.request_id,
+            recovered: paid.recovered,
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PayoutEvidenceDetail {
+    reason: PayoutDisagreement,
+    entry_key: String,
+    entry: Option<EntryKeptDetail>,
+}
+
+impl From<PayoutEvidence> for PayoutEvidenceDetail {
+    fn from(evidence: PayoutEvidence) -> Self {
+        Self {
+            reason: evidence.reason,
+            entry_key: evidence.entry_key,
+            entry: evidence.entry.map(Into::into),
+        }
+    }
+}
+
+#[derive(Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PayoutRecordsDetail {
+    records: &'static str,
+    merchant_id: Option<String>,
+    amount: Option<i64>,
+    offset: Option<i64>,
+    sent: Option<i64>,
+    confirmed: Option<bool>,
+    returned: Option<bool>,
+    paid_again: Vec<PaidAgainDetail>,
+    evidence: Option<PayoutEvidenceDetail>,
+}
+
+impl From<PayoutRecords> for PayoutRecordsDetail {
+    fn from(payout: PayoutRecords) -> Self {
+        match payout {
+            Ok(kept) => Self {
+                records: "KEPT",
+                merchant_id: Some(kept.merchant),
+                amount: Some(kept.amount),
+                offset: Some(kept.offset),
+                sent: Some(kept.amount - kept.offset),
+                confirmed: Some(kept.confirmed),
+                returned: Some(kept.returned),
+                paid_again: kept.paid_again.into_iter().map(Into::into).collect(),
+                evidence: None,
+            },
+            Err(evidence) => Self {
+                records: "DISAGREES",
+                evidence: Some(evidence.into()),
+                ..Self::default()
+            },
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct PaymentRecordsDetail {
     debit_request_id: String,
     records: &'static str,
@@ -3754,6 +3826,7 @@ struct PaymentRecordsDetail {
     fee: Option<i64>,
     currency: Option<&'static str>,
     evidence: Option<EvidenceDetail>,
+    payout: Option<PayoutRecordsDetail>,
 }
 
 impl From<PaymentRecords> for PaymentRecordsDetail {
@@ -3767,6 +3840,7 @@ impl From<PaymentRecords> for PaymentRecordsDetail {
             fee: None,
             currency: None,
             evidence: None,
+            payout: payment.payout.map(Into::into),
         };
         match payment.kept {
             Kept::Nothing => nothing,
