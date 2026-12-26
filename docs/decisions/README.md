@@ -8,6 +8,7 @@ Unreleased decisions stay here until their release ships. The release column nam
 
 | # | Decision | Release | Status | Evidence |
 | --- | --- | --- | --- | --- |
+| [0268](0268-one-scheduled-job-is-started-by-a-cronjob-and-a-service-without-one-starts-it-itself.md) | One scheduled job is started by a CronJob, and a service without one starts it itself | 0.23.0 (unreleased) | accepted | [#1038](https://github.com/chrysaor/jaypay-rs/issues/1038) |
 | [0267](0267-the-checks-against-the-ledger-run-in-a-process-of-their-own.md) | The checks against the ledger run in a process of their own | 0.23.0 (unreleased) | accepted | [#1038](https://github.com/chrysaor/jaypay-rs/issues/1038) |
 | [0266](0266-rehearse-running-image-matches-offline.md) | Rehearse running image matches offline | 0.23.0 (unreleased) | accepted | [#1021](https://github.com/chrysaor/jaypay-rs/issues/1021) |
 | [0265](0265-the-old-remittances-are-read-again-in-a-lap-and-what-it-finds-is-listed.md) | The old remittances are read again in a lap, and what it finds is listed | 0.23.0 (unreleased) | accepted | [#899](https://github.com/chrysaor/jaypay-rs/issues/899) |

@@ -71,6 +71,12 @@ The two endpoints under `/banking/firmbanking/recharge` are the charge and the r
 | membership-service | PUT | `/memberships/{membershipId}` |
 | money-aggregation-service | POST | `/money/aggregation/get-money-sum-by-address` |
 | money-query-service | GET | `/money/query/get-money-sum-by-address/{address}` |
+| money-query-service | GET | `/money/query/jobs` |
+| money-query-service | GET | `/money/query/jobs/{name}` |
+| money-query-service | GET | `/money/query/jobs/{name}/changes` |
+| money-query-service | POST | `/money/query/jobs/{name}/pause` |
+| money-query-service | POST | `/money/query/jobs/{name}/resume` |
+| money-query-service | POST | `/money/query/jobs/{name}/run-now` |
 | money-query-service | GET | `/money/query/parked-records` |
 | money-query-service | POST | `/money/query/parked-records/{topic}/{partition}/{offset}/close` |
 | money-query-service | POST | `/money/query/parked-records/{topic}/{partition}/{offset}/process-again` |
@@ -1250,6 +1256,36 @@ Request body: none
 Response body: `int64`
 
 The total leaves out the top-ups that wait for the address of their member. `GET /money/query/recharges-waiting-for-address` says how many wait.
+
+### GET `/money/query/jobs`
+
+`GET /money/query/jobs` lists the scheduled jobs of money-query-service, which is one: `forget-handled-recharges`, the deletion of the records of `outlast_inbox` that are older than 30 days, decision [0268](decisions/0268-one-scheduled-job-is-started-by-a-cronjob-and-a-service-without-one-starts-it-itself.md). Its `periodSeconds` is 3600 and its `offsetSeconds` 300: one run in each hour from five minutes past. The answer has the fields of [`GET /wallet/jobs`](#get-walletjobs), and the Scheduled jobs page of the admin console reads it every 15 seconds. `openRun` is the row of `scheduled_job_run` without an end, and `openRun.movedAt` the time of its last batch.
+
+Request body: none
+
+### GET `/money/query/jobs/{name}`
+
+`GET /money/query/jobs/{name}` answers one scheduled job with what it does at `readAt`, with the fields, the states and the errors of [`GET /wallet/jobs/{name}`](#get-walletjobsname). Where a CronJob starts the job, no instance looks between two wakes, so `RUN_ASKED` and `WAITING` can stand for up to an hour.
+
+Request body: none
+
+### GET `/money/query/jobs/{name}/changes`
+
+`GET /money/query/jobs/{name}/changes` lists what staff did to the job, newest first, as [`GET /wallet/jobs/{name}/changes`](#get-walletjobsnamechanges) does, with the same pages and errors.
+
+Request body: none
+
+### POST `/money/query/jobs/{name}/pause`
+
+`POST /money/query/jobs/{name}/pause` keeps the job from starting a run until `until`, and only an admin may send it through the gateway. A run that is open ends `STOPPED` after the batch it is in. While the job is paused the old records stay and no total changes. It takes the body and gives the answer and the errors of [`POST /wallet/jobs/{name}/pause`](#post-walletjobsnamepause).
+
+### POST `/money/query/jobs/{name}/resume`
+
+`POST /money/query/jobs/{name}/resume` ends the pause of the job before its time and starts nothing. A run the pause stopped is not taken up again, and the run of the next slot deletes what it left. It takes the body and gives the answer and the errors of [`POST /wallet/jobs/{name}/resume`](#post-walletjobsnameresume).
+
+### POST `/money/query/jobs/{name}/run-now`
+
+`POST /money/query/jobs/{name}/run-now` asks for one run of the job outside its schedule. The next look starts it: a minute later at most where the service starts the job, and at the next wake of the CronJob, up to an hour later, in a cluster. The run has no slot, so the timer still starts the run of its hour. It takes the body and gives the answer and the errors of [`POST /wallet/jobs/{name}/run-now`](#post-walletjobsnamerun-now).
 
 ### GET `/money/query/parked-records`
 
