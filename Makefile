@@ -27,7 +27,7 @@ FRONTEND_DEPS := frontend/node_modules/.package-lock.json
 GIT_COMMON_DIR :=$(shell git rev-parse --path-format=absolute --git-common-dir)
 
 .DEFAULT_GOAL := help
-.PHONY: runtime-image-inventory rollout-dev-observe rollout-dev rollout-dev-stage rollout-dev-stage-pods help events build test coverage verify verify-selftest images scan scan-images third-party-images scan-third-party-images scan-release-images image-fingerprint save-images load-images scan-notice push push-manifest subjects sboms push-charts release-manifest approved-manifest promote publish-release deploy-dev promote-prod up up-prebuilt seed smoke zap e2e down k8s-up k8s-smoke k8s-oidc-check k8s-gitops-check k8s-policy-check k8s-down network-policy dependency-images gateway-config diagrams terraform-docs lock release-branch cluster-up cluster-down traffic load shop-key k8s-admission-check
+.PHONY: runtime-image-inventory runtime-image-notices rollout-dev-observe rollout-dev rollout-dev-stage rollout-dev-stage-pods help events build test coverage verify verify-selftest images scan scan-images third-party-images scan-third-party-images scan-release-images image-fingerprint save-images load-images scan-notice push push-manifest subjects sboms push-charts release-manifest approved-manifest promote publish-release deploy-dev promote-prod up up-prebuilt seed smoke zap e2e down k8s-up k8s-smoke k8s-oidc-check k8s-gitops-check k8s-policy-check k8s-down network-policy dependency-images gateway-config diagrams terraform-docs lock release-branch cluster-up cluster-down traffic load shop-key k8s-admission-check
 
 help:
 	@echo "make build                     compile the backend and build the frontend"
@@ -47,6 +47,7 @@ help:
 	@echo "make scan                      trivy fs scan and gitleaks history scan"
 	@echo "make scan-images [IMAGES=...]  trivy scan of the images make images built, fails on a fixable HIGH or CRITICAL finding without an exception in image-exceptions.json"
 	@echo "make third-party-images        list the images that Compose and the charts run and this repository does not build"
+	@echo "make runtime-image-notices     compare synthetic daily and Dev findings on stdin"
 	@echo "make runtime-image-inventory   compare synthetic Dev image evidence on stdin"
 	@echo "make scan-third-party-images [THIRD_PARTY_IMAGES=...]  trivy scan of those images from their registries, fails like scan-images"
 	@echo "make scan-release-images [RELEASE=<vX.Y.Z>]  trivy scan of the images of a release in $(REGISTRY), the newest tag v* without RELEASE, fails like scan-images"
@@ -145,6 +146,9 @@ scan-images:
 third-party-images:
 	@scripts/verify/verify.sh render >/dev/null
 	@python3 scripts/verify/image_scan.py list . build/charts $(REGISTRY)
+
+runtime-image-notices:
+	@python3 scripts/verify/runtime_inventory.py --notices
 
 runtime-image-inventory:
 	@python3 scripts/verify/runtime_inventory.py

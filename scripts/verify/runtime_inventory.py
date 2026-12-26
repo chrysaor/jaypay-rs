@@ -99,7 +99,42 @@ def containers(data):
                 yield declared.get(name, {}), status
 
 
-def inventory(data):
+def scan_evidence(records, allowed):
+    require(isinstance(records, list))
+    seen, failures, blocked = {}, set(), set()
+    consistent = True
+    for record in records:
+        require(set(record) == {"name", "digest", "platform", "blocked", "error"})
+        target = record["name"], record["digest"], record["platform"]
+        if target not in allowed:
+            consistent = False
+            continue
+        require(type(record["error"]) is bool and isinstance(record["blocked"], list))
+        findings = set()
+        for item in record["blocked"]:
+            require(set(item) == {"id", "package"})
+            for value in item.values():
+                require(isinstance(value, str) and value and value == value.strip())
+            findings.add((target, item["id"], item["package"]))
+        if record["error"]:
+            failures.add(target)
+        blocked.update(findings)
+        evidence = record["error"], findings
+        if seen.setdefault(target, evidence) != evidence:
+            consistent = False
+    return set(seen), blocked, len(failures), consistent
+
+
+def compare_notices(data, targets, listed):
+    _, daily, daily_errors, daily_ok = scan_evidence(data["daily"], listed)
+    covered, runtime, runtime_errors, runtime_ok = scan_evidence(data["runtime"], targets)
+    errors = daily_errors + runtime_errors
+    return dict(blocked=len(daily | runtime), shared=len(daily & runtime), runtime_only=len(runtime - daily),
+                scan_errors=errors, complete=daily_ok and runtime_ok and covered == targets and not errors)
+
+
+def inventory(data, notices):
+    require(notices or ("daily" not in data and "runtime" not in data))
     versions, indexes, third_party, descriptors, approved = catalog(data)
     listed = versions.keys() | third_party
     repositories = {repo for repo, _, _ in listed}
@@ -143,15 +178,20 @@ def inventory(data):
     if not result["observations"]:
         result["complete"] = False
     result["scan_targets"] = len(targets)
+    if notices:
+        comparison = compare_notices(data, targets, listed)
+        comparison["complete"] = comparison["complete"] and result["complete"] and not result["unlisted"]
+        result.update(comparison)
     return result
 
 
-def evaluate(data):
+def evaluate(data, notices=False):
     try:
-        return inventory(data)
+        return inventory(data, notices)
     except INVALID:
+        missing = dict(blocked=0, shared=0, runtime_only=0, scan_errors=0) if notices else {}
         return dict(observations=0, scan_targets=0, unlisted=0, unresolved=1, ambiguous=0,
-                    unexpected=0, complete=False)
+                    unexpected=0, complete=False, **missing)
 
 
 def unique_fields(pairs):
@@ -160,17 +200,20 @@ def unique_fields(pairs):
     return fields
 
 
-def main():
+def main(notices=False):
     try:
         raw = sys.stdin.buffer.read(LIMIT + 1)
         require(len(raw) <= LIMIT)
         data = json.loads(raw.decode(), object_pairs_hook=unique_fields)
     except INVALID:
         data = None
-    result = evaluate(data)
+    result = evaluate(data, notices)
     print(json.dumps(result, sort_keys=True))
-    return 0 if result["complete"] and not any(result[key] for key in ("unlisted", "ambiguous", "unexpected")) else 1
+    problems = ("unlisted", "ambiguous", "unexpected", "blocked")
+    return 0 if result["complete"] and not any(result.get(key) for key in problems) else 1
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    if sys.argv[1:] not in ([], ["--notices"]):
+        sys.exit(2)
+    sys.exit(main(notices=bool(sys.argv[1:])))

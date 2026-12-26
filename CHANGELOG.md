@@ -6,6 +6,7 @@ What each release adds and changes, newest first. Every PR into `main` that chan
 
 ### Added
 
+- `make runtime-image-notices` compares synthetic daily and running image findings, counts repeated findings once and reports failed scans separately without sending a notice ([#1021](https://github.com/chrysaor/jaypay-rs/issues/1021))
 - `make load LOAD_ARGS="--stack kubernetes"` sends the load to the local cluster of `make k8s-up` and reports the memory, the restarts and the connections to PostgreSQL of each pod. It refuses a context that is not a cluster of this machine. See [the load on the local cluster](docs/load.md#on-the-local-cluster) ([#1038](https://github.com/chrysaor/jaypay-rs/issues/1038))
 - `make runtime-image-inventory` groups synthetic Dev container observations by platform image and reports missing or ambiguous release evidence without accessing a cluster ([#1021](https://github.com/chrysaor/jaypay-rs/issues/1021))
 - `make rollout-dev-observe` checks simulated Dev payment Pods, endpoints, image digests and Prometheus samples for one stable stage without connecting to a cluster ([#788](https://github.com/chrysaor/jaypay-rs/issues/788))

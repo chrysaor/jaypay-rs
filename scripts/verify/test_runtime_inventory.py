@@ -186,3 +186,83 @@ class RuntimeInventory(unittest.TestCase):
                 item["spec"]["containers"][0]["image"] = repo + "@" + digest
                 item["status"]["containerStatuses"][0]["imageID"] = repo + "@" + digest
                 self.assertFalse(evaluate(data)["complete"])
+
+
+class NoticeReplay(unittest.TestCase):
+    def setUp(self):
+        self.data = fixture()
+        self.amd, self.arm = [entry | dict(blocked=[], error=False) for entry in self.data["descriptors"]]
+        self.issue = dict(id="ADV-1", package="demo-package")
+        self.found = self.amd | dict(blocked=[self.issue])
+        self.data.update(daily=[], runtime=[self.found, self.arm])
+
+    def test_runtime_coverage_requires_exact_targets_even_if_daily_scanned_both(self):
+        for runtime in ([], [self.amd], [self.amd, self.arm, self.amd | dict(digest=OTHER)],
+                        [self.amd, self.arm | dict(platform="linux/amd64")]):
+            with self.subTest(runtime=runtime):
+                data = self.data | dict(daily=[self.amd, self.arm], runtime=runtime)
+                self.assertFalse(evaluate(data, notices=True)["complete"])
+        self.assertFalse(evaluate(fixture(), notices=True)["complete"])
+        self.assertTrue(evaluate(fixture())["complete"])
+        for source in ("daily", "runtime"):
+            self.assertFalse(evaluate(fixture() | {source: []})["complete"])
+
+    def test_replicas_and_retries_add_no_notice_and_private_details_stay_out_of_counts(self):
+        self.data["daily"] = [self.found, deepcopy(self.found)]
+        self.data["runtime"].append(self.found | dict(blocked=[self.issue, self.issue]))
+        original = deepcopy(self.data)
+        result = evaluate(self.data, notices=True)
+        self.assertTrue(result["complete"])
+        self.assertEqual((result["blocked"], result["shared"], result["runtime_only"], result["scan_errors"]),
+                         (1, 1, 0, 0))
+        self.assertEqual(self.data, original)
+        for private in (REPO, AMD, "ADV-1", "demo-package", "pod-a"):
+            self.assertNotIn(private, str(result))
+        self.data["runtime"].reverse()
+        self.assertEqual(evaluate(self.data, notices=True), result)
+
+    def test_each_image_advisory_and_package_combination_stays_distinct(self):
+        other = self.data["descriptors"][0] | dict(name="registry.example.test/team/other")
+        self.data["daily"] = [self.found, other | dict(blocked=[self.issue], error=False)]
+        self.assertFalse(evaluate(self.data, notices=True)["complete"])
+        self.data["third_party"].append(other)
+        self.data["descriptors"].append(other)
+        more = [self.issue, self.issue | dict(package="second"), self.issue | dict(id="ADV-2")]
+        self.data["runtime"] = [self.amd | dict(blocked=more), self.arm | dict(blocked=[self.issue])]
+        result = evaluate(self.data, notices=True)
+        self.assertTrue(result["complete"])
+        self.assertEqual((result["blocked"], result["shared"], result["runtime_only"]), (5, 1, 3))
+
+    def test_scan_error_is_counted_once_per_source_and_target_and_preserves_other_findings(self):
+        failed = self.arm | dict(error=True)
+        self.data.update(daily=[failed, failed], runtime=[failed, self.found, failed])
+        result = evaluate(self.data, notices=True)
+        self.assertFalse(result["complete"])
+        self.assertEqual((result["blocked"], result["scan_errors"], result["runtime_only"]), (1, 2, 1))
+        self.data.update(daily=[], runtime=[self.found, self.arm])
+        recovered = evaluate(self.data, notices=True)
+        self.assertTrue(recovered["complete"])
+        self.assertEqual((recovered["blocked"], recovered["scan_errors"]), (1, 0))
+
+    def test_conflicting_retries_never_choose_the_last_reply(self):
+        for source in ("daily", "runtime"):
+            for pair in ([self.found, self.amd], [self.amd, self.found]):
+                with self.subTest(source=source, pair=pair):
+                    rows = pair + ([self.arm] if source == "runtime" else [])
+                    self.assertFalse(evaluate(self.data | {source: rows}, notices=True)["complete"])
+
+    def test_reject_invalid_scans_in_either_source(self):
+        for change in (dict(error=0), dict(blocked=1), dict(blocked=[dict(id="ADV-1")]),
+                       dict(blocked=[self.issue | dict(package=" ")]), dict(digest=REPO + ":latest")):
+            for source in ("daily", "runtime"):
+                with self.subTest(source=source, change=change):
+                    rows = [self.amd | change, self.arm]
+                    self.assertFalse(evaluate(self.data | {source: rows}, notices=True)["complete"])
+
+    def test_no_runtime_finding_from_a_catalog_image_that_left_the_cluster(self):
+        old = self.data["descriptors"][0] | dict(name="registry.example.test/team/retired")
+        self.data["third_party"].append(old)
+        self.data["runtime"].append(old | dict(blocked=[self.issue], error=False))
+        result = evaluate(self.data, notices=True)
+        self.assertFalse(result["complete"])
+        self.assertEqual((result["blocked"], result["runtime_only"]), (1, 1))
