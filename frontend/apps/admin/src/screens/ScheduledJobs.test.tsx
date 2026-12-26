@@ -120,7 +120,7 @@ describe('the scheduled jobs', () => {
   test.each<[TestRole, string[], string[]]>([
     ['VIEWER', [], []],
     ['OPERATOR', ['Run now'], ['Resume']],
-    ['ADMIN', ['Pause', 'Run now'], ['Resume']],
+    ['ADMIN', ['Pause', 'Run now'], ['Resume', 'Change the end']],
   ])('shows a %s the buttons of that role only', async (role, ofAnIdleJob, ofAPausedJob) => {
     fakeRoutes({ ...routesOf(role), [paymentJobs]: jobs({ ...ofThePayments, states: ['PAUSED'], paused: pause }) })
     renderApp(page)
@@ -185,16 +185,39 @@ describe('the scheduled jobs', () => {
   })
 
   test.each<[string, object, string[]]>([
-    ['is paused', paused, ['Resume']],
+    ['is paused', paused, ['Resume', 'Change the end']],
     ['has an open pass', { ...idle, states: ['WAITING'], openRun: notHeld }, ['Pause']],
     ['has a run asked for', { ...idle, states: ['RUN_ASKED'], runAsked: asked }, ['Pause']],
-    ['is paused with a pass that stops', { ...idle, states: ['PAUSED', 'STOPPING'], paused: pause, openRun: stopping }, ['Resume']],
+    ['is paused with a pass that stops', { ...idle, states: ['PAUSED', 'STOPPING'], paused: pause, openRun: stopping }, ['Resume', 'Change the end']],
   ])('offers an admin only what the job can take when it %s', async (_, job, buttons) => {
     fakeRoutes(routesOf('ADMIN', job))
     renderApp(page)
 
     const shown = await checkOfTheTopUps()
     expect(shown.getAllByRole('button').map((button) => button.textContent)).toEqual(buttons)
+  })
+
+  test('lets an admin give a pause in force another end without a resume between', async () => {
+    const longer = { ...pause, changeId: 9, pausedUntil: '2026-12-27T09:00:00.000Z' }
+    const { received, change } = changingRoutes({
+      ...routesOf('ADMIN', paused),
+      [pauseRoute]: { body: { change: longer, job: { ...paused, paused: longer } } },
+    })
+    const user = renderApp(page)
+
+    const job = await checkOfTheTopUps()
+    await user.click(await job.findByRole('button', { name: 'Change the end' }))
+    expect(job.getByText(/The check is paused until Dec 26, 2026, 9:00 AM UTC\. The end you give takes the place of that one, and the check stays paused in between/)).toBeInTheDocument()
+    await givesAReason(user, 'the pause of the check of the top-ups')
+    await user.type(screen.getByLabelText('Pause the check of the top-ups until (UTC)'), '2026-12-27T09:00')
+    change({ [walletJobs]: jobs({ ...paused, paused: longer }) })
+    await user.click(screen.getByRole('button', { name: 'Send the pause' }))
+
+    expect(await job.findByRole('status')).toHaveTextContent(/is paused until Dec 27, 2026, 9:00 AM UTC/)
+    const sent = sentTo(received, pauseRoute)
+    expect(sent).toHaveLength(1)
+    expect(jsonBody(sent[0])).toMatchObject({ until: '2026-12-27T09:00:00Z', reason: 'The ledger is restored', reference: 'INC-9' })
+    expect(sentTo(received, resumeRoute)).toHaveLength(0)
   })
 
   test('shows the jobs of a service that answers while another does not', async () => {

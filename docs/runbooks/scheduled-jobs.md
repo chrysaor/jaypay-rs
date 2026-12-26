@@ -25,7 +25,7 @@ Pause a check before the ledger is restored or taken down on purpose, so that it
 1. Send `POST /wallet/jobs/check-top-ups-against-the-ledger/pause` with `until`, at most seven days from now, `reasonCode`, `reason`, `reference` and a new `requestKey`. Send the same body again when the answer was lost: the same key answers the change that was kept.
 2. The answer holds the change and the job. `states` holds `PAUSED`, and `STOPPING` when a pass was open. A run that was asked for and had not begun is withdrawn, and `change.withdrewChange` names it.
 3. Read `GET /wallet/jobs/{name}` a minute later. Without `STOPPING` the pass has ended, as `stopped` in `GET /wallet/ledger-passes`, after one more question to the ledger at most.
-4. 400 `PAUSE_TOO_LONG` says that `until` is not after the clock of the database or more than seven days later. A longer stop is a second pause before the first ends, with a new key.
+4. 400 `PAUSE_TOO_LONG` says that `until` is not after the clock of the database or more than seven days later. A longer stop is a second pause before the first ends, with a new key: **Change the end** on the Scheduled jobs page. Do not resume in between, because a pass can start then.
 
 A pause holds no payout and no top-up back and clears no finding. `WalletTopUpsNotCheckedAgainstTheLedger` and `PaymentsNotCheckedAgainstTheLedger` fire two hours into a pause and are not silenced by it, so name the pause in the incident.
 
