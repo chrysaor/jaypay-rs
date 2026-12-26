@@ -5,6 +5,7 @@ use super::{MembershipId, RefundRefusal, Status, money_request_id};
 
 pub const LONGEST_REMITTANCE_EVIDENCE: usize = 2_000;
 pub const LONGEST_LEDGER_EVIDENCE: usize = 4_000;
+pub const WALKED: &str = "entries walked ";
 
 const CURRENCY: &str = "KRW";
 const BANK: &str = "BANK";
@@ -834,10 +835,14 @@ impl Found {
             remittance_service: "no remittance has this id".to_owned(),
             ledger: at_most(
                 LONGEST_LEDGER_EVIDENCE,
-                format!("entries walked {}", keys.join("; ")),
+                format!("{WALKED}{}", keys.join("; ")),
             ),
         }
     }
+}
+
+pub fn tells_only_what_was_walked(ledger: &str) -> bool {
+    ledger.starts_with(WALKED)
 }
 
 fn at_most(longest: usize, text: String) -> String {

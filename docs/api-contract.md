@@ -246,12 +246,17 @@ The two endpoints under `/banking/firmbanking/recharge` are the charge and the r
 | payment-service | PUT | `/merchants/{merchantId}/refund-controls` |
 | payment-service | PUT | `/settlement/merchant-reconciliation/schedule` |
 | remittance-service | GET | `/remittance/approvals` |
+| remittance-service | GET | `/remittance/ledger-findings` |
+| remittance-service | GET | `/remittance/ledger-findings/{findingId}/actions` |
+| remittance-service | GET | `/remittance/ledger-passes` |
 | remittance-service | GET | `/remittance/reviews` |
 | remittance-service | GET | `/remittance/{membershipId}` |
 | remittance-service | POST | `/remittance/approvals/{approvalId}/approve` |
 | remittance-service | POST | `/remittance/approvals/{approvalId}/approve-as-admin` |
 | remittance-service | POST | `/remittance/approvals/{approvalId}/cancel` |
 | remittance-service | POST | `/remittance/approvals/{approvalId}/refuse` |
+| remittance-service | POST | `/remittance/ledger-findings/{findingId}/accept` |
+| remittance-service | POST | `/remittance/ledger-findings/{findingId}/withdraw` |
 | remittance-service | POST | `/remittance/request` |
 | remittance-service | POST | `/remittance/transfer-proof` |
 | remittance-service | POST | `/remittance/reviews/{remittanceId}/acknowledge-refunded-but-paid` |
@@ -7090,6 +7095,130 @@ Response body: `object`
 | `approvals[].why` | `one of AMOUNT, ALONE_LIMIT_REACHED, ALONE_BOOK_UNANSWERED` |
 | `nextBefore` | `int64` |
 
+### GET `/remittance/ledger-findings`
+
+`GET /remittance/ledger-findings` lists what the [check of the remittances against the ledger](flow-states.md#check-of-the-remittances-of-remittance-service-against-the-ledger) found, newest first, a page at a time. `state=open`, the default, lists what `RemittancesDifferFromTheLedger` counts, `accepted` what a person accepted and that still shows the same, `not-compared` the remittances a pass could not compare and `all` every finding, the cleared ones too. Another `state` answers 400 `INVALID_STATE`, and a `size` or a `before` that is no page 400 `INVALID_PAGE`. `remittanceService` and `ledger` are what each side showed when a pass last saw the finding. `namedId` is the id of the remittance, and for an `ENTRY_WITHOUT_A_REMITTANCE` what the key of the entry names, which need not be the id of a remittance. For that kind `ledger` is what the ledger kept under the id when a step last asked about it, and it starts with `entries walked` while it holds only the keys a page of the walk read. `lastAction` is the newest action on the finding and null when there is none, and names `staff` only to the admin console. A finding whose `state` is `OPEN` although its `lastAction` is an `ACCEPT` shows something else than what was accepted, which `lastAction` holds.
+
+Query parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `before` | `int64` | no |
+| `size` | `int32` | no |
+| `state` | `one of open, accepted, not-compared, all` | no |
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `findings` | `list of object` |
+| `findings[].clearedAt` | `instant` |
+| `findings[].clearedPassId` | `int64` |
+| `findings[].findingId` | `int64` |
+| `findings[].firstPassId` | `int64` |
+| `findings[].firstSeenAt` | `instant` |
+| `findings[].kind` | `one of MISSING, UNEXPECTED, MISMATCH, ENTRY_WITHOUT_A_REMITTANCE, NOT_COMPARED` |
+| `findings[].lastAction` | `object, null` |
+| `findings[].lastAction.actedAt` | `instant` |
+| `findings[].lastAction.actionId` | `int64` |
+| `findings[].lastAction.action` | `one of ACCEPT, WITHDRAW` |
+| `findings[].lastAction.ledger` | `string` |
+| `findings[].lastAction.reason` | `string` |
+| `findings[].lastAction.reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `findings[].lastAction.reference` | `string` |
+| `findings[].lastAction.remittanceService` | `string` |
+| `findings[].lastAction.staff` | `string` |
+| `findings[].lastPassId` | `int64` |
+| `findings[].lastSeenAt` | `instant` |
+| `findings[].ledger` | `string` |
+| `findings[].namedId` | `string` |
+| `findings[].passesSeen` | `int64` |
+| `findings[].remittanceService` | `string` |
+| `findings[].state` | `one of OPEN, ACCEPTED, NOT_COMPARED, CLEARED` |
+| `nextBefore` | `int64` |
+
+### GET `/remittance/ledger-findings/{findingId}/actions`
+
+`GET /remittance/ledger-findings/{findingId}/actions` lists every action on a finding, newest first, and names the staff member only to the admin console. An `ACCEPT` holds the `remittanceService` and the `ledger` it accepted, a `WITHDRAW` neither. An id no finding has answers 404 `FINDING_NOT_FOUND`.
+
+Query parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `before` | `int64` | no |
+| `size` | `int32` | no |
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `actions` | `list of object` |
+| `actions[].actedAt` | `instant` |
+| `actions[].actionId` | `int64` |
+| `actions[].action` | `one of ACCEPT, WITHDRAW` |
+| `actions[].ledger` | `string` |
+| `actions[].reason` | `string` |
+| `actions[].reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `actions[].reference` | `string` |
+| `actions[].remittanceService` | `string` |
+| `actions[].staff` | `string` |
+| `nextBefore` | `int64` |
+
+### GET `/remittance/ledger-passes`
+
+`GET /remittance/ledger-passes` lists the passes of that check, newest first, with what each counted. An empty list of findings says nothing about the ledger unless a pass ended as `PASS` here, and the Remittance ledger check page of the admin console says which of the two it is. `result`, `findings` and `endedAt` are null while a pass runs. `findings` and `result` count an accepted finding like any other.
+
+`startedBy` is `TIMER` for a pass the clock started. `entriesFrom` is the place the walk started from and `entriesUntil` the bound the ledger told, both transaction ids as text and null until the walk has them. `walked` says that the walk reached that bound and moved the place. `entriesNotAsked` is how many open `ENTRY_WITHOUT_A_REMITTANCE` the pass did not ask the ledger about. `stopAsked` says that a pause asked the pass to stop, which then ends `INCOMPLETE`. `ledgerWentBack` says that the ledger answered from an earlier state than before. `asksFailed` counts the questions in a row the ledger did not answer, and `leasedBy` and `leasedUntil` name the instance that works on the pass now. `entriesWalked` counts the entries the walk read, `entriesOfRemittances` those that name a remittance, and `remittancesRead` the listed remittances the pass compared, which is `matched`, `inProgress`, `differing` and `notCompared` together.
+
+`listed` is the list of the remittances that wait to be compared as it is now, whatever page of the passes is asked for: `remittances` is how many rows `remittance_ledger_to_compare` holds and `oldestListedAt` when the oldest of them was listed, null for an empty list.
+
+Query parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `before` | `int64` | no |
+| `size` | `int32` | no |
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `listed` | `object` |
+| `listed.oldestListedAt` | `instant` |
+| `listed.remittances` | `int64` |
+| `nextBefore` | `int64` |
+| `passes` | `list of object` |
+| `passes[].asksFailed` | `int32` |
+| `passes[].differing` | `int64` |
+| `passes[].endedAt` | `instant` |
+| `passes[].entriesFrom` | `string` |
+| `passes[].entriesNotAsked` | `int64` |
+| `passes[].entriesOfRemittances` | `int64` |
+| `passes[].entriesUntil` | `string` |
+| `passes[].entriesWalked` | `int64` |
+| `passes[].findings` | `int64` |
+| `passes[].inProgress` | `int64` |
+| `passes[].leasedBy` | `string` |
+| `passes[].leasedUntil` | `instant` |
+| `passes[].ledgerWentBack` | `boolean` |
+| `passes[].matched` | `int64` |
+| `passes[].movedAt` | `instant` |
+| `passes[].notCompared` | `int64` |
+| `passes[].passId` | `int64` |
+| `passes[].phase` | `one of WALKING, COMPARING, LOOKING_AGAIN, ENDED` |
+| `passes[].remittancesRead` | `int64` |
+| `passes[].result` | `one of PASS, MISMATCH, INCOMPLETE` |
+| `passes[].startedAt` | `instant` |
+| `passes[].startedBy` | `one of TIMER, STAFF` |
+| `passes[].stopAsked` | `boolean` |
+| `passes[].walked` | `boolean` |
+
 ### GET `/remittance/reviews`
 
 `GET /remittance/reviews` lists, oldest first, the remittances the sweep gave up on, the unfinished ones that used all their sweeps, with `reviewReason` `SWEEP_GAVE_UP`, the `TRANSFERRING` ones whose bank has said it still processes the transfer for longer than `REMITTANCE_BANK_PROCESSING_REVIEW_SECONDS`, `BANK_STILL_PROCESSING`, the `TRANSFERRING` ones whose inquiry has not reached the bank for longer than the same setting, `BANK_NOT_REACHED`, the `COMPLETED` ones the bank refused although their money moved and that nobody confirmed, `BANK_ANSWER_MISMATCH`, and the `REFUNDED` ones the bank paid after a person closed them as not paid without the bank and that nobody acknowledged, `REFUNDED_BUT_PAID`, listed first. Each has `remittanceId`, `requestId`, `fromMembershipId`, `amount`, `state`, `requestedAt`, `ageSeconds`, `attempts`, `lastError`, which says what it waits for and, when the last action was a refund that was refused, why, `reviewReason`, and the last answer of the bank: `bankAnswer`, `bankAnsweredAt`, `bankProcessingSince`, `bankUnreachedSince`, `refusalCode`, `refusalMessage` and `bankAnswerMismatch`, null where the bank gave none.
@@ -7309,6 +7438,90 @@ Response body: `object`
 | `status` | `one of WAITING, APPROVED, CARRIED_OUT, REFUSED, CANCELLED, EXPIRED, OVERTAKEN` |
 | `subject` | `string` |
 | `why` | `one of AMOUNT, ALONE_LIMIT_REACHED, ALONE_BOOK_UNANSWERED` |
+
+### POST `/remittance/ledger-findings/{findingId}/accept`
+
+The Remittance ledger check page of the admin console sends it. `POST /remittance/ledger-findings/{findingId}/accept` records that a person looked at the difference a finding shows and leaves it as it is, with `reasonCode`, `reason` and `reference`, where the evidence is kept, and answers the finding. Without `reference` it answers 400 `EVIDENCE_REQUIRED`, without a reason 400 `REVIEW_REASON_REQUIRED`, with an unknown `reasonCode` 400 `REVIEW_REASON_CODE_UNKNOWN`, and without the name of a staff member 403 `STAFF_NOT_NAMED`. It moves no money and changes no remittance, no entry of the ledger, no finding and no pass. `remittanceService` and `ledger` are the values of the finding as `GET /remittance/ledger-findings` showed them. When the finding shows something else by now, it answers 409 `FINDING_CHANGED` and keeps nothing. The finding counts again for `RemittancesDifferFromTheLedger` as soon as a step of a pass writes another value to it.
+
+It answers 404 `FINDING_NOT_FOUND` for an id no finding has, 409 `FINDING_CLEARED` for a cleared finding, 409 `FINDING_NOT_ACCEPTABLE` for a remittance that was not compared and for an `ENTRY_WITHOUT_A_REMITTANCE` whose `ledger` holds only what a page of the walk read, 409 `FINDING_EVIDENCE_CUT` when `remittanceService` reached 2,000 characters or `ledger` 4,000, and 409 `FINDING_ALREADY_ACCEPTED` when the finding is accepted as it is, also for a repeat of a request whose answer was lost. Two staff members who accept the same finding at once keep one acceptance, and the other gets that answer.
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `ledger` | `string` |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+| `remittanceService` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `clearedAt` | `instant` |
+| `clearedPassId` | `int64` |
+| `findingId` | `int64` |
+| `firstPassId` | `int64` |
+| `firstSeenAt` | `instant` |
+| `kind` | `one of MISSING, UNEXPECTED, MISMATCH, ENTRY_WITHOUT_A_REMITTANCE, NOT_COMPARED` |
+| `lastAction` | `object, null` |
+| `lastAction.actedAt` | `instant` |
+| `lastAction.actionId` | `int64` |
+| `lastAction.action` | `one of ACCEPT, WITHDRAW` |
+| `lastAction.ledger` | `string` |
+| `lastAction.reason` | `string` |
+| `lastAction.reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `lastAction.reference` | `string` |
+| `lastAction.remittanceService` | `string` |
+| `lastAction.staff` | `string` |
+| `lastPassId` | `int64` |
+| `lastSeenAt` | `instant` |
+| `ledger` | `string` |
+| `namedId` | `string` |
+| `passesSeen` | `int64` |
+| `remittanceService` | `string` |
+| `state` | `one of OPEN, ACCEPTED, NOT_COMPARED, CLEARED` |
+
+### POST `/remittance/ledger-findings/{findingId}/withdraw`
+
+`POST /remittance/ledger-findings/{findingId}/withdraw` takes the acceptance of a finding back with `reasonCode` and `reason`, so that the finding counts again, and answers the finding. The acceptance stays in the list of the actions. It answers 409 `FINDING_NOT_ACCEPTED` when the last action on the finding is not an acceptance, and 404 `FINDING_NOT_FOUND`, 409 `FINDING_CLEARED` and 403 `STAFF_NOT_NAMED` as [`accept`](#post-remittanceledger-findingsfindingidaccept) does.
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `clearedAt` | `instant` |
+| `clearedPassId` | `int64` |
+| `findingId` | `int64` |
+| `firstPassId` | `int64` |
+| `firstSeenAt` | `instant` |
+| `kind` | `one of MISSING, UNEXPECTED, MISMATCH, ENTRY_WITHOUT_A_REMITTANCE, NOT_COMPARED` |
+| `lastAction` | `object, null` |
+| `lastAction.actedAt` | `instant` |
+| `lastAction.actionId` | `int64` |
+| `lastAction.action` | `one of ACCEPT, WITHDRAW` |
+| `lastAction.ledger` | `string` |
+| `lastAction.reason` | `string` |
+| `lastAction.reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `lastAction.reference` | `string` |
+| `lastAction.remittanceService` | `string` |
+| `lastAction.staff` | `string` |
+| `lastPassId` | `int64` |
+| `lastSeenAt` | `instant` |
+| `ledger` | `string` |
+| `namedId` | `string` |
+| `passesSeen` | `int64` |
+| `remittanceService` | `string` |
+| `state` | `one of OPEN, ACCEPTED, NOT_COMPARED, CLEARED` |
 
 ### POST `/remittance/transfer-proof`
 

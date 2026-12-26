@@ -1316,6 +1316,14 @@ spec:
         - method: POST
           path:
             type: RegularExpression
+            value: /api/remittance/remittance/ledger-findings/[0-9]+/accept
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/remittance/remittance/ledger-findings/[0-9]+/withdraw
+        - method: POST
+          path:
+            type: RegularExpression
             value: /api/remittance/remittance/approvals/[0-9]+/approve
         - method: POST
           path:
@@ -1853,6 +1861,18 @@ spec:
           path:
             type: RegularExpression
             value: /api/remittance/remittance/reviews
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/remittance/remittance/ledger-findings
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/remittance/remittance/ledger-findings/[0-9]+/actions
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/remittance/remittance/ledger-passes
         - method: GET
           path:
             type: RegularExpression

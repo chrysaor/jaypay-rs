@@ -167,7 +167,9 @@ use crate::{
         banking::BankingService,
         flow::Flow,
         ledger::Ledger,
+        ledger_findings::LedgerFindings,
         ledger_pass::{self, LOOK_FOR_THE_PASS_EVERY, LedgerPass, PassGauges, PassTiming},
+        ledger_routes,
         membership::MembershipService,
         money::MoneyService,
         persistence::{PgRemittances, migrations},
@@ -293,7 +295,14 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
         approvals_every(swept.clone(), SWEEP_EVERY)
     });
     Ok(App::with_database(
-        router(remittances, AMOUNT_MAX, approving, gate, transfer_proofs),
+        router(
+            remittances,
+            AMOUNT_MAX,
+            approving,
+            gate,
+            transfer_proofs,
+            LedgerFindings::new(database.pool().clone()),
+        ),
         metrics,
         database,
     ))
@@ -360,10 +369,14 @@ pub fn router(
     approvals: Arc<RemittanceApprovals>,
     gate: web::StaffGate,
     transfer_proofs: bool,
+    findings: LedgerFindings,
 ) -> Router {
-    web::routes(remittances, amount_max, gate, transfer_proofs).merge(
-        jaypay_common::approval_book::routes("/remittance", approvals),
-    )
+    web::routes(remittances, amount_max, gate, transfer_proofs)
+        .merge(jaypay_common::approval_book::routes(
+            "/remittance",
+            approvals,
+        ))
+        .merge(ledger_routes::routes(findings))
 }
 
 pub async fn sweep_once(remittances: &Remittances, gauges: &Gauges) {
