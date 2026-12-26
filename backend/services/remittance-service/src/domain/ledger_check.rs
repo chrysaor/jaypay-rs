@@ -797,6 +797,49 @@ impl Ledger {
     }
 }
 
+impl Ledger {
+    pub fn keeps_nothing(&self) -> bool {
+        self.entries.is_empty() && self.claim.is_none()
+    }
+}
+
+impl Found {
+    pub fn moved_between_the_two_looks() -> Self {
+        Self {
+            finding: Finding::NotCompared,
+            remittance_service: "the remittance moved between the two looks at it".to_owned(),
+            ledger: String::new(),
+        }
+    }
+
+    pub fn not_answered_for(why: &str) -> Self {
+        Self {
+            finding: Finding::NotCompared,
+            remittance_service: String::new(),
+            ledger: at_most(LONGEST_LEDGER_EVIDENCE, why.to_owned()),
+        }
+    }
+
+    pub fn kept_without_a_remittance(ledger: &Ledger) -> Self {
+        Self {
+            finding: Finding::EntryWithoutARemittance,
+            remittance_service: "no remittance has this id".to_owned(),
+            ledger: at_most(LONGEST_LEDGER_EVIDENCE, ledger.evidence()),
+        }
+    }
+
+    pub fn walked_without_a_remittance(keys: &[&str]) -> Self {
+        Self {
+            finding: Finding::EntryWithoutARemittance,
+            remittance_service: "no remittance has this id".to_owned(),
+            ledger: at_most(
+                LONGEST_LEDGER_EVIDENCE,
+                format!("entries walked {}", keys.join("; ")),
+            ),
+        }
+    }
+}
+
 fn at_most(longest: usize, text: String) -> String {
     match text.char_indices().nth(longest) {
         Some((end, _)) => text[..end].to_owned(),
