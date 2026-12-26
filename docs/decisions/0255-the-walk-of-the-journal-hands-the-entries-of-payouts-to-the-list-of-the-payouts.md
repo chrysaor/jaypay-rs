@@ -1,4 +1,4 @@
-# 0254. The walk of the journal hands the entries of payouts to the list of the payouts
+# 0255. The walk of the journal hands the entries of payouts to the list of the payouts
 
 ## Release
 
