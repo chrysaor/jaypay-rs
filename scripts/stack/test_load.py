@@ -48,7 +48,10 @@ class ComposeTest(unittest.TestCase):
             watch.sampled.fullest = {"jaypay-wallet-service-1": 96.5}
             found = watch.containers()
         self.assertEqual(watch.ids, {"id-of-jaypay-wallet-service-1": "jaypay-wallet-service-1", "id-of-jaypay-postgres-1": "jaypay-postgres-1"})
-        self.assertEqual(watch.activity.command, ["docker", "exec", "-i", "postgres-id", "psql", "-U", "jaypay", "-d", "postgres", "-tA", "-F", "\t"])
+        session = watch.activity.command[8].removeprefix("dbname=postgres application_name=")
+        self.assertRegex(session, r"^jaypay-load-\d+-[0-9a-f]{12}$")
+        self.assertEqual(watch.activity.command, ["docker", "exec", "-i", "postgres-id", "psql", "-U", "jaypay", "-d", f"dbname=postgres application_name={session}", "-v", "ON_ERROR_STOP=1", "-tA", "-F", "\t"])
+        self.assertEqual(watch.activity.removed, ["docker", "exec", "-i", "postgres-id", "psql", "-U", "jaypay", "-d", "postgres", "-tA", "-c", f"SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE application_name = '{session}' AND pid <> pg_backend_pid()"])
         self.assertEqual(watch.machine.command[-3:], ["probe", "id-of-jaypay-wallet-service-1", "id-of-jaypay-postgres-1"])
         self.assertEqual(found, {
             "jaypay-wallet-service-1": {"cpu": 48.2, "cores": 0.5, "memory": 96.5, "killed": True},
