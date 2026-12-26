@@ -61,7 +61,9 @@ The check of the top-ups is the first job, `check-top-ups-against-the-ledger`, e
 
 The gauges of the check are read by a worker of their own, `watch-the-check-against-the-ledger`, as in payment-service, because a paused job takes no turn.
 
-The routes, the page and the job of payment-service follow in their own changes. The decision about workers in pods of their own and about a CronJob is not made here.
+The check of the payments is the second job, `check-payments-against-the-ledger`, every hour from half past, so the two checks do not ask the ledger at the same minute. `payment_ledger_pass` gets the same three columns. The time of the look is the start of the pass. The pass judges with that time whether the ceiling before waited long enough, and a ceiling it reads anew gets the clock of the statement that read it, so the wait of 6 minutes never begins before the ids were read. A step that was told of the stop asks the ledger nothing and ends the pass with `gave_up`, and the statement that ends a pass writes `gave_up` and `INCOMPLETE` when `stop_asked_by_change` is set, whatever the pass read. The checks of the table want `gave_up` on a pass that ends before the last payment and the last refund of its range, and no reader of `gave_up` decides anything about money by it. The next pass goes on from `compared_to`, `refund_compared_to`, the place of the walk and the lap, which a stop does not move.
+
+The routes and the page follow in their own changes. The decision about workers in pods of their own and about a CronJob is not made here.
 
 ## What we gave up
 
@@ -75,6 +77,10 @@ A request to run that finds another one waiting is answered with that one and is
 
 A pause is not checked against the time of the caller, only against the clock of the database.
 
+`gave_up` of a pass over the payments no longer says only that the ledger was silent for 30 minutes. `GET /payment/ledger-passes` and the page of the admin console show a pass a pause stopped with the words of a silent ledger until they read `stop_asked_by_change`, which the changes with the routes and the page do.
+
+While the check of the payments is paused nothing compares a payment with the ledger, for seven days at most. No payout waits for the check and no finding is cleared by a pause, so the cost is the time until a difference is seen. The alert for two hours without a whole pass fires during a pause and is not silenced by it.
+
 The row of a job is added by a migration. A job that has none makes every look fail, which the log tells.
 
 ## When to decide again
@@ -85,5 +91,5 @@ When a job needs more than one run at a time, or a slot that a calendar gives an
 
 - [#1038](https://github.com/chrysaor/jaypay-rs/issues/1038)
 - [0257](0257-a-pass-over-the-top-ups-reads-the-new-entries-the-listed-top-ups-and-the-open-findings.md), [0258](0258-the-old-top-ups-and-the-old-entries-are-read-again-in-a-lap-that-begins-anew-when-the-ledger-went-back.md)
-- [States](../flow-states.md#check-of-the-top-ups-of-wallet-service-against-the-ledger)
-- [Limits](../limitations.md#wallet-service)
+- [States](../flow-states.md#check-of-the-top-ups-of-wallet-service-against-the-ledger) of the top-ups and [of the payments](../flow-states.md#check-of-the-payments-against-the-ledger)
+- [Limits](../limitations.md#wallet-service) of wallet-service and [of payment-service](../limitations.md#payment-service)

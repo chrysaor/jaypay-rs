@@ -340,6 +340,9 @@ impl LedgerPass {
         let [(alone, _)] = first[..] else {
             return self.ask_for_half(pass).await;
         };
+        if self.was_asked_to_stop(pass).await? {
+            return self.end(pass, true).await;
+        }
         if !self.the_ledger_answers_about_refunds().await {
             return self.wait_for_the_ledger(pass, why).await;
         }

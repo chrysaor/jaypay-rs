@@ -6,7 +6,7 @@ use jaypay_common::metrics::Metrics;
 use payment_service::{
     adapter::{
         ledger_findings::LedgerFindings,
-        ledger_pass::{ACCEPTED, FINDINGS, LedgerPass, Pass, PassGauges, Phase, Stepped},
+        ledger_pass::{ACCEPTED, FINDINGS, Pass, PassGauges, Phase, Stepped},
         web::ledger_findings::routes,
     },
     domain::{debit_request_id, ledger_check::Finding},
@@ -17,7 +17,7 @@ use sqlx::{AssertSqlSafe, postgres::PgPoolOptions};
 use support::{
     beside::{PRICE, Terms},
     faults::went_back,
-    passes::{Stack, moved},
+    passes::{Stack, Worker, moved},
     request_id, serve,
 };
 use tokio::{task::JoinHandle, time::sleep};
@@ -27,7 +27,7 @@ const ENTRY: &str = "paid:by hand";
 
 struct Desk {
     stack: Stack,
-    worker: LedgerPass,
+    worker: Worker,
     instances: [String; 2],
     client: reqwest::Client,
 }
@@ -1173,6 +1173,9 @@ fn as_answered(pass: &Value) -> Map<String, Value> {
         "lease_id",
         "entry_asked_after",
         "ledger_incarnation",
+        "started_by",
+        "asked_by_change",
+        "stop_asked_by_change",
     ];
     let of_the_lap = [
         "lap_started_at",

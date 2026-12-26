@@ -8,6 +8,7 @@ use std::{
 use jaypay_common::{
     database::{POOL_WAIT, STATEMENT},
     http_client::REQUEST_TIMEOUT,
+    jobs::{Begun, Definition, Every, Job, Standing},
     metrics::{Gauge, Metrics},
 };
 use prometheus_client::{
@@ -15,7 +16,7 @@ use prometheus_client::{
     encoding::{DescriptorEncoder, EncodeMetric},
     metrics::{MetricType, gauge::ConstGauge},
 };
-use sqlx::{FromRow, PgPool, Postgres, Row, Transaction, postgres::PgRow};
+use sqlx::{FromRow, PgConnection, PgPool, Postgres, Row, Transaction, postgres::PgRow};
 use tokio::time::sleep;
 use tracing::{error, info, warn};
 use uuid::Uuid;
@@ -25,7 +26,7 @@ macro_rules! leased {
         "pass_id, phase, lease_id, steps, compare_from, compare_until, compared_to, \
          refund_compare_from, refund_compare_until, refund_compared_to, looked_after, looked_after_payment, asks_failed, \
          walk_from, walk_until, walk_after, entry_asked_after, ledger_incarnation, walked, walk_stopped_by, \
-         ledger_went_back, lap_id"
+         ledger_went_back, lap_id, stop_asked_by_change IS NOT NULL AS stop_asked"
     };
 }
 
@@ -67,7 +68,9 @@ pub const WALK_HELD_BACK_HELP: &str = "Time since the ledger first told the walk
 pub const WENT_BACK: &str = "jaypay_payment_ledger_went_back";
 pub const WENT_BACK_HELP: &str = "1 when the newest pass over the payments saw that the ledger is behind its journal or has another incarnation, as after a restore, else 0";
 
+pub const JOB: &str = "check-payments-against-the-ledger";
 pub const START_A_PASS_EVERY: Duration = Duration::from_secs(60 * 60);
+pub const START_A_PASS_AFTER: Duration = Duration::from_secs(30 * 60);
 pub const LOOK_FOR_THE_PASS_EVERY: Duration = Duration::from_secs(60);
 pub const PASS_LEASED_FOR: Duration = Duration::from_secs(5 * 60);
 pub const CEILING_WAITS_FOR: Duration = Duration::from_secs(6 * 60);
@@ -133,6 +136,7 @@ const fn longest_of(steps: &[StepTaken]) -> Duration {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PassTiming {
     pub start_every: Duration,
+    pub start_after: Duration,
     pub leased_for: Duration,
     pub ceiling_waits_for: Duration,
     pub ledger_silent_at_most: Duration,
@@ -144,6 +148,7 @@ impl Default for PassTiming {
     fn default() -> Self {
         Self {
             start_every: START_A_PASS_EVERY,
+            start_after: START_A_PASS_AFTER,
             leased_for: PASS_LEASED_FOR,
             ceiling_waits_for: CEILING_WAITS_FOR,
             ledger_silent_at_most: LEDGER_SILENT_AT_MOST,
@@ -240,6 +245,7 @@ pub struct Pass {
     walk_stopped_by: Option<String>,
     ledger_went_back: bool,
     lap_id: Option<i64>,
+    stop_asked: bool,
 }
 
 impl<'r> FromRow<'r, PgRow> for Pass {
@@ -271,6 +277,7 @@ impl<'r> FromRow<'r, PgRow> for Pass {
             walk_stopped_by: row.try_get("walk_stopped_by")?,
             ledger_went_back: row.try_get("ledger_went_back")?,
             lap_id: row.try_get("lap_id")?,
+            stop_asked: row.try_get("stop_asked")?,
         })
     }
 }
@@ -639,11 +646,14 @@ const LEASE: &str = concat!(
     leased!()
 );
 
-const START: &str = concat!(
-    "INSERT INTO payment_ledger_pass (lease_id, leased_by, leased_until, compare_from, compared_to, \
+const STANDING: &str = "SELECT EXISTS (SELECT 1 FROM payment_ledger_pass WHERE ended_at IS NULL) AS open, \
+     (SELECT started_at FROM payment_ledger_pass ORDER BY pass_id DESC LIMIT 1) AS started_last";
+
+const START: &str = "INSERT INTO payment_ledger_pass (started_at, moved_at, started_by, asked_by_change, \
+         compare_from, compared_to, \
          compare_until, ceiling_id, refund_compare_from, refund_compared_to, refund_compare_until, \
          refund_ceiling_id, ceiling_read_at, walk_from, walk_bound_since, ledger_incarnation) \
-     SELECT $1, $2, now() + make_interval(secs => $3), \
+     SELECT began.at, began.at, $2, $3, \
          coalesce(before.compared_to, 0), coalesce(before.compared_to, 0), \
          CASE WHEN before.waited THEN before.ceiling_id ELSE coalesce(before.compare_until, 0) END, \
          CASE WHEN before.waited IS NOT FALSE THEN greatest(newest.payment_id, before.ceiling_id, 0) \
@@ -652,20 +662,24 @@ const START: &str = concat!(
          CASE WHEN before.waited THEN before.refund_ceiling_id ELSE coalesce(before.refund_compare_until, 0) END, \
          CASE WHEN before.waited IS NOT FALSE THEN greatest(newest.refund_id, before.refund_ceiling_id, 0) \
              ELSE before.refund_ceiling_id END, \
-         CASE WHEN before.waited IS NOT FALSE THEN now() ELSE before.ceiling_read_at END, \
+         CASE WHEN before.waited IS NOT FALSE THEN clock_timestamp() ELSE before.ceiling_read_at END, \
          before.place, CASE WHEN before.place IS NOT NULL THEN before.walk_bound_since END, \
          CASE WHEN before.place IS NOT NULL THEN before.ledger_incarnation END \
-     FROM (SELECT (SELECT max(payment_id) FROM payment) AS payment_id, \
+     FROM (SELECT $1::timestamptz AS at) began \
+     CROSS JOIN (SELECT (SELECT max(payment_id) FROM payment) AS payment_id, \
              (SELECT max(refund_id) FROM refund) AS refund_id) newest \
      LEFT JOIN (SELECT compared_to, compare_until, ceiling_id, ceiling_read_at, \
              refund_compared_to, refund_compare_until, refund_ceiling_id, \
              walk_bound_since, ledger_incarnation, CASE WHEN walked THEN walk_until ELSE walk_from END AS place, \
-             ceiling_read_at <= now() - make_interval(secs => $5) AS waited \
+             ceiling_read_at <= $1::timestamptz - make_interval(secs => $4) AS waited \
          FROM payment_ledger_pass ORDER BY pass_id DESC LIMIT 1) before ON true \
-     WHERE NOT EXISTS (SELECT 1 FROM payment_ledger_pass WHERE started_at > now() - make_interval(secs => $4)) \
-     ON CONFLICT DO NOTHING RETURNING ",
-    leased!()
-);
+     ON CONFLICT DO NOTHING";
+
+const STOP_ASKED: &str =
+    "SELECT stop_asked_by_change IS NOT NULL FROM payment_ledger_pass WHERE pass_id = $1";
+
+const ASK_TO_STOP: &str = "UPDATE payment_ledger_pass SET stop_asked_by_change = $1 \
+     WHERE ended_at IS NULL AND stop_asked_by_change IS NULL";
 
 const MOVE: &str = concat!(
     "UPDATE payment_ledger_pass SET leased_until = now() + make_interval(secs => $4), moved_at = now(), \
@@ -692,8 +706,9 @@ const MOVE: &str = concat!(
 );
 
 const END: &str = "UPDATE payment_ledger_pass pass SET phase = 'ENDED', ended_at = now(), \
-     lease_id = NULL, leased_by = NULL, leased_until = NULL, gave_up = $4, findings = seen.findings, \
-     result = CASE WHEN $4 OR pass.not_compared > 0 OR pass.refunds_not_compared > 0 \
+     lease_id = NULL, leased_by = NULL, leased_until = NULL, \
+     gave_up = $4 OR pass.stop_asked_by_change IS NOT NULL, findings = seen.findings, \
+     result = CASE WHEN $4 OR pass.stop_asked_by_change IS NOT NULL OR pass.not_compared > 0 OR pass.refunds_not_compared > 0 \
              OR pass.entries_not_asked > 0 \
              OR NOT pass.walked OR pass.ledger_went_back OR pass.walk_until = pass.walk_from THEN 'INCOMPLETE' \
          WHEN seen.findings > 0 THEN 'MISMATCH' ELSE 'PASS' END \
@@ -770,22 +785,10 @@ impl LedgerPass {
     }
 
     pub async fn leased(&self) -> Result<Option<Pass>, sqlx::Error> {
-        let lease = Uuid::new_v4();
-        let open: Option<Pass> = sqlx::query_as(LEASE)
-            .bind(lease)
+        sqlx::query_as(LEASE)
+            .bind(Uuid::new_v4())
             .bind(&self.instance)
             .bind(self.timing.leased_for.as_secs_f64())
-            .fetch_optional(&self.pool)
-            .await?;
-        if open.is_some() {
-            return Ok(open);
-        }
-        sqlx::query_as(START)
-            .bind(lease)
-            .bind(&self.instance)
-            .bind(self.timing.leased_for.as_secs_f64())
-            .bind(self.timing.start_every.as_secs_f64())
-            .bind(self.timing.ceiling_waits_for.as_secs_f64())
             .fetch_optional(&self.pool)
             .await
     }
@@ -926,6 +929,13 @@ impl LedgerPass {
     }
 
     pub async fn step(&self, pass: &Pass) -> Result<Stepped, sqlx::Error> {
+        if pass.stop_asked {
+            info!(
+                pass_id = pass.pass_id,
+                "The pass over the payments and the ledger was asked to stop, so it ends INCOMPLETE and the next one goes on from where it got to"
+            );
+            return self.end(pass, true).await;
+        }
         let first = match pass.phase {
             Phase::Walking => return self.walk(pass).await,
             Phase::LookingAtEntries => return self.ask_for_an_entry(pass).await,
@@ -1037,6 +1047,9 @@ impl LedgerPass {
         let [(alone, look)] = &first[..] else {
             return self.ask_for_half(pass).await;
         };
+        if self.was_asked_to_stop(pass).await? {
+            return self.end(pass, true).await;
+        }
         if !self.the_ledger_answers().await {
             return self.wait_for_the_ledger(pass, why).await;
         }
@@ -1058,6 +1071,13 @@ impl LedgerPass {
             ..pass.clone()
         };
         self.commit(&half, &Looked::default()).await
+    }
+
+    async fn was_asked_to_stop(&self, pass: &Pass) -> Result<bool, sqlx::Error> {
+        sqlx::query_scalar(STOP_ASKED)
+            .bind(pass.pass_id)
+            .fetch_one(&self.pool)
+            .await
     }
 
     async fn the_ledger_answers(&self) -> bool {
@@ -1186,14 +1206,53 @@ impl LedgerPass {
             }
         }
     }
+}
 
-    pub async fn turn_every(self, every: Duration) {
-        loop {
-            if let Err(failure) = self.turn().await {
-                warn!(error = %failure, "Could not go on with the pass over the payments and the ledger");
-            }
-            sleep(every).await;
+impl Job for LedgerPass {
+    fn definition(&self) -> Definition {
+        Definition {
+            name: JOB,
+            schedule: Every {
+                period: self.timing.start_every,
+                offset: self.timing.start_after,
+            },
         }
+    }
+
+    async fn standing(&self, holding_the_job: &mut PgConnection) -> Result<Standing, sqlx::Error> {
+        let (open, started_last) = sqlx::query_as(STANDING).fetch_one(holding_the_job).await?;
+        Ok(Standing { open, started_last })
+    }
+
+    async fn begin(
+        &self,
+        holding_the_job: &mut PgConnection,
+        begun: Begun,
+    ) -> Result<bool, sqlx::Error> {
+        let started = sqlx::query(START)
+            .bind(begun.at)
+            .bind(begun.by.name())
+            .bind(begun.by.change())
+            .bind(self.timing.ceiling_waits_for.as_secs_f64())
+            .execute(holding_the_job)
+            .await?;
+        Ok(started.rows_affected() == 1)
+    }
+
+    async fn ask_to_stop(
+        &self,
+        holding_the_job: &mut PgConnection,
+        change: i64,
+    ) -> Result<(), sqlx::Error> {
+        sqlx::query(ASK_TO_STOP)
+            .bind(change)
+            .execute(holding_the_job)
+            .await?;
+        Ok(())
+    }
+
+    async fn turn(&self) -> Result<(), sqlx::Error> {
+        LedgerPass::turn(self).await.map(|_| ())
     }
 }
 

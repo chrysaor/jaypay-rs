@@ -1,11 +1,11 @@
 mod support;
 
 use money_service::domain::Entry;
-use payment_service::adapter::ledger_pass::{LedgerPass, Stepped};
+use payment_service::adapter::ledger_pass::Stepped;
 use serde_json::{Value, json};
 use support::{
     beside::{FEE, PRICE, Terms},
-    passes::{ENDS_WITHIN, Stack, count, counts, named},
+    passes::{ENDS_WITHIN, Stack, Worker, count, counts, named},
 };
 use tokio::time::timeout;
 
@@ -29,7 +29,7 @@ async fn merchant_of(stack: &Stack, id: i64) -> String {
         .to_string()
 }
 
-async fn agreed_to_its_end(stack: &Stack, worker: &LedgerPass) {
+async fn agreed_to_its_end(stack: &Stack, worker: &Worker) {
     stack.compared(worker).await;
     let quiet = stack.ended(worker).await;
     assert_eq!(stack.findings().await, [], "{quiet}");

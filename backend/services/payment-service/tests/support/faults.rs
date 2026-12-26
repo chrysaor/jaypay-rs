@@ -71,6 +71,7 @@ impl Gate {
 #[derive(Clone, Default)]
 pub struct Questions {
     pub answered: Gate,
+    pub failed: Gate,
     fails_with: Arc<Mutex<Option<StatusCode>>>,
     fails_for: Arc<Mutex<BTreeSet<String>>>,
     slow_by: Arc<Mutex<Duration>>,
@@ -83,6 +84,7 @@ pub struct Faults {
     payments: Questions,
     pub refunds: Questions,
     pub page_answered: Gate,
+    pub page_failed: Gate,
     page_rule: Arc<Mutex<Option<PageRule>>>,
     walked: Arc<Mutex<Vec<String>>>,
     page_slow_by: Arc<Mutex<Duration>>,
@@ -153,12 +155,14 @@ impl Questions {
         sleep(each).await;
         let failing = *self.fails_with.lock().unwrap();
         if let Some(status) = failing {
+            self.failed.pass().await;
             return status.into_response();
         }
         if named
             .iter()
             .any(|id| self.fails_for.lock().unwrap().contains(id))
         {
+            self.failed.pass().await;
             return StatusCode::SERVICE_UNAVAILABLE.into_response();
         }
         let answer = next.run(Request::from_parts(parts, Body::from(sent))).await;
@@ -210,6 +214,9 @@ impl Faults {
         let sent = to_bytes(answer.into_body(), usize::MAX).await.unwrap();
         let mut page: Value = serde_json::from_slice(&sent).unwrap();
         let status = rule(&query, &mut page).unwrap_or(status);
+        if status.is_server_error() {
+            self.page_failed.pass().await;
+        }
         (status, Json(page)).into_response()
     }
 }

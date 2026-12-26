@@ -1,11 +1,11 @@
-use payment_service::adapter::ledger_pass::{LedgerPass, Pass, Phase};
+use payment_service::adapter::ledger_pass::{Pass, Phase};
 use serde_json::{Value, json};
 use sqlx::AssertSqlSafe;
 use tokio::time::timeout;
 
 use super::{
     beside::Terms,
-    passes::{ENDS_WITHIN, Stack, count, moved},
+    passes::{ENDS_WITHIN, Stack, Worker, count, moved},
 };
 
 pub const PART: i64 = 1_000;
@@ -246,7 +246,7 @@ impl Stack {
         .unwrap()
     }
 
-    pub async fn begun(&self, worker: &LedgerPass, phase: Phase) -> Pass {
+    pub async fn begun(&self, worker: &Worker, phase: Phase) -> Pass {
         let mut pass = self.leased(worker).await;
         while pass.phase != phase {
             pass = moved(worker.step(&pass).await.unwrap());
@@ -256,7 +256,7 @@ impl Stack {
 
     pub async fn step_of_the_refunds_while(
         &self,
-        worker: &LedgerPass,
+        worker: &Worker,
         pass: &Pass,
         happens: impl AsyncFnOnce(),
     ) -> Pass {
