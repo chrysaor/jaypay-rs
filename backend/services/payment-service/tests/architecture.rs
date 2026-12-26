@@ -80,3 +80,44 @@ fn the_reason_of_an_action_of_staff_is_read_by_the_one_reader_of_jaypay_common()
         }
     }
 }
+
+fn sources_under(folder: &std::path::Path, found: &mut Vec<std::path::PathBuf>) {
+    for entry in fs::read_dir(folder).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            sources_under(&path, found);
+        } else if path.extension().is_some_and(|extension| extension == "rs") {
+            found.push(path);
+        }
+    }
+}
+
+#[test]
+fn nothing_but_the_check_and_its_list_reads_what_the_check_of_the_payments_or_its_schedule_keeps() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    sources_under(&root, &mut files);
+    assert!(files.len() > 20, "{files:?}");
+    let the_payout_lists_itself = "\"INSERT INTO payment_ledger_late_payout (payment_id) VALUES ($1) ON CONFLICT DO NOTHING\",";
+    let mut naming = Vec::new();
+    for path in files {
+        let file = path
+            .strip_prefix(&root)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_owned();
+        if file.starts_with("adapter/ledger_pass") || file == "adapter/ledger_findings.rs" {
+            continue;
+        }
+        for line in fs::read_to_string(&path).unwrap().lines() {
+            if line.contains("payment_ledger_") || line.contains("scheduled_job") {
+                naming.push(format!("{file}: {}", line.trim()));
+            }
+        }
+    }
+    assert_eq!(
+        naming,
+        [format!("adapter/persistence.rs: {the_payout_lists_itself}")]
+    );
+}

@@ -801,6 +801,45 @@ async fn a_pass_waits_where_it_is_while_the_ledger_is_silent_and_after_too_long_
 }
 
 #[tokio::test]
+async fn a_pass_that_gives_the_ledger_up_counts_what_is_left_only_when_it_ends() {
+    let stack = Stack::start().await;
+    let worker = stack.worker("a");
+    let ids: Vec<Uuid> = (0..REMITTANCES_ASKED_AT_ONCE + 50)
+        .map(|place| ordered(5, place))
+        .collect();
+    stack.these(&ids, "REQUESTED").await;
+    let comparing = stack.walked(&worker).await;
+    let after_a_batch = moved(worker.step(&comparing).await.unwrap());
+    worker.release(&after_a_batch).await.unwrap();
+    let reads = &stack.money.reads;
+    reads.by_id_fail(true);
+    let waits = worker.turn().await.unwrap();
+    assert!(matches!(waits, Some(Stepped::Waits(_))), "{waits:?}");
+    sqlx::raw_sql(
+        "UPDATE remittance_ledger_pass SET moved_at = moved_at - interval '31 minutes' WHERE ended_at IS NULL; \
+         ALTER TABLE remittance_ledger_pass ADD CONSTRAINT no_pass_ends CHECK (ended_at IS NULL) NOT VALID",
+    )
+    .execute(&stack.pool)
+    .await
+    .unwrap();
+
+    let failed = worker.turn().await;
+
+    assert!(failed.is_err(), "{failed:?}");
+    let open = stack.pass().await;
+    assert_eq!(open["ended_at"], Value::Null);
+    assert_eq!(counts(&open), [200, 0, 200, 0, 0]);
+    sqlx::raw_sql("ALTER TABLE remittance_ledger_pass DROP CONSTRAINT no_pass_ends")
+        .execute(&stack.pool)
+        .await
+        .unwrap();
+    reads.by_id_fail(false);
+    let ended = stack.ended(&worker).await;
+    assert_eq!(ended["result"], "PASS", "{ended}");
+    assert_eq!(counts(&ended), [250, 0, 250, 0, 0]);
+}
+
+#[tokio::test]
 async fn an_entry_posted_between_the_walk_and_the_question_is_judged_from_the_answer_and_walked_by_the_next_pass()
  {
     let stack = Stack::start().await;
