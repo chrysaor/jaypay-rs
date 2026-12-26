@@ -107,8 +107,6 @@ macro_rules! looks_at {
     };
 }
 
-pub const READ_AFTER: &str =
-    looks_at!("request_id > $2 AND request_id <= $3 ORDER BY request_id LIMIT $4");
 const READ_THESE: &str = looks_at!("request_id = ANY($2)");
 const READ_LEFT: &str = looks_at!(
     "request_id IN (SELECT request_id FROM top_up_ledger_finding \
@@ -116,20 +114,71 @@ const READ_LEFT: &str = looks_at!(
      ORDER BY request_id LIMIT $4)"
 );
 
-pub async fn read_after(
+pub const READ_DUE: &str = "SELECT due.request_id, own.membership_id, own.amount, saga.state, saga.version, \
+     pending.action AS pending, pending.lease_id, \
+     ARRAY(SELECT outcome FROM top_up_review_action action WHERE action.request_id = own.request_id \
+     AND action.observed IS NULL ORDER BY action_id) AS settled \
+     FROM (SELECT request_id FROM ( \
+         (SELECT request_id FROM top_up_ledger_to_compare \
+         WHERE request_id > $2 AND request_id <= $3 ORDER BY request_id LIMIT $4) \
+         UNION \
+         (SELECT DISTINCT request_id FROM top_up_ledger_finding \
+         WHERE cleared_at IS NULL AND kind <> 'ENTRY_WITHOUT_A_TOP_UP' \
+         AND request_id > $2 AND request_id <= $3 ORDER BY request_id LIMIT $4) \
+     ) listed_or_found ORDER BY request_id LIMIT $4) due \
+     LEFT JOIN top_up own ON own.request_id = due.request_id AND own.copied_status IS NULL \
+     LEFT JOIN outlast_saga saga ON saga.kind = $1 AND saga.id = own.request_id \
+     LEFT JOIN top_up_review_pending pending ON pending.request_id = own.request_id \
+     ORDER BY due.request_id";
+
+#[derive(FromRow)]
+struct DueRow {
+    request_id: String,
+    membership_id: Option<String>,
+    amount: Option<i64>,
+    state: Option<Value>,
+    pending: Option<String>,
+    settled: Vec<String>,
+    version: Option<i64>,
+    lease_id: Option<Uuid>,
+}
+
+impl DueRow {
+    fn look(self) -> (String, Option<Look>) {
+        let (Some(membership_id), Some(amount)) = (self.membership_id, self.amount) else {
+            return (self.request_id, None);
+        };
+        let (id, look) = MarkedRow {
+            row: Row {
+                request_id: self.request_id,
+                membership_id,
+                amount,
+                state: self.state,
+                pending: self.pending,
+                settled: self.settled,
+            },
+            version: self.version,
+            lease_id: self.lease_id,
+        }
+        .look();
+        (id, Some(look))
+    }
+}
+
+pub async fn read_due(
     pool: &PgPool,
     after: Option<&str>,
     until: &str,
     size: usize,
-) -> Result<Vec<(String, Look)>, sqlx::Error> {
-    let rows: Vec<MarkedRow> = sqlx::query_as(READ_AFTER)
+) -> Result<Vec<(String, Option<Look>)>, sqlx::Error> {
+    let rows: Vec<DueRow> = sqlx::query_as(READ_DUE)
         .bind(TopUpSaga::KIND)
         .bind(after.unwrap_or_default())
         .bind(until)
         .bind(i64::try_from(size).unwrap_or(i64::MAX))
         .fetch_all(pool)
         .await?;
-    Ok(rows.into_iter().map(MarkedRow::look).collect())
+    Ok(rows.into_iter().map(DueRow::look).collect())
 }
 
 pub async fn read_left(

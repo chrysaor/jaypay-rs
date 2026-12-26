@@ -83,7 +83,8 @@ impl Gate {
 }
 
 const RECORDS: &str = "/ledger/top-up-records";
-const ENTRIES: &str = "/ledger/top-up-entries";
+const NEW_ENTRIES: &str = "/ledger/new-top-up-entries";
+const ENTRIES_NAMED: &str = "/ledger/top-up-entries-by-request-id";
 
 #[derive(Clone, Default)]
 pub struct Reads {
@@ -91,11 +92,14 @@ pub struct Reads {
     pub answered: Gate,
     records_fail: Arc<AtomicBool>,
     entries_fail: Arc<AtomicBool>,
+    named_fail: Arc<AtomicBool>,
+    walk_goes_back: Arc<AtomicBool>,
     failing_for: Arc<Mutex<BTreeSet<String>>>,
     slow_by: Arc<Mutex<Duration>>,
     watermark: Arc<Mutex<Option<u64>>>,
     records: Arc<AtomicUsize>,
     entries: Arc<AtomicUsize>,
+    named: Arc<AtomicUsize>,
 }
 
 impl Reads {
@@ -105,6 +109,14 @@ impl Reads {
 
     pub fn entries_fail(&self, fail: bool) {
         self.entries_fail.store(fail, Ordering::SeqCst);
+    }
+
+    pub fn named_fail(&self, fail: bool) {
+        self.named_fail.store(fail, Ordering::SeqCst);
+    }
+
+    pub fn walk_goes_back(&self, back: bool) {
+        self.walk_goes_back.store(back, Ordering::SeqCst);
     }
 
     pub fn fail_for(&self, request_ids: &[String]) {
@@ -127,12 +139,16 @@ impl Reads {
         self.entries.load(Ordering::SeqCst)
     }
 
+    pub fn asked_for_named(&self) -> usize {
+        self.named.load(Ordering::SeqCst)
+    }
+
     async fn read(&self, request: Request, next: Next) -> Response {
-        let of_records = request.uri().path() == RECORDS;
-        let (asked, fails) = if of_records {
-            (&self.records, &self.records_fail)
-        } else {
-            (&self.entries, &self.entries_fail)
+        let path = request.uri().path().to_owned();
+        let (asked, fails) = match path.as_str() {
+            RECORDS => (&self.records, &self.records_fail),
+            NEW_ENTRIES => (&self.entries, &self.entries_fail),
+            _ => (&self.named, &self.named_fail),
         };
         asked.fetch_add(1, Ordering::SeqCst);
         let (parts, body) = request.into_parts();
@@ -149,10 +165,17 @@ impl Reads {
         if refused || fails.load(Ordering::SeqCst) {
             return StatusCode::SERVICE_UNAVAILABLE.into_response();
         }
+        if path == NEW_ENTRIES && self.walk_goes_back.load(Ordering::SeqCst) {
+            return (
+                StatusCode::CONFLICT,
+                Json(json!({"error": "LEDGER_WENT_BACK"})),
+            )
+                .into_response();
+        }
         self.asked.pass().await;
         let answer = next.run(Request::from_parts(parts, Body::from(sent))).await;
         self.answered.pass().await;
-        let Some(watermark) = *self.watermark.lock().unwrap() else {
+        let Some(watermark) = (*self.watermark.lock().unwrap()).filter(|_| path == RECORDS) else {
             return answer;
         };
         let status = answer.status();
@@ -182,7 +205,7 @@ impl Faults {
 }
 
 async fn with_faults(State(faults): State<Faults>, request: Request, next: Next) -> Response {
-    if [RECORDS, ENTRIES].contains(&request.uri().path()) {
+    if [RECORDS, NEW_ENTRIES, ENTRIES_NAMED].contains(&request.uri().path()) {
         return faults.reads.read(request, next).await;
     }
     if request.method() != Method::POST || !request.uri().path().starts_with("/ledger/top-ups/") {

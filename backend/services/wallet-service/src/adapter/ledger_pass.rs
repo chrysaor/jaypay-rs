@@ -6,16 +6,16 @@ use jaypay_common::{
     metrics::{Gauge, Metrics},
 };
 use outlast::saga::Saga;
-use sqlx::{FromRow, PgPool, Postgres, Row, Transaction, postgres::PgRow};
+use sqlx::{FromRow, PgPool, Postgres, Transaction};
 use tokio::time::sleep;
 use tracing::{error, info, warn};
 use uuid::Uuid;
 
 use super::{
-    ledger::{ENTRIES_WALKED_AT_ONCE, Ledger, TOP_UPS_ASKED_AT_ONCE},
+    ledger::{ENTRIES_WALKED_AT_ONCE, Ledger, NotWalked, TOP_UPS_ASKED_AT_ONCE, Walk},
     ledger_findings::counted,
     top_up::{TopUp as TopUpSaga, TopUpTiming},
-    top_up_reads::{own_among, read_after, read_left, read_these},
+    top_up_reads::{own_among, read_due, read_left, read_these},
 };
 use crate::domain::top_up_check::{
     Entry, Finding, Found, LONGEST_LEDGER_EVIDENCE, Look, Progress, Records, Verdict, judge,
@@ -34,7 +34,6 @@ pub const START_A_PASS_EVERY: Duration = Duration::from_secs(60 * 60);
 pub const LOOK_FOR_THE_PASS_EVERY: Duration = Duration::from_secs(60);
 pub const PASS_LEASED_FOR: Duration = Duration::from_secs(5 * 60);
 pub const WALK_WAITS_AT_MOST: Duration = Duration::from_secs(30 * 60);
-pub const FINDINGS_CLEARED_AT_ONCE: i64 = 1_000;
 pub const FINDINGS_LOGGED_AT_ONCE: usize = 20;
 pub const LONGEST_STEP: Duration = Duration::from_secs(
     2 * (POOL_WAIT.as_secs() + STATEMENT.as_secs())
@@ -84,38 +83,29 @@ impl Phase {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, FromRow)]
 pub struct Pass {
     pub pass_id: i64,
+    #[sqlx(try_from = "String")]
     pub phase: Phase,
     lease_id: Uuid,
-    walk_after: Option<String>,
-    walk_until: Option<String>,
-    walk_verified: bool,
-    walked_whole: bool,
-    compare_after: Option<String>,
-    compare_until: Option<String>,
+    entries_from: Option<String>,
+    entries_until: Option<String>,
+    entries_after: Option<String>,
+    walked: bool,
+    entries_asked_after: Option<i64>,
+    looked_after: Option<String>,
+    looked_until: Option<String>,
     asks_failed: i16,
+    ledger_went_back: bool,
+    moved_by_another_build: bool,
 }
 
-impl<'r> FromRow<'r, PgRow> for Pass {
-    fn from_row(row: &'r PgRow) -> Result<Self, sqlx::Error> {
-        let phase: String = row.try_get("phase")?;
-        Ok(Self {
-            pass_id: row.try_get("pass_id")?,
-            phase: Phase::named(&phase).ok_or_else(|| sqlx::Error::ColumnDecode {
-                index: "phase".to_owned(),
-                source: format!("a pass that is leased is in the phase {phase}").into(),
-            })?,
-            lease_id: row.try_get("lease_id")?,
-            walk_after: row.try_get("walk_after")?,
-            walk_until: row.try_get("walk_until")?,
-            walk_verified: row.try_get("walk_verified")?,
-            walked_whole: row.try_get("walked_whole")?,
-            compare_after: row.try_get("compare_after")?,
-            compare_until: row.try_get("compare_until")?,
-            asks_failed: row.try_get("asks_failed")?,
-        })
+impl TryFrom<String> for Phase {
+    type Error = String;
+
+    fn try_from(name: String) -> Result<Self, Self::Error> {
+        Self::named(&name).ok_or_else(|| format!("a pass that is leased is in the phase {name}"))
     }
 }
 
@@ -219,10 +209,50 @@ fn log(pass_id: i64, kept: &[Kept]) {
     }
 }
 
+#[derive(FromRow)]
+struct Place {
+    walk_from: Option<String>,
+    ledger_incarnation: Option<String>,
+}
+
+struct Moving<'a> {
+    next: &'a Pass,
+    bounds_the_look: bool,
+    watermark: Option<u64>,
+    ledger_went_back: bool,
+    entries_not_asked: i64,
+    counted: Counted,
+    listed: &'a [String],
+    agreed_for_good: &'a [String],
+}
+
+impl<'a> Moving<'a> {
+    fn to(next: &'a Pass) -> Self {
+        Self {
+            next,
+            bounds_the_look: false,
+            watermark: None,
+            ledger_went_back: false,
+            entries_not_asked: 0,
+            counted: Counted::default(),
+            listed: &[],
+            agreed_for_good: &[],
+        }
+    }
+}
+
 macro_rules! leased {
     () => {
-        "pass_id, phase, lease_id, walk_after, walk_until, walk_verified, \
-         walk_verified AND NOT ledger_went_back AS walked_whole, compare_after, compare_until, asks_failed"
+        "pass_id, phase, lease_id, entries_from, entries_until, entries_after, walked, entries_asked_after, \
+         looked_after, looked_until, asks_failed, ledger_went_back, \
+         moved_at <> coalesce(own_moved_at, started_at) AS moved_by_another_build"
+    };
+}
+
+macro_rules! shown_whole {
+    () => {
+        "pass.walked AND pass.entries_until <> pass.entries_from AND pass.entries_not_asked = 0 \
+         AND pass.moved_at = coalesce(pass.own_moved_at, pass.started_at)"
     };
 }
 
@@ -242,33 +272,62 @@ const START: &str = concat!(
 );
 
 const MOVE: &str = concat!(
-    "UPDATE top_up_ledger_pass SET leased_until = now() + make_interval(secs => $3), moved_at = now(), \
-     phase = $4, walk_after = $5, walk_until = $6, walk_verified = $7, compare_after = $8, \
-     compare_until = CASE WHEN $9 THEN (SELECT max(request_id) FROM top_up WHERE copied_status IS NULL) \
-         ELSE compare_until END, \
-     asks_failed = $10, \
-     ledger_went_back = ledger_went_back OR coalesce($11::text::numeric < ledger_watermark::numeric, false), \
-     ledger_watermark = coalesce($11::text, ledger_watermark), \
-     entries_walked = entries_walked + $12, entries_of_top_ups = entries_of_top_ups + $13, \
-     top_ups_read = top_ups_read + $14, matched = matched + $15, in_progress = in_progress + $16, \
-     refused = refused + $17, differing = differing + $18, not_compared = not_compared + $19 \
+    "WITH moved AS (UPDATE top_up_ledger_pass SET leased_until = now() + make_interval(secs => $3), \
+     moved_at = now(), own_moved_at = now(), phase = $4, asks_failed = $5, \
+     entries_from = $6, entries_until = $7, entries_after = $8, walked = $9, entries_asked_after = $10, \
+     looked_after = $11, \
+     looked_until = CASE WHEN $12 THEN greatest( \
+             (SELECT max(request_id) FROM top_up_ledger_to_compare), \
+             (SELECT max(request_id) FROM top_up_ledger_finding \
+                 WHERE cleared_at IS NULL AND kind <> 'ENTRY_WITHOUT_A_TOP_UP')) \
+         ELSE looked_until END, \
+     entries_not_asked = entries_not_asked + $13, \
+     ledger_went_back = ledger_went_back OR $14 \
+         OR coalesce($15::text::numeric < ledger_watermark::numeric, false), \
+     ledger_watermark = coalesce($15::text, ledger_watermark), \
+     entries_walked = entries_walked + $16, entries_of_top_ups = entries_of_top_ups + $17, \
+     top_ups_read = top_ups_read + $18, matched = matched + $19, in_progress = in_progress + $20, \
+     refused = refused + $21, differing = differing + $22, not_compared = not_compared + $23 \
      WHERE pass_id = $1 AND lease_id = $2 AND ended_at IS NULL RETURNING ",
-    leased!()
+    leased!(),
+    "), agreed_for_good AS (DELETE FROM top_up_ledger_to_compare \
+         WHERE request_id = ANY($24) AND EXISTS (SELECT 1 FROM moved)), \
+     listed AS (INSERT INTO top_up_ledger_to_compare (request_id) \
+         SELECT request_id FROM top_up \
+         WHERE request_id = ANY($25) AND copied_status IS NULL AND EXISTS (SELECT 1 FROM moved) \
+         ON CONFLICT (request_id) DO NOTHING) \
+     SELECT * FROM moved"
 );
 
-const END: &str = "UPDATE top_up_ledger_pass pass SET phase = 'ENDED', ended_at = now(), \
+const END: &str = concat!(
+    "UPDATE top_up_ledger_pass pass SET phase = 'ENDED', ended_at = now(), \
      lease_id = NULL, leased_by = NULL, leased_until = NULL, findings = seen.findings, \
-     result = CASE WHEN pass.ledger_went_back OR NOT pass.walk_verified OR pass.not_compared > 0 THEN 'INCOMPLETE' \
-         WHEN seen.findings > 0 THEN 'MISMATCH' ELSE 'PASS' END \
+     walk_verified = ",
+    shown_whole!(),
+    ", result = CASE WHEN pass.ledger_went_back OR pass.not_compared > 0 OR NOT (",
+    shown_whole!(),
+    ") THEN 'INCOMPLETE' WHEN seen.findings > 0 THEN 'MISMATCH' ELSE 'PASS' END \
      FROM (SELECT count(*) AS findings FROM top_up_ledger_finding \
-         WHERE last_pass_id = $1 AND kind <> 'NOT_COMPARED') seen \
+         WHERE last_pass_id = $1 AND kind <> 'NOT_COMPARED' AND cleared_at IS NULL) seen \
      WHERE pass.pass_id = $1 AND pass.lease_id = $2 AND pass.ended_at IS NULL \
-     RETURNING pass.pass_id, pass.result, pass.findings";
+     RETURNING pass.pass_id, pass.result, pass.findings"
+);
 
 const RELEASE: &str = "UPDATE top_up_ledger_pass SET lease_id = NULL, leased_by = NULL, leased_until = NULL \
      WHERE pass_id = $1 AND lease_id = $2 AND ended_at IS NULL";
 
-const WALK_WAITED_TOO_LONG: &str = "SELECT moved_at <= now() - make_interval(secs => $2) FROM top_up_ledger_pass WHERE pass_id = $1";
+const WAITED_TOO_LONG: &str = "SELECT moved_at <= now() - make_interval(secs => $2), \
+     (SELECT count(*) FROM top_up_ledger_finding \
+         WHERE kind = 'ENTRY_WITHOUT_A_TOP_UP' AND cleared_at IS NULL AND finding_id > $3) \
+     FROM top_up_ledger_pass WHERE pass_id = $1";
+
+const PLACE: &str = "SELECT walk_from, ledger_incarnation FROM top_up_ledger_place";
+
+const PLACE_MOVED: &str = "UPDATE top_up_ledger_place SET walk_from = $1, ledger_incarnation = $2, moved_at = now() \
+     WHERE walk_from IS NOT DISTINCT FROM $3";
+
+const PLACE_GIVEN_UP: &str = "UPDATE top_up_ledger_place SET walk_from = NULL, ledger_incarnation = NULL, moved_at = now() \
+     WHERE walk_from IS NOT NULL";
 
 const SEEN: &str = "INSERT INTO top_up_ledger_finding (request_id, kind, first_pass_id, last_pass_id, wallet_service, ledger) \
      SELECT found.request_id, found.kind, $1, $1, found.wallet_service, found.ledger \
@@ -294,10 +353,19 @@ const CLEAR_WHAT_A_JUDGED_TOP_UP_NO_LONGER_SHOWS: &str = "UPDATE top_up_ledger_f
      AND (request_id, kind) NOT IN (SELECT found.request_id, found.kind \
          FROM unnest($3::text[], $4::text[]) AS found (request_id, kind))";
 
-const CLEAR_ENTRIES_THE_WALK_NO_LONGER_SHOWS: &str = "UPDATE top_up_ledger_finding SET cleared_pass_id = $1, cleared_at = now() \
-     WHERE finding_id IN (SELECT finding_id FROM top_up_ledger_finding \
-         WHERE kind = 'ENTRY_WITHOUT_A_TOP_UP' AND cleared_at IS NULL AND last_pass_id < $1 \
-         ORDER BY last_pass_id, finding_id LIMIT $2)";
+const ENTRIES_ALONE: &str = "SELECT finding_id, request_id FROM top_up_ledger_finding \
+     WHERE kind = 'ENTRY_WITHOUT_A_TOP_UP' AND cleared_at IS NULL AND finding_id > $1 \
+     ORDER BY finding_id LIMIT $2";
+
+const STILL_ALONE: &str = "UPDATE top_up_ledger_finding finding SET \
+     passes_seen = finding.passes_seen + (finding.last_pass_id < $1)::int, \
+     last_pass_id = $1, last_seen_at = now(), wallet_service = told.wallet_service, \
+     ledger = told.ledger, ledger_walked_whole = told.ledger \
+     FROM unnest($2::bigint[], $3::text[], $4::text[]) AS told (finding_id, wallet_service, ledger) \
+     WHERE finding.finding_id = told.finding_id AND finding.cleared_at IS NULL";
+
+const CLEAR_ENTRIES_NO_LONGER_ALONE: &str = "UPDATE top_up_ledger_finding SET cleared_pass_id = $1, cleared_at = now() \
+     WHERE finding_id = ANY($2) AND cleared_at IS NULL";
 
 #[derive(Clone)]
 pub struct LedgerPass {
@@ -349,23 +417,25 @@ impl LedgerPass {
     async fn moved(
         &self,
         transaction: &mut Transaction<'static, Postgres>,
-        next: &Pass,
-        bounds_the_comparison: bool,
-        watermark: Option<u64>,
-        counted: Counted,
+        moving: &Moving<'_>,
     ) -> Result<Option<Pass>, sqlx::Error> {
+        let Moving { next, counted, .. } = moving;
         sqlx::query_as(MOVE)
             .bind(next.pass_id)
             .bind(next.lease_id)
             .bind(self.timing.leased_for.as_secs_f64())
             .bind(next.phase.name())
-            .bind(&next.walk_after)
-            .bind(&next.walk_until)
-            .bind(next.walk_verified)
-            .bind(&next.compare_after)
-            .bind(bounds_the_comparison)
             .bind(next.asks_failed)
-            .bind(watermark.map(|watermark| watermark.to_string()))
+            .bind(&next.entries_from)
+            .bind(&next.entries_until)
+            .bind(&next.entries_after)
+            .bind(next.walked)
+            .bind(next.entries_asked_after)
+            .bind(&next.looked_after)
+            .bind(moving.bounds_the_look)
+            .bind(moving.entries_not_asked)
+            .bind(moving.ledger_went_back)
+            .bind(moving.watermark.map(|watermark| watermark.to_string()))
             .bind(counted.entries_walked)
             .bind(counted.entries_of_top_ups)
             .bind(counted.top_ups_read)
@@ -374,6 +444,8 @@ impl LedgerPass {
             .bind(counted.refused)
             .bind(counted.differing)
             .bind(counted.not_compared)
+            .bind(moving.agreed_for_good)
+            .bind(moving.listed)
             .fetch_optional(&mut **transaction)
             .await
     }
@@ -407,34 +479,23 @@ impl LedgerPass {
 
     async fn commit(
         &self,
-        next: &Pass,
-        bounds_the_comparison: bool,
-        watermark: Option<u64>,
-        counted: Counted,
+        moving: &Moving<'_>,
         evidence: &Evidence,
         judged: &[String],
     ) -> Result<Stepped, sqlx::Error> {
         let mut transaction = self.pool.begin().await?;
-        let Some(moved) = self
-            .moved(
-                &mut transaction,
-                next,
-                bounds_the_comparison,
-                watermark,
-                counted,
-            )
-            .await?
-        else {
+        let Some(moved) = self.moved(&mut transaction, moving).await? else {
             return Ok(Stepped::Lost);
         };
-        let kept = Self::seen(&mut transaction, next.pass_id, evidence).await?;
+        let pass_id = moved.pass_id;
+        let kept = Self::seen(&mut transaction, pass_id, evidence).await?;
         if !judged.is_empty() {
             let (ids, kinds): (Vec<&str>, Vec<&str>) = evidence
                 .keys()
                 .map(|(request_id, finding)| (request_id.as_str(), finding.name()))
                 .unzip();
             sqlx::query(CLEAR_WHAT_A_JUDGED_TOP_UP_NO_LONGER_SHOWS)
-                .bind(next.pass_id)
+                .bind(pass_id)
                 .bind(judged)
                 .bind(ids)
                 .bind(kinds)
@@ -442,48 +503,70 @@ impl LedgerPass {
                 .await?;
         }
         transaction.commit().await?;
-        log(next.pass_id, &kept);
+        log(pass_id, &kept);
         Ok(Stepped::Moved(moved))
     }
 
     pub async fn step(&self, pass: &Pass) -> Result<Stepped, sqlx::Error> {
+        if pass.moved_by_another_build {
+            warn!(
+                pass_id = pass.pass_id,
+                "A build that does not keep the list of the top-ups moved this pass, so the pass ends INCOMPLETE"
+            );
+            return self.end(pass).await;
+        }
         let size = (TOP_UPS_ASKED_AT_ONCE >> pass.asks_failed).max(1);
-        match pass.phase {
-            Phase::Walking => self.walk_a_page(pass).await,
-            Phase::Comparing => {
-                let first = match pass.compare_until.as_deref() {
-                    Some(until) => {
-                        read_after(&self.pool, pass.compare_after.as_deref(), until, size).await?
-                    }
-                    None => Vec::new(),
+        match (pass.phase, pass.entries_asked_after) {
+            (Phase::Walking, None) => self.walk(pass).await,
+            (Phase::Walking, Some(after)) => self.ask_about_the_entries_alone(pass, after).await,
+            (Phase::Comparing, _) => {
+                let Some(until) = pass.looked_until.as_deref() else {
+                    return self.next_phase(pass).await;
                 };
-                self.compare(pass, first).await
+                let due = read_due(&self.pool, pass.looked_after.as_deref(), until, size).await?;
+                let Some((last, _)) = due.last() else {
+                    return self.next_phase(pass).await;
+                };
+                let last = last.clone();
+                let own = due
+                    .into_iter()
+                    .filter_map(|(id, look)| Some((id, look?)))
+                    .collect();
+                self.compare(pass, own, last).await
             }
-            Phase::LookingAgain => {
-                let left = read_left(
-                    &self.pool,
-                    pass.pass_id,
-                    pass.compare_after.as_deref(),
-                    size,
-                )
-                .await?;
-                self.compare(pass, left).await
+            (Phase::LookingAgain, _) => {
+                let left =
+                    read_left(&self.pool, pass.pass_id, pass.looked_after.as_deref(), size).await?;
+                let Some((last, _)) = left.last() else {
+                    return self.next_phase(pass).await;
+                };
+                let last = last.clone();
+                self.compare(pass, left, last).await
             }
         }
     }
 
-    async fn walk_a_page(&self, pass: &Pass) -> Result<Stepped, sqlx::Error> {
-        let page = match self
-            .ledger
-            .entries_after(
-                pass.walk_after.as_deref(),
-                pass.walk_until.as_deref(),
-                ENTRIES_WALKED_AT_ONCE,
-            )
-            .await
-        {
+    async fn walk(&self, pass: &Pass) -> Result<Stepped, sqlx::Error> {
+        let place: Place = sqlx::query_as(PLACE).fetch_one(&self.pool).await?;
+        let Some(from) = pass.entries_from.as_deref().or(place.walk_from.as_deref()) else {
+            return self.find_a_place(pass, &place).await;
+        };
+        let asked = Walk {
+            after: Some(pass.entries_after.as_deref().unwrap_or(from)),
+            until: pass.entries_until.as_deref(),
+            size: ENTRIES_WALKED_AT_ONCE,
+        };
+        let page = match self.ledger.new_entries(&asked).await {
+            Ok(page)
+                if place.walk_from.is_some() && page.incarnation != place.ledger_incarnation =>
+            {
+                return self.gives_its_place_up(pass, &place).await;
+            }
             Ok(page) => page,
-            Err(why) => return self.walk_stopped(pass, why.to_string()).await,
+            Err(NotWalked::WentBack) => return self.gives_its_place_up(pass, &place).await,
+            Err(NotWalked::NotAnswered(why)) => {
+                return self.stops_asking(pass, why.to_string()).await;
+            }
         };
         let mut shown: BTreeMap<&str, Vec<&Entry>> = BTreeMap::new();
         for entry in &page.entries {
@@ -491,6 +574,9 @@ impl LedgerPass {
                 .entry(entry.request_id.as_str())
                 .or_default()
                 .push(entry);
+        }
+        for entries in shown.values_mut() {
+            entries.sort_by(|one, other| one.key.cmp(&other.key));
         }
         let ids: Vec<String> = shown.keys().map(|id| (*id).to_owned()).collect();
         let own = own_among(&self.pool, &ids).await?;
@@ -504,31 +590,136 @@ impl LedgerPass {
                 )
             })
             .collect();
-        let ends = page.next.is_none();
-        let next = Pass {
-            walk_until: page.until.clone(),
-            walk_after: page.next.clone().or_else(|| pass.walk_after.clone()),
-            walk_verified: ends,
-            phase: if ends {
-                Phase::Comparing
-            } else {
-                Phase::Walking
-            },
-            ..pass.clone()
-        };
         let counted = Counted {
             entries_walked: i64::try_from(page.read).unwrap_or(i64::MAX),
             entries_of_top_ups: i64::try_from(page.entries.len()).unwrap_or(i64::MAX),
             ..Counted::default()
         };
-        self.commit(&next, ends, Some(page.watermark), counted, &evidence, &[])
-            .await
+        let listed: Vec<String> = own.into_iter().collect();
+        let mut transaction = self.pool.begin().await?;
+        let reached = match page.next {
+            Some(_) => false,
+            None => {
+                let moved = sqlx::query(PLACE_MOVED)
+                    .bind(&page.until)
+                    .bind(&page.incarnation)
+                    .bind(from)
+                    .execute(&mut *transaction)
+                    .await?;
+                moved.rows_affected() == 1
+            }
+        };
+        let ends = page.next.is_none();
+        let next = Pass {
+            entries_from: Some(from.to_owned()),
+            entries_until: Some(page.until),
+            entries_after: page.next.or_else(|| pass.entries_after.clone()),
+            walked: reached,
+            entries_asked_after: ends.then_some(0),
+            ..pass.clone()
+        };
+        let moving = Moving {
+            watermark: Some(page.watermark),
+            counted,
+            listed: &listed,
+            ..Moving::to(&next)
+        };
+        let Some(moved) = self.moved(&mut transaction, &moving).await? else {
+            return Ok(Stepped::Lost);
+        };
+        let kept = Self::seen(&mut transaction, next.pass_id, &evidence).await?;
+        transaction.commit().await?;
+        log(next.pass_id, &kept);
+        if ends && !reached {
+            warn!(
+                pass_id = next.pass_id,
+                from,
+                "The place of the walk over the new entries is no longer where this pass read it, so the pass keeps its own range and ends INCOMPLETE"
+            );
+        }
+        Ok(Stepped::Moved(moved))
     }
 
-    async fn walk_stopped(&self, pass: &Pass, why: String) -> Result<Stepped, sqlx::Error> {
-        let too_long: bool = sqlx::query_scalar(WALK_WAITED_TOO_LONG)
+    async fn find_a_place(&self, pass: &Pass, place: &Place) -> Result<Stepped, sqlx::Error> {
+        let bound = Walk {
+            after: None,
+            until: None,
+            size: 1,
+        };
+        let told = match self.ledger.new_entries(&bound).await {
+            Ok(told) => told,
+            Err(NotWalked::WentBack) => return self.gives_its_place_up(pass, place).await,
+            Err(NotWalked::NotAnswered(why)) => {
+                return self.stops_asking(pass, why.to_string()).await;
+            }
+        };
+        let mut transaction = self.pool.begin().await?;
+        sqlx::query(PLACE_MOVED)
+            .bind(&told.until)
+            .bind(&told.incarnation)
+            .bind(None::<&str>)
+            .execute(&mut *transaction)
+            .await?;
+        let moving = Moving {
+            watermark: Some(told.watermark),
+            ..Moving::to(pass)
+        };
+        let Some(moved) = self.moved(&mut transaction, &moving).await? else {
+            return Ok(Stepped::Lost);
+        };
+        transaction.commit().await?;
+        info!(
+            pass_id = pass.pass_id,
+            from = %told.until,
+            "The walk over the new entries of the ledger has no place and starts at the bound the ledger told"
+        );
+        Ok(Stepped::Moved(moved))
+    }
+
+    async fn gives_its_place_up(&self, pass: &Pass, place: &Place) -> Result<Stepped, sqlx::Error> {
+        let without_a_range = Pass {
+            entries_from: None,
+            entries_until: None,
+            entries_after: None,
+            walked: false,
+            ..pass.clone()
+        };
+        if place.walk_from.is_none() && pass.ledger_went_back {
+            warn!(
+                pass_id = pass.pass_id,
+                "The ledger refuses a walk without a place too, so this pass walks no new entry and ends INCOMPLETE"
+            );
+            let next = Pass {
+                entries_asked_after: Some(0),
+                ..without_a_range
+            };
+            return self.commit(&Moving::to(&next), &Evidence::new(), &[]).await;
+        }
+        let mut transaction = self.pool.begin().await?;
+        sqlx::query(PLACE_GIVEN_UP)
+            .execute(&mut *transaction)
+            .await?;
+        let moving = Moving {
+            ledger_went_back: true,
+            ..Moving::to(&without_a_range)
+        };
+        let Some(moved) = self.moved(&mut transaction, &moving).await? else {
+            return Ok(Stepped::Lost);
+        };
+        transaction.commit().await?;
+        error!(
+            pass_id = pass.pass_id,
+            place = place.walk_from.as_deref(),
+            "The ledger is behind the place of the walk or is another ledger, so the place is given up and the pass ends INCOMPLETE"
+        );
+        Ok(Stepped::Moved(moved))
+    }
+
+    async fn stops_asking(&self, pass: &Pass, why: String) -> Result<Stepped, sqlx::Error> {
+        let (too_long, not_asked): (bool, i64) = sqlx::query_as(WAITED_TOO_LONG)
             .bind(pass.pass_id)
             .bind(self.timing.walk_waits_at_most.as_secs_f64())
+            .bind(pass.entries_asked_after.unwrap_or(0))
             .fetch_one(&self.pool)
             .await?;
         if !too_long {
@@ -537,24 +728,108 @@ impl LedgerPass {
         warn!(
             pass_id = pass.pass_id,
             why,
-            "The walk over the entries of the ledger did not move for too long, so the pass goes on to its own top-ups and ends INCOMPLETE"
+            not_asked,
+            "The ledger did not answer about its entries for too long, so the pass goes on to its own top-ups and ends INCOMPLETE"
         );
         let next = Pass {
             phase: Phase::Comparing,
             ..pass.clone()
         };
-        self.commit(&next, true, None, Counted::default(), &Evidence::new(), &[])
-            .await
+        let moving = Moving {
+            bounds_the_look: true,
+            entries_not_asked: not_asked,
+            ..Moving::to(&next)
+        };
+        self.commit(&moving, &Evidence::new(), &[]).await
+    }
+
+    async fn ask_about_the_entries_alone(
+        &self,
+        pass: &Pass,
+        after: i64,
+    ) -> Result<Stepped, sqlx::Error> {
+        let open: Vec<(i64, String)> = sqlx::query_as(ENTRIES_ALONE)
+            .bind(after)
+            .bind(i64::try_from(TOP_UPS_ASKED_AT_ONCE).unwrap_or(i64::MAX))
+            .fetch_all(&self.pool)
+            .await?;
+        let Some((last, _)) = open.last() else {
+            let next = Pass {
+                phase: Phase::Comparing,
+                ..pass.clone()
+            };
+            let moving = Moving {
+                bounds_the_look: true,
+                ..Moving::to(&next)
+            };
+            return self.commit(&moving, &Evidence::new(), &[]).await;
+        };
+        let ids: Vec<String> = open.iter().map(|(_, id)| id.clone()).collect();
+        let told = match self.ledger.entries_named(&ids).await {
+            Ok(told) => told,
+            Err(why) => return self.stops_asking(pass, why.to_string()).await,
+        };
+        let own = own_among(&self.pool, &ids).await?;
+        let (mut still, mut wallet_service, mut ledger) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut no_longer, mut listed) = (Vec::new(), Vec::new());
+        for ((finding_id, id), entries) in open.iter().zip(&told.top_ups) {
+            if own.contains(id) {
+                no_longer.push(*finding_id);
+                listed.push(id.clone());
+            } else if entries.is_empty() {
+                no_longer.push(*finding_id);
+            } else {
+                let mut entries: Vec<&Entry> = entries.iter().collect();
+                entries.sort_by(|one, other| one.key.cmp(&other.key));
+                let found = Found::entries_without_a_top_up(&entries);
+                still.push(*finding_id);
+                wallet_service.push(found.wallet_service);
+                ledger.push(found.ledger);
+            }
+        }
+        let next = Pass {
+            entries_asked_after: Some(*last),
+            ..pass.clone()
+        };
+        let moving = Moving {
+            watermark: Some(told.watermark),
+            listed: &listed,
+            ..Moving::to(&next)
+        };
+        let mut transaction = self.pool.begin().await?;
+        let Some(moved) = self.moved(&mut transaction, &moving).await? else {
+            return Ok(Stepped::Lost);
+        };
+        sqlx::query(STILL_ALONE)
+            .bind(pass.pass_id)
+            .bind(still)
+            .bind(wallet_service)
+            .bind(ledger)
+            .execute(&mut *transaction)
+            .await?;
+        sqlx::query(CLEAR_ENTRIES_NO_LONGER_ALONE)
+            .bind(pass.pass_id)
+            .bind(no_longer)
+            .execute(&mut *transaction)
+            .await?;
+        transaction.commit().await?;
+        Ok(Stepped::Moved(moved))
     }
 
     async fn compare(
         &self,
         pass: &Pass,
         first: Vec<(String, Look)>,
+        last: String,
     ) -> Result<Stepped, sqlx::Error> {
-        let Some((last, _)) = first.last() else {
-            return self.next_phase(pass).await;
+        let read = Pass {
+            looked_after: Some(last),
+            asks_failed: 0,
+            ..pass.clone()
         };
+        if first.is_empty() {
+            return self.commit(&Moving::to(&read), &Evidence::new(), &[]).await;
+        }
         let ids: Vec<String> = first.iter().map(|(id, _)| id.clone()).collect();
         let answers = match self.ledger.records(&ids).await {
             Ok(answers) => answers,
@@ -563,6 +838,7 @@ impl LedgerPass {
         let second = read_these(&self.pool, &ids).await?;
         let (mut counted, mut evidence, mut judged) =
             (Counted::default(), Evidence::new(), Vec::new());
+        let (mut listed, mut agreed_for_good) = (Vec::new(), Vec::new());
         for (id, look) in &first {
             let Some(kept) = answers.top_ups.get(id) else {
                 let why = format!("money-service left out the top-up {id}");
@@ -572,14 +848,23 @@ impl LedgerPass {
             counted.judged(&verdict);
             match verdict {
                 Verdict::Deferred => {
+                    listed.push(id.clone());
                     evidence.insert(
                         (id.clone(), Finding::NotCompared),
                         Found::moved_between_the_two_looks(),
                     );
                 }
-                Verdict::Agrees(_) => judged.push(id.clone()),
+                Verdict::Agrees(_) => {
+                    judged.push(id.clone());
+                    if look.moves_no_more() {
+                        agreed_for_good.push(id.clone());
+                    } else {
+                        listed.push(id.clone());
+                    }
+                }
                 Verdict::Differs(found) => {
                     judged.push(id.clone());
+                    listed.push(id.clone());
                     evidence.insert((id.clone(), found.finding), found);
                 }
             }
@@ -594,20 +879,14 @@ impl LedgerPass {
                 ..counted
             },
         };
-        let next = Pass {
-            compare_after: Some(last.clone()),
-            asks_failed: 0,
-            ..pass.clone()
-        };
-        self.commit(
-            &next,
-            false,
-            Some(answers.watermark),
+        let moving = Moving {
+            watermark: Some(answers.watermark),
             counted,
-            &evidence,
-            &judged,
-        )
-        .await
+            listed: &listed,
+            agreed_for_good: &agreed_for_good,
+            ..Moving::to(&read)
+        };
+        self.commit(&moving, &evidence, &judged).await
     }
 
     async fn ask_failed(
@@ -622,9 +901,7 @@ impl LedgerPass {
                 asks_failed: pass.asks_failed + 1,
                 ..pass.clone()
             };
-            return self
-                .commit(&next, false, None, Counted::default(), &none, &[])
-                .await;
+            return self.commit(&Moving::to(&next), &none, &[]).await;
         };
         let unknown = Uuid::new_v4().to_string();
         let alive = match self.ledger.records(std::slice::from_ref(&unknown)).await {
@@ -642,15 +919,10 @@ impl LedgerPass {
                     asks_failed: ASKS_FAILED_AND_THE_LEDGER_IS_SILENT,
                     ..pass.clone()
                 };
-                return Ok(
-                    match self
-                        .commit(&silent, false, None, Counted::default(), &none, &[])
-                        .await?
-                    {
-                        Stepped::Moved(_) => Stepped::Waits(why),
-                        other => other,
-                    },
-                );
+                return Ok(match self.commit(&Moving::to(&silent), &none, &[]).await? {
+                    Stepped::Moved(_) => Stepped::Waits(why),
+                    other => other,
+                });
             }
         };
         let counted = match pass.phase {
@@ -666,11 +938,16 @@ impl LedgerPass {
             Found::not_answered_for(&why),
         )]);
         let next = Pass {
-            compare_after: Some(alone.clone()),
+            looked_after: Some(alone.clone()),
             ..pass.clone()
         };
-        self.commit(&next, false, Some(alive), counted, &evidence, &[])
-            .await
+        let moving = Moving {
+            watermark: Some(alive),
+            counted,
+            listed: ids,
+            ..Moving::to(&next)
+        };
+        self.commit(&moving, &evidence, &[]).await
     }
 
     async fn next_phase(&self, pass: &Pass) -> Result<Stepped, sqlx::Error> {
@@ -679,50 +956,22 @@ impl LedgerPass {
         }
         let next = Pass {
             phase: Phase::LookingAgain,
-            compare_after: None,
+            looked_after: None,
             asks_failed: 0,
             ..pass.clone()
         };
-        self.commit(
-            &next,
-            false,
-            None,
-            Counted::default(),
-            &Evidence::new(),
-            &[],
-        )
-        .await
+        self.commit(&Moving::to(&next), &Evidence::new(), &[]).await
     }
 
     async fn end(&self, pass: &Pass) -> Result<Stepped, sqlx::Error> {
-        let mut transaction = self.pool.begin().await?;
-        let Some(held) = self
-            .moved(&mut transaction, pass, false, None, Counted::default())
-            .await?
-        else {
-            return Ok(Stepped::Lost);
-        };
-        if held.walked_whole {
-            let cleared = sqlx::query(CLEAR_ENTRIES_THE_WALK_NO_LONGER_SHOWS)
-                .bind(pass.pass_id)
-                .bind(FINDINGS_CLEARED_AT_ONCE)
-                .execute(&mut *transaction)
-                .await?
-                .rows_affected();
-            if i64::try_from(cleared).unwrap_or(i64::MAX) >= FINDINGS_CLEARED_AT_ONCE {
-                transaction.commit().await?;
-                return Ok(Stepped::Moved(held));
-            }
-        }
         let ended: Option<Ended> = sqlx::query_as(END)
             .bind(pass.pass_id)
             .bind(pass.lease_id)
-            .fetch_optional(&mut *transaction)
+            .fetch_optional(&self.pool)
             .await?;
         let Some(ended) = ended else {
             return Ok(Stepped::Lost);
         };
-        transaction.commit().await?;
         info!(
             pass_id = ended.pass_id,
             result = %ended.result,
@@ -843,6 +1092,30 @@ mod tests {
     #[test]
     fn the_lease_of_a_pass_is_four_times_its_longest_step() {
         assert_eq!(LONGEST_STEP, Duration::from_secs(69));
+        let (reads_before_the_writes, writes) = (2, 3);
+        for statements_of_a_step in [
+            [PLACE, "own_among", "", PLACE_MOVED, MOVE, SEEN],
+            [
+                ENTRIES_ALONE,
+                "own_among",
+                "",
+                MOVE,
+                STILL_ALONE,
+                CLEAR_ENTRIES_NO_LONGER_ALONE,
+            ],
+            [
+                "read_due",
+                "read_these",
+                "",
+                MOVE,
+                SEEN,
+                CLEAR_WHAT_A_JUDGED_TOP_UP_NO_LONGER_SHOWS,
+            ],
+        ] {
+            let mut halves = statements_of_a_step.split(|statement| statement.is_empty());
+            assert_eq!(halves.next().unwrap().len(), reads_before_the_writes);
+            assert_eq!(halves.next().unwrap().len(), writes);
+        }
         assert!(PASS_LEASED_FOR >= 4 * LONGEST_STEP);
         assert_eq!((TOP_UPS_ASKED_AT_ONCE >> 7).max(1), 1);
         assert_eq!(ASKS_FAILED_AND_THE_LEDGER_IS_SILENT, 8);

@@ -143,18 +143,20 @@ impl Row {
     }
 }
 
+pub const OPEN: &str = "WITH opened AS (INSERT INTO top_up (request_id, membership_id, amount) VALUES ($1, $2, $3) \
+     ON CONFLICT (request_id) DO NOTHING RETURNING request_id) \
+     INSERT INTO top_up_ledger_to_compare (request_id) SELECT request_id FROM opened";
+
 pub async fn opened(
     transaction: &mut PgTransaction<'_>,
     order: &TopUpOrder,
 ) -> Result<bool, sqlx::Error> {
-    let opened = sqlx::query(
-        "INSERT INTO top_up (request_id, membership_id, amount) VALUES ($1, $2, $3) ON CONFLICT (request_id) DO NOTHING",
-    )
-    .bind(&order.request_id)
-    .bind(&order.member)
-    .bind(order.amount)
-    .execute(&mut **transaction)
-    .await?;
+    let opened = sqlx::query(OPEN)
+        .bind(&order.request_id)
+        .bind(&order.member)
+        .bind(order.amount)
+        .execute(&mut **transaction)
+        .await?;
     Ok(opened.rows_affected() == 1)
 }
 

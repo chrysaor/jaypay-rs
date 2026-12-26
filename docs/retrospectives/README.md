@@ -91,5 +91,6 @@ One file for each bug that was worth learning from, in the format of [the Java v
 | 2026-12-25 | [A merge left its conflict markers in a document](2026-12-25-a-merge-left-its-conflict-markers.md) | [#970](https://github.com/chrysaor/jaypay-rs/pull/970) |
 | 2026-12-25 | [One list of exceptions judged two versions of an image](2026-12-25-one-list-of-exceptions-judged-two-versions-of-an-image.md) | [#855](https://github.com/chrysaor/jaypay-rs/issues/855) |
 | 2026-12-26 | [A top-up could charge after losing its request id](2026-12-26-a-top-up-charged-after-losing-its-request-id.md) | [#706](https://github.com/chrysaor/jaypay-rs/issues/706) |
+| 2026-12-26 | [An entry with an empty owner could stop the pass over the top-ups](2026-12-26-an-entry-with-an-empty-owner-stopped-the-pass-over-the-top-ups.md) | [#899](https://github.com/chrysaor/jaypay-rs/issues/899) |
 | 2026-12-26 | [A lock timeout ended a receivable approval](2026-12-26-a-lock-timeout-ended-a-receivable-approval.md) | [#1030](https://github.com/chrysaor/jaypay-rs/pull/1030) |
 | 2026-12-26 | [The reconciliation of the bank statements stayed stopped after a panic](2026-12-26-the-reconciliation-of-the-bank-statements-stayed-stopped-after-a-panic.md) | [#1038](https://github.com/chrysaor/jaypay-rs/issues/1038) |
