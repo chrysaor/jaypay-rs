@@ -24,10 +24,10 @@ pub(crate) const DEBIT_SUFFIX: &str = "-decrease";
 const PAYOUT_PREFIX: &str = "payout:";
 const DEBIT_OF_A_PAYMENT_PREFIX: &str = "payment-";
 const DEBIT_OF_A_PAYMENT_SUFFIX: &str = "-decrease";
-const CONFIRMED_PREFIX: &str = "confirmed:";
-const NOT_PAID_PREFIX: &str = "not-paid:";
+pub(crate) const CONFIRMED_PREFIX: &str = "confirmed:";
+pub(crate) const NOT_PAID_PREFIX: &str = "not-paid:";
 const PAID_AGAIN_BY: &str = ":again:";
-const RECOVERED_PREFIX: &str = "recovered:";
+pub(crate) const RECOVERED_PREFIX: &str = "recovered:";
 const RETURNED_PREFIX: &str = "returned:";
 const REFUND_PREFIX: &str = "refund:";
 

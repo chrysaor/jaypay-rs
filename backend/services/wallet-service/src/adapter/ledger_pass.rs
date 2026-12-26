@@ -3,10 +3,11 @@ use std::{collections::BTreeMap, time::Duration};
 use jaypay_common::{
     database::{POOL_WAIT, STATEMENT},
     http_client::REQUEST_TIMEOUT,
+    jobs::{Begun, Definition, Every, Job, Standing},
     metrics::{Gauge, Metrics},
 };
 use outlast::saga::Saga;
-use sqlx::{FromRow, PgPool, Postgres, Transaction};
+use sqlx::{FromRow, PgConnection, PgPool, Postgres, Transaction};
 use tokio::time::sleep;
 use tracing::{error, info, warn};
 use uuid::Uuid;
@@ -30,6 +31,7 @@ pub const CHECKED_HELP: &str = "Unix time at which the newest pass over the top-
 pub const RUNNING_TOO_LONG: &str = "jaypay_wallet_top_ups_running_too_long";
 pub const RUNNING_TOO_LONG_HELP: &str = "Top-ups whose saga has not ended after the longest wait a saga plans for and the time between two passes";
 
+pub const JOB: &str = "check-top-ups-against-the-ledger";
 pub const START_A_PASS_EVERY: Duration = Duration::from_secs(60 * 60);
 pub const LOOK_FOR_THE_PASS_EVERY: Duration = Duration::from_secs(60);
 pub const PASS_LEASED_FOR: Duration = Duration::from_secs(5 * 60);
@@ -106,6 +108,7 @@ pub struct Pass {
     ledger_went_back: bool,
     moved_by_another_build: bool,
     lap_id: Option<i64>,
+    stop_asked: bool,
 }
 
 impl Pass {
@@ -260,7 +263,8 @@ macro_rules! leased {
     () => {
         "pass_id, phase, lease_id, entries_from, entries_until, entries_after, walked, entries_asked_after, \
          looked_after, looked_until, asks_failed, ledger_went_back, \
-         moved_at <> coalesce(own_moved_at, started_at) AS moved_by_another_build, lap_id"
+         moved_at <> coalesce(own_moved_at, started_at) AS moved_by_another_build, lap_id, \
+         stop_asked_by_change IS NOT NULL AS stop_asked"
     };
 }
 
@@ -282,14 +286,18 @@ const LEASE: &str = concat!(
     leased!()
 );
 
-const START: &str = concat!(
-    "INSERT INTO top_up_ledger_pass (lease_id, leased_by, leased_until, ledger_watermark) \
-     SELECT $1, $2, now() + make_interval(secs => $3), \
-     (SELECT ledger_watermark FROM top_up_ledger_pass ORDER BY pass_id DESC LIMIT 1) \
-     WHERE NOT EXISTS (SELECT 1 FROM top_up_ledger_pass WHERE started_at > now() - make_interval(secs => $4)) \
-     ON CONFLICT DO NOTHING RETURNING ",
-    leased!()
-);
+const STANDING: &str = "SELECT EXISTS (SELECT 1 FROM top_up_ledger_pass WHERE ended_at IS NULL) AS open, \
+     (SELECT started_at FROM top_up_ledger_pass ORDER BY pass_id DESC LIMIT 1) AS started_last";
+
+const START: &str = "INSERT INTO top_up_ledger_pass (started_at, moved_at, started_by, asked_by_change, ledger_watermark) \
+     SELECT $1, $1, $2, $3, (SELECT ledger_watermark FROM top_up_ledger_pass ORDER BY pass_id DESC LIMIT 1) \
+     ON CONFLICT DO NOTHING";
+
+const ASK_TO_STOP: &str = "UPDATE top_up_ledger_pass SET stop_asked_by_change = $1 \
+     WHERE ended_at IS NULL AND stop_asked_by_change IS NULL";
+
+const STOP_ASKED: &str =
+    "SELECT stop_asked_by_change IS NOT NULL FROM top_up_ledger_pass WHERE pass_id = $1";
 
 const MOVE: &str = concat!(
     "WITH moved AS (UPDATE top_up_ledger_pass SET leased_until = now() + make_interval(secs => $3), \
@@ -328,9 +336,10 @@ const MOVE: &str = concat!(
 const END: &str = concat!(
     "UPDATE top_up_ledger_pass pass SET phase = 'ENDED', ended_at = now(), \
      lease_id = NULL, leased_by = NULL, leased_until = NULL, findings = seen.findings, \
-     walk_verified = ",
+     walk_verified = pass.stop_asked_by_change IS NULL AND ",
     shown_whole!(),
-    ", result = CASE WHEN pass.ledger_went_back OR pass.not_compared > 0 OR NOT (",
+    ", result = CASE WHEN pass.stop_asked_by_change IS NOT NULL OR pass.ledger_went_back \
+         OR pass.not_compared > 0 OR NOT (",
     shown_whole!(),
     ") THEN 'INCOMPLETE' WHEN seen.findings > 0 THEN 'MISMATCH' ELSE 'PASS' END \
      FROM (SELECT count(*) AS findings FROM top_up_ledger_finding \
@@ -415,21 +424,10 @@ impl LedgerPass {
     }
 
     pub async fn leased(&self) -> Result<Option<Pass>, sqlx::Error> {
-        let lease = Uuid::new_v4();
-        let open: Option<Pass> = sqlx::query_as(LEASE)
-            .bind(lease)
+        sqlx::query_as(LEASE)
+            .bind(Uuid::new_v4())
             .bind(&self.instance)
             .bind(self.timing.leased_for.as_secs_f64())
-            .fetch_optional(&self.pool)
-            .await?;
-        if open.is_some() {
-            return Ok(open);
-        }
-        sqlx::query_as(START)
-            .bind(lease)
-            .bind(&self.instance)
-            .bind(self.timing.leased_for.as_secs_f64())
-            .bind(self.timing.start_every.as_secs_f64())
             .fetch_optional(&self.pool)
             .await
     }
@@ -549,6 +547,13 @@ impl LedgerPass {
     }
 
     pub async fn step(&self, pass: &Pass) -> Result<Stepped, sqlx::Error> {
+        if pass.stop_asked {
+            info!(
+                pass_id = pass.pass_id,
+                "A pause of the check asked this pass to stop, so the pass ends INCOMPLETE and the next one reads what it left"
+            );
+            return self.end(pass).await;
+        }
         if pass.moved_by_another_build {
             warn!(
                 pass_id = pass.pass_id,
@@ -963,6 +968,13 @@ impl LedgerPass {
             };
             return self.commit(&Moving::to(&next), &none, &[]).await;
         };
+        let stop_asked: bool = sqlx::query_scalar(STOP_ASKED)
+            .bind(pass.pass_id)
+            .fetch_one(&self.pool)
+            .await?;
+        if stop_asked {
+            return self.end(pass).await;
+        }
         let unknown = Uuid::new_v4().to_string();
         let alive = match self.ledger.records(std::slice::from_ref(&unknown)).await {
             Ok(answer)
@@ -1083,17 +1095,52 @@ impl LedgerPass {
             }
         }
     }
+}
 
-    pub async fn turn_every(self, every: Duration, gauges: PassGauges) {
-        loop {
-            if let Err(failure) = gauges.read(&self.pool).await {
-                warn!(error = %failure, "Could not read the passes over the top-ups and the ledger");
-            }
-            if let Err(failure) = self.turn().await {
-                warn!(error = %failure, "Could not go on with the pass over the top-ups and the ledger");
-            }
-            sleep(every).await;
+impl Job for LedgerPass {
+    fn definition(&self) -> Definition {
+        Definition {
+            name: JOB,
+            schedule: Every {
+                period: self.timing.start_every,
+                offset: Duration::ZERO,
+            },
         }
+    }
+
+    async fn standing(&self, holding_the_job: &mut PgConnection) -> Result<Standing, sqlx::Error> {
+        let (open, started_last) = sqlx::query_as(STANDING).fetch_one(holding_the_job).await?;
+        Ok(Standing { open, started_last })
+    }
+
+    async fn begin(
+        &self,
+        holding_the_job: &mut PgConnection,
+        begun: Begun,
+    ) -> Result<bool, sqlx::Error> {
+        let started = sqlx::query(START)
+            .bind(begun.at)
+            .bind(begun.by.name())
+            .bind(begun.by.change())
+            .execute(holding_the_job)
+            .await?;
+        Ok(started.rows_affected() == 1)
+    }
+
+    async fn ask_to_stop(
+        &self,
+        holding_the_job: &mut PgConnection,
+        change: i64,
+    ) -> Result<(), sqlx::Error> {
+        sqlx::query(ASK_TO_STOP)
+            .bind(change)
+            .execute(holding_the_job)
+            .await?;
+        Ok(())
+    }
+
+    async fn turn(&self) -> Result<(), sqlx::Error> {
+        LedgerPass::turn(self).await.map(|_| ())
     }
 }
 
@@ -1135,6 +1182,15 @@ impl PassGauges {
         self.checked.set(checked);
         self.running_too_long.set(running_too_long);
         Ok(())
+    }
+
+    pub async fn read_every(self, pool: PgPool, every: Duration) {
+        loop {
+            if let Err(failure) = self.read(&pool).await {
+                warn!(error = %failure, "Could not read the passes over the top-ups and the ledger");
+            }
+            sleep(every).await;
+        }
     }
 }
 

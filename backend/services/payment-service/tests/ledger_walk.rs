@@ -11,7 +11,7 @@ use std::{
 use jaypay_common::metrics::Metrics;
 use payment_service::{
     adapter::ledger_pass::{
-        LedgerPass, Pass, PassGauges, PassTiming, Phase, Stepped, WALK_HELD_BACK, WENT_BACK,
+        Pass, PassGauges, PassTiming, Phase, Stepped, WALK_HELD_BACK, WENT_BACK,
     },
     domain::debit_request_id,
 };
@@ -22,7 +22,7 @@ use support::{
     Postgres,
     beside::{PRICE, Terms},
     faults::went_back,
-    passes::{AT_ONCE, ENDS_WITHIN, FEE, Stack, count, counts, gauge, moved, named, range},
+    passes::{ENDS_WITHIN, FEE, Stack, Worker, count, counts, gauge, moved, named, range},
     request_id,
 };
 use tokio::{
@@ -286,20 +286,14 @@ impl<'a> Gauges<'a> {
     }
 }
 
-fn every_hour(stack: &Stack) -> LedgerPass {
-    stack.timed(
-        "a",
-        PassTiming {
-            start_every: Duration::from_secs(3_600),
-            ..AT_ONCE
-        },
-    )
+async fn every_hour(stack: &Stack) -> Worker {
+    stack.timed("a", stack.hourly().await)
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_walk_that_a_transaction_holds_back_leaves_no_whole_pass_and_passes_nothing_over() {
     let stack = Stack::start().await;
-    let hourly = every_hour(&stack);
+    let hourly = every_hour(&stack).await;
     let gauges = Gauges::of(&stack);
     assert_eq!(gauges.now(WALK_HELD_BACK).await, 0);
     let missing = stack.one("PAID").await;
@@ -362,7 +356,7 @@ async fn a_transaction_that_is_open_for_one_pass_only_and_a_quiet_ledger_leave_i
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_time_a_walk_is_held_back_goes_on_over_a_stopped_walk_and_ends_with_its_place() {
     let stack = Stack::start().await;
-    let hourly = every_hour(&stack);
+    let hourly = every_hour(&stack).await;
     let gauges = Gauges::of(&stack);
     let faults = &stack.beside.faults;
     let mut open = stack.a_transaction_that_stays_open().await;
@@ -1007,8 +1001,8 @@ async fn entries_without_a_transaction_id_are_noted_in_the_pass_and_do_not_hold_
 
 async fn writes_nothing_once_its_lease_was_taken(
     stack: &Stack,
-    first: &LedgerPass,
-    second: &LedgerPass,
+    first: &Worker,
+    second: &Worker,
     held: Pass,
 ) -> Pass {
     let answered = &stack.beside.faults.page_answered;
@@ -1040,7 +1034,7 @@ async fn no_step_of_the_walk_is_written_by_an_instance_whose_lease_was_taken() {
     stack.posts("order-78", &stack.terms).await;
     stack.every_entry_is_behind_the_bound().await;
     let faults = &stack.beside.faults;
-    let lost = async |by: &LedgerPass, to: &LedgerPass, held: Pass| {
+    let lost = async |by: &Worker, to: &Worker, held: Pass| {
         writes_nothing_once_its_lease_was_taken(&stack, by, to, held).await
     };
 
@@ -1087,10 +1081,7 @@ async fn two_instances_that_keep_taking_the_walk_from_each_other_read_each_entry
     }
     stack.every_entry_is_behind_the_bound().await;
     stack.the_last_pass_was(3_601).await;
-    let hourly = PassTiming {
-        start_every: Duration::from_secs(3_600),
-        ..AT_ONCE
-    };
+    let hourly = stack.hourly().await;
     let walked_before = stack.passes().await;
     let lost = Arc::new(AtomicUsize::new(0));
     stack.beside.faults.pages_take(Duration::from_millis(100));

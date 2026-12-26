@@ -49,6 +49,8 @@
     "GET /ledger/payment-entries": ["payment-service"],
     "POST /ledger/payment-records": ["payment-service"],
     "POST /ledger/refund-records": ["payment-service"],
+    "GET /ledger/new-remittance-entries": ["remittance-service"],
+    "POST /ledger/remittance-entries-by-id": ["remittance-service"],
     "GET /ledger/new-top-up-entries": ["wallet-service"],
     "GET /ledger/top-up-entries": ["wallet-service"],
     "POST /ledger/top-up-entries-by-request-id": ["wallet-service"],

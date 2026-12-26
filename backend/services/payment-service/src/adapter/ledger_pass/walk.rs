@@ -395,6 +395,9 @@ impl LedgerPass {
         if pass.asks_failed < ASKS_FAILED_BEFORE_THE_LEDGER_IS_ASKED_ABOUT_PAYMENTS {
             return self.ask_for_half(pass).await;
         }
+        if self.was_asked_to_stop(pass).await? {
+            return self.end(pass, true).await;
+        }
         if self.the_ledger_answers().await {
             self.stop_the_walk(pass, why).await
         } else {
@@ -495,8 +498,13 @@ impl LedgerPass {
                 return self.give_up_the_place(pass, why.to_string()).await;
             }
             Err(why) => {
-                if matches!(why, NotWalked::NotAnswered(_)) && !self.the_ledger_answers().await {
-                    return self.wait_for_the_ledger(pass, why.to_string()).await;
+                if matches!(why, NotWalked::NotAnswered(_)) {
+                    if self.was_asked_to_stop(pass).await? {
+                        return self.end(pass, true).await;
+                    }
+                    if !self.the_ledger_answers().await {
+                        return self.wait_for_the_ledger(pass, why.to_string()).await;
+                    }
                 }
                 warn!(
                     pass_id = pass.pass_id,

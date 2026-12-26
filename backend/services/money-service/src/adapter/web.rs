@@ -45,6 +45,7 @@ use crate::{
         holds,
         membership::MembershipService,
         new_entries::{self, NotWalked, Place},
+        new_remittance_entries::{self, NewRemittanceEntry},
         new_top_up_entries::{self, EntriesOfARequest, NewTopUpEntry, a_walk_can_name},
         payment_entries::{self, EntryShown, PayoutEntryShown},
         payment_records::{
@@ -62,6 +63,7 @@ use crate::{
             self, PaymentTotal, REFUNDS_ASKED_AT_ONCE, RefundAsked, RefundEvidence, RefundKept,
             RefundNoted, RefundRecords, RefundedEvent,
         },
+        remittance_entries::{self, EntriesOfARemittance, RemittanceEntry},
         top_up_entries::{self, TopUpEntry, TopUpRecords, Walk},
     },
     application::{
@@ -4263,6 +4265,213 @@ async fn top_up_entries_named(
         let read = new_top_up_entries::entries_named(money.store().pool(), caller, &ids).await?;
         Ok(TopUpEntriesNamed {
             top_ups: read.top_ups.into_iter().map(Into::into).collect(),
+            read_at: text(read.read_at),
+            watermark: read.watermark,
+            incarnation: read.incarnation,
+        })
+    };
+    answered(uri.path(), answer.await)
+}
+
+const REMITTANCES_NOT_FOR_THIS_SERVICE: Refusal = Refusal {
+    error: "REMITTANCES_NOT_FOR_THIS_SERVICE",
+    message: "Only the service that runs remittances asks what the ledger keeps of them.",
+};
+
+pub const REMITTANCES_ASKED_AT_ONCE: usize = 200;
+
+pub fn remittance_routes(pool: sqlx::PgPool) -> Router {
+    Router::new()
+        .route(
+            "/ledger/new-remittance-entries",
+            get(new_remittance_entries_after),
+        )
+        .route(
+            "/ledger/remittance-entries-by-id",
+            post(remittance_entries_named),
+        )
+        .with_state(pool)
+}
+
+fn remittance_caller(headers: &HeaderMap, route: &str) -> Result<(), Refused> {
+    let refused =
+        |refusal: Refusal| Refused::Answered(Box::new(refusal.answer(StatusCode::FORBIDDEN)));
+    let caller = service_named(headers).ok_or_else(|| refused(SERVICE_NOT_NAMED))?;
+    if may_call(crate::NAME, route, caller) {
+        Ok(())
+    } else {
+        Err(refused(REMITTANCES_NOT_FOR_THIS_SERVICE))
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct NewRemittanceEntryDetail {
+    key: String,
+    posting_xid: String,
+    remittance_id: String,
+}
+
+impl From<NewRemittanceEntry> for NewRemittanceEntryDetail {
+    fn from(posted: NewRemittanceEntry) -> Self {
+        Self {
+            key: posted.key,
+            posting_xid: posted.posting_xid.text(),
+            remittance_id: posted.remittance_id,
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct NewRemittanceEntriesPage {
+    entries: Vec<NewRemittanceEntryDetail>,
+    after: Option<String>,
+    until: String,
+    next: Option<String>,
+    read: usize,
+    counted: i64,
+    counted_of_remittances: i64,
+    watermark: String,
+    incarnation: Option<String>,
+    entries_without_a_transaction_id: bool,
+}
+
+async fn new_remittance_entries_after(
+    State(pool): State<sqlx::PgPool>,
+    uri: Uri,
+    headers: HeaderMap,
+    Query(pairs): Query<Vec<(String, String)>>,
+) -> Response {
+    let answer = async {
+        remittance_caller(&headers, "GET /ledger/new-remittance-entries")?;
+        let refused = |refusal: Refusal, status: StatusCode| {
+            Refused::Answered(Box::new(refusal.answer(status)))
+        };
+        let asked = new_entries_asked(&pairs)
+            .ok_or_else(|| refused(INVALID_PAGE, StatusCode::BAD_REQUEST))?;
+        let read = new_remittance_entries::entries_after(&pool, &asked)
+            .await
+            .map_err(|failure| match failure {
+                NotWalked::EndsBeforeItStarts => refused(INVALID_PAGE, StatusCode::BAD_REQUEST),
+                NotWalked::LedgerWentBack => refused(LEDGER_WENT_BACK, StatusCode::CONFLICT),
+                NotWalked::StoreFailed => StoreFailed.into(),
+            })?;
+        Ok(NewRemittanceEntriesPage {
+            entries: read.entries.into_iter().map(Into::into).collect(),
+            after: asked.after.as_ref().map(Place::text),
+            until: read.walked.until.text(),
+            next: read.walked.next.as_ref().map(Place::text),
+            read: read.read,
+            counted: read.counted,
+            counted_of_remittances: read.counted_of_remittances,
+            watermark: read.walked.watermark.text(),
+            incarnation: read.walked.incarnation,
+            entries_without_a_transaction_id: read.walked.some_have_no_transaction_id,
+        })
+    };
+    answered(uri.path(), answer.await)
+}
+
+#[derive(Deserialize)]
+struct RemittanceEntriesSent {
+    #[serde(default)]
+    remittances: Sent<Vec<String>>,
+}
+
+fn remittances_asked(sent: Sent<Vec<String>>) -> Option<Vec<remittance_entries::Asked>> {
+    let named = sent.read().ok().flatten()?;
+    let asked = named
+        .into_iter()
+        .map(remittance_entries::Asked::named)
+        .collect::<Option<Vec<_>>>()?;
+    let different: BTreeSet<&str> = asked.iter().map(|asked| asked.id.as_str()).collect();
+    ((1..=REMITTANCES_ASKED_AT_ONCE).contains(&asked.len()) && different.len() == asked.len())
+        .then_some(asked)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RemittanceEntryDetail {
+    role: &'static str,
+    key: String,
+    recorded_at: String,
+    lines: Vec<PostedLine>,
+    line_count: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    refunds: Option<String>,
+}
+
+impl From<RemittanceEntry> for RemittanceEntryDetail {
+    fn from(entry: RemittanceEntry) -> Self {
+        Self {
+            role: entry.role.name(),
+            key: entry.key,
+            recorded_at: text(entry.recorded_at),
+            lines: entry.lines,
+            line_count: entry.line_count,
+            refunds: entry.refunds,
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct BankClaimDetail {
+    status: String,
+    refund_request_id: Option<String>,
+    amount: i64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct EntriesOfARemittanceDetail {
+    id: String,
+    entries: Vec<RemittanceEntryDetail>,
+    bank_claim: Option<BankClaimDetail>,
+}
+
+impl From<EntriesOfARemittance> for EntriesOfARemittanceDetail {
+    fn from(named: EntriesOfARemittance) -> Self {
+        Self {
+            id: named.id,
+            entries: named.entries.into_iter().map(Into::into).collect(),
+            bank_claim: named.bank_claim.map(|claim| BankClaimDetail {
+                status: claim.status,
+                refund_request_id: claim.refund_request_id,
+                amount: claim.amount,
+            }),
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RemittanceEntriesNamed {
+    remittances: Vec<EntriesOfARemittanceDetail>,
+    read_at: String,
+    watermark: String,
+    incarnation: Option<String>,
+}
+
+async fn remittance_entries_named(
+    State(pool): State<sqlx::PgPool>,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let answer = async {
+        remittance_caller(&headers, "POST /ledger/remittance-entries-by-id")?;
+        let sent: RemittanceEntriesSent = body::read(&headers, &body)?;
+        let asked = remittances_asked(sent.remittances).ok_or_else(|| {
+            Rejection::new(
+                "INVALID_REMITTANCES",
+                "Send remittances as 1 to 200 different ids of 1 to 225 characters.",
+            )
+        })?;
+        let read = remittance_entries::entries_named(&pool, &asked).await?;
+        Ok(RemittanceEntriesNamed {
+            remittances: read.remittances.into_iter().map(Into::into).collect(),
             read_at: text(read.read_at),
             watermark: read.watermark,
             incarnation: read.incarnation,
