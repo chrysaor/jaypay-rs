@@ -3,7 +3,9 @@ import contextlib
 import io
 import json
 import os
+import re
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -15,6 +17,7 @@ from local_cluster import CONTEXT, Cluster, capacity, connection_samples, connec
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.normpath(os.path.join(HERE, "../.."))
 ELSEWHERE = "https://0123456789ABCDEF.gr7.ap-northeast-1.eks.amazonaws.com"
+SESSION = re.compile(r"jaypay-load-\d+-[0-9a-f]{12}")
 
 
 def example(name):
@@ -171,6 +174,61 @@ class LocalClusterTest(unittest.TestCase):
         self.assertEqual((found["wallet-service-869cfd4ddb-gphmg"]["restarts"], found["wallet-service-869cfd4ddb-gphmg"]["oomKilled"]), (2, True))
         self.assertIn("the memory limit of wallet-service-869cfd4ddb-gphmg: its use was not read, and a process of it was killed or it started again", load.saturated({"containers": found}, 10))
 
+    def ended_sessions(self, leave):
+        with tempfile.TemporaryDirectory() as folder:
+            calls = os.path.join(folder, "calls")
+            program = os.path.join(folder, "kubectl")
+            with open(program, "w") as file:
+                file.write(f"#!/bin/sh\nprintf '%s\\n' \"$*\" >> {calls}\ncase \"$*\" in *pg_terminate_backend*) ;; *' exec -i '*) exec sleep 30;; esac\n")
+            os.chmod(program, 0o755)
+            with mock.patch.dict(os.environ, {"PATH": f"{folder}{os.pathsep}{os.environ['PATH']}", "HOME": folder}, clear=True):
+                found = Cluster(ROOT, argparse.Namespace())
+                first, second = found.stream("SELECT 1 \\watch 1\n"), found.stream("SELECT 1 \\watch 1\n")
+                with contextlib.suppress(RuntimeError, KeyboardInterrupt):
+                    with first, second:
+                        waited = time.monotonic() + 10
+                        while time.monotonic() < waited and not (os.path.exists(calls) and os.path.getsize(calls) > 0 and example(calls).count("\n") >= 2):
+                            time.sleep(0.01)
+                        leave()
+                for stream in (first, second):
+                    for pipe in (stream.process.stdin, stream.process.stdout):
+                        with contextlib.suppress(OSError):
+                            pipe.close()
+            with open(calls) as file:
+                return file.read().splitlines()
+
+    def sessions_of(self, calls):
+        ended = [call for call in calls if "pg_terminate_backend" in call]
+        opened = [call for call in calls if call not in ended]
+        return opened, ended
+
+    def test_a_stream_ends_its_own_session_in_the_pod_however_the_step_ends(self):
+        def fails():
+            raise RuntimeError("a step failed")
+
+        def interrupted():
+            raise KeyboardInterrupt
+
+        for name, leave in (("a step that ends", lambda: None), ("a step that fails", fails), ("a step that is interrupted", interrupted)):
+            with self.subTest(name):
+                opened, ended = self.sessions_of(self.ended_sessions(leave))
+                sessions = {SESSION.search(call).group(0) for call in opened}
+                self.assertEqual((len(opened), len(sessions), len(ended)), (2, 2, 2))
+                for session in sessions:
+                    self.assertEqual(sum(f"WHERE application_name = '{session}' AND pid <> pg_backend_pid()" in call for call in ended), 1)
+
+    def test_a_stream_ends_no_session_but_its_own(self):
+        _, ended = self.sessions_of(self.ended_sessions(lambda: None))
+        for call in ended:
+            statement = call.split(" -c ", 1)[1]
+            self.assertRegex(statement, r"^SELECT pg_terminate_backend\(pid\) FROM pg_stat_activity WHERE application_name = 'jaypay-load-\d+-[0-9a-f]{12}' AND pid <> pg_backend_pid\(\)$")
+
+    def test_a_stream_leaves_psql_when_its_statement_fails(self):
+        opened, _ = self.sessions_of(self.ended_sessions(lambda: None))
+        self.assertEqual(len(opened), 2)
+        for call in opened:
+            self.assertIn("ON_ERROR_STOP=1", call)
+
     def test_no_program_the_tool_starts_is_given_the_accounts_of_the_staff(self):
         given = os.urandom(12).hex()
         with tempfile.TemporaryDirectory() as folder:
@@ -231,7 +289,8 @@ class LocalClusterTest(unittest.TestCase):
         self.assertEqual(watch.also(100.0, 60)["connections"]["byAddress"]["wallet-service-869cfd4ddb-gphmg"], {"busy": 7, "open": 9})
         self.assertEqual(watch.also(100.0, 60)["podSamples"], {"read": 0, "failed": 0})
         self.assertEqual((watch.machine_lines, watch.ids), ([], {}))
-        self.assertEqual(watch.activity.command[5:], ["--namespace", "local", "exec", "-i", "postgres-0", "--", "psql", "-U", "jaypay", "-d", "postgres", "-tA", "-F", "\t"])
+        session = SESSION.search(watch.activity.command[15]).group(0)
+        self.assertEqual(watch.activity.command[5:], ["--namespace", "local", "exec", "-i", "postgres-0", "--", "psql", "-U", "jaypay", "-d", f"dbname=postgres application_name={session}", "-v", "ON_ERROR_STOP=1", "-tA", "-F", "\t"])
         self.assertEqual(found.capacity(), "6 CPUs and 16733057024 bytes for the nodes of kind-jaypay")
 
     def test_the_ledger_is_asked_with_a_token_that_no_command_and_no_answer_shows(self):
