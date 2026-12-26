@@ -737,11 +737,10 @@ impl Store for PgMoney {
         .fetch_all(&mut *snapshot)
         .await
         .map_err(failed)?;
-        let holds_a_recharge = lines.iter().any(|(account_type, account_owner, _)| {
+        if !lines.iter().any(|(account_type, owner, _)| {
             account_type == AccountType::RechargeSuspense.name()
-                && holds_the_recharge_of(request_id, account_owner)
-        });
-        if !holds_a_recharge {
+                && holds_the_recharge_of(request_id, owner)
+        }) {
             found.lines = lines
                 .into_iter()
                 .map(|(account_type, account_owner, amount)| LineKept {

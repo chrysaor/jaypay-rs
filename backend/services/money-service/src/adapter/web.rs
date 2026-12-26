@@ -904,7 +904,7 @@ async fn request_id_used(
     answered(uri.path(), answer.await)
 }
 
-fn legacy_top_ups_asked(pairs: &[(String, String)]) -> Option<(Option<String>, i64)> {
+fn top_up_page_asked(pairs: &[(String, String)]) -> Option<(Option<String>, i64)> {
     let (mut after, mut size) = (None, None);
     for (key, value) in pairs {
         let slot = match key.as_str() {
@@ -2942,6 +2942,7 @@ struct TopUpSent {
 
 #[derive(Clone, Copy)]
 enum TopUpRoute {
+    Claim,
     Credit,
     Void,
     Hold,
@@ -2951,6 +2952,7 @@ enum TopUpRoute {
 impl TopUpRoute {
     fn route(self) -> &'static str {
         match self {
+            Self::Claim => "POST /ledger/top-ups/{requestId}/claim",
             Self::Credit => "POST /ledger/top-ups/{requestId}/credit",
             Self::Void => "POST /ledger/top-ups/{requestId}/void",
             Self::Hold => "POST /ledger/top-ups/{requestId}/hold",
@@ -2960,6 +2962,7 @@ impl TopUpRoute {
 
     fn step(self, held: Option<Held>) -> Option<TopUpStep> {
         match (self, held) {
+            (Self::Claim, None) => Some(TopUpStep::Claim),
             (Self::Credit, None) => Some(TopUpStep::Credit),
             (Self::Credit, Some(held)) => Some(TopUpStep::CreditHeld(held)),
             (Self::Void, None) => Some(TopUpStep::Void),
@@ -2982,7 +2985,7 @@ fn held_named(name: Option<String>) -> Result<Option<Held>, Rejection> {
 fn invalid_top_up_step() -> Rejection {
     Rejection::new(
         "INVALID_TOP_UP_STEP",
-        "Send held as REFUSED_CHARGE or REFUND_UNCONFIRMED to hold, to release, or to credit from a hold, and no held to credit or to void a pending top-up.",
+        "Send held as REFUSED_CHARGE or REFUND_UNCONFIRMED to hold, to release, or to credit from a hold, and no held to claim, credit or void a top-up.",
     )
 }
 
@@ -3044,6 +3047,7 @@ pub fn top_up_routes(money: Arc<Money>) -> Router {
         .route("/ledger/top-up-records", post(top_up_records_of))
         .route("/ledger/top-ups", get(top_ups_opened_by_the_caller))
         .route("/ledger/top-ups/{requestId}", get(top_up_of))
+        .route("/ledger/top-ups/{requestId}/claim", post(claim_top_up))
         .route("/ledger/top-ups/{requestId}/credit", post(credit_top_up))
         .route("/ledger/top-ups/{requestId}/void", post(void_top_up))
         .route("/ledger/top-ups/{requestId}/hold", post(hold_top_up))
@@ -3061,7 +3065,12 @@ async fn carried(
     let caller = top_up_caller(headers, to.route())?;
     let request_id = self::request_id(Some(request_id))?;
     let sent: TopUpSent = body::read(headers, body)?;
-    let membership_id = member_number(sent.membership_id.read()?, "membershipId")?;
+    let membership_id = member_number(
+        sent.membership_id
+            .read()?
+            .filter(|id| !matches!(to, TopUpRoute::Claim) || canonical_number(id)),
+        "membershipId",
+    )?;
     let amount = amount(sent.amount.read()?)?;
     let step = to
         .step(held_named(sent.held.read()?)?)
@@ -3091,6 +3100,17 @@ async fn carried(
         )),
         TopUpAnswer::Unknown => Err(top_up_not_found()),
     }
+}
+
+async fn claim_top_up(
+    State(money): State<Arc<Money>>,
+    Path(request_id): Path<String>,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let answer = carried(&money, TopUpRoute::Claim, request_id, &headers, &body).await;
+    answered(uri.path(), answer)
 }
 
 async fn credit_top_up(
@@ -3247,6 +3267,8 @@ impl From<TopUpEntry> for TopUpEntryDetail {
 #[serde(rename_all = "camelCase")]
 struct TopUpRecordsDetail {
     request_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    opened_elsewhere: Option<bool>,
     records: &'static str,
     membership_id: Option<String>,
     amount: Option<i64>,
@@ -3260,6 +3282,7 @@ impl From<TopUpRecords> for TopUpRecordsDetail {
         let agreed = top_up.kept.agreed();
         Self {
             request_id: top_up.request_id,
+            opened_elsewhere: top_up.opened_elsewhere.then_some(true),
             records,
             amount: agreed.as_ref().map(|agreed| agreed.amount),
             result: agreed.as_ref().map(|agreed| agreed.result.name()),
@@ -3292,7 +3315,7 @@ struct TopUpEntriesPage {
 }
 
 fn top_up_entries_asked(pairs: &[(String, String)]) -> Option<Walk> {
-    let (after, size) = legacy_top_ups_asked(pairs)?;
+    let (after, size) = top_up_page_asked(pairs)?;
     let mut bounds = pairs.iter().filter(|(key, _)| key == "until");
     let until = match bounds.next() {
         Some((_, until)) => Some(key_of_cursor(until)?),

@@ -25,7 +25,7 @@ flowchart LR
 | --- | --- |
 | membership-service | 회원과 Keycloak의 회원 계정 |
 | banking-service | 등록된 은행 계좌와 은행으로 가는 모든 이체. 은행은 대역입니다 |
-| money-service | 지갑과 복식부기 원장. 넘겨주기 전에 시작한 충전의 코드는 없고, 그 테이블과 읽기 두 개만 0.23.0까지 남습니다 |
+| money-service | 지갑과 복식부기 원장. 넘겨주기 전에 시작한 충전의 코드는 없고, 그 테이블만 0.24.0까지 남습니다 |
 | wallet-service | 자기 데이터베이스 위의 충전 saga. gateway가 고객의 충전을 이 서비스로 보내고, 이 서비스가 그 단계를 원장에 보내며, money-service가 시작한 충전과 함께 한 목록으로 보여 줍니다. 이 서비스의 충전 가운데 사람을 기다리는 건은 직원이 이 서비스에서 처리합니다. [#360](https://github.com/chrysaor/jaypay-rs/issues/360) |
 | remittance-service | 회원 또는 은행 계좌로 보내는 송금 |
 | payment-service | 결제, 가맹점, 환불, 정산과 지급 |

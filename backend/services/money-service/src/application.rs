@@ -2500,21 +2500,33 @@ impl<S: Store, M: Members, F: RepeatedRequests> MoneyService<S, M, F> {
         let request_id = command.request_id.as_str();
         let mut work = self.store.begin().await?;
         let books = work.books();
-        if books.find_for_update(request_id).await?.is_some() {
-            if books.opened_by(request_id).await?.as_deref() != Some(caller) {
-                return Ok(WalletStep::OpenedElsewhere);
-            }
+        let fresh = if books.find_for_update(request_id).await?.is_some() {
+            false
         } else if !command.step.may_open_the_top_up() {
             return Ok(WalletStep::Answered(TopUpAnswer::Unknown));
-        } else if books.claim(&command.pending()).await?.is_none() {
+        } else {
+            books.claim(&command.pending()).await?.is_none()
+        };
+        if fresh {
+            if books.opened_by(request_id).await?.is_some()
+                || books.command(Scope::Change, request_id).await?.is_some()
+            {
+                return Ok(WalletStep::OpenedElsewhere);
+            }
             books.note_opened(request_id, caller).await?;
         } else if books.opened_by(request_id).await?.as_deref() != Some(caller) {
             return Ok(WalletStep::OpenedElsewhere);
         }
-        let answer = carry_top_up(books, command).await?;
         if books.run_by_the_saga(request_id).await? {
             return Ok(WalletStep::OpenedElsewhere);
         }
+        let answer = if fresh && command.step == TopUpStep::Claim {
+            let pending = command.pending();
+            top_up_recorded(books, &pending, &[]).await?;
+            TopUpAnswer::Now(pending)
+        } else {
+            carry_top_up(books, command).await?
+        };
         work.commit().await?;
         Ok(WalletStep::Answered(answer))
     }
@@ -2541,6 +2553,7 @@ pub enum WalletStep {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TopUpStep {
+    Claim,
     Credit,
     Void,
     Hold(Held),
@@ -2552,7 +2565,7 @@ impl TopUpStep {
     fn may_open_the_top_up(self) -> bool {
         matches!(
             self,
-            Self::Credit | Self::Void | Self::Hold(Held::RefusedCharge)
+            Self::Claim | Self::Credit | Self::Void | Self::Hold(Held::RefusedCharge)
         )
     }
 }
@@ -2671,6 +2684,23 @@ pub async fn carry_top_up<B: Books>(
             }
         }
     };
+    if command.step == TopUpStep::Claim {
+        let expected = Command::top_up(request_id, &change.membership_id, change.amount);
+        return Ok(
+            if change.status == ChangeStatus::Pending
+                && books
+                    .command(Scope::Change, request_id)
+                    .await?
+                    .is_some_and(|stored| {
+                        stored.result == change.status.name() && expected.is(&stored) == Some(true)
+                    })
+            {
+                TopUpAnswer::Before(change)
+            } else {
+                TopUpAnswer::Refused(change)
+            },
+        );
+    }
     let released = Entry::recharge_released(request_id, change.amount);
     let released_before = matches!(
         change.status,

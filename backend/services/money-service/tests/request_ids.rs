@@ -551,7 +551,6 @@ async fn only_wallet_service_reads_the_uses_of_request_ids_and_reading_one_write
     }
     assert_eq!(used(&money, &nobody).await["use"], "NONE");
     assert_eq!(used(&money, &credited).await["use"], "WALLET_TOP_UP");
-
     assert_eq!(rows().await, before);
 }
 
@@ -843,7 +842,7 @@ async fn a_journal_whose_sums_leave_the_range_of_an_amount_contradicts_the_top_u
 }
 
 #[tokio::test]
-async fn an_id_without_a_change_whose_journal_names_no_bank_is_of_another_change() {
+async fn a_hold_or_a_credit_without_a_bank_line_is_another_change() {
     let money = Money::start().await;
     let member = money.member_with_balance(0).await;
     let not_from_the_bank = new_request_id();

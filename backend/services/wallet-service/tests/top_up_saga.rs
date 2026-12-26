@@ -61,6 +61,8 @@ struct Script {
     rollbacks: VecDeque<&'static str>,
     rolled_back: usize,
     ledger: Vec<LedgerCall>,
+    claims: Vec<String>,
+    claim_answers: VecDeque<(StatusCode, Value)>,
     carried: HashSet<(String, String, Value)>,
     ledger_answers: VecDeque<(StatusCode, Value)>,
     lose_the_next_ledger_answer: bool,
@@ -198,6 +200,21 @@ async fn ledger_step(
     Json(body): Json<Value>,
 ) -> Response {
     world.with(|script| {
+        if step == "claim" {
+            let first = !script.claims.contains(&request_id);
+            script.claims.push(request_id.clone());
+            if let Some((status, answer)) = script.claim_answers.pop_front() {
+                return (status, Json(answer)).into_response();
+            }
+            return Json(json!({
+                "requestId": request_id,
+                "membershipId": body["membershipId"],
+                "amount": body["amount"],
+                "status": "PENDING",
+                "answer": if first { "NOW" } else { "BEFORE" },
+            }))
+            .into_response();
+        }
         script.order.push(format!("ledger {step}"));
         script.ledger.push(LedgerCall {
             request_id: request_id.clone(),
@@ -1207,6 +1224,7 @@ async fn the_route_refuses_an_order_it_cannot_take_and_starts_nothing() {
         ("requestId", json!("not well formed!"), "INVALID_REQUEST_ID"),
         ("requestId", json!("x".repeat(49)), "INVALID_REQUEST_ID"),
         ("membershipId", json!("12a"), "INVALID_MEMBERSHIP_ID"),
+        ("membershipId", json!("007"), "INVALID_MEMBERSHIP_ID"),
         ("amount", json!(0), "INVALID_AMOUNT"),
         ("amount", json!(10_000_001), "INVALID_AMOUNT"),
         ("bankName", json!(" "), "INVALID_BANK_ACCOUNT"),
@@ -2414,5 +2432,108 @@ async fn a_request_without_a_page_gets_the_newest_fifty_top_ups_and_the_mark_of_
         [("top-up-51".to_owned(), "SUCCEEDED".to_owned())]
     );
     assert_eq!(second["nextBefore"], Value::Null);
+    stack.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_competing_balance_change_wins_before_the_bank_is_called() {
+    let stack = Stack::start().await;
+    let (request_id, member) = (new_request_id(), new_member());
+    stack.world.with(|script| {
+        script.claim_answers.push_back((
+            StatusCode::CONFLICT,
+            json!({"error": "TOP_UP_OPENED_ELSEWHERE"}),
+        ));
+    });
+    stack.start_top_up(&request_id, &member).await;
+    assert_eq!(stack.settle().await, None);
+    assert_eq!(stack.world.with(|s| (s.charged, s.rolled_back)), (0, 0));
+    stack
+        .world
+        .with(|s| assert_eq!(s.claims, std::slice::from_ref(&request_id)));
+    assert!(stack.world.ledger().is_empty());
+    assert_eq!(
+        stack.state(&request_id).await,
+        (json!({"Failed":"RequestIdReused"}), true)
+    );
+    stack.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_claim_answer_lost_or_unsupported_permits_no_charge_until_confirmed() {
+    let stack = Stack::start().await;
+    let (id, member) = (new_request_id(), new_member());
+    stack.world.with(|s| {
+        s.claim_answers.extend([
+            (StatusCode::NOT_FOUND,json!({"error":"TOP_UP_NOT_FOUND"})),
+            (StatusCode::BAD_GATEWAY,Value::Null),
+            (StatusCode::OK,json!({"requestId":id,"membershipId":member,"amount":AMOUNT,"answer":"BEFORE","status":"FAILED"})),
+            (StatusCode::OK,json!({"requestId":id,"membershipId":member,"amount":AMOUNT+1,"answer":"NOW","status":"PENDING"})),
+        ]);
+    });
+    stack.start_top_up(&id, &member).await;
+    for _ in 0..4 {
+        assert!(matches!(stack.settle().await, Some(Sent::Retrying { .. })));
+        assert_eq!(stack.world.with(|s| s.charged), 0);
+        assert_eq!(stack.state(&id).await, (json!("CheckingAccount"), false));
+    }
+    let other = stack.another_instance().await;
+    assert_eq!(stack.settle_by(&other.steps).await, None);
+    assert_eq!(stack.world.with(|s| (s.charged, s.claims.len())), (1, 5));
+    assert_eq!(stack.state(&id).await, (json!("Recharged"), true));
+    stack.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_claim_answer_after_its_deadline_cannot_reopen_a_charge() {
+    let stack = Stack::start().await;
+    let (id, member) = (new_request_id(), new_member());
+    stack.world.with(|s| {
+        s.claim_answers
+            .push_back((StatusCode::BAD_GATEWAY, Value::Null))
+    });
+    stack.start_top_up(&id, &member).await;
+    assert!(matches!(stack.settle().await, Some(Sent::Retrying { .. })));
+    sqlx::query("UPDATE outlast_deadline SET first_due_at = now() - interval '1 second', attempts = 1, due_at = now() + interval '1 minute'")
+        .execute(&stack.pool)
+        .await
+        .unwrap();
+    assert_eq!(stack.settle().await, None);
+    assert_eq!(stack.state(&id).await, (json!("CheckingAccount"), false));
+    stack.deadline_passes().await;
+    assert_eq!(stack.settle().await, None);
+    assert_eq!(stack.world.with(|s| (s.charged, s.rolled_back)), (0, 0));
+    assert_eq!(stack.world.steps_on_the_ledger(), [step("void")]);
+    assert_eq!(
+        stack.state(&id).await,
+        (json!({"Failed":"DeadlinePassed"}), true)
+    );
+    stack.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_claim_conflict_first_reported_by_the_void_never_asks_the_bank() {
+    let stack = Stack::start().await;
+    let (id, member) = (new_request_id(), new_member());
+    stack.world.with(|s| {
+        s.claim_answers
+            .push_back((StatusCode::BAD_GATEWAY, Value::Null));
+        let conflict = (
+            StatusCode::CONFLICT,
+            json!({"error":"TOP_UP_OPENED_ELSEWHERE"}),
+        );
+        s.claim_answers.push_back(conflict.clone());
+        s.ledger_answers.push_back(conflict);
+    });
+    stack.start_top_up(&id, &member).await;
+    assert!(matches!(stack.settle().await, Some(Sent::Retrying { .. })));
+    stack.deadline_passes().await;
+    assert_eq!(stack.settle().await, None);
+    assert_eq!(
+        stack.state(&id).await,
+        (json!({"Failed":"RequestIdReused"}), true)
+    );
+    assert_eq!(stack.world.with(|s| (s.charged, s.rolled_back)), (0, 0));
+    assert_eq!(stack.world.steps_on_the_ledger(), [step("void")]);
     stack.stop().await;
 }

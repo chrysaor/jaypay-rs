@@ -16,6 +16,7 @@ pub const ENTRY_NOT_POSTABLE: &str = "ENTRY_NOT_POSTABLE";
 pub const TOP_UPS_ASKED_AT_ONCE: usize = 200;
 pub const ENTRIES_WALKED_AT_ONCE: usize = 1_000;
 
+const CLAIM: &str = "/ledger/top-ups/{requestId}/claim";
 const TOP_UPS: &str = "/ledger/top-ups";
 const TOP_UP_RECORDS: &str = "/ledger/top-up-records";
 const TOP_UP_ENTRIES: &str = "/ledger/top-up-entries";
@@ -105,6 +106,19 @@ pub struct LedgerTopUp {
     pub status: String,
 }
 
+pub fn keeps_money(status: &str) -> bool {
+    matches!(
+        status,
+        "SUCCEEDED" | "CHARGE_REFUSED_BUT_MOVED" | "ROLLBACK_UNCONFIRMED"
+    )
+}
+
+impl LedgerTopUp {
+    pub fn keeps_money(&self) -> bool {
+        keeps_money(&self.status)
+    }
+}
+
 #[derive(Deserialize)]
 struct TopUpRead {
     amount: i64,
@@ -150,6 +164,8 @@ struct RecordsTold {
 struct TopUpTold {
     request_id: String,
     records: String,
+    #[serde(default)]
+    opened_elsewhere: bool,
     #[serde(deserialize_with = "sent_even_when_null")]
     membership_id: Option<String>,
     #[serde(deserialize_with = "sent_even_when_null")]
@@ -230,6 +246,11 @@ impl TopUpTold {
         if entries.iter().any(|entry| entry.request_id != id) {
             return Err(format!("the top-up {id} has an entry of another one"));
         }
+        if self.opened_elsewhere && (self.records != "DISAGREES" || !entries.is_empty()) {
+            return Err(format!(
+                "the top-up {id} claims another owner but also shows its own records"
+            ));
+        }
         match (
             self.records.as_str(),
             self.membership_id,
@@ -237,7 +258,10 @@ impl TopUpTold {
             self.result,
         ) {
             ("NOTHING", None, None, None) if entries.is_empty() => Ok(Records::Nothing),
-            ("DISAGREES", None, None, None) => Ok(Records::Disagrees(entries)),
+            ("DISAGREES", None, None, None) => Ok(Records::Disagrees {
+                entries,
+                opened_elsewhere: self.opened_elsewhere,
+            }),
             ("AGREES", Some(member), Some(amount), Some(result)) => Ok(Records::Agrees(Answer {
                 member,
                 amount,
@@ -465,6 +489,16 @@ impl Ledger {
             .find(|top_up| top_up.request_id == request_id))
     }
 
+    pub async fn claim(
+        &self,
+        request_id: &str,
+        membership_id: &str,
+        amount: i64,
+    ) -> Result<LedgerAnswer, NotAnswered> {
+        self.send(CLAIM, None, request_id, membership_id, amount)
+            .await
+    }
+
     pub async fn credit_held(
         &self,
         held: Held,
@@ -511,6 +545,30 @@ impl Ledger {
                     "money-service did not answer {route}: {unanswered}"
                 ))
             })?;
+        if route == CLAIM {
+            let body = serde_json::from_slice::<Value>(&reply.body).unwrap_or_default();
+            if reply.status == StatusCode::OK
+                && matches!(body["answer"].as_str(), Some("NOW" | "BEFORE"))
+                && body["requestId"] == request_id
+                && body["membershipId"] == membership_id
+                && body["amount"] == amount
+                && body["status"] == "PENDING"
+            {
+                return Ok(LedgerAnswer::Carried);
+            }
+            if reply.status == StatusCode::CONFLICT
+                && let Some(
+                    error @ ("TOP_UP_OPENED_ELSEWHERE"
+                    | "REQUEST_ID_REUSED"
+                    | "TOP_UP_STEP_REFUSED"),
+                ) = body["error"].as_str()
+            {
+                return Ok(LedgerAnswer::Refused(error.to_owned()));
+            }
+            return Err(NotAnswered(
+                "The ledger did not confirm a live top-up claim".to_owned(),
+            ));
+        }
         if reply.status.is_success() {
             return match serde_json::from_slice::<Carried>(&reply.body) {
                 Ok(Carried {

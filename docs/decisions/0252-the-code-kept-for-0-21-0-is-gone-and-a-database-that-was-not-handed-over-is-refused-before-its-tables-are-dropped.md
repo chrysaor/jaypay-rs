@@ -27,7 +27,7 @@ For the wallet: certify every database, refuse one that is not certified, or cer
 - payment-service migrates to 0055, the last migration of 0.22.0, and refuses with `REFUND_LINE_NOT_TURNED`, `HANDOVER_NOT_ENDED` or `NOT_HANDED_OVER`. Only a database that passes gets the rest.
 - money-service keeps one check at its start, `OLD_TOP_UPS_NOT_RETIRED`. A top-up that 0.21.0 left could hold money of a member that no code ends.
 - Migration 0014 of wallet-service certifies a database without a top-up, a copy or a comparison, under the nil id. A copied database is not certified, that record would be false.
-- wallet-service no longer waits for the certificate. Whether an id is used is asked at `GET /ledger/request-ids/{requestId}`, and the ledger refuses the second use of an id.
+- wallet-service no longer waits for the certificate. Whether an id is used is asked at `GET /ledger/request-ids/{requestId}`, and the claim of [0250](0250-claim-a-top-up-before-charging-the-bank.md) decides before the bank is charged. [0250](0250-claim-a-top-up-before-charging-the-bank.md) kept `GET /money/old-top-ups` for older images. It is gone, and the owner check reads the same route: an id that is only claimed or was voided owns no charge.
 - A refund sent the earlier way stays withheld, and so does the condition that keeps its quote. [0214](archive/0.22.0/0214-payment-service-sends-a-refund-only-by-the-ledger-and-does-not-start-on-a-database-that-was-not-turned-to-it.md) planned to remove the condition in 0.23.0, but 0.22.0 can have started on a database with such a refund and no release ends one.
 - The seven tables stay until 0.24.0, because 0.22.0 reads them.
 

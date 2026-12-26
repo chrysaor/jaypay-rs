@@ -1,7 +1,7 @@
 use jaypay_common::http_client::{HttpClient, Url};
 use serde::Deserialize;
 
-use super::{NotAnswered, history::Listed};
+use super::{NotAnswered, history::Listed, ledger::keeps_money};
 
 const REQUEST_ID_ROUTE: &str = "/ledger/request-ids/{requestId}";
 const VOIDED: &str = "VOIDED";
@@ -73,7 +73,11 @@ impl MoneyService {
             ("NONE" | "OTHER_CHANGE", _, _) | ("LEGACY_TOP_UP", _, Some(VOIDED)) => {
                 Ok(Started::ByNobody)
             }
-            ("WALLET_TOP_UP", _, _) => Ok(Started::ByWalletService),
+            ("WALLET_TOP_UP", _, Some(status)) => Ok(if keeps_money(status) {
+                Started::ByWalletService
+            } else {
+                Started::ByNobody
+            }),
             ("LEGACY_TOP_UP", Some(amount), Some(status)) => {
                 let status = Listed::named(status).ok_or_else(|| {
                     NotAnswered(format!(

@@ -53,6 +53,7 @@
     "POST /ledger/top-up-records": ["wallet-service"],
     "GET /ledger/top-ups": ["wallet-service"],
     "GET /ledger/top-ups/{requestId}": ["wallet-service"],
+    "POST /ledger/top-ups/{requestId}/claim": ["wallet-service"],
     "POST /ledger/top-ups/{requestId}/credit": ["wallet-service"],
     "POST /ledger/top-ups/{requestId}/void": ["wallet-service"],
     "POST /ledger/top-ups/{requestId}/hold": ["wallet-service"],
