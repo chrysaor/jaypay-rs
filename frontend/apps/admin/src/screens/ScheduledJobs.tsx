@@ -39,6 +39,12 @@ const known: Record<string, Known> = {
     compared: 'the top-ups',
     passes: '/top-up-ledger-check',
   },
+  'check-remittances-against-the-ledger': {
+    title: 'Check of the remittances against the ledger',
+    subject: 'the check of the remittances',
+    compared: 'the remittances',
+    passes: '/remittance-ledger-check',
+  },
   'check-payments-against-the-ledger': {
     title: 'Check of the payments against the ledger',
     subject: 'the check of the payments',

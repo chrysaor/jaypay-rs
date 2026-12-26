@@ -51,11 +51,13 @@ const pass = {
   movedAt: '2026-12-22T03:02:00.000Z',
   endedAt: '2026-12-22T03:02:00.000Z',
   startedBy: 'TIMER',
+  askedByChange: null,
+  stopAskedByChange: null,
+  stopped: false,
   walked: true,
   entriesFrom: '100',
   entriesUntil: '900',
   entriesNotAsked: 0,
-  stopAsked: false,
   ledgerWentBack: false,
   asksFailed: 0,
   leasedBy: null,
@@ -130,7 +132,7 @@ describe('the check of the remittances against the ledger', () => {
       ...routesOf('VIEWER'),
       [passesRoute]: passes(
         { ...running, asksFailed: 8 },
-        { ...pass, result: 'INCOMPLETE', walked: false, entriesNotAsked: 2, stopAsked: true, ledgerWentBack: true, notCompared: 4 },
+        { ...pass, result: 'INCOMPLETE', walked: false, entriesNotAsked: 2, ledgerWentBack: true, notCompared: 4 },
         { ...pass, passId: 11, result: 'PASS', findings: 0, differing: 0 },
       ),
       [acceptedRoute]: findings({ ...accepted, findingId: 5, namedId: 'r-5' }),
@@ -150,7 +152,6 @@ describe('the check of the remittances against the ledger', () => {
     expect(incomplete.getByText('4 remittances could not be compared')).toBeInTheDocument()
     expect(incomplete.getByText('The ledger answered from an earlier state than before')).toBeInTheDocument()
     expect(incomplete.getByText('The ledger did not answer about 2 entries without a remittance')).toBeInTheDocument()
-    expect(incomplete.getByText('A stop was asked while it ran')).toBeInTheDocument()
     const goesOn = within(recent.getByRole('row', { name: /^13 / }))
     expect(goesOn.getByText('Running: compares the remittances')).toBeInTheDocument()
     expect(goesOn.getByText('Not yet')).toBeInTheDocument()
@@ -167,6 +168,32 @@ describe('the check of the remittances against the ledger', () => {
     expect(screen.queryByLabelText(/^Reason for/)).not.toBeInTheDocument()
     expect(screen.getAllByRole('button', { name: 'Show history' })).toHaveLength(2)
     expect(screen.getByRole('link', { name: 'Remittance ledger check' })).toHaveAttribute('aria-current', 'page')
+  })
+
+  test('tells a pass a pause stopped from one the ledger left incomplete, and says who started a pass', async () => {
+    const stoppedByAPause = /A pause of the check stopped the pass before its end\. Scheduled jobs says who paused it and why/
+    const byStaff = 'Asked for by a staff member, change 7'
+    fakeRoutes({
+      ...routesOf(),
+      [passesRoute]: passes(
+        { ...pass, passId: 14, result: 'PASS', findings: 0, startedBy: 'STAFF', askedByChange: 7 },
+        { ...pass, passId: 13, result: 'INCOMPLETE', stopAskedByChange: 5, stopped: true },
+        { ...pass, result: 'INCOMPLETE', walked: false },
+        { ...pass, passId: 11, result: 'MISMATCH', stopAskedByChange: 5 },
+      ),
+    })
+    renderApp('/remittance-ledger-check')
+
+    const recent = await region('Recent passes')
+    const stopped = within(await recent.findByRole('row', { name: /^13 / }))
+    expect(stopped.getByText(stoppedByAPause)).toBeInTheDocument()
+    expect(stopped.queryByText(byStaff)).not.toBeInTheDocument()
+    const leftByTheLedger = within(recent.getByRole('row', { name: /^12 / }))
+    expect(leftByTheLedger.getByText('The walk of the journal did not reach its end')).toBeInTheDocument()
+    expect(leftByTheLedger.queryByText(stoppedByAPause)).not.toBeInTheDocument()
+    expect(within(recent.getByRole('row', { name: /^11 / })).queryByText(stoppedByAPause)).not.toBeInTheDocument()
+    expect(within(recent.getByRole('row', { name: /^14 / })).getByText(byStaff)).toBeInTheDocument()
+    expect(recent.getByRole('link', { name: 'Scheduled jobs' })).toHaveAttribute('href', '/scheduled-jobs')
   })
 
   test.each([

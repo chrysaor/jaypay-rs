@@ -7,6 +7,7 @@ export type JobPlace = { service: Service; under: string; label: string }
 
 export const jobPlaces: readonly JobPlace[] = [
   { service: 'wallet', under: '/wallet', label: 'wallet-service' },
+  { service: 'remittance', under: '/remittance', label: 'remittance-service' },
   { service: 'payment', under: '/payment', label: 'payment-service' },
 ]
 

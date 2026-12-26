@@ -102,9 +102,13 @@ fn routes(service: &Remittance, enabled: bool) -> Router {
         service.approvals.clone(),
         gate,
         enabled,
-        remittance_service::adapter::ledger_findings::LedgerFindings::new(
+        service.database.pool().clone(),
+        remittance_service::ledger_pass(
             service.database.pool().clone(),
-        ),
+            service.others.parse().unwrap(),
+            &Metrics::default(),
+        )
+        .unwrap(),
     )
 }
 

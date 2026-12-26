@@ -24,6 +24,10 @@ a {
   color: var(--link);
 }
 
+section + section:not([class]) {
+  margin-top: 20px;
+}
+
 .console {
   display: grid;
   grid-template-columns: 220px 1fr;
@@ -516,11 +520,17 @@ tr.clickable:hover td {
 }
 
 td.evidence {
-  min-width: 200px;
+  min-width: 190px;
   max-width: 420px;
   vertical-align: top;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+td.evidence input,
+td.evidence select {
+  width: 100%;
+  min-width: 0;
 }
 
 .amount-in {

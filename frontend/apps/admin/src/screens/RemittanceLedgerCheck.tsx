@@ -4,6 +4,7 @@ import { formatDateTime } from '@jaypay/ui/format'
 import { useTrail } from '@jaypay/ui/trail'
 import { wordsOf } from '@jaypay/ui/words'
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
+import { Link } from 'react-router'
 import {
   acceptRemittanceFinding,
   findRemittanceFindingActions,
@@ -63,11 +64,11 @@ function whyOf(pass: RemittanceLedgerPass) {
   }
   if (pass.result !== 'INCOMPLETE') return []
   return [
+    ...(pass.stopped ? ['A pause of the check stopped the pass before its end. Scheduled jobs says who paused it and why'] : []),
     ...(pass.walked ? [] : ['The walk of the journal did not reach its end']),
     ...(pass.entriesNotAsked > 0 ? [`The ledger did not answer about ${String(pass.entriesNotAsked)} entries without a remittance`] : []),
     ...(pass.notCompared > 0 ? [`${String(pass.notCompared)} remittances could not be compared`] : []),
     ...(pass.ledgerWentBack ? ['The ledger answered from an earlier state than before'] : []),
-    ...(pass.stopAsked ? ['A stop was asked while it ran'] : []),
   ]
 }
 
@@ -156,6 +157,9 @@ function Passes() {
   return (
     <section aria-label="Recent passes">
       <h2>Recent passes</h2>
+      <p className="summary">
+        <Link to="/scheduled-jobs">Scheduled jobs</Link> shows what the check does now, who paused it or asked for a pass, and why.
+      </p>
       <ErrorNotice error={listed.error} />
       {listed.data && passes.length === 0 ? <p className="empty">No pass has run yet.</p> : null}
       {passes.length > 0 ? (
@@ -188,7 +192,12 @@ function Passes() {
                       <div key={why}>{why}</div>
                     ))}
                   </td>
-                  <td>{formatDateTime(pass.startedAt)}</td>
+                  <td>
+                    <div>{formatDateTime(pass.startedAt)}</div>
+                    {pass.startedBy === 'STAFF' ? (
+                      <div>{`Asked for by a staff member${pass.askedByChange === null ? '' : `, change ${String(pass.askedByChange)}`}`}</div>
+                    ) : null}
+                  </td>
                   <td>
                     <div>{pass.endedAt === null ? 'Not yet' : formatDateTime(pass.endedAt)}</div>
                     {pass.endedAt === null ? <div>Last moved {formatDateTime(pass.movedAt)}</div> : null}
