@@ -7,6 +7,7 @@ use time::OffsetDateTime;
 
 use super::{
     facts::PostedLine,
+    payout_records::{PayoutRecords, payouts_of},
     persistence::{event_id_of_a_request, wallet_event},
     top_up_entries::{failed, snapshot_of},
 };
@@ -128,6 +129,7 @@ pub struct Evidence {
 pub struct PaymentRecords {
     pub debit_request_id: String,
     pub kept: Kept,
+    pub payout: Option<PayoutRecords>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -528,6 +530,11 @@ pub async fn records_of(
         &[Scope::Change.name(), Scope::Reversal.name()],
     )
     .await?;
+    let payment_ids: Vec<&str> = debit_request_ids
+        .iter()
+        .filter_map(|id| Entry::payment_of_the_debit(id))
+        .collect();
+    let mut payouts = payouts_of(&mut snapshot, &payment_ids).await?;
     snapshot.commit().await.map_err(failed)?;
     let mut commands: BTreeMap<(String, String), CommandKept> = commands
         .into_iter()
@@ -543,6 +550,8 @@ pub async fn records_of(
             .into_iter()
             .map(|row| Records::of(row, &mut commands))
             .map(|records| PaymentRecords {
+                payout: Entry::payment_of_the_debit(&records.debit_request_id)
+                    .and_then(|payment_id| payouts.remove(payment_id)),
                 debit_request_id: records.debit_request_id.clone(),
                 kept: records.kept(caller),
             })

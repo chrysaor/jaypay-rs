@@ -68,6 +68,7 @@ fn told(id: &str, records: &str, payer: &str, merchant: Option<&str>, fee: Optio
         "fee": fee,
         "currency": "KRW",
         "evidence": null,
+        "payout": null,
     })
 }
 
@@ -81,6 +82,7 @@ fn nothing(id: &str) -> Value {
         "fee": null,
         "currency": null,
         "evidence": null,
+        "payout": null,
     })
 }
 
@@ -821,4 +823,217 @@ async fn a_debit_that_is_not_committed_is_not_told() {
         record(&money, id).await,
         told(id, "DEBITED", &payer, Some(&merchant), Some(9))
     );
+}
+
+const ID: &str = "payment-71-decrease";
+const FEE: i64 = 9;
+const SENT: i64 = PRICE - FEE;
+
+async fn paid_to(money: &Money) -> String {
+    let (payer, merchant) = (money.member_with_balance(5000).await, new_member());
+    paid(money, ID, &payer, &merchant, FEE).await;
+    merchant
+}
+
+async fn payout_recorded(money: &Money, merchant: &str) {
+    let body = json!({
+        "paymentId": "71", "debitRequestId": ID, "merchantId": merchant, "amount": SENT,
+    });
+    done(money, CALLER, "/ledger/payouts", &body).await;
+}
+
+async fn payout_confirmed(money: &Money) {
+    let body = json!({"paymentId": "71"});
+    done(money, CALLER, "/ledger/payouts/confirm", &body).await;
+}
+
+async fn paid_twice(money: &Money, merchant: &str, transfer: &str) {
+    let body = json!({
+        "requestId": transfer, "paymentId": "71", "merchantId": merchant, "amount": SENT,
+    });
+    done(money, CALLER, "/ledger/bank-claims/paid-twice", &body).await;
+}
+
+async fn payout(money: &Money) -> Value {
+    let told = record(money, ID).await;
+    assert_eq!(told["records"], "DEBITED", "{told}");
+    told["payout"].clone()
+}
+
+fn kept(merchant: &str, offset: i64, confirmed: bool, returned: bool, again: Value) -> Value {
+    json!({
+        "records": "KEPT",
+        "merchantId": merchant,
+        "amount": SENT,
+        "offset": offset,
+        "sent": SENT - offset,
+        "confirmed": confirmed,
+        "returned": returned,
+        "paidAgain": again,
+        "evidence": null,
+    })
+}
+
+async fn payout_disagrees(money: &Money, reason: &str, key: &str) -> Value {
+    let told = payout(money).await;
+    assert_eq!(told["records"], "DISAGREES", "{told}");
+    assert_eq!(told["evidence"]["reason"], reason, "{told}");
+    assert_eq!(told["evidence"]["entryKey"], key, "{told}");
+    for field in [
+        "merchantId",
+        "amount",
+        "offset",
+        "sent",
+        "confirmed",
+        "returned",
+    ] {
+        assert_eq!(told.get(field), Some(&Value::Null), "{field} of {told}");
+    }
+    assert_eq!(told["paidAgain"], json!([]), "{told}");
+    told["evidence"]["entry"].clone()
+}
+
+async fn returned(money: &Money, amount: i64) {
+    posted(
+        money,
+        "returned:payout:71",
+        &[
+            ("BANK_TRANSFER_CLEARING", "payout:71", -amount),
+            ("BANK", "", amount),
+        ],
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_payout_is_told_as_it_is_recorded_confirmed_paid_again_recovered_and_returned() {
+    let money = Money::start().await;
+    let merchant = paid_to(&money).await;
+    assert_eq!(payout(&money).await, Value::Null);
+
+    payout_recorded(&money, &merchant).await;
+    assert_eq!(
+        payout(&money).await,
+        kept(&merchant, 0, false, false, json!([]))
+    );
+
+    payout_confirmed(&money).await;
+    assert_eq!(
+        payout(&money).await,
+        kept(&merchant, 0, true, false, json!([]))
+    );
+
+    let transfer = format!("payout-{}", new_request_id());
+    paid_twice(&money, &merchant, &transfer).await;
+    assert_eq!(
+        payout(&money).await,
+        kept(
+            &merchant,
+            0,
+            true,
+            false,
+            json!([{"requestId": transfer, "recovered": false}])
+        )
+    );
+
+    let recovery = json!({
+        "requestId": transfer, "staff": "operator-kim", "reasonCode": "OTHER",
+        "reason": "The merchant sent it back", "reference": "CASE-899",
+    });
+    done(&money, CALLER, "/ledger/bank-claims/recover", &recovery).await;
+    returned(&money, SENT).await;
+    assert_eq!(
+        payout(&money).await,
+        kept(
+            &merchant,
+            0,
+            true,
+            true,
+            json!([{"requestId": transfer, "recovered": true}])
+        )
+    );
+}
+
+#[tokio::test]
+async fn a_payout_the_debt_of_the_merchant_takes_whole_is_told_with_nothing_sent() {
+    let money = Money::start().await;
+    let merchant = paid_to(&money).await;
+    posted(
+        &money,
+        "payout:71",
+        &[
+            ("MERCHANT_PAYABLES", &merchant, SENT),
+            ("MERCHANT_RECEIVABLES", &merchant, -SENT),
+        ],
+    )
+    .await;
+
+    assert_eq!(
+        payout(&money).await,
+        kept(&merchant, SENT, false, false, json!([]))
+    );
+}
+
+#[tokio::test]
+async fn a_payout_whose_entries_do_not_belong_together_disagrees_and_names_the_first() {
+    let money = Money::start().await;
+    let merchant = paid_to(&money).await;
+    let confirmation = |amount: i64| {
+        [
+            ("BANK_TRANSFER_CLEARING", "payout:71", amount),
+            ("BANK", "", -amount),
+        ]
+    };
+    posted(&money, "confirmed:payout:71", &confirmation(SENT - 1)).await;
+    payout_disagrees(&money, "NO_PAYOUT", "confirmed:payout:71").await;
+
+    payout_recorded(&money, &merchant).await;
+    let shown = payout_disagrees(&money, "ENTRY_OF_OTHER_LINES", "confirmed:payout:71").await;
+    assert_eq!(shown["lineCount"], 2, "{shown}");
+    assert_eq!(shown["lines"][0]["amount"], SENT - 1, "{shown}");
+}
+
+#[tokio::test]
+async fn a_return_or_a_second_payment_without_the_confirmation_disagrees() {
+    let money = Money::start().await;
+    let merchant = paid_to(&money).await;
+    payout_recorded(&money, &merchant).await;
+    returned(&money, SENT).await;
+
+    payout_disagrees(&money, "NO_CONFIRMATION", "returned:payout:71").await;
+}
+
+#[tokio::test]
+async fn a_second_payment_that_lost_its_entry_disagrees_and_a_claim_of_a_remittance_is_not_shown() {
+    let money = Money::start().await;
+    let merchant = paid_to(&money).await;
+    payout_recorded(&money, &merchant).await;
+    payout_confirmed(&money).await;
+    let transfer = format!("payout-{}", new_request_id());
+    owner_runs(
+        &money,
+        "INSERT INTO bank_claim (debit_request_id, refund_request_id, membership_id, amount, status) \
+         VALUES ($1, 'remittance-7-refund', '7', 291, 'OPEN')",
+        "remittance-7-decrease",
+    )
+    .await;
+    assert_eq!(
+        payout(&money).await,
+        kept(&merchant, 0, true, false, json!([]))
+    );
+
+    owner_runs(
+        &money,
+        "INSERT INTO bank_claim (debit_request_id, kind, payment_id, merchant_id, amount, status) \
+         VALUES ($1, 'PAYOUT_PAID_TWICE', '71', '9', 291, 'RECOVERABLE')",
+        &transfer,
+    )
+    .await;
+    let shown = payout_disagrees(
+        &money,
+        "NO_ENTRY",
+        &format!("confirmed:payout:71:again:{transfer}"),
+    )
+    .await;
+    assert_eq!(shown, Value::Null);
 }
