@@ -6,47 +6,64 @@
 [![Security](https://github.com/chrysaor/jaypay-rs/actions/workflows/security.yml/badge.svg?branch=main)](https://github.com/chrysaor/jaypay-rs/actions/workflows/security.yml?query=branch%3Amain)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-**A payment system in Rust, built to show financial correctness, recovery from failure and the platform that runs it.**
+**JayPay is a Rust payment platform for testing what happens to money when a request fails halfway through.**
 
-JayPay is a portfolio project that one maintainer develops with coding agents. Members top up wallets and send money, merchants take payments and refunds, operators follow every money flow, and settlement staff pay merchants out. No real money moves: the bank is a fake inside banking-service, and no bank or card network is connected.
+A customer tops up a wallet. The bank debits the account, but its reply never arrives. Can a second server finish the request without charging the customer twice? Can an operator tell where the money went?
 
-[Architecture](#architecture) · [Evidence](#evidence) · [Quick start](#quick-start) · [Screenshots](#product-walkthrough)
+This portfolio project covers wallet top-ups, payments, refunds, remittances and merchant payouts using a **simulated bank**. No real money moves. One maintainer develops JayPay with coding agents.
 
-## Engineering highlights
+[Run locally](#quick-start) · [Trace a top-up](#trace-a-top-up) · [Architecture](#architecture) · [Evidence](#evidence) · [1.0 proposal](#proposed-checks-for-10) · [Screenshots](#product-walkthrough)
 
-- **Money moves through one ledger.** money-service keeps a double-entry ledger that top-ups, payments, refunds, payouts and remittances post to, and compares its bank account each day with the closing balance of the bank statement. A change the ledger cannot post is voided by its caller and waits for a person, see [decision 0150](docs/decisions/archive/0.19.0/0150-a-caller-voids-a-change-the-ledger-cannot-post-and-stops-sending-it-again.md).
-- **Every request can be sent again.** The routes that move money take an idempotency key or a request id, and a sweep finishes what a request left when its answer or its process was lost. The outbox, inbox, deadlines and sagas come from [outlast](https://github.com/chrysaor/outlast), a Rust crate on PostgreSQL developed alongside JayPay.
-- **Two instances of each service are the baseline.** A sweep or a webhook sender takes its rows with `SKIP LOCKED`, and the failpoint tests stop a request or a sweep at each step and check that the next one finishes it once. [docs/testing.md](docs/testing.md) maps each fault to its test.
-- **No state that nobody can follow.** Every state of every money flow names the row that holds it, what moves it on, the alert and the page that show it, and what a person does when it stops, in [docs/flow-states.md](docs/flow-states.md). Logs, traces and metrics of every service land in ClickHouse, Prometheus and Grafana.
-- **One gate, written down.** `make verify` is the gate, and CI runs every step of it on every pull request. The [decision records](docs/decisions/README.md) say why each choice was made and the [retrospectives](docs/retrospectives/README.md) what went wrong and what changed.
+## Trace a top-up
+
+Follow the same `requestId` across the workflow and the double-entry ledger.
+
+| Question | Where to look |
+| --- | --- |
+| Who owns the request? | The [gateway](docs/system-reference.md) routes `POST /api/money/money/increase-eda` to **wallet-service**. It records the [workflow](docs/flow-states.md#how-wallet-service-does-it) and claims the request in **money-service** before asking **banking-service** to debit the account. |
+| What survives a restart? | [Outlast](https://github.com/chrysaor/outlast) stores workflow progress in PostgreSQL. The [wallet tests](docs/testing.md#wallet-service) cover retries on a second instance and show that a conflicting claim prevents a bank call. |
+| Where is the money? | **money-service** records the ledger entries. When the workflow reaches `ReviewNeeded`, the ledger holds the amount in `RECHARGE_SUSPENSE`. The [operator procedure](docs/flow-states.md#review-of-a-top-up-of-wallet-service) describes how to check the bank evidence and resolve the hold. |
 
 ## Architecture
 
 ### Current
 
-Nine Rust services sit behind one gateway, eight of them with a PostgreSQL database of their own. They call each other over HTTP, and Kafka carries the steps of each money flow and the entries of the ledger to the services that read them. money-service holds the wallets and the ledger, and wallet-service runs the top-up saga.
+One gateway serves six sites and routes requests to nine Rust services. Eight have their own PostgreSQL database. Services call each other over HTTP. Kafka carries workflow events and ledger entries to independent readers.
 
-![JayPay today: six sites behind the gateway, the eight services it routes to with their PostgreSQL databases, Kafka, Keycloak, Vault, ClickHouse and the observability stack](docs/diagrams/overview.svg)
+![The gateway routes requests to nine services including wallet-service. Eight services use PostgreSQL. The diagram also shows Kafka, identity, reporting and monitoring.](docs/diagrams/overview.svg)
 
-The picture shows the services the gateway routes to. wallet-service has no route yet, so it is not drawn.
+[Service responsibilities](docs/services.md) · [Routes, stores and topics](docs/system-reference.md) · [Architecture in English](docs/architecture/README.md) · [Korean](docs/architecture/ko/README.md) · [Japanese](docs/architecture/ja/README.md)
 
-[docs/system-reference.md](docs/system-reference.md) has the full picture with every service, port, call, topic and database, and [docs/services.md](docs/services.md) a profile of each service.
+### Target
 
-### Goal, not current
+The [target architecture](docs/architecture/README.md#the-target-we-build-toward) puts each financial decision and its journal entry in one ledger transaction. Workflows can repeat a command with the same identity. Reports and webhooks follow committed entries, and independent checks compare them with bank statements.
 
-![JayPay goal: workflows send idempotent commands to one ledger, the ledger publishes its financial facts through its outbox to Kafka, independent readers follow them, and independent controls reconcile the ledger with bank statements](docs/images/goal-architecture.svg)
-
-The ledger becomes the one boundary of strong consistency, and readers such as reconciliation, reports and webhooks follow its facts on their own. [The goal](docs/architecture/README.md#the-target-we-build-toward) and the eight views of [docs/architecture/](docs/architecture/README.md) say what exists, what is missing and what comes next, in English, Korean and Japanese.
+![Workflows submit commands to the ledger. Its outbox publishes facts to Kafka for readers and independent reconciliation.](docs/images/goal-architecture.svg)
 
 ## Evidence
 
-- **Load.** On 2026-12-11 two local runs completed 299.98 top-ups a second when 300 were offered, with p99 of 0.103 s and 0.061 s and none failed or left open. That is one instance of each service on a laptop, with a caller that tries a refused request again. At 600 the stack did not follow. [docs/load.md](docs/load.md) has the method and the limits.
-- **An incident and its fix.** A service that held every request that waited was killed at its memory limit. [The retrospective](docs/retrospectives/2026-12-11-a-service-held-every-request-that-waited-and-was-killed-at-its-memory-limit.md) explains the limit of requests at once that followed.
-- **Faults.** [docs/testing.md](docs/testing.md) lists which fault each test covers, such as a lost answer, a repeated request or a database that stops, and what no test covers yet.
+- **Failure tests.** The [coverage table](docs/testing.md#fault-guarantee-evidence) links duplicate requests, lost replies and process crashes to tests and identifies partial coverage. The [flow inventory](docs/flow-states.md#gaps) lists unresolved cases.
+- **Measured throughput.** In two local runs on 11 December 2026, one instance per service completed 299.98 top-ups per second at an offered rate of 300. The p99 latencies were 103 ms and 61 ms. The client retried refusals. The stack fell behind at 600. See the [workload and limits](docs/load.md).
+- **Incident review.** A service ran out of memory while holding waiting requests. The [retrospective](docs/retrospectives/2026-12-11-a-service-held-every-request-that-waited-and-was-killed-at-its-memory-limit.md) explains how the service now limits concurrent requests.
+
+## Proposed checks for 1.0
+
+For each candidate build, record the environment, failure injected, affected transactions, unresolved amounts and recovery time. These are proposed release criteria for the simulated bank.
+
+| Exercise | What a passing run must show |
+| --- | --- |
+| Lose a bank reply and retry on a second instance. | Link each movement to its request and journal entries. Keep uncertain outcomes on hold until evidence arrives. |
+| Swap the amounts of two transfers while preserving the total. | Identify both mismatches by transaction and recipient. A balanced total alone cannot catch this error. |
+| Restore the system and replay messages. | Account for every committed movement once. Check applied event IDs, consumer group offsets and retained records in each Kafka partition before resuming. |
+| Disconnect the proposed operator assistant. | Payments and manual review still work. When connected, the assistant can only read approved guidance. |
+
 
 ## Quick start
 
-You need Docker with about 10 GiB of memory and Python 3, see [infra/docker/README.md](infra/docker/README.md#resources).
+Use Docker with [about 10 GiB of memory](infra/docker/README.md#resources) and Python 3.
+
+> [!WARNING]
+> `make seed` deletes the local stack's PostgreSQL, Kafka and ClickHouse data before loading demo records. Skip it to preserve existing data.
 
 ```sh
 make images
@@ -55,7 +72,7 @@ make seed
 make smoke
 ```
 
-`make seed` deletes the data of the stack before it fills it. Then open the [customer site](http://localhost:8090), the [admin console](http://localhost:8091), the [settlement site](http://localhost:8097) or the [demo shop](http://localhost:8098). Every host port binds to `127.0.0.1`, and [infra/docker/README.md](infra/docker/README.md) lists every address and the accounts to sign in with. `make down` stops the stack and keeps its volumes.
+Open the [customer site](http://localhost:8090), the [admin console](http://localhost:8091), the [settlement site](http://localhost:8097) or the [demo shop](http://localhost:8098). Every host port binds to `127.0.0.1`, and [infra/docker/README.md](infra/docker/README.md) lists every address and the accounts to sign in with. `make down` stops the stack and keeps its volumes.
 
 `make k8s-up` runs the same stack on a local kind cluster, see [deploy/README.md](deploy/README.md#local-cluster). [CONTRIBUTING.md](CONTRIBUTING.md) has every command.
 
@@ -71,7 +88,7 @@ make smoke
 
 ## Scope and limitations
 
-JayPay is not safe to run with real money or real users. The bank is a fake that accepts almost every transfer, JayPay takes no card, and no test covers the loss of a database volume. On Compose a service trusts a request from inside the Compose network without a token, while on Kubernetes a service takes a call only from a service that proves its name. [docs/limitations.md](docs/limitations.md) has the full list, and [SECURITY.md](SECURITY.md) explains how to report a vulnerability.
+Use synthetic data only. The simulated bank accepts almost every transfer. JayPay has no connection to a bank or card network. Recovery after the loss of a database volume remains untested. On Compose a service trusts a request from inside the Compose network without a token, while on Kubernetes a service takes a call only from a service that proves its name. [docs/limitations.md](docs/limitations.md) has the full list, and [SECURITY.md](SECURITY.md) explains how to report a vulnerability.
 
 ## Product walkthrough
 
