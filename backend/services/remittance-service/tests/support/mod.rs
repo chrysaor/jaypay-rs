@@ -1,6 +1,8 @@
 #![allow(dead_code)]
 
 pub mod jaypay;
+pub mod ledger;
+pub mod passes;
 
 use sqlx::migrate::Migrator;
 use std::{
