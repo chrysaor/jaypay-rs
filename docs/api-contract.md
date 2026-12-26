@@ -4604,6 +4604,8 @@ Response body: `object`
 
 A pass speaks only for what it read, not for every payment: the payments after `compareFrom` up to `comparedTo`, of the ones up to `compareUntil` it set out to read, the refunds after `refundCompareFrom` up to `refundComparedTo` in the same way, the payments, refunds and entries that earlier passes left with an open finding, and the entries of the journal from `walkFrom` up to `walkUntil`. A `compareFrom` of 0 begins with the first payment and a null `walkFrom` with the first entry. The places of the walk are transaction ids of the ledger, sent as strings. `paymentEntries` and `refundEntries` are how many of the `entriesRead` were of a payment and of a refund.
 
+A pass with a `lapId` also read old payments and refunds again, since `lapReadSince`, and counts them in `paymentsRead` and `refundsRead` like the others. The counters count reads: an old payment with an open finding is read when the pass looks back and again by the lap, and counts twice. The other fields that begin with `lap` are the lap as it is at the time of the answer and not as that pass left it: the payments up to `lapPaymentsReadTo` of those up to `lapPaymentsUntil`, then the refunds up to `lapRefundsReadTo` of those up to `lapRefundsUntil`, were read since `lapStartedAt`. `lapEndedAt` is set once both bounds are reached, and `lapHeldBy` says why the lap stands still. All of them are null for a pass that read no old payment.
+
 A pass that is `INCOMPLETE` says why: `gaveUp`, the ledger was silent too long, `notCompared` or `refundsNotCompared` above 0, `walked` false, with the reason in `walkStoppedBy`, `ledgerWentBack`, `entriesNotAsked` above 0, or `walkUntil` equal to `walkFrom`, the walk was held back since `walkBoundSince`. `entriesWithoutATransactionId` says that the journal has entries of before 0.21.0 that the walk does not see, and does not keep a pass from `PASS`.
 
 Query parameters:
@@ -4632,6 +4634,16 @@ Response body: `object`
 | `passes[].entriesWithoutATransactionId` | `boolean` |
 | `passes[].findings` | `int64` |
 | `passes[].gaveUp` | `boolean` |
+| `passes[].lapEndedAt` | `instant` |
+| `passes[].lapHeldBy` | `string` |
+| `passes[].lapId` | `int64` |
+| `passes[].lapMovedAt` | `instant` |
+| `passes[].lapPaymentsReadTo` | `int64` |
+| `passes[].lapPaymentsUntil` | `int64` |
+| `passes[].lapReadSince` | `instant` |
+| `passes[].lapRefundsReadTo` | `int64` |
+| `passes[].lapRefundsUntil` | `int64` |
+| `passes[].lapStartedAt` | `instant` |
 | `passes[].leasedBy` | `string` |
 | `passes[].leasedUntil` | `instant` |
 | `passes[].ledgerWentBack` | `boolean` |
