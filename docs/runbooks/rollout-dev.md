@@ -80,6 +80,42 @@ For a real comparison, derive expected membership independently from the Dev pay
 
 Hold if a Pod leaves and rejoins during the window, if serving during drain is uncertain or if you cannot link the platform manifest to the release. DNS addresses may be reused. The current Dev scrape alone cannot establish this history. Matching records do not prove their origin or which payments a Pod handled.
 
+## Replay a simulated observation
+
+Use `make rollout-dev-observe` to check a stable Dev window against simulated API responses. The command reads one UTF-8 JSON object up to 4 MiB from standard input. It prints only a rehearsal verdict. It has no network client, credentials or storage. Keep real Pod objects, customer data and credentials out of the input.
+
+Run this example from the repository root. It uses two synthetic payment Pods and a three-minute window ending one second ago.
+
+```sh
+PYTHONPATH=scripts/cluster python3 - <<'PY' | make rollout-dev-observe
+import json
+import time
+from test_dev_observer import capture
+
+data = capture()
+shift = int(time.time()) - 1001
+data["expected"]["stage_started_at"] += shift
+for window in (data["observed"]["report"], data["pods"], data["slices"]):
+    window["start"] += shift
+    window["end"] += shift
+for source in ("up", "requests"):
+    for series in data[source]["data"]["result"]:
+        for pair in series["values"]:
+            pair[0] += shift
+print(json.dumps(data))
+PY
+```
+
+Expect PASS. Before printing the JSON, remove one sample with `data["up"]["data"]["result"][0]["values"].pop()` to get HOLD. Keep that gap and set `data["observed"]["report"]["candidate"]["financial_errors"] = 1` to get STOP. Malformed JSON, duplicate keys and oversized input hold before the report can be read.
+
+The [fixture](../../scripts/cluster/test_dev_observer.py) shows the fields. Keep the original stage plan and counts in `expected` and `observed`, without a Pod map. Set `context` to `dev`. Supply the following independent records.
+
+- `artifacts` holds the payment image entries for baseline and candidate. The Pod specification must pin the image index. The running image ID must name the same repository and the planned platform manifest. The rehearsal checks the supplied mapping only.
+- `pods` and `slices` each contain a complete list with a resource version, the start and end of watch coverage in Unix seconds and an empty event list. Use the payment traffic Service for the EndpointSlices. Require one ready, serving IPv4 endpoint per ready payment Pod. The replay supports one container per Pod and no restarts. Start over after any change, drain, interrupted watch or expired resource version. Never remove events to make a window pass.
+- `up` and `requests` hold raw matrix responses for the Dev payment job `jaypay-rollout` and its `rollout_http_server_requests_seconds_count` series. Use original timestamps in the half-open report window. Every expected address must respond on port 9080. Require successful scrapes within the ten-second cadence and matching timestamps on every series. Counter resets and incomplete or changing series hold the window.
+
+A pass means the simulated samples and stable membership agree. It cannot prove uninterrupted service between samples, detect a fabricated watch history or assign individual payments to replicas. Keep the separate payment counts and reconciliation evidence. See [decision 0261](../decisions/0261-replay-a-stable-dev-payment-window.md).
+
 ## Prepare evidence
 
 For each stage observe both revisions concurrently for at least 180 seconds. Use Unix seconds for start and end. This rehearsal accepts a report for 60 seconds after the end. Use different Pod template hashes and image digests. Check them against the workload and the running image before preparing the report. A local tag by itself cannot identify an image.

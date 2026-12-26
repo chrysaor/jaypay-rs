@@ -45,7 +45,7 @@ An acceptance names `remittanceService` and `ledger` as the list showed them, a 
 
 A finding is accepted while its newest action is an `ACCEPT` with the two values it shows now. The routes and the gauges read that from one statement. A step of a pass that writes another value opens it again, and a finding that was cleared and comes back is a new row nobody accepted.
 
-An `ENTRY_WITHOUT_A_REMITTANCE` is accepted only while `ledger` holds what a step that asked the ledger wrote. The rules write what a page of the walk read with the beginning `entries walked`, and tell by that beginning. So an id longer than 225 characters is never accepted.
+An `ENTRY_WITHOUT_A_REMITTANCE` is accepted only while `ledger` holds what a step that asked the ledger wrote. The rules write what a page of the walk read with the beginning `entries walked`, and tell by that beginning. So an id longer than 225 characters is never accepted. A page of the walk that reads a new entry under an id with a finding writes its keys in the place of an answer of the ledger, or behind the keys other pages read. So an accepted finding is open again as soon as an entry joins it, also while the ledger does not answer about the id, and is accepted again only after the next answer.
 
 The Remittance ledger check page of the admin console is the page of the other two checks with the kinds and the counts of the remittances: the passes, how many remittances wait on the list and since when the oldest does, the open findings, the accepted ones and the remittances not compared, with the history of each. It has no button that mends.
 
