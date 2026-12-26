@@ -349,11 +349,14 @@ const MOVE: &str = concat!(
          SELECT remittance_id FROM remittance \
          WHERE remittance_id = ANY($26) AND EXISTS (SELECT 1 FROM moved) \
          ON CONFLICT (remittance_id) DO NOTHING), \
-     lap_moved AS (UPDATE remittance_ledger_lap SET remittances_read_to = $29::uuid, \
-         remittances_read = remittances_read + $18, held_by = left($30::text, 4000), \
-         moved_at = CASE WHEN $30::text IS NULL THEN now() ELSE moved_at END, \
-         ended_at = CASE WHEN $31 THEN now() END \
+     lap_moved AS (UPDATE remittance_ledger_lap SET remittances_read_to = $30::uuid, \
+         entries_until = $31, entries_read_to = $32, \
+         remittances_read = remittances_read + $18, entries_read = entries_read + $16, \
+         held_by = left($33::text, 4000), \
+         moved_at = CASE WHEN $33::text IS NULL THEN now() ELSE moved_at END, \
+         ended_at = CASE WHEN $34 THEN now() END \
          WHERE lap_id = $27 AND remittances_read_to IS NOT DISTINCT FROM $28::uuid \
+         AND entries_read_to IS NOT DISTINCT FROM $29 \
          AND ended_at IS NULL AND EXISTS (SELECT 1 FROM moved) RETURNING lap_id) \
      SELECT * FROM moved WHERE $27::bigint IS NULL OR EXISTS (SELECT 1 FROM lap_moved)"
 );
@@ -501,7 +504,14 @@ impl LedgerPass {
             .bind(moving.listed)
             .bind(moving.lap.map(|lap| lap.from.lap_id))
             .bind(moving.lap.and_then(|lap| lap.from.remittances_read_to))
-            .bind(moving.lap.and_then(|lap| lap.to))
+            .bind(
+                moving
+                    .lap
+                    .and_then(|lap| lap.from.entries_read_to.as_deref()),
+            )
+            .bind(moving.lap.and_then(|lap| lap.to.remittances_read_to))
+            .bind(moving.lap.and_then(|lap| lap.to.entries_until.as_deref()))
+            .bind(moving.lap.and_then(|lap| lap.to.entries_read_to.as_deref()))
             .bind(moving.lap.and_then(|lap| lap.held_by.as_deref()))
             .bind(moving.lap.is_some_and(|lap| lap.ends))
             .fetch_optional(&mut **transaction)
@@ -563,13 +573,6 @@ impl LedgerPass {
         }
         transaction.commit().await?;
         log(pass_id, &kept);
-        if let Some(lap) = moving.lap.filter(|lap| lap.ends) {
-            info!(
-                pass_id,
-                lap_id = lap.from.lap_id,
-                "A lap over the old remittances ended"
-            );
-        }
         Ok(Stepped::Moved(moved))
     }
 
@@ -1307,7 +1310,7 @@ mod tests {
         assert_eq!(LONGEST_STEP, Duration::from_secs(69));
         let (reads, writes) = (2, 3);
         let asks = "ask";
-        let steps: [&[&str]; 14] = [
+        let steps: [&[&str]; 17] = [
             &[PLACE, asks, OWN_AMONG, "", PLACE_MOVED, MOVE, SEEN],
             &[PLACE, asks, "", PLACE_MOVED, MOVE],
             &[PLACE, asks, "", PLACE_GIVEN_UP, BEGIN, MOVE],
@@ -1370,6 +1373,16 @@ mod tests {
                 END,
             ],
             &[READ_BY_THE_LAP, "", END],
+            &[READ_BY_THE_LAP, "", MOVE],
+            &[
+                READ_BY_THE_LAP,
+                asks,
+                OWN_AMONG,
+                "",
+                MOVE,
+                lap::FOUND_BY_THE_LAP,
+            ],
+            &[READ_BY_THE_LAP, asks, "", MOVE, END],
         ];
         for (number, statements_of_a_step) in steps.into_iter().enumerate() {
             let mut halves = statements_of_a_step.split(|statement| statement.is_empty());
@@ -1393,10 +1406,12 @@ mod tests {
             assert!(!writes_nothing_else.contains("INTO remittance "));
             assert!(!writes_nothing_else.contains("DELETE FROM remittance "));
         }
-        for writes_nothing_else in [BEGIN, lap::READ_BY_THE_PASS] {
+        for writes_nothing_else in [BEGIN, lap::READ_BY_THE_PASS, lap::FOUND_BY_THE_LAP] {
             assert!(!writes_nothing_else.contains("UPDATE remittance "));
             assert!(!writes_nothing_else.contains("INTO remittance "));
         }
+        assert!(lap::FOUND_BY_THE_LAP.contains("DO NOTHING"));
+        assert!(!lap::FOUND_BY_THE_LAP.contains("DO UPDATE"));
         assert!(MOVE.contains("DELETE FROM remittance_ledger_to_compare"));
         assert!(MOVE.contains("UPDATE remittance_ledger_lap"));
         let with_a_second_question = LONGEST_STEP + REQUEST_TIMEOUT + POOL_WAIT + STATEMENT;

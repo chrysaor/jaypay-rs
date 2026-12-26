@@ -88,8 +88,9 @@ const PASSES: &str = "SELECT pass_id, phase, result, started_at, started_by, ask
      remittances_read, matched, in_progress, differing, not_compared, findings, lap_id, lap_read_since \
      FROM remittance_ledger_pass WHERE ($1::bigint IS NULL OR pass_id < $1) ORDER BY pass_id DESC LIMIT $2";
 
-const LAPS: &str = "SELECT lap_id, started_at, moved_at, ended_at, after_the_ledger_went_back, remittances_read, \
-     held_by, given_up_by FROM remittance_ledger_lap WHERE lap_id = ANY($1)";
+const LAPS: &str = "SELECT lap_id, started_at, moved_at, ended_at, after_the_ledger_went_back, \
+     CASE WHEN remittances_read_to IS DISTINCT FROM remittances_until THEN 'REMITTANCES' ELSE 'ENTRIES' END AS reads, \
+     remittances_read, entries_read, held_by, given_up_by FROM remittance_ledger_lap WHERE lap_id = ANY($1)";
 
 const WAITING: &str = "SELECT count(*) AS remittances, min(listed_at) AS oldest_listed_at FROM remittance_ledger_to_compare";
 
@@ -336,7 +337,9 @@ pub struct LapKept {
     #[serde(serialize_with = "instant_text_or_none")]
     ended_at: Option<OffsetDateTime>,
     after_the_ledger_went_back: bool,
+    reads: String,
     remittances_read: i64,
+    entries_read: i64,
     held_by: Option<String>,
     given_up_by: Option<String>,
 }

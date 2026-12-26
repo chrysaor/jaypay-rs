@@ -4,10 +4,10 @@ use sqlx::{FromRow, PgPool, types::Json};
 use time::OffsetDateTime;
 
 use super::{
-    cursor::LONGEST_ENTRY_KEY,
+    cursor::{LONGEST_ENTRY_KEY, key_of_cursor},
     facts::PostedLine,
     payment_records::MOST_SHOWN,
-    top_up_entries::{failed, snapshot_of},
+    top_up_entries::{WALK_STARTS, Walk, WalkStart, failed, snapshot_of},
 };
 use crate::{
     application::StoreFailed,
@@ -134,6 +134,99 @@ macro_rules! named_of {
 }
 
 pub(super) use named_of;
+
+pub const ENTRIES_AFTER: &str = concat!(
+    named_of!(
+        "SELECT entry_key FROM ledger_entry \
+         WHERE entry_key > coalesce($1::text, '') AND entry_key <= $2::text ORDER BY entry_key LIMIT $3"
+    ),
+    "SELECT named.entry_key::text, named.remittance_id FROM named ORDER BY named.entry_key"
+);
+
+pub const COUNTED_AFTER: &str = concat!(
+    named_of!(
+        "SELECT entry_key FROM ledger_entry \
+         WHERE entry_key > coalesce($1::text, '') AND entry_key <= $2::text"
+    ),
+    "SELECT count(*), count(named.remittance_id) FROM named"
+);
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OldEntry {
+    pub key: String,
+    pub remittance_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OldEntriesRead {
+    pub entries: Vec<OldEntry>,
+    pub until: Option<String>,
+    pub next: Option<String>,
+    pub read: usize,
+    pub counted: i64,
+    pub counted_of_remittances: i64,
+    pub watermark: String,
+}
+
+pub async fn entries_after(
+    pool: &PgPool,
+    walk: &Walk,
+    cursor_of: impl Fn(&str) -> String,
+) -> Result<Option<OldEntriesRead>, StoreFailed> {
+    let mut snapshot = snapshot_of(pool).await?;
+    let start: WalkStart = sqlx::query_as(WALK_STARTS)
+        .bind(&walk.after)
+        .bind(&walk.until)
+        .fetch_one(&mut *snapshot)
+        .await
+        .map_err(failed)?;
+    if start.ends_before_it_starts {
+        return Ok(None);
+    }
+    let walked: Vec<(String, Option<String>)> = sqlx::query_as(ENTRIES_AFTER)
+        .bind(&walk.after)
+        .bind(&start.until)
+        .bind(walk.size)
+        .fetch_all(&mut *snapshot)
+        .await
+        .map_err(failed)?;
+    let full = i64::try_from(walked.len()).is_ok_and(|read| read == walk.size);
+    let next = walked
+        .last()
+        .filter(|_| full)
+        .map(|(last, _)| cursor_of(last));
+    let read_to = match &next {
+        Some(next) => Some(key_of_cursor(next).ok_or_else(|| {
+            tracing::error!(next, "the cursor of the next page cannot be read back");
+            StoreFailed
+        })?),
+        None => start.until.clone(),
+    };
+    let (counted, counted_of_remittances): (i64, i64) = sqlx::query_as(COUNTED_AFTER)
+        .bind(&walk.after)
+        .bind(&read_to)
+        .fetch_one(&mut *snapshot)
+        .await
+        .map_err(failed)?;
+    snapshot.commit().await.map_err(failed)?;
+    Ok(Some(OldEntriesRead {
+        read: walked.len(),
+        entries: walked
+            .into_iter()
+            .filter_map(|(key, remittance_id)| {
+                Some(OldEntry {
+                    key,
+                    remittance_id: remittance_id?,
+                })
+            })
+            .collect(),
+        until: start.until,
+        next,
+        counted,
+        counted_of_remittances,
+        watermark: start.watermark,
+    }))
+}
 
 pub const ENTRIES_KEPT: &str = "SELECT entry.entry_key, entry.recorded_at, \
      (SELECT count(*) FROM ledger_line line WHERE line.entry_key = entry.entry_key) AS line_count, \
