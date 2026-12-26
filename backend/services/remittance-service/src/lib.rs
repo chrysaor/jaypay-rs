@@ -153,10 +153,12 @@ use jaypay_common::{
     database::Database,
     flow::FlowEvents,
     http_client::{HttpClient, REQUEST_TIMEOUT, Url},
+    jobs,
     metrics::{Gauge, Metrics},
     server::App,
     workers::{RESTART_AFTER, Workers},
 };
+use sqlx::PgPool;
 use tokio::time::sleep;
 
 use crate::{
@@ -164,6 +166,8 @@ use crate::{
         approvals::RemittanceCarry,
         banking::BankingService,
         flow::Flow,
+        ledger::Ledger,
+        ledger_pass::{self, LOOK_FOR_THE_PASS_EVERY, LedgerPass, PassGauges, PassTiming},
         membership::MembershipService,
         money::MoneyService,
         persistence::{PgRemittances, migrations},
@@ -281,8 +285,9 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
             APPROVAL_WAITS_AT_MOST_SECONDS,
         )?)),
     );
-    let gate = staff_gate(approving.clone(), tiers, money, &metrics)?;
+    let gate = staff_gate(approving.clone(), tiers, money.clone(), &metrics)?;
     run_in_background(&remittances, &metrics, SWEEP_EVERY, RESTART_AFTER);
+    check_against_the_ledger(database.pool().clone(), money, &metrics)?;
     let swept = approving.clone();
     Workers::new(&metrics).start("approvals", RESTART_AFTER, move || {
         approvals_every(swept.clone(), SWEEP_EVERY)
@@ -384,6 +389,40 @@ async fn approvals_every(approvals: Arc<RemittanceApprovals>, every: Duration) {
         }
         sleep(every).await;
     }
+}
+
+fn instance() -> String {
+    env::var("HOSTNAME")
+        .ok()
+        .map(|name| name.trim().chars().take(200).collect::<String>())
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| format!("{NAME}-{}", std::process::id()))
+}
+
+pub fn check_against_the_ledger(
+    pool: PgPool,
+    money: Url,
+    metrics: &Metrics,
+) -> Result<(), reqwest::Error> {
+    let timing = PassTiming::default();
+    let client = HttpClient::new(NAME, metrics.clone(), REQUEST_TIMEOUT)?;
+    let pass = LedgerPass::new(pool.clone(), Ledger::new(client, money), instance(), timing);
+    let workers = Workers::new(metrics);
+    let looked = pool.clone();
+    workers.start(ledger_pass::JOB, RESTART_AFTER, move || {
+        jobs::look_every(looked.clone(), pass.clone(), LOOK_FOR_THE_PASS_EVERY)
+    });
+    let checked = PassGauges::new(metrics, timing);
+    workers.start(
+        "watch-the-check-against-the-ledger",
+        RESTART_AFTER,
+        move || {
+            checked
+                .clone()
+                .read_every(pool.clone(), LOOK_FOR_THE_PASS_EVERY)
+        },
+    );
+    Ok(())
 }
 
 pub fn run_in_background(

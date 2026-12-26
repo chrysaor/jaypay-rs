@@ -158,6 +158,15 @@ JayPay is not safe to run with real money or real users: the bank is a fake insi
 - A refund by hand that stops between the void and its own commit leaves a remittance that still reads `DEBITED` or `TRANSFERRING` and can only be refunded: the next try is refused by the voided id and refunds the sender. The `review_action` row with the outcome `STARTED` is what says that a person began it.
 - remittance-service trusts any caller and calls money-service and banking-service without service-to-service authentication ([#100](https://github.com/chrysaor/JayPay/issues/100)).
 - The limit of an amount and the timing of the sweep are constants in `backend/services/remittance-service/src/lib.rs`, so changing them takes a new image.
+- The check of the remittances against the ledger compares the entries of the ledger with the row of the remittance and says nothing about the bank: not whether the bank moved the money, which the comparison of the statements does, and not whether the receiving account is the one of the remittance, which no check compares ([#899](https://github.com/chrysaor/jaypay-rs/issues/899)).
+- A pass of that check reads the entries of remittances the journal got since the pass before and the remittances in `remittance_ledger_to_compare`. A remittance that agreed and rests left the list and is not read again: an entry posted under its id later brings it back, and an entry of it that is changed or lost later is found by no pass until the lap of [#899](https://github.com/chrysaor/jaypay-rs/issues/899) reads the old remittances again.
+- A remittance that an instance of 0.22.0 stores is not listed. The walk lists it when the ledger gets an entry of it. One that has no entry although its state asks for one is not compared, and neither is one that was stored and got its last entry before the first pass found its place, unless migration 0010 listed it.
+- While money-service is older than 0.23.0 it does not know the two questions, so every pass ends `INCOMPLETE` and compares nothing. money-service is rolled out first.
+- A pass has no common cutoff: each remittance is compared with what the ledger answers at that step, and the watermark of that answer is kept only for the pass as a whole.
+- No route pauses the check, asks for a run or accepts a finding, no page shows the passes, and no alert reads the gauges. Until then an operator reads `remittance_ledger_pass` and `remittance_ledger_finding` in the database `remittance`.
+- An entry whose key names an id longer than 225 characters is kept as `ENTRY_WITHOUT_A_REMITTANCE` with the keys the walk read. The ledger is not asked about it again, so the check never clears it.
+- The rows of `remittance_ledger_pass` and `remittance_ledger_finding` are never deleted, and the number of findings has no limit.
+- The pass of remittance-service is a copy of the one of wallet-service, so a fault of the engine is mended in each, decision [0262](decisions/0262-a-pass-over-the-remittances-walks-the-new-entries-compares-the-listed-remittances-and-looks-again-at-those-that-moved.md).
 
 ### payment-service
 
