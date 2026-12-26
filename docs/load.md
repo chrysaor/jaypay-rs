@@ -147,6 +147,71 @@ On the cluster of `make k8s-up` in a virtual machine of 6 CPUs and 16 GiB, with 
 
 The pods of the services have a limit of memory and none of CPU, so `cores` is the 6 CPUs of the node for each. No pod was killed for its memory, so `oomKilled` was never read as true from a cluster.
 
+## Top-ups on a ledger of 300,000 entries, measured on 2026-12-27
+
+One cluster of `make k8s-up` with empty databases, one build, the virtual machine of 6 CPUs and 16 GiB, one replica of each service, the jobs of wallet-service, payment-service and remittance-service in their own pods, and PostgreSQL with a limit of 1 GiB and `shared_buffers` of 128 MB. The limits of the gateway for `web-api` and `web-identity` were raised on the running cluster for the measurement, with the application controller of Argo CD stopped, and no file of the repository was changed. No step got an answer of 429.
+
+Three runs of `make load LOAD_ARGS="--stack kubernetes --scenario top_up --every-step --step-seconds 180 ..."` followed each other without a restart. Every entry of the ledger came from a top-up of the tool or of the traffic generator of the cluster. No row was written by hand.
+
+| Run | Ledger entries at its start and end | Rates |
+| --- | --- | --- |
+| Empty | 0 to 79,800 | 40, 80, 160, 160 |
+| Fill | 79,800 to 309,875 | 160, eight times |
+| Full | 309,875 to 389,162 | 40, 80, 160, 160 |
+
+| Top-ups a second | Ledger | Completed a second | p50 | p95 | p99 | Failed | Open | Follows |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 40 | empty | 39.99 | 0.012 s | 0.016 s | 0.023 s | 0 | 0 | yes |
+| 40 | 310,000 | 40 | 0.013 s | 0.024 s | 0.067 s | 0 | 0 | yes |
+| 80 | empty | 79.98 | 0.014 s | 0.020 s | 0.028 s | 0 | 0 | yes |
+| 80 | 317,000 | 79.98 | 0.018 s | 0.049 s | 0.123 s | 0 | 0 | yes |
+| 160 | 22,000 and 51,000 | 160, 159.94 | 0.026 s, 0.027 s | 0.084 s, 0.086 s | 0.671 s, 0.171 s | 0 | 0 | yes |
+| 160 | 331,000 and 360,000 | 159.81, 159.93 | 0.055 s, 0.065 s | 0.577 s, 0.470 s | 0.888 s, 0.872 s | 0 | 0 | yes |
+
+The eight steps of the fill, at 160 a second, each 28,800 top-ups further:
+
+| Ledger at the start of the step | 80,000 | 109,000 | 137,000 | 166,000 | 195,000 | 224,000 | 252,000 | 281,000 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Completed a second | 159.99 | 160 | 159.93 | 159.96 | 159.91 | 160 | 159.87 | 159.87 |
+| p95 | 0.138 s | 0.136 s | 0.214 s | 0.683 s | 0.220 s | 0.210 s | 0.204 s | 0.508 s |
+| p99 | 0.415 s | 0.294 s | 0.376 s | 1.032 s | 0.502 s | 0.379 s | 0.297 s | 0.911 s |
+
+The stack follows 160 top-ups a second on a ledger of 300,000 entries as it does on an empty one. In the 14 steps at 160 a second no top-up failed, stayed open or was not taken, no request was refused, no pool gave no connection, and no container started again. After each of the three runs the ledger and the wallets agreed: difference 0, no unbalanced entry, no wallet that differs. The rate above 160 was not measured, because the CPUs of the virtual machine were waited for during half of the time at 160 a second, `some avg300=50.77` in `/proc/pressure/cpu`.
+
+The time of a top-up grew with the ledger. The median went from 0.026 s to between 0.055 s and 0.065 s and the 95th percentile from 0.085 s to between 0.2 s and 0.7 s. Every part of a top-up took about 1.7 times as long, in wallet-service, banking-service and money-service alike, so no single statement explains it.
+
+### What was measured beside the rate
+
+| What | Up to 80,000 entries | From 80,000 to 389,000 entries |
+| --- | --- | --- |
+| Messages of the outbox of money-service that waited at the end of a step | 3 to 15 | 3 to 16 |
+| Dead rows of `outlast_outbox`, the most in a sample | 9,764 in money, 43,491 in wallet | 9,903 in money, 48,608 in wallet. Autovacuum removed them about every minute |
+| The claim of the outbox, its inner `SELECT` under `EXPLAIN (ANALYZE, BUFFERS)` | 0.1 ms to 0.4 ms, 206 to 572 buffers | 0.6 ms to 1.0 ms, 1,252 to 1,278 buffers, by the primary key as before |
+| A statement that ran longer than a second, in a sample of every 15 seconds | none | none |
+| Pool of money-service, of 10 connections | 4 in use, 1 caller waited | 9 or 10 in use, at most 4 callers waited, none got no connection |
+| The reconciliation of every minute, from its start to its end | 12 ms at 6,341 entries, 113 ms at 46,496 | 589 ms at 158,754, 1,069 ms at 273,093, 1,724 ms at 386,877, of a budget of 25 s |
+| The sum of the bank lines since the last sum of the bank balance, run by hand | 179 ms at 84,699 | 874 ms at 345,859 |
+| The search for pairs of the cash pass | not measured | at most 0.89 s, in 2 of 80 samples of half a second, over 386,709 open items |
+
+The reconciliation, the sum of the bank lines and the cash pass read every row of the day or of the ledger, so their time grows in a straight line with the entries. At 1,724 ms for 387,000 entries the reconciliation reaches its budget between 5 and 6 million.
+
+One scheduled reconciliation of 53 did not end. At 19:05:05 UTC, with about 206,000 entries, PostgreSQL answered `could not resize shared memory segment ... to 8388608 bytes: No space left on device`, three times in one statement. A parallel query takes its shared memory from `/dev/shm`, which is 64 MiB in the pod of PostgreSQL. The run was recorded as `FAILED` and `INCOMPLETE` with this failure, and the run of the next minute passed.
+
+### Where the memory of PostgreSQL stops
+
+The memory of the pod reached its limit of 1 GiB at about 50,000 entries, 9 minutes after the first top-up, and stayed there for the 40 minutes that followed. The kernel counted 202 times at the limit and killed no process. What the 1 GiB held, read from `memory.stat` of the cgroup every 15 seconds:
+
+| Part | MiB at the limit | What it is |
+| --- | --- | --- |
+| Anonymous memory | 310 to 430 | The private memory of the backends, the same number as the sum of `Pss_Anon` of the processes. 70 backends of the services held 289 MiB, 4.1 MiB each. It follows the number of connections, which the pools limit, and not the size of the ledger |
+| Shared memory | 150 to 175 | `shared_buffers` and the segments of parallel queries |
+| Files | 540 to 640, with the shared memory in it | The page cache of the files of the databases. The kernel takes it back when the limit is reached |
+| Kernel | 65 to 85 | Page tables, 31 to 40 MiB of it |
+
+So the memory does not grow without an end. It stops at the limit, and the part that gives way is the page cache. That is what a larger ledger pays for: the databases held 2.9 GB at the end, 947 MB in wallet, 902 MB in money and 714 MB in event_flow, and about 400 MiB of page cache and 128 MB of `shared_buffers` held them. The kernel took 32.8 million pages back from the pod and read 19.0 million of them from the disk again. At 190,000 entries a backend waited on `IO:DataFileRead` in 3 of 20 samples, and at 320,000 one waited in every sample, each time in the insert into `outlast_inbox` of wallet-service. That table held 2,721,307 rows in 607 MB, seven for a top-up, with identifiers in no order, and wallet-service keeps a row for 30 days.
+
+The tool added to the anonymous memory. `make load --stack kubernetes` left two `psql` processes with an idle connection in the pod of PostgreSQL after every step, 30 after 15 steps, with 52 MiB of private memory. They ended with the cluster. PostgreSQL allows 200 connections, so about 70 steps on one cluster would use them up.
+
 ## Payout stops and recovery, measured on 2026-12-27
 
 For [#734](https://github.com/chrysaor/jaypay-rs/issues/734), a local test stopped payouts while the reply to a bank permission request was delayed. The ledger had granted permission for one KRW 5,000 reservation. A second instance retried the request after the stop. Every run kept one reservation and sent no second permission request.
