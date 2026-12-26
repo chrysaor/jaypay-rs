@@ -4,10 +4,12 @@ use std::collections::BTreeSet;
 
 use money_service::adapter::{
     cursor::cursor_of,
+    new_top_up_entries::{COUNTED_BETWEEN, NAMED_BY, WALKED_AMONG},
     top_up_entries::{Walk, entries_after},
 };
 use reqwest::StatusCode;
 use serde_json::{Value, json};
+use sqlx::{AssertSqlSafe, PgConnection};
 use support::{
     Money, new_member, new_request_id,
     old_top_ups::{self, Left},
@@ -136,6 +138,11 @@ async fn owner_runs(money: &Money, sql: &'static str, bound: &str) {
 
 async fn journal(money: &Money, key: &str, debited: (&str, &str), credited: (&str, &str)) {
     let mut entry = money.owner.pool().begin().await.unwrap();
+    posts(&mut entry, key, debited, credited).await;
+    entry.commit().await.unwrap();
+}
+
+async fn posts(entry: &mut PgConnection, key: &str, debited: (&str, &str), credited: (&str, &str)) {
     sqlx::query("INSERT INTO ledger_entry (entry_key, recorded_at) VALUES ($1, now())")
         .bind(key)
         .execute(&mut *entry)
@@ -153,7 +160,6 @@ async fn journal(money: &Money, key: &str, debited: (&str, &str), credited: (&st
         .await
         .unwrap();
     }
-    entry.commit().await.unwrap();
 }
 
 #[tokio::test]
@@ -885,4 +891,617 @@ async fn a_missing_top_up_opener_is_not_proof_that_another_flow_claimed_it() {
     .await;
     let answer = records(&money, &[&damaged]).await.remove(0);
     assert!(answer.get("openedElsewhere").is_none(), "{answer}");
+}
+
+const NEW_ENTRIES: &str = "/ledger/new-top-up-entries";
+const BY_REQUEST_ID: &str = "/ledger/top-up-entries-by-request-id";
+macro_rules! rows_of {
+    ($($table:literal),+) => {
+        concat!(
+            "SELECT ARRAY[",
+            $("(SELECT coalesce(string_agg(kept::text, ';' ORDER BY kept::text), '') FROM ", $table, " kept), ",)+
+            "'']"
+        )
+    };
+}
+
+const KEPT_BY_THE_LEDGER: &str = rows_of!(
+    "ledger_entry",
+    "ledger_line",
+    "ledger_command",
+    "ledger_adjustment",
+    "ledger_top_up_opened",
+    "wallet_change",
+    "wallet"
+);
+
+async fn new_page(money: &Money, caller: Option<&str>, query: &str) -> (StatusCode, Value) {
+    let mut request = money
+        .client()
+        .get(format!("{}{NEW_ENTRIES}{query}", money.service));
+    if let Some(caller) = caller {
+        request = request.header("x-jaypay-service", caller);
+    }
+    money.send(request).await
+}
+
+async fn closed(money: &Money) {
+    while !sqlx::query_scalar::<_, bool>(
+        "SELECT coalesce((SELECT posting_xid FROM ledger_entry WHERE posting_xid IS NOT NULL \
+         ORDER BY posting_xid DESC LIMIT 1) < pg_snapshot_xmin(pg_current_snapshot()), true)",
+    )
+    .fetch_one(money.owner.pool())
+    .await
+    .unwrap()
+    {
+        tokio::task::yield_now().await;
+    }
+}
+
+struct WalkedByTransaction {
+    found: BTreeSet<(String, String)>,
+    of_another_flow: u64,
+    read: u64,
+    until: String,
+    incarnation: Value,
+}
+
+async fn walked_by_transaction(
+    money: &Money,
+    size: usize,
+    from: Option<&str>,
+) -> WalkedByTransaction {
+    let (mut after, mut until) = (from.map(str::to_owned), None::<String>);
+    let (mut found, mut of_another_flow, mut read) = (BTreeSet::new(), 0, 0);
+    loop {
+        let mut query = format!("?size={size}");
+        for (name, place) in [("after", &after), ("until", &until)] {
+            if let Some(place) = place {
+                query.push_str(&format!("&{name}={place}"));
+            }
+        }
+        let (status, answer) = new_page(money, Some(CALLER), &query).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(answer.get("after"), Some(&json!(after)), "{answer}");
+        let entries = answer["entries"].as_array().unwrap();
+        assert_eq!(answer["read"], answer["counted"], "{answer}");
+        assert_eq!(
+            answer["countedOfTopUps"].as_u64(),
+            u64::try_from(entries.len()).ok(),
+            "{answer}"
+        );
+        assert_eq!(answer["entriesWithoutATransactionId"], false, "{answer}");
+        for entry in entries {
+            let text = |field: &str| entry[field].as_str().unwrap().to_owned();
+            assert!(text("postingXid").parse::<u64>().is_ok(), "{entry}");
+            assert!(text("recordedAt").len() > 10 && entry["lines"].is_array());
+            assert!(found.insert((text("requestId"), text("entryKey"))));
+        }
+        of_another_flow += answer["ofAnotherFlow"].as_u64().unwrap();
+        read += answer["read"].as_u64().unwrap();
+        let told = answer["until"].as_str().unwrap().to_owned();
+        assert!(until.is_none_or(|until| until == told), "{answer}");
+        until = Some(told);
+        match answer["next"].as_str() {
+            Some(next) => after = Some(next.to_owned()),
+            None => {
+                return WalkedByTransaction {
+                    found,
+                    of_another_flow,
+                    read,
+                    until: until.unwrap(),
+                    incarnation: answer["incarnation"].clone(),
+                };
+            }
+        }
+    }
+}
+
+async fn told_alike_by_both_walks(money: &Money) -> (BTreeSet<(String, String)>, u64) {
+    closed(money).await;
+    let journaled: i64 = sqlx::query_scalar("SELECT count(*) FROM ledger_entry")
+        .fetch_one(money.owner.pool())
+        .await
+        .unwrap();
+    let by_key = walked(money, 1_000).await;
+    for size in [1, 2, 1_000] {
+        let by_transaction = walked_by_transaction(money, size, None).await;
+        assert_eq!(by_transaction.found, by_key.0, "{size}");
+        assert_eq!(by_transaction.of_another_flow, by_key.1, "{size}");
+        assert_eq!(i64::try_from(by_transaction.read).unwrap(), journaled);
+    }
+    by_key
+}
+
+struct Journal {
+    ours: String,
+    reviewed: String,
+    old: String,
+    adjustment: String,
+    of_another: String,
+}
+
+async fn a_journal_of_every_flow(money: &Money) -> Journal {
+    let ours = credited(money).await;
+    let (reviewed, refused) = (new_request_id(), Some("REFUSED_CHARGE"));
+    let member = new_member();
+    step(money, &reviewed, &member, "hold", refused).await;
+    step(money, &reviewed, &member, "credit", refused).await;
+    let old = credited_by_money_service(money).await;
+    let (status, adjusted) = posted(
+        money,
+        ("x-jaypay-staff", "operator-kim"),
+        "/ledger/adjustment-requests",
+        &json!({
+            "requestId": new_request_id(),
+            "lines": [
+                {"accountType": "BANK", "accountOwner": "", "amount": 100},
+                {"accountType": "WALLET", "accountOwner": new_member(), "amount": -100},
+            ],
+            "incident": "INC-8",
+            "reasonCode": "SYSTEM_FAULT",
+            "reason": "The credit was missing",
+            "reference": "ticket 8",
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{adjusted}");
+    journal(money, "opening:7", ("BANK", ""), ("WALLET", "7")).await;
+    journal(money, "payout:1", ("MERCHANT_PAYABLES", "9"), ("BANK", "")).await;
+    let of_another = credited(money).await;
+    owner_runs(
+        money,
+        "UPDATE ledger_top_up_opened SET opened_by = 'another' WHERE request_id = $1",
+        &of_another,
+    )
+    .await;
+    Journal {
+        ours,
+        reviewed,
+        old,
+        adjustment: adjusted["entryKey"].as_str().unwrap().to_owned(),
+        of_another,
+    }
+}
+
+async fn broken(money: &Money, journal_of: &Journal) -> (String, String) {
+    owner_runs(
+        money,
+        "UPDATE ledger_command SET entry_keys = ARRAY['other'] WHERE scope = 'ADJUSTMENT' AND business_id = $1",
+        &journal_of.adjustment,
+    )
+    .await;
+    owner_runs(
+        money,
+        "DELETE FROM wallet_change WHERE request_id = $1",
+        &journal_of.old,
+    )
+    .await;
+    journal(money, "opening:8", ("BANK", ""), ("WALLET", "9")).await;
+    let orphan = new_request_id();
+    let orphan_hold = format!("held:{orphan}");
+    journal(
+        money,
+        &orphan_hold,
+        ("BANK", ""),
+        ("RECHARGE_SUSPENSE", &orphan),
+    )
+    .await;
+    (orphan, orphan_hold)
+}
+
+#[tokio::test]
+async fn the_walk_by_transaction_tells_the_entries_that_the_walk_by_key_tells() {
+    let money = Money::start().await;
+    let flows = a_journal_of_every_flow(&money).await;
+    let (hold, release) = (
+        format!("held:{}", flows.reviewed),
+        format!("released:{}", flows.reviewed),
+    );
+    let of_top_ups = [
+        (flows.ours.as_str(), flows.ours.as_str()),
+        (&flows.reviewed, &flows.reviewed),
+        (&flows.reviewed, &hold),
+        (&flows.reviewed, &release),
+    ];
+    assert_eq!(
+        told_alike_by_both_walks(&money).await,
+        (found(&of_top_ups), 4)
+    );
+
+    let (orphan, orphan_hold) = broken(&money, &flows).await;
+    let mut told = of_top_ups.to_vec();
+    told.extend([
+        (flows.old.as_str(), flows.old.as_str()),
+        (&flows.adjustment, &flows.adjustment),
+        ("opening:8", "opening:8"),
+        (&orphan, &orphan_hold),
+    ]);
+    assert_eq!(told_alike_by_both_walks(&money).await, (found(&told), 2));
+}
+
+async fn named(money: &Money, ids: &[&str]) -> Value {
+    let (status, answer) = posted(
+        money,
+        ("x-jaypay-service", CALLER),
+        BY_REQUEST_ID,
+        &json!({"requestIds": ids}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    answer
+}
+
+#[tokio::test]
+async fn the_entries_named_for_a_request_id_are_those_the_walk_names_with_it() {
+    let money = Money::start().await;
+    let flows = a_journal_of_every_flow(&money).await;
+    let (orphan, orphan_hold) = broken(&money, &flows).await;
+    let debited = new_request_id();
+    journal(&money, &debited, ("BANK", ""), ("WALLET", "7")).await;
+    owner_runs(
+        &money,
+        "INSERT INTO wallet_change (request_id, membership_id, change_type, amount, status, requested_at) \
+         VALUES ($1, 7, 'DECREASE', 3000, 'SUCCEEDED', now())",
+        &debited,
+    )
+    .await;
+    let held_before = new_request_id();
+    let named_like_it = format!("{held_before}-held");
+    journal(
+        &money,
+        &named_like_it,
+        ("BANK", ""),
+        ("RECHARGE_SUSPENSE", &held_before),
+    )
+    .await;
+    let payment = new_request_id();
+    journal(
+        &money,
+        &payment,
+        ("WALLET", "7"),
+        ("MERCHANT_PAYABLES", "9"),
+    )
+    .await;
+    let unknown = new_request_id();
+    journal(
+        &money,
+        "held-for-nobody",
+        ("BANK", ""),
+        ("RECHARGE_SUSPENSE", ""),
+    )
+    .await;
+    let longest = "\u{ac00}".repeat(255);
+    journal(&money, &longest, ("BANK", ""), ("WALLET", "7")).await;
+    closed(&money).await;
+
+    let walk = walked_by_transaction(&money, 1_000, None).await;
+    let ids = [
+        unknown.as_str(),
+        &flows.reviewed,
+        &flows.ours,
+        &flows.old,
+        &flows.adjustment,
+        &flows.of_another,
+        &orphan,
+        &debited,
+        &held_before,
+        &named_like_it,
+        &payment,
+        "opening:8",
+        "opening:7",
+        "",
+        &longest,
+    ];
+    let answer = named(&money, &ids).await;
+    let top_ups = answer["topUps"].as_array().unwrap();
+    assert_eq!(top_ups.len(), ids.len(), "{answer}");
+    let mut told_for = Vec::new();
+    for (id, top_up) in ids.iter().zip(top_ups) {
+        assert_eq!(top_up["requestId"], *id, "{answer}");
+        let keys: Vec<String> = top_up["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| {
+                assert_eq!(entry["requestId"], *id, "{entry}");
+                assert!(entry["recordedAt"].is_string() && entry["lines"][1].is_object());
+                entry["entryKey"].as_str().unwrap().to_owned()
+            })
+            .collect();
+        let in_the_order_of_the_keys: Vec<String> = sqlx::query_scalar(
+            "SELECT entry_key::text FROM ledger_entry WHERE entry_key = ANY($1) ORDER BY entry_key",
+        )
+        .bind(&keys)
+        .fetch_all(money.owner.pool())
+        .await
+        .unwrap();
+        assert_eq!(keys, in_the_order_of_the_keys, "{id}");
+        let by_the_walk: BTreeSet<&str> = walk
+            .found
+            .iter()
+            .filter(|(request_id, _)| request_id == id)
+            .map(|(_, key)| key.as_str())
+            .collect();
+        assert_eq!(
+            keys.iter().map(String::as_str).collect::<BTreeSet<_>>(),
+            by_the_walk,
+            "{id}"
+        );
+        told_for.push(keys.len());
+    }
+    assert_eq!(told_for, [0, 3, 1, 1, 1, 0, 1, 1, 1, 0, 0, 1, 0, 1, 1]);
+    assert_eq!(top_ups[6]["entries"][0]["entryKey"], orphan_hold.as_str());
+    assert_eq!(top_ups[8]["entries"][0]["entryKey"], named_like_it.as_str());
+    assert_eq!(record(&money, &debited).await, kept("DISAGREES", &[]));
+    assert!(
+        answer["incarnation"]
+            .as_str()
+            .is_some_and(|told| told.len() == 36)
+    );
+    assert_eq!(answer["incarnation"], walk.incarnation);
+    assert!(answer["readAt"].is_string());
+    assert!(
+        answer["watermark"]
+            .as_str()
+            .unwrap()
+            .parse::<u64>()
+            .unwrap()
+            > 0
+    );
+}
+
+#[tokio::test]
+async fn a_top_up_whose_transaction_commits_late_holds_the_bound_and_is_told_once_it_ended() {
+    let money = Money::start().await;
+    closed(&money).await;
+    let from = walked_by_transaction(&money, 10, None).await.until;
+    let (early, late) = (new_request_id(), new_request_id());
+    let mut open = money.owner.pool().begin().await.unwrap();
+    posts(&mut open, &early, ("BANK", ""), ("WALLET", "7")).await;
+    let held: u64 = sqlx::query_scalar::<_, String>("SELECT pg_current_xact_id()::text")
+        .fetch_one(&mut *open)
+        .await
+        .unwrap()
+        .parse()
+        .unwrap();
+    journal(&money, &late, ("BANK", ""), ("WALLET", "7")).await;
+    let of_the_late: String =
+        sqlx::query_scalar("SELECT posting_xid::text FROM ledger_entry WHERE entry_key = $1")
+            .bind(&late)
+            .fetch_one(money.owner.pool())
+            .await
+            .unwrap();
+    assert!(of_the_late.parse::<u64>().unwrap() > held);
+
+    let while_open = walked_by_transaction(&money, 10, Some(&from)).await;
+    assert_eq!((while_open.found.len(), while_open.read), (0, 0));
+    assert!(while_open.until.parse::<u64>().unwrap() <= held);
+    let (status, named_while_open) = posted(
+        &money,
+        ("x-jaypay-service", CALLER),
+        BY_REQUEST_ID,
+        &json!({"requestIds": [early, late]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{named_while_open}");
+    assert_eq!(named_while_open["topUps"][0]["entries"], json!([]));
+    assert_eq!(
+        named_while_open["topUps"][1]["entries"][0]["entryKey"],
+        late.as_str()
+    );
+
+    open.commit().await.unwrap();
+    closed(&money).await;
+    let after = walked_by_transaction(&money, 1, Some(&while_open.until)).await;
+    assert_eq!(after.found, found(&[(&early, &early), (&late, &late)]));
+    assert_eq!(after.read, 2);
+}
+
+#[tokio::test]
+async fn a_ledger_that_went_back_refuses_the_walk_by_transaction() {
+    let money = Money::start().await;
+    let (first, second) = (credited(&money).await, credited(&money).await);
+    closed(&money).await;
+    let (status, answer) = new_page(&money, Some(CALLER), "").await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let now: u64 = answer["watermark"].as_str().unwrap().parse().unwrap();
+    let ahead = now + 1_000_000;
+    for query in [
+        format!("?after={ahead}"),
+        format!("?after={ahead}.61"),
+        format!("?after={ahead}&until={ahead}"),
+        format!("?until={ahead}"),
+        format!("?after=1&until={}", u64::MAX),
+    ] {
+        let (status, refused) = new_page(&money, Some(CALLER), &query).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{query} {refused}");
+        assert_eq!(refused["error"], "LEDGER_WENT_BACK", "{query}");
+    }
+
+    owner_runs(
+        &money,
+        "UPDATE ledger_entry SET posting_xid = '900000000'::xid8 WHERE entry_key = $1",
+        &first,
+    )
+    .await;
+    for query in ["", "?after=3"] {
+        let (status, refused) = new_page(&money, Some(CALLER), query).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+        assert_eq!(refused["error"], "LEDGER_WENT_BACK");
+    }
+    let answer = named(&money, &[&first, &second]).await;
+    for (place, id) in [&first, &second].into_iter().enumerate() {
+        assert_eq!(
+            answer["topUps"][place]["entries"][0]["entryKey"],
+            id.as_str()
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_entry_from_before_the_transaction_id_is_named_for_its_request_and_left_out_of_the_walk()
+{
+    let money = Money::start().await;
+    let (before, since) = (credited(&money).await, credited(&money).await);
+    closed(&money).await;
+    money
+        .execute(&format!(
+            "ALTER TABLE ledger_entry DROP CONSTRAINT ledger_entry_posted_under_a_transaction_id; \
+             UPDATE ledger_entry SET posting_xid = NULL WHERE entry_key = '{before}'; \
+             ALTER TABLE ledger_entry ADD CONSTRAINT ledger_entry_posted_under_a_transaction_id \
+               CHECK (posting_xid IS NOT NULL) NOT VALID"
+        ))
+        .await;
+
+    let (status, answer) = new_page(&money, Some(CALLER), "?size=100").await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer["entries"].as_array().unwrap().len(), 1, "{answer}");
+    assert_eq!(answer["entries"][0]["entryKey"], since.as_str());
+    assert_eq!(answer["entriesWithoutATransactionId"], true);
+    let answer = named(&money, &[&before]).await;
+    assert_eq!(
+        answer["topUps"][0]["entries"][0]["entryKey"],
+        before.as_str()
+    );
+}
+
+#[tokio::test]
+async fn only_the_service_of_the_top_ups_may_ask_the_two_new_questions_and_only_in_their_form() {
+    let money = Money::start().await;
+    let ids = |count: usize| (0..count).map(|_| new_request_id()).collect::<Vec<_>>();
+    let one = json!({"requestIds": ids(1)});
+    for caller in ["payment-service", "remittance-service", "money-service"] {
+        let (status, refused) = new_page(&money, Some(caller), "").await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{refused}");
+        assert_eq!(refused["error"], "TOP_UPS_NOT_FOR_THIS_SERVICE");
+        let (status, refused) =
+            posted(&money, ("x-jaypay-service", caller), BY_REQUEST_ID, &one).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{refused}");
+        assert_eq!(refused["error"], "TOP_UPS_NOT_FOR_THIS_SERVICE");
+    }
+    let (status, refused) = new_page(&money, None, "").await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{refused}");
+    assert_eq!(refused["error"], "SERVICE_NOT_NAMED");
+    let (status, refused) = posted(
+        &money,
+        ("x-jaypay-staff", "operator-kim"),
+        BY_REQUEST_ID,
+        &one,
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{refused}");
+    assert_eq!(refused["error"], "SERVICE_NOT_NAMED");
+
+    let twice = new_request_id();
+    for wrong in [
+        json!({}),
+        json!({"requestIds": null}),
+        json!({"requestIds": "r-1"}),
+        json!({"requestIds": []}),
+        json!({"requestIds": [twice, twice]}),
+        json!({"requestIds": ["a".repeat(256)]}),
+        json!({"requestIds": ["a\u{0}b"]}),
+        json!({"requestIds": [7]}),
+        json!({"requestIds": [null]}),
+        json!({"requestIds": ids(201)}),
+    ] {
+        let (status, refused) =
+            posted(&money, ("x-jaypay-service", CALLER), BY_REQUEST_ID, &wrong).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{wrong} {refused}");
+        assert_eq!(refused["error"], "INVALID_REQUEST_IDS", "{wrong}");
+    }
+    let most: Vec<String> = ids(200);
+    let asked: Vec<&str> = most.iter().map(String::as_str).collect();
+    let answer = named(&money, &asked).await;
+    let told: Vec<&str> = answer["topUps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|top_up| {
+            assert_eq!(top_up["entries"], json!([]));
+            top_up["requestId"].as_str().unwrap()
+        })
+        .collect();
+    assert_eq!(told, asked);
+
+    let too_long = "61".repeat(256);
+    for query in [
+        "?size=0",
+        "?size=1001",
+        "?size=ten",
+        "?size=1&size=1",
+        "?after=",
+        "?after=abc",
+        "?after=-1",
+        "?after=007",
+        "?after=18446744073709551616",
+        "?after=5.",
+        "?after=5.6A",
+        "?after=5.ff",
+        "?after=5&after=5",
+        &format!("?after=5.{too_long}"),
+        "?until=",
+        "?until=5.61",
+        "?until=05",
+        "?until=5&until=5",
+        "?after=6&until=5",
+        "?after=5.61&until=5",
+        "?requestId=r-1",
+    ] {
+        let (status, refused) = new_page(&money, Some(CALLER), query).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{query} {refused}");
+        assert_eq!(refused["error"], "INVALID_PAGE", "{query}");
+    }
+}
+
+async fn kept_by_the_ledger(money: &Money) -> Vec<String> {
+    sqlx::query_scalar(KEPT_BY_THE_LEDGER)
+        .fetch_one(money.owner.pool())
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn the_two_new_questions_change_no_row_of_the_ledger() {
+    let money = Money::start().await;
+    let flows = a_journal_of_every_flow(&money).await;
+    let (orphan, _) = broken(&money, &flows).await;
+    closed(&money).await;
+    let before = kept_by_the_ledger(&money).await;
+    assert!(before.iter().take(6).all(|rows| !rows.is_empty()));
+
+    assert_eq!(walked_by_transaction(&money, 2, None).await.found.len(), 8);
+    named(
+        &money,
+        &[&flows.ours, &flows.old, &orphan, &new_request_id()],
+    )
+    .await;
+    let (status, _) = new_page(&money, Some(CALLER), "?after=1&until=18446744073709551615").await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    assert_eq!(kept_by_the_ledger(&money).await, before);
+}
+
+#[tokio::test]
+async fn the_two_new_questions_find_every_row_by_an_index() {
+    let money = Money::start().await;
+    let mut session = money.database.pool().acquire().await.unwrap();
+    sqlx::query("SET enable_seqscan = off")
+        .execute(&mut *session)
+        .await
+        .unwrap();
+    for question in [WALKED_AMONG, COUNTED_BETWEEN, NAMED_BY] {
+        let plan: Vec<String> =
+            sqlx::raw_sql(AssertSqlSafe(format!("EXPLAIN (GENERIC_PLAN) {question}")))
+                .fetch_all(&mut *session)
+                .await
+                .unwrap()
+                .iter()
+                .map(|row| sqlx::Row::get(row, 0))
+                .collect();
+        let plan = plan.join("\n");
+        assert!(plan.contains("Index"), "{plan}");
+        assert!(!plan.contains("Seq Scan"), "{plan}");
+    }
 }

@@ -2,7 +2,7 @@ pub fn cursor_of(key: &str) -> String {
     key.bytes().map(|byte| format!("{byte:02x}")).collect()
 }
 
-const LONGEST_ENTRY_KEY: usize = 255;
+pub(super) const LONGEST_ENTRY_KEY: usize = 255;
 
 pub fn key_of_cursor(cursor: &str) -> Option<String> {
     let digits = cursor.as_bytes();
