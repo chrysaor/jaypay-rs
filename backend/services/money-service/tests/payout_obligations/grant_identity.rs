@@ -18,6 +18,14 @@ pub(super) async fn identity() -> (Verifier, HeaderMap) {
 }
 
 pub(super) async fn identity_for(audience: &str, service: &str) -> (Verifier, HeaderMap) {
+    identity_lasting(audience, service, 300).await
+}
+
+pub(super) async fn identity_lasting(
+    audience: &str,
+    service: &str,
+    seconds: u64,
+) -> (Verifier, HeaderMap) {
     let rng = SystemRandom::new();
     let algorithm = &ECDSA_P256_SHA256_FIXED_SIGNING;
     let document = EcdsaKeyPair::generate_pkcs8(algorithm, &rng).unwrap();
@@ -50,7 +58,7 @@ pub(super) async fn identity_for(audience: &str, service: &str) -> (Verifier, He
     .unwrap();
     let claims = json!({
         "iss":api, "aud":audience, "sub":format!("system:serviceaccount:local:{service}"),
-        "exp": SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs()+300
+        "exp": SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs()+seconds
     });
     let message = format!(
         "{}.{}",

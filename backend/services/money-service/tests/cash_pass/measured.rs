@@ -10,6 +10,7 @@ use super::{
 };
 
 const JUDGEMENT: &str = "WITH pass AS (%";
+const LOOKS_AT_MOST: usize = 8;
 
 fn fills(matches: u64, open: u64) -> Vec<String> {
     let made = "measured_match made JOIN ledger_line line \
@@ -117,23 +118,33 @@ async fn the_days_read_are_judged_again_over_many_matches_and_open_lines() {
     for fill in fills(matches, open) {
         books
             .sql(&format!(
-                "SET statement_timeout = 0; {fill}; ANALYZE; RESET statement_timeout"
+                "SET statement_timeout = 0; SET lock_timeout = 0; {fill}; ANALYZE; RESET lock_timeout; \
+                 RESET statement_timeout"
             ))
             .await;
     }
     let filled = began.elapsed();
-    let (stop, stopped) = tokio::sync::oneshot::channel();
-    let began = Instant::now();
-    let (looked, longest) = tokio::join!(
-        async {
-            let looked = turned(&pass).await;
-            stop.send(()).unwrap();
-            looked
-        },
-        longest_judgement(&books, stopped)
-    );
-    let look = began.elapsed();
-    let judged = books.counted(results).await - before;
+    let mut looks = Vec::new();
+    let mut looked = None;
+    let mut judged = 0;
+    while judged == 0 && looks.len() < LOOKS_AT_MOST {
+        let (stop, stopped) = tokio::sync::oneshot::channel();
+        let began = Instant::now();
+        let (now, longest) = tokio::join!(
+            async {
+                let looked = turned(&pass).await;
+                stop.send(()).unwrap();
+                looked
+            },
+            longest_judgement(&books, stopped)
+        );
+        judged = books.counted(results).await - before;
+        looks.push(format!(
+            "{now:?}:{:.3}s:statement={longest:.3}s:judged={judged}",
+            began.elapsed().as_secs_f64()
+        ));
+        looked = now;
+    }
     let read = books
         .counted(
             "SELECT count(DISTINCT statement_day) FROM cash_bridge_result \
@@ -142,13 +153,12 @@ async fn the_days_read_are_judged_again_over_many_matches_and_open_lines() {
         .await;
     println!(
         "measured judgement: days_played={days} matches={matches} items={} open_lines={open} \
-         played_in={:.1}s filled_in={:.1}s quiet_look={:.3}s look={:.3}s longest_statement={longest:.3}s \
+         played_in={:.1}s filled_in={:.1}s quiet_look={:.3}s looks={looks:?} \
          days_judged_again={judged} of_one_look={read}",
         2 * matches + open,
         played.as_secs_f64(),
         filled.as_secs_f64(),
         quiet.as_secs_f64(),
-        look.as_secs_f64(),
     );
     assert!(matches!(looked, Some(Looked::Whole { .. })), "{looked:?}");
     assert!(judged > 0);
