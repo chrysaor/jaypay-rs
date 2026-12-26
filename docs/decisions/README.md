@@ -8,6 +8,7 @@ Unreleased decisions stay here until their release ships. The release column nam
 
 | # | Decision | Release | Status | Evidence |
 | --- | --- | --- | --- | --- |
+| [0253](0253-the-old-payments-are-read-again-in-a-lap-at-the-end-of-each-pass.md) | The old payments are read again in a lap at the end of each pass | 0.23.0 (unreleased) | accepted | [#899](https://github.com/chrysaor/jaypay-rs/issues/899) |
 | [0251](0251-the-pass-over-the-payments-judges-their-payouts-and-a-payout-that-started-waits-in-a-list.md) | The pass over the payments judges their payouts, and a payout that started waits in a list until it agrees | 0.23.0 (unreleased) | accepted | [#899](https://github.com/chrysaor/jaypay-rs/issues/899) |
 | [0249](0249-times-on-a-screen-are-in-utc-until-a-person-chooses-a-zone.md) | Times on a screen are in UTC until a person chooses a zone | 0.23.0 (unreleased) | accepted | [#785](https://github.com/chrysaor/jaypay-rs/issues/785) |
 | [0247](0247-a-release-is-the-list-of-digests-its-tag-names.md) | A release is the list of digests its tag names, and `prod` takes only a locked one | 0.23.0 (unreleased) | open | [#945](https://github.com/chrysaor/jaypay-rs/issues/945) |

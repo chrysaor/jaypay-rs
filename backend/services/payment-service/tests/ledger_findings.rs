@@ -1174,10 +1174,24 @@ fn as_answered(pass: &Value) -> Map<String, Value> {
         "entry_asked_after",
         "ledger_incarnation",
     ];
+    let of_the_lap = [
+        "lap_started_at",
+        "lap_moved_at",
+        "lap_ended_at",
+        "lap_payments_read_to",
+        "lap_payments_until",
+        "lap_refunds_read_to",
+        "lap_refunds_until",
+        "lap_held_by",
+    ]
+    .map(|column| (column.to_owned(), Value::Null));
+    assert_eq!(pass["lap_id"], Value::Null, "{pass}");
     pass.as_object()
         .unwrap()
         .iter()
         .filter(|(column, _)| !hidden.contains(&column.as_str()))
+        .map(|(column, value)| (column.clone(), value.clone()))
+        .chain(of_the_lap)
         .map(|(column, value)| {
             let mut words = column.split('_');
             let first = words.next().unwrap().to_owned();
@@ -1270,4 +1284,39 @@ async fn the_passes_are_listed_newest_first_with_what_they_read_and_why_they_are
         StatusCode::BAD_REQUEST,
         "INVALID_PAGE",
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_pass_that_read_old_payments_again_is_listed_with_its_lap_as_the_lap_is_now() {
+    let desk = Desk::open().await;
+    let old = desk.stack.these("FAILED", 201).await;
+    desk.stack.compared(&desk.worker).await;
+    let reader = desk.stack.reader("b");
+    let pass = desk.stack.leased(&reader).await;
+    let pass = desk.stack.reads_of_the_lap(&reader, pass, 200).await;
+
+    let listed = desk.get("/payment/ledger-passes?size=2").await;
+    let (reading, before) = (&listed["passes"][0], &listed["passes"][1]);
+    assert_eq!(reading["lapId"], 1, "{reading}");
+    assert_eq!(
+        [&reading["lapPaymentsReadTo"], &reading["lapPaymentsUntil"]],
+        [&json!(old[199]), &json!(old[200])]
+    );
+    assert_eq!(
+        [&reading["lapRefundsReadTo"], &reading["lapRefundsUntil"]],
+        [&json!(0), &json!(0)]
+    );
+    for field in ["lapReadSince", "lapStartedAt", "lapMovedAt"] {
+        assert!(reading[field].is_string(), "{field} of {reading}");
+    }
+    for field in ["lapEndedAt", "lapHeldBy"] {
+        assert_eq!(reading[field], Value::Null, "{field} of {reading}");
+    }
+    assert_eq!(before["lapId"], Value::Null, "{before}");
+    assert_eq!(before["lapStartedAt"], Value::Null, "{before}");
+
+    desk.stack.finished(&reader, pass).await;
+    let ended = &desk.get("/payment/ledger-passes?size=1").await["passes"][0];
+    assert_eq!(ended["lapPaymentsReadTo"], old[200], "{ended}");
+    assert!(ended["lapEndedAt"].is_string(), "{ended}");
 }

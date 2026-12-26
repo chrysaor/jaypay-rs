@@ -299,6 +299,20 @@ pub struct PassKept {
     refunds_differing: i64,
     refunds_not_compared: i64,
     findings: Option<i64>,
+    lap_id: Option<i64>,
+    #[serde(serialize_with = "instant_text_or_none")]
+    lap_read_since: Option<OffsetDateTime>,
+    #[serde(serialize_with = "instant_text_or_none")]
+    lap_started_at: Option<OffsetDateTime>,
+    #[serde(serialize_with = "instant_text_or_none")]
+    lap_moved_at: Option<OffsetDateTime>,
+    #[serde(serialize_with = "instant_text_or_none")]
+    lap_ended_at: Option<OffsetDateTime>,
+    lap_payments_read_to: Option<i64>,
+    lap_payments_until: Option<i64>,
+    lap_refunds_read_to: Option<i64>,
+    lap_refunds_until: Option<i64>,
+    lap_held_by: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, FromRow)]
@@ -375,14 +389,21 @@ impl LedgerFindings {
 
     pub async fn passes(&self, page: &Page) -> Result<Listed<PassKept>, sqlx::Error> {
         let passes = sqlx::query_as(
-            "SELECT pass_id, phase, result, started_at, moved_at, ended_at, gave_up, asks_failed, \
-             leased_by, leased_until, walk_from, walk_until, walk_after, walk_bound_since, walked, \
-             walk_stopped_by, ledger_went_back, entries_read, payment_entries, refund_entries, entries_not_asked, \
-             entries_without_a_transaction_id, compare_from, compared_to, compare_until, \
-             payments_read, matched, still_open, differing, not_compared, refund_compare_from, \
-             refund_compared_to, refund_compare_until, refunds_read, refunds_matched, refunds_open, \
-             refunds_differing, refunds_not_compared, findings \
-             FROM payment_ledger_pass WHERE ($1::bigint IS NULL OR pass_id < $1) ORDER BY pass_id DESC LIMIT $2",
+            "SELECT pass.pass_id, pass.phase, pass.result, pass.started_at, pass.moved_at, pass.ended_at, \
+             pass.gave_up, pass.asks_failed, pass.leased_by, pass.leased_until, pass.walk_from, pass.walk_until, \
+             pass.walk_after, pass.walk_bound_since, pass.walked, pass.walk_stopped_by, pass.ledger_went_back, \
+             pass.entries_read, pass.payment_entries, pass.refund_entries, pass.entries_not_asked, \
+             pass.entries_without_a_transaction_id, pass.compare_from, pass.compared_to, pass.compare_until, \
+             pass.payments_read, pass.matched, pass.still_open, pass.differing, pass.not_compared, \
+             pass.refund_compare_from, pass.refund_compared_to, pass.refund_compare_until, pass.refunds_read, \
+             pass.refunds_matched, pass.refunds_open, pass.refunds_differing, pass.refunds_not_compared, \
+             pass.findings, pass.lap_id, pass.lap_read_since, lap.started_at AS lap_started_at, \
+             lap.moved_at AS lap_moved_at, lap.ended_at AS lap_ended_at, \
+             lap.payments_read_to AS lap_payments_read_to, lap.payments_until AS lap_payments_until, \
+             lap.refunds_read_to AS lap_refunds_read_to, lap.refunds_until AS lap_refunds_until, \
+             lap.held_by AS lap_held_by \
+             FROM payment_ledger_pass pass LEFT JOIN payment_ledger_lap lap USING (lap_id) \
+             WHERE ($1::bigint IS NULL OR pass.pass_id < $1) ORDER BY pass.pass_id DESC LIMIT $2",
         )
         .bind(page.before)
         .bind(page.one_more())
