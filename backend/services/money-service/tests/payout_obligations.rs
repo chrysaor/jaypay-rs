@@ -4,6 +4,8 @@ mod bank_binding;
 mod first_grant;
 #[path = "payout_obligations/grant_identity.rs"]
 mod grant_identity;
+#[path = "payout_obligations/measured.rs"]
+mod measured;
 #[path = "payout_obligations/recovery_grant.rs"]
 mod recovery_grant;
 #[path = "payout_obligations/settlement_chain.rs"]
@@ -49,9 +51,17 @@ async fn paid(money: &Money) -> Paid {
 }
 
 fn payout_of(money: &Money, paid: &Paid, owed: i64) -> reqwest::RequestBuilder {
-    money
-        .client()
-        .post(format!("{}/ledger/payouts", money.service))
+    payout_asked_of(money.client(), &money.service, paid, owed)
+}
+
+fn payout_asked_of(
+    client: &reqwest::Client,
+    service: &str,
+    paid: &Paid,
+    owed: i64,
+) -> reqwest::RequestBuilder {
+    client
+        .post(format!("{service}/ledger/payouts"))
         .header("content-type", "application/json")
         .header("x-jaypay-service", "payment-service")
         .body(
