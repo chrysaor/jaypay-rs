@@ -2848,6 +2848,18 @@ Without a command nothing may tell whose debit it was. When no `wallet-paid` eve
 
 `evidence` shows at most 4 lines of the entry and 4 entry keys of a command, each key cut at 255 characters, and `lineCount` and `entryKeyCount` tell how many there are.
 
+`payout` tells what the ledger keeps of the payout of the payment, whatever `records` says of the debit, and is `null` when it keeps nothing or the id is not `payment-<payment number>-decrease`. A stop, a cancellation and a hold of evidence are not in it. Its `records` is:
+
+- `KEPT` when every entry of the payout has the lines the payout gives it. `amount` is what the merchant was owed, `offset` the part that settled what the merchant owes, and `sent` the rest, which goes to the bank. `confirmed` tells whether `confirmed:payout:<payment number>` is there, and `returned` whether `returned:payout:<payment number>` is. A payout with nothing to send is never confirmed. `paidAgain` names each further transfer the bank made for it, by its request id, and whether it was `recovered`.
+- `DISAGREES` for anything else. `evidence` names the first entry that did not hold with `entryKey`, shows it when it exists, and the other fields are `null` and `paidAgain` is empty.
+
+| `payout.evidence.reason` | What did not hold |
+| --- | --- |
+| `NO_PAYOUT` | There is a confirmation, a return or a claim for a second payment, and no entry of the payout |
+| `NO_CONFIRMATION` | There is a return or a second payment of a payout that is not confirmed |
+| `NO_ENTRY` | A claim for a second payment is open or recovered without the entry that says so |
+| `ENTRY_OF_OTHER_LINES` | The lines of the entry are not those of this payout, its merchant and its amount, or the entry should not exist |
+
 Request body: `object`
 
 | Field | Type | Required |
@@ -2893,6 +2905,28 @@ Response body: `object`
 | `payments[].fee` | `int64` |
 | `payments[].merchantId` | `string` |
 | `payments[].payerId` | `string` |
+| `payments[].payout` | `object` |
+| `payments[].payout.amount` | `int64` |
+| `payments[].payout.confirmed` | `boolean` |
+| `payments[].payout.evidence` | `object` |
+| `payments[].payout.evidence.entry` | `object` |
+| `payments[].payout.evidence.entry.lineCount` | `int64` |
+| `payments[].payout.evidence.entry.lines` | `list of object` |
+| `payments[].payout.evidence.entry.lines[].accountOwner` | `string` |
+| `payments[].payout.evidence.entry.lines[].accountType` | `string` |
+| `payments[].payout.evidence.entry.lines[].amount` | `int64` |
+| `payments[].payout.evidence.entry.lines[].currency` | `string` |
+| `payments[].payout.evidence.entry.recordedAt` | `instant` |
+| `payments[].payout.evidence.entryKey` | `string` |
+| `payments[].payout.evidence.reason` | `string` |
+| `payments[].payout.merchantId` | `string` |
+| `payments[].payout.offset` | `int64` |
+| `payments[].payout.paidAgain` | `list of object` |
+| `payments[].payout.paidAgain[].recovered` | `boolean` |
+| `payments[].payout.paidAgain[].requestId` | `string` |
+| `payments[].payout.records` | `one of KEPT, DISAGREES` |
+| `payments[].payout.returned` | `boolean` |
+| `payments[].payout.sent` | `int64` |
 | `payments[].price` | `int64` |
 | `payments[].records` | `one of NOTHING, DEBITED, FAILED, VOIDED, DISAGREES` |
 | `readAt` | `instant` |
@@ -4435,7 +4469,7 @@ Response body: `object`
 
 `GET /payment/ledger-findings` lists what the [check of the payments against the ledger](flow-states.md#check-of-the-payments-against-the-ledger) found, newest first, a page at a time. `state=open`, the default, lists what `PaymentsDifferFromTheLedger`, `FailedPaymentWasDebited` and `RefundDiffersFromTheLedger` count, `accepted` what a person accepted and that still shows the same, `not-compared` the payments and refunds a pass could not compare, `still-open` the payments and refunds that had not ended, and `all` every finding, the cleared ones too. Another `state` answers 400 `INVALID_STATE`.
 
-A finding names a payment, a refund with its payment, or an entry of the journal. `refundId` is null for every finding that is not of one refund, also for `REFUNDS_OVER_THE_PAYMENT`, which is of all refunds of the payment. A refund can have two findings at once, `ENTRY_OF_A_REFUND_NOT_MADE` and `REFUND_DIFFERS`. The `state` of a `REFUND_NOT_COMPARED` is `NOT_COMPARED` and that of a `REFUND_STILL_OPEN` is `STILL_OPEN`. A `REFUND_ENTRY_WITHOUT_A_REFUND` always has the key of its entry in `entryKey`, and `refundId` and `paymentId` too when the key is `refund:<paymentId>:<refundId>`. `paymentId` is null for a finding of an entry whose key no payment or no refund can have, a `DEBIT_WITHOUT_A_PAYMENT` or a `REFUND_ENTRY_WITHOUT_A_REFUND`. Such a finding has an `entryKey` and a `postingXid`, the transaction that posted the entry. `postingXid` is null for every other finding, and so is `entryKey` but for the case above. `paymentService` and `ledger` are what each side showed when a pass last saw the finding. `lastAction` is the newest action on the finding and null when there is none, and names `staff` only to the admin console. A finding whose `state` is `OPEN` although its `lastAction` is an `ACCEPT` shows something else than what was accepted, which `lastAction` holds.
+A finding names a payment, a refund with its payment, or an entry of the journal. `refundId` is null for every finding that is not of one refund, also for `REFUNDS_OVER_THE_PAYMENT`, which is of all refunds of the payment. A refund can have two findings at once, `ENTRY_OF_A_REFUND_NOT_MADE` and `REFUND_DIFFERS`. A payment can have one about its debit and one about its payout at once, `PAYOUT_WITHOUT_AN_ENTRY`, `ENTRY_OF_A_PAYOUT_NOT_MADE` or `PAYOUT_DIFFERS`. The `state` of a `REFUND_NOT_COMPARED` is `NOT_COMPARED` and that of a `REFUND_STILL_OPEN` is `STILL_OPEN`. A `REFUND_ENTRY_WITHOUT_A_REFUND` always has the key of its entry in `entryKey`, and `refundId` and `paymentId` too when the key is `refund:<paymentId>:<refundId>`. `paymentId` is null for a finding of an entry whose key no payment or no refund can have, a `DEBIT_WITHOUT_A_PAYMENT` or a `REFUND_ENTRY_WITHOUT_A_REFUND`. Such a finding has an `entryKey` and a `postingXid`, the transaction that posted the entry. `postingXid` is null for every other finding, and so is `entryKey` but for the case above. `paymentService` and `ledger` are what each side showed when a pass last saw the finding. `lastAction` is the newest action on the finding and null when there is none, and names `staff` only to the admin console. A finding whose `state` is `OPEN` although its `lastAction` is an `ACCEPT` shows something else than what was accepted, which `lastAction` holds.
 
 Query parameters:
 
@@ -4458,7 +4492,7 @@ Response body: `object`
 | `findings[].findingId` | `int64` |
 | `findings[].firstPassId` | `int64` |
 | `findings[].firstSeenAt` | `instant` |
-| `findings[].kind` | `one of PAYMENT_WITHOUT_A_DEBIT, DEBIT_OF_A_FAILED_PAYMENT, DEBIT_DIFFERS, DEBIT_WITHOUT_A_PAYMENT, LEDGER_EVIDENCE_BROKEN, REFUND_WITHOUT_AN_ENTRY, ENTRY_OF_A_REFUND_NOT_MADE, REFUND_DIFFERS, REFUND_ENTRY_WITHOUT_A_REFUND, REFUNDS_OVER_THE_PAYMENT, REFUND_EVIDENCE_BROKEN, STILL_OPEN, NOT_COMPARED, REFUND_STILL_OPEN, REFUND_NOT_COMPARED` |
+| `findings[].kind` | `one of PAYMENT_WITHOUT_A_DEBIT, DEBIT_OF_A_FAILED_PAYMENT, DEBIT_DIFFERS, DEBIT_WITHOUT_A_PAYMENT, LEDGER_EVIDENCE_BROKEN, REFUND_WITHOUT_AN_ENTRY, ENTRY_OF_A_REFUND_NOT_MADE, REFUND_DIFFERS, REFUND_ENTRY_WITHOUT_A_REFUND, REFUNDS_OVER_THE_PAYMENT, REFUND_EVIDENCE_BROKEN, PAYOUT_WITHOUT_AN_ENTRY, ENTRY_OF_A_PAYOUT_NOT_MADE, PAYOUT_DIFFERS, STILL_OPEN, NOT_COMPARED, REFUND_STILL_OPEN, REFUND_NOT_COMPARED` |
 | `findings[].lastAction` | `object, null` |
 | `findings[].lastAction.actedAt` | `instant` |
 | `findings[].lastAction.actionId` | `int64` |
@@ -5418,7 +5452,7 @@ Response body: `object`
 | `findingId` | `int64` |
 | `firstPassId` | `int64` |
 | `firstSeenAt` | `instant` |
-| `kind` | `one of PAYMENT_WITHOUT_A_DEBIT, DEBIT_OF_A_FAILED_PAYMENT, DEBIT_DIFFERS, DEBIT_WITHOUT_A_PAYMENT, LEDGER_EVIDENCE_BROKEN, REFUND_WITHOUT_AN_ENTRY, ENTRY_OF_A_REFUND_NOT_MADE, REFUND_DIFFERS, REFUND_ENTRY_WITHOUT_A_REFUND, REFUNDS_OVER_THE_PAYMENT, REFUND_EVIDENCE_BROKEN, STILL_OPEN, NOT_COMPARED, REFUND_STILL_OPEN, REFUND_NOT_COMPARED` |
+| `kind` | `one of PAYMENT_WITHOUT_A_DEBIT, DEBIT_OF_A_FAILED_PAYMENT, DEBIT_DIFFERS, DEBIT_WITHOUT_A_PAYMENT, LEDGER_EVIDENCE_BROKEN, REFUND_WITHOUT_AN_ENTRY, ENTRY_OF_A_REFUND_NOT_MADE, REFUND_DIFFERS, REFUND_ENTRY_WITHOUT_A_REFUND, REFUNDS_OVER_THE_PAYMENT, REFUND_EVIDENCE_BROKEN, PAYOUT_WITHOUT_AN_ENTRY, ENTRY_OF_A_PAYOUT_NOT_MADE, PAYOUT_DIFFERS, STILL_OPEN, NOT_COMPARED, REFUND_STILL_OPEN, REFUND_NOT_COMPARED` |
 | `lastAction` | `object, null` |
 | `lastAction.actedAt` | `instant` |
 | `lastAction.actionId` | `int64` |
@@ -5461,7 +5495,7 @@ Response body: `object`
 | `findingId` | `int64` |
 | `firstPassId` | `int64` |
 | `firstSeenAt` | `instant` |
-| `kind` | `one of PAYMENT_WITHOUT_A_DEBIT, DEBIT_OF_A_FAILED_PAYMENT, DEBIT_DIFFERS, DEBIT_WITHOUT_A_PAYMENT, LEDGER_EVIDENCE_BROKEN, REFUND_WITHOUT_AN_ENTRY, ENTRY_OF_A_REFUND_NOT_MADE, REFUND_DIFFERS, REFUND_ENTRY_WITHOUT_A_REFUND, REFUNDS_OVER_THE_PAYMENT, REFUND_EVIDENCE_BROKEN, STILL_OPEN, NOT_COMPARED, REFUND_STILL_OPEN, REFUND_NOT_COMPARED` |
+| `kind` | `one of PAYMENT_WITHOUT_A_DEBIT, DEBIT_OF_A_FAILED_PAYMENT, DEBIT_DIFFERS, DEBIT_WITHOUT_A_PAYMENT, LEDGER_EVIDENCE_BROKEN, REFUND_WITHOUT_AN_ENTRY, ENTRY_OF_A_REFUND_NOT_MADE, REFUND_DIFFERS, REFUND_ENTRY_WITHOUT_A_REFUND, REFUNDS_OVER_THE_PAYMENT, REFUND_EVIDENCE_BROKEN, PAYOUT_WITHOUT_AN_ENTRY, ENTRY_OF_A_PAYOUT_NOT_MADE, PAYOUT_DIFFERS, STILL_OPEN, NOT_COMPARED, REFUND_STILL_OPEN, REFUND_NOT_COMPARED` |
 | `lastAction` | `object, null` |
 | `lastAction.actedAt` | `instant` |
 | `lastAction.actionId` | `int64` |

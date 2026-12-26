@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 use crate::domain::{
     Price,
     ledger_check::{Debit, Evidence, Kept, NotDebited},
+    payout_check::{PayoutKept, PayoutTold},
 };
 
 mod entries;
@@ -42,6 +43,7 @@ impl NotAnswered {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RecordsRead {
     pub payments: BTreeMap<String, Kept>,
+    pub payouts: BTreeMap<String, PayoutTold>,
     pub watermark: u64,
 }
 
@@ -55,6 +57,12 @@ fn sent_even_when_null<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
     field: D,
 ) -> Result<Option<T>, D::Error> {
     Option::deserialize(field)
+}
+
+fn told_when_sent<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+    field: D,
+) -> Result<Option<Option<T>>, D::Error> {
+    Option::deserialize(field).map(Some)
 }
 
 #[derive(Deserialize)]
@@ -81,6 +89,93 @@ struct PaymentTold {
     currency: Option<String>,
     #[serde(deserialize_with = "sent_even_when_null")]
     evidence: Option<EvidenceTold>,
+    #[serde(default, deserialize_with = "told_when_sent")]
+    payout: Option<Option<PayoutRecordsTold>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PayoutRecordsTold {
+    records: String,
+    #[serde(deserialize_with = "sent_even_when_null")]
+    merchant_id: Option<String>,
+    #[serde(deserialize_with = "sent_even_when_null")]
+    amount: Option<i64>,
+    #[serde(deserialize_with = "sent_even_when_null")]
+    offset: Option<i64>,
+    #[serde(deserialize_with = "sent_even_when_null")]
+    sent: Option<i64>,
+    #[serde(deserialize_with = "sent_even_when_null")]
+    confirmed: Option<bool>,
+    #[serde(deserialize_with = "sent_even_when_null")]
+    returned: Option<bool>,
+    paid_again: Vec<Value>,
+    #[serde(deserialize_with = "sent_even_when_null")]
+    evidence: Option<PayoutEvidenceTold>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PayoutEvidenceTold {
+    reason: String,
+    entry_key: String,
+    #[serde(deserialize_with = "sent_even_when_null")]
+    entry: Option<Value>,
+}
+
+impl PayoutRecordsTold {
+    fn told(self) -> Option<PayoutTold> {
+        match (
+            self.records.as_str(),
+            self.merchant_id,
+            self.amount,
+            self.offset,
+            self.sent,
+            self.confirmed,
+            self.returned,
+            self.evidence,
+        ) {
+            (
+                "KEPT",
+                Some(merchant),
+                Some(amount),
+                Some(offset),
+                Some(sent),
+                Some(confirmed),
+                Some(returned),
+                None,
+            ) => {
+                let holds = !merchant.is_empty()
+                    && amount > 0
+                    && (0..=amount).contains(&offset)
+                    && sent == amount - offset;
+                holds.then_some(PayoutTold::Kept(PayoutKept {
+                    merchant,
+                    amount,
+                    offset,
+                    confirmed,
+                    returned,
+                    paid_again: self.paid_again.len(),
+                }))
+            }
+            ("DISAGREES", None, None, None, None, None, None, Some(evidence)) => {
+                let names_it = !evidence.reason.is_empty()
+                    && !evidence.entry_key.is_empty()
+                    && self.paid_again.is_empty();
+                names_it.then(|| {
+                    PayoutTold::Disagrees(Evidence {
+                        reason: evidence.reason,
+                        shown: json!({
+                            "entryKey": evidence.entry_key,
+                            "entry": evidence.entry,
+                        })
+                        .to_string(),
+                    })
+                })
+            }
+            _ => None,
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -162,12 +257,25 @@ impl PaymentTold {
 impl RecordsTold {
     fn read(self, asked: &[String]) -> Result<RecordsRead, String> {
         let mut missing: BTreeSet<&str> = asked.iter().map(String::as_str).collect();
-        let mut payments = BTreeMap::new();
-        for told in self.payments {
+        let (mut payments, mut payouts) = (BTreeMap::new(), BTreeMap::new());
+        for mut told in self.payments {
             let id = told.debit_request_id.clone();
             if !missing.remove(id.as_str()) {
                 return Err(format!("the debit {id} was not asked for or came twice"));
             }
+            let payout = match told.payout.take() {
+                None => PayoutTold::NotTold,
+                Some(None) => PayoutTold::Nothing,
+                Some(Some(payout)) => {
+                    let records = payout.records.clone();
+                    payout.told().ok_or_else(|| {
+                        format!(
+                            "the records of the payout of the debit {id} are {records:?} and the rest of the answer does not fit that"
+                        )
+                    })?
+                }
+            };
+            payouts.insert(id.clone(), payout);
             let records = told.records.clone();
             let kept = told.kept().ok_or_else(|| {
                 format!(
@@ -181,6 +289,7 @@ impl RecordsTold {
         }
         Ok(RecordsRead {
             payments,
+            payouts,
             watermark: self
                 .watermark
                 .parse()

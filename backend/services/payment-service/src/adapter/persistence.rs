@@ -697,6 +697,20 @@ async fn lock_payment_of_refund(
     .transpose()
 }
 
+async fn compare_the_payout_with_the_ledger(
+    transaction: &mut Transaction<'_>,
+    payment_id: i64,
+) -> Result<(), StoreFailed> {
+    sqlx::query(
+        "INSERT INTO payment_ledger_late_payout (payment_id) VALUES ($1) ON CONFLICT DO NOTHING",
+    )
+    .bind(payment_id)
+    .execute(&mut **transaction)
+    .await
+    .map_err(failed)?;
+    Ok(())
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum QuoteDroppedFor {
     StaleAnswer,
@@ -4107,6 +4121,7 @@ impl Refunds for PgStore {
             if prepare_only && paid.payout_sent() > 0 && preparation.is_none() {
                 return Ok(None);
             }
+            compare_the_payout_with_the_ledger(&mut transaction, payment_id).await?;
             transaction.commit().await.map_err(failed)?;
             return Ok(Some(paid));
         }
@@ -4172,6 +4187,7 @@ impl Refunds for PgStore {
         .await
         .map_err(failed)?;
         let started = started.quoted(quote, fee);
+        compare_the_payout_with_the_ledger(&mut transaction, payment_id).await?;
         if prepare_only && started.sent() > 0 && preparation.is_none() {
             sqlx::query("INSERT INTO payout_preparation (payment_id) VALUES ($1)")
                 .bind(payment_id)

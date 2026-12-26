@@ -267,6 +267,25 @@ describe('the check of the payments against the ledger', () => {
     expect(await screen.findByRole('status')).toHaveTextContent('Finding 7 of refund 3 of payment 41 is accepted as it was shown.')
   })
 
+  test('names what differs about the payout of a payment', async () => {
+    const payout = (findingId: number, paymentId: number, kind: string) => ({ ...finding, findingId, paymentId, kind })
+    fakeRoutes({
+      ...routesOf(),
+      [openRoute]: findings(
+        payout(8, 51, 'PAYOUT_WITHOUT_AN_ENTRY'),
+        payout(9, 52, 'ENTRY_OF_A_PAYOUT_NOT_MADE'),
+        payout(10, 53, 'PAYOUT_DIFFERS'),
+      ),
+    })
+    renderApp(page)
+
+    expect((await rowOf(/Payment 51/)).getByText('A payout without its entry in the ledger')).toBeInTheDocument()
+    expect((await rowOf(/Payment 52/)).getByText('An entry of a payout that payment-service did not make')).toBeInTheDocument()
+    const differs = await rowOf(/Payment 53/)
+    expect(differs.getByText('The ledger keeps another payout than the payment')).toBeInTheDocument()
+    expect(differs.queryByText(/^Urgent/)).not.toBeInTheDocument()
+  })
+
   test('does not show a refund id that a browser cannot keep exactly', async () => {
     fakeRoutes({
       ...routesOf(),

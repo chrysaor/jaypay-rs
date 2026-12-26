@@ -546,7 +546,7 @@ async fn commit_return(
     {
         return Ok(None);
     }
-    let reversal = confirmed.reversed_as(&format!("returned:{}", binding.entry_key));
+    let reversal = confirmed.reversed_as(&Entry::returned_payout_key(&payment_id.to_string()));
     let checked = posting(&reversal)
         .map_err(|_| sqlx::Error::Protocol("Invalid payout return entry".into()))?;
     let inserted = sqlx::query(
