@@ -8,7 +8,7 @@ use std::sync::{
 use payment_service::{
     adapter::{
         ledger_findings::{LedgerFindings, Sides, counted},
-        ledger_pass::{LONGEST_STEPS, LedgerPass, Pass, Phase, StepTaken, Stepped},
+        ledger_pass::{LONGEST_STEPS, Pass, Phase, StepTaken, Stepped},
     },
     domain::debit_request_id,
 };
@@ -19,7 +19,7 @@ use support::{
     Postgres,
     beside::Terms,
     faults::went_back,
-    passes::{ENDS_WITHIN, Stack, count, counts, moved, named, range},
+    passes::{ENDS_WITHIN, Stack, Worker, count, counts, moved, named, range},
     refunds::{EntryFinding, kinds, refund_counts, refund_range},
     request_id,
 };
@@ -46,7 +46,7 @@ impl Stack {
             .unwrap();
     }
 
-    async fn ended_behind_every_entry(&self, worker: &LedgerPass) -> Value {
+    async fn ended_behind_every_entry(&self, worker: &Worker) -> Value {
         self.every_entry_is_behind_the_bound().await;
         self.ended(worker).await
     }
@@ -497,7 +497,7 @@ async fn an_instance_whose_lease_was_taken_notes_no_entry_of_a_refund() {
     stack.gives_back("given by hand").await;
     let (lost, _) = stack.recorded_without_a_row(payment).await;
     stack.every_entry_is_behind_the_bound().await;
-    let lose = async |by: &LedgerPass, to: &LedgerPass, held: Pass, of_refunds: bool| -> Pass {
+    let lose = async |by: &Worker, to: &Worker, held: Pass, of_refunds: bool| -> Pass {
         let faults = &stack.beside.faults;
         let answered = if of_refunds {
             &faults.refunds.answered
@@ -628,7 +628,7 @@ impl Longest {
         }
     }
 
-    async fn turn(&mut self, stack: &Stack, worker: &LedgerPass) -> Option<Value> {
+    async fn turn(&mut self, stack: &Stack, worker: &Worker) -> Option<Value> {
         let mut pass = stack.leased(worker).await;
         self.written = 1;
         loop {

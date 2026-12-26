@@ -1,6 +1,6 @@
-use std::time::Duration;
+use std::{ops::Deref, time::Duration};
 
-use jaypay_common::metrics::Metrics;
+use jaypay_common::{jobs, metrics::Metrics};
 use money_service::domain::Entry;
 use payment_service::{
     adapter::ledger_pass::{LedgerPass, Pass, PassTiming, Phase, Stepped},
@@ -17,6 +17,7 @@ pub const FEE: i64 = 250;
 pub const ENDS_WITHIN: Duration = Duration::from_secs(60);
 pub const AT_ONCE: PassTiming = PassTiming {
     start_every: Duration::ZERO,
+    start_after: Duration::ZERO,
     leased_for: Duration::from_secs(300),
     ceiling_waits_for: Duration::ZERO,
     ledger_silent_at_most: Duration::from_secs(1800),
@@ -28,6 +29,32 @@ pub const READS_AGAIN: PassTiming = PassTiming {
     reads_again_until_it_is: Duration::from_secs(3300),
     ..AT_ONCE
 };
+
+#[derive(Clone)]
+pub struct Worker {
+    pool: PgPool,
+    pass: LedgerPass,
+}
+
+impl Worker {
+    pub async fn leased(&self) -> Result<Option<Pass>, sqlx::Error> {
+        jobs::admit(&self.pool, &self.pass).await?;
+        self.pass.leased().await
+    }
+
+    pub async fn turn(&self) -> Result<Option<Stepped>, sqlx::Error> {
+        jobs::admit(&self.pool, &self.pass).await?;
+        self.pass.turn().await
+    }
+}
+
+impl Deref for Worker {
+    type Target = LedgerPass;
+
+    fn deref(&self) -> &LedgerPass {
+        &self.pass
+    }
+}
 
 pub struct Stack {
     pub beside: Beside,
@@ -95,22 +122,41 @@ impl Stack {
         self.beside.service.database.pool()
     }
 
-    pub fn timed(&self, instance: &str, timing: PassTiming) -> LedgerPass {
-        ledger_pass(
+    pub fn timed(&self, instance: &str, timing: PassTiming) -> Worker {
+        let pass = ledger_pass(
             self.pool().clone(),
             self.beside.ledger.clone(),
             &Metrics::default(),
             instance.to_owned(),
             timing,
         )
-        .unwrap()
+        .unwrap();
+        Worker {
+            pool: self.pool().clone(),
+            pass,
+        }
     }
 
-    pub fn worker(&self, instance: &str) -> LedgerPass {
+    pub async fn hourly(&self) -> PassTiming {
+        let into_the_hour: f64 = sqlx::query_scalar(
+            "SELECT extract(epoch FROM clock_timestamp() - date_trunc('hour', clock_timestamp()))::float8",
+        )
+        .fetch_one(self.pool())
+        .await
+        .unwrap();
+        let half_an_hour_ago = (into_the_hour as u64 + 30 * 60) % (60 * 60);
+        PassTiming {
+            start_every: Duration::from_secs(60 * 60),
+            start_after: Duration::from_secs(half_an_hour_ago),
+            ..AT_ONCE
+        }
+    }
+
+    pub fn worker(&self, instance: &str) -> Worker {
         self.timed(instance, AT_ONCE)
     }
 
-    pub fn reader(&self, instance: &str) -> LedgerPass {
+    pub fn reader(&self, instance: &str) -> Worker {
         self.timed(instance, READS_AGAIN)
     }
 
@@ -125,7 +171,7 @@ impl Stack {
         self.laps().await.pop().expect("no lap began")
     }
 
-    pub async fn reads_of_the_lap(&self, worker: &LedgerPass, mut pass: Pass, reads: i64) -> Pass {
+    pub async fn reads_of_the_lap(&self, worker: &Worker, mut pass: Pass, reads: i64) -> Pass {
         let read = async || {
             let laps = self.laps().await;
             laps.last().map_or(0, |lap| {
@@ -488,17 +534,17 @@ impl Stack {
         .expect("a transaction holds the bound of the ledger");
     }
 
-    pub async fn leased(&self, worker: &LedgerPass) -> Pass {
+    pub async fn leased(&self, worker: &Worker) -> Pass {
         self.the_bound_moves_on().await;
         worker.leased().await.unwrap().unwrap()
     }
 
-    pub async fn ended(&self, worker: &LedgerPass) -> Value {
+    pub async fn ended(&self, worker: &Worker) -> Value {
         self.the_bound_moves_on().await;
         self.ended_as_it_is(worker).await
     }
 
-    pub async fn ended_as_it_is(&self, worker: &LedgerPass) -> Value {
+    pub async fn ended_as_it_is(&self, worker: &Worker) -> Value {
         let turned = timeout(ENDS_WITHIN, worker.turn())
             .await
             .expect("the pass did not end")
@@ -510,7 +556,7 @@ impl Stack {
         pass
     }
 
-    pub async fn reads_the_ceiling(&self, worker: &LedgerPass) {
+    pub async fn reads_the_ceiling(&self, worker: &Worker) {
         let pass = self.ended(worker).await;
         let newest: Option<i64> = sqlx::query_scalar("SELECT max(payment_id) FROM payment")
             .fetch_one(self.pool())
@@ -519,12 +565,12 @@ impl Stack {
         assert_eq!(count(&pass, "ceiling_id"), newest.unwrap_or_default());
     }
 
-    pub async fn compared(&self, worker: &LedgerPass) -> Value {
+    pub async fn compared(&self, worker: &Worker) -> Value {
         self.reads_the_ceiling(worker).await;
         self.ended(worker).await
     }
 
-    pub async fn begun_comparing(&self, worker: &LedgerPass) -> Pass {
+    pub async fn begun_comparing(&self, worker: &Worker) -> Pass {
         let mut pass = self.leased(worker).await;
         while pass.phase != Phase::Comparing {
             pass = moved(worker.step(&pass).await.unwrap());
@@ -532,7 +578,7 @@ impl Stack {
         pass
     }
 
-    pub async fn finished(&self, worker: &LedgerPass, mut pass: Pass) -> Value {
+    pub async fn finished(&self, worker: &Worker, mut pass: Pass) -> Value {
         timeout(ENDS_WITHIN, async {
             loop {
                 match worker.step(&pass).await.unwrap() {
@@ -548,7 +594,7 @@ impl Stack {
 
     pub async fn step_while_they_become(
         &self,
-        worker: &LedgerPass,
+        worker: &Worker,
         pass: &Pass,
         ids: &[i64],
         status: &str,

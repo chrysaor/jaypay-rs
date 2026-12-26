@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use sqlx::{AssertSqlSafe, Connection, PgConnection};
 use support::{
     Postgres,
-    passes::{AT_ONCE, ENDS_WITHIN, Stack, count, counts, gauge, moved, named},
+    passes::{ENDS_WITHIN, Stack, count, counts, gauge, moved, named},
     refunds::{kinds, refund_counts, refund_range},
 };
 use tokio::{
@@ -622,10 +622,7 @@ async fn two_instances_that_keep_taking_the_refunds_from_each_other_count_each_o
     stack.refunds(payment, "AWAITING_APPROVAL", 200).await;
     stack.reads_the_ceiling(&stack.worker("a")).await;
     stack.the_last_pass_was(3_601).await;
-    let hourly = PassTiming {
-        start_every: Duration::from_secs(3_600),
-        ..AT_ONCE
-    };
+    let hourly = stack.hourly().await;
     let first = stack.timed("a", hourly);
     let pass = stack.begun(&first, Phase::ComparingRefunds).await;
     first.release(&pass).await.unwrap();

@@ -1,15 +1,12 @@
 mod support;
 
-use payment_service::{
-    adapter::ledger_pass::LedgerPass, domain::debit_request_id,
-    failpoints::SETTLEMENT_BEFORE_RECORD,
-};
+use payment_service::{domain::debit_request_id, failpoints::SETTLEMENT_BEFORE_RECORD};
 use serde_json::{Value, json};
 use sqlx::{Connection, PgConnection};
 use support::{
     Postgres,
     beside::{FEE, PRICE, Paid, REFUNDED},
-    passes::{Stack, count, counts, named},
+    passes::{Stack, Worker, count, counts, named},
 };
 
 const THE_RELEASE_BEFORE: i64 = 56;
@@ -24,7 +21,7 @@ async fn waiting_for_their_payout(stack: &Stack) -> Vec<i64> {
         .unwrap()
 }
 
-async fn compared_without_a_finding(stack: &Stack, worker: &LedgerPass, when: &str) {
+async fn compared_without_a_finding(stack: &Stack, worker: &Worker, when: &str) {
     let pass = stack.compared(worker).await;
     assert_eq!(stack.findings().await, [], "{when}: {pass}");
     assert_eq!(stack.entries_found().await, [], "{when}");

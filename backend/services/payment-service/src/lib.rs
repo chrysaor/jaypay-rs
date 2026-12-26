@@ -193,6 +193,7 @@ use jaypay_common::{
     database::Database,
     flow::FlowEvents,
     http_client::{HttpClient, REQUEST_TIMEOUT, Url},
+    jobs,
     metrics::{Gauge, Metrics},
     server::App,
     workers::{RESTART_AFTER, Workers},
@@ -209,7 +210,7 @@ use crate::{
         flow::Flow,
         ledger::Ledger,
         ledger_findings::LedgerFindings,
-        ledger_pass::{LOOK_FOR_THE_PASS_EVERY, LedgerPass, PassGauges, PassTiming},
+        ledger_pass::{self, LOOK_FOR_THE_PASS_EVERY, LedgerPass, PassGauges, PassTiming},
         membership::MembershipService,
         metrics::{MerchantReconciliationGauges, PublicIdGauges, SettlementRuns, UnpaidGauges},
         money::MoneyService,
@@ -703,11 +704,10 @@ pub fn check_payments_against_the_ledger(
     pool: sqlx::PgPool,
     every: Duration,
 ) {
-    workers.start(
-        "check-payments-against-the-ledger",
-        RESTART_AFTER,
-        move || pass.clone().turn_every(every),
-    );
+    let looked = pool.clone();
+    workers.start(ledger_pass::JOB, RESTART_AFTER, move || {
+        jobs::look_every(looked.clone(), pass.clone(), every)
+    });
     workers.start(
         "watch-the-check-against-the-ledger",
         RESTART_AFTER,
