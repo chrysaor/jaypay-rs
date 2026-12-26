@@ -111,6 +111,7 @@ fn finding(verdict: Verdict) -> Option<Finding> {
 #[test]
 fn what_the_ledger_keeps_is_judged_by_where_the_top_up_stands() {
     for (standing, expected) in [
+        (Standing::ClaimRefused, "= + + + + + +"),
         (Standing::NothingAsked, "= + + + + + +"),
         (Standing::Voiding, "= = + + + + +"),
         (Standing::RollingBack, "- = + + + + +"),
@@ -376,7 +377,10 @@ fn a_top_up_that_moved_between_the_two_looks_is_put_off_whatever_the_ledger_says
         for ledger in [
             records(Kept::Credited),
             Records::Nothing,
-            Records::Disagrees(Vec::new()),
+            Records::Disagrees {
+                entries: Vec::new(),
+                opened_elsewhere: false,
+            },
         ] {
             assert_eq!(
                 judge(
@@ -404,7 +408,13 @@ fn a_top_up_that_is_gone_or_cannot_be_read_twice_is_a_defect_of_wallet_service()
     let read = Look::Read(seen(Standing::Credited));
     let broken = Look::Unreadable("the top-up r-1 has no saga".to_owned());
     for (first, second) in [(&read, None), (&broken, None), (&broken, Some(&broken))] {
-        for ledger in [records(Kept::Credited), Records::Disagrees(Vec::new())] {
+        for ledger in [
+            records(Kept::Credited),
+            Records::Disagrees {
+                entries: Vec::new(),
+                opened_elsewhere: false,
+            },
+        ] {
             assert_eq!(
                 finding(judge(first, &ledger, second)),
                 Some(Finding::WalletRecordsDisagree)
@@ -437,6 +447,17 @@ fn records_that_agree_with_each_other_and_carry_another_result_are_a_defect_of_t
     for result in TopUpResult::ALL {
         for postings in sets {
             let ledger = Records::Agrees(answer(result, postings));
+            if result == TopUpResult::Pending && postings.is_empty() {
+                assert_eq!(
+                    unmoved(Standing::NothingAsked, &ledger),
+                    Verdict::Agrees(Progress::Open)
+                );
+                assert_eq!(
+                    finding(unmoved(Standing::ClaimRefused, &ledger)),
+                    Some(Finding::Unexpected)
+                );
+                continue;
+            }
             if EVERY_KEPT.into_iter().any(|kept| {
                 let Records::Agrees(known) = records(kept) else {
                     return false;
@@ -462,7 +483,13 @@ fn records_that_agree_with_each_other_and_carry_another_result_are_a_defect_of_t
     assert_eq!(carried, 6);
     let mut stray = answer(TopUpResult::Succeeded, &[Credit]);
     stray.entries[0].key = "r-1-increase".to_owned();
-    for ledger in [Records::Agrees(stray), Records::Disagrees(Vec::new())] {
+    for ledger in [
+        Records::Agrees(stray),
+        Records::Disagrees {
+            entries: Vec::new(),
+            opened_elsewhere: false,
+        },
+    ] {
         assert_eq!(
             finding(unmoved(Standing::Credited, &ledger)),
             Some(Finding::LedgerRecordsDisagree)
@@ -577,7 +604,10 @@ fn the_evidence_shows_both_sides_and_fits_its_columns() {
         "AGREES, SUCCEEDED, member 7, amount 7000, entries r-1 [BANK \"\" 7000 KRW, WALLET \"7\" -7000 KRW]"
     );
 
-    let many = Records::Disagrees(vec![posted(Posting::Hold, AMOUNT); 200]);
+    let many = Records::Disagrees {
+        entries: vec![posted(Posting::Hold, AMOUNT); 200],
+        opened_elsewhere: false,
+    };
     let broken = Look::Unreadable("é".repeat(LONGEST_WALLET_EVIDENCE + 1));
     let Verdict::Differs(found) = judge(&broken, &many, Some(&broken)) else {
         panic!("a top-up nobody can read agrees");
@@ -603,4 +633,22 @@ fn every_finding_has_a_name_of_its_own() {
             "ENTRY_WITHOUT_A_TOP_UP",
         ]
     );
+}
+
+#[test]
+fn only_a_refused_claim_may_agree_with_a_different_owner() {
+    for (standing, opened_elsewhere) in [
+        (Standing::ClaimRefused, false),
+        (Standing::Credited, true),
+        (Standing::Failed, true),
+    ] {
+        let records = Records::Disagrees {
+            entries: Vec::new(),
+            opened_elsewhere,
+        };
+        assert_eq!(
+            finding(unmoved(standing, &records)),
+            Some(Finding::LedgerRecordsDisagree)
+        );
+    }
 }

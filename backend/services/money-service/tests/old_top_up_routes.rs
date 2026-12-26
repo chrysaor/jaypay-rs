@@ -107,6 +107,7 @@ async fn the_routes_of_the_old_top_ups_are_gone_and_a_request_to_one_writes_noth
             format!("/money/reviews/{in_review}/resolve"),
             &acting,
         ),
+        (Method::GET, "/ledger/legacy-top-ups".to_owned(), &acting),
         (Method::GET, "/money/late-work".to_owned(), &acting),
         (
             Method::GET,
@@ -158,7 +159,6 @@ async fn the_reads_that_wallet_service_of_the_release_before_calls_still_answer(
     for path in [
         format!("/money/old-top-ups?membershipId={member}"),
         format!("/ledger/request-ids/{credited}"),
-        "/ledger/legacy-top-ups".to_owned(),
     ] {
         let status = asked(&money, Method::GET, &path, &Value::Null).await;
         assert_eq!(status, StatusCode::OK, "{path}");
