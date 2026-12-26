@@ -1,11 +1,6 @@
 # System reference
 
-How the workloads of JayPay fit together: the request path, the calls between services, messaging, storage, the components the stack runs and what every service shares. [services.md](services.md) describes each service and site on its own, [observability.md](observability.md) how a service is observed and which series a failed call writes, and [SECURITY.md](../SECURITY.md#service-identity) how a service proves its name.
-
-- Nine services. Each serves HTTP endpoints and uses its own PostgreSQL database, each but wallet-service has a host port, and payment-service also settles the paid payments every 30 seconds.
-- Four nginx containers serve the customer site, the admin console, the partner test site and the settlement site.
-- One gateway, Envoy Gateway, is the entry of the sites and forwards `/api/<service>/...` to the services.
-- Keycloak signs staff in for the admin console and the settlement site and customers in for the customer site and the partner test site.
+Follow a request from the gateway to the services and their stores. See [service profiles](services.md) for responsibilities, [observability](observability.md) for failed calls and [service identity](../SECURITY.md#service-identity) for authentication.
 
 ## Overview
 
