@@ -11,15 +11,19 @@ use serde_json::Value;
 use super::NotAnswered;
 use crate::domain::top_up_check::{Answer, Entry, Line, Records, TopUpResult};
 
+mod walk;
+
+pub use walk::{ENTRIES_WALKED_AT_ONCE, EntriesNamed, NewEntries, NotWalked, Walk};
+
 pub const ENTRY_NOT_POSTABLE: &str = "ENTRY_NOT_POSTABLE";
 
 pub const TOP_UPS_ASKED_AT_ONCE: usize = 200;
-pub const ENTRIES_WALKED_AT_ONCE: usize = 1_000;
 
 const CLAIM: &str = "/ledger/top-ups/{requestId}/claim";
 const TOP_UPS: &str = "/ledger/top-ups";
 const TOP_UP_RECORDS: &str = "/ledger/top-up-records";
-const TOP_UP_ENTRIES: &str = "/ledger/top-up-entries";
+const NEW_TOP_UP_ENTRIES: &str = "/ledger/new-top-up-entries";
+const TOP_UP_ENTRIES_NAMED: &str = "/ledger/top-up-entries-by-request-id";
 
 #[derive(Deserialize, Clone, Debug, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -131,15 +135,6 @@ pub struct RecordsRead {
     pub watermark: u64,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct EntriesPage {
-    pub entries: Vec<Entry>,
-    pub until: Option<String>,
-    pub next: Option<String>,
-    pub read: usize,
-    pub watermark: u64,
-}
-
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct RecordsAsked<'a> {
@@ -173,22 +168,6 @@ struct TopUpTold {
     #[serde(deserialize_with = "sent_even_when_null")]
     result: Option<String>,
     entries: Vec<EntryTold>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct EntriesTold {
-    entries: Vec<EntryTold>,
-    #[serde(deserialize_with = "sent_even_when_null")]
-    after: Option<String>,
-    #[serde(deserialize_with = "sent_even_when_null")]
-    until: Option<String>,
-    #[serde(deserialize_with = "sent_even_when_null")]
-    next: Option<String>,
-    read: usize,
-    counted: usize,
-    counted_of_top_ups: usize,
-    watermark: String,
 }
 
 #[derive(Deserialize)]
@@ -297,67 +276,6 @@ impl RecordsTold {
     }
 }
 
-impl EntriesTold {
-    fn page(
-        self,
-        after: Option<&str>,
-        until: Option<&str>,
-        size: usize,
-    ) -> Result<EntriesPage, String> {
-        if self.after.as_deref() != after
-            || until.is_some_and(|until| self.until.as_deref() != Some(until))
-        {
-            return Err("the page starts or ends at another entry than was asked".to_owned());
-        }
-        if self.until.is_none() && self.read > 0 {
-            return Err(format!(
-                "the page read {} entries of a walk without an end",
-                self.read
-            ));
-        }
-        if self.read != self.counted {
-            return Err(format!(
-                "the page read {} entries and the journal has {} there",
-                self.read, self.counted
-            ));
-        }
-        let goes_on = match self.next.as_deref() {
-            Some(next) => self.read == size && Some(next) != after,
-            None => self.read < size,
-        };
-        if !goes_on {
-            return Err(format!(
-                "the page read {} of {size} entries and does not go on as that says",
-                self.read
-            ));
-        }
-        let keys: BTreeSet<&str> = self
-            .entries
-            .iter()
-            .map(|entry| entry.entry_key.as_str())
-            .collect();
-        if self.entries.len() != self.counted_of_top_ups || keys.len() != self.entries.len() {
-            return Err(format!(
-                "the page shows {} different entries of {} and the journal has {} of top-ups there",
-                keys.len(),
-                self.entries.len(),
-                self.counted_of_top_ups
-            ));
-        }
-        Ok(EntriesPage {
-            watermark: watermark(&self.watermark)?,
-            until: self.until,
-            next: self.next,
-            read: self.read,
-            entries: self
-                .entries
-                .into_iter()
-                .map(EntryTold::entry)
-                .collect::<Result<Vec<_>, _>>()?,
-        })
-    }
-}
-
 fn told<T>(route: &str, reply: Result<Reply<T>, Unanswered>) -> Result<T, NotAnswered> {
     let reply = reply.map_err(|unanswered| {
         NotAnswered(format!(
@@ -438,30 +356,6 @@ impl Ledger {
         told(TOP_UP_RECORDS, reply)?
             .read(request_ids)
             .map_err(broken(TOP_UP_RECORDS))
-    }
-
-    pub async fn entries_after(
-        &self,
-        after: Option<&str>,
-        until: Option<&str>,
-        size: usize,
-    ) -> Result<EntriesPage, NotAnswered> {
-        let counted = size.to_string();
-        let query: Vec<(&str, &str)> = [
-            ("size", Some(counted.as_str())),
-            ("after", after),
-            ("until", until),
-        ]
-        .into_iter()
-        .filter_map(|(name, value)| Some((name, value?)))
-        .collect();
-        let reply = self
-            .client
-            .get_with_query::<EntriesTold>(&self.base, TOP_UP_ENTRIES, &[], &query)
-            .await;
-        told(TOP_UP_ENTRIES, reply)?
-            .page(after, until, size)
-            .map_err(broken(TOP_UP_ENTRIES))
     }
 
     pub async fn top_ups(&self) -> Result<Vec<OnTheLedger>, NotAnswered> {

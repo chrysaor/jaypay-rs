@@ -319,7 +319,7 @@ fn finding_refused(refused: ledger_findings::Refused, path: &str) -> Response {
         ),
         Refused::NotShownWhole => (
             "FINDING_NOT_ACCEPTABLE",
-            "No pass that walked the whole journal has shown this finding yet, so it may not show every entry. Read it again after a pass that did.",
+            "No step of a pass has asked the ledger for all the entries of this finding yet, so it may not show every entry. Read it again after a pass that did.",
         ),
         Refused::EvidenceCut => (
             "FINDING_EVIDENCE_CUT",

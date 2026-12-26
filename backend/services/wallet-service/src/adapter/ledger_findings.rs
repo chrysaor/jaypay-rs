@@ -262,6 +262,11 @@ pub struct PassKept {
     #[serde(serialize_with = "instant_text_or_none")]
     ended_at: Option<OffsetDateTime>,
     walk_verified: bool,
+    walked: bool,
+    entries_from: Option<String>,
+    entries_until: Option<String>,
+    entries_not_asked: i64,
+    moved_by_another_build: bool,
     ledger_went_back: bool,
     asks_failed: i16,
     leased_by: Option<String>,
@@ -349,7 +354,9 @@ impl LedgerFindings {
 
     pub async fn passes(&self, page: &Page) -> Result<Listed<PassKept>, sqlx::Error> {
         let passes = sqlx::query_as(
-            "SELECT pass_id, phase, result, started_at, moved_at, ended_at, walk_verified, ledger_went_back, \
+            "SELECT pass_id, phase, result, started_at, moved_at, ended_at, walk_verified, walked, entries_from, \
+             entries_until, entries_not_asked, \
+             moved_at <> coalesce(own_moved_at, started_at) AS moved_by_another_build, ledger_went_back, \
              asks_failed, leased_by, leased_until, entries_walked, entries_of_top_ups, top_ups_read, matched, \
              in_progress, refused, differing, not_compared, findings \
              FROM top_up_ledger_pass WHERE ($1::bigint IS NULL OR pass_id < $1) ORDER BY pass_id DESC LIMIT $2",

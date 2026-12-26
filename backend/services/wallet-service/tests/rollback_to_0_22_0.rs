@@ -1,10 +1,19 @@
 mod support;
 
+use std::time::Duration;
+
 use jaypay_common::metrics::Metrics;
-use serde_json::Value;
-use sqlx::{AssertSqlSafe, PgPool};
-use support::Postgres;
+use outlast::saga::Saga;
+use serde_json::{Value, json};
+use sqlx::{AssertSqlSafe, PgPool, Row, postgres::PgRow};
+use support::{Postgres, ledger::MoneyLedger};
 use uuid::Uuid;
+use wallet_service::adapter::{
+    history::OPEN,
+    ledger::{Held, LedgerAnswer, LedgerStep},
+    ledger_pass::{LedgerPass, PassTiming, Phase, Stepped},
+    top_up::{Stage, TopUp, TopUpOrder},
+};
 
 const THE_RELEASE_BEFORE: i64 = 12;
 const RETIREMENT_AS_0_22_0_READS_IT: &str =
@@ -52,6 +61,99 @@ const WITHOUT_A_REASON_TO_CERTIFY: [(&str, &str); 8] = [
         "INSERT INTO handover_comparison (asked_by, ended_at, differences) VALUES ('operator-kim', now(), 1)",
     ),
 ];
+
+macro_rules! LEASED_BY_0_22_0 {
+    () => {
+        "pass_id, phase, lease_id, walk_after, walk_until, walk_verified, \
+     walk_verified AND NOT ledger_went_back AS walked_whole, compare_after, compare_until, asks_failed"
+    };
+}
+
+const LEASE_OF_0_22_0: &str = concat!(
+    "UPDATE top_up_ledger_pass SET lease_id = $1, leased_by = $2, leased_until = now() + make_interval(secs => $3) \
+     WHERE ended_at IS NULL AND (leased_until IS NULL OR leased_until <= now()) RETURNING ",
+    LEASED_BY_0_22_0!()
+);
+const START_OF_0_22_0: &str = concat!(
+    "INSERT INTO top_up_ledger_pass (lease_id, leased_by, leased_until, ledger_watermark) \
+     SELECT $1, $2, now() + make_interval(secs => $3), \
+     (SELECT ledger_watermark FROM top_up_ledger_pass ORDER BY pass_id DESC LIMIT 1) \
+     WHERE NOT EXISTS (SELECT 1 FROM top_up_ledger_pass WHERE started_at > now() - make_interval(secs => $4)) \
+     ON CONFLICT DO NOTHING RETURNING ",
+    LEASED_BY_0_22_0!()
+);
+const MOVE_OF_0_22_0: &str = concat!(
+    "UPDATE top_up_ledger_pass SET leased_until = now() + make_interval(secs => $3), moved_at = now(), \
+     phase = $4, walk_after = $5, walk_until = $6, walk_verified = $7, compare_after = $8, \
+     compare_until = CASE WHEN $9 THEN (SELECT max(request_id) FROM top_up WHERE copied_status IS NULL) \
+         ELSE compare_until END, \
+     asks_failed = $10, \
+     ledger_went_back = ledger_went_back OR coalesce($11::text::numeric < ledger_watermark::numeric, false), \
+     ledger_watermark = coalesce($11::text, ledger_watermark), \
+     entries_walked = entries_walked + $12, entries_of_top_ups = entries_of_top_ups + $13, \
+     top_ups_read = top_ups_read + $14, matched = matched + $15, in_progress = in_progress + $16, \
+     refused = refused + $17, differing = differing + $18, not_compared = not_compared + $19 \
+     WHERE pass_id = $1 AND lease_id = $2 AND ended_at IS NULL RETURNING ",
+    LEASED_BY_0_22_0!()
+);
+const END_OF_0_22_0: &str = "UPDATE top_up_ledger_pass pass SET phase = 'ENDED', ended_at = now(), \
+     lease_id = NULL, leased_by = NULL, leased_until = NULL, findings = seen.findings, \
+     result = CASE WHEN pass.ledger_went_back OR NOT pass.walk_verified OR pass.not_compared > 0 THEN 'INCOMPLETE' \
+         WHEN seen.findings > 0 THEN 'MISMATCH' ELSE 'PASS' END \
+     FROM (SELECT count(*) AS findings FROM top_up_ledger_finding \
+         WHERE last_pass_id = $1 AND kind <> 'NOT_COMPARED') seen \
+     WHERE pass.pass_id = $1 AND pass.lease_id = $2 AND pass.ended_at IS NULL \
+     RETURNING pass.pass_id, pass.result, pass.findings";
+const RELEASE_OF_0_22_0: &str = "UPDATE top_up_ledger_pass SET lease_id = NULL, leased_by = NULL, leased_until = NULL \
+     WHERE pass_id = $1 AND lease_id = $2 AND ended_at IS NULL";
+const SEEN_OF_0_22_0: &str = "INSERT INTO top_up_ledger_finding (request_id, kind, first_pass_id, last_pass_id, wallet_service, ledger) \
+     SELECT found.request_id, found.kind, $1, $1, found.wallet_service, found.ledger \
+     FROM unnest($2::text[], $3::text[], $4::text[], $5::text[]) AS found (request_id, kind, wallet_service, ledger) \
+     ON CONFLICT (request_id, kind) WHERE cleared_at IS NULL DO UPDATE SET \
+         passes_seen = top_up_ledger_finding.passes_seen \
+             + (top_up_ledger_finding.last_pass_id < EXCLUDED.last_pass_id)::int, \
+         last_pass_id = EXCLUDED.last_pass_id, last_seen_at = now(), \
+         wallet_service = EXCLUDED.wallet_service, \
+         ledger_walked_whole = CASE WHEN EXCLUDED.kind = 'ENTRY_WITHOUT_A_TOP_UP' \
+                 AND top_up_ledger_finding.last_pass_id < EXCLUDED.last_pass_id \
+                 AND (SELECT before.walk_verified FROM top_up_ledger_pass before \
+                     WHERE before.pass_id = top_up_ledger_finding.last_pass_id) \
+             THEN top_up_ledger_finding.ledger ELSE top_up_ledger_finding.ledger_walked_whole END, \
+         ledger = CASE WHEN EXCLUDED.kind = 'ENTRY_WITHOUT_A_TOP_UP' \
+                 AND top_up_ledger_finding.last_pass_id = EXCLUDED.last_pass_id \
+             THEN left(concat_ws('; ', top_up_ledger_finding.ledger, EXCLUDED.ledger), $6) \
+             ELSE EXCLUDED.ledger END \
+     RETURNING request_id, kind, (xmax = 0) AS first_seen";
+const CLEAR_ENTRIES_OF_0_22_0: &str = "UPDATE top_up_ledger_finding SET cleared_pass_id = $1, cleared_at = now() \
+     WHERE finding_id IN (SELECT finding_id FROM top_up_ledger_finding \
+         WHERE kind = 'ENTRY_WITHOUT_A_TOP_UP' AND cleared_at IS NULL AND last_pass_id < $1 \
+         ORDER BY last_pass_id, finding_id LIMIT $2)";
+const OPEN_OF_0_22_0: &str = "INSERT INTO top_up (request_id, membership_id, amount) VALUES ($1, $2, $3) ON CONFLICT (request_id) DO NOTHING";
+const STATE_AS_0_22_0_SHOWS_IT: &str = "SELECT CASE WHEN finding.cleared_at IS NOT NULL THEN 'CLEARED' \
+     WHEN finding.kind = 'NOT_COMPARED' THEN 'NOT_COMPARED' \
+     WHEN latest.action = 'ACCEPT' AND shown.whole \
+         AND latest.accepted_wallet_service IS NOT DISTINCT FROM finding.wallet_service \
+         AND latest.accepted_ledger IS NOT DISTINCT FROM shown.ledger \
+     THEN 'ACCEPTED' ELSE 'OPEN' END AS state FROM top_up_ledger_finding finding \
+     LEFT JOIN top_up_ledger_pass walking ON finding.kind = 'ENTRY_WITHOUT_A_TOP_UP' \
+         AND walking.pass_id = finding.last_pass_id AND NOT walking.walk_verified \
+     CROSS JOIN LATERAL (SELECT \
+         CASE WHEN walking.pass_id IS NULL THEN finding.ledger \
+             ELSE coalesce(finding.ledger_walked_whole, finding.ledger) END AS ledger, \
+         walking.pass_id IS NULL OR finding.ledger_walked_whole IS NOT NULL AS whole) shown \
+     LEFT JOIN LATERAL ( \
+         SELECT taken.action_id, taken.action, taken.staff, taken.reason_code, taken.reason, taken.reference, \
+             taken.wallet_service AS accepted_wallet_service, taken.ledger AS accepted_ledger, taken.acted_at \
+         FROM top_up_ledger_finding_action taken WHERE taken.finding_id = finding.finding_id \
+         ORDER BY taken.action_id DESC LIMIT 1) latest ON true \
+     WHERE finding.cleared_at IS NULL ORDER BY finding.finding_id";
+const AMOUNT: i64 = 7_000;
+const MEMBER: &str = "7";
+const AT_ONCE: PassTiming = PassTiming {
+    start_every: Duration::ZERO,
+    leased_for: Duration::from_secs(300),
+    walk_waits_at_most: Duration::from_secs(1800),
+};
 
 async fn on_schema(postgres: &Postgres, name: &str, version: i64) -> PgPool {
     let maker = PgPool::connect(&postgres.url("wallet")).await.unwrap();
@@ -131,4 +233,494 @@ async fn a_database_of_the_release_before_is_certified_only_when_nothing_was_eve
         used.close().await;
     }
     postgres.container.stop().await.unwrap();
+}
+
+struct Mixed {
+    postgres: Postgres,
+    pool: PgPool,
+    money: MoneyLedger,
+    of_0_23_0: LedgerPass,
+}
+
+struct LeasedBy0_22_0 {
+    pass_id: i64,
+    lease_id: Uuid,
+    phase: String,
+    walk_verified: bool,
+    compare_until: Option<String>,
+}
+
+impl LeasedBy0_22_0 {
+    fn read(row: &PgRow) -> Self {
+        for column in ["walk_after", "walk_until", "compare_after"] {
+            assert_eq!(row.get::<Option<String>, _>(column), None, "{column}");
+        }
+        Self {
+            pass_id: row.get("pass_id"),
+            lease_id: row.get("lease_id"),
+            phase: row.get("phase"),
+            walk_verified: row.get("walk_verified"),
+            compare_until: row.get("compare_until"),
+        }
+    }
+}
+
+struct MoveOf0_22_0<'a> {
+    phase: &'a str,
+    walk_verified: bool,
+    compare_after: Option<&'a str>,
+    bounds_the_comparison: bool,
+    top_ups_read: i64,
+    matched: i64,
+}
+
+impl Mixed {
+    async fn start() -> Self {
+        let postgres = Postgres::start().await;
+        let database = postgres.database(&Metrics::default()).await;
+        database
+            .migrate(wallet_service::migrations())
+            .await
+            .unwrap();
+        let pool = database.pool().clone();
+        let money = MoneyLedger::start(&postgres).await;
+        Self {
+            of_0_23_0: LedgerPass::new(
+                pool.clone(),
+                money.ledger.clone(),
+                "new".to_owned(),
+                AT_ONCE,
+            ),
+            postgres,
+            pool,
+            money,
+        }
+    }
+
+    async fn credited(&self, begin: &'static str) -> String {
+        let id = Uuid::new_v4().to_string();
+        sqlx::query(begin)
+            .bind(&id)
+            .bind(MEMBER)
+            .bind(AMOUNT)
+            .execute(&self.pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO outlast_saga (kind, id, state, version) VALUES ($1, $2, $3, 4)")
+            .bind(TopUp::KIND)
+            .bind(&id)
+            .bind(json!({"order": TopUpOrder::new(&id, MEMBER, AMOUNT, "bank", "110"), "stage": Stage::Recharged}))
+            .execute(&self.pool)
+            .await
+            .unwrap();
+        self.carried(LedgerStep::Credit, &id).await;
+        id
+    }
+
+    async fn carried(&self, step: LedgerStep, id: &str) {
+        let answer = self
+            .money
+            .ledger
+            .carry(step, id, MEMBER, AMOUNT)
+            .await
+            .unwrap();
+        assert_eq!(answer, LedgerAnswer::Carried, "{step:?}");
+    }
+
+    fn asked(&self) -> usize {
+        let reads = &self.money.faults.reads;
+        reads.asked_for_records() + reads.asked_for_entries() + reads.asked_for_named()
+    }
+
+    async fn held_alone(&self) -> String {
+        let id = Uuid::new_v4().to_string();
+        self.carried(LedgerStep::Hold(Held::RefusedCharge), &id)
+            .await;
+        id
+    }
+
+    async fn ended_by_0_23_0(&self) -> Value {
+        let turned = self.of_0_23_0.turn().await.unwrap();
+        assert!(matches!(turned, Some(Stepped::Ended(_))), "{turned:?}");
+        self.pass().await
+    }
+
+    async fn pass(&self) -> Value {
+        sqlx::query_scalar(
+            "SELECT to_jsonb(pass) FROM top_up_ledger_pass pass ORDER BY pass_id DESC LIMIT 1",
+        )
+        .fetch_one(&self.pool)
+        .await
+        .unwrap()
+    }
+
+    async fn place_and_list(&self) -> Value {
+        sqlx::query_scalar(
+            "SELECT jsonb_build_object('place', to_jsonb(place), 'listed', \
+               (SELECT coalesce(jsonb_agg(request_id ORDER BY request_id), '[]') FROM top_up_ledger_to_compare)) \
+             FROM top_up_ledger_place place",
+        )
+        .fetch_one(&self.pool)
+        .await
+        .unwrap()
+    }
+
+    async fn states_as_0_22_0_shows_them(&self) -> Vec<String> {
+        sqlx::query_scalar(STATE_AS_0_22_0_SHOWS_IT)
+            .fetch_all(&self.pool)
+            .await
+            .unwrap()
+    }
+
+    async fn started_by_0_22_0(&self) -> LeasedBy0_22_0 {
+        let started = sqlx::query(START_OF_0_22_0)
+            .bind(Uuid::new_v4())
+            .bind("old")
+            .bind(300_f64)
+            .bind(0_f64)
+            .fetch_one(&self.pool)
+            .await
+            .unwrap();
+        LeasedBy0_22_0::read(&started)
+    }
+
+    async fn leased_by_0_22_0(&self) -> LeasedBy0_22_0 {
+        let leased = sqlx::query(LEASE_OF_0_22_0)
+            .bind(Uuid::new_v4())
+            .bind("old")
+            .bind(300_f64)
+            .fetch_one(&self.pool)
+            .await
+            .unwrap();
+        LeasedBy0_22_0::read(&leased)
+    }
+
+    async fn moved_by_0_22_0(&self, pass: &LeasedBy0_22_0, to: &MoveOf0_22_0<'_>) -> PgRow {
+        sqlx::query(MOVE_OF_0_22_0)
+            .bind(pass.pass_id)
+            .bind(pass.lease_id)
+            .bind(300_f64)
+            .bind(to.phase)
+            .bind(None::<&str>)
+            .bind(None::<&str>)
+            .bind(to.walk_verified)
+            .bind(to.compare_after)
+            .bind(to.bounds_the_comparison)
+            .bind(0_i16)
+            .bind(None::<&str>)
+            .bind(0_i64)
+            .bind(0_i64)
+            .bind(to.top_ups_read)
+            .bind(to.matched)
+            .bind(0_i64)
+            .bind(0_i64)
+            .bind(0_i64)
+            .bind(0_i64)
+            .fetch_one(&self.pool)
+            .await
+            .unwrap()
+    }
+
+    async fn released_by_0_22_0(&self, pass: &LeasedBy0_22_0) {
+        let released = sqlx::query(RELEASE_OF_0_22_0)
+            .bind(pass.pass_id)
+            .bind(pass.lease_id)
+            .execute(&self.pool)
+            .await
+            .unwrap();
+        assert_eq!(released.rows_affected(), 1);
+    }
+
+    async fn ended_by_0_22_0(&self, pass: &LeasedBy0_22_0) -> Value {
+        let ended = sqlx::query(END_OF_0_22_0)
+            .bind(pass.pass_id)
+            .bind(pass.lease_id)
+            .execute(&self.pool)
+            .await
+            .unwrap();
+        assert_eq!(ended.rows_affected(), 1);
+        self.pass().await
+    }
+
+    async fn open_findings(&self) -> i64 {
+        sqlx::query_scalar("SELECT count(*) FROM top_up_ledger_finding WHERE cleared_at IS NULL")
+            .fetch_one(&self.pool)
+            .await
+            .unwrap()
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_statements_of_0_22_0_run_a_whole_pass_on_the_schema_and_leave_the_place_and_the_list()
+{
+    let mixed = Mixed::start().await;
+    mixed.ended_by_0_23_0().await;
+    let listed = mixed.credited(OPEN).await;
+    let not_listed = mixed.credited(OPEN_OF_0_22_0).await;
+    let before = mixed.place_and_list().await;
+    assert_eq!(before["listed"], json!([listed]));
+    assert!(before["place"]["walk_from"].is_string());
+
+    let pass = mixed.started_by_0_22_0().await;
+    assert_eq!(
+        (pass.phase.as_str(), pass.walk_verified),
+        ("WALKING", false)
+    );
+    let alone = "held-alone";
+    let seen = sqlx::query(SEEN_OF_0_22_0)
+        .bind(pass.pass_id)
+        .bind(vec![alone, not_listed.as_str()])
+        .bind(vec!["ENTRY_WITHOUT_A_TOP_UP", "MISSING"])
+        .bind(vec![None::<&str>, Some("Recharged")])
+        .bind(vec![Some("held-alone 7000"), None])
+        .bind(2_000_i32)
+        .fetch_all(&mixed.pool)
+        .await
+        .unwrap();
+    assert_eq!(seen.len(), 2);
+    let walked = MoveOf0_22_0 {
+        phase: "COMPARING",
+        walk_verified: true,
+        compare_after: None,
+        bounds_the_comparison: true,
+        top_ups_read: 0,
+        matched: 0,
+    };
+    let moved = mixed.moved_by_0_22_0(&pass, &walked).await;
+    assert!(moved.get::<bool, _>("walked_whole"));
+    let moved: String = moved.get("compare_until");
+    assert_eq!(moved, std::cmp::max(listed.clone(), not_listed.clone()));
+    let cleared = sqlx::query(CLEAR_ENTRIES_OF_0_22_0)
+        .bind(pass.pass_id)
+        .bind(1_000_i64)
+        .execute(&mixed.pool)
+        .await
+        .unwrap();
+    assert_eq!(cleared.rows_affected(), 0);
+    let compared = MoveOf0_22_0 {
+        phase: "LOOKING_AGAIN",
+        walk_verified: true,
+        compare_after: Some(&moved),
+        bounds_the_comparison: false,
+        top_ups_read: 2,
+        matched: 2,
+    };
+    mixed.moved_by_0_22_0(&pass, &compared).await;
+    let ended = mixed.ended_by_0_22_0(&pass).await;
+
+    assert_eq!(ended["result"], "MISMATCH");
+    assert_eq!(ended["findings"], 2);
+    assert_eq!(mixed.place_and_list().await, before);
+    for column in [
+        "entries_from",
+        "entries_until",
+        "entries_after",
+        "own_moved_at",
+    ] {
+        assert_eq!(ended[column], Value::Null, "{column}");
+    }
+    assert_eq!(
+        (&ended["walked"], &ended["entries_not_asked"]),
+        (&json!(false), &json!(0))
+    );
+    mixed.postgres.container.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn no_step_of_0_23_0_writes_a_column_that_tells_0_22_0_where_to_go_on_or_that_the_walk_was_whole()
+ {
+    let mixed = Mixed::start().await;
+    mixed.ended_by_0_23_0().await;
+    mixed.credited(OPEN).await;
+    mixed.held_alone().await;
+
+    let mut pass = mixed.of_0_23_0.leased().await.unwrap().unwrap();
+    let mut phases = vec![pass.phase];
+    loop {
+        let kept = mixed.pass().await;
+        for column in ["walk_after", "walk_until", "compare_after", "compare_until"] {
+            assert_eq!(kept[column], Value::Null, "{column} in {:?}", pass.phase);
+        }
+        if kept["phase"] == "ENDED" {
+            assert_eq!(kept["walk_verified"], true);
+            assert_eq!(kept["result"], "MISMATCH");
+            break;
+        }
+        assert_eq!(kept["walk_verified"], false, "{:?}", pass.phase);
+        match mixed.of_0_23_0.step(&pass).await.unwrap() {
+            Stepped::Moved(next) => {
+                if phases.last() != Some(&next.phase) {
+                    phases.push(next.phase);
+                }
+                pass = next;
+            }
+            Stepped::Ended(_) => {}
+            other => panic!("{other:?}"),
+        }
+    }
+    assert_eq!(
+        phases,
+        [Phase::Walking, Phase::Comparing, Phase::LookingAgain]
+    );
+    mixed.postgres.container.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pass_0_23_0_left_comparing_is_ended_incomplete_by_0_22_0_and_the_next_pass_compares_the_list()
+ {
+    let mixed = Mixed::start().await;
+    mixed.ended_by_0_23_0().await;
+    let listed = mixed.credited(OPEN).await;
+    mixed.held_alone().await;
+
+    let mut pass = mixed.of_0_23_0.leased().await.unwrap().unwrap();
+    while pass.phase == Phase::Walking {
+        let Stepped::Moved(next) = mixed.of_0_23_0.step(&pass).await.unwrap() else {
+            panic!("the pass did not go on");
+        };
+        pass = next;
+    }
+    assert_eq!(pass.phase, Phase::Comparing);
+    mixed.of_0_23_0.release(&pass).await.unwrap();
+    let before = mixed.place_and_list().await;
+    assert_eq!(before["listed"], json!([listed]));
+    assert_eq!(mixed.open_findings().await, 1);
+
+    let taken = mixed.leased_by_0_22_0().await;
+    assert_eq!(
+        (
+            taken.phase.as_str(),
+            taken.walk_verified,
+            &taken.compare_until
+        ),
+        ("COMPARING", false, &None)
+    );
+    let nothing_compared = MoveOf0_22_0 {
+        phase: "LOOKING_AGAIN",
+        walk_verified: taken.walk_verified,
+        compare_after: None,
+        bounds_the_comparison: false,
+        top_ups_read: 0,
+        matched: 0,
+    };
+    mixed.moved_by_0_22_0(&taken, &nothing_compared).await;
+    let ended = mixed.ended_by_0_22_0(&taken).await;
+
+    assert_eq!(ended["result"], "INCOMPLETE");
+    assert_eq!(ended["top_ups_read"], 0);
+    assert_eq!(mixed.open_findings().await, 1);
+    assert_eq!(mixed.place_and_list().await, before);
+
+    let next = mixed.ended_by_0_23_0().await;
+    assert_eq!(next["result"], "MISMATCH");
+    assert_eq!(
+        (&next["top_ups_read"], &next["matched"]),
+        (&json!(1), &json!(1))
+    );
+    assert_eq!(mixed.place_and_list().await["listed"], json!([]));
+    mixed.postgres.container.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pass_0_22_0_moved_is_ended_incomplete_by_0_23_0_without_a_step() {
+    let mixed = Mixed::start().await;
+    mixed.ended_by_0_23_0().await;
+    mixed.credited(OPEN).await;
+    let before = mixed.place_and_list().await;
+    let asked_before = mixed.asked();
+
+    let pass = mixed.started_by_0_22_0().await;
+    let past_the_comparison = MoveOf0_22_0 {
+        phase: "LOOKING_AGAIN",
+        walk_verified: true,
+        compare_after: None,
+        bounds_the_comparison: false,
+        top_ups_read: 0,
+        matched: 0,
+    };
+    mixed.moved_by_0_22_0(&pass, &past_the_comparison).await;
+    mixed.released_by_0_22_0(&pass).await;
+    let left = mixed.pass().await;
+    for column in ["walk_after", "walk_until", "compare_after", "compare_until"] {
+        assert_eq!(left[column], Value::Null, "{column}");
+    }
+    assert_eq!(left["walk_verified"], true);
+
+    let ended = mixed.ended_by_0_23_0().await;
+
+    assert_eq!(ended["pass_id"], json!(pass.pass_id));
+    assert_eq!(ended["result"], "INCOMPLETE");
+    assert_eq!(ended["walk_verified"], false);
+    assert_eq!(ended["top_ups_read"], 0);
+    assert_eq!(mixed.asked(), asked_before);
+    assert_eq!(mixed.place_and_list().await, before);
+
+    let next = mixed.ended_by_0_23_0().await;
+    assert_eq!(next["result"], "PASS");
+    assert_eq!(next["top_ups_read"], 1);
+    assert_eq!(mixed.place_and_list().await["listed"], json!([]));
+    mixed.postgres.container.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_pass_0_22_0_only_started_is_run_by_0_23_0_as_its_own() {
+    let mixed = Mixed::start().await;
+    mixed.ended_by_0_23_0().await;
+    mixed.credited(OPEN).await;
+
+    let pass = mixed.started_by_0_22_0().await;
+    mixed.released_by_0_22_0(&pass).await;
+    let ended = mixed.ended_by_0_23_0().await;
+
+    assert_eq!(ended["pass_id"], json!(pass.pass_id));
+    assert_eq!(ended["result"], "PASS");
+    assert_eq!(ended["walk_verified"], true);
+    assert_eq!(
+        (&ended["top_ups_read"], &ended["matched"]),
+        (&json!(1), &json!(1))
+    );
+    mixed.postgres.container.stop().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_accepted_entry_alone_is_accepted_as_0_22_0_shows_it_at_every_step_of_a_pass_of_0_23_0()
+{
+    let mixed = Mixed::start().await;
+    mixed.ended_by_0_23_0().await;
+    mixed.held_alone().await;
+    let found = mixed.ended_by_0_23_0().await;
+    assert_eq!(found["result"], "MISMATCH");
+    assert_eq!(mixed.states_as_0_22_0_shows_them().await, ["OPEN"]);
+    sqlx::query(
+        "INSERT INTO top_up_ledger_finding_action \
+             (finding_id, action, staff, reason_code, reason, reference, wallet_service, ledger) \
+         SELECT finding_id, 'ACCEPT', 'operator-kim', 'OTHER', 'seen at the bank', 'ticket-1', wallet_service, ledger \
+         FROM top_up_ledger_finding",
+    )
+    .execute(&mixed.pool)
+    .await
+    .unwrap();
+    assert_eq!(mixed.states_as_0_22_0_shows_them().await, ["ACCEPTED"]);
+
+    for _ in 0..2 {
+        let mut pass = mixed.of_0_23_0.leased().await.unwrap().unwrap();
+        let mut steps = 0;
+        while let Stepped::Moved(next) = mixed.of_0_23_0.step(&pass).await.unwrap() {
+            pass = next;
+            steps += 1;
+            assert_eq!(
+                mixed.states_as_0_22_0_shows_them().await,
+                ["ACCEPTED"],
+                "{steps}"
+            );
+        }
+        assert!(steps >= 3, "{steps}");
+        let ended = mixed.pass().await;
+        assert_eq!(
+            (&ended["phase"], &ended["result"]),
+            (&json!("ENDED"), &json!("MISMATCH"))
+        );
+        assert_eq!(mixed.states_as_0_22_0_shows_them().await, ["ACCEPTED"]);
+    }
+    mixed.postgres.container.stop().await.unwrap();
 }
