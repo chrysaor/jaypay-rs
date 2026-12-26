@@ -492,6 +492,32 @@ def trace_identity(root, rendered_dir):
     return problems
 
 
+def cluster_api_tokens(pod):
+    return sorted(
+        volume["name"]
+        for volume in pod.get("volumes") or []
+        for source in (volume.get("projected") or {}).get("sources") or []
+        if "serviceAccountToken" in source and not source["serviceAccountToken"].get("audience")
+    )
+
+
+def takes_requests(pod):
+    return any(port.get("name") == "http" for container in pod["containers"] for port in container.get("ports") or [])
+
+
+def tokens_without_a_caller_to_check(rendered_dir):
+    problems = []
+    for environment in ("local", "dev", "prod"):
+        for name, pod in sorted(rendered_pods(os.path.join(rendered_dir, environment + ".json"), "Deployment").items()):
+            if takes_requests(pod):
+                continue
+            if pod.get("automountServiceAccountToken") is not False:
+                problems.append(f"{environment}/{name}: takes no request and mounts the token of its service account for the Kubernetes API")
+            for volume in cluster_api_tokens(pod):
+                problems.append(f"{environment}/{name}: takes no request, so it checks no caller, and the volume {volume} gives it a token for the Kubernetes API")
+    return problems
+
+
 def compare(name, service, container, secret_keys, trace_fields=False):
     problems = []
     compose_env = service.get("environment") or {}
@@ -803,7 +829,7 @@ def main():
     services = compose_services(os.path.join(root, "infra", "docker"))
     secret_keys = {line.split("=", 1)[0] for line in read(os.path.join(root, "infra", "docker", ".env.example")).splitlines() if "=" in line}
 
-    problems = trace_identity(root, rendered_dir) + rollout_scrape(rendered_dir) + platform_scope(root, rendered_dir)
+    problems = trace_identity(root, rendered_dir) + rollout_scrape(rendered_dir) + platform_scope(root, rendered_dir) + tokens_without_a_caller_to_check(rendered_dir)
     expected = set()
     for name, service in workloads(root, services):
         expected.add(name)

@@ -25,14 +25,9 @@ spec:
         app.kubernetes.io/version: {{ include "service.version" . | quote }}
         app.kubernetes.io/part-of: jaypay
         helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version }}
-      {{- if or .Values.authority $proven }}
+      {{- if .Values.authority }}
       annotations:
-        {{- if .Values.authority }}
         checksum/files: {{ include "service.authority" . | sha256sum }}
-        {{- end }}
-        {{- if $proven }}
-        jaypay.io/gateway-account: {{ required "gatewayAccount names the service accounts of the gateway proxies when SERVICE_IDENTITY is proven" .Values.gatewayAccount | quote }}
-        {{- end }}
       {{- end }}
     spec:
       serviceAccountName: {{ .Release.Name }}
@@ -119,9 +114,6 @@ spec:
               readOnly: true
             {{- end }}
             {{- if $proven }}
-            - name: identity
-              mountPath: /var/run/jaypay/identity
-              readOnly: true
             - name: service-tokens
               mountPath: /var/run/jaypay/service-tokens
               readOnly: true
@@ -135,25 +127,6 @@ spec:
             name: {{ .Release.Name }}-authority
         {{- end }}
         {{- if $proven }}
-        - name: identity
-          projected:
-            sources:
-              - serviceAccountToken:
-                  path: token
-                  expirationSeconds: 3600
-              - configMap:
-                  name: kube-root-ca.crt
-                  items:
-                    - key: ca.crt
-                      path: ca.crt
-              - downwardAPI:
-                  items:
-                    - path: namespace
-                      fieldRef:
-                        fieldPath: metadata.namespace
-                    - path: gateway
-                      fieldRef:
-                        fieldPath: metadata.annotations['jaypay.io/gateway-account']
         - name: service-tokens
           projected:
             sources:
