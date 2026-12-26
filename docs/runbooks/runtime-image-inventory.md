@@ -39,3 +39,26 @@ The command prints counts only. An incomplete result or a discrepancy exits unsu
 | `unexpected` | A known image or its pinned index disagrees with the approved release. Review the deployment record. |
 
 Counts can overlap. No observations or incomplete history also prevent complete coverage. An invalid document can invalidate the whole comparison. See [decision 0266](../decisions/0266-rehearse-running-image-matches-offline.md) and the [remaining controls](../models/runtime-images.md) before considering a live trial.
+
+## Compare daily and running image findings
+
+Run `make runtime-image-notices` for an offline comparison of one synthetic batch. It accepts the inventory above plus two required arrays, `daily` and `runtime`. Use only synthetic findings after applying the appropriate exception policy for each source. The public count files lack the private keys needed for this comparison.
+
+Each record needs `name`, `digest` and `platform` from the trusted catalog, a boolean `error` and a `blocked` list of advisory ID and package pairs. Provide a runtime record for every resolved running target, including a successful scan with no findings. An extra runtime record for a target outside the snapshot makes the comparison incomplete and contributes no findings. An empty daily list means no daily records were supplied. It cannot prove the daily job ran.
+
+```sh
+PYTHONPATH=scripts/verify python3 - <<'PY' | make runtime-image-notices
+import json
+from test_runtime_inventory import fixture
+
+data = fixture()
+amd, arm = [entry | dict(error=False, blocked=[]) for entry in data["descriptors"]]
+amd["blocked"] = [dict(id="ADV-1", package="example")]
+data.update(daily=[amd], runtime=[amd, amd, arm])
+print(json.dumps(data))
+PY
+```
+
+Expect one blocking finding, one shared finding and zero runtime-only findings. The command exits unsuccessfully because the finding still blocks. Identical retries and replicas count once. A change to repository, child digest, platform, advisory or package produces a distinct finding. A scan failure counts once per source and target in `scan_errors` and leaves the comparison incomplete. Check missing evidence and conflicting repeats before trying a fresh batch.
+
+Only totals leave the command. It never posts a message or creates an issue. Batch counts cannot establish whether a previous run reached GitHub or Discord. Keep the live publisher separate until concurrent writers and lost replies can be reconciled.
