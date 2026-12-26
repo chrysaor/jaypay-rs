@@ -161,3 +161,80 @@ class Stage(unittest.TestCase):
                     patch("sys.stdout", new_callable=StringIO) as output, patch("time.time", return_value=1000):
                 self.assertEqual(rollout.main(stage=True), status)
                 self.assertIn(verdict, output.getvalue())
+
+    def test_strict_stage_requires_both_inventories(self):
+        self.assertEqual(rollout.judge_stage(self.expected, self.observed, 1000, pods=True), "HOLD")
+        for side in (self.expected, self.observed):
+            side["pods"] = self.inventory()
+            self.assertEqual(rollout.judge_stage(self.expected, self.observed, 1000, pods=True), "HOLD")
+            del side["pods"]
+
+    def inventory(self):
+        return {
+            "base-1": self.expected["baseline"] | dict(cohort="baseline", start=820, end=1000),
+            "new-2": self.expected["candidate"] | dict(cohort="candidate", start=900, end=1000),
+            "new-1": self.expected["candidate"] | dict(cohort="candidate", start=820, end=900),
+        }
+
+    def check_pods(self, verdict, planned, actual):
+        plan = self.expected | dict(pods=planned)
+        evidence = self.observed | dict(pods=actual)
+        original = deepcopy((plan, evidence))
+        self.assertEqual(rollout.judge_stage(plan, evidence, 1000, pods=True), verdict)
+        self.assertEqual((plan, evidence), original)
+
+    def test_replacement_accepts_touching_and_overlapping_intervals_on_replay(self):
+        for start in (900, 899):
+            pods = self.inventory()
+            pods["new-2"]["start"] = start
+            for _ in range(2):
+                self.check_pods("PASS", pods, deepcopy(pods))
+
+    def test_every_replica_must_match_even_when_another_covers_the_whole_window(self):
+        pods = self.inventory()
+        pods["new-2"]["start"] = 820
+        for replacement in (None, "NEW-1", "different"):
+            altered = deepcopy(pods)
+            removed = altered.pop("new-1")
+            if replacement:
+                altered[replacement] = removed
+            self.check_pods("HOLD", pods, altered)
+            self.check_pods("HOLD", altered, pods)
+        for end in (899, 900.0):
+            altered = deepcopy(pods)
+            altered["new-1"]["end"] = end
+            self.check_pods("HOLD", pods, altered)
+            self.check_pods("HOLD", altered, pods)
+
+    def test_even_matching_maps_need_valid_identities_and_full_coverage_of_both_sides(self):
+        for change in (dict(start=821), dict(end=899), dict(start=819), dict(end=1001),
+                       dict(end=820), dict(end=819), dict(end=True), dict(end="900"),
+                       dict(cohort="baseline"), dict(cohort=[]), dict(extra=1),
+                       dict(revision="other"), dict(digest="sha256:" + "c" * 64)):
+            with self.subTest(change=change):
+                pods = self.inventory()
+                pods["new-1"].update(change)
+                self.check_pods("HOLD", pods, deepcopy(pods))
+        for key in ("base-1", "new-2"):
+            pods = self.inventory()
+            pods[key]["end"] -= 1
+            self.check_pods("HOLD", pods, deepcopy(pods))
+        for uid in ("", " ", "base 1", "base/1", "base-\uFF11", "base-1\n"):
+            pods = self.inventory()
+            pods[uid] = pods.pop("base-1")
+            self.check_pods("HOLD", pods, deepcopy(pods))
+        for bad in (None, [], {}, {"x": None}, {"x": {}}, {"x": []}):
+            self.check_pods("HOLD", bad, deepcopy(bad))
+
+    def test_pod_stage_command_rejects_duplicate_uid_and_prioritizes_financial_harm(self):
+        missing = json.dumps(dict(expected=self.expected, observed=self.observed))
+        valid = json.dumps(dict(expected=self.expected | dict(pods=self.inventory()),
+                                observed=self.observed | dict(pods=self.inventory())))
+        duplicate = valid.replace('"base-1":', '"base-1": {}, "base-1":', 1)
+        harm = missing.replace('"financial_errors": 0', '"financial_errors": 1', 1)
+        for raw, status, verdict in ((valid, 0, "PASS"), (missing, 2, "HOLD"),
+                                     (duplicate, 2, "HOLD"), (harm, 1, "STOP")):
+            with self.subTest(verdict=verdict), patch("sys.stdin", StringIO(raw)), \
+                    patch("sys.stdout", new_callable=StringIO) as output, patch("time.time", return_value=1000):
+                self.assertEqual(rollout.main(stage=True, pods=True), status)
+                self.assertIn(verdict, output.getvalue())
