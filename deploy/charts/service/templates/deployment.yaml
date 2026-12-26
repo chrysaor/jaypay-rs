@@ -1,5 +1,4 @@
 {{- $proven := eq (.Values.env.SERVICE_IDENTITY | default "") "proven" }}
-{{- $jobsApart := has .Release.Name ((.Values.jobs | default dict).apart | default list) }}
 {{- $audiences := list }}
 {{- range $name, $value := .Values.env }}
 {{- if regexMatch "^SERVICE_[A-Z0-9_]+_URL$" $name }}
@@ -69,10 +68,6 @@ spec:
               {{- else }}
               value: {{ $value | quote }}
               {{- end }}
-            {{- end }}
-            {{- if $jobsApart }}
-            - name: SCHEDULED_JOBS
-              value: apart
             {{- end }}
             {{- range $name, $key := .Values.secretEnv }}
             - name: {{ $name }}

@@ -37,6 +37,7 @@ flowchart LR
 - **이벤트**: Kafka는 일어난 일을 자기 테이블을 만드는 독자에게 전합니다. 명령은 싣지 않습니다.
 - **서비스 내부**: `domain` ← `application` ← `adapter`. `domain`은 다른 둘을 가져다 쓰지 않고, `application`은 port를 통해서만 바깥과 닿습니다.
 - **모든 서비스의 한도**: 동시에 64개 요청, 연결 풀 10개, 잠금 대기 1초, 문장 실행 10초. 한도를 넘은 요청은 503과 `Retry-After`로 답합니다.
+- **서비스의 프로세스**: wallet-service, remittance-service, payment-service는 원장 대조 검사를 두 번째 프로세스에서 돌립니다. 같은 이미지를 `jobs` 명령으로 띄운 것이고, 연결 풀은 2개이며 요청을 받는 포트가 없습니다. 별도의 서비스가 아닙니다. 서비스의 데이터베이스와 마이그레이션, 신원을 함께 쓰고, 검사에 관한 요청은 모두 서비스가 답합니다. 결정 [0267](../../decisions/0267-the-checks-against-the-ledger-run-in-a-process-of-their-own.md).
 
 ## 평가
 

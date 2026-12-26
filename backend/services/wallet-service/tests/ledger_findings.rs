@@ -108,7 +108,6 @@ impl Stack {
             approval: Tiers::new(100_000, 1_000_000, 10_000_000).unwrap(),
             approval_waits_at_most: Duration::from_secs(3600),
             ledger_pass: AT_ONCE,
-            jobs_run: jaypay_common::jobs::Placement::Here,
         };
         let (flow, _waiting) = FlowEvents::waiting();
         let route = serve(

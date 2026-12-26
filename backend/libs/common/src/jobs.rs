@@ -1,6 +1,5 @@
 mod admit;
 mod control;
-mod placement;
 mod routes;
 mod runner;
 mod status;
@@ -12,7 +11,6 @@ use time::OffsetDateTime;
 
 pub use admit::{Admitted, admit};
 pub use control::{Asked, Change, LONGEST_PAUSE, Refused, changes, pause, resume, run_now};
-pub use placement::Placement;
 pub use routes::routes;
 pub use runner::{look, look_every};
 pub use status::{OpenRun, STALLED_AFTER, State, Status, status};

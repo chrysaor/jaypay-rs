@@ -30,7 +30,7 @@ Stop the stack with `docker compose -f infra/docker/compose.yaml down`. Add `-v`
 | 16 GiB of memory | The stack, and the local cluster of `make k8s-up` or the backend tests, which start PostgreSQL and Kafka in containers |
 | 6 CPUs, 16 GiB of memory and 100 GiB of disk | What JayPay is developed on, colima on Apple Silicon |
 
-The 33 containers of the stack have memory limits that add up to 7,488 MiB, which `make verify STEPS=docs` counts again from `infra/docker/compose.yaml`. The first two rows are that sum with room for Docker and a build, and neither was measured on a machine of that size.
+The 36 containers of the stack have memory limits that add up to 7,680 MiB, which `make verify STEPS=docs` counts again from `infra/docker/compose.yaml`. The first two rows are that sum with room for Docker and a build, and neither was measured on a machine of that size.
 
 ## Container privileges
 

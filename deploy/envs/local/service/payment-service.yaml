@@ -23,3 +23,5 @@ resources:
     memory: 64Mi
   limits:
     memory: 64Mi
+jobs:
+  replicas: 1

@@ -133,17 +133,6 @@ for env_dir in "$out"/*/; do
   grep '^{"configMap":' "$converter.json" >"$out/config/$env.json" || true
 done
 
-namespace=local
-rm -rf "$converter/rendered"
-cp -R "$out/local" "$converter/rendered"
-for workload in deploy/envs/local/service/*.yaml; do
-  name=${workload##*/}
-  render "${name%.yaml}" deploy/charts/service "$converter/rendered/$name" \
-    -f deploy/envs/local/service.yaml -f "$workload" -f deploy/envs/local/jobs-apart.yaml
-done
-mkdir -p "$out/measured"
-helm template to-json "$converter" | grep '^{' | grep -v '^{"configMap":' >"$out/measured/local-jobs-apart.json"
-
 mkdir "$converter/gitops"
 for values in deploy/envs/*/gitops.yaml; do
   cp "$values" "$converter/gitops/$(basename "$(dirname "$values")").yaml"

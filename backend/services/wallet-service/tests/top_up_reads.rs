@@ -124,7 +124,6 @@ impl Stack {
             approval: jaypay_common::approval::Tiers::new(100_000, 1_000_000, 1_000_000).unwrap(),
             approval_waits_at_most: Duration::from_secs(3600),
             ledger_pass: wallet_service::adapter::ledger_pass::PassTiming::default(),
-            jobs_run: jaypay_common::jobs::Placement::Here,
         };
         let client = HttpClient::new(NAME, Metrics::default(), REQUEST_TIMEOUT).unwrap();
         let reviews = Arc::new(Reviews::new(

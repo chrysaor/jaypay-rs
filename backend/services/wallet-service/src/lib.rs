@@ -11,7 +11,7 @@ use jaypay_common::{
     database::Database,
     flow::FlowEvents,
     http_client::{HttpClient, REQUEST_TIMEOUT, Url},
-    jobs::{self, Placement},
+    jobs,
     metrics::Metrics,
     outlast_gauges::OutlastGauges,
     parked::{self, COUNT_EVERY, PARKED_RECORDS, PARKED_RECORDS_HELP, ParkedRecords},
@@ -62,7 +62,6 @@ pub struct Settings {
     pub approval: Tiers,
     pub approval_waits_at_most: Duration,
     pub ledger_pass: PassTiming,
-    pub jobs_run: Placement,
 }
 
 impl Settings {
@@ -75,7 +74,6 @@ impl Settings {
             timing: TopUpTiming::default(),
             deadline_attempts: DEADLINE_ATTEMPTS,
             ledger_pass: PassTiming::default(),
-            jobs_run: Placement::from_env()?,
             approval: config::approval_tiers()?,
             approval_waits_at_most: Duration::from_secs(u64::from(config::count_or(
                 "APPROVAL_WAITS_AT_MOST_SECONDS",
@@ -185,9 +183,6 @@ pub fn running(
     workers.start("approvals", RESTART_AFTER, move || {
         approvals_every(approvals.clone(), SWEEP_EVERY)
     });
-    if settings.jobs_run.runs_here() {
-        check_the_top_ups(&metrics, database.pool().clone(), settings)?;
-    }
     let checked = PassGauges::new(&metrics, settings.timing, settings.ledger_pass);
     let watched = database.pool().clone();
     workers.start(
@@ -241,19 +236,26 @@ fn instance() -> String {
 }
 
 pub async fn jobs(metrics: Metrics) -> Result<Database, Box<dyn Error>> {
-    let settings = Settings::from_env()?;
+    let money = config::url("SERVICE_MONEY_URL")?;
     let database = Database::from_env(&metrics).await?;
     database.migrate(migrations()).await?;
-    check_the_top_ups(&metrics, database.pool().clone(), &settings)?;
+    check_the_top_ups(
+        &metrics,
+        database.pool().clone(),
+        money,
+        PassTiming::default(),
+    )?;
     Ok(database)
 }
 
 pub fn check_the_top_ups(
     metrics: &Metrics,
     pool: PgPool,
-    settings: &Settings,
+    money: Url,
+    timing: PassTiming,
 ) -> Result<(), reqwest::Error> {
-    let pass = ledger_pass(pool.clone(), settings, metrics, instance())?;
+    let client = HttpClient::new(NAME, metrics.clone(), REQUEST_TIMEOUT)?;
+    let pass = LedgerPass::new(pool.clone(), Ledger::new(client, money), instance(), timing);
     Workers::new(metrics).start(ledger_pass::JOB, RESTART_AFTER, move || {
         jobs::look_every(pool.clone(), pass.clone(), LOOK_FOR_THE_PASS_EVERY)
     });

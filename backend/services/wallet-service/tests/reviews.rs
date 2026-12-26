@@ -284,7 +284,6 @@ impl Stack {
             approval: Tiers::new(ALONE_UP_TO, 1_000_000, 10_000_000).unwrap(),
             approval_waits_at_most: Duration::from_secs(3600),
             ledger_pass: wallet_service::adapter::ledger_pass::PassTiming::default(),
-            jobs_run: jaypay_common::jobs::Placement::Here,
         };
         let pool = database.pool().clone();
         let staff = wallet_service::staff(pool.clone(), &settings, &metrics).unwrap();

@@ -8,7 +8,7 @@ Unreleased decisions stay here until their release ships. The release column nam
 
 | # | Decision | Release | Status | Evidence |
 | --- | --- | --- | --- | --- |
-| [0267](0267-where-the-checks-run-waits-for-a-measurement.md) | Where the checks against the ledger run waits for a measurement | 0.23.0 (unreleased) | open | [#1038](https://github.com/chrysaor/jaypay-rs/issues/1038) |
+| [0267](0267-the-checks-against-the-ledger-run-in-a-process-of-their-own.md) | The checks against the ledger run in a process of their own | 0.23.0 (unreleased) | accepted | [#1038](https://github.com/chrysaor/jaypay-rs/issues/1038) |
 | [0266](0266-rehearse-running-image-matches-offline.md) | Rehearse running image matches offline | 0.23.0 (unreleased) | accepted | [#1021](https://github.com/chrysaor/jaypay-rs/issues/1021) |
 | [0265](0265-the-old-remittances-are-read-again-in-a-lap-and-what-it-finds-is-listed.md) | The old remittances are read again in a lap, and what it finds is listed | 0.23.0 (unreleased) | accepted | [#899](https://github.com/chrysaor/jaypay-rs/issues/899) |
 | [0264](0264-the-lap-over-the-remittances-reads-the-whole-journal-by-key-and-keeps-only-entries-alone-that-are-new.md) | The lap over the remittances reads the whole journal by key, and keeps only entries alone that are new | 0.23.0 (unreleased) | accepted | [#899](https://github.com/chrysaor/jaypay-rs/issues/899) |

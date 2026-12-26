@@ -1,5 +1,6 @@
-{{- $jobs := .Values.jobs | default dict }}
-{{- if has .Release.Name ($jobs.apart | default list) }}
+{{- with .Values.jobs }}
+{{- $jobs := . }}
+{{- with $ }}
 {{- $name := printf "%s-jobs" .Release.Name }}
 {{- $proven := eq (.Values.env.SERVICE_IDENTITY | default "") "proven" }}
 {{- $ledger := (urlParse (required "the jobs ask the ledger at SERVICE_MONEY_URL" .Values.env.SERVICE_MONEY_URL)).hostname }}
@@ -44,7 +45,7 @@ spec:
         seccompProfile:
           type: RuntimeDefault
       containers:
-        - name: {{ $name }}
+        - name: {{ .Release.Name }}
           image: {{ include "service.image" . }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           args: ["jobs"]
@@ -65,7 +66,7 @@ spec:
                 fieldRef:
                   fieldPath: metadata.labels['pod-template-hash']
             {{- range $variable, $value := .Values.env }}
-            {{- if ne $variable "DATABASE_POOL_SIZE" }}
+            {{- if and (ne $variable "DATABASE_POOL_SIZE") (regexMatch "^(DATABASE_[A-Z0-9_]+|OTEL_[A-Z0-9_]+|SERVICE_IDENTITY|SERVICE_MONEY_URL)$" $variable) }}
             - name: {{ $variable }}
               {{- if eq $variable "OTEL_RESOURCE_ATTRIBUTES" }}
               value: {{ printf "%s,k8s.namespace.name=%s,k8s.deployment.name=$(POD_DEPLOYMENT),k8s.pod.uid=$(POD_UID),service.instance.id=$(POD_UID),k8s.pod.label.pod-template-hash=$(POD_REVISION)" $value $.Release.Namespace | quote }}
@@ -76,13 +77,11 @@ spec:
             {{- end }}
             - name: DATABASE_POOL_SIZE
               value: "2"
-            {{- range $variable, $key := .Values.secretEnv }}
-            - name: {{ $variable }}
+            - name: DATABASE_PASSWORD
               valueFrom:
                 secretKeyRef:
-                  name: {{ $.Values.secretName }}
-                  key: {{ $key }}
-            {{- end }}
+                  name: {{ .Values.secretName }}
+                  key: {{ required "the jobs read the database with DATABASE_PASSWORD" .Values.secretEnv.DATABASE_PASSWORD }}
           startupProbe:
             httpGet:
               path: /health/live
@@ -163,27 +162,22 @@ spec:
                   path: {{ $ledger }}
                   expirationSeconds: {{ .Values.serviceTokenSeconds }}
         {{- end }}
-{{- range $callee, $port := dict $ledger "http" "postgres" "postgres" }}
 ---
-apiVersion: networking.k8s.io/v1
-kind: NetworkPolicy
+apiVersion: v1
+kind: Service
 metadata:
-  name: {{ printf "%s-to-%s" $name $callee }}
+  name: {{ $name }}
   labels:
     app.kubernetes.io/name: {{ $name }}
+    app.kubernetes.io/version: {{ include "service.version" . | quote }}
     app.kubernetes.io/part-of: jaypay
-    helm.sh/chart: {{ printf "%s-%s" $.Chart.Name $.Chart.Version }}
+    helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version }}
 spec:
-  podSelector:
-    matchLabels:
-      app.kubernetes.io/name: {{ $callee }}
-  policyTypes: [Ingress]
-  ingress:
-    - from:
-        - podSelector:
-            matchLabels:
-              app.kubernetes.io/name: {{ $name }}
-      ports:
-        - port: {{ $port }}
+  selector:
+    app.kubernetes.io/name: {{ $name }}
+  ports:
+    - name: management
+      port: 9080
+      targetPort: management
 {{- end }}
 {{- end }}

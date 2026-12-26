@@ -28,6 +28,7 @@ COMPONENT_LINES = [
 VAULT_START_LINES = [(f"Unseal Key: {secrets.token_urlsafe(32)}", "stdout", "2026-11-30T18:44:15.400000001Z"),
                      (f"Root Token: {secrets.token_hex(16)}", "stdout", "2026-11-30T18:44:15.500000001Z")]
 COMPONENT_LABEL = ("jaypay.logs", "component")
+JOBS = "-jobs"
 COLLECTOR = "otel-collector"
 CLUSTER_COMPONENTS = [("platform", "postgres-0", "postgres"), ("platform", "keycloak-5b6c7d8e9f-k2k4z", "wait-for-postgres"),
                       ("envoy-gateway-system", "gateway-local-7c9d8e6f5-p2p4z", "envoy"),
@@ -161,6 +162,7 @@ def compose_inputs(work, root, built):
     if result.returncode != 0:
         sys.exit(f"check-collector-logs: FAILED: docker compose config: {result.stderr.strip()}")
     services = json.loads(result.stdout)["services"]
+    built = built + sorted(name for name in services if name.endswith(JOBS) and name.removesuffix(JOBS) in built)
     for service in built:
         container_labels = {label.group(1): label.group(2), COMPOSE_SERVICE_LABEL: service}
         logged = (services[service].get("logging") or {}).get("options", {}).get("labels", "")

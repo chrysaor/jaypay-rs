@@ -61,6 +61,22 @@ class Problems(unittest.TestCase):
         self.assertEqual(database_connections.held(manifests), {"small": 8, "wide": 40})
         self.assertEqual(database_connections.problems(manifests), [])
 
+    def test_the_three_processes_of_the_jobs_fit_with_one_pod_each_and_not_with_two(self):
+        def stack(replicas):
+            jobs = [service(f"{name}-jobs", {"DATABASE_URL": f"postgres://jaypay@postgres:5432/{name}", "DATABASE_POOL_SIZE": "2"}, replicas)
+                    for name in ("payment", "remittance", "wallet")]
+            money = service("money-service", {"DATABASE_URL": "postgres://money@postgres:5432/money", "DATABASE_RECONCILIATION_POOL_SIZE": "3"})
+            once = [{"kind": "Job", "metadata": {"name": name}, "spec": {"template": {"spec": {"containers": [
+                {"name": name, "env": [{"name": "DATABASE_URL", "value": "postgres://money@postgres:5432/money"}]}]}}}}
+                for name in ("money-bootstrap", "money-migrate")]
+            return [postgres(["-c", "max_connections=200", "-c", "jit=off"]), keycloak(), money] + once + jobs + [service(f"s{n}") for n in range(7)]
+
+        self.assertEqual(sum(database_connections.held(stack(1)).values()), 192)
+        self.assertEqual(database_connections.problems(stack(1)), [])
+        self.assertEqual(database_connections.problems(stack(2)), [
+            "postgres: max_connections is 200, and 14 workloads can hold 198 connections while a rollout runs "
+            "the old and the new pod of a service together, which leaves 2 of the 3 that PostgreSQL keeps for a superuser"])
+
     def test_a_service_counts_the_pool_it_keeps_for_the_reconciliation_too(self):
         manifests = [postgres(["-c", "max_connections=100", "-c", "jit=off"]),
                      service("money", {"DATABASE_URL": "postgres://jaypay@postgres:5432/money",

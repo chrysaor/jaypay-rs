@@ -193,7 +193,7 @@ use jaypay_common::{
     database::Database,
     flow::FlowEvents,
     http_client::{HttpClient, REQUEST_TIMEOUT, Url},
-    jobs::{self, Placement},
+    jobs,
     metrics::{Gauge, Metrics},
     server::App,
     workers::{RESTART_AFTER, Workers},
@@ -505,7 +505,6 @@ pub async fn upgrade(database: &Database) -> Result<(), Box<dyn Error>> {
 }
 
 pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
-    let placement = Placement::from_env()?;
     let neighbours = Neighbours::from_env()?;
     let tiers = config::approval_tiers()?;
     let money = neighbours.money.clone();
@@ -590,10 +589,8 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
         instance(),
         PassTiming::default(),
     )?;
-    check_payments_against_the_ledger(
+    watch_the_check_of_the_payments(
         &workers,
-        placement,
-        checked.clone(),
         PassGauges::new(&metrics),
         database.pool().clone(),
         LOOK_FOR_THE_PASS_EVERY,
@@ -732,17 +729,12 @@ pub fn check_the_payments(
     });
 }
 
-pub fn check_payments_against_the_ledger(
+pub fn watch_the_check_of_the_payments(
     workers: &Workers,
-    placement: Placement,
-    pass: LedgerPass,
     gauges: PassGauges,
     pool: sqlx::PgPool,
     every: Duration,
 ) {
-    if placement.runs_here() {
-        check_the_payments(workers, pass, pool.clone(), every);
-    }
     workers.start(
         "watch-the-check-against-the-ledger",
         RESTART_AFTER,

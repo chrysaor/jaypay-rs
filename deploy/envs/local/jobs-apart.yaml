@@ -1,3 +1,0 @@
-jobs:
-  apart: [payment-service, remittance-service, wallet-service]
-  replicas: 1

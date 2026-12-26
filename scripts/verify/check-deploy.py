@@ -31,7 +31,7 @@ UNITS = {"": 1, "b": 1, "k": 1024, "m": 1024**2, "g": 1024**3, "Ki": 1024, "Mi":
 
 
 COMPOSE_ENVS = ("local", "platform")
-JOBS_APART = os.path.join("measured", "local-jobs-apart.json")
+JOBS = "-jobs"
 PLATFORMS = {"local": "platform", "dev": "platform-dev", "prod": "platform-prod"}
 RETENTION = {"local": "3d", "dev": "7d", "prod": "35d"}
 DEMO_SHOP = {"frontend-shop", "shop-server"}
@@ -74,9 +74,10 @@ def to_bytes(quantity):
 
 
 def workloads(root, services):
-    backend = set(service_images.load(root))
+    backend = service_images.load(root)
+    by_image = {image: name for name, image in backend.items()}
     for name, service in sorted(services.items()):
-        if name in backend or (
+        if name in backend or name == by_image.get(service.get("image"), "") + JOBS or (
             name.startswith("frontend-") and os.path.isdir(os.path.join(root, "frontend", "apps", name[9:]))
         ):
             yield name, service
@@ -450,7 +451,9 @@ def platform_scope(root, rendered_dir):
             claims = stores.get(name, {}).get("volumeClaimTemplates", [])
             if len(claims) != 1 or claims[0]["metadata"].get("labels", {}).get("jaypay.io/environment") != env:
                 problems.append(f"{variant}: {name} must label its data volume for {env}")
-        problems += [f"{variant}: {p}" for p in prometheus_scope(env, services, config["prometheus-files"], stores["prometheus"]["template"], files)]
+        ran = rendered_pods(os.path.join(rendered_dir, env + ".json"), "Deployment")
+        scraped = services | {name + JOBS for name in services if name + JOBS in ran}
+        problems += [f"{variant}: {p}" for p in prometheus_scope(env, scraped, config["prometheus-files"], stores["prometheus"]["template"], files)]
         receivers = files["otel-collector-files"]["config.yaml"]["receivers"]
         paths = sorted(f"/var/log/pods/{env}_*/{name}/*.log" for name in names)
         components = sorted(f"/var/log/pods/{ns}_*/*/*.log" for ns in (env, "platform", "envoy-gateway-system"))
@@ -471,8 +474,8 @@ def trace_identity(root, rendered_dir):
     problems = []
     for environment in ("local", "dev", "prod"):
         containers = rendered_containers(os.path.join(rendered_dir, environment + ".json"), "Deployment")
-        for path in glob.glob(os.path.join(root, "deploy", "envs", environment, "service", "*.yaml")):
-            name = os.path.basename(path)[:-5]
+        services = [os.path.basename(path)[:-5] for path in glob.glob(os.path.join(root, "deploy", "envs", environment, "service", "*.yaml"))]
+        for name in services + [name + JOBS for name in services if name + JOBS in containers]:
             entries = containers.get(name, {}).get("env", [])
             actual = [item for item in entries if item["name"] in ("POD_UID", "POD_DEPLOYMENT", "POD_REVISION", "OTEL_RESOURCE_ATTRIBUTES")]
             expected = [
@@ -546,7 +549,7 @@ def network_policies(root, rendered_dir, write):
             label = scope if env == scope else PLATFORMS[scope]
             service_dir = os.path.join(root, "deploy", "envs", env, "service")
             guarded = {os.path.splitext(name)[0] for name in os.listdir(service_dir)} if os.path.isdir(service_dir) else set()
-            problems += [f"{label}: {problem}" for problem in network_policy.caller_problems(callers, derived, guarded)]
+            problems += [f"{label}: {problem}" for problem in network_policy.caller_problems(callers, derived, guarded, network_policy.accounts(manifests))]
             allowed, errors = network_policy.allowed_calls(manifests)
             problems += [f"{label}: {problem}" for problem in errors]
             for callee, port, caller in sorted(derived - allowed, key=str):
@@ -807,7 +810,7 @@ def main():
         if name not in deployed:
             problems.append(f"{name}: compose.yaml runs it but deploy/envs/local has no workload {name}")
             continue
-        problems += compare(name, service, deployed[name], secret_keys, trace_fields=os.path.isfile(os.path.join(root, "deploy", "envs", "local", "service", name + ".yaml")))
+        problems += compare(name, service, deployed[name], secret_keys, trace_fields=os.path.isfile(os.path.join(root, "deploy", "envs", "local", "service", name.removesuffix(JOBS) + ".yaml")))
         problems += compare_security(name, service, deployed_pods[name])
     for name in sorted(set(deployed) - expected):
         problems.append(f"{name}: deploy/envs/local has it but compose.yaml does not run it")
@@ -837,8 +840,7 @@ def main():
     problems += [problem for path in platform_stack for problem in pods_blind_to_their_files(path)]
     problems += [problem for path in platform_stack for problem in volumes_their_pods_cannot_write(path)]
     problems += [problem for path in platform_stack for problem in collector_start.problems([json.loads(line) for line in read(path).splitlines()])]
-    problems += [problem for path in stack for problem in database_connections.problems([json.loads(line) for line in read(path).splitlines()])]
-    problems += database_connections.problems([json.loads(line) for line in read(os.path.join(rendered_dir, JOBS_APART)).splitlines()])
+    problems += [problem for path in every_env for problem in database_connections.problems([json.loads(line) for line in read(path).splitlines()])]
     problems += database_connections.compose_problems(services)
     problems += unpulled_images(root, rendered_dir)
     problems += rendered_secrets(root, rendered_dir)
