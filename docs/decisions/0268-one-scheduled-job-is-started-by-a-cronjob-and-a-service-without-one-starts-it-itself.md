@@ -42,7 +42,7 @@ For the run itself:
 - **The CronJob.** The chart `service` renders the CronJob `<service>-<job>` for a service whose values hold `scheduledJob.name` and `scheduledJob.schedule`: `timeZone: Etc/UTC`, `concurrencyPolicy: Forbid`, `startingDeadlineSeconds: 600`, `backoffLimit: 0`, `activeDeadlineSeconds: 3000`, one kept Job of each outcome, the service account of the service, and no token of the Kubernetes API, mounted or projected. `local`, `dev` and `prod` set `5 * * * *`.
 - **The setting.** `SCHEDULED_JOBS_HERE` says whether the service starts its scheduled jobs itself. It is `true` unless it is set, and any value but `true` and `false` stops the start. The chart sets `false` on the Deployment of a service with `scheduledJob`, and Compose sets `true`. A service that starts the job looks once a minute as a worker under the name of the job. A CronJob beside such a service is not harmful, because both pass the same admission, and `make verify` still refuses it.
 - **The routes.** money-query-service answers `/money/query/jobs` and the five routes under it from the common module, the gateway forwards them with the roles of the other jobs, and the Scheduled jobs page of the admin console shows the job, also in an environment where the service starts it.
-- **The checks.** `scripts/verify/scheduled_jobs.py` reads the period and the offset from `FORGET_EVERY` and `FORGET_AFTER_THE_HOUR` of `backend/services/money-query-service/src/lib.rs` and fails `make verify` when the schedule of a rendered CronJob is another minute or not hourly, when the time zone is not UTC, when two pods may run at once, when the pod has a token of the Kubernetes API, when the image is not that of the service, when the service starts the job too, when the service leaves the job to a CronJob that is not rendered, and when the service of Compose does not start it. The count of the connections takes a CronJob as one connection, and the network policies give its pod PostgreSQL and the collector and nothing else.
+- **The checks.** `scripts/verify/scheduled_jobs.py` reads the period and the offset from `FORGET_EVERY` and `FORGET_AFTER_THE_HOUR` of `backend/services/money-query-service/src/lib.rs` and fails `make verify` when the schedule of a rendered CronJob is another minute or not hourly, when the time zone is not UTC, when two pods may run at once, when the pod has a token of the Kubernetes API, when the image is not that of the service, when the service starts the job too, when the service leaves the job to a CronJob that is not rendered, and when the service of Compose does not start it. The count of the connections takes a CronJob as one connection, and the network policies admit its pod at PostgreSQL and at the collector and at no other workload. Egress stays open for it as for every pod, see [deploy/README.md](../../deploy/README.md).
 
 The clock of the cluster only wakes the pod. Whether a run starts is decided on the clock of the database, as for every scheduled job.
 
@@ -58,7 +58,29 @@ Nothing scrapes the pod of the CronJob, and no alert fires for a Job that failed
 
 `scheduled_job_run` is a second way to record runs beside the tables of the passes of the three checks. It is for a job that has no record of its own, and the checks do not use it.
 
-Not measured before the merge: that Kyverno admits the pod, how long it takes to start, its memory, and 48 slots without a missed or a second run on the local cluster. The tests of the service cover the slot, the pause, the lease, the cut and the signal against a real PostgreSQL.
+### What the local cluster showed
+
+The CronJob ran on the local cluster of one node on 2026-12-26, for one hour. `make k8s-up` changed no tracked file, every Application was Synced and Healthy, the pods of the CronJob were admitted, and `make k8s-smoke` passed. The three pod rules warn on the local cluster and refuse nothing there, decision [0165](archive/0.20.0/0165-the-environment-repository-refuses-a-pod-that-breaks-a-pod-rule-and-this-repository-warns.md), and the pod drew the warning of `pinned-image` only, as every image built on the machine does.
+
+| What ran | Result |
+| --- | --- |
+| The start of 23:05:00 UTC by the CronJob, the one start of the schedule that the hour held | The Job, the pod and the container had the second 23:05:00. The pod waited 1.0 second for its first connection to PostgreSQL and wrote the run of slot 23:05:00 at 23:05:01.7. It deleted 3,047,000 rows in 71.5 seconds and ended as `DONE` with no slot passed over |
+| A Job made from the CronJob over 200,000 rows older than 30 days | Deleted in 0.84 seconds, 2 seconds after the pod was made. 1,002 younger rows stayed |
+| Memory of the pod, read from `memory.peak` of its cgroup | 5.5 MiB at most, of the limit of 64 MiB |
+| Connections of the pod to PostgreSQL during the run of 23:05 | One |
+| Two more Jobs in a slot that had its run | Both ended with exit 0 and deleted nothing. The slot kept one run |
+| A Job while the job was paused | Deleted nothing and wrote no run |
+| A Job after Run now of the Scheduled jobs page | One run, started by staff, with the change that asked for it |
+| `kubectl delete pod` during a run, twice | `STOPPED` with the lease cleared, after 1,000 and after 153,000 rows. A later run deleted the rest |
+| `kill -9` of the process during a run | The pod and the Job failed, the run stayed open with its lease. A Job made 4 seconds later deleted nothing. A Job made after the lease ended took the same run, deleted the 4,586,000 rows that were left in 152 seconds and ended it as `DONE` |
+| The Deployment of money-query-service | `SCHEDULED_JOBS_HERE` was `false` and its metrics named the two other workers only |
+| A pod with the labels of the CronJob pod | Reached PostgreSQL and the collector. money-service, membership-service, money-query-service and Kafka did not answer it. The pod mounts no token of the API |
+
+Not measured: 48 slots in a row without a missed or a second run. The hour held one start of the schedule, and the start of 22:05 came before the cluster was up. No run was missed or doubled in what ran. What the deletion costs the requests beside it was not measured.
+
+Right after six million rows were inserted in one transaction, a batch of 1,000 took 2.5 seconds instead of 2 milliseconds: the statistics of `outlast_inbox` were older than the rows, and PostgreSQL sorted all of them for each batch until autovacuum analyzed the table a minute later. A table that grows by its usual traffic does not get there, a bulk load does.
+
+The tests of the service cover the slot, the pause, the lease, the cut and the signal against a real PostgreSQL.
 
 ### While two releases run
 
