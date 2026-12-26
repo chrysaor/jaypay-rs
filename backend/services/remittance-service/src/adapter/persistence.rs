@@ -244,10 +244,12 @@ impl Remittances for PgRemittances {
         };
         let mut connection = self.database.acquire().await.map_err(failed)?;
         let stored = sqlx::query(
-            "INSERT INTO remittance (remittance_id, request_id, from_membership_id, remittance_type, to_membership_id, \
+            "WITH stored AS (\
+             INSERT INTO remittance (remittance_id, request_id, from_membership_id, remittance_type, to_membership_id, \
              to_bank_name, to_bank_account_number, amount, remittance_status, requested_at, updated_at) \
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'REQUESTED', now(), now()) \
-             ON CONFLICT (request_id) DO NOTHING",
+             ON CONFLICT (request_id) DO NOTHING RETURNING remittance_id) \
+             INSERT INTO remittance_ledger_to_compare (remittance_id) SELECT remittance_id FROM stored",
         )
         .bind(Uuid::now_v7())
         .bind(request.request_id.as_str())

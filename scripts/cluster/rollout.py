@@ -59,17 +59,47 @@ def judge(report, now):
     return "PASS"
 
 
-def judge_stage(expected, observed, now):
+def covers_stage(inventory, plan, start, end):
+    if not isinstance(inventory, dict):
+        return False
+    intervals = {"baseline": [], "candidate": []}
+    for uid, pod in inventory.items():
+        if not isinstance(uid, str) or not re.fullmatch("[a-zA-Z0-9-]+", uid):
+            return False
+        if not isinstance(pod, dict) or set(pod) != {"cohort", "revision", "digest", "start", "end"}:
+            return False
+        cohort = pod["cohort"]
+        if not isinstance(cohort, str) or cohort not in intervals:
+            return False
+        if any(pod[field] != plan[cohort][field] for field in ("revision", "digest")):
+            return False
+        first, last = pod["start"], pod["end"]
+        if not count(first) or not count(last) or not start <= first < last <= end:
+            return False
+        intervals[cohort].append((first, last))
+    for spans in intervals.values():
+        through = start
+        for first, last in sorted(spans):
+            if first > through:
+                return False
+            through = max(through, last)
+        if through != end:
+            return False
+    return True
+
+
+def judge_stage(expected, observed, now, pods=False):
     if not isinstance(observed, dict):
         return "HOLD"
     report = observed.get("report")
     if financial_error(report):
         return "STOP"
-    if not isinstance(report, dict) or set(observed) != {"run_id", "stage", "report"}:
+    extra = {"pods"} if pods else set()
+    if not isinstance(report, dict) or set(observed) != {"run_id", "stage", "report"} | extra:
         return "HOLD"
     if not isinstance(expected, dict) or set(expected) != {
         "environment", "policy", "run_id", "stage", "stage_started_at", "baseline", "candidate"
-    }:
+    } | extra:
         return "HOLD"
     if expected["environment"] != "dev" or expected["policy"] != "dev-v1":
         return "HOLD"
@@ -84,7 +114,14 @@ def judge_stage(expected, observed, now):
         side = report.get(key)
         if not isinstance(side, dict) or expected[key] != {field: side.get(field) for field in ("revision", "digest")}:
             return "HOLD"
-    return judge(report, now)
+    decision = judge(report, now)
+    if pods and decision != "HOLD":
+        if expected["pods"] != observed["pods"]:
+            return "HOLD"
+        for envelope in (expected, observed):
+            if not covers_stage(envelope["pods"], expected, report["start"], report["end"]):
+                return "HOLD"
+    return decision
 
 
 def unique_fields(pairs):
@@ -94,14 +131,14 @@ def unique_fields(pairs):
     return result
 
 
-def main(stage=False):
+def main(stage=False, pods=False):
     try:
         report = json.load(sys.stdin, object_pairs_hook=unique_fields)
         now = int(time.time())
-        if stage and isinstance(report, dict):
+        if (stage or pods) and isinstance(report, dict):
             expected = report.get("expected") if set(report) == {"expected", "observed"} else None
-            decision = judge_stage(expected, report.get("observed"), now)
-        elif stage:
+            decision = judge_stage(expected, report.get("observed"), now, pods=pods)
+        elif stage or pods:
             decision = "HOLD"
         else:
             decision = judge(report, now)
@@ -112,6 +149,6 @@ def main(stage=False):
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] not in ([], ["--stage"]):
+    if sys.argv[1:] not in ([], ["--stage"], ["--stage-pods"]):
         sys.exit(2)
-    sys.exit(main(stage=bool(sys.argv[1:])))
+    sys.exit(main(stage=sys.argv[1:] == ["--stage"], pods=sys.argv[1:] == ["--stage-pods"]))

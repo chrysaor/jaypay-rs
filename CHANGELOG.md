@@ -6,6 +6,7 @@ What each release adds and changes, newest first. Every PR into `main` that chan
 
 ### Added
 
+- `make rollout-dev-stage-pods` checks the supplied Pod identities and coverage of both revisions in a Dev rehearsal. A missing interval or an unexpected replica holds the stage ([#788](https://github.com/chrysaor/jaypay-rs/issues/788))
 - The ledger reports merchant write-off expense separately. A staff exercise records a verified receipt or a loss after approval. Both actions stay disabled in normal servers. General adjustments can replay a recorded receivable change but cannot create one ([#425](https://github.com/chrysaor/jaypay-rs/issues/425))
 - Operators can compare posted merchant refund shares and payout offsets with the ledger on isolated snapshots. The [read-only checks](docs/runbooks/merchant-reconciliation.md#check-a-negative-balance) show unresolved entries even when their amounts cancel ([#425](https://github.com/chrysaor/jaypay-rs/issues/425))
 - The Reviews page of the admin console lists the top-ups that wait for a person and shows what the ledger, money-service and the bank hold of one. An operator asks the bank again or resolves it as charged or refunded there, and the page offers only what the answers of the bank allow. A resolution over the amount of one person is decided under Top-ups on the Approvals page, which says how it ends the top-up ([#999](https://github.com/chrysaor/jaypay-rs/issues/999))
@@ -19,6 +20,7 @@ What each release adds and changes, newest first. Every PR into `main` that chan
 - Operators with separately authorized database logins can request and approve a change to the global and one merchant's KRW payout limits while the staff stop is in effect and budget enforcement is active. Approval records the old and new limits and preserves existing usage ([#995](https://github.com/chrysaor/jaypay-rs/issues/995))
 - Banking can verify a bank remittance after the sender pays and record its approval with the transfer. Verification stays off by default ([#995](https://github.com/chrysaor/jaypay-rs/issues/995))
 - Merchants can see a returned payout separately from its settled payment in the isolated payout rehearsal ([#995](https://github.com/chrysaor/jaypay-rs/issues/995))
+- remittance-service keeps a list of the remittances that are to be compared with the ledger, the table `remittance_ledger_to_compare`: the migration lists those that still move, and every new remittance is listed by the statement that stores it. Nothing reads the list yet, and 0.22.0 runs on that schema ([#899](https://github.com/chrysaor/jaypay-rs/issues/899))
 
 ### Changed
 

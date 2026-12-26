@@ -193,6 +193,51 @@ At start and every 30 seconds, remittance-service sweeps the remittances that ar
 - A refund that money-service refuses with `NOT_REFUNDABLE` is not swept again, because the ledger answered. The remittance keeps the reason in `refund_refusal` and is listed at once with `reviewReason` `REFUND_REFUSED`, `refundRefusal` and `refundRefusedAt`, counted by `jaypay_remittance_refunds_refused` and alerted as `RemittanceRefundRefused`. When the reason is `ALREADY_REFUNDED` nothing is left to refund, so the remittance ends as `REFUNDED` by itself and keeps the request id that refunded it in `refunded_by_request_id`.
 - The actions read a JSON body with `reasonCode`, one of `SYSTEM_FAULT`, `CONFIRMED_WITH_THE_OTHER_SIDE`, `CUSTOMER_REQUEST` and `OTHER`, `reason`, 1 to 1000 characters, and an optional `reference` of up to 200 characters, such as the number of a support case or of a bank statement line. Without a reason they answer 400 with `{"error":"REVIEW_REASON_REQUIRED"}`, the confirmation of a mismatch and the closings without a reference 400 with `{"error":"REVIEW_REFERENCE_REQUIRED"}`, with another code 400 with `{"error":"REVIEW_REASON_CODE_UNKNOWN"}`, without the `X-JayPay-Staff` header the gateway fills 403 with `{"error":"STAFF_NOT_NAMED"}`, and for a remittance that is not in the list 409 with `{"error":"NOT_IN_REVIEW"}`. Each action writes a row to `review_action` with the action, the status before it, the reason code, the reason, the reference and the staff member, in the transaction that changes the remittance, so an action that cannot be recorded does not happen. The row also holds `outcome` and `voided_request_id`. A refund that voids writes a row with the outcome `STARTED` before it calls the other service, so a refund that stops after the void left who started it and why, and a second row after the answer with `ACCEPTED`, `ARRIVED`, `BANK_STILL_PROCESSING`, `TRANSFER_BEING_SENT`, `BANK_NOT_REACHED` or `VOID_NOT_CONFIRMED`, a closing the same way with `ACCEPTED`, `ARRIVED`, `BANK_SAID_PAID`, `BANK_SAID_NOT_PAID`, `BANK_CANNOT_VOID`, `VOID_NOT_CONFIRMED`, `LEDGER_NOT_CONFIRMED` or `NO_TRANSFER`, where rows from before [#280](https://github.com/chrysaor/jaypay-rs/issues/280) may hold `BANK_ANSWER_UNKNOWN`, so a refused refund is recorded as an accepted one is. A trigger refuses every update and delete of that table.
 
+### Rules of the check of the remittances against the ledger
+
+No pass compares the remittances with the ledger yet, and nothing here stops a remittance or changes one. remittance-service keeps what a pass will need, decision [0259](decisions/0259-a-remittance-is-judged-against-the-entries-its-state-asks-for-and-stays-listed-until-both-rest.md): the rules that judge one remittance, in `domain/ledger_check`, and the list of the remittances to compare, the table `remittance_ledger_to_compare` of migration `0010`.
+
+A row of the list is written by the statement that stores a remittance, so no remittance exists without having been listed. The migration listed the remittances that still moved. Nothing takes a row off the list yet.
+
+The rules look at one remittance twice, with what the ledger keeps of it in between, and say one of four things: put off, because the two looks differ; agrees and still moves; agrees and rests; or differs, with what both sides show. They judge entry by entry and never by a sum or a count.
+
+Each entry has one shape wherever it is expected: the key below, two lines in `KRW`, the first account debited and the second credited with the amount of the remittance. The line of `BANK` has an empty owner. Another key, owner, account, amount, direction, currency or number of lines is a `MISMATCH`.
+
+| Entry | Key | Debited | Credited |
+| --- | --- | --- | --- |
+| Debit, to a member | `remittance-<remittanceId>-decrease` | `WALLET` of the sender | `BANK` |
+| Debit, to a bank account | The same | `WALLET` of the sender | `BANK_TRANSFER_CLEARING` of the key of the debit |
+| Credit | `remittance-<remittanceId>-increase` | `BANK` | `WALLET` of the receiver |
+| Refund | `remittance-<remittanceId>-refund` | The account the debit credited | `WALLET` of the sender |
+| Refund ahead of the bank | The same | `PAID_AHEAD_OF_BANK` of the key of the debit | `WALLET` of the sender |
+| Refund by another request | `refunded_by_request_id`, and the ledger says it refunds the debit | The account the debit credited | `WALLET` of the sender |
+| Confirmed | `confirmed:<key of the debit>` | `BANK_TRANSFER_CLEARING` of the key of the debit | `BANK` |
+| Not paid | `not-paid:<key of the debit>` | `BANK_TRANSFER_CLEARING` of the key of the debit | `PAID_AHEAD_OF_BANK` of the key of the debit |
+| Recovered | `recovered:<key of the debit>` | `BANK` | `PAID_AHEAD_OF_BANK` of the key of the debit |
+
+What a state asks for. An entry that must be there and is not is `MISSING`. An entry or a bank claim that is not named in the row is `UNEXPECTED`, also while the remittance still moves.
+
+| Remittance | Must be there | May be there | Rests |
+| --- | --- | --- | --- |
+| `REQUESTED` | Nothing | The debit | No |
+| `DEBITED`, to a member | The debit | The credit | No |
+| `DEBITED`, to a bank account | The debit | Nothing | No |
+| `TRANSFERRING` | The debit | Confirmed | No |
+| `COMPLETED`, to a member | The debit and the credit | Nothing | Yes |
+| `COMPLETED`, to a bank account | The debit and confirmed | Nothing | Yes |
+| `FAILED` | Nothing | Nothing | Yes |
+| `REFUNDING` | The debit | The refund | No |
+| `REFUNDING`, to a bank account and closed without the bank | The debit | The refund ahead of the bank, and only together with its bank claim and the entries of the state of the claim, as in the row for `REFUNDED` closed without the bank | No |
+| `REFUNDED` | The debit and the refund | Nothing | Yes |
+| `REFUNDED` with `refunded_by_request_id` | The debit and the refund by that request | Nothing | Yes |
+| `REFUNDED`, to a bank account and closed without the bank, without `refunded_by_request_id` | The debit, the refund ahead of the bank, the bank claim of that refund and of the amount, and the entries of the state of the claim: none for `OPEN`, not paid for `SETTLED`, confirmed for `RECOVERABLE`, confirmed and recovered for `RECOVERED` | Nothing | When `bank_claim_answered_at` is set and either `paid_after_refund` is false or a person acknowledged the payment |
+| `REFUND_CLOSED` | The debit, unless `refund_refusal` is `NO_DECREASE` or `DECREASE_NOT_APPLIED`, which ask for nothing | Nothing | Yes |
+
+- A remittance to a member in `TRANSFERRING`, a status or a type this version does not read, and a membership id that is none are `NOT_COMPARED`, with the reason.
+- The row and the bank claim of a refund ahead of the bank are written at different moments, so they may be apart for a while and must not contradict each other. A row with `bank_claim_answered_at` asks for a claim that is `SETTLED` when `paid_after_refund` is false and `RECOVERABLE` or `RECOVERED` when it is true. A row with the action `ACKNOWLEDGE_REFUNDED_BUT_PAID` asks for a claim that is `RECOVERED`. Anything else is a `MISMATCH`. A claim that is ahead of a row without `bank_claim_answered_at` agrees and still moves.
+- `REFUND_CLOSED` asks for no refund, no bank claim and none of confirmed, not paid and recovered, also for a remittance that was closed without the bank before.
+- The kinds a pass will keep are `MISSING`, `UNEXPECTED`, `MISMATCH`, `ENTRY_WITHOUT_A_REMITTANCE` for an entry that names no remittance, and `NOT_COMPARED`.
+
 ## Payment
 
 payment-service. The truth is the `payment` row and the ledger.

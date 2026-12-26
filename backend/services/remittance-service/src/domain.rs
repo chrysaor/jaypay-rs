@@ -1,6 +1,8 @@
 use time::OffsetDateTime;
 use uuid::Uuid;
 
+pub mod ledger_check;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RequestId(String);
 
@@ -837,8 +839,12 @@ impl Remittance {
     }
 
     fn money_request_id(&self, move_name: &str) -> String {
-        format!("remittance-{}-{move_name}", self.id)
+        money_request_id(self.id, move_name)
     }
+}
+
+fn money_request_id(remittance_id: Uuid, move_name: &str) -> String {
+    format!("remittance-{remittance_id}-{move_name}")
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
