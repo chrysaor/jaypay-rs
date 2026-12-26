@@ -5,6 +5,7 @@ scratch:
   - /var/run/postgresql
   - /tmp
 maxConnections: 200
+sharedMemory: 256Mi
 env:
   POSTGRES_USER: jaypay
   MARK_PROVISIONED: "true"

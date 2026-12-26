@@ -184,7 +184,7 @@ def compare_security(name, service, pod):
         problems.append(f"{name}: deploy/envs/local does not drop every capability")
     if bool(context.get("readOnlyRootFilesystem")) != bool(service.get("read_only")):
         problems.append(f"{name}: readOnlyRootFilesystem is {bool(context.get('readOnlyRootFilesystem'))} in deploy/envs/local, read_only is {bool(service.get('read_only'))} in compose.yaml")
-    empty_dirs = {volume["name"] for volume in pod.get("volumes") or [] if "emptyDir" in volume}
+    empty_dirs = {volume["name"] for volume in pod.get("volumes") or [] if "emptyDir" in volume and volume["emptyDir"].get("medium") != "Memory"}
     scratch = {mount["mountPath"] for mount in container.get("volumeMounts") or [] if mount["name"] in empty_dirs}
     tmpfs = {entry.split(":", 1)[0] for entry in service.get("tmpfs") or []}
     if reads_docker_logs(service):
@@ -551,6 +551,33 @@ def compare(name, service, container, secret_keys, trace_fields=False):
     return problems
 
 
+def shared_memory_of(pod):
+    memory = {volume["name"]: volume["emptyDir"].get("sizeLimit") for volume in pod.get("volumes") or [] if (volume.get("emptyDir") or {}).get("medium") == "Memory"}
+    return next((memory[mount["name"]] for mount in pod["containers"][0].get("volumeMounts") or [] if mount["mountPath"] == "/dev/shm" and mount["name"] in memory), None)
+
+
+def shared_memory_of_postgres(services, rendered):
+    problems = []
+    wanted = (services.get("postgres") or {}).get("shm_size")
+    if to_bytes(wanted) is None:
+        problems.append("postgres: compose.yaml sets no shm_size, so parallel queries share the 64 MiB of /dev/shm that a container starts with")
+    for path in rendered:
+        pod = rendered_pods(path, "StatefulSet").get("postgres")
+        if pod is None:
+            continue
+        label = os.path.basename(path).removesuffix(".json")
+        size = shared_memory_of(pod)
+        if to_bytes(size) is None:
+            problems.append(f"{label}/postgres: mounts no memory volume with a sizeLimit at /dev/shm, so parallel queries share the 64 MiB that a container starts with")
+        elif to_bytes(size) != to_bytes(wanted):
+            problems.append(f"{label}/postgres: /dev/shm holds {size}, shm_size is {wanted} in compose.yaml")
+        else:
+            limit = pod["containers"][0].get("resources", {}).get("limits", {}).get("memory")
+            if to_bytes(limit) is None or to_bytes(size) * 2 > to_bytes(limit):
+                problems.append(f"{label}/postgres: /dev/shm may hold {size}, which counts against the memory limit {limit}, keep it at half of the limit or less")
+    return problems
+
+
 def network_policies(root, rendered_dir, write):
     problems, outputs = [], {}
     callers = json.loads(read(os.path.join(root, "backend", "libs", "common", "callers.json")))
@@ -862,6 +889,7 @@ def main():
     every_env += sorted(glob.glob(os.path.join(rendered_dir, "environment-repository-*.json")))
     problems += [problem for path in every_env for problem in credentials_of_migrations_in_deployments(path)]
     problems += compose_hardening(services)
+    problems += shared_memory_of_postgres(services, every_env)
     platform_stack = stack + [os.path.join(rendered_dir, variant + ".json") for variant in PLATFORMS.values() if variant != "platform"]
     problems += [problem for path in platform_stack for problem in pods_blind_to_their_files(path)]
     problems += [problem for path in platform_stack for problem in volumes_their_pods_cannot_write(path)]

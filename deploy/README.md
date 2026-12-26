@@ -122,6 +122,7 @@ Each file in `deploy/envs/<env>/dependency/` is one release, and the release nam
 | `authority` | As in the service chart. `keycloak` and `databases` mount it. |
 | `storage` | The size of the `data` volume claim, `1Gi` by default. |
 | `resources` | The memory limit equals `mem_limit` in `compose.yaml`. |
+| `sharedMemory` | `postgres` only: the size of the memory volume at `/dev/shm`, equal to `shm_size` in `compose.yaml` and at most half of the memory limit. |
 
 The dependencies start from the same files as in Compose. `files/` holds symbolic links to them, and Helm reads through the links:
 

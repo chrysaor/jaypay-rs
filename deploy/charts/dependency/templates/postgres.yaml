@@ -26,6 +26,8 @@
             {{- include "dependency.scratchMounts" . | nindent 12 }}
             - name: data
               mountPath: /var/lib/postgresql
+            - name: shared-memory
+              mountPath: /dev/shm
             - name: initdb
               mountPath: /docker-entrypoint-initdb.d
               readOnly: true
@@ -34,6 +36,10 @@
               readOnly: true
       volumes:
         {{- include "dependency.scratchVolumes" . | nindent 8 }}
+        - name: shared-memory
+          emptyDir:
+            medium: Memory
+            sizeLimit: {{ required "sharedMemory" .Values.sharedMemory }}
         - name: initdb
           configMap:
             name: postgres-files
