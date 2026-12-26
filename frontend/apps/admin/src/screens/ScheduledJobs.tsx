@@ -213,6 +213,11 @@ function JobAct({ place, job, action, onDone, onClosed }: ActProps) {
   const complete = evidence.given && (action !== 'PAUSE' || until !== '')
   return (
     <div className="stack">
+      {action === 'PAUSE' && job.paused !== null ? (
+        <p>
+          {`The check is paused until ${formatDateTime(job.paused.pausedUntil)}. The end you give takes the place of that one, and the check stays paused in between.`}
+        </p>
+      ) : null}
       {action === 'PAUSE' ? (
         <div className="notice notice-info">
           Before you pause {subject}:
@@ -324,8 +329,8 @@ function JobCard({ place, job }: { place: JobPlace; job: ScheduledJob }) {
   const { title, subject, passes } = knownOf(job.name)
   const paused = job.paused !== null
   const offered: Action[] = [
-    ...(access.pauseJobs && !paused ? (['PAUSE'] as const) : []),
     ...(access.runJobs && paused ? (['RESUME'] as const) : []),
+    ...(access.pauseJobs ? (['PAUSE'] as const) : []),
     ...(access.runJobs && !paused && job.openRun === null && job.runAsked === null ? (['RUN_NOW'] as const) : []),
   ]
   return (
@@ -371,7 +376,7 @@ function JobCard({ place, job }: { place: JobPlace; job: ScheduledJob }) {
                   setOpen(action)
                 }}
               >
-                {acts[action].button}
+                {action === 'PAUSE' && paused ? 'Change the end' : acts[action].button}
               </button>
             ))}
           </div>
