@@ -125,7 +125,8 @@ def saturated(evidence, rate):
         if container["cores"] > 0 and container["cpu"] >= BUSY_SHARE * container["cores"] * 100:
             found.append(f"the CPU of {name}: {container['cpu']:g}% of {container['cores']:g} cores")
         if container.get("killed") or container.get("memory", 0) >= FULL_SHARE * 100:
-            found.append(f"the memory limit of {name}: {container.get('memory', 0):g}% of it used{', and a process of it was killed or it started again' if container.get('killed') else ''}")
+            used = "its use was not read" if container.get("memoryBytes") == 0 else f"{container.get('memory', 0):g}% of it used"
+            found.append(f"the memory limit of {name}: {used}{', and a process of it was killed or it started again' if container.get('killed') else ''}")
     for service, seconds in sorted(evidence.get("oldestTransaction", {}).items()):
         if seconds >= OPEN_SECONDS:
             found.append(f"a transaction in the database of {service} was open for {seconds:g} seconds, so dead rows stayed")

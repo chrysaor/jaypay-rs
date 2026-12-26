@@ -25,6 +25,7 @@ CONNECTIONS = (
     "SELECT host(client_addr), count(*) FILTER (WHERE state <> 'idle'), count(*) "
     "FROM pg_stat_activity WHERE backend_type = 'client backend' AND client_addr IS NOT NULL GROUP BY 1"
 )
+GIVEN = ("PATH", "HOME", "TMPDIR")
 UNITS = {"": 1, "n": 1e-9, "u": 1e-6, "m": 1e-3, "k": 1e3, "M": 1e6, "G": 1e9, "T": 1e12, "Ki": 2**10, "Mi": 2**20, "Gi": 2**30, "Ti": 2**40}
 FORWARDED = re.compile(r"^Forwarding from 127\.0\.0\.1:(\d+) ")
 
@@ -36,6 +37,10 @@ def setting(root, environment, name):
             if found:
                 return found.group(1)
     raise base.ConfigError(f"deploy/envs/{environment}/gitops.yaml names no {name}")
+
+
+def surroundings():
+    return {name: os.environ[name] for name in GIVEN if name in os.environ}
 
 
 def on_this_machine(server):
@@ -86,9 +91,12 @@ def capacity(nodes):
 
 def containers(highest, before, after, node_cores):
     found = {}
-    for name, most in highest.items():
+    for name in {**highest, **after}:
         pod = after.get(name) or before.get(name) or {}
         restarts = pod.get("restarts", 0) - before.get(name, {}).get("restarts", 0)
+        if name not in highest and restarts <= 0:
+            continue
+        most = highest.get(name, {"cpu": 0.0, "memoryBytes": 0})
         memory = pod.get("memoryLimit")
         found[name] = {
             "cpu": round(most["cpu"], 1),
@@ -135,7 +143,7 @@ class Forward:
         self.port = None
         self.said = ""
         self.found = threading.Event()
-        self.process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1)
+        self.process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1, env=surroundings())
         self.thread = threading.Thread(target=self.read, daemon=True)
         self.thread.start()
 
@@ -167,9 +175,8 @@ class Watch:
         self.ids = {}
         self.stopped = threading.Event()
         self.thread = threading.Thread(target=self.watch, daemon=True)
-        psql = cluster.command("--namespace", cluster.namespace, "exec", "-i", POSTGRES, "--", "psql", "-U", "jaypay", "-d", "postgres", "-tA", "-F", "\t")
-        self.activity = taken.Stream(psql, f"{taken.ACTIVITY} \\watch {taken.SAMPLE_INTERVAL}\n")
-        self.addresses = taken.Stream(psql, f"{CONNECTIONS} \\watch {CONNECTION_SECONDS}\n")
+        self.activity = cluster.stream(f"{taken.ACTIVITY} \\watch {taken.SAMPLE_INTERVAL}\n")
+        self.addresses = cluster.stream(f"{CONNECTIONS} \\watch {CONNECTION_SECONDS}\n")
 
     @property
     def activity_lines(self):
@@ -232,10 +239,13 @@ class Cluster:
         return ["kubectl", "--kubeconfig", self.kubeconfig, "--context", CONTEXT, *words]
 
     def kubectl(self, *words):
-        out = self.run(self.command(*words), capture_output=True, text=True, check=False)
+        out = self.run(self.command(*words), capture_output=True, text=True, check=False, env=surroundings())
         if out.returncode != 0:
             raise base.ConfigError(f"kubectl {' '.join(word for word in words[:4] if not word.startswith('--'))} failed: {out.stderr.strip()[:200]}")
         return out.stdout
+
+    def stream(self, given):
+        return taken.Stream(self.command("--namespace", self.namespace, "exec", "-i", POSTGRES, "--", "psql", "-U", "jaypay", "-d", "postgres", "-tA", "-F", "\t"), given, env=surroundings())
 
     def read(self, *words):
         return json.loads(self.kubectl(*words, "--output", "json"))
@@ -252,7 +262,7 @@ class Cluster:
         return forward.port
 
     def confirm(self):
-        out = self.run(self.command("config", "view", "--minify", "--output", "jsonpath={.clusters[0].cluster.server}"), capture_output=True, text=True, check=False)
+        out = self.run(self.command("config", "view", "--minify", "--output", "jsonpath={.clusters[0].cluster.server}"), capture_output=True, text=True, check=False, env=surroundings())
         server = out.stdout.strip()
         if out.returncode != 0 or not server:
             raise base.ConfigError(f"{self.kubeconfig} has no context {CONTEXT}, which make k8s-up writes, so no load is started")
@@ -288,7 +298,7 @@ class Cluster:
             forward.stop()
 
     def rows(self, database, sql):
-        out = self.run(self.command("--namespace", self.namespace, "exec", POSTGRES, "--", "psql", "-U", "jaypay", "-d", database, "-tA", "-F", "\t", "-c", sql), capture_output=True, text=True, check=False)
+        out = self.run(self.command("--namespace", self.namespace, "exec", POSTGRES, "--", "psql", "-U", "jaypay", "-d", database, "-tA", "-F", "\t", "-c", sql), capture_output=True, text=True, check=False, env=surroundings())
         if out.returncode != 0:
             raise base.ConfigError(f"psql on {database} failed: {out.stderr.strip()[:200]}")
         return [line.split("\t") for line in out.stdout.splitlines() if line]

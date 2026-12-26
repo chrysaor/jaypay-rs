@@ -3,6 +3,7 @@ import contextlib
 import io
 import json
 import os
+import tempfile
 import unittest
 from unittest import mock
 
@@ -157,7 +158,45 @@ class LocalClusterTest(unittest.TestCase):
         before = stated(json.loads(example("pods.json")))
         after = stated(json.loads(example("pods-after-a-restart.json")))
         found = containers({"wallet-service-869cfd4ddb-gphmg": {"cpu": 10.0, "memoryBytes": 1048576}}, before, after, 6)
-        self.assertEqual(load.saturated({"containers": found}, 10), ["the memory limit of wallet-service-869cfd4ddb-gphmg: 1.6% of it used, and a process of it was killed or it started again"])
+        self.assertEqual(load.saturated({"containers": found}, 10), [
+            "the memory limit of payment-service-7488d85878-8bxlf: its use was not read, and a process of it was killed or it started again",
+            "the memory limit of wallet-service-869cfd4ddb-gphmg: 1.6% of it used, and a process of it was killed or it started again",
+        ])
+
+    def test_a_pod_that_started_again_is_reported_without_a_sample_of_its_use(self):
+        before = stated(json.loads(example("pods.json")))
+        after = stated(json.loads(example("pods-after-a-restart.json")))
+        found = containers({}, before, after, 6)
+        self.assertEqual(sorted(found), ["payment-service-7488d85878-8bxlf", "wallet-service-869cfd4ddb-gphmg"])
+        self.assertEqual((found["wallet-service-869cfd4ddb-gphmg"]["restarts"], found["wallet-service-869cfd4ddb-gphmg"]["oomKilled"]), (2, True))
+        self.assertIn("the memory limit of wallet-service-869cfd4ddb-gphmg: its use was not read, and a process of it was killed or it started again", load.saturated({"containers": found}, 10))
+
+    def test_no_program_the_tool_starts_is_given_the_accounts_of_the_staff(self):
+        given = os.urandom(12).hex()
+        with tempfile.TemporaryDirectory() as folder:
+            program = os.path.join(folder, "kubectl")
+            with open(program, "w") as file:
+                file.write("#!/bin/sh\n/usr/bin/env\n")
+            os.chmod(program, 0o755)
+            path = f"{folder}{os.pathsep}{os.environ['PATH']}"
+            with mock.patch.dict(os.environ, {"PATH": path, "HOME": folder, **{name: given for name in base.STAFF_SETTINGS}}, clear=True):
+                found = Cluster(ROOT, argparse.Namespace())
+                forward = local_cluster.Forward(["/bin/sh", "-c", "/usr/bin/env | tr '\\n' ' '"])
+                forward.thread.join(10)
+                forward.stop()
+                stream = found.stream(None)
+                with stream:
+                    stream.thread.join(10)
+                said = {
+                    "a call": found.kubectl("get", "pods"),
+                    "a statement": str(found.rows("money", "SELECT 1")),
+                    "a forward": forward.said,
+                    "a stream": str(stream.lines),
+                }
+        for name, each in said.items():
+            with self.subTest(name):
+                self.assertIn(f"HOME={folder}", each)
+                self.assertNotIn(given, each)
 
     def test_the_connections_are_counted_for_each_address_at_each_sample(self):
         lines = [(100.0 + index, line) for index, line in enumerate(example("connections-by-address.txt").splitlines())]
