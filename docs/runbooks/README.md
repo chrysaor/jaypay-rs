@@ -8,6 +8,7 @@ Start with the [alert catalog](../alerts.md) for severity and routing. Search th
 | --- | --- |
 | A top-up stalls or needs review | [Wallet top-ups](wallet-top-ups.md) · `OutboxMessageWaits`, `DeadlineOverdue`, `DeadlineFailed` |
 | A payment, payout or refund differs from the ledger | [Compare entries](payments-against-the-ledger.md) · `PaymentsDifferFromTheLedger`, `FailedPaymentWasDebited`, `RefundDiffersFromTheLedger` |
+| A remittance differs from the ledger or its check stalls | [Remittances against the ledger](remittances-against-the-ledger.md) · `RemittancesDifferFromTheLedger`, `RemittancesNotCheckedAgainstTheLedger` |
 | A check must rest during work on the ledger, or run now | [Pause, resume or run a check](scheduled-jobs.md) · `JOB_PAUSED`, `JOB_RUNNING`, `JOB_NOT_PAUSED`, `PAUSE_TOO_LONG` |
 | A check stalls or a transaction stays open | [Check progress](payments-against-the-ledger.md) · `PaymentsNotCheckedAgainstTheLedger`, `PaymentLedgerWentBack`, `PaymentLedgerWalkHeldBack`, `PaymentStaysOpen`, `RefundStaysOpen` |
 | A merchant is on hold | [Merchant reconciliation](merchant-reconciliation.md) |

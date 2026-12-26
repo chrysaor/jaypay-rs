@@ -8,6 +8,8 @@ Unreleased decisions stay here until their release ships. The release column nam
 
 | # | Decision | Release | Status | Evidence |
 | --- | --- | --- | --- | --- |
+| [0263](0263-a-finding-of-a-remittance-is-accepted-as-it-is-shown-and-an-entry-alone-only-after-the-ledger-was-asked.md) | A finding of a remittance is accepted as it is shown, and an entry alone only after the ledger was asked | 0.23.0 (unreleased) | accepted | [#899](https://github.com/chrysaor/jaypay-rs/issues/899) |
+| [0262](0262-a-pass-over-the-remittances-walks-the-new-entries-compares-the-listed-remittances-and-looks-again-at-those-that-moved.md) | A pass over the remittances walks the new entries, compares the listed remittances and looks again at those that moved | 0.23.0 (unreleased) | accepted | [#899](https://github.com/chrysaor/jaypay-rs/issues/899) |
 | [0260](0260-a-scheduled-job-starts-once-in-a-slot-and-a-pause-ends-its-open-run-incomplete.md) | A scheduled job starts once in a slot, and a pause ends its open run incomplete | 0.23.0 (unreleased) | accepted | [#1038](https://github.com/chrysaor/jaypay-rs/issues/1038) |
 | [0259](0259-a-remittance-is-judged-against-the-entries-its-state-asks-for-and-stays-listed-until-both-rest.md) | A remittance is judged against the entries its state asks for and stays listed until both rest | 0.23.0 (unreleased) | accepted | [#899](https://github.com/chrysaor/jaypay-rs/issues/899) |
 | [0258](0258-the-old-top-ups-and-the-old-entries-are-read-again-in-a-lap-that-begins-anew-when-the-ledger-went-back.md) | The old top-ups and the old entries are read again in a lap that begins anew when the ledger went back | 0.23.0 (unreleased) | accepted | [#899](https://github.com/chrysaor/jaypay-rs/issues/899) |

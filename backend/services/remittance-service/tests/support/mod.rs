@@ -1,6 +1,8 @@
 #![allow(dead_code)]
 
 pub mod jaypay;
+pub mod ledger;
+pub mod passes;
 
 use sqlx::migrate::Migrator;
 use std::{
@@ -202,6 +204,9 @@ impl Remittance {
                 approvals.clone(),
                 gate,
                 false,
+                remittance_service::adapter::ledger_findings::LedgerFindings::new(
+                    database.pool().clone(),
+                ),
             ),
             metrics,
             database.clone(),

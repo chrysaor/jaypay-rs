@@ -5,6 +5,7 @@ use super::{MembershipId, RefundRefusal, Status, money_request_id};
 
 pub const LONGEST_REMITTANCE_EVIDENCE: usize = 2_000;
 pub const LONGEST_LEDGER_EVIDENCE: usize = 4_000;
+const WALKED: &str = "entries walked ";
 
 const CURRENCY: &str = "KRW";
 const BANK: &str = "BANK";
@@ -795,6 +796,53 @@ impl Ledger {
         };
         format!("{entries}, {claim}")
     }
+}
+
+impl Ledger {
+    pub fn keeps_nothing(&self) -> bool {
+        self.entries.is_empty() && self.claim.is_none()
+    }
+}
+
+impl Found {
+    pub fn moved_between_the_two_looks() -> Self {
+        Self {
+            finding: Finding::NotCompared,
+            remittance_service: "the remittance moved between the two looks at it".to_owned(),
+            ledger: String::new(),
+        }
+    }
+
+    pub fn not_answered_for(why: &str) -> Self {
+        Self {
+            finding: Finding::NotCompared,
+            remittance_service: String::new(),
+            ledger: at_most(LONGEST_LEDGER_EVIDENCE, why.to_owned()),
+        }
+    }
+
+    pub fn kept_without_a_remittance(ledger: &Ledger) -> Self {
+        Self {
+            finding: Finding::EntryWithoutARemittance,
+            remittance_service: "no remittance has this id".to_owned(),
+            ledger: at_most(LONGEST_LEDGER_EVIDENCE, ledger.evidence()),
+        }
+    }
+
+    pub fn walked_without_a_remittance(keys: &[&str]) -> Self {
+        Self {
+            finding: Finding::EntryWithoutARemittance,
+            remittance_service: "no remittance has this id".to_owned(),
+            ledger: at_most(
+                LONGEST_LEDGER_EVIDENCE,
+                format!("{WALKED}{}", keys.join("; ")),
+            ),
+        }
+    }
+}
+
+pub fn tells_only_what_was_walked(ledger: &str) -> bool {
+    ledger.starts_with(WALKED)
 }
 
 fn at_most(longest: usize, text: String) -> String {

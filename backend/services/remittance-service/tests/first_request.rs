@@ -48,7 +48,7 @@ async fn answers_a_first_request_that_sends_a_flow_step_without_waiting_for_kafk
     );
     let approvals = remittance_service::approvals(
         remittances.clone(),
-        pool,
+        pool.clone(),
         &Metrics::default(),
         Duration::from_secs(60),
     );
@@ -65,6 +65,7 @@ async fn answers_a_first_request_that_sends_a_flow_step_without_waiting_for_kafk
         approvals,
         gate,
         false,
+        remittance_service::adapter::ledger_findings::LedgerFindings::new(pool),
     ))
     .await;
 

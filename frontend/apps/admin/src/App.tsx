@@ -12,6 +12,7 @@ import { MyAccount } from './screens/MyAccount'
 import { ParkedRecords } from './screens/ParkedRecords'
 import { PaymentLedgerCheck } from './screens/PaymentLedgerCheck'
 import { RegionalMoney } from './screens/RegionalMoney'
+import { RemittanceLedgerCheck } from './screens/RemittanceLedgerCheck'
 import { Reviews } from './screens/Reviews'
 import { ScheduledJobs } from './screens/ScheduledJobs'
 import { Settlement } from './screens/Settlement'
@@ -26,6 +27,7 @@ const menu = [
   { to: '/ledger', label: 'Ledger' },
   { to: '/bank-statement', label: 'Bank statement' },
   { to: '/top-up-ledger-check', label: 'Top-up ledger check' },
+  { to: '/remittance-ledger-check', label: 'Remittance ledger check' },
   { to: '/payment-ledger-check', label: 'Payment ledger check' },
   { to: '/scheduled-jobs', label: 'Scheduled jobs' },
   { to: '/reviews', label: 'Reviews' },
@@ -105,6 +107,7 @@ export function App() {
         <Route path="ledger" element={<Ledger />} />
         <Route path="bank-statement" element={<BankStatement />} />
         <Route path="top-up-ledger-check" element={<TopUpLedgerCheck />} />
+        <Route path="remittance-ledger-check" element={<RemittanceLedgerCheck />} />
         <Route path="payment-ledger-check" element={<PaymentLedgerCheck />} />
         <Route path="scheduled-jobs" element={<ScheduledJobs />} />
         <Route path="reviews" element={<Reviews />} />
