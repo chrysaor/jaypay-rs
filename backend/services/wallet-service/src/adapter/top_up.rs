@@ -20,6 +20,7 @@ use super::{
 
 pub const CHECK_MEMBERSHIP: &str = "check-membership";
 pub const CHECK_ACCOUNT: &str = "check-registered-bank-account";
+pub const CLAIM: &str = "claim-top-up";
 pub const CHARGE: &str = "request-firm-banking";
 pub const ROLL_BACK: &str = "rollback-firm-banking";
 pub const ASK_ABOUT_CHARGE: &str = "inquire-firm-banking";
@@ -128,6 +129,7 @@ pub enum Failure {
     NoBankAccount,
     MemberNotConfirmed,
     BankAccountNotConfirmed,
+    RequestIdReused,
     ChargeRefused,
     DeadlinePassed,
 }
@@ -138,6 +140,7 @@ impl Failure {
             Self::NoBankAccount => "The member has no registered bank account",
             Self::MemberNotConfirmed => "membership-service did not confirm the member",
             Self::BankAccountNotConfirmed => "The bank did not confirm the account",
+            Self::RequestIdReused => "The ledger did not grant this top-up its request ID",
             Self::ChargeRefused => "The bank refused the charge",
             Self::DeadlinePassed => "The recharge did not finish before its deadline",
         }
@@ -184,7 +187,7 @@ impl Stage {
         use TopUpMessage as M;
         match message {
             M::MembershipChecked { .. } => matches!(self, S::CheckingMembership),
-            M::AccountChecked { .. } => matches!(self, S::CheckingAccount),
+            M::AccountChecked { .. } | M::Claimed { .. } => matches!(self, S::CheckingAccount),
             M::Charged { .. } => matches!(self, S::Charging | S::AskingAboutCharge),
             M::ChargeInquired { .. } => matches!(self, S::AskingAboutCharge),
             M::RolledBack { .. } => matches!(self, S::RollingBack { .. } | S::Asking { .. }),
@@ -271,6 +274,10 @@ pub enum TopUpMessage {
         request_id: String,
         valid: bool,
     },
+    Claimed {
+        request_id: String,
+        answer: LedgerAnswer,
+    },
     Charged {
         request_id: String,
         answer: ChargeAnswer,
@@ -300,6 +307,7 @@ impl TopUpMessage {
             Self::Requested(order) => &order.request_id,
             Self::MembershipChecked { request_id, .. }
             | Self::AccountChecked { request_id, .. }
+            | Self::Claimed { request_id, .. }
             | Self::Charged { request_id, .. }
             | Self::ChargeInquired { request_id, .. }
             | Self::RolledBack { request_id, .. }
@@ -573,8 +581,25 @@ impl Saga for TopUp {
             }
             (S::CheckingAccount, M::AccountChecked { valid: true, .. }) => {
                 let command = order.clone();
+                Step::to(at(order, S::CheckingAccount)).send(CLAIM, &command)
+            }
+            (
+                S::CheckingAccount,
+                M::Claimed {
+                    answer: LedgerAnswer::Carried,
+                    ..
+                },
+            ) => {
+                let command = order.clone();
                 Step::to(at(order, S::Charging)).send(CHARGE, &command)
             }
+            (
+                S::CheckingAccount,
+                M::Claimed {
+                    answer: LedgerAnswer::Refused(_),
+                    ..
+                },
+            ) => Step::end(at(order, S::Failed(Failure::RequestIdReused))),
             (S::CheckingAccount, M::AccountChecked { valid: false, .. }) => {
                 void(order, Failure::BankAccountNotConfirmed)
             }
@@ -618,6 +643,21 @@ impl Saga for TopUp {
                 self.timing.rollback_attempts + asked,
                 Review::RefundRefused,
             ),
+            (
+                S::Voiding(
+                    Failure::DeadlinePassed
+                    | Failure::MemberNotConfirmed
+                    | Failure::BankAccountNotConfirmed
+                    | Failure::NoBankAccount,
+                ),
+                M::LedgerAnswered {
+                    step: LedgerStep::Void,
+                    answer: LedgerAnswer::Refused(error),
+                    ..
+                },
+            ) if error == "TOP_UP_OPENED_ELSEWHERE" => {
+                Step::end(at(order, S::Failed(Failure::RequestIdReused)))
+            }
             (stage, M::LedgerAnswered { step, answer, .. }) => match answer {
                 LedgerAnswer::Carried => self.carried(order, stage, *step),
                 LedgerAnswer::Refused(error) => Step::end(at(
@@ -748,6 +788,13 @@ impl Calls {
                     .check_account(&order.bank_name, &order.bank_account)
                     .await?,
             },
+            CLAIM => TopUpMessage::Claimed {
+                answer: self
+                    .ledger
+                    .claim(&request_id, &order.member, order.amount)
+                    .await?,
+                request_id,
+            },
             CHARGE => TopUpMessage::Charged {
                 answer: self
                     .banking
@@ -792,6 +839,7 @@ impl Transport for Calls {
         [
             CHECK_MEMBERSHIP,
             CHECK_ACCOUNT,
+            CLAIM,
             CHARGE,
             ASK_ABOUT_CHARGE,
             ROLL_BACK,
@@ -817,6 +865,15 @@ impl Transport for Calls {
             })?;
             let mut transaction = self.pool.begin().await?;
             let awaited = awaited(&mut transaction, &answered).await?;
+            if awaited && matches!(answered.reply, TopUpMessage::Claimed { answer: LedgerAnswer::Carried, .. }) {
+                let live: bool = sqlx::query_scalar(
+                    "SELECT EXISTS (SELECT 1 FROM outlast_saga s JOIN outlast_deadline d ON d.id = s.deadline_id \
+                     WHERE s.kind = $1 AND s.id = $2 AND LEAST(d.first_due_at, d.due_at) > clock_timestamp() AND d.failed_at IS NULL)"
+                ).bind(TopUp::KIND).bind(&answered.order.request_id).fetch_one(&mut *transaction).await?;
+                if !live {
+                    return Ok(());
+                }
+            }
             let delivery =
                 deliver(&mut transaction, &self.saga, message.id, &answered.reply).await?;
             transaction.commit().await?;
@@ -839,9 +896,15 @@ async fn awaited(
     transaction: &mut PgTransaction<'_>,
     answered: &Answered,
 ) -> Result<bool, BoxError> {
-    Ok(locked(transaction, &answered.order.request_id)
-        .await?
-        .is_some_and(|state| state.stage.awaits(&answered.reply)))
+    let Some(state) = locked(transaction, &answered.order.request_id).await? else {
+        return Ok(false);
+    };
+    if matches!(answered.reply, TopUpMessage::Claimed { .. })
+        && !state.order.is_the_same_order_as(&answered.order)
+    {
+        return Err("The top-up claim belongs to another order".into());
+    }
+    Ok(state.stage.awaits(&answered.reply))
 }
 
 async fn locked(

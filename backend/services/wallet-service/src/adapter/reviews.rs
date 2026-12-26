@@ -1126,7 +1126,7 @@ impl Reviews {
         };
         let ledger = match within(self.ledger.top_up(request_id)).await {
             Ok(top_up) => Some(OnTheLedgerNow {
-                owned_by_wallet_service: top_up.is_some(),
+                owned_by_wallet_service: top_up.as_ref().is_some_and(|entry| entry.keeps_money()),
                 status: top_up.as_ref().map(|top_up| top_up.status.clone()),
                 amount: top_up.as_ref().map(|top_up| top_up.amount),
             }),
@@ -1290,7 +1290,7 @@ impl Reviews {
         if within(self.ledger.top_up(request_id))
             .await
             .map_err(|failure| format!("{failure:?}"))?
-            .is_some()
+            .is_some_and(|entry| entry.keeps_money())
         {
             return Ok(Owned::KeptByTheLedger);
         }

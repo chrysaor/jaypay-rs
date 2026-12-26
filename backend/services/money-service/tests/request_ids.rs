@@ -1,7 +1,5 @@
 mod support;
 
-use std::collections::BTreeMap;
-
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use support::{
@@ -26,39 +24,6 @@ async fn used(money: &Money, request_id: &str) -> Value {
     assert_eq!(status, StatusCode::OK, "{request_id}: {body}");
     assert_eq!(body["requestId"], request_id, "{body}");
     body
-}
-
-async fn legacy_as(money: &Money, caller: Option<&str>, query: &str) -> (StatusCode, Value) {
-    let mut request = money
-        .client()
-        .get(format!("{}/ledger/legacy-top-ups{query}", money.service));
-    if let Some(caller) = caller {
-        request = request.header("x-jaypay-service", caller);
-    }
-    money.send(request).await
-}
-
-async fn every_legacy_top_up(money: &Money, size: usize) -> BTreeMap<String, Value> {
-    let mut found = BTreeMap::new();
-    let mut after: Option<String> = None;
-    loop {
-        let query = match &after {
-            Some(after) => format!("?size={size}&after={after}"),
-            None => format!("?size={size}"),
-        };
-        let (status, page) = legacy_as(money, Some(CALLER), &query).await;
-        assert_eq!(status, StatusCode::OK, "{page}");
-        let items = page["topUps"].as_array().unwrap();
-        assert!(items.len() <= size, "{page}");
-        for item in items {
-            let id = item["requestId"].as_str().unwrap().to_owned();
-            assert!(found.insert(id, item.clone()).is_none(), "{page}");
-        }
-        match page["next"].as_str() {
-            Some(next) => after = Some(next.to_owned()),
-            None => return found,
-        }
-    }
 }
 
 async fn every_old_top_up(money: &Money) -> Vec<String> {
@@ -283,12 +248,6 @@ async fn a_top_up_wallet_service_steps_on_the_ledger_is_its_own_and_one_the_saga
     assert!(body["requestedAt"].as_str().is_some(), "{body}");
     assert_eq!(problems(&body), Vec::<&str>::new(), "{body}");
 
-    let listed = every_legacy_top_up(&money, 1).await;
-    assert_eq!(
-        listed.keys().cloned().collect::<Vec<_>>(),
-        std::slice::from_ref(&recharged)
-    );
-    assert_eq!(listed[&recharged], body);
     let old = every_old_top_up(&money).await;
     assert!(old.contains(&recharged), "{old:?}");
     for wallet in [&credited, &voided, &held, &credited_from_the_hold] {
@@ -396,8 +355,6 @@ async fn an_id_of_another_change_answers_its_operation_alone_and_an_id_nobody_us
         ]),
         "{body}"
     );
-
-    assert!(every_legacy_top_up(&money, 3).await.is_empty());
 }
 
 #[tokio::test]
@@ -467,7 +424,6 @@ async fn a_top_up_from_before_the_ledger_kept_commands_is_told_by_what_is_left_o
         assert_eq!(body["changeType"], change_type, "{body}");
     }
 
-    let legacy = every_legacy_top_up(&money, 2).await;
     let mut expected = vec![
         without_saga.clone(),
         with_saga.clone(),
@@ -475,7 +431,6 @@ async fn a_top_up_from_before_the_ledger_kept_commands_is_told_by_what_is_left_o
         in_review.clone(),
     ];
     expected.sort();
-    assert_eq!(legacy.keys().cloned().collect::<Vec<_>>(), expected);
     let mut old = every_old_top_up(&money).await;
     old.retain(|id| id != &direct);
     assert_eq!(old, expected);
@@ -604,14 +559,6 @@ async fn records_that_disagree_or_are_missing_answer_neither_a_top_up_nor_none()
     let body = used(&money, &other_member).await;
     assert_eq!(body["membershipId"], other.as_str(), "{body}");
     assert_eq!(body["openedBy"], CALLER, "{body}");
-
-    let legacy = every_legacy_top_up(&money, 2).await;
-    let mut expected: Vec<String> = cases.iter().map(|(id, _, _)| (*id).clone()).collect();
-    expected.sort();
-    assert_eq!(legacy.keys().cloned().collect::<Vec<_>>(), expected);
-    for (request_id, answered, _) in &cases {
-        assert_eq!(legacy[*request_id]["use"], *answered);
-    }
 }
 
 #[tokio::test]
@@ -643,60 +590,9 @@ async fn only_wallet_service_reads_the_uses_of_request_ids_and_reading_one_write
             "{refused}"
         );
     }
-    let (status, refused) = legacy_as(&money, None, "").await;
-    assert_eq!(status, StatusCode::FORBIDDEN, "{refused}");
-    assert_eq!(refused["error"], "SERVICE_NOT_NAMED", "{refused}");
-    let (status, refused) = legacy_as(&money, Some("payment-service"), "").await;
-    assert_eq!(status, StatusCode::FORBIDDEN, "{refused}");
-    assert_eq!(
-        refused["error"], "TOP_UPS_NOT_FOR_THIS_SERVICE",
-        "{refused}"
-    );
-
     assert_eq!(used(&money, &nobody).await["use"], "NONE");
     assert_eq!(used(&money, &credited).await["use"], "WALLET_TOP_UP");
-    let (status, page) = legacy_as(&money, Some(CALLER), "").await;
-    assert_eq!(status, StatusCode::OK, "{page}");
-    assert_eq!(page, json!({"topUps": [], "next": null}));
-    for query in [
-        "?size=0",
-        "?size=1001",
-        "?size=x",
-        "?after=",
-        "?requestId=x",
-        "?membershipId=1",
-        "?after=a&after=b",
-    ] {
-        let (status, refused) = legacy_as(&money, Some(CALLER), query).await;
-        assert_eq!(status, StatusCode::BAD_REQUEST, "{query}: {refused}");
-        assert_eq!(refused["error"], "INVALID_PAGE", "{query}: {refused}");
-    }
-
     assert_eq!(rows().await, before);
-}
-
-#[tokio::test]
-async fn a_cursor_the_list_gave_is_taken_back_whatever_id_the_page_ends_on() {
-    let money = Money::start().await;
-    let member = money.member_with_balance(0).await;
-    let from_java = format!("java top-up/{}:\u{fc}", new_request_id());
-    kept_before_the_ledger_as(&money, &from_java, &member, "FAILED", false).await;
-    let before = kept_before_the_ledger(&money, &member, "FAILED", false).await;
-    let after = kept_before_the_ledger(&money, &member, "SUCCEEDED", false).await;
-
-    let listed = every_legacy_top_up(&money, 1).await;
-    let mut expected = vec![from_java.clone(), before, after];
-    expected.sort();
-    let mut found: Vec<String> = listed.keys().cloned().collect();
-    found.sort();
-    assert_eq!(found, expected);
-    assert_eq!(listed[&from_java]["use"], "UNKNOWN");
-
-    for query in ["?after=zz", "?after=abc", "?after=ff"] {
-        let (status, refused) = legacy_as(&money, Some(CALLER), query).await;
-        assert_eq!(status, StatusCode::BAD_REQUEST, "{query}: {refused}");
-        assert_eq!(refused["error"], "INVALID_PAGE", "{query}: {refused}");
-    }
 }
 
 #[tokio::test]
@@ -779,7 +675,7 @@ async fn only_the_entries_of_its_own_hold_are_compared_with_what_a_top_up_asked(
 }
 
 #[tokio::test]
-async fn an_id_only_the_journal_knows_is_unknown_and_listed() {
+async fn an_id_only_the_journal_knows_is_unknown() {
     let money = Money::start().await;
     let member = money.member_with_balance(0).await;
     let journal_only = new_request_id();
@@ -805,10 +701,6 @@ async fn an_id_only_the_journal_knows_is_unknown_and_listed() {
         assert_eq!(body["use"], "UNKNOWN", "{body}");
         assert_eq!(problems(&body), ["CHANGE_MISSING"], "{body}");
     }
-    let listed = every_legacy_top_up(&money, 1).await;
-    let mut expected = vec![journal_only, suspense_only];
-    expected.sort();
-    assert_eq!(listed.keys().cloned().collect::<Vec<_>>(), expected);
 }
 
 #[tokio::test]
@@ -876,7 +768,7 @@ async fn a_succeeded_top_up_without_its_wallet_credit_is_unknown_whatever_record
 }
 
 #[tokio::test]
-async fn a_command_in_a_scope_this_release_does_not_know_is_unknown_and_listed() {
+async fn a_command_in_a_scope_this_release_does_not_know_is_unknown() {
     let money = Money::start().await;
     let request_id = new_request_id();
     sql(
@@ -890,36 +782,6 @@ async fn a_command_in_a_scope_this_release_does_not_know_is_unknown_and_listed()
     let body = used(&money, &request_id).await;
     assert_eq!(body["use"], "UNKNOWN", "{body}");
     assert_eq!(problems(&body), ["SCOPE_UNKNOWN"], "{body}");
-    let listed = every_legacy_top_up(&money, 10).await;
-    assert!(listed.contains_key(&request_id), "{listed:?}");
-}
-
-#[tokio::test]
-async fn an_entry_the_ledger_keyed_itself_is_not_listed_and_any_other_key_is() {
-    let money = Money::start().await;
-    let member = money.member_with_balance(0).await;
-    for entry_key in [
-        format!("adjustment:{}", new_request_id()),
-        format!("opening:wallet:{}", new_request_id()),
-    ] {
-        posted_by_hand(
-            &money,
-            &entry_key,
-            &[("BANK", "", 500), ("WALLET", &member, -500)],
-        )
-        .await;
-    }
-    let from_java = format!("java top-up/{}:x", new_request_id());
-    posted_by_hand(
-        &money,
-        &from_java,
-        &[("BANK", "", 500), ("WALLET", &member, -500)],
-    )
-    .await;
-
-    let listed = every_legacy_top_up(&money, 10).await;
-    assert_eq!(listed.keys().collect::<Vec<_>>(), vec![&from_java]);
-    assert_eq!(listed[&from_java]["use"], "UNKNOWN");
 }
 
 #[tokio::test]
@@ -965,12 +827,10 @@ async fn a_command_of_another_scope_does_not_explain_away_a_top_up_only_the_jour
         .await;
     }
 
-    let listed = every_legacy_top_up(&money, 10).await;
     for request_id in [&credited, &held] {
         let body = used(&money, request_id).await;
         assert_eq!(body["use"], "UNKNOWN", "{body}");
         assert_eq!(problems(&body), ["CHANGE_MISSING"], "{body}");
-        assert!(listed.contains_key(request_id), "{listed:?}");
     }
 }
 
@@ -1023,7 +883,7 @@ async fn a_journal_whose_sums_leave_the_range_of_an_amount_contradicts_the_top_u
 }
 
 #[tokio::test]
-async fn an_id_without_a_change_is_unknown_only_where_the_list_names_it() {
+async fn a_hold_or_a_credit_without_a_bank_line_is_another_change() {
     let money = Money::start().await;
     let member = money.member_with_balance(0).await;
     let not_from_the_bank = new_request_id();
@@ -1048,10 +908,8 @@ async fn an_id_without_a_change_is_unknown_only_where_the_list_names_it() {
     )
     .await;
 
-    let listed = every_legacy_top_up(&money, 10).await;
     for request_id in [&not_from_the_bank, &named_by_a_hold] {
         let body = used(&money, request_id).await;
         assert_eq!(body["use"], "OTHER_CHANGE", "{body}");
-        assert!(!listed.contains_key(request_id), "{listed:?}");
     }
 }
