@@ -147,6 +147,45 @@ On the cluster of `make k8s-up` in a virtual machine of 6 CPUs and 16 GiB, with 
 
 The pods of the services have a limit of memory and none of CPU, so `cores` is the 6 CPUs of the node for each. No pod was killed for its memory, so `oomKilled` was never read as true from a cluster.
 
+## Payout stops and recovery, measured on 2026-12-27
+
+For [#734](https://github.com/chrysaor/jaypay-rs/issues/734), a local test stopped payouts while the reply to a bank permission request was delayed. The ledger had granted permission for one KRW 5,000 reservation. A second instance retried the request after the stop. Every run kept one reservation and sent no second permission request.
+
+This was a separate experiment on [91ddbd3c](https://github.com/chrysaor/jaypay-rs/commit/91ddbd3c) with temporary timing probes in the [payout tests](../backend/services/money-service/tests/payout_obligations/recovery_grant/dispatch.rs) and disposable PostgreSQL databases on Colima. The probe is outside the tree. `make load` does not reproduce these numbers.
+
+### Stop latency
+
+Alternate 100 runs without an extra lock holder and 100 with a transaction holding a shared lock on the control row. In the latter, wait until PostgreSQL reports a blocked request, then hold the lock for another 25 ms. Times below are milliseconds. The p99 is the value at rank 0.99 times the sample count rounded up in ascending order.
+
+| Measurement | Normal p50 | Normal p99 | Contended p50 | Contended p99 |
+| --- | ---: | ---: | ---: | ---: |
+| Control row query | 0.2995 | 1.043 | 28.979 | 30.714 |
+| Stop commit | 0.5635 | 1.142 | 0.621 | 3.060 |
+| Full stop request | 8.913 | 15.306 | 39.2405 | 50.380 |
+| Ledger permission handler | 22.509 | 34.583 | 22.8765 | 29.210 |
+| Retry by another instance | 9.554 | 16.152 | 10.146 | 13.969 |
+| Age of the reservation at inspection | 46.8705 | 65.333 | 78.592 | 103.506 |
+
+Six runs logged more than one lock measurement inside the stop window. The control row figures use 98 normal and 96 contended samples. All other rows use 100 per group.
+
+The commit timer covers the database commit only. The stop request includes the lock wait. The ledger handled the original permission request before the extra transaction blocked the stop. Its timings cannot measure the effect of contention on permission grants. The unresolved amount in each run was the single KRW 5,000 reservation.
+
+### Interruptions and restore
+
+Kill the ledger process five times at each boundary. A trigger pauses the reservation insert or a deferred trigger pauses commit. The third case delays the reply after commit. In all 15 cases the caller treated a lost reply as an instruction to inquire. The probe waited for the old database session to end before checking the reservation.
+
+| Interruption | Reservations after disconnect | Explicit recovery |
+| --- | --- | --- |
+| Before commit | 0 | Granted once |
+| During commit at the deferred trigger | 1 | Inquiry only |
+| After commit before the reply | 1 | Inquiry only |
+
+The commit outcome in the middle row is what this probe observed. Determine the outcome from the ledger after a crash. All cases ended with one bank attempt and no transfer. Recovery after a stop gave no further permission.
+
+Five logical restores of the committed ledger into a new database on the same server took 540 to 598 ms including dump and database creation. Each retained one reservation, refused a new grant and balanced every tested entry by currency. Ten races between two schedulers published one verification round each. The two calls took 44.469 to 73.383 ms together, with a median of 59.799 ms.
+
+This trial establishes no operating limit. Sustained payout load, accumulation of unresolved amounts, crashes around the other commits and reconciliation against bank evidence after a point-in-time restore remain open.
+
 ## What is open
 
 - payment-service and remittance-service reach their limit of 64 MiB and start again, at 160 payments and at 320 remittances a second. money-service that had been idle and got 320 top-ups a second at once was killed at 64 MiB in three of about ten runs, and at 256 MiB it held 19 MiB, so what filled its memory is not known, [#449](https://github.com/chrysaor/jaypay-rs/issues/449).
