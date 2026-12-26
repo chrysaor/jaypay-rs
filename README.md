@@ -16,7 +16,9 @@ This portfolio project covers wallet top-ups, payments, refunds, remittances and
 
 ## Trace a top-up
 
-Follow the same `requestId` across the workflow and the double-entry ledger.
+Follow the same `requestId` across the workflow and the double-entry ledger. The arrows below show the order of the steps. **wallet-service** coordinates the calls.
+
+![Current top-up recovery. A bank inquiry can lead to a credit, a hold for review or a rollback.](docs/images/top-up-recovery.svg)
 
 | Question | Where to look |
 | --- | --- |
@@ -38,7 +40,9 @@ One gateway serves six sites and routes requests to nine Rust services. Eight ha
 
 The [target architecture](docs/architecture/README.md#the-target-we-build-toward) puts each financial decision and its journal entry in one ledger transaction. Workflows can repeat a command with the same identity. Reports and webhooks follow committed entries, and independent checks compare them with bank statements.
 
-![Workflows submit commands to the ledger. Its outbox publishes facts to Kafka for readers and independent reconciliation.](docs/images/goal-architecture.svg)
+![Target ledger transaction, publication to Kafka and independent comparison with bank statements.](docs/images/ledger-target.svg)
+
+[Detailed target diagram with all workflows, event types and readers](docs/images/goal-architecture.svg)
 
 ## Evidence
 
