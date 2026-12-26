@@ -39,6 +39,21 @@ class CallerProblemsTest(unittest.TestCase):
     def test_an_environment_that_runs_none_of_the_listed_services_has_no_problem(self):
         self.assertEqual([], network_policy.caller_problems(self.CALLERS, set(), set()))
 
+    def test_a_workload_that_runs_as_the_account_of_a_service_calls_under_the_name_of_that_service(self):
+        jobs = deployment("money-service-jobs", {})
+        jobs["spec"]["template"]["spec"]["serviceAccountName"] = "money-service"
+        edges = {("banking-service", "http", "money-service"), ("banking-service", "http", "money-service-jobs")}
+
+        self.assertEqual({"money-service-jobs": "money-service"}, network_policy.accounts([jobs, deployment("money-service", {})]))
+        self.assertEqual([], network_policy.caller_problems(self.CALLERS, edges, {"banking-service"}, {"money-service-jobs": "money-service"}))
+        self.assertEqual(
+            ["backend/libs/common/callers.json lets money-service call banking-service, but nothing in deploy/envs makes that call"],
+            network_policy.caller_problems(self.CALLERS, set(), {"banking-service"}, {"money-service-jobs": "money-service"}))
+        self.assertEqual(
+            ["money-service-jobs calls banking-service, but backend/libs/common/callers.json lists no route of banking-service for it",
+             "backend/libs/common/callers.json lets money-service call banking-service, but nothing in deploy/envs makes that call"],
+            network_policy.caller_problems(self.CALLERS, {("banking-service", "http", "money-service-jobs")}, {"banking-service"}, {}))
+
     def test_a_service_that_checks_no_caller_is_not_compared(self):
         edges = {("keycloak", "http", "membership-service")}
 

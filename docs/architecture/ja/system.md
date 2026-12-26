@@ -37,6 +37,7 @@ flowchart LR
 - **イベント**: Kafka は起きたことを、自分のテーブルを作る読み手へ届けます。コマンドは運びません。
 - **サービスの内部**: `domain` ← `application` ← `adapter`。`domain` は他の二つを取り込まず、`application` は port を通してのみ外とつながります。
 - **すべてのサービスの上限**: 同時に 64 リクエスト、接続プール 10、ロック待ち 1 秒、文の実行 10 秒。上限を超えたリクエストには 503 と `Retry-After` で答えます。
+- **サービスのプロセス**: wallet-service、remittance-service、payment-service は元帳との照合を二つ目のプロセスで動かします。同じイメージを `jobs` コマンドで起動したもので、接続プールは 2、リクエストを受けるポートはありません。別のサービスではありません。サービスのデータベース、マイグレーション、身元を共有し、照合に関するリクエストはすべてサービスが答えます。決定 [0267](../../decisions/0267-the-checks-against-the-ledger-run-in-a-process-of-their-own.md)。
 
 ## 評価
 

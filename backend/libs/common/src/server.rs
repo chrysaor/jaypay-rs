@@ -53,14 +53,7 @@ impl App {
                 (metrics.clone(), database.clone()),
                 observe,
             ));
-        let management = Router::new()
-            .route("/health", get(health).with_state(database.clone()))
-            .route("/health/live", get(up))
-            .route("/health/ready", get(health).with_state(database))
-            .route("/metrics", get(prometheus))
-            .fallback(not_found)
-            .method_not_allowed_fallback(method_not_allowed)
-            .with_state(metrics);
+        let management = management(metrics, database);
         Self {
             service,
             management,
@@ -68,9 +61,49 @@ impl App {
     }
 }
 
+fn management(metrics: Metrics, database: Option<Database>) -> Router {
+    Router::new()
+        .route("/health", get(health).with_state(database.clone()))
+        .route("/health/live", get(up))
+        .route("/health/ready", get(health).with_state(database))
+        .route("/metrics", get(prometheus))
+        .fallback(not_found)
+        .method_not_allowed_fallback(method_not_allowed)
+        .with_state(metrics)
+}
+
 pub fn run(
     service: &'static str,
     app: impl AsyncFnOnce(Metrics) -> Result<App, Box<dyn Error>>,
+) -> ExitCode {
+    until_terminated(service, async {
+        let metrics = Metrics::default();
+        let guard = Guard::from_env(service, &metrics)?;
+        let work_at_once = config::count_or("WORK_AT_ONCE", WORK_AT_ONCE)?;
+        let app = app(metrics.clone()).await?;
+        let requests = at_most(
+            service_identity::guard(app.service, guard),
+            work_at_once,
+            &metrics,
+        );
+        serve(service, Some(requests), app.management).await
+    })
+}
+
+pub fn work(
+    service: &'static str,
+    work: impl AsyncFnOnce(Metrics) -> Result<Database, Box<dyn Error>>,
+) -> ExitCode {
+    until_terminated(service, async {
+        let metrics = Metrics::default();
+        let database = work(metrics.clone()).await?;
+        serve(service, None, management(metrics, Some(database))).await
+    })
+}
+
+fn until_terminated(
+    service: &'static str,
+    serving: impl Future<Output = Result<(), Box<dyn Error>>>,
 ) -> ExitCode {
     let telemetry = match observability::init(service) {
         Ok(telemetry) => telemetry,
@@ -89,24 +122,7 @@ pub fn run(
             return ExitCode::FAILURE;
         }
     };
-    let served = runtime.block_on(async {
-        let metrics = Metrics::default();
-        let guard = Guard::from_env(service, &metrics)?;
-        let work_at_once = config::count_or("WORK_AT_ONCE", WORK_AT_ONCE)?;
-        let app = app(metrics.clone()).await?;
-        serve(
-            service,
-            App {
-                service: at_most(
-                    service_identity::guard(app.service, guard),
-                    work_at_once,
-                    &metrics,
-                ),
-                management: app.management,
-            },
-        )
-        .await
-    });
+    let served = runtime.block_on(serving);
     drop(runtime);
     let code = match served {
         Ok(()) => ExitCode::SUCCESS,
@@ -157,30 +173,52 @@ pub fn once(
     code
 }
 
-async fn serve(service: &'static str, app: App) -> Result<(), Box<dyn Error>> {
-    let requests = TcpListener::bind(SocketAddr::from(([0, 0, 0, 0], SERVICE_PORT))).await?;
-    let management = TcpListener::bind(SocketAddr::from(([0, 0, 0, 0], MANAGEMENT_PORT))).await?;
+async fn serve(
+    service: &'static str,
+    requests: Option<Router>,
+    management: Router,
+) -> Result<(), Box<dyn Error>> {
+    let requests = match requests {
+        Some(requests) => Some((listen_on(SERVICE_PORT).await?, requests)),
+        None => None,
+    };
+    let managed = listen_on(MANAGEMENT_PORT).await?;
     let (stop, stopping) = watch::channel(false);
     tokio::spawn(async move {
         terminated().await;
         let _ = stop.send(true);
     });
     info!(
-        port = SERVICE_PORT,
+        port = requests.as_ref().map(|_| SERVICE_PORT),
         management_port = MANAGEMENT_PORT,
         "{service} started"
     );
     let until = |mut stopping: watch::Receiver<bool>| async move {
         let _ = stopping.wait_for(|stopped| *stopped).await;
     };
+    let answering = until(stopping.clone());
+    let served = async move {
+        match requests {
+            Some((listener, requests)) => {
+                axum::serve(listener, requests)
+                    .with_graceful_shutdown(answering)
+                    .await
+            }
+            None => Ok(()),
+        }
+    };
     let (served, managed) = tokio::join!(
-        axum::serve(requests, app.service).with_graceful_shutdown(until(stopping.clone())),
-        axum::serve(management, app.management).with_graceful_shutdown(until(stopping)),
+        served,
+        axum::serve(managed, management).with_graceful_shutdown(until(stopping)),
     );
     served?;
     managed?;
     info!("{service} stopped");
     Ok(())
+}
+
+async fn listen_on(port: u16) -> std::io::Result<TcpListener> {
+    TcpListener::bind(SocketAddr::from(([0, 0, 0, 0], port))).await
 }
 
 async fn terminated() {

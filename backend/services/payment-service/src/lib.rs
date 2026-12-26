@@ -589,9 +589,8 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
         instance(),
         PassTiming::default(),
     )?;
-    check_payments_against_the_ledger(
+    watch_the_check_of_the_payments(
         &workers,
-        checked.clone(),
         PassGauges::new(&metrics),
         database.pool().clone(),
         LOOK_FOR_THE_PASS_EVERY,
@@ -699,17 +698,43 @@ pub fn ledger_pass(
     ))
 }
 
-pub fn check_payments_against_the_ledger(
+pub async fn jobs(metrics: Metrics) -> Result<Database, Box<dyn Error>> {
+    let money = config::url("SERVICE_MONEY_URL")?;
+    let database = Database::from_env(&metrics).await?;
+    upgrade(&database).await?;
+    let pass = ledger_pass(
+        database.pool().clone(),
+        money,
+        &metrics,
+        instance(),
+        PassTiming::default(),
+    )?;
+    check_the_payments(
+        &Workers::new(&metrics),
+        pass,
+        database.pool().clone(),
+        LOOK_FOR_THE_PASS_EVERY,
+    );
+    Ok(database)
+}
+
+pub fn check_the_payments(
     workers: &Workers,
     pass: LedgerPass,
+    pool: sqlx::PgPool,
+    every: Duration,
+) {
+    workers.start(ledger_pass::JOB, RESTART_AFTER, move || {
+        jobs::look_every(pool.clone(), pass.clone(), every)
+    });
+}
+
+pub fn watch_the_check_of_the_payments(
+    workers: &Workers,
     gauges: PassGauges,
     pool: sqlx::PgPool,
     every: Duration,
 ) {
-    let looked = pool.clone();
-    workers.start(ledger_pass::JOB, RESTART_AFTER, move || {
-        jobs::look_every(looked.clone(), pass.clone(), every)
-    });
     workers.start(
         "watch-the-check-against-the-ledger",
         RESTART_AFTER,

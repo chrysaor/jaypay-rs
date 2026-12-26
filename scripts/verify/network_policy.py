@@ -155,10 +155,24 @@ def allowed_calls(manifests):
     return edges, problems
 
 
-def caller_problems(callers, edges, guarded):
+def accounts(manifests):
+    named = {}
+    for manifest in manifests:
+        if manifest.get("kind") in ("Deployment", "StatefulSet", "DaemonSet", "Job"):
+            pod = manifest["spec"]["template"]
+            workload, account = pod["metadata"]["labels"][NAME], pod["spec"].get("serviceAccountName")
+            if account and account != workload:
+                named[workload] = account
+    return named
+
+
+def caller_problems(callers, edges, guarded, named=None):
     source = "backend/libs/common/callers.json"
+    named = named or {}
     listed = {(callee, caller) for callee, routes in callers.items() for allowed in routes.values() for caller in allowed if callee in guarded}
     called = {(callee, caller) for callee, port, caller in edges if port == "http" and callee in guarded and caller != GATEWAY}
+    listed |= {(callee, workload) for callee, workload in called if (callee, named.get(workload)) in listed}
+    called |= {(callee, named[workload]) for callee, workload in called if workload in named}
     problems = [f"{caller} calls {callee}, but {source} lists no route of {callee} for it" for callee, caller in sorted(called - listed)]
     problems += [f"{source} lets {caller} call {callee}, but nothing in deploy/envs makes that call" for callee, caller in sorted(listed - called)]
     return problems
