@@ -209,9 +209,7 @@ impl Desk {
         held
     }
 
-    async fn alone_and_only_walked(&self) -> (String, Value) {
-        assert_eq!(self.ended().await["result"], "PASS");
-        let id = self.stack.orphan().await;
+    async fn walked_and_not_asked(&self) {
         self.stack.money.reads.by_id_fail(true);
         let silent = self.stack.timed(
             "a",
@@ -223,6 +221,12 @@ impl Desk {
         let unasked = self.stack.ended(&silent).await;
         assert_eq!(unasked["entries_not_asked"], 1, "{unasked}");
         self.stack.money.reads.by_id_fail(false);
+    }
+
+    async fn alone_and_only_walked(&self) -> (String, Value) {
+        assert_eq!(self.ended().await["result"], "PASS");
+        let id = self.stack.orphan().await;
+        self.walked_and_not_asked().await;
         (id, self.only("open").await)
     }
 }
@@ -581,6 +585,48 @@ async fn an_entry_alone_is_accepted_only_after_a_step_asked_the_ledger_for_all_i
     let joined = desk.only("open").await;
     assert_eq!(id_of(&joined), id_of(&whole));
     assert_eq!(joined["lastAction"]["ledger"], whole["ledger"]);
+}
+
+#[tokio::test]
+async fn an_entry_that_joins_an_accepted_one_opens_it_at_once_and_is_not_accepted_before_the_ledger_was_asked_again()
+ {
+    let desk = Desk::start().await;
+    let (id, _) = desk.alone_and_only_walked().await;
+    desk.ended().await;
+    let whole = desk.only("open").await;
+    desk.accepted(&whole).await;
+    assert_eq!(desk.counted().await, [0, 1]);
+
+    let sender = support::passes::member();
+    desk.stack.wallet_of(sender, 1_000_000).await;
+    desk.stack.debited(&id, sender, AMOUNT, false).await;
+    desk.walked_and_not_asked().await;
+
+    assert_eq!(desk.counted().await, [1, 0]);
+    let joined = desk.only("open").await;
+    assert_eq!(id_of(&joined), id_of(&whole));
+    assert_eq!(
+        joined["ledger"],
+        format!("entries walked {}", debit_of(&id))
+    );
+    refused(
+        desk.accept(&joined).await,
+        StatusCode::CONFLICT,
+        "FINDING_NOT_ACCEPTABLE",
+    );
+    assert_eq!(desk.taken().await, 1);
+
+    assert_eq!(desk.ended().await["result"], "MISMATCH");
+    let asked = desk.only("open").await;
+    let ledger = asked["ledger"].as_str().unwrap();
+    assert!(ledger.starts_with("entries "), "{ledger}");
+    assert!(
+        ledger.contains(&format!("DEBIT {}", debit_of(&id))),
+        "{ledger}"
+    );
+    assert!(ledger.contains("CREDIT "), "{ledger}");
+    desk.accepted(&asked).await;
+    assert_eq!(desk.counted().await, [0, 1]);
 }
 
 #[tokio::test]

@@ -23,7 +23,7 @@ use super::{
     remittance_reads::{Read, as_the_check_reads_it, own_among, read_due, read_left, read_these},
 };
 use crate::domain::ledger_check::{
-    Finding, Found, LONGEST_LEDGER_EVIDENCE, Progress, Verdict, judge,
+    Finding, Found, LONGEST_LEDGER_EVIDENCE, Progress, Verdict, WALKED, judge,
 };
 
 pub const FINDINGS: &str = "jaypay_remittance_ledger_findings";
@@ -366,10 +366,10 @@ const SEEN: &str = "INSERT INTO remittance_ledger_finding (named_id, kind, first
              + (remittance_ledger_finding.last_pass_id < EXCLUDED.last_pass_id)::int, \
          last_pass_id = EXCLUDED.last_pass_id, last_seen_at = now(), \
          remittance_service = EXCLUDED.remittance_service, \
-         ledger = CASE WHEN EXCLUDED.kind <> 'ENTRY_WITHOUT_A_REMITTANCE' THEN EXCLUDED.ledger \
-             WHEN remittance_ledger_finding.last_pass_id = EXCLUDED.last_pass_id \
+         ledger = CASE WHEN EXCLUDED.kind = 'ENTRY_WITHOUT_A_REMITTANCE' \
+                 AND starts_with(remittance_ledger_finding.ledger, $7) \
              THEN left(concat_ws('; ', remittance_ledger_finding.ledger, EXCLUDED.ledger), $6) \
-             ELSE remittance_ledger_finding.ledger END \
+             ELSE EXCLUDED.ledger END \
      RETURNING named_id, kind, (xmax = 0) AS first_seen";
 
 const CLEAR_WHAT_A_JUDGED_REMITTANCE_NO_LONGER_SHOWS: &str = "UPDATE remittance_ledger_finding SET cleared_pass_id = $1, cleared_at = now() \
@@ -497,6 +497,7 @@ impl LedgerPass {
             .bind(remittance_service)
             .bind(ledger)
             .bind(i32::try_from(LONGEST_LEDGER_EVIDENCE).unwrap_or(i32::MAX))
+            .bind(WALKED)
             .fetch_all(&mut **transaction)
             .await
     }
