@@ -3,6 +3,7 @@ import datetime
 import io
 import json
 import os
+import subprocess
 import tempfile
 import unittest
 from unittest import mock
@@ -308,6 +309,61 @@ class EvaluateTest(unittest.TestCase):
 class TrivyCommandTest(unittest.TestCase):
     def arguments(self, source, platform=None):
         return image_scan.argparse.Namespace(trivy="trivy@" + DIGEST, cache="cache", source=source, platform=platform)
+
+    def image_report(self, image, **changes):
+        return json.dumps(dict(SchemaVersion=2, ArtifactName=image, ArtifactType="container_image") | changes)
+
+    def test_malformed_reports_are_failed_scans(self):
+        image = "postgres:18"
+        clean = self.image_report(image)
+        duplicate = clean[:-1] + ', "Results": [{"Target":"os"}], "Results": []}'
+        for raw in ("{}", "[]", '{"Results":', duplicate, self.image_report(image, ArtifactType="filesystem"),
+                    self.image_report(image, Results={}), self.image_report(image, Results=[None]),
+                    self.image_report(image, Results=[{"Target": "os", "Vulnerabilities": {}}]),
+                    self.image_report(image, Results=[{"Target": "os", "Vulnerabilities": [None]}])):
+            with self.subTest(raw=raw), mock.patch("subprocess.run", return_value=subprocess.CompletedProcess([], 0, raw, "")):
+                self.assertIsNone(image_scan.trivy_report(self.arguments("remote"), image))
+
+    def test_a_failed_scan_does_not_erase_a_finding_or_stop_the_batch(self):
+        images = ["quay.io/keycloak/keycloak:26", "broken:1", "missing:1", "offline:1", "empty:1"]
+        found = self.image_report(images[0], **report(finding("CVE-2026-0001", "sqlite-libs", "HIGH", "3.50")))
+        scans = [subprocess.CompletedProcess([], 0, found, ""),
+                 subprocess.CompletedProcess([], 0, '{"Results":', ""),
+                 FileNotFoundError("private-path"),
+                 subprocess.CompletedProcess([], 1, "", "private-db-error"),
+                 subprocess.CompletedProcess([], 0, self.image_report(images[-1]), "")]
+        with tempfile.TemporaryDirectory() as folder:
+            policy, output = f"{folder}/policy.json", f"{folder}/result.json"
+            with open(policy, "w", encoding="utf-8") as handle:
+                json.dump({"exceptions": [exception(expires=TODAY.isoformat())]}, handle)
+            for days, blocked in ((0, 0), (1, 1)):
+                log = io.StringIO()
+                with (mock.patch("subprocess.run", side_effect=scans),
+                      mock.patch.object(image_scan, "today", return_value=TODAY + datetime.timedelta(days=days)),
+                      mock.patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": ""}),
+                      contextlib.redirect_stdout(log), contextlib.redirect_stderr(log),
+                      self.assertRaises(SystemExit) as stopped):
+                    image_scan.main(["scan", "--trivy", "t", "--cache", "c", "--source", "remote",
+                                     "--exceptions", policy, "--result", output, *images])
+                self.assertEqual(stopped.exception.code, 1)
+                self.assertNotIn("private-", log.getvalue())
+                with open(output, encoding="utf-8") as handle:
+                    records = json.load(handle)
+                self.assertEqual([r["image"] for r in records], images)
+                self.assertEqual([r["error"] for r in records], [False, True, True, True, False])
+                self.assertEqual([r["blocked"] for r in records], [blocked, 0, 0, 0, 0])
+
+    def test_reports_for_another_image_or_platform_and_unprintable_fields_fail(self):
+        image = "postgres:18"
+        args = self.arguments("remote", "linux/amd64")
+        for raw, accepted in (
+                (self.image_report("docker.io/library/postgres:18"), True),
+                (self.image_report("other:18"), False),
+                (self.image_report("postgres:17"), False),
+                (self.image_report(image, Metadata={"ImageConfig": {"architecture": "arm64", "os": "linux"}}), False),
+                (self.image_report(image, **report(finding("CVE-1", chr(0xD800), "HIGH", "2"))), False)):
+            with self.subTest(raw=raw), mock.patch("subprocess.run", return_value=subprocess.CompletedProcess([], 0, raw, "")):
+                self.assertEqual(image_scan.trivy_report(args, image) is not None, accepted)
 
     def test_a_registry_scan_reads_the_platform_ci_runs_and_mounts_no_docker_socket(self):
         command = image_scan.trivy_command(self.arguments("remote", "linux/amd64"), f"postgres:18@{DIGEST}")

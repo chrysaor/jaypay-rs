@@ -228,12 +228,81 @@ def trivy_command(args, image):
     return command + [image]
 
 
+def distinct_keys(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError
+    return fields
+
+
+def canonical_image(reference):
+    name, _, digest = reference.partition("@")
+    first, slash, rest = name.partition("/")
+    if not slash:
+        name = "docker.io/library/" + name
+    elif first in ("docker.io", "index.docker.io"):
+        name = "docker.io/" + (rest if "/" in rest else "library/" + rest)
+    elif "." not in first and ":" not in first and first != "localhost":
+        name = "docker.io/" + name
+    if digest:
+        return repository(name) + "@" + digest
+    return name if ":" in name.rsplit("/", 1)[-1] else name + ":latest"
+
+
+def matches_request(report, image, platform):
+    if canonical_image(report["ArtifactName"]) != canonical_image(image):
+        return False
+    if not platform:
+        return True
+    metadata = report.get("Metadata", {})
+    if not isinstance(metadata, dict):
+        return False
+    config = metadata.get("ImageConfig", {})
+    if not isinstance(config, dict):
+        return False
+    return all(config.get(key, expected) == expected
+               for key, expected in zip(("os", "architecture", "variant"), platform.split("/")))
+
+
+def valid_image_report(report):
+    if not isinstance(report, dict) or type(report.get("SchemaVersion")) is not int or report["SchemaVersion"] != 2:
+        return False
+    if report.get("ArtifactType") != "container_image" or not isinstance(report.get("ArtifactName"), str) or not report["ArtifactName"].strip():
+        return False
+    results = report.get("Results", [])
+    if not isinstance(results, list):
+        return False
+    for result in results:
+        if not isinstance(result, dict) or not isinstance(result.get("Target"), str) or not result["Target"].strip():
+            return False
+        vulnerabilities = result.get("Vulnerabilities", [])
+        if not isinstance(vulnerabilities, list):
+            return False
+        for item in vulnerabilities:
+            if not isinstance(item, dict):
+                return False
+            if any(not isinstance(item.get(key), str) or not item[key].strip() for key in ("VulnerabilityID", "PkgName", "Severity")):
+                return False
+            if item["Severity"] not in ("UNKNOWN", "LOW", "MEDIUM", "HIGH", "CRITICAL"):
+                return False
+            if any(not isinstance(item.get(key, ""), str) for key in ("InstalledVersion", "FixedVersion", "PublishedDate")):
+                return False
+            for key in ("VulnerabilityID", "PkgName", "InstalledVersion", "FixedVersion"):
+                item.get(key, "").encode("utf-8")
+            if item.get("PublishedDate"):
+                datetime.date.fromisoformat(item["PublishedDate"][:10])
+    return True
+
+
 def trivy_report(args, image):
-    result = subprocess.run(trivy_command(args, image), capture_output=True, text=True)
-    if result.returncode != 0:
-        sys.stderr.write(result.stderr)
+    try:
+        result = subprocess.run(trivy_command(args, image), capture_output=True, text=True)
+        if result.returncode != 0:
+            return None
+        report = json.loads(result.stdout, object_pairs_hook=distinct_keys)
+        return report if valid_image_report(report) and matches_request(report, image, args.platform) else None
+    except (OSError, ValueError, RecursionError):
         return None
-    return json.loads(result.stdout)
 
 
 def compose_services(docker_dir):
