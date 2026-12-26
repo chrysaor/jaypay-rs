@@ -12,6 +12,8 @@ mod inside;
 mod pairing;
 #[path = "cash_pass/payouts.rs"]
 mod payouts;
+#[path = "cash_pass/seeded.rs"]
+mod seeded;
 
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
