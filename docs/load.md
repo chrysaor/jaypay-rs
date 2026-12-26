@@ -184,7 +184,30 @@ The commit outcome in the middle row is what this probe observed. Determine the 
 
 Five logical restores of the committed ledger into a new database on the same server took 540 to 598 ms including dump and database creation. Each retained one reservation, refused a new grant and balanced every tested entry by currency. Ten races between two schedulers published one verification round each. The two calls took 44.469 to 73.383 ms together, with a median of 59.799 ms.
 
-This trial establishes no operating limit. Sustained payout load, accumulation of unresolved amounts, crashes around the other commits and reconciliation against bank evidence after a point-in-time restore remain open.
+### Unresolved payouts and pool contention
+
+A second experiment on [bc1ef5ce](https://github.com/chrysaor/jaypay-rs/commit/bc1ef5ce) used a temporary probe in the [grant tests](../backend/services/money-service/tests/payout_obligations/recovery_grant.rs). Each run used a fresh PostgreSQL container on a shared local Colima VM. For one merchant, prepare two equal batches and one spare attempt, each for KRW 10,000. Allow room for all of them in the test budgets. Grant each batch concurrently, finish the first before starting the second and leave both unresolved. Keep the spare ungranted.
+
+After both batches, check out all ten connections in the ledger pool. Either return them before timing the HTTP stop or hold them for at least the first 25 ms of the request. The stop time includes the hold and ends at the response. It does not isolate pool wait time. Measure age from the earliest reservation timestamp to the database clock at inspection after the response.
+
+Each row summarizes five runs. Times are in milliseconds. The last column is the greatest age observed in those five runs.
+
+| Unresolved count | Unresolved KRW | Pool at stop | Median stop | Maximum stop | Oldest after stop |
+| ---: | ---: | --- | ---: | ---: | ---: |
+| 4 | 40,000 | Free | 13.201 | 14.686 | 128.846 |
+| 4 | 40,000 | Held | 40.869 | 45.572 | 130.431 |
+| 16 | 160,000 | Free | 11.928 | 20.339 | 276.227 |
+| 16 | 160,000 | Held | 37.935 | 39.949 | 256.915 |
+| 32 | 320,000 | Free | 11.562 | 15.619 | 514.222 |
+| 32 | 320,000 | Held | 38.309 | 39.416 | 367.610 |
+
+Retry every attempt with the pre-stop control, first through a fresh ledger pool and then through the original pool. Across the 30 runs, all 520 grants returned inquiry only on both retries. The spare was refused twice in every run. No reservation count or sum changed. The oldest reservation reached 838.472 ms after retries. The probe used Rust functions for grants and recovery and recorded no transfers, simulated bank receipts or ledger confirmations.
+
+### Recovery checks and limits
+
+Three existing tests passed five times each on the same revision. The [lost reply test](../backend/services/money-service/tests/payout_obligations/recovery_grant/dispatch.rs) kept one reservation after a restart of the client and a stop. After the control incarnation changed, the [expired verification](../backend/services/money-service/tests/payout_obligations/verification.rs) could not resume and a [clean reconciliation](../backend/services/money-service/tests/reconciliation_runs.rs) could not lift a block even at the same revision.
+
+These trials establish no operating limit. The batches finished before the stop. Sustained load, grants racing the stop, crashes around the other commits and reconciliation against bank evidence after restoring a snapshot from before the grant remain open. Changing the control incarnation in a test does not restore that snapshot.
 
 ## What is open
 
