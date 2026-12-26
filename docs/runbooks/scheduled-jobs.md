@@ -40,6 +40,12 @@ A pause holds no payout and no top-up back and clears no finding. `WalletTopUpsN
 
 `GET /wallet/jobs/{name}/changes` lists every pause, resume and request to run, newest first, with the staff member, the reason code, the reason, the reference and the key. The rows are in `scheduled_job_change` of the database of the service and are never changed.
 
+## Where the checks run
+
+Each check runs in its service: every instance of the service looks once a minute, and the lease of a pass lets one of them go on with it. `SCHEDULED_JOBS` is `here` unless set. A value other than `here` and `apart` stops the start.
+
+The same image can run the checks apart, which no environment does yet, decision [0267](../decisions/0267-where-the-checks-run-waits-for-a-measurement.md). Started with the command `jobs`, as in `wallet-service jobs`, a service applies its migrations, starts its check and nothing else, answers `/health` and `/metrics` on port 9080 and does not listen on 8080. A service with `SCHEDULED_JOBS=apart` starts no check and still answers the routes of the job, the passes and the findings, and still serves the gauges of the check, which it reads from the database. When the service runs with `apart` and nothing runs `jobs`, no pass starts and none goes on, and the alert that the check did not run, as `WalletTopUpsNotCheckedAgainstTheLedger`, fires after its time.
+
 ## What this does not do
 
 - It does not end a pass at once. A step that already asked the ledger ends first.

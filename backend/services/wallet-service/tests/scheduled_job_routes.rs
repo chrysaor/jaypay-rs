@@ -96,6 +96,7 @@ impl Desk {
             approval: Tiers::new(100_000, 1_000_000, 10_000_000).unwrap(),
             approval_waits_at_most: Duration::from_secs(3600),
             ledger_pass: HOURLY,
+            jobs_run: jaypay_common::jobs::Placement::Here,
         };
         let mut instances = Vec::new();
         for _ in 0..2 {

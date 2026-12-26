@@ -8,13 +8,15 @@ use std::{
     time::Duration,
 };
 
-use jaypay_common::{metrics::Metrics, workers::Workers};
+use jaypay_common::{jobs::Placement, metrics::Metrics, workers::Workers};
 use payment_service::{
     adapter::{
         ledger::PAYMENTS_ASKED_AT_ONCE,
-        ledger_pass::{CHECKED, FINDINGS, OLDEST_OPEN, PassGauges, PassTiming, Phase, Stepped},
+        ledger_pass::{
+            CHECKED, FINDINGS, JOB, OLDEST_OPEN, PassGauges, PassTiming, Phase, Stepped,
+        },
     },
-    check_payments_against_the_ledger,
+    check_payments_against_the_ledger, check_the_payments,
     domain::debit_request_id,
 };
 use reqwest::StatusCode;
@@ -867,6 +869,7 @@ async fn the_workers_of_the_service_run_a_pass_and_read_its_gauges() {
     let metrics = Metrics::default();
     check_payments_against_the_ledger(
         &Workers::new(&metrics),
+        Placement::Here,
         (*stack.worker("a")).clone(),
         PassGauges::new(&metrics),
         stack.pool().clone(),
@@ -882,6 +885,50 @@ async fn the_workers_of_the_service_run_a_pass_and_read_its_gauges() {
         sleep(Duration::from_millis(50)).await;
     }
     panic!("{}", metrics.encode());
+}
+
+const WATCH: &str = "watch-the-check-against-the-ledger";
+
+fn workers_of(metrics: &Metrics) -> Vec<String> {
+    let mut workers: Vec<String> = metrics
+        .encode()
+        .lines()
+        .filter(|line| line.starts_with("jaypay_worker_panics"))
+        .filter_map(|line| line.split("worker=\"").nth(1))
+        .filter_map(|rest| rest.split('"').next())
+        .map(str::to_owned)
+        .collect();
+    workers.sort();
+    workers
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_instance_whose_jobs_run_apart_starts_no_check_and_the_jobs_start_the_check_alone() {
+    let stack = Stack::start().await;
+    let every = Duration::from_secs(60);
+    let started = |placement: Placement| {
+        let metrics = Metrics::default();
+        check_payments_against_the_ledger(
+            &Workers::new(&metrics),
+            placement,
+            (*stack.worker("a")).clone(),
+            PassGauges::new(&metrics),
+            stack.pool().clone(),
+            every,
+        );
+        workers_of(&metrics)
+    };
+    assert_eq!(started(Placement::Here), [JOB, WATCH]);
+    assert_eq!(started(Placement::Apart), [WATCH]);
+
+    let jobs = Metrics::default();
+    check_the_payments(
+        &Workers::new(&jobs),
+        (*stack.worker("a")).clone(),
+        stack.pool().clone(),
+        every,
+    );
+    assert_eq!(workers_of(&jobs), [JOB]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

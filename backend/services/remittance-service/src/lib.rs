@@ -153,7 +153,7 @@ use jaypay_common::{
     database::Database,
     flow::FlowEvents,
     http_client::{HttpClient, REQUEST_TIMEOUT, Url},
-    jobs,
+    jobs::{self, Placement},
     metrics::{Gauge, Metrics},
     server::App,
     workers::{RESTART_AFTER, Workers},
@@ -263,6 +263,7 @@ impl Neighbours {
 }
 
 pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
+    let placement = Placement::from_env()?;
     let transfer_proofs = config::switch("REMITTANCE_TRANSFER_PROOFS")?;
     let neighbours = Neighbours::from_env()?;
     let tiers = config::approval_tiers()?;
@@ -290,7 +291,12 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
     let gate = staff_gate(approving.clone(), tiers, money.clone(), &metrics)?;
     run_in_background(&remittances, &metrics, SWEEP_EVERY, RESTART_AFTER);
     let checked = ledger_pass(database.pool().clone(), money, &metrics)?;
-    check_against_the_ledger(database.pool().clone(), checked.clone(), &metrics);
+    check_against_the_ledger(
+        placement,
+        database.pool().clone(),
+        checked.clone(),
+        &metrics,
+    );
     let swept = approving.clone();
     Workers::new(&metrics).start("approvals", RESTART_AFTER, move || {
         approvals_every(swept.clone(), SWEEP_EVERY)
@@ -430,12 +436,31 @@ pub fn ledger_pass(
     ))
 }
 
-fn check_against_the_ledger(pool: PgPool, pass: LedgerPass, metrics: &Metrics) {
-    let workers = Workers::new(metrics);
-    let looked = pool.clone();
-    workers.start(ledger_pass::JOB, RESTART_AFTER, move || {
-        jobs::look_every(looked.clone(), pass.clone(), LOOK_FOR_THE_PASS_EVERY)
+pub async fn jobs(metrics: Metrics) -> Result<Database, Box<dyn Error>> {
+    let money = config::url("SERVICE_MONEY_URL")?;
+    let database = Database::from_env(&metrics).await?;
+    database.migrate(migrations()).await?;
+    let pass = ledger_pass(database.pool().clone(), money, &metrics)?;
+    check_the_remittances(database.pool().clone(), pass, &metrics);
+    Ok(database)
+}
+
+pub fn check_the_remittances(pool: PgPool, pass: LedgerPass, metrics: &Metrics) {
+    Workers::new(metrics).start(ledger_pass::JOB, RESTART_AFTER, move || {
+        jobs::look_every(pool.clone(), pass.clone(), LOOK_FOR_THE_PASS_EVERY)
     });
+}
+
+pub fn check_against_the_ledger(
+    placement: Placement,
+    pool: PgPool,
+    pass: LedgerPass,
+    metrics: &Metrics,
+) {
+    if placement.runs_here() {
+        check_the_remittances(pool.clone(), pass, metrics);
+    }
+    let workers = Workers::new(metrics);
     let checked = PassGauges::new(metrics, PassTiming::default());
     workers.start(
         "watch-the-check-against-the-ledger",

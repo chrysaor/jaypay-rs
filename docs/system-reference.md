@@ -99,10 +99,11 @@ Each service works on at most 64 requests at once, `WORK_AT_ONCE`, and answers a
 
 | Who holds connections | At rest | While a rollout runs the old and the new pod |
 | --- | --- | --- |
-| Seven services, 10 each | 70 | 140 |
+| Seven services, 10 each: banking-service, event-flow-service, membership-service, money-query-service, payment-service, remittance-service and wallet-service | 70 | 140 |
+| money-service: its pool of 10, the 3 of the reconciliation and the 1 outside the pool | 14 | 28 |
 | Keycloak, `KC_DB_POOL_MAX_SIZE` | 10 | 10 |
 | The bootstrap and the migration of money-service, one each while it runs | 2 | 2 |
-| Total | 82 | 152 |
+| Total | 96 | 180 |
 
 PostgreSQL runs with `max_connections=200` in Compose and in `local`, `dev` and `prod`, and keeps 3 of them for a superuser. `make verify` adds up the pools of an environment, each service with its replicas and the pod a rollout adds, and fails when they do not fit, `scripts/verify/database_connections.py`. An idle connection costs PostgreSQL about 1.8 MiB, so 150 open connections take about 270 MiB of the 512 MiB limit. `make smoke` fails when PostgreSQL uses more than 80% of its memory limit. PostgreSQL runs with `jit=off` everywhere, because a backend that compiled one query keeps about 20 MiB and a pool keeps that backend, see decision [0120](decisions/archive/0.17.0/0120-postgresql-runs-without-jit.md). `make verify` fails when Compose or a chart starts it without that setting. See decisions [0098](decisions/archive/0.15.0/0098-a-pool-of-ten-connections-per-service-and-a-wait-of-three-seconds.md) and, for the memory limit, [0034](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/decisions/0034-postgres-memory-limit-of-512-mib.md).
 

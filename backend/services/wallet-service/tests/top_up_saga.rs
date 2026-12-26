@@ -359,6 +359,7 @@ impl Stack {
             approval: jaypay_common::approval::Tiers::new(100_000, 1_000_000, 1_000_000).unwrap(),
             approval_waits_at_most: Duration::from_secs(3600),
             ledger_pass: wallet_service::adapter::ledger_pass::PassTiming::default(),
+            jobs_run: jaypay_common::jobs::Placement::Here,
         };
         let pool = database.pool().clone();
         let steps =

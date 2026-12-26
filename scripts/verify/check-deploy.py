@@ -31,6 +31,7 @@ UNITS = {"": 1, "b": 1, "k": 1024, "m": 1024**2, "g": 1024**3, "Ki": 1024, "Mi":
 
 
 COMPOSE_ENVS = ("local", "platform")
+JOBS_APART = os.path.join("measured", "local-jobs-apart.json")
 PLATFORMS = {"local": "platform", "dev": "platform-dev", "prod": "platform-prod"}
 RETENTION = {"local": "3d", "dev": "7d", "prod": "35d"}
 DEMO_SHOP = {"frontend-shop", "shop-server"}
@@ -837,6 +838,7 @@ def main():
     problems += [problem for path in platform_stack for problem in volumes_their_pods_cannot_write(path)]
     problems += [problem for path in platform_stack for problem in collector_start.problems([json.loads(line) for line in read(path).splitlines()])]
     problems += [problem for path in stack for problem in database_connections.problems([json.loads(line) for line in read(path).splitlines()])]
+    problems += database_connections.problems([json.loads(line) for line in read(os.path.join(rendered_dir, JOBS_APART)).splitlines()])
     problems += database_connections.compose_problems(services)
     problems += unpulled_images(root, rendered_dir)
     problems += rendered_secrets(root, rendered_dir)

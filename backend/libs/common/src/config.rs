@@ -47,12 +47,16 @@ fn parse_count_at_least(
         .ok_or_else(|| ConfigError(format!("{name} must be a whole number of at least {least}")))
 }
 
+pub(crate) fn optional(name: &str) -> Result<Option<String>, ConfigError> {
+    set(name, env::var(name))
+}
+
 pub fn switch(name: &str) -> Result<bool, ConfigError> {
-    parse_switch(name, set(name, env::var(name))?)
+    parse_switch(name, optional(name)?)
 }
 
 pub fn switch_on_unless_false(name: &str) -> Result<bool, ConfigError> {
-    parse_switch_or(name, set(name, env::var(name))?, true)
+    parse_switch_or(name, optional(name)?, true)
 }
 
 fn set(name: &str, read: Result<String, env::VarError>) -> Result<Option<String>, ConfigError> {

@@ -11,7 +11,7 @@ use jaypay_common::{
     database::Database,
     flow::FlowEvents,
     http_client::{HttpClient, REQUEST_TIMEOUT, Url},
-    jobs,
+    jobs::{self, Placement},
     metrics::Metrics,
     outlast_gauges::OutlastGauges,
     parked::{self, COUNT_EVERY, PARKED_RECORDS, PARKED_RECORDS_HELP, ParkedRecords},
@@ -62,6 +62,7 @@ pub struct Settings {
     pub approval: Tiers,
     pub approval_waits_at_most: Duration,
     pub ledger_pass: PassTiming,
+    pub jobs_run: Placement,
 }
 
 impl Settings {
@@ -74,6 +75,7 @@ impl Settings {
             timing: TopUpTiming::default(),
             deadline_attempts: DEADLINE_ATTEMPTS,
             ledger_pass: PassTiming::default(),
+            jobs_run: Placement::from_env()?,
             approval: config::approval_tiers()?,
             approval_waits_at_most: Duration::from_secs(u64::from(config::count_or(
                 "APPROVAL_WAITS_AT_MOST_SECONDS",
@@ -183,11 +185,9 @@ pub fn running(
     workers.start("approvals", RESTART_AFTER, move || {
         approvals_every(approvals.clone(), SWEEP_EVERY)
     });
-    let pass = ledger_pass(database.pool().clone(), settings, &metrics, instance())?;
-    let looked = database.pool().clone();
-    workers.start(ledger_pass::JOB, RESTART_AFTER, move || {
-        jobs::look_every(looked.clone(), pass.clone(), LOOK_FOR_THE_PASS_EVERY)
-    });
+    if settings.jobs_run.runs_here() {
+        check_the_top_ups(&metrics, database.pool().clone(), settings)?;
+    }
     let checked = PassGauges::new(&metrics, settings.timing, settings.ledger_pass);
     let watched = database.pool().clone();
     workers.start(
@@ -238,6 +238,26 @@ fn instance() -> String {
         .map(|name| name.trim().chars().take(200).collect::<String>())
         .filter(|name| !name.is_empty())
         .unwrap_or_else(|| format!("{NAME}-{}", std::process::id()))
+}
+
+pub async fn jobs(metrics: Metrics) -> Result<Database, Box<dyn Error>> {
+    let settings = Settings::from_env()?;
+    let database = Database::from_env(&metrics).await?;
+    database.migrate(migrations()).await?;
+    check_the_top_ups(&metrics, database.pool().clone(), &settings)?;
+    Ok(database)
+}
+
+pub fn check_the_top_ups(
+    metrics: &Metrics,
+    pool: PgPool,
+    settings: &Settings,
+) -> Result<(), reqwest::Error> {
+    let pass = ledger_pass(pool.clone(), settings, metrics, instance())?;
+    Workers::new(metrics).start(ledger_pass::JOB, RESTART_AFTER, move || {
+        jobs::look_every(pool.clone(), pass.clone(), LOOK_FOR_THE_PASS_EVERY)
+    });
+    Ok(())
 }
 
 pub fn ledger_pass(

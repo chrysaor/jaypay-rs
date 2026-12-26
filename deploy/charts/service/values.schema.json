@@ -26,6 +26,15 @@
     "gatewayAccount": { "type": "string", "pattern": "^(system:serviceaccount:[a-z0-9-]+:[a-z0-9-]+-)?$" },
     "serviceTokenSeconds": { "type": "integer", "minimum": 600 },
     "resources": { "type": "object" },
+    "jobs": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["apart", "replicas"],
+      "properties": {
+        "apart": { "type": "array", "items": { "type": "string", "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$" } },
+        "replicas": { "type": "integer", "minimum": 1 }
+      }
+    },
     "migration": {
       "type": "object",
       "additionalProperties": false,

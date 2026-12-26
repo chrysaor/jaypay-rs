@@ -193,7 +193,7 @@ use jaypay_common::{
     database::Database,
     flow::FlowEvents,
     http_client::{HttpClient, REQUEST_TIMEOUT, Url},
-    jobs,
+    jobs::{self, Placement},
     metrics::{Gauge, Metrics},
     server::App,
     workers::{RESTART_AFTER, Workers},
@@ -505,6 +505,7 @@ pub async fn upgrade(database: &Database) -> Result<(), Box<dyn Error>> {
 }
 
 pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
+    let placement = Placement::from_env()?;
     let neighbours = Neighbours::from_env()?;
     let tiers = config::approval_tiers()?;
     let money = neighbours.money.clone();
@@ -591,6 +592,7 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
     )?;
     check_payments_against_the_ledger(
         &workers,
+        placement,
         checked.clone(),
         PassGauges::new(&metrics),
         database.pool().clone(),
@@ -699,17 +701,48 @@ pub fn ledger_pass(
     ))
 }
 
+pub async fn jobs(metrics: Metrics) -> Result<Database, Box<dyn Error>> {
+    let money = config::url("SERVICE_MONEY_URL")?;
+    let database = Database::from_env(&metrics).await?;
+    upgrade(&database).await?;
+    let pass = ledger_pass(
+        database.pool().clone(),
+        money,
+        &metrics,
+        instance(),
+        PassTiming::default(),
+    )?;
+    check_the_payments(
+        &Workers::new(&metrics),
+        pass,
+        database.pool().clone(),
+        LOOK_FOR_THE_PASS_EVERY,
+    );
+    Ok(database)
+}
+
+pub fn check_the_payments(
+    workers: &Workers,
+    pass: LedgerPass,
+    pool: sqlx::PgPool,
+    every: Duration,
+) {
+    workers.start(ledger_pass::JOB, RESTART_AFTER, move || {
+        jobs::look_every(pool.clone(), pass.clone(), every)
+    });
+}
+
 pub fn check_payments_against_the_ledger(
     workers: &Workers,
+    placement: Placement,
     pass: LedgerPass,
     gauges: PassGauges,
     pool: sqlx::PgPool,
     every: Duration,
 ) {
-    let looked = pool.clone();
-    workers.start(ledger_pass::JOB, RESTART_AFTER, move || {
-        jobs::look_every(looked.clone(), pass.clone(), every)
-    });
+    if placement.runs_here() {
+        check_the_payments(workers, pass, pool.clone(), every);
+    }
     workers.start(
         "watch-the-check-against-the-ledger",
         RESTART_AFTER,
