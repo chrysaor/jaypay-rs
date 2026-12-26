@@ -20,6 +20,16 @@ use tokio::time::sleep;
 use tracing::{error, info, warn};
 use uuid::Uuid;
 
+macro_rules! leased {
+    () => {
+        "pass_id, phase, lease_id, steps, compare_from, compare_until, compared_to, \
+         refund_compare_from, refund_compare_until, refund_compared_to, looked_after, looked_after_payment, asks_failed, \
+         walk_from, walk_until, walk_after, entry_asked_after, ledger_incarnation, walked, walk_stopped_by, \
+         ledger_went_back, lap_id"
+    };
+}
+
+mod lap;
 mod refunds;
 mod walk;
 
@@ -28,6 +38,7 @@ use super::{
     ledger_findings::{Counted, counted},
     payment_reads::{Look, read_after, read_these},
 };
+use lap::{Lap, LapMoved, PAYOUTS_NOT_TOLD};
 use refunds::RefundsLooked;
 use walk::{Walked, log_entries};
 
@@ -61,6 +72,8 @@ pub const LOOK_FOR_THE_PASS_EVERY: Duration = Duration::from_secs(60);
 pub const PASS_LEASED_FOR: Duration = Duration::from_secs(5 * 60);
 pub const CEILING_WAITS_FOR: Duration = Duration::from_secs(6 * 60);
 pub const LEDGER_SILENT_AT_MOST: Duration = Duration::from_secs(30 * 60);
+pub const READ_AGAIN_FOR: Duration = Duration::from_secs(20 * 60);
+pub const READ_AGAIN_UNTIL_THE_PASS_IS: Duration = Duration::from_secs(55 * 60);
 pub const FINDINGS_LOGGED_AT_ONCE: usize = 20;
 pub const LONGEST_BETWEEN_TWO_RENEWALS: Duration = longest_of(&LONGEST_STEPS);
 const ASKS_FAILED_AND_THE_LEDGER_IS_SILENT: i16 = 8;
@@ -123,6 +136,8 @@ pub struct PassTiming {
     pub leased_for: Duration,
     pub ceiling_waits_for: Duration,
     pub ledger_silent_at_most: Duration,
+    pub reads_again_for: Duration,
+    pub reads_again_until_it_is: Duration,
 }
 
 impl Default for PassTiming {
@@ -132,6 +147,8 @@ impl Default for PassTiming {
             leased_for: PASS_LEASED_FOR,
             ceiling_waits_for: CEILING_WAITS_FOR,
             ledger_silent_at_most: LEDGER_SILENT_AT_MOST,
+            reads_again_for: READ_AGAIN_FOR,
+            reads_again_until_it_is: READ_AGAIN_UNTIL_THE_PASS_IS,
         }
     }
 }
@@ -222,6 +239,7 @@ pub struct Pass {
     walked: bool,
     walk_stopped_by: Option<String>,
     ledger_went_back: bool,
+    lap_id: Option<i64>,
 }
 
 impl<'r> FromRow<'r, PgRow> for Pass {
@@ -252,6 +270,7 @@ impl<'r> FromRow<'r, PgRow> for Pass {
             walked: row.try_get("walked")?,
             walk_stopped_by: row.try_get("walk_stopped_by")?,
             ledger_went_back: row.try_get("ledger_went_back")?,
+            lap_id: row.try_get("lap_id")?,
         })
     }
 }
@@ -386,6 +405,7 @@ struct Looked {
     payouts_differing: Vec<i64>,
     refunds: RefundsLooked,
     walked: Walked,
+    lap: Option<LapMoved>,
 }
 
 struct SeenByTheStep<'a> {
@@ -613,15 +633,6 @@ fn log(pass_id: i64, written: &[Written]) {
     }
 }
 
-macro_rules! leased {
-    () => {
-        "pass_id, phase, lease_id, steps, compare_from, compare_until, compared_to, \
-         refund_compare_from, refund_compare_until, refund_compared_to, looked_after, looked_after_payment, asks_failed, \
-         walk_from, walk_until, walk_after, entry_asked_after, ledger_incarnation, walked, walk_stopped_by, \
-         ledger_went_back"
-    };
-}
-
 const LEASE: &str = concat!(
     "UPDATE payment_ledger_pass SET lease_id = $1, leased_by = $2, leased_until = now() + make_interval(secs => $3) \
      WHERE ended_at IS NULL AND (leased_until IS NULL OR leased_until <= now()) RETURNING ",
@@ -839,6 +850,17 @@ impl LedgerPass {
         let Some(moved) = self.moved(&mut transaction, next, looked).await? else {
             return Ok(Stepped::Lost);
         };
+        if let Some(lap) = &looked.lap
+            && !lap
+                .write(
+                    &mut transaction,
+                    looked.counts.read,
+                    looked.refunds.counts.read,
+                )
+                .await?
+        {
+            return Ok(Stepped::Lost);
+        }
         let seen = looked.seen();
         let mut written: Vec<Written> = Vec::new();
         if !seen.payment_ids.is_empty() {
@@ -924,15 +946,19 @@ impl LedgerPass {
             Phase::LookingAgain => self.kept(pass, LEFT_BY_THE_PASS, pass.pass_id).await?,
             Phase::LookingBackAtRefunds => return self.look_back_at_refunds(pass).await,
             Phase::ComparingRefunds => return self.compare_refunds(pass).await,
+            Phase::LookingAgainAtRefunds if pass.lap_id.is_some() => {
+                return self.read_again(pass).await;
+            }
             Phase::LookingAgainAtRefunds => return self.look_again_at_refunds(pass).await,
         };
-        self.look(pass, first).await
+        self.look(pass, first, None).await
     }
 
     async fn look(
         &self,
         pass: &Pass,
         first: Vec<(i64, Option<Look>)>,
+        lap: Option<Lap>,
     ) -> Result<Stepped, sqlx::Error> {
         let Some((last, _)) = first.last() else {
             return self.next_phase(pass).await;
@@ -949,8 +975,13 @@ impl LedgerPass {
             let debits: Vec<String> = asked.iter().map(|id| debit_request_id(*id)).collect();
             (answers, payouts) = match self.ledger.records(&debits).await {
                 Ok(read) => (read.payments, read.payouts),
-                Err(why) => return self.ask_failed(pass, first, why.to_string()).await,
+                Err(why) => return self.ask_failed(pass, first, why.to_string(), lap).await,
             };
+            if let Some(lap) = lap
+                && payouts.values().any(|told| *told == PayoutTold::NotTold)
+            {
+                return self.hold_the_lap(pass, lap, PAYOUTS_NOT_TOLD).await;
+            }
             second = read_these(&self.pool, &asked).await?;
         }
         let mut looked = Looked::default();
@@ -971,12 +1002,29 @@ impl LedgerPass {
             let payout = payouts.get(&debit).unwrap_or(&PayoutTold::NotTold);
             looked.compares(id, compared(id, before, (kept, payout), second.remove(&id)));
         }
-        let next = Pass {
-            asks_failed: 0,
-            ..pass.past(last)
+        self.commit_payments(pass, (last, 0), looked, lap).await
+    }
+
+    async fn commit_payments(
+        &self,
+        pass: &Pass,
+        (last, asks_failed): (i64, i16),
+        looked: Looked,
+        lap: Option<Lap>,
+    ) -> Result<Stepped, sqlx::Error> {
+        let asks_again = |next: Pass| Pass {
+            asks_failed,
+            ..next
         };
-        self.commit(&next, &looked.counted_once_in(pass.phase))
-            .await
+        let Some(lap) = lap else {
+            let looked = looked.counted_once_in(pass.phase);
+            return self.commit(&asks_again(pass.past(last)), &looked).await;
+        };
+        let read_again = Looked {
+            lap: Some(lap.past_payment(last)),
+            ..looked
+        };
+        self.commit(&asks_again(pass.clone()), &read_again).await
     }
 
     async fn ask_failed(
@@ -984,6 +1032,7 @@ impl LedgerPass {
         pass: &Pass,
         first: Vec<(i64, Option<Look>)>,
         why: String,
+        lap: Option<Lap>,
     ) -> Result<Stepped, sqlx::Error> {
         let [(alone, look)] = &first[..] else {
             return self.ask_for_half(pass).await;
@@ -999,7 +1048,7 @@ impl LedgerPass {
             payment_service: evidence_of(look.as_ref().and_then(|look| look.as_ref().ok())),
             ledger: cut(why),
         });
-        self.commit(&pass.past(*alone), &looked.counted_once_in(pass.phase))
+        self.commit_payments(pass, (*alone, pass.asks_failed), looked, lap)
             .await
     }
 
@@ -1075,7 +1124,7 @@ impl LedgerPass {
                 refund_compared_to: pass.refund_compare_until,
                 ..pass.clone()
             },
-            Phase::LookingAgainAtRefunds => return self.end(pass, false).await,
+            Phase::LookingAgainAtRefunds => return self.begin_to_read_again(pass).await,
         };
         let next = Pass {
             looked_after: 0,
@@ -1108,6 +1157,7 @@ impl LedgerPass {
             walked_from = pass.walk_from,
             walked_until = pass.walk_until,
             walked = pass.walked,
+            lap_id = pass.lap_id,
             "A pass over the payments and the ledger ended"
         );
         Ok(Stepped::Ended(ended))

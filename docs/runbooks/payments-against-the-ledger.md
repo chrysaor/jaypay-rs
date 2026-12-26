@@ -7,7 +7,7 @@ Read it on the Payment ledger check page of the admin console, which shows the p
 - `GET /payment/ledger-findings` lists the findings the alerts count, with `state=accepted`, `not-compared`, `still-open` or `all` the others, see [the contract](../api-contract.md#get-paymentledger-findings).
 - `GET /payment/ledger-passes` lists the passes, the newest first. The names of the columns below are its fields in camel case, such as `walkStoppedBy` for `walk_stopped_by`.
 
-Do not change or delete a row of `payment_ledger_pass`, `payment_ledger_finding`, `payment_ledger_finding_action`, `payment_ledger_late_debit`, `payment_ledger_late_refund` or `payment_ledger_late_payout`. A finding is cleared only by a pass that reads the same payment or refund or asks for the same entry again and no longer finds it, up to an hour after what differed was mended. One that nothing can mend is [accepted](#accept-a-finding-nothing-can-mend).
+Do not change or delete a row of `payment_ledger_pass`, `payment_ledger_finding`, `payment_ledger_finding_action`, `payment_ledger_late_debit`, `payment_ledger_late_refund`, `payment_ledger_late_payout` or `payment_ledger_lap`. A finding is cleared only by a pass that reads the same payment or refund or asks for the same entry again and no longer finds it, up to an hour after what differed was mended. One that nothing can mend is [accepted](#accept-a-finding-nothing-can-mend).
 
 ## A payment differs
 
@@ -73,6 +73,16 @@ The status of the payment is part of what is accepted. A `LEDGER_EVIDENCE_BROKEN
 1. Ask who restored, replaced or failed over the database of money-service, or [replaced the incarnation](payout-control-incarnation.md) by hand. When nobody did, treat it as a loss of data until the reason is found.
 2. With `walked` true the pass gave up its place, walked and compared everything from the start, and is `INCOMPLETE` for that reason alone. The next one can be `PASS`. Read its findings: a payment whose debit the restore lost shows as `PAYMENT_WITHOUT_A_DEBIT`, and a refund whose entry it lost as `REFUND_WITHOUT_AN_ENTRY`.
 3. With `walked` false the walk from the first entry was refused as well, see the next section.
+
+## The old payments are read again
+
+After a pass compared what is new, it reads payments and refunds that an earlier pass compared, for at most 20 minutes and until it is 55 minutes old, in the order of their ids. One time through all of them is a lap, a row of `payment_ledger_lap`. A finding of the lap is a finding like any other, with the same kinds, alerts and steps as above, and stops nothing.
+
+1. `GET /payment/ledger-passes` shows the lap a pass read from, as the lap is now: `lapPaymentsReadTo` of `lapPaymentsUntil`, then `lapRefundsReadTo` of `lapRefundsUntil`, since `lapStartedAt`. `lapEndedAt` says that every payment and refund up to the bounds was read. A pass with a null `lapId` read no old payment.
+2. The time of a lap is `lapEndedAt` less `lapStartedAt`. A payment that agreed is read again only that much later. Nothing alerts on it. Compare `lapMovedAt` and the places of two passes to see how many payments an hour are read.
+3. `lapHeldBy` says why the lap does not move: money-service is older than 0.23.0 and tells no payout. Upgrade money-service. The new payments are compared meanwhile, without their payouts.
+4. A lap does not move either while an instance of payment-service 0.22.0 runs the passes or ends them, and while a pass spends its hour on new payments, as the first ones after an upgrade do. Nothing is skipped: the next pass of 0.23.0 goes on from the place.
+5. After [the ledger went back](#the-ledger-went-back) the pass that saw it compares every payment and refund from the first by itself and begins no lap. An open lap keeps its place and goes on with the next pass, so what it reads after the restore is compared with the restored ledger a second time, and what it read before is not read again by the lap until the next one.
 
 ## The walk of the journal stopped
 

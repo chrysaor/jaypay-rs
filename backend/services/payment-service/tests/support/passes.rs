@@ -19,6 +19,13 @@ pub const AT_ONCE: PassTiming = PassTiming {
     leased_for: Duration::from_secs(300),
     ceiling_waits_for: Duration::ZERO,
     ledger_silent_at_most: Duration::from_secs(1800),
+    reads_again_for: Duration::ZERO,
+    reads_again_until_it_is: Duration::ZERO,
+};
+pub const READS_AGAIN: PassTiming = PassTiming {
+    reads_again_for: Duration::from_secs(1200),
+    reads_again_until_it_is: Duration::from_secs(3300),
+    ..AT_ONCE
 };
 
 pub struct Stack {
@@ -100,6 +107,46 @@ impl Stack {
 
     pub fn worker(&self, instance: &str) -> LedgerPass {
         self.timed(instance, AT_ONCE)
+    }
+
+    pub fn reader(&self, instance: &str) -> LedgerPass {
+        self.timed(instance, READS_AGAIN)
+    }
+
+    pub async fn laps(&self) -> Vec<Value> {
+        sqlx::query_scalar("SELECT to_jsonb(lap) FROM payment_ledger_lap lap ORDER BY lap_id")
+            .fetch_all(self.pool())
+            .await
+            .unwrap()
+    }
+
+    pub async fn lap(&self) -> Value {
+        self.laps().await.pop().expect("no lap began")
+    }
+
+    pub async fn reads_of_the_lap(&self, worker: &LedgerPass, mut pass: Pass, reads: i64) -> Pass {
+        let read = async || {
+            let laps = self.laps().await;
+            laps.last().map_or(0, |lap| {
+                count(lap, "payments_read") + count(lap, "refunds_read")
+            })
+        };
+        let before = read().await;
+        while read().await < before + reads {
+            pass = moved(worker.step(&pass).await.unwrap());
+        }
+        pass
+    }
+
+    pub async fn time_for_the_old_is_spent(&self) {
+        let spent = sqlx::query(
+            "UPDATE payment_ledger_pass SET lap_read_since = lap_read_since - interval '20 minutes' \
+             WHERE ended_at IS NULL AND lap_id IS NOT NULL",
+        )
+        .execute(self.pool())
+        .await
+        .unwrap();
+        assert_eq!(spent.rows_affected(), 1);
     }
 
     pub async fn these(&self, status: &str, many: i32) -> Vec<i64> {
@@ -303,7 +350,8 @@ impl Stack {
                  (SELECT jsonb_agg(kept ORDER BY finding_id) FROM payment_ledger_finding kept), \
                  (SELECT jsonb_agg(late ORDER BY payment_id) FROM payment_ledger_late_debit late), \
                  (SELECT jsonb_agg(late ORDER BY refund_id, payment_id) FROM payment_ledger_late_refund late), \
-                 (SELECT jsonb_agg(late ORDER BY payment_id) FROM payment_ledger_late_payout late))",
+                 (SELECT jsonb_agg(late ORDER BY payment_id) FROM payment_ledger_late_payout late), \
+                 (SELECT jsonb_agg(lap ORDER BY lap_id) FROM payment_ledger_lap lap))",
         )
         .fetch_one(self.pool())
         .await
