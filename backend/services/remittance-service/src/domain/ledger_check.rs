@@ -5,7 +5,7 @@ use super::{MembershipId, RefundRefusal, Status, money_request_id};
 
 pub const LONGEST_REMITTANCE_EVIDENCE: usize = 2_000;
 pub const LONGEST_LEDGER_EVIDENCE: usize = 4_000;
-const WALKED: &str = "entries walked ";
+pub const WALKED: &str = "entries walked ";
 
 const CURRENCY: &str = "KRW";
 const BANK: &str = "BANK";
