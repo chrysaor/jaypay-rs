@@ -89,7 +89,7 @@ Sends money from one member's wallet to another member or to a bank account.
 | --- | --- |
 | Host port | none |
 | Memory limit | `64m`. The process held 3 MiB after the smoke test |
-| Database | PostgreSQL `remittance`, tables `remittance`, `review_action`, `approval_request` and `approval_decision` |
+| Database | PostgreSQL `remittance`, tables `remittance`, `review_action`, `approval_request`, `approval_decision` and `remittance_ledger_to_compare` |
 | Calls | `membership-service`, `banking-service`, `money-service` |
 | Called by | `gateway`, `banking-service` |
 | Kafka | Produces `jaypay.flow.events`, one record for each step of a remittance |
