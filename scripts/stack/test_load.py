@@ -112,6 +112,12 @@ class LoadTest(unittest.TestCase):
         ]
         self.assertEqual(unnamed_answers(answers), {"the top-up: 503 DATABASE_BUSY": 2, "the top-up: 504 upstream request timeout": 1, "the top-up: None": 1})
 
+    def test_the_report_names_a_step_whose_requests_the_gateway_limited_and_the_tool_sent_again(self):
+        steps = [{**step(6, 6), "throttled": 0}, {**step(10, 4.65), "throttled": 37}]
+        text = render({"run": "r1", "scenario": "top_up", "machine": "a machine", "steps": steps, "highestFollowed": 6, "money": {"ok": True, "detail": "difference 0"}})
+        self.assertIn("at 10 a second: the gateway answered 429 to 37 requests, which waited and were sent again, so the step was not sent at its rate", text)
+        self.assertNotIn("at 6 a second", text)
+
     def test_the_report_names_the_answers_of_the_requests_that_were_not_taken(self):
         report = {"run": "r1", "scenario": "top_up", "machine": "a machine", "steps": [{**step(160, 158.9, not_taken=64), "refused": {"DATABASE_BUSY": 64}, "unnamed": {"the top-up: 504": 3}}], "highestFollowed": None, "money": {"ok": True, "detail": "difference 0"}}
         text = render(report)

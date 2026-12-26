@@ -70,7 +70,7 @@ def stated(pods):
         statuses = pod.get("status", {}).get("containerStatuses", [])
         containers = pod.get("spec", {}).get("containers", [])
         found[pod["metadata"]["name"]] = {
-            "address": pod.get("status", {}).get("podIP", ""),
+            "address": pod.get("status", {}).get("podIP", "") if pod.get("status", {}).get("phase") == "Running" else "",
             "restarts": sum(status.get("restartCount", 0) for status in statuses),
             "oomKilled": any(status.get("lastState", {}).get("terminated", {}).get("reason") == "OOMKilled" for status in statuses),
             "cores": limit(containers, "cpu"),

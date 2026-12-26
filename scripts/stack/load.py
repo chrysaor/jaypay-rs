@@ -146,6 +146,8 @@ def render(report):
     for step in report["steps"]:
         for name in step["saturated"]:
             lines.append(f"at {step['rate']:g} a second: {name}")
+        if step.get("throttled", 0) > 0:
+            lines.append(f"at {step['rate']:g} a second: the gateway answered 429 to {step['throttled']} requests, which waited and were sent again, so the step was not sent at its rate")
         for name, count in sorted(step.get("refused", {}).items()):
             lines.append(f"at {step['rate']:g} a second: {count} answered {name}")
         for name, count in sorted(step.get("unnamed", {}).items()):
@@ -373,6 +375,7 @@ class Load:
         self.traffic.log(f"{rate:g} {self.args.scenario} a second for {duration:g} seconds")
         commits_before = self.commits()
         unnamed_before = len(self.traffic.answers)
+        throttled_before = self.traffic.http.throttled
         since = self.clock()
         watch = self.stack.watch()
         sent = []
@@ -409,6 +412,7 @@ class Load:
             refused = answers_not_taken(op.answer for (op, _, _), _ in answers if op is not None and op.request_id not in stored)
         result["refused"] = refused
         result["unnamed"] = unnamed_answers(self.traffic.answers[unnamed_before:])
+        result["throttled"] = self.traffic.http.throttled - throttled_before
         result["evidence"] = self.evidence(watch.containers(), window, commits_before, ended - begun)
         result["saturated"] = saturated(result["evidence"], rate)
         done = [sample["done"] for sample in samples if sample["outcome"] == "completed" and sample["done"] is not None]

@@ -116,47 +116,54 @@ class LocalClusterTest(unittest.TestCase):
 
     def test_the_summary_of_the_kubelet_gives_the_cpu_and_the_working_set_of_each_pod_of_the_namespace(self):
         found = used(json.loads(example("kubelet-stats-summary.json")), "local")
-        self.assertEqual(sorted(found), ["money-service-5b8d7c6f4-starting", "postgres-0", "wallet-service-7c9f8d6b5-x2x4q"])
-        self.assertEqual(found["wallet-service-7c9f8d6b5-x2x4q"], {"cpu": 12.3456789, "memoryBytes": 41943040})
-        self.assertEqual(found["postgres-0"], {"cpu": 150.0, "memoryBytes": 629145600})
-        self.assertEqual(found["money-service-5b8d7c6f4-starting"], {"cpu": 0.0, "memoryBytes": 0})
+        self.assertEqual(sorted(found), ["payment-service-7488d85878-8bxlf", "postgres-0", "wallet-service-869cfd4ddb-gphmg"])
+        self.assertEqual(found["wallet-service-869cfd4ddb-gphmg"], {"cpu": 0.6357767, "memoryBytes": 14065664})
+        self.assertEqual(found["postgres-0"], {"cpu": 4.4366493, "memoryBytes": 398606336})
+        self.assertEqual(used({"pods": [{"podRef": {"name": "starting", "namespace": "local"}}]}, "local"), {"starting": {"cpu": 0.0, "memoryBytes": 0}})
 
     def test_the_pods_give_their_address_their_restarts_and_their_limits(self):
         found = stated(json.loads(example("pods.json")))
-        self.assertEqual(found["wallet-service-7c9f8d6b5-x2x4q"], {"address": "10.244.0.31", "restarts": 2, "oomKilled": True, "cores": 0.5, "memoryLimit": 67108864})
-        self.assertEqual(found["payment-service-6d5c4b3a2-k8s7p"], {"address": "10.244.0.32", "restarts": 1, "oomKilled": False, "cores": 1.0, "memoryLimit": 134217728})
-        self.assertEqual(found["postgres-0"], {"address": "10.244.0.12", "restarts": 0, "oomKilled": False, "cores": None, "memoryLimit": None})
-        self.assertEqual(found["money-service-5b8d7c6f4-starting"]["address"], "")
+        self.assertEqual(found["wallet-service-869cfd4ddb-gphmg"], {"address": "10.244.0.31", "restarts": 0, "oomKilled": False, "cores": None, "memoryLimit": 67108864})
+        self.assertEqual(found["postgres-0"], {"address": "10.244.0.48", "restarts": 0, "oomKilled": False, "cores": None, "memoryLimit": 536870912})
+        found = stated(json.loads(example("pods-after-a-restart.json")))
+        self.assertEqual(found["wallet-service-869cfd4ddb-gphmg"], {"address": "10.244.0.31", "restarts": 2, "oomKilled": True, "cores": None, "memoryLimit": 67108864})
+        self.assertEqual(found["payment-service-7488d85878-8bxlf"], {"address": "10.244.0.34", "restarts": 1, "oomKilled": False, "cores": None, "memoryLimit": 67108864})
+
+    def test_a_pod_that_ended_keeps_no_address_because_the_cluster_gives_it_to_another(self):
+        self.assertEqual(stated(json.loads(example("pods.json")))["keycloak-config-db3f170a78-qjc9s"]["address"], "")
+
+    def test_a_limit_of_cpu_is_read_when_every_container_has_one(self):
+        pods = {"items": [{"metadata": {"name": "limited"}, "spec": {"containers": [{"resources": {"limits": {"cpu": "500m"}}}, {"resources": {"limits": {"cpu": "1"}}}]}, "status": {"phase": "Running"}}]}
+        self.assertEqual(stated(pods)["limited"]["cores"], 1.5)
 
     def test_the_nodes_give_the_cpus_and_the_memory_of_the_cluster(self):
-        self.assertEqual(capacity(json.loads(example("nodes.json"))), (4, 8324034560))
+        self.assertEqual(capacity(json.loads(example("nodes.json"))), (6, 16733057024))
 
     def test_a_pod_is_reported_with_its_peak_against_its_limit_and_with_what_happened_during_the_step(self):
-        after = stated(json.loads(example("pods.json")))
-        before = {name: {**pod, "restarts": 0, "oomKilled": False} for name, pod in after.items()}
-        before["wallet-service-7c9f8d6b5-x2x4q"]["restarts"] = 1
-        before["payment-service-6d5c4b3a2-k8s7p"]["restarts"] = 1
+        before = stated(json.loads(example("pods.json")))
+        after = stated(json.loads(example("pods-after-a-restart.json")))
+        before["payment-service-7488d85878-8bxlf"]["restarts"] = 1
         highest = {
-            "wallet-service-7c9f8d6b5-x2x4q": {"cpu": 48.26, "memoryBytes": 65011712},
-            "payment-service-6d5c4b3a2-k8s7p": {"cpu": 91.0, "memoryBytes": 33554432},
-            "postgres-0": {"cpu": 150.0, "memoryBytes": 629145600},
+            "wallet-service-869cfd4ddb-gphmg": {"cpu": 48.26, "memoryBytes": 65011712},
+            "payment-service-7488d85878-8bxlf": {"cpu": 91.0, "memoryBytes": 16777216},
+            "postgres-0": {"cpu": 150.0, "memoryBytes": 398606336},
         }
-        found = containers(highest, before, after, 4)
-        self.assertEqual(found["wallet-service-7c9f8d6b5-x2x4q"], {"cpu": 48.3, "cores": 0.5, "memory": 96.9, "killed": True, "memoryBytes": 65011712, "restarts": 1, "oomKilled": True})
-        self.assertEqual(found["payment-service-6d5c4b3a2-k8s7p"], {"cpu": 91.0, "cores": 1.0, "memory": 25.0, "killed": False, "memoryBytes": 33554432, "restarts": 0, "oomKilled": False})
-        self.assertEqual(found["postgres-0"], {"cpu": 150.0, "cores": 4, "memory": 0.0, "killed": False, "memoryBytes": 629145600, "restarts": 0, "oomKilled": False})
+        found = containers(highest, before, after, 6)
+        self.assertEqual(found["wallet-service-869cfd4ddb-gphmg"], {"cpu": 48.3, "cores": 6, "memory": 96.9, "killed": True, "memoryBytes": 65011712, "restarts": 2, "oomKilled": True})
+        self.assertEqual(found["payment-service-7488d85878-8bxlf"], {"cpu": 91.0, "cores": 6, "memory": 25.0, "killed": False, "memoryBytes": 16777216, "restarts": 0, "oomKilled": False})
+        self.assertEqual(found["postgres-0"], {"cpu": 150.0, "cores": 6, "memory": 74.2, "killed": False, "memoryBytes": 398606336, "restarts": 0, "oomKilled": False})
 
     def test_a_pod_that_was_killed_for_its_memory_is_named_as_one_that_stops_the_load(self):
-        after = stated(json.loads(example("pods.json")))
-        before = {name: {**pod, "restarts": 0} for name, pod in after.items()}
-        found = containers({"wallet-service-7c9f8d6b5-x2x4q": {"cpu": 10.0, "memoryBytes": 1048576}}, before, after, 4)
-        self.assertEqual(load.saturated({"containers": found}, 10), ["the memory limit of wallet-service-7c9f8d6b5-x2x4q: 1.6% of it used, and a process of it was killed or it started again"])
+        before = stated(json.loads(example("pods.json")))
+        after = stated(json.loads(example("pods-after-a-restart.json")))
+        found = containers({"wallet-service-869cfd4ddb-gphmg": {"cpu": 10.0, "memoryBytes": 1048576}}, before, after, 6)
+        self.assertEqual(load.saturated({"containers": found}, 10), ["the memory limit of wallet-service-869cfd4ddb-gphmg: 1.6% of it used, and a process of it was killed or it started again"])
 
     def test_the_connections_are_counted_for_each_address_at_each_sample(self):
         lines = [(100.0 + index, line) for index, line in enumerate(example("connections-by-address.txt").splitlines())]
-        found = connection_samples(lines, 100.0)
+        found = connection_samples([*lines[:2], (101.5, "another line"), *lines[2:]], 100.0)
         self.assertEqual([sample["at"] for sample in found], [0.0, 5.0])
-        self.assertEqual(found[0]["rows"], {"10.244.0.31": {"busy": 3, "open": 10}, "10.244.0.32": {"busy": 1, "open": 10}, "10.244.0.99": {"busy": 0, "open": 2}})
+        self.assertEqual(found[0]["rows"], {"10.244.0.31": {"busy": 0, "open": 8}, "10.244.0.34": {"busy": 0, "open": 10}, "10.244.0.48": {"busy": 0, "open": 3}, "10.244.0.51": {"busy": 0, "open": 2}})
 
     def test_the_most_connections_at_once_are_reported_for_each_pod_and_for_all(self):
         lines = [(100.0 + index, line) for index, line in enumerate(example("connections-by-address.txt").splitlines())]
@@ -164,12 +171,13 @@ class LocalClusterTest(unittest.TestCase):
         found = connections(connection_samples(lines, 100.0), names)
         self.assertEqual(found, {
             "samples": 2,
-            "busy": 7,
-            "open": 22,
+            "busy": 9,
+            "open": 23,
             "byAddress": {
-                "10.244.0.99": {"busy": 0, "open": 2},
-                "payment-service-6d5c4b3a2-k8s7p": {"busy": 1, "open": 10},
-                "wallet-service-7c9f8d6b5-x2x4q": {"busy": 7, "open": 10},
+                "10.244.0.51": {"busy": 1, "open": 2},
+                "payment-service-7488d85878-8bxlf": {"busy": 1, "open": 10},
+                "postgres-0": {"busy": 0, "open": 3},
+                "wallet-service-869cfd4ddb-gphmg": {"busy": 7, "open": 9},
             },
         })
         self.assertEqual(connections([], names), {"samples": 0, "busy": 0, "open": 0, "byAddress": {}})
@@ -180,12 +188,12 @@ class LocalClusterTest(unittest.TestCase):
         watch.sample()
         watch.addresses.lines = [(100.0 + index, line) for index, line in enumerate(example("connections-by-address.txt").splitlines())]
         self.assertIn(["get", "--raw", "/api/v1/nodes/jaypay-control-plane/proxy/stats/summary"], [command[5:] for command in kubectl.commands])
-        self.assertEqual(watch.containers()["postgres-0"], {"cpu": 150.0, "cores": 4, "memory": 0.0, "killed": False, "memoryBytes": 629145600, "restarts": 0, "oomKilled": False})
-        self.assertEqual(watch.also(100.0, 60)["connections"]["byAddress"]["wallet-service-7c9f8d6b5-x2x4q"], {"busy": 7, "open": 10})
+        self.assertEqual(watch.containers()["postgres-0"], {"cpu": 4.4, "cores": 6, "memory": 74.2, "killed": False, "memoryBytes": 398606336, "restarts": 0, "oomKilled": False})
+        self.assertEqual(watch.also(100.0, 60)["connections"]["byAddress"]["wallet-service-869cfd4ddb-gphmg"], {"busy": 7, "open": 9})
         self.assertEqual(watch.also(100.0, 60)["podSamples"], {"read": 0, "failed": 0})
         self.assertEqual((watch.machine_lines, watch.ids), ([], {}))
         self.assertEqual(watch.activity.command[5:], ["--namespace", "local", "exec", "-i", "postgres-0", "--", "psql", "-U", "jaypay", "-d", "postgres", "-tA", "-F", "\t"])
-        self.assertEqual(found.capacity(), "4 CPUs and 8324034560 bytes for the nodes of kind-jaypay")
+        self.assertEqual(found.capacity(), "6 CPUs and 16733057024 bytes for the nodes of kind-jaypay")
 
     def test_the_ledger_is_asked_with_a_token_that_no_command_and_no_answer_shows(self):
         minted = os.urandom(12).hex()

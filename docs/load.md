@@ -112,7 +112,7 @@ The stack follows 160 remittances a second. At 320, remittance-service reached 9
 
 ## On the local cluster
 
-`make load LOAD_ARGS="--stack kubernetes ..."` sends the same load to the cluster that `make k8s-up` started, and reads PostgreSQL and the pods through `kubectl`. Nothing of this section was run on a cluster yet: the parts that read the answers of the cluster are tested with the stored answers in `scripts/stack/examples/`.
+`make load LOAD_ARGS="--stack kubernetes ..."` sends the same load to the cluster that `make k8s-up` started, and reads PostgreSQL and the pods through `kubectl`. The parts that read the answers of the cluster are tested with the answers in `scripts/stack/examples/`, which a cluster gave on 2026-12-26, cut to a few pods and with their identifiers replaced by zeros. `pods-after-a-restart.json` is the same answer with the restarts written in by hand, because no pod was killed for its memory then.
 
 The tool uses the kubeconfig `build/k8s/kubeconfig` and the context `kind-jaypay` in every call, as `scripts/cluster/k8s.sh` does, and never the current context of the operator. Before anything else it reads the server of that context. It starts no load and exits with 2 when the kubeconfig has no such context or when the server is not at a loopback address of this machine.
 
@@ -130,7 +130,22 @@ The pool of a service, the outbox, the oldest transaction and the work of a serv
 
 The token is read from `kubectl create token` and sent in a header. No command line, log or report holds it.
 
-The gateway of the cluster limits the requests of one address, and every request of the tool reaches it through one port-forward, so it counts them as one address. Whether the port-forward carries the higher rates was not measured either.
+The gateway of the cluster limits the requests of one address to 300 a minute, and every request of the tool reaches it through one port-forward, so it counts them as one address. The tool waits and sends a request again that got 429, so above 5 requests a second a step is not sent at its rate. The report says so for the step: `throttled` counts the answers of 429, and the text names the step.
+
+### What a run on the cluster showed, on 2026-12-26
+
+On the cluster of `make k8s-up` in a virtual machine of 6 CPUs and 16 GiB, with one replica of each service:
+
+| Run | Result |
+| --- | --- |
+| Top-ups, payments and remittances at 2 and at 4 a second, 60 seconds each | Every step followed, p95 between 15 and 21 ms, and the ledger agreed with the wallets after each run |
+| Top-ups at 6 a second for 40 seconds | Followed, 240 requests and the sign-ins are below the 300 of a minute |
+| Top-ups at 10 a second | The gateway answered 429 after about 19 seconds, 34 times in a step of 45 seconds |
+| Top-ups at 20 a second for 40 seconds | 414 requests got 429 until the tool gave up |
+| A container of remittance-service ended during a step | The report gave `restarts` 1 for its pod and named it |
+| Requests to the ready address of Prometheus through a port-forward, a new connection for each, 15 seconds a rate | 20, 50, 100, 200 and 400 a second all answered, p99 at most 7 ms. The port-forward is not what limits a step |
+
+The pods of the services have a limit of memory and none of CPU, so `cores` is the 6 CPUs of the node for each. No pod was killed for its memory, so `oomKilled` was never read as true from a cluster.
 
 ## What is open
 

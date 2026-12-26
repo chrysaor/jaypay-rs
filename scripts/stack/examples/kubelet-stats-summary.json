@@ -1,24 +1,250 @@
 {
-  "node": {"nodeName": "jaypay-control-plane", "cpu": {"usageNanoCores": 912345678}, "memory": {"workingSetBytes": 5368709120}},
+  "node": {
+    "nodeName": "jaypay-control-plane",
+    "startTime": "2026-12-15T12:31:54Z",
+    "cpu": {
+      "time": "2026-12-26T12:38:24Z",
+      "usageNanoCores": 526236328,
+      "usageCoreNanoSeconds": 414054711000,
+      "psi": {
+        "full": {
+          "total": 8101619,
+          "avg10": 1,
+          "avg60": 1.03,
+          "avg300": 0.96
+        },
+        "some": {
+          "total": 22120154,
+          "avg10": 1.59,
+          "avg60": 1.57,
+          "avg300": 2.28
+        }
+      }
+    },
+    "memory": {
+      "time": "2026-12-26T12:38:24Z",
+      "availableBytes": 10257481728,
+      "usageBytes": 10009100288,
+      "workingSetBytes": 6475575296,
+      "rssBytes": 4521877504,
+      "pageFaults": 11753910,
+      "majorPageFaults": 6809,
+      "psi": {
+        "full": {
+          "total": 150530,
+          "avg10": 0,
+          "avg60": 0,
+          "avg300": 0
+        },
+        "some": {
+          "total": 197652,
+          "avg10": 0,
+          "avg60": 0,
+          "avg300": 0
+        }
+      }
+    }
+  },
   "pods": [
     {
-      "podRef": {"name": "wallet-service-7c9f8d6b5-x2x4q", "namespace": "local", "uid": "0d4c6f0e-1111-4222-8333-444455556666"},
-      "cpu": {"time": "2026-12-26T09:00:03Z", "usageNanoCores": 123456789, "usageCoreNanoSeconds": 9876543210},
-      "memory": {"time": "2026-12-26T09:00:03Z", "usageBytes": 52428800, "workingSetBytes": 41943040, "rssBytes": 30408704},
-      "containers": [{"name": "wallet-service", "cpu": {"usageNanoCores": 123456789}, "memory": {"workingSetBytes": 41943040}}]
+      "podRef": {
+        "name": "payment-service-7488d85878-8bxlf",
+        "namespace": "local",
+        "uid": "00000000-0000-4000-8000-000000000000"
+      },
+      "startTime": "2026-12-26T12:31:48Z",
+      "cpu": {
+        "time": "2026-12-26T12:38:29Z",
+        "usageNanoCores": 3949510,
+        "usageCoreNanoSeconds": 2886173000,
+        "psi": {
+          "full": {
+            "total": 180525,
+            "avg10": 0,
+            "avg60": 0,
+            "avg300": 0
+          },
+          "some": {
+            "total": 186419,
+            "avg10": 0,
+            "avg60": 0,
+            "avg300": 0
+          }
+        }
+      },
+      "memory": {
+        "time": "2026-12-26T12:38:29Z",
+        "availableBytes": 51908608,
+        "usageBytes": 15462400,
+        "workingSetBytes": 15200256,
+        "rssBytes": 6537216,
+        "pageFaults": 16817,
+        "majorPageFaults": 74,
+        "psi": {
+          "full": {
+            "total": 116,
+            "avg10": 0,
+            "avg60": 0,
+            "avg300": 0
+          },
+          "some": {
+            "total": 116,
+            "avg10": 0,
+            "avg60": 0,
+            "avg300": 0
+          }
+        }
+      }
     },
     {
-      "podRef": {"name": "postgres-0", "namespace": "local", "uid": "0d4c6f0e-aaaa-4bbb-8ccc-ddddeeeeffff"},
-      "cpu": {"time": "2026-12-26T09:00:03Z", "usageNanoCores": 1500000000, "usageCoreNanoSeconds": 99876543210},
-      "memory": {"time": "2026-12-26T09:00:03Z", "usageBytes": 734003200, "workingSetBytes": 629145600, "rssBytes": 314572800}
+      "podRef": {
+        "name": "wallet-service-869cfd4ddb-gphmg",
+        "namespace": "local",
+        "uid": "00000000-0000-4000-8000-000000000000"
+      },
+      "startTime": "2026-12-26T12:31:48Z",
+      "cpu": {
+        "time": "2026-12-26T12:38:22Z",
+        "usageNanoCores": 6357767,
+        "usageCoreNanoSeconds": 4199862000,
+        "psi": {
+          "full": {
+            "total": 222516,
+            "avg10": 0,
+            "avg60": 0,
+            "avg300": 0
+          },
+          "some": {
+            "total": 236410,
+            "avg10": 0,
+            "avg60": 0,
+            "avg300": 0
+          }
+        }
+      },
+      "memory": {
+        "time": "2026-12-26T12:38:22Z",
+        "availableBytes": 53043200,
+        "usageBytes": 14118912,
+        "workingSetBytes": 14065664,
+        "rssBytes": 5271552,
+        "pageFaults": 36631,
+        "majorPageFaults": 82,
+        "psi": {
+          "full": {
+            "total": 0,
+            "avg10": 0,
+            "avg60": 0,
+            "avg300": 0
+          },
+          "some": {
+            "total": 0,
+            "avg10": 0,
+            "avg60": 0,
+            "avg300": 0
+          }
+        }
+      }
     },
     {
-      "podRef": {"name": "prometheus-0", "namespace": "platform", "uid": "0d4c6f0e-9999-4888-8777-666655554444"},
-      "cpu": {"usageNanoCores": 50000000},
-      "memory": {"workingSetBytes": 209715200}
+      "podRef": {
+        "name": "prometheus-0",
+        "namespace": "platform",
+        "uid": "00000000-0000-4000-8000-000000000000"
+      },
+      "startTime": "2026-12-26T12:31:49Z",
+      "cpu": {
+        "time": "2026-12-26T12:38:19Z",
+        "usageNanoCores": 3434813,
+        "usageCoreNanoSeconds": 1339353000,
+        "psi": {
+          "full": {
+            "total": 99371,
+            "avg10": 0,
+            "avg60": 0,
+            "avg300": 0
+          },
+          "some": {
+            "total": 113359,
+            "avg10": 0,
+            "avg60": 0,
+            "avg300": 0
+          }
+        }
+      },
+      "memory": {
+        "time": "2026-12-26T12:38:19Z",
+        "availableBytes": 205291520,
+        "usageBytes": 63750144,
+        "workingSetBytes": 63143936,
+        "rssBytes": 61984768,
+        "pageFaults": 22034,
+        "majorPageFaults": 0,
+        "psi": {
+          "full": {
+            "total": 0,
+            "avg10": 0,
+            "avg60": 0,
+            "avg300": 0
+          },
+          "some": {
+            "total": 0,
+            "avg10": 0,
+            "avg60": 0,
+            "avg300": 0
+          }
+        }
+      }
     },
     {
-      "podRef": {"name": "money-service-5b8d7c6f4-starting", "namespace": "local", "uid": "0d4c6f0e-2222-4333-8444-555566667777"}
+      "podRef": {
+        "name": "postgres-0",
+        "namespace": "local",
+        "uid": "00000000-0000-4000-8000-000000000000"
+      },
+      "startTime": "2026-12-26T12:31:58Z",
+      "cpu": {
+        "time": "2026-12-26T12:38:15Z",
+        "usageNanoCores": 44366493,
+        "usageCoreNanoSeconds": 26001445000,
+        "psi": {
+          "full": {
+            "total": 523599,
+            "avg10": 0,
+            "avg60": 0.02,
+            "avg300": 0
+          },
+          "some": {
+            "total": 590585,
+            "avg10": 0,
+            "avg60": 0.02,
+            "avg300": 0
+          }
+        }
+      },
+      "memory": {
+        "time": "2026-12-26T12:38:15Z",
+        "availableBytes": 138264576,
+        "usageBytes": 527011840,
+        "workingSetBytes": 398606336,
+        "rssBytes": 264372224,
+        "pageFaults": 3370174,
+        "majorPageFaults": 10,
+        "psi": {
+          "full": {
+            "total": 3649,
+            "avg10": 0,
+            "avg60": 0,
+            "avg300": 0
+          },
+          "some": {
+            "total": 3825,
+            "avg10": 0,
+            "avg60": 0,
+            "avg300": 0
+          }
+        }
+      }
     }
   ]
 }
