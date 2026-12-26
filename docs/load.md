@@ -172,7 +172,7 @@ The commit timer covers the database commit only. The stop request includes the 
 
 ### Interruptions and restore
 
-Kill the ledger process five times at each boundary. A trigger pauses the reservation insert or a deferred trigger pauses commit. The third case delays the reply after commit. In all 15 cases the caller treated a lost reply as an instruction to inquire. The probe waited for the old database session to end before checking the reservation.
+Kill the ledger process five times at each boundary. A trigger pauses the reservation insert or a deferred trigger pauses commit. The third case delays the reply after commit. In all 15 cases the caller treated a lost reply as an instruction to inquire. In the two trigger cases the probe waited for the blocked database session to end before checking the reservation.
 
 | Interruption | Reservations after disconnect | Explicit recovery |
 | --- | --- | --- |
