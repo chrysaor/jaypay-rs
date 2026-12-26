@@ -74,7 +74,7 @@ help:
 	@echo "make k8s-gitops-check          prove that Argo CD follows a commit and reverts a manual change"
 	@echo "make k8s-policy-check          prove that NetworkPolicy lets through the allowed calls and refuses the rest"
 	@echo "make k8s-admission-check       prove that the API server warns about or refuses a pod that breaks a pod rule, as k8s-smoke does at its end"
-	@echo "make cluster-up                hand the cluster in K8S_CONTEXT to Argo CD and the environment repository, see deploy/README.md"
+	@echo "make cluster-up                hand K8S_CONTEXT to Argo CD for K8S_ENVIRONMENT (dev or prod), see deploy/README.md"
 	@echo "make cluster-down              delete what JayPay runs in the cluster in K8S_CONTEXT, its load balancers and volumes"
 	@echo "make network-policy            regenerate deploy/envs/*/network-policy/calls.yaml from the calls the workloads make"
 	@echo "make dependency-images         write the image of each dependency in compose.yaml into deploy/envs/*/dependency"

@@ -11,8 +11,8 @@ environments=$root/$state/environments
 argocd_install=build/charts/argocd/cluster.yaml
 operator_install=build/charts/external-secrets/cluster.yaml
 kyverno_install=build/charts/kyverno-cluster/kyverno.yaml
-candidates=(platform dev staging prod)
-envs=()
+app_env=${K8S_ENVIRONMENT:-}
+envs=(platform "$app_env")
 helm_image=$(sed -n 's/^HELM_IMAGE=//p' scripts/verify/verify.sh)
 
 log() { echo "cluster: $*"; }
@@ -35,6 +35,10 @@ require_context() {
 
 require_inputs() {
   require_context
+  case "$app_env" in
+    dev|prod) ;;
+    *) fail "set K8S_ENVIRONMENT to dev or prod for this cluster" ;;
+  esac
   [ -n "${K8S_ENV_REPO:-}" ] && [ -n "${K8S_ENV_REPO_KEY:-}" ] ||
     fail "set K8S_ENV_REPO, the environment repository, and K8S_ENV_REPO_KEY, the path of its read-only deploy key"
   [ -f "$K8S_ENV_REPO_KEY" ] && [ -r "$K8S_ENV_REPO_KEY" ] || fail "K8S_ENV_REPO_KEY is $K8S_ENV_REPO_KEY, which is no readable file"
@@ -61,27 +65,38 @@ require_secrets() {
 read_repository() {
   local env clone branch
   mkdir -p "$environments"
-  for env in "${candidates[@]}"; do
+  for env in "${envs[@]}"; do
     clone=$environments/$env
     branch=$(env_setting "$env" environmentRevision)
     rm -rf "$clone"
     environment_git clone --quiet --depth 1 --branch "$branch" "$K8S_ENV_REPO" "$clone" ||
       fail "could not clone $branch of $K8S_ENV_REPO with the key in K8S_ENV_REPO_KEY"
-    holds_values "$clone/$env" || continue
+    holds_values "$clone/$env" || fail "$K8S_ENV_REPO holds no values for $env"
+    if [ "$env" = platform ] && grep -rq scrapeNamespaces "$clone/platform"; then
+      fail "remove scrapeNamespaces from the platform values and pin charts that use the cluster environment"
+    fi
     require_released_environment "$clone" "$env" "$(env_setting "$env" chartRepoURL)"
-    envs+=("$env")
+    if [ "$env" = platform ]; then
+      git show "$(chart_revision platform):deploy/charts/dependency/values.schema.json" |
+        python3 -c 'import json, sys
+schema = json.load(sys.stdin)["properties"]
+sys.exit(sys.argv[1] not in schema.get("clusterEnvironment", {}).get("enum", []))' "$app_env" ||
+        fail "fetch the pinned platform chart and verify it supports clusterEnvironment for $app_env"
+    fi
     log "$env reads $K8S_ENV_REPO at $(git -C "$clone" rev-parse --short=12 HEAD) and the charts at $(chart_revision "$env" | cut -c1-12)"
   done
-  [ ${#envs[@]} -gt 0 ] || fail "$K8S_ENV_REPO holds values for none of ${candidates[*]}"
 }
 
 render_application_sets() {
   local env
+  local -a options
   for env in "${envs[@]}"; do
+    options=()
+    if [ "$env" = platform ]; then options=(--set-string "clusterEnvironment=$app_env"); fi
     docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$root:/repo" -w /repo "$helm_image" \
       template gitops deploy/charts/gitops --namespace "$(env_namespace "$env")" -f "$(gitops_values "$env")" \
       --set-string "environment=$env" --set-string "namespace=$(env_namespace "$env")" \
-      --set-string "environmentRepoURL=$K8S_ENV_REPO" --set "pollSeconds=$poll_seconds" >"$state/$env.yaml"
+      --set-string "environmentRepoURL=$K8S_ENV_REPO" --set "pollSeconds=$poll_seconds" ${options[@]+"${options[@]}"} >"$state/$env.yaml"
   done
 }
 
@@ -90,14 +105,14 @@ default_storage_class() {
     --output 'jsonpath={range .items[?(@.metadata.annotations.storageclass\.kubernetes\.io/is-default-class=="true")]}{.metadata.name}{"\n"}{end}'
 }
 
-storage_class() {
+check_storage_class() {
   local found
+  needs_ebs=false
   found=$(default_storage_class)
   if [ -n "$found" ]; then
     log "the default storage class is $(tr '\n' ' ' <<<"$found")"
   elif cluster get csidriver ebs.csi.aws.com >/dev/null 2>&1; then
-    cluster apply --server-side --filename deploy/cluster/ebs-storage-class.yaml >/dev/null
-    log "created the default storage class gp3 for ebs.csi.aws.com"
+    needs_ebs=true
   else
     fail "the cluster has no default storage class and no driver ebs.csi.aws.com, create a default storage class before the charts ask for a volume"
   fi
@@ -107,8 +122,12 @@ namespaces_and_secrets() {
   local env namespace
   for env in "${envs[@]}"; do
     namespace=$(env_namespace "$env")
-    cluster create namespace "$namespace" --dry-run=client --output yaml | cluster apply --server-side --filename - >/dev/null
-    if [ "$env" = platform ]; then checks_provenance "$namespace" warn; else checks_provenance "$namespace" deny; fi
+    if [ "$env" = platform ]; then
+      checks_provenance "$namespace" warn
+    else
+      cluster create namespace "$namespace" --dry-run=client --output yaml | cluster apply --server-side --filename - >/dev/null
+      checks_provenance "$namespace" deny
+    fi
     stores_secrets "$env" && continue
     cluster --namespace "$namespace" create secret generic jaypay --from-env-file="$K8S_SECRETS" --dry-run=client --output yaml |
       cluster --namespace "$namespace" apply --server-side --filename - >/dev/null
@@ -157,9 +176,16 @@ hand_over() {
   read_repository
   require_secrets
   cluster get namespace kube-system >/dev/null || fail "the context $context reaches no cluster"
+  check_environment
   render_application_sets
+  render_gateway
+  check_storage_class
+  bind_platform
   python3 scripts/cluster/enforcement.py "$root" "$context"
-  storage_class
+  if [ "$needs_ebs" = true ]; then
+    cluster apply --server-side --filename deploy/cluster/ebs-storage-class.yaml >/dev/null
+    log "created the default storage class gp3 for ebs.csi.aws.com"
+  fi
   log "installing Kyverno"
   with_retries install_kyverno
   wait_for_kyverno
@@ -226,6 +252,14 @@ down() {
   cluster delete namespace argocd --ignore-not-found --wait >/dev/null
   log "$context runs nothing of JayPay and holds no load balancer and no volume. It is safe to destroy"
 }
+
+case "${1:-}" in
+  up|hand-over|down)
+    mkdir -p "$state"
+    exec 9>"$state/handover.lock"
+    python3 -c 'import fcntl; fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)' || fail "cannot lock the cluster working directory"
+    ;;
+esac
 
 case "${1:-}" in
   up) up ;;

@@ -1,3 +1,4 @@
+import fcntl
 import os
 import pathlib
 import shutil
@@ -8,7 +9,6 @@ import unittest
 import uuid
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-CHART_REVISION = "5d04166" + "0" * 33
 PLANTED_KEY = uuid.uuid4().hex
 PLANTED_VALUE = uuid.uuid4().hex
 DIGEST = "sha256:" + "4" * 64
@@ -17,6 +17,13 @@ CONTEXT = "a-cluster-that-exists"
 KUBECTL = """#!/usr/bin/env bash
 echo "kubectl $*" >>"$FAKE_STATE/calls"
 case "$*" in
+  *"get namespace platform "*) echo "$FAKE_PLATFORM" ;;
+  *"get namespace "*) echo "$FAKE_OTHER" ;;
+  *"get pvc "*) echo "$FAKE_PVC"; exit "${FAKE_PVC_STATUS:-0}" ;;
+  *"get crd "*) echo "$FAKE_CRD" ;;
+  *"get applications.argoproj.io "*) echo "$FAKE_APP" ;;
+  *"get applicationsets.argoproj.io "*) echo "$FAKE_SET" ;;
+  *"create --filename -"*) cat >"$FAKE_STATE/binding"; exit "${FAKE_RACE:-0}" ;;
   *"get storageclass"*) cat "$FAKE_STATE/storage-classes" 2>/dev/null ;;
   *"get csidriver"*) [ -e "$FAKE_STATE/ebs" ] ;;
   *"get applicationsets"*) cat "$FAKE_STATE/applicationsets" 2>/dev/null ;;
@@ -24,7 +31,7 @@ case "$*" in
   *"get services"*|*"get persistentvolumes"*) ;;
   *"get pods --all-namespaces"*) echo '{"items": []}' ;;
   *"create secret"*|*"create namespace"*) echo "kind: Made" ;;
-  *"label --local"*) cat ;;
+  *"label --local"*) cat; echo "$*" ;;
   *"exec caller"*) [ ! -e "$FAKE_STATE/refused" ] || [ -e "$FAKE_STATE/unenforced" ] ;;
   *"jsonpath={.status.podIP}"*) echo 10.0.0.7 ;;
   *"delete namespace jaypay-policy-enforcement"*) rm -f "$FAKE_STATE/refused" ;;
@@ -64,6 +71,8 @@ class AClusterThatExists(unittest.TestCase):
             rendered = self.root / "build/charts" / name
             rendered.parent.mkdir(parents=True, exist_ok=True)
             rendered.write_text("kind: Installed\n")
+        self.gateway = self.root / "build/charts/envoy-gateway/local.yaml"
+        self.gateway.write_text("    gateway.envoyproxy.io/owning-gateway-namespace: local\n")
         for name, script in (("kubectl", KUBECTL), ("docker", DOCKER), ("kind", REFUSED)):
             fake = self.work / name
             fake.write_text(script)
@@ -76,9 +85,16 @@ class AClusterThatExists(unittest.TestCase):
         self.environments = self.work / "environments"
         self.environments.mkdir()
         git(self.environments, "init", "--quiet", "--initial-branch", "main")
-        self.write("platform/charts.yaml", f"chartRevision: {CHART_REVISION}\n")
+        git(self.root, "init", "--quiet", "--initial-branch", "main")
+        schema = "deploy/charts/dependency/values.schema.json"
+        (self.root / schema).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(ROOT / schema, self.root / schema)
+        git(self.root, "add", schema)
+        git(self.root, "commit", "--quiet", "-m", "cluster-specific chart")
+        self.revision = git(self.root, "rev-parse", "HEAD")
+        self.write("platform/charts.yaml", f"chartRevision: {self.revision}\n")
         self.write("platform/dependency/grafana.yaml", "replicas: 1\n")
-        self.write("dev/charts.yaml", f"chartRevision: {CHART_REVISION}\n")
+        self.write("dev/charts.yaml", f"chartRevision: {self.revision}\n")
         self.write("dev/service.yaml", f"image:\n  tag: 0.13.0-rc.5d04166\n  digests:\n    first-service: {DIGEST}\n")
         self.write("dev/service/first-service.yaml", "replicas: 1\n")
         self.synced()
@@ -93,7 +109,7 @@ class AClusterThatExists(unittest.TestCase):
     def synced(self, state="Synced Healthy", more=()):
         head = git(self.environments, "rev-parse", "HEAD")
         (self.work / "applications").write_text("".join(
-            f"{name} {CHART_REVISION} {head} {state}\n" for name in ("platform-grafana", "dev-first-service", *more)))
+            f"{name} {self.revision} {head} {state}\n" for name in ("platform-grafana", "dev-first-service", *more)))
 
     def stored_secrets(self, *envs):
         for env in envs:
@@ -111,7 +127,7 @@ class AClusterThatExists(unittest.TestCase):
         return result, calls.read_text() if calls.exists() else ""
 
     def handed_over(self, **variables):
-        given = dict(K8S_CONTEXT=CONTEXT, K8S_ENV_REPO=f"file://{self.environments}", K8S_ENV_REPO_KEY=str(self.key),
+        given = dict(K8S_CONTEXT=CONTEXT, K8S_ENVIRONMENT="dev", K8S_ENV_REPO=f"file://{self.environments}", K8S_ENV_REPO_KEY=str(self.key),
                      K8S_SECRETS=str(self.secrets))
         given.update(variables)
         return self.run_command(**{key: value for key, value in given.items() if value is not None})
@@ -202,30 +218,94 @@ class AClusterThatExists(unittest.TestCase):
             self.assertIn(f"--namespace {env} create secret generic jaypay --from-env-file={self.secrets}", calls)
             self.assertIn(f"-f deploy/envs/{env}/gitops.yaml", calls)
             self.assertIn(f"apply --server-side --filename build/cluster/{env}.yaml", calls)
-        self.assertNotIn("prod", calls)
+        self.assertNotIn("create namespace prod ", calls)
         renders = [line for line in calls.splitlines() if " template gitops " in line]
         self.assertEqual(len(renders), 2, calls)
         self.assertIn(f"environmentRepoURL=file://{self.environments}", renders[0])
         self.assertIn("pollSeconds=180", renders[0])
 
-    def test_staging_of_the_repository_is_handed_over_though_this_repository_holds_no_values_of_it(self):
-        self.assertFalse((ROOT / "deploy/envs/staging").exists())
-        self.write("staging/charts.yaml", f"chartRevision: {CHART_REVISION}\n")
-        self.write("staging/service.yaml", f"image:\n  tag: 0.13.0-rc.5d04166\n  digests:\n    first-service: {DIGEST}\n")
+    def test_an_explicit_dev_or_prod_cluster_is_required_before_any_calls(self):
+        for name in (None, "local", "platform", "staging", "DEV", "dev prod"):
+            with self.subTest(environment=name):
+                result, calls = self.handed_over(K8S_ENVIRONMENT=name)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("K8S_ENVIRONMENT", result.stderr)
+                self.assertEqual(calls, "")
+
+    def test_only_the_selected_environment_reaches_argo_even_when_others_are_populated(self):
         self.write("staging/service/first-service.yaml", "replicas: 1\n")
-        self.synced(more=["staging-first-service"])
-
-        result, calls = self.handed_over()
-
+        self.write("prod/charts.yaml", f"chartRevision: {self.revision}\n")
+        self.write("prod/service.yaml", (self.environments / "dev/service.yaml").read_text())
+        self.write("prod/service/first-service.yaml", "replicas: 1\n")
+        self.synced()
+        listing = self.work / "applications"
+        listing.write_text(listing.read_text().replace("dev-first-service", "prod-first-service"))
+        result, calls = self.handed_over(K8S_ENVIRONMENT="prod")
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("create namespace staging ", calls)
-        self.assertIn(f"--namespace staging create secret generic jaypay --from-env-file={self.secrets}", calls)
-        self.assertIn("apply --server-side --filename build/cluster/staging.yaml", calls)
-        render = [line for line in calls.splitlines() if " template gitops " in line and "environment=staging" in line]
-        self.assertEqual(len(render), 1, calls)
-        self.assertIn("--namespace staging ", render[0])
-        self.assertIn("namespace=staging", render[0])
-        self.assertIn("3 of 3 applications of platform dev staging", result.stdout)
+        self.assertIn("get namespace local dev staging ", calls)
+        self.assertNotIn("create namespace dev ", calls)
+        self.assertNotIn("create namespace staging ", calls)
+        self.assertIn("create namespace prod ", calls)
+        self.assertIn("2 of 2 applications of platform prod ", result.stdout)
+        self.assertIn("--set-string clusterEnvironment=prod", calls)
+        self.assertIn("jaypay.io/environment=prod", (self.work / "binding").read_text())
+        self.assertIn("owning-gateway-namespace: prod", (self.root / "build/cluster/gateway-prod.yaml").read_text())
+
+    def test_a_missing_selected_environment_cannot_be_replaced_by_another(self):
+        result, calls = self.handed_over(K8S_ENVIRONMENT="prod")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("prod", result.stderr)
+        self.assertEqual(calls, "")
+
+    def test_the_previous_shared_platform_values_cannot_bootstrap_a_cluster(self):
+        self.write("platform/dependency/prometheus.yaml", "scrapeNamespaces: [dev, staging, prod]\n")
+        result, calls = self.handed_over(K8S_TIMEOUT="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("scrapeNamespaces", result.stderr)
+        self.assertEqual(calls, "")
+
+    def test_foreign_or_unidentified_state_and_unreadable_claims_stop_before_writes(self):
+        for values in (dict(FAKE_PVC="data-prometheus-0 <none>"), dict(FAKE_PVC="data-grafana-0 prod"),
+                       dict(FAKE_PVC_STATUS="1"), dict(FAKE_PLATFORM="platform <none>"),
+                       dict(FAKE_PLATFORM="platform prod"), dict(FAKE_OTHER="namespace/local"),
+                       dict(FAKE_CRD="found", FAKE_APP="other prod"), dict(FAKE_CRD="found", FAKE_SET="prod")):
+            with self.subTest(state=values):
+                result, calls = self.handed_over(**values)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertNotIn("apply", calls)
+                self.assertNotIn("create", calls)
+                self.assertNotIn("delete", calls)
+
+    def test_a_repeated_hand_over_keeps_the_environment_and_the_existing_claim(self):
+        result, calls = self.handed_over(FAKE_PVC="data-prometheus-0 dev", FAKE_PLATFORM="platform dev")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("create namespace platform", calls)
+        self.assertIn("--set-string clusterEnvironment=dev", calls)
+
+    def test_a_second_handover_cannot_overwrite_the_first_rendered_platform(self):
+        state = self.root / "build/cluster"
+        state.mkdir(parents=True)
+        with (state / "handover.lock").open("w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            result, calls = self.handed_over()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("cannot lock", result.stderr)
+        self.assertEqual(calls, "")
+
+    def test_a_lost_race_to_create_platform_never_relabels_the_namespace(self):
+        result, calls = self.handed_over(FAKE_RACE="1")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("create --filename -", calls)
+        self.assertNotIn("label namespace platform", calls)
+        self.assertNotIn("apply", calls)
+
+    def test_an_unscoped_gateway_blocks_handover(self):
+        self.gateway.write_text("kind: Service\n")
+        result, calls = self.handed_over()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("gateway-metrics", result.stderr)
+        self.assertNotIn("apply", calls)
+        self.assertNotIn("create", calls)
 
     def test_an_environment_whose_directory_holds_no_values_is_skipped(self):
         self.write("prod/README.md", "nothing runs here yet\n")
@@ -235,8 +315,8 @@ class AClusterThatExists(unittest.TestCase):
         result, calls = self.handed_over()
 
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertNotIn("prod", calls)
-        self.assertNotIn("staging", calls)
+        self.assertNotIn("create namespace prod ", calls)
+        self.assertNotIn("create namespace staging ", calls)
         self.assertIn("2 of 2 applications of platform dev ", result.stdout)
 
     def test_argo_cd_and_envoy_gateway_are_installed_before_the_application_sets(self):
@@ -244,7 +324,7 @@ class AClusterThatExists(unittest.TestCase):
 
         self.assertEqual(result.returncode, 0, result.stderr)
         argocd = calls.index("--filename build/charts/argocd/cluster.yaml")
-        gateway = calls.index("--filename build/charts/envoy-gateway/local.yaml")
+        gateway = calls.index("--filename build/cluster/gateway-dev.yaml")
         first_set = calls.index("--filename build/cluster/platform.yaml")
         self.assertLess(argocd, first_set)
         self.assertLess(gateway, first_set)
@@ -314,6 +394,19 @@ class AClusterThatExists(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("default storage class", result.stderr)
         self.assertNotIn("create namespace", calls)
+
+    def test_an_old_platform_chart_fails_before_namespace_creation(self):
+        schema = "deploy/charts/dependency/values.schema.json"
+        (self.root / schema).write_text('{"properties":{"scrapeNamespaces":{"type":"array"}}}')
+        git(self.root, "commit", "-am", "old platform")
+        self.write("platform/charts.yaml", f"chartRevision: {git(self.root, 'rev-parse', 'HEAD')}\n")
+        self.synced()
+        status = self.work / "applications"
+        status.write_text(status.read_text().replace(self.revision, git(self.root, "rev-parse", "HEAD"), 1))
+        result, calls = self.handed_over()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("clusterEnvironment", result.stderr)
+        self.assertNotIn("kubectl", calls)
 
     def test_an_environment_without_a_pinned_chart_revision_is_refused_before_the_cluster_changes(self):
         self.write("dev/charts.yaml", "chartRevision: main\n")

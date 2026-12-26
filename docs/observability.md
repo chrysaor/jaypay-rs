@@ -17,7 +17,7 @@ The receiver `file_log` reads the services that `infra/docker/service-images.yam
 
 | | Compose | Cluster |
 | --- | --- | --- |
-| Files | every `/var/lib/docker/containers/*/*-json.log`, mounted read-only | `/var/log/pods/*/<service>/*.log` of each service, rendered from `service-images.yaml` |
+| Files | every `/var/lib/docker/containers/*/*-json.log`, mounted read-only | `/var/log/pods/<environment>_*/<service>/*.log` of each service, rendered from `service-images.yaml` |
 | Which lines are kept | lines whose container has the label `jaypay.logs=stdout`, which `backend/Dockerfile` sets on every Rust image and the `labels` option of the `json-file` driver writes into each line | every line of the files above |
 | `service.name` | the label `com.docker.compose.service` | the container name |
 | `deployment.environment.name` | `compose` | the namespace |
@@ -31,7 +31,7 @@ The receiver `file_log/components` collects the logs of everything else the stac
 
 | | Compose | Cluster |
 | --- | --- | --- |
-| Which containers | those with the label `jaypay.logs=component`, which `compose.yaml` sets on every container but the Collector and the services | every container on the node but the services, the Collector and what `skippedLogs` of `deploy/envs/platform/dependency/otel-collector.yaml` names as `<namespace>/<container>`: Argo CD, the Envoy Gateway controller, `kube-system` and the storage provisioner. `kubectl logs` reads those |
+| Which containers | those with the label `jaypay.logs=component`, which `compose.yaml` sets on every container but the Collector and the services | components in the selected workload namespace, `platform` and `envoy-gateway-system`, excluding service logs, the Collector and the containers in `skippedLogs` |
 | `service.name` | the label `com.docker.compose.service` | the container name, so an init container has its own name |
 | `deployment.environment.name` | `compose` | the namespace, such as `platform` or `local`, and `envoy-gateway-system` for the proxies of the gateway |
 

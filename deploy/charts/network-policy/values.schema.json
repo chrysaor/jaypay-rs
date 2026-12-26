@@ -9,6 +9,7 @@
     "port": { "type": ["string", "integer"] }
   },
   "properties": {
+    "clusterEnvironment": { "enum": ["local", "dev", "prod"] },
     "gatewayProxy": {
       "type": "object",
       "additionalProperties": false,

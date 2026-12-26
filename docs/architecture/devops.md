@@ -28,7 +28,7 @@ Current.
 - **Branches**: `main` is the one long-lived branch and takes every change through a pull request. A release branch is cut from it, takes only backports and is not merged back. A tag waits for the word of the owner. [Release Flow](../runbooks/release-flow.md) has the steps.
 - **Deployment**: Argo CD reads the environment repository and syncs by itself, prunes and heals. A deployment is a pull request there that pins the chart version and the digest of every workload. `make deploy-dev` writes it from a candidate, and `make promote-prod` copies what `dev` runs once that version is released.
 - **Taking a release back**: a revert of that pull request. The schema is never reverted, which is why the previous release must run on it.
-- **Environments**: The [local kind cluster](../../deploy/README.md#local-cluster) runs `platform` with the working tree in `local` or with the environment repository in `dev`. AWS also uses the `dev` configuration. Kind excludes `staging` and `prod`.
+- **Environments**: Each cluster runs `platform` and one workload environment. [Kind](../../deploy/README.md#local-cluster) selects working-tree `local` or repository-backed `dev`. An [external cluster](../../deploy/README.md#a-cluster-that-exists) requires `K8S_ENVIRONMENT=dev` or `prod`.
 
 ## Assessment
 
