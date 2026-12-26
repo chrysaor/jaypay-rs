@@ -183,11 +183,6 @@ pub fn running(
     workers.start("approvals", RESTART_AFTER, move || {
         approvals_every(approvals.clone(), SWEEP_EVERY)
     });
-    let pass = ledger_pass(database.pool().clone(), settings, &metrics, instance())?;
-    let looked = database.pool().clone();
-    workers.start(ledger_pass::JOB, RESTART_AFTER, move || {
-        jobs::look_every(looked.clone(), pass.clone(), LOOK_FOR_THE_PASS_EVERY)
-    });
     let checked = PassGauges::new(&metrics, settings.timing, settings.ledger_pass);
     let watched = database.pool().clone();
     workers.start(
@@ -238,6 +233,33 @@ fn instance() -> String {
         .map(|name| name.trim().chars().take(200).collect::<String>())
         .filter(|name| !name.is_empty())
         .unwrap_or_else(|| format!("{NAME}-{}", std::process::id()))
+}
+
+pub async fn jobs(metrics: Metrics) -> Result<Database, Box<dyn Error>> {
+    let money = config::url("SERVICE_MONEY_URL")?;
+    let database = Database::from_env(&metrics).await?;
+    database.migrate(migrations()).await?;
+    check_the_top_ups(
+        &metrics,
+        database.pool().clone(),
+        money,
+        PassTiming::default(),
+    )?;
+    Ok(database)
+}
+
+pub fn check_the_top_ups(
+    metrics: &Metrics,
+    pool: PgPool,
+    money: Url,
+    timing: PassTiming,
+) -> Result<(), reqwest::Error> {
+    let client = HttpClient::new(NAME, metrics.clone(), REQUEST_TIMEOUT)?;
+    let pass = LedgerPass::new(pool.clone(), Ledger::new(client, money), instance(), timing);
+    Workers::new(metrics).start(ledger_pass::JOB, RESTART_AFTER, move || {
+        jobs::look_every(pool.clone(), pass.clone(), LOOK_FOR_THE_PASS_EVERY)
+    });
+    Ok(())
 }
 
 pub fn ledger_pass(

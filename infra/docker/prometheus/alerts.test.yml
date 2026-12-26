@@ -3278,6 +3278,111 @@ tests:
         alertname: ServiceDown
         exp_alerts: []
 
+  - name: while the jobs of wallet-service do not run its service still tells the last whole pass, so the missing process is told after 2 minutes and the check that does not run 2 hours later
+    interval: 1m
+    input_series:
+      - series: 'jaypay_wallet_top_up_ledger_checked_timestamp_seconds{instance="wallet-service:9080", job="jaypay", service="wallet-service"}'
+        values: '0+60x10 600x135'
+      - series: 'up{instance="wallet-service:9080", job="jaypay", service="wallet-service"}'
+        values: '1x145'
+      - series: 'up{instance="wallet-service-jobs:9080", job="jaypay", service="wallet-service-jobs"}'
+        values: '1x10 0x135'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: ServiceDown
+        exp_alerts: []
+      - eval_time: 14m
+        alertname: ServiceDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              instance: wallet-service-jobs:9080
+              job: jaypay
+              service: wallet-service-jobs
+            exp_annotations:
+              summary: Prometheus has not reached wallet-service-jobs for 2 minutes, so it is down or cannot answer, and its other alerts are held back until it answers again
+      - eval_time: 129m
+        alertname: WalletTopUpsNotCheckedAgainstTheLedger
+        exp_alerts: []
+      - eval_time: 137m
+        alertname: WalletTopUpsNotCheckedAgainstTheLedger
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: wallet-service
+            exp_annotations:
+              summary: No pass over the top-ups of wallet-service and the ledger has ended as PASS or MISMATCH for 2 hours, so nobody knows whether they still agree, GET /wallet/ledger-passes shows where the last passes stopped, and GET /wallet/jobs whether a staff member paused the check
+
+  - name: while the jobs of remittance-service do not run its service still tells the last whole pass, so the missing process is told after 2 minutes and the check that does not run 2 hours later
+    interval: 1m
+    input_series:
+      - series: 'jaypay_remittance_ledger_checked_timestamp_seconds{instance="remittance-service:9080", job="jaypay", service="remittance-service"}'
+        values: '0+60x10 600x135'
+      - series: 'up{instance="remittance-service:9080", job="jaypay", service="remittance-service"}'
+        values: '1x145'
+      - series: 'up{instance="remittance-service-jobs:9080", job="jaypay", service="remittance-service-jobs"}'
+        values: '1x10 0x135'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: ServiceDown
+        exp_alerts: []
+      - eval_time: 14m
+        alertname: ServiceDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              instance: remittance-service-jobs:9080
+              job: jaypay
+              service: remittance-service-jobs
+            exp_annotations:
+              summary: Prometheus has not reached remittance-service-jobs for 2 minutes, so it is down or cannot answer, and its other alerts are held back until it answers again
+      - eval_time: 129m
+        alertname: RemittancesNotCheckedAgainstTheLedger
+        exp_alerts: []
+      - eval_time: 137m
+        alertname: RemittancesNotCheckedAgainstTheLedger
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: remittance-service
+            exp_annotations:
+              summary: No pass over the remittances of remittance-service and the ledger has ended as PASS or MISMATCH for 2 hours, so nobody knows whether they still agree, and GET /remittance/ledger-passes shows where the last passes stopped
+
+  - name: while the jobs of payment-service do not run its service still tells the last whole pass, so the missing process is told after 2 minutes and the check that does not run 2 hours later
+    interval: 1m
+    input_series:
+      - series: 'jaypay_payment_ledger_checked_timestamp_seconds{instance="payment-service:9080", job="jaypay", service="payment-service"}'
+        values: '0+60x10 600x135'
+      - series: 'up{instance="payment-service:9080", job="jaypay", service="payment-service"}'
+        values: '1x145'
+      - series: 'up{instance="payment-service-jobs:9080", job="jaypay", service="payment-service-jobs"}'
+        values: '1x10 0x135'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: ServiceDown
+        exp_alerts: []
+      - eval_time: 14m
+        alertname: ServiceDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              instance: payment-service-jobs:9080
+              job: jaypay
+              service: payment-service-jobs
+            exp_annotations:
+              summary: Prometheus has not reached payment-service-jobs for 2 minutes, so it is down or cannot answer, and its other alerts are held back until it answers again
+      - eval_time: 129m
+        alertname: PaymentsNotCheckedAgainstTheLedger
+        exp_alerts: []
+      - eval_time: 137m
+        alertname: PaymentsNotCheckedAgainstTheLedger
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: payment-service
+            exp_annotations:
+              summary: No pass over the payments and the ledger has ended as PASS or MISMATCH for 2 hours, so nobody knows whether the newer payments agree, GET /payment/ledger-passes shows where the last passes stopped, and GET /payment/jobs whether a staff member paused the check
+
   - name: a notification Alertmanager could not deliver raises the alert
     interval: 1m
     input_series:

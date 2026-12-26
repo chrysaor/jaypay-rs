@@ -560,6 +560,20 @@ services:
       SERVICE_MONEY_URL: http://money-service:8080
     depends_on: *kafka-depends-on
 
+  remittance-service-jobs:
+    <<: *service
+    extends:
+      file: service-images.yaml
+      service: remittance-service
+    command: ["jobs"]
+    environment:
+      <<: *service-env
+      DATABASE_POOL_SIZE: "2"
+      DATABASE_URL: postgres://jaypay@postgres:5432/remittance
+      DATABASE_PASSWORD: ${POSTGRES_PASSWORD:?run scripts/stack/init-env.py}
+      SERVICE_MONEY_URL: http://money-service:8080
+    depends_on: *database-depends-on
+
   payment-service:
     <<: *service
     extends:
@@ -586,6 +600,20 @@ services:
       SETTLEMENT_READ_MODEL_PASSWORD: ${SETTLEMENT_READ_MODEL_PASSWORD:?run scripts/stack/init-env.py}
       SETTLEMENT_READ_MODEL_URL: http://settlement-clickhouse:8123
     depends_on: *kafka-depends-on
+
+  payment-service-jobs:
+    <<: *service
+    extends:
+      file: service-images.yaml
+      service: payment-service
+    command: ["jobs"]
+    environment:
+      <<: *service-env
+      DATABASE_POOL_SIZE: "2"
+      DATABASE_URL: postgres://jaypay@postgres:5432/payment
+      DATABASE_PASSWORD: ${POSTGRES_PASSWORD:?run scripts/stack/init-env.py}
+      SERVICE_MONEY_URL: http://money-service:8080
+    depends_on: *database-depends-on
 
   money-aggregation-service:
     <<: *service
@@ -676,6 +704,20 @@ services:
       SERVICE_MONEY_URL: http://money-service:8080
       DATABASE_PASSWORD: ${WALLET_DATABASE_PASSWORD:?run scripts/stack/init-env.py}
     depends_on: *kafka-depends-on
+
+  wallet-service-jobs:
+    <<: *service
+    extends:
+      file: service-images.yaml
+      service: wallet-service
+    command: ["jobs"]
+    environment:
+      <<: *service-env
+      DATABASE_POOL_SIZE: "2"
+      DATABASE_URL: postgres://wallet@postgres:5432/wallet
+      DATABASE_PASSWORD: ${WALLET_DATABASE_PASSWORD:?run scripts/stack/init-env.py}
+      SERVICE_MONEY_URL: http://money-service:8080
+    depends_on: *database-depends-on
 
   frontend-web:
     labels:

@@ -37,6 +37,7 @@ Current. The generated pictures of every call, topic and store are in the [syste
 - **Events**: Kafka carries what happened to readers that build their own tables. It carries no command.
 - **Inside a service**: `domain` ← `application` ← `adapter`. `domain` imports neither of the others, and `application` reaches the outside through its ports.
 - **Limits of every service**: 64 requests at once, a pool of ten connections, one second for a lock and ten for a statement. A request over a limit is answered with 503 and `Retry-After`.
+- **Processes of a service**: wallet-service, remittance-service and payment-service each run their check against the ledger in a second process, the same image started with the command `jobs`, with a pool of two connections and no port for requests. It is no service of its own: it shares the database, the migrations and the identity of its service, and the service answers every request about the check, decision [0267](../decisions/0267-the-checks-against-the-ledger-run-in-a-process-of-their-own.md).
 
 ## Assessment
 

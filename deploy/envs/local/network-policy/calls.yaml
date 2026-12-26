@@ -34,18 +34,24 @@ calls:
   money-query-service:
     management: [platform/prometheus]
   money-service:
-    http: [banking-service, money-aggregation-service, payment-service, remittance-service, wallet-service]
+    http: [banking-service, money-aggregation-service, payment-service, payment-service-jobs, remittance-service, remittance-service-jobs, wallet-service, wallet-service-jobs]
     management: [platform/prometheus]
   payment-service:
     management: [platform/prometheus]
+  payment-service-jobs:
+    management: [platform/prometheus]
   postgres:
-    postgres: [banking-service, event-flow-service, keycloak, membership-service, money-bootstrap, money-migrate, money-query-service, money-service, payment-service, remittance-service, settlement-clickhouse, wallet-service]
+    postgres: [banking-service, event-flow-service, keycloak, membership-service, money-bootstrap, money-migrate, money-query-service, money-service, payment-service, payment-service-jobs, remittance-service, remittance-service-jobs, settlement-clickhouse, wallet-service, wallet-service-jobs]
   remittance-service:
     http: [banking-service]
+    management: [platform/prometheus]
+  remittance-service-jobs:
     management: [platform/prometheus]
   settlement-clickhouse:
     http: [payment-service]
   vault:
     http: [membership-service]
   wallet-service:
+    management: [platform/prometheus]
+  wallet-service-jobs:
     management: [platform/prometheus]

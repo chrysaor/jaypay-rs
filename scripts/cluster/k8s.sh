@@ -56,15 +56,7 @@ kyverno_install=build/charts/kyverno-local/kyverno.yaml
 rendered_containers() {
   local images=(build/charts/platform)
   is_repository_env "$app_env" || images+=("build/charts/$app_env")
-  python3 - "$1" "${images[@]}" <<'PY'
-import json, sys
-for path in sys.argv[2:]:
-    for line in open(f"{path}.json"):
-        manifest = json.loads(line)
-        if manifest["kind"] == sys.argv[1]:
-            container = manifest["spec"]["template"]["spec"]["containers"][0]
-            print(manifest["metadata"]["name"], container["image"], container.get("imagePullPolicy", ""))
-PY
+  python3 scripts/cluster/rendered_containers.py "$1" "${images[@]}"
 }
 
 rendered_migrations() {
@@ -341,9 +333,9 @@ up() {
     for env in "${envs[@]}"; do
       is_repository_env "$env" && continue
       run_migrations_again "$env" "$name"
-      for kind in deployment statefulset; do
-        if grep -qx "$(env_namespace "$env")/$kind.apps/$name" <<<"$deployed"; then
-          cluster --namespace "$(env_namespace "$env")" rollout restart "$kind" "$name"
+      for workload in "deployment.apps/$name" "deployment.apps/$name-jobs" "statefulset.apps/$name"; do
+        if grep -qx "$(env_namespace "$env")/$workload" <<<"$deployed"; then
+          cluster --namespace "$(env_namespace "$env")" rollout restart "$workload"
         fi
       done
     done

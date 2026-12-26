@@ -40,6 +40,26 @@ A pause holds no payout and no top-up back and clears no finding. `WalletTopUpsN
 
 `GET /wallet/jobs/{name}/changes` lists every pause, resume and request to run, newest first, with the staff member, the reason code, the reason, the reference and the key. The rows are in `scheduled_job_change` of the database of the service and are never changed.
 
+## Where the checks run
+
+Each check runs in a process of its own beside its service, decision [0267](../decisions/0267-the-checks-against-the-ledger-run-in-a-process-of-their-own.md): `wallet-service-jobs`, `remittance-service-jobs` and `payment-service-jobs`, a Deployment in `local`, `dev` and `prod` and a container in Compose. It is the image of the service started with the command `jobs`, as in `wallet-service jobs`. It applies the migrations of the service, starts the check and nothing else, answers `/health` and `/metrics` on port 9080 and does not listen on 8080. It looks once a minute, and `openRun.leasedBy` names its pod while it holds a pass. While a rollout runs two of them, the lease of the pass lets one go on with it.
+
+The service starts no check. It answers every request of this page, also while the process of the jobs is down, and serves the gauges of the check, which it reads from the database. The process of the jobs reads a pause, a resume and a request to run from `scheduled_job` at its next look.
+
+| What you see | What it means | What to do |
+| --- | --- | --- |
+| `ServiceDown` with `service` `wallet-service-jobs`, `remittance-service-jobs` or `payment-service-jobs` | Prometheus has not reached the process for two minutes. No pass starts and the open one does not go on. The requests of the customers are not touched | Read `kubectl -n <environment> get deployment,pods -l app.kubernetes.io/name=<service>-jobs` and the log of the pod. It needs PostgreSQL to start and money-service to compare |
+| `WalletTopUpsNotCheckedAgainstTheLedger`, `RemittancesNotCheckedAgainstTheLedger` or `PaymentsNotCheckedAgainstTheLedger` without `ServiceDown` | The process runs and no pass ended `PASS` or `MISMATCH` for two hours | Read `GET /wallet/jobs` for a pause and `GET /wallet/ledger-passes` for where the passes stopped |
+| `STALLED` in `GET /wallet/jobs` | The open pass has no holder and did not move for 600 seconds | The same as for `ServiceDown` when no pod of the jobs is ready |
+
+Keep `jobs.replicas` at 1. Two pods of each do not fit the connections of PostgreSQL, see [system-reference](../system-reference.md#what-every-service-shares), and `make verify` refuses them.
+
+### While two releases run
+
+- **From 0.22.0 to 0.23.0**: one sync adds the three Deployments and replaces the pods of the services. A pod of 0.22.0 still checks the top-ups or the payments itself, beside the new process, and the lease keeps one pass open at a time. [Limitations](../limitations.md) say what a pod of 0.22.0 does not know. From the end of the last pod of 0.22.0 until the process of the jobs is ready nobody looks, so a pass begins or goes on that much later.
+- **Back to 0.22.0**: the chart of 0.22.0 has no such Deployment, so the sync removes the three, and the pods of 0.22.0 check the top-ups and the payments as they did. 0.22.0 has no check of the remittances. A process of the jobs that is still there beside pods of 0.22.0 is one more instance of 0.23.0 under the same lease.
+- **Between two builds of 0.23.0**: a pod of a build that ran the check inside the service and the process of the jobs begin one pass in a slot and end it once.
+
 ## What this does not do
 
 - It does not end a pass at once. A step that already asked the ledger ends first.

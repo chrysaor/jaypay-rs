@@ -20,11 +20,14 @@ scrape_configs:
           - banking-service:9080
           - money-service:9080
           - remittance-service:9080
+          - remittance-service-jobs:9080
           - payment-service:9080
+          - payment-service-jobs:9080
           - money-aggregation-service:9080
           - money-query-service:9080
           - event-flow-service:9080
           - wallet-service:9080
+          - wallet-service-jobs:9080
     relabel_configs:
       - source_labels: [__address__]
         regex: "([^.:]+)[.:].*"
