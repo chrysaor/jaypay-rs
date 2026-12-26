@@ -28,6 +28,9 @@ const HANDED_OVER_BY_0_21_0: &str = include_str!("fixtures/handed_over_by_0_21_0
 const WHAT_0_21_0_NEEDS_TO_END_THE_HANDOVER: &str = "\
 SELECT to_regclass('payout_handover_receipt') IS NOT NULL AND EXISTS ( \
   SELECT 1 FROM pg_trigger WHERE tgname = 'payment_takes_the_order_of_its_session')";
+const A_PASS_OF_0_22_0: &str = "\
+INSERT INTO payment_ledger_pass (compare_from, compared_to, compare_until, ceiling_id, ceiling_read_at, \
+  phase, ended_at, findings, result) VALUES (0, 0, 0, 0, now(), 'ENDED', now(), 0, 'INCOMPLETE')";
 const NEWEST: &str = "SELECT max(version) FROM _sqlx_migrations WHERE success";
 
 async fn as_0_22_0_leaves_it(postgres: &Postgres) -> PgConnection {
@@ -74,6 +77,11 @@ async fn a_database_0_22_0_did_not_start_on_is_refused_and_keeps_what_0_21_0_nee
             .await
             .unwrap();
         assert_eq!(newest, LAST_MIGRATION_OF_0_22_0, "{left_before}");
+        let jobs: bool = sqlx::query_scalar("SELECT to_regclass('scheduled_job') IS NOT NULL")
+            .fetch_one(&mut connection)
+            .await
+            .unwrap();
+        assert!(!jobs, "{left_before}");
     }
 }
 
@@ -101,7 +109,37 @@ async fn a_database_that_was_handed_over_goes_on_with_its_stops_as_history() {
         .await
         .unwrap();
 
+    sqlx::raw_sql(A_PASS_OF_0_22_0)
+        .execute(&mut connection)
+        .await
+        .unwrap();
+
     upgrade(&postgres.database().await).await.unwrap();
+
+    let passes: Vec<(String, Option<i64>, Option<i64>)> = sqlx::query_as(
+        "SELECT started_by, asked_by_change, stop_asked_by_change FROM payment_ledger_pass",
+    )
+    .fetch_all(&mut connection)
+    .await
+    .unwrap();
+    assert_eq!(passes, [("TIMER".to_owned(), None, None)]);
+    let jobs: Vec<(String, Option<i64>, Option<i64>)> =
+        sqlx::query_as("SELECT job_name, paused_by_change, run_asked_by_change FROM scheduled_job")
+            .fetch_all(&mut connection)
+            .await
+            .unwrap();
+    assert_eq!(
+        jobs,
+        [("check-payments-against-the-ledger".to_owned(), None, None)]
+    );
+    let not_validated: Vec<String> = sqlx::query_scalar(
+        "SELECT conname::text FROM pg_constraint WHERE NOT convalidated \
+         AND conrelid IN ('payment_ledger_pass'::regclass, 'scheduled_job'::regclass, 'scheduled_job_change'::regclass)",
+    )
+    .fetch_all(&mut connection)
+    .await
+    .unwrap();
+    assert_eq!(not_validated, [] as [String; 0]);
 
     let stops: i64 = sqlx::query_scalar("SELECT count(*) FROM payout_stop")
         .fetch_one(&mut connection)
