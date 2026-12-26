@@ -22,7 +22,7 @@ use jaypay_common::{
 use money_service::{adapter::facts::EntryPosted, domain::Entry};
 use outlast::deadline::{DeadlineWorker, Outcome as Woken};
 use outlast::outbox::{Backoff, Dispatcher, DispatcherConfig, Outcome as Sent};
-use outlast::saga::Timeouts;
+use outlast::saga::{Delivery, Timeouts, deliver};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use support::{Postgres, serve};
@@ -2037,6 +2037,8 @@ async fn saga_without_history(stack: &Stack, request_id: &str, member: &str) {
         .unwrap();
 }
 
+const OPEN_OF_A_BUILD_BEFORE_THE_LIST_OF_THE_PASS: &str = "INSERT INTO top_up (request_id, membership_id, amount) VALUES ($1, $2, $3) ON CONFLICT (request_id) DO NOTHING";
+
 fn migrations_before(version: i64) -> sqlx::migrate::Migrator {
     let mut before = wallet_service::migrations();
     before.migrations = before
@@ -2065,9 +2067,20 @@ async fn history_repair_recovers_the_original_order_once_and_concurrent_retries_
     let mut writer = stack.pool.begin().await.unwrap();
     let current = order("during-upgrade", "32");
     let saga = TopUp::new(stack.settings.timing);
+    let opened = sqlx::query(OPEN_OF_A_BUILD_BEFORE_THE_LIST_OF_THE_PASS)
+        .bind(&current.request_id)
+        .bind(&current.member)
+        .bind(current.amount)
+        .execute(&mut *writer)
+        .await
+        .unwrap();
+    assert_eq!(opened.rows_affected(), 1);
+    let requested = wallet_service::adapter::top_up::TopUpMessage::Requested(current.clone());
     assert_eq!(
-        saga.start(&mut writer, current.clone()).await.unwrap(),
-        Begun::Started
+        deliver(&mut writer, &saga, Uuid::new_v4(), &requested)
+            .await
+            .unwrap(),
+        Delivery::Started
     );
     let db = stack.postgres.database(&Metrics::default()).await;
     let (first, second) = tokio::join!(
@@ -2086,6 +2099,12 @@ async fn history_repair_recovers_the_original_order_once_and_concurrent_retries_
         .unwrap()
         .unwrap();
     assert_eq!(kept.member, "32");
+    let listed_for_the_pass: Vec<String> =
+        sqlx::query_scalar("SELECT request_id FROM top_up_ledger_to_compare ORDER BY request_id")
+            .fetch_all(&stack.pool)
+            .await
+            .unwrap();
+    assert_eq!(listed_for_the_pass, std::slice::from_ref(&request_id));
 
     let recovered: (String, i64, bool, Option<String>) = sqlx::query_as(
         "SELECT membership_id, amount, requested_at = saga.started_at, copied_status \

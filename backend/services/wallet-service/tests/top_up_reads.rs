@@ -35,7 +35,7 @@ use wallet_service::{
         money::MoneyService,
         reviews::{Acted, Refused, Reviews},
         top_up::{Begun, Stage, TopUp, TopUpMessage, TopUpOrder, TopUpTiming},
-        top_up_reads::{READ_AFTER, own_among, read_after, read_these},
+        top_up_reads::{READ_BY_THE_LAP, READ_DUE, own_among, read_due, read_these},
     },
     domain::top_up_check::{Finding, Look, Mark, Progress, Standing, Verdict, judge},
 };
@@ -538,26 +538,52 @@ async fn top_up(pool: &PgPool, id: &str, stage: &Stage) {
         .unwrap();
 }
 
-async fn read_whole(pool: &PgPool, until: &str, size: usize) -> Vec<String> {
-    let mut read: Vec<String> = Vec::new();
+async fn listed(pool: &PgPool, ids: &[String]) {
+    sqlx::query("INSERT INTO top_up_ledger_to_compare (request_id) SELECT unnest($1::text[])")
+        .bind(ids)
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+async fn found(pool: &PgPool, ids: &[String], kind: &str, cleared: bool) {
+    sqlx::query(
+        "WITH pass AS (INSERT INTO top_up_ledger_pass (phase, walk_verified, findings, result, ended_at) \
+             VALUES ('ENDED', true, 0, 'PASS', now()) RETURNING pass_id) \
+         INSERT INTO top_up_ledger_finding (request_id, kind, first_pass_id, last_pass_id, cleared_pass_id, cleared_at) \
+         SELECT unnest($1::text[]), $2, pass_id, pass_id, \
+             CASE WHEN $3 THEN pass_id END, CASE WHEN $3 THEN now() END FROM pass",
+    )
+    .bind(ids)
+    .bind(kind)
+    .bind(cleared)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+async fn read_whole(pool: &PgPool, until: &str, size: usize) -> Vec<(String, bool)> {
+    let mut read: Vec<(String, bool)> = Vec::new();
     loop {
-        let after = read.last().cloned();
-        let page = read_after(pool, after.as_deref(), until, size)
-            .await
-            .unwrap();
+        let after = read.last().map(|(id, _)| id.clone());
+        let page = read_due(pool, after.as_deref(), until, size).await.unwrap();
         assert!(page.len() <= size);
         if page.is_empty() {
             return read;
         }
         read.extend(page.into_iter().map(|(id, look)| {
-            assert!(matches!(&look, Look::Read(seen) if seen.top_up.request_id == id));
-            id
+            assert!(
+                look.iter()
+                    .all(|look| matches!(look, Look::Read(seen) if seen.top_up.request_id == id))
+            );
+            (id, look.is_some())
         }));
     }
 }
 
 #[tokio::test]
-async fn the_top_ups_of_wallet_service_are_read_in_order_and_whole_up_to_the_last_one_named() {
+async fn the_top_ups_listed_or_under_an_open_finding_are_read_in_order_and_whole_up_to_the_last_one_named()
+ {
     let postgres = Postgres::start().await;
     let pool = &migrated(&postgres).await;
     for number in 0..23 {
@@ -575,15 +601,38 @@ async fn the_top_ups_of_wallet_service_are_read_in_order_and_whole_up_to_the_las
     .await
     .unwrap();
     assert_eq!(own.len(), 17);
+    let copied: Vec<String> =
+        sqlx::query_scalar("SELECT request_id FROM top_up WHERE copied_status IS NOT NULL")
+            .fetch_all(pool)
+            .await
+            .unwrap();
+    let gone = Uuid::new_v4().to_string();
 
-    for size in [1, 3, 17, TOP_UPS_ASKED_AT_ONCE] {
-        assert_eq!(read_whole(pool, &own[16], size).await, own, "{size}");
-        assert_eq!(read_whole(pool, &own[9], size).await, own[..10], "{size}");
+    listed(pool, &own[..8]).await;
+    listed(pool, &copied[..1]).await;
+    found(pool, &own[6..11], "MISSING", false).await;
+    found(pool, &own[6..7], "NOT_COMPARED", false).await;
+    found(pool, std::slice::from_ref(&gone), "MISSING", false).await;
+    found(pool, &own[11..13], "ENTRY_WITHOUT_A_TOP_UP", false).await;
+    found(pool, &own[13..15], "MISMATCH", true).await;
+    let mut due: Vec<(String, bool)> = own[..11].iter().map(|id| (id.clone(), true)).collect();
+    due.push((gone, false));
+    due.push((copied[0].clone(), false));
+    due.sort();
+    let last = &due[due.len() - 1].0;
+
+    for size in [1, 3, 13, TOP_UPS_ASKED_AT_ONCE] {
+        assert_eq!(read_whole(pool, last, size).await, due, "{size}");
+        assert_eq!(read_whole(pool, &due[8].0, size).await, due[..9], "{size}");
     }
     let these = read_these(pool, &own[3..6]).await.unwrap();
     assert!(these.keys().eq(&own[3..6]));
-    let read = read_after(pool, Some(&own[2]), &own[5], 3).await.unwrap();
-    assert!(read.into_iter().eq(these));
+    let read = read_due(pool, Some(&own[2]), &own[5], 5).await.unwrap();
+    assert!(
+        read.into_iter()
+            .filter_map(|(id, look)| Some((id, look?)))
+            .eq(these)
+    );
 }
 
 #[tokio::test]
@@ -603,7 +652,17 @@ async fn a_top_up_that_cannot_be_read_spoils_no_other() {
         sqlx::query(change).execute(pool).await.unwrap();
     }
 
-    let read = read_after(pool, None, "r-6", 10).await.unwrap();
+    listed(
+        pool,
+        &["r-1", "r-2", "r-3", "r-4", "r-5", "r-6"].map(str::to_owned),
+    )
+    .await;
+    let read: Vec<(String, Look)> = read_due(pool, None, "r-6", 10)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|(id, look)| (id, look.unwrap()))
+        .collect();
 
     assert_eq!(read.len(), 6);
     for (id, look) in &read {
@@ -643,7 +702,7 @@ async fn only_top_ups_that_wallet_service_ran_are_its_own() {
 }
 
 #[tokio::test]
-async fn a_page_of_top_ups_is_read_by_its_index_whatever_it_is_asked_for() {
+async fn a_page_of_the_top_ups_a_pass_reads_is_read_by_its_indexes_whatever_it_is_asked_for() {
     let postgres = Postgres::start().await;
     let pool = &migrated(&postgres).await;
     for fill in [
@@ -653,13 +712,67 @@ async fn a_page_of_top_ups_is_read_by_its_index_whatever_it_is_asked_for() {
          SELECT 'top-up', request_id, '{}', 1 FROM top_up",
         "INSERT INTO top_up_review_action (request_id, action, outcome, staff, reason_code, reason) \
          SELECT request_id, 'RESOLVE', 'CHARGED', 'kim', 'OTHER', 'seen at the bank' FROM top_up",
-        "ANALYZE top_up, outlast_saga, top_up_review_pending, top_up_review_action",
+        "INSERT INTO top_up_ledger_to_compare (request_id) SELECT request_id FROM top_up",
+        "WITH pass AS (INSERT INTO top_up_ledger_pass (phase, walk_verified, findings, result, ended_at) \
+             VALUES ('ENDED', true, 0, 'PASS', now()) RETURNING pass_id) \
+         INSERT INTO top_up_ledger_finding (request_id, kind, first_pass_id, last_pass_id) \
+         SELECT request_id, 'MISSING', pass_id, pass_id FROM top_up, pass",
+        "ANALYZE top_up, outlast_saga, top_up_review_pending, top_up_review_action, \
+         top_up_ledger_to_compare, top_up_ledger_finding",
     ] {
         sqlx::raw_sql(fill).execute(pool).await.unwrap();
     }
 
     let plan: Vec<String> = sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
-        "EXPLAIN (GENERIC_PLAN) {READ_AFTER}"
+        "EXPLAIN (GENERIC_PLAN) {READ_DUE}"
+    )))
+    .fetch_all(pool)
+    .await
+    .unwrap()
+    .iter()
+    .map(|row| sqlx::Row::get(row, 0))
+    .collect();
+    let plan = plan.join("\n");
+
+    assert_eq!(
+        plan.matches("Index Cond: ((request_id > $2) AND (request_id <= $3))")
+            .count(),
+        2,
+        "{plan}"
+    );
+    for table in [
+        "top_up",
+        "outlast_saga",
+        "top_up_review_action",
+        "top_up_ledger_to_compare",
+        "top_up_ledger_finding",
+    ] {
+        assert!(!plan.contains(&format!("Seq Scan on {table} ")), "{plan}");
+    }
+}
+
+#[tokio::test]
+async fn a_page_of_the_old_top_ups_a_lap_reads_is_read_by_its_indexes_beside_many_listed_ones() {
+    let postgres = Postgres::start().await;
+    let pool = &migrated(&postgres).await;
+    for fill in [
+        "INSERT INTO top_up (request_id, membership_id, amount) \
+         SELECT gen_random_uuid()::text, '7', 7000 FROM generate_series(1, 20000)",
+        "INSERT INTO outlast_saga (kind, id, state, version) \
+         SELECT 'top-up', request_id, '{}', 1 FROM top_up",
+        "INSERT INTO top_up_review_action (request_id, action, outcome, staff, reason_code, reason) \
+         SELECT request_id, 'RESOLVE', 'CHARGED', 'kim', 'OTHER', 'seen at the bank' FROM top_up",
+        "INSERT INTO top_up_ledger_to_compare (request_id) SELECT request_id FROM top_up WHERE request_id < '8'",
+        "WITH lap AS (INSERT INTO top_up_ledger_lap (top_ups_until) SELECT max(request_id) FROM top_up RETURNING lap_id) \
+         INSERT INTO top_up_ledger_pass (phase, lap_id, lap_read_since) SELECT 'LOOKING_AGAIN', lap_id, now() FROM lap",
+        "ANALYZE top_up, outlast_saga, top_up_review_pending, top_up_review_action, \
+         top_up_ledger_to_compare, top_up_ledger_pass, top_up_ledger_lap",
+    ] {
+        sqlx::raw_sql(fill).execute(pool).await.unwrap();
+    }
+
+    let plan: Vec<String> = sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "EXPLAIN (GENERIC_PLAN) {READ_BY_THE_LAP}"
     )))
     .fetch_all(pool)
     .await
@@ -670,10 +783,17 @@ async fn a_page_of_top_ups_is_read_by_its_index_whatever_it_is_asked_for() {
     let plan = plan.join("\n");
 
     assert!(
-        plan.contains("Index Cond: ((request_id > $2) AND (request_id <= $3))"),
+        plan.contains(
+            "Index Cond: ((request_id > lap.top_ups_read_to) AND (request_id <= lap.top_ups_until))"
+        ),
         "{plan}"
     );
-    for table in ["top_up", "outlast_saga", "top_up_review_action"] {
+    for table in [
+        "top_up",
+        "outlast_saga",
+        "top_up_review_action",
+        "top_up_ledger_to_compare",
+    ] {
         assert!(!plan.contains(&format!("Seq Scan on {table} ")), "{plan}");
     }
 }

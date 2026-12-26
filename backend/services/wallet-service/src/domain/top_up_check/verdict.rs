@@ -50,6 +50,12 @@ pub enum Look {
     Unreadable(String),
 }
 
+impl Look {
+    pub fn moves_no_more(&self) -> bool {
+        matches!(self, Self::Read(seen) if seen.top_up.standing.moves_no_more())
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Found {
     pub finding: Finding,
