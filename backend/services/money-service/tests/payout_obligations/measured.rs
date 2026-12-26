@@ -8,8 +8,8 @@ use super::{
 use crate::support::{
     asked, business_zone,
     ended_process::{
-        Boundary, DATABASE_OF_THE_PROCESS, Paused, Process, once_or_never, replying_as_the_process,
-        serves_until_it_is_killed,
+        Boundary, COMMITS_WITHIN, DATABASE_OF_THE_PROCESS, Paused, Process, once_or_never,
+        replying_as_the_process, serves_until_it_is_killed,
     },
     generated, ledger_service_on, serve, url,
 };
@@ -36,7 +36,7 @@ use std::{
 use tokio::{
     sync::Semaphore,
     task::JoinSet,
-    time::{MissedTickBehavior, interval, sleep},
+    time::{MissedTickBehavior, interval, sleep, timeout},
 };
 
 const INSTANCES: usize = 2;
@@ -550,9 +550,10 @@ async fn no_grant_is_reserved_under_a_stop_of_its_merchant_or_of_everyone_while_
     assert_eq!(fleet.granted_under_a_stop().await, 0);
     let granted = how_many(&samples, Answer::Granted) + how_many(&probed, Answer::Granted);
     let granted = i64::try_from(granted).unwrap();
-    let unsure = i64::try_from(unsure.len()).unwrap();
-    assert_eq!(reserved, keys);
-    assert!((granted..=granted + unsure).contains(&reserved));
+    assert_eq!(answered(&probes_inside, Answer::Refused), windows.len());
+    assert_eq!(answered(&probes_after, Answer::Granted), windows.len());
+    assert!(unsure.is_empty(), "{unsure:?}");
+    assert_eq!((reserved, keys), (granted, granted));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -745,9 +746,13 @@ async fn ended_around(fleet: &Fleet, commit: &Commit<'_>, boundary: Boundary) {
             paused.lifted_until_the_session_is_gone(session).await;
         }
         None => {
-            while once_or_never(&commit.counted(fleet).await) != Ok(true) {
-                sleep(Duration::from_millis(5)).await;
-            }
+            timeout(COMMITS_WITHIN, async {
+                while once_or_never(&commit.counted(fleet).await) != Ok(true) {
+                    sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .expect("the process did not commit");
             process.killed().await;
         }
     }

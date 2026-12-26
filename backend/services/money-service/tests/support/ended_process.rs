@@ -19,6 +19,7 @@ pub const DATABASE_OF_THE_PROCESS: &str = "ENDED_PROCESS_DATABASE";
 const REPLIES_AFTER_MS: &str = "ENDED_PROCESS_REPLIES_AFTER_MS";
 const SERVES: &str = "serves ";
 const STARTS_WITHIN: Duration = Duration::from_secs(30);
+pub const COMMITS_WITHIN: Duration = Duration::from_secs(30);
 const BLOCKS_WITHIN: Duration = Duration::from_secs(15);
 const PAUSE: i64 = 735;
 const BLOCKED: &str = "SELECT pid FROM pg_locks \

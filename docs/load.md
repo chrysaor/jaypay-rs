@@ -360,6 +360,8 @@ The limit was no grant in the scope of a stop after its commit, a p99 of the sto
 
 Two earlier runs of this test do not count. Its identity for the ledger lasted 300 seconds and the run takes 327. In the first, a grant asked during a stop after that time was answered inquire only where the test expected a refusal, and the test stopped. In the second, the 96 grants asked after 299.6 seconds were answered inquire only and none of them left a reservation: 2,926 were granted and 2,926 reserved, with 0 reservations inside a stop. The identity of the test now lasts an hour. An identity that ended gives no grant.
 
+The count goes by the revision a reservation carries, so it cannot see a grant asked before a stop and committed after it under the older revision. The lock of the control rules that out and not this measurement: a grant holds the control shared until its commit and compares the revision under that lock, and a stop takes it alone. A grant that came first ends before the stop commits, and one that waited finds the new revision and is refused.
+
 ### Receipts that never come
 
 Five minutes at 10 a second with the receipt of every 100th payout left out, and again with every 20th. The unresolved payouts were counted at the end and once more a minute later.

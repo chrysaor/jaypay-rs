@@ -33,12 +33,12 @@ use support::{
     APPROVAL_WAITS_AT_MOST, ASKED_AT_ONCE, Money, NOWHERE, Postgres, TEST_TIMEOUT,
     WarningsOnFailure, asked,
     ended_process::{
-        Boundary, DATABASE_OF_THE_PROCESS, Paused, Process, once_or_never, replying_as_the_process,
-        serves_until_it_is_killed,
+        Boundary, COMMITS_WITHIN, DATABASE_OF_THE_PROCESS, Paused, Process, once_or_never,
+        replying_as_the_process, serves_until_it_is_killed,
     },
     new_request_id, owner_tiers, serve,
 };
-use tokio::time::sleep;
+use tokio::time::{sleep, timeout};
 
 const AN_HOUR: Duration = Duration::from_secs(60 * 60);
 const RECONCILIATION_CONNECTIONS: &str = "SELECT count(*) FROM pg_stat_activity \
@@ -2496,9 +2496,13 @@ async fn a_ledger_process_ended_around_a_lift_by_reconciliation_leaves_the_block
                 paused.lifted_until_the_session_is_gone(session).await;
             }
             None => {
-                while once_or_never(&lifted(&lifting, block, before).await) != Ok(true) {
-                    sleep(Duration::from_millis(5)).await;
-                }
+                timeout(COMMITS_WITHIN, async {
+                    while once_or_never(&lifted(&lifting, block, before).await) != Ok(true) {
+                        sleep(Duration::from_millis(5)).await;
+                    }
+                })
+                .await
+                .expect("the process did not commit");
                 process.killed().await;
             }
         }
