@@ -170,7 +170,7 @@ describe('the scheduled jobs', () => {
     await givesAReason(user, 'the run of the check of the remittances', 'Compare after the restore')
     await user.click(screen.getByRole('button', { name: 'Ask for the run' }))
 
-    expect(await job.findByRole('status')).toHaveTextContent('A run of the check of the remittances is asked for.')
+    expect(await job.findByRole('status')).toHaveTextContent(/The server kept the request for a run of the check of the remittances as change 7/)
     expect(sentTo(received, runOfTheRemittances)).toHaveLength(1)
   })
 
