@@ -289,7 +289,8 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
     );
     let gate = staff_gate(approving.clone(), tiers, money.clone(), &metrics)?;
     run_in_background(&remittances, &metrics, SWEEP_EVERY, RESTART_AFTER);
-    check_against_the_ledger(database.pool().clone(), money, &metrics)?;
+    let checked = ledger_pass(database.pool().clone(), money, &metrics)?;
+    check_against_the_ledger(database.pool().clone(), checked.clone(), &metrics);
     let swept = approving.clone();
     Workers::new(&metrics).start("approvals", RESTART_AFTER, move || {
         approvals_every(swept.clone(), SWEEP_EVERY)
@@ -301,7 +302,8 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
             approving,
             gate,
             transfer_proofs,
-            LedgerFindings::new(database.pool().clone()),
+            database.pool().clone(),
+            checked,
         ),
         metrics,
         database,
@@ -369,14 +371,16 @@ pub fn router(
     approvals: Arc<RemittanceApprovals>,
     gate: web::StaffGate,
     transfer_proofs: bool,
-    findings: LedgerFindings,
+    pool: PgPool,
+    checked: LedgerPass,
 ) -> Router {
     web::routes(remittances, amount_max, gate, transfer_proofs)
         .merge(jaypay_common::approval_book::routes(
             "/remittance",
             approvals,
         ))
-        .merge(ledger_routes::routes(findings))
+        .merge(ledger_routes::routes(LedgerFindings::new(pool.clone())))
+        .merge(jobs::routes("/remittance", pool, checked))
 }
 
 pub async fn sweep_once(remittances: &Remittances, gauges: &Gauges) {
@@ -412,20 +416,27 @@ fn instance() -> String {
         .unwrap_or_else(|| format!("{NAME}-{}", std::process::id()))
 }
 
-pub fn check_against_the_ledger(
+pub fn ledger_pass(
     pool: PgPool,
     money: Url,
     metrics: &Metrics,
-) -> Result<(), reqwest::Error> {
-    let timing = PassTiming::default();
+) -> Result<LedgerPass, reqwest::Error> {
     let client = HttpClient::new(NAME, metrics.clone(), REQUEST_TIMEOUT)?;
-    let pass = LedgerPass::new(pool.clone(), Ledger::new(client, money), instance(), timing);
+    Ok(LedgerPass::new(
+        pool,
+        Ledger::new(client, money),
+        instance(),
+        PassTiming::default(),
+    ))
+}
+
+fn check_against_the_ledger(pool: PgPool, pass: LedgerPass, metrics: &Metrics) {
     let workers = Workers::new(metrics);
     let looked = pool.clone();
     workers.start(ledger_pass::JOB, RESTART_AFTER, move || {
         jobs::look_every(looked.clone(), pass.clone(), LOOK_FOR_THE_PASS_EVERY)
     });
-    let checked = PassGauges::new(metrics, timing);
+    let checked = PassGauges::new(metrics, PassTiming::default());
     workers.start(
         "watch-the-check-against-the-ledger",
         RESTART_AFTER,
@@ -435,7 +446,6 @@ pub fn check_against_the_ledger(
                 .read_every(pool.clone(), LOOK_FOR_THE_PASS_EVERY)
         },
     );
-    Ok(())
 }
 
 pub fn run_in_background(

@@ -81,8 +81,9 @@ const ACTIONS: &str = "SELECT action_id, action, staff, reason_code, reason, ref
      FROM remittance_ledger_finding_action \
      WHERE finding_id = $1 AND ($2::bigint IS NULL OR action_id < $2) ORDER BY action_id DESC LIMIT $3";
 
-const PASSES: &str = "SELECT pass_id, phase, result, started_at, started_by, moved_at, ended_at, walked, \
-     entries_from, entries_until, entries_not_asked, stop_asked_by_change IS NOT NULL AS stop_asked, \
+const PASSES: &str = "SELECT pass_id, phase, result, started_at, started_by, asked_by_change, moved_at, ended_at, walked, \
+     entries_from, entries_until, entries_not_asked, stop_asked_by_change, \
+     coalesce(result = 'INCOMPLETE' AND stop_asked_by_change IS NOT NULL, false) AS stopped, \
      ledger_went_back, asks_failed, leased_by, leased_until, entries_walked, entries_of_remittances, \
      remittances_read, matched, in_progress, differing, not_compared, findings \
      FROM remittance_ledger_pass WHERE ($1::bigint IS NULL OR pass_id < $1) ORDER BY pass_id DESC LIMIT $2";
@@ -289,6 +290,7 @@ pub struct PassKept {
     #[serde(serialize_with = "instant_text")]
     started_at: OffsetDateTime,
     started_by: String,
+    asked_by_change: Option<i64>,
     #[serde(serialize_with = "instant_text")]
     moved_at: OffsetDateTime,
     #[serde(serialize_with = "instant_text_or_none")]
@@ -297,7 +299,8 @@ pub struct PassKept {
     entries_from: Option<String>,
     entries_until: Option<String>,
     entries_not_asked: i64,
-    stop_asked: bool,
+    stop_asked_by_change: Option<i64>,
+    stopped: bool,
     ledger_went_back: bool,
     asks_failed: i16,
     leased_by: Option<String>,

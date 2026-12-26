@@ -65,7 +65,13 @@ async fn answers_a_first_request_that_sends_a_flow_step_without_waiting_for_kafk
         approvals,
         gate,
         false,
-        remittance_service::adapter::ledger_findings::LedgerFindings::new(pool),
+        pool.clone(),
+        remittance_service::ledger_pass(
+            pool,
+            url(serve(axum::Router::new()).await),
+            &Metrics::default(),
+        )
+        .unwrap(),
     ))
     .await;
 

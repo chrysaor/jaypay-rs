@@ -914,6 +914,10 @@ spec:
         - method: POST
           path:
             type: RegularExpression
+            value: /api/remittance/remittance/jobs/[a-z-]+/pause
+        - method: POST
+          path:
+            type: RegularExpression
             value: /api/remittance/remittance/approvals/[0-9]+/approve-as-admin
       filters:
         - type: ExtensionRef
@@ -1321,6 +1325,14 @@ spec:
           path:
             type: RegularExpression
             value: /api/remittance/remittance/ledger-findings/[0-9]+/withdraw
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/remittance/remittance/jobs/[a-z-]+/resume
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/remittance/remittance/jobs/[a-z-]+/run-now
         - method: POST
           path:
             type: RegularExpression
@@ -1873,6 +1885,18 @@ spec:
           path:
             type: RegularExpression
             value: /api/remittance/remittance/ledger-passes
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/remittance/remittance/jobs
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/remittance/remittance/jobs/[a-z-]+
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/remittance/remittance/jobs/[a-z-]+/changes
         - method: GET
           path:
             type: RegularExpression

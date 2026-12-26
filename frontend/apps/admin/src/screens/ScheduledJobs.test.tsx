@@ -10,6 +10,10 @@ const walletJobs = 'GET /api/wallet/wallet/jobs'
 const paymentJobs = 'GET /api/payment/payment/jobs'
 const walletChanges = `${walletJobs}/${topUps}/changes`
 const paymentChanges = `${paymentJobs}/${payments}/changes`
+const remittances = 'check-remittances-against-the-ledger'
+const remittanceJobs = 'GET /api/remittance/remittance/jobs'
+const remittanceChanges = `${remittanceJobs}/${remittances}/changes`
+const runOfTheRemittances = `POST /api/remittance/remittance/jobs/${remittances}/run-now`
 const pauseRoute = `POST /api/wallet/wallet/jobs/${topUps}/pause`
 const resumeRoute = `POST /api/wallet/wallet/jobs/${topUps}/resume`
 const runRoute = `POST /api/wallet/wallet/jobs/${topUps}/run-now`
@@ -28,6 +32,7 @@ const idle = {
 }
 
 const ofThePayments = { ...idle, name: payments, offsetSeconds: 1800, nextSlotAt: '2026-12-26T03:30:00.000Z' }
+const ofTheRemittances = { ...idle, name: remittances, offsetSeconds: 900, nextSlotAt: '2026-12-26T04:15:00.000Z' }
 
 const pause = {
   changeId: 5,
@@ -69,7 +74,9 @@ function routesOf(role: TestRole = 'ADMIN', job: object = idle): Routes {
     ...signedInAs(role),
     [walletJobs]: jobs(job),
     [paymentJobs]: jobs(ofThePayments),
+    [remittanceJobs]: jobs(ofTheRemittances),
     [walletChanges]: changes(),
+    [remittanceChanges]: changes(),
     [paymentChanges]: changes(),
   }
 }
@@ -145,6 +152,26 @@ describe('the scheduled jobs', () => {
     const second = await checkOfThePayments()
     expect(second.getByText('payment-service, every hour at minute 30')).toBeInTheDocument()
     expect(second.getByRole('link', { name: 'Passes of this check' })).toHaveAttribute('href', '/payment-ledger-check')
+  })
+
+  test('shows the check of the remittances between the two others and asks remittance-service for its run', async () => {
+    const { received } = changingRoutes({ ...routesOf('OPERATOR'), [runOfTheRemittances]: { body: { change: asked, job: { ...ofTheRemittances, states: ['RUN_ASKED'], runAsked: asked } } } })
+    const user = renderApp(page)
+
+    const job = await region('Check of the remittances against the ledger')
+    expect(job.getByText('remittance-service, every hour at minute 15')).toBeInTheDocument()
+    expect(job.getByRole('link', { name: 'Passes of this check' })).toHaveAttribute('href', '/remittance-ledger-check')
+    expect(screen.getAllByRole('heading', { level: 2 }).map((heading) => heading.textContent)).toEqual([
+      'Check of the top-ups against the ledger',
+      'Check of the remittances against the ledger',
+      'Check of the payments against the ledger',
+    ])
+    await user.click(await job.findByRole('button', { name: 'Run now' }))
+    await givesAReason(user, 'the run of the check of the remittances', 'Compare after the restore')
+    await user.click(screen.getByRole('button', { name: 'Ask for the run' }))
+
+    expect(await job.findByRole('status')).toHaveTextContent('A run of the check of the remittances is asked for.')
+    expect(sentTo(received, runOfTheRemittances)).toHaveLength(1)
   })
 
   const stopping = { ...run, stopAskedByChange: 5 }

@@ -204,9 +204,13 @@ impl Remittance {
                 approvals.clone(),
                 gate,
                 false,
-                remittance_service::adapter::ledger_findings::LedgerFindings::new(
+                database.pool().clone(),
+                remittance_service::ledger_pass(
                     database.pool().clone(),
-                ),
+                    Url::parse(&others).unwrap(),
+                    &Metrics::default(),
+                )
+                .unwrap(),
             ),
             metrics,
             database.clone(),

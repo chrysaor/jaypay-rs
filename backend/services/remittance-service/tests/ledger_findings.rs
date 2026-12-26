@@ -760,7 +760,8 @@ async fn the_passes_are_listed_newest_first_with_what_they_counted_and_with_what
     assert_eq!(ended["result"], "MISMATCH");
     assert_eq!(ended["findings"], 1);
     assert_eq!(ended["walked"], true);
-    assert_eq!(ended["stopAsked"], false);
+    assert_eq!(ended["stopped"], false);
+    assert_eq!(ended["stopAskedByChange"], Value::Null);
     assert_eq!(ended["ledgerWentBack"], false);
     assert_eq!(ended["entriesNotAsked"], 0);
     assert_eq!(ended["entriesOfRemittances"], 1);
