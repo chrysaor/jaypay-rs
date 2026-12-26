@@ -31,6 +31,8 @@ UNITS = {"": 1, "b": 1, "k": 1024, "m": 1024**2, "g": 1024**3, "Ki": 1024, "Mi":
 
 
 COMPOSE_ENVS = ("local", "platform")
+PLATFORMS = {"local": "platform", "dev": "platform-dev", "prod": "platform-prod"}
+RETENTION = {"local": "3d", "dev": "7d", "prod": "35d"}
 DEMO_SHOP = {"frontend-shop", "shop-server"}
 DEMO_SHOP_LISTENER = "shop"
 DEMO_SHOP_NAMES = DEMO_SHOP | {DEMO_SHOP_LISTENER, "shop-site"}
@@ -236,7 +238,7 @@ def unpulled_images(root, rendered_dir):
     problems = []
     for file_name in sorted(os.listdir(rendered_dir)):
         env, extension = os.path.splitext(file_name)
-        if extension != ".json" or loaded_by_k8s_up(root, env):
+        if extension != ".json" or loaded_by_k8s_up(root, "platform" if env in PLATFORMS.values() else env):
             continue
         for kind in ("Deployment", "StatefulSet", "DaemonSet", "Job"):
             for name, container in sorted(rendered_containers(os.path.join(rendered_dir, file_name), kind).items()):
@@ -265,7 +267,7 @@ def authorities_named_and_not_mounted(rendered_dir):
 
 def rendered_secrets(root, rendered_dir):
     problems = []
-    for env in sorted(os.listdir(os.path.join(root, "deploy", "envs"))):
+    for env in (*PLATFORMS, *PLATFORMS.values()):
         for line in read(os.path.join(rendered_dir, f"{env}.json")).splitlines():
             manifest = json.loads(line)
             if manifest.get("kind") == "Secret":
@@ -343,7 +345,7 @@ def repo_server_mount(rendered_dir):
 
 def rollout_scrape(rendered_dir):
     problems = []
-    for env in ("dev", "local", "prod", "platform"):
+    for env in (*PLATFORMS, *PLATFORMS.values()):
         manifests = network_policy.load(os.path.join(rendered_dir, env + ".json"))
         services = {item["metadata"]["name"]: item["spec"] for item in manifests if item["kind"] == "Service"}
         metrics = services.get("payment-service-metrics")
@@ -356,20 +358,55 @@ def rollout_scrape(rendered_dir):
                 or metrics.get("ports") != [{"name": "management", "port": 9080, "targetPort": "management"}]):
             problems.append("dev: payment-service-metrics must select the ready payment pods on management alone")
 
-    platform = network_policy.load(os.path.join(rendered_dir, "platform.json"))
-    data = next(item["data"] for item in platform if item["kind"] == "ConfigMap" and item["metadata"]["name"] == "prometheus-files")
-    pod = next(item["spec"]["template"] for item in platform if item["kind"] == "StatefulSet" and item["metadata"]["name"] == "prometheus")
+    return problems
+
+
+def scoped_targets(job, env, names):
+    groups = job.get("static_configs", [])
+    if len(groups) != 1 or groups[0].get("labels") != {"namespace": env}:
+        return False
+    expected = sorted(f"{name}.{env}.svc.cluster.local:9080" for name in names)
+    return sorted(groups[0].get("targets", [])) == expected and not any(key.endswith("_sd_configs") for key in job)
+
+
+def prometheus_scope(env, names, data, pod, files):
+    problems = []
+    args = pod["spec"]["containers"][0].get("args", [])
+    if [arg for arg in args if arg.startswith("--storage.tsdb.retention")] != [f"--storage.tsdb.retention.time={RETENTION[env]}"]:
+        problems.append(f"prometheus: expected {RETENTION[env]} retention")
     digest = hashlib.sha256((data["prometheus.yml"] + "\n" + data["alerts.yml"]).encode()).hexdigest()
     if pod["metadata"].get("annotations", {}).get("checksum/files") != digest:
         problems.append("prometheus: checksum/files must cover the rendered scrape configuration and rules")
-    files = network_policy.config_files(os.path.join(rendered_dir, "config", "platform.json"))
     config = files["prometheus-files"]["prometheus.yml"]
     if config["global"].get("scrape_interval") != "10s" or config["global"].get("evaluation_interval") != "30s":
         problems.append("prometheus: the rollout rules need a 10s scrape interval and a 30s evaluation interval")
+    if config["global"].get("external_labels") != {"environment": env}:
+        problems.append("prometheus: alerts must carry the selected environment")
     jobs = config["scrape_configs"]
-    if not any("payment-service.dev.svc.cluster.local:9080" in target["targets"]
-               for job in jobs if job["job_name"] == "jaypay" for target in job.get("static_configs", [])):
-        problems.append("prometheus: keep the Dev payment Service target for ServiceDown")
+    expected = ["alertmanager", "gateway", "jaypay"] + (["jaypay-rollout"] if env == "dev" else [])
+    if sorted(job["job_name"] for job in jobs) != expected:
+        return problems + ["prometheus: unexpected or missing scrape job"]
+    by_name = {job["job_name"]: job for job in jobs}
+    job = by_name["jaypay"]
+    if not scoped_targets(job, env, names) or job.get("relabel_configs") != [
+        {"source_labels": ["__address__"], "regex": "([^.:]+)[.:].*", "target_label": "service"}
+    ]:
+        problems.append("prometheus: expected only the matching environment's service targets and labels")
+    if by_name["gateway"] != {
+        "job_name": "gateway", "metrics_path": "/stats/prometheus",
+        "dns_sd_configs": [{"names": ["gateway-metrics.envoy-gateway-system.svc.cluster.local"], "type": "A", "port": 19001}],
+        "metric_relabel_configs": [{"source_labels": ["__name__"], "regex": "envoy_cluster_ratelimit_.*", "action": "keep"}],
+    }:
+        problems.append("prometheus: expected the gateway metrics service of this cluster")
+    alerts = [{"targets": ["alertmanager:9093"]}]
+    if (by_name["alertmanager"] != {"job_name": "alertmanager", "static_configs": alerts}
+            or config.get("alerting", {}).get("alertmanagers") != [{"static_configs": alerts}]):
+        problems.append("prometheus: expected only this cluster's Alertmanager")
+    rules = files["prometheus-files"]["alerts.yml"]["groups"]
+    if sum(group.get("name") == "rollout-http-shadow" for group in rules) != int(env == "dev"):
+        problems.append("prometheus: only dev must evaluate the rollout rules")
+    if env != "dev":
+        return problems
     rollout = [job for job in jobs if job["job_name"] == "jaypay-rollout"]
     if rollout != [{
         "job_name": "jaypay-rollout",
@@ -384,6 +421,48 @@ def rollout_scrape(rendered_dir):
         ],
     }]:
         problems.append("prometheus: discover only Dev payment pods and isolate the rollout histogram")
+    return problems
+
+
+def platform_scope(root, rendered_dir):
+    problems = []
+    names = set(service_images.built(root))
+    services = {name for name in names if name.endswith("-service")}
+    selector = read(os.path.join(root, "deploy", "envoy-gateway", "local", "gateway-metrics.yaml"))
+    if not re.search(r"^    gateway.envoyproxy.io/owning-gateway-namespace: local$", selector, re.M):
+        problems.append("gateway-metrics must select only the local gateway namespace before installation")
+    for env, variant in [*PLATFORMS.items(), ("dev", "platform-external")]:
+        manifests = network_policy.load(os.path.join(rendered_dir, variant + ".json"))
+        sets = [m["spec"]["template"]["spec"] for m in manifests if m["kind"] == "ApplicationSet"]
+        if len(sets) != 1:
+            problems.append(f"{variant}: expected one platform ApplicationSet")
+            continue
+        source = sets[0].get("sources", [{}])[0] if variant == "platform-external" else sets[0].get("source", {})
+        if source.get("helm", {}).get("parameters") != [{"name": "clusterEnvironment", "value": env, "forceString": True}]:
+            problems.append(f"{variant}: the platform ApplicationSet must pin clusterEnvironment to {env}")
+        if variant == "platform-external":
+            continue
+        files = network_policy.config_files(os.path.join(rendered_dir, "config", variant + ".json"))
+        config = {m["metadata"]["name"]: m["data"] for m in manifests if m["kind"] == "ConfigMap"}
+        stores = {m["metadata"]["name"]: m["spec"] for m in manifests if m["kind"] == "StatefulSet"}
+        for name in ("prometheus", "grafana", "alertmanager", "clickhouse"):
+            claims = stores.get(name, {}).get("volumeClaimTemplates", [])
+            if len(claims) != 1 or claims[0]["metadata"].get("labels", {}).get("jaypay.io/environment") != env:
+                problems.append(f"{variant}: {name} must label its data volume for {env}")
+        problems += [f"{variant}: {p}" for p in prometheus_scope(env, services, config["prometheus-files"], stores["prometheus"]["template"], files)]
+        receivers = files["otel-collector-files"]["config.yaml"]["receivers"]
+        paths = sorted(f"/var/log/pods/{env}_*/{name}/*.log" for name in names)
+        components = sorted(f"/var/log/pods/{ns}_*/*/*.log" for ns in (env, "platform", "envoy-gateway-system"))
+        if (sorted(receivers["file_log"]["include"]) != paths or sorted(receivers["file_log/components"]["include"]) != components):
+            problems.append(f"{variant}: collector log paths must stay in the selected namespaces")
+        sources = files["grafana-files"]["datasources.yaml"]["datasources"]
+        locations = {src["uid"]: src.get("url") or src.get("jsonData", {}).get("host") for src in sources}
+        if len(sources) != 3 or locations != {"prometheus": "http://prometheus:9090", "alertmanager": "http://alertmanager:9093", "clickhouse": "clickhouse"}:
+            problems.append(f"{variant}: Grafana must use only the three local data sources")
+        for path in glob.glob(os.path.join(root, "infra", "docker", "grafana", "dashboards", "*.json")):
+            name = os.path.basename(path)
+            if config["grafana-files"].get(name, "").strip() != read(path).strip():
+                problems.append(f"{variant}: Grafana must provision the checked dashboard {name}")
     return problems
 
 
@@ -443,32 +522,42 @@ def compare(name, service, container, secret_keys, trace_fields=False):
 
 
 def network_policies(root, rendered_dir, write):
-    problems, envs = [], []
-    for env in sorted(os.listdir(os.path.join(root, "deploy", "envs"))):
-        manifests = network_policy.load(os.path.join(rendered_dir, f"{env}.json"))
-        config_files = network_policy.config_files(os.path.join(rendered_dir, "config", f"{env}.json"))
-        namespace = re.search(r"^namespace: *(\S+)", read(os.path.join(root, "deploy", "envs", env, "gitops.yaml")), re.MULTILINE).group(1)
-        envs.append((env, namespace, manifests, config_files))
+    problems, outputs = [], {}
     callers = json.loads(read(os.path.join(root, "backend", "libs", "common", "callers.json")))
-    derived_all, derive_problems = network_policy.derived_calls([(namespace, manifests, config_files) for _, namespace, manifests, config_files in envs])
-    problems += derive_problems
-    for env, namespace, manifests, _ in envs:
-        derived = {(callee, port, caller) for callee_namespace, callee, port, caller in derived_all if callee_namespace == namespace}
-        if write:
-            path = os.path.join(root, "deploy", "envs", env, "network-policy", "calls.yaml")
-            os.makedirs(os.path.dirname(path), exist_ok=True)
-            with open(path, "w", encoding="utf-8") as handle:
-                handle.write(network_policy.values_yaml(derived))
-            print(f"check-deploy: wrote {os.path.relpath(path, root)} with {len(derived)} allowed calls")
+    for scope in sorted(os.listdir(os.path.join(root, "deploy", "envs"))):
+        if scope == "platform":
             continue
-        guarded = {os.path.splitext(name)[0] for name in os.listdir(os.path.join(root, "deploy", "envs", env, "service"))} if os.path.isdir(os.path.join(root, "deploy", "envs", env, "service")) else set()
-        problems += [f"{env}: {problem}" for problem in network_policy.caller_problems(callers, derived, guarded)]
-        allowed, allow_problems = network_policy.allowed_calls(manifests)
-        problems += [f"{env}: {problem}" for problem in allow_problems]
-        for callee, port, caller in sorted(derived - allowed, key=str):
-            problems.append(f"{env}: {caller} calls {callee} on port {port}, but no NetworkPolicy allows it, run make network-policy")
-        for callee, port, caller in sorted(allowed - derived, key=str):
-            problems.append(f"{env}: a NetworkPolicy lets {caller} reach {callee} on port {port}, but nothing in deploy/envs makes that call, run make network-policy")
+        if scope not in PLATFORMS:
+            problems.append(f"{scope}: no platform check for this environment")
+            continue
+        graph = []
+        for env, variant in ((scope, scope), ("platform", PLATFORMS[scope])):
+            manifests = network_policy.load(os.path.join(rendered_dir, f"{variant}.json"))
+            config = network_policy.config_files(os.path.join(rendered_dir, "config", f"{variant}.json"))
+            graph.append((env_namespace(root, env), manifests, config))
+        edges, errors = network_policy.derived_calls(graph)
+        problems += [f"{scope}: {problem}" for problem in errors]
+        for env, (namespace, manifests, _) in zip((scope, "platform"), graph):
+            derived = {(callee, port, caller) for ns, callee, port, caller in edges if ns == namespace}
+            if write:
+                outputs.setdefault(env, set()).update(derived)
+                continue
+            label = scope if env == scope else PLATFORMS[scope]
+            service_dir = os.path.join(root, "deploy", "envs", env, "service")
+            guarded = {os.path.splitext(name)[0] for name in os.listdir(service_dir)} if os.path.isdir(service_dir) else set()
+            problems += [f"{label}: {problem}" for problem in network_policy.caller_problems(callers, derived, guarded)]
+            allowed, errors = network_policy.allowed_calls(manifests)
+            problems += [f"{label}: {problem}" for problem in errors]
+            for callee, port, caller in sorted(derived - allowed, key=str):
+                problems.append(f"{label}: {caller} calls {callee} on port {port}, but no NetworkPolicy allows it, run make network-policy")
+            for callee, port, caller in sorted(allowed - derived, key=str):
+                problems.append(f"{label}: a NetworkPolicy lets {caller} reach {callee} on port {port}, but nothing in deploy/envs makes that call, run make network-policy")
+    for env, derived in outputs.items():
+        path = os.path.join(root, "deploy", "envs", env, "network-policy", "calls.yaml")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(network_policy.values_yaml(derived))
+        print(f"check-deploy: wrote {os.path.relpath(path, root)} with {len(derived)} allowed calls")
     return problems
 
 
@@ -710,7 +799,7 @@ def main():
     services = compose_services(os.path.join(root, "infra", "docker"))
     secret_keys = {line.split("=", 1)[0] for line in read(os.path.join(root, "infra", "docker", ".env.example")).splitlines() if "=" in line}
 
-    problems = trace_identity(root, rendered_dir) + rollout_scrape(rendered_dir)
+    problems = trace_identity(root, rendered_dir) + rollout_scrape(rendered_dir) + platform_scope(root, rendered_dir)
     expected = set()
     for name, service in workloads(root, services):
         expected.add(name)
@@ -743,9 +832,10 @@ def main():
     every_env += sorted(glob.glob(os.path.join(rendered_dir, "environment-repository-*.json")))
     problems += [problem for path in every_env for problem in credentials_of_migrations_in_deployments(path)]
     problems += compose_hardening(services)
-    problems += [problem for path in stack for problem in pods_blind_to_their_files(path)]
-    problems += [problem for path in stack for problem in volumes_their_pods_cannot_write(path)]
-    problems += [problem for path in stack for problem in collector_start.problems([json.loads(line) for line in read(path).splitlines()])]
+    platform_stack = stack + [os.path.join(rendered_dir, variant + ".json") for variant in PLATFORMS.values() if variant != "platform"]
+    problems += [problem for path in platform_stack for problem in pods_blind_to_their_files(path)]
+    problems += [problem for path in platform_stack for problem in volumes_their_pods_cannot_write(path)]
+    problems += [problem for path in platform_stack for problem in collector_start.problems([json.loads(line) for line in read(path).splitlines()])]
     problems += [problem for path in stack for problem in database_connections.problems([json.loads(line) for line in read(path).splitlines()])]
     problems += database_connections.compose_problems(services)
     problems += unpulled_images(root, rendered_dir)

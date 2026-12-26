@@ -28,6 +28,8 @@ Start with the [alert catalog](../alerts.md) for severity and routing. Search th
 
 ## Release, upgrade or restore
 
+- [Verify or restore environment-specific observability](observability-isolation.md)
+
 - [Release branches and fixes](release-flow.md) · [Bootstrap, migrate or restore money-service](money-migrations.md)
 - Upgrading from before 0.22.0? Check [top-up retirement](wallet-top-ups.md#before-the-upgrade-to-0220) for `OLD_TOP_UPS_NOT_RETIRED` and [payout handover](payout-authority-cutover.md) for `NOT_HANDED_OVER`, `HANDOVER_NOT_ENDED` or `REFUND_LINE_NOT_TURNED`.
 - [Check 28-day payment budgets](payment-budget.md) · [Rehearse a Dev rollout](rollout-dev.md) · [Compare revisions with synthetic traces](revgate.md)

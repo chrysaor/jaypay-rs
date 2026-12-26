@@ -1,13 +1,14 @@
 {{- if eq .Release.Name "otel-collector" }}
 {{- $config := .Files.Get "files/otel-collector/config.yaml" | fromYaml }}
+{{- $env := required "otel-collector needs clusterEnvironment" .Values.clusterEnvironment }}
 {{- $podLogs := list }}
 {{- range $service, $source := (.Files.Get "files/service-images.yaml" | fromYaml).services }}
-{{- $podLogs = append $podLogs (printf "/var/log/pods/*/%s/*.log" $service) }}
+{{- $podLogs = append $podLogs (printf "/var/log/pods/%s_*/%s/*.log" $env $service) }}
 {{- end }}
 {{- $_ := set $config.receivers.file_log "include" ($podLogs | required "infra/docker/service-images.yaml names no service") }}
 {{- $components := index $config.receivers "file_log/components" }}
-{{- $_ := set $components "include" (list "/var/log/pods/*/*/*.log") }}
-{{- $skipped := append $podLogs (printf "/var/log/pods/*/%s/*.log" .Release.Name) }}
+{{- $_ := set $components "include" (list (printf "/var/log/pods/%s_*/*/*.log" $env) "/var/log/pods/platform_*/*/*.log" "/var/log/pods/envoy-gateway-system_*/*/*.log") }}
+{{- $skipped := append $podLogs (printf "/var/log/pods/platform_*/%s/*.log" .Release.Name) }}
 {{- range .Values.skippedLogs }}
 {{- $skipped = append $skipped (printf "/var/log/pods/%s_*/%s/*.log" (dir .) (base .)) }}
 {{- end }}

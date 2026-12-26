@@ -21,6 +21,8 @@ DIGEST = "sha256:" + "4" * 64
 KUBECTL = """#!/usr/bin/env bash
 echo "kubectl $*" >>"$FAKE_STATE/calls"
 case "$*" in
+  *"get namespace platform "*) echo "$FAKE_PLATFORM" ;;
+  *"get pvc "*) echo "$FAKE_PVC" ;;
   *"get namespace "*) echo "$FAKE_NAMESPACE"; exit "${FAKE_STATUS:-0}" ;;
   *"get applications.argoproj.io "*) echo "$FAKE_APP" ;;
   *"get crd "*) echo "$FAKE_CRD" ;;
@@ -134,6 +136,7 @@ class EnvironmentRepository(unittest.TestCase):
 
     def test_conflicts_and_read_errors_preserve_the_cluster(self):
         for variables in (dict(FAKE_NAMESPACE="namespace/dev"), dict(FAKE_STATUS="1"),
+                          dict(FAKE_PVC="data-prometheus-0 dev"), dict(FAKE_PLATFORM="platform dev"),
                           dict(FAKE_CRD="crd/applications.argoproj.io", FAKE_APP="other prod"),
                           dict(FAKE_CRD="crd/applicationsets.argoproj.io", FAKE_SET="applicationset/prod")):
             with self.subTest(variables=variables):
@@ -176,7 +179,10 @@ class EnvironmentRepository(unittest.TestCase):
 
         self.assertEqual(result.returncode, 0, result.stderr)
         renders = [line for line in calls.splitlines() if line.startswith("docker ")]
-        self.assertEqual(len(renders), 1, calls)
+        self.assertEqual(len(renders), 2, calls)
+        self.assertIn("-f deploy/envs/platform/gitops.yaml", renders[1])
+        self.assertIn("--set-string clusterEnvironment=dev", renders[1])
+        self.assertNotIn("environmentRepoURL=", renders[1])
         self.assertIn("-f deploy/envs/dev/gitops.yaml", renders[0])
         self.assertIn(f"environmentRepoURL=file://{self.environments}", renders[0])
         self.assertEqual((self.root / "build/k8s/dev-gitops.yaml").read_text(), "kind: ApplicationSet\n")
@@ -189,7 +195,10 @@ class EnvironmentRepository(unittest.TestCase):
 
         self.assertEqual(result.returncode, 0, result.stderr)
         renders = [line for line in calls.splitlines() if line.startswith("docker ")]
-        self.assertEqual(len(renders), 1, calls)
+        self.assertEqual(len(renders), 2, calls)
+        self.assertIn("-f deploy/envs/platform/gitops.yaml", renders[1])
+        self.assertIn("--set-string clusterEnvironment=dev", renders[1])
+        self.assertNotIn("environmentRepoURL=", renders[1])
         self.assertIn("-f deploy/envs/dev/gitops.yaml", renders[0])
         self.assertNotIn("prod", result.stdout)
 
@@ -243,7 +252,7 @@ class EnvironmentRepository(unittest.TestCase):
         python = self.work / "python3"
         python.write_text('#!/usr/bin/env bash\nif [ "$1" != -c ]; then echo "$3" >>"$FAKE_STATE/checked"; fi\n')
         python.chmod(python.stat().st_mode | stat.S_IEXEC)
-        for env in ["platform", "local", "dev", "prod"]:
+        for env in ["platform", "platform-dev", "local", "dev", "prod"]:
             rendered = self.root / "build" / "charts" / f"{env}.json"
             rendered.parent.mkdir(parents=True, exist_ok=True)
             rendered.write_text("{}")
@@ -264,7 +273,7 @@ class EnvironmentRepository(unittest.TestCase):
         result, checked = self.checked_environments(K8S_ENV_REPO=f"file://{self.environments}", K8S_ENV_REPO_KEY=str(self.key))
 
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(checked, ["platform", "dev"])
+        self.assertEqual(checked, ["platform-dev", "dev"])
 
 
 if __name__ == "__main__":
