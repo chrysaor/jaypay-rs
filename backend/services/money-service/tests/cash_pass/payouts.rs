@@ -11,7 +11,7 @@ const ATTEMPT: &str = "settlement-71-2";
 const RECEIPT: i64 = 100;
 const CONFIRMED: &str = "confirmed:payout:71";
 
-fn attempt_of(payment: i64) -> String {
+pub(super) fn attempt_of(payment: i64) -> String {
     format!("settlement-{payment}-2")
 }
 
@@ -51,22 +51,47 @@ fn open_with_the_same_money(exceptions: i32, payouts: i32) -> Judged {
     )
 }
 
+pub(super) struct Sent<'a> {
+    pub(super) payment: i64,
+    pub(super) attempt: &'a str,
+    pub(super) amount: i64,
+    pub(super) at: &'a str,
+}
+
+impl Sent<'_> {
+    fn owed(&self) -> Entry {
+        Entry::payout(&self.payment.to_string(), "5", self.amount, 0)
+    }
+}
+
 impl Books {
-    async fn reserved(&self, payment: i64, attempt: &str) {
-        let owed = Entry::payout(&payment.to_string(), "5", SENT, 0);
-        let incarnation = Uuid::new_v4();
+    async fn reserved_as(&self, sent: &Sent<'_>) {
+        let owed = sent.owed();
+        let incarnation = Uuid::from_u128(u128::from(sent.payment.unsigned_abs()));
+        let (payment, amount) = (sent.payment, sent.amount);
         self.sql(&format!(
             "{}; \
              INSERT INTO payout_obligation (payment_id, debit_request_id, entry_key, merchant_id, owed, \
                offset_kept, sent, provenance, control_incarnation, control_revision) \
-               VALUES ({payment}, '{}', '{}', 5, {SENT}, 0, {SENT}, 'LIVE', '{incarnation}', 1); \
+               VALUES ({payment}, '{}', '{}', 5, {amount}, 0, {amount}, 'LIVE', '{incarnation}', 1); \
              INSERT INTO payout_reservation (payment_id, attempt_key, sent, currency, merchant_id, \
                incarnation, control_revision, round_id, account_id) \
-               VALUES ({payment}, '{attempt}', {SENT}, 'KRW', 5, '{incarnation}', 1, 1, 9)",
-            pairing::posting(&owed, NOON_OF_D1, "KRW"),
+               VALUES ({payment}, '{}', {amount}, 'KRW', 5, '{incarnation}', 1, 1, 9)",
+            pairing::posting(&owed, sent.at, "KRW"),
             Entry::debit_of_the_payment(&payment.to_string()),
             owed.key(),
+            sent.attempt,
         ))
+        .await;
+    }
+
+    async fn reserved(&self, payment: i64, attempt: &str) {
+        self.reserved_as(&Sent {
+            payment,
+            attempt,
+            amount: SENT,
+            at: NOON_OF_D1,
+        })
         .await;
     }
 
@@ -78,22 +103,31 @@ impl Books {
             .map(|linked| (linked.attempt_key, linked.amount, linked.transaction_number))
     }
 
-    async fn posted_with_its_receipt(&self, payment: i64, attempt: &str, receipt: i64) {
-        self.reserved(payment, attempt).await;
-        let confirmed = Entry::payout(&payment.to_string(), "5", SENT, 0)
-            .confirmed_by_the_bank()
-            .unwrap();
+    async fn posted_with_its_receipt_as(&self, sent: &Sent<'_>, receipt: i64) {
+        self.reserved_as(sent).await;
+        let confirmed = sent.owed().confirmed_by_the_bank().unwrap();
         self.sql(&format!(
-            "INSERT INTO payout_movement (payment_id, transaction_number) VALUES ({payment}, {receipt}); \
+            "INSERT INTO payout_movement (payment_id, transaction_number) VALUES ({}, {receipt}); \
              {}",
-            pairing::posting(&confirmed, NOON_OF_D1, "KRW"),
+            sent.payment,
+            pairing::posting(&confirmed, sent.at, "KRW"),
         ))
         .await;
     }
 
-    async fn paid_out(&self, payment: i64, attempt: &str, receipt: i64) {
-        self.posted_with_its_receipt(payment, attempt, receipt)
-            .await;
+    async fn posted_with_its_receipt(&self, payment: i64, attempt: &str, receipt: i64) {
+        let sent = Sent {
+            payment,
+            attempt,
+            amount: SENT,
+            at: NOON_OF_D1,
+        };
+        self.posted_with_its_receipt_as(&sent, receipt).await;
+    }
+
+    pub(super) async fn paid_out_as(&self, sent: &Sent<'_>, receipt: i64) {
+        self.posted_with_its_receipt_as(sent, receipt).await;
+        let payment = sent.payment;
         self.sql(&format!(
             "INSERT INTO ledger_command (scope, business_id, operation, caller, fingerprint, \
                fingerprint_version, result, entry_keys) \
@@ -104,11 +138,21 @@ impl Books {
         .await;
         assert_eq!(
             self.receipt(payment).await,
-            Some((attempt.to_owned(), SENT, receipt))
+            Some((sent.attempt.to_owned(), sent.amount, receipt))
         );
     }
 
-    async fn held(&self, payment: i64, attempt: &str) {
+    async fn paid_out(&self, payment: i64, attempt: &str, receipt: i64) {
+        let sent = Sent {
+            payment,
+            attempt,
+            amount: SENT,
+            at: NOON_OF_D1,
+        };
+        self.paid_out_as(&sent, receipt).await;
+    }
+
+    pub(super) async fn held(&self, payment: i64, attempt: &str) {
         self.sql(&format!(
             "INSERT INTO payout_evidence_hold (payment_id, attempt_key, account_id, prior_grant) \
              VALUES ({payment}, '{attempt}', 9, true)"
