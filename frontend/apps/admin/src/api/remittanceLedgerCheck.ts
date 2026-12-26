@@ -36,7 +36,9 @@ const lapSchema = z.object({
   movedAt: z.string(),
   endedAt: z.string().nullable(),
   afterTheLedgerWentBack: z.boolean(),
+  reads: z.enum(['REMITTANCES', 'ENTRIES']),
   remittancesRead: z.number(),
+  entriesRead: z.number(),
   heldBy: z.string().nullable(),
   givenUpBy: z.string().nullable(),
 })

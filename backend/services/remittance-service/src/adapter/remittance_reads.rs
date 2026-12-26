@@ -56,7 +56,7 @@ pub const READ_THESE: &str = concat!(
 );
 
 pub const READ_BY_THE_LAP: &str = concat!(
-    "SELECT lap.lap_id, lap.remittances_read_to, lap.remittances_until, \
+    "SELECT lap.lap_id, lap.remittances_read_to, lap.remittances_until, lap.entries_read_to, lap.entries_until, \
      (lap.ended_at IS NOT NULL OR now() >= pass.started_at + make_interval(secs => $3) \
          OR (NOT lap.after_the_ledger_went_back AND now() >= pass.lap_read_since + make_interval(secs => $2))) \
          AS reads_no_more, old.* \

@@ -12,6 +12,7 @@ pub const LONGEST_ID_ASKED: usize = 225;
 
 const NEW_ENTRIES: &str = "/ledger/new-remittance-entries";
 const ENTRIES_BY_ID: &str = "/ledger/remittance-entries-by-id";
+const OLD_ENTRIES: &str = "/ledger/remittance-entries";
 const LEDGER_WENT_BACK: &str = "LEDGER_WENT_BACK";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -65,6 +66,28 @@ pub struct NewEntries {
     pub incarnation: Option<String>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Journal<'a> {
+    pub after: Option<&'a str>,
+    pub until: Option<&'a str>,
+    pub size: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OldEntry {
+    pub key: String,
+    pub remittance_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OldEntries {
+    pub entries: Vec<OldEntry>,
+    pub until: Option<String>,
+    pub next: Option<String>,
+    pub read: usize,
+    pub watermark: u64,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Kept {
     pub remittances: Vec<ledger_check::Ledger>,
@@ -104,6 +127,94 @@ struct NewEntriesTold {
     watermark: String,
     #[serde(deserialize_with = "sent_even_when_null")]
     incarnation: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OldEntryTold {
+    key: String,
+    remittance_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OldEntriesTold {
+    entries: Vec<OldEntryTold>,
+    #[serde(deserialize_with = "sent_even_when_null")]
+    after: Option<String>,
+    #[serde(deserialize_with = "sent_even_when_null")]
+    until: Option<String>,
+    #[serde(deserialize_with = "sent_even_when_null")]
+    next: Option<String>,
+    read: usize,
+    counted: usize,
+    counted_of_remittances: usize,
+    watermark: String,
+}
+
+impl OldEntriesTold {
+    fn page(self, asked: &Journal<'_>) -> Result<OldEntries, String> {
+        if self.after.as_deref() != asked.after
+            || asked
+                .until
+                .is_some_and(|until| self.until.as_deref() != Some(until))
+        {
+            return Err("the page starts or ends at another entry than was asked".to_owned());
+        }
+        if self.until.is_none() && self.read > 0 {
+            return Err(format!(
+                "the page read {} entries of a walk without an end",
+                self.read
+            ));
+        }
+        if self.read != self.counted {
+            return Err(format!(
+                "the page read {} entries and the journal has {} there",
+                self.read, self.counted
+            ));
+        }
+        let goes_on = match self.next.as_deref() {
+            Some(next) => self.read == asked.size && Some(next) != asked.after,
+            None => self.read < asked.size,
+        };
+        if !goes_on {
+            return Err(format!(
+                "the page read {} of {} entries and does not go on as that says",
+                self.read, asked.size
+            ));
+        }
+        let keys: BTreeSet<&str> = self
+            .entries
+            .iter()
+            .map(|entry| entry.key.as_str())
+            .collect();
+        if self.entries.len() != self.counted_of_remittances
+            || keys.len() != self.entries.len()
+            || self.entries.len() > self.read
+        {
+            return Err(format!(
+                "the page shows {} different entries of {} among {} read and the journal has {} of remittances there",
+                keys.len(),
+                self.entries.len(),
+                self.read,
+                self.counted_of_remittances
+            ));
+        }
+        Ok(OldEntries {
+            watermark: watermark(&self.watermark)?,
+            until: self.until,
+            next: self.next,
+            read: self.read,
+            entries: self
+                .entries
+                .into_iter()
+                .map(|told| OldEntry {
+                    key: told.key,
+                    remittance_id: told.remittance_id,
+                })
+                .collect(),
+        })
+    }
 }
 
 #[derive(Serialize)]
@@ -415,6 +526,25 @@ impl Ledger {
         walked(&reply, walk)
     }
 
+    pub async fn old_entries(&self, journal: &Journal<'_>) -> Result<OldEntries, NotAnswered> {
+        let size = journal.size.to_string();
+        let query: Vec<(&str, &str)> = [
+            ("size", Some(size.as_str())),
+            ("after", journal.after),
+            ("until", journal.until),
+        ]
+        .into_iter()
+        .filter_map(|(name, value)| Some((name, value?)))
+        .collect();
+        let reply = self
+            .client
+            .get_with_query::<OldEntriesTold>(&self.base, OLD_ENTRIES, &[], &query)
+            .await;
+        told(OLD_ENTRIES, reply)?
+            .page(journal)
+            .map_err(broken(OLD_ENTRIES))
+    }
+
     pub async fn kept_of(&self, remittances: &[String]) -> Result<Kept, NotAnswered> {
         let reply = self
             .client
@@ -423,5 +553,101 @@ impl Ledger {
         told(ENTRIES_BY_ID, reply)?
             .read(remittances)
             .map_err(broken(ENTRIES_BY_ID))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+
+    use super::{Journal, OldEntriesTold};
+
+    const ASKED: Journal<'static> = Journal {
+        after: Some("61"),
+        until: Some("7a"),
+        size: 2,
+    };
+
+    fn told() -> Value {
+        json!({
+            "entries": [{"key": "remittance-7-decrease", "remittanceId": "7"}],
+            "after": "61",
+            "until": "7a",
+            "next": "62",
+            "read": 2,
+            "counted": 2,
+            "countedOfRemittances": 1,
+            "watermark": "900"
+        })
+    }
+
+    fn page(told: Value, asked: &Journal<'_>) -> Result<super::OldEntries, String> {
+        serde_json::from_value::<OldEntriesTold>(told)
+            .map_err(|why| why.to_string())?
+            .page(asked)
+    }
+
+    fn with(field: &str, value: Value) -> Value {
+        let mut told = told();
+        told[field] = value;
+        told
+    }
+
+    #[test]
+    fn a_page_of_the_old_entries_is_taken_as_the_ledger_told_it() {
+        let page = page(told(), &ASKED).unwrap();
+
+        assert_eq!((page.read, page.watermark, page.entries.len()), (2, 900, 1));
+        assert_eq!(page.until.as_deref(), Some("7a"));
+        assert_eq!(page.next.as_deref(), Some("62"));
+        assert_eq!(page.entries[0].remittance_id, "7");
+        let last = with("next", Value::Null);
+        assert!(page_of_the_last(last).next.is_none());
+    }
+
+    fn page_of_the_last(mut told: Value) -> super::OldEntries {
+        told["read"] = json!(1);
+        told["counted"] = json!(1);
+        page(told, &ASKED).unwrap()
+    }
+
+    #[test]
+    fn a_page_of_the_old_entries_that_skips_goes_back_or_leaves_an_entry_out_is_refused() {
+        let twice = json!([
+            {"key": "remittance-7-decrease", "remittanceId": "7"},
+            {"key": "remittance-7-decrease", "remittanceId": "7"}
+        ]);
+        let wrong = [
+            with("after", json!("60")),
+            with("after", Value::Null),
+            with("until", json!("7b")),
+            with("counted", json!(3)),
+            with("next", json!("61")),
+            with("next", Value::Null),
+            with("read", json!(1)),
+            with("countedOfRemittances", json!(2)),
+            with("countedOfRemittances", json!(0)),
+            with("entries", twice),
+            with("watermark", json!("soon")),
+        ];
+        for told in wrong {
+            assert!(page(told.clone(), &ASKED).is_err(), "{told}");
+        }
+        let mut without_a_field = told();
+        without_a_field.as_object_mut().unwrap().remove("until");
+        assert!(page(without_a_field, &ASKED).is_err());
+
+        let from_the_start = Journal {
+            after: None,
+            until: None,
+            size: 2,
+        };
+        let mut endless = with("after", Value::Null);
+        endless["until"] = Value::Null;
+        assert!(page(endless, &from_the_start).is_err());
+        let mut more_named_than_read = with("read", json!(0));
+        more_named_than_read["counted"] = json!(0);
+        more_named_than_read["next"] = Value::Null;
+        assert!(page(more_named_than_read, &ASKED).is_err());
     }
 }

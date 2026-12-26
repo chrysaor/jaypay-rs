@@ -78,7 +78,9 @@ const lap = {
   movedAt: '2026-12-22T03:01:00.000Z',
   endedAt: null,
   afterTheLedgerWentBack: false,
+  reads: 'REMITTANCES',
   remittancesRead: 52000,
+  entriesRead: 0,
   heldBy: null,
   givenUpBy: null,
 }
@@ -182,22 +184,48 @@ describe('the check of the remittances against the ledger', () => {
       ['Lap 3, begun Dec 21, 2026, 10:00 PM UTC, reads the old remittances: 52000 read.', 'It stands still: POST /ledger/remittance-entries-by-id: 503'],
     ],
     [
+      'it reads the journal',
+      passes({ ...reading, lap: { ...lap, reads: 'ENTRIES', remittancesRead: 990000, entriesRead: 41000 } }),
+      ['Lap 3, begun Dec 21, 2026, 10:00 PM UTC, read 990000 old remittances and reads the journal: 41000 entries read.'],
+    ],
+    [
+      'it waits for a money-service that does not know the old entries',
+      passes({ ...reading, lap: { ...lap, reads: 'ENTRIES', remittancesRead: 990000, heldBy: 'money-service answered /ledger/remittance-entries with the status 404' } }),
+      [
+        'Lap 3, begun Dec 21, 2026, 10:00 PM UTC, read 990000 old remittances and reads the journal: 0 entries read.',
+        'It stands still: money-service answered /ledger/remittance-entries with the status 404',
+      ],
+    ],
+    [
       'it ended',
-      passes(pass, { ...reading, passId: 11, lap: { ...lap, remittancesRead: 990000, endedAt: '2026-12-22T02:30:00.000Z' } }),
-      ['Lap 3 read every old remittance from Dec 21, 2026, 10:00 PM UTC to Dec 22, 2026, 2:30 AM UTC: 990000 remittances.', 'Pass 11 read it last.'],
+      passes(pass, { ...reading, passId: 11, lap: { ...lap, reads: 'ENTRIES', remittancesRead: 990000, entriesRead: 4100000, endedAt: '2026-12-22T02:30:00.000Z' } }),
+      [
+        'Lap 3 read every old remittance and every entry of the journal from Dec 21, 2026, 10:00 PM UTC to Dec 22, 2026, 2:30 AM UTC: 990000 remittances and 4100000 entries.',
+        'Pass 11 read it last.',
+      ],
     ],
     [
       'it was given up and the next began after the ledger went back',
       passes({ ...reading, lap: { ...lap, lapId: 4, afterTheLedgerWentBack: true, remittancesRead: 10 } }, { ...reading, passId: 11, lap: { ...lap, givenUpBy: 'the ledger went back or is another ledger' } }),
       ['Lap 4, begun Dec 21, 2026, 10:00 PM UTC, reads the old remittances: 10 read.', 'It began because the ledger went back, so each pass reads it until the pass is 55 minutes old.'],
     ],
-    ['the newest was given up', passes({ ...reading, lap: { ...lap, endedAt: '2026-12-22T02:30:00.000Z', givenUpBy: 'the ledger went back or is another ledger' } }), ['Lap 3 was given up Dec 22, 2026, 2:30 AM UTC after 52000 remittances: the ledger went back or is another ledger']],
+    ['the newest was given up', passes({ ...reading, lap: { ...lap, endedAt: '2026-12-22T02:30:00.000Z', givenUpBy: 'the ledger went back or is another ledger' } }), ['Lap 3 was given up Dec 22, 2026, 2:30 AM UTC after 52000 remittances and 0 entries: the ledger went back or is another ledger']],
   ])('says where the lap over the old remittances is when %s', async (_, listed, said) => {
     fakeRoutes({ ...routesOf(), [passesRoute]: listed })
     renderApp('/remittance-ledger-check')
 
     const old = await region('Old remittances read again')
     for (const line of said) expect(await old.findByText(line)).toBeInTheDocument()
+  })
+
+  test('the page says that a lap reads the old remittances and then the journal', async () => {
+    fakeRoutes(routesOf())
+    renderApp('/remittance-ledger-check')
+
+    const old = await region('Old remittances read again')
+    expect(old.getByText(/and then the whole journal a part at a time/)).toBeInTheDocument()
+    expect(old.getByText(/An old entry that names no remittance is found when the lap comes to it/)).toBeInTheDocument()
+    expect(old.queryByText(/does not read the old entries/)).not.toBeInTheDocument()
   })
 
   test('a pass tells the lap it read and a running one that it reads the old remittances', async () => {

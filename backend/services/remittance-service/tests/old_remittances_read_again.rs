@@ -312,9 +312,10 @@ async fn a_remittance_that_moves_while_the_lap_reads_it_is_listed_and_compared_b
     assert_eq!(stack.listed().await, moving);
     let lap = stack.lap().await;
     assert_eq!(lap["remittances_read_to"], lap["remittances_until"]);
-    assert!(lap["ended_at"].is_string(), "{lap}");
+    assert_eq!(lap["ended_at"], Value::Null);
     let ended = stack.finished(&reading, pass).await;
     assert_eq!(ended["result"], "INCOMPLETE", "{ended}");
+    assert!(stack.lap().await["ended_at"].is_string());
 
     let before = stack.money.reads.asked_by_id();
     let next = stack.ended(&hourly).await;
@@ -393,7 +394,13 @@ async fn two_instances_that_step_at_once_at_every_handover_move_the_lap_once_and
         match stepped {
             Stepped::Moved(next) => {
                 let read = count(&lap, "remittances_read") - before;
-                assert!([AT_ONCE, 50].contains(&read), "step {steps}: {lap}");
+                let reads_the_journal = lap["ended_at"].is_string();
+                assert_eq!(
+                    [AT_ONCE, 50].contains(&read),
+                    !reads_the_journal,
+                    "step {steps}: {lap}"
+                );
+                assert_eq!(read == 0, reads_the_journal, "step {steps}: {lap}");
                 assert_eq!(
                     lap["remittances_read"],
                     stack.pass().await["remittances_read"]
@@ -412,7 +419,7 @@ async fn two_instances_that_step_at_once_at_every_handover_move_the_lap_once_and
     assert_eq!(lap["remittances_read_to"], json!(old[449].to_string()));
     assert!(lap["ended_at"].is_string(), "{lap}");
     assert_eq!(stack.laps().await, 1);
-    assert_eq!(steps, 4);
+    assert_eq!(steps, 5);
 }
 
 #[tokio::test]

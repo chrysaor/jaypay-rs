@@ -1,9 +1,20 @@
+use std::collections::{BTreeMap, BTreeSet};
+
 use sqlx::FromRow;
 use tracing::{info, warn};
 use uuid::Uuid;
 
-use super::{Evidence, LedgerPass, Moving, Pass, Stepped, told_as_ended};
-use crate::adapter::remittance_reads::read_by_the_lap;
+use super::{
+    Counted, Evidence, Kept, LedgerPass, Moving, Pass, Stepped, log, many, of_a_remittance,
+    told_as_ended,
+};
+use crate::{
+    adapter::{
+        ledger::{ENTRIES_WALKED_AT_ONCE, Journal},
+        remittance_reads::{own_among, read_by_the_lap},
+    },
+    domain::ledger_check::{Finding, Found},
+};
 
 pub(super) const GIVEN_UP_AS_THE_LEDGER_WENT_BACK: &str =
     "the ledger went back or is another ledger";
@@ -20,47 +31,77 @@ pub(super) const READ_BY_THE_PASS: &str = concat!(
     leased!()
 );
 
+pub(super) const FOUND_BY_THE_LAP: &str = "INSERT INTO remittance_ledger_finding (named_id, kind, first_pass_id, last_pass_id, remittance_service, ledger) \
+     SELECT found.named_id, 'ENTRY_WITHOUT_A_REMITTANCE', $1, $1, found.remittance_service, found.ledger \
+     FROM unnest($2::text[], $3::text[], $4::text[]) AS found (named_id, remittance_service, ledger) \
+     ON CONFLICT (named_id, kind) WHERE cleared_at IS NULL DO NOTHING \
+     RETURNING named_id, kind, true AS first_seen";
+
 #[derive(Clone, Debug, PartialEq, Eq, FromRow)]
 pub struct Lap {
     pub(super) lap_id: i64,
     pub(super) remittances_read_to: Option<Uuid>,
     remittances_until: Option<Uuid>,
+    pub(super) entries_read_to: Option<String>,
+    pub(super) entries_until: Option<String>,
 }
 
 #[derive(Debug)]
 pub(super) struct LapMoved {
     pub(super) from: Lap,
-    pub(super) to: Option<Uuid>,
+    pub(super) to: Lap,
     pub(super) ends: bool,
     pub(super) held_by: Option<String>,
 }
 
 impl Lap {
-    fn past(self, last: Uuid) -> LapMoved {
+    fn moved_to(self, to: Self) -> LapMoved {
         LapMoved {
             from: self,
-            to: Some(last),
+            to,
             ends: false,
             held_by: None,
         }
     }
 
-    fn past_the_last(self) -> LapMoved {
+    fn past(self, last: Uuid) -> LapMoved {
+        let to = Self {
+            remittances_read_to: Some(last),
+            ..self.clone()
+        };
+        self.moved_to(to)
+    }
+
+    fn past_the_last_remittance(self) -> LapMoved {
+        let to = Self {
+            remittances_read_to: self.remittances_until,
+            ..self.clone()
+        };
+        self.moved_to(to)
+    }
+
+    fn past_entries(self, until: Option<String>, next: Option<String>) -> LapMoved {
+        let ends = next.is_none();
+        let to = Self {
+            entries_until: until,
+            entries_read_to: next.or_else(|| self.entries_read_to.clone()),
+            ..self.clone()
+        };
         LapMoved {
-            to: self.remittances_until,
-            from: self,
-            ends: true,
-            held_by: None,
+            ends,
+            ..self.moved_to(to)
         }
     }
 
     fn held_by(self, why: String) -> LapMoved {
         LapMoved {
-            to: self.remittances_read_to,
-            from: self,
-            ends: false,
             held_by: Some(why),
+            ..self.clone().moved_to(self)
         }
+    }
+
+    fn has_read_every_remittance(&self) -> bool {
+        self.remittances_read_to == self.remittances_until
     }
 }
 
@@ -107,7 +148,7 @@ impl LedgerPass {
         if open.is_none() {
             info!(
                 pass_id = pass.pass_id,
-                lap_id, "A lap over the old remittances began"
+                lap_id, "A lap over the old remittances and the old entries of the ledger began"
             );
         }
         Ok(Stepped::Moved(reading))
@@ -130,16 +171,97 @@ impl LedgerPass {
             return self.end(pass).await;
         }
         match read.remittances.last() {
-            None => self.lap_moves(pass, &read.lap.past_the_last()).await,
+            None if read.lap.has_read_every_remittance() => {
+                self.read_the_old_entries(pass, read.lap).await
+            }
+            None => {
+                self.lap_moves(pass, &read.lap.past_the_last_remittance())
+                    .await
+            }
             Some((last, _)) => {
                 let lap = if read.remittances.len() == size {
                     read.lap.past(*last)
                 } else {
-                    read.lap.past_the_last()
+                    read.lap.past_the_last_remittance()
                 };
                 self.compare(pass, read.remittances, Some(lap)).await
             }
         }
+    }
+
+    async fn read_the_old_entries(&self, pass: &Pass, lap: Lap) -> Result<Stepped, sqlx::Error> {
+        let asked = Journal {
+            after: lap.entries_read_to.as_deref(),
+            until: lap.entries_until.as_deref(),
+            size: ENTRIES_WALKED_AT_ONCE,
+        };
+        let page = match self.ledger.old_entries(&asked).await {
+            Ok(page) => page,
+            Err(why) => return self.hold_the_lap(pass, lap, why.to_string()).await,
+        };
+        let mut shown: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+        for entry in &page.entries {
+            shown
+                .entry(entry.remittance_id.as_str())
+                .or_default()
+                .insert(entry.key.as_str());
+        }
+        let named: Vec<Uuid> = shown.keys().filter_map(|id| of_a_remittance(id)).collect();
+        let own = own_among(&self.pool, &named).await?;
+        let evidence: Evidence = shown
+            .iter()
+            .filter(|(id, _)| !of_a_remittance(id).is_some_and(|id| own.contains(&id)))
+            .map(|(id, keys)| {
+                let keys: Vec<&str> = keys.iter().copied().collect();
+                (
+                    ((*id).to_owned(), Finding::EntryWithoutARemittance),
+                    Found::walked_without_a_remittance(&keys),
+                )
+            })
+            .collect();
+        let counted = Counted {
+            entries_walked: many(page.read),
+            entries_of_remittances: many(page.entries.len()),
+            ..Counted::default()
+        };
+        let lap_id = lap.lap_id;
+        let lap = lap.past_entries(page.until, page.next);
+        let next = Pass {
+            asks_failed: 0,
+            ..pass.clone()
+        };
+        let moving = Moving {
+            watermark: Some(page.watermark),
+            counted,
+            lap: Some(&lap),
+            ..Moving::to(&next)
+        };
+        let mut transaction = self.pool.begin().await?;
+        let Some(moved) = self.moved(&mut transaction, &moving).await? else {
+            return Ok(Stepped::Lost);
+        };
+        let (mut ids, mut remittance_service, mut ledger) = (Vec::new(), Vec::new(), Vec::new());
+        for ((named_id, _), found) in &evidence {
+            ids.push(named_id.as_str());
+            remittance_service.push(found.remittance_service.as_str());
+            ledger.push(found.ledger.as_str());
+        }
+        let kept: Vec<Kept> = sqlx::query_as(FOUND_BY_THE_LAP)
+            .bind(pass.pass_id)
+            .bind(ids)
+            .bind(remittance_service)
+            .bind(ledger)
+            .fetch_all(&mut *transaction)
+            .await?;
+        transaction.commit().await?;
+        log(pass.pass_id, &kept);
+        if lap.ends {
+            info!(
+                pass_id = pass.pass_id,
+                lap_id, "A lap over the old remittances and the old entries of the ledger ended"
+            );
+        }
+        Ok(Stepped::Moved(moved))
     }
 
     async fn lap_moves(&self, pass: &Pass, lap: &LapMoved) -> Result<Stepped, sqlx::Error> {
@@ -180,7 +302,7 @@ impl LedgerPass {
             pass_id = pass.pass_id,
             lap_id,
             why,
-            "The lap over the old remittances stays where it is, and the next pass reads from the same place"
+            "The lap over the old remittances and the old entries stays where it is, and the next pass reads from the same place"
         );
         Ok(told_as_ended(ended))
     }

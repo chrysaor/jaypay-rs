@@ -117,10 +117,11 @@ function Waiting({ listed }: { listed: RemittancesWaiting | undefined }) {
 function placeOf(lap: RemittanceLedgerLap) {
   const name = `Lap ${String(lap.lapId)}`
   const began = formatDateTime(lap.startedAt)
-  const read = `${String(lap.remittancesRead)} remittances`
+  const read = `${String(lap.remittancesRead)} remittances and ${String(lap.entriesRead)} entries`
   if (lap.givenUpBy !== null) return `${name} was given up ${formatDateTime(lap.endedAt)} after ${read}: ${lap.givenUpBy}`
-  if (lap.endedAt !== null) return `${name} read every old remittance from ${began} to ${formatDateTime(lap.endedAt)}: ${read}.`
-  return `${name}, begun ${began}, reads the old remittances: ${String(lap.remittancesRead)} read.`
+  if (lap.endedAt !== null) return `${name} read every old remittance and every entry of the journal from ${began} to ${formatDateTime(lap.endedAt)}: ${read}.`
+  if (lap.reads === 'REMITTANCES') return `${name}, begun ${began}, reads the old remittances: ${String(lap.remittancesRead)} read.`
+  return `${name}, begun ${began}, read ${String(lap.remittancesRead)} old remittances and reads the journal: ${String(lap.entriesRead)} entries read.`
 }
 
 function OldRemittances({ passes }: { passes: RemittanceLedgerPass[] | undefined }) {
@@ -130,9 +131,10 @@ function OldRemittances({ passes }: { passes: RemittanceLedgerPass[] | undefined
     <section aria-label="Old remittances read again">
       <h2>Old remittances read again</h2>
       <p className="summary">
-        A remittance that agreed and rests is not read by the next pass. At its end a pass reads the remittances that are not listed a
-        part at a time, and a lap is one round over all of them. What the ledger loses or changes of an old remittance is found when the
-        lap comes to it, and the remittance is listed again. The lap does not read the old entries of the journal.
+        A remittance that agreed and rests is not read by the next pass. At its end a pass reads the remittances that are not listed
+        and then the whole journal a part at a time, and a lap is one round over both. What the ledger loses or changes of an old
+        remittance is found when the lap comes to it, and the remittance is listed again. An old entry that names no remittance is found
+        when the lap comes to it, and is accepted only after the next pass asked the ledger about it.
       </p>
       {passes !== undefined && lap === null ? <p className="empty">No pass on this page read an old remittance.</p> : null}
       {last !== undefined && lap !== null ? (

@@ -4,7 +4,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use money_service::adapter::{
     new_remittance_entries::{COUNTED_BETWEEN, WALKED_AMONG},
-    remittance_entries::{CLAIMS_KEPT, ENTRIES_KEPT, REFUNDS_KEPT},
+    remittance_entries::{
+        CLAIMS_KEPT, COUNTED_AFTER as OLD_ENTRIES_COUNTED_AFTER,
+        ENTRIES_AFTER as OLD_ENTRIES_AFTER, ENTRIES_KEPT, REFUNDS_KEPT,
+    },
 };
 use reqwest::StatusCode;
 use serde_json::{Value, json};
@@ -14,6 +17,7 @@ use support::{Money, new_member, new_request_id};
 const CALLER: &str = "remittance-service";
 const NEW_ENTRIES: &str = "/ledger/new-remittance-entries";
 const BY_ID: &str = "/ledger/remittance-entries-by-id";
+const OLD_ENTRIES: &str = "/ledger/remittance-entries";
 const AMOUNT: i64 = 24_000;
 const BANK: (&str, &str) = ("BANK", "");
 
@@ -578,9 +582,18 @@ async fn posts(entry: &mut PgConnection, key: &str, lines: &[((&str, &str), i64)
 }
 
 async fn page(money: &Money, caller: Option<&str>, query: &str) -> (StatusCode, Value) {
+    page_of(money, NEW_ENTRIES, caller, query).await
+}
+
+async fn page_of(
+    money: &Money,
+    route: &str,
+    caller: Option<&str>,
+    query: &str,
+) -> (StatusCode, Value) {
     let mut request = money
         .client()
-        .get(format!("{}{NEW_ENTRIES}{query}", money.service));
+        .get(format!("{}{route}{query}", money.service));
     if let Some(caller) = caller {
         request = request.header("x-jaypay-service", caller);
     }
@@ -650,6 +663,124 @@ async fn walked(money: &Money, size: usize, from: Option<&str>) -> Walked {
             }
         }
     }
+}
+
+struct WalkedByKey {
+    found: BTreeSet<(String, String)>,
+    read: u64,
+    pages: usize,
+}
+
+async fn walked_by_key(money: &Money, size: usize, until: Option<&str>) -> WalkedByKey {
+    let (mut after, mut until) = (None::<String>, until.map(str::to_owned));
+    let (mut found, mut read, mut pages) = (BTreeSet::new(), 0, 0);
+    let mut last = String::new();
+    loop {
+        let mut query = format!("?size={size}");
+        for (name, place) in [("after", &after), ("until", &until)] {
+            if let Some(place) = place {
+                query.push_str(&format!("&{name}={place}"));
+            }
+        }
+        let (status, answer) = page_of(money, OLD_ENTRIES, Some(CALLER), &query).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(answer.as_object().unwrap().len(), 8, "{answer}");
+        assert_eq!(answer.get("after"), Some(&json!(after)), "{answer}");
+        let entries = answer["entries"].as_array().unwrap();
+        assert_eq!(answer["read"], answer["counted"], "{answer}");
+        assert_eq!(
+            answer["countedOfRemittances"].as_u64(),
+            u64::try_from(entries.len()).ok(),
+            "{answer}"
+        );
+        assert!(answer["watermark"].as_str().unwrap().parse::<u64>().is_ok());
+        for entry in entries {
+            let text = |field: &str| entry[field].as_str().unwrap().to_owned();
+            assert_eq!(entry.as_object().unwrap().len(), 2, "{entry}");
+            assert!(last < text("key"), "{entry} after {last}");
+            last = text("key");
+            assert!(found.insert((text("remittanceId"), text("key"))));
+        }
+        read += answer["read"].as_u64().unwrap();
+        pages += 1;
+        let told = answer["until"].as_str().unwrap().to_owned();
+        assert!(until.is_none_or(|until| until == told), "{answer}");
+        until = Some(told);
+        match answer["next"].as_str() {
+            Some(next) => after = Some(next.to_owned()),
+            None => return WalkedByKey { found, read, pages },
+        }
+    }
+}
+
+fn cursor_of(key: &str) -> String {
+    key.bytes().map(|byte| format!("{byte:02x}")).collect()
+}
+
+#[tokio::test]
+async fn the_walk_by_key_names_the_entries_the_walk_by_transaction_names_whatever_the_size_of_a_page()
+ {
+    let money = Money::start().await;
+    let (status, empty) = page_of(&money, OLD_ENTRIES, Some(CALLER), "").await;
+    assert_eq!(status, StatusCode::OK, "{empty}");
+    assert_eq!(
+        (
+            &empty["entries"],
+            &empty["until"],
+            &empty["next"],
+            &empty["read"]
+        ),
+        (&json!([]), &Value::Null, &Value::Null, &json!(0)),
+        "{empty}"
+    );
+    let made = a_remittance_of_every_path(&money).await;
+    entries_of_the_other_flows(&money, &made.sender).await;
+    let mut of_remittances = made.entries();
+    of_remittances.extend(entries_named_like_those_of_a_remittance(&money).await);
+    closed(&money).await;
+    let journaled: i64 = sqlx::query_scalar("SELECT count(*) FROM ledger_entry")
+        .fetch_one(money.owner.pool())
+        .await
+        .unwrap();
+    assert_eq!(walked(&money, 1_000, None).await.found, of_remittances);
+
+    for size in [1, 2, 7, 1_000] {
+        let walk = walked_by_key(&money, size, None).await;
+        assert_eq!(walk.found, of_remittances, "{size}");
+        assert_eq!(i64::try_from(walk.read).unwrap(), journaled, "{size}");
+        assert_eq!(
+            walk.pages,
+            usize::try_from(journaled).unwrap() / size + 1,
+            "{size}"
+        );
+    }
+
+    let keys: Vec<String> =
+        sqlx::query_scalar("SELECT entry_key::text FROM ledger_entry ORDER BY entry_key")
+            .fetch_all(money.owner.pool())
+            .await
+            .unwrap();
+    let middle = &keys[keys.len() / 2];
+    let first_half = walked_by_key(&money, 3, Some(&cursor_of(middle))).await;
+    assert_eq!(first_half.read, u64::try_from(keys.len() / 2 + 1).unwrap());
+    let position = |key: &String| keys.iter().position(|kept| kept == key).unwrap();
+    assert_eq!(
+        first_half.found,
+        of_remittances
+            .iter()
+            .filter(|(_, key)| position(key) <= keys.len() / 2)
+            .cloned()
+            .collect()
+    );
+    journal(
+        &money,
+        "zzz-posted-after-the-end",
+        BANK,
+        ("WALLET", &made.sender),
+    )
+    .await;
+    let later = walked_by_key(&money, 1_000, Some(&cursor_of(keys.last().unwrap()))).await;
+    assert_eq!(i64::try_from(later.read).unwrap(), journaled);
 }
 
 async fn entries_of_the_other_flows(money: &Money, payer: &str) {
@@ -1067,13 +1198,18 @@ async fn only_the_service_of_the_remittances_may_ask_and_only_in_the_form_of_eac
         let (status, refused) = page(&money, Some(caller), "").await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{refused}");
         assert_eq!(refused["error"], "REMITTANCES_NOT_FOR_THIS_SERVICE");
+        let (status, refused) = page_of(&money, OLD_ENTRIES, Some(caller), "").await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{refused}");
+        assert_eq!(refused["error"], "REMITTANCES_NOT_FOR_THIS_SERVICE");
         let (status, refused) = asked(&money, Some(("x-jaypay-service", caller)), &one).await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{refused}");
         assert_eq!(refused["error"], "REMITTANCES_NOT_FOR_THIS_SERVICE");
     }
-    let (status, refused) = page(&money, None, "").await;
-    assert_eq!(status, StatusCode::FORBIDDEN, "{refused}");
-    assert_eq!(refused["error"], "SERVICE_NOT_NAMED");
+    for route in [NEW_ENTRIES, OLD_ENTRIES] {
+        let (status, refused) = page_of(&money, route, None, "").await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{refused}");
+        assert_eq!(refused["error"], "SERVICE_NOT_NAMED");
+    }
     for header in [None, Some(("x-jaypay-staff", "operator-kim"))] {
         let (status, refused) = asked(&money, header, &one).await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{refused}");
@@ -1143,6 +1279,29 @@ async fn only_the_service_of_the_remittances_may_ask_and_only_in_the_form_of_eac
         assert_eq!(status, StatusCode::BAD_REQUEST, "{query} {refused}");
         assert_eq!(refused["error"], "INVALID_PAGE", "{query}");
     }
+    let long = "61".repeat(256);
+    for query in [
+        "?size=0".to_owned(),
+        "?size=1001".to_owned(),
+        "?size=ten".to_owned(),
+        "?size=1&size=1".to_owned(),
+        "?after=".to_owned(),
+        "?after=abc".to_owned(),
+        "?after=6A".to_owned(),
+        "?after=00".to_owned(),
+        "?after=61&after=61".to_owned(),
+        "?until=6g".to_owned(),
+        "?until=61&until=61".to_owned(),
+        "?after=62&until=61".to_owned(),
+        "?requestId=r-1".to_owned(),
+        format!("?after={long}"),
+    ] {
+        let (status, refused) = page_of(&money, OLD_ENTRIES, Some(CALLER), &query).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{query} {refused}");
+        assert_eq!(refused["error"], "INVALID_PAGE", "{query}");
+    }
+    let (status, answer) = page_of(&money, OLD_ENTRIES, Some(CALLER), "?after=61&until=61").await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
 }
 
 macro_rules! rows_of {
@@ -1172,7 +1331,7 @@ async fn kept_by_the_ledger(money: &Money) -> Vec<String> {
 }
 
 #[tokio::test]
-async fn the_two_questions_about_remittances_change_no_row_of_the_ledger() {
+async fn the_questions_about_remittances_change_no_row_of_the_ledger() {
     let money = Money::start().await;
     let made = a_remittance_of_every_path(&money).await;
     closed(&money).await;
@@ -1194,12 +1353,16 @@ async fn the_two_questions_about_remittances_change_no_row_of_the_ledger() {
     .await;
     let (status, _) = page(&money, Some(CALLER), "?after=1&until=18446744073709551615").await;
     assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(
+        walked_by_key(&money, 2, None).await.found.len(),
+        made.entries().len()
+    );
 
     assert_eq!(kept_by_the_ledger(&money).await, before);
 }
 
 #[tokio::test]
-async fn the_two_questions_about_remittances_find_every_row_by_an_index() {
+async fn the_questions_about_remittances_find_every_row_by_an_index() {
     let money = Money::start().await;
     let mut session = money.database.pool().acquire().await.unwrap();
     sqlx::query("SET enable_seqscan = off")
@@ -1209,6 +1372,8 @@ async fn the_two_questions_about_remittances_find_every_row_by_an_index() {
     for question in [
         WALKED_AMONG,
         COUNTED_BETWEEN,
+        OLD_ENTRIES_AFTER,
+        OLD_ENTRIES_COUNTED_AFTER,
         REFUNDS_KEPT,
         ENTRIES_KEPT,
         CLAIMS_KEPT,
