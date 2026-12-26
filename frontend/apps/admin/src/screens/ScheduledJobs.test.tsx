@@ -1,6 +1,6 @@
 import { fakeRoutes, fakeServer, heldReply, jsonBody, type ReceivedRequest, type Reply } from '@jaypay/api/testing'
 import { screen, waitFor, within } from '@testing-library/react'
-import { describe, expect, test } from 'vitest'
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { region, renderApp, signedInAs, type TestRole } from '../test/render'
 
 const page = '/scheduled-jobs'
@@ -240,7 +240,7 @@ describe('the scheduled jobs', () => {
     change({ [walletJobs]: jobs({ ...paused, paused: longer }) })
     await user.click(screen.getByRole('button', { name: 'Send the pause' }))
 
-    expect(await job.findByRole('status')).toHaveTextContent(/is paused until Dec 27, 2026, 9:00 AM UTC/)
+    expect(await job.findByRole('status')).toHaveTextContent(/The server kept the pause .* until Dec 27, 2026, 9:00 AM UTC as change 9/)
     const sent = sentTo(received, pauseRoute)
     expect(sent).toHaveLength(1)
     expect(jsonBody(sent[0])).toMatchObject({ until: '2026-12-27T09:00:00Z', reason: 'The ledger is restored', reference: 'INC-9' })
@@ -297,7 +297,7 @@ describe('the scheduled jobs', () => {
     await user.click(screen.getByRole('button', { name: 'Send the pause' }))
 
     expect(await job.findByRole('status')).toHaveTextContent(
-      'The check of the top-ups is paused until Dec 26, 2026, 9:00 AM UTC. A pass that is open ends as not complete after the step it is in.',
+      'The server kept the pause of the check of the top-ups until Dec 26, 2026, 9:00 AM UTC as change 5. A pass that was open ends as not complete after the step it is in. What the check does now is shown above.',
     )
     const [sent] = sentTo(received, pauseRoute)
     expect(jsonBody(sent)).toEqual({
@@ -318,7 +318,7 @@ describe('the scheduled jobs', () => {
     await resumes(user)
 
     expect(await (await checkOfTheTopUps()).findByRole('status')).toHaveTextContent(
-      'The check of the top-ups is resumed. A pass the pause stopped does not come back, and its hour gets no second pass by the timer. Press Run now to compare now.',
+      'The server kept the resume of the check of the top-ups as change 6. A pass the pause stopped does not come back, and its hour gets no second pass by the timer. Press Run now to compare now. What the check does now is shown above.',
     )
     expect(jsonBody(sentTo(received, resumeRoute)[0])).toEqual({
       reasonCode: 'SYSTEM_FAULT',
@@ -337,7 +337,7 @@ describe('the scheduled jobs', () => {
     await givesAReason(user, 'the run of the check of the payments', 'Compare after the restore')
     await user.click(screen.getByRole('button', { name: 'Ask for the run' }))
 
-    expect(await job.findByRole('status')).toHaveTextContent('A run of the check of the payments is asked for. The next look of a worker starts it, a minute later at most.')
+    expect(await job.findByRole('status')).toHaveTextContent('The server kept the request for a run of the check of the payments as change 7. The next look of a worker starts it, a minute later at most, unless a pause withdraws it. What the check does now is shown above.')
     expect(sentTo(received, runOfThePayments)).toHaveLength(1)
     expect(sentTo(received, runRoute)).toHaveLength(0)
   })
@@ -416,7 +416,7 @@ describe('the scheduled jobs', () => {
     change({ [pauseRoute]: { body: { change: pause, job: paused } }, [walletJobs]: jobs(paused) })
     await user.click(job.getByRole('button', { name: 'Send the same request again' }))
 
-    expect(await job.findByRole('status')).toHaveTextContent(/is paused until Dec 26, 2026, 9:00 AM UTC/)
+    expect(await job.findByRole('status')).toHaveTextContent(/The server kept the pause .* until Dec 26, 2026, 9:00 AM UTC as change 5/)
     const sent = sentTo(received, pauseRoute).map((request) => jsonBody(request))
     expect(sent).toHaveLength(2)
     expect(sent[1]).toEqual(sent[0])
@@ -440,6 +440,23 @@ describe('the scheduled jobs', () => {
     await job.findByRole('status')
     const [first, second] = sentTo(received, pauseRoute).map((request) => jsonBody(request) as { requestKey: string })
     expect(second?.requestKey).toBe(first?.requestKey)
+  })
+
+  test('does not call a check paused when the pause that is sent again was lifted by another in between', async () => {
+    const { change } = changingRoutes({ ...routesOf(), [pauseRoute]: 'unreachable' })
+    const user = renderApp(page)
+
+    await pauses(user)
+    const job = await checkOfTheTopUps()
+    const again = await job.findByRole('button', { name: 'Send the same request again' })
+    change({ [pauseRoute]: { body: { change: pause, job: idle } }, [walletChanges]: changes(resume, pause) })
+    await user.click(again)
+
+    const kept = await job.findByRole('status')
+    expect(kept).toHaveTextContent(/The server kept the pause .* as change 5\..* What the check does now is shown above/)
+    expect(kept).not.toHaveTextContent(/is paused/)
+    expect(job.getByText('Waits for its slot')).toBeInTheDocument()
+    expect(await job.findByRole('row', { name: /Resumed.*operator-kim/ })).toBeInTheDocument()
   })
 
   test('sends nothing twice while the answer is on its way', async () => {
@@ -469,5 +486,28 @@ describe('the scheduled jobs', () => {
     expect(job.queryByLabelText(/^Reason for/)).not.toBeInTheDocument()
     expect(job.getByRole('button', { name: 'Pause' })).toBeInTheDocument()
     expect(received.filter((request) => request.method === 'POST' && request.url.startsWith('/api/'))).toHaveLength(0)
+  })
+})
+
+describe('the scheduled jobs while another acts on them', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  test('shows who lifted a pause together with the state it left', async () => {
+    const { change } = changingRoutes({ ...routesOf('VIEWER', paused), [walletChanges]: changes(pause) })
+    renderApp(page)
+    const job = await checkOfTheTopUps()
+    expect(await job.findByRole('row', { name: /Paused until.*admin-lee/ })).toBeInTheDocument()
+
+    change({ [walletJobs]: jobs(idle), [walletChanges]: changes(resume, pause) })
+    await vi.advanceTimersByTimeAsync(15_000)
+
+    expect(await job.findByText('Waits for its slot')).toBeInTheDocument()
+    expect(await job.findByRole('row', { name: /Resumed.*operator-kim.*The restore ended/ })).toBeInTheDocument()
   })
 })
