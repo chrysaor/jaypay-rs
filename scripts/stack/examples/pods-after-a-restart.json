@@ -1,0 +1,298 @@
+{
+  "apiVersion": "v1",
+  "kind": "List",
+  "items": [
+    {
+      "apiVersion": "v1",
+      "kind": "Pod",
+      "metadata": {
+        "name": "keycloak-config-db3f170a78-qjc9s",
+        "namespace": "local",
+        "labels": {
+          "app.kubernetes.io/component": "dependency",
+          "app.kubernetes.io/name": "keycloak-config",
+          "app.kubernetes.io/part-of": "jaypay",
+          "batch.kubernetes.io/controller-uid": "00000000-0000-4000-8000-000000000000",
+          "batch.kubernetes.io/job-name": "keycloak-config-db3f170a78",
+          "controller-uid": "00000000-0000-4000-8000-000000000000",
+          "helm.sh/chart": "dependency-0.1.0",
+          "job-name": "keycloak-config-db3f170a78"
+        }
+      },
+      "spec": {
+        "containers": [
+          {
+            "name": "keycloak-config",
+            "image": "adorsys/keycloak-config-cli:6.6.0-26.8.1",
+            "resources": {
+              "limits": {
+                "memory": "512Mi"
+              },
+              "requests": {
+                "cpu": "50m",
+                "memory": "512Mi"
+              }
+            }
+          }
+        ],
+        "nodeName": "jaypay-control-plane"
+      },
+      "status": {
+        "phase": "Succeeded",
+        "podIP": "10.244.0.51",
+        "podIPs": [
+          {
+            "ip": "10.244.0.51"
+          }
+        ],
+        "startTime": "2026-12-26T12:32:37Z",
+        "containerStatuses": [
+          {
+            "name": "keycloak-config",
+            "ready": false,
+            "restartCount": 0,
+            "started": false,
+            "lastState": {},
+            "state": {
+              "terminated": {
+                "containerID": "containerd://0000000000000000000000000000000000000000000000000000000000000000",
+                "exitCode": 0,
+                "finishedAt": "2026-12-26T12:32:42Z",
+                "reason": "Completed",
+                "startedAt": "2026-12-26T12:32:38Z"
+              }
+            },
+            "resources": {
+              "limits": {
+                "memory": "512Mi"
+              },
+              "requests": {
+                "cpu": "50m",
+                "memory": "512Mi"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "Pod",
+      "metadata": {
+        "name": "payment-service-7488d85878-8bxlf",
+        "namespace": "local",
+        "labels": {
+          "app.kubernetes.io/name": "payment-service",
+          "app.kubernetes.io/part-of": "jaypay",
+          "app.kubernetes.io/version": "working-tree",
+          "helm.sh/chart": "service-0.1.0",
+          "pod-template-hash": "7488d85878"
+        }
+      },
+      "spec": {
+        "containers": [
+          {
+            "name": "payment-service",
+            "image": "localhost/jaypay-rs-payment-service:working-tree",
+            "resources": {
+              "limits": {
+                "memory": "64Mi"
+              },
+              "requests": {
+                "cpu": "50m",
+                "memory": "64Mi"
+              }
+            }
+          }
+        ],
+        "nodeName": "jaypay-control-plane"
+      },
+      "status": {
+        "phase": "Running",
+        "podIP": "10.244.0.34",
+        "podIPs": [
+          {
+            "ip": "10.244.0.34"
+          }
+        ],
+        "startTime": "2026-12-26T12:31:48Z",
+        "containerStatuses": [
+          {
+            "name": "payment-service",
+            "ready": true,
+            "restartCount": 1,
+            "started": true,
+            "lastState": {
+              "terminated": {
+                "containerID": "containerd://0000000000000000000000000000000000000000000000000000000000000000",
+                "exitCode": 0,
+                "finishedAt": "2026-12-26T12:48:16Z",
+                "reason": "Completed",
+                "startedAt": "2026-12-26T12:47:42Z"
+              }
+            },
+            "state": {
+              "running": {
+                "startedAt": "2026-12-26T12:31:48Z"
+              }
+            },
+            "resources": {
+              "limits": {
+                "memory": "64Mi"
+              },
+              "requests": {
+                "cpu": "50m",
+                "memory": "64Mi"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "Pod",
+      "metadata": {
+        "name": "postgres-0",
+        "namespace": "local",
+        "labels": {
+          "app.kubernetes.io/component": "dependency",
+          "app.kubernetes.io/name": "postgres",
+          "app.kubernetes.io/part-of": "jaypay",
+          "apps.kubernetes.io/pod-index": "0",
+          "controller-revision-hash": "postgres-847c697858",
+          "helm.sh/chart": "dependency-0.1.0",
+          "statefulset.kubernetes.io/pod-name": "postgres-0"
+        }
+      },
+      "spec": {
+        "containers": [
+          {
+            "name": "postgres",
+            "image": "postgres:18.7-alpine3.24",
+            "resources": {
+              "limits": {
+                "memory": "512Mi"
+              },
+              "requests": {
+                "cpu": "50m",
+                "memory": "192Mi"
+              }
+            }
+          }
+        ],
+        "nodeName": "jaypay-control-plane"
+      },
+      "status": {
+        "phase": "Running",
+        "podIP": "10.244.0.48",
+        "podIPs": [
+          {
+            "ip": "10.244.0.48"
+          }
+        ],
+        "startTime": "2026-12-26T12:31:58Z",
+        "containerStatuses": [
+          {
+            "name": "postgres",
+            "ready": true,
+            "restartCount": 0,
+            "started": true,
+            "lastState": {},
+            "state": {
+              "running": {
+                "startedAt": "2026-12-26T12:32:19Z"
+              }
+            },
+            "resources": {
+              "limits": {
+                "memory": "512Mi"
+              },
+              "requests": {
+                "cpu": "50m",
+                "memory": "192Mi"
+              }
+            }
+          }
+        ]
+      }
+    },
+    {
+      "apiVersion": "v1",
+      "kind": "Pod",
+      "metadata": {
+        "name": "wallet-service-869cfd4ddb-gphmg",
+        "namespace": "local",
+        "labels": {
+          "app.kubernetes.io/name": "wallet-service",
+          "app.kubernetes.io/part-of": "jaypay",
+          "app.kubernetes.io/version": "working-tree",
+          "helm.sh/chart": "service-0.1.0",
+          "pod-template-hash": "869cfd4ddb"
+        }
+      },
+      "spec": {
+        "containers": [
+          {
+            "name": "wallet-service",
+            "image": "localhost/jaypay-rs-wallet-service:working-tree",
+            "resources": {
+              "limits": {
+                "memory": "64Mi"
+              },
+              "requests": {
+                "cpu": "50m",
+                "memory": "64Mi"
+              }
+            }
+          }
+        ],
+        "nodeName": "jaypay-control-plane"
+      },
+      "status": {
+        "phase": "Running",
+        "podIP": "10.244.0.31",
+        "podIPs": [
+          {
+            "ip": "10.244.0.31"
+          }
+        ],
+        "startTime": "2026-12-26T12:31:47Z",
+        "containerStatuses": [
+          {
+            "name": "wallet-service",
+            "ready": true,
+            "restartCount": 2,
+            "started": true,
+            "lastState": {
+              "terminated": {
+                "containerID": "containerd://0000000000000000000000000000000000000000000000000000000000000000",
+                "exitCode": 137,
+                "finishedAt": "2026-12-26T12:40:01Z",
+                "reason": "OOMKilled",
+                "startedAt": "2026-12-26T12:21:40Z"
+              }
+            },
+            "state": {
+              "running": {
+                "startedAt": "2026-12-26T12:31:48Z"
+              }
+            },
+            "resources": {
+              "limits": {
+                "memory": "64Mi"
+              },
+              "requests": {
+                "cpu": "50m",
+                "memory": "64Mi"
+              }
+            }
+          }
+        ]
+      }
+    }
+  ],
+  "metadata": {
+    "resourceVersion": ""
+  }
+}

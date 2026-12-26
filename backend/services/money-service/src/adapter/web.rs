@@ -4290,6 +4290,7 @@ pub fn remittance_routes(pool: sqlx::PgPool) -> Router {
             "/ledger/remittance-entries-by-id",
             post(remittance_entries_named),
         )
+        .route("/ledger/remittance-entries", get(remittance_entries_after))
         .with_state(pool)
 }
 
@@ -4368,6 +4369,61 @@ async fn new_remittance_entries_after(
             watermark: read.walked.watermark.text(),
             incarnation: read.walked.incarnation,
             entries_without_a_transaction_id: read.walked.some_have_no_transaction_id,
+        })
+    };
+    answered(uri.path(), answer.await)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct OldRemittanceEntryDetail {
+    key: String,
+    remittance_id: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct OldRemittanceEntriesPage {
+    entries: Vec<OldRemittanceEntryDetail>,
+    after: Option<String>,
+    until: Option<String>,
+    next: Option<String>,
+    read: usize,
+    counted: i64,
+    counted_of_remittances: i64,
+    watermark: String,
+}
+
+async fn remittance_entries_after(
+    State(pool): State<sqlx::PgPool>,
+    uri: Uri,
+    headers: HeaderMap,
+    Query(pairs): Query<Vec<(String, String)>>,
+) -> Response {
+    let answer = async {
+        remittance_caller(&headers, "GET /ledger/remittance-entries")?;
+        let invalid = || Refused::Answered(Box::new(INVALID_PAGE.answer(StatusCode::BAD_REQUEST)));
+        let asked = top_up_entries_asked(&pairs).ok_or_else(invalid)?;
+        let after = asked.after.as_deref().map(cursor_of);
+        let read = remittance_entries::entries_after(&pool, &asked, cursor_of)
+            .await?
+            .ok_or_else(invalid)?;
+        Ok(OldRemittanceEntriesPage {
+            entries: read
+                .entries
+                .into_iter()
+                .map(|entry| OldRemittanceEntryDetail {
+                    key: entry.key,
+                    remittance_id: entry.remittance_id,
+                })
+                .collect(),
+            after,
+            until: read.until.as_deref().map(cursor_of),
+            next: read.next,
+            read: read.read,
+            counted: read.counted,
+            counted_of_remittances: read.counted_of_remittances,
+            watermark: read.watermark,
         })
     };
     answered(uri.path(), answer.await)

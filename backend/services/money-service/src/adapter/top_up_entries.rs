@@ -251,7 +251,7 @@ macro_rules! counted_of {
 
 pub(super) use {adjusted, counted_of, lines_of, named_of, of_another_flow, walked_of};
 
-const WALK_STARTS: &str = "SELECT coalesce($2::text, (SELECT max(entry_key) FROM ledger_entry)) AS until, \
+pub(super) const WALK_STARTS: &str = "SELECT coalesce($2::text, (SELECT max(entry_key) FROM ledger_entry)) AS until, \
      coalesce($1::text > $2::text, false) AS ends_before_it_starts, \
      pg_snapshot_xmin(pg_current_snapshot())::text AS watermark";
 
@@ -290,10 +290,10 @@ impl From<EntryRow> for TopUpEntry {
 }
 
 #[derive(FromRow)]
-struct WalkStart {
-    until: Option<String>,
-    ends_before_it_starts: bool,
-    watermark: String,
+pub(super) struct WalkStart {
+    pub(super) until: Option<String>,
+    pub(super) ends_before_it_starts: bool,
+    pub(super) watermark: String,
 }
 
 #[derive(FromRow)]

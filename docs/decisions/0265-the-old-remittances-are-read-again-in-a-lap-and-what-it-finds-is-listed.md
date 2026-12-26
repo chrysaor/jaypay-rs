@@ -61,7 +61,7 @@ It differs from the lap of wallet-service, 0258, in this:
 
 ## What we gave up
 
-The lap does not read the journal. An old entry whose key names a remittance that remittance-service does not have is found only by the walk of the new entries.
+The lap does not read the journal. An old entry whose key names a remittance that remittance-service does not have is found only by the walk of the new entries. [0264](0264-the-lap-over-the-remittances-reads-the-whole-journal-by-key-and-keeps-only-entries-alone-that-are-new.md) added the journal to the lap, so this no longer holds.
 
 How long a lap takes is not measured. A pass gives it 20 minutes an hour and a step compares 200 remittances: about 3,500 an hour when every step takes the 69 seconds it may, and 240,000 when a step takes a second. Nothing alerts on a lap that is slow or held.
 
@@ -77,7 +77,7 @@ A remittance stored with an id below the place of the open lap is read by the ne
 
 ## When to decide again
 
-When the lap reads the old entries of the journal. When a lap was measured in production and takes longer than a loss may stay unseen. When the questions of the lap slow money-service down. When the three engines share their code.
+When the lap reads the old entries of the journal, which it does since [0264](0264-the-lap-over-the-remittances-reads-the-whole-journal-by-key-and-keeps-only-entries-alone-that-are-new.md). When a lap was measured in production and takes longer than a loss may stay unseen. When the questions of the lap slow money-service down. When the three engines share their code.
 
 ## Links
 

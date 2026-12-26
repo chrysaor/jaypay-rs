@@ -38,6 +38,7 @@ use super::{Postgres, serve};
 
 pub const NEW_ENTRIES: &str = "/ledger/new-remittance-entries";
 pub const BY_ID: &str = "/ledger/remittance-entries-by-id";
+pub const OLD_ENTRIES: &str = "/ledger/remittance-entries";
 
 pub fn asking(base: &str) -> Ledger {
     Ledger::new(
@@ -92,6 +93,9 @@ pub struct Reads {
     entries_fail: Arc<AtomicBool>,
     by_id_fail: Arc<AtomicBool>,
     walk_goes_back: Arc<AtomicBool>,
+    old_entries_fail: Arc<AtomicBool>,
+    old_entries_unknown: Arc<AtomicBool>,
+    old_entries: Arc<AtomicUsize>,
     failing_for: Arc<Mutex<BTreeSet<String>>>,
     watermark: Arc<Mutex<Option<u64>>>,
     entries: Arc<AtomicUsize>,
@@ -106,6 +110,18 @@ impl Reads {
 
     pub fn by_id_fail(&self, fail: bool) {
         self.by_id_fail.store(fail, Ordering::SeqCst);
+    }
+
+    pub fn old_entries_fail(&self, fail: bool) {
+        self.old_entries_fail.store(fail, Ordering::SeqCst);
+    }
+
+    pub fn old_entries_are_unknown(&self, unknown: bool) {
+        self.old_entries_unknown.store(unknown, Ordering::SeqCst);
+    }
+
+    pub fn asked_for_old_entries(&self) -> usize {
+        self.old_entries.load(Ordering::SeqCst)
     }
 
     pub fn walk_goes_back(&self, back: bool) {
@@ -136,6 +152,7 @@ impl Reads {
         let path = request.uri().path().to_owned();
         let (asked, fails) = match path.as_str() {
             NEW_ENTRIES => (&self.entries, &self.entries_fail),
+            OLD_ENTRIES => (&self.old_entries, &self.old_entries_fail),
             _ => (&self.by_id, &self.by_id_fail),
         };
         asked.fetch_add(1, Ordering::SeqCst);
@@ -151,6 +168,9 @@ impl Reads {
         if refused || fails.load(Ordering::SeqCst) {
             self.failed.pass().await;
             return StatusCode::SERVICE_UNAVAILABLE.into_response();
+        }
+        if path == OLD_ENTRIES && self.old_entries_unknown.load(Ordering::SeqCst) {
+            return StatusCode::NOT_FOUND.into_response();
         }
         if path == NEW_ENTRIES && self.walk_goes_back.load(Ordering::SeqCst) {
             return (
@@ -174,7 +194,7 @@ impl Reads {
 }
 
 async fn with_faults(State(reads): State<Reads>, request: Request, next: Next) -> Response {
-    if [NEW_ENTRIES, BY_ID].contains(&request.uri().path()) {
+    if [NEW_ENTRIES, BY_ID, OLD_ENTRIES].contains(&request.uri().path()) {
         return reads.read(request, next).await;
     }
     next.run(request).await

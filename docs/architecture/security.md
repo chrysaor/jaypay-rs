@@ -30,6 +30,8 @@ Current.
 - **Images**: Kyverno checks that an image of this repository carries the provenance that `release.yml` signed. It refuses a pod without it in the environments on AWS and warns on the local cluster.
 - **Supply chain**: CodeQL, Trivy on files and images, gitleaks, dependency review, cargo-deny, the rules for npm packages and zizmor on the workflows. Dependabot waits 5 days for a new release. The released images are scanned again every day.
 
+The [image comparison](../runbooks/runtime-image-inventory.md) counts incomplete and ambiguous evidence. It neither scans images nor grants exceptions.
+
 ## Assessment
 
 | Capability | State | Evidence and scope |

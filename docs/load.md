@@ -13,6 +13,7 @@ How many top-ups, payments and remittances a second the Compose stack completes,
 | `--step-seconds` | 60 | How long a step starts requests |
 | `--members` | 40 | The customers the requests are spread over |
 | `--every-step` | off | Go on after a step the stack did not follow |
+| `--stack` | `compose` | `compose`, or `kubernetes` for [the local cluster](#on-the-local-cluster) |
 | `--out` | `build/load` | Where `load-<scenario>-<run>.json` and `.txt` are written |
 
 For each step it reports the requests completed a second within the step, the 50th, 95th and 99th percentile of the time of a request, how many failed, how many were left unfinished, and how many were not taken, which are the requests that left no record, with the answers they got. A step is followed when at least 95 % of the rate completed in time and nothing failed, stayed open or was not taken.
@@ -108,6 +109,43 @@ The stack follows 80 payments a second. At 160, payment-service reached 99.99 % 
 | 320 | 173.17 | 0.017 s | 4.726 s | 6.035 s | 8021 | 0 | no |
 
 The stack follows 160 remittances a second. At 320, remittance-service reached 99.94 % of its memory limit of 64 MiB and started again, 717 callers waited for one of its 10 connections and 3,911 got none, and money-service reached 90 % of its limit. The 8,021 requests that failed got no answer. See [#449](https://github.com/chrysaor/jaypay-rs/issues/449).
+
+## On the local cluster
+
+`make load LOAD_ARGS="--stack kubernetes ..."` sends the same load to the cluster that `make k8s-up` started, and reads PostgreSQL and the pods through `kubectl`. The parts that read the answers of the cluster are tested with the answers in `scripts/stack/examples/`, which a cluster gave on 2026-12-26, cut to a few pods and with their identifiers replaced by zeros. `pods-after-a-restart.json` is the same answer with the restarts written in by hand, because no pod was killed for its memory then.
+
+The tool uses the kubeconfig `build/k8s/kubeconfig` and the context `kind-jaypay` in every call, as `scripts/cluster/k8s.sh` does, and never the current context of the operator. Before anything else it reads the server of that context. It starts no load and exits with 2 when the kubeconfig has no such context or when the server is not at a loopback address of this machine.
+
+It then starts a port-forward to the listeners `web`, `admin` and `settlement` of the gateway, to Prometheus and to money-service, and stops them when the run ends. `--web`, `--admin`, `--settlement`, `--prometheus`, `--compose-file` and `--compose-network` are of the Compose stack and are not used. The staff accounts come from `--env-file` or the environment, as on Compose.
+
+| What | Where it is read on the cluster | Where it is in the report |
+| --- | --- | --- |
+| The clock and the rows of PostgreSQL | `psql` in the pod `postgres-0` by `kubectl exec` | As on Compose |
+| CPU and memory of a pod | `cpu.usageNanoCores` and `memory.workingSetBytes` of each pod in `stats/summary` of the kubelet of each node, every three seconds | `evidence.containers` of a step: `cpu` in percent of one core, `cores` and `memory` in percent against the limits of the pod, `memoryBytes` the highest working set. `samples.podSamples` counts the reads and the ones that failed |
+| Restarts of a pod | `restartCount` and `lastState.terminated.reason` of its containers, before and after the step | `restarts`, and `oomKilled` when a container that started again was killed for its memory. Either names the pod in the text report |
+| Connections of PostgreSQL by address | `pg_stat_activity` grouped by `client_addr`, every second | `samples.connections`: `open` and `busy`, the most connections at once and the most that were not idle, for all and in `byAddress` for each pod, or for its address when no pod of the namespace has it |
+| Ledger after the run | `GET /ledger/reconciliation` of money-service through the port-forward, as the gateway, with a token of its service account that lasts 10 minutes | As on Compose |
+
+The pool of a service, the outbox, the oldest transaction and the work of a service come from Prometheus as on Compose. The cgroup files of a container and the pressure of the virtual machine are not read on the cluster, so `samples.memory` and `samples.pressureMs` are empty. A pod without a limit of memory reports `memory` 0, and one without a limit of CPU is measured against the CPUs of the nodes.
+
+The token is read from `kubectl create token` and sent in a header. No command line, log or report holds it.
+
+The gateway of the cluster limits the requests of one address to 300 a minute, and every request of the tool reaches it through one port-forward, so it counts them as one address. The tool waits and sends a request again that got 429, so above 5 requests a second a step is not sent at its rate. The report says so for the step: `throttled` counts the answers of 429, and the text names the step.
+
+### What a run on the cluster showed, on 2026-12-26
+
+On the cluster of `make k8s-up` in a virtual machine of 6 CPUs and 16 GiB, with one replica of each service:
+
+| Run | Result |
+| --- | --- |
+| Top-ups, payments and remittances at 2 and at 4 a second, 60 seconds each | Every step followed, p95 between 15 and 21 ms, and the ledger agreed with the wallets after each run |
+| Top-ups at 6 a second for 40 seconds | Followed, 240 requests and the sign-ins are below the 300 of a minute |
+| Top-ups at 10 a second | The gateway answered 429 after about 19 seconds, 34 times in a step of 45 seconds |
+| Top-ups at 20 a second for 40 seconds | 414 requests got 429 until the tool gave up |
+| A container of remittance-service ended during a step | The report gave `restarts` 1 for its pod and named it |
+| Requests to the ready address of Prometheus through a port-forward, a new connection for each, 15 seconds a rate | 20, 50, 100, 200 and 400 a second all answered, p99 at most 7 ms. The port-forward is not what limits a step |
+
+The pods of the services have a limit of memory and none of CPU, so `cores` is the 6 CPUs of the node for each. No pod was killed for its memory, so `oomKilled` was never read as true from a cluster.
 
 ## What is open
 

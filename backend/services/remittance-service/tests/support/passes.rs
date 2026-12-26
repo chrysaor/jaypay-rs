@@ -127,6 +127,10 @@ pub fn moved(stepped: Stepped) -> Pass {
     }
 }
 
+pub fn cursor_of(key: &str) -> String {
+    key.bytes().map(|byte| format!("{byte:02x}")).collect()
+}
+
 pub fn debit_of(id: &str) -> String {
     format!("remittance-{id}-decrease")
 }
@@ -598,6 +602,25 @@ impl Stack {
             .unwrap();
         }
         entry.commit().await.unwrap();
+    }
+
+    pub async fn fills_the_journal(&self, named: &str, many: i32) {
+        sqlx::query(
+            "INSERT INTO ledger_entry (entry_key, recorded_at) \
+             SELECT $1 || lpad(place::text, 6, '0'), now() FROM generate_series(1, $2) AS place",
+        )
+        .bind(named)
+        .bind(many)
+        .execute(&self.money.pool)
+        .await
+        .unwrap();
+    }
+
+    pub async fn journal(&self) -> Vec<String> {
+        sqlx::query_scalar("SELECT entry_key::text FROM ledger_entry ORDER BY entry_key")
+            .fetch_all(&self.money.pool)
+            .await
+            .unwrap()
     }
 
     pub async fn erased(&self, key: &str) {

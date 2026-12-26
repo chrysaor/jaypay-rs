@@ -2229,6 +2229,39 @@ Response body: `object`
 | `until` | `string` |
 | `watermark` | `string` |
 
+### GET `/ledger/remittance-entries`
+
+`GET /ledger/remittance-entries` walks the whole journal in the order of its entry keys and answers the entries that name a remittance, each with the id of that remittance, from 0.23.0 ([#899](https://github.com/chrysaor/jaypay-rs/issues/899)). The lap of the [check of the remittances of remittance-service against the ledger](flow-states.md#check-of-the-remittances-of-remittance-service-against-the-ledger) calls it after it read the old remittances, to find an old entry whose remittance remittance-service does not have. The gateway does not route it, and only remittance-service may ask: any other caller gets 403 `REMITTANCES_NOT_FOR_THIS_SERVICE`, and one that names no service 403 `SERVICE_NOT_NAMED`. It reads one snapshot and changes nothing.
+
+An entry names a remittance by the rules of [`GET /ledger/new-remittance-entries`](#get-ledgernew-remittance-entries), and the answer carries no line either. It reads the entries of every flow and leaves out those that name no remittance, because an entry can name a remittance by a line or by the wallet change under its key and not by its key.
+
+`size`, `after`, `until`, `next`, 400 `INVALID_PAGE`, `watermark`, `read` and `counted` are those of [`GET /ledger/top-up-entries`](#get-ledgertop-up-entries): a page reads up to `size` entries of the journal, so it can hold fewer entries, none included, while `next` is not null, and a walk that sends the `until` of its first page with every later one ends while entries are still posted. `countedOfRemittances` is how many of the counted entries name a remittance, which is how many `entries` must hold. It does not answer 409 `LEDGER_WENT_BACK` and tells no `incarnation`: the walk of the new entries notices a ledger that went back.
+
+Query parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `after` | `string` | no |
+| `size` | `int32` | no |
+| `until` | `string` | no |
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `after` | `string` |
+| `counted` | `int64` |
+| `countedOfRemittances` | `int64` |
+| `entries` | `list of object` |
+| `entries[].key` | `string` |
+| `entries[].remittanceId` | `string` |
+| `next` | `string` |
+| `read` | `int32` |
+| `until` | `string` |
+| `watermark` | `string` |
+
 ### GET `/ledger/request-ids/{requestId}`
 
 `GET /ledger/request-ids/{requestId}` says what the ledger used a request id for, from the records it keeps, so that wallet-service can tell a top-up it opened from one money-service started and from another change. It answers 200 for every well-formed id, `NONE` included, and never 404, and a `requestId` that is not well formed answers 400 `INVALID_REQUEST_ID`. The gateway does not route it, only wallet-service may ask, and any other caller gets 403 `TOP_UPS_NOT_FOR_THIS_SERVICE`, and one that names no service 403 `SERVICE_NOT_NAMED`. It reads one snapshot and changes nothing: it is a question, not a claim of the id, and the steps under `/ledger/top-ups/{requestId}` still refuse an id another flow keeps with 409 `TOP_UP_OPENED_ELSEWHERE`. wallet-service asks it before it starts a top-up under a `requestId` it does not know: `NONE` and `WALLET_TOP_UP` start the top-up, `OTHER_CHANGE` and `LEGACY_TOP_UP` are answered 409 `REQUEST_ID_REUSED`, and `UNKNOWN`, `CONTRADICTORY` or no answer 503 `OLD_TOP_UP_NOT_CONFIRMED`. wallet-service also asks it for a top-up the ledger refused after the bank was charged: `LEGACY_TOP_UP` with a status other than `VOIDED` is a top-up money-service started, with its `amount` and `status`, `NONE` and `OTHER_CHANGE` are none, and any other answer is no answer.
@@ -7313,9 +7346,9 @@ Response body: `object`
 
 `GET /remittance/ledger-passes` lists the passes of that check, newest first, with what each counted. An empty list of findings says nothing about the ledger unless a pass ended as `PASS` here, and the Remittance ledger check page of the admin console says which of the two it is. `result`, `findings` and `endedAt` are null while a pass runs. `findings` and `result` count an accepted finding like any other.
 
-`startedBy` says whether the timer or a staff member started the pass, `TIMER` or `STAFF`, and `askedByChange` names the request to run, a change of [`GET /remittance/jobs/{name}/changes`](#get-remittancejobsnamechanges). `entriesFrom` is the place the walk started from and `entriesUntil` the bound the ledger told, both transaction ids as text and null until the walk has them. `walked` says that the walk reached that bound and moved the place. `entriesNotAsked` is how many open `ENTRY_WITHOUT_A_REMITTANCE` the pass did not ask the ledger about. `stopAskedByChange` names the pause that asked the pass to stop, also while it still runs, and `stopped` is true once such a pass ended `INCOMPLETE`. `ledgerWentBack` says that the ledger answered from an earlier state than before. `asksFailed` counts the questions in a row the ledger did not answer, and `leasedBy` and `leasedUntil` name the instance that works on the pass now. `entriesWalked` counts the entries the walk read, `entriesOfRemittances` those that name a remittance, and `remittancesRead` the listed remittances the pass compared, which is `matched`, `inProgress`, `differing` and `notCompared` together.
+`startedBy` says whether the timer or a staff member started the pass, `TIMER` or `STAFF`, and `askedByChange` names the request to run, a change of [`GET /remittance/jobs/{name}/changes`](#get-remittancejobsnamechanges). `entriesFrom` is the place the walk started from and `entriesUntil` the bound the ledger told, both transaction ids as text and null until the walk has them. `walked` says that the walk reached that bound and moved the place. `entriesNotAsked` is how many open `ENTRY_WITHOUT_A_REMITTANCE` the pass did not ask the ledger about. `stopAskedByChange` names the pause that asked the pass to stop, also while it still runs, and `stopped` is true once such a pass ended `INCOMPLETE`. `ledgerWentBack` says that the ledger answered from an earlier state than before. `asksFailed` counts the questions in a row the ledger did not answer, and `leasedBy` and `leasedUntil` name the instance that works on the pass now. `entriesWalked` counts the entries the walk read, `entriesOfRemittances` those that name a remittance, and `remittancesRead` the listed remittances the pass compared, which is `matched`, `inProgress`, `differing` and `notCompared` together. A pass that read the lap counts the old remittances and the old entries of the lap in them too.
 
-`lap` is the lap over the old remittances the pass read from at its end, as the lap is now and not as that pass left it, and null on a pass that read none. `lapReadSince` is when the pass began to read it. `lap.remittancesRead` counts what every pass read of it, and `remittancesRead` of the pass counts what this pass read of it too. `lap.endedAt` without `lap.givenUpBy` says that the lap read every remittance there was when it began. `lap.givenUpBy` says why a lap ended before that, which is that the ledger went back. `lap.heldBy` is the answer of the ledger that kept the last step from moving the lap. `lap.afterTheLedgerWentBack` marks a lap that began when the pass gave its place up.
+`lap` is the lap over the old remittances and the old entries the pass read from at its end, as the lap is now and not as that pass left it, and null on a pass that read none. `lapReadSince` is when the pass began to read it. `lap.reads` is `REMITTANCES` while the lap reads the remittances and `ENTRIES` once it reads the journal. `lap.remittancesRead` and `lap.entriesRead` count what every pass read of it. `lap.endedAt` without `lap.givenUpBy` says that the lap read every remittance there was when it began and every entry the journal had when it came to it. `lap.givenUpBy` says why a lap ended before that, which is that the ledger went back. `lap.heldBy` is the answer of the ledger that kept the last step from moving the lap. `lap.afterTheLedgerWentBack` marks a lap that began when the pass gave its place up.
 
 `listed` is the list of the remittances that wait to be compared as it is now, whatever page of the passes is asked for: `remittances` is how many rows `remittance_ledger_to_compare` holds and `oldestListedAt` when the oldest of them was listed, null for an empty list.
 
@@ -7351,10 +7384,12 @@ Response body: `object`
 | `passes[].lap` | `object` |
 | `passes[].lap.afterTheLedgerWentBack` | `boolean` |
 | `passes[].lap.endedAt` | `instant` |
+| `passes[].lap.entriesRead` | `int64` |
 | `passes[].lap.givenUpBy` | `string` |
 | `passes[].lap.heldBy` | `string` |
 | `passes[].lap.lapId` | `int64` |
 | `passes[].lap.movedAt` | `instant` |
+| `passes[].lap.reads` | `string` |
 | `passes[].lap.remittancesRead` | `int64` |
 | `passes[].lap.startedAt` | `instant` |
 | `passes[].lapReadSince` | `instant` |

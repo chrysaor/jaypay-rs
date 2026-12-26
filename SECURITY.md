@@ -102,6 +102,10 @@ gh attestation verify oci://ghcr.io/chrysaor/jaypay-rs-money-service@sha256:<dig
 
 ## Image findings
 
+If an image scan fails, check scanner availability and database access, then repeat the scan for the same image. The batch keeps the other results and fails even if every readable report is clear. A valid Trivy image report can omit an empty results list. An empty object or unreadable response is a scan failure. Raw process errors are withheld from the log.
+
+The [runtime inventory rehearsal](docs/runbooks/runtime-image-inventory.md) accepts synthetic Dev evidence only. Never send raw Pod lists, tokens or real workload identifiers. It counts candidate scan targets. It cannot clear findings, apply exceptions or prove that a running image has been scanned.
+
 `scripts/verify/image_scan.py` runs Trivy on each image and decides. The images this repository builds come from the local Docker. The third-party images come straight from their registries, as `linux/amd64` unless `THIRD_PARTY_PLATFORM` names another platform, so the scan pulls none of them into Docker and gives the same result on every machine. `make third-party-images` lists them: every image that `infra/docker/compose.yaml` runs and does not build as `jaypay/<name>`, the image of the last `FROM` of a Compose build that is not one of ours, such as the Collector, and every image in the rendered charts and installs of `build/charts` that is not `ghcr.io/chrysaor/jaypay-rs-*` or `localhost/jaypay-rs-*`. Nobody writes the list by hand.
 
 - A CRITICAL or HIGH finding with a fixed version fails the scan, unless `image-exceptions.json` accepts it. Such a finding means a newer package exists that the image does not ship yet.

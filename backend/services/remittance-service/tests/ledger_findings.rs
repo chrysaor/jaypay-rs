@@ -588,6 +588,49 @@ async fn an_entry_alone_is_accepted_only_after_a_step_asked_the_ledger_for_all_i
 }
 
 #[tokio::test]
+async fn an_entry_alone_the_lap_found_is_accepted_only_after_a_pass_asked_the_ledger_and_stays_accepted_when_a_later_lap_reads_the_same_entry()
+ {
+    let desk = Desk::start().await;
+    let id = desk.stack.orphan().await;
+    assert_eq!(desk.ended().await["result"], "PASS");
+    let reading = desk.stack.timed("b", READS_AGAIN);
+    assert_eq!(desk.stack.ended(&reading).await["result"], "MISMATCH");
+    let walked = desk.only("open").await;
+    assert_eq!(walked["kind"], ALONE);
+    assert_eq!(walked["namedId"], id);
+    assert_eq!(
+        walked["ledger"],
+        format!("entries walked {}", credit_of(&id))
+    );
+    refused(
+        desk.accept(&walked).await,
+        StatusCode::CONFLICT,
+        "FINDING_NOT_ACCEPTABLE",
+    );
+    assert_eq!(desk.taken().await, 0);
+
+    assert_eq!(desk.ended().await["result"], "MISMATCH");
+    let whole = desk.only("open").await;
+    assert_ne!(whole["ledger"], walked["ledger"]);
+    desk.accepted(&whole).await;
+    assert_eq!(desk.counted().await, [0, 1]);
+
+    let laps = desk.stack.laps().await;
+    desk.stack.ended(&reading).await;
+
+    assert_eq!(desk.stack.laps().await, laps + 1);
+    let lap = desk.stack.lap().await;
+    assert!(lap["ended_at"].is_string(), "{lap}");
+    assert!(lap["entries_read"].as_i64().unwrap() > 0, "{lap}");
+    assert_eq!(desk.counted().await, [0, 1]);
+    assert_eq!(desk.findings("open").await, Vec::<Value>::new());
+    let kept = desk.only("accepted").await;
+    assert_eq!(id_of(&kept), id_of(&whole));
+    assert_eq!(kept["ledger"], whole["ledger"]);
+    assert_eq!(desk.taken().await, 1);
+}
+
+#[tokio::test]
 async fn an_entry_that_joins_an_accepted_one_opens_it_at_once_and_is_not_accepted_before_the_ledger_was_asked_again()
  {
     let desk = Desk::start().await;
@@ -796,19 +839,21 @@ async fn a_pass_is_listed_with_the_lap_it_read_as_the_lap_is_now() {
     assert_eq!(
         json!([
             lap["lapId"],
+            lap["reads"],
             lap["remittancesRead"],
+            lap["entriesRead"],
             lap["afterTheLedgerWentBack"],
             lap["endedAt"],
             lap["heldBy"],
             lap["givenUpBy"]
         ]),
-        json!([1, 0, false, null, null, null]),
+        json!([1, "REMITTANCES", 0, 0, false, null, null, null]),
         "{lap}"
     );
     for at in ["startedAt", "movedAt"] {
         assert!(lap[at].as_str().unwrap().ends_with('Z'), "{lap}");
     }
-    assert_eq!(lap.as_object().unwrap().len(), 8);
+    assert_eq!(lap.as_object().unwrap().len(), 10);
 
     pass = support::passes::moved(reading.step(&pass).await.unwrap());
     let part = desk.get("/remittance/ledger-passes").await["passes"][0]["lap"].clone();
@@ -830,6 +875,11 @@ async fn a_pass_is_listed_with_the_lap_it_read_as_the_lap_is_now() {
     for pass in [&passes[0], &passes[1]] {
         assert_eq!(pass["lap"]["lapId"], 1);
         assert_eq!(pass["lap"]["remittancesRead"], 450);
+        assert_eq!(pass["lap"]["reads"], "ENTRIES");
+        assert_eq!(
+            pass["lap"]["entriesRead"],
+            i64::try_from(desk.stack.journal().await.len()).unwrap()
+        );
         assert_eq!(pass["lap"]["heldBy"], Value::Null);
         assert!(pass["lap"]["endedAt"].is_string(), "{pass}");
     }

@@ -124,10 +124,11 @@ def told(step):
 
 
 class Stream:
-    def __init__(self, command, given=None, removed=None):
+    def __init__(self, command, given=None, removed=None, env=None):
         self.command = command
         self.given = given
         self.removed = removed
+        self.env = env
         self.lines = []
         self.process = None
         self.thread = threading.Thread(target=self.read, daemon=True)
@@ -137,7 +138,7 @@ class Stream:
             self.lines.append((time.monotonic(), line.rstrip("\n")))
 
     def __enter__(self):
-        self.process = subprocess.Popen(self.command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, bufsize=1)
+        self.process = subprocess.Popen(self.command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, bufsize=1, env=self.env)
         if self.given is not None:
             self.process.stdin.write(self.given)
             self.process.stdin.flush()
