@@ -14,7 +14,7 @@ The test waits until the run has a result.
 
 ## Why the checks missed it
 
-The time between the two commits is short. The test passed five times in a row before its PR and in every CI run until this one.
+The time between the two commits is short, so the test passes nearly always. CI of the PR itself passed.
 
 ## What changed so it is caught next time
 
