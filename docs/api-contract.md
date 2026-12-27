@@ -4758,6 +4758,14 @@ Response body: `object`
 | Field | Type |
 | --- | --- |
 | `jobs` | `list of object` |
+| `jobs[].lastRun` | `object, null` |
+| `jobs[].lastRun.endedAt` | `instant` |
+| `jobs[].lastRun.failure` | `string` |
+| `jobs[].lastRun.result` | `one of PASS, MISMATCH, INCOMPLETE, DONE, STOPPED, FAILED` |
+| `jobs[].lastRun.runId` | `int64` |
+| `jobs[].lastRun.startedAt` | `instant` |
+| `jobs[].lastRun.startedBy` | `one of TIMER, STAFF` |
+| `jobs[].lastRun.stopped` | `boolean` |
 | `jobs[].name` | `string` |
 | `jobs[].nextSlotAt` | `instant` |
 | `jobs[].offsetSeconds` | `int64` |
@@ -4769,6 +4777,7 @@ Response body: `object`
 | `jobs[].openRun.startedAt` | `instant` |
 | `jobs[].openRun.startedBy` | `one of TIMER, STAFF` |
 | `jobs[].openRun.stopAskedByChange` | `int64` |
+| `jobs[].overdueSlotAt` | `instant, null` |
 | `jobs[].paused` | `object, null` |
 | `jobs[].paused.action` | `one of PAUSE, RESUME, RUN_NOW` |
 | `jobs[].paused.changeId` | `int64` |
@@ -4793,13 +4802,13 @@ Response body: `object`
 | `jobs[].runAsked.requestKey` | `string` |
 | `jobs[].runAsked.staff` | `string` |
 | `jobs[].runAsked.withdrewChange` | `int64` |
-| `jobs[].states` | `list of one of PAUSED, STOPPING, RUNNING, WAITING, STALLED, RUN_ASKED, IDLE` |
+| `jobs[].states` | `list of one of PAUSED, STOPPING, RUNNING, WAITING, STALLED, RUN_ASKED, OVERDUE, IDLE` |
 
 ### GET `/payment/jobs/{name}`
 
 `GET /payment/jobs/{name}` answers one scheduled job with what it does at `readAt`, the clock of the database, read in one snapshot. Nothing of it is stored as a state. `periodSeconds` and `offsetSeconds` are its schedule: one run starts in each period of the clock, at the first look after the offset, and `nextSlotAt` is when the next period begins.
 
-`states` holds `PAUSED` while a pause is in force, with the change in `paused`, and beside it at most one of the others. With an open run, `openRun`: `STOPPING` when a pause asked it to stop, `stopAskedByChange`, else `RUNNING` while an instance holds its lease, else `STALLED` when it did not move for 600 seconds, else `WAITING`. Without one: `RUN_ASKED` when a staff member asked for a run that has not begun, with the change in `runAsked`, else `IDLE` when the job is not paused. `STALLED` is a word for a reader and nothing acts on it. `STOPPING` stays until the run ended, also after a resume. `staff` of a change is null for a caller that is not the admin console.
+`states` holds `PAUSED` while a pause is in force, with the change in `paused`, and beside it at most one of the others. With an open run, `openRun`: `STOPPING` when a pause asked it to stop, `stopAskedByChange`, else `RUNNING` while an instance holds its lease, else `STALLED` when it did not move for 600 seconds, else `WAITING`. Without one: `RUN_ASKED` when a staff member asked for a run that has not begun, with the change in `runAsked`, else `IDLE` when the job is not paused and not overdue. `OVERDUE` stands, also beside `RUN_ASKED`, when the job is not paused, the run before started before the slot of now, and that slot began 600 seconds ago or longer. `overdueSlotAt` is when that slot began, and null otherwise. A job that never ran is not overdue, and neither is a slot in which a pause or a run ended, because a start in that slot may have been turned away. `lastRun` is the run that ended last, also while another is open, and null before the first: `result` is `PASS`, `MISMATCH` or `INCOMPLETE` for a check against the ledger and `DONE`, `STOPPED` or `FAILED` for the deletion of money-query-service, `stopped` says that a pause or the end of its process cut the run, and `failure` holds what failed and is null unless `result` is `FAILED`. `STALLED` and `OVERDUE` are words for a reader and nothing acts on them. `STOPPING` stays until the run ended, also after a resume. `staff` of a change is null for a caller that is not the admin console.
 
 It answers 404 `JOB_NOT_FOUND` for a name payment-service runs no job under.
 
@@ -4815,6 +4824,14 @@ Response body: `object`
 
 | Field | Type |
 | --- | --- |
+| `lastRun` | `object, null` |
+| `lastRun.endedAt` | `instant` |
+| `lastRun.failure` | `string` |
+| `lastRun.result` | `one of PASS, MISMATCH, INCOMPLETE, DONE, STOPPED, FAILED` |
+| `lastRun.runId` | `int64` |
+| `lastRun.startedAt` | `instant` |
+| `lastRun.startedBy` | `one of TIMER, STAFF` |
+| `lastRun.stopped` | `boolean` |
 | `name` | `string` |
 | `nextSlotAt` | `instant` |
 | `offsetSeconds` | `int64` |
@@ -4826,6 +4843,7 @@ Response body: `object`
 | `openRun.startedAt` | `instant` |
 | `openRun.startedBy` | `one of TIMER, STAFF` |
 | `openRun.stopAskedByChange` | `int64` |
+| `overdueSlotAt` | `instant, null` |
 | `paused` | `object, null` |
 | `paused.action` | `one of PAUSE, RESUME, RUN_NOW` |
 | `paused.changeId` | `int64` |
@@ -4850,7 +4868,7 @@ Response body: `object`
 | `runAsked.requestKey` | `string` |
 | `runAsked.staff` | `string` |
 | `runAsked.withdrewChange` | `int64` |
-| `states` | `list of one of PAUSED, STOPPING, RUNNING, WAITING, STALLED, RUN_ASKED, IDLE` |
+| `states` | `list of one of PAUSED, STOPPING, RUNNING, WAITING, STALLED, RUN_ASKED, OVERDUE, IDLE` |
 
 ### GET `/payment/jobs/{name}/changes`
 
@@ -5907,6 +5925,14 @@ Response body: `object`
 | `change.staff` | `string` |
 | `change.withdrewChange` | `int64` |
 | `job` | `object` |
+| `job.lastRun` | `object, null` |
+| `job.lastRun.endedAt` | `instant` |
+| `job.lastRun.failure` | `string` |
+| `job.lastRun.result` | `one of PASS, MISMATCH, INCOMPLETE, DONE, STOPPED, FAILED` |
+| `job.lastRun.runId` | `int64` |
+| `job.lastRun.startedAt` | `instant` |
+| `job.lastRun.startedBy` | `one of TIMER, STAFF` |
+| `job.lastRun.stopped` | `boolean` |
 | `job.name` | `string` |
 | `job.nextSlotAt` | `instant` |
 | `job.offsetSeconds` | `int64` |
@@ -5918,6 +5944,7 @@ Response body: `object`
 | `job.openRun.startedAt` | `instant` |
 | `job.openRun.startedBy` | `one of TIMER, STAFF` |
 | `job.openRun.stopAskedByChange` | `int64` |
+| `job.overdueSlotAt` | `instant, null` |
 | `job.paused` | `object, null` |
 | `job.paused.action` | `one of PAUSE, RESUME, RUN_NOW` |
 | `job.paused.changeId` | `int64` |
@@ -5942,7 +5969,7 @@ Response body: `object`
 | `job.runAsked.requestKey` | `string` |
 | `job.runAsked.staff` | `string` |
 | `job.runAsked.withdrewChange` | `int64` |
-| `job.states` | `list of one of PAUSED, STOPPING, RUNNING, WAITING, STALLED, RUN_ASKED, IDLE` |
+| `job.states` | `list of one of PAUSED, STOPPING, RUNNING, WAITING, STALLED, RUN_ASKED, OVERDUE, IDLE` |
 
 ### POST `/payment/jobs/{name}/resume`
 
@@ -5981,6 +6008,14 @@ Response body: `object`
 | `change.staff` | `string` |
 | `change.withdrewChange` | `int64` |
 | `job` | `object` |
+| `job.lastRun` | `object, null` |
+| `job.lastRun.endedAt` | `instant` |
+| `job.lastRun.failure` | `string` |
+| `job.lastRun.result` | `one of PASS, MISMATCH, INCOMPLETE, DONE, STOPPED, FAILED` |
+| `job.lastRun.runId` | `int64` |
+| `job.lastRun.startedAt` | `instant` |
+| `job.lastRun.startedBy` | `one of TIMER, STAFF` |
+| `job.lastRun.stopped` | `boolean` |
 | `job.name` | `string` |
 | `job.nextSlotAt` | `instant` |
 | `job.offsetSeconds` | `int64` |
@@ -5992,6 +6027,7 @@ Response body: `object`
 | `job.openRun.startedAt` | `instant` |
 | `job.openRun.startedBy` | `one of TIMER, STAFF` |
 | `job.openRun.stopAskedByChange` | `int64` |
+| `job.overdueSlotAt` | `instant, null` |
 | `job.paused` | `object, null` |
 | `job.paused.action` | `one of PAUSE, RESUME, RUN_NOW` |
 | `job.paused.changeId` | `int64` |
@@ -6016,7 +6052,7 @@ Response body: `object`
 | `job.runAsked.requestKey` | `string` |
 | `job.runAsked.staff` | `string` |
 | `job.runAsked.withdrewChange` | `int64` |
-| `job.states` | `list of one of PAUSED, STOPPING, RUNNING, WAITING, STALLED, RUN_ASKED, IDLE` |
+| `job.states` | `list of one of PAUSED, STOPPING, RUNNING, WAITING, STALLED, RUN_ASKED, OVERDUE, IDLE` |
 
 ### POST `/payment/jobs/{name}/run-now`
 
@@ -6055,6 +6091,14 @@ Response body: `object`
 | `change.staff` | `string` |
 | `change.withdrewChange` | `int64` |
 | `job` | `object` |
+| `job.lastRun` | `object, null` |
+| `job.lastRun.endedAt` | `instant` |
+| `job.lastRun.failure` | `string` |
+| `job.lastRun.result` | `one of PASS, MISMATCH, INCOMPLETE, DONE, STOPPED, FAILED` |
+| `job.lastRun.runId` | `int64` |
+| `job.lastRun.startedAt` | `instant` |
+| `job.lastRun.startedBy` | `one of TIMER, STAFF` |
+| `job.lastRun.stopped` | `boolean` |
 | `job.name` | `string` |
 | `job.nextSlotAt` | `instant` |
 | `job.offsetSeconds` | `int64` |
@@ -6066,6 +6110,7 @@ Response body: `object`
 | `job.openRun.startedAt` | `instant` |
 | `job.openRun.startedBy` | `one of TIMER, STAFF` |
 | `job.openRun.stopAskedByChange` | `int64` |
+| `job.overdueSlotAt` | `instant, null` |
 | `job.paused` | `object, null` |
 | `job.paused.action` | `one of PAUSE, RESUME, RUN_NOW` |
 | `job.paused.changeId` | `int64` |
@@ -6090,7 +6135,7 @@ Response body: `object`
 | `job.runAsked.requestKey` | `string` |
 | `job.runAsked.staff` | `string` |
 | `job.runAsked.withdrewChange` | `int64` |
-| `job.states` | `list of one of PAUSED, STOPPING, RUNNING, WAITING, STALLED, RUN_ASKED, IDLE` |
+| `job.states` | `list of one of PAUSED, STOPPING, RUNNING, WAITING, STALLED, RUN_ASKED, OVERDUE, IDLE` |
 
 ### POST `/payment/ledger-findings/{findingId}/accept`
 
@@ -7175,6 +7220,14 @@ Response body: `object`
 | Field | Type |
 | --- | --- |
 | `jobs` | `list of object` |
+| `jobs[].lastRun` | `object, null` |
+| `jobs[].lastRun.endedAt` | `instant` |
+| `jobs[].lastRun.failure` | `string` |
+| `jobs[].lastRun.result` | `one of PASS, MISMATCH, INCOMPLETE, DONE, STOPPED, FAILED` |
+| `jobs[].lastRun.runId` | `int64` |
+| `jobs[].lastRun.startedAt` | `instant` |
+| `jobs[].lastRun.startedBy` | `one of TIMER, STAFF` |
+| `jobs[].lastRun.stopped` | `boolean` |
 | `jobs[].name` | `string` |
 | `jobs[].nextSlotAt` | `instant` |
 | `jobs[].offsetSeconds` | `int64` |
@@ -7186,6 +7239,7 @@ Response body: `object`
 | `jobs[].openRun.startedAt` | `instant` |
 | `jobs[].openRun.startedBy` | `one of TIMER, STAFF` |
 | `jobs[].openRun.stopAskedByChange` | `int64` |
+| `jobs[].overdueSlotAt` | `instant, null` |
 | `jobs[].paused` | `object, null` |
 | `jobs[].paused.action` | `one of PAUSE, RESUME, RUN_NOW` |
 | `jobs[].paused.changeId` | `int64` |
@@ -7210,13 +7264,13 @@ Response body: `object`
 | `jobs[].runAsked.requestKey` | `string` |
 | `jobs[].runAsked.staff` | `string` |
 | `jobs[].runAsked.withdrewChange` | `int64` |
-| `jobs[].states` | `list of one of PAUSED, STOPPING, RUNNING, WAITING, STALLED, RUN_ASKED, IDLE` |
+| `jobs[].states` | `list of one of PAUSED, STOPPING, RUNNING, WAITING, STALLED, RUN_ASKED, OVERDUE, IDLE` |
 
 ### GET `/remittance/jobs/{name}`
 
 `GET /remittance/jobs/{name}` answers one scheduled job with what it does at `readAt`, the clock of the database, read in one snapshot. Nothing of it is stored as a state. `periodSeconds` and `offsetSeconds` are its schedule: one run starts in each period of the clock, at the first look after the offset, and `nextSlotAt` is when the next period begins.
 
-`states` holds `PAUSED` while a pause is in force, with the change in `paused`, and beside it at most one of the others. With an open run, `openRun`: `STOPPING` when a pause asked it to stop, `stopAskedByChange`, else `RUNNING` while an instance holds its lease, else `STALLED` when it did not move for 600 seconds, else `WAITING`. Without one: `RUN_ASKED` when a staff member asked for a run that has not begun, with the change in `runAsked`, else `IDLE` when the job is not paused. `STALLED` is a word for a reader and nothing acts on it. `STOPPING` stays until the run ended, also after a resume. `staff` of a change is null for a caller that is not the admin console.
+`states` holds `PAUSED` while a pause is in force, with the change in `paused`, and beside it at most one of the others. With an open run, `openRun`: `STOPPING` when a pause asked it to stop, `stopAskedByChange`, else `RUNNING` while an instance holds its lease, else `STALLED` when it did not move for 600 seconds, else `WAITING`. Without one: `RUN_ASKED` when a staff member asked for a run that has not begun, with the change in `runAsked`, else `IDLE` when the job is not paused and not overdue. `OVERDUE` stands, also beside `RUN_ASKED`, when the job is not paused, the run before started before the slot of now, and that slot began 600 seconds ago or longer. `overdueSlotAt` is when that slot began, and null otherwise. A job that never ran is not overdue, and neither is a slot in which a pause or a run ended, because a start in that slot may have been turned away. `lastRun` is the run that ended last, also while another is open, and null before the first: `result` is `PASS`, `MISMATCH` or `INCOMPLETE` for a check against the ledger and `DONE`, `STOPPED` or `FAILED` for the deletion of money-query-service, `stopped` says that a pause or the end of its process cut the run, and `failure` holds what failed and is null unless `result` is `FAILED`. `STALLED` and `OVERDUE` are words for a reader and nothing acts on them. `STOPPING` stays until the run ended, also after a resume. `staff` of a change is null for a caller that is not the admin console.
 
 It answers 404 `JOB_NOT_FOUND` for a name remittance-service runs no job under.
 
@@ -7232,6 +7286,14 @@ Response body: `object`
 
 | Field | Type |
 | --- | --- |
+| `lastRun` | `object, null` |
+| `lastRun.endedAt` | `instant` |
+| `lastRun.failure` | `string` |
+| `lastRun.result` | `one of PASS, MISMATCH, INCOMPLETE, DONE, STOPPED, FAILED` |
+| `lastRun.runId` | `int64` |
+| `lastRun.startedAt` | `instant` |
+| `lastRun.startedBy` | `one of TIMER, STAFF` |
+| `lastRun.stopped` | `boolean` |
 | `name` | `string` |
 | `nextSlotAt` | `instant` |
 | `offsetSeconds` | `int64` |
@@ -7243,6 +7305,7 @@ Response body: `object`
 | `openRun.startedAt` | `instant` |
 | `openRun.startedBy` | `one of TIMER, STAFF` |
 | `openRun.stopAskedByChange` | `int64` |
+| `overdueSlotAt` | `instant, null` |
 | `paused` | `object, null` |
 | `paused.action` | `one of PAUSE, RESUME, RUN_NOW` |
 | `paused.changeId` | `int64` |
@@ -7267,7 +7330,7 @@ Response body: `object`
 | `runAsked.requestKey` | `string` |
 | `runAsked.staff` | `string` |
 | `runAsked.withdrewChange` | `int64` |
-| `states` | `list of one of PAUSED, STOPPING, RUNNING, WAITING, STALLED, RUN_ASKED, IDLE` |
+| `states` | `list of one of PAUSED, STOPPING, RUNNING, WAITING, STALLED, RUN_ASKED, OVERDUE, IDLE` |
 
 ### GET `/remittance/jobs/{name}/changes`
 
@@ -7703,6 +7766,14 @@ Response body: `object`
 | `change.staff` | `string` |
 | `change.withdrewChange` | `int64` |
 | `job` | `object` |
+| `job.lastRun` | `object, null` |
+| `job.lastRun.endedAt` | `instant` |
+| `job.lastRun.failure` | `string` |
+| `job.lastRun.result` | `one of PASS, MISMATCH, INCOMPLETE, DONE, STOPPED, FAILED` |
+| `job.lastRun.runId` | `int64` |
+| `job.lastRun.startedAt` | `instant` |
+| `job.lastRun.startedBy` | `one of TIMER, STAFF` |
+| `job.lastRun.stopped` | `boolean` |
 | `job.name` | `string` |
 | `job.nextSlotAt` | `instant` |
 | `job.offsetSeconds` | `int64` |
@@ -7714,6 +7785,7 @@ Response body: `object`
 | `job.openRun.startedAt` | `instant` |
 | `job.openRun.startedBy` | `one of TIMER, STAFF` |
 | `job.openRun.stopAskedByChange` | `int64` |
+| `job.overdueSlotAt` | `instant, null` |
 | `job.paused` | `object, null` |
 | `job.paused.action` | `one of PAUSE, RESUME, RUN_NOW` |
 | `job.paused.changeId` | `int64` |
@@ -7738,7 +7810,7 @@ Response body: `object`
 | `job.runAsked.requestKey` | `string` |
 | `job.runAsked.staff` | `string` |
 | `job.runAsked.withdrewChange` | `int64` |
-| `job.states` | `list of one of PAUSED, STOPPING, RUNNING, WAITING, STALLED, RUN_ASKED, IDLE` |
+| `job.states` | `list of one of PAUSED, STOPPING, RUNNING, WAITING, STALLED, RUN_ASKED, OVERDUE, IDLE` |
 
 ### POST `/remittance/jobs/{name}/resume`
 
@@ -7777,6 +7849,14 @@ Response body: `object`
 | `change.staff` | `string` |
 | `change.withdrewChange` | `int64` |
 | `job` | `object` |
+| `job.lastRun` | `object, null` |
+| `job.lastRun.endedAt` | `instant` |
+| `job.lastRun.failure` | `string` |
+| `job.lastRun.result` | `one of PASS, MISMATCH, INCOMPLETE, DONE, STOPPED, FAILED` |
+| `job.lastRun.runId` | `int64` |
+| `job.lastRun.startedAt` | `instant` |
+| `job.lastRun.startedBy` | `one of TIMER, STAFF` |
+| `job.lastRun.stopped` | `boolean` |
 | `job.name` | `string` |
 | `job.nextSlotAt` | `instant` |
 | `job.offsetSeconds` | `int64` |
@@ -7788,6 +7868,7 @@ Response body: `object`
 | `job.openRun.startedAt` | `instant` |
 | `job.openRun.startedBy` | `one of TIMER, STAFF` |
 | `job.openRun.stopAskedByChange` | `int64` |
+| `job.overdueSlotAt` | `instant, null` |
 | `job.paused` | `object, null` |
 | `job.paused.action` | `one of PAUSE, RESUME, RUN_NOW` |
 | `job.paused.changeId` | `int64` |
@@ -7812,7 +7893,7 @@ Response body: `object`
 | `job.runAsked.requestKey` | `string` |
 | `job.runAsked.staff` | `string` |
 | `job.runAsked.withdrewChange` | `int64` |
-| `job.states` | `list of one of PAUSED, STOPPING, RUNNING, WAITING, STALLED, RUN_ASKED, IDLE` |
+| `job.states` | `list of one of PAUSED, STOPPING, RUNNING, WAITING, STALLED, RUN_ASKED, OVERDUE, IDLE` |
 
 ### POST `/remittance/jobs/{name}/run-now`
 
@@ -7851,6 +7932,14 @@ Response body: `object`
 | `change.staff` | `string` |
 | `change.withdrewChange` | `int64` |
 | `job` | `object` |
+| `job.lastRun` | `object, null` |
+| `job.lastRun.endedAt` | `instant` |
+| `job.lastRun.failure` | `string` |
+| `job.lastRun.result` | `one of PASS, MISMATCH, INCOMPLETE, DONE, STOPPED, FAILED` |
+| `job.lastRun.runId` | `int64` |
+| `job.lastRun.startedAt` | `instant` |
+| `job.lastRun.startedBy` | `one of TIMER, STAFF` |
+| `job.lastRun.stopped` | `boolean` |
 | `job.name` | `string` |
 | `job.nextSlotAt` | `instant` |
 | `job.offsetSeconds` | `int64` |
@@ -7862,6 +7951,7 @@ Response body: `object`
 | `job.openRun.startedAt` | `instant` |
 | `job.openRun.startedBy` | `one of TIMER, STAFF` |
 | `job.openRun.stopAskedByChange` | `int64` |
+| `job.overdueSlotAt` | `instant, null` |
 | `job.paused` | `object, null` |
 | `job.paused.action` | `one of PAUSE, RESUME, RUN_NOW` |
 | `job.paused.changeId` | `int64` |
@@ -7886,7 +7976,7 @@ Response body: `object`
 | `job.runAsked.requestKey` | `string` |
 | `job.runAsked.staff` | `string` |
 | `job.runAsked.withdrewChange` | `int64` |
-| `job.states` | `list of one of PAUSED, STOPPING, RUNNING, WAITING, STALLED, RUN_ASKED, IDLE` |
+| `job.states` | `list of one of PAUSED, STOPPING, RUNNING, WAITING, STALLED, RUN_ASKED, OVERDUE, IDLE` |
 
 ### POST `/remittance/ledger-findings/{findingId}/accept`
 
@@ -8304,6 +8394,14 @@ Response body: `object`
 | Field | Type |
 | --- | --- |
 | `jobs` | `list of object` |
+| `jobs[].lastRun` | `object, null` |
+| `jobs[].lastRun.endedAt` | `instant` |
+| `jobs[].lastRun.failure` | `string` |
+| `jobs[].lastRun.result` | `one of PASS, MISMATCH, INCOMPLETE, DONE, STOPPED, FAILED` |
+| `jobs[].lastRun.runId` | `int64` |
+| `jobs[].lastRun.startedAt` | `instant` |
+| `jobs[].lastRun.startedBy` | `one of TIMER, STAFF` |
+| `jobs[].lastRun.stopped` | `boolean` |
 | `jobs[].name` | `string` |
 | `jobs[].nextSlotAt` | `instant` |
 | `jobs[].offsetSeconds` | `int64` |
@@ -8315,6 +8413,7 @@ Response body: `object`
 | `jobs[].openRun.startedAt` | `instant` |
 | `jobs[].openRun.startedBy` | `one of TIMER, STAFF` |
 | `jobs[].openRun.stopAskedByChange` | `int64` |
+| `jobs[].overdueSlotAt` | `instant, null` |
 | `jobs[].paused` | `object, null` |
 | `jobs[].paused.action` | `one of PAUSE, RESUME, RUN_NOW` |
 | `jobs[].paused.changeId` | `int64` |
@@ -8339,13 +8438,13 @@ Response body: `object`
 | `jobs[].runAsked.requestKey` | `string` |
 | `jobs[].runAsked.staff` | `string` |
 | `jobs[].runAsked.withdrewChange` | `int64` |
-| `jobs[].states` | `list of one of PAUSED, STOPPING, RUNNING, WAITING, STALLED, RUN_ASKED, IDLE` |
+| `jobs[].states` | `list of one of PAUSED, STOPPING, RUNNING, WAITING, STALLED, RUN_ASKED, OVERDUE, IDLE` |
 
 ### GET `/wallet/jobs/{name}`
 
 `GET /wallet/jobs/{name}` answers one scheduled job with what it does at `readAt`, the clock of the database, read in one snapshot. Nothing of it is stored as a state. `periodSeconds` and `offsetSeconds` are its schedule: one run starts in each period of the clock, at the first look after the offset, and `nextSlotAt` is when the next period begins.
 
-`states` holds `PAUSED` while a pause is in force, with the change in `paused`, and beside it at most one of the others. With an open run, `openRun`: `STOPPING` when a pause asked it to stop, `stopAskedByChange`, else `RUNNING` while an instance holds its lease, else `STALLED` when it did not move for 600 seconds, else `WAITING`. Without one: `RUN_ASKED` when a staff member asked for a run that has not begun, with the change in `runAsked`, else `IDLE` when the job is not paused. `STALLED` is a word for a reader and nothing acts on it. `STOPPING` stays until the run ended, also after a resume. `staff` of a change is null for a caller that is not the admin console.
+`states` holds `PAUSED` while a pause is in force, with the change in `paused`, and beside it at most one of the others. With an open run, `openRun`: `STOPPING` when a pause asked it to stop, `stopAskedByChange`, else `RUNNING` while an instance holds its lease, else `STALLED` when it did not move for 600 seconds, else `WAITING`. Without one: `RUN_ASKED` when a staff member asked for a run that has not begun, with the change in `runAsked`, else `IDLE` when the job is not paused and not overdue. `OVERDUE` stands, also beside `RUN_ASKED`, when the job is not paused, the run before started before the slot of now, and that slot began 600 seconds ago or longer. `overdueSlotAt` is when that slot began, and null otherwise. A job that never ran is not overdue, and neither is a slot in which a pause or a run ended, because a start in that slot may have been turned away. `lastRun` is the run that ended last, also while another is open, and null before the first: `result` is `PASS`, `MISMATCH` or `INCOMPLETE` for a check against the ledger and `DONE`, `STOPPED` or `FAILED` for the deletion of money-query-service, `stopped` says that a pause or the end of its process cut the run, and `failure` holds what failed and is null unless `result` is `FAILED`. `STALLED` and `OVERDUE` are words for a reader and nothing acts on them. `STOPPING` stays until the run ended, also after a resume. `staff` of a change is null for a caller that is not the admin console.
 
 It answers 404 `JOB_NOT_FOUND` for a name wallet-service runs no job under.
 
@@ -8361,6 +8460,14 @@ Response body: `object`
 
 | Field | Type |
 | --- | --- |
+| `lastRun` | `object, null` |
+| `lastRun.endedAt` | `instant` |
+| `lastRun.failure` | `string` |
+| `lastRun.result` | `one of PASS, MISMATCH, INCOMPLETE, DONE, STOPPED, FAILED` |
+| `lastRun.runId` | `int64` |
+| `lastRun.startedAt` | `instant` |
+| `lastRun.startedBy` | `one of TIMER, STAFF` |
+| `lastRun.stopped` | `boolean` |
 | `name` | `string` |
 | `nextSlotAt` | `instant` |
 | `offsetSeconds` | `int64` |
@@ -8372,6 +8479,7 @@ Response body: `object`
 | `openRun.startedAt` | `instant` |
 | `openRun.startedBy` | `one of TIMER, STAFF` |
 | `openRun.stopAskedByChange` | `int64` |
+| `overdueSlotAt` | `instant, null` |
 | `paused` | `object, null` |
 | `paused.action` | `one of PAUSE, RESUME, RUN_NOW` |
 | `paused.changeId` | `int64` |
@@ -8396,7 +8504,7 @@ Response body: `object`
 | `runAsked.requestKey` | `string` |
 | `runAsked.staff` | `string` |
 | `runAsked.withdrewChange` | `int64` |
-| `states` | `list of one of PAUSED, STOPPING, RUNNING, WAITING, STALLED, RUN_ASKED, IDLE` |
+| `states` | `list of one of PAUSED, STOPPING, RUNNING, WAITING, STALLED, RUN_ASKED, OVERDUE, IDLE` |
 
 ### GET `/wallet/jobs/{name}/changes`
 
@@ -8913,6 +9021,14 @@ Response body: `object`
 | `change.staff` | `string` |
 | `change.withdrewChange` | `int64` |
 | `job` | `object` |
+| `job.lastRun` | `object, null` |
+| `job.lastRun.endedAt` | `instant` |
+| `job.lastRun.failure` | `string` |
+| `job.lastRun.result` | `one of PASS, MISMATCH, INCOMPLETE, DONE, STOPPED, FAILED` |
+| `job.lastRun.runId` | `int64` |
+| `job.lastRun.startedAt` | `instant` |
+| `job.lastRun.startedBy` | `one of TIMER, STAFF` |
+| `job.lastRun.stopped` | `boolean` |
 | `job.name` | `string` |
 | `job.nextSlotAt` | `instant` |
 | `job.offsetSeconds` | `int64` |
@@ -8924,6 +9040,7 @@ Response body: `object`
 | `job.openRun.startedAt` | `instant` |
 | `job.openRun.startedBy` | `one of TIMER, STAFF` |
 | `job.openRun.stopAskedByChange` | `int64` |
+| `job.overdueSlotAt` | `instant, null` |
 | `job.paused` | `object, null` |
 | `job.paused.action` | `one of PAUSE, RESUME, RUN_NOW` |
 | `job.paused.changeId` | `int64` |
@@ -8948,7 +9065,7 @@ Response body: `object`
 | `job.runAsked.requestKey` | `string` |
 | `job.runAsked.staff` | `string` |
 | `job.runAsked.withdrewChange` | `int64` |
-| `job.states` | `list of one of PAUSED, STOPPING, RUNNING, WAITING, STALLED, RUN_ASKED, IDLE` |
+| `job.states` | `list of one of PAUSED, STOPPING, RUNNING, WAITING, STALLED, RUN_ASKED, OVERDUE, IDLE` |
 
 ### POST `/wallet/jobs/{name}/resume`
 
@@ -8987,6 +9104,14 @@ Response body: `object`
 | `change.staff` | `string` |
 | `change.withdrewChange` | `int64` |
 | `job` | `object` |
+| `job.lastRun` | `object, null` |
+| `job.lastRun.endedAt` | `instant` |
+| `job.lastRun.failure` | `string` |
+| `job.lastRun.result` | `one of PASS, MISMATCH, INCOMPLETE, DONE, STOPPED, FAILED` |
+| `job.lastRun.runId` | `int64` |
+| `job.lastRun.startedAt` | `instant` |
+| `job.lastRun.startedBy` | `one of TIMER, STAFF` |
+| `job.lastRun.stopped` | `boolean` |
 | `job.name` | `string` |
 | `job.nextSlotAt` | `instant` |
 | `job.offsetSeconds` | `int64` |
@@ -8998,6 +9123,7 @@ Response body: `object`
 | `job.openRun.startedAt` | `instant` |
 | `job.openRun.startedBy` | `one of TIMER, STAFF` |
 | `job.openRun.stopAskedByChange` | `int64` |
+| `job.overdueSlotAt` | `instant, null` |
 | `job.paused` | `object, null` |
 | `job.paused.action` | `one of PAUSE, RESUME, RUN_NOW` |
 | `job.paused.changeId` | `int64` |
@@ -9022,7 +9148,7 @@ Response body: `object`
 | `job.runAsked.requestKey` | `string` |
 | `job.runAsked.staff` | `string` |
 | `job.runAsked.withdrewChange` | `int64` |
-| `job.states` | `list of one of PAUSED, STOPPING, RUNNING, WAITING, STALLED, RUN_ASKED, IDLE` |
+| `job.states` | `list of one of PAUSED, STOPPING, RUNNING, WAITING, STALLED, RUN_ASKED, OVERDUE, IDLE` |
 
 ### POST `/wallet/jobs/{name}/run-now`
 
@@ -9061,6 +9187,14 @@ Response body: `object`
 | `change.staff` | `string` |
 | `change.withdrewChange` | `int64` |
 | `job` | `object` |
+| `job.lastRun` | `object, null` |
+| `job.lastRun.endedAt` | `instant` |
+| `job.lastRun.failure` | `string` |
+| `job.lastRun.result` | `one of PASS, MISMATCH, INCOMPLETE, DONE, STOPPED, FAILED` |
+| `job.lastRun.runId` | `int64` |
+| `job.lastRun.startedAt` | `instant` |
+| `job.lastRun.startedBy` | `one of TIMER, STAFF` |
+| `job.lastRun.stopped` | `boolean` |
 | `job.name` | `string` |
 | `job.nextSlotAt` | `instant` |
 | `job.offsetSeconds` | `int64` |
@@ -9072,6 +9206,7 @@ Response body: `object`
 | `job.openRun.startedAt` | `instant` |
 | `job.openRun.startedBy` | `one of TIMER, STAFF` |
 | `job.openRun.stopAskedByChange` | `int64` |
+| `job.overdueSlotAt` | `instant, null` |
 | `job.paused` | `object, null` |
 | `job.paused.action` | `one of PAUSE, RESUME, RUN_NOW` |
 | `job.paused.changeId` | `int64` |
@@ -9096,7 +9231,7 @@ Response body: `object`
 | `job.runAsked.requestKey` | `string` |
 | `job.runAsked.staff` | `string` |
 | `job.runAsked.withdrewChange` | `int64` |
-| `job.states` | `list of one of PAUSED, STOPPING, RUNNING, WAITING, STALLED, RUN_ASKED, IDLE` |
+| `job.states` | `list of one of PAUSED, STOPPING, RUNNING, WAITING, STALLED, RUN_ASKED, OVERDUE, IDLE` |
 
 ### POST `/wallet/ledger-findings/{findingId}/accept`
 

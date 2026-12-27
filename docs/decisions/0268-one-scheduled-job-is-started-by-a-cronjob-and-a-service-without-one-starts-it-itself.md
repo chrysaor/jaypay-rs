@@ -46,15 +46,37 @@ For the run itself:
 
 The clock of the cluster only wakes the pod. Whether a run starts is decided on the clock of the database, as for every scheduled job.
 
+### The other scheduled jobs
+
+This record moves one job and decides for the others that they stay where they are.
+
+- **The three checks against the ledger** stay in the process of their own beside their service, decision [0267](0267-the-checks-against-the-ledger-run-in-a-process-of-their-own.md). No CronJob starts them: a pass runs for minutes over many turns and asks the ledger, and a look once a minute takes a pass up again within the minute.
+- **Every other periodic work** stays a worker inside its service, as it is in 0.22.0. None of it becomes a scheduled job or a CronJob with this record.
+- **A second CronJob** is decided again before it is made, see below. One job is the trial, and it does not make the CronJob the way of every job.
+
+### What the page shows of a run
+
+The answer of a job, for the four jobs alike, holds the run that ended last, `lastRun`, and the Scheduled jobs page shows who started it, how it ended and how long it took. Each job reads it from its own table in the transaction that reads its state: the three checks from the table of their passes, the deletion from `scheduled_job_run`. No table and no column is added.
+
+A job is `OVERDUE` when it is not paused, no run is open, the run before started before the slot of now, and that slot began 600 seconds ago or longer on the clock of the database. The 600 seconds are the `startingDeadlineSeconds` of the CronJob: after them no start comes for the slot. The first three conditions are the ones under which the admission starts a run of the timer, so `OVERDUE` says that a start would have begun a run and none came. Three cases are left out, because a start may have come and gone away rightly:
+
+- **A job that never ran.** A new environment has no run to be late after, and a CronJob made in the middle of an hour starts nothing until the next.
+- **A slot in which a pause ended.** The start of the slot found the pause. A service looks again a minute later, a CronJob an hour later.
+- **A slot in which a run ended**, as a run of the slot before that a later start took up. That start begins no second run.
+
+A run that staff started in the slot stands for the slot, as in the admission, because it started after the slot began. A slot that was left out and gets no run shows as overdue in the slot after it. Nothing is stored and nothing alerts: the word is for the reader of the page.
+
 ## What we gave up
 
 One setting that exists for the place without a CronJob. It is the kind of switch [0267](0267-the-checks-against-the-ledger-run-in-a-process-of-their-own.md) refused for the checks. Here the other ways cost a container or leave Compose without the deletion.
+
+The page shows the open run and the last that ended, and no list of the runs before. The design names a route for them, and it is not built: the passes of the checks have their pages, and the runs of the deletion are read with SQL.
 
 A CronJob looks once an hour and a service once a minute. In a cluster a run that staff asked for starts at the next wake of the CronJob, up to an hour later, and a pause ends an open run at its next batch but a paused slot is simply not run. A run that was cut is taken up an hour later, and the slot of that wake gets no run.
 
 When the clock of the cluster is ahead of the clock of the database by more than the start of the pod takes, the pod of :05 finds that the slot has not begun and ends without a run. The five minutes after the hour do not help here, because the slot itself begins at :05. The next wake records the slot in `slots_passed_over`.
 
-Nothing scrapes the pod of the CronJob, and no alert fires for a Job that failed or for a deletion that did not run. The page shows the last change, an open run that does not move as `STALLED`, and the table holds every run with its result. A deletion that is late costs rows of `outlast_inbox` and no total.
+Nothing scrapes the pod of the CronJob, and no alert fires for a Job that failed or for a deletion that did not run. The page shows the last change, the run that ended last with its failure, a slot without its run as `OVERDUE`, an open run that does not move as `STALLED`, and the table holds every run with its result. A deletion that is late costs rows of `outlast_inbox` and no total.
 
 `scheduled_job_run` is a second way to record runs beside the tables of the passes of the three checks. It is for a job that has no record of its own, and the checks do not use it.
 
