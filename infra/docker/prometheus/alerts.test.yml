@@ -2883,7 +2883,7 @@ tests:
     input_series:
       - series: 'jaypay_flow_steps_total{instance="money-service:9080", job="jaypay", service="money-service", flow_type="RECHARGE", step="RECHARGE_REQUESTED", outcome="SUCCEEDED", reason=""}'
         values: '0+10x60'
-      - series: 'jaypay_flow_steps_total{instance="money-service:9080", job="jaypay", service="money-service", flow_type="RECHARGE", step="RECHARGE_REQUESTED", outcome="FAILED", reason="The member has no registered bank account"}'
+      - series: 'jaypay_flow_steps_total{instance="money-service:9080", job="jaypay", service="money-service", flow_type="RECHARGE", step="RECHARGE_FAILED", outcome="FAILED", reason="The bank did not confirm the account"}'
         values: '0+1x60'
       - series: 'jaypay_flow_steps_total{instance="money-service:9080", job="jaypay", service="money-service", flow_type="RECHARGE", step="BANK_CHARGED", outcome="FAILED", reason="The bank refused the charge"}'
         values: '0+3x60'
@@ -2911,7 +2911,7 @@ tests:
         exp_samples:
           - labels: 'jaypay:flow_endings:rate5m{service="money-service", flow_type="RECHARGE", ending="finished"}'
             value: 0.5
-          - labels: 'jaypay:flow_endings:rate5m{service="money-service", flow_type="RECHARGE", ending="refused", reason="The member has no registered bank account"}'
+          - labels: 'jaypay:flow_endings:rate5m{service="money-service", flow_type="RECHARGE", ending="refused", reason="The bank did not confirm the account"}'
             value: 0.1
           - labels: 'jaypay:flow_endings:rate5m{service="money-service", flow_type="RECHARGE", ending="refused", reason="The bank refused the charge"}'
             value: 0.3

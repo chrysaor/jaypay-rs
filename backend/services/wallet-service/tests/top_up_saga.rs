@@ -38,7 +38,9 @@ use wallet_service::{
             Begun, Calls, INBOX_CONSUMER, STEPS_CONSUMER, Stage, StartError, TopUp, TopUpOrder,
             TopUpTiming,
         },
+        top_up_reads::read_these,
     },
+    domain::top_up_check::{Look, Seen, Standing},
 };
 
 const BANK: &str = "jaypay-bank";
@@ -71,7 +73,8 @@ struct Script {
     lose_the_next_ledger_answer: bool,
     order: Vec<String>,
     members_without_an_account: HashSet<String>,
-    registered_account_unanswered: bool,
+    registered_account_fails_with: Option<(StatusCode, Value)>,
+    hold_the_next_registered_account: Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>,
     registered_accounts_asked: usize,
     uses_of_request_ids: HashMap<String, &'static str>,
     request_ids_unanswered: bool,
@@ -112,10 +115,10 @@ async fn info(State(world): State<World>) -> Json<Value> {
 }
 
 async fn registered_account(State(world): State<World>, Path(member): Path<String>) -> Response {
-    world.with(|script| {
+    let (answer, held) = world.with(|script| {
         script.registered_accounts_asked += 1;
-        if script.registered_account_unanswered {
-            StatusCode::BAD_GATEWAY.into_response()
+        let answer = if let Some((status, body)) = script.registered_account_fails_with.clone() {
+            (status, Json(body)).into_response()
         } else if script.members_without_an_account.contains(&member) {
             (
                 StatusCode::NOT_FOUND,
@@ -130,8 +133,14 @@ async fn registered_account(State(world): State<World>, Path(member): Path<Strin
                 "valid": true,
             }))
             .into_response()
-        }
-    })
+        };
+        (answer, script.hold_the_next_registered_account.take())
+    });
+    if let Some((answered, released)) = held {
+        answered.send(()).unwrap();
+        released.await.unwrap();
+    }
+    answer
 }
 
 const ADDS_THE_LIST_OF_TOP_UPS: i64 = 3;
@@ -1946,72 +1955,265 @@ async fn the_route_customers_use_charges_the_registered_account_and_answers_as_m
     stack.stop().await;
 }
 
+async fn nothing_is_stored(stack: &Stack, request_id: &str, member: &str) {
+    let stored: i64 = sqlx::query_scalar(
+        "SELECT (SELECT count(*) FROM top_up) + (SELECT count(*) FROM top_up_ledger_to_compare) \
+         + (SELECT count(*) FROM outlast_saga) + (SELECT count(*) FROM outlast_outbox)",
+    )
+    .fetch_one(&stack.pool)
+    .await
+    .unwrap();
+    assert_eq!(stored, 0);
+    assert_eq!(stack.world.ledger(), []);
+    assert_eq!(listed(&stack.route, member, "").await, no_top_ups());
+    assert!(stack.told.named(request_id).is_empty());
+}
+
 #[tokio::test(flavor = "multi_thread")]
-async fn a_member_without_a_registered_account_gets_a_top_up_that_fails_and_charges_nothing() {
+async fn a_member_without_a_registered_account_is_refused_and_the_same_request_starts_once_one_is_registered()
+ {
     let stack = Stack::start().await;
+    let other = stack.another_instance().await;
     let (request_id, member) = (new_request_id(), new_member());
     stack.world.with(|script| {
         script.members_without_an_account.insert(member.clone());
     });
     let body = change_body(&request_id, &member);
 
-    let (status, started) = asked(&stack.route, &body).await;
-    assert_eq!(status, StatusCode::OK, "{started}");
-    assert_eq!(started, change(&request_id, 0));
+    for route in [&stack.route, &other.route, &stack.route] {
+        let (status, refused) = asked(route, &body).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+        assert_eq!(refused["error"], "BANK_ACCOUNT_NOT_REGISTERED");
+    }
     assert_eq!(stack.settle().await, None);
-    let (_, repeated) = asked(&stack.route, &body).await;
+    nothing_is_stored(&stack, &request_id, &member).await;
 
-    assert_eq!(repeated, change(&request_id, 2));
+    stack.world.with(|script| {
+        script.members_without_an_account.remove(&member);
+    });
+    let (first, second) = tokio::join!(asked(&stack.route, &body), asked(&other.route, &body));
+    assert_eq!(first, (StatusCode::OK, change(&request_id, 0)));
+    assert_eq!(second, (StatusCode::OK, change(&request_id, 0)));
+    assert_eq!(stack.sagas().await, 1);
+    assert_eq!(stack.settle().await, None);
+    assert_eq!(stack.state(&request_id).await, (json!("Recharged"), true));
+    assert_eq!(stack.world.with(|script| script.charged), 1);
+    stack.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_started_top_up_keeps_its_answers_when_the_member_has_no_registered_account_any_more() {
+    let stack = Stack::start().await;
+    let (request_id, member) = (new_request_id(), new_member());
+    let body = change_body(&request_id, &member);
+    let (_, started) = asked(&stack.route, &body).await;
+    assert_eq!(started, change(&request_id, 0));
+    stack.world.with(|script| {
+        script.members_without_an_account.insert(member.clone());
+    });
+
     assert_eq!(
-        stack.state(&request_id).await,
-        (json!({"Failed": "NoBankAccount"}), true)
+        asked(&stack.route, &body).await,
+        (StatusCode::OK, change(&request_id, 0))
     );
-    assert_eq!(stack.world.steps_on_the_ledger(), [step("void")]);
+    assert_eq!(stack.settle().await, None);
     assert_eq!(
-        stack
-            .world
-            .with(|script| (script.members_asked, script.charged)),
-        (0, 0)
+        asked(&stack.route, &body).await,
+        (StatusCode::OK, change(&request_id, 1))
     );
+    let mut another_amount = body.clone();
+    another_amount["amount"] = json!(AMOUNT + 1);
+    for reused in [another_amount, change_body(&request_id, &new_member())] {
+        let (status, refused) = asked(&stack.route, &reused).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+        assert_eq!(refused["error"], "REQUEST_ID_REUSED");
+    }
     assert_eq!(
-        stack.told.steps_of(&request_id),
-        [(
-            "RECHARGE_REQUESTED".to_owned(),
-            FlowOutcome::Failed,
-            Some("The member has no registered bank account".to_owned())
-        )]
-    );
-    assert_eq!(
-        ids_and_statuses(&listed(&stack.route, &member, "").await),
-        [(request_id.clone(), "FAILED".to_owned())]
+        stack.world.with(|script| script.registered_accounts_asked),
+        1
     );
     stack.stop().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_registered_account_the_bank_does_not_confirm_starts_nothing_and_the_same_request_starts_it_later()
+async fn a_request_that_read_no_account_answers_the_top_up_another_instance_started_meanwhile() {
+    let stack = Stack::start().await;
+    let other = stack.another_instance().await;
+    let (request_id, member) = (new_request_id(), new_member());
+    let (answered, account_read) = oneshot::channel();
+    let (release, released) = oneshot::channel();
+    stack.world.with(|script| {
+        script.members_without_an_account.insert(member.clone());
+        script.hold_the_next_registered_account = Some((answered, released));
+    });
+    let body = change_body(&request_id, &member);
+    let (route, sent) = (stack.route.clone(), body.clone());
+    let early = tokio::spawn(async move { asked(&route, &sent).await });
+    account_read.await.unwrap();
+    stack.world.with(|script| {
+        script.members_without_an_account.remove(&member);
+    });
+
+    let late = asked(&other.route, &body).await;
+    release.send(()).unwrap();
+
+    assert_eq!(late, (StatusCode::OK, change(&request_id, 0)));
+    assert_eq!(
+        early.await.unwrap(),
+        (StatusCode::OK, change(&request_id, 0))
+    );
+    assert_eq!(stack.sagas().await, 1);
+    stack.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_that_does_not_say_there_is_no_account_starts_nothing_and_the_same_request_starts_it_later()
  {
     let stack = Stack::start().await;
     let (request_id, member) = (new_request_id(), new_member());
-    stack
-        .world
-        .with(|script| script.registered_account_unanswered = true);
     let body = change_body(&request_id, &member);
 
-    let (status, refused) = asked(&stack.route, &body).await;
-
-    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{refused}");
-    assert_eq!(refused["error"], "REGISTERED_ACCOUNT_NOT_CONFIRMED");
-    assert_eq!(stack.sagas().await, 0);
-    assert_eq!(listed(&stack.route, &member, "").await, no_top_ups());
-    assert!(stack.told.named(&request_id).is_empty());
+    for unanswered in [
+        (StatusCode::BAD_GATEWAY, json!({})),
+        (StatusCode::NOT_FOUND, json!({})),
+        (StatusCode::NOT_FOUND, json!({"error": "Not Found"})),
+    ] {
+        stack
+            .world
+            .with(|script| script.registered_account_fails_with = Some(unanswered.clone()));
+        let (status, refused) = asked(&stack.route, &body).await;
+        assert_eq!(
+            status,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "{unanswered:?} {refused}"
+        );
+        assert_eq!(refused["error"], "REGISTERED_ACCOUNT_NOT_CONFIRMED");
+    }
+    nothing_is_stored(&stack, &request_id, &member).await;
 
     stack
         .world
-        .with(|script| script.registered_account_unanswered = false);
+        .with(|script| script.registered_account_fails_with = None);
     let (status, started) = asked(&stack.route, &body).await;
     assert_eq!(status, StatusCode::OK, "{started}");
-    assert_eq!(started, change(&request_id, 0));
+    assert_eq!(stack.sagas().await, 1);
+    stack.stop().await;
+}
+
+async fn started_without_an_account_by_0_22_0(stack: &Stack, request_id: &str, member: &str) {
+    let order = json!({
+        "request_id": request_id,
+        "member": member,
+        "amount": AMOUNT,
+        "bank_name": "",
+        "bank_account": "",
+        "trace": {},
+    });
+    sqlx::query("INSERT INTO top_up (request_id, membership_id, amount) VALUES ($1, $2, $3)")
+        .bind(request_id)
+        .bind(member)
+        .bind(AMOUNT)
+        .execute(&stack.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO outlast_saga (kind, id, state, version) VALUES ('top-up', $1, $2, 1)")
+        .bind(request_id)
+        .bind(json!({"order": order, "stage": {"Voiding": "NoBankAccount"}}))
+        .execute(&stack.pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO outlast_outbox (message_id, key, kind, payload) VALUES ($1, $2, 'ledger-step', $3)",
+    )
+    .bind(Uuid::new_v4())
+    .bind(request_id)
+    .bind(json!({"order": order, "step": "Void", "failure": "NoBankAccount"}))
+    .execute(&stack.pool)
+    .await
+    .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_top_up_0_22_0_started_without_an_account_is_voided_to_its_end_and_stays_readable() {
+    let stack = Stack::start().await;
+    let (voided, ended, member) = (new_request_id(), new_request_id(), new_member());
+    let refused = new_request_id();
+    for request_id in [&voided, &ended, &refused] {
+        started_without_an_account_by_0_22_0(&stack, request_id, &member).await;
+    }
+    sqlx::query("DELETE FROM outlast_outbox WHERE key = $1")
+        .bind(&ended)
+        .execute(&stack.pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE outlast_saga SET version = 2, ended_at = now(), \
+         state = jsonb_set(state, '{stage}', '{\"Failed\": \"NoBankAccount\"}') WHERE id = $1",
+    )
+    .bind(&ended)
+    .execute(&stack.pool)
+    .await
+    .unwrap();
+    for (request_id, status) in [(&voided, 0), (&ended, 2)] {
+        assert_eq!(
+            asked(&stack.route, &change_body(request_id, &member)).await,
+            (StatusCode::OK, change(request_id, status))
+        );
+    }
+    sqlx::query("UPDATE outlast_outbox SET available_at = now() + interval '1 day' WHERE key = $1")
+        .bind(&refused)
+        .execute(&stack.pool)
+        .await
+        .unwrap();
+    assert!(matches!(
+        stack.steps.run_once().await.unwrap(),
+        Some(Sent::Delivered(_))
+    ));
+    stack.world.with(|script| {
+        script.ledger_answers.push_back((
+            StatusCode::CONFLICT,
+            json!({"error": "TOP_UP_OPENED_ELSEWHERE"}),
+        ));
+    });
+    assert_eq!(stack.settle().await, None);
+
+    assert_eq!(
+        stack.world.steps_on_the_ledger(),
+        [step("void"), step("void")]
+    );
+    assert_eq!(stack.world.with(|script| script.charged), 0);
+    assert_eq!(
+        stack.state(&refused).await,
+        (json!({"Failed": "RequestIdReused"}), true)
+    );
+    for request_id in [&voided, &ended, &refused] {
+        assert!(stack.state(request_id).await.1);
+        assert_eq!(
+            asked(&stack.route, &change_body(request_id, &member)).await,
+            (StatusCode::OK, change(request_id, 2))
+        );
+    }
+    assert_eq!(stack.told.named(&voided), ["RECHARGE_FAILED"]);
+    let list = ids_and_statuses(&listed(&stack.route, &member, "").await);
+    assert_eq!(list.len(), 3);
+    let looks = read_these(&stack.pool, &[voided, ended, refused])
+        .await
+        .unwrap();
+    assert_eq!(looks.len(), 3);
+    for look in looks.values() {
+        assert!(
+            matches!(
+                look,
+                Look::Read(Seen { top_up, .. })
+                    if matches!(top_up.standing, Standing::Failed | Standing::ClaimRefused)
+            ),
+            "{look:?}"
+        );
+    }
+    assert!(
+        list.iter().all(|(_, status)| status == "FAILED"),
+        "{list:?}"
+    );
     stack.stop().await;
 }
 

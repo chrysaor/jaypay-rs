@@ -7,7 +7,6 @@ import { useEffect, useRef, useState } from 'react'
 import { findBalance, findTopUps, requestTopUp } from '../api/money'
 import { useMember } from '../session'
 
-const refusedAtOnce = 2
 const askAgainAfter = 1000
 
 type Asked = { requestId: string; amount: number }
@@ -23,8 +22,7 @@ export function Wallet() {
     mutationFn: async (amount: number) => {
       if (pendingCharge.current?.amount !== amount) pendingCharge.current = { amount, requestId: crypto.randomUUID() }
       const { requestId } = pendingCharge.current
-      const answer = await requestTopUp({ requestId, targetMembershipId: membershipId, amount })
-      if (answer.moneyChangingResultStatus === refusedAtOnce) throw new Error('Link a bank account first. The money comes from it.')
+      await requestTopUp({ requestId, targetMembershipId: membershipId, amount })
       return { requestId, amount }
     },
     onMutate: () => { setAsked(null); },

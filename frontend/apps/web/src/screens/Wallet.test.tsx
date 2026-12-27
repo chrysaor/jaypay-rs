@@ -85,11 +85,17 @@ describe('wallet', () => {
     expect(charge.queryByRole('status')).not.toBeInTheDocument()
   })
 
-  test('a member without a bank account is told to link one', async () => {
-    fakeRoutes({
+  test('a member without a bank account is told to register one on the first try', async () => {
+    const requests = fakeRoutes({
       ...signedInRoutes,
       [balanceRoute]: { body: [] },
-      [topUpRoute]: { body: { ...asked, moneyChangingResultStatus: 2 } },
+      [topUpRoute]: {
+        status: 409,
+        body: {
+          error: 'BANK_ACCOUNT_NOT_REGISTERED',
+          message: 'Register a bank account first. A top-up takes the money from it, and nothing changed.',
+        },
+      },
     })
     const user = renderApp('/', { signedIn: true })
 
@@ -97,7 +103,10 @@ describe('wallet', () => {
     await user.type(charge.getByLabelText('Amount'), '10000')
     await user.click(charge.getByRole('button', { name: 'Add money' }))
 
-    expect(await charge.findByRole('alert')).toHaveTextContent('Link a bank account first. The money comes from it.')
+    expect(await charge.findByRole('alert')).toHaveTextContent('Register a bank account first.')
+    expect(charge.queryByRole('status')).not.toBeInTheDocument()
+    expect(requests.filter((r) => r.url.endsWith('/increase-eda'))).toHaveLength(1)
+    expect(requests.filter((r) => r.url.includes('/top-ups/'))).toHaveLength(0)
   })
 
   test('retrying a failed charge reuses its request id so the wallet is charged once', async () => {
