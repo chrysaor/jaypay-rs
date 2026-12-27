@@ -924,6 +924,7 @@ async fn locked(
 }
 
 pub const INBOX_CONSUMER: &str = "ledger-entries";
+pub const STEPS_CONSUMER: &str = "durably-saga:top-up";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Taken {

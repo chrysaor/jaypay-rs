@@ -1,7 +1,7 @@
 mod support;
 
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -34,7 +34,10 @@ use wallet_service::{
     Settings,
     adapter::{
         entries::LedgerEntryRecords,
-        top_up::{Begun, Calls, INBOX_CONSUMER, Stage, StartError, TopUp, TopUpOrder, TopUpTiming},
+        top_up::{
+            Begun, Calls, INBOX_CONSUMER, STEPS_CONSUMER, Stage, StartError, TopUp, TopUpOrder,
+            TopUpTiming,
+        },
     },
 };
 
@@ -572,6 +575,15 @@ impl Stack {
         .fetch_all(&self.pool)
         .await
         .unwrap()
+    }
+
+    async fn handled(&self) -> BTreeMap<String, i64> {
+        sqlx::query_as("SELECT consumer, count(*) FROM outlast_inbox GROUP BY consumer")
+            .fetch_all(&self.pool)
+            .await
+            .unwrap()
+            .into_iter()
+            .collect()
     }
 
     async fn stop(self) {
@@ -1728,28 +1740,84 @@ async fn a_record_parked_for_the_entries_of_the_ledger_is_listed_and_taken_again
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_entries_taken_long_ago_are_forgotten_and_the_recent_ones_kept() {
+async fn the_messages_handled_long_ago_are_forgotten_and_the_recent_ones_kept() {
     let stack = Stack::start().await;
-    let (old, recent) = (Uuid::new_v4(), Uuid::new_v4());
-    for (id, age) in [(old, "31 days"), (recent, "1 day")] {
-        sqlx::query(
-            "INSERT INTO outlast_inbox (consumer, message_id, received_at) VALUES ($1, $2, now() - $3::interval)",
-        )
-        .bind(INBOX_CONSUMER)
-        .bind(id)
-        .bind(age)
+    let request_id = new_request_id();
+    stack.start_top_up(&request_id, &new_member()).await;
+    let consumers = stack.handled().await.into_keys().collect::<Vec<_>>();
+    assert_eq!(consumers, [STEPS_CONSUMER]);
+    sqlx::query("DELETE FROM outlast_inbox")
         .execute(&stack.pool)
         .await
         .unwrap();
+    for consumer in [INBOX_CONSUMER, STEPS_CONSUMER] {
+        for (age, rows) in [("14 days 1 minute", 3), ("13 days 23 hours", 2)] {
+            sqlx::query(
+                "INSERT INTO outlast_inbox (consumer, message_id, received_at) \
+                 SELECT $1, gen_random_uuid(), now() - $2::interval FROM generate_series(1, $3)",
+            )
+            .bind(consumer)
+            .bind(age)
+            .bind(rows)
+            .execute(&stack.pool)
+            .await
+            .unwrap();
+        }
     }
 
     let forgotten =
-        wallet_service::forget_taken_entries(&stack.pool, wallet_service::KEEP_TAKEN_ENTRIES)
+        wallet_service::forget_handled_messages(&stack.pool, wallet_service::KEEP_HANDLED_MESSAGES)
             .await
             .unwrap();
 
-    assert_eq!(forgotten, 1);
-    assert_eq!(stack.taken().await, [recent]);
+    assert_eq!(forgotten, 6);
+    assert_eq!(
+        stack.handled().await,
+        BTreeMap::from([
+            (INBOX_CONSUMER.to_owned(), 2),
+            (STEPS_CONSUMER.to_owned(), 2)
+        ])
+    );
+    stack.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_message_that_comes_again_after_it_was_forgotten_moves_no_top_up() {
+    let stack = Stack::start().await;
+    let (request_id, member) = (new_request_id(), new_member());
+    stack.start_top_up(&request_id, &member).await;
+    stack.settle().await;
+    let (event_id, record) = credited(&request_id, &member);
+    stack.told_by_the_ledger(&record).await;
+    let ended = stack.state(&request_id).await;
+    assert_eq!(ended, (json!("Recharged"), true));
+    let (charged, steps) = stack
+        .world
+        .with(|script| (script.charged, script.ledger.len()));
+    assert_eq!(charged, 1);
+    sqlx::query("UPDATE outlast_inbox SET received_at = received_at - interval '15 days'")
+        .execute(&stack.pool)
+        .await
+        .unwrap();
+    wallet_service::forget_handled_messages(&stack.pool, wallet_service::KEEP_HANDLED_MESSAGES)
+        .await
+        .unwrap();
+    assert_eq!(stack.handled().await, BTreeMap::new());
+
+    stack.told_by_the_ledger(&record).await;
+    let again = stack.ordered(order(&request_id, &member)).await.unwrap();
+    assert!(matches!(again, Begun::Repeated(_)));
+    stack.settle().await;
+
+    assert_eq!(stack.taken().await, [event_id]);
+    assert_eq!(stack.state(&request_id).await, ended);
+    assert_eq!(stack.waiting_messages().await, 0);
+    assert_eq!(
+        stack
+            .world
+            .with(|script| (script.charged, script.ledger.len())),
+        (charged, steps)
+    );
     stack.stop().await;
 }
 
