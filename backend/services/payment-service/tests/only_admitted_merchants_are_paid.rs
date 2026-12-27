@@ -58,13 +58,13 @@ async fn the_admission_is_gone_as_for_a_merchant_of_0_22_0(service: &Payment, me
         .unwrap();
 }
 
-async fn ask_again(service: &Payment, payout: i64) -> (StatusCode, Value) {
+async fn act(service: &Payment, payout: i64, action: &str) -> (StatusCode, Value) {
     service
         .send(
             service
                 .client()
                 .post(format!(
-                    "{}/settlement/payouts/{payout}/ask-again",
+                    "{}/settlement/payouts/{payout}/{action}",
                     service.service
                 ))
                 .header("x-jaypay-staff", STAFF)
@@ -259,56 +259,294 @@ async fn an_account_banking_lost_sets_no_hold_and_the_run_reports_it_until_the_a
     assert_eq!(holds(&service).await, [(None, false)]);
 }
 
+#[derive(Clone, Copy, Debug)]
+enum NotPaid {
+    WithoutAnAdmission,
+    SwitchedOff,
+}
+
+impl NotPaid {
+    const BOTH: [NotPaid; 2] = [NotPaid::WithoutAnAdmission, NotPaid::SwitchedOff];
+
+    async fn switch(service: &Payment, merchant: &str, status: &str) {
+        let (answered, body) = service
+            .change_merchant(
+                &format!("/merchants/{merchant}"),
+                &format!(r#"{{"feeRateBasisPoints":300,"merchantStatus":"{status}"}}"#),
+            )
+            .await;
+        assert_eq!(answered, StatusCode::OK, "{body}");
+    }
+
+    async fn begins(self, service: &Payment, merchant: &str) {
+        match self {
+            NotPaid::WithoutAnAdmission => {
+                the_admission_is_gone_as_for_a_merchant_of_0_22_0(service, merchant).await
+            }
+            NotPaid::SwitchedOff => Self::switch(service, merchant, "SUSPENDED").await,
+        }
+    }
+
+    async fn ends(self, service: &Payment, merchant: &str) {
+        match self {
+            NotPaid::WithoutAnAdmission => {
+                let (status, admitted) = service.admit(merchant, admission_of(merchant)).await;
+                assert_eq!(status, StatusCode::OK, "{admitted}");
+            }
+            NotPaid::SwitchedOff => Self::switch(service, merchant, "ACTIVE").await,
+        }
+    }
+}
+
+struct Sent {
+    service: Payment,
+    merchant: String,
+    payment: i64,
+    payout: i64,
+}
+
+impl Sent {
+    async fn without_an_answer_of_the_bank() -> Self {
+        let service = Payment::start().await;
+        let merchant = service.merchant_with_account("jaybank", "100-1").await;
+        let payment = service.paid(&merchant, 9700).await;
+        service
+            .jaypay
+            .with(|ledger| ledger.silent_accounts.insert("100-1".to_owned()));
+        service.settle().await;
+        let (payout, status): (i64, String) =
+            sqlx::query_as("SELECT payout_id, payout_status FROM payout")
+                .fetch_one(service.database.pool())
+                .await
+                .unwrap();
+        assert_eq!(status, "UNCONFIRMED");
+        assert_eq!(service.jaypay.sent().len(), 1);
+        Self {
+            service,
+            merchant,
+            payment,
+            payout,
+        }
+    }
+
+    async fn payouts(&self) -> Vec<String> {
+        sqlx::query_scalar("SELECT payout_status FROM payout ORDER BY payout_id")
+            .fetch_all(self.service.database.pool())
+            .await
+            .unwrap()
+    }
+
+    fn the_bank_holds_it_as(&self, status: &str) {
+        self.service.jaypay.with(|ledger| {
+            for (_, held) in ledger.transfers.values_mut() {
+                *held = status.to_owned();
+            }
+        });
+    }
+
+    fn the_bank_answers(&self) {
+        self.service
+            .jaypay
+            .with(|ledger| ledger.silent_accounts.clear());
+    }
+}
+
 #[tokio::test]
-async fn a_payout_that_was_sent_for_a_merchant_without_an_admission_is_kept_and_followed_to_its_end_once_it_is_admitted()
+async fn a_payout_the_bank_paid_is_settled_while_its_merchant_is_not_paid_and_goes_out_once() {
+    for not_paid in NotPaid::BOTH {
+        let sent = Sent::without_an_answer_of_the_bank().await;
+        let service = &sent.service;
+        not_paid.begins(service, &sent.merchant).await;
+        sent.the_bank_answers();
+
+        service.settle().await;
+
+        assert_eq!(
+            service.status_of(sent.payment).await,
+            "SETTLED",
+            "{not_paid:?}"
+        );
+        assert_eq!(sent.payouts().await, ["PAID"], "{not_paid:?}");
+        assert_eq!(service.jaypay.sent().len(), 1, "{not_paid:?}");
+        assert_eq!(service.jaypay.landed(), 1, "{not_paid:?}");
+        assert_eq!(
+            service.jaypay.confirmed_payouts(),
+            [sent.payment.to_string()],
+            "{not_paid:?}"
+        );
+        assert_eq!(reasons(service).await, [], "{not_paid:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_payout_the_bank_never_received_is_noted_and_sent_again_only_once_its_merchant_is_paid() {
+    for not_paid in NotPaid::BOTH {
+        let sent = Sent::without_an_answer_of_the_bank().await;
+        let service = &sent.service;
+        not_paid.begins(service, &sent.merchant).await;
+        sent.the_bank_holds_it_as("NEVER_RECEIVED");
+        sent.the_bank_answers();
+
+        service.settle().await;
+        service.settle().await;
+
+        assert_eq!(sent.payouts().await, ["NOT_SENT"], "{not_paid:?}");
+        assert_eq!(service.jaypay.asked_ids().len(), 1, "{not_paid:?}");
+        assert_eq!(service.jaypay.sent().len(), 1, "{not_paid:?}");
+        assert_eq!(service.jaypay.landed(), 0, "{not_paid:?}");
+        assert_eq!(
+            service.status_of(sent.payment).await,
+            "PAID",
+            "{not_paid:?}"
+        );
+        assert_eq!(
+            reasons(service).await,
+            [(sent.payment, "MERCHANT_SWITCHED_OFF".to_owned())],
+            "{not_paid:?}"
+        );
+
+        not_paid.ends(service, &sent.merchant).await;
+        service.settle().await;
+
+        assert_eq!(sent.payouts().await, ["NOT_SENT", "PAID"], "{not_paid:?}");
+        assert_eq!(service.jaypay.sent().len(), 2, "{not_paid:?}");
+        assert_eq!(service.jaypay.landed(), 1, "{not_paid:?}");
+        assert_eq!(
+            service.status_of(sent.payment).await,
+            "SETTLED",
+            "{not_paid:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_payout_banking_holds_no_transfer_of_is_sent_under_its_request_id_only_once_its_merchant_is_paid()
  {
-    let service = Payment::start().await;
-    let merchant = service.merchant_with_account("jaybank", "100-1").await;
-    let payment_id = service.paid(&merchant, 9700).await;
-    service
-        .jaypay
-        .with(|ledger| ledger.silent_accounts.insert("100-1".to_owned()));
-    service.settle().await;
-    let sent: Vec<(i64, String)> = sqlx::query_as("SELECT payout_id, payout_status FROM payout")
-        .fetch_all(service.database.pool())
-        .await
-        .unwrap();
-    assert_eq!(sent.len(), 1);
-    assert_eq!(sent[0].1, "UNCONFIRMED");
-    let asked_before = service.jaypay.asked_ids().len();
-    the_admission_is_gone_as_for_a_merchant_of_0_22_0(&service, &merchant).await;
-    service.jaypay.with(|ledger| ledger.silent_accounts.clear());
+    for not_paid in NotPaid::BOTH {
+        let sent = Sent::without_an_answer_of_the_bank().await;
+        let service = &sent.service;
+        not_paid.begins(service, &sent.merchant).await;
+        service.jaypay.with(|ledger| ledger.transfers.clear());
+        sent.the_bank_answers();
 
-    service.settle().await;
+        service.settle().await;
+        service.settle().await;
 
-    assert_eq!(service.jaypay.asked_ids().len(), asked_before);
-    assert_eq!(service.jaypay.sent().len(), 1);
-    assert_eq!(service.status_of(payment_id).await, "PAID");
-    assert_eq!(
-        reasons(&service).await,
-        [(payment_id, "MERCHANT_SWITCHED_OFF".to_owned())]
-    );
-    let kept: Vec<(i64, String)> = sqlx::query_as("SELECT payout_id, payout_status FROM payout")
-        .fetch_all(service.database.pool())
-        .await
-        .unwrap();
-    assert_eq!(kept, sent);
-    let (listed, waiting) = service.get("/settlement/payouts?status=UNCONFIRMED").await;
-    assert_eq!(listed, StatusCode::OK, "{waiting}");
-    assert_eq!(waiting["payouts"].as_array().unwrap().len(), 1, "{waiting}");
-    let (refused, answer) = ask_again(&service, sent[0].0).await;
-    assert_eq!(refused, StatusCode::CONFLICT, "{answer}");
-    assert_eq!(error(&answer), "PAYOUT_NOT_WAITING");
+        assert_eq!(sent.payouts().await, ["UNCONFIRMED"], "{not_paid:?}");
+        assert_eq!(service.jaypay.asked_ids().len(), 1, "{not_paid:?}");
+        assert_eq!(service.jaypay.landed(), 0, "{not_paid:?}");
+        assert_eq!(
+            reasons(service).await,
+            [(sent.payment, "PAYOUT_UNCONFIRMED".to_owned())],
+            "{not_paid:?}"
+        );
 
-    let (status, admitted) = service.admit(&merchant, admission_of(&merchant)).await;
-    assert_eq!(status, StatusCode::OK, "{admitted}");
-    service.settle().await;
+        not_paid.ends(service, &sent.merchant).await;
+        service.settle().await;
 
-    assert_eq!(service.status_of(payment_id).await, "SETTLED");
-    assert_eq!(service.jaypay.sent().len(), 1);
-    assert_eq!(service.jaypay.landed(), 1);
-    assert_eq!(service.jaypay.confirmed_payouts(), [payment_id.to_string()]);
-    assert_eq!(reasons(&service).await, []);
+        let asked = service.jaypay.asked_ids();
+        assert_eq!(asked.len(), 2, "{not_paid:?}");
+        assert_eq!(asked[0], asked[1], "{not_paid:?}");
+        assert_eq!(sent.payouts().await, ["PAID"], "{not_paid:?}");
+        assert_eq!(service.jaypay.landed(), 1, "{not_paid:?}");
+        assert_eq!(
+            service.status_of(sent.payment).await,
+            "SETTLED",
+            "{not_paid:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_payout_the_bank_refused_is_noted_and_nobody_sends_it_again_while_its_merchant_is_not_paid()
+ {
+    for not_paid in NotPaid::BOTH {
+        let sent = Sent::without_an_answer_of_the_bank().await;
+        let service = &sent.service;
+        not_paid.begins(service, &sent.merchant).await;
+        sent.the_bank_holds_it_as("FAILED");
+        sent.the_bank_answers();
+
+        service.settle().await;
+        service.settle().await;
+        let (again, answer) = act(service, sent.payout, "new-attempt").await;
+
+        assert_eq!(sent.payouts().await, ["REFUSED"], "{not_paid:?}");
+        assert_eq!(again, StatusCode::CONFLICT, "{not_paid:?} {answer}");
+        assert_eq!(error(&answer), "PAYOUT_NOT_WAITING", "{not_paid:?}");
+        assert_eq!(service.jaypay.asked_ids().len(), 1, "{not_paid:?}");
+        assert_eq!(service.jaypay.landed(), 0, "{not_paid:?}");
+        assert_eq!(
+            service.status_of(sent.payment).await,
+            "PAID",
+            "{not_paid:?}"
+        );
+        assert_eq!(
+            reasons(service).await,
+            [(sent.payment, "MERCHANT_SWITCHED_OFF".to_owned())],
+            "{not_paid:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_payout_the_bank_does_not_answer_is_asked_about_and_stays_listed_by_its_own_reason_while_its_merchant_is_not_paid()
+ {
+    for not_paid in NotPaid::BOTH {
+        let sent = Sent::without_an_answer_of_the_bank().await;
+        let service = &sent.service;
+        not_paid.begins(service, &sent.merchant).await;
+        let inquired_before = service.jaypay.inquired().len();
+
+        payment_service::settle_once(&service.payments, &service.gauges).await;
+        payment_service::settle_once(&service.payments, &service.gauges).await;
+
+        assert_eq!(
+            service.jaypay.inquired().len(),
+            inquired_before + 2,
+            "{not_paid:?}"
+        );
+        assert_eq!(
+            reasons(service).await,
+            [(sent.payment, "PAYOUT_UNCONFIRMED".to_owned())],
+            "{not_paid:?}"
+        );
+        let metrics = service.metrics().await;
+        let unpaid = |reason: &str| {
+            let series = format!("jaypay_settlement_unpaid_payments{{reason=\"{reason}\"}} ");
+            metrics
+                .lines()
+                .find_map(|line| line.strip_prefix(&series))
+                .map(str::to_owned)
+        };
+        assert_eq!(
+            unpaid("PAYOUT_UNCONFIRMED").as_deref(),
+            Some("1"),
+            "{not_paid:?}"
+        );
+        assert_eq!(
+            unpaid("MERCHANT_SWITCHED_OFF").as_deref(),
+            Some("0"),
+            "{not_paid:?}"
+        );
+
+        let (asked, answer) = act(service, sent.payout, "ask-again").await;
+
+        assert_eq!(asked, StatusCode::OK, "{not_paid:?} {answer}");
+        assert_eq!(
+            service.jaypay.inquired().len(),
+            inquired_before + 3,
+            "{not_paid:?}"
+        );
+        assert_eq!(sent.payouts().await, ["UNCONFIRMED"], "{not_paid:?}");
+        assert_eq!(service.jaypay.sent().len(), 1, "{not_paid:?}");
+        assert_eq!(service.jaypay.asked_ids().len(), 1, "{not_paid:?}");
+        assert_eq!(
+            service.status_of(sent.payment).await,
+            "PAID",
+            "{not_paid:?}"
+        );
+    }
 }
 
 #[tokio::test]

@@ -309,15 +309,23 @@ macro_rules! answered_status {
     };
 }
 
+macro_rules! the_last_attempt_of_a_paid_payment {
+    () => {
+        "NOT EXISTS (SELECT 1 FROM payout_payment later \
+                     WHERE later.payment_id = payout_payment.payment_id \
+                       AND later.attempt > payout_payment.attempt) \
+         AND EXISTS (SELECT 1 FROM payment \
+                     WHERE payment.payment_id = payout_payment.payment_id \
+                       AND payment.payment_status = 'PAID')"
+    };
+}
+
 macro_rules! the_last_attempt_of_a_paid_payment_of_a_merchant_that_is_paid {
     () => {
         concat!(
-            "NOT EXISTS (SELECT 1 FROM payout_payment later \
-                         WHERE later.payment_id = payout_payment.payment_id \
-                           AND later.attempt > payout_payment.attempt) \
-             AND EXISTS (SELECT 1 FROM payment \
-                         WHERE payment.payment_id = payout_payment.payment_id \
-                           AND payment.payment_status = 'PAID' AND ",
+            the_last_attempt_of_a_paid_payment!(),
+            " AND EXISTS (SELECT 1 FROM payment \
+                          WHERE payment.payment_id = payout_payment.payment_id AND ",
             merchant_is_paid!("payment.franchise_id"),
             ")"
         )
@@ -955,8 +963,10 @@ fn waiting(row: &PgRow) -> Result<(UnpaidReason, PayoutIdAndStatus), StoreFailed
     let bank_silent_since_close: bool = row.try_get("last_payout_bank_silent").map_err(failed)?;
     let refund_open: bool = row.try_get("refund_open").map_err(failed)?;
     let balance_negative: bool = row.try_get("balance_negative").map_err(failed)?;
+    let prepared: bool = row.try_get("prepared").map_err(failed)?;
+    let prepared_without_a_payout = prepared && last_payout.is_none();
     let reason = match UnpaidReason::of_merchant(
-        merchant_is_paid,
+        merchant_is_paid || prepared_without_a_payout,
         merchant,
         last_payout.map(|(_, status)| LastPayout {
             status,
@@ -968,9 +978,7 @@ fn waiting(row: &PgRow) -> Result<(UnpaidReason, PayoutIdAndStatus), StoreFailed
         UnpaidReason::MerchantNotReconciled => UnpaidReason::MerchantNotReconciled,
         _ if refund_open => UnpaidReason::RefundInProgress,
         _ if balance_negative => UnpaidReason::MerchantBalanceNegative,
-        UnpaidReason::NotTried if row.try_get("prepared").map_err(failed)? => {
-            UnpaidReason::PayoutUnconfirmed
-        }
+        UnpaidReason::NotTried if prepared => UnpaidReason::PayoutUnconfirmed,
         reason => reason,
     };
     Ok((reason, last_payout))
@@ -2467,7 +2475,7 @@ impl Payouts for PgStore {
              FROM payout JOIN payout_payment ON payout_payment.payout_id = payout.payout_id \
              JOIN payment ON payment.payment_id = payout_payment.payment_id \
              WHERE (payout.payout_status = ANY($1) OR payout.payout_status = ANY($2)) AND ",
-            the_last_attempt_of_a_paid_payment_of_a_merchant_that_is_paid!(),
+            the_last_attempt_of_a_paid_payment!(),
             " ORDER BY payout.payout_status = ANY($2), payout.unanswered_since IS NOT NULL, random()"
         ))
         .bind(statuses(&PayoutStatus::OPEN))
@@ -2676,7 +2684,7 @@ impl Payouts for PgStore {
              payout.bank_account_number, payout.payout_status \
              FROM payout JOIN payout_payment ON payout_payment.payout_id = payout.payout_id \
              WHERE payout.payout_id = $1 AND payout.payout_status = ANY($2) AND ",
-            the_last_attempt_of_a_paid_payment_of_a_merchant_that_is_paid!(),
+            the_last_attempt_of_a_paid_payment!(),
             " FOR UPDATE OF payout"
         ))
         .bind(payout_id)

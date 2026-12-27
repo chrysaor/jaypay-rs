@@ -775,7 +775,7 @@ async fn the_bank_is_asked_while_the_payouts_are_stopped_or_the_ledger_is_off_or
 }
 
 #[tokio::test]
-async fn nothing_is_asked_while_the_merchant_is_switched_off() {
+async fn a_payout_is_asked_about_and_settled_while_the_merchant_is_switched_off() {
     let waiting = Waiting::for_the_answer_of_the_bank().await;
     let service = &waiting.service;
     answer_again(service);
@@ -785,19 +785,13 @@ async fn nothing_is_asked_while_the_merchant_is_switched_off() {
         .unwrap();
     switch(service, &merchant.to_string(), "SUSPENDED").await;
 
-    let switched_off = ask(service, waiting.payout).await;
-
-    assert_eq!(switched_off.0, StatusCode::CONFLICT);
-    assert_eq!(error(&switched_off.1), "PAYOUT_NOT_WAITING");
-    assert_eq!(service.jaypay.asked_ids().len(), 1);
-    assert_eq!(actions(service).await, []);
-    assert_eq!(service.status_of(waiting.payment).await, "PAID");
-
-    switch(service, &merchant.to_string(), "ACTIVE").await;
     let (status, payout) = ask(service, waiting.payout).await;
+
     assert_eq!(status, StatusCode::OK, "{payout}");
     assert_eq!(payout["paymentStatus"], "SETTLED");
+    assert_eq!(service.jaypay.asked_ids().len(), 1);
     assert_eq!(service.jaypay.landed(), 1);
+    assert_eq!(actions(service).await.len(), 1);
 }
 
 #[tokio::test]

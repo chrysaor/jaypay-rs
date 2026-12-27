@@ -531,7 +531,8 @@ impl UnpaidReason {
         last_payout: Option<LastPayout>,
         hold: Option<SettlementHold>,
     ) -> Self {
-        if !merchant_is_paid {
+        let sent = last_payout.and_then(Self::of_a_payout_that_was_sent);
+        if !merchant_is_paid && sent.is_none() {
             return Self::MerchantSwitchedOff;
         }
         match merchant {
@@ -539,19 +540,28 @@ impl UnpaidReason {
             MerchantPayouts::NotReconciled => return Self::MerchantNotReconciled,
             MerchantPayouts::Flow => {}
         }
-        if last_payout.is_some_and(|last| last.bank_silent_since_close) {
-            return Self::PayoutClosedWithoutTheBank;
+        if let Some(sent) = sent {
+            return sent;
         }
         match (last_payout.map(|last| last.status), hold) {
-            (Some(PayoutStatus::Unconfirmed), _) => Self::PayoutUnconfirmed,
-            (Some(PayoutStatus::Processing), _) => Self::PayoutProcessing,
-            (Some(PayoutStatus::NeedsReview), _) => Self::PayoutNeedsReview,
-            (Some(PayoutStatus::ClosedButPaid), _) => Self::PayoutClosedButPaid,
-            (Some(status), _) if status.moved_money() => Self::PayoutNotSettled,
             (_, Some(hold)) => hold.reason(),
             (Some(PayoutStatus::Refused), None) => Self::PayoutRefused,
             (Some(_), None) => Self::PayoutNotSent,
             (None, None) => Self::NotTried,
+        }
+    }
+
+    fn of_a_payout_that_was_sent(last: LastPayout) -> Option<Self> {
+        if last.bank_silent_since_close {
+            return Some(Self::PayoutClosedWithoutTheBank);
+        }
+        match last.status {
+            PayoutStatus::Unconfirmed => Some(Self::PayoutUnconfirmed),
+            PayoutStatus::Processing => Some(Self::PayoutProcessing),
+            PayoutStatus::NeedsReview => Some(Self::PayoutNeedsReview),
+            PayoutStatus::ClosedButPaid => Some(Self::PayoutClosedButPaid),
+            status if status.moved_money() => Some(Self::PayoutNotSettled),
+            _ => None,
         }
     }
 }
@@ -2809,7 +2819,8 @@ mod tests {
     }
 
     #[test]
-    fn a_paid_payment_waits_for_one_reason_the_merchant_first_then_its_last_payout_then_its_hold() {
+    fn a_paid_payment_waits_for_one_reason_a_payout_that_was_sent_before_a_merchant_that_is_not_paid_then_its_last_payout_then_its_hold()
+     {
         use PayoutStatus::{
             ClosedAsNotPaid, ClosedAsPaid, ClosedButPaid, NeedsReview, NotSent, Paid,
             PaidDespiteRefusal, Processing, Refused, Unconfirmed,
@@ -2820,8 +2831,10 @@ mod tests {
                 false,
                 Some(Unconfirmed),
                 Some(LedgerRefused),
-                "MERCHANT_SWITCHED_OFF",
+                "PAYOUT_UNCONFIRMED",
             ),
+            (false, Some(Refused), None, "MERCHANT_SWITCHED_OFF"),
+            (false, None, None, "MERCHANT_SWITCHED_OFF"),
             (
                 true,
                 Some(Unconfirmed),
@@ -2843,7 +2856,7 @@ mod tests {
                 "PAYOUT_PROCESSING",
             ),
             (true, Some(NeedsReview), None, "PAYOUT_NEEDS_REVIEW"),
-            (false, Some(NeedsReview), None, "MERCHANT_SWITCHED_OFF"),
+            (false, Some(NeedsReview), None, "PAYOUT_NEEDS_REVIEW"),
             (true, Some(NotSent), None, "PAYOUT_NOT_SENT"),
             (true, Some(ClosedAsNotPaid), None, "PAYOUT_NOT_SENT"),
             (true, Some(ClosedButPaid), None, "PAYOUT_CLOSED_BUT_PAID"),
@@ -2893,7 +2906,7 @@ mod tests {
         }
         assert_eq!(
             UnpaidReason::of(false, Some(silent), None).as_str(),
-            "MERCHANT_SWITCHED_OFF"
+            "PAYOUT_CLOSED_WITHOUT_THE_BANK"
         );
     }
 
@@ -4004,6 +4017,62 @@ mod tests {
         assert_eq!(
             UnpaidReason::of_merchant(true, MerchantPayouts::Flow, None, None).as_str(),
             "NOT_TRIED"
+        );
+    }
+
+    #[test]
+    fn a_payout_that_was_sent_names_its_own_reason_before_the_merchant_that_is_not_paid() {
+        let of_a_merchant_that_is_not_paid = |merchant, status: PayoutStatus| {
+            UnpaidReason::of_merchant(false, merchant, Some(status.into()), None).as_str()
+        };
+        for (status, reason) in [
+            (PayoutStatus::Unconfirmed, "PAYOUT_UNCONFIRMED"),
+            (PayoutStatus::Processing, "PAYOUT_PROCESSING"),
+            (PayoutStatus::NeedsReview, "PAYOUT_NEEDS_REVIEW"),
+            (PayoutStatus::Paid, "PAYOUT_NOT_SETTLED"),
+            (PayoutStatus::PaidDespiteRefusal, "PAYOUT_NOT_SETTLED"),
+            (PayoutStatus::ClosedAsPaid, "PAYOUT_NOT_SETTLED"),
+            (PayoutStatus::ClosedButPaid, "PAYOUT_CLOSED_BUT_PAID"),
+            (PayoutStatus::Refused, "MERCHANT_SWITCHED_OFF"),
+            (PayoutStatus::NotSent, "MERCHANT_SWITCHED_OFF"),
+            (PayoutStatus::ClosedAsNotPaid, "MERCHANT_SWITCHED_OFF"),
+        ] {
+            assert_eq!(
+                of_a_merchant_that_is_not_paid(MerchantPayouts::Flow, status),
+                reason,
+                "{status:?}"
+            );
+        }
+        assert_eq!(
+            UnpaidReason::of_merchant(
+                false,
+                MerchantPayouts::Flow,
+                Some(LastPayout {
+                    status: PayoutStatus::ClosedAsNotPaid,
+                    bank_silent_since_close: true,
+                }),
+                None
+            )
+            .as_str(),
+            "PAYOUT_CLOSED_WITHOUT_THE_BANK"
+        );
+        assert_eq!(
+            UnpaidReason::of_merchant(
+                false,
+                MerchantPayouts::Flow,
+                Some(PayoutStatus::Refused.into()),
+                Some(SettlementHold::LedgerRefused)
+            )
+            .as_str(),
+            "MERCHANT_SWITCHED_OFF"
+        );
+        assert_eq!(
+            of_a_merchant_that_is_not_paid(MerchantPayouts::Stopped, PayoutStatus::Unconfirmed),
+            "MERCHANT_PAYOUTS_STOPPED"
+        );
+        assert_eq!(
+            of_a_merchant_that_is_not_paid(MerchantPayouts::NotReconciled, PayoutStatus::Paid),
+            "MERCHANT_NOT_RECONCILED"
         );
     }
 

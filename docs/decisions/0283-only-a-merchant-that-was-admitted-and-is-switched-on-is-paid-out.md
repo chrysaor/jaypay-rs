@@ -26,7 +26,9 @@ A merchant is paid when it has a row of `merchant` with the status `ACTIVE` and 
 
 A paid payment of a member that was not admitted waits. No run asks banking-service about it, records it in the ledger or sends it. The lists and the gauges show it as `MERCHANT_SWITCHED_OFF`, which raises no alert, and the sites say that the merchant is switched off or was not admitted. Once the member is admitted the next run pays it, at the fee and the payout the payment stores.
 
-A payout that was started for such a member is kept as it is: the rows of `payout`, `payout_payment`, the permits and a claimed preparation stay, and the lists of the payouts show them. Nothing asks the bank about it or sends it again until the member is admitted, as for a merchant that is switched off. The run after the admission follows it to its end.
+A payout that was started for such a member is kept as it is: the rows of `payout`, `payout_payment`, the permits and a claimed preparation stay, and the lists of the payouts show them.
+
+The result of a payout that was sent to the bank is followed to its end whatever the merchant is, not admitted or switched off, and nothing is sent for it. Every run asks the bank about the last attempt that is open, a staff member may ask with `ask-again`, and a claimed preparation is asked about. When the bank paid, the ledger confirms the payout and the payment is settled, because the money is with the merchant. When the bank refused or never received the transfer, the attempt takes that state, `REFUSED` or `NOT_SENT`, and that is all: a new attempt is a new transfer, so a run starts one only for a merchant that was admitted and is switched on, and `new-attempt` and `settle-again` of a staff member answer 409 until then. When banking-service holds no transfer under the id, the attempt stays `UNCONFIRMED` and the run sends it under the same id only once the merchant is paid again. A payment whose last attempt is open, or moved money that the ledger did not confirm, shows with the reason of that payout, such as `PAYOUT_UNCONFIRMED` or `PAYOUT_NOT_SETTLED`, before `MERCHANT_SWITCHED_OFF`, so its alert stays, and so does a payment with a claimed preparation and no payout, as `PAYOUT_UNCONFIRMED`. This changes a merchant that is switched off too: until now nothing asked about its payouts while it was off. The owner decided it on 2026-12-28, because money that left the bank account of JayPay is traced whoever it went to.
 
 A refund does not read the definition. A payment of a member that was not admitted is refunded as before.
 
@@ -39,7 +41,8 @@ With 0.22.0 in the same environment: payment-service of 0.22.0 pays a payment of
 ## What we gave up
 
 - The lists do not tell a merchant that is switched off from one that was not admitted. The page of the merchant in the admin console answers 404 for the second.
-- A payout that 0.22.0 sent for a merchant that was not admitted, and that the bank did not answer, is not asked about until the merchant applies, and no alert names it, as for a merchant that is switched off.
+- A payout that banking-service holds no transfer of stays `UNCONFIRMED` with its alert while its merchant is not admitted or switched off, until the merchant is paid again or a staff member closes it.
+- A payout of a merchant whose payouts are stopped or that is not reconciled still shows as `MERCHANT_PAYOUTS_STOPPED` or `MERCHANT_NOT_RECONCILED` before the reason of the payout, as before. The runs ask about it all the same.
 - An account that banking-service lost shows as `NOT_TRIED` with an error in the log, not as a reason of its own.
 - A hold of before that 0.22.0 writes beside this release stays on a payment that is never paid out, such as one refunded in full, until a later migration clears it.
 

@@ -2642,7 +2642,7 @@ where
             ),
             PayoutStatus::NotSent => warn!(
                 payment_id = payment.id,
-                "The bank never received the payout of payment {}, so the next run sends a new attempt",
+                "The bank never received the payout of payment {}, so the next run that pays its merchant sends a new attempt",
                 payment.id
             ),
             PayoutStatus::ClosedAsNotPaid => warn!(
