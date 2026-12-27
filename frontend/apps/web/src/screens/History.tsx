@@ -8,6 +8,7 @@ import { ErrorNotice } from '@jaypay/ui/ErrorNotice'
 import { formatDateTime, formatWon } from '@jaypay/ui/format'
 import { TimelinePager } from '@jaypay/ui/TimelinePager'
 import { useTimeline } from '@jaypay/ui/timeline'
+import { topUpRefusalAdviceOf } from '@jaypay/ui/words'
 import { useInfiniteQuery, useQueries } from '@tanstack/react-query'
 import { Link } from 'react-router'
 import { findMerchantsWith } from '../api/members'
@@ -62,7 +63,7 @@ function paymentOutcome(payment: MadePayment): Outcome {
   return payment.confirmation ? confirmationOutcomes[payment.confirmation] : paymentOutcomes[payment.paymentStatus]
 }
 
-type Entry = { key: string; at: string | number; title: string; amount: number; incoming: boolean; outcome: Outcome }
+type Entry = { key: string; at: string | number; title: string; amount: number; incoming: boolean; outcome: Outcome; advice?: string }
 
 type Activity =
   | { kind: 'top-up'; at: string | number; topUp: TopUp }
@@ -79,6 +80,7 @@ function topUpEntry(topUp: TopUp): Entry {
     amount: topUp.amount,
     incoming: true,
     outcome: topUpOutcomes[topUp.status],
+    ...(topUp.status === 'FAILED' ? { advice: topUpRefusalAdviceOf(topUp.refusalCode) } : {}),
   }
 }
 
@@ -145,6 +147,7 @@ function EntryRow({ entry }: { entry: Entry }) {
       <div>
         <p className="history-title">{entry.title}</p>
         <p className="muted history-time">{formatDateTime(entry.at)}</p>
+        {entry.advice ? <p className="history-advice">{entry.advice}</p> : null}
       </div>
       <div className="history-side">
         <p className={entry.outcome.moved && entry.incoming ? 'history-amount history-in' : 'history-amount'}>

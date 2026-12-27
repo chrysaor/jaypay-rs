@@ -37,6 +37,23 @@ export const bankRefusals: Words = {
   OTHER: 'Another reason',
 }
 
+export const topUpRefusalAdvice = {
+  NO_SUCH_ACCOUNT: 'Your bank does not know this account. Link another account on the Bank account page.',
+  ACCOUNT_SUSPENDED: 'Your bank has suspended this account. Link another account on the Bank account page.',
+  LIMIT_EXCEEDED: 'This is over the limit of your bank account. Add a smaller amount, or try again later.',
+  HOLDER_MISMATCH: 'Your bank says someone else holds this account. Link an account in your own name on the Bank account page.',
+  COMPANY_ACCOUNT: 'This account belongs to JayPay. Link your own account on the Bank account page.',
+  BANK_ERROR: 'Your bank had a problem. Try again later.',
+  OTHER: 'Your bank gave a reason we cannot name. Try again later, or link another account on the Bank account page.',
+} as const satisfies Words
+
+const topUpRefusedWithoutACode = 'We have no reason from your bank. Try again later, or link another account on the Bank account page.'
+
+export function topUpRefusalAdviceOf(code: string | null | undefined) {
+  if (code === null || code === undefined) return topUpRefusedWithoutACode
+  return (topUpRefusalAdvice as Words)[code] ?? topUpRefusalAdvice.OTHER
+}
+
 export function bankRefusalOf(code: string, message: string | null) {
   const words = wordsOf(bankRefusals, code)
   return message && message !== words ? `${words}. The bank said: ${message}` : words

@@ -13,11 +13,14 @@ use jaypay_common::{
 };
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
-use wallet_service::adapter::banking::{BankingService, ChargeAnswer, RefundAnswer};
+use wallet_service::adapter::banking::{
+    AccountAnswer, BankRefusal, BankingService, ChargeAnswer, ChargeInquiry, RefundAnswer,
+};
 
 const TOP_UP: &str = "top-up-1";
 const AMOUNT: i64 = 5_000;
 const CHARGE: &str = "/banking/firmbanking/recharge";
+const INQUIRE: &str = "/banking/firmbanking/inquire";
 const ROLLBACK: &str = "/banking/firmbanking/recharge/rollback";
 
 async fn bank_that_answers(route: &'static str, status: u16, body: String) -> BankingService {
@@ -131,7 +134,10 @@ async fn a_rollback_answered_about_another_top_up_is_not_answered() {
 #[tokio::test]
 async fn a_charge_is_what_the_bank_said_about_this_top_up() {
     assert_eq!(charged(200, charge(0)).await, Some(ChargeAnswer::Succeeded));
-    assert_eq!(charged(200, charge(1)).await, Some(ChargeAnswer::Refused));
+    assert_eq!(
+        charged(200, charge(1)).await,
+        Some(ChargeAnswer::Refused(None))
+    );
     assert_eq!(
         charged(200, charge(2)).await,
         Some(ChargeAnswer::Unconfirmed)
@@ -141,8 +147,51 @@ async fn a_charge_is_what_the_bank_said_about_this_top_up() {
     moved["moneyMoved"] = json!(true);
     assert_eq!(
         charged(200, moved).await,
-        Some(ChargeAnswer::RefusedButMoved)
+        Some(ChargeAnswer::RefusedButMoved(None))
     );
+}
+
+async fn inquired(body: Value) -> Option<ChargeInquiry> {
+    bank_that_answers(INQUIRE, 200, body.to_string())
+        .await
+        .inquire_charge(TOP_UP)
+        .await
+        .ok()
+}
+
+#[tokio::test]
+async fn every_code_the_bank_refuses_a_charge_with_is_read_from_the_charge_and_the_inquiry() {
+    for refusal in BankRefusal::ALL {
+        let mut refused = charge(1);
+        refused["refusalCode"] = json!(refusal.name());
+        assert_eq!(
+            charged(200, refused).await,
+            Some(ChargeAnswer::Refused(Some(refusal)))
+        );
+        let mut moved = charge(0);
+        moved["bankDecision"] = json!("REFUSED");
+        moved["moneyMoved"] = json!(true);
+        moved["refusalCode"] = json!(refusal.name());
+        assert_eq!(
+            charged(200, moved).await,
+            Some(ChargeAnswer::RefusedButMoved(Some(refusal)))
+        );
+        for (outcome, answer) in [
+            ("REFUSED", ChargeInquiry::Refused(Some(refusal))),
+            (
+                "REFUSED_BUT_MOVED",
+                ChargeInquiry::RefusedButMoved(Some(refusal)),
+            ),
+            ("STILL_PROCESSING", ChargeInquiry::NotSettled),
+        ] {
+            let answered = json!({
+                "requestId": format!("recharge-{TOP_UP}"),
+                "outcome": outcome,
+                "refusalCode": refusal.name(),
+            });
+            assert_eq!(inquired(answered).await, Some(answer), "{outcome}");
+        }
+    }
 }
 
 #[tokio::test]
@@ -154,13 +203,13 @@ async fn a_charge_that_banking_service_never_took_is_refused() {
     ] {
         assert_eq!(
             charged(400, rejection(error)).await,
-            Some(ChargeAnswer::Refused),
+            Some(ChargeAnswer::Refused(None)),
             "{error}"
         );
     }
     assert_eq!(
         charged(409, rejection("REQUEST_ID_REUSED")).await,
-        Some(ChargeAnswer::Refused)
+        Some(ChargeAnswer::Refused(None))
     );
 }
 
@@ -209,7 +258,7 @@ async fn a_charge_answered_about_another_top_up_or_another_amount_is_not_answere
 
 const INFO: &str = "/banking/info";
 
-async fn checked(status: u16, body: impl ToString) -> Option<bool> {
+async fn checked(status: u16, body: impl ToString) -> Option<AccountAnswer> {
     bank_that_answers(INFO, status, body.to_string())
         .await
         .check_account("bank", "1234")
@@ -219,22 +268,29 @@ async fn checked(status: u16, body: impl ToString) -> Option<bool> {
 
 #[tokio::test]
 async fn an_account_is_what_the_bank_said_about_it() {
-    assert_eq!(checked(200, json!({"valid": true})).await, Some(true));
-    assert_eq!(checked(200, json!({"valid": false})).await, Some(false));
+    assert_eq!(
+        checked(200, json!({"valid": true})).await,
+        Some(AccountAnswer::Confirmed)
+    );
+    assert_eq!(
+        checked(200, json!({"valid": false})).await,
+        Some(AccountAnswer::Refused(None))
+    );
     assert_eq!(
         checked(400, rejection("INVALID_BANK_ACCOUNT")).await,
-        Some(false)
+        Some(AccountAnswer::Refused(None))
     );
 }
 
 #[tokio::test]
 async fn an_account_the_bank_refused_with_a_reason_is_not_valid_and_a_check_it_left_unanswered_says_nothing()
  {
-    for reason in [
-        "NO_SUCH_ACCOUNT",
-        "ACCOUNT_SUSPENDED",
-        "HOLDER_MISMATCH",
-        "COMPANY_ACCOUNT",
+    for (reason, refusal) in [
+        ("NO_SUCH_ACCOUNT", BankRefusal::NoSuchAccount),
+        ("ACCOUNT_SUSPENDED", BankRefusal::AccountSuspended),
+        ("HOLDER_MISMATCH", BankRefusal::HolderMismatch),
+        ("COMPANY_ACCOUNT", BankRefusal::CompanyAccount),
+        ("A_CODE_OF_A_LATER_RELEASE", BankRefusal::Other),
     ] {
         let refused = json!({
             "bankName": "bank",
@@ -242,7 +298,11 @@ async fn an_account_the_bank_refused_with_a_reason_is_not_valid_and_a_check_it_l
             "valid": false,
             "refusalCode": reason,
         });
-        assert_eq!(checked(200, refused).await, Some(false), "{reason}");
+        assert_eq!(
+            checked(200, refused).await,
+            Some(AccountAnswer::Refused(Some(refusal))),
+            "{reason}"
+        );
     }
     let confirmed = json!({
         "bankName": "bank",
@@ -250,7 +310,10 @@ async fn an_account_the_bank_refused_with_a_reason_is_not_valid_and_a_check_it_l
         "valid": true,
         "refusalCode": null,
     });
-    assert_eq!(checked(200, confirmed).await, Some(true));
+    assert_eq!(
+        checked(200, confirmed).await,
+        Some(AccountAnswer::Confirmed)
+    );
     assert_eq!(
         checked(503, rejection("BANK_ACCOUNT_NOT_CONFIRMED")).await,
         None

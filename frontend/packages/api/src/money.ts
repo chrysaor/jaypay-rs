@@ -17,6 +17,7 @@ export const topUpSchema = z.object({
     'CHARGE_REFUSED_BUT_MOVED',
   ]),
   requestedAt: z.union([z.string(), z.number()]),
+  refusalCode: z.string().nullish(),
 })
 
 export const topUpHistorySchema = z.object({ topUps: z.array(topUpSchema), nextBefore: z.string().nullable() })
