@@ -54,6 +54,9 @@ pub struct Ledger {
     pub payout_control: Option<(String, i64)>,
     pub preparations: Vec<Value>,
     pub preparation_status: Option<StatusCode>,
+    pub preparations_refused: HashSet<String>,
+    pub preparations_unanswered: HashSet<String>,
+    pub payout_control_unread: bool,
     pub preparation_inquiries: Vec<Value>,
     pub outcome_queries: Vec<Value>,
     pub prepared_outcome: Option<(StatusCode, Value)>,
@@ -811,8 +814,16 @@ async fn account(State(jaypay): State<JayPay>, Path(member): Path<String>) -> Re
 
 async fn prepare(State(jaypay): State<JayPay>, body: Bytes) -> Response {
     let answer = jaypay.with(|ledger| {
-        ledger.preparations.push(read(&body));
-        ledger.preparation_status
+        let asked = read(&body);
+        let payment = asked["paymentId"].as_str().unwrap_or_default().to_owned();
+        ledger.preparations.push(asked);
+        if ledger.preparations_refused.contains(&payment) {
+            Some(StatusCode::CONFLICT)
+        } else if ledger.preparations_unanswered.contains(&payment) {
+            None
+        } else {
+            ledger.preparation_status
+        }
     });
     match answer {
         Some(status) if status.is_redirection() => {

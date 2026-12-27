@@ -24,15 +24,16 @@ use crate::{
     },
     domain::{
         BankAccount, BankAnswer, BankRefusal, Bucket, ChangedBy, Charge, CheckoutSession,
-        CloseOutcome, CoveredPayment, ENROLLED, ENROLLED_REASON, Equation, FeeRate, IssuedKey,
-        KeyAction, KeyChange, KeyDigest, LastPayout, MembershipId, Merchant, MerchantPayments,
-        MerchantPayout, MerchantPayouts, MerchantReconciliation, MerchantStanding, MerchantStatus,
-        Mismatch, NewPayment, NewSession, OrderId, PaidTwice, Payment, PaymentBooks, PaymentStatus,
-        Payout, PayoutAttempt, PayoutPreparation, PayoutSituation, PayoutStatus, PayoutsToHandle,
-        Period, PreparedOutcome, Price, QuoteDiscard, Reason, ReceivedFilter, ReceivedPayment,
-        ReconcileEvery, ReconcileSchedule, RecordedChange, RequestId, ReturnUrl, Sales,
-        ScheduleChange, SessionId, SettlementHold, StatisticsUnit, StoredMismatch, Term,
-        TermChange, TimeZoneName, UnpaidPayment, UnpaidReason, unpaid_by_reason,
+        ClaimedPreparation, CloseOutcome, CoveredPayment, ENROLLED, ENROLLED_REASON, Equation,
+        FeeRate, IssuedKey, KeyAction, KeyChange, KeyDigest, LastPayout, MembershipId, Merchant,
+        MerchantPayments, MerchantPayout, MerchantPayouts, MerchantReconciliation,
+        MerchantStanding, MerchantStatus, Mismatch, NewPayment, NewSession, OrderId, PaidTwice,
+        Payment, PaymentBooks, PaymentStatus, Payout, PayoutAttempt, PayoutFence,
+        PayoutPreparation, PayoutSituation, PayoutStatus, PayoutsToHandle, Period, PreparedOutcome,
+        Price, QuoteDiscard, Reason, ReceivedFilter, ReceivedPayment, ReconcileEvery,
+        ReconcileSchedule, RecordedChange, RequestId, ReturnUrl, Sales, ScheduleChange, SessionId,
+        SettlementHold, StatisticsUnit, StoredMismatch, Term, TermChange, TimeZoneName,
+        UnpaidPayment, UnpaidReason, unpaid_by_reason,
     },
 };
 
@@ -2237,14 +2238,37 @@ impl Payouts for PgStore {
         ).await
     }
 
-    async fn claimed_preparations(&self) -> Result<Vec<(i64, bool)>, StoreFailed> {
-        sqlx::query_as(
-            "SELECT payment_id, transaction_number IS NOT NULL FROM payout_preparation
-             WHERE claimed_at IS NOT NULL AND return_number IS NULL ORDER BY random()",
-        )
+    async fn claimed_preparations(&self) -> Result<Vec<ClaimedPreparation>, StoreFailed> {
+        let claimed: Vec<(i64, i64, uuid::Uuid, i64, bool, bool)> = sqlx::query_as(concat!(
+            "SELECT payment_id, p.account_id, p.control_incarnation, p.obligation_revision, \
+                    p.transaction_number IS NOT NULL, ",
+            payable_where!(),
+            " AND payout_posted_at IS NOT NULL \
+                AND NOT EXISTS (SELECT 1 FROM payout_payment sent \
+                                WHERE sent.payment_id = payment.payment_id) \
+             FROM payment JOIN payout_preparation p USING (payment_id) \
+             WHERE p.claimed_at IS NOT NULL AND p.return_number IS NULL ORDER BY random()"
+        ))
         .fetch_all(self.database.pool())
         .await
-        .map_err(failed)
+        .map_err(failed)?;
+        Ok(claimed
+            .into_iter()
+            .map(
+                |(payment_id, account_id, incarnation, revision, settled, payable)| {
+                    ClaimedPreparation {
+                        payment_id,
+                        account_id,
+                        fence: PayoutFence {
+                            incarnation,
+                            revision,
+                        },
+                        settled,
+                        payable,
+                    }
+                },
+            )
+            .collect())
     }
 
     async fn record_prepared_outcome(

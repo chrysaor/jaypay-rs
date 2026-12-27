@@ -2131,6 +2131,12 @@ pub struct PayoutFence {
     pub revision: i64,
 }
 
+impl PayoutFence {
+    pub fn recorded_under(&self, control: &MoneyControl) -> bool {
+        control.incarnation == self.incarnation.to_string() && control.revision >= self.revision
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PayoutPreparation {
     pub payment_id: i64,
@@ -2138,6 +2144,15 @@ pub struct PayoutPreparation {
     pub account_id: i64,
     pub amount: i64,
     pub fence: PayoutFence,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ClaimedPreparation {
+    pub payment_id: i64,
+    pub account_id: i64,
+    pub fence: PayoutFence,
+    pub settled: bool,
+    pub payable: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
