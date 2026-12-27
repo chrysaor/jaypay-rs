@@ -27,10 +27,10 @@ pub struct MembershipNotConfirmed;
 pub enum RegisterFailed {
     MembershipNotConfirmed,
     NoMember,
-    MemberNotValid,
     AccountRefused(AccountRefusal),
     AccountNotConfirmed,
     StoreFailed,
+    MemberNotValidYet,
 }
 
 impl From<StoreFailed> for RegisterFailed {
@@ -82,11 +82,22 @@ pub enum Member {
     NotFound,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Told {
+    Taken,
+    Unknown,
+    NotTaken,
+    NotAnswered,
+}
+
 pub trait Members: Send + Sync {
     fn find(
         &self,
         membership_id: &str,
     ) -> impl Future<Output = Result<Member, MembershipNotConfirmed>> + Send;
+
+    fn tell_of_a_confirmed_account(&self, membership_id: &str)
+    -> impl Future<Output = Told> + Send;
 }
 
 pub trait Accounts: Send + Sync {
@@ -309,15 +320,24 @@ impl<S: Accounts + Transfers, B: Bank, M: Members, R: Remittances> BankingServic
             ));
         }
         let membership_id = registration.membership_id.as_deref().unwrap_or_default();
-        match self.members.find(membership_id).await? {
-            Member::Valid => {}
-            Member::NotValid => return Err(RegisterFailed::MemberNotValid),
-            Member::NotFound => return Err(RegisterFailed::NoMember),
+        if self.members.find(membership_id).await? == Member::NotFound {
+            return Err(RegisterFailed::NoMember);
         }
         match self.bank.check_account(bank_name, bank_account_number) {
-            AccountCheck::Confirmed => Ok(self.store.add(registration, by).await?),
-            AccountCheck::Refused(refusal) => Err(RegisterFailed::AccountRefused(refusal)),
-            AccountCheck::NoAnswer => Err(RegisterFailed::AccountNotConfirmed),
+            AccountCheck::Confirmed => {}
+            AccountCheck::Refused(refusal) => return Err(RegisterFailed::AccountRefused(refusal)),
+            AccountCheck::NoAnswer => return Err(RegisterFailed::AccountNotConfirmed),
+        }
+        let account = self.store.add(registration, by).await?;
+        failpoint!(self, REGISTER_AFTER_STORE);
+        self.members
+            .tell_of_a_confirmed_account(membership_id)
+            .await;
+        match self.members.find(membership_id).await {
+            Ok(Member::Valid) => Ok(account),
+            Ok(Member::NotValid | Member::NotFound) | Err(MembershipNotConfirmed) => {
+                Err(RegisterFailed::MemberNotValidYet)
+            }
         }
     }
 

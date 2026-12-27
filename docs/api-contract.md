@@ -38,6 +38,9 @@ The two endpoints under `/banking/firmbanking/recharge` are the charge and the r
 | banking-service | GET | `/banking/account/{membershipId}/changes` |
 | banking-service | GET | `/banking/statement-reconciliation/differences` |
 | banking-service | GET | `/banking/statement-reconciliation/differences/{differenceId}/changes` |
+| banking-service | GET | `/banking/jobs` |
+| banking-service | GET | `/banking/jobs/{name}` |
+| banking-service | GET | `/banking/jobs/{name}/changes` |
 | banking-service | GET | `/banking/statement-reconciliation/balance` |
 | banking-service | GET | `/banking/statement-reconciliation/issues` |
 | banking-service | GET | `/banking/statement-reconciliation/runs` |
@@ -52,6 +55,9 @@ The two endpoints under `/banking/firmbanking/recharge` are the charge and the r
 | banking-service | POST | `/banking/firmbanking/request` |
 | banking-service | POST | `/banking/firmbanking/void` |
 | banking-service | POST | `/banking/payouts/prepare` |
+| banking-service | POST | `/banking/jobs/{name}/pause` |
+| banking-service | POST | `/banking/jobs/{name}/resume` |
+| banking-service | POST | `/banking/jobs/{name}/run-now` |
 | banking-service | POST | `/banking/payouts/inquire` |
 | banking-service | POST | `/banking/info` |
 | banking-service | POST | `/banking/statement-reconciliation/differences/{differenceId}/investigate` |
@@ -358,6 +364,24 @@ Response body: `object`
 | `changes[].staff` | `string` |
 | `nextBefore` | `int64` |
 
+### GET `/banking/jobs`
+
+`GET /banking/jobs` lists the scheduled jobs of banking-service, which is one: `tell-of-confirmed-bank-accounts`. Each run tells membership-service, with [`PUT /memberships/{membershipId}/confirmed-bank-account`](#put-membershipsmembershipidconfirmed-bank-account), of every member who registered a bank account in the last 24 hours and whose newest account is valid, decision [0280](decisions/0280-a-registration-tells-membership-service-and-a-job-tells-again-for-a-day.md). Its `periodSeconds` is 60 and its `offsetSeconds` 0: one run in each minute, which the service starts itself. The answer has the fields of [`GET /wallet/jobs`](#get-walletjobs). `openRun` is the row of `scheduled_job_run` without an end.
+
+Request body: none
+
+### GET `/banking/jobs/{name}`
+
+`GET /banking/jobs/{name}` answers one scheduled job with what it does at `readAt`, with the fields, the states and the errors of [`GET /wallet/jobs/{name}`](#get-walletjobsname).
+
+Request body: none
+
+### GET `/banking/jobs/{name}/changes`
+
+`GET /banking/jobs/{name}/changes` lists what staff did to the job, newest first, as [`GET /wallet/jobs/{name}/changes`](#get-walletjobsnamechanges) does, with the same pages and errors.
+
+Request body: none
+
 ### GET `/banking/statement-reconciliation/balance`
 
 `GET /banking/statement-reconciliation/balance?after=<day>` answers the first day after `after` with the closing balance of its revision in force and what explains the gap to the transfers, or names why it has none. Only money-service calls it.
@@ -603,7 +627,9 @@ Response body: `object`
 
 ### POST `/banking/account/register`
 
-`POST /banking/account/register` registers a bank account for a member. It answers 400 `INVALID_MEMBERSHIP_ID` when `membershipId` is missing or no member number, and 400 `INVALID_BANK_ACCOUNT` when the bank name or the account number is missing or blank or names the company account of JayPay, each before it asks about the member. It answers 404 `MEMBERSHIP_NOT_FOUND` for a member that membership-service does not know, 409 `MEMBERSHIP_NOT_VALID` for a member that is not valid and 503 `MEMBERSHIP_NOT_CONFIRMED` when the member could not be checked. Then it asks the bank about the account. It answers 400 `BANK_ACCOUNT_UNKNOWN_TO_THE_BANK` when the bank knows no such account, 400 `BANK_ACCOUNT_SUSPENDED` when the bank has suspended it, 400 `BANK_ACCOUNT_HOLDER_MISMATCH` when the bank says that someone else holds it, and 503 `BANK_ACCOUNT_NOT_CONFIRMED` when the bank did not answer, after which the same request is sent again. None of these registers anything.
+`POST /banking/account/register` registers a bank account for a member. It answers 400 `INVALID_MEMBERSHIP_ID` when `membershipId` is missing or no member number, and 400 `INVALID_BANK_ACCOUNT` when the bank name or the account number is missing or blank or names the company account of JayPay, each before it asks about the member. It answers 404 `MEMBERSHIP_NOT_FOUND` for a member that membership-service does not know and 503 `MEMBERSHIP_NOT_CONFIRMED` when the member could not be read. A member that is not valid is registered like any other, because the registration is what makes the member valid. Then it asks the bank about the account. It answers 400 `BANK_ACCOUNT_UNKNOWN_TO_THE_BANK` when the bank knows no such account, 400 `BANK_ACCOUNT_SUSPENDED` when the bank has suspended it, 400 `BANK_ACCOUNT_HOLDER_MISMATCH` when the bank says that someone else holds it, and 503 `BANK_ACCOUNT_NOT_CONFIRMED` when the bank did not answer, after which the same request is sent again. None of these registers anything.
+
+After the account is stored, banking-service tells membership-service with [`PUT /memberships/{membershipId}/confirmed-bank-account`](#put-membershipsmembershipidconfirmed-bank-account) and reads the member again. It answers 200 with the account when the member is valid then, whatever the notice was answered, and 503 `MEMBER_NOT_VALID_YET` otherwise: the account is stored, the job [`tell-of-confirmed-bank-accounts`](#get-bankingjobs) tells membership-service again within a minute, and the same request sent again answers 200 once the member is valid. A request that names the account the member registered last, while that account is valid, stores nothing more and answers that account, so a repeat after a 503 or a lost answer adds no row. The same account after another one is a new registration. Decision [0280](decisions/0280-a-registration-tells-membership-service-and-a-job-tells-again-for-a-day.md).
 
 The bank and not the request says whether the account is valid. Only an account the bank confirmed is stored, so `linkedStatusIsValid` of a registration is `true`. A field `valid` in the request, which the customer site of 0.22.0 sends, is not read.
 
@@ -719,6 +745,18 @@ Response body: `object`
 | --- | --- |
 | `outcome` | `one of FINISHED, UNCONFIRMED, REFUSED` |
 | `rechargeRequestId` | `string` |
+
+### POST `/banking/jobs/{name}/pause`
+
+`POST /banking/jobs/{name}/pause` keeps the job from starting a run until `until`. A run that is open ends `STOPPED` after the batch of 100 members it is in. While the job is paused a registration still tells membership-service itself, and a member whose notice was lost stays not valid until the job runs again or the registration is sent again. It takes the body and gives the answer and the errors of [`POST /wallet/jobs/{name}/pause`](#post-walletjobsnamepause).
+
+### POST `/banking/jobs/{name}/resume`
+
+`POST /banking/jobs/{name}/resume` ends the pause of the job before its time and starts nothing. The run of the next minute tells of every registration of the last 24 hours, so a pause shorter than that loses none. It takes the body and gives the answer and the errors of [`POST /wallet/jobs/{name}/resume`](#post-walletjobsnameresume).
+
+### POST `/banking/jobs/{name}/run-now`
+
+`POST /banking/jobs/{name}/run-now` asks for one run of the job outside its schedule, which the next look starts, 20 seconds later at most. It takes the body and gives the answer and the errors of [`POST /wallet/jobs/{name}/run-now`](#post-walletjobsnamerun-now).
 
 ### POST `/banking/payouts/prepare`
 

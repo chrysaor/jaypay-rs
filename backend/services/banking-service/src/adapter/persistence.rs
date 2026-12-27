@@ -250,6 +250,22 @@ impl Accounts for PgBanking {
             .execute(&mut *transaction)
             .await
             .map_err(failed)?;
+        let newest = sqlx::query_as::<_, AccountRow>(
+            "SELECT registered_bank_account_id, membership_id, bank_name, bank_account_number, \
+             linked_status_is_valid, aggregate_identifier FROM registered_bank_account \
+             WHERE membership_id IS NOT DISTINCT FROM $1 ORDER BY registered_bank_account_id DESC LIMIT 1",
+        )
+        .bind(registration.membership_id.as_deref())
+        .fetch_optional(&mut *transaction)
+        .await
+        .map_err(failed)?;
+        if let Some(same) = newest.filter(|newest| {
+            newest.linked_status_is_valid
+                && newest.bank_name == registration.bank_name
+                && newest.bank_account_number == registration.bank_account_number
+        }) {
+            return Ok(same.into());
+        }
         let account = sqlx::query_as::<_, AccountRow>(
             "INSERT INTO registered_bank_account (registered_bank_account_id, membership_id, bank_name, \
              bank_account_number, linked_status_is_valid, aggregate_identifier) \

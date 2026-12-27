@@ -23,7 +23,7 @@ use axum::{
     http::StatusCode,
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::get,
+    routing::{get, put},
 };
 use banking_service::{
     adapter::{bank::PretendBank, persistence::migrations, web},
@@ -212,10 +212,23 @@ impl Reply {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Notices {
+    #[default]
+    Taken,
+    TakenWithoutAnAnswer,
+    TakenThenUnreadable,
+    Late,
+    Refused,
+    UnknownAsIn0_22_0,
+}
+
 #[derive(Clone)]
 pub struct Members {
     replies: Arc<Mutex<HashMap<String, Reply>>>,
     asked: Arc<Mutex<Vec<String>>>,
+    notices: Arc<Mutex<Notices>>,
+    told: Arc<Mutex<Vec<String>>>,
 }
 
 impl Members {
@@ -223,6 +236,8 @@ impl Members {
         Self {
             replies: Arc::default(),
             asked: Arc::default(),
+            notices: Arc::default(),
+            told: Arc::default(),
         }
     }
 
@@ -230,9 +245,29 @@ impl Members {
         url(serve(
             Router::new()
                 .route("/memberships/{id}", get(member))
+                .route(
+                    "/memberships/{id}/confirmed-bank-account",
+                    put(confirmed_bank_account),
+                )
                 .with_state(self.clone()),
         )
         .await)
+    }
+
+    pub fn notices(&self, notices: Notices) {
+        *self.notices.lock().unwrap() = notices;
+    }
+
+    pub fn told(&self) -> Vec<String> {
+        self.told.lock().unwrap().clone()
+    }
+
+    pub fn is_valid(&self, membership_id: &str) -> bool {
+        self.replies
+            .lock()
+            .unwrap()
+            .get(membership_id)
+            .is_some_and(|reply| reply.body == Reply::member(true).body)
     }
 
     pub fn answer(&self, membership_id: &str, reply: Reply) {
@@ -263,6 +298,38 @@ async fn member(State(members): State<Members>, Path(id): Path<String>) -> Respo
         reply.body,
     )
         .into_response()
+}
+
+async fn confirmed_bank_account(
+    State(members): State<Members>,
+    Path(id): Path<String>,
+) -> Response {
+    let notices = *members.notices.lock().unwrap();
+    if notices == Notices::UnknownAsIn0_22_0 {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    members.told.lock().unwrap().push(id.clone());
+    if notices == Notices::Refused {
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    }
+    if notices == Notices::Late {
+        sleep(TEST_TIMEOUT * 3).await;
+    }
+    let known = {
+        let mut replies = members.replies.lock().unwrap();
+        let known = replies.get(&id).is_some_and(|reply| reply.status == 200);
+        if known && notices == Notices::TakenThenUnreadable {
+            replies.insert(id.clone(), Reply::with(500, "{}"));
+        } else if known {
+            replies.insert(id.clone(), Reply::member(true));
+        }
+        known
+    };
+    match (known, notices) {
+        (false, _) => StatusCode::NOT_FOUND.into_response(),
+        (true, Notices::TakenWithoutAnAnswer) => StatusCode::BAD_GATEWAY.into_response(),
+        (true, _) => axum::Json(json!({ "membershipId": id, "valid": true })).into_response(),
+    }
 }
 
 #[derive(Default)]
@@ -687,6 +754,7 @@ pub struct Banking {
     pub management: String,
     pub database: Database,
     pub members: Members,
+    pub membership: Url,
     pub bank: RecordingBank,
     pub postgres: Postgres,
     pub failpoints: Arc<FailPointRegistry>,
@@ -731,7 +799,7 @@ impl Banking {
         let failpoints = Arc::<FailPointRegistry>::default();
         let banking = banking_service::banking(
             database.clone(),
-            membership,
+            membership.clone(),
             bank.clone(),
             metrics.clone(),
             TEST_TIMEOUT,
@@ -748,9 +816,18 @@ impl Banking {
             &metrics,
         ));
         let callers_left = Arc::<AtomicUsize>::default();
+        let notices = banking_service::account_notices(
+            &database,
+            membership.clone(),
+            metrics.clone(),
+            TEST_TIMEOUT,
+            banking_service::ACCOUNT_NOTICES,
+        )
+        .unwrap();
         let app = App::with_database(
             banking_service::router(Arc::new(banking))
                 .merge(web::statement_routes(statements.clone()))
+                .merge(banking_service::job_routes(&database, notices))
                 .layer(middleware::from_fn_with_state(
                     callers_left.clone(),
                     counting_the_callers_that_left,
@@ -763,6 +840,7 @@ impl Banking {
             management: format!("http://{}", serve(app.management).await),
             database,
             members,
+            membership,
             bank,
             postgres,
             failpoints,

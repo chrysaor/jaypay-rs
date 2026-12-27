@@ -652,10 +652,14 @@
   {
     "ask": "POST /banking/account/register application/json {\"bankAccountNumber\":\"100-6\",\"bankName\":\"KB bank\",\"membershipId\":\"3\"}",
     "body": {
-      "error": "MEMBERSHIP_NOT_VALID",
-      "message": "The member is not valid, so nothing was registered."
+      "aggregateIdentifier": "{aggregateIdentifier}",
+      "bankAccountNumber": "100-6",
+      "bankName": "KB bank",
+      "linkedStatusIsValid": true,
+      "membershipId": "3",
+      "registeredBankAccountId": "6"
     },
-    "status": 409
+    "status": 200
   },
   {
     "ask": "POST /banking/info application/json {\"bankAccountNumber\":\"100-6\",\"bankName\":\"KB bank\",\"membershipId\":\"3\"}",
@@ -729,7 +733,7 @@
       "bankName": "KB",
       "linkedStatusIsValid": true,
       "membershipId": "12",
-      "registeredBankAccountId": "6"
+      "registeredBankAccountId": "7"
     },
     "status": 200
   },
@@ -751,7 +755,7 @@
       "bankName": "KB",
       "linkedStatusIsValid": true,
       "membershipId": "1",
-      "registeredBankAccountId": "7"
+      "registeredBankAccountId": "8"
     },
     "status": 200
   },
@@ -937,7 +941,7 @@
       "bankName": "KB bank",
       "linkedStatusIsValid": true,
       "membershipId": "1",
-      "registeredBankAccountId": "9"
+      "registeredBankAccountId": "10"
     },
     "status": 200
   },
@@ -995,7 +999,7 @@
       "bankName": "KB bank",
       "linkedStatusIsValid": true,
       "membershipId": "12",
-      "registeredBankAccountId": "10"
+      "registeredBankAccountId": "11"
     },
     "status": 200
   },
@@ -1007,7 +1011,7 @@
       "bankName": "KB bank",
       "linkedStatusIsValid": true,
       "membershipId": "1",
-      "registeredBankAccountId": "9"
+      "registeredBankAccountId": "10"
     },
     "status": 200
   },
@@ -1019,7 +1023,7 @@
       "bankName": "KB bank",
       "linkedStatusIsValid": true,
       "membershipId": "12",
-      "registeredBankAccountId": "10"
+      "registeredBankAccountId": "11"
     },
     "status": 200
   }
