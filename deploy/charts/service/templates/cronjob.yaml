@@ -1,0 +1,89 @@
+{{- with .Values.scheduledJob }}
+{{- $job := . }}
+{{- with $ }}
+{{- $name := printf "%s-%s" .Release.Name $job.name }}
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ $name }}
+  labels:
+    app.kubernetes.io/name: {{ $name }}
+    app.kubernetes.io/component: scheduled-job
+    app.kubernetes.io/version: {{ include "service.version" . | quote }}
+    app.kubernetes.io/part-of: jaypay
+    helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version }}
+spec:
+  schedule: {{ $job.schedule | quote }}
+  timeZone: Etc/UTC
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 600
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 1
+  jobTemplate:
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: 3000
+      template:
+        metadata:
+          labels:
+            app.kubernetes.io/name: {{ $name }}
+            app.kubernetes.io/component: scheduled-job
+            app.kubernetes.io/version: {{ include "service.version" . | quote }}
+            app.kubernetes.io/part-of: jaypay
+        spec:
+          serviceAccountName: {{ .Release.Name }}
+          restartPolicy: Never
+          automountServiceAccountToken: false
+          enableServiceLinks: false
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 10001
+            runAsGroup: 10001
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: {{ .Release.Name }}
+              image: {{ include "service.image" . }}
+              imagePullPolicy: {{ .Values.image.pullPolicy }}
+              args: [{{ $job.name | quote }}]
+              env:
+                {{- range $variable, $value := .Values.env }}
+                {{- if and (ne $variable "DATABASE_POOL_SIZE") (regexMatch "^(DATABASE_[A-Z0-9_]+|OTEL_[A-Z0-9_]+)$" $variable) }}
+                - name: {{ $variable }}
+                  {{- if eq $variable "OTEL_RESOURCE_ATTRIBUTES" }}
+                  value: {{ printf "%s,k8s.namespace.name=%s,k8s.cronjob.name=%s" $value $.Release.Namespace $name | quote }}
+                  {{- else }}
+                  value: {{ $value | quote }}
+                  {{- end }}
+                {{- end }}
+                {{- end }}
+                - name: DATABASE_PASSWORD
+                  valueFrom:
+                    secretKeyRef:
+                      name: {{ .Values.secretName }}
+                      key: {{ required "the scheduled job reads the database with DATABASE_PASSWORD" .Values.secretEnv.DATABASE_PASSWORD }}
+              resources:
+                {{- toYaml .Values.resources | nindent 16 }}
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: [ALL]
+              volumeMounts:
+                - name: tmp
+                  mountPath: /tmp
+                {{- if .Values.authority }}
+                - name: authority
+                  mountPath: /etc/jaypay/authority
+                  readOnly: true
+                {{- end }}
+          volumes:
+            - name: tmp
+              emptyDir: {}
+            {{- if .Values.authority }}
+            - name: authority
+              configMap:
+                name: {{ .Release.Name }}-authority
+            {{- end }}
+{{- end }}
+{{- end }}

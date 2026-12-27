@@ -30,31 +30,72 @@ import { useAccess } from '../permissions'
 const key = 'scheduled-jobs'
 const readEvery = 15_000
 
-type Known = { title: string; subject: string; compared: string; passes: string | null }
+type Known = {
+  title: string
+  subject: string
+  passes: string | null
+  job: string
+  again: string
+  startsARun: string
+  beforeARun: string | null
+  whenStalled: string
+  beforeAPause: readonly string[]
+}
+
+function checkOf(title: string, subject: string, compared: string, passes: string | null): Known {
+  return {
+    title,
+    subject,
+    passes,
+    job: 'the check',
+    again: 'compare',
+    startsARun: 'The next look of a worker starts it, a minute later at most',
+    beforeARun: null,
+    whenStalled: 'A pass that waits for the ledger reads the same: read the passes of this check and the log of its worker.',
+    beforeAPause: [
+      `While the check is paused, nothing compares ${compared} with the ledger, so a difference stays unseen until a pass runs again.`,
+      'After two hours without a pass that ended, the alert of this check fires, and the pause does not silence it. Name the pause in the incident.',
+      'The pause holds no payout to a merchant, no top-up and no payment back. It stops this check and nothing else.',
+      'A pass the pause stopped does not come back with the resume. The next pass goes on from where it got to.',
+    ],
+  }
+}
 
 const known: Record<string, Known> = {
-  'check-top-ups-against-the-ledger': {
-    title: 'Check of the top-ups against the ledger',
-    subject: 'the check of the top-ups',
-    compared: 'the top-ups',
-    passes: '/top-up-ledger-check',
-  },
-  'check-remittances-against-the-ledger': {
-    title: 'Check of the remittances against the ledger',
-    subject: 'the check of the remittances',
-    compared: 'the remittances',
-    passes: '/remittance-ledger-check',
-  },
-  'check-payments-against-the-ledger': {
-    title: 'Check of the payments against the ledger',
-    subject: 'the check of the payments',
-    compared: 'the payments and the refunds',
-    passes: '/payment-ledger-check',
+  'check-top-ups-against-the-ledger': checkOf('Check of the top-ups against the ledger', 'the check of the top-ups', 'the top-ups', '/top-up-ledger-check'),
+  'check-remittances-against-the-ledger': checkOf(
+    'Check of the remittances against the ledger',
+    'the check of the remittances',
+    'the remittances',
+    '/remittance-ledger-check',
+  ),
+  'check-payments-against-the-ledger': checkOf(
+    'Check of the payments against the ledger',
+    'the check of the payments',
+    'the payments and the refunds',
+    '/payment-ledger-check',
+  ),
+  'forget-handled-recharges': {
+    title: 'Deletion of the old records of counted top-ups',
+    subject: 'the deletion of the old records of counted top-ups',
+    passes: null,
+    job: 'the job',
+    again: 'delete',
+    startsARun: 'The next wake of its CronJob starts it, up to an hour later, or the service within a minute where it starts the job itself',
+    beforeARun:
+      'In a cluster the CronJob of this job starts the run at its next wake, minute 5 of the next hour at the latest, so up to an hour from now. Where the service starts the job itself, as in Compose, it begins within a minute.',
+    whenStalled: 'The next start of the job takes it up: read the log of the last pod of its CronJob, or of the service where no CronJob runs.',
+    beforeAPause: [
+      'While the deletion is paused, the records that say which top-ups were counted stay past their 30 days, and the table grows. No total changes.',
+      'No alert fires for a deletion that is paused. This page shows the pause until it ends.',
+      'The pause holds no payout to a merchant, no top-up and no payment back. It stops this deletion and nothing else.',
+      'A pass the pause stopped does not come back with the resume. The pass of the next hour deletes what it left.',
+    ],
   },
 }
 
 function knownOf(name: string): Known {
-  return known[name] ?? { title: name, subject: `the job ${name}`, compared: 'its records', passes: null }
+  return known[name] ?? checkOf(name, `the job ${name}`, 'its records', null)
 }
 
 const states: Record<string, { label: string; tone: Tone }> = {
@@ -91,7 +132,7 @@ function saidOf(job: ScheduledJob, state: string) {
     case 'RUN_ASKED':
       return runAsked === null
         ? null
-        : `${whoOf(runAsked)} asked for a pass ${formatDateTime(runAsked.changedAt)}: ${whyOf(runAsked)}. The next look of a worker starts it, a minute later at most.`
+        : `${whoOf(runAsked)} asked for a pass ${formatDateTime(runAsked.changedAt)}: ${whyOf(runAsked)}. ${knownOf(job.name).startsARun}.`
     case 'RUNNING':
       return run === null ? null : `${pass} runs. ${run.leasedBy ?? 'An instance'} holds it until ${formatDateTime(run.leasedUntil)}.`
     case 'WAITING':
@@ -99,7 +140,7 @@ function saidOf(job: ScheduledJob, state: string) {
     case 'STALLED':
       return run === null
         ? null
-        : `${pass} has not moved since ${formatDateTime(run.movedAt)}. A pass that waits for the ledger reads the same: read the passes of this check and the log of its worker.`
+        : `${pass} has not moved since ${formatDateTime(run.movedAt)}. ${knownOf(job.name).whenStalled}`
     case 'STOPPING':
       return run === null
         ? null
@@ -128,18 +169,18 @@ const acts: Record<Action, { button: string; noun: string; send: string; sends: 
   RUN_NOW: { button: 'Run now', noun: 'the run', send: 'Ask for the run', sends: runJobNow },
 }
 
-function doneOf(action: Action, subject: string, { change }: JobChanged) {
+function doneOf(action: Action, { subject, job, again, startsARun }: Known, { change }: JobChanged) {
   const as = `as change ${String(change.changeId)}`
-  const now = 'What the check does now is shown above.'
+  const now = `What ${job} does now is shown above.`
   switch (action) {
     case 'PAUSE':
       return `The server kept the pause of ${subject} until ${formatDateTime(change.pausedUntil)} ${as}. A pass that was open ends as not complete after the step it is in.${
         change.withdrewChange === null ? '' : ` The run asked for by change ${String(change.withdrewChange)} is withdrawn.`
       } ${now}`
     case 'RESUME':
-      return `The server kept the resume of ${subject} ${as}. A pass the pause stopped does not come back, and its hour gets no second pass by the timer. Press Run now to compare now. ${now}`
+      return `The server kept the resume of ${subject} ${as}. A pass the pause stopped does not come back, and its hour gets no second pass by the timer. Press Run now to ${again} now. ${now}`
     case 'RUN_NOW':
-      return `The server kept the request for a run of ${subject} ${as}. The next look of a worker starts it, a minute later at most, unless a pause withdraws it. ${now}`
+      return `The server kept the request for a run of ${subject} ${as}. ${startsARun}, unless a pause withdraws it. ${now}`
   }
 }
 
@@ -147,7 +188,7 @@ const refusals: Record<string, string> = {
   PAUSE_TOO_LONG:
     'The end of a pause has to be later than now and at most seven days from now, by the clock of the server, so nothing was paused. Give another end.',
   INVALID_PAUSE_UNTIL: 'The server could not read the end of the pause, so nothing was paused. Give a date and a time.',
-  JOB_PAUSED: 'A pause is in force, so nothing changed. The page shows who paused the check and until when. Resume it before you ask for a run.',
+  JOB_PAUSED: 'A pause is in force, so nothing changed. The page shows who paused the job and until when. Resume it before you ask for a run.',
   JOB_RUNNING: 'A pass is open, so no run was asked for. A pass a pause stopped stays open until its step ended: ask again a minute later.',
   JOB_NOT_PAUSED: 'No pause is in force, also when its end has passed, so there was nothing to resume.',
   REQUEST_KEY_REUSED: 'The server keeps another request under the key of this one, so nothing changed. Send it again: it goes with a new key.',
@@ -169,15 +210,6 @@ function meaningOf(error: Error, place: JobPlace) {
   return `Nothing changed. ${error.message}`
 }
 
-function beforeAPause(compared: string) {
-  return [
-    `While the check is paused, nothing compares ${compared} with the ledger, so a difference stays unseen until a pass runs again.`,
-    'After two hours without a pass that ended, the alert of this check fires, and the pause does not silence it. Name the pause in the incident.',
-    'The pause holds no payout to a merchant, no top-up and no payment back. It stops this check and nothing else.',
-    'A pass the pause stopped does not come back with the resume. The next pass goes on from where it got to.',
-  ]
-}
-
 function utcOf(until: string) {
   return until.length === 16 ? `${until}:00Z` : `${until}Z`
 }
@@ -186,7 +218,8 @@ type ActProps = { place: JobPlace; job: ScheduledJob; action: Action; onDone: (m
 
 function JobAct({ place, job, action, onDone, onClosed }: ActProps) {
   const queryClient = useQueryClient()
-  const { subject, compared } = knownOf(job.name)
+  const about = knownOf(job.name)
+  const { subject } = about
   const evidence = useEvidence<ReasonCode>('SYSTEM_FAULT')
   const [until, setUntil] = useState('')
   const [unanswered, setUnanswered] = useState<Sent | null>(null)
@@ -198,7 +231,7 @@ function JobAct({ place, job, action, onDone, onClosed }: ActProps) {
       setRefusal(null)
     },
     onSuccess: (changed) => {
-      onDone(doneOf(action, subject, changed))
+      onDone(doneOf(action, about, changed))
     },
     onError: (error, sent) => {
       setUnanswered(refused(error) ? null : sent)
@@ -213,14 +246,15 @@ function JobAct({ place, job, action, onDone, onClosed }: ActProps) {
     <div className="stack">
       {action === 'PAUSE' && job.paused !== null ? (
         <p>
-          {`The check is paused until ${formatDateTime(job.paused.pausedUntil)}. The end you give takes the place of that one, and the check stays paused in between.`}
+          {`${about.job === 'the check' ? 'The check' : 'The job'} is paused until ${formatDateTime(job.paused.pausedUntil)}. The end you give takes the place of that one, and ${about.job} stays paused in between.`}
         </p>
       ) : null}
+      {action === 'RUN_NOW' && about.beforeARun !== null ? <p className="notice notice-info">{about.beforeARun}</p> : null}
       {action === 'PAUSE' ? (
         <div className="notice notice-info">
           Before you pause {subject}:
           <ul>
-            {beforeAPause(compared).map((said) => (
+            {about.beforeAPause.map((said) => (
               <li key={said}>{said}</li>
             ))}
           </ul>
@@ -424,9 +458,9 @@ export function ScheduledJobs() {
     <>
       <h1>Scheduled jobs</h1>
       <p className="summary">
-        The checks that a timer starts in each service: what each does now, when its next slot begins, and what staff did with it. A
-        pause stops a check until a time an admin gives, at most seven days later. An operator resumes it or asks for a pass now. Each
-        needs a reason, and the service keeps who did it.
+        The jobs that a timer starts in each service: what each does now, when its next slot begins, and what staff did with it. A pause
+        stops a job until a time an admin gives, at most seven days later. An operator resumes it or asks for a pass now. Each needs a
+        reason, and the service keeps who did it.
       </p>
       {jobPlaces.map((place) => (
         <JobsOf key={place.service} place={place} />

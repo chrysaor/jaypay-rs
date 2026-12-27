@@ -13,7 +13,9 @@ import collector_start
 import database_connections
 import image_scan
 import network_policy
+import scheduled_jobs
 import service_images
+from workload import WITH_PODS, pod_template
 
 SECRET_REFERENCE = re.compile(r"^\$\{([A-Z][A-Z0-9_]*)(?::\?|\}$)")
 QUANTITY = re.compile(r"^(\d+)([a-zA-Z]*)$")
@@ -88,7 +90,7 @@ def rendered_pods(manifests_path, kind):
     for line in read(manifests_path).splitlines():
         manifest = json.loads(line)
         if manifest.get("kind") == kind:
-            pods[manifest["metadata"]["name"]] = manifest["spec"]["template"]["spec"]
+            pods[manifest["metadata"]["name"]] = pod_template(manifest)["spec"]
     return pods
 
 
@@ -244,7 +246,7 @@ def unpulled_images(root, rendered_dir):
         env, extension = os.path.splitext(file_name)
         if extension != ".json" or loaded_by_k8s_up(root, "platform" if env in PLATFORMS.values() else env):
             continue
-        for kind in ("Deployment", "StatefulSet", "DaemonSet", "Job"):
+        for kind in WITH_PODS:
             for name, container in sorted(rendered_containers(os.path.join(rendered_dir, file_name), kind).items()):
                 if container.get("imagePullPolicy") == "Never":
                     problems.append(f"{env}: {name} uses imagePullPolicy Never, which only an environment that Argo CD reads from the local mirror may use")
@@ -259,9 +261,9 @@ def authorities_named_and_not_mounted(rendered_dir):
             continue
         for line in read(os.path.join(rendered_dir, file_name)).splitlines():
             manifest = json.loads(line)
-            if manifest.get("kind") not in ("Deployment", "StatefulSet", "DaemonSet", "Job"):
+            if manifest.get("kind") not in WITH_PODS:
                 continue
-            for container in manifest["spec"]["template"]["spec"]["containers"]:
+            for container in pod_template(manifest)["spec"]["containers"]:
                 mounted = any(mount["mountPath"] == AUTHORITY_DIR for mount in container.get("volumeMounts") or [])
                 for variable in container.get("env") or []:
                     if f"{AUTHORITY_DIR}/" in (variable.get("value") or "") and not mounted:
@@ -898,6 +900,9 @@ def main():
     problems += [problem for path in platform_stack for problem in collector_start.problems([json.loads(line) for line in read(path).splitlines()])]
     problems += [problem for path in every_env for problem in database_connections.problems([json.loads(line) for line in read(path).splitlines()])]
     problems += database_connections.compose_problems(services)
+    problems += [problem for path in every_env
+                 for problem in scheduled_jobs.problems(root, os.path.splitext(os.path.basename(path))[0], [json.loads(line) for line in read(path).splitlines()])]
+    problems += scheduled_jobs.compose_problems(services)
     problems += unpulled_images(root, rendered_dir)
     problems += rendered_secrets(root, rendered_dir)
     problems += authorities_named_and_not_mounted(rendered_dir)

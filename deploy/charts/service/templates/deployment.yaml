@@ -69,6 +69,10 @@ spec:
               value: {{ $value | quote }}
               {{- end }}
             {{- end }}
+            {{- if .Values.scheduledJob }}
+            - name: SCHEDULED_JOBS_HERE
+              value: "false"
+            {{- end }}
             {{- range $name, $key := .Values.secretEnv }}
             - name: {{ $name }}
               valueFrom:

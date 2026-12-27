@@ -14,6 +14,11 @@ const remittances = 'check-remittances-against-the-ledger'
 const remittanceJobs = 'GET /api/remittance/remittance/jobs'
 const remittanceChanges = `${remittanceJobs}/${remittances}/changes`
 const runOfTheRemittances = `POST /api/remittance/remittance/jobs/${remittances}/run-now`
+const forgets = 'forget-handled-recharges'
+const moneyQueryJobs = 'GET /api/money-query/money/query/jobs'
+const moneyQueryChanges = `${moneyQueryJobs}/${forgets}/changes`
+const pauseOfTheDeletion = `POST /api/money-query/money/query/jobs/${forgets}/pause`
+const resumeOfTheDeletion = `POST /api/money-query/money/query/jobs/${forgets}/resume`
 const pauseRoute = `POST /api/wallet/wallet/jobs/${topUps}/pause`
 const resumeRoute = `POST /api/wallet/wallet/jobs/${topUps}/resume`
 const runRoute = `POST /api/wallet/wallet/jobs/${topUps}/run-now`
@@ -33,6 +38,8 @@ const idle = {
 
 const ofThePayments = { ...idle, name: payments, offsetSeconds: 1800, nextSlotAt: '2026-12-26T03:30:00.000Z' }
 const ofTheRemittances = { ...idle, name: remittances, offsetSeconds: 900, nextSlotAt: '2026-12-26T04:15:00.000Z' }
+
+const ofTheDeletion = { ...idle, name: forgets, offsetSeconds: 300, nextSlotAt: '2026-12-26T04:05:00.000Z' }
 
 const pause = {
   changeId: 5,
@@ -78,6 +85,8 @@ function routesOf(role: TestRole = 'ADMIN', job: object = idle): Routes {
     [walletChanges]: changes(),
     [remittanceChanges]: changes(),
     [paymentChanges]: changes(),
+    [moneyQueryJobs]: jobs(ofTheDeletion),
+    [moneyQueryChanges]: changes(),
   }
 }
 
@@ -154,6 +163,80 @@ describe('the scheduled jobs', () => {
     expect(second.getByRole('link', { name: 'Passes of this check' })).toHaveAttribute('href', '/payment-ledger-check')
   })
 
+  test('says of the deletion in money-query-service what a pause and a resume of it mean, and nothing about the ledger', async () => {
+    const stalled = { ...ofTheDeletion, states: ['STALLED'], openRun: { ...run, leasedBy: null, leasedUntil: null } }
+    const { change } = changingRoutes({
+      ...routesOf('ADMIN'),
+      [moneyQueryJobs]: jobs(stalled),
+      [pauseOfTheDeletion]: { body: { change: pause, job: { ...ofTheDeletion, states: ['PAUSED'], paused: pause } } },
+      [resumeOfTheDeletion]: { body: { change: resume, job: ofTheDeletion } },
+    })
+    const user = renderApp(page)
+
+    const job = await region('Deletion of the old records of counted top-ups')
+    expect(job.getByText('money-query-service, every hour at minute 5')).toBeInTheDocument()
+    expect(job.queryByRole('link', { name: 'Passes of this check' })).not.toBeInTheDocument()
+    expect(
+      job.getByText(/Pass 12, started .* by the timer, has not moved since Dec 26, 2026, 3:19 AM UTC\. The next start of the job takes it up: read the log of the last pod of its CronJob, or of the service where no CronJob runs\.$/),
+    ).toBeInTheDocument()
+    await user.click(job.getByRole('button', { name: 'Pause' }))
+    expect(within(job.getByText(/Before you pause the deletion of the old records of counted top-ups/)).getAllByRole('listitem').map((item) => item.textContent)).toEqual([
+      'While the deletion is paused, the records that say which top-ups were counted stay past their 30 days, and the table grows. No total changes.',
+      'No alert fires for a deletion that is paused. This page shows the pause until it ends.',
+      'The pause holds no payout to a merchant, no top-up and no payment back. It stops this deletion and nothing else.',
+      'A pass the pause stopped does not come back with the resume. The pass of the next hour deletes what it left.',
+    ])
+    await givesAReason(user, 'the pause of the deletion of the old records of counted top-ups')
+    await user.type(screen.getByLabelText('Pause the deletion of the old records of counted top-ups until (UTC)'), '2026-12-26T09:00')
+    change({ [moneyQueryJobs]: jobs({ ...ofTheDeletion, states: ['PAUSED'], paused: pause }) })
+    await user.click(screen.getByRole('button', { name: 'Send the pause' }))
+    expect(await job.findByRole('status')).toHaveTextContent(
+      'The server kept the pause of the deletion of the old records of counted top-ups until Dec 26, 2026, 9:00 AM UTC as change 5. A pass that was open ends as not complete after the step it is in. What the job does now is shown above.',
+    )
+    await user.click(await job.findByRole('button', { name: 'Resume' }))
+    await givesAReason(user, 'the resume of the deletion of the old records of counted top-ups', 'The restore ended')
+    await user.click(screen.getByRole('button', { name: 'Send the resume' }))
+
+    expect(await job.findByRole('status')).toHaveTextContent(
+      'The server kept the resume of the deletion of the old records of counted top-ups as change 6. A pass the pause stopped does not come back, and its hour gets no second pass by the timer. Press Run now to delete now. What the job does now is shown above.',
+    )
+  })
+
+  test('says of a run asked for the deletion that the next wake of its CronJob starts it, up to an hour later, and not within a minute', async () => {
+    const runOfTheDeletion = `POST /api/money-query/money/query/jobs/${forgets}/run-now`
+    const askedFor = {
+      ...ofTheDeletion,
+      states: ['RUN_ASKED'],
+      runAsked: asked,
+    }
+    const { change } = changingRoutes({
+      ...routesOf('OPERATOR'),
+      [runOfTheDeletion]: { body: { change: asked, job: askedFor } },
+    })
+    const user = renderApp(page)
+
+    const job = await region('Deletion of the old records of counted top-ups')
+    await user.click(await job.findByRole('button', { name: 'Run now' }))
+    expect(
+      job.getByText(
+        'In a cluster the CronJob of this job starts the run at its next wake, minute 5 of the next hour at the latest, so up to an hour from now. Where the service starts the job itself, as in Compose, it begins within a minute.',
+      ),
+    ).toBeInTheDocument()
+    await givesAReason(user, 'the run of the deletion of the old records of counted top-ups', 'Compare after the restore')
+    change({ [moneyQueryJobs]: jobs(askedFor) })
+    await user.click(screen.getByRole('button', { name: 'Ask for the run' }))
+
+    expect(await job.findByRole('status')).toHaveTextContent(
+      'The server kept the request for a run of the deletion of the old records of counted top-ups as change 7. The next wake of its CronJob starts it, up to an hour later, or the service within a minute where it starts the job itself, unless a pause withdraws it. What the job does now is shown above.',
+    )
+    expect(
+      await job.findByText(
+        /operator-kim asked for a pass Dec 26, 2026, 3:10 AM UTC: System fault: Compare after the restore\. The next wake of its CronJob starts it, up to an hour later, or the service within a minute where it starts the job itself\.$/,
+      ),
+    ).toBeInTheDocument()
+    expect(job.queryByText(/a minute later at most/)).not.toBeInTheDocument()
+  })
+
   test('shows the check of the remittances between the two others and asks remittance-service for its run', async () => {
     const { received } = changingRoutes({ ...routesOf('OPERATOR'), [runOfTheRemittances]: { body: { change: asked, job: { ...ofTheRemittances, states: ['RUN_ASKED'], runAsked: asked } } } })
     const user = renderApp(page)
@@ -165,6 +248,7 @@ describe('the scheduled jobs', () => {
       'Check of the top-ups against the ledger',
       'Check of the remittances against the ledger',
       'Check of the payments against the ledger',
+      'Deletion of the old records of counted top-ups',
     ])
     await user.click(await job.findByRole('button', { name: 'Run now' }))
     await givesAReason(user, 'the run of the check of the remittances', 'Compare after the restore')
@@ -345,7 +429,7 @@ describe('the scheduled jobs', () => {
   test.each<[string, (user: User) => Promise<void>, string, Reply, RegExp]>([
     ['a pause that ends too late or in the past', pauses, pauseRoute, refusal(400, 'PAUSE_TOO_LONG'), /The end of a pause has to be later than now and at most seven days from now, by the clock of the server, so nothing was paused/],
     ['a pause whose end the server cannot read', pauses, pauseRoute, refusal(400, 'INVALID_PAUSE_UNTIL'), /The server could not read the end of the pause, so nothing was paused/],
-    ['a pause of a job that is paused', pauses, pauseRoute, refusal(409, 'JOB_PAUSED'), /A pause is in force, so nothing changed\. The page shows who paused the check and until when/],
+    ['a pause of a job that is paused', pauses, pauseRoute, refusal(409, 'JOB_PAUSED'), /A pause is in force, so nothing changed\. The page shows who paused the job and until when/],
     ['a run of a job that is paused', asksForARun, runRoute, refusal(409, 'JOB_PAUSED'), /A pause is in force, so nothing changed/],
     ['a run while a pass is open', asksForARun, runRoute, refusal(409, 'JOB_RUNNING'), /A pass is open, so no run was asked for\. A pass a pause stopped stays open until its step ended: ask again a minute later/],
     ['a key the server keeps for another request', asksForARun, runRoute, refusal(409, 'REQUEST_KEY_REUSED'), /The server keeps another request under the key of this one, so nothing changed\. Send it again: it goes with a new key/],

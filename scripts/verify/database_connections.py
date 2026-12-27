@@ -2,6 +2,8 @@
 import math
 import re
 
+from workload import pod_template
+
 POSTGRES = "postgres"
 DEFAULT_MAX = 100
 DEFAULT_POOL = 10
@@ -31,8 +33,8 @@ def pods_of(kind, replicas):
 
 def workloads(manifests):
     for manifest in manifests:
-        if manifest.get("kind") in ("Deployment", "StatefulSet", "Job"):
-            for container in manifest["spec"]["template"]["spec"]["containers"]:
+        if manifest.get("kind") in ("Deployment", "StatefulSet", "Job", "CronJob"):
+            for container in pod_template(manifest)["spec"]["containers"]:
                 yield manifest["kind"], manifest["metadata"]["name"], manifest["spec"].get("replicas", 1), container
 
 
@@ -41,7 +43,7 @@ def held(manifests):
     for kind, name, replicas, container in workloads(manifests):
         pool = pool_of(name, {entry["name"]: entry.get("value", "") for entry in container.get("env") or []})
         if pool:
-            pools[name] = pools.get(name, 0) + (ONE_CONNECTION if kind == "Job" else pool * pods_of(kind, replicas))
+            pools[name] = pools.get(name, 0) + (ONE_CONNECTION if kind in ("Job", "CronJob") else pool * pods_of(kind, replicas))
     return pools
 
 

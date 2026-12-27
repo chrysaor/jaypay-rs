@@ -60,9 +60,31 @@ Keep `jobs.replicas` at 1. Two pods of each do not fit the connections of Postgr
 - **Back to 0.22.0**: the chart of 0.22.0 has no such Deployment, so the sync removes the three, and the pods of 0.22.0 check the top-ups and the payments as they did. 0.22.0 has no check of the remittances. A process of the jobs that is still there beside pods of 0.22.0 is one more instance of 0.23.0 under the same lease.
 - **Between two builds of 0.23.0**: a pod of a build that ran the check inside the service and the process of the jobs begin one pass in a slot and end it once.
 
+## The deletion of money-query-service
+
+`forget-handled-recharges` of money-query-service is a scheduled job too, decision [0268](../decisions/0268-one-scheduled-job-is-started-by-a-cronjob-and-a-service-without-one-starts-it-itself.md). Every hour from five minutes past it deletes the records of `outlast_inbox` that are older than 30 days, in batches of 1,000. Its paths begin with `/money/query` and go through `/api/money-query` of the admin listener, and the Scheduled jobs page shows it under money-query-service. The states, the pause, the resume and the request to run are those above, with these differences.
+
+- **Who starts it.** In `local`, `dev` and `prod` the CronJob `money-query-service-forget-handled-recharges` starts a pod at minute 5 of every hour, UTC. The pod applies the migrations, looks once with one connection and ends. The service starts nothing there, `SCHEDULED_JOBS_HERE` `false`. In Compose the service looks once a minute, `SCHEDULED_JOBS_HERE` `true`.
+- **A run that staff ask for** starts at the next look: within a minute in Compose, at the next wake of the CronJob in a cluster. To run it at once in a cluster, ask for the run and then start a pod: `kubectl -n <environment> create job --from=cronjob/money-query-service-forget-handled-recharges forget-now-$(date +%s)`. A pod that was started without a request finds that the slot has its run and deletes nothing. The CronJob owns a Job made this way: it writes the event `UnexpectedJob` for it and removes it with the next one, because it keeps one Job that succeeded and one that failed, so read the log before the next start.
+- **A pause** costs rows and nothing else: the records stay past their 30 days, and no total changes. No alert fires during it.
+- **The passes** are the rows of `scheduled_job_run` in the database `money_query`: `SELECT run_id, slot_start, started_by, started_at, done, result, failure, slots_passed_over, ended_at FROM scheduled_job_run ORDER BY run_id DESC LIMIT 24`. `done` is the number of records deleted. No page lists them.
+
+| What you see | What it means | What to do |
+| --- | --- | --- |
+| A run with `result` `STOPPED` | A pause stopped it, or its pod got SIGTERM, as at the drain of a node | Nothing. The run of the next slot deletes the rest |
+| A run with `result` `FAILED` | A batch failed, and `failure` holds what PostgreSQL said | Read `failure`. The next slot starts a new run |
+| `STALLED`, or `WAITING` for longer than an hour | The pod of the run died and no pod took the run yet | Read `kubectl -n <environment> get cronjob,jobs,pods -l app.kubernetes.io/name=money-query-service-forget-handled-recharges`. The next pod takes the same run. The hour of that pod gets no run of its own, and the run after it counts it in `slots_passed_over` |
+| `slots_passed_over` above 0 | That many slots since the run before had no run: a pause, a CronJob that was suspended or late by more than ten minutes, a pod that did not start, or a clock of the cluster ahead of the clock of the database | Read the events of the CronJob. Nothing is run again for a slot: one run deletes all that is old |
+| No run for hours and no pause | The CronJob does not start pods, or each pod fails before it looks | The same command, then the log of the last pod. Nothing alerts on this |
+
+### While two releases run
+
+- **From 0.22.0 to 0.23.0**: a pod of 0.22.0 deletes on its own timer, beside the CronJob, and does not know a pause. Each old record is deleted once.
+- **Back to 0.22.0**: the sync removes the CronJob and the pods of 0.22.0 delete as before. `scheduled_job`, `scheduled_job_change` and `scheduled_job_run` stay, and an open run stays open until 0.23.0 runs again.
+
 ## What this does not do
 
 - It does not end a pass at once. A step that already asked the ledger ends first.
-- It does not pause the sweeps, the payouts or any worker but the three checks.
+- It does not pause the sweeps, the payouts or any worker but the three checks and the deletion of money-query-service.
 - It does not make up the hours of a pause: the first pass after it reads from where the last one stopped.
 - The service does not check the role. A request that reaches it past the gateway with a staff name is taken, so the network policy and the gateway are the control.

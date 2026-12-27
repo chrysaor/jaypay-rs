@@ -1,6 +1,8 @@
 import json
 import re
 
+from workload import WITH_PODS, pod_template
+
 GATEWAY = "the gateway"
 GATEWAY_POD_LABEL = "gateway.envoyproxy.io/owning-gateway-name"
 NAME = "app.kubernetes.io/name"
@@ -78,9 +80,9 @@ def derived_calls(envs):
 
     for namespace, manifests, config_files in envs:
         for manifest in manifests:
-            if manifest.get("kind") not in ("Deployment", "StatefulSet", "DaemonSet", "Job"):
+            if manifest.get("kind") not in WITH_PODS:
                 continue
-            pod = manifest["spec"]["template"]
+            pod = pod_template(manifest)
             caller = pod["metadata"]["labels"][NAME]
             for container in pod["spec"]["containers"]:
                 for entry in container.get("env") or []:
@@ -158,8 +160,8 @@ def allowed_calls(manifests):
 def accounts(manifests):
     named = {}
     for manifest in manifests:
-        if manifest.get("kind") in ("Deployment", "StatefulSet", "DaemonSet", "Job"):
-            pod = manifest["spec"]["template"]
+        if manifest.get("kind") in WITH_PODS:
+            pod = pod_template(manifest)
             workload, account = pod["metadata"]["labels"][NAME], pod["spec"].get("serviceAccountName")
             if account and account != workload:
                 named[workload] = account
