@@ -114,20 +114,12 @@ impl TopUpOrder {
             trace: carried(),
         }
     }
-
-    pub fn without_a_registered_account(request_id: &str, member: &str, amount: i64) -> Self {
-        Self::new(request_id, member, amount, "", "")
-    }
-
-    pub fn names_no_account(&self) -> bool {
-        self.bank_account.is_empty()
-    }
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Failure {
-    NoBankAccount,
     MemberNotConfirmed,
+    #[serde(alias = "NoBankAccount")]
     BankAccountNotConfirmed,
     RequestIdReused,
     ChargeRefused,
@@ -137,7 +129,6 @@ pub enum Failure {
 impl Failure {
     pub fn reason(self) -> &'static str {
         match self {
-            Self::NoBankAccount => "The member has no registered bank account",
             Self::MemberNotConfirmed => "membership-service did not confirm the member",
             Self::BankAccountNotConfirmed => "The bank did not confirm the account",
             Self::RequestIdReused => "The ledger did not grant this top-up its request ID",
@@ -554,9 +545,6 @@ impl Saga for TopUp {
         let TopUpMessage::Requested(order) = message else {
             return None;
         };
-        if order.names_no_account() {
-            return Some(void(order.clone(), Failure::NoBankAccount));
-        }
         Some(
             Step::to(at(order.clone(), Stage::CheckingMembership))
                 .send(CHECK_MEMBERSHIP, order)
@@ -647,8 +635,7 @@ impl Saga for TopUp {
                 S::Voiding(
                     Failure::DeadlinePassed
                     | Failure::MemberNotConfirmed
-                    | Failure::BankAccountNotConfirmed
-                    | Failure::NoBankAccount,
+                    | Failure::BankAccountNotConfirmed,
                 ),
                 M::LedgerAnswered {
                     step: LedgerStep::Void,

@@ -41,6 +41,7 @@ pub enum RefundAnswer {
 
 const REFUSED: &str = "REFUSED";
 const ACCOUNT_NOT_VALID: &str = "INVALID_BANK_ACCOUNT";
+const NO_ACCOUNT_REGISTERED: &str = "BANK_ACCOUNT_NOT_FOUND";
 
 pub struct BankingService {
     client: HttpClient,
@@ -149,6 +150,12 @@ enum Answer<T> {
     },
 }
 
+fn error_named_in(body: &[u8]) -> Option<String> {
+    serde_json::from_slice::<Rejected>(body)
+        .ok()
+        .map(|rejected| rejected.error)
+}
+
 impl BankingService {
     pub fn new(client: HttpClient, base: Url) -> Self {
         Self { client, base }
@@ -160,22 +167,36 @@ impl BankingService {
     ) -> Result<Option<RegisteredAccount>, NotAnswered> {
         let reply = self
             .client
-            .get::<Registered>(&self.base, "/banking/account/{membershipId}", &[membership_id])
+            .exchange(
+                Method::GET,
+                &self.base,
+                "/banking/account/{membershipId}",
+                &[membership_id],
+                |request| request,
+            )
             .await
             .map_err(|unanswered| {
                 NotAnswered(format!(
                     "banking-service did not answer about the registered account of a member: {unanswered}"
                 ))
             })?;
-        if reply.status == StatusCode::NOT_FOUND {
-            return Ok(None);
-        }
-        let Some(account) = reply.body else {
+        if !reply.status.is_success() {
+            let error = error_named_in(&reply.body);
+            if reply.status == StatusCode::NOT_FOUND
+                && error.as_deref() == Some(NO_ACCOUNT_REGISTERED)
+            {
+                return Ok(None);
+            }
             return Err(NotAnswered(format!(
-                "banking-service answered about the registered account of a member with the status {}",
+                "banking-service answered about the registered account of a member with the status {} and the error {error:?}",
                 reply.status.as_u16()
             )));
-        };
+        }
+        let account: Registered = serde_json::from_slice(&reply.body).map_err(|unreadable| {
+            NotAnswered(format!(
+                "banking-service answered about the registered account of a member with a body nobody can read: {unreadable}"
+            ))
+        })?;
         Ok(account
             .bank_account_number
             .filter(|number| !number.trim().is_empty())
@@ -389,9 +410,7 @@ impl BankingService {
                 });
         }
         if reply.status.is_client_error() {
-            let error = serde_json::from_slice::<Rejected>(&reply.body)
-                .ok()
-                .map(|rejected| rejected.error);
+            let error = error_named_in(&reply.body);
             warn!(
                 route,
                 status = reply.status.as_u16(),

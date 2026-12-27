@@ -144,17 +144,11 @@ The rules give the share of each ending over 30 minutes and over a day, which th
 
 #### The series of jaypay_flow_steps_total
 
-Each label of `jaypay_flow_steps_total` is a fixed string in the code, never an id, an amount or a text from a request, so the series are the combinations that the flow adapters `backend/services/<service>/src/adapter/flow.rs` publish: at most 66 series in each environment, 24 from wallet-service, 12 from remittance-service and 30 from payment-service. A service that runs more than one replica multiplies its share by its replicas, because Prometheus scrapes each through its Service and keeps one `instance`. `scripts/verify/check-docs.py` reads the step names and reasons of those adapters, of `Failure` in wallet-service and of `RefundRefusal` in payment-service and fails when this table misses one or lists one the code no longer publishes, and when the number above differs from its rows. The reason is `""` where the table says none.
+Each label of `jaypay_flow_steps_total` is a fixed string in the code, never an id, an amount or a text from a request, so the series are the combinations that the flow adapters `backend/services/<service>/src/adapter/flow.rs` publish: at most 60 series in each environment, 18 from wallet-service, 12 from remittance-service and 30 from payment-service. A service that runs more than one replica multiplies its share by its replicas, because Prometheus scrapes each through its Service and keeps one `instance`. `scripts/verify/check-docs.py` reads the step names and reasons of those adapters, of `Failure` in wallet-service and of `RefundRefusal` in payment-service and fails when this table misses one or lists one the code no longer publishes, and when the number above differs from its rows. The reason is `""` where the table says none.
 
 | Flow | Step | Outcome | Reason |
 | --- | --- | --- | --- |
 | `RECHARGE` | `RECHARGE_REQUESTED` | `SUCCEEDED` | none |
-| `RECHARGE` | `RECHARGE_REQUESTED` | `FAILED` | The member has no registered bank account |
-| `RECHARGE` | `RECHARGE_REQUESTED` | `FAILED` | membership-service did not confirm the member |
-| `RECHARGE` | `RECHARGE_REQUESTED` | `FAILED` | The bank did not confirm the account |
-| `RECHARGE` | `RECHARGE_REQUESTED` | `FAILED` | The ledger did not grant this top-up its request ID |
-| `RECHARGE` | `RECHARGE_REQUESTED` | `FAILED` | The bank refused the charge |
-| `RECHARGE` | `RECHARGE_REQUESTED` | `FAILED` | The recharge did not finish before its deadline |
 | `RECHARGE` | `MEMBERSHIP_CHECKED` | `SUCCEEDED` | none |
 | `RECHARGE` | `MEMBERSHIP_CHECKED` | `FAILED` | The member does not exist or is not valid |
 | `RECHARGE` | `BANK_ACCOUNT_CHECKED` | `SUCCEEDED` | none |
@@ -164,9 +158,9 @@ Each label of `jaypay_flow_steps_total` is a fixed string in the code, never an 
 | `RECHARGE` | `BANK_CHARGED` | `IN_PROGRESS` | The bank refused the charge although the money moved, so a person settles it |
 | `RECHARGE` | `BANK_CHARGED` | `FAILED` | The bank refused the charge |
 | `RECHARGE` | `WALLET_INCREASED` | `SUCCEEDED` | none |
-| `RECHARGE` | `RECHARGE_FAILED` | `FAILED` | The member has no registered bank account |
 | `RECHARGE` | `RECHARGE_FAILED` | `FAILED` | membership-service did not confirm the member |
 | `RECHARGE` | `RECHARGE_FAILED` | `FAILED` | The bank did not confirm the account |
+| `RECHARGE` | `RECHARGE_FAILED` | `FAILED` | The ledger did not grant this top-up its request ID |
 | `RECHARGE` | `RECHARGE_FAILED` | `FAILED` | The bank refused the charge |
 | `RECHARGE` | `RECHARGE_FAILED` | `FAILED` | The recharge did not finish before its deadline |
 | `RECHARGE` | `CHARGE_ROLLED_BACK` | `SUCCEEDED` | none |

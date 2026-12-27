@@ -244,7 +244,7 @@ mod tests {
             (S::Recharged, Listed::Succeeded),
             (S::RollingBack { sent: 1 }, Listed::Failed),
             (S::HoldingToAsk, Listed::Failed),
-            (S::Failed(Failure::NoBankAccount), Listed::Failed),
+            (S::Failed(Failure::BankAccountNotConfirmed), Listed::Failed),
             (S::RolledBack, Listed::Failed),
             (S::Asking { asked: 1 }, Listed::RollbackUnconfirmed),
             (S::Releasing, Listed::RollbackUnconfirmed),

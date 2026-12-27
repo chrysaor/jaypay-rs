@@ -816,7 +816,7 @@ groups:
           ending: finished
       - record: jaypay:flow_endings_total
         expr: >-
-          jaypay_flow_steps_total{outcome="FAILED", step=~"RECHARGE_REQUESTED|PAYMENT_REQUESTED|PAYER_DEBITED|REMITTANCE_REQUESTED|SENDER_DEBITED"}
+          jaypay_flow_steps_total{outcome="FAILED", step=~"PAYMENT_REQUESTED|PAYER_DEBITED|REMITTANCE_REQUESTED|SENDER_DEBITED"}
           or jaypay_flow_steps_total{step="RECHARGE_FAILED", reason!="The recharge did not finish before its deadline"}
         labels:
           ending: refused
