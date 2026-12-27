@@ -187,7 +187,7 @@ Send a request that moves money again under the same request id. A repeat then m
 | `MEMBERSHIP_ID_REQUIRED` | 400 | membership-service | Send the id of the membership to change. | Change the request. The same request gets the same answer. |
 | `MEMBERSHIP_NOT_CONFIRMED` | 503 | banking-service, money-service, payment-service, remittance-service | The member could not be checked, so nothing was registered. Send the same request again. | Send the same request again, after the seconds of `Retry-After` when the answer has the header. |
 | `MEMBERSHIP_NOT_FOUND` | 404 | banking-service, membership-service | No membership has the id …. | Check the id. |
-| `MEMBERSHIP_NOT_VALID` | 409 | banking-service | The member is not valid, so nothing was registered. | Read the record again before another attempt. Nothing changed. |
+| `MEMBER_NOT_VALID_YET` | 503 | banking-service | The bank account is registered, and the member is not valid yet. Send the same request again. | Send the same request again, after the seconds of `Retry-After` when the answer has the header. |
 | `MERCHANT_MONEY_HELD` | 409 | money-service | The payout takes what an open hold set aside of what the merchant is owed, so it was not recorded. / The refund takes what an open hold set aside of what the merchant is owed, so it was not recorded. / The adjustment takes what an open hold set aside of what the merchant is owed, so it was not recorded. | Read the record again before another attempt. Nothing changed. |
 | `MERCHANT_NOT_FOUND` | 404 | payment-service | The merchantId names no merchant. | Check the id. |
 | `MERCHANT_SUSPENDED` | 400 | payment-service | The merchant is switched off and takes no payments. | Change the request. The same request gets the same answer. |

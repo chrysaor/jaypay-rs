@@ -113,6 +113,28 @@ async fn two_instances_whose_ids_cross_answer_the_account_registered_last() {
 }
 
 #[tokio::test]
+async fn an_account_registered_again_after_another_is_the_current_one_when_the_ids_cross() {
+    let banking = Banking::start().await;
+    banking.members.answer("1", Reply::member(true));
+    banking.members.answer("2", Reply::member(true));
+    let other = another_instance(&banking).await;
+    registered_at(&banking, &banking.service, "2", "200-1").await;
+    let first = registered_at(&banking, &other, "1", "100-first").await;
+    let second = registered_at(&banking, &banking.service, "1", "100-second").await;
+    assert!(second < first, "{second} {first}");
+
+    let again = registered_at(&banking, &banking.service, "1", "100-first").await;
+    let repeated = registered_at(&banking, &other, "1", "100-first").await;
+
+    assert_ne!(again, first);
+    assert_eq!(repeated, again);
+    for instance in [&banking.service, &other] {
+        let (_, body) = account_at(&banking, instance, "1").await;
+        assert_eq!(body["bankAccountNumber"], "100-first");
+    }
+}
+
+#[tokio::test]
 async fn an_account_that_is_not_valid_or_is_the_company_account_reads_as_none_and_never_as_the_one_before()
  {
     let banking = Banking::start().await;

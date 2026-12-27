@@ -238,6 +238,17 @@ fn taken(settlement: Settlement) -> Taken {
     }
 }
 
+macro_rules! current_account {
+    () => {
+        "SELECT registered_bank_account_id, membership_id, bank_name, bank_account_number, \
+         linked_status_is_valid, aggregate_identifier FROM registered_bank_account \
+         WHERE registered_bank_account_id = (SELECT account_after FROM bank_account_change \
+             WHERE membership_id = $1 ORDER BY change_id DESC LIMIT 1) \
+           AND linked_status_is_valid AND bank_account_number <> $2"
+    };
+}
+pub(super) use current_account;
+
 impl Accounts for PgBanking {
     async fn add(
         &self,
@@ -251,6 +262,18 @@ impl Accounts for PgBanking {
             .execute(&mut *transaction)
             .await
             .map_err(failed)?;
+        let current = sqlx::query_as::<_, AccountRow>(current_account!())
+            .bind(registration.membership_id.as_deref())
+            .bind(COMPANY_BANK_ACCOUNT_NUMBER)
+            .fetch_optional(&mut *transaction)
+            .await
+            .map_err(failed)?;
+        if let Some(same) = current.filter(|current| {
+            current.bank_name == registration.bank_name
+                && current.bank_account_number == registration.bank_account_number
+        }) {
+            return Ok(same.into());
+        }
         let account = sqlx::query_as::<_, AccountRow>(
             "INSERT INTO registered_bank_account (registered_bank_account_id, membership_id, bank_name, \
              bank_account_number, linked_status_is_valid, aggregate_identifier) \
@@ -335,17 +358,6 @@ impl Accounts for PgBanking {
             .map_err(failed)
     }
 }
-
-macro_rules! current_account {
-    () => {
-        "SELECT registered_bank_account_id, membership_id, bank_name, bank_account_number, \
-         linked_status_is_valid, aggregate_identifier FROM registered_bank_account \
-         WHERE registered_bank_account_id = (SELECT account_after FROM bank_account_change \
-             WHERE membership_id = $1 ORDER BY change_id DESC LIMIT 1) \
-           AND linked_status_is_valid AND bank_account_number <> $2"
-    };
-}
-pub(super) use current_account;
 
 pub(super) async fn lock_request(
     database: &Database,
