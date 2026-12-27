@@ -31,6 +31,34 @@ pub(super) async fn register(bank: &Database, merchant: &str) -> i64 {
     .registered_bank_account_id
 }
 
+pub(super) async fn admit(payment: std::net::SocketAddr, merchant: &str) {
+    let digits: Vec<u32> = format!("{merchant:0>9}")
+        .chars()
+        .map(|digit| digit.to_digit(10).unwrap())
+        .collect();
+    let weighted: u32 = digits
+        .iter()
+        .zip([1, 3, 7, 1, 3, 7, 1, 3, 5])
+        .map(|(digit, weight)| digit * weight)
+        .sum();
+    let check = (10 - (weighted + digits[8] * 5 / 10) % 10) % 10;
+    let response = reqwest::Client::new()
+        .put(format!("http://{payment}/merchants/{merchant}/admission"))
+        .header("x-jaypay-customer-site", "1")
+        .header("x-jaypay-member-id", merchant)
+        .json(&serde_json::json!({
+            "businessNumber": format!("{merchant:0>9}{check}"),
+            "representativeName": "Kim Representative",
+            "termsAccepted": true
+        }))
+        .send()
+        .await
+        .unwrap();
+    let status = response.status();
+    let admitted: serde_json::Value = response.json().await.unwrap();
+    assert_eq!(status, reqwest::StatusCode::OK, "{admitted}");
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum Outcome {
     Recorded,
