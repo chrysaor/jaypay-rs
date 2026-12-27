@@ -73,6 +73,13 @@ Each large step toward the target is checked before it stays. A large change, wh
 - **2. Worth releasing**: it is measured against what it replaces or against the aim, and it is decided whether it goes out.
 - **3. Dropped when not**: when it is not worth releasing, it is closed and another way is looked for. The issue records what was learned.
 
+For a large change, keep the design in the issue body.
+
+1. Before asking for design approval, draw the current and proposed architecture. Mark affected components, boundaries and the direction of calls or events. Show relevant failure, retry and recovery paths. Use a second diagram if the first becomes hard to read.
+2. Have a reviewer trace each acceptance criterion through the diagram and compare it with the current code. After review, update the diagram in place and record the corrections or that no change was needed.
+3. During planning, check the latest reviewed diagram against the requirements and assign each affected path to a task. Before implementation, developers check it against the code and planned tests. Resolve omissions before proceeding. If the design changes, update the diagram and review the affected paths again. Ask the owner to confirm any change to the approved scope.
+4. Link the reviewed diagram in the PR. Check the implementation and test evidence against it. Update the current views and translations when the implemented architecture changes.
+
 When the owner asks for a feature, the agent that builds it says whether it counts as a large change, and the owner corrects that when it is wrong. The owner confirms the design of a large change before its code is written. The pull request describes the three steps, and the owner reads them and confirms the merge. Without that confirmation it stays open.
 
 ## The five sections of a view

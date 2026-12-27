@@ -9,6 +9,7 @@ Unreleased decisions stay here until their release ships. The release column nam
 | # | Decision | Release | Status | Evidence |
 | --- | --- | --- | --- | --- |
 | [0276](0276-the-bank-confirms-an-account-where-it-is-registered-and-each-refusal-has-its-own-code.md) | The bank confirms an account where it is registered, and each refusal has its own code | 0.23.0 (unreleased) | accepted | [#1087](https://github.com/chrysaor/jaypay-rs/issues/1087) |
+| [0274](0274-review-the-architecture-diagram-in-the-issue.md) | Review the architecture diagram in the issue | 0.23.0 (unreleased) | accepted | [#1091](https://github.com/chrysaor/jaypay-rs/issues/1091) |
 | [0273](0273-rehearse-oci-chart-rendering-locally.md) | Rehearse OCI chart rendering locally | 0.24.0 (unreleased) | accepted | [#194](https://github.com/chrysaor/jaypay-rs/issues/194) |
 | [0272](0272-an-open-reservation-is-granted-again-and-a-key-is-sent-only-while-the-bank-has-no-record-of-it.md) | An open reservation is granted again, and a key is sent only while the bank has no record of it | 0.23.0 (unreleased) | accepted | [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073) |
 | [0271](0271-wallet-service-forgets-every-message-it-handled-after-14-days.md) | wallet-service forgets every message it handled after 14 days | 0.23.0 (unreleased) | accepted | [#457](https://github.com/chrysaor/jaypay-rs/issues/457) |
