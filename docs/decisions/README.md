@@ -8,6 +8,7 @@ Unreleased decisions stay here until their release ships. The release column nam
 
 | # | Decision | Release | Status | Evidence |
 | --- | --- | --- | --- | --- |
+| [0272](0272-an-open-reservation-is-granted-again-and-a-key-is-sent-only-while-the-bank-has-no-record-of-it.md) | An open reservation is granted again, and a key is sent only while the bank has no record of it | 0.23.0 (unreleased) | accepted | [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073) |
 | [0271](0271-wallet-service-forgets-every-message-it-handled-after-14-days.md) | wallet-service forgets every message it handled after 14 days | 0.23.0 (unreleased) | accepted | [#457](https://github.com/chrysaor/jaypay-rs/issues/457) |
 | [0270](0270-the-days-read-are-judged-from-parts-of-5000-inside-one-transaction.md) | The days read are judged from parts of 5,000 inside one transaction | 0.23.0 (unreleased) | accepted | [#961](https://github.com/chrysaor/jaypay-rs/issues/961) |
 | [0269](0269-rehearse-proven-service-identity-in-compose.md) | Rehearse proven service identity in Compose | 0.23.0 (unreleased) | accepted | [#1076](https://github.com/chrysaor/jaypay-rs/issues/1076) |

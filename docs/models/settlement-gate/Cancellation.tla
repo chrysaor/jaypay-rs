@@ -1,29 +1,33 @@
 ----------------------- MODULE Cancellation -----------------------
 EXTENDS Naturals
 CONSTANT Rule
-VARIABLES bank, observed, releases, spent
-vars == <<bank, observed, releases, spent>>
-Init == bank = "pending" /\ observed = FALSE /\ releases = 0 /\ spent = 1
+VARIABLES bank, observed, releases, spent, reserved
+vars == <<bank, observed, releases, spent, reserved>>
+Init == bank = "pending" /\ observed = FALSE /\ releases = 0 /\ spent = 1 /\ reserved \in {1, 2}
+Final == bank \in {"cancelled", "refused"}
+Carried == IF Rule = "AttemptRevision" THEN 1 ELSE reserved
 Report ==
  /\ ~observed /\ observed' = TRUE
- /\ UNCHANGED <<bank, releases, spent>>
-Cancel ==
- /\ bank = "pending" /\ bank' = "cancelled"
- /\ UNCHANGED <<observed, releases, spent>>
+ /\ UNCHANGED <<bank, releases, spent, reserved>>
+Close ==
+ /\ bank = "pending" /\ bank' \in {"cancelled", "refused"}
+ /\ UNCHANGED <<observed, releases, spent, reserved>>
 LateSend ==
- /\ bank = "pending" \/ (Rule = "Reopen" /\ bank = "cancelled")
+ /\ bank = "pending" \/ (Rule = "Reopen" /\ Final)
  /\ bank' = "moved"
- /\ UNCHANGED <<observed, releases, spent>>
+ /\ UNCHANGED <<observed, releases, spent, reserved>>
 Release ==
- /\ observed /\ (bank = "cancelled" \/ Rule = "ReportOnly")
+ /\ observed /\ (Final \/ Rule = "ReportOnly") /\ Carried = reserved
  /\ releases = 0 \/ (Rule = "Replay" /\ releases = 1)
  /\ releases' = releases + 1
  /\ spent' = IF Rule = "Refund" THEN 0 ELSE spent
- /\ UNCHANGED <<bank, observed>>
-Next == Report \/ Cancel \/ LateSend \/ Release \/ UNCHANGED vars
+ /\ UNCHANGED <<bank, observed, reserved>>
+Next == Report \/ Close \/ LateSend \/ Release \/ UNCHANGED vars
 Spec == Init /\ [][Next]_vars
-Fenced == releases = 0 \/ bank = "cancelled"
+Fenced == releases = 0 \/ Final
 Once == releases <= 1
 Charged == spent = 1
-NoRelease == releases = 0
+Deliverable == (observed /\ Final /\ releases = 0) => ENABLED Release
+NoRelease == ~(bank = "cancelled" /\ releases = 1)
+NoReleaseAfterRefusal == ~(bank = "refused" /\ reserved = 2 /\ releases = 1)
 ===================================================================
