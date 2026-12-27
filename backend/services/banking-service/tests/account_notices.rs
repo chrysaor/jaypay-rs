@@ -424,3 +424,31 @@ async fn a_member_whose_change_the_migration_wrote_is_not_told() {
     assert!(banking.members.told().is_empty());
     assert!(!banking.members.is_valid("3"));
 }
+
+#[tokio::test]
+async fn slow_answers_to_one_batch_do_not_outlast_the_lease_and_every_member_is_told_once() {
+    let banking = Banking::start().await;
+    let members = ["3", "4", "5", "6", "7", "8"];
+    for member in members {
+        banking.members.answer(member, Reply::member(false));
+        stored_by_hand(&banking, member.parse().unwrap(), member, true, "1 hour").await;
+    }
+    banking.members.notices(Notices::Slow);
+    let job = banking_service::account_notices(
+        &banking.database,
+        banking.membership.clone(),
+        Metrics::default(),
+        TEST_TIMEOUT,
+        Pace {
+            at_once: 100,
+            lease: TEST_TIMEOUT * 2,
+            ..ONCE_A_DAY
+        },
+    )
+    .unwrap();
+
+    jobs::look(banking.database.pool(), &job).await.unwrap();
+
+    assert_eq!(runs(&banking).await, [done(6)]);
+    assert_eq!(banking.members.told(), members);
+}

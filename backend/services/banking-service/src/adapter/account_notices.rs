@@ -121,15 +121,17 @@ impl<M: Members> AccountNotices<M> {
             .await
     }
 
+    async fn told_to_end(&self, held: &Held, told: &mut u64) -> Result<Option<Ended>, sqlx::Error> {
+        Ok(match self.holds(held, std::mem::take(told)).await? {
+            None => Some(Ended::LeaseLost),
+            Some(true) => Some(Ended::Stopped),
+            Some(false) => None,
+        })
+    }
+
     async fn tell(&self, held: &Held) -> Result<Ended, sqlx::Error> {
         let (mut after, mut told, mut not_taken) = (String::new(), 0, 0);
         loop {
-            match self.holds(held, told).await? {
-                None => return Ok(Ended::LeaseLost),
-                Some(true) => return Ok(Ended::Stopped),
-                Some(false) => {}
-            }
-            told = 0;
             let members: Vec<String> = sqlx::query_scalar(MEMBERS_TO_TELL)
                 .bind(self.pace.of_the_last.as_secs_f64())
                 .bind(&after)
@@ -137,14 +139,10 @@ impl<M: Members> AccountNotices<M> {
                 .bind(COMPANY_BANK_ACCOUNT_NUMBER)
                 .fetch_all(&self.pool)
                 .await?;
-            let Some(last) = members.last() else {
-                return Ok(match not_taken {
-                    0 => Ended::Done,
-                    members => Ended::NotTaken(members),
-                });
-            };
-            after.clone_from(last);
             for member in &members {
+                if let Some(ended) = self.told_to_end(held, &mut told).await? {
+                    return Ok(ended);
+                }
                 match self.members.tell_of_a_confirmed_account(member).await {
                     Told::Taken => told += 1,
                     Told::Unknown => {}
@@ -155,6 +153,16 @@ impl<M: Members> AccountNotices<M> {
                     }
                 }
             }
+            let Some(last) = members.last() else {
+                return Ok(
+                    match (self.told_to_end(held, &mut told).await?, not_taken) {
+                        (Some(ended), _) => ended,
+                        (None, 0) => Ended::Done,
+                        (None, members) => Ended::NotTaken(members),
+                    },
+                );
+            };
+            after.clone_from(last);
         }
     }
 
