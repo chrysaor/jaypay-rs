@@ -997,7 +997,7 @@ async fn bank_evidence_starts_empty_after_preparation() {
 }
 
 #[tokio::test]
-async fn bank_evidence_keeps_each_reply_even_after_a_lost_acknowledgement() {
+async fn bank_evidence_keeps_a_reply_once_when_it_is_told_again_after_a_lost_acknowledgement() {
     let banking = registered().await;
     let key = new_request_id();
     let attempt = payment(&key);
@@ -1020,7 +1020,21 @@ async fn bank_evidence_keeps_each_reply_even_after_a_lost_acknowledgement() {
     assert!(cancelled.unwrap());
     assert!(moved.unwrap());
     let restarted = banking.postgres.database().await;
-    assert!(observe(&restarted, &attempt, Some(&refused)).await.unwrap());
+    let last: String =
+        sqlx::query_scalar("SELECT answer FROM bank_evidence ORDER BY evidence_id DESC LIMIT 1")
+            .fetch_one(restarted.pool())
+            .await
+            .unwrap();
+    let repeated = if last == "CANCELLED" {
+        BankLookup::Cancelled
+    } else {
+        refused
+    };
+    assert!(
+        observe(&restarted, &attempt, Some(&repeated))
+            .await
+            .unwrap()
+    );
     let mut rows: Vec<(String, Option<String>)> = sqlx::query_as(
         "SELECT answer, refusal_code FROM bank_evidence e WHERE attempt_key = $1
          AND row_to_json(e)::text NOT LIKE '%private refusal text%' ORDER BY evidence_id",
@@ -1029,19 +1043,17 @@ async fn bank_evidence_keeps_each_reply_even_after_a_lost_acknowledgement() {
     .fetch_all(restarted.pool())
     .await
     .unwrap();
-    assert_eq!(rows.len(), 4);
+    assert_eq!(rows.len(), 3);
     rows[1..3].sort();
-    let expected = (
-        "REFUSED_BUT_MOVED".to_owned(),
-        Some("ACCOUNT_SUSPENDED".to_owned()),
-    );
     assert_eq!(
         rows,
         vec![
             ("NO_ANSWER".to_owned(), None),
             ("CANCELLED".to_owned(), None),
-            expected.clone(),
-            expected,
+            (
+                "REFUSED_BUT_MOVED".to_owned(),
+                Some("ACCOUNT_SUSPENDED".to_owned()),
+            ),
         ]
     );
     assert_eq!(record(&restarted, &attempt).await.unwrap(), SAME);

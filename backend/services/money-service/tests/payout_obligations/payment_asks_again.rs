@@ -575,7 +575,7 @@ async fn waits_for_the_lift(stop_at: &'static str) {
         assert_eq!(chain.claimed().await, attempts);
     }
     let waited = if stop_at == GRANT {
-        vec!["NEVER_RECEIVED"; 2]
+        vec!["NEVER_RECEIVED"]
     } else {
         vec![]
     };

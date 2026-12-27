@@ -1453,7 +1453,7 @@
       "Rule": "Checked"
     },
     "invariants": [
-      "AllAnswers",
+      "EveryChange",
       "NoRelease"
     ],
     "expected": "PASS",
@@ -1466,7 +1466,7 @@
       "Rule": "Replace"
     },
     "invariants": [
-      "AllAnswers"
+      "EveryChange"
     ],
     "expected": "FAIL"
   },

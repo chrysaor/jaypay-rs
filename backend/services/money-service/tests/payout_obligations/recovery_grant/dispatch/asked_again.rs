@@ -65,11 +65,16 @@ async fn seen_now(case: &PreparedPayout, body: &mut Value) -> i64 {
 }
 
 async fn the_bank_does_not_answer(case: &PreparedPayout) {
+    the_account_ends_with(case, "-processing").await;
+}
+
+async fn the_account_ends_with(case: &PreparedPayout, suffix: &str) {
     sqlx::query(
-        "UPDATE registered_bank_account SET bank_account_number = bank_account_number || '-processing'
+        "UPDATE registered_bank_account SET bank_account_number = bank_account_number || $2
          WHERE registered_bank_account_id = $1",
     )
     .bind(case.account)
+    .bind(suffix)
     .execute(case.bank.pool())
     .await
     .unwrap();
@@ -93,7 +98,7 @@ async fn a_lost_grant_is_booked_once_by_the_next_request_and_charged_once() {
         assert_eq!(prepare_status(&next, &body).await, StatusCode::ACCEPTED);
     }
     assert_eq!(booked(&case).await, (1, 1, 1));
-    assert_eq!(answers(&case).await, ["LANDED", "LANDED", "LANDED"]);
+    assert_eq!(answers(&case).await, ["LANDED"]);
     assert_eq!(repeats.load(Ordering::SeqCst), 1);
     assert_eq!(recorded_usage(&case.money).await, (1, PRICE / 2));
     assert_eq!(attempted_under(&case).await, reserved_under(&case).await);
@@ -181,7 +186,7 @@ async fn a_grant_that_wakes_after_another_call_booked_sends_nothing() {
     meet(&gate).await;
     assert_eq!(held.await, StatusCode::ACCEPTED);
     assert_eq!(booked(&case).await, (1, 1, 1));
-    assert_eq!(answers(&case).await, ["LANDED", "LANDED"]);
+    assert_eq!(answers(&case).await, ["LANDED"]);
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     assert_eq!(repeats.load(Ordering::SeqCst), 1);
     assert_eq!(recorded_usage(&case.money).await, (1, PRICE / 2));
@@ -275,6 +280,72 @@ async fn the_ledger_accepts_the_cancellation_of_a_reservation_made_after_a_lift(
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_payout_the_bank_refused_is_closed_at_the_ledger_once_and_stays_closed_while_it_is_asked_about()
+ {
+    let case = PreparedPayout::new().await;
+    limits(&case.money, &case.payout).await;
+    the_account_ends_with(&case, "-refused").await;
+    let (request, body, calls) = sender(&case, Proxy::Deliver).await;
+    assert_eq!(prepare_status(&request, &body).await, StatusCode::ACCEPTED);
+    assert_eq!(booked(&case).await, (1, 0, 1));
+    assert_eq!(answers(&case).await, ["REFUSED"]);
+    let (ledger, deliveries) = case.ledger_peer(Proxy::Deliver).await;
+    let worker = Delivery::new(
+        case.bank.clone(),
+        Metrics::default(),
+        url(ledger),
+        crate::support::business_zone(),
+    )
+    .unwrap()
+    .with_simulated_returns(true);
+    let delivered = || async {
+        sqlx::query_as::<_, (String, String)>(
+            "SELECT outcome, state FROM payout_cancellation_delivery",
+        )
+        .fetch_all(case.bank.pool())
+        .await
+        .unwrap()
+    };
+    let closed = || async {
+        sqlx::query_as::<_, (String, i64)>(
+            "SELECT c.outcome, (SELECT count(*) FROM payout_evidence_hold)
+             FROM payout_cancellation c",
+        )
+        .fetch_all(case.money.database.pool())
+        .await
+        .unwrap()
+    };
+
+    while worker.deliver_once().await.unwrap() {}
+
+    let acknowledged = [("REFUSED".to_owned(), "ACKNOWLEDGED".to_owned())];
+    assert_eq!(deliveries.load(Ordering::SeqCst), 1);
+    assert_eq!(delivered().await, acknowledged);
+    assert_eq!(closed().await, [("REFUSED".to_owned(), 0)]);
+    for _ in 0..3 {
+        assert_eq!(prepare_status(&request, &body).await, StatusCode::ACCEPTED);
+        sqlx::query("UPDATE payout_cancellation_delivery SET due_at = statement_timestamp()")
+            .execute(case.bank.pool())
+            .await
+            .unwrap();
+        while worker.deliver_once().await.unwrap() {}
+    }
+    assert_eq!(answers(&case).await, ["REFUSED"]);
+    assert_eq!(delivered().await, acknowledged);
+    assert_eq!(closed().await, [("REFUSED".to_owned(), 0)]);
+    assert_eq!(deliveries.load(Ordering::SeqCst), 1);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(booked(&case).await, (1, 0, 1));
+    assert_eq!(recorded_usage(&case.money).await, (1, PRICE / 2));
+    let moved: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM pretend_bank_received_transfer WHERE money_moved")
+            .fetch_one(case.bank.pool())
+            .await
+            .unwrap();
+    assert_eq!(moved, 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_send_the_bank_did_not_answer_is_asked_about_and_never_sent_again() {
     let case = PreparedPayout::new().await;
     limits(&case.money, &case.payout).await;
@@ -288,10 +359,7 @@ async fn a_send_the_bank_did_not_answer_is_asked_about_and_never_sent_again() {
         assert_eq!(prepare_status(instance, &body).await, StatusCode::ACCEPTED);
     }
     assert_eq!(booked(&case).await, (1, 0, 1));
-    assert_eq!(
-        answers(&case).await,
-        ["NO_ANSWER", "STILL_PROCESSING", "STILL_PROCESSING"]
-    );
+    assert_eq!(answers(&case).await, ["NO_ANSWER", "STILL_PROCESSING"]);
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     assert_eq!(repeats.load(Ordering::SeqCst), 0);
     assert_eq!(recorded_usage(&case.money).await, (1, PRICE / 2));

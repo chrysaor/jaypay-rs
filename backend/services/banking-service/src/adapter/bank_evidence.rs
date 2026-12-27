@@ -3,7 +3,7 @@ use jaypay_common::database::Database;
 use time::OffsetDateTime;
 
 use super::payout_attempt::{Attempt, Fence};
-use crate::domain::{BankLookup, well_formed_request_id};
+use crate::domain::{BankLookup, PayoutClosing, well_formed_request_id};
 
 pub async fn observe(
     database: &Database,
@@ -34,9 +34,8 @@ pub(super) async fn observe_in(
         _ => None,
     };
     let answer = answer.map_or("NO_ANSWER", BankLookup::name);
-    let inserted = sqlx::query(
-        "INSERT INTO bank_evidence (attempt_key, answer, refusal_code)
-         SELECT attempt_key, $7, $8 FROM payout_attempt
+    let original: Option<String> = sqlx::query_scalar(
+        "SELECT attempt_key FROM payout_attempt
          WHERE payment_id = $1 AND attempt_key = $2 AND merchant_id = $3
            AND account_id = $4 AND amount = $5 AND currency = $6
            AND NOT EXISTS (SELECT 1 FROM bank_transfer WHERE request_id = $2) FOR UPDATE",
@@ -47,13 +46,24 @@ pub(super) async fn observe_in(
     .bind(attempt.account_id)
     .bind(attempt.amount)
     .bind(attempt.currency)
+    .fetch_optional(&mut *db)
+    .await?;
+    if original.is_none() {
+        return Ok(false);
+    }
+    sqlx::query(
+        "INSERT INTO bank_evidence (attempt_key, answer, refusal_code)
+         SELECT $1, $2, $3
+         WHERE NOT EXISTS (
+             SELECT FROM (SELECT answer, refusal_code FROM bank_evidence
+                          WHERE attempt_key = $1 ORDER BY evidence_id DESC LIMIT 1) last
+             WHERE last.answer = $2::text AND last.refusal_code IS NOT DISTINCT FROM $3::text)",
+    )
+    .bind(attempt.attempt_key)
     .bind(answer)
     .bind(refusal_code)
     .execute(&mut *db)
     .await?;
-    if inserted.rows_affected() != 1 {
-        return Ok(false);
-    }
     if answer == "LANDED" {
         sqlx::query(
             "INSERT INTO payout_movement_delivery (attempt_key)
@@ -81,15 +91,20 @@ pub(super) async fn observe_in(
         }
     } else if matches!(answer, "CANCELLED" | "REFUSED" | "REFUSED_BUT_MOVED") {
         hold_movement(db, attempt.attempt_key).await?;
-        if answer == "CANCELLED" {
-            queue_cancellation(db, attempt).await?;
+        if let Some(closing) = PayoutClosing::named(answer) {
+            queue_closing(db, attempt, closing).await?;
         }
     }
-    if matches!(
-        answer,
-        "LANDED" | "REFUSED" | "REFUSED_BUT_MOVED" | "NEVER_RECEIVED" | "STILL_PROCESSING"
-    ) {
-        hold_cancellation(db, attempt.attempt_key).await?;
+    if answer != "NO_ANSWER" {
+        sqlx::query(
+            "UPDATE payout_cancellation_delivery SET state = 'HELD',
+                hold_queued_at = statement_timestamp(), due_at = statement_timestamp()
+             WHERE attempt_key = $1 AND state <> 'HELD' AND outcome <> $2",
+        )
+        .bind(attempt.attempt_key)
+        .bind(answer)
+        .execute(&mut *db)
+        .await?;
     }
     Ok(true)
 }
@@ -129,16 +144,19 @@ pub(super) async fn hold_cancellation(
     Ok(())
 }
 
-async fn queue_cancellation(
+async fn queue_closing(
     db: &mut sqlx::PgConnection,
     attempt: &Attempt<'_>,
+    closing: PayoutClosing,
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
         "INSERT INTO payout_cancellation_delivery
              (attempt_key, payment_id, merchant_id, account_id, amount, currency,
-              control_incarnation, control_revision, obligation_revision, transaction_number)
+              control_incarnation, control_revision, obligation_revision, transaction_number,
+              outcome)
          SELECT a.attempt_key, a.payment_id, a.merchant_id, a.account_id, a.amount, a.currency,
-                a.control_incarnation, a.control_revision, a.obligation_revision, r.transaction_number
+                a.control_incarnation, a.control_revision, a.obligation_revision, r.transaction_number,
+                $2
          FROM payout_attempt a JOIN pretend_bank_received_transfer r ON r.request_id = a.attempt_key
          WHERE a.attempt_key = $1 AND r.transaction_number > 0
            AND a.control_incarnation IS NOT NULL AND a.control_revision IS NOT NULL
@@ -147,6 +165,7 @@ async fn queue_cancellation(
          ON CONFLICT (attempt_key) DO NOTHING",
     )
     .bind(attempt.attempt_key)
+    .bind(closing.name())
     .execute(&mut *db)
     .await?;
     Ok(())
@@ -172,14 +191,22 @@ pub async fn prove_cancellation<'a>(
     attempt: &'a Attempt<'a>,
     company_account: &str,
 ) -> Result<Option<Cancellation<'a>>, sqlx::Error> {
-    cancellation_in(database.pool(), attempt, company_account, None).await
+    closing_in(
+        database.pool(),
+        attempt,
+        company_account,
+        None,
+        PayoutClosing::Cancelled,
+    )
+    .await
 }
 
-pub(super) async fn cancellation_in<'a, 'db>(
+pub(super) async fn closing_in<'a, 'db>(
     db: impl sqlx::PgExecutor<'db>,
     attempt: &'a Attempt<'a>,
     company_account: &str,
     fence: Option<Fence>,
+    closing: PayoutClosing,
 ) -> Result<Option<Cancellation<'a>>, sqlx::Error> {
     if company_account.trim().is_empty() || fence.is_some_and(Fence::invalid) {
         return Ok(None);
@@ -196,17 +223,22 @@ pub(super) async fn cancellation_in<'a, 'db>(
            AND r.from_account = $7 AND r.amount = a.amount AND r.transaction_number > 0
            AND ($8::uuid IS NULL OR (a.control_incarnation = $8 AND a.control_revision = $9
                                      AND a.obligation_revision = $10))
-           AND r.bank_decision = 'ACCEPTED' AND r.cancelled AND NOT r.money_moved
-           AND r.answers_cancel AND NOT r.pays_late
-           AND r.refusal_code IS NULL AND r.refusal_message IS NULL
+           AND NOT r.money_moved AND NOT r.pays_late
+           AND (($11 = 'CANCELLED' AND r.bank_decision = 'ACCEPTED' AND r.cancelled
+                 AND r.answers_cancel AND r.refusal_code IS NULL AND r.refusal_message IS NULL)
+             OR ($11 = 'REFUSED' AND r.bank_decision = 'REFUSED' AND NOT r.cancelled
+                 AND r.refusal_code IS NOT NULL))
            AND EXISTS (SELECT 1 FROM bank_evidence
-                       WHERE attempt_key = a.attempt_key AND answer = 'CANCELLED')
+                       WHERE attempt_key = a.attempt_key AND answer = $11)
            AND NOT EXISTS (SELECT 1 FROM bank_evidence WHERE attempt_key = a.attempt_key
-                           AND answer IN ('LANDED', 'REFUSED', 'REFUSED_BUT_MOVED'))
+                           AND answer IN ('LANDED', 'CANCELLED', 'REFUSED', 'REFUSED_BUT_MOVED')
+                           AND answer <> $11)
            AND NOT EXISTS (SELECT FROM bank_evidence e WHERE e.attempt_key = a.attempt_key
                            AND e.answer IN ('NEVER_RECEIVED', 'STILL_PROCESSING')
                            AND EXISTS (SELECT FROM bank_evidence c WHERE c.attempt_key = e.attempt_key
-                                       AND c.answer = 'CANCELLED' AND c.evidence_id < e.evidence_id))
+                                       AND c.answer = $11 AND c.evidence_id < e.evidence_id))
+           AND NOT EXISTS (SELECT FROM payout_cancellation_delivery
+                           WHERE attempt_key = a.attempt_key AND outcome <> $11)
            AND NOT EXISTS (SELECT FROM payout_movement_delivery WHERE attempt_key = a.attempt_key)
            AND NOT EXISTS (SELECT FROM payout_cancellation_delivery
                            WHERE attempt_key = a.attempt_key AND state = 'HELD')
@@ -228,6 +260,7 @@ pub(super) async fn cancellation_in<'a, 'db>(
     .bind(fence.map(|f| f.incarnation))
     .bind(fence.map(|f| f.revision))
     .bind(fence.map(|f| f.obligation_revision))
+    .bind(closing.name())
     .fetch_optional(db)
     .await?;
     Ok(number.map(|transaction_number| Cancellation {
