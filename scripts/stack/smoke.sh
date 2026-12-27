@@ -1228,11 +1228,13 @@ as_staff VIEWER request "the remittances of the member for a viewer" GET "$admin
 lists "requestId=smoke-remit-$run" "toMembershipId=$receiver" || fail "the remittances of the member for a viewer lack the one sent: $(response)"
 as_staff VIEWER request "the payments of the member for a viewer" GET "$admin/api/payment/payment/history/$membership_id?size=200" "$(hex 16)"
 lists "requestId=smoke-pay-$run" "franchiseId=$merchant" || fail "the payments of the member for a viewer lack the payment: $(response)"
-as_staff VIEWER request "the changes of a member for a viewer" GET "$staff_members/$merchant/changes?size=1" "$(hex 16)"
-[ "$(json_field changes.0.field)" = CORP ] && [ "$(json_field changes.0.changedBy)" = STAFF ] && [ -n "$(json_field changes.0.staff)" ] ||
+as_staff VIEWER request "the changes of a member for a viewer" GET "$staff_members/$merchant/changes?size=2" "$(hex 16)"
+[ "$(json_field changes.0.field)/$(json_field changes.0.reasonCode)/$(json_field changes.0.changedBy)" = VALID/BANK_ACCOUNT_CONFIRMED/SYSTEM ] ||
+  fail "the changes of a member for a viewer lack the bank account that made it valid: $(response)"
+[ "$(json_field changes.1.field)" = CORP ] && [ "$(json_field changes.1.changedBy)" = STAFF ] && [ -n "$(json_field changes.1.staff)" ] ||
   fail "the changes of a member for a viewer lack the staff member who made it corporate: $(response)"
-as_member "$merchant" request "the own changes of a member" GET "$web/api/membership/memberships/$merchant/changes?size=1" "$(hex 16)"
-[ "$(json_field changes.0.changedBy)" = STAFF ] && [ -z "$(json_field changes.0.staff)" ] ||
+as_member "$merchant" request "the own changes of a member" GET "$web/api/membership/memberships/$merchant/changes?size=2" "$(hex 16)"
+[ "$(json_field changes.1.changedBy)" = STAFF ] && [ -z "$(json_field changes.1.staff)" ] ||
   fail "the own changes of a member name the staff member or lack the change: $(response)"
 as_staff VIEWER request "the changes of the bank account of the member for a viewer" GET "$admin/api/banking/banking/account/$membership_id/changes" "$(hex 16)"
 [ "$(json_field changes.0.accountAfter.bankAccountNumber)" = "****${run: -4}" ] || fail "the changes of the bank account of the member answered $(response)"
