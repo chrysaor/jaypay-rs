@@ -26,9 +26,11 @@ flowchart LR
 | 毎日 | `images.yml` が `main` または最新リリースの使う外部のイメージと、最新リリースのイメージをスキャンし、開いているアラートの要約がチャンネルへ届く | リリース後に公開された脆弱性 |
 
 - **ブランチ**: 長く続くブランチは `main` 一つで、すべての変更は pull request で入ります。リリースブランチは `main` から切り出し、バックポートだけを受け取り、マージして戻すことはありません。タグは所有者の確認を待ちます。手順は [Release Flow](../../runbooks/release-flow.md) にあります。
-- **デプロイ**: Argo CD が環境リポジトリを読んで自動で同期し、消えたものは削除し、ずれたものは戻します。デプロイは環境リポジトリの pull request 一つで、チャートのバージョンと workload ごとの digest を固定します。`make deploy-dev` が候補からその内容を書き、`make promote-prod` はそのバージョンが正式に公開された後に、`dev` が動かしているものをコピーします。
+- **デプロイ**: Argo CD が環境リポジトリを読んで自動で同期し、消えたものは削除し、ずれたものは戻します。デプロイは環境リポジトリの pull request 一つで、チャートのバージョンと workload ごとの digest を固定します。`make deploy-dev` が候補からその内容を書き、`make promote-prod` はそのバージョンが正式に公開された後に、`dev` が動かしているものをコピーします。Dev のコマンドは変更を書き込む前に、レンダリングしたマニフェストでサービス ID の互換性を確認します。[デプロイ、昇格、ロールバック](../../../deploy/README.md#deploy-promote-and-roll-back)を参照してください。
 - **リリースを戻す**: その pull request を revert します。スキーマは戻しません。前のリリースが新しいスキーマで動かなければならない理由です。
 - **環境**: 各クラスターは `platform` と一つのワークロード環境を実行します。[kind](../../../deploy/README.md#local-cluster) は作業ツリーの `local` または環境リポジトリの `dev` を選びます。[外部クラスター](../../../deploy/README.md#a-cluster-that-exists)では `K8S_ENVIRONMENT` に `dev` または `prod` を指定します。
+
+ローカル OCI 検証ではサービスチャートのパッケージと作業ツリーのレンダリングを比較し、固定したソースで Argo CD のマニフェスト生成を試します。[デプロイの案内](../../../deploy/README.md#local-oci-chart-rehearsal)。
 
 [Dev のインベントリ演習](../../runbooks/runtime-image-inventory.md)では模擬コンテナをリポジトリ、プラットフォーム、子マニフェストのダイジェストごとにまとめます。クラスターに収集機能は追加しません。
 

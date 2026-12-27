@@ -6,6 +6,9 @@ What each release adds and changes, newest first. Every PR into `main` that chan
 
 ### Added
 
+- `make verify-oci` compares local service chart packages with the working tree and checks Argo CD manifest generation with pinned fixture sources ([#194](https://github.com/chrysaor/jaypay-rs/issues/194))
+- `make deploy-dev` refuses a candidate whose service identity requirements the rendered Dev manifests cannot satisfy, before writing the environment changes or the pull request body. See [Deploy, promote and roll back](deploy/README.md#deploy-promote-and-roll-back) ([#1080](https://github.com/chrysaor/jaypay-rs/issues/1080))
+
 - `make compose-identity-config` prepares an opt-in local Compose overlay and public audience plan for rehearsing proven service identity. Run `make compose-identity-smoke` and `make compose-identity-traffic` to check the isolated stack. See the [runbook](docs/runbooks/compose-identity.md) ([#1076](https://github.com/chrysaor/jaypay-rs/issues/1076))
 
 - The Scheduled jobs page of the admin console shows of each job the pass that ended last, with who started it, how it ended and how long it took, and calls a job overdue when no pass started ten minutes into its slot. The routes of a job answer both as `lastRun` and `overdueSlotAt`, with `OVERDUE` in `states`. Nothing alerts on it ([#1038](https://github.com/chrysaor/jaypay-rs/issues/1038))

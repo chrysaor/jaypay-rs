@@ -1,0 +1,44 @@
+syntax = "proto3";
+package repository;
+
+service RepoServerService {
+  rpc GenerateManifest(ManifestRequest) returns (ManifestResponse);
+}
+
+message ManifestRequest {
+  Repository repo = 1;
+  string revision = 2;
+  bool noCache = 3;
+  string appName = 5;
+  string namespace = 8;
+  ApplicationSource applicationSource = 10;
+  bool hasMultipleSources = 22;
+  map<string, RefTarget> refSources = 23;
+}
+
+message Repository {
+  string repo = 1;
+  string type = 11;
+  bool insecureOCIForceHttp = 26;
+}
+
+message RefTarget {
+  Repository repo = 1;
+  string targetRevision = 2;
+}
+
+message ApplicationSource {
+  string repoURL = 1;
+  string path = 2;
+  string targetRevision = 4;
+  Helm helm = 7;
+}
+
+message Helm {
+  repeated string valueFiles = 1;
+  string releaseName = 3;
+}
+
+message ManifestResponse {
+  repeated string manifests = 1;
+}

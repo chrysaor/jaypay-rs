@@ -26,9 +26,11 @@ Current.
 | Every day | `images.yml` scans the images of others that `main` or the newest release runs, and those of the newest release, and a digest of the open alerts goes to a channel | A vulnerability published after a release |
 
 - **Branches**: `main` is the one long-lived branch and takes every change through a pull request. A release branch is cut from it, takes only backports and is not merged back. A tag waits for the word of the owner. [Release Flow](../runbooks/release-flow.md) has the steps.
-- **Deployment**: Argo CD reads the environment repository and syncs by itself, prunes and heals. A deployment is a pull request there that pins the chart version and the digest of every workload. `make deploy-dev` writes it from a candidate, and `make promote-prod` copies what `dev` runs once that version is released.
+- **Deployment**: Argo CD reads the environment repository and syncs by itself, prunes and heals. A deployment is a pull request there that pins the chart version and the digest of every workload. `make deploy-dev` writes it from a candidate, and `make promote-prod` copies what `dev` runs once that version is released. The Dev command checks service identity compatibility against the rendered manifests before writing the change. See [Deploy, promote and roll back](../../deploy/README.md#deploy-promote-and-roll-back).
 - **Taking a release back**: a revert of that pull request. The schema is never reverted, which is why the previous release must run on it.
 - **Environments**: Each cluster runs `platform` and one workload environment. [Kind](../../deploy/README.md#local-cluster) selects working-tree `local` or repository-backed `dev`. An [external cluster](../../deploy/README.md#a-cluster-that-exists) requires `K8S_ENVIRONMENT=dev` or `prod`.
+
+The local OCI rehearsal compares packaged service charts with the working tree and exercises pinned sources in Argo CD manifest generation. [Deployment guide](../../deploy/README.md#local-oci-chart-rehearsal).
 
 The [Dev inventory rehearsal](../runbooks/runtime-image-inventory.md) groups synthetic running containers by repository, platform and child digest. No cluster collector is installed.
 

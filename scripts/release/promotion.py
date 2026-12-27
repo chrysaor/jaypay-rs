@@ -6,10 +6,12 @@ import pathlib
 import re
 import subprocess
 import sys
+import tarfile
 import urllib.error
 import urllib.parse
 import urllib.request
 
+import dev_identity
 import release_candidate
 import release_manifest
 
@@ -202,12 +204,19 @@ def charts_of(env_dir):
     return sorted(path.name for path in env_dir.iterdir() if path.is_dir())
 
 
-def write_version(env_dir, revision, version, tag, digests):
+def write_version(env_dir, revision, version, tag, digests, dev_candidate=None):
     changes = {env_dir / "charts.yaml": charts_text(env_dir / "charts.yaml", revision, version),
                env_dir / f"{ADMISSION_POLICY}.yaml": refusal_text(env_dir / f"{ADMISSION_POLICY}.yaml")}
     for chart in CHARTS:
         path = env_dir / f"{chart}.yaml"
         changes[path] = image_text(path, tag, {name: digests[name] for name in workloads(env_dir, chart)})
+    if dev_candidate:
+        try:
+            dev_identity.check(env_dir, dev_candidate, revision, changes[env_dir / "service.yaml"])
+        except dev_identity.Incompatible as error:
+            raise PromotionError(str(error)) from None
+        except (OSError, ValueError, KeyError, TypeError, tarfile.TarError, subprocess.SubprocessError):
+            raise PromotionError("could not verify Dev service identities and chart inputs") from None
     for path, text in changes.items():
         path.write_text(text)
 
@@ -325,7 +334,8 @@ def deploy(args, registry, github):
     summary = (f"Deploys the release candidate `{args.candidate}` to `{args.env}`: each image by the digest of its image list, "
                f"and the charts of [{revision[:12]}]({github.commit_url(revision)}).")
     text, problems = body(summary, registry, args.candidate, commit, revision, digests, served, charts, env_dir, args.env, github)
-    write_version(env_dir, revision, version, args.candidate, digests)
+    write_version(env_dir, revision, version, args.candidate, digests,
+                  dev_candidate=commit if env_dir.name == "dev" else None)
     return text, problems
 
 
