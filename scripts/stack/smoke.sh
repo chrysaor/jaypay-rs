@@ -4,6 +4,16 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 compose_file="$root/infra/docker/compose.yaml"
 env_file="$root/infra/docker/.env"
+compose=(docker compose -f "$compose_file")
+proven=no
+if [ "${1:-}" = --compose-identity ]; then
+  if [ -n "${!SMOKE_*}" ]; then echo "Remove SMOKE_ overrides for the isolated project" >&2; exit 2; fi
+  proven=yes
+  export no_proxy='*' NO_PROXY='*'
+  env_file="$root/build/compose-identity.env"
+  compose=(docker compose -p jaypay-proven --env-file "$env_file" -f "$compose_file" -f "$root/build/compose-identity.json")
+  python3 "$root/scripts/stack/compose_probe.py" --check
+fi
 web=${SMOKE_WEB_URL:-http://localhost:8090}
 admin=${SMOKE_ADMIN_URL:-http://localhost:8091}
 partner=${SMOKE_PARTNER_URL:-http://localhost:8094}
@@ -53,6 +63,10 @@ remove_smoke_users() {
 keep_logs() {
   local target=${SMOKE_LOGS_DIR:-$root/build/stack-logs/smoke-$(date -u +%Y%m%dT%H%M%SZ)}
   [ "$stack" = compose ] || return 0
+  if [ "$proven" = yes ]; then
+    "${compose[@]}" ps --all >&2 || true
+    return
+  fi
   python3 "$root/scripts/stack/stack-logs.py" "$target" >&2 || echo "smoke: the logs of the services could not be written to $target" >&2
 }
 end_smoke() {
@@ -106,15 +120,21 @@ call() {
       http_status=$(curl "${args[@]}" --config "$work/request-url" 2>"$work/curl-error") || true ;;
     *)
       {
-        printf 'url = "%s"\nrequest = "%s"\n' "$url" "$method"
+        if [ "$proven" = no ]; then
+          printf 'url = "%s"\n' "$url"
+          printf 'header = "X-JayPay-Service: %s"\n' "$service_name"
+        fi
+        printf 'request = "%s"\n' "$method"
         printf 'header = "traceparent: 00-%s-%s-01"\n' "$trace" "$(hex 8)"
-        printf 'header = "X-JayPay-Service: %s"\n' "$service_name"
         [ -z "$body" ] || printf 'header = "Content-Type: %s"\ndata-binary = "%s"\n' "$type" "$(config_string "$body")"
         [ -z "$bearer" ] || printf 'header = "Authorization: Bearer %s"\n' "$bearer"
         [ -z "$forged_member" ] || printf 'header = "X-JayPay-Member-Id: %s"\n' "$forged_member"
       } >"$work/container-config"
-      docker run --rm -i --network "$compose_network" "$curl_image" -sS --path-as-is --max-time 90 -o - -w '\n%{http_code}' \
-        --config - <"$work/container-config" >"$work/container-out" 2>"$work/curl-error" || true
+      if [ "$proven" = yes ]; then
+        python3 "$root/scripts/stack/compose_probe.py" "$url"
+      else
+        docker run --rm -i --network "$compose_network" "$curl_image" -sS --path-as-is --max-time 90 -o - -w '\n%{http_code}' --config -
+      fi <"$work/container-config" >"$work/container-out" 2>"$work/curl-error" || true
       http_status=$(tail -n 1 "$work/container-out")
       sed '$d' "$work/container-out" >"$work/body" ;;
   esac
@@ -251,14 +271,21 @@ sites=("web $web" "admin $admin" "partner $partner" "settlement $settlement" "de
 [ -z "$shop" ] || sites+=("shop $shop")
 
 replace_site_containers() {
-  local site app url old scale=() services=()
+  local site app url old="" current scale=() services=()
   for site in "${sites[@]}"; do
     read -r app url <<<"$site"
+    if [ "$proven" = yes ]; then
+      current=$("${compose[@]}" ps -q "frontend-$app") || fail "could not find frontend-$app"
+      [[ "$current" =~ ^[0-9a-f]+$ ]] || fail "expected one frontend-$app before replacement"
+      old="$old $current"
+    fi
     services+=("frontend-$app")
     scale+=(--scale "frontend-$app=2")
   done
-  old=$(docker compose -f "$compose_file" ps -q "${services[@]}") &&
-    docker compose -f "$compose_file" up --detach --wait --no-recreate "${scale[@]}" "${services[@]}" >"$work/replace" 2>&1 &&
+  if [ "$proven" = no ]; then
+    old=$("${compose[@]}" ps -q "${services[@]}") || fail "could not list the site containers"
+  fi
+  "${compose[@]}" up --detach --wait --no-recreate "${scale[@]}" "${services[@]}" >"$work/replace" 2>&1 &&
     docker stop $old >>"$work/replace" 2>&1 &&
     docker rm $old >>"$work/replace" 2>&1 ||
     fail "could not replace the site containers: $(tail -5 "$work/replace")"
@@ -321,7 +348,7 @@ postgres_number() {
   if [ "$stack" = kubernetes ]; then
     cluster exec postgres-0 -- psql -U jaypay -d "$1" -tAc "$2"
   else
-    docker exec "$(docker compose -f "$compose_file" ps -q postgres)" psql -U jaypay -d "$1" -tAc "$2"
+    docker exec "$("${compose[@]}" ps -q postgres)" psql -U jaypay -d "$1" -tAc "$2"
   fi
 }
 
@@ -329,7 +356,7 @@ sign_in_to_postgres() {
   if [ "$stack" = kubernetes ]; then
     cluster exec postgres-0 -- psql -U "$1" -d "$2" -tAc "SELECT 1" 2>&1
   else
-    docker exec "$(docker compose -f "$compose_file" ps -q postgres)" psql -U "$1" -d "$2" -tAc "SELECT 1" 2>&1
+    docker exec "$("${compose[@]}" ps -q postgres)" psql -U "$1" -d "$2" -tAc "SELECT 1" 2>&1
   fi
 }
 
@@ -382,7 +409,7 @@ postgres_memory_percent() {
   if [ "$stack" = kubernetes ]; then
     cluster exec postgres-0 -- sh -c "$cgroup"
   else
-    docker exec "$(docker compose -f "$compose_file" ps -q postgres)" sh -c "$cgroup"
+    docker exec "$("${compose[@]}" ps -q postgres)" sh -c "$cgroup"
   fi | awk '{ v[NR] = $1 } END { if (NR != 4 || v[2] !~ /^[0-9]+$/) exit 1; printf "%d %d\n", (v[1] - v[3] - v[4]) * 100 / v[2], (v[3] + v[4]) * 100 / v[2] }'
 }
 
@@ -392,7 +419,7 @@ started_at() {
     cluster get pods --selector "app.kubernetes.io/name=$1" \
       --output jsonpath='{.items[0].status.containerStatuses[0].state.running.startedAt}' 2>/dev/null
   else
-    container=$(docker compose -f "$compose_file" ps -q "$1")
+    container=$("${compose[@]}" ps -q "$1")
     [ -z "$container" ] || docker inspect -f '{{.State.StartedAt}}' "$container"
   fi
 }
@@ -455,7 +482,7 @@ for pod in pods:
             print(pod["metadata"]["name"] + "/" + container["name"])
 '
   else
-    docker compose -f "$compose_file" ps --quiet |
+    "${compose[@]}" ps --quiet |
       xargs docker inspect --format '{{.Name}}|{{.Config.User}}|{{.HostConfig.ReadonlyRootfs}}|{{json .HostConfig.CapDrop}}|{{range .Mounts}}{{.Destination}}:{{.RW}},{{end}}' |
       awk -F'|' '{ split($2, id, ":"); logs = "/var/lib/docker/containers:false,"; place = "/var/lib/otelcol:true,"
         if ((id[1] == "" || id[1] == "0" || id[1] == "root") && !($3 "|" $4 == "true|[\"ALL\"]" && ($5 == logs place || $5 == place logs))) print substr($1, 2) }'
@@ -466,7 +493,7 @@ wide_ports() {
   if [ "$stack" = kubernetes ]; then
     every_namespace get services --output jsonpath='{range .items[?(@.spec.type!="ClusterIP")]}{.metadata.name} {.spec.type}{"\n"}{end}'
   else
-    docker compose -f "$compose_file" ps --format '{{.Name}} {{.Ports}}' | tr ',' '\n' |
+    "${compose[@]}" ps --format '{{.Name}} {{.Ports}}' | tr ',' '\n' |
       awk '/->/ && !/127\.0\.0\.1:[0-9-]+->/'
   fi
 }
@@ -1647,7 +1674,7 @@ log "the Vault token of membership-service reads its key and nothing else"
 
 if [ "$stack" != kubernetes ]; then
   log "Vault holds the key again after it restarts"
-  docker restart "$(docker compose -f "$compose_file" ps -q vault)" >/dev/null || fail "could not restart the vault container"
+  docker restart "$("${compose[@]}" ps -q vault)" >/dev/null || fail "could not restart the vault container"
   restored=no
   for _ in $(seq 1 30); do
     [ "$(as_membership_vault GET kv-v1/data/encrypt/data/dbkey)" = 200 ] && restored=yes && break

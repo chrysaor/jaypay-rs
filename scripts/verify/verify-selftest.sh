@@ -838,6 +838,10 @@ dir=$(copy_repo charts-envoy-gateway-tag)
 perl -pi -e 's{(image: docker.io/envoyproxy/ratelimit:a7a61514)\@sha256:[0-9a-f]+}{$1}' "$dir/deploy/envoy-gateway/local/envoy-gateway-config.yaml"
 expect_later charts fail "$dir" "runs docker.io/envoyproxy/ratelimit:a7a61514 by tag, pin it by digest"
 
+dir=$(copy_repo charts-compose-identity)
+perl -pi -e 's/validationType: Strict/validationType: Disabled/' "$dir/deploy/charts/gateway/templates/compose-identity.yaml"
+expect_later charts fail "$dir" "Compose must limit strict Lua validation"
+
 dir=$(copy_repo charts-gateway-limit-query)
 perl -pi -e 's{printf "\(\?:%s\)\(\?:\\\\\?\.\*\)\?"}{printf "%s"}' "$dir/deploy/charts/gateway/templates/customer-site.yaml"
 expect_later charts fail "$dir" "counts POST /api/membership/memberships, but not the same request with a query string"

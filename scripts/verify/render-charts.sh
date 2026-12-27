@@ -133,6 +133,11 @@ for env_dir in "$out"/*/; do
   grep '^{"configMap":' "$converter.json" >"$out/config/$env.json" || true
 done
 
+rm -rf "$converter/rendered"
+mkdir "$converter/rendered"
+render gateway deploy/charts/gateway "$converter/rendered/proven.yaml" -f infra/docker/gateway/values.yaml --set composeIdentity=true
+helm template to-json "$converter" --show-only templates/manifests.yaml | grep '^{' >"$out/config/compose-gateway.json"
+
 mkdir "$converter/gitops"
 for values in deploy/envs/*/gitops.yaml; do
   cp "$values" "$converter/gitops/$(basename "$(dirname "$values")").yaml"

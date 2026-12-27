@@ -2,6 +2,8 @@
 
 Change this file by hand, and only together with the service that changes the endpoint. It lists every HTTP endpoint with its query parameters and the fields of its request and response bodies, as a caller sees them in JSON. The names in braces in a path are path variables.
 
+The [Compose identity rehearsal](runbooks/compose-identity.md) adds two local HTTPS reads. With a discovery bearer token, `GET /.well-known/openid-configuration` returns `issuer` and `jwks_uri`, and `GET /openid/v1/jwks` returns the public signing keys in `keys`. Missing or invalid credentials return 401. The issuer exposes no signing endpoint.
+
 [errors.md](errors.md) has every error code with its status, its meaning and what the caller does. This page names the codes of an endpoint and says only what differs there.
 
 | Type | In JSON |

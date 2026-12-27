@@ -1,0 +1,60 @@
+{{- if and .Values.standalone .Values.composeIdentity }}
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: EnvoyProxy
+metadata:
+  name: {{ .Release.Name }}
+spec:
+  lua:
+    validationType: Strict
+    strictValidation:
+      allowedPaths:
+        - {{ .Values.serviceTokens }}
+{{- $targets := dict }}
+{{- range $kind := list "staffRoutes" "customerRoutes" "settlementRoutes" }}
+{{- range $name, $route := include (printf "gateway.%s" $kind) $ | fromJson }}
+{{- $service := default $route.service $route.moved }}
+{{- $_ := set $targets $name $service }}
+{{- end }}
+{{- end }}
+{{- range $name, $service := include "gateway.merchantRoutes" . | fromJson }}
+{{- $_ := set $targets $name $service }}
+{{- end }}
+{{- range $prefix, $backend := include "gateway.serviceAudiences" . | fromJson }}
+{{- $names := list }}
+{{- range $name, $service := $targets }}
+{{- if eq $service $prefix }}{{ $names = append $names $name }}{{ end }}
+{{- end }}
+{{- if $names }}
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: EnvoyExtensionPolicy
+metadata:
+  name: {{ $.Release.Name }}-token-{{ $prefix }}
+  labels:
+    {{- include "gateway.labels" $ | nindent 4 }}
+spec:
+  targetRefs:
+    {{- range $name := $names }}
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: {{ $name }}
+    {{- end }}
+  lua:
+    - type: Inline
+      inline: |
+        function envoy_on_request(handle)
+          local headers = handle:headers()
+          headers:remove({{ $.Values.serviceTokenHeader | lower | quote }})
+          local file = io.open({{ printf "%s/%s" $.Values.serviceTokens $backend | quote }}, "r")
+          if file == nil then
+            return
+          end
+          local token = string.gsub(file:read("*a") or "", "%s+$", "")
+          file:close()
+          if token ~= "" then
+            headers:replace({{ $.Values.serviceTokenHeader | lower | quote }}, token)
+          end
+        end
+{{- end }}
+{{- end }}
+{{- end }}

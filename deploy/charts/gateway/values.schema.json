@@ -69,6 +69,7 @@
     "gatewayClassName": {
       "$ref": "#/definitions/name"
     },
+    "composeIdentity": {"type": "boolean"},
     "standalone": {
       "type": "boolean"
     },
