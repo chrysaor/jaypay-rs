@@ -6,7 +6,7 @@
 
 ## Status
 
-accepted
+The decision remains accepted. [Decision 0272](../../0272-an-open-reservation-is-granted-again-and-a-key-is-sent-only-while-the-bank-has-no-record-of-it.md) supersedes the sentence "Only the winning call can receive permission once" and the recovery worker, and lets banking-service update the control revision of an attempt.
 
 ## Context
 

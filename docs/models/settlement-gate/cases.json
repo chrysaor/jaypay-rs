@@ -72,10 +72,10 @@
     "expected": "FAIL"
   },
   {
-    "case": "budget_repeat",
+    "case": "budget_charge_on_regrant",
     "module": "Budget",
     "constants": {
-      "Rule": "Recharge",
+      "Rule": "ChargeOnRegrant",
       "Profile": "Limits"
     },
     "invariants": [
@@ -776,13 +776,13 @@
     "expected": "WITNESS"
   },
   {
-    "case": "replayed_grant_after_loss",
+    "case": "dispatch_regrant_unchecked",
     "module": "Dispatch",
     "constants": {
-      "Rule": "ReplayAfterLoss"
+      "Rule": "Unchecked"
     },
     "invariants": [
-      "NoReplayedGrant"
+      "OneSend"
     ],
     "expected": "FAIL"
   },
@@ -798,26 +798,35 @@
     "expected": "FAIL"
   },
   {
-    "case": "dispatch_once",
+    "case": "dispatch_regrant_under_stop",
     "module": "Dispatch",
     "constants": {
-      "Rule": "Once"
+      "Rule": "RegrantUnderStop"
     },
     "invariants": [
-      "OneCommit",
+      "NoGrantUnderStop"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "dispatch_open_reservation",
+    "module": "Dispatch",
+    "constants": {
+      "Rule": "Open"
+    },
+    "invariants": [
       "NoCommitUnderStop",
-      "NoReplayedGrant",
-      "OnlyFirstAnswer",
+      "NoGrantUnderStop",
       "OneSend"
     ],
     "expected": "PASS",
-    "distinct": 51
+    "distinct": 136
   },
   {
     "case": "dispatch_send_possible",
     "module": "Dispatch",
     "constants": {
-      "Rule": "Once"
+      "Rule": "Open"
     },
     "invariants": [
       "NoOrdinarySend"
@@ -825,13 +834,13 @@
     "expected": "WITNESS"
   },
   {
-    "case": "dispatch_inquiry_after_loss",
+    "case": "dispatch_send_after_loss",
     "module": "Dispatch",
     "constants": {
-      "Rule": "Once"
+      "Rule": "Open"
     },
     "invariants": [
-      "NoInquiryAfterLoss"
+      "NoSendAfterLoss"
     ],
     "expected": "WITNESS"
   },
@@ -839,7 +848,7 @@
     "case": "dispatch_late_answer",
     "module": "Dispatch",
     "constants": {
-      "Rule": "Once"
+      "Rule": "Open"
     },
     "invariants": [
       "NoLateSend"
@@ -996,6 +1005,28 @@
     "expected": "FAIL"
   },
   {
+    "case": "verification_without_limits",
+    "module": "Verification",
+    "constants": {
+      "Rule": "DecideWithoutLimits"
+    },
+    "invariants": [
+      "Approvable"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "verification_under_stop",
+    "module": "Verification",
+    "constants": {
+      "Rule": "DecideUnderStop"
+    },
+    "invariants": [
+      "Approvable"
+    ],
+    "expected": "FAIL"
+  },
+  {
     "case": "verification_safe",
     "module": "Verification",
     "constants": {
@@ -1004,10 +1035,11 @@
     "invariants": [
       "Hold",
       "Fresh",
-      "Once"
+      "Once",
+      "Approvable"
     ],
     "expected": "PASS",
-    "distinct": 37
+    "distinct": 61
   },
   {
     "case": "verification_resume",
@@ -1076,6 +1108,17 @@
     "expected": "FAIL"
   },
   {
+    "case": "recovery_no_successor_under_stop",
+    "module": "Recovery",
+    "constants": {
+      "Rule": "NoSuccessorUnderStop"
+    },
+    "invariants": [
+      "Endable"
+    ],
+    "expected": "FAIL"
+  },
+  {
     "case": "recovery_safe",
     "module": "Recovery",
     "constants": {
@@ -1086,10 +1129,11 @@
       "CurrentProof",
       "Atomic",
       "Once",
-      "SingleReplacement"
+      "SingleReplacement",
+      "Endable"
     ],
     "expected": "PASS",
-    "distinct": 16
+    "distinct": 32
   },
   {
     "case": "recovery_resume",
@@ -1099,6 +1143,17 @@
     },
     "invariants": [
       "NoRecovery"
+    ],
+    "expected": "WITNESS"
+  },
+  {
+    "case": "recovery_ends_under_stop",
+    "module": "Recovery",
+    "constants": {
+      "Rule": "Checked"
+    },
+    "invariants": [
+      "NoEndUnderStop"
     ],
     "expected": "WITNESS"
   },
@@ -1129,6 +1184,17 @@
     "module": "FirstGrant",
     "constants": {
       "Rule": "SkipGate"
+    },
+    "invariants": [
+      "Rechecked"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "first_grant_stale_seen",
+    "module": "FirstGrant",
+    "constants": {
+      "Rule": "StaleSeen"
     },
     "invariants": [
       "Rechecked"
@@ -1183,16 +1249,27 @@
       "Exclusive"
     ],
     "expected": "PASS",
-    "distinct": 64
+    "distinct": 650
   },
   {
-    "case": "first_grant_recover",
+    "case": "paid_after_lift",
     "module": "FirstGrant",
     "constants": {
       "Rule": "Checked"
     },
     "invariants": [
-      "NoRecovery"
+      "NoPaymentAfterLift"
+    ],
+    "expected": "WITNESS"
+  },
+  {
+    "case": "paid_after_lost_answer",
+    "module": "FirstGrant",
+    "constants": {
+      "Rule": "Checked"
+    },
+    "invariants": [
+      "NoPaymentAfterLostAnswer"
     ],
     "expected": "WITNESS"
   },
@@ -1424,10 +1501,11 @@
     "invariants": [
       "Fenced",
       "Once",
-      "Charged"
+      "Charged",
+      "Deliverable"
     ],
     "expected": "PASS",
-    "distinct": 7
+    "distinct": 20
   },
   {
     "case": "cancellation_report",
@@ -1474,6 +1552,17 @@
     "expected": "FAIL"
   },
   {
+    "case": "cancellation_attempt_revision",
+    "module": "Cancellation",
+    "constants": {
+      "Rule": "AttemptRevision"
+    },
+    "invariants": [
+      "Deliverable"
+    ],
+    "expected": "FAIL"
+  },
+  {
     "case": "cancellation_progress",
     "module": "Cancellation",
     "constants": {
@@ -1481,6 +1570,17 @@
     },
     "invariants": [
       "NoRelease"
+    ],
+    "expected": "WITNESS"
+  },
+  {
+    "case": "cancellation_refusal",
+    "module": "Cancellation",
+    "constants": {
+      "Rule": "Checked"
+    },
+    "invariants": [
+      "NoReleaseAfterRefusal"
     ],
     "expected": "WITNESS"
   },

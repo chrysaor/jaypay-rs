@@ -57,10 +57,10 @@ Grant(i,r) ==
  /\ replica' = [replica EXCEPT ![i] = r]
  /\ spent' = spent \cup {i} /\ held' = held \cup {i} /\ charges' = charges + 1
  /\ UNCHANGED <<round, resolved, peerRetry>>
-Retry(i,r) ==
- /\ i \in Granted /\ charges <= Cardinality(Ids)
+Regrant(i,r) ==
+ /\ i \in held /\ charges <= Cardinality(Ids)
  /\ peerRetry' = (peerRetry \/ replica[i] # r)
- /\ charges' = IF Rule = "Recharge" /\ replica[i] # r THEN charges + 1 ELSE charges
+ /\ charges' = IF Rule = "ChargeOnRegrant" THEN charges + 1 ELSE charges
  /\ UNCHANGED <<round, grantedAt, replica, spent, held, resolved>>
 Verify ==
  /\ round = 1 /\ round' = 2 /\ spent' = {}
@@ -74,6 +74,6 @@ Timeout(i) ==
  /\ UNCHANGED <<round, grantedAt, replica, spent, resolved, charges, peerRetry>>
 Next ==
  \/ Verify
- \/ \E i \in Ids : Resolve(i) \/ Timeout(i) \/ (\E r \in Replicas : Grant(i,r) \/ Retry(i,r))
+ \/ \E i \in Ids : Resolve(i) \/ Timeout(i) \/ (\E r \in Replicas : Grant(i,r) \/ Regrant(i,r))
 Spec == Init /\ [][Next]_vars
 =============================================================================
