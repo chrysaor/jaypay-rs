@@ -492,9 +492,27 @@ async fn inquiry_rejects_other_terms_and_an_unrelated_receipt() {
 }
 
 #[tokio::test]
-async fn the_company_account_is_refused_before_reserving_a_payout() {
+async fn the_company_account_registered_before_it_was_refused_reserves_no_payout() {
     let banking = registered().await;
-    let account = register(&banking, COMPANY_BANK_ACCOUNT_NUMBER).await;
+    let account = 2;
+    sqlx::query(
+        "INSERT INTO registered_bank_account \
+         (registered_bank_account_id, membership_id, bank_name, bank_account_number, linked_status_is_valid) \
+         VALUES ($1, '1', 'KB bank', $2, true)",
+    )
+    .bind(account)
+    .bind(COMPANY_BANK_ACCOUNT_NUMBER)
+    .execute(banking.database.pool())
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO bank_account_change (membership_id, account_before, account_after, changed_by) \
+         VALUES ('1', 1, $1, 'MEMBER')",
+    )
+    .bind(account)
+    .execute(banking.database.pool())
+    .await
+    .unwrap();
     let simulator = Simulator::start(&banking, None).await;
     let request = preparation(10, account);
     assert_eq!(

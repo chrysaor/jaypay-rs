@@ -5,7 +5,7 @@ use std::sync::Arc;
 use banking_service::{
     adapter::bank::{
         PAYS_LATE_ACCOUNT_SUFFIX, PretendBank, REFUSAL_MESSAGE, REFUSED_BUT_MOVED_ACCOUNT_SUFFIX,
-        refused_as_account_suffix,
+        SUSPENDED_LATER_ACCOUNT_SUFFIX, UNANSWERED_CHECK_ACCOUNT_SUFFIX, refused_as_account_suffix,
     },
     application::{Bank, BankAnswer},
     domain::{BankDecision, BankLookup, BankTransfer, Refusal, RefusalCode},
@@ -229,5 +229,196 @@ async fn the_accounts_that_existed_keep_their_answers() {
             .await
             .map(|lookup| lookup.name()),
         Some("STILL_PROCESSING")
+    );
+}
+
+async fn count(postgres: &Postgres, rows: &'static str) -> i64 {
+    sqlx::query_scalar(rows)
+        .fetch_one(postgres.database().await.pool())
+        .await
+        .unwrap()
+}
+
+async fn checked(stack: &Stack, account: &str) -> (StatusCode, Value) {
+    stack
+        .post(
+            "/banking/info",
+            json!({ "bankName": "KB", "bankAccountNumber": account }),
+        )
+        .await
+}
+
+#[tokio::test]
+async fn the_check_of_an_account_refuses_what_a_transfer_to_it_is_refused_for() {
+    let postgres = Postgres::start().await;
+    let stack = Stack::start(&postgres).await;
+
+    for (code, refused_by_the_check) in [
+        (RefusalCode::NoSuchAccount, true),
+        (RefusalCode::AccountSuspended, true),
+        (RefusalCode::HolderMismatch, true),
+        (RefusalCode::LimitExceeded, false),
+        (RefusalCode::BankError, false),
+        (RefusalCode::Other, false),
+    ] {
+        let account = format!("9{}", refused_as_account_suffix(code));
+
+        let (status, check) = checked(&stack, &account).await;
+        let (_, sent) = stack.transfer(&new_request_id(), &account).await;
+
+        assert_eq!(status, StatusCode::OK, "{code:?} {check}");
+        assert_eq!(check["valid"], !refused_by_the_check, "{code:?}");
+        assert_eq!(
+            check["refusalCode"],
+            if refused_by_the_check {
+                json!(code.name())
+            } else {
+                Value::Null
+            },
+            "{code:?}"
+        );
+        assert_eq!(sent["transferStatus"], "FAILED", "{code:?} {sent}");
+        assert_eq!(sent["refusalCode"], code.name(), "{code:?}");
+    }
+}
+
+#[tokio::test]
+async fn an_account_suspended_after_the_check_passes_the_check_and_refuses_the_transfer() {
+    let postgres = Postgres::start().await;
+    let stack = Stack::start(&postgres).await;
+    let account = format!("9{SUSPENDED_LATER_ACCOUNT_SUFFIX}");
+    let request_id = new_request_id();
+
+    let (status, check) = checked(&stack, &account).await;
+    let (_, sent) = stack.transfer(&request_id, &account).await;
+
+    assert_eq!(status, StatusCode::OK, "{check}");
+    assert_eq!(check["valid"], true, "{check}");
+    assert_eq!(sent["transferStatus"], "FAILED", "{sent}");
+    assert_eq!(sent["refusalCode"], "ACCOUNT_SUSPENDED", "{sent}");
+    assert_eq!(sent["moneyMoved"], false, "{sent}");
+    assert_eq!(stack.inquired(&request_id).await["outcome"], "REFUSED");
+}
+
+#[tokio::test]
+async fn a_check_the_bank_leaves_unanswered_confirms_nothing_about_the_account() {
+    let postgres = Postgres::start().await;
+    let stack = Stack::start(&postgres).await;
+
+    let (status, check) = checked(&stack, &format!("9{UNANSWERED_CHECK_ACCOUNT_SUFFIX}")).await;
+
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{check}");
+    assert_eq!(check["error"], "BANK_ACCOUNT_NOT_CONFIRMED", "{check}");
+    assert_eq!(check.get("valid"), None, "{check}");
+}
+
+#[tokio::test]
+async fn no_transfer_is_made_between_the_company_account_and_itself() {
+    let postgres = Postgres::start().await;
+    let stack = Stack::start(&postgres).await;
+
+    let (charged, charge) = stack
+        .post(
+            "/banking/firmbanking/recharge",
+            json!({
+                "rechargeRequestId": new_request_id(),
+                "fromBankName": COMPANY_BANK_NAME,
+                "fromBankAccountNumber": COMPANY_BANK_ACCOUNT_NUMBER,
+                "moneyAmount": 700,
+            }),
+        )
+        .await;
+    let (sent, transfer) = stack
+        .transfer(&new_request_id(), COMPANY_BANK_ACCOUNT_NUMBER)
+        .await;
+
+    assert_eq!(charged, StatusCode::BAD_REQUEST, "{charge}");
+    assert_eq!(
+        charge,
+        json!({
+            "error": "INVALID_BANK_ACCOUNT",
+            "message": "The sending account cannot be the company account of JayPay.",
+        })
+    );
+    assert_eq!(sent, StatusCode::BAD_REQUEST, "{transfer}");
+    assert_eq!(
+        transfer,
+        json!({
+            "error": "INVALID_BANK_ACCOUNT",
+            "message": "The receiving account cannot be the company account of JayPay.",
+        })
+    );
+    assert_eq!(
+        count(&postgres, "SELECT count(*) FROM bank_transfer").await,
+        0
+    );
+    assert_eq!(
+        count(
+            &postgres,
+            "SELECT count(*) FROM pretend_bank_received_transfer"
+        )
+        .await,
+        0
+    );
+}
+
+#[tokio::test]
+async fn a_transfer_between_the_company_account_and_itself_from_before_keeps_its_answer() {
+    let postgres = Postgres::start().await;
+    let stack = Stack::start(&postgres).await;
+    let recharge = new_request_id();
+    let sent = new_request_id();
+    for (request_id, status) in [
+        (format!("recharge-{recharge}"), "SUCCEEDED"),
+        (sent.clone(), "FAILED"),
+    ] {
+        sqlx::query(
+            "INSERT INTO bank_transfer (request_id, from_bank_name, from_bank_account_number, to_bank_name, \
+             to_bank_account_number, amount, status, requested_at) \
+             VALUES ($1, $2, $3, $2, $3, 700, $4, now())",
+        )
+        .bind(request_id)
+        .bind(COMPANY_BANK_NAME)
+        .bind(COMPANY_BANK_ACCOUNT_NUMBER)
+        .bind(status)
+        .execute(postgres.database().await.pool())
+        .await
+        .unwrap();
+    }
+
+    let (charged, charge) = stack
+        .post(
+            "/banking/firmbanking/recharge",
+            json!({
+                "rechargeRequestId": recharge,
+                "fromBankName": COMPANY_BANK_NAME,
+                "fromBankAccountNumber": COMPANY_BANK_ACCOUNT_NUMBER,
+                "moneyAmount": 700,
+            }),
+        )
+        .await;
+    let (repeated, transfer) = stack
+        .post(
+            "/banking/firmbanking/request",
+            json!({
+                "requestId": sent,
+                "toBankName": COMPANY_BANK_NAME,
+                "toBankAccountNumber": COMPANY_BANK_ACCOUNT_NUMBER,
+                "moneyAmount": 700,
+            }),
+        )
+        .await;
+
+    assert_eq!(charged, StatusCode::OK, "{charge}");
+    assert_eq!(charge["status"], 0, "{charge}");
+    assert_eq!(repeated, StatusCode::OK, "{transfer}");
+    assert_eq!(transfer["transferStatus"], "FAILED", "{transfer}");
+    assert_eq!(
+        count(
+            &postgres,
+            "SELECT count(*) FROM pretend_bank_received_transfer"
+        )
+        .await,
+        0
     );
 }

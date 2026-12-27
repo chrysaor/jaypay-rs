@@ -8,8 +8,9 @@ use time::{Date, OffsetDateTime};
 use crate::{
     application::{Bank, BankAnswer, StatementAnswer, Statements},
     domain::{
-        BANK, BankDecision, BankLookup, BankTransfer, CURRENCY, ExternalBankingInfo, Refusal,
-        RefusalCode, Statement, StatementControls, StatementIssue, StatementLine, statement_digest,
+        AccountCheck, AccountRefusal, BANK, BankDecision, BankLookup, BankTransfer, CURRENCY,
+        Refusal, RefusalCode, Statement, StatementControls, StatementIssue, StatementLine,
+        statement_digest,
     },
 };
 
@@ -18,11 +19,109 @@ pub const PROCESSING_ACCOUNT_SUFFIX: &str = "-processing";
 pub const UNCANCELLABLE_ACCOUNT_SUFFIX: &str = "-uncancellable";
 pub const REFUSED_BUT_MOVED_ACCOUNT_SUFFIX: &str = "-refused-moved";
 pub const PAYS_LATE_ACCOUNT_SUFFIX: &str = "-pays-late";
+pub const SUSPENDED_LATER_ACCOUNT_SUFFIX: &str = "-suspended-later";
+pub const UNANSWERED_CHECK_ACCOUNT_SUFFIX: &str = "-check-unanswered";
 pub const REFUSAL_MESSAGE: &str = "The bank refused the transfer";
 pub const CANCELLED_MESSAGE: &str = "The bank cancelled the transfer before it moved any money";
 
 pub fn refused_as_account_suffix(code: RefusalCode) -> String {
     format!("-refused-{}", code.name().to_lowercase().replace('_', "-"))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pretends {
+    Refuses(RefusalCode),
+    SuspendsLater,
+    RefusesButMoves,
+    PaysLate,
+    Processes,
+    IgnoresACancel,
+    LeavesTheCheckUnanswered,
+    Nothing,
+}
+
+impl Pretends {
+    const NAMED: [(&'static str, Self); 7] = [
+        (REFUSED_BUT_MOVED_ACCOUNT_SUFFIX, Self::RefusesButMoves),
+        (REFUSED_ACCOUNT_SUFFIX, Self::Refuses(RefusalCode::Other)),
+        (SUSPENDED_LATER_ACCOUNT_SUFFIX, Self::SuspendsLater),
+        (PAYS_LATE_ACCOUNT_SUFFIX, Self::PaysLate),
+        (PROCESSING_ACCOUNT_SUFFIX, Self::Processes),
+        (UNCANCELLABLE_ACCOUNT_SUFFIX, Self::IgnoresACancel),
+        (
+            UNANSWERED_CHECK_ACCOUNT_SUFFIX,
+            Self::LeavesTheCheckUnanswered,
+        ),
+    ];
+
+    fn of_the_account(bank_account_number: &str) -> Self {
+        RefusalCode::ALL
+            .into_iter()
+            .find(|code| bank_account_number.ends_with(&refused_as_account_suffix(*code)))
+            .map(Self::Refuses)
+            .or_else(|| {
+                Self::NAMED
+                    .into_iter()
+                    .find(|(suffix, _)| bank_account_number.ends_with(suffix))
+                    .map(|(_, pretends)| pretends)
+            })
+            .unwrap_or(Self::Nothing)
+    }
+
+    fn of_the_transfer(transfer: &BankTransfer) -> Self {
+        [
+            &transfer.from_bank_account_number,
+            &transfer.to_bank_account_number,
+        ]
+        .into_iter()
+        .flatten()
+        .map(|number| Self::of_the_account(number))
+        .min_by_key(|pretends| pretends.rank())
+        .unwrap_or(Self::Nothing)
+    }
+
+    fn rank(self) -> u8 {
+        match self {
+            Self::Refuses(_) => 0,
+            Self::SuspendsLater => 1,
+            Self::RefusesButMoves => 2,
+            Self::PaysLate => 3,
+            Self::Processes => 4,
+            Self::IgnoresACancel => 5,
+            Self::LeavesTheCheckUnanswered | Self::Nothing => 6,
+        }
+    }
+
+    fn checked(self) -> AccountCheck {
+        match self {
+            Self::Refuses(code) => AccountRefusal::of_a_transfer(code)
+                .map_or(AccountCheck::Confirmed, AccountCheck::Refused),
+            Self::LeavesTheCheckUnanswered => AccountCheck::NoAnswer,
+            Self::SuspendsLater
+            | Self::RefusesButMoves
+            | Self::PaysLate
+            | Self::Processes
+            | Self::IgnoresACancel
+            | Self::Nothing => AccountCheck::Confirmed,
+        }
+    }
+
+    fn sent(self) -> BankAnswer {
+        let refused = |code| {
+            BankAnswer::Refused(Refusal {
+                code,
+                message: REFUSAL_MESSAGE.to_owned(),
+            })
+        };
+        match self {
+            Self::Refuses(code) => refused(code),
+            Self::SuspendsLater => refused(RefusalCode::AccountSuspended),
+            Self::RefusesButMoves | Self::PaysLate | Self::Processes | Self::IgnoresACancel => {
+                BankAnswer::NoAnswer
+            }
+            Self::LeavesTheCheckUnanswered | Self::Nothing => BankAnswer::Accepted,
+        }
+    }
 }
 
 const ACCEPTED: &str = "ACCEPTED";
@@ -166,30 +265,15 @@ impl PretendBank {
         .await
     }
 
-    fn ends_in(transfer: &BankTransfer, suffix: &str) -> bool {
-        [
-            &transfer.from_bank_account_number,
-            &transfer.to_bank_account_number,
-        ]
-        .into_iter()
-        .flatten()
-        .any(|number| number.ends_with(suffix))
-    }
-
-    fn refusal_named(transfer: &BankTransfer) -> Option<RefusalCode> {
-        RefusalCode::ALL
-            .into_iter()
-            .find(|code| Self::ends_in(transfer, &refused_as_account_suffix(*code)))
-    }
-
     fn received_for(transfer: &BankTransfer) -> Received {
-        let pays_late = Self::ends_in(transfer, PAYS_LATE_ACCOUNT_SUFFIX);
+        let pretends = Pretends::of_the_transfer(transfer);
+        let pays_late = pretends == Pretends::PaysLate;
         let mut received = Received::of(
-            &Self::decides(transfer),
-            !Self::ends_in(transfer, UNCANCELLABLE_ACCOUNT_SUFFIX) && !pays_late,
+            &pretends.sent(),
+            pretends != Pretends::IgnoresACancel && !pays_late,
         );
         received.pays_late = pays_late;
-        if Self::ends_in(transfer, REFUSED_BUT_MOVED_ACCOUNT_SUFFIX) {
+        if pretends == Pretends::RefusesButMoves {
             received.bank_decision = REFUSED.to_owned();
             received.money_moved = true;
             received.refusal_code = Some(RefusalCode::Other.name().to_owned());
@@ -235,41 +319,17 @@ impl PretendBank {
     }
 
     pub fn decides(transfer: &BankTransfer) -> BankAnswer {
-        if let Some(code) = Self::refusal_named(transfer) {
-            BankAnswer::Refused(Refusal {
-                code,
-                message: REFUSAL_MESSAGE.to_owned(),
-            })
-        } else if Self::ends_in(transfer, REFUSED_BUT_MOVED_ACCOUNT_SUFFIX)
-            || Self::ends_in(transfer, PAYS_LATE_ACCOUNT_SUFFIX)
-        {
-            BankAnswer::NoAnswer
-        } else if Self::ends_in(transfer, REFUSED_ACCOUNT_SUFFIX) {
-            BankAnswer::Refused(Refusal {
-                code: RefusalCode::Other,
-                message: REFUSAL_MESSAGE.to_owned(),
-            })
-        } else if Self::ends_in(transfer, PROCESSING_ACCOUNT_SUFFIX)
-            || Self::ends_in(transfer, UNCANCELLABLE_ACCOUNT_SUFFIX)
-        {
-            BankAnswer::NoAnswer
-        } else {
-            BankAnswer::Accepted
-        }
+        Pretends::of_the_transfer(transfer).sent()
+    }
+
+    pub fn checks(bank_account_number: &str) -> AccountCheck {
+        Pretends::of_the_account(bank_account_number).checked()
     }
 }
 
 impl Bank for PretendBank {
-    fn account_info(
-        &self,
-        bank_name: Option<String>,
-        bank_account_number: Option<String>,
-    ) -> ExternalBankingInfo {
-        ExternalBankingInfo {
-            bank_name,
-            bank_account_number,
-            valid: true,
-        }
+    fn check_account(&self, _bank_name: &str, bank_account_number: &str) -> AccountCheck {
+        Self::checks(bank_account_number)
     }
 
     async fn send(&self, transfer: &BankTransfer) -> BankAnswer {

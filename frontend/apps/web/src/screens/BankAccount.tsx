@@ -49,7 +49,6 @@ export function BankAccount() {
                 membershipId,
                 bankName: form.text('bankName'),
                 bankAccountNumber: form.text('bankAccountNumber'),
-                valid: true,
               })
             }}
           >

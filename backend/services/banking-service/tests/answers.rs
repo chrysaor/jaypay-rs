@@ -130,24 +130,12 @@ async fn answers_every_read_and_every_refused_request_as_written() {
     let sent = transfer_body("answers-1", "222", "5000");
     let refused = transfer_body("answers-2", "x-refused", "5000");
     let mut asks = vec![
-        post(
-            "/banking/account/register",
-            registration("1", "100-1", true),
-        ),
-        post(
-            "/banking/account/register",
-            registration("2", "100-2", true),
-        ),
+        post("/banking/account/register", registration("1", "100-1")),
+        post("/banking/account/register", registration("2", "100-2")),
         post("/banking/firmbanking/request", sent.clone()),
         post("/banking/firmbanking/request", refused.clone()),
-        post(
-            "/banking/account/register",
-            registration("1", "100-3", false),
-        ),
-        post(
-            "/banking/account/register",
-            registration("2", "100-4", true),
-        ),
+        post("/banking/account/register", registration("1", "100-3")),
+        post("/banking/account/register", registration("2", "100-4")),
     ];
     for path in [
         "/banking/account/1",
@@ -193,8 +181,8 @@ async fn answers_every_read_and_every_refused_request_as_written() {
         asks.push(post("/banking/info", body));
     }
     for body in [
-        registration("1", "100-5", true),
-        registration("2", "100-5", true),
+        registration("1", "100-5"),
+        registration("2", "100-5"),
         r#"{"bankName":"KB"}"#.to_owned(),
     ] {
         asks.push(Ask {
@@ -210,7 +198,7 @@ async fn answers_every_read_and_every_refused_request_as_written() {
     }
     asks.push(post(
         "/banking/account/register",
-        registration("12", "100-12", true),
+        registration("12", "100-12"),
     ));
     asks.push(get("/banking/account/1", &[]));
     asks.push(get("/banking/account/12", &[]));
@@ -281,17 +269,22 @@ fn unreadable_bodies() -> [&'static str; 6] {
 
 fn registration_bodies() -> Vec<String> {
     [
-        registration("1", "100-6", true),
-        registration("3", "100-6", true),
-        registration("404", "100-6", true),
-        registration("5", "100-6", true),
-        registration("7", "100-6", true),
+        registration("1", "100-6"),
+        registration("3", "100-6"),
+        registration("404", "100-6"),
+        registration("5", "100-6"),
+        registration("7", "100-6"),
         r#"{"membershipId":"12","bankName":"KB","bankAccountNumber":"1","valid":true,"unknown":[1]}"#.to_owned(),
         r#"{"membershipId":"1","bankName":"KB","bankAccountNumber":"1","isValid":true}"#.to_owned(),
         r#"{"membershipId":"1","bankName":"KB","bankAccountNumber":"1","valid":"maybe"}"#.to_owned(),
         r#"{"membershipId":"1","bankName":{"x":1}}"#.to_owned(),
         r#"{"bankName":"KB","bankAccountNumber":"1"}"#.to_owned(),
         "{}".to_owned(),
+        registration("1", "100-7-refused-no-such-account"),
+        registration("1", "100-7-refused-account-suspended"),
+        registration("1", "100-7-refused-holder-mismatch"),
+        registration("1", "100-7-check-unanswered"),
+        registration("1", "123-333-9999"),
     ]
     .to_vec()
 }

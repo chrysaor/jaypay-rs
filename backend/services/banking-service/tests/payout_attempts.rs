@@ -34,10 +34,7 @@ async fn payout_attempt_requires_a_registered_destination() {
 async fn register(banking: &Banking, number: &str) -> i64 {
     banking.members.answer("1", Reply::member(true));
     let (status, body) = banking
-        .post_json(
-            "/banking/account/register",
-            &registration("1", number, true),
-        )
+        .post_json("/banking/account/register", &registration("1", number))
         .await;
     assert_eq!(status, reqwest::StatusCode::OK);
     body["registeredBankAccountId"]
@@ -184,10 +181,7 @@ async fn payout_attempt_competing_keys_or_payments_record_only_one_identity() {
     let peer = banking.postgres.database().await;
     banking.members.answer("2", Reply::member(true));
     let (status, body) = banking
-        .post_json(
-            "/banking/account/register",
-            &registration("2", "200-1", true),
-        )
+        .post_json("/banking/account/register", &registration("2", "200-1"))
         .await;
     assert_eq!(status, reqwest::StatusCode::OK);
     let second_account = body["registeredBankAccountId"]

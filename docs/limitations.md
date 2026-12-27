@@ -58,7 +58,7 @@ JayPay is not safe to run with real money or real users: the bank is a fake insi
 
 ### banking-service
 
-- The fake bank accepts every account and every transfer to an account number that ends in neither `-refused` nor `-processing`. It shares the database of banking-service, so a transfer the database lost is one the fake bank never received.
+- The fake bank knows an account only by the ending of its number, see [the endings](flow-states.md#bank-transfer): it confirms every account and accepts every transfer whose number has none of them. It is not told the name of the member, so that someone else holds an account is an answer only an ending gives. It shares the database of banking-service, so a transfer the database lost is one the fake bank never received.
 - A transfer left `PENDING` stays that way until the same request is sent again or an inquiry settles it. Nothing retries it or asks about it in the background.
 - A send that is refused is stored as not moved, because only an inquiry tells whether the money moved. No list and no action of the admin console shows a `REFUSED_BUT_MOVED` transfer yet, only the alert.
 - A transfer whose request stopped while it held the lease cannot be asked again for up to 60 seconds, the price of a lease that outlasts the 30 seconds the bank gets. Until then the same request answers `TRANSFER_NOT_CONFIRMED`, a charge `2` and a rollback `UNCONFIRMED`, after waiting up to 5 seconds.
