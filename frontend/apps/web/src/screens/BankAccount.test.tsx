@@ -42,8 +42,24 @@ describe('bank account', () => {
       membershipId: '1',
       bankName: 'Kookmin Bank',
       bankAccountNumber: '123-456',
-      valid: true,
     })
+  })
+
+  test('a link the bank refuses shows why', async () => {
+    const refused = {
+      error: 'BANK_ACCOUNT_HOLDER_MISMATCH',
+      message: 'The bank says that someone else holds this account, so nothing was registered.',
+    }
+    fakeRoutes({ ...signedInRoutes, [accountRoute]: { status: 404 }, [registerRoute]: { status: 400, body: refused } })
+    const user = renderApp('/account', { signedIn: true })
+
+    const form = await region('Link a bank account')
+    await user.type(form.getByLabelText('Bank name'), 'Kookmin Bank')
+    await user.type(form.getByLabelText('Account number'), '123-456')
+    await user.click(form.getByRole('button', { name: 'Link account' }))
+
+    expect(await form.findByRole('alert')).toHaveTextContent(refused.message)
+    expect(screen.queryByRole('region', { name: 'Linked account' })).not.toBeInTheDocument()
   })
 
   test('a rejected link shows the server error', async () => {

@@ -23,7 +23,6 @@ pub(super) async fn register(bank: &Database, merchant: &str) -> i64 {
             membership_id: Some(merchant.to_owned()),
             bank_name: Some("KB bank".to_owned()),
             bank_account_number: Some(new_member()),
-            valid: true,
         },
         &ChangedBy::Member,
     )

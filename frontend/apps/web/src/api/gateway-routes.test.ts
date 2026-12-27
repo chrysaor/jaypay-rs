@@ -25,7 +25,7 @@ const screenCalls: Record<string, () => Promise<unknown>> = {
   findPayments: () => payment.findPayments('1', null),
   findRemittances: () => remittance.findRemittances('1', null),
   findBankAccount: () => banking.findBankAccount('12'),
-  registerBankAccount: () => banking.registerBankAccount({ membershipId: '1', bankName: 'Jay Bank', bankAccountNumber: '1', valid: true }),
+  registerBankAccount: () => banking.registerBankAccount({ membershipId: '1', bankName: 'Jay Bank', bankAccountNumber: '1' }),
   findBalance: () => money.findBalance('1'),
   requestTopUp: () => money.requestTopUp({ requestId: 'r', targetMembershipId: '1', amount: 1 }),
   requestRemittance: () =>

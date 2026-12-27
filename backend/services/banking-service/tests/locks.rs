@@ -12,7 +12,7 @@ const ANSWERS_WITHIN: Duration = Duration::from_secs(5);
 async fn a_registration_that_waits_too_long_for_the_lock_of_a_member_is_told_to_try_again() {
     let service = Banking::start().await;
     service.members.answer("12", Reply::member(true));
-    let body = registration("12", "100-6", true);
+    let body = registration("12", "100-6");
     let mut held = service.database.begin().await.unwrap();
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 292))")
         .bind("12")

@@ -60,7 +60,7 @@ fn register(banking: &Banking, body: Value) -> RequestBuilder {
 }
 
 fn account(member: &str, number: &str) -> Value {
-    serde_json::from_str(&registration(member, number, true)).unwrap()
+    serde_json::from_str(&registration(member, number)).unwrap()
 }
 
 fn with_reason(member: &str, number: &str) -> Value {
@@ -216,10 +216,7 @@ async fn a_registration_whose_row_cannot_be_written_registers_nothing() {
     .unwrap();
 
     let (checked, _) = banking
-        .post_json(
-            "/banking/account/register",
-            &registration("1", "100-1", true),
-        )
+        .post_json("/banking/account/register", &registration("1", "100-1"))
         .await;
 
     assert_eq!(checked, StatusCode::INTERNAL_SERVER_ERROR);
@@ -235,10 +232,7 @@ async fn a_row_of_the_account_history_is_neither_changed_nor_deleted() {
     let banking = Banking::start().await;
     banking.members.answer("1", Reply::member(true));
     banking
-        .post_json(
-            "/banking/account/register",
-            &registration("1", "100-1", true),
-        )
+        .post_json("/banking/account/register", &registration("1", "100-1"))
         .await;
     let pool = banking.database.pool();
 
@@ -260,10 +254,7 @@ async fn staff_and_the_member_read_the_account_history_newest_first_and_only_sta
     let banking = Banking::start().await;
     banking.members.answer("1", Reply::member(true));
     banking
-        .post_json(
-            "/banking/account/register",
-            &registration("1", "100-1", true),
-        )
+        .post_json("/banking/account/register", &registration("1", "100-1"))
         .await;
     let (status, _) = banking
         .send(register(&banking, with_reason("1", "100-2")).header("x-jaypay-staff", STAFF))
@@ -348,10 +339,7 @@ async fn the_account_history_shows_only_the_last_four_characters_of_an_account_n
     banking.members.answer("1", Reply::member(true));
     for number in ["1002-12345678", "123"] {
         let (status, _) = banking
-            .post_json(
-                "/banking/account/register",
-                &registration("1", number, true),
-            )
+            .post_json("/banking/account/register", &registration("1", number))
             .await;
         assert_eq!(status, StatusCode::OK);
     }
@@ -473,7 +461,7 @@ async fn every_route_that_changes_a_bank_account_writes_a_row_of_its_history() {
         } else {
             request
                 .header("content-type", "application/json")
-                .body(registration("1", "100-1", true))
+                .body(registration("1", "100-1"))
         };
         let (status, body) = match *method {
             "POST" => banking.send(request).await,
@@ -515,10 +503,7 @@ async fn only_a_change_by_a_service_says_how_its_name_was_known() {
     let banking = Banking::start().await;
     banking.members.answer("1", Reply::member(true));
     banking
-        .post_json(
-            "/banking/account/register",
-            &registration("1", "100-1", true),
-        )
+        .post_json("/banking/account/register", &registration("1", "100-1"))
         .await;
     let insert = |by: &'static str, service: Option<&'static str>, proof: &'static str| {
         sqlx::query(
