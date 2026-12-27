@@ -12,10 +12,10 @@ export function SignUp() {
       {signUp.data ? (
         <div className="stack">
           <p className="notice notice-success" role="status">
-            Your account is ready. Your membership ID is <strong>{signUp.data.membershipId}</strong>. Sign in with{' '}
-            {signUp.data.email} and your password.
+            Your account is created. Your membership ID is <strong>{signUp.data.membershipId}</strong>. Sign in with{' '}
+            {signUp.data.email} and your password, then link a bank account. You can add, send, receive and pay money once it is linked.
           </p>
-          <SignInButton returnTo="/" />
+          <SignInButton returnTo="/account" />
         </div>
       ) : (
         <form

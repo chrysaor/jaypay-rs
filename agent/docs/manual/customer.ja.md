@@ -4,7 +4,7 @@
 
 よくある質問　新規登録はどこからできますか？
 
-**Sign in to JayPay** で **Create an account** を選び、氏名、メールアドレス、パスワード、住所を入力して **Create account** を押します。パスワードは英大文字、英小文字、数字、記号を含む12文字以上です。登録後に表示される会員IDを控え、登録したメールアドレスとパスワードでサインインしてください。「An account with this email address already exists.」と表示された場合は、登録済みのアカウントでサインインしてください。 [画面の根拠](../../../frontend/apps/web/src/screens/SignUp.tsx) · [追加の根拠](../../../frontend/apps/web/src/screens/SignUp.test.tsx)
+**Sign in to JayPay** で **Create an account** を選び、氏名、メールアドレス、パスワード、住所を入力して **Create account** を押します。パスワードは英大文字、英小文字、数字、記号を含む12文字以上です。登録後に表示される会員IDを控え、登録したメールアドレスとパスワードでサインインしてください。最初のサインインでは **Bank account** が開きます。ここで銀行口座を登録してください。新しいアカウントは、口座を登録するまでチャージ、送金、受け取り、支払いができません。「An account with this email address already exists.」と表示された場合は、登録済みのアカウントでサインインしてください。 [画面の根拠](../../../frontend/apps/web/src/screens/SignUp.tsx) · [追加の根拠](../../../frontend/apps/web/src/screens/SignUp.test.tsx)
 
 ## customer-sign-in | サインインするには？エラーが出た場合は？
 
@@ -16,7 +16,7 @@ JayPay の画面で **Sign in** を選び、遷移先でサインインします
 
 よくある質問　チャージには銀行口座が必要ですか？
 
-**Bank account** を開きます。**Link a bank account** で **Bank name** と **Account number** を入力し、**Link account** を選びます。チャージの前に、**Linked account** に銀行名と **Linked** が表示されていることを確かめてください。口座番号はサインイン済みの画面で扱ってください。 [画面の根拠](../../../frontend/apps/web/src/screens/BankAccount.tsx)
+**Bank account** を開きます。**Link a bank account** で **Bank name** と **Account number** を入力し、**Link account** を選びます。チャージの前に、**Linked account** に銀行名と **Linked** が表示されていることを確かめてください。口座を登録するまでは、すべての画面に「Link a bank account to start. You can add, send, receive and pay money once it is linked.」と表示され、チャージ、送金、受け取り、支払いは受け付けられません。口座を登録すると、この案内は消えます。口座番号はサインイン済みの画面で扱ってください。 [画面の根拠](../../../frontend/apps/web/src/screens/BankAccount.tsx)
 
 ## customer-top-up | ウォレットにチャージするには？
 
@@ -46,7 +46,7 @@ JayPay の画面で **Sign in** を選び、遷移先でサインインします
 
 よくある質問　銀行口座に送金できますか？
 
-**Send** を開き、会員宛てなら **JayPay member** を選んで会員IDを入力し、表示された名前を確認します。「This is your own ID. Send money to another member.」と表示されたら、送り先の会員IDを入力してください。銀行口座宛てなら **Bank account** を選んで銀行名と口座番号を入力します。送り先と金額を確認し、**Send money** を選びます。 [画面の根拠](../../../frontend/apps/web/src/screens/Send.tsx)
+**Send** を開き、会員宛てなら **JayPay member** を選んで会員IDを入力し、表示された名前を確認します。「This is your own ID. Send money to another member.」と表示されたら、送り先の会員IDを入力してください。「can receive money. A member receives money once it has linked a bank account.」で終わる文は、会員IDが違うか、送り先がまだ銀行口座を登録していないことを表します。IDを確認するか、送り先に口座の登録を依頼してください。「Link a bank account first. You can send money once it is linked.」と表示されたら、**Bank account** で自分の口座を登録してから送り直します。銀行口座宛てなら **Bank account** を選んで銀行名と口座番号を入力します。送り先と金額を確認し、**Send money** を選びます。 [画面の根拠](../../../frontend/apps/web/src/screens/Send.tsx)
 
 ## customer-transfer-status | 送金の完了やウォレットへの返金はどう確認できますか？
 
@@ -58,13 +58,13 @@ JayPay の画面で **Sign in** を選び、遷移先でサインインします
 
 よくある質問　お店で支払うには？
 
-**Pay** を開き、**Find a merchant** に加盟店名を入力して **Merchant** で選びます。同じ名前の加盟店があれば一覧のIDを確認します。金額を入力して **Pay** を選ぶと、承認後に **Payment approved** と支払いID、金額、加盟店が表示されます。後で結果を確認するときは **History** を開きます。 [画面の根拠](../../../frontend/apps/web/src/screens/Pay.tsx) · [追加の根拠](../../../frontend/apps/web/src/screens/History.tsx)
+**Pay** を開き、**Find a merchant** に加盟店名を入力して **Merchant** で選びます。同じ名前の加盟店があれば一覧のIDを確認します。金額を入力して **Pay** を選ぶと、承認後に **Payment approved** と支払いID、金額、加盟店が表示されます。「Link a bank account first. You can pay once it is linked.」と表示されたら、**Bank account** で口座を登録してから支払い直します。ウォレットからは引き落とされていません。後で結果を確認するときは **History** を開きます。 [画面の根拠](../../../frontend/apps/web/src/screens/Pay.tsx) · [追加の根拠](../../../frontend/apps/web/src/screens/History.tsx)
 
 ## customer-checkout | ショップの注文をJayPayの決済画面で支払うには？
 
 よくある質問　ネット注文の支払い方法は？
 
-ショップで **Pay with JayPay** を選び、求められた場合はサインインします。JayPay の画面で **Order**、**Amount**、**Your balance** を確かめてから **Pay** を選びます。残高が足りず決済が有効な場合は **Add money to your wallet** でチャージし、有効期限までに決済画面を開き直します。**Payment approved** が表示され、戻り先がある場合は **Return to the shop** を選ぶか自動で戻るのを待ちます。ショップが支払い状況を確認します。 [画面の根拠](../../../frontend/apps/shop/src/screens/Shop.tsx) · [追加の根拠](../../../frontend/apps/web/src/screens/Checkout.tsx)
+ショップで **Pay with JayPay** を選び、求められた場合はサインインします。JayPay の画面で **Order**、**Amount**、**Your balance** を確かめてから **Pay** を選びます。「Link a bank account first. You can pay once it is linked.」と表示されたら、その画面の **Link a bank account** から口座を登録し、有効期限までに決済画面を開き直します。残高が足りず決済が有効な場合は **Add money to your wallet** でチャージし、有効期限までに決済画面を開き直します。**Payment approved** が表示され、戻り先がある場合は **Return to the shop** を選ぶか自動で戻るのを待ちます。ショップが支払い状況を確認します。 [画面の根拠](../../../frontend/apps/shop/src/screens/Shop.tsx) · [追加の根拠](../../../frontend/apps/web/src/screens/Checkout.tsx)
 
 ## customer-checkout-errors | 決済の期限切れや、ショップで支払いを確認できない場合は？
 

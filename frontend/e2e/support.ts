@@ -13,7 +13,7 @@ export function emailOf(name: string) {
   return `${name.toLowerCase().replaceAll(' ', '-')}-${run}@example.com`
 }
 
-export async function signUp(page: Page, name: string) {
+async function signUp(page: Page, name: string) {
   await page.goto(`${web}/sign-up`)
   await page.getByLabel('Name').fill(name)
   await page.getByLabel('Email').fill(emailOf(name))
@@ -39,6 +39,21 @@ export async function signInAtKeycloak(page: Page, name: string) {
   await page.locator('#username').fill(emailOf(name))
   await fillPassword(page, password)
   await page.locator('#kc-login').click()
+}
+
+export async function signUpAndLinkBankAccount(page: Page, name: string, accountNumber: string) {
+  const membershipId = await signUp(page, name)
+  await page.getByRole('button', { name: 'Sign in' }).click()
+  await signInAtKeycloak(page, name)
+  await expect(page.getByRole('heading', { name: 'Bank account', exact: true })).toBeVisible()
+  const start = page.getByText('Link a bank account to start.')
+  await expect(start).toBeVisible()
+  await page.getByLabel('Bank name').fill('Jay Bank')
+  await page.getByLabel('Account number').fill(accountNumber)
+  await page.getByRole('button', { name: 'Link account' }).click()
+  await expect(page.getByText('Linked', { exact: true })).toBeVisible()
+  await expect(start).toBeHidden()
+  return membershipId
 }
 
 export async function signInAsStaff(page: Page, username: string, staffPassword: string) {

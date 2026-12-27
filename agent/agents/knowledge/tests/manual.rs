@@ -33,6 +33,42 @@ fn a_screen_message_finds_the_customer_steps_in_the_requested_language() {
 }
 
 #[test]
+fn the_messages_for_a_member_without_a_bank_account_are_the_ones_the_screens_show() {
+    let shown = [
+        (
+            include_str!("../../../../frontend/apps/web/src/MemberLayout.tsx"),
+            "Link a bank account to start. You can add, send, receive and pay money once it is linked.",
+        ),
+        (
+            include_str!("../../../../frontend/apps/web/src/screens/Send.tsx"),
+            "Link a bank account first. You can send money once it is linked.",
+        ),
+        (
+            include_str!("../../../../frontend/apps/web/src/screens/Send.tsx"),
+            "can receive money. A member receives money once it has linked a bank account.",
+        ),
+        (
+            include_str!("../../../../frontend/apps/web/src/screens/Pay.tsx"),
+            "Link a bank account first. You can pay once it is linked.",
+        ),
+        (
+            include_str!("../../../../frontend/apps/web/src/screens/Checkout.tsx"),
+            "Link a bank account first. You can pay once it is linked.",
+        ),
+    ];
+    for (screen, message) in shown {
+        assert!(screen.contains(message), "{message}");
+        for manual in [
+            include_str!("../../../docs/manual/customer.en.md"),
+            include_str!("../../../docs/manual/customer.ja.md"),
+            include_str!("../../../docs/manual/customer.ko.md"),
+        ] {
+            assert!(manual.contains(message), "{message}");
+        }
+    }
+}
+
+#[test]
 fn an_invalid_or_unmatched_scope_never_falls_back_to_another_chapter() {
     let input = "customer ko operator-wallet-unknown\noperator xx UNKNOWN\n../operator en UNKNOWN\ncustomer ko\nmerchant en NOT_ORDER_ID_REUSED\n";
     assert_eq!(search(input), "No exact match\n".repeat(5));

@@ -1,7 +1,9 @@
 import { fakeRoutes, jsonBody, type ReceivedRequest } from '@jaypay/api/testing'
-import { waitFor } from '@testing-library/react'
+import { screen, waitFor } from '@testing-library/react'
 import { describe, expect, test } from 'vitest'
-import { region, renderApp, signedInRoutes } from '../test/render'
+import { member, region, renderApp, signedInRoutes } from '../test/render'
+
+const notice = 'Link a bank account to start. You can add, send, receive and pay money once it is linked.'
 
 function topUpPage(rows: unknown[], nextBefore: string | null = null) {
   return { topUps: rows, nextBefore }
@@ -110,6 +112,28 @@ describe('wallet', () => {
     routes[topUpsRoute] = { body: topUpPage(listed(requests.find((r) => r.url.endsWith('/increase-eda')), 'FAILED', { refusalCode })) }
 
     expect((await charge.findByRole('alert', {}, slow)).textContent).toBe(`Your bank did not send ₩10,000, so nothing was added. ${advice}`)
+  })
+
+  test('a member who linked no account yet sees where to link one', async () => {
+    fakeRoutes({
+      ...signedInRoutes,
+      'GET /api/membership/memberships/1': { body: { ...member, valid: false } },
+      [balanceRoute]: { body: [] },
+    })
+    renderApp('/', { signedIn: true })
+
+    expect(await screen.findByText(notice)).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Link a bank account' })).toHaveAttribute('href', '/account')
+  })
+
+  test('a member who is valid sees no notice about a bank account', async () => {
+    fakeRoutes({ ...signedInRoutes, [balanceRoute]: { body: [] } })
+    renderApp('/', { signedIn: true })
+
+    await region('Add money')
+    await screen.findByText('Hong Gildong')
+
+    expect(screen.queryByText(notice)).not.toBeInTheDocument()
   })
 
   test('a member without a bank account is told to link one on the first try', async () => {

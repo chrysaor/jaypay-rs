@@ -149,7 +149,13 @@ export function Checkout() {
       <button type="button" className="primary" disabled={approve.isPending || short} onClick={pay}>
         Pay {price}
       </button>
-      <ErrorNotice error={approve.error} />
+      {refusal === 'INVALID_PAYER' ? (
+        <p className="notice notice-error" role="alert">
+          Link a bank account first. You can pay once it is linked. Nothing left your wallet. <Link to="/account">Link a bank account</Link>
+        </p>
+      ) : (
+        <ErrorNotice error={approve.error} />
+      )}
       {shop ? (
         <p className="ways">
           <a href={shop}>Cancel and return to the shop</a>

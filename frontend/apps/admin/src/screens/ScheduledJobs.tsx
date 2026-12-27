@@ -96,6 +96,23 @@ const known: Record<string, Known> = {
       'A pass the pause stopped does not come back with the resume. The pass of the next hour deletes what it left.',
     ],
   },
+  'tell-of-confirmed-bank-accounts': {
+    title: 'Notices of confirmed bank accounts',
+    subject: 'the notices of confirmed bank accounts',
+    passes: null,
+    job: 'the job',
+    again: 'tell membership-service',
+    startsARun: 'The next look of banking-service starts it, a minute later at most',
+    beforeARun: null,
+    whenStalled: 'Read the log of banking-service, and whether membership-service answers.',
+    whenOverdue: 'Read the log of banking-service. Run now asks for a pass.',
+    beforeAPause: [
+      'A registration of a bank account still tells membership-service by itself. While the job is paused, a member whose notice was lost stays not valid and can use nothing until the job runs again.',
+      'The job tells of the last 24 hours. After a longer pause it does not tell of the registrations before that, and a member whose notice was lost registers the account again.',
+      'No alert fires for a job that is paused. This page shows the pause until it ends.',
+      'The pause holds no registration, no payout to a merchant, no top-up and no payment back. It stops this job and nothing else.',
+    ],
+  },
 }
 
 function knownOf(name: string): Known {
@@ -148,6 +165,7 @@ function lastOf(run: LastRun) {
 
 function scheduleOf(job: ScheduledJob) {
   if (job.periodSeconds === 3600 && job.offsetSeconds % 60 === 0) return `every hour at minute ${String(job.offsetSeconds / 60)}`
+  if (job.periodSeconds % 60 === 0 && job.offsetSeconds === 0) return `every ${many(job.periodSeconds / 60, 'minute')}`
   return `every ${String(job.periodSeconds)} seconds, ${String(job.offsetSeconds)} seconds into each`
 }
 
@@ -174,7 +192,7 @@ function saidOf(job: ScheduledJob, state: string) {
     case 'OVERDUE':
       return `No pass started in the slot ${
         job.overdueSlotAt == null ? 'of now' : `that began ${formatDateTime(job.overdueSlotAt)}`
-      }, and a pass starts within ten minutes of its slot. ${knownOf(job.name).whenOverdue}`
+      }, and a pass starts within ${many(Math.floor(Math.min(600, job.periodSeconds / 2) / 60), 'minute')} of its slot. ${knownOf(job.name).whenOverdue}`
     case 'RUNNING':
       return run === null ? null : `${pass} runs. ${run.leasedBy ?? 'An instance'} holds it until ${formatDateTime(run.leasedUntil)}.`
     case 'WAITING':
@@ -220,7 +238,7 @@ function doneOf(action: Action, { subject, job, again, startsARun }: Known, { ch
         change.withdrewChange === null ? '' : ` The run asked for by change ${String(change.withdrewChange)} is withdrawn.`
       } ${now}`
     case 'RESUME':
-      return `The server kept the resume of ${subject} ${as}. A pass the pause stopped does not come back, and its hour gets no second pass by the timer. Press Run now to ${again} now. ${now}`
+      return `The server kept the resume of ${subject} ${as}. A pass the pause stopped does not come back, and its slot gets no second pass by the timer. Press Run now to ${again} now. ${now}`
     case 'RUN_NOW':
       return `The server kept the request for a run of ${subject} ${as}. ${startsARun}, unless a pause withdraws it. ${now}`
   }
