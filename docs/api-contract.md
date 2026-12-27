@@ -748,7 +748,7 @@ Response body: `object`
 
 ### POST `/banking/jobs/{name}/pause`
 
-`POST /banking/jobs/{name}/pause` keeps the job from starting a run until `until`. A run that is open ends `STOPPED` after the batch of 100 members it is in. While the job is paused a registration still tells membership-service itself, and a member whose notice was lost stays not valid until the job runs again or the registration is sent again. It takes the body and gives the answer and the errors of [`POST /wallet/jobs/{name}/pause`](#post-walletjobsnamepause).
+`POST /banking/jobs/{name}/pause` keeps the job from starting a run until `until`. A run that is open ends `STOPPED` after the notice it is sending. While the job is paused a registration still tells membership-service itself, and a member whose notice was lost stays not valid until the job runs again or the registration is sent again. It takes the body and gives the answer and the errors of [`POST /wallet/jobs/{name}/pause`](#post-walletjobsnamepause).
 
 ### POST `/banking/jobs/{name}/resume`
 

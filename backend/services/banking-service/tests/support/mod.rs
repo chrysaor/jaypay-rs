@@ -218,6 +218,7 @@ pub enum Notices {
     Taken,
     TakenWithoutAnAnswer,
     TakenThenUnreadable,
+    Slow,
     Late,
     Refused,
     UnknownAsIn0_22_0,
@@ -311,6 +312,9 @@ async fn confirmed_bank_account(
     members.told.lock().unwrap().push(id.clone());
     if notices == Notices::Refused {
         return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    }
+    if notices == Notices::Slow {
+        sleep(TEST_TIMEOUT / 2).await;
     }
     if notices == Notices::Late {
         sleep(TEST_TIMEOUT * 3).await;
