@@ -293,3 +293,56 @@ async fn a_registration_older_than_the_change_records_gets_one_and_what_no_payou
     assert_eq!(history["changes"][0]["changedBy"], "SYSTEM");
     assert_eq!(history["changes"][0]["service"], "banking-service");
 }
+
+#[tokio::test]
+async fn a_registration_that_is_open_while_the_migration_runs_stays_the_current_account() {
+    let postgres = Postgres::start().await;
+    let database = postgres.database().await;
+    let mut connection = database.pool().acquire().await.unwrap();
+    postgres
+        .migrations()
+        .run_to(23, &mut *connection)
+        .await
+        .unwrap();
+    sqlx::query(ACCOUNT)
+        .bind(3_i64)
+        .bind(Some("1"))
+        .bind(Some("KB bank"))
+        .bind(Some("100-3"))
+        .bind(true)
+        .execute(&mut *connection)
+        .await
+        .unwrap();
+    let mut registration = database.pool().begin().await.unwrap();
+    sqlx::query(ACCOUNT)
+        .bind(60_i64)
+        .bind(Some("1"))
+        .bind(Some("KB bank"))
+        .bind(Some("100-60"))
+        .bind(true)
+        .execute(&mut *registration)
+        .await
+        .unwrap();
+    sqlx::query(CHANGE)
+        .bind("1")
+        .bind(60)
+        .execute(&mut *registration)
+        .await
+        .unwrap();
+
+    let migrated = postgres.migrations().run_to(24, &mut *connection).await;
+    registration.commit().await.unwrap();
+
+    assert!(migrated.is_ok(), "{migrated:?}");
+    drop(connection);
+    let banking = Banking::start_on(postgres).await;
+    let (status, body) = banking.get("/banking/account/1").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["bankAccountNumber"], "100-60");
+    let named: Vec<i64> =
+        sqlx::query_scalar("SELECT account_after FROM bank_account_change ORDER BY change_id")
+            .fetch_all(banking.database.pool())
+            .await
+            .unwrap();
+    assert_eq!(named, [3, 60]);
+}
