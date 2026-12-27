@@ -192,8 +192,7 @@ pub(super) async fn cancellation_in<'a, 'db>(
            AND a.account_id = $4 AND a.amount = $5 AND a.currency = $6
            AND NOT EXISTS (SELECT 1 FROM payout_evidence_case WHERE attempt_key = a.attempt_key)
            AND b.membership_id = a.merchant_id::text AND b.bank_account_number = r.to_account
-           AND b.linked_status_is_valid AND b.bank_name ~ '[^[:space:]]'
-           AND b.bank_account_number ~ '[^[:space:]]' AND r.from_account <> r.to_account
+           AND r.from_account <> r.to_account
            AND r.from_account = $7 AND r.amount = a.amount AND r.transaction_number > 0
            AND ($8::uuid IS NULL OR (a.control_incarnation = $8 AND a.control_revision = $9
                                      AND a.obligation_revision = $10))

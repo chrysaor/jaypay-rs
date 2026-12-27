@@ -548,6 +548,7 @@ pub trait Payouts {
         &self,
         payout: PayoutPreparation,
         quote: i64,
+        account_read: i64,
     ) -> impl Future<Output = Result<bool, StoreFailed>> + Send;
 
     fn claimed_preparations(
@@ -1054,8 +1055,6 @@ pub trait FlowSteps {
     fn concluded(&self, payment: &Payment);
 
     fn waiting_for_account(&self, payment: &Payment);
-
-    fn waiting_for_a_valid_account(&self, payment: &Payment);
 
     fn settlement_started(&self, payment: &Payment);
 
@@ -1912,20 +1911,6 @@ where
                         .await?;
                     self.flow.waiting_for_account(&payment);
                 }
-                Some(AccountOnFile::NotValid(account)) => {
-                    error!(
-                        merchant_id = merchant.as_str(),
-                        payment_id = payment.id,
-                        bank_name = account.bank_name,
-                        "The bank account of merchant {} is not valid, so nothing of payment {} is recorded or sent and it stays paid",
-                        merchant.as_str(),
-                        payment.id
-                    );
-                    self.store
-                        .hold(payment.id, SettlementHold::BankAccountNotValid)
-                        .await?;
-                    self.flow.waiting_for_a_valid_account(&payment);
-                }
             }
         }
         Ok(if accounts.values().any(Option::is_none) {
@@ -2076,9 +2061,11 @@ where
             return Ok(());
         };
         if self.payouts.prepare_only && payment.payout_sent() > 0 && registration.is_none() {
-            self.store
-                .hold(payment.id, SettlementHold::BankAccountNotValid)
-                .await?;
+            warn!(
+                payment_id = payment.id,
+                "banking-service did not name the registration of the account of payment {}, so nothing of it is recorded or prepared in this run",
+                payment.id
+            );
             return Ok(());
         }
         failpoint!(self, SETTLEMENT_BEFORE_PERMIT_TO_RECORD);
@@ -2203,7 +2190,7 @@ where
         registration: Option<i64>,
         fence: Option<PayoutFence>,
     ) -> Result<(), StoreFailed> {
-        let (Some(account_id), Some(fence)) = (registration, fence) else {
+        let (Some(account_read), Some(fence)) = (registration, fence) else {
             warn!(
                 payment_id = payment.id,
                 "Missing original payout control or account registration, so no preparation starts"
@@ -2220,14 +2207,13 @@ where
         let payout = PayoutPreparation {
             payment_id: payment.id,
             merchant_id: payment.request.merchant.number(),
-            account_id,
             amount: payment.payout_sent(),
             fence,
         };
         failpoint!(self, SETTLEMENT_BEFORE_ATTEMPT);
         if !self
             .store
-            .claim_preparation(payout, payment.payout_quote())
+            .claim_preparation(payout, payment.payout_quote(), account_read)
             .await?
         {
             return Ok(());
@@ -2284,7 +2270,6 @@ where
                 PayoutPreparation {
                     payment_id,
                     merchant_id: payment.request.merchant.number(),
-                    account_id: claimed.account_id,
                     amount: payment.payout_sent(),
                     fence: claimed.fence,
                 },
@@ -3373,11 +3358,6 @@ where
             Ok(AccountOnFile::Missing) => {
                 self.store
                     .hold(payment.id, SettlementHold::NoBankAccount)
-                    .await?
-            }
-            Ok(AccountOnFile::NotValid(_)) => {
-                self.store
-                    .hold(payment.id, SettlementHold::BankAccountNotValid)
                     .await?
             }
             Err(BankNotAnswered) => {}

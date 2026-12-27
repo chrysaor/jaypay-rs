@@ -5,7 +5,7 @@ use super::{
 };
 use banking_service::{
     adapter::{
-        payout_attempt::{Attempt, Outcome, record},
+        payout_attempt::{self, Attempt, Payout},
         persistence::PgBanking,
     },
     application::Accounts,
@@ -29,6 +29,40 @@ pub(super) async fn register(bank: &Database, merchant: &str) -> i64 {
     .await
     .unwrap()
     .registered_bank_account_id
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Outcome {
+    Recorded,
+    Same,
+    Refused,
+}
+
+pub(super) fn terms_of<'a>(attempt: &Attempt<'a>) -> Payout<'a> {
+    Payout {
+        payment_id: attempt.payment_id,
+        merchant_id: attempt.merchant_id,
+        amount: attempt.amount,
+        currency: attempt.currency,
+        attempt_key: attempt.attempt_key,
+    }
+}
+
+pub(super) async fn record(bank: &Database, attempt: &Attempt<'_>) -> Result<Outcome, sqlx::Error> {
+    let bound = |account_id| assert_eq!(account_id, attempt.account_id);
+    Ok(
+        match payout_attempt::record(bank, &terms_of(attempt)).await? {
+            payout_attempt::Outcome::Recorded { account_id } => {
+                bound(account_id);
+                Outcome::Recorded
+            }
+            payout_attempt::Outcome::Same { account_id } => {
+                bound(account_id);
+                Outcome::Same
+            }
+            payout_attempt::Outcome::Refused => Outcome::Refused,
+        },
+    )
 }
 
 pub(super) fn attempt<'a>(payout: &PayoutObligation, account_id: i64, key: &'a str) -> Attempt<'a> {
@@ -156,7 +190,6 @@ async fn competing_requests_keep_one_destination_and_take_the_net_amount_once() 
     assert_ne!(account, replacement);
     for (destination, id, expected) in [
         (account, key.clone(), Step::Bank(Outcome::Same)),
-        (replacement, key.clone(), Step::Bank(Outcome::Refused)),
         (account, new_member(), Step::Bank(Outcome::Refused)),
     ] {
         assert_eq!(

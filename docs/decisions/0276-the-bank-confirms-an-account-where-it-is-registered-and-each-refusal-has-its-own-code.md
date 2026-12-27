@@ -6,7 +6,7 @@
 
 ## Status
 
-accepted
+accepted, the guards for the rows of before removed by [0278](0278-banking-service-chooses-the-account-of-a-payout.md), whose migration marks those rows
 
 ## Context
 
