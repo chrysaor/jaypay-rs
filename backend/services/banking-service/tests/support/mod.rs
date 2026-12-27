@@ -28,7 +28,7 @@ use axum::{
 use banking_service::{
     adapter::{bank::PretendBank, persistence::migrations, web},
     application::{Bank, BankAnswer, SendTiming},
-    domain::{BankDecision, BankLookup, BankTransfer, ExternalBankingInfo, Refusal, RefusalCode},
+    domain::{AccountCheck, BankDecision, BankLookup, BankTransfer, Refusal, RefusalCode},
     failpoints::FailPointRegistry,
 };
 use jaypay_business_zone::BusinessZone;
@@ -268,6 +268,7 @@ async fn member(State(members): State<Members>, Path(id): Path<String>) -> Respo
 #[derive(Default)]
 struct BankScript {
     silenced: HashSet<String>,
+    unchecked: HashSet<String>,
     refused: HashMap<String, RefusalCode>,
     lost: HashSet<String>,
     kept: HashMap<String, BankLookup>,
@@ -331,6 +332,14 @@ impl RecordingBank {
             .insert(bank_account_number.to_owned());
     }
 
+    pub fn leave_checks_unanswered(&self, bank_account_number: &str) {
+        self.0
+            .lock()
+            .unwrap()
+            .unchecked
+            .insert(bank_account_number.to_owned());
+    }
+
     pub fn refuse(&self, bank_account_number: &str) {
         self.refuse_as(bank_account_number, RefusalCode::Other);
     }
@@ -372,6 +381,7 @@ impl RecordingBank {
     pub fn reset(&self) {
         let mut script = self.0.lock().unwrap();
         script.silenced.clear();
+        script.unchecked.clear();
         script.refused.clear();
         script.lost.clear();
         script.ignores_cancels = false;
@@ -587,15 +597,17 @@ impl RecordingBank {
 }
 
 impl Bank for RecordingBank {
-    fn account_info(
-        &self,
-        bank_name: Option<String>,
-        bank_account_number: Option<String>,
-    ) -> ExternalBankingInfo {
-        ExternalBankingInfo {
-            bank_name,
-            bank_account_number,
-            valid: true,
+    fn check_account(&self, _bank_name: &str, bank_account_number: &str) -> AccountCheck {
+        if self
+            .0
+            .lock()
+            .unwrap()
+            .unchecked
+            .contains(bank_account_number)
+        {
+            AccountCheck::NoAnswer
+        } else {
+            PretendBank::checks(bank_account_number)
         }
     }
 
@@ -993,12 +1005,11 @@ pub fn transfer_body(request_id: &str, to_account: &str, amount: &str) -> String
     )
 }
 
-pub fn registration(membership_id: &str, bank_account_number: &str, valid: bool) -> String {
+pub fn registration(membership_id: &str, bank_account_number: &str) -> String {
     json!({
         "membershipId": membership_id,
         "bankName": "KB bank",
         "bankAccountNumber": bank_account_number,
-        "valid": valid,
     })
     .to_string()
 }

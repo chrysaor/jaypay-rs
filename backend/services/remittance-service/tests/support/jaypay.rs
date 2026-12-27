@@ -588,15 +588,25 @@ async fn banking_info(State(jaypay): State<JayPay>, body: Bytes) -> Response {
     let number = text(&account["bankAccountNumber"]);
     jaypay.with(|ledger| {
         if ledger.unchecked_accounts.contains(&number) {
-            return respond(503, "");
+            return respond(
+                503,
+                json!({
+                    "error": "BANK_ACCOUNT_NOT_CONFIRMED",
+                    "message": "The bank account could not be checked, so nothing changed. Send the same request again.",
+                })
+                .to_string(),
+            );
         }
-        if ledger.invalid_accounts.contains(&number) {
-            return respond(200, "");
-        }
+        let refused = ledger.invalid_accounts.contains(&number);
         respond(
             200,
-            json!({"bankName": account["bankName"], "bankAccountNumber": number, "valid": true})
-                .to_string(),
+            json!({
+                "bankName": account["bankName"],
+                "bankAccountNumber": number,
+                "valid": !refused,
+                "refusalCode": refused.then_some("NO_SUCH_ACCOUNT"),
+            })
+            .to_string(),
         )
     })
 }

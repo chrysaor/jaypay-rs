@@ -8,13 +8,13 @@ use time::{Date, OffsetDateTime, PrimitiveDateTime, Time};
 use uuid::Uuid;
 
 use crate::domain::{
-    AccountChange, BalanceOfADay, BankBalance, BankLookup, BankTransfer, ChangedBy, ChargeStatus,
-    ClosedBy, Closing, CompanyAccount, Difference, DifferenceAction, DifferenceChange,
-    DifferenceState, Evidence, ExternalBankingInfo, Finding, Inquiry, IssuesInForce, LinesInForce,
-    RecordedTransfer, Refusal, RegisteredBankAccount, Registration, RollbackOutcome, RunOutcome,
-    Settlement, StaffReason, Statement, StatementControls, StatementInForce, StatementIssue,
-    StatementRevision, StatementRun, TransferStatus, Voiding, charge_request_id, judge,
-    last_due_day, lists_each_day_once, refund_request_id,
+    AccountChange, AccountCheck, AccountRefusal, BalanceOfADay, BankBalance, BankLookup,
+    BankTransfer, ChangedBy, ChargeStatus, ClosedBy, Closing, CompanyAccount, Difference,
+    DifferenceAction, DifferenceChange, DifferenceState, Evidence, Finding, Inquiry, IssuesInForce,
+    LinesInForce, RecordedTransfer, Refusal, RegisteredBankAccount, Registration, RollbackOutcome,
+    RunOutcome, Settlement, StaffReason, Statement, StatementControls, StatementInForce,
+    StatementIssue, StatementRevision, StatementRun, TransferStatus, Voiding, charge_request_id,
+    judge, last_due_day, lists_each_day_once, refund_request_id,
 };
 
 #[derive(Debug, PartialEq, Eq)]
@@ -28,7 +28,8 @@ pub enum RegisterFailed {
     MembershipNotConfirmed,
     NoMember,
     MemberNotValid,
-    AccountRefused,
+    AccountRefused(AccountRefusal),
+    AccountNotConfirmed,
     StoreFailed,
 }
 
@@ -46,6 +47,7 @@ impl From<MembershipNotConfirmed> for RegisterFailed {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum TransferFailed {
+    CompanyAccountOnBothSides,
     RequestIdReused,
     StoreFailed,
 }
@@ -64,11 +66,7 @@ pub enum BankAnswer {
 }
 
 pub trait Bank: Send + Sync {
-    fn account_info(
-        &self,
-        bank_name: Option<String>,
-        bank_account_number: Option<String>,
-    ) -> ExternalBankingInfo;
+    fn check_account(&self, bank_name: &str, bank_account_number: &str) -> AccountCheck;
 
     fn send(&self, transfer: &BankTransfer) -> impl Future<Output = BankAnswer> + Send;
 
@@ -287,12 +285,12 @@ impl<S: Accounts + Transfers, B: Bank, M: Members, R: Remittances> BankingServic
         &self.company
     }
 
-    pub fn banking_info(
-        &self,
-        bank_name: Option<String>,
-        bank_account_number: Option<String>,
-    ) -> ExternalBankingInfo {
-        self.bank.account_info(bank_name, bank_account_number)
+    pub fn check_account(&self, bank_name: &str, bank_account_number: &str) -> AccountCheck {
+        if self.company.holds(bank_account_number) {
+            AccountCheck::Refused(AccountRefusal::CompanyAccount)
+        } else {
+            self.bank.check_account(bank_name, bank_account_number)
+        }
     }
 
     pub async fn register(
@@ -300,20 +298,27 @@ impl<S: Accounts + Transfers, B: Bank, M: Members, R: Remittances> BankingServic
         registration: &Registration,
         by: &ChangedBy,
     ) -> Result<RegisteredBankAccount, RegisterFailed> {
+        let bank_name = registration.bank_name.as_deref().unwrap_or_default();
+        let bank_account_number = registration
+            .bank_account_number
+            .as_deref()
+            .unwrap_or_default();
+        if self.company.holds(bank_account_number) {
+            return Err(RegisterFailed::AccountRefused(
+                AccountRefusal::CompanyAccount,
+            ));
+        }
         let membership_id = registration.membership_id.as_deref().unwrap_or_default();
         match self.members.find(membership_id).await? {
             Member::Valid => {}
             Member::NotValid => return Err(RegisterFailed::MemberNotValid),
             Member::NotFound => return Err(RegisterFailed::NoMember),
         }
-        let account = self.bank.account_info(
-            registration.bank_name.clone(),
-            registration.bank_account_number.clone(),
-        );
-        if !account.valid {
-            return Err(RegisterFailed::AccountRefused);
+        match self.bank.check_account(bank_name, bank_account_number) {
+            AccountCheck::Confirmed => Ok(self.store.add(registration, by).await?),
+            AccountCheck::Refused(refusal) => Err(RegisterFailed::AccountRefused(refusal)),
+            AccountCheck::NoAnswer => Err(RegisterFailed::AccountNotConfirmed),
         }
-        Ok(self.store.add(registration, by).await?)
     }
 
     pub async fn account_changes(
@@ -344,6 +349,11 @@ impl<S: Accounts + Transfers, B: Bank, M: Members, R: Remittances> BankingServic
         transfer: &BankTransfer,
         admission: Admission,
     ) -> Result<RecordedTransfer, TransferFailed> {
+        if self.company.is_the_other_side_of(transfer)
+            && self.store.amount_of(&transfer.request_id).await?.is_none()
+        {
+            return Err(TransferFailed::CompanyAccountOnBothSides);
+        }
         let recording = if admission == Admission::ApprovedRemittance
             && self.store.amount_of(&transfer.request_id).await?.is_none()
         {

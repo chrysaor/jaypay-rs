@@ -602,9 +602,9 @@ Response body: `object`
 
 ### POST `/banking/account/register`
 
-`POST /banking/account/register` registers a bank account for a member. It answers 400 `INVALID_MEMBERSHIP_ID` when `membershipId` is missing or no member number, 400 `INVALID_BANK_ACCOUNT` when the bank name or the account number is missing or blank, and 400 `VALID_REQUIRED` when `valid` is missing, each before it asks about the member. It answers 404 `MEMBERSHIP_NOT_FOUND` for a member that membership-service does not know, 409 `MEMBERSHIP_NOT_VALID` for a member that is not valid, 400 `BANK_ACCOUNT_REFUSED` when the bank does not know the account, and 503 `MEMBERSHIP_NOT_CONFIRMED` when the member could not be checked. None of these registers anything.
+`POST /banking/account/register` registers a bank account for a member. It answers 400 `INVALID_MEMBERSHIP_ID` when `membershipId` is missing or no member number, and 400 `INVALID_BANK_ACCOUNT` when the bank name or the account number is missing or blank or names the company account of JayPay, each before it asks about the member. It answers 404 `MEMBERSHIP_NOT_FOUND` for a member that membership-service does not know, 409 `MEMBERSHIP_NOT_VALID` for a member that is not valid and 503 `MEMBERSHIP_NOT_CONFIRMED` when the member could not be checked. Then it asks the bank about the account. It answers 400 `BANK_ACCOUNT_UNKNOWN_TO_THE_BANK` when the bank knows no such account, 400 `BANK_ACCOUNT_SUSPENDED` when the bank has suspended it, 400 `BANK_ACCOUNT_HOLDER_MISMATCH` when the bank says that someone else holds it, and 503 `BANK_ACCOUNT_NOT_CONFIRMED` when the bank did not answer, after which the same request is sent again. None of these registers anything.
 
-Registering an account checks the member, asks the fake bank whether the account exists, and stores the account. The `-eda` variant skips the two checks and stores the account before it answers.
+The bank and not the request says whether the account is valid. Only an account the bank confirmed is stored, so `linkedStatusIsValid` of a registration is `true`. A field `valid` in the request, which the customer site of 0.22.0 sends, is not read.
 
 Every registration writes a row to `bank_account_change` in its transaction, with the member, the id of the account it replaces, if any, and the id of the new one, so no account number is copied, and a trigger refuses every update and delete of the rows. The row names `MEMBER` for a request of the customer site, `STAFF` with the staff member of `X-JayPay-Staff`, a reason code and a reason, which a request of the admin console must send, or `SYSTEM` with `INSIDE_THE_NETWORK` and the calling service of `X-JayPay-Service` with `service_proof` `PROVEN` or `DECLARED` for a request from inside the network that names no person, which is refused with 403 `SERVICE_NOT_NAMED` when it names no service either. Decision [0069](decisions/archive/0.14.0/0069-who-changed-a-member-an-api-key-or-a-bank-account-is-recorded.md).
 
@@ -618,7 +618,6 @@ Request body: `object`
 | `reason` | `string` |
 | `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
 | `reference` | `string` |
-| `valid` | `boolean` |
 
 Response body: `object`
 
@@ -678,7 +677,7 @@ Response body: `object`
 
 ### POST `/banking/firmbanking/recharge`
 
-`POST /banking/firmbanking/recharge` takes `rechargeRequestId`, `fromBankName`, `fromBankAccountNumber` and `moneyAmount`, sends the charge of a top-up into the company account under `recharge-<rechargeRequestId>`, and answers the company account with `status` `0` when the bank confirmed it, `1` when the bank refused it or a rollback came first, and `2` when the bank did not answer. `bankDecision`, `moneyMoved`, `refusalCode` and `refusalMessage` say what the bank answered, and are `null` while it has not. A charge an inquiry found refused although the money moved answers `status` `0` with `bankDecision` `REFUSED` and `moneyMoved` `true`, which money-service does not add to the balance, decision [0112](decisions/archive/0.17.0/0112-a-top-up-asks-the-bank-about-a-charge-it-did-not-confirm-and-one-refused-although-the-money-moved-waits-for-a-person.md). The same request sent again answers the stored result, and another charge under the same id answers 409 `REQUEST_ID_REUSED`. `rechargeRequestId` is 1 to 48 letters, digits, `-` or `_`, so that the refund id fits in 64.
+`POST /banking/firmbanking/recharge` takes `rechargeRequestId`, `fromBankName`, `fromBankAccountNumber` and `moneyAmount`, sends the charge of a top-up into the company account under `recharge-<rechargeRequestId>`, and answers the company account with `status` `0` when the bank confirmed it, `1` when the bank refused it or a rollback came first, and `2` when the bank did not answer. `bankDecision`, `moneyMoved`, `refusalCode` and `refusalMessage` say what the bank answered, and are `null` while it has not. A charge an inquiry found refused although the money moved answers `status` `0` with `bankDecision` `REFUSED` and `moneyMoved` `true`, which money-service does not add to the balance, decision [0112](decisions/archive/0.17.0/0112-a-top-up-asks-the-bank-about-a-charge-it-did-not-confirm-and-one-refused-although-the-money-moved-waits-for-a-person.md). The same request sent again answers the stored result, and another charge under the same id answers 409 `REQUEST_ID_REUSED`. `rechargeRequestId` is 1 to 48 letters, digits, `-` or `_`, so that the refund id fits in 64. A new charge from the company account of JayPay answers 400 `INVALID_BANK_ACCOUNT` and stores nothing, because the company account is the receiving side.
 
 Request body: `object`
 
@@ -734,7 +733,7 @@ The same preparation switch and verified payment-service identity apply. The req
 
 With payout preparation enabled, only a verified direct remittance-service caller can request a transfer. For a new request, banking reads [the recorded debit](#post-remittancetransfer-proof) before taking the request lock. It checks `remittance-{remittanceId}-transfer`, the company account, the destination and the amount. Banking commits the approval, transfer and admission together. Missing or conflicting evidence leaves the outcome unresolved. A lost reply calls for inquiry with the original key. An earlier pending transfer cannot gain admission on a repeat.
 
-`POST /banking/firmbanking/request` sends a bank transfer once per request id and returns its result.
+`POST /banking/firmbanking/request` sends a bank transfer once per request id and returns its result. A new transfer to the company account of JayPay answers 400 `INVALID_BANK_ACCOUNT` and stores nothing, because the company account is the sending side. A request id that already has a transfer answers that transfer.
 
 Request body: `object`
 
@@ -786,7 +785,7 @@ Response body: `object`
 
 ### POST `/banking/info`
 
-`POST /banking/info` asks the fake bank whether an account is valid. It answers 400 `INVALID_BANK_ACCOUNT` when the bank name or the account number is missing or blank.
+`POST /banking/info` asks the bank about an account, with the check a [registration](#post-bankingaccountregister) makes. `valid` is `true` for an account the bank confirmed. For an account that is refused it is `false` and `refusalCode` names the reason: `NO_SUCH_ACCOUNT`, `ACCOUNT_SUSPENDED` or `HOLDER_MISMATCH` from the bank, the codes it refuses a transfer to that account with, or `COMPANY_ACCOUNT` for the company account of JayPay. `refusalCode` is `null` for a valid account. It answers 400 `INVALID_BANK_ACCOUNT` when the bank name or the account number is missing or blank, and 503 `BANK_ACCOUNT_NOT_CONFIRMED` when the bank did not answer, which says nothing about the account.
 
 Request body: `object`
 
@@ -801,6 +800,7 @@ Response body: `object`
 | --- | --- |
 | `bankAccountNumber` | `string` |
 | `bankName` | `string` |
+| `refusalCode` | `one of NO_SUCH_ACCOUNT, ACCOUNT_SUSPENDED, HOLDER_MISMATCH, COMPANY_ACCOUNT, or null` |
 | `valid` | `boolean` |
 
 ### POST `/banking/statement-reconciliation/differences/{differenceId}/investigate`

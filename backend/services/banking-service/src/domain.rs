@@ -421,6 +421,19 @@ impl CompanyAccount {
         }
     }
 
+    pub fn holds(&self, bank_account_number: &str) -> bool {
+        self.bank_account_number == bank_account_number
+    }
+
+    pub fn is_the_other_side_of(&self, transfer: &BankTransfer) -> bool {
+        [
+            &transfer.from_bank_account_number,
+            &transfer.to_bank_account_number,
+        ]
+        .into_iter()
+        .all(|number| number.as_deref().is_some_and(|number| self.holds(number)))
+    }
+
     pub fn sends_again(&self, stored: &BankTransfer, asked: &BankTransfer) -> bool {
         *asked
             == self.send(
@@ -499,11 +512,39 @@ pub fn well_formed_request_id(request_id: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ExternalBankingInfo {
-    pub bank_name: Option<String>,
-    pub bank_account_number: Option<String>,
-    pub valid: bool,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AccountRefusal {
+    CompanyAccount,
+    NoSuchAccount,
+    AccountSuspended,
+    HolderMismatch,
+}
+
+impl AccountRefusal {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::CompanyAccount => "COMPANY_ACCOUNT",
+            Self::NoSuchAccount => RefusalCode::NoSuchAccount.name(),
+            Self::AccountSuspended => RefusalCode::AccountSuspended.name(),
+            Self::HolderMismatch => RefusalCode::HolderMismatch.name(),
+        }
+    }
+
+    pub fn of_a_transfer(code: RefusalCode) -> Option<Self> {
+        match code {
+            RefusalCode::NoSuchAccount => Some(Self::NoSuchAccount),
+            RefusalCode::AccountSuspended => Some(Self::AccountSuspended),
+            RefusalCode::HolderMismatch => Some(Self::HolderMismatch),
+            RefusalCode::LimitExceeded | RefusalCode::BankError | RefusalCode::Other => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AccountCheck {
+    Confirmed,
+    Refused(AccountRefusal),
+    NoAnswer,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -511,7 +552,6 @@ pub struct Registration {
     pub membership_id: Option<String>,
     pub bank_name: Option<String>,
     pub bank_account_number: Option<String>,
-    pub valid: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

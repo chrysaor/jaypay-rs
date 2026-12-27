@@ -28,7 +28,7 @@ THROTTLE_TRIES = 6
 LONGEST_RUN_SECONDS = 7 * 86400
 FASTEST_RATE = 50
 REVIEW_REASON_CODE = "CONFIRMED_WITH_THE_OTHER_SIDE"
-REFUSAL_CODES = ("NO_SUCH_ACCOUNT", "ACCOUNT_SUSPENDED", "LIMIT_EXCEEDED", "HOLDER_MISMATCH", "BANK_ERROR", "OTHER")
+REFUSED_ONLY_AT_THE_TRANSFER = ("-refused-limit-exceeded", "-refused-bank-error", "-refused-other", "-suspended-later")
 REFUSED_BUT_MOVED = "-refused-moved"
 PAYS_LATE = "-pays-late"
 
@@ -510,7 +510,7 @@ class Traffic:
             "merchant_pays_late": PAYS_LATE,
         }.get(kind, "")
         if kind != "merchant_without_account":
-            account = {"membershipId": member.membership_id, "bankName": BANK, "bankAccountNumber": f"TRF-{self.run_id}-{self.joined}{suffix}", "valid": True}
+            account = {"membershipId": member.membership_id, "bankName": BANK, "bankAccountNumber": f"TRF-{self.run_id}-{self.joined}{suffix}"}
             status, reply = self.as_member(member, "POST", "/banking/banking/account/register", account)
             if status != 200:
                 raise ConfigError(f"the bank account of {email} answered {status}: {reply}")
@@ -613,7 +613,7 @@ class Traffic:
         return op
 
     def refused_with_a_code(self):
-        return f"-refused-{self.rng.choice(REFUSAL_CODES).lower().replace('_', '-')}"
+        return self.rng.choice(REFUSED_ONLY_AT_THE_TRANSFER)
 
     def bank_account(self, suffix=""):
         return f"TRF-{self.run_id}-out-{secrets.token_hex(3)}{suffix}"
