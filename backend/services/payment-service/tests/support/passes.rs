@@ -111,7 +111,7 @@ impl Stack {
         let beside = Beside::start().await;
         let terms = Terms {
             payer: beside.payer_with(20 * PRICE).await,
-            merchant: beside.a_merchant(),
+            merchant: beside.a_merchant().await,
             price: PRICE,
             fee: FEE,
         };

@@ -251,6 +251,7 @@ The two endpoints under `/banking/firmbanking/recharge` are the charge and the r
 | payment-service | POST | `/settlement/unpaid-payments/{paymentId}/settle-again` |
 | payment-service | POST | `/settlement/webhook-deliveries/{deliveryId}/resend` |
 | payment-service | PUT | `/merchants/{merchantId}` |
+| payment-service | PUT | `/merchants/{merchantId}/admission` |
 | payment-service | PUT | `/merchants/{merchantId}/refund-controls` |
 | payment-service | PUT | `/settlement/merchant-reconciliation/schedule` |
 | remittance-service | GET | `/remittance/approvals` |
@@ -4097,7 +4098,7 @@ A payment, a refund and a payout made from release 0.20.0 on have a public id, t
 
 A merchant asks for the payment of one order from its own server, sends the member to JayPay to approve it, and reads the result from its server afterwards. Decision [0044](decisions/archive/0.14.0/0044-a-merchant-takes-a-payment-through-a-checkout-session.md). The gateway routes all seven, see [gateway](services.md#gateway): the three of the keys on the customer site for the signed-in merchant, their list on the admin console for every staff role and the revocation for an operator, the two of the checkout screen on the customer site behind the customer token, and the two a key opens on the customer site without a token check, because the key is the proof. The header `X-JayPay-Customer-Site` that the gateway sets on those two changes nothing, because neither reads who is signed in.
 
-- `POST /merchants/{merchantId}/api-keys` creates a key for a corporate member and answers `keyId`, `key`, `prefix` and `createdAt`. The key is `jp_` and 64 hex digits, from 32 bytes of the operating system's random source, and this answer is the only place it is ever shown. The table `merchant_api_key` stores its SHA-256 hash, its first 11 characters as `prefix`, and the times it was created and revoked. A merchant holds any number of keys. A member that is not a corporate member answers 404 `MERCHANT_NOT_FOUND`, as `PUT /merchants/{merchantId}` does.
+- `POST /merchants/{merchantId}/api-keys` creates a key for a merchant and answers `keyId`, `key`, `prefix` and `createdAt`. The key is `jp_` and 64 hex digits, from 32 bytes of the operating system's random source, and this answer is the only place it is ever shown. The table `merchant_api_key` stores its SHA-256 hash, its first 11 characters as `prefix`, and the times it was created and revoked. A merchant holds any number of keys. A member that was not [admitted](#put-merchantsmerchantidadmission) answers 404 `MERCHANT_NOT_FOUND`, as `PUT /merchants/{merchantId}` does.
 - `GET /merchants/{merchantId}/api-keys` lists `keyId`, `prefix`, `scopes`, `createdAt` and `revokedAt` of each key, newest first, and never the key or its hash. It answers `keys` and `nextBefore`, and takes `size`, 1 to 200 and 50 when it is not sent, and `before`.
 - A key carries `scopes`, one or more of `CHECKOUT`, which opens and reads checkout sessions, `READ`, which reads the merchant, its payments, payouts, reconciliation and refunds, and `REFUND`, which asks for a refund, and `WEBHOOK`, which manages the webhook endpoints and the deliveries of the merchant. `POST /merchants/{merchantId}/api-keys` takes an optional body `{"scopes": [...]}`, and without a body the key gets `CHECKOUT`, `READ` and `REFUND`, not `WEBHOOK`. An empty list, an unknown scope or a list that is not one answers 400 `INVALID_SCOPES`. A key without the scope of a request answers 403 `API_KEY_SCOPE_MISSING`. The migration `0015` gives every key issued before it all three, so a key keeps doing what it did, see decision [0073](decisions/archive/0.15.0/0073-refunds-are-controlled-for-each-merchant-and-over-the-limit-of-a-day-wait-for-another-operator.md). The migration `0017` lets `scopes` name `WEBHOOK` and gives it to no key, see decision [0074](decisions/archive/0.15.0/0074-a-merchant-is-told-about-its-refunds-by-a-signed-webhook-sent-at-least-once-from-the-outbox.md).
 - `DELETE /merchants/{merchantId}/api-keys/{keyId}` revokes a key and answers it with `revokedAt`. Sent again, it answers the same time. A key of another merchant or an unknown `keyId` answers 404 `API_KEY_NOT_FOUND`. The next request with a revoked key is refused, because each request reads the key.
@@ -4106,7 +4107,7 @@ A merchant asks for the payment of one order from its own server, sends the memb
 - `POST /checkout/sessions` and `GET /checkout/sessions/{sessionId}` take the key as `Authorization: Bearer <key>`, which needs the scope `CHECKOUT`. A request without one, with one that is malformed, unknown or revoked, or with more than one `Authorization` header answers 401 `INVALID_API_KEY`, the same for each. The key and its hash are in no log line, span or error body: the log names a key by its `keyId`.
 - `POST /checkout/sessions` takes `orderId`, 1 to 64 letters, digits, `-` or `_`, `amount`, a whole number of won from 1 to 10000000 as in `POST /payment/request`, `orderName`, 1 to 100 characters, and `returnUrl`, and stores a row of `checkout_session` that expires 15 minutes later. Its `sessionId` is `cs_` and 32 hex digits from 16 random bytes. `returnUrl` is at most 2048 printable ASCII characters and starts with `https://` and a host, or with `http://localhost` or `http://127.0.0.1`, each with or without a port, for development. Anything else, and a URL with a user name before the host or a backslash, answers 400 `INVALID_RETURN_URL`. The other fields answer 400 `INVALID_ORDER_ID`, `INVALID_AMOUNT` and `INVALID_ORDER_NAME`.
 - A merchant has one session for an `orderId`, through `INSERT ... ON CONFLICT (merchant_id, order_id) DO NOTHING`. The same `orderId` with the same `amount`, `orderName` and `returnUrl` answers the first session as it is now, whatever its status, and with any of them different 409 `ORDER_ID_REUSED`. A session that expired is answered as it is, with the status `EXPIRED`, or `PAID` when a payment took it before it expired, so the same order never opens a second session, and the merchant opens a new one under another `orderId`. Two merchants may use the same `orderId`.
-- A merchant that is switched off answers 400 `MERCHANT_SUSPENDED` and gets no session, as it gets no payment. The first session of a corporate member without a record stores the record, as its first payment does.
+- A merchant that is switched off answers 400 `MERCHANT_SUSPENDED` and gets no session, as it gets no payment. A member that was not [admitted](#put-merchantsmerchantidadmission) answers 400 `INVALID_MERCHANT` and gets no session, as it gets no payment, also with a key it still holds.
 - `GET /checkout/sessions/{sessionId}` answers the session of the merchant the key belongs to. A session of another merchant, an unknown id and a malformed id answer the same 404 `SESSION_NOT_FOUND`.
 - `GET /payment/checkout/{sessionId}` answers the same fields to whoever holds the id, for the checkout screen. It takes no key.
 - `POST /payment/checkout/{sessionId}/approve` takes `{"membershipId":"<the paying member>"}` and answers 403 `NOT_YOUR_MEMBERSHIP` the way `POST /payment/request` does. It then is that request: the payment has the `sessionId` as its `requestId`, the merchant and the amount of the session and the paying member, so the checks, the fee, the debit, the 503 `PAYMENT_NOT_CONFIRMED`, the 409 `PAYMENT_BEING_CLOSED` and the sweep are those above, and a second approval by the same member answers the stored payment and takes nothing. A member who approves a session another member approved, or one whose id a payment of something else took, answers 409 `SESSION_ALREADY_APPROVED`. A session that expired before any approval answers 409 `SESSION_EXPIRED` and stores no payment.
@@ -4203,7 +4204,7 @@ Response body: `object`
 
 `GET /merchants/{merchantId}` returns the fee rate and the status of a merchant to staff and to the merchant itself.
 
-`GET /merchants/{merchantId}` returns `merchantId`, `feeRateBasisPoints` and `merchantStatus` of a merchant, or 404 `MERCHANT_NOT_FOUND` when the member has no record yet. A merchant that is switched off also answers `suspendedAt`, `suspensionReasonCode` and `suspensionReason`, from the last change of its status to `SUSPENDED`, and the three are null while it is `ACTIVE`. They never name the staff member.
+`GET /merchants/{merchantId}` returns `merchantId`, `feeRateBasisPoints` and `merchantStatus` of a merchant, with `businessNumber` and `admittedAt` of its [admission](#put-merchantsmerchantidadmission), or 404 `MERCHANT_NOT_FOUND` when the member was not admitted. `representativeName` is personal data: the answer has it only for the merchant itself on the customer site and for a named staff member, and leaves the field out for every other caller, also for an API key of the merchant. A merchant that is switched off also answers `suspendedAt`, `suspensionReasonCode` and `suspensionReason`, from the last change of its status to `SUSPENDED`, and the three are null while it is `ACTIVE`. They never name the staff member.
 
 Request body: none
 
@@ -4211,9 +4212,12 @@ Response body: `object`
 
 | Field | Type |
 | --- | --- |
+| `admittedAt` | `instant` |
+| `businessNumber` | `string` |
 | `feeRateBasisPoints` | `int32` |
 | `merchantId` | `string` |
 | `merchantStatus` | `one of ACTIVE, SUSPENDED` |
+| `representativeName` | `string` |
 | `suspendedAt` | `instant` |
 | `suspensionReason` | `string` |
 | `suspensionReasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER, HISTORY_STARTED` |
@@ -6239,9 +6243,9 @@ Response body: `object`
 
 `requestPrice` is a whole number of won from 1 to 10000000, the same limit as money-service. Any other price answers 400 with `{"error":"INVALID_AMOUNT"}` and writes nothing.
 
-The paying member must be a valid member, or the request answers 400 with `{"error":"INVALID_PAYER"}`. The merchant, `franchiseId`, must be a valid corporate member, or the request answers 400 with `{"error":"INVALID_MERCHANT"}`, and must not be switched off, or the request answers 400 with `{"error":"MERCHANT_SUSPENDED"}`. payment-service checks all three only on the first request with an id, the way remittance-service checks the sender and the receiver.
+The paying member must be a valid member, or the request answers 400 with `{"error":"INVALID_PAYER"}`. The merchant, `franchiseId`, must be a valid corporate member that was [admitted as a merchant](#put-merchantsmerchantidadmission), or the request answers 400 with `{"error":"INVALID_MERCHANT"}` and stores nothing, and must not be switched off, or the request answers 400 with `{"error":"MERCHANT_SUSPENDED"}`. payment-service checks all three only on the first request with an id, the way remittance-service checks the sender and the receiver.
 
-The server sets the fee from the merchant's record in the `merchant` table, which holds the merchant's member id, its fee rate in basis points and its status, `ACTIVE` or `SUSPENDED`. The first payment to a corporate member that has no record stores one through `INSERT ... ON CONFLICT (merchant_id) DO NOTHING`, at 300 basis points, 3%, and `ACTIVE`, and in the same statement writes both terms to `merchant_term_change` with the reason code `ENROLLED` and no staff member. The rate of the merchant is stored on the payment, so a later change of the rate leaves the payments taken before it as they are. A fee rate in the body is ignored. Decision [0051](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/decisions/0051-merchant-model-in-payment-service.md).
+The server sets the fee from the merchant's record in the `merchant` table, which holds the merchant's member id, its fee rate in basis points and its status, `ACTIVE` or `SUSPENDED`. The admission stores the record at 300 basis points, 3%, and `ACTIVE`, and writes both terms to `merchant_term_change` with the reason code `ENROLLED` and no staff member. A payment stores no record of a merchant and asks banking-service nothing. The rate of the merchant is stored on the payment, so a later change of the rate leaves the payments taken before it as they are. A fee rate in the body is ignored. Decision [0051](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/decisions/0051-merchant-model-in-payment-service.md).
 
 The fee is `floor(requestPrice * basis points / 10000)` won, so any fraction of a won goes to the merchant. The payout is `requestPrice - fee`. Both are stored on the payment when it is taken, and a check constraint keeps `fee + payout = request_price`. The unit tests of `src/domain.rs` pin the rounding at the edges: 33 won at 3% has the fee 0, 34 won has the fee 1, and 10000000 won has the fee 300000.
 
@@ -7098,7 +7102,7 @@ Response body: `object`
 
 `PUT /merchants/{merchantId}` changes the fee rate and the status of a merchant with a reason.
 
-`PUT /merchants/{merchantId}` takes `{"feeRateBasisPoints":<0 to 1000>,"merchantStatus":"ACTIVE"|"SUSPENDED","reasonCode":...,"reason":...,"reference":...}`, a fee rate of at most 10%, stores both terms, creating the record when there is none, and answers with the record. Another fee rate answers 400 `INVALID_FEE_RATE`, another status 400 `INVALID_MERCHANT_STATUS`, both checked first, then the reason, the reason code and the staff member as the review actions do: 400 `REVIEW_REASON_REQUIRED`, 400 `REVIEW_REASON_CODE_UNKNOWN` and 403 `STAFF_NOT_NAMED` without `X-JayPay-Staff`. In the transaction of the change it writes one row to `merchant_term_change` for each term whose value changed, with the value before and after, the staff member, the reason code, the reason, the reference and the time, and a change whose row cannot be written changes nothing and answers 500. A request that changes no value writes no row. A trigger refuses every update and delete of that table. The migration `0008` adds the table and writes the terms of every merchant that exists as its first rows, with the reason code `HISTORY_STARTED`. Decision [0066](decisions/archive/0.14.0/0066-every-change-of-the-terms-of-a-merchant-is-recorded-with-its-reason.md). A member that is not a corporate member, valid or not, 404 `MERCHANT_NOT_FOUND`. It asks membership-service, and answers 503 `MEMBERSHIP_NOT_CONFIRMED` when that gets no answer. The admin console calls it for an operator or an admin.
+`PUT /merchants/{merchantId}` takes `{"feeRateBasisPoints":<0 to 1000>,"merchantStatus":"ACTIVE"|"SUSPENDED","reasonCode":...,"reason":...,"reference":...}`, a fee rate of at most 10%, stores both terms and answers with the record. Another fee rate answers 400 `INVALID_FEE_RATE`, another status 400 `INVALID_MERCHANT_STATUS`, both checked first, then the reason, the reason code and the staff member as the review actions do: 400 `REVIEW_REASON_REQUIRED`, 400 `REVIEW_REASON_CODE_UNKNOWN` and 403 `STAFF_NOT_NAMED` without `X-JayPay-Staff`. In the transaction of the change it writes one row to `merchant_term_change` for each term whose value changed, with the value before and after, the staff member, the reason code, the reason, the reference and the time, and a change whose row cannot be written changes nothing and answers 500. A request that changes no value writes no row. A trigger refuses every update and delete of that table. The migration `0008` adds the table and writes the terms of every merchant that exists as its first rows, with the reason code `HISTORY_STARTED`. Decision [0066](decisions/archive/0.14.0/0066-every-change-of-the-terms-of-a-merchant-is-recorded-with-its-reason.md). A member that was not [admitted](#put-merchantsmerchantidadmission) answers 404 `MERCHANT_NOT_FOUND` and gets no record. It asks no other service. The admin console calls it for an operator or an admin.
 
 Request body: `object`
 
@@ -7114,9 +7118,50 @@ Response body: `object`
 
 | Field | Type |
 | --- | --- |
+| `admittedAt` | `instant` |
+| `businessNumber` | `string` |
 | `feeRateBasisPoints` | `int32` |
 | `merchantId` | `string` |
 | `merchantStatus` | `one of ACTIVE, SUSPENDED` |
+| `representativeName` | `string` |
+| `suspendedAt` | `instant` |
+| `suspensionReason` | `string` |
+| `suspensionReasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER, HISTORY_STARTED` |
+
+### PUT `/merchants/{merchantId}/admission`
+
+`PUT /merchants/{merchantId}/admission` admits a corporate member with a checked bank account as a merchant.
+
+`PUT /merchants/{merchantId}/admission` takes `{"businessNumber":...,"representativeName":...,"termsAccepted":true}` and answers the record of the merchant, as `GET /merchants/{merchantId}` does. It is the only request that makes a merchant: a payment, a checkout session, an API key and a change of the terms take only a member that was admitted. The server decides at once, and a refusal stores nothing. Decision [0282](decisions/0282-a-merchant-is-a-member-that-was-admitted-with-a-checked-account.md).
+
+- The member itself sends it through the customer site, and the admission records `MEMBER`. A staff member sends it with `X-JayPay-Staff`, and the admission records that name. Without either, 403 `STAFF_NOT_NAMED`. Another member answers 403 `NOT_YOUR_MEMBERSHIP`.
+- `businessNumber` is the business registration number, ten digits or the same as `NNN-NN-NNNNN`, whose last digit is its check digit, or 400 `INVALID_BUSINESS_NUMBER`. `representativeName` is 1 to 100 characters without control characters, or 400 `INVALID_REPRESENTATIVE_NAME`. `termsAccepted` must be `true`, or 400 `TERMS_NOT_ACCEPTED`. The three are checked in this order, before any other service is asked.
+- The member must be a valid corporate member at membership-service, or 400 `INVALID_MERCHANT`.
+- The member must have a [current account](#get-bankingaccountmembershipid) at banking-service, or 400 `NO_BANK_ACCOUNT`. payment-service asks the bank about that account through [`POST /banking/info`](#post-bankinginfo). An account the bank refuses answers what its registration would: 400 `BANK_ACCOUNT_UNKNOWN_TO_THE_BANK`, 400 `BANK_ACCOUNT_SUSPENDED`, 400 `BANK_ACCOUNT_HOLDER_MISMATCH`, or 400 `INVALID_BANK_ACCOUNT` for the company account of JayPay.
+- 503 `MEMBERSHIP_NOT_CONFIRMED` when membership-service gets no answer, and 503 `BANK_ACCOUNT_NOT_CONFIRMED` when banking-service gets none, answers without the id of the registration, or refuses the account without a code this version knows. Nothing is stored, and the same request is sent again.
+- One transaction writes the record of the merchant with its two `ENROLLED` rows of `merchant_term_change`, when the member has none, and the row of `merchant_admission`: the business number, the representative, the id of the registration that was checked, the time the terms were accepted, who sent it and when. A merchant of an earlier release keeps its record, its fee rate and its history.
+- The same request again answers 200 with what is stored and writes nothing, also from two instances at once. Another business number or representative for a member that was admitted answers 409 `MERCHANT_ALREADY_ADMITTED`. A business number of another merchant answers 409 `BUSINESS_NUMBER_TAKEN`, and of two members that send one number together one is admitted.
+- An admission is not changed and not withdrawn. The account is checked once: a merchant may register another account, and banking-service chooses the account of each payout.
+- `representativeName` is in no log line and no event.
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `businessNumber` | `string` |
+| `representativeName` | `string` |
+| `termsAccepted` | `boolean` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `admittedAt` | `instant` |
+| `businessNumber` | `string` |
+| `feeRateBasisPoints` | `int32` |
+| `merchantId` | `string` |
+| `merchantStatus` | `one of ACTIVE, SUSPENDED` |
+| `representativeName` | `string` |
 | `suspendedAt` | `instant` |
 | `suspensionReason` | `string` |
 | `suspensionReasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER, HISTORY_STARTED` |

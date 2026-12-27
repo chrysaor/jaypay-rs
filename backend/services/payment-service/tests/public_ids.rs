@@ -77,7 +77,7 @@ async fn read(service: &Payment, path: &str) -> Value {
 async fn a_new_payment_gets_a_public_id_that_every_answer_with_it_carries() {
     let service = Payment::start().await;
     let payer = service.jaypay.member_with_balance(10_000);
-    let merchant = service.jaypay.merchant_with_account("jaybank", "100-1");
+    let merchant = service.merchant_with_account("jaybank", "100-1").await;
     let credential = key_of(&service, &merchant).await;
 
     let paid = service
@@ -127,7 +127,7 @@ async fn a_new_payment_gets_a_public_id_that_every_answer_with_it_carries() {
 async fn a_payment_sent_again_keeps_the_public_id_of_its_first_request() {
     let service = Payment::start().await;
     let payer = service.jaypay.member_with_balance(10_000);
-    let merchant = service.jaypay.merchant_with_account("jaybank", "100-1");
+    let merchant = service.merchant_with_account("jaybank", "100-1").await;
     let body = payment(&request_id(), &payer, &merchant, "1000");
 
     let first = service.pay(&body).await;
@@ -146,7 +146,7 @@ async fn a_payment_sent_again_keeps_the_public_id_of_its_first_request() {
 async fn a_new_refund_gets_a_public_id_and_keeps_it_when_it_is_asked_again() {
     let service = Payment::start().await;
     let payer = service.jaypay.member_with_balance(10_000);
-    let merchant = service.jaypay.merchant_with_account("jaybank", "100-1");
+    let merchant = service.merchant_with_account("jaybank", "100-1").await;
     let credential = key_of(&service, &merchant).await;
     let paid = service
         .pay(&payment(&request_id(), &payer, &merchant, "1000"))
@@ -201,7 +201,7 @@ async fn a_new_refund_gets_a_public_id_and_keeps_it_when_it_is_asked_again() {
 async fn a_new_payout_gets_a_public_id_and_a_second_run_leaves_it() {
     let service = Payment::start().await;
     let payer = service.jaypay.member_with_balance(10_000);
-    let merchant = service.jaypay.merchant_with_account("jaybank", "100-1");
+    let merchant = service.merchant_with_account("jaybank", "100-1").await;
     let credential = key_of(&service, &merchant).await;
     service
         .pay(&payment(&request_id(), &payer, &merchant, "1000"))
@@ -247,7 +247,7 @@ async fn a_new_payout_gets_a_public_id_and_a_second_run_leaves_it() {
 async fn rows_the_release_before_writes_without_a_public_id_are_answered_with_null() {
     let service = Payment::start().await;
     let payer = service.jaypay.member_with_balance(10_000);
-    let merchant = service.jaypay.merchant_with_account("jaybank", "100-1");
+    let merchant = service.merchant_with_account("jaybank", "100-1").await;
     let credential = key_of(&service, &merchant).await;
     let old_payments: Vec<i64> = sqlx::query_scalar(
         "INSERT INTO payment (request_id, request_membership_id, franchise_id, request_price, \
@@ -341,8 +341,8 @@ async fn as_member_site(service: &Payment, member: &str, path: &str) -> (StatusC
 async fn a_merchant_finds_its_payment_by_the_public_id_and_another_merchant_does_not() {
     let service = Payment::start().await;
     let payer = service.jaypay.member_with_balance(10_000);
-    let merchant = service.jaypay.merchant_with_account("jaybank", "100-1");
-    let other = service.jaypay.merchant_with_account("jaybank", "200-2");
+    let merchant = service.merchant_with_account("jaybank", "100-1").await;
+    let other = service.merchant_with_account("jaybank", "200-2").await;
     let credential = key_of(&service, &merchant).await;
     let other_credential = key_of(&service, &other).await;
     let paid = service
@@ -389,7 +389,7 @@ async fn a_merchant_finds_its_payment_by_the_public_id_and_another_merchant_does
 async fn a_search_by_public_id_refuses_anything_but_the_public_id_of_a_payment() {
     let service = Payment::start().await;
     let payer = service.jaypay.member_with_balance(10_000);
-    let merchant = service.jaypay.merchant_with_account("jaybank", "100-1");
+    let merchant = service.merchant_with_account("jaybank", "100-1").await;
     let credential = key_of(&service, &merchant).await;
     let paid = service
         .pay(&payment(&request_id(), &payer, &merchant, "1000"))
@@ -429,7 +429,7 @@ async fn a_search_by_public_id_refuses_anything_but_the_public_id_of_a_payment()
 async fn a_refund_and_a_payout_carry_the_public_id_of_the_payment_they_cover() {
     let service = Payment::start().await;
     let payer = service.jaypay.member_with_balance(10_000);
-    let merchant = service.jaypay.merchant_with_account("jaybank", "100-1");
+    let merchant = service.merchant_with_account("jaybank", "100-1").await;
     let credential = key_of(&service, &merchant).await;
     let refunded_payment = service
         .pay(&payment(&request_id(), &payer, &merchant, "1000"))

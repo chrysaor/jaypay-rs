@@ -9,10 +9,11 @@ use tracing::{error, info};
 use crate::{
     adapter::metrics::{MerchantReconciliationGauges, UnpaidGauges},
     application::{
-        ApiKeys, Claimed, MerchantReconciliations, Merchants, Payments, Payouts,
+        Admitted, ApiKeys, Claimed, MerchantReconciliations, Merchants, Payments, Payouts,
         REFUND_CLOSE_STARTED, RefundActed, Refunds, Sessions, StaffRefundAction, StoreFailed,
         Swept,
     },
+    domain::{Admission, AdmissionRequest, BusinessNumber, RepresentativeName},
     domain::{
         ApprovalDecision, ApprovalReason, DebitVoiding, KeyHolder, KeyScope, ReasonCode,
         RefundControlChange, RefundControls, RefundUsage,
@@ -1136,6 +1137,23 @@ fn merchant(row: &PgRow) -> Result<Merchant, StoreFailed> {
     })
 }
 
+const BUSINESS_NUMBER_OF_ONE_MERCHANT: &str = "merchant_admission_business_number_of_one_merchant";
+
+fn admission(row: &PgRow) -> Result<Admission, StoreFailed> {
+    let business_number: String = row.try_get("business_number").map_err(failed)?;
+    let representative_name: String = row.try_get("representative_name").map_err(failed)?;
+    Ok(Admission {
+        business_number: BusinessNumber::parse(&business_number)
+            .ok_or_else(|| unreadable("business_number"))?,
+        representative_name: RepresentativeName::parse(&representative_name)
+            .ok_or_else(|| unreadable("representative_name"))?,
+        account_registration: row.try_get("account_registration").map_err(failed)?,
+        terms_accepted_at: row.try_get("terms_accepted_at").map_err(failed)?,
+        admitted_by: row.try_get("admitted_by").map_err(failed)?,
+        admitted_at: row.try_get("admitted_at").map_err(failed)?,
+    })
+}
+
 fn recorded_change(row: &PgRow) -> Result<RecordedChange, StoreFailed> {
     let term: String = row.try_get("term").map_err(failed)?;
     Ok(RecordedChange {
@@ -2040,45 +2058,78 @@ impl Payments for PgStore {
 }
 
 impl Merchants for PgStore {
-    async fn enroll(&self, id: &MembershipId, fee_rate: FeeRate) -> Result<Merchant, StoreFailed> {
+    async fn admit(
+        &self,
+        request: &AdmissionRequest,
+        account_registration: i64,
+        fee_rate: FeeRate,
+    ) -> Result<Admitted, StoreFailed> {
         let enrolled = Merchant {
-            id: id.clone(),
+            id: request.merchant.clone(),
             fee_rate,
             status: MerchantStatus::Active,
         };
         let columns = columns_of(enrolled.changes_from(None));
-        self.changed(
-            sqlx::query(
-                "WITH enrolled AS ( \
-                     INSERT INTO merchant (merchant_id, fee_rate_basis_points, merchant_status) \
-                     VALUES ($1, $2, $3) ON CONFLICT (merchant_id) DO NOTHING \
-                     RETURNING merchant_id) \
-                 INSERT INTO merchant_term_change \
-                     (merchant_id, term, value_before, value_after, reason_code, reason) \
-                 SELECT enrolled.merchant_id, change.term, NULL, change.value_after, $6, $7 \
-                 FROM enrolled, unnest($4::text[], $5::text[]) WITH ORDINALITY \
-                     AS change(term, value_after, position) \
-                 ORDER BY change.position",
-            )
-            .bind(id.number())
-            .bind(fee_rate.basis_points())
-            .bind(MerchantStatus::Active.as_str())
-            .bind(&columns.terms)
-            .bind(&columns.after)
-            .bind(ENROLLED)
-            .bind(ENROLLED_REASON),
+        let mut transaction = self.database.begin().await.map_err(failed)?;
+        sqlx::query(
+            "WITH enrolled AS ( \
+                 INSERT INTO merchant (merchant_id, fee_rate_basis_points, merchant_status) \
+                 VALUES ($1, $2, $3) ON CONFLICT (merchant_id) DO NOTHING \
+                 RETURNING merchant_id) \
+             INSERT INTO merchant_term_change \
+                 (merchant_id, term, value_before, value_after, reason_code, reason) \
+             SELECT enrolled.merchant_id, change.term, NULL, change.value_after, $6, $7 \
+             FROM enrolled, unnest($4::text[], $5::text[]) WITH ORDINALITY \
+                 AS change(term, value_after, position) \
+             ORDER BY change.position",
         )
-        .await?;
-        self.merchant(id)
-            .await?
-            .ok_or_else(|| unreadable("merchant_id"))
+        .bind(request.merchant.number())
+        .bind(fee_rate.basis_points())
+        .bind(MerchantStatus::Active.as_str())
+        .bind(&columns.terms)
+        .bind(&columns.after)
+        .bind(ENROLLED)
+        .bind(ENROLLED_REASON)
+        .execute(&mut *transaction)
+        .await
+        .map_err(failed)?;
+        let stored = sqlx::query(
+            "INSERT INTO merchant_admission \
+                 (merchant_id, business_number, representative_name, account_registration, \
+                  terms_accepted_at, admitted_by) \
+             VALUES ($1, $2, $3, $4, now(), $5) \
+             ON CONFLICT (merchant_id) DO NOTHING",
+        )
+        .bind(request.merchant.number())
+        .bind(request.business_number.as_str())
+        .bind(request.representative_name.as_str())
+        .bind(account_registration)
+        .bind(request.by.name())
+        .execute(&mut *transaction)
+        .await;
+        let stored = match stored {
+            Ok(stored) => stored.rows_affected() > 0,
+            Err(sqlx::Error::Database(refused))
+                if refused.constraint() == Some(BUSINESS_NUMBER_OF_ONE_MERCHANT) =>
+            {
+                return Ok(Admitted::BusinessNumberTaken);
+            }
+            Err(failure) => return Err(failed(failure)),
+        };
+        transaction.commit().await.map_err(failed)?;
+        Ok(if stored {
+            Admitted::Stored
+        } else {
+            Admitted::AdmittedBefore
+        })
     }
 
     async fn merchant(&self, id: &MembershipId) -> Result<Option<Merchant>, StoreFailed> {
         self.row(
             sqlx::query(
-                "SELECT merchant_id, fee_rate_basis_points, merchant_status FROM merchant \
-                 WHERE merchant_id = $1",
+                "SELECT merchant.merchant_id, merchant.fee_rate_basis_points, merchant.merchant_status \
+                 FROM merchant JOIN merchant_admission USING (merchant_id) \
+                 WHERE merchant.merchant_id = $1",
             )
             .bind(id.number()),
         )
@@ -2092,48 +2143,34 @@ impl Merchants for PgStore {
         &self,
         saved: &Merchant,
         reason: &Reason,
-    ) -> Result<Merchant, StoreFailed> {
+    ) -> Result<Option<Merchant>, StoreFailed> {
         let mut transaction = self.database.begin().await.map_err(failed)?;
-        let created = sqlx::query(
-            "INSERT INTO merchant (merchant_id, fee_rate_basis_points, merchant_status) \
-             VALUES ($1, $2, $3) ON CONFLICT (merchant_id) DO NOTHING RETURNING merchant_id",
+        let Some(row) = sqlx::query(
+            "SELECT merchant.merchant_id, merchant.fee_rate_basis_points, merchant.merchant_status \
+             FROM merchant JOIN merchant_admission USING (merchant_id) \
+             WHERE merchant.merchant_id = $1 FOR UPDATE OF merchant",
+        )
+        .bind(saved.id.number())
+        .fetch_optional(&mut *transaction)
+        .await
+        .map_err(failed)?
+        else {
+            return Ok(None);
+        };
+        let changes = saved.changes_from(Some(&merchant(&row)?));
+        if changes.is_empty() {
+            return Ok(Some(saved.clone()));
+        }
+        sqlx::query(
+            "UPDATE merchant SET fee_rate_basis_points = $2, merchant_status = $3 \
+             WHERE merchant_id = $1",
         )
         .bind(saved.id.number())
         .bind(saved.fee_rate.basis_points())
         .bind(saved.status.as_str())
-        .fetch_optional(&mut *transaction)
+        .execute(&mut *transaction)
         .await
         .map_err(failed)?;
-        let before = match created {
-            Some(_) => None,
-            None => {
-                let row = sqlx::query(
-                    "SELECT merchant_id, fee_rate_basis_points, merchant_status FROM merchant \
-                     WHERE merchant_id = $1 FOR UPDATE",
-                )
-                .bind(saved.id.number())
-                .fetch_one(&mut *transaction)
-                .await
-                .map_err(failed)?;
-                Some(merchant(&row)?)
-            }
-        };
-        let changes = saved.changes_from(before.as_ref());
-        if changes.is_empty() {
-            return Ok(saved.clone());
-        }
-        if before.is_some() {
-            sqlx::query(
-                "UPDATE merchant SET fee_rate_basis_points = $2, merchant_status = $3 \
-                 WHERE merchant_id = $1",
-            )
-            .bind(saved.id.number())
-            .bind(saved.fee_rate.basis_points())
-            .bind(saved.status.as_str())
-            .execute(&mut *transaction)
-            .await
-            .map_err(failed)?;
-        }
         let columns = columns_of(changes);
         sqlx::query(
             "INSERT INTO merchant_term_change \
@@ -2155,7 +2192,7 @@ impl Merchants for PgStore {
         .await
         .map_err(failed)?;
         transaction.commit().await.map_err(failed)?;
-        Ok(saved.clone())
+        Ok(Some(saved.clone()))
     }
 
     async fn standing(&self, id: &MembershipId) -> Result<Option<MerchantStanding>, StoreFailed> {
@@ -2163,7 +2200,11 @@ impl Merchants for PgStore {
             .row(
                 sqlx::query(concat!(
                     "SELECT merchant.merchant_id, merchant.fee_rate_basis_points, merchant.merchant_status, \
+                     merchant_admission.business_number, merchant_admission.representative_name, \
+                     merchant_admission.account_registration, merchant_admission.terms_accepted_at, \
+                     merchant_admission.admitted_by, merchant_admission.admitted_at, \
                      suspension.* FROM merchant \
+                     JOIN merchant_admission USING (merchant_id) \
                      LEFT JOIN LATERAL (SELECT ",
                     change_columns!(),
                     " FROM merchant_term_change \
@@ -2183,6 +2224,7 @@ impl Merchants for PgStore {
         Ok(Some(MerchantStanding {
             merchant: merchant(&row)?,
             suspension: suspended.map(|_| recorded_change(&row)).transpose()?,
+            admission: admission(&row)?,
         }))
     }
 

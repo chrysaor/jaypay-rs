@@ -64,7 +64,7 @@ async fn a_member_reads_their_payments_newest_first() {
     let service = Payment::start().await;
     let (member, merchant) = (
         service.jaypay.member_with_balance(0),
-        service.jaypay.merchant(),
+        service.merchant().await,
     );
     let now = now();
     let ago = |seconds| now - Duration::seconds(seconds);
@@ -94,7 +94,7 @@ async fn answers_the_history_with_every_field_in_its_order() {
     let service = Payment::start().await;
     let (member, merchant) = (
         service.jaypay.member_with_balance(0),
-        service.jaypay.merchant(),
+        service.merchant().await,
     );
     let requested_at = parse("2026-05-28T20:26:40.120Z").unwrap();
     let stored = insert(&service, &member, &merchant, "PAID", requested_at).await;
@@ -128,7 +128,7 @@ async fn a_request_without_a_page_gets_the_newest_fifty_payments_and_the_mark_of
     let service = Payment::start().await;
     let (member, merchant) = (
         service.jaypay.member_with_balance(0),
-        service.jaypay.merchant(),
+        service.merchant().await,
     );
     let now = now();
     let mut stored = Vec::new();
@@ -161,7 +161,7 @@ async fn a_member_does_not_read_the_payments_of_another_member() {
     let service = Payment::start().await;
     let (member, merchant) = (
         service.jaypay.member_with_balance(0),
-        service.jaypay.merchant(),
+        service.merchant().await,
     );
     insert(&service, &member, &merchant, "PAID", now()).await;
 
@@ -187,7 +187,7 @@ async fn a_customer_does_not_pay_as_another_member() {
     let service = Payment::start().await;
     let payer = service.jaypay.member_with_balance(5000);
     let signed_in = service.jaypay.member_with_balance(0);
-    let merchant = service.jaypay.merchant();
+    let merchant = service.merchant().await;
 
     let (status, refused) = service
         .send(
@@ -216,7 +216,7 @@ async fn a_customer_does_not_pay_as_another_member() {
 async fn a_customer_pays_with_their_own_money() {
     let service = Payment::start().await;
     let payer = service.jaypay.member_with_balance(5000);
-    let merchant = service.jaypay.merchant();
+    let merchant = service.merchant().await;
 
     let (status, paid) = service
         .send(
@@ -270,7 +270,7 @@ async fn a_member_pages_their_payments_newest_first_before_a_mark_that_tells_pay
     let service = Payment::start().await;
     let (member, merchant) = (
         service.jaypay.member_with_balance(0),
-        service.jaypay.merchant(),
+        service.merchant().await,
     );
     let now = now();
     let oldest = insert(

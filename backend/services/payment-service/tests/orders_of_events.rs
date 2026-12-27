@@ -531,6 +531,7 @@ impl World {
                 .route("/ledger/reconciliation", get(reconciliation))
                 .route("/ledger/merchants", get(merchant_ledgers))
                 .route("/banking/account/{member}", get(account))
+                .route("/banking/info", post(account_confirmed))
                 .route("/banking/firmbanking/request", post(firmbanking))
                 .route("/banking/firmbanking/inquire", post(inquire))
                 .route("/banking/firmbanking/void", post(void))
@@ -911,6 +912,10 @@ async fn account(State(world): State<World>, Path(member): Path<String>) -> Resp
         "linkedStatusIsValid": true,
     }))
     .into_response()
+}
+
+async fn account_confirmed() -> Response {
+    Json(json!({ "valid": true })).into_response()
 }
 
 async fn firmbanking(State(world): State<World>, Json(request): Json<Value>) -> Response {
@@ -1658,14 +1663,18 @@ impl Stack {
 
     async fn starts_empty(&self, opening: &[i64]) {
         sqlx::query(
-            "TRUNCATE refund, payment, merchant, payout, payout_payment, payout_stop, review_action, \
-             merchant_reconciliation_mismatch, merchant_reconciliation_run RESTART IDENTITY CASCADE",
+            "TRUNCATE refund, payment, merchant, merchant_admission, payout, payout_payment, \
+             payout_stop, review_action, merchant_reconciliation_mismatch, \
+             merchant_reconciliation_run RESTART IDENTITY CASCADE",
         )
         .execute(self.pool())
         .await
         .unwrap();
         self.world.opens_again(opening);
         self.world.money.stops_nothing().await;
+        for index in 0..MERCHANTS {
+            self.admits(index).await;
+        }
         let mut steps = self.steps.lock().unwrap();
         while steps.try_recv().is_ok() {}
     }
@@ -1831,6 +1840,26 @@ impl Stack {
             }
         }
         stored
+    }
+
+    async fn admits(&self, index: usize) {
+        let answer = self
+            .client
+            .put(format!(
+                "{}/merchants/{}/admission",
+                self.service,
+                merchant(index)
+            ))
+            .header("x-jaypay-staff", STAFF)
+            .json(&json!({
+                "businessNumber": support::business_number(u32::try_from(index).unwrap() + 1),
+                "representativeName": "Kim Representative",
+                "termsAccepted": true,
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(answer.status(), StatusCode::OK);
     }
 
     async fn switches(&self, index: usize, on: bool, fee_rate: Option<i64>) {

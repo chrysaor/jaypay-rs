@@ -15,6 +15,7 @@ import urllib.parse
 from contextlib import redirect_stdout
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+import business_number
 import seed
 
 SCRIPTS = os.path.dirname(os.path.abspath(__file__))
@@ -27,7 +28,8 @@ SMALL = {
     "customers": [
         {"key": "ann", "name": "Ann Test", "email": "ann@example.com", "address": "Seoul", "corp": False, "bankAccountNumber": "SEED-0000-0001"},
         {"key": "ben", "name": "Ben Test", "email": "ben@example.com", "address": "Busan", "corp": False, "bankAccountNumber": "SEED-0000-0002"},
-        {"key": "shop", "name": "Test Shop", "email": "shop@example.com", "address": "Seoul", "corp": True, "bankAccountNumber": "SEED-0000-0003"},
+        {"key": "shop", "name": "Test Shop", "email": "shop@example.com", "address": "Seoul", "corp": True, "bankAccountNumber": "SEED-0000-0003",
+         "representativeName": "Sample Representative"},
     ],
     "topUps": [
         {"id": "top-up-1", "member": "ann", "amount": 10000},
@@ -68,6 +70,8 @@ class FakeStack:
         self.lock = threading.Lock()
         self.staff = {OPERATOR: {"password": OPERATOR_PASSWORD, "role": "operator"}}
         self.payments_refused = False
+        self.admissions = {}
+        self.bank_refuses_the_account_of_a_merchant = False
 
     def add_user(self, email, password, corp=False):
         member_id = str(len(self.members) + 1)
@@ -79,6 +83,7 @@ class FakeStack:
         return copy.deepcopy({
             "members": self.members,
             "accounts": self.accounts,
+            "admissions": self.admissions,
             "balances": self.balances,
             "money": self.money,
             "remittances": self.remittances,
@@ -194,6 +199,25 @@ class Handler(BaseHTTPRequestHandler):
                           "aggregateIdentifier": f"aggregate-{member}-{len(stack.accounts.get(member, [])) + 1}"}
             stack.accounts.setdefault(member, []).append(registered)
             return 200, registered
+        admission = re.fullmatch(r"/api/payment/merchants/(\d+)/admission", url.path)
+        if method == "PUT" and admission:
+            if admission.group(1) != member:
+                return 403, {"error": "NOT_YOUR_MEMBERSHIP"}
+            asked = {"businessNumber": body["businessNumber"], "representativeName": body["representativeName"]}
+            if member in stack.admissions:
+                return (200, {"merchantId": member, **asked}) if stack.admissions[member] == asked else (409, {"error": "MERCHANT_ALREADY_ADMITTED"})
+            if not stack.members[member]["corp"]:
+                return 400, {"error": "INVALID_MERCHANT"}
+            if not stack.accounts.get(member):
+                return 400, {"error": "NO_BANK_ACCOUNT"}
+            if stack.bank_refuses_the_account_of_a_merchant:
+                return 400, {"error": "BANK_ACCOUNT_SUSPENDED"}
+            if body.get("termsAccepted") is not True:
+                return 400, {"error": "TERMS_NOT_ACCEPTED"}
+            if asked["businessNumber"] in [earlier["businessNumber"] for earlier in stack.admissions.values()]:
+                return 409, {"error": "BUSINESS_NUMBER_TAKEN"}
+            stack.admissions[member] = asked
+            return 200, {"merchantId": member, **asked}
         if method == "POST" and url.path == "/api/money/money/increase-eda":
             if body["targetMembershipId"] != member:
                 return 403, {"error": "NOT_YOUR_MEMBERSHIP"}
@@ -245,7 +269,7 @@ class Handler(BaseHTTPRequestHandler):
         if method == "POST" and url.path == "/api/payment/payment/request":
             if body["requestMembershipId"] != member:
                 return 403, {"error": "NOT_YOUR_MEMBERSHIP"}
-            if stack.payments_refused or not stack.members[body["franchiseId"]]["corp"]:
+            if stack.payments_refused or body["franchiseId"] not in stack.admissions:
                 return 400, {"error": "INVALID_MERCHANT"}
             request = {key: value for key, value in body.items() if key != "requestId"}
             earlier = stack.payments.get(body["requestId"])
@@ -385,6 +409,44 @@ class SeedTest(StackTest):
         self.assertIn("made shop@example.com corporate", output)
         self.assertNotIn(OPERATOR_PASSWORD, output)
 
+    def test_a_shop_registers_its_account_becomes_corporate_and_is_admitted_in_that_order(self):
+        output = self.seed()
+
+        shop = self.stack.users["shop@example.com"]["membershipId"]
+        steps = [request for request in self.stack.requests if request in (
+            ("POST", "/api/banking/banking/account/register"),
+            ("PUT", f"/api/membership/memberships/{shop}"),
+            ("PUT", f"/api/payment/merchants/{shop}/admission"),
+            ("POST", "/api/payment/payment/request"),
+        )]
+        self.assertEqual(steps, [("POST", "/api/banking/banking/account/register")] * 3 + [
+            ("PUT", f"/api/membership/memberships/{shop}"),
+            ("PUT", f"/api/payment/merchants/{shop}/admission"),
+            ("POST", "/api/payment/payment/request"),
+        ])
+        self.assertEqual(self.stack.admissions, {shop: {
+            "businessNumber": business_number.of_member(shop), "representativeName": "Sample Representative"}})
+        self.assertIn("shop@example.com was admitted as a merchant", output)
+
+    def test_a_second_run_sends_the_same_admission_and_admits_nobody_else(self):
+        self.seed()
+        first = copy.deepcopy(self.stack.admissions)
+
+        self.seed()
+
+        self.assertEqual(self.stack.admissions, first)
+        self.assertEqual(len(first), 1)
+
+    def test_an_admission_the_stack_refuses_stops_the_seed_before_any_money_moves_and_names_why(self):
+        self.stack.bank_refuses_the_account_of_a_merchant = True
+
+        with self.assertRaises(SystemExit) as stopped, redirect_stdout(io.StringIO()):
+            seed.run(self.site, SMALL, PASSWORD, self.site, (OPERATOR, OPERATOR_PASSWORD))
+
+        self.assertIn("shop@example.com", str(stopped.exception.code))
+        self.assertIn("BANK_ACCOUNT_SUSPENDED", str(stopped.exception.code))
+        self.assertEqual(self.stack.money, {})
+
     def test_a_second_run_leaves_a_corporate_member_as_it_is(self):
         self.seed()
         shop = self.stack.users["shop@example.com"]["membershipId"]
@@ -449,6 +511,15 @@ class DataTest(unittest.TestCase):
         problems = self.broken(lambda data: data["customers"][2].update(corp=False))
 
         self.assertTrue(any("pay-1" in problem for problem in problems), problems)
+
+    def test_a_corporate_customer_without_a_representative_and_a_person_with_one_are_problems(self):
+        without = self.broken(lambda data: data["customers"][2].pop("representativeName"))
+        blank = self.broken(lambda data: data["customers"][2].update(representativeName=" "))
+        person = self.broken(lambda data: data["customers"][0].update(representativeName="Ann Test"))
+
+        self.assertTrue(any("shop" in problem and "representativeName" in problem for problem in without), without)
+        self.assertTrue(any("shop" in problem and "representativeName" in problem for problem in blank), blank)
+        self.assertTrue(any("ann" in problem and "representativeName" in problem for problem in person), person)
 
     def test_spending_more_than_the_wallet_holds_at_that_point_is_a_problem(self):
         problems = self.broken(lambda data: data["payments"][0].update(price=8001))

@@ -109,7 +109,7 @@ async fn a_refund_leaves_a_payment_in_agreement_with_its_debit() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_payment_the_ledger_refused_and_one_it_voided_agree() {
     let beside = Beside::start().await;
-    let merchant = beside.a_merchant();
+    let merchant = beside.a_merchant().await;
     let poor = beside.payer_with(1).await;
     let (refused, answer) = beside.pays(&poor, &merchant).await;
     assert_eq!(answer["paymentStatus"], "FAILED", "{answer}");
@@ -150,7 +150,7 @@ async fn two_payments_whose_amounts_the_ledger_exchanged_are_both_found_while_th
     let beside = Beside::start().await;
     let of_the_dearer = Terms {
         payer: beside.payer_with(3 * PRICE).await,
-        merchant: beside.a_merchant(),
+        merchant: beside.a_merchant().await,
         price: 2 * PRICE,
         fee: 500,
     };
@@ -206,7 +206,7 @@ async fn a_debit_of_another_payer_another_merchant_or_another_fee_alone_is_found
     let beside = Beside::start().await;
     let paid = Terms {
         payer: beside.payer_with(4 * PRICE).await,
-        merchant: beside.a_merchant(),
+        merchant: beside.a_merchant().await,
         price: PRICE,
         fee: 250,
     };
@@ -221,7 +221,7 @@ async fn a_debit_of_another_payer_another_merchant_or_another_fee_alone_is_found
         (
             "merchant",
             Terms {
-                merchant: beside.a_merchant(),
+                merchant: beside.a_merchant().await,
                 ..paid.clone()
             },
         ),
@@ -249,7 +249,7 @@ async fn a_lost_answer_is_open_and_a_debit_that_should_not_be_or_is_missing_or_b
     let beside = Beside::start().await;
     let terms = Terms {
         payer: beside.payer_with(3 * PRICE).await,
-        merchant: beside.a_merchant(),
+        merchant: beside.a_merchant().await,
         price: PRICE,
         fee: 250,
     };
@@ -297,7 +297,7 @@ async fn a_lost_answer_is_open_and_a_debit_that_should_not_be_or_is_missing_or_b
 async fn a_payment_paid_out_while_the_ledger_is_asked_is_not_judged_until_it_is_read_again() {
     let beside = Beside::start().await;
     let payer = beside.payer_with(PRICE).await;
-    let merchant = beside.a_merchant();
+    let merchant = beside.a_merchant().await;
     let (id, _) = beside.pays(&payer, &merchant).await;
     let pool = beside.service.database.pool();
 

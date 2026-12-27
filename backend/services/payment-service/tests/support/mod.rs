@@ -528,6 +528,47 @@ impl Payment {
         self.post_json("/payment/request", body).await
     }
 
+    pub async fn merchant(&self) -> String {
+        let member = self.jaypay.corporate_member();
+        self.jaypay
+            .registers_account(&member, "Shinhan", &format!("110-{member}"));
+        self.admitted(member).await
+    }
+
+    pub async fn merchant_with_account(&self, bank: &str, number: &str) -> String {
+        let member = self.jaypay.corporate_member();
+        self.jaypay.registers_account(&member, bank, number);
+        self.admitted(member).await
+    }
+
+    pub async fn merchant_whose_account_banking_lost(&self) -> String {
+        let merchant = self.merchant().await;
+        self.jaypay.with(|ledger| ledger.accounts.remove(&merchant));
+        merchant
+    }
+
+    async fn admitted(&self, member: String) -> String {
+        let (status, answer) = self.admit(&member, admission_of(&member)).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        self.jaypay.with(|ledger| {
+            ledger.membership_calls.retain(|asked| asked != &member);
+            ledger.account_lookups.retain(|asked| asked != &member);
+            ledger.account_checks.clear();
+        });
+        member
+    }
+
+    pub async fn admit(&self, member: &str, body: Value) -> (StatusCode, Value) {
+        self.send(
+            self.client
+                .put(format!("{}/merchants/{member}/admission", self.service))
+                .header("x-jaypay-customer-site", "1")
+                .header("x-jaypay-member-id", member)
+                .json(&body),
+        )
+        .await
+    }
+
     pub async fn pay(&self, body: &str) -> Value {
         let (status, answer) = self.post(body).await;
         assert_eq!(status, StatusCode::OK, "{answer}");
@@ -776,6 +817,28 @@ async fn payout_control_follows_the_ledger(
     }
     jaypay.payout_control_follows_the_ledger().await;
     next.run(request).await
+}
+
+pub fn business_number(serial: u32) -> String {
+    let digits: Vec<u32> = format!("{serial:09}")
+        .chars()
+        .map(|digit| digit.to_digit(10).unwrap())
+        .collect();
+    let weighted: u32 = digits
+        .iter()
+        .zip([1, 3, 7, 1, 3, 7, 1, 3, 5])
+        .map(|(digit, weight)| digit * weight)
+        .sum();
+    let check = (10 - (weighted + digits[8] * 5 / 10) % 10) % 10;
+    format!("{serial:09}{check}")
+}
+
+pub fn admission_of(member: &str) -> Value {
+    serde_json::json!({
+        "businessNumber": business_number(member.parse().unwrap()),
+        "representativeName": "Kim Representative",
+        "termsAccepted": true
+    })
 }
 
 pub fn request_id() -> String {

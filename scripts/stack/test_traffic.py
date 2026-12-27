@@ -1,10 +1,14 @@
+import base64
 import json
 import os
 import random
 import tempfile
 import unittest
+from unittest import mock
 
+import business_number
 from traffic import (
+    generated_credential,
     PLANNED,
     staff_desk,
     SAME_REQUEST_TRIES,
@@ -152,7 +156,7 @@ class ExplainTest(unittest.TestCase):
             op("top_up", "t1", "1", 100, fault="top_up_bank_no_answer"),
             op("top_up", "t2", "1", 100, fault="top_up_bank_no_answer"),
             op("remittance", "r1", "1", 100, to_bank="9-processing", fault="send_to_bank_no_answer"),
-            op("payment", "p1", "2", 100, merchant="5", fault="pay_merchant_without_account"),
+            op("payment", "p1", "2", 100, merchant="5", fault="pay_switched_off_merchant"),
             op("payment", "p2", "2", 100, merchant="6"),
             op("remittance", "r2", "1", 100, to_member="2"),
         ]
@@ -160,7 +164,7 @@ class ExplainTest(unittest.TestCase):
             {"kind": "top_up", "id": "t1", "request_id": "t1", "state": "PENDING"},
             {"kind": "top_up", "id": "t2", "request_id": "t2", "state": "ROLLBACK_UNCONFIRMED"},
             {"kind": "remittance_review", "id": "40", "request_id": "r1", "state": "BANK_STILL_PROCESSING"},
-            {"kind": "unpaid_payment", "id": "71", "request_id": "p1", "state": "NO_BANK_ACCOUNT"},
+            {"kind": "unpaid_payment", "id": "71", "request_id": "p1", "state": "MERCHANT_SWITCHED_OFF"},
             {"kind": "unpaid_payment", "id": "72", "request_id": "p2", "state": "NOT_TRIED"},
             {"kind": "remittance", "id": "41", "request_id": "r2", "state": "DEBITED"},
             {"kind": "remittance", "id": "m9", "request_id": "unknown", "state": "DEBITED"},
@@ -168,7 +172,7 @@ class ExplainTest(unittest.TestCase):
         explained, unexplained = explain(leftovers, ops)
         self.assertEqual([item["id"] for item in explained], ["t1", "t2", "40", "71"])
         self.assertEqual([item["id"] for item in unexplained], ["72", "41", "m9"])
-        self.assertEqual([item["fault"] for item in explained], ["top_up_bank_no_answer", "top_up_bank_no_answer", "send_to_bank_no_answer", "pay_merchant_without_account"])
+        self.assertEqual([item["fault"] for item in explained], ["top_up_bank_no_answer", "top_up_bank_no_answer", "send_to_bank_no_answer", "pay_switched_off_merchant"])
 
     def test_a_fault_explains_only_the_leftovers_it_can_leave(self):
         ops = [op("top_up", "t1", "1", 100, fault="top_up_bank_refuses")]
@@ -178,7 +182,7 @@ class ExplainTest(unittest.TestCase):
     def test_a_mismatch_of_a_merchant_is_explained_only_by_a_fault_of_a_payment_to_that_merchant(self):
         ops = [
             op("payment", "p1", "2", 100, merchant="5", fault="pay_late_paid_payout_account"),
-            op("payment", "p2", "2", 100, merchant="6", fault="pay_merchant_without_account"),
+            op("payment", "p2", "2", 100, merchant="6", fault="pay_switched_off_merchant"),
         ]
         leftovers = [
             {"kind": "merchant_mismatch", "id": "9", "merchant": "5", "state": "SETTLED_PAYOUTS"},
@@ -355,6 +359,59 @@ class StaffDeskTest(unittest.TestCase):
     def test_every_other_path_goes_to_the_admin_console(self):
         for path in ("/payment/payment/reviews", "/money/money/approvals", "/remittance/remittance/reviews/7/close-as-not-paid", "/payment/merchants/3"):
             self.assertEqual(staff_desk(path), "admin", path)
+
+
+class JoinTest(unittest.TestCase):
+    def joined(self, kind, answers=None):
+        answers = answers or {}
+        traffic = Traffic.__new__(Traffic)
+        traffic.joined, traffic.members, traffic.run_id, traffic.web, traffic.credential = 0, {}, "run", "http://web", generated_credential()
+        traffic.rng = random.Random(1)
+        calls = []
+
+        class SignUp:
+            def call(self, method, url, token, body):
+                calls.append((method, url.removeprefix("http://web/api"), body))
+                return 200, {"membershipId": "41"}
+
+        def as_member(member, method, path, body=None):
+            calls.append((method, path, body))
+            return answers.get(path, (200, {}))
+
+        def as_staff(method, path, body=None):
+            calls.append((method, path, body))
+            return 200, {"membershipId": "41", "corp": False}
+
+        traffic.http, traffic.as_member, traffic.as_staff = SignUp(), as_member, as_staff
+        access = "header." + base64.urlsafe_b64encode(json.dumps({"membership_id": "41"}).encode()).decode() + ".signature"
+        with mock.patch("traffic.sign_in.sign_in", return_value=({"access_token": access}, None)):
+            return traffic.join(kind), calls
+
+    def test_a_merchant_registers_its_account_becomes_corporate_and_is_admitted_in_that_order(self):
+        member, calls = self.joined("merchant_refused")
+
+        self.assertEqual([(method, path) for method, path, _ in calls], [
+            ("POST", "/membership/memberships"),
+            ("POST", "/banking/banking/account/register"),
+            ("GET", "/membership/memberships/41"),
+            ("PUT", "/membership/memberships/41"),
+            ("PUT", "/payment/merchants/41/admission"),
+        ])
+        self.assertTrue(calls[1][2]["bankAccountNumber"].endswith("-refused"))
+        self.assertEqual(calls[4][2], {"businessNumber": business_number.of_member("41"), "representativeName": "Traffic Representative 41", "termsAccepted": True})
+        self.assertEqual(member.membership_id, "41")
+
+    def test_a_customer_registers_its_account_and_asks_for_no_admission(self):
+        _, calls = self.joined("customer")
+
+        self.assertEqual([(method, path) for method, path, _ in calls], [("POST", "/membership/memberships"), ("POST", "/banking/banking/account/register")])
+
+    def test_an_admission_that_is_refused_stops_the_run_and_names_the_answer(self):
+        with self.assertRaisesRegex(ConfigError, "admission.*BUSINESS_NUMBER_TAKEN"):
+            self.joined("merchant", {"/payment/merchants/41/admission": (409, {"error": "BUSINESS_NUMBER_TAKEN"})})
+
+    def test_no_scenario_pays_a_merchant_that_registered_no_account(self):
+        self.assertFalse([name for name in list(SCENARIOS) + list(EXPLAINS) if "without_account" in name])
 
 
 class PagesTest(unittest.TestCase):

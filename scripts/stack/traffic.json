@@ -37,7 +37,6 @@
     "pay_more_than_held": 2,
     "pay_refused_payout_account": 1,
     "pay_unanswered_payout_account": 1,
-    "pay_merchant_without_account": 1,
     "pay_switched_off_merchant": 1,
     "send_to_bank_refused_with_code": 1,
     "send_to_bank_refused_but_moved": 1,

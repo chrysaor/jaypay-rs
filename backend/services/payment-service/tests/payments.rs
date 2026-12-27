@@ -10,8 +10,8 @@ use payment_service::{SWEEPS_GIVEN_UP, SWEEPS_GIVEN_UP_HELP, sweep_once};
 use reqwest::StatusCode;
 use serde_json::Value;
 use support::{
-    CONCURRENT_REQUESTS, Payment, TEST_SWEEP, assert_default_error, error, id, logged, payment,
-    request_id, status,
+    CONCURRENT_REQUESTS, Payment, TEST_SWEEP, admission_of, assert_default_error, business_number,
+    error, id, logged, payment, request_id, status,
 };
 use tokio::sync::Barrier;
 
@@ -60,7 +60,7 @@ async fn stored_id(payment: &Payment, request_id: &str) -> i64 {
 async fn debits_the_payer_exactly_the_amount_and_charges_the_server_fee_rate() {
     let service = Payment::start().await;
     let payer = service.jaypay.member_with_balance(10000);
-    let merchant = service.jaypay.merchant();
+    let merchant = service.merchant().await;
 
     let paid = service
         .pay(&payment(&request_id(), &payer, &merchant, "3000"))
@@ -86,7 +86,7 @@ async fn debits_the_payer_exactly_the_amount_and_charges_the_server_fee_rate() {
 #[tokio::test]
 async fn the_debit_names_the_merchant_and_the_fee_so_that_the_ledger_splits_the_price() {
     let service = Payment::start().await;
-    let merchant = service.jaypay.merchant();
+    let merchant = service.merchant().await;
     let payer = service.jaypay.member_with_balance(10000);
 
     let paid = service
@@ -106,7 +106,7 @@ async fn the_debit_names_the_merchant_and_the_fee_so_that_the_ledger_splits_the_
 }
 
 async fn paid_out_and_not_confirmed(service: &Payment) -> i64 {
-    let merchant = service.jaypay.merchant_with_account("jaybank", "100-1");
+    let merchant = service.merchant_with_account("jaybank", "100-1").await;
     let payer = service.jaypay.member_with_balance(10000);
     let payment_id = id(&service
         .pay(&payment(&request_id(), &payer, &merchant, "3000"))
@@ -153,7 +153,7 @@ async fn finishing_a_payment_the_bank_paid_out_settles_it_once_without_recording
 #[tokio::test]
 async fn finishing_a_paid_payment_the_bank_has_not_paid_out_is_refused_and_changes_nothing() {
     let service = Payment::start().await;
-    let merchant = service.jaypay.merchant();
+    let merchant = service.merchant().await;
     let payer = service.jaypay.member_with_balance(10000);
     let payment_id = id(&service
         .pay(&payment(&request_id(), &payer, &merchant, "3000"))
@@ -204,7 +204,7 @@ async fn a_payout_the_ledger_did_not_confirm_leaves_the_payment_paid_until_the_s
 async fn a_payment_above_the_balance_fails_keeps_the_balance_and_is_recorded_as_failed() {
     let service = Payment::start().await;
     let payer = service.jaypay.member_with_balance(1000);
-    let merchant = service.jaypay.merchant();
+    let merchant = service.merchant().await;
     let body = payment(&request_id(), &payer, &merchant, "3000");
 
     let failed = service.pay(&body).await;
@@ -220,7 +220,7 @@ async fn a_payment_above_the_balance_fails_keeps_the_balance_and_is_recorded_as_
 async fn ignores_a_fee_rate_in_the_body() {
     let service = Payment::start().await;
     let payer = service.jaypay.member_with_balance(10000);
-    let merchant = service.jaypay.merchant();
+    let merchant = service.merchant().await;
 
     let paid = service
         .pay(&format!(
@@ -239,7 +239,7 @@ async fn refuses_a_merchant_that_is_not_a_valid_corporate_member() {
     let service = Payment::start().await;
     let payer = service.jaypay.member_with_balance(10000);
     let personal = service.jaypay.member_with_balance(0);
-    let closed_corporate = service.jaypay.merchant();
+    let closed_corporate = service.merchant().await;
     service
         .jaypay
         .with(|ledger| ledger.invalid.insert(closed_corporate.clone()));
@@ -254,7 +254,15 @@ async fn refuses_a_merchant_that_is_not_a_valid_corporate_member() {
     }
     assert_eq!(service.jaypay.balance(&payer), 10000);
     assert_eq!(service.count("SELECT count(*) FROM payment").await, 0);
-    assert_eq!(service.count("SELECT count(*) FROM merchant").await, 0);
+    assert_eq!(
+        service
+            .count(
+                "SELECT count(*) FROM merchant \
+                 WHERE merchant_id NOT IN (SELECT merchant_id FROM merchant_admission)"
+            )
+            .await,
+        0
+    );
 }
 
 #[tokio::test]
@@ -262,7 +270,7 @@ async fn a_payment_membership_service_fails_with_5xx_takes_nothing_and_the_repea
     for unconfirmed in ["payer", "merchant"] {
         let service = Payment::start().await;
         let payer = service.jaypay.member_with_balance(10000);
-        let merchant = service.jaypay.merchant();
+        let merchant = service.merchant().await;
         let request_id = request_id();
         let body = payment(&request_id, &payer, &merchant, "3000");
         let failing = if unconfirmed == "payer" {
@@ -304,7 +312,7 @@ async fn refuses_a_payer_that_is_not_a_valid_member() {
     service
         .jaypay
         .with(|ledger| ledger.invalid.insert(payer.clone()));
-    let merchant = service.jaypay.merchant();
+    let merchant = service.merchant().await;
     let request_id = request_id();
 
     let (refused, answer) = service
@@ -331,7 +339,7 @@ async fn refuses_a_payer_that_is_not_a_valid_member() {
 async fn refuses_an_amount_that_is_not_a_positive_whole_number_within_the_limit() {
     let service = Payment::start().await;
     let payer = service.jaypay.member_with_balance(20_000_000);
-    let merchant = service.jaypay.merchant();
+    let merchant = service.merchant().await;
 
     for (amount, expected) in [
         ("-1000", "INVALID_AMOUNT"),
@@ -367,7 +375,7 @@ async fn refuses_an_amount_that_is_not_a_positive_whole_number_within_the_limit(
 async fn accepts_the_limit_itself() {
     let service = Payment::start().await;
     let payer = service.jaypay.member_with_balance(10_000_000);
-    let merchant = service.jaypay.merchant();
+    let merchant = service.merchant().await;
 
     let paid = service
         .pay(&payment(&request_id(), &payer, &merchant, "10000000"))
@@ -382,7 +390,7 @@ async fn accepts_the_limit_itself() {
 async fn refuses_a_payment_without_a_usable_request_id() {
     let service = Payment::start().await;
     let payer = service.jaypay.member_with_balance(5000);
-    let merchant = service.jaypay.merchant();
+    let merchant = service.merchant().await;
 
     for request_id in ["", r#""requestId":"","#, r#""requestId":"has spaces","#] {
         let (refused, answer) = service
@@ -401,7 +409,7 @@ async fn refuses_a_payment_without_a_usable_request_id() {
 async fn refuses_form_fields_so_another_site_cannot_submit_a_payment() {
     let service = Payment::start().await;
     let payer = service.jaypay.member_with_balance(5000);
-    let merchant = service.jaypay.merchant();
+    let merchant = service.merchant().await;
 
     let (refused, answer) = service
         .send(
@@ -441,7 +449,7 @@ async fn refuses_a_body_that_is_not_the_json_it_documents() {
 async fn a_repeated_payment_debits_once_and_answers_with_the_first_result() {
     let service = Payment::start().await;
     let payer = service.jaypay.member_with_balance(10000);
-    let merchant = service.jaypay.merchant();
+    let merchant = service.merchant().await;
     let body = payment(&request_id(), &payer, &merchant, "3000");
 
     let first = service.pay(&body).await;
@@ -458,7 +466,7 @@ async fn concurrent_copies_of_one_payment_debit_once() {
     for _ in 0..3 {
         let service = Arc::new(Payment::start().await);
         let payer = service.jaypay.member_with_balance(10000);
-        let merchant = service.jaypay.merchant();
+        let merchant = service.merchant().await;
         let body = payment(&request_id(), &payer, &merchant, "3000");
 
         let results = concurrently(&service, move |service, _| {
@@ -485,7 +493,7 @@ async fn a_payment_whose_debit_answer_was_lost_finishes_on_the_repeat_after_the_
     ] {
         let service = Payment::start().await;
         let payer = service.jaypay.member_with_balance(10000);
-        let merchant = service.jaypay.merchant();
+        let merchant = service.merchant().await;
         let body = payment(&request_id(), &payer, &merchant, "3000");
         service
             .jaypay
@@ -516,7 +524,7 @@ async fn a_payment_whose_debit_answer_was_lost_finishes_on_the_repeat_after_the_
 async fn a_payment_whose_refused_debit_answer_was_lost_fails_on_the_repeat_and_keeps_the_balance() {
     let service = Payment::start().await;
     let payer = service.jaypay.member_with_balance(1000);
-    let merchant = service.jaypay.merchant();
+    let merchant = service.merchant().await;
     let body = payment(&request_id(), &payer, &merchant, "3000");
     service
         .jaypay
@@ -537,7 +545,7 @@ async fn a_payment_whose_refused_debit_answer_was_lost_fails_on_the_repeat_and_k
 async fn a_debit_money_service_fails_with_5xx_takes_nothing_and_the_repeat_debits_once() {
     let service = Payment::start().await;
     let payer = service.jaypay.member_with_balance(10000);
-    let merchant = service.jaypay.merchant();
+    let merchant = service.merchant().await;
     let body = payment(&request_id(), &payer, &merchant, "3000");
     service
         .jaypay
@@ -562,7 +570,7 @@ async fn a_debit_that_meets_an_entry_the_ledger_cannot_post_is_voided_and_the_pa
  {
     let service = Payment::start().await;
     let payer = service.jaypay.member_with_balance(10000);
-    let merchant = service.jaypay.merchant();
+    let merchant = service.merchant().await;
     let request_id = request_id();
     let body = payment(&request_id, &payer, &merchant, "3000");
     service
@@ -591,7 +599,7 @@ async fn a_debit_the_ledger_applied_although_it_answered_the_defect_is_paid_once
 {
     let service = Payment::start().await;
     let payer = service.jaypay.member_with_balance(10000);
-    let merchant = service.jaypay.merchant();
+    let merchant = service.merchant().await;
     let body = payment(&request_id(), &payer, &merchant, "3000");
     service.jaypay.with(|ledger| {
         ledger
@@ -610,7 +618,7 @@ async fn a_debit_the_ledger_applied_although_it_answered_the_defect_is_paid_once
 async fn a_payment_requested_before_the_clock_of_the_database_stepped_back_is_paid_by_the_sweep() {
     let service = Payment::start().await;
     let payer = service.jaypay.member_with_balance(10000);
-    let merchant = service.jaypay.merchant();
+    let merchant = service.merchant().await;
     let request_id = request_id();
     service
         .jaypay
@@ -634,7 +642,7 @@ async fn a_payment_requested_before_the_clock_of_the_database_stepped_back_is_pa
 async fn a_payment_whose_debit_answer_was_lost_is_paid_by_the_sweep_without_a_repeat() {
     let service = Payment::start().await;
     let payer = service.jaypay.member_with_balance(10000);
-    let merchant = service.jaypay.merchant();
+    let merchant = service.merchant().await;
     let request_id = request_id();
     service
         .jaypay
@@ -670,7 +678,7 @@ async fn a_payment_whose_refused_debit_answer_was_lost_is_failed_by_the_sweep_an
  {
     let service = Payment::start().await;
     let payer = service.jaypay.member_with_balance(1000);
-    let merchant = service.jaypay.merchant();
+    let merchant = service.merchant().await;
     let request_id = request_id();
     service
         .jaypay
@@ -700,7 +708,7 @@ async fn the_sweep_gives_up_after_its_attempts_with_an_error_and_a_repeat_still_
  {
     let service = Payment::start().await;
     let payer = service.jaypay.member_with_balance(10000);
-    let merchant = service.jaypay.merchant();
+    let merchant = service.merchant().await;
     let request_id = request_id();
     let body = payment(&request_id, &payer, &merchant, "3000");
     service
@@ -768,7 +776,7 @@ async fn the_sweep_gives_up_after_its_attempts_with_an_error_and_a_repeat_still_
 async fn a_last_sweep_whose_store_fails_logs_an_error_that_the_payment_may_stay_requested() {
     let service = Payment::start().await;
     let payer = service.jaypay.member_with_balance(10000);
-    let merchant = service.jaypay.merchant();
+    let merchant = service.merchant().await;
     let request_id = request_id();
     service
         .jaypay
@@ -809,7 +817,7 @@ async fn sweeps_and_repeats_of_a_lost_payment_at_once_debit_it_once() {
     for _ in 0..5 {
         let service = Arc::new(Payment::start().await);
         let payer = service.jaypay.member_with_balance(10000);
-        let merchant = service.jaypay.merchant();
+        let merchant = service.merchant().await;
         let request_id = request_id();
         let body = payment(&request_id, &payer, &merchant, "3000");
         service
@@ -845,7 +853,7 @@ async fn sweeps_and_repeats_of_a_lost_payment_at_once_debit_it_once() {
 async fn refuses_a_request_id_reused_for_a_different_payment() {
     let service = Payment::start().await;
     let payer = service.jaypay.member_with_balance(10000);
-    let merchant = service.jaypay.merchant();
+    let merchant = service.merchant().await;
     let request_id = request_id();
     service
         .pay(&payment(&request_id, &payer, &merchant, "3000"))
@@ -872,7 +880,7 @@ async fn refuses_a_request_id_reused_for_a_different_payment() {
 async fn counts_a_payment_sent_again_as_the_same_request() {
     let service = Payment::start().await;
     let payer = service.jaypay.member_with_balance(10000);
-    let merchant = service.jaypay.merchant();
+    let merchant = service.merchant().await;
     let body = payment(&request_id(), &payer, &merchant, "3000");
     service.pay(&body).await;
 
@@ -894,14 +902,14 @@ async fn counts_a_payment_sent_again_as_the_same_request() {
 async fn lists_only_paid_payments_for_settlement() {
     let service = Payment::start().await;
     let payer = service.jaypay.member_with_balance(5000);
-    let merchant = service.jaypay.merchant();
+    let merchant = service.merchant_whose_account_banking_lost().await;
     let paid = id(&service
         .pay(&payment(&request_id(), &payer, &merchant, "3000"))
         .await);
     let failed = id(&service
         .pay(&payment(&request_id(), &payer, &merchant, "3000"))
         .await);
-    let paid_out = service.jaypay.merchant_with_account("jaybank", "100-1");
+    let paid_out = service.merchant_with_account("jaybank", "100-1").await;
     let settled = id(&service
         .pay(&payment(&request_id(), &payer, &paid_out, "1000"))
         .await);
@@ -946,7 +954,7 @@ async fn concurrent_settlements_of_one_payment_settle_it_once() {
 async fn refuses_to_settle_a_failed_or_unknown_payment() {
     let service = Payment::start().await;
     let payer = service.jaypay.member_with_balance(0);
-    let merchant = service.jaypay.merchant();
+    let merchant = service.merchant().await;
     let failed = id(&service
         .pay(&payment(&request_id(), &payer, &merchant, "3000"))
         .await);
@@ -970,7 +978,7 @@ async fn refuses_to_settle_a_failed_or_unknown_payment() {
 async fn a_paid_payment_reports_its_request_and_its_debit_to_its_flow_under_its_request_id() {
     let service = Payment::start().await;
     let payer = service.jaypay.member_with_balance(10000);
-    let merchant = service.jaypay.merchant();
+    let merchant = service.merchant().await;
     let request_id = request_id();
     let body = payment(&request_id, &payer, &merchant, "3000");
 
@@ -995,7 +1003,7 @@ async fn a_paid_payment_reports_its_request_and_its_debit_to_its_flow_under_its_
 async fn a_payment_above_the_balance_reports_the_refused_debit() {
     let service = Payment::start().await;
     let payer = service.jaypay.member_with_balance(1000);
-    let merchant = service.jaypay.merchant();
+    let merchant = service.merchant().await;
     let request_id = request_id();
 
     service
@@ -1042,24 +1050,34 @@ async fn a_refused_merchant_reports_the_request_as_failed_with_the_reason() {
 }
 
 #[tokio::test]
-async fn a_merchant_is_recorded_at_its_first_payment_with_the_server_fee_rate_and_switched_on() {
+async fn a_merchant_is_recorded_at_its_admission_with_the_server_fee_rate_and_switched_on() {
     let service = Payment::start().await;
-    let merchant = service.jaypay.merchant();
+    let merchant = service.jaypay.corporate_member();
+    service
+        .jaypay
+        .registers_account(&merchant, "Shinhan", "110-222-333333");
     let (before, answer) = service.get(&format!("/merchants/{merchant}")).await;
     assert_eq!(before, StatusCode::NOT_FOUND);
     assert_eq!(error(&answer), "MERCHANT_NOT_FOUND");
-    let payer = service.jaypay.member_with_balance(10000);
 
-    service
-        .pay(&payment(&request_id(), &payer, &merchant, "3000"))
-        .await;
+    let (admitted, answer) = service.admit(&merchant, admission_of(&merchant)).await;
+    assert_eq!(admitted, StatusCode::OK, "{answer}");
 
-    let (found, recorded) = service.get(&format!("/merchants/{merchant}")).await;
+    let (found, mut recorded) = service.get(&format!("/merchants/{merchant}")).await;
     assert_eq!(found, StatusCode::OK);
+    assert!(
+        recorded
+            .as_object_mut()
+            .unwrap()
+            .remove("admittedAt")
+            .is_some_and(|at| at.is_string()),
+        "{recorded}"
+    );
     assert_eq!(
         recorded,
         serde_json::json!({
             "merchantId": merchant,
+            "businessNumber": business_number(merchant.parse().unwrap()),
             "feeRateBasisPoints": 250,
             "merchantStatus": "ACTIVE",
             "suspendedAt": null,
@@ -1073,7 +1091,7 @@ async fn a_merchant_is_recorded_at_its_first_payment_with_the_server_fee_rate_an
 async fn a_payment_charges_the_fee_rate_of_its_merchant_and_keeps_the_rate_it_was_taken_at() {
     let service = Payment::start().await;
     let payer = service.jaypay.member_with_balance(10000);
-    let merchant = service.jaypay.merchant();
+    let merchant = service.merchant().await;
     service
         .pay(&payment(&request_id(), &payer, &merchant, "3000"))
         .await;
@@ -1105,8 +1123,8 @@ async fn a_payment_charges_the_fee_rate_of_its_merchant_and_keeps_the_rate_it_wa
 #[tokio::test]
 async fn a_switched_off_merchant_gets_no_payout_until_it_is_switched_on_again() {
     let service = Payment::start().await;
-    let merchant = service.jaypay.merchant();
-    let other_merchant = service.jaypay.merchant();
+    let merchant = service.merchant().await;
+    let other_merchant = service.merchant().await;
     let payment_id = id(&service
         .pay(&payment(
             &request_id(),
@@ -1153,7 +1171,7 @@ async fn a_switched_off_merchant_gets_no_payout_until_it_is_switched_on_again() 
 async fn refuses_a_payment_to_a_switched_off_merchant_and_takes_nothing() {
     let service = Payment::start().await;
     let payer = service.jaypay.member_with_balance(10000);
-    let merchant = service.jaypay.merchant();
+    let merchant = service.merchant().await;
     assert_eq!(
         service
             .change_merchant(
@@ -1187,28 +1205,32 @@ async fn refuses_a_payment_to_a_switched_off_merchant_and_takes_nothing() {
 }
 
 #[tokio::test]
-async fn records_only_a_corporate_member_as_a_merchant() {
+async fn changes_the_terms_only_of_an_admitted_merchant() {
     let service = Payment::start().await;
     let personal = service.jaypay.member_with_balance(0);
-    let closed_corporate = service.jaypay.merchant();
+    let not_admitted = service.jaypay.corporate_member();
+    let closed_corporate = service.merchant().await;
     service
         .jaypay
         .with(|ledger| ledger.invalid.insert(closed_corporate.clone()));
 
-    let (refused, answer) = service
-        .change_merchant(
-            &format!("/merchants/{personal}"),
-            r#"{"feeRateBasisPoints":250,"merchantStatus":"ACTIVE"}"#,
-        )
-        .await;
+    for member in [&personal, &not_admitted] {
+        let (refused, answer) = service
+            .change_merchant(
+                &format!("/merchants/{member}"),
+                r#"{"feeRateBasisPoints":250,"merchantStatus":"ACTIVE"}"#,
+            )
+            .await;
 
-    assert_eq!(refused, StatusCode::NOT_FOUND);
-    assert_eq!(error(&answer), "MERCHANT_NOT_FOUND");
-    assert_eq!(answer["message"], "The merchantId names no merchant.");
-    assert_eq!(
-        service.get(&format!("/merchants/{personal}")).await.0,
-        StatusCode::NOT_FOUND
-    );
+        assert_eq!(refused, StatusCode::NOT_FOUND);
+        assert_eq!(error(&answer), "MERCHANT_NOT_FOUND");
+        assert_eq!(answer["message"], "The merchantId names no merchant.");
+        assert_eq!(
+            service.get(&format!("/merchants/{member}")).await.0,
+            StatusCode::NOT_FOUND
+        );
+    }
+    assert_eq!(service.count("SELECT count(*) FROM merchant").await, 1);
     assert_eq!(
         service
             .change_merchant(
@@ -1224,7 +1246,7 @@ async fn records_only_a_corporate_member_as_a_merchant() {
 #[tokio::test]
 async fn takes_a_fee_rate_of_ten_percent_as_the_highest() {
     let service = Payment::start().await;
-    let merchant = service.jaypay.merchant();
+    let merchant = service.merchant().await;
 
     let (status, answer) = service
         .change_merchant(
@@ -1240,7 +1262,7 @@ async fn takes_a_fee_rate_of_ten_percent_as_the_highest() {
 #[tokio::test]
 async fn refuses_a_fee_rate_or_a_status_that_a_merchant_cannot_have() {
     let service = Payment::start().await;
-    let merchant = service.jaypay.merchant();
+    let merchant = service.merchant().await;
 
     for (body, expected) in [
         (
@@ -1277,9 +1299,14 @@ async fn refuses_a_fee_rate_or_a_status_that_a_merchant_cannot_have() {
         assert_eq!(refused, StatusCode::BAD_REQUEST, "{body}");
         assert_eq!(error(&answer), expected, "{body}");
     }
+    let (_, unchanged) = service.get(&format!("/merchants/{merchant}")).await;
+    assert_eq!(unchanged["feeRateBasisPoints"], 250, "{unchanged}");
+    assert_eq!(unchanged["merchantStatus"], "ACTIVE", "{unchanged}");
     assert_eq!(
-        service.get(&format!("/merchants/{merchant}")).await.0,
-        StatusCode::NOT_FOUND
+        service
+            .count("SELECT count(*) FROM merchant_term_change WHERE reason_code <> 'ENROLLED'")
+            .await,
+        0
     );
     let (refused, answer) = service
         .change_merchant(
@@ -1296,21 +1323,26 @@ async fn refuses_a_fee_rate_or_a_status_that_a_merchant_cannot_have() {
 }
 
 #[tokio::test]
-async fn a_merchant_change_membership_service_does_not_confirm_changes_nothing() {
+async fn a_change_of_the_terms_of_a_merchant_asks_membership_service_nothing() {
     let service = Payment::start().await;
-    let merchant = service.jaypay.merchant();
+    let merchant = service.merchant().await;
     service
         .jaypay
         .with(|ledger| ledger.membership_failing.insert(merchant.clone()));
 
-    let (unconfirmed, answer) = service
+    let (changed, answer) = service
         .change_merchant(
             &format!("/merchants/{merchant}"),
-            r#"{"feeRateBasisPoints":250,"merchantStatus":"ACTIVE"}"#,
+            r#"{"feeRateBasisPoints":120,"merchantStatus":"ACTIVE"}"#,
         )
         .await;
 
-    assert_eq!(unconfirmed, StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(error(&answer), "MEMBERSHIP_NOT_CONFIRMED");
-    assert_eq!(service.count("SELECT count(*) FROM merchant").await, 0);
+    assert_eq!(changed, StatusCode::OK, "{answer}");
+    assert_eq!(answer["feeRateBasisPoints"], 120);
+    assert_eq!(
+        service
+            .jaypay
+            .with(|ledger| ledger.membership_calls.clone()),
+        Vec::<String>::new()
+    );
 }
