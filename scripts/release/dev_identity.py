@@ -104,7 +104,7 @@ def check(env_dir, commit, revision, proposed):
     build = pathlib.Path.cwd() / "build"
     build.mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir=build) as temporary:
-        root = pathlib.Path(temporary)
+        root = pathlib.Path(temporary) / "input"
         expected = snapshot(commit, root / "expected")
         baseline = expected / "envs/dev"
         if not baseline.exists():
@@ -133,6 +133,10 @@ def check(env_dir, commit, revision, proposed):
             source = env_dir / "service" / f"{name}.yaml"
             require(not source.is_symlink(), name, "service values file")
             shutil.copyfile(source, values / "service" / source.name)
+        if os.getuid() == 0:
+            for path in [root, *root.rglob("*")]:
+                if not path.is_symlink():
+                    path.chmod(0o755 if path.is_dir() else 0o644)
         try:
             rendered = render_dev.render(root, names)
         except ValueError as error:

@@ -107,3 +107,27 @@ class DevIdentityTest(unittest.TestCase):
             with self.subTest(status=status), patch("render_dev.subprocess.run", return_value=result), self.assertRaises(ValueError) as caught:
                 render_dev.render(pathlib.Path.cwd(), ["payment-service"])
             self.assertNotIn("private-setting", str(caught.exception))
+
+    def test_root_stages_readable_inputs_behind_a_private_directory(self):
+        import tempfile
+
+        def inspect(root, names):
+            self.assertEqual(root.parent.stat().st_mode & 0o077, 0)
+            self.assertTrue(root.stat().st_mode & 0o001)
+            self.assertTrue((root / "actual/deploy/envs/dev/service.yaml").stat().st_mode & 0o004)
+            raise ValueError("checked permissions")
+
+        with tempfile.TemporaryDirectory() as private:
+            base = pathlib.Path(private)
+            env = base / "deploy/envs/dev"
+            (env / "service").mkdir(parents=True)
+            (env / "service.yaml").write_text("SERVICE_IDENTITY")
+            (env / "service/payment-service.yaml").touch()
+            def snapshot(commit, target):
+                if commit == "candidate":
+                    return base / "deploy"
+                return target / "deploy"
+
+            with patch("dev_identity.snapshot", side_effect=snapshot), patch("dev_identity.os.getuid", return_value=0):
+                with patch("render_dev.render", side_effect=inspect), self.assertRaisesRegex(ValueError, "checked permissions"):
+                    dev_identity.check(env, "candidate", "different", "proposed")
