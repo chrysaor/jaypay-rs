@@ -23,6 +23,7 @@ import {
   type JobChange,
   type JobChanged,
   type JobPlace,
+  type LastRun,
   type ScheduledJob,
 } from '../api/scheduledJobs'
 import { useAccess } from '../permissions'
@@ -39,6 +40,7 @@ type Known = {
   startsARun: string
   beforeARun: string | null
   whenStalled: string
+  whenOverdue: string
   beforeAPause: readonly string[]
 }
 
@@ -52,6 +54,7 @@ function checkOf(title: string, subject: string, compared: string, passes: strin
     startsARun: 'The next look of a worker starts it, a minute later at most',
     beforeARun: null,
     whenStalled: 'A pass that waits for the ledger reads the same: read the passes of this check and the log of its worker.',
+    whenOverdue: 'Read the log of the worker of this check. Run now asks for a pass.',
     beforeAPause: [
       `While the check is paused, nothing compares ${compared} with the ledger, so a difference stays unseen until a pass runs again.`,
       'After two hours without a pass that ended, the alert of this check fires, and the pause does not silence it. Name the pause in the incident.',
@@ -85,6 +88,7 @@ const known: Record<string, Known> = {
     beforeARun:
       'In a cluster the CronJob of this job starts the run at its next wake, minute 5 of the next hour at the latest, so up to an hour from now. Where the service starts the job itself, as in Compose, it begins within a minute.',
     whenStalled: 'The next start of the job takes it up: read the log of the last pod of its CronJob, or of the service where no CronJob runs.',
+    whenOverdue: 'In a cluster read the CronJob of this job and the events of its last Job. Where the service starts the job itself, read its log.',
     beforeAPause: [
       'While the deletion is paused, the records that say which top-ups were counted stay past their 30 days, and the table grows. No total changes.',
       'No alert fires for a deletion that is paused. This page shows the pause until it ends.',
@@ -105,7 +109,41 @@ const states: Record<string, { label: string; tone: Tone }> = {
   WAITING: { label: 'Between two turns', tone: 'ok' },
   STALLED: { label: 'Not moving', tone: 'danger' },
   RUN_ASKED: { label: 'Run asked for', tone: 'ok' },
+  OVERDUE: { label: 'Overdue', tone: 'danger' },
   IDLE: { label: 'Waits for its slot', tone: 'off' },
+}
+
+const stoppedBeforeItsEnd = { label: 'Stopped before its end', tone: 'warn' } as const
+
+const results: Record<string, { label: string; tone: Tone }> = {
+  PASS: { label: 'Agreed with the ledger', tone: 'ok' },
+  MISMATCH: { label: 'Found a difference', tone: 'danger' },
+  INCOMPLETE: { label: 'Not complete', tone: 'warn' },
+  DONE: { label: 'Done', tone: 'ok' },
+  STOPPED: stoppedBeforeItsEnd,
+  FAILED: { label: 'Failed', tone: 'danger' },
+}
+
+function many(count: number, unit: string) {
+  return `${String(count)} ${unit}${count === 1 ? '' : 's'}`
+}
+
+function tookOf(run: LastRun) {
+  const seconds = Math.floor((Date.parse(run.endedAt) - Date.parse(run.startedAt)) / 1000)
+  if (!Number.isFinite(seconds) || seconds < 0) return null
+  if (seconds < 1) return 'less than a second'
+  if (seconds < 60) return many(seconds, 'second')
+  const [hours, minutes] = [Math.floor(seconds / 3600), Math.floor((seconds % 3600) / 60)]
+  const parts = hours === 0 ? [many(minutes, 'minute'), many(seconds % 60, 'second')] : [many(hours, 'hour'), many(minutes, 'minute')]
+  return parts.filter((part) => !part.startsWith('0 ')).join(' ')
+}
+
+function lastOf(run: LastRun) {
+  const took = tookOf(run)
+  const by = run.startedBy === 'STAFF' ? 'a staff member' : 'the timer'
+  const stopped = run.stopped ? ' A pause or the end of its process stopped it, and it is not complete.' : ''
+  const failed = run.failure === null ? '' : ` It failed: ${run.failure}`
+  return `Pass ${String(run.runId)}, started ${formatDateTime(run.startedAt)} by ${by}, ended ${formatDateTime(run.endedAt)}${took === null ? '' : ` after ${took}`}.${stopped}${failed}`
 }
 
 function scheduleOf(job: ScheduledJob) {
@@ -133,6 +171,10 @@ function saidOf(job: ScheduledJob, state: string) {
       return runAsked === null
         ? null
         : `${whoOf(runAsked)} asked for a pass ${formatDateTime(runAsked.changedAt)}: ${whyOf(runAsked)}. ${knownOf(job.name).startsARun}.`
+    case 'OVERDUE':
+      return `No pass started in the slot ${
+        job.overdueSlotAt == null ? 'of now' : `that began ${formatDateTime(job.overdueSlotAt)}`
+      }, and a pass starts within ten minutes of its slot. ${knownOf(job.name).whenOverdue}`
     case 'RUNNING':
       return run === null ? null : `${pass} runs. ${run.leasedBy ?? 'An instance'} holds it until ${formatDateTime(run.leasedUntil)}.`
     case 'WAITING':
@@ -361,6 +403,8 @@ function JobCard({ place, job }: { place: JobPlace; job: ScheduledJob }) {
   const [done, setDone] = useState<string | null>(null)
   const { title, subject, passes } = knownOf(job.name)
   const paused = job.paused !== null
+  const last = job.lastRun
+  const ended = last?.stopped === true ? stoppedBeforeItsEnd : results[last?.result ?? '']
   const offered: Action[] = [
     ...(access.runJobs && paused ? (['RESUME'] as const) : []),
     ...(access.pauseJobs ? (['PAUSE'] as const) : []),
@@ -384,6 +428,20 @@ function JobCard({ place, job }: { place: JobPlace; job: ScheduledJob }) {
       <dl className="facts">
         <dt>Next slot begins</dt>
         <dd>{formatDateTime(job.nextSlotAt)}</dd>
+        {last === undefined ? null : (
+          <>
+            <dt>Last pass that ended</dt>
+            <dd>
+              {last === null ? (
+                'No pass has ended yet.'
+              ) : (
+                <>
+                  <StatusBadge tone={ended?.tone}>{ended?.label ?? last.result}</StatusBadge> {lastOf(last)}
+                </>
+              )}
+            </dd>
+          </>
+        )}
         <dt>Read at</dt>
         <dd>{formatDateTime(job.readAt)}</dd>
       </dl>

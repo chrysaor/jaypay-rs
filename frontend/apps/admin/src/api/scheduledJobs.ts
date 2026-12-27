@@ -35,6 +35,16 @@ const openRunSchema = z.object({
   leasedUntil: z.string().nullable(),
 })
 
+const lastRunSchema = z.object({
+  runId: z.number(),
+  startedAt: z.string(),
+  endedAt: z.string(),
+  startedBy: z.string(),
+  result: z.string(),
+  stopped: z.boolean(),
+  failure: z.string().nullable(),
+})
+
 const jobSchema = z.object({
   name: z.string(),
   periodSeconds: z.number(),
@@ -45,6 +55,8 @@ const jobSchema = z.object({
   paused: changeSchema.nullable(),
   runAsked: changeSchema.nullable(),
   openRun: openRunSchema.nullable(),
+  lastRun: lastRunSchema.nullish(),
+  overdueSlotAt: z.string().nullish(),
 })
 
 const jobsSchema = z.object({ jobs: z.array(jobSchema) })
@@ -53,6 +65,7 @@ const changedSchema = z.object({ change: changeSchema, job: jobSchema })
 
 export type JobChange = z.output<typeof changeSchema>
 export type OpenRun = z.output<typeof openRunSchema>
+export type LastRun = z.output<typeof lastRunSchema>
 export type ScheduledJob = z.output<typeof jobSchema>
 export type JobChanged = z.output<typeof changedSchema>
 

@@ -6,7 +6,7 @@ use std::{
     time::Duration,
 };
 
-use jaypay_common::jobs::{Begun, Definition, Every, Job, OpenRun, Standing, StartedBy};
+use jaypay_common::jobs::{Begun, Definition, Every, Job, LastRun, OpenRun, Standing, StartedBy};
 use sqlx::{PgConnection, PgPool};
 use tracing::{info, warn};
 use uuid::Uuid;
@@ -31,6 +31,9 @@ const ASK_TO_STOP: &str = "UPDATE scheduled_job_run SET stop_asked_by_change = $
 
 const OPEN_RUN: &str = "SELECT run_id, started_at, started_by, moved_at, stop_asked_by_change, leased_by, leased_until \
      FROM scheduled_job_run WHERE job_name = $1 AND ended_at IS NULL";
+
+const LAST_RUN: &str = "SELECT run_id, started_at, ended_at, started_by, result, result = 'STOPPED' AS stopped, failure \
+     FROM scheduled_job_run WHERE job_name = $1 AND ended_at IS NOT NULL ORDER BY run_id DESC LIMIT 1";
 
 const TAKE: &str = "UPDATE scheduled_job_run SET lease_id = $2, leased_by = $3, \
          leased_until = clock_timestamp() + make_interval(secs => $4), moved_at = clock_timestamp() \
@@ -280,6 +283,13 @@ impl Job for Forgetting {
 
     async fn open_run(&self, reading: &mut PgConnection) -> Result<Option<OpenRun>, sqlx::Error> {
         sqlx::query_as(OPEN_RUN)
+            .bind(JOB)
+            .fetch_optional(reading)
+            .await
+    }
+
+    async fn last_run(&self, reading: &mut PgConnection) -> Result<Option<LastRun>, sqlx::Error> {
+        sqlx::query_as(LAST_RUN)
             .bind(JOB)
             .fetch_optional(reading)
             .await

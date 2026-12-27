@@ -3,7 +3,7 @@ use std::{collections::BTreeMap, time::Duration};
 use jaypay_common::{
     database::{POOL_WAIT, STATEMENT},
     http_client::REQUEST_TIMEOUT,
-    jobs::{Begun, Definition, Every, Job, OpenRun, Standing},
+    jobs::{Begun, Definition, Every, Job, LastRun, OpenRun, Standing},
     metrics::{Gauge, Metrics},
 };
 use outlast::saga::Saga;
@@ -296,6 +296,10 @@ const START: &str = "INSERT INTO top_up_ledger_pass (started_at, moved_at, start
 const OPEN_RUN: &str = "SELECT pass_id AS run_id, started_at, started_by, moved_at, stop_asked_by_change, \
          leased_by, leased_until \
      FROM top_up_ledger_pass WHERE ended_at IS NULL";
+
+const LAST_RUN: &str = "SELECT pass_id AS run_id, started_at, ended_at, started_by, result, \
+         stop_asked_by_change IS NOT NULL AS stopped, NULL::text AS failure \
+     FROM top_up_ledger_pass WHERE ended_at IS NOT NULL ORDER BY pass_id DESC LIMIT 1";
 
 const ASK_TO_STOP: &str = "UPDATE top_up_ledger_pass SET stop_asked_by_change = $1 \
      WHERE ended_at IS NULL AND stop_asked_by_change IS NULL";
@@ -1149,6 +1153,10 @@ impl Job for LedgerPass {
 
     async fn open_run(&self, reading: &mut PgConnection) -> Result<Option<OpenRun>, sqlx::Error> {
         sqlx::query_as(OPEN_RUN).fetch_optional(reading).await
+    }
+
+    async fn last_run(&self, reading: &mut PgConnection) -> Result<Option<LastRun>, sqlx::Error> {
+        sqlx::query_as(LAST_RUN).fetch_optional(reading).await
     }
 }
 

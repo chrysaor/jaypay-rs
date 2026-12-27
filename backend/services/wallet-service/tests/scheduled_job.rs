@@ -3,7 +3,7 @@ mod support;
 use std::time::Duration;
 
 use jaypay_common::{
-    jobs::{self, Admitted, Asked, Change, Refused, StartedBy},
+    jobs::{self, Admitted, Asked, Change, Job, Refused, StartedBy, State},
     staff::StaffReason,
 };
 use serde_json::{Value, json};
@@ -799,4 +799,85 @@ async fn a_pass_whose_holder_died_in_a_step_stays_open_until_its_lease_is_over_a
     assert_eq!(stack.asked().await, asked);
     assert_eq!(looked(&stack, &other).await, Admitted::Paused);
     assert_eq!(stack.passes().await, 1);
+}
+
+async fn twenty_minutes_into_a_slot(pool: &PgPool) -> PassTiming {
+    let now: OffsetDateTime = sqlx::query_scalar("SELECT clock_timestamp()")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    PassTiming {
+        start_every: Duration::from_secs(u64::try_from(now.unix_timestamp()).unwrap() - 20 * 60),
+        ..AT_ONCE
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_job_tells_its_last_ended_pass_beside_an_open_one_and_a_slot_whose_pass_did_not_start_as_overdue()
+ {
+    let stack = Stack::start().await;
+    let worker = stack.timed("a", twenty_minutes_into_a_slot(&stack.pool).await);
+    let slot = worker.definition().schedule.period;
+    let read = async || jobs::status(&stack.pool, &*worker).await.unwrap();
+    let never_ran = read().await;
+    assert_eq!(
+        (never_ran.last_run.clone(), never_ran.overdue_slot()),
+        (None, None)
+    );
+    assert_eq!(never_ran.states(), [State::Idle]);
+
+    let first = stack.ended(&worker).await;
+    let in_its_slot = read().await;
+    let last = in_its_slot.last_run.clone().unwrap();
+    assert_eq!(json!(last.run_id), first["pass_id"]);
+    assert_eq!(json!(last.result), first["result"]);
+    assert_eq!(
+        (last.started_by.as_str(), last.stopped, last.failure.clone()),
+        ("TIMER", false, None)
+    );
+    assert!(last.started_at <= last.ended_at, "{last:?}");
+    assert_eq!(in_its_slot.overdue_slot(), None);
+
+    sqlx::query(
+        "UPDATE top_up_ledger_pass SET started_at = started_at - interval '1 hour', \
+         moved_at = moved_at - interval '1 hour', ended_at = ended_at - interval '1 hour'",
+    )
+    .execute(&stack.pool)
+    .await
+    .unwrap();
+    let a_slot_later = read().await;
+    assert_eq!(
+        a_slot_later
+            .overdue_slot()
+            .map(OffsetDateTime::unix_timestamp),
+        Some(i64::try_from(slot.as_secs()).unwrap())
+    );
+    assert_eq!(a_slot_later.states(), [State::Overdue]);
+
+    let open = worker.leased().await.unwrap().unwrap();
+    let running = read().await;
+    assert_eq!(running.states(), [State::Running]);
+    assert_eq!(
+        running.open_run.as_ref().map(|run| run.run_id),
+        Some(open.pass_id)
+    );
+    assert_eq!(
+        running.last_run.as_ref().map(|run| run.run_id),
+        Some(last.run_id)
+    );
+    assert_eq!(running.overdue_slot(), None);
+
+    let pause = paused(&stack, &worker).await;
+    worker.release(&open).await.unwrap();
+    worker.turn().await.unwrap();
+    let stopped = read().await;
+    let last = stopped.last_run.clone().unwrap();
+    assert_eq!(last.run_id, open.pass_id);
+    assert_eq!(
+        (last.result.as_str(), last.stopped, last.failure),
+        ("INCOMPLETE", true, None)
+    );
+    stopped_by(&stack.pass().await, &pause);
+    assert_eq!(stopped.states(), [State::Paused]);
+    assert_eq!(stopped.overdue_slot(), None);
 }

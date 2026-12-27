@@ -8,6 +8,12 @@ use super::{Change, Definition, Job, READ_HELD, control::changed};
 use crate::instant;
 
 pub const STALLED_AFTER: Duration = Duration::from_secs(600);
+pub const OVERDUE_AFTER: Duration = Duration::from_secs(600);
+
+const PAUSE_OVER: &str = "SELECT least(pause.paused_until, (SELECT min(resume.changed_at) FROM scheduled_job_change resume \
+         WHERE resume.job_name = pause.job_name AND resume.action = 'RESUME' AND resume.change_id > pause.change_id)) \
+     FROM scheduled_job_change pause WHERE pause.job_name = $1 AND pause.action = 'PAUSE' \
+     ORDER BY pause.change_id DESC LIMIT 1";
 
 const READ_AT_ONCE: &str = "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY";
 
@@ -40,6 +46,20 @@ pub struct OpenRun {
     pub leased_until: Option<OffsetDateTime>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, FromRow, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LastRun {
+    pub run_id: i64,
+    #[serde(serialize_with = "instant_text")]
+    pub started_at: OffsetDateTime,
+    #[serde(serialize_with = "instant_text")]
+    pub ended_at: OffsetDateTime,
+    pub started_by: String,
+    pub result: String,
+    pub stopped: bool,
+    pub failure: Option<String>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum State {
@@ -49,6 +69,7 @@ pub enum State {
     Waiting,
     Stalled,
     RunAsked,
+    Overdue,
     Idle,
 }
 
@@ -59,10 +80,14 @@ pub struct Status {
     pub paused: Option<Change>,
     pub run_asked: Option<Change>,
     pub open_run: Option<OpenRun>,
+    pub last_run: Option<LastRun>,
+    pub started_last: Option<OffsetDateTime>,
+    pub pause_over_at: Option<OffsetDateTime>,
 }
 
 impl Status {
     pub fn states(&self) -> Vec<State> {
+        let overdue = self.overdue_slot().map(|_| State::Overdue);
         let of_the_run = match &self.open_run {
             Some(run) if run.stop_asked_by_change.is_some() => Some(State::Stopping),
             Some(run) if run.leased_until.is_some_and(|until| until > self.read_at) => {
@@ -71,14 +96,29 @@ impl Status {
             Some(run) if run.moved_at + STALLED_AFTER <= self.read_at => Some(State::Stalled),
             Some(_) => Some(State::Waiting),
             None if self.run_asked.is_some() => Some(State::RunAsked),
-            None if self.paused.is_some() => None,
+            None if self.paused.is_some() || overdue.is_some() => None,
             None => Some(State::Idle),
         };
         self.paused
             .iter()
             .map(|_| State::Paused)
             .chain(of_the_run)
+            .chain(overdue)
             .collect()
+    }
+
+    pub fn overdue_slot(&self) -> Option<OffsetDateTime> {
+        let slot = self.definition.schedule.slot_of(self.read_at);
+        let no_start_was_turned_away = self.paused.is_none()
+            && self.open_run.is_none()
+            && self.pause_over_at.is_none_or(|over| over <= slot)
+            && self
+                .last_run
+                .as_ref()
+                .is_none_or(|run| run.ended_at <= slot);
+        let late = slot + OVERDUE_AFTER <= self.read_at
+            && self.started_last.is_some_and(|started| started < slot);
+        (no_start_was_turned_away && late).then_some(slot)
     }
 
     pub fn next_slot(&self) -> OffsetDateTime {
@@ -104,6 +144,13 @@ pub async fn status<J: Job>(pool: &PgPool, job: &J) -> Result<Status, sqlx::Erro
         None => None,
     };
     let open_run = job.open_run(&mut reading).await?;
+    let last_run = job.last_run(&mut reading).await?;
+    let started_last = job.standing(&mut reading).await?.started_last;
+    let pause_over_at = sqlx::query_scalar(PAUSE_OVER)
+        .bind(definition.name)
+        .fetch_optional(&mut *reading)
+        .await?
+        .flatten();
     reading.commit().await?;
     Ok(Status {
         definition,
@@ -111,6 +158,9 @@ pub async fn status<J: Job>(pool: &PgPool, job: &J) -> Result<Status, sqlx::Erro
         paused,
         run_asked,
         open_run,
+        last_run,
+        started_last,
+        pause_over_at,
     })
 }
 
@@ -166,6 +216,9 @@ mod tests {
             paused: paused.then(|| change("PAUSE")),
             run_asked: run_asked.then(|| change("RUN_NOW")),
             open_run,
+            last_run: None,
+            started_last: None,
+            pause_over_at: None,
         }
     }
 
@@ -205,6 +258,110 @@ mod tests {
         );
     }
 
+    fn ended(started_at: &str, ended_at: &str) -> LastRun {
+        LastRun {
+            run_id: 8,
+            started_at: at(started_at),
+            ended_at: at(ended_at),
+            started_by: "TIMER".to_owned(),
+            result: "DONE".to_owned(),
+            stopped: false,
+            failure: None,
+        }
+    }
+
+    fn after_a_run(started_at: &str, ended_at: &str) -> Status {
+        Status {
+            last_run: Some(ended(started_at, ended_at)),
+            started_last: Some(at(started_at)),
+            ..standing(false, false, None)
+        }
+    }
+
+    fn read_at(status: Status, now: &str) -> Status {
+        Status {
+            read_at: at(now),
+            ..status
+        }
+    }
+
+    const SLOT: &str = "2026-12-26T09:30:00Z";
+    const LATE: &str = "2026-12-26T09:40:00Z";
+
+    #[test]
+    fn a_slot_whose_run_did_not_start_ten_minutes_into_it_is_overdue() {
+        let ran_a_slot_ago = || after_a_run("2026-12-26T08:30:01Z", "2026-12-26T08:30:09Z");
+
+        assert_eq!(
+            read_at(ran_a_slot_ago(), "2026-12-26T09:39:59.999999Z").overdue_slot(),
+            None
+        );
+        let late = read_at(ran_a_slot_ago(), LATE);
+        assert_eq!(late.overdue_slot(), Some(at(SLOT)));
+        assert_eq!(late.states(), [State::Overdue]);
+        let asked = Status {
+            run_asked: Some(change("RUN_NOW")),
+            ..late
+        };
+        assert_eq!(asked.states(), [State::RunAsked, State::Overdue]);
+    }
+
+    #[test]
+    fn a_slot_that_no_start_could_have_taken_is_not_overdue() {
+        let ran_a_slot_ago = || after_a_run("2026-12-26T08:30:01Z", "2026-12-26T08:30:09Z");
+        let late = |status: Status| read_at(status, LATE);
+        let never_ran = late(standing(false, false, None));
+        let paused = late(Status {
+            paused: Some(change("PAUSE")),
+            ..ran_a_slot_ago()
+        });
+        let open = late(Status {
+            open_run: Some(run("2026-12-26T08:30:02Z", None, false)),
+            ..ran_a_slot_ago()
+        });
+        let staff_ran_in_the_slot =
+            late(after_a_run("2026-12-26T09:31:00Z", "2026-12-26T09:31:05Z"));
+        let a_run_ended_in_the_slot = late(after_a_run(
+            "2026-12-26T08:30:01Z",
+            "2026-12-26T09:30:00.000001Z",
+        ));
+        let a_run_ended_as_the_slot_began = late(after_a_run("2026-12-26T08:30:01Z", SLOT));
+        let a_pause_ended_in_the_slot = late(Status {
+            pause_over_at: Some(at("2026-12-26T09:35:00Z")),
+            ..ran_a_slot_ago()
+        });
+        let a_pause_ended_before_the_slot = late(Status {
+            pause_over_at: Some(at(SLOT)),
+            ..ran_a_slot_ago()
+        });
+
+        assert_eq!(never_ran.overdue_slot(), None);
+        assert_eq!(never_ran.states(), [State::Idle]);
+        assert_eq!(paused.overdue_slot(), None);
+        assert_eq!(open.overdue_slot(), None);
+        assert_eq!(staff_ran_in_the_slot.overdue_slot(), None);
+        assert_eq!(a_run_ended_in_the_slot.overdue_slot(), None);
+        assert_eq!(a_run_ended_as_the_slot_began.overdue_slot(), Some(at(SLOT)));
+        assert_eq!(a_pause_ended_in_the_slot.overdue_slot(), None);
+        assert_eq!(a_pause_ended_before_the_slot.overdue_slot(), Some(at(SLOT)));
+    }
+
+    #[test]
+    fn a_schedule_shorter_than_the_wait_is_never_overdue() {
+        let every_five_minutes = Status {
+            definition: Definition {
+                name: "check",
+                schedule: Every {
+                    period: Duration::from_secs(5 * 60),
+                    offset: Duration::ZERO,
+                },
+            },
+            ..after_a_run("2026-12-26T08:30:01Z", "2026-12-26T08:30:09Z")
+        };
+
+        assert_eq!(every_five_minutes.overdue_slot(), None);
+    }
+
     #[test]
     fn the_next_slot_begins_a_period_after_the_slot_of_now() {
         assert_eq!(
@@ -214,10 +371,27 @@ mod tests {
     }
 
     #[test]
+    fn the_last_run_is_written_with_its_instants_as_text_and_the_names_of_the_api() {
+        assert_eq!(
+            serde_json::to_value(ended("2026-12-26T08:30:01Z", "2026-12-26T08:30:09.500Z"))
+                .unwrap(),
+            serde_json::json!({
+                "runId": 8,
+                "startedAt": "2026-12-26T08:30:01Z",
+                "endedAt": "2026-12-26T08:30:09.500Z",
+                "startedBy": "TIMER",
+                "result": "DONE",
+                "stopped": false,
+                "failure": null
+            })
+        );
+    }
+
+    #[test]
     fn the_states_are_written_in_capitals() {
         assert_eq!(
-            serde_json::to_value([State::RunAsked, State::Idle]).unwrap(),
-            serde_json::json!(["RUN_ASKED", "IDLE"])
+            serde_json::to_value([State::RunAsked, State::Overdue, State::Idle]).unwrap(),
+            serde_json::json!(["RUN_ASKED", "OVERDUE", "IDLE"])
         );
     }
 }
