@@ -9,7 +9,7 @@ pub(super) use receipt::{record_cancellation, record_evidence_hold, record_movem
 
 use super::payout_control::{Control, DispatchEvidence, WAIT_OF_A_PAYOUT, inspect_dispatch};
 use crate::domain::{
-    CURRENCY, PayoutObligation, PayoutRecordedWhen,
+    CURRENCY, PayoutClosing, PayoutObligation, PayoutRecordedWhen,
     payout_budget::{Bucket, Scope, Totals, Usage, propose},
     well_formed_request_id,
 };
@@ -308,21 +308,30 @@ pub async fn release_cancelled(
     else {
         return Ok(false);
     };
-    commit_cancellation(tx, attempt.payment_id, proof.transaction_number()).await
+    commit_cancellation(
+        tx,
+        attempt.payment_id,
+        proof.transaction_number(),
+        PayoutClosing::Cancelled,
+    )
+    .await
 }
 
 async fn commit_cancellation(
     mut tx: Transaction<'_, Postgres>,
     payment_id: i64,
     transaction_number: i64,
+    closing: PayoutClosing,
 ) -> Result<bool, sqlx::Error> {
     let inserted = sqlx::query(
-        "INSERT INTO payout_cancellation (payment_id, transaction_number, verified_control_revision)
-         SELECT payment_id, $2, control_revision FROM payout_reservation WHERE payment_id = $1
+        "INSERT INTO payout_cancellation
+             (payment_id, transaction_number, verified_control_revision, outcome)
+         SELECT payment_id, $2, control_revision, $3 FROM payout_reservation WHERE payment_id = $1
          ON CONFLICT DO NOTHING",
     )
     .bind(payment_id)
     .bind(transaction_number)
+    .bind(closing.name())
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;

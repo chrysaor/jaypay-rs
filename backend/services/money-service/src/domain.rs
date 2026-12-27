@@ -4255,6 +4255,29 @@ impl ObligationProvenance {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PayoutClosing {
+    Cancelled,
+    Refused,
+}
+
+impl PayoutClosing {
+    pub fn named(name: &str) -> Option<Self> {
+        match name {
+            "CANCELLED" => Some(Self::Cancelled),
+            "REFUSED" => Some(Self::Refused),
+            _ => None,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Cancelled => "CANCELLED",
+            Self::Refused => "REFUSED",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PayoutObligation {
     pub payment_id: String,

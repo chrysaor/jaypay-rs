@@ -3318,11 +3318,11 @@ Response body: `object`
 
 ### POST `/ledger/payouts/cancellations`
 
-Only a verified direct banking-service caller can present a final cancellation. The route is internal and registered only with `MONEY_PAYOUT_DISPATCH_GRANTS=true`. It records evidence of a completed cancellation. It cannot order a bank to cancel or send money.
+Only a verified direct banking-service caller can present a final cancellation or a final refusal of the bank. The route is internal and registered only with `MONEY_PAYOUT_DISPATCH_GRANTS=true`. It records evidence that the bank moved nothing and will move nothing under the key. It cannot order a bank to cancel or send money.
 
-Use the [dispatch grant fields](#post-ledgerpayoutsdispatch-grants) except `callId`. Include `transactionNumber` as a positive canonical decimal string and `outcome` as `CANCELLED`. The original control incarnation, both revisions, payment, attempt, merchant, account, net amount and currency must match. The body must fit in 4096 bytes.
+Use the [dispatch grant fields](#post-ledgerpayoutsdispatch-grants) except `callId`. Include `transactionNumber` as a positive canonical decimal string and `outcome` as `CANCELLED` or `REFUSED`. The original control incarnation, both revisions, payment, attempt, merchant, account, net amount and currency must match. The body must fit in 4096 bytes. The ledger checks both outcomes the same way and keeps the outcome with the closing in `payout_cancellation.outcome`. It does not read the stop, so a reservation closes during one. See [0284](decisions/0284-the-ledger-closes-a-reservation-on-a-proven-refusal-and-records-how-it-closed.md).
 
-An empty 200 acknowledges a verified cancellation or its exact repeat in the absence of a conflict. A missing direct identity gives 403 at the handler. Authentication can reject a request earlier. Malformed input gives 400, conflicting evidence or a missing reservation gives 409 and unavailable storage gives 503. Retry an unanswered request with the same terms and number. On conflict keep the payment under review and deliver an [evidence hold](#post-ledgerpayoutsevidence-holds).
+An empty 200 acknowledges a verified closing or its exact repeat, with the same number, revision and outcome, in the absence of a conflict. A missing direct identity gives 403 at the handler. Authentication can reject a request earlier. Malformed input gives 400, conflicting evidence or a missing reservation gives 409 and unavailable storage gives 503. Retry an unanswered request with the same terms and number. On conflict keep the payment under review and deliver an [evidence hold](#post-ledgerpayoutsevidence-holds).
 
 ### POST `/ledger/payouts/dispatch-grants`
 
@@ -3397,7 +3397,9 @@ Only a verified direct payment-service request can read this internal route. It 
 
 A 200 returns the [movement fields](#post-ledgerpayoutsmovements) with `outcome` set to `CONFIRMED` or `RETURNED`, plus the original `controlIncarnation` (UUID string) and `obligationRevision` (positive integer). Only a return includes `returnNumber`, a positive decimal string distinct from the original transaction number. The ledger must verify the original posting and its full reversal together for a return.
 
-Missing or conflicting proof, cancellation or a hold gives 409. Malformed input gives 400, an unverified peer gives 403 at the handler and unavailable storage gives 503. A timeout leaves the payment unchanged. Repeat the read with the same payment number.
+A reservation that [closed without a movement](#post-ledgerpayoutscancellations) answers 200 with the same fields and `outcome` set to `REFUSED` or `CANCELLED`. Its `transactionNumber` is the number of the bank that the closing names, and it has no `returnNumber`. The ledger answers so only while the verified revision of the closing is that of the reservation and no hold, movement, return or confirmation exists. A caller that does not know the two outcomes takes them as no outcome.
+
+Missing or conflicting proof, a closing beside a movement or a hold gives 409. Malformed input gives 400, an unverified peer gives 403 at the handler and unavailable storage gives 503. A timeout leaves the payment unchanged. Repeat the read with the same payment number.
 
 ### POST `/ledger/payouts/returns`
 
