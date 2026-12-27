@@ -128,15 +128,25 @@ describe('member detail', () => {
     expect(form.getByLabelText('Name')).toHaveValue('Hong Gildong')
     expect(form.getByLabelText('Email')).toHaveValue('hong@example.com')
     expect(form.getByLabelText('Address')).toHaveValue('Seoul')
-    expect(form.getByLabelText('Active')).toBeChecked()
+    expect(form.getByText('Active')).toBeInTheDocument()
+    expect(form.queryByLabelText('Active')).not.toBeInTheDocument()
     expect(form.getByLabelText('Corporate account')).not.toBeChecked()
   })
 
-  test('saves changes with the boolean fields the backend reads', async () => {
+  test('shows a member who is not valid as inactive, with no way to change that', async () => {
+    fakeRoutes({ ...signedInAs(), [findRoute]: { body: { ...member, valid: false } } })
+    renderApp('/members/1')
+
+    const form = await region('Profile')
+    expect(form.getByText('Inactive')).toBeInTheDocument()
+    expect(form.queryByRole('checkbox', { name: /active/i })).not.toBeInTheDocument()
+  })
+
+  test('saves changes without the valid flag, which no edit changes', async () => {
     const requests = fakeRoutes({
       ...signedInAs(),
       [findRoute]: { body: member },
-      [modifyRoute]: { body: { ...member, email: 'gildong@example.com', valid: false } },
+      [modifyRoute]: { body: { ...member, email: 'gildong@example.com' } },
     })
     const user = renderApp('/members/1')
 
@@ -144,7 +154,6 @@ describe('member detail', () => {
     const email = form.getByLabelText('Email')
     await user.clear(email)
     await user.type(email, 'gildong@example.com')
-    await user.click(form.getByLabelText('Active'))
     await user.selectOptions(form.getByLabelText('Reason code'), 'CUSTOMER_REQUEST')
     await user.type(form.getByLabelText('Reason'), 'The member asked for a new email')
     await user.click(form.getByRole('button', { name: 'Save changes' }))
@@ -157,7 +166,6 @@ describe('member detail', () => {
       name: 'Hong Gildong',
       email: 'gildong@example.com',
       address: 'Seoul',
-      valid: false,
       corp: false,
       reasonCode: 'CUSTOMER_REQUEST',
       reason: 'The member asked for a new email',
@@ -582,7 +590,6 @@ describe('member detail', () => {
     expect(form.getByLabelText('Name')).toBeDisabled()
     expect(form.getByLabelText('Email')).toBeDisabled()
     expect(form.getByLabelText('Address')).toBeDisabled()
-    expect(form.getByLabelText('Active')).toBeDisabled()
     expect(form.getByLabelText('Corporate account')).toBeDisabled()
     expect(form.queryByRole('button', { name: 'Save changes' })).not.toBeInTheDocument()
   })
