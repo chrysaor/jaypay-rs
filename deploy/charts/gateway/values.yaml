@@ -230,6 +230,7 @@ customerSite:
     - { service: payment, method: POST, path: /payment/request }
     - { service: payment, method: GET, path: "/payment/history/[0-9]+" }
     - { service: payment, method: GET, path: "/merchants/[0-9]+" }
+    - { service: payment, method: PUT, path: "/merchants/[0-9]+/admission" }
     - { service: payment, method: GET, path: "/merchants/[0-9]+/payments" }
     - { service: payment, method: GET, path: "/merchants/[0-9]+/payments/summary" }
     - { service: payment, method: GET, path: "/merchants/[0-9]+/payouts" }
