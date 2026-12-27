@@ -285,6 +285,35 @@ impl Members for PgMembers {
         Ok(Some(valid))
     }
 
+    async fn make_valid(
+        &self,
+        id: MembershipId,
+        change: &FieldChange,
+        by: &ChangedBy,
+    ) -> Result<bool, StoreFailed> {
+        let mut transaction = self.database.begin().await.map_err(failed)?;
+        let Some(valid) = sqlx::query_scalar::<_, bool>(
+            "SELECT is_valid FROM membership WHERE membership_id = $1 FOR UPDATE",
+        )
+        .bind(id.number())
+        .fetch_optional(&mut *transaction)
+        .await
+        .map_err(failed)?
+        else {
+            return Ok(false);
+        };
+        if !valid {
+            sqlx::query("UPDATE membership SET is_valid = true WHERE membership_id = $1")
+                .bind(id.number())
+                .execute(&mut *transaction)
+                .await
+                .map_err(failed)?;
+            record(&mut transaction, id, std::slice::from_ref(change), by).await?;
+            transaction.commit().await.map_err(failed)?;
+        }
+        Ok(true)
+    }
+
     async fn changes_of(
         &self,
         id: MembershipId,

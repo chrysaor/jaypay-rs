@@ -71,6 +71,7 @@ The two endpoints under `/banking/firmbanking/recharge` are the charge and the r
 | membership-service | POST | `/memberships` |
 | membership-service | POST | `/memberships/pending-accounts/{membershipId}/check-again` |
 | membership-service | PUT | `/memberships/{membershipId}` |
+| membership-service | PUT | `/memberships/{membershipId}/confirmed-bank-account` |
 | money-aggregation-service | POST | `/money/aggregation/get-money-sum-by-address` |
 | money-query-service | GET | `/money/query/get-money-sum-by-address/{address}` |
 | money-query-service | GET | `/money/query/jobs` |
@@ -1131,7 +1132,7 @@ Response body: `object`
 | `changes[].changedBy` | `one of STAFF, MEMBER, SYSTEM` |
 | `changes[].field` | `one of NAME, EMAIL, ADDRESS, VALID, CORP` |
 | `changes[].reason` | `string` |
-| `changes[].reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER, INSIDE_THE_NETWORK, SIGN_UP_UNDONE` |
+| `changes[].reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER, INSIDE_THE_NETWORK, SIGN_UP_UNDONE, SIGN_UP_AGAIN, BANK_ACCOUNT_CONFIRMED` |
 | `changes[].reference` | `string` |
 | `changes[].service` | `string` |
 | `changes[].staff` | `string` |
@@ -1203,7 +1204,7 @@ Response body: `object`
 
 ### PUT `/memberships/{membershipId}`
 
-`PUT /memberships/{membershipId}` edits the member of the path. It answers 404 `MEMBERSHIP_NOT_FOUND` when the id names no member, before it asks Keycloak anything, and 400 `MEMBERSHIP_ID_MISMATCH` when the body sends a `membershipId` that is not the one of the path. The body may leave `membershipId` out. It answers 400 `NAME_REQUIRED`, `EMAIL_REQUIRED` or `ADDRESS_REQUIRED` when that field is missing or blank, 400 `NAME_TOO_LONG` or `ADDRESS_TOO_LONG` for more than 255 characters, 400 `EMAIL_MALFORMED`, 400 `MEMBERSHIP_MUST_STAY_VALID` for `valid: false`, 409 `EMAIL_TAKEN` for an email that another account has, and the 503 and 500 answers of the sign-up when Keycloak does not take the change. None of these changes the member, and the same edit sent again settles a 503. Without the member's own mark it answers 400 `REVIEW_REASON_REQUIRED` or `REVIEW_REASON_CODE_UNKNOWN` and 403 `STAFF_NOT_NAMED`, and the member's own request that makes it corporate answers 403 `CORPORATE_BY_STAFF`. `PUT /memberships/merchants` does the same for the member that `membershipId` of the body names, and answers 400 `MEMBERSHIP_ID_REQUIRED` when it is missing or no number. `valid` must be `true` in the request, but an edit keeps the stored `valid` of the member, answers it and records no change of it, so no edit lifts a member that is not valid.
+`PUT /memberships/{membershipId}` edits the member of the path. It answers 404 `MEMBERSHIP_NOT_FOUND` when the id names no member, before it asks Keycloak anything, and 400 `MEMBERSHIP_ID_MISMATCH` when the body sends a `membershipId` that is not the one of the path. The body may leave `membershipId` out. It answers 400 `NAME_REQUIRED`, `EMAIL_REQUIRED` or `ADDRESS_REQUIRED` when that field is missing or blank, 400 `NAME_TOO_LONG` or `ADDRESS_TOO_LONG` for more than 255 characters, 400 `EMAIL_MALFORMED`, 409 `EMAIL_TAKEN` for an email that another account has, and the 503 and 500 answers of the sign-up when Keycloak does not take the change. None of these changes the member, and the same edit sent again settles a 503. Without the member's own mark it answers 400 `REVIEW_REASON_REQUIRED` or `REVIEW_REASON_CODE_UNKNOWN` and 403 `STAFF_NOT_NAMED`, and the member's own request that makes it corporate answers 403 `CORPORATE_BY_STAFF`. `PUT /memberships/merchants` does the same for the member that `membershipId` of the body names, and answers 400 `MEMBERSHIP_ID_REQUIRED` when it is missing or no number. The request has no `valid`, and one that an older console sends is ignored whatever it holds: an edit keeps the stored `valid` of the member, answers it and records no change of it. Only [`PUT /memberships/{membershipId}/confirmed-bank-account`](#put-membershipsmembershipidconfirmed-bank-account) makes a member valid.
 
 Request body: `object`
 
@@ -1217,7 +1218,6 @@ Request body: `object`
 | `reason` | `string` |
 | `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
 | `reference` | `string` |
-| `valid` | `boolean` |
 
 Response body: `object`
 
@@ -1228,6 +1228,17 @@ Response body: `object`
 | `email` | `string` |
 | `membershipId` | `string` |
 | `name` | `string` |
+| `valid` | `boolean` |
+
+### PUT `/memberships/{membershipId}/confirmed-bank-account`
+
+`PUT /memberships/{membershipId}/confirmed-bank-account` tells membership-service that the bank confirmed an account the member registered. It takes no body. Only banking-service may send it, named in `X-JayPay-Service` or by its service token, see [Service identity](../SECURITY.md#service-identity): a request without the name of a service answers 403 `SERVICE_NOT_NAMED`, and another service, a staff member or the customer site answers 403 `CONFIRMED_BANK_ACCOUNT_NOT_FOR_THIS_CALLER`. Both gateways remove `X-JayPay-Service`, so no request from outside passes. A member that is not valid becomes valid, and the same transaction writes one `VALID` row of `membership_change` by `SYSTEM` with the reason code `BANK_ACCOUNT_CONFIRMED` and the calling service. A member that is valid already gets the same answer and no row, so the notice may be sent any number of times, and of two notices at once one writes the row. An id that names no member, or is no number, answers 404 `MEMBERSHIP_NOT_FOUND`. The route does not ask banking-service whether the account exists.
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `membershipId` | `string` |
 | `valid` | `boolean` |
 
 ## money-aggregation-service

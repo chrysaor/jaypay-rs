@@ -97,7 +97,6 @@ fn edit(member: i64, name: &str, address: &str, corp: bool, extra: Value) -> Val
         "name": name,
         "email": "kim@example.com",
         "address": address,
-        "valid": true,
         "corp": corp,
     });
     body.as_object_mut()
@@ -642,6 +641,7 @@ const RECORDED: &[(&str, &str)] = &[
     ("POST", "/memberships"),
     ("PUT", "/memberships/merchants"),
     ("PUT", "/memberships/{id}"),
+    ("PUT", "/memberships/{id}/confirmed-bank-account"),
 ];
 
 #[tokio::test]
@@ -660,19 +660,30 @@ async fn every_route_that_changes_a_member_writes_a_row_of_its_history() {
             path.replace("{id}", &member.to_string())
         );
         let name = format!("Kim {}", before);
-        let request = match *method {
-            "POST" => service.client().post(url).json(&json!({
+        let request = match (*method, *path) {
+            ("POST", _) => service.client().post(url).json(&json!({
                 "name": name,
                 "email": format!("kim-{before}@example.com"),
                 "password": password(),
                 "address": "Seoul",
             })),
-            "PUT" => service
+            ("PUT", "/memberships/{id}/confirmed-bank-account") => {
+                sqlx::query("UPDATE membership SET is_valid = false WHERE membership_id = $1")
+                    .bind(member)
+                    .execute(service.database.pool())
+                    .await
+                    .unwrap();
+                service
+                    .client()
+                    .put(url)
+                    .header("x-jaypay-service", "banking-service")
+            }
+            ("PUT", _) => service
                 .client()
                 .put(url)
                 .header("x-jaypay-staff", STAFF)
                 .json(&edit(member, &name, "Seoul", false, reason())),
-            other => panic!("{other} {path} has no request in this test"),
+            (other, _) => panic!("{other} {path} has no request in this test"),
         };
         let (status, body) = service.send(request).await;
         let after: i64 = sqlx::query_scalar("SELECT count(*) FROM membership_change")

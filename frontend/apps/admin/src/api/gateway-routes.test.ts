@@ -104,7 +104,6 @@ const screenCalls: Record<string, () => Promise<unknown>> = {
       name: 'Kim',
       email: 'kim@example.com',
       address: 'Seoul',
-      valid: true,
       corp: false,
       reasonCode: 'OTHER',
       reason: 'Checked',

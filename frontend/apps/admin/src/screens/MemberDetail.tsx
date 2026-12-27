@@ -63,7 +63,6 @@ function ProfileForm({ member }: { member: Membership }) {
             name: form.text('name'),
             email: form.text('email'),
             address: form.text('address'),
-            valid: form.checked('valid'),
             corp: form.checked('corp'),
             reasonCode: form.text('reasonCode') as ReasonCode,
             reason: form.text('reason'),
@@ -84,10 +83,9 @@ function ProfileForm({ member }: { member: Membership }) {
             Address
             <input name="address" defaultValue={member.address ?? ''} required />
           </label>
-          <label className="check">
-            <input name="valid" type="checkbox" defaultChecked={member.valid} />
-            Active
-          </label>
+          <p>
+            <StatusBadge tone={member.valid ? 'ok' : 'off'}>{member.valid ? 'Active' : 'Inactive'}</StatusBadge>
+          </p>
           <label className="check">
             <input name="corp" type="checkbox" defaultChecked={member.corp} />
             Corporate account
