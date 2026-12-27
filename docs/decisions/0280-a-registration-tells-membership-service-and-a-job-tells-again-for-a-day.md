@@ -27,7 +27,7 @@ The store of the account and the notice are in two databases. The notice can be 
 
 A registration that names the account the member registered last, while that account is valid, stores nothing and answers that account. It is decided under the lock of the member that a registration already takes, so two instances store one row. This keeps the repeat after a 503 from adding a row and a line of `bank_account_change` each time, without a key or a table. The same account after another one is stored again, as before.
 
-The job `tell-of-confirmed-bank-accounts` runs every minute on the common contract of scheduled jobs, decision [0260](0260-a-scheduled-job-starts-once-in-a-slot-and-a-pause-ends-its-open-run-incomplete.md), started by the service itself as in [0268](0268-one-scheduled-job-is-started-by-a-cronjob-and-a-service-without-one-starts-it-itself.md). A run reads the members with a line of `bank_account_change` in the last 24 hours whose newest account is stored as valid, 100 at a time in the order of their id, and sends each the notice. The notice changes nothing for a member that is valid, so the job keeps no mark of what it told and two instances that tell of the same member do no harm. One slot has one run, and one instance holds its lease. A notice that is refused is counted and the run goes on. A notice without an answer ends the run. Both end `FAILED`, and the run of the next minute starts again from the first member. A 404 is logged and is no failure.
+The job `tell-of-confirmed-bank-accounts` runs every 10 minutes on the common contract of scheduled jobs, decision [0260](0260-a-scheduled-job-starts-once-in-a-slot-and-a-pause-ends-its-open-run-incomplete.md), started by the service itself as in [0268](0268-one-scheduled-job-is-started-by-a-cronjob-and-a-service-without-one-starts-it-itself.md). A run reads the members with a line of `bank_account_change` in the last 24 hours whose newest account is stored as valid, 100 at a time in the order of their id, and sends each the notice. The notice changes nothing for a member that is valid, so the job keeps no mark of what it told and two instances that tell of the same member do no harm. One slot has one run, and one instance holds its lease. A notice that is refused is counted and the run goes on. A notice without an answer ends the run. Both end `FAILED`, and the run of the next minute starts again from the first member. A 404 is logged and is no failure.
 
 The job tells only of an account that is stored as valid and is the newest of its member. Since 0.23.0 only an account the bank confirmed is stored as valid. An account that 0.22.0 stored without asking the bank belongs to a member that was valid then, so its notice changes nothing, and after a day it is outside the window.
 
@@ -37,7 +37,7 @@ Migration `0025` adds `scheduled_job`, `scheduled_job_change` and `scheduled_job
 
 A member whose notice membership-service did not take for 24 hours is not told by the job. The same registration sent again tells again.
 
-The job sends one request a minute for each member who registered in the last day, and writes 1,440 rows of `scheduled_job_run` a day that nothing deletes yet.
+The job sends one request every 10 minutes for each member who registered in the last day, and writes 144 rows of `scheduled_job_run` a day that nothing deletes yet. A member whose notice was lost waits up to 10 minutes for the job, or sends the registration again at once.
 
 The job does not ask the bank again, so it trusts `linked_status_is_valid` of the stored account.
 
@@ -47,7 +47,7 @@ The Scheduled jobs page of the admin console does not list the job in this chang
 
 ## When to decide again
 
-When the registrations of a day make the requests of a minute a load, the job needs a mark of what was taken. When an account can be stored as valid without the bank, or can lose that state while it is the newest, the job has to read more than the flag.
+When the registrations of a day make the requests of a run a load, the job needs a mark of what was taken. When an account can be stored as valid without the bank, or can lose that state while it is the newest, the job has to read more than the flag.
 
 ## Links
 

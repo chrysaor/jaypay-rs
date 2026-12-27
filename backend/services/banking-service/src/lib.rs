@@ -99,11 +99,11 @@ pub const DISAGREEMENTS_OPEN_HELP: &str =
 pub const DAYS_NOT_RECONCILED: &str = "jaypay_bank_statement_days_not_reconciled";
 pub const DAYS_NOT_RECONCILED_HELP: &str =
     "Closed days whose statement of the bank has not been reconciled with the bank transfers";
-pub const TELL_EVERY: Duration = Duration::from_secs(60);
+pub const TELL_EVERY: Duration = Duration::from_secs(10 * 60);
 pub const TELL_OF_THE_LAST: Duration = Duration::from_secs(24 * 60 * 60);
 pub const TELL_AT_ONCE: u32 = 100;
 pub const TELL_LEASE: Duration = Duration::from_secs(300);
-pub const LOOK_TO_TELL_EVERY: Duration = Duration::from_secs(20);
+pub const LOOK_TO_TELL_EVERY: Duration = Duration::from_secs(60);
 pub const ACCOUNT_NOTICES: Pace = Pace {
     of_the_last: TELL_OF_THE_LAST,
     every: Every {

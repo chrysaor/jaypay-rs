@@ -109,17 +109,17 @@ fn done(told: i64) -> Value {
 }
 
 #[test]
-fn the_job_tells_every_minute_of_the_registrations_of_the_last_day() {
+fn the_job_tells_every_ten_minutes_of_the_registrations_of_the_last_day() {
     assert_eq!(JOB, "tell-of-confirmed-bank-accounts");
     assert_eq!(
         ACCOUNT_NOTICES.every,
         Every {
-            period: Duration::from_secs(60),
+            period: Duration::from_secs(600),
             offset: Duration::ZERO,
         }
     );
     assert_eq!(ACCOUNT_NOTICES.of_the_last, DAY);
-    assert!(ACCOUNT_NOTICES.lease > ACCOUNT_NOTICES.every.period);
+    assert!(ACCOUNT_NOTICES.lease < ACCOUNT_NOTICES.every.period);
 }
 
 #[tokio::test]
