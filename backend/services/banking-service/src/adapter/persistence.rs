@@ -253,7 +253,7 @@ impl Accounts for PgBanking {
         let account = sqlx::query_as::<_, AccountRow>(
             "INSERT INTO registered_bank_account (registered_bank_account_id, membership_id, bank_name, \
              bank_account_number, linked_status_is_valid, aggregate_identifier) \
-             VALUES ($1, $2, $3, $4, $5, gen_random_uuid()::text) \
+             VALUES ($1, $2, $3, $4, true, gen_random_uuid()::text) \
              RETURNING registered_bank_account_id, membership_id, bank_name, bank_account_number, \
              linked_status_is_valid, aggregate_identifier",
         )
@@ -261,7 +261,6 @@ impl Accounts for PgBanking {
         .bind(registration.membership_id.as_deref())
         .bind(registration.bank_name.as_deref())
         .bind(registration.bank_account_number.as_deref())
-        .bind(registration.valid)
         .fetch_one(&mut *transaction)
         .await
         .map(RegisteredBankAccount::from)

@@ -83,7 +83,6 @@ impl Stack {
                 "membershipId": member,
                 "bankName": "KB bank",
                 "bankAccountNumber": format!("1002-{member}"),
-                "valid": true,
             }),
         )
         .await;

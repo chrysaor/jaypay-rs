@@ -252,7 +252,7 @@ def link_bank_account(seed, member, bank_name, number):
     if status != 404:
         seed.fail(f"the bank account of {member.email} answered HTTP {status}: {text[:300]}")
     reply = member.call("/api/banking/banking/account/register", {
-        "membershipId": member.membership_id, "bankName": bank_name, "bankAccountNumber": number, "valid": True,
+        "membershipId": member.membership_id, "bankName": bank_name, "bankAccountNumber": number,
     })
     if reply[0] != 200 or not field(reply[1], "aggregateIdentifier"):
         seed.fail(f"the registration of {number} for {member.email} answered HTTP {reply[0]}: {reply[1][:300]}")

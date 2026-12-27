@@ -258,7 +258,6 @@ impl Gateway {
                     "membershipId": member_id,
                     "bankName": BANK,
                     "bankAccountNumber": member.bank_account(),
-                    "valid": true,
                 })),
             )
             .await?;

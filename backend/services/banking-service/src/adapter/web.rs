@@ -30,8 +30,8 @@ use crate::{
         StatementReconciliation, Statements, StoreFailed, TransferFailed,
     },
     domain::{
-        AccountChange, BalanceOfADay, BankDecision, BankTransfer, ChangedBy, ClosedBy,
-        CompanyAccount, Difference, DifferenceAction, DifferenceChange, ExternalBankingInfo,
+        AccountChange, AccountCheck, AccountRefusal, BalanceOfADay, BankDecision, BankTransfer,
+        ChangedBy, ClosedBy, CompanyAccount, Difference, DifferenceAction, DifferenceChange,
         IssuesInForce, LinesInForce, ListedIssue, OpenDisagreement, RecordedTransfer,
         RegisteredBankAccount, Registration, RevisionChanges, Settlement, StaffReason,
         StatementInForce, StatementLine, StatementRevision, StatementRun, TransferStatus,
@@ -138,19 +138,10 @@ impl<'a> From<&'a RegisteredBankAccount> for AccountResponse<'a> {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct InfoResponse {
-    bank_name: Option<String>,
-    bank_account_number: Option<String>,
+    bank_name: String,
+    bank_account_number: String,
     valid: bool,
-}
-
-impl From<ExternalBankingInfo> for InfoResponse {
-    fn from(info: ExternalBankingInfo) -> Self {
-        Self {
-            bank_name: info.bank_name,
-            bank_account_number: info.bank_account_number,
-            valid: info.valid,
-        }
-    }
+    refusal_code: Option<&'static str>,
 }
 
 #[derive(Serialize)]
@@ -240,8 +231,6 @@ struct RegistrationSent {
     bank_name: Option<String>,
     #[serde(default)]
     bank_account_number: Option<String>,
-    #[serde(default)]
-    valid: Option<bool>,
     #[serde(flatten)]
     reason: ReasonSent,
 }
@@ -249,23 +238,21 @@ struct RegistrationSent {
 fn registration(
     headers: &HeaderMap,
     body: &[u8],
-) -> Result<(Registration, Option<bool>, ReasonSent), BodyRefused> {
+) -> Result<(Registration, ReasonSent), BodyRefused> {
     let sent: RegistrationSent = body::read(headers, body)?;
     Ok((
         Registration {
             membership_id: sent.membership_id,
             bank_name: sent.bank_name,
             bank_account_number: sent.bank_account_number,
-            valid: sent.valid.unwrap_or(false),
         },
-        sent.valid,
         sent.reason,
     ))
 }
 
 const LONGEST_MEMBER_NUMBER: usize = 18;
 
-fn checked(registration: Registration, valid: Option<bool>) -> Result<Registration, Rejection> {
+fn checked(registration: Registration) -> Result<Registration, Rejection> {
     let membership_id = registration
         .membership_id
         .filter(|id| {
@@ -280,13 +267,10 @@ fn checked(registration: Registration, valid: Option<bool>) -> Result<Registrati
         })?;
     let bank_name = present(registration.bank_name, "member's")?;
     let bank_account_number = present(registration.bank_account_number, "member's")?;
-    let valid =
-        valid.ok_or_else(|| Rejection::new("VALID_REQUIRED", "Send valid as true or false."))?;
     Ok(Registration {
         membership_id: Some(membership_id),
         bank_name: Some(bank_name),
         bank_account_number: Some(bank_account_number),
-        valid,
     })
 }
 
@@ -411,7 +395,7 @@ async fn register<B: Bank + 'static>(
     body: Bytes,
 ) -> Response {
     let path = uri.path();
-    let (registration, valid, reason) = match registration(&headers, &body) {
+    let (registration, reason) = match registration(&headers, &body) {
         Ok(read) => read,
         Err(refused) => return refused.answer(path),
     };
@@ -422,7 +406,7 @@ async fn register<B: Bank + 'static>(
         Ok(by) => by,
         Err(refused) => return *refused,
     };
-    let registration = match checked(registration, valid) {
+    let registration = match checked(registration) {
         Ok(registration) => registration,
         Err(rejected) => return rejected.answer(StatusCode::BAD_REQUEST),
     };
@@ -439,11 +423,10 @@ async fn register<B: Bank + 'static>(
             "The member is not valid, so nothing was registered.",
         )
         .answer(StatusCode::CONFLICT),
-        Err(RegisterFailed::AccountRefused) => Rejection::new(
-            "BANK_ACCOUNT_REFUSED",
-            "The bank does not know this account, so nothing was registered.",
-        )
-        .answer(StatusCode::BAD_REQUEST),
+        Err(RegisterFailed::AccountRefused(refusal)) => {
+            account_refused(refusal).answer(StatusCode::BAD_REQUEST)
+        }
+        Err(RegisterFailed::AccountNotConfirmed) => account_not_confirmed(),
         Err(RegisterFailed::MembershipNotConfirmed) => Rejection::new(
             "MEMBERSHIP_NOT_CONFIRMED",
             "The member could not be checked, so nothing was registered. Send the same request again.",
@@ -469,13 +452,55 @@ async fn info<B: Bank + 'static>(
     };
     let account = present(bank_name, "checked")
         .and_then(|name| Ok((name, present(bank_account_number, "checked")?)));
-    match account {
-        Ok((name, number)) => Json(InfoResponse::from(
-            banking.banking_info(Some(name), Some(number)),
-        ))
-        .into_response(),
-        Err(rejected) => rejected.answer(StatusCode::BAD_REQUEST),
+    let (bank_name, bank_account_number) = match account {
+        Ok(account) => account,
+        Err(rejected) => return rejected.answer(StatusCode::BAD_REQUEST),
+    };
+    let refusal = match banking.check_account(&bank_name, &bank_account_number) {
+        AccountCheck::Confirmed => None,
+        AccountCheck::Refused(refusal) => Some(refusal),
+        AccountCheck::NoAnswer => return account_not_confirmed(),
+    };
+    Json(InfoResponse {
+        bank_name,
+        bank_account_number,
+        valid: refusal.is_none(),
+        refusal_code: refusal.map(AccountRefusal::name),
+    })
+    .into_response()
+}
+
+fn account_refused(refusal: AccountRefusal) -> Rejection {
+    match refusal {
+        AccountRefusal::CompanyAccount => company_account("member's"),
+        AccountRefusal::NoSuchAccount => Rejection::new(
+            "BANK_ACCOUNT_UNKNOWN_TO_THE_BANK",
+            "The bank knows no account with this bank name and account number, so nothing was registered.",
+        ),
+        AccountRefusal::AccountSuspended => Rejection::new(
+            "BANK_ACCOUNT_SUSPENDED",
+            "The bank has suspended this account, so nothing was registered.",
+        ),
+        AccountRefusal::HolderMismatch => Rejection::new(
+            "BANK_ACCOUNT_HOLDER_MISMATCH",
+            "The bank says that someone else holds this account, so nothing was registered.",
+        ),
     }
+}
+
+fn account_not_confirmed() -> Response {
+    Rejection::new(
+        "BANK_ACCOUNT_NOT_CONFIRMED",
+        "The bank account could not be checked, so nothing changed. Send the same request again.",
+    )
+    .answer(StatusCode::SERVICE_UNAVAILABLE)
+}
+
+fn company_account(side: &str) -> Rejection {
+    Rejection::new(
+        "INVALID_BANK_ACCOUNT",
+        format!("The {side} account cannot be the company account of JayPay."),
+    )
 }
 
 fn invalid_request() -> Response {
@@ -607,7 +632,7 @@ async fn firm_banking<B: Bank + 'static, const RESTRICTED: bool>(
             "The bank did not confirm the transfer. Send the same request again.",
         )
         .answer(StatusCode::SERVICE_UNAVAILABLE),
-        Err(failed) => transfer_failed(failed, path),
+        Err(failed) => transfer_failed(failed, "receiving", path),
     }
 }
 
@@ -860,7 +885,7 @@ async fn charge<B: Bank + 'static>(
             answer: BankAnswerDetail::from(Some(&charge.settlement)),
         })
         .into_response(),
-        Err(failed) => transfer_failed(failed, uri.path()),
+        Err(failed) => transfer_failed(failed, "sending", uri.path()),
     }
 }
 
@@ -888,8 +913,11 @@ async fn roll_back<B: Bank + 'static>(
     }
 }
 
-fn transfer_failed(failed: TransferFailed, path: &str) -> Response {
+fn transfer_failed(failed: TransferFailed, side: &str, path: &str) -> Response {
     match failed {
+        TransferFailed::CompanyAccountOnBothSides => {
+            company_account(side).answer(StatusCode::BAD_REQUEST)
+        }
         TransferFailed::RequestIdReused => Rejection::new(
             "REQUEST_ID_REUSED",
             "This requestId was already used for a different transfer.",

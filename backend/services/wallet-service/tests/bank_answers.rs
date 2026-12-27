@@ -228,6 +228,36 @@ async fn an_account_is_what_the_bank_said_about_it() {
 }
 
 #[tokio::test]
+async fn an_account_the_bank_refused_with_a_reason_is_not_valid_and_a_check_it_left_unanswered_says_nothing()
+ {
+    for reason in [
+        "NO_SUCH_ACCOUNT",
+        "ACCOUNT_SUSPENDED",
+        "HOLDER_MISMATCH",
+        "COMPANY_ACCOUNT",
+    ] {
+        let refused = json!({
+            "bankName": "bank",
+            "bankAccountNumber": "1234",
+            "valid": false,
+            "refusalCode": reason,
+        });
+        assert_eq!(checked(200, refused).await, Some(false), "{reason}");
+    }
+    let confirmed = json!({
+        "bankName": "bank",
+        "bankAccountNumber": "1234",
+        "valid": true,
+        "refusalCode": null,
+    });
+    assert_eq!(checked(200, confirmed).await, Some(true));
+    assert_eq!(
+        checked(503, rejection("BANK_ACCOUNT_NOT_CONFIRMED")).await,
+        None
+    );
+}
+
+#[tokio::test]
 async fn an_account_check_that_the_route_refused_is_not_an_account_that_is_not_valid() {
     for status in [400, 401, 403, 404, 409, 415, 422, 429] {
         for body in [
