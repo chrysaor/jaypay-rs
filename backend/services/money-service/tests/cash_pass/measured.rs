@@ -1,6 +1,6 @@
 use std::time::Instant;
 
-use money_service::adapter::cash_pass::WATCHED_DAYS;
+use money_service::adapter::cash_pass::{CASH_PASS_LEASED_FOR, WATCHED_DAYS};
 use support::asked;
 
 use super::{
@@ -9,7 +9,7 @@ use super::{
     *,
 };
 
-const JUDGEMENT: &str = "WITH pass AS (%";
+const JUDGEMENT: [&str; 2] = ["WITH pass AS (%", "WITH day AS (%"];
 const LOOKS_AT_MOST: usize = 8;
 
 fn fills(matches: u64, open: u64) -> Vec<String> {
@@ -78,7 +78,7 @@ async fn longest_judgement(books: &Books, stop: tokio::sync::oneshot::Receiver<(
     loop {
         let running: Option<f64> = sqlx::query_scalar(
             "SELECT max(extract(epoch FROM clock_timestamp() - query_start))::float8 \
-             FROM pg_stat_activity WHERE state = 'active' AND query LIKE $1 AND pid <> pg_backend_pid()",
+             FROM pg_stat_activity WHERE state = 'active' AND query LIKE ANY($1) AND pid <> pg_backend_pid()",
         )
         .bind(JUDGEMENT)
         .fetch_one(watch.pool())
@@ -98,6 +98,7 @@ async fn the_days_read_are_judged_again_over_many_matches_and_open_lines() {
     let matches: u64 = asked("CASH_JUDGED_MATCHES", 2000);
     let open: u64 = asked("CASH_JUDGED_OPEN", 200);
     let timing = CashTiming {
+        leased_for: CASH_PASS_LEASED_FOR,
         watch: Watch {
             days: WATCHED_DAYS,
             ..QUICK.watch

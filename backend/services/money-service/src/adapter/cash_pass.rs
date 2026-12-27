@@ -51,6 +51,7 @@ pub const MOST_LINES_OF_A_DAY: usize = 50_000;
 pub const ENTRIES_OF_A_PAGE: i64 = 1000;
 pub const MOST_PAGES_OF_A_LOOK: usize = 20;
 pub const MOST_PAIRS_OF_A_LOOK: usize = 5000;
+pub const A_JUDGEMENT_READS_AT_ONCE: i64 = 5000;
 pub const READS_AGAIN_AFTER: Duration = Duration::from_secs(60);
 pub const READS_AGAIN_AT_MOST_AFTER: Duration = Duration::from_secs(3600);
 
@@ -63,6 +64,7 @@ pub struct CashTiming {
     pub entries_of_a_page: i64,
     pub most_pages_of_a_look: usize,
     pub most_pairs_of_a_look: usize,
+    pub a_judgement_reads_at_once: i64,
     pub reads_again_after: Duration,
     pub reads_again_at_most_after: Duration,
 }
@@ -80,6 +82,7 @@ impl CashTiming {
             entries_of_a_page: ENTRIES_OF_A_PAGE,
             most_pages_of_a_look: MOST_PAGES_OF_A_LOOK,
             most_pairs_of_a_look: MOST_PAIRS_OF_A_LOOK,
+            a_judgement_reads_at_once: A_JUDGEMENT_READS_AT_ONCE,
             reads_again_after: READS_AGAIN_AFTER,
             reads_again_at_most_after: READS_AGAIN_AT_MOST_AFTER,
         }
@@ -365,6 +368,15 @@ impl CashPass {
             .unwrap_or(Err(sqlx::Error::PoolTimedOut))
     }
 
+    async fn while_leased<T>(
+        &self,
+        steps: impl Future<Output = Result<T, sqlx::Error>>,
+    ) -> Result<T, sqlx::Error> {
+        timeout(self.timing.leased_for, steps)
+            .await
+            .unwrap_or(Err(sqlx::Error::PoolTimedOut))
+    }
+
     async fn asked<T>(&self, ask: impl Future<Output = Asked<T>>) -> Asked<T> {
         timeout(self.timing.a_step_takes_at_most, ask)
             .await
@@ -544,7 +556,7 @@ impl CashPass {
         let stop = match judges_before.zip(every_item_looked_at_through) {
             None => stop,
             Some((before, walked_through)) => match self
-                .within(self.days_judged(lease, &account, read_from, before, walked_through))
+                .while_leased(self.days_judged(lease, &account, read_from, before, walked_through))
                 .await
             {
                 Ok(Some(_)) => stop,

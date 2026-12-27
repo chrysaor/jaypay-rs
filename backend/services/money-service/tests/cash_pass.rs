@@ -12,6 +12,8 @@ mod inside;
 mod measured;
 #[path = "cash_pass/pairing.rs"]
 mod pairing;
+#[path = "cash_pass/parts.rs"]
+mod parts;
 #[path = "cash_pass/payouts.rs"]
 mod payouts;
 #[path = "cash_pass/seeded.rs"]
@@ -35,7 +37,10 @@ use money_service::{
     BALANCE_TIMING, Balances, Settings,
     adapter::{
         bank_balance::day_named,
-        cash_pass::{CashPass, CashPassGauges, CashTiming, Looked, STATEMENT_SOURCE},
+        cash_pass::{
+            A_JUDGEMENT_READS_AT_ONCE, CashPass, CashPassGauges, CashTiming, Looked,
+            STATEMENT_SOURCE,
+        },
         metrics::BankBalanceGauges,
     },
     bank_balances, cash_pass,
@@ -452,6 +457,7 @@ const QUICK: CashTiming = CashTiming {
     entries_of_a_page: 1000,
     most_pages_of_a_look: 20,
     most_pairs_of_a_look: 5000,
+    a_judgement_reads_at_once: A_JUDGEMENT_READS_AT_ONCE,
     reads_again_after: Duration::from_secs(60),
     reads_again_at_most_after: Duration::from_secs(3600),
 };
