@@ -3,6 +3,7 @@ use super::{
     attempt, bound, control, enforcing, identity, limits, new_member, offset_payout, overlap,
     posted, record, recorded_usage, register, stop_every_payout,
 };
+use crate::lift_the_stop;
 use crate::support::{serve, url};
 use axum::{
     body::{Body, to_bytes},
@@ -156,6 +157,39 @@ impl PreparedPayout {
         (address, calls)
     }
 
+    async fn asked_of(
+        &self,
+        ledger: std::net::SocketAddr,
+        seen: super::super::Control,
+    ) -> (StatusCode, serde_json::Value) {
+        let request = self.attempt();
+        let call = uuid::Uuid::new_v4().to_string();
+        let response = reqwest::Client::new()
+            .post(format!("http://{ledger}/ledger/payouts/dispatch-grants"))
+            .json(&serde_json::json!({
+                "paymentId": request.payment_id.to_string(),
+                "merchantId": request.merchant_id.to_string(),
+                "accountId": request.account_id.to_string(),
+                "amount": request.amount,
+                "currency": request.currency,
+                "attemptKey": request.attempt_key,
+                "controlIncarnation": seen.incarnation.to_string(),
+                "controlRevision": seen.revision,
+                "obligationRevision": self.fence.obligation_revision,
+                "callId": call,
+            }))
+            .send()
+            .await
+            .unwrap();
+        let status = response.status();
+        let body: serde_json::Value = response.json().await.unwrap_or_default();
+        if status == StatusCode::OK {
+            assert_eq!(body["callId"], call);
+            assert_eq!(body["attemptKey"], self.key);
+        }
+        (status, body)
+    }
+
     async fn check(&self, usage: (i64, i64)) {
         assert_eq!(recorded_usage(&self.money).await, usage);
         self.check_bank(1).await;
@@ -232,7 +266,7 @@ async fn race_for_budget(case: &PreparedPayout, other: &PayoutObligation, accoun
     assert_eq!(late.unwrap(), Decision::Refused);
     assert_eq!(
         peer.recover(&request, case.fence).await.unwrap(),
-        Decision::InquireOnly
+        Decision::GrantedNow
     );
     assert_eq!(
         first.recover(&competing, fence).await.unwrap(),
@@ -250,7 +284,7 @@ async fn race_for_budget(case: &PreparedPayout, other: &PayoutObligation, accoun
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_grant_held_past_a_stop_reaches_only_the_original_caller() {
+async fn a_grant_held_past_a_stop_reaches_the_original_caller_and_is_refused_to_a_later_one() {
     let case = PreparedPayout::new().await;
     limits(&case.money, &case.payout).await;
     let request = case.attempt();
@@ -268,12 +302,10 @@ async fn a_grant_held_past_a_stop_reaches_only_the_original_caller() {
     stop_every_payout(&case.money).await;
     assert_eq!(
         peer.recover(&request, case.fence).await.unwrap(),
-        Decision::InquireOnly
+        Decision::Refused
     );
     case.check((1, PRICE / 2)).await;
-    let reply = observed.try_recv().unwrap();
-    assert_eq!(reply["decision"], "INQUIRE_ONLY");
-    assert_eq!(reply["attemptKey"], case.key);
+    assert!(observed.try_recv().is_err());
     meet(&gate).await;
     assert_eq!(original.await.unwrap(), Decision::GrantedNow);
     assert_eq!(
@@ -334,7 +366,7 @@ async fn only_the_first_preparation_requests_permission_and_it_charges_the_net_a
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_lost_grant_reply_survives_restart_and_stop_without_a_second_permission() {
+async fn a_lost_grant_reply_is_refused_a_second_permission_under_a_stop() {
     let case = PreparedPayout::new().await;
     limits(&case.money, &case.payout).await;
     let request = case.attempt();
@@ -350,14 +382,14 @@ async fn a_lost_grant_reply_survives_restart_and_stop_without_a_second_permissio
     let (replacement, retries) = case.client(false).await;
     assert_eq!(
         replacement.recover(&request, case.fence).await.unwrap(),
-        Decision::InquireOnly
+        Decision::Refused
     );
     assert_eq!(retries.load(Ordering::SeqCst), 1);
     case.check((1, PRICE / 2)).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn after_refusal_only_one_of_two_recovery_workers_can_win_the_first_grant() {
+async fn after_refusal_two_recovery_workers_are_granted_one_reservation() {
     let case = PreparedPayout::new().await;
     let request = case.attempt();
     let (first, calls) = case.client(false).await;
@@ -382,7 +414,7 @@ async fn after_refusal_only_one_of_two_recovery_workers_can_win_the_first_grant(
     )
     .await;
     assert_eq!(winner.unwrap(), Decision::GrantedNow);
-    assert_eq!(late.unwrap(), Decision::InquireOnly);
+    assert_eq!(late.unwrap(), Decision::GrantedNow);
     assert_eq!(calls.load(Ordering::SeqCst), 2);
     assert_eq!(retries.load(Ordering::SeqCst), 1);
     case.check((1, PRICE / 2)).await;
@@ -833,4 +865,41 @@ async fn simulated_route_lost_grant_and_inquiry_never_send() {
     case.check((1, PRICE / 2)).await;
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     assert_eq!(retries.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_answer_to_every_grant_carries_the_revision_of_the_one_reservation() {
+    let case = PreparedPayout::new().await;
+    limits(&case.money, &case.payout).await;
+    let (ledger, _) = case.ledger_peer(Proxy::Deliver).await;
+    let seen = control(&case.money).await;
+    let granted = serde_json::json!("GRANTED_NOW");
+    for _ in 0..2 {
+        let (status, answer) = case.asked_of(ledger, seen).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(answer["decision"], granted, "{answer}");
+        assert_eq!(answer["controlRevision"], seen.revision, "{answer}");
+    }
+    let stop = stop_every_payout(&case.money).await;
+    let stopped = control(&case.money).await;
+    for observed in [seen, stopped] {
+        assert_eq!(
+            case.asked_of(ledger, observed).await.0,
+            StatusCode::CONFLICT
+        );
+    }
+    lift_the_stop(&case.money, &stop).await;
+    let lifted = control(&case.money).await;
+    assert_eq!(case.asked_of(ledger, seen).await.0, StatusCode::CONFLICT);
+    let (status, answer) = case.asked_of(ledger, lifted).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer["decision"], granted, "{answer}");
+    assert_eq!(answer["controlRevision"], seen.revision, "{answer}");
+    assert_ne!(lifted.revision, seen.revision);
+    let reserved: Vec<i64> = sqlx::query_scalar("SELECT control_revision FROM payout_reservation")
+        .fetch_all(case.money.database.pool())
+        .await
+        .unwrap();
+    assert_eq!(reserved, [seen.revision]);
+    assert_eq!(recorded_usage(&case.money).await, (1, PRICE / 2));
 }

@@ -7,12 +7,10 @@ use money_service::{
     domain::{ControlResult, RunOutcome},
 };
 
-use serde_json::json;
-
 use super::{
     Money, PRICE, Reservation, StatusCode, approve_limit, blocked_by, control, enforcing,
-    entries_of, generated, new_member, paid_by, payout, posted, recorded_usage, reserve,
-    stop_every_payout,
+    entries_of, generated, lift_the_stop, new_member, paid_by, payout, posted, recorded_usage,
+    reserve, stop_every_payout,
 };
 
 #[path = "verification/scheduler.rs"]
@@ -173,7 +171,7 @@ async fn try_publish(money: &Money, run: &Run) -> Result<bool, sqlx::Error> {
     Ok(true)
 }
 
-async fn rounds(money: &Money) -> Vec<i64> {
+pub(super) async fn rounds(money: &Money) -> Vec<i64> {
     sqlx::query_scalar("SELECT round_id FROM payout_budget_limit ORDER BY merchant_id")
         .fetch_all(money.owner.pool())
         .await
@@ -499,9 +497,9 @@ async fn a_matching_pass_from_another_run_cannot_release_the_owners_hold() {
 }
 
 const YEAR: u64 = 365 * 24 * 60 * 60;
-const SLOT: Duration = Duration::from_secs(100 * YEAR);
+pub(super) const SLOT: Duration = Duration::from_secs(100 * YEAR);
 const OTHER_SLOT: Duration = Duration::from_secs(10 * YEAR);
-const BUDGET: Duration = Duration::from_secs(300);
+pub(super) const BUDGET: Duration = Duration::from_secs(300);
 
 fn worker(money: &Money) -> money_service::Reconciliations {
     money_service::reconciliations(
@@ -515,7 +513,7 @@ fn worker(money: &Money) -> money_service::Reconciliations {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn deciding_slot_holds_both_new_writes_but_keeps_inquiry_and_ledger_reads() {
+async fn deciding_slot_holds_new_writes_and_repeated_grants_but_keeps_ledger_reads() {
     let money = enforcing().await;
     let merchant = new_member();
     let reserved = posted(&money, &merchant).await;
@@ -549,7 +547,7 @@ async fn deciding_slot_holds_both_new_writes_but_keeps_inquiry_and_ledger_reads(
     assert_eq!(entries_of(&money, &fresh).await, 0);
     assert_eq!(
         reserve(db, current, &reserved, &key).await.unwrap(),
-        Reservation::InquireOnly
+        Reservation::Refused
     );
     assert_eq!(recorded_usage(&money).await, (1, PRICE));
     assert_eq!(money.get("/ledger/reconciliation").await.0, StatusCode::OK);
@@ -664,8 +662,7 @@ async fn deciding_slot_stops_waiting_for_registration_before_it_stalls_other_pay
         metrics::{LedgerGauges, ReconciliationMetrics},
         reconciliation::PgReconciliations,
     };
-    let postgres = super::support::Postgres::start().await;
-    let owner = postgres.owner().await;
+    let (postgres, owner, _, _) = limits_without_entries().await;
     let state = || async {
         sqlx::query_as::<_, (uuid::Uuid, i64, Option<i64>)>(
             "SELECT incarnation, revision, deciding_run_id FROM payout_control",
@@ -725,7 +722,7 @@ async fn deciding_slot_stops_waiting_for_registration_before_it_stalls_other_pay
     );
 }
 
-async fn checked_pass(store: &PgReconciliations, claim: &Claim) {
+pub(super) async fn checked_pass(store: &PgReconciliations, claim: &Claim) {
     let read = store.read(claim).await.unwrap();
     assert_eq!(
         store.finish(claim, &read).await.unwrap(),
@@ -1190,7 +1187,10 @@ async fn fresh_verification_an_expired_pass_cannot_cross_a_restore() {
 #[tokio::test(flavor = "multi_thread")]
 async fn fresh_verification_cannot_finish_with_another_runs_read_of_the_same_revision() {
     let money = enforcing().await;
-    posted(&money, &new_member()).await;
+    let merchant = new_member();
+    posted(&money, &merchant).await;
+    approve_limit(&money, None, 1).await;
+    approve_limit(&money, Some(&merchant), 1).await;
     let store = money.reconciliations.store();
     let deciding = store
         .claim_deciding_slot(SLOT, BUDGET)
@@ -1275,11 +1275,18 @@ async fn fresh_verification_a_pass_finished_just_after_deadline_only_allows_a_ne
     assert_eq!(rounds(&money).await, [2, 2]);
 }
 
-async fn apply_budget(money: &Money, merchant: &str, count: i64) {
-    let stopped = stop_every_payout(money).await;
+async fn budget_logins(money: &Money) {
+    sqlx::raw_sql("CREATE ROLE budget_proposer LOGIN;
+         CREATE ROLE budget_reviewer LOGIN;
+         GRANT CONNECT ON DATABASE money TO budget_proposer, budget_reviewer;
+         GRANT EXECUTE ON FUNCTION request_payout_limit(text,bigint,bigint[],bigint[],text,text) TO budget_proposer;
+         GRANT EXECUTE ON FUNCTION approve_payout_limit(text) TO budget_reviewer;")
+        .execute(money.owner.pool()).await.unwrap();
+}
+
+async fn request_budget(money: &Money, merchant: &str, count: i64) -> String {
     let key = generated(12);
     let requested = money.postgres.signed_in_as("budget_proposer").await;
-    let approved = money.postgres.signed_in_as("budget_reviewer").await;
     sqlx::query(
         "SELECT request_payout_limit($1, $2, $3, $3, 'Check reservation capacity', 'CASE-1')",
     )
@@ -1289,36 +1296,23 @@ async fn apply_budget(money: &Money, merchant: &str, count: i64) {
     .execute(requested.pool())
     .await
     .unwrap();
+    key
+}
+
+async fn approve_budget(money: &Money, key: &str) -> Result<(), sqlx::Error> {
+    let approved = money.postgres.signed_in_as("budget_reviewer").await;
     sqlx::query("SELECT approve_payout_limit($1)")
-        .bind(&key)
+        .bind(key)
         .execute(approved.pool())
         .await
-        .unwrap();
-    let (status, answer) = money
-        .send_once(
-            money
-                .client()
-                .post(format!(
-                    "{}/ledger/payout-blocks/{}/lift",
-                    money.service, stopped["blockId"]
-                ))
-                .header("content-type", "application/json")
-                .header("x-jaypay-service", "payment-service")
-                .body(
-                    json!({
-                        "commandKey": generated(12),
-                        "revision": stopped["revision"],
-                        "incarnation": stopped["incarnation"],
-                        "staff": "lee",
-                        "reasonCode": "OTHER",
-                        "reason": "The budget was checked.",
-                    })
-                    .to_string(),
-                ),
-        )
-        .await;
-    assert_eq!(status, StatusCode::OK, "{answer}");
-    assert_eq!(answer["outcome"], "LIFTED", "{answer}");
+        .map(|_| ())
+}
+
+async fn apply_budget(money: &Money, merchant: &str, count: i64) {
+    let stopped = stop_every_payout(money).await;
+    let key = request_budget(money, merchant, count).await;
+    approve_budget(money, &key).await.unwrap();
+    lift_the_stop(money, &stopped).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1329,12 +1323,7 @@ async fn approved_limits_reach_reservations_without_erasing_usage() {
     let second = posted(&money, &merchant).await;
     let key = new_member();
     let next = new_member();
-    sqlx::raw_sql("CREATE ROLE budget_proposer LOGIN;
-         CREATE ROLE budget_reviewer LOGIN;
-         GRANT CONNECT ON DATABASE money TO budget_proposer, budget_reviewer;
-         GRANT EXECUTE ON FUNCTION request_payout_limit(text,bigint,bigint[],bigint[],text,text) TO budget_proposer;
-         GRANT EXECUTE ON FUNCTION approve_payout_limit(text) TO budget_reviewer;")
-        .execute(money.owner.pool()).await.unwrap();
+    budget_logins(&money).await;
     apply_budget(&money, &merchant, 1).await;
     let seen = control(&money).await;
     assert_eq!(

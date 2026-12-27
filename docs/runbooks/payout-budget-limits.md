@@ -4,7 +4,7 @@ Use this procedure only in an isolated rehearsal with synthetic accounts. Keep e
 
 ## Before a request
 
-1. Check that payout control is enforced, a [global staff stop](payout-stop.md) is open and no verification owns the decision. Keep the stop in place. Record the control incarnation and revision. A restore or a mixture of rounds calls for reconciliation before another request.
+1. Check that payout control is enforced, a [global staff stop](payout-stop.md) is open and no verification owns the decision. Under the stop the scheduled check starts no new verification, and one that already owns the decision is ended by its successor. Keep the stop in place. Record the control incarnation and revision. A restore or a mixture of rounds calls for reconciliation before another request.
 2. Use two individually authenticated database logins in the money database. Verify who owns each login. Never use a shared pool login, a service, a migrator or an administrator as either person. The database distinguishes logins. It cannot detect a person holding two accounts.
 3. For the rehearsal, the database administrator grants only connection and schema usage plus execution of `public.request_payout_limit(text,bigint,bigint[],bigint[],text,text)` to the requester. The reviewer needs connection and schema usage, read access to `public.payout_limit_request` and execution of `public.approve_payout_limit(text)`. Limit read access to authorized reviewers. Grant neither caller table writes or execution of the internal helper. Revoke temporary access after verification.
 4. Use a new transaction at `READ COMMITTED` for each operation. Bind parameters through the database client. Keep reasons and references free of credentials, account details and customer data.

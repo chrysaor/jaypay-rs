@@ -712,7 +712,12 @@ async fn receipt_budget_after_restart(held: bool) {
             hold(&money, address, &headers, &dispute).await,
             StatusCode::OK
         );
-        assert_eq!(request().await.unwrap(), Grant::InquireOnly);
+        assert_eq!(
+            request().await.unwrap(),
+            Grant::GrantedAgain {
+                control_revision: seen.revision
+            }
+        );
         assert_eq!(super::recorded_usage(&money).await, (2, 2 * PRICE));
         let third = bound(&money, super::posted(&money, &payout.merchant_id).await).await;
         let third_key = new_member();

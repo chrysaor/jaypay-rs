@@ -136,7 +136,7 @@ async fn reservation_rechecks_for_confirmation_after_waiting_for_its_commit() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn recovery_and_original_compete_for_the_same_attempt_and_charge_once() {
+async fn two_calls_for_the_same_attempt_share_one_reservation_and_charge_once() {
     let (money, payout, key) = prepared().await;
     let seen = control(&money).await;
     let peer = money.postgres.database().await;
@@ -149,7 +149,12 @@ async fn recovery_and_original_compete_for_the_same_attempt_and_charge_once() {
     )
     .await;
     assert_eq!(first.unwrap(), Reservation::Recorded);
-    assert_eq!(second.unwrap(), Reservation::InquireOnly);
+    assert_eq!(
+        second.unwrap(),
+        Reservation::StillOpen {
+            control_revision: seen.revision
+        }
+    );
     assert_eq!(
         reserve(&peer, seen, &payout, &new_member()).await.unwrap(),
         Reservation::Refused
@@ -158,7 +163,7 @@ async fn recovery_and_original_compete_for_the_same_attempt_and_charge_once() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_deciding_run_waits_for_a_reservation_and_blocks_the_next_one() {
+async fn a_deciding_run_waits_for_a_reservation_and_then_refuses_it_and_the_next_one() {
     let (money, payout, key) = prepared().await;
     let next = posted(&money, &payout.merchant_id).await;
     let seen = control(&money).await;
@@ -179,7 +184,7 @@ async fn a_deciding_run_waits_for_a_reservation_and_blocks_the_next_one() {
         reserve(&money.database, current, &payout, &key)
             .await
             .unwrap(),
-        Reservation::InquireOnly
+        Reservation::Refused
     );
     assert_eq!(
         reserve(&money.database, current, &next, &new_member())

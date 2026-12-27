@@ -17,6 +17,7 @@ use crate::domain::{
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Reservation {
     Recorded,
+    StillOpen { control_revision: i64 },
     InquireOnly,
     Refused,
 }
@@ -33,6 +34,7 @@ pub struct Prepared<'a> {
 #[derive(Debug, Eq, PartialEq)]
 pub enum Grant {
     GrantedNow,
+    GrantedAgain { control_revision: i64 },
     InquireOnly,
     Refused,
 }
@@ -123,6 +125,7 @@ async fn grant_verified(
     .await?;
     Ok(match result {
         Reservation::Recorded => Grant::GrantedNow,
+        Reservation::StillOpen { control_revision } => Grant::GrantedAgain { control_revision },
         Reservation::InquireOnly => Grant::InquireOnly,
         Reservation::Refused => Grant::Refused,
     })
@@ -682,12 +685,20 @@ async fn record(
     if payment.to_string() != binding.payment_id || merchant.to_string() != binding.merchant_id {
         return Ok(Reservation::Refused);
     }
-    let prior: Option<bool> = sqlx::query_scalar(
+    let gate = inspect_dispatch(tx, seen, binding).await?;
+    let prior = sqlx::query_as::<_, Prior>(
         "SELECT r.payment_id = $1 AND r.attempt_key = $2 AND p.debit_request_id = $3 \
          AND p.entry_key = $4 AND p.merchant_id = $5 AND p.owed = $6 AND p.offset_kept = $7 \
          AND ($8::bigint IS NULL OR p.control_revision IS NOT DISTINCT FROM $8) \
          AND r.account_id IS NOT DISTINCT FROM $9 AND r.currency = $10 \
-         AND r.merchant_id = $5 AND r.sent = $11 \
+         AND r.merchant_id = $5 AND r.sent = $11 AS same, \
+         EXISTS (SELECT 1 FROM payout_movement WHERE payment_id = r.payment_id) \
+         OR EXISTS (SELECT 1 FROM payout_cancellation WHERE payment_id = r.payment_id) \
+         OR EXISTS (SELECT 1 FROM payout_return WHERE payment_id = r.payment_id) \
+         OR EXISTS (SELECT 1 FROM payout_evidence_hold \
+                    WHERE payment_id = r.payment_id OR attempt_key = r.attempt_key) \
+         OR EXISTS (SELECT 1 FROM ledger_entry WHERE entry_key = 'confirmed:' || p.entry_key) \
+         AS closed, r.incarnation, r.control_revision \
          FROM payout_reservation r JOIN payout_obligation p USING (payment_id) \
          WHERE r.payment_id = $1 OR r.attempt_key = $2",
     )
@@ -702,16 +713,15 @@ async fn record(
     .bind(account_id)
     .bind(CURRENCY)
     .bind(sent)
-    .fetch_optional(&mut **tx)
+    .fetch_all(&mut **tx)
     .await?;
-    if let Some(same) = prior {
-        return Ok(if same {
-            Reservation::InquireOnly
-        } else {
-            Reservation::Refused
+    if !prior.is_empty() {
+        return Ok(match prior.as_slice() {
+            [reserved] if reserved.same => reserved.answered_under(gate, seen),
+            _ => Reservation::Refused,
         });
     }
-    if inspect_dispatch(tx, seen, binding).await? != DispatchEvidence::Matches {
+    if gate != DispatchEvidence::Matches {
         return Ok(Reservation::Refused);
     }
     let held: bool = sqlx::query_scalar(
@@ -748,6 +758,28 @@ async fn record(
     } else {
         Reservation::Refused
     })
+}
+
+#[derive(FromRow)]
+struct Prior {
+    same: bool,
+    closed: bool,
+    incarnation: uuid::Uuid,
+    control_revision: i64,
+}
+
+impl Prior {
+    fn answered_under(&self, gate: DispatchEvidence, seen: Control) -> Reservation {
+        if self.closed {
+            Reservation::InquireOnly
+        } else if gate == DispatchEvidence::Matches && self.incarnation == seen.incarnation {
+            Reservation::StillOpen {
+                control_revision: self.control_revision,
+            }
+        } else {
+            Reservation::Refused
+        }
+    }
 }
 
 #[derive(FromRow)]

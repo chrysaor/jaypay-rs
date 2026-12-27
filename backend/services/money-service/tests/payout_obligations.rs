@@ -6,6 +6,8 @@ mod first_grant;
 mod grant_identity;
 #[path = "payout_obligations/measured.rs"]
 mod measured;
+#[path = "payout_obligations/open_reservation.rs"]
+mod open_reservation;
 #[path = "payout_obligations/recovery_grant.rs"]
 mod recovery_grant;
 #[path = "payout_obligations/settlement_chain.rs"]
@@ -135,6 +137,34 @@ async fn stop_every_payout(money: &Money) -> Value {
     assert_eq!(status, StatusCode::OK, "{answer}");
     assert_eq!(answer["outcome"], "OPENED", "{answer}");
     answer
+}
+
+async fn lift_the_stop(money: &Money, stopped: &Value) {
+    let (status, answer) = money
+        .send_once(
+            money
+                .client()
+                .post(format!(
+                    "{}/ledger/payout-blocks/{}/lift",
+                    money.service, stopped["blockId"]
+                ))
+                .header("content-type", "application/json")
+                .header("x-jaypay-service", "payment-service")
+                .body(
+                    json!({
+                        "commandKey": generated(12),
+                        "revision": stopped["revision"],
+                        "incarnation": stopped["incarnation"],
+                        "staff": "lee",
+                        "reasonCode": "OTHER",
+                        "reason": "The payouts were looked at.",
+                    })
+                    .to_string(),
+                ),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer["outcome"], "LIFTED", "{answer}");
 }
 
 async fn entries_of(money: &Money, paid: &Paid) -> i64 {
@@ -1071,7 +1101,7 @@ async fn reservation_requires_both_approved_limits_in_the_same_round() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn reservation_replay_after_a_lost_answer_or_stop_only_inquires() {
+async fn a_reservation_asked_again_is_granted_again_until_a_stop_refuses_it() {
     let money = enforcing().await;
     let peer = money.postgres.database().await;
     let merchant = new_member();
@@ -1087,7 +1117,11 @@ async fn reservation_replay_after_a_lost_answer_or_stop_only_inquires() {
     );
     let answers = [a.unwrap(), b.unwrap()];
     assert!(answers.contains(&Reservation::Recorded), "{answers:?}");
-    assert!(answers.contains(&Reservation::InquireOnly), "{answers:?}");
+    let again = Reservation::StillOpen {
+        control_revision: seen.revision,
+    };
+    assert!(answers.contains(&again), "{answers:?}");
+    assert_eq!(reserve(&peer, seen, &first, &key).await.unwrap(), again);
     let next = new_member();
     assert_eq!(
         reserve(&peer, seen, &first, &next).await.unwrap(),
@@ -1108,7 +1142,7 @@ async fn reservation_replay_after_a_lost_answer_or_stop_only_inquires() {
     for observed in [seen, stopped] {
         assert_eq!(
             reserve(&peer, observed, &first, &key).await.unwrap(),
-            Reservation::InquireOnly
+            Reservation::Refused
         );
         assert_eq!(
             reserve(&peer, observed, &second, &next).await.unwrap(),
