@@ -20,7 +20,8 @@ A change is finished when the acceptance criteria of its issue hold on `main` an
 | A [large change](docs/architecture/README.md#how-a-large-change-is-validated), such as a new service, another structure of the ledger or of a payment flow, or a large change of the schema | The owner, on a design before the code and again before the merge |
 | A `vX.Y.Z` tag, a release, a change in AWS, the deletion of data | The owner, every time |
 
-- Say at the start whether the issue is a large change. Its design names the states, the invariants, the rollout and the tests that could disprove it. After the approval, ask again only about the part that new evidence changes.
+- Say at the start whether the issue is a large change. Its design names the states, the invariants, the rollout and the tests that could disprove it. After approval, ask again only about the part that new evidence changes.
+- For a large change, put the [issue diagram](docs/architecture/README.md#how-a-large-change-is-validated) in the issue body, get it reviewed and update it before asking for design approval. Planning and development each check the latest diagram against the requirements and resolve omissions before proceeding.
 - A confirmation is explicit and in the conversation. Silence, a passed check or an earlier confirmation is none. An agent acts with the account of the owner, so nothing else stops you.
 - `main` is the one long-lived branch. Never push to it directly. Every change starts from an issue and reaches it through a PR. Ask for an issue if the task has none.
 - Leave the branches, worktrees and uncommitted changes of another agent alone, see [AGENTS.md](AGENTS.md#codex-and-claude).
