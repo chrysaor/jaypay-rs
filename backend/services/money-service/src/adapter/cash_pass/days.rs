@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use sqlx::{PgConnection, Row, postgres::PgRow};
 use time::{Date, OffsetDateTime};
 use tracing::info;
@@ -35,7 +37,7 @@ pub(crate) const MATCHED_BEFORE: &str = "SELECT bank.amount, allocation.statemen
 fn days_as_they_are() -> String {
     format!(
         "WITH pass AS ( \
-           SELECT $6::text::xid8 AS walked_through, walked_incarnation FROM cash_pass), \
+           SELECT $5::text::xid8 AS walked_through, walked_incarnation FROM cash_pass), \
          start AS ( \
            SELECT statement_day, bank_close, ledger_balance, {STARTS_AS_ACCEPTED} AS is_the_ledger \
            FROM cash_genesis WHERE account = $1 AND currency = $2), \
@@ -66,102 +68,11 @@ fn days_as_they_are() -> String {
              ORDER BY number DESC LIMIT 1) basis ON true \
            WHERE joined.whole AND start.is_the_ledger AND joined.statement_day >= $3 \
              AND ($4::date IS NULL OR joined.statement_day < $4) \
-             AND pass.walked_through >= basis.watermark), \
-         edge AS MATERIALIZED ( \
-           SELECT array_agg(day ORDER BY day) AS days, array_agg(cut_off ORDER BY cut_off) AS cut_offs, \
-             array_agg(watermark ORDER BY watermark) AS watermarks \
-           FROM day), \
-         open_entries AS MATERIALIZED ( \
-           SELECT min(item.occurred_at) AS occurred_at, min(item.ledger_xid) AS ledger_xid, \
-             sum(item.amount) AS amount, count(*) AS items, \
-             count(*) FILTER (WHERE starts_with(item.entry_key, $5)) AS payouts \
-           FROM cash_item item CROSS JOIN edge \
-           WHERE item.account = $1 AND item.side = 'LEDGER' AND item.closed_at IS NULL \
-           GROUP BY width_bucket(item.occurred_at, edge.cut_offs), \
-             width_bucket(item.ledger_xid, edge.watermarks)), \
-         open_ledger AS MATERIALIZED ( \
-           SELECT day.day, sum(entries.amount)::bigint AS amount, sum(entries.items)::bigint AS items, \
-             sum(entries.payouts)::bigint AS payouts \
-           FROM day JOIN open_entries entries ON entries.occurred_at < day.cut_off \
-             AND entries.ledger_xid < day.watermark \
-           GROUP BY day.day), \
-         open_lines AS MATERIALIZED ( \
-           SELECT item.statement_day, sum(item.amount) AS amount, count(*) AS items \
-           FROM cash_item item \
-           WHERE item.account = $1 AND item.side = 'BANK' AND item.closed_at IS NULL \
-             AND coalesce(item.detail, '') NOT IN ({REVIEWED}) \
-           GROUP BY item.statement_day), \
-         open_bank AS MATERIALIZED ( \
-           SELECT day.day, sum(lines.amount)::bigint AS amount, sum(lines.items)::bigint AS items \
-           FROM day JOIN open_lines lines ON lines.statement_day <= day.day \
-           GROUP BY day.day), \
-         near AS (SELECT min(day) AS day FROM day), \
-         side AS MATERIALIZED ( \
-           SELECT 'a:' || allocation.request_id AS closed_by, 'LEDGER' AS side, movement.amount, \
-             item.occurred_at, item.ledger_xid, NULL::date AS bank_day \
-           FROM cash_allocation allocation CROSS JOIN near \
-           JOIN expected_cash_movement movement USING (account, currency, request_id) \
-           LEFT JOIN cash_item item ON item.line_id = movement.line_id \
-           WHERE allocation.account = $1 AND allocation.currency = $2 \
-             AND (allocation.statement_day >= near.day OR allocation.ledger_day >= near.day) \
-           UNION ALL \
-           SELECT 'a:' || allocation.request_id, 'BANK', bank.amount, NULL, NULL, allocation.statement_day \
-           FROM cash_allocation allocation CROSS JOIN near \
-           JOIN cash_allocation_bank bank USING (account, currency, request_id) \
-           WHERE allocation.account = $1 AND allocation.currency = $2 \
-             AND (allocation.statement_day >= near.day OR allocation.ledger_day >= near.day) \
-           UNION ALL \
-           SELECT 'p:' || pair.pair_id, pair.side, leg.amount, item.occurred_at, item.ledger_xid, \
-             CASE WHEN pair.side = 'BANK' THEN leg.day END \
-           FROM cash_internal_pair pair CROSS JOIN near \
-           CROSS JOIN LATERAL (VALUES (pair.first_item, pair.first_amount, pair.first_day), \
-             (pair.second_item, pair.second_amount, pair.second_day)) AS leg (item_id, amount, day) \
-           JOIN cash_item item ON item.item_id = leg.item_id \
-           WHERE pair.account = $1 AND pair.currency = $2 \
-             AND (pair.first_day >= near.day OR pair.second_day >= near.day)), \
-         leg AS MATERIALIZED ( \
-           SELECT side.*, CASE \
-             WHEN side.side = 'BANK' THEN 'b' || width_bucket(side.bank_day, edge.days) \
-             WHEN side.ledger_xid IS NULL THEN 'n' \
-             ELSE 'l' || width_bucket(side.occurred_at, edge.cut_offs) || '.' \
-               || width_bucket(side.ledger_xid, edge.watermarks) END AS among \
-           FROM side CROSS JOIN edge), \
-         kind AS MATERIALIZED ( \
-           SELECT among, min(side) AS side, min(bank_day) AS bank_day, min(occurred_at) AS occurred_at, \
-             min(ledger_xid) AS ledger_xid \
-           FROM leg GROUP BY among), \
-         counted AS MATERIALIZED ( \
-           SELECT kind.among, string_agg(CASE WHEN CASE WHEN kind.side = 'BANK' THEN kind.bank_day <= day.day \
-               ELSE coalesce(kind.occurred_at < day.cut_off AND kind.ledger_xid < day.watermark, false) END \
-             THEN '1' ELSE '0' END, '' ORDER BY day.day) AS on_the_days \
-           FROM kind CROSS JOIN day GROUP BY kind.among), \
-         across AS MATERIALIZED ( \
-           SELECT leg.closed_by FROM leg JOIN counted USING (among) \
-           GROUP BY leg.closed_by HAVING min(counted.on_the_days) <> max(counted.on_the_days)), \
-         straddling AS ( \
-           SELECT day.day, \
-             coalesce(sum(leg.amount) FILTER (WHERE leg.side = 'LEDGER' AND inside.the_day), 0) \
-               AS ledger_only, \
-             coalesce(sum(leg.amount) FILTER (WHERE leg.side = 'BANK' AND inside.the_day), 0) \
-               AS bank_only \
-           FROM across JOIN leg USING (closed_by) CROSS JOIN day \
-           CROSS JOIN LATERAL (SELECT CASE WHEN leg.side = 'BANK' THEN leg.bank_day <= day.day \
-             ELSE coalesce(leg.occurred_at < day.cut_off AND leg.ledger_xid < day.watermark, false) END) \
-             AS inside (the_day) \
-           GROUP BY day.day, leg.closed_by \
-           HAVING bool_or(inside.the_day) AND NOT bool_and(inside.the_day)), \
-         timing AS ( \
-           SELECT day, sum(ledger_only)::bigint AS ledger_only, sum(bank_only)::bigint AS bank_only, \
-             count(*) AS items \
-           FROM straddling GROUP BY day) \
+             AND pass.walked_through >= basis.watermark) \
          SELECT day.day, day.revision, day.kept_revision, day.bank_close, day.basis_id, day.first_basis, \
-           day.cut_off, day.ledger_balance, start.bank_close AS bank_at_start, \
+           day.cut_off, day.watermark::text AS watermark, day.ledger_balance, \
+           start.bank_close AS bank_at_start, \
            start.ledger_balance AS ledger_at_start, pass.walked_incarnation, \
-           coalesce(open_ledger.amount, 0) AS open_ledger, coalesce(open_ledger.items, 0) AS open_ledger_items, \
-           coalesce(open_ledger.payouts, 0) AS payouts, \
-           coalesce(open_bank.amount, 0) AS open_bank, coalesce(open_bank.items, 0) AS open_bank_items, \
-           coalesce(timing.ledger_only, 0) AS timing_ledger, coalesce(timing.bank_only, 0) AS timing_bank, \
-           coalesce(timing.items, 0) AS timing_items, \
            comparison.outcome AS aggregate_outcome, comparison.unexplained AS aggregate_unexplained, \
            comparison.statement_revision AS aggregate_statement_revision, \
            comparison.cut_off AS aggregate_cut_off, \
@@ -176,13 +87,164 @@ fn days_as_they_are() -> String {
            latest.aggregate_statement_revision AS judged_aggregate_statement_revision, \
            latest.agreement AS judged_agreement \
          FROM day CROSS JOIN start CROSS JOIN pass \
-         LEFT JOIN open_ledger USING (day) LEFT JOIN open_bank USING (day) LEFT JOIN timing USING (day) \
          LEFT JOIN bank_balance_comparison comparison ON comparison.day = day.day \
          LEFT JOIN LATERAL (SELECT * FROM cash_bridge_result result \
            WHERE result.account = $1 AND result.currency = $2 AND result.statement_day = day.day \
            ORDER BY result.number DESC LIMIT 1) latest ON true \
          ORDER BY day.day"
     )
+}
+
+const THE_DAYS_OF_A_PART: &str = "day AS ( \
+       SELECT * FROM unnest($4::date[], $5::timestamptz[], $6::text[]::xid8[]) \
+         AS day (day, cut_off, watermark)), \
+     edge AS MATERIALIZED ( \
+       SELECT array_agg(day ORDER BY day) AS days, array_agg(cut_off ORDER BY cut_off) AS cut_offs, \
+         array_agg(watermark ORDER BY watermark) AS watermarks \
+       FROM day)";
+
+fn open_items_of_a_part() -> String {
+    format!(
+        "WITH {THE_DAYS_OF_A_PART}, \
+         part AS MATERIALIZED ( \
+           SELECT item.item_id, item.side, item.amount, item.occurred_at, item.ledger_xid, \
+             item.statement_day, item.entry_key, item.detail \
+           FROM cash_item item \
+           WHERE item.account = $1 AND item.closed_at IS NULL AND item.item_id > $2 \
+           ORDER BY item.item_id LIMIT $3), \
+         open_entries AS MATERIALIZED ( \
+           SELECT min(item.occurred_at) AS occurred_at, min(item.ledger_xid) AS ledger_xid, \
+             sum(item.amount) AS amount, count(*) AS items, \
+             count(*) FILTER (WHERE starts_with(item.entry_key, $7)) AS payouts \
+           FROM part item CROSS JOIN edge \
+           WHERE item.side = 'LEDGER' \
+           GROUP BY width_bucket(item.occurred_at, edge.cut_offs), \
+             width_bucket(item.ledger_xid, edge.watermarks)), \
+         open_ledger AS MATERIALIZED ( \
+           SELECT day.day, sum(entries.amount)::bigint AS amount, sum(entries.items)::bigint AS items, \
+             sum(entries.payouts)::bigint AS payouts \
+           FROM day JOIN open_entries entries ON entries.occurred_at < day.cut_off \
+             AND entries.ledger_xid < day.watermark \
+           GROUP BY day.day), \
+         open_lines AS MATERIALIZED ( \
+           SELECT item.statement_day, sum(item.amount) AS amount, count(*) AS items \
+           FROM part item \
+           WHERE item.side = 'BANK' AND coalesce(item.detail, '') NOT IN ({REVIEWED}) \
+           GROUP BY item.statement_day), \
+         open_bank AS MATERIALIZED ( \
+           SELECT day.day, sum(lines.amount)::bigint AS amount, sum(lines.items)::bigint AS items \
+           FROM day JOIN open_lines lines ON lines.statement_day <= day.day \
+           GROUP BY day.day) \
+         SELECT (SELECT count(*) FROM part) AS read, (SELECT max(item_id) FROM part) AS last, day.day, \
+           coalesce(open_ledger.amount, 0) AS open_ledger, coalesce(open_ledger.items, 0) AS open_ledger_items, \
+           coalesce(open_ledger.payouts, 0) AS payouts, \
+           coalesce(open_bank.amount, 0) AS open_bank, coalesce(open_bank.items, 0) AS open_bank_items \
+         FROM day LEFT JOIN open_ledger USING (day) LEFT JOIN open_bank USING (day)"
+    )
+}
+
+struct Closed {
+    of_a_day: &'static str,
+    legs: &'static str,
+    next_day: &'static str,
+}
+
+const BY_A_MATCH: Closed = Closed {
+    of_a_day: "SELECT request_id AS key, statement_day AS bank_day FROM cash_allocation \
+         WHERE account = $1 AND currency = $2 AND statement_day = $7 \
+       UNION ALL \
+       SELECT request_id, statement_day FROM cash_allocation \
+         WHERE account = $1 AND currency = $2 AND ledger_day = $7 AND statement_day < $9",
+    legs: "SELECT 'a:' || chosen.key AS closed_by, 'LEDGER' AS side, movement.amount, \
+         item.occurred_at, item.ledger_xid, NULL::date AS bank_day \
+       FROM chosen JOIN expected_cash_movement movement ON movement.account = $1 \
+         AND movement.currency = $2 AND movement.request_id = chosen.key \
+       LEFT JOIN cash_item item ON item.line_id = movement.line_id \
+       UNION ALL \
+       SELECT 'a:' || chosen.key, 'BANK', bank.amount, NULL, NULL, chosen.bank_day \
+       FROM chosen JOIN cash_allocation_bank bank ON bank.account = $1 \
+         AND bank.currency = $2 AND bank.request_id = chosen.key",
+    next_day: "SELECT least( \
+         (SELECT min(statement_day) FROM cash_allocation \
+           WHERE account = $1 AND currency = $2 AND statement_day > $7), \
+         (SELECT min(ledger_day) FROM cash_allocation \
+           WHERE account = $1 AND currency = $2 AND ledger_day > $7))",
+};
+
+const BY_A_PAIR: Closed = Closed {
+    of_a_day: "SELECT pair_id::text AS key, NULL::date AS bank_day FROM cash_internal_pair \
+         WHERE account = $1 AND currency = $2 AND first_day = $7 \
+       UNION ALL \
+       SELECT pair_id::text, NULL FROM cash_internal_pair \
+         WHERE account = $1 AND currency = $2 AND second_day = $7 AND first_day < $9",
+    legs: "SELECT 'p:' || pair.pair_id AS closed_by, pair.side, leg.amount, item.occurred_at, \
+         item.ledger_xid, CASE WHEN pair.side = 'BANK' THEN leg.day END AS bank_day \
+       FROM chosen JOIN cash_internal_pair pair ON pair.pair_id = chosen.key::bigint \
+       CROSS JOIN LATERAL (VALUES (pair.first_item, pair.first_amount, pair.first_day), \
+         (pair.second_item, pair.second_amount, pair.second_day)) AS leg (item_id, amount, day) \
+       JOIN cash_item item ON item.item_id = leg.item_id",
+    next_day: "SELECT least( \
+         (SELECT min(first_day) FROM cash_internal_pair \
+           WHERE account = $1 AND currency = $2 AND first_day > $7), \
+         (SELECT min(second_day) FROM cash_internal_pair \
+           WHERE account = $1 AND currency = $2 AND second_day > $7))",
+};
+
+impl Closed {
+    fn across_days_of_a_part(&self) -> String {
+        let Self {
+            of_a_day,
+            legs,
+            next_day,
+        } = self;
+        format!(
+            "WITH {THE_DAYS_OF_A_PART}, \
+             chosen AS MATERIALIZED ( \
+               SELECT key, bank_day FROM ({of_a_day}) of_a_day \
+               WHERE key > $8 COLLATE \"C\" ORDER BY key COLLATE \"C\" LIMIT $3), \
+             side AS MATERIALIZED ({legs}), \
+             leg AS MATERIALIZED ( \
+               SELECT side.*, CASE \
+                 WHEN side.side = 'BANK' THEN 'b' || width_bucket(side.bank_day, edge.days) \
+                 WHEN side.ledger_xid IS NULL THEN 'n' \
+                 ELSE 'l' || width_bucket(side.occurred_at, edge.cut_offs) || '.' \
+                   || width_bucket(side.ledger_xid, edge.watermarks) END AS among \
+               FROM side CROSS JOIN edge), \
+             kind AS MATERIALIZED ( \
+               SELECT among, min(side) AS side, min(bank_day) AS bank_day, min(occurred_at) AS occurred_at, \
+                 min(ledger_xid) AS ledger_xid \
+               FROM leg GROUP BY among), \
+             counted AS MATERIALIZED ( \
+               SELECT kind.among, string_agg(CASE WHEN CASE WHEN kind.side = 'BANK' THEN kind.bank_day <= day.day \
+                   ELSE coalesce(kind.occurred_at < day.cut_off AND kind.ledger_xid < day.watermark, false) END \
+                 THEN '1' ELSE '0' END, '' ORDER BY day.day) AS on_the_days \
+               FROM kind CROSS JOIN day GROUP BY kind.among), \
+             across AS MATERIALIZED ( \
+               SELECT leg.closed_by FROM leg JOIN counted USING (among) \
+               GROUP BY leg.closed_by HAVING min(counted.on_the_days) <> max(counted.on_the_days)), \
+             straddling AS ( \
+               SELECT day.day, \
+                 coalesce(sum(leg.amount) FILTER (WHERE leg.side = 'LEDGER' AND inside.the_day), 0) \
+                   AS ledger_only, \
+                 coalesce(sum(leg.amount) FILTER (WHERE leg.side = 'BANK' AND inside.the_day), 0) \
+                   AS bank_only \
+               FROM across JOIN leg USING (closed_by) CROSS JOIN day \
+               CROSS JOIN LATERAL (SELECT CASE WHEN leg.side = 'BANK' THEN leg.bank_day <= day.day \
+                 ELSE coalesce(leg.occurred_at < day.cut_off AND leg.ledger_xid < day.watermark, false) END) \
+                 AS inside (the_day) \
+               GROUP BY day.day, leg.closed_by \
+               HAVING bool_or(inside.the_day) AND NOT bool_and(inside.the_day)), \
+             timing AS ( \
+               SELECT day, sum(ledger_only)::bigint AS ledger_only, sum(bank_only)::bigint AS bank_only, \
+                 count(*) AS items \
+               FROM straddling GROUP BY day) \
+             SELECT (SELECT count(*) FROM chosen) AS read, \
+               (SELECT max(key COLLATE \"C\") FROM chosen) AS last, ({next_day}) AS next_day, day.day, \
+               coalesce(timing.ledger_only, 0) AS timing_ledger, coalesce(timing.bank_only, 0) AS timing_bank, \
+               coalesce(timing.items, 0) AS timing_items \
+             FROM day LEFT JOIN timing USING (day)"
+        )
+    }
 }
 
 fn open_reviews() -> String {
@@ -298,12 +360,65 @@ struct Start {
     bank: i64,
 }
 
-fn judged_now(row: &PgRow, reviews: &[Review]) -> Result<(Judged, Start, i64), sqlx::Error> {
+#[derive(Default)]
+struct Summed {
+    open_ledger: i128,
+    open_ledger_items: i64,
+    payouts: i64,
+    open_bank: i128,
+    open_bank_items: i64,
+    timing_ledger: i128,
+    timing_bank: i128,
+    timing_items: i64,
+}
+
+struct Parts<'a> {
+    account: &'a str,
+    days: Vec<Date>,
+    cut_offs: Vec<OffsetDateTime>,
+    watermarks: Vec<String>,
+    summed: BTreeMap<Date, Summed>,
+}
+
+impl<'a> Parts<'a> {
+    fn of(account: &'a str, rows: &[PgRow]) -> Result<Self, sqlx::Error> {
+        let mut parts = Self {
+            account,
+            days: Vec::new(),
+            cut_offs: Vec::new(),
+            watermarks: Vec::new(),
+            summed: BTreeMap::new(),
+        };
+        for row in rows {
+            let day = row.try_get("day")?;
+            parts.days.push(day);
+            parts.cut_offs.push(row.try_get("cut_off")?);
+            parts.watermarks.push(row.try_get("watermark")?);
+            parts.summed.insert(day, Summed::default());
+        }
+        Ok(parts)
+    }
+
+    fn of_the_day(&mut self, row: &PgRow) -> Result<&mut Summed, sqlx::Error> {
+        self.summed
+            .get_mut(&row.try_get::<Date, _>("day")?)
+            .ok_or_else(|| unreadable("a part of a day that is not judged"))
+    }
+
+    fn read(rows: &[PgRow]) -> Result<i64, sqlx::Error> {
+        rows.first()
+            .ok_or_else(|| unreadable("a part without a day"))?
+            .try_get("read")
+    }
+}
+
+fn judged_now(
+    row: &PgRow,
+    summed: &Summed,
+    reviews: &[Review],
+) -> Result<(Judged, Start, i64), sqlx::Error> {
     let day: Date = row.try_get("day")?;
     let too_wide = || unreadable("amounts of a day too wide to add");
-    let added = |one: &str, other: &str| -> Result<i128, sqlx::Error> {
-        Ok(i128::from(row.try_get::<i64, _>(one)?) + i128::from(row.try_get::<i64, _>(other)?))
-    };
     let reviewed: Vec<&Review> = reviews
         .iter()
         .filter(|review| review.counts_on(day))
@@ -314,16 +429,14 @@ fn judged_now(row: &PgRow, reviews: &[Review]) -> Result<(Judged, Start, i64), s
         ledger_at_start: row.try_get("ledger_at_start")?,
         bank_close: row.try_get("bank_close")?,
         bank_at_start: row.try_get("bank_at_start")?,
-        ledger_only: i64::try_from(added("open_ledger", "timing_ledger")?)
+        ledger_only: i64::try_from(summed.open_ledger + summed.timing_ledger)
             .map_err(|_| too_wide())?,
-        bank_only: i64::try_from(added("open_bank", "timing_bank")? + of_the_reviews)
+        bank_only: i64::try_from(summed.open_bank + summed.timing_bank + of_the_reviews)
             .map_err(|_| too_wide())?,
     };
     let gap = sides.gap().ok_or_else(too_wide)?;
     let reviews = i64::try_from(reviewed.len()).map_err(|_| too_wide())?;
-    let exceptions = row.try_get::<i64, _>("open_ledger_items")?
-        + row.try_get::<i64, _>("open_bank_items")?
-        + reviews;
+    let exceptions = summed.open_ledger_items + summed.open_bank_items + reviews;
     let result = DayResult::of(gap, exceptions);
     let cut_off: OffsetDateTime = row.try_get("cut_off")?;
     let aggregate_outcome: Option<String> = row.try_get("aggregate_outcome")?;
@@ -358,10 +471,10 @@ fn judged_now(row: &PgRow, reviews: &[Review]) -> Result<(Judged, Start, i64), s
         bank_close: sides.bank_close,
         ledger_only: sides.ledger_only,
         bank_only: sides.bank_only,
-        timing_items: counted(row.try_get("timing_items")?)?,
+        timing_items: counted(summed.timing_items)?,
         exceptions: counted(exceptions)?,
         reviews: counted(reviews)?,
-        payouts: counted(row.try_get("payouts")?)?,
+        payouts: counted(summed.payouts)?,
         aggregate_outcome,
         aggregate_unexplained: row.try_get("aggregate_unexplained")?,
         aggregate_statement_revision,
@@ -397,6 +510,88 @@ pub(crate) async fn reviews(
 }
 
 impl CashPass {
+    async fn open_items_added(
+        &self,
+        held: &mut PgConnection,
+        parts: &mut Parts<'_>,
+    ) -> Result<(), sqlx::Error> {
+        let at_once = self.timing.a_judgement_reads_at_once;
+        let statement = open_items_of_a_part();
+        let mut after = 0_i64;
+        loop {
+            let rows = self
+                .within(
+                    sqlx::query(sqlx::AssertSqlSafe(statement.as_str()))
+                        .bind(parts.account)
+                        .bind(after)
+                        .bind(at_once)
+                        .bind(&parts.days)
+                        .bind(&parts.cut_offs)
+                        .bind(&parts.watermarks)
+                        .bind(keys_of_confirmed_payouts_begin_with())
+                        .fetch_all(&mut *held),
+                )
+                .await?;
+            for row in &rows {
+                let summed = parts.of_the_day(row)?;
+                summed.open_ledger += i128::from(row.try_get::<i64, _>("open_ledger")?);
+                summed.open_ledger_items += row.try_get::<i64, _>("open_ledger_items")?;
+                summed.payouts += row.try_get::<i64, _>("payouts")?;
+                summed.open_bank += i128::from(row.try_get::<i64, _>("open_bank")?);
+                summed.open_bank_items += row.try_get::<i64, _>("open_bank_items")?;
+            }
+            if Parts::read(&rows)? < at_once {
+                return Ok(());
+            }
+            after = rows[0].try_get("last")?;
+        }
+    }
+
+    async fn closed_across_days_added(
+        &self,
+        held: &mut PgConnection,
+        parts: &mut Parts<'_>,
+        closed: &Closed,
+    ) -> Result<(), sqlx::Error> {
+        let at_once = self.timing.a_judgement_reads_at_once;
+        let statement = closed.across_days_of_a_part();
+        let Some(first) = parts.days.first().copied() else {
+            return Ok(());
+        };
+        let mut day = Some(first);
+        let mut after = String::new();
+        while let Some(of) = day {
+            let rows = self
+                .within(
+                    sqlx::query(sqlx::AssertSqlSafe(statement.as_str()))
+                        .bind(parts.account)
+                        .bind(CURRENCY)
+                        .bind(at_once)
+                        .bind(&parts.days)
+                        .bind(&parts.cut_offs)
+                        .bind(&parts.watermarks)
+                        .bind(of)
+                        .bind(&after)
+                        .bind(first)
+                        .fetch_all(&mut *held),
+                )
+                .await?;
+            for row in &rows {
+                let summed = parts.of_the_day(row)?;
+                summed.timing_ledger += i128::from(row.try_get::<i64, _>("timing_ledger")?);
+                summed.timing_bank += i128::from(row.try_get::<i64, _>("timing_bank")?);
+                summed.timing_items += row.try_get::<i64, _>("timing_items")?;
+            }
+            if Parts::read(&rows)? < at_once {
+                day = rows[0].try_get("next_day")?;
+                after.clear();
+            } else {
+                after = rows[0].try_get("last")?;
+            }
+        }
+        Ok(())
+    }
+
     pub(super) async fn days_judged(
         &self,
         lease: Lease,
@@ -405,22 +600,42 @@ impl CashPass {
         before: Option<Date>,
         walked_through: PostingXid,
     ) -> Result<Option<usize>, sqlx::Error> {
+        if !self.renewed(lease).await? {
+            return Ok(None);
+        }
         let Some(mut held) = self.held(lease).await? else {
             return Ok(None);
         };
-        let rows = sqlx::query(sqlx::AssertSqlSafe(days_as_they_are()))
-            .bind(account)
-            .bind(CURRENCY)
-            .bind(from)
-            .bind(before)
-            .bind(keys_of_confirmed_payouts_begin_with())
-            .bind(walked_through.text())
-            .fetch_all(&mut *held)
+        let rows = self
+            .within(
+                sqlx::query(sqlx::AssertSqlSafe(days_as_they_are()))
+                    .bind(account)
+                    .bind(CURRENCY)
+                    .bind(from)
+                    .bind(before)
+                    .bind(walked_through.text())
+                    .fetch_all(&mut *held),
+            )
             .await?;
-        let reviews = reviews(&mut held, account).await?;
+        if rows.is_empty() {
+            held.commit().await?;
+            return Ok(Some(0));
+        }
+        let mut parts = Parts::of(account, &rows)?;
+        self.open_items_added(&mut held, &mut parts).await?;
+        for closed in [&BY_A_MATCH, &BY_A_PAIR] {
+            self.closed_across_days_added(&mut held, &mut parts, closed)
+                .await?;
+        }
+        let reviews = self.within(reviews(&mut held, account)).await?;
         let mut written = 0;
         for row in &rows {
-            let (now, start, gap) = judged_now(row, &reviews)?;
+            let day: Date = row.try_get("day")?;
+            let summed = parts
+                .summed
+                .get(&day)
+                .ok_or_else(|| unreadable("a day without its parts"))?;
+            let (now, start, gap) = judged_now(row, summed, &reviews)?;
             if judged_before(row)?.as_ref() == Some(&now) {
                 continue;
             }
@@ -428,7 +643,7 @@ impl CashPass {
             sqlx::query(JUDGE)
                 .bind(account)
                 .bind(CURRENCY)
-                .bind(row.try_get::<Date, _>("day")?)
+                .bind(day)
                 .bind(number)
                 .bind(now.statement_revision)
                 .bind(now.basis_id)

@@ -42,14 +42,14 @@ pub(super) struct Day {
 }
 
 impl Day {
-    fn on(day: &str) -> Self {
+    pub(super) fn on(day: &str) -> Self {
         Self {
             day: day.to_owned(),
             ..Self::default()
         }
     }
 
-    fn lists(mut self, lines: &[(i64, &str, i64)]) -> Self {
+    pub(super) fn lists(mut self, lines: &[(i64, &str, i64)]) -> Self {
         self.lines = lines
             .iter()
             .map(|(number, request, amount)| (*number, (*request).to_owned(), *amount))
@@ -57,7 +57,7 @@ impl Day {
         self
     }
 
-    fn has(mut self, posted: &[Posted]) -> Self {
+    pub(super) fn has(mut self, posted: &[Posted]) -> Self {
         self.posted = posted
             .iter()
             .cloned()
@@ -87,7 +87,7 @@ struct Scene {
     shown: Vec<(String, Value, Value)>,
 }
 
-fn topped_up(id: &str, amount: i64) -> Posted {
+pub(super) fn topped_up(id: &str, amount: i64) -> Posted {
     ToppedUp(id.to_owned(), amount)
 }
 
