@@ -29,7 +29,7 @@ use uuid::Uuid;
 
 const RETURNED_IN_PART: i64 = 9200;
 
-async fn proof(app: Router, audience: &'static str, caller: &str) -> Router {
+pub(super) async fn proof(app: Router, audience: &'static str, caller: &str) -> Router {
     let (verifier, headers) = grant_identity::identity_for(audience, caller).await;
     let token = headers[TOKEN_HEADER].clone();
     guard(app, Guard::proven(audience, &Metrics::default(), verifier)).layer(from_fn(
@@ -43,7 +43,7 @@ async fn proof(app: Router, audience: &'static str, caller: &str) -> Router {
     ))
 }
 
-async fn other(m: &Money, name: &str) -> Database {
+pub(super) async fn other(m: &Money, name: &str) -> Database {
     let (server, _) = m.postgres.owner_url.rsplit_once('/').unwrap();
     Database::connect(&format!("{server}/{name}"), None, &Metrics::default())
         .await

@@ -769,6 +769,11 @@ async fn payout_control_follows_the_ledger(
     request: Request,
     next: Next,
 ) -> Response {
+    if request.method() == axum::http::Method::GET
+        && jaypay.with(|ledger| ledger.payout_control_unread)
+    {
+        return axum::response::IntoResponse::into_response(StatusCode::SERVICE_UNAVAILABLE);
+    }
     jaypay.payout_control_follows_the_ledger().await;
     next.run(request).await
 }
