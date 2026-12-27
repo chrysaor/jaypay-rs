@@ -108,7 +108,8 @@ impl Status {
     }
 
     pub fn overdue_slot(&self) -> Option<OffsetDateTime> {
-        let slot = self.definition.schedule.slot_of(self.read_at);
+        let schedule = self.definition.schedule;
+        let slot = schedule.slot_of(self.read_at);
         let no_start_was_turned_away = self.paused.is_none()
             && self.open_run.is_none()
             && self.pause_over_at.is_none_or(|over| over <= slot)
@@ -116,7 +117,7 @@ impl Status {
                 .last_run
                 .as_ref()
                 .is_none_or(|run| run.ended_at <= slot);
-        let late = slot + OVERDUE_AFTER <= self.read_at
+        let late = slot + OVERDUE_AFTER.min(schedule.period / 2) <= self.read_at
             && self.started_last.is_some_and(|started| started < slot);
         (no_start_was_turned_away && late).then_some(slot)
     }
@@ -307,6 +308,23 @@ mod tests {
     }
 
     #[test]
+    fn a_slot_of_ten_minutes_whose_run_did_not_start_in_its_first_half_is_overdue() {
+        let mut ran_a_slot_ago = after_a_run("2026-12-26T09:20:01Z", "2026-12-26T09:20:09Z");
+        ran_a_slot_ago.definition.schedule = Every {
+            period: Duration::from_secs(600),
+            offset: Duration::ZERO,
+        };
+
+        assert_eq!(
+            read_at(ran_a_slot_ago.clone(), "2026-12-26T09:34:59.999999Z").overdue_slot(),
+            None
+        );
+        let late = read_at(ran_a_slot_ago, "2026-12-26T09:35:00Z");
+        assert_eq!(late.overdue_slot(), Some(at(SLOT)));
+        assert_eq!(late.states(), [State::Overdue]);
+    }
+
+    #[test]
     fn a_slot_that_no_start_could_have_taken_is_not_overdue() {
         let ran_a_slot_ago = || after_a_run("2026-12-26T08:30:01Z", "2026-12-26T08:30:09Z");
         let late = |status: Status| read_at(status, LATE);
@@ -344,22 +362,6 @@ mod tests {
         assert_eq!(a_run_ended_as_the_slot_began.overdue_slot(), Some(at(SLOT)));
         assert_eq!(a_pause_ended_in_the_slot.overdue_slot(), None);
         assert_eq!(a_pause_ended_before_the_slot.overdue_slot(), Some(at(SLOT)));
-    }
-
-    #[test]
-    fn a_schedule_shorter_than_the_wait_is_never_overdue() {
-        let every_five_minutes = Status {
-            definition: Definition {
-                name: "check",
-                schedule: Every {
-                    period: Duration::from_secs(5 * 60),
-                    offset: Duration::ZERO,
-                },
-            },
-            ..after_a_run("2026-12-26T08:30:01Z", "2026-12-26T08:30:09Z")
-        };
-
-        assert_eq!(every_five_minutes.overdue_slot(), None);
     }
 
     #[test]

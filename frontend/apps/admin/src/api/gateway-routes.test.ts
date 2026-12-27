@@ -277,6 +277,7 @@ const screenCalls: Record<string, () => Promise<unknown>> = {
 const labels = ['actionsOn', 'allowedByRefund', 'chargeConfirmed', 'flowTypeLabel', 'formatGap', 'isApproval', 'stepLabel', 'waitingFor', 'whyTopUpWaits']
 
 const routesWithoutAScreenYet = [
+  'GET /banking/jobs/[a-z-]+',
   'GET /ledger/cash-reconciliation/days',
   'GET /ledger/cash-reconciliation/items',
   'GET /wallet/jobs/[a-z-]+',
@@ -356,6 +357,9 @@ describe('the admin console routes of the gateway', () => {
       'operator POST /memberships/pending-accounts/[0-9]+/check-again',
       'operator POST /banking/statement-reconciliation/differences/[0-9]+/investigate',
       'operator POST /banking/statement-reconciliation/differences/[0-9]+/resolve',
+      'admin POST /banking/jobs/[a-z-]+/pause',
+      'operator POST /banking/jobs/[a-z-]+/resume',
+      'operator POST /banking/jobs/[a-z-]+/run-now',
       'operator POST /ledger/adjustment-requests',
       'operator POST /ledger/clearing/direct-top-ups/[^/]+/settle',
       'operator POST /ledger/entries-not-posted/[0-9]+/close',
