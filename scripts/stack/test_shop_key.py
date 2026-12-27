@@ -64,6 +64,16 @@ class ShopKeyTest(unittest.TestCase):
         with open(self.path, encoding="utf-8") as handle:
             return dict(line.split("=", 1) for line in handle.read().splitlines())
 
+    def test_the_shop_registers_its_bank_account_and_is_admitted_before_it_gets_a_key(self):
+        stack = object.__new__(shop_key.Stack)
+        stack.seed = object()
+        member = Member()
+        with mock.patch.object(shop_key.seed, "join", return_value=member), \
+                mock.patch.object(shop_key.seed, "open_shop") as opened:
+            self.assertIs(stack.merchant(), member)
+
+        opened.assert_called_once_with(stack.seed, member, shop_key.BANK, shop_key.SHOP)
+
     def test_issue_writes_the_key_in_place_and_keeps_the_file_private(self):
         stack = Stack()
         output = io.StringIO()
