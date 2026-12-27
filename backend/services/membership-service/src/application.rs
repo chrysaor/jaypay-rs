@@ -3,10 +3,10 @@ use std::time::Duration;
 use time::OffsetDateTime;
 
 use crate::domain::{
-    ACCOUNT_CHECK, ACCOUNT_CHECK_REASON, AccountAction, AccountCheck, BY_THIS_SERVICE, ChangedBy,
-    Edit, Field, FieldChange, INSIDE_THE_NETWORK, MemberPage, Membership, MembershipId,
-    PageRequest, PendingAccount, Profile, RecordedChange, SIGN_UP_UNDONE, SIGN_UP_UNDONE_REASON,
-    Search, SignUp, StoredMember,
+    ACCOUNT_CHECK, ACCOUNT_CHECK_REASON, AccountAction, AccountCheck, BANK_ACCOUNT_CONFIRMED,
+    BANK_ACCOUNT_CONFIRMED_REASON, BY_THIS_SERVICE, ChangedBy, Edit, Field, FieldChange,
+    INSIDE_THE_NETWORK, MemberPage, Membership, MembershipId, PageRequest, PendingAccount, Profile,
+    RecordedChange, SIGN_UP_UNDONE, SIGN_UP_UNDONE_REASON, Search, SignUp, StoredMember,
 };
 
 #[derive(Debug, PartialEq, Eq)]
@@ -82,6 +82,13 @@ pub trait Members {
     ) -> impl Future<Output = Result<Option<bool>, StoreFailed>> + Send
     where
         C: FnOnce(&Membership) -> Vec<FieldChange> + Send;
+
+    fn make_valid(
+        &self,
+        id: MembershipId,
+        change: &FieldChange,
+        by: &ChangedBy,
+    ) -> impl Future<Output = Result<bool, StoreFailed>> + Send;
 
     fn changes_of(
         &self,
@@ -215,6 +222,15 @@ pub fn signed_up_inside(reason: &'static str, service: &str, proof: &'static str
     ChangedBy::System {
         code: INSIDE_THE_NETWORK,
         reason,
+        service: service.to_owned(),
+        proof,
+    }
+}
+
+fn told_of_a_confirmed_bank_account(service: &str, proof: &'static str) -> ChangedBy {
+    ChangedBy::System {
+        code: BANK_ACCOUNT_CONFIRMED,
+        reason: BANK_ACCOUNT_CONFIRMED_REASON,
         service: service.to_owned(),
         proof,
     }
@@ -500,6 +516,25 @@ where
             .await?
             .ok_or(Failed::NoMember(id))?;
         Ok((edit, valid))
+    }
+
+    pub async fn bank_account_confirmed(
+        &self,
+        id: MembershipId,
+        service: &str,
+        proof: &'static str,
+    ) -> Result<(), Failed> {
+        let made_valid = FieldChange {
+            field: Field::Valid,
+            before: Some(false.to_string()),
+            after: Some(true.to_string()),
+        };
+        let by = told_of_a_confirmed_bank_account(service, proof);
+        if self.members.make_valid(id, &made_valid, &by).await? {
+            Ok(())
+        } else {
+            Err(Failed::NoMember(id))
+        }
     }
 
     pub async fn changes(

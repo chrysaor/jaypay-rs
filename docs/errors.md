@@ -57,6 +57,7 @@ Send a request that moves money again under the same request id. A repeat then m
 | `COMMANDS_NOT_FOR_THIS_SERVICE` | 403 | money-service | Only a service that sends commands to the ledger asks for their results. | Do not send it again as the same caller. |
 | `COMMAND_KEY_REUSED` | 409 | money-service | This commandKey was used for a command with another content. Nothing changed. | Read the record again before another attempt. Nothing changed. |
 | `COMMAND_OF_ANOTHER_CALLER` | 403 | money-service | Another caller sent this command. A service asks only for the results of its own commands. | Do not send it again as the same caller. |
+| `CONFIRMED_BANK_ACCOUNT_NOT_FOR_THIS_CALLER` | 403 | membership-service | Only banking-service tells that the bank confirmed an account of a member. | Do not send it again as the same caller. |
 | `COPY_NOT_READY` | 503 | payment-service | ClickHouse has not copied a table of this report from PostgreSQL yet. The state of the copies says why. | Send the same request again, after the seconds of `Retry-After` when the answer has the header. |
 | `CORPORATE_BY_STAFF` | 403 | membership-service | Sign up without the corporate flag. The staff makes a member corporate. | Do not send it again as the same caller. |
 | `DATABASE_BUSY` | 503 | every service | Every database connection of the service was in use. Send the request again. | Send the same request again, after the seconds of `Retry-After` when the answer has the header. |
@@ -184,7 +185,6 @@ Send a request that moves money again under the same request id. A repeat then m
 | `LEDGER_WENT_BACK` | 409 | money-service | The ledger is behind the transaction ids that this walk or its own entries name, as after a restore or a copy to another server, so no page is answered. | Give up the place for good, never send it again, and compare from the start, without `after`. When that gets the same answer, follow [the runbook](runbooks/money-migrations.md#the-walk-of-the-new-entries). |
 | `MEMBERSHIP_ID_MISMATCH` | 400 | membership-service | The body names another membership than the path. Send the id of the path, or none. | Change the request. The same request gets the same answer. |
 | `MEMBERSHIP_ID_REQUIRED` | 400 | membership-service | Send the id of the membership to change. | Change the request. The same request gets the same answer. |
-| `MEMBERSHIP_MUST_STAY_VALID` | 400 | membership-service | A membership cannot be made invalid, so nothing changed. | Change the request. The same request gets the same answer. |
 | `MEMBERSHIP_NOT_CONFIRMED` | 503 | banking-service, money-service, payment-service, remittance-service | The member could not be checked, so nothing was registered. Send the same request again. | Send the same request again, after the seconds of `Retry-After` when the answer has the header. |
 | `MEMBERSHIP_NOT_FOUND` | 404 | banking-service, membership-service | No membership has the id …. | Check the id. |
 | `MEMBERSHIP_NOT_VALID` | 409 | banking-service | The member is not valid, so nothing was registered. | Read the record again before another attempt. Nothing changed. |

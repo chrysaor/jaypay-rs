@@ -8,6 +8,7 @@ Unreleased decisions stay here until their release ships. The release column nam
 
 | # | Decision | Release | Status | Evidence |
 | --- | --- | --- | --- | --- |
+| [0279](0279-a-member-becomes-valid-by-a-notice-of-a-confirmed-bank-account-and-by-no-edit.md) | A member becomes valid by a notice of a confirmed bank account and by no edit | 0.23.0 (unreleased) | accepted | [#1095](https://github.com/chrysaor/jaypay-rs/issues/1095) |
 | [0278](0278-banking-service-chooses-the-account-of-a-payout.md) | banking-service chooses the account of a payout | 0.23.0 (unreleased) | accepted | [#1087](https://github.com/chrysaor/jaypay-rs/issues/1087) |
 | [0277](0277-the-ledger-takes-money-that-comes-back-whatever-the-state-of-the-member.md) | The ledger takes money that comes back whatever the state of the member | 0.23.0 (unreleased) | accepted | [#1095](https://github.com/chrysaor/jaypay-rs/issues/1095) |
 | [0276](0276-the-bank-confirms-an-account-where-it-is-registered-and-each-refusal-has-its-own-code.md) | The bank confirms an account where it is registered, and each refusal has its own code | 0.23.0 (unreleased) | accepted, the guards for the rows of before removed by [0278](0278-banking-service-chooses-the-account-of-a-payout.md) | [#1087](https://github.com/chrysaor/jaypay-rs/issues/1087) |
