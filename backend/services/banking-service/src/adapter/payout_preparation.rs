@@ -16,11 +16,11 @@ use super::{
     bank::PretendBank,
     bank_evidence::observe_in,
     dispatch_grant::{Client, Decision, Fence},
-    payout_attempt::Attempt,
+    payout_attempt::{Attempt, Payout},
     persistence::lock_request,
 };
 use crate::{
-    AMOUNT_MAX, COMPANY_BANK_ACCOUNT_NUMBER, NAME,
+    AMOUNT_MAX, NAME,
     application::BankAnswer,
     company_account,
     domain::{BankDecision, BankLookup, BankTransfer, CURRENCY},
@@ -38,7 +38,6 @@ pub fn routes(client: Client) -> Router {
 struct Preparation {
     payment_id: String,
     merchant_id: String,
-    account_id: String,
     amount: i64,
     currency: String,
     attempt_key: String,
@@ -56,7 +55,7 @@ fn positive(value: &str) -> Result<i64, StatusCode> {
 }
 
 impl Preparation {
-    fn terms(&self) -> Result<(Attempt<'_>, Fence), StatusCode> {
+    fn terms(&self) -> Result<(Payout<'_>, Fence), StatusCode> {
         if self.currency != CURRENCY
             || !(1..=AMOUNT_MAX).contains(&self.amount)
             || self.attempt_key != format!("settlement-{}", self.payment_id)
@@ -70,10 +69,9 @@ impl Preparation {
             .filter(|id| !id.is_nil() && id.to_string() == self.control_incarnation)
             .ok_or(StatusCode::BAD_REQUEST)?;
         Ok((
-            Attempt {
+            Payout {
                 payment_id: positive(&self.payment_id)?,
                 merchant_id: positive(&self.merchant_id)?,
-                account_id: positive(&self.account_id)?,
                 amount: self.amount,
                 currency: &self.currency,
                 attempt_key: &self.attempt_key,
@@ -107,8 +105,8 @@ async fn prepare(
     request: Request,
 ) -> Result<StatusCode, StatusCode> {
     let preparation: Preparation = payment_request(request).await?;
-    let (attempt, fence) = preparation.terms()?;
-    let settled = match client.prepare(&attempt, fence).await {
+    let (payout, fence) = preparation.terms()?;
+    let settled = match client.prepare(&payout, fence).await {
         Ok(Decision::Granted {
             reservation_revision,
         }) if client.simulate_payouts => {
@@ -116,10 +114,10 @@ async fn prepare(
                 revision: reservation_revision,
                 ..fence
             };
-            book(&client.database, &attempt, reservation, &client.zone).await
+            book(&client.database, &payout, reservation, &client.zone).await
         }
         Ok(Decision::Granted { .. }) => Ok(()),
-        Ok(Decision::InquireOnly) => inquire_about_a_record(&client, &attempt).await,
+        Ok(Decision::InquireOnly) => inquire_about_a_record(&client, &payout).await,
         Ok(Decision::Refused) => return Err(StatusCode::CONFLICT),
         Err(failure) => Err(failure),
     };
@@ -190,8 +188,6 @@ impl Stored {
              JOIN registered_bank_account b ON b.registered_bank_account_id = a.account_id
              WHERE a.attempt_key = $1 AND a.payment_id = $2 AND a.currency = $3
                AND a.amount BETWEEN 1 AND $4 AND b.membership_id = a.merchant_id::text
-               AND b.linked_status_is_valid AND b.bank_name ~ '[^[:space:]]'
-               AND b.bank_account_number ~ '[^[:space:]]' AND b.bank_account_number <> $5
                AND NOT EXISTS (SELECT 1 FROM bank_transfer WHERE request_id = $1)
              FOR SHARE OF b",
         )
@@ -199,15 +195,13 @@ impl Stored {
         .bind(payment)
         .bind(CURRENCY)
         .bind(AMOUNT_MAX)
-        .bind(COMPANY_BANK_ACCOUNT_NUMBER)
         .fetch_optional(db)
         .await
     }
 
-    fn matches(&self, attempt: &Attempt<'_>, fence: Fence) -> bool {
-        self.merchant_id == attempt.merchant_id
-            && self.account_id == attempt.account_id
-            && self.amount == attempt.amount
+    fn matches(&self, payout: &Payout<'_>, fence: Fence) -> bool {
+        self.merchant_id == payout.merchant_id
+            && self.amount == payout.amount
             && self.control_incarnation == Some(fence.incarnation)
             && self.obligation_revision == Some(fence.obligation_revision)
     }
@@ -224,20 +218,21 @@ impl Stored {
 
 async fn book(
     database: &Database,
-    attempt: &Attempt<'_>,
+    payout: &Payout<'_>,
     reservation: Fence,
     zone: &BusinessZone,
 ) -> Result<(), sqlx::Error> {
-    let key = attempt.attempt_key;
+    let key = payout.attempt_key;
     let Some(mut tx) = lock_attempt(database, key).await? else {
         return Ok(());
     };
-    let Some(stored) = Stored::read(&mut tx, key, attempt.payment_id).await? else {
+    let Some(stored) = Stored::read(&mut tx, key, payout.payment_id).await? else {
         return tx.rollback().await;
     };
-    if !stored.matches(attempt, reservation) || !Client::clear(&mut tx, key).await? {
+    if !stored.matches(payout, reservation) || !Client::clear(&mut tx, key).await? {
         return tx.rollback().await;
     }
+    let attempt = payout.to(stored.account_id);
     let Some(answer) = PretendBank::book_payout(&mut tx, &stored.transfer(key)).await? else {
         return tx.rollback().await;
     };
@@ -257,21 +252,21 @@ async fn book(
             money_moved: false,
         }),
     };
-    if !observe_in(&mut tx, attempt, response.as_ref(), zone).await? {
+    if !observe_in(&mut tx, &attempt, response.as_ref(), zone).await? {
         return tx.rollback().await;
     }
     tx.commit().await
 }
 
-async fn inquire_about_a_record(client: &Client, attempt: &Attempt<'_>) -> Result<(), sqlx::Error> {
-    let key = attempt.attempt_key;
+async fn inquire_about_a_record(client: &Client, payout: &Payout<'_>) -> Result<(), sqlx::Error> {
+    let key = payout.attempt_key;
     let Some(mut tx) = lock_attempt(&client.database, key).await? else {
         return Ok(());
     };
     if Client::clear(&mut tx, key).await? {
         return tx.rollback().await;
     }
-    inquire_in(tx, key, attempt.payment_id, &client.zone).await?;
+    inquire_in(tx, key, payout.payment_id, &client.zone).await?;
     Ok(())
 }
 

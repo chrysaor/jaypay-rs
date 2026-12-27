@@ -162,17 +162,16 @@ async fn reads_the_registered_account_from_the_banking_service() {
 }
 
 #[tokio::test]
-async fn an_account_that_banking_service_does_not_call_valid_is_not_valid() {
+async fn an_account_that_banking_service_does_not_call_valid_is_no_account() {
     let (banking, _) = banking().await;
 
-    assert_eq!(
-        banking.registered_account(&member("14")).await.unwrap(),
-        AccountOnFile::NotValid(account_at("jaybank", "555"))
-    );
-    assert_eq!(
-        banking.registered_account(&member("15")).await.unwrap(),
-        AccountOnFile::NotValid(account_at("jaybank", "556"))
-    );
+    for unusable in ["14", "15"] {
+        assert_eq!(
+            banking.registered_account(&member(unusable)).await.unwrap(),
+            AccountOnFile::Missing,
+            "{unusable}"
+        );
+    }
 }
 
 #[tokio::test]

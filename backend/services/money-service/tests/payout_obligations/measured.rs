@@ -1,6 +1,6 @@
 use super::{
     Control, Money, PRICE, Paid, PayoutObligation, approve_limit,
-    bank_binding::{attempt, register},
+    bank_binding::{attempt, register, terms_of},
     binding, enforcing,
     grant_identity::identity_lasting,
     new_member, paid_by, payout, payout_asked_of, posted,
@@ -172,7 +172,10 @@ impl Fleet {
         };
         let request = attempt(&job.payout, job.account, &job.key);
         let asked = Instant::now();
-        let answer = match self.banks[index % INSTANCES].prepare(&request, fence).await {
+        let answer = match self.banks[index % INSTANCES]
+            .prepare(&terms_of(&request), fence)
+            .await
+        {
             Ok(Decision::Granted { .. }) => Answer::Granted,
             Ok(Decision::InquireOnly) => Answer::Inquire,
             Ok(Decision::Refused) => Answer::Refused,

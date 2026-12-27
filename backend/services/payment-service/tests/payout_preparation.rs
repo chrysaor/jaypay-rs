@@ -40,7 +40,7 @@ async fn fixture() -> (Payment, String, i64, String, i64) {
 fn terms(payment: i64, merchant: &str, incarnation: &str, seen: i64, recorded: i64) -> Value {
     json!({
         "paymentId": payment.to_string(), "merchantId": merchant,
-        "accountId": "1", "amount": 9700, "currency": "KRW",
+        "amount": 9700, "currency": "KRW",
         "attemptKey": format!("settlement-{payment}"),
         "controlIncarnation": incarnation, "controlRevision": seen, "obligationRevision": recorded
     })
@@ -143,6 +143,7 @@ async fn prepared() -> (Payment, i64, Value) {
     service.settle().await;
     let mut proof = service.jaypay.with(|ledger| ledger.preparations[0].clone());
     proof.as_object_mut().unwrap().remove("controlRevision");
+    proof["accountId"] = json!("1");
     proof["transactionNumber"] = json!("101");
     proof["outcome"] = json!("CONFIRMED");
     (service, payment, proof)
@@ -225,8 +226,8 @@ async fn silence_a_hold_a_redirect_and_mismatched_evidence_cannot_settle_a_prepa
     for (field, wrong) in [
         ("paymentId", json!((payment + 1).to_string())),
         ("merchantId", json!("99999")),
-        ("accountId", json!("2")),
         ("accountId", json!("01")),
+        ("accountId", json!("0")),
         ("attemptKey", json!(format!("settlement-{payment}-2"))),
         ("amount", json!(9701)),
         ("currency", json!("USD")),
@@ -518,6 +519,7 @@ async fn a_claimed_payout_waits_while_the_control_holds_it_and_is_prepared_again
     unresolved(&service, payment).await;
     let mut proof = asked_before_the_outcome.0[0].clone();
     proof.as_object_mut().unwrap().remove("controlRevision");
+    proof["accountId"] = json!("1");
     proof["transactionNumber"] = json!("101");
     proof["outcome"] = json!("CONFIRMED");
     service
@@ -542,14 +544,34 @@ async fn a_claimed_payout_waits_while_the_control_holds_it_and_is_prepared_again
 }
 
 #[tokio::test]
-async fn a_payout_is_prepared_again_for_the_account_of_its_claim_after_the_merchant_changed_it() {
+async fn the_outcome_of_a_payout_settles_it_whichever_account_banking_bound_it_to() {
+    let (service, payment, mut proof) = prepared().await;
+    assert_eq!(
+        service
+            .count("SELECT account_id FROM payout_preparation")
+            .await,
+        1
+    );
+    proof["accountId"] = json!("2");
+    service
+        .jaypay
+        .with(|ledger| ledger.prepared_outcome = Some((StatusCode::OK, proof)));
+    service.settle().await;
+    assert_eq!(service.status_of(payment).await, "SETTLED");
+    assert_eq!(saved(&service).await.0, 101);
+    no_legacy_transfer(&service).await;
+}
+
+#[tokio::test]
+async fn a_payout_is_prepared_again_on_its_terms_and_names_no_account_after_the_merchant_changed_it()
+ {
     let (service, merchant, payment, incarnation, revision) = fixture().await;
     service
         .jaypay
         .with(|l| l.preparation_status = Some(StatusCode::CONFLICT));
     service.settle().await;
     let claimed = terms(payment, &merchant, &incarnation, revision, revision);
-    assert_eq!(claimed["accountId"], "1");
+    assert_eq!(claimed.get("accountId"), None);
     service.jaypay.with(|l| {
         l.change_registration = Some(|account| account["registeredBankAccountId"] = json!("2"))
     });

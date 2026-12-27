@@ -6,7 +6,7 @@
 
 ## Status
 
-accepted
+accepted, the account as a term of the request superseded by [0278](0278-banking-service-chooses-the-account-of-a-payout.md): the request names no account, and banking-service binds the attempt to the current account of the merchant
 
 ## Context
 

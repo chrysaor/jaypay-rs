@@ -19,7 +19,7 @@ const unpaid = {
   payoutStatus: null,
 }
 const unconfirmedPayment = { ...unpaid, paymentId: 42, reason: 'PAYOUT_UNCONFIRMED', payoutId: 5, payoutStatus: 'UNCONFIRMED' }
-const notValidPayment = { ...unpaid, paymentId: 43, reason: 'BANK_ACCOUNT_NOT_VALID' }
+const refusedByTheLedger = { ...unpaid, paymentId: 43, reason: 'LEDGER_REFUSED' }
 
 function queue<T extends { reason: string }>(payments: T[], nextAfter: string | null = null) {
   const byReason = [...new Set(payments.map((payment) => payment.reason))].map((reason) => ({
@@ -41,7 +41,7 @@ describe('unpaid payments', () => {
   })
 
   test('lists the paid payments that are not paid out with the reason and how long they wait', async () => {
-    fakeRoutes({ ...signedInAs('settlement-operator'), [unpaidRoute]: queue([unpaid, unconfirmedPayment, notValidPayment]) })
+    fakeRoutes({ ...signedInAs('settlement-operator'), [unpaidRoute]: queue([unpaid, unconfirmedPayment]) })
     renderApp('/unpaid-payments')
 
     const row = within(await screen.findByRole('row', { name: /#41/ }))
@@ -53,8 +53,6 @@ describe('unpaid payments', () => {
     const other = within(screen.getByRole('row', { name: /#42/ }))
     expect(other.getByText('Payout confirmation pending')).toBeInTheDocument()
     expect(other.getByText('Payout 5, UNCONFIRMED')).toBeInTheDocument()
-    const notValid = within(screen.getByRole('row', { name: /#43/ }))
-    expect(notValid.getByText('The bank account of the merchant is not valid')).toBeInTheDocument()
   })
   test('says when every paid payment is paid out', async () => {
     fakeRoutes({ ...signedInAs(), [unpaidRoute]: queue([]) })
@@ -93,7 +91,7 @@ describe('unpaid payments', () => {
     fakeRoutes({
       ...signedInAs(),
       [unpaidRoute]: queue([unpaid], mark),
-      [`${unpaidRoute}&after=${encodeURIComponent(mark)}`]: queue([notValidPayment]),
+      [`${unpaidRoute}&after=${encodeURIComponent(mark)}`]: queue([refusedByTheLedger]),
       [`${unpaidRoute}&reason=NO_BANK_ACCOUNT`]: queue([unpaid]),
     })
     renderApp('/unpaid-payments')

@@ -428,7 +428,6 @@ impl Posted {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AccountOnFile {
     Missing,
-    NotValid(BankAccount),
     Valid(BankAccount, Option<i64>),
 }
 
@@ -436,7 +435,6 @@ pub enum AccountOnFile {
 pub enum UnpaidReason {
     MerchantSwitchedOff,
     NoBankAccount,
-    BankAccountNotValid,
     LedgerRefused,
     DebitNotInLedger,
     DebitForAnotherMerchant,
@@ -466,14 +464,13 @@ pub enum MerchantPayouts {
 }
 
 impl UnpaidReason {
-    pub const ALL: [UnpaidReason; 22] = [
+    pub const ALL: [UnpaidReason; 21] = [
         UnpaidReason::MerchantSwitchedOff,
         UnpaidReason::MerchantPayoutsStopped,
         UnpaidReason::MerchantNotReconciled,
         UnpaidReason::RefundInProgress,
         UnpaidReason::MerchantBalanceNegative,
         UnpaidReason::NoBankAccount,
-        UnpaidReason::BankAccountNotValid,
         UnpaidReason::LedgerRefused,
         UnpaidReason::DebitNotInLedger,
         UnpaidReason::DebitForAnotherMerchant,
@@ -495,7 +492,6 @@ impl UnpaidReason {
         match self {
             Self::MerchantSwitchedOff => "MERCHANT_SWITCHED_OFF",
             Self::NoBankAccount => "NO_BANK_ACCOUNT",
-            Self::BankAccountNotValid => "BANK_ACCOUNT_NOT_VALID",
             Self::LedgerRefused => "LEDGER_REFUSED",
             Self::DebitNotInLedger => "PAYMENT_DEBIT_NOT_IN_LEDGER",
             Self::DebitForAnotherMerchant => "PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT",
@@ -573,7 +569,6 @@ pub const ENTRY_NOT_POSTABLE: &str = "ENTRY_NOT_POSTABLE";
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SettlementHold {
     NoBankAccount,
-    BankAccountNotValid,
     LedgerRefused,
     DebitNotInLedger,
     DebitForAnotherMerchant,
@@ -583,9 +578,8 @@ pub enum SettlementHold {
 }
 
 impl SettlementHold {
-    pub const ALL: [SettlementHold; 8] = [
+    pub const ALL: [SettlementHold; 7] = [
         SettlementHold::NoBankAccount,
-        SettlementHold::BankAccountNotValid,
         SettlementHold::LedgerRefused,
         SettlementHold::DebitNotInLedger,
         SettlementHold::DebitForAnotherMerchant,
@@ -594,15 +588,13 @@ impl SettlementHold {
         SettlementHold::EntryNotPostable,
     ];
 
-    pub const OF_THE_ACCOUNT: [SettlementHold; 2] = [
-        SettlementHold::NoBankAccount,
-        SettlementHold::BankAccountNotValid,
-    ];
+    pub const OF_THE_ACCOUNT: [SettlementHold; 1] = [SettlementHold::NoBankAccount];
+
+    const NO_BANK_ACCOUNT_AS_0_22_0_STORES_IT: &'static str = "BANK_ACCOUNT_NOT_VALID";
 
     pub fn reason(self) -> UnpaidReason {
         match self {
             Self::NoBankAccount => UnpaidReason::NoBankAccount,
-            Self::BankAccountNotValid => UnpaidReason::BankAccountNotValid,
             Self::LedgerRefused => UnpaidReason::LedgerRefused,
             Self::DebitNotInLedger => UnpaidReason::DebitNotInLedger,
             Self::DebitForAnotherMerchant => UnpaidReason::DebitForAnotherMerchant,
@@ -618,6 +610,19 @@ impl SettlementHold {
 
     pub fn parse(value: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|hold| hold.as_str() == value)
+    }
+
+    pub fn stored(value: &str) -> Option<Self> {
+        if value == Self::NO_BANK_ACCOUNT_AS_0_22_0_STORES_IT {
+            return Some(Self::NoBankAccount);
+        }
+        Self::parse(value)
+    }
+
+    pub fn stored_as(self) -> impl Iterator<Item = &'static str> {
+        let by_0_22_0 =
+            (self == Self::NoBankAccount).then_some(Self::NO_BANK_ACCOUNT_AS_0_22_0_STORES_IT);
+        std::iter::once(self.as_str()).chain(by_0_22_0)
     }
 
     pub fn of_the_ledger_refusal(error: Option<&str>) -> Self {
@@ -2141,7 +2146,6 @@ impl PayoutFence {
 pub struct PayoutPreparation {
     pub payment_id: i64,
     pub merchant_id: i64,
-    pub account_id: i64,
     pub amount: i64,
     pub fence: PayoutFence,
 }
@@ -2149,7 +2153,6 @@ pub struct PayoutPreparation {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ClaimedPreparation {
     pub payment_id: i64,
-    pub account_id: i64,
     pub fence: PayoutFence,
     pub settled: bool,
     pub payable: bool,
@@ -2660,7 +2663,7 @@ mod tests {
             ClosedAsNotPaid, ClosedAsPaid, ClosedButPaid, NeedsReview, NotSent, Paid,
             PaidDespiteRefusal, Processing, Refused, Unconfirmed,
         };
-        use SettlementHold::{BankAccountNotValid, LedgerRefused, NoBankAccount};
+        use SettlementHold::{LedgerRefused, NoBankAccount};
         for (switched_on, last_payout, hold, reason) in [
             (
                 false,
@@ -2703,18 +2706,6 @@ mod tests {
             (true, Some(Refused), Some(NoBankAccount), "NO_BANK_ACCOUNT"),
             (true, Some(Refused), Some(LedgerRefused), "LEDGER_REFUSED"),
             (true, None, Some(NoBankAccount), "NO_BANK_ACCOUNT"),
-            (
-                true,
-                None,
-                Some(BankAccountNotValid),
-                "BANK_ACCOUNT_NOT_VALID",
-            ),
-            (
-                true,
-                Some(Refused),
-                Some(BankAccountNotValid),
-                "BANK_ACCOUNT_NOT_VALID",
-            ),
             (true, None, Some(LedgerRefused), "LEDGER_REFUSED"),
             (true, Some(Refused), None, "PAYOUT_REFUSED"),
             (true, None, None, "NOT_TRIED"),

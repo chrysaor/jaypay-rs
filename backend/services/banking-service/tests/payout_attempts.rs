@@ -5,8 +5,9 @@ mod simulation;
 mod support;
 
 use crate::support::bank_evidence::observe;
-use banking_service::adapter::payout_attempt::{Attempt, Outcome, record};
+use banking_service::adapter::payout_attempt::{self, Attempt, Outcome, Payout};
 use banking_service::domain::{BankDecision, BankLookup, Refusal, RefusalCode};
+use jaypay_common::database::Database;
 use support::{Banking, Postgres, Reply, new_request_id, registration};
 
 fn payment(key: &str) -> Attempt<'_> {
@@ -18,6 +19,20 @@ fn payment(key: &str) -> Attempt<'_> {
         currency: "KRW",
         attempt_key: key,
     }
+}
+
+const RECORDED: Outcome = Outcome::Recorded { account_id: 1 };
+const SAME: Outcome = Outcome::Same { account_id: 1 };
+
+async fn record(database: &Database, expected: &Attempt<'_>) -> Result<Outcome, sqlx::Error> {
+    let payout = Payout {
+        payment_id: expected.payment_id,
+        merchant_id: expected.merchant_id,
+        amount: expected.amount,
+        currency: expected.currency,
+        attempt_key: expected.attempt_key,
+    };
+    payout_attempt::record(database, &payout).await
 }
 
 #[tokio::test]
@@ -110,7 +125,7 @@ async fn upgrading_an_existing_attempt_removes_the_trigger_and_keeps_the_binding
         ..payment(&key)
     };
     assert_eq!(record(&database, &changed).await.unwrap(), Outcome::Refused);
-    assert_eq!(record(&database, &original).await.unwrap(), Outcome::Same);
+    assert_eq!(record(&database, &original).await.unwrap(), SAME);
 }
 
 #[tokio::test]
@@ -124,17 +139,13 @@ async fn payout_attempt_replays_the_original_binding_after_a_destination_change(
         record(&peer, &original)
     );
     let answers = [first.unwrap(), second.unwrap()];
-    assert!(answers.contains(&Outcome::Recorded), "{answers:?}");
-    assert!(answers.contains(&Outcome::Same), "{answers:?}");
+    assert!(answers.contains(&RECORDED), "{answers:?}");
+    assert!(answers.contains(&SAME), "{answers:?}");
     let next = register(&banking, "100-2").await;
     assert_ne!(next, original.account_id);
-    assert_eq!(record(&peer, &original).await.unwrap(), Outcome::Same);
+    assert_eq!(record(&peer, &original).await.unwrap(), SAME);
     let other = new_request_id();
     for changed in [
-        Attempt {
-            account_id: next,
-            ..payment(&key)
-        },
         Attempt {
             amount: 4999,
             ..payment(&key)
@@ -145,13 +156,9 @@ async fn payout_attempt_replays_the_original_binding_after_a_destination_change(
         },
         Attempt {
             payment_id: 11,
-            account_id: next,
             ..payment(&key)
         },
-        Attempt {
-            account_id: next,
-            ..payment(&other)
-        },
+        payment(&other),
         Attempt {
             currency: "USD",
             ..payment(&key)
@@ -159,10 +166,7 @@ async fn payout_attempt_replays_the_original_binding_after_a_destination_change(
     ] {
         assert_eq!(record(&peer, &changed).await.unwrap(), Outcome::Refused);
     }
-    assert_eq!(
-        record(&banking.database, &original).await.unwrap(),
-        Outcome::Same
-    );
+    assert_eq!(record(&banking.database, &original).await.unwrap(), SAME);
     assert_eq!(row_count(&banking).await, 1);
     let saved: (i64, String, i64, i64, i64, String) = sqlx::query_as(
         "SELECT payment_id,attempt_key,merchant_id,account_id,amount,currency FROM payout_attempt",
@@ -205,7 +209,13 @@ async fn payout_attempt_competing_keys_or_payments_record_only_one_identity() {
         };
         let (one, two) = tokio::join!(record(&banking.database, &a), record(&peer, &b));
         let answers = [one.unwrap(), two.unwrap()];
-        assert!(answers.contains(&Outcome::Recorded), "{answers:?}");
+        let recorded = Outcome::Recorded {
+            account_id: second_account,
+        };
+        assert!(
+            answers.contains(&RECORDED) != answers.contains(&recorded),
+            "{answers:?}"
+        );
         assert!(answers.contains(&Outcome::Refused), "{answers:?}");
         for key in [&first, &second] {
             assert!(banking.status_of(key).await.is_none());
@@ -226,10 +236,6 @@ async fn payout_attempt_refuses_invalid_fields_and_an_existing_transfer() {
         },
         Attempt {
             merchant_id: 2,
-            ..payment(&key)
-        },
-        Attempt {
-            account_id: 2,
             ..payment(&key)
         },
         Attempt {
@@ -263,35 +269,46 @@ async fn payout_attempt_refuses_invalid_fields_and_an_existing_transfer() {
 }
 
 #[tokio::test]
-async fn payout_attempt_refuses_missing_history_or_a_lower_id_committed_last() {
+async fn payout_attempt_binds_the_account_of_the_last_change_whatever_the_ids_are() {
     let banking = registered().await;
-    let key = new_request_id();
     let pool = banking.database.pool();
     sqlx::query(
         "INSERT INTO registered_bank_account (registered_bank_account_id,membership_id,bank_name,bank_account_number,linked_status_is_valid) VALUES (4,'1','KB bank','100-4',true)")
         .execute(pool).await.unwrap();
-    let high = Attempt {
-        account_id: 4,
-        ..payment(&key)
-    };
+    let first = new_request_id();
     assert_eq!(
-        record(&banking.database, &high).await.unwrap(),
-        Outcome::Refused
+        record(&banking.database, &payment(&first)).await.unwrap(),
+        RECORDED
     );
     sqlx::query("INSERT INTO bank_account_change (membership_id,account_before,account_after,changed_by) VALUES ('1',1,4,'MEMBER')").execute(pool).await.unwrap();
-    let lower = register(&banking, "100-2").await;
-    assert!(lower < high.account_id);
-    let last = Attempt {
-        account_id: lower,
-        ..payment(&key)
+    let second = new_request_id();
+    let after_the_change = Attempt {
+        payment_id: 11,
+        ..payment(&second)
     };
-    for attempt in [high, last] {
-        assert_eq!(
-            record(&banking.database, &attempt).await.unwrap(),
-            Outcome::Refused
-        );
-    }
-    assert_eq!(row_count(&banking).await, 0);
+    assert_eq!(
+        record(&banking.database, &after_the_change).await.unwrap(),
+        Outcome::Recorded { account_id: 4 }
+    );
+    let lower = register(&banking, "100-2").await;
+    assert!(lower < 4);
+    let third = new_request_id();
+    let after_the_lower_id = Attempt {
+        payment_id: 12,
+        ..payment(&third)
+    };
+    assert_eq!(
+        record(&banking.database, &after_the_lower_id)
+            .await
+            .unwrap(),
+        Outcome::Recorded { account_id: lower }
+    );
+    let bound: Vec<(i64, i64)> =
+        sqlx::query_as("SELECT payment_id, account_id FROM payout_attempt ORDER BY payment_id")
+            .fetch_all(pool)
+            .await
+            .unwrap();
+    assert_eq!(bound, [(10, 1), (11, 4), (12, lower)]);
 }
 
 #[tokio::test]
@@ -327,11 +344,7 @@ async fn payout_attempt_waits_for_a_registration_and_never_falls_back_to_the_old
     }
     tx.commit().await.unwrap();
     assert_eq!(claim.await.unwrap(), Outcome::Refused);
-    let current = Attempt {
-        account_id: 2,
-        ..payment(&key)
-    };
-    assert_eq!(record(&peer, &current).await.unwrap(), Outcome::Refused);
+    assert_eq!(record(&peer, &first).await.unwrap(), Outcome::Refused);
     assert_eq!(row_count(&banking).await, 0);
     assert_eq!(banking.bank.sent(&key), 0);
 }
@@ -360,42 +373,22 @@ async fn payout_attempt_failed_commit_leaves_no_identity_or_transfer_and_allows_
         .execute(banking.database.pool())
         .await
         .unwrap();
-    assert_eq!(
-        record(&banking.database, &asked).await.unwrap(),
-        Outcome::Recorded
-    );
+    assert_eq!(record(&banking.database, &asked).await.unwrap(), RECORDED);
     assert_eq!(row_count(&banking).await, 1);
     assert!(banking.status_of(&key).await.is_none());
     assert_eq!(banking.bank.sent(&key), 0);
 }
 
 #[tokio::test]
-async fn payout_attempt_refuses_a_registration_without_history_or_destination_details() {
+async fn payout_attempt_refuses_a_registration_without_a_change_record() {
     let banking = Banking::start().await;
     let key = new_request_id();
-    let pool = banking.database.pool();
-    for (id, bank, account) in [
-        (1_i64, Some("KB bank"), Some("100-1")),
-        (2, None, Some("100-2")),
-        (3, Some("KB bank"), None),
-        (4, Some(" "), Some("100-4")),
-        (5, Some("KB bank"), Some(" ")),
-        (6, Some("KB bank"), Some("\t")),
-    ] {
-        sqlx::query("INSERT INTO registered_bank_account (registered_bank_account_id,membership_id,bank_name,bank_account_number,linked_status_is_valid) VALUES ($1,'1',$2,$3,true)")
-          .bind(id).bind(bank).bind(account).execute(pool).await.unwrap();
-        if id > 1 {
-            sqlx::query("INSERT INTO bank_account_change (membership_id,account_before,account_after,changed_by) VALUES ('1',$1,$2,'MEMBER')").bind(id - 1).bind(id).execute(pool).await.unwrap();
-        }
-        let asked = Attempt {
-            account_id: id,
-            ..payment(&key)
-        };
-        assert_eq!(
-            record(&banking.database, &asked).await.unwrap(),
-            Outcome::Refused
-        );
-    }
+    sqlx::query("INSERT INTO registered_bank_account (registered_bank_account_id,membership_id,bank_name,bank_account_number,linked_status_is_valid) VALUES (1,'1','KB bank','100-1',true)")
+        .execute(banking.database.pool()).await.unwrap();
+    assert_eq!(
+        record(&banking.database, &payment(&key)).await.unwrap(),
+        Outcome::Refused
+    );
     assert_eq!(row_count(&banking).await, 0);
 }
 
@@ -408,7 +401,7 @@ async fn attempt_key_already_held_by_a_payout_cannot_start_a_transfer() {
     let key = new_request_id();
     assert_eq!(
         record(&banking.database, &payment(&key)).await.unwrap(),
-        Outcome::Recorded
+        RECORDED
     );
     let error = sqlx::query(TRANSFER)
         .bind(&key)
@@ -441,7 +434,7 @@ async fn attempt_key_installation_refuses_an_existing_overlap_and_leaves_no_regi
     let key = new_request_id();
     assert_eq!(
         record(&banking.database, &payment(&key)).await.unwrap(),
-        Outcome::Recorded
+        RECORDED
     );
     sqlx::query(TRANSFER)
         .bind(&key)
@@ -470,12 +463,12 @@ async fn attempt_key_preserves_history_and_never_claims_a_skipped_insert() {
         .unwrap();
     assert_eq!(
         record(&banking.database, &payment(&key)).await.unwrap(),
-        Outcome::Recorded
+        RECORDED
     );
     install(&banking).await.unwrap();
     assert_eq!(
         record(&banking.database, &payment(&key)).await.unwrap(),
-        Outcome::Same
+        SAME
     );
     conflict(
         sqlx::query(TRANSFER)
@@ -679,7 +672,7 @@ async fn service_key_serializes_both_orders_before_the_bank_is_called() {
                 .await
                 .unwrap();
         if payout_first {
-            assert_eq!(result.unwrap(), Outcome::Recorded);
+            assert_eq!(result.unwrap(), RECORDED);
             assert_eq!(status, reqwest::StatusCode::INTERNAL_SERVER_ERROR);
             assert!(banking.transfer_row(&key).await.is_none());
             assert_eq!(banking.bank.reached(&key), 0);
@@ -699,7 +692,7 @@ async fn service_key_fences_the_sender_close_charge_and_reversal() {
     let charge = format!("recharge-{id}");
     assert_eq!(
         record(&banking.database, &payment(&charge)).await.unwrap(),
-        Outcome::Recorded
+        RECORDED
     );
     assert_eq!(
         banking.transfer(&charge, "771", "5000").await.0,
@@ -740,10 +733,7 @@ async fn service_key_fences_the_sender_close_charge_and_reversal() {
         payment_id: 11,
         ..payment(&refund)
     };
-    assert_eq!(
-        record(&banking.database, &held).await.unwrap(),
-        Outcome::Recorded
-    );
+    assert_eq!(record(&banking.database, &held).await.unwrap(), RECORDED);
     assert_eq!(
         banking.roll_back(&another).await.0,
         reqwest::StatusCode::INTERNAL_SERVER_ERROR
@@ -806,7 +796,7 @@ async fn transfer_boundary_rejects_another_key_even_for_a_known_destination() {
     let key = new_request_id();
     assert_eq!(
         record(&banking.database, &payment(&key)).await.unwrap(),
-        Outcome::Recorded
+        RECORDED
     );
     let alias = format!("remittance-{}-transfer", new_request_id());
     for other in ["settlement-10", "settlement-10-2", &alias, &key] {
@@ -838,7 +828,7 @@ async fn transfer_boundary_keeps_a_separate_remittance_to_the_same_account() {
     let payout = new_request_id();
     assert_eq!(
         record(&banking.database, &payment(&payout)).await.unwrap(),
-        Outcome::Recorded
+        RECORDED
     );
     let id = new_request_id();
     let key = format!("remittance-{id}-transfer");
@@ -909,7 +899,7 @@ async fn transfer_boundary_cannot_spend_a_payout_key_as_an_approved_remittance()
     let key = format!("remittance-{id}-transfer");
     assert_eq!(
         record(&banking.database, &payment(&key)).await.unwrap(),
-        Outcome::Recorded
+        RECORDED
     );
     approve_remittance(&banking, &id).await;
     assert_eq!(
@@ -997,7 +987,7 @@ async fn bank_evidence_starts_empty_after_preparation() {
     let key = new_request_id();
     assert_eq!(
         record(&banking.database, &payment(&key)).await.unwrap(),
-        Outcome::Recorded
+        RECORDED
     );
     let count: i64 = sqlx::query_scalar("SELECT count(*) FROM bank_evidence")
         .fetch_one(banking.database.pool())
@@ -1012,7 +1002,7 @@ async fn bank_evidence_keeps_each_reply_even_after_a_lost_acknowledgement() {
     let key = new_request_id();
     let attempt = payment(&key);
     let database = &banking.database;
-    assert_eq!(record(database, &attempt).await.unwrap(), Outcome::Recorded);
+    assert_eq!(record(database, &attempt).await.unwrap(), RECORDED);
     assert_ne!(register(&banking, "100-2").await, attempt.account_id);
     assert!(observe(database, &attempt, None).await.unwrap());
     let peer = banking.postgres.database().await;
@@ -1054,7 +1044,7 @@ async fn bank_evidence_keeps_each_reply_even_after_a_lost_acknowledgement() {
             expected,
         ]
     );
-    assert_eq!(record(&restarted, &attempt).await.unwrap(), Outcome::Same);
+    assert_eq!(record(&restarted, &attempt).await.unwrap(), SAME);
     assert_eq!(row_count(&banking).await, 1);
     assert!(banking.transfer_row(&key).await.is_none());
     assert_eq!(banking.bank.reached(&key), 0);
@@ -1068,10 +1058,7 @@ async fn bank_evidence_requires_the_original_attempt_and_no_legacy_transfer() {
     let original = payment(&key);
     let answer = Some(&BankLookup::NeverReceived);
     assert!(!observe(database, &original, answer).await.unwrap());
-    assert_eq!(
-        record(database, &original).await.unwrap(),
-        Outcome::Recorded
-    );
+    assert_eq!(record(database, &original).await.unwrap(), RECORDED);
     let other = new_request_id();
     for changed in [
         payment(&other),
