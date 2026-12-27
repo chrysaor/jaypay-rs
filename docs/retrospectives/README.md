@@ -102,3 +102,4 @@ One file for each bug that was worth learning from, in the format of [the Java v
 | 2026-12-27 | [The judgement of the days was one statement that outgrew its limit](2026-12-27-the-judgement-of-the-days-was-one-statement-that-outgrew-its-limit.md) | [#961](https://github.com/chrysaor/jaypay-rs/issues/961) |
 | 2026-12-27 | [The answers to the steps of a top-up were never deleted](2026-12-27-the-answers-to-the-steps-of-a-top-up-were-never-deleted.md) | [#457](https://github.com/chrysaor/jaypay-rs/issues/457) |
 | 2026-12-28 | [A test took the last deletion for the end of the run](2026-12-28-a-test-took-the-last-deletion-for-the-end-of-the-run.md) | [#1038](https://github.com/chrysaor/jaypay-rs/issues/1038) |
+| 2026-12-28 | [A test did not deliver a record again](2026-12-28-a-test-did-not-deliver-a-record-again.md) | [#1105](https://github.com/chrysaor/jaypay-rs/issues/1105) |
