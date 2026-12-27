@@ -85,7 +85,7 @@ describe('wallet', () => {
     expect(charge.queryByRole('status')).not.toBeInTheDocument()
   })
 
-  test('a member without a bank account is told to register one on the first try', async () => {
+  test('a member without a bank account is told to link one on the first try', async () => {
     const requests = fakeRoutes({
       ...signedInRoutes,
       [balanceRoute]: { body: [] },
@@ -103,7 +103,7 @@ describe('wallet', () => {
     await user.type(charge.getByLabelText('Amount'), '10000')
     await user.click(charge.getByRole('button', { name: 'Add money' }))
 
-    expect(await charge.findByRole('alert')).toHaveTextContent('Register a bank account first.')
+    expect(await charge.findByRole('alert')).toHaveTextContent('Link a bank account first. The money comes from it.')
     expect(charge.queryByRole('status')).not.toBeInTheDocument()
     expect(requests.filter((r) => r.url.endsWith('/increase-eda'))).toHaveLength(1)
     expect(requests.filter((r) => r.url.includes('/top-ups/'))).toHaveLength(0)

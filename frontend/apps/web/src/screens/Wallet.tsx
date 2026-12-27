@@ -1,3 +1,4 @@
+import { ServerError } from '@jaypay/api/client'
 import { Card } from '@jaypay/ui/Card'
 import { ErrorNotice } from '@jaypay/ui/ErrorNotice'
 import { readForm } from '@jaypay/ui/form'
@@ -8,6 +9,7 @@ import { findBalance, findTopUps, requestTopUp } from '../api/money'
 import { useMember } from '../session'
 
 const askAgainAfter = 1000
+const noAccountRegistered = 'BANK_ACCOUNT_NOT_REGISTERED'
 
 type Asked = { requestId: string; amount: number }
 
@@ -22,7 +24,14 @@ export function Wallet() {
     mutationFn: async (amount: number) => {
       if (pendingCharge.current?.amount !== amount) pendingCharge.current = { amount, requestId: crypto.randomUUID() }
       const { requestId } = pendingCharge.current
-      await requestTopUp({ requestId, targetMembershipId: membershipId, amount })
+      try {
+        await requestTopUp({ requestId, targetMembershipId: membershipId, amount })
+      } catch (error) {
+        if (error instanceof ServerError && error.code === noAccountRegistered) {
+          throw new Error('Link a bank account first. The money comes from it.', { cause: error })
+        }
+        throw error
+      }
       return { requestId, amount }
     },
     onMutate: () => { setAsked(null); },
