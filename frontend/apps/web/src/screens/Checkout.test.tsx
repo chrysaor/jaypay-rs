@@ -245,6 +245,27 @@ describe('checkout', () => {
     expect(requests.filter((request) => request.url.includes('/checkout/'))).toEqual([])
   })
 
+  test('a member who linked no bank account is told to link one, and the checkout stays open', async () => {
+    fakeRoutes({
+      ...checkoutRoutes,
+      [approveRoute]: refusal(
+        400,
+        'INVALID_PAYER',
+        'The paying member does not exist or is not valid. A member is valid once it has registered a bank account.',
+      ),
+    })
+    const user = renderApp(page, { signedIn: true })
+
+    const card = await order()
+    await user.click(card.getByRole('button', { name: 'Pay ₩12,000' }))
+
+    expect(await card.findByRole('alert')).toHaveTextContent(
+      'Link a bank account first. You can pay once it is linked. Nothing left your wallet.',
+    )
+    expect(card.getByRole('link', { name: 'Link a bank account' })).toHaveAttribute('href', '/account')
+    expect(card.getByRole('button', { name: 'Pay ₩12,000' })).toBeEnabled()
+  })
+
   test('a merchant that is switched off takes no payment, and the screen says so', async () => {
     fakeRoutes({
       ...checkoutRoutes,

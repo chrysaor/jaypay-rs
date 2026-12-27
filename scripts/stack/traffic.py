@@ -73,6 +73,7 @@ EXPLAINS = {
     "pay_unanswered_payout_account": {"unpaid_payment": ANY, "payout": {"NEEDS_REVIEW"}},
     "pay_refused_but_moved_payout_account": {"unpaid_payment": ANY, "payout": {"PAID_DESPITE_REFUSAL"}, "merchant_mismatch": ANY},
     "pay_late_paid_payout_account": {"unpaid_payment": ANY, "payout": {"NEEDS_REVIEW", "CLOSED_BUT_PAID"}, "merchant_mismatch": ANY},
+    "pay_merchant_without_account": {},
     "pay_switched_off_merchant": {"unpaid_payment": ANY},
 }
 
@@ -517,13 +518,16 @@ class Traffic:
             "merchant_refused_moved": REFUSED_BUT_MOVED,
             "merchant_pays_late": PAYS_LATE,
         }.get(kind, "")
-        account = {"membershipId": member.membership_id, "bankName": BANK, "bankAccountNumber": f"TRF-{self.run_id}-{self.joined}{suffix}"}
-        status, reply = self.as_member(member, "POST", "/banking/banking/account/register", account)
-        if status != 200:
-            raise ConfigError(f"the bank account of {email} answered {status}: {reply}")
+        registers = kind != "merchant_without_account"
+        if registers:
+            account = {"membershipId": member.membership_id, "bankName": BANK, "bankAccountNumber": f"TRF-{self.run_id}-{self.joined}{suffix}"}
+            status, reply = self.as_member(member, "POST", "/banking/banking/account/register", account)
+            if status != 200:
+                raise ConfigError(f"the bank account of {email} answered {status}: {reply}")
         if kind.startswith("merchant"):
             self.make_corporate(member)
-            self.admit(member)
+            if registers:
+                self.admit(member)
         return member
 
     def admit(self, member):
@@ -937,6 +941,7 @@ SCENARIOS = {
     "pay_more_than_held": Scenario(True, pay_more_than_held),
     "pay_refused_payout_account": Scenario(True, pay_at("merchant_refused", "pay_refused_payout_account")),
     "pay_unanswered_payout_account": Scenario(True, pay_at("merchant_processing", "pay_unanswered_payout_account")),
+    "pay_merchant_without_account": Scenario(True, pay_at("merchant_without_account", "pay_merchant_without_account")),
     "pay_switched_off_merchant": Scenario(True, pay_at("merchant_switched_off", "pay_switched_off_merchant")),
     "send_to_bank_refused_with_code": Scenario(True, send_to_bank_refused_with_code),
     "send_to_bank_refused_but_moved": Scenario(True, send_to_bank(REFUSED_BUT_MOVED, "send_to_bank_refused_but_moved")),

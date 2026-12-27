@@ -45,7 +45,7 @@ async fn a_sign_up_stores_the_member_with_the_email_sealed_by_the_vault_key_befo
             "name": "Kim Jay",
             "email": "kim@example.com",
             "address": "Seoul",
-            "valid": true,
+            "valid": false,
             "corp": true,
         })
     );
@@ -61,7 +61,7 @@ async fn a_sign_up_stores_the_member_with_the_email_sealed_by_the_vault_key_befo
     );
     assert_eq!(stored.name.as_deref(), Some("Kim Jay"));
     assert_eq!(stored.address.as_deref(), Some("Seoul"));
-    assert!(stored.is_valid);
+    assert!(!stored.is_valid);
     assert!(stored.is_corp);
 
     let token = service.keycloak.calls_to(

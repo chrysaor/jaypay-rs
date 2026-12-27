@@ -5,7 +5,8 @@ use std::time::Duration;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use support::{
-    Banking, Reply, assert_default_error, assert_refused, logged, new_request_id, registration,
+    Banking, Notices, Reply, assert_default_error, assert_refused, logged, new_request_id,
+    registration,
 };
 
 const NOT_CONFIRMED: &str = "MEMBERSHIP_NOT_CONFIRMED";
@@ -51,7 +52,149 @@ async fn registers_the_account_of_a_valid_member_and_answers_it() {
         banking.get("/banking/account/1").await,
         (StatusCode::OK, answer)
     );
-    assert_eq!(banking.members.asked(), ["1"]);
+    assert_eq!(banking.members.asked(), ["1", "1"]);
+    assert_eq!(banking.members.told(), ["1"]);
+}
+
+const NOT_VALID_YET: &str = "MEMBER_NOT_VALID_YET";
+const NOT_VALID_YET_MESSAGE: &str =
+    "The bank account is registered, and the member is not valid yet. Send the same request again.";
+
+async fn changes(banking: &Banking) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM bank_account_change")
+        .fetch_one(banking.database.pool())
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn the_registration_of_a_member_who_is_not_valid_is_stored_and_makes_the_member_valid() {
+    let banking = Banking::start().await;
+    banking.members.answer("3", Reply::member(false));
+
+    let (status, answer) = banking
+        .post_json("/banking/account/register", &registration("3", "100-3"))
+        .await;
+
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer["membershipId"], "3");
+    assert_eq!(answer["bankAccountNumber"], "100-3");
+    assert_eq!(answer["linkedStatusIsValid"], true);
+    assert_eq!(count(&banking).await, 1);
+    assert_eq!(banking.members.told(), ["3"]);
+    assert!(banking.members.is_valid("3"));
+    assert_eq!(banking.members.asked(), ["3", "3"]);
+}
+
+#[tokio::test]
+async fn a_registration_whose_notice_fails_is_stored_answers_503_and_its_repeat_stores_nothing_more()
+ {
+    let banking = Banking::start().await;
+    banking.members.answer("3", Reply::member(false));
+    banking.members.notices(Notices::Refused);
+
+    let ((status, answer), log) =
+        logged(banking.post_json("/banking/account/register", &registration("3", "100-3"))).await;
+    let stored = (count(&banking).await, changes(&banking).await);
+    let (again, same) = banking
+        .post_json("/banking/account/register", &registration("3", "100-3"))
+        .await;
+    let stored_after_the_repeat = (count(&banking).await, changes(&banking).await);
+    banking.members.notices(Notices::Taken);
+    let (at_last, account) = banking
+        .post_json("/banking/account/register", &registration("3", "100-3"))
+        .await;
+
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{answer}");
+    assert_refused(&answer, NOT_VALID_YET, NOT_VALID_YET_MESSAGE);
+    let log = log.text();
+    assert!(
+        log.contains("WARN") && log.contains("membership-service did not take the notice"),
+        "{log}"
+    );
+    assert!(!log.contains("100-3"), "{log}");
+    assert_eq!(stored, (1, 1));
+    assert_eq!(again, StatusCode::SERVICE_UNAVAILABLE, "{same}");
+    assert_refused(&same, NOT_VALID_YET, NOT_VALID_YET_MESSAGE);
+    assert_eq!(stored_after_the_repeat, (1, 1));
+    assert_eq!(at_last, StatusCode::OK, "{account}");
+    assert_eq!(account["registeredBankAccountId"], "1");
+    assert_eq!((count(&banking).await, changes(&banking).await), (1, 1));
+    assert!(banking.members.is_valid("3"));
+    assert_eq!(
+        banking.get("/banking/account/3").await,
+        (StatusCode::OK, account)
+    );
+}
+
+#[tokio::test]
+async fn another_account_of_the_same_member_and_the_first_one_again_after_it_are_each_stored() {
+    let banking = Banking::start().await;
+    banking.members.answer("1", Reply::member(true));
+
+    for (account, id) in [
+        ("100-1", "1"),
+        ("100-2", "2"),
+        ("100-1", "3"),
+        ("100-1", "3"),
+    ] {
+        let (status, answer) = banking
+            .post_json("/banking/account/register", &registration("1", account))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{account}: {answer}");
+        assert_eq!(answer["registeredBankAccountId"], id, "{account}");
+    }
+    assert_eq!((count(&banking).await, changes(&banking).await), (3, 3));
+}
+
+#[tokio::test]
+async fn a_membership_service_of_0_22_0_that_knows_no_notice_registers_the_account_of_a_valid_member()
+ {
+    let banking = Banking::start().await;
+    banking.members.notices(Notices::UnknownAsIn0_22_0);
+    banking.members.answer("1", Reply::member(true));
+    banking.members.answer("3", Reply::member(false));
+
+    let (status, answer) = banking
+        .post_json("/banking/account/register", &registration("1", "100-1"))
+        .await;
+    let (not_valid, refused) = banking
+        .post_json("/banking/account/register", &registration("3", "100-3"))
+        .await;
+
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(not_valid, StatusCode::SERVICE_UNAVAILABLE, "{refused}");
+    assert_refused(&refused, NOT_VALID_YET, NOT_VALID_YET_MESSAGE);
+    assert_eq!(count(&banking).await, 2);
+}
+
+#[tokio::test]
+async fn a_notice_that_was_taken_and_whose_answer_was_lost_still_answers_the_registration_200() {
+    let banking = Banking::start().await;
+    banking.members.answer("3", Reply::member(false));
+    banking.members.notices(Notices::TakenWithoutAnAnswer);
+
+    let (status, answer) = banking
+        .post_json("/banking/account/register", &registration("3", "100-3"))
+        .await;
+
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(count(&banking).await, 1);
+}
+
+#[tokio::test]
+async fn a_member_who_cannot_be_read_after_the_store_answers_503_and_the_account_stays() {
+    let banking = Banking::start().await;
+    banking.members.answer("3", Reply::member(false));
+    banking.members.notices(Notices::TakenThenUnreadable);
+
+    let (status, answer) = banking
+        .post_json("/banking/account/register", &registration("3", "100-3"))
+        .await;
+
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{answer}");
+    assert_refused(&answer, NOT_VALID_YET, NOT_VALID_YET_MESSAGE);
+    assert_eq!(count(&banking).await, 1);
 }
 
 #[tokio::test]
@@ -81,34 +224,21 @@ async fn answers_the_latest_account_of_a_member_and_says_when_a_member_has_none(
 }
 
 #[tokio::test]
-async fn refuses_the_account_of_a_member_who_is_not_valid_or_not_found_and_registers_nothing() {
+async fn refuses_the_account_of_a_member_who_is_not_found_and_registers_nothing() {
     let banking = Banking::start().await;
-    banking.members.answer("3", Reply::member(false));
 
-    for (membership_id, expected, error, message) in [
-        (
-            "3",
-            StatusCode::CONFLICT,
-            "MEMBERSHIP_NOT_VALID",
-            "The member is not valid, so nothing was registered.",
-        ),
-        (
-            "404",
-            StatusCode::NOT_FOUND,
-            "MEMBERSHIP_NOT_FOUND",
-            "No membership has the id 404.",
-        ),
-    ] {
-        let (status, answer) = banking
-            .post_json(
-                "/banking/account/register",
-                &registration(membership_id, "100-1"),
-            )
-            .await;
-        assert_eq!(status, expected, "{membership_id}: {answer}");
-        assert_refused(&answer, error, message);
-    }
+    let (status, answer) = banking
+        .post_json("/banking/account/register", &registration("404", "100-1"))
+        .await;
+
+    assert_eq!(status, StatusCode::NOT_FOUND, "{answer}");
+    assert_refused(
+        &answer,
+        "MEMBERSHIP_NOT_FOUND",
+        "No membership has the id 404.",
+    );
     assert_eq!(count(&banking).await, 0);
+    assert!(banking.members.told().is_empty());
 }
 
 #[tokio::test]

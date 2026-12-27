@@ -1,3 +1,4 @@
+pub mod account_notices;
 pub mod bank;
 pub mod bank_evidence;
 pub mod dispatch_grant;

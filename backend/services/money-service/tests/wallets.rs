@@ -885,3 +885,54 @@ async fn refuses_to_read_the_wallets_of_member_numbers_that_are_not_ones() {
         assert_eq!(answer["error"], "INVALID_MEMBERSHIP_ID", "{body} {answer}");
     }
 }
+
+#[tokio::test]
+async fn the_same_request_that_comes_late_answers_what_was_stored_whatever_the_member_is_now() {
+    let money = Money::start().await;
+    for path in [INCREASE, DECREASE] {
+        let was_valid = money.member_with_balance(5000).await;
+        let was_not_valid = money.member_with_balance(5000).await;
+        let (applied_id, refused_id) = (new_request_id(), new_request_id());
+        let applied = money.change(path, &applied_id, &was_valid, 1000).await;
+        money.members.invalid(&was_not_valid);
+        let refused = money.change(path, &refused_id, &was_not_valid, 1000).await;
+        let balance = money.balance_of(&was_valid).await;
+        let changes = (
+            recorded_changes_of(&money, &was_valid).await,
+            recorded_changes_of(&money, &was_not_valid).await,
+        );
+
+        money.members.invalid(&was_valid);
+        money.members.recover(&was_not_valid);
+        let asked = (
+            money.members.asked(&was_valid),
+            money.members.asked(&was_not_valid),
+        );
+        let applied_late = money.change(path, &applied_id, &was_valid, 1000).await;
+        let refused_late = money.change(path, &refused_id, &was_not_valid, 1000).await;
+
+        assert_eq!(applied["moneyChangingResultStatus"], 1, "{path}");
+        assert_eq!(refused["moneyChangingResultStatus"], 2, "{path}");
+        assert_eq!(applied_late, applied, "{path}");
+        assert_eq!(refused_late, refused, "{path}");
+        assert_eq!(
+            (
+                money.members.asked(&was_valid),
+                money.members.asked(&was_not_valid)
+            ),
+            asked,
+            "{path}"
+        );
+        assert_eq!(money.balance_of(&was_valid).await, balance, "{path}");
+        assert_eq!(money.balance_of(&was_not_valid).await, 5000, "{path}");
+        assert_eq!(
+            (
+                recorded_changes_of(&money, &was_valid).await,
+                recorded_changes_of(&money, &was_not_valid).await,
+            ),
+            changes,
+            "{path}"
+        );
+        money.members.recover(&was_valid);
+    }
+}
