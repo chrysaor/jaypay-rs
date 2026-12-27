@@ -6,6 +6,8 @@ What each release adds and changes, newest first. Every PR into `main` that chan
 
 ### Added
 
+- `make verify-gitops-parity` compares the Dev and platform Argo CD rules with inactive copies and checks the deployment file names in a local environment clone ([#194](https://github.com/chrysaor/jaypay-rs/issues/194))
+
 - `make verify-oci` compares local service chart packages with the working tree and checks Argo CD manifest generation with pinned fixture sources ([#194](https://github.com/chrysaor/jaypay-rs/issues/194))
 - `make deploy-dev` refuses a candidate whose service identity requirements the rendered Dev manifests cannot satisfy, before writing the environment changes or the pull request body. See [Deploy, promote and roll back](deploy/README.md#deploy-promote-and-roll-back) ([#1080](https://github.com/chrysaor/jaypay-rs/issues/1080))
 
