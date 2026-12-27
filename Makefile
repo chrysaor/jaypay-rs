@@ -56,6 +56,7 @@ help:
 	@echo "make push-manifest TAG=<tag>   join <tag>-amd64 and <tag>-arm64 into the image list <tag>"
 	@echo "make subjects TAG=<tag>        print the images of <tag> with their digests and those of their platforms, as the provenance job reads them"
 	@echo "make sboms IMAGE=<repository>@<digest> NAME=<file name>  write the CycloneDX and the SPDX list of what that image holds to build/sbom"
+	@echo "make verify-oci            compare local service packages and test Argo CD with pinned sources"
 	@echo "make push-charts TAG=<version> publish each chart of deploy/charts but gitops as <version> under $(REGISTRY)/jaypay-rs-charts"
 	@echo "make release-manifest VERSION=<X.Y.Z> RUN=<id> ATTEMPT=<n>  write the digests of the images and charts of the candidate of this commit"
 	@echo "make approved-manifest TAG=<tag>  fetch the list of digests that the message of <tag> names"
@@ -210,6 +211,10 @@ sboms:
 	done
 
 CHARTS := $(sort $(filter-out deploy/charts/gitops,$(wildcard deploy/charts/*)))
+
+.PHONY: verify-oci
+verify-oci:
+	python3 scripts/release/argo-oci.py
 
 push-charts:
 	@test -n "$(TAG)" || { echo "usage: make push-charts TAG=<version>"; exit 2; }

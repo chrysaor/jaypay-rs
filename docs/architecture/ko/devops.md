@@ -30,6 +30,8 @@ flowchart LR
 - **릴리스 되돌리기**: 그 pull request를 revert합니다. 스키마는 되돌리지 않습니다. 이전 릴리스가 새 스키마에서 돌아야 하는 이유입니다.
 - **환경**: 클러스터마다 `platform`과 업무 환경 하나를 실행합니다. [kind](../../../deploy/README.md#local-cluster)는 작업 폴더의 `local` 또는 환경 저장소의 `dev`를 선택합니다. [외부 클러스터](../../../deploy/README.md#a-cluster-that-exists)는 `K8S_ENVIRONMENT`를 `dev` 또는 `prod`로 지정해야 합니다.
 
+로컬 OCI 검증은 서비스 차트 패키지와 작업 폴더의 렌더링을 비교하고, 고정된 소스로 Argo CD 매니페스트 생성을 시험합니다. [배포 안내](../../../deploy/README.md#local-oci-chart-rehearsal).
+
 [Dev 인벤토리 실습](../../runbooks/runtime-image-inventory.md)은 모의 실행 컨테이너를 저장소, 플랫폼, 하위 이미지 다이제스트별로 묶습니다. 클러스터에 수집기를 설치하지 않습니다.
 
 ## 평가
