@@ -11,6 +11,7 @@ BROKERS = (
 )
 INBOXES = (
     (os.path.join("backend", "services", "money-query-service", "src", "lib.rs"), "KEEP_HANDLED_RECHARGES"),
+    (os.path.join("backend", "services", "wallet-service", "src", "lib.rs"), "KEEP_HANDLED_MESSAGES"),
 )
 
 

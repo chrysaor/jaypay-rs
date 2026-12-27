@@ -35,13 +35,13 @@ use crate::adapter::{
     money::MoneyService,
     reviews::{ReviewCarry, ReviewGauges, Reviews},
     staff_routes::{ReviewApprovals, Staff},
-    top_up::{Calls, Facts, INBOX_CONSUMER, TopUp, TopUpTiming},
+    top_up::{Calls, Facts, INBOX_CONSUMER, STEPS_CONSUMER, TopUp, TopUpTiming},
     web::{self, TopUps},
 };
 
 pub const NAME: &str = "wallet-service";
 pub const GROUP: &str = "wallet-service";
-pub const KEEP_TAKEN_ENTRIES: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+pub const KEEP_HANDLED_MESSAGES: Duration = Duration::from_secs(14 * 24 * 60 * 60);
 pub const FORGET_EVERY: Duration = Duration::from_secs(60 * 60);
 const FORGET_AT_ONCE: u32 = 1000;
 pub const SWEEP_EVERY: Duration = Duration::from_secs(30);
@@ -150,8 +150,8 @@ pub fn running(
         watch_what_gave_up_every(watched.clone(), gauges.clone(), WATCH_EVERY)
     });
     let forgotten = pool.clone();
-    workers.start("forget-taken-entries", RESTART_AFTER, move || {
-        forget_taken_entries_every(forgotten.clone(), KEEP_TAKEN_ENTRIES, FORGET_EVERY)
+    workers.start("forget-handled-messages", RESTART_AFTER, move || {
+        forget_handled_messages_every(forgotten.clone(), KEEP_HANDLED_MESSAGES, FORGET_EVERY)
     });
     let (parked, gauge) = (
         ParkedRecords::new(database.clone(), GROUP),
@@ -416,30 +416,36 @@ async fn approvals_every(approvals: Arc<ReviewApprovals>, every: Duration) {
     }
 }
 
-pub async fn forget_taken_entries(pool: &PgPool, older_than: Duration) -> Result<u64, sqlx::Error> {
+pub async fn forget_handled_messages(
+    pool: &PgPool,
+    older_than: Duration,
+) -> Result<u64, sqlx::Error> {
     let mut forgotten = 0;
-    loop {
-        let deleted =
-            outlast::inbox::forget(pool, INBOX_CONSUMER, older_than, FORGET_AT_ONCE).await?;
-        if deleted == 0 {
-            return Ok(forgotten);
+    for consumer in [INBOX_CONSUMER, STEPS_CONSUMER] {
+        loop {
+            let deleted =
+                outlast::inbox::forget(pool, consumer, older_than, FORGET_AT_ONCE).await?;
+            if deleted == 0 {
+                break;
+            }
+            forgotten += deleted;
         }
-        forgotten += deleted;
     }
+    Ok(forgotten)
 }
 
-pub async fn forget_taken_entries_every(pool: PgPool, older_than: Duration, every: Duration) {
+pub async fn forget_handled_messages_every(pool: PgPool, older_than: Duration, every: Duration) {
     loop {
-        match forget_taken_entries(&pool, older_than).await {
+        match forget_handled_messages(&pool, older_than).await {
             Ok(0) => {}
             Ok(forgotten) => {
                 tracing::info!(
                     forgotten,
-                    "Deleted the records of entries of the ledger taken long ago"
+                    "Deleted the records of messages handled long ago"
                 );
             }
             Err(error) => {
-                tracing::warn!(%error, "Could not delete the records of entries of the ledger taken long ago");
+                tracing::warn!(%error, "Could not delete the records of messages handled long ago");
             }
         }
         sleep(every).await;
