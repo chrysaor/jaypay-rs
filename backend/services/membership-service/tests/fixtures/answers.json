@@ -917,10 +917,8 @@
   {
     "ask": "PUT /memberships/1 x-jaypay-staff=operator-kim application/json {\"valid\":{}}",
     "body": {
-      "error": "Bad Request",
-      "path": "/memberships/1",
-      "status": 400,
-      "timestamp": "{time}"
+      "error": "NAME_REQUIRED",
+      "message": "Send a name that is not blank."
     },
     "status": 400
   },

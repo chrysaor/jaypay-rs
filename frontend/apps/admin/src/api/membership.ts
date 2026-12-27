@@ -39,7 +39,7 @@ const membershipChangesSchema = z.object({
 })
 
 export type MembershipChange = z.output<typeof membershipChangesSchema>['changes'][number]
-export type MembershipEdit = Membership & { reasonCode: ReasonCode; reason: string; reference: string }
+export type MembershipEdit = Omit<Membership, 'valid'> & { reasonCode: ReasonCode; reason: string; reference: string }
 
 function membershipPath(membershipId: string) {
   return `/memberships/${encodeURIComponent(membershipId)}`

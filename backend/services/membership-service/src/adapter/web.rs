@@ -6,7 +6,7 @@ use axum::{
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode, Uri},
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::{get, post, put},
 };
 use jaypay_common::{
     body,
@@ -44,6 +44,13 @@ const SIGN_UP_IN_PROGRESS: Refusal = Refusal {
     message: "Another sign-up with this email address went on at the same moment. Sign in, or send the request again.",
 };
 
+const CONFIRMED_BANK_ACCOUNT: &str = "PUT /memberships/{id}/confirmed-bank-account";
+
+const CONFIRMED_BANK_ACCOUNT_NOT_FOR_THIS_CALLER: Refusal = Refusal {
+    error: "CONFIRMED_BANK_ACCOUNT_NOT_FOR_THIS_CALLER",
+    message: "Only banking-service tells that the bank confirmed an account of a member.",
+};
+
 const DEFAULT_PAGE: i32 = 0;
 const DEFAULT_SIZE: i32 = 20;
 
@@ -65,6 +72,10 @@ pub fn routes(memberships: Arc<Memberships>) -> Router {
         .route("/memberships/{id}", get(find).put(modify))
         .route("/memberships/{id}/name", get(public))
         .route("/memberships/{id}/changes", get(changes))
+        .route(
+            "/memberships/{id}/confirmed-bank-account",
+            put(bank_account_confirmed),
+        )
         .with_state(memberships)
 }
 
@@ -266,6 +277,45 @@ async fn change(
         })
         .into_response(),
         Err(failed) => failed_answer(failed, path),
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ValidMember {
+    membership_id: String,
+    valid: bool,
+}
+
+async fn bank_account_confirmed(
+    State(memberships): Service,
+    uri: Uri,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    if staff::requester(&headers) != Requester::Network {
+        return CONFIRMED_BANK_ACCOUNT_NOT_FOR_THIS_CALLER.answer(StatusCode::FORBIDDEN);
+    }
+    let Some(service) = staff::service_named(&headers) else {
+        return staff::SERVICE_NOT_NAMED.answer(StatusCode::FORBIDDEN);
+    };
+    if !service_identity::may_call(crate::NAME, CONFIRMED_BANK_ACCOUNT, service) {
+        return CONFIRMED_BANK_ACCOUNT_NOT_FOR_THIS_CALLER.answer(StatusCode::FORBIDDEN);
+    }
+    let Some(member) = MembershipId::parse(&id) else {
+        return no_membership(&id);
+    };
+    let proof = service_identity::proof(&headers).as_str();
+    match memberships
+        .bank_account_confirmed(member, service, proof)
+        .await
+    {
+        Ok(()) => Json(ValidMember {
+            membership_id: member.to_string(),
+            valid: true,
+        })
+        .into_response(),
+        Err(failed) => failed_answer(failed, uri.path()),
     }
 }
 
@@ -758,8 +808,6 @@ struct EditRequest {
     #[serde(default)]
     address: Option<String>,
     #[serde(default)]
-    valid: Option<bool>,
-    #[serde(default)]
     corp: Option<bool>,
     #[serde(flatten)]
     reason: ReasonSent,
@@ -767,20 +815,13 @@ struct EditRequest {
 
 impl EditRequest {
     fn check(self, membership_id: MembershipId) -> Result<Edit, Rejection> {
-        let edit = Edit {
+        Ok(Edit {
             membership_id,
             name: name(self.name)?,
             email: email(self.email)?,
             address: address(self.address)?,
             corp: self.corp.unwrap_or(false),
-        };
-        if self.valid != Some(true) {
-            return Err(Rejection::new(
-                "MEMBERSHIP_MUST_STAY_VALID",
-                "A membership cannot be made invalid, so nothing changed.",
-            ));
-        }
-        Ok(edit)
+        })
     }
 }
 

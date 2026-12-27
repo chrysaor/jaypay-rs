@@ -240,6 +240,9 @@ pub const ACCOUNT_CHECK: &str = "ACCOUNT_CHECK";
 pub const ACCOUNT_CHECK_REASON: &str =
     "Asked the sign-in service whether it holds the account of a sign-up that did not finish";
 pub const ACCOUNT_CHECK_ATTEMPTS: i32 = 5;
+pub const BANK_ACCOUNT_CONFIRMED: &str = "BANK_ACCOUNT_CONFIRMED";
+pub const BANK_ACCOUNT_CONFIRMED_REASON: &str =
+    "A service told that the bank confirmed an account the member registered";
 pub const SIGN_UP_AGAIN: &str = "SIGN_UP_AGAIN";
 pub const SIGN_UP_AGAIN_REASON: &str = "The same email address signed up again before the account of its first sign-up was confirmed, so the sign-up went on with the new values";
 

@@ -152,8 +152,7 @@ async fn a_change_keycloak_refuses_changes_nothing() {
 }
 
 #[tokio::test]
-async fn a_change_is_checked_like_a_sign_up_without_the_password_and_may_not_make_a_member_invalid()
-{
+async fn a_change_is_checked_like_a_sign_up_without_the_password() {
     let service = Membership::start().await;
     let cases = [
         (
@@ -190,11 +189,6 @@ async fn a_change_is_checked_like_a_sign_up_without_the_password_and_may_not_mak
             json!({ "membershipId": "1", "name": "Kim", "email": "kim@example.com" }),
             "ADDRESS_REQUIRED",
             "Send an address that is not blank.",
-        ),
-        (
-            json!({ "membershipId": "1", "name": "Kim", "email": "kim@example.com", "address": "Seoul" }),
-            "MEMBERSHIP_MUST_STAY_VALID",
-            "A membership cannot be made invalid, so nothing changed.",
         ),
     ];
 
@@ -266,7 +260,7 @@ async fn a_change_without_an_id_in_the_body_changes_the_member_of_the_path() {
         .sign_up("Kim", "kim@example.com", "Seoul", true)
         .await);
     let body = json!({
-        "name": "Kim", "email": "kim@example.com", "address": "Jeju", "valid": true,
+        "name": "Kim", "email": "kim@example.com", "address": "Jeju",
         "reasonCode": "CUSTOMER_REQUEST", "reason": "The member asked for it",
     });
 
@@ -301,4 +295,52 @@ async fn a_change_at_the_route_without_an_id_needs_a_number_in_the_body() {
         );
     }
     assert!(service.keycloak.calls().is_empty());
+}
+
+#[tokio::test]
+async fn a_change_ignores_the_valid_flag_that_a_console_of_0_22_0_sends() {
+    let service = Membership::start().await;
+    let valid = id(&service
+        .sign_up("Kim", "kim@example.com", "Seoul", false)
+        .await);
+    let not_valid = id(&service
+        .sign_up("Lee", "lee@example.com", "Busan", false)
+        .await);
+    sqlx::query("UPDATE membership SET is_valid = false WHERE membership_id = $1")
+        .bind(not_valid)
+        .execute(service.database.pool())
+        .await
+        .unwrap();
+
+    for (member, email, sent, stays) in [
+        (valid, "kim@example.com", json!(false), true),
+        (valid, "kim@example.com", json!(true), true),
+        (valid, "kim@example.com", json!("no"), true),
+        (not_valid, "lee@example.com", json!(true), false),
+        (not_valid, "lee@example.com", json!(false), false),
+    ] {
+        let body = json!({
+            "name": "Renamed", "email": email, "address": "Jeju", "valid": sent,
+            "reasonCode": "CUSTOMER_REQUEST", "reason": "The member asked for it",
+        });
+
+        let (status, answer) = service
+            .put_as_staff(&format!("/memberships/{member}"), &body.to_string())
+            .await;
+
+        assert_eq!(status, StatusCode::OK, "{body}: {answer}");
+        assert_eq!(answer["valid"], stays, "{body}");
+        assert_eq!(
+            service.stored(member).await.unwrap().is_valid,
+            stays,
+            "{body}"
+        );
+    }
+    let changes_of_valid: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM membership_change WHERE field = 'VALID' AND value_before IS NOT NULL",
+    )
+    .fetch_one(service.database.pool())
+    .await
+    .unwrap();
+    assert_eq!(changes_of_valid, 0);
 }

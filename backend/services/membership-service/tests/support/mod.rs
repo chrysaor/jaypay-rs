@@ -593,7 +593,6 @@ pub fn edit(membership_id: &str, name: &str, email: &str, address: &str) -> Stri
         "name": name,
         "email": email,
         "address": address,
-        "valid": true,
         "corp": false,
         "reasonCode": "CUSTOMER_REQUEST",
         "reason": "The member asked for it",

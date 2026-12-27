@@ -17,7 +17,8 @@
   },
   "membership-service": {
     "GET /memberships/{id}": ["banking-service", "money-query-service", "money-service", "payment-service", "remittance-service", "wallet-service"],
-    "GET /memberships/address/{address}": ["money-aggregation-service"]
+    "GET /memberships/address/{address}": ["money-aggregation-service"],
+    "PUT /memberships/{id}/confirmed-bank-account": ["banking-service"]
   },
   "money-service": {
     "POST /money/member-money": ["money-aggregation-service"],
