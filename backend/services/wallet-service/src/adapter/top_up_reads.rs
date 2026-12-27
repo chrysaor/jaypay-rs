@@ -33,7 +33,7 @@ impl Row {
         let state = self
             .state
             .ok_or_else(|| format!("the top-up {id} has neither a saga nor a copied status"))?;
-        let TopUpState { order, stage } = serde_json::from_value(state)
+        let TopUpState { order, stage, .. } = serde_json::from_value(state)
             .map_err(|error| format!("the saga of the top-up {id} cannot be read: {error}"))?;
         if (&order.request_id, &order.member, order.amount)
             != (&id, &self.membership_id, self.amount)

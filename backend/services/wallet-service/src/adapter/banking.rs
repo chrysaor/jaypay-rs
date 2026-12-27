@@ -9,18 +9,76 @@ use tracing::warn;
 
 use super::NotAnswered;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "String", into = "&'static str")]
+pub enum BankRefusal {
+    NoSuchAccount,
+    AccountSuspended,
+    LimitExceeded,
+    HolderMismatch,
+    CompanyAccount,
+    BankError,
+    Other,
+}
+
+impl BankRefusal {
+    pub const ALL: [Self; 7] = [
+        Self::NoSuchAccount,
+        Self::AccountSuspended,
+        Self::LimitExceeded,
+        Self::HolderMismatch,
+        Self::CompanyAccount,
+        Self::BankError,
+        Self::Other,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::NoSuchAccount => "NO_SUCH_ACCOUNT",
+            Self::AccountSuspended => "ACCOUNT_SUSPENDED",
+            Self::LimitExceeded => "LIMIT_EXCEEDED",
+            Self::HolderMismatch => "HOLDER_MISMATCH",
+            Self::CompanyAccount => "COMPANY_ACCOUNT",
+            Self::BankError => "BANK_ERROR",
+            Self::Other => "OTHER",
+        }
+    }
+}
+
+impl From<String> for BankRefusal {
+    fn from(name: String) -> Self {
+        Self::ALL
+            .into_iter()
+            .find(|refusal| refusal.name() == name)
+            .unwrap_or(Self::Other)
+    }
+}
+
+impl From<BankRefusal> for &'static str {
+    fn from(refusal: BankRefusal) -> Self {
+        refusal.name()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AccountAnswer {
+    Confirmed,
+    Refused(Option<BankRefusal>),
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ChargeAnswer {
     Succeeded,
-    Refused,
+    Refused(Option<BankRefusal>),
     Unconfirmed,
-    RefusedButMoved,
+    RefusedButMoved(Option<BankRefusal>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ChargeInquiry {
     Applied,
-    RefusedButMoved,
+    RefusedButMoved(Option<BankRefusal>),
+    Refused(Option<BankRefusal>),
     NotSettled,
 }
 
@@ -56,8 +114,11 @@ struct InfoRequest<'a> {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Info {
     valid: bool,
+    #[serde(default)]
+    refusal_code: Option<BankRefusal>,
 }
 
 #[derive(Serialize)]
@@ -81,6 +142,8 @@ struct Charge {
     bank_decision: Option<String>,
     #[serde(default)]
     money_moved: Option<bool>,
+    #[serde(default)]
+    refusal_code: Option<BankRefusal>,
 }
 
 #[derive(Serialize)]
@@ -98,6 +161,8 @@ struct Inquired {
     outcome: Option<String>,
     #[serde(default)]
     money_amount: Option<i64>,
+    #[serde(default)]
+    refusal_code: Option<BankRefusal>,
 }
 
 #[derive(Serialize)]
@@ -210,17 +275,18 @@ impl BankingService {
         &self,
         bank_name: &str,
         bank_account_number: &str,
-    ) -> Result<bool, NotAnswered> {
+    ) -> Result<AccountAnswer, NotAnswered> {
         let request = InfoRequest {
             bank_name,
             bank_account_number,
         };
         match self.ask::<_, Info>("/banking/info", &request).await? {
-            Answer::Body(info) => Ok(info.valid),
+            Answer::Body(Info { valid: true, .. }) => Ok(AccountAnswer::Confirmed),
+            Answer::Body(Info { refusal_code, .. }) => Ok(AccountAnswer::Refused(refusal_code)),
             Answer::Refused {
                 status: StatusCode::BAD_REQUEST,
                 error: Some(error),
-            } if error == ACCOUNT_NOT_VALID => Ok(false),
+            } if error == ACCOUNT_NOT_VALID => Ok(AccountAnswer::Refused(None)),
             Answer::Refused { status, error } => Err(NotAnswered(format!(
                 "banking-service answered the check of an account with the status {} and the error {error:?}, which says nothing about the account",
                 status.as_u16()
@@ -250,7 +316,7 @@ impl BankingService {
                 status,
                 error: Some(error),
             } if CHARGES_NEVER_TAKEN.contains(&(status, error.as_str())) => {
-                return Ok(ChargeAnswer::Refused);
+                return Ok(ChargeAnswer::Refused(None));
             }
             Answer::Refused { status, error } => {
                 return Err(NotAnswered(format!(
@@ -272,14 +338,17 @@ impl BankingService {
                 status: Some(0),
                 bank_decision: Some(decision),
                 money_moved: Some(true),
+                refusal_code,
                 ..
-            } if decision == REFUSED => Ok(ChargeAnswer::RefusedButMoved),
+            } if decision == REFUSED => Ok(ChargeAnswer::RefusedButMoved(refusal_code)),
             Charge {
                 status: Some(0), ..
             } => Ok(ChargeAnswer::Succeeded),
             Charge {
-                status: Some(1), ..
-            } => Ok(ChargeAnswer::Refused),
+                status: Some(1),
+                refusal_code,
+                ..
+            } => Ok(ChargeAnswer::Refused(refusal_code)),
             Charge {
                 status: Some(2), ..
             } => Ok(ChargeAnswer::Unconfirmed),
@@ -304,10 +373,12 @@ impl BankingService {
             Answer::Body(Inquired {
                 request_id: Some(answered),
                 outcome: Some(outcome),
+                refusal_code,
                 ..
             }) if answered == request_id => Ok(match outcome.as_str() {
                 "APPLIED" => ChargeInquiry::Applied,
-                "REFUSED_BUT_MOVED" => ChargeInquiry::RefusedButMoved,
+                "REFUSED_BUT_MOVED" => ChargeInquiry::RefusedButMoved(refusal_code),
+                REFUSED => ChargeInquiry::Refused(refusal_code),
                 _ => ChargeInquiry::NotSettled,
             }),
             _ => Err(NotAnswered(format!(
@@ -329,6 +400,7 @@ impl BankingService {
                 request_id: Some(answered),
                 outcome: Some(outcome),
                 money_amount,
+                ..
             }) if answered == request_id => Ok(match (outcome.as_str(), money_amount) {
                 ("APPLIED" | "REFUSED_BUT_MOVED", Some(amount)) => ChargeSeen::Moved { amount },
                 ("REFUSED" | "NEVER_RECEIVED" | "VOIDED", _) => ChargeSeen::NotMovedForGood,

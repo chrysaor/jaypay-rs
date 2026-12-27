@@ -30,7 +30,7 @@ use uuid::Uuid;
 use wallet_service::{
     NAME, Settings,
     adapter::{
-        banking::{BankingService, ChargeAnswer, ChargeInquiry, RefundAnswer},
+        banking::{AccountAnswer, BankingService, ChargeAnswer, ChargeInquiry, RefundAnswer},
         ledger::{Held, LedgerAnswer, LedgerStep, TOP_UPS_ASKED_AT_ONCE},
         money::MoneyService,
         reviews::{Acted, Refused, Reviews},
@@ -258,7 +258,7 @@ impl Stack {
             },
             TopUpMessage::AccountChecked {
                 request_id: id.clone(),
-                valid: true,
+                answer: AccountAnswer::Confirmed,
             },
         ] {
             self.moves(&id, message).await;
@@ -327,7 +327,7 @@ impl Stack {
     }
 
     async fn in_review(&self) -> String {
-        let id = self.charged(ChargeAnswer::RefusedButMoved).await;
+        let id = self.charged(ChargeAnswer::RefusedButMoved(None)).await;
         self.carries(&id, LedgerStep::Hold(Held::RefusedCharge))
             .await;
         assert!(matches!(self.standing(&id).await, Standing::InReview(_)));
@@ -387,7 +387,7 @@ async fn every_way_of_a_top_up_agrees_with_the_ledger_at_each_step_and_each_step
     stack.carries(&id, LedgerStep::Credit).await;
     assert_eq!(stack.standing(&id).await, Standing::Credited);
 
-    let id = stack.charged(ChargeAnswer::Refused).await;
+    let id = stack.charged(ChargeAnswer::Refused(None)).await;
     stack.carries(&id, LedgerStep::Void).await;
     assert_eq!(stack.standing(&id).await, Standing::Failed);
 

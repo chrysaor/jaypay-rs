@@ -13,6 +13,8 @@ import {
   refundRefusalReasons,
   refundRefusals,
   requesterKinds,
+  topUpRefusalAdvice,
+  topUpRefusalAdviceOf,
   transferStatuses,
   wordsOf,
   type Words,
@@ -31,6 +33,7 @@ const fields: [string, Words][] = [
   ['reviews[].refundRefusal', refundRefusals],
   ['reviews[].bankAnswer', bankAnswers],
   ['refusalCode', bankRefusals],
+  ['topUps[].refusalCode', topUpRefusalAdvice],
   ['refunds[].approvalReason', refundApprovalReasons],
   ['refunds[].refusalReason', refundRefusalReasons],
   ['refunds[].requesterKind', requesterKinds],
@@ -67,6 +70,13 @@ describe('the words of the codes the API answers', () => {
     expect(wordsOf(bankAnswers, 'APPLIED')).toBe('The bank moved the money')
     expect(wordsOf(bankAnswers, 'SOMETHING_NEW')).toBe('SOMETHING_NEW')
     expect(wordsOf(bankAnswers, null)).toBe('')
+  })
+
+  test('a member reads what to do about a refused top-up, also for a code a later version adds and for none', () => {
+    expect(topUpRefusalAdviceOf('BANK_ERROR')).toBe('Your bank had a problem. Try again later.')
+    expect(topUpRefusalAdviceOf('SOMETHING_NEW')).toBe(topUpRefusalAdvice.OTHER)
+    for (const none of [null, undefined]) expect(topUpRefusalAdviceOf(none)).toMatch(/^We have no reason from your bank\. /)
+    for (const words of Object.values(topUpRefusalAdvice)) expect(words).not.toMatch(/[A-Z]_[A-Z]|saga|void/)
   })
 
   test('a refusal of the bank adds the words of the bank only when they say more', () => {

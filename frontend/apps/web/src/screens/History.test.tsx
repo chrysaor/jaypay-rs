@@ -149,6 +149,40 @@ describe('history', () => {
     await expectEntries(['Added money', 'Failed'], ['Sent to Kim Minji', 'Returned to your wallet'], ['Paid Jay Coffee', 'Declined'])
   })
 
+  test('says what the member can do about each top-up the bank refused, and about no other', async () => {
+    const at = (minute: number) => ({ requestedAt: `2026-11-24T10:${String(minute)}:00.000Z` })
+    fakeRoutes({
+      ...signedInRoutes,
+      [topUpsRoute]: {
+        body: topUpPage([
+          topUp({ status: 'FAILED', refusalCode: 'HOLDER_MISMATCH', ...at(16) }),
+          topUp({ status: 'FAILED', refusalCode: 'LIMIT_EXCEEDED', ...at(15) }),
+          topUp({ status: 'FAILED', refusalCode: null, ...at(14) }),
+          topUp({ status: 'FAILED', ...at(13) }),
+          topUp({ status: 'CHARGE_REFUSED_BUT_MOVED', refusalCode: 'BANK_ERROR', ...at(12) }),
+          topUp({ status: 'PENDING', refusalCode: 'BANK_ERROR', ...at(11) }),
+          topUp({ status: 'SUCCEEDED', refusalCode: 'BANK_ERROR', ...at(10) }),
+        ]),
+      },
+      [remittancesRoute]: { body: remittancePage([]) },
+      [paymentsRoute]: { body: paymentPage([]) },
+    })
+    renderApp('/history', { signedIn: true })
+
+    const noReason = 'We have no reason from your bank. Try again later, or link another account on the Bank account page.'
+    await expectEntries(
+      ['Failed', 'Your bank says someone else holds this account. Link an account in your own name on the Bank account page.'],
+      ['Failed', 'This is over the limit of your bank account. Add a smaller amount, or try again later.'],
+      ['Failed', noReason],
+      ['Failed', noReason],
+      ['Being checked'],
+      ['In progress'],
+      ['Done'],
+    )
+    const entries = (await region('Your history')).getAllByRole('listitem').map((item) => item.textContent)
+    for (const entry of entries.slice(4)) expect(entry).not.toMatch(/Your bank/)
+  })
+
   test('tells a payment being confirmed from one that support checks', async () => {
     fakeRoutes({
       ...signedInRoutes,
