@@ -21,6 +21,14 @@ WORKLOADS = {"service": ["first-service", "second-service"], "frontend": ["front
 WARNING = "validationActions: [Warn, Audit]\n"
 REFUSAL = "validationActions: [Deny, Audit]\n"
 
+FAKE_GIT = """#!/usr/bin/env python3
+import pathlib, sys, tarfile
+if sys.argv[1:3] != ["archive", "--format=tar"] or sys.argv[4:] != ["deploy"]:
+    sys.exit(1)
+with tarfile.open(fileobj=sys.stdout.buffer, mode="w|") as archive:
+    archive.add(pathlib.Path(__file__).parent.parent / "deploy", arcname="deploy")
+"""
+
 FAKE_GH = """#!/usr/bin/env python3
 import json, os, sys
 responses = json.load(open(os.environ["FAKE_GH_RESPONSES"]))
@@ -142,6 +150,14 @@ class Promotion(unittest.TestCase):
         gh.parent.mkdir()
         gh.write_text(FAKE_GH)
         gh.chmod(gh.stat().st_mode | stat.S_IEXEC)
+        git = gh.with_name("git")
+        git.write_text(FAKE_GIT)
+        git.chmod(git.stat().st_mode | stat.S_IEXEC)
+        self.candidate = self.work / "deploy/envs/dev"
+        (self.candidate / "service").mkdir(parents=True)
+        (self.candidate / "service.yaml").write_text("env: {}\n")
+        for name in WORKLOADS["service"]:
+            (self.candidate / "service" / f"{name}.yaml").write_text("replicas: 1\n")
         self.responses = {
             f"repos/{REPOSITORY}/commits/abc1234": {"sha": COMMIT},
             f"repos/{REPOSITORY}/actions/workflows/release.yml/runs?head_sha={COMMIT}&event=push&per_page=100": {
@@ -260,6 +276,7 @@ class Promotion(unittest.TestCase):
     def test_a_chart_without_a_workload_to_pin_gets_an_empty_map_of_digests(self):
         for name in WORKLOADS["service"]:
             (self.environments / "dev" / "service" / f"{name}.yaml").unlink()
+            (self.candidate / "service" / f"{name}.yaml").unlink()
 
         result, _ = self.deploy()
 
@@ -362,6 +379,33 @@ class Promotion(unittest.TestCase):
 
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(self.snapshot(), before)
+
+    def test_legacy_layout_still_requires_the_candidate_services(self):
+        self.candidate.rename(self.candidate.with_name("development"))
+        (self.environments / "dev/service/first-service.yaml").unlink()
+        before = self.snapshot()
+        result, body = self.deploy()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("first-service", result.stderr)
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual(body, "")
+
+    def test_deploy_refuses_a_missing_service_required_by_the_proven_candidate_on_every_attempt(self):
+        service = self.read("dev/service.yaml") + "  SERVICE_IDENTITY: proven\ngatewayAccount: system:serviceaccount:gateway:dev-\n"
+        self.write("dev/service.yaml", service)
+        (self.candidate / "service.yaml").write_text(service)
+        (self.candidate / "service/wallet-service.yaml").write_text("replicas: 1\n")
+        self.registry.manifests[("wallet-service", CANDIDATE)] = image_list("wallet-service", CANDIDATE)
+        before = self.snapshot()
+
+        for attempt in range(2):
+            with self.subTest(attempt=attempt):
+                result, body = self.deploy()
+
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("wallet-service", result.stderr)
+                self.assertEqual(self.snapshot(), before)
+                self.assertEqual(body, "")
 
     def test_an_image_missing_from_the_registry_changes_no_file(self):
         del self.registry.manifests[("frontend-web", CANDIDATE)]
