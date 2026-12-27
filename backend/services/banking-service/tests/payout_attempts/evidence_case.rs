@@ -194,15 +194,7 @@ async fn only_the_first_assignment_and_deadline_survive_a_retry() {
         .unwrap()
     );
     assert_eq!(cases(db).await, before);
-    assert_eq!(record(db, &attempt).await.unwrap(), Outcome::InquireOnly);
-    assert!(
-        banking_service::adapter::payout_attempt::recover_with(&restarted, &attempt, async |_| Ok(
-            ()
-        ),)
-        .await
-        .unwrap()
-        .is_none()
-    );
+    assert_eq!(record(db, &attempt).await.unwrap(), Outcome::Same);
     assert!(observe(&restarted, &attempt, None).await.unwrap());
     assert_eq!(cases(&restarted).await, before);
     assert!(banking.transfer_row(&key).await.is_none());

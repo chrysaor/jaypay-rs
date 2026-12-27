@@ -113,10 +113,7 @@ async fn upgrading_an_existing_attempt_removes_the_trigger_and_keeps_the_binding
         ..payment(&key)
     };
     assert_eq!(record(&database, &changed).await.unwrap(), Outcome::Refused);
-    assert_eq!(
-        record(&database, &original).await.unwrap(),
-        Outcome::InquireOnly
-    );
+    assert_eq!(record(&database, &original).await.unwrap(), Outcome::Same);
 }
 
 #[tokio::test]
@@ -131,13 +128,10 @@ async fn payout_attempt_replays_the_original_binding_after_a_destination_change(
     );
     let answers = [first.unwrap(), second.unwrap()];
     assert!(answers.contains(&Outcome::Recorded), "{answers:?}");
-    assert!(answers.contains(&Outcome::InquireOnly), "{answers:?}");
+    assert!(answers.contains(&Outcome::Same), "{answers:?}");
     let next = register(&banking, "100-2").await;
     assert_ne!(next, original.account_id);
-    assert_eq!(
-        record(&peer, &original).await.unwrap(),
-        Outcome::InquireOnly
-    );
+    assert_eq!(record(&peer, &original).await.unwrap(), Outcome::Same);
     let other = new_request_id();
     for changed in [
         Attempt {
@@ -170,7 +164,7 @@ async fn payout_attempt_replays_the_original_binding_after_a_destination_change(
     }
     assert_eq!(
         record(&banking.database, &original).await.unwrap(),
-        Outcome::InquireOnly
+        Outcome::Same
     );
     assert_eq!(row_count(&banking).await, 1);
     let saved: (i64, String, i64, i64, i64, String) = sqlx::query_as(
@@ -487,7 +481,7 @@ async fn attempt_key_preserves_history_and_never_claims_a_skipped_insert() {
     install(&banking).await.unwrap();
     assert_eq!(
         record(&banking.database, &payment(&key)).await.unwrap(),
-        Outcome::InquireOnly
+        Outcome::Same
     );
     conflict(
         sqlx::query(TRANSFER)
@@ -1066,10 +1060,7 @@ async fn bank_evidence_keeps_each_reply_even_after_a_lost_acknowledgement() {
             expected,
         ]
     );
-    assert_eq!(
-        record(&restarted, &attempt).await.unwrap(),
-        Outcome::InquireOnly
-    );
+    assert_eq!(record(&restarted, &attempt).await.unwrap(), Outcome::Same);
     assert_eq!(row_count(&banking).await, 1);
     assert!(banking.transfer_row(&key).await.is_none());
     assert_eq!(banking.bank.reached(&key), 0);

@@ -103,10 +103,10 @@ The review that came with the models ran 19 checks on a throwaway PostgreSQL 18 
 | The limit refuses the next permission in the same transaction | [#732](https://github.com/chrysaor/jaypay-rs/issues/732) |
 | Protecting the held amount alone is weaker than checking that the payable covers the payout | #730 |
 | A payout that waited behind a stop reads the new revision once the stop commits | #729 |
-| A grant that did not commit leaves nothing, and after a lost answer the ledger grants the open reservation again while banking-service still only inquires | #731, #1073 |
+| A grant that did not commit leaves nothing, and after a lost answer the next request is granted the open reservation again and sends it once while the bank has no record of the key | #731, #1073 |
 | The old binary can neither write a payout nor send it, including through an established connection after rollback | [#733](https://github.com/chrysaor/jaypay-rs/issues/733), [stopped sender rehearsal](../../runbooks/payout-sender-cutover.md) |
 
-Decision [0272](../../decisions/0272-an-open-reservation-is-granted-again-and-a-key-is-sent-only-while-the-bank-has-no-record-of-it.md) changes two of these rows for #1073. The ledger follows it: two requests for one permission are both granted the one reservation with one charge, under the control in force. A lost answer after the commit will allow the next request to send while the bank has no record of the key. Until that code lands banking-service and payment-service do not ask again, and a lost answer still allows an inquiry only.
+Decision [0272](../../decisions/0272-an-open-reservation-is-granted-again-and-a-key-is-sent-only-while-the-bank-has-no-record-of-it.md) changes two of these rows for #1073. The ledger and banking-service follow it: two requests for one permission are both granted the one reservation with one charge, under the control in force, and the lock of the key and the record of the bank leave one send. A lost answer after the commit allows the next request to send while the bank has no record of the key. Payment-service does not repeat a preparation yet, so in the running services a lost answer still ends in an inquiry only.
 
 ## Running one case
 

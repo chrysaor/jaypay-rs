@@ -108,17 +108,24 @@ async fn prepare(
 ) -> Result<StatusCode, StatusCode> {
     let preparation: Preparation = payment_request(request).await?;
     let (attempt, fence) = preparation.terms()?;
-    match client.prepare(&attempt, fence).await {
-        Ok(Decision::GrantedNow) if client.simulate_payouts => {
-            book(&client.database, &attempt, fence, &client.zone)
-                .await
-                .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-            Ok(StatusCode::ACCEPTED)
+    let settled = match client.prepare(&attempt, fence).await {
+        Ok(Decision::Granted {
+            reservation_revision,
+        }) if client.simulate_payouts => {
+            let reservation = Fence {
+                revision: reservation_revision,
+                ..fence
+            };
+            book(&client.database, &attempt, reservation, &client.zone).await
         }
-        Ok(Decision::GrantedNow | Decision::InquireOnly) => Ok(StatusCode::ACCEPTED),
-        Ok(Decision::Refused) => Err(StatusCode::CONFLICT),
-        Err(_) => Err(StatusCode::SERVICE_UNAVAILABLE),
-    }
+        Ok(Decision::Granted { .. }) => Ok(()),
+        Ok(Decision::InquireOnly) => inquire_about_a_record(&client, &attempt).await,
+        Ok(Decision::Refused) => return Err(StatusCode::CONFLICT),
+        Err(failure) => Err(failure),
+    };
+    settled
+        .map(|()| StatusCode::ACCEPTED)
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)
 }
 
 #[derive(Deserialize)]
@@ -167,7 +174,6 @@ struct Stored {
     bank_name: String,
     bank_account_number: String,
     control_incarnation: Option<Uuid>,
-    control_revision: Option<i64>,
     obligation_revision: Option<i64>,
 }
 
@@ -179,7 +185,7 @@ impl Stored {
     ) -> Result<Option<Self>, sqlx::Error> {
         sqlx::query_as(
             "SELECT a.merchant_id, a.account_id, a.amount, b.bank_name, b.bank_account_number,
-                    a.control_incarnation, a.control_revision, a.obligation_revision
+                    a.control_incarnation, a.obligation_revision
              FROM payout_attempt a
              JOIN registered_bank_account b ON b.registered_bank_account_id = a.account_id
              WHERE a.attempt_key = $1 AND a.payment_id = $2 AND a.currency = $3
@@ -203,7 +209,6 @@ impl Stored {
             && self.account_id == attempt.account_id
             && self.amount == attempt.amount
             && self.control_incarnation == Some(fence.incarnation)
-            && self.control_revision == Some(fence.revision)
             && self.obligation_revision == Some(fence.obligation_revision)
     }
 
@@ -220,7 +225,7 @@ impl Stored {
 async fn book(
     database: &Database,
     attempt: &Attempt<'_>,
-    fence: Fence,
+    reservation: Fence,
     zone: &BusinessZone,
 ) -> Result<(), sqlx::Error> {
     let key = attempt.attempt_key;
@@ -230,12 +235,17 @@ async fn book(
     let Some(stored) = Stored::read(&mut tx, key, attempt.payment_id).await? else {
         return tx.rollback().await;
     };
-    if !stored.matches(attempt, fence) || !Client::clear(&mut tx, key).await? {
+    if !stored.matches(attempt, reservation) || !Client::clear(&mut tx, key).await? {
         return tx.rollback().await;
     }
     let Some(answer) = PretendBank::book_payout(&mut tx, &stored.transfer(key)).await? else {
         return tx.rollback().await;
     };
+    sqlx::query("UPDATE payout_attempt SET control_revision = $2 WHERE attempt_key = $1")
+        .bind(key)
+        .bind(reservation.revision)
+        .execute(&mut *tx)
+        .await?;
     let response = match answer {
         BankAnswer::NoAnswer => None,
         BankAnswer::Accepted => Some(BankLookup::Received {
@@ -253,15 +263,36 @@ async fn book(
     tx.commit().await
 }
 
+async fn inquire_about_a_record(client: &Client, attempt: &Attempt<'_>) -> Result<(), sqlx::Error> {
+    let key = attempt.attempt_key;
+    let Some(mut tx) = lock_attempt(&client.database, key).await? else {
+        return Ok(());
+    };
+    if Client::clear(&mut tx, key).await? {
+        return tx.rollback().await;
+    }
+    inquire_in(tx, key, attempt.payment_id, &client.zone).await?;
+    Ok(())
+}
+
 async fn record_inquiry(
     database: &Database,
     key: &str,
     payment_id: i64,
     zone: &BusinessZone,
 ) -> Result<StatusCode, sqlx::Error> {
-    let Some(mut tx) = lock_attempt(database, key).await? else {
+    let Some(tx) = lock_attempt(database, key).await? else {
         return Ok(StatusCode::NOT_FOUND);
     };
+    inquire_in(tx, key, payment_id, zone).await
+}
+
+async fn inquire_in(
+    mut tx: Transaction<'static, Postgres>,
+    key: &str,
+    payment_id: i64,
+    zone: &BusinessZone,
+) -> Result<StatusCode, sqlx::Error> {
     let Some(stored) = Stored::read(&mut tx, key, payment_id).await? else {
         tx.rollback().await?;
         return Ok(StatusCode::CONFLICT);

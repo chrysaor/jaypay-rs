@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use sqlx::types::Uuid;
 
 pub use super::payout_attempt::Fence;
-use super::payout_attempt::{Attempt, Outcome, record_fenced, recover_fenced};
+use super::payout_attempt::{Attempt, Outcome, record_fenced};
 use crate::NAME;
 
 pub struct Client {
@@ -22,7 +22,7 @@ pub struct Client {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Decision {
-    GrantedNow,
+    Granted { reservation_revision: i64 },
     InquireOnly,
     Refused,
 }
@@ -48,10 +48,10 @@ struct Reply {
     call_id: String,
     attempt_key: String,
     decision: String,
-    control_revision: Option<i64>,
+    control_revision: i64,
 }
 
-fn decision(status: StatusCode, body: &[u8], call: &str, attempt: &str) -> Decision {
+fn decision(status: StatusCode, body: &[u8], call: &str, attempt: &str, fence: Fence) -> Decision {
     if status == StatusCode::CONFLICT {
         return Decision::Refused;
     }
@@ -61,9 +61,11 @@ fn decision(status: StatusCode, body: &[u8], call: &str, attempt: &str) -> Decis
         && reply.call_id == call
         && reply.attempt_key == attempt
         && reply.decision == "GRANTED_NOW"
-        && reply.control_revision.is_none_or(|revision| revision > 0)
+        && (fence.obligation_revision..=fence.revision).contains(&reply.control_revision)
     {
-        return Decision::GrantedNow;
+        return Decision::Granted {
+            reservation_revision: reply.control_revision,
+        };
     }
     Decision::InquireOnly
 }
@@ -96,26 +98,10 @@ impl Client {
     ) -> Result<Decision, sqlx::Error> {
         Ok(
             match record_fenced(&self.database, attempt, Some(fence)).await? {
-                Outcome::Recorded => self.request(attempt, fence).await?,
-                Outcome::InquireOnly => Decision::InquireOnly,
+                Outcome::Recorded | Outcome::Same => self.request(attempt, fence).await?,
                 Outcome::Refused => Decision::Refused,
             },
         )
-    }
-
-    pub async fn recover(
-        &self,
-        attempt: &Attempt<'_>,
-        fence: Fence,
-    ) -> Result<Decision, sqlx::Error> {
-        let result = recover_fenced(
-            &self.database,
-            attempt,
-            Some(fence),
-            async |stored: Attempt<'_>| self.request(&stored, fence).await,
-        )
-        .await?;
-        Ok(result.unwrap_or(Decision::Refused))
     }
 
     async fn clear_to_request(&self, key: &str) -> Result<bool, sqlx::Error> {
@@ -127,7 +113,7 @@ impl Client {
             "SELECT NOT EXISTS (SELECT 1 FROM payout_evidence_case WHERE attempt_key = $1)
                 AND NOT EXISTS (SELECT 1 FROM payout_movement_delivery WHERE attempt_key = $1)
                 AND NOT EXISTS (SELECT 1 FROM bank_evidence WHERE attempt_key = $1
-                                AND answer NOT IN ('NO_ANSWER', 'NEVER_RECEIVED'))
+                                AND answer <> 'NEVER_RECEIVED')
                 AND NOT EXISTS (SELECT 1 FROM bank_transfer WHERE request_id = $1)
                 AND NOT EXISTS (SELECT 1 FROM pretend_bank_received_transfer WHERE request_id = $1)
                 AND NOT EXISTS (SELECT 1 FROM bank_statement_line WHERE request_id = $1)",
@@ -169,10 +155,11 @@ impl Client {
                 &reply.body,
                 &body.call_id,
                 attempt.attempt_key,
+                fence,
             ),
             Err(_) => Decision::InquireOnly,
         };
-        if reply == Decision::GrantedNow {
+        if matches!(reply, Decision::Granted { .. }) {
             match self.clear_to_request(attempt.attempt_key).await {
                 Ok(true) => (),
                 Ok(false) => return Ok(Decision::InquireOnly),
@@ -192,28 +179,50 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn only_a_grant_for_this_call_and_attempt_can_be_used() {
+    fn only_a_grant_for_this_call_and_attempt_that_names_its_reservation_can_be_used() {
         let call = Uuid::new_v4().to_string();
         let attempt = Uuid::new_v4().to_string();
-        let body = json!({"callId": call, "attemptKey": attempt, "decision": "GRANTED_NOW"});
-        let answer = |status, body: &str| decision(status, body.as_bytes(), &call, &attempt);
-        assert_eq!(
-            answer(StatusCode::OK, &body.to_string()),
-            Decision::GrantedNow
-        );
-        let mut reserved = body.clone();
-        reserved["controlRevision"] = 7.into();
-        assert_eq!(
-            answer(StatusCode::OK, &reserved.to_string()),
-            Decision::GrantedNow
-        );
-        for revision in [json!(0), json!(-1), json!("7"), json!(7.5)] {
-            reserved["controlRevision"] = revision;
+        let fence = Fence {
+            incarnation: Uuid::new_v4(),
+            revision: 9,
+            obligation_revision: 7,
+        };
+        let body = json!({
+            "callId": call, "attemptKey": attempt, "decision": "GRANTED_NOW", "controlRevision": 8
+        });
+        let answer = |status, body: &str| decision(status, body.as_bytes(), &call, &attempt, fence);
+        for reserved in [7, 8, 9] {
+            let mut granted = body.clone();
+            granted["controlRevision"] = reserved.into();
             assert_eq!(
-                answer(StatusCode::OK, &reserved.to_string()),
+                answer(StatusCode::OK, &granted.to_string()),
+                Decision::Granted {
+                    reservation_revision: reserved
+                }
+            );
+        }
+        for revision in [
+            json!(null),
+            json!(0),
+            json!(-1),
+            json!(6),
+            json!(10),
+            json!("8"),
+            json!(8.5),
+        ] {
+            let mut unknown = body.clone();
+            unknown["controlRevision"] = revision;
+            assert_eq!(
+                answer(StatusCode::OK, &unknown.to_string()),
                 Decision::InquireOnly
             );
         }
+        let mut unnamed = body.clone();
+        unnamed.as_object_mut().unwrap().remove("controlRevision");
+        assert_eq!(
+            answer(StatusCode::OK, &unnamed.to_string()),
+            Decision::InquireOnly
+        );
         for (field, value) in [
             ("callId", Uuid::new_v4().to_string()),
             ("attemptKey", Uuid::new_v4().to_string()),
@@ -228,9 +237,9 @@ mod tests {
                 Decision::InquireOnly
             );
         }
-        let array = json!([call, attempt, "GRANTED_NOW"]);
+        let array = json!([call, attempt, "GRANTED_NOW", 8]);
         let duplicate = format!(
-            r#"{{"callId":"{call}","callId":"{call}","attemptKey":"{attempt}","decision":"GRANTED_NOW"}}"#
+            r#"{{"callId":"{call}","callId":"{call}","attemptKey":"{attempt}","decision":"GRANTED_NOW","controlRevision":8}}"#
         );
         for malformed in ["", "{}", &array.to_string(), &duplicate] {
             assert_eq!(answer(StatusCode::OK, malformed), Decision::InquireOnly);

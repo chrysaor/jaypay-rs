@@ -12,7 +12,7 @@ use crate::support::bank_evidence::{
 };
 use crate::support::request_ids::{booked_on, named_by_the_ledger};
 use axum::http::HeaderMap;
-use banking_service::adapter::payout_attempt::{Attempt, Outcome, record, recover_with};
+use banking_service::adapter::payout_attempt::{Attempt, Outcome, record};
 use banking_service::{
     adapter::bank::{
         PAYS_LATE_ACCOUNT_SUFFIX, PROCESSING_ACCOUNT_SUFFIX, PretendBank,
@@ -48,120 +48,6 @@ fn prepared<'a>(attempt: &Attempt<'a>) -> Prepared<'a> {
         currency: attempt.currency,
         attempt_key: attempt.attempt_key,
     }
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn recovery_never_creates_an_attempt_or_uses_a_key_claimed_by_a_transfer() {
-    let money = enforcing().await;
-    let bank = money.postgres.banking_database().await;
-    let payout = bound(&money, posted(&money, &new_member()).await).await;
-    limits(&money, &payout).await;
-    let account = register(&bank, &payout.merchant_id).await;
-    let key = new_member();
-    let request = attempt(&payout, account, &key);
-    assert!(
-        recover_with(&bank, &request, async |_| Ok(()))
-            .await
-            .unwrap()
-            .is_none()
-    );
-    let attempts: i64 = sqlx::query_scalar("SELECT count(*) FROM payout_attempt")
-        .fetch_one(bank.pool())
-        .await
-        .unwrap();
-    assert_eq!(attempts, 0);
-    assert_eq!(record(&bank, &request).await.unwrap(), Outcome::Recorded);
-    assert!(
-        recover_with(&bank, &request, async |_| Ok(()))
-            .await
-            .unwrap()
-            .is_some()
-    );
-    sqlx::query("INSERT INTO bank_transfer(request_id,amount,requested_at,status) VALUES ($1,$2,now(),'PENDING')")
-        .bind(&key).bind(PRICE).execute(bank.pool()).await.unwrap();
-    assert!(
-        recover_with(&bank, &request, async |_| Ok(()))
-            .await
-            .unwrap()
-            .is_none()
-    );
-    assert_eq!(recorded_usage(&money).await, (0, 0));
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn recovery_keeps_the_original_account_and_refuses_any_changed_term() {
-    let money = enforcing().await;
-    let bank = money.postgres.banking_database().await;
-    let payout = bound(&money, offset_payout(&money, PRICE / 2).await).await;
-    limits(&money, &payout).await;
-    let account = register(&bank, &payout.merchant_id).await;
-    let key = new_member();
-    let original = attempt(&payout, account, &key);
-    assert_eq!(record(&bank, &original).await.unwrap(), Outcome::Recorded);
-    let replacement = register(&bank, &payout.merchant_id).await;
-    assert_ne!(account, replacement);
-    let other_key = new_member();
-    for changed in [
-        attempt(&payout, replacement, &key),
-        attempt(&payout, account, &other_key),
-        Attempt {
-            amount: PRICE,
-            ..attempt(&payout, account, &key)
-        },
-        Attempt {
-            merchant_id: original.merchant_id + 1,
-            ..attempt(&payout, account, &key)
-        },
-        Attempt {
-            payment_id: original.payment_id + 1,
-            ..attempt(&payout, account, &key)
-        },
-        Attempt {
-            currency: "USD",
-            ..attempt(&payout, account, &key)
-        },
-    ] {
-        assert!(
-            recover_with(&bank, &changed, async |_| Ok(()))
-                .await
-                .unwrap()
-                .is_none()
-        );
-    }
-    assert_eq!(recorded_usage(&money).await, (0, 0));
-    let db = &money.database;
-    let (verifier, headers) = identity().await;
-    let seen = control(&money).await;
-    let request = prepared(&original);
-    assert_eq!(
-        recover_with(&bank, &original, async |stored: Attempt<'_>| {
-            grant(db, seen, &payout, &prepared(&stored), &verifier, &headers).await
-        })
-        .await
-        .unwrap(),
-        Some(Grant::GrantedNow)
-    );
-    let changed = prepared(&attempt(&payout, replacement, &key));
-    assert_eq!(
-        grant(db, seen, &payout, &changed, &verifier, &headers)
-            .await
-            .unwrap(),
-        Grant::Refused
-    );
-    assert_eq!(
-        grant(db, seen, &payout, &request, &verifier, &headers)
-            .await
-            .unwrap(),
-        Grant::GrantedAgain {
-            control_revision: seen.revision
-        }
-    );
-    let bindings: Vec<(i64, String, i64)> =
-        sqlx::query_as("SELECT account_id, attempt_key, sent FROM payout_reservation")
-            .fetch_all(money.database.pool())
-            .await
-            .unwrap();
-    assert_eq!(bindings, [(account, key, PRICE / 2)]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -242,7 +128,7 @@ async fn the_first_grant_requires_a_proven_caller_positive_limits_and_net_terms(
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn recovery_and_the_original_caller_share_one_reservation_until_a_stop() {
+async fn two_callers_share_one_reservation_until_a_stop() {
     let money = enforcing().await;
     let bank = money.postgres.banking_database().await;
     let payout = bound(&money, posted(&money, &new_member()).await).await;
@@ -256,26 +142,15 @@ async fn recovery_and_the_original_caller_share_one_reservation_until_a_stop() {
     let db = &money.database;
     let (verifier, headers) = identity().await;
     let peer = money.postgres.database().await;
-    let recovery = recover_with(&bank, &original, async |stored: Attempt<'_>| {
-        grant(
-            &peer,
-            seen,
-            &payout,
-            &prepared(&stored),
-            &verifier,
-            &headers,
-        )
-        .await
-    });
     let (winner, late) = overlap(
         &money,
         BEFORE_RESERVATION,
         BUDGET_LOCK,
-        recovery,
+        grant(&peer, seen, &payout, &request, &verifier, &headers),
         grant(db, seen, &payout, &request, &verifier, &headers),
     )
     .await;
-    assert_eq!(winner.unwrap(), Some(Grant::GrantedNow));
+    assert_eq!(winner.unwrap(), Grant::GrantedNow);
     assert_eq!(
         late.unwrap(),
         Grant::GrantedAgain {
@@ -328,20 +203,10 @@ async fn a_failed_commit_leaves_the_original_attempt_eligible_for_its_first_gran
         .unwrap();
     let peer = money.postgres.database().await;
     assert_eq!(
-        recover_with(&bank, &original, async |stored: Attempt<'_>| {
-            grant(
-                &peer,
-                seen,
-                &payout,
-                &prepared(&stored),
-                &verifier,
-                &headers,
-            )
+        grant(&peer, seen, &payout, &request, &verifier, &headers)
             .await
-        })
-        .await
-        .unwrap(),
-        Some(Grant::GrantedNow)
+            .unwrap(),
+        Grant::GrantedNow
     );
     assert_eq!(
         grant(db, seen, &payout, &request, &verifier, &headers)
@@ -355,7 +220,7 @@ async fn a_failed_commit_leaves_the_original_attempt_eligible_for_its_first_gran
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn recovery_cannot_turn_a_reservation_without_a_destination_into_a_grant() {
+async fn a_reservation_without_a_destination_is_never_turned_into_a_grant() {
     let money = enforcing().await;
     let bank = money.postgres.banking_database().await;
     let payout = bound(&money, posted(&money, &new_member()).await).await;
@@ -372,12 +237,10 @@ async fn recovery_cannot_turn_a_reservation_without_a_destination_into_a_grant()
     );
     let (verifier, headers) = identity().await;
     assert_eq!(
-        recover_with(&bank, &original, async |stored: Attempt<'_>| {
-            grant(db, seen, &payout, &prepared(&stored), &verifier, &headers).await
-        })
-        .await
-        .unwrap(),
-        Some(Grant::Refused)
+        grant(db, seen, &payout, &prepared(&original), &verifier, &headers)
+            .await
+            .unwrap(),
+        Grant::Refused
     );
     let destination: Option<i64> =
         sqlx::query_scalar("SELECT account_id FROM payout_reservation WHERE attempt_key = $1")
@@ -387,44 +250,6 @@ async fn recovery_cannot_turn_a_reservation_without_a_destination_into_a_grant()
             .unwrap();
     assert_eq!(destination, None);
     assert_eq!(recorded_usage(&money).await, (1, PRICE));
-}
-
-async fn rejected_before_grant(missing: bool) {
-    let money = enforcing().await;
-    let bank = money.postgres.banking_database().await;
-    let payout = bound(&money, posted(&money, &new_member()).await).await;
-    limits(&money, &payout).await;
-    let account = register(&bank, &payout.merchant_id).await;
-    let key = new_member();
-    let original = attempt(&payout, account, &key);
-    let candidate = if missing {
-        original
-    } else {
-        assert_eq!(record(&bank, &original).await.unwrap(), Outcome::Recorded);
-        let replacement = register(&bank, &payout.merchant_id).await;
-        assert_ne!(replacement, account);
-        attempt(&payout, replacement, &key)
-    };
-    let seen = control(&money).await;
-    let db = &money.database;
-    let (verifier, headers) = identity().await;
-    let result = recover_with(&bank, &candidate, async |stored: Attempt<'_>| {
-        grant(db, seen, &payout, &prepared(&stored), &verifier, &headers).await
-    })
-    .await
-    .unwrap();
-    assert_eq!(result, None);
-    assert_eq!(recorded_usage(&money).await, (0, 0));
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn composed_recovery_rejects_a_missing_attempt_before_grant() {
-    rejected_before_grant(true).await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn composed_recovery_rejects_a_replacement_account_before_grant() {
-    rejected_before_grant(false).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
