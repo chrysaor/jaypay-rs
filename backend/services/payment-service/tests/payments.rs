@@ -251,6 +251,13 @@ async fn refuses_a_merchant_that_is_not_a_valid_corporate_member() {
 
         assert_eq!(refused, StatusCode::BAD_REQUEST, "{merchant}");
         assert_eq!(error(&answer), "INVALID_MERCHANT", "{merchant}");
+        if merchant != "not-a-number" {
+            assert_eq!(
+                answer["message"],
+                "The merchant is not a valid corporate member that was admitted as a merchant. A member is valid once it has registered a bank account.",
+                "{merchant}"
+            );
+        }
     }
     assert_eq!(service.jaypay.balance(&payer), 10000);
     assert_eq!(service.count("SELECT count(*) FROM payment").await, 0);
@@ -263,6 +270,14 @@ async fn refuses_a_merchant_that_is_not_a_valid_corporate_member() {
             .await,
         0
     );
+
+    service
+        .jaypay
+        .with(|ledger| ledger.invalid.remove(&closed_corporate));
+    let paid = service
+        .pay(&payment(&request_id(), &payer, &closed_corporate, "1000"))
+        .await;
+    assert_eq!(status(&paid), "PAID");
 }
 
 #[tokio::test]
@@ -323,8 +338,10 @@ async fn refuses_a_payer_that_is_not_a_valid_member() {
     assert_eq!(error(&answer), "INVALID_PAYER");
     assert_eq!(
         answer["message"],
-        "The paying member does not exist or is not valid."
+        "The paying member does not exist or is not valid. A member is valid once it has registered a bank account."
     );
+    assert_eq!(service.count("SELECT count(*) FROM payment").await, 0);
+    assert_eq!(service.count("SELECT count(*) FROM merchant").await, 0);
     assert_eq!(service.jaypay.balance(&payer), 10000);
     let steps = service.flow_steps(&request_id);
     assert_eq!(steps.len(), 1);
@@ -333,6 +350,13 @@ async fn refuses_a_payer_that_is_not_a_valid_member() {
         steps[0]["reason"],
         "The payer does not exist or is not valid"
     );
+
+    service.jaypay.with(|ledger| ledger.invalid.remove(&payer));
+    let paid = service
+        .pay(&payment(&request_id, &payer, &merchant, "1000"))
+        .await;
+    assert_eq!(status(&paid), "PAID");
+    assert_eq!(service.jaypay.balance(&payer), 9000);
 }
 
 #[tokio::test]

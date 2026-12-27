@@ -38,6 +38,9 @@ The two endpoints under `/banking/firmbanking/recharge` are the charge and the r
 | banking-service | GET | `/banking/account/{membershipId}/changes` |
 | banking-service | GET | `/banking/statement-reconciliation/differences` |
 | banking-service | GET | `/banking/statement-reconciliation/differences/{differenceId}/changes` |
+| banking-service | GET | `/banking/jobs` |
+| banking-service | GET | `/banking/jobs/{name}` |
+| banking-service | GET | `/banking/jobs/{name}/changes` |
 | banking-service | GET | `/banking/statement-reconciliation/balance` |
 | banking-service | GET | `/banking/statement-reconciliation/issues` |
 | banking-service | GET | `/banking/statement-reconciliation/runs` |
@@ -52,6 +55,9 @@ The two endpoints under `/banking/firmbanking/recharge` are the charge and the r
 | banking-service | POST | `/banking/firmbanking/request` |
 | banking-service | POST | `/banking/firmbanking/void` |
 | banking-service | POST | `/banking/payouts/prepare` |
+| banking-service | POST | `/banking/jobs/{name}/pause` |
+| banking-service | POST | `/banking/jobs/{name}/resume` |
+| banking-service | POST | `/banking/jobs/{name}/run-now` |
 | banking-service | POST | `/banking/payouts/inquire` |
 | banking-service | POST | `/banking/info` |
 | banking-service | POST | `/banking/statement-reconciliation/differences/{differenceId}/investigate` |
@@ -359,6 +365,24 @@ Response body: `object`
 | `changes[].staff` | `string` |
 | `nextBefore` | `int64` |
 
+### GET `/banking/jobs`
+
+`GET /banking/jobs` lists the scheduled jobs of banking-service, which is one: `tell-of-confirmed-bank-accounts`. Each run tells membership-service, with [`PUT /memberships/{membershipId}/confirmed-bank-account`](#put-membershipsmembershipidconfirmed-bank-account), of every member who registered a bank account in the last 24 hours and whose current account is valid, decision [0280](decisions/0280-a-registration-tells-membership-service-and-a-job-tells-again-for-a-day.md). Its `periodSeconds` is 600 and its `offsetSeconds` 0: one run in each 10 minutes, which the service starts itself. The answer has the fields of [`GET /wallet/jobs`](#get-walletjobs). `openRun` is the row of `scheduled_job_run` without an end.
+
+Request body: none
+
+### GET `/banking/jobs/{name}`
+
+`GET /banking/jobs/{name}` answers one scheduled job with what it does at `readAt`, with the fields, the states and the errors of [`GET /wallet/jobs/{name}`](#get-walletjobsname).
+
+Request body: none
+
+### GET `/banking/jobs/{name}/changes`
+
+`GET /banking/jobs/{name}/changes` lists what staff did to the job, newest first, as [`GET /wallet/jobs/{name}/changes`](#get-walletjobsnamechanges) does, with the same pages and errors.
+
+Request body: none
+
 ### GET `/banking/statement-reconciliation/balance`
 
 `GET /banking/statement-reconciliation/balance?after=<day>` answers the first day after `after` with the closing balance of its revision in force and what explains the gap to the transfers, or names why it has none. Only money-service calls it.
@@ -604,7 +628,9 @@ Response body: `object`
 
 ### POST `/banking/account/register`
 
-`POST /banking/account/register` registers a bank account for a member. It answers 400 `INVALID_MEMBERSHIP_ID` when `membershipId` is missing or no member number, and 400 `INVALID_BANK_ACCOUNT` when the bank name or the account number is missing or blank or names the company account of JayPay, each before it asks about the member. It answers 404 `MEMBERSHIP_NOT_FOUND` for a member that membership-service does not know, 409 `MEMBERSHIP_NOT_VALID` for a member that is not valid and 503 `MEMBERSHIP_NOT_CONFIRMED` when the member could not be checked. Then it asks the bank about the account. It answers 400 `BANK_ACCOUNT_UNKNOWN_TO_THE_BANK` when the bank knows no such account, 400 `BANK_ACCOUNT_SUSPENDED` when the bank has suspended it, 400 `BANK_ACCOUNT_HOLDER_MISMATCH` when the bank says that someone else holds it, and 503 `BANK_ACCOUNT_NOT_CONFIRMED` when the bank did not answer, after which the same request is sent again. None of these registers anything.
+`POST /banking/account/register` registers a bank account for a member. It answers 400 `INVALID_MEMBERSHIP_ID` when `membershipId` is missing or no member number, and 400 `INVALID_BANK_ACCOUNT` when the bank name or the account number is missing or blank or names the company account of JayPay, each before it asks about the member. It answers 404 `MEMBERSHIP_NOT_FOUND` for a member that membership-service does not know and 503 `MEMBERSHIP_NOT_CONFIRMED` when the member could not be read. A member that is not valid is registered like any other, because the registration is what makes the member valid. Then it asks the bank about the account. It answers 400 `BANK_ACCOUNT_UNKNOWN_TO_THE_BANK` when the bank knows no such account, 400 `BANK_ACCOUNT_SUSPENDED` when the bank has suspended it, 400 `BANK_ACCOUNT_HOLDER_MISMATCH` when the bank says that someone else holds it, and 503 `BANK_ACCOUNT_NOT_CONFIRMED` when the bank did not answer, after which the same request is sent again. None of these registers anything.
+
+After the account is stored, banking-service tells membership-service with [`PUT /memberships/{membershipId}/confirmed-bank-account`](#put-membershipsmembershipidconfirmed-bank-account) and reads the member again. It answers 200 with the account when the member is valid then, whatever the notice was answered, and 503 `MEMBER_NOT_VALID_YET` otherwise: the account is stored, the job [`tell-of-confirmed-bank-accounts`](#get-bankingjobs) tells membership-service again within about 10 minutes, and the same request sent again answers 200 once the member is valid. A request that names the [current account](#get-bankingaccountmembershipid) of the member stores nothing more and answers that account, so a repeat after a 503 or a lost answer adds no row. The same account after another one is a new registration. Decision [0280](decisions/0280-a-registration-tells-membership-service-and-a-job-tells-again-for-a-day.md).
 
 The bank and not the request says whether the account is valid. Only an account the bank confirmed is stored, so `linkedStatusIsValid` of a registration is `true`. A field `valid` in the request, which the customer site of 0.22.0 sends, is not read.
 
@@ -720,6 +746,18 @@ Response body: `object`
 | --- | --- |
 | `outcome` | `one of FINISHED, UNCONFIRMED, REFUSED` |
 | `rechargeRequestId` | `string` |
+
+### POST `/banking/jobs/{name}/pause`
+
+`POST /banking/jobs/{name}/pause` keeps the job from starting a run until `until`. A run that is open ends `STOPPED` after the notice it is sending. While the job is paused a registration still tells membership-service itself, and a member whose notice was lost stays not valid until the job runs again or the registration is sent again. It takes the body and gives the answer and the errors of [`POST /wallet/jobs/{name}/pause`](#post-walletjobsnamepause).
+
+### POST `/banking/jobs/{name}/resume`
+
+`POST /banking/jobs/{name}/resume` ends the pause of the job before its time and starts nothing. The run of the next slot tells of every registration of the last 24 hours, so a pause shorter than that loses none. It takes the body and gives the answer and the errors of [`POST /wallet/jobs/{name}/resume`](#post-walletjobsnameresume).
+
+### POST `/banking/jobs/{name}/run-now`
+
+`POST /banking/jobs/{name}/run-now` asks for one run of the job outside its schedule, which the next look starts, 20 seconds later at most. It takes the body and gives the answer and the errors of [`POST /wallet/jobs/{name}/run-now`](#post-walletjobsnamerun-now).
 
 ### POST `/banking/payouts/prepare`
 
@@ -1040,7 +1078,7 @@ Response body: `list of object`
 
 `GET /memberships/merchants` returns the id, the name and the corporate flag of the valid corporate members, a page at a time.
 
-`GET /memberships/merchants` lists the valid corporate members, the ones payment-service accepts as a merchant, with the same three fields, newest first and a page at a time with `size`, 50 when it is not sent, and `before`. `name` keeps the merchants whose name holds it, ignoring case and the spaces around it. `ids`, 1 to 200 membership ids separated by commas and sent alone, answers those of them that are merchants, and any other `ids` answers 400 `INVALID_MERCHANT_IDS`.
+`GET /memberships/merchants` lists the valid corporate members, the ones payment-service accepts as a merchant, so a corporate member that has not registered a bank account yet is not in it, with the same three fields, newest first and a page at a time with `size`, 50 when it is not sent, and `before`. `name` keeps the merchants whose name holds it, ignoring case and the spaces around it. `ids`, 1 to 200 membership ids separated by commas and sent alone, answers those of them that are merchants, and any other `ids` answers 400 `INVALID_MERCHANT_IDS`.
 
 Query parameters:
 
@@ -1144,7 +1182,7 @@ Response body: `object`
 
 `GET /memberships/{membershipId}/name` returns the name and the corporate flag of a valid member.
 
-`GET /memberships/{membershipId}/name` answers any caller with `membershipId`, `name` and `corp` of a valid member, so the customer site can show whom money goes to. A member that does not exist or is not valid answers 404 `MEMBERSHIP_NOT_FOUND`. It carries neither the email nor the address and decrypts nothing. Decision [0046](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/decisions/0046-another-member-is-shown-only-the-name.md).
+`GET /memberships/{membershipId}/name` answers any caller with `membershipId`, `name` and `corp` of a valid member, so the customer site can show whom money goes to. A member that does not exist or is not valid, which a member is until it has registered a bank account, answers 404 `MEMBERSHIP_NOT_FOUND`. It carries neither the email nor the address and decrypts nothing. Decision [0046](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/decisions/0046-another-member-is-shown-only-the-name.md).
 
 Request body: none
 
@@ -1161,6 +1199,8 @@ Response body: `object`
 A sign-up through the customer site with `corp: true` answers 403 `CORPORATE_BY_STAFF` and stores nothing, because the staff makes a member corporate with the edit below, see decision [0028](decisions/archive/0.12.0/0028-the-staff-makes-a-member-corporate.md).
 
 `POST /memberships` signs a member up. It answers 400 `NAME_REQUIRED`, `EMAIL_REQUIRED`, `PASSWORD_REQUIRED` or `ADDRESS_REQUIRED` when that field is missing or blank, 400 `NAME_TOO_LONG` or `ADDRESS_TOO_LONG` for more than 255 characters, 400 `EMAIL_MALFORMED` for an email that is not of the form `name@domain.tld`, 400 `PASSWORD_REFUSED` with the rule the password breaks, 409 `EMAIL_TAKEN` for an email that has an account, 503 `ACCOUNTS_NOT_AVAILABLE` when Keycloak cannot be reached and nobody was signed up, 503 `ACCOUNT_NOT_CONFIRMED` when it is not known whether Keycloak created the account, and 500 `ACCOUNTS_REFUSE_THE_SERVICE` when Keycloak refuses membership-service itself.
+
+The answer of a new member has `valid` false. The member is valid once it has registered a bank account with [`POST /banking/account/register`](#post-bankingaccountregister), and until then its top-ups, remittances and payments are refused at the request, see [Sign-up of a member](flow-states.md#sign-up-of-a-member) and decision [0281](decisions/0281-a-sign-up-stores-a-member-that-is-not-valid-until-it-registers-a-bank-account.md). A sign-up that goes on with a member whose account was pending answers the `valid` that is stored for it.
 
 Request body: `object`
 
@@ -6254,7 +6294,7 @@ Response body: `object`
 
 `requestPrice` is a whole number of won from 1 to 10000000, the same limit as money-service. Any other price answers 400 with `{"error":"INVALID_AMOUNT"}` and writes nothing.
 
-The paying member must be a valid member, or the request answers 400 with `{"error":"INVALID_PAYER"}`. The merchant, `franchiseId`, must be a valid corporate member that was [admitted as a merchant](#put-merchantsmerchantidadmission), or the request answers 400 with `{"error":"INVALID_MERCHANT"}` and stores nothing, and must not be switched off, or the request answers 400 with `{"error":"MERCHANT_SUSPENDED"}`. payment-service checks all three only on the first request with an id, the way remittance-service checks the sender and the receiver.
+A member is valid once it has registered a bank account, see [Sign-up of a member](flow-states.md#sign-up-of-a-member). The paying member must be a valid member, or the request answers 400 with `{"error":"INVALID_PAYER"}`. The merchant, `franchiseId`, must be a valid corporate member that was [admitted as a merchant](#put-merchantsmerchantidadmission), or the request answers 400 with `{"error":"INVALID_MERCHANT"}` and stores nothing, and must not be switched off, or the request answers 400 with `{"error":"MERCHANT_SUSPENDED"}`. payment-service checks all three only on the first request with an id, the way remittance-service checks the sender and the receiver.
 
 The server sets the fee from the merchant's record in the `merchant` table, which holds the merchant's member id, its fee rate in basis points and its status, `ACTIVE` or `SUSPENDED`. The admission stores the record at 300 basis points, 3%, and `ACTIVE`, and writes both terms to `merchant_term_change` with the reason code `ENROLLED` and no staff member. A payment stores no record of a merchant and asks banking-service nothing. The rate of the merchant is stored on the payment, so a later change of the rate leaves the payments taken before it as they are. A fee rate in the body is ignored. Decision [0051](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/decisions/0051-merchant-model-in-payment-service.md).
 
@@ -8138,7 +8178,7 @@ A malformed identifier gives 400. The identity check rejects an absent or invali
 
 `amount` is a whole number of won from 1 to 10000000, the same limit as money-service. Any other amount answers 400 with `{"error":"INVALID_AMOUNT"}` and writes nothing.
 
-The sender must be a valid member, or the request answers 400 with `{"error":"INVALID_SENDER"}`. A receiving member must be a valid member other than the sender, or the request answers 400 with `{"error":"INVALID_RECEIVER"}`. A bank account needs a name and a number of 1 to 64 characters that banking-service accepts, or the request answers 400 with `{"error":"INVALID_BANK_ACCOUNT"}`. Another `remittanceType` answers 400 with `{"error":"INVALID_REMITTANCE_TYPE"}`.
+A member is valid once it has registered a bank account, see [Sign-up of a member](flow-states.md#sign-up-of-a-member). The sender must be a valid member, or the request answers 400 with `{"error":"INVALID_SENDER"}`. A receiving member must be a valid member other than the sender, or the request answers 400 with `{"error":"INVALID_RECEIVER"}`. A bank account needs a name and a number of 1 to 64 characters that banking-service accepts, or the request answers 400 with `{"error":"INVALID_BANK_ACCOUNT"}`. Another `remittanceType` answers 400 with `{"error":"INVALID_REMITTANCE_TYPE"}`.
 
 `requestId` is 1 to 64 letters, digits, `-` or `_`, chosen by the caller. The first request with an id checks the sender and the receiver, then stores a `remittance` row with a new UUID as `remittanceId` and the status `REQUESTED` through `INSERT ... ON CONFLICT (request_id) DO NOTHING`, and commits it before any money moves.
 

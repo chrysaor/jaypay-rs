@@ -353,8 +353,6 @@ impl Site for Gateway {
     async fn prepare(&self) -> Result<(), Unanswered> {
         for member in Member::ALL {
             self.join(member).await?;
-        }
-        for member in Member::ALL {
             self.link_bank_account(member).await?;
         }
         self.make_corporate(Member::Merchant).await?;

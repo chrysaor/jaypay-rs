@@ -87,9 +87,23 @@ Keep `jobs.replicas` at 1. Two pods of each do not fit the connections of Postgr
 - **From 0.22.0 to 0.23.0**: a pod of 0.22.0 deletes on its own timer, beside the CronJob, and does not know a pause. Each old record is deleted once.
 - **Back to 0.22.0**: the sync removes the CronJob and the pods of 0.22.0 delete as before. `scheduled_job`, `scheduled_job_change` and `scheduled_job_run` stay, and an open run stays open until 0.23.0 runs again.
 
+## The notices of banking-service
+
+`tell-of-confirmed-bank-accounts` of banking-service is a scheduled job too, decision [0280](../decisions/0280-a-registration-tells-membership-service-and-a-job-tells-again-for-a-day.md). Every 10 minutes it tells membership-service of every member who registered a bank account in the last 24 hours and whose current account is valid, in batches of 100, so that a member whose notice was lost at the registration becomes valid. banking-service starts it itself in every environment and looks every 60 seconds. Its paths begin with `/banking`, see [`GET /banking/jobs`](../api-contract.md#get-bankingjobs). The states, the pause, the resume and the request to run are those above, with these differences.
+
+- **A pause** holds the notices of the job back and no registration: a registration still tells membership-service itself. A member whose notice was lost stays not valid, and is answered 503 `MEMBER_NOT_VALID_YET`, until the job runs again. A pause of more than 24 hours loses the notices of the registrations before it, and such a member registers the account again.
+- **The runs** are the rows of `scheduled_job_run` in the database `banking`: `SELECT run_id, slot_start, started_by, started_at, done, result, failure, slots_passed_over, ended_at FROM scheduled_job_run ORDER BY run_id DESC LIMIT 24`. `done` is the number of notices membership-service took, also those of members that were valid already.
+
+| What you see | What it means | What to do |
+| --- | --- | --- |
+| A run with `result` `FAILED` and `membership-service did not take the notice of N members` | membership-service answered that many notices with something else than 200 or 404. The other members were told | Read the log of membership-service. The run of the next slot tells again |
+| A run with `result` `FAILED` and `membership-service did not answer a notice` | A request got no answer, and the run ended there | Read whether membership-service is up. The run of the next slot starts from the first member |
+| The warning `membership-service knows no member or no notice of a confirmed bank account` | membership-service answered 404: it runs 0.22.0, or the member is not stored | Nothing while 0.22.0 runs. Afterwards read the member |
+| `slots_passed_over` above 0 | That many slots of 10 minutes had no run: a pause, a run that took longer than its slot, or no instance of banking-service | Nothing is run again for a slot: one run tells of the whole day |
+
 ## What this does not do
 
 - It does not end a pass at once. A step that already asked the ledger ends first.
-- It does not pause the sweeps, the payouts or any worker but the three checks and the deletion of money-query-service.
+- It does not pause the sweeps, the payouts or any worker but the three checks, the deletion of money-query-service and the notices of banking-service.
 - It does not make up the hours of a pause: the first pass after it reads from where the last one stopped.
 - The service does not check the role. A request that reaches it past the gateway with a staff name is taken, so the network policy and the gateway are the control.

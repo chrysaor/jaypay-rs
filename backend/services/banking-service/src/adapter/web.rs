@@ -418,11 +418,6 @@ async fn register<B: Bank + 'static>(
             format!("No membership has the id {member}."),
         )
         .answer(StatusCode::NOT_FOUND),
-        Err(RegisterFailed::MemberNotValid) => Rejection::new(
-            "MEMBERSHIP_NOT_VALID",
-            "The member is not valid, so nothing was registered.",
-        )
-        .answer(StatusCode::CONFLICT),
         Err(RegisterFailed::AccountRefused(refusal)) => {
             account_refused(refusal).answer(StatusCode::BAD_REQUEST)
         }
@@ -433,6 +428,11 @@ async fn register<B: Bank + 'static>(
         )
         .answer(StatusCode::SERVICE_UNAVAILABLE),
         Err(RegisterFailed::StoreFailed) => store_failed(path),
+        Err(RegisterFailed::MemberNotValidYet) => Rejection::new(
+            "MEMBER_NOT_VALID_YET",
+            "The bank account is registered, and the member is not valid yet. Send the same request again.",
+        )
+        .answer(StatusCode::SERVICE_UNAVAILABLE),
     }
 }
 

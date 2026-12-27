@@ -87,7 +87,7 @@ describe('send money', () => {
     expect(await form.findByText('Kim Minji', { selector: '.recipient strong' })).toBeInTheDocument()
   })
 
-  test('an id that names no member says so and sends nothing', async () => {
+  test('an id of no member who can receive says that a member receives once it linked a bank account, and sends nothing', async () => {
     const requests = fakeRoutes(sendRoutes)
     const user = renderApp('/send', { signedIn: true })
 
@@ -95,7 +95,11 @@ describe('send money', () => {
     await user.type(form.getByLabelText('Recipient membership ID'), '9')
     await user.type(form.getByLabelText('Amount'), '5000')
 
-    expect(await form.findByText('No JayPay member has the ID 9.')).toBeInTheDocument()
+    expect(
+      await form.findByText(
+        'No JayPay member with the ID 9 can receive money. A member receives money once it has linked a bank account.',
+      ),
+    ).toBeInTheDocument()
     expect(form.getByRole('button', { name: 'Send money' })).toBeDisabled()
     expect(remittanceRequests(requests)).toEqual([])
   })
@@ -201,6 +205,24 @@ describe('send money', () => {
     expect(await form.findByRole('status')).toHaveTextContent(
       '₩5,000 left your wallet, and the bank has not confirmed the transfer yet. It will not be sent twice.',
     )
+  })
+
+  test('a member who linked no bank account is told to link one when the server refuses the sender', async () => {
+    fakeRoutes({
+      ...sendRoutes,
+      [remitRoute]: {
+        status: 400,
+        body: {
+          error: 'INVALID_SENDER',
+          message: 'The sending member does not exist or is not valid. A member is valid once it has registered a bank account.',
+        },
+      },
+    })
+    const user = renderApp('/send', { signedIn: true })
+
+    const form = await sendToMember(user)
+
+    expect(await form.findByRole('alert')).toHaveTextContent('Link a bank account first. You can send money once it is linked.')
   })
 
   test('a remittance the server refuses shows its message', async () => {

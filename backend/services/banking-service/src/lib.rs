@@ -36,6 +36,8 @@ pub mod failpoints {
 
     pub const OF_AN_INQUIRY: &[&str] =
         &[INQUIRY_BEFORE_BANK, INQUIRY_AFTER_BANK, INQUIRY_AFTER_NOTE];
+
+    pub const REGISTER_AFTER_STORE: &str = "register-after-store";
 }
 
 use std::{env, error::Error, sync::Arc, time::Duration};
@@ -46,6 +48,7 @@ use jaypay_common::{
     business_zone, config,
     database::Database,
     http_client::{HttpClient, REQUEST_TIMEOUT, Url},
+    jobs::{self, Every},
     metrics::Metrics,
     server::App,
     workers::{RESTART_AFTER, Workers},
@@ -57,6 +60,7 @@ use tracing::warn;
 
 use crate::{
     adapter::{
+        account_notices::{AccountNotices, Pace},
         bank::PretendBank,
         membership::MembershipService,
         movement_delivery::Delivery,
@@ -95,6 +99,20 @@ pub const DISAGREEMENTS_OPEN_HELP: &str =
 pub const DAYS_NOT_RECONCILED: &str = "jaypay_bank_statement_days_not_reconciled";
 pub const DAYS_NOT_RECONCILED_HELP: &str =
     "Closed days whose statement of the bank has not been reconciled with the bank transfers";
+pub const TELL_EVERY: Duration = Duration::from_secs(10 * 60);
+pub const TELL_OF_THE_LAST: Duration = Duration::from_secs(24 * 60 * 60);
+pub const TELL_AT_ONCE: u32 = 100;
+pub const TELL_LEASE: Duration = Duration::from_secs(300);
+pub const LOOK_TO_TELL_EVERY: Duration = Duration::from_secs(60);
+pub const ACCOUNT_NOTICES: Pace = Pace {
+    of_the_last: TELL_OF_THE_LAST,
+    every: Every {
+        period: TELL_EVERY,
+        offset: Duration::ZERO,
+    },
+    at_once: TELL_AT_ONCE,
+    lease: TELL_LEASE,
+};
 const LONGEST_SECONDS: u64 = 3600;
 
 pub type Reconciliation = web::Reconciliation<PretendBank>;
@@ -255,6 +273,14 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
         STATEMENT_DUE_CHECK_EVERY,
         RESTART_AFTER,
     );
+    let notices = account_notices(
+        &database,
+        membership.clone(),
+        metrics.clone(),
+        REQUEST_TIMEOUT,
+        ACCOUNT_NOTICES,
+    )?;
+    tell_of_confirmed_accounts_in_background(&database, notices.clone(), &metrics);
     let banking = banking_with_remittance(
         database.clone(),
         membership,
@@ -288,10 +314,50 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
         });
     }
     Ok(App::with_database(
-        banking_routes(Arc::new(banking), dispatch).merge(web::statement_routes(statements)),
+        banking_routes(Arc::new(banking), dispatch)
+            .merge(web::statement_routes(statements))
+            .merge(job_routes(&database, notices)),
         metrics,
         database,
     ))
+}
+
+fn instance() -> String {
+    env::var("HOSTNAME")
+        .ok()
+        .map(|name| name.trim().chars().take(200).collect::<String>())
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| format!("{NAME}-{}", std::process::id()))
+}
+
+pub fn account_notices(
+    database: &Database,
+    membership: Url,
+    metrics: Metrics,
+    request_timeout: Duration,
+    pace: Pace,
+) -> Result<AccountNotices<MembershipService>, Box<dyn Error>> {
+    Ok(AccountNotices::new(
+        database.pool().clone(),
+        MembershipService::new(HttpClient::new(NAME, metrics, request_timeout)?, membership),
+        instance(),
+        pace,
+    ))
+}
+
+pub fn tell_of_confirmed_accounts_in_background(
+    database: &Database,
+    notices: AccountNotices<MembershipService>,
+    metrics: &Metrics,
+) {
+    let pool = database.pool().clone();
+    Workers::new(metrics).start(adapter::account_notices::JOB, RESTART_AFTER, move || {
+        jobs::look_every(pool.clone(), notices.clone(), LOOK_TO_TELL_EVERY)
+    });
+}
+
+pub fn job_routes(database: &Database, notices: AccountNotices<MembershipService>) -> Router {
+    jobs::routes("/banking", database.pool().clone(), notices)
 }
 
 pub fn banking<B: Bank>(

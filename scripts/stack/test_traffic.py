@@ -174,6 +174,13 @@ class ExplainTest(unittest.TestCase):
         self.assertEqual([item["id"] for item in unexplained], ["72", "41", "m9"])
         self.assertEqual([item["fault"] for item in explained], ["top_up_bank_no_answer", "top_up_bank_no_answer", "send_to_bank_no_answer", "pay_switched_off_merchant"])
 
+    def test_a_payment_to_a_merchant_without_an_account_is_refused_at_the_request_and_explains_no_leftover(self):
+        ops = [op("payment", "p1", "2", 100, merchant="5", fault="pay_merchant_without_account", answer="INVALID_MERCHANT")]
+        leftovers = [{"kind": "unpaid_payment", "id": "71", "request_id": "p1", "state": "NO_BANK_ACCOUNT"}]
+        explained, unexplained = explain(leftovers, ops)
+        self.assertEqual((explained, [item["id"] for item in unexplained]), ([], ["71"]))
+        self.assertEqual(expected_balances(ops, {}), ({"2": 0, "5": 0}, {}))
+
     def test_a_fault_explains_only_the_leftovers_it_can_leave(self):
         ops = [op("top_up", "t1", "1", 100, fault="top_up_bank_refuses")]
         _, unexplained = explain([{"kind": "top_up", "id": "t1", "request_id": "t1", "state": "PENDING"}], ops)
@@ -410,8 +417,16 @@ class JoinTest(unittest.TestCase):
         with self.assertRaisesRegex(ConfigError, "admission.*BUSINESS_NUMBER_TAKEN"):
             self.joined("merchant", {"/payment/merchants/41/admission": (409, {"error": "BUSINESS_NUMBER_TAKEN"})})
 
-    def test_no_scenario_pays_a_merchant_that_registered_no_account(self):
-        self.assertFalse([name for name in list(SCENARIOS) + list(EXPLAINS) if "without_account" in name])
+    def test_a_merchant_without_an_account_becomes_corporate_and_asks_for_no_admission(self):
+        _, calls = self.joined("merchant_without_account")
+
+        self.assertEqual([(method, path) for method, path, _ in calls], [
+            ("POST", "/membership/memberships"),
+            ("GET", "/membership/memberships/41"),
+            ("PUT", "/membership/memberships/41"),
+        ])
+        self.assertEqual(EXPLAINS["pay_merchant_without_account"], {})
+        self.assertIn("pay_merchant_without_account", SCENARIOS)
 
 
 class PagesTest(unittest.TestCase):

@@ -3218,12 +3218,12 @@ fn payment_refused(refused: PaymentRefused, path: &str) -> Response {
         PaymentRefused::Refused(Refusal::InvalidPayer) => (
             StatusCode::BAD_REQUEST,
             "INVALID_PAYER",
-            "The paying member does not exist or is not valid.",
+            "The paying member does not exist or is not valid. A member is valid once it has registered a bank account.",
         ),
         PaymentRefused::Refused(Refusal::InvalidMerchant) => (
             StatusCode::BAD_REQUEST,
             "INVALID_MERCHANT",
-            "The merchant is not a valid corporate member that was admitted as a merchant.",
+            "The merchant is not a valid corporate member that was admitted as a merchant. A member is valid once it has registered a bank account.",
         ),
         PaymentRefused::Refused(Refusal::MerchantSuspended) => (
             StatusCode::BAD_REQUEST,

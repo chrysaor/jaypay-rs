@@ -759,12 +759,12 @@ fn answer(refused: RemittanceRefused, path: &str) -> Response {
         RemittanceRefused::Refused(Refusal::InvalidSender) => (
             StatusCode::BAD_REQUEST,
             "INVALID_SENDER",
-            "The sending member does not exist or is not valid.",
+            "The sending member does not exist or is not valid. A member is valid once it has registered a bank account.",
         ),
         RemittanceRefused::Refused(Refusal::InvalidReceiver) => (
             StatusCode::BAD_REQUEST,
             "INVALID_RECEIVER",
-            "The receiving member does not exist or is not valid.",
+            "The receiving member does not exist or is not valid. A member is valid once it has registered a bank account.",
         ),
         RemittanceRefused::Refused(Refusal::InvalidBankAccount) => (
             StatusCode::BAD_REQUEST,

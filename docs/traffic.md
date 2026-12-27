@@ -4,7 +4,7 @@ Keeps three members of its own topping up, sending money and paying, so that a s
 
 ## What it does
 
-At the start it signs up the members `traffic-first@example.com`, `traffic-second@example.com` and `traffic-shop@example.com` with the address `Traffic`, links a bank account to all three, signs in as the staff operator to make the shop corporate, because a member cannot do that itself, and has the shop apply as a merchant with [`PUT /merchants/{merchantId}/admission`](api-contract.md#put-merchantsmerchantidadmission). Its business number is its member number in nine digits and the check digit, of a tax office 000 that does not exist. A member that exists is kept.
+At the start it signs up the members `traffic-first@example.com`, `traffic-second@example.com` and `traffic-shop@example.com` with the address `Traffic`, links a bank account to each of the three right after its sign-up, because a member takes part in money only once it has registered one, signs in as the staff operator to make the shop corporate, because a member cannot do that itself, and has the shop apply as a merchant with [`PUT /merchants/{merchantId}/admission`](api-contract.md#put-merchantsmerchantidadmission). Its business number is its member number in nine digits and the check digit, of a tax office 000 that does not exist. A member that exists is kept.
 
 Then it makes one request every `TRAFFIC_INTERVAL_SECONDS`, 10 in every environment, in a round of six: the first customer sends 3,000 to the second, the second pays 4,500 at the shop, the second sends 3,000 back, the first pays, the first sends one more than its wallet holds, which remittance-service refuses, and the first pays again. A customer whose wallet holds less than the step needs tops up 50,000 through the saga first, and the step waits for the next turn. At 10 seconds that is about 8,600 requests a day.
 
@@ -28,7 +28,7 @@ traffic-generator keeps a stack busy, but it reaches only the happy paths and on
 | Top-up through the saga | success | success, the bank refuses, the bank does not answer |
 | Remittance to a member | success, more than the wallet holds | the same |
 | Remittance to a bank account | none | success, more than the wallet holds, refused with `OTHER` or a given code, no answer, no answer and no cancel, refused but moved, paid late after a refund |
-| Payment | success | success, more than the wallet holds, a merchant whose account the bank refuses with `OTHER` or a given code, does not answer, refuses but pays, or pays late after a close, a switched-off merchant |
+| Payment | success | success, more than the wallet holds, a merchant whose account the bank refuses with `OTHER` or a given code, does not answer, refuses but pays, or pays late after a close, a merchant that registered no account and is refused at the request with `INVALID_MERCHANT`, a switched-off merchant |
 | Settlement and payouts | only what payment-service does by itself | the same, and payouts in each state the fake bank reaches |
 | Reads of a merchant | none | the merchant, its payments, summary, payouts, reconciliation and changes |
 | Lists of the admin console | none | reviews, unpaid payments, payouts, merchant reconciliation, payout stop |

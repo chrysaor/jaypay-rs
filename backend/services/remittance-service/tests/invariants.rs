@@ -1703,3 +1703,57 @@ async fn sweeps_and_repeats_of_an_unconfirmed_transfer_at_once_land_it_once() {
         assert_eq!(asked.len(), 1);
     }
 }
+
+#[tokio::test]
+async fn a_member_who_registered_no_bank_account_neither_sends_nor_receives_until_one_is_registered()
+ {
+    let remittance = Remittance::start().await;
+    let member = remittance.jaypay.member_with_balance(5000);
+    let new = remittance.jaypay.member_with_balance(0);
+    remittance
+        .jaypay
+        .with(|ledger| ledger.invalid.insert(new.clone()));
+    let calls = remittance.jaypay.money_calls().len();
+    let asked = [
+        (
+            to_member(&request_id(), &member, &new, "1000"),
+            "INVALID_RECEIVER",
+            "The receiving member does not exist or is not valid. A member is valid once it has registered a bank account.",
+        ),
+        (
+            to_member(&request_id(), &new, &member, "1000"),
+            "INVALID_SENDER",
+            "The sending member does not exist or is not valid. A member is valid once it has registered a bank account.",
+        ),
+        (
+            to_bank(&request_id(), &new, "Jay Bank", "4002-1", "1000"),
+            "INVALID_SENDER",
+            "The sending member does not exist or is not valid. A member is valid once it has registered a bank account.",
+        ),
+    ];
+
+    for (body, code, message) in &asked {
+        let (status, refused) = remittance.post(body).await;
+
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(error(&refused), *code, "{body}");
+        assert_eq!(refused["message"], *message, "{body}");
+    }
+    let stored: i64 = sqlx::query_scalar("SELECT count(*) FROM remittance")
+        .fetch_one(remittance.database.pool())
+        .await
+        .unwrap();
+    assert_eq!(stored, 0);
+    assert_eq!(remittance.jaypay.money_calls().len(), calls);
+    assert_eq!(remittance.jaypay.balance(&member), 5000);
+    assert_eq!(remittance.jaypay.balance(&new), 0);
+
+    remittance.jaypay.with(|ledger| ledger.invalid.remove(&new));
+    let received = remittance.remit(&asked[0].0).await;
+    let sent = remittance.remit(&asked[1].0).await;
+
+    assert_eq!(status(&received), "COMPLETED");
+    assert_eq!(status(&sent), "COMPLETED");
+    assert_eq!(remittance.jaypay.balance(&member), 5000);
+    assert_eq!(remittance.jaypay.balance(&new), 0);
+}
