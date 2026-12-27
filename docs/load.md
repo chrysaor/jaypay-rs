@@ -426,7 +426,7 @@ The limit was 5 seconds at the size to promise, half of the 10 seconds after whi
 
 Each look before the one that judged took 0.5 to 0.7 seconds and judged no day, one such look for every 500,000 entries added. Why was not looked for. The first run of this test asked for one look and so measured nothing at a million items and more, and its fill was ended by the lock timeout of the owner at two million. The test now looks up to eight times and fills without that timeout.
 
-Since [#961](https://github.com/chrysaor/jaypay-rs/issues/961) the judgement reads the open items, the matches and the pairs in parts of 5,000 inside its one transaction, decision [0269](decisions/0269-the-days-read-are-judged-from-parts-of-5000-inside-one-transaction.md). Both forms were measured once at each size on 2026-12-27, one run after another on the same machine, which other work shared. The one statement gave the numbers of the table above again.
+Since [#961](https://github.com/chrysaor/jaypay-rs/issues/961) the judgement reads the open items, the matches and the pairs in parts of 5,000 inside its one transaction, decision [0270](decisions/0270-the-days-read-are-judged-from-parts-of-5000-inside-one-transaction.md). Both forms were measured once at each size on 2026-12-27, one run after another on the same machine, which other work shared. The one statement gave the numbers of the table above again.
 
 | Items added | One statement: the look that judged, seconds | Its longest statement, seconds | In parts: the look that judged, seconds | Its longest statement, seconds | Days judged again, in parts |
 | ---: | ---: | ---: | ---: | ---: | ---: |
