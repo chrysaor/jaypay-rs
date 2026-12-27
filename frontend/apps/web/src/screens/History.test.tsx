@@ -169,7 +169,7 @@ describe('history', () => {
     })
     renderApp('/history', { signedIn: true })
 
-    const noReason = 'Your bank gave no reason. Try again later, or link another account on the Bank account page.'
+    const noReason = 'We have no reason from your bank. Try again later, or link another account on the Bank account page.'
     await expectEntries(
       ['Failed', 'Your bank says someone else holds this account. Link an account in your own name on the Bank account page.'],
       ['Failed', 'This is over the limit of your bank account. Add a smaller amount, or try again later.'],

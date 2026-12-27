@@ -82,7 +82,7 @@ describe('wallet', () => {
     routes[topUpsRoute] = { body: topUpPage(listed(requests.find((r) => r.url.endsWith('/increase-eda')), 'FAILED')) }
 
     expect(await charge.findByRole('alert', {}, slow)).toHaveTextContent(
-      'Your bank did not send ₩10,000, so nothing was added. Your bank gave no reason.',
+      'Your bank did not send ₩10,000, so nothing was added. We have no reason from your bank.',
     )
     expect(charge.queryByRole('status')).not.toBeInTheDocument()
   })
@@ -92,7 +92,7 @@ describe('wallet', () => {
     ['LIMIT_EXCEEDED', 'This is over the limit of your bank account. Add a smaller amount, or try again later.'],
     ['BANK_ERROR', 'Your bank had a problem. Try again later.'],
     ['A_CODE_OF_A_LATER_RELEASE', 'Your bank gave a reason we cannot name. Try again later, or link another account on the Bank account page.'],
-    [null, 'Your bank gave no reason. Try again later, or link another account on the Bank account page.'],
+    [null, 'We have no reason from your bank. Try again later, or link another account on the Bank account page.'],
   ])('a top-up the bank refuses with %s says what the member can do', async (refusalCode, advice) => {
     const routes: Record<string, { body: unknown }> = {
       ...signedInRoutes,

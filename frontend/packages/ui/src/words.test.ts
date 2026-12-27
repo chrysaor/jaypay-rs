@@ -75,7 +75,7 @@ describe('the words of the codes the API answers', () => {
   test('a member reads what to do about a refused top-up, also for a code a later version adds and for none', () => {
     expect(topUpRefusalAdviceOf('BANK_ERROR')).toBe('Your bank had a problem. Try again later.')
     expect(topUpRefusalAdviceOf('SOMETHING_NEW')).toBe(topUpRefusalAdvice.OTHER)
-    for (const none of [null, undefined]) expect(topUpRefusalAdviceOf(none)).toMatch(/^Your bank gave no reason\. /)
+    for (const none of [null, undefined]) expect(topUpRefusalAdviceOf(none)).toMatch(/^We have no reason from your bank\. /)
     for (const words of Object.values(topUpRefusalAdvice)) expect(words).not.toMatch(/[A-Z]_[A-Z]|saga|void/)
   })
 

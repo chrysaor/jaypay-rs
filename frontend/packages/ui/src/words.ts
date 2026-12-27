@@ -47,7 +47,7 @@ export const topUpRefusalAdvice = {
   OTHER: 'Your bank gave a reason we cannot name. Try again later, or link another account on the Bank account page.',
 } as const satisfies Words
 
-const topUpRefusedWithoutACode = 'Your bank gave no reason. Try again later, or link another account on the Bank account page.'
+const topUpRefusedWithoutACode = 'We have no reason from your bank. Try again later, or link another account on the Bank account page.'
 
 export function topUpRefusalAdviceOf(code: string | null | undefined) {
   if (code === null || code === undefined) return topUpRefusedWithoutACode
