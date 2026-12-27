@@ -2263,6 +2263,10 @@ spec:
           path:
             type: RegularExpression
             value: /api/payment/merchants/[0-9]+
+        - method: PUT
+          path:
+            type: RegularExpression
+            value: /api/payment/merchants/[0-9]+/admission
         - method: GET
           path:
             type: RegularExpression
