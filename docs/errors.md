@@ -32,6 +32,7 @@ Send a request that moves money again under the same request id. A repeat then m
 | `BANK_ACCOUNT_HOLDER_MISMATCH` | 400 | banking-service | The bank says that someone else holds this account, so nothing was registered. | Register an account the member holds. The same request gets the same answer. |
 | `BANK_ACCOUNT_NOT_CONFIRMED` | 503 | banking-service, remittance-service | The bank account could not be checked, so nothing changed. Send the same request again. | Send the same request again, after the seconds of `Retry-After` when the answer has the header. |
 | `BANK_ACCOUNT_NOT_FOUND` | 404 | banking-service | No bank account is registered for the member …. | Check the id. |
+| `BANK_ACCOUNT_NOT_REGISTERED` | 409 | wallet-service | Register a bank account first. A top-up takes the money from it, and nothing changed. | Register a bank account, then send the same request again. |
 | `BANK_ACCOUNT_SUSPENDED` | 400 | banking-service | The bank has suspended this account, so nothing was registered. | Register another account, or this one once the bank has lifted the suspension. |
 | `BANK_ACCOUNT_UNKNOWN_TO_THE_BANK` | 400 | banking-service | The bank knows no account with this bank name and account number, so nothing was registered. | Change the request. The same request gets the same answer. |
 | `BANK_ANSWERED` | 409 | payment-service | The bank answered the inquiry made before the close, so the payout follows the bank and nothing was closed. | Read the record again before another attempt. Nothing changed. |

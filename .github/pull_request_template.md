@@ -30,6 +30,8 @@ Tick each view of `docs/architecture/` that this PR changes. A ticked view is ch
 - [ ] Quality
 - [ ] Risks
 
+For a large change, link the latest reviewed issue diagram. Explain any difference from the implementation and show how the tests cover the affected paths.
+
 ## Verification
 
 - [ ] `make verify` passes

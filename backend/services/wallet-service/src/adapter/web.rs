@@ -25,12 +25,12 @@ use sqlx::PgPool;
 use tracing::{error, info, warn};
 
 use super::{
-    banking::BankingService,
+    banking::{BankingService, RegisteredAccount},
     flow::Flow,
     history::{self, Known, Listed},
     money::{MoneyService, Used},
     staff_routes::{self, Staff},
-    top_up::{Begun, Failure, StartError, TopUp, TopUpOrder},
+    top_up::{Begun, StartError, TopUp, TopUpOrder},
 };
 
 pub const AMOUNT_MAX: u64 = 10_000_000;
@@ -270,9 +270,7 @@ async fn started(
     sent: &[u8],
 ) -> Result<TopUpAnswer, Refused> {
     let order = order_of(body::read(headers, sent).map_err(Refused::Body)?)?;
-    let known = history::find(&top_ups.pool, &order.request_id)
-        .await
-        .map_err(not_read)?;
+    let known = known(top_ups, &order.request_id).await?;
     if known.is_none() && !free_to_start(top_ups, &order.request_id).await? {
         info!(
             request_id = order.request_id,
@@ -453,10 +451,7 @@ async fn started_from_the_registered_account(
 ) -> Result<ChangeAnswer, Refused> {
     let asked = asked(headers, body::read(headers, sent)?)?;
     for _ in 0..LOOKS_AT_MOST {
-        if let Some(known) = history::find(&top_ups.pool, &asked.request_id)
-            .await
-            .map_err(not_read)?
-        {
+        if let Some(known) = known(top_ups, &asked.request_id).await? {
             return repeated(&asked, known);
         }
         if !free_to_start(top_ups, &asked.request_id).await? {
@@ -466,7 +461,13 @@ async fn started_from_the_registered_account(
             );
             return Err(used_for_a_different_change());
         }
-        if begun(top_ups, &asked).await? {
+        let Some(account) = registered_account(top_ups, &asked.member).await? else {
+            return match known(top_ups, &asked.request_id).await? {
+                Some(known) => repeated(&asked, known),
+                None => Err(without_an_account(&asked)),
+            };
+        };
+        if begun(top_ups, &asked, &account).await? {
             return Ok(ChangeAnswer::of(
                 asked.request_id,
                 asked.amount,
@@ -479,6 +480,12 @@ async fn started_from_the_registered_account(
         "A top-up was neither started nor found under its requestId"
     );
     Err(Refused::Unavailable)
+}
+
+async fn known(top_ups: &TopUps, request_id: &str) -> Result<Option<Known>, Refused> {
+    history::find(&top_ups.pool, request_id)
+        .await
+        .map_err(not_read)
 }
 
 async fn free_to_start(top_ups: &TopUps, request_id: &str) -> Result<bool, Refused> {
@@ -518,30 +525,49 @@ fn repeated(asked: &Asked, known: Known) -> Result<ChangeAnswer, Refused> {
     }
 }
 
-async fn begun(top_ups: &TopUps, asked: &Asked) -> Result<bool, Refused> {
-    let account = top_ups
+async fn registered_account(
+    top_ups: &TopUps,
+    member: &str,
+) -> Result<Option<RegisteredAccount>, Refused> {
+    top_ups
         .banking
-        .registered_account(&asked.member)
+        .registered_account(member)
         .await
         .map_err(|failure| {
-            warn!(membership_id = asked.member, %failure, "The registered bank account of a member was not confirmed, so the top-up was not started");
+            warn!(membership_id = member, %failure, "The registered bank account of a member was not confirmed, so the top-up was not started");
             not_confirmed(
                 "REGISTERED_ACCOUNT_NOT_CONFIRMED",
                 "The registered bank account could not be checked, so nothing changed. Send the same request again.",
             )
-        })?;
-    let order = match &account {
-        Some(account) => TopUpOrder::new(
-            &asked.request_id,
-            &asked.member,
-            asked.amount,
-            &account.bank_name,
-            &account.bank_account_number,
-        ),
-        None => {
-            TopUpOrder::without_a_registered_account(&asked.request_id, &asked.member, asked.amount)
-        }
-    };
+        })
+}
+
+fn without_an_account(asked: &Asked) -> Refused {
+    info!(
+        request_id = asked.request_id,
+        membership_id = asked.member,
+        "A top-up was refused, because the member has no registered bank account"
+    );
+    Refused::Conflict(Refusal {
+        error: "BANK_ACCOUNT_NOT_REGISTERED",
+        message:
+            "Register a bank account first. A top-up takes the money from it, and nothing changed."
+                .to_owned(),
+    })
+}
+
+async fn begun(
+    top_ups: &TopUps,
+    asked: &Asked,
+    account: &RegisteredAccount,
+) -> Result<bool, Refused> {
+    let order = TopUpOrder::new(
+        &asked.request_id,
+        &asked.member,
+        asked.amount,
+        &account.bank_name,
+        &account.bank_account_number,
+    );
     let unavailable = |failure: sqlx::Error| {
         database::noted(&failure);
         error!(error = %failure, "A top-up could not be recorded");
@@ -551,21 +577,12 @@ async fn begun(top_ups: &TopUps, asked: &Asked) -> Result<bool, Refused> {
     match top_ups.saga.start(&mut transaction, order.clone()).await {
         Ok(Begun::Started) => {
             transaction.commit().await.map_err(unavailable)?;
-            if account.is_some() {
-                info!(
-                    request_id = order.request_id,
-                    membership_id = order.member,
-                    "A top-up started"
-                );
-                top_ups.flow.requested(&order);
-            } else {
-                info!(
-                    request_id = order.request_id,
-                    membership_id = order.member,
-                    "The member has no registered bank account, so the top-up fails"
-                );
-                top_ups.flow.request_failed(&order, Failure::NoBankAccount);
-            }
+            info!(
+                request_id = order.request_id,
+                membership_id = order.member,
+                "A top-up started"
+            );
+            top_ups.flow.requested(&order);
             if let Some(steps) = &top_ups.steps {
                 steps.wake();
             }
