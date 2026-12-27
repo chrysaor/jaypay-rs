@@ -426,6 +426,16 @@ The limit was 5 seconds at the size to promise, half of the 10 seconds after whi
 
 Each look before the one that judged took 0.5 to 0.7 seconds and judged no day, one such look for every 500,000 entries added. Why was not looked for. The first run of this test asked for one look and so measured nothing at a million items and more, and its fill was ended by the lock timeout of the owner at two million. The test now looks up to eight times and fills without that timeout.
 
+Since [#961](https://github.com/chrysaor/jaypay-rs/issues/961) the judgement reads the open items, the matches and the pairs in parts of 5,000 inside its one transaction, decision [0270](decisions/0270-the-days-read-are-judged-from-parts-of-5000-inside-one-transaction.md). Both forms were measured once at each size on 2026-12-27, one run after another on the same machine, which other work shared. The one statement gave the numbers of the table above again.
+
+| Items added | One statement: the look that judged, seconds | Its longest statement, seconds | In parts: the look that judged, seconds | Its longest statement, seconds | Days judged again, in parts |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1,000,000 | 4.972 | 4.830 | 5.759 | 0.208 | 37 |
+| 2,000,000 | 9.811 | 9.581 | 12.859 | 0.136 | 37 |
+| 4,000,000 | None in eight looks | 10.130, ended by the limit | 30.521 | 0.115 | 37 |
+
+In parts no statement came near the limit of 5 seconds, and its time did not grow with the items. The look as a whole is slower than the one statement was where that one ended, by 0.8 seconds at a million items and by 3.0 at two million, and it grows a little faster than the items: 5.8, 6.4 and 7.6 seconds for each million. A statement of the matches orders the keys of one day before it takes 5,000 of them, and a day held about 13,500, 27,000 and 54,000 matches at the three sizes. The judgement has the 180 seconds of the lease. Nothing above four million items and no day larger than 54,000 matches was measured, so the size at which that limit is reached is not known. The looks before the one that judged were as before, one for every 500,000 entries added.
+
 ### What the numbers say about limits
 
 None of these is a limit of real money. They are values of this machine and of a ledger that calls no bank, and the limits of [#735](https://github.com/chrysaor/jaypay-rs/issues/735) are not decided. As a proposal, with the rate, the share lost, the time until a person looks and the cap of one payout as the inputs someone has to choose:
@@ -451,7 +461,7 @@ The measured side of this is that 40 a second, four times the rate of the exampl
 
 ## What is open
 
-- The look that judges the days read again runs one statement over every item of those days. It took 4.8 seconds for a million items and 9.6 for two million, and at four million the limit of 10 seconds ended it in every look, so the days were not judged again, see [the look that judges the days read again](#the-look-that-judges-the-days-read-again). No issue holds this yet.
+- The look that judges the days read again takes 30.5 seconds for four million items, with the row of `cash_pass` held, and has 180. It was not measured above that size, with open lines, or with one day of more than 54,000 matches, see [the look that judges the days read again](#the-look-that-judges-the-days-read-again).
 - payment-service and remittance-service reach their limit of 64 MiB and start again, at 160 payments and at 320 remittances a second. money-service that had been idle and got 320 top-ups a second at once was killed at 64 MiB in three of about ten runs, and at 256 MiB it held 19 MiB, so what filled its memory is not known, [#449](https://github.com/chrysaor/jaypay-rs/issues/449).
 - What stops the top-ups at 600 a second was not looked for. A pool of 30 connections in place of 10 changed nothing at 400 a second, [#450](https://github.com/chrysaor/jaypay-rs/issues/450) and [#461](https://github.com/chrysaor/jaypay-rs/issues/461).
 
@@ -493,6 +503,6 @@ CASH_JUDGED_DAYS=40 CASH_JUDGED_MATCHES=500000 CASH_JUDGED_OPEN=0 cargo test -p 
 | `a_payout_whose` | Leaves the receipt of every `PAYOUT_LOST_EVERY`th payout out, counts the unresolved payouts twice with a wait between, and sets the limit of unresolved payouts to that count | The rate, the seconds, the share that is lost and the wait |
 | `a_ledger_process_ended` | Starts the ledger as a process of its own, pauses it by a trigger before or inside the commit of the record, the receipt or the lift by reconciliation, or holds its answer back after the commit, and kills it there | How often each commit is ended. The boundaries follow each other: inside the commit, before it, after it |
 | `a_large_ledger` | Reconciles a ledger made by SQL with 0, 1, 100 and 101 merchants that differ | The entries, of two lines each, and `RECONCILIATION_BUDGET_SECONDS` when the read takes longer than the 8 seconds of a read asked for |
-| `cash_pass measured` | Plays days from a seed, adds matches that close two items each and open lines by SQL, and looks until the days read are judged again, at most eight times, timing each look and its longest statement | The days, the matches and the open lines |
+| `cash_pass measured` | Plays days from a seed, adds matches that close two items each and open lines by SQL, and looks until the days read are judged again, at most eight times, timing each look and the longest statement of its judgement, with the lease of 180 seconds | The days, the matches and the open lines |
 
 A lift that was ended before its commit answers `PAYOUT_LIFT_NOT_ENDED` for a minute, so each such end takes a minute. The bank is not called by any of these: a receipt is sent to the ledger as banking-service would send it. The matches of `cash_pass measured` are rows no flow wrote, placed behind the walk of the entries, and every tenth lies across two days.

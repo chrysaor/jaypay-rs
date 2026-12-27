@@ -501,12 +501,12 @@ fn asked(name: &str, otherwise: u64) -> u64 {
     })
 }
 
-fn seeds(otherwise: u64) -> impl Iterator<Item = u64> {
+pub(super) fn seeds(otherwise: u64) -> impl Iterator<Item = u64> {
     let first = asked("CASH_DAYS_SEED", 1);
     first..first + asked("CASH_DAYS_SEEDS", otherwise)
 }
 
-fn days(otherwise: u64) -> usize {
+pub(super) fn days(otherwise: u64) -> usize {
     usize::try_from(asked("CASH_DAYS", otherwise)).unwrap()
 }
 
