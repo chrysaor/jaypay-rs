@@ -25,7 +25,7 @@ use sqlx::PgPool;
 use tracing::{error, info, warn};
 
 use super::{
-    banking::{BankingService, RegisteredAccount},
+    banking::{BankRefusal, BankingService, RegisteredAccount},
     flow::Flow,
     history::{self, Known, Listed},
     money::{MoneyService, Used},
@@ -609,6 +609,7 @@ struct TopUpDetail {
     request_id: String,
     amount: i64,
     status: &'static str,
+    refusal_code: Option<BankRefusal>,
     requested_at: String,
 }
 
@@ -618,6 +619,7 @@ impl From<Known> for TopUpDetail {
             request_id: known.request_id,
             amount: known.amount,
             status: known.status.name(),
+            refusal_code: known.refusal,
             requested_at: instant::text(known.requested_at),
         }
     }

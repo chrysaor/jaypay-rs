@@ -421,6 +421,7 @@ impl Reviews {
                 TopUpState {
                     order,
                     stage: Stage::ReviewNeeded { attempts, reason },
+                    ..
                 } => Ok(Waiting {
                     order,
                     attempts,
@@ -451,6 +452,7 @@ impl Reviews {
             Some(TopUpState {
                 order,
                 stage: Stage::ReviewNeeded { attempts, reason },
+                ..
             }) => Ok(Waiting {
                 order,
                 attempts,
@@ -462,18 +464,16 @@ impl Reviews {
 
     async fn keep(
         transaction: &mut PgTransaction<'_>,
-        order: TopUpOrder,
+        request_id: &str,
         stage: Stage,
     ) -> Result<(), Refused> {
-        let request_id = order.request_id.clone();
-        let state = serde_json::to_value(TopUpState { order, stage })?;
         sqlx::query(
-            "UPDATE outlast_saga SET state = $3, version = version + 1, updated_at = now() \
+            "UPDATE outlast_saga SET state = jsonb_set(state, '{stage}', $3), version = version + 1, updated_at = now() \
              WHERE kind = $1 AND id = $2",
         )
         .bind(TopUp::KIND)
         .bind(request_id)
-        .bind(state)
+        .bind(serde_json::to_value(stage)?)
         .execute(&mut **transaction)
         .await?;
         Ok(())
@@ -743,7 +743,7 @@ impl Reviews {
             Resolution::Charged => Stage::Recharged,
             Resolution::Refunded => Stage::RolledBack,
         };
-        Self::keep(&mut transaction, waiting.order, stage).await?;
+        Self::keep(&mut transaction, request_id, stage).await?;
         Self::audit(
             &mut transaction,
             request_id,
@@ -878,14 +878,12 @@ impl Reviews {
             return Err(Refused::Running);
         }
         let Waiting {
-            order,
-            attempts,
-            reason,
+            attempts, reason, ..
         } = still?;
         let attempts = attempts + 1;
         Self::keep(
             &mut transaction,
-            order,
+            request_id,
             Stage::ReviewNeeded { attempts, reason },
         )
         .await?;
@@ -1045,7 +1043,7 @@ impl Reviews {
         .await?;
         let mut reviews = Vec::new();
         for row in rows {
-            let TopUpState { order, stage } = serde_json::from_value(row.state)?;
+            let TopUpState { order, stage, .. } = serde_json::from_value(row.state)?;
             let actions: Vec<ActionTaken> = sqlx::query_as(
                 "SELECT action, outcome, observed, staff, reason_code, reason, reference, approval_id, acted_at \
                  FROM top_up_review_action WHERE request_id = $1 ORDER BY action_id",

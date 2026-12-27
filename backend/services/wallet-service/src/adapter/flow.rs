@@ -4,7 +4,7 @@ use time::OffsetDateTime;
 use crate::NAME;
 
 use super::{
-    banking::{ChargeAnswer, RefundAnswer},
+    banking::{AccountAnswer, ChargeAnswer, RefundAnswer},
     ledger::{LedgerAnswer, LedgerStep},
     top_up::{Answered, Failure, Posted, TopUpMessage, TopUpOrder},
 };
@@ -58,10 +58,14 @@ impl Flow {
                 FlowOutcome::Failed,
                 Some("The member does not exist or is not valid"),
             ),
-            M::AccountChecked { valid: true, .. } => {
-                ("BANK_ACCOUNT_CHECKED", FlowOutcome::Succeeded, None)
-            }
-            M::AccountChecked { valid: false, .. } => (
+            M::AccountChecked {
+                answer: AccountAnswer::Confirmed,
+                ..
+            } => ("BANK_ACCOUNT_CHECKED", FlowOutcome::Succeeded, None),
+            M::AccountChecked {
+                answer: AccountAnswer::Refused(_),
+                ..
+            } => (
                 "BANK_ACCOUNT_CHECKED",
                 FlowOutcome::Failed,
                 Some(Failure::BankAccountNotConfirmed.reason()),
@@ -116,8 +120,8 @@ fn charged(answer: ChargeAnswer) -> (FlowOutcome, Option<&'static str>) {
             FlowOutcome::InProgress,
             Some("The bank has not confirmed the charge yet"),
         ),
-        ChargeAnswer::Refused => (FlowOutcome::Failed, Some(Failure::ChargeRefused.reason())),
-        ChargeAnswer::RefusedButMoved => (FlowOutcome::InProgress, Some(REFUSED_BUT_MOVED)),
+        ChargeAnswer::Refused(_) => (FlowOutcome::Failed, Some(Failure::ChargeRefused.reason())),
+        ChargeAnswer::RefusedButMoved(_) => (FlowOutcome::InProgress, Some(REFUSED_BUT_MOVED)),
     }
 }
 
