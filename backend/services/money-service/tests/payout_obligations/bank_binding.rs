@@ -152,11 +152,11 @@ async fn competing_requests_keep_one_destination_and_take_the_net_amount_once() 
     }
     hold.commit().await.unwrap();
     assert_eq!(first.await.unwrap(), Step::Ledger(Reservation::Recorded));
-    assert_eq!(second.await.unwrap(), Step::Bank(Outcome::InquireOnly));
+    assert_eq!(second.await.unwrap(), Step::Bank(Outcome::Same));
     let replacement = register(&bank, &payout.merchant_id).await;
     assert_ne!(account, replacement);
     for (destination, id, expected) in [
-        (account, key.clone(), Step::Bank(Outcome::InquireOnly)),
+        (account, key.clone(), Step::Bank(Outcome::Same)),
         (replacement, key.clone(), Step::Bank(Outcome::Refused)),
         (account, new_member(), Step::Bank(Outcome::Refused)),
     ] {
@@ -231,7 +231,7 @@ async fn a_crash_between_commits_does_not_let_a_repeat_start_the_reservation() {
         bind(&bank, &peer, control(&money).await, &payout, account, &key)
             .await
             .unwrap(),
-        Step::Bank(Outcome::InquireOnly)
+        Step::Bank(Outcome::Same)
     );
     assert_attempt(&bank, &request).await;
     assert_eq!(recorded_usage(&money).await, (0, 0));
@@ -263,7 +263,7 @@ async fn a_lost_reservation_answer_stays_charged_across_rounds() {
         bind(&bank, &peer, seen, &first, account, &key)
             .await
             .unwrap(),
-        Step::Bank(Outcome::InquireOnly)
+        Step::Bank(Outcome::Same)
     );
     assert_attempt(&bank, &attempt(&first, account, &key)).await;
     let next = new_member();
@@ -283,7 +283,7 @@ async fn a_lost_reservation_answer_stays_charged_across_rounds() {
         bind(&bank, &peer, seen, &second, account, &next)
             .await
             .unwrap(),
-        Step::Bank(Outcome::InquireOnly)
+        Step::Bank(Outcome::Same)
     );
     assert_eq!(recorded_usage(&money).await, (1, PRICE));
     let third = posted(&money, &merchant).await;
@@ -323,7 +323,7 @@ async fn a_failed_ledger_commit_leaves_only_the_bank_attempt_even_after_recovery
         bind(&bank, &peer, seen, &payout, account, &key)
             .await
             .unwrap(),
-        Step::Bank(Outcome::InquireOnly)
+        Step::Bank(Outcome::Same)
     );
     assert_attempt(&bank, &attempt(&payout, account, &key)).await;
     assert_eq!(recorded_usage(&money).await, (0, 0));

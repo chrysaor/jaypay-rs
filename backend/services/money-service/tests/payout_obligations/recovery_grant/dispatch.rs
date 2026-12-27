@@ -81,6 +81,12 @@ impl PreparedPayout {
         attempt(&self.payout, self.account, &self.key)
     }
 
+    fn granted(&self) -> Decision {
+        Decision::Granted {
+            reservation_revision: self.fence.revision,
+        }
+    }
+
     async fn client(&self, lose_success: bool) -> (Client, Arc<AtomicUsize>) {
         self.proxy(if lose_success {
             Proxy::Lose
@@ -262,14 +268,14 @@ async fn race_for_budget(case: &PreparedPayout, other: &PayoutObligation, accoun
         },
     )
     .await;
-    assert_eq!(winner.unwrap(), Decision::GrantedNow);
+    assert_eq!(winner.unwrap(), case.granted());
     assert_eq!(late.unwrap(), Decision::Refused);
     assert_eq!(
-        peer.recover(&request, case.fence).await.unwrap(),
-        Decision::GrantedNow
+        peer.prepare(&request, case.fence).await.unwrap(),
+        case.granted()
     );
     assert_eq!(
-        first.recover(&competing, fence).await.unwrap(),
+        first.prepare(&competing, fence).await.unwrap(),
         Decision::Refused
     );
     assert_eq!(calls.load(Ordering::SeqCst), 2);
@@ -284,7 +290,7 @@ async fn race_for_budget(case: &PreparedPayout, other: &PayoutObligation, accoun
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_grant_held_past_a_stop_reaches_the_original_caller_and_is_refused_to_a_later_one() {
+async fn a_grant_held_past_a_stop_reaches_the_original_caller_and_is_refused_to_every_later_one() {
     let case = PreparedPayout::new().await;
     limits(&case.money, &case.payout).await;
     let request = case.attempt();
@@ -301,24 +307,30 @@ async fn a_grant_held_past_a_stop_reaches_the_original_caller_and_is_refused_to_
     case.check((1, PRICE / 2)).await;
     stop_every_payout(&case.money).await;
     assert_eq!(
-        peer.recover(&request, case.fence).await.unwrap(),
+        peer.prepare(&request, case.fence).await.unwrap(),
         Decision::Refused
     );
     case.check((1, PRICE / 2)).await;
-    assert!(observed.try_recv().is_err());
     meet(&gate).await;
-    assert_eq!(original.await.unwrap(), Decision::GrantedNow);
-    assert_eq!(
-        peer.prepare(&request, case.fence).await.unwrap(),
-        Decision::InquireOnly
-    );
+    assert_eq!(original.await.unwrap(), case.granted());
+    let stopped = Fence {
+        revision: control(&case.money).await.revision,
+        ..case.fence
+    };
+    for seen in [case.fence, stopped] {
+        assert_eq!(
+            peer.prepare(&request, seen).await.unwrap(),
+            Decision::Refused
+        );
+    }
+    assert!(observed.try_recv().is_err());
     assert_eq!(calls.load(Ordering::SeqCst), 1);
-    assert_eq!(retries.load(Ordering::SeqCst), 1);
+    assert_eq!(retries.load(Ordering::SeqCst), 3);
     case.check((1, PRICE / 2)).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_stop_after_posting_keeps_the_entry_and_refuses_dispatch_and_recovery() {
+async fn a_stop_after_posting_keeps_the_entry_and_refuses_every_request_to_dispatch() {
     let case = PreparedPayout::new().await;
     limits(&case.money, &case.payout).await;
     let request = case.attempt();
@@ -330,7 +342,7 @@ async fn a_stop_after_posting_keeps_the_entry_and_refuses_dispatch_and_recovery(
         Decision::Refused
     );
     assert_eq!(
-        peer.recover(&request, case.fence).await.unwrap(),
+        peer.prepare(&request, case.fence).await.unwrap(),
         Decision::Refused
     );
     assert_eq!(calls.load(Ordering::SeqCst), 1);
@@ -348,20 +360,18 @@ async fn a_stop_after_posting_keeps_the_entry_and_refuses_dispatch_and_recovery(
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn only_the_first_preparation_requests_permission_and_it_charges_the_net_amount() {
+async fn every_preparation_asks_the_ledger_and_the_net_amount_is_charged_once() {
     let case = PreparedPayout::new().await;
     limits(&case.money, &case.payout).await;
     let request = case.attempt();
     let (client, calls) = case.client(false).await;
-    assert_eq!(
-        client.prepare(&request, case.fence).await.unwrap(),
-        Decision::GrantedNow
-    );
-    assert_eq!(
-        client.prepare(&request, case.fence).await.unwrap(),
-        Decision::InquireOnly
-    );
-    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    for _ in 0..3 {
+        assert_eq!(
+            client.prepare(&request, case.fence).await.unwrap(),
+            case.granted()
+        );
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 3);
     case.check((1, PRICE / 2)).await;
 }
 
@@ -381,7 +391,7 @@ async fn a_lost_grant_reply_is_refused_a_second_permission_under_a_stop() {
     stop_every_payout(&case.money).await;
     let (replacement, retries) = case.client(false).await;
     assert_eq!(
-        replacement.recover(&request, case.fence).await.unwrap(),
+        replacement.prepare(&request, case.fence).await.unwrap(),
         Decision::Refused
     );
     assert_eq!(retries.load(Ordering::SeqCst), 1);
@@ -389,7 +399,7 @@ async fn a_lost_grant_reply_is_refused_a_second_permission_under_a_stop() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn after_refusal_two_recovery_workers_are_granted_one_reservation() {
+async fn after_a_refusal_two_instances_are_granted_one_reservation() {
     let case = PreparedPayout::new().await;
     let request = case.attempt();
     let (first, calls) = case.client(false).await;
@@ -399,29 +409,25 @@ async fn after_refusal_two_recovery_workers_are_granted_one_reservation() {
     );
     case.check((0, 0)).await;
     limits(&case.money, &case.payout).await;
-    assert_eq!(
-        first.prepare(&request, case.fence).await.unwrap(),
-        Decision::InquireOnly
-    );
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     let (peer, retries) = case.client(false).await;
     let (winner, late) = overlap(
         &case.money,
         BEFORE_RESERVATION,
         BUDGET_LOCK,
-        first.recover(&request, case.fence),
-        peer.recover(&request, case.fence),
+        first.prepare(&request, case.fence),
+        peer.prepare(&request, case.fence),
     )
     .await;
-    assert_eq!(winner.unwrap(), Decision::GrantedNow);
-    assert_eq!(late.unwrap(), Decision::GrantedNow);
+    assert_eq!(winner.unwrap(), case.granted());
+    assert_eq!(late.unwrap(), case.granted());
     assert_eq!(calls.load(Ordering::SeqCst), 2);
     assert_eq!(retries.load(Ordering::SeqCst), 1);
     case.check((1, PRICE / 2)).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_recovery_worker_cannot_refresh_the_control_revision_of_a_prepared_attempt() {
+async fn a_repeat_is_granted_under_the_control_it_carries_and_refused_under_an_older_one() {
     let case = PreparedPayout::new().await;
     let request = case.attempt();
     let (first, _) = case.client(false).await;
@@ -440,38 +446,40 @@ async fn a_recovery_worker_cannot_refresh_the_control_revision_of_a_prepared_att
         ..case.fence
     };
     assert_eq!(
-        peer.prepare(&request, changed).await.unwrap(),
-        Decision::Refused
-    );
-    assert_eq!(
-        peer.recover(&request, changed).await.unwrap(),
-        Decision::Refused
-    );
-    assert_eq!(calls.load(Ordering::SeqCst), 0);
-    assert_eq!(
-        peer.recover(&request, case.fence).await.unwrap(),
+        peer.prepare(&request, case.fence).await.unwrap(),
         Decision::Refused
     );
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     case.check((0, 0)).await;
+    for _ in 0..2 {
+        assert_eq!(
+            peer.prepare(&request, changed).await.unwrap(),
+            Decision::Granted {
+                reservation_revision: changed.revision
+            }
+        );
+    }
+    assert_eq!(
+        peer.prepare(&request, case.fence).await.unwrap(),
+        Decision::Refused
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 4);
+    assert_ne!(changed.revision, case.fence.revision);
+    case.check((1, PRICE / 2)).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_missing_or_legacy_attempt_has_no_control_evidence_for_recovery() {
+async fn an_attempt_recorded_without_a_control_is_never_asked_about() {
     let case = PreparedPayout::new().await;
     limits(&case.money, &case.payout).await;
     let request = case.attempt();
     let (worker, calls) = case.client(false).await;
     assert_eq!(
-        worker.recover(&request, case.fence).await.unwrap(),
-        Decision::Refused
-    );
-    assert_eq!(
         record(&case.bank, &request).await.unwrap(),
         Outcome::Recorded
     );
     assert_eq!(
-        worker.recover(&request, case.fence).await.unwrap(),
+        worker.prepare(&request, case.fence).await.unwrap(),
         Decision::Refused
     );
     assert_eq!(calls.load(Ordering::SeqCst), 0);
@@ -479,7 +487,7 @@ async fn a_missing_or_legacy_attempt_has_no_control_evidence_for_recovery() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn recovery_never_requests_permission_after_conflicting_observations() {
+async fn a_repeat_never_asks_the_ledger_after_conflicting_observations() {
     let case = PreparedPayout::new().await;
     let request = case.attempt();
     let (first, _) = case.client(false).await;
@@ -500,9 +508,9 @@ async fn recovery_never_requests_permission_after_conflicting_observations() {
     }
     limits(&case.money, &case.payout).await;
     let (peer, calls) = case.client(false).await;
-    assert_ne!(
-        peer.recover(&request, case.fence).await.unwrap(),
-        Decision::GrantedNow
+    assert_eq!(
+        peer.prepare(&request, case.fence).await.unwrap(),
+        Decision::InquireOnly
     );
     assert_eq!(calls.load(Ordering::SeqCst), 0);
     case.check((0, 0)).await;
@@ -650,19 +658,19 @@ async fn prepare_route_never_forwards_a_grant_even_after_a_late_reply_or_restart
     }
     case.check((1, PRICE / 2)).await;
     stop_every_payout(&case.money).await;
-    assert_eq!(prepare_status(&peer, &body).await, StatusCode::ACCEPTED);
+    assert_eq!(prepare_status(&peer, &body).await, StatusCode::CONFLICT);
     meet(&gate).await;
     assert_eq!(original.await, StatusCode::ACCEPTED);
     let mut changed = body.clone();
     changed["amount"] = PRICE.into();
     assert_eq!(prepare_status(&peer, &changed).await, StatusCode::CONFLICT);
     assert_eq!(calls.load(Ordering::SeqCst), 1);
-    assert_eq!(retries.load(Ordering::SeqCst), 0);
+    assert_eq!(retries.load(Ordering::SeqCst), 1);
     case.check((1, PRICE / 2)).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn prepare_route_rejects_bad_terms_and_keeps_a_lost_grant_inquiry_only() {
+async fn prepare_route_rejects_bad_terms_and_asks_again_after_a_lost_grant() {
     let case = PreparedPayout::new().await;
     limits(&case.money, &case.payout).await;
     let (request, body, calls) = preparation(&case, Proxy::Lose).await;
@@ -696,7 +704,7 @@ async fn prepare_route_rejects_bad_terms_and_keeps_a_lost_grant_inquiry_only() {
     case.check_bank(0).await;
     assert_eq!(prepare_status(&request, &body).await, StatusCode::ACCEPTED);
     assert_eq!(prepare_status(&request, &body).await, StatusCode::ACCEPTED);
-    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
     case.check((1, PRICE / 2)).await;
 }
 
@@ -754,19 +762,19 @@ async fn prepare_route_and_grants_stay_closed_when_disabled_or_only_declared() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn prepare_route_keeps_an_attempt_after_a_stop_without_asking_for_a_second_grant() {
+async fn prepare_route_keeps_an_attempt_under_a_stop_and_is_refused_each_time_it_asks() {
     let case = PreparedPayout::new().await;
     limits(&case.money, &case.payout).await;
     let (request, body, calls) = preparation(&case, Proxy::Deliver).await;
     stop_every_payout(&case.money).await;
     assert_eq!(prepare_status(&request, &body).await, StatusCode::CONFLICT);
-    assert_eq!(prepare_status(&request, &body).await, StatusCode::ACCEPTED);
-    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(prepare_status(&request, &body).await, StatusCode::CONFLICT);
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
     case.check((0, 0)).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn simulated_route_only_the_first_grant_can_book_the_original_destination() {
+async fn simulated_route_a_grant_held_past_a_stop_books_the_original_destination_once() {
     let case = PreparedPayout::new().await;
     limits(&case.money, &case.payout).await;
     let gate = Arc::new(Barrier::new(2));
@@ -783,7 +791,7 @@ async fn simulated_route_only_the_first_grant_can_book_the_original_destination(
     stop_every_payout(&case.money).await;
     let changed = register(&case.bank, &case.payout.merchant_id).await;
     assert_ne!(changed, case.account);
-    assert_eq!(prepare_status(&peer, &body).await, StatusCode::ACCEPTED);
+    assert_eq!(prepare_status(&peer, &body).await, StatusCode::CONFLICT);
     case.check((1, PRICE / 2)).await;
     meet(&gate).await;
     assert_eq!(original.await, StatusCode::ACCEPTED);
@@ -802,13 +810,13 @@ async fn simulated_route_only_the_first_grant_can_book_the_original_destination(
     assert_eq!(prepare_status(&inquiry, &query).await, StatusCode::ACCEPTED);
     assert_eq!(prepare_status(&peer, &body).await, StatusCode::ACCEPTED);
     assert_eq!(calls.load(Ordering::SeqCst), 1);
-    assert_eq!(retries.load(Ordering::SeqCst), 0);
+    assert_eq!(retries.load(Ordering::SeqCst), 1);
     let counts: (i64,i64,i64,i64) = sqlx::query_as(
         "SELECT (SELECT count(*) FROM pretend_bank_received_transfer), (SELECT count(*) FROM bank_transfer),
                 (SELECT count(*) FROM payout_movement_delivery), (SELECT count(*) FROM bank_evidence WHERE answer = 'LANDED')"
     ).fetch_one(case.bank.pool()).await.unwrap();
     assert_eq!((counts.0, counts.1, counts.2), (1, 0, 1));
-    assert!(counts.3 >= 2);
+    assert_eq!(counts.3, 3);
     let (peer, deliveries) = case.ledger_peer(Proxy::Deliver).await;
     let worker = banking_service::adapter::movement_delivery::Delivery::new(
         case.bank.clone(),
@@ -849,7 +857,7 @@ async fn simulated_route_only_the_first_grant_can_book_the_original_destination(
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn simulated_route_lost_grant_and_inquiry_never_send() {
+async fn simulated_route_a_lost_grant_is_sent_once_by_a_later_request_after_an_inquiry() {
     let case = PreparedPayout::new().await;
     limits(&case.money, &case.payout).await;
     let (first, _, body, calls) = payment_requests(&case, Proxy::Lose, true).await;
@@ -861,10 +869,101 @@ async fn simulated_route_lost_grant_and_inquiry_never_send() {
     );
     assert_eq!(prepare_status(&first, &body).await, StatusCode::ACCEPTED);
     assert_eq!(prepare_status(&inquiry, &query).await, StatusCode::ACCEPTED);
-    assert_eq!(prepare_status(&peer, &body).await, StatusCode::ACCEPTED);
     case.check((1, PRICE / 2)).await;
+    for _ in 0..2 {
+        assert_eq!(prepare_status(&peer, &body).await, StatusCode::ACCEPTED);
+    }
+    assert_eq!(recorded_usage(&case.money).await, (1, PRICE / 2));
+    let sent: (i64, i64, Vec<String>) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM pretend_bank_received_transfer WHERE money_moved),
+                (SELECT count(*) FROM payout_movement_delivery),
+                (SELECT array_agg(answer ORDER BY evidence_id) FROM bank_evidence)",
+    )
+    .fetch_one(case.bank.pool())
+    .await
+    .unwrap();
+    assert_eq!(
+        sent,
+        (
+            1,
+            1,
+            ["NEVER_RECEIVED", "LANDED", "LANDED"]
+                .map(String::from)
+                .to_vec()
+        )
+    );
     assert_eq!(calls.load(Ordering::SeqCst), 1);
-    assert_eq!(retries.load(Ordering::SeqCst), 0);
+    assert_eq!(retries.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_repeat_with_any_changed_term_is_refused_before_the_ledger_is_asked() {
+    let case = PreparedPayout::new().await;
+    let request = case.attempt();
+    let (client, calls) = case.client(false).await;
+    assert_eq!(
+        client.prepare(&request, case.fence).await.unwrap(),
+        Decision::Refused
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    limits(&case.money, &case.payout).await;
+    let replacement = register(&case.bank, &case.payout.merchant_id).await;
+    assert_ne!(replacement, case.account);
+    let other_key = new_member();
+    for changed in [
+        attempt(&case.payout, replacement, &case.key),
+        attempt(&case.payout, case.account, &other_key),
+        Attempt {
+            amount: PRICE,
+            ..case.attempt()
+        },
+        Attempt {
+            merchant_id: request.merchant_id + 1,
+            ..case.attempt()
+        },
+        Attempt {
+            payment_id: request.payment_id + 1,
+            ..case.attempt()
+        },
+        Attempt {
+            currency: "USD",
+            ..case.attempt()
+        },
+    ] {
+        assert_eq!(
+            client.prepare(&changed, case.fence).await.unwrap(),
+            Decision::Refused
+        );
+    }
+    for changed in [
+        Fence {
+            incarnation: uuid::Uuid::new_v4(),
+            ..case.fence
+        },
+        Fence {
+            revision: case.fence.revision + 1,
+            obligation_revision: case.fence.obligation_revision + 1,
+            ..case.fence
+        },
+    ] {
+        assert_eq!(
+            client.prepare(&request, changed).await.unwrap(),
+            Decision::Refused
+        );
+    }
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    case.check((0, 0)).await;
+    assert_eq!(
+        client.prepare(&request, case.fence).await.unwrap(),
+        case.granted()
+    );
+    let bindings: Vec<(i64, String, i64)> =
+        sqlx::query_as("SELECT account_id, attempt_key, sent FROM payout_reservation")
+            .fetch_all(case.money.database.pool())
+            .await
+            .unwrap();
+    assert_eq!(bindings, [(case.account, case.key.clone(), PRICE / 2)]);
+    case.check((1, PRICE / 2)).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -903,3 +1002,6 @@ async fn the_answer_to_every_grant_carries_the_revision_of_the_one_reservation()
     assert_eq!(reserved, [seen.revision]);
     assert_eq!(recorded_usage(&case.money).await, (1, PRICE / 2));
 }
+
+#[path = "dispatch/asked_again.rs"]
+mod asked_again;

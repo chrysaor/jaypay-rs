@@ -326,7 +326,7 @@ One pass at a time compares the payments with what the ledger keeps of their deb
 
 ## Settlement and payout
 
-In the optional [isolated rehearsal](runbooks/payout-sender-cutover.md), payment claims preparation once. A lost reply or a 202 leaves the payment open for inquiry. The ledger confirms from bank evidence alone. A verified full return reverses that confirmation once and cannot authorize another send.
+In the optional [isolated rehearsal](runbooks/payout-sender-cutover.md), payment claims preparation once. A lost reply or a 202 leaves the payment open for inquiry. Banking-service would send a repeated preparation once while the bank has no record of the key, but payment-service does not repeat one yet, see [the route](api-contract.md#post-bankingpayoutsprepare). The ledger confirms from bank evidence alone. A verified full return reverses that confirmation once and cannot authorize another send.
 
 Payment-service compares the ledger outcome with the posted net amount, merchant, registered account, original control version, attempt and currency. It stores the movement and moves `PAID` to `SETTLED` once. A full return can arrive on the first read or later. It adds the return number without changing the settlement time. Merchant reconciliation counts the original payout once and subtracts the return from confirmed funds. A stale confirmation cannot remove a return.
 

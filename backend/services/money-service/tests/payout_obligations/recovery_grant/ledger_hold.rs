@@ -2,7 +2,7 @@ use super::{
     Attempt, BEFORE_RESERVATION, BUDGET_LOCK, Bank, BankAnswer, BankLookup, Database, Grant,
     HeaderMap, Money, Outcome, PRICE, PayoutObligation, PretendBank, attempt, bound,
     confirm_movement, control, enforcing, grant, identity, limits, mock_transfer, new_member,
-    observe, overlap, posted, prepared, prove_movement, record, recorded_usage, recover_with,
+    observe, overlap, posted, prepared, prove_movement, record, recorded_usage,
 };
 use crate::support::bank_evidence::{evidence_case, open_evidence_case};
 use money_service::adapter::payout_reservation::{HoldResult, apply_evidence_hold};
@@ -63,19 +63,12 @@ async fn unresolved(money: &Money, payout: &PayoutObligation) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn hold_wins_against_cached_recovery_and_survives_restart() {
+async fn hold_wins_against_a_grant_asked_beside_it_and_survives_restart() {
     let (money, bank, payout, account, key) = setup().await;
     let request = attempt(&payout, account, &key);
     let db = &money.database;
     let seen = control(&money).await;
     let (verifier, headers) = identity().await;
-    let cached_key = recover_with(&bank, &request, async |stored: Attempt<'_>| {
-        Ok(stored.attempt_key.to_owned())
-    })
-    .await
-    .unwrap()
-    .unwrap();
-    let cached = attempt(&payout, account, &cached_key);
     let landed = BankLookup::Received {
         decision: super::BankDecision::Accepted,
         money_moved: true,
@@ -124,7 +117,7 @@ async fn hold_wins_against_cached_recovery_and_survives_restart() {
             &peer,
             seen,
             &payout,
-            &prepared(&cached),
+            &prepared(&request),
             &verifier,
             &headers,
         ),

@@ -173,7 +173,7 @@ impl Fleet {
         let request = attempt(&job.payout, job.account, &job.key);
         let asked = Instant::now();
         let answer = match self.banks[index % INSTANCES].prepare(&request, fence).await {
-            Ok(Decision::GrantedNow) => Answer::Granted,
+            Ok(Decision::Granted { .. }) => Answer::Granted,
             Ok(Decision::InquireOnly) => Answer::Inquire,
             Ok(Decision::Refused) => Answer::Refused,
             Err(_) => Answer::Failed,
