@@ -535,6 +535,8 @@ The node pulls `ghcr.io/chrysaor/jaypay-rs-<workload>:<tag>@<digest>` with `IfNo
 
 Each release candidate also publishes its charts. `make push-charts TAG=<version>`, which `release.yml` runs after the image lists, packages every chart of `deploy/charts` but `gitops` with that version and pushes it as an OCI artifact to `ghcr.io/chrysaor/jaypay-rs-charts/<chart>`, with the sign-in of Docker. `helm template <release> oci://ghcr.io/chrysaor/jaypay-rs-charts/service --version 0.14.0-rc.1a2b3c4` renders what `deploy/charts/service` of that commit renders. `chartVersion` in `charts.yaml` names that version. The ApplicationSet of this repository still reads the charts at `chartRevision`: the environment repository reads them by version once it holds its own ApplicationSets, see [#194](https://github.com/chrysaor/jaypay-rs/issues/194). A candidate from before 0.14.0 published no chart.
 
+Run [the local OCI chart rehearsal](#local-oci-chart-rehearsal) before proposing a change to those sources.
+
 `make k8s-up` connects the cluster when both variables are set, and fails when only one is:
 
 ```sh
@@ -643,6 +645,12 @@ The local images keep the tag `working-tree`, so a rebuilt image changes nothing
 5. Run `make k8s-oidc-check`. Each account must sign in through its own browser context. Only the reader sees the money service. The check asks the server about access to a sibling, production, sync, override, logs and exec. It sends no deployment request. Remove the temporary input file, stop the port forwards and dispose of the test installation afterwards.
 
 The check exercises new logins. A change to an Argo CD policy and the expiry of an existing Keycloak group claim are separate tests.
+
+### Local OCI chart rehearsal
+
+Run `make verify-oci` from the repository root with Docker available. The first check uses the pinned Helm image and the public Dev values in this repository. It renders each Dev service from its chart directory and a Helm package of the same chart, then compares the Kubernetes objects and checks projected service identities.
+
+The second check uses an isolated Argo CD v3.6.7 repo-server, a temporary OCI artifact and a temporary Git repository. It renders the same package for `payment-service` by manifest digest, first with the original values commit, then with a different replica count, then with the original commit again. A missing digest must fail. The test calls the repo-server directly. It does not exercise ApplicationSet generation, admission or cluster sync. Docker may need to fetch pinned tool images. A successful run is evidence about local rendering. The ApplicationSet continues to read `chartRevision`. See the [decision record](../docs/decisions/0273-rehearse-oci-chart-rendering-locally.md).
 
 ## Next phases
 
