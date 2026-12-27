@@ -222,7 +222,7 @@ impl Bank for BankingService {
         })
     }
 
-    async fn prepare(&self, payout: PayoutPreparation) {
+    async fn prepare(&self, payout: PayoutPreparation, control_revision: i64) {
         let request = Preparation {
             payment_id: payout.payment_id.to_string(),
             merchant_id: payout.merchant_id.to_string(),
@@ -231,7 +231,7 @@ impl Bank for BankingService {
             currency: "KRW",
             attempt_key: format!("settlement-{}", payout.payment_id),
             control_incarnation: payout.fence.incarnation.to_string(),
-            control_revision: payout.fence.revision,
+            control_revision,
             obligation_revision: payout.fence.revision,
         };
         match self
@@ -243,11 +243,11 @@ impl Bank for BankingService {
             Ok(reply) => warn!(
                 payment_id = payout.payment_id,
                 status = reply.status.as_u16(),
-                "Payout preparation was not accepted, so only inquiry remains"
+                "Payout preparation was not accepted, so the next run sends it again"
             ),
             Err(_) => warn!(
                 payment_id = payout.payment_id,
-                "Payout preparation was not answered, so only inquiry remains"
+                "Payout preparation was not answered, so the next run sends it again"
             ),
         }
     }

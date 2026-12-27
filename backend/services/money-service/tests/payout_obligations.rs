@@ -8,6 +8,8 @@ mod grant_identity;
 mod measured;
 #[path = "payout_obligations/open_reservation.rs"]
 mod open_reservation;
+#[path = "payout_obligations/payment_asks_again.rs"]
+mod payment_asks_again;
 #[path = "payout_obligations/recovery_grant.rs"]
 mod recovery_grant;
 #[path = "payout_obligations/settlement_chain.rs"]
