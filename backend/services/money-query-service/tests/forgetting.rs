@@ -841,7 +841,12 @@ async fn a_service_that_forgets_by_itself_starts_the_run_of_the_slot_as_a_worker
     let here = Metrics::default();
     forget_in_the_service(&Workers::new(&here), &stack.database);
     for _ in 0..200 {
-        if stack.kept().await == 0 {
+        if stack
+            .runs()
+            .await
+            .iter()
+            .any(|run| !run["result"].is_null())
+        {
             break;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
