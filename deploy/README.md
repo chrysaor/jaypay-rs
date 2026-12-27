@@ -652,6 +652,14 @@ The local images keep the tag `working-tree`, so a rebuilt image changes nothing
 
 The check exercises new logins. A change to an Argo CD policy and the expiry of an existing Keycloak group claim are separate tests.
 
+### Compare GitOps rules without applying them
+
+Run `make verify-gitops-parity PARITY_REPO=/path/to/environment-clone` with Docker and the Helm image pinned in `scripts/verify/verify.sh` already cached. The command uses the local clone's `origin/main` commit. It prints the commit prefix and reads file names only. It does not fetch or contact a cluster.
+
+The check renders the GitOps chart for Dev and its platform with the default 180 second poll interval. It compares the full AppProject and ApplicationSet objects with the [inactive copies](../scripts/cluster/argocd-parity/), including the ordered values files, permissions, destination, pruning and self-healing. Both sides use the same placeholder repository URL. The copies retain the automated sync settings for comparison. **Never apply them.** Investigate the first differing field before changing a copy.
+
+The counts come from the file names matched by the current layout. Each group needs `charts.yaml`, a shared values file for each chart and unique application names. Matching rules can still select outdated values. The check does not run the ApplicationSet controller, validate an image release or cover staging and production. It keeps the current Git chart source. The OCI rehearsal below tests a separate change.
+
 ### Local OCI chart rehearsal
 
 Run `make verify-oci` from the repository root with Docker available. The first check uses the pinned Helm image and the public Dev values in this repository. It renders each Dev service from its chart directory and a Helm package of the same chart, then compares the Kubernetes objects and checks projected service identities.

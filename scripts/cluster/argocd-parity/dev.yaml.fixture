@@ -1,0 +1,76 @@
+apiVersion: argoproj.io/v1alpha1
+kind: AppProject
+metadata:
+  name: dev
+  namespace: argocd
+  labels:
+    app.kubernetes.io/part-of: jaypay
+spec:
+  description: JayPay workloads and dependencies of the environment dev
+  sourceRepos:
+    - https://github.com/chrysaor/jaypay-rs.git
+    - https://environment.invalid/jaypay.git
+  destinations:
+    - server: https://kubernetes.default.svc
+      namespace: dev
+  clusterResourceWhitelist:
+    - group: admissionregistration.k8s.io
+      kind: ValidatingAdmissionPolicy
+      name: jaypay-dev-*
+    - group: admissionregistration.k8s.io
+      kind: ValidatingAdmissionPolicyBinding
+      name: jaypay-dev-*
+---
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  name: dev
+  namespace: argocd
+  labels:
+    app.kubernetes.io/part-of: jaypay
+spec:
+  goTemplate: true
+  goTemplateOptions: [missingkey=error]
+  generators:
+    - matrix:
+        generators:
+          - git:
+              repoURL: https://environment.invalid/jaypay.git
+              revision: main
+              requeueAfterSeconds: 180
+              pathParamPrefix: charts
+              files:
+                - path: dev/charts.yaml
+          - git:
+              repoURL: https://environment.invalid/jaypay.git
+              revision: main
+              requeueAfterSeconds: 180
+              files:
+                - path: dev/*/*.yaml
+  template:
+    metadata:
+      name: 'dev-{{ trimSuffix ".yaml" .path.filename }}'
+      labels:
+        app.kubernetes.io/part-of: jaypay
+        app.kubernetes.io/component: '{{ .path.basename }}'
+    spec:
+      project: dev
+      sources:
+        - repoURL: https://github.com/chrysaor/jaypay-rs.git
+          targetRevision: '{{ .chartRevision }}'
+          path: 'deploy/charts/{{ .path.basename }}'
+          helm:
+            releaseName: '{{ trimSuffix ".yaml" .path.filename }}'
+            valueFiles:
+              - '$values/{{ .path.path }}.yaml'
+              - '$values/{{ .path.path }}/{{ .path.filename }}'
+        - repoURL: https://environment.invalid/jaypay.git
+          targetRevision: main
+          ref: values
+      destination:
+        server: https://kubernetes.default.svc
+        namespace: dev
+      syncPolicy:
+        automated:
+          prune: true
+          selfHeal: true
