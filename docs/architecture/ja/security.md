@@ -36,7 +36,7 @@ flowchart LR
 
 | 能力 | 状態 | 根拠と範囲 |
 | --- | --- | --- |
-| サービスは名前を証明できない呼び出し元を拒否する | Verified | ローカルクラスターの `make k8s-smoke` が、拒否されるべきトークンを送ってみます。Compose のオーバーレイは分離された演習用に準備します |
+| サービスは名前を証明できない呼び出し元を拒否する | Verified | ローカルクラスターの `make k8s-smoke` が、拒否されるべきトークンを送ってみます。`make compose-identity-smoke` は、トークンなしでゲートウェイ名だけを送った要求を分離環境の台帳が拒否することを確認します |
 | コードが許した呼び出し元と、ネットワークが許した呼び出し元が同じ | Verified | `charts` ステップが `callers.json` と NetworkPolicy を比べます |
 | 許されていない呼び出しをネットワークが止める | Partial | ローカルクラスターは止めます。EKS は止めません。[#202](https://github.com/chrysaor/jaypay-rs/issues/202) |
 | 規則に反した pod を拒否する | Implemented | `make deploy-dev` と `make promote-prod` が環境リポジトリに拒否を書き、ローカルクラスターは警告し、`charts` ステップが両方をレンダーします。[0165](../../decisions/archive/0.20.0/0165-the-environment-repository-refuses-a-pod-that-breaks-a-pod-rule-and-this-repository-warns.md)。AWS ではまだ動いていません |

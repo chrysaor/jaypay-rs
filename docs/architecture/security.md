@@ -36,7 +36,7 @@ The [image comparison](../runbooks/runtime-image-inventory.md) counts incomplete
 
 | Capability | State | Evidence and scope |
 | --- | --- | --- |
-| A service refuses a caller that cannot prove its name | Verified | `make k8s-smoke` on the local cluster sends tokens that must be refused. The Compose overlay is prepared for an isolated rehearsal |
+| A service refuses a caller that cannot prove its name | Verified | `make k8s-smoke` on the local cluster sends tokens that must be refused. `make compose-identity-smoke` checks that the isolated ledger refuses a gateway name without a token |
 | The callers the code allows are the callers the network allows | Verified | The `charts` step compares `callers.json` with the NetworkPolicy |
 | The network refuses a call that is not allowed | Partial | The local cluster enforces it. EKS does not, [#202](https://github.com/chrysaor/jaypay-rs/issues/202) |
 | A pod that breaks a rule is refused | Implemented | `make deploy-dev` and `make promote-prod` write the refusal into the environment repository, the local cluster warns, and the `charts` step renders both, [0165](../decisions/archive/0.20.0/0165-the-environment-repository-refuses-a-pod-that-breaks-a-pod-rule-and-this-repository-warns.md). It has not run on AWS yet |

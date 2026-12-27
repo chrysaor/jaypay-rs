@@ -84,6 +84,8 @@ help:
 	@echo "make network-policy            regenerate deploy/envs/*/network-policy/calls.yaml from the calls the workloads make"
 	@echo "make dependency-images         write the image of each dependency in compose.yaml into deploy/envs/*/dependency"
 	@echo "make compose-identity-config  prepare the local service identity rehearsal without starting it"
+	@echo "make compose-identity-smoke   check the isolated jaypay-proven stack"
+	@echo "make compose-identity-traffic drive the isolated jaypay-proven stack and check its ledger"
 	@echo "make gateway-config            regenerate infra/docker/gateway/config/gateway.yaml from the gateway chart"
 	@echo "make diagrams                  redraw docs/diagrams/*.svg from the calls, compose.yaml and the code"
 	@echo "make events                    write the events table of docs/events.md again from docs/events/asyncapi.json"
@@ -330,7 +332,7 @@ network-policy:
 dependency-images:
 	python3 scripts/verify/check-deploy.py . build/charts --write-dependency-images
 
-.PHONY: compose-identity-config
+.PHONY: compose-identity-config compose-identity-smoke compose-identity-traffic
 compose-identity-config:
 	@mkdir -p build
 	@set -e; tmp=$$(mktemp build/compose-identity.XXXXXX); trap 'rm -f "$$tmp" "$$tmp.yaml"' EXIT; \
@@ -339,6 +341,11 @@ compose-identity-config:
 		docker compose --env-file infra/docker/.env.example -p jaypay-proven -f infra/docker/compose.yaml -f "$$tmp" config --quiet; \
 		mv "$$tmp" build/compose-identity.json
 
+compose-identity-smoke:
+	scripts/stack/smoke.sh --compose-identity
+
+compose-identity-traffic:
+	python3 scripts/stack/traffic.py --compose-identity $(TRAFFIC_ARGS)
 
 gateway-config:
 	scripts/verify/verify.sh render

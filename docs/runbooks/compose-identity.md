@@ -16,6 +16,40 @@ docker compose --env-file infra/docker/.env.example -p jaypay-proven -f infra/do
 
 A healthy issuer confirms local credential publication and HTTPS readiness. Verify live gateway and service calls separately before a full-stack rollout.
 
+## Check the full local project
+
+Use a disposable Docker environment with the usual local ports free. Finish the [local image build](../../CONTRIBUTING.md) for this checkout first. Use Python 3.12 or later, Docker with volume subpath support and the repository's pinned curl image. Stop any other JayPay stack before starting this one. The local log collector reads Docker container logs on its host.
+
+Run `make compose-identity-config` before the first start and after changing the chart or the service destinations. Use a fresh project for this exercise. Check for existing volumes before generating the environment file. If any data volumes already exist, recover the matching environment file before starting. Keep the file private and retain it while the volumes exist. Never copy a production environment into this project.
+
+```sh
+docker volume ls --filter label=com.docker.compose.project=jaypay-proven
+```
+
+On the first start with no existing data volumes, generate new local credentials. Skip this step on restart.
+
+```sh
+python3 scripts/stack/init-env.py build/compose-identity.env
+```
+
+Run the following commands from the repository root. The smoke test creates synthetic users and payments, restarts the project Vault and replaces its site containers. Traffic runs against the local mock bank. Use a clean shell. Exported variables take precedence over the environment file, so unset all keys named in that file, including both alert webhook URLs. Keep payout switches off.
+
+```sh
+docker compose -p jaypay-proven --env-file build/compose-identity.env -f infra/docker/compose.yaml -f build/compose-identity.json build compose-identity otel-collector
+docker compose -p jaypay-proven --env-file build/compose-identity.env -f infra/docker/compose.yaml -f build/compose-identity.json up -d --no-build --wait
+scripts/stack/wait-for-gateway.sh
+make compose-identity-smoke
+make compose-identity-traffic TRAFFIC_ARGS="--duration 60 --rate 1"
+```
+
+The tools require a local Docker socket. They check the published ports, service identity modes and rejection of a gateway name without a token before starting. Like the local Kubernetes smoke test, direct checks use the gateway identity. Each curl container reads one file for its destination from the gateway volume. The smoke test calls banking, money and wallet directly. Traffic reads the ledger reconciliation from money. Other internal probes carry no proof. Leave all URL and network overrides unset.
+
+Stop only the rehearsal project and retain its volumes. Before going back to the default stack, confirm the rehearsal no longer holds the local ports. The default stack keeps its own credentials and data.
+
+```sh
+docker compose -p jaypay-proven --env-file build/compose-identity.env -f infra/docker/compose.yaml -f build/compose-identity.json down
+```
+
 ## Replace the authority
 
 Stop the old issuer using the command above. Repeat the issuer-only rehearsal with a fresh project name, such as `jaypay-proven-next`, in each `-p` argument. The fresh project gets new identity volumes and independent trust material. Retain the old volumes and application data. Resume the old issuer with its original project and files if the replacement fails.

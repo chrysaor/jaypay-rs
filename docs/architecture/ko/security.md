@@ -36,7 +36,7 @@ flowchart LR
 
 | 능력 | 상태 | 근거와 범위 |
 | --- | --- | --- |
-| 서비스는 이름을 증명하지 못한 호출자를 거절한다 | Verified | 로컬 클러스터의 `make k8s-smoke`가 거절돼야 하는 토큰을 보내 봅니다. Compose 오버레이는 격리된 실습을 위해 준비합니다 |
+| 서비스는 이름을 증명하지 못한 호출자를 거절한다 | Verified | 로컬 클러스터의 `make k8s-smoke`가 거절돼야 하는 토큰을 보내 봅니다. `make compose-identity-smoke`는 격리된 원장이 토큰 없이 게이트웨이 이름만 보낸 요청을 거부하는지 확인합니다 |
 | 코드가 허용한 호출자와 네트워크가 허용한 호출자가 같다 | Verified | `charts` 단계가 `callers.json`과 NetworkPolicy를 비교합니다 |
 | 허용되지 않은 호출을 네트워크가 막는다 | Partial | 로컬 클러스터는 막습니다. EKS는 막지 않습니다. [#202](https://github.com/chrysaor/jaypay-rs/issues/202) |
 | 규칙을 어긴 pod를 거절한다 | Implemented | `make deploy-dev`와 `make promote-prod`가 환경 저장소에 거절을 쓰고, 로컬 클러스터는 경고하며, `charts` 단계가 둘 다 렌더합니다. [0165](../../decisions/archive/0.20.0/0165-the-environment-repository-refuses-a-pod-that-breaks-a-pod-rule-and-this-repository-warns.md). AWS에서는 아직 돌지 않았습니다 |

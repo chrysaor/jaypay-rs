@@ -6,7 +6,7 @@ What each release adds and changes, newest first. Every PR into `main` that chan
 
 ### Added
 
-- `make compose-identity-config` prepares an opt-in local Compose overlay and public audience plan for rehearsing proven service identity. See the [runbook](docs/runbooks/compose-identity.md) ([#1076](https://github.com/chrysaor/jaypay-rs/issues/1076))
+- `make compose-identity-config` prepares an opt-in local Compose overlay and public audience plan for rehearsing proven service identity. Run `make compose-identity-smoke` and `make compose-identity-traffic` to check the isolated stack. See the [runbook](docs/runbooks/compose-identity.md) ([#1076](https://github.com/chrysaor/jaypay-rs/issues/1076))
 
 - The Scheduled jobs page of the admin console shows of each job the pass that ended last, with who started it, how it ended and how long it took, and calls a job overdue when no pass started ten minutes into its slot. The routes of a job answer both as `lastRun` and `overdueSlotAt`, with `OVERDUE` in `states`. Nothing alerts on it ([#1038](https://github.com/chrysaor/jaypay-rs/issues/1038))
 - `make runtime-image-evidence` counts missing provenance and software bills of materials for synthetic Dev images by release and platform. See the [offline exercise](docs/runbooks/runtime-image-inventory.md#check-the-evidence-for-a-running-release) ([#1021](https://github.com/chrysaor/jaypay-rs/issues/1021))
