@@ -929,7 +929,7 @@ fn waiting(row: &PgRow) -> Result<(UnpaidReason, PayoutIdAndStatus), StoreFailed
     let hold = row
         .try_get::<Option<String>, _>("settlement_hold")
         .map_err(failed)?
-        .and_then(|hold| SettlementHold::parse(&hold));
+        .and_then(|hold| SettlementHold::stored(&hold));
     let held: bool = row.try_get("merchant_held").map_err(failed)?;
     let stopped: bool = row.try_get("merchant_stopped").map_err(failed)?;
     let merchant = if stopped {
@@ -2216,6 +2216,7 @@ impl Payouts for PgStore {
         &self,
         payout: PayoutPreparation,
         quote: i64,
+        account_read: i64,
     ) -> Result<bool, StoreFailed> {
         self.changed(
             sqlx::query(
@@ -2229,7 +2230,7 @@ impl Payouts for PgStore {
                    AND NOT EXISTS (SELECT 1 FROM payout_payment WHERE payment_id = p.payment_id)",
             )
             .bind(payout.payment_id)
-            .bind(payout.account_id)
+            .bind(account_read)
             .bind(payout.fence.incarnation)
             .bind(payout.fence.revision)
             .bind(quote)
@@ -2239,8 +2240,8 @@ impl Payouts for PgStore {
     }
 
     async fn claimed_preparations(&self) -> Result<Vec<ClaimedPreparation>, StoreFailed> {
-        let claimed: Vec<(i64, i64, uuid::Uuid, i64, bool, bool)> = sqlx::query_as(concat!(
-            "SELECT payment_id, p.account_id, p.control_incarnation, p.obligation_revision, \
+        let claimed: Vec<(i64, uuid::Uuid, i64, bool, bool)> = sqlx::query_as(concat!(
+            "SELECT payment_id, p.control_incarnation, p.obligation_revision, \
                     p.transaction_number IS NOT NULL, ",
             payable_where!(),
             " AND payout_posted_at IS NOT NULL \
@@ -2255,17 +2256,14 @@ impl Payouts for PgStore {
         Ok(claimed
             .into_iter()
             .map(
-                |(payment_id, account_id, incarnation, revision, settled, payable)| {
-                    ClaimedPreparation {
-                        payment_id,
-                        account_id,
-                        fence: PayoutFence {
-                            incarnation,
-                            revision,
-                        },
-                        settled,
-                        payable,
-                    }
+                |(payment_id, incarnation, revision, settled, payable)| ClaimedPreparation {
+                    payment_id,
+                    fence: PayoutFence {
+                        incarnation,
+                        revision,
+                    },
+                    settled,
+                    payable,
                 },
             )
             .collect())
@@ -2300,15 +2298,14 @@ impl Payouts for PgStore {
             return Ok(false);
         };
         let recorded = sqlx::query(
-            "UPDATE payout_preparation SET transaction_number = $5, return_number = $6
-             WHERE payment_id = $1 AND claimed_at IS NOT NULL AND account_id = $2
-               AND control_incarnation = $3 AND obligation_revision = $4
+            "UPDATE payout_preparation SET transaction_number = $4, return_number = $5
+             WHERE payment_id = $1 AND claimed_at IS NOT NULL
+               AND control_incarnation = $2 AND obligation_revision = $3
                AND return_number IS NULL
-               AND (($7 AND transaction_number IS NULL)
-                    OR (NOT $7 AND transaction_number = $5 AND $6 IS NOT NULL))",
+               AND (($6 AND transaction_number IS NULL)
+                    OR (NOT $6 AND transaction_number = $4 AND $5 IS NOT NULL))",
         )
         .bind(payout.payment_id)
-        .bind(payout.account_id)
         .bind(payout.fence.incarnation)
         .bind(payout.fence.revision)
         .bind(outcome.transaction_number)
@@ -2505,7 +2502,7 @@ impl Payouts for PgStore {
     }
 
     async fn release(&self, payment_id: i64, held: &[SettlementHold]) -> Result<(), StoreFailed> {
-        let held: Vec<&str> = held.iter().map(|hold| hold.as_str()).collect();
+        let held: Vec<&str> = held.iter().flat_map(|hold| hold.stored_as()).collect();
         self.changed(
             sqlx::query(
                 "UPDATE payment SET settlement_hold = NULL, settlement_held_at = NULL \

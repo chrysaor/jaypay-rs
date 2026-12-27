@@ -119,7 +119,6 @@ export type EvidenceReasonCode = keyof typeof evidenceReasonCodes
 export const unpaidReasons: Words = {
   MERCHANT_SWITCHED_OFF: 'The merchant is switched off',
   NO_BANK_ACCOUNT: 'The merchant has no registered bank account',
-  BANK_ACCOUNT_NOT_VALID: 'The bank account of the merchant is not valid',
   LEDGER_REFUSED: 'The ledger refused to record the payout',
   PAYMENT_DEBIT_NOT_IN_LEDGER: 'The ledger holds no debit of the payment',
   PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT: 'The ledger holds the debit of the payment for another merchant',
@@ -147,7 +146,6 @@ export const merchantUnpaidReasons: Words = {
   MERCHANT_PAYOUTS_STOPPED: 'Your payouts are stopped while our team checks them',
   MERCHANT_NOT_RECONCILED: 'Your payments are still being checked',
   NO_BANK_ACCOUNT: 'No bank account is registered',
-  BANK_ACCOUNT_NOT_VALID: 'Your bank account is not valid',
   LEDGER_REFUSED: 'Our team checks the payout before it is paid',
   PAYMENT_DEBIT_NOT_IN_LEDGER: 'Our team checks the payment before it is paid out',
   PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT: 'Our team checks the payment before it is paid out',

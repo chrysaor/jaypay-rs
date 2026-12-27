@@ -144,7 +144,7 @@ The rules give the share of each ending over 30 minutes and over a day, which th
 
 #### The series of jaypay_flow_steps_total
 
-Each label of `jaypay_flow_steps_total` is a fixed string in the code, never an id, an amount or a text from a request, so the series are the combinations that the flow adapters `backend/services/<service>/src/adapter/flow.rs` publish: at most 66 series in each environment, 24 from wallet-service, 12 from remittance-service and 30 from payment-service. A service that runs more than one replica multiplies its share by its replicas, because Prometheus scrapes each through its Service and keeps one `instance`. `scripts/verify/check-docs.py` reads the step names and reasons of those adapters, of `Failure` in wallet-service and of `RefundRefusal` in payment-service and fails when this table misses one or lists one the code no longer publishes, and when the number above differs from its rows. The reason is `""` where the table says none.
+Each label of `jaypay_flow_steps_total` is a fixed string in the code, never an id, an amount or a text from a request, so the series are the combinations that the flow adapters `backend/services/<service>/src/adapter/flow.rs` publish: at most 65 series in each environment, 24 from wallet-service, 12 from remittance-service and 29 from payment-service. A service that runs more than one replica multiplies its share by its replicas, because Prometheus scrapes each through its Service and keeps one `instance`. `scripts/verify/check-docs.py` reads the step names and reasons of those adapters, of `Failure` in wallet-service and of `RefundRefusal` in payment-service and fails when this table misses one or lists one the code no longer publishes, and when the number above differs from its rows. The reason is `""` where the table says none.
 
 | Flow | Step | Outcome | Reason |
 | --- | --- | --- | --- |
@@ -192,7 +192,6 @@ Each label of `jaypay_flow_steps_total` is a fixed string in the code, never an 
 | `PAYMENT` | `PAYER_DEBITED` | `FAILED` | money-service refused to take the price from the payer's wallet |
 | `SETTLEMENT` | `SETTLEMENT_STARTED` | `SUCCEEDED` | none |
 | `SETTLEMENT` | `SETTLEMENT_STARTED` | `IN_PROGRESS` | The merchant has no registered bank account, so the payment waits for a later run |
-| `SETTLEMENT` | `SETTLEMENT_STARTED` | `IN_PROGRESS` | The bank account of the merchant is not valid, so nothing is sent and the payment waits for a later run |
 | `SETTLEMENT` | `MERCHANT_PAID_OUT` | `SUCCEEDED` | none |
 | `SETTLEMENT` | `MERCHANT_PAID_OUT` | `FAILED` | The bank refused the payout to the merchant |
 | `SETTLEMENT` | `PAYMENT_SETTLED` | `SUCCEEDED` | none |

@@ -138,6 +138,12 @@ impl Simulator {
         self.asked.load(Ordering::SeqCst)
     }
 
+    async fn prepare(&self, attempt: &Value) -> StatusCode {
+        let mut asked = attempt.clone();
+        asked.as_object_mut().unwrap().remove("accountId");
+        self.request(PREPARE, &asked).await
+    }
+
     async fn request(&self, path: &str, body: &Value) -> StatusCode {
         reqwest::Client::new()
             .post(format!("http://{}{path}", self.address))
@@ -195,15 +201,9 @@ async fn an_uncertain_send_stays_open_and_inquiries_only_read_the_original_booki
         let account = register(&banking, &format!("100-1{suffix}")).await;
         let body = preparation(id, account);
         let inquiry = json!({"attemptKey":body["attemptKey"]});
-        assert_eq!(
-            simulator.request(PREPARE, &body).await,
-            StatusCode::ACCEPTED
-        );
+        assert_eq!(simulator.prepare(&body).await, StatusCode::ACCEPTED);
         assert_eq!(evidence(&banking, id).await, [sent]);
-        assert_eq!(
-            simulator.request(PREPARE, &body).await,
-            StatusCode::ACCEPTED
-        );
+        assert_eq!(simulator.prepare(&body).await, StatusCode::ACCEPTED);
         assert_eq!(evidence(&banking, id).await, [sent, asked]);
         assert_eq!(
             simulator.request(INQUIRE, &inquiry).await,
@@ -249,7 +249,7 @@ async fn booking_uses_the_granted_destination_even_if_the_merchant_registers_ano
         gate.wait().await;
     };
     let (status, ()) = timeout(Duration::from_secs(10), async {
-        tokio::join!(simulator.request(PREPARE, &body), change)
+        tokio::join!(simulator.prepare(&body), change)
     })
     .await
     .unwrap();
@@ -297,7 +297,7 @@ async fn a_grant_waiting_for_the_attempt_lock_rechecks_new_evidence_before_booki
         tx.commit().await.unwrap();
     };
     let (status, ()) = timeout(Duration::from_secs(10), async {
-        tokio::join!(simulator.request(PREPARE, &body), contrary)
+        tokio::join!(simulator.prepare(&body), contrary)
     })
     .await
     .unwrap();
@@ -316,7 +316,7 @@ async fn a_failed_enqueue_rolls_back_the_booking_and_the_repeat_books_once() {
         .unwrap();
     let body = preparation(10, 1);
     assert_eq!(
-        simulator.request(PREPARE, &body).await,
+        simulator.prepare(&body).await,
         StatusCode::SERVICE_UNAVAILABLE
     );
     assert_eq!(counts(&banking).await, (0, 0, 0, 0));
@@ -331,10 +331,7 @@ async fn a_failed_enqueue_rolls_back_the_booking_and_the_repeat_books_once() {
     );
     assert_eq!(counts(&banking).await, (0, 0, 1, 0));
     for _ in 0..2 {
-        assert_eq!(
-            simulator.request(PREPARE, &body).await,
-            StatusCode::ACCEPTED
-        );
+        assert_eq!(simulator.prepare(&body).await, StatusCode::ACCEPTED);
     }
     assert_eq!(counts(&banking).await, (0, 1, 3, 1));
     assert_eq!(
@@ -356,7 +353,7 @@ async fn an_unanswered_send_that_is_not_committed_leaves_nothing_at_the_bank_and
         .await
         .unwrap();
     assert_eq!(
-        simulator.request(PREPARE, &body).await,
+        simulator.prepare(&body).await,
         StatusCode::SERVICE_UNAVAILABLE
     );
     assert_eq!(counts(&banking).await, (0, 0, 0, 0));
@@ -365,10 +362,7 @@ async fn an_unanswered_send_that_is_not_committed_leaves_nothing_at_the_bank_and
         .await
         .unwrap();
     for _ in 0..3 {
-        assert_eq!(
-            simulator.request(PREPARE, &body).await,
-            StatusCode::ACCEPTED
-        );
+        assert_eq!(simulator.prepare(&body).await, StatusCode::ACCEPTED);
     }
     assert_eq!(counts(&banking).await, (0, 1, 3, 0));
     assert_eq!(
@@ -383,7 +377,7 @@ async fn a_key_with_an_unanswered_send_and_no_record_at_the_bank_is_asked_about_
     let banking = registered().await;
     let refusing = Simulator::beside(&banking, None, Ledger::Refuses).await;
     let body = preparation(10, 1);
-    assert_eq!(refusing.request(PREPARE, &body).await, StatusCode::CONFLICT);
+    assert_eq!(refusing.prepare(&body).await, StatusCode::CONFLICT);
     sqlx::query(
         "INSERT INTO bank_evidence (attempt_key, answer) VALUES ('settlement-10', 'NO_ANSWER')",
     )
@@ -392,10 +386,7 @@ async fn a_key_with_an_unanswered_send_and_no_record_at_the_bank_is_asked_about_
     .unwrap();
     let simulator = Simulator::start(&banking, None).await;
     for _ in 0..2 {
-        assert_eq!(
-            simulator.request(PREPARE, &body).await,
-            StatusCode::ACCEPTED
-        );
+        assert_eq!(simulator.prepare(&body).await, StatusCode::ACCEPTED);
     }
     assert_eq!(simulator.asked(), 0);
     assert_eq!(counts(&banking).await, (0, 0, 3, 0));
@@ -410,7 +401,7 @@ async fn a_key_with_an_evidence_case_is_asked_about_and_not_sent() {
     let banking = registered().await;
     let refusing = Simulator::beside(&banking, None, Ledger::Refuses).await;
     let body = preparation(10, 1);
-    assert_eq!(refusing.request(PREPARE, &body).await, StatusCode::CONFLICT);
+    assert_eq!(refusing.prepare(&body).await, StatusCode::CONFLICT);
     assert_eq!(refusing.asked(), 1);
     sqlx::query(
         "INSERT INTO payout_evidence_case (attempt_key, initial_reason, assignee, review_at)
@@ -420,10 +411,7 @@ async fn a_key_with_an_evidence_case_is_asked_about_and_not_sent() {
     .await
     .unwrap();
     let simulator = Simulator::start(&banking, None).await;
-    assert_eq!(
-        simulator.request(PREPARE, &body).await,
-        StatusCode::ACCEPTED
-    );
+    assert_eq!(simulator.prepare(&body).await, StatusCode::ACCEPTED);
     assert_eq!(simulator.asked(), 0);
     assert_eq!(counts(&banking).await, (0, 0, 1, 0));
     assert_eq!(evidence(&banking, 10).await, ["NEVER_RECEIVED"]);
@@ -435,17 +423,14 @@ async fn a_grant_that_does_not_name_the_revision_of_its_reservation_is_never_sen
     let older = Simulator::beside(&banking, None, Ledger::GrantsWithoutTheReservation).await;
     let body = preparation(10, 1);
     for _ in 0..2 {
-        assert_eq!(older.request(PREPARE, &body).await, StatusCode::ACCEPTED);
+        assert_eq!(older.prepare(&body).await, StatusCode::ACCEPTED);
     }
     assert_eq!(older.asked(), 2);
     assert_eq!(counts(&banking).await, (0, 0, 0, 0));
     let simulator = Simulator::start(&banking, None).await;
     let mut later = body.clone();
     later["controlRevision"] = 6.into();
-    assert_eq!(
-        simulator.request(PREPARE, &later).await,
-        StatusCode::ACCEPTED
-    );
+    assert_eq!(simulator.prepare(&later).await, StatusCode::ACCEPTED);
     assert_eq!(counts(&banking).await, (0, 1, 1, 1));
     let written: i64 = sqlx::query_scalar("SELECT control_revision FROM payout_attempt")
         .fetch_one(banking.database.pool())
@@ -480,7 +465,7 @@ async fn inquiry_rejects_other_terms_and_an_unrelated_receipt() {
     .await
     .unwrap();
     assert_eq!(
-        simulator.request(PREPARE, &preparation(10, 1)).await,
+        simulator.prepare(&preparation(10, 1)).await,
         StatusCode::ACCEPTED
     );
     let inquiry = json!({"attemptKey":"settlement-10"});
@@ -515,10 +500,7 @@ async fn the_company_account_registered_before_it_was_refused_reserves_no_payout
     .unwrap();
     let simulator = Simulator::start(&banking, None).await;
     let request = preparation(10, account);
-    assert_eq!(
-        simulator.request(PREPARE, &request).await,
-        StatusCode::CONFLICT
-    );
+    assert_eq!(simulator.prepare(&request).await, StatusCode::CONFLICT);
     let attempts: i64 = sqlx::query_scalar("SELECT count(*) FROM payout_attempt")
         .fetch_one(banking.database.pool())
         .await
@@ -527,3 +509,4 @@ async fn the_company_account_registered_before_it_was_refused_reserves_no_payout
 }
 
 mod cancellation;
+mod chosen_account;

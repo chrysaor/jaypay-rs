@@ -1,7 +1,5 @@
 use super::super::{delivery::delayed, observe, payment};
-use super::{
-    INQUIRE, PREPARE, Simulator, counts, evidence, preparation, register, registered, support,
-};
+use super::{INQUIRE, Simulator, counts, evidence, preparation, register, registered, support};
 use axum::{Json, Router, routing::post};
 use banking_service::{
     adapter::{bank::PretendBank, movement_delivery::Delivery},
@@ -23,10 +21,7 @@ async fn processing() -> (support::Banking, Simulator, Value) {
     let simulator = Simulator::start(&banking, None).await;
     let account = register(&banking, "100-1-processing").await;
     let body = preparation(10, account);
-    assert_eq!(
-        simulator.request(PREPARE, &body).await,
-        StatusCode::ACCEPTED
-    );
+    assert_eq!(simulator.prepare(&body).await, StatusCode::ACCEPTED);
     (banking, simulator, body)
 }
 
@@ -377,10 +372,7 @@ async fn a_due_recheck_does_not_delay_the_next_pending_cancellation() {
     let simulator = Simulator::start(&banking, None).await;
     let account = body["accountId"].as_str().unwrap().parse().unwrap();
     let second = preparation(11, account);
-    assert_eq!(
-        simulator.request(PREPARE, &second).await,
-        StatusCode::ACCEPTED
-    );
+    assert_eq!(simulator.prepare(&second).await, StatusCode::ACCEPTED);
     let bank = PretendBank::new(db.clone(), crate::support::business_zone());
     assert_eq!(
         bank.cancel("settlement-11").await,

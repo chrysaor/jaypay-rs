@@ -1,5 +1,7 @@
 use super::support::{COMPANY_BANK_ACCOUNT_NUMBER as COMPANY, COMPANY_BANK_NAME};
-use super::{Attempt, Banking, Outcome, new_request_id, observe, payment, record, registered};
+use super::{
+    Attempt, Banking, RECORDED, SAME, new_request_id, observe, payment, record, registered,
+};
 use crate::support::bank_evidence::{MovementEvidence, inspect_movement, open_evidence_case};
 use banking_service::{
     adapter::bank::PretendBank,
@@ -28,7 +30,7 @@ async fn an_earlier_missing_reply_does_not_contradict_a_later_transfer() {
     let db = &banking.database;
     let key = new_request_id();
     let attempt = payment(&key);
-    assert_eq!(record(db, &attempt).await.unwrap(), Outcome::Recorded);
+    assert_eq!(record(db, &attempt).await.unwrap(), RECORDED);
     assert!(
         observe(db, &attempt, Some(&BankLookup::NeverReceived))
             .await
@@ -61,7 +63,7 @@ async fn a_wrong_company_argument_does_not_contradict_a_proven_transfer() {
     let db = &banking.database;
     let key = new_request_id();
     let attempt = payment(&key);
-    assert_eq!(record(db, &attempt).await.unwrap(), Outcome::Recorded);
+    assert_eq!(record(db, &attempt).await.unwrap(), RECORDED);
     landed(&banking, &attempt).await;
     let answer = PretendBank::new(db.clone(), crate::support::business_zone())
         .inquire(&key)
@@ -111,7 +113,7 @@ async fn only_the_first_assignment_and_deadline_survive_a_retry() {
     let second = new_request_id();
     let due = deadline();
     let later = due + Duration::hours(1);
-    assert_eq!(record(db, &attempt).await.unwrap(), Outcome::Recorded);
+    assert_eq!(record(db, &attempt).await.unwrap(), RECORDED);
     assert!(
         !open_evidence_case(db, &attempt, COMPANY, &first, due)
             .await
@@ -194,7 +196,7 @@ async fn only_the_first_assignment_and_deadline_survive_a_retry() {
         .unwrap()
     );
     assert_eq!(cases(db).await, before);
-    assert_eq!(record(db, &attempt).await.unwrap(), Outcome::Same);
+    assert_eq!(record(db, &attempt).await.unwrap(), SAME);
     assert!(observe(&restarted, &attempt, None).await.unwrap());
     assert_eq!(cases(&restarted).await, before);
     assert!(banking.transfer_row(&key).await.is_none());
@@ -206,7 +208,7 @@ async fn two_statement_movements_open_one_multiple_case() {
     let db = &banking.database;
     let key = new_request_id();
     let attempt = payment(&key);
-    assert_eq!(record(db, &attempt).await.unwrap(), Outcome::Recorded);
+    assert_eq!(record(db, &attempt).await.unwrap(), RECORDED);
     landed(&banking, &attempt).await;
     sqlx::query(
         "INSERT INTO bank_statement(day,revision,account,opening_balance,closing_balance,line_count)
@@ -233,7 +235,7 @@ async fn a_corrected_statement_does_not_silently_close_the_case() {
     let db = &banking.database;
     let key = new_request_id();
     let attempt = payment(&key);
-    assert_eq!(record(db, &attempt).await.unwrap(), Outcome::Recorded);
+    assert_eq!(record(db, &attempt).await.unwrap(), RECORDED);
     landed(&banking, &attempt).await;
     let answer = PretendBank::new(db.clone(), crate::support::business_zone())
         .inquire(&key)

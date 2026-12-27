@@ -165,6 +165,7 @@ impl OutcomeAnswer {
             return None;
         }
         let transaction_number = positive(&self.transaction_number)?;
+        positive(&self.account_id)?;
         let return_number = match (self.outcome.as_str(), self.return_number) {
             ("CONFIRMED", Sent::Not) => None,
             ("RETURNED", Sent::As(value)) => {
@@ -180,7 +181,6 @@ impl OutcomeAnswer {
             payout: PayoutPreparation {
                 payment_id,
                 merchant_id: positive(&self.merchant_id)?,
-                account_id: positive(&self.account_id)?,
                 amount: self.amount,
                 fence: PayoutFence {
                     incarnation,

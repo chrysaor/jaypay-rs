@@ -9,6 +9,7 @@ use time::OffsetDateTime;
 use tracing::error;
 
 use crate::{
+    COMPANY_BANK_ACCOUNT_NUMBER,
     application::{Accounts, Admission, Lease, StoreFailed, Taken, Transfers},
     domain::{
         AccountChange, BankDecision, BankLookup, BankTransfer, ChangedBy, ClosedBy, Closing,
@@ -269,8 +270,8 @@ impl Accounts for PgBanking {
             "INSERT INTO bank_account_change \
              (membership_id, account_before, account_after, changed_by, staff, reason_code, reason, reference, service, \
              service_proof) \
-             SELECT $1, (SELECT max(registered_bank_account_id) FROM registered_bank_account \
-             WHERE membership_id IS NOT DISTINCT FROM $1 AND registered_bank_account_id <> $2), \
+             SELECT $1, (SELECT account_after FROM bank_account_change \
+             WHERE membership_id = $1 ORDER BY change_id DESC LIMIT 1), \
              $2, $3, $4, $5, $6, $7, $8, $9",
         )
         .bind(registration.membership_id.as_deref())
@@ -320,23 +321,31 @@ impl Accounts for PgBanking {
         .map_err(failed)
     }
 
-    async fn latest_of(
+    async fn current_of(
         &self,
         membership_id: &str,
     ) -> Result<Option<RegisteredBankAccount>, StoreFailed> {
         let mut connection = self.database.acquire().await.map_err(failed)?;
-        sqlx::query_as::<_, AccountRow>(
-            "SELECT registered_bank_account_id, membership_id, bank_name, bank_account_number, \
-             linked_status_is_valid, aggregate_identifier FROM registered_bank_account \
-             WHERE membership_id = $1 ORDER BY registered_bank_account_id DESC LIMIT 1",
-        )
-        .bind(membership_id)
-        .fetch_optional(&mut *connection)
-        .await
-        .map(|row| row.map(RegisteredBankAccount::from))
-        .map_err(failed)
+        sqlx::query_as::<_, AccountRow>(current_account!())
+            .bind(membership_id)
+            .bind(COMPANY_BANK_ACCOUNT_NUMBER)
+            .fetch_optional(&mut *connection)
+            .await
+            .map(|row| row.map(RegisteredBankAccount::from))
+            .map_err(failed)
     }
 }
+
+macro_rules! current_account {
+    () => {
+        "SELECT registered_bank_account_id, membership_id, bank_name, bank_account_number, \
+         linked_status_is_valid, aggregate_identifier FROM registered_bank_account \
+         WHERE registered_bank_account_id = (SELECT account_after FROM bank_account_change \
+             WHERE membership_id = $1 ORDER BY change_id DESC LIMIT 1) \
+           AND linked_status_is_valid AND bank_account_number <> $2"
+    };
+}
+pub(super) use current_account;
 
 pub(super) async fn lock_request(
     database: &Database,
