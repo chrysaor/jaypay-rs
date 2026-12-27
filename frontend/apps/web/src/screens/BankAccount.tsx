@@ -38,9 +38,13 @@ export function BankAccount() {
           </dl>
         </Card>
       ) : null}
-      {account.data === null || account.isError ? (
-        <Card title="Link a bank account">
-          <p className="muted">Link an account to move money between your bank and JayPay.</p>
+      {account.isPending ? null : (
+        <Card key={account.data?.registeredBankAccountId ?? 'none'} title={account.data ? 'Link another account' : 'Link a bank account'}>
+          <p className="muted">
+            {account.data
+              ? 'It replaces the account linked now. Money you add comes from the new one.'
+              : 'Link an account to move money between your bank and JayPay.'}
+          </p>
           <form
             className="stack"
             onSubmit={(event) => {
@@ -66,7 +70,7 @@ export function BankAccount() {
           </form>
           <ErrorNotice error={link.error} />
         </Card>
-      ) : null}
+      )}
     </>
   )
 }

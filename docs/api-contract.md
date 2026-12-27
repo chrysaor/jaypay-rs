@@ -8334,6 +8334,8 @@ Response body: `object`
 
 The gateway sends `GET /api/money/money/top-ups/{membershipId}` of the customer site and of the admin console here since the handover, see decision [0168](decisions/archive/0.20.0/0168-the-gateway-sends-the-top-up-routes-to-wallet-service-and-money-service-starts-no-new-top-up.md). The answer has the shape money-service gave it: the top-ups of the member, newest first and then by `requestId`, each with `requestId`, `amount`, `status` (`PENDING`, `SUCCEEDED`, `FAILED`, `ROLLBACK_UNCONFIRMED` or `CHARGE_REFUSED_BUT_MOVED`) and `requestedAt`. It lists the top-ups wallet-service started and the ones money-service started, which wallet-service copied until 0.21.0, in one list. The status of a top-up of wallet-service follows its saga: `SUCCEEDED` once the wallet is credited, `FAILED` once it ended without money moved, the charge was refunded or a refund is on its way, `ROLLBACK_UNCONFIRMED` while the bank has not confirmed a refund or once that waits for a person, `CHARGE_REFUSED_BUT_MOVED` once a charge the bank refused although the money moved waits for a person, and `PENDING` otherwise, also for a top-up the ledger refused. The list reads only the database of wallet-service and asks money-service nothing. A top-up money-service started is listed with the status the copy of 0.20.0 or 0.21.0 kept of it, and nothing copies one any more. It answers 403 `NOT_YOUR_MEMBERSHIP` when a request of the customer site names another member or no member, and a request without the mark of the site passes.
 
+`topUps[].refusalCode` is the code the bank refused the top-up with, from the check of the account, the charge or the inquiry about a charge that was not answered. A code this release does not know is answered as `OTHER`. It is `null` when the bank refused nothing or gave no code, for every top-up money-service started, and for one that wallet-service 0.22.0 ran or ended. It says why the bank refused and not how the top-up ended: a top-up the bank refused although the money moved keeps its code after a person settled it, also as `SUCCEEDED`. An older wallet-service answers no such field, and a reader takes that as `null`.
+
 It pages as the route of money-service did: `size`, 1 to 200 and 50 when it is not sent, and `before`, the `nextBefore` of the page before. It answers `topUps` and `nextBefore`, null on the last page. Another `size` or `before`, one sent twice, or `after` answers 400 `INVALID_PAGE`.
 
 Query parameters:
@@ -8352,6 +8354,7 @@ Response body: `object`
 | `nextBefore` | `string` |
 | `topUps` | `list of object` |
 | `topUps[].amount` | `int64` |
+| `topUps[].refusalCode` | `one of NO_SUCH_ACCOUNT, ACCOUNT_SUSPENDED, LIMIT_EXCEEDED, HOLDER_MISMATCH, COMPANY_ACCOUNT, BANK_ERROR, OTHER` |
 | `topUps[].requestId` | `string` |
 | `topUps[].requestedAt` | `instant` |
 | `topUps[].status` | `one of PENDING, SUCCEEDED, FAILED, ROLLBACK_UNCONFIRMED, CHARGE_REFUSED_BUT_MOVED` |

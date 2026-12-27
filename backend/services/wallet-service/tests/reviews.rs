@@ -309,10 +309,10 @@ impl Stack {
 
     async fn ended_as(&self, stage: Stage, amount: i64) -> String {
         let request_id = Uuid::new_v4().to_string();
-        let state = serde_json::to_value(TopUpState {
-            order: TopUpOrder::new(&request_id, "1", amount, "bank", "1234"),
+        let state = serde_json::to_value(TopUpState::new(
+            TopUpOrder::new(&request_id, "1", amount, "bank", "1234"),
             stage,
-        })
+        ))
         .unwrap();
         sqlx::query(
             "INSERT INTO top_up (request_id, membership_id, amount, requested_at) VALUES ($1, '1', $2, now())",
@@ -450,15 +450,17 @@ impl Stack {
         Self::sent(self.client.get(format!("{}{path}", self.route))).await
     }
 
+    async fn state(&self, request_id: &str) -> Value {
+        sqlx::query_scalar("SELECT state FROM outlast_saga WHERE kind = $1 AND id = $2")
+            .bind(TopUp::KIND)
+            .bind(request_id)
+            .fetch_one(&self.pool)
+            .await
+            .unwrap()
+    }
+
     async fn status(&self, request_id: &str) -> &'static str {
-        let state: Value =
-            sqlx::query_scalar("SELECT state FROM outlast_saga WHERE kind = $1 AND id = $2")
-                .bind(TopUp::KIND)
-                .bind(request_id)
-                .fetch_one(&self.pool)
-                .await
-                .unwrap();
-        serde_json::from_value::<TopUpState>(state)
+        serde_json::from_value::<TopUpState>(self.state(request_id).await)
             .unwrap()
             .stage
             .status()
@@ -589,6 +591,36 @@ async fn a_charge_the_bank_does_not_confirm_or_that_moved_another_amount_is_not_
     assert_eq!(stack.moved(), NOTHING_MOVED);
     assert_eq!(stack.kept(&request_id).await, []);
     assert_eq!(stack.pending(&request_id).await, None);
+    stack.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_review_keeps_the_code_the_bank_refused_the_charge_with_whatever_a_person_does() {
+    let stack = Stack::start().await;
+    let refused = stack.in_review(Review::ChargeRefusedButMoved).await;
+    sqlx::query("UPDATE outlast_saga SET state = state || $2 WHERE id = $1")
+        .bind(&refused)
+        .bind(json!({"refusal": "LIMIT_EXCEEDED"}))
+        .execute(&stack.pool)
+        .await
+        .unwrap();
+    let before = stack.state(&refused).await;
+    stack.the_bank_answers_refunds(&[Some("UNCONFIRMED")]);
+
+    let (status, body) = stack.ask_again(&refused).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let asked = stack.state(&refused).await;
+    assert_eq!(asked["refusal"], "LIMIT_EXCEEDED");
+    assert_eq!(asked["order"], before["order"]);
+    assert_ne!(asked["stage"], before["stage"]);
+
+    stack.the_bank_answers_refunds(&[Some("FINISHED")]);
+    let (status, body) = stack.ask_again(&refused).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let refunded = stack.state(&refused).await;
+    assert_eq!(refunded["stage"], "RolledBack");
+    assert_eq!(refunded["refusal"], "LIMIT_EXCEEDED");
+    assert_eq!(refunded["order"], before["order"]);
     stack.stop().await;
 }
 
