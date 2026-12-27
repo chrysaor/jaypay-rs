@@ -152,7 +152,7 @@ class ExplainTest(unittest.TestCase):
             op("top_up", "t1", "1", 100, fault="top_up_bank_no_answer"),
             op("top_up", "t2", "1", 100, fault="top_up_bank_no_answer"),
             op("remittance", "r1", "1", 100, to_bank="9-processing", fault="send_to_bank_no_answer"),
-            op("payment", "p1", "2", 100, merchant="5", fault="pay_merchant_without_account"),
+            op("payment", "p1", "2", 100, merchant="5", fault="pay_refused_payout_account"),
             op("payment", "p2", "2", 100, merchant="6"),
             op("remittance", "r2", "1", 100, to_member="2"),
         ]
@@ -160,7 +160,7 @@ class ExplainTest(unittest.TestCase):
             {"kind": "top_up", "id": "t1", "request_id": "t1", "state": "PENDING"},
             {"kind": "top_up", "id": "t2", "request_id": "t2", "state": "ROLLBACK_UNCONFIRMED"},
             {"kind": "remittance_review", "id": "40", "request_id": "r1", "state": "BANK_STILL_PROCESSING"},
-            {"kind": "unpaid_payment", "id": "71", "request_id": "p1", "state": "NO_BANK_ACCOUNT"},
+            {"kind": "unpaid_payment", "id": "71", "request_id": "p1", "state": "REFUSED"},
             {"kind": "unpaid_payment", "id": "72", "request_id": "p2", "state": "NOT_TRIED"},
             {"kind": "remittance", "id": "41", "request_id": "r2", "state": "DEBITED"},
             {"kind": "remittance", "id": "m9", "request_id": "unknown", "state": "DEBITED"},
@@ -168,7 +168,14 @@ class ExplainTest(unittest.TestCase):
         explained, unexplained = explain(leftovers, ops)
         self.assertEqual([item["id"] for item in explained], ["t1", "t2", "40", "71"])
         self.assertEqual([item["id"] for item in unexplained], ["72", "41", "m9"])
-        self.assertEqual([item["fault"] for item in explained], ["top_up_bank_no_answer", "top_up_bank_no_answer", "send_to_bank_no_answer", "pay_merchant_without_account"])
+        self.assertEqual([item["fault"] for item in explained], ["top_up_bank_no_answer", "top_up_bank_no_answer", "send_to_bank_no_answer", "pay_refused_payout_account"])
+
+    def test_a_payment_to_a_merchant_without_an_account_is_refused_at_the_request_and_explains_no_leftover(self):
+        ops = [op("payment", "p1", "2", 100, merchant="5", fault="pay_merchant_without_account", answer="INVALID_MERCHANT")]
+        leftovers = [{"kind": "unpaid_payment", "id": "71", "request_id": "p1", "state": "NO_BANK_ACCOUNT"}]
+        explained, unexplained = explain(leftovers, ops)
+        self.assertEqual((explained, [item["id"] for item in unexplained]), ([], ["71"]))
+        self.assertEqual(expected_balances(ops, {}), ({"2": 0, "5": 0}, {}))
 
     def test_a_fault_explains_only_the_leftovers_it_can_leave(self):
         ops = [op("top_up", "t1", "1", 100, fault="top_up_bank_refuses")]
@@ -178,7 +185,7 @@ class ExplainTest(unittest.TestCase):
     def test_a_mismatch_of_a_merchant_is_explained_only_by_a_fault_of_a_payment_to_that_merchant(self):
         ops = [
             op("payment", "p1", "2", 100, merchant="5", fault="pay_late_paid_payout_account"),
-            op("payment", "p2", "2", 100, merchant="6", fault="pay_merchant_without_account"),
+            op("payment", "p2", "2", 100, merchant="6", fault="pay_refused_payout_account"),
         ]
         leftovers = [
             {"kind": "merchant_mismatch", "id": "9", "merchant": "5", "state": "SETTLED_PAYOUTS"},

@@ -83,7 +83,7 @@ fn signed_up(name: &str, email: &str, address: &str, corp: bool, by: &str) -> Ve
         ("NAME", name),
         ("EMAIL", email),
         ("ADDRESS", address),
-        ("VALID", "true"),
+        ("VALID", "false"),
         ("CORP", corp.as_str()),
     ]
     .into_iter()
@@ -183,11 +183,6 @@ async fn a_change_by_staff_writes_a_row_for_each_field_it_changed_with_the_staff
 async fn a_change_keeps_a_member_that_is_not_valid_as_it_is_and_records_no_change_of_valid() {
     let service = Membership::start().await;
     let member = kim(&service).await;
-    sqlx::query("UPDATE membership SET is_valid = false WHERE membership_id = $1")
-        .bind(member)
-        .execute(service.database.pool())
-        .await
-        .unwrap();
 
     let (status, answer) = service
         .send(
@@ -576,7 +571,7 @@ async fn staff_and_the_member_read_its_history_newest_first_and_only_staff_reads
         [
             format!("NAME Kim Kim Jay STAFF {STAFF} CUSTOMER_REQUEST - -"),
             format!("CORP - false SYSTEM - INSIDE_THE_NETWORK {CALLER} DECLARED"),
-            format!("VALID - true SYSTEM - INSIDE_THE_NETWORK {CALLER} DECLARED"),
+            format!("VALID - false SYSTEM - INSIDE_THE_NETWORK {CALLER} DECLARED"),
             format!("ADDRESS - Seoul SYSTEM - INSIDE_THE_NETWORK {CALLER} DECLARED"),
             format!("EMAIL - kim@example.com SYSTEM - INSIDE_THE_NETWORK {CALLER} DECLARED"),
             format!("NAME - Kim SYSTEM - INSIDE_THE_NETWORK {CALLER} DECLARED"),

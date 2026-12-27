@@ -46,15 +46,9 @@ fn made_valid() -> Change {
 }
 
 async fn member_who_is_not_valid(service: &Membership) -> i64 {
-    let member = id(&service
+    id(&service
         .sign_up("Kim", "kim@example.com", "Seoul", false)
-        .await);
-    sqlx::query("UPDATE membership SET is_valid = false WHERE membership_id = $1")
-        .bind(member)
-        .execute(service.database.pool())
-        .await
-        .unwrap();
-    member
+        .await)
 }
 
 fn told(service: &Membership, member: &str) -> RequestBuilder {
@@ -104,6 +98,11 @@ async fn a_member_who_is_valid_already_gets_the_same_answer_and_no_change() {
     let member = id(&service
         .sign_up("Kim", "kim@example.com", "Seoul", false)
         .await);
+    sqlx::query("UPDATE membership SET is_valid = true WHERE membership_id = $1")
+        .bind(member)
+        .execute(service.database.pool())
+        .await
+        .unwrap();
     let before = changes_of_valid(&service, member).await;
 
     let (status, answer) = service
