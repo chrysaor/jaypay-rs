@@ -19,6 +19,10 @@ const moneyQueryJobs = 'GET /api/money-query/money/query/jobs'
 const moneyQueryChanges = `${moneyQueryJobs}/${forgets}/changes`
 const pauseOfTheDeletion = `POST /api/money-query/money/query/jobs/${forgets}/pause`
 const resumeOfTheDeletion = `POST /api/money-query/money/query/jobs/${forgets}/resume`
+const notices = 'tell-of-confirmed-bank-accounts'
+const bankingJobs = 'GET /api/banking/banking/jobs'
+const bankingChanges = `${bankingJobs}/${notices}/changes`
+const runOfTheNotices = `POST /api/banking/banking/jobs/${notices}/run-now`
 const pauseRoute = `POST /api/wallet/wallet/jobs/${topUps}/pause`
 const resumeRoute = `POST /api/wallet/wallet/jobs/${topUps}/resume`
 const runRoute = `POST /api/wallet/wallet/jobs/${topUps}/run-now`
@@ -40,6 +44,8 @@ const ofThePayments = { ...idle, name: payments, offsetSeconds: 1800, nextSlotAt
 const ofTheRemittances = { ...idle, name: remittances, offsetSeconds: 900, nextSlotAt: '2026-12-26T04:15:00.000Z' }
 
 const ofTheDeletion = { ...idle, name: forgets, offsetSeconds: 300, nextSlotAt: '2026-12-26T04:05:00.000Z' }
+
+const ofTheNotices = { ...idle, name: notices, periodSeconds: 600, nextSlotAt: '2026-12-26T03:30:00.000Z' }
 
 const pause = {
   changeId: 5,
@@ -87,6 +93,8 @@ function routesOf(role: TestRole = 'ADMIN', job: object = idle): Routes {
     [paymentChanges]: changes(),
     [moneyQueryJobs]: jobs(ofTheDeletion),
     [moneyQueryChanges]: changes(),
+    [bankingJobs]: jobs(ofTheNotices),
+    [bankingChanges]: changes(),
   }
 }
 
@@ -198,8 +206,42 @@ describe('the scheduled jobs', () => {
     await user.click(screen.getByRole('button', { name: 'Send the resume' }))
 
     expect(await job.findByRole('status')).toHaveTextContent(
-      'The server kept the resume of the deletion of the old records of counted top-ups as change 6. A pass the pause stopped does not come back, and its hour gets no second pass by the timer. Press Run now to delete now. What the job does now is shown above.',
+      'The server kept the resume of the deletion of the old records of counted top-ups as change 6. A pass the pause stopped does not come back, and its slot gets no second pass by the timer. Press Run now to delete now. What the job does now is shown above.',
     )
+  })
+
+  test('says of the notices of banking-service that they run every 10 minutes, what a pause of them means and when they are late', async () => {
+    const late = { ...ofTheNotices, states: ['OVERDUE'], lastRun: null, overdueSlotAt: '2026-12-26T03:10:00.000Z' }
+    const { received, change } = changingRoutes({
+      ...routesOf('ADMIN'),
+      [bankingJobs]: jobs(late),
+      [runOfTheNotices]: { body: { change: asked, job: { ...ofTheNotices, states: ['RUN_ASKED'], runAsked: asked } } },
+    })
+    const user = renderApp(page)
+
+    const job = await region('Notices of confirmed bank accounts')
+    expect(job.getByText('banking-service, every 10 minutes')).toBeInTheDocument()
+    expect(job.queryByRole('link', { name: 'Passes of this check' })).not.toBeInTheDocument()
+    expect(
+      job.getByText(
+        'No pass started in the slot that began Dec 26, 2026, 3:10 AM UTC, and a pass starts within 5 minutes of its slot. Read the log of banking-service. Run now asks for a pass.',
+      ),
+    ).toBeInTheDocument()
+    await user.click(job.getByRole('button', { name: 'Pause' }))
+    expect(within(job.getByText(/Before you pause the notices of confirmed bank accounts/)).getAllByRole('listitem').map((item) => item.textContent)).toEqual([
+      'A registration of a bank account still tells membership-service by itself. While the job is paused, a member whose notice was lost stays not valid and can use nothing until the job runs again.',
+      'The job tells of the last 24 hours. After a longer pause it does not tell of the registrations before that, and a member whose notice was lost registers the account again.',
+      'No alert fires for a job that is paused. This page shows the pause until it ends.',
+      'The pause holds no registration, no payout to a merchant, no top-up and no payment back. It stops this job and nothing else.',
+    ])
+    await user.click(job.getByRole('button', { name: 'Cancel' }))
+    await user.click(job.getByRole('button', { name: 'Run now' }))
+    await givesAReason(user, 'the run of the notices of confirmed bank accounts', 'A member waits')
+    change({ [bankingJobs]: jobs(ofTheNotices) })
+    await user.click(screen.getByRole('button', { name: 'Ask for the run' }))
+
+    expect(await job.findByRole('status')).toHaveTextContent('The next look of banking-service starts it, a minute later at most')
+    expect(sentTo(received, runOfTheNotices)).toHaveLength(1)
   })
 
   test('says of a run asked for the deletion that the next wake of its CronJob starts it, up to an hour later, and not within a minute', async () => {
@@ -275,7 +317,7 @@ describe('the scheduled jobs', () => {
     expect(await check.findByText('Overdue')).toBeInTheDocument()
     expect(
       check.getByText(
-        'No pass started in the slot that began Dec 26, 2026, 3:00 AM UTC, and a pass starts within ten minutes of its slot. Read the log of the worker of this check. Run now asks for a pass.',
+        'No pass started in the slot that began Dec 26, 2026, 3:00 AM UTC, and a pass starts within 10 minutes of its slot. Read the log of the worker of this check. Run now asks for a pass.',
       ),
     ).toBeInTheDocument()
     expect(check.queryByText(/The next pass starts in the slot/)).not.toBeInTheDocument()
@@ -283,7 +325,7 @@ describe('the scheduled jobs', () => {
     const deletion = await region('Deletion of the old records of counted top-ups')
     expect(
       await deletion.findByText(
-        'No pass started in the slot that began Dec 26, 2026, 3:05 AM UTC, and a pass starts within ten minutes of its slot. In a cluster read the CronJob of this job and the events of its last Job. Where the service starts the job itself, read its log.',
+        'No pass started in the slot that began Dec 26, 2026, 3:05 AM UTC, and a pass starts within 10 minutes of its slot. In a cluster read the CronJob of this job and the events of its last Job. Where the service starts the job itself, read its log.',
       ),
     ).toBeInTheDocument()
     expect(deletion.getByText('Run asked for')).toBeInTheDocument()
@@ -299,7 +341,7 @@ describe('the scheduled jobs', () => {
     expect(check.getByText('Next slot begins')).toBeInTheDocument()
     const late = await checkOfThePayments()
     expect(
-      await late.findByText('No pass started in the slot of now, and a pass starts within ten minutes of its slot. Read the log of the worker of this check. Run now asks for a pass.'),
+      await late.findByText('No pass started in the slot of now, and a pass starts within 10 minutes of its slot. Read the log of the worker of this check. Run now asks for a pass.'),
     ).toBeInTheDocument()
   })
 
@@ -315,6 +357,7 @@ describe('the scheduled jobs', () => {
       'Check of the remittances against the ledger',
       'Check of the payments against the ledger',
       'Deletion of the old records of counted top-ups',
+      'Notices of confirmed bank accounts',
     ])
     await user.click(await job.findByRole('button', { name: 'Run now' }))
     await givesAReason(user, 'the run of the check of the remittances', 'Compare after the restore')
@@ -468,7 +511,7 @@ describe('the scheduled jobs', () => {
     await resumes(user)
 
     expect(await (await checkOfTheTopUps()).findByRole('status')).toHaveTextContent(
-      'The server kept the resume of the check of the top-ups as change 6. A pass the pause stopped does not come back, and its hour gets no second pass by the timer. Press Run now to compare now. What the check does now is shown above.',
+      'The server kept the resume of the check of the top-ups as change 6. A pass the pause stopped does not come back, and its slot gets no second pass by the timer. Press Run now to compare now. What the check does now is shown above.',
     )
     expect(jsonBody(sentTo(received, resumeRoute)[0])).toEqual({
       reasonCode: 'SYSTEM_FAULT',

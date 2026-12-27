@@ -43,7 +43,7 @@ The job does not ask the bank again, so it trusts `linked_status_is_valid` of th
 
 A registration answers 503 although the account is stored. The message says so, and the repeat is safe.
 
-The Scheduled jobs page of the admin console does not list the job in this change, because the gateway has no rule for `/banking/jobs` yet.
+The Scheduled jobs page of the admin console lists the job. It is overdue when no run started five minutes into its slot.
 
 ## When to decide again
 
