@@ -99,14 +99,14 @@ The review that came with the models ran 19 checks on a throwaway PostgreSQL 18 
 | One debit funds one obligation, and the refusal rolls back the balance and the outbox | #730 |
 | A refund and a payout of one payment at once end with one side in both services, a repeat with the other hint gets the side that was kept, and a late answer about an earlier quote leaves the later one | #730, `tests/refund_line_beside_money.rs` of payment-service |
 | A stop after the entry of the ledger refuses the permission to send, as do an old revision and a changed request | [#731](https://github.com/chrysaor/jaypay-rs/issues/731) |
-| Two requests for one permission get one grant and one answer to inquire, and a second key is refused | #731 |
+| Two requests for one permission are both granted the one reservation with one charge, and a second key is refused | #731, [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073) |
 | The limit refuses the next permission in the same transaction | [#732](https://github.com/chrysaor/jaypay-rs/issues/732) |
 | Protecting the held amount alone is weaker than checking that the payable covers the payout | #730 |
 | A payout that waited behind a stop reads the new revision once the stop commits | #729 |
-| A grant that did not commit leaves nothing, and a lost answer after the commit allows an inquiry only | #731 |
+| A grant that did not commit leaves nothing, and after a lost answer the ledger grants the open reservation again while banking-service still only inquires | #731, #1073 |
 | The old binary can neither write a payout nor send it, including through an established connection after rollback | [#733](https://github.com/chrysaor/jaypay-rs/issues/733), [stopped sender rehearsal](../../runbooks/payout-sender-cutover.md) |
 
-Decision [0272](../../decisions/0272-an-open-reservation-is-granted-again-and-a-key-is-sent-only-while-the-bank-has-no-record-of-it.md) changes two of these rows for [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073). Two requests for one permission will both be granted the one reservation, with one charge and one send. A lost answer after the commit will allow the next request to send while the bank has no record of the key. Until that code lands the services follow the table.
+Decision [0272](../../decisions/0272-an-open-reservation-is-granted-again-and-a-key-is-sent-only-while-the-bank-has-no-record-of-it.md) changes two of these rows for #1073. The ledger follows it: two requests for one permission are both granted the one reservation with one charge, under the control in force. A lost answer after the commit will allow the next request to send while the bank has no record of the key. Until that code lands banking-service and payment-service do not ask again, and a lost answer still allows an inquiry only.
 
 ## Running one case
 

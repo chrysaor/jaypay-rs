@@ -1,12 +1,14 @@
 use super::{
-    BUDGET, ControlResult, Ended, OTHER_SLOT, PgReconciliations, ReconciliationBooks, RunOutcome,
-    SLOT, YEAR, checked_owner, published_round, zero_limits,
+    BUDGET, ControlResult, Ended, Money, OTHER_SLOT, PgReconciliations, ReconciliationBooks,
+    RunOutcome, SLOT, YEAR, apply_budget, approve_budget, approve_limit, budget_logins,
+    checked_owner, control, deciding_owner, enforcing, instance, lift_the_stop, new_member, posted,
+    published_round, request_budget, rounds, stop_every_payout, zero_limits,
 };
 use std::time::Duration;
 
 use money_service::{
     RECONCILIATION_TIMING, Reconciliations,
-    application::{ReconciliationTiming, SlotRun},
+    application::{PayoutRounds, ReconciliationTiming, SlotRun},
 };
 
 async fn owner(store: &PgReconciliations) -> Option<i64> {
@@ -235,4 +237,92 @@ async fn before_enforcement_the_scheduler_only_monitors() {
             .await
             .unwrap();
     assert_eq!(published, 0);
+}
+
+const CLEAN: SlotRun = SlotRun::Ended(Ended::Kept(RunOutcome::Completed, ControlResult::Pass));
+
+async fn slot(money: &Money, years: u64) -> SlotRun {
+    scheduler(instance(&money.database), Duration::from_secs(years * YEAR))
+        .run_slot()
+        .await
+        .unwrap()
+}
+
+async fn enforcing_with_a_payout() -> (Money, String) {
+    let money = enforcing().await;
+    let merchant = new_member();
+    posted(&money, &merchant).await;
+    budget_logins(&money).await;
+    (money, merchant)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn without_limits_three_slots_reconcile_and_the_limits_can_then_be_approved() {
+    let (money, merchant) = enforcing_with_a_payout().await;
+    let before = control(&money).await;
+    for years in [100, 10, 40] {
+        assert_eq!(slot(&money, years).await, CLEAN);
+        assert_eq!(deciding_owner(&money).await, None);
+    }
+    assert_eq!(control(&money).await, before);
+    apply_budget(&money, &merchant, 1).await;
+    assert_eq!(rounds(&money).await, [1, 1]);
+    assert!(matches!(slot(&money, 30).await, SlotRun::Published(_)));
+    assert_eq!(rounds(&money).await, [2, 2]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_during_a_deciding_read_is_followed_by_a_successor_that_ends_the_hold() {
+    let (money, merchant) = enforcing_with_a_payout().await;
+    approve_limit(&money, None, 1).await;
+    approve_limit(&money, Some(&merchant), 1).await;
+    let store = instance(&money.database);
+    let old = store
+        .claim_deciding_slot(SLOT, BUDGET)
+        .await
+        .unwrap()
+        .unwrap();
+    let read = store.read(&old).await.unwrap();
+    stop_every_payout(&money).await;
+    store.finish(&old, &read).await.unwrap();
+    assert!(!store.publish_deciding_round(old.run_id).await.unwrap());
+    assert_eq!(deciding_owner(&money).await, Some(old.run_id));
+    assert!(matches!(slot(&money, 10).await, SlotRun::Published(_)));
+    assert_eq!(deciding_owner(&money).await, None);
+    assert_eq!(rounds(&money).await, [2, 2]);
+    let published = control(&money).await;
+    assert_eq!(slot(&money, 40).await, CLEAN);
+    assert_eq!(deciding_owner(&money).await, None);
+    assert_eq!(control(&money).await, published);
+    let key = request_budget(&money, &merchant, 2).await;
+    approve_budget(&money, &key).await.unwrap();
+    assert_eq!(rounds(&money).await, [2, 2]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn under_a_stop_a_request_for_limits_is_approved_three_slots_later_and_the_lift_resumes_the_rounds()
+ {
+    let (money, merchant) = enforcing_with_a_payout().await;
+    approve_limit(&money, None, 1).await;
+    approve_limit(&money, Some(&merchant), 1).await;
+    let stopped = stop_every_payout(&money).await;
+    let key = request_budget(&money, &merchant, 2).await;
+    let requested = control(&money).await;
+    for years in [100, 10, 40] {
+        assert_eq!(slot(&money, years).await, CLEAN);
+        assert_eq!(deciding_owner(&money).await, None);
+    }
+    assert_eq!(control(&money).await, requested);
+    assert_eq!(rounds(&money).await, [1, 1]);
+    approve_budget(&money, &key).await.unwrap();
+    let limits: Vec<i64> =
+        sqlx::query_scalar("SELECT round_count FROM payout_budget_limit ORDER BY merchant_id")
+            .fetch_all(money.owner.pool())
+            .await
+            .unwrap();
+    assert_eq!(limits, [2, 2]);
+    lift_the_stop(&money, &stopped).await;
+    assert!(matches!(slot(&money, 30).await, SlotRun::Published(_)));
+    assert_eq!(deciding_owner(&money).await, None);
+    assert_eq!(rounds(&money).await, [2, 2]);
 }

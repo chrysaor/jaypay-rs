@@ -8167,6 +8167,15 @@ async fn a_deciding_slot_keeps_bank_statement_inquiry_and_recording_open() {
         2,
         support::RECONCILIATION_TIMING,
     );
+    sqlx::query(
+        "INSERT INTO payout_budget_limit (incarnation, round_id, currency, merchant_id, round_count,
+              round_amount, unresolved_count, unresolved_amount)
+         SELECT incarnation, 1, 'KRW', merchant, 0, 0, 0, 0 FROM payout_control
+         CROSS JOIN (VALUES (NULL::bigint), (1)) AS merchants(merchant)",
+    )
+    .execute(books.owner.pool())
+    .await
+    .unwrap();
     let claim = worker
         .store()
         .claim_deciding_slot(Duration::from_secs(3600), Duration::from_secs(300))

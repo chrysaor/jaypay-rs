@@ -152,7 +152,9 @@ async fn recovery_keeps_the_original_account_and_refuses_any_changed_term() {
         grant(db, seen, &payout, &request, &verifier, &headers)
             .await
             .unwrap(),
-        Grant::InquireOnly
+        Grant::GrantedAgain {
+            control_revision: seen.revision
+        }
     );
     let bindings: Vec<(i64, String, i64)> =
         sqlx::query_as("SELECT account_id, attempt_key, sent FROM payout_reservation")
@@ -240,7 +242,7 @@ async fn the_first_grant_requires_a_proven_caller_positive_limits_and_net_terms(
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn recovery_and_the_original_caller_can_win_only_one_first_grant() {
+async fn recovery_and_the_original_caller_share_one_reservation_until_a_stop() {
     let money = enforcing().await;
     let bank = money.postgres.banking_database().await;
     let payout = bound(&money, posted(&money, &new_member()).await).await;
@@ -274,14 +276,21 @@ async fn recovery_and_the_original_caller_can_win_only_one_first_grant() {
     )
     .await;
     assert_eq!(winner.unwrap(), Some(Grant::GrantedNow));
-    assert_eq!(late.unwrap(), Grant::InquireOnly);
-    stop_every_payout(&money).await;
     assert_eq!(
-        grant(&peer, seen, &payout, &request, &verifier, &headers)
-            .await
-            .unwrap(),
-        Grant::InquireOnly
+        late.unwrap(),
+        Grant::GrantedAgain {
+            control_revision: seen.revision
+        }
     );
+    stop_every_payout(&money).await;
+    for observed in [seen, control(&money).await] {
+        assert_eq!(
+            grant(&peer, observed, &payout, &request, &verifier, &headers)
+                .await
+                .unwrap(),
+            Grant::Refused
+        );
+    }
     assert_eq!(recorded_usage(&money).await, (1, PRICE));
     let transfers: i64 = sqlx::query_scalar("SELECT count(*) FROM bank_transfer")
         .fetch_one(bank.pool())
@@ -338,7 +347,9 @@ async fn a_failed_commit_leaves_the_original_attempt_eligible_for_its_first_gran
         grant(db, seen, &payout, &request, &verifier, &headers)
             .await
             .unwrap(),
-        Grant::InquireOnly
+        Grant::GrantedAgain {
+            control_revision: seen.revision
+        }
     );
     assert_eq!(recorded_usage(&money).await, (1, PRICE));
 }

@@ -48,6 +48,7 @@ struct Reply {
     call_id: String,
     attempt_key: String,
     decision: String,
+    control_revision: Option<i64>,
 }
 
 fn decision(status: StatusCode, body: &[u8], call: &str, attempt: &str) -> Decision {
@@ -60,6 +61,7 @@ fn decision(status: StatusCode, body: &[u8], call: &str, attempt: &str) -> Decis
         && reply.call_id == call
         && reply.attempt_key == attempt
         && reply.decision == "GRANTED_NOW"
+        && reply.control_revision.is_none_or(|revision| revision > 0)
     {
         return Decision::GrantedNow;
     }
@@ -199,6 +201,19 @@ mod tests {
             answer(StatusCode::OK, &body.to_string()),
             Decision::GrantedNow
         );
+        let mut reserved = body.clone();
+        reserved["controlRevision"] = 7.into();
+        assert_eq!(
+            answer(StatusCode::OK, &reserved.to_string()),
+            Decision::GrantedNow
+        );
+        for revision in [json!(0), json!(-1), json!("7"), json!(7.5)] {
+            reserved["controlRevision"] = revision;
+            assert_eq!(
+                answer(StatusCode::OK, &reserved.to_string()),
+                Decision::InquireOnly
+            );
+        }
         for (field, value) in [
             ("callId", Uuid::new_v4().to_string()),
             ("attemptKey", Uuid::new_v4().to_string()),

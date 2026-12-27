@@ -222,15 +222,22 @@ async fn dispatch(
         currency: body.currency,
     };
     let prepared = terms.attempt().ok_or(StatusCode::BAD_REQUEST)?;
-    let decision =
-        match request_dispatch(&database, seen, body.obligation_revision, &prepared).await {
-            Ok(Grant::GrantedNow) => "GRANTED_NOW",
-            Ok(Grant::InquireOnly) => "INQUIRE_ONLY",
-            Ok(Grant::Refused) => return Err(StatusCode::CONFLICT),
-            Err(_) => return Err(StatusCode::SERVICE_UNAVAILABLE),
-        };
+    let reserved_at = match request_dispatch(&database, seen, body.obligation_revision, &prepared)
+        .await
+    {
+        Ok(Grant::GrantedNow) => seen.revision,
+        Ok(Grant::GrantedAgain { control_revision }) => control_revision,
+        Ok(Grant::InquireOnly) => {
+            return Ok(axum::Json(serde_json::json!({
+                "callId": body.call_id, "attemptKey": terms.attempt_key, "decision": "INQUIRE_ONLY"
+            })));
+        }
+        Ok(Grant::Refused) => return Err(StatusCode::CONFLICT),
+        Err(_) => return Err(StatusCode::SERVICE_UNAVAILABLE),
+    };
     Ok(axum::Json(serde_json::json!({
-        "callId": body.call_id, "attemptKey": terms.attempt_key, "decision": decision
+        "callId": body.call_id, "attemptKey": terms.attempt_key, "decision": "GRANTED_NOW",
+        "controlRevision": reserved_at
     })))
 }
 
