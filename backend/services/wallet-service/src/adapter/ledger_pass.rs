@@ -298,7 +298,7 @@ const OPEN_RUN: &str = "SELECT pass_id AS run_id, started_at, started_by, moved_
      FROM top_up_ledger_pass WHERE ended_at IS NULL";
 
 const LAST_RUN: &str = "SELECT pass_id AS run_id, started_at, ended_at, started_by, result, \
-         stop_asked_by_change IS NOT NULL AS stopped, NULL::text AS failure \
+         stop_asked_by_change IS NOT NULL AND result = 'INCOMPLETE' AS stopped, NULL::text AS failure \
      FROM top_up_ledger_pass WHERE ended_at IS NOT NULL ORDER BY pass_id DESC LIMIT 1";
 
 const ASK_TO_STOP: &str = "UPDATE top_up_ledger_pass SET stop_asked_by_change = $1 \

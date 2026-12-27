@@ -880,4 +880,20 @@ async fn the_job_tells_its_last_ended_pass_beside_an_open_one_and_a_slot_whose_p
     stopped_by(&stack.pass().await, &pause);
     assert_eq!(stopped.states(), [State::Paused]);
     assert_eq!(stopped.overdue_slot(), None);
+
+    sqlx::query(
+        "UPDATE top_up_ledger_pass SET result = 'MISMATCH', findings = 1, walk_verified = true WHERE pass_id = $1",
+    )
+        .bind(open.pass_id)
+        .execute(&stack.pool)
+        .await
+        .unwrap();
+    let ended_by_an_instance_that_knows_no_pause = read().await.last_run.unwrap();
+    assert_eq!(
+        (
+            ended_by_an_instance_that_knows_no_pause.result.as_str(),
+            ended_by_an_instance_that_knows_no_pause.stopped
+        ),
+        ("MISMATCH", false)
+    );
 }
