@@ -47,6 +47,7 @@ help:
 	@echo "make scan                      trivy fs scan and gitleaks history scan"
 	@echo "make scan-images [IMAGES=...]  trivy scan of the images make images built, fails on a fixable HIGH or CRITICAL finding without an exception in image-exceptions.json"
 	@echo "make third-party-images        list the images that Compose and the charts run and this repository does not build"
+	@echo "make runtime-image-evidence    compare synthetic Dev provenance and SBOM checks on stdin"
 	@echo "make runtime-image-notices     compare synthetic daily and Dev findings on stdin"
 	@echo "make runtime-image-inventory   compare synthetic Dev image evidence on stdin"
 	@echo "make scan-third-party-images [THIRD_PARTY_IMAGES=...]  trivy scan of those images from their registries, fails like scan-images"
@@ -146,6 +147,10 @@ scan-images:
 third-party-images:
 	@scripts/verify/verify.sh render >/dev/null
 	@python3 scripts/verify/image_scan.py list . build/charts $(REGISTRY)
+
+.PHONY: runtime-image-evidence
+runtime-image-evidence:
+	@python3 scripts/verify/runtime_inventory.py --evidence
 
 runtime-image-notices:
 	@python3 scripts/verify/runtime_inventory.py --notices

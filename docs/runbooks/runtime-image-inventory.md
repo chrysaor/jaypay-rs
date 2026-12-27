@@ -40,6 +40,26 @@ The command prints counts only. An incomplete result or a discrepancy exits unsu
 
 Counts can overlap. No observations or incomplete history also prevent complete coverage. An invalid document can invalidate the whole comparison. See [decision 0266](../decisions/0266-rehearse-running-image-matches-offline.md) and the [remaining controls](../models/runtime-images.md) before considering a live trial.
 
+## Check the evidence for a running release
+
+Use `make runtime-image-evidence` to compare the inventory with a synthetic list of successful checks. This rehearsal trusts the supplied records. It cannot authenticate a signer, inspect a signature or establish which commit built an image.
+
+```sh
+PYTHONPATH=scripts/verify python3 - <<'PY' | make runtime-image-evidence
+import json
+from test_runtime_evidence import evidence_fixture
+
+data = evidence_fixture()
+print(json.dumps(data))
+PY
+```
+
+Expect two scan targets and zero `missing_attestations`. Insert `data["attestations"].pop()` before the print and run again. One check is missing and the command fails. Restore the record to repeat the first result.
+
+Each item of `attestations` has four fields. Use the release `version`, the full repository `name`, the subject `digest` and the `predicate` URI from the [release checks](../../scripts/release/release_publication.py). For each uniquely matched release image, supply provenance for the index and both CycloneDX and SPDX records for each running child. The example needs five records. Replicas and repeated records do not change the count.
+
+Only JayPay releases contribute to this count. A third-party image cannot supply release evidence. When no release can be identified, several releases share a child or input is incomplete, check the coverage fields before interpreting a zero. Send these records only to the evidence command. The inventory and notice commands reject them.
+
 ## Compare daily and running image findings
 
 Run `make runtime-image-notices` for an offline comparison of one synthetic batch. It accepts the inventory above plus two required arrays, `daily` and `runtime`. Use only synthetic findings after applying the appropriate exception policy for each source. The public count files lack the private keys needed for this comparison.

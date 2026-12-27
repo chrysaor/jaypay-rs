@@ -1,9 +1,15 @@
 import datetime
 import json
+import pathlib
 import re
 import sys
 
 from image_scan import repository
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent / "release"))
+
+import release_candidate
+import release_publication
 
 
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
@@ -36,7 +42,7 @@ def catalog(data):
     versions, indexes, third_party = {}, {}, set()
     for version, release in releases.items():
         images = named(release["images"])
-        require(images and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version))
+        require(images and release_candidate.VERSION.fullmatch(version))
         for repo, image in images.items():
             index, children = image["digest"], image["platforms"]
             require(REPOSITORY.fullmatch(repo) and DIGEST.fullmatch(index))
@@ -44,7 +50,7 @@ def catalog(data):
             require(indexes.setdefault((repo, index), children) == children)
             for arch, child in children.items():
                 require(DIGEST.fullmatch(child))
-                versions.setdefault((repo, child, "linux/" + arch), set()).add(version)
+                versions.setdefault((repo, child, "linux/" + arch), {})[version] = index
     release_repos = {repo for repo, _ in indexes}
     require(isinstance(data["third_party"], list))
     for item in data["third_party"]:
@@ -133,8 +139,35 @@ def compare_notices(data, targets, listed):
                 scan_errors=errors, complete=daily_ok and runtime_ok and covered == targets and not errors)
 
 
-def inventory(data, notices):
+def compare_attestations(records, targets, versions):
+    require(isinstance(records, list))
+    provenance = release_candidate.Attestations.PROVENANCE
+    sboms = release_publication.SBOMS
+    supplied = set()
+    for record in records:
+        require(isinstance(record, dict) and set(record) == {"version", "name", "digest", "predicate"})
+        version, repo = record["version"], record["name"]
+        digest, predicate = record["digest"], record["predicate"]
+        require(release_candidate.VERSION.fullmatch(version) and REPOSITORY.fullmatch(repo))
+        require(DIGEST.fullmatch(digest) and predicate in (provenance, *sboms))
+        supplied.add((version, repo, digest, predicate))
+    required = set()
+    for target in targets:
+        matches = versions.get(target, {})
+        if len(matches) != 1:
+            continue
+        repo, child, _ = target
+        (version, index), = matches.items()
+        required.add((version, repo, index, provenance))
+        required.update((version, repo, child, predicate) for predicate in sboms)
+    missing = required - supplied
+    return dict(missing_attestations=len(missing), complete=bool(required) and not missing)
+
+
+def inventory(data, notices, evidence):
+    require(not (notices and evidence))
     require(notices or ("daily" not in data and "runtime" not in data))
+    require(evidence or "attestations" not in data)
     versions, indexes, third_party, descriptors, approved = catalog(data)
     listed = versions.keys() | third_party
     repositories = {repo for repo, _, _ in listed}
@@ -167,7 +200,7 @@ def inventory(data, notices):
                 result["unlisted"] += 1
                 continue
             targets.add(target)
-            matches = versions.get(target, set())
+            matches = versions.get(target, {})
             result["ambiguous"] += int(len(matches) > 1)
             wrong_index = pin and pin != child and pin != approved.get(repo)
             if matches and (data["approved"] not in matches or wrong_index):
@@ -182,14 +215,21 @@ def inventory(data, notices):
         comparison = compare_notices(data, targets, listed)
         comparison["complete"] = comparison["complete"] and result["complete"] and not result["unlisted"]
         result.update(comparison)
+    if evidence:
+        comparison = compare_attestations(data["attestations"], targets, versions)
+        comparison["complete"] = (comparison["complete"] and result["complete"]
+                                  and not result["unlisted"] and not result["ambiguous"])
+        result.update(comparison)
     return result
 
 
-def evaluate(data, notices=False):
+def evaluate(data, notices=False, evidence=False):
     try:
-        return inventory(data, notices)
+        return inventory(data, notices, evidence)
     except INVALID:
         missing = dict(blocked=0, shared=0, runtime_only=0, scan_errors=0) if notices else {}
+        if evidence:
+            missing["missing_attestations"] = 0
         return dict(observations=0, scan_targets=0, unlisted=0, unresolved=1, ambiguous=0,
                     unexpected=0, complete=False, **missing)
 
@@ -200,20 +240,20 @@ def unique_fields(pairs):
     return fields
 
 
-def main(notices=False):
+def main(notices=False, evidence=False):
     try:
         raw = sys.stdin.buffer.read(LIMIT + 1)
         require(len(raw) <= LIMIT)
         data = json.loads(raw.decode(), object_pairs_hook=unique_fields)
     except INVALID:
         data = None
-    result = evaluate(data, notices)
+    result = evaluate(data, notices, evidence)
     print(json.dumps(result, sort_keys=True))
     problems = ("unlisted", "ambiguous", "unexpected", "blocked")
     return 0 if result["complete"] and not any(result.get(key) for key in problems) else 1
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] not in ([], ["--notices"]):
+    if sys.argv[1:] not in ([], ["--notices"], ["--evidence"]):
         sys.exit(2)
-    sys.exit(main(notices=bool(sys.argv[1:])))
+    sys.exit(main(notices=sys.argv[1:] == ["--notices"], evidence=sys.argv[1:] == ["--evidence"]))
