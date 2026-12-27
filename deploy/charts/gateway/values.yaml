@@ -171,6 +171,7 @@ adminConsole:
     - { role: operator, service: payment, method: POST, path: "/payment/jobs/[a-z-]+/run-now" }
     - { role: viewer, service: payment, method: GET, path: "/merchants/[0-9]+" }
     - { role: operator, service: payment, method: PUT, path: "/merchants/[0-9]+" }
+    - { role: operator, service: payment, method: PUT, path: "/merchants/[0-9]+/admission" }
     - { role: viewer, service: payment, method: GET, path: "/merchants/[0-9]+/payments" }
     - { role: viewer, service: payment, method: GET, path: "/merchants/[0-9]+/payments/summary" }
     - { role: viewer, service: payment, method: GET, path: "/merchants/[0-9]+/payouts" }
