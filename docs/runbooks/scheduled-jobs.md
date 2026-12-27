@@ -10,6 +10,7 @@ Three checks run as scheduled jobs that staff can pause: `check-top-ups-against-
 | --- | --- | --- |
 | `IDLE` | No pass is open and none is asked for. `nextSlotAt` is when the next slot begins, and the first look after it starts a pass | Nothing |
 | `RUN_ASKED` | A staff member asked for a pass, `runAsked`. The next look, a minute later at most, starts it | Nothing |
+| `OVERDUE` | No pass is open, the job is not paused, and no pass started in the slot of now, which began at `overdueSlotAt`, 600 seconds ago or longer. It stands also beside `RUN_ASKED` | Read the log of the worker of the check, or the CronJob and its last Job for [the deletion of money-query-service](#the-deletion-of-money-query-service). Run now asks for a pass of a check at once. Nothing alerts on the word |
 | `RUNNING` | An instance holds the lease of the open pass, `openRun.leasedBy` until `openRun.leasedUntil` | Nothing |
 | `WAITING` | A pass is open and no instance holds its lease now, as between two turns | Nothing |
 | `STALLED` | The same, and the pass did not move for 600 seconds. A pass that waits for the ledger or for a walk that is held back reads the same | Read the newest pass in `GET /wallet/ledger-passes` and the log of the worker of the check. Nothing acts on the word |
@@ -17,6 +18,10 @@ Three checks run as scheduled jobs that staff can pause: `check-top-ups-against-
 | `STOPPING` | A pause asked the open pass to stop. It ends `INCOMPLETE` at its next step, or a minute after its lease ran out when its instance died | Nothing. It stays while the pass is open, also after a resume |
 
 `PAUSED` stands beside the state of the open pass, as in `PAUSED` and `STOPPING`.
+
+`lastRun` is the pass that ended last, with who started it, when it ended, its `result`, whether a pause or the end of its process stopped it, and for a deletion that failed what PostgreSQL said. The page shows it as Last pass that ended, with how long it took. It stays while the next pass is open.
+
+`OVERDUE` is computed when the job is read and stored nowhere. It waits 600 seconds, the `startingDeadlineSeconds` of the CronJob. A job that never ran is not overdue. A slot in which a pause ended or a pass ended is not overdue either: the start of that slot may have found the pause or the open pass and gone away, and a CronJob does not come back before the next hour. Such a slot without a pass shows as overdue ten minutes into the slot after it.
 
 ## Pause
 
@@ -72,10 +77,10 @@ Keep `jobs.replicas` at 1. Two pods of each do not fit the connections of Postgr
 | What you see | What it means | What to do |
 | --- | --- | --- |
 | A run with `result` `STOPPED` | A pause stopped it, or its pod got SIGTERM, as at the drain of a node | Nothing. The run of the next slot deletes the rest |
-| A run with `result` `FAILED` | A batch failed, and `failure` holds what PostgreSQL said | Read `failure`. The next slot starts a new run |
+| A run with `result` `FAILED` | A batch failed, and `failure` holds what PostgreSQL said. The page shows it as the last pass that ended until another ends | Read `failure`. The next slot starts a new run |
 | `STALLED`, or `WAITING` for longer than an hour | The pod of the run died and no pod took the run yet | Read `kubectl -n <environment> get cronjob,jobs,pods -l app.kubernetes.io/name=money-query-service-forget-handled-recharges`. The next pod takes the same run. The hour of that pod gets no run of its own, and the run after it counts it in `slots_passed_over` |
 | `slots_passed_over` above 0 | That many slots since the run before had no run: a pause, a CronJob that was suspended or late by more than ten minutes, a pod that did not start, or a clock of the cluster ahead of the clock of the database | Read the events of the CronJob. Nothing is run again for a slot: one run deletes all that is old |
-| No run for hours and no pause | The CronJob does not start pods, or each pod fails before it looks | The same command, then the log of the last pod. Nothing alerts on this |
+| No run for hours and no pause | The CronJob does not start pods, or each pod fails before it looks | The same command, then the log of the last pod. The page shows `OVERDUE` from ten minutes into the slot. Nothing alerts on this |
 
 ### While two releases run
 

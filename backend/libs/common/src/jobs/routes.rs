@@ -14,7 +14,8 @@ use time::OffsetDateTime;
 use tracing::{error, info};
 
 use super::{
-    Asked, Change, Job, OpenRun, Refused, State, Status, changes, pause, resume, run_now, status,
+    Asked, Change, Job, LastRun, OpenRun, Refused, State, Status, changes, pause, resume, run_now,
+    status,
 };
 use crate::{
     body::{self, Sent},
@@ -123,6 +124,8 @@ struct JobShown {
     paused: Option<ChangeShown>,
     run_asked: Option<ChangeShown>,
     open_run: Option<OpenRun>,
+    last_run: Option<LastRun>,
+    overdue_slot_at: Option<String>,
 }
 
 impl JobShown {
@@ -135,6 +138,7 @@ impl JobShown {
             states: status.states(),
             read_at: instant::text(status.read_at),
             next_slot_at: instant::text(status.next_slot()),
+            overdue_slot_at: status.overdue_slot().map(instant::text),
             paused: status
                 .paused
                 .map(|change| ChangeShown::of(change, names_staff)),
@@ -142,6 +146,7 @@ impl JobShown {
                 .run_asked
                 .map(|change| ChangeShown::of(change, names_staff)),
             open_run: status.open_run,
+            last_run: status.last_run,
         }
     }
 }

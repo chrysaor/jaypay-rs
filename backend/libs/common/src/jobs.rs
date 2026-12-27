@@ -13,7 +13,7 @@ pub use admit::{Admitted, admit};
 pub use control::{Asked, Change, LONGEST_PAUSE, Refused, changes, pause, resume, run_now};
 pub use routes::routes;
 pub use runner::{look, look_every};
-pub use status::{OpenRun, STALLED_AFTER, State, Status, status};
+pub use status::{LastRun, OVERDUE_AFTER, OpenRun, STALLED_AFTER, State, Status, status};
 
 const NANOS_OF_A_SECOND: i128 = 1_000_000_000;
 
@@ -103,6 +103,11 @@ pub trait Job: Send + Sync + 'static {
         &self,
         reading: &mut PgConnection,
     ) -> impl Future<Output = Result<Option<OpenRun>, sqlx::Error>> + Send;
+
+    fn last_run(
+        &self,
+        reading: &mut PgConnection,
+    ) -> impl Future<Output = Result<Option<LastRun>, sqlx::Error>> + Send;
 }
 
 const HOLD: &str = "SELECT job_name FROM scheduled_job WHERE job_name = $1 FOR UPDATE";

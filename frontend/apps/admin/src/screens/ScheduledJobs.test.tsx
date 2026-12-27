@@ -237,6 +237,72 @@ describe('the scheduled jobs', () => {
     expect(job.queryByText(/a minute later at most/)).not.toBeInTheDocument()
   })
 
+  test('shows the last pass that ended with who started it, how it ended and how long it took', async () => {
+    const ended = { runId: 11, startedAt: '2026-12-26T03:00:01.000Z', endedAt: '2026-12-26T03:02:06.400Z', startedBy: 'TIMER', result: 'PASS', stopped: false, failure: null }
+    fakeRoutes({
+      ...routesOf('VIEWER', { ...idle, lastRun: ended, overdueSlotAt: null }),
+      [paymentJobs]: jobs({ ...ofThePayments, lastRun: { ...ended, runId: 4, startedBy: 'STAFF', result: 'INCOMPLETE', stopped: true, endedAt: '2026-12-26T03:00:01.300Z' } }),
+      [remittanceJobs]: jobs({ ...ofTheRemittances, lastRun: { ...ended, result: 'MISMATCH', endedAt: '2026-12-26T04:01:03.000Z' } }),
+      [moneyQueryJobs]: jobs({ ...ofTheDeletion, lastRun: { ...ended, result: 'FAILED', failure: 'relation "outlast_inbox" does not exist', endedAt: '2026-12-26T03:00:09.000Z' } }),
+    })
+    renderApp(page)
+
+    const lastOf = async (title: string) => (await (await region(title)).findByText('Last pass that ended')).nextElementSibling
+    expect(await lastOf('Check of the top-ups against the ledger')).toHaveTextContent(
+      'Agreed with the ledger Pass 11, started Dec 26, 2026, 3:00 AM UTC by the timer, ended Dec 26, 2026, 3:02 AM UTC after 2 minutes 5 seconds.',
+    )
+    expect(await lastOf('Check of the payments against the ledger')).toHaveTextContent(
+      'Stopped before its end Pass 4, started Dec 26, 2026, 3:00 AM UTC by a staff member, ended Dec 26, 2026, 3:00 AM UTC after less than a second. A pause or the end of its process stopped it, and it is not complete.',
+    )
+    expect(await lastOf('Check of the remittances against the ledger')).toHaveTextContent(
+      'Found a difference Pass 11, started Dec 26, 2026, 3:00 AM UTC by the timer, ended Dec 26, 2026, 4:01 AM UTC after 1 hour 1 minute.',
+    )
+    expect(await lastOf('Deletion of the old records of counted top-ups')).toHaveTextContent(
+      'Failed Pass 11, started Dec 26, 2026, 3:00 AM UTC by the timer, ended Dec 26, 2026, 3:00 AM UTC after 8 seconds. It failed: relation "outlast_inbox" does not exist',
+    )
+    expect((await checkOfThePayments()).getByRole('link', { name: 'Passes of this check' })).toHaveAttribute('href', '/payment-ledger-check')
+  })
+
+  test('says of a job whose pass did not start ten minutes into its slot that it is overdue, and where to look', async () => {
+    const overdue = { states: ['OVERDUE'], lastRun: null, overdueSlotAt: '2026-12-26T03:00:00.000Z' }
+    fakeRoutes({
+      ...routesOf('VIEWER', { ...idle, ...overdue }),
+      [moneyQueryJobs]: jobs({ ...ofTheDeletion, ...overdue, states: ['RUN_ASKED', 'OVERDUE'], runAsked: asked, overdueSlotAt: '2026-12-26T03:05:00.000Z' }),
+    })
+    renderApp(page)
+
+    const check = await checkOfTheTopUps()
+    expect(await check.findByText('Overdue')).toBeInTheDocument()
+    expect(
+      check.getByText(
+        'No pass started in the slot that began Dec 26, 2026, 3:00 AM UTC, and a pass starts within ten minutes of its slot. Read the log of the worker of this check. Run now asks for a pass.',
+      ),
+    ).toBeInTheDocument()
+    expect(check.queryByText(/The next pass starts in the slot/)).not.toBeInTheDocument()
+    expect((await check.findByText('Last pass that ended')).nextElementSibling).toHaveTextContent('No pass has ended yet.')
+    const deletion = await region('Deletion of the old records of counted top-ups')
+    expect(
+      await deletion.findByText(
+        'No pass started in the slot that began Dec 26, 2026, 3:05 AM UTC, and a pass starts within ten minutes of its slot. In a cluster read the CronJob of this job and the events of its last Job. Where the service starts the job itself, read its log.',
+      ),
+    ).toBeInTheDocument()
+    expect(deletion.getByText('Run asked for')).toBeInTheDocument()
+  })
+
+  test('shows a job of a service that does not say its last pass or an overdue slot as before', async () => {
+    fakeRoutes({ ...routesOf('VIEWER'), [paymentJobs]: jobs({ ...ofThePayments, states: ['OVERDUE'] }) })
+    renderApp(page)
+
+    const check = await checkOfTheTopUps()
+    expect(await check.findByText(/The next pass starts in the slot that begins Dec 26, 2026, 4:00 AM UTC/)).toBeInTheDocument()
+    expect(check.queryByText('Last pass that ended')).not.toBeInTheDocument()
+    expect(check.getByText('Next slot begins')).toBeInTheDocument()
+    const late = await checkOfThePayments()
+    expect(
+      await late.findByText('No pass started in the slot of now, and a pass starts within ten minutes of its slot. Read the log of the worker of this check. Run now asks for a pass.'),
+    ).toBeInTheDocument()
+  })
+
   test('shows the check of the remittances between the two others and asks remittance-service for its run', async () => {
     const { received } = changingRoutes({ ...routesOf('OPERATOR'), [runOfTheRemittances]: { body: { change: asked, job: { ...ofTheRemittances, states: ['RUN_ASKED'], runAsked: asked } } } })
     const user = renderApp(page)

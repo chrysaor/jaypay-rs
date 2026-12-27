@@ -98,6 +98,58 @@ impl Stack {
         FORGETTING.every.slot_of(now)
     }
 
+    async fn late_by(&self, instance: &str, minutes: u64) -> (Forgetting, ToldToEnd) {
+        let now: OffsetDateTime = sqlx::query_scalar("SELECT clock_timestamp()")
+            .fetch_one(self.database.pool())
+            .await
+            .unwrap();
+        let every = Every {
+            period: Duration::from_secs(
+                u64::try_from(now.unix_timestamp()).unwrap() - minutes * 60,
+            ),
+            offset: Duration::ZERO,
+        };
+        let told = ToldToEnd::default();
+        (
+            Forgetting::new(
+                self.database.pool().clone(),
+                instance.to_owned(),
+                Pace {
+                    every,
+                    ..ONE_AT_ONCE
+                },
+                told.clone(),
+            ),
+            told,
+        )
+    }
+
+    async fn an_hour_goes_by(&self) {
+        sqlx::query(
+            "UPDATE scheduled_job_run SET slot_start = slot_start - interval '1 hour', \
+                 started_at = started_at - interval '1 hour', moved_at = moved_at - interval '1 hour', \
+                 ended_at = ended_at - interval '1 hour', leased_until = leased_until - interval '1 hour'",
+        )
+        .execute(self.database.pool())
+        .await
+        .unwrap();
+    }
+
+    async fn asked(&self, worker: &Forgetting, action: &str) -> jobs::Change {
+        let (request_key, reason) = (Uuid::now_v7().to_string(), reason());
+        let asked = Asked {
+            request_key: &request_key,
+            reason: &reason,
+        };
+        let pool = self.database.pool();
+        match action {
+            "RESUME" => jobs::resume(pool, worker, asked).await,
+            _ => jobs::run_now(pool, worker, asked).await,
+        }
+        .unwrap()
+        .unwrap()
+    }
+
     async fn the_runs_began_earlier_by(&self, hours: i32) {
         sqlx::query(
             "UPDATE scheduled_job_run SET slot_start = slot_start - make_interval(hours => $1), \
@@ -449,6 +501,206 @@ async fn a_batch_that_fails_closes_the_run_as_failed_with_the_reason_and_the_nex
     assert_eq!(stack.kept().await, 0);
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_job_tells_its_last_run_that_ended_as_done_failed_or_stopped_beside_the_one_that_is_open()
+ {
+    let stack = Stack::start().await;
+    let (worker, told_to_end) = stack.worker("a");
+    let pool = stack.database.pool();
+    let last = async || jobs::status(pool, &worker).await.unwrap().last_run;
+    assert_eq!(last().await, None);
+
+    stack.handled(1, 0).await;
+    jobs::look(pool, &worker).await.unwrap();
+    let done = last().await.unwrap();
+    assert_eq!(
+        (done.run_id, done.started_by.as_str(), done.result.as_str()),
+        (1, "TIMER", "DONE")
+    );
+    assert_eq!((done.stopped, done.failure.clone()), (false, None));
+    assert!(done.started_at <= done.ended_at, "{done:?}");
+
+    stack.the_runs_began_earlier_by(1).await;
+    sqlx::query("ALTER TABLE outlast_inbox RENAME TO outlast_inbox_away")
+        .execute(pool)
+        .await
+        .unwrap();
+    let failed = jobs::look(pool, &worker).await;
+    sqlx::query("ALTER TABLE outlast_inbox_away RENAME TO outlast_inbox")
+        .execute(pool)
+        .await
+        .unwrap();
+    assert!(failed.is_err(), "{failed:?}");
+    let failed = last().await.unwrap();
+    assert_eq!((failed.run_id, failed.result.as_str()), (2, "FAILED"));
+    assert!(!failed.stopped, "{failed:?}");
+    assert!(
+        failed.failure.as_deref().unwrap().contains("outlast_inbox"),
+        "{failed:?}"
+    );
+
+    stack.the_runs_began_earlier_by(1).await;
+    stack.handled(3, 0).await;
+    jobs::admit(pool, &worker).await.unwrap();
+    let held = worker.take().await.unwrap().unwrap();
+    assert_eq!(worker.batch(&held).await.unwrap(), Batch::Forgot(1));
+    let running = jobs::status(pool, &worker).await.unwrap();
+    assert_eq!(running.states(), [State::Running]);
+    assert_eq!(running.open_run.map(|run| run.run_id), Some(3));
+    assert_eq!(
+        running.last_run.map(|run| (run.run_id, run.result)),
+        Some((2, "FAILED".to_owned()))
+    );
+
+    told_to_end.tell();
+    assert_eq!(worker.batch(&held).await.unwrap(), Batch::Stopped);
+    let stopped = jobs::status(pool, &worker).await.unwrap();
+    let last = stopped.last_run.unwrap();
+    assert_eq!((last.run_id, last.result.as_str()), (3, "STOPPED"));
+    assert_eq!((last.stopped, last.failure), (true, None));
+    assert_eq!(stopped.open_run, None);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_slot_ten_minutes_old_without_its_run_is_overdue_until_a_run_starts_in_it() {
+    let stack = Stack::start().await;
+    let pool = stack.database.pool();
+    let (worker, _) = stack.late_by("a", 20).await;
+    let slot = worker_slot(&worker);
+    jobs::look(pool, &worker).await.unwrap();
+    let in_its_slot = jobs::status(pool, &worker).await.unwrap();
+    stack.an_hour_goes_by().await;
+    let (early, _) = stack.late_by("b", 9).await;
+
+    let late = jobs::status(pool, &worker).await.unwrap();
+    let not_yet = jobs::status(pool, &early).await.unwrap();
+    let began = jobs::look(pool, &worker).await.unwrap();
+    let after = jobs::status(pool, &worker).await.unwrap();
+
+    assert_eq!(in_its_slot.overdue_slot(), None);
+    assert_eq!(in_its_slot.states(), [State::Idle]);
+    assert_eq!(late.overdue_slot(), Some(slot));
+    assert_eq!(late.states(), [State::Overdue]);
+    assert_eq!(not_yet.overdue_slot(), None);
+    assert_eq!(not_yet.states(), [State::Idle]);
+    assert_eq!(began, Admitted::Began(StartedBy::Timer));
+    assert_eq!(after.overdue_slot(), None);
+    assert_eq!(after.states(), [State::Idle]);
+    assert_eq!(after.last_run.map(|run| run.run_id), Some(2));
+}
+
+fn worker_slot(worker: &Forgetting) -> OffsetDateTime {
+    let period = jobs::Job::definition(worker).schedule.period;
+    OffsetDateTime::from_unix_timestamp(i64::try_from(period.as_secs()).unwrap()).unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_job_that_never_ran_or_is_paused_or_whose_pause_ended_in_the_slot_is_not_overdue() {
+    let stack = Stack::start().await;
+    let pool = stack.database.pool();
+    let (worker, _) = stack.late_by("a", 20).await;
+    let never_ran = jobs::status(pool, &worker).await.unwrap();
+    jobs::look(pool, &worker).await.unwrap();
+    stack.an_hour_goes_by().await;
+    let overdue = jobs::status(pool, &worker).await.unwrap();
+
+    stack.paused(&worker).await;
+    let paused = jobs::status(pool, &worker).await.unwrap();
+    let resume = stack.asked(&worker, "RESUME").await;
+    let resumed = jobs::status(pool, &worker).await.unwrap();
+    sqlx::query(
+        "UPDATE scheduled_job_change SET changed_at = changed_at - interval '1 hour', \
+             paused_until = paused_until - interval '1 hour'",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    let resumed_a_slot_ago = jobs::status(pool, &worker).await.unwrap();
+
+    assert_eq!(never_ran.overdue_slot(), None);
+    assert_eq!(never_ran.states(), [State::Idle]);
+    assert_eq!(overdue.states(), [State::Overdue]);
+    assert_eq!(overdue.pause_over_at, None);
+    assert_eq!(paused.states(), [State::Paused]);
+    assert_eq!(paused.overdue_slot(), None);
+    assert_eq!(resumed.pause_over_at, Some(resume.changed_at));
+    assert_eq!(resumed.overdue_slot(), None);
+    assert_eq!(resumed.states(), [State::Idle]);
+    assert_eq!(resumed_a_slot_ago.states(), [State::Overdue]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_pause_that_ended_by_itself_is_over_at_its_end_and_not_at_a_later_resume_of_another_pause()
+ {
+    let stack = Stack::start().await;
+    let pool = stack.database.pool();
+    let (worker, _) = stack.late_by("a", 20).await;
+    stack.paused(&worker).await;
+    let until: OffsetDateTime = sqlx::query_scalar(
+        "UPDATE scheduled_job_change SET changed_at = changed_at - interval '3 hours', \
+             paused_until = paused_until - interval '3 hours' RETURNING paused_until",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE scheduled_job SET paused_until = paused_until - interval '3 hours'")
+        .execute(pool)
+        .await
+        .unwrap();
+
+    let ended_by_itself = jobs::status(pool, &worker).await.unwrap();
+
+    assert_eq!(ended_by_itself.paused, None);
+    assert_eq!(ended_by_itself.pause_over_at, Some(until));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_slot_is_not_overdue_when_staff_started_a_run_in_it_or_a_run_of_before_was_taken_up_in_it()
+ {
+    let stack = Stack::start().await;
+    let pool = stack.database.pool();
+    let (worker, _) = stack.late_by("a", 20).await;
+    let slot = worker_slot(&worker);
+    jobs::look(pool, &worker).await.unwrap();
+    stack.an_hour_goes_by().await;
+    let change = stack.asked(&worker, "RUN_NOW").await.change_id;
+    let asked = jobs::status(pool, &worker).await.unwrap();
+    let by_staff = jobs::look(pool, &worker).await.unwrap();
+    let after_staff = jobs::status(pool, &worker).await.unwrap();
+    let no_timer_run = jobs::look(pool, &worker).await.unwrap();
+
+    assert_eq!(asked.states(), [State::RunAsked, State::Overdue]);
+    assert_eq!(by_staff, Admitted::Began(StartedBy::Staff { change }));
+    assert_eq!(after_staff.overdue_slot(), None);
+    assert_eq!(after_staff.states(), [State::Idle]);
+    assert_eq!(no_timer_run, Admitted::Rests);
+
+    stack.an_hour_goes_by().await;
+    stack.handled(1, 0).await;
+    jobs::admit(pool, &worker).await.unwrap();
+    worker.take().await.unwrap().unwrap();
+    stack.an_hour_goes_by().await;
+    let died = jobs::status(pool, &worker).await.unwrap();
+    let (next, _) = stack.late_by("b", 20).await;
+    let taken_up = jobs::look(pool, &next).await.unwrap();
+    let after = jobs::status(pool, &next).await.unwrap();
+
+    assert_eq!(died.overdue_slot(), None);
+    assert_eq!(died.states(), [State::Stalled]);
+    assert_eq!(taken_up, Admitted::GoesOn);
+    assert!(
+        after.started_last.unwrap() < worker_slot(&next),
+        "{after:?}"
+    );
+    assert!(slot <= worker_slot(&next));
+    assert_eq!(after.overdue_slot(), None);
+    assert_eq!(after.states(), [State::Idle]);
+    assert_eq!(
+        after.last_run.map(|run| run.result),
+        Some("DONE".to_owned())
+    );
+}
+
 fn ended(arguments: &[&str], database: Option<&str>) -> (bool, String) {
     let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_money-query-service"));
     command.args(arguments).env_clear();
@@ -667,6 +919,11 @@ async fn the_service_answers_what_the_job_does_and_takes_a_pause_of_it_from_staf
         "{listed}"
     );
     assert_eq!(job["states"], serde_json::json!(["IDLE"]), "{listed}");
+    assert!(
+        job["lastRun"].is_null() && job["overdueSlotAt"].is_null(),
+        "{listed}"
+    );
+    assert!(job.as_object().unwrap().contains_key("lastRun"), "{listed}");
     assert_eq!(status, reqwest::StatusCode::OK, "{after}");
     assert_eq!(
         after["job"]["states"],

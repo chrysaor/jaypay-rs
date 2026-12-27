@@ -6,7 +6,7 @@ use std::{
 use jaypay_common::{
     database::{POOL_WAIT, STATEMENT},
     http_client::REQUEST_TIMEOUT,
-    jobs::{Begun, Definition, Every, Job, OpenRun, Standing},
+    jobs::{Begun, Definition, Every, Job, LastRun, OpenRun, Standing},
     metrics::{Gauge, Metrics},
 };
 use serde_json::Value;
@@ -306,6 +306,10 @@ const START: &str = "INSERT INTO remittance_ledger_pass (started_at, moved_at, s
 const OPEN_RUN: &str = "SELECT pass_id AS run_id, started_at, started_by, moved_at, stop_asked_by_change, \
          leased_by, leased_until \
      FROM remittance_ledger_pass WHERE ended_at IS NULL";
+
+const LAST_RUN: &str = "SELECT pass_id AS run_id, started_at, ended_at, started_by, result, \
+         stop_asked_by_change IS NOT NULL AND result = 'INCOMPLETE' AS stopped, NULL::text AS failure \
+     FROM remittance_ledger_pass WHERE ended_at IS NOT NULL ORDER BY pass_id DESC LIMIT 1";
 
 const ASK_TO_STOP: &str = "UPDATE remittance_ledger_pass SET stop_asked_by_change = $1 \
      WHERE ended_at IS NULL AND stop_asked_by_change IS NULL";
@@ -1226,6 +1230,10 @@ impl Job for LedgerPass {
 
     async fn turn(&self) -> Result<(), sqlx::Error> {
         LedgerPass::turn(self).await.map(|_| ())
+    }
+
+    async fn last_run(&self, reading: &mut PgConnection) -> Result<Option<LastRun>, sqlx::Error> {
+        sqlx::query_as(LAST_RUN).fetch_optional(reading).await
     }
 }
 
