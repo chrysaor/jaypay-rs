@@ -143,7 +143,7 @@ Each backend log line takes the level of what it tells the operator:
 | `DEBUG` | Detail of one call, off by default | The command a handler received |
 
 - An expected refusal, such as a member that is not valid, no registered account, a charge the bank refused or a transfer refused as invalid, is `INFO`, not `WARN`, so the count of `WARN` lines says that something is broken.
-- A refusal is expected only when the caller who asked gets it as the answer. A refusal inside a scheduled run, such as a payout the bank refused or a merchant without a bank account, reaches nobody, so it is `ERROR`.
+- A refusal is expected only when the caller who asked gets it as the answer. A refusal inside a scheduled run, such as a payout the bank refused or an admitted merchant whose account banking-service does not know, reaches nobody, so it is `ERROR`.
 - Every line names the id of what it is about.
 - A caught exception goes in as the last argument, so the line keeps its class and stack trace. Never log only its message.
 - Never log a bank account number, or a whole request or command object.

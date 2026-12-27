@@ -8,6 +8,7 @@ Unreleased decisions stay here until their release ships. The release column nam
 
 | # | Decision | Release | Status | Evidence |
 | --- | --- | --- | --- | --- |
+| [0283](0283-only-a-merchant-that-was-admitted-and-is-switched-on-is-paid-out.md) | Only a merchant that was admitted and is switched on is paid out | 0.23.0 (unreleased) | accepted | [#1093](https://github.com/chrysaor/jaypay-rs/issues/1093) |
 | [0282](0282-a-merchant-is-a-member-that-was-admitted-with-a-checked-account.md) | A merchant is a member that was admitted with a checked account | 0.23.0 (unreleased) | accepted | [#1093](https://github.com/chrysaor/jaypay-rs/issues/1093) |
 | [0279](0279-a-member-becomes-valid-by-a-notice-of-a-confirmed-bank-account-and-by-no-edit.md) | A member becomes valid by a notice of a confirmed bank account and by no edit | 0.23.0 (unreleased) | accepted | [#1095](https://github.com/chrysaor/jaypay-rs/issues/1095) |
 | [0278](0278-banking-service-chooses-the-account-of-a-payout.md) | banking-service chooses the account of a payout | 0.23.0 (unreleased) | accepted | [#1087](https://github.com/chrysaor/jaypay-rs/issues/1087) |

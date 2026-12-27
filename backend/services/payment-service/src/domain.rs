@@ -434,7 +434,6 @@ pub enum AccountOnFile {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum UnpaidReason {
     MerchantSwitchedOff,
-    NoBankAccount,
     LedgerRefused,
     DebitNotInLedger,
     DebitForAnotherMerchant,
@@ -464,13 +463,12 @@ pub enum MerchantPayouts {
 }
 
 impl UnpaidReason {
-    pub const ALL: [UnpaidReason; 21] = [
+    pub const ALL: [UnpaidReason; 20] = [
         UnpaidReason::MerchantSwitchedOff,
         UnpaidReason::MerchantPayoutsStopped,
         UnpaidReason::MerchantNotReconciled,
         UnpaidReason::RefundInProgress,
         UnpaidReason::MerchantBalanceNegative,
-        UnpaidReason::NoBankAccount,
         UnpaidReason::LedgerRefused,
         UnpaidReason::DebitNotInLedger,
         UnpaidReason::DebitForAnotherMerchant,
@@ -491,7 +489,6 @@ impl UnpaidReason {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::MerchantSwitchedOff => "MERCHANT_SWITCHED_OFF",
-            Self::NoBankAccount => "NO_BANK_ACCOUNT",
             Self::LedgerRefused => "LEDGER_REFUSED",
             Self::DebitNotInLedger => "PAYMENT_DEBIT_NOT_IN_LEDGER",
             Self::DebitForAnotherMerchant => "PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT",
@@ -521,25 +518,20 @@ impl UnpaidReason {
     }
 
     pub fn of(
-        merchant_switched_on: bool,
+        merchant_is_paid: bool,
         last_payout: Option<LastPayout>,
         hold: Option<SettlementHold>,
     ) -> Self {
-        Self::of_merchant(
-            merchant_switched_on,
-            MerchantPayouts::Flow,
-            last_payout,
-            hold,
-        )
+        Self::of_merchant(merchant_is_paid, MerchantPayouts::Flow, last_payout, hold)
     }
 
     pub fn of_merchant(
-        merchant_switched_on: bool,
+        merchant_is_paid: bool,
         merchant: MerchantPayouts,
         last_payout: Option<LastPayout>,
         hold: Option<SettlementHold>,
     ) -> Self {
-        if !merchant_switched_on {
+        if !merchant_is_paid {
             return Self::MerchantSwitchedOff;
         }
         match merchant {
@@ -568,7 +560,6 @@ pub const ENTRY_NOT_POSTABLE: &str = "ENTRY_NOT_POSTABLE";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SettlementHold {
-    NoBankAccount,
     LedgerRefused,
     DebitNotInLedger,
     DebitForAnotherMerchant,
@@ -578,8 +569,7 @@ pub enum SettlementHold {
 }
 
 impl SettlementHold {
-    pub const ALL: [SettlementHold; 7] = [
-        SettlementHold::NoBankAccount,
+    pub const ALL: [SettlementHold; 6] = [
         SettlementHold::LedgerRefused,
         SettlementHold::DebitNotInLedger,
         SettlementHold::DebitForAnotherMerchant,
@@ -588,13 +578,8 @@ impl SettlementHold {
         SettlementHold::EntryNotPostable,
     ];
 
-    pub const OF_THE_ACCOUNT: [SettlementHold; 1] = [SettlementHold::NoBankAccount];
-
-    const NO_BANK_ACCOUNT_AS_0_22_0_STORES_IT: &'static str = "BANK_ACCOUNT_NOT_VALID";
-
     pub fn reason(self) -> UnpaidReason {
         match self {
-            Self::NoBankAccount => UnpaidReason::NoBankAccount,
             Self::LedgerRefused => UnpaidReason::LedgerRefused,
             Self::DebitNotInLedger => UnpaidReason::DebitNotInLedger,
             Self::DebitForAnotherMerchant => UnpaidReason::DebitForAnotherMerchant,
@@ -612,28 +597,11 @@ impl SettlementHold {
         Self::ALL.into_iter().find(|hold| hold.as_str() == value)
     }
 
-    pub fn stored(value: &str) -> Option<Self> {
-        if value == Self::NO_BANK_ACCOUNT_AS_0_22_0_STORES_IT {
-            return Some(Self::NoBankAccount);
-        }
-        Self::parse(value)
-    }
-
-    pub fn stored_as(self) -> impl Iterator<Item = &'static str> {
-        let by_0_22_0 =
-            (self == Self::NoBankAccount).then_some(Self::NO_BANK_ACCOUNT_AS_0_22_0_STORES_IT);
-        std::iter::once(self.as_str()).chain(by_0_22_0)
-    }
-
     pub fn of_the_ledger_refusal(error: Option<&str>) -> Self {
         error
             .and_then(Self::parse)
             .filter(|hold| hold.names_the_debit())
             .unwrap_or(Self::LedgerRefused)
-    }
-
-    pub fn from_the_ledger(self) -> bool {
-        !Self::OF_THE_ACCOUNT.contains(&self)
     }
 
     fn names_the_debit(self) -> bool {
@@ -2781,10 +2749,14 @@ mod tests {
     }
 
     #[test]
-    fn only_a_hold_the_ledger_gave_is_settled_again_and_never_one_of_the_bank_account() {
+    fn every_hold_is_one_the_ledger_gave_and_a_hold_for_the_bank_account_of_before_is_read_as_none()
+    {
+        for of_before in ["NO_BANK_ACCOUNT", "BANK_ACCOUNT_NOT_VALID"] {
+            assert_eq!(SettlementHold::parse(of_before), None);
+            assert_eq!(UnpaidReason::parse(of_before), None);
+        }
         let from_the_ledger: Vec<&str> = SettlementHold::ALL
             .into_iter()
-            .filter(|hold| hold.from_the_ledger())
             .map(SettlementHold::as_str)
             .collect();
 
@@ -2822,6 +2794,7 @@ mod tests {
             ),
             (Some("PAYOUT_RECORDED_OTHERWISE"), "LEDGER_REFUSED"),
             (Some("NO_BANK_ACCOUNT"), "LEDGER_REFUSED"),
+            (Some("BANK_ACCOUNT_NOT_VALID"), "LEDGER_REFUSED"),
             (None, "LEDGER_REFUSED"),
         ] {
             let hold = SettlementHold::of_the_ledger_refusal(error);
@@ -2841,12 +2814,12 @@ mod tests {
             ClosedAsNotPaid, ClosedAsPaid, ClosedButPaid, NeedsReview, NotSent, Paid,
             PaidDespiteRefusal, Processing, Refused, Unconfirmed,
         };
-        use SettlementHold::{LedgerRefused, NoBankAccount};
-        for (switched_on, last_payout, hold, reason) in [
+        use SettlementHold::{EntryNotPostable, LedgerRefused};
+        for (merchant_is_paid, last_payout, hold, reason) in [
             (
                 false,
                 Some(Unconfirmed),
-                Some(NoBankAccount),
+                Some(LedgerRefused),
                 "MERCHANT_SWITCHED_OFF",
             ),
             (
@@ -2881,15 +2854,21 @@ mod tests {
                 "PAYOUT_CLOSED_BUT_PAID",
             ),
             (true, Some(NotSent), Some(LedgerRefused), "LEDGER_REFUSED"),
-            (true, Some(Refused), Some(NoBankAccount), "NO_BANK_ACCOUNT"),
+            (
+                true,
+                Some(Refused),
+                Some(EntryNotPostable),
+                "ENTRY_NOT_POSTABLE",
+            ),
             (true, Some(Refused), Some(LedgerRefused), "LEDGER_REFUSED"),
-            (true, None, Some(NoBankAccount), "NO_BANK_ACCOUNT"),
+            (true, None, Some(EntryNotPostable), "ENTRY_NOT_POSTABLE"),
             (true, None, Some(LedgerRefused), "LEDGER_REFUSED"),
             (true, Some(Refused), None, "PAYOUT_REFUSED"),
             (true, None, None, "NOT_TRIED"),
         ] {
             assert_eq!(
-                UnpaidReason::of(switched_on, last_payout.map(LastPayout::from), hold).as_str(),
+                UnpaidReason::of(merchant_is_paid, last_payout.map(LastPayout::from), hold)
+                    .as_str(),
                 reason
             );
         }

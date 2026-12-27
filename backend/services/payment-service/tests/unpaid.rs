@@ -180,7 +180,7 @@ async fn every_paid_payment_no_run_paid_out_is_listed_with_its_reason() {
     assert_eq!(
         reasons(&service).await,
         [
-            (no_account, "NO_BANK_ACCOUNT".to_owned()),
+            (no_account, "NOT_TRIED".to_owned()),
             (ledger_refused, "LEDGER_REFUSED".to_owned()),
             (unconfirmed, "PAYOUT_UNCONFIRMED".to_owned()),
             (refused, "PAYOUT_REFUSED".to_owned()),
@@ -263,7 +263,7 @@ async fn an_unpaid_payment_says_its_merchant_its_amount_how_long_it_waits_and_it
     assert_eq!(listed[0]["paymentId"], waiting);
     assert_eq!(listed[0]["franchiseId"], merchant.as_str());
     assert_eq!(listed[0]["amount"], 1000);
-    assert_eq!(listed[0]["reason"], "NO_BANK_ACCOUNT");
+    assert_eq!(listed[0]["reason"], "NOT_TRIED");
     assert!(listed[0]["paidAt"].is_string());
     let waited_at_most = 7210 + approved_two_hours_ago.elapsed().as_secs() as i64;
     assert!((7190..waited_at_most).contains(&listed[0]["waitingSeconds"].as_i64().unwrap()));
@@ -280,10 +280,7 @@ async fn a_payment_leaves_the_list_once_what_held_it_is_gone() {
     let merchant = service.merchant_whose_account_banking_lost().await;
     let payment = service.paid(&merchant, 1000).await;
     service.settle().await;
-    assert_eq!(
-        reasons(&service).await,
-        [(payment, "NO_BANK_ACCOUNT".to_owned())]
-    );
+    assert_eq!(reasons(&service).await, [(payment, "NOT_TRIED".to_owned())]);
     service.jaypay.with(|ledger| {
         ledger.accounts.insert(
             merchant.clone(),
@@ -360,11 +357,7 @@ async fn the_gauges_count_the_unpaid_payments_of_each_reason_and_the_age_of_the_
     let service = Payment::start().await;
     let before = service.metrics().await;
     assert_eq!(
-        gauge(
-            &before,
-            "jaypay_settlement_unpaid_payments",
-            "NO_BANK_ACCOUNT"
-        ),
+        gauge(&before, "jaypay_settlement_unpaid_payments", "NOT_TRIED"),
         None
     );
     let merchant = service.merchant_whose_account_banking_lost().await;
@@ -383,18 +376,13 @@ async fn the_gauges_count_the_unpaid_payments_of_each_reason_and_the_age_of_the_
 
     let metrics = service.metrics().await;
     assert_eq!(
-        gauge(
-            &metrics,
-            "jaypay_settlement_unpaid_payments",
-            "NO_BANK_ACCOUNT"
-        )
-        .as_deref(),
+        gauge(&metrics, "jaypay_settlement_unpaid_payments", "NOT_TRIED").as_deref(),
         Some("2")
     );
     let oldest: i64 = gauge(
         &metrics,
         "jaypay_settlement_oldest_unpaid_payment_age_seconds",
-        "NO_BANK_ACCOUNT",
+        "NOT_TRIED",
     )
     .unwrap()
     .parse()
@@ -411,7 +399,6 @@ async fn the_gauges_count_the_unpaid_payments_of_each_reason_and_the_age_of_the_
         "PAYOUT_UNCONFIRMED",
         "PAYOUT_REFUSED",
         "PAYOUT_NOT_SETTLED",
-        "NOT_TRIED",
     ] {
         assert_eq!(
             gauge(&metrics, "jaypay_settlement_unpaid_payments", reason).as_deref(),
@@ -440,7 +427,7 @@ async fn the_gauges_count_the_unpaid_payments_of_each_reason_and_the_age_of_the_
         gauge(
             &service.metrics().await,
             "jaypay_settlement_unpaid_payments",
-            "NO_BANK_ACCOUNT"
+            "NOT_TRIED"
         )
         .as_deref(),
         Some("0")
@@ -448,7 +435,7 @@ async fn the_gauges_count_the_unpaid_payments_of_each_reason_and_the_age_of_the_
 }
 
 #[tokio::test]
-async fn a_payment_whose_merchant_account_is_not_valid_records_and_sends_nothing_and_waits_as_one_without_an_account()
+async fn a_payment_whose_merchant_account_is_not_valid_records_and_sends_nothing_and_waits_without_a_hold()
  {
     let service = Payment::start().await;
     let merchant = merchant_with(&service, ACCOUNT).await;
@@ -471,32 +458,27 @@ async fn a_payment_whose_merchant_account_is_not_valid_records_and_sends_nothing
     assert_eq!(
         reasons(&service).await,
         [
-            (payment, "NO_BANK_ACCOUNT".to_owned()),
-            (no_account, "NO_BANK_ACCOUNT".to_owned()),
+            (payment, "NOT_TRIED".to_owned()),
+            (no_account, "NOT_TRIED".to_owned()),
         ]
     );
     let (status, listed) = service
         .get(&format!("/merchants/{merchant}/payments"))
         .await;
     assert_eq!(status, StatusCode::OK, "{listed}");
-    assert_eq!(listed["payments"][0]["unpaidReason"], "NO_BANK_ACCOUNT");
+    assert_eq!(listed["payments"][0]["unpaidReason"], "NOT_TRIED");
     let metrics = service.metrics().await;
     assert_eq!(
-        gauge(
-            &metrics,
-            "jaypay_settlement_unpaid_payments",
-            "NO_BANK_ACCOUNT"
-        )
-        .as_deref(),
+        gauge(&metrics, "jaypay_settlement_unpaid_payments", "NOT_TRIED").as_deref(),
         Some("2")
     );
-    assert!(!metrics.contains("BANK_ACCOUNT_NOT_VALID"), "{metrics}");
-    let holds: Vec<String> =
+    assert!(!metrics.contains("BANK_ACCOUNT"), "{metrics}");
+    let holds: Vec<Option<String>> =
         sqlx::query_scalar("SELECT settlement_hold FROM payment ORDER BY payment_id")
             .fetch_all(service.database.pool())
             .await
             .unwrap();
-    assert_eq!(holds, ["NO_BANK_ACCOUNT", "NO_BANK_ACCOUNT"]);
+    assert_eq!(holds, [None, None]);
 
     service
         .jaypay
@@ -506,47 +488,8 @@ async fn a_payment_whose_merchant_account_is_not_valid_records_and_sends_nothing
     assert_eq!(service.status_of(payment).await, "SETTLED");
     assert_eq!(
         reasons(&service).await,
-        [(no_account, "NO_BANK_ACCOUNT".to_owned())]
+        [(no_account, "NOT_TRIED".to_owned())]
     );
-}
-
-#[tokio::test]
-async fn the_hold_0_22_0_names_for_an_account_that_is_not_valid_is_moved_and_still_read_when_it_writes_it_again()
- {
-    let service = Payment::start().await;
-    let merchant = merchant_with(&service, ACCOUNT).await;
-    let payment = service.paid(&merchant, 1000).await;
-    let pool = service.database.pool();
-    let written_by_0_22_0 =
-        "UPDATE payment SET settlement_hold = 'BANK_ACCOUNT_NOT_VALID', settlement_held_at = now()";
-    sqlx::query(written_by_0_22_0).execute(pool).await.unwrap();
-    let moved = include_str!("../migrations/0063_no_hold_for_an_account_that_is_not_valid.sql");
-    sqlx::raw_sql(moved).execute(pool).await.unwrap();
-    let hold: String = sqlx::query_scalar("SELECT settlement_hold FROM payment")
-        .fetch_one(pool)
-        .await
-        .unwrap();
-    assert_eq!(hold, "NO_BANK_ACCOUNT");
-
-    sqlx::query(written_by_0_22_0).execute(pool).await.unwrap();
-    assert_eq!(
-        reasons(&service).await,
-        [(payment, "NO_BANK_ACCOUNT".to_owned())]
-    );
-    let (status, listed) = service
-        .get(&format!("/merchants/{merchant}/payments"))
-        .await;
-    assert_eq!(status, StatusCode::OK, "{listed}");
-    assert_eq!(listed["payments"][0]["unpaidReason"], "NO_BANK_ACCOUNT");
-
-    service.settle().await;
-
-    assert_eq!(service.status_of(payment).await, "SETTLED");
-    let left: Option<String> = sqlx::query_scalar("SELECT settlement_hold FROM payment")
-        .fetch_one(pool)
-        .await
-        .unwrap();
-    assert_eq!(left, None);
 }
 
 #[tokio::test]

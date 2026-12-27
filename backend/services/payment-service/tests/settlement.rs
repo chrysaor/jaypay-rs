@@ -61,7 +61,6 @@ fn reports(service: &Payment) -> Vec<String> {
                 step["step"].as_str().unwrap(),
                 step["outcome"].as_str().unwrap(),
             ) {
-                ("SETTLEMENT_STARTED", "IN_PROGRESS") => format!("waiting for an account {id}"),
                 ("SETTLEMENT_STARTED", "SUCCEEDED") => format!("started {id}"),
                 ("MERCHANT_PAID_OUT", "SUCCEEDED") => format!("paid out {id} PAID"),
                 ("MERCHANT_PAID_OUT", "FAILED") => format!("paid out {id} REFUSED"),
@@ -180,7 +179,7 @@ async fn reports_the_start_the_payout_and_the_settlement_of_each_payment() {
 }
 
 #[tokio::test]
-async fn reports_a_payment_waiting_for_its_merchants_account_and_a_refused_payout_without_settling_them()
+async fn reports_a_refused_payout_without_settling_it_and_no_step_for_a_merchant_whose_account_banking_lost()
  {
     let service = Payment::start().await;
     let one = service
@@ -195,11 +194,7 @@ async fn reports_a_payment_waiting_for_its_merchants_account_and_a_refused_payou
 
     assert_eq!(
         reports(&service),
-        [
-            format!("waiting for an account {one}"),
-            format!("started {two}"),
-            format!("paid out {two} REFUSED")
-        ]
+        [format!("started {two}"), format!("paid out {two} REFUSED")]
     );
     assert_eq!(statuses(&service, &[one, two]).await, ["PAID", "PAID"]);
 }
@@ -209,7 +204,7 @@ async fn logs_a_payout_nobody_is_told_about_as_error_and_a_payout_without_an_ans
     let service = Payment::start().await;
     let without_account = service.merchant_whose_account_banking_lost().await;
     let first = merchant_with(&service, FIRST).await;
-    let one = service.paid(&without_account, 9700).await;
+    service.paid(&without_account, 9700).await;
     let two = service.paid(&first, 4825).await;
     let three = service
         .paid(&merchant_with(&service, SECOND).await, 194)
@@ -225,7 +220,7 @@ async fn logs_a_payout_nobody_is_told_about_as_error_and_a_payout_without_an_ans
             (
                 "ERROR",
                 &format!(
-                    "Merchant {without_account} has no bank account, so payment {one} stays paid"
+                    "banking-service knows no account of merchant {without_account}, which was admitted with one, so no payment of it is paid out until banking-service answers with an account"
                 ),
             ),
             (
@@ -391,7 +386,7 @@ async fn pays_a_payment_that_another_run_already_paid_under_the_same_id_only_onc
 }
 
 #[tokio::test]
-async fn leaves_a_payment_unsettled_while_its_merchant_has_no_account() {
+async fn leaves_a_payment_unsettled_and_not_held_while_banking_knows_no_account_of_its_merchant() {
     let service = Payment::start().await;
     let one = service
         .paid(&service.merchant_whose_account_banking_lost().await, 9700)
@@ -404,6 +399,7 @@ async fn leaves_a_payment_unsettled_while_its_merchant_has_no_account() {
 
     assert_eq!(service.jaypay.sent(), ["200-2:4825 SUCCEEDED"]);
     assert_eq!(service.payable_ids().await, [one]);
+    assert_eq!(hold_of(&service, one).await, None);
 }
 
 #[tokio::test]
@@ -1271,10 +1267,7 @@ async fn a_merchant_whose_account_is_not_answered_waits_and_the_merchants_after_
     );
     assert_eq!(service.jaypay.sent(), ["200-2:4825 SUCCEEDED"]);
     assert_eq!(hold_of(&service, first).await, None);
-    assert_eq!(
-        hold_of(&service, waiting[0]).await.as_deref(),
-        Some("NO_BANK_ACCOUNT")
-    );
+    assert_eq!(hold_of(&service, waiting[0]).await, None);
     assert_eq!(
         service.jaypay.with(|ledger| ledger.account_lookups.clone()),
         [without_account, unreadable.clone(), failing.clone(), after]
