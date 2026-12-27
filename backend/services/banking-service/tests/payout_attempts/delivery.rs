@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use tokio::sync::mpsc;
 
 use super::{
-    Banking, Outcome, evidence_case::landed, new_request_id, observe, payment, record, registered,
+    Banking, RECORDED, evidence_case::landed, new_request_id, observe, payment, record, registered,
     support,
 };
 
@@ -20,7 +20,7 @@ async fn ready() -> (Banking, String, Value) {
     let db = &banking.database;
     let key = new_request_id();
     let attempt = payment(&key);
-    assert_eq!(record(db, &attempt).await.unwrap(), Outcome::Recorded);
+    assert_eq!(record(db, &attempt).await.unwrap(), RECORDED);
     landed(&banking, &attempt).await;
     let answer = PretendBank::new(db.clone(), crate::support::business_zone())
         .inquire(&key)
@@ -293,7 +293,7 @@ async fn an_unavailable_delivery_store_rolls_back_the_landed_observation() {
     let db = &banking.database;
     let key = new_request_id();
     let attempt = payment(&key);
-    assert_eq!(record(db, &attempt).await.unwrap(), Outcome::Recorded);
+    assert_eq!(record(db, &attempt).await.unwrap(), RECORDED);
     landed(&banking, &attempt).await;
     let answer = PretendBank::new(db.clone(), crate::support::business_zone())
         .inquire(&key)
@@ -363,7 +363,7 @@ async fn a_blocked_correction_cannot_miss_a_concurrent_first_observation() {
     let db = &banking.database;
     let key = new_request_id();
     let attempt = payment(&key);
-    assert_eq!(record(db, &attempt).await.unwrap(), Outcome::Recorded);
+    assert_eq!(record(db, &attempt).await.unwrap(), RECORDED);
     landed(&banking, &attempt).await;
     let bank = PretendBank::new(db.clone(), crate::support::business_zone());
     let answer = bank.inquire(&key).await.unwrap();
@@ -583,7 +583,7 @@ async fn a_hold_waiting_for_a_receiver_does_not_block_another_movement() {
     let key = new_request_id();
     let mut attempt = payment(&key);
     attempt.payment_id += 1;
-    assert_eq!(record(db, &attempt).await.unwrap(), Outcome::Recorded);
+    assert_eq!(record(db, &attempt).await.unwrap(), RECORDED);
     landed(&banking, &attempt).await;
     let answer = PretendBank::new(db.clone(), crate::support::business_zone())
         .inquire(&key)

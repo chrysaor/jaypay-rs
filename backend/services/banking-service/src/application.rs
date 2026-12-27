@@ -114,7 +114,7 @@ pub trait Accounts: Send + Sync {
         limit: i64,
     ) -> impl Future<Output = Result<Vec<AccountChange>, StoreFailed>> + Send;
 
-    fn latest_of(
+    fn current_of(
         &self,
         membership_id: &str,
     ) -> impl Future<Output = Result<Option<RegisteredBankAccount>, StoreFailed>> + Send;
@@ -354,7 +354,7 @@ impl<S: Accounts + Transfers, B: Bank, M: Members, R: Remittances> BankingServic
         &self,
         membership_id: &str,
     ) -> Result<Option<RegisteredBankAccount>, StoreFailed> {
-        self.store.latest_of(membership_id).await
+        self.store.current_of(membership_id).await
     }
 
     pub async fn transfer(

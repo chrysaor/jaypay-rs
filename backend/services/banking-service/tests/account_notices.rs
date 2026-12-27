@@ -3,7 +3,7 @@ mod support;
 use std::time::Duration;
 
 use banking_service::{
-    ACCOUNT_NOTICES,
+    ACCOUNT_NOTICES, COMPANY_BANK_ACCOUNT_NUMBER,
     adapter::{
         account_notices::{AccountNotices, JOB, Pace},
         membership::MembershipService,
@@ -16,7 +16,7 @@ use jaypay_common::{
 };
 use reqwest::StatusCode;
 use serde_json::{Value, json};
-use support::{Banking, Notices, Reply, TEST_TIMEOUT, logged, registration};
+use support::{Banking, Notices, Postgres, Reply, TEST_TIMEOUT, logged, registration};
 use tokio::time::sleep;
 
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
@@ -265,7 +265,7 @@ async fn a_notice_that_fails_ends_the_run_failed_and_the_run_of_the_next_slot_te
 }
 
 #[tokio::test]
-async fn only_a_member_whose_newest_account_is_valid_and_was_registered_in_the_last_day_is_told() {
+async fn only_a_member_whose_current_account_is_valid_and_was_registered_in_the_last_day_is_told() {
     let banking = Banking::start().await;
     for member in ["3", "4", "5", "6", "7"] {
         banking.members.answer(member, Reply::member(false));
@@ -360,4 +360,67 @@ async fn staff_read_the_job_among_the_scheduled_jobs_of_the_service() {
         .map(|job| job["name"].clone())
         .collect();
     assert_eq!(names, [JOB]);
+}
+
+#[tokio::test]
+async fn the_account_registered_last_decides_who_is_told_and_not_the_greatest_id() {
+    let banking = Banking::start().await;
+    for member in ["3", "4", "5"] {
+        banking.members.answer(member, Reply::member(false));
+    }
+    stored_by_hand(&banking, 60, "3", true, "2 hours").await;
+    stored_by_hand(&banking, 5, "3", true, "1 hour").await;
+    stored_by_hand(&banking, 70, "4", true, "2 hours").await;
+    stored_by_hand(&banking, 6, "4", false, "1 hour").await;
+    stored_by_hand(&banking, 7, "5", true, "1 hour").await;
+    sqlx::query(
+        "UPDATE registered_bank_account SET bank_account_number = $1 \
+         WHERE registered_bank_account_id = 7",
+    )
+    .bind(COMPANY_BANK_ACCOUNT_NUMBER)
+    .execute(banking.database.pool())
+    .await
+    .unwrap();
+
+    jobs::look(banking.database.pool(), &worker(&banking))
+        .await
+        .unwrap();
+
+    assert_eq!(banking.members.told(), ["3"]);
+    assert_eq!(runs(&banking).await, [done(1)]);
+}
+
+#[tokio::test]
+async fn a_member_whose_change_the_migration_wrote_is_not_told() {
+    let postgres = Postgres::start().await;
+    let database = postgres.database().await;
+    let mut connection = database.pool().acquire().await.unwrap();
+    postgres
+        .migrations()
+        .run_to(23, &mut *connection)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO registered_bank_account (registered_bank_account_id, membership_id, bank_name, \
+         bank_account_number, linked_status_is_valid) VALUES (3, '3', 'KB bank', '100-3', true)",
+    )
+    .execute(&mut *connection)
+    .await
+    .unwrap();
+    drop(connection);
+    let banking = Banking::start_on(postgres).await;
+    banking.members.answer("3", Reply::member(false));
+
+    jobs::look(banking.database.pool(), &worker(&banking))
+        .await
+        .unwrap();
+
+    assert_eq!(
+        banking
+            .rows("SELECT reason_code FROM bank_account_change")
+            .await,
+        ["REGISTERED_BEFORE_THE_CHANGE_RECORDS"]
+    );
+    assert!(banking.members.told().is_empty());
+    assert!(!banking.members.is_valid("3"));
 }

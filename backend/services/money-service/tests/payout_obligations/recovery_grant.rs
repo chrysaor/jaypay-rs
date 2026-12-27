@@ -1,6 +1,6 @@
 use super::{
     Money, PRICE, PayoutObligation, approve_limit,
-    bank_binding::{attempt, limits, register},
+    bank_binding::{Outcome, attempt, limits, record, register, terms_of},
     control, enforcing, fail_reservation_commit,
     first_grant::{BEFORE_RESERVATION, BUDGET_LOCK, overlap},
     grant_identity::identity,
@@ -12,7 +12,7 @@ use crate::support::bank_evidence::{
 };
 use crate::support::request_ids::{booked_on, named_by_the_ledger};
 use axum::http::HeaderMap;
-use banking_service::adapter::payout_attempt::{Attempt, Outcome, record};
+use banking_service::adapter::payout_attempt::Attempt;
 use banking_service::{
     adapter::bank::{
         PAYS_LATE_ACCOUNT_SUFFIX, PROCESSING_ACCOUNT_SUFFIX, PretendBank,

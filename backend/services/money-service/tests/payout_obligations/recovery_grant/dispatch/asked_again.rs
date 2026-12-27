@@ -309,7 +309,10 @@ async fn a_waiting_payout_leaves_for_the_account_of_its_attempt_after_the_mercha
     limits(&case.money, &case.payout).await;
     let mut moved = body.clone();
     moved["accountId"] = replacement.to_string().into();
-    assert_eq!(prepare_status(&request, &moved).await, StatusCode::CONFLICT);
+    assert_eq!(
+        prepare_status(&request, &moved).await,
+        StatusCode::BAD_REQUEST
+    );
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     assert_eq!(recorded_usage(&case.money).await, (0, 0));
     assert_eq!(prepare_status(&request, &body).await, StatusCode::ACCEPTED);
@@ -323,29 +326,6 @@ async fn a_waiting_payout_leaves_for_the_account_of_its_attempt_after_the_mercha
     .await
     .unwrap();
     assert_eq!(destinations, [case.account]);
-    assert_eq!(recorded_usage(&case.money).await, (1, PRICE / 2));
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_waiting_payout_whose_account_is_no_longer_valid_is_reserved_and_not_sent() {
-    let case = PreparedPayout::new().await;
-    let (request, body, calls) = sender(&case, Proxy::Deliver).await;
-    assert_eq!(prepare_status(&request, &body).await, StatusCode::CONFLICT);
-    sqlx::query(
-        "UPDATE registered_bank_account SET linked_status_is_valid = false
-         WHERE registered_bank_account_id = $1",
-    )
-    .bind(case.account)
-    .execute(case.bank.pool())
-    .await
-    .unwrap();
-    limits(&case.money, &case.payout).await;
-    for _ in 0..2 {
-        assert_eq!(prepare_status(&request, &body).await, StatusCode::ACCEPTED);
-    }
-    assert_eq!(calls.load(Ordering::SeqCst), 3);
-    assert_eq!(booked(&case).await, (0, 0, 1));
-    assert!(answers(&case).await.is_empty());
     assert_eq!(recorded_usage(&case.money).await, (1, PRICE / 2));
 }
 

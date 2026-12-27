@@ -34,7 +34,6 @@ struct RegisteredAccount {
 struct Preparation {
     payment_id: String,
     merchant_id: String,
-    account_id: String,
     amount: i64,
     currency: &'static str,
     attempt_key: String,
@@ -203,30 +202,28 @@ impl Bank for BankingService {
         else {
             return Ok(AccountOnFile::Missing);
         };
+        if registered.linked_status_is_valid != Some(true) {
+            return Ok(AccountOnFile::Missing);
+        }
         let account = BankAccount {
             bank_name: registered.bank_name.unwrap_or_default(),
             account_number,
         };
-        Ok(if registered.linked_status_is_valid == Some(true) {
-            let registration = registered
-                .registered_bank_account_id
-                .filter(|_| registered.membership_id.as_deref() == Some(merchant.as_str()))
-                .and_then(|id| {
-                    id.parse::<i64>()
-                        .ok()
-                        .filter(|n| *n > 0 && n.to_string() == id)
-                });
-            AccountOnFile::Valid(account, registration)
-        } else {
-            AccountOnFile::NotValid(account)
-        })
+        let registration = registered
+            .registered_bank_account_id
+            .filter(|_| registered.membership_id.as_deref() == Some(merchant.as_str()))
+            .and_then(|id| {
+                id.parse::<i64>()
+                    .ok()
+                    .filter(|n| *n > 0 && n.to_string() == id)
+            });
+        Ok(AccountOnFile::Valid(account, registration))
     }
 
     async fn prepare(&self, payout: PayoutPreparation, control_revision: i64) {
         let request = Preparation {
             payment_id: payout.payment_id.to_string(),
             merchant_id: payout.merchant_id.to_string(),
-            account_id: payout.account_id.to_string(),
             amount: payout.amount,
             currency: "KRW",
             attempt_key: format!("settlement-{}", payout.payment_id),

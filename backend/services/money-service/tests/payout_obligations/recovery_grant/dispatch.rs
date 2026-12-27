@@ -1,7 +1,7 @@
 use super::{
     BEFORE_RESERVATION, BUDGET_LOCK, Money, Outcome, PRICE, PayoutObligation, approve_limit,
     attempt, bound, control, enforcing, identity, limits, new_member, offset_payout, overlap,
-    posted, record, recorded_usage, register, stop_every_payout,
+    posted, record, recorded_usage, register, stop_every_payout, terms_of,
 };
 use crate::lift_the_stop;
 use crate::support::{serve, url};
@@ -251,7 +251,8 @@ async fn race_for_budget(case: &PreparedPayout, other: &PayoutObligation, accoun
     let (first, calls) = case.client(false).await;
     let gate = Arc::new(Barrier::new(2));
     let (peer, retries) = case.proxy(Proxy::StageFirstRequest(gate.clone())).await;
-    let staged = peer.prepare(&competing, fence);
+    let competing_terms = terms_of(&competing);
+    let staged = peer.prepare(&competing_terms, fence);
     tokio::pin!(staged);
     tokio::select! {
         result = &mut staged => panic!("request bypassed the gate: {result:?}"),
@@ -261,7 +262,7 @@ async fn race_for_budget(case: &PreparedPayout, other: &PayoutObligation, accoun
         &case.money,
         BEFORE_RESERVATION,
         BUDGET_LOCK,
-        first.prepare(&request, case.fence),
+        first.prepare(&terms_of(&request), case.fence),
         async {
             meet(&gate).await;
             staged.await
@@ -271,11 +272,11 @@ async fn race_for_budget(case: &PreparedPayout, other: &PayoutObligation, accoun
     assert_eq!(winner.unwrap(), case.granted());
     assert_eq!(late.unwrap(), Decision::Refused);
     assert_eq!(
-        peer.prepare(&request, case.fence).await.unwrap(),
+        peer.prepare(&terms_of(&request), case.fence).await.unwrap(),
         case.granted()
     );
     assert_eq!(
-        first.prepare(&competing, fence).await.unwrap(),
+        first.prepare(&terms_of(&competing), fence).await.unwrap(),
         Decision::Refused
     );
     assert_eq!(calls.load(Ordering::SeqCst), 2);
@@ -298,7 +299,8 @@ async fn a_grant_held_past_a_stop_reaches_the_original_caller_and_is_refused_to_
     let (first, calls) = case.proxy(Proxy::DelayReply(gate.clone())).await;
     let (sender, mut observed) = mpsc::unbounded_channel();
     let (peer, retries) = case.proxy(Proxy::Observe(sender)).await;
-    let original = first.prepare(&request, case.fence);
+    let terms = terms_of(&request);
+    let original = first.prepare(&terms, case.fence);
     tokio::pin!(original);
     tokio::select! {
         result = &mut original => panic!("reply bypassed the gate: {result:?}"),
@@ -307,7 +309,7 @@ async fn a_grant_held_past_a_stop_reaches_the_original_caller_and_is_refused_to_
     case.check((1, PRICE / 2)).await;
     stop_every_payout(&case.money).await;
     assert_eq!(
-        peer.prepare(&request, case.fence).await.unwrap(),
+        peer.prepare(&terms_of(&request), case.fence).await.unwrap(),
         Decision::Refused
     );
     case.check((1, PRICE / 2)).await;
@@ -319,7 +321,7 @@ async fn a_grant_held_past_a_stop_reaches_the_original_caller_and_is_refused_to_
     };
     for seen in [case.fence, stopped] {
         assert_eq!(
-            peer.prepare(&request, seen).await.unwrap(),
+            peer.prepare(&terms_of(&request), seen).await.unwrap(),
             Decision::Refused
         );
     }
@@ -338,11 +340,14 @@ async fn a_stop_after_posting_keeps_the_entry_and_refuses_every_request_to_dispa
     let (peer, retries) = case.client(false).await;
     stop_every_payout(&case.money).await;
     assert_eq!(
-        first.prepare(&request, case.fence).await.unwrap(),
+        first
+            .prepare(&terms_of(&request), case.fence)
+            .await
+            .unwrap(),
         Decision::Refused
     );
     assert_eq!(
-        peer.prepare(&request, case.fence).await.unwrap(),
+        peer.prepare(&terms_of(&request), case.fence).await.unwrap(),
         Decision::Refused
     );
     assert_eq!(calls.load(Ordering::SeqCst), 1);
@@ -367,7 +372,10 @@ async fn every_preparation_asks_the_ledger_and_the_net_amount_is_charged_once() 
     let (client, calls) = case.client(false).await;
     for _ in 0..3 {
         assert_eq!(
-            client.prepare(&request, case.fence).await.unwrap(),
+            client
+                .prepare(&terms_of(&request), case.fence)
+                .await
+                .unwrap(),
             case.granted()
         );
     }
@@ -382,7 +390,10 @@ async fn a_lost_grant_reply_is_refused_a_second_permission_under_a_stop() {
     let request = case.attempt();
     let (first, calls) = case.client(true).await;
     assert_eq!(
-        first.prepare(&request, case.fence).await.unwrap(),
+        first
+            .prepare(&terms_of(&request), case.fence)
+            .await
+            .unwrap(),
         Decision::InquireOnly
     );
     assert_eq!(calls.load(Ordering::SeqCst), 1);
@@ -391,7 +402,10 @@ async fn a_lost_grant_reply_is_refused_a_second_permission_under_a_stop() {
     stop_every_payout(&case.money).await;
     let (replacement, retries) = case.client(false).await;
     assert_eq!(
-        replacement.prepare(&request, case.fence).await.unwrap(),
+        replacement
+            .prepare(&terms_of(&request), case.fence)
+            .await
+            .unwrap(),
         Decision::Refused
     );
     assert_eq!(retries.load(Ordering::SeqCst), 1);
@@ -404,7 +418,10 @@ async fn after_a_refusal_two_instances_are_granted_one_reservation() {
     let request = case.attempt();
     let (first, calls) = case.client(false).await;
     assert_eq!(
-        first.prepare(&request, case.fence).await.unwrap(),
+        first
+            .prepare(&terms_of(&request), case.fence)
+            .await
+            .unwrap(),
         Decision::Refused
     );
     case.check((0, 0)).await;
@@ -415,8 +432,8 @@ async fn after_a_refusal_two_instances_are_granted_one_reservation() {
         &case.money,
         BEFORE_RESERVATION,
         BUDGET_LOCK,
-        first.prepare(&request, case.fence),
-        peer.prepare(&request, case.fence),
+        first.prepare(&terms_of(&request), case.fence),
+        peer.prepare(&terms_of(&request), case.fence),
     )
     .await;
     assert_eq!(winner.unwrap(), case.granted());
@@ -432,7 +449,10 @@ async fn a_repeat_is_granted_under_the_control_it_carries_and_refused_under_an_o
     let request = case.attempt();
     let (first, _) = case.client(false).await;
     assert_eq!(
-        first.prepare(&request, case.fence).await.unwrap(),
+        first
+            .prepare(&terms_of(&request), case.fence)
+            .await
+            .unwrap(),
         Decision::Refused
     );
     sqlx::query("UPDATE payout_control SET revision = revision + 1, changed_at = now()")
@@ -446,21 +466,21 @@ async fn a_repeat_is_granted_under_the_control_it_carries_and_refused_under_an_o
         ..case.fence
     };
     assert_eq!(
-        peer.prepare(&request, case.fence).await.unwrap(),
+        peer.prepare(&terms_of(&request), case.fence).await.unwrap(),
         Decision::Refused
     );
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     case.check((0, 0)).await;
     for _ in 0..2 {
         assert_eq!(
-            peer.prepare(&request, changed).await.unwrap(),
+            peer.prepare(&terms_of(&request), changed).await.unwrap(),
             Decision::Granted {
                 reservation_revision: changed.revision
             }
         );
     }
     assert_eq!(
-        peer.prepare(&request, case.fence).await.unwrap(),
+        peer.prepare(&terms_of(&request), case.fence).await.unwrap(),
         Decision::Refused
     );
     assert_eq!(calls.load(Ordering::SeqCst), 4);
@@ -479,7 +499,10 @@ async fn an_attempt_recorded_without_a_control_is_never_asked_about() {
         Outcome::Recorded
     );
     assert_eq!(
-        worker.prepare(&request, case.fence).await.unwrap(),
+        worker
+            .prepare(&terms_of(&request), case.fence)
+            .await
+            .unwrap(),
         Decision::Refused
     );
     assert_eq!(calls.load(Ordering::SeqCst), 0);
@@ -492,7 +515,10 @@ async fn a_repeat_never_asks_the_ledger_after_conflicting_observations() {
     let request = case.attempt();
     let (first, _) = case.client(false).await;
     assert_eq!(
-        first.prepare(&request, case.fence).await.unwrap(),
+        first
+            .prepare(&terms_of(&request), case.fence)
+            .await
+            .unwrap(),
         Decision::Refused
     );
     let landed = super::BankLookup::Received {
@@ -509,7 +535,7 @@ async fn a_repeat_never_asks_the_ledger_after_conflicting_observations() {
     limits(&case.money, &case.payout).await;
     let (peer, calls) = case.client(false).await;
     assert_eq!(
-        peer.prepare(&request, case.fence).await.unwrap(),
+        peer.prepare(&terms_of(&request), case.fence).await.unwrap(),
         Decision::InquireOnly
     );
     assert_eq!(calls.load(Ordering::SeqCst), 0);
@@ -523,7 +549,10 @@ async fn conflicting_observations_before_the_grant_reply_keep_the_reservation_fo
     let request = case.attempt();
     let (client, calls) = case.proxy(Proxy::Contradict).await;
     assert_eq!(
-        client.prepare(&request, case.fence).await.unwrap(),
+        client
+            .prepare(&terms_of(&request), case.fence)
+            .await
+            .unwrap(),
         Decision::InquireOnly
     );
     assert_eq!(calls.load(Ordering::SeqCst), 1);
@@ -540,7 +569,7 @@ async fn a_failed_bank_evidence_read_before_dispatch_is_reported_without_contact
         .await
         .unwrap();
     let error = client
-        .prepare(&case.attempt(), case.fence)
+        .prepare(&terms_of(&case.attempt()), case.fence)
         .await
         .unwrap_err();
     assert_eq!(
@@ -620,7 +649,7 @@ async fn payment_requests(
         .headers(headers);
     let body = serde_json::json!({
         "paymentId":case.payout.payment_id,"merchantId":case.payout.merchant_id,
-        "accountId":case.account.to_string(),"amount":case.attempt().amount,"currency":"KRW",
+        "amount":case.attempt().amount,"currency":"KRW",
         "attemptKey":format!("settlement-{}",case.payout.payment_id),
         "controlIncarnation":case.fence.incarnation.to_string(),"controlRevision":case.fence.revision,
         "obligationRevision":case.fence.obligation_revision
@@ -902,7 +931,10 @@ async fn a_repeat_with_any_changed_term_is_refused_before_the_ledger_is_asked() 
     let request = case.attempt();
     let (client, calls) = case.client(false).await;
     assert_eq!(
-        client.prepare(&request, case.fence).await.unwrap(),
+        client
+            .prepare(&terms_of(&request), case.fence)
+            .await
+            .unwrap(),
         Decision::Refused
     );
     assert_eq!(calls.load(Ordering::SeqCst), 1);
@@ -911,7 +943,6 @@ async fn a_repeat_with_any_changed_term_is_refused_before_the_ledger_is_asked() 
     assert_ne!(replacement, case.account);
     let other_key = new_member();
     for changed in [
-        attempt(&case.payout, replacement, &case.key),
         attempt(&case.payout, case.account, &other_key),
         Attempt {
             amount: PRICE,
@@ -931,7 +962,10 @@ async fn a_repeat_with_any_changed_term_is_refused_before_the_ledger_is_asked() 
         },
     ] {
         assert_eq!(
-            client.prepare(&changed, case.fence).await.unwrap(),
+            client
+                .prepare(&terms_of(&changed), case.fence)
+                .await
+                .unwrap(),
             Decision::Refused
         );
     }
@@ -947,14 +981,17 @@ async fn a_repeat_with_any_changed_term_is_refused_before_the_ledger_is_asked() 
         },
     ] {
         assert_eq!(
-            client.prepare(&request, changed).await.unwrap(),
+            client.prepare(&terms_of(&request), changed).await.unwrap(),
             Decision::Refused
         );
     }
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     case.check((0, 0)).await;
     assert_eq!(
-        client.prepare(&request, case.fence).await.unwrap(),
+        client
+            .prepare(&terms_of(&request), case.fence)
+            .await
+            .unwrap(),
         case.granted()
     );
     let bindings: Vec<(i64, String, i64)> =

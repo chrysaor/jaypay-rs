@@ -5,7 +5,10 @@ use sqlx::{PgConnection, PgPool};
 use tracing::{info, warn};
 use uuid::Uuid;
 
-use crate::application::{Members, Told};
+use crate::{
+    COMPANY_BANK_ACCOUNT_NUMBER,
+    application::{Members, Told},
+};
 
 pub const JOB: &str = "tell-of-confirmed-bank-accounts";
 const LONGEST_FAILURE: usize = 1000;
@@ -43,12 +46,13 @@ const END: &str = "UPDATE scheduled_job_run SET result = $3, failure = $4, ended
          moved_at = clock_timestamp(), lease_id = NULL, leased_by = NULL, leased_until = NULL \
      WHERE run_id = $1 AND lease_id = $2 AND ended_at IS NULL";
 
-const MEMBERS_TO_TELL: &str = "SELECT DISTINCT change.membership_id FROM bank_account_change change \
+const MEMBERS_TO_TELL: &str = "SELECT change.membership_id FROM bank_account_change change \
      JOIN registered_bank_account account ON account.registered_bank_account_id = change.account_after \
      WHERE change.changed_at > clock_timestamp() - make_interval(secs => $1) \
-         AND change.membership_id > $2 AND account.linked_status_is_valid \
-         AND account.registered_bank_account_id = (SELECT max(newest.registered_bank_account_id) \
-             FROM registered_bank_account newest WHERE newest.membership_id = change.membership_id) \
+         AND change.membership_id > $2 AND account.linked_status_is_valid AND account.bank_account_number <> $4 \
+         AND change.reason_code IS DISTINCT FROM 'REGISTERED_BEFORE_THE_CHANGE_RECORDS' \
+         AND NOT EXISTS (SELECT 1 FROM bank_account_change later \
+             WHERE later.membership_id = change.membership_id AND later.change_id > change.change_id) \
      ORDER BY change.membership_id LIMIT $3";
 
 const NOT_ANSWERED: &str =
@@ -130,6 +134,7 @@ impl<M: Members> AccountNotices<M> {
                 .bind(self.pace.of_the_last.as_secs_f64())
                 .bind(&after)
                 .bind(i64::from(self.pace.at_once))
+                .bind(COMPANY_BANK_ACCOUNT_NUMBER)
                 .fetch_all(&self.pool)
                 .await?;
             let Some(last) = members.last() else {

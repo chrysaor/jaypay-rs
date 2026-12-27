@@ -943,7 +943,6 @@ async fn read_payout_outcome(returned: bool) {
     let parsed = parsed.unwrap();
     assert_eq!(parsed.payout.payment_id, original.payment_id);
     assert_eq!(parsed.payout.merchant_id, original.merchant_id);
-    assert_eq!(parsed.payout.account_id, original.account_id);
     assert_eq!(parsed.payout.amount, original.amount);
     assert_eq!(parsed.payout.fence.incarnation, seen.incarnation);
     assert_eq!(Some(parsed.payout.fence.revision), payout.control_revision);

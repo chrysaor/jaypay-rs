@@ -448,7 +448,7 @@ async fn the_gauges_count_the_unpaid_payments_of_each_reason_and_the_age_of_the_
 }
 
 #[tokio::test]
-async fn a_payment_whose_merchant_account_is_not_valid_records_and_sends_nothing_and_waits_with_its_own_reason()
+async fn a_payment_whose_merchant_account_is_not_valid_records_and_sends_nothing_and_waits_as_one_without_an_account()
  {
     let service = Payment::start().await;
     let merchant = merchant_with(&service, ACCOUNT);
@@ -471,7 +471,7 @@ async fn a_payment_whose_merchant_account_is_not_valid_records_and_sends_nothing
     assert_eq!(
         reasons(&service).await,
         [
-            (payment, "BANK_ACCOUNT_NOT_VALID".to_owned()),
+            (payment, "NO_BANK_ACCOUNT".to_owned()),
             (no_account, "NO_BANK_ACCOUNT".to_owned()),
         ]
     );
@@ -479,25 +479,24 @@ async fn a_payment_whose_merchant_account_is_not_valid_records_and_sends_nothing
         .get(&format!("/merchants/{merchant}/payments"))
         .await;
     assert_eq!(status, StatusCode::OK, "{listed}");
-    assert_eq!(
-        listed["payments"][0]["unpaidReason"],
-        "BANK_ACCOUNT_NOT_VALID"
-    );
+    assert_eq!(listed["payments"][0]["unpaidReason"], "NO_BANK_ACCOUNT");
     let metrics = service.metrics().await;
-    for (reason, count) in [("BANK_ACCOUNT_NOT_VALID", "1"), ("NO_BANK_ACCOUNT", "1")] {
-        assert_eq!(
-            gauge(&metrics, "jaypay_settlement_unpaid_payments", reason).as_deref(),
-            Some(count),
-            "{reason}"
-        );
-    }
-    let steps = service.flow_steps(&format!("settlement-{payment}"));
-    assert!(
-        steps.iter().any(|step| step["reason"]
-            .as_str()
-            .is_some_and(|reason| reason.contains("not valid"))),
-        "{steps:?}"
+    assert_eq!(
+        gauge(
+            &metrics,
+            "jaypay_settlement_unpaid_payments",
+            "NO_BANK_ACCOUNT"
+        )
+        .as_deref(),
+        Some("2")
     );
+    assert!(!metrics.contains("BANK_ACCOUNT_NOT_VALID"), "{metrics}");
+    let holds: Vec<String> =
+        sqlx::query_scalar("SELECT settlement_hold FROM payment ORDER BY payment_id")
+            .fetch_all(service.database.pool())
+            .await
+            .unwrap();
+    assert_eq!(holds, ["NO_BANK_ACCOUNT", "NO_BANK_ACCOUNT"]);
 
     service
         .jaypay
@@ -509,6 +508,45 @@ async fn a_payment_whose_merchant_account_is_not_valid_records_and_sends_nothing
         reasons(&service).await,
         [(no_account, "NO_BANK_ACCOUNT".to_owned())]
     );
+}
+
+#[tokio::test]
+async fn the_hold_0_22_0_names_for_an_account_that_is_not_valid_is_moved_and_still_read_when_it_writes_it_again()
+ {
+    let service = Payment::start().await;
+    let merchant = merchant_with(&service, ACCOUNT);
+    let payment = service.paid(&merchant, 1000).await;
+    let pool = service.database.pool();
+    let written_by_0_22_0 =
+        "UPDATE payment SET settlement_hold = 'BANK_ACCOUNT_NOT_VALID', settlement_held_at = now()";
+    sqlx::query(written_by_0_22_0).execute(pool).await.unwrap();
+    let moved = include_str!("../migrations/0063_no_hold_for_an_account_that_is_not_valid.sql");
+    sqlx::raw_sql(moved).execute(pool).await.unwrap();
+    let hold: String = sqlx::query_scalar("SELECT settlement_hold FROM payment")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    assert_eq!(hold, "NO_BANK_ACCOUNT");
+
+    sqlx::query(written_by_0_22_0).execute(pool).await.unwrap();
+    assert_eq!(
+        reasons(&service).await,
+        [(payment, "NO_BANK_ACCOUNT".to_owned())]
+    );
+    let (status, listed) = service
+        .get(&format!("/merchants/{merchant}/payments"))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    assert_eq!(listed["payments"][0]["unpaidReason"], "NO_BANK_ACCOUNT");
+
+    service.settle().await;
+
+    assert_eq!(service.status_of(payment).await, "SETTLED");
+    let left: Option<String> = sqlx::query_scalar("SELECT settlement_hold FROM payment")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    assert_eq!(left, None);
 }
 
 #[tokio::test]

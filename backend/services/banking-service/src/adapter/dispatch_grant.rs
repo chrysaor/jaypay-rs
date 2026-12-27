@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use sqlx::types::Uuid;
 
 pub use super::payout_attempt::Fence;
-use super::payout_attempt::{Attempt, Outcome, record_fenced};
+use super::payout_attempt::{Attempt, Outcome, Payout, record_fenced};
 use crate::NAME;
 
 pub struct Client {
@@ -93,12 +93,14 @@ impl Client {
 
     pub async fn prepare(
         &self,
-        attempt: &Attempt<'_>,
+        payout: &Payout<'_>,
         fence: Fence,
     ) -> Result<Decision, sqlx::Error> {
         Ok(
-            match record_fenced(&self.database, attempt, Some(fence)).await? {
-                Outcome::Recorded | Outcome::Same => self.request(attempt, fence).await?,
+            match record_fenced(&self.database, payout, Some(fence)).await? {
+                Outcome::Recorded { account_id } | Outcome::Same { account_id } => {
+                    self.request(&payout.to(account_id), fence).await?
+                }
                 Outcome::Refused => Decision::Refused,
             },
         )
