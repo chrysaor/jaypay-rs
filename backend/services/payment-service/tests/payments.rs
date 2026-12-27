@@ -334,12 +334,6 @@ async fn refuses_a_payer_that_is_not_a_valid_member() {
     );
     assert_eq!(service.count("SELECT count(*) FROM payment").await, 0);
     assert_eq!(service.count("SELECT count(*) FROM merchant").await, 0);
-    service.jaypay.with(|ledger| ledger.invalid.remove(&payer));
-    let paid = service
-        .pay(&payment(&request_id, &payer, &merchant, "1000"))
-        .await;
-    assert_eq!(status(&paid), "PAID");
-    assert_eq!(service.jaypay.balance(&payer), 9000);
     assert_eq!(service.jaypay.balance(&payer), 10000);
     let steps = service.flow_steps(&request_id);
     assert_eq!(steps.len(), 1);
@@ -348,6 +342,13 @@ async fn refuses_a_payer_that_is_not_a_valid_member() {
         steps[0]["reason"],
         "The payer does not exist or is not valid"
     );
+
+    service.jaypay.with(|ledger| ledger.invalid.remove(&payer));
+    let paid = service
+        .pay(&payment(&request_id, &payer, &merchant, "1000"))
+        .await;
+    assert_eq!(status(&paid), "PAID");
+    assert_eq!(service.jaypay.balance(&payer), 9000);
 }
 
 #[tokio::test]
