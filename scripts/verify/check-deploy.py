@@ -725,6 +725,38 @@ def listeners_that_keep_identity_headers(local):
     return problems
 
 
+def compose_gateway_identity(root, rendered_dir):
+    manifests = network_policy.load(os.path.join(rendered_dir, "config", "compose-gateway.json"))
+    expected, actual, problems = {}, {}, []
+    for obj in manifests:
+        name = obj["metadata"]["name"]
+        if obj["kind"] == "HTTPRoute":
+            backends = {ref["name"] for rule in obj["spec"]["rules"] for ref in rule.get("backendRefs", [])}
+            if any(backend.endswith("-service") for backend in backends):
+                expected[name] = backends
+        if obj["kind"] != "EnvoyExtensionPolicy":
+            continue
+        for lua in obj["spec"].get("lua", []):
+            targets = re.findall(r'"/var/run/jaypay/service-tokens/([a-z0-9-]+)"', lua["inline"])
+            for ref in obj["spec"]["targetRefs"]:
+                if ref["kind"] != "HTTPRoute" or ref["name"] in actual or len(targets) != 1:
+                    problems.append(f"{name} must bind one service token to each service route only")
+                actual[ref["name"]] = set(targets)
+    if not expected or actual != expected:
+        problems.append("Compose service token targets must match the backends of service routes exactly")
+    proxies = [obj["spec"].get("lua") for obj in manifests if obj["kind"] == "EnvoyProxy"]
+    names = [obj["metadata"]["name"] for obj in manifests if obj["kind"] == "EnvoyProxy"]
+    bindings = [obj["spec"].get("infrastructure", {}).get("parametersRef")
+                for obj in manifests if obj["kind"] == "Gateway"]
+    if len(names) != 1 or bindings != [{"group": "gateway.envoyproxy.io", "kind": "EnvoyProxy", "name": names[0]}]:
+        problems.append("Compose must bind the gateway to its identity proxy")
+    if proxies != [{"validationType": "Strict", "strictValidation": {"allowedPaths": ["/var/run/jaypay/service-tokens"]}}]:
+        problems.append("Compose must limit strict Lua validation to the service token directory")
+    if "EnvoyExtensionPolicy" in read(os.path.join(rendered_dir, "compose", "gateway.yaml")):
+        problems.append("The default Compose gateway must stay independent of service tokens")
+    return problems
+
+
 def lua_policies_the_gateway_skips(root, local):
     names = [policy["metadata"]["name"] for policy in network_policy.load(local) if policy.get("kind") == "EnvoyExtensionPolicy" and policy["spec"].get("lua")]
     if not names:
@@ -915,6 +947,7 @@ def main():
     problems += site_ports(root, services, local)
     problems += limits_that_miss_query_strings(local)
     problems += listeners_that_keep_identity_headers(local)
+    problems += compose_gateway_identity(root, rendered_dir)
     problems += lua_policies_the_gateway_skips(root, local)
     problems += demo_shop_where_none_runs(rendered_dir)
     problems += password_lists_too_short(root)

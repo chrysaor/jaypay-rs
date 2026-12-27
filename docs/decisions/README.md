@@ -8,6 +8,7 @@ Unreleased decisions stay here until their release ships. The release column nam
 
 | # | Decision | Release | Status | Evidence |
 | --- | --- | --- | --- | --- |
+| [0269](0269-rehearse-proven-service-identity-in-compose.md) | Rehearse proven service identity in Compose | 0.23.0 (unreleased) | accepted | [#1076](https://github.com/chrysaor/jaypay-rs/issues/1076) |
 | [0268](0268-one-scheduled-job-is-started-by-a-cronjob-and-a-service-without-one-starts-it-itself.md) | One scheduled job is started by a CronJob, and a service without one starts it itself | 0.23.0 (unreleased) | accepted | [#1038](https://github.com/chrysaor/jaypay-rs/issues/1038) |
 | [0267](0267-the-checks-against-the-ledger-run-in-a-process-of-their-own.md) | The checks against the ledger run in a process of their own | 0.23.0 (unreleased) | accepted | [#1038](https://github.com/chrysaor/jaypay-rs/issues/1038) |
 | [0266](0266-rehearse-running-image-matches-offline.md) | Rehearse running image matches offline | 0.23.0 (unreleased) | accepted | [#1021](https://github.com/chrysaor/jaypay-rs/issues/1021) |

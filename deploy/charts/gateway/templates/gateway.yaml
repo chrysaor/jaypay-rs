@@ -64,7 +64,7 @@ metadata:
     {{- include "gateway.labels" . | nindent 4 }}
 spec:
   gatewayClassName: {{ .Values.gatewayClassName }}
-  {{- if not .Values.standalone }}
+  {{- if or (not .Values.standalone) .Values.composeIdentity }}
   infrastructure:
     parametersRef:
       group: gateway.envoyproxy.io

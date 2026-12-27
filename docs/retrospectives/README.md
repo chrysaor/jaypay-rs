@@ -98,3 +98,4 @@ One file for each bug that was worth learning from, in the format of [the Java v
 | 2026-12-27 | [A Dev replay passed without the payment port](2026-12-27-missing-payment-port.md) | [#788](https://github.com/chrysaor/jaypay-rs/issues/788) |
 | 2026-12-27 | [A parallel query found no room in /dev/shm](2026-12-27-a-parallel-query-found-no-room-in-dev-shm.md) | [#457](https://github.com/chrysaor/jaypay-rs/issues/457) |
 | 2026-12-27 | [The smoke counted the processes that Prometheus reads](2026-12-27-the-smoke-counted-the-processes-that-prometheus-reads.md) | [#1038](https://github.com/chrysaor/jaypay-rs/issues/1038) |
+| 2026-12-27 | [A healthy Compose gateway returned 500 on the rehearsal route](2026-12-27-compose-gateway-readiness.md) | [#1076](https://github.com/chrysaor/jaypay-rs/issues/1076) |

@@ -10,12 +10,26 @@ WORKDIR /source
 COPY . .
 RUN sh skeleton.sh /skeleton
 
+FROM toolchain AS identity-files
+COPY --from=skeleton /skeleton/ ./
+COPY libs/compose-identity/ libs/compose-identity/
+RUN cargo auditable build --release --locked -p compose-identity
+RUN mkdir -p /mounts/state /mounts/gateway && for service in services/*-service; do \
+      name=$(basename "$service"); mkdir -p "/mounts/$name" "/mounts/$name-jobs"; \
+    done
+
+FROM gcr.io/distroless/static-debian13:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5 AS compose-identity
+COPY --from=identity-files --chown=10001:10001 /mounts/ /run/jaypay/
+COPY --from=identity-files /backend/target/release/compose-identity /issuer
+USER 10001:10001
+ENTRYPOINT ["/issuer"]
+
 FROM toolchain AS build
 COPY --from=skeleton /skeleton/ ./
-RUN cargo auditable build --release --locked --workspace
+RUN cargo auditable build --release --locked --workspace --exclude compose-identity
 COPY . .
 RUN find libs services -name '*.rs' -exec touch {} + \
-    && cargo auditable build --release --locked --workspace
+    && cargo auditable build --release --locked --workspace --exclude compose-identity
 
 FROM build AS binary
 ARG SERVICE

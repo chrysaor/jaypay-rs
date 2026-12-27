@@ -19,7 +19,7 @@ Current.
 
 - **People**: Keycloak holds the credentials in three realms. The gateway checks the token on every route, the role for the admin console, and the role and group for the settlement site. A service never signs anyone in.
 - **Merchants**: a server of a merchant calls with an API key, and JayPay signs the webhooks it sends.
-- **Services**: on Kubernetes a service proves its name with a token of its service account, and the receiver checks the signature, the audience and whether that caller may call that route. A NetworkPolicy allows the same calls. On Compose a service takes the name a caller declares.
+- **Services**: on Kubernetes a service proves its name with a token of its service account, and the receiver checks the signature, the audience and whether that caller may call that route. A NetworkPolicy allows the same calls. The default Compose project takes the name a caller declares. The isolated rehearsal prepares proven identity in a separate project. [Compose identity runbook](../runbooks/compose-identity.md)
 - Only a direct, verified banking-service request to money-service can present a payout receipt or report a hold for a reserved attempt. The guard strips the credential and keeps the verified identities inside the request. Gateway and declared identities have no such proof.
 - The database owner functions `request_payout_limit` and `approve_payout_limit` require distinct individual database logins for the request and its approval. The migration grants no new execute permissions.
 - The isolated dispatch grant handler also requires a verified direct banking-service request. The reply identifies the attempt and the HTTP call. The running services leave the handler unregistered.
@@ -36,7 +36,7 @@ The [image comparison](../runbooks/runtime-image-inventory.md) counts incomplete
 
 | Capability | State | Evidence and scope |
 | --- | --- | --- |
-| A service refuses a caller that cannot prove its name | Verified | `make k8s-smoke` on the local cluster sends tokens that must be refused. Compose does not check a proof |
+| A service refuses a caller that cannot prove its name | Verified | `make k8s-smoke` on the local cluster sends tokens that must be refused. The Compose overlay is prepared for an isolated rehearsal |
 | The callers the code allows are the callers the network allows | Verified | The `charts` step compares `callers.json` with the NetworkPolicy |
 | The network refuses a call that is not allowed | Partial | The local cluster enforces it. EKS does not, [#202](https://github.com/chrysaor/jaypay-rs/issues/202) |
 | A pod that breaks a rule is refused | Implemented | `make deploy-dev` and `make promote-prod` write the refusal into the environment repository, the local cluster warns, and the `charts` step renders both, [0165](../decisions/archive/0.20.0/0165-the-environment-repository-refuses-a-pod-that-breaks-a-pod-rule-and-this-repository-warns.md). It has not run on AWS yet |

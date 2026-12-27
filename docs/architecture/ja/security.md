@@ -19,7 +19,7 @@ flowchart LR
 
 - **人**: Keycloak が三つの realm に資格情報を持ちます。ゲートウェイはすべての経路でトークンを、管理コンソールではロールを、精算サイトではロールとグループを確認します。サービスは誰もログインさせません。
 - **加盟店**: 加盟店のサーバーは API キーで呼び出し、JayPay は送る webhook に署名します。
-- **サービス**: Kubernetes ではサービスが service account のトークンで自分の名前を証明し、受け手は署名、対象、そしてその呼び出し元がその経路を呼んでよいかを確認します。NetworkPolicy も同じ呼び出しだけを許します。Compose では呼び出し元の名乗る名前をそのまま受け取ります。
+- **サービス**: Kubernetes ではサービスが service account のトークンで自分の名前を証明し、受け手は署名、対象、そしてその呼び出し元がその経路を呼んでよいかを確認します。NetworkPolicy も同じ呼び出しだけを許します。既定の Compose プロジェクトでは呼び出し元の名乗る名前をそのまま受け取ります。分離された演習は別のプロジェクトでサービスの身元証明を準備します。[Compose の身元証明の手順](../../runbooks/compose-identity.md)
 - money-service は banking-service からの直接の呼び出しと検証できた場合だけ支払いの証拠と予約済みの試行の保留要求を受け付けます。認証後はトークンを削除し、検証した呼び出し元と宛先をリクエスト内に保持します。ゲートウェイ経由の要求や名前の申告だけではこの証明は得られません。
 - データベース所有者の関数 `request_payout_limit` と `approve_payout_limit` を使う申請者と承認者は、それぞれ異なる個人用データベースログインを使います。マイグレーションはこれらの関数の実行権限を新たに付与しません。
 - 隔離した送金許可ハンドラーも、検証済みの banking-service からの直接要求を受け付けます。応答は試行と HTTP 要求を識別します。稼働するサービスのルーターには登録しません。
@@ -36,7 +36,7 @@ flowchart LR
 
 | 能力 | 状態 | 根拠と範囲 |
 | --- | --- | --- |
-| サービスは名前を証明できない呼び出し元を拒否する | Verified | ローカルクラスターの `make k8s-smoke` が、拒否されるべきトークンを送ってみます。Compose は証明を確認しません |
+| サービスは名前を証明できない呼び出し元を拒否する | Verified | ローカルクラスターの `make k8s-smoke` が、拒否されるべきトークンを送ってみます。Compose のオーバーレイは分離された演習用に準備します |
 | コードが許した呼び出し元と、ネットワークが許した呼び出し元が同じ | Verified | `charts` ステップが `callers.json` と NetworkPolicy を比べます |
 | 許されていない呼び出しをネットワークが止める | Partial | ローカルクラスターは止めます。EKS は止めません。[#202](https://github.com/chrysaor/jaypay-rs/issues/202) |
 | 規則に反した pod を拒否する | Implemented | `make deploy-dev` と `make promote-prod` が環境リポジトリに拒否を書き、ローカルクラスターは警告し、`charts` ステップが両方をレンダーします。[0165](../../decisions/archive/0.20.0/0165-the-environment-repository-refuses-a-pod-that-breaks-a-pod-rule-and-this-repository-warns.md)。AWS ではまだ動いていません |

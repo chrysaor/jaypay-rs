@@ -83,6 +83,7 @@ help:
 	@echo "make cluster-down              delete what JayPay runs in the cluster in K8S_CONTEXT, its load balancers and volumes"
 	@echo "make network-policy            regenerate deploy/envs/*/network-policy/calls.yaml from the calls the workloads make"
 	@echo "make dependency-images         write the image of each dependency in compose.yaml into deploy/envs/*/dependency"
+	@echo "make compose-identity-config  prepare the local service identity rehearsal without starting it"
 	@echo "make gateway-config            regenerate infra/docker/gateway/config/gateway.yaml from the gateway chart"
 	@echo "make diagrams                  redraw docs/diagrams/*.svg from the calls, compose.yaml and the code"
 	@echo "make events                    write the events table of docs/events.md again from docs/events/asyncapi.json"
@@ -328,6 +329,16 @@ network-policy:
 
 dependency-images:
 	python3 scripts/verify/check-deploy.py . build/charts --write-dependency-images
+
+.PHONY: compose-identity-config
+compose-identity-config:
+	@mkdir -p build
+	@set -e; tmp=$$(mktemp build/compose-identity.XXXXXX); trap 'rm -f "$$tmp" "$$tmp.yaml"' EXIT; \
+		docker run --rm --network none -v "$(CURDIR)/deploy/charts/gateway:/chart:ro" -v "$(CURDIR)/infra/docker/gateway/values.yaml:/values.yaml:ro" "$$(sed -n 's/^HELM_IMAGE=//p' scripts/verify/verify.sh)" template gateway /chart -f /values.yaml --set composeIdentity=true >"$$tmp.yaml"; \
+		docker compose --env-file infra/docker/.env.example -p jaypay-proven -f infra/docker/compose.yaml config --format json | python3 scripts/stack/compose_identity.py "$$tmp.yaml" >"$$tmp"; \
+		docker compose --env-file infra/docker/.env.example -p jaypay-proven -f infra/docker/compose.yaml -f "$$tmp" config --quiet; \
+		mv "$$tmp" build/compose-identity.json
+
 
 gateway-config:
 	scripts/verify/verify.sh render

@@ -2,6 +2,8 @@
 
 This page describes each of the nine services, the three nginx sites in `frontend/apps` and the gateway. Every service runs the Rust image that this repository builds from `backend/services`, as `infra/docker/service-images.yaml` names it. The values in each table come from `infra/docker/compose.yaml`, `deploy/envs/local/network-policy/calls.yaml` and the code of the services. `make verify` compares the host port, the memory limit and the HTTP calls of every table with those files. Every service also listens on the management port 9080 for health, the liveness and readiness probes and the Prometheus metrics, set once in `backend/libs/common/src/server.rs`. No host port publishes it, and in the cluster only Prometheus reaches it. The host port serves no OpenAPI pages.
 
+In the [Compose identity rehearsal](runbooks/compose-identity.md), services fetch the local issuer configuration and public keys over HTTPS. The gateway and job processes read tokens from their own volumes. The issuer has no host port or Kubernetes deployment.
+
 ## membership-service
 
 Members of the customer site: sign up, look-up, edits and the customer tokens.
