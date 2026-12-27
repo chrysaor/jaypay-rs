@@ -15,6 +15,7 @@ export function BankAccount() {
     mutationFn: registerBankAccount,
     onSuccess: (linked) => {
       queryClient.setQueryData(accountKey, linked)
+      return queryClient.invalidateQueries({ queryKey: ['membership', membershipId] })
     },
   })
   return (

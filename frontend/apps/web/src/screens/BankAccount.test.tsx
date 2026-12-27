@@ -1,7 +1,7 @@
 import { fakeRoutes, jsonBody } from '@jaypay/api/testing'
-import { screen } from '@testing-library/react'
+import { screen, waitFor } from '@testing-library/react'
 import { describe, expect, test } from 'vitest'
-import { region, renderApp, signedInRoutes } from '../test/render'
+import { member, region, renderApp, signedInRoutes } from '../test/render'
 
 const accountRoute = 'GET /api/banking/banking/account/1'
 const registerRoute = 'POST /api/banking/banking/account/register'
@@ -42,6 +42,33 @@ describe('bank account', () => {
       membershipId: '1',
       bankName: 'Kookmin Bank',
       bankAccountNumber: '123-456',
+    })
+  })
+
+  test('a member who linked no account yet is told to link one to start, until the account is linked', async () => {
+    const membershipRoute = 'GET /api/membership/memberships/1'
+    const routes: Record<string, { status?: number; body?: unknown }> = {
+      ...signedInRoutes,
+      [membershipRoute]: { body: { ...member, valid: false } },
+      [accountRoute]: { status: 404 },
+      [registerRoute]: { body: account },
+    }
+    fakeRoutes(routes)
+    const user = renderApp('/account', { signedIn: true })
+    const notice = 'Link a bank account to start. You can add, send, receive and pay money once it is linked.'
+
+    expect(await screen.findByText(notice)).toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: 'Link a bank account' })).not.toBeInTheDocument()
+
+    routes[membershipRoute] = { body: member }
+    const form = await region('Link a bank account')
+    await user.type(form.getByLabelText('Bank name'), 'Kookmin Bank')
+    await user.type(form.getByLabelText('Account number'), '123-456')
+    await user.click(form.getByRole('button', { name: 'Link account' }))
+
+    await (await region('Linked account')).findByText('123-456')
+    await waitFor(() => {
+      expect(screen.queryByText(notice)).not.toBeInTheDocument()
     })
   })
 

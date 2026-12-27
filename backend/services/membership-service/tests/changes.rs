@@ -37,7 +37,7 @@ async fn a_change_renames_the_account_first_then_the_member_of_the_path() {
             "name": "Kim Jay",
             "email": "jay@example.com",
             "address": "Jeju",
-            "valid": true,
+            "valid": false,
             "corp": false,
         })
     );
@@ -306,8 +306,8 @@ async fn a_change_ignores_the_valid_flag_that_a_console_of_0_22_0_sends() {
     let not_valid = id(&service
         .sign_up("Lee", "lee@example.com", "Busan", false)
         .await);
-    sqlx::query("UPDATE membership SET is_valid = false WHERE membership_id = $1")
-        .bind(not_valid)
+    sqlx::query("UPDATE membership SET is_valid = true WHERE membership_id = $1")
+        .bind(valid)
         .execute(service.database.pool())
         .await
         .unwrap();

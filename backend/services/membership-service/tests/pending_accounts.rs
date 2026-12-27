@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use axum::http::Method;
 use reqwest::StatusCode;
-use serde_json::Value;
+use serde_json::{Value, json};
 use support::{Keycloak, Membership, Reply, STAFF, TEST_TIMEOUT, sign_up};
 
 const ATTEMPTS: i32 = 5;
@@ -634,4 +634,46 @@ async fn a_request_without_a_page_gets_the_first_fifty_pending_members_and_the_m
     assert_eq!(second["pendingAccounts"].as_array().unwrap().len(), 1);
     assert_eq!(second["pendingAccounts"][0]["membershipId"], "51");
     assert_eq!(second["nextAfter"], Value::Null);
+}
+
+#[tokio::test]
+async fn signing_up_again_leaves_the_valid_flag_of_the_pending_member_as_it_is_stored() {
+    let service = Membership::start().await;
+    let new = leave_pending(&service, "Kim", "kim@example.com").await;
+    let from_0_22_0 = leave_pending(&service, "Lee", "lee@example.com").await;
+    sqlx::query("UPDATE membership SET is_valid = true WHERE membership_id = $1")
+        .bind(from_0_22_0)
+        .execute(service.database.pool())
+        .await
+        .unwrap();
+
+    let mut answers = Vec::new();
+    for (name, email) in [
+        ("Kim Minji", "kim@example.com"),
+        ("Lee Jun", "lee@example.com"),
+    ] {
+        let (status, answer) = service
+            .post_json_from_the_site("/memberships", &sign_up(name, email, "Busan", false))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        answers.push((answer["membershipId"].clone(), answer["valid"].clone()));
+    }
+
+    assert_eq!(
+        answers,
+        [
+            (json!(new.to_string()), json!(false)),
+            (json!(from_0_22_0.to_string()), json!(true)),
+        ]
+    );
+    assert!(!service.stored(new).await.unwrap().is_valid);
+    assert!(service.stored(from_0_22_0).await.unwrap().is_valid);
+    for member in [new, from_0_22_0] {
+        let fields: Vec<String> = resumed(&service, member)
+            .await
+            .into_iter()
+            .map(|change| change.0)
+            .collect();
+        assert!(!fields.contains(&"VALID".to_owned()), "{fields:?}");
+    }
 }

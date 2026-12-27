@@ -55,6 +55,10 @@ JayPay is not safe to run with real money or real users: the bank is a fake insi
 - When a lookup finds no account while Keycloak still works on the request that timed out, that account stays without a member once Keycloak finishes it.
 - When the account of an edit was changed and the member then cannot be stored, the two differ until the same edit is sent again.
 - A search of `GET /memberships` by name reads the whole table, because no index covers a part of the name.
+- A member that 0.22.0 stored is valid whether it registered a bank account or not, because the sign-up of 0.22.0 stored every member as valid and nothing changes those rows yet. Such a member without an account is still refused a top-up with `BANK_ACCOUNT_NOT_REGISTERED`, and sends, receives and pays with money it already holds. A member whose sign-up 0.22.0 left `PENDING` keeps that flag when the sign-up goes on.
+- While membership-service of this release runs beside a banking-service of 0.22.0, a new member cannot become valid: that banking-service refuses the registration of a member that is not valid with 409 `MEMBERSHIP_NOT_VALID` and sends no notice. While instances of both releases of banking-service run during a deployment, a registration that reaches the old one gets that answer and goes through when it is sent again and reaches the new one. So banking-service is not taken back to 0.22.0 alone, and when it has to be, membership-service goes back first or with it. When both go back, a member that signed up on this release and registered no account yet stays not valid and cannot register until this release runs again. It never held money.
+- A member that is not valid is told so only by the refusals and the notice of the customer site. Staff see the flag on the member page of the admin console and have no list of the members that never registered an account.
+- The name of a member that has not registered a bank account is not shown to another member, so the customer site cannot tell a wrong member number from a member that cannot receive yet, and says both in one message.
 
 ### banking-service
 
