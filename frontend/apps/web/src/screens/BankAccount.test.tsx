@@ -45,6 +45,42 @@ describe('bank account', () => {
     })
   })
 
+  test('a member with an account links another one in its place', async () => {
+    const other = { ...account, registeredBankAccountId: '8', bankName: 'Shinhan Bank', bankAccountNumber: '987-654' }
+    const requests = fakeRoutes({ ...signedInRoutes, [accountRoute]: { body: account }, [registerRoute]: { body: other } })
+    const user = renderApp('/account', { signedIn: true })
+
+    const form = await region('Link another account')
+    expect(form.getByText('It replaces the account linked now. Money you add comes from the new one.')).toBeInTheDocument()
+    await user.type(form.getByLabelText('Bank name'), 'Shinhan Bank')
+    await user.type(form.getByLabelText('Account number'), '987-654')
+    await user.click(form.getByRole('button', { name: 'Link account' }))
+
+    const linked = await region('Linked account')
+    expect(await linked.findByText('987-654')).toBeInTheDocument()
+    expect(linked.queryByText('123-456')).not.toBeInTheDocument()
+    expect((await region('Link another account')).getByLabelText('Account number')).toHaveValue('')
+    expect(jsonBody(requests.find((r) => r.url.endsWith('/register')))).toEqual({
+      membershipId: '1',
+      bankName: 'Shinhan Bank',
+      bankAccountNumber: '987-654',
+    })
+  })
+
+  test('another account the bank refuses leaves the linked one as it is', async () => {
+    const refused = { error: 'BANK_ACCOUNT_SUSPENDED', message: 'The bank has suspended this account, so nothing was registered.' }
+    fakeRoutes({ ...signedInRoutes, [accountRoute]: { body: account }, [registerRoute]: { status: 400, body: refused } })
+    const user = renderApp('/account', { signedIn: true })
+
+    const form = await region('Link another account')
+    await user.type(form.getByLabelText('Bank name'), 'Shinhan Bank')
+    await user.type(form.getByLabelText('Account number'), '987-654')
+    await user.click(form.getByRole('button', { name: 'Link account' }))
+
+    expect(await form.findByRole('alert')).toHaveTextContent(refused.message)
+    expect((await region('Linked account')).getByText('123-456')).toBeInTheDocument()
+  })
+
   test('a link the bank refuses shows why', async () => {
     const refused = {
       error: 'BANK_ACCOUNT_HOLDER_MISMATCH',
