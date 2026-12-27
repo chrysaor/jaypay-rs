@@ -424,14 +424,6 @@ impl From<RefundFailed> for Refused {
                 "REFUND_OVER_THE_FEE",
                 "The refunds of this payment would give back more fee than its debit took, so the refund was not recorded.",
             ),
-            RefundFailed::NoWalletToReceive => conflict(
-                "NO_WALLET_TO_RECEIVE",
-                "The member who paid cannot receive money any more, so the refund was not recorded.",
-            ),
-            RefundFailed::MembershipNotConfirmed => Self::Unavailable(Rejection::new(
-                "MEMBERSHIP_NOT_CONFIRMED",
-                "The member could not be checked, so nothing changed. Send the same request again.",
-            )),
             RefundFailed::NotPosted(defect) => Self::Defect(defect),
             RefundFailed::StoreFailed => Self::Failed,
         }

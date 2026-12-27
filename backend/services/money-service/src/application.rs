@@ -143,9 +143,7 @@ pub enum RefundFailed {
     RefundedWhole,
     Voided,
     Mismatch(RefundMismatch),
-    NoWalletToReceive,
     MoneyHeld,
-    MembershipNotConfirmed,
     StoreFailed,
     NotPosted(NotPosted),
 }
@@ -174,12 +172,6 @@ impl From<NotPosted> for RefundFailed {
 impl From<StoreFailed> for RefundFailed {
     fn from(_: StoreFailed) -> Self {
         Self::StoreFailed
-    }
-}
-
-impl From<MembershipNotConfirmed> for RefundFailed {
-    fn from(_: MembershipNotConfirmed) -> Self {
-        Self::MembershipNotConfirmed
     }
 }
 
@@ -1841,7 +1833,6 @@ impl<S: Store, M: Members, F: RepeatedRequests> MoneyService<S, M, F> {
         caller: Option<&str>,
         hinted: &PaymentRefund,
     ) -> Result<bool, RefundFailed> {
-        let payer_valid = self.members.is_valid(&hinted.payer_id).await;
         let mut work = self.store.begin().await?;
         let books = work.books();
         let refused = |failed: RefundFailed| {
@@ -1898,9 +1889,6 @@ impl<S: Store, M: Members, F: RepeatedRequests> MoneyService<S, M, F> {
         let earlier = books.refunds_of(&hinted.debit_request_id).await?;
         if let Err(mismatch) = debit.backs_the_refund(&earlier, hinted) {
             return refused(RefundFailed::Mismatch(mismatch));
-        }
-        if !payer_valid? {
-            return refused(RefundFailed::NoWalletToReceive);
         }
         let after_payout = match self.line_of_the_refund(books, hinted).await? {
             Ok(after_payout) => after_payout,
@@ -1975,16 +1963,11 @@ impl<S: Store, M: Members, F: RepeatedRequests> MoneyService<S, M, F> {
                 | RefundFailed::RefundedWhole
                 | RefundFailed::Voided
                 | RefundFailed::Mismatch(_)
-                | RefundFailed::NoWalletToReceive
                 | RefundFailed::MoneyHeld,
             ) => {
                 books.forget_refund_line_unproven(&hinted.key()).await?;
             }
-            Err(
-                RefundFailed::MembershipNotConfirmed
-                | RefundFailed::StoreFailed
-                | RefundFailed::NotPosted(_),
-            ) => return outcome,
+            Err(RefundFailed::StoreFailed | RefundFailed::NotPosted(_)) => return outcome,
         }
         work.commit().await?;
         outcome
