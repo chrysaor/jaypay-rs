@@ -1,14 +1,16 @@
+import { ServerError } from '@jaypay/api/client'
 import { Card } from '@jaypay/ui/Card'
 import { ErrorNotice } from '@jaypay/ui/ErrorNotice'
 import { readForm } from '@jaypay/ui/form'
 import { formatWon } from '@jaypay/ui/format'
+import { topUpRefusalAdviceOf } from '@jaypay/ui/words'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useRef, useState } from 'react'
 import { findBalance, findTopUps, requestTopUp } from '../api/money'
 import { useMember } from '../session'
 
-const refusedAtOnce = 2
 const askAgainAfter = 1000
+const noAccountRegistered = 'BANK_ACCOUNT_NOT_REGISTERED'
 
 type Asked = { requestId: string; amount: number }
 
@@ -23,8 +25,14 @@ export function Wallet() {
     mutationFn: async (amount: number) => {
       if (pendingCharge.current?.amount !== amount) pendingCharge.current = { amount, requestId: crypto.randomUUID() }
       const { requestId } = pendingCharge.current
-      const answer = await requestTopUp({ requestId, targetMembershipId: membershipId, amount })
-      if (answer.moneyChangingResultStatus === refusedAtOnce) throw new Error('Link a bank account first. The money comes from it.')
+      try {
+        await requestTopUp({ requestId, targetMembershipId: membershipId, amount })
+      } catch (error) {
+        if (error instanceof ServerError && error.code === noAccountRegistered) {
+          throw new Error('Link a bank account first. The money comes from it.', { cause: error })
+        }
+        throw error
+      }
       return { requestId, amount }
     },
     onMutate: () => { setAsked(null); },
@@ -40,6 +48,7 @@ export function Wallet() {
     refetchInterval: (query) => (statusOf(asked, query.state.data) === 'PENDING' ? askAgainAfter : false),
   })
   const status = statusOf(asked, topUps.data)
+  const refusalCode = listedOf(asked, topUps.data)?.refusalCode
   useEffect(() => {
     if (status === 'SUCCEEDED') void queryClient.invalidateQueries({ queryKey: ['balance', membershipId] })
   }, [status, membershipId, queryClient])
@@ -81,7 +90,7 @@ export function Wallet() {
           {asked && (status === 'FAILED' || status === 'ROLLBACK_UNCONFIRMED') ? (
             <p className="notice notice-error" role="alert">
               {status === 'FAILED'
-                ? `Your bank did not send ${formatWon(asked.amount)}, so nothing was added.`
+                ? `Your bank did not send ${formatWon(asked.amount)}, so nothing was added. ${topUpRefusalAdviceOf(refusalCode)}`
                 : `The top-up of ${formatWon(asked.amount)} failed and its return is still being checked.`}
             </p>
           ) : null}
@@ -97,7 +106,13 @@ export function Wallet() {
   )
 }
 
-function statusOf(asked: Asked | null, topUps: Awaited<ReturnType<typeof findTopUps>> | undefined) {
+type Listed = Awaited<ReturnType<typeof findTopUps>> | undefined
+
+function listedOf(asked: Asked | null, topUps: Listed) {
+  return topUps?.topUps.find((topUp) => topUp.requestId === asked?.requestId)
+}
+
+function statusOf(asked: Asked | null, topUps: Listed) {
   if (!asked) return null
-  return topUps?.topUps.find((topUp) => topUp.requestId === asked.requestId)?.status ?? 'PENDING'
+  return listedOf(asked, topUps)?.status ?? 'PENDING'
 }

@@ -259,30 +259,25 @@ async fn a_payout_after_a_refund_takes_only_what_is_left_of_the_payment_and_its_
 }
 
 #[tokio::test]
-async fn a_member_who_can_no_longer_receive_gets_no_refund_and_nothing_changes() {
+async fn a_refund_reaches_the_wallet_of_a_payer_who_is_no_longer_valid_or_cannot_be_checked() {
     let money = Money::start().await;
     let paid = paid(&money, 10000, 300).await;
+    let asked_before = money.members.asked(&paid.payer);
     money.members.invalid(&paid.payer);
 
-    let (status, refused) = money
+    let (status, recorded) = money
         .post_json(REFUNDS, &refund_body(&paid, 1, 1000, 30))
         .await;
-    money.members.recover(&paid.payer);
     money.members.unanswered(&paid.payer);
-    let (unanswered, unconfirmed) = money
-        .post_json(REFUNDS, &refund_body(&paid, 1, 1000, 30))
+    let (unanswered, second) = money
+        .post_json(REFUNDS, &refund_body(&paid, 2, 500, 15))
         .await;
 
-    assert_eq!(status, StatusCode::CONFLICT);
-    assert_refused(
-        &refused,
-        "NO_WALLET_TO_RECEIVE",
-        "The member who paid cannot receive money any more, so the refund was not recorded.",
-    );
-    assert_eq!(unanswered, StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(unconfirmed["error"], "MEMBERSHIP_NOT_CONFIRMED");
-    assert_eq!(entries_of(&money, &paid).await, 0);
-    assert_eq!(money.balance_of(&paid.payer).await, 0);
+    assert_eq!(status, StatusCode::OK, "{recorded}");
+    assert_eq!(unanswered, StatusCode::OK, "{second}");
+    assert_eq!(entries_of(&money, &paid).await, 2);
+    assert_eq!(money.balance_of(&paid.payer).await, 1500);
+    assert_eq!(money.members.asked(&paid.payer), asked_before);
 }
 
 #[tokio::test]
@@ -751,26 +746,6 @@ async fn the_ledger_of_each_merchant_counts_its_refunds() {
     assert_eq!(page["merchants"][0]["merchantId"], paid.merchant);
     assert_eq!(page["merchants"][0]["payables"], 4850);
     assert_eq!(page["merchants"][0]["refunds"], 2);
-}
-
-#[tokio::test]
-async fn a_refund_holds_no_transaction_while_membership_service_checks_the_payer() {
-    let money = Money::start().await;
-    let paid = paid(&money, 10000, 300).await;
-
-    let (_, held) = money
-        .transactions_held_while_membership_service_answers(
-            &paid.payer,
-            money.post_json(REFUNDS, &refund_body(&paid, 1, 1000, 30)),
-        )
-        .await;
-
-    assert_eq!(held, Vec::<String>::new());
-    let (status, recorded) = money
-        .post_json(REFUNDS, &refund_body(&paid, 1, 1000, 30))
-        .await;
-    assert_eq!(status, StatusCode::OK, "{recorded}");
-    assert_eq!(money.balance_of(&paid.payer).await, 1000);
 }
 
 async fn receivables_report(money: &Money) -> Vec<(String, i64, i64, i64, i64, i64, i64)> {

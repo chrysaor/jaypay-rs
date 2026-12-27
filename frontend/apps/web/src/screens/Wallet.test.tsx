@@ -11,8 +11,8 @@ const balanceRoute = 'POST /api/money/money/member-money'
 const topUpRoute = 'POST /api/money/money/increase-eda'
 const topUpsRoute = 'GET /api/money/money/top-ups/1?size=50'
 const asked = { moneyChangingRequestId: '42', moneyChangingType: 1, moneyChangingResultStatus: 0, amount: 10000 }
-const listed = (request: ReceivedRequest | undefined, status: string) => [
-  { requestId: (jsonBody(request) as { requestId: string }).requestId, amount: 10000, status, requestedAt: '2026-12-03T05:00:00Z' },
+const listed = (request: ReceivedRequest | undefined, status: string, refusal: object = {}) => [
+  { requestId: (jsonBody(request) as { requestId: string }).requestId, amount: 10000, status, requestedAt: '2026-12-03T05:00:00Z', ...refusal },
 ]
 const slow = { timeout: 5000 }
 
@@ -81,15 +81,48 @@ describe('wallet', () => {
     await charge.findByRole('status')
     routes[topUpsRoute] = { body: topUpPage(listed(requests.find((r) => r.url.endsWith('/increase-eda')), 'FAILED')) }
 
-    expect(await charge.findByRole('alert', {}, slow)).toHaveTextContent('Your bank did not send ₩10,000, so nothing was added.')
+    expect(await charge.findByRole('alert', {}, slow)).toHaveTextContent(
+      'Your bank did not send ₩10,000, so nothing was added. We have no reason from your bank.',
+    )
     expect(charge.queryByRole('status')).not.toBeInTheDocument()
   })
 
-  test('a member without a bank account is told to link one', async () => {
-    fakeRoutes({
+  test.each([
+    ['ACCOUNT_SUSPENDED', 'Your bank has suspended this account. Link another account on the Bank account page.'],
+    ['LIMIT_EXCEEDED', 'This is over the limit of your bank account. Add a smaller amount, or try again later.'],
+    ['BANK_ERROR', 'Your bank had a problem. Try again later.'],
+    ['A_CODE_OF_A_LATER_RELEASE', 'Your bank gave a reason we cannot name. Try again later, or link another account on the Bank account page.'],
+    [null, 'We have no reason from your bank. Try again later, or link another account on the Bank account page.'],
+  ])('a top-up the bank refuses with %s says what the member can do', async (refusalCode, advice) => {
+    const routes: Record<string, { body: unknown }> = {
       ...signedInRoutes,
       [balanceRoute]: { body: [] },
-      [topUpRoute]: { body: { ...asked, moneyChangingResultStatus: 2 } },
+      [topUpRoute]: { body: asked },
+      [topUpsRoute]: { body: topUpPage([]) },
+    }
+    const requests = fakeRoutes(routes)
+    const user = renderApp('/', { signedIn: true })
+
+    const charge = await region('Add money')
+    await user.type(charge.getByLabelText('Amount'), '10000')
+    await user.click(charge.getByRole('button', { name: 'Add money' }))
+    await charge.findByRole('status')
+    routes[topUpsRoute] = { body: topUpPage(listed(requests.find((r) => r.url.endsWith('/increase-eda')), 'FAILED', { refusalCode })) }
+
+    expect((await charge.findByRole('alert', {}, slow)).textContent).toBe(`Your bank did not send ₩10,000, so nothing was added. ${advice}`)
+  })
+
+  test('a member without a bank account is told to link one on the first try', async () => {
+    const requests = fakeRoutes({
+      ...signedInRoutes,
+      [balanceRoute]: { body: [] },
+      [topUpRoute]: {
+        status: 409,
+        body: {
+          error: 'BANK_ACCOUNT_NOT_REGISTERED',
+          message: 'Register a bank account first. A top-up takes the money from it, and nothing changed.',
+        },
+      },
     })
     const user = renderApp('/', { signedIn: true })
 
@@ -98,6 +131,9 @@ describe('wallet', () => {
     await user.click(charge.getByRole('button', { name: 'Add money' }))
 
     expect(await charge.findByRole('alert')).toHaveTextContent('Link a bank account first. The money comes from it.')
+    expect(charge.queryByRole('status')).not.toBeInTheDocument()
+    expect(requests.filter((r) => r.url.endsWith('/increase-eda'))).toHaveLength(1)
+    expect(requests.filter((r) => r.url.includes('/top-ups/'))).toHaveLength(0)
   })
 
   test('retrying a failed charge reuses its request id so the wallet is charged once', async () => {

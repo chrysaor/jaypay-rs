@@ -4,6 +4,7 @@ use serde_json::Value;
 use sqlx::{FromRow, PgPool, PgTransaction};
 use time::OffsetDateTime;
 
+use super::banking::BankRefusal;
 use super::top_up::{Review, Stage, TopUp, TopUpOrder, TopUpState};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -87,6 +88,7 @@ pub struct Known {
     pub member: String,
     pub amount: i64,
     pub status: Listed,
+    pub refusal: Option<BankRefusal>,
     pub requested_at: OffsetDateTime,
     pub copied: bool,
 }
@@ -110,11 +112,11 @@ struct Row {
 
 impl Row {
     fn known(self) -> Result<Known, BoxError> {
-        let (status, copied) = match (self.state, self.copied_status) {
-            (Some(state), _) => (
-                Listed::of(&serde_json::from_value::<TopUpState>(state)?.stage),
-                false,
-            ),
+        let (status, refusal, copied) = match (self.state, self.copied_status) {
+            (Some(state), _) => {
+                let TopUpState { stage, refusal, .. } = serde_json::from_value(state)?;
+                (Listed::of(&stage), refusal, false)
+            }
             (None, Some(copied)) => (
                 Listed::named(&copied).ok_or_else(|| {
                     format!(
@@ -122,6 +124,7 @@ impl Row {
                         self.request_id
                     )
                 })?,
+                None,
                 true,
             ),
             (None, None) => {
@@ -137,6 +140,7 @@ impl Row {
             member: self.membership_id,
             amount: self.amount,
             status,
+            refusal,
             requested_at: self.requested_at,
             copied,
         })
@@ -244,7 +248,7 @@ mod tests {
             (S::Recharged, Listed::Succeeded),
             (S::RollingBack { sent: 1 }, Listed::Failed),
             (S::HoldingToAsk, Listed::Failed),
-            (S::Failed(Failure::NoBankAccount), Listed::Failed),
+            (S::Failed(Failure::BankAccountNotConfirmed), Listed::Failed),
             (S::RolledBack, Listed::Failed),
             (S::Asking { asked: 1 }, Listed::RollbackUnconfirmed),
             (S::Releasing, Listed::RollbackUnconfirmed),
