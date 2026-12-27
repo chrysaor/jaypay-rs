@@ -293,16 +293,6 @@ async fn a_refund_never_asked_or_refused_is_told_as_nothing_beside_one_that_was_
         let (status, refused) = sent(&money, CALLER, DECIDED_BY_THE_LEDGER, &body).await;
         assert_eq!(status, StatusCode::CONFLICT, "{refused}");
     }
-    money.members.invalid(&first.payer);
-    let (status, refused) = sent(
-        &money,
-        CALLER,
-        DECIDED_BY_THE_LEDGER,
-        &first.asks(6, 500, 15, false),
-    )
-    .await;
-    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
-    assert_eq!(refused["error"], "NO_WALLET_TO_RECEIVE");
 
     let answer = read(
         &money,

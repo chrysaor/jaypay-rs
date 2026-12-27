@@ -207,7 +207,6 @@ Send a request that moves money again under the same request id. A repeat then m
 | `NOT_YOUR_MERCHANT` | 403 | payment-service | The API key belongs to another merchant. | Do not send it again as the same caller. |
 | `NO_BANK_CLAIM` | 409 | money-service | No refund ahead of the bank waits for the answer of this transfer. | Read the record again before another attempt. Nothing changed. |
 | `NO_RECONCILIATION_OF_THE_INCARNATION` | 409 | payment-service | No reconciliation of the ledger completed for this incarnation of the payout control yet, so it is not adopted and nothing changed. | Wait for a reconciliation of the ledger to complete, then send the same request again. |
-| `NO_WALLET_TO_RECEIVE` | 409 | money-service | The member who paid cannot receive money any more, so the refund was not recorded. | Read the record again before another attempt. Nothing changed. |
 | `OBLIGATION_NOT_ENDABLE` | 409 | money-service | The obligation is not open, is not of an abandoned history, or its generation is the one of the state. | Read `GET /ledger/bank-balance/checkpoint` again and decide again. Nothing changed. |
 | `OBLIGATION_NOT_FOUND` | 404 | money-service | No coverage obligation of the bank balance has this id. | Change the request. The same request gets the same answer. |
 | `OFFSET_OVER_THE_RECEIVABLE` | 409 | money-service | The merchant owes less than the offset, so the payout was not recorded. | Read the record again before another attempt. Nothing changed. |
