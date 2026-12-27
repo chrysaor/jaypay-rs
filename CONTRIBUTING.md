@@ -79,7 +79,7 @@ Who merges:
 
 1. Open an issue, or pick one. A new issue gets at least one label (`bug`, `enhancement`, `documentation`, `test`, `security`, `infra`, `architecture` or `needs-decision`) and the milestone of the release it targets.
 2. `gh issue develop <issue> --name feature/<issue>-<short-name> --base main`, which makes the branch and shows it on the issue, then `git fetch` and `git switch feature/<issue>-<short-name>`
-3. Write a failing test, then make it pass.
+3. For a large change, complete the [issue diagram and review](docs/architecture/README.md#how-a-large-change-is-validated) before design approval. Write a failing test, then make it pass.
 4. Add a line to Unreleased in `CHANGELOG.md`, see [Changelog](#changelog). A PR that makes a decision also adds a record to `docs/decisions/` that names the release it goes into, in [this format](docs/decisions/README.md#format). A bug that reached `main`, that `make verify` missed or that took more than one attempt adds a retrospective to `docs/retrospectives/`.
 5. Run the affected scope, see [Before a push and while CI runs](#before-a-push-and-while-ci-runs). `make verify` prints `FAILED: <steps>` when something breaks. Its `charts` step renders every workload in `deploy/envs` and fails when `deploy/envs/local` and `infra/docker/compose.yaml` disagree, so a change to a workload's environment or `mem_limit` in one needs the same change in the other.
 6. Open a PR against `main` as a draft with the template filled in and `Closes #<issue>`. Give it the milestone and the labels of its issue, see [Labels of a pull request](#labels-of-a-pull-request).
