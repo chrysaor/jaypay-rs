@@ -174,15 +174,25 @@ macro_rules! merchant_stop_named {
     };
 }
 
-macro_rules! owed_by_merchant {
+macro_rules! refunded_after_payout {
     ($merchant:literal, $statuses:literal) => {
         concat!(
-            "((SELECT coalesce(sum(owed.merchant_share), 0) FROM refund owed \
+            "(SELECT coalesce(sum(owed.merchant_share), 0) FROM refund owed \
               WHERE owed.merchant_id = ",
             $merchant,
             " AND owed.after_payout AND owed.refund_status IN ",
             $statuses,
-            ") - (SELECT coalesce(sum(kept.payout_offset), 0) FROM payment kept \
+            ")"
+        )
+    };
+}
+
+macro_rules! owed_by_merchant {
+    ($merchant:literal, $statuses:literal) => {
+        concat!(
+            "(",
+            refunded_after_payout!($merchant, $statuses),
+            " - (SELECT coalesce(sum(kept.payout_offset), 0) FROM payment kept \
               WHERE kept.franchise_id = ",
             $merchant,
             " AND kept.payout_offset IS NOT NULL))"
@@ -190,18 +200,45 @@ macro_rules! owed_by_merchant {
     };
 }
 
-macro_rules! balance_negative {
+macro_rules! balance_negative_of_an_unpaid_payment {
     () => {
         concat!(
-            "(payment.payout_owed IS NULL AND CASE WHEN EXISTS (SELECT 1 FROM refund \
-             WHERE refund.merchant_id = payment.franchise_id AND refund.after_payout) THEN ",
-            owed_to_merchant!("payment.franchise_id"),
-            " < ",
-            owed_by_merchant!(
-                "payment.franchise_id",
+            "(payment.payout_owed IS NULL AND payment.franchise_id IN \
+             (SELECT waiting.franchise_id FROM payment waiting \
+              WHERE waiting.payment_status = 'PAID' AND waiting.payout_owed IS NULL \
+                AND waiting.payout - waiting.refunded_amount + waiting.refunded_fee > 0 \
+                AND EXISTS (SELECT 1 FROM refund \
+                            WHERE refund.merchant_id = waiting.franchise_id AND refund.after_payout) \
+              GROUP BY waiting.franchise_id \
+              HAVING CASE WHEN sum(waiting.payout - waiting.refunded_amount + waiting.refunded_fee) < ",
+            refunded_after_payout!(
+                "waiting.franchise_id",
                 "('REQUESTED', 'AWAITING_APPROVAL', 'SUCCEEDED', 'NO_WALLET_TO_RECEIVE')"
             ),
-            " ELSE false END)"
+            " THEN sum(waiting.payout - waiting.refunded_amount + waiting.refunded_fee) < ",
+            owed_by_merchant!(
+                "waiting.franchise_id",
+                "('REQUESTED', 'AWAITING_APPROVAL', 'SUCCEEDED', 'NO_WALLET_TO_RECEIVE')"
+            ),
+            " ELSE false END))"
+        )
+    };
+}
+
+macro_rules! balance_negative_of_the_merchant {
+    ($merchant:literal) => {
+        concat!(
+            "(payment.payout_owed IS NULL AND (SELECT CASE WHEN EXISTS (SELECT 1 FROM refund \
+             WHERE refund.merchant_id = ",
+            $merchant,
+            " AND refund.after_payout) THEN ",
+            owed_to_merchant!($merchant),
+            " < ",
+            owed_by_merchant!(
+                $merchant,
+                "('REQUESTED', 'AWAITING_APPROVAL', 'SUCCEEDED', 'NO_WALLET_TO_RECEIVE')"
+            ),
+            " ELSE false END))"
         )
     };
 }
@@ -230,7 +267,7 @@ macro_rules! payable_where {
             " AND NOT ",
             refund_open!(),
             " AND NOT ",
-            balance_negative!()
+            balance_negative_of_an_unpaid_payment!()
         )
     };
 }
@@ -421,7 +458,7 @@ impl PgStore {
                 " AS merchant_stopped, ",
                 refund_open!(),
                 " AS refund_open, ",
-                balance_negative!(),
+                balance_negative_of_an_unpaid_payment!(),
                 " AS balance_negative, \
                  (SELECT payout_payment.payout_id FROM payout_payment \
                   WHERE payout_payment.payment_id = payment.payment_id \
@@ -2058,7 +2095,7 @@ impl Payments for PgStore {
                 " AS merchant_stopped, ",
                 refund_open!(),
                 " AS refund_open, ",
-                balance_negative!(),
+                balance_negative_of_the_merchant!("$1"),
                 " AS balance_negative, \
                  (SELECT payout_payment.payout_id FROM payout_payment \
                   WHERE payout_payment.payment_id = payment.payment_id \
