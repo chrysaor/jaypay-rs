@@ -455,10 +455,12 @@ impl PretendBank {
         sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
             .execute(&mut *tx)
             .await?;
-        sqlx::query("SELECT attempt_key FROM payout_attempt WHERE attempt_key = $1 FOR UPDATE")
-            .bind(request_id)
-            .execute(&mut *tx)
-            .await?;
+        sqlx::query(
+            "SELECT attempt_key FROM payout_batch_attempt WHERE attempt_key = $1 FOR UPDATE",
+        )
+        .bind(request_id)
+        .execute(&mut *tx)
+        .await?;
         let corrected = sqlx::query(
             "INSERT INTO pretend_bank_booking_correction (transaction_number, amount)
              SELECT transaction_number, $2 FROM pretend_bank_received_transfer WHERE request_id = $1
@@ -469,7 +471,7 @@ impl PretendBank {
         .execute(&mut *tx)
         .await?;
         if corrected.rows_affected() == 1 {
-            super::bank_evidence::hold_delivery(&mut tx, request_id).await?;
+            super::bank_evidence::hold(&mut tx, request_id).await?;
             let original: Option<String> = sqlx::query_scalar(
                 "SELECT original.request_id FROM pretend_bank_received_transfer corrected
                  JOIN pretend_bank_return link ON link.return_number = corrected.transaction_number
@@ -481,7 +483,7 @@ impl PretendBank {
             .fetch_optional(&mut *tx)
             .await?;
             if let Some(key) = original {
-                super::bank_evidence::hold_delivery(&mut tx, &key).await?;
+                super::bank_evidence::hold(&mut tx, &key).await?;
             }
         }
         tx.commit().await

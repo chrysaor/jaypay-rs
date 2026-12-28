@@ -7,7 +7,6 @@ publish.workspace = true
 
 [dependencies]
 axum.workspace = true
-banking-service = { workspace = true, optional = true }
 outlast = { workspace = true, features = ["events", "outbox", "projection"] }
 fail-parallel = { workspace = true, optional = true }
 jaypay-business-zone.workspace = true
@@ -25,7 +24,6 @@ uuid.workspace = true
 
 [features]
 failpoints = [
-    "dep:banking-service",
     "dep:fail-parallel",
     "fail-parallel/failpoints",
     "outlast/failpoints",

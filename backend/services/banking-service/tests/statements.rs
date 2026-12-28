@@ -1238,48 +1238,49 @@ async fn the_balance_of_a_corrected_day_is_the_closing_balance_of_the_revision_i
 #[path = "statements/continuity.rs"]
 mod continuity;
 
+const BATCH: &str = "payout-batch-01997c3f-0000-7000-8000-000000000077";
+
 async fn confirmed_payout() -> Books {
     let books = Books::start().await;
     let day = books.day(2).await;
     books.sql("INSERT INTO registered_bank_account (registered_bank_account_id,membership_id,bank_name,bank_account_number,linked_status_is_valid)
               VALUES (1,'13','KB','100-1',true)").await;
-    books.sql("INSERT INTO payout_attempt (payment_id,attempt_key,merchant_id,account_id,amount,currency)
-              VALUES (77,'settlement-77',13,1,500,'KRW')").await;
-    books.execute("UPDATE payout_attempt SET recorded_at = ($2::timestamp + $3::interval) AT TIME ZONE $4 WHERE attempt_key = $1",
-        "settlement-77", day, "10 hours").await;
+    books.sql("INSERT INTO payout_batch_attempt (batch_id,attempt_key,merchant_id,account_id,amount,currency,control_incarnation,control_revision)
+              VALUES ('01997c3f-0000-7000-8000-000000000077','payout-batch-01997c3f-0000-7000-8000-000000000077',13,1,500,'KRW',gen_random_uuid(),4)").await;
+    books.execute("UPDATE payout_batch_attempt SET recorded_at = ($2::timestamp + $3::interval) AT TIME ZONE $4 WHERE attempt_key = $1",
+        BATCH, day, "10 hours").await;
     sqlx::query(
         "INSERT INTO pretend_bank_received_transfer
         (request_id, bank_decision, money_moved, amount, from_account, to_account)
-        VALUES ('settlement-77','ACCEPTED',true,500,$1,'100-1')",
+        VALUES ($2,'ACCEPTED',true,500,$1,'100-1')",
     )
     .bind(COMPANY_BANK_ACCOUNT_NUMBER)
+    .bind(BATCH)
     .execute(books.database.pool())
     .await
     .unwrap();
-    books.booked_on("settlement-77", day, "10 hours").await;
-    books
-        .sql(
-            "INSERT INTO bank_evidence (attempt_key,answer)
-               VALUES ('settlement-77','LANDED'), ('settlement-77','LANDED')",
-        )
-        .await;
-    books.sql("INSERT INTO payout_movement_delivery (attempt_key,transaction_number,state,acknowledged_at)
-              SELECT request_id, transaction_number, 'ACKNOWLEDGED', now() FROM pretend_bank_received_transfer").await;
+    books.booked_on(BATCH, day, "10 hours").await;
+    books.sql("INSERT INTO payout_batch_delivery (batch_id,kind,transaction_number,acknowledged_at)
+              SELECT '01997c3f-0000-7000-8000-000000000077', 'MOVEMENT', transaction_number, now() FROM pretend_bank_received_transfer").await;
     books
 }
 
 #[tokio::test]
-async fn a_different_bank_number_cannot_match_the_payout() {
-    let books = confirmed_payout().await;
-    books
-        .sql("UPDATE payout_movement_delivery SET transaction_number = transaction_number + 1")
-        .await;
-    let run = books.reconcile(books.day(2).await).await;
-    assert_eq!((run.matched, run.differences), (0, 1));
+async fn a_different_bank_number_an_unconfirmed_movement_or_a_hold_does_not_match_the_payout() {
+    for change in [
+        "UPDATE payout_batch_delivery SET transaction_number = transaction_number + 1",
+        "UPDATE payout_batch_delivery SET acknowledged_at = NULL",
+        "INSERT INTO payout_batch_delivery (batch_id, kind) SELECT batch_id, 'HOLD' FROM payout_batch_attempt",
+    ] {
+        let books = confirmed_payout().await;
+        books.sql(change).await;
+        let run = books.reconcile(books.day(2).await).await;
+        assert_eq!((run.matched, run.differences), (0, 1), "{change}");
+    }
 }
 
 #[tokio::test]
-async fn one_payout_with_repeated_landed_evidence_matches_without_a_general_transfer() {
+async fn a_confirmed_batch_matches_its_line_without_a_general_transfer() {
     let books = confirmed_payout().await;
     let day = books.day(2).await;
     let run = books.reconcile(day).await;

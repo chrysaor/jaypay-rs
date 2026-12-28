@@ -1,85 +1,22 @@
-use super::{approve_remittance, registered, support};
-use axum::{
-    Json, Router,
-    http::{HeaderValue, StatusCode},
-    routing::{get, post},
+use super::{
+    approve_remittance, registered,
+    support::{
+        self,
+        identity::{PAYMENT, REMITTANCE, callers, identities},
+    },
 };
+use axum::{Json, Router, http::StatusCode, routing::post};
 use banking_service::NAME;
-use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as BASE64};
 use jaypay_common::{
     metrics::Metrics,
-    service_identity::{Guard, Settings, TOKEN_HEADER, Verifier, guard},
-};
-use ring::{
-    rand::SystemRandom,
-    signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair, KeyPair},
+    service_identity::{Guard, TOKEN_HEADER, Verifier, guard},
 };
 use serde_json::{Value, json};
-use std::{
-    sync::Arc,
-    time::{Duration, SystemTime, UNIX_EPOCH},
-};
+use std::{sync::Arc, time::Duration};
 
-const REMITTANCE: &str = "remittance-service";
-const PAYMENT: &str = "payment-service";
 const PROOF: &str = "/remittance/transfer-proof";
 const APPROVALS: &str = "SELECT request_id FROM approved_remittance";
 const ADMISSIONS: &str = "SELECT request_id FROM admitted_remittance";
-
-pub(super) async fn callers() -> (Verifier, HeaderValue, HeaderValue) {
-    identities(NAME, REMITTANCE).await
-}
-
-async fn identities(audience: &str, caller: &str) -> (Verifier, HeaderValue, HeaderValue) {
-    let rng = SystemRandom::new();
-    let algorithm = &ECDSA_P256_SHA256_FIXED_SIGNING;
-    let document = EcdsaKeyPair::generate_pkcs8(algorithm, &rng).unwrap();
-    let pair = EcdsaKeyPair::from_pkcs8(algorithm, document.as_ref(), &rng).unwrap();
-    let point = pair.public_key().as_ref();
-    let keys = json!({"keys": [{
-        "kty":"EC", "crv":"P-256", "alg":"ES256", "use":"sig",
-        "x": BASE64.encode(&point[1..33]), "y": BASE64.encode(&point[33..])
-    }]});
-    let listener = support::listener().await;
-    let api = format!("http://{}", listener.local_addr().unwrap());
-    let discovery = json!({"issuer":api});
-    let router = Router::new()
-        .route(
-            "/.well-known/openid-configuration",
-            get(|| async move { Json(discovery) }),
-        )
-        .route("/openid/v1/jwks", get(|| async move { Json(keys) }));
-    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-    let verifier = Verifier::new(Settings {
-        audience: audience.into(),
-        namespace: "local".into(),
-        gateway: "system:serviceaccount:envoy-gateway-system:envoy-local-gateway-".into(),
-        api: api.parse().unwrap(),
-        api_token: None,
-        ca: None,
-        keys_kept: Duration::from_secs(300),
-        refetch_gap: Duration::ZERO,
-    })
-    .unwrap();
-    let signed = |caller| {
-        let claims = json!({
-            "iss":api, "aud":audience, "sub":format!("system:serviceaccount:local:{caller}"),
-            "exp": SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs()+300
-        });
-        let message = format!(
-            "{}.{}",
-            BASE64.encode(json!({"alg":"ES256"}).to_string()),
-            BASE64.encode(claims.to_string())
-        );
-        let signature = pair.sign(&rng, message.as_bytes()).unwrap();
-        let mut value =
-            HeaderValue::from_str(&format!("{message}.{}", BASE64.encode(signature.as_ref())))
-                .unwrap();
-        value.set_sensitive(true);
-        value
-    };
-    (verifier, signed(caller), signed(PAYMENT))
-}
 
 fn proof(id: &str) -> Value {
     json!({

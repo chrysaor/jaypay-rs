@@ -29,10 +29,9 @@ macro_rules! statement_transfers {
            UNION ALL
            SELECT a.attempt_key, a.recorded_at, 'SUCCEEDED', a.amount, $4::text,
                   NULL::text, d.transaction_number
-           FROM payout_attempt a JOIN payout_movement_delivery d USING (attempt_key)
-           WHERE d.state = 'ACKNOWLEDGED' AND d.transaction_number IS NOT NULL
-             AND EXISTS (SELECT FROM bank_evidence e WHERE e.attempt_key = a.attempt_key AND e.answer = 'LANDED')
-             AND NOT EXISTS (SELECT FROM payout_evidence_case c WHERE c.attempt_key = a.attempt_key)
+           FROM payout_batch_attempt a JOIN payout_batch_delivery d USING (batch_id)
+           WHERE d.kind = 'MOVEMENT' AND d.acknowledged_at IS NOT NULL
+             AND NOT EXISTS (SELECT FROM payout_batch_delivery h WHERE h.batch_id = a.batch_id AND h.kind = 'HOLD')
              AND NOT EXISTS (SELECT FROM bank_transfer t WHERE t.request_id = a.attempt_key)
          ), "
     };
@@ -1737,10 +1736,12 @@ impl StatementBooks for PgStatements {
                  AS before_the_first_statement, \
                (SELECT coalesce(sum(amount), 0) FROM moved WHERE request_id LIKE 'remittance-%')::bigint \
                  AS moved_remittances, \
-               (SELECT coalesce(sum(amount), 0) FROM moved WHERE request_id LIKE 'settlement-%')::bigint \
+               (SELECT coalesce(sum(amount), 0) FROM moved \
+                  WHERE request_id LIKE 'settlement-%' OR request_id LIKE 'payout-batch-%')::bigint \
                  AS moved_payouts, \
                (SELECT coalesce(sum(amount), 0) FROM moved \
-                  WHERE request_id NOT LIKE 'remittance-%' AND request_id NOT LIKE 'settlement-%')::bigint \
+                  WHERE request_id NOT LIKE 'remittance-%' AND request_id NOT LIKE 'settlement-%' \
+                    AND request_id NOT LIKE 'payout-batch-%')::bigint \
                  AS moved_other \
              FROM bounds \
              JOIN bank_statement_in_force statement ON statement.day = $1 \

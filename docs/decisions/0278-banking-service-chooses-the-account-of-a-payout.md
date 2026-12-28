@@ -44,4 +44,4 @@ When a payout must follow a change of the account, or when 0.22.0 can no longer 
 ## Links
 
 - [#1087](https://github.com/chrysaor/jaypay-rs/issues/1087)
-- [The current account](../api-contract.md#get-bankingaccountmembershipid) and [the preparation](../api-contract.md#post-bankingpayoutsprepare)
+- [The current account](../api-contract.md#get-bankingaccountmembershipid) and [the preparation](../api-contract.md#post-bankingpayout-batchesprepare)

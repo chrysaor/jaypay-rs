@@ -63,7 +63,7 @@ use crate::{
         account_notices::{AccountNotices, Pace},
         bank::PretendBank,
         membership::MembershipService,
-        movement_delivery::Delivery,
+        payout_delivery::Delivery,
         persistence::{PgBanking, migrations},
         remittance::RemittanceService,
         statements::{PgStatements, StatementGauges},
@@ -77,6 +77,7 @@ use crate::{
 
 pub const NAME: &str = "banking-service";
 pub const AMOUNT_MAX: i64 = 10_000_000;
+pub const PAYOUT_BATCH_AMOUNT_MAX: i64 = 100_000_000_000;
 pub const COMPANY_BANK_NAME: &str = "jaypay-company";
 pub const COMPANY_BANK_ACCOUNT_NUMBER: &str = "123-333-9999";
 pub const BANK_ANSWER_SECONDS: &str = "BANKING_BANK_ANSWER_SECONDS";
@@ -307,8 +308,7 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
         None
     };
     if deliver_evidence {
-        let delivery = Delivery::new(database.clone(), metrics.clone(), money, zone)?
-            .with_simulated_returns(simulate_payouts);
+        let delivery = Delivery::new(database.clone(), metrics.clone(), money, zone)?;
         Workers::new(&metrics).start("deliver-payout-evidence", RESTART_AFTER, move || {
             delivery.clone().run()
         });

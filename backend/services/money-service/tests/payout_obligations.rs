@@ -2,18 +2,16 @@
 mod bank_binding;
 #[path = "payout_obligations/first_grant.rs"]
 mod first_grant;
+#[path = "payout_obligations/grant_caller.rs"]
+mod grant_caller;
 #[path = "payout_obligations/grant_identity.rs"]
 mod grant_identity;
 #[path = "payout_obligations/measured.rs"]
 mod measured;
 #[path = "payout_obligations/open_reservation.rs"]
 mod open_reservation;
-#[path = "payout_obligations/payment_asks_again.rs"]
-mod payment_asks_again;
 #[path = "payout_obligations/recovery_grant.rs"]
 mod recovery_grant;
-#[path = "payout_obligations/settlement_chain.rs"]
-mod settlement_chain;
 mod support;
 #[path = "payout_obligations/verification.rs"]
 mod verification;

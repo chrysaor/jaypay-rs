@@ -2,14 +2,15 @@ mod support;
 
 use std::sync::Arc;
 
-use banking_service::{
-    COMPANY_BANK_ACCOUNT_NUMBER,
-    adapter::payout_attempt::{Outcome, Payout, record},
-};
+use banking_service::COMPANY_BANK_ACCOUNT_NUMBER;
 use jaypay_common::metrics::Metrics;
 use reqwest::StatusCode;
 use serde_json::Value;
-use support::{Banking, Postgres, Reply, TEST_TIMEOUT, new_request_id, registration, serve};
+use support::{
+    Banking, Postgres, Reply, TEST_TIMEOUT,
+    payout_sender::{Sender, attempts, batch, key_of},
+    registration, serve,
+};
 
 const ACCOUNT: &str = "INSERT INTO registered_bank_account \
     (registered_bank_account_id, membership_id, bank_name, bank_account_number, linked_status_is_valid) \
@@ -279,29 +280,31 @@ async fn a_registration_older_than_the_change_records_gets_one_and_what_no_payou
         let (status, body) = banking.get(&format!("/banking/account/{member}")).await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{member}: {body}");
     }
+    let sender = Sender::start(&banking).await;
     for (member, bound) in [
-        (1, Outcome::Recorded { account_id: 7 }),
-        (2, Outcome::Recorded { account_id: 5 }),
-        (3, Outcome::Refused),
-        (4, Outcome::Refused),
-        (5, Outcome::Refused),
-        (6, Outcome::Refused),
-        (7, Outcome::Refused),
-        (8, Outcome::Refused),
+        ("1", Some(7)),
+        ("2", Some(5)),
+        ("3", None),
+        ("4", None),
+        ("5", None),
+        ("6", None),
+        ("7", None),
+        ("8", None),
     ] {
-        let key = new_request_id();
-        let payout = Payout {
-            payment_id: 100 + member,
-            merchant_id: member,
-            amount: 5000,
-            currency: "KRW",
-            attempt_key: &key,
+        let mut payout = batch(5000);
+        payout["merchantId"] = member.into();
+        let answer = if bound.is_some() {
+            StatusCode::ACCEPTED
+        } else {
+            StatusCode::CONFLICT
         };
-        assert_eq!(
-            record(&banking.database, &payout).await.unwrap(),
-            bound,
-            "{member}"
-        );
+        assert_eq!(sender.prepare(&payout).await, answer, "{member}");
+        let kept = attempts(&banking).await;
+        let account = kept
+            .iter()
+            .find(|(key, ..)| *key == key_of(&payout))
+            .map(|(_, account, _)| *account);
+        assert_eq!(account, bound, "{member}");
     }
     let (status, history) = banking
         .send(

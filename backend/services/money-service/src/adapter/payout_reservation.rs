@@ -189,11 +189,10 @@ pub enum HoldResult {
 pub async fn apply_evidence_hold(
     database: &Database,
     binding: &PayoutObligation,
-    case: &banking_service::adapter::bank_evidence::EvidenceCase<'_>,
+    attempt: &Prepared<'_>,
     verifier: &Verifier,
     headers: &HeaderMap,
 ) -> Result<HoldResult, sqlx::Error> {
-    let attempt = case.attempt();
     if binding.payment_id != attempt.payment_id.to_string()
         || binding.merchant_id != attempt.merchant_id.to_string()
         || binding.owed.checked_sub(binding.offset) != Some(attempt.amount)
@@ -290,16 +289,16 @@ async fn keep_hold(
 pub async fn release_cancelled(
     database: &Database,
     binding: &PayoutObligation,
-    proof: &banking_service::adapter::bank_evidence::Cancellation<'_>,
+    attempt: &Prepared<'_>,
+    transaction_number: i64,
     verifier: &Verifier,
     headers: &HeaderMap,
 ) -> Result<bool, sqlx::Error> {
-    let attempt = proof.attempt();
     let Some(tx) = resolution(
         database,
         binding,
         attempt,
-        proof.transaction_number(),
+        transaction_number,
         None,
         verifier,
         headers,
@@ -311,7 +310,7 @@ pub async fn release_cancelled(
     commit_cancellation(
         tx,
         attempt.payment_id,
-        proof.transaction_number(),
+        transaction_number,
         PayoutClosing::Cancelled,
     )
     .await
@@ -397,16 +396,16 @@ pub async fn confirmed_movement(
 pub async fn confirm_movement(
     database: &Database,
     binding: &PayoutObligation,
-    proof: &banking_service::adapter::bank_evidence::Movement<'_>,
+    attempt: &Prepared<'_>,
+    transaction_number: i64,
     verifier: &Verifier,
     headers: &HeaderMap,
 ) -> Result<bool, sqlx::Error> {
-    let attempt = proof.attempt();
     let Some(tx) = resolution(
         database,
         binding,
         attempt,
-        proof.transaction_number(),
+        transaction_number,
         None,
         verifier,
         headers,
@@ -420,7 +419,7 @@ pub async fn confirm_movement(
         binding,
         attempt.payment_id,
         attempt.amount,
-        proof.transaction_number(),
+        transaction_number,
     )
     .await
 }
@@ -492,18 +491,18 @@ async fn commit_movement(
 pub async fn record_return(
     database: &Database,
     binding: &PayoutObligation,
-    proof: &banking_service::adapter::bank_evidence::Return<'_>,
+    attempt: &Prepared<'_>,
+    transaction_number: i64,
+    return_number: i64,
     verifier: &Verifier,
     headers: &HeaderMap,
 ) -> Result<bool, sqlx::Error> {
-    let original = proof.original();
-    let attempt = original.attempt();
     let Some(tx) = resolution(
         database,
         binding,
         attempt,
-        proof.return_number(),
-        Some(original.transaction_number()),
+        return_number,
+        Some(transaction_number),
         verifier,
         headers,
     )
@@ -516,7 +515,7 @@ pub async fn record_return(
         binding,
         attempt.payment_id,
         attempt.amount,
-        proof.return_number(),
+        return_number,
     )
     .await?
         == Some(PayoutRecordedWhen::Now))
@@ -588,7 +587,7 @@ async fn commit_return(
 async fn resolution(
     database: &Database,
     binding: &PayoutObligation,
-    attempt: &banking_service::adapter::payout_attempt::Attempt<'_>,
+    attempt: &Prepared<'_>,
     transaction_number: i64,
     prior_movement: Option<i64>,
     verifier: &Verifier,
@@ -605,18 +604,10 @@ async fn resolution(
     }
     let mut tx = lock_budget(database).await?;
     super::payout_control::lock_obligation(&mut tx, &binding.entry_key).await?;
-    let prepared = Prepared {
-        payment_id: attempt.payment_id,
-        merchant_id: attempt.merchant_id,
-        account_id: attempt.account_id,
-        amount: attempt.amount,
-        currency: attempt.currency,
-        attempt_key: attempt.attempt_key,
-    };
     let eligible = eligible(
         &mut tx,
         binding,
-        &prepared,
+        attempt,
         transaction_number,
         prior_movement,
     )

@@ -1,6 +1,6 @@
 use super::{
     Grant, Money, PRICE, PayoutObligation, attempt, bound, control, enforcing, grant, identity,
-    limits, new_member, offset_payout, posted, prepared, recorded_usage, stop_every_payout,
+    limits, new_member, offset_payout, posted, recorded_usage, stop_every_payout,
 };
 use crate::{
     grant_identity::identity_for,
@@ -77,7 +77,7 @@ impl Reserved {
             &self.money.database,
             self.seen,
             &self.payout,
-            &prepared(&original),
+            &original,
             &self.verifier,
             &self.bank,
         )
@@ -154,7 +154,7 @@ impl Reserved {
             &self.money.database,
             control(&self.money).await,
             &next,
-            &prepared(&request),
+            &request,
             &self.verifier,
             &self.bank,
         )
