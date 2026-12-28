@@ -30,7 +30,7 @@ flowchart LR
 - **이미지**: 이 저장소의 이미지가 `release.yml`이 서명한 출처 증명을 가졌는지 Kyverno가 확인합니다. AWS의 환경에서는 증명 없는 pod를 거절하고, 로컬 클러스터에서는 경고합니다.
 - **공급망**: CodeQL, 파일과 이미지에 대한 Trivy, gitleaks, 의존성 검토, cargo-deny, npm 패키지 규칙, workflow에 대한 zizmor. Dependabot은 새 릴리스를 5일 기다립니다. 릴리스된 이미지는 매일 다시 스캔합니다.
 
-[이미지 대조 실습](../../runbooks/runtime-image-inventory.md)은 증거가 부족하거나 여러 릴리스에 해당하는 건수를 표시합니다. 이미지 검사와 예외 승인은 수행하지 않습니다.
+[이미지 대조 실습](../../runbooks/runtime-image-inventory.md)은 증거가 부족하거나 여러 릴리스에 해당하는 건수를 표시합니다. 오프라인 보고서 명령은 제공된 Trivy 결과를 확인하고 평가일 기준으로 저장소의 예외 정책을 적용합니다.
 
 ## 평가
 

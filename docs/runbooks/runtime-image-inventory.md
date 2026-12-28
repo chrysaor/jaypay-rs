@@ -82,3 +82,13 @@ PY
 Expect one blocking finding, one shared finding and zero runtime-only findings. The command exits unsuccessfully because the finding still blocks. Identical retries and replicas count once. A change to repository, child digest, platform, advisory or package produces a distinct finding. A scan failure counts once per source and target in `scan_errors` and leaves the comparison incomplete. Check missing evidence and conflicting repeats before trying a fresh batch.
 
 Only totals leave the command. It never posts a message or creates an issue. Batch counts cannot establish whether a previous run reached GitHub or Discord. Keep the live publisher separate until concurrent writers and lost replies can be reconciled.
+
+
+## Compare supplied Trivy reports
+
+Run `make runtime-image-reports` with a synthetic Dev inventory in one JSON object of at most 4 MiB. Add the normalized `daily` array described above and a `reports` array in place of `runtime`. For each running target, provide its `name`, child `digest`, `platform`, integer `exit_code`, `db` metadata and sanitized Trivy `report`. Use fixtures that contain only synthetic identifiers and findings.
+
+- The exit code must be zero. Use vulnerability output from the standalone Trivy version pinned in the Makefile. The JSON report must use schema version 2, identify the repository and child digest, explicitly name the platform and include an OS or language package result.
+- Supply vulnerability DB metadata schema version 2. Include timezone offsets in timestamps. The required order is database `UpdatedAt`, report `CreatedAt` and current UTC time, allowing equality between those three. The database `NextUpdate` must be later than the current time.
+- The comparison applies `image-exceptions.json` on the current UTC date. A release image must match only the approved release to use the policy. Missing reports, mismatches, conflicting repeats and scan errors prevent a complete result. Identical repeats count once.
+- A successful exit requires complete evidence, zero blocked findings and zero unused exceptions. The output contains totals only, including findings without a fix. The supplied data cannot establish who ran the scanner, which DB it used or whether a notification was delivered.
