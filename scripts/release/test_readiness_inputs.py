@@ -13,7 +13,8 @@ class ReadinessInputsTest(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
-        for name in ("dev/service.yaml", "dev/service/wallet-service.yaml",
+        for name in ("dev/dependency.yaml", "dev/dependency/databases.yaml",
+                     "dev/dependency/settlement-clickhouse.yaml", "dev/service.yaml", "dev/service/wallet-service.yaml",
                      "platform/dependency.yaml", "platform/network-policy.yaml",
                      "platform/dependency/prometheus.yaml", "platform/dependency/alertmanager.yaml",
                      "platform/network-policy/calls.yaml"):
@@ -36,6 +37,11 @@ class ReadinessInputsTest(unittest.TestCase):
             for label in ("wallet-service", "SERVICE_IDENTITY", "alertmanager", "scrapeNamespaces"):
                 self.assertIn(label, report)
             self.assertNotIn("private-setting", report)
+
+    def test_missing_settlement_and_database_inputs_block_external_readiness(self):
+        for item in ("databases", "settlement-clickhouse"):
+            (self.root / f"dev/dependency/{item}.yaml").unlink()
+            self.assertIn(f"missing dev/dependency/{item}.yaml", self.problems())
 
     def test_requires_policy_inputs(self):
         (self.root / "platform/network-policy/calls.yaml").unlink()

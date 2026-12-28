@@ -1,5 +1,20 @@
 {{- if eq .Release.Name "settlement-clickhouse" }}
+{{- include "dependency.checkSettlement" . }}
+{{- $files := "settlement-clickhouse-files" }}
+{{- if .Values.authority }}
+{{- $files = printf "settlement-clickhouse-tls-%s" (include "dependency.filesChecksum" . | trunc 24) }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $files }}
+  labels:
+    {{- include "dependency.labels" . | nindent 4 }}
+immutable: true
+data:
+  {{- include "dependency.settlementData" . | mustFromJson | toYaml | nindent 2 }}
+{{- else }}
 {{ include "dependency.files" (dict "root" . "files" (dict "config.xml" "files/settlement-clickhouse/config.d/settlement.xml" "users.xml" "files/settlement-clickhouse/users.d/settlement.xml")) }}
+{{- end }}
 ---
 {{ include "dependency.service" . }}
     - name: http
@@ -30,10 +45,16 @@
               mountPath: /etc/clickhouse-server/users.d/settlement.xml
               subPath: users.xml
               readOnly: true
+            {{- if .Values.authority }}
+            - name: files
+              mountPath: /etc/jaypay/authority/authority.pem
+              subPath: authority.pem
+              readOnly: true
+            {{- end }}
       volumes:
         {{- include "dependency.scratchVolumes" . | nindent 8 }}
         - name: files
           configMap:
-            name: settlement-clickhouse-files
+            name: {{ $files }}
   {{- include "dependency.dataClaim" . | nindent 2 }}
 {{- end }}
