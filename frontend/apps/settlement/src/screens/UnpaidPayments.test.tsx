@@ -12,7 +12,7 @@ const unpaid = {
   requestId: 'pay-41',
   franchiseId: '9',
   amount: 9700,
-  reason: 'NO_BANK_ACCOUNT',
+  reason: 'NOT_TRIED',
   paidAt: '2026-12-06T01:00:00.000Z',
   waitingSeconds: 7500,
   payoutId: null,
@@ -48,7 +48,7 @@ describe('unpaid payments', () => {
     expect(row.getByText('••••')).toBeInTheDocument()
     expect(row.getByText('₩9,700')).toBeInTheDocument()
     expect(row.getByText('2 h 5 min')).toBeInTheDocument()
-    expect(row.getByText('The merchant has no registered bank account')).toBeInTheDocument()
+    expect(row.getByText('No settlement run has tried it')).toBeInTheDocument()
     expect(row.getByText('None')).toBeInTheDocument()
     const other = within(screen.getByRole('row', { name: /#42/ }))
     expect(other.getByText('Payout confirmation pending')).toBeInTheDocument()
@@ -64,7 +64,7 @@ describe('unpaid payments', () => {
     const counted = queue([unpaid, unconfirmedPayment])
     counted.body.total = 130
     counted.body.byReason = [
-      { reason: 'NO_BANK_ACCOUNT', payments: 120 },
+      { reason: 'NOT_TRIED', payments: 120 },
       { reason: 'PAYOUT_UNCONFIRMED', payments: 10 },
     ]
     fakeRoutes({
@@ -77,7 +77,7 @@ describe('unpaid payments', () => {
 
     expect(await screen.findByText('130 payments wait, the oldest first.')).toBeInTheDocument()
     expect(screen.getByRole('option', { name: 'Every reason (130)' })).toBeInTheDocument()
-    expect(screen.getByRole('option', { name: 'The merchant has no registered bank account (120)' })).toBeInTheDocument()
+    expect(screen.getByRole('option', { name: 'No settlement run has tried it (120)' })).toBeInTheDocument()
     expect(screen.getByRole('option', { name: 'The bank refused the payout (0)' })).toBeInTheDocument()
 
     await user.selectOptions(screen.getByLabelText('Reason'), 'PAYOUT_UNCONFIRMED')
@@ -92,7 +92,7 @@ describe('unpaid payments', () => {
       ...signedInAs(),
       [unpaidRoute]: queue([unpaid], mark),
       [`${unpaidRoute}&after=${encodeURIComponent(mark)}`]: queue([refusedByTheLedger]),
-      [`${unpaidRoute}&reason=NO_BANK_ACCOUNT`]: queue([unpaid]),
+      [`${unpaidRoute}&reason=NOT_TRIED`]: queue([unpaid]),
     })
     renderApp('/unpaid-payments')
     const user = userEvent.setup()
@@ -103,7 +103,7 @@ describe('unpaid payments', () => {
     expect(await screen.findByRole('row', { name: /#43/ })).toBeInTheDocument()
     expect(screen.queryByRole('row', { name: /#41/ })).not.toBeInTheDocument()
 
-    await user.selectOptions(screen.getByLabelText('Reason'), 'NO_BANK_ACCOUNT')
+    await user.selectOptions(screen.getByLabelText('Reason'), 'NOT_TRIED')
 
     expect(await screen.findByRole('row', { name: /#41/ })).toBeInTheDocument()
     expect(screen.queryByRole('navigation', { name: 'Pages of the unpaid payments' })).not.toBeInTheDocument()

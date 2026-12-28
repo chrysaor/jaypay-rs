@@ -190,11 +190,12 @@ JayPay is not safe to run with real money or real users: the bank is a fake insi
 ### payment-service
 
 - The paying member comes from the request body, not from a token, so a caller can pay from any member's wallet ([#91](https://github.com/chrysaor/JayPay/issues/91)).
-- A merchant switched off after a settlement run read the list still gets the payouts of that run. A payout the bank did not answer before the merchant was switched off is asked again only once the merchant is switched on.
+- A merchant switched off after a settlement run read the list still gets the payouts of that run. A payout that was sent before the merchant was switched off, or for a merchant of 0.22.0 that was not admitted, is asked about by every run and settled when the bank paid it. One the bank refused or never received is not sent again until the merchant is switched on and admitted, and one banking-service holds no transfer of stays `UNCONFIRMED` with its alert until then or until a staff member closes it.
 - The payout account is not part of the merchant record. The settlement pays the account the merchant registered in banking-service.
 - Nobody at JayPay reviews the admission of a merchant. The business number is checked for its shape and its check digit, not with the tax office, and the name of the representative is not checked. An admission is not changed and not withdrawn.
-- A merchant of 0.22.0 takes no payment, opens no session and gets no key after the upgrade until it is admitted. Nothing admits it for it. Its paid payments are still paid out until the settlement reads only admitted merchants, [#1093](https://github.com/chrysaor/jaypay-rs/issues/1093).
-- The admission checks the account of the merchant once. A merchant can lose its account afterwards, and its payments then wait as `NO_BANK_ACCOUNT`.
+- A merchant of 0.22.0 takes no payment, opens no session and gets no key after the upgrade until it is admitted. Nothing admits it for it. Its paid payments are not paid out until it is admitted, and the Unpaid payments page lists them as `MERCHANT_SWITCHED_OFF`, the reason of a merchant that is switched off, so the list does not tell the two apart. A refund of such a payment goes on as before.
+- The admission checks the account of the merchant once. banking-service removes no account, so an admitted merchant has one. When banking-service answers that it knows none, such as after a restore of its database, the payments of the merchant wait as `NOT_TRIED`, each run logs an error and `PaidPaymentNotPaidOut` fires after an hour.
+- A value `NO_BANK_ACCOUNT` or `BANK_ACCOUNT_NOT_VALID` that payment-service of 0.22.0 writes into `settlement_hold` beside this release is read as no hold. It is cleared when the ledger records the payout of the payment, and stays on a payment that is never paid out.
 - A webhook endpoint is registered for a member that was not admitted, as before. Nothing is sent to it, because such a member has no payment.
 - The admin console still says that the first payment makes the record of a merchant, and its form to change the terms of a member without one answers 404 `MERCHANT_NOT_FOUND`. The form to apply is [#1093](https://github.com/chrysaor/jaypay-rs/issues/1093).
 - A payout the bank refuses keeps its payment `PAID` until the merchant registers another account. A refusal for a reason that passes, with the same account, is never sent again.
@@ -267,7 +268,6 @@ JayPay is not safe to run with real money or real users: the bank is a fake insi
 - `POST /money/increase` publishes no steps.
 - A request that is refused and then sent again under the same request id keeps the first, failed copy of its first step.
 - A flow whose records were lost while Kafka was down shows fewer steps or stays in progress.
-- A settlement waiting for a merchant account sends its first step again on every run until the account appears. The service keeps the first copy, so the flow shows when the wait began.
 - A record is handled at least once. When a partition moves to another instance, or an instance stops before its last commit, the records since the last commit of at most a second before are handled again. The step table and the inbox keep it correct.
 - When a new member joins the group, the readers of the partitions that move are stopped in the middle of a record, and the new owner handles that record again.
 - The services still write to Kafka with the client `rskafka`, so a service that reads and writes carries two Kafka clients.

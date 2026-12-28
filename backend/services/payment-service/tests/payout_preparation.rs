@@ -510,7 +510,7 @@ async fn a_claimed_payout_waits_while_the_control_holds_it_and_is_prepared_again
     assert_eq!(asked(&service), (vec![first.clone(), again.clone()], 4));
     assert_eq!(
         unpaid_reasons(&service).await,
-        [(payment, "MERCHANT_SWITCHED_OFF".to_owned())]
+        [(payment, "PAYOUT_UNCONFIRMED".to_owned())]
     );
     switch(&service, &merchant, "ACTIVE").await;
     service.settle().await;
