@@ -186,7 +186,15 @@ impl Schema {
     fn fencing(&self) -> tokio::task::JoinHandle<Result<(), sqlx::migrate::MigrateError>> {
         let pool = self.pool().clone();
         let migrations = self.postgres.migrations();
-        tokio::spawn(async move { migrations.run(&pool).await })
+        tokio::spawn(async move {
+            let alone = sqlx::postgres::PgPoolOptions::new()
+                .max_connections(1)
+                .connect_with((*pool.connect_options()).clone())
+                .await?;
+            let ran = migrations.run(&alone).await;
+            alone.close().await;
+            ran
+        })
     }
 }
 
