@@ -107,3 +107,4 @@ One file for each bug that was worth learning from, in the format of [the Java v
 | 2026-12-28 | [A Dev replay passed without payment traffic](2026-12-28-dev-replay-without-payment-traffic.md) | [#788](https://github.com/chrysaor/jaypay-rs/issues/788) |
 | 2026-12-28 | [A restored money database lost its grants](2026-12-28-restored-money-database-lost-its-grants.md) | [#806](https://github.com/chrysaor/jaypay-rs/issues/806) |
 | 2026-12-28 | [Each waiting payment added up its merchant again](2026-12-28-each-waiting-payment-added-up-its-merchant-again.md) | [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073) |
+| 2026-12-28 | [A malformed scan record hid valid findings](2026-12-28-malformed-scan-record-hid-valid-findings.md) | [#1021](https://github.com/chrysaor/jaypay-rs/issues/1021) |

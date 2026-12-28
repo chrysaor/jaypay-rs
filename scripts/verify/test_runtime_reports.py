@@ -12,6 +12,11 @@ NOW = datetime.datetime(2026, 12, 28, 0, 15, tzinfo=datetime.timezone.utc)
 FIXED = finding("CVE-2026-0001", "sqlite-libs", "HIGH", "1.1")
 
 
+def daily_finding():
+    return dict(name=REPO, digest=AMD, platform="linux/amd64", error=False,
+                blocked=[dict(id=FIXED["VulnerabilityID"], package=FIXED["PkgName"])])
+
+
 def scan(child, arch):
     return dict(name=REPO, digest=child, platform="linux/" + arch, exit_code=0,
                 db=dict(Version=2, UpdatedAt="2026-12-27T21:00:00Z", NextUpdate="2026-12-28T03:00:00Z"),
@@ -84,8 +89,7 @@ class RuntimeReports(unittest.TestCase):
         for record in self.data["reports"]:
             record["report"]["Results"][0]["Vulnerabilities"] = [FIXED, FIXED]
         self.data["reports"].append(deepcopy(self.amd))
-        daily = dict(name=REPO, digest=AMD, platform="linux/amd64", error=False,
-                     blocked=[dict(id=FIXED["VulnerabilityID"], package=FIXED["PkgName"])])
+        daily = daily_finding()
         self.data["daily"] = [daily, daily]
         result = self.compare()
         self.assertTrue(result["complete"])
@@ -143,6 +147,34 @@ class RuntimeReports(unittest.TestCase):
                     record["report"]["Results"][0]["Vulnerabilities"] = [FIXED]
                 policy = json.dumps({"exceptions": [exception(image=source, expires="2026-12-29")]})
                 self.assertEqual(evaluate(data, NOW, policy, "0.76.2")["blocked"], expected)
+
+    def test_malformed_daily_record_preserves_daily_and_shared_findings(self):
+        daily = daily_finding()
+        for records in ([{}, daily, daily], [daily, daily, {}]):
+            self.data["daily"] = records
+            for findings in ([], [FIXED]):
+                with self.subTest(records=records, findings=findings):
+                    self.amd["report"]["Results"][0]["Vulnerabilities"] = findings
+                    result = self.compare()
+                    self.assertFalse(result["complete"])
+                    self.assertEqual(result["scan_errors"], 1)
+                    self.assertEqual((result["blocked"], result["shared"], result["runtime_only"]),
+                                     (1, len(findings), 0))
+
+    def test_missing_or_non_list_source_preserves_the_other_source(self):
+        self.amd["report"]["Results"][0]["Vulnerabilities"] = [FIXED]
+        self.data["daily"] = [daily_finding()]
+        for source in ("daily", "reports"):
+            original = self.data.pop(source)
+            for missing in (True, False):
+                if not missing:
+                    self.data[source] = {}
+                with self.subTest(source=source, missing=missing):
+                    result = self.compare()
+                    self.assertFalse(result["complete"])
+                    self.assertEqual(result["scan_errors"], 2 if source == "reports" else 1)
+                    self.assertEqual(result["blocked"], 1)
+            self.data[source] = original
 
     def test_malformed_daily_record_preserves_a_runtime_finding(self):
         self.amd["report"]["Results"][0]["Vulnerabilities"] = [FIXED]
