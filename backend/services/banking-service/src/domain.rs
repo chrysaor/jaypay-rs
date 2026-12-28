@@ -95,6 +95,27 @@ pub struct Refusal {
     pub message: String,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PayoutClosing {
+    Cancelled,
+    Refused,
+}
+
+impl PayoutClosing {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Cancelled => "CANCELLED",
+            Self::Refused => "REFUSED",
+        }
+    }
+
+    pub fn named(name: &str) -> Option<Self> {
+        [Self::Cancelled, Self::Refused]
+            .into_iter()
+            .find(|closing| closing.name() == name)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BankDecision {
     Accepted,

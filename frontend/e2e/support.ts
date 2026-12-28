@@ -65,18 +65,18 @@ function businessNumberOf(membershipId: string) {
 }
 
 export async function applyAsMerchant(page: Page, name: string, membershipId: string) {
-  const signedIn = page.waitForRequest(
-    (request) => request.url().startsWith(`${web}/api/`) && request.headers().authorization !== undefined,
-  )
   await page.goto(web)
   await page.getByRole('button', { name: 'Sign in' }).click()
   await signInAtKeycloak(page, name)
-  const authorization = (await signedIn).headers().authorization ?? ''
-  const admission = await page.request.put(`${web}/api/payment/merchants/${membershipId}/admission`, {
-    headers: { authorization },
-    data: { businessNumber: businessNumberOf(membershipId), representativeName: `${name} Representative`, termsAccepted: true },
-  })
-  expect(admission.status(), await admission.text()).toBe(200)
+  await page.getByRole('link', { name: 'Merchant', exact: true }).click()
+  const form = page.getByRole('region', { name: 'Apply as a merchant' })
+  await expect(form.getByText('Payouts go to', { exact: true })).toBeVisible()
+  await form.getByLabel('Business registration number').fill(businessNumberOf(membershipId))
+  await form.getByLabel('Name of the representative').fill(`${name} Representative`)
+  await form.getByLabel('I accept the merchant terms of JayPay').check()
+  await form.getByRole('button', { name: 'Apply' }).click()
+  await expect(page.getByRole('navigation', { name: 'Merchant menu' })).toBeVisible()
+  await expect(page.getByRole('region', { name: 'Business', exact: true })).toContainText(`${name} Representative`)
   await page.getByRole('button', { name: 'Sign out' }).click()
   await expect(page.getByText('You signed out.')).toBeVisible()
 }

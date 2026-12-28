@@ -2279,6 +2279,36 @@ pub struct PreparedOutcome {
     pub return_number: Option<i64>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PayoutClosing {
+    Cancelled,
+    Refused,
+}
+
+impl PayoutClosing {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Cancelled => "CANCELLED",
+            Self::Refused => "REFUSED",
+        }
+    }
+
+    pub fn named(name: &str) -> Option<Self> {
+        [Self::Cancelled, Self::Refused]
+            .into_iter()
+            .find(|closing| closing.name() == name)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LedgerOutcome {
+    Moved(PreparedOutcome),
+    Closed {
+        payout: PayoutPreparation,
+        closing: PayoutClosing,
+    },
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PayoutAttempt {
     pub payment_id: i64,

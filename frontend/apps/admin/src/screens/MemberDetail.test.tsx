@@ -24,6 +24,7 @@ const topUpsRoute = 'GET /api/money/money/top-ups/1?size=50'
 const remittancesRoute = 'GET /api/remittance/remittance/1?size=50'
 const paymentsRoute = 'GET /api/payment/payment/history/1?size=50'
 const merchantRoute = 'GET /api/payment/merchants/1'
+const admission = { businessNumber: '1234567891', representativeName: 'Kim Daepyo', admittedAt: '2026-12-28T01:02:03Z' }
 const changeMerchantRoute = 'PUT /api/payment/merchants/1'
 const merchantChangesRoute = 'GET /api/payment/merchants/1/changes'
 const membershipChangesRoute = 'GET /api/membership/memberships/1/changes'
@@ -476,8 +477,8 @@ describe('member detail', () => {
     const requests = fakeRoutes({
       ...signedInAs('OPERATOR'),
       [findRoute]: { body: { ...member, corp: true } },
-      [merchantRoute]: { body: { merchantId: '1', feeRateBasisPoints: 300, merchantStatus: 'ACTIVE' } },
-      [changeMerchantRoute]: { body: { merchantId: '1', feeRateBasisPoints: 250, merchantStatus: 'SUSPENDED' } },
+      [merchantRoute]: { body: { merchantId: '1', feeRateBasisPoints: 300, merchantStatus: 'ACTIVE', ...admission } },
+      [changeMerchantRoute]: { body: { merchantId: '1', feeRateBasisPoints: 250, merchantStatus: 'SUSPENDED', ...admission } },
       [merchantChangesRoute]: { body: { changes: [merchantChange({})], nextBefore: null } },
     })
     const user = renderApp('/members/1')
@@ -508,7 +509,7 @@ describe('member detail', () => {
     const requests = fakeRoutes({
       ...signedInAs('OPERATOR'),
       [findRoute]: { body: { ...member, corp: true } },
-      [merchantRoute]: { body: { merchantId: '1', feeRateBasisPoints: 300, merchantStatus: 'ACTIVE' } },
+      [merchantRoute]: { body: { merchantId: '1', feeRateBasisPoints: 300, merchantStatus: 'ACTIVE', ...admission } },
       [merchantChangesRoute]: { body: { changes: [], nextBefore: null } },
     })
     const user = renderApp('/members/1')
@@ -532,6 +533,7 @@ describe('member detail', () => {
           suspendedAt: '2026-11-25T10:00:00.000Z',
           suspensionReasonCode: 'OTHER',
           suspensionReason: 'Chargebacks under review',
+          ...admission,
         },
       },
       [merchantChangesRoute]: {
@@ -565,13 +567,20 @@ describe('member detail', () => {
     expect(await card.findByText('operator-kim')).toBeInTheDocument()
     expect(card.getByText('SYSTEM')).toBeInTheDocument()
     expect(card.getByText('OTHER: Chargebacks under review (RISK-3)')).toBeInTheDocument()
+    expect(within(card.getByText('Business registration number').nextElementSibling as HTMLElement).getByText('123-45-67891')).toBeInTheDocument()
+    expect(within(card.getByText('Representative').nextElementSibling as HTMLElement).getByText('Kim Daepyo')).toBeInTheDocument()
+    expect(card.getByText('Admitted').nextElementSibling).toHaveTextContent(/2026/)
   })
 
-  test('a corporate member that was never paid has no merchant record yet', async () => {
-    fakeRoutes({ ...signedInAs('VIEWER'), [findRoute]: { body: { ...member, corp: true } }, [merchantRoute]: { status: 404 } })
+  test('a corporate member that was not admitted is shown as such, without terms to change', async () => {
+    const requests = fakeRoutes({ ...signedInAs('OPERATOR'), [findRoute]: { body: { ...member, corp: true } }, [merchantRoute]: { status: 404 } })
     renderApp('/members/1')
 
-    expect(await (await region('Merchant')).findByText(/No merchant record yet/)).toBeInTheDocument()
+    const card = await region('Merchant')
+    expect(await card.findByText(/Not admitted as a merchant.*applies in its merchant console/)).toBeInTheDocument()
+    expect(card.queryByLabelText('Fee rate in basis points')).not.toBeInTheDocument()
+    expect(card.queryByRole('button', { name: 'Save merchant' })).not.toBeInTheDocument()
+    expect(requests.some((request) => request.method === 'PUT')).toBe(false)
   })
 
   test('a member that is not corporate has no merchant card', async () => {

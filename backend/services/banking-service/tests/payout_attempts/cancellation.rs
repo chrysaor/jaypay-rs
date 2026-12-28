@@ -42,7 +42,10 @@ async fn confirmed() -> (support::Banking, Value) {
     (banking, body)
 }
 
-async fn ledger(route: &'static str, status: StatusCode) -> (Url, mpsc::UnboundedReceiver<Value>) {
+pub(super) async fn ledger(
+    route: &'static str,
+    status: StatusCode,
+) -> (Url, mpsc::UnboundedReceiver<Value>) {
     let (tx, rx) = mpsc::unbounded_channel();
     let ledger = Router::new().route(
         route,
@@ -54,7 +57,7 @@ async fn ledger(route: &'static str, status: StatusCode) -> (Url, mpsc::Unbounde
     (support::url(support::serve(ledger).await), rx)
 }
 
-fn worker(db: &Database, base: Url) -> Delivery {
+pub(super) fn worker(db: &Database, base: Url) -> Delivery {
     Delivery::new(
         db.clone(),
         Metrics::default(),
@@ -65,11 +68,11 @@ fn worker(db: &Database, base: Url) -> Delivery {
     .with_simulated_returns(true)
 }
 
-async fn state(db: &Database) -> (String, bool, bool) {
+pub(super) async fn state(db: &Database) -> (String, bool, bool) {
     sqlx::query_as("SELECT state, acknowledged_at IS NOT NULL, hold_acknowledged_at IS NOT NULL FROM payout_cancellation_delivery").fetch_one(db.pool()).await.unwrap()
 }
 
-async fn expire(db: &Database) {
+pub(super) async fn expire(db: &Database) {
     sqlx::query("UPDATE payout_cancellation_delivery SET due_at=statement_timestamp()")
         .execute(db.pool())
         .await
@@ -278,7 +281,7 @@ async fn a_contradiction_after_acknowledgement_retries_only_the_hold() {
     contradict(db, &body).await;
     assert!(!sender.deliver_once().await.unwrap());
     assert!(rx.try_recv().is_err());
-    assert_eq!(counts(&banking).await, (0, 1, 4, 0));
+    assert_eq!(counts(&banking).await, (0, 1, 3, 0));
 }
 
 #[tokio::test]

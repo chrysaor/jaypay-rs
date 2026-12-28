@@ -3,7 +3,7 @@ import { findMembership, type Membership } from '@jaypay/api/membership'
 import { Card } from '@jaypay/ui/Card'
 import { ErrorNotice } from '@jaypay/ui/ErrorNotice'
 import { readForm } from '@jaypay/ui/form'
-import { formatDateTime, formatWon } from '@jaypay/ui/format'
+import { formatBusinessNumber, formatDateTime, formatWon } from '@jaypay/ui/format'
 import { CursorPager } from '@jaypay/ui/CursorPager'
 import { useTrail } from '@jaypay/ui/trail'
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
@@ -279,13 +279,29 @@ function MerchantTerms({ membershipId }: { membershipId: string }) {
     <Card title="Merchant">
       {merchant.isPending ? <p className="muted">Loading...</p> : null}
       <ErrorNotice error={merchant.error} />
-      {merchant.data === null ? <p className="muted">No merchant record yet. The first payment makes one at the server's fee rate.</p> : null}
+      {merchant.data === null ? (
+        <p className="muted">Not admitted as a merchant. The member applies in its merchant console on the customer site, and has no terms until then.</p>
+      ) : null}
+      {merchant.data ? (
+        <dl className="facts">
+          <dt>Business registration number</dt>
+          <dd>{formatBusinessNumber(merchant.data.businessNumber)}</dd>
+          {merchant.data.representativeName ? (
+            <>
+              <dt>Representative</dt>
+              <dd>{merchant.data.representativeName}</dd>
+            </>
+          ) : null}
+          <dt>Admitted</dt>
+          <dd>{formatDateTime(merchant.data.admittedAt)}</dd>
+        </dl>
+      ) : null}
       {merchant.data?.suspendedAt ? (
         <p className="notice" role="note">
           Switched off since {formatDateTime(merchant.data.suspendedAt)}: {merchant.data.suspensionReason}
         </p>
       ) : null}
-      {merchant.data || (merchant.data === null && editMembers) ? (
+      {merchant.data ? (
         <form
           className="stack"
           onSubmit={(event) => {
@@ -309,12 +325,12 @@ function MerchantTerms({ membershipId }: { membershipId: string }) {
                 min={0}
                 max={1000}
                 step={1}
-                defaultValue={merchant.data?.feeRateBasisPoints}
+                defaultValue={merchant.data.feeRateBasisPoints}
                 required
               />
             </label>
             <label className="check">
-              <input name="active" type="checkbox" defaultChecked={merchant.data?.merchantStatus !== 'SUSPENDED'} />
+              <input name="active" type="checkbox" defaultChecked={merchant.data.merchantStatus !== 'SUSPENDED'} />
               Takes payments and gets payouts
             </label>
             {editMembers ? <ReasonFields /> : null}

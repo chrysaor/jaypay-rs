@@ -39,6 +39,7 @@ const GRANT: &str = "/ledger/payouts/dispatch-grants";
 #[derive(Default)]
 struct Faults {
     preparations_lost: AtomicUsize,
+    asked_of_banking: AtomicUsize,
     revision_rises_after_the_record: AtomicBool,
     stop_at: Mutex<Option<&'static str>>,
     stopped: Mutex<Option<Value>>,
@@ -203,6 +204,9 @@ impl Chain {
             .layer(from_fn(move |request: Request, next: Next| {
                 let faults = lost.clone();
                 async move {
+                    if request.uri().path().starts_with("/banking/payouts/") {
+                        faults.asked_of_banking.fetch_add(1, Ordering::SeqCst);
+                    }
                     let lose = request.uri().path() == "/banking/payouts/prepare"
                         && faults
                             .preparations_lost
@@ -330,11 +334,15 @@ impl Chain {
     }
 
     async fn instance(&self) -> Arc<Payments> {
+        self.instance_that(true).await
+    }
+
+    async fn instance_that(&self, prepares: bool) -> Arc<Payments> {
         let metrics = Metrics::default();
         let (flow, steps) = FlowEvents::waiting_on(&metrics);
         std::mem::forget(steps);
         let mut policy = payment_service::Policy::default();
-        policy.payouts.prepare_only = true;
+        policy.payouts.prepare_only = prepares;
         Arc::new(
             payment_service::payments(
                 other(&self.m, "payment").await,
@@ -388,6 +396,55 @@ impl Chain {
         .unwrap()
         .with_simulated_returns(true);
         while worker.deliver_once().await.unwrap() {}
+    }
+
+    async fn the_bank_refuses_the_account(&self, refuses: bool) {
+        sqlx::query(
+            "UPDATE registered_bank_account SET bank_account_number =
+               replace(bank_account_number, '-refused', '') || CASE WHEN $1 THEN '-refused' ELSE '' END",
+        )
+        .bind(refuses)
+        .execute(self.bank.pool())
+        .await
+        .unwrap();
+    }
+
+    async fn refused_and_closed(&self) -> usize {
+        self.the_bank_refuses_the_account(true).await;
+        self.paid().await;
+        self.run().await;
+        assert_eq!(self.evidence().await, ["REFUSED"]);
+        assert_eq!(self.booked().await, (0, 1));
+        self.deliver_closings().await;
+        assert_eq!(self.closings().await, ["REFUSED"]);
+        assert_eq!(recorded_usage(&self.m).await, (1, SENT));
+        self.faults.asked_of_banking.load(Ordering::SeqCst)
+    }
+
+    async fn deliver_closings(&self) {
+        sqlx::query("UPDATE payout_cancellation_delivery SET due_at = statement_timestamp()")
+            .execute(self.bank.pool())
+            .await
+            .unwrap();
+        self.deliver().await;
+    }
+
+    async fn closings(&self) -> Vec<String> {
+        sqlx::query_scalar(
+            "SELECT outcome FROM payout_cancellation WHERE NOT EXISTS (
+               SELECT FROM payout_evidence_hold h WHERE h.payment_id = payout_cancellation.payment_id)",
+        )
+        .fetch_all(self.m.database.pool())
+        .await
+        .unwrap()
+    }
+
+    async fn sent_by_the_old_sender(&self) -> i64 {
+        let attempts: i64 = sqlx::query_scalar("SELECT count(*) FROM payout_payment")
+            .fetch_one(self.pay.pool())
+            .await
+            .unwrap();
+        attempts + self.in_bank("SELECT count(*) FROM bank_transfer").await
     }
 
     async fn in_bank(&self, sql: &'static str) -> i64 {
@@ -576,7 +633,7 @@ async fn waits_for_the_lift(stop_at: &'static str) {
         assert_eq!(chain.claimed().await, attempts);
     }
     let waited = if stop_at == GRANT {
-        vec!["NEVER_RECEIVED"; 2]
+        vec!["NEVER_RECEIVED"]
     } else {
         vec![]
     };
@@ -626,4 +683,94 @@ async fn payouts_over_the_limit_of_a_round_wait_and_each_is_booked_once_when_a_r
         chain.next_round().await;
     }
     chain.settled_once(5).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_payout_the_bank_refused_stays_closed_and_no_run_takes_it_to_banking_or_sends_it() {
+    let chain = Chain::with_limits([2, 2 * SENT, 1, SENT]).await;
+    let asked = chain.refused_and_closed().await;
+    let old = chain.instance_that(false).await;
+    for _ in 0..5 {
+        chain.run().await;
+        old.settle_paid_payments().await.unwrap();
+        let (one, two) = (chain.instance().await, chain.instance_that(false).await);
+        let (first, second) = tokio::join!(one.settle_paid_payments(), two.settle_paid_payments());
+        first.unwrap();
+        second.unwrap();
+        assert_eq!(chain.faults.asked_of_banking.load(Ordering::SeqCst), asked);
+    }
+    assert_eq!(chain.booked().await, (0, 1));
+    assert_eq!(
+        chain
+            .in_bank("SELECT count(*) FROM pretend_bank_received_transfer")
+            .await,
+        1
+    );
+    assert_eq!(chain.sent_by_the_old_sender().await, 0);
+    assert_eq!(chain.evidence().await, ["REFUSED"]);
+    assert_eq!(chain.closings().await, ["REFUSED"]);
+    assert_eq!(recorded_usage(&chain.m).await, (1, SENT));
+    assert_eq!(chain.claimed().await, 1);
+    assert_eq!(chain.states().await, ["PAID"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_closed_payout_the_ledger_holds_afterwards_is_taken_to_banking_again_and_never_sent_twice()
+ {
+    let chain = Chain::with_limits([2, 2 * SENT, 1, SENT]).await;
+    let asked = chain.refused_and_closed().await;
+    chain.run().await;
+    assert_eq!(chain.faults.asked_of_banking.load(Ordering::SeqCst), asked);
+    sqlx::query("UPDATE pretend_bank_received_transfer SET money_moved = true")
+        .execute(chain.bank.pool())
+        .await
+        .unwrap();
+    chain.deliver_closings().await;
+    assert!(chain.closings().await.is_empty());
+    let old = chain.instance_that(false).await;
+    for run in 1..=3 {
+        chain.run().await;
+        old.settle_paid_payments().await.unwrap();
+        assert!(
+            chain.faults.asked_of_banking.load(Ordering::SeqCst) >= asked + 2 * run,
+            "{run}"
+        );
+        assert_eq!(
+            chain
+                .in_bank("SELECT count(*) FROM pretend_bank_received_transfer")
+                .await,
+            1
+        );
+        assert_eq!(chain.sent_by_the_old_sender().await, 0);
+        assert_eq!(chain.states().await, ["PAID"]);
+    }
+    assert_eq!(chain.evidence().await, ["REFUSED", "REFUSED_BUT_MOVED"]);
+    assert_eq!(recorded_usage(&chain.m).await, (1, SENT));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_next_payout_of_the_merchant_leaves_after_a_refused_one_closed_under_a_limit_of_one() {
+    let chain = Chain::with_limits([2, 2 * SENT, 1, SENT]).await;
+    let asked = chain.refused_and_closed().await;
+    chain.the_bank_refuses_the_account(false).await;
+    chain.paid().await;
+    chain.run().await;
+    assert_eq!(chain.booked().await, (1, 2));
+    assert_eq!(recorded_usage(&chain.m).await, (2, 2 * SENT));
+    assert_eq!(
+        chain.faults.asked_of_banking.load(Ordering::SeqCst),
+        asked + 1
+    );
+    chain.deliver().await;
+    for _ in 0..2 {
+        chain.run().await;
+        assert_eq!(chain.states().await, ["PAID", "SETTLED"]);
+    }
+    assert_eq!(chain.booked().await, (1, 2));
+    assert_eq!(
+        chain.faults.asked_of_banking.load(Ordering::SeqCst),
+        asked + 1
+    );
+    assert_eq!(chain.sent_by_the_old_sender().await, 0);
+    assert_eq!(chain.closings().await, ["REFUSED"]);
 }

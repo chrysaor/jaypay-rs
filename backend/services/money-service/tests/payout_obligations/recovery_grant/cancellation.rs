@@ -226,11 +226,14 @@ async fn unverified_cancellations_never_release_capacity_or_acknowledge_a_retry(
             .unwrap(),
         Grant::GrantedNow
     );
-    sqlx::query("INSERT INTO payout_cancellation(payment_id, transaction_number) VALUES ($1, 71)")
-        .bind(original.payment_id)
-        .execute(db.pool())
-        .await
-        .unwrap();
+    sqlx::query(
+        "INSERT INTO payout_cancellation(payment_id, transaction_number, outcome)
+         VALUES ($1, 71, 'CANCELLED')",
+    )
+    .bind(original.payment_id)
+    .execute(db.pool())
+    .await
+    .unwrap();
     sqlx::query("UPDATE payout_budget_limit SET round_id = 2")
         .execute(money.owner.pool())
         .await

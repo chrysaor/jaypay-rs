@@ -17,7 +17,7 @@ use crate::{
     adapter::payout_reservation::{
         ConfirmedMovement, Prepared, payout_outcome, record_evidence_hold, record_movement,
     },
-    domain::{CURRENCY, well_formed_request_id},
+    domain::{CURRENCY, PayoutClosing, well_formed_request_id},
 };
 
 pub fn movement_routes(database: Database) -> Router {
@@ -268,7 +268,11 @@ async fn outcome(
         "transactionNumber": movement.transaction_number.to_string(),
         "controlIncarnation": result.control_incarnation.to_string(),
         "obligationRevision": result.obligation_revision,
-        "outcome": if result.return_number.is_some() { "RETURNED" } else { "CONFIRMED" }
+        "outcome": match (result.closed_as, result.return_number) {
+            (Some(closing), _) => closing.name(),
+            (None, Some(_)) => "RETURNED",
+            (None, None) => "CONFIRMED",
+        }
     });
     if let Some(number) = result.return_number {
         body["returnNumber"] = serde_json::json!(number.to_string());
@@ -297,10 +301,8 @@ async fn cancelled(
     request: Request,
 ) -> Result<StatusCode, StatusCode> {
     let body = read::<Cancellation>(request, "banking-service").await?;
-    if body.outcome != "CANCELLED"
-        || body.obligation_revision <= 0
-        || body.control_revision < body.obligation_revision
-    {
+    let closing = PayoutClosing::named(&body.outcome).ok_or(StatusCode::BAD_REQUEST)?;
+    if body.obligation_revision <= 0 || body.control_revision < body.obligation_revision {
         return Err(StatusCode::BAD_REQUEST);
     }
     let seen = Control {
@@ -318,6 +320,14 @@ async fn cancelled(
     };
     let prepared = terms.attempt().ok_or(StatusCode::BAD_REQUEST)?;
     Ok(response(
-        record_cancellation(&database, seen, body.obligation_revision, &prepared, number).await,
+        record_cancellation(
+            &database,
+            seen,
+            body.obligation_revision,
+            &prepared,
+            number,
+            closing,
+        )
+        .await,
     ))
 }

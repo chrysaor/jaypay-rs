@@ -311,7 +311,7 @@ async fn a_payout_returned_or_cancelled_before_it_is_matched_stays_open() {
     books
         .sql(&format!(
             "INSERT INTO payout_return (payment_id, return_number) VALUES (72, 201); {}; \
-             INSERT INTO payout_cancellation (payment_id, transaction_number) VALUES (73, 301)",
+             INSERT INTO payout_cancellation (payment_id, transaction_number, outcome) VALUES (73, 301, 'CANCELLED')",
             pairing::posting(&sent_back, NOON_OF_D1, "KRW")
         ))
         .await;
