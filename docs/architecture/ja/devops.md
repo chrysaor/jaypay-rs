@@ -30,6 +30,8 @@ flowchart LR
 - **リリースを戻す**: その pull request を revert します。スキーマは戻しません。前のリリースが新しいスキーマで動かなければならない理由です。
 - **環境**: 各クラスターは `platform` と一つのワークロード環境を実行します。[kind](../../../deploy/README.md#local-cluster) は作業ツリーの `local` または環境リポジトリの `dev` を選びます。[外部クラスター](../../../deploy/README.md#a-cluster-that-exists)では `K8S_ENVIRONMENT` に `dev` または `prod` を指定します。
 
+ローカルの Dev 互換性チェックでは、提案されたチャートのリビジョンを環境のスナップショットでレンダリングし、サービスの認証とプラットフォームのアラート経路を確認します。[デプロイの案内](../../../deploy/README.md#check-dev-compatibility-with-a-proposed-chart-revision)。
+
 ローカル OCI 検証ではサービスチャートのパッケージと作業ツリーのレンダリングを比較し、固定したソースで Argo CD のマニフェスト生成を試します。[デプロイの案内](../../../deploy/README.md#local-oci-chart-rehearsal)。
 
 [Dev のインベントリ演習](../../runbooks/runtime-image-inventory.md)では模擬コンテナをリポジトリ、プラットフォーム、子マニフェストのダイジェストごとにまとめます。クラスターに収集機能は追加しません。
