@@ -26,18 +26,19 @@ use crate::domain::{
     Bucket, ChangedBy, Charge, Checkout, CheckoutSession, ClaimedPreparation, CloseOutcome,
     ClosedReview, ControlReceipt, ControlSeen, Debit, DebitVoiding, FeeRate, FirstControl,
     IssuedKey, KeyChange, KeyDigest, KeyHolder, KeyScope, LONGEST_STATISTICS, LastPayout,
-    LedgerAnswer, LedgerBooks, Listed, Membership, MembershipId, Merchant, MerchantLedger,
-    MerchantPayout, MerchantReconciliation, MerchantStanding, Mismatch, MoneyControl,
-    NEGATIVE_BALANCE_OVERDUE_AFTER, NegativeBalance, NewPayment, NewPayoutsHeldBy, NewSession,
-    OpenPermit, OpenRefunds, Page, PaidTwice, Payment, PaymentBooks, PaymentStatus, Payout,
-    PayoutAttempt, PayoutAuthorityNow, PayoutEffect, PayoutFence, PayoutPreparation, PayoutStatus,
-    PayoutsToHandle, Period, Posted, PreparedOutcome, QuoteDiscard, RECONCILIATION_UNREAD,
-    REFUND_SENT_BEFORE_THE_TURN, Reason, ReceivedFilter, ReceivedPayment, ReconcileEvery,
-    ReconcileSchedule, Reconciliation, RecordedChange, Refund, RefundAsked, RefundAttempt,
-    RefundControlChange, RefundControls, RefundDispatch, RefundLedgerAnswer, RefundPolicy,
-    RefundStatus, RefundVoiding, Refusal, RequestId, SESSION_RANDOM_BYTES, Sales, ScheduleChange,
-    SessionId, SettlementHold, Statistics, StatisticsUnit, TimeZoneName, TransferCancel,
-    UnpaidPayment, UnpaidReason, mismatches, webhook::WebhookPolicy,
+    LedgerAnswer, LedgerBooks, LedgerOutcome, Listed, Membership, MembershipId, Merchant,
+    MerchantLedger, MerchantPayout, MerchantReconciliation, MerchantStanding, Mismatch,
+    MoneyControl, NEGATIVE_BALANCE_OVERDUE_AFTER, NegativeBalance, NewPayment, NewPayoutsHeldBy,
+    NewSession, OpenPermit, OpenRefunds, Page, PaidTwice, Payment, PaymentBooks, PaymentStatus,
+    Payout, PayoutAttempt, PayoutAuthorityNow, PayoutClosing, PayoutEffect, PayoutFence,
+    PayoutPreparation, PayoutStatus, PayoutsToHandle, Period, Posted, PreparedOutcome,
+    QuoteDiscard, RECONCILIATION_UNREAD, REFUND_SENT_BEFORE_THE_TURN, Reason, ReceivedFilter,
+    ReceivedPayment, ReconcileEvery, ReconcileSchedule, Reconciliation, RecordedChange, Refund,
+    RefundAsked, RefundAttempt, RefundControlChange, RefundControls, RefundDispatch,
+    RefundLedgerAnswer, RefundPolicy, RefundStatus, RefundVoiding, Refusal, RequestId,
+    SESSION_RANDOM_BYTES, Sales, ScheduleChange, SessionId, SettlementHold, Statistics,
+    StatisticsUnit, TimeZoneName, TransferCancel, UnpaidPayment, UnpaidReason, mismatches,
+    webhook::WebhookPolicy,
 };
 
 const LEDGER_NOT_READ: &str = "LEDGER_NOT_READ";
@@ -87,10 +88,18 @@ struct Inquired {
     bank_answered: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Prepared {
+    Open,
+    Resolved,
+    Closed,
+}
+
 #[derive(Default)]
 struct Followed {
     asked: HashMap<i64, Inquired>,
     left_for_a_later_run: HashSet<i64>,
+    closed_by_the_ledger: HashSet<i64>,
 }
 
 #[derive(Debug)]
@@ -998,7 +1007,7 @@ pub trait Wallet {
     fn prepared_outcome(
         &self,
         payment_id: i64,
-    ) -> impl Future<Output = Option<PreparedOutcome>> + Send;
+    ) -> impl Future<Output = Option<LedgerOutcome>> + Send;
 
     fn debit(&self, payment: &Payment) -> impl Future<Output = Debit> + Send;
 
@@ -1897,7 +1906,9 @@ where
             HashMap::new();
         let mut unanswered_for = Duration::ZERO;
         for payment in payable {
-            if followed.left_for_a_later_run.contains(&payment.id) {
+            if followed.left_for_a_later_run.contains(&payment.id)
+                || followed.closed_by_the_ledger.contains(&payment.id)
+            {
                 continue;
             }
             let merchant = &payment.request.merchant;
@@ -2507,9 +2518,15 @@ where
             let (payment_id, settled) = (claimed.payment_id, claimed.settled);
             let remaining = if settled { &mut returns } else { &mut pending };
             let started = Instant::now();
-            let resolved =
-                !remaining.is_zero() && self.follow_preparation(payment_id, settled).await?;
-            if !settled && !resolved {
+            let followed_up = if remaining.is_zero() {
+                Prepared::Open
+            } else {
+                self.follow_preparation(&claimed).await?
+            };
+            if followed_up == Prepared::Closed {
+                followed.closed_by_the_ledger.insert(payment_id);
+            }
+            if !settled && followed_up == Prepared::Open {
                 followed.left_for_a_later_run.insert(payment_id);
                 if started.elapsed() < *remaining {
                     self.prepare_again(&claimed, &mut held_for_every_merchant)
@@ -2523,20 +2540,24 @@ where
 
     async fn follow_preparation(
         &self,
-        payment_id: i64,
-        settled: bool,
-    ) -> Result<bool, StoreFailed> {
-        let Some(outcome) = self.wallet.prepared_outcome(payment_id).await else {
-            return Ok(false);
+        claimed: &ClaimedPreparation,
+    ) -> Result<Prepared, StoreFailed> {
+        let (payment_id, settled) = (claimed.payment_id, claimed.settled);
+        let outcome = match self.wallet.prepared_outcome(payment_id).await {
+            None => return Ok(Prepared::Open),
+            Some(LedgerOutcome::Closed { payout, closing }) => {
+                return self.closed_by_the_ledger(claimed, payout, closing).await;
+            }
+            Some(LedgerOutcome::Moved(outcome)) => outcome,
         };
         if settled && outcome.return_number.is_none() {
-            return Ok(true);
+            return Ok(Prepared::Resolved);
         }
         failpoint!(self, SETTLEMENT_BEFORE_SETTLE);
         let first = self.store.record_prepared_outcome(&outcome).await?;
         failpoint!(self, SETTLEMENT_AFTER_SETTLE);
         if settled {
-            return Ok(true);
+            return Ok(Prepared::Resolved);
         }
         let payment = self.store.find(payment_id).await?.ok_or(StoreFailed)?;
         if first {
@@ -2545,7 +2566,42 @@ where
             }
             self.flow.settled(&payment);
         }
-        Ok(payment.status == PaymentStatus::Settled)
+        Ok(if payment.status == PaymentStatus::Settled {
+            Prepared::Resolved
+        } else {
+            Prepared::Open
+        })
+    }
+
+    async fn closed_by_the_ledger(
+        &self,
+        claimed: &ClaimedPreparation,
+        payout: PayoutPreparation,
+        closing: PayoutClosing,
+    ) -> Result<Prepared, StoreFailed> {
+        let payment_id = claimed.payment_id;
+        let payment = self.store.find(payment_id).await?.ok_or(StoreFailed)?;
+        if claimed.settled
+            || payout.fence != claimed.fence
+            || payout.merchant_id != payment.request.merchant.number()
+            || payout.amount != payment.payout_sent()
+            || payment.status != PaymentStatus::Paid
+        {
+            warn!(
+                payment_id,
+                outcome = closing.name(),
+                "The ledger answered that the payout of payment {payment_id} closed as {}, which does not agree with what this service claimed for it, so the answer is not used and banking-service is asked as before",
+                closing.name()
+            );
+            return Ok(Prepared::Open);
+        }
+        info!(
+            payment_id,
+            outcome = closing.name(),
+            "The ledger closed the payout of payment {payment_id} as {}, so banking-service is not asked about it, nothing of it is sent in this run and the payment stays paid",
+            closing.name()
+        );
+        Ok(Prepared::Closed)
     }
 
     async fn follow_the_bank(

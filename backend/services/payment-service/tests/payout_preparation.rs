@@ -5,6 +5,7 @@ use payment_service::{
     Policy,
     adapter::{money::MoneyService, persistence::PgStore},
     application::{Payouts, Wallet},
+    domain::LedgerOutcome,
     failpoints::{
         SETTLEMENT_AFTER_ATTEMPT, SETTLEMENT_AFTER_RECORD, SETTLEMENT_AFTER_SETTLE,
         SETTLEMENT_BEFORE_SETTLE,
@@ -337,7 +338,9 @@ async fn a_return_can_arrive_first_and_replays_and_crashes_never_erase_or_replac
             service
                 .jaypay
                 .with(|ledger| ledger.prepared_outcome = Some((StatusCode::OK, reply)));
-            let replay = wallet.prepared_outcome(payment).await.unwrap();
+            let Some(LedgerOutcome::Moved(replay)) = wallet.prepared_outcome(payment).await else {
+                panic!("The ledger answered no movement");
+            };
             assert!(!store.record_prepared_outcome(&replay).await.unwrap());
             assert_eq!(service.status_of(payment).await, "SETTLED");
             assert_eq!(saved(&service).await, original);
@@ -787,4 +790,166 @@ async fn a_payout_claimed_under_another_control_than_the_one_read_now_is_only_as
         }
         unresolved(&service, payment).await;
     }
+}
+
+fn closed_as(proof: &Value, outcome: &str) -> Value {
+    let mut closed = proof.clone();
+    closed["outcome"] = json!(outcome);
+    closed
+}
+
+async fn open_claims(service: &Payment) -> i64 {
+    service
+        .count(
+            "SELECT count(*) FROM payout_preparation WHERE claimed_at IS NOT NULL
+             AND transaction_number IS NULL AND return_number IS NULL",
+        )
+        .await
+}
+
+#[tokio::test]
+async fn a_payout_the_ledger_closed_is_asked_about_at_the_ledger_only_and_no_sender_sends_it() {
+    for outcome in ["REFUSED", "CANCELLED"] {
+        let (service, payment, proof) = prepared().await;
+        let before = asked(&service);
+        assert_eq!((before.0.len(), before.1), (1, 0));
+        service.jaypay.with(|ledger| {
+            ledger.prepared_outcome = Some((StatusCode::OK, closed_as(&proof, outcome)));
+        });
+        let old = service.instance(test_policy());
+        for run in 1..=5 {
+            service.settle().await;
+            old.settle_paid_payments().await.unwrap();
+            let (new, other) = (
+                service.instance(preparing()),
+                service.instance(test_policy()),
+            );
+            let (first, second) =
+                tokio::join!(new.settle_paid_payments(), other.settle_paid_payments());
+            first.unwrap();
+            second.unwrap();
+            assert_eq!(asked(&service), before, "{outcome} {run}");
+            unresolved(&service, payment).await;
+            assert_eq!(
+                service.jaypay.with(|ledger| ledger.outcome_queries.len()),
+                run * 4,
+                "{outcome}"
+            );
+        }
+        assert_eq!(open_claims(&service).await, 1);
+        assert_eq!(
+            unpaid_reasons(&service).await,
+            [(payment, "PAYOUT_UNCONFIRMED".to_owned())]
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_closed_payout_of_a_merchant_that_is_no_longer_paid_is_not_asked_about_at_banking() {
+    let (service, merchant, payment, _, _) = fixture().await;
+    service.settle().await;
+    let mut proof = service.jaypay.with(|ledger| ledger.preparations[0].clone());
+    proof.as_object_mut().unwrap().remove("controlRevision");
+    proof["accountId"] = json!("1");
+    proof["transactionNumber"] = json!("101");
+    switch(&service, &merchant, "SUSPENDED").await;
+    service.settle().await;
+    let before = asked(&service);
+    assert_eq!((before.0.len(), before.1), (1, 1));
+    service.jaypay.with(|ledger| {
+        ledger.prepared_outcome = Some((StatusCode::OK, closed_as(&proof, "REFUSED")));
+    });
+    let old = service.instance(test_policy());
+    for _ in 0..3 {
+        service.settle().await;
+        old.settle_paid_payments().await.unwrap();
+        assert_eq!(asked(&service), before);
+        unresolved(&service, payment).await;
+    }
+    switch(&service, &merchant, "ACTIVE").await;
+    for _ in 0..3 {
+        service.settle().await;
+        old.settle_paid_payments().await.unwrap();
+        assert_eq!(asked(&service), before);
+        unresolved(&service, payment).await;
+    }
+    assert_eq!(open_claims(&service).await, 1);
+}
+
+#[tokio::test]
+async fn a_closing_the_ledger_no_longer_answers_or_that_disagrees_is_taken_to_banking_again() {
+    let (service, payment, proof) = prepared().await;
+    let refused = closed_as(&proof, "REFUSED");
+    let closes = |service: &Payment| {
+        service
+            .jaypay
+            .with(|ledger| ledger.prepared_outcome = Some((StatusCode::OK, refused.clone())));
+    };
+    let with = |field: &str, wrong: Value| {
+        let mut answer = refused.clone();
+        answer[field] = wrong;
+        (StatusCode::OK, answer)
+    };
+    let mut sent = 1;
+    for (status, answer) in [
+        (StatusCode::CONFLICT, Value::Null),
+        (StatusCode::ACCEPTED, refused.clone()),
+        (StatusCode::TEMPORARY_REDIRECT, refused.clone()),
+        with("outcome", json!("EXPIRED")),
+        with("outcome", json!("refused")),
+        with("outcome", json!("")),
+        with("returnNumber", json!("102")),
+        with("returnNumber", Value::Null),
+        with("paymentId", json!((payment + 1).to_string())),
+        with("merchantId", json!("99999")),
+        with("amount", json!(9701)),
+        with("currency", json!("USD")),
+        with("attemptKey", json!(format!("settlement-{payment}-2"))),
+        with(
+            "controlIncarnation",
+            json!(uuid::Uuid::new_v4().to_string()),
+        ),
+        with(
+            "obligationRevision",
+            json!(proof["obligationRevision"].as_i64().unwrap() + 1),
+        ),
+        with("transactionNumber", json!("0")),
+        with("closedBy", json!("staff")),
+    ] {
+        closes(&service);
+        service.settle().await;
+        assert_eq!(asked(&service).0.len(), sent, "{answer}");
+        service
+            .jaypay
+            .with(|ledger| ledger.prepared_outcome = Some((status, answer.clone())));
+        service.settle().await;
+        sent += 1;
+        assert_eq!(asked(&service).0.len(), sent, "{status} {answer}");
+        unresolved(&service, payment).await;
+    }
+    closes(&service);
+    service.jaypay.with(|ledger| ledger.outcome_silent = true);
+    service.settle().await;
+    sent += 1;
+    assert_eq!(asked(&service).0.len(), sent);
+    service.jaypay.with(|ledger| ledger.outcome_silent = false);
+    service.settle().await;
+    service.jaypay.with(|ledger| {
+        assert_eq!(ledger.preparations.len(), sent);
+        assert!(
+            ledger
+                .preparations
+                .iter()
+                .all(|asked| *asked == ledger.preparations[0])
+        );
+        assert!(ledger.preparation_inquiries.is_empty());
+    });
+    unresolved(&service, payment).await;
+    assert_eq!(open_claims(&service).await, 1);
+    service
+        .jaypay
+        .with(|ledger| ledger.prepared_outcome = Some((StatusCode::OK, proof)));
+    service.settle().await;
+    assert_eq!(service.status_of(payment).await, "SETTLED");
+    assert_eq!(asked(&service).0.len(), sent);
 }

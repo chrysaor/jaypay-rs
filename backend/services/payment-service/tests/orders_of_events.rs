@@ -3070,6 +3070,12 @@ impl Run<'_> {
                                     .world
                                     .with(|books| books.account_of(&payment.merchant.to_string()))
                     });
+                    let sent_without_a_transfer_at_the_bank = last.is_some_and(|last| {
+                        last.status == "UNCONFIRMED"
+                            && stack
+                                .world
+                                .with(|books| !books.transfers.contains_key(&last.request_id))
+                    });
                     let says_its_last_payout = match last.map(|last| last.status.as_str()) {
                         Some("UNCONFIRMED") => {
                             listed.is_some_and(|waiting| waiting["payoutStatus"] == "UNCONFIRMED")
@@ -3083,6 +3089,8 @@ impl Run<'_> {
                     says_its_last_payout
                         && if reason == "MERCHANT_BALANCE_NEGATIVE" {
                             negative.contains(&payment.merchant)
+                        } else if switched_off && sent_without_a_transfer_at_the_bank {
+                            reason == "PAYOUT_UNCONFIRMED"
                         } else if switched_off {
                             reason == "MERCHANT_SWITCHED_OFF"
                         } else if held_for_paying_twice.contains(&payment.merchant) {
@@ -3097,7 +3105,7 @@ impl Run<'_> {
             };
             holds(EVERY_PAYMENT_ENDS, found, || {
                 format!(
-                    "{payment:?} neither ended nor waits in the review list or in the list of unpaid payments with the reason it waits for, a switched-off merchant, the payout stop that is shown or a payout the bank refused on the account the merchant still has, once every call answers again, every request was repeated and the sweep and the settlement ran. The list says {listed:?}"
+                    "{payment:?} neither ended nor waits in the review list or in the list of unpaid payments with the reason it waits for, a switched-off merchant, a payout to it that the bank holds no transfer of, the payout stop that is shown or a payout the bank refused on the account the merchant still has, once every call answers again, every request was repeated and the sweep and the settlement ran. The list says {listed:?}"
                 )
             })?;
         }

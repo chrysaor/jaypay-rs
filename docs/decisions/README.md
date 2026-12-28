@@ -8,6 +8,7 @@ Unreleased decisions stay here until their release ships. The release column nam
 
 | # | Decision | Release | Status | Evidence |
 | --- | --- | --- | --- | --- |
+| [0286](0286-payment-service-reads-that-the-ledger-closed-a-payout-and-takes-it-to-no-sender.md) | payment-service reads that the ledger closed a payout and takes it to no sender | 0.23.0 (unreleased) | accepted | [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073) |
 | [0285](0285-banking-service-delivers-a-proven-refusal-and-records-an-answer-of-the-bank-only-when-it-changes.md) | banking-service delivers a proven refusal and records an answer of the bank only when it changes | 0.23.0 (unreleased) | accepted | [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073) |
 | [0284](0284-the-ledger-closes-a-reservation-on-a-proven-refusal-and-records-how-it-closed.md) | The ledger closes a reservation on a proven refusal and records how it closed | 0.23.0 (unreleased) | accepted | [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073) |
 | [0283](0283-only-a-merchant-that-was-admitted-and-is-switched-on-is-paid-out.md) | Only a merchant that was admitted and is switched on is paid out | 0.23.0 (unreleased) | accepted | [#1093](https://github.com/chrysaor/jaypay-rs/issues/1093) |
