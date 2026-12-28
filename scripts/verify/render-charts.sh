@@ -62,6 +62,9 @@ settlement_revision() {
   render settlement-clickhouse deploy/charts/dependency "$1" \
     -f "$settlement" --set-string "$address=$2" --set-string "authority=$authority"
   if ! grep -q '^immutable: true$' "$1" ||
+    [ "$(grep -Fc '<sslmode overridable="false">verify-full</sslmode>' "$1")" -ne 2 ] ||
+    [ "$(grep -Fc '<sslrootcert overridable="false">/etc/jaypay/authority/authority.pem</sslrootcert>' "$1")" -ne 2 ] ||
+    [ "$(grep -Fc '<addresses_expr from_env="SETTLEMENT_POSTGRES_ADDRESS" overridable="false"/>' "$1")" -ne 2 ] ||
     ! awk '$1 == "name:" && $2 ~ /^settlement-clickhouse-tls-/ { names[$2]++ }
            END { for (name in names) if (names[name] == 2) { print name; exit 0 }; exit 1 }' "$1"; then
     echo "render-charts: the external settlement Pod needs its own immutable TLS configuration" >&2

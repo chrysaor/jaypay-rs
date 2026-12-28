@@ -33,8 +33,12 @@ def check_connections(job, reader):
             READER, "external database host and port")
     require(db.get("PGSSLMODE", {}).get("value") == "verify-full"
             and db.get("PGSSLROOTCERT", {}).get("value") == CA, READER, "database TLS settings")
-    require(reference(db, COPY) == reference(ch, COPY) != reference(ch, "SETTLEMENT_READ_MODEL_PASSWORD"),
-            READER, "copy and report credentials")
+    require(db.get("PGUSER", {}).get("value") and reference(db, COPY) == reference(ch, COPY),
+            READER, "database administrator and shared copy credential")
+    keys = ("PGPASSWORD", COPY, "WALLET_DATABASE_PASSWORD", "MONEY_DATABASE_PASSWORD", "MONEY_MIGRATOR_PASSWORD")
+    refs = {reference(db, key) for key in keys}
+    require(len(refs) == len(keys) and reference(ch, "SETTLEMENT_READ_MODEL_PASSWORD") not in refs,
+            READER, "distinct provisioning and report credentials")
 
 
 def mounted_config(pod, mount, path, key=None):
@@ -60,6 +64,9 @@ def check_bundle(pod, maps, authority):
     xml = ElementTree.fromstring(data["config.xml"])
     for db in ("payment", "money"):
         collection, = xml.findall("named_collections/settlement_" + db)
+        address, = collection.findall("addresses_expr")
+        require(address.attrib == {"from_env": "SETTLEMENT_POSTGRES_ADDRESS", "overridable": "false"},
+                READER, "fixed database address")
         for key, value in (("sslmode", "verify-full"), ("sslrootcert", CA)):
             option, = collection.findall(key)
             require(option.text == value and option.get("overridable") == "false", READER, "verified TLS")
