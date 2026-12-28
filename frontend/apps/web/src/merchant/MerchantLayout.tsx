@@ -1,9 +1,9 @@
-import { Card } from '@jaypay/ui/Card'
 import { ErrorNotice } from '@jaypay/ui/ErrorNotice'
 import { TimeZoneSetting } from '@jaypay/ui/TimeZoneSetting'
 import { useQuery } from '@tanstack/react-query'
 import { Link, NavLink, Outlet } from 'react-router'
 import { findMerchantOf } from '../api/merchant'
+import { Admission } from './Admission'
 import { useMember, useSignOut } from '../session'
 
 const menu = [
@@ -50,9 +50,7 @@ export function MerchantLayout() {
         {merchant.isPending ? <p className="muted">Loading...</p> : null}
         <ErrorNotice error={merchant.error} />
         {merchant.data === null ? (
-          <Card title="Not a merchant">
-            <p className="muted">This member is not a merchant of JayPay. A corporate member becomes a merchant when JayPay enrolls it.</p>
-          </Card>
+          <Admission membershipId={session.membershipId} />
         ) : null}
         {merchant.data ? (
           <>

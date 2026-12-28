@@ -38,6 +38,7 @@ const screenCalls: Record<string, () => Promise<unknown>> = {
     }),
   requestPayment: () => payment.requestPayment({ requestId: 'r', requestMembershipId: '1', franchiseId: '2', requestPrice: 1 }),
   findMerchantOf: () => merchant.findMerchantOf('1'),
+  applyAsMerchant: () => merchant.applyAsMerchant({ merchantId: '1', businessNumber: '1234567891', representativeName: 'A Representative', termsAccepted: true }),
   findSummary: () => merchant.findSummary('1', period),
   findStatistics: () => merchant.findStatistics('1', period, 'DAY', 'Asia/Seoul'),
   findReceived: () => merchant.findReceived('1', period, { before: 9 }),
@@ -67,7 +68,6 @@ const screenCalls: Record<string, () => Promise<unknown>> = {
 const routesWithoutAScreenYet = [
   'GET /memberships/[0-9]+/changes',
   'GET /banking/account/[0-9]+/changes',
-  'PUT /merchants/[0-9]+/admission',
   'GET /merchants/[0-9]+/changes',
 ]
 
