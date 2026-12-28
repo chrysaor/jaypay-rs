@@ -89,7 +89,7 @@ Keep `jobs.replicas` at 1. A second pod of one does not fit the connections of P
 
 ## The notices of banking-service
 
-`tell-of-confirmed-bank-accounts` of banking-service is a scheduled job too, decision [0280](../decisions/0280-a-registration-tells-membership-service-and-a-job-tells-again-for-a-day.md). Every 10 minutes it tells membership-service of every member who registered a bank account in the last 24 hours and whose current account is valid, in batches of 100, so that a member whose notice was lost at the registration becomes valid. banking-service starts it itself in every environment and looks every 60 seconds. Its paths begin with `/banking` and go through `/api/banking`, see [`GET /banking/jobs`](../api-contract.md#get-bankingjobs), and the Scheduled jobs page of the admin console reads and sends them. The states, the pause, the resume and the request to run are those above, with these differences.
+`tell-of-confirmed-bank-accounts` of banking-service is a scheduled job too, decision [0280](../decisions/0280-a-registration-tells-membership-service-and-a-job-tells-again-for-a-day.md). Every 10 minutes it tells membership-service of every member who registered a bank account in the last 24 hours and whose current account is valid, in batches of 100, so that a member whose notice was lost at the registration becomes valid. banking-service starts it itself in every environment and looks every 10 seconds. Its paths begin with `/banking` and go through `/api/banking`, see [`GET /banking/jobs`](../api-contract.md#get-bankingjobs), and the Scheduled jobs page of the admin console reads and sends them. The states, the pause, the resume and the request to run are those above, with these differences.
 
 - **A pause** holds the notices of the job back and no registration: a registration still tells membership-service itself. A member whose notice was lost stays not valid, and is answered 503 `MEMBER_NOT_VALID_YET`, until the job runs again. A pause of more than 24 hours loses the notices of the registrations before it, and such a member registers the account again.
 - **The runs** are the rows of `scheduled_job_run` in the database `banking`: `SELECT run_id, slot_start, started_by, started_at, done, result, failure, slots_passed_over, ended_at FROM scheduled_job_run ORDER BY run_id DESC LIMIT 24`. `done` is the number of notices membership-service took, also those of members that were valid already.
@@ -121,6 +121,20 @@ WHERE w.done_at IS NULL ORDER BY w.queued_at;
 | Work with `stopped_because` | A payment, or the count and the sum, is not what the batch recorded. The batch is held as `PAYOUTS_DO_NOT_MATCH` | Compare the payment in `stopped_at_payment` with `payout_obligation`, its entries and its row in `ledger_command`. No action starts the work again |
 | `ServiceDown` with `service` `money-service-jobs` | The process is not there. The evidence is still taken, and no payment follows | As for [the checks](#where-the-checks-run). It needs PostgreSQL with the migrations of its release and no other service |
 | A `REVERSAL` that waits beside a stopped `CONFIRMATION` | A reversal begins only after the confirmation of its batch is done | As for the stopped work |
+
+## The payouts of the merchants
+
+`pay-merchants-by-batch` of payment-service is a scheduled job too, decision [0291](../decisions/0291-a-merchant-is-paid-once-a-banking-day-by-one-transfer-for-many-payments.md). Every 5 minutes it pays the merchants of the day and reads how their batches ended, see [the steps](../flow-states.md#batches-of-the-payouts-in-payment-service). payment-service starts it itself in every environment and looks every 10 seconds. With `PAYMENT_PREPARE_PAYOUTS` off, as it is everywhere, a run starts no batch.
+
+- **No route and no page** reads, pauses or starts it yet, [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073). A [stop of the payouts](../flow-states.md#blocks-of-the-payouts) keeps it from sending.
+- **The runs** are the rows of `scheduled_job_run` in the database `payment`: `SELECT run_id, slot_start, started_at, moved_at, leased_by, done, result, failure, slots_passed_over, ended_at FROM scheduled_job_run WHERE job_name = 'pay-merchants-by-batch' ORDER BY run_id DESC LIMIT 24`. `done` is the number of payouts the ledger recorded. It grows while the run goes on.
+
+| What you see | What it means | What to do |
+| --- | --- | --- |
+| `result` `FAILED` | `failure` is the outcome of the run, such as `LEDGER_NOT_RECONCILED` or `HOLIDAYS_NOT_LISTED`, see [the outcomes](../observability.md) | Mend the cause. The next run goes on from the rows |
+| `leased_by` is set and `leased_until` is over | The instance died in the run | Nothing. The next look of any instance takes the same run |
+| `slots_passed_over` above 0 | A run took longer than its slot, as with a merchant of many payments, or no instance ran | Nothing is run again for a slot |
+| The run is `DONE` and a merchant was not paid | It waits | Read [why](payout-sender-cutover.md#why-a-merchant-waits) |
 
 ## What this does not do
 

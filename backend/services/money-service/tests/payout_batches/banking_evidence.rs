@@ -26,7 +26,7 @@ struct Sent {
     reply: Arc<Mutex<Reply>>,
 }
 
-async fn delivery(joined: &Joined) -> (Delivery, Arc<Mutex<Reply>>) {
+pub(super) async fn delivery(joined: &Joined) -> (Delivery, Arc<Mutex<Reply>>) {
     let reply = Arc::new(Mutex::new(Reply::Delivered));
     let ledger = joined
         .ledger(Arc::new(AtomicUsize::new(0)), reply.clone())

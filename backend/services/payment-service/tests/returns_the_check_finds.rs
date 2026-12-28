@@ -42,11 +42,14 @@ async fn an_hour_passes(stack: &Stack) {
 }
 
 async fn the_return_is_recorded(stack: &Stack, id: i64) {
-    sqlx::query("UPDATE payout_preparation SET return_number = 102 WHERE payment_id = $1")
-        .bind(id)
-        .execute(stack.pool())
-        .await
-        .unwrap();
+    sqlx::query(
+        "UPDATE payout_batch SET return_number = 102 FROM payout_batch_payment linked \
+         WHERE linked.batch_id = payout_batch.batch_id AND linked.payment_id = $1",
+    )
+    .bind(id)
+    .execute(stack.pool())
+    .await
+    .unwrap();
 }
 
 async fn the_check_finds_it(stack: &Stack, id: i64) -> Value {
@@ -113,17 +116,18 @@ async fn the_hour_of_a_return_counts_from_when_the_ledger_booked_it_and_not_from
 }
 
 async fn read_past_without_a_mark(stack: &Stack, id: i64) {
-    stack.beside.service.settle().await;
+    stack.beside.service.follow_batches().await;
     let forgotten = sqlx::query(
-        "UPDATE payout_preparation SET return_told_at = NULL \
-         WHERE payment_id = $1 AND return_told_at IS NOT NULL AND return_number IS NULL",
+        "UPDATE payout_batch SET return_told_at = NULL FROM payout_batch_payment linked \
+         WHERE linked.batch_id = payout_batch.batch_id AND linked.payment_id = $1 \
+           AND return_told_at IS NOT NULL AND return_number IS NULL",
     )
     .bind(id)
     .execute(stack.pool())
     .await
     .unwrap();
     assert_eq!(forgotten.rows_affected(), 1);
-    stack.beside.service.settle().await;
+    stack.beside.service.follow_batches().await;
     assert_eq!(marked(stack).await, 0);
 }
 
@@ -131,7 +135,7 @@ async fn marked(stack: &Stack) -> i64 {
     stack
         .beside
         .service
-        .count("SELECT count(*) FROM payout_preparation WHERE return_told_at IS NOT NULL")
+        .count("SELECT count(*) FROM payout_batch WHERE return_told_at IS NOT NULL")
         .await
 }
 
@@ -183,7 +187,7 @@ async fn after_the_ledger_is_restored_the_check_and_settlement_read_the_old_entr
 
     assert_eq!(marked(&stack).await, 0);
     for _ in 0..2 {
-        stack.beside.service.settle().await;
+        stack.beside.service.follow_batches().await;
     }
     assert_eq!(marked(&stack).await, 1);
 }

@@ -451,6 +451,10 @@ dir=$(copy_repo env-business-time-zone)
 perl -pi -e 's/BUSINESS_TIME_ZONE: Asia\/Tokyo/BUSINESS_TIME_ZONE: UTC/' "$dir/deploy/envs/prod/service/money-service.yaml"
 expect env fail "$dir" "deploy/envs/prod: BUSINESS_TIME_ZONE of money-service is UTC but BUSINESS_TIME_ZONE of banking-service is Asia/Tokyo"
 
+dir=$(copy_repo env-business-time-zone-of-payment)
+perl -0pi -e 's/(\n  payment-service:\n(?:    .*\n)*?      BUSINESS_TIME_ZONE: )Asia\/Tokyo/$1UTC/' "$dir/infra/docker/compose.yaml"
+expect env fail "$dir" "compose.yaml: BUSINESS_TIME_ZONE of money-service is Asia/Tokyo but BUSINESS_TIME_ZONE of payment-service is UTC"
+
 dir=$(copy_repo scripts-seed)
 printf '\n\nclass PlantedTest(unittest.TestCase):\n    def test_planted(self):\n        self.fail("planted")\n' >>"$dir/scripts/stack/test_seed.py"
 expect scripts fail "$dir" test_planted

@@ -100,6 +100,8 @@ fn nothing_but_the_check_and_its_list_reads_what_the_check_of_the_payments_or_it
     sources_under(&root, &mut files);
     assert!(files.len() > 20, "{files:?}");
     let the_payout_lists_itself = "\"INSERT INTO payment_ledger_late_payout (payment_id) VALUES ($1) ON CONFLICT DO NOTHING\",";
+    let the_payouts_of_a_batch_list_themselves =
+        "INSERT INTO payment_ledger_late_payout (payment_id) SELECT payment_id FROM quoted \\";
     let mut naming = Vec::new();
     for path in files {
         let file = path
@@ -117,8 +119,12 @@ fn nothing_but_the_check_and_its_list_reads_what_the_check_of_the_payments_or_it
             }
         }
     }
+    naming.sort();
     assert_eq!(
         naming,
-        [format!("adapter/persistence.rs: {the_payout_lists_itself}")]
+        [
+            format!("adapter/persistence.rs: {the_payout_lists_itself}"),
+            format!("adapter/persistence/batches.rs: {the_payouts_of_a_batch_list_themselves}"),
+        ]
     );
 }

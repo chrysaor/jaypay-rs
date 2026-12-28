@@ -120,16 +120,8 @@ impl Stack {
         .execute(&mut *together)
         .await
         .unwrap();
-        sqlx::query(
-        "INSERT INTO payout_preparation (payment_id, claimed_at, account_id, control_incarnation, \
-             obligation_revision, transaction_number) \
-         VALUES ($1, now(), 1, gen_random_uuid(), 1, 101)",
-    )
-    .bind(id)
-    .execute(&mut *together)
-    .await
-    .unwrap();
         together.commit().await.unwrap();
+        self.beside.service.in_a_batch(id, Some(101)).await;
         id
     }
 

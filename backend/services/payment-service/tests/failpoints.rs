@@ -1047,6 +1047,7 @@ async fn the_sweep_and_the_settlement_that_panic_once_run_again_and_are_counted(
     run_in_background(
         &stack.payment.payments,
         &metrics,
+        &payment_service::SettlementGauges::new(&metrics),
         Background {
             sweep_every: Duration::from_millis(50),
             settle_every: Duration::from_millis(50),

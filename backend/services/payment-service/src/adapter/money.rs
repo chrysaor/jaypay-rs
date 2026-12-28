@@ -1,20 +1,20 @@
-use jaypay_common::{
-    body::Sent,
-    http_client::{HttpClient, Method, Url},
-};
+use jaypay_common::http_client::{HttpClient, Method, Url};
 use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
 use tracing::{error, warn};
+use uuid::Uuid;
+
+mod batches;
 
 use super::ledger::{ENTRIES_READ_AT_ONCE, EntriesRead, Ledger, NotWalked, Walk};
 use crate::{
-    application::{LedgerPage, PayoutControl, Wallet},
+    application::{LedgerPage, PayoutControl, PayoutWay, Wallet},
     domain::{
         Activation, Asked, ControlBlock, ControlReceipt, ControlSeen, Debit, DebitVoiding,
-        ENTRY_NOT_POSTABLE, JournalRead, LedgerAnswer, LedgerOutcome, MembershipId, MerchantLedger,
-        MoneyControl, PaidTwice, Payment, PayoutClosing, PayoutFence, PayoutPreparation, Posted,
-        PreparedOutcome, Reason, Reconciliation, Refund, RefundDispatch, RefundLedgerAnswer,
-        RefundRefusal, RefundVoiding, ReturnsTold, SettlementHold,
+        ENTRY_NOT_POSTABLE, JournalRead, LedgerAnswer, MembershipId, MerchantLedger, MoneyControl,
+        PaidTwice, Payment, Posted, Reason, Reconciliation, Refund, RefundDispatch,
+        RefundLedgerAnswer, RefundRefusal, RefundVoiding, ReturnsTold, SettlementHold,
+        payout_batch::{BatchAnswer, BatchAsked, BatchPage, MerchantDue},
     },
 };
 
@@ -56,7 +56,7 @@ const VOIDED: i64 = 4;
 
 pub struct MoneyService {
     client: HttpClient,
-    outcome_client: HttpClient,
+    direct_client: HttpClient,
     base: Url,
 }
 
@@ -131,77 +131,6 @@ struct PayoutConfirmation<'a> {
     payment_id: &'a str,
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct OutcomeAnswer {
-    payment_id: String,
-    merchant_id: String,
-    account_id: String,
-    attempt_key: String,
-    amount: i64,
-    currency: String,
-    transaction_number: String,
-    control_incarnation: String,
-    obligation_revision: i64,
-    outcome: String,
-    #[serde(default)]
-    return_number: Sent<String>,
-}
-
-impl OutcomeAnswer {
-    fn for_payment(self, payment_id: i64) -> Option<LedgerOutcome> {
-        fn positive(value: &str) -> Option<i64> {
-            let number = value.parse::<i64>().ok()?;
-            (number > 0 && number.to_string() == value).then_some(number)
-        }
-
-        let incarnation = uuid::Uuid::parse_str(&self.control_incarnation).ok()?;
-        if positive(&self.payment_id)? != payment_id
-            || self.attempt_key != format!("settlement-{payment_id}")
-            || self.currency != "KRW"
-            || self.amount <= 0
-            || incarnation.is_nil()
-            || incarnation.to_string() != self.control_incarnation
-            || self.obligation_revision <= 0
-        {
-            return None;
-        }
-        let transaction_number = positive(&self.transaction_number)?;
-        positive(&self.account_id)?;
-        let payout = PayoutPreparation {
-            payment_id,
-            merchant_id: positive(&self.merchant_id)?,
-            amount: self.amount,
-            fence: PayoutFence {
-                incarnation,
-                revision: self.obligation_revision,
-            },
-        };
-        let return_number = match (self.outcome.as_str(), self.return_number) {
-            ("CONFIRMED", Sent::Not) => None,
-            ("RETURNED", Sent::As(value)) => {
-                let number = positive(&value)?;
-                if number == transaction_number {
-                    return None;
-                }
-                Some(number)
-            }
-            (closed, Sent::Not) => {
-                let closing = PayoutClosing::named(closed)?;
-                return Some(LedgerOutcome::Closed { payout, closing });
-            }
-            _ => return None,
-        };
-        Some(LedgerOutcome::Moved(PreparedOutcome {
-            payout,
-            attempt_key: self.attempt_key,
-            currency: self.currency,
-            transaction_number,
-            return_number,
-        }))
-    }
-}
-
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct RefundRecord<'a> {
@@ -218,8 +147,6 @@ struct RefundRecord<'a> {
 #[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PayoutAnswer {
-    control_incarnation: Option<String>,
-    control_revision: Option<i64>,
     #[serde(default)]
     payment_id: Option<String>,
     #[serde(default)]
@@ -255,19 +182,6 @@ struct PayoutAnswer {
 impl PayoutAnswer {
     fn posted(&self) -> Option<Posted> {
         Posted::named(self.recorded.as_deref())
-    }
-
-    fn original_fence(&self) -> Option<PayoutFence> {
-        self.debit_request_id.as_ref()?;
-        let given = self.control_incarnation.as_deref()?;
-        let incarnation = uuid::Uuid::parse_str(given).ok()?;
-        let revision = self.control_revision?;
-        (!incarnation.is_nil() && incarnation.to_string() == given && revision > 0).then_some(
-            PayoutFence {
-                incarnation,
-                revision,
-            },
-        )
     }
 
     fn of_the_payout(&self, asked: &PayoutRecord<'_>) -> bool {
@@ -403,25 +317,25 @@ impl MerchantLedgersAnswer {
 impl MoneyService {
     pub fn new(client: HttpClient, base: Url) -> Self {
         Self {
-            outcome_client: client.clone(),
+            direct_client: client.clone(),
             client,
             base,
         }
     }
 
-    pub fn with_outcome_client(mut self, client: HttpClient) -> Self {
-        self.outcome_client = client;
+    pub fn with_direct_client(mut self, client: HttpClient) -> Self {
+        self.direct_client = client;
         self
     }
 
     async fn ledger_reply(
         &self,
+        client: &HttpClient,
         route: &'static str,
         payment_id: &str,
         request: &impl Serialize,
     ) -> Option<(StatusCode, Option<PayoutAnswer>)> {
-        match self
-            .client
+        match client
             .exchange(Method::POST, &self.base, route, &[], |builder| {
                 builder.json(request)
             })
@@ -440,12 +354,14 @@ impl MoneyService {
 
     async fn ledger(
         &self,
+        client: &HttpClient,
         route: &'static str,
         payment_id: &str,
         request: &impl Serialize,
         as_asked: impl Fn(&PayoutAnswer) -> bool,
     ) -> LedgerAnswer {
-        let Some((status, answer)) = self.ledger_reply(route, payment_id, request).await else {
+        let Some((status, answer)) = self.ledger_reply(client, route, payment_id, request).await
+        else {
             return LedgerAnswer::NotAnswered;
         };
         if status.is_success()
@@ -454,7 +370,7 @@ impl MoneyService {
                 .filter(|answer| answer.of_payment(payment_id))
         {
             return match answer.posted().filter(|_| as_asked(answer)) {
-                Some(posted) => LedgerAnswer::Recorded(posted, answer.original_fence()),
+                Some(posted) => LedgerAnswer::Recorded(posted),
                 None => {
                     error!(
                         payment_id,
@@ -540,7 +456,7 @@ impl Wallet for MoneyService {
             until,
             size: ENTRIES_READ_AT_ONCE,
         };
-        let page = Ledger::new(self.outcome_client.clone(), self.base.clone())
+        let page = Ledger::new(self.direct_client.clone(), self.base.clone())
             .entries_after(&walk)
             .await;
         match page {
@@ -563,27 +479,6 @@ impl Wallet for MoneyService {
             Ok(_) => JournalRead::NotRead(NO_ENTRIES_OF_PAYOUTS.to_owned()),
             Err(why @ NotWalked::WentBack) => JournalRead::WentBack(why.to_string()),
             Err(why) => JournalRead::NotRead(why.to_string()),
-        }
-    }
-
-    async fn prepared_outcome(&self, payment_id: i64) -> Option<LedgerOutcome> {
-        let request = PayoutConfirmation {
-            payment_id: &payment_id.to_string(),
-        };
-        match self
-            .outcome_client
-            .post::<_, OutcomeAnswer>(&self.base, "/ledger/payouts/outcome", &[], &request)
-            .await
-        {
-            Ok(reply) if reply.status == StatusCode::OK => reply.body?.for_payment(payment_id),
-            Ok(_) => None,
-            Err(_) => {
-                warn!(
-                    payment_id,
-                    "money-service did not answer about a prepared payout"
-                );
-                None
-            }
         }
     }
 
@@ -669,7 +564,7 @@ impl Wallet for MoneyService {
         DebitVoiding::Unconfirmed
     }
 
-    async fn record_payout(&self, payment: &Payment) -> LedgerAnswer {
+    async fn record_payout(&self, payment: &Payment, way: PayoutWay) -> LedgerAnswer {
         let payment_id = payment.id.to_string();
         let request = PayoutRecord {
             payment_id: &payment_id,
@@ -679,10 +574,26 @@ impl Wallet for MoneyService {
             fee: payment.payout_fee(),
             offset: payment.payout_offset(),
         };
-        self.ledger("/ledger/payouts", &payment_id, &request, |answer| {
+        let (client, route) = match way {
+            PayoutWay::Alone => (&self.client, "/ledger/payouts"),
+            PayoutWay::InABatch => (&self.direct_client, "/ledger/payout-batches/payouts"),
+        };
+        self.ledger(client, route, &payment_id, &request, |answer| {
             answer.of_the_payout(&request)
         })
         .await
+    }
+
+    async fn batch_readiness(&self, asked: &BatchAsked<'_>, due: &MerchantDue) -> BatchAnswer {
+        self.readiness_of_a_batch(asked, due).await
+    }
+
+    async fn make_batch(&self, asked: &BatchAsked<'_>) -> BatchAnswer {
+        self.make_a_batch(asked).await
+    }
+
+    async fn batch(&self, batch_id: Uuid, after: Option<i64>, limit: u16) -> Option<BatchPage> {
+        self.batch_told(batch_id, after, limit).await
     }
 
     async fn record_refund(
@@ -703,7 +614,12 @@ impl Wallet for MoneyService {
             after_payout: dispatch.asked_after_payout,
         };
         let Some((status, answer)) = self
-            .ledger_reply("/ledger/refund-decisions", &payment_id, &request)
+            .ledger_reply(
+                &self.client,
+                "/ledger/refund-decisions",
+                &payment_id,
+                &request,
+            )
             .await
         else {
             return RefundLedgerAnswer::NotAnswered;
@@ -824,8 +740,14 @@ impl Wallet for MoneyService {
             payment_id: &payment_id,
         };
         matches!(
-            self.ledger("/ledger/payouts/confirm", &payment_id, &request, |_| true)
-                .await,
+            self.ledger(
+                &self.client,
+                "/ledger/payouts/confirm",
+                &payment_id,
+                &request,
+                |_| true
+            )
+            .await,
             LedgerAnswer::Recorded(..)
         )
     }

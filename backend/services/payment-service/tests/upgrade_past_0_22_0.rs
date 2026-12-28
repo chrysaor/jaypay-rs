@@ -124,13 +124,16 @@ async fn a_database_that_was_handed_over_goes_on_with_its_stops_as_history() {
     .unwrap();
     assert_eq!(passes, [("TIMER".to_owned(), None, None)]);
     let jobs: Vec<(String, Option<i64>, Option<i64>)> =
-        sqlx::query_as("SELECT job_name, paused_by_change, run_asked_by_change FROM scheduled_job")
+        sqlx::query_as("SELECT job_name, paused_by_change, run_asked_by_change FROM scheduled_job ORDER BY job_name")
             .fetch_all(&mut connection)
             .await
             .unwrap();
     assert_eq!(
         jobs,
-        [("check-payments-against-the-ledger".to_owned(), None, None)]
+        [
+            ("check-payments-against-the-ledger".to_owned(), None, None),
+            ("pay-merchants-by-batch".to_owned(), None, None),
+        ]
     );
     let not_validated: Vec<String> = sqlx::query_scalar(
         "SELECT conname::text FROM pg_constraint WHERE NOT convalidated \
