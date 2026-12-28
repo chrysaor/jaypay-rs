@@ -30,6 +30,7 @@ A migration of a release after this one, newer than every one this release knows
 | The log says | Action |
 | --- | --- |
 | `the role money_owner does not exist` | The roles are made by `create-databases.sh`: the `postStart` hook of `postgres`, or the Job `databases` outside the cluster. Run that first |
+| `access to money is not provisioned yet` | The bootstrap found missing or excessive database grants. Follow [Repair database access after a restore](#repair-database-access-after-a-restore), then rerun the bootstrap |
 | `migration 20 is not applied; run money-service bootstrap` | `money-migrate` ran without the bootstrap. Run the bootstrap |
 | `objects of money do not belong to money_owner yet` | A bootstrap stopped half way, or a pod of the release before created an object after it. Run the bootstrap again: it goes on from what it finds |
 | `belong to a role that is neither the administrator nor money_owner` or `belong to an extension` | Nobody decided who owns such an object. A person gives it to `money_owner` or removes it, then runs the bootstrap again |
@@ -43,6 +44,14 @@ To run both Jobs again in a cluster, raise `migration.runGeneration` in `deploy/
 A Job that completed before the restore does not run again by itself. Raise `migration.runGeneration`, so the bootstrap gives what the restore brought back to `money_owner` and the migration applies what the restored database lacks. Then follow [payout-control-incarnation.md](payout-control-incarnation.md).
 
 A backup taken before 0.22.0 does not give `jaypay` `CONNECT` on `money`. Where `jaypay` is not a superuser, grant it the membership of `money_owner` as the rollback section shows before the Jobs run again, so the bootstrap can sign in; the bootstrap takes it back.
+
+### Repair database access after a restore
+
+A restore without database grants can leave `PUBLIC` with PostgreSQL's default `CONNECT` and `TEMPORARY` privileges. Keep money traffic and writers stopped while repairing access.
+
+1. As the database administrator, check the owner, the administrator's existing access and any current `money_owner` membership. Use the [membership check below](#who-may-use-the-administrator). Preserve access that was in place before the repair.
+2. Run the existing `create-databases.sh` provisioning step. Outside the cluster this is the Job `databases`. The script repairs access only when the administrator has the database owner's privileges. If `money_owner` already owns the database and the administrator needs temporary membership, grant it as shown in the [rollback section](#rollback) for this repair.
+3. Rerun the bootstrap. After an interruption, check membership and retry the failed step. Let the bootstrap establish independent access and remove its own grant. Never revoke that grant by hand. If another role granted temporary membership for the repair, have that role revoke it only after verifying independent access. Confirm the administrator can reconnect without temporary membership. Keep traffic stopped until the bootstrap and migration succeed and the restore checks are complete.
 
 ### The walk of the new entries
 
@@ -86,4 +95,4 @@ WHERE roleid = 'money_owner'::regrole AND member = current_user::regrole AND (in
 
 A row that `jaypay` granted itself is taken back by the next bootstrap, which first makes sure `jaypay` may connect to `money` without it. Do not take it back by hand: `jaypay` may have no other way to connect. A row another role granted is taken back by that role.
 
-The bootstrap refuses to give `money` to `money_owner` while `PUBLIC` may still connect to it or one of `clickhouse_money`, `money_migrator` and `money_service` may not, which is a run of `create-databases.sh` that stopped half way: run the script again, then the bootstrap.
+On every run the bootstrap refuses to complete while `PUBLIC` can connect or create temporary tables, or any of `clickhouse_money`, `money_migrator` and `money_service` cannot connect. This applies after ownership has transferred to `money_owner`. See [Repair database access after a restore](#repair-database-access-after-a-restore).
