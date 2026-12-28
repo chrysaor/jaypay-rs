@@ -7,6 +7,14 @@ const NOTED_BY_0_22_0: &str = "INSERT INTO payout_obligation \
             $8::bigint, $9::text, control.incarnation, control.revision \
      FROM (SELECT 1) one LEFT JOIN payout_control control ON $9 = 'LIVE' \
      ON CONFLICT DO NOTHING";
+const POSTED_BY_0_22_0: [&str; 3] = [
+    "INSERT INTO ledger_entry (entry_key, recorded_at) SELECT $1, now() \
+     WHERE $2::text IS NOT NULL AND $3::bigint > 0",
+    "INSERT INTO ledger_line (entry_key, account_type, account_owner, amount) \
+     VALUES ($1, 'MERCHANT_PAYABLES', $2, $3), ($1, 'BANK_TRANSFER_CLEARING', $1, -$3)",
+    "UPDATE account_balance SET booked = booked - $3 \
+     WHERE account_type = 'MERCHANT_PAYABLES' AND account_owner = $2 AND $1::text IS NOT NULL",
+];
 const READ_BY_0_22_0: &str = "SELECT payment_id, debit_request_id, entry_key, merchant_id, owed, offset_kept, \
      control_incarnation, control_revision FROM payout_obligation WHERE payment_id = $1";
 const RESERVED_AS_0_22_0_READS_IT: &str = "SELECT EXISTS (SELECT 1 FROM payout_obligation o \
@@ -26,11 +34,16 @@ async fn what_0_22_0_records_and_reads_works_on_this_schema_and_joins_no_batch()
     let merchant = new_member();
     let old = batches.paid(&merchant, PRICE).await;
     let key = format!("payout:{}", old.payment_id);
-    sqlx::query("INSERT INTO ledger_entry (entry_key, recorded_at) VALUES ($1, now())")
-        .bind(&key)
-        .execute(batches.money.database.pool())
-        .await
-        .unwrap();
+    let mut posting = batches.money.database.pool().begin().await.unwrap();
+    for statement in POSTED_BY_0_22_0 {
+        sqlx::query(statement)
+            .bind(&key)
+            .bind(&merchant)
+            .bind(PRICE)
+            .execute(&mut *posting)
+            .await
+            .unwrap();
+    }
     let id: i64 = old.payment_id.parse().unwrap();
     let noted = sqlx::query(NOTED_BY_0_22_0)
         .bind(id)
@@ -42,10 +55,13 @@ async fn what_0_22_0_records_and_reads_works_on_this_schema_and_joins_no_batch()
         .bind(PRICE)
         .bind(None::<i64>)
         .bind("LIVE")
-        .execute(batches.money.database.pool())
+        .execute(&mut *posting)
         .await
         .unwrap();
+    posting.commit().await.unwrap();
     assert_eq!(noted.rows_affected(), 1);
+    let ledger = batches.money.reconciliation().await;
+    assert_eq!(ledger["result"], "PASS", "{ledger}");
     assert_eq!(
         batches.make(&merchant, ACCOUNT).await,
         json!({"decision": "NOTHING_TO_SEND"})
