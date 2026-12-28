@@ -12,6 +12,7 @@ pub mod adoption;
 pub mod export;
 pub mod ledger_check;
 pub mod payout_check;
+pub mod payout_day;
 pub mod refund_check;
 pub mod report;
 pub mod webhook;
@@ -1256,6 +1257,12 @@ impl Payment {
     pub fn waiting_seconds(&self, now: OffsetDateTime) -> i64 {
         (now - self.paid_at()).whole_seconds().max(0)
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MerchantPayable {
+    pub merchant: MembershipId,
+    pub payments: Vec<Payment>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

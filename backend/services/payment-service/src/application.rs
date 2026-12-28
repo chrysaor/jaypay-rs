@@ -1,9 +1,9 @@
+use jaypay_business_zone::BusinessZone;
 use std::{
     collections::{HashMap, HashSet},
     time::{Duration, Instant},
 };
-use time::OffsetDateTime;
-
+use time::{Date, OffsetDateTime};
 use tracing::{error, info, warn};
 
 mod adoption;
@@ -27,16 +27,16 @@ use crate::domain::{
     ClosedReview, ControlReceipt, ControlSeen, Debit, DebitVoiding, FeeRate, FirstControl,
     IssuedKey, JournalRead, KeyChange, KeyDigest, KeyHolder, KeyScope, LONGEST_STATISTICS,
     LastPayout, LedgerAnswer, LedgerBooks, LedgerOutcome, Listed, Membership, MembershipId,
-    Merchant, MerchantLedger, MerchantPayout, MerchantReconciliation, MerchantStanding, Mismatch,
-    MoneyControl, NEGATIVE_BALANCE_OVERDUE_AFTER, NegativeBalance, NewPayment, NewPayoutsHeldBy,
-    NewSession, OpenPermit, OpenRefunds, Page, PaidTwice, Payment, PaymentBooks, PaymentStatus,
-    Payout, PayoutAttempt, PayoutAuthorityNow, PayoutClosing, PayoutEffect, PayoutFence,
-    PayoutPage, PayoutPreparation, PayoutStatus, PayoutsListed, PayoutsToHandle, Period, Posted,
-    PreparedOutcome, PreparedPayout, QuoteDiscard, RECONCILIATION_UNREAD,
-    REFUND_SENT_BEFORE_THE_TURN, Reason, ReceivedFilter, ReceivedPayment, ReconcileEvery,
-    ReconcileSchedule, Reconciliation, RecordedChange, Refund, RefundAsked, RefundAttempt,
-    RefundControlChange, RefundControls, RefundDispatch, RefundLedgerAnswer, RefundPolicy,
-    RefundStatus, RefundVoiding, Refusal, RequestId, ReturnWalkPlace, ReturnsTold,
+    Merchant, MerchantLedger, MerchantPayable, MerchantPayout, MerchantReconciliation,
+    MerchantStanding, Mismatch, MoneyControl, NEGATIVE_BALANCE_OVERDUE_AFTER, NegativeBalance,
+    NewPayment, NewPayoutsHeldBy, NewSession, OpenPermit, OpenRefunds, Page, PaidTwice, Payment,
+    PaymentBooks, PaymentStatus, Payout, PayoutAttempt, PayoutAuthorityNow, PayoutClosing,
+    PayoutEffect, PayoutFence, PayoutPage, PayoutPreparation, PayoutStatus, PayoutsListed,
+    PayoutsToHandle, Period, Posted, PreparedOutcome, PreparedPayout, QuoteDiscard,
+    RECONCILIATION_UNREAD, REFUND_SENT_BEFORE_THE_TURN, Reason, ReceivedFilter, ReceivedPayment,
+    ReconcileEvery, ReconcileSchedule, Reconciliation, RecordedChange, Refund, RefundAsked,
+    RefundAttempt, RefundControlChange, RefundControls, RefundDispatch, RefundLedgerAnswer,
+    RefundPolicy, RefundStatus, RefundVoiding, Refusal, RequestId, ReturnWalkPlace, ReturnsTold,
     SESSION_RANDOM_BYTES, Sales, ScheduleChange, SessionId, SettlementHold, Statistics,
     StatisticsUnit, TimeZoneName, TransferCancel, UnpaidPayment, UnpaidReason, mismatches,
     webhook::WebhookPolicy,
@@ -534,6 +534,12 @@ pub trait Payments {
         after: Option<(OffsetDateTime, i64)>,
         limit: i64,
     ) -> impl Future<Output = Result<Vec<Payment>, StoreFailed>> + Send;
+
+    fn payable_on(
+        &self,
+        payout_day: Date,
+        zone: &BusinessZone,
+    ) -> impl Future<Output = Result<Vec<MerchantPayable>, StoreFailed>> + Send;
 
     fn payable_count(&self) -> impl Future<Output = Result<i64, StoreFailed>> + Send;
 

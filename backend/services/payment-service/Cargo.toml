@@ -16,6 +16,7 @@ hmac.workspace = true
 http-body-util.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
+jaypay-business-zone.workspace = true
 jaypay-common.workspace = true
 jaypay-id = { workspace = true, features = ["sqlx"] }
 prometheus-client.workspace = true
@@ -36,7 +37,6 @@ uuid.workspace = true
 failpoints = ["dep:fail-parallel", "fail-parallel/failpoints", "outlast/failpoints"]
 
 [dev-dependencies]
-jaypay-business-zone.workspace = true
 money-service = { workspace = true, features = ["failpoints"] }
 payment-service = { workspace = true, features = ["failpoints"] }
 proptest.workspace = true

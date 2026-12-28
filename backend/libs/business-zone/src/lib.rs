@@ -35,10 +35,14 @@ impl BusinessZone {
         &self.name
     }
 
-    pub fn day_of(&self, at: OffsetDateTime) -> Option<Date> {
+    pub fn clock_at(&self, at: OffsetDateTime) -> Option<OffsetDateTime> {
         let instant = Timestamp::from_nanosecond(at.unix_timestamp_nanos()).ok()?;
         let offset = UtcOffset::from_whole_seconds(self.rules.to_offset(instant).seconds()).ok()?;
-        Some(at.checked_to_offset(offset)?.date())
+        at.checked_to_offset(offset)
+    }
+
+    pub fn day_of(&self, at: OffsetDateTime) -> Option<Date> {
+        self.clock_at(at).map(OffsetDateTime::date)
     }
 }
 
@@ -100,6 +104,21 @@ mod tests {
             new_york.day_of(at(Month::July, 10, 4)),
             Some(day(2026, Month::July, 10))
         );
+    }
+
+    #[test]
+    fn the_clock_of_the_zone_shows_the_same_instant_on_both_sides_of_daylight_saving_time() {
+        let new_york = zone("America/New_York");
+        for (month, day_of_month, hour_in_utc) in [(Month::March, 12, 14), (Month::March, 15, 13)] {
+            let at = day(2027, month, day_of_month)
+                .with_hms(hour_in_utc, 0, 0)
+                .unwrap()
+                .assume_utc();
+            let clock = new_york.clock_at(at).unwrap();
+            assert_eq!(clock, at);
+            assert_eq!(clock.date(), day(2027, month, day_of_month));
+            assert_eq!(clock.hour(), 9);
+        }
     }
 
     #[test]

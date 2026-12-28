@@ -1,9 +1,10 @@
 use std::time::Duration;
 
+use jaypay_business_zone::BusinessZone;
 use jaypay_common::{approval_book::carried_out_in, database::Database, metrics::Gauge};
 use jaypay_id::{PaymentPublicId, PayoutPublicId, RefundPublicId};
 use sqlx::{Row, migrate::Migrator, postgres::PgRow};
-use time::OffsetDateTime;
+use time::{Date, OffsetDateTime};
 use tracing::{error, info};
 
 use crate::{
@@ -17,15 +18,15 @@ use crate::{
         Admission, AdmissionRequest, BankAccount, BankAnswer, BankRefusal, Bucket, BusinessNumber,
         ChangedBy, Charge, CheckoutSession, ClaimedPreparation, CloseOutcome, CoveredPayment,
         ENROLLED, ENROLLED_REASON, Equation, FeeRate, IssuedKey, KeyAction, KeyChange, KeyDigest,
-        LastPayout, MembershipId, Merchant, MerchantPayments, MerchantPayout, MerchantPayouts,
-        MerchantReconciliation, MerchantStanding, MerchantStatus, Mismatch, NewPayment, NewSession,
-        OrderId, PaidTwice, Payment, PaymentBooks, PaymentStatus, Payout, PayoutAttempt,
-        PayoutFence, PayoutPreparation, PayoutSituation, PayoutStatus, PayoutsToHandle, Period,
-        PreparedOutcome, PreparedPayout, Price, QuoteDiscard, Reason, ReceivedFilter,
-        ReceivedPayment, ReconcileEvery, ReconcileSchedule, RecordedChange, RepresentativeName,
-        RequestId, ReturnUrl, ReturnWalkPlace, ReturnsTold, Sales, ScheduleChange, SessionId,
-        SettlementHold, StatisticsUnit, StoredMismatch, Term, TermChange, TimeZoneName,
-        UnpaidPayment, UnpaidReason, ledger_check::cut, unpaid_by_reason,
+        LastPayout, MembershipId, Merchant, MerchantPayable, MerchantPayments, MerchantPayout,
+        MerchantPayouts, MerchantReconciliation, MerchantStanding, MerchantStatus, Mismatch,
+        NewPayment, NewSession, OrderId, PaidTwice, Payment, PaymentBooks, PaymentStatus, Payout,
+        PayoutAttempt, PayoutFence, PayoutPreparation, PayoutSituation, PayoutStatus,
+        PayoutsToHandle, Period, PreparedOutcome, PreparedPayout, Price, QuoteDiscard, Reason,
+        ReceivedFilter, ReceivedPayment, ReconcileEvery, ReconcileSchedule, RecordedChange,
+        RepresentativeName, RequestId, ReturnUrl, ReturnWalkPlace, ReturnsTold, Sales,
+        ScheduleChange, SessionId, SettlementHold, StatisticsUnit, StoredMismatch, Term,
+        TermChange, TimeZoneName, UnpaidPayment, UnpaidReason, ledger_check::cut, unpaid_by_reason,
     },
     domain::{
         ApprovalDecision, ApprovalReason, DebitVoiding, KeyHolder, KeyScope, ReasonCode,
@@ -1923,6 +1924,40 @@ impl Payments for PgStore {
             .bind(limit),
         )
         .await
+    }
+
+    async fn payable_on(
+        &self,
+        payout_day: Date,
+        zone: &BusinessZone,
+    ) -> Result<Vec<MerchantPayable>, StoreFailed> {
+        let payments = self
+            .payments(
+                sqlx::query(concat!(
+                    "SELECT ",
+                    columns!(),
+                    " FROM payment WHERE ",
+                    payable_where!(),
+                    " AND approved_at < ($1::date::timestamp AT TIME ZONE $2) \
+                     ORDER BY franchise_id, payment_id"
+                ))
+                .bind(payout_day)
+                .bind(zone.name()),
+            )
+            .await?;
+        let mut merchants: Vec<MerchantPayable> = Vec::new();
+        for payment in payments {
+            match merchants.last_mut() {
+                Some(last) if last.merchant == payment.request.merchant => {
+                    last.payments.push(payment);
+                }
+                _ => merchants.push(MerchantPayable {
+                    merchant: payment.request.merchant.clone(),
+                    payments: vec![payment],
+                }),
+            }
+        }
+        Ok(merchants)
     }
 
     async fn payable_count(&self) -> Result<i64, StoreFailed> {
