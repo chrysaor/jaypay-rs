@@ -120,7 +120,7 @@ Each file in `deploy/envs/<env>/dependency/` is one release, and the release nam
 | `image` | The image with its digest, the same reference as in `compose.yaml`. For a service that Compose builds, such as `otel-collector`, the image of the last `FROM` in its Dockerfile. For a service that Compose builds as `jaypay/<name>`, such as `grafana`, the image this repository builds: `localhost/jaypay-rs-<name>:working-tree` in an environment that reads the local mirror, and `ghcr.io/chrysaor/jaypay-rs-<name>:<tag>@<digest>` of a release candidate in the environment repository. |
 | `pullPolicy` | `Never` with `localhost/jaypay-rs-<name>:working-tree`, which `make k8s-up` loads into the node as it loads the images of the services. Left out otherwise, and the image then needs its digest. |
 | `env`, `secretEnv`, `secretName` | As in the service chart. |
-| `authority` | As in the service chart. `keycloak` and `databases` mount it. |
+| `authority` | As in the service chart. `keycloak`, `databases` and [external settlement readers](#settlement-reports-from-an-external-database) mount it. |
 | `storage` | The size of the `data` volume claim, `1Gi` by default. |
 | `resources` | The memory limit equals `mem_limit` in `compose.yaml`. |
 | `sharedMemory` | `postgres` only: the size of the memory volume at `/dev/shm`, equal to `shm_size` in `compose.yaml` and at most half of the memory limit. |
@@ -154,7 +154,7 @@ Grafana reads the data sources in its own cluster. The dashboard variable narrow
 
 ### A database outside the cluster
 
-`local`, `dev` and `prod` in this repository run PostgreSQL as the release `postgres`. An environment whose PostgreSQL is outside the cluster, such as the Aurora cluster of `infra/terraform/modules/database`, has no `dependency/postgres.yaml` and changes four things in its values. Decision [0037](../docs/decisions/archive/0.13.0/0037-a-service-connects-to-a-database-outside-the-cluster-over-verified-tls.md) says why the connections are verified.
+`local`, `dev` and `prod` in this repository run PostgreSQL as the release `postgres`. An environment whose PostgreSQL is outside the cluster, such as the Aurora cluster of `infra/terraform/modules/database`, omits `dependency/postgres.yaml` and configures the external connections in its values. Decision [0037](../docs/decisions/archive/0.13.0/0037-a-service-connects-to-a-database-outside-the-cluster-over-verified-tls.md) says why the connections are verified.
 
 - `service.yaml` sets `authority: aws-rds-ap-northeast-1`, and each `service/<workload>.yaml` that has a database sets `DATABASE_URL` to `postgres://jaypay@<endpoint>:5432/<database>?sslmode=verify-full&sslrootcert=/etc/jaypay/authority/authority.pem`, and `wallet-service.yaml` names the user `wallet` in place of `jaypay`. `money-service.yaml` names `money_service`, its step `money-migrate` names `money_migrator` and its step `money-bootstrap` names the administrator.
 - `dependency/keycloak.yaml` sets the same `authority` and `KC_DB_URL` to `jdbc:postgresql://<endpoint>:5432/keycloak?sslmode=verify-full&sslrootcert=/etc/jaypay/authority/authority.pem`.
@@ -164,6 +164,14 @@ Grafana reads the data sources in its own cluster. The dashboard variable narrow
 `deploy/authorities/aws-rds-ap-northeast-1.pem` holds the three root certificates of Amazon RDS in Tokyo, from `https://truststore.pki.rds.amazonaws.com/ap-northeast-1/ap-northeast-1-bundle.pem`. Another region or provider adds its file there.
 
 `deploy/charts/service/ci/authority.yaml` and the two `--outside-the-cluster.yaml` files in `deploy/charts/dependency/ci` render these cases in the gate. A file in `ci/` named `<release>--<case>.yaml` renders with that release name, which the dependency chart needs to pick its template.
+
+### Settlement reports from an external database
+
+Set `env.SETTLEMENT_POSTGRES_ADDRESS` in `dependency/settlement-clickhouse.yaml` to one DNS name and port that match `PGHOST` and `PGPORT` of the `databases` Job. An omitted `PGPORT` means 5432. Use the same packaged `authority` and the same required Secret name and key for `SETTLEMENT_COPY_PASSWORD` as the Job. Keep `SETTLEMENT_READ_MODEL_PASSWORD` in a required Secret reference. The in-cluster settings use `postgres:5432` without an authority.
+
+Both named collections for the external database use `verify-full`. The Pod references an immutable ConfigMap whose name depends on the address and the files it mounts, including the CA bundle. When the address or CA changes, the Pod template references a new ConfigMap. The old Pod keeps its mounted configuration and CA. If pruning already removed a ConfigMap, restore the exact verified chart and values before starting a Pod that requires it. Keep the previous verified chart and values available for a rollback. Hold a rollback to a revision without verified TLS on an external database.
+
+Run the [offline Dev check](#check-dev-compatibility-with-a-proposed-chart-revision) before changing the environment. During a rollout or rollback rehearsal, verify that the `databases` Job provisioned both read roles. After ClickHouse starts, confirm successful refreshes of payment, payout, ledger entry and ledger line in `settlement.copies`. Verify that payment-service can read a report from the refreshed data before resuming. A successful `/ping` confirms only that ClickHouse responds. When the copy password changes, reconcile the Secret, rerun provisioning and restart the reader before checking the refreshes again.
 
 ## Secrets
 
@@ -667,6 +675,8 @@ The counts come from the file names matched by the current layout. Each group ne
 Run `make verify-dev-readiness PARITY_REPO=/path/to/clone` with Docker and the Helm image pinned in `scripts/verify/verify.sh` already cached. The command stages charts from the application repository's committed `HEAD` and values from the environment clone's local `origin/main`. It reports both commits. Check out the proposed chart revision before running it.
 
 The check reports missing service and platform inputs, including `wallet-service`, and rejects the obsolete `scrapeNamespaces` setting. It renders the selected inputs offline and compares the identities of Dev services and their job deployments with the candidate. It also checks Dev Prometheus scrape targets and seven-day retention, the Alertmanager workload and Service, and the ingress rule that lets Prometheus reach Alertmanager.
+
+The external Dev check requires both `databases` and `settlement-clickhouse` release values. It compares the rendered database address, verified TLS with the same mounted CA, and the required copy password Secret reference. It rejects the in-cluster address for an external candidate.
 
 Use the reported check to correct the inputs in a rehearsal clone and rerun against the resulting commit at its local `origin/main`. The check covers these rendered objects. Release evidence, existing volume ownership and notification delivery need separate verification before a rollout.
 

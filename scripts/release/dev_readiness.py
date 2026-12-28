@@ -10,6 +10,10 @@ import tempfile
 import dev_identity
 from oci_compatibility import docker_env, readable
 from readiness_platform import check_platform
+from readiness_settlement import check_settlement
+
+
+DEPENDENCIES = ("dev/dependency.yaml", "dev/dependency/databases.yaml", "dev/dependency/settlement-clickhouse.yaml")
 
 
 PLATFORM = ("platform/dependency.yaml", "platform/dependency/prometheus.yaml",
@@ -24,7 +28,7 @@ def git(repo, *args):
 
 def stage(repo, commit, root, paths, candidate=False):
     obsolete = False
-    links = {"prometheus", "alertmanager"}
+    links = {"prometheus", "alertmanager", "postgres", "settlement-clickhouse", "authorities"}
     data = git(repo, "archive", "--format=tar", commit, "--", *paths)
     with tarfile.open(fileobj=io.BytesIO(data)) as archive:
         for member in archive:
@@ -35,7 +39,8 @@ def stage(repo, commit, root, paths, candidate=False):
                 continue
             if candidate and member.issym() and path.parent == Path("deploy/charts/dependency/files"):
                 if path.name in links:
-                    if member.linkname != f"../../../../infra/docker/{path.name}":
+                    expected = "../../../authorities" if path.name == "authorities" else f"../../../../infra/docker/{path.name}"
+                    if member.linkname != expected:
                         raise ValueError("unexpected chart files link")
                     links.remove(path.name)
                 continue
@@ -47,10 +52,12 @@ def stage(repo, commit, root, paths, candidate=False):
                         obsolete = True
                     if path.parent == Path("platform/network-policy") and path.suffix == ".yaml" and member.name not in PLATFORM:
                         raise ValueError("unexpected platform network-policy file")
-                if member.name not in PLATFORM and not re.fullmatch(r"dev/service(?:/[a-z0-9-]+-service)?\.yaml", member.name):
+                if member.name not in (*PLATFORM, *DEPENDENCIES) and not re.fullmatch(r"dev/service(?:/[a-z0-9-]+-service)?\.yaml", member.name):
                     continue
             if candidate and path.parts[:2] == ("infra", "docker"):
                 path = Path("deploy/charts/dependency/files") / path.relative_to("infra/docker")
+            if candidate and path.parts[:2] == ("deploy", "authorities"):
+                path = Path("deploy/charts/dependency/files/authorities") / path.name
             target = root / path
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(archive.extractfile(member).read())
@@ -66,7 +73,7 @@ def check_schema(schema):
 
 def problems(root, names, obsolete=False):
     issues = []
-    for path in (*PLATFORM, "dev/service.yaml"):
+    for path in (*PLATFORM, *DEPENDENCIES, "dev/service.yaml"):
         if not (root / path).is_file():
             issues.append(f"missing {path}")
     actual = {path.stem for path in (root / "dev/service").glob("*-service.yaml")}
@@ -82,7 +89,7 @@ def problems(root, names, obsolete=False):
     return issues
 
 
-def render_platform(root):
+def render(root):
     image, = re.findall(r"^HELM_IMAGE=(alpine/helm:[\w.-]+@sha256:[0-9a-f]{64})$",
                         Path("scripts/verify/verify.sh").read_text(), re.MULTILINE)
     command = [
@@ -95,14 +102,17 @@ def render_platform(root):
     result = subprocess.run(command, env=docker_env(), input=Path("scripts/release/render-readiness.sh").read_bytes(),
                             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=120)
     if result.returncode:
-        raise ValueError("cannot render platform, check values, Docker and cached Helm")
-    return json.loads(result.stdout)["objects"]
+        raise ValueError("cannot render platform or settlement dependencies, check values, Docker and cached Helm")
+    return json.loads(result.stdout)
 
 
 def check(root, repo, candidate, revision):
     obsolete = stage(repo, revision, root, ["dev", "platform"])
     stage(".", candidate, root, ["deploy/charts/dependency", "deploy/charts/network-policy",
-                                 "infra/docker/prometheus", "infra/docker/alertmanager"], candidate=True)
+                                 "infra/docker/prometheus", "infra/docker/alertmanager", "deploy/authorities",
+                                 "infra/docker/postgres/create-databases.sh", "infra/docker/postgres/initdb.d/01-databases.sql",
+                                 "infra/docker/settlement-clickhouse/config.d/settlement.xml",
+                                 "infra/docker/settlement-clickhouse/users.d/settlement.xml"], candidate=True)
     for chart in ("dependency", "network-policy"):
         check_schema(json.loads((root / "deploy/charts" / chart / "values.schema.json").read_text()))
     inventory = git(".", "ls-tree", "--name-only", candidate + ":deploy/envs/dev/service").decode().splitlines()
@@ -113,7 +123,9 @@ def check(root, repo, candidate, revision):
     if issues:
         raise ValueError(", ".join(issues))
     dev_identity.check(root / "dev", candidate, candidate, (root / "dev/service.yaml").read_text())
-    check_platform(render_platform(root))
+    objects = render(root)
+    check_platform(objects["platform"])
+    check_settlement(objects["settlement"])
 
 
 def main():
@@ -126,7 +138,7 @@ def main():
     Path("build").mkdir(exist_ok=True)
     with tempfile.TemporaryDirectory(dir="build") as directory:
         check(Path(directory) / "input", repo, candidate, revision)
-    print("Dev service identities and platform alert routing match the candidate")
+    print("Dev service identities, settlement database settings and platform alert routing match the candidate")
 
 
 if __name__ == "__main__":
