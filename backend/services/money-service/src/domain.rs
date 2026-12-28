@@ -7,6 +7,7 @@ pub mod cash_day;
 pub mod cash_match;
 pub mod checkpoint;
 pub mod dispatch;
+pub mod payout_batch;
 pub mod payout_budget;
 pub mod repair;
 pub mod statement;
@@ -4288,6 +4289,7 @@ pub struct PayoutObligation {
     pub entry_key: String,
     pub control_incarnation: Option<uuid::Uuid>,
     pub control_revision: Option<i64>,
+    pub for_batch: bool,
 }
 
 impl PayoutObligation {
@@ -4307,6 +4309,7 @@ impl PayoutObligation {
             entry_key: Entry::payout_key(payment_id),
             control_incarnation: None,
             control_revision: None,
+            for_batch: false,
         }
     }
 
@@ -4321,6 +4324,7 @@ impl PayoutObligation {
             && self.owed == other.owed
             && self.offset == other.offset
             && self.entry_key == other.entry_key
+            && self.for_batch == other.for_batch
     }
 }
 

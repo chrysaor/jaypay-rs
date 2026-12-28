@@ -11,6 +11,7 @@ outlast = { workspace = true, features = ["events", "outbox", "projection"] }
 fail-parallel = { workspace = true, optional = true }
 jaypay-business-zone.workspace = true
 jaypay-common.workspace = true
+jaypay-id.workspace = true
 prometheus-client.workspace = true
 reqwest.workspace = true
 serde.workspace = true

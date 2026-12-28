@@ -2249,6 +2249,7 @@ dependencies = [
  "fail-parallel",
  "jaypay-business-zone",
  "jaypay-common",
+ "jaypay-id",
  "jsonschema",
  "money-service",
  "outlast",

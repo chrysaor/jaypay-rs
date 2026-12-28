@@ -245,7 +245,7 @@ pub async fn inspect_dispatch(
         "SELECT merchant_id::text FROM payout_obligation \
          WHERE payment_id = $1 AND debit_request_id = $2 AND entry_key = $3 \
            AND owed = $4 AND offset_kept = $5 AND sent > 0 AND sent = owed - offset_kept \
-           AND currency = 'KRW' AND provenance = 'LIVE' AND control_incarnation = $6 \
+           AND currency = 'KRW' AND provenance = 'LIVE' AND NOT for_batch AND control_incarnation = $6 \
            AND control_revision BETWEEN 1 AND $7 \
            AND ($8::bigint IS NULL OR control_revision = $8) \
            AND NOT EXISTS (SELECT 1 FROM ledger_entry \
@@ -269,6 +269,16 @@ pub async fn inspect_dispatch(
         PayoutGate::Blocked(_) => DispatchEvidence::Blocked,
         PayoutGate::NotRead => DispatchEvidence::Unproven,
     })
+}
+
+pub(super) async fn hold_for_a_batch(
+    connection: &mut PgConnection,
+    merchant_id: &str,
+) -> Result<Option<(Control, PayoutGate)>, sqlx::Error> {
+    let Some(control) = lock_row(connection, Lock::Shared, WAIT_OF_A_PAYOUT).await? else {
+        return Ok(None);
+    };
+    Ok(Some((control, gate_read(connection, merchant_id).await?)))
 }
 
 async fn gate_read(

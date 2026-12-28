@@ -616,24 +616,26 @@ impl PgReconciliations {
     }
 }
 
-struct WholeLimits {
-    round: i64,
-    count: i64,
-}
-
-async fn whole_limits(tx: &mut PgConnection) -> Result<Option<WholeLimits>, StoreFailed> {
-    let limits = sqlx::query_as::<_, (i64, i64)>(
-        "SELECT min(round_id), count(*) FROM payout_budget_limit
-         WHERE currency = $1
-         HAVING count(*) > 1 AND count(*) FILTER (WHERE merchant_id IS NULL) = 1
-           AND bool_and(incarnation = (SELECT incarnation FROM payout_control))
-           AND min(round_id) = max(round_id) AND max(round_id) < 9223372036854775807",
+async fn next_round(tx: &mut PgConnection) -> Result<Option<i64>, StoreFailed> {
+    sqlx::query_scalar(
+        "SELECT max(round_id) + 1 FROM (
+           SELECT min(round_id) AS round_id FROM payout_budget_limit
+           WHERE currency = $1
+           HAVING count(*) > 1 AND count(*) FILTER (WHERE merchant_id IS NULL) = 1
+             AND bool_and(incarnation = (SELECT incarnation FROM payout_control))
+             AND min(round_id) = max(round_id)
+           UNION ALL
+           SELECT round_id FROM payout_usage JOIN payout_total_limit USING (currency)
+           WHERE currency = $1 AND incarnation = (SELECT incarnation FROM payout_control)
+         ) limits
+         HAVING max(round_id) < 9223372036854775807
+           AND count(*) = (SELECT count(DISTINCT currency) FROM payout_budget_limit WHERE currency = $1)
+                        + (SELECT count(*) FROM payout_usage WHERE currency = $1)",
     )
     .bind(crate::domain::CURRENCY)
     .fetch_optional(tx)
     .await
-    .map_err(failed)?;
-    Ok(limits.map(|(round, count)| WholeLimits { round, count }))
+    .map_err(failed)
 }
 
 async fn a_round_may_begin(tx: &mut PgConnection) -> Result<bool, StoreFailed> {
@@ -645,7 +647,7 @@ async fn a_round_may_begin(tx: &mut PgConnection) -> Result<bool, StoreFailed> {
     .fetch_one(&mut *tx)
     .await
     .map_err(failed)?;
-    Ok(!stopped_by_staff && whole_limits(tx).await?.is_some())
+    Ok(!stopped_by_staff && next_round(tx).await?.is_some())
 }
 
 impl PayoutRounds for PgReconciliations {
@@ -702,20 +704,19 @@ impl PayoutRounds for PgReconciliations {
         if !eligible {
             return Ok(false);
         }
-        let Some(WholeLimits { round, count }) = whole_limits(&mut tx).await? else {
+        let Some(round) = next_round(&mut tx).await? else {
             return Ok(false);
         };
-        let advanced = sqlx::query(
-            "UPDATE payout_budget_limit SET round_id = round_id + 1
-             WHERE currency = $1 AND round_id = $2 AND incarnation = (SELECT incarnation FROM payout_control)",
-        )
-        .bind(crate::domain::CURRENCY)
-        .bind(round)
-        .execute(&mut *tx)
-        .await
-        .map_err(failed)?;
-        if i64::try_from(advanced.rows_affected()) != Ok(count) {
-            return Ok(false);
+        for advance in [
+            "UPDATE payout_budget_limit SET round_id = $2 WHERE currency = $1",
+            "UPDATE payout_usage SET round_id = $2, round_amount = 0 WHERE currency = $1",
+        ] {
+            sqlx::query(advance)
+                .bind(crate::domain::CURRENCY)
+                .bind(round)
+                .execute(&mut *tx)
+                .await
+                .map_err(failed)?;
         }
         let recorded = sqlx::query(
             "UPDATE ledger_reconciliation_run r SET payout_round_id = $2
@@ -725,7 +726,7 @@ impl PayoutRounds for PgReconciliations {
                AND r.read_at >= clock_timestamp() - make_interval(secs => c.evidence_max_age_seconds)",
         )
         .bind(run_id)
-        .bind(round + 1)
+        .bind(round)
         .execute(&mut *tx)
         .await
         .map_err(failed)?;

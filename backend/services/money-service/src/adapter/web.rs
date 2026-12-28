@@ -76,9 +76,9 @@ use crate::{
         Account, AccountBalanceMismatch, AccountType, BalanceDifference, BalanceDifferenceAction,
         BalanceDifferenceChange, ChangeType, Clearing, ComparedDay, DebitMismatch, Finding,
         KeptRun, LONGEST_HOLD_SECONDS, MerchantDifference, MerchantLedger, MerchantLedgerPage,
-        MerchantLedgers, NewHold, PaidTwice, Payee, PaymentRefund, PayoutObligation, Reason,
-        ReasonCode, Reconciliation, RefundMismatch, Scoped, Wallet, WalletChange, WalletMismatch,
-        canonical_number,
+        MerchantLedgers, NewHold, PaidTwice, Payee, PaymentRefund, PayoutFact, PayoutObligation,
+        Reason, ReasonCode, Reconciliation, RefundMismatch, Scoped, Wallet, WalletChange,
+        WalletMismatch, canonical_number,
         checkpoint::{Facts, LedgerVector, Standing},
         repair::{CheckpointView, IntegrityFinding, Owed, Owing, RepairView},
         steps::{
@@ -1340,7 +1340,9 @@ fn payout_control_not_read() -> Rejection {
     )
 }
 
+mod payout_batch;
 mod payout_receipt;
+pub use payout_batch::batch_routes;
 pub use payout_receipt::{dispatch_routes, movement_routes};
 
 pub fn payout_control_routes(pool: sqlx::PgPool) -> Router {
@@ -2817,25 +2819,43 @@ async fn record_payout(
     body: Bytes,
 ) -> Response {
     let answer = async {
-        let asked: PayoutSent = body::read(&headers, &body)?;
-        let (payment, debit, merchant, sent, fee) = (
-            asked.payment_id.read()?,
-            asked.debit_request_id.read()?,
-            asked.merchant_id.read()?,
-            asked.amount.read()?,
-            asked.fee.read()?,
-        );
-        let offset = asked.offset;
-        let sent = amount(sent)?;
-        let asked = PayoutRequest {
-            payment_id: payment_id(payment.filter(|id| canonical_number(id)))?,
-            debit_request_id: request_id(debit)?,
-            merchant_id: member_number(merchant.filter(|id| canonical_number(id)), "merchantId")?,
-            amount: sent,
-            fee: payout_fee(fee)?,
-            offset: payout_offset(offset.read()?, sent)?,
-        };
+        let asked = payout_asked(&headers, &body, false)?;
         let fact = money.record_payout(service_named(&headers), &asked).await?;
+        let proven =
+            peer.is_some_and(|Extension(peer)| peer.matches(crate::NAME, "payment-service"));
+        Ok(PayoutDetail::of(fact, proven))
+    };
+    answered(uri.path(), answer.await)
+}
+
+fn payout_asked(
+    headers: &HeaderMap,
+    body: &Bytes,
+    for_batch: bool,
+) -> Result<PayoutRequest, Refused> {
+    let asked: PayoutSent = body::read(headers, body)?;
+    let (payment, debit, merchant, sent, fee) = (
+        asked.payment_id.read()?,
+        asked.debit_request_id.read()?,
+        asked.merchant_id.read()?,
+        asked.amount.read()?,
+        asked.fee.read()?,
+    );
+    let offset = asked.offset;
+    let sent = amount(sent)?;
+    Ok(PayoutRequest {
+        payment_id: payment_id(payment.filter(|id| canonical_number(id)))?,
+        debit_request_id: request_id(debit)?,
+        merchant_id: member_number(merchant.filter(|id| canonical_number(id)), "merchantId")?,
+        amount: sent,
+        fee: payout_fee(fee)?,
+        offset: payout_offset(offset.read()?, sent)?,
+        for_batch,
+    })
+}
+
+impl PayoutDetail {
+    fn of(fact: PayoutFact, proven: bool) -> Self {
         let sent = fact.obligation.sent();
         let PayoutObligation {
             payment_id,
@@ -2846,18 +2866,18 @@ async fn record_payout(
             entry_key,
             control_incarnation,
             control_revision,
+            for_batch: _,
         } = fact.obligation;
         let control_incarnation = control_incarnation
             .filter(|id| {
-                !id.is_nil()
+                proven
+                    && !id.is_nil()
                     && fact.debit_proved
                     && sent > 0
                     && control_revision.is_some_and(|revision| revision > 0)
-                    && peer
-                        .is_some_and(|Extension(peer)| peer.matches(crate::NAME, "payment-service"))
             })
             .map(|id| id.to_string());
-        Ok(PayoutDetail {
+        Self {
             payment_id,
             merchant_id,
             amount: owed,
@@ -2870,9 +2890,8 @@ async fn record_payout(
             sent,
             control_incarnation,
             control_revision,
-        })
-    };
-    answered(uri.path(), answer.await)
+        }
+    }
 }
 
 #[derive(Serialize)]
