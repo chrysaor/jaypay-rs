@@ -23,6 +23,7 @@ pub(crate) const CREDIT_PREFIX: &str = "remittance-";
 pub(crate) const CREDIT_SUFFIX: &str = "-increase";
 pub(crate) const DEBIT_SUFFIX: &str = "-decrease";
 const PAYOUT_PREFIX: &str = "payout:";
+const PAYOUT_BATCH_PREFIX: &str = "payout-batch:";
 const DEBIT_OF_A_PAYMENT_PREFIX: &str = "payment-";
 const DEBIT_OF_A_PAYMENT_SUFFIX: &str = "-decrease";
 pub(crate) const CONFIRMED_PREFIX: &str = "confirmed:";
@@ -1245,6 +1246,38 @@ impl Entry {
                 [debit(item.clone(), sent), credit(Account::bank(), sent)],
             )
         })
+    }
+
+    pub fn confirmed_by_its_batch(&self, batch_id: &str) -> Option<Self> {
+        let sent = self.sent_to_the_bank();
+        (sent > 0).then(|| {
+            Self::of(
+                &format!("{CONFIRMED_PREFIX}{}", self.key),
+                [
+                    debit(Account::bank_transfer_clearing(&self.key), sent),
+                    credit(Self::clearing_of_a_batch(batch_id), sent),
+                ],
+            )
+        })
+    }
+
+    fn clearing_of_a_batch(batch_id: &str) -> Account {
+        Account::bank_transfer_clearing(&format!("{PAYOUT_BATCH_PREFIX}{batch_id}"))
+    }
+
+    pub fn batch_moved(batch_id: &str, amount: i64) -> Self {
+        Self::of(
+            &format!("{CONFIRMED_PREFIX}{PAYOUT_BATCH_PREFIX}{batch_id}"),
+            [
+                debit(Self::clearing_of_a_batch(batch_id), amount),
+                credit(Account::bank(), amount),
+            ],
+        )
+    }
+
+    pub fn batch_returned(batch_id: &str, amount: i64) -> Self {
+        Self::batch_moved(batch_id, amount)
+            .reversed_as(&format!("{RETURNED_PREFIX}{PAYOUT_BATCH_PREFIX}{batch_id}"))
     }
 
     pub fn sent_to_the_bank(&self) -> i64 {
@@ -2748,6 +2781,55 @@ pub struct KeptRun {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_batch_returned_at_any_point_keeps_its_three_balances_and_ends_with_each_payout_open() {
+        let batch = "0199";
+        let clearing = Account::bank_transfer_clearing("payout-batch:0199");
+        let payouts: Vec<_> = [("1", 50), ("2", 30), ("3", 20)]
+            .map(|(id, sent)| Entry::payout(id, "7", sent + 5, 5))
+            .into();
+        let confirmations: Vec<_> = payouts
+            .iter()
+            .map(|payout| payout.confirmed_by_its_batch(batch).unwrap())
+            .collect();
+        let reversals = confirmations.iter().map(|confirmed| {
+            let payout = confirmed.key().strip_prefix("confirmed:").unwrap();
+            confirmed.reversed_as(&format!("returned:{payout}"))
+        });
+        for returned_after in 0..=confirmations.len() {
+            let mut steps = confirmations.clone();
+            steps.insert(returned_after, Entry::batch_returned(batch, 100));
+            steps.extend(reversals.clone());
+            steps.insert(0, Entry::batch_moved(batch, 100));
+            let (mut bank, mut of_payouts, mut of_batch) = (0, -100, 0);
+            let (mut confirmed, mut returned, mut reversed) = (0, 0, 0);
+            for step in &steps {
+                step.posting().unwrap();
+                let moved = |of: &dyn Fn(&Account) -> bool| -> i64 {
+                    let lines = step.lines().iter().filter(|line| of(&line.account));
+                    lines.map(|line| line.amount).sum()
+                };
+                bank += moved(&|account| *account == Account::bank());
+                of_batch += moved(&|account| *account == clearing);
+                let of_the_payouts = moved(&|account| account.owner.starts_with("payout:"));
+                of_payouts += of_the_payouts;
+                match (
+                    step.key().split_once(':').unwrap().0,
+                    step.key().contains("batch"),
+                ) {
+                    ("confirmed", false) => confirmed += of_the_payouts,
+                    ("returned", false) => reversed -= of_the_payouts,
+                    ("returned", true) => returned = 100,
+                    _ => {}
+                }
+                assert_eq!(bank, returned - 100);
+                assert_eq!(of_payouts, confirmed - reversed - 100);
+                assert_eq!(of_batch, 100 - confirmed - returned + reversed);
+            }
+            assert_eq!((bank, of_payouts, of_batch), (0, -100, 0));
+        }
+    }
 
     #[test]
     fn every_key_the_ledger_gives_an_entry_of_a_payout_names_its_payment() {

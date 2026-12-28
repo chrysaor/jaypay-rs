@@ -280,7 +280,7 @@ fn of_the_bank(filter: &str) -> String {
 const PLACED: &str = "moved, lines, recorded_at, \
   starts_with(entry_key, 'opening:') AS opening, \
   starts_with(entry_key, 'remittance-') OR starts_with(entry_key, 'confirmed:remittance-') AS remittance, \
-  starts_with(entry_key, 'confirmed:payout:') AS payout, \
+  starts_with(entry_key, 'confirmed:payout:') OR starts_with(entry_key, 'confirmed:payout-batch:') AS payout, \
   moves_the_suspense AND NOT starts_with(entry_key, 'adjustment:') AS held";
 
 pub(super) static TAIL_OF_AN_ORIGINAL: LazyLock<String> = LazyLock::new(|| {

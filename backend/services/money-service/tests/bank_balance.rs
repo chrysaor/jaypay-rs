@@ -575,6 +575,55 @@ async fn work_in_flight_at_the_cut_off_explains_the_gap_under_its_own_name() {
 }
 
 #[tokio::test]
+async fn a_batch_that_moved_counts_as_a_payout_before_its_payments_are_confirmed() {
+    for (moved_at, outcome, in_flight, ledger) in [
+        ("2026-01-10T10:00:00Z", "AGREES", 0, 700),
+        ("2026-01-10T15:00:00Z", "EXPLAINED", 300, 1000),
+    ] {
+        let books = Books::start().await;
+        let batch = "0198a000-0000-7000-8000-000000000001";
+        books
+            .banking
+            .answer("", reconciled("2026-01-10", 700, [0, -300, 1000], [0, 0]));
+        books
+            .booked_into_the_bank("top-up-1", "2026-01-09T10:00:00Z", 1000)
+            .await;
+        books
+            .entry(
+                "payout:55",
+                "2026-01-10T09:00:00Z",
+                &[
+                    ("MERCHANT_PAYABLES", "9", 300),
+                    ("BANK_TRANSFER_CLEARING", "payout:55", -300),
+                ],
+            )
+            .await;
+        books
+            .entry(
+                &format!("confirmed:payout-batch:{batch}"),
+                moved_at,
+                &[
+                    (
+                        "BANK_TRANSFER_CLEARING",
+                        &format!("payout-batch:{batch}"),
+                        300,
+                    ),
+                    ("BANK", "", -300),
+                ],
+            )
+            .await;
+
+        books.compare().await;
+
+        let compared = &books.comparisons().await[0];
+        assert_eq!(compared["outcome"], outcome, "{moved_at}: {compared}");
+        assert_eq!(compared["payoutsInFlight"], in_flight, "{moved_at}");
+        assert_eq!(compared["ledgerBalance"], ledger, "{moved_at}");
+        assert_eq!(compared["unexplained"], 0, "{moved_at}");
+    }
+}
+
+#[tokio::test]
 async fn an_unexplained_difference_stays_open_until_a_person_resolves_it_with_evidence() {
     let books = Books::start().await;
     books
@@ -2134,7 +2183,7 @@ async fn a_mismatch_found_while_a_day_is_compared_is_written_after_that_day_and_
 const BANK: &str = "BANK";
 const FIRST_HOUR: u32 = 3 * 24;
 const LAST_HOUR: u32 = 14 * 24;
-const KINDS: u8 = 11;
+const KINDS: u8 = 12;
 const CASES: u32 = 24;
 
 #[derive(Clone, Debug)]
@@ -2214,6 +2263,13 @@ impl Drawn {
                 ],
             ),
             9 => (
+                format!("confirmed:payout-batch:{number}"),
+                vec![
+                    ("BANK_TRANSFER_CLEARING", nobody(), amount),
+                    (BANK, nobody(), -amount),
+                ],
+            ),
+            10 => (
                 format!("payout:{number}"),
                 vec![
                     ("MERCHANT_PAYABLE", "3".to_owned(), amount),
@@ -2263,7 +2319,7 @@ impl Drawn {
         let held = moves_the_suspense && !of(&["adjustment:"]);
         let opening = of(&["opening:"]);
         let remittance = of(&["remittance-", "confirmed:remittance-"]);
-        let payout = of(&["confirmed:payout:"]);
+        let payout = of(&["confirmed:payout:", "confirmed:payout-batch:"]);
         let amount_if = |named: bool| if named { bank } else { 0 };
         [
             amount_if(opening),

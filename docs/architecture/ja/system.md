@@ -37,7 +37,7 @@ flowchart LR
 - **イベント**: Kafka は起きたことを、自分のテーブルを作る読み手へ届けます。コマンドは運びません。
 - **サービスの内部**: `domain` ← `application` ← `adapter`。`domain` は他の二つを取り込まず、`application` は port を通してのみ外とつながります。
 - **すべてのサービスの上限**: 同時に 64 リクエスト、接続プール 10、ロック待ち 1 秒、文の実行 10 秒。上限を超えたリクエストには 503 と `Retry-After` で答えます。
-- **サービスのプロセス**: wallet-service、remittance-service、payment-service は元帳との照合を二つ目のプロセスで動かします。同じイメージを `jobs` コマンドで起動したもので、接続プールは 2、リクエストを受けるポートはありません。別のサービスではありません。サービスのデータベース、マイグレーション、身元を共有し、照合に関するリクエストはすべてサービスが答えます。決定 [0267](../../decisions/0267-the-checks-against-the-ledger-run-in-a-process-of-their-own.md)。ジョブの一つは CronJob が起動します。毎時、money-query-service のイメージの pod が `forget-handled-recharges` を接続 1 本で一度だけ実行して終了し、CronJob のない環境ではサービス自身がそのジョブを起動します。決定 [0268](../../decisions/0268-one-scheduled-job-is-started-by-a-cronjob-and-a-service-without-one-starts-it-itself.md)。
+- **サービスのプロセス**: wallet-service、remittance-service、payment-service は元帳との照合を二つ目のプロセスで動かします。同じイメージを `jobs` コマンドで起動したもので、接続プールは 2、リクエストを受けるポートはありません。別のサービスではありません。サービスのデータベース、マイグレーション、身元を共有し、照合に関するリクエストはすべてサービスが答えます。決定 [0267](../../decisions/0267-the-checks-against-the-ledger-run-in-a-process-of-their-own.md)。money-service にもこのプロセスがあり、一括送金の決済を元帳に記録します。[0291](../../decisions/0291-a-merchant-is-paid-once-a-banking-day-by-one-transfer-for-many-payments.md)。ジョブの一つは CronJob が起動します。毎時、money-query-service のイメージの pod が `forget-handled-recharges` を接続 1 本で一度だけ実行して終了し、CronJob のない環境ではサービス自身がそのジョブを起動します。決定 [0268](../../decisions/0268-one-scheduled-job-is-started-by-a-cronjob-and-a-service-without-one-starts-it-itself.md)。
 
 ## 評価
 

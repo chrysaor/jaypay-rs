@@ -62,7 +62,7 @@ FROM payout_batch_evidence e JOIN payout_batch b USING (batch_id)
 WHERE e.kind = 'HOLD' ORDER BY e.recorded_at;
 ```
 
-The merchant gets no batch and no grant meanwhile, and the amount stays unresolved. Compare the batch with `payout_batch_bank_evidence` and `payout_batch_delivery` of banking-service and with the statement of the bank. No action lifts a hold yet. Do not delete the row and do not change the usage by hand.
+The merchant gets no batch and no grant meanwhile, and the amount stays unresolved. A movement or a return the bank proves is booked beside the hold. With `PAYOUTS_DO_NOT_MATCH` read [the work of the batch](scheduled-jobs.md#the-payments-of-the-payout-batches) first. Compare the batch with `payout_batch_bank_evidence` and `payout_batch_delivery` of banking-service and with the statement of the bank. No action lifts a hold yet. Do not delete the row and do not change the usage by hand.
 
 To stop delivery, keep the switch off and wait for in-flight requests to finish. Preserve the delivery rows and inspect outstanding attempts before rolling back. Review all outstanding holds before any restart. A banking-service of 0.22.0 reads none of the batch tables.
 

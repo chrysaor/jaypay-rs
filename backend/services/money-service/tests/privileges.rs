@@ -44,6 +44,7 @@ const INSERT_ONLY: &[&str] = &[
     "payout_batch_evidence",
     "payout_batch_item",
     "payout_batch_reservation",
+    "payout_batch_work",
     "payout_block_event",
     "payout_cancellation",
     "payout_control_activation",
@@ -53,6 +54,7 @@ const INSERT_ONLY: &[&str] = &[
     "payout_reservation",
     "payout_return",
     "review_action",
+    "scheduled_job_change",
     "staff_alone_action",
     "top_up_retirement",
     "wallet_reserved_recount",
@@ -76,6 +78,7 @@ const CHANGED: &[&str] = &[
     "ledger_reconciliation_run",
     "payout_block",
     "payout_control_command",
+    "scheduled_job_run",
     "wallet",
     "wallet_change",
     "wallet_recharged_set_aside",
@@ -85,6 +88,7 @@ const CHANGED_NEVER_ADDED: &[&str] = &[
     "bank_balance_checkpoint_state",
     "payout_control",
     "refund_line_authority",
+    "scheduled_job",
     "top_up_admission",
 ];
 
@@ -144,6 +148,20 @@ const COLUMNS: &[(&str, &str, &[&str])] = &[
         &["closed_at", "closed_as", "of_the_account"],
     ),
     ("payout_batch_item", "UPDATE", &["released_at"]),
+    (
+        "payout_batch_work",
+        "UPDATE",
+        &[
+            "through_payment_id",
+            "payments",
+            "amount",
+            "served_at",
+            "done_at",
+            "stopped_at",
+            "stopped_because",
+            "stopped_at_payment",
+        ],
+    ),
     (
         "payout_usage",
         "UPDATE",

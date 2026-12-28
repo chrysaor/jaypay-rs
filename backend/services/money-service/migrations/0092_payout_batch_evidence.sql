@@ -24,12 +24,35 @@ CREATE UNIQUE INDEX payout_batch_evidence_one_outcome ON payout_batch_evidence (
 
 CREATE INDEX payout_batch_evidence_held ON payout_batch_evidence (batch_id) WHERE kind = 'HOLD';
 
+CREATE TABLE payout_batch_work (
+    batch_id uuid NOT NULL REFERENCES payout_batch,
+    kind text NOT NULL CHECK (kind IN ('CONFIRMATION', 'REVERSAL', 'RELEASE')),
+    through_payment_id bigint NOT NULL DEFAULT 0 CHECK (through_payment_id >= 0),
+    payments bigint NOT NULL DEFAULT 0 CHECK (payments >= 0),
+    amount bigint NOT NULL DEFAULT 0 CHECK (amount >= 0),
+    queued_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    served_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    done_at timestamptz,
+    stopped_at timestamptz,
+    stopped_because text CHECK (stopped_because IN ('PAYMENT_DIFFERS', 'TOTAL_DIFFERS')),
+    stopped_at_payment bigint CHECK (stopped_at_payment > 0),
+    PRIMARY KEY (batch_id, kind),
+    CONSTRAINT payout_batch_work_ends_once CHECK (done_at IS NULL OR stopped_at IS NULL),
+    CONSTRAINT payout_batch_work_stops_with_its_cause CHECK ((stopped_at IS NULL) = (stopped_because IS NULL)),
+    CONSTRAINT payout_batch_work_names_the_payment_that_differs
+        CHECK ((stopped_at_payment IS NOT NULL) = coalesce(stopped_because = 'PAYMENT_DIFFERS', false))
+);
+
+CREATE INDEX payout_batch_work_open ON payout_batch_work (served_at, batch_id) WHERE done_at IS NULL;
+
 ALTER TABLE payout_batch_wait DROP CONSTRAINT payout_batch_wait_reason_check;
 ALTER TABLE payout_batch_wait ADD CONSTRAINT payout_batch_wait_reason_check CHECK (reason IN (
-    'HELD_BY_EVIDENCE', 'OF_ANOTHER_INCARNATION', 'NEW_ACCOUNT_NEEDED', 'OWES_MORE', 'LIMIT_NOT_APPROVED',
-    'OVER_THE_MAXIMUM'
+    'HELD_BY_EVIDENCE', 'LAST_BATCH_UNFINISHED', 'OF_ANOTHER_INCARNATION', 'NEW_ACCOUNT_NEEDED', 'OWES_MORE',
+    'LIMIT_NOT_APPROVED', 'OVER_THE_MAXIMUM'
 ));
 
-GRANT SELECT, INSERT ON payout_batch_evidence TO money_service;
+GRANT SELECT, INSERT ON payout_batch_evidence, payout_batch_work TO money_service;
+GRANT UPDATE (through_payment_id, payments, amount, served_at, done_at, stopped_at, stopped_because, stopped_at_payment)
+    ON payout_batch_work TO money_service;
 GRANT UPDATE (closed_at, closed_as, of_the_account) ON payout_batch TO money_service;
 GRANT UPDATE (released_at) ON payout_batch_item TO money_service;

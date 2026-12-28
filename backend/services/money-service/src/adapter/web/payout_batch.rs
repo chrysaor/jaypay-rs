@@ -23,7 +23,7 @@ use crate::{
         bank_balance::{day_named, day_text},
         payout_batch::{
             self, Batch, BatchAnswer, BatchAsked, BatchDispatch, BatchGrant, EvidenceAnswer,
-            EvidenceTerms, PAYMENTS_A_PAGE, attempt_key,
+            EvidenceTerms, PAYMENTS_A_PAGE, Work, attempt_key,
         },
         payout_control::Control,
     },
@@ -134,8 +134,10 @@ fn told(answer: Result<BatchAnswer, sqlx::Error>) -> Result<Json<Value>, StatusC
                 reason,
                 since,
                 amount,
+                waits_for,
             } => json!({
-                "decision": "WAITS", "reason": reason.name(), "since": text(since), "amount": amount
+                "decision": "WAITS", "reason": reason.name(), "since": text(since), "amount": amount,
+                "waitsFor": waits_for.map(|batch| batch.to_string()),
             }),
             BatchAnswer::Blocked => json!({"decision": "BLOCKED"}),
             BatchAnswer::NotToday => return Err(StatusCode::CONFLICT),
@@ -168,6 +170,28 @@ fn shown(batch: &Batch) -> Value {
             "since": text(held.since), "reason": held.because, "toldKind": held.told_kind,
             "toldNumber": held.told_number.map(|number| number.to_string()),
         })),
+        "work": batch.work.iter().map(shown_work).collect::<Vec<_>>(),
+        "waitsFor": batch.waits_for.map(|batch| batch.to_string()),
+    })
+}
+
+fn shown_work(work: &Work) -> Value {
+    let state = match (work.done_at, work.stopped_at) {
+        (Some(_), _) => "DONE",
+        (None, Some(_)) => "STOPPED",
+        (None, None) => "WAITING",
+    };
+    json!({
+        "kind": work.kind,
+        "state": state,
+        "payments": work.payments,
+        "amount": work.amount,
+        "queuedAt": text(work.queued_at),
+        "servedAt": text(work.served_at),
+        "doneAt": work.done_at.map(text),
+        "stoppedAt": work.stopped_at.map(text),
+        "stoppedBecause": work.stopped_because,
+        "stoppedAtPayment": work.stopped_at_payment.map(|payment| payment.to_string()),
     })
 }
 

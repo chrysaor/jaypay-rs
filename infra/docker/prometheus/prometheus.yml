@@ -19,6 +19,7 @@ scrape_configs:
           - membership-service:9080
           - banking-service:9080
           - money-service:9080
+          - money-service-jobs:9080
           - remittance-service:9080
           - remittance-service-jobs:9080
           - payment-service:9080

@@ -3,22 +3,19 @@ use sqlx::{FromRow, PgConnection};
 use tracing::warn;
 use uuid::Uuid;
 
-use super::{begin, lock_merchant};
+use super::{
+    begin, lock_merchant,
+    work::{post, put_on_the_list},
+};
 use crate::{
-    adapter::{
-        payout_control::Control,
-        payout_records::{PayoutKept, payouts_of},
-        persistence::{post_all, record_new_commands},
-    },
-    application::{StoreFailed, posting},
+    adapter::payout_control::Control,
     domain::{
         CURRENCY, Entry,
-        payout_batch::{BatchEvidence, BatchKnown, BatchOutcome, EvidenceVerdict, HeldBecause},
+        payout_batch::{
+            BatchEvidence, BatchKnown, BatchOutcome, BatchWork, EvidenceVerdict, HeldBecause,
+        },
     },
-    ledger::Command,
 };
-
-const CONFIRMED_BY: &str = "banking-service";
 
 pub struct EvidenceTerms {
     pub batch_id: Uuid,
@@ -41,9 +38,7 @@ struct Told {
     of_the_account: Option<bool>,
     outcome_number: Option<i64>,
     return_number: Option<i64>,
-    held: bool,
-    unresolved: Option<i64>,
-    incarnation: Option<Uuid>,
+    held_because: Option<String>,
     of_these_terms: bool,
 }
 
@@ -57,42 +52,9 @@ impl Told {
                 .and_then(|closed_as| BatchOutcome::read(closed_as, self.of_the_account))
                 .zip(self.outcome_number),
             return_number: self.return_number,
-            held: self.held,
+            held: self.held_because.as_deref().and_then(HeldBecause::named),
         }
     }
-}
-
-#[derive(FromRow)]
-struct Payout {
-    payment_id: String,
-    merchant_id: String,
-    owed: i64,
-    offset_kept: i64,
-}
-
-impl Payout {
-    fn is(&self, kept: &PayoutKept, confirmed: bool) -> bool {
-        kept.merchant == self.merchant_id
-            && kept.amount == self.owed
-            && kept.offset == self.offset_kept
-            && kept.confirmed == confirmed
-            && !kept.returned
-            && kept.paid_again.is_empty()
-    }
-
-    fn confirmation(&self) -> Option<Entry> {
-        Entry::payout(
-            &self.payment_id,
-            &self.merchant_id,
-            self.owed,
-            self.offset_kept,
-        )
-        .confirmed_by_the_bank()
-    }
-}
-
-fn store(_: StoreFailed) -> sqlx::Error {
-    sqlx::Error::Protocol("The entries of a payout batch were not recorded".into())
 }
 
 pub async fn take_evidence(
@@ -108,14 +70,15 @@ pub async fn take_evidence(
     if told != BatchEvidence::Hold && !batch.of_these_terms {
         return Ok(EvidenceAnswer::Contradicted);
     }
-    let held_because = match batch.known().verdict(told) {
+    let known = batch.known();
+    let held_because = match known.verdict(told) {
         EvidenceVerdict::Known => return Ok(EvidenceAnswer::Taken),
         EvidenceVerdict::Refuse => return Ok(EvidenceAnswer::Contradicted),
         EvidenceVerdict::Hold(because) => Some(because),
-        EvidenceVerdict::Take => taken(&mut tx, terms, &batch, told).await?,
+        EvidenceVerdict::Take => taken(&mut tx, terms, known, told).await?,
     };
     if let Some(because) = held_because {
-        hold(&mut tx, terms, &batch, told, because).await?;
+        hold(&mut tx, terms.batch_id, because, told.kind(), told.number()).await?;
     }
     tx.commit().await?;
     Ok(
@@ -134,7 +97,7 @@ async fn what_was_told(
     sqlx::query_as(
         "SELECT b.closed_at IS NOT NULL AS closed, b.closed_as, b.of_the_account, \
            outcome.transaction_number AS outcome_number, back.transaction_number AS return_number, \
-           held.batch_id IS NOT NULL AS held, r.amount AS unresolved, r.incarnation, \
+           held.held_because, \
            coalesce(b.amount = $3 AND b.currency = $4 AND r.account_id = $5 AND r.incarnation = $6 \
                     AND r.control_revision = $7, false) AS of_these_terms \
          FROM payout_batch b LEFT JOIN payout_batch_reservation r USING (batch_id) \
@@ -158,7 +121,7 @@ async fn what_was_told(
 async fn taken(
     tx: &mut PgConnection,
     terms: &EvidenceTerms,
-    batch: &Told,
+    known: BatchKnown,
     told: BatchEvidence,
 ) -> Result<Option<HeldBecause>, sqlx::Error> {
     let used: bool = sqlx::query_scalar(
@@ -170,20 +133,6 @@ async fn taken(
     if used {
         return Ok(Some(HeldBecause::NumberOfAnotherEvidence));
     }
-    let matches = match told {
-        BatchEvidence::Outcome { outcome, .. } => match outcome {
-            BatchOutcome::Moved => confirm(tx, terms).await?,
-            BatchOutcome::Refused { .. } | BatchOutcome::Cancelled => {
-                release(tx, terms.batch_id).await?;
-                true
-            }
-        },
-        BatchEvidence::Return { .. } => take_back(tx, terms.batch_id).await?,
-        BatchEvidence::Hold => true,
-    };
-    if !matches {
-        return Ok(Some(HeldBecause::PayoutsDoNotMatch));
-    }
     sqlx::query(
         "INSERT INTO payout_batch_evidence (batch_id, kind, transaction_number) VALUES ($1, $2, $3)",
     )
@@ -192,6 +141,12 @@ async fn taken(
     .bind(told.number())
     .execute(&mut *tx)
     .await?;
+    if let Some(entry) = moved_at_the_bank(terms, told) {
+        post(tx, &[entry]).await?;
+    }
+    if let Some(work) = BatchWork::after(told) {
+        put_on_the_list(tx, terms.batch_id, work).await?;
+    }
     if let BatchEvidence::Outcome { outcome, .. } = told {
         sqlx::query(
             "UPDATE payout_batch SET closed_at = now(), closed_as = $2, of_the_account = $3 WHERE batch_id = $1",
@@ -201,143 +156,73 @@ async fn taken(
         .bind(outcome.of_the_account())
         .execute(&mut *tx)
         .await?;
-        change_unresolved(tx, batch, i64::checked_neg).await?;
+        if known.held.is_none() {
+            change_unresolved(tx, terms.batch_id, -1).await?;
+        }
     }
     Ok(None)
 }
 
-async fn hold(
+fn moved_at_the_bank(terms: &EvidenceTerms, told: BatchEvidence) -> Option<Entry> {
+    let batch_id = terms.batch_id.to_string();
+    match told {
+        BatchEvidence::Outcome {
+            outcome: BatchOutcome::Moved,
+            ..
+        } => Some(Entry::batch_moved(&batch_id, terms.amount)),
+        BatchEvidence::Return { .. } => Some(Entry::batch_returned(&batch_id, terms.amount)),
+        BatchEvidence::Outcome { .. } | BatchEvidence::Hold => None,
+    }
+}
+
+pub(super) async fn hold(
     tx: &mut PgConnection,
-    terms: &EvidenceTerms,
-    batch: &Told,
-    told: BatchEvidence,
+    batch_id: Uuid,
     because: HeldBecause,
+    told_kind: &str,
+    told_number: Option<i64>,
 ) -> Result<(), sqlx::Error> {
+    let closed: Option<bool> = sqlx::query_scalar(
+        "INSERT INTO payout_batch_evidence (batch_id, kind, held_because, told_kind, told_number) \
+         VALUES ($1, 'HOLD', $2, $3, $4) ON CONFLICT (batch_id, kind) DO NOTHING \
+         RETURNING (SELECT closed_at IS NOT NULL FROM payout_batch b WHERE b.batch_id = $1)",
+    )
+    .bind(batch_id)
+    .bind(because.name())
+    .bind(told_kind)
+    .bind(told_number)
+    .fetch_optional(&mut *tx)
+    .await?;
+    let Some(closed) = closed else {
+        return Ok(());
+    };
     warn!(
-        batch_id = %terms.batch_id,
-        merchant_id = terms.merchant_id,
+        %batch_id,
         because = because.name(),
-        told = told.kind(),
-        number = told.number(),
+        told = told_kind,
+        number = told_number,
         "A payout batch is held, and its merchant gets no batch and no grant until a person looked at it"
     );
-    sqlx::query(
-        "INSERT INTO payout_batch_evidence (batch_id, kind, held_because, told_kind, told_number) \
-         VALUES ($1, 'HOLD', $2, $3, $4)",
-    )
-    .bind(terms.batch_id)
-    .bind(because.name())
-    .bind(told.kind())
-    .bind(told.number())
-    .execute(&mut *tx)
-    .await?;
-    if batch.closed {
-        change_unresolved(tx, batch, Some).await?;
+    if closed {
+        change_unresolved(tx, batch_id, 1).await?;
     }
     Ok(())
 }
 
 async fn change_unresolved(
     tx: &mut PgConnection,
-    batch: &Told,
-    by: fn(i64) -> Option<i64>,
+    batch_id: Uuid,
+    times: i64,
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
-        "UPDATE payout_usage SET unresolved_amount = unresolved_amount + $1 \
-         WHERE currency = $2 AND incarnation = $3",
+        "UPDATE payout_usage AS used SET unresolved_amount = unresolved_amount + $2 * granted.amount \
+         FROM payout_batch_reservation granted \
+         WHERE granted.batch_id = $1 AND used.currency = $3 AND used.incarnation = granted.incarnation",
     )
-    .bind(batch.unresolved.and_then(by))
+    .bind(batch_id)
+    .bind(times)
     .bind(CURRENCY)
-    .bind(batch.incarnation)
     .execute(tx)
     .await?;
     Ok(())
-}
-
-async fn release(tx: &mut PgConnection, batch_id: Uuid) -> Result<(), sqlx::Error> {
-    sqlx::query("UPDATE payout_batch_item SET released_at = now() WHERE batch_id = $1")
-        .bind(batch_id)
-        .execute(tx)
-        .await?;
-    Ok(())
-}
-
-async fn payouts_that_are(
-    tx: &mut PgConnection,
-    batch_id: Uuid,
-    confirmed: bool,
-) -> Result<Option<Vec<Payout>>, sqlx::Error> {
-    let payouts: Vec<Payout> = sqlx::query_as(
-        "SELECT o.payment_id::text AS payment_id, o.merchant_id::text AS merchant_id, o.owed, o.offset_kept \
-         FROM payout_batch_item i JOIN payout_obligation o USING (payment_id) \
-         WHERE i.batch_id = $1 ORDER BY o.payment_id",
-    )
-    .bind(batch_id)
-    .fetch_all(&mut *tx)
-    .await?;
-    let ids: Vec<&str> = payouts
-        .iter()
-        .map(|payout| payout.payment_id.as_str())
-        .collect();
-    let kept = payouts_of(tx, &ids).await.map_err(store)?;
-    let all = payouts.iter().all(|payout| {
-        matches!(kept.get(&payout.payment_id), Some(Ok(kept)) if payout.is(kept, confirmed))
-    });
-    Ok(all.then_some(payouts))
-}
-
-async fn confirm(tx: &mut PgConnection, terms: &EvidenceTerms) -> Result<bool, sqlx::Error> {
-    if !super::holds_its_payouts(tx, terms.batch_id, terms.reserved).await? {
-        return Ok(false);
-    }
-    let Some(payouts) = payouts_that_are(tx, terms.batch_id, false).await? else {
-        return Ok(false);
-    };
-    let Some(entries) = payouts
-        .iter()
-        .map(Payout::confirmation)
-        .collect::<Option<Vec<_>>>()
-    else {
-        return Ok(false);
-    };
-    post(tx, &entries).await?;
-    let commands: Vec<_> = payouts
-        .iter()
-        .zip(&entries)
-        .map(|(payout, entry)| {
-            let command = Command::payout_confirmation(Some(CONFIRMED_BY), &payout.payment_id);
-            (command, entry.key())
-        })
-        .collect();
-    record_new_commands(tx, &commands, "CONFIRMED")
-        .await
-        .map_err(store)?;
-    Ok(true)
-}
-
-async fn take_back(tx: &mut PgConnection, batch_id: Uuid) -> Result<bool, sqlx::Error> {
-    let Some(payouts) = payouts_that_are(tx, batch_id, true).await? else {
-        return Ok(false);
-    };
-    let Some(entries) = payouts
-        .iter()
-        .map(|payout| {
-            let returned = Entry::returned_payout_key(&payout.payment_id);
-            Some(payout.confirmation()?.reversed_as(&returned))
-        })
-        .collect::<Option<Vec<_>>>()
-    else {
-        return Ok(false);
-    };
-    post(tx, &entries).await?;
-    Ok(true)
-}
-
-async fn post(tx: &mut PgConnection, entries: &[Entry]) -> Result<(), sqlx::Error> {
-    let postings = entries
-        .iter()
-        .map(posting)
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|_| sqlx::Error::Protocol("An entry of a payout batch is not valid".into()))?;
-    post_all(tx, &postings).await.map_err(store)
 }

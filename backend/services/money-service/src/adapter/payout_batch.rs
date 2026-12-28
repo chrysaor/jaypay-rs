@@ -16,7 +16,10 @@ use crate::{
 };
 
 mod evidence;
+pub mod posting;
+mod work;
 pub use evidence::{EvidenceAnswer, EvidenceTerms, take_evidence};
+use work::unfinished_besides;
 
 pub const PAYMENTS_A_PAGE: i64 = 1_000;
 
@@ -41,6 +44,26 @@ pub struct Batch {
     pub return_number: Option<i64>,
     #[sqlx(json(nullable))]
     pub held: Option<Held>,
+    #[sqlx(json)]
+    pub work: Vec<Work>,
+    pub waits_for: Option<Uuid>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct Work {
+    pub kind: String,
+    pub payments: i64,
+    pub amount: i64,
+    #[serde(with = "time::serde::rfc3339")]
+    pub queued_at: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339")]
+    pub served_at: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub done_at: Option<OffsetDateTime>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub stopped_at: Option<OffsetDateTime>,
+    pub stopped_because: Option<String>,
+    pub stopped_at_payment: Option<i64>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -64,6 +87,7 @@ pub enum BatchAnswer {
         reason: BatchWaits,
         since: OffsetDateTime,
         amount: i64,
+        waits_for: Option<Uuid>,
     },
     Blocked,
     NotToday,
@@ -85,7 +109,14 @@ macro_rules! batch_columns {
               AND kind = 'RETURN') AS return_number, \
            (SELECT jsonb_build_object('since', recorded_at, 'because', held_because, 'told_kind', told_kind, \
                      'told_number', told_number) \
-            FROM payout_batch_evidence e WHERE e.batch_id = payout_batch.batch_id AND kind = 'HOLD') AS held"
+            FROM payout_batch_evidence e WHERE e.batch_id = payout_batch.batch_id AND kind = 'HOLD') AS held, \
+           (SELECT coalesce(jsonb_agg(w ORDER BY w.queued_at, w.kind), '[]') \
+            FROM payout_batch_work w WHERE w.batch_id = payout_batch.batch_id) AS work, \
+           (SELECT w.batch_id FROM payout_batch_work w JOIN payout_batch other USING (batch_id) \
+            WHERE other.merchant_id = payout_batch.merchant_id AND other.batch_id <> payout_batch.batch_id \
+              AND w.done_at IS NULL AND payout_batch.closed_at IS NULL \
+              AND NOT EXISTS (SELECT 1 FROM payout_batch_reservation r WHERE r.batch_id = payout_batch.batch_id) \
+            ORDER BY w.queued_at LIMIT 1) AS waits_for"
     };
 }
 
@@ -114,7 +145,7 @@ pub async fn readiness(
 ) -> Result<BatchAnswer, sqlx::Error> {
     let mut tx = begin(database).await?;
     let answer = match standing(&mut tx, zone, asked, coming).await? {
-        Stands::Answered(answer) => answer,
+        Stands::Answered(answer) => *answer,
         Stands::Ready { amount, .. } => BatchAnswer::Ready { amount },
     };
     tx.commit().await?;
@@ -128,7 +159,7 @@ pub async fn make(
 ) -> Result<BatchAnswer, sqlx::Error> {
     let mut tx = begin(database).await?;
     let answer = match standing(&mut tx, zone, asked, 0).await? {
-        Stands::Answered(answer) => answer,
+        Stands::Answered(answer) => *answer,
         Stands::Ready { payments, amount } => {
             BatchAnswer::Made(made_of(&mut tx, asked, &payments, amount).await?)
         }
@@ -138,8 +169,14 @@ pub async fn make(
 }
 
 enum Stands {
-    Answered(BatchAnswer),
+    Answered(Box<BatchAnswer>),
     Ready { payments: Vec<i64>, amount: i64 },
+}
+
+impl Stands {
+    fn answered(answer: BatchAnswer) -> Self {
+        Self::Answered(Box::new(answer))
+    }
 }
 
 #[derive(FromRow)]
@@ -157,7 +194,7 @@ async fn standing(
 ) -> Result<Stands, sqlx::Error> {
     let merchant = asked.merchant_id.to_string();
     let Some((control, gate)) = hold_for_a_batch(tx, &merchant).await? else {
-        return Ok(Stands::Answered(BatchAnswer::ControlNotRead));
+        return Ok(Stands::answered(BatchAnswer::ControlNotRead));
     };
     lock_merchant(tx, asked.merchant_id).await?;
     if let Some(batch) = batch_in_the_way(tx, asked).await? {
@@ -166,10 +203,10 @@ async fn standing(
         } else {
             BatchAnswer::Open(batch)
         };
-        return Ok(Stands::Answered(answer));
+        return Ok(Stands::answered(answer));
     }
     if gate != PayoutGate::Open {
-        return Ok(Stands::Answered(BatchAnswer::Blocked));
+        return Ok(Stands::answered(BatchAnswer::Blocked));
     }
     let today: bool = sqlx::query_scalar("SELECT (now() AT TIME ZONE $1)::date = $2")
         .bind(zone.name())
@@ -177,13 +214,14 @@ async fn standing(
         .fetch_one(&mut *tx)
         .await?;
     if !today {
-        return Ok(Stands::Answered(BatchAnswer::NotToday));
+        return Ok(Stands::answered(BatchAnswer::NotToday));
     }
     let receivable = tx
         .receivable_of(&merchant)
         .await
         .map_err(|_| sqlx::Error::Protocol("Could not read what the merchant owes".into()))?;
     let recorded = recorded(tx, asked.merchant_id, control).await?;
+    let unfinished = unfinished_besides(tx, asked.merchant_id, None).await?;
     let verdict = BatchStanding {
         recorded: recorded
             .sent
@@ -193,19 +231,21 @@ async fn standing(
         receivable,
         maximum: maximum_of(tx, asked.merchant_id).await?,
         held: held(tx, asked.merchant_id).await?,
+        last_unfinished: unfinished.is_some(),
         refused_for_this_account: refused_for(tx, asked).await?,
         of_another_incarnation: recorded.of_another_incarnation,
     }
     .verdict();
     Ok(match verdict {
-        BatchVerdict::Waits { reason, amount } => Stands::Answered(BatchAnswer::Waits {
+        BatchVerdict::Waits { reason, amount } => Stands::answered(BatchAnswer::Waits {
             since: keep_waiting(tx, asked.merchant_id, reason, amount).await?,
             reason,
             amount,
+            waits_for: unfinished.filter(|_| reason == BatchWaits::LastBatchUnfinished),
         }),
         BatchVerdict::NothingToSend => {
             stop_waiting(tx, asked.merchant_id).await?;
-            Stands::Answered(BatchAnswer::NothingToSend)
+            Stands::answered(BatchAnswer::NothingToSend)
         }
         BatchVerdict::Ready { amount } => {
             stop_waiting(tx, asked.merchant_id).await?;
@@ -456,7 +496,14 @@ async fn granted(
             BatchGrant::Refused
         });
     }
-    if closed || held || !open_now || !holds_its_payouts(tx, asked.batch_id, control).await? {
+    if closed
+        || held
+        || !open_now
+        || unfinished_besides(tx, asked.merchant_id, Some(asked.batch_id))
+            .await?
+            .is_some()
+        || !holds_its_payouts(tx, asked.batch_id, control).await?
+    {
         return Ok(BatchGrant::Refused);
     }
     let Some(round_id) = charge(tx, asked, control).await? else {

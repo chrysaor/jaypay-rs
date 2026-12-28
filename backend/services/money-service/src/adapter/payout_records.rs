@@ -73,6 +73,9 @@ struct EntryRow {
     lines: Json<Vec<PostedLine>>,
 }
 
+const BATCHES: &str = "SELECT payment_id::text, batch_id::text FROM payout_batch_item \
+     WHERE payment_id = ANY($1) AND released_at IS NULL";
+
 struct Claimed {
     request_id: String,
     recovered: bool,
@@ -143,13 +146,19 @@ impl Entries {
         )))
     }
 
-    fn told(&self, payment_id: &str, claimed: Vec<Claimed>) -> Option<PayoutRecords> {
-        self.read(payment_id, claimed).transpose()
+    fn told(
+        &self,
+        payment_id: &str,
+        batch_id: Option<&str>,
+        claimed: Vec<Claimed>,
+    ) -> Option<PayoutRecords> {
+        self.read(payment_id, batch_id, claimed).transpose()
     }
 
     fn read(
         &self,
         payment_id: &str,
+        batch_id: Option<&str>,
         claimed: Vec<Claimed>,
     ) -> Result<Option<PayoutKept>, PayoutEvidence> {
         let (confirmed_key, returned_key) = (
@@ -173,7 +182,11 @@ impl Entries {
             });
         };
         let sent = kept.amount - kept.offset;
-        match payout.confirmed_by_the_bank() {
+        let confirmation = batch_id.map_or_else(
+            || payout.confirmed_by_the_bank(),
+            |batch_id| payout.confirmed_by_its_batch(batch_id),
+        );
+        match confirmation {
             Some(confirmation) => {
                 kept.confirmed = self.is(&confirmation)?;
                 kept.returned = self.is(&confirmation.reversed_as(&returned_key))?;
@@ -219,6 +232,18 @@ pub(super) async fn payouts_of(
         .fetch_all(&mut *snapshot)
         .await
         .map_err(failed)?;
+    let batches: BTreeMap<String, String> = sqlx::query_as(BATCHES)
+        .bind(
+            payment_ids
+                .iter()
+                .filter_map(|payment_id| payment_id.parse().ok())
+                .collect::<Vec<i64>>(),
+        )
+        .fetch_all(&mut *snapshot)
+        .await
+        .map_err(failed)?
+        .into_iter()
+        .collect();
     let mut keys: Vec<String> = payment_ids
         .iter()
         .flat_map(|payment_id| {
@@ -268,7 +293,11 @@ pub(super) async fn payouts_of(
         .filter_map(|payment_id| {
             let claimed = claimed.remove(*payment_id).unwrap_or_default();
             entries
-                .told(payment_id, claimed)
+                .told(
+                    payment_id,
+                    batches.get(*payment_id).map(String::as_str),
+                    claimed,
+                )
                 .map(|told| ((*payment_id).to_owned(), told))
         })
         .collect())

@@ -81,6 +81,7 @@ impl Sent {
             .await;
         for _ in 0..10 {
             if !self.told.deliver_once().await.unwrap() {
+                self.batches().post_the_payments().await;
                 return;
             }
         }
@@ -120,9 +121,10 @@ impl Sent {
         let read = self.read().await;
         assert_eq!(read["held"]["reason"], reason, "{read}");
         assert_eq!(self.joined.charged().await, (2 * PRICE, 2 * PRICE));
-        assert_eq!(
-            self.told_to_the_ledger().await.last(),
-            Some(&("HOLD".to_owned(), true))
+        assert!(
+            self.told_to_the_ledger()
+                .await
+                .contains(&("HOLD".to_owned(), true))
         );
     }
 
@@ -178,7 +180,7 @@ async fn a_movement_whose_answer_was_lost_is_told_again_by_another_instance_and_
     let sent = Sent::to("100-1").await;
     *sent.reply.lock().unwrap() = Reply::Lost;
     assert!(sent.told.deliver_once().await.unwrap());
-    assert_eq!(sent.batches().confirmed().await, 2);
+    assert_eq!(sent.read().await["state"], "MOVED");
     assert_eq!(
         sent.told_to_the_ledger().await,
         [("MOVEMENT".to_owned(), false)]
@@ -289,11 +291,12 @@ async fn a_batch_the_bank_returned_in_part_waits_for_a_person_and_reverses_nothi
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_hold_stays_after_the_bank_corrected_its_statement() {
+async fn a_hold_stays_while_the_movement_and_the_return_proven_later_are_booked() {
     let sent = Sent::to("100-1").await;
     sent.bank().correct_booking(&sent.key(), Some(4_500)).await;
     sent.deliver_all().await;
     sent.is_held("TOLD_BY_BANKING").await;
+    assert_eq!(sent.read().await["state"], "OPEN");
 
     sent.in_bank("DELETE FROM pretend_bank_booking_correction")
         .await;
@@ -302,9 +305,33 @@ async fn a_hold_stays_after_the_bank_corrected_its_statement() {
     sent.deliver_all().await;
 
     sent.is_held("TOLD_BY_BANKING").await;
-    assert_eq!(sent.read().await["state"], "OPEN");
-    assert_eq!(sent.batches().confirmed().await, 0);
+    assert_eq!(sent.read().await["state"], "MOVED");
+    assert_eq!(sent.batches().confirmed().await, 2);
+
+    sent.the_bank_returns(amount(&sent.batch)).await;
+    for _ in 0..2 {
+        sent.deliver_all().await;
+    }
+
+    sent.is_held("TOLD_BY_BANKING").await;
+    assert_eq!(sent.batches().returned().await, 2);
+    assert!(sent.read().await["returnNumber"].is_string());
     sent.asked_again().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_movement_proven_before_the_hold_is_told_beside_it() {
+    let sent = Sent::to("100-1").await;
+    sent.in_bank("INSERT INTO payout_batch_delivery (batch_id, kind) SELECT batch_id, 'HOLD' FROM payout_batch_attempt")
+        .await;
+
+    sent.deliver_all().await;
+
+    let read = sent.read().await;
+    assert_eq!(read["state"], "MOVED", "{read}");
+    assert_eq!(read["held"]["reason"], "TOLD_BY_BANKING", "{read}");
+    assert_eq!(sent.batches().confirmed().await, 2);
+    assert_eq!(sent.joined.charged().await, (2 * PRICE, 2 * PRICE));
 }
 
 #[tokio::test(flavor = "multi_thread")]

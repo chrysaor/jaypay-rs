@@ -240,6 +240,10 @@ impl PgMoney {
         self
     }
 
+    pub fn database(&self) -> &Database {
+        &self.database
+    }
+
     pub fn pool(&self) -> &sqlx::PgPool {
         self.database.pool()
     }
@@ -1818,9 +1822,12 @@ pub(super) async fn post_all(
         return Ok(());
     };
     post_lines(connection, &entries).await?;
-    crate::adapter::facts::publish_all(connection, &entries, posted_at)
-        .await
-        .map_err(failed)
+    for entry in entries {
+        crate::adapter::facts::publish(connection, entry, posted_at)
+            .await
+            .map_err(failed)?;
+    }
+    Ok(())
 }
 
 async fn post_new(

@@ -15,11 +15,11 @@ const MANY: i64 = 1_000 * PRICE;
 const EVIDENCE: &str = "/ledger/payout-batches/evidence";
 const CHANGE_OF_THE_USAGE: &str = "UPDATE payout_usage";
 
-struct Granted {
-    batches: Batches,
-    merchant: String,
-    paid: Vec<Paid>,
-    batch: Value,
+pub(super) struct Granted {
+    pub(super) batches: Batches,
+    pub(super) merchant: String,
+    pub(super) paid: Vec<Paid>,
+    pub(super) batch: Value,
 }
 
 impl Batches {
@@ -97,7 +97,7 @@ impl Batches {
         self.usage().await.2
     }
 
-    async fn granted_batch(&self, merchant: &str, prices: &[i64]) -> (Vec<Paid>, Value) {
+    pub(super) async fn granted_batch(&self, merchant: &str, prices: &[i64]) -> (Vec<Paid>, Value) {
         let mut paid = Vec::new();
         for price in prices {
             paid.push(self.recorded(merchant, *price).await);
@@ -109,7 +109,7 @@ impl Batches {
 }
 
 impl Granted {
-    async fn start() -> Self {
+    pub(super) async fn start() -> Self {
         let batches = Batches::with_limits(MANY, MANY, MANY).await;
         let merchant = new_member();
         let (paid, batch) = batches
@@ -125,10 +125,12 @@ impl Granted {
     }
 
     async fn tell(&self, kind: &str, number: i64) -> StatusCode {
-        self.batches.tell(&self.batch, kind, number).await
+        let status = self.batches.tell(&self.batch, kind, number).await;
+        self.batches.post_the_payments().await;
+        status
     }
 
-    async fn is_held(&self, reason: &str, told: Value) {
+    pub(super) async fn is_held(&self, reason: &str, told: Value) {
         let read = self.batches.read(&self.batch).await;
         assert_eq!(read["held"]["reason"], reason, "{read}");
         assert_eq!(
@@ -162,7 +164,8 @@ async fn a_movement_confirms_every_payout_of_its_batch_once_and_frees_what_was_u
         let id = &paid.payment_id;
         let kept: (i64, i64, String, String, i64) = sqlx::query_as(
             "SELECT (SELECT count(*) FROM ledger_line WHERE entry_key = c.entry_keys[1]
-                       AND account_type = 'BANK' AND amount < 0),
+                       AND account_type = 'BANK_TRANSFER_CLEARING' AND amount < 0
+                       AND account_owner = 'payout-batch:' || $2),
                     (SELECT count(*) FROM ledger_line WHERE entry_key = c.entry_keys[1]
                        AND account_type = 'BANK_TRANSFER_CLEARING'
                        AND account_owner = 'payout:' || c.business_id AND amount > 0),
@@ -175,6 +178,7 @@ async fn a_movement_confirms_every_payout_of_its_batch_once_and_frees_what_was_u
                AND entry_keys = ARRAY['confirmed:payout:' || $1]::text[]",
         )
         .bind(id)
+        .bind(granted.batch["batchId"].as_str().unwrap())
         .fetch_one(batches.money.database.pool())
         .await
         .unwrap();
@@ -215,6 +219,7 @@ async fn a_movement_that_is_ended_before_its_commit_confirms_nothing_and_its_rep
     assert_eq!(batches.read(&granted.batch).await["state"], "OPEN");
     assert_eq!(batches.unresolved().await, 6 * PRICE);
     assert_eq!(batches.told(&body).await, StatusCode::OK);
+    batches.post_the_payments().await;
     assert_eq!(batches.confirmed().await, 3);
     assert_eq!(batches.unresolved().await, 0);
 }
@@ -245,6 +250,7 @@ async fn two_instances_told_the_same_at_once_write_it_once_and_answer_the_same()
             i64::try_from(nth).unwrap() + 1
         );
     }
+    batches.post_the_payments().await;
     assert_eq!(batches.confirmed().await, 3);
     assert_eq!(batches.returned().await, 3);
     assert_eq!(batches.unresolved().await, 6 * PRICE);
@@ -281,6 +287,7 @@ async fn a_refused_or_cancelled_batch_is_paid_by_the_batch_of_the_next_day_and_n
         assert_eq!(names(batches.items(&next).await), sorted(&both));
         batches.granted(&next).await;
         assert_eq!(batches.tell(&next, "MOVEMENT", 72).await, StatusCode::OK);
+        batches.post_the_payments().await;
         assert_eq!(batches.confirmed().await, 4);
         assert_eq!(batches.usage().await, (1, 13 * PRICE, 0));
     }
@@ -293,6 +300,7 @@ async fn payouts_refused_for_the_account_wait_for_another_one() {
     let mut body = batches.evidence_body(&granted.batch, "REFUSAL", 71).await;
     body["ofTheAccount"] = json!(true);
     assert_eq!(batches.told(&body).await, StatusCode::OK);
+    batches.post_the_payments().await;
     batches.a_day_passes().await;
 
     let waits = batches.make(&granted.merchant, ACCOUNT).await;
@@ -318,7 +326,7 @@ async fn a_returned_batch_stays_moved_and_its_payouts_join_no_other_batch() {
         batches
             .total(
                 "SELECT sum(amount)::bigint FROM ledger_line WHERE account_type = 'BANK'
-                   AND (entry_key LIKE 'confirmed:payout:%' OR entry_key LIKE 'returned:payout:%')"
+                   AND (entry_key LIKE 'confirmed:payout%' OR entry_key LIKE 'returned:payout%')"
             )
             .await,
         0
@@ -398,7 +406,7 @@ async fn a_held_merchant_gets_no_batch_and_no_grant_and_keeps_its_reason_and_tim
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn an_open_batch_that_is_held_is_only_asked_about_and_takes_no_outcome() {
+async fn an_open_batch_that_is_held_is_only_asked_about_and_takes_no_outcome_that_frees_it() {
     let granted = Granted::start().await;
     let batches = &granted.batches;
     for _ in 0..2 {
@@ -412,7 +420,7 @@ async fn an_open_batch_that_is_held_is_only_asked_about_and_takes_no_outcome() {
 
     assert_eq!(status, StatusCode::OK);
     assert_eq!(answer["decision"], "INQUIRE_ONLY");
-    for kind in ["MOVEMENT", "REFUSAL", "CANCELLATION", "RETURN"] {
+    for kind in ["REFUSAL", "CANCELLATION", "RETURN"] {
         assert_eq!(granted.tell(kind, 71).await, StatusCode::CONFLICT);
     }
     assert_eq!(batches.confirmed().await, 0);
@@ -429,6 +437,7 @@ async fn a_number_of_the_bank_proves_one_batch_only() {
     let batches = &granted.batches;
     let (_, other) = batches.granted_batch(&new_member(), &[PRICE]).await;
     assert_eq!(batches.tell(&other, "MOVEMENT", 71).await, StatusCode::OK);
+    batches.post_the_payments().await;
 
     assert_eq!(granted.tell("MOVEMENT", 71).await, StatusCode::CONFLICT);
 
@@ -437,61 +446,6 @@ async fn a_number_of_the_bank_proves_one_batch_only() {
         .await;
     assert_eq!(batches.read(&other).await["held"], json!(null));
     assert_eq!(batches.confirmed().await, 1);
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_batch_whose_payouts_the_ledger_no_longer_holds_as_recorded_is_held() {
-    let granted = Granted::start().await;
-    let batches = &granted.batches;
-    let entry = format!("confirmed:payout:{}", granted.paid[0].payment_id);
-    batches
-        .money
-        .execute(&format!(
-            "INSERT INTO ledger_entry (entry_key, recorded_at) VALUES ('{entry}', now())"
-        ))
-        .await;
-
-    assert_eq!(granted.tell("MOVEMENT", 71).await, StatusCode::CONFLICT);
-
-    granted
-        .is_held("PAYOUTS_DO_NOT_MATCH", json!(["MOVEMENT", "71"]))
-        .await;
-    assert_eq!(batches.confirmed().await, 1);
-    assert_eq!(batches.read(&granted.batch).await["state"], "OPEN");
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_batch_that_lost_a_payment_or_holds_one_already_returned_is_held() {
-    let short = Granted::start().await;
-    let lost = &short.paid[0].payment_id;
-    short
-        .batches
-        .money
-        .execute(&format!(
-            "DELETE FROM payout_batch_item WHERE payment_id = {lost}"
-        ))
-        .await;
-    assert_eq!(short.tell("MOVEMENT", 71).await, StatusCode::CONFLICT);
-    short
-        .is_held("PAYOUTS_DO_NOT_MATCH", json!(["MOVEMENT", "71"]))
-        .await;
-    assert_eq!(short.batches.confirmed().await, 0);
-
-    let moved = Granted::start().await;
-    assert_eq!(moved.tell("MOVEMENT", 71).await, StatusCode::OK);
-    let entry = format!("returned:payout:{}", moved.paid[0].payment_id);
-    moved
-        .batches
-        .money
-        .execute(&format!(
-            "INSERT INTO ledger_entry (entry_key, recorded_at) VALUES ('{entry}', now())"
-        ))
-        .await;
-    assert_eq!(moved.tell("RETURN", 71).await, StatusCode::CONFLICT);
-    moved
-        .is_held("PAYOUTS_DO_NOT_MATCH", json!(["RETURN", "1071"]))
-        .await;
-    assert_eq!(moved.batches.returned().await, 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -672,7 +626,7 @@ async fn evidence_is_taken_under_a_stop_and_after_the_round_moved() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_batch_asked_for_while_a_refusal_closes_the_last_one_takes_what_it_released() {
+async fn a_batch_asked_for_while_a_refusal_closes_the_last_one_waits_for_what_it_releases() {
     let granted = Granted::start().await;
     let batches = &granted.batches;
     batches.a_day_passes().await;
@@ -693,10 +647,12 @@ async fn a_batch_asked_for_while_a_refusal_closes_the_last_one_takes_what_it_rel
     holder.commit().await.unwrap();
 
     assert_eq!(closing.await.unwrap(), StatusCode::OK);
-    let made: Value = serde_json::from_str(&making.await.unwrap()).unwrap();
-    assert_eq!(made["decision"], "MADE", "{made}");
+    let waits: Value = serde_json::from_str(&making.await.unwrap()).unwrap();
+    assert_eq!(waits["reason"], "LAST_BATCH_UNFINISHED", "{waits}");
+    batches.post_the_payments().await;
+    let made = batches.made(&granted.merchant).await;
     assert_eq!(
-        names(batches.items(&made["batch"]).await),
+        names(batches.items(&made).await),
         sorted(&granted.paid.iter().collect::<Vec<_>>())
     );
 }
@@ -753,6 +709,7 @@ async fn a_movement_that_waits_for_the_usage_keeps_no_refund_no_payout_and_no_ot
     holder.commit().await.unwrap();
     telling.await.unwrap();
     assert_eq!(batches.told(&body).await, StatusCode::OK);
+    batches.post_the_payments().await;
     assert_eq!(batches.confirmed().await, 3);
 }
 
@@ -812,7 +769,13 @@ async fn evidence_of_many_merchants_beside_refunds_grants_and_rounds_never_deadl
             round.commit().await.unwrap();
         }
     };
+    let posting = async {
+        for _ in 0..20 {
+            batches.post_the_payments().await;
+        }
+    };
     tokio::join!(
+        posting,
         telling(0),
         telling(1),
         telling(2),
@@ -827,6 +790,7 @@ async fn evidence_of_many_merchants_beside_refunds_grants_and_rounds_never_deadl
     .await
     .unwrap();
     assert_eq!(deadlocks, 0);
+    batches.post_the_payments().await;
     assert_eq!(batches.confirmed().await, 6);
     assert_eq!(batches.unresolved().await, 12 * PRICE);
 }

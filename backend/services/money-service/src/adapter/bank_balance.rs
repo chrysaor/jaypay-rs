@@ -822,7 +822,7 @@ WITH bank AS ( \
   SELECT line.entry_key, line.amount, entry.recorded_at < $2 AS settled, \
     CASE WHEN line.entry_key LIKE 'opening:%' THEN 'OPENING' \
       WHEN line.entry_key LIKE 'remittance-%' OR line.entry_key LIKE 'confirmed:remittance-%' THEN 'REMITTANCE' \
-      WHEN line.entry_key LIKE 'confirmed:payout:%' THEN 'PAYOUT' \
+      WHEN line.entry_key LIKE 'confirmed:payout:%' OR line.entry_key LIKE 'confirmed:payout-batch:%' THEN 'PAYOUT' \
       ELSE 'OTHER' END AS kind, \
     EXISTS (SELECT 1 FROM ledger_line suspense WHERE suspense.entry_key = line.entry_key \
       AND suspense.account_type = 'RECHARGE_SUSPENSE') AND line.entry_key NOT LIKE 'adjustment:%' AS held \

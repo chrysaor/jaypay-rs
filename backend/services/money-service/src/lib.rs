@@ -85,6 +85,7 @@ use crate::{
         metrics::ReconciliationMetrics,
         metrics::{BankBalanceGauges, GaveUpGauges, LedgerGauges},
         notices::{NOTICES, NOTICES_OF_A_READ, RechargeNotices, WORKERS_OF_THE_NOTICES},
+        payout_batch::posting::{self, BatchPosting, Pace},
         persistence::PgMoney,
         reconciliation::{PgReconciliations, RECONCILIATION_POOL, reconciliation_pool},
         revision::RevisionTiming,
@@ -117,6 +118,7 @@ pub const ASKED_RECONCILIATIONS: AskedReads = AskedReads {
     headroom: Duration::from_secs(1),
 };
 pub const COMPARE_BANK_BALANCE_EVERY: Duration = Duration::from_secs(60);
+pub const LOOK_FOR_PAYMENTS_TO_POST_EVERY: Duration = Duration::from_secs(5);
 pub const WATCH_EVERY: Duration = Duration::from_secs(30);
 pub const LOOK_AT_BANK_STATEMENTS_EVERY: Duration = Duration::from_secs(60);
 pub const CASH_STATEMENT_WATCHED_DAYS: &str = "CASH_STATEMENT_WATCHED_DAYS";
@@ -209,6 +211,21 @@ pub async fn migrate(metrics: Metrics) -> Result<(), Box<dyn Error>> {
     let database = Database::one_from_env(&metrics).await?;
     adapter::schema::migrate(&database).await?;
     Ok(())
+}
+
+pub async fn jobs(metrics: Metrics) -> Result<Database, Box<dyn Error>> {
+    let database = Database::from_env(&metrics).await?;
+    adapter::schema::ready_to_serve(database.pool()).await?;
+    let posting = BatchPosting::new(database.clone(), instance(), Pace::default());
+    let pool = database.pool().clone();
+    Workers::new(&metrics).start(posting::JOB, RESTART_AFTER, move || {
+        jaypay_common::jobs::look_every(
+            pool.clone(),
+            posting.clone(),
+            LOOK_FOR_PAYMENTS_TO_POST_EVERY,
+        )
+    });
+    Ok(database)
 }
 
 pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
@@ -567,6 +584,7 @@ pub fn router(
     let alone = PgAloneBook::new(money.store().pool().clone(), settings.business_zone.clone());
     let defects = money.store().pool().clone();
     let tiers = settings.tiers;
+    let database = money.store().database().clone();
     web::routes(money.clone())
         .merge(web::top_up_routes(money.clone()))
         .merge(web::hold_routes(Arc::new(web::Holds {
@@ -579,6 +597,11 @@ pub fn router(
         .merge(jaypay_common::approval_book::routes(
             "/money",
             approvals.clone(),
+        ))
+        .merge(jaypay_common::jobs::routes(
+            "/money",
+            money.store().pool().clone(),
+            BatchPosting::new(database, instance(), Pace::default()),
         ))
         .merge(web::staff_routes(Arc::new(StaffActions {
             money,

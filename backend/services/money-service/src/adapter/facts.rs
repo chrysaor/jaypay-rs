@@ -7,9 +7,8 @@ use jaypay_common::{
 };
 use outlast::outbox::{BoxError, Message, Transport};
 use serde::{Deserialize, Serialize};
-use sqlx::{PgConnection, types::Json};
+use sqlx::PgConnection;
 use time::OffsetDateTime;
-use uuid::Uuid;
 
 use crate::domain::{CURRENCY, Entry};
 
@@ -84,41 +83,6 @@ pub async fn publish(
         .bind(posted_at)
         .execute(&mut *connection)
         .await?;
-    Ok(())
-}
-
-pub async fn publish_all(
-    connection: &mut PgConnection,
-    entries: &[&Entry],
-    posted_at: OffsetDateTime,
-) -> Result<(), sqlx::Error> {
-    let events: Vec<Uuid> = entries.iter().map(|_| Uuid::new_v4()).collect();
-    let keys: Vec<&str> = entries.iter().map(|entry| entry.key()).collect();
-    let facts: Vec<Json<EntryPosted>> = entries
-        .iter()
-        .map(|entry| Json(EntryPosted::of(entry, posted_at)))
-        .collect();
-    sqlx::query(
-        "INSERT INTO outlast_outbox (message_id, key, kind, payload) \
-         SELECT event_id, $1 || ':' || entry_key, $1, fact \
-         FROM unnest($2::uuid[], $3::text[], $4::jsonb[]) WITH ORDINALITY AS told (event_id, entry_key, fact, nth) \
-         ORDER BY nth",
-    )
-    .bind(ENTRY_POSTED_KIND)
-    .bind(&events)
-    .bind(&keys)
-    .bind(&facts)
-    .execute(&mut *connection)
-    .await?;
-    sqlx::query(
-        "INSERT INTO ledger_fact (event_id, entry_key, published_at) \
-         SELECT event_id, entry_key, $3 FROM unnest($1::uuid[], $2::text[]) AS told (event_id, entry_key)",
-    )
-    .bind(&events)
-    .bind(&keys)
-    .bind(posted_at)
-    .execute(connection)
-    .await?;
     Ok(())
 }
 

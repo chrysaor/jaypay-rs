@@ -14,6 +14,27 @@ use super::{
 };
 use crate::domain::PayoutEvidence;
 
+const LOOK_AGAIN: Duration = Duration::from_secs(30);
+const TELL_WHAT_WAS_REFUSED_AGAIN: Duration = Duration::from_secs(60 * 60);
+
+async fn look_again(
+    db: &mut PgConnection,
+    batch_id: PayoutPublicId,
+    kind: PayoutEvidence,
+    after: Duration,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE payout_batch_delivery SET due_at = statement_timestamp() + make_interval(secs => $3)
+         WHERE batch_id = $1 AND kind = $2 AND (kind <> 'HOLD' OR acknowledged_at IS NOT NULL)",
+    )
+    .bind(batch_id)
+    .bind(kind.name())
+    .bind(after.as_secs_f64())
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
 #[derive(Clone)]
 pub struct Delivery {
     database: Database,
@@ -63,7 +84,7 @@ macro_rules! due {
              FROM payout_batch_delivery d JOIN payout_batch_attempt a USING (batch_id) \
              WHERE d.due_at <= statement_timestamp() AND ",
             $of,
-            " AND (d.kind = 'HOLD' OR NOT EXISTS (SELECT FROM payout_batch_delivery h \
+            " AND (d.kind IN ('HOLD', 'MOVEMENT', 'RETURN') OR NOT EXISTS (SELECT FROM payout_batch_delivery h \
                    WHERE h.batch_id = d.batch_id AND h.kind = 'HOLD')) \
              ORDER BY d.due_at, d.batch_id LIMIT 1 FOR UPDATE OF a, d SKIP LOCKED"
         )
@@ -119,7 +140,8 @@ impl Delivery {
              JOIN payout_batch_attempt a USING (batch_id)
              WHERE d.acknowledged_at IS NOT NULL
                AND NOT EXISTS (SELECT FROM payout_batch_delivery k WHERE k.batch_id = a.batch_id
-                               AND (k.kind = 'HOLD'
+                               AND ((k.kind = 'HOLD' AND (k.acknowledged_at IS NULL
+                                                          OR k.due_at > statement_timestamp()))
                                     OR (k.kind = 'RETURN' AND k.transaction_number = r.return_number)))
              ORDER BY r.return_number LIMIT 1 FOR UPDATE OF a SKIP LOCKED",
         )
@@ -132,7 +154,10 @@ impl Delivery {
             Some(number) => {
                 queue(&mut tx, batch_id, PayoutEvidence::Return, number, None).await?;
             }
-            None => self.hold(&mut tx, &attempt_key).await?,
+            None => {
+                self.hold(&mut tx, &attempt_key).await?;
+                look_again(&mut tx, batch_id, PayoutEvidence::Hold, LOOK_AGAIN).await?;
+            }
         }
         tx.commit().await?;
         Ok(true)
@@ -154,6 +179,7 @@ impl Delivery {
         };
         if !self.still_proven(&mut tx, &due, kind).await? {
             self.hold(&mut tx, &attempt.attempt_key).await?;
+            look_again(&mut tx, due.batch_id, kind, LOOK_AGAIN).await?;
             tx.commit().await?;
             return Ok(true);
         }
@@ -207,6 +233,9 @@ impl Delivery {
         if current && !(taken && self.still_proven(&mut tx, due, kind).await?) {
             self.hold(&mut tx, &attempt.attempt_key).await?;
         }
+        if current && !taken {
+            look_again(&mut tx, due.batch_id, kind, TELL_WHAT_WAS_REFUSED_AGAIN).await?;
+        }
         tx.commit().await
     }
 
@@ -224,14 +253,7 @@ impl Delivery {
             return Ok(false);
         };
         if self.still_proven(&mut tx, &closed, kind).await? {
-            sqlx::query(
-                "UPDATE payout_batch_delivery SET due_at = statement_timestamp() + interval '30 seconds'
-                 WHERE batch_id = $1 AND kind = $2",
-            )
-            .bind(closed.batch_id)
-            .bind(&closed.kind)
-            .execute(&mut *tx)
-            .await?;
+            look_again(&mut tx, closed.batch_id, kind, LOOK_AGAIN).await?;
         } else if let Some(attempt) = Attempt::lock(&mut tx, closed.batch_id).await? {
             self.hold(&mut tx, &attempt.attempt_key).await?;
         }
