@@ -1807,7 +1807,140 @@ impl Term {
 
 pub const ENROLLED: &str = "ENROLLED";
 pub const ENROLLED_REASON: &str =
-    "Enrolled by its first payment or checkout session at the default fee rate of payment-service";
+    "Admitted as a merchant at the default fee rate of payment-service";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BusinessNumber(String);
+
+impl BusinessNumber {
+    const DIGITS: usize = 10;
+    const GROUPS: (usize, usize, usize) = (3, 2, 5);
+    const WEIGHTS: [u32; 9] = [1, 3, 7, 1, 3, 7, 1, 3, 5];
+
+    pub fn parse(value: &str) -> Option<Self> {
+        let digits = match value.split('-').collect::<Vec<_>>().as_slice() {
+            [whole] => (*whole).to_owned(),
+            [office, kind, serial] if (office.len(), kind.len(), serial.len()) == Self::GROUPS => {
+                [*office, *kind, *serial].concat()
+            }
+            _ => return None,
+        };
+        let numbers = digits
+            .chars()
+            .map(|digit| digit.is_ascii_digit().then(|| digit.to_digit(10)).flatten())
+            .collect::<Option<Vec<_>>>()?;
+        let [first_nine @ .., check] = numbers.as_slice() else {
+            return None;
+        };
+        (numbers.len() == Self::DIGITS && Self::check_digit(first_nine) == *check)
+            .then_some(Self(digits))
+    }
+
+    fn check_digit(first_nine: &[u32]) -> u32 {
+        let weighted: u32 = first_nine
+            .iter()
+            .zip(Self::WEIGHTS)
+            .map(|(digit, weight)| digit * weight)
+            .sum();
+        let carried = first_nine.last().map_or(0, |ninth| ninth * 5 / 10);
+        (10 - (weighted + carried) % 10) % 10
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct RepresentativeName(String);
+
+impl RepresentativeName {
+    pub const LONGEST: usize = 100;
+
+    pub fn parse(value: &str) -> Option<Self> {
+        let name = value.trim();
+        (!name.is_empty()
+            && name.chars().count() <= Self::LONGEST
+            && !name.chars().any(char::is_control))
+        .then(|| Self(name.to_owned()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for RepresentativeName {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("RepresentativeName(not shown)")
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AdmittedBy {
+    Member,
+    Staff(String),
+}
+
+impl AdmittedBy {
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Member => "MEMBER",
+            Self::Staff(staff) => staff,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AdmissionRequest {
+    pub merchant: MembershipId,
+    pub business_number: BusinessNumber,
+    pub representative_name: RepresentativeName,
+    pub by: AdmittedBy,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Admission {
+    pub business_number: BusinessNumber,
+    pub representative_name: RepresentativeName,
+    pub account_registration: i64,
+    pub terms_accepted_at: OffsetDateTime,
+    pub admitted_by: String,
+    pub admitted_at: OffsetDateTime,
+}
+
+impl Admission {
+    pub fn is_the_one_asked(&self, request: &AdmissionRequest) -> bool {
+        self.business_number == request.business_number
+            && self.representative_name == request.representative_name
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AccountRefusal {
+    UnknownToTheBank,
+    Suspended,
+    HolderMismatch,
+    CompanyAccount,
+}
+
+impl AccountRefusal {
+    pub fn parse(code: &str) -> Option<Self> {
+        match code {
+            "NO_SUCH_ACCOUNT" => Some(Self::UnknownToTheBank),
+            "ACCOUNT_SUSPENDED" => Some(Self::Suspended),
+            "HOLDER_MISMATCH" => Some(Self::HolderMismatch),
+            "COMPANY_ACCOUNT" => Some(Self::CompanyAccount),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AccountCheck {
+    Confirmed,
+    Refused(AccountRefusal),
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TermChange {
@@ -1831,6 +1964,7 @@ pub struct RecordedChange {
 pub struct MerchantStanding {
     pub merchant: Merchant,
     pub suspension: Option<RecordedChange>,
+    pub admission: Admission,
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -2594,6 +2728,50 @@ pub struct ScheduleChange {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_business_number_is_ten_digits_whose_last_is_the_check_digit_of_the_nine_before() {
+        for (first_nine, check) in [("000000001", 5), ("000009001", 2), ("123456789", 1)] {
+            for last in 0..10 {
+                let number = format!("{first_nine}{last}");
+                assert_eq!(
+                    super::BusinessNumber::parse(&number).is_some(),
+                    last == check,
+                    "{number}"
+                );
+            }
+        }
+        let grouped = super::BusinessNumber::parse("000-00-90012").unwrap();
+        assert_eq!(grouped.as_str(), "0000090012");
+        for refused in [
+            "",
+            "000009001",
+            "00000900122",
+            "0000-0-90012",
+            "000-00-9001-2",
+            "000 00 90012",
+            " 0000090012",
+            "000009001\u{ff12}",
+            "\u{0660}000090012",
+        ] {
+            assert_eq!(super::BusinessNumber::parse(refused), None, "{refused:?}");
+        }
+    }
+
+    #[test]
+    fn a_representative_name_is_trimmed_and_never_shown_by_debug() {
+        let name = super::RepresentativeName::parse("  Kim Representative ").unwrap();
+        assert_eq!(name.as_str(), "Kim Representative");
+        assert!(!format!("{name:?}").contains("Kim"));
+        assert!(super::RepresentativeName::parse(&"k".repeat(100)).is_some());
+        for refused in ["", "   ", &"k".repeat(101), "Kim\nRepresentative"] {
+            assert_eq!(
+                super::RepresentativeName::parse(refused),
+                None,
+                "{refused:?}"
+            );
+        }
+    }
+
     use super::*;
 
     fn charge(basis_points: i64, amount: i64) -> Charge {

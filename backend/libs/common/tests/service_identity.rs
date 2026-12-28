@@ -451,8 +451,8 @@ async fn a_service_may_call_only_the_routes_listed_for_it() {
 
     let refused = send(
         &callee,
-        Method::POST,
-        "/banking/info",
+        Method::GET,
+        "/banking/statement-reconciliation/balance",
         &[(TOKEN_HEADER, &token)],
     )
     .await;

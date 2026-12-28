@@ -10,8 +10,8 @@ const OTHER: (&str, &str) = ("otherbank", "200-2");
 const BALANCED_NO_LONGER: &str =
     r#"{"difference":5,"unbalancedEntries":0,"mismatchedWalletCount":0}"#;
 
-fn merchant_with(service: &Payment, account: (&str, &str)) -> String {
-    service.jaypay.merchant_with_account(account.0, account.1)
+async fn merchant_with(service: &Payment, account: (&str, &str)) -> String {
+    service.merchant_with_account(account.0, account.1).await
 }
 
 fn silence(service: &Payment, account: (&str, &str)) {
@@ -133,7 +133,7 @@ struct Waiting {
 impl Waiting {
     async fn for_the_answer_of_the_bank() -> Self {
         let service = Payment::start().await;
-        let merchant = merchant_with(&service, ACCOUNT);
+        let merchant = merchant_with(&service, ACCOUNT).await;
         let payment = service.paid(&merchant, 9700).await;
         silence(&service, ACCOUNT);
         service.settle().await;
@@ -149,27 +149,27 @@ impl Waiting {
 #[tokio::test]
 async fn every_paid_payment_no_run_paid_out_is_listed_with_its_reason() {
     let service = Payment::start().await;
-    let without_account = service.jaypay.merchant();
+    let without_account = service.merchant_whose_account_banking_lost().await;
     let no_account = service.paid(&without_account, 1000).await;
-    let refusing_ledger = merchant_with(&service, ("jaybank", "300-3"));
+    let refusing_ledger = merchant_with(&service, ("jaybank", "300-3")).await;
     service
         .jaypay
         .with(|ledger| ledger.ledger_refusing.insert(refusing_ledger.clone()));
     let ledger_refused = service.paid(&refusing_ledger, 2000).await;
-    let silent_bank = merchant_with(&service, ACCOUNT);
+    let silent_bank = merchant_with(&service, ACCOUNT).await;
     silence(&service, ACCOUNT);
     let unconfirmed = service.paid(&silent_bank, 3000).await;
-    let refusing_bank = merchant_with(&service, OTHER);
+    let refusing_bank = merchant_with(&service, OTHER).await;
     refuse(&service, OTHER);
     let refused = service.paid(&refusing_bank, 4000).await;
-    let unconfirming_ledger = merchant_with(&service, ("jaybank", "400-4"));
+    let unconfirming_ledger = merchant_with(&service, ("jaybank", "400-4")).await;
     let not_settled = service.paid(&unconfirming_ledger, 5000).await;
     service
         .jaypay
         .with(|ledger| ledger.confirmations_lost.insert(not_settled.to_string()));
-    let paying = merchant_with(&service, ("jaybank", "500-5"));
+    let paying = merchant_with(&service, ("jaybank", "500-5")).await;
     let settled = service.paid(&paying, 6000).await;
-    let switched_off = merchant_with(&service, ("jaybank", "600-6"));
+    let switched_off = merchant_with(&service, ("jaybank", "600-6")).await;
     let behind_the_switch = service.paid(&switched_off, 7000).await;
     switch(&service, &switched_off, "SUSPENDED").await;
 
@@ -202,7 +202,7 @@ async fn a_payment_whose_payout_the_ledger_refuses_for_its_debit_is_listed_with_
         ("900-9", "PAYMENT_DEBIT_OF_ANOTHER_AMOUNT"),
         ("110-1", "PAYMENT_DEBIT_OF_ANOTHER_FEE"),
     ] {
-        let merchant = merchant_with(&service, ("jaybank", account));
+        let merchant = merchant_with(&service, ("jaybank", account)).await;
         service.jaypay.with(|ledger| {
             ledger
                 .ledger_refusing_with
@@ -247,7 +247,7 @@ async fn a_payment_whose_payout_the_ledger_refuses_for_its_debit_is_listed_with_
 #[tokio::test]
 async fn an_unpaid_payment_says_its_merchant_its_amount_how_long_it_waits_and_its_last_payout() {
     let service = Payment::start().await;
-    let merchant = service.jaypay.merchant();
+    let merchant = service.merchant_whose_account_banking_lost().await;
     let waiting = service.paid(&merchant, 1000).await;
     sqlx::query("UPDATE payment SET approved_at = now() - interval '2 hours'")
         .execute(service.database.pool())
@@ -277,7 +277,7 @@ async fn an_unpaid_payment_says_its_merchant_its_amount_how_long_it_waits_and_it
 #[tokio::test]
 async fn a_payment_leaves_the_list_once_what_held_it_is_gone() {
     let service = Payment::start().await;
-    let merchant = service.jaypay.merchant();
+    let merchant = service.merchant_whose_account_banking_lost().await;
     let payment = service.paid(&merchant, 1000).await;
     service.settle().await;
     assert_eq!(
@@ -305,7 +305,7 @@ async fn a_payment_leaves_the_list_once_what_held_it_is_gone() {
 async fn a_payout_the_ledger_refuses_for_held_money_is_tried_again_and_paid_once_the_hold_is_gone()
 {
     let service = Payment::start().await;
-    let merchant = service.jaypay.merchant();
+    let merchant = service.merchant().await;
     service.jaypay.with(|ledger| {
         ledger.accounts.insert(
             merchant.clone(),
@@ -332,7 +332,7 @@ async fn a_payout_the_ledger_refuses_for_held_money_is_tried_again_and_paid_once
 async fn a_payout_the_ledger_refuses_while_payouts_are_blocked_is_tried_again_and_paid_once_the_block_is_gone()
  {
     let service = Payment::start().await;
-    let merchant = service.jaypay.merchant();
+    let merchant = service.merchant().await;
     service.jaypay.with(|ledger| {
         ledger.accounts.insert(
             merchant.clone(),
@@ -367,7 +367,7 @@ async fn the_gauges_count_the_unpaid_payments_of_each_reason_and_the_age_of_the_
         ),
         None
     );
-    let merchant = service.jaypay.merchant();
+    let merchant = service.merchant_whose_account_banking_lost().await;
     service.paid(&merchant, 1000).await;
     service.paid(&merchant, 2000).await;
     sqlx::query(
@@ -451,12 +451,12 @@ async fn the_gauges_count_the_unpaid_payments_of_each_reason_and_the_age_of_the_
 async fn a_payment_whose_merchant_account_is_not_valid_records_and_sends_nothing_and_waits_as_one_without_an_account()
  {
     let service = Payment::start().await;
-    let merchant = merchant_with(&service, ACCOUNT);
+    let merchant = merchant_with(&service, ACCOUNT).await;
     service
         .jaypay
         .with(|ledger| ledger.invalid_accounts.insert(merchant.clone()));
     let payment = service.paid(&merchant, 1000).await;
-    let without_account = service.jaypay.merchant();
+    let without_account = service.merchant_whose_account_banking_lost().await;
     let no_account = service.paid(&without_account, 2000).await;
 
     payment_service::settle_once(&service.payments, &service.gauges).await;
@@ -514,7 +514,7 @@ async fn a_payment_whose_merchant_account_is_not_valid_records_and_sends_nothing
 async fn the_hold_0_22_0_names_for_an_account_that_is_not_valid_is_moved_and_still_read_when_it_writes_it_again()
  {
     let service = Payment::start().await;
-    let merchant = merchant_with(&service, ACCOUNT);
+    let merchant = merchant_with(&service, ACCOUNT).await;
     let payment = service.paid(&merchant, 1000).await;
     let pool = service.database.pool();
     let written_by_0_22_0 =
@@ -552,14 +552,14 @@ async fn the_hold_0_22_0_names_for_an_account_that_is_not_valid_is_moved_and_sti
 #[tokio::test]
 async fn the_payouts_of_a_status_are_listed_newest_first_with_the_payment_they_cover() {
     let service = Payment::start().await;
-    let silent = merchant_with(&service, ACCOUNT);
+    let silent = merchant_with(&service, ACCOUNT).await;
     silence(&service, ACCOUNT);
     let first = service.paid(&silent, 3000).await;
     let second = service.paid(&silent, 3100).await;
-    let refusing = merchant_with(&service, OTHER);
+    let refusing = merchant_with(&service, OTHER).await;
     refuse(&service, OTHER);
     let refused = service.paid(&refusing, 4000).await;
-    let paying = merchant_with(&service, ("jaybank", "500-5"));
+    let paying = merchant_with(&service, ("jaybank", "500-5")).await;
     let settled = service.paid(&paying, 6000).await;
     service.settle().await;
 
@@ -599,7 +599,7 @@ async fn the_payouts_of_a_status_are_listed_newest_first_with_the_payment_they_c
 #[tokio::test]
 async fn a_refused_payout_that_a_later_attempt_replaced_says_that_it_is_not_the_last() {
     let service = Payment::start().await;
-    let merchant = merchant_with(&service, OTHER);
+    let merchant = merchant_with(&service, OTHER).await;
     refuse(&service, OTHER);
     let payment = service.paid(&merchant, 4000).await;
     service.settle().await;
@@ -764,10 +764,10 @@ async fn nobody_asks_again_without_a_reason_a_known_code_and_a_name() {
 #[tokio::test]
 async fn only_the_unconfirmed_last_payout_of_a_paid_payment_is_asked_again() {
     let service = Payment::start().await;
-    let refusing = merchant_with(&service, OTHER);
+    let refusing = merchant_with(&service, OTHER).await;
     refuse(&service, OTHER);
     let refused = service.paid(&refusing, 4000).await;
-    let paying = merchant_with(&service, ACCOUNT);
+    let paying = merchant_with(&service, ACCOUNT).await;
     let settled = service.paid(&paying, 6000).await;
     service.settle().await;
     let asked_before = service.jaypay.asked_ids().len();

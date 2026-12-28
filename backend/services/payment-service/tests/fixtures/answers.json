@@ -170,6 +170,8 @@
   {
     "ask": "GET /merchants/9003",
     "body": {
+      "admittedAt": "{time}",
+      "businessNumber": "0000090031",
       "feeRateBasisPoints": 250,
       "merchantId": "9003",
       "merchantStatus": "ACTIVE",
@@ -182,6 +184,8 @@
   {
     "ask": "GET /merchants/9004",
     "body": {
+      "admittedAt": "{time}",
+      "businessNumber": "0000090045",
       "feeRateBasisPoints": 120,
       "merchantId": "9004",
       "merchantStatus": "SUSPENDED",

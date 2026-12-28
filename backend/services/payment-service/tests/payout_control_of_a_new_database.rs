@@ -112,8 +112,8 @@ impl New {
     async fn something_to_pay(&self) -> i64 {
         let merchant = self
             .service
-            .jaypay
-            .merchant_with_account(ACCOUNT.0, ACCOUNT.1);
+            .merchant_with_account(ACCOUNT.0, ACCOUNT.1)
+            .await;
         self.service.paid(&merchant, PAYOUT).await
     }
 

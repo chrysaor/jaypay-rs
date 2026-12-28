@@ -10,8 +10,8 @@ const STAFF: &str = "operator-kim";
 const ACCOUNT: (&str, &str) = ("jaybank", "100-1");
 const OTHER: (&str, &str) = ("otherbank", "200-2");
 
-fn merchant_with(service: &Payment, account: (&str, &str)) -> String {
-    service.jaypay.merchant_with_account(account.0, account.1)
+async fn merchant_with(service: &Payment, account: (&str, &str)) -> String {
+    service.merchant_with_account(account.0, account.1).await
 }
 
 fn on(
@@ -119,7 +119,9 @@ async fn shift(service: &Payment, column: &str, payment: i64) {
 #[tokio::test]
 async fn a_payout_whose_answer_was_lost_is_inquired_about_and_never_sent_again() {
     let service = Payment::start().await;
-    let one = service.paid(&merchant_with(&service, ACCOUNT), 9700).await;
+    let one = service
+        .paid(&merchant_with(&service, ACCOUNT).await, 9700)
+        .await;
     on(&service, ACCOUNT, |ledger, account| {
         ledger.silent_accounts.insert(account);
     });
@@ -138,7 +140,9 @@ async fn a_payout_whose_answer_was_lost_is_inquired_about_and_never_sent_again()
 #[tokio::test]
 async fn a_payout_the_bank_still_processes_is_inquired_about_by_each_run_until_it_lands() {
     let service = Payment::start().await;
-    let one = service.paid(&merchant_with(&service, ACCOUNT), 9700).await;
+    let one = service
+        .paid(&merchant_with(&service, ACCOUNT).await, 9700)
+        .await;
     on(&service, ACCOUNT, |ledger, account| {
         ledger.processing_accounts.insert(account);
     });
@@ -178,7 +182,9 @@ async fn a_payout_the_bank_still_processes_is_inquired_about_by_each_run_until_i
 #[tokio::test]
 async fn a_payout_the_bank_never_received_is_closed_and_a_new_attempt_lands_once() {
     let service = Payment::start().await;
-    let one = service.paid(&merchant_with(&service, ACCOUNT), 9700).await;
+    let one = service
+        .paid(&merchant_with(&service, ACCOUNT).await, 9700)
+        .await;
     on(&service, ACCOUNT, |ledger, account| {
         ledger.never_received_accounts.insert(account);
     });
@@ -205,7 +211,9 @@ async fn a_payout_the_bank_never_received_is_closed_and_a_new_attempt_lands_once
 #[tokio::test]
 async fn a_refused_payout_keeps_the_refusal_of_the_bank_and_is_listed_with_it() {
     let service = Payment::start().await;
-    let one = service.paid(&merchant_with(&service, ACCOUNT), 9700).await;
+    let one = service
+        .paid(&merchant_with(&service, ACCOUNT).await, 9700)
+        .await;
     on(&service, ACCOUNT, |ledger, account| {
         ledger.refused_accounts.insert(account.clone());
         ledger
@@ -244,7 +252,9 @@ async fn a_refused_payout_keeps_the_refusal_of_the_bank_and_is_listed_with_it() 
 #[tokio::test]
 async fn a_new_attempt_after_a_refusal_is_recorded_with_its_reason_and_lands_once() {
     let service = Arc::new(Payment::start().await);
-    let one = service.paid(&merchant_with(&service, ACCOUNT), 9700).await;
+    let one = service
+        .paid(&merchant_with(&service, ACCOUNT).await, 9700)
+        .await;
     on(&service, ACCOUNT, |ledger, account| {
         ledger.refused_accounts.insert(account.clone());
         ledger
@@ -312,7 +322,9 @@ async fn a_new_attempt_after_a_refusal_is_recorded_with_its_reason_and_lands_onc
 async fn a_refusal_whose_money_moved_is_settled_once_and_raises_its_flag_until_a_person_acknowledges_it()
  {
     let service = Payment::start().await;
-    let one = service.paid(&merchant_with(&service, ACCOUNT), 9700).await;
+    let one = service
+        .paid(&merchant_with(&service, ACCOUNT).await, 9700)
+        .await;
     on(&service, ACCOUNT, |ledger, account| {
         ledger.moved_despite_refusal.insert(account.clone());
         ledger
@@ -367,7 +379,9 @@ async fn a_refusal_whose_money_moved_is_settled_once_and_raises_its_flag_until_a
 #[tokio::test]
 async fn a_payout_the_ledger_answers_with_other_facts_than_were_asked_is_held_and_not_sent() {
     let service = Payment::start().await;
-    let one = service.paid(&merchant_with(&service, ACCOUNT), 9700).await;
+    let one = service
+        .paid(&merchant_with(&service, ACCOUNT).await, 9700)
+        .await;
     service
         .jaypay
         .with(|ledger| ledger.owed_recorded_over_the_asked = 1);
@@ -383,7 +397,9 @@ async fn a_payout_the_ledger_answers_with_other_facts_than_were_asked_is_held_an
 
 async fn held_for_payout_reply(change: fn(&mut Value)) -> (Payment, i64) {
     let service = Payment::start().await;
-    let one = service.paid(&merchant_with(&service, ACCOUNT), 9700).await;
+    let one = service
+        .paid(&merchant_with(&service, ACCOUNT).await, 9700)
+        .await;
     service
         .jaypay
         .with(|ledger| ledger.change_payout_reply = Some(change));
@@ -433,7 +449,9 @@ async fn a_different_payout_entry_is_refused_even_when_the_payment_id_matches() 
 #[tokio::test]
 async fn an_earlier_payout_with_no_proved_debit_can_still_be_settled_once() {
     let service = Payment::start().await;
-    let one = service.paid(&merchant_with(&service, ACCOUNT), 9700).await;
+    let one = service
+        .paid(&merchant_with(&service, ACCOUNT).await, 9700)
+        .await;
     service.jaypay.with(|ledger| {
         ledger.change_payout_reply = Some(|reply| {
             reply["recorded"] = json!("BEFORE");
@@ -472,9 +490,11 @@ async fn an_incomplete_payout_reply_holds_the_payment_until_the_ledger_confirms_
 #[tokio::test]
 async fn a_payment_the_ledger_refused_is_settled_again_by_a_person_once_the_cause_is_fixed() {
     let service = Payment::start().await;
-    let merchant = merchant_with(&service, ACCOUNT);
+    let merchant = merchant_with(&service, ACCOUNT).await;
     let one = service.paid(&merchant, 9700).await;
-    let two = service.paid(&merchant_with(&service, OTHER), 4825).await;
+    let two = service
+        .paid(&merchant_with(&service, OTHER).await, 4825)
+        .await;
     service.jaypay.with(|ledger| {
         ledger
             .ledger_refusing_with
@@ -521,7 +541,7 @@ async fn a_payment_the_ledger_refused_is_settled_again_by_a_person_once_the_caus
 async fn a_payout_the_ledger_cannot_post_is_held_and_left_out_of_the_runs_until_a_person_settles_it_again()
  {
     let service = Payment::start().await;
-    let merchant = merchant_with(&service, ACCOUNT);
+    let merchant = merchant_with(&service, ACCOUNT).await;
     let one = service.paid(&merchant, 9700).await;
     service
         .jaypay
@@ -553,7 +573,9 @@ async fn a_payout_the_ledger_cannot_post_is_held_and_left_out_of_the_runs_until_
 
 async fn unanswered(account: (&str, &str)) -> (Payment, i64) {
     let service = Payment::start().await;
-    let one = service.paid(&merchant_with(&service, account), 9700).await;
+    let one = service
+        .paid(&merchant_with(&service, account).await, 9700)
+        .await;
     on(&service, account, |ledger, account| {
         ledger.silent_accounts.insert(account);
     });
@@ -761,7 +783,7 @@ async fn a_run_leaves_the_rest_of_the_open_payouts_to_a_later_run_once_the_inqui
         },
     )
     .await;
-    let merchant = merchant_with(&service, ACCOUNT);
+    let merchant = merchant_with(&service, ACCOUNT).await;
     let payments = [
         service.paid(&merchant, 9700).await,
         service.paid(&merchant, 9700).await,
@@ -805,7 +827,7 @@ async fn a_run_leaves_the_rest_of_the_payouts_the_ledger_did_not_confirm_to_a_la
         },
     )
     .await;
-    let merchant = merchant_with(&service, ACCOUNT);
+    let merchant = merchant_with(&service, ACCOUNT).await;
     let paid = [
         service.paid(&merchant, 9700).await,
         service.paid(&merchant, 9700).await,
@@ -872,7 +894,7 @@ async fn lift_the_stop(service: &Payment) {
 #[tokio::test]
 async fn a_payout_whose_answer_was_lost_is_asked_about_and_settled_while_the_payouts_are_stopped() {
     let service = Payment::start().await;
-    let merchant = merchant_with(&service, ACCOUNT);
+    let merchant = merchant_with(&service, ACCOUNT).await;
     let one = service.paid(&merchant, 9700).await;
     on(&service, ACCOUNT, |ledger, account| {
         ledger.silent_accounts.insert(account);
@@ -896,7 +918,9 @@ async fn a_payout_whose_answer_was_lost_is_asked_about_and_settled_while_the_pay
 async fn a_payout_found_paid_during_a_stop_whose_confirmation_was_lost_is_settled_by_the_next_run_of_the_stop()
  {
     let service = Payment::start().await;
-    let one = service.paid(&merchant_with(&service, ACCOUNT), 9700).await;
+    let one = service
+        .paid(&merchant_with(&service, ACCOUNT).await, 9700)
+        .await;
     on(&service, ACCOUNT, |ledger, account| {
         ledger.silent_accounts.insert(account);
     });
@@ -921,7 +945,9 @@ async fn a_payout_found_paid_during_a_stop_whose_confirmation_was_lost_is_settle
 async fn an_inquiry_sends_nothing_when_the_bank_holds_no_transfer_and_the_run_that_may_pay_sends_it_under_the_same_id()
  {
     let service = Payment::start().await;
-    let one = service.paid(&merchant_with(&service, ACCOUNT), 9700).await;
+    let one = service
+        .paid(&merchant_with(&service, ACCOUNT).await, 9700)
+        .await;
     on(&service, ACCOUNT, |ledger, account| {
         ledger.silent_accounts.insert(account);
     });
@@ -960,7 +986,9 @@ async fn an_inquiry_sends_nothing_when_the_bank_holds_no_transfer_and_the_run_th
 async fn a_payout_the_bank_never_received_while_the_payouts_were_stopped_gets_its_new_attempt_after_the_lift()
  {
     let service = Payment::start().await;
-    let one = service.paid(&merchant_with(&service, ACCOUNT), 9700).await;
+    let one = service
+        .paid(&merchant_with(&service, ACCOUNT).await, 9700)
+        .await;
     on(&service, ACCOUNT, |ledger, account| {
         ledger.silent_accounts.insert(account);
     });
@@ -1435,7 +1463,9 @@ async fn a_close_follows_the_bank_when_it_answers_the_inquiry_made_before_it() {
 #[tokio::test]
 async fn only_a_payout_in_the_state_an_action_is_for_takes_it() {
     let service = Payment::start().await;
-    let one = service.paid(&merchant_with(&service, ACCOUNT), 9700).await;
+    let one = service
+        .paid(&merchant_with(&service, ACCOUNT).await, 9700)
+        .await;
     service.settle().await;
 
     for action in [
@@ -1503,7 +1533,7 @@ async fn held_by_the_reconciliation(service: &Payment, merchant: &str) {
 #[tokio::test]
 async fn a_merchant_the_reconciliation_holds_gets_no_new_attempt() {
     let service = Payment::start().await;
-    let merchant = merchant_with(&service, ACCOUNT);
+    let merchant = merchant_with(&service, ACCOUNT).await;
     let one = service.paid(&merchant, 9700).await;
     on(&service, ACCOUNT, |ledger, account| {
         ledger.refused_accounts.insert(account);
@@ -1527,7 +1557,7 @@ async fn a_merchant_the_reconciliation_holds_gets_no_new_attempt() {
 #[tokio::test]
 async fn a_merchant_the_reconciliation_holds_is_not_settled_again() {
     let service = Payment::start().await;
-    let merchant = merchant_with(&service, ACCOUNT);
+    let merchant = merchant_with(&service, ACCOUNT).await;
     let one = service.paid(&merchant, 9700).await;
     service.jaypay.with(|ledger| {
         ledger

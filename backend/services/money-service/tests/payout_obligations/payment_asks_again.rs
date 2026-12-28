@@ -277,6 +277,7 @@ impl Chain {
             checked,
         ))
         .await;
+        bank_binding::admit(chain.base, MERCHANT).await;
         chain
     }
 

@@ -168,7 +168,7 @@ async fn payments_of(service: &Payment, session_id: &str) -> i64 {
 #[tokio::test]
 async fn shows_a_key_once_and_stores_only_its_hash() {
     let service = Payment::start().await;
-    let merchant = service.jaypay.merchant();
+    let merchant = service.merchant().await;
 
     let issued = issue(&service, &merchant).await;
     let credential = shown(&issued);
@@ -205,7 +205,7 @@ async fn shows_a_key_once_and_stores_only_its_hash() {
 #[tokio::test]
 async fn takes_the_key_of_a_merchant_and_refuses_a_missing_an_unknown_and_a_revoked_one() {
     let service = Payment::start().await;
-    let merchant = service.jaypay.merchant();
+    let merchant = service.merchant().await;
     let issued = issue(&service, &merchant).await;
     let credential = shown(&issued);
     let other = self::credential(&service, &merchant).await;
@@ -271,7 +271,7 @@ async fn takes_the_key_of_a_merchant_and_refuses_a_missing_an_unknown_and_a_revo
 #[tokio::test]
 async fn a_merchant_replaces_a_key_without_a_gap() {
     let service = Payment::start().await;
-    let merchant = service.jaypay.merchant();
+    let merchant = service.merchant().await;
     let path = format!("{}/merchants/{merchant}/api-keys", service.service);
     let as_merchant =
         |request: RequestBuilder| request.header(SITE, "true").header(MEMBER, &merchant);
@@ -366,8 +366,8 @@ async fn a_merchant_replaces_a_key_without_a_gap() {
 #[tokio::test]
 async fn a_key_belongs_to_a_corporate_member_and_only_that_merchant_revokes_it() {
     let service = Payment::start().await;
-    let merchant = service.jaypay.merchant();
-    let other_merchant = service.jaypay.merchant();
+    let merchant = service.merchant().await;
+    let other_merchant = service.merchant().await;
     let member = service.jaypay.member_with_balance(0);
     let issued = issue(&service, &merchant).await;
 
@@ -437,7 +437,7 @@ async fn a_key_belongs_to_a_corporate_member_and_only_that_merchant_revokes_it()
 #[tokio::test]
 async fn logs_neither_a_key_nor_its_hash() {
     let service = Payment::start().await;
-    let merchant = service.jaypay.merchant();
+    let merchant = service.merchant().await;
     let payer = service.jaypay.member_with_balance(10000);
 
     let (stored_hash, output) = logged(async {
@@ -505,8 +505,8 @@ async fn logs_neither_a_key_nor_its_hash() {
 #[tokio::test]
 async fn opens_one_session_for_an_order_of_a_merchant() {
     let service = Payment::start().await;
-    let merchant = service.jaypay.merchant();
-    let other_merchant = service.jaypay.merchant();
+    let merchant = service.merchant().await;
+    let other_merchant = service.merchant().await;
     let credential = credential(&service, &merchant).await;
     let other = self::credential(&service, &other_merchant).await;
     let order_id = order_id();
@@ -593,7 +593,7 @@ async fn opens_one_session_for_an_order_of_a_merchant() {
 #[tokio::test]
 async fn refuses_a_session_with_a_field_it_cannot_take() {
     let service = Payment::start().await;
-    let merchant = service.jaypay.merchant();
+    let merchant = service.merchant().await;
     let credential = credential(&service, &merchant).await;
 
     for return_url in [
@@ -729,8 +729,8 @@ async fn refuses_a_session_with_a_field_it_cannot_take() {
 #[tokio::test]
 async fn a_merchant_reads_only_its_own_sessions() {
     let service = Payment::start().await;
-    let merchant = service.jaypay.merchant();
-    let other_merchant = service.jaypay.merchant();
+    let merchant = service.merchant().await;
+    let other_merchant = service.merchant().await;
     let credential = credential(&service, &merchant).await;
     let other = self::credential(&service, &other_merchant).await;
     let session = open(&service, &credential, "3000").await;
@@ -771,7 +771,7 @@ async fn a_merchant_reads_only_its_own_sessions() {
 #[tokio::test]
 async fn an_approved_session_takes_the_price_once_and_reads_paid() {
     let service = Payment::start().await;
-    let merchant = service.jaypay.merchant_with_account("jaybank", "100-1");
+    let merchant = service.merchant_with_account("jaybank", "100-1").await;
     let payer = service.jaypay.member_with_balance(10000);
     let credential = credential(&service, &merchant).await;
     let session = open(&service, &credential, "3000").await;
@@ -828,7 +828,7 @@ async fn an_approved_session_takes_the_price_once_and_reads_paid() {
 async fn approvals_at_the_same_moment_take_the_price_once() {
     const APPROVALS: usize = 16;
     let service = Arc::new(Payment::start().await);
-    let merchant = service.jaypay.merchant();
+    let merchant = service.merchant().await;
     let payer = service.jaypay.member_with_balance(10000);
     let credential = credential(&service, &merchant).await;
     let session = open(&service, &credential, "3000").await;
@@ -861,7 +861,7 @@ async fn approvals_at_the_same_moment_take_the_price_once() {
 #[tokio::test]
 async fn an_expired_session_reads_expired_and_takes_no_approval() {
     let service = Payment::start().await;
-    let merchant = service.jaypay.merchant();
+    let merchant = service.merchant().await;
     let payer = service.jaypay.member_with_balance(10000);
     let credential = credential(&service, &merchant).await;
     let session = open(&service, &credential, "3000").await;
@@ -893,7 +893,7 @@ async fn an_expired_session_reads_expired_and_takes_no_approval() {
 #[tokio::test]
 async fn a_balance_below_the_amount_fails_the_session_for_good() {
     let service = Payment::start().await;
-    let merchant = service.jaypay.merchant();
+    let merchant = service.merchant().await;
     let payer = service.jaypay.member_with_balance(2999);
     let credential = credential(&service, &merchant).await;
     let session = open(&service, &credential, "3000").await;
@@ -929,7 +929,7 @@ async fn a_balance_below_the_amount_fails_the_session_for_good() {
 #[tokio::test]
 async fn a_debit_without_an_answer_leaves_the_session_open_until_the_sweep_finishes_it() {
     let service = Payment::start().await;
-    let merchant = service.jaypay.merchant();
+    let merchant = service.merchant().await;
     let payer = service.jaypay.member_with_balance(10000);
     let credential = credential(&service, &merchant).await;
     let session = open(&service, &credential, "3000").await;
@@ -960,7 +960,7 @@ async fn a_debit_without_an_answer_leaves_the_session_open_until_the_sweep_finis
 #[tokio::test]
 async fn only_the_member_who_is_signed_in_approves_and_only_one_member_pays() {
     let service = Payment::start().await;
-    let merchant = service.jaypay.merchant();
+    let merchant = service.merchant().await;
     let payer = service.jaypay.member_with_balance(10000);
     let other = service.jaypay.member_with_balance(10000);
     let credential = credential(&service, &merchant).await;
@@ -1026,7 +1026,7 @@ async fn only_the_member_who_is_signed_in_approves_and_only_one_member_pays() {
 #[tokio::test]
 async fn a_member_who_is_not_valid_approves_nothing_and_pays_the_open_session_once_it_is_valid() {
     let service = Payment::start().await;
-    let merchant = service.jaypay.merchant();
+    let merchant = service.merchant().await;
     let payer = service.jaypay.member_with_balance(10000);
     let credential = credential(&service, &merchant).await;
     let session = open(&service, &credential, "3000").await;
@@ -1062,7 +1062,7 @@ async fn a_member_who_is_not_valid_approves_nothing_and_pays_the_open_session_on
 #[tokio::test]
 async fn a_merchant_that_is_switched_off_opens_no_session_and_takes_no_approval() {
     let service = Payment::start().await;
-    let merchant = service.jaypay.merchant();
+    let merchant = service.merchant().await;
     let payer = service.jaypay.member_with_balance(10000);
     let credential = credential(&service, &merchant).await;
     let session = open(&service, &credential, "3000").await;
@@ -1106,8 +1106,8 @@ async fn a_merchant_that_is_switched_off_opens_no_session_and_takes_no_approval(
 #[tokio::test]
 async fn a_payment_of_something_else_under_the_id_of_a_session_does_not_pay_it() {
     let service = Payment::start().await;
-    let merchant = service.jaypay.merchant();
-    let accomplice = service.jaypay.merchant();
+    let merchant = service.merchant().await;
+    let accomplice = service.merchant().await;
     let payer = service.jaypay.member_with_balance(10000);
     let credential = credential(&service, &merchant).await;
     let cheaper = open(&service, &credential, "3000").await;

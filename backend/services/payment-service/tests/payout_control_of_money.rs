@@ -33,10 +33,10 @@ impl Controlled {
         }
     }
 
-    fn merchant(&self) -> String {
+    async fn merchant(&self) -> String {
         self.service
-            .jaypay
             .merchant_with_account(ACCOUNT.0, ACCOUNT.1)
+            .await
     }
 
     async fn in_money(&self, sql: &'static str) -> i64 {
@@ -97,7 +97,10 @@ impl Suspended {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_stop_committed_after_the_run_read_the_control_keeps_a_recorded_payout_from_the_bank() {
     let controlled = Controlled::beside_money_holding(BALANCED).await;
-    let paid = controlled.service.paid(&controlled.merchant(), 9700).await;
+    let paid = controlled
+        .service
+        .paid(&controlled.merchant().await, 9700)
+        .await;
     let suspended = Suspended::at(&controlled.service, SETTLEMENT_BEFORE_CONTROL_OF_THE_SEND).await;
     controlled.stopped("stop-after-the-read").await;
 
@@ -113,7 +116,10 @@ async fn a_stop_committed_after_the_run_read_the_control_keeps_a_recorded_payout
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_payout_that_keeps_all_of_it_back_is_not_settled_under_a_stop_committed_after_the_read() {
     let controlled = Controlled::beside_money_holding(BALANCED).await;
-    let paid = controlled.service.paid(&controlled.merchant(), 9700).await;
+    let paid = controlled
+        .service
+        .paid(&controlled.merchant().await, 9700)
+        .await;
     sqlx::query(
         "UPDATE payment SET payout_started_at = now(), payout_owed = 9700, payout_offset = 9700 \
          WHERE payment_id = $1",
@@ -144,7 +150,10 @@ async fn a_payout_that_keeps_all_of_it_back_is_not_settled_under_a_stop_committe
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_recorded_payout_is_not_sent_while_a_reconciliation_of_money_is_past_its_deadline() {
     let controlled = Controlled::beside_money_holding(BALANCED).await;
-    let paid = controlled.service.paid(&controlled.merchant(), 9700).await;
+    let paid = controlled
+        .service
+        .paid(&controlled.merchant().await, 9700)
+        .await;
     sqlx::query(
         "INSERT INTO ledger_reconciliation_run \
            (reason, slot, algorithm_version, instance, outcome, started_at, deadline_at) \
@@ -176,7 +185,7 @@ async fn a_recorded_payout_is_not_sent_while_a_reconciliation_of_money_is_past_i
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_payout_the_ledger_recorded_before_is_sent_once_the_control_lets_it() {
     let controlled = Controlled::beside_money_holding(BALANCED).await;
-    let merchant = controlled.merchant();
+    let merchant = controlled.merchant().await;
     let paid = controlled.service.paid(&merchant, 9700).await;
     controlled
         .service
@@ -242,7 +251,10 @@ fn by_the_manager(mut body: Value) -> Value {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_stop_is_the_block_of_money_and_a_lift_names_the_block_and_what_was_read() {
     let controlled = Controlled::beside_money_holding(BALANCED).await;
-    let paid = controlled.service.paid(&controlled.merchant(), 9700).await;
+    let paid = controlled
+        .service
+        .paid(&controlled.merchant().await, 9700)
+        .await;
     controlled.stopped("stop-of-every-payout").await;
 
     let now = controlled.stop_now().await;
@@ -328,11 +340,11 @@ async fn the_stop_is_the_block_of_money_and_a_lift_names_the_block_and_what_was_
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_stop_of_one_merchant_is_one_command_and_holds_only_its_payouts() {
     let controlled = Controlled::beside_money_holding(BALANCED).await;
-    let stopped = controlled.merchant();
+    let stopped = controlled.merchant().await;
     let other = controlled
         .service
-        .jaypay
-        .merchant_with_account("jaybank", "100-2");
+        .merchant_with_account("jaybank", "100-2")
+        .await;
     let held = controlled.service.paid(&stopped, 9700).await;
     let free = controlled.service.paid(&other, 9700).await;
 
@@ -469,7 +481,10 @@ fn closed_blocks_of_the_runbook() -> &'static str {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_control_that_is_not_the_one_activated_starts_nothing_and_shows_no_all_clear() {
     let controlled = Controlled::beside_money_holding(BALANCED).await;
-    controlled.service.paid(&controlled.merchant(), 9700).await;
+    controlled
+        .service
+        .paid(&controlled.merchant().await, 9700)
+        .await;
     sqlx::raw_sql("UPDATE payout_control SET incarnation = gen_random_uuid()")
         .execute(controlled.money.database.pool())
         .await
@@ -498,7 +513,10 @@ async fn a_control_that_is_not_the_one_activated_starts_nothing_and_shows_no_all
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_block_of_the_ledger_is_lifted_only_by_a_reconciliation_of_money() {
     let controlled = Controlled::beside_money_holding(LOPSIDED).await;
-    controlled.service.paid(&controlled.merchant(), 9700).await;
+    controlled
+        .service
+        .paid(&controlled.merchant().await, 9700)
+        .await;
 
     let now = controlled.stop_now().await;
     assert_eq!(now["stopped"], true);
@@ -564,7 +582,7 @@ async fn the_read_names_what_keeps_new_payouts_from_starting_without_a_block() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_copy_of_a_block_that_money_lifted_names_a_reason_and_holds_no_payout() {
     let controlled = Controlled::beside_money_holding(BALANCED).await;
-    let merchant = controlled.merchant();
+    let merchant = controlled.merchant().await;
     controlled.run().await;
     let paid = controlled.service.paid(&merchant, 9700).await;
     sqlx::query(

@@ -21,22 +21,23 @@ pub use webhooks::{
 };
 
 use crate::domain::{
-    API_KEY_RANDOM_BYTES, AccountOnFile, Activation, ApiKey, ApprovalDecision, Asked, AskedRefund,
-    BankAccount, BankAnswer, Bucket, ChangedBy, Charge, Checkout, CheckoutSession,
-    ClaimedPreparation, CloseOutcome, ClosedReview, ControlReceipt, ControlSeen, Debit,
-    DebitVoiding, FeeRate, FirstControl, IssuedKey, KeyChange, KeyDigest, KeyHolder, KeyScope,
-    LONGEST_STATISTICS, LastPayout, LedgerAnswer, LedgerBooks, Listed, Membership, MembershipId,
-    Merchant, MerchantLedger, MerchantPayout, MerchantReconciliation, MerchantStanding, Mismatch,
-    MoneyControl, NEGATIVE_BALANCE_OVERDUE_AFTER, NegativeBalance, NewPayment, NewPayoutsHeldBy,
-    NewSession, OpenPermit, OpenRefunds, Page, PaidTwice, Payment, PaymentBooks, PaymentStatus,
-    Payout, PayoutAttempt, PayoutAuthorityNow, PayoutEffect, PayoutFence, PayoutPreparation,
-    PayoutStatus, PayoutsToHandle, Period, Posted, PreparedOutcome, QuoteDiscard,
-    RECONCILIATION_UNREAD, REFUND_SENT_BEFORE_THE_TURN, Reason, ReceivedFilter, ReceivedPayment,
-    ReconcileEvery, ReconcileSchedule, Reconciliation, RecordedChange, Refund, RefundAsked,
-    RefundAttempt, RefundControlChange, RefundControls, RefundDispatch, RefundLedgerAnswer,
-    RefundPolicy, RefundStatus, RefundVoiding, Refusal, RequestId, SESSION_RANDOM_BYTES, Sales,
-    ScheduleChange, SessionId, SettlementHold, Statistics, StatisticsUnit, TimeZoneName,
-    TransferCancel, UnpaidPayment, UnpaidReason, mismatches, webhook::WebhookPolicy,
+    API_KEY_RANDOM_BYTES, AccountCheck, AccountOnFile, AccountRefusal, Activation,
+    AdmissionRequest, ApiKey, ApprovalDecision, Asked, AskedRefund, BankAccount, BankAnswer,
+    Bucket, ChangedBy, Charge, Checkout, CheckoutSession, ClaimedPreparation, CloseOutcome,
+    ClosedReview, ControlReceipt, ControlSeen, Debit, DebitVoiding, FeeRate, FirstControl,
+    IssuedKey, KeyChange, KeyDigest, KeyHolder, KeyScope, LONGEST_STATISTICS, LastPayout,
+    LedgerAnswer, LedgerBooks, Listed, Membership, MembershipId, Merchant, MerchantLedger,
+    MerchantPayout, MerchantReconciliation, MerchantStanding, Mismatch, MoneyControl,
+    NEGATIVE_BALANCE_OVERDUE_AFTER, NegativeBalance, NewPayment, NewPayoutsHeldBy, NewSession,
+    OpenPermit, OpenRefunds, Page, PaidTwice, Payment, PaymentBooks, PaymentStatus, Payout,
+    PayoutAttempt, PayoutAuthorityNow, PayoutEffect, PayoutFence, PayoutPreparation, PayoutStatus,
+    PayoutsToHandle, Period, Posted, PreparedOutcome, QuoteDiscard, RECONCILIATION_UNREAD,
+    REFUND_SENT_BEFORE_THE_TURN, Reason, ReceivedFilter, ReceivedPayment, ReconcileEvery,
+    ReconcileSchedule, Reconciliation, RecordedChange, Refund, RefundAsked, RefundAttempt,
+    RefundControlChange, RefundControls, RefundDispatch, RefundLedgerAnswer, RefundPolicy,
+    RefundStatus, RefundVoiding, Refusal, RequestId, SESSION_RANDOM_BYTES, Sales, ScheduleChange,
+    SessionId, SettlementHold, Statistics, StatisticsUnit, TimeZoneName, TransferCancel,
+    UnpaidPayment, UnpaidReason, mismatches, webhook::WebhookPolicy,
 };
 
 const LEDGER_NOT_READ: &str = "LEDGER_NOT_READ";
@@ -318,8 +319,46 @@ impl From<StoreFailed> for KeyRefused {
 }
 
 #[derive(Debug, PartialEq, Eq)]
+pub enum AdmissionRefused {
+    AlreadyAdmitted,
+    InvalidMerchant,
+    BusinessNumberTaken,
+    NoBankAccount,
+    AccountRefused(AccountRefusal),
+    MembershipNotConfirmed,
+    BankAccountNotConfirmed,
+    StoreFailed,
+}
+
+impl From<StoreFailed> for AdmissionRefused {
+    fn from(_: StoreFailed) -> Self {
+        Self::StoreFailed
+    }
+}
+
+impl From<MembershipNotConfirmed> for AdmissionRefused {
+    fn from(_: MembershipNotConfirmed) -> Self {
+        Self::MembershipNotConfirmed
+    }
+}
+
+impl From<BankNotAnswered> for AdmissionRefused {
+    fn from(_: BankNotAnswered) -> Self {
+        Self::BankAccountNotConfirmed
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Admitted {
+    Stored,
+    AdmittedBefore,
+    BusinessNumberTaken,
+}
+
+#[derive(Debug, PartialEq, Eq)]
 pub enum SessionRefused {
     NotFound,
+    InvalidMerchant,
     MerchantSuspended,
     OrderIdReused,
     StoreFailed,
@@ -513,11 +552,12 @@ pub trait Payments {
 }
 
 pub trait Merchants {
-    fn enroll(
+    fn admit(
         &self,
-        id: &MembershipId,
+        request: &AdmissionRequest,
+        account_registration: i64,
         fee_rate: FeeRate,
-    ) -> impl Future<Output = Result<Merchant, StoreFailed>> + Send;
+    ) -> impl Future<Output = Result<Admitted, StoreFailed>> + Send;
 
     fn merchant(
         &self,
@@ -528,7 +568,7 @@ pub trait Merchants {
         &self,
         merchant: &Merchant,
         reason: &Reason,
-    ) -> impl Future<Output = Result<Merchant, StoreFailed>> + Send;
+    ) -> impl Future<Output = Result<Option<Merchant>, StoreFailed>> + Send;
 
     fn standing(
         &self,
@@ -1006,6 +1046,11 @@ pub trait Bank {
         merchant: &MembershipId,
     ) -> impl Future<Output = Result<AccountOnFile, BankNotAnswered>> + Send;
 
+    fn check_account(
+        &self,
+        account: &BankAccount,
+    ) -> impl Future<Output = Result<AccountCheck, BankNotAnswered>> + Send;
+
     fn pay(
         &self,
         request_id: &str,
@@ -1244,6 +1289,11 @@ pub trait PaymentUseCases:
         period: Period,
         page: Page,
     ) -> impl Future<Output = Result<Listed<MerchantPayout>, StoreFailed>> + Send;
+
+    fn admit(
+        &self,
+        request: AdmissionRequest,
+    ) -> impl Future<Output = Result<MerchantStanding, AdmissionRefused>> + Send;
 
     fn change_merchant(
         &self,
@@ -2944,14 +2994,65 @@ where
         if !member.valid || !member.corp {
             return Ok(Err(Refusal::InvalidMerchant));
         }
-        let merchant = self
-            .store
-            .enroll(&requested.merchant, self.fee_rate)
-            .await?;
+        let Some(merchant) = self.store.merchant(&requested.merchant).await? else {
+            return Ok(Err(Refusal::InvalidMerchant));
+        };
         if !merchant.switched_on() {
             return Ok(Err(Refusal::MerchantSuspended));
         }
         Ok(Ok(merchant))
+    }
+
+    async fn admitted(
+        &self,
+        request: &AdmissionRequest,
+    ) -> Result<Option<MerchantStanding>, AdmissionRefused> {
+        match self.store.standing(&request.merchant).await? {
+            Some(standing) if standing.admission.is_the_one_asked(request) => Ok(Some(standing)),
+            Some(_) => Err(AdmissionRefused::AlreadyAdmitted),
+            None => Ok(None),
+        }
+    }
+
+    async fn admit_once(
+        &self,
+        request: &AdmissionRequest,
+    ) -> Result<MerchantStanding, AdmissionRefused> {
+        if let Some(standing) = self.admitted(request).await? {
+            return Ok(standing);
+        }
+        let member = self.members.membership(&request.merchant).await?;
+        if !member.valid || !member.corp {
+            return Err(AdmissionRefused::InvalidMerchant);
+        }
+        let (account, registration) = match self.bank.registered_account(&request.merchant).await? {
+            AccountOnFile::Missing => return Err(AdmissionRefused::NoBankAccount),
+            AccountOnFile::Valid(_, None) => {
+                return Err(AdmissionRefused::BankAccountNotConfirmed);
+            }
+            AccountOnFile::Valid(account, Some(registration)) => (account, registration),
+        };
+        if let AccountCheck::Refused(refusal) = self.bank.check_account(&account).await? {
+            return Err(AdmissionRefused::AccountRefused(refusal));
+        }
+        match self
+            .store
+            .admit(request, registration, self.fee_rate)
+            .await?
+        {
+            Admitted::BusinessNumberTaken => return Err(AdmissionRefused::BusinessNumberTaken),
+            Admitted::AdmittedBefore => {}
+            Admitted::Stored => info!(
+                merchant_id = request.merchant.as_str(),
+                admitted_by = request.by.name(),
+                account_registration = registration,
+                "Member {} was admitted as a merchant",
+                request.merchant.as_str()
+            ),
+        }
+        self.admitted(request)
+            .await?
+            .ok_or(AdmissionRefused::StoreFailed)
     }
 
     async fn checkout(&self, session: CheckoutSession) -> Result<Checkout, StoreFailed> {
@@ -3441,15 +3542,29 @@ where
         Ok(page.cut(found, |payout| payout.id))
     }
 
+    async fn admit(&self, request: AdmissionRequest) -> Result<MerchantStanding, AdmissionRefused> {
+        let answer = self.admit_once(&request).await;
+        if let Err(refused) = &answer {
+            info!(
+                merchant_id = request.merchant.as_str(),
+                refusal = ?refused,
+                "Member {} was not admitted as a merchant",
+                request.merchant.as_str()
+            );
+        }
+        answer
+    }
+
     async fn change_merchant(
         &self,
         merchant: Merchant,
         reason: Reason,
     ) -> Result<MerchantStanding, MerchantRefused> {
-        if !self.members.membership(&merchant.id).await?.corp {
-            return Err(MerchantRefused::NotFound);
-        }
-        let saved = self.store.save_merchant(&merchant, &reason).await?;
+        let saved = self
+            .store
+            .save_merchant(&merchant, &reason)
+            .await?
+            .ok_or(MerchantRefused::NotFound)?;
         info!(
             merchant_id = saved.id.as_str(),
             staff = reason.staff,
@@ -3471,7 +3586,7 @@ where
         scopes: &[KeyScope],
         by: &ChangedBy,
     ) -> Result<(ApiKey, IssuedKey), MerchantRefused> {
-        if !self.members.membership(merchant).await?.corp {
+        if self.store.merchant(merchant).await?.is_none() {
             return Err(MerchantRefused::NotFound);
         }
         let key = ApiKey::from_random(random::<API_KEY_RANDOM_BYTES>());
@@ -3539,7 +3654,9 @@ where
     }
 
     async fn open_session(&self, order: NewSession) -> Result<Checkout, SessionRefused> {
-        let merchant = self.store.enroll(&order.merchant, self.fee_rate).await?;
+        let Some(merchant) = self.store.merchant(&order.merchant).await? else {
+            return Err(SessionRefused::InvalidMerchant);
+        };
         if !merchant.switched_on() {
             return Err(SessionRefused::MerchantSuspended);
         }

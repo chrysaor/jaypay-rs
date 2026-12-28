@@ -18,7 +18,7 @@ async fn one_prepared_settlement_matches_the_books_even_after_a_return() {
     let mut policy = test_policy();
     policy.payouts.prepare_only = true;
     let service = Payment::start_with(Postgres::start().await, policy).await;
-    let merchant = service.jaypay.merchant_with_account("bank", "500-1");
+    let merchant = service.merchant_with_account("bank", "500-1").await;
     let id = service.paid(&merchant, 9700).await;
     let (incarnation, revision): (String, i64) =
         sqlx::query_as("SELECT incarnation::text, revision FROM payout_control")

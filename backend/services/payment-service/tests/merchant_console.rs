@@ -154,8 +154,8 @@ fn total(statistics: &Value, figure: &str) -> i64 {
 #[tokio::test]
 async fn the_buckets_of_the_statistics_add_up_to_the_summary_and_the_statement_of_the_period() {
     let service = Payment::start().await;
-    let merchant = service.jaypay.merchant();
-    let other = service.jaypay.merchant();
+    let merchant = service.merchant().await;
+    let other = service.merchant().await;
     let from = at("2026-11-01T00:00:00Z");
     let to = at("2026-11-08T00:00:00Z");
     let settled = insert_at(
@@ -277,7 +277,7 @@ async fn the_buckets_of_the_statistics_add_up_to_the_summary_and_the_statement_o
 #[tokio::test]
 async fn a_bucket_starts_at_midnight_of_the_time_zone_the_merchant_asks_for() {
     let service = Payment::start().await;
-    let merchant = service.jaypay.merchant();
+    let merchant = service.merchant().await;
     let from = at("2026-02-28T15:00:00Z");
     let to = at("2026-04-30T15:00:00Z");
     insert_at(
@@ -325,7 +325,7 @@ async fn statistics_refusal(
 #[tokio::test]
 async fn statistics_need_a_known_unit_a_known_time_zone_and_a_period_of_at_most_a_year() {
     let service = Payment::start().await;
-    let merchant = service.jaypay.merchant();
+    let merchant = service.merchant().await;
     let from = at("2026-01-01T00:00:00Z");
     let asked = |to: OffsetDateTime, unit: &str, zone: &str| {
         let mut query = period(from, to).to_vec();
@@ -454,8 +454,8 @@ fn console_routes(merchant: &str, payment_id: i64) -> Vec<(Method, String)> {
 #[tokio::test]
 async fn a_merchant_on_the_customer_site_is_refused_every_route_of_another_merchant() {
     let service = Payment::start().await;
-    let merchant = service.jaypay.merchant();
-    let signed_in = service.jaypay.merchant();
+    let merchant = service.merchant().await;
+    let signed_in = service.merchant().await;
     let payment_id = insert_at(
         &service,
         &merchant,
@@ -492,7 +492,7 @@ async fn a_merchant_on_the_customer_site_is_refused_every_route_of_another_merch
 async fn a_merchant_asks_a_refund_of_its_payment_on_the_customer_site_and_sees_it_in_its_list() {
     let service = Payment::start().await;
     let payer = service.jaypay.member_with_balance(100_000);
-    let merchant = service.jaypay.merchant_with_account("KB", "100-285");
+    let merchant = service.merchant_with_account("KB", "100-285").await;
     let paid = service
         .pay(&payment(&request_id(), &payer, &merchant, "10000"))
         .await;

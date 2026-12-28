@@ -51,9 +51,7 @@ async fn issued(service: &Payment, merchant: &str, body: Option<Value>) -> (Stat
 }
 
 async fn paid(service: &Payment) -> Paid {
-    let merchant = service
-        .jaypay
-        .merchant_with_account("KB", &account_number());
+    let merchant = service.merchant_with_account("KB", &account_number()).await;
     paid_to(service, &merchant).await
 }
 

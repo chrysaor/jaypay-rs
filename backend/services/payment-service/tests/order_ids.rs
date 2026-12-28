@@ -110,7 +110,7 @@ async fn stored_order(service: &Payment, payment_id: i64) -> Option<String> {
 #[tokio::test]
 async fn a_payment_stores_the_order_of_its_session_and_the_merchant_finds_it_by_the_order_alone() {
     let service = Payment::start().await;
-    let merchant = service.jaypay.merchant_with_account("jaybank", "290-1");
+    let merchant = service.merchant_with_account("jaybank", "290-1").await;
     let payer = service.jaypay.member_with_balance(100_000);
     let own = credential(&service, &merchant).await;
     let order = order_id();
@@ -148,7 +148,7 @@ async fn a_payment_stores_the_order_of_its_session_and_the_merchant_finds_it_by_
 }
 
 async fn answers_to_more_payments_of_an_order(service: &Payment) -> Vec<(StatusCode, String)> {
-    let merchant = service.jaypay.merchant();
+    let merchant = service.merchant().await;
     let payer = service.jaypay.member_with_balance(100_000);
     let other = service.jaypay.member_with_balance(100_000);
     let own = credential(service, &merchant).await;
@@ -192,8 +192,8 @@ async fn answers_to_more_payments_of_an_order(service: &Payment) -> Vec<(StatusC
 async fn the_service_names_the_order_of_a_payment_only_for_the_amount_and_merchant_of_its_session()
 {
     let service = Payment::start().await;
-    let merchant = service.jaypay.merchant();
-    let other = service.jaypay.merchant();
+    let merchant = service.merchant().await;
+    let other = service.merchant().await;
     let payer = service.jaypay.member_with_balance(100_000);
     let own = credential(&service, &merchant).await;
     let (approved, requested, cheaper, elsewhere) =
@@ -245,7 +245,7 @@ async fn more_payments_of_an_order_are_refused_and_a_repeat_answers_the_first() 
 #[tokio::test(flavor = "multi_thread")]
 async fn members_who_approve_an_order_at_the_same_moment_leave_one_payment_with_its_order() {
     let service = Arc::new(Payment::start().await);
-    let merchant = service.jaypay.merchant();
+    let merchant = service.merchant().await;
     let own = credential(&service, &merchant).await;
     let order = order_id();
     let session = Arc::new(open(&service, &own, &order, 3000).await);
@@ -282,8 +282,8 @@ async fn members_who_approve_an_order_at_the_same_moment_leave_one_payment_with_
 #[tokio::test]
 async fn an_order_of_a_merchant_holds_one_payment_and_two_merchants_use_the_same_order() {
     let service = Payment::start().await;
-    let merchant = service.jaypay.merchant();
-    let other = service.jaypay.merchant();
+    let merchant = service.merchant().await;
+    let other = service.merchant().await;
     let payer = service.jaypay.member_with_balance(100_000);
     let own = credential(&service, &merchant).await;
     let theirs = credential(&service, &other).await;
@@ -382,7 +382,7 @@ async fn the_migration_gives_a_stored_payment_the_order_of_its_session() {
 #[tokio::test]
 async fn a_session_tells_a_settled_payment_from_a_paid_one_and_keeps_its_status() {
     let service = Payment::start().await;
-    let merchant = service.jaypay.merchant_with_account("jaybank", "290-2");
+    let merchant = service.merchant_with_account("jaybank", "290-2").await;
     let payer = service.jaypay.member_with_balance(3000);
     let own = credential(&service, &merchant).await;
     let session = open(&service, &own, &order_id(), 3000).await;
@@ -462,7 +462,7 @@ async fn a_session_tells_a_settled_payment_from_a_paid_one_and_keeps_its_status(
 #[tokio::test]
 async fn a_refund_its_event_and_the_statement_name_the_order_of_the_payment() {
     let service = Payment::start().await;
-    let merchant = service.jaypay.merchant_with_account("jaybank", "290-3");
+    let merchant = service.merchant_with_account("jaybank", "290-3").await;
     let payer = service.jaypay.member_with_balance(100_000);
     let own = credential(&service, &merchant).await;
     let order = order_id();

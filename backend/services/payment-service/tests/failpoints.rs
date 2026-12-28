@@ -63,11 +63,11 @@ impl Stack {
         }
     }
 
-    fn asked_with_balance(&self, balance: i64) -> Asked {
+    async fn asked_with_balance(&self, balance: i64) -> Asked {
         Asked {
             request_id: request_id(),
             payer: self.payment.jaypay.member_with_balance(balance),
-            merchant: self.payment.jaypay.merchant(),
+            merchant: self.payment.merchant().await,
         }
     }
 
@@ -155,10 +155,7 @@ impl Stack {
     }
 
     async fn needs_review(&self, number: &str) -> i64 {
-        let merchant = self
-            .payment
-            .jaypay
-            .merchant_with_account("jay-bank", number);
+        let merchant = self.payment.merchant_with_account("jay-bank", number).await;
         let payment_id = self.payment.paid(&merchant, PAYOUT).await;
         self.payment
             .jaypay
@@ -282,7 +279,7 @@ impl Stack {
     }
 
     async fn waits_for_its_debit(&self) -> Asked {
-        let asked = self.asked_with_balance(PRICE + 500);
+        let asked = self.asked_with_balance(PRICE + 500).await;
         self.payment
             .jaypay
             .with(|ledger| ledger.money_silent.insert(asked.payer.clone()));
@@ -405,7 +402,7 @@ async fn a_payment_whose_process_dies_at_any_point_of_the_request_is_finished_by
     let stack = Stack::start().await;
     for (balance, ends, debits) in [(PRICE + 500, "PAID", 1), (PRICE - 1, "FAILED", 0)] {
         for point in OF_A_REQUEST {
-            let asked = stack.asked_with_balance(balance);
+            let asked = stack.asked_with_balance(balance).await;
 
             let answer = stack.dying_at(point, DIES, stack.ask(&asked)).await;
             let left_by_the_dead = stack.left(&asked).await;
@@ -438,7 +435,7 @@ async fn a_payment_whose_process_dies_at_any_point_of_the_request_is_finished_by
  {
     let stack = Stack::start().await;
     for point in OF_A_REQUEST {
-        let asked = stack.asked_with_balance(PRICE + 500);
+        let asked = stack.asked_with_balance(PRICE + 500).await;
 
         let _ = stack.dying_at(point, DIES, stack.ask(&asked)).await;
         stack.payment.sweep().await;
@@ -458,7 +455,7 @@ async fn a_payment_whose_process_dies_at_any_point_of_the_request_is_finished_by
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn two_first_copies_of_a_request_that_meet_at_the_claim_publish_the_request_once() {
     let stack = Stack::start().await;
-    let asked = stack.asked_with_balance(PRICE + 500);
+    let asked = stack.asked_with_balance(PRICE + 500).await;
     let both_found_no_payment = Arc::new(Barrier::new(2));
     let meets_the_other_copy = both_found_no_payment.clone();
     fail_parallel::cfg_callback(stack.failpoints.clone(), PAYMENT_BEFORE_CLAIM, move || {
@@ -494,7 +491,7 @@ async fn a_sweep_that_dies_at_any_of_its_points_leaves_the_payment_to_the_next_s
  {
     let stack = Stack::start().await;
     for point in OF_A_SWEEP {
-        let asked = stack.asked_with_balance(PRICE + 500);
+        let asked = stack.asked_with_balance(PRICE + 500).await;
         stack
             .payment
             .jaypay
@@ -581,7 +578,7 @@ async fn a_review_retry_that_dies_at_any_of_its_points_leaves_the_payment_listed
  {
     let stack = Stack::start().await;
     for point in OF_A_REVIEW_RETRY {
-        let asked = stack.asked_with_balance(PRICE + 500);
+        let asked = stack.asked_with_balance(PRICE + 500).await;
         let payment_id = stack.waits_in_review(&asked).await;
         assert!(stack.in_review().await.contains(&payment_id), "{point}");
 
@@ -626,8 +623,8 @@ async fn a_settlement_run_that_dies_at_any_of_its_points_is_carried_on_by_the_ne
         let number = account("paid", point);
         let merchant = stack
             .payment
-            .jaypay
-            .merchant_with_account("jay-bank", &number);
+            .merchant_with_account("jay-bank", &number)
+            .await;
         let payment_id = stack.payment.paid(&merchant, PAYOUT).await;
 
         stack.the_settlement_dies_at(point, DIES).await;
@@ -661,8 +658,8 @@ async fn a_run_that_dies_while_the_answer_of_the_bank_is_lost_never_sends_the_pa
         let second = account("changed", point);
         let merchant = stack
             .payment
-            .jaypay
-            .merchant_with_account("jay-bank", &first);
+            .merchant_with_account("jay-bank", &first)
+            .await;
         let payment_id = stack.payment.paid(&merchant, PAYOUT).await;
         stack
             .payment
@@ -710,8 +707,8 @@ async fn a_run_that_dies_between_the_answer_of_an_inquiry_and_its_commit_asks_ag
         let number = account("lost", point);
         let merchant = stack
             .payment
-            .jaypay
-            .merchant_with_account("jay-bank", &number);
+            .merchant_with_account("jay-bank", &number)
+            .await;
         let payment_id = stack.payment.paid(&merchant, PAYOUT).await;
         stack
             .payment
@@ -752,8 +749,8 @@ async fn a_run_that_dies_while_it_replaces_a_refused_payout_sends_the_next_attem
         let accepted = account("accepted", point);
         let merchant = stack
             .payment
-            .jaypay
-            .merchant_with_account("jay-bank", &refused);
+            .merchant_with_account("jay-bank", &refused)
+            .await;
         let payment_id = stack.payment.paid(&merchant, PAYOUT).await;
         stack
             .payment
@@ -802,8 +799,8 @@ async fn a_new_attempt_whose_process_dies_at_any_of_its_points_is_sent_once_and_
         let number = account("refused-once", point);
         let merchant = stack
             .payment
-            .jaypay
-            .merchant_with_account("jay-bank", &number);
+            .merchant_with_account("jay-bank", &number)
+            .await;
         let payment_id = stack.payment.paid(&merchant, PAYOUT).await;
         stack
             .payment
@@ -856,8 +853,8 @@ async fn a_run_that_dies_around_the_read_of_a_ledger_that_is_off_sends_nothing_a
     let stack = Stack::start().await;
     let merchant = stack
         .payment
-        .jaypay
-        .merchant_with_account("jay-bank", "stopped-1");
+        .merchant_with_account("jay-bank", "stopped-1")
+        .await;
     let payment_id = stack.payment.paid(&merchant, PAYOUT).await;
     for point in [
         SETTLEMENT_BEFORE_RECONCILIATION,
@@ -1021,7 +1018,7 @@ async fn a_close_as_not_paid_whose_process_dies_after_the_bank_closed_it_leaves_
 #[tokio::test(flavor = "multi_thread")]
 async fn the_sweep_and_the_settlement_that_panic_once_run_again_and_are_counted() {
     let stack = Stack::start().await;
-    let asked = stack.asked_with_balance(PRICE + 500);
+    let asked = stack.asked_with_balance(PRICE + 500).await;
     stack
         .payment
         .jaypay
@@ -1035,8 +1032,8 @@ async fn the_sweep_and_the_settlement_that_panic_once_run_again_and_are_counted(
     stack.payment.requests_grow_half_a_minute_older().await;
     let merchant = stack
         .payment
-        .jaypay
-        .merchant_with_account("jay-bank", "100-77");
+        .merchant_with_account("jay-bank", "100-77")
+        .await;
     let paid = stack.payment.paid(&merchant, PAYOUT).await;
     fail_parallel::cfg(stack.failpoints.clone(), SWEEP_BEFORE_PICK, "1*panic").unwrap();
     fail_parallel::cfg(
@@ -1087,7 +1084,7 @@ async fn the_sweep_and_the_settlement_that_panic_once_run_again_and_are_counted(
 async fn a_close_that_dies_before_its_void_keeps_a_repeated_request_from_paying_until_a_second_close_ends_it()
  {
     let stack = Stack::start().await;
-    let asked = stack.asked_with_balance(PRICE + 500);
+    let asked = stack.asked_with_balance(PRICE + 500).await;
     let payment_id = stack.waits_in_review(&asked).await;
 
     let died = stack
