@@ -5,7 +5,8 @@ import { formatDateTime, formatWon } from '@jaypay/ui/format'
 import { timeZone } from '@jaypay/ui/timeZone'
 import { useQuery } from '@tanstack/react-query'
 import { useState } from 'react'
-import { findReconciliation, findStatistics, findSummary, type Figures, type Unit } from '../api/merchant'
+import { findMerchantOf, findReconciliation, findStatistics, findSummary, type Figures, type Unit } from '../api/merchant'
+import { Business } from './Admission'
 import { BarChart } from './Chart'
 import { useMerchant } from './useMerchant'
 import { averagePayoutTime, change, daysOf, lastDays, periodOf, previousPeriod, share } from './period'
@@ -60,6 +61,7 @@ export function Overview() {
     queryFn: () => findStatistics(merchantId, period, unit, zone),
   })
   const reconciliation = useQuery({ queryKey: ['merchant-reconciliation', merchantId], queryFn: () => findReconciliation(merchantId) })
+  const merchant = useQuery({ queryKey: ['merchant', merchantId], queryFn: () => findMerchantOf(merchantId) })
   const chosen = measures.find((item) => item.key === measure) ?? measures[0]
   const buckets = statistics.data?.buckets ?? []
   const labelOf = (start: string) => new Intl.DateTimeFormat('en-US', { ...bucketDate[unit], timeZone: zone }).format(new Date(start))
@@ -210,6 +212,7 @@ export function Overview() {
           </>
         ) : null}
       </Card>
+      {merchant.data ? <Business merchant={merchant.data} /> : null}
     </>
   )
 }
