@@ -164,10 +164,7 @@ def compare_attestations(records, targets, versions):
     return dict(missing_attestations=len(missing), complete=bool(required) and not missing)
 
 
-def inventory(data, notices, evidence):
-    require(not (notices and evidence))
-    require(notices or ("daily" not in data and "runtime" not in data))
-    require(evidence or "attestations" not in data)
+def observations(data):
     versions, indexes, third_party, descriptors, approved = catalog(data)
     listed = versions.keys() | third_party
     repositories = {repo for repo, _, _ in listed}
@@ -211,6 +208,15 @@ def inventory(data, notices, evidence):
     if not result["observations"]:
         result["complete"] = False
     result["scan_targets"] = len(targets)
+    return result, targets, versions, listed
+
+
+def inventory(data, notices, evidence):
+    require(not (notices and evidence))
+    require(notices or ("daily" not in data and "runtime" not in data))
+    require(evidence or "attestations" not in data)
+    require("reports" not in data)
+    result, targets, versions, listed = observations(data)
     if notices:
         comparison = compare_notices(data, targets, listed)
         comparison["complete"] = comparison["complete"] and result["complete"] and not result["unlisted"]

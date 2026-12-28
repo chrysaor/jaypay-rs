@@ -34,7 +34,7 @@ flowchart LR
 
 로컬 OCI 검증은 서비스 차트 패키지와 작업 폴더의 렌더링을 비교하고, 고정된 소스로 Argo CD 매니페스트 생성을 시험합니다. [배포 안내](../../../deploy/README.md#local-oci-chart-rehearsal).
 
-[Dev 인벤토리 실습](../../runbooks/runtime-image-inventory.md)은 모의 실행 컨테이너를 저장소, 플랫폼, 하위 이미지 다이제스트별로 묶습니다. 클러스터에 수집기를 설치하지 않습니다.
+[Dev 인벤토리 실습](../../runbooks/runtime-image-inventory.md)은 모의 실행 컨테이너를 저장소, 플랫폼, 하위 이미지 다이제스트별로 묶습니다. 제공된 Trivy 보고서를 스냅샷과 대조하고 검사 실패 건수를 집계합니다.
 
 ## 평가
 
