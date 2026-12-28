@@ -39,6 +39,8 @@ class TeamAccessTest(unittest.TestCase):
         spec = patch["spec"]["template"]["spec"]
         self.assertEqual(spec["serviceAccountName"], "argocd-server")
         self.assertFalse(spec["automountServiceAccountToken"])
+        self.assertTrue(spec["securityContext"]["runAsNonRoot"])
+        self.assertEqual(spec["securityContext"]["seccompProfile"]["type"], "RuntimeDefault")
 
     def test_only_named_readers_and_one_application(self):
         for stage in ("dev", "prod"):
