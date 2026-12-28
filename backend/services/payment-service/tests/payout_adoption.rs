@@ -85,10 +85,10 @@ impl Restored {
             .unwrap();
     }
 
-    fn merchant(&self) -> String {
+    async fn merchant(&self) -> String {
         self.service
-            .jaypay
             .merchant_with_account(ACCOUNT.0, ACCOUNT.1)
+            .await
     }
 
     async fn kept(&self) -> String {
@@ -195,7 +195,10 @@ fn reasoned(mut body: Value) -> Value {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_incarnation_is_adopted_under_a_stop_of_every_payout_and_pays_once_the_stop_is_lifted() {
     let mut restored = Restored::after_money_held(BALANCED).await;
-    let paid = restored.service.paid(&restored.merchant(), 9700).await;
+    let paid = restored
+        .service
+        .paid(&restored.merchant().await, 9700)
+        .await;
     let before = restored.activation().await;
     restored.replace().await;
     assert_eq!(restored.run().await, SettlementRun::ControlUnread);
@@ -253,7 +256,7 @@ async fn an_incarnation_is_adopted_under_a_stop_of_every_payout_and_pays_once_th
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_stop_before_the_adoption_opens_its_block_in_money_service() {
     let mut restored = Restored::after_money_held(BALANCED).await;
-    let merchant = restored.merchant();
+    let merchant = restored.merchant().await;
     restored.replace().await;
 
     restored.stopped(None, "stop-of-every-payout").await;
@@ -279,7 +282,7 @@ async fn a_stop_before_the_adoption_opens_its_block_in_money_service() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn nothing_is_adopted_without_a_stop_of_every_payout_by_staff_or_an_answer_of_money() {
     let mut restored = Restored::after_money_held(BALANCED).await;
-    let merchant = restored.merchant();
+    let merchant = restored.merchant().await;
     restored.replace().await;
     restored.money.reconciles().await;
     restored.stopped(Some(&merchant), "stop-of-one").await;
@@ -401,11 +404,11 @@ async fn nothing_is_adopted_from_or_to_another_incarnation_or_before_a_reconcili
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_stop_of_a_merchant_that_the_restore_lost_is_put_back_before_the_adoption() {
     let mut restored = Restored::after_money_held(BALANCED).await;
-    let merchant = restored.merchant();
+    let merchant = restored.merchant().await;
     let other = restored
         .service
-        .jaypay
-        .merchant_with_account("jaybank", "100-2");
+        .merchant_with_account("jaybank", "100-2")
+        .await;
     let lost = restored
         .stopped(Some(&merchant), "stop-before-the-backup")
         .await;

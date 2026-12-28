@@ -67,6 +67,7 @@ const screenCalls: Record<string, () => Promise<unknown>> = {
 const routesWithoutAScreenYet = [
   'GET /memberships/[0-9]+/changes',
   'GET /banking/account/[0-9]+/changes',
+  'PUT /merchants/[0-9]+/admission',
   'GET /merchants/[0-9]+/changes',
 ]
 

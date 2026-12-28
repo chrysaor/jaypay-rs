@@ -17,7 +17,7 @@ use crate::{
     NAME,
     adapter::sign_in::{Realm, SignInFailed, claim, sign_in},
     application::{Outcome, Site, Unanswered},
-    domain::Customer,
+    domain::{Customer, business_number_of},
 };
 
 const TOKEN_USED_FOR: Duration = Duration::from_secs(40);
@@ -25,6 +25,7 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 const BANK: &str = "Jay Bank";
 const ADDRESS: &str = "Traffic";
 const MEMBER_CLAIM: &str = "membership_id";
+const REPRESENTATIVE: &str = "Traffic Representative";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Member {
@@ -308,6 +309,36 @@ impl Gateway {
             Err(saved.unexpected("making the merchant corporate"))
         }
     }
+
+    async fn admit(&self, member: Member) -> Result<(), Unanswered> {
+        let member_id = self.member_id(member).await?;
+        let business_number = member_id
+            .parse()
+            .ok()
+            .and_then(business_number_of)
+            .ok_or_else(|| {
+                Unanswered(format!(
+                    "member {member_id} gets no business number that no company holds"
+                ))
+            })?;
+        let admitted = self
+            .site(
+                member,
+                Method::PUT,
+                &format!("/api/payment/merchants/{member_id}/admission"),
+                Some(json!({
+                    "businessNumber": business_number,
+                    "representativeName": REPRESENTATIVE,
+                    "termsAccepted": true,
+                })),
+            )
+            .await?;
+        if admitted.status == StatusCode::OK {
+            Ok(())
+        } else {
+            Err(admitted.unexpected("the admission of the shop"))
+        }
+    }
 }
 
 fn refused(account: &str, failure: SignInFailed) -> Unanswered {
@@ -324,7 +355,8 @@ impl Site for Gateway {
             self.join(member).await?;
             self.link_bank_account(member).await?;
         }
-        self.make_corporate(Member::Merchant).await
+        self.make_corporate(Member::Merchant).await?;
+        self.admit(Member::Merchant).await
     }
 
     async fn balance(&self, customer: Customer) -> Result<i64, Unanswered> {

@@ -28,9 +28,7 @@ struct Paid {
 
 async fn paid(service: &Payment) -> Paid {
     let payer = service.jaypay.member_with_balance(100_000);
-    let merchant = service
-        .jaypay
-        .merchant_with_account("KB", &account_number());
+    let merchant = service.merchant_with_account("KB", &account_number()).await;
     let answer = service
         .pay(&payment(
             &request_id(),

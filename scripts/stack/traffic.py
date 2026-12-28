@@ -15,6 +15,7 @@ import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
 
+import business_number
 import compose_probe
 import sign_in
 
@@ -87,6 +88,14 @@ PLANNED = {
 
 class ConfigError(Exception):
     pass
+
+
+def admission_of(membership_id):
+    return {
+        "businessNumber": business_number.of_member(membership_id),
+        "representativeName": f"Traffic Representative {membership_id}",
+        "termsAccepted": True,
+    }
 
 
 @dataclass
@@ -509,14 +518,22 @@ class Traffic:
             "merchant_refused_moved": REFUSED_BUT_MOVED,
             "merchant_pays_late": PAYS_LATE,
         }.get(kind, "")
-        if kind != "merchant_without_account":
+        registers = kind != "merchant_without_account"
+        if registers:
             account = {"membershipId": member.membership_id, "bankName": BANK, "bankAccountNumber": f"TRF-{self.run_id}-{self.joined}{suffix}"}
             status, reply = self.as_member(member, "POST", "/banking/banking/account/register", account)
             if status != 200:
                 raise ConfigError(f"the bank account of {email} answered {status}: {reply}")
         if kind.startswith("merchant"):
             self.make_corporate(member)
+            if registers:
+                self.admit(member)
         return member
+
+    def admit(self, member):
+        status, reply = self.as_member(member, "PUT", f"/payment/merchants/{member.membership_id}/admission", admission_of(member.membership_id))
+        if status != 200:
+            raise ConfigError(f"the admission of {member.email} as a merchant answered {status}: {reply}")
 
     def make_corporate(self, member):
         path = f"/membership/memberships/{member.membership_id}"
@@ -841,8 +858,7 @@ def merchant_reads(traffic):
     base = f"/payment/merchants/{merchant.membership_id}"
     for path in (base, f"{base}/payments", f"{base}/payments/summary", f"{base}/payouts", f"{base}/reconciliation", f"{base}/changes", f"{base}/api-key-changes"):
         status, reply = traffic.as_member(merchant, "GET", path)
-        not_yet = status == 404 and isinstance(reply, dict) and reply.get("error") == "MERCHANT_NOT_FOUND"
-        if status != 200 and not not_yet:
+        if status != 200:
             traffic.unexpected(f"GET {path}", status, reply)
 
 

@@ -5,6 +5,27 @@ pub const SENT: i64 = 3_000;
 pub const PRICE: i64 = 4_500;
 const ROUND: u64 = 6;
 
+const BUSINESS_NUMBER_WEIGHTS: [u64; 9] = [1, 3, 7, 1, 3, 7, 1, 3, 5];
+const MEMBERS_WITH_A_FREE_BUSINESS_NUMBER: u64 = 1_000_000;
+
+pub fn business_number_of(member: u64) -> Option<String> {
+    if member == 0 || member >= MEMBERS_WITH_A_FREE_BUSINESS_NUMBER {
+        return None;
+    }
+    let first_nine = format!("{member:09}");
+    let digits: Vec<u64> = first_nine
+        .bytes()
+        .map(|digit| u64::from(digit - b'0'))
+        .collect();
+    let weighted: u64 = digits
+        .iter()
+        .zip(BUSINESS_NUMBER_WEIGHTS)
+        .map(|(digit, weight)| digit * weight)
+        .sum();
+    let check = (10 - (weighted + digits[8] * 5 / 10) % 10) % 10;
+    Some(format!("{first_nine}{check}"))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Customer {
     First,
@@ -101,6 +122,18 @@ impl Pace {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_business_number_of_a_member_is_its_number_in_nine_digits_and_the_check_digit() {
+        assert_eq!(business_number_of(1).as_deref(), Some("0000000015"));
+        assert_eq!(business_number_of(9001).as_deref(), Some("0000090012"));
+        assert_eq!(
+            business_number_of(999_999).map(|number| number.len()),
+            Some(10)
+        );
+        assert_eq!(business_number_of(0), None);
+        assert_eq!(business_number_of(1_000_000), None);
+    }
 
     const RICH: Balances = Balances {
         first: 100_000,

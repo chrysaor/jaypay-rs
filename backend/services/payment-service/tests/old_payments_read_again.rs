@@ -17,7 +17,7 @@ const ANOTHER_MERCHANT: &str = "UPDATE ledger_line SET account_owner = '987654' 
      WHERE entry_key = $1 AND account_type = 'MERCHANT_PAYABLES'";
 
 async fn a_settled_payment(stack: &Stack) -> i64 {
-    let id = stack.beside.paid_to(&stack.beside.a_merchant()).await;
+    let id = stack.beside.paid_to(&stack.beside.a_merchant().await).await;
     stack.beside.service.settle().await;
     assert_eq!(stack.beside.service.status_of(id).await, "SETTLED");
     id

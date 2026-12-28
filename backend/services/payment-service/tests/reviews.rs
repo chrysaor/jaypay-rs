@@ -20,7 +20,7 @@ impl Stuck {
     async fn before_the_debit() -> Self {
         let service = Payment::start().await;
         let payer = service.jaypay.member_with_balance(10000);
-        let merchant = service.jaypay.merchant();
+        let merchant = service.merchant().await;
         let request_id = request_id();
         service
             .jaypay
@@ -48,7 +48,7 @@ impl Stuck {
     async fn after_a_debit_whose_answer_was_lost(balance: i64) -> Self {
         let service = Payment::start().await;
         let payer = service.jaypay.member_with_balance(balance);
-        let merchant = service.jaypay.merchant();
+        let merchant = service.merchant().await;
         let request_id = request_id();
         service
             .jaypay
@@ -211,7 +211,7 @@ async fn a_payment_the_sweep_gave_up_is_listed_with_what_it_waits_for() {
 async fn a_payment_the_sweep_still_tries_or_that_finished_is_not_listed() {
     let service = Payment::start().await;
     let payer = service.jaypay.member_with_balance(10000);
-    let merchant = service.jaypay.merchant();
+    let merchant = service.merchant().await;
     service
         .pay(&payment(&request_id(), &payer, &merchant, "3000"))
         .await;
@@ -555,7 +555,7 @@ async fn closing_without_a_reason_a_named_staff_member_or_a_payment_in_review_is
  {
     let stuck = Stuck::before_the_debit().await;
     stuck.money_service_answers_again();
-    let merchant = stuck.service.jaypay.merchant();
+    let merchant = stuck.service.merchant().await;
     let paid = stuck
         .service
         .pay(&payment(&request_id(), &stuck.payer, &merchant, "100"))
@@ -646,7 +646,7 @@ async fn a_debit_that_was_voided_and_whose_payment_was_not_closed_ends_the_payme
 }
 
 async fn given_up_payments(service: &Payment) -> Vec<i64> {
-    let merchant = service.jaypay.merchant();
+    let merchant = service.merchant().await;
     let mut ids = Vec::new();
     for _ in 0..3 {
         let payer = service.jaypay.member_with_balance(10000);
@@ -717,7 +717,7 @@ async fn the_payments_to_review_page_oldest_first_after_a_mark_also_without_a_pa
 async fn the_history_and_the_merchant_list_say_how_far_the_confirmation_of_a_payment_got() {
     let service = Payment::start().await;
     let payer = service.jaypay.member_with_balance(10000);
-    let merchant = service.jaypay.merchant();
+    let merchant = service.merchant().await;
     let request_id = request_id();
     service
         .jaypay

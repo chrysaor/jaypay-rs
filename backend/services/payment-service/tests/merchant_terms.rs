@@ -2,14 +2,13 @@ mod support;
 
 use reqwest::{RequestBuilder, StatusCode};
 use serde_json::{Value, json};
-use support::{Payment, error, payment, request_id};
+use support::{Payment, admission_of, error, payment, request_id};
 use uuid::Uuid;
 
 const STAFF: &str = "operator-kim";
 const SITE: &str = "x-jaypay-customer-site";
 const MEMBER: &str = "x-jaypay-member-id";
-const ENROLLED_REASON: &str =
-    "Enrolled by its first payment or checkout session at the default fee rate of payment-service";
+const ENROLLED_REASON: &str = "Admitted as a merchant at the default fee rate of payment-service";
 
 type Row = (
     String,
@@ -132,7 +131,7 @@ async fn credential(service: &Payment, merchant: &str) -> String {
 async fn every_change_of_the_fee_rate_or_the_status_writes_a_row_with_both_values_the_staff_member_and_the_reason()
  {
     let service = Payment::start().await;
-    let merchant = service.jaypay.merchant();
+    let merchant = service.merchant().await;
     first_payment(&service, &merchant).await;
     first_payment(&service, &merchant).await;
     assert_eq!(rows(&service, &merchant).await, enrolled("250"));
@@ -191,10 +190,9 @@ async fn every_change_of_the_fee_rate_or_the_status_writes_a_row_with_both_value
 }
 
 #[tokio::test]
-async fn a_merchant_staff_records_before_its_first_payment_starts_its_history_with_the_staff_member()
- {
+async fn a_change_by_staff_before_the_first_payment_follows_the_rows_of_the_admission() {
     let service = Payment::start().await;
-    let merchant = service.jaypay.merchant();
+    let merchant = service.merchant().await;
 
     changed(
         &service,
@@ -217,6 +215,24 @@ async fn a_merchant_staff_records_before_its_first_payment_starts_its_history_wi
             row(
                 "FEE_RATE",
                 None,
+                "250",
+                "ENROLLED",
+                ENROLLED_REASON,
+                None,
+                None
+            ),
+            row(
+                "STATUS",
+                None,
+                "ACTIVE",
+                "ENROLLED",
+                ENROLLED_REASON,
+                None,
+                None
+            ),
+            row(
+                "FEE_RATE",
+                Some("250"),
                 "120",
                 "CONFIRMED_WITH_THE_OTHER_SIDE",
                 "Signed up with a reduced rate",
@@ -225,7 +241,7 @@ async fn a_merchant_staff_records_before_its_first_payment_starts_its_history_wi
             ),
             row(
                 "STATUS",
-                None,
+                Some("ACTIVE"),
                 "SUSPENDED",
                 "CONFIRMED_WITH_THE_OTHER_SIDE",
                 "Signed up with a reduced rate",
@@ -240,7 +256,7 @@ async fn a_merchant_staff_records_before_its_first_payment_starts_its_history_wi
 async fn a_change_without_a_reason_a_known_reason_code_or_a_named_staff_member_is_refused_and_changes_nothing()
  {
     let service = Payment::start().await;
-    let merchant = service.jaypay.merchant();
+    let merchant = service.merchant().await;
     first_payment(&service, &merchant).await;
     let terms = json!({"feeRateBasisPoints": 0, "merchantStatus": "SUSPENDED"});
     let with = |extra: Value| {
@@ -320,7 +336,7 @@ async fn a_change_without_a_reason_a_known_reason_code_or_a_named_staff_member_i
 #[tokio::test]
 async fn a_row_of_the_history_is_neither_changed_nor_deleted() {
     let service = Payment::start().await;
-    let merchant = service.jaypay.merchant();
+    let merchant = service.merchant().await;
     first_payment(&service, &merchant).await;
     let pool = service.database.pool();
 
@@ -337,12 +353,14 @@ async fn a_row_of_the_history_is_neither_changed_nor_deleted() {
 }
 
 #[tokio::test]
-async fn a_change_or_an_enrollment_whose_row_cannot_be_written_changes_nothing() {
+async fn a_change_or_an_admission_whose_row_cannot_be_written_changes_nothing() {
     let service = Payment::start().await;
-    let merchant = service.jaypay.merchant();
+    let merchant = service.merchant().await;
     first_payment(&service, &merchant).await;
-    let newcomer = service.jaypay.merchant();
-    let payer = service.jaypay.member_with_balance(10000);
+    let newcomer = service.jaypay.corporate_member();
+    service
+        .jaypay
+        .registers_account(&newcomer, "Shinhan", "110-333-444444");
     sqlx::query(
         "ALTER TABLE merchant_term_change ADD CONSTRAINT refuses_every_row CHECK (term = 'NEVER') NOT VALID",
     )
@@ -357,9 +375,7 @@ async fn a_change_or_an_enrollment_whose_row_cannot_be_written_changes_nothing()
         json!({"feeRateBasisPoints": 0, "merchantStatus": "SUSPENDED", "reasonCode": "OTHER", "reason": "Looked at it"}),
     )
     .await;
-    let (first, _) = service
-        .post(&payment(&request_id(), &payer, &newcomer, "3000"))
-        .await;
+    let (first, _) = service.admit(&newcomer, admission_of(&newcomer)).await;
 
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
     let (_, merchant_now) = service.get(&format!("/merchants/{merchant}")).await;
@@ -370,14 +386,21 @@ async fn a_change_or_an_enrollment_whose_row_cannot_be_written_changes_nothing()
         service.get(&format!("/merchants/{newcomer}")).await.0,
         StatusCode::NOT_FOUND
     );
-    assert_eq!(service.jaypay.balance(&payer), 10000);
+    assert_eq!(
+        service
+            .count("SELECT count(*) FROM merchant_admission")
+            .await,
+        1
+    );
+    assert_eq!(service.count("SELECT count(*) FROM merchant").await, 1);
+    assert_eq!(rows(&service, &newcomer).await, []);
     assert_eq!(rows(&service, &merchant).await, enrolled("250"));
 }
 
 #[tokio::test]
 async fn the_merchant_reads_when_and_why_it_was_switched_off_until_it_is_switched_on_again() {
     let service = Payment::start().await;
-    let merchant = service.jaypay.merchant();
+    let merchant = service.merchant().await;
     first_payment(&service, &merchant).await;
     let own = credential(&service, &merchant).await;
     let url = format!("/merchants/{merchant}");
@@ -431,15 +454,22 @@ async fn the_merchant_reads_when_and_why_it_was_switched_off_until_it_is_switche
     assert_eq!(off["suspensionReasonCode"], "OTHER");
     assert_eq!(off["suspensionReason"], "Chargebacks under review");
     assert!(!off.to_string().contains(STAFF), "{off}");
-    assert_eq!(off_by_member, off);
+    assert_eq!(off_by_member["representativeName"], "Kim Representative");
+    assert_eq!(off["representativeName"], Value::Null, "{off}");
+    let mut without_the_representative = off_by_member.clone();
+    without_the_representative
+        .as_object_mut()
+        .unwrap()
+        .remove("representativeName");
+    assert_eq!(without_the_representative, off);
 }
 
 #[tokio::test]
 async fn the_merchant_and_staff_read_its_history_newest_first_and_only_staff_reads_who_changed_it()
 {
     let service = Payment::start().await;
-    let merchant = service.jaypay.merchant();
-    let other = service.jaypay.merchant();
+    let merchant = service.merchant().await;
+    let other = service.merchant().await;
     first_payment(&service, &merchant).await;
     first_payment(&service, &other).await;
     changed(
@@ -532,7 +562,7 @@ async fn the_merchant_and_staff_read_its_history_newest_first_and_only_staff_rea
         (
             get(
                 &service,
-                &format!("/merchants/{}/changes", service.jaypay.merchant()),
+                &format!("/merchants/{}/changes", service.jaypay.corporate_member()),
             ),
             StatusCode::NOT_FOUND,
             "MERCHANT_NOT_FOUND",

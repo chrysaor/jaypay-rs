@@ -682,7 +682,7 @@ const STOOD_WITHOUT_A_WALLET: &str =
 
 impl Beside {
     async fn paid_by(&self, payer: &str) -> Paid {
-        let merchant = self.a_merchant();
+        let merchant = self.a_merchant().await;
         let (payment_id, answer) = self.pays(payer, &merchant).await;
         assert_eq!(answer["paymentStatus"], "PAID", "{answer}");
         let (status, issued) = self
