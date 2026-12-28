@@ -302,6 +302,92 @@ async fn an_administrator_that_is_not_a_superuser_prepares_a_database_again_and_
 }
 
 #[tokio::test]
+async fn a_database_restored_without_its_acl_must_be_provisioned_even_after_the_owner_changed() {
+    let mut server = Server::start().await;
+    of_a_cloud(&mut server).await;
+    bootstrapped_and_migrated(&server).await;
+
+    let role = ADMINISTRATOR_OF_A_CLOUD;
+    let options: sqlx::postgres::PgConnectOptions = server.url(role).parse().unwrap();
+    let mut cloud = PgConnection::connect_with(
+        &options
+            .database("postgres")
+            .password(&server.signs_in[role]),
+    )
+    .await
+    .unwrap();
+    for sql in [
+        "GRANT money_owner TO CURRENT_USER WITH INHERIT TRUE, SET TRUE",
+        "ALTER DATABASE money RENAME TO money_copy",
+        "CREATE DATABASE money TEMPLATE money_copy OWNER money_owner",
+        "REVOKE money_owner FROM CURRENT_USER",
+    ] {
+        sqlx::query(sql).execute(&mut cloud).await.unwrap();
+    }
+    cloud.close().await.unwrap();
+    server.provisioned_by(role).await;
+    assert!(
+        server
+            .scalar::<bool>(
+                "SELECT datacl IS NULL AND datdba = 'money_owner'::regrole FROM pg_database WHERE datname = 'money'",
+            )
+            .await
+    );
+
+    refused_until_repaired(&server, "PUBLIC may connect").await;
+}
+
+#[tokio::test]
+async fn the_bootstrap_detects_partial_grants_after_the_owner_changed() {
+    let mut server = Server::start().await;
+    of_a_cloud(&mut server).await;
+    bootstrapped_and_migrated(&server).await;
+    as_the_cloud(
+        &server,
+        "GRANT money_owner TO CURRENT_USER WITH INHERIT TRUE, SET TRUE; \
+         GRANT TEMPORARY ON DATABASE money TO PUBLIC; \
+         REVOKE money_owner FROM CURRENT_USER",
+    )
+    .await;
+    refused_until_repaired(&server, "PUBLIC may create temporary tables").await;
+    as_the_cloud(
+        &server,
+        "GRANT money_owner TO CURRENT_USER WITH INHERIT TRUE, SET TRUE; \
+         REVOKE CONNECT ON DATABASE money FROM money_service; \
+         REVOKE money_owner FROM CURRENT_USER",
+    )
+    .await;
+    refused_until_repaired(&server, "money_service may not connect").await;
+}
+
+async fn refused_until_repaired(server: &Server, reason: &str) {
+    let role = ADMINISTRATOR_OF_A_CLOUD;
+    for _ in 0..2 {
+        let refused = bootstrap(&server.database(role).await).await.unwrap_err();
+        assert!(
+            matches!(&refused, SchemaFailed::NotYetProvisioned(found) if found == &[reason]),
+            "{refused}"
+        );
+        assert!(!the_cloud_may_act_as_the_owner(server).await);
+    }
+
+    as_the_cloud(
+        server,
+        "GRANT money_owner TO CURRENT_USER WITH INHERIT TRUE, SET TRUE",
+    )
+    .await;
+    server.provisioned_by(role).await;
+    bootstrapped_and_migrated(server).await;
+    server
+        .connection(SERVICE)
+        .await
+        .unwrap()
+        .close()
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
 async fn the_membership_of_the_owner_the_release_before_granted_the_administrator_is_taken_back_by_the_bootstrap()
  {
     let mut server = Server::start().await;
