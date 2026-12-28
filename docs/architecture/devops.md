@@ -34,7 +34,7 @@ The local Dev compatibility check renders a proposed chart revision with an envi
 
 The local OCI rehearsal compares packaged service charts with the working tree and exercises pinned sources in Argo CD manifest generation. [Deployment guide](../../deploy/README.md#local-oci-chart-rehearsal).
 
-The [Dev inventory rehearsal](../runbooks/runtime-image-inventory.md) groups synthetic running containers by repository, platform and child digest. No cluster collector is installed.
+The [Dev inventory rehearsal](../runbooks/runtime-image-inventory.md) groups synthetic running containers by repository, platform and child digest. It also compares supplied Trivy reports with the snapshot and counts scan failures.
 
 ## Assessment
 

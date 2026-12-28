@@ -1,0 +1,123 @@
+import datetime
+import json
+from pathlib import Path
+import re
+import sys
+
+import image_scan
+from runtime_inventory import INVALID, LIMIT, compare_notices, observations, require, unique_fields
+
+
+def timestamp(text):
+    require(re.fullmatch(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})", text))
+    return datetime.datetime.fromisoformat(text.replace("Z", "+00:00"))
+
+
+def validate(record, image, platform, now, version):
+    require(type(record["exit_code"]) is int and record["exit_code"] == 0)
+    db, report = record["db"], record["report"]
+    require(type(db["Version"]) is int and db["Version"] == 2)
+    require(timestamp(db["UpdatedAt"]) <= timestamp(report["CreatedAt"]) <= now < timestamp(db["NextUpdate"]))
+    require(report["Trivy"] == {"Version": version})
+    require(image_scan.valid_image_report(report) and image_scan.matches_request(report, image, platform))
+    metadata = report["Metadata"]
+    if "RepoDigests" in metadata:
+        digests = metadata["RepoDigests"]
+        require(isinstance(digests, list) and all(re.fullmatch(r"[^@\s]+@sha256:[a-f0-9]{64}", d) for d in digests))
+        require(image_scan.canonical_image(image) in {image_scan.canonical_image(d) for d in digests})
+    config = metadata["ImageConfig"]
+    require((config["os"], config["architecture"]) == tuple(platform.split("/")))
+    require(any(result.get("Class") in ("os-pkgs", "lang-pkgs") for result in report["Results"]))
+    seen = {}
+    for result in report["Results"]:
+        for item in result.get("Vulnerabilities", []):
+            key = tuple(item.get(field, "") for field in ("VulnerabilityID", "PkgName", "InstalledVersion", "FixedVersion"))
+            require(all(value == value.strip() for value in key))
+            evidence = item["Severity"], item.get("PublishedDate")
+            require(seen.setdefault(key, evidence) == evidence)
+    return report
+
+
+def policy_name(repository, released):
+    if released:
+        alias = image_scan.exception_image(repository, "ghcr.io/chrysaor")
+        if alias != repository:
+            return alias
+    return image_scan.canonical_image(repository)
+
+
+def policy_entries(text, today):
+    require(isinstance(json.loads(text, object_pairs_hook=unique_fields)["exceptions"], list))
+    entries, problems = image_scan.read_exceptions(text, today)
+    require(not problems)
+    keys = set()
+    for entry in entries:
+        if not image_scan.OURS.fullmatch(entry["image"]):
+            entry["image"] = image_scan.canonical_image(entry["image"])
+        keys.add((entry["image"], entry["id"], entry["package"]))
+    require(len(entries) == len(keys))
+    return entries
+
+
+def compare(data, now, exceptions, version):
+    require("runtime" not in data and "attestations" not in data and isinstance(data["reports"], list))
+    result, targets, versions, listed = observations(data)
+    records, seen, errors = [], {}, set()
+    unused, unfixed = set(), set()
+    for index, record in enumerate(data["reports"]):
+        try:
+            target = record["name"], record["digest"], record["platform"]
+            require(target in targets)
+        except INVALID:
+            errors.add(index)
+            continue
+        name, digest, platform = target
+        try:
+            if seen.setdefault(target, record) != record:
+                errors.add(target)
+            image = name + "@" + digest
+            report = validate(record, image, platform, now, version)
+            policy = exceptions if target not in versions or set(versions[target]) == {data["approved"]} else []
+            scan = image_scan.evaluate(image, report, policy, now.date(), policy_name(name, target in versions))
+            for entries, keys in ((scan["unused"], unused), (scan["unfixed"], unfixed)):
+                keys.update((target, item["id"], item["package"]) for item in entries)
+            blocked = [dict(id=item["id"], package=item["package"]) for item in scan["blocked"]]
+            records.append(dict(name=name, digest=digest, platform=platform, blocked=blocked, error=False))
+        except INVALID:
+            errors.add(target)
+    errors.update(targets - seen.keys())
+    try:
+        notices = compare_notices(dict(runtime=records, daily=data["daily"]), targets, listed)
+    except INVALID:
+        notices = compare_notices(dict(runtime=records, daily=[]), targets, listed)
+        errors.add("daily")
+    notices["scan_errors"] += len(errors)
+    notices["complete"] = (notices["complete"] and result["complete"] and not errors
+                           and not any(result[k] for k in ("unlisted", "ambiguous", "unexpected")))
+    return dict(result, **notices, unused=len(unused), unfixed=len(unfixed))
+
+
+def evaluate(data, now, policy_text, version):
+    try:
+        return compare(data, now, policy_entries(policy_text, now.date()), version)
+    except INVALID:
+        return dict(complete=False, scan_errors=1)
+
+
+def main():
+    try:
+        raw = sys.stdin.buffer.read(LIMIT + 1)
+        require(len(raw) <= LIMIT)
+        data = json.loads(raw.decode(), object_pairs_hook=unique_fields)
+        pin, = sys.argv[1:]
+        version = re.fullmatch(r"aquasec/trivy:(\d+\.\d+\.\d+)@sha256:[0-9a-f]{64}", pin)[1]
+        policy = Path("image-exceptions.json").read_text()
+        result = evaluate(data, datetime.datetime.now(datetime.timezone.utc), policy, version)
+    except INVALID + (OSError,):
+        result = dict(complete=False, scan_errors=1)
+    print(json.dumps(result, sort_keys=True))
+    return 0 if result["complete"] and not result["blocked"] and not result["unused"] else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())
