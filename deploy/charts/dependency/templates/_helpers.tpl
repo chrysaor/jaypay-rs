@@ -141,7 +141,9 @@ data:
 
 {{- define "dependency.filesChecksum" -}}
 {{- $content := "" }}
-{{- if eq .Release.Name "prometheus" }}
+{{- if and (eq .Release.Name "settlement-clickhouse") .Values.authority }}
+{{- $content = printf "%s\n%s" .Values.env.SETTLEMENT_POSTGRES_ADDRESS (include "dependency.settlementData" .) }}
+{{- else if eq .Release.Name "prometheus" }}
 {{- $content = printf "%s\n%s" (include "dependency.prometheusConfig" .) (include "dependency.prometheusRules" .) }}
 {{- else }}
 {{- range $path, $_ := .Files.Glob (printf "files/%s**" .Release.Name) }}

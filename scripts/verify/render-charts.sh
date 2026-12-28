@@ -30,6 +30,54 @@ reject_platform --set-string clusterEnvironment=dev --set-string 'scrapeNamespac
 
 mkdir -p "$out/ci"
 namespace=ci
+settlement=deploy/envs/dev/dependency/settlement-clickhouse.yaml
+address=env.SETTLEMENT_POSTGRES_ADDRESS
+external=database.example.internal:5432
+authority=aws-rds-ap-northeast-1
+reject_settlement() {
+  if helm template settlement-clickhouse deploy/charts/dependency -f "$settlement" "$@" >"$messages" 2>&1; then
+    echo "render-charts: settlement-clickhouse accepted unsafe PostgreSQL settings ($*)" >&2
+    exit 1
+  fi
+}
+reject_settlement --set-string "$address=$external"
+reject_settlement --set-string "$address="
+reject_settlement --set "$address=null"
+reject_settlement --set-string "authority=$authority"
+reject_settlement --set-string "$address=$external" --set-string authority=missing
+reject_settlement --set-string "$address=127.0.0.1:5432" --set-string "authority=$authority"
+reject_settlement --set-string "$address=database.example.internal:65536" --set-string "authority=$authority"
+reject_settlement --set-string "$address=database.example.internal:5432|other.example.internal:5432" --set-string "authority=$authority"
+reject_settlement --set-string 'env.SETTLEMENT_POSTGRES_ADDRESS=$(HOST):5432' --set-string "authority=$authority"
+reject_settlement --set-string secretEnv.SETTLEMENT_POSTGRES_ADDRESS=OTHER
+reject_settlement --set-string optionalSecretEnv.SETTLEMENT_POSTGRES_ADDRESS=OTHER
+reject_settlement --set secretEnv.SETTLEMENT_COPY_PASSWORD=null
+reject_settlement --set secretEnv.SETTLEMENT_READ_MODEL_PASSWORD=null
+reject_settlement --set-string secretEnv.SETTLEMENT_READ_MODEL_PASSWORD=SETTLEMENT_COPY_PASSWORD
+reject_settlement --set-string optionalSecretEnv.SETTLEMENT_COPY_PASSWORD=OTHER
+reject_settlement --set-string env.PGSSLMODE=disable
+printf 'env:\n  SETTLEMENT_COPY_PASSWORD: %s\n' "$(cat /proc/sys/kernel/random/uuid)" | reject_settlement -f -
+
+settlement_revision() {
+  render settlement-clickhouse deploy/charts/dependency "$1" \
+    -f "$settlement" --set-string "$address=$2" --set-string "authority=$authority"
+  if ! grep -q '^immutable: true$' "$1" ||
+    [ "$(grep -Fc '<sslmode overridable="false">verify-full</sslmode>' "$1")" -ne 2 ] ||
+    [ "$(grep -Fc '<sslrootcert overridable="false">/etc/jaypay/authority/authority.pem</sslrootcert>' "$1")" -ne 2 ] ||
+    [ "$(grep -Fc '<addresses_expr from_env="SETTLEMENT_POSTGRES_ADDRESS" overridable="false"/>' "$1")" -ne 2 ] ||
+    ! awk '$1 == "name:" && $2 ~ /^settlement-clickhouse-tls-/ { names[$2]++ }
+           END { for (name in names) if (names[name] == 2) { print name; exit 0 }; exit 1 }' "$1"; then
+    echo "render-charts: the external settlement Pod needs its own immutable TLS configuration" >&2
+    exit 1
+  fi
+}
+original=$(settlement_revision "$out/ci/settlement-clickhouse.yaml" "$external")
+changed=$(settlement_revision "$(mktemp)" other.example.internal:5432)
+if [ "$original" = "$changed" ]; then
+  echo "render-charts: changing the settlement PostgreSQL endpoint reused the same configuration" >&2
+  exit 1
+fi
+
 for values in deploy/charts/*/ci/*.yaml; do
   [ -e "$values" ] || continue
   chart=${values%/ci/*}
