@@ -1,8 +1,7 @@
 import { useSearchParams } from 'react-router'
 
-function trailOf(text: string | null) {
-  const steps = (text ?? '').split(',')
-  return steps.every((step) => /^[1-9][0-9]*$/.test(step)) ? steps.map(Number) : []
+function isId(step: string) {
+  return /^[1-9][0-9]*$/.test(step)
 }
 
 export function beforeOf(before: number | null) {
@@ -13,10 +12,9 @@ export function pageQuery(before: number | null) {
   return before === null ? '?size=50' : `?size=50&before=${String(before)}`
 }
 
-export function useMarkTrail(name = 'trail', isMark: (mark: string) => boolean = () => true) {
+export function useMarkTrail(name = 'trail') {
   const [params, setParams] = useSearchParams()
-  const marks = params.getAll(name).filter((mark) => mark !== '')
-  const trail = marks.every(isMark) ? marks : []
+  const trail = params.getAll(name).filter((mark) => mark !== '')
   const move = (next: string[]) => {
     const changed = new URLSearchParams(params)
     changed.delete(name)
@@ -38,10 +36,11 @@ export function useMarkTrail(name = 'trail', isMark: (mark: string) => boolean =
   }
 }
 
-export function useTrail(name = 'trail') {
+export function useStepTrail(isStep: (step: string) => boolean, name = 'trail') {
   const [params, setParams] = useSearchParams()
-  const trail = trailOf(params.get(name))
-  const move = (next: number[]) => {
+  const steps = (params.get(name) ?? '').split(',')
+  const trail = steps.every(isStep) ? steps : []
+  const move = (next: string[]) => {
     const changed = new URLSearchParams(params)
     if (next.length > 0) changed.set(name, next.join(','))
     else changed.delete(name)
@@ -56,8 +55,19 @@ export function useTrail(name = 'trail') {
     newer: () => {
       move(trail.slice(0, -1))
     },
-    older: (before: number) => {
+    older: (before: string) => {
       move([...trail, before])
+    },
+  }
+}
+
+export function useTrail(name = 'trail') {
+  const { before, older, ...pages } = useStepTrail(isId, name)
+  return {
+    ...pages,
+    before: before === null ? null : Number(before),
+    older: (next: number) => {
+      older(String(next))
     },
   }
 }

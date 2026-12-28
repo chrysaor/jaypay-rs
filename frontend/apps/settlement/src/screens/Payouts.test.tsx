@@ -387,9 +387,33 @@ describe('payouts', () => {
     ]))
   })
 
+  test.each([
+    ['5,4', '4'],
+    ['prepared-41,prepared-40,5', '5'],
+    ['prepared-41,prepared-40', 'prepared-40'],
+  ])('a link with the trail %s opens its third page or later', async (trail, before) => {
+    const received = fakeRoutes({
+      ...signedInAs('settlement-operator'),
+      [`${unconfirmedRoute}&before=${before}`]: { body: { payouts: [payout], nextBefore: 3 } },
+      [`${unconfirmedRoute}&before=3`]: { body: { payouts: [{ ...payout, payoutId: 2, requestId: 'settlement-39' }], nextBefore: null } },
+    })
+    const user = renderApp(`/payouts?status=UNCONFIRMED&trail=${trail}`)
+
+    expect(await screen.findByRole('row', { name: /settlement-42/ })).toBeInTheDocument()
+    expect(screen.getByText(`Page ${String(trail.split(',').length + 1)}`)).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Older' }))
+    expect(await screen.findByRole('row', { name: /settlement-39/ })).toBeInTheDocument()
+    expect(received.map((request) => request.url).filter((url) => url.includes('/payouts?'))).toEqual([
+      `/api/payment/settlement/payouts?status=UNCONFIRMED&size=50&before=${before}`,
+      '/api/payment/settlement/payouts?status=UNCONFIRMED&size=50&before=3',
+    ])
+    await user.click(screen.getByRole('button', { name: 'Newer' }))
+    expect(await screen.findByRole('row', { name: /settlement-42/ })).toBeInTheDocument()
+  })
+
   test.each(['5,x', 'prepared-', 'prepared-0', '05', 'x'])('a trail with %s, which is no mark of a payout, opens the newest page', async (mark) => {
     const received = fakeRoutes({ ...signedInAs('settlement-operator'), [unconfirmedRoute]: { body: { payouts: [payout], nextBefore: null } } })
-    renderApp(`/payouts?status=UNCONFIRMED&trail=4&trail=${mark}`)
+    renderApp(`/payouts?status=UNCONFIRMED&trail=4,${mark}`)
 
     expect(await screen.findByRole('row', { name: /settlement-42/ })).toBeInTheDocument()
     expect(screen.queryByRole('navigation', { name: 'Pages' })).not.toBeInTheDocument()

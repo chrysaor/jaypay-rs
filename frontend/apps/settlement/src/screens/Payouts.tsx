@@ -13,7 +13,7 @@ import { ExportMenu } from '../ExportMenu'
 import { formatWaiting } from '../format'
 import { useAccess, useMemberId } from '../permissions'
 import { CursorPager } from '@jaypay/ui/CursorPager'
-import { useMarkTrail } from '@jaypay/ui/trail'
+import { useStepTrail } from '@jaypay/ui/trail'
 
 const statusLabels: Record<PayoutStatus, string> = {
   CLOSED_BUT_PAID: 'Paid by the bank after a close as not paid',
@@ -145,7 +145,7 @@ export function Payouts() {
   const queryClient = useQueryClient()
   const [params, setParams] = useSearchParams()
   const status = payoutStatusOf(params.get('status'))
-  const trail = useMarkTrail('trail', isPayoutMark)
+  const trail = useStepTrail(isPayoutMark)
   const payouts = useQuery({
     queryKey: ['payouts', status, trail.before],
     queryFn: () => findPayouts(status, trail.before),
