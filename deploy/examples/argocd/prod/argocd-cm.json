@@ -1,0 +1,13 @@
+{
+  "apiVersion": "v1",
+  "kind": "ConfigMap",
+  "metadata": {"name": "argocd-cm", "namespace": "argocd"},
+  "data": {
+    "url": "https://argocd.prod.invalid",
+    "admin.enabled": "false",
+    "users.anonymous.enabled": "false",
+    "exec.enabled": "false",
+    "application.sync.requireOverridePrivilegeForRevisionSync": "true",
+    "oidc.config": "{\"name\":\"Keycloak\",\"issuer\":\"https://keycloak.prod.invalid/realms/staff\",\"clientID\":\"jaypay-argocd-prod\",\"clientSecret\":\"$oidc.keycloak.clientSecret\",\"requestedScopes\":[\"openid\",\"profile\",\"email\",\"groups\"]}"
+  }
+}

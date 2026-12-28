@@ -27,7 +27,7 @@ FRONTEND_DEPS := frontend/node_modules/.package-lock.json
 GIT_COMMON_DIR :=$(shell git rev-parse --path-format=absolute --git-common-dir)
 
 .DEFAULT_GOAL := help
-.PHONY: runtime-image-inventory runtime-image-notices rollout-dev-observe rollout-dev rollout-dev-stage rollout-dev-stage-pods help events build test coverage verify verify-selftest images scan scan-images third-party-images scan-third-party-images scan-release-images image-fingerprint save-images load-images scan-notice push push-manifest subjects sboms push-charts release-manifest approved-manifest promote publish-release deploy-dev promote-prod up up-prebuilt seed smoke zap e2e down k8s-up k8s-smoke k8s-oidc-check k8s-gitops-check k8s-policy-check k8s-down network-policy dependency-images gateway-config diagrams terraform-docs lock release-branch cluster-up cluster-down traffic load shop-key k8s-admission-check
+.PHONY: runtime-image-inventory runtime-image-notices rollout-dev-observe rollout-dev rollout-dev-stage rollout-dev-stage-pods help events build test coverage verify verify-selftest images scan scan-images third-party-images scan-third-party-images scan-release-images image-fingerprint save-images load-images scan-notice push push-manifest subjects sboms push-charts release-manifest approved-manifest promote publish-release deploy-dev promote-prod up up-prebuilt seed smoke zap e2e down k8s-up k8s-smoke k8s-argocd-ui k8s-oidc-check k8s-gitops-check k8s-policy-check k8s-down network-policy dependency-images gateway-config diagrams terraform-docs lock release-branch cluster-up cluster-down traffic load shop-key k8s-admission-check
 
 help:
 	@echo "make build                     compile the backend and build the frontend"
@@ -78,6 +78,7 @@ help:
 	@echo "make k8s-up | k8s-down         start or delete the local kind cluster jaypay"
 	@echo "make check-revgate             compare synthetic traces and metrics with revgate 0.7.0 in local Docker"
 	@echo "make k8s-smoke                 drive the cluster end to end through its gateway"
+	@echo "make k8s-argocd-ui            open a temporary local Argo CD dashboard with kind operator access"
 	@echo "make k8s-oidc-check            check two test identities against local Argo CD and Keycloak"
 	@echo "make k8s-gitops-check          prove that Argo CD follows a commit and reverts a manual change"
 	@echo "make k8s-policy-check          prove that NetworkPolicy lets through the allowed calls and refuses the rest"
@@ -318,6 +319,9 @@ check-revgate:
 
 k8s-smoke:
 	scripts/cluster/k8s.sh smoke
+
+k8s-argocd-ui:
+	python3 scripts/cluster/argocd_ui.py
 
 k8s-oidc-check: $(FRONTEND_DEPS)
 	@env -i PATH="$$PATH" HOME="$$HOME" node frontend/e2e/argocd-oidc.ts < build/argocd-oidc.env
