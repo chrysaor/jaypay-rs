@@ -25,8 +25,8 @@ struct Merchants {
 impl Merchants {
     async fn paid() -> Self {
         let service = Payment::start().await;
-        let off = service.jaypay.merchant_with_account("jaybank", "100-1");
-        let other = service.jaypay.merchant_with_account("otherbank", "200-2");
+        let off = service.merchant_with_account("jaybank", "100-1").await;
+        let other = service.merchant_with_account("otherbank", "200-2").await;
         let off_payment = service.paid(&off, 9700).await;
         let other_payment = service.paid(&other, 4850).await;
         Self {

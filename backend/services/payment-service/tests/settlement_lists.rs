@@ -33,7 +33,7 @@ async fn three_unconfirmed_payouts_and_three_succeeded_refunds(service: &Payment
         .with(|ledger| ledger.silent_accounts.insert(ACCOUNT.1.to_owned()));
     let mut paid = Vec::new();
     for _ in 0..3 {
-        let merchant = service.jaypay.merchant_with_account(ACCOUNT.0, ACCOUNT.1);
+        let merchant = service.merchant_with_account(ACCOUNT.0, ACCOUNT.1).await;
         let payment = service.paid(&merchant, 9700).await;
         paid.push((merchant, payment));
     }
@@ -130,7 +130,7 @@ async fn pages_newest_first_by(service: &Payment, list: &str, rows_under: &str, 
 #[tokio::test]
 async fn the_keys_of_a_merchant_page_newest_first_also_without_a_page_asked() {
     let service = Payment::start().await;
-    let merchant = service.jaypay.merchant();
+    let merchant = service.merchant().await;
     for _ in 0..3 {
         let (status, issued) = service
             .send(
@@ -190,7 +190,7 @@ async fn the_payout_stops_of_merchants_are_the_open_blocks_of_one_merchant_and_p
 async fn a_request_without_a_page_gets_the_newest_fifty_of_a_settlement_list_and_the_cursor_of_the_next_page()
  {
     let service = Payment::start().await;
-    let merchant = service.jaypay.merchant();
+    let merchant = service.merchant().await;
     execute(
         &service,
         &format!(

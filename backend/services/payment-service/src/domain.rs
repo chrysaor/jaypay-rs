@@ -434,7 +434,6 @@ pub enum AccountOnFile {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum UnpaidReason {
     MerchantSwitchedOff,
-    NoBankAccount,
     LedgerRefused,
     DebitNotInLedger,
     DebitForAnotherMerchant,
@@ -464,13 +463,12 @@ pub enum MerchantPayouts {
 }
 
 impl UnpaidReason {
-    pub const ALL: [UnpaidReason; 21] = [
+    pub const ALL: [UnpaidReason; 20] = [
         UnpaidReason::MerchantSwitchedOff,
         UnpaidReason::MerchantPayoutsStopped,
         UnpaidReason::MerchantNotReconciled,
         UnpaidReason::RefundInProgress,
         UnpaidReason::MerchantBalanceNegative,
-        UnpaidReason::NoBankAccount,
         UnpaidReason::LedgerRefused,
         UnpaidReason::DebitNotInLedger,
         UnpaidReason::DebitForAnotherMerchant,
@@ -491,7 +489,6 @@ impl UnpaidReason {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::MerchantSwitchedOff => "MERCHANT_SWITCHED_OFF",
-            Self::NoBankAccount => "NO_BANK_ACCOUNT",
             Self::LedgerRefused => "LEDGER_REFUSED",
             Self::DebitNotInLedger => "PAYMENT_DEBIT_NOT_IN_LEDGER",
             Self::DebitForAnotherMerchant => "PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT",
@@ -521,25 +518,21 @@ impl UnpaidReason {
     }
 
     pub fn of(
-        merchant_switched_on: bool,
+        merchant_is_paid: bool,
         last_payout: Option<LastPayout>,
         hold: Option<SettlementHold>,
     ) -> Self {
-        Self::of_merchant(
-            merchant_switched_on,
-            MerchantPayouts::Flow,
-            last_payout,
-            hold,
-        )
+        Self::of_merchant(merchant_is_paid, MerchantPayouts::Flow, last_payout, hold)
     }
 
     pub fn of_merchant(
-        merchant_switched_on: bool,
+        merchant_is_paid: bool,
         merchant: MerchantPayouts,
         last_payout: Option<LastPayout>,
         hold: Option<SettlementHold>,
     ) -> Self {
-        if !merchant_switched_on {
+        let sent = last_payout.and_then(Self::of_a_payout_that_was_sent);
+        if !merchant_is_paid && sent.is_none() {
             return Self::MerchantSwitchedOff;
         }
         match merchant {
@@ -547,19 +540,28 @@ impl UnpaidReason {
             MerchantPayouts::NotReconciled => return Self::MerchantNotReconciled,
             MerchantPayouts::Flow => {}
         }
-        if last_payout.is_some_and(|last| last.bank_silent_since_close) {
-            return Self::PayoutClosedWithoutTheBank;
+        if let Some(sent) = sent {
+            return sent;
         }
         match (last_payout.map(|last| last.status), hold) {
-            (Some(PayoutStatus::Unconfirmed), _) => Self::PayoutUnconfirmed,
-            (Some(PayoutStatus::Processing), _) => Self::PayoutProcessing,
-            (Some(PayoutStatus::NeedsReview), _) => Self::PayoutNeedsReview,
-            (Some(PayoutStatus::ClosedButPaid), _) => Self::PayoutClosedButPaid,
-            (Some(status), _) if status.moved_money() => Self::PayoutNotSettled,
             (_, Some(hold)) => hold.reason(),
             (Some(PayoutStatus::Refused), None) => Self::PayoutRefused,
             (Some(_), None) => Self::PayoutNotSent,
             (None, None) => Self::NotTried,
+        }
+    }
+
+    fn of_a_payout_that_was_sent(last: LastPayout) -> Option<Self> {
+        if last.bank_silent_since_close {
+            return Some(Self::PayoutClosedWithoutTheBank);
+        }
+        match last.status {
+            PayoutStatus::Unconfirmed => Some(Self::PayoutUnconfirmed),
+            PayoutStatus::Processing => Some(Self::PayoutProcessing),
+            PayoutStatus::NeedsReview => Some(Self::PayoutNeedsReview),
+            PayoutStatus::ClosedButPaid => Some(Self::PayoutClosedButPaid),
+            status if status.moved_money() => Some(Self::PayoutNotSettled),
+            _ => None,
         }
     }
 }
@@ -568,7 +570,6 @@ pub const ENTRY_NOT_POSTABLE: &str = "ENTRY_NOT_POSTABLE";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SettlementHold {
-    NoBankAccount,
     LedgerRefused,
     DebitNotInLedger,
     DebitForAnotherMerchant,
@@ -578,8 +579,7 @@ pub enum SettlementHold {
 }
 
 impl SettlementHold {
-    pub const ALL: [SettlementHold; 7] = [
-        SettlementHold::NoBankAccount,
+    pub const ALL: [SettlementHold; 6] = [
         SettlementHold::LedgerRefused,
         SettlementHold::DebitNotInLedger,
         SettlementHold::DebitForAnotherMerchant,
@@ -588,13 +588,8 @@ impl SettlementHold {
         SettlementHold::EntryNotPostable,
     ];
 
-    pub const OF_THE_ACCOUNT: [SettlementHold; 1] = [SettlementHold::NoBankAccount];
-
-    const NO_BANK_ACCOUNT_AS_0_22_0_STORES_IT: &'static str = "BANK_ACCOUNT_NOT_VALID";
-
     pub fn reason(self) -> UnpaidReason {
         match self {
-            Self::NoBankAccount => UnpaidReason::NoBankAccount,
             Self::LedgerRefused => UnpaidReason::LedgerRefused,
             Self::DebitNotInLedger => UnpaidReason::DebitNotInLedger,
             Self::DebitForAnotherMerchant => UnpaidReason::DebitForAnotherMerchant,
@@ -612,28 +607,11 @@ impl SettlementHold {
         Self::ALL.into_iter().find(|hold| hold.as_str() == value)
     }
 
-    pub fn stored(value: &str) -> Option<Self> {
-        if value == Self::NO_BANK_ACCOUNT_AS_0_22_0_STORES_IT {
-            return Some(Self::NoBankAccount);
-        }
-        Self::parse(value)
-    }
-
-    pub fn stored_as(self) -> impl Iterator<Item = &'static str> {
-        let by_0_22_0 =
-            (self == Self::NoBankAccount).then_some(Self::NO_BANK_ACCOUNT_AS_0_22_0_STORES_IT);
-        std::iter::once(self.as_str()).chain(by_0_22_0)
-    }
-
     pub fn of_the_ledger_refusal(error: Option<&str>) -> Self {
         error
             .and_then(Self::parse)
             .filter(|hold| hold.names_the_debit())
             .unwrap_or(Self::LedgerRefused)
-    }
-
-    pub fn from_the_ledger(self) -> bool {
-        !Self::OF_THE_ACCOUNT.contains(&self)
     }
 
     fn names_the_debit(self) -> bool {
@@ -1807,7 +1785,140 @@ impl Term {
 
 pub const ENROLLED: &str = "ENROLLED";
 pub const ENROLLED_REASON: &str =
-    "Enrolled by its first payment or checkout session at the default fee rate of payment-service";
+    "Admitted as a merchant at the default fee rate of payment-service";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BusinessNumber(String);
+
+impl BusinessNumber {
+    const DIGITS: usize = 10;
+    const GROUPS: (usize, usize, usize) = (3, 2, 5);
+    const WEIGHTS: [u32; 9] = [1, 3, 7, 1, 3, 7, 1, 3, 5];
+
+    pub fn parse(value: &str) -> Option<Self> {
+        let digits = match value.split('-').collect::<Vec<_>>().as_slice() {
+            [whole] => (*whole).to_owned(),
+            [office, kind, serial] if (office.len(), kind.len(), serial.len()) == Self::GROUPS => {
+                [*office, *kind, *serial].concat()
+            }
+            _ => return None,
+        };
+        let numbers = digits
+            .chars()
+            .map(|digit| digit.is_ascii_digit().then(|| digit.to_digit(10)).flatten())
+            .collect::<Option<Vec<_>>>()?;
+        let [first_nine @ .., check] = numbers.as_slice() else {
+            return None;
+        };
+        (numbers.len() == Self::DIGITS && Self::check_digit(first_nine) == *check)
+            .then_some(Self(digits))
+    }
+
+    fn check_digit(first_nine: &[u32]) -> u32 {
+        let weighted: u32 = first_nine
+            .iter()
+            .zip(Self::WEIGHTS)
+            .map(|(digit, weight)| digit * weight)
+            .sum();
+        let carried = first_nine.last().map_or(0, |ninth| ninth * 5 / 10);
+        (10 - (weighted + carried) % 10) % 10
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct RepresentativeName(String);
+
+impl RepresentativeName {
+    pub const LONGEST: usize = 100;
+
+    pub fn parse(value: &str) -> Option<Self> {
+        let name = value.trim();
+        (!name.is_empty()
+            && name.chars().count() <= Self::LONGEST
+            && !name.chars().any(char::is_control))
+        .then(|| Self(name.to_owned()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Debug for RepresentativeName {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("RepresentativeName(not shown)")
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AdmittedBy {
+    Member,
+    Staff(String),
+}
+
+impl AdmittedBy {
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Member => "MEMBER",
+            Self::Staff(staff) => staff,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AdmissionRequest {
+    pub merchant: MembershipId,
+    pub business_number: BusinessNumber,
+    pub representative_name: RepresentativeName,
+    pub by: AdmittedBy,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Admission {
+    pub business_number: BusinessNumber,
+    pub representative_name: RepresentativeName,
+    pub account_registration: i64,
+    pub terms_accepted_at: OffsetDateTime,
+    pub admitted_by: String,
+    pub admitted_at: OffsetDateTime,
+}
+
+impl Admission {
+    pub fn is_the_one_asked(&self, request: &AdmissionRequest) -> bool {
+        self.business_number == request.business_number
+            && self.representative_name == request.representative_name
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AccountRefusal {
+    UnknownToTheBank,
+    Suspended,
+    HolderMismatch,
+    CompanyAccount,
+}
+
+impl AccountRefusal {
+    pub fn parse(code: &str) -> Option<Self> {
+        match code {
+            "NO_SUCH_ACCOUNT" => Some(Self::UnknownToTheBank),
+            "ACCOUNT_SUSPENDED" => Some(Self::Suspended),
+            "HOLDER_MISMATCH" => Some(Self::HolderMismatch),
+            "COMPANY_ACCOUNT" => Some(Self::CompanyAccount),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AccountCheck {
+    Confirmed,
+    Refused(AccountRefusal),
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TermChange {
@@ -1831,6 +1942,7 @@ pub struct RecordedChange {
 pub struct MerchantStanding {
     pub merchant: Merchant,
     pub suspension: Option<RecordedChange>,
+    pub admission: Admission,
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -2594,6 +2706,50 @@ pub struct ScheduleChange {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_business_number_is_ten_digits_whose_last_is_the_check_digit_of_the_nine_before() {
+        for (first_nine, check) in [("000000001", 5), ("000009001", 2), ("123456789", 1)] {
+            for last in 0..10 {
+                let number = format!("{first_nine}{last}");
+                assert_eq!(
+                    super::BusinessNumber::parse(&number).is_some(),
+                    last == check,
+                    "{number}"
+                );
+            }
+        }
+        let grouped = super::BusinessNumber::parse("000-00-90012").unwrap();
+        assert_eq!(grouped.as_str(), "0000090012");
+        for refused in [
+            "",
+            "000009001",
+            "00000900122",
+            "0000-0-90012",
+            "000-00-9001-2",
+            "000 00 90012",
+            " 0000090012",
+            "000009001\u{ff12}",
+            "\u{0660}000090012",
+        ] {
+            assert_eq!(super::BusinessNumber::parse(refused), None, "{refused:?}");
+        }
+    }
+
+    #[test]
+    fn a_representative_name_is_trimmed_and_never_shown_by_debug() {
+        let name = super::RepresentativeName::parse("  Kim Representative ").unwrap();
+        assert_eq!(name.as_str(), "Kim Representative");
+        assert!(!format!("{name:?}").contains("Kim"));
+        assert!(super::RepresentativeName::parse(&"k".repeat(100)).is_some());
+        for refused in ["", "   ", &"k".repeat(101), "Kim\nRepresentative"] {
+            assert_eq!(
+                super::RepresentativeName::parse(refused),
+                None,
+                "{refused:?}"
+            );
+        }
+    }
+
     use super::*;
 
     fn charge(basis_points: i64, amount: i64) -> Charge {
@@ -2603,10 +2759,14 @@ mod tests {
     }
 
     #[test]
-    fn only_a_hold_the_ledger_gave_is_settled_again_and_never_one_of_the_bank_account() {
+    fn every_hold_is_one_the_ledger_gave_and_a_hold_for_the_bank_account_of_before_is_read_as_none()
+    {
+        for of_before in ["NO_BANK_ACCOUNT", "BANK_ACCOUNT_NOT_VALID"] {
+            assert_eq!(SettlementHold::parse(of_before), None);
+            assert_eq!(UnpaidReason::parse(of_before), None);
+        }
         let from_the_ledger: Vec<&str> = SettlementHold::ALL
             .into_iter()
-            .filter(|hold| hold.from_the_ledger())
             .map(SettlementHold::as_str)
             .collect();
 
@@ -2644,6 +2804,7 @@ mod tests {
             ),
             (Some("PAYOUT_RECORDED_OTHERWISE"), "LEDGER_REFUSED"),
             (Some("NO_BANK_ACCOUNT"), "LEDGER_REFUSED"),
+            (Some("BANK_ACCOUNT_NOT_VALID"), "LEDGER_REFUSED"),
             (None, "LEDGER_REFUSED"),
         ] {
             let hold = SettlementHold::of_the_ledger_refusal(error);
@@ -2658,19 +2819,22 @@ mod tests {
     }
 
     #[test]
-    fn a_paid_payment_waits_for_one_reason_the_merchant_first_then_its_last_payout_then_its_hold() {
+    fn a_paid_payment_waits_for_one_reason_a_payout_that_was_sent_before_a_merchant_that_is_not_paid_then_its_last_payout_then_its_hold()
+     {
         use PayoutStatus::{
             ClosedAsNotPaid, ClosedAsPaid, ClosedButPaid, NeedsReview, NotSent, Paid,
             PaidDespiteRefusal, Processing, Refused, Unconfirmed,
         };
-        use SettlementHold::{LedgerRefused, NoBankAccount};
-        for (switched_on, last_payout, hold, reason) in [
+        use SettlementHold::{EntryNotPostable, LedgerRefused};
+        for (merchant_is_paid, last_payout, hold, reason) in [
             (
                 false,
                 Some(Unconfirmed),
-                Some(NoBankAccount),
-                "MERCHANT_SWITCHED_OFF",
+                Some(LedgerRefused),
+                "PAYOUT_UNCONFIRMED",
             ),
+            (false, Some(Refused), None, "MERCHANT_SWITCHED_OFF"),
+            (false, None, None, "MERCHANT_SWITCHED_OFF"),
             (
                 true,
                 Some(Unconfirmed),
@@ -2692,7 +2856,7 @@ mod tests {
                 "PAYOUT_PROCESSING",
             ),
             (true, Some(NeedsReview), None, "PAYOUT_NEEDS_REVIEW"),
-            (false, Some(NeedsReview), None, "MERCHANT_SWITCHED_OFF"),
+            (false, Some(NeedsReview), None, "PAYOUT_NEEDS_REVIEW"),
             (true, Some(NotSent), None, "PAYOUT_NOT_SENT"),
             (true, Some(ClosedAsNotPaid), None, "PAYOUT_NOT_SENT"),
             (true, Some(ClosedButPaid), None, "PAYOUT_CLOSED_BUT_PAID"),
@@ -2703,15 +2867,21 @@ mod tests {
                 "PAYOUT_CLOSED_BUT_PAID",
             ),
             (true, Some(NotSent), Some(LedgerRefused), "LEDGER_REFUSED"),
-            (true, Some(Refused), Some(NoBankAccount), "NO_BANK_ACCOUNT"),
+            (
+                true,
+                Some(Refused),
+                Some(EntryNotPostable),
+                "ENTRY_NOT_POSTABLE",
+            ),
             (true, Some(Refused), Some(LedgerRefused), "LEDGER_REFUSED"),
-            (true, None, Some(NoBankAccount), "NO_BANK_ACCOUNT"),
+            (true, None, Some(EntryNotPostable), "ENTRY_NOT_POSTABLE"),
             (true, None, Some(LedgerRefused), "LEDGER_REFUSED"),
             (true, Some(Refused), None, "PAYOUT_REFUSED"),
             (true, None, None, "NOT_TRIED"),
         ] {
             assert_eq!(
-                UnpaidReason::of(switched_on, last_payout.map(LastPayout::from), hold).as_str(),
+                UnpaidReason::of(merchant_is_paid, last_payout.map(LastPayout::from), hold)
+                    .as_str(),
                 reason
             );
         }
@@ -2736,7 +2906,7 @@ mod tests {
         }
         assert_eq!(
             UnpaidReason::of(false, Some(silent), None).as_str(),
-            "MERCHANT_SWITCHED_OFF"
+            "PAYOUT_CLOSED_WITHOUT_THE_BANK"
         );
     }
 
@@ -3847,6 +4017,62 @@ mod tests {
         assert_eq!(
             UnpaidReason::of_merchant(true, MerchantPayouts::Flow, None, None).as_str(),
             "NOT_TRIED"
+        );
+    }
+
+    #[test]
+    fn a_payout_that_was_sent_names_its_own_reason_before_the_merchant_that_is_not_paid() {
+        let of_a_merchant_that_is_not_paid = |merchant, status: PayoutStatus| {
+            UnpaidReason::of_merchant(false, merchant, Some(status.into()), None).as_str()
+        };
+        for (status, reason) in [
+            (PayoutStatus::Unconfirmed, "PAYOUT_UNCONFIRMED"),
+            (PayoutStatus::Processing, "PAYOUT_PROCESSING"),
+            (PayoutStatus::NeedsReview, "PAYOUT_NEEDS_REVIEW"),
+            (PayoutStatus::Paid, "PAYOUT_NOT_SETTLED"),
+            (PayoutStatus::PaidDespiteRefusal, "PAYOUT_NOT_SETTLED"),
+            (PayoutStatus::ClosedAsPaid, "PAYOUT_NOT_SETTLED"),
+            (PayoutStatus::ClosedButPaid, "PAYOUT_CLOSED_BUT_PAID"),
+            (PayoutStatus::Refused, "MERCHANT_SWITCHED_OFF"),
+            (PayoutStatus::NotSent, "MERCHANT_SWITCHED_OFF"),
+            (PayoutStatus::ClosedAsNotPaid, "MERCHANT_SWITCHED_OFF"),
+        ] {
+            assert_eq!(
+                of_a_merchant_that_is_not_paid(MerchantPayouts::Flow, status),
+                reason,
+                "{status:?}"
+            );
+        }
+        assert_eq!(
+            UnpaidReason::of_merchant(
+                false,
+                MerchantPayouts::Flow,
+                Some(LastPayout {
+                    status: PayoutStatus::ClosedAsNotPaid,
+                    bank_silent_since_close: true,
+                }),
+                None
+            )
+            .as_str(),
+            "PAYOUT_CLOSED_WITHOUT_THE_BANK"
+        );
+        assert_eq!(
+            UnpaidReason::of_merchant(
+                false,
+                MerchantPayouts::Flow,
+                Some(PayoutStatus::Refused.into()),
+                Some(SettlementHold::LedgerRefused)
+            )
+            .as_str(),
+            "MERCHANT_SWITCHED_OFF"
+        );
+        assert_eq!(
+            of_a_merchant_that_is_not_paid(MerchantPayouts::Stopped, PayoutStatus::Unconfirmed),
+            "MERCHANT_PAYOUTS_STOPPED"
+        );
+        assert_eq!(
+            of_a_merchant_that_is_not_paid(MerchantPayouts::NotReconciled, PayoutStatus::Paid),
+            "MERCHANT_NOT_RECONCILED"
         );
     }
 

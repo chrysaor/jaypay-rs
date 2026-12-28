@@ -232,7 +232,7 @@ async fn a_call_without_a_staff_member_names_its_service_or_is_refused() {
 async fn below_a_settlement_manager_the_api_answers_member_ids_masked() {
     let service = Payment::start().await;
     service.jaypay.with(|ledger| ledger.next_member = 1_000_000);
-    let merchant = service.jaypay.merchant_with_account(ACCOUNT.0, ACCOUNT.1);
+    let merchant = service.merchant_with_account(ACCOUNT.0, ACCOUNT.1).await;
     assert_eq!(merchant, "1009001");
     service.paid(&merchant, 9700).await;
     service
@@ -294,7 +294,7 @@ async fn below_a_settlement_manager_the_api_answers_member_ids_masked() {
 #[tokio::test]
 async fn a_settlement_manager_stops_every_payout_with_evidence_and_only_a_lift_ends_it() {
     let service = Payment::start().await;
-    let merchant = service.jaypay.merchant_with_account(ACCOUNT.0, ACCOUNT.1);
+    let merchant = service.merchant_with_account(ACCOUNT.0, ACCOUNT.1).await;
     let one = service.paid(&merchant, 9700).await;
 
     let (status, stopped) = stop(&service, EVIDENCE).await;
@@ -369,8 +369,8 @@ async fn a_settlement_manager_stops_every_payout_with_evidence_and_only_a_lift_e
 async fn a_stop_of_one_merchant_holds_only_its_payouts_names_its_cause_and_outlives_its_reconciliation()
  {
     let service = Payment::start().await;
-    let stopped_merchant = service.jaypay.merchant_with_account(ACCOUNT.0, ACCOUNT.1);
-    let other = service.jaypay.merchant_with_account("otherbank", "200-2");
+    let stopped_merchant = service.merchant_with_account(ACCOUNT.0, ACCOUNT.1).await;
+    let other = service.merchant_with_account("otherbank", "200-2").await;
     let held = service.paid(&stopped_merchant, 9700).await;
     let paid = service.paid(&other, 4825).await;
 

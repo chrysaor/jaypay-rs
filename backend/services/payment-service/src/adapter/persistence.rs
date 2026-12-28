@@ -9,9 +9,23 @@ use tracing::{error, info};
 use crate::{
     adapter::metrics::{MerchantReconciliationGauges, UnpaidGauges},
     application::{
-        ApiKeys, Claimed, MerchantReconciliations, Merchants, Payments, Payouts,
+        Admitted, ApiKeys, Claimed, MerchantReconciliations, Merchants, Payments, Payouts,
         REFUND_CLOSE_STARTED, RefundActed, Refunds, Sessions, StaffRefundAction, StoreFailed,
         Swept,
+    },
+    domain::{
+        Admission, AdmissionRequest, BankAccount, BankAnswer, BankRefusal, Bucket, BusinessNumber,
+        ChangedBy, Charge, CheckoutSession, ClaimedPreparation, CloseOutcome, CoveredPayment,
+        ENROLLED, ENROLLED_REASON, Equation, FeeRate, IssuedKey, KeyAction, KeyChange, KeyDigest,
+        LastPayout, MembershipId, Merchant, MerchantPayments, MerchantPayout, MerchantPayouts,
+        MerchantReconciliation, MerchantStanding, MerchantStatus, Mismatch, NewPayment, NewSession,
+        OrderId, PaidTwice, Payment, PaymentBooks, PaymentStatus, Payout, PayoutAttempt,
+        PayoutFence, PayoutPreparation, PayoutSituation, PayoutStatus, PayoutsToHandle, Period,
+        PreparedOutcome, Price, QuoteDiscard, Reason, ReceivedFilter, ReceivedPayment,
+        ReconcileEvery, ReconcileSchedule, RecordedChange, RepresentativeName, RequestId,
+        ReturnUrl, Sales, ScheduleChange, SessionId, SettlementHold, StatisticsUnit,
+        StoredMismatch, Term, TermChange, TimeZoneName, UnpaidPayment, UnpaidReason,
+        unpaid_by_reason,
     },
     domain::{
         ApprovalDecision, ApprovalReason, DebitVoiding, KeyHolder, KeyScope, ReasonCode,
@@ -21,19 +35,6 @@ use crate::{
         AskedRefund, NegativeBalance, OpenRefunds, REFUNDS_SENT_BEFORE_LISTED, Refund, RefundAsked,
         RefundAttempt, RefundDispatch, RefundLedgerAnswer, RefundPolicy, RefundReason,
         RefundRefusal, RefundSplit, RefundStatus, Refunded, Requester, StartedPayout,
-    },
-    domain::{
-        BankAccount, BankAnswer, BankRefusal, Bucket, ChangedBy, Charge, CheckoutSession,
-        ClaimedPreparation, CloseOutcome, CoveredPayment, ENROLLED, ENROLLED_REASON, Equation,
-        FeeRate, IssuedKey, KeyAction, KeyChange, KeyDigest, LastPayout, MembershipId, Merchant,
-        MerchantPayments, MerchantPayout, MerchantPayouts, MerchantReconciliation,
-        MerchantStanding, MerchantStatus, Mismatch, NewPayment, NewSession, OrderId, PaidTwice,
-        Payment, PaymentBooks, PaymentStatus, Payout, PayoutAttempt, PayoutFence,
-        PayoutPreparation, PayoutSituation, PayoutStatus, PayoutsToHandle, Period, PreparedOutcome,
-        Price, QuoteDiscard, Reason, ReceivedFilter, ReceivedPayment, ReconcileEvery,
-        ReconcileSchedule, RecordedChange, RequestId, ReturnUrl, Sales, ScheduleChange, SessionId,
-        SettlementHold, StatisticsUnit, StoredMismatch, Term, TermChange, TimeZoneName,
-        UnpaidPayment, UnpaidReason, unpaid_by_reason,
     },
 };
 
@@ -204,15 +205,26 @@ macro_rules! balance_negative {
     };
 }
 
+macro_rules! merchant_is_paid {
+    ($merchant:literal) => {
+        concat!(
+            "EXISTS (SELECT 1 FROM merchant JOIN merchant_admission USING (merchant_id) \
+             WHERE merchant.merchant_id = ",
+            $merchant,
+            " AND merchant.merchant_status = 'ACTIVE')"
+        )
+    };
+}
+
 macro_rules! payable_where {
     () => {
         concat!(
             "payment_status = 'PAID' \
              AND settlement_hold IS DISTINCT FROM 'ENTRY_NOT_POSTABLE' \
              AND (payout_owed IS NOT NULL OR payout - refunded_amount + refunded_fee > 0) \
-             AND NOT EXISTS (SELECT 1 FROM merchant \
-             WHERE merchant.merchant_id = payment.franchise_id AND merchant.merchant_status <> 'ACTIVE') \
-             AND NOT ",
+             AND ",
+            merchant_is_paid!("payment.franchise_id"),
+            " AND NOT ",
             merchant_mismatched!("payment.franchise_id"),
             " AND NOT ",
             refund_open!(),
@@ -297,17 +309,26 @@ macro_rules! answered_status {
     };
 }
 
-macro_rules! the_last_attempt_of_a_paid_payment_of_a_merchant_switched_on {
+macro_rules! the_last_attempt_of_a_paid_payment {
     () => {
         "NOT EXISTS (SELECT 1 FROM payout_payment later \
                      WHERE later.payment_id = payout_payment.payment_id \
                        AND later.attempt > payout_payment.attempt) \
          AND EXISTS (SELECT 1 FROM payment \
                      WHERE payment.payment_id = payout_payment.payment_id \
-                       AND payment.payment_status = 'PAID' \
-                       AND NOT EXISTS (SELECT 1 FROM merchant \
-                                       WHERE merchant.merchant_id = payment.franchise_id \
-                                         AND merchant.merchant_status <> 'ACTIVE'))"
+                       AND payment.payment_status = 'PAID')"
+    };
+}
+
+macro_rules! the_last_attempt_of_a_paid_payment_of_a_merchant_that_is_paid {
+    () => {
+        concat!(
+            the_last_attempt_of_a_paid_payment!(),
+            " AND EXISTS (SELECT 1 FROM payment \
+                          WHERE payment.payment_id = payout_payment.payment_id AND ",
+            merchant_is_paid!("payment.franchise_id"),
+            ")"
+        )
     };
 }
 
@@ -376,8 +397,9 @@ impl PgStore {
                 ", settlement_hold,
                  EXISTS (SELECT FROM payout_preparation p WHERE p.payment_id = payment.payment_id
                          AND p.claimed_at IS NOT NULL) AS prepared, \
-                 (SELECT merchant.merchant_status FROM merchant \
-                  WHERE merchant.merchant_id = payment.franchise_id) AS merchant_status, ",
+                 ",
+                merchant_is_paid!("payment.franchise_id"),
+                " AS merchant_is_paid, ",
                 merchant_mismatched!("payment.franchise_id"),
                 " AS merchant_held, ",
                 merchant_stop_named!("payment.franchise_id"),
@@ -922,14 +944,11 @@ fn unpaid_payment(row: &PgRow) -> Result<UnpaidPayment, StoreFailed> {
 type PayoutIdAndStatus = Option<(i64, PayoutStatus)>;
 
 fn waiting(row: &PgRow) -> Result<(UnpaidReason, PayoutIdAndStatus), StoreFailed> {
-    let switched_on = row
-        .try_get::<Option<String>, _>("merchant_status")
-        .map_err(failed)?
-        .is_none_or(|status| status == MerchantStatus::Active.as_str());
+    let merchant_is_paid: bool = row.try_get("merchant_is_paid").map_err(failed)?;
     let hold = row
         .try_get::<Option<String>, _>("settlement_hold")
         .map_err(failed)?
-        .and_then(|hold| SettlementHold::stored(&hold));
+        .and_then(|hold| SettlementHold::parse(&hold));
     let held: bool = row.try_get("merchant_held").map_err(failed)?;
     let stopped: bool = row.try_get("merchant_stopped").map_err(failed)?;
     let merchant = if stopped {
@@ -944,8 +963,10 @@ fn waiting(row: &PgRow) -> Result<(UnpaidReason, PayoutIdAndStatus), StoreFailed
     let bank_silent_since_close: bool = row.try_get("last_payout_bank_silent").map_err(failed)?;
     let refund_open: bool = row.try_get("refund_open").map_err(failed)?;
     let balance_negative: bool = row.try_get("balance_negative").map_err(failed)?;
+    let prepared: bool = row.try_get("prepared").map_err(failed)?;
+    let prepared_without_a_payout = prepared && last_payout.is_none();
     let reason = match UnpaidReason::of_merchant(
-        switched_on,
+        merchant_is_paid || prepared_without_a_payout,
         merchant,
         last_payout.map(|(_, status)| LastPayout {
             status,
@@ -957,9 +978,7 @@ fn waiting(row: &PgRow) -> Result<(UnpaidReason, PayoutIdAndStatus), StoreFailed
         UnpaidReason::MerchantNotReconciled => UnpaidReason::MerchantNotReconciled,
         _ if refund_open => UnpaidReason::RefundInProgress,
         _ if balance_negative => UnpaidReason::MerchantBalanceNegative,
-        UnpaidReason::NotTried if row.try_get("prepared").map_err(failed)? => {
-            UnpaidReason::PayoutUnconfirmed
-        }
+        UnpaidReason::NotTried if prepared => UnpaidReason::PayoutUnconfirmed,
         reason => reason,
     };
     Ok((reason, last_payout))
@@ -1133,6 +1152,23 @@ fn merchant(row: &PgRow) -> Result<Merchant, StoreFailed> {
                 .map_err(failed)?,
         )
         .ok_or_else(|| unreadable("merchant_status"))?,
+    })
+}
+
+const BUSINESS_NUMBER_OF_ONE_MERCHANT: &str = "merchant_admission_business_number_of_one_merchant";
+
+fn admission(row: &PgRow) -> Result<Admission, StoreFailed> {
+    let business_number: String = row.try_get("business_number").map_err(failed)?;
+    let representative_name: String = row.try_get("representative_name").map_err(failed)?;
+    Ok(Admission {
+        business_number: BusinessNumber::parse(&business_number)
+            .ok_or_else(|| unreadable("business_number"))?,
+        representative_name: RepresentativeName::parse(&representative_name)
+            .ok_or_else(|| unreadable("representative_name"))?,
+        account_registration: row.try_get("account_registration").map_err(failed)?,
+        terms_accepted_at: row.try_get("terms_accepted_at").map_err(failed)?,
+        admitted_by: row.try_get("admitted_by").map_err(failed)?,
+        admitted_at: row.try_get("admitted_at").map_err(failed)?,
     })
 }
 
@@ -1940,8 +1976,9 @@ impl Payments for PgStore {
                          AND p.claimed_at IS NOT NULL) AS prepared,
                  EXISTS (SELECT FROM payout_preparation p WHERE p.payment_id = payment.payment_id
                          AND p.return_number IS NOT NULL) AS payout_returned, \
-                 (SELECT merchant.merchant_status FROM merchant \
-                  WHERE merchant.merchant_id = payment.franchise_id) AS merchant_status, ",
+                 ",
+                merchant_is_paid!("payment.franchise_id"),
+                " AS merchant_is_paid, ",
                 merchant_mismatched!("payment.franchise_id"),
                 " AS merchant_held, ",
                 merchant_stop_named!("payment.franchise_id"),
@@ -2040,45 +2077,78 @@ impl Payments for PgStore {
 }
 
 impl Merchants for PgStore {
-    async fn enroll(&self, id: &MembershipId, fee_rate: FeeRate) -> Result<Merchant, StoreFailed> {
+    async fn admit(
+        &self,
+        request: &AdmissionRequest,
+        account_registration: i64,
+        fee_rate: FeeRate,
+    ) -> Result<Admitted, StoreFailed> {
         let enrolled = Merchant {
-            id: id.clone(),
+            id: request.merchant.clone(),
             fee_rate,
             status: MerchantStatus::Active,
         };
         let columns = columns_of(enrolled.changes_from(None));
-        self.changed(
-            sqlx::query(
-                "WITH enrolled AS ( \
-                     INSERT INTO merchant (merchant_id, fee_rate_basis_points, merchant_status) \
-                     VALUES ($1, $2, $3) ON CONFLICT (merchant_id) DO NOTHING \
-                     RETURNING merchant_id) \
-                 INSERT INTO merchant_term_change \
-                     (merchant_id, term, value_before, value_after, reason_code, reason) \
-                 SELECT enrolled.merchant_id, change.term, NULL, change.value_after, $6, $7 \
-                 FROM enrolled, unnest($4::text[], $5::text[]) WITH ORDINALITY \
-                     AS change(term, value_after, position) \
-                 ORDER BY change.position",
-            )
-            .bind(id.number())
-            .bind(fee_rate.basis_points())
-            .bind(MerchantStatus::Active.as_str())
-            .bind(&columns.terms)
-            .bind(&columns.after)
-            .bind(ENROLLED)
-            .bind(ENROLLED_REASON),
+        let mut transaction = self.database.begin().await.map_err(failed)?;
+        sqlx::query(
+            "WITH enrolled AS ( \
+                 INSERT INTO merchant (merchant_id, fee_rate_basis_points, merchant_status) \
+                 VALUES ($1, $2, $3) ON CONFLICT (merchant_id) DO NOTHING \
+                 RETURNING merchant_id) \
+             INSERT INTO merchant_term_change \
+                 (merchant_id, term, value_before, value_after, reason_code, reason) \
+             SELECT enrolled.merchant_id, change.term, NULL, change.value_after, $6, $7 \
+             FROM enrolled, unnest($4::text[], $5::text[]) WITH ORDINALITY \
+                 AS change(term, value_after, position) \
+             ORDER BY change.position",
         )
-        .await?;
-        self.merchant(id)
-            .await?
-            .ok_or_else(|| unreadable("merchant_id"))
+        .bind(request.merchant.number())
+        .bind(fee_rate.basis_points())
+        .bind(MerchantStatus::Active.as_str())
+        .bind(&columns.terms)
+        .bind(&columns.after)
+        .bind(ENROLLED)
+        .bind(ENROLLED_REASON)
+        .execute(&mut *transaction)
+        .await
+        .map_err(failed)?;
+        let stored = sqlx::query(
+            "INSERT INTO merchant_admission \
+                 (merchant_id, business_number, representative_name, account_registration, \
+                  terms_accepted_at, admitted_by) \
+             VALUES ($1, $2, $3, $4, now(), $5) \
+             ON CONFLICT (merchant_id) DO NOTHING",
+        )
+        .bind(request.merchant.number())
+        .bind(request.business_number.as_str())
+        .bind(request.representative_name.as_str())
+        .bind(account_registration)
+        .bind(request.by.name())
+        .execute(&mut *transaction)
+        .await;
+        let stored = match stored {
+            Ok(stored) => stored.rows_affected() > 0,
+            Err(sqlx::Error::Database(refused))
+                if refused.constraint() == Some(BUSINESS_NUMBER_OF_ONE_MERCHANT) =>
+            {
+                return Ok(Admitted::BusinessNumberTaken);
+            }
+            Err(failure) => return Err(failed(failure)),
+        };
+        transaction.commit().await.map_err(failed)?;
+        Ok(if stored {
+            Admitted::Stored
+        } else {
+            Admitted::AdmittedBefore
+        })
     }
 
     async fn merchant(&self, id: &MembershipId) -> Result<Option<Merchant>, StoreFailed> {
         self.row(
             sqlx::query(
-                "SELECT merchant_id, fee_rate_basis_points, merchant_status FROM merchant \
-                 WHERE merchant_id = $1",
+                "SELECT merchant.merchant_id, merchant.fee_rate_basis_points, merchant.merchant_status \
+                 FROM merchant JOIN merchant_admission USING (merchant_id) \
+                 WHERE merchant.merchant_id = $1",
             )
             .bind(id.number()),
         )
@@ -2092,48 +2162,34 @@ impl Merchants for PgStore {
         &self,
         saved: &Merchant,
         reason: &Reason,
-    ) -> Result<Merchant, StoreFailed> {
+    ) -> Result<Option<Merchant>, StoreFailed> {
         let mut transaction = self.database.begin().await.map_err(failed)?;
-        let created = sqlx::query(
-            "INSERT INTO merchant (merchant_id, fee_rate_basis_points, merchant_status) \
-             VALUES ($1, $2, $3) ON CONFLICT (merchant_id) DO NOTHING RETURNING merchant_id",
+        let Some(row) = sqlx::query(
+            "SELECT merchant.merchant_id, merchant.fee_rate_basis_points, merchant.merchant_status \
+             FROM merchant JOIN merchant_admission USING (merchant_id) \
+             WHERE merchant.merchant_id = $1 FOR UPDATE OF merchant",
+        )
+        .bind(saved.id.number())
+        .fetch_optional(&mut *transaction)
+        .await
+        .map_err(failed)?
+        else {
+            return Ok(None);
+        };
+        let changes = saved.changes_from(Some(&merchant(&row)?));
+        if changes.is_empty() {
+            return Ok(Some(saved.clone()));
+        }
+        sqlx::query(
+            "UPDATE merchant SET fee_rate_basis_points = $2, merchant_status = $3 \
+             WHERE merchant_id = $1",
         )
         .bind(saved.id.number())
         .bind(saved.fee_rate.basis_points())
         .bind(saved.status.as_str())
-        .fetch_optional(&mut *transaction)
+        .execute(&mut *transaction)
         .await
         .map_err(failed)?;
-        let before = match created {
-            Some(_) => None,
-            None => {
-                let row = sqlx::query(
-                    "SELECT merchant_id, fee_rate_basis_points, merchant_status FROM merchant \
-                     WHERE merchant_id = $1 FOR UPDATE",
-                )
-                .bind(saved.id.number())
-                .fetch_one(&mut *transaction)
-                .await
-                .map_err(failed)?;
-                Some(merchant(&row)?)
-            }
-        };
-        let changes = saved.changes_from(before.as_ref());
-        if changes.is_empty() {
-            return Ok(saved.clone());
-        }
-        if before.is_some() {
-            sqlx::query(
-                "UPDATE merchant SET fee_rate_basis_points = $2, merchant_status = $3 \
-                 WHERE merchant_id = $1",
-            )
-            .bind(saved.id.number())
-            .bind(saved.fee_rate.basis_points())
-            .bind(saved.status.as_str())
-            .execute(&mut *transaction)
-            .await
-            .map_err(failed)?;
-        }
         let columns = columns_of(changes);
         sqlx::query(
             "INSERT INTO merchant_term_change \
@@ -2155,7 +2211,7 @@ impl Merchants for PgStore {
         .await
         .map_err(failed)?;
         transaction.commit().await.map_err(failed)?;
-        Ok(saved.clone())
+        Ok(Some(saved.clone()))
     }
 
     async fn standing(&self, id: &MembershipId) -> Result<Option<MerchantStanding>, StoreFailed> {
@@ -2163,7 +2219,11 @@ impl Merchants for PgStore {
             .row(
                 sqlx::query(concat!(
                     "SELECT merchant.merchant_id, merchant.fee_rate_basis_points, merchant.merchant_status, \
+                     merchant_admission.business_number, merchant_admission.representative_name, \
+                     merchant_admission.account_registration, merchant_admission.terms_accepted_at, \
+                     merchant_admission.admitted_by, merchant_admission.admitted_at, \
                      suspension.* FROM merchant \
+                     JOIN merchant_admission USING (merchant_id) \
                      LEFT JOIN LATERAL (SELECT ",
                     change_columns!(),
                     " FROM merchant_term_change \
@@ -2183,6 +2243,7 @@ impl Merchants for PgStore {
         Ok(Some(MerchantStanding {
             merchant: merchant(&row)?,
             suspension: suspended.map(|_| recorded_change(&row)).transpose()?,
+            admission: admission(&row)?,
         }))
     }
 
@@ -2414,7 +2475,7 @@ impl Payouts for PgStore {
              FROM payout JOIN payout_payment ON payout_payment.payout_id = payout.payout_id \
              JOIN payment ON payment.payment_id = payout_payment.payment_id \
              WHERE (payout.payout_status = ANY($1) OR payout.payout_status = ANY($2)) AND ",
-            the_last_attempt_of_a_paid_payment_of_a_merchant_switched_on!(),
+            the_last_attempt_of_a_paid_payment!(),
             " ORDER BY payout.payout_status = ANY($2), payout.unanswered_since IS NOT NULL, random()"
         ))
         .bind(statuses(&PayoutStatus::OPEN))
@@ -2466,20 +2527,6 @@ impl Payouts for PgStore {
         Ok((status, row.try_get("changed").map_err(failed)?))
     }
 
-    async fn hold(&self, payment_id: i64, hold: SettlementHold) -> Result<(), StoreFailed> {
-        self.changed(
-            sqlx::query(
-                "UPDATE payment SET settlement_hold = $2, settlement_held_at = now() \
-                 WHERE payment_id = $1 AND payment_status = 'PAID' \
-                   AND settlement_hold IS DISTINCT FROM $2",
-            )
-            .bind(payment_id)
-            .bind(hold.as_str()),
-        )
-        .await?;
-        Ok(())
-    }
-
     async fn hold_the_quote(
         &self,
         payment_id: i64,
@@ -2501,15 +2548,13 @@ impl Payouts for PgStore {
         .map_err(failed)
     }
 
-    async fn release(&self, payment_id: i64, held: &[SettlementHold]) -> Result<(), StoreFailed> {
-        let held: Vec<&str> = held.iter().flat_map(|hold| hold.stored_as()).collect();
+    async fn release(&self, payment_id: i64) -> Result<(), StoreFailed> {
         self.changed(
             sqlx::query(
                 "UPDATE payment SET settlement_hold = NULL, settlement_held_at = NULL \
-                 WHERE payment_id = $1 AND settlement_hold = ANY($2)",
+                 WHERE payment_id = $1 AND settlement_hold IS NOT NULL",
             )
-            .bind(payment_id)
-            .bind(held),
+            .bind(payment_id),
         )
         .await?;
         Ok(())
@@ -2639,7 +2684,7 @@ impl Payouts for PgStore {
              payout.bank_account_number, payout.payout_status \
              FROM payout JOIN payout_payment ON payout_payment.payout_id = payout.payout_id \
              WHERE payout.payout_id = $1 AND payout.payout_status = ANY($2) AND ",
-            the_last_attempt_of_a_paid_payment_of_a_merchant_switched_on!(),
+            the_last_attempt_of_a_paid_payment!(),
             " FOR UPDATE OF payout"
         ))
         .bind(payout_id)
@@ -2689,7 +2734,7 @@ impl Payouts for PgStore {
                                JOIN payout closed ON closed.payout_id = earlier.payout_id \
                                WHERE earlier.payment_id = payout_payment.payment_id \
                                  AND closed.payout_status = 'CLOSED_BUT_PAID') AND ",
-            the_last_attempt_of_a_paid_payment_of_a_merchant_switched_on!(),
+            the_last_attempt_of_a_paid_payment_of_a_merchant_that_is_paid!(),
             " AND NOT ",
             merchant_mismatched!("payout.merchant_id"),
             " FOR UPDATE OF payout"
@@ -2951,17 +2996,15 @@ impl Payouts for PgStore {
     ) -> Result<Option<Payment>, StoreFailed> {
         let ledger_holds: Vec<&str> = SettlementHold::ALL
             .into_iter()
-            .filter(|hold| hold.from_the_ledger())
             .map(SettlementHold::as_str)
             .collect();
         let mut transaction = self.database.begin().await.map_err(failed)?;
         let Some(held) = sqlx::query_scalar::<_, String>(concat!(
             "SELECT settlement_hold FROM payment \
              WHERE payment_id = $1 AND payment_status = 'PAID' AND settlement_hold = ANY($2) \
-               AND NOT EXISTS (SELECT 1 FROM merchant \
-                               WHERE merchant.merchant_id = payment.franchise_id \
-                                 AND merchant.merchant_status <> 'ACTIVE') \
-               AND NOT ",
+               AND ",
+            merchant_is_paid!("payment.franchise_id"),
+            " AND NOT ",
             merchant_mismatched!("payment.franchise_id"),
             " FOR UPDATE"
         ))

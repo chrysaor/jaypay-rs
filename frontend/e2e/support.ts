@@ -56,6 +56,31 @@ export async function signUpAndLinkBankAccount(page: Page, name: string, account
   return membershipId
 }
 
+function businessNumberOf(membershipId: string) {
+  const firstNine = membershipId.padStart(9, '0')
+  const weights = [1, 3, 7, 1, 3, 7, 1, 3, 5]
+  const weighted = weights.reduce((sum, weight, place) => sum + Number(firstNine.charAt(place)) * weight, 0)
+  const check = (10 - ((weighted + Math.floor((Number(firstNine.charAt(8)) * 5) / 10)) % 10)) % 10
+  return `${firstNine}${String(check)}`
+}
+
+export async function applyAsMerchant(page: Page, name: string, membershipId: string) {
+  const signedIn = page.waitForRequest(
+    (request) => request.url().startsWith(`${web}/api/`) && request.headers().authorization !== undefined,
+  )
+  await page.goto(web)
+  await page.getByRole('button', { name: 'Sign in' }).click()
+  await signInAtKeycloak(page, name)
+  const authorization = (await signedIn).headers().authorization ?? ''
+  const admission = await page.request.put(`${web}/api/payment/merchants/${membershipId}/admission`, {
+    headers: { authorization },
+    data: { businessNumber: businessNumberOf(membershipId), representativeName: `${name} Representative`, termsAccepted: true },
+  })
+  expect(admission.status(), await admission.text()).toBe(200)
+  await page.getByRole('button', { name: 'Sign out' }).click()
+  await expect(page.getByText('You signed out.')).toBeVisible()
+}
+
 export async function signInAsStaff(page: Page, username: string, staffPassword: string) {
   await page.goto(admin)
   await page.locator('#username').fill(username)

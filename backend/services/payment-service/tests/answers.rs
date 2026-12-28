@@ -5,7 +5,8 @@ use serde_json::{Value, json};
 use support::{Payment, Postgres, id, payment};
 
 const WRITTEN: &str = include_str!("fixtures/answers.json");
-const TIMES: [&str; 7] = [
+const TIMES: [&str; 8] = [
+    "admittedAt",
     "approvedAt",
     "evidenceReadAt",
     "openedAt",
@@ -100,9 +101,9 @@ async fn answers_every_read_and_every_refused_request_as_written() {
     let service = Payment::start_on(Postgres::start().await).await;
     let payer = service.jaypay.member_with_balance(10000);
     let poor = service.jaypay.member_with_balance(0);
-    let merchant = service.jaypay.merchant_with_account("jaybank", "100-1");
-    let suspended = service.jaypay.merchant();
-    let paid_out = service.jaypay.merchant_with_account("otherbank", "200-2");
+    let merchant = service.merchant_with_account("jaybank", "100-1").await;
+    let suspended = service.merchant().await;
+    let paid_out = service.merchant_with_account("otherbank", "200-2").await;
     let settled = id(&service
         .pay(&payment("answers-settled", &payer, &paid_out, "3000"))
         .await);

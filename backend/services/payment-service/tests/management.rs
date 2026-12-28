@@ -36,7 +36,7 @@ async fn the_management_port_answers_the_pool_the_request_timings_and_the_payout
  {
     let service = Payment::start().await;
     let payer = service.jaypay.member_with_balance(5000);
-    let merchant = service.jaypay.merchant();
+    let merchant = service.merchant().await;
     service
         .pay(&payment(&request_id(), &payer, &merchant, "1000"))
         .await;
@@ -59,5 +59,5 @@ async fn the_management_port_answers_the_pool_the_request_timings_and_the_payout
     }
     assert!(text.contains(r#"http_server_requests_seconds_count{method="POST",uri="/payment/request",status="200",outcome="SUCCESS"} 1"#), "{text}");
     assert!(text.contains(r#"http_client_requests_seconds_count{method="POST",uri="/money/decrease",status="200",outcome="SUCCESS"} 1"#), "{text}");
-    assert!(text.contains(r#"http_client_requests_seconds_count{method="GET",uri="/memberships/{membershipId}",status="200",outcome="SUCCESS"} 2"#), "{text}");
+    assert!(text.contains(r#"http_client_requests_seconds_count{method="GET",uri="/memberships/{membershipId}",status="200",outcome="SUCCESS"} 3"#), "{text}");
 }

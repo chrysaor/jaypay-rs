@@ -179,8 +179,8 @@ impl Beside {
     pub async fn paid(&self) -> Paid {
         let service = &self.service;
         let merchant = service
-            .jaypay
-            .merchant_with_account("KB", &format!("acct-{}", Uuid::new_v4().simple()));
+            .merchant_with_account("KB", &format!("acct-{}", Uuid::new_v4().simple()))
+            .await;
         let payment_id = self.paid_to(&merchant).await;
         let (status, issued) = service
             .send(
@@ -199,14 +199,14 @@ impl Beside {
         }
     }
 
-    pub fn a_merchant(&self) -> String {
+    pub async fn a_merchant(&self) -> String {
         self.service
-            .jaypay
             .merchant_with_account("KB", &format!("acct-{}", Uuid::new_v4().simple()))
+            .await
     }
 
     pub async fn a_merchant_that_pays(&self, basis_points: i32) -> String {
-        let merchant = self.a_merchant();
+        let merchant = self.a_merchant().await;
         sqlx::query(
             "INSERT INTO merchant (merchant_id, fee_rate_basis_points, merchant_status) \
              VALUES ($1, $2, 'ACTIVE') \

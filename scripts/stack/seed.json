@@ -4,7 +4,7 @@
     {"key": "alice", "name": "Alice Kim", "email": "alice@example.com", "address": "Seoul", "corp": false, "bankAccountNumber": "SEED-0000-0001"},
     {"key": "bob", "name": "Bob Lee", "email": "bob@example.com", "address": "Seoul", "corp": false, "bankAccountNumber": "SEED-0000-0002"},
     {"key": "carol", "name": "Carol Park", "email": "carol@example.com", "address": "Busan", "corp": false, "bankAccountNumber": "SEED-0000-0003"},
-    {"key": "cafe", "name": "Example Cafe", "email": "cafe@example.com", "address": "Seoul", "corp": true, "bankAccountNumber": "SEED-0000-0004"}
+    {"key": "cafe", "name": "Example Cafe", "email": "cafe@example.com", "address": "Seoul", "corp": true, "bankAccountNumber": "SEED-0000-0004", "representativeName": "Example Representative"}
   ],
   "topUps": [
     {"id": "top-up-1", "member": "alice", "amount": 100000},
