@@ -1845,5 +1845,186 @@
       "NoStaleRead"
     ],
     "expected": "WITNESS"
+  },
+  {
+    "case": "batch_safe",
+    "module": "PayoutBatch",
+    "constants": {
+      "Rule": "Batch"
+    },
+    "invariants": [
+      "AtMostOnce",
+      "OneOpen",
+      "Whole",
+      "Proven",
+      "NotToARefusedAccount"
+    ],
+    "expected": "PASS",
+    "distinct": 230102
+  },
+  {
+    "case": "batch_unlocked",
+    "module": "PayoutBatch",
+    "constants": {
+      "Rule": "Unlocked"
+    },
+    "invariants": [
+      "AtMostOnce"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "batch_lost_answer_of_the_making",
+    "module": "PayoutBatch",
+    "constants": {
+      "Rule": "Caller"
+    },
+    "invariants": [
+      "AtMostOnce"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "batch_absence",
+    "module": "PayoutBatch",
+    "constants": {
+      "Rule": "Absence"
+    },
+    "invariants": [
+      "AtMostOnce"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "batch_timeout",
+    "module": "PayoutBatch",
+    "constants": {
+      "Rule": "Timeout"
+    },
+    "invariants": [
+      "AtMostOnce"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "batch_returned_again",
+    "module": "PayoutBatch",
+    "constants": {
+      "Rule": "Returned"
+    },
+    "invariants": [
+      "AtMostOnce"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "batch_unchecked_send",
+    "module": "PayoutBatch",
+    "constants": {
+      "Rule": "Unchecked"
+    },
+    "invariants": [
+      "AtMostOnce"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "batch_payout_of_the_old_sender",
+    "module": "PayoutBatch",
+    "constants": {
+      "Rule": "AnyRecord"
+    },
+    "invariants": [
+      "AtMostOnce"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "batch_refusal_taken_back",
+    "module": "PayoutBatch",
+    "constants": {
+      "Rule": "Reversed"
+    },
+    "invariants": [
+      "AtMostOnce"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "batch_beside_an_open_one",
+    "module": "PayoutBatch",
+    "constants": {
+      "Rule": "Beside"
+    },
+    "invariants": [
+      "OneOpen"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "batch_confirmed_piecemeal",
+    "module": "PayoutBatch",
+    "constants": {
+      "Rule": "Piecemeal"
+    },
+    "invariants": [
+      "Whole"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "batch_to_a_refused_account",
+    "module": "PayoutBatch",
+    "constants": {
+      "Rule": "SameAccount"
+    },
+    "invariants": [
+      "NotToARefusedAccount"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "batch_refused_then_paid",
+    "module": "PayoutBatch",
+    "constants": {
+      "Rule": "Batch"
+    },
+    "invariants": [
+      "NoCarriedPaid"
+    ],
+    "expected": "WITNESS"
+  },
+  {
+    "case": "batch_late_record_paid",
+    "module": "PayoutBatch",
+    "constants": {
+      "Rule": "Batch"
+    },
+    "invariants": [
+      "NoLateRecordPaid"
+    ],
+    "expected": "WITNESS"
+  },
+  {
+    "case": "batch_paid_after_loss",
+    "module": "PayoutBatch",
+    "constants": {
+      "Rule": "Batch"
+    },
+    "invariants": [
+      "NoPaidAfterLoss"
+    ],
+    "expected": "WITNESS"
+  },
+  {
+    "case": "batch_next_after_return",
+    "module": "PayoutBatch",
+    "constants": {
+      "Rule": "Batch"
+    },
+    "invariants": [
+      "NoNextAfterReturn"
+    ],
+    "expected": "WITNESS"
   }
 ]
