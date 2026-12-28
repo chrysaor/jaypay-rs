@@ -4,6 +4,7 @@ use jaypay_common::http_client::RawReply;
 use reqwest::{Method, StatusCode};
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
 use super::{Ledger, NotAnswered, sent_even_when_null};
 use crate::domain::ledger_check::cut;
@@ -11,6 +12,7 @@ use crate::domain::ledger_check::cut;
 pub const ENTRIES_READ_AT_ONCE: usize = 1_000;
 
 const PAYMENT_ENTRIES: &str = "/ledger/payment-entries";
+const RETURN_OF_A_PAYOUT: &str = "returned:payout:";
 const LEDGER_WENT_BACK: &str = "LEDGER_WENT_BACK";
 
 #[derive(Debug)]
@@ -53,6 +55,13 @@ pub struct EntryRead {
 pub struct PayoutEntryRead {
     pub entry: EntryRead,
     pub payment_id: Option<i64>,
+    pub recorded_at: OffsetDateTime,
+}
+
+impl PayoutEntryRead {
+    pub fn is_a_return(&self) -> bool {
+        self.entry.key.starts_with(RETURN_OF_A_PAYOUT)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -178,12 +187,14 @@ fn payout_entries(
         .map(|told| {
             Some(PayoutEntryRead {
                 payment_id: told.payment_id.as_deref().and_then(payment_named),
+                recorded_at: OffsetDateTime::parse(&told.entry.recorded_at, &Rfc3339).ok()?,
                 entry: told.entry.entry()?,
             })
         })
         .collect::<Option<_>>()
         .ok_or_else(|| {
-            "an entry of payouts has no transaction id or shows more lines than it has".to_owned()
+            "an entry of payouts has no transaction id, no time or shows more lines than it has"
+                .to_owned()
         })?;
     let keys: BTreeSet<&str> = of_payouts
         .iter()

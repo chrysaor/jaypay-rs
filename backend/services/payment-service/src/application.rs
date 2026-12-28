@@ -25,9 +25,9 @@ use crate::domain::{
     AdmissionRequest, ApiKey, ApprovalDecision, Asked, AskedRefund, BankAccount, BankAnswer,
     Bucket, ChangedBy, Charge, Checkout, CheckoutSession, ClaimedPreparation, CloseOutcome,
     ClosedReview, ControlReceipt, ControlSeen, Debit, DebitVoiding, FeeRate, FirstControl,
-    IssuedKey, KeyChange, KeyDigest, KeyHolder, KeyScope, LONGEST_STATISTICS, LastPayout,
-    LedgerAnswer, LedgerBooks, LedgerOutcome, Listed, Membership, MembershipId, Merchant,
-    MerchantLedger, MerchantPayout, MerchantReconciliation, MerchantStanding, Mismatch,
+    IssuedKey, JournalRead, KeyChange, KeyDigest, KeyHolder, KeyScope, LONGEST_STATISTICS,
+    LastPayout, LedgerAnswer, LedgerBooks, LedgerOutcome, Listed, Membership, MembershipId,
+    Merchant, MerchantLedger, MerchantPayout, MerchantReconciliation, MerchantStanding, Mismatch,
     MoneyControl, NEGATIVE_BALANCE_OVERDUE_AFTER, NegativeBalance, NewPayment, NewPayoutsHeldBy,
     NewSession, OpenPermit, OpenRefunds, Page, PaidTwice, Payment, PaymentBooks, PaymentStatus,
     Payout, PayoutAttempt, PayoutAuthorityNow, PayoutClosing, PayoutEffect, PayoutFence,
@@ -36,12 +36,15 @@ use crate::domain::{
     REFUND_SENT_BEFORE_THE_TURN, Reason, ReceivedFilter, ReceivedPayment, ReconcileEvery,
     ReconcileSchedule, Reconciliation, RecordedChange, Refund, RefundAsked, RefundAttempt,
     RefundControlChange, RefundControls, RefundDispatch, RefundLedgerAnswer, RefundPolicy,
-    RefundStatus, RefundVoiding, Refusal, RequestId, SESSION_RANDOM_BYTES, Sales, ScheduleChange,
-    SessionId, SettlementHold, Statistics, StatisticsUnit, TimeZoneName, TransferCancel,
-    UnpaidPayment, UnpaidReason, mismatches, webhook::WebhookPolicy,
+    RefundStatus, RefundVoiding, Refusal, RequestId, ReturnWalkPlace, ReturnsTold,
+    SESSION_RANDOM_BYTES, Sales, ScheduleChange, SessionId, SettlementHold, Statistics,
+    StatisticsUnit, TimeZoneName, TransferCancel, UnpaidPayment, UnpaidReason, mismatches,
+    webhook::WebhookPolicy,
 };
 
 const LEDGER_NOT_READ: &str = "LEDGER_NOT_READ";
+const OF_ANOTHER_LEDGER: &str =
+    "the incarnation of the ledger is not the one the place in its journal was told with";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScheduledReconciliation {
@@ -413,6 +416,7 @@ pub enum SettlementRun {
     AccountsUnanswered,
     PayoutsLeftToALaterRun,
     StoreFailed,
+    ReturnsUnread,
 }
 
 impl SettlementRun {
@@ -428,6 +432,7 @@ impl SettlementRun {
             Self::AccountsUnanswered => "ACCOUNTS_UNANSWERED",
             Self::PayoutsLeftToALaterRun => "PAYOUTS_LEFT_TO_A_LATER_RUN",
             Self::StoreFailed => "STORE_FAILED",
+            Self::ReturnsUnread => "RETURNS_UNREAD",
         }
     }
 }
@@ -616,6 +621,30 @@ pub trait Payouts {
         &self,
         outcome: &PreparedOutcome,
     ) -> impl Future<Output = Result<bool, StoreFailed>> + Send;
+
+    fn return_walk_place(
+        &self,
+    ) -> impl Future<Output = Result<ReturnWalkPlace, StoreFailed>> + Send;
+
+    fn keep_the_returns_told(
+        &self,
+        read_at: &ReturnWalkPlace,
+        told: &ReturnsTold,
+    ) -> impl Future<Output = Result<bool, StoreFailed>> + Send;
+
+    fn give_up_the_return_walk_place(
+        &self,
+        read_at: &ReturnWalkPlace,
+        why: &str,
+    ) -> impl Future<Output = Result<(), StoreFailed>> + Send;
+
+    fn hold_the_return_walk(
+        &self,
+        read_at: &ReturnWalkPlace,
+        why: &str,
+    ) -> impl Future<Output = Result<(), StoreFailed>> + Send;
+
+    fn return_walk_is_held(&self) -> impl Future<Output = Result<bool, StoreFailed>> + Send;
 
     fn attempt(
         &self,
@@ -1023,6 +1052,12 @@ pub trait Wallet {
         &self,
         payment_id: i64,
     ) -> impl Future<Output = Option<LedgerOutcome>> + Send;
+
+    fn returns_told(
+        &self,
+        after: Option<&str>,
+        until: Option<&str>,
+    ) -> impl Future<Output = JournalRead> + Send;
 
     fn debit(&self, payment: &Payment) -> impl Future<Output = Debit> + Send;
 
@@ -2528,6 +2563,8 @@ where
         }
         let mut pending = self.payouts.unanswered_inquiries;
         let mut returns = self.payouts.unanswered_confirmations;
+        self.read_the_returns_the_journal_tells(&mut returns)
+            .await?;
         let mut held_for_every_merchant = false;
         for claimed in self.store.claimed_preparations().await? {
             let (payment_id, settled) = (claimed.payment_id, claimed.settled);
@@ -2551,6 +2588,69 @@ where
             *remaining = remaining.saturating_sub(started.elapsed());
         }
         Ok(followed)
+    }
+
+    async fn read_the_returns_the_journal_tells(
+        &self,
+        remaining: &mut Duration,
+    ) -> Result<(), StoreFailed> {
+        while !remaining.is_zero() {
+            let started = Instant::now();
+            let goes_on = self.read_a_page_of_returns().await?;
+            *remaining = remaining.saturating_sub(started.elapsed());
+            if !goes_on {
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    async fn read_a_page_of_returns(&self) -> Result<bool, StoreFailed> {
+        let place = self.store.return_walk_place().await?;
+        let read = self
+            .wallet
+            .returns_told(place.after.as_deref(), place.until.as_deref())
+            .await;
+        let told = match read {
+            JournalRead::Told(told) if place.is_of_another_ledger(told.incarnation.as_ref()) => {
+                return self
+                    .read_the_returns_from_the_start(&place, OF_ANOTHER_LEDGER)
+                    .await;
+            }
+            JournalRead::Told(told) => told,
+            JournalRead::WentBack(why) => {
+                return self.read_the_returns_from_the_start(&place, &why).await;
+            }
+            JournalRead::NotRead(why) => {
+                self.store.hold_the_return_walk(&place, &why).await?;
+                warn!(
+                    why,
+                    "Settlement did not read what the journal of the ledger tells of returned payouts in this run, so the next run reads from the same place and a payout that settled is asked about only after its return is read"
+                );
+                return Ok(false);
+            }
+        };
+        failpoint!(self, SETTLEMENT_BEFORE_RETURNS_TOLD);
+        let moved = self.store.keep_the_returns_told(&place, &told).await?;
+        failpoint!(self, SETTLEMENT_AFTER_RETURNS_TOLD);
+        Ok(moved && told.next.is_some())
+    }
+
+    async fn read_the_returns_from_the_start(
+        &self,
+        place: &ReturnWalkPlace,
+        why: &str,
+    ) -> Result<bool, StoreFailed> {
+        self.store.give_up_the_return_walk_place(place, why).await?;
+        warn!(
+            why,
+            "The ledger went back, so the place settlement kept in its journal is given up for good and the next run reads the returns of payouts from the first entry"
+        );
+        Ok(false)
+    }
+
+    pub async fn returns_are_unread(&self) -> Result<bool, StoreFailed> {
+        self.store.return_walk_is_held().await
     }
 
     async fn follow_preparation(

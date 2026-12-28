@@ -75,7 +75,7 @@ fn returned() -> PayoutKept {
 
 fn judged(status: PaymentStatus, payout: PayoutSeen, told: PayoutTold) -> PayoutVerdict {
     let seen = payment(status, payout);
-    judge(Some(&seen), &told, Some(&seen))
+    judge(Some(&seen), &told, ReturnEntry::CanStillBeRead, Some(&seen))
 }
 
 fn found(verdict: PayoutVerdict) -> (Finding, String, String) {
@@ -103,7 +103,15 @@ fn a_payout_the_ledger_was_not_asked_about_is_not_judged_whatever_the_service_ke
     ] {
         assert_eq!(judged(status, payout, PayoutTold::NotTold), NotJudged);
     }
-    assert_eq!(judge(None, &PayoutTold::NotTold, None), NotJudged);
+    assert_eq!(
+        judge(
+            None,
+            &PayoutTold::NotTold,
+            ReturnEntry::CanStillBeRead,
+            None
+        ),
+        NotJudged
+    );
 }
 
 #[test]
@@ -113,10 +121,32 @@ fn a_payout_that_moved_between_the_two_reads_is_not_judged() {
     let attempted = payment(Paid, recorded(0, by_attempts(false)));
     let told = PayoutTold::Kept(confirmed(0));
 
-    assert_eq!(judge(Some(&before), &told, Some(&after)), NotJudged);
-    assert_eq!(judge(Some(&attempted), &told, Some(&before)), NotJudged);
-    assert_eq!(judge(Some(&before), &told, None), NotJudged);
-    assert_eq!(judge(None, &told, Some(&before)), NotJudged);
+    assert_eq!(
+        judge(
+            Some(&before),
+            &told,
+            ReturnEntry::CanStillBeRead,
+            Some(&after)
+        ),
+        NotJudged
+    );
+    assert_eq!(
+        judge(
+            Some(&attempted),
+            &told,
+            ReturnEntry::CanStillBeRead,
+            Some(&before)
+        ),
+        NotJudged
+    );
+    assert_eq!(
+        judge(Some(&before), &told, ReturnEntry::CanStillBeRead, None),
+        NotJudged
+    );
+    assert_eq!(
+        judge(None, &told, ReturnEntry::CanStillBeRead, Some(&before)),
+        NotJudged
+    );
 }
 
 #[test]
@@ -131,7 +161,15 @@ fn a_payment_without_a_payout_agrees_with_a_ledger_that_keeps_none() {
             verdict
         );
     }
-    assert_eq!(judge(None, &PayoutTold::Nothing, None), Agrees);
+    assert_eq!(
+        judge(
+            None,
+            &PayoutTold::Nothing,
+            ReturnEntry::CanStillBeRead,
+            None
+        ),
+        Agrees
+    );
 }
 
 #[test]
@@ -146,7 +184,12 @@ fn an_entry_of_a_payout_that_was_not_started_is_found() {
             Finding::EntryOfAPayoutNotMade
         );
         assert_eq!(
-            finding(judge(None, &PayoutTold::Kept(told), None)),
+            finding(judge(
+                None,
+                &PayoutTold::Kept(told),
+                ReturnEntry::CanStillBeRead,
+                None
+            )),
             Finding::EntryOfAPayoutNotMade
         );
     }
@@ -375,6 +418,32 @@ fn a_ledger_one_step_ahead_of_a_prepared_payout_is_in_progress() {
 }
 
 #[test]
+fn a_return_the_service_should_have_read_by_now_is_found_only_while_it_keeps_the_movement_alone() {
+    let should_have_been_read = |status: PaymentStatus, transfer: Transfer| {
+        let seen = payment(status, recorded(0, transfer));
+        judge(
+            Some(&seen),
+            &PayoutTold::Kept(returned()),
+            ReturnEntry::ShouldHaveBeenRead,
+            Some(&seen),
+        )
+    };
+    assert_eq!(
+        found(should_have_been_read(Settled, moved())),
+        (
+            Finding::EntryOfAPayoutNotMade,
+            "merchant 8, owed 9700, offset 0, sent 9700, paid by the bank".to_owned(),
+            "KEPT, merchant 8, owed 9700, offset 0, sent 9700, confirmed, returned".to_owned()
+        )
+    );
+    assert_eq!(should_have_been_read(Settled, given_back()), Agrees);
+    assert_eq!(
+        should_have_been_read(Paid, Transfer::Prepared(Prepared::Waiting)),
+        InProgress
+    );
+}
+
+#[test]
 fn a_prepared_payout_agrees_with_its_confirmation_and_with_its_return() {
     assert_eq!(
         judged(
@@ -585,7 +654,7 @@ fn entries_of_a_payout_that_do_not_hold_together_are_found_whatever_the_service_
         );
     }
     assert_eq!(
-        found(judge(None, &broken(), None)).1,
+        found(judge(None, &broken(), ReturnEntry::CanStillBeRead, None)).1,
         "no payment".to_owned()
     );
 }
@@ -596,7 +665,7 @@ fn what_the_ledger_shows_of_a_payout_is_cut_like_the_rest_of_its_evidence() {
         reason: "ENTRY_OF_OTHER_LINES".to_owned(),
         shown: "x".repeat(2 * crate::domain::ledger_check::LONGEST_LEDGER_EVIDENCE),
     });
-    let (_, _, ledger) = found(judge(None, &long, None));
+    let (_, _, ledger) = found(judge(None, &long, ReturnEntry::CanStillBeRead, None));
     assert_eq!(
         ledger.chars().count(),
         crate::domain::ledger_check::LONGEST_LEDGER_EVIDENCE

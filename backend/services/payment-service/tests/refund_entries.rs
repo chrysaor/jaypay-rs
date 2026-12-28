@@ -681,10 +681,12 @@ async fn no_step_reads_asks_or_writes_more_than_the_lease_of_a_pass_counts() {
     let mut steps = Longest::new();
     let stack = Stack::start().await;
     let worker = stack.worker("a");
+    let sent_back = stack.settled_by_the_new_sender().await;
     let payment = stack.debited("PAID").await;
     let failed = stack.one("FAILED").await;
     let refused = stack.refund(payment, "REFUSED").await;
     stack.compared(&worker).await;
+    stack.the_ledger_booked_the_return(sent_back, 0).await;
     stack.beside.is_debited_as(failed, &stack.terms).await;
     stack.refund_is_recorded(refused).await;
     stack.gives_back("given by hand").await;
@@ -695,8 +697,8 @@ async fn no_step_reads_asks_or_writes_more_than_the_lease_of_a_pass_counts() {
         steps.turn(&stack, &worker).await.unwrap()["result"],
         "MISMATCH"
     );
-    assert_eq!(steps.of(Phase::Walking), [2, 1, 4]);
-    assert_eq!(steps.of(Phase::LookingBack), [3, 1, 4]);
+    assert_eq!(steps.of(Phase::Walking), [2, 1, 5]);
+    assert_eq!(steps.of(Phase::LookingBack), [4, 1, 4]);
     assert_eq!(steps.of(Phase::LookingBackAtRefunds), [3, 1, 4]);
     let faults = &stack.beside.faults;
     faults.fail_for([debit_request_id(failed)]);

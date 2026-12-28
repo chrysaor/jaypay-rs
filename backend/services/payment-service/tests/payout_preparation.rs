@@ -163,26 +163,34 @@ async fn a_confirmed_preparation_settles_once_even_with_two_instances_and_the_sw
     assert_eq!(service.status_of(payment).await, "SETTLED");
     let original = saved(&service).await;
     assert_eq!((original.0, original.1), (101, None));
+    let asked = service.jaypay.with(|ledger| ledger.outcome_queries.clone());
+    assert!((1..=2).contains(&asked.len()), "{asked:?}");
+    assert!(
+        asked
+            .iter()
+            .all(|query| *query == json!({"paymentId": payment.to_string()}))
+    );
     service.settle().await;
     assert_eq!(saved(&service).await, original);
     assert_eq!(service.status_of(payment).await, "SETTLED");
     service.jaypay.with(|ledger| {
-        let query = json!({"paymentId": payment.to_string()});
-        assert_eq!(
-            ledger.outcome_queries,
-            [query.clone(), query.clone(), query]
-        );
+        assert_eq!(ledger.outcome_queries, asked);
         assert!(ledger.preparation_inquiries.is_empty());
         assert_eq!(ledger.preparations.len(), 1);
     });
     proof["outcome"] = json!("RETURNED");
     proof["returnNumber"] = json!("102");
     proof["transactionNumber"] = json!("103");
-    service
-        .jaypay
-        .with(|ledger| ledger.prepared_outcome = Some((StatusCode::OK, proof.clone())));
+    service.jaypay.with(|ledger| {
+        ledger.prepared_outcome = Some((StatusCode::OK, proof.clone()));
+        ledger.journals_the_return_of(payment);
+    });
     service.settle().await;
     assert_eq!(saved(&service).await, original);
+    assert_eq!(
+        service.jaypay.with(|ledger| ledger.outcome_queries.len()),
+        asked.len() + 1
+    );
     proof["transactionNumber"] = json!("101");
     service
         .jaypay
@@ -535,9 +543,10 @@ async fn a_claimed_payout_waits_while_the_control_holds_it_and_is_prepared_again
     }
     proof["outcome"] = json!("RETURNED");
     proof["returnNumber"] = json!("102");
-    service
-        .jaypay
-        .with(|l| l.prepared_outcome = Some((StatusCode::OK, proof)));
+    service.jaypay.with(|l| {
+        l.prepared_outcome = Some((StatusCode::OK, proof));
+        l.journals_the_return_of(payment);
+    });
     for _ in 0..2 {
         service.settle().await;
         assert_eq!(asked(&service), asked_before_the_outcome);

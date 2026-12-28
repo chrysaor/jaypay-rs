@@ -512,7 +512,7 @@ async fn a_payout_the_bank_returned_in_part_waits_for_a_person_and_is_not_sent_o
     exercise(Ending::ReturnedInPart).await;
 }
 
-async fn linked_return(db: &Database, key: &str, amount: i64) -> i64 {
+pub(super) async fn linked_return(db: &Database, key: &str, amount: i64) -> i64 {
     sqlx::query_scalar(
         "WITH receipt AS (
            INSERT INTO pretend_bank_received_transfer

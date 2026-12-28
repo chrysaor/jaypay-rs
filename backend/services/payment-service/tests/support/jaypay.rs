@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, VecDeque},
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -61,6 +61,13 @@ pub struct Ledger {
     pub outcome_queries: Vec<Value>,
     pub prepared_outcome: Option<(StatusCode, Value)>,
     pub outcome_silent: bool,
+    pub journal: Vec<Journalled>,
+    pub journal_bound: Option<u64>,
+    pub journal_incarnation: Option<String>,
+    pub journal_answers: VecDeque<(StatusCode, Value)>,
+    pub journal_change: Option<fn(&mut Value)>,
+    pub journal_delay: Duration,
+    pub journal_walks: Vec<Value>,
     pub inquiry_status: Option<StatusCode>,
     pub change_registration: Option<fn(&mut Value)>,
     pub confirmations_lost: HashSet<String>,
@@ -121,6 +128,89 @@ pub struct Ledger {
     pub payers_without_wallet: HashSet<String>,
     pub alone_actions: Vec<(String, String, i64)>,
     pub alone_book_down: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Journalled {
+    pub posting_xid: u64,
+    pub key: String,
+    pub payment_id: Value,
+    pub recorded_at: String,
+}
+
+pub const FIRST_JOURNALLED: u64 = 100;
+
+impl Ledger {
+    pub fn journals(&mut self, key: &str, payment_id: Value) -> u64 {
+        let posting_xid = self
+            .journal
+            .last()
+            .map_or(FIRST_JOURNALLED, |last| last.posting_xid + 1);
+        self.journal.push(Journalled {
+            posting_xid,
+            key: key.to_owned(),
+            payment_id,
+            recorded_at: "2026-12-28T00:00:00Z".to_owned(),
+        });
+        posting_xid
+    }
+
+    pub fn journals_the_return_of(&mut self, payment_id: i64) -> u64 {
+        self.journals(
+            &format!("returned:payout:{payment_id}"),
+            json!(payment_id.to_string()),
+        )
+    }
+
+    pub fn went_back() -> (StatusCode, Value) {
+        (StatusCode::CONFLICT, json!({"error": "LEDGER_WENT_BACK"}))
+    }
+
+    fn page_of_the_journal(&self, asked: &HashMap<String, String>) -> Value {
+        let place = |name: &str| asked.get(name).cloned();
+        let after = place("after");
+        let size: usize = asked["size"].parse().unwrap();
+        let bound = self.journal_bound.unwrap_or_else(|| {
+            self.journal
+                .last()
+                .map_or(FIRST_JOURNALLED, |last| last.posting_xid + 1)
+        });
+        let until: u64 = place("until").map_or(bound, |until| until.parse().unwrap());
+        let (from, behind) = match after.as_deref().map(|after| after.split_once('.')) {
+            None => (0, 0),
+            Some(None) => (after.as_deref().unwrap().parse::<u64>().unwrap(), 0),
+            Some(Some((_, read))) => (0, read.parse::<usize>().unwrap()),
+        };
+        let page: Vec<(usize, &Journalled)> = self
+            .journal
+            .iter()
+            .enumerate()
+            .skip(behind)
+            .filter(|(_, entry)| (from..until).contains(&entry.posting_xid))
+            .take(size)
+            .collect();
+        let next = page
+            .last()
+            .filter(|_| page.len() == size)
+            .map(|(at, entry)| format!("{}.{}", entry.posting_xid, at + 1));
+        let entries: Vec<Value> = page
+            .iter()
+            .map(|(_, entry)| {
+                json!({
+                    "entryKey": entry.key, "postingXid": entry.posting_xid.to_string(),
+                    "recordedAt": entry.recorded_at, "lines": [], "lineCount": 2,
+                    "paymentId": entry.payment_id,
+                })
+            })
+            .collect();
+        json!({
+            "entries": [], "refundEntries": [], "payoutEntries": entries,
+            "ofAnotherFlow": 0, "after": after, "until": until.to_string(), "next": next,
+            "read": page.len(), "counted": page.len(), "countedOfPayments": 0, "countedOfRefunds": 0,
+            "watermark": until.max(bound).to_string(), "incarnation": self.journal_incarnation,
+            "entriesWithoutATransactionId": false,
+        })
+    }
 }
 
 #[derive(Clone, Default)]
@@ -318,6 +408,7 @@ impl JayPay {
             .route("/ledger/payouts", post(record_payout))
             .route("/ledger/payouts/confirm", post(confirm_payout))
             .route("/ledger/payouts/outcome", post(prepared_outcome))
+            .route("/ledger/payment-entries", get(payment_entries))
             .route("/ledger/bank-claims/paid-twice", post(claim_paid_twice))
             .route("/ledger/bank-claims/recover", post(recover_claim))
             .route("/ledger/staff-alone-actions", post(alone_action))
@@ -870,6 +961,25 @@ async fn prepared_outcome(State(jaypay): State<JayPay>, body: Bytes) -> Response
     if status.is_redirection() {
         return (status, [("location", "/banking/payouts/prepare")]).into_response();
     }
+    (status, axum::Json(answer)).into_response()
+}
+
+async fn payment_entries(
+    State(jaypay): State<JayPay>,
+    Query(asked): Query<HashMap<String, String>>,
+) -> Response {
+    let (delay, status, answer) = jaypay.with(|ledger| {
+        ledger.journal_walks.push(json!(asked));
+        let (status, mut answer) = ledger
+            .journal_answers
+            .pop_front()
+            .unwrap_or_else(|| (StatusCode::OK, ledger.page_of_the_journal(&asked)));
+        if let Some(change) = ledger.journal_change.filter(|_| status == StatusCode::OK) {
+            change(&mut answer);
+        }
+        (ledger.journal_delay, status, answer)
+    });
+    sleep(delay).await;
     (status, axum::Json(answer)).into_response()
 }
 

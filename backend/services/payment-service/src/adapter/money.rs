@@ -6,14 +6,15 @@ use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
 use tracing::{error, warn};
 
+use super::ledger::{ENTRIES_READ_AT_ONCE, EntriesRead, Ledger, NotWalked, Walk};
 use crate::{
     application::{LedgerPage, PayoutControl, Wallet},
     domain::{
         Activation, Asked, ControlBlock, ControlReceipt, ControlSeen, Debit, DebitVoiding,
-        ENTRY_NOT_POSTABLE, LedgerAnswer, LedgerOutcome, MembershipId, MerchantLedger,
+        ENTRY_NOT_POSTABLE, JournalRead, LedgerAnswer, LedgerOutcome, MembershipId, MerchantLedger,
         MoneyControl, PaidTwice, Payment, PayoutClosing, PayoutFence, PayoutPreparation, Posted,
         PreparedOutcome, Reason, Reconciliation, Refund, RefundDispatch, RefundLedgerAnswer,
-        RefundRefusal, RefundVoiding, SettlementHold,
+        RefundRefusal, RefundVoiding, ReturnsTold, SettlementHold,
     },
 };
 
@@ -529,7 +530,42 @@ impl MoneyService {
     }
 }
 
+const NO_ENTRIES_OF_PAYOUTS: &str =
+    "money-service tells no entries of payouts in its journal, as a ledger before 0.23.0 does";
+
 impl Wallet for MoneyService {
+    async fn returns_told(&self, after: Option<&str>, until: Option<&str>) -> JournalRead {
+        let walk = Walk {
+            after,
+            until,
+            size: ENTRIES_READ_AT_ONCE,
+        };
+        let page = Ledger::new(self.outcome_client.clone(), self.base.clone())
+            .entries_after(&walk)
+            .await;
+        match page {
+            Ok(EntriesRead {
+                of_payouts: Some(of_payouts),
+                until,
+                next,
+                incarnation,
+                ..
+            }) => JournalRead::Told(ReturnsTold {
+                of_payments: of_payouts
+                    .into_iter()
+                    .filter(|told| told.is_a_return())
+                    .filter_map(|told| told.payment_id)
+                    .collect(),
+                until,
+                next,
+                incarnation,
+            }),
+            Ok(_) => JournalRead::NotRead(NO_ENTRIES_OF_PAYOUTS.to_owned()),
+            Err(why @ NotWalked::WentBack) => JournalRead::WentBack(why.to_string()),
+            Err(why) => JournalRead::NotRead(why.to_string()),
+        }
+    }
+
     async fn prepared_outcome(&self, payment_id: i64) -> Option<LedgerOutcome> {
         let request = PayoutConfirmation {
             payment_id: &payment_id.to_string(),

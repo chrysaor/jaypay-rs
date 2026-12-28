@@ -2465,6 +2465,44 @@ pub enum LedgerOutcome {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReturnWalkPlace {
+    pub revision: i64,
+    pub after: Option<String>,
+    pub until: Option<String>,
+    pub incarnation: Option<String>,
+}
+
+impl ReturnWalkPlace {
+    pub fn is_of_another_ledger(&self, incarnation: Option<&String>) -> bool {
+        (self.after.is_some() || self.until.is_some()) && self.incarnation.as_ref() != incarnation
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReturnsTold {
+    pub of_payments: Vec<i64>,
+    pub until: String,
+    pub next: Option<String>,
+    pub incarnation: Option<String>,
+}
+
+impl ReturnsTold {
+    pub fn place_to_go_on_from(&self) -> (&str, Option<&str>) {
+        match &self.next {
+            Some(next) => (next, Some(&self.until)),
+            None => (&self.until, None),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum JournalRead {
+    Told(ReturnsTold),
+    WentBack(String),
+    NotRead(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PayoutAttempt {
     pub payment_id: i64,
     pub attempt: i32,

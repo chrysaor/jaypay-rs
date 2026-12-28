@@ -19,3 +19,7 @@ The test draws 128 orders for each run, and none of those drawn for #1110 had th
 ## What changed so it is caught next time
 
 The seed of the failed run passes now. A change of the reason a payment waits for has to change `orders_of_events.rs` too, and that test runs with several seeds before the push.
+
+## The same gap in the next state
+
+The tests before the push of [#1088](https://github.com/chrysaor/jaypay-rs/issues/1088) drew the same order with one more step: the bank stayed silent for longer than `PAYOUT_UNANSWERED_REVIEW_SECONDS`, so the payout was `NEEDS_REVIEW` when the merchant was switched off, and the payment was listed as `PAYOUT_NEEDS_REVIEW`. The service was right, and the fix above had named `UNCONFIRMED` only. The test now asks for the reason of each of the two states a sent payout can wait in without a transfer at the bank. A fix of an expected reason goes through every state of the attempt, not only the one that was drawn.
