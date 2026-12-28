@@ -660,6 +660,14 @@ The check renders the GitOps chart for Dev and its platform with the default 180
 
 The counts come from the file names matched by the current layout. Each group needs `charts.yaml`, a shared values file for each chart and unique application names. Matching rules can still select outdated values. The check does not run the ApplicationSet controller, validate an image release or cover staging and production. It keeps the current Git chart source. The OCI rehearsal below tests a separate change.
 
+### Check Dev compatibility with a proposed chart revision
+
+Run `make verify-dev-readiness PARITY_REPO=/path/to/clone` with Docker and the Helm image pinned in `scripts/verify/verify.sh` already cached. The command stages charts from the application repository's committed `HEAD` and values from the environment clone's local `origin/main`. It reports both commits. Check out the proposed chart revision before running it.
+
+The check reports missing service and platform inputs, including `wallet-service`, and rejects the obsolete `scrapeNamespaces` setting. It renders the selected inputs offline and compares the identities of Dev services and their job deployments with the candidate. It also checks Dev Prometheus scrape targets and seven-day retention, the Alertmanager workload and Service, and the ingress rule that lets Prometheus reach Alertmanager.
+
+Use the reported check to correct the inputs in a rehearsal clone and rerun against the resulting commit at its local `origin/main`. The check covers these rendered objects. Release evidence, existing volume ownership and notification delivery need separate verification before a rollout.
+
 ### Local OCI chart rehearsal
 
 Run `make verify-oci` from the repository root with Docker available. The first check uses the pinned Helm image and the public Dev values in this repository. It renders each Dev service from its chart directory and a Helm package of the same chart, then compares the Kubernetes objects and checks projected service identities.
