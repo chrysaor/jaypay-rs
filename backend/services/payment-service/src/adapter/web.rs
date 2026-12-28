@@ -37,14 +37,14 @@ use crate::{
         StaffRefundAction, StatisticsRefused, StopRefused, Swept,
     },
     domain::{
-        AccountRefusal, AdmissionRequest, AdmittedBy, ApiKey, BusinessNumber, CLOSE_NOT_FINISHED,
-        ChangedBy, Checkout, CloseOutcome, Confirmation, DEBIT_NOT_CONFIRMED, FeeRate, IssuedKey,
-        KeyChange, Listed, MembershipId, Merchant, MerchantPayout, MerchantReconciliation,
-        MerchantStanding, MerchantStatus, NewPayment, NewSession, OrderId, Page, Payment,
-        PaymentStatus, Payout, PayoutStatus, Period, Price, Reason, ReasonCode, ReceivedFilter,
-        ReceivedPayment, ReconcileEvery, ReconcileSchedule, RecordedChange, Refusal,
-        RepresentativeName, RequestId, ReturnUrl, Sales, ScheduleChange, SessionId, StoredMismatch,
-        UnpaidPayment, UnpaidReason,
+        AccountRefusal, AdmissionRequest, AdmittedBy, ApiKey, BusinessNumber, BySender,
+        CLOSE_NOT_FINISHED, ChangedBy, Checkout, CloseOutcome, Confirmation, DEBIT_NOT_CONFIRMED,
+        FeeRate, IssuedKey, KeyChange, Listed, MembershipId, Merchant, MerchantPayout,
+        MerchantReconciliation, MerchantStanding, MerchantStatus, NewPayment, NewSession, OrderId,
+        Page, Payment, PaymentStatus, Payout, PayoutMark, PayoutPage, PayoutStatus, PayoutsListed,
+        Period, PreparedPayout, Price, Reason, ReasonCode, ReceivedFilter, ReceivedPayment,
+        ReconcileEvery, ReconcileSchedule, RecordedChange, Refusal, RepresentativeName, RequestId,
+        ReturnUrl, Sales, ScheduleChange, SessionId, StoredMismatch, UnpaidPayment, UnpaidReason,
     },
     domain::{
         ApprovalDecision, KeyHolder, KeyScope, LONGEST_REFUND_REFERENCE, RefundControlChange,
@@ -1372,6 +1372,7 @@ struct UnpaidDetail<'a> {
     waiting_seconds: i64,
     payout_id: Option<i64>,
     payout_status: Option<&'static str>,
+    payout_prepared: bool,
 }
 
 impl<'a> From<&'a UnpaidPayment> for UnpaidDetail<'a> {
@@ -1388,6 +1389,7 @@ impl<'a> From<&'a UnpaidPayment> for UnpaidDetail<'a> {
             waiting_seconds: payment.waiting_seconds(OffsetDateTime::now_utc()),
             payout_id: unpaid.last_payout.map(|(id, _)| id),
             payout_status: unpaid.last_payout.map(|(_, status)| status.as_str()),
+            payout_prepared: unpaid.payout_prepared,
         }
     }
 }
@@ -1472,15 +1474,19 @@ async fn unpaid<S: PaymentUseCases>(
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct PayoutDetail<'a> {
-    payout_id: i64,
+    payout_id: Option<i64>,
     public_id: Option<String>,
     request_id: String,
     payment_id: i64,
     attempt: i32,
     merchant_id: &'a str,
     amount: i64,
-    bank_name: &'a str,
-    bank_account_number: &'a str,
+    bank_name: Option<&'a str>,
+    bank_account_number: Option<&'a str>,
+    prepared: bool,
+    account_registration: Option<i64>,
+    transaction_number: Option<i64>,
+    return_number: Option<i64>,
     payout_status: &'static str,
     refusal_code: Option<&'a str>,
     refusal_message: Option<&'a str>,
@@ -1496,15 +1502,19 @@ struct PayoutDetail<'a> {
 impl<'a> From<&'a Payout> for PayoutDetail<'a> {
     fn from(payout: &'a Payout) -> Self {
         Self {
-            payout_id: payout.id,
+            payout_id: Some(payout.id),
             public_id: payout.public_id.map(|id| id.to_string()),
             request_id: payout.attempt.request_id(),
             payment_id: payout.attempt.payment_id,
             attempt: payout.attempt.attempt,
             merchant_id: payout.merchant.as_str(),
             amount: payout.amount,
-            bank_name: &payout.attempt.account.bank_name,
-            bank_account_number: &payout.attempt.account.account_number,
+            bank_name: Some(&payout.attempt.account.bank_name),
+            bank_account_number: Some(&payout.attempt.account.account_number),
+            prepared: false,
+            account_registration: None,
+            transaction_number: None,
+            return_number: None,
             payout_status: payout.status.as_str(),
             refusal_code: payout.refusal.as_ref().map(|refusal| refusal.code.as_str()),
             refusal_message: payout
@@ -1517,10 +1527,52 @@ impl<'a> From<&'a Payout> for PayoutDetail<'a> {
             answered_at: payout.answered_at.as_ref().map(instant),
             acknowledged_at: payout.acknowledged_at.as_ref().map(instant),
             outcome: payout.outcome.map(CloseOutcome::as_str),
-            waiting_seconds: (payout.answered_at.unwrap_or_else(OffsetDateTime::now_utc)
-                - payout.requested_at)
-                .whole_seconds()
-                .max(0),
+            waiting_seconds: waited(payout.requested_at, payout.answered_at),
+        }
+    }
+}
+
+fn waited(from: OffsetDateTime, until: Option<OffsetDateTime>) -> i64 {
+    (until.unwrap_or_else(OffsetDateTime::now_utc) - from)
+        .whole_seconds()
+        .max(0)
+}
+
+impl<'a> From<&'a PreparedPayout> for PayoutDetail<'a> {
+    fn from(payout: &'a PreparedPayout) -> Self {
+        Self {
+            payout_id: None,
+            public_id: None,
+            request_id: payout.request_id(),
+            payment_id: payout.payment_id,
+            attempt: 1,
+            merchant_id: payout.merchant.as_str(),
+            amount: payout.amount,
+            bank_name: None,
+            bank_account_number: None,
+            prepared: true,
+            account_registration: Some(payout.account_registration),
+            transaction_number: payout.transaction_number,
+            return_number: payout.return_number,
+            payout_status: payout.status().as_str(),
+            refusal_code: None,
+            refusal_message: None,
+            payment_status: payout.payment_status.as_str(),
+            last_attempt: true,
+            requested_at: instant(&payout.claimed_at),
+            answered_at: payout.answered_at().as_ref().map(instant),
+            acknowledged_at: None,
+            outcome: None,
+            waiting_seconds: waited(payout.claimed_at, payout.answered_at()),
+        }
+    }
+}
+
+impl<'a> From<&'a BySender<Payout>> for PayoutDetail<'a> {
+    fn from(payout: &'a BySender<Payout>) -> Self {
+        match payout {
+            BySender::Prepared(prepared) => Self::from(prepared),
+            BySender::Old(sent) => Self::from(sent),
         }
     }
 }
@@ -1533,10 +1585,26 @@ fn payout_status_unknown() -> Rejected {
 }
 
 #[derive(Serialize)]
+#[serde(untagged)]
+enum NextPayouts {
+    OfTheOldSender(i64),
+    Prepared(String),
+}
+
+impl From<PayoutMark> for NextPayouts {
+    fn from(mark: PayoutMark) -> Self {
+        match mark {
+            PayoutMark::OfTheOldSender(payout) => Self::OfTheOldSender(payout),
+            PayoutMark::Prepared(_) => Self::Prepared(mark.to_string()),
+        }
+    }
+}
+
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct PayoutList<'a> {
     payouts: Vec<PayoutDetail<'a>>,
-    next_before: Option<i64>,
+    next_before: Option<NextPayouts>,
 }
 
 async fn payouts<S: PaymentUseCases>(
@@ -1553,14 +1621,14 @@ async fn payouts<S: PaymentUseCases>(
     else {
         return payout_status_unknown().into_response();
     };
-    let page = match asked.page() {
+    let page = match asked.payout_page() {
         Ok(page) => page,
         Err(rejection) => return rejection.into_response(),
     };
     match web.payments.payouts(status, page).await {
-        Ok(Listed { items, next_before }) => Json(PayoutList {
+        Ok(PayoutsListed { items, next_before }) => Json(PayoutList {
             payouts: items.iter().map(PayoutDetail::from).collect(),
-            next_before,
+            next_before: next_before.map(NextPayouts::from),
         })
         .into_response(),
         Err(_) => default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path()),
@@ -2491,6 +2559,26 @@ impl Asked {
         Page::new(before, size).ok_or_else(invalid)
     }
 
+    fn payout_page(&self) -> Result<PayoutPage, Rejected> {
+        let invalid = || {
+            rejected(
+                "INVALID_PAGE",
+                "Send size as a whole number from 1 to 200 and before as the nextBefore of the page before.",
+            )
+        };
+        let before = match self.one("before") {
+            Ok(None) => None,
+            Ok(Some(mark)) => Some(PayoutMark::parse(mark).ok_or_else(invalid)?),
+            Err(_) => return Err(invalid()),
+        };
+        let size = match self.one("size") {
+            Ok(None) => None,
+            Ok(Some(size)) => Some(size.parse::<i64>().map_err(|_| invalid())?),
+            Err(_) => return Err(invalid()),
+        };
+        PayoutPage::new(before, size).ok_or_else(invalid)
+    }
+
     fn received(&self, merchant: MembershipId) -> Result<ReceivedFilter, Rejected> {
         let status = match self.one("status") {
             Ok(None) => None,
@@ -2683,14 +2771,15 @@ struct CoveredDetail {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct PaidOutDetail<'a> {
-    payout_id: i64,
+    payout_id: Option<i64>,
     public_id: Option<String>,
-    request_id: &'a str,
+    request_id: String,
     amount: i64,
-    bank_name: &'a str,
-    bank_account_number: &'a str,
+    bank_name: Option<&'a str>,
+    bank_account_number: Option<&'a str>,
     payout_status: &'static str,
     not_paid_reason: Option<&'static str>,
+    returned: bool,
     refusal_code: Option<&'a str>,
     requested_at: String,
     answered_at: Option<String>,
@@ -2700,14 +2789,15 @@ struct PaidOutDetail<'a> {
 impl<'a> From<&'a MerchantPayout> for PaidOutDetail<'a> {
     fn from(payout: &'a MerchantPayout) -> Self {
         Self {
-            payout_id: payout.id,
+            payout_id: Some(payout.id),
             public_id: payout.public_id.map(|id| id.to_string()),
-            request_id: &payout.request_id,
+            request_id: payout.request_id.clone(),
             amount: payout.amount,
-            bank_name: &payout.account.bank_name,
-            bank_account_number: &payout.account.account_number,
+            bank_name: Some(&payout.account.bank_name),
+            bank_account_number: Some(&payout.account.account_number),
             payout_status: payout.status.as_str(),
             not_paid_reason: payout.not_paid_reason().map(|reason| reason.as_str()),
+            returned: false,
             refusal_code: payout.refusal_code.as_deref(),
             requested_at: instant(&payout.requested_at),
             answered_at: payout.answered_at.as_ref().map(instant),
@@ -2724,11 +2814,42 @@ impl<'a> From<&'a MerchantPayout> for PaidOutDetail<'a> {
     }
 }
 
+impl<'a> From<&'a BySender<MerchantPayout>> for PaidOutDetail<'a> {
+    fn from(payout: &'a BySender<MerchantPayout>) -> Self {
+        let prepared = match payout {
+            BySender::Prepared(prepared) => prepared,
+            BySender::Old(sent) => return Self::from(sent),
+        };
+        Self {
+            payout_id: None,
+            public_id: None,
+            request_id: prepared.request_id(),
+            amount: prepared.amount,
+            bank_name: None,
+            bank_account_number: None,
+            payout_status: prepared.status().as_str(),
+            not_paid_reason: prepared
+                .status()
+                .unpaid_reason()
+                .map(|reason| reason.as_str()),
+            returned: prepared.returned(),
+            refusal_code: None,
+            requested_at: instant(&prepared.claimed_at),
+            answered_at: prepared.answered_at().as_ref().map(instant),
+            payments: vec![CoveredDetail {
+                payment_id: prepared.payment_id,
+                public_id: prepared.payment_public_id.map(|id| id.to_string()),
+                attempt: 1,
+            }],
+        }
+    }
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct PaidOutList<'a> {
     payouts: Vec<PaidOutDetail<'a>>,
-    next_before: Option<i64>,
+    next_before: Option<NextPayouts>,
 }
 
 async fn received<S: PaymentUseCases>(
@@ -2882,14 +3003,14 @@ async fn payouts_of<S: PaymentUseCases>(
         Err(refused) => return *refused,
     };
     let asked = Asked(asked);
-    let (period, page) = match (asked.period(), asked.page()) {
+    let (period, page) = match (asked.period(), asked.payout_page()) {
         (Ok(period), Ok(page)) => (period, page),
         (Err(rejection), _) | (_, Err(rejection)) => return rejection.into_response(),
     };
     match web.payments.payouts_of(&merchant, period, page).await {
-        Ok(Listed { items, next_before }) => Json(PaidOutList {
+        Ok(PayoutsListed { items, next_before }) => Json(PaidOutList {
             payouts: items.iter().map(PaidOutDetail::from).collect(),
-            next_before,
+            next_before: next_before.map(NextPayouts::from),
         })
         .into_response(),
         Err(_) => default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path()),

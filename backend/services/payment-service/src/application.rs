@@ -31,14 +31,14 @@ use crate::domain::{
     MoneyControl, NEGATIVE_BALANCE_OVERDUE_AFTER, NegativeBalance, NewPayment, NewPayoutsHeldBy,
     NewSession, OpenPermit, OpenRefunds, Page, PaidTwice, Payment, PaymentBooks, PaymentStatus,
     Payout, PayoutAttempt, PayoutAuthorityNow, PayoutClosing, PayoutEffect, PayoutFence,
-    PayoutPreparation, PayoutStatus, PayoutsToHandle, Period, Posted, PreparedOutcome,
-    QuoteDiscard, RECONCILIATION_UNREAD, REFUND_SENT_BEFORE_THE_TURN, Reason, ReceivedFilter,
-    ReceivedPayment, ReconcileEvery, ReconcileSchedule, Reconciliation, RecordedChange, Refund,
-    RefundAsked, RefundAttempt, RefundControlChange, RefundControls, RefundDispatch,
-    RefundLedgerAnswer, RefundPolicy, RefundStatus, RefundVoiding, Refusal, RequestId,
-    SESSION_RANDOM_BYTES, Sales, ScheduleChange, SessionId, SettlementHold, Statistics,
-    StatisticsUnit, TimeZoneName, TransferCancel, UnpaidPayment, UnpaidReason, mismatches,
-    webhook::WebhookPolicy,
+    PayoutPage, PayoutPreparation, PayoutStatus, PayoutsListed, PayoutsToHandle, Period, Posted,
+    PreparedOutcome, PreparedPayout, QuoteDiscard, RECONCILIATION_UNREAD,
+    REFUND_SENT_BEFORE_THE_TURN, Reason, ReceivedFilter, ReceivedPayment, ReconcileEvery,
+    ReconcileSchedule, Reconciliation, RecordedChange, Refund, RefundAsked, RefundAttempt,
+    RefundControlChange, RefundControls, RefundDispatch, RefundLedgerAnswer, RefundPolicy,
+    RefundStatus, RefundVoiding, Refusal, RequestId, SESSION_RANDOM_BYTES, Sales, ScheduleChange,
+    SessionId, SettlementHold, Statistics, StatisticsUnit, TimeZoneName, TransferCancel,
+    UnpaidPayment, UnpaidReason, mismatches, webhook::WebhookPolicy,
 };
 
 const LEDGER_NOT_READ: &str = "LEDGER_NOT_READ";
@@ -663,6 +663,21 @@ pub trait Payouts {
         limit: i64,
     ) -> impl Future<Output = Result<Vec<Payout>, StoreFailed>> + Send;
 
+    fn prepared_payouts(
+        &self,
+        moved: bool,
+        before: Option<i64>,
+        limit: i64,
+    ) -> impl Future<Output = Result<Vec<PreparedPayout>, StoreFailed>> + Send;
+
+    fn prepared_payouts_of(
+        &self,
+        merchant: &MembershipId,
+        period: Period,
+        before: Option<i64>,
+        limit: i64,
+    ) -> impl Future<Output = Result<Vec<PreparedPayout>, StoreFailed>> + Send;
+
     fn payout(&self, id: i64) -> impl Future<Output = Result<Option<Payout>, StoreFailed>> + Send;
 
     fn payouts_of(
@@ -1216,8 +1231,8 @@ pub trait PaymentUseCases:
     fn payouts(
         &self,
         status: PayoutStatus,
-        page: Page,
-    ) -> impl Future<Output = Result<Listed<Payout>, StoreFailed>> + Send;
+        page: PayoutPage,
+    ) -> impl Future<Output = Result<PayoutsListed<Payout>, StoreFailed>> + Send;
 
     fn ask_bank_again(
         &self,
@@ -1292,8 +1307,8 @@ pub trait PaymentUseCases:
         &self,
         merchant: &MembershipId,
         period: Period,
-        page: Page,
-    ) -> impl Future<Output = Result<Listed<MerchantPayout>, StoreFailed>> + Send;
+        page: PayoutPage,
+    ) -> impl Future<Output = Result<PayoutsListed<MerchantPayout>, StoreFailed>> + Send;
 
     fn admit(
         &self,
@@ -3293,13 +3308,25 @@ where
     async fn payouts(
         &self,
         status: PayoutStatus,
-        page: Page,
-    ) -> Result<Listed<Payout>, StoreFailed> {
-        let found = self
-            .store
-            .payouts(status, page.before, page.one_more())
-            .await?;
-        Ok(page.cut(found, |payout| payout.id))
+        page: PayoutPage,
+    ) -> Result<PayoutsListed<Payout>, StoreFailed> {
+        let prepared = match (PreparedPayout::moved_under(status), page.prepared_before()) {
+            (Some(moved), Some(before)) => {
+                self.store
+                    .prepared_payouts(moved, before, page.one_more())
+                    .await?
+            }
+            _ => Vec::new(),
+        };
+        let room = page.room_after(&prepared);
+        let of_the_old_sender = if room > 0 {
+            self.store
+                .payouts(status, page.of_the_old_sender_before(), room)
+                .await?
+        } else {
+            Vec::new()
+        };
+        Ok(page.cut(prepared, of_the_old_sender, |payout| payout.id))
     }
 
     async fn ask_bank_again(
@@ -3569,13 +3596,25 @@ where
         &self,
         merchant: &MembershipId,
         period: Period,
-        page: Page,
-    ) -> Result<Listed<MerchantPayout>, StoreFailed> {
-        let found = self
-            .store
-            .payouts_of(merchant, period, page.before, page.one_more())
-            .await?;
-        Ok(page.cut(found, |payout| payout.id))
+        page: PayoutPage,
+    ) -> Result<PayoutsListed<MerchantPayout>, StoreFailed> {
+        let prepared = match page.prepared_before() {
+            Some(before) => {
+                self.store
+                    .prepared_payouts_of(merchant, period, before, page.one_more())
+                    .await?
+            }
+            None => Vec::new(),
+        };
+        let room = page.room_after(&prepared);
+        let of_the_old_sender = if room > 0 {
+            self.store
+                .payouts_of(merchant, period, page.of_the_old_sender_before(), room)
+                .await?
+        } else {
+            Vec::new()
+        };
+        Ok(page.cut(prepared, of_the_old_sender, |payout| payout.id))
     }
 
     async fn admit(&self, request: AdmissionRequest) -> Result<MerchantStanding, AdmissionRefused> {

@@ -630,6 +630,7 @@ pub struct UnpaidPayment {
     pub payment: Payment,
     pub reason: UnpaidReason,
     pub last_payout: Option<(i64, PayoutStatus)>,
+    pub payout_prepared: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -747,6 +748,160 @@ impl Page {
 pub struct Listed<T> {
     pub items: Vec<T>,
     pub next_before: Option<i64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PayoutMark {
+    Prepared(i64),
+    OfTheOldSender(i64),
+}
+
+impl PayoutMark {
+    const PREPARED: &str = "prepared-";
+
+    pub fn parse(text: &str) -> Option<Self> {
+        let id = |digits: &str| {
+            digits
+                .parse::<i64>()
+                .ok()
+                .filter(|id| *id > 0 && id.to_string() == digits)
+        };
+        match text.strip_prefix(Self::PREPARED) {
+            Some(payment) => id(payment).map(Self::Prepared),
+            None => id(text).map(Self::OfTheOldSender),
+        }
+    }
+}
+
+impl fmt::Display for PayoutMark {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Prepared(payment) => write!(f, "{}{payment}", Self::PREPARED),
+            Self::OfTheOldSender(payout) => write!(f, "{payout}"),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PayoutPage {
+    pub before: Option<PayoutMark>,
+    pub size: i64,
+}
+
+impl PayoutPage {
+    pub fn new(before: Option<PayoutMark>, size: Option<i64>) -> Option<Self> {
+        let size = size.unwrap_or(PAGE_SIZE);
+        (1..=LARGEST_PAGE)
+            .contains(&size)
+            .then_some(Self { before, size })
+    }
+
+    pub fn one_more(&self) -> i64 {
+        self.size + 1
+    }
+
+    pub fn prepared_before(&self) -> Option<Option<i64>> {
+        match self.before {
+            None => Some(None),
+            Some(PayoutMark::Prepared(payment)) => Some(Some(payment)),
+            Some(PayoutMark::OfTheOldSender(_)) => None,
+        }
+    }
+
+    pub fn of_the_old_sender_before(&self) -> Option<i64> {
+        match self.before {
+            Some(PayoutMark::OfTheOldSender(payout)) => Some(payout),
+            _ => None,
+        }
+    }
+
+    pub fn room_after(&self, prepared: &[PreparedPayout]) -> i64 {
+        self.one_more() - i64::try_from(prepared.len()).unwrap_or(i64::MAX)
+    }
+
+    pub fn cut<T>(
+        &self,
+        prepared: Vec<PreparedPayout>,
+        of_the_old_sender: Vec<T>,
+        id: impl Fn(&T) -> i64,
+    ) -> PayoutsListed<T> {
+        let mut found: Vec<BySender<T>> = prepared
+            .into_iter()
+            .map(BySender::Prepared)
+            .chain(of_the_old_sender.into_iter().map(BySender::Old))
+            .collect();
+        let size = usize::try_from(self.size).unwrap_or(usize::MAX);
+        let more = found.len() > size;
+        found.truncate(size);
+        let next_before = more
+            .then(|| {
+                found.last().map(|last| match last {
+                    BySender::Prepared(payout) => PayoutMark::Prepared(payout.payment_id),
+                    BySender::Old(payout) => PayoutMark::OfTheOldSender(id(payout)),
+                })
+            })
+            .flatten();
+        PayoutsListed {
+            items: found,
+            next_before,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BySender<T> {
+    Prepared(PreparedPayout),
+    Old(T),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PayoutsListed<T> {
+    pub items: Vec<BySender<T>>,
+    pub next_before: Option<PayoutMark>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PreparedPayout {
+    pub payment_id: i64,
+    pub payment_public_id: Option<PaymentPublicId>,
+    pub merchant: MembershipId,
+    pub amount: i64,
+    pub account_registration: i64,
+    pub claimed_at: OffsetDateTime,
+    pub settled_at: Option<OffsetDateTime>,
+    pub transaction_number: Option<i64>,
+    pub return_number: Option<i64>,
+    pub payment_status: PaymentStatus,
+}
+
+impl PreparedPayout {
+    pub fn moved_under(status: PayoutStatus) -> Option<bool> {
+        match status {
+            PayoutStatus::Unconfirmed => Some(false),
+            PayoutStatus::Paid => Some(true),
+            _ => None,
+        }
+    }
+
+    pub fn status(&self) -> PayoutStatus {
+        if self.transaction_number.is_some() {
+            PayoutStatus::Paid
+        } else {
+            PayoutStatus::Unconfirmed
+        }
+    }
+
+    pub fn request_id(&self) -> String {
+        format!("settlement-{}", self.payment_id)
+    }
+
+    pub fn answered_at(&self) -> Option<OffsetDateTime> {
+        self.transaction_number.and(self.settled_at)
+    }
+
+    pub fn returned(&self) -> bool {
+        self.return_number.is_some()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2736,6 +2891,105 @@ pub struct ScheduleChange {
 
 #[cfg(test)]
 mod tests {
+    fn prepared_payout(payment_id: i64) -> super::PreparedPayout {
+        super::PreparedPayout {
+            payment_id,
+            payment_public_id: None,
+            merchant: super::MembershipId::parse("9001").unwrap(),
+            amount: 9700,
+            account_registration: 1,
+            claimed_at: time::OffsetDateTime::UNIX_EPOCH,
+            settled_at: None,
+            transaction_number: None,
+            return_number: None,
+            payment_status: super::PaymentStatus::Paid,
+        }
+    }
+
+    #[test]
+    fn a_mark_of_a_payout_names_its_sender_and_reads_back_only_as_it_is_written() {
+        use super::PayoutMark::{OfTheOldSender, Prepared};
+        for mark in [Prepared(1), Prepared(i64::MAX), OfTheOldSender(7)] {
+            assert_eq!(super::PayoutMark::parse(&mark.to_string()), Some(mark));
+        }
+        assert_eq!(Prepared(12).to_string(), "prepared-12");
+        assert_eq!(OfTheOldSender(12).to_string(), "12");
+        for text in [
+            "",
+            "0",
+            "-1",
+            "+1",
+            "01",
+            " 1",
+            "1.0",
+            "prepared-",
+            "prepared-0",
+            "prepared--1",
+            "prepared-01",
+            "Prepared-1",
+            "prepared-9223372036854775808",
+        ] {
+            assert_eq!(super::PayoutMark::parse(text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn a_page_of_payouts_reads_the_prepared_ones_first_and_marks_where_the_next_begins() {
+        use super::PayoutMark::{OfTheOldSender, Prepared};
+        let page = |before, size| super::PayoutPage::new(before, Some(size)).unwrap();
+        assert!(super::PayoutPage::new(None, Some(0)).is_none());
+        assert!(super::PayoutPage::new(None, Some(201)).is_none());
+        assert_eq!(super::PayoutPage::new(None, None).unwrap().size, 50);
+        assert_eq!(page(None, 2).prepared_before(), Some(None));
+        assert_eq!(page(Some(Prepared(5)), 2).prepared_before(), Some(Some(5)));
+        assert_eq!(page(Some(OfTheOldSender(5)), 2).prepared_before(), None);
+        assert_eq!(page(Some(Prepared(5)), 2).of_the_old_sender_before(), None);
+        assert_eq!(
+            page(Some(OfTheOldSender(5)), 2).of_the_old_sender_before(),
+            Some(5)
+        );
+        let prepared = vec![prepared_payout(9), prepared_payout(8)];
+        assert_eq!(page(None, 2).room_after(&prepared), 1);
+        assert_eq!(page(None, 2).room_after(&[]), 3);
+
+        let within = page(None, 2).cut(prepared.clone(), vec![4_i64], |id| *id);
+        assert_eq!(within.items.len(), 2);
+        assert_eq!(within.next_before, Some(Prepared(8)));
+        let across = page(None, 3).cut(prepared.clone(), vec![4_i64, 3], |id| *id);
+        assert_eq!(across.items.len(), 3);
+        assert_eq!(across.next_before, Some(OfTheOldSender(4)));
+        let whole = page(None, 3).cut(prepared, vec![4_i64], |id| *id);
+        assert_eq!(whole.items.len(), 3);
+        assert_eq!(whole.next_before, None);
+    }
+
+    #[test]
+    fn a_prepared_payout_is_unconfirmed_until_the_ledger_named_its_movement() {
+        let mut payout = prepared_payout(3);
+        payout.settled_at = Some(time::OffsetDateTime::UNIX_EPOCH);
+        assert_eq!(payout.status(), super::PayoutStatus::Unconfirmed);
+        assert_eq!(payout.answered_at(), None);
+        assert!(!payout.returned());
+        assert_eq!(payout.request_id(), "settlement-3");
+        payout.transaction_number = Some(101);
+        assert_eq!(payout.status(), super::PayoutStatus::Paid);
+        assert_eq!(payout.answered_at(), payout.settled_at);
+        payout.return_number = Some(102);
+        assert_eq!(payout.status(), super::PayoutStatus::Paid);
+        assert!(payout.returned());
+        for status in super::PayoutStatus::ALL {
+            assert_eq!(
+                super::PreparedPayout::moved_under(status),
+                match status {
+                    super::PayoutStatus::Unconfirmed => Some(false),
+                    super::PayoutStatus::Paid => Some(true),
+                    _ => None,
+                },
+                "{status:?}"
+            );
+        }
+    }
+
     #[test]
     fn a_business_number_is_ten_digits_whose_last_is_the_check_digit_of_the_nine_before() {
         for (first_nine, check) in [("000000001", 5), ("000009001", 2), ("123456789", 1)] {

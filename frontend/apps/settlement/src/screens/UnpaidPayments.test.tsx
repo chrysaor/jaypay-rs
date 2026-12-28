@@ -54,6 +54,25 @@ describe('unpaid payments', () => {
     expect(other.getByText('Payout confirmation pending')).toBeInTheDocument()
     expect(other.getByText('Payout 5, UNCONFIRMED')).toBeInTheDocument()
   })
+  test('a payment whose payout is prepared and has no outcome says what it can wait for', async () => {
+    fakeRoutes({
+      ...signedInAs('settlement-operator'),
+      [unpaidRoute]: queue([
+        { ...unpaid, paymentId: 45, reason: 'PAYOUT_UNCONFIRMED', payoutPrepared: true },
+        { ...unconfirmedPayment, payoutPrepared: false },
+      ]),
+    })
+    renderApp('/unpaid-payments')
+
+    const row = within(await screen.findByRole('row', { name: /#45/ }))
+    expect(row.getByText('Payout confirmation pending')).toBeInTheDocument()
+    expect(row.getByText('Prepared as settlement-45, no outcome yet')).toBeInTheDocument()
+    expect(within(screen.getByRole('row', { name: /#42/ })).getByText('Payout 5, UNCONFIRMED')).toBeInTheDocument()
+    expect(
+      screen.getByText(/A prepared payout without an outcome waits for the ledger to let it go, which a stop, a verification of the round or a limit that is missing or used up holds back, or for the answer of the bank, or the ledger closed it on a refusal of the bank\. This list cannot tell which\./),
+    ).toBeInTheDocument()
+  })
+
   test('says when every paid payment is paid out', async () => {
     fakeRoutes({ ...signedInAs(), [unpaidRoute]: queue([]) })
     renderApp('/unpaid-payments')

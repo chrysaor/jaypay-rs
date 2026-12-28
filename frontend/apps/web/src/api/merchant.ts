@@ -62,20 +62,25 @@ const receivedSchema = z.object({
 const payoutsSchema = z.object({
   payouts: z.array(
     z.object({
-      payoutId: z.number(),
+      payoutId: z.number().nullable(),
       publicId: z.string().nullish(),
+      requestId: z.string().optional(),
       amount: z.number(),
-      bankName: z.string(),
-      bankAccountNumber: z.string(),
+      bankName: z.string().nullable(),
+      bankAccountNumber: z.string().nullable(),
       payoutStatus: z.string(),
       notPaidReason: z.string().nullable(),
+      returned: z.boolean().optional(),
       refusalCode: z.string().nullable(),
       requestedAt: z.string(),
       answeredAt: z.string().nullable(),
       payments: z.array(z.object({ paymentId: z.number(), publicId: z.string().nullish(), attempt: z.number() })),
     }),
   ),
-  nextBefore: z.number().nullable(),
+  nextBefore: z
+    .union([z.number(), z.string()])
+    .transform((mark) => String(mark))
+    .nullable(),
 })
 
 const reconciliationSchema = z.object({
@@ -230,7 +235,7 @@ export async function findPaymentById(merchantId: string, paymentId: number): Pr
   return payment?.paymentId === paymentId ? payment : null
 }
 
-export function findPayouts(merchantId: string, period: Period, page: PageAsked) {
+export function findPayouts(merchantId: string, period: Period, page: { before?: string | null }) {
   return call('payment', `${merchantPath(merchantId)}/payouts${query({ ...period, before: page.before })}`, payoutsSchema)
 }
 

@@ -60,6 +60,10 @@ const PAYOUTS: Export = Export {
         "amount",
         "bankName",
         "bankAccountLast4",
+        "prepared",
+        "accountRegistration",
+        "transactionNumber",
+        "returnNumber",
         "payoutStatus",
         "refusalCode",
         "refusalMessage",
@@ -87,6 +91,7 @@ const UNPAID_PAYMENTS: Export = Export {
         "waitingSeconds",
         "payoutId",
         "payoutStatus",
+        "payoutPrepared",
         "publicId",
     ],
 };

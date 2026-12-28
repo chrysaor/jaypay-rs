@@ -21,9 +21,9 @@ use crate::{
         MerchantReconciliation, MerchantStanding, MerchantStatus, Mismatch, NewPayment, NewSession,
         OrderId, PaidTwice, Payment, PaymentBooks, PaymentStatus, Payout, PayoutAttempt,
         PayoutFence, PayoutPreparation, PayoutSituation, PayoutStatus, PayoutsToHandle, Period,
-        PreparedOutcome, Price, QuoteDiscard, Reason, ReceivedFilter, ReceivedPayment,
-        ReconcileEvery, ReconcileSchedule, RecordedChange, RepresentativeName, RequestId,
-        ReturnUrl, Sales, ScheduleChange, SessionId, SettlementHold, StatisticsUnit,
+        PreparedOutcome, PreparedPayout, Price, QuoteDiscard, Reason, ReceivedFilter,
+        ReceivedPayment, ReconcileEvery, ReconcileSchedule, RecordedChange, RepresentativeName,
+        RequestId, ReturnUrl, Sales, ScheduleChange, SessionId, SettlementHold, StatisticsUnit,
         StoredMismatch, Term, TermChange, TimeZoneName, UnpaidPayment, UnpaidReason,
         unpaid_by_reason,
     },
@@ -272,6 +272,20 @@ macro_rules! select_payouts_where {
              FROM payout \
              JOIN payout_payment ON payout_payment.payout_id = payout.payout_id \
              JOIN payment ON payment.payment_id = payout_payment.payment_id WHERE ",
+            $condition
+        )
+    };
+}
+
+macro_rules! select_prepared_payouts_where {
+    ($condition:literal) => {
+        concat!(
+            "SELECT p.payment_id, payment.public_id AS payment_public_id, \
+             payment.franchise_id AS merchant_id, \
+             (payment.payout_owed - payment.payout_offset)::bigint AS amount, p.account_id, \
+             p.claimed_at, payment.settled_at, p.transaction_number, p.return_number, \
+             payment.payment_status \
+             FROM payout_preparation p JOIN payment ON payment.payment_id = p.payment_id WHERE ",
             $condition
         )
     };
@@ -934,10 +948,12 @@ fn payout_status(row: &PgRow, column: &str) -> Result<Option<PayoutStatus>, Stor
 
 fn unpaid_payment(row: &PgRow) -> Result<UnpaidPayment, StoreFailed> {
     let (reason, last_payout) = waiting(row)?;
+    let prepared: bool = row.try_get("prepared").map_err(failed)?;
     Ok(UnpaidPayment {
         payment: payment(row)?,
         reason,
         last_payout,
+        payout_prepared: prepared && last_payout.is_none(),
     })
 }
 
@@ -1042,6 +1058,28 @@ fn merchant_payout(row: &PgRow) -> Result<MerchantPayout, StoreFailed> {
                 attempt,
             })
             .collect(),
+    })
+}
+
+fn prepared_payout(row: &PgRow) -> Result<PreparedPayout, StoreFailed> {
+    let payment_status: String = row.try_get("payment_status").map_err(failed)?;
+    Ok(PreparedPayout {
+        payment_id: row.try_get("payment_id").map_err(failed)?,
+        payment_public_id: row
+            .try_get::<Option<uuid::Uuid>, _>("payment_public_id")
+            .map_err(failed)?
+            .map(PaymentPublicId::try_from)
+            .transpose()
+            .map_err(|_| unreadable("payment_public_id"))?,
+        merchant: member(row, "merchant_id")?,
+        amount: row.try_get("amount").map_err(failed)?,
+        account_registration: row.try_get("account_id").map_err(failed)?,
+        claimed_at: row.try_get("claimed_at").map_err(failed)?,
+        settled_at: row.try_get("settled_at").map_err(failed)?,
+        transaction_number: row.try_get("transaction_number").map_err(failed)?,
+        return_number: row.try_get("return_number").map_err(failed)?,
+        payment_status: PaymentStatus::parse(&payment_status)
+            .ok_or_else(|| unreadable("payment_status"))?,
     })
 }
 
@@ -2621,6 +2659,58 @@ impl Payouts for PgStore {
         .await?
         .iter()
         .map(payout)
+        .collect()
+    }
+
+    async fn prepared_payouts(
+        &self,
+        moved: bool,
+        before: Option<i64>,
+        limit: i64,
+    ) -> Result<Vec<PreparedPayout>, StoreFailed> {
+        let query = if moved {
+            sqlx::query(select_prepared_payouts_where!(
+                "p.transaction_number IS NOT NULL AND ($1::bigint IS NULL OR p.payment_id < $1) \
+                 ORDER BY p.payment_id DESC LIMIT $2"
+            ))
+        } else {
+            sqlx::query(select_prepared_payouts_where!(
+                "p.claimed_at IS NOT NULL AND p.transaction_number IS NULL \
+                 AND ($1::bigint IS NULL OR p.payment_id < $1) \
+                 ORDER BY p.payment_id DESC LIMIT $2"
+            ))
+        };
+        self.rows(query.bind(before).bind(limit))
+            .await?
+            .iter()
+            .map(prepared_payout)
+            .collect()
+    }
+
+    async fn prepared_payouts_of(
+        &self,
+        merchant: &MembershipId,
+        period: Period,
+        before: Option<i64>,
+        limit: i64,
+    ) -> Result<Vec<PreparedPayout>, StoreFailed> {
+        self.rows(
+            sqlx::query(select_prepared_payouts_where!(
+                "payment.franchise_id = $1 AND p.claimed_at IS NOT NULL \
+                 AND ($2::timestamptz IS NULL OR p.claimed_at >= $2) \
+                 AND ($3::timestamptz IS NULL OR p.claimed_at < $3) \
+                 AND ($4::bigint IS NULL OR payment.payment_id < $4) \
+                 ORDER BY payment.payment_id DESC LIMIT $5"
+            ))
+            .bind(merchant.number())
+            .bind(period.from)
+            .bind(period.to)
+            .bind(before)
+            .bind(limit),
+        )
+        .await?
+        .iter()
+        .map(prepared_payout)
         .collect()
     }
 

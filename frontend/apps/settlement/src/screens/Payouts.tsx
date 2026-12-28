@@ -6,14 +6,14 @@ import { formatDateTime, formatWon } from '@jaypay/ui/format'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useSearchParams } from 'react-router'
 import { isApproval, waitingFor } from '../api/approval'
-import { actOnPayout, findPayouts, payoutStatuses, type Payout, type PayoutAction, type PayoutStatus } from '../api/payout'
+import { actOnPayout, findPayouts, isPayoutMark, payoutStatuses, type Payout, type PayoutAction, type PayoutStatus } from '../api/payout'
 import { EvidenceForm } from '../EvidenceForm'
 import { exportPaths, withFilter } from '../api/export'
 import { ExportMenu } from '../ExportMenu'
 import { formatWaiting } from '../format'
 import { useAccess, useMemberId } from '../permissions'
 import { CursorPager } from '@jaypay/ui/CursorPager'
-import { useTrail } from '@jaypay/ui/trail'
+import { useStepTrail } from '@jaypay/ui/trail'
 
 const statusLabels: Record<PayoutStatus, string> = {
   CLOSED_BUT_PAID: 'Paid by the bank after a close as not paid',
@@ -70,6 +70,7 @@ function payoutStatusOf(value: string | null): PayoutStatus {
 }
 
 function actionsOf(payout: Payout): PayoutAction[] {
+  if (payout.payoutId === null) return []
   if (payout.payoutStatus === 'PAID_DESPITE_REFUSAL') return payout.acknowledgedAt === null ? ['acknowledge'] : []
   if (payout.payoutStatus === 'CLOSED_BUT_PAID') {
     return payout.acknowledgedAt === null ? ['acknowledge-closed-but-paid'] : []
@@ -88,7 +89,22 @@ function actionsOf(payout: Payout): PayoutAction[] {
   }
 }
 
-function Act({ payout, actions }: { payout: Payout; actions: PayoutAction[] }) {
+function movementOf(payout: Payout): string | null {
+  if (payout.transactionNumber === null || payout.transactionNumber === undefined) return null
+  const moved = `bank transaction ${String(payout.transactionNumber)}`
+  return payout.returnNumber === null || payout.returnNumber === undefined
+    ? moved
+    : `${moved}, returned as ${String(payout.returnNumber)}`
+}
+
+function accountOf(payout: Payout): string {
+  if (payout.bankName !== null && payout.bankAccountNumber !== null) return `${payout.bankName} ${payout.bankAccountNumber}`
+  return payout.accountRegistration === null || payout.accountRegistration === undefined
+    ? '-'
+    : `Account registration ${String(payout.accountRegistration)}`
+}
+
+function Act({ payout, payoutId, actions }: { payout: Payout; payoutId: number; actions: PayoutAction[] }) {
   const queryClient = useQueryClient()
   const act = useMutation({
     mutationFn: actOnPayout,
@@ -108,7 +124,7 @@ function Act({ payout, actions }: { payout: Payout; actions: PayoutAction[] }) {
         }))}
         pending={act.isPending}
         onAct={(action, evidence) => {
-          act.mutate({ ...evidence, payoutId: payout.payoutId, action: action as PayoutAction })
+          act.mutate({ ...evidence, payoutId, action: action as PayoutAction })
         }}
       />
       {act.data ? (
@@ -129,7 +145,7 @@ export function Payouts() {
   const queryClient = useQueryClient()
   const [params, setParams] = useSearchParams()
   const status = payoutStatusOf(params.get('status'))
-  const trail = useTrail()
+  const trail = useStepTrail(isPayoutMark)
   const payouts = useQuery({
     queryKey: ['payouts', status, trail.before],
     queryFn: () => findPayouts(status, trail.before),
@@ -159,6 +175,13 @@ export function Payouts() {
         flagged until it is acknowledged, and so does a payout the bank paid after a person closed it as not paid without
         the bank, which needs the reference of the evidence. Every action is recorded with its reason code, reason and
         reference.
+      </p>
+      <p className="summary">
+        A prepared payout is sent by banking-service once the ledger lets it go, and the ledger confirms it from the
+        evidence of the bank. It stands first on a page, has no action here and names the registration of the account
+        instead of its number. While it is unconfirmed it waits for the ledger, which a stop, a verification of the
+        round or a limit that is missing or used up holds back, or for the answer of the bank, or the ledger closed it on
+        a refusal of the bank. This page cannot tell which.
       </p>
       <div className="toolbar">
         <label>
@@ -202,9 +225,13 @@ export function Payouts() {
           </thead>
           <tbody>
             {rows.map((payout) => (
-              <tr key={payout.payoutId}>
+              <tr key={payout.requestId}>
                 <td>
-                  <PublicId id={payout.publicId ?? null} internal={payout.payoutId} />{' '}
+                  {payout.payoutId === null ? (
+                    <strong>Prepared</strong>
+                  ) : (
+                    <PublicId id={payout.publicId ?? null} internal={payout.payoutId} />
+                  )}{' '}
                   <span className="muted">{payout.requestId}</span>
                 </td>
                 <td>
@@ -212,21 +239,22 @@ export function Payouts() {
                 </td>
                 <td>{memberId(payout.merchantId)}</td>
                 <td>{formatWon(payout.amount)}</td>
-                <td>
-                  {payout.bankName} {payout.bankAccountNumber}
-                </td>
+                <td>{accountOf(payout)}</td>
                 <td>{formatDateTime(payout.requestedAt)}</td>
                 <td>
                   {payout.answeredAt === null
                     ? `Not yet, ${formatWaiting(payout.waitingSeconds)}`
                     : formatDateTime(payout.answeredAt)}
+                  {movementOf(payout) === null ? null : <div className="muted">{movementOf(payout)}</div>}
                 </td>
                 <td>{payout.refusalCode === null ? 'None' : bankRefusalOf(payout.refusalCode, payout.refusalMessage)}</td>
                 <td>{payout.outcome === null ? '-' : (outcomes[payout.outcome] ?? payout.outcome)}</td>
                 <td>{payout.lastAttempt ? payout.paymentStatus : `${payout.paymentStatus}, a later attempt followed`}</td>
                 {acts ? (
                   <td>
-                    {actionsOf(payout).length > 0 ? <Act payout={payout} actions={actionsOf(payout)} /> : null}
+                    {payout.payoutId !== null && actionsOf(payout).length > 0 ? (
+                      <Act payout={payout} payoutId={payout.payoutId} actions={actionsOf(payout)} />
+                    ) : null}
                     {payout.acknowledgedAt === null ? null : `Acknowledged ${formatDateTime(payout.acknowledgedAt)}`}
                   </td>
                 ) : null}

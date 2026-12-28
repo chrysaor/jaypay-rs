@@ -811,7 +811,7 @@ def operator_asks_payout_again(traffic):
     mine = set(traffic.members)
     for status_name in ("NEEDS_REVIEW", "PROCESSING", "UNCONFIRMED"):
         for item in traffic.payouts(status_name):
-            if item.get("merchantId") in mine:
+            if item.get("merchantId") in mine and item.get("payoutId") is not None:
                 status, reply = traffic.as_staff("POST", f"/payment/settlement/payouts/{item['payoutId']}/ask-again", traffic.reason("asks the bank again about a payout"))
                 if status not in (200, 409):
                     traffic.unexpected("asking the bank again about a payout", status, reply)
