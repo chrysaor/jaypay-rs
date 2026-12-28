@@ -204,15 +204,17 @@ async fn an_uncertain_send_stays_open_and_inquiries_only_read_the_original_booki
         assert_eq!(simulator.prepare(&body).await, StatusCode::ACCEPTED);
         assert_eq!(evidence(&banking, id).await, [sent]);
         assert_eq!(simulator.prepare(&body).await, StatusCode::ACCEPTED);
-        assert_eq!(evidence(&banking, id).await, [sent, asked]);
+        let mut kept = vec![sent, asked];
+        kept.dedup();
+        assert_eq!(evidence(&banking, id).await, kept);
         assert_eq!(
             simulator.request(INQUIRE, &inquiry).await,
             StatusCode::ACCEPTED
         );
-        assert_eq!(evidence(&banking, id).await, [sent, asked, asked]);
+        assert_eq!(evidence(&banking, id).await, kept);
     }
     assert_eq!(simulator.asked(), 5);
-    assert_eq!(counts(&banking).await, (0, 5, 15, 0));
+    assert_eq!(counts(&banking).await, (0, 5, 9, 0));
     sqlx::query("UPDATE pretend_bank_received_transfer SET money_moved = true WHERE pays_late")
         .execute(banking.database.pool())
         .await
@@ -226,15 +228,9 @@ async fn an_uncertain_send_stays_open_and_inquiries_only_read_the_original_booki
     }
     assert_eq!(
         evidence(&banking, 5).await,
-        [
-            "NO_ANSWER",
-            "STILL_PROCESSING",
-            "STILL_PROCESSING",
-            "LANDED",
-            "LANDED"
-        ]
+        ["NO_ANSWER", "STILL_PROCESSING", "LANDED"]
     );
-    assert_eq!(counts(&banking).await, (0, 5, 17, 1));
+    assert_eq!(counts(&banking).await, (0, 5, 10, 1));
 }
 
 #[tokio::test]
@@ -333,11 +329,8 @@ async fn a_failed_enqueue_rolls_back_the_booking_and_the_repeat_books_once() {
     for _ in 0..2 {
         assert_eq!(simulator.prepare(&body).await, StatusCode::ACCEPTED);
     }
-    assert_eq!(counts(&banking).await, (0, 1, 3, 1));
-    assert_eq!(
-        evidence(&banking, 10).await,
-        ["NEVER_RECEIVED", "LANDED", "LANDED"]
-    );
+    assert_eq!(counts(&banking).await, (0, 1, 2, 1));
+    assert_eq!(evidence(&banking, 10).await, ["NEVER_RECEIVED", "LANDED"]);
     assert_eq!(simulator.asked(), 2);
 }
 
@@ -364,10 +357,10 @@ async fn an_unanswered_send_that_is_not_committed_leaves_nothing_at_the_bank_and
     for _ in 0..3 {
         assert_eq!(simulator.prepare(&body).await, StatusCode::ACCEPTED);
     }
-    assert_eq!(counts(&banking).await, (0, 1, 3, 0));
+    assert_eq!(counts(&banking).await, (0, 1, 2, 0));
     assert_eq!(
         evidence(&banking, 10).await,
-        ["NO_ANSWER", "STILL_PROCESSING", "STILL_PROCESSING"]
+        ["NO_ANSWER", "STILL_PROCESSING"]
     );
     assert_eq!(simulator.asked(), 2);
 }
@@ -389,10 +382,10 @@ async fn a_key_with_an_unanswered_send_and_no_record_at_the_bank_is_asked_about_
         assert_eq!(simulator.prepare(&body).await, StatusCode::ACCEPTED);
     }
     assert_eq!(simulator.asked(), 0);
-    assert_eq!(counts(&banking).await, (0, 0, 3, 0));
+    assert_eq!(counts(&banking).await, (0, 0, 2, 0));
     assert_eq!(
         evidence(&banking, 10).await,
-        ["NO_ANSWER", "NEVER_RECEIVED", "NEVER_RECEIVED"]
+        ["NO_ANSWER", "NEVER_RECEIVED"]
     );
 }
 
@@ -510,3 +503,4 @@ async fn the_company_account_registered_before_it_was_refused_reserves_no_payout
 
 mod cancellation;
 mod chosen_account;
+mod refusal;

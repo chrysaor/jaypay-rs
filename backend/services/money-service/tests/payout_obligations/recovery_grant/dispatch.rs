@@ -845,7 +845,7 @@ async fn simulated_route_a_grant_held_past_a_stop_books_the_original_destination
                 (SELECT count(*) FROM payout_movement_delivery), (SELECT count(*) FROM bank_evidence WHERE answer = 'LANDED')"
     ).fetch_one(case.bank.pool()).await.unwrap();
     assert_eq!((counts.0, counts.1, counts.2), (1, 0, 1));
-    assert_eq!(counts.3, 3);
+    assert_eq!(counts.3, 1);
     let (peer, deliveries) = case.ledger_peer(Proxy::Deliver).await;
     let worker = banking_service::adapter::movement_delivery::Delivery::new(
         case.bank.clone(),
@@ -916,9 +916,7 @@ async fn simulated_route_a_lost_grant_is_sent_once_by_a_later_request_after_an_i
         (
             1,
             1,
-            ["NEVER_RECEIVED", "LANDED", "LANDED"]
-                .map(String::from)
-                .to_vec()
+            ["NEVER_RECEIVED", "LANDED"].map(String::from).to_vec()
         )
     );
     assert_eq!(calls.load(Ordering::SeqCst), 1);

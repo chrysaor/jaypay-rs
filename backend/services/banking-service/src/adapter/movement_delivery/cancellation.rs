@@ -5,9 +5,10 @@ use super::{Delivery, Receipt, Terms};
 use crate::{
     AMOUNT_MAX, COMPANY_BANK_ACCOUNT_NUMBER,
     adapter::{
-        bank_evidence::{cancellation_in, hold_cancellation},
+        bank_evidence::{closing_in, hold_cancellation},
         payout_attempt::Fence,
     },
+    domain::PayoutClosing,
 };
 
 #[derive(sqlx::FromRow)]
@@ -18,6 +19,7 @@ struct Claim {
     control_incarnation: Uuid,
     control_revision: i64,
     obligation_revision: i64,
+    outcome: String,
     held: bool,
 }
 
@@ -44,19 +46,26 @@ impl Claim {
             revision: self.control_revision,
             obligation_revision: self.obligation_revision,
         };
-        Ok(
-            cancellation_in(db, &attempt, COMPANY_BANK_ACCOUNT_NUMBER, Some(fence))
-                .await?
-                .is_some_and(|proof| proof.transaction_number() == self.transaction_number),
+        let Some(closing) = PayoutClosing::named(&self.outcome) else {
+            return Ok(false);
+        };
+        Ok(closing_in(
+            db,
+            &attempt,
+            COMPANY_BANK_ACCOUNT_NUMBER,
+            Some(fence),
+            closing,
         )
+        .await?
+        .is_some_and(|proof| proof.transaction_number() == self.transaction_number))
     }
 
-    fn receipt(&self) -> Cancellation<'_> {
+    fn receipt(&self, closing: PayoutClosing) -> Cancellation<'_> {
         Cancellation {
             receipt: Receipt {
                 attempt: self.terms.hold(),
                 transaction_number: self.transaction_number.to_string(),
-                outcome: "CANCELLED",
+                outcome: closing.name(),
                 return_number: None,
             },
             control_incarnation: self.control_incarnation.to_string(),
@@ -136,8 +145,11 @@ impl Delivery {
             }
             return Ok(true);
         }
+        let Some(closing) = PayoutClosing::named(&claim.outcome) else {
+            return Ok(true);
+        };
         let Some(acknowledged) = self
-            .submit("/ledger/payouts/cancellations", &claim.receipt())
+            .submit("/ledger/payouts/cancellations", &claim.receipt(closing))
             .await
         else {
             return Ok(true);
