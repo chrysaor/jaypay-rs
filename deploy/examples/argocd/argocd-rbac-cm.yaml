@@ -9,3 +9,5 @@ data:
   policy.csv: |
     p, role:money-reader, applications, get, dev/dev-money-service, allow
     g, example:money-readers, role:money-reader
+    g, example:operators, role:money-reader
+    g, example:administrators, role:money-reader
