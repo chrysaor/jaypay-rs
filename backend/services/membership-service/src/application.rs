@@ -281,7 +281,7 @@ where
             name: sign_up.name.clone(),
             sealed_email: self.encryption.seal(&sign_up.email),
             address: sign_up.address.clone(),
-            valid: true,
+            valid: false,
             corp: sign_up.corp,
         };
         if let Some((pending, since)) = self.pending_with_email(&sign_up.email).await? {
@@ -297,7 +297,7 @@ where
         self.make_account(id, since, &sign_up, &first.removed())
             .await?;
         self.members.account_made(id).await?;
-        Ok(member_of(id, sign_up))
+        Ok(member_of(id, sign_up, stored.valid))
     }
 
     async fn pending_with_email(
@@ -327,7 +327,7 @@ where
         stored: StoredMember,
         by: ChangedBy,
     ) -> Result<Membership, Failed> {
-        let id = pending.id;
+        let (id, valid) = (pending.id, pending.valid);
         let changes_from = |before: &Membership| self.changes_to(before, &stored, &sign_up.email);
         let since = self
             .members
@@ -350,7 +350,7 @@ where
                     .await?;
             }
         }
-        Ok(member_of(id, sign_up))
+        Ok(member_of(id, sign_up, valid))
     }
 
     async fn make_account(
@@ -649,13 +649,13 @@ where
     }
 }
 
-fn member_of(id: MembershipId, sign_up: SignUp) -> Membership {
+fn member_of(id: MembershipId, sign_up: SignUp, valid: bool) -> Membership {
     Membership {
         id,
         name: Some(sign_up.name),
         email: Some(sign_up.email),
         address: Some(sign_up.address),
-        valid: true,
+        valid,
         corp: sign_up.corp,
     }
 }

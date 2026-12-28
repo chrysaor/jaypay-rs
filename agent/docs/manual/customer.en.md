@@ -4,7 +4,7 @@
 
 Also asked　Where do I sign up?
 
-From **Sign in to JayPay**, select **Create an account**. Enter your name, email, password and address and choose **Create account**. The form asks for at least 12 password characters, including an upper-case letter, a lower-case letter, a digit and a symbol. After registration, save the displayed membership ID and sign in with your registered email and password. If you see “An account with this email address already exists.”, use the existing account's sign-in flow. [Sign-up screen](../../../frontend/apps/web/src/screens/SignUp.tsx) · [Sign-up error test](../../../frontend/apps/web/src/screens/SignUp.test.tsx)
+From **Sign in to JayPay**, select **Create an account**. Enter your name, email, password and address and choose **Create account**. The form asks for at least 12 password characters, including an upper-case letter, a lower-case letter, a digit and a symbol. After registration, save the displayed membership ID and sign in with your registered email and password. The first sign-in opens **Bank account**. Link a bank account there: a new account cannot add, send, receive or pay money until one is linked. If you see “An account with this email address already exists.”, use the existing account's sign-in flow. [Sign-up screen](../../../frontend/apps/web/src/screens/SignUp.tsx) · [Sign-up error test](../../../frontend/apps/web/src/screens/SignUp.test.tsx)
 
 ## customer-sign-in | How do I sign in or restart sign-in?
 
@@ -16,7 +16,7 @@ Choose **Sign in** on the JayPay sign-in page. Continue on the sign-in page that
 
 Also asked　Do I need a bank account to add money?
 
-Open **Bank account**. In **Link a bank account**, enter **Bank name** and **Account number** and choose **Link account**. Confirm that the **Linked account** card shows your bank and **Linked** status before adding money. Keep the account number inside the signed-in site. [Bank account screen](../../../frontend/apps/web/src/screens/BankAccount.tsx)
+Open **Bank account**. In **Link a bank account**, enter **Bank name** and **Account number** and choose **Link account**. Confirm that the **Linked account** card shows your bank and **Linked** status before adding money. Until an account is linked, every page shows “Link a bank account to start. You can add, send, receive and pay money once it is linked.” and JayPay refuses adding, sending, receiving and paying. The notice goes away once the account is linked. Keep the account number inside the signed-in site. [Bank account screen](../../../frontend/apps/web/src/screens/BankAccount.tsx)
 
 ## customer-top-up | How do I add money to my wallet?
 
@@ -46,7 +46,7 @@ Open **History** to see top-ups, transfers sent and received, and payments with 
 
 Also asked　Can I send money to a bank account?
 
-Open **Send**. Choose **JayPay member** and enter the recipient membership ID, then check the displayed recipient name. If you see “This is your own ID. Send money to another member.”, enter the intended member's ID. For a bank transfer, choose **Bank account** and fill in the bank name and account number. Check the recipient and amount before choosing **Send money**. [Send screen](../../../frontend/apps/web/src/screens/Send.tsx)
+Open **Send**. Choose **JayPay member** and enter the recipient membership ID, then check the displayed recipient name. If you see “This is your own ID. Send money to another member.”, enter the intended member's ID. A message that ends with “can receive money. A member receives money once it has linked a bank account.” means the ID is wrong or the recipient has not linked a bank account yet: check the ID or ask the recipient to link one. If you see “Link a bank account first. You can send money once it is linked.”, link your own account under **Bank account** and send again. For a bank transfer, choose **Bank account** and fill in the bank name and account number. Check the recipient and amount before choosing **Send money**. [Send screen](../../../frontend/apps/web/src/screens/Send.tsx)
 
 ## customer-transfer-status | Did my transfer complete or return to my wallet?
 
@@ -58,13 +58,13 @@ Also asked　The other person did not receive the transfer. What should I check?
 
 Also asked　How do I pay a store?
 
-Open **Pay**, search by name in **Find a merchant**, then select the intended merchant under **Merchant**. If names repeat, check the ID shown in the choice. Enter the amount and choose **Pay**. **Payment approved** shows the payment ID, amount and merchant. Open **History** if you need to check the outcome later. [Pay screen](../../../frontend/apps/web/src/screens/Pay.tsx) · [History screen](../../../frontend/apps/web/src/screens/History.tsx)
+Open **Pay**, search by name in **Find a merchant**, then select the intended merchant under **Merchant**. If names repeat, check the ID shown in the choice. Enter the amount and choose **Pay**. **Payment approved** shows the payment ID, amount and merchant. If you see “Link a bank account first. You can pay once it is linked.”, link an account under **Bank account** and pay again. Nothing left your wallet. Open **History** if you need to check the outcome later. [Pay screen](../../../frontend/apps/web/src/screens/Pay.tsx) · [History screen](../../../frontend/apps/web/src/screens/History.tsx)
 
 ## customer-checkout | How do I pay a shop order in the hosted checkout?
 
 Also asked　How do I pay for an online order?
 
-In the shop, choose **Pay with JayPay**. Sign in if prompted, then review **Order**, **Amount** and **Your balance** on the JayPay page before selecting **Pay**. If you have too little in your wallet and the checkout is still open, use **Add money to your wallet** and reopen the checkout before it expires. Once **Payment approved** appears, use **Return to the shop** or wait for the return when a return link is available. The shop then checks the payment status. [Shop basket](../../../frontend/apps/shop/src/screens/Shop.tsx) · [Checkout screen](../../../frontend/apps/web/src/screens/Checkout.tsx)
+In the shop, choose **Pay with JayPay**. Sign in if prompted, then review **Order**, **Amount** and **Your balance** on the JayPay page before selecting **Pay**. If you see “Link a bank account first. You can pay once it is linked.”, use **Link a bank account** on that page, link an account and reopen the checkout before it expires. If you have too little in your wallet and the checkout is still open, use **Add money to your wallet** and reopen the checkout before it expires. Once **Payment approved** appears, use **Return to the shop** or wait for the return when a return link is available. The shop then checks the payment status. [Shop basket](../../../frontend/apps/shop/src/screens/Shop.tsx) · [Checkout screen](../../../frontend/apps/web/src/screens/Checkout.tsx)
 
 ## customer-checkout-errors | What should I do if the checkout expired or the shop cannot confirm payment?
 

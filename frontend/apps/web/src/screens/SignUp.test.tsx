@@ -2,7 +2,7 @@ import { fakeRoutes, jsonBody } from '@jaypay/api/testing'
 import { screen, waitFor } from '@testing-library/react'
 import { describe, expect, test, vi } from 'vitest'
 import { leaveFor } from '../leave'
-import { member, renderApp } from '../test/render'
+import { member, pendingKey, renderApp } from '../test/render'
 
 function generated() {
   return ['a', 'A', crypto.randomUUID()].join('!')
@@ -27,14 +27,14 @@ describe('sign up', () => {
     expect(screen.queryByLabelText('Corporate account')).not.toBeInTheDocument()
   })
 
-  test('creates the membership with a password, shows the membership ID and offers to sign in', async () => {
+  test('creates the membership with a password, shows the membership ID and leads to the bank account after the sign-in', async () => {
     const requests = fakeRoutes({ 'POST /api/membership/memberships': { body: member } })
     const user = renderApp('/sign-up')
 
     await fillSignUp(user)
 
     expect(await screen.findByRole('status')).toHaveTextContent(
-      'Your account is ready. Your membership ID is 1. Sign in with hong@example.com and your password.',
+      'Your account is created. Your membership ID is 1. Sign in with hong@example.com and your password, then link a bank account. You can add, send, receive and pay money once it is linked.',
     )
     expect(requests.map((r) => `${r.method} ${r.url} ${String(r.contentType)}`)).toEqual([
       'POST /api/membership/memberships application/json',
@@ -53,6 +53,7 @@ describe('sign up', () => {
     await waitFor(() => {
       expect(vi.mocked(leaveFor).mock.lastCall?.[0]).toMatch(/^\/realms\/customer\/protocol\/openid-connect\/auth\?/)
     })
+    expect(JSON.parse(sessionStorage.getItem(pendingKey) ?? 'null')).toMatchObject({ returnTo: '/account' })
   })
 
   test('sends the password as typed, with the spaces at its ends', async () => {

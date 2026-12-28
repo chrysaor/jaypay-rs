@@ -15,7 +15,7 @@ async fn a_member_is_answered_with_the_email_opened_and_only_to_that_member_on_t
         "name": "Kim",
         "email": "kim@example.com",
         "address": "Seoul",
-        "valid": true,
+        "valid": false,
         "corp": true,
     });
 

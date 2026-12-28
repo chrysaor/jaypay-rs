@@ -1024,6 +1024,42 @@ async fn only_the_member_who_is_signed_in_approves_and_only_one_member_pays() {
 }
 
 #[tokio::test]
+async fn a_member_who_is_not_valid_approves_nothing_and_pays_the_open_session_once_it_is_valid() {
+    let service = Payment::start().await;
+    let merchant = service.jaypay.merchant();
+    let payer = service.jaypay.member_with_balance(10000);
+    let credential = credential(&service, &merchant).await;
+    let session = open(&service, &credential, "3000").await;
+    let id = session_id(&session);
+    service
+        .jaypay
+        .with(|ledger| ledger.invalid.insert(payer.clone()));
+
+    let (status, refused) = approve(&service, id, &payer).await;
+
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+    assert_eq!(error(&refused), "INVALID_PAYER");
+    assert_eq!(
+        refused["message"],
+        "The paying member does not exist or is not valid. A member is valid once it has registered a bank account."
+    );
+    assert_eq!(payments_of(&service, id).await, 0);
+    assert_eq!(service.jaypay.balance(&payer), 10000);
+    assert_eq!(
+        status_for_merchant(&service, &credential, id).await["status"],
+        "OPEN"
+    );
+
+    service.jaypay.with(|ledger| ledger.invalid.remove(&payer));
+    let (status, paid) = approve(&service, id, &payer).await;
+
+    assert_eq!(status, StatusCode::OK, "{paid}");
+    assert_eq!(paid["status"], "PAID");
+    assert_eq!(payments_of(&service, id).await, 1);
+    assert_eq!(service.jaypay.balance(&payer), 7000);
+}
+
+#[tokio::test]
 async fn a_merchant_that_is_switched_off_opens_no_session_and_takes_no_approval() {
     let service = Payment::start().await;
     let merchant = service.jaypay.merchant();

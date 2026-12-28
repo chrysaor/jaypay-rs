@@ -1,5 +1,6 @@
 import { PublicId } from '@jaypay/ui/PublicId'
 import { Card } from '@jaypay/ui/Card'
+import { ServerError } from '@jaypay/api/client'
 import { ErrorNotice } from '@jaypay/ui/ErrorNotice'
 import { readForm } from '@jaypay/ui/form'
 import { formatDateTime, formatWon } from '@jaypay/ui/format'
@@ -10,6 +11,12 @@ import { requestPayment } from '../api/payment'
 import { useMember } from '../session'
 
 type Order = { franchiseId: string; requestPrice: number }
+
+function withoutAccount(error: Error | null) {
+  return error instanceof ServerError && error.code === 'INVALID_PAYER'
+    ? new Error('Link a bank account first. You can pay once it is linked.', { cause: error })
+    : error
+}
 
 function labelsOf(merchants: readonly PublicMembership[]) {
   const named = (merchant: PublicMembership) => merchant.name ?? `Merchant ${merchant.membershipId}`
@@ -141,7 +148,7 @@ export function Pay() {
             Payment {payment.publicId ?? payment.paymentId} was declined: your wallet holds less than {formatWon(payment.requestPrice)}.
           </div>
         ) : null}
-        <ErrorNotice error={pay.error} />
+        <ErrorNotice error={withoutAccount(pay.error)} />
       </Card>
     </>
   )

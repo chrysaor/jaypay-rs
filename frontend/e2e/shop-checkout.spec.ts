@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import { run, signInAsStaff, signInAtKeycloak, signUp, web } from './support'
+import { run, signInAsStaff, signInAtKeycloak, signUpAndLinkBankAccount, web } from './support'
 
 const shop = process.env.E2E_SHOP_URL ?? 'http://localhost:8098'
 const product = 'House blend, 200 g'
@@ -9,16 +9,7 @@ const shopper = { id: '' }
 test.describe.configure({ mode: 'serial' })
 
 test('a member signs up, links a bank account and adds money to pay a shop with', async ({ page }) => {
-  shopper.id = await signUp(page, 'E2E Shopper')
-  await page.getByRole('button', { name: 'Sign in' }).click()
-  await signInAtKeycloak(page, 'E2E Shopper')
-  await expect(page.getByRole('heading', { name: 'Wallet' })).toBeVisible()
-
-  await page.getByRole('link', { name: 'Bank account' }).click()
-  await page.getByLabel('Bank name').fill('Jay Bank')
-  await page.getByLabel('Account number').fill(`9003-${run}`)
-  await page.getByRole('button', { name: 'Link account' }).click()
-  await expect(page.getByText('Linked', { exact: true })).toBeVisible()
+  shopper.id = await signUpAndLinkBankAccount(page, 'E2E Shopper', `9003-${run}`)
 
   await page.getByRole('link', { name: 'JayPay', exact: true }).click()
   await page.getByLabel('Amount').fill('20000')
