@@ -10,6 +10,9 @@ const merchantSchema = z.object({
   suspendedAt: z.string().nullish(),
   suspensionReasonCode: z.string().nullish(),
   suspensionReason: z.string().nullish(),
+  businessNumber: z.string(),
+  representativeName: z.string().nullish(),
+  admittedAt: z.string(),
 })
 
 const changesSchema = z.object({
