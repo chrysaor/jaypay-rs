@@ -131,6 +131,7 @@ async fn an_empty_database_gets_the_tables_the_service_uses_and_no_others() {
             "outlast_saga",
             "payment_refund",
             "payout_batch",
+            "payout_batch_evidence",
             "payout_batch_item",
             "payout_batch_limit_receipt",
             "payout_batch_limit_request",

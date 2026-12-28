@@ -1861,10 +1861,11 @@
       "OneOpen",
       "Whole",
       "Proven",
-      "NotToARefusedAccount"
+      "NotToARefusedAccount",
+      "HoldStands"
     ],
     "expected": "PASS",
-    "distinct": 230102
+    "distinct": 893532
   },
   {
     "case": "batch_unlocked",
@@ -1988,6 +1989,17 @@
     "expected": "FAIL"
   },
   {
+    "case": "batch_hold_ignored",
+    "module": "PayoutBatch",
+    "constants": {
+      "Rule": "HoldIgnored"
+    },
+    "invariants": [
+      "HoldStands"
+    ],
+    "expected": "FAIL"
+  },
+  {
     "case": "batch_refused_then_paid",
     "module": "PayoutBatch",
     "constants": {
@@ -2028,6 +2040,17 @@
     },
     "invariants": [
       "NoNextAfterReturn"
+    ],
+    "expected": "WITNESS"
+  },
+  {
+    "case": "batch_paid_beside_a_hold",
+    "module": "PayoutBatch",
+    "constants": {
+      "Rule": "Batch"
+    },
+    "invariants": [
+      "NoOtherPaidBesideAHold"
     ],
     "expected": "WITNESS"
   }

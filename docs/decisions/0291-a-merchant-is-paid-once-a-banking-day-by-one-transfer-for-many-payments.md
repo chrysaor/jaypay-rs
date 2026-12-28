@@ -67,7 +67,7 @@ This replaces:
 | [0284](0284-the-ledger-closes-a-reservation-on-a-proven-refusal-and-records-how-it-closed.md) | That the money of a refused payout waits for a new key in 0.24.0. The proof and the two outcomes stand, for a batch |
 | [0286](0286-payment-service-reads-that-the-ledger-closed-a-payout-and-takes-it-to-no-sender.md) | That a closed payout has no next step in 0.23.0. That payment-service sends it no other way stands |
 
-money-service records a payout for a batch, makes the batch and grants it, behind `MONEY_PAYOUT_DISPATCH_GRANTS`, and banking-service sends a granted batch, behind `BANKING_PREPARE_PAYOUTS` and `BANKING_SIMULATE_PAYOUTS`. All are off. payment-service does not ask for a batch yet, and money-service does not take the evidence that closes one. The [`PayoutBatch`](../models/settlement-gate/README.md) model came first. It holds the rules and eleven weaker ones, eight of which pay a payment twice.
+money-service records a payout for a batch, makes the batch and grants it, behind `MONEY_PAYOUT_DISPATCH_GRANTS`, and banking-service sends a granted batch, behind `BANKING_PREPARE_PAYOUTS` and `BANKING_SIMULATE_PAYOUTS`. All are off. payment-service does not ask for a batch yet. money-service takes the evidence of banking-service, one row of `payout_batch_evidence` for each kind. Evidence that contradicts what the ledger holds is kept as a hold with its reason and time. It changes no entry, counts the batch as unresolved again and keeps its merchant without a batch and a grant. The [`PayoutBatch`](../models/settlement-gate/README.md) model came first. It holds the rules and twelve weaker ones, eight of which pay a payment twice.
 
 ## What we gave up
 
@@ -75,6 +75,8 @@ money-service records a payout for a batch, makes the batch and grants it, behin
 - A bank that takes a final refusal back can pay twice, because the payments may be in the next batch by then. The model shows it in `batch_refusal_taken_back`. The simulated bank never does.
 - Several days can come together after a holiday, an unknown result or a refusal. A largest amount that fits one day may not fit them, and the merchant then waits for a person.
 - A refund after the payout was recorded does not change the batch, also when the batch was refused and is made again. The merchant owes it from later sales.
+- A hold stops every later batch of its merchant, and nothing lifts it yet.
+- The confirmations of a batch are published with one statement that writes `outlast_outbox` directly. The library writes one message for each call and takes a lock for each, and 20,000 such locks do not fit into the lock table of PostgreSQL with its default settings. Each key is new with its entry, so no two transactions publish one.
 - A merchant waits up to a day longer for its money, and longer over a holiday.
 - The model has one merchant, three batches and no stop. It proves neither the three services together nor the absence of a deadlock.
 

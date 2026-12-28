@@ -134,6 +134,7 @@ The two endpoints under `/banking/firmbanking/recharge` are the charge and the r
 | money-service | POST | `/ledger/open-holds/{holdKey}/release` |
 | money-service | POST | `/ledger/payout-batches` |
 | money-service | POST | `/ledger/payout-batches/dispatch-grants` |
+| money-service | POST | `/ledger/payout-batches/evidence` |
 | money-service | POST | `/ledger/payout-batches/payouts` |
 | money-service | POST | `/ledger/payout-batches/readiness` |
 | money-service | GET | `/ledger/payout-batches/{batchId}` |
@@ -3351,7 +3352,7 @@ Response body: `object`
 
 ### POST `/ledger/payout-batches`
 
-Makes the batch of a merchant for a day, one transfer for many payouts, see [0291](decisions/0291-a-merchant-is-paid-once-a-banking-day-by-one-transfer-for-many-payments.md). The five routes under `/ledger/payout-batches` are internal, have no gateway mapping and are registered only with `MONEY_PAYOUT_DISPATCH_GRANTS=true`. Only a verified direct payment-service request reaches them, and for the [grant](#post-ledgerpayout-batchesdispatch-grants) only one of banking-service. A caller that is not verified gives 403, and a body over 4096 bytes, an unknown field or a value out of form gives 400.
+Makes the batch of a merchant for a day, one transfer for many payouts, see [0291](decisions/0291-a-merchant-is-paid-once-a-banking-day-by-one-transfer-for-many-payments.md). The six routes under `/ledger/payout-batches` are internal, have no gateway mapping and are registered only with `MONEY_PAYOUT_DISPATCH_GRANTS=true`. Only a verified direct payment-service request reaches them, and for the [grant](#post-ledgerpayout-batchesdispatch-grants) and the [evidence](#post-ledgerpayout-batchesevidence) only one of banking-service. A caller that is not verified gives 403, and a body over 4096 bytes, an unknown field or a value out of form gives 400.
 
 Request body: `object`
 
@@ -3377,12 +3378,13 @@ A 200 carries `decision`:
 
 | `reason` | What ends it |
 | --- | --- |
+| `HELD_BY_EVIDENCE` | A batch of the merchant has a [hold](#post-ledgerpayout-batchesevidence). Nothing yet: no route lifts one |
 | `NEW_ACCOUNT_NEEDED` | The merchant registers another account than the one the bank refused |
 | `OWES_MORE` | Later sales bring what is sent up to what the merchant owes |
 | `LIMIT_NOT_APPROVED`, `OVER_THE_MAXIMUM` | Two people approve a larger batch, see [the runbook](runbooks/payout-budget-limits.md#the-limits-of-a-batch) |
 | `OF_ANOTHER_INCARNATION` | A payout was recorded before the ledger was restored. Nothing yet, see [#911](https://github.com/chrysaor/jaypay-rs/issues/911) |
 
-`batch` has `batchId`, `merchantId`, `currency`, `payoutDay`, `amount`, the number of `payments`, `madeAt`, `state`, which is `OPEN`, `MOVED`, `REFUSED` or `CANCELLED`, `closedAt` and `ofTheAccount`, which tells of a refused batch whether the account was the reason. A day that is not today and has no batch gives 409. 503 means that nothing is known to have changed, and the same request can be sent again.
+`batch` has `batchId`, `merchantId`, `currency`, `payoutDay`, `amount`, the number of `payments`, `madeAt`, `state`, which is `OPEN`, `MOVED`, `REFUSED` or `CANCELLED`, `closedAt` and `ofTheAccount`, which tells of a refused batch whether the account was the reason. `transactionNumber` is the number under which the bank booked how the batch ended, `returnNumber` that of a return, and both are null before. `held` is null or has `since`, `reason`, `toldKind` and `toldNumber`, see [the evidence](#post-ledgerpayout-batchesevidence). A day that is not today and has no batch gives 409. 503 means that nothing is known to have changed, and the same request can be sent again.
 
 ### POST `/ledger/payout-batches/dispatch-grants`
 
@@ -3402,7 +3404,40 @@ Request body: `object`
 | `controlRevision` | `integer` |
 | `callId` | `string` |
 
-`attemptKey` is `payout-batch-` and the `batchId`. The control values are the current ones. The first grant stores the account and the control revision and adds the amount to the usage of the round and to what is unresolved. An exact repeat for an open batch answers `GRANTED_NOW` again, with the `controlRevision` of the first grant and without another charge. A closed batch that had a grant answers `INQUIRE_ONLY`. A stop, a deciding run, older control values, other terms, another account, a batch above the largest amount of its merchant and a limit without room give 409.
+`attemptKey` is `payout-batch-` and the `batchId`. The control values are the current ones. The first grant stores the account and the control revision and adds the amount to the usage of the round and to what is unresolved. An exact repeat for an open batch answers `GRANTED_NOW` again, with the `controlRevision` of the first grant and without another charge. A granted batch that is closed or [held](#post-ledgerpayout-batchesevidence) answers `INQUIRE_ONLY`. A stop, a deciding run, older control values, other terms, another account, a batch above the largest amount of its merchant, a merchant with a held batch and a limit without room give 409.
+
+### POST `/ledger/payout-batches/evidence`
+
+Takes what the bank did with a batch. The body has the terms of the grant, with the control values of the reservation and without `callId`, and the evidence.
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `batchId` | `string` |
+| `merchantId` | `string` |
+| `accountId` | `string` |
+| `attemptKey` | `string` |
+| `amount` | `integer` |
+| `currency` | `string` |
+| `controlIncarnation` | `string` |
+| `controlRevision` | `integer` |
+| `kind` | `string` |
+| `transactionNumber` | `string` |
+| `returnNumber` | `string` |
+| `ofTheAccount` | `boolean` |
+
+| `kind` | With | What the ledger does, in one transaction |
+| --- | --- | --- |
+| `MOVEMENT` | `transactionNumber` | Confirms every payment of the batch, closes it as `MOVED` and frees what was unresolved |
+| `REFUSAL` | `transactionNumber`, `ofTheAccount` | Closes the batch as `REFUSED`, leaves its payments to a later batch and frees what was unresolved |
+| `CANCELLATION` | `transactionNumber` | As a refusal, as `CANCELLED` |
+| `RETURN` | `transactionNumber` of the movement, `returnNumber` | Reverses every confirmation. The batch stays `MOVED` and its payments are in no later batch |
+| `HOLD` | | Holds the batch. Of its terms only the batch and the merchant are compared |
+
+A 200 without a body means that the ledger holds this evidence, and a repeat gets it again and writes nothing. A 409 without a body means that the ledger did not take it. If the batch, its reservation or one of the terms is another, nothing is kept. If the terms are right and the evidence contradicts what the ledger holds, the ledger holds the batch itself. Its `reason` is `ANOTHER_OUTCOME`, `NUMBER_OF_ANOTHER_EVIDENCE` or `PAYOUTS_DO_NOT_MATCH`, and `TOLD_BY_BANKING` when banking-service sent the hold. `toldKind` and `toldNumber` keep the evidence that led to it.
+
+A held batch takes no other evidence, its merchant gets no batch and no grant, and its amount counts as unresolved. Entries that were written stay. Evidence is taken under a stop of the payouts and in a later round. 503 means that the outcome is not known, and the same request can be sent again.
 
 ### POST `/ledger/payout-batches/payouts`
 
@@ -3435,7 +3470,7 @@ Request body: `object`
 
 ### GET `/ledger/payout-batches/{batchId}`
 
-Reads a batch and its payments, by payment number. `after` takes the last number of the page before, and `limit` 1 through 1000, 1000 when it is left out. The answer has `batch`, `payments`, each with `paymentId` and `sent`, and `next`, the `after` of the next page or null. An unknown batch gives 404.
+Reads a batch and its payments, by payment number. `after` takes the last number of the page before, and `limit` 1 through 1000, 1000 when it is left out. The answer has `batch`, `payments`, each with `paymentId` and `sent`, and `next`, the `after` of the next page or null. payment-service reads here how a batch ended. An unknown batch gives 404.
 
 ### POST `/ledger/payouts`
 

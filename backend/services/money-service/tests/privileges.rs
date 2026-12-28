@@ -41,6 +41,7 @@ const INSERT_ONLY: &[&str] = &[
     "outlast_event",
     "payment_refund",
     "payout_batch",
+    "payout_batch_evidence",
     "payout_batch_item",
     "payout_batch_reservation",
     "payout_block_event",
@@ -137,6 +138,12 @@ const COLUMNS: &[(&str, &str, &[&str])] = &[
     ),
     ("bank_balance_checkpoint", "UPDATE", &["row_lock_permit"]),
     ("payout_budget_limit", "UPDATE", &["round_id"]),
+    (
+        "payout_batch",
+        "UPDATE",
+        &["closed_at", "closed_as", "of_the_account"],
+    ),
+    ("payout_batch_item", "UPDATE", &["released_at"]),
     (
         "payout_usage",
         "UPDATE",

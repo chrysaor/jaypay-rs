@@ -22,12 +22,15 @@ use crate::{
     adapter::{
         bank_balance::{day_named, day_text},
         payout_batch::{
-            self, Batch, BatchAnswer, BatchAsked, BatchDispatch, BatchGrant, PAYMENTS_A_PAGE,
-            attempt_key,
+            self, Batch, BatchAnswer, BatchAsked, BatchDispatch, BatchGrant, EvidenceAnswer,
+            EvidenceTerms, PAYMENTS_A_PAGE, attempt_key,
         },
         payout_control::Control,
     },
-    domain::CURRENCY,
+    domain::{
+        CURRENCY,
+        payout_batch::{BatchEvidence, BatchOutcome},
+    },
 };
 
 const PAYMENT: &str = "payment-service";
@@ -46,6 +49,7 @@ pub fn batch_routes(database: Database, money: Arc<Money>, zone: BusinessZone) -
         .route("/ledger/payout-batches/readiness", post(readiness))
         .route("/ledger/payout-batches/payouts", post(record))
         .route("/ledger/payout-batches/dispatch-grants", post(dispatch))
+        .route("/ledger/payout-batches/evidence", post(evidence))
         .route("/ledger/payout-batches/{batchId}", get(batch))
         .with_state(Batches {
             database,
@@ -158,6 +162,12 @@ fn shown(batch: &Batch) -> Value {
         "state": batch.closed_as.as_deref().unwrap_or("OPEN"),
         "closedAt": batch.closed_at.map(text),
         "ofTheAccount": batch.of_the_account,
+        "transactionNumber": batch.transaction_number.map(|number| number.to_string()),
+        "returnNumber": batch.return_number.map(|number| number.to_string()),
+        "held": batch.held.as_ref().map(|held| json!({
+            "since": text(held.since), "reason": held.because, "toldKind": held.told_kind,
+            "toldNumber": held.told_number.map(|number| number.to_string()),
+        })),
     })
 }
 
@@ -278,5 +288,87 @@ async fn dispatch(
             "callId": sent.call_id, "attemptKey": sent.attempt_key, "decision": "INQUIRE_ONLY"
         }))),
         BatchGrant::Refused => Err(StatusCode::CONFLICT),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct EvidenceSent {
+    batch_id: String,
+    merchant_id: String,
+    account_id: String,
+    attempt_key: String,
+    amount: i64,
+    currency: String,
+    control_incarnation: String,
+    control_revision: i64,
+    kind: String,
+    transaction_number: Option<String>,
+    return_number: Option<String>,
+    of_the_account: Option<bool>,
+}
+
+impl EvidenceSent {
+    fn terms(&self) -> Result<EvidenceTerms, StatusCode> {
+        let batch_id = batch_named(&self.batch_id)?;
+        if self.amount <= 0
+            || self.currency != CURRENCY
+            || self.control_revision <= 0
+            || self.attempt_key != attempt_key(batch_id)
+        {
+            return Err(StatusCode::BAD_REQUEST);
+        }
+        Ok(EvidenceTerms {
+            batch_id,
+            merchant_id: positive(&self.merchant_id).ok_or(StatusCode::BAD_REQUEST)?,
+            account_id: positive(&self.account_id).ok_or(StatusCode::BAD_REQUEST)?,
+            amount: self.amount,
+            reserved: Control {
+                incarnation: canonical_uuid(&self.control_incarnation)?,
+                revision: self.control_revision,
+            },
+        })
+    }
+
+    fn evidence(&self) -> Result<BatchEvidence, StatusCode> {
+        let number = |sent: &Option<String>| {
+            sent.as_deref()
+                .map(|sent| positive(sent).ok_or(StatusCode::BAD_REQUEST))
+                .transpose()
+        };
+        let outcome = |outcome, number| Ok(BatchEvidence::Outcome { outcome, number });
+        match (
+            self.kind.as_str(),
+            number(&self.transaction_number)?,
+            number(&self.return_number)?,
+            self.of_the_account,
+        ) {
+            ("MOVEMENT", Some(number), None, None) => outcome(BatchOutcome::Moved, number),
+            ("REFUSAL", Some(number), None, Some(of_the_account)) => {
+                outcome(BatchOutcome::Refused { of_the_account }, number)
+            }
+            ("CANCELLATION", Some(number), None, None) => outcome(BatchOutcome::Cancelled, number),
+            ("RETURN", Some(movement_number), Some(return_number), None) => {
+                Ok(BatchEvidence::Return {
+                    movement_number,
+                    return_number,
+                })
+            }
+            ("HOLD", None, None, None) => Ok(BatchEvidence::Hold),
+            _ => Err(StatusCode::BAD_REQUEST),
+        }
+    }
+}
+
+async fn evidence(
+    State(batches): State<Batches>,
+    request: Request,
+) -> Result<StatusCode, StatusCode> {
+    let sent = read::<EvidenceSent>(request, BANKING).await?;
+    let answer =
+        payout_batch::take_evidence(&batches.database, &sent.terms()?, sent.evidence()?).await;
+    match answer.map_err(|failure| not_answered(&failure))? {
+        EvidenceAnswer::Taken => Ok(StatusCode::OK),
+        EvidenceAnswer::Contradicted => Err(StatusCode::CONFLICT),
     }
 }

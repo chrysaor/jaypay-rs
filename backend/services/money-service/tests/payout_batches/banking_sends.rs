@@ -34,7 +34,7 @@ use crate::{
 const MANY: i64 = 1_000_000 * PRICE;
 
 #[derive(Clone)]
-enum Reply {
+pub(super) enum Reply {
     Delivered,
     Lost,
     Held(Arc<Barrier>),
@@ -45,7 +45,7 @@ async fn meet(gate: &Barrier) {
 }
 
 #[derive(Clone)]
-struct Instance {
+pub(super) struct Instance {
     address: String,
     headers: HeaderMap,
     asked: Arc<AtomicUsize>,
@@ -53,11 +53,11 @@ struct Instance {
 }
 
 impl Instance {
-    fn asked(&self) -> usize {
+    pub(super) fn asked(&self) -> usize {
         self.asked.load(Ordering::SeqCst)
     }
 
-    fn reply(&self, reply: Reply) {
+    pub(super) fn reply(&self, reply: Reply) {
         *self.reply.lock().unwrap() = reply;
     }
 
@@ -72,35 +72,35 @@ impl Instance {
             .status()
     }
 
-    async fn prepare(&self, body: &Value) -> StatusCode {
+    pub(super) async fn prepare(&self, body: &Value) -> StatusCode {
         self.post("prepare", body).await
     }
 
-    async fn inquire(&self, body: &Value) -> StatusCode {
+    pub(super) async fn inquire(&self, body: &Value) -> StatusCode {
         self.post("inquire", &json!({"batchId": body["batchId"]}))
             .await
     }
 }
 
-struct Joined {
-    batches: Batches,
-    bank: Database,
+pub(super) struct Joined {
+    pub(super) batches: Batches,
+    pub(super) bank: Database,
 }
 
 impl Joined {
-    async fn start() -> Self {
+    pub(super) async fn start() -> Self {
         let batches = Batches::start().await;
         let bank = batches.money.postgres.banking_database().await;
         Self { batches, bank }
     }
 
-    async fn with_room() -> Self {
+    pub(super) async fn with_room() -> Self {
         let joined = Self::start().await;
         joined.batches.limits(MANY, MANY, MANY).await;
         joined
     }
 
-    async fn ledger(
+    pub(super) async fn ledger(
         &self,
         asked: Arc<AtomicUsize>,
         reply: Arc<Mutex<Reply>>,
@@ -137,7 +137,7 @@ impl Joined {
         url(serve(routes.layer(between)).await)
     }
 
-    async fn instance(&self) -> Instance {
+    pub(super) async fn instance(&self) -> Instance {
         self.instance_that(true).await
     }
 
@@ -180,7 +180,7 @@ impl Joined {
         }
     }
 
-    async fn register(&self, merchant: &str, number: &str) -> i64 {
+    pub(super) async fn register(&self, merchant: &str, number: &str) -> i64 {
         PgBanking::new(
             self.bank.clone(),
             Metrics::default().gauge("refused_but_moved", "Refused transfers that moved"),
@@ -198,7 +198,7 @@ impl Joined {
         .registered_bank_account_id
     }
 
-    async fn made(&self, number: &str, prices: &[i64]) -> Value {
+    pub(super) async fn made(&self, number: &str, prices: &[i64]) -> Value {
         let merchant = new_member();
         let account = self.register(&merchant, number).await;
         for price in prices {
@@ -209,7 +209,7 @@ impl Joined {
         answer["batch"].clone()
     }
 
-    async fn asked_now(&self, batch: &Value) -> Value {
+    pub(super) async fn asked_now(&self, batch: &Value) -> Value {
         let (incarnation, revision) = self.batches.control().await;
         json!({
             "batchId": batch["batchId"], "merchantId": batch["merchantId"],
@@ -218,7 +218,7 @@ impl Joined {
         })
     }
 
-    async fn booked(&self) -> Vec<(String, String, i64)> {
+    pub(super) async fn booked(&self) -> Vec<(String, String, i64)> {
         sqlx::query_as(
             "SELECT request_id, to_account, amount FROM pretend_bank_received_transfer
              ORDER BY transaction_number",
@@ -262,17 +262,17 @@ impl Joined {
         assert_eq!(self.charged().await, (amount(batch), amount(batch)));
     }
 
-    async fn charged(&self) -> (i64, i64) {
+    pub(super) async fn charged(&self) -> (i64, i64) {
         let (_, round, unresolved) = self.batches.usage().await;
         (round, unresolved)
     }
 }
 
-fn amount(batch: &Value) -> i64 {
+pub(super) fn amount(batch: &Value) -> i64 {
     batch["amount"].as_i64().unwrap()
 }
 
-fn booking(batch: &Value, number: &str) -> (String, String, i64) {
+pub(super) fn booking(batch: &Value, number: &str) -> (String, String, i64) {
     let id = batch["batchId"].as_str().unwrap();
     (
         format!("payout-batch-{id}"),

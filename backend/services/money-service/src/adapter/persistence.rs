@@ -1246,15 +1246,7 @@ impl Books for PgConnection {
 
     async fn record(&mut self, posting: Posting<'_>) -> Result<bool, StoreFailed> {
         let entry = posting.entry();
-        let Some(posted_at) = sqlx::query_scalar::<_, OffsetDateTime>(
-            "INSERT INTO ledger_entry (entry_key, recorded_at) VALUES ($1, now()) \
-             ON CONFLICT (entry_key) DO NOTHING RETURNING recorded_at",
-        )
-        .bind(entry.key())
-        .fetch_optional(&mut *self)
-        .await
-        .map_err(failed)?
-        else {
+        let Some(posted_at) = post_new(self, &[entry]).await?.pop() else {
             return Ok(false);
         };
         for (account, booked) in entry.changes_of_the_balance_rows() {
@@ -1285,18 +1277,7 @@ impl Books for PgConnection {
                 return Err(StoreFailed);
             }
         }
-        for line in entry.lines() {
-            sqlx::query(
-                "INSERT INTO ledger_line (entry_key, account_type, account_owner, amount) VALUES ($1, $2, $3, $4)",
-            )
-            .bind(entry.key())
-            .bind(line.account.kind.name())
-            .bind(&line.account.owner)
-            .bind(line.amount)
-            .execute(&mut *self)
-            .await
-            .map_err(failed)?;
-        }
+        post_lines(self, &[entry]).await?;
         crate::adapter::facts::publish(self, entry, posted_at)
             .await
             .map_err(failed)?;
@@ -1811,6 +1792,118 @@ fn number(value: &str) -> Result<i64, StoreFailed> {
         error!(value, "A payment or refund id is not a number");
         StoreFailed
     })
+}
+
+pub(super) async fn post_all(
+    connection: &mut PgConnection,
+    postings: &[Posting<'_>],
+) -> Result<(), StoreFailed> {
+    let entries: Vec<&Entry> = postings.iter().map(Posting::entry).collect();
+    if let Some(entry) = entries
+        .iter()
+        .find(|entry| !entry.changes_of_the_balance_rows().is_empty())
+    {
+        error!(
+            entry_key = entry.key(),
+            "An entry that changes a balance row is not posted together with others"
+        );
+        return Err(StoreFailed);
+    }
+    let posted = post_new(connection, &entries).await?;
+    if posted.len() != entries.len() {
+        error!("An entry of several that are posted together was posted before");
+        return Err(StoreFailed);
+    }
+    let Some(posted_at) = posted.first().copied() else {
+        return Ok(());
+    };
+    post_lines(connection, &entries).await?;
+    crate::adapter::facts::publish_all(connection, &entries, posted_at)
+        .await
+        .map_err(failed)
+}
+
+async fn post_new(
+    connection: &mut PgConnection,
+    entries: &[&Entry],
+) -> Result<Vec<OffsetDateTime>, StoreFailed> {
+    sqlx::query_scalar(
+        "INSERT INTO ledger_entry (entry_key, recorded_at) \
+         SELECT entry_key, now() FROM unnest($1::text[]) AS entry_key \
+         ON CONFLICT (entry_key) DO NOTHING RETURNING recorded_at",
+    )
+    .bind(entries.iter().map(|entry| entry.key()).collect::<Vec<_>>())
+    .fetch_all(connection)
+    .await
+    .map_err(failed)
+}
+
+async fn post_lines(connection: &mut PgConnection, entries: &[&Entry]) -> Result<(), StoreFailed> {
+    let lines: Vec<(&str, &Line)> = entries
+        .iter()
+        .flat_map(|entry| entry.lines().iter().map(|line| (entry.key(), line)))
+        .collect();
+    sqlx::query(
+        "INSERT INTO ledger_line (entry_key, account_type, account_owner, amount) \
+         SELECT entry_key, account_type, account_owner, amount \
+         FROM unnest($1::text[], $2::text[], $3::text[], $4::bigint[]) WITH ORDINALITY \
+           AS line (entry_key, account_type, account_owner, amount, nth) ORDER BY nth",
+    )
+    .bind(lines.iter().map(|(key, _)| *key).collect::<Vec<_>>())
+    .bind(
+        lines
+            .iter()
+            .map(|(_, line)| line.account.kind.name())
+            .collect::<Vec<_>>(),
+    )
+    .bind(
+        lines
+            .iter()
+            .map(|(_, line)| line.account.owner.as_str())
+            .collect::<Vec<_>>(),
+    )
+    .bind(
+        lines
+            .iter()
+            .map(|(_, line)| line.amount)
+            .collect::<Vec<_>>(),
+    )
+    .execute(connection)
+    .await
+    .map_err(failed)?;
+    Ok(())
+}
+
+pub(super) async fn record_new_commands(
+    connection: &mut PgConnection,
+    commands: &[(Command, &str)],
+    result: &str,
+) -> Result<(), StoreFailed> {
+    let of = |read: fn(&Command) -> &str| {
+        commands
+            .iter()
+            .map(|(command, _)| read(command))
+            .collect::<Vec<_>>()
+    };
+    sqlx::query(
+        "INSERT INTO ledger_command \
+         (scope, business_id, operation, caller, fingerprint, fingerprint_version, result, entry_keys) \
+         SELECT scope, business_id, operation, caller, fingerprint, $1, $2, ARRAY[entry_key] \
+         FROM unnest($3::text[], $4::text[], $5::text[], $6::text[], $7::text[], $8::text[]) \
+           AS command (scope, business_id, operation, caller, fingerprint, entry_key)",
+    )
+    .bind(FINGERPRINT_VERSION)
+    .bind(result)
+    .bind(of(|command| command.operation().scope().name()))
+    .bind(of(Command::business_id))
+    .bind(of(|command| command.operation().name()))
+    .bind(commands.iter().map(|(command, _)| command.caller()).collect::<Vec<_>>())
+    .bind(commands.iter().map(|(command, _)| command.fingerprint()).collect::<Vec<_>>())
+    .bind(commands.iter().map(|(_, entry_key)| *entry_key).collect::<Vec<_>>())
+    .execute(connection)
+    .await
+    .map_err(failed)?;
+    Ok(())
 }
 
 fn failed(failure: sqlx::Error) -> StoreFailed {

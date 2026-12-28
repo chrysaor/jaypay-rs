@@ -2,7 +2,8 @@ use super::{
     BatchStanding, BatchVerdict,
     BatchVerdict::{NothingToSend, Ready},
     BatchWaits::{
-        self, LimitNotApproved, NewAccountNeeded, OfAnotherIncarnation, OverTheMaximum, OwesMore,
+        self, HeldByEvidence, LimitNotApproved, NewAccountNeeded, OfAnotherIncarnation,
+        OverTheMaximum, OwesMore,
     },
     Exposure,
 };
@@ -18,6 +19,7 @@ const OPEN: BatchStanding = BatchStanding {
     maximum: 100,
     refused_for_this_account: false,
     of_another_incarnation: false,
+    held: false,
 };
 
 #[test]
@@ -92,7 +94,7 @@ fn a_day_offset_in_full_needs_no_limit_and_no_account_and_an_empty_day_sends_not
 }
 
 #[test]
-fn a_refused_account_and_a_restored_ledger_hold_the_batch() {
+fn a_refused_account_a_restored_ledger_and_held_evidence_keep_the_batch_waiting() {
     let refused = BatchStanding {
         refused_for_this_account: true,
         ..OPEN
@@ -103,6 +105,11 @@ fn a_refused_account_and_a_restored_ledger_hold_the_batch() {
         ..refused
     };
     assert_eq!(restored.verdict(), waits(OfAnotherIncarnation, 100));
+    let held = BatchStanding {
+        held: true,
+        ..restored
+    };
+    assert_eq!(held.verdict(), waits(HeldByEvidence, 100));
 }
 
 #[test]
