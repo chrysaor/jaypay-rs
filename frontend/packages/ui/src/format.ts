@@ -21,3 +21,7 @@ export function formatDateTime(value: string | number | null | undefined) {
 export function formatTime(value: string) {
   return inZone(value, { timeStyle: 'medium' })
 }
+
+export function formatBusinessNumber(value: string) {
+  return /^[0-9]{10}$/.test(value) ? `${value.slice(0, 3)}-${value.slice(3, 5)}-${value.slice(5)}` : value
+}

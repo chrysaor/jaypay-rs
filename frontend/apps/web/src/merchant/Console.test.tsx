@@ -3,7 +3,30 @@ import { cleanup, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, test, vi } from 'vitest'
 import { member, region, renderApp, signedInRoutes } from '../test/render'
 
-const merchant = { merchantId: '1', feeRateBasisPoints: 300, merchantStatus: 'ACTIVE' }
+const merchant = {
+  merchantId: '1',
+  feeRateBasisPoints: 300,
+  merchantStatus: 'ACTIVE',
+  businessNumber: '1234567891',
+  representativeName: 'Kim Daepyo',
+  admittedAt: '2026-12-28T01:02:03Z',
+}
+
+const merchantRoute = 'GET /api/payment/merchants/1'
+const admissionRoute = 'PUT /api/payment/merchants/1/admission'
+const accountRoute = 'GET /api/banking/banking/account/1'
+const notAMerchant = { status: 404, body: { error: 'MERCHANT_NOT_FOUND', message: 'No merchant.' } }
+const account = { registeredBankAccountId: '7', membershipId: '1', bankName: 'Kookmin Bank', bankAccountNumber: '123-456', linkedStatusIsValid: true }
+const admitted = merchant
+const application = { businessNumber: '1234567891', representativeName: 'Kim Daepyo', termsAccepted: true }
+
+type Card = Awaited<ReturnType<typeof region>>
+
+async function fill(user: ReturnType<typeof renderApp>, card: Card, businessNumber = application.businessNumber) {
+  await user.type(await card.findByLabelText('Business registration number'), businessNumber)
+  await user.type(card.getByLabelText('Name of the representative'), application.representativeName)
+  await user.click(card.getByLabelText('I accept the merchant terms of JayPay'))
+}
 
 function figures(overrides: object = {}) {
   return {
@@ -81,6 +104,7 @@ function serve(routes: Routes | (() => Routes), corp = true) {
       ...signedInRoutes,
       'GET /api/membership/memberships/1': { body: { ...member, corp } },
       'GET /api/payment/merchants/1': { body: merchant },
+      [accountRoute]: { body: account },
       'GET /api/payment/merchants/1/payments/summary': { body: { merchantId: '1', ...figures() } },
       'GET /api/payment/merchants/1/statistics': { body: statistics },
       'GET /api/payment/merchants/1/reconciliation': { body: { status: 'RECONCILED', checkedAt: '2026-11-04T00:00:00Z', since: null } },
@@ -127,12 +151,186 @@ describe('the merchant console', () => {
     expect(screen.getByRole('navigation', { name: 'Main menu' })).toBeInTheDocument()
   })
 
-  test('tells a member that is not a merchant so', async () => {
-    serve({ 'GET /api/payment/merchants/1': { status: 404, body: { error: 'MERCHANT_NOT_FOUND', message: 'No merchant.' } } }, false)
+  test('tells a member that is not corporate what it needs and shows no form', async () => {
+    const requests = serve({ [merchantRoute]: notAMerchant }, false)
     renderApp('/merchant', { signedIn: true })
-    expect(await region('Not a merchant')).toBeTruthy()
+    const card = await region('Apply as a merchant')
+    expect(await card.findByText(/Only a corporate member becomes a merchant/)).toBeInTheDocument()
+    expect(card.queryByRole('button', { name: 'Apply' })).not.toBeInTheDocument()
+    expect(card.queryByLabelText('Business registration number')).not.toBeInTheDocument()
     expect(screen.queryByRole('navigation', { name: 'Merchant menu' })).not.toBeInTheDocument()
     expect(screen.getByRole('link', { name: 'Back to wallet' })).toBeInTheDocument()
+    expect(requests.some((request) => request.method === 'PUT')).toBe(false)
+  })
+
+  test('sends a corporate member without a bank account to link one before it applies', async () => {
+    serve({ [merchantRoute]: notAMerchant, [accountRoute]: { status: 404 } })
+    const user = renderApp('/merchant', { signedIn: true })
+    const card = await region('Apply as a merchant')
+    expect(await card.findByText(/No bank account is linked/)).toBeInTheDocument()
+    expect(card.queryByRole('button', { name: 'Apply' })).not.toBeInTheDocument()
+    await user.click(card.getByRole('link', { name: 'Link a bank account' }))
+    expect(await screen.findByRole('heading', { name: 'Bank account' })).toBeInTheDocument()
+  })
+
+  test('a corporate member applies with its business number, representative and the terms, and the console opens', async () => {
+    let stored = false
+    const requests = serve(() => ({
+      [merchantRoute]: stored ? { body: admitted } : notAMerchant,
+      [admissionRoute]: { body: admitted },
+    }))
+    const user = renderApp('/merchant', { signedIn: true })
+    const card = await region('Apply as a merchant')
+    expect(await card.findByText('Kookmin Bank 123-456')).toBeInTheDocument()
+    expect(card.getByRole('link', { name: 'Change the account' })).toHaveAttribute('href', '/account')
+    await fill(user, card, '123-45-67891')
+    stored = true
+    await user.click(card.getByRole('button', { name: 'Apply' }))
+
+    expect(await screen.findByRole('navigation', { name: 'Merchant menu' })).toBeInTheDocument()
+    const sent = requests.filter((request) => request.method === 'PUT')
+    expect(sent.map((request) => request.url)).toEqual(['/api/payment/merchants/1/admission'])
+    expect(jsonBody(sent[0])).toEqual({ ...application, businessNumber: '123-45-67891' })
+    expect(screen.queryByRole('region', { name: 'Apply as a merchant' })).not.toBeInTheDocument()
+    const business = await region('Business')
+    expect(business.getByText('123-45-67891')).toBeInTheDocument()
+    expect(business.getByText('Kim Daepyo')).toBeInTheDocument()
+    expect(business.getByText(/2026/)).toBeInTheDocument()
+  })
+
+  test('keeps the name of the representative out of the address and the storage of the browser', async () => {
+    const requests = serve({ [merchantRoute]: notAMerchant, [admissionRoute]: { body: admitted } })
+    const user = renderApp('/merchant', { signedIn: true })
+    const card = await region('Apply as a merchant')
+    await fill(user, card)
+    await user.click(card.getByRole('button', { name: 'Apply' }))
+    await screen.findByRole('navigation', { name: 'Merchant menu' })
+
+    const kept = [localStorage, sessionStorage].flatMap((storage) =>
+      Array.from({ length: storage.length }, (_, place) => storage.key(place) ?? '').map((key) => `${key} ${storage.getItem(key) ?? ''}`),
+    )
+    expect(kept.join(' ')).not.toContain('Daepyo')
+    expect(requests.map((request) => request.url).join(' ')).not.toContain('Daepyo')
+    expect(window.location.href).not.toContain('Daepyo')
+  })
+
+  test('sends nothing while the business number is not ten digits or the terms are not accepted', async () => {
+    const requests = serve({ [merchantRoute]: notAMerchant })
+    const user = renderApp('/merchant', { signedIn: true })
+    const card = await region('Apply as a merchant')
+    const number = await card.findByLabelText('Business registration number')
+    const terms = card.getByLabelText('I accept the merchant terms of JayPay')
+    expect(number).toBeRequired()
+    expect(card.getByLabelText('Name of the representative')).toBeRequired()
+    expect(terms).toBeRequired()
+    await fill(user, card, '12345')
+    await user.click(card.getByRole('button', { name: 'Apply' }))
+    expect(number).toBeInvalid()
+    await user.clear(number)
+    await user.type(number, '1234567891')
+    expect(number).toBeValid()
+    await user.click(terms)
+    await user.click(card.getByRole('button', { name: 'Apply' }))
+
+    expect(requests.some((request) => request.method === 'PUT')).toBe(false)
+  })
+
+  test.each([
+    [400, 'INVALID_BUSINESS_NUMBER', /not a business registration number.*Check the ten digits/],
+    [400, 'INVALID_REPRESENTATIVE_NAME', /name of the representative.*up to 100 characters/],
+    [400, 'TERMS_NOT_ACCEPTED', /Accept the merchant terms/],
+    [400, 'INVALID_MERCHANT', /valid corporate member.*Link a bank account.*ask JayPay/],
+    [400, 'NO_BANK_ACCOUNT', /No bank account is linked.*Link one.*apply again/],
+    [400, 'BANK_ACCOUNT_UNKNOWN_TO_THE_BANK', /bank does not know.*Link another account.*apply again/],
+    [400, 'BANK_ACCOUNT_SUSPENDED', /suspended.*your bank.*link another account.*apply again/],
+    [400, 'BANK_ACCOUNT_HOLDER_MISMATCH', /holder.*name of your membership.*apply again/],
+    [400, 'INVALID_BANK_ACCOUNT', /cannot take payouts.*Link another account.*apply again/],
+    [409, 'BUSINESS_NUMBER_TAKEN', /Another merchant holds this.*Check the number.*contact JayPay/],
+    [409, 'MERCHANT_ALREADY_ADMITTED', /already a merchant with another business registration number or representative.*contact JayPay/],
+    [503, 'MEMBERSHIP_NOT_CONFIRMED', /could not check your membership.*Nothing was stored.*Send the application again/],
+    [503, 'BANK_ACCOUNT_NOT_CONFIRMED', /could not check your bank account.*Nothing was stored.*Send the application again/],
+  ])('a refusal %i %s says what the member does next and keeps what was typed', async (status, error, words) => {
+    serve({ [merchantRoute]: notAMerchant, [admissionRoute]: { status, body: { error, message: 'The words of the server.' } } })
+    const user = renderApp('/merchant', { signedIn: true })
+    const card = await region('Apply as a merchant')
+    await fill(user, card)
+    await user.click(card.getByRole('button', { name: 'Apply' }))
+
+    expect(await card.findByRole('alert')).toHaveTextContent(words)
+    expect(card.getByLabelText('Business registration number')).toHaveValue('1234567891')
+    expect(card.getByLabelText('Name of the representative')).toHaveValue('Kim Daepyo')
+    expect(screen.queryByRole('navigation', { name: 'Merchant menu' })).not.toBeInTheDocument()
+    cleanup()
+  })
+
+  test('a refusal the screen does not know shows the words of the server', async () => {
+    serve({ [merchantRoute]: notAMerchant, [admissionRoute]: { status: 403, body: { error: 'NOT_YOUR_MEMBERSHIP', message: 'The words of the server.' } } })
+    const user = renderApp('/merchant', { signedIn: true })
+    const card = await region('Apply as a merchant')
+    await fill(user, card)
+    await user.click(card.getByRole('button', { name: 'Apply' }))
+
+    expect(await card.findByRole('alert')).toHaveTextContent('The words of the server.')
+  })
+
+  test('an application whose answer was lost is sent again and shows the merchant that was stored', async () => {
+    let answers = false
+    let stored = false
+    const requests = fakeServer((request: ReceivedRequest) => {
+      const key = `${request.method} ${request.url}`
+      if (key === admissionRoute) {
+        stored = answers
+        return answers ? { body: admitted } : 'unreachable'
+      }
+      const routes: Routes = {
+        ...signedInRoutes,
+        'GET /api/membership/memberships/1': { body: { ...member, corp: true } },
+        [merchantRoute]: stored ? { body: admitted } : notAMerchant,
+        [accountRoute]: { body: account },
+      }
+      return routes[key] ?? { status: 404 }
+    })
+    const user = renderApp('/merchant', { signedIn: true })
+    const card = await region('Apply as a merchant')
+    await fill(user, card)
+    await user.click(card.getByRole('button', { name: 'Apply' }))
+
+    expect(await card.findByRole('alert')).toHaveTextContent(/not known whether the application was stored.*Send the same application again/)
+    expect(card.getByLabelText('Name of the representative')).toHaveValue('Kim Daepyo')
+    answers = true
+    await user.click(card.getByRole('button', { name: 'Apply' }))
+
+    expect(await screen.findByRole('navigation', { name: 'Merchant menu' })).toBeInTheDocument()
+    const sent = requests.filter((request) => request.method === 'PUT')
+    expect(sent.map(jsonBody)).toEqual([application, application])
+  })
+
+  test('an application that was stored although its answer was lost opens the console without a second one', async () => {
+    let stored = false
+    const requests = fakeServer((request: ReceivedRequest) => {
+      const key = `${request.method} ${request.url}`
+      if (key === admissionRoute) {
+        stored = true
+        return 'unreachable'
+      }
+      const routes: Routes = {
+        ...signedInRoutes,
+        'GET /api/membership/memberships/1': { body: { ...member, corp: true } },
+        [merchantRoute]: stored ? { body: admitted } : notAMerchant,
+        [accountRoute]: { body: account },
+        'GET /api/payment/merchants/1/payments/summary': { body: { merchantId: '1', ...figures() } },
+        'GET /api/payment/merchants/1/statistics': { body: statistics },
+        'GET /api/payment/merchants/1/reconciliation': { body: { status: 'RECONCILED', checkedAt: '2026-11-04T00:00:00Z', since: null } },
+      }
+      return routes[key] ?? routes[`${request.method} ${request.url.split('?')[0] ?? ''}`] ?? { status: 404 }
+    })
+    const user = renderApp('/merchant', { signedIn: true })
+    const card = await region('Apply as a merchant')
+    await fill(user, card)
+    await user.click(card.getByRole('button', { name: 'Apply' }))
+
+    expect(await screen.findByRole('navigation', { name: 'Merchant menu' })).toBeInTheDocument()
+    expect(requests.filter((request) => request.method === 'PUT')).toHaveLength(1)
   })
 
   test('shows the summary against the period before, and the statistics as a chart and as a table with the same numbers', async () => {

@@ -5,7 +5,13 @@ const merchantSchema = z.object({
   merchantId: z.string(),
   feeRateBasisPoints: z.number(),
   merchantStatus: z.string(),
+  businessNumber: z.string(),
+  representativeName: z.string().nullish(),
+  admittedAt: z.string(),
 })
+
+export type Merchant = z.output<typeof merchantSchema>
+export type MerchantApplication = { merchantId: string; businessNumber: string; representativeName: string; termsAccepted: boolean }
 
 const figuresSchema = z.object({
   count: z.number(),
@@ -193,6 +199,10 @@ export async function findMerchantOf(merchantId: string) {
     if (error instanceof ServerError && error.status === 404) return null
     throw error
   }
+}
+
+export function applyAsMerchant({ merchantId, ...application }: MerchantApplication) {
+  return call('payment', `${merchantPath(merchantId)}/admission`, merchantSchema, { ...postJson(application), method: 'PUT' })
 }
 
 export function findSummary(merchantId: string, period: Period) {
