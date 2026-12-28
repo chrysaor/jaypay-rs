@@ -3070,12 +3070,17 @@ impl Run<'_> {
                                     .world
                                     .with(|books| books.account_of(&payment.merchant.to_string()))
                     });
-                    let sent_without_a_transfer_at_the_bank = last.is_some_and(|last| {
-                        last.status == "UNCONFIRMED"
-                            && stack
+                    let sent_without_a_transfer_at_the_bank = last
+                        .filter(|last| {
+                            stack
                                 .world
                                 .with(|books| !books.transfers.contains_key(&last.request_id))
-                    });
+                        })
+                        .and_then(|last| match last.status.as_str() {
+                            "UNCONFIRMED" => Some("PAYOUT_UNCONFIRMED"),
+                            "NEEDS_REVIEW" => Some("PAYOUT_NEEDS_REVIEW"),
+                            _ => None,
+                        });
                     let says_its_last_payout = match last.map(|last| last.status.as_str()) {
                         Some("UNCONFIRMED") => {
                             listed.is_some_and(|waiting| waiting["payoutStatus"] == "UNCONFIRMED")
@@ -3089,10 +3094,10 @@ impl Run<'_> {
                     says_its_last_payout
                         && if reason == "MERCHANT_BALANCE_NEGATIVE" {
                             negative.contains(&payment.merchant)
-                        } else if switched_off && sent_without_a_transfer_at_the_bank {
-                            reason == "PAYOUT_UNCONFIRMED"
                         } else if switched_off {
-                            reason == "MERCHANT_SWITCHED_OFF"
+                            reason
+                                == sent_without_a_transfer_at_the_bank
+                                    .unwrap_or("MERCHANT_SWITCHED_OFF")
                         } else if held_for_paying_twice.contains(&payment.merchant) {
                             reason == "MERCHANT_NOT_RECONCILED"
                         } else if stop_shown {
