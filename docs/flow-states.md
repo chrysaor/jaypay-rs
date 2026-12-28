@@ -652,14 +652,14 @@ The ledger takes a final refusal of the bank on the same route and with the same
 
 ## Batches of the payouts
 
-money-service, behind `MONEY_PAYOUT_DISPATCH_GRANTS`, which is off. The truth is `payout_batch`, one row for a merchant and a day, with its payments in `payout_batch_item` and its grant in `payout_batch_reservation`. banking-service sends a granted batch once, see [below](#a-batch-of-payouts-at-the-bank). What the bank did comes back over [the evidence](api-contract.md#post-ledgerpayout-batchesevidence) and is kept in `payout_batch_evidence`. payment-service asks for no batch yet and the statement of the bank is not matched with one, so the switch stays off. See [0291](decisions/0291-a-merchant-is-paid-once-a-banking-day-by-one-transfer-for-many-payments.md).
+money-service, behind `MONEY_PAYOUT_DISPATCH_GRANTS`, which is off. The truth is `payout_batch`, one row for a merchant and a day, with its payments in `payout_batch_item` and its grant in `payout_batch_reservation`. banking-service sends a granted batch once, see [below](#a-batch-of-payouts-at-the-bank). What the bank did comes back over [the evidence](api-contract.md#post-ledgerpayout-batchesevidence) and is kept in `payout_batch_evidence`. The line of the statement is matched with all entries of the batch, see [below](#lines-of-the-bank-and-entries-of-the-ledger-matched-by-request). payment-service asks for no batch yet, so the switch stays off. See [0291](decisions/0291-a-merchant-is-paid-once-a-banking-day-by-one-transfer-for-many-payments.md).
 
 | State | Row | What moves it on | When recovery gives up | What a person can do | Missing |
 | --- | --- | --- | --- | --- | --- |
 | Recorded for a batch | `payout_obligation.for_batch`, in no row of `payout_batch_item` whose `released_at` is null | The next batch of the merchant takes it | Never | Read why the merchant waits, below | None |
 | Merchant waits | `payout_batch_wait` with `reason`, `since` and `amount`. The time stays while the reason does | The next request that finds the reason gone deletes the row | Never | What ends each reason is in [`POST /ledger/payout-batches`](api-contract.md#post-ledgerpayout-batches) | No screen shows it, [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073) |
 | Open | `payout_batch.closed_at` is null. With a row of `payout_batch_reservation` it was granted and its amount is in `payout_usage.unresolved_amount` | The evidence of the bank | Never. Time and silence close nothing, and the merchant gets no other batch | Nothing | None |
-| Moved | `closed_as = 'MOVED'`, the row `MOVEMENT` of `payout_batch_evidence` and one entry `confirmed:payout:<id>` for each payment | Nothing. It is final | Never | Nothing | The match with the statement of the bank, [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073) |
+| Moved | `closed_as = 'MOVED'`, the row `MOVEMENT` of `payout_batch_evidence` and one entry `confirmed:payout:<id>` for each payment | Nothing. It is final | Never | Nothing | None |
 | Refused or cancelled | `closed_as` `REFUSED` or `CANCELLED`, `payout_batch_item.released_at` set | The next batch of the merchant takes its payments. With `of_the_account` it waits for another account | Never | Nothing | None |
 | Returned | A moved batch with the row `RETURN` and one entry `returned:payout:<id>` for each payment | Nothing. No later batch takes its payments | Never | Read the batch with [`GET /ledger/payout-batches/{batchId}`](api-contract.md#get-ledgerpayout-batchesbatchid) | No action sends a returned payout again, and no screen shows it |
 | Held | The row `HOLD` of `payout_batch_evidence`, with `held_because`, `recorded_at` and the evidence that was told. The batch keeps the state it had, and its amount is unresolved | Nothing. No later evidence and no corrected statement lifts it | Never. A `WARN` when it begins | Read `held` of the batch and reconcile it with the bank, [the runbook](runbooks/payout-sender-cutover.md#held-batches) | No action lifts a hold, and until one does the merchant gets no batch |
@@ -773,7 +773,7 @@ money-service, in the same pass, decisions [0200](decisions/archive/0.22.0/0200-
 | Closed by a pair | Both closed, with one row of `cash_internal_pair` that names the two items, the business and its kind | Final. No correction changes a pair | None | None needed | |
 | Another amount | Open on both sides, `AMOUNT_MISMATCH`. The one line and the one entry of the request differ in amount or direction | A corrected statement of the day | None | Compare the line with the entry | Nothing closes it otherwise |
 | Several candidates | Open, `AMBIGUOUS` with `SEVERAL_CANDIDATES`, more than one line or entry of the request, or `ALLOCATION_CONFLICT`, a line and an entry whose request is matched already, or the entry of a reserved payout and a line its receipt does not name, see below | A corrected statement that changes a line of the request | None | See which of them belong together. For a payout compare the line with `payout_movement` and read its hold, return and cancellation | Nobody can say which of them belong together. Nothing closes a payout that was held, returned or cancelled |
-| No request known | Open entry, `SOURCE_INCOMPLETE` with `FAMILY_NAMES_NO_REQUEST` or `PAYOUT_WITHOUT_RESERVATION`, `request_id` empty | A pair, for a remittance between members. Nothing for the others | None | None | No rule closes the others |
+| No request known | Open entry, `SOURCE_INCOMPLETE` with `FAMILY_NAMES_NO_REQUEST` or `PAYOUT_WITHOUT_RESERVATION`, `request_id` empty | A pair, for a remittance between members. The listed line, for a returned batch. Nothing for the others | None | None | No rule closes the others |
 | Matched line changed | Open line, `AMBIGUOUS` with `ALLOCATED_LINE_CHANGED`, the values the bank says now, or `ALLOCATED_LINE_WITHDRAWN`, the values that were matched or paired. The match or the pair stays | Nothing, also when the bank says the matched values again | None | Compare the item with `cash_allocation_bank`, or with the line the row of `cash_internal_pair` names | Nobody can close the review |
 | Line withdrawn | Closed, `LINE_WITHDRAWN`. A corrected statement no longer has a line that was not matched | A later statement that has the line again opens it | None | None needed | |
 
@@ -783,14 +783,26 @@ The request an entry names, `src/domain/cash_match/expected.rs`. The whole entry
 | --- | --- |
 | `<id>` of a top-up, `held:<id>` and `<id>-held` | `recharge-<id>` |
 | `released:<id>` and `<id>-released` | `recharge-<id>-refund` |
-| `confirmed:payout:<payment>` | The `attempt_key` of its row in `payout_reservation`, and none without one. It is matched only with the line its receipt names, see below |
+| `confirmed:payout:<payment>` | The `attempt_key` of its row in `payout_reservation`, or `payout-batch-<batch>` of the moved batch that holds the payment, and none without either. It is matched only with the line its receipt names, see below |
+| `returned:payout:<payment>` of a batch | The request of the line whose number is the return number of the batch, once the bank listed it, and none before |
 | `confirmed:payout:<payment>:again:<transfer>` | `<transfer>` |
 | `confirmed:remittance-<id>-decrease` | `remittance-<id>-transfer` |
-| A remittance between members, `returned:`, `recovered:`, `opening:`, `adjustment:`, a refund of a change and every other one | None. The two entries of a remittance between members are closed as a pair, see below |
+| A remittance between members, every other `returned:`, `recovered:`, `opening:`, `adjustment:`, a refund of a change and every other one | None. The two entries of a remittance between members are closed as a pair, see below |
 
-A payout leaves open items although nothing is wrong. No flow of a release reserves a payout, so each `confirmed:payout:` is `PAYOUT_WITHOUT_RESERVATION` and its line `settlement-<payment>` is `UNMATCHED`. No rule closes them.
+A payout outside a batch leaves open items although nothing is wrong. No flow of a release reserves a single payout, so each such `confirmed:payout:` is `PAYOUT_WITHOUT_RESERVATION` and its line `settlement-<payment>` is `UNMATCHED`. No rule closes them.
 
 A reserved payout is matched by more than its request, decision [0230](decisions/archive/0.22.0/0230-a-reserved-payout-is-matched-only-with-the-line-its-receipt-names.md). The transaction that records the match reads the receipt of the payout, and the pair is closed only when it has one line, the line carries the bank transaction number of `payout_movement`, its request is the `attempt_key`, the amount is the one the reservation sent, the currency is the same and the payout has no row in `payout_evidence_hold`, `payout_return` or `payout_cancellation`. Otherwise nothing of the match is written and both items stay open as `ALLOCATION_CONFLICT`, and so does an entry of another kind under the request of a reserved payout. The pair is judged again when the bank changes a line of the request, and is closed once the bank lists the number of the receipt and no other line of the request is open. A hold that comes after the match changes neither the match nor the result of the day. A matched line the bank lists again under another number is reviewed as every matched line.
+
+A batch of payouts is one line and as many entries as it has payments, decision [0291](decisions/0291-a-merchant-is-paid-once-a-banking-day-by-one-transfer-for-many-payments.md). After the walk, a look names each new confirmed payout once: with the request of its batch, or as looked at when it has none. That is also how an entry gets its request that 0.22.0 walked after a rollback. The entries that returned a batch are named at each look until they are matched, because the bank and not the ledger gives that line its request. The match closes the line and all entries in one transaction, or nothing:
+
+| What differs | Both sides stay open as |
+| --- | --- |
+| The line has another number than the evidence, an entry of the batch is missing, or one of another batch or kind is there | `SEVERAL_CANDIDATES` |
+| The amount of the line is not the sum of the entries | `AMOUNT_MISMATCH` |
+| The batch is held, or an entry, its command or its payment is not as it was granted | `ALLOCATION_CONFLICT` |
+| The returned line has another number than the evidence | Not matched. The entries keep `FAMILY_NAMES_NO_REQUEST` |
+
+`cash_allocation.batch_id` is the batch, and with `:returned` its return, which is a match of its own. A returned batch is still matched with the line that sent it.
 
 Three flows have two items of one side that the bank has no other side of. A look closes the two as a pair when the records of the business say all of this, and leaves both open when one thing differs or cannot be read:
 

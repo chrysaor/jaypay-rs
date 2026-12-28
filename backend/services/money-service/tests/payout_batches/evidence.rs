@@ -3,13 +3,23 @@ use std::{
     time::Duration,
 };
 
+use jaypay_common::{http_client::Url, metrics::Metrics};
+use money_service::{
+    BALANCE_TIMING, Settings,
+    adapter::metrics::BankBalanceGauges,
+    domain::{SumsRun, SumsState, VerifyWhen},
+};
 use serde_json::Value;
 
 use super::{
     ACCOUNT, ANOTHER_ACCOUNT, Batches, Caller, PRICE, Paid, StatusCode, json, names, new_member,
     sorted, until_waits_for,
 };
-use crate::support::concurrently;
+use crate::support::{
+    APPROVAL_WAITS_AT_MOST, NOWHERE, TEST_TIMEOUT,
+    bank_statement::{PretendBanking, reconciled},
+    business_zone, concurrently, owner_tiers,
+};
 
 const MANY: i64 = 1_000 * PRICE;
 const EVIDENCE: &str = "/ledger/payout-batches/evidence";
@@ -23,7 +33,7 @@ struct Granted {
 }
 
 impl Batches {
-    async fn evidence_body(&self, batch: &Value, kind: &str, number: i64) -> Value {
+    pub(super) async fn evidence_body(&self, batch: &Value, kind: &str, number: i64) -> Value {
         let (incarnation, revision, account): (uuid::Uuid, i64, i64) = sqlx::query_as(
             "SELECT incarnation, control_revision, account_id FROM payout_batch_reservation
              WHERE batch_id::text = $1",
@@ -562,7 +572,143 @@ async fn the_readers_of_a_payout_and_of_a_merchant_see_what_a_batch_confirmed_an
         (json!(["KEPT", true, false]), json!([0, all]))
     );
     assert_eq!(granted.tell("RETURN", 71).await, StatusCode::OK);
-    assert_eq!(read().await.0, json!(["KEPT", true, true]));
+    assert_eq!(read().await, (json!(["KEPT", true, true]), json!([all, 0])));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_batch_larger_than_one_part_is_confirmed_and_taken_back_whole_or_not_at_all() {
+    let payments = 1_001;
+    let (first, last) = (9_000_000_000_i64, 9_000_001_000_i64);
+    for (spoilt, kind) in [
+        (None, ""),
+        (Some("confirmed"), "MOVEMENT"),
+        (Some("returned"), "RETURN"),
+    ] {
+        let batches = Batches::with_limits(2 * MANY, 2 * MANY, 2 * MANY).await;
+        let merchant = new_member();
+        batches.many_recorded(&merchant, first, payments).await;
+        let batch = batches.made(&merchant).await;
+        batches.granted(&batch).await;
+        let spoil = async |told: &str| {
+            if let Some(step) = spoilt.filter(|_| told == kind) {
+                batches
+                    .money
+                    .execute(&format!(
+                        "INSERT INTO ledger_entry (entry_key, recorded_at) \
+                         VALUES ('{step}:payout:{last}', now())"
+                    ))
+                    .await;
+                assert_eq!(batches.tell(&batch, told, 71).await, StatusCode::CONFLICT);
+                assert_eq!(
+                    batches.read(&batch).await["held"]["reason"],
+                    "PAYOUTS_DO_NOT_MATCH"
+                );
+                return true;
+            }
+            assert_eq!(batches.tell(&batch, told, 71).await, StatusCode::OK);
+            false
+        };
+        if spoil("MOVEMENT").await {
+            assert_eq!(batches.confirmed().await, 1);
+            continue;
+        }
+        assert_eq!(batches.confirmed().await, payments);
+        let returned = if spoil("RETURN").await { 1 } else { payments };
+        assert_eq!(batches.returned().await, returned);
+    }
+}
+
+#[derive(Debug, PartialEq, sqlx::FromRow)]
+struct Observed {
+    ledger: i64,
+    payouts: i64,
+    other: i64,
+    not_confirmed: i64,
+    checkpoint_is_the_ledger: bool,
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_balance_of_the_bank_and_its_checkpoint_count_what_a_batch_confirmed_and_returned() {
+    let granted = Granted::start().await;
+    let batches = &granted.batches;
+    let banking = PretendBanking::default();
+    let settings = Settings {
+        business_zone: business_zone(),
+        membership: Url::parse(NOWHERE).unwrap(),
+        banking: banking.start().await,
+        request_timeout: TEST_TIMEOUT,
+        tiers: owner_tiers(),
+        approval_waits_at_most: APPROVAL_WAITS_AT_MOST,
+        holds_open: true,
+        compares_bank_balances: true,
+        failpoints: std::sync::Arc::default(),
+    };
+    let metrics = Metrics::default();
+    let balances = money_service::bank_balances(
+        batches.money.database.clone(),
+        &settings,
+        BankBalanceGauges::new(&metrics),
+        metrics,
+        BALANCE_TIMING,
+    )
+    .unwrap();
+    let mut after = String::new();
+    let mut day = batches.today().await;
+    let mut observed = Vec::new();
+    for told in [None, Some("MOVEMENT"), Some("RETURN")] {
+        if let Some(kind) = told {
+            assert_eq!(granted.tell(kind, 71).await, StatusCode::OK);
+        }
+        banking.answer(&after, reconciled(&day.to_string(), 0, [0; 3], [0; 2]));
+        balances.compare_due_days().await.unwrap();
+        after = day.to_string();
+        day = day.next_day().unwrap();
+        let seen: Observed = sqlx::query_as(
+            "SELECT compared.ledger_balance AS ledger, seen.new_total[3] AS payouts, seen.new_total[4] AS other, \
+               seen.payouts_not_confirmed AS not_confirmed, \
+               seen.new_total = seen.reference AS checkpoint_is_the_ledger \
+             FROM bank_balance_observation seen JOIN bank_balance_comparison compared USING (day) \
+             WHERE day::text = $1",
+        )
+        .bind(&after)
+        .fetch_one(batches.money.database.pool())
+        .await
+        .unwrap();
+        observed.push(seen);
+    }
+
+    let all = 6 * PRICE;
+    let paid_in = observed[0].other;
+    let expected =
+        [(0, 0, all), (-all, 0, 0), (-all, all, 0)].map(|(payouts, back, not_confirmed)| {
+            Observed {
+                ledger: paid_in + payouts + back,
+                payouts,
+                other: paid_in + back,
+                not_confirmed,
+                checkpoint_is_the_ledger: true,
+            }
+        });
+    assert_eq!(observed, expected);
+    for (nth, _) in expected.iter().enumerate().skip(1) {
+        banking.answer(&after, reconciled(&day.to_string(), 0, [0; 3], [0; 2]));
+        balances.compare_due_days().await.unwrap();
+        after = day.to_string();
+        day = day.next_day().unwrap();
+        assert_eq!(
+            balances.verify_sums(VerifyWhen::Now).await,
+            Ok(SumsRun::Ended(SumsState::Verified)),
+            "{nth}"
+        );
+    }
+    let counted: (i64, i64) = sqlx::query_as(
+        "SELECT payouts_counted, other_counted FROM bank_balance_sum_verification \
+         ORDER BY verification_id DESC LIMIT 1",
+    )
+    .fetch_one(batches.money.database.pool())
+    .await
+    .unwrap();
+    assert_eq!(counted, (-all, paid_in + all));
 }
 
 #[tokio::test(flavor = "multi_thread")]

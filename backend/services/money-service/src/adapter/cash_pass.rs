@@ -19,6 +19,7 @@ use tokio::time::{Instant, sleep, timeout};
 use tracing::{info, warn};
 use uuid::Uuid;
 
+mod batches;
 pub(crate) mod days;
 mod entries;
 mod inside;
@@ -605,6 +606,9 @@ impl CashPass {
             Matching::Stopped(reason, day) => Some((*reason, *day)),
             _ => None,
         };
+        if !self.batches_named(lease, &start).await? {
+            return Ok(Matching::LeaseLost);
+        }
         let mut left_some = false;
         let not_read_again = match self
             .inside_paired(lease, &start, not_in_force, &mut left_some)

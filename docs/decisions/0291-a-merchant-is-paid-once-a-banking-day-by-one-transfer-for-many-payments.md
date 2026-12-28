@@ -69,9 +69,25 @@ This replaces:
 
 money-service records a payout for a batch, makes the batch and grants it, behind `MONEY_PAYOUT_DISPATCH_GRANTS`, and banking-service sends a granted batch, behind `BANKING_PREPARE_PAYOUTS` and `BANKING_SIMULATE_PAYOUTS`. All are off. payment-service does not ask for a batch yet. money-service takes the evidence of banking-service, one row of `payout_batch_evidence` for each kind. Evidence that contradicts what the ledger holds is kept as a hold with its reason and time. It changes no entry, counts the batch as unresolved again and keeps its merchant without a batch and a grant. The [`PayoutBatch`](../models/settlement-gate/README.md) model came first. It holds the rules and twelve weaker ones, eight of which pay a payment twice.
 
+## How large a batch may be
+
+A batch has at most 10,000 payments, `MOST_PAYMENTS_OF_A_BATCH`. This is a technical bound and no limit on money. A merchant with more gets no batch and waits as `TOO_MANY_PAYMENTS`. Measured on 2026-12-29 with `the_steps_of_a_large_batch_are_timed_beside_refunds_payouts_and_other_merchants` and `a_large_batch_and_its_return_are_matched_within_a_step_and_are_timed`, a debug build and PostgreSQL 18 in a container on one developer machine, at least two runs of each size and the slowest one here:
+
+| Payments | Make | Grant | Confirm | Return | Match, all looks | Match of the return |
+| --- | --- | --- | --- | --- | --- | --- |
+| 100 | 11 ms | 14 ms | 35 ms | 24 ms | 0.1 s | 0.1 s |
+| 1,000 | 24 ms | 19 ms | 151 ms | 118 ms | 0.4 s | 0.5 s |
+| 5,000 | 87 ms | 25 ms | 712 ms | 511 ms | 0.7 s | 0.6 s |
+| 10,000 | 173 ms | 34 ms | 1.4 s | 1.1 s | 1.4 s in 2 looks | 1.1 s |
+| 50,000 | 740 ms | 112 ms | 7.2 s | 5.3 s | 8.8 s in 6 looks | 6.3 s in 3 looks |
+
+A confirmation of one payment took 7 to 9 ms, so one at a time 10,000 would take about 80 seconds. Beside each step a refund, a new payout and the grant of another merchant were sent one after another. The slowest of them took 0.24 seconds at 10,000 payments and 0.66 at 50,000, and less than 0.05 beside a batch of 1,000 or fewer. That is the slowest of a few dozen requests and no percentile.
+
+The confirmation decides the number. banking-service waits 10 seconds for the answer, and one that never fits is rolled back and sent again without an end. Another request for the merchant waits 2 seconds for its lock. 10,000 leaves seven times the time of the first and stays below the second, and 50,000 leaves less than half as much again. The confirmation reads and writes 1,000 payments at a time in its one transaction, because a whole batch of 10,000 at once took 43 MB of the 64 MB of the container, and now it takes about 4 at every size. An entry is read by the walk of the ledger only after every older transaction ended, so a reader of new entries is late by the length of the confirmation.
+
 ## What we gave up
 
-- The entries of the ledger do not get fewer. A large batch writes all its confirmations in one transaction, and the largest number of payments is not measured yet.
+- The entries of the ledger do not get fewer. A large batch writes all its confirmations in one transaction, so a batch has a largest number of payments. A merchant above it waits until a release raises the number.
 - A bank that takes a final refusal back can pay twice, because the payments may be in the next batch by then. The model shows it in `batch_refusal_taken_back`. The simulated bank never does.
 - Several days can come together after a holiday, an unknown result or a refusal. A largest amount that fits one day may not fit them, and the merchant then waits for a person.
 - A refund after the payout was recorded does not change the batch, also when the batch was refused and is made again. The merchant owes it from later sales.
@@ -83,7 +99,7 @@ money-service records a payout for a batch, makes the batch and grants it, behin
 ## When to decide again
 
 - Before a real bank is connected: its contract has to say which refusals are final.
-- When the measurement of a large batch shows that one transaction takes too long.
+- When a merchant comes near 10,000 payments in one batch, or the confirmation of a batch takes longer than two seconds.
 - When merchants wait because a batch is above the largest amount.
 - When money that came back has to be paid again without a person.
 

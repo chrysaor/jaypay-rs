@@ -1,10 +1,16 @@
 mod evidence;
 pub use evidence::{BatchEvidence, BatchKnown, BatchOutcome, EvidenceVerdict, HeldBecause};
 
+mod step;
+pub use step::BatchStep;
+
+pub const MOST_PAYMENTS_OF_A_BATCH: usize = 10_000;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BatchWaits {
     HeldByEvidence,
     OfAnotherIncarnation,
+    TooManyPayments,
     NewAccountNeeded,
     OwesMore,
     LimitNotApproved,
@@ -16,6 +22,7 @@ impl BatchWaits {
         match self {
             Self::HeldByEvidence => "HELD_BY_EVIDENCE",
             Self::OfAnotherIncarnation => "OF_ANOTHER_INCARNATION",
+            Self::TooManyPayments => "TOO_MANY_PAYMENTS",
             Self::NewAccountNeeded => "NEW_ACCOUNT_NEEDED",
             Self::OwesMore => "OWES_MORE",
             Self::LimitNotApproved => "LIMIT_NOT_APPROVED",
@@ -33,6 +40,7 @@ pub struct BatchStanding {
     pub held: bool,
     pub refused_for_this_account: bool,
     pub of_another_incarnation: bool,
+    pub payments: usize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,6 +63,8 @@ impl BatchStanding {
             waits(BatchWaits::HeldByEvidence)
         } else if self.of_another_incarnation {
             waits(BatchWaits::OfAnotherIncarnation)
+        } else if self.payments > MOST_PAYMENTS_OF_A_BATCH {
+            waits(BatchWaits::TooManyPayments)
         } else if amount < still_owed {
             waits(BatchWaits::OwesMore)
         } else if amount == 0 {

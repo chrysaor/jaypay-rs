@@ -11,6 +11,7 @@ use crate::{
     domain::{
         CURRENCY,
         cash_match::{Expected, Problem, match_request},
+        payout_batch::BatchStep,
         statement::{Verified, intake::Incomplete},
     },
 };
@@ -42,21 +43,34 @@ const JUDGE: &str = "UPDATE cash_item SET state = $2, detail = $3, judged_at = n
            AND pin.statement_day = cash_item.statement_day AND pin.revision > cash_item.statement_revision)";
 
 #[derive(FromRow)]
-struct Group {
-    request_id: String,
+pub(super) struct Group {
+    pub(super) request_id: String,
     first_day: Date,
     days: Vec<Date>,
     bank_items: Vec<(i64, i32)>,
-    ledger_items: Vec<i64>,
-    entry_key: String,
+    pub(super) ledger_items: Vec<i64>,
+    pub(super) entry_key: String,
     line_id: i64,
     amount: i64,
     occurred_at: OffsetDateTime,
 }
 
 impl Group {
-    fn is_one_to_one(&self) -> bool {
-        self.bank_items.len() == 1 && self.ledger_items.len() == 1
+    fn may_match(&self) -> bool {
+        self.bank_items.len() == 1
+            && (self.ledger_items.len() == 1 || BatchStep::that_posted(&self.entry_key).is_some())
+    }
+
+    pub(super) fn its_one_entry(&self, account: &str) -> Expected {
+        Expected {
+            movement: self.entry_key.clone(),
+            account: account.to_owned(),
+            currency: CURRENCY.to_owned(),
+            request_id: self.request_id.clone(),
+            line_id: self.line_id,
+            entry_key: self.entry_key.clone(),
+            amount: self.amount,
+        }
     }
 
     fn items(&self) -> Vec<i64> {
@@ -182,7 +196,7 @@ impl CashPass {
         let mut renewed_at = Instant::now();
         let mut stopped = None;
         let mut kept = None;
-        if groups.iter().any(Group::is_one_to_one) {
+        if groups.iter().any(Group::may_match) {
             let Some(issue) = self.kept_issue(start, day).await? else {
                 return Ok(Matching::Stopped(Incomplete::ChainNotVerified, day));
             };
@@ -200,7 +214,7 @@ impl CashPass {
             let verified = kept.verified()?;
             Some((verified, kept.expected.digest))
         });
-        if kept.is_none() && stopped.is_none() && groups.iter().any(Group::is_one_to_one) {
+        if kept.is_none() && stopped.is_none() && groups.iter().any(Group::may_match) {
             stopped = Some(Incomplete::ChainNotVerified);
         }
         let mut matched = 0;
@@ -211,7 +225,7 @@ impl CashPass {
                 }
                 renewed_at = Instant::now();
             }
-            let paired = match (kept, group.is_one_to_one()) {
+            let paired = match (kept, group.may_match()) {
                 (_, false) => self.judged(lease, start, group, SEVERAL_CANDIDATES).await?,
                 (Some(kept), true) => self.pair(lease, start, group, kept).await?,
                 (None, true) => continue,
@@ -236,16 +250,13 @@ impl CashPass {
         group: &Group,
         (verified, digest): (Verified<'_>, [u8; 32]),
     ) -> Result<Paired, sqlx::Error> {
-        let expected = [Expected {
-            movement: group.entry_key.clone(),
-            account: start.account.clone(),
-            currency: CURRENCY.to_owned(),
-            request_id: group.request_id.clone(),
-            line_id: group.line_id,
-            entry_key: group.entry_key.clone(),
-            amount: group.amount,
-        }];
-        let allocation = match match_request(Some(verified), &group.request_id, &expected, None) {
+        let (expected, of_a_batch) = self.entries_of(start, group).await?;
+        let allocation = match match_request(
+            Some(verified),
+            &group.request_id,
+            &expected,
+            of_a_batch.as_ref().map(|of_a_batch| &of_a_batch.batch),
+        ) {
             Ok(allocation) => allocation,
             Err(problem) => return self.judged(lease, start, group, problem.into()).await,
         };
@@ -256,6 +267,9 @@ impl CashPass {
                 .day_of(group.occurred_at)
                 .ok_or_else(|| sqlx::Error::Decode("a time without a day".into()))?,
             items: &group.items(),
+            step: of_a_batch
+                .as_ref()
+                .map(|of_a_batch| (of_a_batch.id, of_a_batch.step)),
         };
         let recorded = self
             .within(async {

@@ -3379,6 +3379,7 @@ A 200 carries `decision`:
 | `reason` | What ends it |
 | --- | --- |
 | `HELD_BY_EVIDENCE` | A batch of the merchant has a [hold](#post-ledgerpayout-batchesevidence). Nothing yet: no route lifts one |
+| `TOO_MANY_PAYMENTS` | More than 10,000 payments are recorded for the merchant. No limit and no later day ends it, only a release that raises the number, see [0291](decisions/0291-a-merchant-is-paid-once-a-banking-day-by-one-transfer-for-many-payments.md#how-large-a-batch-may-be) |
 | `NEW_ACCOUNT_NEEDED` | The merchant registers another account than the one the bank refused |
 | `OWES_MORE` | Later sales bring what is sent up to what the merchant owes |
 | `LIMIT_NOT_APPROVED`, `OVER_THE_MAXIMUM` | Two people approve a larger batch, see [the runbook](runbooks/payout-budget-limits.md#the-limits-of-a-batch) |

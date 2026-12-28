@@ -108,6 +108,7 @@ async fn record_lines(
         digest: pinned(pool, &issued[0]).await,
         ledger_day: day,
         items: &[],
+        step: None,
     };
     let transaction = pool.begin().await.unwrap();
     allocate(transaction, &allocation, &evidence).await.unwrap()

@@ -19,6 +19,7 @@ use crate::{
 };
 
 const CONFIRMED_BY: &str = "banking-service";
+const PAYOUTS_AT_ONCE: usize = 1_000;
 
 pub struct EvidenceTerms {
     pub batch_id: Uuid,
@@ -262,74 +263,99 @@ async fn release(tx: &mut PgConnection, batch_id: Uuid) -> Result<(), sqlx::Erro
     Ok(())
 }
 
-async fn payouts_that_are(
-    tx: &mut PgConnection,
-    batch_id: Uuid,
-    confirmed: bool,
-) -> Result<Option<Vec<Payout>>, sqlx::Error> {
-    let payouts: Vec<Payout> = sqlx::query_as(
-        "SELECT o.payment_id::text AS payment_id, o.merchant_id::text AS merchant_id, o.owed, o.offset_kept \
-         FROM payout_batch_item i JOIN payout_obligation o USING (payment_id) \
-         WHERE i.batch_id = $1 ORDER BY o.payment_id",
+async fn payments_of(tx: &mut PgConnection, batch_id: Uuid) -> Result<Vec<i64>, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT payment_id FROM payout_batch_item WHERE batch_id = $1 ORDER BY payment_id",
     )
     .bind(batch_id)
-    .fetch_all(&mut *tx)
-    .await?;
-    let ids: Vec<&str> = payouts
+    .fetch_all(tx)
+    .await
+}
+
+async fn payouts_for(tx: &mut PgConnection, part: &[i64]) -> Result<Vec<Payout>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT payment_id::text AS payment_id, merchant_id::text AS merchant_id, owed, offset_kept \
+         FROM payout_obligation WHERE payment_id = ANY($1) ORDER BY payout_obligation.payment_id",
+    )
+    .bind(part)
+    .fetch_all(tx)
+    .await
+}
+
+async fn all_are(
+    tx: &mut PgConnection,
+    payments: &[i64],
+    confirmed: bool,
+) -> Result<bool, sqlx::Error> {
+    for part in payments.chunks(PAYOUTS_AT_ONCE) {
+        let payouts = payouts_for(tx, part).await?;
+        let ids: Vec<&str> = payouts
+            .iter()
+            .map(|payout| payout.payment_id.as_str())
+            .collect();
+        let kept = payouts_of(tx, &ids).await.map_err(store)?;
+        let all = payouts.iter().all(|payout| {
+            payout.confirmation().is_some()
+                && matches!(kept.get(&payout.payment_id), Some(Ok(kept)) if payout.is(kept, confirmed))
+        });
+        if !all {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+fn entries_of(
+    payouts: &[Payout],
+    of: impl Fn(&Payout) -> Option<Entry>,
+) -> Result<Vec<Entry>, sqlx::Error> {
+    payouts
         .iter()
-        .map(|payout| payout.payment_id.as_str())
-        .collect();
-    let kept = payouts_of(tx, &ids).await.map_err(store)?;
-    let all = payouts.iter().all(|payout| {
-        matches!(kept.get(&payout.payment_id), Some(Ok(kept)) if payout.is(kept, confirmed))
-    });
-    Ok(all.then_some(payouts))
+        .map(of)
+        .collect::<Option<_>>()
+        .ok_or_else(|| sqlx::Error::Protocol("A payout of a batch has no confirmation".into()))
 }
 
 async fn confirm(tx: &mut PgConnection, terms: &EvidenceTerms) -> Result<bool, sqlx::Error> {
     if !super::holds_its_payouts(tx, terms.batch_id, terms.reserved).await? {
         return Ok(false);
     }
-    let Some(payouts) = payouts_that_are(tx, terms.batch_id, false).await? else {
+    let payments = payments_of(tx, terms.batch_id).await?;
+    if !all_are(tx, &payments, false).await? {
         return Ok(false);
-    };
-    let Some(entries) = payouts
-        .iter()
-        .map(Payout::confirmation)
-        .collect::<Option<Vec<_>>>()
-    else {
-        return Ok(false);
-    };
-    post(tx, &entries).await?;
-    let commands: Vec<_> = payouts
-        .iter()
-        .zip(&entries)
-        .map(|(payout, entry)| {
-            let command = Command::payout_confirmation(Some(CONFIRMED_BY), &payout.payment_id);
-            (command, entry.key())
-        })
-        .collect();
-    record_new_commands(tx, &commands, "CONFIRMED")
-        .await
-        .map_err(store)?;
+    }
+    for part in payments.chunks(PAYOUTS_AT_ONCE) {
+        let payouts = payouts_for(tx, part).await?;
+        let entries = entries_of(&payouts, Payout::confirmation)?;
+        post(tx, &entries).await?;
+        let commands: Vec<_> = payouts
+            .iter()
+            .zip(&entries)
+            .map(|(payout, entry)| {
+                let command = Command::payout_confirmation(Some(CONFIRMED_BY), &payout.payment_id);
+                (command, entry.key())
+            })
+            .collect();
+        record_new_commands(tx, &commands, "CONFIRMED")
+            .await
+            .map_err(store)?;
+    }
     Ok(true)
 }
 
 async fn take_back(tx: &mut PgConnection, batch_id: Uuid) -> Result<bool, sqlx::Error> {
-    let Some(payouts) = payouts_that_are(tx, batch_id, true).await? else {
+    let payments = payments_of(tx, batch_id).await?;
+    if !all_are(tx, &payments, true).await? {
         return Ok(false);
-    };
-    let Some(entries) = payouts
-        .iter()
-        .map(|payout| {
+    }
+    for part in payments.chunks(PAYOUTS_AT_ONCE) {
+        let payouts = payouts_for(tx, part).await?;
+        let entries = entries_of(&payouts, |payout| {
             let returned = Entry::returned_payout_key(&payout.payment_id);
             Some(payout.confirmation()?.reversed_as(&returned))
-        })
-        .collect::<Option<Vec<_>>>()
-    else {
-        return Ok(false);
-    };
-    post(tx, &entries).await?;
+        })?;
+        post(tx, &entries).await?;
+    }
     Ok(true)
 }
 

@@ -3,6 +3,7 @@ use super::{
     closing, json, names, new_member, sorted, until_waits_for,
 };
 use crate::support::{business_zone, concurrently, serve};
+use money_service::domain::payout_batch::MOST_PAYMENTS_OF_A_BATCH;
 use sqlx::Connection;
 
 const MANY: i64 = 1_000 * PRICE;
@@ -580,4 +581,33 @@ async fn a_restored_ledger_holds_its_older_payouts_with_a_reason() {
         .await
         .unwrap();
     assert_eq!(made, 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_batch_of_more_payments_than_one_batch_takes_waits_whole_with_its_own_reason() {
+    let most = i64::try_from(MOST_PAYMENTS_OF_A_BATCH).unwrap();
+    let batches = Batches::with_limits(MANY, MANY, (most + 1) * PRICE).await;
+    let merchant = new_member();
+    batches
+        .many_recorded(&merchant, 9_000_000_000, most + 1)
+        .await;
+
+    let first = batches.make(&merchant, ACCOUNT).await;
+    let second = batches.make(&merchant, ACCOUNT).await;
+
+    assert_eq!(first["decision"], "WAITS", "{first}");
+    assert_eq!(first["reason"], "TOO_MANY_PAYMENTS");
+    assert_eq!(first["amount"], (most + 1) * PRICE);
+    assert_eq!(second, first);
+    assert_eq!(
+        batches.ready(&merchant, PRICE).await["reason"],
+        first["reason"]
+    );
+    assert_eq!(batches.total("SELECT count(*) FROM payout_batch").await, 0);
+
+    batches
+        .money
+        .execute("UPDATE payout_obligation SET for_batch = false WHERE payment_id = 9000000000")
+        .await;
+    assert_eq!(batches.made(&merchant).await["payments"], most);
 }

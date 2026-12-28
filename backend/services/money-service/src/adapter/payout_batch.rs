@@ -17,6 +17,7 @@ use crate::{
 
 mod evidence;
 pub use evidence::{EvidenceAnswer, EvidenceTerms, take_evidence};
+pub(super) mod matched;
 
 pub const PAYMENTS_A_PAGE: i64 = 1_000;
 
@@ -195,6 +196,7 @@ async fn standing(
         held: held(tx, asked.merchant_id).await?,
         refused_for_this_account: refused_for(tx, asked).await?,
         of_another_incarnation: recorded.of_another_incarnation,
+        payments: recorded.payments.len(),
     }
     .verdict();
     Ok(match verdict {

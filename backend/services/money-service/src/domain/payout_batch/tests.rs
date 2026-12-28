@@ -3,9 +3,9 @@ use super::{
     BatchVerdict::{NothingToSend, Ready},
     BatchWaits::{
         self, HeldByEvidence, LimitNotApproved, NewAccountNeeded, OfAnotherIncarnation,
-        OverTheMaximum, OwesMore,
+        OverTheMaximum, OwesMore, TooManyPayments,
     },
-    Exposure,
+    Exposure, MOST_PAYMENTS_OF_A_BATCH,
 };
 
 fn waits(reason: BatchWaits, amount: i64) -> BatchVerdict {
@@ -20,6 +20,7 @@ const OPEN: BatchStanding = BatchStanding {
     refused_for_this_account: false,
     of_another_incarnation: false,
     held: false,
+    payments: 1,
 };
 
 #[test]
@@ -110,6 +111,23 @@ fn a_refused_account_a_restored_ledger_and_held_evidence_keep_the_batch_waiting(
         ..restored
     };
     assert_eq!(held.verdict(), waits(HeldByEvidence, 100));
+}
+
+#[test]
+fn a_batch_takes_the_most_payments_and_waits_with_one_more_whatever_its_limit_says() {
+    let full = BatchStanding {
+        payments: MOST_PAYMENTS_OF_A_BATCH,
+        ..OPEN
+    };
+    assert_eq!(full.verdict(), Ready { amount: 100 });
+    let above = BatchStanding {
+        payments: MOST_PAYMENTS_OF_A_BATCH + 1,
+        maximum: 0,
+        receivable: 101,
+        refused_for_this_account: true,
+        ..OPEN
+    };
+    assert_eq!(above.verdict(), waits(TooManyPayments, 100));
 }
 
 #[test]
