@@ -24,7 +24,8 @@ def matrix(name, addresses):
         metric = dict(__name__=name, job="jaypay-rollout", namespace="dev", service=SERVICE, instance=ip + ":9080")
         if name == REQUESTS:
             metric.update(method="POST", uri="/payment/request", status="200", outcome="SUCCESS")
-        result.append(dict(metric=metric, values=[[t, "1"] for t in range(820, 1000, 10)]))
+        values = [[t, str(100 + (t - 820)) if name == REQUESTS else "1"] for t in range(820, 1000, 10)]
+        result.append(dict(metric=metric, values=values))
     return dict(status="success", data=dict(resultType="matrix", result=result))
 
 
@@ -145,6 +146,68 @@ class Observer(unittest.TestCase):
                     (last["metric"], dict(namespace="prod")),
                     (last, dict(values=values[:8] + [[900, "NaN"]] + values[9:])),
                 ])
+
+    def test_each_revision_needs_payment_traffic_inside_the_window(self):
+        for idle in ((0,), (1,), (0, 1)):
+            with self.subTest(idle=idle):
+                data = capture()
+                for index in idle:
+                    for pair in data["requests"]["data"]["result"][index]["values"]:
+                        pair[1] = "9000"
+                self.assertEqual(observe(data, 1001), "HOLD")
+                data["observed"]["report"]["baseline"]["financial_errors"] = 1
+                self.assertEqual(observe(data, 1001), "STOP")
+
+    def test_other_routes_and_methods_cannot_supply_payment_traffic(self):
+        for change in (dict(method="GET"), dict(uri="/payment/status"),
+                       dict(uri="/payment/checkout/sample-session/approve")):
+            with self.subTest(change=change):
+                data = capture()
+                series = data["requests"]["data"]["result"]
+                payment = deepcopy(series[1])
+                series[1]["metric"].update(change)
+                self.assertEqual(observe(data, 1001), "HOLD")
+                series.append(payment)
+                for pair in payment["values"]:
+                    pair[1] = "0"
+                self.assertEqual(observe(data, 1001), "HOLD")
+                payment["values"][-1][1] = "1"
+                self.assertEqual(observe(data, 1001), "PASS")
+
+    def test_checkout_template_counts_on_either_or_both_revisions(self):
+        series = self.data["requests"]["data"]["result"]
+        for item in series:
+            item["metric"]["uri"] = "/payment/checkout/{sessionId}/approve"
+            self.assertEqual(observe(self.data, 1001), "PASS")
+
+    def test_attempts_include_refusals_even_with_flat_successes(self):
+        series = self.data["requests"]["data"]["result"]
+        refusal = deepcopy(series[1])
+        refusal["metric"].update(status="409", outcome="CLIENT_ERROR")
+        for pair in series[1]["values"]:
+            pair[1] = "300"
+        series.append(refusal)
+        self.assertEqual(observe(self.data, 1001), "PASS")
+
+    def test_an_idle_replica_still_needs_coverage_but_its_cohort_can_be_active(self):
+        pods = self.data["pods"]["listing"]["items"]
+        endpoints = self.data["slices"]["listing"]["items"][0]["endpoints"]
+        pod, endpoint = deepcopy(pods[1]), deepcopy(endpoints[1])
+        for ref in (pod["metadata"], endpoint["targetRef"]):
+            ref.update(name="candidate-two", uid="uid-two")
+        ip = "10.0.0.3"
+        pod["status"]["podIP"] = ip
+        endpoint["addresses"] = [ip]
+        pods.append(pod)
+        endpoints.append(endpoint)
+        self.data["up"]["data"]["result"].extend(matrix("up", [ip])["data"]["result"])
+        idle, = matrix(REQUESTS, [ip])["data"]["result"]
+        for pair in idle["values"]:
+            pair[1] = "0"
+        self.data["requests"]["data"]["result"].append(idle)
+        self.assertEqual(observe(self.data, 1001), "PASS")
+        idle["values"].pop()
+        self.assertEqual(observe(self.data, 1001), "HOLD")
 
     def test_financial_error_overrides_failed_scrape(self):
         self.data["up"]["data"]["result"][0]["values"][4][1] = "0"

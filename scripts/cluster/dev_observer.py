@@ -8,6 +8,7 @@ from dev_membership import membership
 
 INTERVAL = 10
 REQUESTS = "rollout_http_server_requests_seconds_count"
+PAYMENT_ROUTES = {"/payment/request", "/payment/checkout/{sessionId}/approve"}
 HTTP_STATUSES = {str(code) for code in range(100, 600)}
 LIMIT = 4 * 1024 * 1024
 
@@ -20,6 +21,7 @@ def samples(response, name, start, end):
         raise ValueError
     seen = set()
     times = {}
+    active = set()
     for series in matrix["result"]:
         metric = series["metric"]
         instance = metric["instance"]
@@ -56,12 +58,18 @@ def samples(response, name, start, end):
             stamps.add(stamp)
         if times.setdefault(instance, stamps) != stamps:
             raise ValueError
-    return times
+        if (name == REQUESTS and metric["method"] == "POST" and metric["uri"] in PAYMENT_ROUTES
+                and counter > int(series["values"][0][1])):
+            active.add(instance)
+    return times, active
 
 
 def observed_inventory(data, members, start, end):
-    up = samples(data["up"], "up", start, end)
-    if up.keys() != members.keys() or up != samples(data["requests"], REQUESTS, start, end):
+    up, _ = samples(data["up"], "up", start, end)
+    requests, active = samples(data["requests"], REQUESTS, start, end)
+    if up.keys() != members.keys() or up != requests:
+        raise ValueError
+    if {members[address][1]["cohort"] for address in active} != {"baseline", "candidate"}:
         raise ValueError
     inventory = {}
     for address, stamps in up.items():

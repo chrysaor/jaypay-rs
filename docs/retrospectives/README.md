@@ -104,3 +104,4 @@ One file for each bug that was worth learning from, in the format of [the Java v
 | 2026-12-28 | [A test took the last deletion for the end of the run](2026-12-28-a-test-took-the-last-deletion-for-the-end-of-the-run.md) | [#1038](https://github.com/chrysaor/jaypay-rs/issues/1038) |
 | 2026-12-28 | [A test did not deliver a record again](2026-12-28-a-test-did-not-deliver-a-record-again.md) | [#1105](https://github.com/chrysaor/jaypay-rs/issues/1105) |
 | 2026-12-28 | [A test of random orders kept the reason of before](2026-12-28-a-test-of-random-orders-kept-the-reason-of-before.md) | [#1093](https://github.com/chrysaor/jaypay-rs/issues/1093) |
+| 2026-12-28 | [A Dev replay passed without payment traffic](2026-12-28-dev-replay-without-payment-traffic.md) | [#788](https://github.com/chrysaor/jaypay-rs/issues/788) |
