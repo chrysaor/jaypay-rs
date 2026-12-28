@@ -34,7 +34,7 @@ The sentence of 0245 means that a refusal cannot stand in for a cancellation. Fr
 
 Migration 0087 of money-service adds the column without a default, writes `CANCELLED` into every row there is, because the route took nothing else until now, and then sets `NOT NULL` and the check of the two values. The table is written only by this release: the released money-service 0.22.0 has no statement that inserts into it outside its test build, so the table is empty wherever 0.22.0 ran, and the migration holds its lock on an empty or a small table. That is why the constraint is validated in the same file and not left `NOT VALID`.
 
-With 0.22.0 in the same environment: money-service of 0.22.0 only reads `payout_cancellation` with `EXISTS` and runs on the new schema. It does not count a closing, so after going back a closed reservation counts as unresolved again, which leaves less room and never more. payment-service of this release before it reads the two new outcomes takes them as no outcome and sends the same preparation again, as it did for the 409.
+With 0.22.0 in the same environment: money-service of 0.22.0 only reads `payout_cancellation` with `EXISTS` and runs on the new schema. It does not count a closing, so after going back a closed reservation counts as unresolved again, which leaves less room and never more. A payment-service that does not know the two new outcomes, as that of 0.22.0, takes them as no outcome and sends the same preparation again, as it did for the 409. payment-service of this release reads them, [0286](0286-payment-service-reads-that-the-ledger-closed-a-payout-and-takes-it-to-no-sender.md).
 
 ## What we gave up
 
@@ -42,7 +42,7 @@ With 0.22.0 in the same environment: money-service of 0.22.0 only reads `payout_
 - The code of the refusal, such as `NO_SUCH_ACCOUNT`, stays in `bank_evidence` of banking-service and is not copied to the ledger.
 - A money-service built from `main` before this change cannot insert into the new schema and answers 503 to a cancellation until it is replaced. No release contains it.
 - The money of a refused payout stays in the clearing account of the bank transfer until the payout is sent again under a new key, which is designed for 0.24.0.
-- A reservation that closed is still asked about in every run of payment-service until payment-service reads the new outcomes.
+- A reservation that closed is still asked about at the ledger in every run of payment-service, which stores nothing about the closing, see [0286](0286-payment-service-reads-that-the-ledger-closed-a-payout-and-takes-it-to-no-sender.md).
 
 ## When to decide again
 

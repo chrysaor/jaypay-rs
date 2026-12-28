@@ -940,7 +940,9 @@ async fn read_payout_outcome(returned: bool) {
     receipt["obligationRevision"] = json!(payout.control_revision);
     let (one, parsed) = tokio::join!(lookup(), inquire());
     assert_eq!(one, (StatusCode::OK, receipt));
-    let parsed = parsed.unwrap();
+    let Some(payment_service::domain::LedgerOutcome::Moved(parsed)) = parsed else {
+        panic!("{parsed:?}");
+    };
     assert_eq!(parsed.payout.payment_id, original.payment_id);
     assert_eq!(parsed.payout.merchant_id, original.merchant_id);
     assert_eq!(parsed.payout.amount, original.amount);
@@ -950,7 +952,10 @@ async fn read_payout_outcome(returned: bool) {
     assert_eq!(parsed.currency, original.currency);
     assert_eq!(parsed.transaction_number, 71);
     assert_eq!(parsed.return_number, returned.then_some(72));
-    assert_eq!(inquire().await, Some(parsed));
+    assert_eq!(
+        inquire().await,
+        Some(payment_service::domain::LedgerOutcome::Moved(parsed))
+    );
     if returned {
         money
             .execute("UPDATE payout_return SET return_number = 71")

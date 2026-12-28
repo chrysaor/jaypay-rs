@@ -10,9 +10,10 @@ use crate::{
     application::{LedgerPage, PayoutControl, Wallet},
     domain::{
         Activation, Asked, ControlBlock, ControlReceipt, ControlSeen, Debit, DebitVoiding,
-        ENTRY_NOT_POSTABLE, LedgerAnswer, MembershipId, MerchantLedger, MoneyControl, PaidTwice,
-        Payment, PayoutFence, PayoutPreparation, Posted, PreparedOutcome, Reason, Reconciliation,
-        Refund, RefundDispatch, RefundLedgerAnswer, RefundRefusal, RefundVoiding, SettlementHold,
+        ENTRY_NOT_POSTABLE, LedgerAnswer, LedgerOutcome, MembershipId, MerchantLedger,
+        MoneyControl, PaidTwice, Payment, PayoutClosing, PayoutFence, PayoutPreparation, Posted,
+        PreparedOutcome, Reason, Reconciliation, Refund, RefundDispatch, RefundLedgerAnswer,
+        RefundRefusal, RefundVoiding, SettlementHold,
     },
 };
 
@@ -147,7 +148,7 @@ struct OutcomeAnswer {
 }
 
 impl OutcomeAnswer {
-    fn for_payment(self, payment_id: i64) -> Option<PreparedOutcome> {
+    fn for_payment(self, payment_id: i64) -> Option<LedgerOutcome> {
         fn positive(value: &str) -> Option<i64> {
             let number = value.parse::<i64>().ok()?;
             (number > 0 && number.to_string() == value).then_some(number)
@@ -166,6 +167,15 @@ impl OutcomeAnswer {
         }
         let transaction_number = positive(&self.transaction_number)?;
         positive(&self.account_id)?;
+        let payout = PayoutPreparation {
+            payment_id,
+            merchant_id: positive(&self.merchant_id)?,
+            amount: self.amount,
+            fence: PayoutFence {
+                incarnation,
+                revision: self.obligation_revision,
+            },
+        };
         let return_number = match (self.outcome.as_str(), self.return_number) {
             ("CONFIRMED", Sent::Not) => None,
             ("RETURNED", Sent::As(value)) => {
@@ -175,23 +185,19 @@ impl OutcomeAnswer {
                 }
                 Some(number)
             }
+            (closed, Sent::Not) => {
+                let closing = PayoutClosing::named(closed)?;
+                return Some(LedgerOutcome::Closed { payout, closing });
+            }
             _ => return None,
         };
-        Some(PreparedOutcome {
-            payout: PayoutPreparation {
-                payment_id,
-                merchant_id: positive(&self.merchant_id)?,
-                amount: self.amount,
-                fence: PayoutFence {
-                    incarnation,
-                    revision: self.obligation_revision,
-                },
-            },
+        Some(LedgerOutcome::Moved(PreparedOutcome {
+            payout,
             attempt_key: self.attempt_key,
             currency: self.currency,
             transaction_number,
             return_number,
-        })
+        }))
     }
 }
 
@@ -524,7 +530,7 @@ impl MoneyService {
 }
 
 impl Wallet for MoneyService {
-    async fn prepared_outcome(&self, payment_id: i64) -> Option<PreparedOutcome> {
+    async fn prepared_outcome(&self, payment_id: i64) -> Option<LedgerOutcome> {
         let request = PayoutConfirmation {
             payment_id: &payment_id.to_string(),
         };
