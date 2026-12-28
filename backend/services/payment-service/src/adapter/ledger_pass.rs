@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fmt,
     sync::{Arc, Mutex},
     time::Duration,
@@ -46,7 +46,9 @@ use walk::{Walked, log_entries};
 use crate::domain::{
     debit_request_id,
     ledger_check::{Finding, Found, Kept, PaymentSeen, Verdict, cut, judge},
-    payout_check::{self, PayoutTold, PayoutVerdict},
+    payout_check::{
+        self, A_RETURN_IS_RECORDED_WITHIN, PayoutKept, PayoutTold, PayoutVerdict, ReturnEntry,
+    },
     refund_check::RefundNamed,
 };
 
@@ -90,12 +92,12 @@ pub struct StepTaken {
 }
 
 const A_BATCH_IS_COMPARED: StepTaken = StepTaken {
-    written_by_the_step_before: 4,
-    reads: 3,
+    written_by_the_step_before: 5,
+    reads: 4,
     questions: 1,
 };
 const A_QUESTION_IS_NOT_ANSWERED: StepTaken = StepTaken {
-    written_by_the_step_before: 4,
+    written_by_the_step_before: 5,
     reads: 3,
     questions: 2,
 };
@@ -410,6 +412,7 @@ struct Looked {
     payouts_judged: Vec<i64>,
     payouts_agreed: Vec<i64>,
     payouts_differing: Vec<i64>,
+    payouts_returned: Vec<i64>,
     refunds: RefundsLooked,
     walked: Walked,
     lap: Option<LapMoved>,
@@ -514,10 +517,10 @@ fn evidence_with_the_payout(payment: Option<&PaymentSeen>) -> String {
 fn compared(
     payment_id: i64,
     before: Option<Look>,
-    told: (&Kept, &PayoutTold),
+    told: (&Kept, &PayoutTold, ReturnEntry),
     after: Option<Look>,
 ) -> Compared {
-    let (kept, payout) = told;
+    let (kept, payout, entry) = told;
     let not_compared = |payment_service: String, ledger: String| Compared {
         payment: Some(Shown {
             payment_id,
@@ -555,7 +558,7 @@ fn compared(
     };
     Compared {
         payment,
-        payout: payout_check::judge(before.as_ref(), payout, after.as_ref()),
+        payout: payout_check::judge(before.as_ref(), payout, entry, after.as_ref()),
     }
 }
 
@@ -771,8 +774,15 @@ const CLEAR_WHAT_A_JUDGED_PAYMENT_NO_LONGER_SHOWS: &str = "UPDATE payment_ledger
 
 const NO_LONGER_LATE: &str = "WITH paid_out AS (DELETE FROM payment_ledger_late_payout WHERE payment_id = ANY($2)), \
      found AS (INSERT INTO payment_ledger_late_payout (payment_id) SELECT unnest($3::bigint[]) \
-         ON CONFLICT DO NOTHING) \
+         ON CONFLICT DO NOTHING), \
+     returned AS (INSERT INTO payment_ledger_late_payout AS late (payment_id, returned_at) \
+         SELECT unnest($4::bigint[]), now() \
+         ON CONFLICT (payment_id) DO UPDATE SET returned_at = EXCLUDED.returned_at \
+             WHERE late.returned_at IS NULL) \
      DELETE FROM payment_ledger_late_debit WHERE payment_id = ANY($1)";
+
+const RETURNED_LONG_AGO: &str = "SELECT payment_id FROM payment_ledger_late_payout \
+     WHERE payment_id = ANY($1) AND returned_at <= now() - make_interval(secs => $2)";
 
 #[derive(Clone)]
 pub struct LedgerPass {
@@ -907,6 +917,7 @@ impl LedgerPass {
                 .bind(looked_at)
                 .bind(&looked.payouts_agreed)
                 .bind(&looked.payouts_differing)
+                .bind(&looked.payouts_returned)
                 .execute(&mut *transaction)
                 .await?;
         }
@@ -1002,6 +1013,17 @@ impl LedgerPass {
             }
             second = read_these(&self.pool, &asked).await?;
         }
+        let returned: BTreeSet<i64> = asked
+            .iter()
+            .copied()
+            .filter(|id| {
+                matches!(
+                    payouts.get(&debit_request_id(*id)),
+                    Some(PayoutTold::Kept(PayoutKept { returned: true, .. }))
+                )
+            })
+            .collect();
+        let long_ago = self.returned_long_ago(&returned).await?;
         let mut looked = Looked::default();
         for (id, before) in first {
             let debit = debit_request_id(id);
@@ -1018,9 +1040,33 @@ impl LedgerPass {
                 continue;
             };
             let payout = payouts.get(&debit).unwrap_or(&PayoutTold::NotTold);
-            looked.compares(id, compared(id, before, (kept, payout), second.remove(&id)));
+            let entry = if long_ago.contains(&id) {
+                ReturnEntry::ShouldHaveBeenRead
+            } else {
+                ReturnEntry::CanStillBeRead
+            };
+            let compared = compared(id, before, (kept, payout, entry), second.remove(&id));
+            if returned.contains(&id) && compared.payout == PayoutVerdict::InProgress {
+                looked.payouts_returned.push(id);
+            }
+            looked.compares(id, compared);
         }
         self.commit_payments(pass, (last, 0), looked, lap).await
+    }
+
+    async fn returned_long_ago(
+        &self,
+        returned: &BTreeSet<i64>,
+    ) -> Result<BTreeSet<i64>, sqlx::Error> {
+        if returned.is_empty() {
+            return Ok(BTreeSet::new());
+        }
+        let long_ago: Vec<i64> = sqlx::query_scalar(RETURNED_LONG_AGO)
+            .bind(returned.iter().copied().collect::<Vec<i64>>())
+            .bind(A_RETURN_IS_RECORDED_WITHIN.as_secs_f64())
+            .fetch_all(&self.pool)
+            .await?;
+        Ok(long_ago.into_iter().collect())
     }
 
     async fn commit_payments(
@@ -1419,9 +1465,9 @@ mod tests {
     fn the_lease_of_a_pass_is_three_times_the_longest_time_between_two_renewals() {
         assert_eq!(
             LONGEST_STEPS.map(|step| step.at_most().as_secs()),
-            [92, 102, 98]
+            [115, 112, 98]
         );
-        assert_eq!(LONGEST_BETWEEN_TWO_RENEWALS, Duration::from_secs(102));
+        assert_eq!(LONGEST_BETWEEN_TWO_RENEWALS, Duration::from_secs(115));
         assert!(PASS_LEASED_FOR >= 3 * LONGEST_BETWEEN_TWO_RENEWALS);
         assert_eq!((PAYMENTS_ASKED_AT_ONCE >> 7).max(1), 1);
         assert_eq!(ASKS_FAILED_AND_THE_LEDGER_IS_SILENT, 8);

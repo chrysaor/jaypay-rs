@@ -48,9 +48,12 @@ async fn one_prepared_settlement_matches_the_books_even_after_a_return() {
                 receipt["outcome"] = json!("RETURNED");
                 receipt["returnNumber"] = json!("712");
             }
-            service
-                .jaypay
-                .with(|ledger| ledger.prepared_outcome = Some((StatusCode::OK, receipt.clone())));
+            service.jaypay.with(|ledger| {
+                ledger.prepared_outcome = Some((StatusCode::OK, receipt.clone()));
+                if returned {
+                    ledger.journals_the_return_of(id);
+                }
+            });
             if !returned {
                 let pool = service.database.pool();
                 sqlx::query("ALTER TABLE payment ADD CONSTRAINT interrupt_settlement CHECK (payment_status <> 'SETTLED')")

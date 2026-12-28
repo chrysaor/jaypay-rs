@@ -339,6 +339,38 @@ fn the_entries_of_payouts_are_read_beside_the_others_with_the_payment_each_names
 }
 
 #[test]
+fn only_an_entry_whose_key_begins_as_a_return_is_one_and_each_tells_when_it_was_recorded() {
+    let mut returned = payout_entry("returned:payout:7", "120", json!("7"));
+    returned["recordedAt"] = json!("2026-12-23T01:02:03.456789Z");
+    let told = with_payouts(json!([
+        returned,
+        payout_entry("confirmed:payout:7", "120", json!("7")),
+        payout_entry(
+            "confirmed:payout:7:again:returned:payout:8",
+            "120",
+            json!("7")
+        ),
+    ]));
+
+    let of_payouts = answered(StatusCode::OK, &told, &ASKED)
+        .unwrap()
+        .of_payouts
+        .unwrap();
+
+    assert_eq!(
+        of_payouts
+            .iter()
+            .map(PayoutEntryRead::is_a_return)
+            .collect::<Vec<bool>>(),
+        [true, false, false]
+    );
+    assert_eq!(
+        of_payouts[0].recorded_at.unix_timestamp_nanos() % 1_000_000_000,
+        456_789_000
+    );
+}
+
+#[test]
 fn a_payment_named_by_no_positive_number_as_it_is_written_is_none() {
     for unread in [
         "0",
@@ -384,6 +416,8 @@ fn entries_of_payouts_that_are_not_in_the_form_of_the_contract_are_not_an_answer
 #[test]
 fn entries_of_payouts_that_do_not_fit_the_page_are_refused() {
     let of = |key: &str, posting_xid: &str| payout_entry(key, posting_xid, json!("7"));
+    let mut undated = of("payout:7", "120");
+    undated["recordedAt"] = json!("yesterday");
     let five: Vec<Value> = (1..=5)
         .map(|payment| of(&format!("payout:{payment}"), "120"))
         .collect();
@@ -391,6 +425,7 @@ fn entries_of_payouts_that_do_not_fit_the_page_are_refused() {
         json!([of("payout:7", "99")]),
         json!([of("payout:7", "900")]),
         json!([of("payout:7", "x")]),
+        json!([undated]),
         json!([of("payout:7", "205"), of("payout:8", "120")]),
         json!([of("payout:7", "120"), of("payout:7", "120")]),
         json!(five),

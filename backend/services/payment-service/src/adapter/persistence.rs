@@ -23,9 +23,9 @@ use crate::{
         PayoutFence, PayoutPreparation, PayoutSituation, PayoutStatus, PayoutsToHandle, Period,
         PreparedOutcome, PreparedPayout, Price, QuoteDiscard, Reason, ReceivedFilter,
         ReceivedPayment, ReconcileEvery, ReconcileSchedule, RecordedChange, RepresentativeName,
-        RequestId, ReturnUrl, Sales, ScheduleChange, SessionId, SettlementHold, StatisticsUnit,
-        StoredMismatch, Term, TermChange, TimeZoneName, UnpaidPayment, UnpaidReason,
-        unpaid_by_reason,
+        RequestId, ReturnUrl, ReturnWalkPlace, ReturnsTold, Sales, ScheduleChange, SessionId,
+        SettlementHold, StatisticsUnit, StoredMismatch, Term, TermChange, TimeZoneName,
+        UnpaidPayment, UnpaidReason, ledger_check::cut, unpaid_by_reason,
     },
     domain::{
         ApprovalDecision, ApprovalReason, DebitVoiding, KeyHolder, KeyScope, ReasonCode,
@@ -2347,7 +2347,8 @@ impl Payouts for PgStore {
                 AND NOT EXISTS (SELECT 1 FROM payout_payment sent \
                                 WHERE sent.payment_id = payment.payment_id) \
              FROM payment JOIN payout_preparation p USING (payment_id) \
-             WHERE p.claimed_at IS NOT NULL AND p.return_number IS NULL ORDER BY random()"
+             WHERE p.claimed_at IS NOT NULL AND p.return_number IS NULL \
+               AND (p.transaction_number IS NULL OR p.return_told_at IS NOT NULL) ORDER BY random()"
         ))
         .fetch_all(self.database.pool())
         .await
@@ -2366,6 +2367,96 @@ impl Payouts for PgStore {
                 },
             )
             .collect())
+    }
+
+    async fn return_walk_place(&self) -> Result<ReturnWalkPlace, StoreFailed> {
+        let (revision, after, until, incarnation) = sqlx::query_as(
+            "SELECT revision, walk_after, walk_until, ledger_incarnation FROM payout_return_walk",
+        )
+        .fetch_one(self.database.pool())
+        .await
+        .map_err(failed)?;
+        Ok(ReturnWalkPlace {
+            revision,
+            after,
+            until,
+            incarnation,
+        })
+    }
+
+    async fn keep_the_returns_told(
+        &self,
+        read_at: &ReturnWalkPlace,
+        told: &ReturnsTold,
+    ) -> Result<bool, StoreFailed> {
+        let (after, until) = told.place_to_go_on_from();
+        let mut tx = self.database.begin().await.map_err(failed)?;
+        let moved = sqlx::query(
+            "UPDATE payout_return_walk SET revision = revision + 1, walk_after = $2, walk_until = $3, \
+                 ledger_incarnation = $4, moved_at = now(), held_by = NULL, held_at = NULL \
+             WHERE revision = $1",
+        )
+        .bind(read_at.revision)
+        .bind(after)
+        .bind(until)
+        .bind(&told.incarnation)
+        .execute(&mut *tx)
+        .await
+        .map_err(failed)?;
+        if moved.rows_affected() == 0 {
+            return Ok(false);
+        }
+        sqlx::query(
+            "UPDATE payout_preparation SET return_told_at = now() \
+             WHERE payment_id = ANY($1) AND claimed_at IS NOT NULL AND return_told_at IS NULL",
+        )
+        .bind(&told.of_payments)
+        .execute(&mut *tx)
+        .await
+        .map_err(failed)?;
+        tx.commit().await.map_err(failed)?;
+        Ok(true)
+    }
+
+    async fn give_up_the_return_walk_place(
+        &self,
+        read_at: &ReturnWalkPlace,
+        why: &str,
+    ) -> Result<(), StoreFailed> {
+        sqlx::query(
+            "UPDATE payout_return_walk SET revision = revision + 1, walk_after = NULL, walk_until = NULL, \
+                 ledger_incarnation = NULL, held_by = $2, held_at = now() \
+             WHERE revision = $1",
+        )
+        .bind(read_at.revision)
+        .bind(cut(why.to_owned()))
+        .execute(self.database.pool())
+        .await
+        .map_err(failed)?;
+        Ok(())
+    }
+
+    async fn hold_the_return_walk(
+        &self,
+        read_at: &ReturnWalkPlace,
+        why: &str,
+    ) -> Result<(), StoreFailed> {
+        sqlx::query(
+            "UPDATE payout_return_walk SET held_by = $2, held_at = now() WHERE revision = $1",
+        )
+        .bind(read_at.revision)
+        .bind(cut(why.to_owned()))
+        .execute(self.database.pool())
+        .await
+        .map_err(failed)?;
+        Ok(())
+    }
+
+    async fn return_walk_is_held(&self) -> Result<bool, StoreFailed> {
+        sqlx::query_scalar("SELECT held_by IS NOT NULL FROM payout_return_walk")
+            .fetch_one(self.database.pool())
+            .await
+            .map_err(failed)
     }
 
     async fn record_prepared_outcome(

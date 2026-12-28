@@ -1,6 +1,7 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use sqlx::{FromRow, Postgres, Transaction};
+use time::OffsetDateTime;
 use tracing::{error, warn};
 
 use super::{
@@ -55,8 +56,10 @@ const DEBITED_LATE: &str = "INSERT INTO payment_ledger_late_debit (payment_id) \
 const REFUNDED_LATE: &str = "INSERT INTO payment_ledger_late_refund (payment_id, refund_id) \
      SELECT * FROM unnest($1::bigint[], $2::bigint[]) ON CONFLICT DO NOTHING";
 
-const PAID_OUT_LATE: &str = "INSERT INTO payment_ledger_late_payout (payment_id) \
-     SELECT unnest($1::bigint[]) ON CONFLICT DO NOTHING";
+const PAID_OUT_LATE: &str = "INSERT INTO payment_ledger_late_payout AS late (payment_id, returned_at) \
+     SELECT * FROM unnest($1::bigint[], $2::timestamptz[]) \
+     ON CONFLICT (payment_id) DO UPDATE SET returned_at = EXCLUDED.returned_at \
+         WHERE EXCLUDED.returned_at IS NOT NULL";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Flow {
@@ -102,7 +105,7 @@ pub(super) struct Walked {
     of_nobody: Vec<(Flow, EntryRead)>,
     debited_late: Vec<i64>,
     refunded_late: Vec<RefundNamed>,
-    paid_out_late: Vec<i64>,
+    paid_out_late: BTreeMap<i64, Option<OffsetDateTime>>,
     gone: Option<i64>,
 }
 
@@ -167,8 +170,11 @@ impl Walked {
                 .await?;
         }
         if !self.paid_out_late.is_empty() {
+            let (payment_ids, returned_at): (Vec<i64>, Vec<Option<OffsetDateTime>>) =
+                self.paid_out_late.iter().unzip();
             sqlx::query(PAID_OUT_LATE)
-                .bind(&self.paid_out_late)
+                .bind(payment_ids)
+                .bind(returned_at)
                 .execute(&mut **transaction)
                 .await?;
         }
@@ -334,10 +340,15 @@ impl LedgerPass {
                 None => of_nobody.push((Flow::Refunds, entry.clone())),
             }
         }
-        let mut paid_out = BTreeSet::new();
+        let mut paid_out: BTreeMap<i64, Option<OffsetDateTime>> = BTreeMap::new();
         for told in page.of_payouts.iter().flatten() {
             match told.payment_id {
-                Some(payment_id) => _ = paid_out.insert(payment_id),
+                Some(payment_id) => {
+                    let returned_at = paid_out.entry(payment_id).or_default();
+                    if told.is_a_return() {
+                        *returned_at = Some(told.recorded_at);
+                    }
+                }
                 None if of_nobody
                     .iter()
                     .any(|(_, entry)| entry.key == told.entry.key) => {}
@@ -386,7 +397,7 @@ impl LedgerPass {
                     !(made.contains(refund) && pass.compares_the_refund_later(refund.refund_id))
                 })
                 .collect(),
-            paid_out_late: paid_out.into_iter().collect(),
+            paid_out_late: paid_out,
             ..Walked::default()
         })
     }
@@ -473,7 +484,9 @@ impl LedgerPass {
             Ok(told) => match (told.entry, told.next) {
                 (Some(entry), _) => walked.of_nobody.push((Flow::of(&kept), entry)),
                 (None, _) if told.of_the_payout_of.is_some() => {
-                    walked.paid_out_late.extend(told.of_the_payout_of);
+                    walked
+                        .paid_out_late
+                        .extend(told.of_the_payout_of.map(|payment_id| (payment_id, None)));
                     walked.gone = Some(kept.finding_id);
                 }
                 (None, None) if Flow::of(&kept) == Flow::Payouts && !told.tells_the_payouts => {

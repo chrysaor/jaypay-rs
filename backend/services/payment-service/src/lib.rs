@@ -48,6 +48,8 @@ pub mod failpoints {
     pub const SETTLEMENT_AFTER_CONFIRM: &str = "settlement-after-confirm";
     pub const SETTLEMENT_BEFORE_SETTLE: &str = "settlement-before-settle";
     pub const SETTLEMENT_AFTER_SETTLE: &str = "settlement-after-settle";
+    pub const SETTLEMENT_BEFORE_RETURNS_TOLD: &str = "settlement-before-returns-told";
+    pub const SETTLEMENT_AFTER_RETURNS_TOLD: &str = "settlement-after-returns-told";
     pub const SETTLEMENT_BEFORE_INQUIRY: &str = "settlement-before-inquiry";
     pub const SETTLEMENT_AFTER_INQUIRY: &str = "settlement-after-inquiry";
     pub const SETTLEMENT_BEFORE_VOID: &str = "settlement-before-void";
@@ -161,6 +163,8 @@ pub mod failpoints {
         ACTION_AFTER_NOTE,
     ];
     pub const OF_A_SETTLEMENT: &[&str] = &[
+        SETTLEMENT_BEFORE_RETURNS_TOLD,
+        SETTLEMENT_AFTER_RETURNS_TOLD,
         SETTLEMENT_BEFORE_RECONCILIATION,
         SETTLEMENT_AFTER_RECONCILIATION,
         SETTLEMENT_BEFORE_ACCOUNT,
@@ -1040,6 +1044,9 @@ pub async fn settle_once(payments: &Payments, gauges: &SettlementGauges) {
         error!("Settlement stopped this run, because the payment store failed");
     }
     gauges.runs.count(run);
+    if payments.returns_are_unread().await.unwrap_or(false) {
+        gauges.runs.count(SettlementRun::ReturnsUnread);
+    }
     let _ = payments.unpaid().await;
     if let Ok(negative) = payments.negative_balances().await {
         let overdue = negative.iter().filter(|balance| balance.overdue).count();

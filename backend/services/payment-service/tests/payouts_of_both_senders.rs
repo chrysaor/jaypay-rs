@@ -190,9 +190,10 @@ async fn staff_see_a_prepared_payout_beside_one_of_the_old_sender_through_its_ou
     let mut returned = confirmed;
     returned["outcome"] = json!("RETURNED");
     returned["returnNumber"] = json!("102");
-    service
-        .jaypay
-        .with(|ledger| ledger.prepared_outcome = Some((StatusCode::OK, returned)));
+    service.jaypay.with(|ledger| {
+        ledger.prepared_outcome = Some((StatusCode::OK, returned));
+        ledger.journals_the_return_of(new);
+    });
     let mut returns_only = test_policy();
     returns_only.payouts.unanswered_inquiries = std::time::Duration::ZERO;
     service
@@ -272,9 +273,10 @@ async fn a_merchant_reads_its_prepared_payouts_beside_those_of_the_old_sender() 
     let mut returned = confirmed;
     returned["outcome"] = json!("RETURNED");
     returned["returnNumber"] = json!("102");
-    service
-        .jaypay
-        .with(|ledger| ledger.prepared_outcome = Some((StatusCode::OK, returned)));
+    service.jaypay.with(|ledger| {
+        ledger.prepared_outcome = Some((StatusCode::OK, returned));
+        ledger.journals_the_return_of(paid);
+    });
     let mut returns_only = test_policy();
     returns_only.payouts.unanswered_inquiries = std::time::Duration::ZERO;
     service

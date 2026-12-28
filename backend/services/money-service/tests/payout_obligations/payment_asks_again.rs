@@ -1,4 +1,4 @@
-use super::settlement_chain::{other, proof};
+use super::settlement_chain::{linked_return, other, proof};
 use super::{Money, bank_binding, generated, lift_the_stop, recorded_usage, support};
 use axum::{
     Json, Router,
@@ -34,12 +34,14 @@ use uuid::Uuid;
 const MERCHANT: &str = "42";
 const SENT: i64 = 9700;
 const RECORD: &str = "/ledger/payouts";
+const OUTCOME: &str = "/ledger/payouts/outcome";
 const GRANT: &str = "/ledger/payouts/dispatch-grants";
 
 #[derive(Default)]
 struct Faults {
     preparations_lost: AtomicUsize,
     asked_of_banking: AtomicUsize,
+    outcomes_asked: AtomicUsize,
     revision_rises_after_the_record: AtomicBool,
     stop_at: Mutex<Option<&'static str>>,
     stopped: Mutex<Option<Value>>,
@@ -312,6 +314,9 @@ impl Chain {
             let (faults, service, owner) = (faults.clone(), service.clone(), owner.clone());
             async move {
                 let record = request.uri().path() == RECORD;
+                if request.uri().path() == OUTCOME {
+                    faults.outcomes_asked.fetch_add(1, Ordering::SeqCst);
+                }
                 let reply: Response = next.run(request).await;
                 if !record || reply.status() != StatusCode::OK {
                     return reply;
@@ -773,4 +778,132 @@ async fn the_next_payout_of_the_merchant_leaves_after_a_refused_one_closed_under
     );
     assert_eq!(chain.sent_by_the_old_sender().await, 0);
     assert_eq!(chain.closings().await, ["REFUSED"]);
+}
+
+impl Chain {
+    async fn settled_payouts(&self, many: i64) -> Vec<i64> {
+        let mut ids = Vec::new();
+        for _ in 0..many {
+            ids.push(self.paid().await);
+        }
+        self.run().await;
+        self.settled_once(many).await;
+        self.outcomes_asked_since();
+        ids
+    }
+
+    fn outcomes_asked_since(&self) -> usize {
+        self.faults.outcomes_asked.swap(0, Ordering::SeqCst)
+    }
+
+    async fn the_bank_returns(&self, id: i64) -> i64 {
+        let number = linked_return(&self.bank, &format!("settlement-{id}"), SENT).await;
+        self.deliver().await;
+        let booked: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM ledger_entry WHERE entry_key = $1")
+                .bind(format!("returned:payout:{id}"))
+                .fetch_one(self.m.database.pool())
+                .await
+                .unwrap();
+        assert_eq!(booked, 1);
+        number
+    }
+
+    async fn returns(&self) -> Vec<(i64, i64)> {
+        sqlx::query_as(
+            "SELECT payment_id, return_number FROM payout_preparation
+             WHERE return_number IS NOT NULL ORDER BY payment_id",
+        )
+        .fetch_all(self.pay.pool())
+        .await
+        .unwrap()
+    }
+
+    async fn returns_told(&self) -> Vec<i64> {
+        sqlx::query_scalar(
+            "SELECT payment_id FROM payout_preparation
+             WHERE return_told_at IS NOT NULL ORDER BY payment_id",
+        )
+        .fetch_all(self.pay.pool())
+        .await
+        .unwrap()
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_the_payout_the_bank_returned_is_asked_about_after_many_settled() {
+    let chain = Chain::with_limits([5, 5 * SENT, 5, 5 * SENT]).await;
+    let ids = chain.settled_payouts(5).await;
+    for _ in 0..3 {
+        chain.run().await;
+    }
+    assert_eq!(chain.outcomes_asked_since(), 0);
+
+    let number = chain.the_bank_returns(ids[2]).await;
+    chain.run().await;
+    assert_eq!(chain.outcomes_asked_since(), 1);
+    assert_eq!(chain.returns().await, [(ids[2], number)]);
+    for _ in 0..3 {
+        chain.run().await;
+    }
+    assert_eq!(chain.outcomes_asked_since(), 0);
+    assert_eq!(chain.returns().await, [(ids[2], number)]);
+    assert_eq!(chain.states().await, ["SETTLED"; 5]);
+    assert_eq!(chain.booked().await, (6, 5));
+    assert_eq!(chain.sent_by_the_old_sender().await, 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_return_behind_a_transaction_that_is_still_open_waits_for_it_and_is_not_passed_over() {
+    let chain = Chain::with_limits([2, 2 * SENT, 2, 2 * SENT]).await;
+    let ids = chain.settled_payouts(2).await;
+    let mut open = chain.m.owner.begin().await.unwrap();
+    let held: String = sqlx::query_scalar("SELECT pg_current_xact_id()::text")
+        .fetch_one(&mut *open)
+        .await
+        .unwrap();
+    let number = chain.the_bank_returns(ids[0]).await;
+    for _ in 0..3 {
+        chain.run().await;
+        assert!(chain.returns_told().await.is_empty());
+        let place: String = sqlx::query_scalar("SELECT walk_after FROM payout_return_walk")
+            .fetch_one(chain.pay.pool())
+            .await
+            .unwrap();
+        assert!(
+            place.parse::<u64>().unwrap() <= held.parse().unwrap(),
+            "{place} {held}"
+        );
+    }
+    assert_eq!(chain.outcomes_asked_since(), 0);
+
+    open.commit().await.unwrap();
+    chain.run().await;
+    assert_eq!(chain.returns_told().await, [ids[0]]);
+    assert_eq!(chain.returns().await, [(ids[0], number)]);
+    assert_eq!(chain.outcomes_asked_since(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_return_the_ledger_holds_is_the_only_settled_payout_asked_about_and_is_not_recorded() {
+    let chain = Chain::with_limits([3, 3 * SENT, 3, 3 * SENT]).await;
+    let ids = chain.settled_payouts(3).await;
+    chain.the_bank_returns(ids[1]).await;
+    sqlx::query(
+        "INSERT INTO payout_evidence_hold (payment_id, attempt_key, account_id, prior_grant)
+         SELECT payment_id, attempt_key, account_id, true FROM payout_reservation
+         WHERE payment_id = $1",
+    )
+    .bind(ids[1])
+    .execute(chain.m.owner.pool())
+    .await
+    .unwrap();
+    for _ in 0..3 {
+        chain.run().await;
+        assert_eq!(chain.outcomes_asked_since(), 1);
+        assert_eq!(chain.returns_told().await, [ids[1]]);
+        assert!(chain.returns().await.is_empty());
+    }
+    assert_eq!(chain.states().await, ["SETTLED"; 3]);
+    assert_eq!(chain.sent_by_the_old_sender().await, 0);
 }

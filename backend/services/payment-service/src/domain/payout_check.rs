@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use super::{
     PaymentStatus,
     ledger_check::{Evidence, Finding, Found, PaymentSeen, cut},
@@ -51,6 +53,14 @@ pub enum PayoutTold {
     Nothing,
     Kept(PayoutKept),
     Disagrees(Evidence),
+}
+
+pub const A_RETURN_IS_RECORDED_WITHIN: Duration = Duration::from_secs(60 * 60);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReturnEntry {
+    CanStillBeRead,
+    ShouldHaveBeenRead,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -111,7 +121,12 @@ impl Recorded {
         kept.merchant == merchant && kept.amount == self.owed && kept.offset == self.offset
     }
 
-    fn against(&self, settled: bool, kept: &PayoutKept) -> Result<PayoutVerdict, Differing> {
+    fn against(
+        &self,
+        settled: bool,
+        kept: &PayoutKept,
+        entry: ReturnEntry,
+    ) -> Result<PayoutVerdict, Differing> {
         let differs = |finding: Finding, bank: Bank| Differing {
             finding,
             bank,
@@ -139,9 +154,12 @@ impl Recorded {
             Transfer::Prepared(Prepared::Moved { .. }) if !kept.confirmed => {
                 Err(differs(Finding::PayoutWithoutAnEntry, Bank::Paid))
             }
-            Transfer::Prepared(Prepared::Moved { .. }) if kept.returned => {
-                Ok(PayoutVerdict::InProgress)
-            }
+            Transfer::Prepared(Prepared::Moved { .. }) if kept.returned => match entry {
+                ReturnEntry::CanStillBeRead => Ok(PayoutVerdict::InProgress),
+                ReturnEntry::ShouldHaveBeenRead => {
+                    Err(differs(Finding::EntryOfAPayoutNotMade, Bank::Paid))
+                }
+            },
             Transfer::Prepared(Prepared::Moved { .. }) => Ok(PayoutVerdict::Agrees),
             _ if settled && !kept.confirmed => {
                 Err(differs(Finding::PayoutWithoutAnEntry, Bank::Paid))
@@ -271,7 +289,7 @@ impl<'a> Held<'a> {
         }
     }
 
-    fn against(&self, told: &PayoutTold) -> Result<PayoutVerdict, Differing> {
+    fn against(&self, told: &PayoutTold, entry: ReturnEntry) -> Result<PayoutVerdict, Differing> {
         let amounts = |finding: Finding| Differing {
             finding,
             bank: Bank::NotCompared,
@@ -315,7 +333,7 @@ impl<'a> Held<'a> {
                 if kept.paid_again > 0 && !kept.confirmed {
                     return Err(entries(Finding::PayoutDiffers));
                 }
-                payout.against(*settled, kept)
+                payout.against(*settled, kept, entry)
             }
         }
     }
@@ -324,13 +342,14 @@ impl<'a> Held<'a> {
 pub fn judge(
     before: Option<&PaymentSeen>,
     told: &PayoutTold,
+    entry: ReturnEntry,
     after: Option<&PaymentSeen>,
 ) -> PayoutVerdict {
     if before != after {
         return PayoutVerdict::NotJudged;
     }
     let held = Held::by(before);
-    held.against(told).unwrap_or_else(|differing| {
+    held.against(told, entry).unwrap_or_else(|differing| {
         PayoutVerdict::Differs(Found {
             finding: differing.finding,
             payment_service: held.evidence(differing.bank),

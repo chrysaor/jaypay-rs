@@ -107,6 +107,59 @@ pub fn named(kinds: &[(i64, &str)]) -> Vec<(i64, String)> {
 }
 
 impl Stack {
+    pub async fn settled_by_the_new_sender(&self) -> i64 {
+        let id = self.beside.paid_to(&self.beside.a_merchant().await).await;
+        self.beside.service.settle().await;
+        assert_eq!(self.beside.service.status_of(id).await, "SETTLED");
+        let mut together = self.pool().begin().await.unwrap();
+        sqlx::query(
+            "WITH sent AS (DELETE FROM payout_payment WHERE payment_id = $1 RETURNING payout_id) \
+         DELETE FROM payout WHERE payout_id IN (SELECT payout_id FROM sent)",
+        )
+        .bind(id)
+        .execute(&mut *together)
+        .await
+        .unwrap();
+        sqlx::query(
+        "INSERT INTO payout_preparation (payment_id, claimed_at, account_id, control_incarnation, \
+             obligation_revision, transaction_number) \
+         VALUES ($1, now(), 1, gen_random_uuid(), 1, 101)",
+    )
+    .bind(id)
+    .execute(&mut *together)
+    .await
+    .unwrap();
+        together.commit().await.unwrap();
+        id
+    }
+
+    pub async fn the_ledger_booked_the_return(&self, id: i64, minutes_ago: i32) {
+        let returned = format!("returned:payout:{id}");
+        let mut together = self.beside.money.pool().begin().await.unwrap();
+        sqlx::query(
+            "INSERT INTO ledger_entry (entry_key, recorded_at) \
+         VALUES ($1, now() - make_interval(mins => $2))",
+        )
+        .bind(&returned)
+        .bind(minutes_ago)
+        .execute(&mut *together)
+        .await
+        .unwrap();
+        let copied = sqlx::query(
+            "INSERT INTO ledger_line (entry_key, account_type, account_owner, amount) \
+         SELECT $1, account_type, account_owner, -amount FROM ledger_line WHERE entry_key = $2 \
+         ORDER BY line_id",
+        )
+        .bind(&returned)
+        .bind(format!("confirmed:payout:{id}"))
+        .execute(&mut *together)
+        .await
+        .unwrap();
+        assert_eq!(copied.rows_affected(), 2);
+        together.commit().await.unwrap();
+        self.every_entry_is_behind_the_bound().await;
+    }
+
     pub async fn start() -> Self {
         let beside = Beside::start().await;
         let terms = Terms {
