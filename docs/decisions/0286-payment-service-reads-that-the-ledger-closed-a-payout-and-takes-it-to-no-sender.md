@@ -6,7 +6,7 @@
 
 ## Status
 
-accepted
+accepted, the end of a closed payout in 0.23.0 superseded by [0291](0291-a-merchant-is-paid-once-a-banking-day-by-one-transfer-for-many-payments.md)
 
 ## Context
 

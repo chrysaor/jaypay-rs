@@ -6,7 +6,7 @@
 
 ## Status
 
-accepted, the account as a term of the request superseded by [0278](0278-banking-service-chooses-the-account-of-a-payout.md): the request names no account, and banking-service binds the attempt to the current account of the merchant
+accepted, the account as a term of the request superseded by [0278](0278-banking-service-chooses-the-account-of-a-payout.md): the request names no account, and banking-service binds the attempt to the current account of the merchant. One key for one payment and D3 superseded by [0291](0291-a-merchant-is-paid-once-a-banking-day-by-one-transfer-for-many-payments.md): the key belongs to a batch, and the next batch pays what the bank refused
 
 ## Context
 
