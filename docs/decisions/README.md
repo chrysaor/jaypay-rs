@@ -9,6 +9,7 @@ Unreleased decisions stay here until their release ships. The release column nam
 | # | Decision | Release | Status | Evidence |
 | --- | --- | --- | --- | --- |
 | [0288](0288-the-lists-of-the-payouts-show-a-prepared-payout-beside-one-of-the-old-sender.md) | The lists of the payouts show a prepared payout beside one of the old sender | 0.23.0 (unreleased) | accepted | [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073) |
+| [0287](0287-staff-check-the-members-of-before-against-the-bank-page-by-page.md) | Staff check the members of before against the bank, page by page | 0.23.0 (unreleased) | accepted | [#1095](https://github.com/chrysaor/jaypay-rs/issues/1095) |
 | [0286](0286-payment-service-reads-that-the-ledger-closed-a-payout-and-takes-it-to-no-sender.md) | payment-service reads that the ledger closed a payout and takes it to no sender | 0.23.0 (unreleased) | accepted | [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073) |
 | [0285](0285-banking-service-delivers-a-proven-refusal-and-records-an-answer-of-the-bank-only-when-it-changes.md) | banking-service delivers a proven refusal and records an answer of the bank only when it changes | 0.23.0 (unreleased) | accepted | [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073) |
 | [0284](0284-the-ledger-closes-a-reservation-on-a-proven-refusal-and-records-how-it-closed.md) | The ledger closes a reservation on a proven refusal and records how it closed | 0.23.0 (unreleased) | accepted | [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073) |
