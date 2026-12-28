@@ -33,7 +33,7 @@ A page moves the place only when it adds up and tells `payoutEntries`. Otherwise
 
 The hourly check now takes a return for a step under way for one hour only. After that a payment whose movement alone payment-service keeps is an `ENTRY_OF_A_PAYOUT_NOT_MADE`, with the alert that kind already has. `POST /ledger/payment-records` does not tell when a return was booked, so the walk of the check keeps `recordedAt` of the entry in `payment_ledger_late_payout.returned_at`. When a step sees a return no walk told, as in the lap over the old payments, it lists the payment and the hour counts from then.
 
-Migration 0067 adds two columns that can be null, the table and an index. payment-service of 0.22.0 runs on it: it claims a preparation with the same statement, asks banking-service about every claimed one and records neither an outcome nor a return, so beside this release and after a return to it nothing is recorded twice, and the first run of this release reads the journal from the start.
+Migration 0067 adds two columns that can be null and the table, and 0068 the index. The index has a transaction of its own, so the lock that also stops reads of `payout_preparation` ends before the table is read. On 5,000,000 rows the column took 1 millisecond and the index half a second, in which writes of preparations wait. payment-service of 0.22.0 runs on this schema: it claims a preparation with the same statement, asks banking-service about every claimed one and records neither an outcome nor a return, so beside this release and after a return to it nothing is recorded twice, and the first run of this release reads the journal from the start.
 
 ## What we gave up
 
