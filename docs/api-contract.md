@@ -774,7 +774,7 @@ Sends one [batch of payouts](decisions/0291-a-merchant-is-paid-once-a-banking-da
 | --- | --- |
 | `batchId` | The UUID v7 the ledger gave the batch, in lowercase with hyphens |
 | `merchantId` | The id of the merchant as a string |
-| `amount` | 1 through 100000000000. The limit of a transfer and of a top-up stays 10000000 |
+| `amount` | 1 through 100000000000, which the [largest batch of a merchant](runbooks/payout-budget-limits.md#the-limits-of-a-batch) cannot exceed either. The limit of a transfer and of a top-up stays 10000000 |
 | `currency` | `KRW` |
 | `controlIncarnation` | The incarnation of the payout control, a UUID |
 | `controlRevision` | The revision of the payout control the caller just read, above 0 |

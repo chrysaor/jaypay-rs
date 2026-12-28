@@ -1,3 +1,5 @@
+#[path = "payout_batches/banking_sends.rs"]
+mod banking_sends;
 #[path = "payout_obligations/grant_identity.rs"]
 #[allow(dead_code)]
 mod grant_identity;

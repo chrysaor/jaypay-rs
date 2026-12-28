@@ -19,7 +19,7 @@ use tokio::{
 
 use super::support::{
     self, Banking,
-    payout_sender::{Sender, batch, key_of, queued, register, registered},
+    payout_sender::{Sender, batch, evidence, key_of, queued, register, registered},
 };
 
 const EVIDENCE: &str = "/ledger/payout-batches/evidence";
@@ -400,6 +400,15 @@ async fn an_outcome_that_the_records_of_banking_do_not_bear_out_is_held_and_not_
         ("MOVEMENT", line("transaction_number + 9", "-amount"), false),
         ("MOVEMENT", line("transaction_number", "-amount + 1"), false),
         ("MOVEMENT", STATEMENT.to_owned(), false),
+        (
+            "MOVEMENT",
+            format!(
+                "{}; INSERT INTO bank_statement_line (day, revision, transaction_number, request_id, amount, booked_at)
+                 SELECT day, revision, transaction_number + 9, request_id, amount, booked_at FROM bank_statement_line",
+                line("transaction_number", "-amount")
+            ),
+            false,
+        ),
         ("MOVEMENT", transfer.to_owned(), false),
         ("REFUSAL", line("transaction_number", "-amount"), false),
         ("CANCELLATION", line("transaction_number", "-amount"), false),
@@ -592,17 +601,123 @@ async fn a_return_is_told_after_its_movement_was_taken_and_with_both_numbers() {
 }
 
 #[tokio::test]
-async fn a_return_of_a_part_is_held_and_never_told_as_a_return() {
+async fn a_return_of_a_part_twice_or_taken_back_is_held_and_never_told_as_a_return() {
+    for case in ["part", "twice", "taken back"] {
+        let sent = sent("MOVEMENT").await;
+        let ledger = EvidenceLedger::answering(StatusCode::OK).await;
+        let telling = worker(sent.database(), &ledger.url);
+        assert!(telling.deliver_once().await.unwrap());
+        ledger.heard();
+        let amount = 30_000_000 - i64::from(case == "part");
+        let (request, _) = returned(&sent, amount).await;
+        match case {
+            "twice" => {
+                returned(&sent, amount).await;
+            }
+            "taken back" => bank(&sent.banking).correct_booking(&request, None).await,
+            _ => {}
+        }
+
+        assert!(telling.deliver_once().await.unwrap(), "{case}");
+
+        assert_eq!(ledger.heard(), [sent.held()], "{case}");
+        sent.is(&[("MOVEMENT", true), ("HOLD", true)]).await;
+        assert!(!telling.deliver_once().await.unwrap());
+    }
+}
+
+#[tokio::test]
+async fn a_closed_batch_that_is_looked_at_again_does_not_delay_the_next_outcome() {
+    for kind in ["REFUSAL", "CANCELLATION"] {
+        let sent = sent(kind).await;
+        let ledger = EvidenceLedger::answering(StatusCode::OK).await;
+        let telling = worker(sent.database(), &ledger.url);
+        assert!(telling.deliver_once().await.unwrap());
+        ledger.heard();
+        sent.all_due().await;
+        register(&sent.banking, "100-7").await;
+        let another = batch(5000);
+        assert_eq!(sent.sender.prepare(&another).await, StatusCode::ACCEPTED);
+
+        assert!(telling.deliver_once().await.unwrap());
+
+        let heard = ledger.heard();
+        assert_eq!(heard.len(), 1);
+        assert_eq!(heard[0]["attemptKey"], key_of(&another));
+    }
+}
+
+#[tokio::test]
+async fn an_inquiry_that_hears_the_same_answer_looks_at_the_booking_again() {
     let sent = sent("MOVEMENT").await;
-    let ledger = EvidenceLedger::answering(StatusCode::OK).await;
-    let telling = worker(sent.database(), &ledger.url);
-    assert!(telling.deliver_once().await.unwrap());
-    ledger.heard();
-    returned(&sent, 29_999_999).await;
+    assert_eq!(sent.sender.inquire(&sent.batch).await, StatusCode::ACCEPTED);
+    sent.is(&[("MOVEMENT", false)]).await;
+    sent.sql("UPDATE pretend_bank_received_transfer SET refusal_message = 'late'")
+        .await;
 
-    assert!(telling.deliver_once().await.unwrap());
+    assert_eq!(sent.sender.inquire(&sent.batch).await, StatusCode::ACCEPTED);
 
-    assert_eq!(ledger.heard(), [sent.held()]);
-    sent.is(&[("MOVEMENT", true), ("HOLD", true)]).await;
-    assert!(!telling.deliver_once().await.unwrap());
+    sent.is(&[("MOVEMENT", false), ("HOLD", false)]).await;
+    let answers: Vec<String> = sqlx::query_scalar("SELECT answer FROM payout_batch_bank_evidence")
+        .fetch_all(sent.database().pool())
+        .await
+        .unwrap();
+    assert_eq!(answers, ["LANDED"]);
+}
+
+#[tokio::test]
+async fn a_refusal_for_another_reason_than_the_one_before_is_kept_and_a_repeat_is_not() {
+    let sent = sent("REFUSAL").await;
+    for code in ["OTHER", "LIMIT_EXCEEDED", "LIMIT_EXCEEDED"] {
+        sqlx::query("UPDATE pretend_bank_received_transfer SET refusal_code = $1")
+            .bind(code)
+            .execute(sent.database().pool())
+            .await
+            .unwrap();
+        assert_eq!(sent.sender.inquire(&sent.batch).await, StatusCode::ACCEPTED);
+    }
+    let codes: Vec<String> = sqlx::query_scalar(
+        "SELECT refusal_code FROM payout_batch_bank_evidence ORDER BY evidence_id",
+    )
+    .fetch_all(sent.database().pool())
+    .await
+    .unwrap();
+    assert_eq!(codes.last().map(String::as_str), Some("LIMIT_EXCEEDED"));
+    assert!(codes.windows(2).all(|pair| pair[0] != pair[1]), "{codes:?}");
+    sent.is(&[("REFUSAL", false)]).await;
+}
+
+#[tokio::test]
+async fn an_answer_whose_delivery_is_not_kept_is_not_kept_and_two_inquiries_queue_it_once() {
+    let banking = registered().await;
+    register(&banking, "100-1-processing").await;
+    let sender = Sender::start(&banking).await;
+    let body = batch(5000);
+    assert_eq!(sender.prepare(&body).await, StatusCode::ACCEPTED);
+    assert_eq!(
+        bank(&banking).cancel(&key_of(&body)).await,
+        Some(BankLookup::Cancelled)
+    );
+    let run = |statement: &'static str| {
+        let database = banking.database.clone();
+        async move {
+            sqlx::query(statement)
+                .execute(database.pool())
+                .await
+                .unwrap();
+        }
+    };
+    run("ALTER TABLE payout_batch_delivery ADD CONSTRAINT fails CHECK (false)").await;
+    assert_eq!(sender.inquire(&body).await, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(evidence(&banking, &body).await, ["NO_ANSWER"]);
+    run("ALTER TABLE payout_batch_delivery DROP CONSTRAINT fails").await;
+
+    let answers = tokio::join!(sender.inquire(&body), sender.inquire(&body));
+
+    assert_eq!(answers, (StatusCode::ACCEPTED, StatusCode::ACCEPTED));
+    assert_eq!(evidence(&banking, &body).await, ["NO_ANSWER", "CANCELLED"]);
+    assert_eq!(
+        queued(&banking).await,
+        [(key_of(&body), "CANCELLATION".to_owned(), None)]
+    );
 }

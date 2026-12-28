@@ -1,10 +1,14 @@
 use std::{sync::Arc, time::Duration};
 
-use banking_service::{AMOUNT_MAX, PAYOUT_BATCH_AMOUNT_MAX, adapter::bank::PretendBank};
+use banking_service::{
+    AMOUNT_MAX, PAYOUT_BATCH_AMOUNT_MAX,
+    adapter::{bank::PretendBank, dispatch_grant::Client, payout_preparation::routes},
+};
 use banking_service::{
     COMPANY_BANK_ACCOUNT_NUMBER,
     application::{StatementAnswer, Statements},
 };
+use jaypay_common::metrics::Metrics;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use tokio::{sync::Barrier, time::timeout};
@@ -516,10 +520,71 @@ async fn only_payment_service_asks_and_only_where_the_sender_is_on() {
             .get(&format!("POST {path}"));
         assert_eq!(allowed.unwrap(), &["payment-service"]);
     }
+    let declared = support::serve(routes(
+        Client::new(
+            banking.database.clone(),
+            Metrics::default(),
+            banking.members.start().await,
+            support::business_zone(),
+        )
+        .unwrap(),
+    ))
+    .await;
+    for (path, body) in [(PREPARE, &body), (INQUIRE, &inquiry)] {
+        let answer = reqwest::Client::new()
+            .post(format!("http://{declared}{path}"))
+            .header("x-jaypay-service", "payment-service")
+            .header("x-jaypay-service-proof", "PROVEN")
+            .json(body)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(answer.status(), StatusCode::FORBIDDEN);
+    }
     assert_eq!(attempts(&banking).await, []);
     assert_eq!(sender.asked(), 0);
     assert_eq!(sender.inquire(&body).await, StatusCode::NOT_FOUND);
+    for malformed in [
+        json!({}),
+        json!({"batchId": Uuid::new_v4().to_string()}),
+        json!({"batchId": Uuid::nil().to_string()}),
+        json!({"batchId": body["batchId"].as_str().unwrap().to_uppercase()}),
+        json!({"batchId": key_of(&body)}),
+        json!({"batchId": body["batchId"], "amount": PRICE}),
+    ] {
+        assert_eq!(
+            sender.post(INQUIRE, &malformed).await,
+            StatusCode::BAD_REQUEST,
+            "{malformed}"
+        );
+    }
     for path in ["/banking/payouts/prepare", "/banking/payouts/inquire"] {
         assert_eq!(sender.post(path, &body).await, StatusCode::NOT_FOUND);
+    }
+}
+
+#[test]
+fn simulation_requires_preparation_at_startup() {
+    for (value, error) in [
+        (
+            "true",
+            "BANKING_SIMULATE_PAYOUTS requires BANKING_PREPARE_PAYOUTS",
+        ),
+        (
+            "sometimes",
+            "BANKING_SIMULATE_PAYOUTS must be true or false",
+        ),
+    ] {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_banking-service"))
+            .env_clear()
+            .env("SERVICE_IDENTITY", "declared")
+            .env("SERVICE_MEMBERSHIP_URL", "http://localhost")
+            .env("SERVICE_MONEY_URL", "http://localhost")
+            .env("BANKING_SIMULATE_PAYOUTS", value)
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        let message = [output.stdout, output.stderr].concat();
+        assert!(String::from_utf8_lossy(&message).contains(error));
     }
 }

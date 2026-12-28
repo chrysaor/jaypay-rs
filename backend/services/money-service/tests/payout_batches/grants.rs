@@ -216,7 +216,7 @@ async fn a_maximum_lowered_after_the_batch_was_made_refuses_its_first_grant_only
     assert_eq!(batches.usage().await, (1, PRICE, PRICE));
 }
 
-fn scheduler(batches: &Batches) -> Reconciliations {
+pub(super) fn scheduler(batches: &Batches) -> Reconciliations {
     use money_service::adapter::{
         metrics::{LedgerGauges, ReconciliationMetrics},
         reconciliation::PgReconciliations,

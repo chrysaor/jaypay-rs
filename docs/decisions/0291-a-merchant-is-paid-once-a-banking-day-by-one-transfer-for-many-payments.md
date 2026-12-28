@@ -67,7 +67,7 @@ This replaces:
 | [0284](0284-the-ledger-closes-a-reservation-on-a-proven-refusal-and-records-how-it-closed.md) | That the money of a refused payout waits for a new key in 0.24.0. The proof and the two outcomes stand, for a batch |
 | [0286](0286-payment-service-reads-that-the-ledger-closed-a-payout-and-takes-it-to-no-sender.md) | That a closed payout has no next step in 0.23.0. That payment-service sends it no other way stands |
 
-money-service records a payout for a batch, makes the batch and grants it, behind `MONEY_PAYOUT_DISPATCH_GRANTS`, which is off. banking-service and payment-service do not use it yet, so until they do those records describe how a payout is sent. The [`PayoutBatch`](../models/settlement-gate/README.md) model came first. It holds the rules and eleven weaker ones, eight of which pay a payment twice.
+money-service records a payout for a batch, makes the batch and grants it, behind `MONEY_PAYOUT_DISPATCH_GRANTS`, and banking-service sends a granted batch, behind `BANKING_PREPARE_PAYOUTS` and `BANKING_SIMULATE_PAYOUTS`. All are off. payment-service does not ask for a batch yet, and money-service does not take the evidence that closes one. The [`PayoutBatch`](../models/settlement-gate/README.md) model came first. It holds the rules and eleven weaker ones, eight of which pay a payment twice.
 
 ## What we gave up
 

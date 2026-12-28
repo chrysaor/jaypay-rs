@@ -395,7 +395,8 @@ async fn only_today_makes_a_batch() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_sum_that_does_not_fit_waits_as_above_the_maximum() {
-    let batches = Batches::with_limits(i64::MAX, i64::MAX, i64::MAX - 1).await;
+    let batches =
+        Batches::with_limits(i64::MAX, i64::MAX, banking_service::PAYOUT_BATCH_AMOUNT_MAX).await;
     let merchant = new_member();
     batches.recorded(&merchant, PRICE).await;
     let near = batches.recorded(&merchant, PRICE).await;

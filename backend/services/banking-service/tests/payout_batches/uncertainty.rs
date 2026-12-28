@@ -221,3 +221,39 @@ async fn a_booking_of_another_transfer_under_the_key_is_not_taken_for_the_batch(
     assert_eq!(evidence(&banking, &body).await, [""; 0]);
     assert_eq!(queued(&banking).await, []);
 }
+
+#[tokio::test]
+async fn an_attempt_or_a_look_that_fails_is_answered_so_before_the_ledger_is_asked() {
+    for (breaks, repairs, kept) in [
+        (
+            "ALTER TABLE payout_batch_attempt ADD CONSTRAINT fails CHECK (false)",
+            "ALTER TABLE payout_batch_attempt DROP CONSTRAINT fails",
+            0,
+        ),
+        (
+            "ALTER TABLE payout_batch_bank_evidence RENAME COLUMN answer TO away",
+            "ALTER TABLE payout_batch_bank_evidence RENAME COLUMN away TO answer",
+            0,
+        ),
+        (
+            "ALTER TABLE bank_statement_line RENAME TO away",
+            "ALTER TABLE away RENAME TO bank_statement_line",
+            1,
+        ),
+    ] {
+        let banking = registered().await;
+        let sender = Sender::start(&banking).await;
+        let body = batch(5000);
+        sql(&banking, breaks).await;
+        assert_eq!(sender.prepare(&body).await, StatusCode::SERVICE_UNAVAILABLE);
+        sql(&banking, repairs).await;
+        assert_eq!(attempts(&banking).await.len(), kept, "{breaks}");
+        assert_eq!(sender.asked(), 0);
+        assert_eq!(paid_to(&banking).await, []);
+
+        assert_eq!(sender.prepare(&body).await, StatusCode::ACCEPTED);
+
+        assert_eq!(sender.asked(), 1);
+        assert_eq!(paid_to(&banking).await.len(), 1);
+    }
+}
