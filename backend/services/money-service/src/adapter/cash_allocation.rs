@@ -1,16 +1,47 @@
 use std::collections::BTreeSet;
 
-use sqlx::{PgConnection, Postgres, Transaction};
+use sqlx::{FromRow, PgConnection, Postgres, Transaction};
 use time::Date;
 
 use super::{
     cash_pass::{lock_day, newest_pin},
     payout_reservation::{ConfirmedMovement, confirmed_movement},
 };
-use crate::domain::cash_match::{Allocation, Expected, expected::payout_confirmed_by};
+use crate::domain::{
+    Entry,
+    cash_match::{Allocation, Expected, expected::payout_confirmed_by},
+};
 
-const A_RESERVED_PAYOUT_ASKED_FOR_IT: &str =
-    "SELECT EXISTS (SELECT 1 FROM payout_reservation WHERE attempt_key = $1)";
+const A_RESERVED_PAYOUT_ASKED_FOR_IT: &str = "\
+    SELECT EXISTS (SELECT 1 FROM payout_reservation WHERE attempt_key = $1) \
+      OR EXISTS (SELECT 1 FROM payout_batch_reservation WHERE attempt_key = $1) \
+      OR EXISTS (SELECT 1 FROM payout_batch_evidence WHERE return_request_id = $1)";
+
+const RECEIPT_OF_A_BATCH: &str = "\
+    SELECT coalesce(told.return_request_id, granted.attempt_key) AS request_id, batch.currency, \
+      CASE told.kind WHEN 'RETURN' THEN batch.amount ELSE -batch.amount END AS amount, told.transaction_number \
+    FROM payout_batch batch JOIN payout_batch_reservation granted USING (batch_id) \
+    JOIN payout_batch_evidence told USING (batch_id) \
+    WHERE batch.batch_id = $1 AND told.kind = $2";
+
+#[derive(FromRow)]
+struct Receipt {
+    request_id: String,
+    currency: String,
+    amount: Option<i64>,
+    transaction_number: i64,
+}
+
+impl From<ConfirmedMovement> for Receipt {
+    fn from(movement: ConfirmedMovement) -> Self {
+        Self {
+            request_id: movement.attempt_key,
+            currency: movement.currency,
+            amount: movement.amount.checked_neg(),
+            transaction_number: movement.transaction_number,
+        }
+    }
+}
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Recorded {
@@ -181,8 +212,16 @@ async fn agrees_with_the_receipt_of_a_payout(
     group: &Allocation<'_>,
     item: &Expected,
 ) -> Result<bool, sqlx::Error> {
-    if let Some(receipt) = confirmed_movement(db, &item.entry_key).await? {
-        return Ok(names(&receipt, group, item));
+    if let Some((step, batch_id)) = Entry::bank_step_of_a_batch(&item.entry_key) {
+        let receipt: Option<Receipt> = sqlx::query_as(RECEIPT_OF_A_BATCH)
+            .bind(batch_id)
+            .bind(step.evidence())
+            .fetch_optional(db)
+            .await?;
+        return Ok(receipt.is_some_and(|receipt| names(&receipt, group, item)));
+    }
+    if let Some(movement) = confirmed_movement(db, &item.entry_key).await? {
+        return Ok(names(&movement.into(), group, item));
     }
     if payout_confirmed_by(&item.entry_key).is_some() {
         return Ok(false);
@@ -194,10 +233,10 @@ async fn agrees_with_the_receipt_of_a_payout(
     Ok(!a_reserved_payout_asked_for_it)
 }
 
-fn names(receipt: &ConfirmedMovement, group: &Allocation<'_>, item: &Expected) -> bool {
-    receipt.attempt_key == group.request
+fn names(receipt: &Receipt, group: &Allocation<'_>, item: &Expected) -> bool {
+    receipt.request_id == group.request
         && receipt.currency == group.id.currency
-        && receipt.amount.checked_neg() == Some(item.amount)
+        && receipt.amount == Some(item.amount)
         && matches!(
             group.bank.as_slice(),
             [line] if line.transaction_number == receipt.transaction_number
@@ -290,8 +329,8 @@ mod tests {
             entry_key: "confirmed:payout:71".into(),
             amount,
         };
-        let whole = receipt();
-        let named = |receipt: &ConfirmedMovement, request: &str, bank: &[Line], amount| {
+        let whole = receipt().into();
+        let named = |receipt: &Receipt, request: &str, bank: &[Line], amount| {
             let item = entry(amount);
             let group = Allocation {
                 id: &id,
@@ -341,7 +380,7 @@ mod tests {
             ..receipt()
         };
         assert!(!named(
-            &dollars,
+            &dollars.into(),
             "settlement-71-2",
             &[line(100, -3000)],
             -3000
@@ -351,7 +390,7 @@ mod tests {
             ..receipt()
         };
         assert!(!named(
-            &least,
+            &least.into(),
             "settlement-71-2",
             &[line(100, i64::MIN)],
             i64::MIN

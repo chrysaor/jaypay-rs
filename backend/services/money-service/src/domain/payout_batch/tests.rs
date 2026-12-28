@@ -3,9 +3,9 @@ use super::{
     BatchVerdict::{NothingToSend, Ready},
     BatchWaits::{
         self, HeldByEvidence, LastBatchUnfinished, LimitNotApproved, NewAccountNeeded,
-        OfAnotherIncarnation, OverTheMaximum, OwesMore,
+        OfAnotherIncarnation, OverTheMaximum, OwesMore, TooManyPayments,
     },
-    Exposure,
+    Exposure, MOST_PAYMENTS_OF_A_BATCH,
 };
 
 fn waits(reason: BatchWaits, amount: i64) -> BatchVerdict {
@@ -13,6 +13,7 @@ fn waits(reason: BatchWaits, amount: i64) -> BatchVerdict {
 }
 
 const OPEN: BatchStanding = BatchStanding {
+    payments: 1,
     recorded: 100,
     coming: 0,
     receivable: 0,
@@ -33,6 +34,22 @@ fn a_batch_is_made_up_to_the_maximum_and_waits_above_it_or_without_one() {
     assert_eq!(over.verdict(), waits(OverTheMaximum, 101));
     let unapproved = BatchStanding { maximum: 0, ..OPEN };
     assert_eq!(unapproved.verdict(), waits(LimitNotApproved, 100));
+}
+
+#[test]
+fn a_batch_above_the_most_payments_waits_whatever_its_amount_and_its_limits() {
+    let most = BatchStanding {
+        payments: MOST_PAYMENTS_OF_A_BATCH,
+        ..OPEN
+    };
+    assert_eq!(most.verdict(), Ready { amount: 100 });
+    let over = BatchStanding {
+        payments: MOST_PAYMENTS_OF_A_BATCH + 1,
+        maximum: 0,
+        refused_for_this_account: true,
+        ..OPEN
+    };
+    assert_eq!(over.verdict(), waits(TooManyPayments, 100));
 }
 
 #[test]

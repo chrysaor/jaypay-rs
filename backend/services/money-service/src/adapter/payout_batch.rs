@@ -11,7 +11,7 @@ use crate::{
     application::Books,
     domain::{
         CURRENCY, PayoutGate,
-        payout_batch::{BatchStanding, BatchVerdict, BatchWaits, Exposure},
+        payout_batch::{BatchStanding, BatchVerdict, BatchWaits, Exposure, attempt_key},
     },
 };
 
@@ -223,6 +223,7 @@ async fn standing(
     let recorded = recorded(tx, asked.merchant_id, control).await?;
     let unfinished = unfinished_besides(tx, asked.merchant_id, None).await?;
     let verdict = BatchStanding {
+        payments: recorded.payments.len(),
         recorded: recorded
             .sent
             .iter()
@@ -429,10 +430,6 @@ pub enum BatchGrant {
     Granted { control_revision: i64 },
     InquireOnly,
     Refused,
-}
-
-pub fn attempt_key(batch_id: Uuid) -> String {
-    format!("payout-batch-{batch_id}")
 }
 
 pub async fn grant(

@@ -22,7 +22,7 @@ impl BatchWork {
             .find(|work| work.name() == name)
     }
 
-    pub fn after(told: BatchEvidence) -> Option<Self> {
+    pub fn after(told: &BatchEvidence) -> Option<Self> {
         match told {
             BatchEvidence::Outcome { outcome, .. } => Some(match outcome {
                 BatchOutcome::Moved => Self::Confirmation,

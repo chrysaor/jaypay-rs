@@ -1,13 +1,25 @@
 mod evidence;
 mod work;
-pub use evidence::{BatchEvidence, BatchKnown, BatchOutcome, EvidenceVerdict, HeldBecause};
+
+use uuid::Uuid;
+
+pub use evidence::{
+    BatchEvidence, BatchKnown, BatchOutcome, EvidenceVerdict, HeldBecause, Returned,
+};
 pub use work::{BatchWork, Kept, PaymentSeen, PaymentStep, Progress, StoppedBecause};
+
+pub const MOST_PAYMENTS_OF_A_BATCH: usize = 10_000;
+
+pub fn attempt_key(batch_id: Uuid) -> String {
+    format!("payout-batch-{batch_id}")
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BatchWaits {
     HeldByEvidence,
     LastBatchUnfinished,
     OfAnotherIncarnation,
+    TooManyPayments,
     NewAccountNeeded,
     OwesMore,
     LimitNotApproved,
@@ -20,6 +32,7 @@ impl BatchWaits {
             Self::HeldByEvidence => "HELD_BY_EVIDENCE",
             Self::LastBatchUnfinished => "LAST_BATCH_UNFINISHED",
             Self::OfAnotherIncarnation => "OF_ANOTHER_INCARNATION",
+            Self::TooManyPayments => "TOO_MANY_PAYMENTS",
             Self::NewAccountNeeded => "NEW_ACCOUNT_NEEDED",
             Self::OwesMore => "OWES_MORE",
             Self::LimitNotApproved => "LIMIT_NOT_APPROVED",
@@ -30,6 +43,7 @@ impl BatchWaits {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct BatchStanding {
+    pub payments: usize,
     pub recorded: i64,
     pub coming: i64,
     pub receivable: i64,
@@ -62,6 +76,8 @@ impl BatchStanding {
             waits(BatchWaits::LastBatchUnfinished)
         } else if self.of_another_incarnation {
             waits(BatchWaits::OfAnotherIncarnation)
+        } else if self.payments > MOST_PAYMENTS_OF_A_BATCH {
+            waits(BatchWaits::TooManyPayments)
         } else if amount < still_owed {
             waits(BatchWaits::OwesMore)
         } else if amount == 0 {

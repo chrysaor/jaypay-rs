@@ -23,13 +23,14 @@ use crate::{
         bank_balance::{day_named, day_text},
         payout_batch::{
             self, Batch, BatchAnswer, BatchAsked, BatchDispatch, BatchGrant, EvidenceAnswer,
-            EvidenceTerms, PAYMENTS_A_PAGE, Work, attempt_key,
+            EvidenceTerms, PAYMENTS_A_PAGE, Work,
         },
         payout_control::Control,
     },
     domain::{
         CURRENCY,
-        payout_batch::{BatchEvidence, BatchOutcome},
+        payout_batch::{BatchEvidence, BatchOutcome, Returned, attempt_key},
+        well_formed_request_id,
     },
 };
 
@@ -329,6 +330,7 @@ struct EvidenceSent {
     kind: String,
     transaction_number: Option<String>,
     return_number: Option<String>,
+    return_request_id: Option<String>,
     of_the_account: Option<bool>,
 }
 
@@ -365,20 +367,28 @@ impl EvidenceSent {
             self.kind.as_str(),
             number(&self.transaction_number)?,
             number(&self.return_number)?,
+            self.return_request_id.as_deref(),
             self.of_the_account,
         ) {
-            ("MOVEMENT", Some(number), None, None) => outcome(BatchOutcome::Moved, number),
-            ("REFUSAL", Some(number), None, Some(of_the_account)) => {
+            ("MOVEMENT", Some(number), None, None, None) => outcome(BatchOutcome::Moved, number),
+            ("REFUSAL", Some(number), None, None, Some(of_the_account)) => {
                 outcome(BatchOutcome::Refused { of_the_account }, number)
             }
-            ("CANCELLATION", Some(number), None, None) => outcome(BatchOutcome::Cancelled, number),
-            ("RETURN", Some(movement_number), Some(return_number), None) => {
+            ("CANCELLATION", Some(number), None, None, None) => {
+                outcome(BatchOutcome::Cancelled, number)
+            }
+            ("RETURN", Some(movement_number), Some(number), Some(request_id), None)
+                if well_formed_request_id(request_id) =>
+            {
                 Ok(BatchEvidence::Return {
                     movement_number,
-                    return_number,
+                    returned: Returned {
+                        number,
+                        request_id: request_id.to_owned(),
+                    },
                 })
             }
-            ("HOLD", None, None, None) => Ok(BatchEvidence::Hold),
+            ("HOLD", None, None, None, None) => Ok(BatchEvidence::Hold),
             _ => Err(StatusCode::BAD_REQUEST),
         }
     }
@@ -390,7 +400,7 @@ async fn evidence(
 ) -> Result<StatusCode, StatusCode> {
     let sent = read::<EvidenceSent>(request, BANKING).await?;
     let answer =
-        payout_batch::take_evidence(&batches.database, &sent.terms()?, sent.evidence()?).await;
+        payout_batch::take_evidence(&batches.database, &sent.terms()?, &sent.evidence()?).await;
     match answer.map_err(|failure| not_answered(&failure))? {
         EvidenceAnswer::Taken => Ok(StatusCode::OK),
         EvidenceAnswer::Contradicted => Err(StatusCode::CONFLICT),

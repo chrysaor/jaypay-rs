@@ -3404,6 +3404,7 @@ A 200 carries `decision`:
 | --- | --- |
 | `HELD_BY_EVIDENCE` | A batch of the merchant has a [hold](#post-ledgerpayout-batchesevidence). Nothing yet: no route lifts one |
 | `LAST_BATCH_UNFINISHED` | The job confirms, reverses or releases the rest of the payments of the batch in `waitsFor`, see [the work on them](flow-states.md#the-work-on-the-payments-of-a-batch) |
+| `TOO_MANY_PAYMENTS` | More than 10,000 payments are ready, and no batch is made of a part of them. Nothing yet, see [0291](decisions/0291-a-merchant-is-paid-once-a-banking-day-by-one-transfer-for-many-payments.md) |
 | `NEW_ACCOUNT_NEEDED` | The merchant registers another account than the one the bank refused |
 | `OWES_MORE` | Later sales bring what is sent up to what the merchant owes |
 | `LIMIT_NOT_APPROVED`, `OVER_THE_MAXIMUM` | Two people approve a larger batch, see [the runbook](runbooks/payout-budget-limits.md#the-limits-of-a-batch) |
@@ -3450,6 +3451,7 @@ Request body: `object`
 | `kind` | `string` |
 | `transactionNumber` | `string` |
 | `returnNumber` | `string` |
+| `returnRequestId` | `string` |
 | `ofTheAccount` | `boolean` |
 
 | `kind` | With | What the ledger does, in one transaction |
@@ -3457,7 +3459,7 @@ Request body: `object`
 | `MOVEMENT` | `transactionNumber` | Books the amount out of the bank in one entry, closes the batch as `MOVED`, frees what was unresolved and puts the confirmation of the payments on the list |
 | `REFUSAL` | `transactionNumber`, `ofTheAccount` | Closes the batch as `REFUSED`, frees what was unresolved and puts the release of the payments to a later batch on the list |
 | `CANCELLATION` | `transactionNumber` | As a refusal, as `CANCELLED` |
-| `RETURN` | `transactionNumber` of the movement, `returnNumber` | Books the amount back in one entry and puts the reversal of every confirmation on the list. The batch stays `MOVED` and its payments are in no later batch |
+| `RETURN` | `transactionNumber` of the movement, `returnNumber` and `returnRequestId`, the number and the request under which the bank booked the money back | Books the amount back in one entry and puts the reversal of every confirmation on the list. The batch stays `MOVED` and its payments are in no later batch |
 | `HOLD` | | Holds the batch. Of its terms only the batch and the merchant are compared |
 
 The payments follow in parts, see [the work on them](flow-states.md#the-work-on-the-payments-of-a-batch), so the time of the answer does not grow with the batch.
