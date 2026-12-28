@@ -59,6 +59,15 @@ async fn no_batch_starts_without_a_current_account_that_can_be_paid() {
     let nobody = Banking::start().await;
     let sender = Sender::start(&nobody).await;
     assert_eq!(sender.prepare(&batch(5000)).await, StatusCode::CONFLICT);
+    sqlx::query(
+        "INSERT INTO registered_bank_account
+             (registered_bank_account_id, membership_id, bank_name, bank_account_number, linked_status_is_valid)
+         VALUES (1, '1', 'KB bank', '100-1', true)",
+    )
+    .execute(nobody.database.pool())
+    .await
+    .unwrap();
+    assert_eq!(sender.prepare(&batch(5000)).await, StatusCode::CONFLICT);
     assert_eq!(attempts(&nobody).await, []);
 
     for (number, valid) in [("100-2", false), (COMPANY_BANK_ACCOUNT_NUMBER, true)] {

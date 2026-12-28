@@ -141,13 +141,18 @@ impl Client {
         mut tx: Transaction<'static, Postgres>,
         attempt: &Attempt,
     ) -> Result<Inquired, sqlx::Error> {
-        let confirmed: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT FROM payout_batch_delivery
+        let (of_a_transfer, confirmed): (bool, bool) = sqlx::query_as(
+            "SELECT EXISTS (SELECT FROM bank_transfer WHERE request_id = $2),
+                    EXISTS (SELECT FROM payout_batch_delivery
                             WHERE batch_id = $1 AND kind = 'MOVEMENT' AND acknowledged_at IS NOT NULL)",
         )
         .bind(attempt.batch_id)
+        .bind(&attempt.attempt_key)
         .fetch_one(&mut *tx)
         .await?;
+        if of_a_transfer {
+            return Ok(Inquired::OfAnotherTransfer);
+        }
         if confirmed {
             return Ok(Inquired::Answered);
         }

@@ -787,7 +787,7 @@ A 202 with an empty body tells none of these apart: a booking, an inquiry, a gra
 
 ### POST `/banking/payout-batches/inquire`
 
-The same switch and caller apply. The request contains only `batchId`. Banking asks the bank about the key of the batch and records the answer when the answer or the code of its refusal differs from the last one recorded. An answer that proves a movement, a refusal or a cancellation queues its delivery to the ledger, and one that contradicts the evidence before it holds the batch. The inquiry cannot request a grant or send money, and once the ledger took the movement it no longer asks the bank. It gives 202 with an empty body, 404 for a batch without an attempt, 409 when the record of the bank is of another transfer, and 400, 403 and 503 as above.
+The same switch and caller apply. The request contains only `batchId`. Banking asks the bank about the key of the batch and records the answer when the answer or the code of its refusal differs from the last one recorded. An answer that proves a movement, a refusal or a cancellation queues its delivery to the ledger, and one that contradicts the evidence before it holds the batch. The inquiry cannot request a grant or send money, and once the ledger took the movement it no longer asks the bank. It gives 202 with an empty body, 404 for a batch without an attempt, 409 when the record of the bank is of another transfer or an ordinary transfer holds the key, and 400, 403 and 503 as above.
 
 ### POST `/banking/firmbanking/request`
 

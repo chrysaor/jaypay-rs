@@ -112,7 +112,8 @@ pub(super) async fn record(
     let kept = sqlx::query_as(concat!(
         attempts!(),
         "WHERE a.batch_id = $1 AND a.merchant_id = $2 AND a.amount = $3 AND a.currency = $4 \
-           AND a.control_incarnation = $5"
+           AND a.control_incarnation = $5 \
+           AND NOT EXISTS (SELECT 1 FROM bank_transfer WHERE request_id = a.attempt_key)"
     ))
     .bind(batch.batch_id)
     .bind(batch.merchant_id)

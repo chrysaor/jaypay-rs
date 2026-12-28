@@ -504,6 +504,35 @@ async fn a_batch_and_a_transfer_never_share_a_key() {
 }
 
 #[tokio::test]
+async fn a_batch_whose_key_an_older_transfer_holds_as_well_is_never_sent() {
+    let banking = registered().await;
+    let sender = Sender::start(&banking).await;
+    let body = batch(PRICE);
+    sender.ledger(Ledger::Refuses);
+    assert_eq!(sender.prepare(&body).await, StatusCode::CONFLICT);
+    sqlx::query(
+        "INSERT INTO bank_transfer (request_id, amount, requested_at, status)
+         VALUES ($1, $2, now(), 'PENDING')",
+    )
+    .bind(key_of(&body))
+    .bind(PRICE)
+    .execute(banking.database.pool())
+    .await
+    .unwrap();
+    sender.ledger(Ledger::Grants);
+
+    for _ in 0..2 {
+        assert_eq!(sender.prepare(&body).await, StatusCode::CONFLICT);
+        assert_eq!(sender.inquire(&body).await, StatusCode::CONFLICT);
+    }
+
+    assert_eq!(sender.asked(), 1);
+    assert_eq!(paid_to(&banking).await, []);
+    assert_eq!(evidence(&banking, &body).await, [""; 0]);
+    assert_eq!(queued(&banking).await, []);
+}
+
+#[tokio::test]
 async fn only_payment_service_asks_and_only_where_the_sender_is_on() {
     let banking = registered().await;
     let sender = Sender::start(&banking).await;
