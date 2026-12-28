@@ -384,6 +384,14 @@ impl From<StoreFailed> for ApprovalRefused {
     }
 }
 
+fn banking_lost_the_account_of(merchant: &MembershipId) {
+    error!(
+        merchant_id = merchant.as_str(),
+        "banking-service knows no account of merchant {}, which was admitted with one, so no payment of it is paid out until banking-service answers with an account",
+        merchant.as_str()
+    );
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum SettlementRun {
     NothingToPay,
@@ -623,12 +631,6 @@ pub trait Payouts {
         review_after: Duration,
     ) -> impl Future<Output = Result<(PayoutStatus, bool), StoreFailed>> + Send;
 
-    fn hold(
-        &self,
-        payment_id: i64,
-        hold: SettlementHold,
-    ) -> impl Future<Output = Result<(), StoreFailed>> + Send;
-
     fn hold_the_quote(
         &self,
         payment_id: i64,
@@ -636,11 +638,7 @@ pub trait Payouts {
         hold: SettlementHold,
     ) -> impl Future<Output = Result<bool, StoreFailed>> + Send;
 
-    fn release(
-        &self,
-        payment_id: i64,
-        held: &[SettlementHold],
-    ) -> impl Future<Output = Result<(), StoreFailed>> + Send;
+    fn release(&self, payment_id: i64) -> impl Future<Output = Result<(), StoreFailed>> + Send;
 
     fn unpaid(&self) -> impl Future<Output = Result<Vec<UnpaidPayment>, StoreFailed>> + Send;
 
@@ -1098,8 +1096,6 @@ pub trait FlowSteps {
     fn refused(&self, request: &NewPayment, refusal: Refusal);
 
     fn concluded(&self, payment: &Payment);
-
-    fn waiting_for_account(&self, payment: &Payment);
 
     fn settlement_started(&self, payment: &Payment);
 
@@ -1897,7 +1893,8 @@ where
             return Ok(SettlementRun::MerchantLedgersUnread);
         }
         let payable = self.store.payable().await?;
-        let mut accounts: HashMap<MembershipId, Option<AccountOnFile>> = HashMap::new();
+        let mut accounts: HashMap<MembershipId, Option<(BankAccount, Option<i64>)>> =
+            HashMap::new();
         let mut unanswered_for = Duration::ZERO;
         for payment in payable {
             if followed.left_for_a_later_run.contains(&payment.id) {
@@ -1924,43 +1921,36 @@ where
                     let asked = Instant::now();
                     let account = self.bank.registered_account(merchant).await;
                     failpoint!(self, SETTLEMENT_AFTER_ACCOUNT);
-                    let account = account.ok();
-                    if account.is_none() {
-                        unanswered_for += asked.elapsed();
-                        warn!(
-                            merchant_id = merchant.as_str(),
-                            "banking-service did not answer about the account of merchant {}, so no payment of it is paid out in this run",
-                            merchant.as_str()
-                        );
-                    }
+                    let account = match account {
+                        Ok(AccountOnFile::Valid(account, registration)) => {
+                            Some((account, registration))
+                        }
+                        Ok(AccountOnFile::Missing) => {
+                            banking_lost_the_account_of(merchant);
+                            None
+                        }
+                        Err(BankNotAnswered) => {
+                            unanswered_for += asked.elapsed();
+                            warn!(
+                                merchant_id = merchant.as_str(),
+                                "banking-service did not answer about the account of merchant {}, so no payment of it is paid out in this run",
+                                merchant.as_str()
+                            );
+                            None
+                        }
+                    };
                     accounts.insert(merchant.clone(), account.clone());
                     account
                 }
             };
-            match account {
-                None => {}
-                Some(AccountOnFile::Valid(account, registration)) => {
-                    self.settle(
-                        &payment,
-                        &account,
-                        registration,
-                        followed.asked.get(&payment.id).copied(),
-                    )
-                    .await?
-                }
-                Some(AccountOnFile::Missing) => {
-                    error!(
-                        merchant_id = merchant.as_str(),
-                        payment_id = payment.id,
-                        "Merchant {} has no bank account, so payment {} stays paid",
-                        merchant.as_str(),
-                        payment.id
-                    );
-                    self.store
-                        .hold(payment.id, SettlementHold::NoBankAccount)
-                        .await?;
-                    self.flow.waiting_for_account(&payment);
-                }
+            if let Some((account, registration)) = account {
+                self.settle(
+                    &payment,
+                    &account,
+                    registration,
+                    followed.asked.get(&payment.id).copied(),
+                )
+                .await?
             }
         }
         Ok(if accounts.values().any(Option::is_none) {
@@ -2129,9 +2119,6 @@ where
             .await?
         else {
             self.not_permitted(payment, PayoutEffect::LedgerEntry);
-            self.store
-                .release(payment.id, &SettlementHold::OF_THE_ACCOUNT)
-                .await?;
             return Ok(());
         };
         failpoint!(self, SETTLEMENT_BEFORE_RECORD);
@@ -2163,7 +2150,7 @@ where
                     );
                     return Ok(());
                 }
-                self.store.release(payment.id, &SettlementHold::ALL).await?;
+                self.store.release(payment.id).await?;
                 fence
             }
             LedgerAnswer::QuoteStale => {
@@ -2199,9 +2186,6 @@ where
                     "The ledger did not record the payout of payment {} as sent, so nothing is sent and the next run asks again",
                     payment.id
                 );
-                self.store
-                    .release(payment.id, &SettlementHold::OF_THE_ACCOUNT)
-                    .await?;
                 return Ok(());
             }
         };
@@ -2658,7 +2642,7 @@ where
             ),
             PayoutStatus::NotSent => warn!(
                 payment_id = payment.id,
-                "The bank never received the payout of payment {}, so the next run sends a new attempt",
+                "The bank never received the payout of payment {}, so the next run that pays its merchant sends a new attempt",
                 payment.id
             ),
             PayoutStatus::ClosedAsNotPaid => warn!(
@@ -3456,11 +3440,7 @@ where
             Ok(AccountOnFile::Valid(account, registration)) => {
                 self.settle(&payment, &account, registration, None).await?
             }
-            Ok(AccountOnFile::Missing) => {
-                self.store
-                    .hold(payment.id, SettlementHold::NoBankAccount)
-                    .await?
-            }
+            Ok(AccountOnFile::Missing) => banking_lost_the_account_of(&payment.request.merchant),
             Err(BankNotAnswered) => {}
         }
         self.store

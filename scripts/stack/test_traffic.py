@@ -176,7 +176,7 @@ class ExplainTest(unittest.TestCase):
 
     def test_a_payment_to_a_merchant_without_an_account_is_refused_at_the_request_and_explains_no_leftover(self):
         ops = [op("payment", "p1", "2", 100, merchant="5", fault="pay_merchant_without_account", answer="INVALID_MERCHANT")]
-        leftovers = [{"kind": "unpaid_payment", "id": "71", "request_id": "p1", "state": "NO_BANK_ACCOUNT"}]
+        leftovers = [{"kind": "unpaid_payment", "id": "71", "request_id": "p1", "state": "NOT_TRIED"}]
         explained, unexplained = explain(leftovers, ops)
         self.assertEqual((explained, [item["id"] for item in unexplained]), ([], ["71"]))
         self.assertEqual(expected_balances(ops, {}), ({"2": 0, "5": 0}, {}))

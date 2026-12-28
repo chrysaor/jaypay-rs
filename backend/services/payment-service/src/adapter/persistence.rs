@@ -205,15 +205,26 @@ macro_rules! balance_negative {
     };
 }
 
+macro_rules! merchant_is_paid {
+    ($merchant:literal) => {
+        concat!(
+            "EXISTS (SELECT 1 FROM merchant JOIN merchant_admission USING (merchant_id) \
+             WHERE merchant.merchant_id = ",
+            $merchant,
+            " AND merchant.merchant_status = 'ACTIVE')"
+        )
+    };
+}
+
 macro_rules! payable_where {
     () => {
         concat!(
             "payment_status = 'PAID' \
              AND settlement_hold IS DISTINCT FROM 'ENTRY_NOT_POSTABLE' \
              AND (payout_owed IS NOT NULL OR payout - refunded_amount + refunded_fee > 0) \
-             AND NOT EXISTS (SELECT 1 FROM merchant \
-             WHERE merchant.merchant_id = payment.franchise_id AND merchant.merchant_status <> 'ACTIVE') \
-             AND NOT ",
+             AND ",
+            merchant_is_paid!("payment.franchise_id"),
+            " AND NOT ",
             merchant_mismatched!("payment.franchise_id"),
             " AND NOT ",
             refund_open!(),
@@ -298,17 +309,26 @@ macro_rules! answered_status {
     };
 }
 
-macro_rules! the_last_attempt_of_a_paid_payment_of_a_merchant_switched_on {
+macro_rules! the_last_attempt_of_a_paid_payment {
     () => {
         "NOT EXISTS (SELECT 1 FROM payout_payment later \
                      WHERE later.payment_id = payout_payment.payment_id \
                        AND later.attempt > payout_payment.attempt) \
          AND EXISTS (SELECT 1 FROM payment \
                      WHERE payment.payment_id = payout_payment.payment_id \
-                       AND payment.payment_status = 'PAID' \
-                       AND NOT EXISTS (SELECT 1 FROM merchant \
-                                       WHERE merchant.merchant_id = payment.franchise_id \
-                                         AND merchant.merchant_status <> 'ACTIVE'))"
+                       AND payment.payment_status = 'PAID')"
+    };
+}
+
+macro_rules! the_last_attempt_of_a_paid_payment_of_a_merchant_that_is_paid {
+    () => {
+        concat!(
+            the_last_attempt_of_a_paid_payment!(),
+            " AND EXISTS (SELECT 1 FROM payment \
+                          WHERE payment.payment_id = payout_payment.payment_id AND ",
+            merchant_is_paid!("payment.franchise_id"),
+            ")"
+        )
     };
 }
 
@@ -377,8 +397,9 @@ impl PgStore {
                 ", settlement_hold,
                  EXISTS (SELECT FROM payout_preparation p WHERE p.payment_id = payment.payment_id
                          AND p.claimed_at IS NOT NULL) AS prepared, \
-                 (SELECT merchant.merchant_status FROM merchant \
-                  WHERE merchant.merchant_id = payment.franchise_id) AS merchant_status, ",
+                 ",
+                merchant_is_paid!("payment.franchise_id"),
+                " AS merchant_is_paid, ",
                 merchant_mismatched!("payment.franchise_id"),
                 " AS merchant_held, ",
                 merchant_stop_named!("payment.franchise_id"),
@@ -923,14 +944,11 @@ fn unpaid_payment(row: &PgRow) -> Result<UnpaidPayment, StoreFailed> {
 type PayoutIdAndStatus = Option<(i64, PayoutStatus)>;
 
 fn waiting(row: &PgRow) -> Result<(UnpaidReason, PayoutIdAndStatus), StoreFailed> {
-    let switched_on = row
-        .try_get::<Option<String>, _>("merchant_status")
-        .map_err(failed)?
-        .is_none_or(|status| status == MerchantStatus::Active.as_str());
+    let merchant_is_paid: bool = row.try_get("merchant_is_paid").map_err(failed)?;
     let hold = row
         .try_get::<Option<String>, _>("settlement_hold")
         .map_err(failed)?
-        .and_then(|hold| SettlementHold::stored(&hold));
+        .and_then(|hold| SettlementHold::parse(&hold));
     let held: bool = row.try_get("merchant_held").map_err(failed)?;
     let stopped: bool = row.try_get("merchant_stopped").map_err(failed)?;
     let merchant = if stopped {
@@ -945,8 +963,10 @@ fn waiting(row: &PgRow) -> Result<(UnpaidReason, PayoutIdAndStatus), StoreFailed
     let bank_silent_since_close: bool = row.try_get("last_payout_bank_silent").map_err(failed)?;
     let refund_open: bool = row.try_get("refund_open").map_err(failed)?;
     let balance_negative: bool = row.try_get("balance_negative").map_err(failed)?;
+    let prepared: bool = row.try_get("prepared").map_err(failed)?;
+    let prepared_without_a_payout = prepared && last_payout.is_none();
     let reason = match UnpaidReason::of_merchant(
-        switched_on,
+        merchant_is_paid || prepared_without_a_payout,
         merchant,
         last_payout.map(|(_, status)| LastPayout {
             status,
@@ -958,9 +978,7 @@ fn waiting(row: &PgRow) -> Result<(UnpaidReason, PayoutIdAndStatus), StoreFailed
         UnpaidReason::MerchantNotReconciled => UnpaidReason::MerchantNotReconciled,
         _ if refund_open => UnpaidReason::RefundInProgress,
         _ if balance_negative => UnpaidReason::MerchantBalanceNegative,
-        UnpaidReason::NotTried if row.try_get("prepared").map_err(failed)? => {
-            UnpaidReason::PayoutUnconfirmed
-        }
+        UnpaidReason::NotTried if prepared => UnpaidReason::PayoutUnconfirmed,
         reason => reason,
     };
     Ok((reason, last_payout))
@@ -1958,8 +1976,9 @@ impl Payments for PgStore {
                          AND p.claimed_at IS NOT NULL) AS prepared,
                  EXISTS (SELECT FROM payout_preparation p WHERE p.payment_id = payment.payment_id
                          AND p.return_number IS NOT NULL) AS payout_returned, \
-                 (SELECT merchant.merchant_status FROM merchant \
-                  WHERE merchant.merchant_id = payment.franchise_id) AS merchant_status, ",
+                 ",
+                merchant_is_paid!("payment.franchise_id"),
+                " AS merchant_is_paid, ",
                 merchant_mismatched!("payment.franchise_id"),
                 " AS merchant_held, ",
                 merchant_stop_named!("payment.franchise_id"),
@@ -2456,7 +2475,7 @@ impl Payouts for PgStore {
              FROM payout JOIN payout_payment ON payout_payment.payout_id = payout.payout_id \
              JOIN payment ON payment.payment_id = payout_payment.payment_id \
              WHERE (payout.payout_status = ANY($1) OR payout.payout_status = ANY($2)) AND ",
-            the_last_attempt_of_a_paid_payment_of_a_merchant_switched_on!(),
+            the_last_attempt_of_a_paid_payment!(),
             " ORDER BY payout.payout_status = ANY($2), payout.unanswered_since IS NOT NULL, random()"
         ))
         .bind(statuses(&PayoutStatus::OPEN))
@@ -2508,20 +2527,6 @@ impl Payouts for PgStore {
         Ok((status, row.try_get("changed").map_err(failed)?))
     }
 
-    async fn hold(&self, payment_id: i64, hold: SettlementHold) -> Result<(), StoreFailed> {
-        self.changed(
-            sqlx::query(
-                "UPDATE payment SET settlement_hold = $2, settlement_held_at = now() \
-                 WHERE payment_id = $1 AND payment_status = 'PAID' \
-                   AND settlement_hold IS DISTINCT FROM $2",
-            )
-            .bind(payment_id)
-            .bind(hold.as_str()),
-        )
-        .await?;
-        Ok(())
-    }
-
     async fn hold_the_quote(
         &self,
         payment_id: i64,
@@ -2543,15 +2548,13 @@ impl Payouts for PgStore {
         .map_err(failed)
     }
 
-    async fn release(&self, payment_id: i64, held: &[SettlementHold]) -> Result<(), StoreFailed> {
-        let held: Vec<&str> = held.iter().flat_map(|hold| hold.stored_as()).collect();
+    async fn release(&self, payment_id: i64) -> Result<(), StoreFailed> {
         self.changed(
             sqlx::query(
                 "UPDATE payment SET settlement_hold = NULL, settlement_held_at = NULL \
-                 WHERE payment_id = $1 AND settlement_hold = ANY($2)",
+                 WHERE payment_id = $1 AND settlement_hold IS NOT NULL",
             )
-            .bind(payment_id)
-            .bind(held),
+            .bind(payment_id),
         )
         .await?;
         Ok(())
@@ -2681,7 +2684,7 @@ impl Payouts for PgStore {
              payout.bank_account_number, payout.payout_status \
              FROM payout JOIN payout_payment ON payout_payment.payout_id = payout.payout_id \
              WHERE payout.payout_id = $1 AND payout.payout_status = ANY($2) AND ",
-            the_last_attempt_of_a_paid_payment_of_a_merchant_switched_on!(),
+            the_last_attempt_of_a_paid_payment!(),
             " FOR UPDATE OF payout"
         ))
         .bind(payout_id)
@@ -2731,7 +2734,7 @@ impl Payouts for PgStore {
                                JOIN payout closed ON closed.payout_id = earlier.payout_id \
                                WHERE earlier.payment_id = payout_payment.payment_id \
                                  AND closed.payout_status = 'CLOSED_BUT_PAID') AND ",
-            the_last_attempt_of_a_paid_payment_of_a_merchant_switched_on!(),
+            the_last_attempt_of_a_paid_payment_of_a_merchant_that_is_paid!(),
             " AND NOT ",
             merchant_mismatched!("payout.merchant_id"),
             " FOR UPDATE OF payout"
@@ -2993,17 +2996,15 @@ impl Payouts for PgStore {
     ) -> Result<Option<Payment>, StoreFailed> {
         let ledger_holds: Vec<&str> = SettlementHold::ALL
             .into_iter()
-            .filter(|hold| hold.from_the_ledger())
             .map(SettlementHold::as_str)
             .collect();
         let mut transaction = self.database.begin().await.map_err(failed)?;
         let Some(held) = sqlx::query_scalar::<_, String>(concat!(
             "SELECT settlement_hold FROM payment \
              WHERE payment_id = $1 AND payment_status = 'PAID' AND settlement_hold = ANY($2) \
-               AND NOT EXISTS (SELECT 1 FROM merchant \
-                               WHERE merchant.merchant_id = payment.franchise_id \
-                                 AND merchant.merchant_status <> 'ACTIVE') \
-               AND NOT ",
+               AND ",
+            merchant_is_paid!("payment.franchise_id"),
+            " AND NOT ",
             merchant_mismatched!("payment.franchise_id"),
             " FOR UPDATE"
         ))

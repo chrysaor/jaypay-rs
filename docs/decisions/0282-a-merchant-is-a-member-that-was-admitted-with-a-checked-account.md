@@ -40,7 +40,6 @@ With 0.22.0 in the same environment: payment-service of 0.22.0 runs on the schem
 
 - Nobody at JayPay looks at an application. The number is checked for its shape only, not with the tax office, and the representative is not checked at all.
 - The merchants of before stop taking payments at the upgrade until each applies. Nothing admits them for them, because the facts an admission states are theirs to state.
-- A paid payment of a merchant that was not admitted is still paid out by this change, as before. The settlement reads only admitted merchants in the change that follows, which also removes `NO_BANK_ACCOUNT`.
 - An admission cannot be changed or withdrawn. A merchant is switched off with its status.
 - The account is checked once. A merchant may register another account later, and banking-service chooses the account of each payout, see [0278](0278-banking-service-chooses-the-account-of-a-payout.md).
 
@@ -52,3 +51,4 @@ When an application must wait for a person, when the number is checked with the 
 
 - [#1093](https://github.com/chrysaor/jaypay-rs/issues/1093)
 - [The admission](../api-contract.md#put-merchantsmerchantidadmission)
+- [0283](0283-only-a-merchant-that-was-admitted-and-is-switched-on-is-paid-out.md), who is paid out

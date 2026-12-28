@@ -546,7 +546,7 @@ async fn a_paid_payment_that_is_not_paid_out_carries_its_reason_and_the_merchant
     let reason = |listed: Value| listed["payments"][0]["unpaidReason"].clone();
     let listed = received(&service, &merchant, &[]).await;
     assert_eq!(listed["payments"][0]["paymentId"], waiting);
-    assert_eq!(reason(listed), "NO_BANK_ACCOUNT");
+    assert_eq!(reason(listed), "NOT_TRIED");
 
     let switched_on = read(
         &service,
