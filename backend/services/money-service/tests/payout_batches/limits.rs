@@ -1,0 +1,290 @@
+use serde_json::{Value, json};
+use sqlx::{Connection, PgConnection};
+
+use super::support::{Postgres, generated};
+
+const REQUEST: &str = "public.request_payout_batch_limit(text,text,bigint,bigint[],text,text)";
+const APPROVE: &str = "public.approve_payout_batch_limit(text)";
+const STOP: &str = "INSERT INTO payout_block
+    (scope, cause, opened_incarnation, opened_at, opened_revision,
+     last_observed_incarnation, last_observed_revision)
+    SELECT 'GLOBAL', 'STAFF', incarnation, now(), revision, incarnation, revision FROM payout_control";
+const TOTAL: (&str, Option<i64>) = ("TOTAL", None);
+const DEFAULT: (&str, Option<i64>) = ("DEFAULT", None);
+const MERCHANT: (&str, Option<i64>) = ("MERCHANT", Some(42));
+
+struct Operators {
+    postgres: Postgres,
+    owner: PgConnection,
+    maker: PgConnection,
+    checker: PgConnection,
+}
+
+impl Operators {
+    async fn stopped() -> Self {
+        let mut ops = Self::start().await;
+        ops.run(STOP).await;
+        ops
+    }
+
+    async fn start() -> Self {
+        let postgres = Postgres::start().await;
+        let mut owner = PgConnection::connect(&postgres.owner_url).await.unwrap();
+        sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+            "CREATE ROLE maker LOGIN;
+             CREATE ROLE checker LOGIN;
+             GRANT CONNECT ON DATABASE money TO maker, checker;
+             GRANT USAGE ON SCHEMA public TO maker, checker;
+             GRANT EXECUTE ON FUNCTION {REQUEST} TO maker;
+             GRANT EXECUTE ON FUNCTION {APPROVE} TO maker, checker"
+        )))
+        .execute(&mut owner)
+        .await
+        .unwrap();
+        let maker = PgConnection::connect(&postgres.url_of("maker"))
+            .await
+            .unwrap();
+        let checker = PgConnection::connect(&postgres.url_of("checker"))
+            .await
+            .unwrap();
+        Self {
+            postgres,
+            owner,
+            maker,
+            checker,
+        }
+    }
+
+    async fn run(&mut self, statement: &'static str) {
+        sqlx::raw_sql(statement)
+            .execute(&mut self.owner)
+            .await
+            .unwrap();
+    }
+
+    async fn agreed(
+        &mut self,
+        scope: (&str, Option<i64>),
+        limits: &[i64],
+    ) -> Result<Value, sqlx::Error> {
+        let key = generated(32);
+        request(&mut self.maker, &key, scope, limits).await?;
+        approve(&mut self.checker, &key).await
+    }
+
+    async fn kept(&mut self) -> Value {
+        sqlx::query_scalar(
+            "SELECT jsonb_build_array(
+                (SELECT jsonb_build_array(round_amount, unresolved_amount) FROM payout_total_limit),
+                (SELECT jsonb_object_agg(coalesce(merchant_id::text, 'default'), maximum)
+                 FROM payout_merchant_limit),
+                (SELECT jsonb_build_array(round_id, round_amount, unresolved_amount)
+                 FROM payout_usage WHERE incarnation = (SELECT incarnation FROM payout_control)))",
+        )
+        .fetch_one(&mut self.owner)
+        .await
+        .unwrap()
+    }
+}
+
+async fn request(
+    connection: &mut PgConnection,
+    key: &str,
+    (scope, merchant): (&str, Option<i64>),
+    limits: &[i64],
+) -> Result<Value, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT public.request_payout_batch_limit($1, $2, $3, $4, 'Review exposure', 'CASE-1')",
+    )
+    .bind(key)
+    .bind(scope)
+    .bind(merchant)
+    .bind(limits)
+    .fetch_one(connection)
+    .await
+}
+
+async fn approve(connection: &mut PgConnection, key: &str) -> Result<Value, sqlx::Error> {
+    sqlx::query_scalar("SELECT public.approve_payout_batch_limit($1)")
+        .bind(key)
+        .fetch_one(connection)
+        .await
+}
+
+fn refusal<T: std::fmt::Debug>(answer: Result<T, sqlx::Error>) -> String {
+    answer
+        .unwrap_err()
+        .as_database_error()
+        .unwrap()
+        .message()
+        .to_owned()
+}
+
+#[tokio::test]
+async fn the_limits_of_a_batch_are_changed_by_two_people_and_never_by_the_service() {
+    let mut ops = Operators::stopped().await;
+    for signature in [REQUEST, APPROVE] {
+        for role in ["money_service", "public"] {
+            let allowed: bool = sqlx::query_scalar(
+                "SELECT has_function_privilege($1, to_regprocedure($2), 'EXECUTE')",
+            )
+            .bind(role)
+            .bind(signature)
+            .fetch_one(&mut ops.owner)
+            .await
+            .unwrap();
+            assert!(!allowed, "{role} {signature}");
+        }
+    }
+    let key = generated(32);
+    assert!(
+        request(&mut ops.checker, &key, TOTAL, &[500, 900])
+            .await
+            .is_err()
+    );
+    let proposal = request(&mut ops.maker, &key, TOTAL, &[500, 900])
+        .await
+        .unwrap();
+    assert_eq!(proposal["requested_by"], "maker");
+    assert_eq!(
+        request(&mut ops.maker, &key, TOTAL, &[500, 900])
+            .await
+            .unwrap(),
+        proposal
+    );
+    assert_eq!(
+        refusal(request(&mut ops.maker, &key, TOTAL, &[501, 900]).await),
+        "Conflicting payout limit request"
+    );
+    assert_eq!(
+        refusal(approve(&mut ops.maker, &key).await),
+        "A different person must approve the request"
+    );
+    assert_eq!(ops.kept().await, json!([null, null, null]));
+    let receipt = approve(&mut ops.checker, &key).await.unwrap();
+    assert_eq!(
+        (&receipt["version"], &receipt["approved_by"]),
+        (&json!(1), &json!("checker"))
+    );
+    assert_eq!(approve(&mut ops.checker, &key).await.unwrap(), receipt);
+    ops.agreed(DEFAULT, &[300]).await.unwrap();
+    ops.agreed(MERCHANT, &[500]).await.unwrap();
+    assert_eq!(
+        ops.kept().await,
+        json!([[500, 900], {"default": 300, "42": 500}, [1, 0, 0]])
+    );
+}
+
+#[tokio::test]
+async fn a_total_below_the_largest_batch_of_a_merchant_is_refused_from_both_sides() {
+    let mut ops = Operators::stopped().await;
+    let above = "The largest batch of a merchant cannot be above a total limit";
+    let below = "A total limit cannot be below the largest batch of a merchant";
+    assert_eq!(refusal(ops.agreed(DEFAULT, &[1]).await), above);
+    ops.agreed(TOTAL, &[500, 400]).await.unwrap();
+    assert_eq!(refusal(ops.agreed(DEFAULT, &[401]).await), above);
+    assert_eq!(refusal(ops.agreed(MERCHANT, &[401]).await), above);
+    ops.agreed(DEFAULT, &[300]).await.unwrap();
+    ops.agreed(MERCHANT, &[400]).await.unwrap();
+    assert_eq!(refusal(ops.agreed(TOTAL, &[399, 400]).await), below);
+    assert_eq!(refusal(ops.agreed(TOTAL, &[400, 399]).await), below);
+    ops.agreed(TOTAL, &[400, 400]).await.unwrap();
+    let (raised, lowered) = (generated(32), generated(32));
+    ops.agreed(MERCHANT, &[100]).await.unwrap();
+    request(&mut ops.maker, &raised, MERCHANT, &[400])
+        .await
+        .unwrap();
+    request(&mut ops.maker, &lowered, TOTAL, &[300, 300])
+        .await
+        .unwrap();
+    approve(&mut ops.checker, &lowered).await.unwrap();
+    assert_eq!(refusal(approve(&mut ops.checker, &raised).await), above);
+    assert_eq!(
+        ops.kept().await,
+        json!([[300, 300], {"default": 300, "42": 100}, [1, 0, 0]])
+    );
+}
+
+#[tokio::test]
+async fn an_approval_made_stale_by_another_change_is_refused_and_one_of_two_at_once_wins() {
+    let mut ops = Operators::stopped().await;
+    let (one, other, late) = (generated(32), generated(32), generated(32));
+    for (key, limits) in [
+        (&one, [500, 500]),
+        (&other, [600, 600]),
+        (&late, [700, 700]),
+    ] {
+        request(&mut ops.maker, key, TOTAL, &limits).await.unwrap();
+    }
+    let mut peer = PgConnection::connect(&ops.postgres.url_of("checker"))
+        .await
+        .unwrap();
+    let (a, b) = tokio::join!(approve(&mut ops.checker, &one), approve(&mut peer, &other));
+    assert_eq!(
+        usize::from(a.is_ok()) + usize::from(b.is_ok()),
+        1,
+        "{a:?} {b:?}"
+    );
+    assert_eq!(
+        refusal(approve(&mut ops.checker, &late).await),
+        "Stale payout limit request"
+    );
+}
+
+#[tokio::test]
+async fn both_steps_need_a_global_staff_stop_and_values_of_their_scope() {
+    let mut ops = Operators::start().await;
+    let key = generated(32);
+    assert!(request(&mut ops.maker, &key, TOTAL, &[1, 1]).await.is_err());
+    ops.run(STOP).await;
+    for (scope, limits) in [
+        (TOTAL, vec![1]),
+        (TOTAL, vec![1, 1, 1]),
+        (TOTAL, vec![-1, 1]),
+        (("TOTAL", Some(42)), vec![1, 1]),
+        (("MERCHANT", None), vec![0]),
+        (("DEFAULT", Some(42)), vec![0]),
+        (DEFAULT, vec![0, 0]),
+        (("OTHER", None), vec![0]),
+        (("MERCHANT", Some(0)), vec![0]),
+    ] {
+        assert!(
+            request(&mut ops.maker, &generated(32), scope, &limits)
+                .await
+                .is_err(),
+            "{scope:?} {limits:?}"
+        );
+    }
+    request(&mut ops.maker, &key, TOTAL, &[1, 1]).await.unwrap();
+    ops.run("UPDATE payout_block SET cause = 'LEDGER'").await;
+    assert!(approve(&mut ops.checker, &key).await.is_err());
+    ops.run("UPDATE payout_block SET cause = 'STAFF'").await;
+    ops.run("UPDATE payout_control SET revision = revision + 1")
+        .await;
+    assert_eq!(
+        refusal(approve(&mut ops.checker, &key).await),
+        "Stale payout limit request"
+    );
+}
+
+#[tokio::test]
+async fn batches_get_no_limit_above_zero_while_payouts_sent_alone_have_one() {
+    let mut ops = Operators::stopped().await;
+    ops.run(
+        "INSERT INTO payout_budget_limit
+         SELECT incarnation, 1, 'KRW', merchant, 1, 1, 1, 1
+         FROM payout_control, (VALUES (NULL::bigint), (42)) AS scope(merchant)",
+    )
+    .await;
+    assert!(
+        refusal(ops.agreed(TOTAL, &[1, 1]).await)
+            .starts_with("The limits of payouts sent one by one")
+    );
+    ops.agreed(TOTAL, &[0, 0]).await.unwrap();
+    ops.run(
+        "UPDATE payout_budget_limit
+         SET round_count = 0, round_amount = 0, unresolved_count = 0, unresolved_amount = 0",
+    )
+    .await;
+    ops.agreed(TOTAL, &[1, 1]).await.unwrap();
+}

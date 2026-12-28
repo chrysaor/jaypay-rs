@@ -1,0 +1,582 @@
+use super::{
+    ACCOUNT, ANOTHER_ACCOUNT, Batches, NOT_OF_THE_ACCOUNT, OF_THE_ACCOUNT, PRICE, StatusCode,
+    closing, json, names, new_member, sorted, until_waits_for,
+};
+use crate::support::{business_zone, concurrently, serve};
+use sqlx::Connection;
+
+const MANY: i64 = 1_000 * PRICE;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_instances_asked_at_once_make_one_batch_of_every_recorded_payout() {
+    let batches = Batches::with_limits(MANY, MANY, MANY).await;
+    let peer = super::Caller::of(&batches.money, "payment-service").await;
+    let merchant = new_member();
+    let mut paid = Vec::new();
+    for price in [PRICE, 2 * PRICE, 3 * PRICE] {
+        paid.push(batches.recorded(&merchant, price).await);
+    }
+    let body = batches.make_body(&merchant, ACCOUNT).await;
+    let turn = std::sync::atomic::AtomicUsize::new(0);
+    let answers = concurrently(8, || {
+        let turn = turn.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let caller = if turn.is_multiple_of(2) {
+            &batches.payment
+        } else {
+            &peer
+        };
+        let request = batches.post(caller, "/ledger/payout-batches", &body);
+        async move {
+            let answer = request.send().await.unwrap();
+            assert_eq!(answer.status(), StatusCode::OK);
+            serde_json::from_str::<super::Value>(&answer.text().await.unwrap()).unwrap()
+        }
+    })
+    .await;
+    let made = answers
+        .iter()
+        .filter(|answer| answer["decision"] == "MADE")
+        .count();
+    assert_eq!(made, 1, "{answers:?}");
+    let batch = &answers[0]["batch"];
+    assert!(
+        answers.iter().all(|answer| answer["batch"] == *batch),
+        "{answers:?}"
+    );
+    assert_eq!(batch["amount"], 6 * PRICE);
+    assert_eq!(batch["payments"], 3);
+    assert_eq!(batch["state"], "OPEN");
+    let id: uuid::Uuid = batch["batchId"].as_str().unwrap().parse().unwrap();
+    assert_eq!(id.get_version_num(), 7);
+    assert_eq!(
+        names(batches.items(batch).await),
+        sorted(&paid.iter().collect::<Vec<_>>())
+    );
+    assert_eq!(batches.total("SELECT count(*) FROM payout_batch").await, 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_repeated_request_reads_the_same_batch_under_a_stop_and_after_it_was_closed() {
+    let batches = Batches::with_limits(MANY, MANY, MANY).await;
+    let merchant = new_member();
+    let first = batches.recorded(&merchant, PRICE).await;
+    let batch = batches.made(&merchant).await;
+    let late = batches.recorded(&merchant, PRICE).await;
+    batches.stop().await;
+    let again = batches.make(&merchant, ACCOUNT).await;
+    assert_eq!(again["decision"], "BATCH_OF_THE_DAY", "{again}");
+    assert_eq!(again["batch"], batch);
+    assert_eq!(names(batches.items(&batch).await), sorted(&[&first]));
+    batches.close(&batch, "closed_as = 'MOVED'").await;
+    let closed = batches.make(&merchant, ACCOUNT).await;
+    assert_eq!(closed["batch"]["batchId"], batch["batchId"]);
+    assert_eq!(closed["batch"]["state"], "MOVED");
+    batches.lift().await;
+    batches.a_day_passes().await;
+    let next = batches.made(&merchant).await;
+    assert_eq!(names(batches.items(&next).await), sorted(&[&late]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_open_batch_keeps_the_next_day_from_making_another() {
+    let batches = Batches::with_limits(MANY, MANY, MANY).await;
+    let merchant = new_member();
+    batches.recorded(&merchant, PRICE).await;
+    let batch = batches.made(&merchant).await;
+    batches.recorded(&merchant, PRICE).await;
+    batches.a_day_passes().await;
+    for answer in [
+        batches.make(&merchant, ACCOUNT).await,
+        batches.ready(&merchant, PRICE).await,
+    ] {
+        assert_eq!(answer["decision"], "OPEN_BATCH", "{answer}");
+        assert_eq!(answer["batch"]["batchId"], batch["batchId"]);
+    }
+    assert_eq!(batches.total("SELECT count(*) FROM payout_batch").await, 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_batch_asked_for_while_the_last_one_closes_waits_and_takes_what_it_released() {
+    let batches = Batches::with_limits(MANY, MANY, MANY).await;
+    let merchant = new_member();
+    let first = batches.recorded(&merchant, PRICE).await;
+    let batch = batches.made(&merchant).await;
+    let late = batches.recorded(&merchant, 2 * PRICE).await;
+    batches.a_day_passes().await;
+    let mut closer = batches.money.owner.begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext('payout-batch'), hashtext($1))")
+        .bind(&merchant)
+        .execute(&mut *closer)
+        .await
+        .unwrap();
+    let body = batches.make_body(&merchant, ACCOUNT).await;
+    let request = batches.post(&batches.payment, "/ledger/payout-batches", &body);
+    let asked = tokio::spawn(async move { request.send().await.unwrap().text().await.unwrap() });
+    until_waits_for(&batches.money, "hashtext('payout-batch')").await;
+    sqlx::raw_sql(sqlx::AssertSqlSafe(closing(&batch, NOT_OF_THE_ACCOUNT)))
+        .execute(&mut *closer)
+        .await
+        .unwrap();
+    closer.commit().await.unwrap();
+    let answer: super::Value = serde_json::from_str(&asked.await.unwrap()).unwrap();
+    assert_eq!(answer["decision"], "MADE", "{answer}");
+    assert_eq!(answer["batch"]["amount"], 3 * PRICE);
+    assert_eq!(
+        names(batches.items(&answer["batch"]).await),
+        sorted(&[&first, &late])
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_moved_batch_is_never_taken_again() {
+    let batches = Batches::with_limits(MANY, MANY, MANY).await;
+    let merchant = new_member();
+    batches.recorded(&merchant, PRICE).await;
+    let batch = batches.made(&merchant).await;
+    batches.close(&batch, "closed_as = 'MOVED'").await;
+    batches.a_day_passes().await;
+    let answer = batches.make(&merchant, ACCOUNT).await;
+    assert_eq!(answer, json!({"decision": "NOTHING_TO_SEND"}));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_account_is_not_used_again_and_a_new_one_carries_everything() {
+    let batches = Batches::with_limits(MANY, MANY, MANY).await;
+    let merchant = new_member();
+    let first = batches.recorded(&merchant, PRICE).await;
+    let batch = batches.made(&merchant).await;
+    batches.granted(&batch).await;
+    batches.close(&batch, OF_THE_ACCOUNT).await;
+    batches.a_day_passes().await;
+    let late = batches.recorded(&merchant, PRICE).await;
+    let waits = batches.make(&merchant, ACCOUNT).await;
+    assert_eq!(waits["decision"], "WAITS", "{waits}");
+    assert_eq!(waits["reason"], "NEW_ACCOUNT_NEEDED");
+    assert_eq!(waits["amount"], 2 * PRICE);
+    let ready = batches.ready(&merchant, PRICE).await;
+    assert_eq!(ready["reason"], "NEW_ACCOUNT_NEEDED", "{ready}");
+    assert_eq!(ready["since"], waits["since"]);
+    let made = batches.make(&merchant, ANOTHER_ACCOUNT).await;
+    assert_eq!(made["decision"], "MADE", "{made}");
+    assert_eq!(
+        names(batches.items(&made["batch"]).await),
+        sorted(&[&first, &late])
+    );
+    assert_eq!(
+        batches
+            .total("SELECT count(*) FROM payout_batch_wait")
+            .await,
+        0
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_batch_above_the_maximum_waits_whole_with_its_reason_and_start_until_the_limit_is_raised()
+{
+    let batches = Batches::with_limits(MANY, MANY, PRICE).await;
+    let merchant = new_member();
+    batches.recorded(&merchant, PRICE).await;
+    batches.recorded(&merchant, PRICE).await;
+    let first = batches.make(&merchant, ACCOUNT).await;
+    assert_eq!(first["decision"], "WAITS", "{first}");
+    assert_eq!(first["reason"], "OVER_THE_MAXIMUM");
+    assert_eq!(first["amount"], 2 * PRICE);
+    batches.recorded(&merchant, PRICE).await;
+    let second = batches.make(&merchant, ACCOUNT).await;
+    assert_eq!(second["reason"], "OVER_THE_MAXIMUM");
+    assert_eq!(second["since"], first["since"]);
+    assert_eq!(second["amount"], 3 * PRICE);
+    let kept: (String, i64, bool) = sqlx::query_as(
+        "SELECT reason, amount, since < now() FROM payout_batch_wait WHERE merchant_id::text = $1",
+    )
+    .bind(&merchant)
+    .fetch_one(batches.money.database.pool())
+    .await
+    .unwrap();
+    assert_eq!(kept, ("OVER_THE_MAXIMUM".to_owned(), 3 * PRICE, true));
+    assert_eq!(batches.total("SELECT count(*) FROM payout_batch").await, 0);
+
+    batches
+        .money
+        .execute("DELETE FROM payout_merchant_limit")
+        .await;
+    let changed = batches.make(&merchant, ACCOUNT).await;
+    assert_eq!(changed["reason"], "LIMIT_NOT_APPROVED", "{changed}");
+    assert_ne!(changed["since"], first["since"]);
+
+    batches.limits(MANY, MANY, 3 * PRICE).await;
+    let batch = batches.made(&merchant).await;
+    assert_eq!(batch["amount"], 3 * PRICE);
+    assert_eq!(
+        batches
+            .total("SELECT count(*) FROM payout_batch_wait")
+            .await,
+        0
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_merchant_with_its_own_maximum_uses_it_and_every_other_one_the_default() {
+    let batches = Batches::with_limits(MANY, MANY, PRICE).await;
+    let (own, lower, other) = (new_member(), new_member(), new_member());
+    batches
+        .money
+        .execute(&format!(
+            "INSERT INTO payout_merchant_limit VALUES ('KRW', {own}, {}), ('KRW', {lower}, {})",
+            2 * PRICE,
+            PRICE - 1
+        ))
+        .await;
+    for (merchant, coming, decision) in [
+        (&own, 2 * PRICE, "READY"),
+        (&own, 2 * PRICE + 1, "WAITS"),
+        (&lower, PRICE - 1, "READY"),
+        (&lower, PRICE, "WAITS"),
+        (&other, PRICE, "READY"),
+        (&other, PRICE + 1, "WAITS"),
+    ] {
+        let answer = batches.ready(merchant, coming).await;
+        assert_eq!(answer["decision"], decision, "{merchant} {coming} {answer}");
+        assert_eq!(answer["amount"], coming);
+    }
+}
+
+async fn owes(batches: &Batches, merchant: &str, amount: i64) {
+    let paid = batches.recorded(merchant, amount).await;
+    let (status, answer) = batches
+        .money
+        .post_json(
+            "/ledger/refund-decisions",
+            &json!({
+                "paymentId": paid.payment_id, "refundId": new_member(),
+                "debitRequestId": paid.debit, "payerId": paid.payer,
+                "merchantId": merchant, "amount": amount, "fee": 0, "afterPayout": true
+            })
+            .to_string(),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_merchant_that_owes_more_than_the_batch_waits_and_a_day_offset_in_full_sends_nothing() {
+    let batches = Batches::with_limits(MANY, MANY, MANY).await;
+    let merchant = new_member();
+    owes(&batches, &merchant, PRICE).await;
+    let moved = batches.made(&merchant).await;
+    batches.close(&moved, "closed_as = 'MOVED'").await;
+    batches.a_day_passes().await;
+    batches.recorded(&merchant, PRICE / 2).await;
+    let waits = batches.make(&merchant, ACCOUNT).await;
+    assert_eq!(waits["reason"], "OWES_MORE", "{waits}");
+    assert_eq!(waits["amount"], PRICE / 2);
+    let short = batches.ready(&merchant, PRICE / 4).await;
+    assert_eq!(short["reason"], "OWES_MORE", "{short}");
+
+    let covered = new_member();
+    owes(&batches, &covered, PRICE).await;
+    let moved = batches.made(&covered).await;
+    batches.close(&moved, "closed_as = 'MOVED'").await;
+    batches.a_day_passes().await;
+    let ready = batches.ready(&covered, PRICE).await;
+    assert_eq!(ready, json!({"decision": "READY", "amount": 0}));
+    let paid = batches.paid(&covered, PRICE).await;
+    let (status, offset) = batches.record(&paid, PRICE, PRICE).await;
+    assert_eq!(status, StatusCode::OK, "{offset}");
+    assert_eq!(offset["sent"], 0);
+    let nothing = batches.make(&covered, ACCOUNT).await;
+    assert_eq!(nothing, json!({"decision": "NOTHING_TO_SEND"}));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_payout_is_marked_once_and_neither_way_takes_the_payout_of_the_other() {
+    let batches = Batches::with_limits(MANY, MANY, MANY).await;
+    let merchant = new_member();
+    let alone = batches.paid(&merchant, PRICE).await;
+    let (status, answer) = batches
+        .money
+        .post_json("/ledger/payouts", &alone.body(PRICE, 0).to_string())
+        .await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let (status, answer) = batches.record(&alone, PRICE, 0).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{answer}");
+    assert_eq!(answer["error"], "PAYOUT_RECORDED_OTHERWISE");
+    assert_eq!(
+        batches
+            .total("SELECT count(*) FROM payout_obligation WHERE for_batch")
+            .await,
+        0
+    );
+
+    let batched = batches.recorded(&merchant, PRICE).await;
+    let (status, answer) = batches.record(&batched, PRICE, 0).await;
+    assert_eq!(
+        (status, &answer["recorded"]),
+        (StatusCode::OK, &json!("BEFORE"))
+    );
+    let (status, answer) = batches
+        .money
+        .post_json("/ledger/payouts", &batched.body(PRICE, 0).to_string())
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{answer}");
+    let (status, answer) = batches
+        .money
+        .post_json(
+            "/ledger/payouts/confirm",
+            &json!({"paymentId": batched.payment_id}).to_string(),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{answer}");
+    assert_eq!(answer["error"], "PAYOUT_EVIDENCE_REQUIRED");
+    let batch = batches.made(&merchant).await;
+    assert_eq!(names(batches.items(&batch).await), sorted(&[&batched]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_makes_no_batch_and_leaves_no_reason_of_its_own() {
+    let batches = Batches::with_limits(MANY, MANY, MANY).await;
+    let merchant = new_member();
+    batches.recorded(&merchant, PRICE).await;
+    batches.stop().await;
+    for answer in [
+        batches.make(&merchant, ACCOUNT).await,
+        batches.ready(&merchant, PRICE).await,
+    ] {
+        assert_eq!(answer, json!({"decision": "BLOCKED"}));
+    }
+    assert_eq!(
+        batches
+            .total("SELECT count(*) FROM payout_batch_wait")
+            .await,
+        0
+    );
+    batches.lift().await;
+    batches.made(&merchant).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_today_makes_a_batch() {
+    let batches = Batches::with_limits(MANY, MANY, MANY).await;
+    let merchant = new_member();
+    batches.recorded(&merchant, PRICE).await;
+    let today = batches.today().await;
+    let mut body = batches.make_body(&merchant, ACCOUNT).await;
+    for day in [today.next_day().unwrap(), today.previous_day().unwrap()] {
+        body["payoutDay"] = json!(day.to_string());
+        let (status, _) = batches.asked("/ledger/payout-batches", &body).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{day}");
+    }
+    for wrong in [
+        json!({"payoutDay": "2026-13-01"}),
+        json!({"payoutDay": "2026-1-1"}),
+        json!({"accountId": "0"}),
+        json!({"merchantId": "01"}),
+        json!({"currency": "USD"}),
+        json!({"extra": 1}),
+    ] {
+        let mut body = batches.make_body(&merchant, ACCOUNT).await;
+        body.as_object_mut()
+            .unwrap()
+            .extend(wrong.as_object().unwrap().clone());
+        let (status, _) = batches.asked("/ledger/payout-batches", &body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    }
+    assert_eq!(batches.total("SELECT count(*) FROM payout_batch").await, 0);
+    batches
+        .clock
+        .shows(today.next_day().unwrap(), time::macros::time!(00:00:01))
+        .await;
+    let answer = batches.make(&merchant, ACCOUNT).await;
+    assert_eq!(
+        answer["decision"], "BLOCKED",
+        "the evidence is a day old: {answer}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sum_that_does_not_fit_waits_as_above_the_maximum() {
+    let batches = Batches::with_limits(i64::MAX, i64::MAX, i64::MAX - 1).await;
+    let merchant = new_member();
+    batches.recorded(&merchant, PRICE).await;
+    let near = batches.recorded(&merchant, PRICE).await;
+    batches
+        .money
+        .execute(&format!(
+            "UPDATE payout_obligation SET owed = {0}, sent = {0} WHERE payment_id = {1}",
+            i64::MAX,
+            near.payment_id
+        ))
+        .await;
+    let answer = batches.make(&merchant, ACCOUNT).await;
+    assert_eq!(answer["reason"], "OVER_THE_MAXIMUM", "{answer}");
+    assert_eq!(answer["amount"], i64::MAX);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_batch_is_read_with_its_payments_page_by_page() {
+    let batches = Batches::with_limits(MANY, MANY, MANY).await;
+    let merchant = new_member();
+    let mut paid = Vec::new();
+    for _ in 0..3 {
+        paid.push(batches.recorded(&merchant, PRICE).await);
+    }
+    let batch = batches.made(&merchant).await;
+    let id = batch["batchId"].as_str().unwrap();
+    let read = |query: String| {
+        batches.money.send_once(
+            batches
+                .money
+                .client()
+                .get(format!(
+                    "{}/ledger/payout-batches/{id}{query}",
+                    batches.payment.address
+                ))
+                .headers(batches.payment.headers.clone()),
+        )
+    };
+    let ids = sorted(&paid.iter().collect::<Vec<_>>());
+    let (status, first) = read("?limit=2".to_owned()).await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    assert_eq!(first["batch"], batch);
+    assert_eq!(
+        first["payments"],
+        json!([
+            {"paymentId": ids[0], "sent": PRICE}, {"paymentId": ids[1], "sent": PRICE}
+        ])
+    );
+    assert_eq!(first["next"], json!(ids[1]));
+    let (_, last) = read(format!("?limit=2&after={}", ids[1])).await;
+    assert_eq!(
+        last["payments"],
+        json!([{"paymentId": ids[2], "sent": PRICE}])
+    );
+    assert_eq!(last["next"], super::Value::Null);
+    let (_, whole) = read(String::new()).await;
+    assert_eq!(whole["payments"].as_array().unwrap().len(), 3);
+    for query in ["?limit=0", "?limit=1001", "?after=x", "?page=1"] {
+        assert_eq!(
+            read(query.to_owned()).await.0,
+            StatusCode::BAD_REQUEST,
+            "{query}"
+        );
+    }
+    let unknown = uuid::Uuid::now_v7();
+    let (status, _) = batches
+        .money
+        .send_once(
+            batches
+                .money
+                .client()
+                .get(format!(
+                    "{}/ledger/payout-batches/{unknown}",
+                    batches.payment.address
+                ))
+                .headers(batches.payment.headers.clone()),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_batch_needs_the_proven_caller_and_the_grants_switched_on() {
+    let batches = Batches::with_limits(MANY, MANY, MANY).await;
+    let merchant = new_member();
+    let paid = batches.recorded(&merchant, PRICE).await;
+    let making = batches.make_body(&merchant, ACCOUNT).await;
+    let mut asking = making.clone();
+    asking["amount"] = json!(PRICE);
+    let batch = json!({"batchId": uuid::Uuid::now_v7().to_string(), "merchantId": merchant, "amount": PRICE});
+    let dispatching = batches.dispatch_body(&batch).await;
+    let recording = paid.body(PRICE, 0);
+    let off = serve(money_service::payout_batch_routes(
+        batches.money.database.clone(),
+        batches.money.ledger.clone(),
+        business_zone(),
+        false,
+    ))
+    .await;
+    let unproven = serve(money_service::payout_batch_routes(
+        batches.money.database.clone(),
+        batches.money.ledger.clone(),
+        business_zone(),
+        true,
+    ))
+    .await;
+    for (path, body, stranger) in [
+        ("/ledger/payout-batches", &making, &batches.banking),
+        (
+            "/ledger/payout-batches/readiness",
+            &asking,
+            &batches.banking,
+        ),
+        (
+            "/ledger/payout-batches/payouts",
+            &recording,
+            &batches.banking,
+        ),
+        (
+            "/ledger/payout-batches/dispatch-grants",
+            &dispatching,
+            &batches.payment,
+        ),
+    ] {
+        let (status, _) = batches
+            .money
+            .send_once(batches.post(stranger, path, body))
+            .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{path}");
+        let to = |address| {
+            batches
+                .money
+                .client()
+                .post(format!("http://{address}{path}"))
+                .header("x-jaypay-service", "payment-service")
+                .json(body)
+        };
+        assert_eq!(
+            batches.money.send_once(to(unproven)).await.0,
+            StatusCode::FORBIDDEN,
+            "{path}"
+        );
+        assert_eq!(
+            batches.money.send_once(to(off)).await.0,
+            StatusCode::NOT_FOUND,
+            "{path}"
+        );
+    }
+    let (status, _) = batches
+        .money
+        .send_once(batches.money.client().get(format!(
+            "http://{unproven}/ledger/payout-batches/{}",
+            uuid::Uuid::now_v7()
+        )))
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(batches.total("SELECT count(*) FROM payout_batch").await, 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restored_ledger_holds_its_older_payouts_with_a_reason() {
+    let batches = Batches::with_limits(MANY, MANY, MANY).await;
+    let merchant = new_member();
+    batches.recorded(&merchant, PRICE).await;
+    batches
+        .money
+        .execute(
+            "WITH restored AS (
+                 UPDATE payout_control SET incarnation = gen_random_uuid() RETURNING incarnation)
+             UPDATE ledger_reconciliation_run SET observed_incarnation = restored.incarnation
+             FROM restored WHERE observed_incarnation IS NOT NULL",
+        )
+        .await;
+    let answer = batches.make(&merchant, ACCOUNT).await;
+    assert_eq!(answer["reason"], "OF_ANOTHER_INCARNATION", "{answer}");
+    let mut connection = sqlx::PgConnection::connect(&batches.money.postgres.owner_url)
+        .await
+        .unwrap();
+    let made: i64 = sqlx::query_scalar("SELECT count(*) FROM payout_batch")
+        .fetch_one(&mut connection)
+        .await
+        .unwrap();
+    assert_eq!(made, 0);
+}

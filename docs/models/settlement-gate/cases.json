@@ -12,22 +12,10 @@
     "expected": "FAIL"
   },
   {
-    "case": "budget_ignore_count",
+    "case": "budget_ignore_round",
     "module": "Budget",
     "constants": {
-      "Rule": "IgnoreCount",
-      "Profile": "Count"
-    },
-    "invariants": [
-      "RoundBound"
-    ],
-    "expected": "FAIL"
-  },
-  {
-    "case": "budget_ignore_merchant",
-    "module": "Budget",
-    "constants": {
-      "Rule": "IgnoreMerchant",
+      "Rule": "IgnoreRound",
       "Profile": "Limits"
     },
     "invariants": [
@@ -36,14 +24,26 @@
     "expected": "FAIL"
   },
   {
-    "case": "budget_ignore_merchant_count",
+    "case": "budget_ignore_unresolved",
     "module": "Budget",
     "constants": {
-      "Rule": "IgnoreCount",
-      "Profile": "MerchantCount"
+      "Rule": "IgnoreUnresolved",
+      "Profile": "Limits"
     },
     "invariants": [
-      "RoundBound"
+      "OpenBound"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "budget_ignore_maximum",
+    "module": "Budget",
+    "constants": {
+      "Rule": "IgnoreMaximum",
+      "Profile": "Own"
+    },
+    "invariants": [
+      "MaximumBound"
     ],
     "expected": "FAIL"
   },
@@ -93,11 +93,12 @@
     "invariants": [
       "RoundBound",
       "OpenBound",
+      "MaximumBound",
       "Accurate",
       "OneCharge"
     ],
     "expected": "PASS",
-    "distinct": 3330
+    "distinct": 5794
   },
   {
     "case": "budget_unapproved",
@@ -109,6 +110,7 @@
     "invariants": [
       "RoundBound",
       "OpenBound",
+      "MaximumBound",
       "Accurate",
       "OneCharge",
       "NoGrant"
@@ -117,36 +119,38 @@
     "distinct": 2
   },
   {
-    "case": "budget_count",
+    "case": "budget_unresolved",
     "module": "Budget",
     "constants": {
       "Rule": "Shared",
-      "Profile": "Count"
+      "Profile": "Unresolved"
     },
     "invariants": [
       "RoundBound",
       "OpenBound",
+      "MaximumBound",
       "Accurate",
       "OneCharge"
     ],
     "expected": "PASS",
-    "distinct": 1442
+    "distinct": 3986
   },
   {
-    "case": "budget_merchant_count",
+    "case": "budget_own_maximum",
     "module": "Budget",
     "constants": {
       "Rule": "Shared",
-      "Profile": "MerchantCount"
+      "Profile": "Own"
     },
     "invariants": [
       "RoundBound",
       "OpenBound",
+      "MaximumBound",
       "Accurate",
       "OneCharge"
     ],
     "expected": "PASS",
-    "distinct": 3330
+    "distinct": 1706
   },
   {
     "case": "budget_peer",

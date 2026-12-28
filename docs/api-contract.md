@@ -132,6 +132,11 @@ The two endpoints under `/banking/firmbanking/recharge` are the charge and the r
 | money-service | POST | `/ledger/bank-balance/differences/{differenceId}/investigate` |
 | money-service | POST | `/ledger/bank-balance/differences/{differenceId}/resolve` |
 | money-service | POST | `/ledger/open-holds/{holdKey}/release` |
+| money-service | POST | `/ledger/payout-batches` |
+| money-service | POST | `/ledger/payout-batches/dispatch-grants` |
+| money-service | POST | `/ledger/payout-batches/payouts` |
+| money-service | POST | `/ledger/payout-batches/readiness` |
+| money-service | GET | `/ledger/payout-batches/{batchId}` |
 | money-service | POST | `/ledger/payouts` |
 | money-service | POST | `/ledger/payouts/confirm` |
 | money-service | POST | `/ledger/payouts/cancellations` |
@@ -3330,6 +3335,94 @@ Response body: `object`
 | `revision` | integer | yes |
 | `runId` | integer | yes |
 
+
+### POST `/ledger/payout-batches`
+
+Makes the batch of a merchant for a day, one transfer for many payouts, see [0291](decisions/0291-a-merchant-is-paid-once-a-banking-day-by-one-transfer-for-many-payments.md). The five routes under `/ledger/payout-batches` are internal, have no gateway mapping and are registered only with `MONEY_PAYOUT_DISPATCH_GRANTS=true`. Only a verified direct payment-service request reaches them, and for the [grant](#post-ledgerpayout-batchesdispatch-grants) only one of banking-service. A caller that is not verified gives 403, and a body over 4096 bytes, an unknown field or a value out of form gives 400.
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `merchantId` | `string` |
+| `payoutDay` | `string` |
+| `accountId` | `string` |
+| `currency` | `string` |
+
+`payoutDay` is today in the business time zone, as `YYYY-MM-DD`. `accountId` is the current registration of the bank account of the merchant. The ledger takes every payout it recorded [for a batch](#post-ledgerpayout-batchespayouts) that sends money and is in no batch that is open or moved. The request names no payment and no amount.
+
+A 200 carries `decision`:
+
+| `decision` | With | Meaning |
+| --- | --- | --- |
+| `MADE` | `batch` | This request made the batch |
+| `BATCH_OF_THE_DAY` | `batch` | The merchant has a batch of this day, open or closed. A repeat of a request whose answer was lost gets it, under a stop too |
+| `OPEN_BATCH` | `batch` | A batch of an earlier day is open, so none is made |
+| `NOTHING_TO_SEND` | | No recorded payout waits for a batch |
+| `WAITS` | `reason`, `since`, `amount` | No batch is made. `since` is when the merchant began to wait for this reason, and `amount` what the batch would send |
+| `BLOCKED` | | The payout control lets no payout of this merchant through. `GET /ledger/payout-control` says why |
+
+| `reason` | What ends it |
+| --- | --- |
+| `NEW_ACCOUNT_NEEDED` | The merchant registers another account than the one the bank refused |
+| `OWES_MORE` | Later sales bring what is sent up to what the merchant owes |
+| `LIMIT_NOT_APPROVED`, `OVER_THE_MAXIMUM` | Two people approve a larger batch, see [the runbook](runbooks/payout-budget-limits.md#the-limits-of-a-batch) |
+| `OF_ANOTHER_INCARNATION` | A payout was recorded before the ledger was restored. Nothing yet, see [#911](https://github.com/chrysaor/jaypay-rs/issues/911) |
+
+`batch` has `batchId`, `merchantId`, `currency`, `payoutDay`, `amount`, the number of `payments`, `madeAt`, `state`, which is `OPEN`, `MOVED`, `REFUSED` or `CANCELLED`, `closedAt` and `ofTheAccount`, which tells of a refused batch whether the account was the reason. A day that is not today and has no batch gives 409. 503 means that nothing is known to have changed, and the same request can be sent again.
+
+### POST `/ledger/payout-batches/dispatch-grants`
+
+Permits banking-service to send a batch. It works like the [dispatch grant of one payout](#post-ledgerpayoutsdispatch-grants), with the batch in the place of the payment.
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `batchId` | `string` |
+| `merchantId` | `string` |
+| `accountId` | `string` |
+| `attemptKey` | `string` |
+| `amount` | `integer` |
+| `currency` | `string` |
+| `controlIncarnation` | `string` |
+| `controlRevision` | `integer` |
+| `callId` | `string` |
+
+`attemptKey` is `payout-batch-` and the `batchId`. The control values are the current ones. The first grant stores the account and the control revision and adds the amount to the usage of the round and to what is unresolved. An exact repeat for an open batch answers `GRANTED_NOW` again, with the `controlRevision` of the first grant and without another charge. A closed batch that had a grant answers `INQUIRE_ONLY`. A stop, a deciding run, older control values, other terms, another account, a batch above the largest amount of its merchant and a limit without room give 409.
+
+### POST `/ledger/payout-batches/payouts`
+
+Records the payout of one payment for a batch. The request, the answer and the refusals are those of [`POST /ledger/payouts`](#post-ledgerpayouts). A payout is marked once: one that was recorded by the other route gives 409 `PAYOUT_RECORDED_OTHERWISE` here, and one that was recorded here gives it there, and nothing changes.
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `paymentId` | `string` |
+| `debitRequestId` | `string` |
+| `merchantId` | `string` |
+| `amount` | `integer` |
+| `fee` | `integer` |
+| `offset` | `integer` |
+
+### POST `/ledger/payout-batches/readiness`
+
+Asks before the payouts are recorded whether a batch could be made, so that the money of a merchant that has to wait stays in its payables. It takes the fields of [`POST /ledger/payout-batches`](#post-ledgerpayout-batches) and `amount`, what is owed for the payments that are not recorded yet, from zero, before anything is kept for what the merchant owes. The answer is one of the same decisions, with `READY` and the `amount` the batch would send in the place of `MADE`. A `READY` with zero means that everything is kept for what the merchant owes. A wait is kept as it is for the making.
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `merchantId` | `string` |
+| `payoutDay` | `string` |
+| `accountId` | `string` |
+| `currency` | `string` |
+| `amount` | `integer` |
+
+### GET `/ledger/payout-batches/{batchId}`
+
+Reads a batch and its payments, by payment number. `after` takes the last number of the page before, and `limit` 1 through 1000, 1000 when it is left out. The answer has `batch`, `payments`, each with `paymentId` and `sent`, and `next`, the `after` of the next page or null. An unknown batch gives 404.
 
 ### POST `/ledger/payouts`
 

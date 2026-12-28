@@ -134,6 +134,7 @@ pub struct PayoutRequest {
     pub amount: i64,
     pub fee: Option<i64>,
     pub offset: i64,
+    pub for_batch: bool,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -1370,13 +1371,16 @@ impl<S: Store, M: Members, F: RepeatedRequests> MoneyService<S, M, F> {
             asked.amount,
             asked.offset,
         );
-        let obligation = PayoutObligation::asked(
-            &asked.payment_id,
-            &asked.debit_request_id,
-            &asked.merchant_id,
-            asked.amount,
-            asked.offset,
-        );
+        let obligation = PayoutObligation {
+            for_batch: asked.for_batch,
+            ..PayoutObligation::asked(
+                &asked.payment_id,
+                &asked.debit_request_id,
+                &asked.merchant_id,
+                asked.amount,
+                asked.offset,
+            )
+        };
         let mut work = self.store.begin().await?;
         let books = work.books();
         if let Some(recorded) = books.find_entry(payout.key()).await? {
@@ -1685,6 +1689,7 @@ impl<S: Store, M: Members, F: RepeatedRequests> MoneyService<S, M, F> {
             amount: owed,
             fee: None,
             offset,
+            for_batch: false,
         };
         if self.backs(books, &asked, None).await?.is_err() {
             return Ok(Err(ObligationUnproven::DebitDoesNotBackThePayout));
@@ -1748,6 +1753,9 @@ impl<S: Store, M: Members, F: RepeatedRequests> MoneyService<S, M, F> {
         }
         if let Some(kept) = books.obligation_of_payment(&asked.payment_id).await? {
             return Ok(RecordedBefore::kept(kept, &obligation));
+        }
+        if asked.for_batch {
+            return Ok(RecordedBefore::otherwise(obligation));
         }
         let debit_named_by_the_ledger = of_the_command == Some(true)
             || asked.debit_request_id == Entry::debit_of_the_payment(&asked.payment_id);

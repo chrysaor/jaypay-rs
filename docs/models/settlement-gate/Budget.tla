@@ -10,28 +10,20 @@ Merchant == <<"A","A","B","A">>
 Currency == <<"X","X","X","Y">>
 Price == <<2,1,2,2>>
 Currencies == {{i \in Ids : Currency[i] = c} : c \in {"X","Y"}}
-Merchants == {{i \in scope : Merchant[i] = m} : scope \in Currencies, m \in {"A","B"}}
 Amount(items) == Cardinality(UNION {{<<i,k>> : k \in 1..Price[i]} : i \in items})
-CountCap(merchant) ==
+RoundCap == IF Profile = "Zero" THEN 0 ELSE 3
+OpenCap == CASE Profile = "Zero" -> 0 [] Profile = "Unresolved" -> 2 [] OTHER -> 3
+Maximum(merchant) ==
  CASE Profile = "Zero" -> 0
-   [] Profile = "Count" /\ ~merchant -> 1
-   [] Profile = "MerchantCount" /\ merchant -> 1
+   [] Profile = "Own" /\ merchant = "B" -> 1
    [] OTHER -> 2
-AmountCap(merchant) ==
- CASE Profile = "Zero" -> 0
-   [] merchant /\ Profile # "MerchantCount" -> 2
-   [] OTHER -> 3
 
-Fits(items, merchant) ==
- /\ Cardinality(items) <= CountCap(merchant)
- /\ Amount(items) <= AmountCap(merchant)
-Bound(items) ==
- /\ \A scope \in Currencies : Fits(items \cap scope, FALSE)
- /\ \A scope \in Merchants : Fits(items \cap scope, TRUE)
+Within(items, cap) == \A scope \in Currencies : Amount(items \cap scope) <= cap
 Granted == {i \in Ids : grantedAt[i] # 0}
 Current == {i \in Ids : grantedAt[i] = round}
-RoundBound == Bound(Current)
-OpenBound == Bound(Granted \ resolved)
+RoundBound == Within(Current, RoundCap)
+OpenBound == Within(Granted \ resolved, OpenCap)
+MaximumBound == \A i \in Granted : Price[i] <= Maximum(Merchant[i])
 Accurate == spent = Current /\ held = (Granted \ resolved)
 OneCharge == charges = Cardinality(Granted)
 NoGrant == Granted = {}
@@ -43,16 +35,14 @@ Init ==
  /\ round = 1 /\ grantedAt = [i \in Ids |-> 0] /\ replica = [i \in Ids |-> 0]
  /\ spent = {} /\ held = {} /\ resolved = {} /\ charges = 0 /\ peerRetry = FALSE
 
-Allows(items, merchant) ==
- /\ Rule = "IgnoreCount" \/ Cardinality(items) <= CountCap(merchant)
- /\ Amount(items) <= AmountCap(merchant)
-Room(used, i, r) ==
+Room(used, i, r, cap) ==
  LET visible == IF Rule = "Local" THEN {j \in used : replica[j] = r} ELSE used
-     proposed == visible \cup {i}
- IN /\ \A scope \in Currencies : Allows(proposed \cap scope, FALSE)
-    /\ Rule = "IgnoreMerchant" \/ \A scope \in Merchants : Allows((used \cup {i}) \cap scope, TRUE)
+ IN Within(visible \cup {i}, cap)
 Grant(i,r) ==
- /\ grantedAt[i] = 0 /\ Room(spent,i,r) /\ Room(held,i,r)
+ /\ grantedAt[i] = 0
+ /\ Rule = "IgnoreMaximum" \/ Price[i] <= Maximum(Merchant[i])
+ /\ Rule = "IgnoreRound" \/ Room(spent, i, r, RoundCap)
+ /\ Rule = "IgnoreUnresolved" \/ Room(held, i, r, OpenCap)
  /\ grantedAt' = [grantedAt EXCEPT ![i] = round]
  /\ replica' = [replica EXCEPT ![i] = r]
  /\ spent' = spent \cup {i} /\ held' = held \cup {i} /\ charges' = charges + 1

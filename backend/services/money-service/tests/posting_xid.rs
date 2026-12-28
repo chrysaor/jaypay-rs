@@ -301,6 +301,41 @@ async fn an_index_left_invalid_by_an_interrupted_build_is_built_again() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn the_index_of_the_payouts_for_a_batch_is_built_again_after_an_interrupted_build() {
+    let postgres = Postgres::start_unmigrated().await;
+    let database = postgres.owner().await;
+    database.migrate(postgres.migrations()).await.unwrap();
+    postgres.handed_to_the_owner().await;
+    let migrator = postgres.migrator().await;
+    let mut connection = PgConnection::connect(&postgres.owner_url).await.unwrap();
+    sqlx::raw_sql(
+        "UPDATE pg_index SET indisvalid = false WHERE indexrelid = 'payout_obligation_for_a_batch'::regclass; \
+         DELETE FROM _sqlx_migrations WHERE version = 89",
+    )
+    .execute(&mut connection)
+    .await
+    .unwrap();
+
+    migrate(&migrator).await.unwrap();
+
+    let usable: bool = sqlx::query_scalar(
+        "SELECT indisvalid AND indisready FROM pg_index \
+         WHERE indexrelid = 'payout_obligation_for_a_batch'::regclass",
+    )
+    .fetch_one(&mut connection)
+    .await
+    .unwrap();
+    assert!(usable);
+    let (again, logged) = support::logged(migrate(&migrator)).await;
+    again.unwrap();
+    assert!(
+        !logged.text().contains("is left for a person to look at"),
+        "{}",
+        logged.text()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_index_built_before_its_migration_was_recorded_is_kept() {
     let postgres = Postgres::start_unmigrated().await;
     let database = postgres.owner().await;

@@ -1,0 +1,511 @@
+use jaypay_business_zone::BusinessZone;
+use jaypay_common::database::Database;
+use jaypay_id::PayoutPublicId;
+use sqlx::{FromRow, PgConnection, Postgres, Transaction};
+use time::{Date, OffsetDateTime};
+use uuid::Uuid;
+
+use super::payout_control::{Control, WAIT_OF_A_PAYOUT, hold_for_a_batch, wait_at_most};
+use crate::{
+    application::Books,
+    domain::{
+        CURRENCY, PayoutGate,
+        payout_batch::{BatchStanding, BatchVerdict, BatchWaits, Exposure},
+    },
+};
+
+pub const PAYMENTS_A_PAGE: i64 = 1_000;
+
+pub struct BatchAsked {
+    pub merchant_id: i64,
+    pub payout_day: Date,
+    pub account_id: i64,
+}
+
+#[derive(Clone, Debug, FromRow)]
+pub struct Batch {
+    pub batch_id: Uuid,
+    pub merchant_id: i64,
+    pub payout_day: Date,
+    pub amount: i64,
+    pub payments: i64,
+    pub made_at: OffsetDateTime,
+    pub closed_at: Option<OffsetDateTime>,
+    pub closed_as: Option<String>,
+    pub of_the_account: Option<bool>,
+}
+
+pub enum BatchAnswer {
+    Ready {
+        amount: i64,
+    },
+    Made(Batch),
+    OfTheDay(Batch),
+    Open(Batch),
+    NothingToSend,
+    Waits {
+        reason: BatchWaits,
+        since: OffsetDateTime,
+        amount: i64,
+    },
+    Blocked,
+    NotToday,
+    ControlNotRead,
+}
+
+#[derive(Debug, FromRow)]
+pub struct BatchPayment {
+    pub payment_id: i64,
+    pub sent: i64,
+}
+
+macro_rules! batch_columns {
+    () => {
+        "batch_id, merchant_id, payout_day, amount, payments, made_at, closed_at, closed_as, of_the_account"
+    };
+}
+
+async fn begin(database: &Database) -> Result<Transaction<'static, Postgres>, sqlx::Error> {
+    let mut tx = database.begin().await?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+        .execute(&mut *tx)
+        .await?;
+    Ok(tx)
+}
+
+async fn lock_merchant(tx: &mut PgConnection, merchant_id: i64) -> Result<(), sqlx::Error> {
+    wait_at_most(tx, WAIT_OF_A_PAYOUT).await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext('payout-batch'), hashtext($1))")
+        .bind(merchant_id.to_string())
+        .execute(&mut *tx)
+        .await?;
+    Ok(())
+}
+
+pub async fn readiness(
+    database: &Database,
+    zone: &BusinessZone,
+    asked: &BatchAsked,
+    coming: i64,
+) -> Result<BatchAnswer, sqlx::Error> {
+    let mut tx = begin(database).await?;
+    let answer = match standing(&mut tx, zone, asked, coming).await? {
+        Stands::Answered(answer) => answer,
+        Stands::Ready { amount, .. } => BatchAnswer::Ready { amount },
+    };
+    tx.commit().await?;
+    Ok(answer)
+}
+
+pub async fn make(
+    database: &Database,
+    zone: &BusinessZone,
+    asked: &BatchAsked,
+) -> Result<BatchAnswer, sqlx::Error> {
+    let mut tx = begin(database).await?;
+    let answer = match standing(&mut tx, zone, asked, 0).await? {
+        Stands::Answered(answer) => answer,
+        Stands::Ready { payments, amount } => {
+            BatchAnswer::Made(made_of(&mut tx, asked, &payments, amount).await?)
+        }
+    };
+    tx.commit().await?;
+    Ok(answer)
+}
+
+enum Stands {
+    Answered(BatchAnswer),
+    Ready { payments: Vec<i64>, amount: i64 },
+}
+
+#[derive(FromRow)]
+struct Recorded {
+    payments: Vec<i64>,
+    sent: Vec<i64>,
+    of_another_incarnation: bool,
+}
+
+async fn standing(
+    tx: &mut PgConnection,
+    zone: &BusinessZone,
+    asked: &BatchAsked,
+    coming: i64,
+) -> Result<Stands, sqlx::Error> {
+    let merchant = asked.merchant_id.to_string();
+    let Some((control, gate)) = hold_for_a_batch(tx, &merchant).await? else {
+        return Ok(Stands::Answered(BatchAnswer::ControlNotRead));
+    };
+    lock_merchant(tx, asked.merchant_id).await?;
+    if let Some(batch) = batch_in_the_way(tx, asked).await? {
+        let answer = if batch.payout_day == asked.payout_day {
+            BatchAnswer::OfTheDay(batch)
+        } else {
+            BatchAnswer::Open(batch)
+        };
+        return Ok(Stands::Answered(answer));
+    }
+    if gate != PayoutGate::Open {
+        return Ok(Stands::Answered(BatchAnswer::Blocked));
+    }
+    let today: bool = sqlx::query_scalar("SELECT (now() AT TIME ZONE $1)::date = $2")
+        .bind(zone.name())
+        .bind(asked.payout_day)
+        .fetch_one(&mut *tx)
+        .await?;
+    if !today {
+        return Ok(Stands::Answered(BatchAnswer::NotToday));
+    }
+    let receivable = tx
+        .receivable_of(&merchant)
+        .await
+        .map_err(|_| sqlx::Error::Protocol("Could not read what the merchant owes".into()))?;
+    let recorded = recorded(tx, asked.merchant_id, control).await?;
+    let verdict = BatchStanding {
+        recorded: recorded
+            .sent
+            .iter()
+            .fold(0, |sum: i64, sent| sum.saturating_add(*sent)),
+        coming,
+        receivable,
+        maximum: maximum_of(tx, asked.merchant_id).await?,
+        refused_for_this_account: refused_for(tx, asked).await?,
+        of_another_incarnation: recorded.of_another_incarnation,
+    }
+    .verdict();
+    Ok(match verdict {
+        BatchVerdict::Waits { reason, amount } => Stands::Answered(BatchAnswer::Waits {
+            since: keep_waiting(tx, asked.merchant_id, reason, amount).await?,
+            reason,
+            amount,
+        }),
+        BatchVerdict::NothingToSend => {
+            stop_waiting(tx, asked.merchant_id).await?;
+            Stands::Answered(BatchAnswer::NothingToSend)
+        }
+        BatchVerdict::Ready { amount } => {
+            stop_waiting(tx, asked.merchant_id).await?;
+            Stands::Ready {
+                payments: recorded.payments,
+                amount,
+            }
+        }
+    })
+}
+
+async fn batch_in_the_way(
+    tx: &mut PgConnection,
+    asked: &BatchAsked,
+) -> Result<Option<Batch>, sqlx::Error> {
+    sqlx::query_as(concat!(
+        "SELECT ",
+        batch_columns!(),
+        " FROM payout_batch WHERE merchant_id = $1 AND (payout_day = $2 OR closed_at IS NULL) \
+          ORDER BY payout_day = $2 DESC LIMIT 1"
+    ))
+    .bind(asked.merchant_id)
+    .bind(asked.payout_day)
+    .fetch_optional(tx)
+    .await
+}
+
+async fn recorded(
+    tx: &mut PgConnection,
+    merchant_id: i64,
+    control: Control,
+) -> Result<Recorded, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT coalesce(array_agg(payment_id), '{}') AS payments, coalesce(array_agg(sent), '{}') AS sent, \
+           coalesce(bool_or(control_incarnation IS DISTINCT FROM $2), false) AS of_another_incarnation \
+         FROM payout_obligation o \
+         WHERE merchant_id = $1 AND for_batch AND sent > 0 \
+           AND NOT EXISTS (SELECT 1 FROM payout_batch_item i \
+                           WHERE i.payment_id = o.payment_id AND i.released_at IS NULL)",
+    )
+    .bind(merchant_id)
+    .bind(control.incarnation)
+    .fetch_one(tx)
+    .await
+}
+
+async fn maximum_of(tx: &mut PgConnection, merchant_id: i64) -> Result<i64, sqlx::Error> {
+    let maximum = sqlx::query_scalar(
+        "SELECT maximum FROM payout_merchant_limit \
+         WHERE currency = $1 AND (merchant_id = $2 OR merchant_id IS NULL) \
+         ORDER BY merchant_id NULLS LAST LIMIT 1",
+    )
+    .bind(CURRENCY)
+    .bind(merchant_id)
+    .fetch_optional(tx)
+    .await?;
+    Ok(maximum.unwrap_or(0))
+}
+
+async fn refused_for(tx: &mut PgConnection, asked: &BatchAsked) -> Result<bool, sqlx::Error> {
+    let refused = sqlx::query_scalar(
+        "SELECT r.account_id IS NULL OR r.account_id = $2 \
+         FROM payout_batch b LEFT JOIN payout_batch_reservation r USING (batch_id) \
+         WHERE b.merchant_id = $1 AND b.of_the_account ORDER BY b.payout_day DESC LIMIT 1",
+    )
+    .bind(asked.merchant_id)
+    .bind(asked.account_id)
+    .fetch_optional(tx)
+    .await?;
+    Ok(refused.unwrap_or(false))
+}
+
+async fn keep_waiting(
+    tx: &mut PgConnection,
+    merchant_id: i64,
+    reason: BatchWaits,
+    amount: i64,
+) -> Result<OffsetDateTime, sqlx::Error> {
+    sqlx::query_scalar(
+        "INSERT INTO payout_batch_wait AS kept (merchant_id, reason, since, amount) \
+         VALUES ($1, $2, now(), $3) \
+         ON CONFLICT (merchant_id) DO UPDATE SET reason = EXCLUDED.reason, amount = EXCLUDED.amount, \
+           since = CASE WHEN kept.reason = EXCLUDED.reason THEN kept.since ELSE EXCLUDED.since END \
+         RETURNING since",
+    )
+    .bind(merchant_id)
+    .bind(reason.name())
+    .bind(amount)
+    .fetch_one(tx)
+    .await
+}
+
+async fn stop_waiting(tx: &mut PgConnection, merchant_id: i64) -> Result<(), sqlx::Error> {
+    sqlx::query("DELETE FROM payout_batch_wait WHERE merchant_id = $1")
+        .bind(merchant_id)
+        .execute(tx)
+        .await?;
+    Ok(())
+}
+
+async fn made_of(
+    tx: &mut PgConnection,
+    asked: &BatchAsked,
+    payments: &[i64],
+    amount: i64,
+) -> Result<Batch, sqlx::Error> {
+    let batch: Batch = sqlx::query_as(concat!(
+        "WITH picked AS (SELECT payment_id, sent FROM payout_obligation WHERE payment_id = ANY($5)), \
+         made AS (INSERT INTO payout_batch (batch_id, merchant_id, currency, payout_day, amount, payments) \
+           SELECT $1, $2, $3, $4, sum(sent), count(*) FROM picked RETURNING *), \
+         kept AS (INSERT INTO payout_batch_item (batch_id, payment_id, sent) \
+           SELECT made.batch_id, picked.payment_id, picked.sent FROM made, picked) \
+         SELECT ",
+        batch_columns!(),
+        " FROM made"
+    ))
+    .bind(PayoutPublicId::generate().as_uuid())
+    .bind(asked.merchant_id)
+    .bind(CURRENCY)
+    .bind(asked.payout_day)
+    .bind(payments)
+    .fetch_one(tx)
+    .await?;
+    if batch.amount == amount {
+        Ok(batch)
+    } else {
+        Err(sqlx::Error::Protocol(
+            "The payouts of a batch changed while it was made".into(),
+        ))
+    }
+}
+
+pub async fn read(
+    database: &Database,
+    batch_id: Uuid,
+    after: i64,
+    limit: i64,
+) -> Result<Option<(Batch, Vec<BatchPayment>)>, sqlx::Error> {
+    let Some(batch) = sqlx::query_as(concat!(
+        "SELECT ",
+        batch_columns!(),
+        " FROM payout_batch WHERE batch_id = $1"
+    ))
+    .bind(batch_id)
+    .fetch_optional(database.pool())
+    .await?
+    else {
+        return Ok(None);
+    };
+    let payments = sqlx::query_as(
+        "SELECT payment_id, sent FROM payout_batch_item WHERE batch_id = $1 AND payment_id > $2 \
+         ORDER BY payment_id LIMIT $3",
+    )
+    .bind(batch_id)
+    .bind(after)
+    .bind(limit)
+    .fetch_all(database.pool())
+    .await?;
+    Ok(Some((batch, payments)))
+}
+
+pub struct BatchDispatch {
+    pub batch_id: Uuid,
+    pub merchant_id: i64,
+    pub account_id: i64,
+    pub amount: i64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BatchGrant {
+    Granted { control_revision: i64 },
+    InquireOnly,
+    Refused,
+}
+
+pub fn attempt_key(batch_id: Uuid) -> String {
+    format!("payout-batch-{batch_id}")
+}
+
+pub async fn grant(
+    database: &Database,
+    seen: Control,
+    asked: &BatchDispatch,
+) -> Result<BatchGrant, sqlx::Error> {
+    let mut tx = begin(database).await?;
+    let answer = granted(&mut tx, seen, asked).await?;
+    tx.commit().await?;
+    Ok(answer)
+}
+
+#[derive(FromRow)]
+struct Reserved {
+    account_id: i64,
+    incarnation: Uuid,
+    control_revision: i64,
+}
+
+async fn granted(
+    tx: &mut PgConnection,
+    seen: Control,
+    asked: &BatchDispatch,
+) -> Result<BatchGrant, sqlx::Error> {
+    let Some((control, gate)) = hold_for_a_batch(tx, &asked.merchant_id.to_string()).await? else {
+        return Ok(BatchGrant::Refused);
+    };
+    let open_now = gate == PayoutGate::Open && seen == control;
+    lock_merchant(tx, asked.merchant_id).await?;
+    let Some(closed) = sqlx::query_scalar::<_, bool>(
+        "SELECT closed_at IS NOT NULL FROM payout_batch \
+         WHERE batch_id = $1 AND merchant_id = $2 AND amount = $3 AND currency = $4",
+    )
+    .bind(asked.batch_id)
+    .bind(asked.merchant_id)
+    .bind(asked.amount)
+    .bind(CURRENCY)
+    .fetch_optional(&mut *tx)
+    .await?
+    else {
+        return Ok(BatchGrant::Refused);
+    };
+    let reserved: Option<Reserved> = sqlx::query_as(
+        "SELECT account_id, incarnation, control_revision FROM payout_batch_reservation WHERE batch_id = $1",
+    )
+    .bind(asked.batch_id)
+    .fetch_optional(&mut *tx)
+    .await?;
+    if let Some(reserved) = reserved {
+        return Ok(if reserved.account_id != asked.account_id {
+            BatchGrant::Refused
+        } else if closed {
+            BatchGrant::InquireOnly
+        } else if open_now && reserved.incarnation == control.incarnation {
+            BatchGrant::Granted {
+                control_revision: reserved.control_revision,
+            }
+        } else {
+            BatchGrant::Refused
+        });
+    }
+    if closed || !open_now || !holds_its_payouts(tx, asked, control).await? {
+        return Ok(BatchGrant::Refused);
+    }
+    let Some(round_id) = charge(tx, asked, control).await? else {
+        return Ok(BatchGrant::Refused);
+    };
+    sqlx::query(
+        "INSERT INTO payout_batch_reservation \
+         (batch_id, attempt_key, account_id, amount, incarnation, control_revision, round_id) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7)",
+    )
+    .bind(asked.batch_id)
+    .bind(attempt_key(asked.batch_id))
+    .bind(asked.account_id)
+    .bind(asked.amount)
+    .bind(control.incarnation)
+    .bind(control.revision)
+    .bind(round_id)
+    .execute(tx)
+    .await?;
+    Ok(BatchGrant::Granted {
+        control_revision: control.revision,
+    })
+}
+
+async fn holds_its_payouts(
+    tx: &mut PgConnection,
+    asked: &BatchDispatch,
+    control: Control,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT count(*) = b.payments AND coalesce(sum(i.sent), 0) = b.amount \
+           AND coalesce(bool_and(i.released_at IS NULL AND o.for_batch AND o.provenance = 'LIVE' \
+             AND o.merchant_id = b.merchant_id AND o.sent = i.sent AND o.currency = b.currency \
+             AND o.control_incarnation = $2 AND o.control_revision <= $3 \
+             AND NOT EXISTS (SELECT 1 FROM ledger_entry WHERE entry_key = 'confirmed:' || o.entry_key)), false) \
+         FROM payout_batch b LEFT JOIN payout_batch_item i USING (batch_id) \
+         LEFT JOIN payout_obligation o USING (payment_id) \
+         WHERE b.batch_id = $1 GROUP BY b.batch_id",
+    )
+    .bind(asked.batch_id)
+    .bind(control.incarnation)
+    .bind(control.revision)
+    .fetch_one(tx)
+    .await
+}
+
+async fn charge(
+    tx: &mut PgConnection,
+    asked: &BatchDispatch,
+    control: Control,
+) -> Result<Option<i64>, sqlx::Error> {
+    let Some((round_id, round, unresolved)) = sqlx::query_as::<_, (i64, i64, i64)>(
+        "SELECT round_id, round_amount, unresolved_amount FROM payout_usage \
+         WHERE currency = $1 AND incarnation = $2 FOR UPDATE",
+    )
+    .bind(CURRENCY)
+    .bind(control.incarnation)
+    .fetch_optional(&mut *tx)
+    .await?
+    else {
+        return Ok(None);
+    };
+    let limit = sqlx::query_as::<_, (i64, i64)>(
+        "SELECT round_amount, unresolved_amount FROM payout_total_limit WHERE currency = $1",
+    )
+    .bind(CURRENCY)
+    .fetch_optional(&mut *tx)
+    .await?
+    .map_or_else(Exposure::default, |(round, unresolved)| Exposure {
+        round,
+        unresolved,
+    });
+    if asked.amount > maximum_of(tx, asked.merchant_id).await? {
+        return Ok(None);
+    }
+    let Some(used) = (Exposure { round, unresolved }).charged(asked.amount, limit) else {
+        return Ok(None);
+    };
+    sqlx::query(
+        "UPDATE payout_usage SET round_amount = $2, unresolved_amount = $3 WHERE currency = $1",
+    )
+    .bind(CURRENCY)
+    .bind(used.round)
+    .bind(used.unresolved)
+    .execute(tx)
+    .await?;
+    Ok(Some(round_id))
+}

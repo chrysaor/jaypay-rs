@@ -1,6 +1,6 @@
 # Review a payout budget change
 
-Use this procedure only in an isolated rehearsal with synthetic accounts. Keep every sender off and every operating limit at zero. A nonzero operating limit, enabling a sender and a bank connection each need separate owner approval. Migration 0084 creates no limits, users or access grants for operators.
+Use this procedure only in an isolated rehearsal with synthetic accounts. Keep every sender off and every operating limit at zero. A nonzero operating limit, enabling a sender and a bank connection each need separate owner approval. Migrations 0084 and 0090 create no limits, users or access grants for operators. The steps are written for the limits of payouts that are sent one by one. [The limits of a batch](#the-limits-of-a-batch) says what differs for a transfer for many payments.
 
 ## Before a request
 
@@ -26,10 +26,26 @@ The reviewer reads the committed request by its exact key. Check the requester, 
 
 Approval writes both limits and one receipt together. It leaves reservations, unresolved usage, holds and the stop intact. If usage exceeds a lower limit, the existing usage remains and a new reservation must fit both scopes. A pending request has no effect. Another approval changes the budget version and invalidates older proposals, even if the values return to the same amounts.
 
+## The limits of a batch
+
+A batch has its own limits, its own functions and its own history: `public.request_payout_batch_limit(text,text,bigint,bigint[],text,text)`, `public.approve_payout_batch_limit(text)`, `public.payout_batch_limit_request` and `public.payout_batch_limit_receipt`. The stop, the two logins, the stale request, the retry and the rollback are those of this page. The request takes a key, a scope, a merchant ID, the amounts in won, a reason and an evidence reference, and changes one scope.
+
+| Scope | Merchant ID | Amounts |
+| --- | --- | --- |
+| `TOTAL` | null | The amount of all batches in a verification round, then the unresolved amount across rounds |
+| `DEFAULT` | null | The largest batch of a merchant without a value of its own |
+| `MERCHANT` | the merchant | The largest batch of this merchant. It replaces the default, also when it is smaller |
+
+- A limit nobody approved is zero, and no figure above zero is approved yet.
+- Both total amounts must be at least as large as the largest batch of every scope, or the request and the approval are refused, because such a batch could never leave. Raise the total first, and lower it last.
+- No limit of a batch goes above zero while a limit of payouts that are sent one by one is, or while one of those payouts is unresolved. Lower those limits to zero first. Once a total limit of batches exists, at zero too, no payout gets a first grant alone.
+- A lower limit leaves an open batch with its grant. A batch without one is refused until it fits.
+- `payout_batch_wait` lists each merchant without a batch, with the reason, the start and the amount. A batch is never split, so `OVER_THE_MAXIMUM` ends only with a larger limit, and the amount grows with each day.
+
 ## Retry and rollback
 
 After a timeout or a lost commit answer, roll back any failed transaction. Retry the same operation as the same login with exactly the original inputs. A committed replay returns the historical result. Ask the authorized database administrator to compare the latest receipt version with the current global and merchant limits and recorded usage. Neither operator needs direct access to those tables. For a stale version, obtain a new review. Do not change the key to bypass an unknown result.
 
 Keep payouts stopped during rollback. The database administrator revokes temporary access, ends active operator sessions and reconciles committed receipts with the requests, limits and usage. Preserve both history tables and the migration. Use a new approved request to lower limits. Never delete a reservation or edit a round by hand. If the control incarnation changed, follow [control recovery](payout-control-incarnation.md) and keep the sender off.
 
-See [the decision](../decisions/0244-two-logins-for-a-payout-limit.md) and [the reservation tests](../testing.md#models).
+See [the two logins](../decisions/0244-two-logins-for-a-payout-limit.md), [the limits of a batch](../decisions/0291-a-merchant-is-paid-once-a-banking-day-by-one-transfer-for-many-payments.md) and [the reservation tests](../testing.md#models).

@@ -7,7 +7,8 @@ use std::{
 
 use money_service::{
     OLD_TOP_UPS_NOT_RETIRED, RETIREMENT_OF_THE_RELEASE_BEFORE,
-    adapter::persistence::old_top_ups_are_retired, starts_after_the_old_top_ups,
+    adapter::{persistence::old_top_ups_are_retired, schema::migrate},
+    starts_after_the_old_top_ups,
 };
 use reqwest::StatusCode;
 use serde_json::json;
@@ -559,11 +560,11 @@ async fn the_migration_waits_for_a_top_up_that_is_being_started_and_leaves_the_d
 async fn two_instances_that_migrate_at_once_leave_one_retirement_and_both_start_on_it() {
     let postgres = Postgres::start_unmigrated().await;
     let mut connection = of_the_release_before(&postgres).await;
-    let migrations = postgres.migrations();
-    let mut one = owner(&postgres).await;
-    let mut other = owner(&postgres).await;
+    postgres.handed_to_the_owner().await;
+    let one = postgres.migrator().await;
+    let other = postgres.migrator().await;
 
-    let (first, second) = tokio::join!(migrations.run(&mut one), migrations.run(&mut other));
+    let (first, second) = tokio::join!(migrate(&one), migrate(&other));
 
     first.unwrap();
     second.unwrap();
