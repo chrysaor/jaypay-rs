@@ -40,6 +40,9 @@ const INSERT_ONLY: &[&str] = &[
     "merchant_receivable_request",
     "outlast_event",
     "payment_refund",
+    "payout_batch",
+    "payout_batch_item",
+    "payout_batch_reservation",
     "payout_block_event",
     "payout_cancellation",
     "payout_control_activation",
@@ -90,6 +93,7 @@ const DELETED_FROM: &[&str] = &[
     "outlast_outbox",
     "outlast_projection",
     "outlast_saga",
+    "payout_batch_wait",
     "payout_obligation_unproven",
     "refund_line_unproven",
 ];
@@ -98,6 +102,8 @@ const READ_ONLY: &[&str] = &[
     "_sqlx_migrations",
     "bank_balance_checkpoint_activation",
     "merchant_receivable_check",
+    "payout_merchant_limit",
+    "payout_total_limit",
 ];
 
 const COLUMNS: &[(&str, &str, &[&str])] = &[
@@ -131,6 +137,11 @@ const COLUMNS: &[(&str, &str, &[&str])] = &[
     ),
     ("bank_balance_checkpoint", "UPDATE", &["row_lock_permit"]),
     ("payout_budget_limit", "UPDATE", &["round_id"]),
+    (
+        "payout_usage",
+        "UPDATE",
+        &["round_id", "round_amount", "unresolved_amount"],
+    ),
     (
         "cash_pass",
         "UPDATE",
@@ -174,6 +185,7 @@ const SELECTED_WITH_COLUMNS: &[&str] = &[
     "ledger_line",
     "approval_request",
     "payout_budget_limit",
+    "payout_usage",
     "cash_pass",
 ];
 
@@ -229,7 +241,12 @@ fn listed() -> BTreeSet<String> {
             DELETED_FROM,
             READ_ONLY,
             SELECTED_WITH_COLUMNS,
-            &["payout_limit_receipt", "payout_limit_request"],
+            &[
+                "payout_batch_limit_receipt",
+                "payout_batch_limit_request",
+                "payout_limit_receipt",
+                "payout_limit_request",
+            ],
         ]
         .concat()
         .iter()

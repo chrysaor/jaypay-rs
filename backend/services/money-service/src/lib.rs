@@ -327,9 +327,16 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
     workers.start("approvals", RESTART_AFTER, move || {
         approvals_every(swept.clone(), APPROVALS_EVERY)
     });
+    let batches = payout_batch_routes(
+        database.clone(),
+        money.clone(),
+        settings.business_zone.clone(),
+        dispatch_grants,
+    );
     Ok(App::with_database(
         router(money, approving, &settings)
             .merge(payout_routes(database.clone(), dispatch_grants))
+            .merge(batches)
             .merge(web::bank_balance_routes(balances))
             .merge(web::cash_reconciliation_routes(cash_days))
             .merge(web::payout_ledger_lift_routes(reconciliations.clone()))
@@ -536,6 +543,19 @@ pub fn payout_routes(database: Database, dispatch_grants: bool) -> Router {
         routes.merge(web::dispatch_routes(database))
     } else {
         routes
+    }
+}
+
+pub fn payout_batch_routes(
+    database: Database,
+    money: Arc<Money>,
+    zone: BusinessZone,
+    dispatch_grants: bool,
+) -> Router {
+    if dispatch_grants {
+        web::batch_routes(database, money, zone)
+    } else {
+        Router::new()
     }
 }
 

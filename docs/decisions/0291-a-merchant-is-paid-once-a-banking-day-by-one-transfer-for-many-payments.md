@@ -37,6 +37,14 @@ Option 3, with the payments of a refused batch in the next one. On 2026-12-28 th
 
 No figure above zero is approved, and neither is turning the sender on. Each is asked on its own.
 
+Later on 2026-12-28 the owner approved these three as well:
+
+| # | Approved |
+| --- | --- |
+| 7 | A batch above the largest amount is not split. It waits, with its reason and the time it began to wait, until people raise the limit |
+| 8 | The largest batch has one default for every merchant, and a merchant with a value of its own uses that. Two people approve the default and each value. No figure is approved |
+| 9 | Without a list of the holidays only the transfers wait, and the service starts. After a refusal for another reason than the account, the payments go into the batch of the next banking day without another account. When a merchant owes more than what its batch would send, no batch is made and it waits |
+
 **The batch.** The ledger makes it from its own rows, in one transaction under a lock of the merchant. It takes every payout that was recorded for a batch and is in no batch that is open or moved, adds the amounts, and stores the batch with its payments. The caller names a merchant and the day of the payout, and no payment and no amount. The same day asked again gets the batch it got before.
 
 **The rules.**
@@ -59,7 +67,7 @@ This replaces:
 | [0284](0284-the-ledger-closes-a-reservation-on-a-proven-refusal-and-records-how-it-closed.md) | That the money of a refused payout waits for a new key in 0.24.0. The proof and the two outcomes stand, for a batch |
 | [0286](0286-payment-service-reads-that-the-ledger-closed-a-payout-and-takes-it-to-no-sender.md) | That a closed payout has no next step in 0.23.0. That payment-service sends it no other way stands |
 
-The code does not follow this record yet. Until it does, those records describe what the code does. The [`PayoutBatch`](../models/settlement-gate/README.md) model came first. It holds the rules and eleven weaker ones, eight of which pay a payment twice.
+money-service records a payout for a batch, makes the batch and grants it, behind `MONEY_PAYOUT_DISPATCH_GRANTS`, which is off. banking-service and payment-service do not use it yet, so until they do those records describe how a payout is sent. The [`PayoutBatch`](../models/settlement-gate/README.md) model came first. It holds the rules and eleven weaker ones, eight of which pay a payment twice.
 
 ## What we gave up
 

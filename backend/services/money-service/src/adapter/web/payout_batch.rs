@@ -1,0 +1,282 @@
+use std::sync::Arc;
+
+use axum::{
+    Json, Router,
+    extract::{Path, Query, Request, State, rejection::QueryRejection},
+    http::StatusCode,
+    response::{IntoResponse, Response},
+    routing::{get, post},
+};
+use jaypay_business_zone::BusinessZone;
+use jaypay_common::{database::Database, instant::text};
+use jaypay_id::PayoutPublicId;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+use super::{
+    Money, PayoutDetail, answered, payout_asked,
+    payout_receipt::{called_by, canonical_uuid, named_call, positive, read},
+};
+use crate::{
+    adapter::{
+        bank_balance::{day_named, day_text},
+        payout_batch::{
+            self, Batch, BatchAnswer, BatchAsked, BatchDispatch, BatchGrant, PAYMENTS_A_PAGE,
+            attempt_key,
+        },
+        payout_control::Control,
+    },
+    domain::CURRENCY,
+};
+
+const PAYMENT: &str = "payment-service";
+const BANKING: &str = "banking-service";
+
+#[derive(Clone)]
+struct Batches {
+    database: Database,
+    money: Arc<Money>,
+    zone: BusinessZone,
+}
+
+pub fn batch_routes(database: Database, money: Arc<Money>, zone: BusinessZone) -> Router {
+    Router::new()
+        .route("/ledger/payout-batches", post(make))
+        .route("/ledger/payout-batches/readiness", post(readiness))
+        .route("/ledger/payout-batches/payouts", post(record))
+        .route("/ledger/payout-batches/dispatch-grants", post(dispatch))
+        .route("/ledger/payout-batches/{batchId}", get(batch))
+        .with_state(Batches {
+            database,
+            money,
+            zone,
+        })
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct MakeSent {
+    merchant_id: String,
+    payout_day: String,
+    account_id: String,
+    currency: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ReadinessSent {
+    merchant_id: String,
+    payout_day: String,
+    account_id: String,
+    currency: String,
+    amount: i64,
+}
+
+impl MakeSent {
+    fn asked(&self) -> Result<BatchAsked, StatusCode> {
+        let asked = || {
+            Some(BatchAsked {
+                merchant_id: positive(&self.merchant_id)?,
+                payout_day: day_named(&self.payout_day)?,
+                account_id: positive(&self.account_id)?,
+            })
+        };
+        asked()
+            .filter(|_| self.currency == CURRENCY)
+            .ok_or(StatusCode::BAD_REQUEST)
+    }
+}
+
+async fn make(State(batches): State<Batches>, request: Request) -> Result<Json<Value>, StatusCode> {
+    let asked = read::<MakeSent>(request, PAYMENT).await?.asked()?;
+    told(payout_batch::make(&batches.database, &batches.zone, &asked).await)
+}
+
+async fn readiness(
+    State(batches): State<Batches>,
+    request: Request,
+) -> Result<Json<Value>, StatusCode> {
+    let ReadinessSent {
+        merchant_id,
+        payout_day,
+        account_id,
+        currency,
+        amount,
+    } = read(request, PAYMENT).await?;
+    let asked = MakeSent {
+        merchant_id,
+        payout_day,
+        account_id,
+        currency,
+    }
+    .asked()?;
+    if amount < 0 {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    told(payout_batch::readiness(&batches.database, &batches.zone, &asked, amount).await)
+}
+
+fn told(answer: Result<BatchAnswer, sqlx::Error>) -> Result<Json<Value>, StatusCode> {
+    let of = |decision: &str, batch: &Batch| json!({"decision": decision, "batch": shown(batch)});
+    Ok(Json(
+        match answer.map_err(|failure| not_answered(&failure))? {
+            BatchAnswer::Ready { amount } => json!({"decision": "READY", "amount": amount}),
+            BatchAnswer::Made(batch) => of("MADE", &batch),
+            BatchAnswer::OfTheDay(batch) => of("BATCH_OF_THE_DAY", &batch),
+            BatchAnswer::Open(batch) => of("OPEN_BATCH", &batch),
+            BatchAnswer::NothingToSend => json!({"decision": "NOTHING_TO_SEND"}),
+            BatchAnswer::Waits {
+                reason,
+                since,
+                amount,
+            } => json!({
+                "decision": "WAITS", "reason": reason.name(), "since": text(since), "amount": amount
+            }),
+            BatchAnswer::Blocked => json!({"decision": "BLOCKED"}),
+            BatchAnswer::NotToday => return Err(StatusCode::CONFLICT),
+            BatchAnswer::ControlNotRead => return Err(StatusCode::SERVICE_UNAVAILABLE),
+        },
+    ))
+}
+
+fn not_answered(failure: &sqlx::Error) -> StatusCode {
+    jaypay_common::database::noted(failure);
+    tracing::warn!(error = %failure, "A payout batch was not answered, and the same request can be sent again");
+    StatusCode::SERVICE_UNAVAILABLE
+}
+
+fn shown(batch: &Batch) -> Value {
+    json!({
+        "batchId": batch.batch_id.to_string(),
+        "merchantId": batch.merchant_id.to_string(),
+        "currency": CURRENCY,
+        "payoutDay": day_text(batch.payout_day),
+        "amount": batch.amount,
+        "payments": batch.payments,
+        "madeAt": text(batch.made_at),
+        "state": batch.closed_as.as_deref().unwrap_or("OPEN"),
+        "closedAt": batch.closed_at.map(text),
+        "ofTheAccount": batch.of_the_account,
+    })
+}
+
+async fn record(State(batches): State<Batches>, request: Request) -> Response {
+    if let Err(refused) = called_by(&request, PAYMENT) {
+        return refused.into_response();
+    }
+    let path = request.uri().path().to_owned();
+    let (parts, body) = request.into_parts();
+    let Ok(body) = axum::body::to_bytes(body, 4096).await else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let answer = async {
+        let asked = payout_asked(&parts.headers, &body, true)?;
+        let fact = batches.money.record_payout(Some(PAYMENT), &asked).await?;
+        Ok(PayoutDetail::of(fact, true))
+    };
+    answered(&path, answer.await)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PageSent {
+    after: Option<String>,
+    limit: Option<i64>,
+}
+
+fn batch_named(value: &str) -> Result<Uuid, StatusCode> {
+    let id = canonical_uuid(value)?;
+    PayoutPublicId::try_from(id)
+        .map(|_| id)
+        .map_err(|_| StatusCode::BAD_REQUEST)
+}
+
+async fn batch(
+    State(batches): State<Batches>,
+    Path(id): Path<String>,
+    page: Result<Query<PageSent>, QueryRejection>,
+    request: Request,
+) -> Result<Json<Value>, StatusCode> {
+    called_by(&request, PAYMENT)?;
+    let id = batch_named(&id)?;
+    let Query(page) = page.map_err(|_| StatusCode::BAD_REQUEST)?;
+    let limit = page.limit.unwrap_or(PAYMENTS_A_PAGE);
+    let after = page
+        .after
+        .as_deref()
+        .map_or(Some(0), positive)
+        .filter(|_| (1..=PAYMENTS_A_PAGE).contains(&limit))
+        .ok_or(StatusCode::BAD_REQUEST)?;
+    let (batch, mut payments) = payout_batch::read(&batches.database, id, after, limit + 1)
+        .await
+        .map_err(|failure| not_answered(&failure))?
+        .ok_or(StatusCode::NOT_FOUND)?;
+    let page = usize::try_from(limit).map_err(|_| StatusCode::BAD_REQUEST)?;
+    let more = payments.len() > page;
+    payments.truncate(page);
+    let next = payments
+        .last()
+        .filter(|_| more)
+        .map(|last| last.payment_id.to_string());
+    let payments: Vec<_> = payments
+        .iter()
+        .map(|kept| json!({"paymentId": kept.payment_id.to_string(), "sent": kept.sent}))
+        .collect();
+    Ok(Json(json!({
+        "batch": shown(&batch), "payments": payments, "next": next
+    })))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct DispatchSent {
+    batch_id: String,
+    merchant_id: String,
+    account_id: String,
+    attempt_key: String,
+    amount: i64,
+    currency: String,
+    control_incarnation: String,
+    control_revision: i64,
+    call_id: String,
+}
+
+async fn dispatch(
+    State(batches): State<Batches>,
+    request: Request,
+) -> Result<Json<Value>, StatusCode> {
+    let sent = read::<DispatchSent>(request, BANKING).await?;
+    named_call(&sent.call_id)?;
+    let batch_id = batch_named(&sent.batch_id)?;
+    if sent.amount <= 0
+        || sent.currency != CURRENCY
+        || sent.control_revision <= 0
+        || sent.attempt_key != attempt_key(batch_id)
+    {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let seen = Control {
+        incarnation: canonical_uuid(&sent.control_incarnation)?,
+        revision: sent.control_revision,
+    };
+    let asked = BatchDispatch {
+        batch_id,
+        merchant_id: positive(&sent.merchant_id).ok_or(StatusCode::BAD_REQUEST)?,
+        account_id: positive(&sent.account_id).ok_or(StatusCode::BAD_REQUEST)?,
+        amount: sent.amount,
+    };
+    match payout_batch::grant(&batches.database, seen, &asked)
+        .await
+        .map_err(|failure| not_answered(&failure))?
+    {
+        BatchGrant::Granted { control_revision } => Ok(Json(json!({
+            "callId": sent.call_id, "attemptKey": sent.attempt_key, "decision": "GRANTED_NOW",
+            "controlRevision": control_revision,
+        }))),
+        BatchGrant::InquireOnly => Ok(Json(json!({
+            "callId": sent.call_id, "attemptKey": sent.attempt_key, "decision": "INQUIRE_ONLY"
+        }))),
+        BatchGrant::Refused => Err(StatusCode::CONFLICT),
+    }
+}

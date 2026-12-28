@@ -42,13 +42,29 @@ const MIGRATIONS_OF_MONEY_DONE: &str =
 const NO_LIMIT_ON_LOCKS: &str = "SET lock_timeout = 0";
 const NO_LIMIT_ON_STATEMENTS: &str = "SET statement_timeout = 0";
 const NO_LIMIT_ON_TRANSACTIONS: &str = "SET transaction_timeout = 0";
-const INDEX_BUILT_CONCURRENTLY: &str = "ledger_entry_posting_xid";
-const INDEX_AS_ITS_MIGRATION_BUILDS_IT: &str =
-    "CREATE INDEX ledger_entry_posting_xid ON public.ledger_entry USING btree (posting_xid)";
+struct BuiltConcurrently {
+    index: &'static str,
+    migration: i64,
+    definition: &'static str,
+    dropped: &'static str,
+}
+const BUILT_CONCURRENTLY: [BuiltConcurrently; 2] = [
+    BuiltConcurrently {
+        index: "ledger_entry_posting_xid",
+        migration: 57,
+        definition: "CREATE INDEX ledger_entry_posting_xid ON public.ledger_entry USING btree (posting_xid)",
+        dropped: "DROP INDEX CONCURRENTLY IF EXISTS ledger_entry_posting_xid",
+    },
+    BuiltConcurrently {
+        index: "payout_obligation_for_a_batch",
+        migration: 89,
+        definition: "CREATE INDEX payout_obligation_for_a_batch ON public.payout_obligation \
+             USING btree (merchant_id) WHERE (for_batch AND (sent > 0))",
+        dropped: "DROP INDEX CONCURRENTLY IF EXISTS payout_obligation_for_a_batch",
+    },
+];
 const INDEX_AS_IT_IS: &str = "SELECT indisvalid AND indisready, pg_get_indexdef(indexrelid) \
      FROM pg_index WHERE indexrelid = to_regclass($1)";
-const INDEX_DROPPED: &str = "DROP INDEX CONCURRENTLY IF EXISTS ledger_entry_posting_xid";
-const MIGRATION_OF_THE_INDEX: i64 = 57;
 const MIGRATION_RECORDED: &str =
     "SELECT EXISTS (SELECT 1 FROM _sqlx_migrations WHERE version = $1 AND success)";
 const LOCK_NOT_AVAILABLE: &str = "55P03";
@@ -84,7 +100,9 @@ pub(crate) async fn applied(
     alone: &mut PgConnection,
     until: Option<i64>,
 ) -> Result<(), MigrateError> {
-    drop_an_index_left_by_a_build_that_did_not_end(alone).await?;
+    for built in &BUILT_CONCURRENTLY {
+        drop_an_index_left_by_a_build_that_did_not_end(alone, built).await?;
+    }
     let mut migrator = migrations();
     migrator.set_ignore_missing(true);
     migrator.set_locking(false);
@@ -123,24 +141,25 @@ pub(crate) async fn applied(
 
 async fn drop_an_index_left_by_a_build_that_did_not_end(
     alone: &mut PgConnection,
+    built: &BuiltConcurrently,
 ) -> Result<(), sqlx::Error> {
     let found: Option<(bool, String)> = sqlx::query_as(INDEX_AS_IT_IS)
-        .bind(INDEX_BUILT_CONCURRENTLY)
+        .bind(built.index)
         .fetch_optional(&mut *alone)
         .await?;
     let Some((usable, definition)) = found else {
         return Ok(());
     };
-    if usable && definition == INDEX_AS_ITS_MIGRATION_BUILDS_IT {
+    if usable && definition == built.definition {
         return Ok(());
     }
     let recorded: bool = sqlx::query_scalar(MIGRATION_RECORDED)
-        .bind(MIGRATION_OF_THE_INDEX)
+        .bind(built.migration)
         .fetch_one(&mut *alone)
         .await?;
     if recorded {
         error!(
-            index = INDEX_BUILT_CONCURRENTLY,
+            index = built.index,
             usable,
             definition,
             "An index whose migration is recorded is not the one it built, and is left for a person to look at"
@@ -148,12 +167,12 @@ async fn drop_an_index_left_by_a_build_that_did_not_end(
         return Ok(());
     }
     warn!(
-        index = INDEX_BUILT_CONCURRENTLY,
+        index = built.index,
         usable,
         definition,
         "An index that a migration builds concurrently is left from a build that did not end, so it is dropped and built again"
     );
-    sqlx::query(INDEX_DROPPED).execute(&mut *alone).await?;
+    sqlx::query(built.dropped).execute(&mut *alone).await?;
     Ok(())
 }
 
@@ -1462,7 +1481,8 @@ impl Books for PgConnection {
         sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM payout_obligation o \
              WHERE o.entry_key = $1 AND (
-                 EXISTS (SELECT 1 FROM payout_reservation WHERE payment_id = o.payment_id)
+                 o.for_batch
+                 OR EXISTS (SELECT 1 FROM payout_reservation WHERE payment_id = o.payment_id)
                  OR EXISTS (SELECT 1 FROM payout_evidence_hold WHERE payment_id = o.payment_id)))",
         )
         .bind(entry_key)
@@ -1525,9 +1545,9 @@ impl Books for PgConnection {
         let noted = sqlx::query(
             "INSERT INTO payout_obligation \
              (payment_id, debit_request_id, entry_key, merchant_id, owed, offset_kept, sent, fee, provenance, \
-              control_incarnation, control_revision) \
+              control_incarnation, control_revision, for_batch) \
              SELECT $1::bigint, $2::varchar, $3::varchar, $4::bigint, $5::bigint, $6::bigint, $7::bigint, \
-                    $8::bigint, $9::text, control.incarnation, control.revision \
+                    $8::bigint, $9::text, control.incarnation, control.revision, $10 \
              FROM (SELECT 1) one LEFT JOIN payout_control control ON $9 = 'LIVE' \
              ON CONFLICT DO NOTHING",
         )
@@ -1540,6 +1560,7 @@ impl Books for PgConnection {
         .bind(obligation.sent())
         .bind(fee)
         .bind(provenance.name())
+        .bind(obligation.for_batch)
         .execute(&mut *self)
         .await
         .map_err(failed)?;
@@ -1751,7 +1772,7 @@ async fn refund_entries(
 macro_rules! obligation_columns {
     () => {
         "payment_id, debit_request_id, entry_key, merchant_id, owed, offset_kept, \
-         control_incarnation, control_revision"
+         control_incarnation, control_revision, for_batch"
     };
 }
 use obligation_columns;
@@ -1766,6 +1787,7 @@ struct ObligationRow {
     offset_kept: i64,
     control_incarnation: Option<Uuid>,
     control_revision: Option<i64>,
+    for_batch: bool,
 }
 
 impl From<ObligationRow> for PayoutObligation {
@@ -1779,6 +1801,7 @@ impl From<ObligationRow> for PayoutObligation {
             entry_key: row.entry_key,
             control_incarnation: row.control_incarnation,
             control_revision: row.control_revision,
+            for_batch: row.for_batch,
         }
     }
 }
