@@ -7,7 +7,7 @@ use super::{
 };
 use crate::{
     adapter::payout_control::{Control, lock_obligation},
-    domain::{Entry, PayoutObligation},
+    domain::{Entry, PayoutClosing, PayoutObligation},
 };
 
 pub(in crate::adapter) async fn record_movement(
@@ -110,6 +110,7 @@ struct Reserved {
     obligation_revision: i64,
     cancelled_number: Option<i64>,
     verified_control_revision: Option<i64>,
+    closed_as: Option<String>,
 }
 
 async fn reservation(
@@ -119,7 +120,8 @@ async fn reservation(
 ) -> Result<Option<Reserved>, sqlx::Error> {
     sqlx::query_as(
         "SELECT r.incarnation, r.control_revision, p.control_revision AS obligation_revision,
-                c.transaction_number AS cancelled_number, c.verified_control_revision
+                c.transaction_number AS cancelled_number, c.verified_control_revision,
+                c.outcome AS closed_as
             FROM payout_obligation p JOIN payout_reservation r USING (payment_id)
             LEFT JOIN payout_cancellation c USING (payment_id)
             WHERE r.payment_id = $1 AND r.attempt_key = $2 AND r.merchant_id = $3
@@ -160,6 +162,7 @@ pub(in crate::adapter) async fn record_cancellation(
     obligation_revision: i64,
     attempt: &Prepared<'_>,
     transaction_number: i64,
+    closing: PayoutClosing,
 ) -> Result<bool, sqlx::Error> {
     let mut tx = lock_budget(database).await?;
     let entry_key = Entry::payout_key(&attempt.payment_id.to_string());
@@ -197,7 +200,8 @@ pub(in crate::adapter) async fn record_cancellation(
     }
     if let Some(prior) = reserved.cancelled_number {
         return Ok(prior == transaction_number
-            && reserved.verified_control_revision == Some(seen.revision));
+            && reserved.verified_control_revision == Some(seen.revision)
+            && reserved.closed_as.as_deref() == Some(closing.name()));
     }
-    super::commit_cancellation(tx, attempt.payment_id, transaction_number).await
+    super::commit_cancellation(tx, attempt.payment_id, transaction_number, closing).await
 }

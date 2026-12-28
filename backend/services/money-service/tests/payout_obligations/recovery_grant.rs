@@ -767,8 +767,8 @@ async fn movement_proof_releases_only_outstanding_usage_once() {
     .unwrap()
     .unwrap();
     sqlx::query(
-        "INSERT INTO payout_cancellation(payment_id,transaction_number)
-                 VALUES ($1,$2)",
+        "INSERT INTO payout_cancellation(payment_id,transaction_number,outcome)
+                 VALUES ($1,$2,'CANCELLED')",
     )
     .bind(next_request.payment_id)
     .bind(9999_i64)
@@ -1352,3 +1352,6 @@ mod receipt;
 
 #[path = "recovery_grant/cancellation.rs"]
 mod cancellation;
+
+#[path = "recovery_grant/refusal.rs"]
+mod refusal;
