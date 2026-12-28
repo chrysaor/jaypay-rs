@@ -13,13 +13,15 @@ Members of the customer site: sign up, look-up, edits and the customer tokens.
 | Host port | none |
 | Memory limit | `64m` |
 | Database | PostgreSQL `membership`, tables `membership` and `membership_change` |
-| Calls | none |
+| Calls | `banking-service` |
 | Called by | `banking-service`, `money-service`, `remittance-service`, `payment-service`, `money-aggregation-service`, `money-query-service`, `wallet-service`, `gateway` |
 | Kafka | none |
 | Other stores | Vault, KV version 2 mount `kv-v1/data/encrypt`, secret `dbkey`, field `key`, read once at startup |
-| Configuration | `DATABASE_URL`, `DATABASE_PASSWORD`, `VAULT_ADDR`, `VAULT_TOKEN`, `CUSTOMER_ACCOUNTS_URL`, `CUSTOMER_ACCOUNTS_REALM`, `CUSTOMER_ACCOUNTS_CLIENT_ID`, `CUSTOMER_ACCOUNTS_CLIENT_SECRET`, `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_RESOURCE_ATTRIBUTES`, `RUST_LOG`. Secrets are `DATABASE_PASSWORD`, `VAULT_TOKEN`, which is `VAULT_MEMBERSHIP_TOKEN` and may only read `dbkey`, and `CUSTOMER_ACCOUNTS_CLIENT_SECRET`. `CUSTOMER_ACCOUNTS_REALM` is `customer` and `CUSTOMER_ACCOUNTS_CLIENT_ID` is `jaypay-membership-service` unless set. |
+| Configuration | `DATABASE_URL`, `DATABASE_PASSWORD`, `VAULT_ADDR`, `VAULT_TOKEN`, `SERVICE_BANKING_URL`, `CUSTOMER_ACCOUNTS_URL`, `CUSTOMER_ACCOUNTS_REALM`, `CUSTOMER_ACCOUNTS_CLIENT_ID`, `CUSTOMER_ACCOUNTS_CLIENT_SECRET`, `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_RESOURCE_ATTRIBUTES`, `RUST_LOG`. Secrets are `DATABASE_PASSWORD`, `VAULT_TOKEN`, which is `VAULT_MEMBERSHIP_TOKEN` and may only read `dbkey`, and `CUSTOMER_ACCOUNTS_CLIENT_SECRET`. `CUSTOMER_ACCOUNTS_REALM` is `customer` and `CUSTOMER_ACCOUNTS_CLIENT_ID` is `jaypay-membership-service` unless set. |
 
 The other services call `GET /memberships/{membershipId}` to check that a member exists and is valid. banking-service alone may call `PUT /memberships/{membershipId}/confirmed-bank-account`, which makes a member valid. money-query-service uses the same call to read the member's address. money-aggregation-service calls `GET /memberships/address/{addressName}` to list the members at one address.
+
+membership-service calls banking-service only for [the check of the members of before](runbooks/members-of-before.md), which a staff member asks for: `GET /banking/account/{membershipId}` for the current account of a member and `POST /banking/info` for what the bank says of it. Nothing in the service starts that check, and it is deleted in 0.24.0.
 
 - The email is encrypted with AES-GCM before it is stored and decrypted on every read. The key comes from Vault. When Vault does not answer, refuses the token or holds no `key` field at startup, the service reads again once a second for up to 120 seconds and then fails to start, see decisions [0029](decisions/archive/0.12.0/0029-membership-service-waits-30-seconds-for-the-key-in-vault.md) and [0039](decisions/archive/0.14.0/0039-a-service-waits-120-seconds-for-its-database-and-for-vault.md).
 - The service issues and checks no tokens. Customers sign in at Keycloak, and the gateway checks the token.
@@ -40,7 +42,7 @@ Registered bank accounts and firm banking requests against a fake bank.
 | Memory limit | `64m` |
 | Database | PostgreSQL `banking`, tables `approved_remittance`, `admitted_remittance`, `registered_bank_account`, `bank_account_change`, `bank_transfer`, `bank_transfer_closing`, `bank_statement`, `bank_statement_line`, `bank_statement_run`, `bank_statement_schedule`, `bank_statement_difference`, `bank_statement_difference_change`, `bank_statement_issue`, `bank_statement_listed_day`, `bank_statement_list_unanswered`, `bank_statement_disagreement`, `pretend_bank_booking_correction`, `pretend_bank_statement_issue`, `scheduled_job`, `scheduled_job_change` and `scheduled_job_run`, and the views `bank_statement_in_force` and `bank_statement_line_in_force` |
 | Calls | `membership-service`, `money-service`, `remittance-service` |
-| Called by | `money-service`, `payment-service`, `remittance-service`, `wallet-service`, `gateway` |
+| Called by | `membership-service`, `money-service`, `payment-service`, `remittance-service`, `wallet-service`, `gateway` |
 | Kafka | none |
 | Other stores | none |
 | Configuration | `DATABASE_URL`, `DATABASE_PASSWORD`, `SERVICE_MEMBERSHIP_URL`, `SERVICE_MONEY_URL`, `SERVICE_REMITTANCE_URL` (required when preparation is on), `BANKING_PREPARE_PAYOUTS`, `BANKING_SIMULATE_PAYOUTS`, `BANKING_DELIVER_PAYOUT_EVIDENCE`, `BANKING_BANK_ANSWER_SECONDS`, `BANKING_TRANSFER_LEASE_SECONDS`, `BANKING_STATEMENT_RECONCILE_AT`, the time of day in the business time zone, `BUSINESS_TIME_ZONE`, the IANA time zone whose midnight starts a business day, `Asia/Tokyo` when it is not set, which also decides the days of the statements and has to equal the one of money-service, `BANKING_STATEMENT_RECHECK_DAYS`, the days back from the last due day on which a reconciled day is asked for again once a day, 5 when it is not set and 0 to 31, `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_RESOURCE_ATTRIBUTES`, `RUST_LOG`. The secret is `DATABASE_PASSWORD`. |

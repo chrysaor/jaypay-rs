@@ -1,13 +1,13 @@
 {
   "banking-service": {
-    "GET /banking/account/{membershipId}": ["payment-service", "wallet-service"],
+    "GET /banking/account/{membershipId}": ["membership-service", "payment-service", "wallet-service"],
     "GET /banking/statement-reconciliation/balance": ["money-service"],
     "GET /banking/statement-reconciliation/issues": ["money-service"],
     "GET /banking/statement-reconciliation/statements/{day}/in-force": ["money-service"],
     "GET /banking/statement-reconciliation/statements/{day}/in-force/lines": ["money-service"],
     "POST /banking/payouts/inquire": ["payment-service"],
     "POST /banking/payouts/prepare": ["payment-service"],
-    "POST /banking/info": ["payment-service", "remittance-service", "wallet-service"],
+    "POST /banking/info": ["membership-service", "payment-service", "remittance-service", "wallet-service"],
     "POST /banking/firmbanking/recharge": ["wallet-service"],
     "POST /banking/firmbanking/recharge/rollback": ["wallet-service"],
     "POST /banking/firmbanking/request": ["payment-service", "remittance-service"],

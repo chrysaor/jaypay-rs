@@ -34,6 +34,7 @@ CALL_PURPOSES = {
     ("money-aggregation-service", "membership-service"): "members by address",
     ("money-aggregation-service", "money-service"): "balances",
     ("money-query-service", "membership-service"): "member address",
+    ("membership-service", "banking-service"): "account of a member of before",
 }
 TOPIC_PURPOSES = {
     "jaypay.flow.events": "one record for each flow step",

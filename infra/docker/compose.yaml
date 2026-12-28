@@ -455,6 +455,7 @@ services:
       VAULT_TOKEN: ${VAULT_MEMBERSHIP_TOKEN:?run scripts/stack/init-env.py}
       CUSTOMER_ACCOUNTS_URL: http://keycloak:8080
       CUSTOMER_ACCOUNTS_CLIENT_SECRET: ${CUSTOMER_ACCOUNTS_CLIENT_SECRET:?run scripts/stack/init-env.py}
+      SERVICE_BANKING_URL: http://banking-service:8080
     depends_on:
       <<: *database-depends-on
       vault:
