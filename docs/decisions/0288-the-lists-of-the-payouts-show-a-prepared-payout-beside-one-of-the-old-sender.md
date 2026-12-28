@@ -47,7 +47,7 @@ With 0.22.0 in the same environment: the schema only gains an index. While no pa
 - The list is not in order of time while both senders have payouts: every prepared payout stands before every payout of the old sender. It is in order of time again once the old sender is gone.
 - `nextBefore` has two types, a number and a string, so that nothing breaks before the new sender is on. Once it is on, a client of a merchant must read the string mark and a `payoutId`, a `bankName` and a `bankAccountNumber` that are null for a prepared payout.
 - A prepared payout shows no bank and no account number.
-- Nobody sees on a page why the ledger holds a payout back, and a payout the ledger closed looks like one that waits. The owner decided on 2026-12-28 to leave both as they are.
+- Nobody sees on a page why the ledger holds a payout back, and a payout the ledger closed looks like one that waits. Neither happens while the new sender is off, so both are left for the limits of [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073).
 
 ## When to decide again
 
