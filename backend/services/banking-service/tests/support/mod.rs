@@ -1,7 +1,8 @@
 #![allow(dead_code)]
 
-pub mod bank_evidence;
 pub mod clock;
+pub mod identity;
+pub mod payout_sender;
 
 use sqlx::migrate::Migrator;
 use std::{

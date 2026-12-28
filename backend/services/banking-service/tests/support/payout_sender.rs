@@ -1,0 +1,267 @@
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicUsize, Ordering},
+};
+
+use axum::{
+    Json, Router,
+    http::HeaderValue,
+    response::{IntoResponse, Response},
+    routing::post,
+};
+use banking_service::{NAME, adapter::dispatch_grant::Client};
+use jaypay_common::{
+    database::Database,
+    metrics::Metrics,
+    service_identity::{Guard, TOKEN_HEADER, guard},
+};
+use reqwest::StatusCode;
+use serde_json::{Value, json};
+use tokio::sync::Barrier;
+use uuid::Uuid;
+
+use super::{self as support, Banking, identity::callers, registration};
+
+pub const PREPARE: &str = "/banking/payout-batches/prepare";
+pub const INQUIRE: &str = "/banking/payout-batches/inquire";
+pub const GRANT: &str = "/ledger/payout-batches/dispatch-grants";
+pub const INCARNATION: &str = "11111111-1111-4111-8111-111111111111";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ledger {
+    Grants,
+    GrantedAt(i64),
+    GrantsAnotherCall,
+    GrantsWithoutTheReservation,
+    InquireOnly,
+    Refuses,
+    Unavailable,
+}
+
+#[derive(Clone)]
+pub struct Sender {
+    address: std::net::SocketAddr,
+    payment: HeaderValue,
+    remittance: HeaderValue,
+    asked: Arc<AtomicUsize>,
+    asked_for: Arc<Mutex<Vec<Value>>>,
+    ledger: Arc<Mutex<Ledger>>,
+}
+
+impl Sender {
+    pub async fn start(banking: &Banking) -> Self {
+        Self::on(banking, banking.database.clone(), None).await
+    }
+
+    pub async fn gated(banking: &Banking, gate: Arc<Barrier>) -> Self {
+        Self::on(banking, banking.postgres.database().await, Some(gate)).await
+    }
+
+    async fn on(banking: &Banking, database: Database, gate: Option<Arc<Barrier>>) -> Self {
+        let asked = Arc::new(AtomicUsize::new(0));
+        let asked_for = Arc::new(Mutex::new(Vec::new()));
+        let ledger = Arc::new(Mutex::new(Ledger::Grants));
+        let (counter, kept, answers) = (asked.clone(), asked_for.clone(), ledger.clone());
+        let grant = move |Json(body): Json<Value>| async move {
+            counter.fetch_add(1, Ordering::SeqCst);
+            kept.lock().unwrap().push(body.clone());
+            if let Some(gate) = gate {
+                gate.wait().await;
+                gate.wait().await;
+            }
+            let how = *answers.lock().unwrap();
+            answer(how, &body)
+        };
+        let metrics = Metrics::default();
+        let client = Client::new(
+            database,
+            metrics.clone(),
+            support::url(support::serve(Router::new().route(GRANT, post(grant))).await),
+            support::business_zone(),
+        )
+        .unwrap()
+        .with_simulated_payouts();
+        let service = banking_service::banking(
+            banking.database.clone(),
+            banking.members.start().await,
+            banking.bank.clone(),
+            metrics.clone(),
+            support::TEST_TIMEOUT,
+        )
+        .unwrap();
+        let (verifier, remittance, payment) = callers().await;
+        let routes = banking_service::banking_routes(Arc::new(service), Some(client));
+        Self {
+            address: support::serve(guard(routes, Guard::proven(NAME, &metrics, verifier))).await,
+            payment,
+            remittance,
+            asked,
+            asked_for,
+            ledger,
+        }
+    }
+
+    pub fn asked(&self) -> usize {
+        self.asked.load(Ordering::SeqCst)
+    }
+
+    pub fn asked_for(&self) -> Vec<Value> {
+        self.asked_for.lock().unwrap().clone()
+    }
+
+    pub fn ledger(&self, answers: Ledger) {
+        *self.ledger.lock().unwrap() = answers;
+    }
+
+    pub async fn prepare(&self, body: &Value) -> StatusCode {
+        self.post(PREPARE, body).await
+    }
+
+    pub async fn inquire(&self, body: &Value) -> StatusCode {
+        self.post(INQUIRE, &json!({"batchId": body["batchId"]}))
+            .await
+    }
+
+    pub async fn post(&self, path: &str, body: &Value) -> StatusCode {
+        self.sent_by("payment-service", self.payment.clone(), path, body)
+            .await
+    }
+
+    pub async fn post_as_remittance(&self, path: &str, body: &Value) -> StatusCode {
+        self.sent_by("remittance-service", self.remittance.clone(), path, body)
+            .await
+    }
+
+    async fn sent_by(
+        &self,
+        caller: &str,
+        proof: HeaderValue,
+        path: &str,
+        body: &Value,
+    ) -> StatusCode {
+        reqwest::Client::new()
+            .post(format!("http://{}{path}", self.address))
+            .header("x-jaypay-service", caller)
+            .header(TOKEN_HEADER, proof)
+            .json(body)
+            .send()
+            .await
+            .unwrap()
+            .status()
+    }
+}
+
+fn answer(how: Ledger, body: &Value) -> Response {
+    let mut granted = json!({
+        "callId": body["callId"], "attemptKey": body["attemptKey"],
+        "decision": "GRANTED_NOW", "controlRevision": body["controlRevision"],
+    });
+    match how {
+        Ledger::Grants => {}
+        Ledger::GrantedAt(revision) => granted["controlRevision"] = revision.into(),
+        Ledger::GrantsAnotherCall => granted["callId"] = Uuid::new_v4().to_string().into(),
+        Ledger::GrantsWithoutTheReservation => {
+            granted.as_object_mut().unwrap().remove("controlRevision");
+        }
+        Ledger::InquireOnly => {
+            granted = json!({
+                "callId": body["callId"], "attemptKey": body["attemptKey"],
+                "decision": "INQUIRE_ONLY",
+            });
+        }
+        Ledger::Refuses => return StatusCode::CONFLICT.into_response(),
+        Ledger::Unavailable => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    }
+    Json(granted).into_response()
+}
+
+pub fn batch(amount: i64) -> Value {
+    json!({
+        "batchId": Uuid::now_v7().to_string(), "merchantId": "1",
+        "amount": amount, "currency": "KRW",
+        "controlIncarnation": INCARNATION, "controlRevision": 4,
+    })
+}
+
+pub fn key_of(batch: &Value) -> String {
+    format!("payout-batch-{}", batch["batchId"].as_str().unwrap())
+}
+
+pub async fn register(banking: &Banking, number: &str) -> i64 {
+    banking.members.answer("1", support::Reply::member(true));
+    let (status, body) = banking
+        .post_json("/banking/account/register", &registration("1", number))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    body["registeredBankAccountId"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap()
+}
+
+pub async fn registered() -> Banking {
+    let banking = Banking::start().await;
+    assert_eq!(register(&banking, "100-1").await, 1);
+    banking
+}
+
+pub async fn paid_to(banking: &Banking) -> Vec<(String, String, i64)> {
+    sqlx::query_as(
+        "SELECT request_id, to_account, amount FROM pretend_bank_received_transfer
+         ORDER BY transaction_number",
+    )
+    .fetch_all(banking.database.pool())
+    .await
+    .unwrap()
+}
+
+pub async fn attempts(banking: &Banking) -> Vec<(String, i64, i64)> {
+    sqlx::query_as(
+        "SELECT attempt_key, account_id, amount FROM payout_batch_attempt ORDER BY recorded_at",
+    )
+    .fetch_all(banking.database.pool())
+    .await
+    .unwrap()
+}
+
+pub async fn evidence(banking: &Banking, batch: &Value) -> Vec<String> {
+    sqlx::query_scalar(
+        "SELECT answer FROM payout_batch_bank_evidence e JOIN payout_batch_attempt a USING (batch_id)
+         WHERE a.attempt_key = $1 ORDER BY evidence_id",
+    )
+    .bind(key_of(batch))
+    .fetch_all(banking.database.pool())
+    .await
+    .unwrap()
+}
+
+pub async fn queued(banking: &Banking) -> Vec<(String, String, Option<bool>)> {
+    sqlx::query_as(
+        "SELECT a.attempt_key, d.kind, d.of_the_account
+         FROM payout_batch_delivery d JOIN payout_batch_attempt a USING (batch_id)
+         ORDER BY d.queued_at, d.kind",
+    )
+    .fetch_all(banking.database.pool())
+    .await
+    .unwrap()
+}
+
+pub async fn wait_for_claims(barrier: &mut sqlx::PgConnection, count: i64) {
+    loop {
+        let waiting: i64 = sqlx::query_scalar(
+            "WITH blocked AS (SELECT DISTINCT pid FROM pg_locks WHERE NOT granted \
+             AND pg_backend_pid() = ANY(pg_blocking_pids(pid))) \
+             SELECT count(DISTINCT pid) FROM pg_locks WHERE NOT granted AND \
+             (pid IN (SELECT pid FROM blocked) OR (locktype = 'advisory' AND \
+             pg_blocking_pids(pid) && ARRAY(SELECT pid FROM blocked)))",
+        )
+        .fetch_one(&mut *barrier)
+        .await
+        .unwrap();
+        if waiting == count {
+            return;
+        }
+        tokio::task::yield_now().await;
+    }
+}

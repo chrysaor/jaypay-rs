@@ -1,6 +1,6 @@
 use super::{
     BUDGET_LOCK, Grant, PRICE, attempt, bound, control, enforcing, grant, identity, limits,
-    new_member, offset_payout, overlap, posted, prepared, recorded_usage, stop_every_payout,
+    new_member, offset_payout, overlap, posted, recorded_usage, stop_every_payout,
 };
 use crate::{grant_identity::identity_for, support::serve};
 use axum::http::StatusCode;
@@ -22,8 +22,7 @@ async fn only_a_proven_exact_cancellation_releases_the_reservation_once() {
     let db = &money.database;
     let (verifier, headers) = identity().await;
     let seen = control(&money).await;
-    let request = prepared(&original);
-    let reserve = || grant(db, seen, &payout, &request, &verifier, &headers);
+    let reserve = || grant(db, seen, &payout, &original, &verifier, &headers);
     let direct = Guard::proven("money-service", &Metrics::default(), verifier.clone());
     let first = serve(guard(payout_routes(db.clone(), true), direct.clone())).await;
     let second = serve(guard(
@@ -129,8 +128,7 @@ async fn only_a_proven_exact_cancellation_releases_the_reservation_once() {
     }
     let next = bound(&money, posted(&money, &payout.merchant_id).await).await;
     let next_key = new_member();
-    let next_attempt = attempt(&next, 31, &next_key);
-    let next_request = prepared(&next_attempt);
+    let next_request = attempt(&next, 31, &next_key);
     let next_seen = control(&money).await;
     let another = || grant(db, next_seen, &next, &next_request, &verifier, &headers);
     sqlx::raw_sql(
@@ -221,7 +219,7 @@ async fn unverified_cancellations_never_release_capacity_or_acknowledge_a_retry(
     let (verifier, headers) = identity().await;
     let seen = control(&money).await;
     assert_eq!(
-        grant(db, seen, &payout, &prepared(&original), &verifier, &headers)
+        grant(db, seen, &payout, &original, &verifier, &headers)
             .await
             .unwrap(),
         Grant::GrantedNow
@@ -246,7 +244,7 @@ async fn unverified_cancellations_never_release_capacity_or_acknowledge_a_retry(
             db,
             control(&money).await,
             &next,
-            &prepared(&next_attempt),
+            &next_attempt,
             &verifier,
             &headers
         )
@@ -305,7 +303,7 @@ async fn numbers_stay_unique_and_contradictions_restore_outstanding_usage() {
             .await
             .unwrap();
         let seen = control(&money).await;
-        let outcome = grant(db, seen, &payout, &prepared(&original), &verifier, &headers)
+        let outcome = grant(db, seen, &payout, &original, &verifier, &headers)
             .await
             .unwrap();
         let terms = json!({

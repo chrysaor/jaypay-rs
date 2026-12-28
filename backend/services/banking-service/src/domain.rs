@@ -12,6 +12,9 @@ pub use disagreement::{
     disagreement,
 };
 
+mod payout_evidence;
+pub use payout_evidence::{EvidenceStep, PayoutEvidence, after_an_answer, refusals_of_the_account};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TransferStatus {
     Pending,
@@ -93,27 +96,6 @@ impl RefusalCode {
 pub struct Refusal {
     pub code: RefusalCode,
     pub message: String,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PayoutClosing {
-    Cancelled,
-    Refused,
-}
-
-impl PayoutClosing {
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Cancelled => "CANCELLED",
-            Self::Refused => "REFUSED",
-        }
-    }
-
-    pub fn named(name: &str) -> Option<Self> {
-        [Self::Cancelled, Self::Refused]
-            .into_iter()
-            .find(|closing| closing.name() == name)
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

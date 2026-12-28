@@ -381,7 +381,7 @@ impl PgBanking {
     ) -> Result<sqlx::Transaction<'static, sqlx::Postgres>, StoreFailed> {
         let mut tx = lock_request(&self.database, key).await.map_err(failed)?;
         let reserved: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM payout_attempt WHERE attempt_key = $1)",
+            "SELECT EXISTS (SELECT 1 FROM payout_batch_attempt WHERE attempt_key = $1)",
         )
         .bind(key)
         .fetch_one(&mut *tx)

@@ -50,19 +50,11 @@ impl Asked {
 
     async fn grant_on(&self, database: &Database, seen: Control) -> Grant {
         let request = attempt(&self.payout, self.account, &self.key);
-        let prepared = Prepared {
-            payment_id: request.payment_id,
-            merchant_id: request.merchant_id,
-            account_id: request.account_id,
-            amount: request.amount,
-            currency: request.currency,
-            attempt_key: request.attempt_key,
-        };
         grant(
             database,
             seen,
             &self.payout,
-            &prepared,
+            &request,
             &self.verifier,
             &self.headers,
         )

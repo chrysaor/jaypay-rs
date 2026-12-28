@@ -1,25 +1,17 @@
 use super::{
     Money, PRICE, PayoutObligation, approve_limit,
-    bank_binding::{Outcome, attempt, limits, record, register, terms_of},
+    bank_binding::{attempt, limits, register},
     control, enforcing, fail_reservation_commit,
     first_grant::{BEFORE_RESERVATION, BUDGET_LOCK, overlap},
     grant_identity::identity,
     new_member, offset_payout, posted, recorded_usage, stop_every_payout,
 };
-use crate::support::bank_evidence::{
-    MovementEvidence, MovementHold, inspect_movement, observe, prove_cancellation, prove_movement,
-    prove_return,
-};
 use crate::support::request_ids::{booked_on, named_by_the_ledger};
 use axum::http::HeaderMap;
-use banking_service::adapter::payout_attempt::Attempt;
 use banking_service::{
-    adapter::bank::{
-        PAYS_LATE_ACCOUNT_SUFFIX, PROCESSING_ACCOUNT_SUFFIX, PretendBank,
-        REFUSED_BUT_MOVED_ACCOUNT_SUFFIX,
-    },
+    adapter::bank::{PROCESSING_ACCOUNT_SUFFIX, PretendBank},
     application::{Bank, BankAnswer},
-    domain::{BankDecision, BankLookup, BankTransfer},
+    domain::{BankLookup, BankTransfer},
 };
 use jaypay_common::database::Database;
 use money_service::adapter::payout_reservation::{Grant, Prepared, grant};
@@ -39,17 +31,6 @@ async fn bound(money: &Money, mut payout: PayoutObligation) -> PayoutObligation 
     payout
 }
 
-fn prepared<'a>(attempt: &Attempt<'a>) -> Prepared<'a> {
-    Prepared {
-        payment_id: attempt.payment_id,
-        merchant_id: attempt.merchant_id,
-        account_id: attempt.account_id,
-        amount: attempt.amount,
-        currency: attempt.currency,
-        attempt_key: attempt.attempt_key,
-    }
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn the_first_grant_requires_a_proven_caller_positive_limits_and_net_terms() {
     let money = enforcing().await;
@@ -58,15 +39,13 @@ async fn the_first_grant_requires_a_proven_caller_positive_limits_and_net_terms(
     let account = register(&bank, &payout.merchant_id).await;
     let key = new_member();
     let original = attempt(&payout, account, &key);
-    assert_eq!(record(&bank, &original).await.unwrap(), Outcome::Recorded);
-    let request = prepared(&original);
     let seen = control(&money).await;
     let db = &money.database;
     let (verifier, headers) = identity().await;
     approve_limit(&money, None, 0).await;
     approve_limit(&money, Some(&payout.merchant_id), 0).await;
     assert_eq!(
-        grant(db, seen, &payout, &request, &verifier, &headers)
+        grant(db, seen, &payout, &original, &verifier, &headers)
             .await
             .unwrap(),
         Grant::Refused
@@ -74,7 +53,7 @@ async fn the_first_grant_requires_a_proven_caller_positive_limits_and_net_terms(
     sqlx::query("UPDATE payout_budget_limit SET round_count = 1, unresolved_count = 1, round_amount = $1, unresolved_amount = $1")
         .bind(PRICE).execute(money.owner.pool()).await.unwrap();
     assert_eq!(
-        grant(db, seen, &payout, &request, &verifier, &HeaderMap::new())
+        grant(db, seen, &payout, &original, &verifier, &HeaderMap::new())
             .await
             .unwrap(),
         Grant::Refused
@@ -83,7 +62,7 @@ async fn the_first_grant_requires_a_proven_caller_positive_limits_and_net_terms(
     unknown.control_revision = None;
 
     assert_eq!(
-        grant(db, seen, &unknown, &request, &verifier, &headers)
+        grant(db, seen, &unknown, &original, &verifier, &headers)
             .await
             .unwrap(),
         Grant::Refused
@@ -91,23 +70,23 @@ async fn the_first_grant_requires_a_proven_caller_positive_limits_and_net_terms(
     for changed in [
         Prepared {
             amount: PRICE,
-            ..prepared(&original)
+            ..attempt(&payout, account, &key)
         },
         Prepared {
             merchant_id: original.merchant_id + 1,
-            ..prepared(&original)
+            ..attempt(&payout, account, &key)
         },
         Prepared {
             payment_id: original.payment_id + 1,
-            ..prepared(&original)
+            ..attempt(&payout, account, &key)
         },
         Prepared {
             account_id: 0,
-            ..prepared(&original)
+            ..attempt(&payout, account, &key)
         },
         Prepared {
             currency: "USD",
-            ..prepared(&original)
+            ..attempt(&payout, account, &key)
         },
     ] {
         assert_eq!(
@@ -119,7 +98,7 @@ async fn the_first_grant_requires_a_proven_caller_positive_limits_and_net_terms(
     }
     assert_eq!(recorded_usage(&money).await, (0, 0));
     assert_eq!(
-        grant(db, seen, &payout, &request, &verifier, &headers)
+        grant(db, seen, &payout, &original, &verifier, &headers)
             .await
             .unwrap(),
         Grant::GrantedNow
@@ -136,8 +115,6 @@ async fn two_callers_share_one_reservation_until_a_stop() {
     let account = register(&bank, &payout.merchant_id).await;
     let key = new_member();
     let original = attempt(&payout, account, &key);
-    assert_eq!(record(&bank, &original).await.unwrap(), Outcome::Recorded);
-    let request = prepared(&original);
     let seen = control(&money).await;
     let db = &money.database;
     let (verifier, headers) = identity().await;
@@ -146,8 +123,8 @@ async fn two_callers_share_one_reservation_until_a_stop() {
         &money,
         BEFORE_RESERVATION,
         BUDGET_LOCK,
-        grant(&peer, seen, &payout, &request, &verifier, &headers),
-        grant(db, seen, &payout, &request, &verifier, &headers),
+        grant(&peer, seen, &payout, &original, &verifier, &headers),
+        grant(db, seen, &payout, &original, &verifier, &headers),
     )
     .await;
     assert_eq!(winner.unwrap(), Grant::GrantedNow);
@@ -160,7 +137,7 @@ async fn two_callers_share_one_reservation_until_a_stop() {
     stop_every_payout(&money).await;
     for observed in [seen, control(&money).await] {
         assert_eq!(
-            grant(&peer, observed, &payout, &request, &verifier, &headers)
+            grant(&peer, observed, &payout, &original, &verifier, &headers)
                 .await
                 .unwrap(),
             Grant::Refused
@@ -183,13 +160,11 @@ async fn a_failed_commit_leaves_the_original_attempt_eligible_for_its_first_gran
     let account = register(&bank, &payout.merchant_id).await;
     let key = new_member();
     let original = attempt(&payout, account, &key);
-    assert_eq!(record(&bank, &original).await.unwrap(), Outcome::Recorded);
-    let request = prepared(&original);
     let seen = control(&money).await;
     let db = &money.database;
     let (verifier, headers) = identity().await;
     fail_reservation_commit(&money).await;
-    let err = grant(db, seen, &payout, &request, &verifier, &headers)
+    let err = grant(db, seen, &payout, &original, &verifier, &headers)
         .await
         .unwrap_err();
     assert_eq!(
@@ -203,13 +178,13 @@ async fn a_failed_commit_leaves_the_original_attempt_eligible_for_its_first_gran
         .unwrap();
     let peer = money.postgres.database().await;
     assert_eq!(
-        grant(&peer, seen, &payout, &request, &verifier, &headers)
+        grant(&peer, seen, &payout, &original, &verifier, &headers)
             .await
             .unwrap(),
         Grant::GrantedNow
     );
     assert_eq!(
-        grant(db, seen, &payout, &request, &verifier, &headers)
+        grant(db, seen, &payout, &original, &verifier, &headers)
             .await
             .unwrap(),
         Grant::GrantedAgain {
@@ -228,7 +203,6 @@ async fn a_reservation_without_a_destination_is_never_turned_into_a_grant() {
     let account = register(&bank, &payout.merchant_id).await;
     let key = new_member();
     let original = attempt(&payout, account, &key);
-    assert_eq!(record(&bank, &original).await.unwrap(), Outcome::Recorded);
     let seen = control(&money).await;
     let db = &money.database;
     assert_eq!(
@@ -237,7 +211,7 @@ async fn a_reservation_without_a_destination_is_never_turned_into_a_grant() {
     );
     let (verifier, headers) = identity().await;
     assert_eq!(
-        grant(db, seen, &payout, &prepared(&original), &verifier, &headers)
+        grant(db, seen, &payout, &original, &verifier, &headers)
             .await
             .unwrap(),
         Grant::Refused
@@ -261,12 +235,11 @@ async fn a_proven_cancellation_releases_only_outstanding_usage_once() {
     let account = register(&bank, &payout.merchant_id).await;
     let key = new_member();
     let original = attempt(&payout, account, &key);
-    assert_eq!(record(&bank, &original).await.unwrap(), Outcome::Recorded);
     let seen = control(&money).await;
     let db = &money.database;
     let (verifier, headers) = identity().await;
     assert_eq!(
-        grant(db, seen, &payout, &prepared(&original), &verifier, &headers)
+        grant(db, seen, &payout, &original, &verifier, &headers)
             .await
             .unwrap(),
         Grant::GrantedNow
@@ -278,52 +251,12 @@ async fn a_proven_cancellation_releases_only_outstanding_usage_once() {
     assert_eq!(count, 0);
 
     let transfer = mock_transfer(&bank, &original, PROCESSING_ACCOUNT_SUFFIX).await;
-    let company = transfer.from_bank_account_number.as_deref().unwrap();
     let mock = PretendBank::new(bank.clone(), crate::support::business_zone());
     assert_eq!(mock.send(&transfer).await, BankAnswer::NoAnswer);
     assert_eq!(mock.cancel(&key).await, Some(BankLookup::Cancelled));
+    let number = booked_number(&bank, &key).await;
     assert!(
-        prove_cancellation(&bank, &original, company)
-            .await
-            .unwrap()
-            .is_none()
-    );
-    assert!(
-        observe(&bank, &original, Some(&BankLookup::Cancelled))
-            .await
-            .unwrap()
-    );
-    assert!(
-        prove_cancellation(&bank, &original, &new_member())
-            .await
-            .unwrap()
-            .is_none()
-    );
-    let different = Attempt {
-        amount: original.amount + 1,
-        ..attempt(&payout, account, &key)
-    };
-    assert!(
-        prove_cancellation(&bank, &different, company)
-            .await
-            .unwrap()
-            .is_none()
-    );
-    let proof = prove_cancellation(&bank, &original, company)
-        .await
-        .unwrap()
-        .unwrap();
-    let number: i64 = sqlx::query_scalar(
-        "SELECT transaction_number FROM pretend_bank_received_transfer WHERE request_id=$1",
-    )
-    .bind(&key)
-    .fetch_one(bank.pool())
-    .await
-    .unwrap();
-    assert_eq!(proof.transaction_number(), number);
-    assert_eq!(proof.attempt().attempt_key, key);
-    assert!(
-        !release_cancelled(db, &payout, &proof, &verifier, &HeaderMap::new())
+        !release_cancelled(db, &payout, &original, number, &verifier, &HeaderMap::new())
             .await
             .unwrap()
     );
@@ -333,7 +266,7 @@ async fn a_proven_cancellation_releases_only_outstanding_usage_once() {
     wrong.entry_key = new_member();
     for changed in [stale, wrong] {
         assert!(
-            !release_cancelled(db, &changed, &proof, &verifier, &headers)
+            !release_cancelled(db, &changed, &original, number, &verifier, &headers)
                 .await
                 .unwrap()
         );
@@ -341,11 +274,6 @@ async fn a_proven_cancellation_releases_only_outstanding_usage_once() {
     let next = bound(&money, posted(&money, &payout.merchant_id).await).await;
     let next_key = new_member();
     let next_request = attempt(&next, account, &next_key);
-    assert_eq!(
-        record(&bank, &next_request).await.unwrap(),
-        Outcome::Recorded
-    );
-    let next_prepared = prepared(&next_request);
     sqlx::raw_sql(
         "CREATE FUNCTION fail_cancellation() RETURNS trigger LANGUAGE plpgsql AS $body$
          BEGIN RAISE EXCEPTION 'cancellation commit failed'; END; $body$;
@@ -355,7 +283,7 @@ async fn a_proven_cancellation_releases_only_outstanding_usage_once() {
     .execute(money.owner.pool())
     .await
     .unwrap();
-    let failed = release_cancelled(db, &payout, &proof, &verifier, &headers)
+    let failed = release_cancelled(db, &payout, &original, number, &verifier, &headers)
         .await
         .unwrap_err();
     assert_eq!(
@@ -379,33 +307,26 @@ async fn a_proven_cancellation_releases_only_outstanding_usage_once() {
             "INSERT INTO payout_cancellation",
         ),
         BUDGET_LOCK,
-        release_cancelled(db, &payout, &proof, &verifier, &headers),
-        release_cancelled(&peer, &payout, &proof, &verifier, &headers),
+        release_cancelled(db, &payout, &original, number, &verifier, &headers),
+        release_cancelled(&peer, &payout, &original, number, &verifier, &headers),
     )
     .await;
     assert!(first.unwrap());
     assert!(!duplicate.unwrap());
     let restarted = money.postgres.database().await;
     assert!(
-        !release_cancelled(&restarted, &payout, &proof, &verifier, &headers)
+        !release_cancelled(&restarted, &payout, &original, number, &verifier, &headers)
             .await
             .unwrap()
     );
     assert_eq!(
-        grant(
-            &restarted,
-            seen,
-            &payout,
-            &prepared(&original),
-            &verifier,
-            &headers
-        )
-        .await
-        .unwrap(),
+        grant(&restarted, seen, &payout, &original, &verifier, &headers)
+            .await
+            .unwrap(),
         Grant::InquireOnly
     );
     assert_eq!(
-        grant(db, seen, &next, &next_prepared, &verifier, &headers)
+        grant(db, seen, &next, &next_request, &verifier, &headers)
             .await
             .unwrap(),
         Grant::Refused
@@ -416,13 +337,13 @@ async fn a_proven_cancellation_releases_only_outstanding_usage_once() {
         .await
         .unwrap();
     assert_eq!(
-        grant(db, seen, &next, &next_prepared, &verifier, &headers)
+        grant(db, seen, &next, &next_request, &verifier, &headers)
             .await
             .unwrap(),
         Grant::GrantedNow
     );
     assert!(
-        !release_cancelled(db, &next, &proof, &verifier, &headers)
+        !release_cancelled(db, &next, &original, number, &verifier, &headers)
             .await
             .unwrap()
     );
@@ -436,7 +357,17 @@ async fn a_proven_cancellation_releases_only_outstanding_usage_once() {
     assert_eq!(mock.inquire(&key).await, Some(BankLookup::Cancelled));
 }
 
-async fn mock_transfer(bank: &Database, request: &Attempt<'_>, suffix: &str) -> BankTransfer {
+async fn booked_number(bank: &Database, key: &str) -> i64 {
+    sqlx::query_scalar(
+        "SELECT transaction_number FROM pretend_bank_received_transfer WHERE request_id = $1",
+    )
+    .bind(key)
+    .fetch_one(bank.pool())
+    .await
+    .unwrap()
+}
+
+async fn mock_transfer(bank: &Database, request: &Prepared<'_>, suffix: &str) -> BankTransfer {
     let account = sqlx::query_scalar(
         "SELECT bank_account_number FROM registered_bank_account WHERE registered_bank_account_id = $1"
     ).bind(request.account_id).fetch_one(bank.pool()).await.unwrap();
@@ -451,96 +382,6 @@ async fn mock_transfer(bank: &Database, request: &Attempt<'_>, suffix: &str) -> 
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn cancellation_requires_a_matching_received_transfer_and_no_evidence_of_movement() {
-    let money = enforcing().await;
-    let bank = money.postgres.banking_database().await;
-    let payout = posted(&money, &new_member()).await;
-    let account = register(&bank, &payout.merchant_id).await;
-    let mock = PretendBank::new(bank.clone(), crate::support::business_zone());
-    for (i, case) in [
-        "empty",
-        "late",
-        "amount",
-        "destination",
-        "moved",
-        "legacy",
-        "statement key",
-        "statement number",
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let key = new_member();
-        let mut request = attempt(&payout, account, &key);
-        request.payment_id += i as i64;
-        assert_eq!(record(&bank, &request).await.unwrap(), Outcome::Recorded);
-        let suffix = if case == "late" {
-            PAYS_LATE_ACCOUNT_SUFFIX
-        } else {
-            PROCESSING_ACCOUNT_SUFFIX
-        };
-        let mut transfer = mock_transfer(&bank, &request, suffix).await;
-        let company = transfer.from_bank_account_number.as_deref().unwrap();
-        if case == "amount" {
-            transfer.amount += 1;
-        }
-        if case == "destination" {
-            transfer.to_bank_account_number = Some(new_member());
-        }
-        if case != "empty" {
-            assert_eq!(mock.send(&transfer).await, BankAnswer::NoAnswer);
-        }
-        let cancelled = mock.cancel(&key).await;
-        if case == "late" {
-            assert_eq!(cancelled, None);
-        } else {
-            assert_eq!(cancelled, Some(BankLookup::Cancelled));
-        }
-        assert!(
-            observe(&bank, &request, Some(&BankLookup::Cancelled))
-                .await
-                .unwrap()
-        );
-        if case == "moved" {
-            assert!(
-                observe(
-                    &bank,
-                    &request,
-                    Some(&BankLookup::Received {
-                        decision: BankDecision::Accepted,
-                        money_moved: true
-                    })
-                )
-                .await
-                .unwrap()
-            );
-        }
-        if case == "legacy" {
-            sqlx::query("INSERT INTO bank_transfer(request_id,amount,requested_at,status) VALUES ($1,$2,now(),'PENDING')")
-                .bind(&key).bind(request.amount).execute(bank.pool()).await.unwrap();
-        }
-        if case.starts_with("statement") {
-            let revision = i as i32 + 1;
-            sqlx::query("INSERT INTO bank_statement(day,revision,account,opening_balance,closing_balance,line_count)
-                VALUES (CURRENT_DATE,$1,$2,$3,0,1)").bind(revision).bind(company).bind(request.amount)
-                .execute(bank.pool()).await.unwrap();
-            sqlx::query("INSERT INTO bank_statement_line(day,revision,transaction_number,request_id,amount,booked_at)
-                SELECT CURRENT_DATE,$1,transaction_number + $2,$3,-amount,now() FROM pretend_bank_received_transfer WHERE request_id=$4")
-                .bind(revision).bind(if case == "statement key" {1000_i64} else {0})
-                .bind(if case == "statement key" { key.clone() } else { new_member() }).bind(&key)
-                .execute(bank.pool()).await.unwrap();
-        }
-        assert!(
-            prove_cancellation(&bank, &request, company)
-                .await
-                .unwrap()
-                .is_none(),
-            "{case}"
-        );
-    }
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn movement_proof_releases_only_outstanding_usage_once() {
     let money = enforcing().await;
     let bank = money.postgres.banking_database().await;
@@ -549,12 +390,11 @@ async fn movement_proof_releases_only_outstanding_usage_once() {
     let account = register(&bank, &payout.merchant_id).await;
     let key = new_member();
     let original = attempt(&payout, account, &key);
-    assert_eq!(record(&bank, &original).await.unwrap(), Outcome::Recorded);
     let seen = control(&money).await;
     let db = &money.database;
     let (verifier, headers) = identity().await;
     assert_eq!(
-        grant(db, seen, &payout, &prepared(&original), &verifier, &headers)
+        grant(db, seen, &payout, &original, &verifier, &headers)
             .await
             .unwrap(),
         Grant::GrantedNow
@@ -565,27 +405,9 @@ async fn movement_proof_releases_only_outstanding_usage_once() {
         .unwrap();
     assert_eq!(count, 0);
     let transfer = mock_transfer(&bank, &original, "").await;
-    let company = transfer.from_bank_account_number.as_deref().unwrap();
     let mock = PretendBank::new(bank.clone(), crate::support::business_zone());
     assert_eq!(mock.send(&transfer).await, BankAnswer::Accepted);
-    assert!(
-        prove_movement(&bank, &original, company)
-            .await
-            .unwrap()
-            .is_none()
-    );
-    let lookup = mock.inquire(&key).await.unwrap();
-    assert!(observe(&bank, &original, Some(&lookup)).await.unwrap());
-    assert!(
-        prove_movement(&bank, &original, &new_member())
-            .await
-            .unwrap()
-            .is_none()
-    );
-    let proof = prove_movement(&bank, &original, company)
-        .await
-        .unwrap()
-        .unwrap();
+    let number = booked_number(&bank, &key).await;
     let confirmation = format!("confirmed:{}", payout.entry_key);
     assert!(
         confirmed_movement(&mut db.pool().acquire().await.unwrap(), &confirmation)
@@ -594,13 +416,13 @@ async fn movement_proof_releases_only_outstanding_usage_once() {
             .is_none()
     );
     assert!(
-        !confirm_movement(db, &payout, &proof, &verifier, &HeaderMap::new())
+        !confirm_movement(db, &payout, &original, number, &verifier, &HeaderMap::new())
             .await
             .unwrap()
     );
     let next = bound(&money, posted(&money, &payout.merchant_id).await).await;
     assert!(
-        !confirm_movement(db, &next, &proof, &verifier, &headers)
+        !confirm_movement(db, &next, &original, number, &verifier, &headers)
             .await
             .unwrap()
     );
@@ -616,7 +438,7 @@ async fn movement_proof_releases_only_outstanding_usage_once() {
     .execute(money.owner.pool())
     .await
     .unwrap();
-    let failed = confirm_movement(db, &payout, &proof, &verifier, &headers)
+    let failed = confirm_movement(db, &payout, &original, number, &verifier, &headers)
         .await
         .unwrap_err();
     assert_eq!(
@@ -656,15 +478,15 @@ async fn movement_proof_releases_only_outstanding_usage_once() {
             "INSERT INTO payout_movement",
         ),
         BUDGET_LOCK,
-        confirm_movement(db, &payout, &proof, &verifier, &headers),
-        confirm_movement(&peer, &payout, &proof, &verifier, &headers),
+        confirm_movement(db, &payout, &original, number, &verifier, &headers),
+        confirm_movement(&peer, &payout, &original, number, &verifier, &headers),
     )
     .await;
     assert!(first.unwrap());
     assert!(!duplicate.unwrap());
     let restarted = money.postgres.database().await;
     assert!(
-        !confirm_movement(&restarted, &payout, &proof, &verifier, &headers)
+        !confirm_movement(&restarted, &payout, &original, number, &verifier, &headers)
             .await
             .unwrap()
     );
@@ -680,7 +502,7 @@ async fn movement_proof_releases_only_outstanding_usage_once() {
         assert_eq!(linked.attempt_key, original.attempt_key);
         assert_eq!(linked.amount, original.amount);
         assert_eq!(linked.currency, original.currency);
-        assert_eq!(linked.transaction_number, proof.transaction_number());
+        assert_eq!(linked.transaction_number, number);
         for wrong in [
             payout.entry_key.clone(),
             format!("confirmed:{}", next.entry_key),
@@ -695,16 +517,9 @@ async fn movement_proof_releases_only_outstanding_usage_once() {
     }
     assert_eq!(legacy().await.0, super::StatusCode::CONFLICT);
     assert_eq!(
-        grant(
-            &restarted,
-            seen,
-            &payout,
-            &prepared(&original),
-            &verifier,
-            &headers
-        )
-        .await
-        .unwrap(),
+        grant(&restarted, seen, &payout, &original, &verifier, &headers)
+            .await
+            .unwrap(),
         Grant::InquireOnly
     );
     let lines: Vec<(String, String, i64)> = sqlx::query_as(
@@ -735,12 +550,7 @@ async fn movement_proof_releases_only_outstanding_usage_once() {
     let next_key = new_member();
     let next_request = attempt(&next, account, &next_key);
     assert_eq!(
-        record(&bank, &next_request).await.unwrap(),
-        Outcome::Recorded
-    );
-    let next_prepared = prepared(&next_request);
-    assert_eq!(
-        grant(db, seen, &next, &next_prepared, &verifier, &headers)
+        grant(db, seen, &next, &next_request, &verifier, &headers)
             .await
             .unwrap(),
         Grant::Refused
@@ -750,22 +560,14 @@ async fn movement_proof_releases_only_outstanding_usage_once() {
         .await
         .unwrap();
     assert_eq!(
-        grant(db, seen, &next, &next_prepared, &verifier, &headers)
+        grant(db, seen, &next, &next_request, &verifier, &headers)
             .await
             .unwrap(),
         Grant::GrantedNow
     );
     let next_transfer = mock_transfer(&bank, &next_request, "").await;
     assert_eq!(mock.send(&next_transfer).await, BankAnswer::Accepted);
-    assert!(observe(&bank, &next_request, Some(&lookup)).await.unwrap());
-    let next_proof = prove_movement(
-        &bank,
-        &next_request,
-        next_transfer.from_bank_account_number.as_deref().unwrap(),
-    )
-    .await
-    .unwrap()
-    .unwrap();
+    let next_number = booked_number(&bank, &next_key).await;
     sqlx::query(
         "INSERT INTO payout_cancellation(payment_id,transaction_number,outcome)
                  VALUES ($1,$2,'CANCELLED')",
@@ -776,7 +578,7 @@ async fn movement_proof_releases_only_outstanding_usage_once() {
     .await
     .unwrap();
     assert!(
-        !confirm_movement(db, &next, &next_proof, &verifier, &headers)
+        !confirm_movement(db, &next, &next_request, next_number, &verifier, &headers)
             .await
             .unwrap()
     );
@@ -789,264 +591,6 @@ async fn movement_proof_releases_only_outstanding_usage_once() {
             .await,
         0
     );
-    let number = proof.transaction_number();
-    sqlx::query(
-        "INSERT INTO bank_statement(day,revision,account,opening_balance,closing_balance,line_count)
-         SELECT (received_at AT TIME ZONE $2)::date,1,from_account,amount,0,1
-         FROM pretend_bank_received_transfer WHERE transaction_number = $1",
-    )
-    .bind(number).bind(crate::support::business_zone().name().to_owned())
-    .execute(bank.pool())
-    .await
-    .unwrap();
-    sqlx::query(
-        "INSERT INTO bank_statement_line(day,revision,transaction_number,request_id,amount,booked_at)
-         SELECT (received_at AT TIME ZONE $2)::date,1,transaction_number,request_id,-amount,received_at
-         FROM pretend_bank_received_transfer WHERE transaction_number = $1",
-    )
-    .bind(number).bind(crate::support::business_zone().name().to_owned())
-    .execute(bank.pool())
-    .await
-    .unwrap();
-    assert!(
-        prove_movement(&bank, &original, company)
-            .await
-            .unwrap()
-            .is_some()
-    );
-    sqlx::query(
-        "INSERT INTO bank_statement(day,revision,account,opening_balance,closing_balance,line_count)
-         SELECT day,2,account,opening_balance,opening_balance,0 FROM bank_statement WHERE revision=1",
-    )
-    .execute(bank.pool())
-    .await
-    .unwrap();
-    assert!(
-        prove_movement(&bank, &original, company)
-            .await
-            .unwrap()
-            .is_none()
-    );
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn movement_proof_rejects_unsupported_and_contradictory_reports() {
-    let money = enforcing().await;
-    let bank = money.postgres.banking_database().await;
-    let payout = posted(&money, &new_member()).await;
-    let account = register(&bank, &payout.merchant_id).await;
-    let mock = PretendBank::new(bank.clone(), crate::support::business_zone());
-    let landed = BankLookup::Received {
-        decision: BankDecision::Accepted,
-        money_moved: true,
-    };
-    for (i, case) in [
-        "missing",
-        "processing",
-        "destination",
-        "amount",
-        "cancelled",
-        "legacy",
-        "correction",
-        "statement",
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let key = new_member();
-        let mut request = attempt(&payout, account, &key);
-        request.payment_id += i as i64;
-        assert_eq!(record(&bank, &request).await.unwrap(), Outcome::Recorded);
-        let suffix = if case == "processing" {
-            PROCESSING_ACCOUNT_SUFFIX
-        } else {
-            ""
-        };
-        let mut transfer = mock_transfer(&bank, &request, suffix).await;
-        let company = transfer.from_bank_account_number.as_deref().unwrap();
-        if case == "amount" {
-            transfer.amount += 1;
-        }
-        if case == "destination" {
-            transfer.to_bank_account_number = Some(new_member());
-        }
-        if case != "missing" {
-            assert_eq!(
-                mock.send(&transfer).await,
-                if case == "processing" {
-                    BankAnswer::NoAnswer
-                } else {
-                    BankAnswer::Accepted
-                }
-            );
-        }
-        assert!(observe(&bank, &request, Some(&landed)).await.unwrap());
-        match case {
-            "cancelled" => assert!(
-                observe(&bank, &request, Some(&BankLookup::Cancelled))
-                    .await
-                    .unwrap()
-            ),
-            "legacy" => {
-                sqlx::query("INSERT INTO bank_transfer(request_id,amount,requested_at,status) VALUES ($1,$2,now(),'PENDING')")
-                    .bind(&key).bind(request.amount).execute(bank.pool()).await.unwrap();
-            }
-            "correction" => mock.correct_booking(&key, None).await,
-            "statement" => {
-                sqlx::query("INSERT INTO bank_statement(day,revision,account,opening_balance,closing_balance,line_count)
-                    VALUES (CURRENT_DATE,1,$1,$2,0,1)").bind(company).bind(request.amount + 1)
-                    .execute(bank.pool()).await.unwrap();
-                sqlx::query("INSERT INTO bank_statement_line(day,revision,transaction_number,request_id,amount,booked_at)
-                    SELECT CURRENT_DATE,1,transaction_number,request_id,-amount-1,now() FROM pretend_bank_received_transfer WHERE request_id=$1")
-                    .bind(&key).execute(bank.pool()).await.unwrap();
-            }
-            _ => {}
-        }
-        assert!(
-            prove_movement(&bank, &request, company)
-                .await
-                .unwrap()
-                .is_none(),
-            "{case}"
-        );
-    }
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn contradictory_evidence_and_multiple_movements_keep_the_payout_outstanding() {
-    for expected in [MovementHold::Contradictory, MovementHold::Multiple] {
-        let money = enforcing().await;
-        let bank = money.postgres.banking_database().await;
-        let payout = bound(&money, posted(&money, &new_member()).await).await;
-        limits(&money, &payout).await;
-        let account = register(&bank, &payout.merchant_id).await;
-        let key = new_member();
-        let request = attempt(&payout, account, &key);
-        assert_eq!(record(&bank, &request).await.unwrap(), Outcome::Recorded);
-        let (verifier, headers) = identity().await;
-        assert_eq!(
-            grant(
-                &money.database,
-                control(&money).await,
-                &payout,
-                &prepared(&request),
-                &verifier,
-                &headers,
-            )
-            .await
-            .unwrap(),
-            Grant::GrantedNow
-        );
-        let transfer = mock_transfer(&bank, &request, "").await;
-        let company = transfer.from_bank_account_number.as_deref().unwrap();
-        let mock = PretendBank::new(bank.clone(), crate::support::business_zone());
-        assert_eq!(mock.send(&transfer).await, BankAnswer::Accepted);
-        let landed = BankLookup::Received {
-            decision: BankDecision::Accepted,
-            money_moved: true,
-        };
-        match expected {
-            MovementHold::Contradictory => assert!(
-                observe(&bank, &request, Some(&BankLookup::Cancelled))
-                    .await
-                    .unwrap()
-            ),
-            MovementHold::Multiple => {
-                assert!(observe(&bank, &request, Some(&landed)).await.unwrap());
-                sqlx::query(
-                    "INSERT INTO bank_statement(day,revision,account,opening_balance,closing_balance,line_count)
-                     SELECT (received_at AT TIME ZONE $2)::date,1,from_account,amount*2,0,2
-                     FROM pretend_bank_received_transfer WHERE request_id=$1",
-                )
-                .bind(&key).bind(crate::support::business_zone().name().to_owned())
-                .execute(bank.pool())
-                .await
-                .unwrap();
-                sqlx::query(
-                    "INSERT INTO bank_statement_line(day,revision,transaction_number,request_id,amount,booked_at)
-                     SELECT (received_at AT TIME ZONE $2)::date,1,transaction_number,request_id,-amount,received_at
-                     FROM pretend_bank_received_transfer WHERE request_id=$1",
-                )
-                .bind(&key).bind(crate::support::business_zone().name().to_owned())
-                .execute(bank.pool())
-                .await
-                .unwrap();
-                sqlx::query(
-                    "INSERT INTO bank_statement_line(day,revision,transaction_number,request_id,amount,booked_at)
-                     SELECT (received_at AT TIME ZONE $2)::date,1,transaction_number+100000,request_id,-amount,received_at
-                     FROM pretend_bank_received_transfer WHERE request_id=$1",
-                )
-                .bind(&key).bind(crate::support::business_zone().name().to_owned())
-                .execute(bank.pool())
-                .await
-                .unwrap();
-            }
-        }
-        assert!(matches!(
-            inspect_movement(&bank, &request, company).await.unwrap(),
-            MovementEvidence::Held(reason) if reason == expected
-        ));
-        assert!(
-            prove_movement(&bank, &request, company)
-                .await
-                .unwrap()
-                .is_none()
-        );
-        assert_eq!(recorded_usage(&money).await, (1, PRICE));
-        let outstanding: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM payout_reservation r
-             WHERE NOT EXISTS (SELECT 1 FROM payout_cancellation c WHERE c.payment_id=r.payment_id)
-               AND NOT EXISTS (SELECT 1 FROM payout_movement m WHERE m.payment_id=r.payment_id)",
-        )
-        .fetch_one(money.database.pool())
-        .await
-        .unwrap();
-        assert_eq!(outstanding, 1);
-        assert_eq!(
-            money
-                .count(
-                    "SELECT count(*) FROM ledger_entry WHERE entry_key = 'confirmed:' || $1",
-                    &payout.entry_key,
-                )
-                .await,
-            0
-        );
-    }
-}
-
-#[tokio::test]
-async fn unknown_inquiries_stay_absent_until_a_refusal_reports_movement() {
-    let money = enforcing().await;
-    let bank = money.postgres.banking_database().await;
-    let payout = posted(&money, &new_member()).await;
-    let account = register(&bank, &payout.merchant_id).await;
-    let key = new_member();
-    let request = attempt(&payout, account, &key);
-    assert_eq!(record(&bank, &request).await.unwrap(), Outcome::Recorded);
-    let never_received = BankLookup::NeverReceived;
-    for answer in [None, Some(&never_received)] {
-        assert!(observe(&bank, &request, answer).await.unwrap());
-        assert!(matches!(
-            inspect_movement(&bank, &request, &new_member())
-                .await
-                .unwrap(),
-            MovementEvidence::Absent
-        ));
-    }
-    let transfer = mock_transfer(&bank, &request, REFUSED_BUT_MOVED_ACCOUNT_SUFFIX).await;
-    let company = transfer.from_bank_account_number.as_deref().unwrap();
-    let mock = PretendBank::new(bank.clone(), crate::support::business_zone());
-    assert_eq!(mock.send(&transfer).await, BankAnswer::NoAnswer);
-    let refused_but_moved = mock.inquire(&key).await.unwrap();
-    assert!(
-        observe(&bank, &request, Some(&refused_but_moved))
-            .await
-            .unwrap()
-    );
-    assert!(matches!(
-        inspect_movement(&bank, &request, company).await.unwrap(),
-        MovementEvidence::Held(MovementHold::Contradictory)
-    ));
 }
 
 async fn return_receipt(mock: &PretendBank, original: &BankTransfer, amount: i64) -> String {
@@ -1090,12 +634,11 @@ async fn payout_return_reverses_only_the_confirmed_net_once() {
     let account = register(&bank, &payout.merchant_id).await;
     let key = new_member();
     let original = attempt(&payout, account, &key);
-    assert_eq!(record(&bank, &original).await.unwrap(), Outcome::Recorded);
     let seen = control(&money).await;
     let db = &money.database;
     let (verifier, headers) = identity().await;
     assert_eq!(
-        grant(db, seen, &payout, &prepared(&original), &verifier, &headers)
+        grant(db, seen, &payout, &original, &verifier, &headers)
             .await
             .unwrap(),
         Grant::GrantedNow
@@ -1104,31 +647,25 @@ async fn payout_return_reverses_only_the_confirmed_net_once() {
     let company = transfer.from_bank_account_number.as_deref().unwrap();
     let mock = PretendBank::new(bank.clone(), crate::support::business_zone());
     assert_eq!(mock.send(&transfer).await, BankAnswer::Accepted);
-    let lookup = mock.inquire(&key).await.unwrap();
-    assert!(observe(&bank, &original, Some(&lookup)).await.unwrap());
-    let movement = prove_movement(&bank, &original, company)
-        .await
-        .unwrap()
-        .unwrap();
+    let number = booked_number(&bank, &key).await;
     let receipt = return_receipt(&mock, &transfer, original.amount).await;
-    assert!(
-        prove_return(&bank, &original, company)
-            .await
-            .unwrap()
-            .is_none()
-    );
     link_return(&bank, &key, &receipt).await;
-    let proof = prove_return(&bank, &original, company)
+    let returned_number = booked_number(&bank, &receipt).await;
+    assert!(
+        !record_return(
+            db,
+            &payout,
+            &original,
+            number,
+            returned_number,
+            &verifier,
+            &headers
+        )
         .await
         .unwrap()
-        .unwrap();
-    assert!(
-        !record_return(db, &payout, &proof, &verifier, &headers)
-            .await
-            .unwrap()
     );
     assert!(
-        confirm_movement(db, &payout, &movement, &verifier, &headers)
+        confirm_movement(db, &payout, &original, number, &verifier, &headers)
             .await
             .unwrap()
     );
@@ -1144,11 +681,19 @@ async fn payout_return_reverses_only_the_confirmed_net_once() {
         .unwrap()
         .unwrap();
     assert_eq!(linked.amount, payout.owed - payout.offset);
-    assert_eq!(linked.transaction_number, movement.transaction_number());
+    assert_eq!(linked.transaction_number, number);
     assert!(
-        !record_return(db, &payout, &proof, &verifier, &HeaderMap::new())
-            .await
-            .unwrap()
+        !record_return(
+            db,
+            &payout,
+            &original,
+            number,
+            returned_number,
+            &verifier,
+            &HeaderMap::new()
+        )
+        .await
+        .unwrap()
     );
     let returned = format!("returned:{}", payout.entry_key);
     sqlx::raw_sql(
@@ -1160,9 +705,17 @@ async fn payout_return_reverses_only_the_confirmed_net_once() {
     .execute(money.owner.pool())
     .await
     .unwrap();
-    let failure = record_return(db, &payout, &proof, &verifier, &headers)
-        .await
-        .unwrap_err();
+    let failure = record_return(
+        db,
+        &payout,
+        &original,
+        number,
+        returned_number,
+        &verifier,
+        &headers,
+    )
+    .await
+    .unwrap_err();
     assert_eq!(
         failure.as_database_error().unwrap().message(),
         "return commit failed"
@@ -1195,20 +748,44 @@ async fn payout_return_reverses_only_the_confirmed_net_once() {
             "INSERT INTO payout_return",
         ),
         BUDGET_LOCK,
-        record_return(db, &payout, &proof, &verifier, &headers),
-        record_return(&peer, &payout, &proof, &verifier, &headers),
+        record_return(
+            db,
+            &payout,
+            &original,
+            number,
+            returned_number,
+            &verifier,
+            &headers,
+        ),
+        record_return(
+            &peer,
+            &payout,
+            &original,
+            number,
+            returned_number,
+            &verifier,
+            &headers,
+        ),
     )
     .await;
     assert!(first.unwrap());
     assert!(!duplicate.unwrap());
     let restarted = money.postgres.database().await;
     assert!(
-        !record_return(&restarted, &payout, &proof, &verifier, &headers)
-            .await
-            .unwrap()
+        !record_return(
+            &restarted,
+            &payout,
+            &original,
+            number,
+            returned_number,
+            &verifier,
+            &headers
+        )
+        .await
+        .unwrap()
     );
     assert!(
-        !confirm_movement(&restarted, &payout, &movement, &verifier, &headers)
+        !confirm_movement(&restarted, &payout, &original, number, &verifier, &headers)
             .await
             .unwrap()
     );
@@ -1254,7 +831,7 @@ async fn payout_return_reverses_only_the_confirmed_net_once() {
     );
     assert_eq!(recorded_usage(&money).await, (1, original.amount));
     assert_eq!(
-        grant(db, seen, &payout, &prepared(&original), &verifier, &headers)
+        grant(db, seen, &payout, &original, &verifier, &headers)
             .await
             .unwrap(),
         Grant::InquireOnly
@@ -1262,9 +839,8 @@ async fn payout_return_reverses_only_the_confirmed_net_once() {
     let next = bound(&money, posted(&money, &payout.merchant_id).await).await;
     let next_key = new_member();
     let request = attempt(&next, account, &next_key);
-    assert_eq!(record(&bank, &request).await.unwrap(), Outcome::Recorded);
     assert_eq!(
-        grant(db, seen, &next, &prepared(&request), &verifier, &headers)
+        grant(db, seen, &next, &request, &verifier, &headers)
             .await
             .unwrap(),
         Grant::Refused
@@ -1292,53 +868,6 @@ async fn payout_return_reverses_only_the_confirmed_net_once() {
         "{booked:?}"
     );
     assert!(booked.contains(&(receipt, original.amount)), "{booked:?}");
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn payout_return_rejects_wrong_amount_removed_booking_and_multiple_receipts() {
-    let money = enforcing().await;
-    let bank = money.postgres.banking_database().await;
-    let payout = posted(&money, &new_member()).await;
-    let account = register(&bank, &payout.merchant_id).await;
-    let mock = PretendBank::new(bank.clone(), crate::support::business_zone());
-    for (index, case) in ["removed", "amount", "multiple"].into_iter().enumerate() {
-        let key = new_member();
-        let mut request = attempt(&payout, account, &key);
-        request.payment_id += index as i64;
-        assert_eq!(record(&bank, &request).await.unwrap(), Outcome::Recorded);
-        let transfer = mock_transfer(&bank, &request, "").await;
-        let company = transfer.from_bank_account_number.as_deref().unwrap();
-        assert_eq!(mock.send(&transfer).await, BankAnswer::Accepted);
-        let lookup = mock.inquire(&key).await.unwrap();
-        assert!(observe(&bank, &request, Some(&lookup)).await.unwrap());
-        let receipt = return_receipt(
-            &mock,
-            &transfer,
-            request.amount - i64::from(case == "amount"),
-        )
-        .await;
-        link_return(&bank, &key, &receipt).await;
-        if case != "amount" {
-            assert!(
-                prove_return(&bank, &request, company)
-                    .await
-                    .unwrap()
-                    .is_some()
-            );
-            if case == "multiple" {
-                let another = return_receipt(&mock, &transfer, request.amount).await;
-                link_return(&bank, &key, &another).await;
-            } else {
-                mock.correct_booking(&receipt, None).await;
-            }
-        }
-        assert!(
-            prove_return(&bank, &request, company)
-                .await
-                .unwrap()
-                .is_none()
-        );
-    }
 }
 
 #[path = "recovery_grant/dispatch.rs"]

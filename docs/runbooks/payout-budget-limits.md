@@ -38,6 +38,7 @@ A batch has its own limits, its own functions and its own history: `public.reque
 
 - A limit nobody approved is zero, and no figure above zero is approved yet.
 - Both total amounts must be at least as large as the largest batch of every scope, or the request and the approval are refused, because such a batch could never leave. Raise the total first, and lower it last.
+- The largest batch of a merchant, `DEFAULT` or `MERCHANT`, cannot be above 100,000,000,000 won, what banking-service sends in one transfer. The request is refused. This is a technical bound and no approved limit, and the total limits have none.
 - No limit of a batch goes above zero while a limit of payouts that are sent one by one is, or while one of those payouts is unresolved. Lower those limits to zero first. Once a total limit of batches exists, at zero too, no payout gets a first grant alone.
 - A lower limit leaves an open batch with its grant. A batch without one is refused until it fits.
 - `payout_batch_wait` lists each merchant without a batch, with the reason, the start and the amount. A batch is never split, so `OVER_THE_MAXIMUM` ends only with a larger limit, and the amount grows with each day.

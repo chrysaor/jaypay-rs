@@ -1,12 +1,13 @@
 use super::{
     Control, Money, PRICE, Paid, PayoutObligation, approve_limit,
-    bank_binding::{attempt, register, terms_of},
+    bank_binding::{attempt, register},
     binding, enforcing,
+    grant_caller::{Caller, Decision, Fence},
     grant_identity::identity_lasting,
     new_member, paid_by, payout, payout_asked_of, posted,
 };
 use crate::support::{
-    asked, business_zone,
+    asked,
     ended_process::{
         Boundary, COMMITS_WITHIN, DATABASE_OF_THE_PROCESS, Paused, Process, once_or_never,
         replying_as_the_process, serves_until_it_is_killed,
@@ -19,7 +20,6 @@ use axum::{
     http::{HeaderMap, StatusCode},
     middleware::{Next, from_fn},
 };
-use banking_service::adapter::dispatch_grant::{Client, Decision, Fence};
 use jaypay_common::{
     database::Database,
     metrics::Metrics,
@@ -61,9 +61,8 @@ struct Job {
 struct Fleet {
     money: Money,
     watch: Database,
-    bank: Database,
     jobs: Vec<Job>,
-    banks: Vec<Client>,
+    banks: Vec<Caller>,
     ledgers: Vec<SocketAddr>,
     headers: HeaderMap,
 }
@@ -135,19 +134,10 @@ impl Fleet {
             let routes = signed(money.postgres.database().await, verifier.clone(), &headers);
             let address = serve(routes).await;
             ledgers.push(address);
-            banks.push(
-                Client::new(
-                    money.postgres.banking_database().await,
-                    Metrics::default(),
-                    url(address),
-                    business_zone(),
-                )
-                .unwrap(),
-            );
+            banks.push(Caller::new(&url(address)));
         }
         Arc::new(Self {
             watch: money.postgres.database().await,
-            bank,
             money,
             jobs: jobs.into_iter().map(|(_, job)| job).collect(),
             banks,
@@ -172,10 +162,7 @@ impl Fleet {
         };
         let request = attempt(&job.payout, job.account, &job.key);
         let asked = Instant::now();
-        let answer = match self.banks[index % INSTANCES]
-            .prepare(&terms_of(&request), fence)
-            .await
-        {
+        let answer = match self.banks[index % INSTANCES].ask(&request, fence).await {
             Ok(Decision::Granted { .. }) => Answer::Granted,
             Ok(Decision::InquireOnly) => Answer::Inquire,
             Ok(Decision::Refused) => Answer::Refused,
@@ -796,14 +783,6 @@ async fn a_ledger_process_ended_around_the_record_or_the_receipt_of_a_payout_lea
         ended_around(&fleet, &record, boundary).await;
         assert_eq!(fleet.grant(nth, seen).await.answer, Answer::Granted);
         ended_around(&fleet, &Commit::Receipt(nth), boundary).await;
-        let attempts: i64 =
-            sqlx::query_scalar("SELECT count(*) FROM payout_attempt WHERE payment_id::text = $1")
-                .bind(&fleet.jobs[nth].payout.payment_id)
-                .fetch_one(fleet.bank.pool())
-                .await
-                .unwrap();
-        println!("measured end of a process: commit=receipt bank_attempts={attempts}");
-        assert_eq!(attempts, 1);
     }
 }
 

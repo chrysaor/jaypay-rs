@@ -1,126 +1,127 @@
 use jaypay_common::database::Database;
+use jaypay_id::PayoutPublicId;
+use sqlx::{FromRow, PgConnection, types::Uuid};
 
-use super::persistence::current_account;
-use crate::domain::well_formed_request_id;
+use super::persistence::{current_account, lock_request};
+use crate::{
+    COMPANY_BANK_ACCOUNT_NUMBER, company_account,
+    domain::{BankTransfer, CURRENCY, refusals_of_the_account},
+};
 
-#[derive(Clone, Copy)]
-pub struct Fence {
-    pub incarnation: sqlx::types::Uuid,
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Control {
+    pub incarnation: Uuid,
     pub revision: i64,
-    pub obligation_revision: i64,
 }
 
-impl Fence {
-    pub(super) fn invalid(self) -> bool {
-        self.incarnation.is_nil()
-            || self.obligation_revision <= 0
-            || self.obligation_revision > self.revision
-    }
-}
-
-#[derive(Clone, Copy)]
-pub struct Payout<'a> {
-    pub payment_id: i64,
+#[derive(Clone, Copy, Debug)]
+pub struct Batch {
+    pub batch_id: PayoutPublicId,
     pub merchant_id: i64,
     pub amount: i64,
-    pub currency: &'a str,
-    pub attempt_key: &'a str,
+    pub control: Control,
 }
 
-impl<'a> Payout<'a> {
-    pub fn to(self, account_id: i64) -> Attempt<'a> {
-        Attempt {
-            payment_id: self.payment_id,
-            merchant_id: self.merchant_id,
-            account_id,
-            amount: self.amount,
-            currency: self.currency,
-            attempt_key: self.attempt_key,
-        }
-    }
+pub fn attempt_key(batch_id: PayoutPublicId) -> String {
+    format!("payout-batch-{}", batch_id.as_uuid())
 }
 
-pub struct Attempt<'a> {
-    pub payment_id: i64,
+#[derive(Clone, Debug, FromRow)]
+pub(super) struct Attempt {
+    pub batch_id: PayoutPublicId,
+    pub attempt_key: String,
     pub merchant_id: i64,
     pub account_id: i64,
     pub amount: i64,
-    pub currency: &'a str,
-    pub attempt_key: &'a str,
+    pub currency: String,
+    pub control_incarnation: Uuid,
+    pub control_revision: i64,
+    bank_name: Option<String>,
+    bank_account_number: Option<String>,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Outcome {
-    Recorded { account_id: i64 },
-    Same { account_id: i64 },
-    Refused,
+macro_rules! attempts {
+    () => {
+        "SELECT a.batch_id, a.attempt_key, a.merchant_id, a.account_id, a.amount, a.currency, \
+           a.control_incarnation, a.control_revision, b.bank_name, b.bank_account_number \
+         FROM payout_batch_attempt a \
+         JOIN registered_bank_account b ON b.registered_bank_account_id = a.account_id "
+    };
 }
 
-pub async fn record(database: &Database, payout: &Payout<'_>) -> Result<Outcome, sqlx::Error> {
-    record_fenced(database, payout, None).await
-}
-
-pub(super) async fn record_fenced(
-    database: &Database,
-    payout: &Payout<'_>,
-    fence: Option<Fence>,
-) -> Result<Outcome, sqlx::Error> {
-    if fence.is_some_and(Fence::invalid)
-        || payout.payment_id <= 0
-        || payout.merchant_id <= 0
-        || payout.amount <= 0
-        || payout.currency != "KRW"
-        || !well_formed_request_id(payout.attempt_key)
-    {
-        return Ok(Outcome::Refused);
+impl Attempt {
+    pub fn transfer(&self) -> BankTransfer {
+        company_account().send(
+            &self.attempt_key,
+            self.bank_name.clone(),
+            self.bank_account_number.clone(),
+            self.amount,
+        )
     }
 
-    let member = payout.merchant_id.to_string();
-    let mut tx = super::persistence::lock_request(database, payout.attempt_key).await?;
+    pub async fn lock(
+        db: &mut PgConnection,
+        batch_id: PayoutPublicId,
+    ) -> Result<Option<Self>, sqlx::Error> {
+        sqlx::query_as(concat!(
+            attempts!(),
+            "WHERE a.batch_id = $1 FOR UPDATE OF a FOR SHARE OF b"
+        ))
+        .bind(batch_id)
+        .fetch_optional(db)
+        .await
+    }
+}
+
+pub(super) async fn record(
+    database: &Database,
+    batch: &Batch,
+) -> Result<Option<Attempt>, sqlx::Error> {
+    let key = attempt_key(batch.batch_id);
+    let member = batch.merchant_id.to_string();
+    let mut tx = lock_request(database, &key).await?;
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended(coalesce($1, ''), 292))")
         .bind(&member)
         .execute(&mut *tx)
         .await?;
-    let recorded: Option<i64> = sqlx::query_scalar(concat!(
-        "INSERT INTO payout_attempt (payment_id, attempt_key, merchant_id, account_id, amount, currency, \
-             control_incarnation, control_revision, obligation_revision) \
-         SELECT $3, $4, $5, current.registered_bank_account_id, $6, $7, $8, $9, $10 FROM (",
+    sqlx::query(concat!(
+        "INSERT INTO payout_batch_attempt (batch_id, attempt_key, merchant_id, account_id, amount, currency, \
+             control_incarnation, control_revision) \
+         SELECT $3, $4, $5, current.registered_bank_account_id, $6, $7, $8, $9 FROM (",
         current_account!(),
-        ") current WHERE NOT EXISTS (SELECT 1 FROM bank_transfer WHERE request_id = $4) \
-         ON CONFLICT DO NOTHING RETURNING account_id"
+        ") current \
+         WHERE NOT EXISTS (SELECT 1 FROM bank_transfer WHERE request_id = $4) \
+           AND NOT EXISTS (SELECT 1 FROM payout_batch_attempt before \
+                           JOIN payout_batch_bank_evidence e USING (batch_id) \
+                           WHERE before.account_id = current.registered_bank_account_id \
+                             AND e.answer = 'REFUSED' AND e.refusal_code = ANY($10)) \
+         ON CONFLICT DO NOTHING"
     ))
     .bind(&member)
-    .bind(crate::COMPANY_BANK_ACCOUNT_NUMBER)
-    .bind(payout.payment_id)
-    .bind(payout.attempt_key)
-    .bind(payout.merchant_id)
-    .bind(payout.amount)
-    .bind(payout.currency)
-    .bind(fence.map(|f| f.incarnation))
-    .bind(fence.map(|f| f.revision))
-    .bind(fence.map(|f| f.obligation_revision))
+    .bind(COMPANY_BANK_ACCOUNT_NUMBER)
+    .bind(batch.batch_id)
+    .bind(&key)
+    .bind(batch.merchant_id)
+    .bind(batch.amount)
+    .bind(CURRENCY)
+    .bind(batch.control.incarnation)
+    .bind(batch.control.revision)
+    .bind(refusals_of_the_account())
+    .execute(&mut *tx)
+    .await?;
+    let kept = sqlx::query_as(concat!(
+        attempts!(),
+        "WHERE a.batch_id = $1 AND a.merchant_id = $2 AND a.amount = $3 AND a.currency = $4 \
+           AND a.control_incarnation = $5 \
+           AND NOT EXISTS (SELECT 1 FROM bank_transfer WHERE request_id = a.attempt_key)"
+    ))
+    .bind(batch.batch_id)
+    .bind(batch.merchant_id)
+    .bind(batch.amount)
+    .bind(CURRENCY)
+    .bind(batch.control.incarnation)
     .fetch_optional(&mut *tx)
     .await?;
-    if let Some(account_id) = recorded {
-        tx.commit().await?;
-        return Ok(Outcome::Recorded { account_id });
-    }
-
-    let same: Option<i64> = sqlx::query_scalar(
-        "SELECT account_id FROM payout_attempt WHERE payment_id = $1 AND attempt_key = $2 \
-         AND merchant_id = $3 AND amount = $4 AND currency = $5
-           AND NOT EXISTS (SELECT 1 FROM bank_transfer WHERE request_id = $2)
-           AND ($6::uuid IS NULL OR (control_incarnation = $6 AND obligation_revision = $7))",
-    )
-    .bind(payout.payment_id)
-    .bind(payout.attempt_key)
-    .bind(payout.merchant_id)
-    .bind(payout.amount)
-    .bind(payout.currency)
-    .bind(fence.map(|f| f.incarnation))
-    .bind(fence.map(|f| f.obligation_revision))
-    .fetch_optional(&mut *tx)
-    .await?;
-    tx.rollback().await?;
-    Ok(same.map_or(Outcome::Refused, |account_id| Outcome::Same { account_id }))
+    tx.commit().await?;
+    Ok(kept)
 }

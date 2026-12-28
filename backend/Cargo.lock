@@ -265,6 +265,7 @@ dependencies = [
  "fail-parallel",
  "jaypay-business-zone",
  "jaypay-common",
+ "jaypay-id",
  "reqwest",
  "ring",
  "serde",

@@ -1,10 +1,11 @@
 pub mod account_notices;
 pub mod bank;
-pub mod bank_evidence;
+mod bank_evidence;
 pub mod dispatch_grant;
+mod ledger_contract;
 pub mod membership;
-pub mod movement_delivery;
 pub mod payout_attempt;
+pub mod payout_delivery;
 pub mod payout_preparation;
 pub mod persistence;
 pub mod remittance;

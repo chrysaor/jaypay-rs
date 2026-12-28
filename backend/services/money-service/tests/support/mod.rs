@@ -1,7 +1,5 @@
 #![allow(dead_code)]
 
-#[path = "../../../banking-service/tests/support/bank_evidence.rs"]
-pub mod bank_evidence;
 pub mod bank_statement;
 #[path = "../../../banking-service/tests/support/clock.rs"]
 pub mod clock;

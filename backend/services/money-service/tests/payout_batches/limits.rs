@@ -1,3 +1,4 @@
+use banking_service::PAYOUT_BATCH_AMOUNT_MAX;
 use serde_json::{Value, json};
 use sqlx::{Connection, PgConnection};
 
@@ -202,6 +203,38 @@ async fn a_total_below_the_largest_batch_of_a_merchant_is_refused_from_both_side
     assert_eq!(
         ops.kept().await,
         json!([[300, 300], {"default": 300, "42": 100}, [1, 0, 0]])
+    );
+}
+
+#[tokio::test]
+async fn the_largest_batch_of_a_merchant_is_at_most_what_banking_sends_in_one_transfer() {
+    let mut ops = Operators::stopped().await;
+    let (largest, total) = (PAYOUT_BATCH_AMOUNT_MAX, 2 * PAYOUT_BATCH_AMOUNT_MAX);
+    ops.agreed(TOTAL, &[total, total]).await.unwrap();
+    for scope in [DEFAULT, MERCHANT] {
+        let refused = request(&mut ops.maker, &generated(32), scope, &[largest + 1]).await;
+        assert_eq!(
+            refused
+                .unwrap_err()
+                .as_database_error()
+                .and_then(sqlx::error::DatabaseError::constraint),
+            Some("payout_batch_limit_request_within_one_transfer")
+        );
+        ops.agreed(scope, &[largest]).await.unwrap();
+    }
+    assert_eq!(
+        ops.kept().await,
+        json!([[total, total], {"default": largest, "42": largest}, [1, 0, 0]])
+    );
+    let written = sqlx::query("UPDATE payout_merchant_limit SET maximum = maximum + 1")
+        .execute(&mut ops.owner)
+        .await;
+    assert_eq!(
+        written
+            .unwrap_err()
+            .as_database_error()
+            .and_then(sqlx::error::DatabaseError::constraint),
+        Some("payout_merchant_limit_within_one_transfer")
     );
 }
 
