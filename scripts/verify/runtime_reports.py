@@ -60,11 +60,16 @@ def policy_entries(text, today):
 
 
 def compare(data, now, exceptions, version):
-    require("runtime" not in data and "attestations" not in data and isinstance(data["reports"], list))
+    require("runtime" not in data and "attestations" not in data)
     result, targets, versions, listed = observations(data)
     records, seen, errors = [], {}, set()
     unused, unfixed = set(), set()
-    for index, record in enumerate(data["reports"]):
+    reports = data.get("reports")
+    if not isinstance(reports, list):
+        if not targets:
+            errors.add("reports")
+        reports = []
+    for index, record in enumerate(reports):
         try:
             target = record["name"], record["digest"], record["platform"]
             require(target in targets)
@@ -86,11 +91,7 @@ def compare(data, now, exceptions, version):
         except INVALID:
             errors.add(target)
     errors.update(targets - seen.keys())
-    try:
-        notices = compare_notices(dict(runtime=records, daily=data["daily"]), targets, listed)
-    except INVALID:
-        notices = compare_notices(dict(runtime=records, daily=[]), targets, listed)
-        errors.add("daily")
+    notices = compare_notices(dict(runtime=records, daily=data.get("daily")), targets, listed)
     notices["scan_errors"] += len(errors)
     notices["complete"] = (notices["complete"] and result["complete"] and not errors
                            and not any(result[k] for k in ("unlisted", "ambiguous", "unexpected")))

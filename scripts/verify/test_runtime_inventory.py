@@ -251,6 +251,38 @@ class NoticeReplay(unittest.TestCase):
                     rows = pair + ([self.arm] if source == "runtime" else [])
                     self.assertFalse(evaluate(self.data | {source: rows}, notices=True)["complete"])
 
+    def test_malformed_scan_does_not_erase_other_notices(self):
+        self.data["daily"] = [self.found, self.arm | dict(blocked=[self.issue])]
+        for source in ("daily", "runtime"):
+            rows = self.data[source] + [self.found]
+            for records in ([{}] + rows, rows + [{}]):
+                with self.subTest(source=source, records=records):
+                    result = evaluate(self.data | {source: records}, notices=True)
+                    self.assertFalse(result["complete"])
+                    self.assertEqual((result["blocked"], result["shared"], result["runtime_only"]), (2, 1, 0))
+                    self.assertGreater(result["scan_errors"], 0)
+
+    def test_missing_or_non_list_scan_source_preserves_the_other_source(self):
+        self.data["daily"] = [self.found]
+        for source in ("daily", "runtime"):
+            missing = self.data.copy()
+            del missing[source]
+            for data in (missing, missing | {source: {}}):
+                with self.subTest(source=source, missing=source not in data):
+                    result = evaluate(data, notices=True)
+                    self.assertFalse(result["complete"])
+                    self.assertGreater(result["scan_errors"], 0)
+                    self.assertEqual(result["blocked"], 1)
+
+    def test_repeated_invalid_findings_count_one_failure_for_the_target(self):
+        malformed = self.amd | dict(blocked=[dict(id="ADV-2")])
+        for source in ("daily", "runtime"):
+            records = [malformed, self.found, malformed, self.arm]
+            with self.subTest(source=source):
+                result = evaluate(self.data | {source: records}, notices=True)
+                self.assertFalse(result["complete"])
+                self.assertEqual((result["blocked"], result["scan_errors"]), (1, 1))
+
     def test_reject_invalid_scans_in_either_source(self):
         for change in (dict(error=0), dict(blocked=1), dict(blocked=[dict(id="ADV-1")]),
                        dict(blocked=[self.issue | dict(package=" ")]), dict(digest=REPO + ":latest")):
