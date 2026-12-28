@@ -1,6 +1,6 @@
 mod support;
 use event_flow_service::application::FlowUseCases;
-use jaypay_common::instant::parse;
+use jaypay_common::{consumer::Refused, instant::parse};
 use reqwest::StatusCode;
 use support::{EventFlow, flow_id, in_order, step, steps};
 use time::Duration;
@@ -930,11 +930,20 @@ async fn records_each_step_once_and_sums_up_every_step_when_copies_and_steps_of_
                     None,
                     minute * 60_000 + index * 10 + copy,
                 );
-                deliveries.spawn(async move { flows.deliver(&record).await });
+                deliveries.spawn(async move {
+                    loop {
+                        match flows.deliver(&record).await {
+                            Err(Refused::Later) => {}
+                            answered => return answered,
+                        }
+                    }
+                });
             }
         }
     }
-    let delivered = deliveries.join_all().await;
+    let delivered = tokio::time::timeout(std::time::Duration::from_secs(60), deliveries.join_all())
+        .await
+        .expect("every record is taken within a minute");
 
     assert!(delivered.iter().all(Result::is_ok));
     assert_eq!(flows.rows("SELECT count(*) FROM flow_step").await, 150);

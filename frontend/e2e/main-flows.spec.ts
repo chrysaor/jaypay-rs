@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
-import { emailOf, fillPassword, password, run, signInAsStaff, signInAtKeycloak, signUp, web } from './support'
+import { emailOf, fillPassword, password, run, signInAsStaff, signInAtKeycloak, signUpAndLinkBankAccount, web } from './support'
 
 const partner = process.env.E2E_PARTNER_URL ?? 'http://localhost:8094'
 const members = { merchant: '', payer: '' }
@@ -11,13 +11,15 @@ function claimRow(page: Page, claim: string) {
 
 test.describe.configure({ mode: 'serial' })
 
-test('a merchant signs up, and an operator makes it a corporate account in the admin console', async ({ page }) => {
+test('a merchant signs up and links a bank account, and an operator makes it a corporate account in the admin console', async ({ page }) => {
   const username = process.env.E2E_OPERATOR_USERNAME
   const operatorPassword = process.env.E2E_OPERATOR_PASSWORD
   if (!username || !operatorPassword) {
     throw new Error('Set E2E_OPERATOR_USERNAME and E2E_OPERATOR_PASSWORD, or run make e2e.')
   }
-  members.merchant = await signUp(page, 'E2E Merchant')
+  members.merchant = await signUpAndLinkBankAccount(page, 'E2E Merchant', `9001-${run}`)
+  await page.getByRole('button', { name: 'Sign out' }).click()
+  await expect(page.getByText('You signed out.')).toBeVisible()
 
   await signInAsStaff(page, username, operatorPassword)
   await page.getByRole('textbox', { name: 'Name or member ID' }).fill('E2E Merchant')
@@ -34,16 +36,7 @@ test('a merchant signs up, and an operator makes it a corporate account in the a
 })
 
 test('a member signs up, links a bank account, adds money and pays the merchant', async ({ page }) => {
-  members.payer = await signUp(page, 'E2E Payer')
-  await page.getByRole('button', { name: 'Sign in' }).click()
-  await signInAtKeycloak(page, 'E2E Payer')
-  await expect(page.getByRole('heading', { name: 'Wallet' })).toBeVisible()
-
-  await page.getByRole('link', { name: 'Bank account' }).click()
-  await page.getByLabel('Bank name').fill('Jay Bank')
-  await page.getByLabel('Account number').fill(`9002-${run}`)
-  await page.getByRole('button', { name: 'Link account' }).click()
-  await expect(page.getByText('Linked', { exact: true })).toBeVisible()
+  members.payer = await signUpAndLinkBankAccount(page, 'E2E Payer', `9002-${run}`)
 
   await page.getByRole('link', { name: 'JayPay', exact: true }).click()
   await page.getByLabel('Amount').fill('10000')

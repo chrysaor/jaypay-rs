@@ -772,6 +772,13 @@ remit() {
   as_member "$2" call POST "$web/api/remittance/remittance/request" "$(hex 16)" \
     '{"requestId":"'"$1"'","fromMembershipId":"'"$2"'","toMembershipId":"'"$3"'","remittanceType":0,"amount":'"$4"'}'
 }
+remit "smoke-newcomer-in-$run" "$membership_id" "$receiver" 1000
+[ "$http_status" = 400 ] && [ "$(json_field error)" = INVALID_RECEIVER ] || fail "a remittance to a member without a bank account answered HTTP $http_status: $(response)"
+remit "smoke-newcomer-out-$run" "$receiver" "$membership_id" 1000
+[ "$http_status" = 400 ] && [ "$(json_field error)" = INVALID_SENDER ] || fail "a remittance from a member without a bank account answered HTTP $http_status: $(response)"
+wallets_total_is 17000 "$membership_id" "$receiver" || fail "a refused remittance changed the total: $(cat "$work/last")"
+as_member "$receiver" request "bank account registration of the receiver" POST "$web/api/banking/banking/account/register" "$(hex 16)" \
+  '{"membershipId":"'$receiver'","bankName":"Jay Bank","bankAccountNumber":"6002-'$run'"}'
 remit "smoke-remit-$run" "$membership_id" "$receiver" 5000
 [ "$http_status" = 200 ] || fail "remittance returned HTTP $http_status: $(response)"
 [ "$(json_field remittanceStatus)" = COMPLETED ] || fail "remittance returned $(response)"
@@ -1211,11 +1218,13 @@ as_staff VIEWER request "the remittances of the member for a viewer" GET "$admin
 lists "requestId=smoke-remit-$run" "toMembershipId=$receiver" || fail "the remittances of the member for a viewer lack the one sent: $(response)"
 as_staff VIEWER request "the payments of the member for a viewer" GET "$admin/api/payment/payment/history/$membership_id?size=200" "$(hex 16)"
 lists "requestId=smoke-pay-$run" "franchiseId=$merchant" || fail "the payments of the member for a viewer lack the payment: $(response)"
-as_staff VIEWER request "the changes of a member for a viewer" GET "$staff_members/$merchant/changes?size=1" "$(hex 16)"
-[ "$(json_field changes.0.field)" = CORP ] && [ "$(json_field changes.0.changedBy)" = STAFF ] && [ -n "$(json_field changes.0.staff)" ] ||
+as_staff VIEWER request "the changes of a member for a viewer" GET "$staff_members/$merchant/changes?size=2" "$(hex 16)"
+[ "$(json_field changes.0.field)/$(json_field changes.0.reasonCode)/$(json_field changes.0.changedBy)" = VALID/BANK_ACCOUNT_CONFIRMED/SYSTEM ] ||
+  fail "the changes of a member for a viewer lack the bank account that made it valid: $(response)"
+[ "$(json_field changes.1.field)" = CORP ] && [ "$(json_field changes.1.changedBy)" = STAFF ] && [ -n "$(json_field changes.1.staff)" ] ||
   fail "the changes of a member for a viewer lack the staff member who made it corporate: $(response)"
-as_member "$merchant" request "the own changes of a member" GET "$web/api/membership/memberships/$merchant/changes?size=1" "$(hex 16)"
-[ "$(json_field changes.0.changedBy)" = STAFF ] && [ -z "$(json_field changes.0.staff)" ] ||
+as_member "$merchant" request "the own changes of a member" GET "$web/api/membership/memberships/$merchant/changes?size=2" "$(hex 16)"
+[ "$(json_field changes.1.changedBy)" = STAFF ] && [ -z "$(json_field changes.1.staff)" ] ||
   fail "the own changes of a member name the staff member or lack the change: $(response)"
 as_staff VIEWER request "the changes of the bank account of the member for a viewer" GET "$admin/api/banking/banking/account/$membership_id/changes" "$(hex 16)"
 [ "$(json_field changes.0.accountAfter.bankAccountNumber)" = "****${run: -4}" ] || fail "the changes of the bank account of the member answered $(response)"
@@ -1299,10 +1308,15 @@ shop_payment() {
   printf '{"requestId":"smoke-shop-%s-%s","requestMembershipId":"%s","franchiseId":"%s","requestPrice":1000}' "$1" "$run" "$membership_id" "$shop"
 }
 as_staff VIEWER expect "the merchant record of a merchant never paid" 404 GET "$shop_url" "$(hex 16)"
-as_member "$membership_id" request "a payment to a merchant without a bank account" POST "$web/api/payment/payment/request" "$(hex 16)" \
+as_member "$membership_id" expect "a payment to a merchant without a bank account" 400 POST "$web/api/payment/payment/request" "$(hex 16)" \
+  "$(shop_payment first)"
+[ "$(json_field error)" = INVALID_MERCHANT ] || fail "a payment to a merchant without a bank account answered $(response)"
+as_member "$shop" request "bank account registration of the shop" POST "$web/api/banking/banking/account/register" "$(hex 16)" \
+  '{"membershipId":"'$shop'","bankName":"Jay Bank","bankAccountNumber":"3003-'$run'"}'
+as_member "$membership_id" request "the first payment to a merchant" POST "$web/api/payment/payment/request" "$(hex 16)" \
   "$(shop_payment first)"
 shop_payment_id=$(json_field paymentId)
-[ "$(json_field paymentStatus)" = PAID ] || fail "a payment to a merchant without a bank account answered $(response)"
+[ "$(json_field paymentStatus)" = PAID ] || fail "the first payment to a merchant answered $(response)"
 as_staff VIEWER request "the merchant record after its first payment" GET "$shop_url" "$(hex 16)"
 [ "$(json_field feeRateBasisPoints)/$(json_field merchantStatus)" = 300/ACTIVE ] || fail "the first payment recorded the merchant as $(response)"
 as_member "$membership_id" expect "a merchant change on the customer site" 404 PUT "$web/api/payment/merchants/$shop" "$(hex 16)" \
@@ -1336,7 +1350,10 @@ as_member "$membership_id" expect "a payment to a switched-off merchant" 400 POS
 as_staff OPERATOR request "switching a merchant on at 1%" PUT "$shop_url" "$(hex 16)" \
   '{"feeRateBasisPoints":100,"merchantStatus":"ACTIVE","reasonCode":"CUSTOMER_REQUEST","reason":"Smoke switches it on at 1%"}'
 as_staff VIEWER request "the settlement list with the merchant switched on again" GET "$admin/api/payment/payment/normal-status?size=200" "$(hex 16)"
-lists "paymentId=$shop_payment_id" || fail "the settlement list lacks the payment of a merchant switched on again: $(response)"
+if ! lists "paymentId=$shop_payment_id"; then
+  as_member "$membership_id" request "the payments of the member after the merchant was switched on again" GET "$web/api/payment/payment/history/$membership_id?size=200" "$(hex 16)"
+  lists "paymentId=$shop_payment_id" paymentStatus=SETTLED || fail "the payment of a merchant switched on again neither waits for its settlement nor is settled: $(response)"
+fi
 as_member "$membership_id" request "a payment to a merchant at 1%" POST "$web/api/payment/payment/request" "$(hex 16)" \
   "$(shop_payment on)"
 [ "$(json_field fee)/$(json_field payout)" = 10/990 ] || fail "a payment to a merchant at 1% answered $(response)"

@@ -27,6 +27,7 @@ export function MemberShell() {
   const session = useMember()
   const membership = useQuery({ queryKey: ['membership', session.membershipId], queryFn: () => findMembership(session.membershipId) })
   const signOut = useSignOut(session.tokens)
+  const { pathname } = useLocation()
   return (
     <div className="shell">
       <header className="topbar">
@@ -49,6 +50,17 @@ export function MemberShell() {
         </div>
       </header>
       <main className="content">
+        {membership.data?.valid === false ? (
+          <p className="notice notice-info">
+            Link a bank account to start. You can add, send, receive and pay money once it is linked.
+            {pathname === '/account' ? null : (
+              <>
+                {' '}
+                <Link to="/account">Link a bank account</Link>
+              </>
+            )}
+          </p>
+        ) : null}
         <Outlet context={session} />
       </main>
       <footer className="member-footer">

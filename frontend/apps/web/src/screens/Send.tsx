@@ -1,5 +1,6 @@
 import type { Remittance } from '@jaypay/api/remittance'
 import { Card } from '@jaypay/ui/Card'
+import { ServerError } from '@jaypay/api/client'
 import { ErrorNotice } from '@jaypay/ui/ErrorNotice'
 import { readForm } from '@jaypay/ui/form'
 import { formatWon } from '@jaypay/ui/format'
@@ -35,6 +36,12 @@ function useSettled(value: string) {
   return settled
 }
 
+function withoutAccount(error: Error | null) {
+  return error instanceof ServerError && error.code === 'INVALID_SENDER'
+    ? new Error('Link a bank account first. You can send money once it is linked.', { cause: error })
+    : error
+}
+
 function recentRecipients(membershipId: string, remittances: readonly Remittance[]) {
   const sent = remittances
     .filter((remittance) => remittance.fromMembershipId === membershipId && remittance.remittanceType === toMembership)
@@ -47,7 +54,13 @@ function Recipient({ recipient, own, name }: { recipient: string; own: boolean; 
   if (own) return <p className="recipient">This is your own ID. Send money to another member.</p>
   if (name.isPending) return null
   if (name.isError) return <p className="recipient">The name of member {recipient} could not be checked. {name.error.message}</p>
-  if (name.data === null) return <p className="recipient">No JayPay member has the ID {recipient}.</p>
+  if (name.data === null) {
+    return (
+      <p className="recipient">
+        No JayPay member with the ID {recipient} can receive money. A member receives money once it has linked a bank account.
+      </p>
+    )
+  }
   return (
     <p className="recipient">
       Sending to <strong>{name.data.name ?? `member ${recipient}`}</strong>
@@ -230,7 +243,7 @@ export function Send() {
           </button>
         </form>
         {remit.data ? <Outcome remittance={remit.data} /> : null}
-        <ErrorNotice error={remit.error} />
+        <ErrorNotice error={withoutAccount(remit.error)} />
       </Card>
     </>
   )

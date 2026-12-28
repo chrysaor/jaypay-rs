@@ -161,6 +161,24 @@ describe('pay', () => {
     expect(form.queryByRole('status')).not.toBeInTheDocument()
   })
 
+  test('a member who linked no bank account is told to link one when the server refuses the payer', async () => {
+    fakeRoutes({
+      ...payRoutes,
+      [payRoute]: {
+        status: 400,
+        body: {
+          error: 'INVALID_PAYER',
+          message: 'The paying member does not exist or is not valid. A member is valid once it has registered a bank account.',
+        },
+      },
+    })
+    const user = renderApp('/pay', { signedIn: true })
+
+    const form = await pay(user)
+
+    expect(await form.findByRole('alert')).toHaveTextContent('Link a bank account first. You can pay once it is linked.')
+  })
+
   test('an amount the server refuses shows its message', async () => {
     fakeRoutes({
       ...payRoutes,

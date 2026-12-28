@@ -72,7 +72,7 @@ EXPLAINS = {
     "pay_unanswered_payout_account": {"unpaid_payment": ANY, "payout": {"NEEDS_REVIEW"}},
     "pay_refused_but_moved_payout_account": {"unpaid_payment": ANY, "payout": {"PAID_DESPITE_REFUSAL"}, "merchant_mismatch": ANY},
     "pay_late_paid_payout_account": {"unpaid_payment": ANY, "payout": {"NEEDS_REVIEW", "CLOSED_BUT_PAID"}, "merchant_mismatch": ANY},
-    "pay_merchant_without_account": {"unpaid_payment": ANY},
+    "pay_merchant_without_account": {},
     "pay_switched_off_merchant": {"unpaid_payment": ANY},
 }
 
