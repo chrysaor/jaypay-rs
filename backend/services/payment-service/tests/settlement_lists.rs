@@ -53,6 +53,14 @@ async fn three_unconfirmed_payouts_and_three_succeeded_refunds(service: &Payment
     }
 }
 
+fn mark_of(rows_under: &str, id: i64) -> Value {
+    if rows_under == "payouts" {
+        json!(id.to_string())
+    } else {
+        json!(id)
+    }
+}
+
 async fn pages_newest_first(service: &Payment, list: &str, rows_under: &str, id: &str) {
     let all = listed(service, list).await;
     let every = ids(&all[rows_under], id);
@@ -62,7 +70,7 @@ async fn pages_newest_first(service: &Payment, list: &str, rows_under: &str, id:
 
     let first = listed(service, &format!("{list}&size=2")).await;
     assert_eq!(ids(&first[rows_under], id), every[..2]);
-    assert_eq!(first["nextBefore"], every[1]);
+    assert_eq!(first["nextBefore"], mark_of(rows_under, every[1]));
     let rest = listed(service, &format!("{list}&size=2&before={}", every[1])).await;
     assert_eq!(ids(&rest[rows_under], id), every[2..]);
     assert_eq!(rest["nextBefore"], Value::Null);
@@ -116,7 +124,7 @@ async fn pages_newest_first_by(service: &Payment, list: &str, rows_under: &str, 
     assert_eq!(all["nextBefore"], Value::Null, "{all}");
     let first = listed(service, &format!("{list}?size=2")).await;
     assert_eq!(ids(&first[rows_under], id), every[..2]);
-    assert_eq!(first["nextBefore"], every[1]);
+    assert_eq!(first["nextBefore"], mark_of(rows_under, every[1]));
     let rest = listed(service, &format!("{list}?size=2&before={}", every[1])).await;
     assert_eq!(ids(&rest[rows_under], id), every[2..]);
     assert_eq!(rest["nextBefore"], Value::Null);
@@ -225,7 +233,11 @@ async fn a_request_without_a_page_gets_the_newest_fifty_of_a_settlement_list_and
         let first = listed(&service, list).await;
         let newest = ids(&first[rows_under], id);
         assert_eq!(newest.len(), 50, "{list}");
-        assert_eq!(first["nextBefore"], newest[49], "{list}");
+        assert_eq!(
+            first["nextBefore"],
+            mark_of(rows_under, newest[49]),
+            "{list}"
+        );
         let rest = listed(&service, &format!("{list}&before={}", newest[49])).await;
         assert_eq!(ids(&rest[rows_under], id).len(), 1, "{list}");
         assert_eq!(rest["nextBefore"], Value::Null, "{list}");

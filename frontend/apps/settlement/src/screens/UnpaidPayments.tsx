@@ -24,6 +24,11 @@ const ledgerReasons = new Set([
   'ENTRY_NOT_POSTABLE',
 ])
 
+function lastPayoutOf(payment: UnpaidPayment): string {
+  if (payment.payoutId !== null) return `Payout ${String(payment.payoutId)}, ${payment.payoutStatus ?? ''}`
+  return payment.payoutPrepared === true ? `Prepared as settlement-${String(payment.paymentId)}, no outcome yet` : 'None'
+}
+
 function SettleAgain({ payment }: { payment: UnpaidPayment }) {
   const queryClient = useQueryClient()
   const settle = useMutation({
@@ -83,7 +88,10 @@ export function UnpaidPayments() {
         Every paid payment that no settlement run has paid out to its merchant, with the reason it waits. A payment
         leaves this list once it is settled. The alert PaidPaymentNotPaidOut fires when one has waited an hour, except
         for a merchant that is switched off, which waits here only. Once the cause of a refusal of the ledger is fixed,
-        a settlement manager settles the payment again with a reason.
+        a settlement manager settles the payment again with a reason. A prepared payout without an outcome waits for
+        the ledger to let it go, which a stop, a verification of the round or a limit that is missing or used up holds
+        back, or for the answer of the bank, or the ledger closed it on a refusal of the bank. This list cannot tell
+        which.
       </p>
       <ExportMenu what="the unpaid payments" path={withFilter(exportPaths.unpaidPayments, { reason })} />
       <ErrorNotice error={unpaid.error} />
@@ -141,11 +149,7 @@ export function UnpaidPayments() {
                       <td>{formatDateTime(payment.paidAt)}</td>
                       <td>{formatWaiting(payment.waitingSeconds)}</td>
                       <td>{wordsOf(unpaidReasons, payment.reason)}</td>
-                      <td>
-                        {payment.payoutId === null
-                          ? 'None'
-                          : `Payout ${String(payment.payoutId)}, ${payment.payoutStatus ?? ''}`}
-                      </td>
+                      <td>{lastPayoutOf(payment)}</td>
                       {acts ? (
                         <td>{ledgerReasons.has(payment.reason) ? <SettleAgain payment={payment} /> : null}</td>
                       ) : null}

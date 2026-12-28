@@ -4,8 +4,8 @@ use super::{
     Bank, Encryption, FlowSteps, Members, PaymentService, Store, StoreFailed, Wallet, WebhookSender,
 };
 use crate::domain::{
-    Listed, NegativeBalance, Page, Payout, PayoutStatus, Refund, RefundStatus, ScheduleChange,
-    StoredMismatch, UnpaidPayment, UnpaidReason,
+    BySender, Listed, NegativeBalance, Page, Payout, PayoutStatus, PreparedPayout, Refund,
+    RefundStatus, ScheduleChange, StoredMismatch, UnpaidPayment, UnpaidReason,
     export::{
         Bounded, EXPORT_ROW_LIMIT, EXPORT_SCAN_BATCH, ExportRecord, NewExport, Selected,
         within_the_limit,
@@ -52,7 +52,7 @@ pub trait ExportUseCases: Send + Sync + 'static {
     fn payouts_to_export(
         &self,
         status: PayoutStatus,
-    ) -> impl Future<Output = Result<Bounded<Payout>, StoreFailed>> + Send;
+    ) -> impl Future<Output = Result<Bounded<BySender<Payout>>, StoreFailed>> + Send;
 
     fn unpaid_to_export(
         &self,
@@ -167,11 +167,26 @@ where
     async fn payouts_to_export(
         &self,
         status: PayoutStatus,
-    ) -> Result<Bounded<Payout>, StoreFailed> {
-        let rows = self
-            .store
-            .payouts(status, None, ONE_MORE_THAN_THE_LIMIT)
-            .await?;
+    ) -> Result<Bounded<BySender<Payout>>, StoreFailed> {
+        let prepared = match PreparedPayout::moved_under(status) {
+            Some(moved) => {
+                self.store
+                    .prepared_payouts(moved, None, ONE_MORE_THAN_THE_LIMIT)
+                    .await?
+            }
+            None => Vec::new(),
+        };
+        let room = ONE_MORE_THAN_THE_LIMIT - i64::try_from(prepared.len()).unwrap_or(i64::MAX);
+        let of_the_old_sender = if room > 0 {
+            self.store.payouts(status, None, room).await?
+        } else {
+            Vec::new()
+        };
+        let rows = prepared
+            .into_iter()
+            .map(BySender::Prepared)
+            .chain(of_the_old_sender.into_iter().map(BySender::Old))
+            .collect();
         self.counted(rows, Selected::Payouts(status)).await
     }
 

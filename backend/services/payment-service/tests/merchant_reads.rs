@@ -640,7 +640,7 @@ async fn a_merchant_lists_its_payouts_with_the_account_the_status_and_the_paymen
     let payout_ids = ids(&listed["payouts"], "payoutId");
     let first = payouts(&service, &merchant, &[("size", "2")]).await;
     assert_eq!(ids(&first["payouts"], "payoutId"), payout_ids[..2]);
-    assert_eq!(first["nextBefore"], payout_ids[1]);
+    assert_eq!(first["nextBefore"], payout_ids[1].to_string());
     let before = payout_ids[1].to_string();
     let rest = payouts(&service, &merchant, &[("size", "2"), ("before", &before)]).await;
     assert_eq!(ids(&rest["payouts"], "payoutId"), payout_ids[2..]);

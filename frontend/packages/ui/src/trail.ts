@@ -13,9 +13,10 @@ export function pageQuery(before: number | null) {
   return before === null ? '?size=50' : `?size=50&before=${String(before)}`
 }
 
-export function useMarkTrail(name = 'trail') {
+export function useMarkTrail(name = 'trail', isMark: (mark: string) => boolean = () => true) {
   const [params, setParams] = useSearchParams()
-  const trail = params.getAll(name).filter((mark) => mark !== '')
+  const marks = params.getAll(name).filter((mark) => mark !== '')
+  const trail = marks.every(isMark) ? marks : []
   const move = (next: string[]) => {
     const changed = new URLSearchParams(params)
     changed.delete(name)

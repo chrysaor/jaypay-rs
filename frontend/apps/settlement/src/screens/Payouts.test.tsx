@@ -5,6 +5,7 @@ import { describe, expect, test } from 'vitest'
 import { renderApp, signedInAs } from '../test/render'
 
 const unconfirmedRoute = 'GET /api/payment/settlement/payouts?status=UNCONFIRMED&size=50'
+const paidRoute = 'GET /api/payment/settlement/payouts?status=PAID&size=50'
 const refusedRoute = 'GET /api/payment/settlement/payouts?status=REFUSED&size=50'
 const askRoute = 'POST /api/payment/settlement/payouts/5/ask-again'
 const reviewRoute = 'GET /api/payment/settlement/payouts?status=NEEDS_REVIEW&size=50'
@@ -35,6 +36,19 @@ const payout = {
   acknowledgedAt: null,
   outcome: null,
   waitingSeconds: 120,
+}
+const preparedPayout = {
+  ...payout,
+  payoutId: null,
+  publicId: null,
+  requestId: 'settlement-77',
+  paymentId: 77,
+  bankName: null,
+  bankAccountNumber: null,
+  prepared: true,
+  accountRegistration: 12,
+  transactionNumber: null,
+  returnNumber: null,
 }
 const refused = {
   ...payout,
@@ -298,14 +312,14 @@ describe('payouts', () => {
   test('pages the payouts of a status from a cursor kept in the address and starts again on another status', async () => {
     const received = fakeRoutes({
       ...signedInAs('settlement-operator'),
-      [unconfirmedRoute]: { body: { payouts: [payout], nextBefore: 5 } },
-      [`${unconfirmedRoute}&before=5`]: { body: { payouts: [{ ...payout, payoutId: 4, requestId: 'settlement-41' }], nextBefore: 4 } },
+      [unconfirmedRoute]: { body: { payouts: [payout], nextBefore: 'prepared-41' } },
+      [`${unconfirmedRoute}&before=prepared-41`]: { body: { payouts: [{ ...payout, payoutId: 4, requestId: 'settlement-41' }], nextBefore: '4' } },
       [`${unconfirmedRoute}&before=4`]: {
         body: { payouts: [{ ...payout, payoutId: 3, requestId: 'settlement-40' }], nextBefore: null },
       },
       [refusedRoute]: { body: { payouts: [refused], nextBefore: null } },
     })
-    renderApp('/payouts?status=UNCONFIRMED&trail=5')
+    renderApp('/payouts?status=UNCONFIRMED&trail=prepared-41')
     const user = userEvent.setup()
 
     const pages = () => within(screen.getByRole('navigation', { name: 'Pages' }))
@@ -327,19 +341,65 @@ describe('payouts', () => {
     expect(await screen.findByRole('row', { name: /settlement-43/ })).toBeInTheDocument()
     expect(screen.queryByRole('navigation', { name: 'Pages' })).not.toBeInTheDocument()
     expect(new Set(received.map((request) => request.url).filter((url) => url.includes('/payouts?')))).toEqual(new Set([
-      '/api/payment/settlement/payouts?status=UNCONFIRMED&size=50&before=5',
+      '/api/payment/settlement/payouts?status=UNCONFIRMED&size=50&before=prepared-41',
       '/api/payment/settlement/payouts?status=UNCONFIRMED&size=50&before=4',
       '/api/payment/settlement/payouts?status=UNCONFIRMED&size=50',
       '/api/payment/settlement/payouts?status=REFUSED&size=50',
     ]))
   })
 
-  test('a trail that is not a list of ids opens the newest page', async () => {
-    fakeRoutes({ ...signedInAs('settlement-operator'), [unconfirmedRoute]: { body: { payouts: [payout], nextBefore: null } } })
-    renderApp('/payouts?status=UNCONFIRMED&trail=5,x')
+  test.each(['5,x', 'prepared-', 'prepared-0', '05', 'x'])('a trail with %s, which is no mark of a payout, opens the newest page', async (mark) => {
+    const received = fakeRoutes({ ...signedInAs('settlement-operator'), [unconfirmedRoute]: { body: { payouts: [payout], nextBefore: null } } })
+    renderApp(`/payouts?status=UNCONFIRMED&trail=4&trail=${mark}`)
 
     expect(await screen.findByRole('row', { name: /settlement-42/ })).toBeInTheDocument()
     expect(screen.queryByRole('navigation', { name: 'Pages' })).not.toBeInTheDocument()
+    expect(received.map((request) => request.url).filter((url) => url.includes('/payouts?'))).toEqual([
+      '/api/payment/settlement/payouts?status=UNCONFIRMED&size=50',
+    ])
+  })
+
+  test('a prepared payout stands beside one of the old sender with its account registration and without an action', async () => {
+    fakeRoutes({
+      ...signedInAs('settlement-manager'),
+      [unconfirmedRoute]: { body: { payouts: [preparedPayout, payout], nextBefore: null } },
+    })
+    renderApp('/payouts')
+
+    const row = within(await screen.findByRole('row', { name: /settlement-77/ }))
+    expect(row.getByText('Prepared')).toBeInTheDocument()
+    expect(row.getByText('#77, attempt 1')).toBeInTheDocument()
+    expect(row.getByText('₩9,700')).toBeInTheDocument()
+    expect(row.getByText('Account registration 12')).toBeInTheDocument()
+    expect(row.getByText('Not yet, 2 min')).toBeInTheDocument()
+    expect(row.getByText('None')).toBeInTheDocument()
+    expect(row.getByText('PAID')).toBeInTheDocument()
+    expect(row.queryByRole('button', { name: 'Ask the bank again' })).not.toBeInTheDocument()
+    expect(row.queryByRole('textbox')).not.toBeInTheDocument()
+    const old = within(screen.getByRole('row', { name: /settlement-42/ }))
+    expect(old.getByText('jaybank 100-1')).toBeInTheDocument()
+    expect(old.queryByText('Prepared')).not.toBeInTheDocument()
+    expect(old.getByRole('button', { name: 'Ask the bank again' })).toBeInTheDocument()
+    expect(screen.getByText(/A prepared payout is sent by banking-service once the ledger lets it go/)).toBeInTheDocument()
+  })
+
+  test('a prepared payout the ledger confirmed names the transaction of the bank and the return that followed', async () => {
+    const paid = { ...preparedPayout, payoutStatus: 'PAID', paymentStatus: 'SETTLED', answeredAt: '2026-12-06T01:00:05.000Z', transactionNumber: 101 }
+    fakeRoutes({
+      ...signedInAs('settlement-manager'),
+      [unconfirmedRoute]: { body: { payouts: [], nextBefore: null } },
+      [paidRoute]: {
+        body: { payouts: [paid, { ...paid, paymentId: 78, requestId: 'settlement-78', returnNumber: 102 }], nextBefore: null },
+      },
+    })
+    renderApp('/payouts?status=PAID')
+
+    const row = within(await screen.findByRole('row', { name: /settlement-77/ }))
+    expect(row.getByText(/bank transaction 101$/)).toBeInTheDocument()
+    expect(row.getByText('SETTLED')).toBeInTheDocument()
+    const returned = within(screen.getByRole('row', { name: /settlement-78/ }))
+    expect(returned.getByText(/bank transaction 101, returned as 102$/)).toBeInTheDocument()
+    expect(screen.queryByRole('columnheader', { name: 'Payout action' })).not.toBeInTheDocument()
   })
 
   test('another status shows none of the payouts of the status before while its own load', async () => {

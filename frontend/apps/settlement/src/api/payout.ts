@@ -18,18 +18,23 @@ const unpaidPaymentSchema = z.object({
   waitingSeconds: z.number(),
   payoutId: z.number().nullable(),
   payoutStatus: z.string().nullable(),
+  payoutPrepared: z.boolean().optional(),
 })
 
 const payoutSchema = z.object({
-  payoutId: z.number(),
+  payoutId: z.number().nullable(),
   publicId: z.string().nullish(),
   requestId: z.string(),
   paymentId: z.number(),
   attempt: z.number(),
   merchantId: z.string(),
   amount: z.number(),
-  bankName: z.string(),
-  bankAccountNumber: z.string(),
+  bankName: z.string().nullable(),
+  bankAccountNumber: z.string().nullable(),
+  prepared: z.boolean().optional(),
+  accountRegistration: z.number().nullish(),
+  transactionNumber: z.number().nullish(),
+  returnNumber: z.number().nullish(),
   payoutStatus: z.string(),
   refusalCode: z.string().nullable(),
   refusalMessage: z.string().nullable(),
@@ -189,11 +194,15 @@ export function findUnpaidPayments(reason: string, after: string | null) {
 
 const payoutPageSchema = z.object({
   payouts: z.array(payoutSchema),
-  nextBefore: z.number().nullable(),
+  nextBefore: z.string().nullable(),
 })
 
-export function findPayouts(status: PayoutStatus, before: number | null) {
-  const page = before === null ? '' : `&before=${String(before)}`
+export function isPayoutMark(mark: string) {
+  return /^(prepared-)?[1-9][0-9]*$/.test(mark)
+}
+
+export function findPayouts(status: PayoutStatus, before: string | null) {
+  const page = before === null ? '' : `&before=${encodeURIComponent(before)}`
   return call('payment', `/settlement/payouts?status=${status}&size=50${page}`, payoutPageSchema)
 }
 

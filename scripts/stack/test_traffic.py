@@ -8,6 +8,7 @@ from unittest import mock
 
 import business_number
 from traffic import (
+    operator_asks_payout_again,
     generated_credential,
     PLANNED,
     staff_desk,
@@ -454,6 +455,32 @@ class PayoutsTest(unittest.TestCase):
 
         self.assertEqual([row["payoutId"] for row in traffic.payouts("NEEDS_REVIEW")], [9, 8, 7])
         self.assertEqual(asked, [base, f"{base}&before=8"])
+
+    def test_reads_the_page_after_a_prepared_payout_from_its_mark(self):
+        traffic = Traffic.__new__(Traffic)
+        base = "/payment/settlement/payouts?status=UNCONFIRMED&size=200"
+        pages = {
+            base: {"payouts": [{"payoutId": None, "requestId": "settlement-9"}], "nextBefore": "prepared-9"},
+            f"{base}&before=prepared-9": {"payouts": [{"payoutId": 7}], "nextBefore": None},
+        }
+        traffic.listed = pages.__getitem__
+
+        self.assertEqual([row["payoutId"] for row in traffic.payouts("UNCONFIRMED")], [None, 7])
+
+    def test_the_operator_asks_again_about_a_payout_of_the_old_sender_and_never_about_a_prepared_one(self):
+        traffic = Traffic.__new__(Traffic)
+        traffic.members = ["9"]
+        listed = {
+            "UNCONFIRMED": [{"payoutId": None, "requestId": "settlement-9", "merchantId": "9"}, {"payoutId": 7, "merchantId": "9"}],
+        }
+        traffic.payouts = lambda status: listed.get(status, [])
+        traffic.reason = lambda what: {"reason": what}
+        asked = []
+        traffic.as_staff = lambda method, path, body=None: asked.append(path) or (200, {})
+
+        operator_asks_payout_again(traffic)
+
+        self.assertEqual(asked, ["/payment/settlement/payouts/7/ask-again"])
 
     def test_a_page_it_could_not_read_ends_the_rows(self):
         traffic = Traffic.__new__(Traffic)

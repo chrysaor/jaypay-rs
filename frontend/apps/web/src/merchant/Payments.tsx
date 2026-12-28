@@ -15,7 +15,7 @@ import { useMerchant } from './useMerchant'
 import { lastDays, periodOf } from './period'
 import { merchantUnpaidReasons, wordsOf } from '@jaypay/ui/words'
 
-function Pages({ next, pages, onPage }: { next: number | null | undefined; pages: (number | null)[]; onPage: (pages: (number | null)[]) => void }) {
+function Pages<M extends number | string>({ next, pages, onPage }: { next: M | null | undefined; pages: (M | null)[]; onPage: (pages: (M | null)[]) => void }) {
   return (
     <div className="pager">
       <button type="button" disabled={pages.length <= 1} onClick={() => { onPage(pages.slice(0, -1)); }}>
@@ -32,7 +32,7 @@ export function Payments() {
   const merchantId = useMerchant()
   const [range, setRange] = useState(lastDays(30))
   const [paymentPages, setPaymentPages] = useState<(number | null)[]>([null])
-  const [payoutPages, setPayoutPages] = useState<(number | null)[]>([null])
+  const [payoutPages, setPayoutPages] = useState<(string | null)[]>([null])
   const [orderId, setOrderId] = useState<string | null>(null)
   const navigate = useNavigate()
   const said = useRowIdShortcut()
@@ -161,16 +161,18 @@ export function Payments() {
             </thead>
             <tbody>
               {payouts.data.payouts.map((payout) => (
-                <tr key={payout.payoutId}>
+                <tr key={payout.requestId}>
                   <th scope="row">
-                    <PublicId id={payout.publicId ?? null} fallback={payout.payoutId} />
+                    {payout.payoutId === null ? payout.requestId : <PublicId id={payout.publicId ?? null} fallback={payout.payoutId} />}
                   </th>
                   <td>{formatDateTime(payout.requestedAt)}</td>
                   <td>{formatWon(payout.amount)}</td>
                   <td>
-                    {payout.bankName} {payout.bankAccountNumber}
+                    {payout.bankName === null || payout.bankAccountNumber === null
+                      ? 'Your registered account'
+                      : `${payout.bankName} ${payout.bankAccountNumber}`}
                   </td>
-                  <td>{payout.payoutStatus}</td>
+                  <td>{payout.returned === true ? `${payout.payoutStatus}, returned by the bank` : payout.payoutStatus}</td>
                   <td>
                     {payout.notPaidReason ? wordsOf(merchantUnpaidReasons, payout.notPaidReason) : '-'}
                     {payout.refusalCode ? ` (bank code ${payout.refusalCode})` : ''}
