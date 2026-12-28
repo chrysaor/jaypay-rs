@@ -16,7 +16,7 @@ gateway:
   wallet-service: [http]
 calls:
   banking-service:
-    http: [money-service, payment-service, remittance-service, wallet-service]
+    http: [membership-service, money-service, payment-service, remittance-service, wallet-service]
     management: [platform/prometheus]
   event-flow-service:
     management: [platform/prometheus]

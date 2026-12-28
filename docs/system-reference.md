@@ -22,7 +22,7 @@ The browser calls only its own site, and each site is a port of the gateway: 809
 
 The services then call each other over HTTP. Each row is a caller, each column the service it calls, and each cell what the caller asks for.
 
-![The calls between services: six callers and the three services they call, with the purpose of every call.](diagrams/service-calls.svg)
+![The calls between services: eight callers and the four services they call, with the purpose of every call.](diagrams/service-calls.svg)
 
 [docs/api-contract.md](api-contract.md) lists every endpoint with the fields and types of its query, request body and response body.
 
