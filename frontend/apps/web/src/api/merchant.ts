@@ -64,7 +64,7 @@ const payoutsSchema = z.object({
     z.object({
       payoutId: z.number().nullable(),
       publicId: z.string().nullish(),
-      requestId: z.string(),
+      requestId: z.string().optional(),
       amount: z.number(),
       bankName: z.string().nullable(),
       bankAccountNumber: z.string().nullable(),
@@ -77,7 +77,10 @@ const payoutsSchema = z.object({
       payments: z.array(z.object({ paymentId: z.number(), publicId: z.string().nullish(), attempt: z.number() })),
     }),
   ),
-  nextBefore: z.string().nullable(),
+  nextBefore: z
+    .union([z.number(), z.string()])
+    .transform((mark) => String(mark))
+    .nullable(),
 })
 
 const reconciliationSchema = z.object({

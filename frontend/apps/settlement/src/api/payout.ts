@@ -194,7 +194,10 @@ export function findUnpaidPayments(reason: string, after: string | null) {
 
 const payoutPageSchema = z.object({
   payouts: z.array(payoutSchema),
-  nextBefore: z.string().nullable(),
+  nextBefore: z
+    .union([z.number(), z.string()])
+    .transform((mark) => String(mark))
+    .nullable(),
 })
 
 export function isPayoutMark(mark: string) {

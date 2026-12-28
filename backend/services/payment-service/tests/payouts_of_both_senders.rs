@@ -317,8 +317,12 @@ async fn every_page(service: &Payment, path: &str, size: usize) -> Vec<i64> {
         read.extend(payments);
         match &page["nextBefore"] {
             Value::Null => return read,
-            Value::String(mark) => before = Some(mark.clone()),
-            other => panic!("nextBefore is no text: {other}"),
+            Value::String(mark) => {
+                assert!(mark.starts_with("prepared-"), "{page}");
+                before = Some(mark.clone());
+            }
+            Value::Number(payout) => before = Some(payout.to_string()),
+            other => panic!("nextBefore is no mark: {other}"),
         }
     }
     panic!("the pages of {path} never end: {read:?}");
@@ -360,13 +364,8 @@ async fn the_pages_of_both_lists_name_every_payout_once_whatever_their_size() {
     let first = listed(&service, "status=UNCONFIRMED&size=2").await;
     assert_eq!(first["nextBefore"], format!("prepared-{}", new[1]));
     let across = listed(&service, "status=UNCONFIRMED&size=4").await;
-    assert_eq!(
-        across["nextBefore"],
-        across["payouts"][3]["payoutId"]
-            .as_i64()
-            .unwrap()
-            .to_string()
-    );
+    assert!(across["nextBefore"].is_i64(), "{across}");
+    assert_eq!(across["nextBefore"], across["payouts"][3]["payoutId"]);
     let exactly = listed(&service, "status=UNCONFIRMED&size=6").await;
     assert_eq!(exactly["nextBefore"], Value::Null);
 
@@ -524,4 +523,119 @@ async fn the_count_of_an_export_counts_a_payment_of_either_sender_once() {
             "{status:?}"
         );
     }
+}
+
+#[tokio::test]
+async fn without_a_prepared_payout_the_lists_answer_as_before_with_new_fields_only() {
+    let service = started().await;
+    let merchant = service
+        .merchant_with_account(OLD_ACCOUNT.0, OLD_ACCOUNT.1)
+        .await;
+    let first = sent_by_the_old_sender(&service, &merchant).await;
+    let second = sent_by_the_old_sender(&service, &merchant).await;
+    let (payout, requested_at): (i64, String) = sqlx::query_as(
+        "SELECT payout.payout_id, \
+             to_char(payout.requested_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') \
+         FROM payout JOIN payout_payment USING (payout_id) WHERE payment_id = $1",
+    )
+    .bind(second)
+    .fetch_one(service.database.pool())
+    .await
+    .unwrap();
+
+    let staff = listed(&service, "status=UNCONFIRMED&size=1").await;
+    assert_eq!(payments_of(&staff), [second], "{staff}");
+    assert_eq!(staff["nextBefore"], json!(payout), "{staff}");
+    let row = staff["payouts"][0].as_object().unwrap();
+    let mut names: Vec<&str> = row.keys().map(String::as_str).collect();
+    names.sort_unstable();
+    assert_eq!(
+        names,
+        [
+            "accountRegistration",
+            "acknowledgedAt",
+            "amount",
+            "answeredAt",
+            "attempt",
+            "bankAccountNumber",
+            "bankName",
+            "lastAttempt",
+            "merchantId",
+            "outcome",
+            "paymentId",
+            "paymentStatus",
+            "payoutId",
+            "payoutStatus",
+            "prepared",
+            "publicId",
+            "refusalCode",
+            "refusalMessage",
+            "requestId",
+            "requestedAt",
+            "returnNumber",
+            "transactionNumber",
+            "waitingSeconds",
+        ],
+        "{staff}"
+    );
+    for (name, expected) in [
+        ("payoutId", json!(payout)),
+        ("paymentId", json!(second)),
+        ("attempt", json!(1)),
+        ("merchantId", json!(merchant)),
+        ("amount", json!(9700)),
+        ("bankName", json!(OLD_ACCOUNT.0)),
+        ("bankAccountNumber", json!(OLD_ACCOUNT.1)),
+        ("payoutStatus", json!("UNCONFIRMED")),
+        ("paymentStatus", json!("PAID")),
+        ("lastAttempt", json!(true)),
+        ("answeredAt", Value::Null),
+        ("prepared", json!(false)),
+        ("accountRegistration", Value::Null),
+        ("transactionNumber", Value::Null),
+        ("returnNumber", Value::Null),
+    ] {
+        assert_eq!(row[name], expected, "{name} of {staff}");
+    }
+    assert_eq!(row["requestId"], format!("settlement-{second}"), "{staff}");
+    assert_eq!(row["requestedAt"], requested_at.as_str(), "{staff}");
+    assert!(row["publicId"].is_string(), "{staff}");
+    let older = listed(
+        &service,
+        &format!("status=UNCONFIRMED&size=1&before={payout}"),
+    )
+    .await;
+    assert_eq!(payments_of(&older), [first], "{older}");
+    assert_eq!(older["nextBefore"], Value::Null, "{older}");
+
+    let own = of_merchant(&service, &merchant, &[("size", "1")]).await;
+    assert_eq!(own["nextBefore"], json!(payout), "{own}");
+    assert_eq!(
+        own["payouts"][0],
+        json!({
+            "payoutId": payout,
+            "publicId": row["publicId"],
+            "requestId": format!("settlement-{second}"),
+            "amount": 9700,
+            "bankName": OLD_ACCOUNT.0,
+            "bankAccountNumber": OLD_ACCOUNT.1,
+            "payoutStatus": "UNCONFIRMED",
+            "notPaidReason": "PAYOUT_UNCONFIRMED",
+            "returned": false,
+            "refusalCode": null,
+            "requestedAt": requested_at,
+            "answeredAt": null,
+            "payments": [{"paymentId": second, "publicId": null, "attempt": 1}],
+        }),
+        "{own}"
+    );
+
+    let (status, unpaid) = service.get("/settlement/unpaid-payments").await;
+    assert_eq!(status, StatusCode::OK, "{unpaid}");
+    for waiting in unpaid["payments"].as_array().unwrap() {
+        assert_eq!(waiting["payoutPrepared"], false, "{waiting}");
+        assert!(waiting["payoutId"].is_i64(), "{waiting}");
+        assert_eq!(waiting["payoutStatus"], "UNCONFIRMED", "{waiting}");
+    }
+    assert_eq!(unpaid["payments"].as_array().unwrap().len(), 2, "{unpaid}");
 }

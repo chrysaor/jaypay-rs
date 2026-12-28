@@ -471,7 +471,6 @@ describe('the merchant console', () => {
             {
               payoutId: 3,
               publicId: PAYOUT,
-              requestId: 'settlement-8',
               amount: 2925,
               bankName: 'jaybank',
               bankAccountNumber: '100-1',
@@ -518,6 +517,7 @@ describe('the merchant console', () => {
       answeredAt: '2026-11-03T01:00:01Z',
       payments: [{ paymentId: 8, publicId: PAYMENT, attempt: 1 }],
     }
+    const answerOfAnOlderService = Object.fromEntries(Object.entries(sent).filter(([name]) => name !== 'requestId' && name !== 'returned'))
     const prepared = {
       ...sent,
       payoutId: null,
@@ -537,13 +537,15 @@ describe('the merchant console', () => {
       if (path === '/api/payment/merchants/1/payouts') {
         asked.push(before ?? 'newest')
         return before === 'prepared-10'
-          ? { body: { payouts: [sent], nextBefore: null } }
-          : {
-              body: {
-                payouts: [prepared, { ...prepared, requestId: 'settlement-10', payoutStatus: 'PAID', notPaidReason: null, returned: true }],
-                nextBefore: 'prepared-10',
-              },
-            }
+          ? { body: { payouts: [answerOfAnOlderService], nextBefore: 3 } }
+          : before === '3'
+            ? { body: { payouts: [{ ...sent, payoutId: 2, publicId: null, bankAccountNumber: '100-2' }], nextBefore: null } }
+            : {
+                body: {
+                  payouts: [prepared, { ...prepared, requestId: 'settlement-10', payoutStatus: 'PAID', notPaidReason: null, returned: true }],
+                  nextBefore: 'prepared-10',
+                },
+              }
       }
       const others: Routes = {
         ...signedInRoutes,
@@ -567,7 +569,9 @@ describe('the merchant console', () => {
     expect(old.getByRole('button', { name: PAYOUT })).toBeInTheDocument()
     expect(old.getByText('PAID')).toBeInTheDocument()
     expect(payouts.queryByRole('row', { name: /settlement-9/ })).not.toBeInTheDocument()
-    expect(asked).toEqual(['newest', 'prepared-10'])
+    await user.click(payouts.getByRole('button', { name: 'Older' }))
+    expect(await payouts.findByRole('row', { name: /jaybank 100-2/ })).toBeInTheDocument()
+    expect(asked).toEqual(['newest', 'prepared-10', '3'])
   })
 
   test('opens a payment at its public id from a pasted id with the spaces around it trimmed', async () => {

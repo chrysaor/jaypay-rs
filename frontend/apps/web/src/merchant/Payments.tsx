@@ -161,7 +161,7 @@ export function Payments() {
             </thead>
             <tbody>
               {payouts.data.payouts.map((payout) => (
-                <tr key={payout.requestId}>
+                <tr key={payout.payoutId ?? payout.requestId}>
                   <th scope="row">
                     {payout.payoutId === null ? payout.requestId : <PublicId id={payout.publicId ?? null} fallback={payout.payoutId} />}
                   </th>

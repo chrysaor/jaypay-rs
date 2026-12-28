@@ -1585,10 +1585,26 @@ fn payout_status_unknown() -> Rejected {
 }
 
 #[derive(Serialize)]
+#[serde(untagged)]
+enum NextPayouts {
+    OfTheOldSender(i64),
+    Prepared(String),
+}
+
+impl From<PayoutMark> for NextPayouts {
+    fn from(mark: PayoutMark) -> Self {
+        match mark {
+            PayoutMark::OfTheOldSender(payout) => Self::OfTheOldSender(payout),
+            PayoutMark::Prepared(_) => Self::Prepared(mark.to_string()),
+        }
+    }
+}
+
+#[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct PayoutList<'a> {
     payouts: Vec<PayoutDetail<'a>>,
-    next_before: Option<String>,
+    next_before: Option<NextPayouts>,
 }
 
 async fn payouts<S: PaymentUseCases>(
@@ -1612,7 +1628,7 @@ async fn payouts<S: PaymentUseCases>(
     match web.payments.payouts(status, page).await {
         Ok(PayoutsListed { items, next_before }) => Json(PayoutList {
             payouts: items.iter().map(PayoutDetail::from).collect(),
-            next_before: next_before.map(|mark| mark.to_string()),
+            next_before: next_before.map(NextPayouts::from),
         })
         .into_response(),
         Err(_) => default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path()),
@@ -2833,7 +2849,7 @@ impl<'a> From<&'a BySender<MerchantPayout>> for PaidOutDetail<'a> {
 #[serde(rename_all = "camelCase")]
 struct PaidOutList<'a> {
     payouts: Vec<PaidOutDetail<'a>>,
-    next_before: Option<String>,
+    next_before: Option<NextPayouts>,
 }
 
 async fn received<S: PaymentUseCases>(
@@ -2994,7 +3010,7 @@ async fn payouts_of<S: PaymentUseCases>(
     match web.payments.payouts_of(&merchant, period, page).await {
         Ok(PayoutsListed { items, next_before }) => Json(PaidOutList {
             payouts: items.iter().map(PaidOutDetail::from).collect(),
-            next_before: next_before.map(|mark| mark.to_string()),
+            next_before: next_before.map(NextPayouts::from),
         })
         .into_response(),
         Err(_) => default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path()),

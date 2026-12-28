@@ -312,8 +312,47 @@ describe('payouts', () => {
   test('pages the payouts of a status from a cursor kept in the address and starts again on another status', async () => {
     const received = fakeRoutes({
       ...signedInAs('settlement-operator'),
+      [unconfirmedRoute]: { body: { payouts: [payout], nextBefore: 5 } },
+      [`${unconfirmedRoute}&before=5`]: { body: { payouts: [{ ...payout, payoutId: 4, requestId: 'settlement-41' }], nextBefore: 4 } },
+      [`${unconfirmedRoute}&before=4`]: {
+        body: { payouts: [{ ...payout, payoutId: 3, requestId: 'settlement-40' }], nextBefore: null },
+      },
+      [refusedRoute]: { body: { payouts: [refused], nextBefore: null } },
+    })
+    renderApp('/payouts?status=UNCONFIRMED&trail=5')
+    const user = userEvent.setup()
+
+    const pages = () => within(screen.getByRole('navigation', { name: 'Pages' }))
+    expect(await screen.findByRole('row', { name: /settlement-41/ })).toBeInTheDocument()
+    expect(pages().getByText('Page 2')).toBeInTheDocument()
+    await user.click(pages().getByRole('button', { name: 'Older' }))
+    expect(await screen.findByRole('row', { name: /settlement-40/ })).toBeInTheDocument()
+    expect(pages().getByText('Page 3')).toBeInTheDocument()
+    expect(pages().getByRole('button', { name: 'Older' })).toBeDisabled()
+    await user.click(pages().getByRole('button', { name: 'Newer' }))
+    expect(await screen.findByRole('row', { name: /settlement-41/ })).toBeInTheDocument()
+    await user.click(pages().getByRole('button', { name: 'Newest' }))
+    expect(await screen.findByRole('row', { name: /settlement-42/ })).toBeInTheDocument()
+    expect(pages().getByRole('button', { name: 'Newer' })).toBeDisabled()
+
+    await user.click(pages().getByRole('button', { name: 'Older' }))
+    await screen.findByRole('row', { name: /settlement-41/ })
+    await user.selectOptions(screen.getByLabelText('Payout status'), 'REFUSED')
+    expect(await screen.findByRole('row', { name: /settlement-43/ })).toBeInTheDocument()
+    expect(screen.queryByRole('navigation', { name: 'Pages' })).not.toBeInTheDocument()
+    expect(new Set(received.map((request) => request.url).filter((url) => url.includes('/payouts?')))).toEqual(new Set([
+      '/api/payment/settlement/payouts?status=UNCONFIRMED&size=50&before=5',
+      '/api/payment/settlement/payouts?status=UNCONFIRMED&size=50&before=4',
+      '/api/payment/settlement/payouts?status=UNCONFIRMED&size=50',
+      '/api/payment/settlement/payouts?status=REFUSED&size=50',
+    ]))
+  })
+
+  test('pages from the mark of a prepared payout to the payouts of the old sender, whose mark is a number', async () => {
+    const received = fakeRoutes({
+      ...signedInAs('settlement-operator'),
       [unconfirmedRoute]: { body: { payouts: [payout], nextBefore: 'prepared-41' } },
-      [`${unconfirmedRoute}&before=prepared-41`]: { body: { payouts: [{ ...payout, payoutId: 4, requestId: 'settlement-41' }], nextBefore: '4' } },
+      [`${unconfirmedRoute}&before=prepared-41`]: { body: { payouts: [{ ...payout, payoutId: 4, requestId: 'settlement-41' }], nextBefore: 4 } },
       [`${unconfirmedRoute}&before=4`]: {
         body: { payouts: [{ ...payout, payoutId: 3, requestId: 'settlement-40' }], nextBefore: null },
       },
