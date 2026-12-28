@@ -205,7 +205,7 @@ async fn a_check_paused_for_seven_days_holds_no_payout_back_keeps_every_finding_
  {
     let stack = Stack::start().await;
     let worker = stack.timed("a", stack.hourly().await);
-    let merchant = stack.beside.a_merchant();
+    let merchant = stack.beside.a_merchant().await;
     let wrong = stack.debited("FAILED").await;
     stack.ended(&worker).await;
     stack.the_last_pass_was(AN_HOUR).await;

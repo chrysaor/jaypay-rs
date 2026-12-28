@@ -162,8 +162,8 @@ async fn issued(service: &Payment, merchant: &str, scopes: Value) -> String {
 
 async fn shop(service: &Payment) -> Shop {
     let merchant = service
-        .jaypay
-        .merchant_with_account("KB", &format!("acct-{}", Uuid::new_v4().simple()));
+        .merchant_with_account("KB", &format!("acct-{}", Uuid::new_v4().simple()))
+        .await;
     let payer = service.jaypay.member_with_balance(1_000_000);
     let answer = service
         .pay(&payment(

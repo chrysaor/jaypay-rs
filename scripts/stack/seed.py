@@ -8,6 +8,7 @@ import time
 import urllib.error
 import urllib.request
 
+import business_number
 from sign_in import sign_in
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -80,6 +81,8 @@ def problems(data):
             found.append(f"{customer['email']} is not an address at example.com")
         if not ACCOUNT_NUMBER.fullmatch(customer["bankAccountNumber"]):
             found.append(f"{customer['bankAccountNumber']} of {customer['key']} is not shaped like SEED-0000-0000, so it could be a real account")
+        if customer["corp"] != bool(customer.get("representativeName", "").strip()):
+            found.append(f"{customer['key']} is {'corporate and names no' if customer['corp'] else 'a person and names a'} representativeName, which only the admission of a merchant takes")
     emails = [customer["email"] for customer in data["customers"]]
     found += [f"{email} is listed twice" for email in sorted(set(emails)) if emails.count(email) > 1]
 
@@ -224,9 +227,25 @@ def join(seed, customer):
         seed.fail(f"the sign-up of {customer['email']} answered HTTP {status}: {text[:300]}")
     member.bearer()
     print(f"seed: {customer['email']} {outcome}, member {member.membership_id}")
-    if customer["corp"]:
-        make_corporate(seed, member)
     return member
+
+
+def open_shop(seed, member, bank_name, customer):
+    link_bank_account(seed, member, bank_name, customer["bankAccountNumber"])
+    make_corporate(seed, member)
+    admit(seed, member, customer["representativeName"])
+
+
+def admit(seed, member, representative):
+    member.bearer()
+    status, text = seed.call("PUT", f"/api/payment/merchants/{member.membership_id}/admission", {
+        "businessNumber": business_number.of_member(member.membership_id),
+        "representativeName": representative,
+        "termsAccepted": True,
+    }, member.bearer())
+    if status != 200:
+        seed.fail(f"the admission of {member.email} as a merchant answered HTTP {status}: {text[:300]}")
+    print(f"seed: {member.email} was admitted as a merchant")
 
 
 def make_corporate(seed, member):
@@ -283,7 +302,10 @@ def run(site, data, password, admin, operator):
 
     members = {customer["key"]: join(seed, customer) for customer in data["customers"]}
     for customer in data["customers"]:
-        link_bank_account(seed, members[customer["key"]], data["bankName"], customer["bankAccountNumber"])
+        if customer["corp"]:
+            open_shop(seed, members[customer["key"]], data["bankName"], customer)
+        else:
+            link_bank_account(seed, members[customer["key"]], data["bankName"], customer["bankAccountNumber"])
 
     for top_up in data["topUps"]:
         member = members[top_up["member"]]

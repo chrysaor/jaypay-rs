@@ -8,7 +8,7 @@ use axum::{
     http::{HeaderMap, StatusCode, Uri, header::AUTHORIZATION},
     middleware,
     response::{IntoResponse, Response},
-    routing::{delete, get, post},
+    routing::{delete, get, post, put},
 };
 use jaypay_common::{
     approval::Tiers,
@@ -31,19 +31,20 @@ use crate::{
     PaymentApprovals,
     adapter::{approvals, settlement_site},
     application::{
-        ActionRefused, ApprovalRefused, KeyRefused, LiftCommand, LiftRefused, MerchantRefused,
-        MoneyRefusal, PaymentRefused, PaymentUseCases, ReconcileRefused, RefundRefused,
-        ReviewRefused, ScheduleRefused, SessionRefused, SettlementRefused, StaffRefundAction,
-        StatisticsRefused, StopRefused, Swept,
+        ActionRefused, AdmissionRefused, ApprovalRefused, KeyRefused, LiftCommand, LiftRefused,
+        MerchantRefused, MoneyRefusal, PaymentRefused, PaymentUseCases, ReconcileRefused,
+        RefundRefused, ReviewRefused, ScheduleRefused, SessionRefused, SettlementRefused,
+        StaffRefundAction, StatisticsRefused, StopRefused, Swept,
     },
     domain::{
-        ApiKey, CLOSE_NOT_FINISHED, ChangedBy, Checkout, CloseOutcome, Confirmation,
-        DEBIT_NOT_CONFIRMED, FeeRate, IssuedKey, KeyChange, Listed, MembershipId, Merchant,
-        MerchantPayout, MerchantReconciliation, MerchantStanding, MerchantStatus, NewPayment,
-        NewSession, OrderId, Page, Payment, PaymentStatus, Payout, PayoutStatus, Period, Price,
-        Reason, ReasonCode, ReceivedFilter, ReceivedPayment, ReconcileEvery, ReconcileSchedule,
-        RecordedChange, Refusal, RequestId, ReturnUrl, Sales, ScheduleChange, SessionId,
-        StoredMismatch, UnpaidPayment, UnpaidReason,
+        AccountRefusal, AdmissionRequest, AdmittedBy, ApiKey, BusinessNumber, CLOSE_NOT_FINISHED,
+        ChangedBy, Checkout, CloseOutcome, Confirmation, DEBIT_NOT_CONFIRMED, FeeRate, IssuedKey,
+        KeyChange, Listed, MembershipId, Merchant, MerchantPayout, MerchantReconciliation,
+        MerchantStanding, MerchantStatus, NewPayment, NewSession, OrderId, Page, Payment,
+        PaymentStatus, Payout, PayoutStatus, Period, Price, Reason, ReasonCode, ReceivedFilter,
+        ReceivedPayment, ReconcileEvery, ReconcileSchedule, RecordedChange, Refusal,
+        RepresentativeName, RequestId, ReturnUrl, Sales, ScheduleChange, SessionId, StoredMismatch,
+        UnpaidPayment, UnpaidReason,
     },
     domain::{
         ApprovalDecision, KeyHolder, KeyScope, LONGEST_REFUND_REFERENCE, RefundControlChange,
@@ -157,6 +158,7 @@ pub fn routes<S: PaymentUseCases>(payments: Arc<S>, amount_max: i64, gate: Staff
             "/merchants/{merchantId}",
             get(merchant::<S>).put(change_merchant::<S>),
         )
+        .route("/merchants/{merchantId}/admission", put(admit::<S>))
         .route("/merchants/{merchantId}/payments", get(received::<S>))
         .route("/merchants/{merchantId}/payments/summary", get(sales::<S>))
         .route("/merchants/{merchantId}/statistics", get(statistics::<S>))
@@ -427,13 +429,24 @@ struct MerchantDetail<'a> {
     suspended_at: Option<String>,
     suspension_reason_code: Option<&'a str>,
     suspension_reason: Option<&'a str>,
+    business_number: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    representative_name: Option<&'a str>,
+    admitted_at: String,
 }
 
-impl<'a> From<&'a MerchantStanding> for MerchantDetail<'a> {
-    fn from(standing: &'a MerchantStanding) -> Self {
+impl<'a> MerchantDetail<'a> {
+    fn shown_to(standing: &'a MerchantStanding, headers: &HeaderMap) -> Self {
         let merchant = &standing.merchant;
         let suspension = standing.suspension.as_ref();
+        let admission = &standing.admission;
+        let to_the_merchant_or_the_staff =
+            headers.contains_key(SITE_HEADER) || headers.contains_key(STAFF_HEADER);
         Self {
+            business_number: admission.business_number.as_str(),
+            representative_name: to_the_merchant_or_the_staff
+                .then(|| admission.representative_name.as_str()),
+            admitted_at: instant(&admission.admitted_at),
             merchant_id: merchant.id.as_str(),
             fee_rate_basis_points: merchant.fee_rate.basis_points(),
             merchant_status: merchant.status.as_str(),
@@ -1089,6 +1102,11 @@ async fn approve_session<S: PaymentUseCases>(
 fn session_refused(refused: SessionRefused, path: &str) -> Response {
     match refused {
         SessionRefused::NotFound => SESSION_NOT_FOUND.answer(StatusCode::NOT_FOUND),
+        SessionRefused::InvalidMerchant => Answer {
+            error: "INVALID_MERCHANT",
+            message: "The merchant of this key was not admitted, so it opens no checkout session.",
+        }
+        .answer(StatusCode::BAD_REQUEST),
         SessionRefused::MerchantSuspended => Answer {
             error: "MERCHANT_SUSPENDED",
             message: "The merchant is switched off and takes no payments.",
@@ -2254,9 +2272,148 @@ async fn merchant<S: PaymentUseCases>(
         Err(refused) => return *refused,
     };
     match web.payments.merchant(&merchant).await {
-        Ok(merchant) => Json(MerchantDetail::from(&merchant)).into_response(),
+        Ok(merchant) => Json(MerchantDetail::shown_to(&merchant, &headers)).into_response(),
         Err(refused) => merchant_refused(refused, uri.path()),
     }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AdmissionSent {
+    #[serde(default)]
+    business_number: Sent<String>,
+    #[serde(default)]
+    representative_name: Sent<String>,
+    #[serde(default)]
+    terms_accepted: Sent<bool>,
+}
+
+impl AdmissionSent {
+    fn parse(self, merchant: MembershipId, by: AdmittedBy) -> Result<AdmissionRequest, Rejected> {
+        let business_number = self
+            .business_number
+            .read()
+            .ok()
+            .flatten()
+            .as_deref()
+            .and_then(BusinessNumber::parse)
+            .ok_or_else(|| {
+                rejected(
+                    "INVALID_BUSINESS_NUMBER",
+                    "Send the businessNumber as the ten digits of a business registration number, with or without its two hyphens, whose last digit is its check digit.",
+                )
+            })?;
+        let representative_name = self
+            .representative_name
+            .read()
+            .ok()
+            .flatten()
+            .as_deref()
+            .and_then(RepresentativeName::parse)
+            .ok_or_else(|| {
+                rejected(
+                    "INVALID_REPRESENTATIVE_NAME",
+                    "Send the representativeName as 1 to 100 characters.",
+                )
+            })?;
+        if !matches!(self.terms_accepted, Sent::As(true)) {
+            return Err(rejected(
+                "TERMS_NOT_ACCEPTED",
+                "Send termsAccepted as true once the merchant has accepted the terms.",
+            ));
+        }
+        Ok(AdmissionRequest {
+            merchant,
+            business_number,
+            representative_name,
+            by,
+        })
+    }
+}
+
+async fn admit<S: PaymentUseCases>(
+    State(web): State<Arc<Web<S>>>,
+    Path(merchant): Path<String>,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let merchant = match of_merchant(&headers, &merchant) {
+        Ok(merchant) => merchant,
+        Err(refused) => return refused.into_response(),
+    };
+    let by = match (staff::requester(&headers), staff::staff_named(&headers)) {
+        (staff::Requester::CustomerSite, _) => AdmittedBy::Member,
+        (_, Some(staff)) => AdmittedBy::Staff(staff.to_owned()),
+        (_, None) => return staff::STAFF_NOT_NAMED.answer(StatusCode::FORBIDDEN),
+    };
+    let fields: AdmissionSent = match read(&headers, &body) {
+        Ok(fields) => fields,
+        Err(refused) => return refused.answer(uri.path()),
+    };
+    let request = match fields.parse(merchant, by) {
+        Ok(request) => request,
+        Err(rejection) => return rejection.into_response(),
+    };
+    match web.payments.admit(request).await {
+        Ok(standing) => Json(MerchantDetail::shown_to(&standing, &headers)).into_response(),
+        Err(refused) => admission_refused(refused, uri.path()),
+    }
+}
+
+fn admission_refused(refused: AdmissionRefused, path: &str) -> Response {
+    let (status, error, message) = match refused {
+        AdmissionRefused::AlreadyAdmitted => (
+            StatusCode::CONFLICT,
+            "MERCHANT_ALREADY_ADMITTED",
+            "The merchant was admitted with another businessNumber or representativeName, and an admission is not changed.",
+        ),
+        AdmissionRefused::InvalidMerchant => (
+            StatusCode::BAD_REQUEST,
+            "INVALID_MERCHANT",
+            "The merchant is not a valid corporate member.",
+        ),
+        AdmissionRefused::BusinessNumberTaken => (
+            StatusCode::CONFLICT,
+            "BUSINESS_NUMBER_TAKEN",
+            "Another merchant was admitted with this businessNumber.",
+        ),
+        AdmissionRefused::NoBankAccount => (
+            StatusCode::BAD_REQUEST,
+            "NO_BANK_ACCOUNT",
+            "The member has no valid bank account registered, so nobody was admitted. Register the account and send the same request again.",
+        ),
+        AdmissionRefused::AccountRefused(AccountRefusal::UnknownToTheBank) => (
+            StatusCode::BAD_REQUEST,
+            "BANK_ACCOUNT_UNKNOWN_TO_THE_BANK",
+            "The bank knows no account with the bank name and account number the member registered, so nobody was admitted.",
+        ),
+        AdmissionRefused::AccountRefused(AccountRefusal::Suspended) => (
+            StatusCode::BAD_REQUEST,
+            "BANK_ACCOUNT_SUSPENDED",
+            "The bank has suspended the account the member registered, so nobody was admitted.",
+        ),
+        AdmissionRefused::AccountRefused(AccountRefusal::HolderMismatch) => (
+            StatusCode::BAD_REQUEST,
+            "BANK_ACCOUNT_HOLDER_MISMATCH",
+            "The bank says that someone else holds the account the member registered, so nobody was admitted.",
+        ),
+        AdmissionRefused::AccountRefused(AccountRefusal::CompanyAccount) => (
+            StatusCode::BAD_REQUEST,
+            "INVALID_BANK_ACCOUNT",
+            "The account the member registered is an account of JayPay itself, so nobody was admitted.",
+        ),
+        AdmissionRefused::MembershipNotConfirmed => return membership_not_confirmed(),
+        AdmissionRefused::BankAccountNotConfirmed => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "BANK_ACCOUNT_NOT_CONFIRMED",
+            "The bank account of the member could not be checked, so nobody was admitted. Send the same request again.",
+        ),
+        AdmissionRefused::StoreFailed => {
+            return default_error(StatusCode::INTERNAL_SERVER_ERROR, path);
+        }
+    };
+    Answer { error, message }.answer(status)
 }
 
 async fn reader<S: PaymentUseCases>(
@@ -2789,7 +2946,7 @@ async fn change_merchant<S: PaymentUseCases>(
         Err(refused) => return *refused,
     };
     match web.payments.change_merchant(changed, reason).await {
-        Ok(standing) => Json(MerchantDetail::from(&standing)).into_response(),
+        Ok(standing) => Json(MerchantDetail::shown_to(&standing, &headers)).into_response(),
         Err(refused) => merchant_refused(refused, uri.path()),
     }
 }
@@ -3066,7 +3223,7 @@ fn payment_refused(refused: PaymentRefused, path: &str) -> Response {
         PaymentRefused::Refused(Refusal::InvalidMerchant) => (
             StatusCode::BAD_REQUEST,
             "INVALID_MERCHANT",
-            "The merchant is not a valid corporate member. A member is valid once it has registered a bank account.",
+            "The merchant is not a valid corporate member that was admitted as a merchant. A member is valid once it has registered a bank account.",
         ),
         PaymentRefused::Refused(Refusal::MerchantSuspended) => (
             StatusCode::BAD_REQUEST,

@@ -68,7 +68,7 @@ fn member_row(key: i64, action: &str) -> Row {
 #[tokio::test]
 async fn issuing_and_revoking_a_key_write_rows_with_who_did_it_and_never_the_key() {
     let service = Payment::start().await;
-    let merchant = service.jaypay.merchant();
+    let merchant = service.merchant().await;
 
     let (status, by_staff) = service
         .send(
@@ -149,7 +149,7 @@ async fn issuing_and_revoking_a_key_write_rows_with_who_did_it_and_never_the_key
 #[tokio::test]
 async fn a_key_change_by_staff_without_a_reason_or_a_name_is_refused_and_changes_nothing() {
     let service = Payment::start().await;
-    let merchant = service.jaypay.merchant();
+    let merchant = service.merchant().await;
 
     let mut answers = Vec::new();
     for (staff, body) in [
@@ -192,7 +192,7 @@ async fn a_key_change_by_staff_without_a_reason_or_a_name_is_refused_and_changes
 #[tokio::test]
 async fn a_key_change_whose_row_cannot_be_written_changes_nothing() {
     let service = Payment::start().await;
-    let merchant = service.jaypay.merchant();
+    let merchant = service.merchant().await;
     let (_, issued) = service
         .send(service.by_staff(service.client().post(keys(&service, &merchant))))
         .await;
@@ -256,7 +256,7 @@ async fn a_row_names_a_service_only_when_the_system_made_the_change() {
 #[tokio::test]
 async fn a_row_of_the_key_history_is_neither_changed_nor_deleted() {
     let service = Payment::start().await;
-    let merchant = service.jaypay.merchant();
+    let merchant = service.merchant().await;
     service
         .send(service.by_staff(service.client().post(keys(&service, &merchant))))
         .await;
@@ -278,8 +278,8 @@ async fn a_row_of_the_key_history_is_neither_changed_nor_deleted() {
 async fn staff_and_the_merchant_read_the_key_history_newest_first_and_only_staff_reads_who_changed_it()
  {
     let service = Payment::start().await;
-    let merchant = service.jaypay.merchant();
-    let other = service.jaypay.merchant();
+    let merchant = service.merchant().await;
+    let other = service.merchant().await;
     let (_, issued) = service
         .send(service.by_staff(service.client().post(keys(&service, &merchant))))
         .await;
@@ -370,7 +370,7 @@ const RECORDED: &[(&str, &str)] = &[
 #[tokio::test]
 async fn every_route_that_changes_an_api_key_writes_a_row_of_its_history() {
     let service = Payment::start().await;
-    let merchant = service.jaypay.merchant();
+    let merchant = service.merchant().await;
     let (_, issued) = service
         .send(service.by_staff(service.client().post(keys(&service, &merchant))))
         .await;

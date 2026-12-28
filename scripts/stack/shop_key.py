@@ -8,7 +8,7 @@ import seed
 SETTING = "SHOP_JAYPAY_API_KEY"
 SCOPES = ["CHECKOUT"]
 SHOP = {"name": "Third Shelf Coffee Goods", "email": "third-shelf@example.com", "address": "Seoul", "corp": True,
-        "bankAccountNumber": "SEED-0000-0100"}
+        "bankAccountNumber": "SEED-0000-0100", "representativeName": "Example Representative"}
 BANK = "Jay Bank"
 PREFIX_LENGTH = 11
 
@@ -23,7 +23,7 @@ class Stack:
 
     def merchant(self):
         member = seed.join(self.seed, SHOP)
-        seed.link_bank_account(self.seed, member, BANK, SHOP["bankAccountNumber"])
+        seed.open_shop(self.seed, member, BANK, SHOP)
         return member
 
     def keys_path(self, member):

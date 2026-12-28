@@ -79,6 +79,9 @@ pub struct Ledger {
     pub account_hanging: HashSet<String>,
     pub account_slow: HashSet<String>,
     pub account_lookups: Vec<String>,
+    pub account_checks: Vec<Value>,
+    pub account_checks_refused: HashMap<String, Value>,
+    pub account_checks_unanswered: HashSet<String>,
     pub invalid_accounts: HashSet<String>,
     pub refused_accounts: HashSet<String>,
     pub silent_accounts: HashSet<String>,
@@ -172,20 +175,18 @@ impl JayPay {
         member
     }
 
-    pub fn merchant(&self) -> String {
-        let merchant = self.next_member();
-        self.with(|ledger| ledger.corporate.insert(merchant.clone()));
-        merchant
+    pub fn corporate_member(&self) -> String {
+        let member = self.next_member();
+        self.with(|ledger| ledger.corporate.insert(member.clone()));
+        member
     }
 
-    pub fn merchant_with_account(&self, bank: &str, number: &str) -> String {
-        let merchant = self.merchant();
+    pub fn registers_account(&self, member: &str, bank: &str, number: &str) {
         self.with(|ledger| {
             ledger
                 .accounts
-                .insert(merchant.clone(), (bank.to_owned(), number.to_owned()))
+                .insert(member.to_owned(), (bank.to_owned(), number.to_owned()))
         });
-        merchant
     }
 
     pub fn balance(&self, member: &str) -> i64 {
@@ -325,6 +326,7 @@ impl JayPay {
             .route("/ledger/reconciliation", get(reconciliation))
             .route("/ledger/merchants", get(merchant_ledgers))
             .route("/banking/account/{member}", get(account))
+            .route("/banking/info", post(check_account))
             .route("/banking/payouts/prepare", post(prepare))
             .route("/banking/payouts/inquire", post(inquire_preparation))
             .route("/banking/firmbanking/request", post(firmbanking))
@@ -809,6 +811,25 @@ async fn account(State(jaypay): State<JayPay>, Path(member): Path<String>) -> Re
             }
             None => respond(404, ""),
         }
+    })
+}
+
+async fn check_account(State(jaypay): State<JayPay>, body: Bytes) -> Response {
+    let asked = read(&body);
+    let number = text(&asked["bankAccountNumber"]);
+    jaypay.with(|ledger| {
+        ledger.account_checks.push(asked.clone());
+        if ledger.account_checks_unanswered.contains(&number) {
+            return respond(
+                503,
+                json!({"error": "BANK_ACCOUNT_NOT_CONFIRMED", "message": "The bank account could not be checked, so nothing changed. Send the same request again."}).to_string(),
+            );
+        }
+        let refusal = ledger.account_checks_refused.get(&number);
+        respond(
+            200,
+            json!({"bankName": asked["bankName"], "bankAccountNumber": number, "valid": refusal.is_none(), "refusalCode": refusal}).to_string(),
+        )
     })
 }
 

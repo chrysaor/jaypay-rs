@@ -270,6 +270,7 @@ async fn exercise(ending: Ending) {
         checked,
     ))
     .await;
+    bank_binding::admit(base, merchant).await;
     let payer = m.member_with_balance(20000).await;
     let sender = m.member_with_balance(20000).await;
     let payment = json!({

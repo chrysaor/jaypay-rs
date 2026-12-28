@@ -6,8 +6,8 @@ use tracing::{info, warn};
 use crate::{
     application::{Bank, BankNotAnswered},
     domain::{
-        AccountOnFile, BankAccount, BankAnswer, BankRefusal, MembershipId, PayoutPreparation,
-        Reason, TransferCancel,
+        AccountCheck, AccountOnFile, AccountRefusal, BankAccount, BankAnswer, BankRefusal,
+        MembershipId, PayoutPreparation, Reason, TransferCancel,
     },
 };
 
@@ -27,6 +27,22 @@ struct RegisteredAccount {
     bank_account_number: Option<String>,
     #[serde(default)]
     linked_status_is_valid: Option<bool>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AccountAsked<'a> {
+    bank_name: &'a str,
+    bank_account_number: &'a str,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AccountAnswered {
+    #[serde(default)]
+    valid: Option<bool>,
+    #[serde(default)]
+    refusal_code: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -218,6 +234,42 @@ impl Bank for BankingService {
                     .filter(|n| *n > 0 && n.to_string() == id)
             });
         Ok(AccountOnFile::Valid(account, registration))
+    }
+
+    async fn check_account(&self, account: &BankAccount) -> Result<AccountCheck, BankNotAnswered> {
+        let asked = AccountAsked {
+            bank_name: &account.bank_name,
+            bank_account_number: &account.account_number,
+        };
+        let reply = self
+            .client
+            .post::<_, AccountAnswered>(&self.base, "/banking/info", &[], &asked)
+            .await
+            .map_err(|unanswered| {
+                warn!(error = %unanswered, "banking-service did not answer the check of the account of a merchant");
+                BankNotAnswered
+            })?;
+        let answered = reply.body.as_ref().map(|answered| {
+            (
+                answered.valid,
+                answered
+                    .refusal_code
+                    .as_deref()
+                    .and_then(AccountRefusal::parse),
+            )
+        });
+        match answered {
+            Some((Some(true), _)) => Ok(AccountCheck::Confirmed),
+            Some((Some(false), Some(refusal))) => Ok(AccountCheck::Refused(refusal)),
+            _ => {
+                warn!(
+                    status = reply.status.as_u16(),
+                    refusal_code = reply.body.and_then(|answered| answered.refusal_code),
+                    "banking-service answered the check of the account of a merchant with nothing this version reads"
+                );
+                Err(BankNotAnswered)
+            }
+        }
     }
 
     async fn prepare(&self, payout: PayoutPreparation, control_revision: i64) {

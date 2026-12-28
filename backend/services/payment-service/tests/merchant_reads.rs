@@ -206,8 +206,8 @@ fn sum(payments: &[Value], field: &str, statuses: &[&str]) -> i64 {
 #[tokio::test]
 async fn a_merchant_lists_the_payments_it_received_newest_first_with_the_order_and_the_fee() {
     let service = Payment::start().await;
-    let merchant = service.jaypay.merchant_with_account(ACCOUNT.0, ACCOUNT.1);
-    let other = service.jaypay.merchant();
+    let merchant = service.merchant_with_account(ACCOUNT.0, ACCOUNT.1).await;
+    let other = service.merchant().await;
     let payer = service.jaypay.member_with_balance(100_000);
     let own = credential(&service, &merchant).await;
 
@@ -272,7 +272,7 @@ async fn a_merchant_lists_the_payments_it_received_newest_first_with_the_order_a
 #[tokio::test]
 async fn filters_the_payments_by_period_status_and_order_id() {
     let service = Payment::start().await;
-    let merchant = service.jaypay.merchant();
+    let merchant = service.merchant().await;
     let paid = insert(&service, &merchant, "PAID", 1000, 300).await;
     let settled = insert(&service, &merchant, "SETTLED", 2000, 200).await;
     let failed = insert(&service, &merchant, "FAILED", 3000, 100).await;
@@ -377,7 +377,7 @@ async fn filters_the_payments_by_period_status_and_order_id() {
 #[tokio::test]
 async fn pages_the_payments_newest_first_from_a_cursor() {
     let service = Payment::start().await;
-    let merchant = service.jaypay.merchant();
+    let merchant = service.merchant().await;
     let mut inserted = Vec::new();
     for _ in 0..5 {
         inserted.push(insert(&service, &merchant, "PAID", 1000, 1).await);
@@ -451,8 +451,8 @@ async fn pages_the_payments_newest_first_from_a_cursor() {
 #[tokio::test]
 async fn the_summary_of_a_period_adds_up_to_the_payments_listed_in_it() {
     let service = Payment::start().await;
-    let merchant = service.jaypay.merchant_with_account(ACCOUNT.0, ACCOUNT.1);
-    let other = service.jaypay.merchant();
+    let merchant = service.merchant_with_account(ACCOUNT.0, ACCOUNT.1).await;
+    let other = service.merchant().await;
     let payer = service.jaypay.member_with_balance(1_000_000);
     for price in ["10000", "3000", "777"] {
         pay(&service, &payer, &merchant, price).await;
@@ -523,7 +523,7 @@ async fn the_summary_of_a_period_adds_up_to_the_payments_listed_in_it() {
             + recent["notPaidOut"].as_i64().unwrap()
     );
 
-    let nothing = summary(&service, &service.jaypay.merchant(), &[]).await;
+    let nothing = summary(&service, &service.merchant().await, &[]).await;
     for field in ["count", "sales", "fees", "paidOut", "notPaidOut"] {
         assert_eq!(nothing[field], 0, "{field}");
     }
@@ -537,7 +537,7 @@ async fn the_summary_of_a_period_adds_up_to_the_payments_listed_in_it() {
 async fn a_paid_payment_that_is_not_paid_out_carries_its_reason_and_the_merchant_reads_that_it_is_switched_off()
  {
     let service = Payment::start().await;
-    let merchant = service.jaypay.merchant();
+    let merchant = service.merchant_whose_account_banking_lost().await;
     let payer = service.jaypay.member_with_balance(100_000);
     let own = credential(&service, &merchant).await;
     let waiting = pay(&service, &payer, &merchant, "10000").await;
@@ -546,7 +546,7 @@ async fn a_paid_payment_that_is_not_paid_out_carries_its_reason_and_the_merchant
     let reason = |listed: Value| listed["payments"][0]["unpaidReason"].clone();
     let listed = received(&service, &merchant, &[]).await;
     assert_eq!(listed["payments"][0]["paymentId"], waiting);
-    assert_eq!(reason(listed), "NO_BANK_ACCOUNT");
+    assert_eq!(reason(listed), "NOT_TRIED");
 
     let switched_on = read(
         &service,
@@ -574,8 +574,8 @@ async fn a_paid_payment_that_is_not_paid_out_carries_its_reason_and_the_merchant
 #[tokio::test]
 async fn a_merchant_lists_its_payouts_with_the_account_the_status_and_the_payments() {
     let service = Payment::start().await;
-    let merchant = service.jaypay.merchant_with_account(ACCOUNT.0, ACCOUNT.1);
-    let other = service.jaypay.merchant_with_account("otherbank", "200-2");
+    let merchant = service.merchant_with_account(ACCOUNT.0, ACCOUNT.1).await;
+    let other = service.merchant_with_account("otherbank", "200-2").await;
     let payer = service.jaypay.member_with_balance(1_000_000);
 
     let paid = pay(&service, &payer, &merchant, "10000").await;
@@ -674,8 +674,8 @@ async fn a_merchant_lists_its_payouts_with_the_account_the_status_and_the_paymen
 #[tokio::test]
 async fn only_the_merchant_and_staff_read_its_payments_payouts_and_status() {
     let service = Payment::start().await;
-    let merchant = service.jaypay.merchant_with_account(ACCOUNT.0, ACCOUNT.1);
-    let other = service.jaypay.merchant();
+    let merchant = service.merchant_with_account(ACCOUNT.0, ACCOUNT.1).await;
+    let other = service.merchant().await;
     let payer = service.jaypay.member_with_balance(100_000);
     pay(&service, &payer, &merchant, "10000").await;
     service.settle().await;
@@ -695,20 +695,30 @@ async fn only_the_merchant_and_staff_read_its_payments_payouts_and_status() {
         let url = format!("/merchants/{merchant}{path}");
         let staff = read(&service, get(&service, &url)).await;
         let by_key = read(&service, get(&service, &url).bearer_auth(&own)).await;
-        let by_member = read(
+        let mut by_member = read(
             &service,
             get(&service, &url)
                 .header(SITE, "true")
                 .header(MEMBER, &merchant),
         )
         .await;
-        let by_console = read(
+        let mut by_console = read(
             &service,
             get(&service, &url)
                 .header("x-jaypay-staff", "operator-kim")
                 .bearer_auth(Uuid::new_v4().to_string()),
         )
         .await;
+        if path.is_empty() {
+            assert_eq!(by_key["representativeName"], Value::Null, "{by_key}");
+            for named in [&mut by_member, &mut by_console] {
+                assert_eq!(
+                    named.as_object_mut().unwrap().remove("representativeName"),
+                    Some(Value::String("Kim Representative".to_owned())),
+                    "{url}"
+                );
+            }
+        }
         assert_eq!(by_console, staff, "{url}");
         assert_eq!(by_key, staff, "{url}");
         assert_eq!(by_member, staff, "{url}");

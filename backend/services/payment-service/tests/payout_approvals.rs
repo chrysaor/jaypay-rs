@@ -22,7 +22,7 @@ struct Waiting {
 impl Waiting {
     async fn of(amount: i64) -> Self {
         let service = Payment::start().await;
-        let merchant = service.jaypay.merchant_with_account(ACCOUNT.0, ACCOUNT.1);
+        let merchant = service.merchant_with_account(ACCOUNT.0, ACCOUNT.1).await;
         let payment = service.paid(&merchant, amount).await;
         service.jaypay.with(|ledger| {
             ledger.silent_accounts.insert(ACCOUNT.1.to_owned());

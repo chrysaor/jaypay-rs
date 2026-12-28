@@ -53,7 +53,7 @@ fn payouts_of(answer: &mut Value) -> impl Iterator<Item = &mut Value> {
 }
 
 async fn a_settled_payment(stack: &Stack) -> i64 {
-    let id = stack.beside.paid_to(&stack.beside.a_merchant()).await;
+    let id = stack.beside.paid_to(&stack.beside.a_merchant().await).await;
     stack.beside.service.settle().await;
     assert_eq!(stack.beside.service.status_of(id).await, "SETTLED");
     id
@@ -118,7 +118,7 @@ async fn a_payout_the_bank_refused_and_then_paid_is_no_finding_and_waits_until_i
     let beside = &stack.beside;
     let worker = stack.worker("a");
     let account = "refused-at-first";
-    let merchant = beside.service.jaypay.merchant_with_account("KB", account);
+    let merchant = beside.service.merchant_with_account("KB", account).await;
     beside
         .service
         .jaypay
@@ -148,7 +148,7 @@ async fn a_payout_that_started_is_compared_again_although_nothing_moves_in_the_l
     let stack = Stack::start().await;
     let beside = &stack.beside;
     let worker = stack.worker("a");
-    let id = beside.paid_to(&beside.a_merchant()).await;
+    let id = beside.paid_to(&beside.a_merchant().await).await;
     compared_without_a_finding(&stack, &worker, "before the payout").await;
 
     let payments = beside.service.payments.clone();
@@ -260,7 +260,7 @@ async fn a_payout_the_ledger_keeps_of_a_payment_that_started_none_is_found_and_o
     let stack = Stack::start().await;
     let worker = stack.worker("a");
     let settled = a_settled_payment(&stack).await;
-    let not_started = stack.beside.paid_to(&stack.beside.a_merchant()).await;
+    let not_started = stack.beside.paid_to(&stack.beside.a_merchant().await).await;
     let told = (debit_request_id(settled), debit_request_id(not_started));
     stack.beside.faults.answers_follow(move |answer| {
         let payments = answer["payments"].as_array_mut().unwrap();

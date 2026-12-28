@@ -23,7 +23,7 @@ fn preparing() -> Policy {
 
 async fn fixture() -> (Payment, String, i64, String, i64) {
     let service = Payment::start_with(Postgres::start().await, preparing()).await;
-    let merchant = service.jaypay.merchant_with_account("bank", "500-1");
+    let merchant = service.merchant_with_account("bank", "500-1").await;
     let payment = service.paid(&merchant, 9700).await;
     let (incarnation, revision): (String, i64) =
         sqlx::query_as("SELECT incarnation::text, revision FROM payout_control")
@@ -510,7 +510,7 @@ async fn a_claimed_payout_waits_while_the_control_holds_it_and_is_prepared_again
     assert_eq!(asked(&service), (vec![first.clone(), again.clone()], 4));
     assert_eq!(
         unpaid_reasons(&service).await,
-        [(payment, "MERCHANT_SWITCHED_OFF".to_owned())]
+        [(payment, "PAYOUT_UNCONFIRMED".to_owned())]
     );
     switch(&service, &merchant, "ACTIVE").await;
     service.settle().await;
@@ -599,10 +599,10 @@ async fn a_payout_is_prepared_again_on_its_terms_and_names_no_account_after_the_
 async fn a_payout_banking_refuses_or_does_not_answer_keeps_no_other_from_being_prepared_again() {
     let (service, _, refused, _, _) = fixture().await;
     let unanswered = service
-        .paid(&service.jaypay.merchant_with_account("bank", "500-2"), 9700)
+        .paid(&service.merchant_with_account("bank", "500-2").await, 9700)
         .await;
     let accepted = service
-        .paid(&service.jaypay.merchant_with_account("bank", "500-3"), 9700)
+        .paid(&service.merchant_with_account("bank", "500-3").await, 9700)
         .await;
     service.settle().await;
     service.jaypay.with(|l| {
@@ -625,7 +625,7 @@ async fn a_run_stops_preparing_again_once_its_time_is_spent_and_later_runs_reach
     let (service, _, first, _, _) = fixture().await;
     let mut payments = vec![first];
     for number in ["500-2", "500-3"] {
-        let merchant = service.jaypay.merchant_with_account("bank", number);
+        let merchant = service.merchant_with_account("bank", number).await;
         payments.push(service.paid(&merchant, 9700).await);
     }
     service.settle().await;
@@ -663,7 +663,7 @@ async fn a_payout_of_the_old_sender_is_never_prepared_and_a_prepared_one_never_s
     assert_eq!(service.payouts().await.len(), 1);
     let sent = service.jaypay.with(|l| l.asked.clone());
     assert_eq!(sent.len(), 1);
-    let merchant = service.jaypay.merchant_with_account("bank", "500-2");
+    let merchant = service.merchant_with_account("bank", "500-2").await;
     let prepared = service.paid(&merchant, 9700).await;
     service
         .jaypay

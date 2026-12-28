@@ -21,22 +21,23 @@ pub use webhooks::{
 };
 
 use crate::domain::{
-    API_KEY_RANDOM_BYTES, AccountOnFile, Activation, ApiKey, ApprovalDecision, Asked, AskedRefund,
-    BankAccount, BankAnswer, Bucket, ChangedBy, Charge, Checkout, CheckoutSession,
-    ClaimedPreparation, CloseOutcome, ClosedReview, ControlReceipt, ControlSeen, Debit,
-    DebitVoiding, FeeRate, FirstControl, IssuedKey, KeyChange, KeyDigest, KeyHolder, KeyScope,
-    LONGEST_STATISTICS, LastPayout, LedgerAnswer, LedgerBooks, Listed, Membership, MembershipId,
-    Merchant, MerchantLedger, MerchantPayout, MerchantReconciliation, MerchantStanding, Mismatch,
-    MoneyControl, NEGATIVE_BALANCE_OVERDUE_AFTER, NegativeBalance, NewPayment, NewPayoutsHeldBy,
-    NewSession, OpenPermit, OpenRefunds, Page, PaidTwice, Payment, PaymentBooks, PaymentStatus,
-    Payout, PayoutAttempt, PayoutAuthorityNow, PayoutEffect, PayoutFence, PayoutPreparation,
-    PayoutStatus, PayoutsToHandle, Period, Posted, PreparedOutcome, QuoteDiscard,
-    RECONCILIATION_UNREAD, REFUND_SENT_BEFORE_THE_TURN, Reason, ReceivedFilter, ReceivedPayment,
-    ReconcileEvery, ReconcileSchedule, Reconciliation, RecordedChange, Refund, RefundAsked,
-    RefundAttempt, RefundControlChange, RefundControls, RefundDispatch, RefundLedgerAnswer,
-    RefundPolicy, RefundStatus, RefundVoiding, Refusal, RequestId, SESSION_RANDOM_BYTES, Sales,
-    ScheduleChange, SessionId, SettlementHold, Statistics, StatisticsUnit, TimeZoneName,
-    TransferCancel, UnpaidPayment, UnpaidReason, mismatches, webhook::WebhookPolicy,
+    API_KEY_RANDOM_BYTES, AccountCheck, AccountOnFile, AccountRefusal, Activation,
+    AdmissionRequest, ApiKey, ApprovalDecision, Asked, AskedRefund, BankAccount, BankAnswer,
+    Bucket, ChangedBy, Charge, Checkout, CheckoutSession, ClaimedPreparation, CloseOutcome,
+    ClosedReview, ControlReceipt, ControlSeen, Debit, DebitVoiding, FeeRate, FirstControl,
+    IssuedKey, KeyChange, KeyDigest, KeyHolder, KeyScope, LONGEST_STATISTICS, LastPayout,
+    LedgerAnswer, LedgerBooks, Listed, Membership, MembershipId, Merchant, MerchantLedger,
+    MerchantPayout, MerchantReconciliation, MerchantStanding, Mismatch, MoneyControl,
+    NEGATIVE_BALANCE_OVERDUE_AFTER, NegativeBalance, NewPayment, NewPayoutsHeldBy, NewSession,
+    OpenPermit, OpenRefunds, Page, PaidTwice, Payment, PaymentBooks, PaymentStatus, Payout,
+    PayoutAttempt, PayoutAuthorityNow, PayoutEffect, PayoutFence, PayoutPreparation, PayoutStatus,
+    PayoutsToHandle, Period, Posted, PreparedOutcome, QuoteDiscard, RECONCILIATION_UNREAD,
+    REFUND_SENT_BEFORE_THE_TURN, Reason, ReceivedFilter, ReceivedPayment, ReconcileEvery,
+    ReconcileSchedule, Reconciliation, RecordedChange, Refund, RefundAsked, RefundAttempt,
+    RefundControlChange, RefundControls, RefundDispatch, RefundLedgerAnswer, RefundPolicy,
+    RefundStatus, RefundVoiding, Refusal, RequestId, SESSION_RANDOM_BYTES, Sales, ScheduleChange,
+    SessionId, SettlementHold, Statistics, StatisticsUnit, TimeZoneName, TransferCancel,
+    UnpaidPayment, UnpaidReason, mismatches, webhook::WebhookPolicy,
 };
 
 const LEDGER_NOT_READ: &str = "LEDGER_NOT_READ";
@@ -318,8 +319,46 @@ impl From<StoreFailed> for KeyRefused {
 }
 
 #[derive(Debug, PartialEq, Eq)]
+pub enum AdmissionRefused {
+    AlreadyAdmitted,
+    InvalidMerchant,
+    BusinessNumberTaken,
+    NoBankAccount,
+    AccountRefused(AccountRefusal),
+    MembershipNotConfirmed,
+    BankAccountNotConfirmed,
+    StoreFailed,
+}
+
+impl From<StoreFailed> for AdmissionRefused {
+    fn from(_: StoreFailed) -> Self {
+        Self::StoreFailed
+    }
+}
+
+impl From<MembershipNotConfirmed> for AdmissionRefused {
+    fn from(_: MembershipNotConfirmed) -> Self {
+        Self::MembershipNotConfirmed
+    }
+}
+
+impl From<BankNotAnswered> for AdmissionRefused {
+    fn from(_: BankNotAnswered) -> Self {
+        Self::BankAccountNotConfirmed
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Admitted {
+    Stored,
+    AdmittedBefore,
+    BusinessNumberTaken,
+}
+
+#[derive(Debug, PartialEq, Eq)]
 pub enum SessionRefused {
     NotFound,
+    InvalidMerchant,
     MerchantSuspended,
     OrderIdReused,
     StoreFailed,
@@ -343,6 +382,14 @@ impl From<StoreFailed> for ApprovalRefused {
     fn from(_: StoreFailed) -> Self {
         Self::Payment(PaymentRefused::StoreFailed)
     }
+}
+
+fn banking_lost_the_account_of(merchant: &MembershipId) {
+    error!(
+        merchant_id = merchant.as_str(),
+        "banking-service knows no account of merchant {}, which was admitted with one, so no payment of it is paid out until banking-service answers with an account",
+        merchant.as_str()
+    );
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -513,11 +560,12 @@ pub trait Payments {
 }
 
 pub trait Merchants {
-    fn enroll(
+    fn admit(
         &self,
-        id: &MembershipId,
+        request: &AdmissionRequest,
+        account_registration: i64,
         fee_rate: FeeRate,
-    ) -> impl Future<Output = Result<Merchant, StoreFailed>> + Send;
+    ) -> impl Future<Output = Result<Admitted, StoreFailed>> + Send;
 
     fn merchant(
         &self,
@@ -528,7 +576,7 @@ pub trait Merchants {
         &self,
         merchant: &Merchant,
         reason: &Reason,
-    ) -> impl Future<Output = Result<Merchant, StoreFailed>> + Send;
+    ) -> impl Future<Output = Result<Option<Merchant>, StoreFailed>> + Send;
 
     fn standing(
         &self,
@@ -583,12 +631,6 @@ pub trait Payouts {
         review_after: Duration,
     ) -> impl Future<Output = Result<(PayoutStatus, bool), StoreFailed>> + Send;
 
-    fn hold(
-        &self,
-        payment_id: i64,
-        hold: SettlementHold,
-    ) -> impl Future<Output = Result<(), StoreFailed>> + Send;
-
     fn hold_the_quote(
         &self,
         payment_id: i64,
@@ -596,11 +638,7 @@ pub trait Payouts {
         hold: SettlementHold,
     ) -> impl Future<Output = Result<bool, StoreFailed>> + Send;
 
-    fn release(
-        &self,
-        payment_id: i64,
-        held: &[SettlementHold],
-    ) -> impl Future<Output = Result<(), StoreFailed>> + Send;
+    fn release(&self, payment_id: i64) -> impl Future<Output = Result<(), StoreFailed>> + Send;
 
     fn unpaid(&self) -> impl Future<Output = Result<Vec<UnpaidPayment>, StoreFailed>> + Send;
 
@@ -1006,6 +1044,11 @@ pub trait Bank {
         merchant: &MembershipId,
     ) -> impl Future<Output = Result<AccountOnFile, BankNotAnswered>> + Send;
 
+    fn check_account(
+        &self,
+        account: &BankAccount,
+    ) -> impl Future<Output = Result<AccountCheck, BankNotAnswered>> + Send;
+
     fn pay(
         &self,
         request_id: &str,
@@ -1053,8 +1096,6 @@ pub trait FlowSteps {
     fn refused(&self, request: &NewPayment, refusal: Refusal);
 
     fn concluded(&self, payment: &Payment);
-
-    fn waiting_for_account(&self, payment: &Payment);
 
     fn settlement_started(&self, payment: &Payment);
 
@@ -1244,6 +1285,11 @@ pub trait PaymentUseCases:
         period: Period,
         page: Page,
     ) -> impl Future<Output = Result<Listed<MerchantPayout>, StoreFailed>> + Send;
+
+    fn admit(
+        &self,
+        request: AdmissionRequest,
+    ) -> impl Future<Output = Result<MerchantStanding, AdmissionRefused>> + Send;
 
     fn change_merchant(
         &self,
@@ -1847,7 +1893,8 @@ where
             return Ok(SettlementRun::MerchantLedgersUnread);
         }
         let payable = self.store.payable().await?;
-        let mut accounts: HashMap<MembershipId, Option<AccountOnFile>> = HashMap::new();
+        let mut accounts: HashMap<MembershipId, Option<(BankAccount, Option<i64>)>> =
+            HashMap::new();
         let mut unanswered_for = Duration::ZERO;
         for payment in payable {
             if followed.left_for_a_later_run.contains(&payment.id) {
@@ -1874,43 +1921,36 @@ where
                     let asked = Instant::now();
                     let account = self.bank.registered_account(merchant).await;
                     failpoint!(self, SETTLEMENT_AFTER_ACCOUNT);
-                    let account = account.ok();
-                    if account.is_none() {
-                        unanswered_for += asked.elapsed();
-                        warn!(
-                            merchant_id = merchant.as_str(),
-                            "banking-service did not answer about the account of merchant {}, so no payment of it is paid out in this run",
-                            merchant.as_str()
-                        );
-                    }
+                    let account = match account {
+                        Ok(AccountOnFile::Valid(account, registration)) => {
+                            Some((account, registration))
+                        }
+                        Ok(AccountOnFile::Missing) => {
+                            banking_lost_the_account_of(merchant);
+                            None
+                        }
+                        Err(BankNotAnswered) => {
+                            unanswered_for += asked.elapsed();
+                            warn!(
+                                merchant_id = merchant.as_str(),
+                                "banking-service did not answer about the account of merchant {}, so no payment of it is paid out in this run",
+                                merchant.as_str()
+                            );
+                            None
+                        }
+                    };
                     accounts.insert(merchant.clone(), account.clone());
                     account
                 }
             };
-            match account {
-                None => {}
-                Some(AccountOnFile::Valid(account, registration)) => {
-                    self.settle(
-                        &payment,
-                        &account,
-                        registration,
-                        followed.asked.get(&payment.id).copied(),
-                    )
-                    .await?
-                }
-                Some(AccountOnFile::Missing) => {
-                    error!(
-                        merchant_id = merchant.as_str(),
-                        payment_id = payment.id,
-                        "Merchant {} has no bank account, so payment {} stays paid",
-                        merchant.as_str(),
-                        payment.id
-                    );
-                    self.store
-                        .hold(payment.id, SettlementHold::NoBankAccount)
-                        .await?;
-                    self.flow.waiting_for_account(&payment);
-                }
+            if let Some((account, registration)) = account {
+                self.settle(
+                    &payment,
+                    &account,
+                    registration,
+                    followed.asked.get(&payment.id).copied(),
+                )
+                .await?
             }
         }
         Ok(if accounts.values().any(Option::is_none) {
@@ -2079,9 +2119,6 @@ where
             .await?
         else {
             self.not_permitted(payment, PayoutEffect::LedgerEntry);
-            self.store
-                .release(payment.id, &SettlementHold::OF_THE_ACCOUNT)
-                .await?;
             return Ok(());
         };
         failpoint!(self, SETTLEMENT_BEFORE_RECORD);
@@ -2113,7 +2150,7 @@ where
                     );
                     return Ok(());
                 }
-                self.store.release(payment.id, &SettlementHold::ALL).await?;
+                self.store.release(payment.id).await?;
                 fence
             }
             LedgerAnswer::QuoteStale => {
@@ -2149,9 +2186,6 @@ where
                     "The ledger did not record the payout of payment {} as sent, so nothing is sent and the next run asks again",
                     payment.id
                 );
-                self.store
-                    .release(payment.id, &SettlementHold::OF_THE_ACCOUNT)
-                    .await?;
                 return Ok(());
             }
         };
@@ -2608,7 +2642,7 @@ where
             ),
             PayoutStatus::NotSent => warn!(
                 payment_id = payment.id,
-                "The bank never received the payout of payment {}, so the next run sends a new attempt",
+                "The bank never received the payout of payment {}, so the next run that pays its merchant sends a new attempt",
                 payment.id
             ),
             PayoutStatus::ClosedAsNotPaid => warn!(
@@ -2944,14 +2978,65 @@ where
         if !member.valid || !member.corp {
             return Ok(Err(Refusal::InvalidMerchant));
         }
-        let merchant = self
-            .store
-            .enroll(&requested.merchant, self.fee_rate)
-            .await?;
+        let Some(merchant) = self.store.merchant(&requested.merchant).await? else {
+            return Ok(Err(Refusal::InvalidMerchant));
+        };
         if !merchant.switched_on() {
             return Ok(Err(Refusal::MerchantSuspended));
         }
         Ok(Ok(merchant))
+    }
+
+    async fn admitted(
+        &self,
+        request: &AdmissionRequest,
+    ) -> Result<Option<MerchantStanding>, AdmissionRefused> {
+        match self.store.standing(&request.merchant).await? {
+            Some(standing) if standing.admission.is_the_one_asked(request) => Ok(Some(standing)),
+            Some(_) => Err(AdmissionRefused::AlreadyAdmitted),
+            None => Ok(None),
+        }
+    }
+
+    async fn admit_once(
+        &self,
+        request: &AdmissionRequest,
+    ) -> Result<MerchantStanding, AdmissionRefused> {
+        if let Some(standing) = self.admitted(request).await? {
+            return Ok(standing);
+        }
+        let member = self.members.membership(&request.merchant).await?;
+        if !member.valid || !member.corp {
+            return Err(AdmissionRefused::InvalidMerchant);
+        }
+        let (account, registration) = match self.bank.registered_account(&request.merchant).await? {
+            AccountOnFile::Missing => return Err(AdmissionRefused::NoBankAccount),
+            AccountOnFile::Valid(_, None) => {
+                return Err(AdmissionRefused::BankAccountNotConfirmed);
+            }
+            AccountOnFile::Valid(account, Some(registration)) => (account, registration),
+        };
+        if let AccountCheck::Refused(refusal) = self.bank.check_account(&account).await? {
+            return Err(AdmissionRefused::AccountRefused(refusal));
+        }
+        match self
+            .store
+            .admit(request, registration, self.fee_rate)
+            .await?
+        {
+            Admitted::BusinessNumberTaken => return Err(AdmissionRefused::BusinessNumberTaken),
+            Admitted::AdmittedBefore => {}
+            Admitted::Stored => info!(
+                merchant_id = request.merchant.as_str(),
+                admitted_by = request.by.name(),
+                account_registration = registration,
+                "Member {} was admitted as a merchant",
+                request.merchant.as_str()
+            ),
+        }
+        self.admitted(request)
+            .await?
+            .ok_or(AdmissionRefused::StoreFailed)
     }
 
     async fn checkout(&self, session: CheckoutSession) -> Result<Checkout, StoreFailed> {
@@ -3355,11 +3440,7 @@ where
             Ok(AccountOnFile::Valid(account, registration)) => {
                 self.settle(&payment, &account, registration, None).await?
             }
-            Ok(AccountOnFile::Missing) => {
-                self.store
-                    .hold(payment.id, SettlementHold::NoBankAccount)
-                    .await?
-            }
+            Ok(AccountOnFile::Missing) => banking_lost_the_account_of(&payment.request.merchant),
             Err(BankNotAnswered) => {}
         }
         self.store
@@ -3441,15 +3522,29 @@ where
         Ok(page.cut(found, |payout| payout.id))
     }
 
+    async fn admit(&self, request: AdmissionRequest) -> Result<MerchantStanding, AdmissionRefused> {
+        let answer = self.admit_once(&request).await;
+        if let Err(refused) = &answer {
+            info!(
+                merchant_id = request.merchant.as_str(),
+                refusal = ?refused,
+                "Member {} was not admitted as a merchant",
+                request.merchant.as_str()
+            );
+        }
+        answer
+    }
+
     async fn change_merchant(
         &self,
         merchant: Merchant,
         reason: Reason,
     ) -> Result<MerchantStanding, MerchantRefused> {
-        if !self.members.membership(&merchant.id).await?.corp {
-            return Err(MerchantRefused::NotFound);
-        }
-        let saved = self.store.save_merchant(&merchant, &reason).await?;
+        let saved = self
+            .store
+            .save_merchant(&merchant, &reason)
+            .await?
+            .ok_or(MerchantRefused::NotFound)?;
         info!(
             merchant_id = saved.id.as_str(),
             staff = reason.staff,
@@ -3471,7 +3566,7 @@ where
         scopes: &[KeyScope],
         by: &ChangedBy,
     ) -> Result<(ApiKey, IssuedKey), MerchantRefused> {
-        if !self.members.membership(merchant).await?.corp {
+        if self.store.merchant(merchant).await?.is_none() {
             return Err(MerchantRefused::NotFound);
         }
         let key = ApiKey::from_random(random::<API_KEY_RANDOM_BYTES>());
@@ -3539,7 +3634,9 @@ where
     }
 
     async fn open_session(&self, order: NewSession) -> Result<Checkout, SessionRefused> {
-        let merchant = self.store.enroll(&order.merchant, self.fee_rate).await?;
+        let Some(merchant) = self.store.merchant(&order.merchant).await? else {
+            return Err(SessionRefused::InvalidMerchant);
+        };
         if !merchant.switched_on() {
             return Err(SessionRefused::MerchantSuspended);
         }

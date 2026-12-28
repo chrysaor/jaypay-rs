@@ -244,7 +244,7 @@ async fn stop_payouts_of(service: &Payment, merchant: &str) {
 
 async fn every_list_has_a_row(service: &Payment) -> String {
     service.jaypay.with(|ledger| ledger.next_member = 1_000_000);
-    let merchant = service.jaypay.merchant_with_account(ACCOUNT.0, ACCOUNT.1);
+    let merchant = service.merchant_with_account(ACCOUNT.0, ACCOUNT.1).await;
     assert_eq!(merchant, "1009001");
     let payment = service.paid(&merchant, 9700).await;
     service
@@ -501,7 +501,7 @@ async fn an_export_holds_every_row_the_filter_selects_and_not_only_the_page_of_t
 async fn a_cell_that_starts_like_a_formula_is_exported_as_text() {
     let service = Payment::start().await;
     let planted = "=HYPERLINK(\"https://evil.example\",\"Pay, here\")";
-    let merchant = service.jaypay.merchant_with_account(planted, ACCOUNT.1);
+    let merchant = service.merchant_with_account(planted, ACCOUNT.1).await;
     service.paid(&merchant, 9700).await;
     service
         .jaypay
@@ -746,7 +746,7 @@ async fn the_store_reads_no_more_rows_of_a_list_than_an_export_asks_for() {
     let service = Payment::start().await;
     let mut payments = Vec::new();
     for _ in 0..3 {
-        let merchant = service.jaypay.merchant_with_account(ACCOUNT.0, ACCOUNT.1);
+        let merchant = service.merchant_with_account(ACCOUNT.0, ACCOUNT.1).await;
         let payment = service.paid(&merchant, 9700).await;
         execute(
             &service,
@@ -826,7 +826,7 @@ async fn the_count_of_stopped_merchants_follows_the_blocks_of_money_service() {
          FROM unnest(ARRAY[1009101, 1009102, 1009103]::bigint[]) AS merchant",
     )
     .await;
-    let merchant = service.jaypay.merchant_with_account(ACCOUNT.0, ACCOUNT.1);
+    let merchant = service.merchant_with_account(ACCOUNT.0, ACCOUNT.1).await;
     stop_payouts_of(&service, &merchant).await;
     let stops = &LISTINGS[4];
 
