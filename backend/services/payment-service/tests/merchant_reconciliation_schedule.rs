@@ -268,7 +268,7 @@ async fn a_reconciliation_that_could_not_read_the_ledger_stays_due() {
 #[tokio::test]
 async fn an_operator_reconciles_again_while_the_schedule_is_not_due() {
     let service = Payment::start().await;
-    let merchant = service.jaypay.merchant_with_account("jaybank", "100-1");
+    let merchant = service.merchant_with_account("jaybank", "100-1").await;
     service.paid(&merchant, 9700).await;
     let (status, body) = change(&service, Some(STAFF), every(json!(86400))).await;
     assert_eq!(status, StatusCode::OK, "{body}");

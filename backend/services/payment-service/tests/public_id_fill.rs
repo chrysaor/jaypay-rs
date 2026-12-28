@@ -88,7 +88,7 @@ async fn read(service: &Payment, path: &str) -> Value {
 async fn rows_without_a_public_id_get_one_and_the_answers_carry_it() {
     let service = Payment::start().await;
     let payer = service.jaypay.member_with_balance(10_000);
-    let merchant = service.jaypay.merchant_with_account("jaybank", "100-1");
+    let merchant = service.merchant_with_account("jaybank", "100-1").await;
     rows_of_the_release_before(&service, &payer, &merchant, 2).await;
     let mut fill = fill(&service, &Metrics::default(), 100);
 
@@ -124,7 +124,7 @@ async fn rows_without_a_public_id_get_one_and_the_answers_carry_it() {
 async fn a_row_with_a_public_id_keeps_it_however_often_the_fill_runs() {
     let service = Payment::start().await;
     let payer = service.jaypay.member_with_balance(10_000);
-    let merchant = service.jaypay.merchant_with_account("jaybank", "100-1");
+    let merchant = service.merchant_with_account("jaybank", "100-1").await;
     rows_of_the_release_before(&service, &payer, &merchant, 3).await;
     let mut fill = fill(&service, &Metrics::default(), 100);
     fill.step().await.unwrap();
@@ -152,7 +152,7 @@ async fn a_row_with_a_public_id_keeps_it_however_often_the_fill_runs() {
 async fn more_rows_than_a_batch_are_filled_over_several_runs_and_counted_once_the_pass_ends() {
     let service = Payment::start().await;
     let payer = service.jaypay.member_with_balance(10_000);
-    let merchant = service.jaypay.merchant_with_account("jaybank", "100-1");
+    let merchant = service.merchant_with_account("jaybank", "100-1").await;
     rows_of_the_release_before(&service, &payer, &merchant, 7).await;
     let metrics = Metrics::default();
     let mut fill = fill(&service, &metrics, 3);
@@ -184,7 +184,7 @@ async fn more_rows_than_a_batch_are_filled_over_several_runs_and_counted_once_th
 async fn rows_the_release_before_writes_after_a_pass_are_counted_and_filled_by_the_next() {
     let service = Payment::start().await;
     let payer = service.jaypay.member_with_balance(10_000);
-    let merchant = service.jaypay.merchant_with_account("jaybank", "100-1");
+    let merchant = service.merchant_with_account("jaybank", "100-1").await;
     let metrics = Metrics::default();
     let mut fill = fill(&service, &metrics, 100);
     fill.step().await.unwrap();
@@ -208,7 +208,7 @@ async fn rows_the_release_before_writes_after_a_pass_are_counted_and_filled_by_t
 async fn two_instances_at_once_write_each_public_id_once() {
     let service = Payment::start().await;
     let payer = service.jaypay.member_with_balance(10_000);
-    let merchant = service.jaypay.merchant_with_account("jaybank", "100-1");
+    let merchant = service.merchant_with_account("jaybank", "100-1").await;
     rows_of_the_release_before(&service, &payer, &merchant, 200).await;
     let instances: Vec<_> = (0..2)
         .map(|_| {
@@ -244,7 +244,7 @@ async fn a_row_skipped_while_another_transaction_holds_it_is_filled_by_the_next_
  {
     let service = Payment::start().await;
     let payer = service.jaypay.member_with_balance(10_000);
-    let merchant = service.jaypay.merchant_with_account("jaybank", "100-1");
+    let merchant = service.merchant_with_account("jaybank", "100-1").await;
     payments_of_the_release_before(&service, &payer, &merchant, 4).await;
     let first: i64 = sqlx::query_scalar("SELECT min(payment_id) FROM payment")
         .fetch_one(service.database.pool())
@@ -280,7 +280,7 @@ async fn a_row_skipped_while_another_transaction_holds_it_is_filled_by_the_next_
 async fn a_table_the_fill_cannot_read_leaves_the_other_tables_filled() {
     let service = Payment::start().await;
     let payer = service.jaypay.member_with_balance(10_000);
-    let merchant = service.jaypay.merchant_with_account("jaybank", "100-1");
+    let merchant = service.merchant_with_account("jaybank", "100-1").await;
     rows_of_the_release_before(&service, &payer, &merchant, 2).await;
     sqlx::query("ALTER TABLE payment RENAME TO payment_away")
         .execute(service.database.pool())

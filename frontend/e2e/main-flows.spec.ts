@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
-import { emailOf, fillPassword, password, run, signInAsStaff, signInAtKeycloak, signUpAndLinkBankAccount, web } from './support'
+import { applyAsMerchant, emailOf, fillPassword, password, run, signInAsStaff, signInAtKeycloak, signUpAndLinkBankAccount, web } from './support'
 
 const partner = process.env.E2E_PARTNER_URL ?? 'http://localhost:8094'
 const members = { merchant: '', payer: '' }
@@ -11,7 +11,7 @@ function claimRow(page: Page, claim: string) {
 
 test.describe.configure({ mode: 'serial' })
 
-test('a merchant signs up and links a bank account, and an operator makes it a corporate account in the admin console', async ({ page }) => {
+test('a merchant signs up and links a bank account, an operator makes it a corporate account in the admin console, and it applies as a merchant', async ({ page }) => {
   const username = process.env.E2E_OPERATOR_USERNAME
   const operatorPassword = process.env.E2E_OPERATOR_PASSWORD
   if (!username || !operatorPassword) {
@@ -33,6 +33,8 @@ test('a merchant signs up and links a bank account, and an operator makes it a c
 
   await page.getByRole('button', { name: 'Sign out' }).click()
   await expect(page.getByText('You signed out.')).toBeVisible()
+
+  await applyAsMerchant(page, 'E2E Merchant', members.merchant)
 })
 
 test('a member signs up, links a bank account, adds money and pays the merchant', async ({ page }) => {

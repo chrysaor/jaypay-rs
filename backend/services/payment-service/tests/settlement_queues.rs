@@ -23,7 +23,7 @@ fn ids(rows: &Value) -> Vec<i64> {
 async fn three_paid_payments(service: &Payment) -> Vec<i64> {
     let mut paid = Vec::new();
     for _ in 0..3 {
-        let merchant = service.jaypay.merchant_with_account(ACCOUNT.0, ACCOUNT.1);
+        let merchant = service.merchant_with_account(ACCOUNT.0, ACCOUNT.1).await;
         paid.push(service.paid(&merchant, 9700).await);
     }
     paid
@@ -83,7 +83,7 @@ async fn the_unpaid_payments_page_oldest_first_after_a_mark_with_their_total_als
 async fn the_unpaid_payments_of_one_reason_page_apart_and_every_page_counts_the_payments_of_each_reason()
  {
     let service = Payment::start().await;
-    let switched_off = service.jaypay.merchant_with_account(ACCOUNT.0, ACCOUNT.1);
+    let switched_off = service.merchant_with_account(ACCOUNT.0, ACCOUNT.1).await;
     let behind_the_switch = service.paid(&switched_off, 9700).await;
     let paid = three_paid_payments(&service).await;
     let (answered, body) = service
@@ -136,7 +136,7 @@ async fn the_unpaid_payments_of_one_reason_page_apart_and_every_page_counts_the_
 #[tokio::test]
 async fn a_request_without_a_page_gets_the_oldest_fifty_payments_and_the_mark_of_the_next_page() {
     let service = Payment::start().await;
-    let merchant = service.jaypay.merchant_with_account(ACCOUNT.0, ACCOUNT.1);
+    let merchant = service.merchant_with_account(ACCOUNT.0, ACCOUNT.1).await;
     let paid: Vec<i64> = sqlx::query_scalar(
         "INSERT INTO payment (request_id, request_membership_id, franchise_id, request_price, \
          fee_rate_basis_points, fee, payout, payment_status, requested_at, approved_at) \

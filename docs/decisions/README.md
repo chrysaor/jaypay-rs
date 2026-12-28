@@ -9,6 +9,8 @@ Unreleased decisions stay here until their release ships. The release column nam
 | # | Decision | Release | Status | Evidence |
 | --- | --- | --- | --- | --- |
 | [0284](0284-the-ledger-closes-a-reservation-on-a-proven-refusal-and-records-how-it-closed.md) | The ledger closes a reservation on a proven refusal and records how it closed | 0.23.0 (unreleased) | accepted | [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073) |
+| [0283](0283-only-a-merchant-that-was-admitted-and-is-switched-on-is-paid-out.md) | Only a merchant that was admitted and is switched on is paid out | 0.23.0 (unreleased) | accepted | [#1093](https://github.com/chrysaor/jaypay-rs/issues/1093) |
+| [0282](0282-a-merchant-is-a-member-that-was-admitted-with-a-checked-account.md) | A merchant is a member that was admitted with a checked account | 0.23.0 (unreleased) | accepted | [#1093](https://github.com/chrysaor/jaypay-rs/issues/1093) |
 | [0281](0281-a-sign-up-stores-a-member-that-is-not-valid-until-it-registers-a-bank-account.md) | A sign-up stores a member that is not valid until it registers a bank account | 0.23.0 (unreleased) | accepted | [#1095](https://github.com/chrysaor/jaypay-rs/issues/1095) |
 | [0280](0280-a-registration-tells-membership-service-and-a-job-tells-again-for-a-day.md) | A registration tells membership-service, and a job tells again for a day | 0.23.0 (unreleased) | accepted | [#1095](https://github.com/chrysaor/jaypay-rs/issues/1095) |
 | [0279](0279-a-member-becomes-valid-by-a-notice-of-a-confirmed-bank-account-and-by-no-edit.md) | A member becomes valid by a notice of a confirmed bank account and by no edit | 0.23.0 (unreleased) | accepted | [#1095](https://github.com/chrysaor/jaypay-rs/issues/1095) |

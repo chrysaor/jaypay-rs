@@ -35,8 +35,8 @@ const ACCOUNT: (&str, &str) = ("jaybank", "100-1");
 const ADMIN: &str = "admin-kim";
 const MANAGER: &str = "manager-kim";
 
-fn merchant(service: &Payment) -> String {
-    service.jaypay.merchant_with_account(ACCOUNT.0, ACCOUNT.1)
+async fn merchant(service: &Payment) -> String {
+    service.merchant_with_account(ACCOUNT.0, ACCOUNT.1).await
 }
 
 fn reasoned(mut body: Value) -> Value {
@@ -148,7 +148,7 @@ impl Suspended {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_send_that_was_permitted_is_an_open_permit_until_it_returned() {
     let service = Arc::new(Payment::start().await);
-    let one = service.paid(&merchant(&service), 9700).await;
+    let one = service.paid(&merchant(&service).await, 9700).await;
     let suspended = Suspended::at(&service, SETTLEMENT_BEFORE_TRANSFER).await;
 
     let during = authority(&service).await;
@@ -171,7 +171,7 @@ async fn a_send_that_was_permitted_is_an_open_permit_until_it_returned() {
 async fn a_worker_that_wakes_once_the_authority_is_not_with_money_gets_no_permit_and_sends_nothing_to_the_bank()
  {
     let service = Arc::new(Payment::start().await);
-    let one = service.paid(&merchant(&service), 9700).await;
+    let one = service.paid(&merchant(&service).await, 9700).await;
     let suspended = Suspended::at(&service, SETTLEMENT_BEFORE_PERMIT_TO_SEND).await;
 
     in_payment(&service, PAUSED_BY_THE_RELEASE_BEFORE).await;
@@ -191,7 +191,7 @@ async fn a_worker_that_wakes_once_the_authority_is_not_with_money_gets_no_permit
 async fn a_worker_that_wakes_once_the_authority_is_not_with_money_gets_no_permit_and_records_nothing_in_the_ledger()
  {
     let service = Arc::new(Payment::start().await);
-    let one = service.paid(&merchant(&service), 9700).await;
+    let one = service.paid(&merchant(&service).await, 9700).await;
     let suspended = Suspended::at(&service, SETTLEMENT_BEFORE_PERMIT_TO_RECORD).await;
 
     in_payment(&service, PAUSED_BY_THE_RELEASE_BEFORE).await;
@@ -212,7 +212,7 @@ async fn a_worker_that_wakes_once_the_authority_is_not_with_money_gets_no_permit
 async fn a_run_without_the_authority_with_money_starts_nothing_and_still_asks_the_bank_and_confirms_what_it_paid()
  {
     let service = Payment::start().await;
-    let merchant = merchant(&service);
+    let merchant = merchant(&service).await;
     let sent = service.paid(&merchant, 9700).await;
     service
         .jaypay
@@ -237,7 +237,7 @@ async fn a_run_without_the_authority_with_money_starts_nothing_and_still_asks_th
 #[tokio::test]
 async fn a_new_attempt_by_hand_without_the_authority_with_money_is_refused_and_sends_nothing() {
     let service = Payment::start().await;
-    let one = service.paid(&merchant(&service), 9700).await;
+    let one = service.paid(&merchant(&service).await, 9700).await;
     service.jaypay.with(|ledger| {
         ledger.refused_accounts.insert(ACCOUNT.1.to_owned());
         ledger
@@ -328,7 +328,7 @@ async fn permits(service: &Payment, closed_as: Option<&str>) -> Vec<(String, Str
 async fn a_permit_stays_open_while_its_receiver_has_not_answered_and_a_later_answer_under_the_same_id_closes_it()
  {
     let service = Payment::start().await;
-    let one = service.paid(&merchant(&service), 9700).await;
+    let one = service.paid(&merchant(&service).await, 9700).await;
     let (entry, send) = (format!("payout-{one}"), format!("settlement-{one}"));
     service.jaypay.with(|ledger| ledger.records_lost = 1);
 
@@ -532,7 +532,7 @@ async fn a_database_that_the_release_before_handed_over_pays_by_money_and_its_ow
         ]
     );
 
-    let paid = service.paid(&merchant(&service), 9700).await;
+    let paid = service.paid(&merchant(&service).await, 9700).await;
     service.settle().await;
 
     assert_eq!(service.status_of(paid).await, "SETTLED");

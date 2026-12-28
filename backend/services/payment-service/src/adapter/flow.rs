@@ -121,17 +121,6 @@ impl FlowSteps for Flow {
         }
     }
 
-    fn waiting_for_account(&self, payment: &Payment) {
-        self.settlement(
-            payment,
-            "SETTLEMENT_STARTED",
-            FlowOutcome::InProgress,
-            Some(
-                "The merchant has no registered bank account, so the payment waits for a later run",
-            ),
-        );
-    }
-
     fn settlement_started(&self, payment: &Payment) {
         self.settlement(payment, "SETTLEMENT_STARTED", FlowOutcome::Succeeded, None);
     }

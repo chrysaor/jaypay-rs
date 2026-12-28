@@ -12,7 +12,7 @@ const ANSWERS_WITHIN: Duration = Duration::from_secs(5);
 async fn a_payment_that_waits_too_long_for_a_lock_is_told_to_try_again() {
     let service = Payment::start().await;
     let payer = service.jaypay.member_with_balance(20_000);
-    let merchant = service.jaypay.merchant();
+    let merchant = service.merchant().await;
     let body = payment(&request_id(), &payer, &merchant, "1000");
     let mut held = service.database.begin().await.unwrap();
     sqlx::query("LOCK TABLE payment IN SHARE MODE")
