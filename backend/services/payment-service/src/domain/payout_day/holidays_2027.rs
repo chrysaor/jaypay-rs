@@ -1,0 +1,28 @@
+use time::Month::{self, *};
+
+pub const DAYS: &[(Month, u8)] = &[
+    (January, 1),
+    (February, 6),
+    (February, 7),
+    (February, 8),
+    (February, 9),
+    (March, 1),
+    (May, 1),
+    (May, 3),
+    (May, 5),
+    (May, 13),
+    (June, 6),
+    (July, 17),
+    (July, 19),
+    (August, 15),
+    (August, 16),
+    (September, 14),
+    (September, 15),
+    (September, 16),
+    (October, 3),
+    (October, 4),
+    (October, 9),
+    (October, 11),
+    (December, 25),
+    (December, 27),
+];

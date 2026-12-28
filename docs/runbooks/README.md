@@ -26,6 +26,7 @@ Start with the [alert catalog](../alerts.md) for severity and routing. Search th
 
 - [Stop or resume payouts](payout-stop.md) · [Investigate unfinished settlement](settlement.md) · [Check approval thresholds](approval-by-amount.md)
 - [Check authority after a restore](payout-control-incarnation.md) · `PayoutAuthorityWithoutEnforcement`
+- [List the holidays of the banks](bank-holidays.md) once a year, before October
 - Rehearse [sender cutover and rollback](payout-sender-cutover.md) or [global and merchant limits](payout-budget-limits.md).
 
 ## Release, upgrade or restore
