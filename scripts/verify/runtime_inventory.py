@@ -105,23 +105,37 @@ def containers(data):
                 yield declared.get(name, {}), status
 
 
+def scan_findings(record, target):
+    require(set(record) == {"name", "digest", "platform", "blocked", "error"})
+    require(type(record["error"]) is bool and isinstance(record["blocked"], list))
+    findings = set()
+    for item in record["blocked"]:
+        require(set(item) == {"id", "package"})
+        for value in item.values():
+            require(isinstance(value, str) and value and value == value.strip())
+        findings.add((target, item["id"], item["package"]))
+    return findings
+
+
 def scan_evidence(records, allowed):
-    require(isinstance(records, list))
+    if not isinstance(records, list):
+        return set(), set(), 1, False
     seen, failures, blocked = {}, set(), set()
     consistent = True
-    for record in records:
-        require(set(record) == {"name", "digest", "platform", "blocked", "error"})
-        target = record["name"], record["digest"], record["platform"]
-        if target not in allowed:
-            consistent = False
+    for index, record in enumerate(records):
+        try:
+            target = record["name"], record["digest"], record["platform"]
+            if target not in allowed:
+                consistent = False
+                continue
+        except INVALID:
+            failures.add(index)
             continue
-        require(type(record["error"]) is bool and isinstance(record["blocked"], list))
-        findings = set()
-        for item in record["blocked"]:
-            require(set(item) == {"id", "package"})
-            for value in item.values():
-                require(isinstance(value, str) and value and value == value.strip())
-            findings.add((target, item["id"], item["package"]))
+        try:
+            findings = scan_findings(record, target)
+        except INVALID:
+            failures.add(target)
+            continue
         if record["error"]:
             failures.add(target)
         blocked.update(findings)
@@ -132,8 +146,8 @@ def scan_evidence(records, allowed):
 
 
 def compare_notices(data, targets, listed):
-    _, daily, daily_errors, daily_ok = scan_evidence(data["daily"], listed)
-    covered, runtime, runtime_errors, runtime_ok = scan_evidence(data["runtime"], targets)
+    _, daily, daily_errors, daily_ok = scan_evidence(data.get("daily"), listed)
+    covered, runtime, runtime_errors, runtime_ok = scan_evidence(data.get("runtime"), targets)
     errors = daily_errors + runtime_errors
     return dict(blocked=len(daily | runtime), shared=len(daily & runtime), runtime_only=len(runtime - daily),
                 scan_errors=errors, complete=daily_ok and runtime_ok and covered == targets and not errors)
