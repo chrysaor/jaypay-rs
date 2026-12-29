@@ -1,0 +1,45 @@
+{
+  "targetNamespaces": "dev",
+  "rbac": {"create": false},
+  "serviceAccount": {"create": false, "name": "trivy-operator-rehearsal"},
+  "automountServiceAccountToken": false,
+  "image": {
+    "registry": "docker.io",
+    "repository": "aquasec/trivy-operator",
+    "tag": "0.37.0@sha256:4dfe61ed257069e865b695f4bf9b7a03c858507aa14a281358902c7716048a46"
+  },
+  "operator": {
+    "replicas": 0,
+    "scanJobsConcurrentLimit": 1,
+    "accessGlobalSecretsAndServiceAccount": false,
+    "vulnerabilityScannerEnabled": true,
+    "sbomGenerationEnabled": false,
+    "configAuditScannerEnabled": false,
+    "rbacAssessmentScannerEnabled": false,
+    "infraAssessmentScannerEnabled": false,
+    "clusterComplianceEnabled": false,
+    "exposedSecretScannerEnabled": false
+  },
+  "resources": {
+    "requests": {"cpu": "50m", "memory": "128Mi"},
+    "limits": {"cpu": "250m", "memory": "256Mi"}
+  },
+  "compliance": {"specs": []},
+  "policiesBundle": {"existingSecret": true},
+  "trivyOperator": {
+    "useGCRServiceAccount": false,
+    "scanJobAutomountServiceAccountToken": "false"
+  },
+  "trivy": {
+    "existingSecret": true,
+    "image": {
+      "registry": "docker.io",
+      "repository": "aquasec/trivy",
+      "tag": "0.76.2@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb"
+    },
+    "resources": {
+      "requests": {"cpu": "100m", "memory": "256Mi"},
+      "limits": {"cpu": "500m", "memory": "512Mi"}
+    }
+  }
+}
