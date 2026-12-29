@@ -38,7 +38,7 @@ After it turned a member off, the request asks banking-service about that member
 
 The job tells of a registration of the last 24 hours without asking the bank again, because banking-service of 0.23.0 stores only what the bank confirmed. A registration that 0.22.0 stored less than 24 hours before has no such proof, and the job would turn its member on again after the check turned it off. So the check runs only when the last banking-service of 0.22.0 stopped more than 24 hours ago, which the runbook asks for. Asking the bank in the job as well would ask about every new account 144 times, and a mark on the rows of 0.22.0 would be one more thing to delete.
 
-Nothing starts the check but a request of staff. No worker, no timer and no migration runs it, it keeps no table and no mark of where it got to, and the gateway has no route to it until the owner approves one. A run that stops in the middle is asked again from the start or from the last `nextAfter`: the members it turned off are no longer in the list.
+Nothing starts the check but a request of staff. No worker, no timer and no migration runs it, it keeps no table and no mark of where it got to, and the gateway routes the two requests for an admin only, which the owner approved on 2026-12-29. A run in an environment needs an approval of its own. A run that stops in the middle is asked again from the start or from the last `nextAfter`: the members it turned off are no longer in the list.
 
 membership-service calls banking-service for this alone. `SERVICE_BANKING_URL`, the two entries of `callers.json` and the NetworkPolicy allow it.
 
@@ -48,7 +48,7 @@ The ledger keeps the balance of a member that is turned off, and takes the money
 
 - `backend/services/membership-service/src/application/members_of_before.rs`, `src/adapter/members_of_before.rs`, `src/adapter/banking.rs`, `tests/members_of_before.rs`, their lines in `src/lib.rs`, `src/application.rs`, `src/adapter/mod.rs` and `tests/architecture.rs`, and `pub(super)` of `record` and `failed` in `src/adapter/persistence.rs`.
 - `SERVICE_BANKING_URL` of membership-service in `infra/docker/compose.yaml` and `deploy/envs/*/service/membership-service.yaml`, `membership-service` in the two routes of banking-service in `backend/libs/common/callers.json`, and the lines `make network-policy` then removes from `deploy/envs/*/network-policy/calls.yaml`.
-- The route of the gateway, when one was added.
+- The two routes of the gateway in `deploy/charts/gateway/values.yaml`, their lines in `frontend/apps/admin/src/api/gateway-routes.test.ts`, and what `make gateway-config` then removes.
 - The line of `CALL_PURPOSES` in `scripts/verify/check-docs.py`, and `docs/diagrams/service-calls.svg` and the count of callers in `docs/system-reference.md` that `make diagrams` and the check then ask for.
 - The two sections of `docs/api-contract.md`, the runbook and its line in the index, and the lines about the check in `docs/flow-states.md`, `docs/limitations.md`, `docs/services.md` and `docs/testing.md`.
 
