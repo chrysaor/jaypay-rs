@@ -251,6 +251,9 @@ spec:
       name: admin-admin-banking
     - group: gateway.networking.k8s.io
       kind: HTTPRoute
+      name: admin-admin-membership
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
       name: admin-admin-money
     - group: gateway.networking.k8s.io
       kind: HTTPRoute
@@ -829,6 +832,40 @@ spec:
         - group: gateway.envoyproxy.io
           kind: Backend
           name: banking-service
+
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: admin-admin-membership
+  labels:
+    app.kubernetes.io/name: gateway
+    app.kubernetes.io/part-of: jaypay
+spec:
+  parentRefs:
+    -
+      name: gateway
+      sectionName: admin
+  rules:
+    - matches:
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/membership/memberships/members-of-before/bank-account-checks
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/membership/memberships/members-of-before/bank-account-checks
+      filters:
+        - type: ExtensionRef
+          extensionRef:
+            group: gateway.envoyproxy.io
+            kind: HTTPRouteFilter
+            name: admin-api-membership
+      backendRefs:
+        - group: gateway.envoyproxy.io
+          kind: Backend
+          name: membership-service
 
 ---
 apiVersion: gateway.networking.k8s.io/v1
@@ -3828,6 +3865,9 @@ spec:
     - group: gateway.networking.k8s.io
       kind: HTTPRoute
       name: admin-admin-banking
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: admin-admin-membership
     - group: gateway.networking.k8s.io
       kind: HTTPRoute
       name: admin-admin-money
