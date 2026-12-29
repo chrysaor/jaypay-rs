@@ -658,7 +658,7 @@ Response body: `object`
 
 After the account is stored, banking-service tells membership-service with [`PUT /memberships/{membershipId}/confirmed-bank-account`](#put-membershipsmembershipidconfirmed-bank-account) and reads the member again. It answers 200 with the account when the member is valid then, whatever the notice was answered, and 503 `MEMBER_NOT_VALID_YET` otherwise: the account is stored, the job [`tell-of-confirmed-bank-accounts`](#get-bankingjobs) tells membership-service again within about 10 minutes, and the same request sent again answers 200 once the member is valid. A request that names the [current account](#get-bankingaccountmembershipid) of the member stores nothing more and answers that account, so a repeat after a 503 or a lost answer adds no row. The same account after another one is a new registration. Decision [0280](decisions/0280-a-registration-tells-membership-service-and-a-job-tells-again-for-a-day.md).
 
-The bank and not the request says whether the account is valid. Only an account the bank confirmed is stored, so `linkedStatusIsValid` of a registration is `true`. A field `valid` in the request, which the customer site of 0.22.0 sends, is not read.
+The bank and not the request says whether the account is valid. Only an account the bank confirmed is stored, so `linkedStatusIsValid` of a registration is `true`. `currentSince` is when the account became the current one, as [`GET /banking/account/{membershipId}`](#get-bankingaccountmembershipid) answers it: the time of this request for a new account, and the earlier time when the same account is registered again, which changes nothing. A field `valid` in the request, which the customer site of 0.22.0 sends, is not read.
 
 Every registration writes a row to `bank_account_change` in its transaction, with the member, the id of the account it replaces, which is the `account_after` of the last change of the member, if any, and the id of the new one, so no account number is copied, and a trigger refuses every update and delete of the rows. The row names `MEMBER` for a request of the customer site, `STAFF` with the staff member of `X-JayPay-Staff`, a reason code and a reason, which a request of the admin console must send, or `SYSTEM` with `INSIDE_THE_NETWORK` and the calling service of `X-JayPay-Service` with `service_proof` `PROVEN` or `DECLARED` for a request from inside the network that names no person, which is refused with 403 `SERVICE_NOT_NAMED` when it names no service either. Decision [0069](decisions/archive/0.14.0/0069-who-changed-a-member-an-api-key-or-a-bank-account-is-recorded.md).
 
@@ -680,6 +680,7 @@ Response body: `object`
 | `aggregateIdentifier` | `string` |
 | `bankAccountNumber` | `string` |
 | `bankName` | `string` |
+| `currentSince` | `instant` |
 | `linkedStatusIsValid` | `boolean` |
 | `membershipId` | `string` |
 | `registeredBankAccountId` | `string` |
