@@ -623,6 +623,115 @@ async fn a_batch_that_moved_counts_as_a_payout_before_its_payments_are_confirmed
     }
 }
 
+const BATCH: &str = "0198a000-0000-7000-8000-000000000001";
+
+impl Books {
+    async fn batch_of_a_payout(&self, moved_at: &str) {
+        self.booked_into_the_bank("top-up-1", "2026-01-09T10:00:00Z", 1000)
+            .await;
+        self.entry(
+            "payout:55",
+            "2026-01-10T09:00:00Z",
+            &[
+                ("MERCHANT_PAYABLES", "9", 300),
+                ("BANK_TRANSFER_CLEARING", "payout:55", -300),
+            ],
+        )
+        .await;
+        self.sql(&format!(
+            "INSERT INTO payout_obligation (payment_id, debit_request_id, entry_key, merchant_id, owed, \
+               offset_kept, sent, provenance, control_incarnation, control_revision, for_batch) \
+               SELECT 55, 'payment-55-decrease', 'payout:55', 9, 300, 0, 300, 'LIVE', incarnation, revision, true \
+               FROM payout_control; \
+             INSERT INTO payout_batch (batch_id, merchant_id, currency, payout_day, amount, payments) \
+               VALUES ('{BATCH}', 9, 'KRW', '2026-01-10', 300, 1); \
+             INSERT INTO payout_batch_item (batch_id, payment_id, sent) VALUES ('{BATCH}', 55, 300)"
+        ))
+        .await;
+        let clearing = format!("payout-batch:{BATCH}");
+        self.entry(
+            &format!("confirmed:payout-batch:{BATCH}"),
+            moved_at,
+            &[
+                ("BANK_TRANSFER_CLEARING", &clearing, 300),
+                ("BANK", "", -300),
+            ],
+        )
+        .await;
+    }
+
+    async fn the_batch_came_back(&self, at: &str) {
+        let clearing = format!("payout-batch:{BATCH}");
+        self.entry(
+            &format!("returned:payout-batch:{BATCH}"),
+            at,
+            &[
+                ("BANK", "", 300),
+                ("BANK_TRANSFER_CLEARING", &clearing, -300),
+            ],
+        )
+        .await;
+    }
+
+    async fn first_comparison(&self, bank: Value) -> [Value; 3] {
+        self.banking.answer("", bank);
+        self.compare().await;
+        let compared = &self.comparisons().await[0];
+        ["outcome", "payoutsInFlight", "unexplained"].map(|named| compared[named].clone())
+    }
+}
+
+#[tokio::test]
+async fn a_payout_that_left_with_its_batch_hides_no_other_money_that_is_missing() {
+    let books = Books::start().await;
+    books.batch_of_a_payout("2026-01-10T10:00:00Z").await;
+
+    let compared = books
+        .first_comparison(reconciled("2026-01-10", 500, [0, -500, 1000], [0, 0]))
+        .await;
+
+    assert_eq!(compared, [json!("DIFFERENCE_FOUND"), json!(0), json!(200)]);
+}
+
+#[tokio::test]
+async fn a_payout_whose_batch_moved_after_the_cut_off_was_in_flight_at_the_cut_off() {
+    let books = Books::start().await;
+    books.batch_of_a_payout("2026-01-10T15:00:00Z").await;
+    books
+        .entry(
+            "confirmed:payout:55",
+            "2026-01-10T15:01:00Z",
+            &[
+                ("BANK_TRANSFER_CLEARING", "payout:55", 300),
+                (
+                    "BANK_TRANSFER_CLEARING",
+                    &format!("payout-batch:{BATCH}"),
+                    -300,
+                ),
+            ],
+        )
+        .await;
+
+    let compared = books
+        .first_comparison(reconciled("2026-01-10", 700, [0, -300, 1000], [0, 0]))
+        .await;
+
+    assert_eq!(compared, [json!("EXPLAINED"), json!(300), json!(0)]);
+}
+
+#[tokio::test]
+async fn a_batch_that_came_back_is_no_payout_and_nothing_else_in_the_sums() {
+    let books = Books::start().await;
+    books.batch_of_a_payout("2026-01-10T10:00:00Z").await;
+    books.the_batch_came_back("2026-01-10T11:00:00Z").await;
+
+    let compared = books
+        .first_comparison(reconciled("2026-01-10", 1000, [0, 0, 1000], [0, 0]))
+        .await;
+
+    assert_eq!(compared, [json!("AGREES"), json!(0), json!(0)]);
+}
+
 #[tokio::test]
 async fn an_unexplained_difference_stays_open_until_a_person_resolves_it_with_evidence() {
     let books = Books::start().await;
@@ -2183,7 +2292,7 @@ async fn a_mismatch_found_while_a_day_is_compared_is_written_after_that_day_and_
 const BANK: &str = "BANK";
 const FIRST_HOUR: u32 = 3 * 24;
 const LAST_HOUR: u32 = 14 * 24;
-const KINDS: u8 = 12;
+const KINDS: u8 = 14;
 const CASES: u32 = 24;
 
 #[derive(Clone, Debug)]
@@ -2270,6 +2379,20 @@ impl Drawn {
                 ],
             ),
             10 => (
+                format!("returned:payout-batch:{number}"),
+                vec![
+                    (BANK, nobody(), amount),
+                    ("BANK_TRANSFER_CLEARING", nobody(), -amount),
+                ],
+            ),
+            11 => (
+                format!("returned:payout:{number}"),
+                vec![
+                    (BANK, nobody(), amount),
+                    ("BANK_TRANSFER_CLEARING", nobody(), -amount),
+                ],
+            ),
+            12 => (
                 format!("payout:{number}"),
                 vec![
                     ("MERCHANT_PAYABLE", "3".to_owned(), amount),
@@ -2319,7 +2442,11 @@ impl Drawn {
         let held = moves_the_suspense && !of(&["adjustment:"]);
         let opening = of(&["opening:"]);
         let remittance = of(&["remittance-", "confirmed:remittance-"]);
-        let payout = of(&["confirmed:payout:", "confirmed:payout-batch:"]);
+        let payout = of(&[
+            "confirmed:payout:",
+            "confirmed:payout-batch:",
+            "returned:payout-batch:",
+        ]);
         let amount_if = |named: bool| if named { bank } else { 0 };
         [
             amount_if(opening),
@@ -2340,7 +2467,10 @@ impl Books {
         self.banking.forget();
         self.sql(
             "TRUNCATE bank_balance_sum_verification, bank_balance_difference_change, \
-               bank_balance_difference, bank_balance_comparison, ledger_line, ledger_entry CASCADE",
+               bank_balance_difference, bank_balance_comparison, bank_balance_checkpoint, \
+               bank_balance_checkpoint_state, ledger_line, ledger_entry CASCADE; \
+             INSERT INTO bank_balance_checkpoint_state (algorithm_version, eligibility, head_standing, lines_unseen, revision) \
+               VALUES (1, 'UNVERIFIED', 'UNVERIFIED', 0, 0)",
         )
         .await;
     }
@@ -2405,13 +2535,20 @@ impl Books {
                     "after the comparison of day {day}: {run:?}, recorded {last:?}, expected {expected:?}"
                 ));
             }
+            let observed = self.observations().await.pop();
+            if observed
+                .as_ref()
+                .is_none_or(|seen| seen.evidence != "BOTH_MATCH")
+            {
+                return Err(format!("the checkpoint of day {day} has {observed:?}"));
+            }
         }
         Ok(())
     }
 }
 
 #[test]
-fn any_entries_committed_in_any_order_leave_kept_sums_that_the_whole_ledger_summed_again_gives() {
+fn any_entries_committed_in_any_order_give_the_same_kept_sums_recount_and_checkpoint() {
     let mut config = Config {
         failure_persistence: None,
         ..Config::default()

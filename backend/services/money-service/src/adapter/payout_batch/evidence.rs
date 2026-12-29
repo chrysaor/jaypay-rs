@@ -13,6 +13,7 @@ use crate::{
         CURRENCY, Entry,
         payout_batch::{
             BatchEvidence, BatchKnown, BatchOutcome, BatchWork, EvidenceVerdict, HeldBecause,
+            Returned,
         },
     },
 };
@@ -38,6 +39,7 @@ struct Told {
     of_the_account: Option<bool>,
     outcome_number: Option<i64>,
     return_number: Option<i64>,
+    return_request_id: Option<String>,
     held_because: Option<String>,
     of_these_terms: bool,
 }
@@ -51,7 +53,10 @@ impl Told {
                 .as_deref()
                 .and_then(|closed_as| BatchOutcome::read(closed_as, self.of_the_account))
                 .zip(self.outcome_number),
-            return_number: self.return_number,
+            returned: self
+                .return_number
+                .zip(self.return_request_id.clone())
+                .map(|(number, request_id)| Returned { number, request_id }),
             held: self.held_because.as_deref().and_then(HeldBecause::named),
         }
     }
@@ -60,14 +65,14 @@ impl Told {
 pub async fn take_evidence(
     database: &Database,
     terms: &EvidenceTerms,
-    told: BatchEvidence,
+    told: &BatchEvidence,
 ) -> Result<EvidenceAnswer, sqlx::Error> {
     let mut tx = begin(database).await?;
     lock_merchant(&mut tx, terms.merchant_id).await?;
     let Some(batch) = what_was_told(&mut tx, terms).await? else {
         return Ok(EvidenceAnswer::Contradicted);
     };
-    if told != BatchEvidence::Hold && !batch.of_these_terms {
+    if *told != BatchEvidence::Hold && !batch.of_these_terms {
         return Ok(EvidenceAnswer::Contradicted);
     }
     let known = batch.known();
@@ -75,7 +80,7 @@ pub async fn take_evidence(
         EvidenceVerdict::Known => return Ok(EvidenceAnswer::Taken),
         EvidenceVerdict::Refuse => return Ok(EvidenceAnswer::Contradicted),
         EvidenceVerdict::Hold(because) => Some(because),
-        EvidenceVerdict::Take => taken(&mut tx, terms, known, told).await?,
+        EvidenceVerdict::Take => taken(&mut tx, terms, &known, told).await?,
     };
     if let Some(because) = held_because {
         hold(&mut tx, terms.batch_id, because, told.kind(), told.number()).await?;
@@ -97,6 +102,7 @@ async fn what_was_told(
     sqlx::query_as(
         "SELECT b.closed_at IS NOT NULL AS closed, b.closed_as, b.of_the_account, \
            outcome.transaction_number AS outcome_number, back.transaction_number AS return_number, \
+           back.return_request_id, \
            held.held_because, \
            coalesce(b.amount = $3 AND b.currency = $4 AND r.account_id = $5 AND r.incarnation = $6 \
                     AND r.control_revision = $7, false) AS of_these_terms \
@@ -121,8 +127,8 @@ async fn what_was_told(
 async fn taken(
     tx: &mut PgConnection,
     terms: &EvidenceTerms,
-    known: BatchKnown,
-    told: BatchEvidence,
+    known: &BatchKnown,
+    told: &BatchEvidence,
 ) -> Result<Option<HeldBecause>, sqlx::Error> {
     let used: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM payout_batch_evidence WHERE transaction_number = $1)",
@@ -134,11 +140,13 @@ async fn taken(
         return Ok(Some(HeldBecause::NumberOfAnotherEvidence));
     }
     sqlx::query(
-        "INSERT INTO payout_batch_evidence (batch_id, kind, transaction_number) VALUES ($1, $2, $3)",
+        "INSERT INTO payout_batch_evidence (batch_id, kind, transaction_number, return_request_id) \
+         VALUES ($1, $2, $3, $4)",
     )
     .bind(terms.batch_id)
     .bind(told.kind())
     .bind(told.number())
+    .bind(told.return_request_id())
     .execute(&mut *tx)
     .await?;
     if let Some(entry) = moved_at_the_bank(terms, told) {
@@ -163,7 +171,7 @@ async fn taken(
     Ok(None)
 }
 
-fn moved_at_the_bank(terms: &EvidenceTerms, told: BatchEvidence) -> Option<Entry> {
+fn moved_at_the_bank(terms: &EvidenceTerms, told: &BatchEvidence) -> Option<Entry> {
     let batch_id = terms.batch_id.to_string();
     match told {
         BatchEvidence::Outcome {

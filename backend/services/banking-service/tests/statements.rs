@@ -1266,11 +1266,10 @@ async fn confirmed_payout() -> Books {
 }
 
 #[tokio::test]
-async fn a_different_bank_number_an_unconfirmed_movement_or_a_hold_does_not_match_the_payout() {
+async fn a_different_bank_number_or_an_unconfirmed_movement_does_not_match_the_payout() {
     for change in [
         "UPDATE payout_batch_delivery SET transaction_number = transaction_number + 1",
         "UPDATE payout_batch_delivery SET acknowledged_at = NULL",
-        "INSERT INTO payout_batch_delivery (batch_id, kind) SELECT batch_id, 'HOLD' FROM payout_batch_attempt",
     ] {
         let books = confirmed_payout().await;
         books.sql(change).await;
@@ -1290,4 +1289,95 @@ async fn a_confirmed_batch_matches_its_line_without_a_general_transfer() {
         .await;
     assert_eq!(balance["movedPayouts"], -500);
     assert_eq!(balance["statementDifferences"], 0);
+}
+
+const HELD: &str = "INSERT INTO payout_batch_delivery (batch_id, kind) SELECT batch_id, 'HOLD' FROM payout_batch_attempt";
+const RETURN: &str = "of-the-bank-8";
+
+impl Books {
+    async fn returned(&self, day: Date, at: &str, told: bool) {
+        self.sql(&format!(
+            "WITH back AS (INSERT INTO pretend_bank_received_transfer
+                 (request_id, bank_decision, money_moved, amount, from_account, to_account)
+               SELECT '{RETURN}', 'ACCEPTED', true, amount, to_account, from_account
+               FROM pretend_bank_received_transfer WHERE request_id = '{BATCH}' RETURNING transaction_number),
+             link AS (INSERT INTO pretend_bank_return (original_number, return_number)
+               SELECT sent.transaction_number, back.transaction_number
+               FROM pretend_bank_received_transfer sent, back WHERE sent.request_id = '{BATCH}' RETURNING return_number)
+             INSERT INTO payout_batch_delivery (batch_id, kind, transaction_number, acknowledged_at)
+             SELECT batch_id, 'RETURN', return_number, CASE WHEN {told} THEN now() END
+             FROM payout_batch_attempt, link"
+        ))
+        .await;
+        self.booked_on(RETURN, day, at).await;
+    }
+
+    async fn payouts_of(&self, day: Date) -> [i64; 4] {
+        let (_, balance) = self
+            .balance(&format!("?after={}", day - Days::days(1)))
+            .await;
+        [
+            "movedPayouts",
+            "movedOther",
+            "statementDifferences",
+            "bookedAfterTheCutOff",
+        ]
+        .map(|named| {
+            balance[named]
+                .as_i64()
+                .unwrap_or_else(|| panic!("{balance}"))
+        })
+    }
+}
+
+#[tokio::test]
+async fn a_movement_and_its_return_match_one_line_each_also_on_a_held_batch() {
+    for held in [false, true] {
+        let books = confirmed_payout().await;
+        let day = books.day(2).await;
+        books.returned(day, "11 hours", true).await;
+        if held {
+            books.sql(HELD).await;
+        }
+
+        let run = books.reconcile(day).await;
+
+        assert_eq!((run.matched, run.differences), (2, 0), "held: {held}");
+        assert_eq!(books.payouts_of(day).await, [0, 0, 0, 0], "held: {held}");
+    }
+}
+
+#[tokio::test]
+async fn a_return_of_the_next_day_counts_as_a_payout_from_that_day() {
+    let books = confirmed_payout().await;
+    let day = books.day(2).await;
+    let next = day + Days::days(1);
+    books.returned(next, "9 hours", true).await;
+
+    assert_eq!(books.reconcile(day).await.matched, 1);
+    assert_eq!(books.reconcile(next).await.differences, 0);
+
+    assert_eq!(books.payouts_of(day).await, [-500, 0, 0, 0]);
+    assert_eq!(books.payouts_of(next).await, [0, 0, 0, 0]);
+}
+
+#[tokio::test]
+async fn a_return_the_ledger_did_not_take_or_the_bank_lists_otherwise_is_a_difference() {
+    for (told, change) in [
+        (false, "SELECT 1"),
+        (
+            true,
+            "UPDATE pretend_bank_received_transfer SET amount = 499 WHERE request_id = 'of-the-bank-8'",
+        ),
+    ] {
+        let books = confirmed_payout().await;
+        let day = books.day(2).await;
+        books.returned(day, "11 hours", told).await;
+        books.sql(change).await;
+
+        let run = books.reconcile(day).await;
+
+        assert_eq!((run.matched, run.differences), (1, 1), "{change}");
+        assert_eq!(books.differences().await[0].0, RETURN);
+    }
 }

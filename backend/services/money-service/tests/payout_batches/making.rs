@@ -581,3 +581,60 @@ async fn a_restored_ledger_holds_its_older_payouts_with_a_reason() {
         .unwrap();
     assert_eq!(made, 0);
 }
+
+impl Batches {
+    pub(super) async fn many_recorded(&self, merchant: &str, first: i64, payments: i64) {
+        self.money
+            .execute(&format!(
+                "SET statement_timeout = 0; \
+                 CREATE TEMP TABLE many AS SELECT {first} + nth AS id, 'payout:' || {first} + nth AS key \
+                   FROM generate_series(0, {payments} - 1) nth; \
+                 INSERT INTO ledger_entry (entry_key, recorded_at) \
+                   SELECT 'payment-' || id || '-decrease', now() FROM many; \
+                 INSERT INTO ledger_line (entry_key, account_type, account_owner, amount, currency) \
+                   SELECT 'payment-' || id || '-decrease', side.kind, side.owner, side.amount, 'KRW' \
+                   FROM many CROSS JOIN LATERAL (VALUES ('BANK', '', {PRICE}), \
+                     ('MERCHANT_PAYABLES', '{merchant}', -{PRICE})) side (kind, owner, amount); \
+                 INSERT INTO ledger_entry (entry_key, recorded_at) SELECT key, now() FROM many; \
+                 INSERT INTO ledger_line (entry_key, account_type, account_owner, amount, currency) \
+                   SELECT key, side.kind, side.owner, side.amount, 'KRW' FROM many CROSS JOIN LATERAL \
+                     (VALUES ('MERCHANT_PAYABLES', '{merchant}', {PRICE}), \
+                             ('BANK_TRANSFER_CLEARING', key, -{PRICE})) side (kind, owner, amount); \
+                 INSERT INTO payout_obligation (payment_id, debit_request_id, entry_key, merchant_id, owed, \
+                     offset_kept, sent, provenance, control_incarnation, control_revision, for_batch) \
+                   SELECT id, 'payment-' || id || '-decrease', key, {merchant}, {PRICE}, 0, {PRICE}, 'LIVE', \
+                     incarnation, revision, true FROM many CROSS JOIN payout_control; \
+                 DROP TABLE many; RESET statement_timeout; \
+                 ANALYZE ledger_entry; ANALYZE ledger_line; ANALYZE payout_obligation"
+            ))
+            .await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_merchant_with_more_payments_than_a_batch_takes_waits_whole_for_its_own_reason() {
+    let batches = Batches::with_limits(MANY, MANY, 10_001 * PRICE).await;
+    let merchant = new_member();
+    batches
+        .many_recorded(&merchant, 9_000_000_000, 10_001)
+        .await;
+
+    let first = batches.make(&merchant, ACCOUNT).await;
+    let second = batches.make(&merchant, ACCOUNT).await;
+
+    assert_eq!(first["decision"], "WAITS", "{first}");
+    assert_eq!(first["reason"], "TOO_MANY_PAYMENTS");
+    assert_eq!(first["amount"], 10_001 * PRICE);
+    assert_eq!(second, first);
+    assert_eq!(
+        batches.ready(&merchant, PRICE).await["reason"],
+        first["reason"]
+    );
+    assert_eq!(batches.total("SELECT count(*) FROM payout_batch").await, 0);
+
+    batches
+        .money
+        .execute("UPDATE payout_obligation SET for_batch = false WHERE payment_id = 9000000000")
+        .await;
+    assert_eq!(batches.made(&merchant).await["payments"], 10_000);
+}

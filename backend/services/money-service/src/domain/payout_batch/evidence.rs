@@ -31,7 +31,13 @@ impl BatchOutcome {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Returned {
+    pub number: i64,
+    pub request_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BatchEvidence {
     Outcome {
         outcome: BatchOutcome,
@@ -39,13 +45,13 @@ pub enum BatchEvidence {
     },
     Return {
         movement_number: i64,
-        return_number: i64,
+        returned: Returned,
     },
     Hold,
 }
 
 impl BatchEvidence {
-    pub fn kind(self) -> &'static str {
+    pub fn kind(&self) -> &'static str {
         match self {
             Self::Outcome { outcome, .. } => match outcome {
                 BatchOutcome::Moved => "MOVEMENT",
@@ -57,11 +63,18 @@ impl BatchEvidence {
         }
     }
 
-    pub fn number(self) -> Option<i64> {
+    pub fn number(&self) -> Option<i64> {
         match self {
-            Self::Outcome { number, .. } => Some(number),
-            Self::Return { return_number, .. } => Some(return_number),
+            Self::Outcome { number, .. } => Some(*number),
+            Self::Return { returned, .. } => Some(returned.number),
             Self::Hold => None,
+        }
+    }
+
+    pub fn return_request_id(&self) -> Option<&str> {
+        match self {
+            Self::Return { returned, .. } => Some(&returned.request_id),
+            Self::Outcome { .. } | Self::Hold => None,
         }
     }
 }
@@ -104,16 +117,16 @@ pub enum EvidenceVerdict {
     Refuse,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct BatchKnown {
     pub closed: bool,
     pub outcome: Option<(BatchOutcome, i64)>,
-    pub return_number: Option<i64>,
+    pub returned: Option<Returned>,
     pub held: Option<HeldBecause>,
 }
 
 impl BatchKnown {
-    pub fn verdict(self, told: BatchEvidence) -> EvidenceVerdict {
+    pub fn verdict(&self, told: &BatchEvidence) -> EvidenceVerdict {
         let (known, follows) = match told {
             BatchEvidence::Hold => {
                 return if self.held.is_some() {
@@ -123,16 +136,16 @@ impl BatchKnown {
                 };
             }
             BatchEvidence::Outcome { outcome, number } => {
-                (self.outcome == Some((outcome, number)), !self.closed)
+                (self.outcome == Some((*outcome, *number)), !self.closed)
             }
             BatchEvidence::Return {
                 movement_number,
-                return_number,
+                returned,
             } => {
-                let of_the_movement = self.outcome == Some((BatchOutcome::Moved, movement_number));
+                let of_the_movement = self.outcome == Some((BatchOutcome::Moved, *movement_number));
                 (
-                    of_the_movement && self.return_number == Some(return_number),
-                    of_the_movement && self.return_number.is_none(),
+                    of_the_movement && self.returned.as_ref() == Some(returned),
+                    of_the_movement && self.returned.is_none(),
                 )
             }
         };
@@ -147,7 +160,7 @@ impl BatchKnown {
         }
     }
 
-    fn is_taken_beside_the_hold(self, told: BatchEvidence) -> bool {
+    fn is_taken_beside_the_hold(&self, told: &BatchEvidence) -> bool {
         match (told, self.held) {
             (_, None) | (BatchEvidence::Return { .. }, Some(_)) => true,
             (
@@ -185,17 +198,24 @@ mod tests {
     fn returned(movement_number: i64, return_number: i64) -> BatchEvidence {
         BatchEvidence::Return {
             movement_number,
-            return_number,
+            returned: back(return_number),
         }
     }
 
-    fn after(told: BatchEvidence) -> BatchKnown {
+    fn back(number: i64) -> Returned {
+        Returned {
+            number,
+            request_id: "return-71".into(),
+        }
+    }
+
+    fn after(told: &BatchEvidence) -> BatchKnown {
         let BatchEvidence::Outcome { outcome, number } = told else {
             panic!("{told:?} closes no batch");
         };
         BatchKnown {
             closed: true,
-            outcome: Some((outcome, number)),
+            outcome: Some((*outcome, *number)),
             ..BatchKnown::default()
         }
     }
@@ -203,9 +223,9 @@ mod tests {
     #[test]
     fn the_first_outcome_is_taken_its_repeat_is_known_and_another_holds() {
         let outcomes = [MOVED, CANCELLED, refused(true), refused(false)];
-        for first in outcomes {
+        for first in &outcomes {
             assert_eq!(BatchKnown::default().verdict(first), EvidenceVerdict::Take);
-            for then in outcomes {
+            for then in &outcomes {
                 let expected = if first == then {
                     EvidenceVerdict::Known
                 } else {
@@ -218,22 +238,33 @@ mod tests {
 
     #[test]
     fn a_return_is_taken_once_after_the_movement_it_names() {
-        let moved = after(MOVED);
-        assert_eq!(moved.verdict(returned(71, 72)), EvidenceVerdict::Take);
-        let back = BatchKnown {
-            return_number: Some(72),
-            ..moved
+        let moved = after(&MOVED);
+        assert_eq!(moved.verdict(&returned(71, 72)), EvidenceVerdict::Take);
+        let known_back = BatchKnown {
+            returned: Some(back(72)),
+            ..moved.clone()
         };
-        assert_eq!(back.verdict(returned(71, 72)), EvidenceVerdict::Known);
-        assert_eq!(back.verdict(MOVED), EvidenceVerdict::Known);
+        assert_eq!(
+            known_back.verdict(&returned(71, 72)),
+            EvidenceVerdict::Known
+        );
+        assert_eq!(known_back.verdict(&MOVED), EvidenceVerdict::Known);
+        let of_another_request = BatchEvidence::Return {
+            movement_number: 71,
+            returned: Returned {
+                number: 72,
+                request_id: "return-72".into(),
+            },
+        };
         for (known, told) in [
             (BatchKnown::default(), returned(71, 72)),
             (moved, returned(70, 72)),
-            (back, returned(71, 73)),
-            (after(CANCELLED), returned(71, 72)),
+            (known_back.clone(), returned(71, 73)),
+            (known_back, of_another_request),
+            (after(&CANCELLED), returned(71, 72)),
         ] {
             assert_eq!(
-                known.verdict(told),
+                known.verdict(&told),
                 EvidenceVerdict::Hold(HeldBecause::AnotherOutcome)
             );
         }
@@ -254,17 +285,17 @@ mod tests {
             };
             let moved = BatchKnown {
                 held,
-                ..after(MOVED)
+                ..after(&MOVED)
             };
-            for known in [open, moved] {
-                assert_eq!(known.verdict(BatchEvidence::Hold), EvidenceVerdict::Known);
+            for known in [&open, &moved] {
+                assert_eq!(known.verdict(&BatchEvidence::Hold), EvidenceVerdict::Known);
                 for told in [CANCELLED, refused(true), refused(false), returned(70, 72)] {
-                    assert_eq!(known.verdict(told), EvidenceVerdict::Refuse, "{told:?}");
+                    assert_eq!(known.verdict(&told), EvidenceVerdict::Refuse, "{told:?}");
                 }
             }
             let undisputed = because == HeldBecause::ToldByBanking;
             assert_eq!(
-                open.verdict(MOVED),
+                open.verdict(&MOVED),
                 if undisputed {
                     EvidenceVerdict::Take
                 } else {
@@ -272,17 +303,23 @@ mod tests {
                 },
                 "{because:?}"
             );
-            assert_eq!(moved.verdict(MOVED), EvidenceVerdict::Known);
-            assert_eq!(moved.verdict(returned(71, 72)), EvidenceVerdict::Take);
-            let back = BatchKnown {
-                return_number: Some(72),
-                ..moved
+            assert_eq!(moved.verdict(&MOVED), EvidenceVerdict::Known);
+            assert_eq!(moved.verdict(&returned(71, 72)), EvidenceVerdict::Take);
+            let known_back = BatchKnown {
+                returned: Some(back(72)),
+                ..moved.clone()
             };
-            assert_eq!(back.verdict(returned(71, 72)), EvidenceVerdict::Known);
-            assert_eq!(back.verdict(returned(71, 73)), EvidenceVerdict::Refuse);
+            assert_eq!(
+                known_back.verdict(&returned(71, 72)),
+                EvidenceVerdict::Known
+            );
+            assert_eq!(
+                known_back.verdict(&returned(71, 73)),
+                EvidenceVerdict::Refuse
+            );
         }
         assert_eq!(
-            BatchKnown::default().verdict(BatchEvidence::Hold),
+            BatchKnown::default().verdict(&BatchEvidence::Hold),
             EvidenceVerdict::Hold(HeldBecause::ToldByBanking)
         );
     }

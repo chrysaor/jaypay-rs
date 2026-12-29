@@ -30,7 +30,7 @@ impl Batches {
         BatchPosting::new(self.money.database.clone(), "an-instance".into(), pace)
     }
 
-    async fn look(&self, pace: Pace) -> bool {
+    pub(super) async fn look(&self, pace: Pace) -> bool {
         jobs::look(self.money.database.pool(), &self.posting(pace))
             .await
             .unwrap()

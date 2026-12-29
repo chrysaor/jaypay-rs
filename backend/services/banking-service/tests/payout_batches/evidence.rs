@@ -595,6 +595,7 @@ async fn a_return_is_told_after_its_movement_was_taken_and_with_both_numbers() {
     let mut told = sent.told.clone();
     told["kind"] = "RETURN".into();
     told["returnNumber"] = json!(number.to_string());
+    told["returnRequestId"] = json!(request);
     for status in [StatusCode::SERVICE_UNAVAILABLE, StatusCode::OK] {
         ledger.answer(status, "");
         sent.all_due().await;
@@ -663,6 +664,7 @@ async fn a_return_that_is_proven_only_after_the_hold_is_told_beside_it() {
     let mut told = sent.told.clone();
     told["kind"] = "RETURN".into();
     told["returnNumber"] = json!(number.to_string());
+    told["returnRequestId"] = json!(request);
     assert_eq!(ledger.heard(), [told]);
     sent.is(&[("MOVEMENT", true), ("HOLD", true), ("RETURN", true)])
         .await;

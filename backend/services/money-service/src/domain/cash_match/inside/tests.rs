@@ -1000,6 +1000,7 @@ fn posted(entry: &Entry) -> Posted<'_> {
         entry,
         reserved_as: None,
         refunds: None,
+        returned_as: None,
     }
 }
 

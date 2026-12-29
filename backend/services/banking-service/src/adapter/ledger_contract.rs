@@ -89,7 +89,7 @@ fn decision(status: StatusCode, body: &[u8], call: &str, attempt: &str, seen: i6
     Decision::InquireOnly
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Evidence {
     Movement {
         transaction_number: i64,
@@ -104,6 +104,7 @@ pub(super) enum Evidence {
     Return {
         transaction_number: i64,
         return_number: i64,
+        return_request_id: String,
     },
     Hold,
 }
@@ -118,6 +119,8 @@ struct EvidenceTold<'a> {
     transaction_number: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     return_number: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    return_request_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     of_the_account: Option<bool>,
 }
@@ -149,10 +152,11 @@ impl<'a> EvidenceTold<'a> {
             Evidence::Return {
                 transaction_number,
                 return_number,
+                return_request_id,
             } => (
                 PayoutEvidence::Return,
                 Some(transaction_number),
-                Some(return_number),
+                Some((return_number, return_request_id)),
                 None,
             ),
             Evidence::Hold => (PayoutEvidence::Hold, None, None, None),
@@ -165,7 +169,8 @@ impl<'a> EvidenceTold<'a> {
             terms: Terms::of(attempt, reserved),
             kind: kind.name(),
             transaction_number: transaction.map(|number| number.to_string()),
-            return_number: returned.map(|number| number.to_string()),
+            return_number: returned.as_ref().map(|(number, _)| number.to_string()),
+            return_request_id: returned.map(|(_, request_id)| request_id),
             of_the_account,
         }
     }
