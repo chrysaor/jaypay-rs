@@ -157,6 +157,31 @@ async fn a_payout_that_got_its_order_first_is_committed_before_the_target_is_clo
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_draft_is_due_by_the_clock_the_job_reads() {
+    let batches = Batches::with_limits(MANY, MANY, MANY).await;
+    let yesterday = batches.today().await.previous_day().unwrap();
+    batches
+        .clock
+        .shows(yesterday, time::macros::time!(12:00))
+        .await;
+    let merchant = new_member();
+    batches.three_recorded(&merchant).await;
+    let draft = batches.closed(&merchant).await;
+
+    let due: bool = sqlx::query_scalar(
+        "SELECT queued_at <= clock_timestamp() AND served_at <= clock_timestamp()
+         FROM payout_batch_draft WHERE batch_id::text = $1",
+    )
+    .bind(draft["batchId"].as_str().unwrap())
+    .fetch_one(batches.money.database.pool())
+    .await
+    .unwrap();
+    assert!(due, "{draft}");
+    assert!(batches.look(pace(3)).await);
+    assert_eq!(batches.total(BATCHES).await, 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_draft_is_no_batch_until_all_of_it_is_in_and_the_request_reads_how_far_it_is() {
     let batches = Batches::with_limits(MANY, MANY, MANY).await;
     let merchant = new_member();

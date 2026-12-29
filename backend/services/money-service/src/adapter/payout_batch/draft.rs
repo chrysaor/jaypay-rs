@@ -37,8 +37,8 @@ macro_rules! draft_columns {
 
 const CLOSE: &str = concat!(
     "INSERT INTO payout_batch_draft (batch_id, merchant_id, currency, payout_day, day_ends_at, account_id, \
-         incarnation, through_order, of_payments, of_amount) \
-     VALUES ($1, $2, $3, $4, ($4::date + 1)::timestamp AT TIME ZONE $5, $6, $7, $8, $9, $10) RETURNING ",
+         incarnation, through_order, of_payments, of_amount, queued_at, served_at) \
+     VALUES ($1, $2, $3, $4, ($4::date + 1)::timestamp AT TIME ZONE $5, $6, $7, $8, $9, $10, clock_timestamp(), clock_timestamp()) RETURNING ",
     draft_columns!()
 );
 
