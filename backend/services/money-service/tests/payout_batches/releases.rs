@@ -1,11 +1,13 @@
+use jaypay_business_zone::banking_day_after;
 use money_service::failpoints::APPROVAL_BEFORE_CARRY_OUT;
 use serde_json::Value;
+use time::Date;
 
 use super::{
     ACCOUNT, Batches, PRICE, StatusCode, TRIES, evidence::Granted, json, names, new_member,
     rechecks::LOCK_OF_THE_MERCHANT, sent, sorted, until_waits_for, waits_before_it_is_answered,
 };
-use crate::support::concurrently;
+use crate::support::{business_zone, concurrently};
 
 const ALL: i64 = 6 * PRICE;
 const PROGRESS: &str = "/ledger/payout-progress/batches";
@@ -108,7 +110,7 @@ impl Batches {
         answer["release"].clone()
     }
 
-    async fn unmet(&self, batch: &Value) -> Value {
+    pub(super) async fn unmet(&self, batch: &Value) -> Value {
         let unmet = self.releasable(batch).await["unmet"].clone();
         if unmet != json!([]) {
             let (status, answer) = self.release_as(REQUESTER, batch, &because("never")).await;
@@ -169,20 +171,39 @@ impl Batches {
         .await;
     }
 
-    async fn every_statement_is_taken(&self) {
-        self.in_the_statements(
+    async fn statements_end_on(&self) -> Date {
+        let last_word: Date = sqlx::query_scalar(
+            "SELECT greatest( \
+               (SELECT (max(recorded_at) AT TIME ZONE $1)::date FROM payout_batch_reservation), \
+               (SELECT (max(recorded_at) AT TIME ZONE $1)::date FROM payout_batch_evidence \
+                WHERE kind = 'HOLD'))",
+        )
+        .bind(business_zone().name())
+        .fetch_one(self.money.database.pool())
+        .await
+        .unwrap();
+        banking_day_after(last_word, 2).unwrap()
+    }
+
+    async fn statements_are_taken_through(&self, last: Date) {
+        self.in_the_statements(&format!(
             "WITH days AS (SELECT day::date AS day FROM generate_series( \
-               (SELECT (min(recorded_at) AT TIME ZONE 'Asia/Tokyo')::date FROM payout_batch_reservation), \
-               (SELECT (max(recorded_at) AT TIME ZONE 'Asia/Tokyo')::date FROM payout_batch_evidence \
-                WHERE kind = 'HOLD'), interval '1 day') AS day), \
+               (SELECT (min(recorded_at) AT TIME ZONE '{zone}')::date FROM payout_batch_reservation), \
+               '{last}'::date, interval '1 day') AS day), \
              pinned AS (INSERT INTO cash_statement_pin (account, currency, statement_day, revision, source, \
                  document, digest, opening_balance, closing_balance, line_count, listed_at) \
                SELECT 'jaypay', 'KRW', day, 1, 'STATEMENT', 'of-' || day, decode(repeat('00', 32), 'hex'), \
                  0, 0, 0, now() FROM days ON CONFLICT DO NOTHING RETURNING statement_day) \
              INSERT INTO cash_statement_taken (account, currency, statement_day, revision) \
              SELECT 'jaypay', 'KRW', day, 1 FROM days ON CONFLICT DO NOTHING",
-        )
+            zone = business_zone().name()
+        ))
         .await;
+    }
+
+    async fn every_statement_is_taken(&self) {
+        self.statements_are_taken_through(self.statements_end_on().await)
+            .await;
     }
 }
 
@@ -249,7 +270,7 @@ async fn one_asks_and_another_approves_and_the_merchant_is_paid_again_by_the_nex
     let batches = &granted.batches;
     assert_eq!(
         batches.releasable(&granted.batch).await,
-        json!({"holds": 1, "throughHold": 1, "unmet": [], "asked": null})
+        json!({"holds": 1, "throughHold": 1, "unmet": [], "statementsThrough": null, "asked": null})
     );
 
     let asked = batches.asks_to_release(&granted.batch, "release-1").await;
@@ -487,6 +508,18 @@ async fn nothing_is_released_while_the_ledger_cannot_prove_the_outcome_on_the_st
 async fn a_batch_that_did_not_move_is_released_only_with_every_statement_and_none_that_names_it() {
     let refused = Granted::closed_and_held("REFUSAL", "MOVEMENT").await;
     let batches = &refused.batches;
+    let last = batches.statements_end_on().await;
+    assert_eq!(
+        batches.unmet(&refused.batch).await,
+        json!(["STATEMENT_NOT_COMPLETE"])
+    );
+    assert_eq!(
+        batches.releasable(&refused.batch).await["statementsThrough"],
+        json!(last.to_string())
+    );
+    batches
+        .statements_are_taken_through(last.previous_day().unwrap())
+        .await;
     assert_eq!(
         batches.unmet(&refused.batch).await,
         json!(["STATEMENT_NOT_COMPLETE"])
@@ -563,6 +596,185 @@ async fn a_batch_that_did_not_move_is_released_only_with_every_statement_and_non
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_batch_that_did_not_move_stays_held_while_the_bank_holidays_after_its_hold_are_not_listed()
+ {
+    let refused = Granted::refused_and_held().await;
+    let batches = &refused.batches;
+    assert_eq!(batches.unmet(&refused.batch).await, json!([]));
+
+    batches
+        .money
+        .execute(
+            "SET session_replication_role = replica; \
+             UPDATE payout_batch_evidence SET recorded_at = '2098-12-30 03:00:00+00' WHERE kind = 'HOLD'; \
+             SET session_replication_role = origin",
+        )
+        .await;
+
+    assert_eq!(
+        batches.unmet(&refused.batch).await,
+        json!(["BANK_HOLIDAYS_NOT_LISTED"])
+    );
+    assert_eq!(
+        batches.releasable(&refused.batch).await["statementsThrough"],
+        json!(null)
+    );
+    refused
+        .stays_held(json!([[1, "ANOTHER_OUTCOME", null]]))
+        .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_batch_whose_last_hold_of_banking_says_a_return_is_not_proven_is_not_released() {
+    let moved = Granted::moved_and_held().await;
+    let batches = &moved.batches;
+    assert_eq!(batches.unmet(&moved.batch).await, json!([]));
+
+    let mut held = batches.evidence_body(&moved.batch, "HOLD", 1).await;
+    held["returnNotProven"] = json!(true);
+    assert_eq!(batches.told(&held).await, StatusCode::OK);
+
+    assert_eq!(
+        batches.unmet(&moved.batch).await,
+        json!(["RETURN_NOT_PROVEN"])
+    );
+    held["holdNumber"] = json!(2);
+    held["returnNotProven"] = json!(false);
+    assert_eq!(batches.told(&held).await, StatusCode::OK);
+    assert_eq!(batches.unmet(&moved.batch).await, json!([]));
+    held["holdNumber"] = json!(3);
+    held["returnNotProven"] = json!(true);
+    assert_eq!(batches.told(&held).await, StatusCode::OK);
+    assert_eq!(
+        batches.unmet(&moved.batch).await,
+        json!(["RETURN_NOT_PROVEN"])
+    );
+    moved
+        .stays_held(json!([
+            [1, "ANOTHER_OUTCOME", null],
+            [2, "TOLD_BY_BANKING", null],
+            [3, "TOLD_BY_BANKING", null],
+            [4, "TOLD_BY_BANKING", null]
+        ]))
+        .await;
+
+    assert_eq!(
+        batches.tell(&moved.batch, "RETURN", MOVEMENT).await,
+        StatusCode::OK
+    );
+    assert_eq!(
+        batches.unmet(&moved.batch).await,
+        json!(["RETURN_NOT_ON_THE_STATEMENT"])
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn another_line_that_names_the_request_open_or_withdrawn_keeps_a_moved_batch_held() {
+    let moved = Granted::moved_and_held().await;
+    let batches = &moved.batches;
+    let key = key_of(&moved.batch);
+    for (state, detail, closed_at) in [
+        ("UNMATCHED", "NULL", "NULL"),
+        ("UNMATCHED", "'LINE_WITHDRAWN'", "now()"),
+    ] {
+        assert_eq!(batches.unmet(&moved.batch).await, json!([]));
+        batches
+            .in_the_statements(&format!(
+                "INSERT INTO cash_item (account, currency, side, transaction_number, statement_day, \
+                   statement_revision, request_id, amount, occurred_at, first_day, state, detail, closed_at) \
+                 VALUES ('jaypay', 'KRW', 'BANK', 900, '2026-01-03', 1, '{key}', -5, now(), '2026-01-03', \
+                   '{state}', {detail}, {closed_at})"
+            ))
+            .await;
+        assert_eq!(
+            batches.unmet(&moved.batch).await,
+            json!(["MOVEMENT_NOT_ON_THE_STATEMENT"]),
+            "{detail}"
+        );
+        batches.money.execute("DELETE FROM cash_item").await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_statements_of_a_request_are_found_by_an_index_among_many_thousands_of_lines() {
+    use money_service::adapter::payout_batch::release::{MATCHES_ITS_LINES, NAMES_THE_REQUEST};
+
+    let batches = Batches::start().await;
+    batches
+        .in_the_statements(
+            "INSERT INTO cash_allocation (account, currency, request_id, statement_day, revision, ledger_day) \
+             SELECT 'jaypay', 'KRW', 'request-' || n, '2026-01-02', 1, '2026-01-02' \
+             FROM generate_series(1, 30000) n; \
+             INSERT INTO cash_allocation_bank (account, currency, request_id, transaction_number, amount, \
+               booked_second, booked_nanosecond) \
+             SELECT 'jaypay', 'KRW', 'request-' || n, n, -5, 0, 0 FROM generate_series(1, 30000) n; \
+             INSERT INTO cash_item (account, currency, side, transaction_number, statement_day, \
+               statement_revision, request_id, amount, occurred_at, first_day, state, detail, closed_at) \
+             SELECT 'jaypay', 'KRW', 'BANK', n, '2026-01-02', 1, 'request-' || n, -5, now(), '2026-01-02', \
+               'UNMATCHED', CASE WHEN n % 1000 = 0 THEN 'LINE_WITHDRAWN' END, \
+               CASE WHEN n % 500 <> 1 THEN now() END \
+             FROM generate_series(1, 30000) n; \
+             INSERT INTO cash_item (account, currency, side, line_id, entry_key, ledger_xid, request_id, amount, \
+               occurred_at, first_day, state, closed_at) \
+             SELECT 'jaypay', 'KRW', 'LEDGER', n, 'entry-' || n, '1', 'request-' || n, 5, now(), \
+               '2026-01-02', 'UNMATCHED', CASE WHEN n % 500 <> 1 THEN now() END \
+             FROM generate_series(1, 30000) n; \
+             ANALYZE cash_genesis; ANALYZE cash_allocation; ANALYZE cash_allocation_bank; ANALYZE cash_item",
+        )
+        .await;
+
+    for mode in ["force_custom_plan", "force_generic_plan"] {
+        for (sql, binds) in [
+            (MATCHES_ITS_LINES, "'KRW', 'request-7'"),
+            (MATCHES_ITS_LINES, "'KRW', 'request-501'"),
+            (MATCHES_ITS_LINES, "'KRW', 'request-of-no-line'"),
+            (NAMES_THE_REQUEST, "'KRW', 'request-7', 7"),
+            (NAMES_THE_REQUEST, "'KRW', 'request-of-no-line', 7"),
+            (NAMES_THE_REQUEST, "'KRW', 'request-of-no-line', 40000"),
+        ] {
+            let plan = batches.plan_in(mode, sql, binds).await;
+            println!("{mode} {binds}\n{plan}\n");
+            for table in ["cash_item", "cash_allocation", "cash_allocation_bank"] {
+                assert!(
+                    !plan.lines().any(|line| line.contains("Seq Scan")
+                        && line.contains(&format!("on {table} "))
+                        && !line.contains("never executed")),
+                    "{mode} {binds}\n{plan}"
+                );
+            }
+            let most = plan
+                .lines()
+                .filter_map(|line| line.split("rows=").nth(1))
+                .filter_map(|rest| rest.split([' ', '.', ')']).next()?.parse::<i64>().ok())
+                .max()
+                .unwrap();
+            assert!(most <= 2, "{most} rows\n{mode} {binds}\n{plan}");
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_batch_without_an_open_hold_is_read_without_the_statements() {
+    use money_service::adapter::payout_batch::release::Releases;
+
+    let granted = Granted::start().await;
+    let batches = &granted.batches;
+    let id = uuid::Uuid::parse_str(granted.batch["batchId"].as_str().unwrap()).unwrap();
+    let releases = Releases::new(batches.money.database.clone(), business_zone());
+    granted.told("MOVEMENT", 71).await;
+    batches
+        .money
+        .execute("REVOKE SELECT ON cash_genesis FROM money_service")
+        .await;
+
+    let read = releases.releasable(id).await.unwrap().unwrap();
+    assert_eq!((read.open_holds, read.unmet), (0, vec![]));
+
+    granted.contradicted_by("CANCELLATION", 72).await;
+    assert!(releases.releasable(id).await.is_err());
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_contradiction_between_the_request_and_the_approval_overtakes_it_and_the_hold_stays() {
     let granted = Granted::moved_and_held().await;
     let batches = &granted.batches;
@@ -581,7 +793,7 @@ async fn a_contradiction_between_the_request_and_the_approval_overtakes_it_and_t
     granted.stays_held(both_open.clone()).await;
     assert_eq!(
         batches.releasable(&granted.batch).await,
-        json!({"holds": 2, "throughHold": 2, "unmet": [], "asked": null})
+        json!({"holds": 2, "throughHold": 2, "unmet": [], "statementsThrough": null, "asked": null})
     );
 
     let waiting = batches.asks_to_release(&granted.batch, "release-2").await;

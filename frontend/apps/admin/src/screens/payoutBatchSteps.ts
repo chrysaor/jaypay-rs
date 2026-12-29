@@ -404,12 +404,18 @@ const unmet: Words = {
   RETURN_NOT_ON_THE_STATEMENT:
     'The money that came back does not agree with one line of a bank statement, or the bank changed or withdrew that line.',
   STATEMENT_NOT_COMPLETE:
-    'Not every bank statement from the day of the grant to the day of the last hold has been compared, so a line of this transfer could still come.',
+    'Not every bank statement from the day of the grant to the second banking day after the last hold has been compared, so a line of this transfer could still come.',
+  BANK_HOLIDAYS_NOT_LISTED:
+    'The bank holidays after the last hold are not listed in this release, so the last statement to wait for is not known. A release that lists them is needed.',
+  RETURN_NOT_PROVEN:
+    'The bank sent money of this transfer back, and it is not proven as a return of the whole amount. The holds stay until the bank service proves the return. A return of a part cannot be finished here yet.',
   REQUEST_ON_THE_STATEMENT: 'A bank statement has a line of this transfer, although the bank said that no money moved.',
   PAYMENTS_STOPPED: 'A record of the payments of this batch stopped. Have it checked again first.',
 }
 
-export function unmetOf(code: string) {
+export function unmetOf(code: string, statementsThrough: string | null) {
+  if (code === 'STATEMENT_NOT_COMPLETE' && statementsThrough !== null)
+    return `Not every bank statement from the day of the grant through ${statementsThrough} has been compared. That day is the second banking day after the later of the grant and the last hold, and a line of this transfer could come until then.`
   return wordsOf(unmet, code)
 }
 

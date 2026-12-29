@@ -35,8 +35,9 @@ const TOLD_BEFORE: &str = "SELECT EXISTS (SELECT 1 FROM payout_batch_evidence \
        AND told_number IS NOT DISTINCT FROM $4 AND told_hold IS NOT DISTINCT FROM $5)";
 
 const HOLD: &str = "INSERT INTO payout_batch_evidence \
-       (batch_id, kind, held_because, told_kind, told_number, told_hold, hold_number, recorded_at) \
-     SELECT $1, 'HOLD', $2, $3, $4, $5, coalesce(max(hold_number), 0) + 1, clock_timestamp() \
+       (batch_id, kind, held_because, told_kind, told_number, told_hold, told_return_unproven, hold_number, \
+        recorded_at) \
+     SELECT $1, 'HOLD', $2, $3, $4, $5, $6, coalesce(max(hold_number), 0) + 1, clock_timestamp() \
      FROM payout_batch_evidence WHERE batch_id = $1 AND kind = 'HOLD' \
      RETURNING (SELECT closed_at IS NOT NULL FROM payout_batch b WHERE b.batch_id = $1), hold_number";
 
@@ -109,6 +110,7 @@ pub async fn take_evidence(
             told_kind: told.kind(),
             told_number: told.number(),
             told_hold: told.hold_number(),
+            told_return_unproven: told.return_not_proven(),
         };
         hold(&mut tx, terms.batch_id, contradiction).await?;
     }
@@ -217,6 +219,7 @@ pub(super) struct Contradiction<'a> {
     pub told_kind: &'a str,
     pub told_number: Option<i64>,
     pub told_hold: Option<i64>,
+    pub told_return_unproven: Option<bool>,
 }
 
 pub(super) async fn hold(
@@ -250,6 +253,7 @@ pub(super) async fn hold(
         .bind(told.told_kind)
         .bind(told.told_number)
         .bind(told.told_hold)
+        .bind(told.told_return_unproven)
         .fetch_one(&mut *tx)
         .await?;
     warn!(

@@ -464,7 +464,7 @@ describe('the payout batches', () => {
     stuck: true,
     held: { number: 2, since: '2027-01-05T00:04:00Z', reason: 'ANOTHER_OUTCOME', toldKind: 'REFUSAL', toldNumber: '90118' },
   }
-  const releasable: HoldRelease = { holds: 2, throughHold: 3, unmet: [], asked: null }
+  const releasable: HoldRelease = { holds: 2, throughHold: 3, unmet: [], statementsThrough: null, asked: null }
   const releaseRoute = `POST /api/money/ledger/payout-progress/batches/${id}/hold-release`
   const releaseKept = { release: { releaseId: 4, approvalId: 31, throughHold: 3, requestKey: 'k', askedAt: '2027-01-05T02:00:00Z' }, batch: heldByTheBank }
 
@@ -492,16 +492,28 @@ describe('the payout batches', () => {
   })
 
   test('shows what a release still needs in place of the button', async () => {
-    const release = { ...releasable, unmet: ['MOVEMENT_NOT_ON_THE_STATEMENT', 'STATEMENT_NOT_COMPLETE', 'A_NEW_ONE'] }
+    const unmet = ['MOVEMENT_NOT_ON_THE_STATEMENT', 'STATEMENT_NOT_COMPLETE', 'RETURN_NOT_PROVEN', 'BANK_HOLIDAYS_NOT_LISTED', 'A_NEW_ONE']
+    const release = { ...releasable, unmet, statementsThrough: '2027-01-20' }
     serve(routesOf({ role: 'OPERATOR', batches: [heldByTheBank], release }))
     renderApp(`${page}?batch=${id}`)
     const needs = await screen.findByRole('group', { name: 'What a release still needs' })
     expect(within(needs).getAllByRole('listitem').map((item) => item.textContent)).toEqual([
       'The transfer does not agree with one line of a bank statement, or the bank changed or withdrew that line.',
-      'Not every bank statement from the day of the grant to the day of the last hold has been compared, so a line of this transfer could still come.',
+      'Not every bank statement from the day of the grant through 2027-01-20 has been compared. That day is the second banking day after the later of the grant and the last hold, and a line of this transfer could come until then.',
+      'The bank sent money of this transfer back, and it is not proven as a return of the whole amount. The holds stay until the bank service proves the return. A return of a part cannot be finished here yet.',
+      'The bank holidays after the last hold are not listed in this release, so the last statement to wait for is not known. A release that lists them is needed.',
       'A_NEW_ONE',
     ])
     expect(screen.queryByRole('button', { name: 'Release the holds' })).not.toBeInTheDocument()
+  })
+
+  test('names no day of the last statement while the ledger knows none', async () => {
+    serve(routesOf({ role: 'OPERATOR', batches: [heldByTheBank], release: { ...releasable, unmet: ['STATEMENT_NOT_COMPLETE'] } }))
+    renderApp(`${page}?batch=${id}`)
+    const needs = await screen.findByRole('group', { name: 'What a release still needs' })
+    expect(within(needs).getByRole('listitem')).toHaveTextContent(
+      'Not every bank statement from the day of the grant to the second banking day after the last hold has been compared, so a line of this transfer could still come.',
+    )
   })
 
   test.each<[string, number, RegExp]>([

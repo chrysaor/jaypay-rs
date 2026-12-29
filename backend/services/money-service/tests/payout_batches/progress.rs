@@ -40,9 +40,13 @@ impl Batches {
     }
 
     async fn plan(&self, sql: &str, binds: &str) -> String {
+        self.plan_in("force_generic_plan", sql, binds).await
+    }
+
+    pub(super) async fn plan_in(&self, mode: &str, sql: &str, binds: &str) -> String {
         let mut transaction = self.money.owner.begin().await.unwrap();
         sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
-            "SET LOCAL plan_cache_mode = force_generic_plan; PREPARE asked AS {sql}"
+            "SET LOCAL plan_cache_mode = {mode}; PREPARE asked AS {sql}"
         )))
         .execute(&mut *transaction)
         .await
@@ -375,8 +379,8 @@ async fn a_page_reads_as_many_rows_among_twenty_thousand_batches_as_among_a_few(
     batches
         .money
         .execute(
-            "INSERT INTO payout_batch_evidence (batch_id, kind, held_because, told_kind, hold_number, told_hold) \
-             SELECT batch_id, 'HOLD', 'TOLD_BY_BANKING', 'HOLD', 1, 1 FROM payout_batch WHERE merchant_id % 100 = 0; \
+            "INSERT INTO payout_batch_evidence (batch_id, kind, held_because, told_kind, hold_number, told_hold, told_return_unproven) \
+             SELECT batch_id, 'HOLD', 'TOLD_BY_BANKING', 'HOLD', 1, 1, false FROM payout_batch WHERE merchant_id % 100 = 0; \
              INSERT INTO payout_batch_evidence (batch_id, kind, transaction_number) \
              SELECT batch_id, 'MOVEMENT', merchant_id FROM payout_batch; \
              ANALYZE payout_batch_evidence",

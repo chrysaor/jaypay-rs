@@ -20,7 +20,9 @@ use super::{
 };
 use crate::domain::{
     CURRENCY,
-    payout_batch::{HeldBatch, OnTheStatements, Seen, Unmet, attempt_key},
+    payout_batch::{
+        HeldBatch, OnTheStatements, Seen, StatementDays, Statements, Unmet, attempt_key,
+    },
 };
 
 pub const ACTION: &str = "PAYOUT_HOLD_RELEASE";
@@ -40,6 +42,9 @@ const STANDS: &str = "SELECT b.merchant_id, b.amount, b.closed_as, \
         WHERE hold.batch_id = b.batch_id AND hold.kind = 'HOLD') AS last_hold, \
        (SELECT (max(hold.recorded_at) AT TIME ZONE $2)::date FROM payout_batch_evidence hold \
         WHERE hold.batch_id = b.batch_id AND hold.kind = 'HOLD') AS last_held_on, \
+       coalesce((SELECT hold.told_return_unproven FROM payout_batch_evidence hold \
+                 WHERE hold.batch_id = b.batch_id AND hold.kind = 'HOLD' AND hold.told_hold IS NOT NULL \
+                 ORDER BY hold.told_hold DESC LIMIT 1), false) AS banking_last_said_a_return_is_not_proven, \
        EXISTS (SELECT 1 FROM payout_batch_work work \
                WHERE work.batch_id = b.batch_id AND work.stopped_at IS NOT NULL) AS payments_stopped \
      FROM payout_batch b \
@@ -50,7 +55,6 @@ const STANDS: &str = "SELECT b.merchant_id, b.amount, b.closed_as, \
      WHERE b.batch_id = $1";
 
 const EVERY_DAY_TAKEN: &str = "SELECT EXISTS (SELECT 1 FROM cash_genesis WHERE currency = $1) \
-       AND $2::date IS NOT NULL AND $3::date IS NOT NULL \
        AND NOT EXISTS ( \
          SELECT 1 FROM cash_genesis genesis, generate_series($2::date, $3::date, interval '1 day') AS day (day) \
          WHERE genesis.currency = $1 AND NOT EXISTS ( \
@@ -61,20 +65,40 @@ const EVERY_DAY_TAKEN: &str = "SELECT EXISTS (SELECT 1 FROM cash_genesis WHERE c
                WHERE pin.account = genesis.account AND pin.currency = genesis.currency \
                  AND pin.statement_day = day.day::date)))";
 
-const MATCHES_ITS_LINES: &str = "SELECT EXISTS (SELECT 1 FROM cash_allocation_bank line \
-         WHERE line.currency = $1 AND line.request_id = $2) \
-       AND NOT EXISTS (SELECT 1 FROM cash_item item \
-         WHERE item.currency = $1 \
-           AND (item.request_id = $2 OR item.transaction_number IN ( \
-                 SELECT line.transaction_number FROM cash_allocation_bank line \
-                 WHERE line.account = item.account AND line.currency = item.currency AND line.request_id = $2)) \
+pub const MATCHES_ITS_LINES: &str = "SELECT EXISTS (SELECT 1 FROM cash_genesis genesis \
+         JOIN cash_allocation_bank line ON line.account = genesis.account AND line.currency = genesis.currency \
+         WHERE genesis.currency = $1 AND line.request_id = $2) \
+       AND NOT EXISTS (SELECT 1 FROM cash_genesis genesis \
+         JOIN cash_item item ON item.account = genesis.account AND item.currency = genesis.currency \
+         WHERE genesis.currency = $1 AND item.side IN ('LEDGER', 'BANK') AND item.request_id = $2 \
+           AND item.closed_at IS NULL) \
+       AND NOT EXISTS (SELECT 1 FROM cash_genesis genesis \
+         JOIN cash_item item ON item.account = genesis.account AND item.currency = genesis.currency \
+         WHERE genesis.currency = $1 AND item.side = 'BANK' AND item.request_id = $2 \
+           AND item.detail IN ('ALLOCATED_LINE_CHANGED', 'ALLOCATED_LINE_WITHDRAWN', 'LINE_WITHDRAWN')) \
+       AND NOT EXISTS (SELECT 1 FROM cash_genesis genesis \
+         JOIN cash_allocation_bank line ON line.account = genesis.account AND line.currency = genesis.currency \
+         JOIN cash_item item ON item.account = line.account AND item.currency = line.currency \
+           AND item.transaction_number = line.transaction_number \
+         WHERE genesis.currency = $1 AND line.request_id = $2 \
            AND (item.closed_at IS NULL \
              OR item.detail IN ('ALLOCATED_LINE_CHANGED', 'ALLOCATED_LINE_WITHDRAWN', 'LINE_WITHDRAWN')))";
 
-const NAMES_THE_REQUEST: &str = "SELECT EXISTS (SELECT 1 FROM cash_item \
-         WHERE side = 'BANK' AND (request_id = $1 OR transaction_number = $2)) \
-       OR EXISTS (SELECT 1 FROM cash_allocation WHERE request_id = $1) \
-       OR EXISTS (SELECT 1 FROM cash_allocation_bank WHERE request_id = $1 OR transaction_number = $2)";
+pub const NAMES_THE_REQUEST: &str = "SELECT EXISTS (SELECT 1 FROM cash_genesis genesis \
+         JOIN cash_item item ON item.account = genesis.account AND item.currency = genesis.currency \
+         WHERE genesis.currency = $1 AND item.side = 'BANK' AND item.request_id = $2) \
+       OR EXISTS (SELECT 1 FROM cash_genesis genesis \
+         JOIN cash_item item ON item.account = genesis.account AND item.currency = genesis.currency \
+         WHERE genesis.currency = $1 AND item.transaction_number = $3) \
+       OR EXISTS (SELECT 1 FROM cash_genesis genesis \
+         JOIN cash_allocation kept ON kept.account = genesis.account AND kept.currency = genesis.currency \
+         WHERE genesis.currency = $1 AND kept.request_id = $2) \
+       OR EXISTS (SELECT 1 FROM cash_genesis genesis \
+         JOIN cash_allocation_bank line ON line.account = genesis.account AND line.currency = genesis.currency \
+         WHERE genesis.currency = $1 AND line.request_id = $2) \
+       OR EXISTS (SELECT 1 FROM cash_genesis genesis \
+         JOIN cash_allocation_bank line ON line.account = genesis.account AND line.currency = genesis.currency \
+         WHERE genesis.currency = $1 AND line.transaction_number = $3)";
 
 const ASKED_BEFORE: &str = "SELECT release.release_id, release.approval_id, release.through_hold, release.asked_at, \
        asked.requested_by, asked.reason_code, asked.reason, asked.reference \
@@ -136,6 +160,7 @@ struct Stands {
     open_holds: i64,
     last_hold: Option<i64>,
     last_held_on: Option<Date>,
+    banking_last_said_a_return_is_not_proven: bool,
     payments_stopped: bool,
 }
 
@@ -144,6 +169,7 @@ pub struct Releasable {
     pub open_holds: i64,
     pub last_hold: Option<i64>,
     pub unmet: Vec<Unmet>,
+    pub statements_through: Option<Date>,
     pub asked: Option<OpenRequest>,
 }
 
@@ -167,7 +193,10 @@ pub struct ReleaseAsked {
 pub enum NotAsked {
     Unknown,
     NotHeld,
-    Unmet(Vec<Unmet>),
+    Unmet {
+        unmet: Vec<Unmet>,
+        statements_through: Option<Date>,
+    },
     KeyOfAnotherRequest,
     AlreadyAsked(i64),
 }
@@ -256,43 +285,74 @@ impl Releases {
             .await
     }
 
+    async fn statements(
+        &self,
+        tx: &mut PgConnection,
+        stands: &Stands,
+    ) -> Result<(Statements, Option<Date>), sqlx::Error> {
+        let (Some(granted_on), Some(last_held_on)) = (stands.granted_on, stands.last_held_on)
+        else {
+            return Ok((Statements::NotTaken, None));
+        };
+        let Ok(days) = StatementDays::of_a_batch_that_did_not_move(granted_on, last_held_on) else {
+            return Ok((Statements::HolidaysNotListed, None));
+        };
+        let every_day_taken: bool = sqlx::query_scalar(EVERY_DAY_TAKEN)
+            .bind(CURRENCY)
+            .bind(days.from)
+            .bind(days.through)
+            .fetch_one(tx)
+            .await?;
+        let statements = if every_day_taken {
+            Statements::Taken
+        } else {
+            Statements::NotTaken
+        };
+        Ok((statements, Some(days.through)))
+    }
+
     async fn held(
         &self,
         tx: &mut PgConnection,
         batch_id: Uuid,
         stands: &Stands,
-    ) -> Result<HeldBatch, sqlx::Error> {
+    ) -> Result<(HeldBatch, Option<Date>), sqlx::Error> {
         let key = attempt_key(batch_id);
-        let proven = match stands.closed_as.as_deref() {
-            None => None,
+        let (proven, statements_through) = match stands.closed_as.as_deref() {
+            None => (None, None),
             Some("MOVED") => {
                 let return_matched = match &stands.return_request_id {
                     Some(request_id) => Some(matched(tx, request_id).await?),
                     None => None,
                 };
-                Some(OnTheStatements::Moved {
+                let moved = OnTheStatements::Moved {
                     movement_matched: matched(tx, &key).await?,
                     return_matched,
-                })
+                };
+                (Some(moved), None)
             }
-            Some(_) => Some(OnTheStatements::NotMoved {
-                every_day_taken: sqlx::query_scalar(EVERY_DAY_TAKEN)
-                    .bind(CURRENCY)
-                    .bind(stands.granted_on)
-                    .bind(stands.last_held_on)
-                    .fetch_one(&mut *tx)
-                    .await?,
-                names_the_request: sqlx::query_scalar(NAMES_THE_REQUEST)
-                    .bind(&key)
-                    .bind(stands.outcome_number)
-                    .fetch_one(&mut *tx)
-                    .await?,
-            }),
+            Some(_) => {
+                let (statements, through) = self.statements(tx, stands).await?;
+                let not_moved = OnTheStatements::NotMoved {
+                    statements,
+                    names_the_request: sqlx::query_scalar(NAMES_THE_REQUEST)
+                        .bind(CURRENCY)
+                        .bind(&key)
+                        .bind(stands.outcome_number)
+                        .fetch_one(&mut *tx)
+                        .await?,
+                };
+                (Some(not_moved), through)
+            }
         };
-        Ok(HeldBatch {
+        let held = HeldBatch {
             proven,
+            banking_last_said_a_return_is_not_proven: stands
+                .banking_last_said_a_return_is_not_proven,
+            return_proven: stands.return_request_id.is_some(),
             payments_stopped: stands.payments_stopped,
-        })
+        };
+        Ok((held, statements_through))
     }
 
     pub async fn releasable(&self, batch_id: Uuid) -> Result<Option<Releasable>, sqlx::Error> {
@@ -300,7 +360,12 @@ impl Releases {
         let Some(stands) = self.stands(&mut tx, batch_id).await? else {
             return Ok(None);
         };
-        let unmet = self.held(&mut tx, batch_id, &stands).await?.unmet();
+        let (unmet, statements_through) = if stands.open_holds > 0 {
+            let (held, through) = self.held(&mut tx, batch_id, &stands).await?;
+            (held.unmet(), through)
+        } else {
+            (Vec::new(), None)
+        };
         let asked = sqlx::query_as(OPEN_REQUEST)
             .bind(batch_id)
             .fetch_optional(&mut *tx)
@@ -310,6 +375,7 @@ impl Releases {
             open_holds: stands.open_holds,
             last_hold: stands.last_hold,
             unmet,
+            statements_through,
             asked,
         }))
     }
@@ -348,9 +414,13 @@ impl Releases {
         let (Some(through_hold), true) = (stands.last_hold, stands.open_holds > 0) else {
             return Ok(Err(NotAsked::NotHeld));
         };
-        let unmet = self.held(&mut tx, batch_id, &stands).await?.unmet();
+        let (held, statements_through) = self.held(&mut tx, batch_id, &stands).await?;
+        let unmet = held.unmet();
         let (Some(closed_as), true) = (stands.closed_as.as_deref(), unmet.is_empty()) else {
-            return Ok(Err(NotAsked::Unmet(unmet)));
+            return Ok(Err(NotAsked::Unmet {
+                unmet,
+                statements_through,
+            }));
         };
         let returned = stands.return_request_id.is_some();
         let new = NewApproval {
@@ -453,7 +523,7 @@ impl Releases {
         if !seen.is_all_of(stands.last_hold) {
             return overtaken(NEW_CONTRADICTION);
         }
-        let unmet = self.held(&mut tx, batch_id, &stands).await?.unmet();
+        let unmet = self.held(&mut tx, batch_id, &stands).await?.0.unmet();
         if !unmet.is_empty() {
             return overtaken(&names(&unmet));
         }

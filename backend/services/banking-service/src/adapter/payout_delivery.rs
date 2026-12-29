@@ -47,6 +47,7 @@ struct Due {
     batch_id: PayoutPublicId,
     kind: String,
     hold_number: i64,
+    return_unproven: Option<bool>,
     transaction_number: Option<i64>,
     of_the_account: Option<bool>,
     movement_number: Option<i64>,
@@ -74,6 +75,7 @@ impl Due {
             },
             PayoutEvidence::Hold => Evidence::Hold {
                 hold_number: self.hold_number,
+                return_not_proven: self.return_unproven?,
             },
         };
         Some((kind, evidence))
@@ -83,7 +85,7 @@ impl Due {
 macro_rules! due {
     ($of:literal) => {
         concat!(
-            "SELECT d.batch_id, d.kind, d.hold_number, d.transaction_number, d.of_the_account, \
+            "SELECT d.batch_id, d.kind, d.hold_number, d.return_unproven, d.transaction_number, d.of_the_account, \
                (SELECT m.transaction_number FROM payout_batch_delivery m \
                 WHERE m.batch_id = d.batch_id AND m.kind = 'MOVEMENT') AS movement_number, \
                (SELECT back.request_id FROM pretend_bank_received_transfer back \
@@ -160,7 +162,13 @@ impl Delivery {
                 queue(&mut tx, batch_id, PayoutEvidence::Return, number, None).await?;
             }
             None => {
-                hold(&mut tx, &attempt_key, HoldCause::ReturnNotProven).await?;
+                hold(
+                    &mut tx,
+                    &attempt_key,
+                    HoldCause::ReturnNotProven,
+                    &self.zone,
+                )
+                .await?;
                 look_again(&mut tx, batch_id, PayoutEvidence::Hold, LOOK_AGAIN).await?;
             }
         }
@@ -187,7 +195,13 @@ impl Delivery {
             return Ok(false);
         };
         if !self.still_proven(&mut tx, &due, kind).await? {
-            hold(&mut tx, &attempt.attempt_key, HoldCause::NoLongerProven).await?;
+            hold(
+                &mut tx,
+                &attempt.attempt_key,
+                HoldCause::NoLongerProven,
+                &self.zone,
+            )
+            .await?;
             look_again(&mut tx, due.batch_id, kind, LOOK_AGAIN).await?;
             tx.commit().await?;
             return Ok(true);
@@ -243,9 +257,21 @@ impl Delivery {
         .rows_affected()
             == 1;
         if current && !taken {
-            hold(&mut tx, &attempt.attempt_key, HoldCause::RefusedByTheLedger).await?;
+            hold(
+                &mut tx,
+                &attempt.attempt_key,
+                HoldCause::RefusedByTheLedger,
+                &self.zone,
+            )
+            .await?;
         } else if current && !self.still_proven(&mut tx, due, kind).await? {
-            hold(&mut tx, &attempt.attempt_key, HoldCause::NoLongerProven).await?;
+            hold(
+                &mut tx,
+                &attempt.attempt_key,
+                HoldCause::NoLongerProven,
+                &self.zone,
+            )
+            .await?;
         }
         if current && !taken {
             look_again(&mut tx, due.batch_id, kind, TELL_WHAT_WAS_REFUSED_AGAIN).await?;
@@ -269,7 +295,13 @@ impl Delivery {
         if !self.still_proven(&mut tx, &closed, kind).await?
             && let Some(attempt) = Attempt::lock(&mut tx, closed.batch_id).await?
         {
-            hold(&mut tx, &attempt.attempt_key, HoldCause::NoLongerProven).await?;
+            hold(
+                &mut tx,
+                &attempt.attempt_key,
+                HoldCause::NoLongerProven,
+                &self.zone,
+            )
+            .await?;
         }
         look_again(&mut tx, closed.batch_id, kind, LOOK_AGAIN).await?;
         tx.commit().await?;

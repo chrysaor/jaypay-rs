@@ -49,7 +49,7 @@ pub(super) async fn observe_in(
         .and_then(|(kind, _)| PayoutEvidence::named(kind));
     match after_an_answer(queued, answer) {
         EvidenceStep::Nothing => Ok(()),
-        EvidenceStep::Hold => hold(db, &attempt.attempt_key, HoldCause::BankAnswer).await,
+        EvidenceStep::Hold => hold(db, &attempt.attempt_key, HoldCause::BankAnswer, zone).await,
         EvidenceStep::Prove(kind) => {
             let number = proven(db, attempt.batch_id, kind, zone).await?;
             match (number, outcome) {
@@ -60,7 +60,7 @@ pub(super) async fn observe_in(
                     queue(db, attempt.batch_id, kind, number, of_the_account).await
                 }
                 (Some(number), Some((_, before))) if number == before => Ok(()),
-                _ => hold(db, &attempt.attempt_key, HoldCause::BankAnswer).await,
+                _ => hold(db, &attempt.attempt_key, HoldCause::BankAnswer, zone).await,
             }
         }
     }
@@ -122,10 +122,16 @@ const SEEN_OF_THE_BANK: &str = "SELECT concat_ws('|', \
         FROM payout_batch_delivery d WHERE d.batch_id = a.batch_id AND d.kind <> 'HOLD')) \
      FROM payout_batch_attempt a WHERE a.batch_id = $1";
 
+const SENT_BACK: &str = "SELECT EXISTS (SELECT FROM payout_batch_attempt a \
+       JOIN pretend_bank_received_transfer r ON r.request_id = a.attempt_key \
+       JOIN pretend_bank_return back ON back.original_number = r.transaction_number \
+     WHERE a.batch_id = $1)";
+
 pub(super) async fn hold(
     db: &mut PgConnection,
     attempt_key: &str,
     because: HoldCause,
+    zone: &BusinessZone,
 ) -> Result<(), sqlx::Error> {
     let batch_id: Option<PayoutPublicId> = sqlx::query_scalar(
         "SELECT batch_id FROM payout_batch_attempt WHERE attempt_key = $1 FOR UPDATE",
@@ -140,12 +146,18 @@ pub(super) async fn hold(
         .bind(batch_id)
         .fetch_one(&mut *db)
         .await?;
+    let sent_back: bool = sqlx::query_scalar(SENT_BACK)
+        .bind(batch_id)
+        .fetch_one(&mut *db)
+        .await?;
+    let return_unproven = sent_back && return_in(db, batch_id, zone).await?.is_none();
+    let seen = format!("{seen}|{return_unproven}");
     let number: Option<i64> = sqlx::query_scalar(
         "INSERT INTO payout_batch_delivery
-             (batch_id, kind, hold_number, held_because, held_on, queued_at, due_at)
+             (batch_id, kind, hold_number, held_because, held_on, return_unproven, queued_at, due_at)
          SELECT $1, 'HOLD',
              (SELECT coalesce(max(hold_number), 0) + 1 FROM payout_batch_delivery WHERE batch_id = $1),
-             $2, $3, clock_timestamp(), clock_timestamp()
+             $2, $3, $4, clock_timestamp(), clock_timestamp()
          WHERE NOT EXISTS (SELECT FROM payout_batch_delivery
                            WHERE batch_id = $1 AND kind = 'HOLD' AND held_on = $3)
          RETURNING hold_number",
@@ -153,6 +165,7 @@ pub(super) async fn hold(
     .bind(batch_id)
     .bind(because.name())
     .bind(&seen)
+    .bind(return_unproven)
     .fetch_optional(&mut *db)
     .await?;
     if let Some(hold_number) = number {
@@ -160,6 +173,7 @@ pub(super) async fn hold(
             attempt_key,
             hold_number,
             because = because.name(),
+            return_unproven,
             "The bank evidence of a payout batch contradicts itself or the ledger, so the batch is held"
         );
     }

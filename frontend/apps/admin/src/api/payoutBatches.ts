@@ -57,6 +57,7 @@ const releaseSchema = z.object({
   holds: z.number(),
   throughHold: z.number().nullable(),
   unmet: z.array(z.string()),
+  statementsThrough: z.string().nullable(),
   asked: z.object({ approvalId: z.number(), throughHold: z.number(), status: z.string(), askedAt: z.string() }).nullable(),
 })
 

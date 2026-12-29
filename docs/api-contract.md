@@ -2185,7 +2185,7 @@ Response body: `object`
 
 `GET /ledger/payout-progress/batches/{batchId}` answers one batch or draft as the list does, also a draft that was dropped, with what the [statement of the bank](flow-states.md#lines-of-the-bank-and-entries-of-the-ledger-matched-by-request) says of it. `statement` is null while the matching has not started. Otherwise it has `MOVEMENT`, and `RETURN` once the money came back. `MATCHED` names the `day` of the statement, `CHANGED_AFTER_THE_MATCH` says that the bank changed or withdrew the line later, `LINE_WITHOUT_AN_ENTRY` that only the bank knows the transfer, and `NOT_YET` that no line is there. An id that no batch and no draft has answers 404 `PAYOUT_BATCH_NOT_FOUND`.
 
-`held` is the earliest hold that is open, and `held.number` its number among the holds of the batch. `release` is null for a batch without an open hold and without a request to release one. Otherwise `release.holds` counts the open holds and `release.throughHold` is the number of the last hold, which a [request to release them](#post-ledgerpayout-progressbatchesbatchidhold-release) would name. `release.unmet` lists what the ledger cannot prove now, in the codes of that request, and is empty when a release can be asked for. `release.asked` is the request that waits for its approval or is approved and not carried out yet, with the hold it had seen.
+`held` is the earliest hold that is open, and `held.number` its number among the holds of the batch. `release` is null for a batch without an open hold and without a request to release one. Otherwise `release.holds` counts the open holds and `release.throughHold` is the number of the last hold, which a [request to release them](#post-ledgerpayout-progressbatchesbatchidhold-release) would name. `release.unmet` lists what the ledger cannot prove now, in the codes of that request, and is empty when a release can be asked for. `release.statementsThrough` is the last day whose statement a `REFUSED` or `CANCELLED` batch waits for, as `YYYY-MM-DD` in the business zone, and null for a batch that moved or has no outcome and while the bank holidays that decide the day are not listed. The ledger reads the statements for `unmet` only while a hold is open. `release.asked` is the request that waits for its approval or is approved and not carried out yet, with the hold it had seen.
 
 Request body: none
 
@@ -3712,6 +3712,7 @@ Request body: `object`
 | `returnRequestId` | `string` |
 | `ofTheAccount` | `boolean` |
 | `holdNumber` | `integer` |
+| `returnNotProven` | `boolean` |
 
 | `kind` | With | What the ledger does, in one transaction |
 | --- | --- | --- |
@@ -3719,7 +3720,7 @@ Request body: `object`
 | `REFUSAL` | `transactionNumber`, `ofTheAccount` | Closes the batch as `REFUSED`, frees what was unresolved and puts the release of the payments to a later batch on the list |
 | `CANCELLATION` | `transactionNumber` | As a refusal, as `CANCELLED` |
 | `RETURN` | `transactionNumber` of the movement, `returnNumber` and `returnRequestId`, the number and the request under which the bank booked the money back | Books the amount back in one entry and puts the reversal of every confirmation on the list. The batch stays `MOVED` and its payments are in no later batch |
-| `HOLD` | `holdNumber`, the number banking-service gave this hold among the holds of the batch, 1 or more | Holds the batch under the next number of the ledger. Of its terms only the batch and the merchant are compared. Without `holdNumber` it answers 400 |
+| `HOLD` | `holdNumber`, the number banking-service gave this hold among the holds of the batch, 1 or more, and `returnNotProven`, whether the bank has a record of money it sent back for this transfer that banking-service could not prove as a return of the whole amount | Holds the batch under the next number of the ledger and keeps `returnNotProven` with the hold. Of its terms only the batch and the merchant are compared. Without `holdNumber` or without `returnNotProven` it answers 400, and so does another kind with `returnNotProven` |
 
 The payments follow in parts, see [the work on them](flow-states.md#the-work-on-the-payments-of-a-batch), so the time of the answer does not grow with the batch.
 
@@ -3787,11 +3788,13 @@ The request names no hold. The ledger keeps the number of the last hold of the b
 | `OUTCOME_NOT_PROVEN` | The batch is closed as `MOVED`, `REFUSED` or `CANCELLED` by evidence the ledger took |
 | `MOVEMENT_NOT_ON_THE_STATEMENT` | The movement of a `MOVED` batch is [matched](flow-states.md#lines-of-the-bank-and-entries-of-the-ledger-matched-by-request) with one line of a statement. A line that the bank changed or withdrew after the match does not count, also when the bank gave it another request id |
 | `RETURN_NOT_ON_THE_STATEMENT` | The same for the return, when the ledger booked one |
-| `STATEMENT_NOT_COMPLETE` | For a `REFUSED` or `CANCELLED` batch the newest statement of every day from the day of the grant to the day of its last hold was taken into the matching, because a statement that is not there cannot say that no money moved |
+| `RETURN_NOT_PROVEN` | The hold that banking-service sent last does not say `returnNotProven`, or the ledger booked a return. Money that came back in part, twice or under a booking the bank corrected is still at JayPay, and a release would settle the batch as paid in full. No action finishes such a batch yet, see [the limits](limitations.md) |
+| `STATEMENT_NOT_COMPLETE` | For a `REFUSED` or `CANCELLED` batch the newest statement of every day from the day of the grant through the second banking day after the later of the grant and the last hold was taken into the matching, because a statement that is not there cannot say that no money moved. `statementsThrough` names that last day |
+| `BANK_HOLIDAYS_NOT_LISTED` | The [holidays of the banks](runbooks/bank-holidays.md) are listed for every year that this second banking day needs. Without the list the day is unknown and the batch stays held until a release lists the year |
 | `REQUEST_ON_THE_STATEMENT` | For a `REFUSED` or `CANCELLED` batch no line and no match of a statement names the request of the batch or the bank number of its evidence, under whatever request id |
 | `PAYMENTS_STOPPED` | No [work on the payments](flow-states.md#the-work-on-the-payments-of-a-batch) is stopped and no hold for `PAYOUTS_DO_NOT_MATCH` is open. A [check](#post-ledgerpayout-progressbatchesbatchidrecheck) ends that one |
 
-When one does not hold at the request, it answers 409 `PAYOUT_HOLD_NOT_RELEASABLE` with the codes in `unmet`, and keeps nothing. When one does not hold at the approval, or a hold with a number above `throughHold` came meanwhile, the approval ends as `OVERTAKEN` with the reason, the holds stay and a new request is needed. An approval the requester sends is refused with 403 `APPROVAL_OF_OWN_REQUEST`.
+When one does not hold at the request, it answers 409 `PAYOUT_HOLD_NOT_RELEASABLE` with the codes in `unmet` and with `statementsThrough` as the batch has it, and keeps nothing. When one does not hold at the approval, or a hold with a number above `throughHold` came meanwhile, the approval ends as `OVERTAKEN` with the reason, the holds stay and a new request is needed. An approval the requester sends is refused with 403 `APPROVAL_OF_OWN_REQUEST`.
 
 A release ends every open hold up to `throughHold` in one transaction: each keeps its row with `endedBecause` `RELEASED` and the approval. The amount of the batch leaves what is unresolved, and the merchant stops waiting as `HELD_BY_EVIDENCE` unless another batch of it is held. No money is sent and no entry is written. payment-service settles what is left of the batch in its next run, and the merchant gets the ordinary batch of the next payout day. Evidence that comes later and contradicts the batch again is a new hold with the next number.
 

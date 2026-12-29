@@ -471,7 +471,13 @@ impl PretendBank {
         .execute(&mut *tx)
         .await?;
         if corrected.rows_affected() == 1 {
-            super::bank_evidence::hold(&mut tx, request_id, HoldCause::BookingCorrected).await?;
+            super::bank_evidence::hold(
+                &mut tx,
+                request_id,
+                HoldCause::BookingCorrected,
+                &self.zone,
+            )
+            .await?;
             let original: Option<String> = sqlx::query_scalar(
                 "SELECT original.request_id FROM pretend_bank_received_transfer corrected
                  JOIN pretend_bank_return link ON link.return_number = corrected.transaction_number
@@ -483,7 +489,8 @@ impl PretendBank {
             .fetch_optional(&mut *tx)
             .await?;
             if let Some(key) = original {
-                super::bank_evidence::hold(&mut tx, &key, HoldCause::BookingCorrected).await?;
+                super::bank_evidence::hold(&mut tx, &key, HoldCause::BookingCorrected, &self.zone)
+                    .await?;
             }
         }
         tx.commit().await

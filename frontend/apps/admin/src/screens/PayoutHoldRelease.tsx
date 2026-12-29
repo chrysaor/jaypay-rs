@@ -169,7 +169,7 @@ export function PayoutHoldRelease({ batchId, release }: { batchId: string; relea
           <strong>A release cannot be asked for yet.</strong>
           <ul>
             {unmet.map((code) => (
-              <li key={code}>{unmetOf(code)}</li>
+              <li key={code}>{unmetOf(code, release.statementsThrough)}</li>
             ))}
           </ul>
         </div>

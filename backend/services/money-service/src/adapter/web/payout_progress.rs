@@ -141,6 +141,7 @@ fn shown_releasable(release: &Releasable) -> Option<Value> {
             "holds": release.open_holds,
             "throughHold": release.last_hold,
             "unmet": names(&release.unmet),
+            "statementsThrough": release.statements_through.map(|day| day.to_string()),
             "asked": release.asked.as_ref().map(|asked| json!({
                 "approvalId": asked.approval_id,
                 "throughHold": asked.through_hold,
@@ -224,13 +225,17 @@ fn not_asked(why: NotAsked) -> Refused {
             "PAYOUT_BATCH_NOT_HELD",
             "No hold for what the bank said is open on this payout batch, so there is nothing to release. A hold for stopped payments ends by a recheck.",
         )),
-        NotAsked::Unmet(unmet) => Refused::Answered(Box::new(
+        NotAsked::Unmet {
+            unmet,
+            statements_through,
+        } => Refused::Answered(Box::new(
             (
                 StatusCode::CONFLICT,
                 Json(json!({
                     "error": "PAYOUT_HOLD_NOT_RELEASABLE",
                     "message": "The ledger cannot prove what a release needs, so the holds stay. Read unmet, mend what it names and ask again.",
                     "unmet": names(&unmet),
+                    "statementsThrough": statements_through.map(|day| day.to_string()),
                 })),
             )
                 .into_response(),

@@ -108,6 +108,7 @@ pub(super) enum Evidence {
     },
     Hold {
         hold_number: i64,
+        return_not_proven: bool,
     },
 }
 
@@ -127,13 +128,18 @@ struct EvidenceTold<'a> {
     of_the_account: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     hold_number: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    return_not_proven: Option<bool>,
 }
 
 impl<'a> EvidenceTold<'a> {
     fn of(attempt: &'a Attempt, evidence: Evidence) -> Self {
-        let hold_number = match evidence {
-            Evidence::Hold { hold_number } => Some(hold_number),
-            _ => None,
+        let (hold_number, return_not_proven) = match evidence {
+            Evidence::Hold {
+                hold_number,
+                return_not_proven,
+            } => (Some(hold_number), Some(return_not_proven)),
+            _ => (None, None),
         };
         let (kind, transaction, returned, of_the_account) = match evidence {
             Evidence::Movement { transaction_number } => (
@@ -181,6 +187,7 @@ impl<'a> EvidenceTold<'a> {
             return_request_id: returned.map(|(_, request_id)| request_id),
             of_the_account,
             hold_number,
+            return_not_proven,
         }
     }
 }
