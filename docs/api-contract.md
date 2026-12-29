@@ -340,7 +340,7 @@ The two endpoints under `/banking/firmbanking/recharge` are the charge and the r
 
 ### GET `/banking/account/{membershipId}`
 
-`GET /banking/account/{membershipId}` returns the current account of a member: the registration that the last row of `bank_account_change` of the member names as `account_after`. Every instance answers the same account, whatever ids the instances gave their registrations. It answers 404 `BANK_ACCOUNT_NOT_FOUND` when the member has no change record, or when that registration is not valid or is the company account of JayPay, and never an earlier registration in its place. The top-up, the settlement and the payout read this account. Decision [0278](decisions/0278-banking-service-chooses-the-account-of-a-payout.md).
+`GET /banking/account/{membershipId}` returns the current account of a member: the registration that the last row of `bank_account_change` of the member names as `account_after`. Every instance answers the same account, whatever ids the instances gave their registrations. It answers 404 `BANK_ACCOUNT_NOT_FOUND` when the member has no change record, or when that registration is not valid or is the company account of JayPay, and never an earlier registration in its place. The top-up, the settlement and the payout read this account. `currentSince` is when that last row was written, by the clock of the database of banking-service: since then this registration is the current one, also when the member went back to an account it had before. The ledger compares it with the time money [came back](#post-ledgerpayout-batches). Decision [0278](decisions/0278-banking-service-chooses-the-account-of-a-payout.md).
 
 Request body: none
 
@@ -351,6 +351,7 @@ Response body: `object`
 | `aggregateIdentifier` | `string` |
 | `bankAccountNumber` | `string` |
 | `bankName` | `string` |
+| `currentSince` | `instant` |
 | `linkedStatusIsValid` | `boolean` |
 | `membershipId` | `string` |
 | `registeredBankAccountId` | `string` |
@@ -2179,7 +2180,7 @@ Response body: `object`
 
 `GET /ledger/payout-progress/batches` lists the [batches of the payouts](flow-states.md#batches-of-the-payouts) and the [drafts](flow-states.md#the-draft-of-a-batch) that are not made yet, the newest first, with how far each is. The Payout batches page of the admin console reads it. Every staff role may, the gateway checks the role, and the route is there whatever the switches say, with an empty list before the first batch. A draft that was dropped leaves the list once its payments are released.
 
-`size` is 1 to 200 and 50 when it is not sent, and `after` is the `nextAfter` of the page before, which is null on the last page. `stuck=true` lists only what nothing moves on by itself: a held batch, a draft that stopped and a returned batch. Another value answers 400 `INVALID_BATCHES_ASKED`.
+`size` is 1 to 200 and 50 when it is not sent, and `after` is the `nextAfter` of the page before, which is null on the last page. `stuck=true` lists only what nothing moves on by itself: a held batch, a draft that stopped and a returned batch whose payments no later batch has taken. `takenAgain` says of a returned batch that every payment of it is in a later batch, or in a draft of one, and is false for every other batch. `merchantWaitsFor` is the reason in `payout_batch_wait` of the merchant of a returned batch that is not taken again, `RETURN_NOT_ON_THE_STATEMENT` or `NEW_ACCOUNT_NEEDED` among them, and null otherwise or while the merchant was not asked about since. Another value answers 400 `INVALID_BATCHES_ASKED`.
 
 `stage` is the last step the batch reached and `since` when it did. A hold goes before everything else, and a return before the end of the batch. `AT_THE_BANK` is a granted batch without a proven end, and `CONFIRMING` a moved one whose payments the ledger still confirms. `payments` and `amount` are those the batch was closed with, and `draft.payments` and `work[].payments` say how far the making and the work on the payments are. No payment is counted for the answer. Whether the payments are settled is the fact of payment-service, see [`GET /payment/payout-progress/batches`](#get-paymentpayout-progressbatches). When the ledger could not be read the answer is 503 `PAYOUT_PROGRESS_NOT_READ`.
 
@@ -2224,6 +2225,7 @@ Response body: `object`
 | `batches[].held.toldNumber` | `string, null` |
 | `batches[].madeAt` | `instant, null` |
 | `batches[].merchantId` | `string` |
+| `batches[].merchantWaitsFor` | `string, null` |
 | `batches[].ofTheAccount` | `boolean, null` |
 | `batches[].payments` | `int64` |
 | `batches[].payoutDay` | `date` |
@@ -2232,6 +2234,7 @@ Response body: `object`
 | `batches[].since` | `instant` |
 | `batches[].stage` | `one of HELD, DRAFT_STOPPED, DRAFT_DROPPED, DRAFT_FILLING, MADE, AT_THE_BANK, CONFIRMING, CONFIRMED, REFUSED, CANCELLED, RETURNED` |
 | `batches[].stuck` | `boolean` |
+| `batches[].takenAgain` | `boolean` |
 | `batches[].transactionNumber` | `string, null` |
 | `batches[].work` | `list of object` |
 | `batches[].work[].amount` | `int64` |
@@ -2285,6 +2288,7 @@ Response body: `object`
 | `batch.held.toldNumber` | `string, null` |
 | `batch.madeAt` | `instant, null` |
 | `batch.merchantId` | `string` |
+| `batch.merchantWaitsFor` | `string, null` |
 | `batch.ofTheAccount` | `boolean, null` |
 | `batch.payments` | `int64` |
 | `batch.payoutDay` | `date` |
@@ -2293,6 +2297,7 @@ Response body: `object`
 | `batch.since` | `instant` |
 | `batch.stage` | `one of HELD, DRAFT_STOPPED, DRAFT_DROPPED, DRAFT_FILLING, MADE, AT_THE_BANK, CONFIRMING, CONFIRMED, REFUSED, CANCELLED, RETURNED` |
 | `batch.stuck` | `boolean` |
+| `batch.takenAgain` | `boolean` |
 | `batch.transactionNumber` | `string, null` |
 | `batch.work` | `list of object` |
 | `batch.work[].amount` | `int64` |
@@ -3527,7 +3532,7 @@ Without a command nothing may tell whose debit it was. When no `wallet-paid` eve
 
 `payout` tells what the ledger keeps of the payout of the payment, whatever `records` says of the debit, and is `null` when it keeps nothing or the id is not `payment-<payment number>-decrease`. A stop, a cancellation and a hold of evidence are not in it. Its `records` is:
 
-- `KEPT` when every entry of the payout has the lines the payout gives it. `amount` is what the merchant was owed, `offset` the part that settled what the merchant owes, and `sent` the rest, which goes to the bank. `confirmed` tells whether `confirmed:payout:<payment number>` is there, and `returned` whether `returned:payout:<payment number>` is. A payout with nothing to send is never confirmed. `paidAgain` names each further transfer the bank made for it, by its request id, and whether it was `recovered`.
+- `KEPT` when every entry of the payout has the lines the payout gives it. `amount` is what the merchant was owed, `offset` the part that settled what the merchant owes, and `sent` the rest, which goes to the bank. `confirmed` tells whether the entry that confirms the transfer the payment is in now is there, and `returned` whether the entry that takes that one back is: `confirmed:payout:<payment number>` and `returned:payout:<payment number>` for the first transfer, and both with `:batch:<batchId>` at the end for a batch that sends the payment again after a return. `sentBefore` counts the earlier transfers of the payment that moved and came back, each of which has both of its entries, so a payment the bank returned once and that is in no later batch reads `confirmed` and `returned` with 0, and one that a later batch took reads 1. A payout with nothing to send is never confirmed. `paidAgain` names each further transfer the bank made for it, by its request id, and whether it was `recovered`.
 - `DISAGREES` for anything else. `evidence` names the first entry that did not hold with `entryKey`, shows it when it exists, and the other fields are `null` and `paidAgain` is empty.
 
 | `payout.evidence.reason` | What did not hold |
@@ -3603,6 +3608,7 @@ Response body: `object`
 | `payments[].payout.paidAgain[].requestId` | `string` |
 | `payments[].payout.records` | `one of KEPT, DISAGREES` |
 | `payments[].payout.returned` | `boolean` |
+| `payments[].payout.sentBefore` | `int64` |
 | `payments[].payout.sent` | `int64` |
 | `payments[].price` | `int64` |
 | `payments[].records` | `one of NOTHING, DEBITED, FAILED, VOIDED, DISAGREES` |
@@ -3705,9 +3711,10 @@ Request body: `object`
 | `merchantId` | `string` |
 | `payoutDay` | `string` |
 | `accountId` | `string` |
+| `accountCurrentSince` | `instant, null` |
 | `currency` | `string` |
 
-`payoutDay` is today in the business time zone, as `YYYY-MM-DD`. `accountId` is the current registration of the bank account of the merchant. The request names no payment and no amount. The ledger takes every payout it recorded [for a batch](#post-ledgerpayout-batchespayouts) that sends money and is in no batch that is open or moved, and closes that target in the request: it keeps the place of the last payout, the count and the sum. A payout recorded later waits for the next payout day. The request ends there, and a job [fills the draft and makes the batch](flow-states.md#the-draft-of-a-batch). Send the same request again to read how far it is.
+`payoutDay` is today in the business time zone, as `YYYY-MM-DD`. `accountId` is the current registration of the bank account of the merchant, and `accountCurrentSince` the `currentSince` [banking-service answers for it](#get-bankingaccountmembershipid). A request without it is taken as one whose account is not known to be new. The request names no payment and no amount. The ledger takes every payout it recorded [for a batch](#post-ledgerpayout-batchespayouts) that sends money and is in no batch that is open or moved, and closes that target in the request: it keeps the place of the last payout, the count and the sum. A payout recorded later waits for the next payout day. The request ends there, and a job [fills the draft and makes the batch](flow-states.md#the-draft-of-a-batch). Send the same request again to read how far it is.
 
 A 200 carries `decision`:
 
@@ -3726,7 +3733,8 @@ A 200 carries `decision`:
 | `HELD_BY_EVIDENCE` | A batch of the merchant has a [hold](#post-ledgerpayout-batchesevidence). One with the reason `PAYOUTS_DO_NOT_MATCH` ends when a [check](#post-ledgerpayout-progressbatchesbatchidrecheck) finds every payment as recorded. The others end when [one person asks to release them and another approves](#post-ledgerpayout-progressbatchesbatchidhold-release) |
 | `LAST_BATCH_UNFINISHED` | The job confirms, reverses or releases the rest of the payments of the batch in `waitsFor`, see [the work on them](flow-states.md#the-work-on-the-payments-of-a-batch) |
 | `TOO_MANY_PAYMENTS` | More than 10,000 payments are ready, and no batch is made of a part of them. Nothing yet, see [0291](decisions/0291-a-merchant-is-paid-once-a-banking-day-by-one-transfer-for-many-payments.md) |
-| `NEW_ACCOUNT_NEEDED` | The merchant registers another account than the one the bank refused |
+| `NEW_ACCOUNT_NEEDED` | The merchant registers another account than the one the bank refused. After a return it registers another account than the one the money came back from, and after the ledger took the return: `accountCurrentSince` has to be later than the time the ledger recorded the return |
+| `RETURN_NOT_ON_THE_STATEMENT` | The bank sent a batch of the merchant back, its payments are in no later batch, and no line of a bank statement agrees with the return, or the line that agreed was changed. The statement of that day ends it. See [money that came back](flow-states.md#money-that-came-back-leaves-again) |
 | `OWES_MORE` | Later sales bring what is sent up to what the merchant owes |
 | `LIMIT_NOT_APPROVED`, `OVER_THE_MAXIMUM` | Two people approve a larger batch, see [the runbook](runbooks/payout-budget-limits.md#the-limits-of-a-batch) |
 | `OF_ANOTHER_INCARNATION` | A payout was recorded before the ledger was restored. Nothing yet, see [#911](https://github.com/chrysaor/jaypay-rs/issues/911) |
@@ -3838,6 +3846,7 @@ Request body: `object`
 | `merchantId` | `string` |
 | `payoutDay` | `string` |
 | `accountId` | `string` |
+| `accountCurrentSince` | `instant, null` |
 | `currency` | `string` |
 | `payments` | `integer` |
 | `amount` | `integer` |
@@ -3924,6 +3933,7 @@ Response body: `object`
 | `batch.held.toldNumber` | `string, null` |
 | `batch.madeAt` | `instant, null` |
 | `batch.merchantId` | `string` |
+| `batch.merchantWaitsFor` | `string, null` |
 | `batch.ofTheAccount` | `boolean, null` |
 | `batch.payments` | `int64` |
 | `batch.payoutDay` | `date` |
@@ -3932,6 +3942,7 @@ Response body: `object`
 | `batch.since` | `instant` |
 | `batch.stage` | `one of HELD, DRAFT_STOPPED, DRAFT_DROPPED, DRAFT_FILLING, MADE, AT_THE_BANK, CONFIRMING, CONFIRMED, REFUSED, CANCELLED, RETURNED` |
 | `batch.stuck` | `boolean` |
+| `batch.takenAgain` | `boolean` |
 | `batch.transactionNumber` | `string, null` |
 | `batch.work` | `list of object` |
 | `batch.work[].amount` | `int64` |
@@ -4005,6 +4016,7 @@ Response body: `object`
 | `batch.held.toldNumber` | `string, null` |
 | `batch.madeAt` | `instant, null` |
 | `batch.merchantId` | `string` |
+| `batch.merchantWaitsFor` | `string, null` |
 | `batch.ofTheAccount` | `boolean, null` |
 | `batch.payments` | `int64` |
 | `batch.payoutDay` | `date` |
@@ -4013,6 +4025,7 @@ Response body: `object`
 | `batch.since` | `instant` |
 | `batch.stage` | `one of HELD, DRAFT_STOPPED, DRAFT_DROPPED, DRAFT_FILLING, MADE, AT_THE_BANK, CONFIRMING, CONFIRMED, REFUSED, CANCELLED, RETURNED` |
 | `batch.stuck` | `boolean` |
+| `batch.takenAgain` | `boolean` |
 | `batch.transactionNumber` | `string, null` |
 | `batch.work` | `list of object` |
 | `batch.work[].amount` | `int64` |
@@ -6019,7 +6032,7 @@ Response body: `object`
 | `waits[].amount` | `int64` |
 | `waits[].merchantId` | `string` |
 | `waits[].notedAt` | `instant` |
-| `waits[].reason` | `one of PAYOUTS_NOT_RECORDED, HOLIDAYS_NOT_LISTED, ACCOUNT_NOT_REGISTERED, ACCOUNT_NOT_ANSWERED, LEDGER_NOT_ANSWERED, BALANCE_NEGATIVE, BLOCKED, OPEN_BATCH, BATCH_BEING_MADE, DRAFT_STOPPED, HELD_BY_EVIDENCE, LAST_BATCH_UNFINISHED, OF_ANOTHER_INCARNATION, TOO_MANY_PAYMENTS, NEW_ACCOUNT_NEEDED, OWES_MORE, LIMIT_NOT_APPROVED, OVER_THE_MAXIMUM` |
+| `waits[].reason` | `one of PAYOUTS_NOT_RECORDED, HOLIDAYS_NOT_LISTED, ACCOUNT_NOT_REGISTERED, ACCOUNT_NOT_ANSWERED, LEDGER_NOT_ANSWERED, BALANCE_NEGATIVE, BLOCKED, OPEN_BATCH, BATCH_BEING_MADE, DRAFT_STOPPED, HELD_BY_EVIDENCE, LAST_BATCH_UNFINISHED, OF_ANOTHER_INCARNATION, TOO_MANY_PAYMENTS, NEW_ACCOUNT_NEEDED, RETURN_NOT_ON_THE_STATEMENT, OWES_MORE, LIMIT_NOT_APPROVED, OVER_THE_MAXIMUM` |
 | `waits[].since` | `instant` |
 | `waits[].stuck` | `boolean` |
 | `waits[].waitsFor` | `string, null` |
