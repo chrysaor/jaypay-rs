@@ -28,7 +28,7 @@ use serde_json::{Value, json};
 use support::{
     NOWHERE, Postgres, TEST_TIMEOUT,
     bank_statement::{PretendBanking, reconciled},
-    serve,
+    sealed_draft, serve,
 };
 use tokio::{runtime::Runtime, time::sleep};
 use uuid::Uuid;
@@ -640,12 +640,15 @@ impl Books {
         .await;
         self.sql(&format!(
             "INSERT INTO payout_obligation (payment_id, debit_request_id, entry_key, merchant_id, owed, \
-               offset_kept, sent, provenance, control_incarnation, control_revision, for_batch) \
-               SELECT 55, 'payment-55-decrease', 'payout:55', 9, 300, 0, 300, 'LIVE', incarnation, revision, true \
+               offset_kept, sent, provenance, control_incarnation, control_revision, for_batch, \
+               batch_order) \
+               SELECT 55, 'payment-55-decrease', 'payout:55', 9, 300, 0, 300, 'LIVE', incarnation, revision, true, 1 \
                FROM payout_control; \
+             {}; \
              INSERT INTO payout_batch (batch_id, merchant_id, currency, payout_day, amount, payments) \
                VALUES ('{BATCH}', 9, 'KRW', '2026-01-10', 300, 1); \
-             INSERT INTO payout_batch_item (batch_id, payment_id, sent) VALUES ('{BATCH}', 55, 300)"
+             INSERT INTO payout_batch_item (batch_id, payment_id, sent) VALUES ('{BATCH}', 55, 300)",
+            sealed_draft(BATCH, 9, "2026-01-10", 300, 1)
         ))
         .await;
         let clearing = format!("payout-batch:{BATCH}");

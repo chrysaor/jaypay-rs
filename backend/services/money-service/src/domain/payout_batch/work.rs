@@ -50,6 +50,14 @@ pub struct PaymentSeen {
     pub reversal: Kept,
 }
 
+impl PaymentSeen {
+    pub fn is_untouched(self) -> bool {
+        self.as_granted
+            && !self.released
+            && (self.confirmation, self.command, self.reversal) == (Kept::Not, Kept::Not, Kept::Not)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PaymentStep {
     Write,

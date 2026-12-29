@@ -427,6 +427,21 @@ impl Paying {
     }
 
     pub(super) async fn runs(&self, instance: &Instance) -> SettlementRun {
+        let run = self.runs_once(instance).await;
+        if !self.waits_for_a_batch_that_is_being_made().await {
+            return run;
+        }
+        self.batches().post_the_payments().await;
+        self.runs_once(instance).await
+    }
+
+    async fn waits_for_a_batch_that_is_being_made(&self) -> bool {
+        self.count("SELECT count(*) FROM payout_batch_wait WHERE reason = 'BATCH_BEING_MADE'")
+            .await
+            > 0
+    }
+
+    pub(super) async fn runs_once(&self, instance: &Instance) -> SettlementRun {
         for _ in 0..50 {
             self.begins().await;
             let run = instance.payouts.turn().await.unwrap().unwrap();

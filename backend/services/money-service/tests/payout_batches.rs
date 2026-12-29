@@ -2,6 +2,8 @@
 mod banking_evidence;
 #[path = "payout_batches/banking_sends.rs"]
 mod banking_sends;
+#[path = "payout_batches/drafts.rs"]
+mod drafts;
 #[path = "payout_batches/evidence.rs"]
 mod evidence;
 #[path = "payout_obligations/grant_identity.rs"]
@@ -40,6 +42,7 @@ use reqwest::{RequestBuilder, StatusCode};
 use serde_json::{Value, json};
 use support::{Money, Postgres, business_zone, clock::Clock, new_member};
 use time::Date;
+use tokio::task::JoinHandle;
 
 const PRICE: i64 = 10_000;
 const ACCOUNT: i64 = 41;
@@ -194,14 +197,34 @@ impl Batches {
         answer
     }
 
-    async fn made(&self, merchant: &str) -> Value {
+    async fn closed(&self, merchant: &str) -> Value {
         let answer = self.make(merchant, ACCOUNT).await;
-        assert_eq!(answer["decision"], "MADE", "{answer}");
-        answer["batch"].clone()
+        assert_eq!(answer["decision"], "MAKING", "{answer}");
+        answer["draft"].clone()
+    }
+
+    async fn made(&self, merchant: &str) -> Value {
+        self.made_to(merchant, ACCOUNT).await
+    }
+
+    async fn made_to(&self, merchant: &str, account: i64) -> Value {
+        let answer = self.make(merchant, account).await;
+        assert_eq!(answer["decision"], "MAKING", "{answer}");
+        self.post_the_payments().await;
+        let sealed = self.make(merchant, account).await;
+        assert_eq!(sealed["decision"], "BATCH_OF_THE_DAY", "{sealed}");
+        assert_eq!(sealed["batch"]["batchId"], answer["draft"]["batchId"]);
+        sealed["batch"].clone()
     }
 
     async fn ready(&self, merchant: &str, coming: i64) -> Value {
+        self.ready_for(merchant, i64::from(coming > 0), coming)
+            .await
+    }
+
+    async fn ready_for(&self, merchant: &str, payments: i64, coming: i64) -> Value {
         let mut body = self.make_body(merchant, ACCOUNT).await;
+        body["payments"] = json!(payments);
         body["amount"] = json!(coming);
         let (status, answer) = self.asked("/ledger/payout-batches/readiness", &body).await;
         assert_eq!(status, StatusCode::OK, "{answer}");
@@ -254,7 +277,11 @@ impl Batches {
 
     async fn a_day_passes(&self) {
         self.money
-            .execute("UPDATE payout_batch SET payout_day = payout_day - 1")
+            .execute(
+                "UPDATE payout_batch SET payout_day = payout_day - 1;
+                 UPDATE payout_batch_draft SET payout_day = payout_day - 1,
+                     day_ends_at = day_ends_at - interval '1 day'",
+            )
             .await;
     }
 
@@ -329,6 +356,32 @@ fn sorted(paid: &[&Paid]) -> Vec<String> {
 
 fn names(items: Vec<(String, i64)>) -> Vec<String> {
     items.into_iter().map(|(id, _)| id).collect()
+}
+
+const TRIES: usize = 10;
+
+fn sent(request: RequestBuilder) -> JoinHandle<(StatusCode, Value)> {
+    tokio::spawn(async move {
+        let answer = request.send().await.unwrap();
+        let status = answer.status();
+        let body = answer.text().await.unwrap();
+        (status, serde_json::from_str(&body).unwrap_or(Value::Null))
+    })
+}
+
+async fn waits_before_it_is_answered<T>(
+    money: &Money,
+    statement: &str,
+    before: &JoinHandle<T>,
+) -> bool {
+    tokio::select! {
+        _ = until_waits_for(money, statement) => true,
+        () = async {
+            while !before.is_finished() {
+                tokio::task::yield_now().await;
+            }
+        } => false,
+    }
 }
 
 async fn until_waits_for(money: &Money, statement: &str) -> i32 {

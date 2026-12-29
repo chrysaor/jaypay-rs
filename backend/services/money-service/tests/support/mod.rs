@@ -338,6 +338,15 @@ pub async fn ledger_service_on(database: Database) -> Router {
     .service
 }
 
+pub fn sealed_draft(batch: &str, merchant: i64, day: &str, amount: i64, payments: i64) -> String {
+    format!(
+        "INSERT INTO payout_batch_draft (batch_id, merchant_id, currency, payout_day, day_ends_at, account_id, \
+           incarnation, through_order, of_payments, of_amount, passed_order, payments, amount, sealed_at) \
+         SELECT '{batch}', {merchant}, 'KRW', '{day}', '{day}'::date + 1, 9, incarnation, 1, {payments}, {amount}, \
+           1, {payments}, {amount}, now() FROM payout_control"
+    )
+}
+
 pub fn asked<T: std::str::FromStr>(name: &str, otherwise: T) -> T {
     std::env::var(name).map_or(otherwise, |asked| {
         asked

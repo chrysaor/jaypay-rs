@@ -123,9 +123,16 @@ async fn the_steps_that_pay_a_merchant_of_many_payments_are_timed() {
     assert_eq!(due.len(), 1);
 
     let began = Instant::now();
-    assert_eq!(paying.runs(&instance).await, SettlementRun::PaidOut);
+    assert_eq!(paying.runs_once(&instance).await, SettlementRun::PaidOut);
     let whole = began.elapsed();
     let ledger = paying.ledger.answers_since_the_last_look();
+    let began = Instant::now();
+    paying.batches().post_the_payments().await;
+    let making = began.elapsed();
+    let began = Instant::now();
+    assert_eq!(paying.runs_once(&instance).await, SettlementRun::PaidOut);
+    let sending = began.elapsed();
+    let sent = paying.ledger.answers_since_the_last_look();
     let bank = paying.bank.answers_since_the_last_look();
     let recorded: Vec<_> = ledger
         .iter()
@@ -136,7 +143,8 @@ async fn the_steps_that_pay_a_merchant_of_many_payments_are_timed() {
     let slowest = recorded.iter().map(|answer| answer.took).max().unwrap();
     let (ready, make) = (only(&ledger, READINESS), only(&ledger, MAKE));
     let recording = make.asked - (ready.asked + ready.took);
-    let linking = only(&bank, PREPARE).asked - (make.asked + make.took);
+    let made = only(&sent, READINESS);
+    let linking = only(&bank, PREPARE).asked - (made.asked + made.took);
     println!(
         "measured {payments} payments: record {recording:?}, {:?} each, of it the ledger {of_the_ledger:?}, {:?} each, slowest {slowest:?}",
         each(recording, payments),
@@ -149,7 +157,7 @@ async fn the_steps_that_pay_a_merchant_of_many_payments_are_timed() {
         apart(&recorded[payments - tenth..]),
     );
     println!(
-        "measured {payments} payments: make {:?}, link {linking:?}, the whole run {whole:?}",
+        "measured {payments} payments: close {:?}, the run that records them {whole:?}, the ledger makes the batch in {making:?}, link {linking:?}, the run that sends it {sending:?}",
         make.took
     );
 

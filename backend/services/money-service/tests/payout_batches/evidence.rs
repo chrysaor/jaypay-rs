@@ -6,8 +6,8 @@ use std::{
 use serde_json::Value;
 
 use super::{
-    ACCOUNT, ANOTHER_ACCOUNT, Batches, Caller, PRICE, Paid, StatusCode, json, names, new_member,
-    sorted, until_waits_for,
+    ACCOUNT, ANOTHER_ACCOUNT, Batches, Caller, PRICE, Paid, StatusCode, TRIES, json, names,
+    new_member, sent, sorted, until_waits_for, waits_before_it_is_answered,
 };
 use crate::support::concurrently;
 
@@ -306,10 +306,9 @@ async fn payouts_refused_for_the_account_wait_for_another_one() {
 
     let waits = batches.make(&granted.merchant, ACCOUNT).await;
     assert_eq!(waits["reason"], "NEW_ACCOUNT_NEEDED", "{waits}");
-    let made = batches.make(&granted.merchant, ANOTHER_ACCOUNT).await;
+    let made = batches.made_to(&granted.merchant, ANOTHER_ACCOUNT).await;
 
-    assert_eq!(made["decision"], "MADE", "{made}");
-    assert_eq!(made["batch"]["amount"], 6 * PRICE);
+    assert_eq!(made["amount"], 6 * PRICE);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -629,27 +628,39 @@ async fn evidence_is_taken_under_a_stop_and_after_the_round_moved() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_batch_asked_for_while_a_refusal_closes_the_last_one_waits_for_what_it_releases() {
+    for _ in 0..TRIES {
+        if waits_for_what_the_refusal_releases().await {
+            return;
+        }
+    }
+    panic!("no request for a batch waited for the refusal that closes the last one");
+}
+
+async fn waits_for_what_the_refusal_releases() -> bool {
     let granted = Granted::start().await;
     let batches = &granted.batches;
     batches.a_day_passes().await;
+    let refusal = batches.evidence_body(&granted.batch, "REFUSAL", 71).await;
+    let asked = batches.make_body(&granted.merchant, ACCOUNT).await;
     let mut holder = batches.money.owner.begin().await.unwrap();
     sqlx::query("SELECT 1 FROM payout_usage FOR UPDATE")
         .execute(&mut *holder)
         .await
         .unwrap();
-    let body = batches.evidence_body(&granted.batch, "REFUSAL", 71).await;
-    let closing = batches.post(&batches.banking, EVIDENCE, &body);
-    let closing = tokio::spawn(async move { closing.send().await.unwrap().status() });
+    let closing = sent(batches.post(&batches.banking, EVIDENCE, &refusal));
     until_waits_for(&batches.money, CHANGE_OF_THE_USAGE).await;
-    let body = batches.make_body(&granted.merchant, ACCOUNT).await;
-    let making = batches.post(&batches.payment, "/ledger/payout-batches", &body);
-    let making = tokio::spawn(async move { making.send().await.unwrap().text().await.unwrap() });
-    until_waits_for(&batches.money, "hashtext('payout-batch')").await;
+    let making = sent(batches.post(&batches.payment, "/ledger/payout-batches", &asked));
+    if !waits_before_it_is_answered(&batches.money, "hashtext('payout-batch')", &closing).await {
+        return false;
+    }
 
     holder.commit().await.unwrap();
 
-    assert_eq!(closing.await.unwrap(), StatusCode::OK);
-    let waits: Value = serde_json::from_str(&making.await.unwrap()).unwrap();
+    let (closed, (status, waits)) = (closing.await.unwrap(), making.await.unwrap());
+    if [closed.0, status].contains(&StatusCode::SERVICE_UNAVAILABLE) {
+        return false;
+    }
+    assert_eq!(closed.0, StatusCode::OK, "{}", closed.1);
     assert_eq!(waits["reason"], "LAST_BATCH_UNFINISHED", "{waits}");
     batches.post_the_payments().await;
     let made = batches.made(&granted.merchant).await;
@@ -657,6 +668,7 @@ async fn a_batch_asked_for_while_a_refusal_closes_the_last_one_waits_for_what_it
         names(batches.items(&made).await),
         sorted(&granted.paid.iter().collect::<Vec<_>>())
     );
+    true
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -683,10 +695,9 @@ async fn a_movement_that_waits_for_the_usage_keeps_no_refund_no_payout_and_no_ot
             .post_json("/ledger/refund-decisions", &refunded)
             .await;
         let payout = batches.record(&waiting, PRICE, 0).await;
-        let made = batches.make(&other, ACCOUNT).await;
+        batches.made_to(&other, ACCOUNT).await;
         assert_eq!(refund.0, StatusCode::OK, "{}", refund.1);
         assert_eq!(payout.0, StatusCode::OK, "{}", payout.1);
-        assert_eq!(made["decision"], "MADE", "{made}");
     };
     let blocked = async {
         loop {

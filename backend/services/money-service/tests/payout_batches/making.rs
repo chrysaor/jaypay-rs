@@ -1,8 +1,9 @@
 use super::{
-    ACCOUNT, ANOTHER_ACCOUNT, Batches, NOT_OF_THE_ACCOUNT, OF_THE_ACCOUNT, PRICE, StatusCode,
+    ACCOUNT, ANOTHER_ACCOUNT, Batches, NOT_OF_THE_ACCOUNT, OF_THE_ACCOUNT, PRICE, Paid, StatusCode,
     closing, json, names, new_member, sorted, until_waits_for,
 };
 use crate::support::{business_zone, concurrently, serve};
+use money_service::ledger::{Command, FINGERPRINT_VERSION, Operation};
 use sqlx::Connection;
 
 const MANY: i64 = 1_000 * PRICE;
@@ -35,14 +36,20 @@ async fn two_instances_asked_at_once_make_one_batch_of_every_recorded_payout() {
     .await;
     let made = answers
         .iter()
-        .filter(|answer| answer["decision"] == "MADE")
+        .filter(|answer| answer["decision"] == "MAKING")
         .count();
-    assert_eq!(made, 1, "{answers:?}");
-    let batch = &answers[0]["batch"];
+    assert_eq!(made, 8, "{answers:?}");
     assert!(
-        answers.iter().all(|answer| answer["batch"] == *batch),
+        answers.iter().all(|answer| answer == &answers[0]),
         "{answers:?}"
     );
+    assert_eq!(
+        batches
+            .total("SELECT count(*) FROM payout_batch_draft")
+            .await,
+        1
+    );
+    let batch = &batches.made(&merchant).await;
     assert_eq!(batch["amount"], 6 * PRICE);
     assert_eq!(batch["payments"], 3);
     assert_eq!(batch["state"], "OPEN");
@@ -119,12 +126,10 @@ async fn a_batch_asked_for_while_the_last_one_closes_waits_and_takes_what_it_rel
         .unwrap();
     closer.commit().await.unwrap();
     let answer: super::Value = serde_json::from_str(&asked.await.unwrap()).unwrap();
-    assert_eq!(answer["decision"], "MADE", "{answer}");
-    assert_eq!(answer["batch"]["amount"], 3 * PRICE);
-    assert_eq!(
-        names(batches.items(&answer["batch"]).await),
-        sorted(&[&first, &late])
-    );
+    assert_eq!(answer["decision"], "MAKING", "{answer}");
+    assert_eq!(answer["draft"]["ofAmount"], 3 * PRICE);
+    let next = batches.made(&merchant).await;
+    assert_eq!(names(batches.items(&next).await), sorted(&[&first, &late]));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -156,12 +161,8 @@ async fn a_refused_account_is_not_used_again_and_a_new_one_carries_everything() 
     let ready = batches.ready(&merchant, PRICE).await;
     assert_eq!(ready["reason"], "NEW_ACCOUNT_NEEDED", "{ready}");
     assert_eq!(ready["since"], waits["since"]);
-    let made = batches.make(&merchant, ANOTHER_ACCOUNT).await;
-    assert_eq!(made["decision"], "MADE", "{made}");
-    assert_eq!(
-        names(batches.items(&made["batch"]).await),
-        sorted(&[&first, &late])
-    );
+    let made = batches.made_to(&merchant, ANOTHER_ACCOUNT).await;
+    assert_eq!(names(batches.items(&made).await), sorted(&[&first, &late]));
     assert_eq!(
         batches
             .total("SELECT count(*) FROM payout_batch_wait")
@@ -241,8 +242,12 @@ async fn a_merchant_with_its_own_maximum_uses_it_and_every_other_one_the_default
     }
 }
 
-async fn owes(batches: &Batches, merchant: &str, amount: i64) {
-    let paid = batches.recorded(merchant, amount).await;
+pub(super) async fn refunded_after_its_payout(
+    batches: &Batches,
+    merchant: &str,
+    paid: &Paid,
+    amount: i64,
+) {
     let (status, answer) = batches
         .money
         .post_json(
@@ -256,6 +261,11 @@ async fn owes(batches: &Batches, merchant: &str, amount: i64) {
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{answer}");
+}
+
+async fn owes(batches: &Batches, merchant: &str, amount: i64) {
+    let paid = batches.recorded(merchant, amount).await;
+    refunded_after_its_payout(batches, merchant, &paid, amount).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -486,6 +496,7 @@ async fn a_batch_needs_the_proven_caller_and_the_grants_switched_on() {
     let making = batches.make_body(&merchant, ACCOUNT).await;
     let mut asking = making.clone();
     asking["amount"] = json!(PRICE);
+    asking["payments"] = json!(1);
     let batch = json!({"batchId": uuid::Uuid::now_v7().to_string(), "merchantId": merchant, "amount": PRICE});
     let dispatching = batches.dispatch_body(&batch).await;
     let recording = paid.body(PRICE, 0);
@@ -601,13 +612,44 @@ impl Batches {
                      (VALUES ('MERCHANT_PAYABLES', '{merchant}', {PRICE}), \
                              ('BANK_TRANSFER_CLEARING', key, -{PRICE})) side (kind, owner, amount); \
                  INSERT INTO payout_obligation (payment_id, debit_request_id, entry_key, merchant_id, owed, \
-                     offset_kept, sent, provenance, control_incarnation, control_revision, for_batch) \
+                     offset_kept, sent, provenance, control_incarnation, control_revision, for_batch, batch_order) \
                    SELECT id, 'payment-' || id || '-decrease', key, {merchant}, {PRICE}, 0, {PRICE}, 'LIVE', \
-                     incarnation, revision, true FROM many CROSS JOIN payout_control; \
+                     incarnation, revision, true, nextval('payout_batch_order') FROM many CROSS JOIN payout_control; \
                  DROP TABLE many; RESET statement_timeout; \
                  ANALYZE ledger_entry; ANALYZE ledger_line; ANALYZE payout_obligation"
             ))
             .await;
+        let ids: Vec<String> = (first..first + payments).map(|id| id.to_string()).collect();
+        let fingerprints: Vec<String> = ids
+            .iter()
+            .map(|id| {
+                let debit = format!("payment-{id}-decrease");
+                Command::payout(
+                    Some("payment-service"),
+                    id,
+                    &debit,
+                    merchant,
+                    PRICE,
+                    0,
+                    None,
+                )
+                .fingerprint()
+            })
+            .collect();
+        sqlx::query(
+            "INSERT INTO ledger_command (scope, business_id, operation, caller, fingerprint, \
+                 fingerprint_version, result, entry_keys) \
+             SELECT $1, id, $2, 'payment-service', fingerprint, $3, 'RECORDED', ARRAY['payout:' || id] \
+             FROM unnest($4::text[], $5::text[]) AS paid (id, fingerprint)",
+        )
+        .bind(Operation::Payout.scope().name())
+        .bind(Operation::Payout.name())
+        .bind(FINGERPRINT_VERSION)
+        .bind(ids)
+        .bind(fingerprints)
+        .execute(self.money.owner.pool())
+        .await
+        .unwrap();
     }
 }
 
@@ -634,7 +676,7 @@ async fn a_merchant_with_more_payments_than_a_batch_takes_waits_whole_for_its_ow
 
     batches
         .money
-        .execute("UPDATE payout_obligation SET for_batch = false WHERE payment_id = 9000000000")
+        .execute("UPDATE payout_obligation SET for_batch = false, batch_order = NULL WHERE payment_id = 9000000000")
         .await;
     assert_eq!(batches.made(&merchant).await["payments"], 10_000);
 }

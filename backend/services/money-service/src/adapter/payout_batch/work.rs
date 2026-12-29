@@ -1,10 +1,14 @@
-use std::{collections::HashMap, time::Duration};
+use std::collections::HashMap;
 
-use jaypay_common::database::Database;
-use sqlx::{FromRow, PgConnection, PgPool};
+use jaypay_common::{
+    database::Database,
+    jobs::{HeldRun, LeasedRuns},
+};
+use sqlx::{FromRow, PgConnection};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
-use super::{begin, evidence::hold, lock_merchant};
+use super::{begin, draft, evidence::hold, lock_merchant};
 use crate::{
     adapter::{
         payout_records::{PayoutKept, PayoutRecords, payouts_of},
@@ -23,14 +27,9 @@ use crate::{
 const CONFIRMED_BY: &str = "banking-service";
 const CONFIRMED: &str = "CONFIRMED";
 
-const HELD: &str = "UPDATE scheduled_job_run SET moved_at = clock_timestamp(), \
-         leased_until = clock_timestamp() + make_interval(secs => $3), done = done + $4 \
-     WHERE run_id = $1 AND lease_id = $2 AND ended_at IS NULL AND leased_until > clock_timestamp() \
-     RETURNING stop_asked_by_change IS NOT NULL";
-
 const NEXT: &str = "SELECT work.batch_id, work.kind, work.through_payment_id, work.payments, work.amount, \
          batch.merchant_id, batch.payments AS of_payments, batch.amount AS of_amount, \
-         told.kind AS told_kind, told.transaction_number AS told_number \
+         told.kind AS told_kind, told.transaction_number AS told_number, work.served_at \
      FROM payout_batch_work work JOIN payout_batch batch USING (batch_id) \
      JOIN payout_batch_evidence told ON told.batch_id = work.batch_id AND CASE work.kind \
        WHEN 'CONFIRMATION' THEN told.kind = 'MOVEMENT' WHEN 'REVERSAL' THEN told.kind = 'RETURN' \
@@ -73,33 +72,6 @@ const STOP: &str = "UPDATE payout_batch_work SET served_at = clock_timestamp(), 
 const PUT_BEHIND: &str = "UPDATE payout_batch_work SET served_at = clock_timestamp() \
      WHERE batch_id = $1 AND done_at IS NULL AND stopped_at IS NULL";
 
-pub(super) struct Fence {
-    pub run_id: i64,
-    pub lease_id: Uuid,
-    pub lease: Duration,
-}
-
-impl Fence {
-    pub(super) async fn held(&self, pool: &PgPool) -> Result<Option<bool>, sqlx::Error> {
-        let mut connection = pool.acquire().await?;
-        self.counts(&mut connection, 0).await
-    }
-
-    async fn counts(
-        &self,
-        connection: &mut PgConnection,
-        payments: i64,
-    ) -> Result<Option<bool>, sqlx::Error> {
-        sqlx::query_scalar(HELD)
-            .bind(self.run_id)
-            .bind(self.lease_id)
-            .bind(self.lease.as_secs_f64())
-            .bind(payments)
-            .fetch_optional(connection)
-            .await
-    }
-}
-
 pub(super) enum Turned {
     Moved,
     NothingLeft,
@@ -122,6 +94,21 @@ struct Next {
     of_amount: i64,
     told_kind: String,
     told_number: i64,
+    served_at: OffsetDateTime,
+}
+
+enum Turn {
+    Work(Next),
+    Draft(draft::Draft),
+}
+
+impl Turn {
+    fn batch_id(&self) -> Uuid {
+        match self {
+            Self::Work(work) => work.batch_id,
+            Self::Draft(draft) => draft.batch_id,
+        }
+    }
 }
 
 #[derive(FromRow)]
@@ -140,18 +127,14 @@ impl Payment {
         self.payment_id.to_string()
     }
 
-    fn is_the_payout(&self, kept: &PayoutKept) -> bool {
-        kept.merchant == self.merchant_id.to_string()
-            && kept.amount == self.owed
-            && kept.offset == self.offset_kept
-            && kept.paid_again.is_empty()
-    }
-
     fn seen(&self, records: Option<&PayoutRecords>, command: Kept) -> PaymentSeen {
         let of = |posted: bool| if posted { Kept::AsExpected } else { Kept::Not };
         let kept = records.and_then(|records| records.as_ref().ok());
         PaymentSeen {
-            as_granted: self.as_granted && kept.is_some_and(|kept| self.is_the_payout(kept)),
+            as_granted: self.as_granted
+                && kept.is_some_and(|kept| {
+                    is_the_payout(kept, self.merchant_id, self.owed, self.offset_kept)
+                }),
             released: self.released,
             confirmation: kept.map_or(Kept::Otherwise, |kept| of(kept.confirmed)),
             command,
@@ -170,36 +153,69 @@ impl Payment {
     }
 }
 
-fn store(_: StoreFailed) -> sqlx::Error {
+pub(super) fn is_the_payout(
+    kept: &PayoutKept,
+    merchant_id: i64,
+    owed: i64,
+    offset_kept: i64,
+) -> bool {
+    kept.merchant == merchant_id.to_string()
+        && kept.amount == owed
+        && kept.offset == offset_kept
+        && kept.paid_again.is_empty()
+}
+
+pub(super) fn store(_: StoreFailed) -> sqlx::Error {
     sqlx::Error::Protocol("The entries of a payout batch were not recorded".into())
 }
 
 pub(super) async fn put_behind(database: &Database, batch_id: Uuid) -> Result<(), sqlx::Error> {
+    let mut tx = database.begin().await?;
     sqlx::query(PUT_BEHIND)
         .bind(batch_id)
-        .execute(database.pool())
+        .execute(&mut *tx)
         .await?;
-    Ok(())
+    draft::put_behind(&mut tx, batch_id).await?;
+    tx.commit().await
 }
 
 pub(super) async fn post_a_part(
     database: &Database,
-    fence: &Fence,
+    runs: &LeasedRuns,
+    held: &HeldRun,
     payments_at_once: i64,
     besides: &[Uuid],
 ) -> Result<Turned, sqlx::Error> {
     let mut tx = begin(database).await?;
-    let Some(next) = sqlx::query_as::<_, Next>(NEXT)
+    let work = sqlx::query_as::<_, Next>(NEXT)
         .bind(besides)
         .fetch_optional(&mut *tx)
-        .await?
-    else {
+        .await?;
+    let draft = draft::next(&mut tx, besides).await?;
+    let draft_first = match (&work, &draft) {
+        (Some(work), Some(draft)) => draft.served_at < work.served_at,
+        (None, _) => true,
+        (_, None) => false,
+    };
+    let Some(next) = (if draft_first {
+        draft.map(Turn::Draft)
+    } else {
+        work.map(Turn::Work)
+    }) else {
         return Ok(Turned::NothingLeft);
     };
-    let batch_id = next.batch_id;
+    let batch_id = next.batch_id();
     let posted = async {
-        let payments = next.post(&mut tx, payments_at_once).await?;
-        if fence.counts(&mut tx, payments).await?.is_none() {
+        let payments = match next {
+            Turn::Work(work) => work.post(&mut tx, payments_at_once).await?,
+            Turn::Draft(draft) => draft.move_on(&mut tx, payments_at_once).await?,
+        };
+        let done = u64::try_from(payments).unwrap_or(0);
+        if runs
+            .stop_asked_while_held_in(&mut tx, held, done)
+            .await?
+            .is_none()
+        {
             return Ok(Turned::LeaseLost);
         }
         tx.commit().await?;
@@ -252,7 +268,7 @@ impl Next {
         let ids: Vec<String> = payments.iter().map(Payment::id).collect();
         let names: Vec<&str> = ids.iter().map(String::as_str).collect();
         let records = payouts_of(tx, &names).await.map_err(store)?;
-        let commands = commands_of(tx, &names).await?;
+        let commands = confirmations_of(tx, &names).await?;
         let mut progress = Progress {
             through: self.through_payment_id,
             payments: self.payments,
@@ -353,36 +369,45 @@ impl Next {
     }
 }
 
-async fn commands_of(
+pub(super) async fn confirmations_of(
     tx: &mut PgConnection,
     payment_ids: &[&str],
 ) -> Result<HashMap<String, Kept>, sqlx::Error> {
-    let commands: Vec<_> = payment_ids
+    let asked: Vec<_> = payment_ids
         .iter()
-        .map(|id| Command::payout_confirmation(Some(CONFIRMED_BY), id))
+        .map(|id| {
+            (
+                Command::payout_confirmation(Some(CONFIRMED_BY), id),
+                Entry::confirmed_payout_key(id),
+            )
+        })
         .collect();
-    let Some(first) = commands.first() else {
+    commands_of(tx, &asked, CONFIRMED).await
+}
+
+pub(super) async fn commands_of(
+    tx: &mut PgConnection,
+    asked: &[(Command, String)],
+    result: &str,
+) -> Result<HashMap<String, Kept>, sqlx::Error> {
+    let Some((first, _)) = asked.first() else {
         return Ok(HashMap::new());
     };
+    let of = |read: fn(&(Command, String)) -> &str| asked.iter().map(read).collect::<Vec<_>>();
     let kept: Vec<(String, bool)> = sqlx::query_as(COMMANDS)
         .bind(first.operation().scope().name())
         .bind(first.operation().name())
-        .bind(CONFIRMED_BY)
-        .bind(CONFIRMED)
+        .bind(first.caller())
+        .bind(result)
         .bind(FINGERPRINT_VERSION)
-        .bind(payment_ids)
+        .bind(of(|(command, _)| command.business_id()))
         .bind(
-            commands
+            asked
                 .iter()
-                .map(Command::fingerprint)
+                .map(|(command, _)| command.fingerprint())
                 .collect::<Vec<_>>(),
         )
-        .bind(
-            payment_ids
-                .iter()
-                .map(|id| Entry::confirmed_payout_key(id))
-                .collect::<Vec<_>>(),
-        )
+        .bind(of(|(_, entry_key)| entry_key))
         .fetch_all(tx)
         .await?;
     Ok(kept

@@ -15,9 +15,12 @@ use crate::{
     },
 };
 
+mod draft;
 mod evidence;
 pub mod posting;
 mod work;
+pub use draft::Draft;
+use draft::{close_the_target, open_draft};
 pub use evidence::{EvidenceAnswer, EvidenceTerms, take_evidence};
 use work::unfinished_besides;
 
@@ -27,6 +30,12 @@ pub struct BatchAsked {
     pub merchant_id: i64,
     pub payout_day: Date,
     pub account_id: i64,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Coming {
+    pub payments: i64,
+    pub amount: i64,
 }
 
 #[derive(Clone, Debug, FromRow)]
@@ -79,7 +88,7 @@ pub enum BatchAnswer {
     Ready {
         amount: i64,
     },
-    Made(Batch),
+    Making(Draft),
     OfTheDay(Batch),
     Open(Batch),
     NothingToSend,
@@ -137,11 +146,23 @@ async fn lock_merchant(tx: &mut PgConnection, merchant_id: i64) -> Result<(), sq
     Ok(())
 }
 
+pub(super) async fn lock_the_order(
+    tx: &mut PgConnection,
+    merchant_id: i64,
+) -> Result<(), sqlx::Error> {
+    wait_at_most(tx, WAIT_OF_A_PAYOUT).await?;
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtext('payout-batch-order'), hashtext($1))")
+        .bind(merchant_id.to_string())
+        .execute(&mut *tx)
+        .await?;
+    Ok(())
+}
+
 pub async fn readiness(
     database: &Database,
     zone: &BusinessZone,
     asked: &BatchAsked,
-    coming: i64,
+    coming: Coming,
 ) -> Result<BatchAnswer, sqlx::Error> {
     let mut tx = begin(database).await?;
     let answer = match standing(&mut tx, zone, asked, coming).await? {
@@ -158,10 +179,25 @@ pub async fn make(
     asked: &BatchAsked,
 ) -> Result<BatchAnswer, sqlx::Error> {
     let mut tx = begin(database).await?;
-    let answer = match standing(&mut tx, zone, asked, 0).await? {
+    let answer = match standing(&mut tx, zone, asked, Coming::default()).await? {
         Stands::Answered(answer) => *answer,
-        Stands::Ready { payments, amount } => {
-            BatchAnswer::Made(made_of(&mut tx, asked, &payments, amount).await?)
+        Stands::Ready {
+            recorded,
+            incarnation,
+            ..
+        } => {
+            let batch_id = PayoutPublicId::generate().as_uuid();
+            BatchAnswer::Making(
+                close_the_target(
+                    &mut tx,
+                    zone.name(),
+                    asked,
+                    batch_id,
+                    &recorded,
+                    incarnation,
+                )
+                .await?,
+            )
         }
     };
     tx.commit().await?;
@@ -170,7 +206,11 @@ pub async fn make(
 
 enum Stands {
     Answered(Box<BatchAnswer>),
-    Ready { payments: Vec<i64>, amount: i64 },
+    Ready {
+        recorded: Recorded,
+        amount: i64,
+        incarnation: Uuid,
+    },
 }
 
 impl Stands {
@@ -181,8 +221,9 @@ impl Stands {
 
 #[derive(FromRow)]
 struct Recorded {
-    payments: Vec<i64>,
-    sent: Vec<i64>,
+    payments: i64,
+    amount: i64,
+    through_order: i64,
     of_another_incarnation: bool,
 }
 
@@ -190,7 +231,7 @@ async fn standing(
     tx: &mut PgConnection,
     zone: &BusinessZone,
     asked: &BatchAsked,
-    coming: i64,
+    coming: Coming,
 ) -> Result<Stands, sqlx::Error> {
     let merchant = asked.merchant_id.to_string();
     let Some((control, gate)) = hold_for_a_batch(tx, &merchant).await? else {
@@ -205,6 +246,19 @@ async fn standing(
         };
         return Ok(Stands::answered(answer));
     }
+    if let Some(draft) = open_draft(tx, asked.merchant_id).await? {
+        return Ok(Stands::answered(if draft.stopped {
+            let reason = BatchWaits::DraftStopped;
+            BatchAnswer::Waits {
+                since: keep_waiting(tx, asked.merchant_id, reason, draft.of_amount).await?,
+                reason,
+                amount: draft.of_amount,
+                waits_for: None,
+            }
+        } else {
+            BatchAnswer::Making(draft)
+        }));
+    }
     if gate != PayoutGate::Open {
         return Ok(Stands::answered(BatchAnswer::Blocked));
     }
@@ -216,28 +270,11 @@ async fn standing(
     if !today {
         return Ok(Stands::answered(BatchAnswer::NotToday));
     }
-    let receivable = tx
-        .receivable_of(&merchant)
-        .await
-        .map_err(|_| sqlx::Error::Protocol("Could not read what the merchant owes".into()))?;
+    lock_the_order(tx, asked.merchant_id).await?;
     let recorded = recorded(tx, asked.merchant_id, control).await?;
-    let unfinished = unfinished_besides(tx, asked.merchant_id, None).await?;
-    let verdict = BatchStanding {
-        payments: recorded.payments.len(),
-        recorded: recorded
-            .sent
-            .iter()
-            .fold(0, |sum: i64, sent| sum.saturating_add(*sent)),
-        coming,
-        receivable,
-        maximum: maximum_of(tx, asked.merchant_id).await?,
-        held: held(tx, asked.merchant_id).await?,
-        last_unfinished: unfinished.is_some(),
-        refused_for_this_account: refused_for(tx, asked).await?,
-        of_another_incarnation: recorded.of_another_incarnation,
-    }
-    .verdict();
-    Ok(match verdict {
+    let (standing, unfinished) =
+        standing_of(tx, asked.merchant_id, asked.account_id, &recorded, coming).await?;
+    Ok(match standing.verdict() {
         BatchVerdict::Waits { reason, amount } => Stands::answered(BatchAnswer::Waits {
             since: keep_waiting(tx, asked.merchant_id, reason, amount).await?,
             reason,
@@ -251,11 +288,38 @@ async fn standing(
         BatchVerdict::Ready { amount } => {
             stop_waiting(tx, asked.merchant_id).await?;
             Stands::Ready {
-                payments: recorded.payments,
+                recorded,
                 amount,
+                incarnation: control.incarnation,
             }
         }
     })
+}
+
+async fn standing_of(
+    tx: &mut PgConnection,
+    merchant_id: i64,
+    account_id: i64,
+    recorded: &Recorded,
+    coming: Coming,
+) -> Result<(BatchStanding, Option<Uuid>), sqlx::Error> {
+    let receivable = tx
+        .receivable_of(&merchant_id.to_string())
+        .await
+        .map_err(|_| sqlx::Error::Protocol("Could not read what the merchant owes".into()))?;
+    let unfinished = unfinished_besides(tx, merchant_id, None).await?;
+    let standing = BatchStanding {
+        payments: recorded.payments.saturating_add(coming.payments),
+        recorded: recorded.amount,
+        coming: coming.amount,
+        receivable,
+        maximum: maximum_of(tx, merchant_id).await?,
+        held: held(tx, merchant_id).await?,
+        last_unfinished: unfinished.is_some(),
+        refused_for_this_account: refused_for(tx, merchant_id, account_id).await?,
+        of_another_incarnation: recorded.of_another_incarnation,
+    };
+    Ok((standing, unfinished))
 }
 
 async fn batch_in_the_way(
@@ -280,7 +344,8 @@ async fn recorded(
     control: Control,
 ) -> Result<Recorded, sqlx::Error> {
     sqlx::query_as(
-        "SELECT coalesce(array_agg(payment_id), '{}') AS payments, coalesce(array_agg(sent), '{}') AS sent, \
+        "SELECT count(*) AS payments, least(coalesce(sum(sent), 0), 9223372036854775807)::bigint AS amount, \
+           coalesce(max(batch_order), 0) AS through_order, \
            coalesce(bool_or(control_incarnation IS DISTINCT FROM $2), false) AS of_another_incarnation \
          FROM payout_obligation o \
          WHERE merchant_id = $1 AND for_batch AND sent > 0 \
@@ -316,14 +381,18 @@ async fn held(tx: &mut PgConnection, merchant_id: i64) -> Result<bool, sqlx::Err
     .await
 }
 
-async fn refused_for(tx: &mut PgConnection, asked: &BatchAsked) -> Result<bool, sqlx::Error> {
+async fn refused_for(
+    tx: &mut PgConnection,
+    merchant_id: i64,
+    account_id: i64,
+) -> Result<bool, sqlx::Error> {
     let refused = sqlx::query_scalar(
         "SELECT r.account_id IS NULL OR r.account_id = $2 \
          FROM payout_batch b LEFT JOIN payout_batch_reservation r USING (batch_id) \
          WHERE b.merchant_id = $1 AND b.of_the_account ORDER BY b.payout_day DESC LIMIT 1",
     )
-    .bind(asked.merchant_id)
-    .bind(asked.account_id)
+    .bind(merchant_id)
+    .bind(account_id)
     .fetch_optional(tx)
     .await?;
     Ok(refused.unwrap_or(false))
@@ -355,38 +424,6 @@ async fn stop_waiting(tx: &mut PgConnection, merchant_id: i64) -> Result<(), sql
         .execute(tx)
         .await?;
     Ok(())
-}
-
-async fn made_of(
-    tx: &mut PgConnection,
-    asked: &BatchAsked,
-    payments: &[i64],
-    amount: i64,
-) -> Result<Batch, sqlx::Error> {
-    let batch: Batch = sqlx::query_as(concat!(
-        "WITH picked AS (SELECT payment_id, sent FROM payout_obligation WHERE payment_id = ANY($5)), \
-         made AS (INSERT INTO payout_batch (batch_id, merchant_id, currency, payout_day, amount, payments) \
-           SELECT $1, $2, $3, $4, sum(sent), count(*) FROM picked RETURNING *), \
-         kept AS (INSERT INTO payout_batch_item (batch_id, payment_id, sent) \
-           SELECT made.batch_id, picked.payment_id, picked.sent FROM made, picked) \
-         SELECT ",
-        batch_columns!(),
-        " FROM made AS payout_batch"
-    ))
-    .bind(PayoutPublicId::generate().as_uuid())
-    .bind(asked.merchant_id)
-    .bind(CURRENCY)
-    .bind(asked.payout_day)
-    .bind(payments)
-    .fetch_one(tx)
-    .await?;
-    if batch.amount == amount {
-        Ok(batch)
-    } else {
-        Err(sqlx::Error::Protocol(
-            "The payouts of a batch changed while it was made".into(),
-        ))
-    }
 }
 
 pub async fn read(

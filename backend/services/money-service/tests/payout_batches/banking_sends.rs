@@ -204,9 +204,7 @@ impl Joined {
         for price in prices {
             self.batches.recorded(&merchant, *price).await;
         }
-        let answer = self.batches.make(&merchant, account).await;
-        assert_eq!(answer["decision"], "MADE", "{answer}");
-        answer["batch"].clone()
+        self.batches.made_to(&merchant, account).await
     }
 
     pub(super) async fn asked_now(&self, batch: &Value) -> Value {

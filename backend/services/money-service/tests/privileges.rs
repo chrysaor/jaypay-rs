@@ -41,6 +41,7 @@ const INSERT_ONLY: &[&str] = &[
     "outlast_event",
     "payment_refund",
     "payout_batch",
+    "payout_batch_draft",
     "payout_batch_evidence",
     "payout_batch_item",
     "payout_batch_reservation",
@@ -146,6 +147,23 @@ const COLUMNS: &[(&str, &str, &[&str])] = &[
         "payout_batch",
         "UPDATE",
         &["closed_at", "closed_as", "of_the_account"],
+    ),
+    (
+        "payout_batch_draft",
+        "UPDATE",
+        &[
+            "passed_order",
+            "payments",
+            "amount",
+            "served_at",
+            "sealed_at",
+            "dropped_at",
+            "dropped_because",
+            "emptied_at",
+            "stopped_at",
+            "stopped_because",
+            "stopped_at_payment",
+        ],
     ),
     ("payout_batch_item", "UPDATE", &["released_at"]),
     (
@@ -277,6 +295,7 @@ fn listed() -> BTreeSet<String> {
         .iter()
         .map(|relation| format!("relation {relation}")),
     );
+    list.insert("sequence payout_batch_order USAGE".to_owned());
     list.insert("schema public USAGE".to_owned());
     list.insert("database money CONNECT".to_owned());
     list

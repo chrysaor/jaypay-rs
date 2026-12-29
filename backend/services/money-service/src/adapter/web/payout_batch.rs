@@ -22,8 +22,8 @@ use crate::{
     adapter::{
         bank_balance::{day_named, day_text},
         payout_batch::{
-            self, Batch, BatchAnswer, BatchAsked, BatchDispatch, BatchGrant, EvidenceAnswer,
-            EvidenceTerms, PAYMENTS_A_PAGE, Work,
+            self, Batch, BatchAnswer, BatchAsked, BatchDispatch, BatchGrant, Coming, Draft,
+            EvidenceAnswer, EvidenceTerms, PAYMENTS_A_PAGE, Work,
         },
         payout_control::Control,
     },
@@ -75,6 +75,7 @@ struct ReadinessSent {
     payout_day: String,
     account_id: String,
     currency: String,
+    payments: i64,
     amount: i64,
 }
 
@@ -107,6 +108,7 @@ async fn readiness(
         payout_day,
         account_id,
         currency,
+        payments,
         amount,
     } = read(request, PAYMENT).await?;
     let asked = MakeSent {
@@ -116,10 +118,18 @@ async fn readiness(
         currency,
     }
     .asked()?;
-    if amount < 0 {
+    if payments < 0 || amount < 0 || (payments == 0) != (amount == 0) {
         return Err(StatusCode::BAD_REQUEST);
     }
-    told(payout_batch::readiness(&batches.database, &batches.zone, &asked, amount).await)
+    told(
+        payout_batch::readiness(
+            &batches.database,
+            &batches.zone,
+            &asked,
+            Coming { payments, amount },
+        )
+        .await,
+    )
 }
 
 fn told(answer: Result<BatchAnswer, sqlx::Error>) -> Result<Json<Value>, StatusCode> {
@@ -127,7 +137,9 @@ fn told(answer: Result<BatchAnswer, sqlx::Error>) -> Result<Json<Value>, StatusC
     Ok(Json(
         match answer.map_err(|failure| not_answered(&failure))? {
             BatchAnswer::Ready { amount } => json!({"decision": "READY", "amount": amount}),
-            BatchAnswer::Made(batch) => of("MADE", &batch),
+            BatchAnswer::Making(draft) => {
+                json!({"decision": "MAKING", "draft": shown_draft(&draft)})
+            }
             BatchAnswer::OfTheDay(batch) => of("BATCH_OF_THE_DAY", &batch),
             BatchAnswer::Open(batch) => of("OPEN_BATCH", &batch),
             BatchAnswer::NothingToSend => json!({"decision": "NOTHING_TO_SEND"}),
@@ -173,6 +185,23 @@ fn shown(batch: &Batch) -> Value {
         })),
         "work": batch.work.iter().map(shown_work).collect::<Vec<_>>(),
         "waitsFor": batch.waits_for.map(|batch| batch.to_string()),
+    })
+}
+
+fn shown_draft(draft: &Draft) -> Value {
+    json!({
+        "batchId": draft.batch_id.to_string(),
+        "merchantId": draft.merchant_id.to_string(),
+        "currency": CURRENCY,
+        "payoutDay": day_text(draft.payout_day),
+        "state": if draft.dropped_because.is_some() { "EMPTYING" } else { "FILLING" },
+        "payments": draft.payments,
+        "amount": draft.amount,
+        "ofPayments": draft.of_payments,
+        "ofAmount": draft.of_amount,
+        "queuedAt": text(draft.queued_at),
+        "servedAt": text(draft.served_at),
+        "droppedBecause": draft.dropped_because,
     })
 }
 

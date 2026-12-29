@@ -481,6 +481,11 @@ pub trait Books: Send {
         merchant_id: &str,
     ) -> impl Future<Output = Result<PayoutGate, StoreFailed>> + Send;
 
+    fn lock_the_order_of(
+        &mut self,
+        merchant_id: &str,
+    ) -> impl Future<Output = Result<(), StoreFailed>> + Send;
+
     fn receivable_of(
         &mut self,
         merchant_id: &str,
@@ -1403,6 +1408,9 @@ impl<S: Store, M: Members, F: RepeatedRequests> MoneyService<S, M, F> {
                 asked.payment_id
             );
             return Err(PayoutFailed::ControlNotRead);
+        }
+        if asked.for_batch {
+            books.lock_the_order_of(&asked.merchant_id).await?;
         }
         if books
             .find_for_update(&asked.debit_request_id)
