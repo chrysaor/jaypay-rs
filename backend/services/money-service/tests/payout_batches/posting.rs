@@ -645,6 +645,25 @@ async fn the_timer_starts_no_run_without_work_and_staff_get_one_of_no_payment() 
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn the_payments_are_due_by_the_clock_the_job_reads() {
+    let granted = Granted::start().await;
+    let batches = &granted.batches;
+    let yesterday = batches.today().await.previous_day().unwrap();
+    batches
+        .clock
+        .shows(yesterday, time::macros::time!(12:00))
+        .await;
+
+    granted.told("MOVEMENT", 71).await;
+    batches.post_the_payments().await;
+
+    assert_eq!(
+        granted.states().await,
+        [json!(["CONFIRMATION", "DONE", 3, ALL])]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_paused_job_posts_nothing_stops_its_open_run_and_goes_on_once_resumed() {
     let granted = Granted::start().await;
     let batches = &granted.batches;
@@ -653,7 +672,10 @@ async fn a_paused_job_posts_nothing_stops_its_open_run_and_goes_on_once_resumed(
     let mut connection = batches.money.database.pool().acquire().await.unwrap();
     let begun = jobs::Begun {
         by: jobs::StartedBy::Timer,
-        at: time::OffsetDateTime::now_utc(),
+        at: sqlx::query_scalar("SELECT clock_timestamp()")
+            .fetch_one(batches.money.database.pool())
+            .await
+            .unwrap(),
     };
     assert!(posting.begin(&mut connection, begun).await.unwrap());
     let until: time::OffsetDateTime =
