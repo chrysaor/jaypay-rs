@@ -3,7 +3,7 @@ use sqlx::FromRow;
 use time::{Date, OffsetDateTime};
 use uuid::Uuid;
 
-use super::payout_batch::{Held, Work};
+use super::payout_batch::{Held, Work, recheck::is_known};
 use crate::domain::{
     CURRENCY,
     payout_batch::attempt_key,
@@ -110,7 +110,7 @@ macro_rules! progress_of {
              LEFT JOIN LATERAL (SELECT * FROM payout_batch_evidence told \
                WHERE told.batch_id = draft.batch_id AND told.kind = 'RETURN' LIMIT 1) returned ON true \
              LEFT JOIN LATERAL (SELECT * FROM payout_batch_evidence told \
-               WHERE told.batch_id = draft.batch_id AND told.kind = 'HOLD' LIMIT 1) hold ON true \
+               WHERE told.batch_id = draft.batch_id AND told.kind = 'HOLD' AND told.ended_at IS NULL LIMIT 1) hold ON true \
              WHERE draft.batch_id = ANY(ARRAY(",
             $listed,
             ")) ORDER BY draft.batch_id DESC"
@@ -124,7 +124,7 @@ pub const EVERY: &str = progress_of!(
 );
 
 pub const STUCK: &str = progress_of!(
-    "(SELECT batch_id FROM payout_batch_evidence WHERE kind = 'HOLD' AND batch_id < $1 \
+    "(SELECT batch_id FROM payout_batch_evidence WHERE kind = 'HOLD' AND ended_at IS NULL AND batch_id < $1 \
         ORDER BY batch_id DESC LIMIT $2) \
      UNION (SELECT batch_id FROM payout_batch_evidence WHERE kind = 'RETURN' AND batch_id < $1 \
         ORDER BY batch_id DESC LIMIT $2) \
@@ -250,10 +250,5 @@ pub async fn payments(
     if !found.is_empty() {
         return Ok(Some(found));
     }
-    let known: bool =
-        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM payout_batch_draft WHERE batch_id = $1)")
-            .bind(batch_id)
-            .fetch_one(database.pool())
-            .await?;
-    Ok(known.then_some(found))
+    Ok(is_known(database, batch_id).await?.then_some(found))
 }

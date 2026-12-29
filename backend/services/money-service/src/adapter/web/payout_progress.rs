@@ -1,11 +1,20 @@
 use axum::{
     Router,
+    body::Bytes,
     extract::{Path, Query, State},
-    http::Uri,
+    http::{HeaderMap, StatusCode, Uri},
     response::Response,
-    routing::get,
+    routing::{get, post},
 };
-use jaypay_common::{database::Database, instant::text, paging::KeyPage};
+use jaypay_common::{
+    body::{self, Sent},
+    database::Database,
+    instant::text,
+    jobs::{Asked, INVALID_REQUEST_KEY, REQUEST_KEY_REUSED, request_key},
+    paging::{KeyPage, Page},
+    staff::{self, ReasonSent, staff_reason},
+};
+use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -13,6 +22,7 @@ use super::{Refused, Rejection, answered, payout_batch::shown_work, single};
 use crate::{
     adapter::{
         bank_balance::day_text,
+        payout_batch::recheck::{self, NotRechecked, Recheck, RecheckKept},
         payout_progress::{self, OnTheStatement, Progress, Which},
     },
     domain::CURRENCY,
@@ -25,6 +35,14 @@ pub fn payout_progress_routes(database: Database) -> Router {
         .route(
             "/ledger/payout-progress/batches/{batchId}/payments",
             get(payments),
+        )
+        .route(
+            "/ledger/payout-progress/batches/{batchId}/recheck",
+            post(recheck_asked),
+        )
+        .route(
+            "/ledger/payout-progress/batches/{batchId}/rechecks",
+            get(rechecks),
         )
         .with_state(database)
 }
@@ -119,6 +137,132 @@ async fn payments(
         Ok(json!({ "payments": payments, "nextAfter": listed.next_after }))
     };
     answered(uri.path(), answer.await)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RecheckSent {
+    #[serde(default)]
+    request_key: Sent<String>,
+    #[serde(flatten)]
+    reason: ReasonSent,
+}
+
+async fn recheck_asked(
+    State(database): State<Database>,
+    uri: Uri,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    sent: Bytes,
+) -> Response {
+    let answer = async {
+        let sent: RecheckSent = body::read(&headers, &sent)
+            .map_err(|refused| Refused::Answered(Box::new(refused.answer(uri.path()))))?;
+        let batch_id = batch_named(&id)?;
+        let reason = staff_reason(sent.reason, &headers).map_err(Refused::Answered)?;
+        let request_key = request_key(sent.request_key).ok_or_else(|| {
+            Refused::Answered(Box::new(
+                INVALID_REQUEST_KEY.answer(StatusCode::BAD_REQUEST),
+            ))
+        })?;
+        let asked = Asked {
+            request_key: &request_key,
+            reason: &reason,
+        };
+        let kept = match recheck::recheck(&database, batch_id, asked)
+            .await
+            .map_err(|failure| not_rechecked(&failure))?
+        {
+            Ok(kept) => kept,
+            Err(why) => {
+                tracing::info!(%batch_id, staff = reason.staff, refused = ?why, "A recheck of a payout batch was refused");
+                return Err(refused(why));
+            }
+        };
+        tracing::info!(
+            %batch_id,
+            recheck_id = kept.recheck_id,
+            work = kept.kind,
+            staff = kept.staff,
+            "A staff member had a stopped payout batch checked again from its first payment"
+        );
+        let (batch, _) = payout_progress::one(&database, batch_id)
+            .await
+            .map_err(not_read)?
+            .ok_or_else(not_found)?;
+        Ok(json!({ "recheck": shown_recheck(&kept, true), "batch": shown(&batch) }))
+    };
+    answered(uri.path(), answer.await)
+}
+
+fn not_rechecked(failure: &sqlx::Error) -> Refused {
+    jaypay_common::database::noted(failure);
+    tracing::warn!(error = %failure, "A recheck of a payout batch was not kept, and the same request can be sent again");
+    Refused::Unavailable(Rejection::new(
+        "PAYOUT_RECHECK_NOT_KEPT",
+        "It is not known whether the recheck was kept. Send the same request again.",
+    ))
+}
+
+fn refused(why: NotRechecked) -> Refused {
+    match why {
+        NotRechecked::Unknown => not_found(),
+        NotRechecked::NotStopped => Refused::Conflict(Rejection::new(
+            "PAYOUT_BATCH_NOT_STOPPED",
+            "Nothing of this payout batch is stopped, so there is nothing to check again. Read the batch again.",
+        )),
+        NotRechecked::KeyOfAnotherRequest => {
+            Refused::Answered(Box::new(REQUEST_KEY_REUSED.answer(StatusCode::CONFLICT)))
+        }
+    }
+}
+
+async fn rechecks(
+    State(database): State<Database>,
+    uri: Uri,
+    Path(id): Path<String>,
+    Query(pairs): Query<Vec<(String, String)>>,
+    headers: HeaderMap,
+) -> Response {
+    let answer = async {
+        let page = Page::asked(&pairs).map_err(Refused::Answered)?;
+        let listed = recheck::rechecks(&database, batch_named(&id)?, &page)
+            .await
+            .map_err(not_read)?
+            .ok_or_else(not_found)?;
+        let names_staff = staff::names_staff(&headers);
+        Ok(json!({
+            "rechecks": listed.items.iter().map(|kept| shown_kept(kept, names_staff)).collect::<Vec<_>>(),
+            "nextBefore": listed.next_before,
+        }))
+    };
+    answered(uri.path(), answer.await)
+}
+
+fn shown_recheck(kept: &Recheck, names_staff: bool) -> Value {
+    json!({
+        "recheckId": kept.recheck_id,
+        "kind": kept.kind,
+        "requestKey": kept.request_key,
+        "staff": names_staff.then_some(&kept.staff),
+        "reasonCode": kept.reason_code,
+        "reason": kept.reason,
+        "reference": kept.reference,
+        "askedAt": text(kept.asked_at),
+        "stoppedAt": text(kept.stopped_at),
+        "stoppedBecause": kept.stopped_because,
+        "stoppedAtPayment": kept.stopped_at_payment.map(|payment| payment.to_string()),
+        "payments": kept.payments,
+        "amount": kept.amount,
+    })
+}
+
+fn shown_kept(kept: &RecheckKept, names_staff: bool) -> Value {
+    let mut shown = shown_recheck(&kept.recheck, names_staff);
+    shown["outcome"] = json!(kept.outcome().name());
+    shown["heldSince"] = json!(kept.held_since.map(text));
+    shown["holdEndedAt"] = json!(kept.hold_ended_at.map(text));
+    shown
 }
 
 fn shown(batch: &Progress) -> Value {

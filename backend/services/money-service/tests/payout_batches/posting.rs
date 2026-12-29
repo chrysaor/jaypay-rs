@@ -59,7 +59,7 @@ impl Batches {
         self.total("SELECT count(*) FROM scheduled_job_run").await
     }
 
-    async fn keeps(&self, statement: &str) -> Transaction<'static, Postgres> {
+    pub(super) async fn keeps(&self, statement: &str) -> Transaction<'static, Postgres> {
         let mut holder = self.money.owner.begin().await.unwrap();
         sqlx::raw_sql(sqlx::AssertSqlSafe(statement))
             .execute(&mut *holder)
@@ -104,7 +104,7 @@ impl Batches {
 }
 
 impl Granted {
-    fn in_order(&self) -> Vec<String> {
+    pub(super) fn in_order(&self) -> Vec<String> {
         sorted(&self.paid.iter().collect::<Vec<_>>())
     }
 
@@ -143,7 +143,7 @@ impl Granted {
         );
     }
 
-    async fn work(&self) -> Vec<Value> {
+    pub(super) async fn work(&self) -> Vec<Value> {
         let read = self.batches.read(&self.batch).await;
         read["work"].as_array().unwrap().clone()
     }
@@ -177,14 +177,14 @@ impl Granted {
             .await
     }
 
-    async fn told(&self, kind: &str, number: i64) {
+    pub(super) async fn told(&self, kind: &str, number: i64) {
         assert_eq!(
             self.batches.tell(&self.batch, kind, number).await,
             StatusCode::OK
         );
     }
 
-    async fn balances(&self) {
+    pub(super) async fn balances(&self) {
         let (status, ledger) = self.batches.money.get("/ledger/reconciliation").await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(ledger["result"], "PASS", "{ledger}");

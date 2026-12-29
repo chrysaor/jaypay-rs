@@ -1,6 +1,6 @@
 use jaypay_common::database::Database;
 use sqlx::{FromRow, PgConnection};
-use tracing::warn;
+use tracing::{info, warn};
 use uuid::Uuid;
 
 use super::{
@@ -17,6 +17,15 @@ use crate::{
         },
     },
 };
+
+const TAKEN_OVER_BY_THE_BANK: &str = "UPDATE payout_batch_evidence \
+     SET ended_at = clock_timestamp(), ended_because = 'TAKEN_OVER_BY_THE_BANK' \
+     WHERE batch_id = $1 AND kind = 'HOLD' AND held_because = $2 AND ended_at IS NULL";
+
+const CHECKED_AGAIN: &str = "UPDATE payout_batch_evidence \
+     SET ended_at = clock_timestamp(), ended_because = 'CHECKED_AGAIN', ended_by_recheck = ( \
+       SELECT max(recheck_id) FROM payout_batch_recheck WHERE batch_id = $1 AND kind = $4) \
+     WHERE batch_id = $1 AND kind = 'HOLD' AND held_because = $2 AND told_kind = $3 AND ended_at IS NULL";
 
 pub struct EvidenceTerms {
     pub batch_id: Uuid,
@@ -111,6 +120,7 @@ async fn what_was_told(
            AND outcome.kind IN ('MOVEMENT', 'REFUSAL', 'CANCELLATION') \
          LEFT JOIN payout_batch_evidence back ON back.batch_id = b.batch_id AND back.kind = 'RETURN' \
          LEFT JOIN payout_batch_evidence held ON held.batch_id = b.batch_id AND held.kind = 'HOLD' \
+           AND held.ended_at IS NULL \
          WHERE b.batch_id = $1 AND b.merchant_id = $2",
     )
     .bind(terms.batch_id)
@@ -190,9 +200,10 @@ pub(super) async fn hold(
     told_kind: &str,
     told_number: Option<i64>,
 ) -> Result<(), sqlx::Error> {
+    let counted_before = because.is_of_the_bank() && taken_over_by_the_bank(tx, batch_id).await?;
     let closed: Option<bool> = sqlx::query_scalar(
-        "INSERT INTO payout_batch_evidence (batch_id, kind, held_because, told_kind, told_number) \
-         VALUES ($1, 'HOLD', $2, $3, $4) ON CONFLICT (batch_id, kind) DO NOTHING \
+        "INSERT INTO payout_batch_evidence (batch_id, kind, held_because, told_kind, told_number, recorded_at) \
+         VALUES ($1, 'HOLD', $2, $3, $4, clock_timestamp()) ON CONFLICT (batch_id, kind, ended_at) DO NOTHING \
          RETURNING (SELECT closed_at IS NOT NULL FROM payout_batch b WHERE b.batch_id = $1)",
     )
     .bind(batch_id)
@@ -211,8 +222,44 @@ pub(super) async fn hold(
         number = told_number,
         "A payout batch is held, and its merchant gets no batch and no grant until a person looked at it"
     );
-    if closed {
+    if closed && !counted_before {
         change_unresolved(tx, batch_id, 1).await?;
+    }
+    Ok(())
+}
+
+async fn taken_over_by_the_bank(
+    tx: &mut PgConnection,
+    batch_id: Uuid,
+) -> Result<bool, sqlx::Error> {
+    let ended = sqlx::query(TAKEN_OVER_BY_THE_BANK)
+        .bind(batch_id)
+        .bind(HeldBecause::PayoutsDoNotMatch.name())
+        .execute(tx)
+        .await?;
+    Ok(ended.rows_affected() > 0)
+}
+
+pub(super) async fn end_the_hold_of_the_work(
+    tx: &mut PgConnection,
+    batch_id: Uuid,
+    work: BatchWork,
+    told_kind: &str,
+) -> Result<(), sqlx::Error> {
+    let ended = sqlx::query(CHECKED_AGAIN)
+        .bind(batch_id)
+        .bind(HeldBecause::PayoutsDoNotMatch.name())
+        .bind(told_kind)
+        .bind(work.name())
+        .execute(&mut *tx)
+        .await?;
+    if ended.rows_affected() > 0 {
+        change_unresolved(tx, batch_id, -1).await?;
+        info!(
+            %batch_id,
+            work = work.name(),
+            "Every payment of a payout batch is as expected after a recheck, and the hold of the stop is over"
+        );
     }
     Ok(())
 }

@@ -18,6 +18,7 @@ use crate::{
 mod draft;
 mod evidence;
 pub mod posting;
+pub mod recheck;
 mod work;
 pub use draft::Draft;
 use draft::{close_the_target, open_draft};
@@ -118,7 +119,7 @@ macro_rules! batch_columns {
               AND kind = 'RETURN') AS return_number, \
            (SELECT jsonb_build_object('since', recorded_at, 'because', held_because, 'told_kind', told_kind, \
                      'told_number', told_number) \
-            FROM payout_batch_evidence e WHERE e.batch_id = payout_batch.batch_id AND kind = 'HOLD') AS held, \
+            FROM payout_batch_evidence e WHERE e.batch_id = payout_batch.batch_id AND kind = 'HOLD' AND ended_at IS NULL) AS held, \
            (SELECT coalesce(jsonb_agg(w ORDER BY w.queued_at, w.kind), '[]') \
             FROM payout_batch_work w WHERE w.batch_id = payout_batch.batch_id) AS work, \
            (SELECT w.batch_id FROM payout_batch_work w JOIN payout_batch other USING (batch_id) \
@@ -374,7 +375,7 @@ async fn maximum_of(tx: &mut PgConnection, merchant_id: i64) -> Result<i64, sqlx
 async fn held(tx: &mut PgConnection, merchant_id: i64) -> Result<bool, sqlx::Error> {
     sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM payout_batch_evidence JOIN payout_batch USING (batch_id) \
-         WHERE kind = 'HOLD' AND merchant_id = $1)",
+         WHERE kind = 'HOLD' AND ended_at IS NULL AND merchant_id = $1)",
     )
     .bind(merchant_id)
     .fetch_one(tx)

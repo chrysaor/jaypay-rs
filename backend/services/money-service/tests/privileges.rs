@@ -44,6 +44,7 @@ const INSERT_ONLY: &[&str] = &[
     "payout_batch_draft",
     "payout_batch_evidence",
     "payout_batch_item",
+    "payout_batch_recheck",
     "payout_batch_reservation",
     "payout_batch_work",
     "payout_block_event",
@@ -164,6 +165,11 @@ const COLUMNS: &[(&str, &str, &[&str])] = &[
             "stopped_because",
             "stopped_at_payment",
         ],
+    ),
+    (
+        "payout_batch_evidence",
+        "UPDATE",
+        &["ended_at", "ended_because", "ended_by_recheck"],
     ),
     ("payout_batch_item", "UPDATE", &["released_at"]),
     (

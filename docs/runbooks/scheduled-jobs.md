@@ -123,10 +123,25 @@ WHERE sealed_at IS NULL AND emptied_at IS NULL ORDER BY queued_at;
 | --- | --- | --- |
 | A run with `result` `FAILED` and the id of a batch in `failure` | A part of that batch failed and changed nothing. The other batches went on | Nothing the first time: the run of the next minute tries it again. When it repeats, read `failure` and the log of `money-service-jobs` |
 | A draft with `dropped_because` | Something changed while it was filled. Its payments are released in parts, and nothing was granted or sent | Nothing. End what the reason names, see [`POST /ledger/payout-batches`](../api-contract.md#post-ledgerpayout-batches) |
-| A draft with `stopped_because` | A payment, the count or the sum is not what was recorded when the target was closed. The merchant waits as `DRAFT_STOPPED` | Compare the payment in `stopped_at_payment` with `payout_obligation`, its entries and its row in `ledger_command`. No action starts or drops the draft. Do not change the row by hand |
-| Work with `stopped_because` | A payment, or the count and the sum, is not what the batch recorded. The batch is held as `PAYOUTS_DO_NOT_MATCH` | Compare the payment in `stopped_at_payment` with `payout_obligation`, its entries and its row in `ledger_command`. No action starts the work again |
+| A draft with `stopped_because` | A payment, the count or the sum is not what was recorded when the target was closed. The merchant waits as `DRAFT_STOPPED` | Compare the payment in `stopped_at_payment` with `payout_obligation`, its entries and its row in `ledger_command`. Once the cause is gone, [have it checked again](#check-a-stopped-batch-again). No action drops the draft. Do not change the row by hand |
+| Work with `stopped_because` | A payment, or the count and the sum, is not what the batch recorded. The batch is held as `PAYOUTS_DO_NOT_MATCH` | Compare the payment in `stopped_at_payment` with `payout_obligation`, its entries and its row in `ledger_command`. Once the cause is gone, [have it checked again](#check-a-stopped-batch-again) |
 | `ServiceDown` with `service` `money-service-jobs` | The process is not there. The evidence is still taken, and no payment follows | As for [the checks](#where-the-checks-run). It needs PostgreSQL with the migrations of its release and no other service |
 | A `REVERSAL` that waits beside a stopped `CONFIRMATION` | A reversal begins only after the confirmation of its batch is done | As for the stopped work |
+
+### Check a stopped batch again
+
+1. Open the batch on the Payout batches page, Stuck only lists it. The page names the payment, or says that the sum differs.
+2. Find out why that payment is not as recorded and have a developer put the cause right. No action skips a payment.
+3. As an operator press Check again and give the reason. [The route](../api-contract.md#post-ledgerpayout-progressbatchesbatchidrecheck) does the same.
+4. The job starts from the first payment, a minute later at most, and writes no payment twice. While the job is paused the check waits.
+5. Read the result under Checks asked for by staff. `All as recorded` ended the work, and the hold that this stop made. `Stopped again` names a payment that still differs. `Making given up` means that the day passed or something else changed, and the payments go into a later batch.
+
+A hold for what the bank said stays after the check, see [held batches](payout-sender-cutover.md#held-batches). Every check stays in `payout_batch_recheck`:
+
+```sql
+SELECT recheck_id, kind, staff, reason_code, reason, reference, asked_at, stopped_at, stopped_because, stopped_at_payment, payments
+FROM payout_batch_recheck WHERE batch_id = '<batch id>' ORDER BY recheck_id;
+```
 
 ## The payouts of the merchants
 
