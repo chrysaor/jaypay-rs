@@ -653,7 +653,10 @@ async fn a_paused_job_posts_nothing_stops_its_open_run_and_goes_on_once_resumed(
     let mut connection = batches.money.database.pool().acquire().await.unwrap();
     let begun = jobs::Begun {
         by: jobs::StartedBy::Timer,
-        at: time::OffsetDateTime::now_utc(),
+        at: sqlx::query_scalar("SELECT clock_timestamp()")
+            .fetch_one(&mut *connection)
+            .await
+            .unwrap(),
     };
     assert!(posting.begin(&mut connection, begun).await.unwrap());
     let until: time::OffsetDateTime =
