@@ -75,6 +75,10 @@ def selftest_shares(workflow):
 
 
 WHOLE_GATE_JOBS = ("backend-tests", "frontend")
+BACKEND_BASE = (
+    "${{ github.event_name == 'pull_request' && !startsWith(github.base_ref, 'release/')"
+    " && format('origin/{0}', github.base_ref) || '' }}"
+)
 
 
 def job_block(workflow, name):
@@ -89,7 +93,11 @@ def gate_problems(workflow):
         if block is None:
             found.append(f"ci.yml has no job {name}")
         elif re.search(r"^    if:", block, re.M):
-            found.append(f"the job {name} runs only for some changes, and every pull request runs the whole gate")
+            found.append(f"the job {name} runs only for some changes, and every pull request reports it")
+    if f"      BACKEND_BASE: {BACKEND_BASE}\n" not in (job_block(workflow, "changes") or ""):
+        found.append("the job changes must name a BACKEND_BASE only for a pull request that is not for a release branch, so main tests every crate")
+    if "      VERIFY_BACKEND_AFFECTED: ${{ needs.changes.outputs.backend }}\n" not in (job_block(workflow, "backend-tests") or ""):
+        found.append("the job backend-tests does not take the affected crates from the job changes")
     return found
 
 

@@ -20,10 +20,21 @@ jobs:
       pull-requests: read
     outputs:
       selftest: ${{ steps.outside.outputs.selftest_outside == 'true' || steps.filter.outputs.selftest_inside == 'true' }}
+      backend: ${{ steps.backend.outputs.affected }}
+    env:
+      BACKEND_BASE: ${{ github.event_name == 'pull_request' && !startsWith(github.base_ref, 'release/') && format('origin/{0}', github.base_ref) || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
+      - id: backend
+        env:
+          RUSTUP_TOOLCHAIN: stable
+        run: |
+          affected=$(python3 scripts/verify/affected_crates.py . "$BACKEND_BASE")
+          echo "affected=$affected" >> "$GITHUB_OUTPUT"
+          echo "Backend crates tested: $affected" >> "$GITHUB_STEP_SUMMARY"
       - id: filter
         uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         with:
@@ -133,6 +144,7 @@ jobs:
           - part: rest
             exclude: payment-service remittance-service banking-service event-flow-service money-service
     env:
+      VERIFY_BACKEND_AFFECTED: ${{ needs.changes.outputs.backend }}
       VERIFY_BACKEND_PACKAGES: ${{ matrix.packages }}
       VERIFY_BACKEND_EXCLUDE: ${{ matrix.exclude }}
       VERIFY_BACKEND_SHARE: ${{ matrix.share }}
@@ -140,15 +152,21 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - id: scope
+        run: |
+          work=$(python3 scripts/verify/backend_scope.py work)
+          echo "$work" >> "$GITHUB_OUTPUT"
       - run: rustup toolchain install
+        if: steps.scope.outputs.work == 'true'
         working-directory: backend
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: steps.scope.outputs.work == 'true'
         with:
           workspaces: backend
           key: ${{ matrix.part }}
           save-if: ${{ github.ref == 'refs/heads/main' && (matrix.share == '' || startsWith(matrix.share, '1/')) }}
       - run: make knowledge
-        if: matrix.part == 'rest'
+        if: matrix.part == 'rest' && steps.scope.outputs.work == 'true'
       - run: make verify STEPS=backend
 
   backend:
