@@ -18,6 +18,7 @@ use payment_service::{
     application::{PayoutBatches, Refunds, SettlementRun},
     domain::{MembershipId, payout_batch::QuotedForBatch},
 };
+use sqlx::PgPool;
 
 use super::paying::{Answered, FRIDAY, MONDAY, Paying, TEN};
 use crate::support::business_zone;
@@ -54,9 +55,13 @@ async fn pay(paying: &Paying, merchant: &str, payments: usize) {
     );
 }
 
-fn reconciles_as_in_production(paying: &Paying) {
+async fn reconciles_as_in_production(paying: &Paying) {
     let money = &paying.batches().money;
     money.reconciling.abort();
+    while !money.reconciling.is_finished() {
+        tokio::task::yield_now().await;
+    }
+    ends_the_reconciliation_left_open(money.owner.pool()).await;
     let reconciliations = money_service::reconciliations(
         &money.database,
         &money.settings,
@@ -66,6 +71,20 @@ fn reconciles_as_in_production(paying: &Paying) {
         money_service::RECONCILIATION_TIMING,
     );
     tokio::spawn(money_service::reconcile_every(Arc::new(reconciliations)));
+}
+
+async fn ends_the_reconciliation_left_open(owner: &PgPool) {
+    let mut after_every_start = owner.begin().await.unwrap();
+    sqlx::raw_sql(
+        "LOCK TABLE ledger_reconciliation_run IN EXCLUSIVE MODE;
+         UPDATE ledger_reconciliation_run SET outcome = 'ABANDONED', result = 'INCOMPLETE',
+             ended_at = greatest(clock_timestamp(), started_at), failure = 'The test ended it'
+         WHERE outcome = 'RUNNING'",
+    )
+    .execute(&mut *after_every_start)
+    .await
+    .unwrap();
+    after_every_start.commit().await.unwrap();
 }
 
 fn apart(recorded: &[&Answered]) -> Duration {
@@ -86,7 +105,7 @@ async fn the_steps_that_pay_a_merchant_of_many_payments_are_timed() {
     let payments = payments();
     let paying = Paying::start().await;
     let merchant = paying.merchant("1042", "100-1").await;
-    reconciles_as_in_production(&paying);
+    reconciles_as_in_production(&paying).await;
     pay(&paying, &merchant, payments).await;
     paying.shows(FRIDAY, TEN).await;
     paying.in_payment("ANALYZE").await;
