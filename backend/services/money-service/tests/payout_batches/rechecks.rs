@@ -629,6 +629,13 @@ async fn what_the_bank_contradicts_while_a_batch_is_stopped_or_checked_holds_it_
             StatusCode::CONFLICT,
         ),
         (
+            "MOVEMENT",
+            72,
+            "ANOTHER_OUTCOME",
+            json!(["MOVEMENT", "72"]),
+            StatusCode::CONFLICT,
+        ),
+        (
             "RETURN",
             71,
             "NUMBER_OF_ANOTHER_EVIDENCE",
