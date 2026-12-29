@@ -30,9 +30,63 @@ The proof read shares request capacity with the waiting remittance. A single ins
 
 Before any future isolated test, stop old writers and reconcile open transfers. Check the direct identities in both directions. Verify that every remittance instance can serve the proof before testing restricted banking with `SERVICE_REMITTANCE_URL`. Banking writes the approval on the first matching request. Never seed it by hand. An older instance without the proof route leaves a new request unresolved. Inquire with the original key. For rollback, stop sending, preserve approvals and admissions and reconcile pending requests before withdrawing the reader. Never mix it with unrestricted writers, even during rollback.
 
-Keep `PAYMENT_PREPARE_PAYOUTS` and `BANKING_SIMULATE_PAYOUTS` off. banking-service sends [batches](../flow-states.md#a-batch-of-payouts-at-the-bank) since its migration 0027, and payment-service does not ask for them yet, so the rehearsals below that start with a payment wait for [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073). The switches stay off until payment-service asks for batches and reads how they ended, the statement of the bank is matched with a batch, the largest number of payments is measured, a hold can be lifted by a person, the owner approved limits above zero, and the owner approved turning them on. Only in an isolated rehearsal with synthetic accounts, apply payment migration 0055 and banking migration 0022 before starting the new binaries. Verify direct identities, enable grants, preparation, simulation and receipt delivery before the payment producer. Check one reservation, one original booking and one confirmation. A verified full return adds one separate reversal. Every run of an instance with `PAYMENT_PREPARE_PAYOUTS` on sends the preparation of each claimed payment without an outcome again, so a payment that waited behind a stop or a full round is sent by the first run after the stop is lifted or a round has room, without a person. An instance with the switch off only inquires. Stop the producer first on rollback. Fence older writers, preserve all records and reconcile outstanding claims before allowing any transfer. An older payment binary cannot see the claim.
+Keep `PAYMENT_PREPARE_PAYOUTS` and `BANKING_SIMULATE_PAYOUTS` off. banking-service sends [batches](../flow-states.md#a-batch-of-payouts-at-the-bank) since its migration 0027, and payment-service asks for them with `PAYMENT_PREPARE_PAYOUTS`. The switches stay off until a hold can be lifted by a person, the owner approved limits above zero, and the owner approved turning them on. Only in an isolated rehearsal with synthetic accounts, apply payment migration 0069 and banking migration 0027 before starting the new binaries. Verify direct identities, enable grants, preparation, simulation and evidence delivery before `PAYMENT_PREPARE_PAYOUTS`. Check one batch, one booking, one entry of the bank for the batch and one confirmation for each payment. A verified full return adds one entry for the batch and one reversal for each payment. Every run of an instance with `PAYMENT_PREPARE_PAYOUTS` on asks again for each open batch, so a batch that waited behind a stop or a full round is sent by the first run after the stop is lifted or a round has room, without a person. An instance with the switch off only inquires. Stop the producer first on rollback. 0.22.0 does not read `payout_batch`: fence it, preserve all records and wait for every open batch to end before allowing any transfer.
 
-For the later settlement rehearsal, apply payment migration 0056 before the reader starts. Verify that the ledger outcome alone settles one claimed payment, including after a lost reply. Verify one full return without changing its settlement time. Compare the merchant payment list with the ledger. A prepared transfer has no ordinary payout row. Keep 0.22.0 disabled. On rollback retain both numbers and keep older writers fenced. Disabling preparation stops new claims and repeated preparations. If ledger reads are unavailable, existing claims wait for the same proof.
+### Before the switch
+
+Settlement and the batches do not share a payment: a payout that settlement started stays with settlement, and it sends no new attempt once the switch is on. Finish those first. Both queries have to answer no row.
+
+```sql
+SELECT payment_id, franchise_id, payout_started_at, settlement_hold FROM payment
+WHERE payment_status = 'PAID' AND payout_owed IS NOT NULL
+  AND NOT EXISTS (SELECT 1 FROM payout_preparation p WHERE p.payment_id = payment.payment_id);
+
+SELECT payment_id, franchise_id, requested_at FROM payment
+WHERE payment_status = 'PAID' AND approved_at IS NULL;
+```
+
+A row of the first is a payout that waits for the bank, for the ledger or for a person, see [Settlement and payout](../flow-states.md#settlement-and-payout). A row of the second has no day it was approved on, so no batch takes it.
+
+### Why a merchant waits
+
+`SELECT merchant_id, reason, since, amount, waits_for, noted_at FROM payout_batch_wait ORDER BY since` in the database of payment-service lists every merchant that has something to be paid and was not paid in the last run. `noted_at` is the last run that found the reason, and `waits_for` the batch of `LAST_BATCH_UNFINISHED`.
+
+| `reason` | What ends it |
+| --- | --- |
+| `HOLIDAYS_NOT_LISTED` | A release with [the holidays of the year](bank-holidays.md) |
+| `BLOCKED` | The lift of the stop of the merchant or of all payouts |
+| `OPEN_BATCH` | The end of the batch before, which only the bank can prove |
+| `LAST_BATCH_UNFINISHED` | The job of money-service confirms, reverses or releases the last payment of the batch in `waits_for`, see [its runs](scheduled-jobs.md#the-payments-of-the-payout-batches) |
+| `TOO_MANY_PAYMENTS` | Nothing yet. The merchant has more than 10,000 payouts that are recorded and in no batch. They stay recorded, and each later payment adds one |
+| `PAYOUTS_NOT_RECORDED` | An answer of money-service to every payout that was asked. The next run asks again |
+| `LEDGER_NOT_ANSWERED` | An answer of money-service that agrees with the batch kept here. An `ERROR` in the log means that it did not agree |
+| `ACCOUNT_NOT_REGISTERED` | The merchant registers a bank account |
+| `ACCOUNT_NOT_ANSWERED` | banking-service answers |
+| `BALANCE_NEGATIVE` | Sales that cover what the merchant owes |
+| Any other | Told by money-service, see [the table](../api-contract.md#post-ledgerpayout-batches) |
+
+The stop of every merchant writes no row. The run ends as `PAYOUTS_STOPPED` then.
+
+### How far a merchant is
+
+Every step is in the rows, also while a run goes on and after one died. This counts the payments of today for each merchant that has no batch for them yet:
+
+```sql
+SELECT franchise_id AS merchant_id,
+       count(*) FILTER (WHERE payout_owed IS NULL) AS to_be_quoted,
+       count(*) FILTER (WHERE payout_owed IS NOT NULL AND payout_posted_at IS NULL AND settlement_hold IS NULL) AS without_an_answer,
+       count(*) FILTER (WHERE payout_posted_at IS NOT NULL) AS recorded,
+       count(*) FILTER (WHERE payout_posted_at IS NULL AND settlement_hold IS NOT NULL) AS refused_by_the_ledger
+FROM payment
+WHERE payment_status = 'PAID'
+  AND approved_at < date_trunc('day', now() AT TIME ZONE 'Asia/Tokyo') AT TIME ZONE 'Asia/Tokyo'
+  AND NOT EXISTS (SELECT 1 FROM payout_batch_payment JOIN payout_batch USING (batch_id)
+                  WHERE payout_batch_payment.payment_id = payment.payment_id
+                    AND (outcome IS NULL OR outcome = 'MOVED'))
+GROUP BY franchise_id ORDER BY franchise_id;
+```
+
+Once there is a batch, its row says how many payments are linked and settled: `SELECT merchant_id, payout_day, payments, linked_payments, linked_at, outcome, settled_payments, settled_at, return_number FROM payout_batch ORDER BY payout_day DESC, merchant_id`.
 
 For an isolated cancellation rehearsal, keep senders stopped while applying money migrations 0085 and 0087 after 0084 and banking migrations 0023 and 0026. Migration 0087 records every closing there is as `CANCELLED`, and a ledger instance built before it cannot record a closing afterwards, so replace every ledger instance before the banking worker delivers. Upgrade the ledger receiver before the banking worker. Isolate old writers. Never convert an existing unverified cancellation into a release by hand. Keep operating switches off and limits at zero.
 

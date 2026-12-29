@@ -18,7 +18,7 @@ pub(super) async fn identity() -> (Verifier, HeaderMap) {
 }
 
 pub(super) async fn identity_for(audience: &str, service: &str) -> (Verifier, HeaderMap) {
-    identity_lasting(audience, service, 300).await
+    identity_lasting(audience, service, 3_600).await
 }
 
 pub(super) async fn identity_lasting(

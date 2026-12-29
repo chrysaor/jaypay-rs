@@ -49,6 +49,7 @@ struct Due {
     transaction_number: Option<i64>,
     of_the_account: Option<bool>,
     movement_number: Option<i64>,
+    return_request_id: Option<String>,
 }
 
 impl Due {
@@ -68,6 +69,7 @@ impl Due {
             PayoutEvidence::Return => Evidence::Return {
                 transaction_number: self.movement_number?,
                 return_number: self.transaction_number?,
+                return_request_id: self.return_request_id.clone()?,
             },
             PayoutEvidence::Hold => Evidence::Hold,
         };
@@ -80,7 +82,9 @@ macro_rules! due {
         concat!(
             "SELECT d.batch_id, d.kind, d.transaction_number, d.of_the_account, \
                (SELECT m.transaction_number FROM payout_batch_delivery m \
-                WHERE m.batch_id = d.batch_id AND m.kind = 'MOVEMENT') AS movement_number \
+                WHERE m.batch_id = d.batch_id AND m.kind = 'MOVEMENT') AS movement_number, \
+               (SELECT back.request_id FROM pretend_bank_received_transfer back \
+                WHERE d.kind = 'RETURN' AND back.transaction_number = d.transaction_number) AS return_request_id \
              FROM payout_batch_delivery d JOIN payout_batch_attempt a USING (batch_id) \
              WHERE d.due_at <= statement_timestamp() AND ",
             $of,

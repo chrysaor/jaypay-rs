@@ -52,15 +52,12 @@ pub struct Ledger {
     pub recorded: Vec<String>,
     pub payout_records: Vec<String>,
     pub payout_control: Option<(String, i64)>,
-    pub preparations: Vec<Value>,
-    pub preparation_status: Option<StatusCode>,
-    pub preparations_refused: HashSet<String>,
-    pub preparations_unanswered: HashSet<String>,
     pub payout_control_unread: bool,
-    pub preparation_inquiries: Vec<Value>,
-    pub outcome_queries: Vec<Value>,
-    pub prepared_outcome: Option<(StatusCode, Value)>,
-    pub outcome_silent: bool,
+    pub batches_prepared: Vec<Value>,
+    pub batches_inquired: Vec<Value>,
+    pub batches_read: Vec<String>,
+    pub batch: Option<Value>,
+    pub batches_silent: bool,
     pub journal: Vec<Journalled>,
     pub journal_bound: Option<u64>,
     pub journal_incarnation: Option<String>,
@@ -407,7 +404,7 @@ impl JayPay {
             .route("/money/decrease/void", post(void_decrease))
             .route("/ledger/payouts", post(record_payout))
             .route("/ledger/payouts/confirm", post(confirm_payout))
-            .route("/ledger/payouts/outcome", post(prepared_outcome))
+            .route("/ledger/payout-batches/{batch}", get(read_batch))
             .route("/ledger/payment-entries", get(payment_entries))
             .route("/ledger/bank-claims/paid-twice", post(claim_paid_twice))
             .route("/ledger/bank-claims/recover", post(recover_claim))
@@ -418,8 +415,8 @@ impl JayPay {
             .route("/ledger/merchants", get(merchant_ledgers))
             .route("/banking/account/{member}", get(account))
             .route("/banking/info", post(check_account))
-            .route("/banking/payouts/prepare", post(prepare))
-            .route("/banking/payouts/inquire", post(inquire_preparation))
+            .route("/banking/payout-batches/prepare", post(prepare_batch))
+            .route("/banking/payout-batches/inquire", post(inquire_batch))
             .route("/banking/firmbanking/request", post(firmbanking))
             .route("/banking/firmbanking/inquire", post(inquire))
             .route("/banking/firmbanking/void", post(void))
@@ -924,44 +921,28 @@ async fn check_account(State(jaypay): State<JayPay>, body: Bytes) -> Response {
     })
 }
 
-async fn prepare(State(jaypay): State<JayPay>, body: Bytes) -> Response {
-    let answer = jaypay.with(|ledger| {
-        let asked = read(&body);
-        let payment = asked["paymentId"].as_str().unwrap_or_default().to_owned();
-        ledger.preparations.push(asked);
-        if ledger.preparations_refused.contains(&payment) {
-            Some(StatusCode::CONFLICT)
-        } else if ledger.preparations_unanswered.contains(&payment) {
-            None
-        } else {
-            ledger.preparation_status
-        }
-    });
-    match answer {
-        Some(status) if status.is_redirection() => {
-            (status, [("location", "/banking/payouts/inquire")]).into_response()
-        }
-        Some(status) => status.into_response(),
-        None => {
-            sleep(Duration::from_secs(3)).await;
-            StatusCode::ACCEPTED.into_response()
-        }
-    }
+async fn prepare_batch(State(jaypay): State<JayPay>, body: Bytes) -> StatusCode {
+    jaypay.with(|ledger| ledger.batches_prepared.push(read(&body)));
+    StatusCode::ACCEPTED
 }
 
-async fn prepared_outcome(State(jaypay): State<JayPay>, body: Bytes) -> Response {
-    let (silent, reply) = jaypay.with(|ledger| {
-        ledger.outcome_queries.push(read(&body));
-        (ledger.outcome_silent, ledger.prepared_outcome.clone())
+async fn inquire_batch(State(jaypay): State<JayPay>, body: Bytes) -> StatusCode {
+    jaypay.with(|ledger| ledger.batches_inquired.push(read(&body)));
+    StatusCode::ACCEPTED
+}
+
+async fn read_batch(State(jaypay): State<JayPay>, Path(batch): Path<String>) -> Response {
+    let (silent, told) = jaypay.with(|ledger| {
+        ledger.batches_read.push(batch);
+        (ledger.batches_silent, ledger.batch.clone())
     });
     if silent {
         sleep(Duration::from_secs(3)).await;
     }
-    let (status, answer) = reply.unwrap_or((StatusCode::CONFLICT, Value::Null));
-    if status.is_redirection() {
-        return (status, [("location", "/banking/payouts/prepare")]).into_response();
+    match told {
+        Some(told) => axum::Json(told).into_response(),
+        None => StatusCode::SERVICE_UNAVAILABLE.into_response(),
     }
-    (status, axum::Json(answer)).into_response()
 }
 
 async fn payment_entries(
@@ -981,13 +962,6 @@ async fn payment_entries(
     });
     sleep(delay).await;
     (status, axum::Json(answer)).into_response()
-}
-
-async fn inquire_preparation(State(jaypay): State<JayPay>, body: Bytes) -> StatusCode {
-    jaypay.with(|ledger| {
-        ledger.preparation_inquiries.push(read(&body));
-        ledger.inquiry_status.unwrap_or(StatusCode::ACCEPTED)
-    })
 }
 
 async fn firmbanking(State(jaypay): State<JayPay>, body: Bytes) -> Response {
@@ -1150,8 +1124,8 @@ async fn agreeing_ledger(database: &PgPool, up_to: i64) -> Value {
                 coalesce(sum(entries), 0)::bigint, \
                 coalesce(sum(after_shares), 0)::bigint \
                   - coalesce(sum(offset_kept) FILTER (WHERE payment_status = 'SETTLED' OR tried), 0)::bigint \
-         FROM (SELECT payment.*, prep.return_number IS NOT NULL AS returned, \
-                      (prep.claimed_at IS NOT NULL OR EXISTS (SELECT 1 FROM payout_payment \
+         FROM (SELECT payment.*, coalesce(batches.returned, false) AS returned, \
+                      (batches.payment_id IS NOT NULL OR EXISTS (SELECT 1 FROM payout_payment \
                                          WHERE payout_payment.payment_id = payment.payment_id)) AS tried, \
                       coalesce(payment.payout_offset, 0) AS offset_kept, \
                       coalesce((SELECT sum(merchant_share) FROM refund WHERE refund.payment_id = payment.payment_id \
@@ -1162,7 +1136,9 @@ async fn agreeing_ledger(database: &PgPool, up_to: i64) -> Value {
                                 AND refund.refund_status = 'SUCCEEDED'), 0) AS fees_back, \
                       (SELECT count(*) FROM refund WHERE refund.payment_id = payment.payment_id \
                        AND refund.refund_status = 'SUCCEEDED' AND refund.merchant_share > 0) AS entries \
-               FROM payment LEFT JOIN payout_preparation prep USING (payment_id) \
+               FROM payment LEFT JOIN (SELECT linked.payment_id, bool_or(return_number IS NOT NULL) AS returned \
+                   FROM payout_batch_payment linked JOIN payout_batch USING (batch_id) \
+                   WHERE outcome IS NULL OR outcome = 'MOVED' GROUP BY linked.payment_id) batches USING (payment_id) \
                WHERE payment_status IN ('PAID', 'SETTLED') AND payment_id <= $1) paid \
          GROUP BY franchise_id ORDER BY franchise_id::text",
     )

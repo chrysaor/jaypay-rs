@@ -1,9 +1,9 @@
 use jaypay_common::bank_ids::{RECHARGE_PREFIX, REFUND_SUFFIX};
 
 use crate::domain::{
-    Account, AccountType, CONFIRMED_PREFIX, CREDIT_PREFIX, DEBIT_SUFFIX, Entry, PAID_AGAIN_BY,
-    PAYOUT_PREFIX, canonical_number, credit, debit, debit_of_the_remittance,
-    well_formed_request_id,
+    Account, AccountType, BatchStep, CONFIRMED_PREFIX, CREDIT_PREFIX, DEBIT_SUFFIX, Entry,
+    PAID_AGAIN_BY, PAYOUT_PREFIX, canonical_number, credit, debit, debit_of_the_remittance,
+    payout_batch::attempt_key, well_formed_request_id,
 };
 
 const TRANSFER_SUFFIX: &str = "-transfer";
@@ -28,6 +28,7 @@ pub struct Posted<'a> {
     pub entry: &'a Entry,
     pub reserved_as: Option<&'a str>,
     pub refunds: Option<&'a str>,
+    pub returned_as: Option<&'a str>,
 }
 
 pub fn payout_confirmed_by(entry_key: &str) -> Option<&str> {
@@ -62,6 +63,7 @@ pub fn request_of(posted: &Posted<'_>) -> Result<String, Unnamed> {
             .ok_or(Unnamed::PayoutWithoutReservation);
     }
     of_a_top_up(posted, amount)
+        .or_else(|| of_a_batch(posted, amount))
         .or_else(|| of_a_second_payout(entry, amount))
         .or_else(|| of_a_remittance(entry, amount))
         .ok_or(Unnamed::FamilyNamesNoRequest)
@@ -112,6 +114,21 @@ fn of_a_top_up(posted: &Posted<'_>, amount: i64) -> Option<String> {
     .then(|| format!("{RECHARGE_PREFIX}{id}"))
 }
 
+fn of_a_batch(posted: &Posted<'_>, amount: i64) -> Option<String> {
+    let (step, batch_id) = Entry::bank_step_of_a_batch(posted.entry.key())?;
+    let named = batch_id.to_string();
+    match step {
+        BatchStep::Movement => posted
+            .entry
+            .same_as(&Entry::batch_moved(&named, amount))
+            .then(|| attempt_key(batch_id)),
+        BatchStep::Return => posted
+            .returned_as
+            .filter(|_| posted.entry.same_as(&Entry::batch_returned(&named, amount)))
+            .map(str::to_owned),
+    }
+}
+
 fn of_a_second_payout(entry: &Entry, amount: i64) -> Option<String> {
     let (payment_id, transfer) = entry
         .key()
@@ -143,6 +160,7 @@ mod tests {
             entry,
             reserved_as: None,
             refunds: None,
+            returned_as: None,
         })
     }
 
@@ -196,6 +214,7 @@ mod tests {
             entry: &entry,
             reserved_as: Some("settlement-71-2"),
             refunds: None,
+            returned_as: None,
         };
         assert_eq!(request_of(&reserved), Ok("settlement-71-2".to_owned()));
         let other = Entry::recovered("settlement-71", 3000);
@@ -206,6 +225,40 @@ mod tests {
             }),
             Err(Unnamed::FamilyNamesNoRequest)
         );
+    }
+
+    #[test]
+    fn a_batch_names_its_attempt_and_its_return_names_the_request_of_the_bank() {
+        const BATCH: &str = "0198a000-0000-7000-8000-000000000001";
+        let moved = Entry::batch_moved(BATCH, 500);
+        let returned = Entry::batch_returned(BATCH, 500);
+        names(&moved, &format!("payout-batch-{BATCH}"));
+        names_none(&returned);
+        let told = |entry: &Entry| {
+            request_of(&Posted {
+                entry,
+                reserved_as: None,
+                refunds: None,
+                returned_as: Some("back-7"),
+            })
+        };
+        assert_eq!(told(&returned), Ok("back-7".to_owned()));
+        for (entry, key) in [
+            (&returned, moved.key()),
+            (&moved, returned.key()),
+            (&moved, "confirmed:payout-batch:71"),
+            (
+                &moved,
+                "confirmed:payout-batch:0198A000-0000-7000-8000-000000000001",
+            ),
+            (
+                &moved,
+                "confirmed:payout-batch:0198a000-0000-7000-8000-000000000002",
+            ),
+        ] {
+            let entry = keyed(entry, key);
+            assert_eq!(told(&entry), Err(Unnamed::FamilyNamesNoRequest), "{key}");
+        }
     }
 
     #[test]
@@ -253,6 +306,7 @@ mod tests {
                 entry: &refund,
                 reserved_as: None,
                 refunds: Some("withdrawal"),
+                returned_as: None,
             }),
             Err(Unnamed::FamilyNamesNoRequest)
         );

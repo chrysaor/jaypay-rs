@@ -470,6 +470,7 @@ pub struct Money {
     pub settings: Settings,
     pub approvals: Arc<Approvals<MoneyCarry>>,
     pub reconciliations: Arc<Reconciliations>,
+    pub reconciling: tokio::task::AbortHandle,
     pub(super) ledger: Arc<money_service::Money>,
     client: reqwest::Client,
     _warnings: WarningsOnFailure,
@@ -619,7 +620,8 @@ impl Money {
             money_service::adapter::reconciliation::RECONCILIATION_POOL,
             RECONCILIATION_TIMING,
         ));
-        tokio::spawn(money_service::reconcile_every(reconciliations.clone()));
+        let reconciling =
+            tokio::spawn(money_service::reconcile_every(reconciliations.clone())).abort_handle();
         let approvals = money_service::approvals(money.clone(), &settings, &metrics);
         let app = App::with_database(
             money_service::router(money.clone(), approvals.clone(), &settings).merge(
@@ -638,6 +640,7 @@ impl Money {
             settings,
             approvals,
             reconciliations,
+            reconciling,
             ledger: money,
             client: reqwest::Client::new(),
             _warnings: warnings,

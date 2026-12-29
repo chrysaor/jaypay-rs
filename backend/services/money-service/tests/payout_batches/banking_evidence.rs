@@ -6,6 +6,8 @@ use banking_service::{
     domain::BankLookup,
 };
 use jaypay_common::metrics::Metrics;
+use money_service::{adapter::cash_pass::bank_movements, domain::Entry};
+use time::{Date, Time};
 
 use super::{
     Batches, PRICE, StatusCode, Value,
@@ -24,7 +26,7 @@ struct Sent {
     reply: Arc<Mutex<Reply>>,
 }
 
-async fn delivery(joined: &Joined) -> (Delivery, Arc<Mutex<Reply>>) {
+pub(super) async fn delivery(joined: &Joined) -> (Delivery, Arc<Mutex<Reply>>) {
     let reply = Arc::new(Mutex::new(Reply::Delivered));
     let ledger = joined
         .ledger(Arc::new(AtomicUsize::new(0)), reply.clone())
@@ -373,4 +375,104 @@ async fn a_hold_of_one_merchant_leaves_another_merchant_paid_under_a_stop() {
     assert_eq!(paid["state"], "MOVED", "{paid}");
     assert_eq!(sent.batches().confirmed().await, 1);
     assert_eq!(sent.joined.charged().await.1, 2 * PRICE);
+}
+
+type Named = (String, i64);
+
+impl Sent {
+    async fn booked_yesterday(&self) -> Date {
+        self.in_bank("UPDATE pretend_bank_received_transfer SET received_at = received_at - interval '1 day'")
+            .await;
+        sqlx::query_scalar(
+            "SELECT (received_at AT TIME ZONE $1)::date FROM pretend_bank_received_transfer LIMIT 1",
+        )
+        .bind(business_zone().name())
+        .fetch_one(self.joined.bank.pool())
+        .await
+        .unwrap()
+    }
+
+    async fn differences_with_the_statement_of(&self, day: Date) -> i32 {
+        banking_service::reconciliation(
+            self.joined.bank.clone(),
+            self.bank(),
+            business_zone(),
+            Time::MIDNIGHT,
+            banking_service::STATEMENT_RECHECK_DAYS_UNSET,
+            &Metrics::default(),
+        )
+        .reconcile(day)
+        .await
+        .unwrap()
+        .unwrap()
+        .differences
+    }
+
+    async fn listed_by_the_bank(&self) -> Vec<Named> {
+        sqlx::query_as(
+            "SELECT request_id, amount FROM bank_statement_line_in_force ORDER BY amount",
+        )
+        .fetch_all(self.joined.bank.pool())
+        .await
+        .unwrap()
+    }
+
+    async fn named_by_the_ledger(&self) -> Vec<Named> {
+        let id = self.batch["batchId"].as_str().unwrap();
+        let entries = [Entry::batch_moved(id, 1), Entry::batch_returned(id, 1)];
+        let keys = entries.map(|entry| entry.key().to_owned());
+        let mut ledger = self
+            .batches()
+            .money
+            .database
+            .pool()
+            .acquire()
+            .await
+            .unwrap();
+        let mut named: Vec<Named> = bank_movements(&mut ledger, &keys)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|movement| (movement.request.unwrap(), movement.amount))
+            .collect();
+        named.sort_by_key(|(_, amount)| *amount);
+        named
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_statement_of_the_bank_and_both_services_name_a_batch_and_its_return_alike() {
+    let sent = Sent::to("100-1").await;
+    sent.ends("MOVED").await;
+    sent.the_bank_returns(amount(&sent.batch)).await;
+    sent.ends("MOVED").await;
+
+    let day = sent.booked_yesterday().await;
+
+    assert_eq!(sent.differences_with_the_statement_of(day).await, 0);
+    let whole = amount(&sent.batch);
+    let expected = [
+        (sent.key(), -whole),
+        (format!("returned-{}", sent.key()), whole),
+    ];
+    assert_eq!(sent.listed_by_the_bank().await, expected);
+    assert_eq!(sent.named_by_the_ledger().await, expected);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_return_in_part_stays_a_difference_beside_the_proven_movement_of_its_held_batch() {
+    let sent = Sent::to("100-1").await;
+    sent.ends("MOVED").await;
+    let whole = amount(&sent.batch);
+    sent.the_bank_returns(whole - 1).await;
+    for _ in 0..2 {
+        sent.deliver_all().await;
+    }
+    sent.is_held("TOLD_BY_BANKING").await;
+
+    let day = sent.booked_yesterday().await;
+
+    assert_eq!(sent.differences_with_the_statement_of(day).await, 1);
+    assert_eq!(sent.listed_by_the_bank().await.len(), 2);
+    assert_eq!(sent.named_by_the_ledger().await, [(sent.key(), -whole)]);
 }

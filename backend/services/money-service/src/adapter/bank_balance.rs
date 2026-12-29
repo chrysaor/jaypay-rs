@@ -822,7 +822,8 @@ WITH bank AS ( \
   SELECT line.entry_key, line.amount, entry.recorded_at < $2 AS settled, \
     CASE WHEN line.entry_key LIKE 'opening:%' THEN 'OPENING' \
       WHEN line.entry_key LIKE 'remittance-%' OR line.entry_key LIKE 'confirmed:remittance-%' THEN 'REMITTANCE' \
-      WHEN line.entry_key LIKE 'confirmed:payout:%' OR line.entry_key LIKE 'confirmed:payout-batch:%' THEN 'PAYOUT' \
+      WHEN line.entry_key LIKE 'confirmed:payout:%' OR line.entry_key LIKE 'confirmed:payout-batch:%' \
+        OR line.entry_key LIKE 'returned:payout-batch:%' THEN 'PAYOUT' \
       ELSE 'OTHER' END AS kind, \
     EXISTS (SELECT 1 FROM ledger_line suspense WHERE suspense.entry_key = line.entry_key \
       AND suspense.account_type = 'RECHARGE_SUSPENSE') AND line.entry_key NOT LIKE 'adjustment:%' AS held \
@@ -857,6 +858,10 @@ SELECT \
      WHERE recent.entry_key LIKE 'payout:%' AND line.account_type = 'BANK_TRANSFER_CLEARING' AND line.amount < 0 \
        AND NOT EXISTS (SELECT 1 FROM ledger_entry recorded \
          WHERE recorded.recorded_at < $1 AND recorded.entry_key = 'confirmed:' || recent.entry_key) \
+       AND NOT EXISTS (SELECT 1 FROM payout_obligation owed \
+         JOIN payout_batch_item item ON item.payment_id = owed.payment_id AND item.released_at IS NULL \
+         JOIN ledger_entry moved ON moved.entry_key = 'confirmed:payout-batch:' || item.batch_id::text \
+         WHERE owed.entry_key = recent.entry_key AND moved.recorded_at < $1) \
   )::bigint AS payouts_not_confirmed, \
   (SELECT coalesce(sum(amount), 0) FROM debits WHERE account_type = 'BANK')::bigint AS remittances_not_sent, \
   (SELECT coalesce(sum(amount), 0) FROM debits WHERE account_type = 'BANK_TRANSFER_CLEARING' \

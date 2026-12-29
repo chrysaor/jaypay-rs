@@ -1,9 +1,10 @@
 use std::time::Duration;
 
-use jaypay_common::jobs::{Begun, Definition, Every, Job, LastRun, OpenRun, Standing, StartedBy};
+use jaypay_common::jobs::{
+    Begun, Definition, Ending, Every, HeldRun, Job, LastRun, LeasedRuns, OpenRun, Standing,
+};
 use sqlx::{PgConnection, PgPool};
 use tracing::{info, warn};
-use uuid::Uuid;
 
 use crate::{
     COMPANY_BANK_ACCOUNT_NUMBER,
@@ -11,40 +12,6 @@ use crate::{
 };
 
 pub const JOB: &str = "tell-of-confirmed-bank-accounts";
-const LONGEST_FAILURE: usize = 1000;
-
-const STANDING: &str = "SELECT EXISTS (SELECT 1 FROM scheduled_job_run WHERE job_name = $1 AND ended_at IS NULL) AS open, \
-     (SELECT started_at FROM scheduled_job_run WHERE job_name = $1 ORDER BY run_id DESC LIMIT 1) AS started_last";
-
-const START: &str = "INSERT INTO scheduled_job_run \
-         (job_name, slot_start, slots_passed_over, started_by, asked_by_change, started_at, moved_at) \
-     SELECT $1, $2, coalesce(greatest(( \
-             SELECT round(extract(epoch FROM $2 - max(slot_start)) / nullif($3, 0))::bigint - 1 \
-             FROM scheduled_job_run WHERE job_name = $1), 0), 0), $4, $5, $6, $6 \
-     ON CONFLICT DO NOTHING RETURNING slots_passed_over";
-
-const ASK_TO_STOP: &str = "UPDATE scheduled_job_run SET stop_asked_by_change = $2 \
-     WHERE job_name = $1 AND ended_at IS NULL AND stop_asked_by_change IS NULL";
-
-const OPEN_RUN: &str = "SELECT run_id, started_at, started_by, moved_at, stop_asked_by_change, leased_by, leased_until \
-     FROM scheduled_job_run WHERE job_name = $1 AND ended_at IS NULL";
-
-const LAST_RUN: &str = "SELECT run_id, started_at, ended_at, started_by, result, result = 'STOPPED' AS stopped, failure \
-     FROM scheduled_job_run WHERE job_name = $1 AND ended_at IS NOT NULL ORDER BY run_id DESC LIMIT 1";
-
-const TAKE: &str = "UPDATE scheduled_job_run SET lease_id = $2, leased_by = $3, \
-         leased_until = clock_timestamp() + make_interval(secs => $4), moved_at = clock_timestamp() \
-     WHERE job_name = $1 AND ended_at IS NULL AND (leased_until IS NULL OR leased_until <= clock_timestamp()) \
-     RETURNING run_id";
-
-const HOLD: &str = "UPDATE scheduled_job_run SET leased_until = clock_timestamp() + make_interval(secs => $3), \
-         moved_at = clock_timestamp(), done = done + $4 \
-     WHERE run_id = $1 AND lease_id = $2 AND ended_at IS NULL AND leased_until > clock_timestamp() \
-     RETURNING stop_asked_by_change IS NOT NULL";
-
-const END: &str = "UPDATE scheduled_job_run SET result = $3, failure = $4, ended_at = clock_timestamp(), \
-         moved_at = clock_timestamp(), lease_id = NULL, leased_by = NULL, leased_until = NULL \
-     WHERE run_id = $1 AND lease_id = $2 AND ended_at IS NULL";
 
 const MEMBERS_TO_TELL: &str = "SELECT change.membership_id FROM bank_account_change change \
      JOIN registered_bank_account account ON account.registered_bank_account_id = change.account_after \
@@ -67,12 +34,6 @@ pub struct Pace {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Held {
-    run_id: i64,
-    lease_id: Uuid,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Ended {
     Done,
     Stopped,
@@ -85,51 +46,39 @@ pub enum Ended {
 pub struct AccountNotices<M> {
     pool: PgPool,
     members: M,
-    instance: String,
+    runs: LeasedRuns,
     pace: Pace,
 }
 
 impl<M: Members> AccountNotices<M> {
     pub fn new(pool: PgPool, members: M, instance: String, pace: Pace) -> Self {
         Self {
+            runs: LeasedRuns::new(pool.clone(), JOB, pace.every, instance, pace.lease),
             pool,
             members,
-            instance,
             pace,
         }
     }
 
-    async fn take(&self) -> Result<Option<Held>, sqlx::Error> {
-        let lease_id = Uuid::now_v7();
-        let run_id = sqlx::query_scalar(TAKE)
-            .bind(JOB)
-            .bind(lease_id)
-            .bind(&self.instance)
-            .bind(self.pace.lease.as_secs_f64())
-            .fetch_optional(&self.pool)
-            .await?;
-        Ok(run_id.map(|run_id| Held { run_id, lease_id }))
+    async fn told_to_end(
+        &self,
+        held: &HeldRun,
+        told: &mut u64,
+    ) -> Result<Option<Ended>, sqlx::Error> {
+        Ok(
+            match self
+                .runs
+                .stop_asked_while_held(held, std::mem::take(told))
+                .await?
+            {
+                None => Some(Ended::LeaseLost),
+                Some(true) => Some(Ended::Stopped),
+                Some(false) => None,
+            },
+        )
     }
 
-    async fn holds(&self, held: &Held, told: u64) -> Result<Option<bool>, sqlx::Error> {
-        sqlx::query_scalar(HOLD)
-            .bind(held.run_id)
-            .bind(held.lease_id)
-            .bind(self.pace.lease.as_secs_f64())
-            .bind(i64::try_from(told).unwrap_or(i64::MAX))
-            .fetch_optional(&self.pool)
-            .await
-    }
-
-    async fn told_to_end(&self, held: &Held, told: &mut u64) -> Result<Option<Ended>, sqlx::Error> {
-        Ok(match self.holds(held, std::mem::take(told)).await? {
-            None => Some(Ended::LeaseLost),
-            Some(true) => Some(Ended::Stopped),
-            Some(false) => None,
-        })
-    }
-
-    async fn tell(&self, held: &Held) -> Result<Ended, sqlx::Error> {
+    async fn tell(&self, held: &HeldRun) -> Result<Ended, sqlx::Error> {
         let (mut after, mut told, mut not_taken) = (String::new(), 0, 0);
         loop {
             let members: Vec<String> = sqlx::query_scalar(MEMBERS_TO_TELL)
@@ -148,7 +97,7 @@ impl<M: Members> AccountNotices<M> {
                     Told::Unknown => {}
                     Told::NotTaken => not_taken += 1,
                     Told::NotAnswered => {
-                        self.holds(held, told).await?;
+                        self.runs.stop_asked_while_held(held, told).await?;
                         return Ok(Ended::NotAnswered);
                     }
                 }
@@ -167,14 +116,14 @@ impl<M: Members> AccountNotices<M> {
     }
 
     pub async fn turn(&self) -> Result<Option<Ended>, sqlx::Error> {
-        let Some(held) = self.take().await? else {
+        let Some(held) = self.runs.take().await? else {
             return Ok(None);
         };
         let ended = match self.tell(&held).await {
             Ok(ended) => ended,
             Err(failure) => {
-                let said: String = failure.to_string().chars().take(LONGEST_FAILURE).collect();
-                if let Err(not_closed) = self.end(&held, "FAILED", Some(&said)).await {
+                let said = failure.to_string();
+                if let Err(not_closed) = self.runs.end(&held, Ending::Failed(&said)).await {
                     warn!(run = held.run_id, error = %not_closed, "Could not close a failed run that tells membership-service of confirmed bank accounts, so it stays open until its lease is over");
                 }
                 return Err(failure);
@@ -182,14 +131,14 @@ impl<M: Members> AccountNotices<M> {
         };
         match ended {
             Ended::Done => {
-                self.end(&held, "DONE", None).await?;
+                self.runs.end(&held, Ending::Done).await?;
                 info!(
                     run = held.run_id,
                     "Told membership-service of the bank accounts confirmed lately"
                 );
             }
             Ended::Stopped => {
-                self.end(&held, "STOPPED", None).await?;
+                self.runs.end(&held, Ending::Stopped).await?;
                 info!(
                     run = held.run_id,
                     "Stopped before membership-service was told of every bank account confirmed lately"
@@ -199,11 +148,11 @@ impl<M: Members> AccountNotices<M> {
                 let said = format!(
                     "membership-service did not take the notice of {members} members, and the run of the next slot tells again"
                 );
-                self.end(&held, "FAILED", Some(&said)).await?;
+                self.runs.end(&held, Ending::Failed(&said)).await?;
                 warn!(run = held.run_id, members, "{said}");
             }
             Ended::NotAnswered => {
-                self.end(&held, "FAILED", Some(NOT_ANSWERED)).await?;
+                self.runs.end(&held, Ending::Failed(NOT_ANSWERED)).await?;
                 warn!(run = held.run_id, "{NOT_ANSWERED}");
             }
             Ended::LeaseLost => warn!(
@@ -212,22 +161,6 @@ impl<M: Members> AccountNotices<M> {
             ),
         }
         Ok(Some(ended))
-    }
-
-    async fn end(
-        &self,
-        held: &Held,
-        result: &str,
-        failure: Option<&str>,
-    ) -> Result<(), sqlx::Error> {
-        sqlx::query(END)
-            .bind(held.run_id)
-            .bind(held.lease_id)
-            .bind(result)
-            .bind(failure)
-            .execute(&self.pool)
-            .await?;
-        Ok(())
     }
 }
 
@@ -240,11 +173,7 @@ impl<M: Members + 'static> Job for AccountNotices<M> {
     }
 
     async fn standing(&self, holding_the_job: &mut PgConnection) -> Result<Standing, sqlx::Error> {
-        let (open, started_last) = sqlx::query_as(STANDING)
-            .bind(JOB)
-            .fetch_one(holding_the_job)
-            .await?;
-        Ok(Standing { open, started_last })
+        self.runs.standing(holding_the_job).await
     }
 
     async fn begin(
@@ -252,20 +181,7 @@ impl<M: Members + 'static> Job for AccountNotices<M> {
         holding_the_job: &mut PgConnection,
         begun: Begun,
     ) -> Result<bool, sqlx::Error> {
-        let slot = match begun.by {
-            StartedBy::Timer => Some(self.pace.every.slot_of(begun.at)),
-            StartedBy::Staff { .. } => None,
-        };
-        let passed_over: Option<i64> = sqlx::query_scalar(START)
-            .bind(JOB)
-            .bind(slot)
-            .bind(self.pace.every.period.as_secs_f64())
-            .bind(begun.by.name())
-            .bind(begun.by.change())
-            .bind(begun.at)
-            .fetch_optional(holding_the_job)
-            .await?;
-        Ok(passed_over.is_some())
+        self.runs.begin(holding_the_job, begun).await
     }
 
     async fn ask_to_stop(
@@ -273,12 +189,7 @@ impl<M: Members + 'static> Job for AccountNotices<M> {
         holding_the_job: &mut PgConnection,
         change: i64,
     ) -> Result<(), sqlx::Error> {
-        sqlx::query(ASK_TO_STOP)
-            .bind(JOB)
-            .bind(change)
-            .execute(holding_the_job)
-            .await?;
-        Ok(())
+        self.runs.ask_to_stop(holding_the_job, change).await
     }
 
     async fn turn(&self) -> Result<(), sqlx::Error> {
@@ -286,16 +197,10 @@ impl<M: Members + 'static> Job for AccountNotices<M> {
     }
 
     async fn open_run(&self, reading: &mut PgConnection) -> Result<Option<OpenRun>, sqlx::Error> {
-        sqlx::query_as(OPEN_RUN)
-            .bind(JOB)
-            .fetch_optional(reading)
-            .await
+        self.runs.open_run(reading).await
     }
 
     async fn last_run(&self, reading: &mut PgConnection) -> Result<Option<LastRun>, sqlx::Error> {
-        sqlx::query_as(LAST_RUN)
-            .bind(JOB)
-            .fetch_optional(reading)
-            .await
+        self.runs.last_run(reading).await
     }
 }

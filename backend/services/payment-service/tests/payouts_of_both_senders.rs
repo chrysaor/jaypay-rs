@@ -1,36 +1,15 @@
 mod support;
 
 use payment_service::{
-    Policy,
     adapter::persistence::PgStore,
     application::Exports,
     domain::{PayoutStatus, export::Selected},
 };
 use reqwest::StatusCode;
 use serde_json::{Value, json};
-use support::{Payment, Postgres, test_policy};
+use support::{Payment, test_policy};
 
 const OLD_ACCOUNT: (&str, &str) = ("old-bank", "500-1");
-
-fn preparing() -> Policy {
-    let mut policy = test_policy();
-    policy.payouts.prepare_only = true;
-    policy
-}
-
-async fn started() -> Payment {
-    let service = Payment::start_with(Postgres::start().await, preparing()).await;
-    let (incarnation, revision): (String, i64) =
-        sqlx::query_as("SELECT incarnation::text, revision FROM payout_control")
-            .fetch_one(service.money().database.pool())
-            .await
-            .unwrap();
-    service.jaypay.with(|ledger| {
-        ledger.payout_control = Some((incarnation, revision));
-        ledger.preparation_status = Some(StatusCode::ACCEPTED);
-    });
-    service
-}
 
 async fn sent_by_the_old_sender(service: &Payment, merchant: &str) -> i64 {
     let payment = service.paid(merchant, 9700).await;
@@ -45,50 +24,44 @@ async fn sent_by_the_old_sender(service: &Payment, merchant: &str) -> i64 {
     payment
 }
 
+async fn changed(service: &Payment, sql: &'static str, payment: i64) {
+    let changed = sqlx::query(sql)
+        .bind(payment)
+        .execute(service.database.pool())
+        .await
+        .unwrap();
+    assert_eq!(changed.rows_affected(), 1, "{sql}");
+}
+
 async fn prepared(service: &Payment, merchant: &str) -> i64 {
     let payment = service.paid(merchant, 9700).await;
-    service.settle().await;
-    assert_eq!(
-        claimed(service, payment).await,
-        1,
-        "payment {payment} is not claimed"
-    );
+    for sql in [
+        "UPDATE payment SET payout_started_at = now(), payout_owed = payout, payout_offset = 0, \
+             payout_fee = fee, payout_quote = 1, payout_posted_at = now() WHERE payment_id = $1",
+        "INSERT INTO payout_preparation (payment_id, claimed_at, account_id, control_incarnation, \
+             obligation_revision) VALUES ($1, now(), 1, gen_random_uuid(), 1)",
+    ] {
+        changed(service, sql, payment).await;
+    }
     payment
 }
 
-async fn claimed(service: &Payment, payment: i64) -> i64 {
-    sqlx::query_scalar(
-        "SELECT count(*) FROM payout_preparation WHERE payment_id = $1 AND claimed_at IS NOT NULL",
+async fn moved(service: &Payment, payment: i64) {
+    for sql in [
+        "UPDATE payout_preparation SET transaction_number = 101 WHERE payment_id = $1",
+        "UPDATE payment SET payment_status = 'SETTLED', settled_at = now() WHERE payment_id = $1",
+    ] {
+        changed(service, sql, payment).await;
+    }
+}
+
+async fn returned(service: &Payment, payment: i64) {
+    changed(
+        service,
+        "UPDATE payout_preparation SET return_number = 102 WHERE payment_id = $1",
+        payment,
     )
-    .bind(payment)
-    .fetch_one(service.database.pool())
-    .await
-    .unwrap()
-}
-
-fn proof_of(service: &Payment, payment: i64, number: &str) -> Value {
-    let id = payment.to_string();
-    let mut proof = service.jaypay.with(|ledger| {
-        ledger
-            .preparations
-            .iter()
-            .find(|asked| asked["paymentId"] == id.as_str())
-            .unwrap()
-            .clone()
-    });
-    proof.as_object_mut().unwrap().remove("controlRevision");
-    proof["accountId"] = json!("1");
-    proof["transactionNumber"] = json!(number);
-    proof["outcome"] = json!("CONFIRMED");
-    proof
-}
-
-async fn the_ledger_answers(service: &Payment, proof: Value) {
-    service
-        .jaypay
-        .with(|ledger| ledger.prepared_outcome = Some((StatusCode::OK, proof)));
-    service.settle().await;
-    service.jaypay.with(|ledger| ledger.prepared_outcome = None);
+    .await;
 }
 
 async fn listed(service: &Payment, query: &str) -> Value {
@@ -133,7 +106,7 @@ async fn registration_of(service: &Payment, payment: i64) -> i64 {
 
 #[tokio::test]
 async fn staff_see_a_prepared_payout_beside_one_of_the_old_sender_through_its_outcome_and_return() {
-    let service = started().await;
+    let service = Payment::start().await;
     let merchant = service
         .merchant_with_account(OLD_ACCOUNT.0, OLD_ACCOUNT.1)
         .await;
@@ -172,8 +145,7 @@ async fn staff_see_a_prepared_payout_beside_one_of_the_old_sender_through_its_ou
     assert_eq!(of_old["transactionNumber"], Value::Null);
     assert!(payments_of(&listed(&service, "status=PAID").await).is_empty());
 
-    let confirmed = proof_of(&service, new, "101");
-    the_ledger_answers(&service, confirmed.clone()).await;
+    moved(&service, new).await;
     assert_eq!(
         payments_of(&listed(&service, "status=UNCONFIRMED").await),
         [old]
@@ -187,20 +159,7 @@ async fn staff_see_a_prepared_payout_beside_one_of_the_old_sender_through_its_ou
     assert_eq!(of_new["returnNumber"], Value::Null);
     assert!(of_new["answeredAt"].is_string(), "{of_new}");
 
-    let mut returned = confirmed;
-    returned["outcome"] = json!("RETURNED");
-    returned["returnNumber"] = json!("102");
-    service.jaypay.with(|ledger| {
-        ledger.prepared_outcome = Some((StatusCode::OK, returned));
-        ledger.journals_the_return_of(new);
-    });
-    let mut returns_only = test_policy();
-    returns_only.payouts.unanswered_inquiries = std::time::Duration::ZERO;
-    service
-        .instance(returns_only)
-        .settle_paid_payments()
-        .await
-        .unwrap();
+    returned(&service, new).await;
     let paid = listed(&service, "status=PAID").await;
     assert_eq!(payments_of(&paid), [new], "{paid}");
     assert_eq!(paid["payouts"][0]["transactionNumber"], 101);
@@ -222,7 +181,7 @@ async fn staff_see_a_prepared_payout_beside_one_of_the_old_sender_through_its_ou
 
 #[tokio::test]
 async fn a_merchant_reads_its_prepared_payouts_beside_those_of_the_old_sender() {
-    let service = started().await;
+    let service = Payment::start().await;
     let merchant = service
         .merchant_with_account(OLD_ACCOUNT.0, OLD_ACCOUNT.1)
         .await;
@@ -231,8 +190,7 @@ async fn a_merchant_reads_its_prepared_payouts_beside_those_of_the_old_sender() 
     let waiting = prepared(&service, &merchant).await;
     let paid = prepared(&service, &merchant).await;
     let of_another = prepared(&service, &other).await;
-    let confirmed = proof_of(&service, paid, "101");
-    the_ledger_answers(&service, confirmed.clone()).await;
+    moved(&service, paid).await;
 
     let page = of_merchant(&service, &merchant, &[]).await;
     assert_eq!(payments_of(&page), [paid, waiting, old], "{page}");
@@ -270,20 +228,7 @@ async fn a_merchant_reads_its_prepared_payouts_beside_those_of_the_old_sender() 
         [of_another]
     );
 
-    let mut returned = confirmed;
-    returned["outcome"] = json!("RETURNED");
-    returned["returnNumber"] = json!("102");
-    service.jaypay.with(|ledger| {
-        ledger.prepared_outcome = Some((StatusCode::OK, returned));
-        ledger.journals_the_return_of(paid);
-    });
-    let mut returns_only = test_policy();
-    returns_only.payouts.unanswered_inquiries = std::time::Duration::ZERO;
-    service
-        .instance(returns_only)
-        .settle_paid_payments()
-        .await
-        .unwrap();
+    returned(&service, paid).await;
     let page = of_merchant(&service, &merchant, &[]).await;
     assert_eq!(page["payouts"][0]["payoutStatus"], "PAID", "{page}");
     assert_eq!(page["payouts"][0]["returned"], true, "{page}");
@@ -332,7 +277,7 @@ async fn every_page(service: &Payment, path: &str, size: usize) -> Vec<i64> {
 
 #[tokio::test]
 async fn the_pages_of_both_lists_name_every_payout_once_whatever_their_size() {
-    let service = started().await;
+    let service = Payment::start().await;
     let merchant = service
         .merchant_with_account(OLD_ACCOUNT.0, OLD_ACCOUNT.1)
         .await;
@@ -399,12 +344,13 @@ async fn the_pages_of_both_lists_name_every_payout_once_whatever_their_size() {
 #[tokio::test]
 async fn the_unpaid_payments_tell_a_prepared_payout_from_no_payout_and_from_one_of_the_old_sender()
 {
-    let service = started().await;
+    let service = Payment::start().await;
     let merchant = service
         .merchant_with_account(OLD_ACCOUNT.0, OLD_ACCOUNT.1)
         .await;
     let old = sent_by_the_old_sender(&service, &merchant).await;
-    let new = prepared(&service, &merchant).await;
+    let new = service.paid(&merchant, 9700).await;
+    service.in_a_batch(new, None).await;
     let untried = service.paid(&merchant, 9700).await;
 
     let (status, unpaid) = service.get("/settlement/unpaid-payments").await;
@@ -434,7 +380,7 @@ async fn the_unpaid_payments_tell_a_prepared_payout_from_no_payout_and_from_one_
 
 #[tokio::test]
 async fn an_export_of_the_payouts_holds_the_prepared_ones_once_beside_those_of_the_old_sender() {
-    let service = started().await;
+    let service = Payment::start().await;
     let merchant = service
         .merchant_with_account(OLD_ACCOUNT.0, OLD_ACCOUNT.1)
         .await;
@@ -484,7 +430,7 @@ async fn an_export_of_the_payouts_holds_the_prepared_ones_once_beside_those_of_t
 
 #[tokio::test]
 async fn the_count_of_an_export_counts_a_payment_of_either_sender_once() {
-    let service = started().await;
+    let service = Payment::start().await;
     let merchant = service
         .merchant_with_account(OLD_ACCOUNT.0, OLD_ACCOUNT.1)
         .await;
@@ -496,7 +442,7 @@ async fn the_count_of_an_export_counts_a_payment_of_either_sender_once() {
         .unwrap();
     prepared(&service, &merchant).await;
     let paid = prepared(&service, &merchant).await;
-    the_ledger_answers(&service, proof_of(&service, paid, "101")).await;
+    moved(&service, paid).await;
     let store = PgStore::new(
         service.database.clone(),
         Default::default(),
@@ -529,7 +475,7 @@ async fn the_count_of_an_export_counts_a_payment_of_either_sender_once() {
 
 #[tokio::test]
 async fn without_a_prepared_payout_the_lists_answer_as_before_with_new_fields_only() {
-    let service = started().await;
+    let service = Payment::start().await;
     let merchant = service
         .merchant_with_account(OLD_ACCOUNT.0, OLD_ACCOUNT.1)
         .await;

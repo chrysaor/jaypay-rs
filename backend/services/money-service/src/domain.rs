@@ -14,6 +14,7 @@ pub mod statement;
 pub mod steps;
 
 use time::{Date, OffsetDateTime};
+use uuid::Uuid;
 
 pub const LONGEST_REQUEST_ID: usize = 64;
 pub const LONGEST_NUMBER: usize = 18;
@@ -37,6 +38,21 @@ const HELD_PREFIX: &str = "held:";
 const RELEASED_PREFIX: &str = "released:";
 const RELEASED_BEFORE_SUFFIX: &str = "-released";
 const HELD_BEFORE_SUFFIX: &str = "-held";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BatchStep {
+    Movement,
+    Return,
+}
+
+impl BatchStep {
+    pub fn evidence(self) -> &'static str {
+        match self {
+            Self::Movement => "MOVEMENT",
+            Self::Return => "RETURN",
+        }
+    }
+}
 
 pub fn well_formed_request_id(value: &str) -> bool {
     (1..=LONGEST_REQUEST_ID).contains(&value.len())
@@ -1278,6 +1294,21 @@ impl Entry {
     pub fn batch_returned(batch_id: &str, amount: i64) -> Self {
         Self::batch_moved(batch_id, amount)
             .reversed_as(&format!("{RETURNED_PREFIX}{PAYOUT_BATCH_PREFIX}{batch_id}"))
+    }
+
+    pub fn bank_step_of_a_batch(entry_key: &str) -> Option<(BatchStep, Uuid)> {
+        [
+            (BatchStep::Movement, CONFIRMED_PREFIX),
+            (BatchStep::Return, RETURNED_PREFIX),
+        ]
+        .into_iter()
+        .find_map(|(step, prefix)| {
+            let named = entry_key
+                .strip_prefix(prefix)?
+                .strip_prefix(PAYOUT_BATCH_PREFIX)?;
+            let batch_id = named.parse::<Uuid>().ok()?;
+            (batch_id.to_string() == named).then_some((step, batch_id))
+        })
     }
 
     pub fn sent_to_the_bank(&self) -> i64 {

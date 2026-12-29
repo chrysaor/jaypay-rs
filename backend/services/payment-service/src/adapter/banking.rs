@@ -1,13 +1,14 @@
-use jaypay_common::http_client::{HttpClient, Url};
+use jaypay_common::http_client::{HttpClient, Method, Url};
 use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
 use tracing::{info, warn};
+use uuid::Uuid;
 
 use crate::{
     application::{Bank, BankNotAnswered},
     domain::{
         AccountCheck, AccountOnFile, AccountRefusal, BankAccount, BankAnswer, BankRefusal,
-        MembershipId, PayoutPreparation, Reason, TransferCancel,
+        MembershipId, MoneyControl, Reason, TransferCancel, payout_batch::PayoutBatch,
     },
 };
 
@@ -47,21 +48,19 @@ struct AccountAnswered {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct Preparation {
-    payment_id: String,
-    merchant_id: String,
+struct BatchToPrepare<'a> {
+    batch_id: String,
+    merchant_id: &'a str,
     amount: i64,
     currency: &'static str,
-    attempt_key: String,
-    control_incarnation: String,
+    control_incarnation: &'a str,
     control_revision: i64,
-    obligation_revision: i64,
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct PreparationInquiry {
-    attempt_key: String,
+struct BatchInquiry {
+    batch_id: String,
 }
 
 #[derive(Serialize)]
@@ -131,6 +130,36 @@ impl BankingService {
 }
 
 impl BankingService {
+    async fn about_a_batch(
+        &self,
+        route: &'static str,
+        batch_id: Uuid,
+        request: &impl Serialize,
+    ) -> bool {
+        match self
+            .client
+            .exchange(Method::POST, &self.base, route, &[], |builder| {
+                builder.json(request)
+            })
+            .await
+        {
+            Ok(reply) if reply.status == StatusCode::ACCEPTED => true,
+            Ok(reply) => {
+                warn!(
+                    %batch_id,
+                    route,
+                    status = reply.status.as_u16(),
+                    "banking-service did not take a batch, so the next run asks again"
+                );
+                !reply.status.is_server_error()
+            }
+            Err(unanswered) => {
+                warn!(%batch_id, route, error = %unanswered, "banking-service did not answer about a batch, so the next run asks again");
+                false
+            }
+        }
+    }
+
     async fn cancel(
         &self,
         path: &'static str,
@@ -272,59 +301,31 @@ impl Bank for BankingService {
         }
     }
 
-    async fn prepare(&self, payout: PayoutPreparation, control_revision: i64) {
-        let request = Preparation {
-            payment_id: payout.payment_id.to_string(),
-            merchant_id: payout.merchant_id.to_string(),
-            amount: payout.amount,
-            currency: "KRW",
-            attempt_key: format!("settlement-{}", payout.payment_id),
-            control_incarnation: payout.fence.incarnation.to_string(),
-            control_revision,
-            obligation_revision: payout.fence.revision,
-        };
-        match self
-            .client
-            .post::<_, ()>(&self.base, "/banking/payouts/prepare", &[], &request)
-            .await
-        {
-            Ok(reply) if reply.status == StatusCode::ACCEPTED => {}
-            Ok(reply) => warn!(
-                payment_id = payout.payment_id,
-                status = reply.status.as_u16(),
-                "Payout preparation was not accepted, so the next run sends it again"
-            ),
-            Err(_) => warn!(
-                payment_id = payout.payment_id,
-                "Payout preparation was not answered, so the next run sends it again"
-            ),
-        }
+    async fn prepare_batch(&self, batch: &PayoutBatch, control: &MoneyControl) -> bool {
+        self.about_a_batch(
+            "/banking/payout-batches/prepare",
+            batch.batch_id,
+            &BatchToPrepare {
+                batch_id: batch.batch_id.to_string(),
+                merchant_id: batch.merchant.as_str(),
+                amount: batch.amount,
+                currency: "KRW",
+                control_incarnation: &control.incarnation,
+                control_revision: control.revision,
+            },
+        )
+        .await
     }
 
-    async fn inquire_preparation(&self, payment_id: i64) {
-        let request = PreparationInquiry {
-            attempt_key: format!("settlement-{payment_id}"),
-        };
-        match self
-            .client
-            .post::<_, ()>(&self.base, "/banking/payouts/inquire", &[], &request)
-            .await
-        {
-            Ok(reply) if reply.status == StatusCode::ACCEPTED => {}
-            Ok(reply) => {
-                warn!(
-                    payment_id,
-                    status = reply.status.as_u16(),
-                    "Banking did not confirm the preparation and the payout remains unresolved"
-                );
-            }
-            Err(_) => {
-                warn!(
-                    payment_id,
-                    "Banking did not answer the preparation inquiry and the payout remains unresolved"
-                );
-            }
-        }
+    async fn inquire_batch(&self, batch_id: Uuid) -> bool {
+        self.about_a_batch(
+            "/banking/payout-batches/inquire",
+            batch_id,
+            &BatchInquiry {
+                batch_id: batch_id.to_string(),
+            },
+        )
+        .await
     }
 
     async fn pay(&self, request_id: &str, account: &BankAccount, amount: i64) -> BankAnswer {

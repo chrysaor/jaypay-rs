@@ -15,6 +15,14 @@ mod limits;
 mod locks;
 #[path = "payout_batches/making.rs"]
 mod making;
+#[path = "payout_batches/measured.rs"]
+mod measured;
+#[path = "payout_batches/paying.rs"]
+mod paying;
+#[path = "payout_batches/payment_measured.rs"]
+mod payment_measured;
+#[path = "payout_batches/payment_pays.rs"]
+mod payment_pays;
 #[path = "payout_batches/posting.rs"]
 mod posting;
 #[path = "payout_batches/rollback_to_0_22_0.rs"]

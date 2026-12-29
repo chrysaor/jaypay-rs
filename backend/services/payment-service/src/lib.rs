@@ -50,6 +50,17 @@ pub mod failpoints {
     pub const SETTLEMENT_AFTER_SETTLE: &str = "settlement-after-settle";
     pub const SETTLEMENT_BEFORE_RETURNS_TOLD: &str = "settlement-before-returns-told";
     pub const SETTLEMENT_AFTER_RETURNS_TOLD: &str = "settlement-after-returns-told";
+    pub const BATCH_AFTER_QUOTE: &str = "batch-after-quote";
+    pub const BATCH_BEFORE_MAKE: &str = "batch-before-make";
+    pub const BATCH_AFTER_MAKE: &str = "batch-after-make";
+    pub const BATCH_AFTER_KEEP: &str = "batch-after-keep";
+    pub const BATCH_AFTER_LINK: &str = "batch-after-link";
+    pub const BATCH_AFTER_LINKED_PAGE: &str = "batch-after-linked-page";
+    pub const BATCH_BEFORE_SEND: &str = "batch-before-send";
+    pub const BATCH_AFTER_SEND: &str = "batch-after-send";
+    pub const BATCH_BEFORE_CONCLUDE: &str = "batch-before-conclude";
+    pub const BATCH_AFTER_CONCLUDE: &str = "batch-after-conclude";
+    pub const BATCH_AFTER_SETTLED_PAGE: &str = "batch-after-settled-page";
     pub const SETTLEMENT_BEFORE_INQUIRY: &str = "settlement-before-inquiry";
     pub const SETTLEMENT_AFTER_INQUIRY: &str = "settlement-after-inquiry";
     pub const SETTLEMENT_BEFORE_VOID: &str = "settlement-before-void";
@@ -162,9 +173,28 @@ pub mod failpoints {
         ACTION_BEFORE_NOTE,
         ACTION_AFTER_NOTE,
     ];
-    pub const OF_A_SETTLEMENT: &[&str] = &[
+    pub const OF_A_BATCH: &[&str] = &[
+        SETTLEMENT_BEFORE_RECONCILIATION,
+        SETTLEMENT_AFTER_RECONCILIATION,
+        BATCH_AFTER_QUOTE,
+        SETTLEMENT_BEFORE_PERMIT_TO_RECORD,
+        SETTLEMENT_BEFORE_RECORD,
+        SETTLEMENT_AFTER_RECORD,
+        BATCH_BEFORE_MAKE,
+        BATCH_AFTER_MAKE,
+        BATCH_AFTER_KEEP,
+        BATCH_AFTER_LINKED_PAGE,
+        BATCH_AFTER_LINK,
+        SETTLEMENT_BEFORE_CONTROL_OF_THE_SEND,
+        BATCH_BEFORE_SEND,
+        BATCH_AFTER_SEND,
         SETTLEMENT_BEFORE_RETURNS_TOLD,
         SETTLEMENT_AFTER_RETURNS_TOLD,
+        BATCH_BEFORE_CONCLUDE,
+        BATCH_AFTER_CONCLUDE,
+        BATCH_AFTER_SETTLED_PAGE,
+    ];
+    pub const OF_A_SETTLEMENT: &[&str] = &[
         SETTLEMENT_BEFORE_RECONCILIATION,
         SETTLEMENT_AFTER_RECONCILIATION,
         SETTLEMENT_BEFORE_ACCOUNT,
@@ -190,10 +220,11 @@ pub mod failpoints {
 use std::{error::Error, sync::Arc, time::Duration};
 
 use axum::Router;
+use jaypay_business_zone::BusinessZone;
 use jaypay_common::{
     approval::Tiers,
     approval_book::{ApprovalBook, ApprovalGauges, Approvals, HttpAloneBook},
-    config,
+    business_zone, config,
     database::Database,
     flow::FlowEvents,
     http_client::{HttpClient, REQUEST_TIMEOUT, Url},
@@ -210,6 +241,7 @@ use crate::{
     adapter::{
         approvals::PaymentCarry,
         banking::BankingService,
+        batch_payouts::{BatchPayouts, Pace},
         encryption::Aes,
         flow::Flow,
         ledger::Ledger,
@@ -248,6 +280,7 @@ pub const CLOSE_RULES_DISAGREE_HELP: &str = "Payments in review whose last RETRY
 pub const SWEEP_EVERY: Duration = Duration::from_secs(30);
 pub const APPROVAL_WAITS_AT_MOST_SECONDS: u32 = 7 * 24 * 60 * 60;
 pub const SETTLE_EVERY: Duration = Duration::from_secs(30);
+pub const LOOK_FOR_THE_BATCHES_EVERY: Duration = Duration::from_secs(10);
 pub const PUBLIC_ID_FILL_EVERY: Duration = Duration::from_secs(1);
 pub const PUBLIC_ID_FILL_BATCH: i64 = 500;
 pub const MERCHANT_RECONCILE_EVERY: &str = "PAYMENT_MERCHANT_RECONCILE_EVERY_SECONDS";
@@ -416,7 +449,8 @@ pub fn payout_policy(
             unanswered_review,
             unset.review_after,
         )?,
-        prepare_only: unset.prepare_only,
+        in_batches: unset.in_batches,
+        payments_a_page: unset.payments_a_page,
         account_lookups: unset.account_lookups,
         unanswered_inquiries: unset.unanswered_inquiries,
         unanswered_confirmations: unset.unanswered_confirmations,
@@ -509,6 +543,7 @@ pub async fn upgrade(database: &Database) -> Result<(), Box<dyn Error>> {
 }
 
 pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
+    let zone = business_zone::from_env()?;
     let neighbours = Neighbours::from_env()?;
     let tiers = config::approval_tiers()?;
     let money = neighbours.money.clone();
@@ -516,7 +551,7 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
         std::env::var(PROCESSING_ALERT_SECONDS).ok().as_deref(),
         std::env::var(UNANSWERED_REVIEW_SECONDS).ok().as_deref(),
     )?;
-    payouts.prepare_only = config::switch("PAYMENT_PREPARE_PAYOUTS")?;
+    payouts.in_batches = config::switch("PAYMENT_PREPARE_PAYOUTS")?;
     let reconcile_every = merchant_reconcile_every(&config::required(MERCHANT_RECONCILE_EVERY)?)
         .ok_or_else(|| {
             format!(
@@ -546,6 +581,7 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
     let flow = FlowEvents::start(&config::required("KAFKA_BOOTSTRAP_SERVERS")?, &metrics);
     let database = Database::from_env(&metrics).await?;
     upgrade(&database).await?;
+    business_zone::known_to(database.pool(), &zone).await?;
     let payments = Arc::new(payments(
         database.clone(),
         neighbours,
@@ -574,8 +610,14 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
         .await
         .map_err(|StoreFailed| "the store failed while the authority over the payouts was read")?;
     starts_under(&authority)?;
-    run_in_background(&payments, &metrics, BACKGROUND);
+    let gauges = SettlementGauges::new(&metrics);
+    run_in_background(&payments, &metrics, &gauges, BACKGROUND);
     let workers = Workers::new(&metrics);
+    pay_by_batch_in_background(
+        &workers,
+        batch_payouts(&payments, &database, zone, &gauges, Pace::default()),
+        database.pool().clone(),
+    );
     let dispatcher = Arc::new(webhook_dispatcher(&database));
     workers.start_counted(
         "webhook-outbox",
@@ -661,7 +703,7 @@ pub fn payments(
     Ok(PaymentService::new(
         PgStore::new(database, payouts_stopped, unpaid, reconciliation),
         MembershipService::new(client.clone(), neighbours.membership),
-        MoneyService::new(client, neighbours.money).with_outcome_client(direct.clone()),
+        MoneyService::new(client, neighbours.money).with_direct_client(direct.clone()),
         BankingService::new(direct, neighbours.banking),
         Flow::new(flow, NAME),
         HttpWebhookSender::new(policy.webhook.private_addresses_allowed),
@@ -863,7 +905,35 @@ pub const BACKGROUND: Background = Background {
     restart_after: RESTART_AFTER,
 };
 
-pub fn run_in_background(payments: &Arc<Payments>, metrics: &Metrics, background: Background) {
+pub fn batch_payouts(
+    payments: &Arc<Payments>,
+    database: &Database,
+    zone: BusinessZone,
+    gauges: &SettlementGauges,
+    pace: Pace,
+) -> BatchPayouts {
+    BatchPayouts::new(
+        payments.clone(),
+        database.pool().clone(),
+        zone,
+        instance(),
+        pace,
+        gauges.runs.clone(),
+    )
+}
+
+pub fn pay_by_batch_in_background(workers: &Workers, payouts: BatchPayouts, pool: sqlx::PgPool) {
+    workers.start(adapter::batch_payouts::JOB, RESTART_AFTER, move || {
+        jobs::look_every(pool.clone(), payouts.clone(), LOOK_FOR_THE_BATCHES_EVERY)
+    });
+}
+
+pub fn run_in_background(
+    payments: &Arc<Payments>,
+    metrics: &Metrics,
+    gauges: &SettlementGauges,
+    background: Background,
+) {
     let workers = Workers::new(metrics);
     let given_up = metrics.gauge(SWEEPS_GIVEN_UP, SWEEPS_GIVEN_UP_HELP);
     let disagree = metrics.gauge(CLOSE_RULES_DISAGREE, CLOSE_RULES_DISAGREE_HELP);
@@ -877,7 +947,7 @@ pub fn run_in_background(payments: &Arc<Payments>, metrics: &Metrics, background
         )
     });
     let settling = payments.clone();
-    let gauges = SettlementGauges::new(metrics);
+    let gauges = gauges.clone();
     workers.start("settle", background.restart_after, move || {
         settle_every(settling.clone(), gauges.clone(), background.settle_every)
     });
@@ -1044,9 +1114,6 @@ pub async fn settle_once(payments: &Payments, gauges: &SettlementGauges) {
         error!("Settlement stopped this run, because the payment store failed");
     }
     gauges.runs.count(run);
-    if payments.returns_are_unread().await.unwrap_or(false) {
-        gauges.runs.count(SettlementRun::ReturnsUnread);
-    }
     let _ = payments.unpaid().await;
     if let Ok(negative) = payments.negative_balances().await {
         let overdue = negative.iter().filter(|balance| balance.overdue).count();

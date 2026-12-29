@@ -24,15 +24,22 @@ macro_rules! statement_transfers {
     () => {
         "WITH transfers AS NOT MATERIALIZED (
            SELECT request_id, requested_at, status, amount, from_bank_account_number,
-                  to_bank_account_number, NULL::bigint AS transaction_number
+                  to_bank_account_number, NULL::bigint AS transaction_number,
+                  request_id LIKE 'settlement-%' OR request_id LIKE 'payout-batch-%' AS payout
            FROM bank_transfer
            UNION ALL
            SELECT a.attempt_key, a.recorded_at, 'SUCCEEDED', a.amount, $4::text,
-                  NULL::text, d.transaction_number
+                  NULL::text, d.transaction_number, true
            FROM payout_batch_attempt a JOIN payout_batch_delivery d USING (batch_id)
            WHERE d.kind = 'MOVEMENT' AND d.acknowledged_at IS NOT NULL
-             AND NOT EXISTS (SELECT FROM payout_batch_delivery h WHERE h.batch_id = a.batch_id AND h.kind = 'HOLD')
              AND NOT EXISTS (SELECT FROM bank_transfer t WHERE t.request_id = a.attempt_key)
+           UNION ALL
+           SELECT back.request_id, back.received_at, 'SUCCEEDED', a.amount, NULL::text,
+                  $4::text, d.transaction_number, true
+           FROM payout_batch_attempt a JOIN payout_batch_delivery d USING (batch_id)
+           JOIN pretend_bank_received_transfer back ON back.transaction_number = d.transaction_number
+           WHERE d.kind = 'RETURN' AND d.acknowledged_at IS NOT NULL
+             AND NOT EXISTS (SELECT FROM bank_transfer t WHERE t.request_id = back.request_id)
          ), "
     };
 }
@@ -1709,7 +1716,7 @@ impl StatementBooks for PgStatements {
                  first.day AS first_day, (first.day::timestamp AT TIME ZONE $3) AS first_start \
                FROM (SELECT min(day) AS day FROM bank_statement_in_force) first \
              ), moved AS ( \
-               SELECT transfer.request_id, transfer.requested_at, \
+               SELECT transfer.request_id, transfer.requested_at, transfer.payout, \
                  CASE WHEN transfer.to_bank_account_number = $2 THEN transfer.amount \
                       WHEN transfer.from_bank_account_number = $2 THEN -transfer.amount \
                       ELSE 0 END AS amount \
@@ -1734,15 +1741,13 @@ impl StatementBooks for PgStatements {
                ((SELECT coalesce(sum(amount), 0) FROM moved \
                   WHERE request_id NOT IN (SELECT request_id FROM recent)) - first.opening_balance)::bigint \
                  AS before_the_first_statement, \
-               (SELECT coalesce(sum(amount), 0) FROM moved WHERE request_id LIKE 'remittance-%')::bigint \
+               (SELECT coalesce(sum(amount), 0) FROM moved \
+                  WHERE request_id LIKE 'remittance-%' AND NOT payout)::bigint \
                  AS moved_remittances, \
                (SELECT coalesce(sum(amount), 0) FROM moved \
-                  WHERE request_id LIKE 'settlement-%' OR request_id LIKE 'payout-batch-%')::bigint \
-                 AS moved_payouts, \
+                  WHERE payout)::bigint AS moved_payouts, \
                (SELECT coalesce(sum(amount), 0) FROM moved \
-                  WHERE request_id NOT LIKE 'remittance-%' AND request_id NOT LIKE 'settlement-%' \
-                    AND request_id NOT LIKE 'payout-batch-%')::bigint \
-                 AS moved_other \
+                  WHERE request_id NOT LIKE 'remittance-%' AND NOT payout)::bigint AS moved_other \
              FROM bounds \
              JOIN bank_statement_in_force statement ON statement.day = $1 \
              JOIN bank_statement_in_force first ON first.day = bounds.first_day \

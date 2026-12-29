@@ -48,6 +48,7 @@ impl Batches {
         }
         if kind == "RETURN" {
             body["returnNumber"] = json!((number + 1_000).to_string());
+            body["returnRequestId"] = json!(format!("return-{number}"));
         }
         body
     }
@@ -594,6 +595,7 @@ async fn only_banking_tells_and_a_request_out_of_form_is_refused() {
         changed("transactionNumber", json!(71)),
         changed("ofTheAccount", json!(true)),
         changed("returnNumber", json!("72")),
+        changed("returnRequestId", json!("return-71")),
         changed("attemptKey", json!("payout-batch-1")),
         changed("currency", json!("USD")),
         changed("amount", json!(0)),

@@ -1,10 +1,9 @@
 use std::time::Duration;
 
-use jaypay_business_zone::BusinessZone;
 use jaypay_common::{approval_book::carried_out_in, database::Database, metrics::Gauge};
 use jaypay_id::{PaymentPublicId, PayoutPublicId, RefundPublicId};
 use sqlx::{Row, migrate::Migrator, postgres::PgRow};
-use time::{Date, OffsetDateTime};
+use time::OffsetDateTime;
 use tracing::{error, info};
 
 use crate::{
@@ -16,16 +15,15 @@ use crate::{
     },
     domain::{
         Admission, AdmissionRequest, BankAccount, BankAnswer, BankRefusal, Bucket, BusinessNumber,
-        ChangedBy, Charge, CheckoutSession, ClaimedPreparation, CloseOutcome, CoveredPayment,
-        ENROLLED, ENROLLED_REASON, Equation, FeeRate, IssuedKey, KeyAction, KeyChange, KeyDigest,
-        LastPayout, MembershipId, Merchant, MerchantPayable, MerchantPayments, MerchantPayout,
-        MerchantPayouts, MerchantReconciliation, MerchantStanding, MerchantStatus, Mismatch,
-        NewPayment, NewSession, OrderId, PaidTwice, Payment, PaymentBooks, PaymentStatus, Payout,
-        PayoutAttempt, PayoutFence, PayoutPreparation, PayoutSituation, PayoutStatus,
-        PayoutsToHandle, Period, PreparedOutcome, PreparedPayout, Price, QuoteDiscard, Reason,
-        ReceivedFilter, ReceivedPayment, ReconcileEvery, ReconcileSchedule, RecordedChange,
-        RepresentativeName, RequestId, ReturnUrl, ReturnWalkPlace, ReturnsTold, Sales,
-        ScheduleChange, SessionId, SettlementHold, StatisticsUnit, StoredMismatch, Term,
+        ChangedBy, Charge, CheckoutSession, CloseOutcome, CoveredPayment, ENROLLED,
+        ENROLLED_REASON, Equation, FeeRate, IssuedKey, KeyAction, KeyChange, KeyDigest, LastPayout,
+        MembershipId, Merchant, MerchantPayments, MerchantPayout, MerchantPayouts,
+        MerchantReconciliation, MerchantStanding, MerchantStatus, Mismatch, NewPayment, NewSession,
+        OrderId, PaidTwice, Payment, PaymentBooks, PaymentStatus, Payout, PayoutAttempt,
+        PayoutSituation, PayoutStatus, PayoutsToHandle, Period, PreparedPayout, Price,
+        QuoteDiscard, Reason, ReceivedFilter, ReceivedPayment, ReconcileEvery, ReconcileSchedule,
+        RecordedChange, RepresentativeName, RequestId, ReturnUrl, ReturnWalkPlace, ReturnsTold,
+        Sales, ScheduleChange, SessionId, SettlementHold, StatisticsUnit, StoredMismatch, Term,
         TermChange, TimeZoneName, UnpaidPayment, UnpaidReason, ledger_check::cut, unpaid_by_reason,
     },
     domain::{
@@ -272,6 +270,17 @@ macro_rules! payable_where {
     };
 }
 
+macro_rules! linked_to_a_batch {
+    ($state:literal) => {
+        concat!(
+            "EXISTS (SELECT 1 FROM payout_batch_payment linked JOIN payout_batch USING (batch_id) \
+                     WHERE linked.payment_id = payment.payment_id AND ",
+            $state,
+            ")"
+        )
+    };
+}
+
 macro_rules! refund_columns {
     () => {
         "refund_id, refund.public_id, payment_id, merchant_id, payer_id, idempotency_key, asked_amount, \
@@ -406,6 +415,8 @@ macro_rules! select_session_where {
     };
 }
 
+mod batches;
+
 pub struct PgStore {
     database: Database,
     payouts_stopped: Gauge,
@@ -446,10 +457,9 @@ impl PgStore {
                 bank_silent_since_close!(),
                 " AS last_payout_bank_silent FROM (SELECT ",
                 columns!(),
-                ", settlement_hold,
-                 EXISTS (SELECT FROM payout_preparation p WHERE p.payment_id = payment.payment_id
-                         AND p.claimed_at IS NOT NULL) AS prepared, \
-                 ",
+                ", settlement_hold, ",
+                linked_to_a_batch!("(payout_batch.outcome IS NULL OR payout_batch.outcome = 'MOVED')"),
+                " AS prepared, ",
                 merchant_is_paid!("payment.franchise_id"),
                 " AS merchant_is_paid, ",
                 merchant_mismatched!("payment.franchise_id"),
@@ -1963,40 +1973,6 @@ impl Payments for PgStore {
         .await
     }
 
-    async fn payable_on(
-        &self,
-        payout_day: Date,
-        zone: &BusinessZone,
-    ) -> Result<Vec<MerchantPayable>, StoreFailed> {
-        let payments = self
-            .payments(
-                sqlx::query(concat!(
-                    "SELECT ",
-                    columns!(),
-                    " FROM payment WHERE ",
-                    payable_where!(),
-                    " AND approved_at < ($1::date::timestamp AT TIME ZONE $2) \
-                     ORDER BY franchise_id, payment_id"
-                ))
-                .bind(payout_day)
-                .bind(zone.name()),
-            )
-            .await?;
-        let mut merchants: Vec<MerchantPayable> = Vec::new();
-        for payment in payments {
-            match merchants.last_mut() {
-                Some(last) if last.merchant == payment.request.merchant => {
-                    last.payments.push(payment);
-                }
-                _ => merchants.push(MerchantPayable {
-                    merchant: payment.request.merchant.clone(),
-                    payments: vec![payment],
-                }),
-            }
-        }
-        Ok(merchants)
-    }
-
     async fn payable_count(&self) -> Result<i64, StoreFailed> {
         let mut connection = self.database.acquire().await.map_err(failed)?;
         sqlx::query_scalar(concat!(
@@ -2081,12 +2057,13 @@ impl Payments for PgStore {
                 bank_silent_since_close!(),
                 " AS last_payout_bank_silent FROM (SELECT ",
                 columns!(),
-                ", settlement_hold,
-                 EXISTS (SELECT FROM payout_preparation p WHERE p.payment_id = payment.payment_id
-                         AND p.claimed_at IS NOT NULL) AS prepared,
-                 EXISTS (SELECT FROM payout_preparation p WHERE p.payment_id = payment.payment_id
-                         AND p.return_number IS NOT NULL) AS payout_returned, \
-                 ",
+                ", settlement_hold, ",
+                linked_to_a_batch!(
+                    "(payout_batch.outcome IS NULL OR payout_batch.outcome = 'MOVED')"
+                ),
+                " AS prepared, ",
+                linked_to_a_batch!("payout_batch.return_number IS NOT NULL"),
+                " AS payout_returned, ",
                 merchant_is_paid!("payment.franchise_id"),
                 " AS merchant_is_paid, ",
                 merchant_mismatched!("payment.franchise_id"),
@@ -2383,64 +2360,6 @@ impl Merchants for PgStore {
 }
 
 impl Payouts for PgStore {
-    async fn claim_preparation(
-        &self,
-        payout: PayoutPreparation,
-        quote: i64,
-        account_read: i64,
-    ) -> Result<bool, StoreFailed> {
-        self.changed(
-            sqlx::query(
-                "UPDATE payout_preparation p SET claimed_at = now(), account_id = $2,
-                        control_incarnation = $3, obligation_revision = $4
-                 FROM payment
-                 WHERE p.payment_id = $1 AND p.claimed_at IS NULL
-                   AND payment.payment_id = p.payment_id AND payment.payment_status = 'PAID'
-                   AND payment.payout_posted_at IS NOT NULL AND payment.payout_quote = $5
-                   AND payment.franchise_id = $6 AND payment.payout_owed - payment.payout_offset = $7
-                   AND NOT EXISTS (SELECT 1 FROM payout_payment WHERE payment_id = p.payment_id)",
-            )
-            .bind(payout.payment_id)
-            .bind(account_read)
-            .bind(payout.fence.incarnation)
-            .bind(payout.fence.revision)
-            .bind(quote)
-            .bind(payout.merchant_id)
-            .bind(payout.amount),
-        ).await
-    }
-
-    async fn claimed_preparations(&self) -> Result<Vec<ClaimedPreparation>, StoreFailed> {
-        let claimed: Vec<(i64, uuid::Uuid, i64, bool, bool)> = sqlx::query_as(concat!(
-            "SELECT payment_id, p.control_incarnation, p.obligation_revision, \
-                    p.transaction_number IS NOT NULL, ",
-            payable_where!(),
-            " AND payout_posted_at IS NOT NULL \
-                AND NOT EXISTS (SELECT 1 FROM payout_payment sent \
-                                WHERE sent.payment_id = payment.payment_id) \
-             FROM payment JOIN payout_preparation p USING (payment_id) \
-             WHERE p.claimed_at IS NOT NULL AND p.return_number IS NULL \
-               AND (p.transaction_number IS NULL OR p.return_told_at IS NOT NULL) ORDER BY random()"
-        ))
-        .fetch_all(self.database.pool())
-        .await
-        .map_err(failed)?;
-        Ok(claimed
-            .into_iter()
-            .map(
-                |(payment_id, incarnation, revision, settled, payable)| ClaimedPreparation {
-                    payment_id,
-                    fence: PayoutFence {
-                        incarnation,
-                        revision,
-                    },
-                    settled,
-                    payable,
-                },
-            )
-            .collect())
-    }
-
     async fn return_walk_place(&self) -> Result<ReturnWalkPlace, StoreFailed> {
         let (revision, after, until, incarnation) = sqlx::query_as(
             "SELECT revision, walk_after, walk_until, ledger_incarnation FROM payout_return_walk",
@@ -2479,8 +2398,9 @@ impl Payouts for PgStore {
             return Ok(false);
         }
         sqlx::query(
-            "UPDATE payout_preparation SET return_told_at = now() \
-             WHERE payment_id = ANY($1) AND claimed_at IS NOT NULL AND return_told_at IS NULL",
+            "UPDATE payout_batch SET return_told_at = now() \
+             WHERE return_told_at IS NULL \
+               AND batch_id IN (SELECT batch_id FROM payout_batch_payment WHERE payment_id = ANY($1))",
         )
         .bind(&told.of_payments)
         .execute(&mut *tx)
@@ -2529,71 +2449,6 @@ impl Payouts for PgStore {
             .fetch_one(self.database.pool())
             .await
             .map_err(failed)
-    }
-
-    async fn record_prepared_outcome(
-        &self,
-        outcome: &PreparedOutcome,
-    ) -> Result<bool, StoreFailed> {
-        let payout = outcome.payout;
-        if outcome.currency != "KRW"
-            || payout.amount <= 0
-            || outcome.attempt_key != format!("settlement-{}", payout.payment_id)
-        {
-            return Ok(false);
-        }
-        let mut tx = self.database.begin().await.map_err(failed)?;
-        let first: Option<bool> = sqlx::query_scalar(
-            "SELECT payment_status = 'PAID' FROM payment
-             WHERE payment_id = $1 AND franchise_id = $2 AND payout_owed - payout_offset = $3
-               AND payout_posted_at IS NOT NULL AND payment_status IN ('PAID', 'SETTLED')
-               AND NOT EXISTS (SELECT FROM payout_payment WHERE payment_id = $1)
-             FOR UPDATE",
-        )
-        .bind(payout.payment_id)
-        .bind(payout.merchant_id)
-        .bind(payout.amount)
-        .fetch_optional(&mut *tx)
-        .await
-        .map_err(failed)?;
-        let Some(first) = first else {
-            return Ok(false);
-        };
-        let recorded = sqlx::query(
-            "UPDATE payout_preparation SET transaction_number = $4, return_number = $5
-             WHERE payment_id = $1 AND claimed_at IS NOT NULL
-               AND control_incarnation = $2 AND obligation_revision = $3
-               AND return_number IS NULL
-               AND (($6 AND transaction_number IS NULL)
-                    OR (NOT $6 AND transaction_number = $4 AND $5 IS NOT NULL))",
-        )
-        .bind(payout.payment_id)
-        .bind(payout.fence.incarnation)
-        .bind(payout.fence.revision)
-        .bind(outcome.transaction_number)
-        .bind(outcome.return_number)
-        .bind(first)
-        .execute(&mut *tx)
-        .await
-        .map_err(failed)?;
-        if recorded.rows_affected() != 1 {
-            return Ok(false);
-        }
-        if first {
-            let settled = sqlx::query(
-                "UPDATE payment SET payment_status = 'SETTLED', settled_at = statement_timestamp()
-                 WHERE payment_id = $1 AND payment_status = 'PAID'",
-            )
-            .bind(payout.payment_id)
-            .execute(&mut *tx)
-            .await
-            .map_err(failed)?;
-            if settled.rows_affected() != 1 {
-                return Ok(false);
-            }
-        }
-        tx.commit().await.map_err(failed)?;
-        Ok(first)
     }
 
     async fn attempt(
@@ -3356,7 +3211,7 @@ impl MerchantReconciliations for PgStore {
                     coalesce(sum(fee - refunded_fee) FILTER (WHERE paid), 0)::bigint AS fees, \
                     coalesce(sum(sent) FILTER (WHERE payment_status = 'SETTLED'), 0)::bigint AS paid_out, \
                     coalesce(sum(sent) FILTER (WHERE payment_status = 'PAID'), 0)::bigint AS not_paid_out, \
-                    coalesce(sum(sent) FILTER (WHERE returned), 0)::bigint AS returned_payouts,
+                    coalesce(sum(sent) FILTER (WHERE payment_status = 'SETTLED' AND returned), 0)::bigint AS returned_payouts,
                     coalesce(sum(sent) FILTER (WHERE payment_status = 'PAID' AND tried), 0)::bigint AS tried_payouts, \
                     coalesce(sum(shares_in_flight), 0)::bigint AS shares_in_flight, \
                     coalesce(sum(shares_unrecorded), 0)::bigint AS shares_unrecorded, \
@@ -3389,19 +3244,24 @@ impl MerchantReconciliations for PgStore {
                           refunds.fees_back_unrecorded, refunds.refund_entries, refunds.refund_entries_in_flight, \
                           refunds.after_shares, refunds.after_shares_recorded, refunds.after_shares_in_flight, \
                           refunds.after_shares_undecided, \
-                          prep.return_number IS NOT NULL AS returned,
-                          (prep.claimed_at IS NOT NULL OR EXISTS (SELECT 1 FROM payout_payment
+                          coalesce(batches.returned, false) AS returned, \
+                          (coalesce(batches.taken, false) OR EXISTS (SELECT 1 FROM payout_payment
                                   WHERE payout_payment.payment_id = payment.payment_id)) AS tried, \
                           (SELECT count(*) FROM payout_payment \
                            JOIN payout ON payout.payout_id = payout_payment.payout_id \
                            WHERE payout_payment.payment_id = payment.payment_id \
-                             AND payout.payout_status = ANY($1)) + (prep.transaction_number IS NOT NULL)::integer AS paid_payouts, \
+                             AND payout.payout_status = ANY($1)) + coalesce(batches.moved, 0) AS paid_payouts, \
                           (SELECT count(*) FROM payout_payment \
                            JOIN payout ON payout.payout_id = payout_payment.payout_id \
                            WHERE payout_payment.payment_id = payment.payment_id \
                              AND payout.payout_status = 'CLOSED_BUT_PAID' \
                              AND payout.acknowledged_at IS NOT NULL) AS acknowledged_closed_but_paid \
-                   FROM payment LEFT JOIN payout_preparation prep USING (payment_id) LEFT JOIN LATERAL ( \
+                   FROM payment LEFT JOIN ( \
+                       SELECT linked.payment_id, bool_or(payout_batch.outcome IS NULL OR payout_batch.outcome = 'MOVED') AS taken, \
+                              count(*) FILTER (WHERE payout_batch.outcome = 'MOVED') AS moved, \
+                              bool_or(payout_batch.return_number IS NOT NULL) AS returned \
+                       FROM payout_batch_payment linked JOIN payout_batch USING (batch_id) \
+                       GROUP BY linked.payment_id) batches USING (payment_id) LEFT JOIN LATERAL ( \
                        SELECT sum(merchant_share) FILTER (WHERE refund_status = 'REQUESTED' AND NOT after_payout) AS shares_in_flight, \
                               sum(merchant_share) FILTER (WHERE refund_status IN ('AWAITING_APPROVAL', 'NO_WALLET_TO_RECEIVE') \
                                                             AND NOT after_payout) AS shares_unrecorded, \
@@ -4406,11 +4266,7 @@ impl Refunds for PgStore {
         .map_err(failed)
     }
 
-    async fn start_payout(
-        &self,
-        payment_id: i64,
-        prepare_only: bool,
-    ) -> Result<Option<Payment>, StoreFailed> {
+    async fn start_payout(&self, payment_id: i64) -> Result<Option<Payment>, StoreFailed> {
         let mut transaction = self.database.begin().await.map_err(failed)?;
         let Some(row) = sqlx::query(concat!(
             select_where!("payment_id = $1 AND payment_status = 'PAID'"),
@@ -4424,20 +4280,17 @@ impl Refunds for PgStore {
             return Ok(None);
         };
         let mut paid = payment(&row)?;
-        let preparation: Option<bool> = sqlx::query_scalar(
-            "SELECT claimed_at IS NOT NULL FROM payout_preparation WHERE payment_id = $1",
+        let started_for_a_batch: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM payout_preparation WHERE payment_id = $1)",
         )
         .bind(payment_id)
-        .fetch_optional(&mut *transaction)
+        .fetch_one(&mut *transaction)
         .await
         .map_err(failed)?;
-        if preparation.is_some_and(|claimed| claimed || !prepare_only) {
+        if started_for_a_batch {
             return Ok(None);
         }
         if paid.payout.is_some() {
-            if prepare_only && paid.payout_sent() > 0 && preparation.is_none() {
-                return Ok(None);
-            }
             compare_the_payout_with_the_ledger(&mut transaction, payment_id).await?;
             transaction.commit().await.map_err(failed)?;
             return Ok(Some(paid));
@@ -4505,13 +4358,6 @@ impl Refunds for PgStore {
         .map_err(failed)?;
         let started = started.quoted(quote, fee);
         compare_the_payout_with_the_ledger(&mut transaction, payment_id).await?;
-        if prepare_only && started.sent() > 0 && preparation.is_none() {
-            sqlx::query("INSERT INTO payout_preparation (payment_id) VALUES ($1)")
-                .bind(payment_id)
-                .execute(&mut *transaction)
-                .await
-                .map_err(failed)?;
-        }
         transaction.commit().await.map_err(failed)?;
         paid.payout = Some(started);
         Ok(Some(paid))

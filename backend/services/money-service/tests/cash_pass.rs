@@ -1,5 +1,7 @@
 mod support;
 
+#[path = "cash_pass/batches.rs"]
+mod batches;
 #[path = "cash_pass/both.rs"]
 mod both;
 #[path = "cash_pass/corrections.rs"]

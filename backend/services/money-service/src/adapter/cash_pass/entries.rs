@@ -4,12 +4,13 @@ use sqlx::{FromRow, PgConnection, Row};
 use time::{Date, OffsetDateTime};
 use tokio::time::timeout;
 use tracing::{info, warn};
+use uuid::Uuid;
 
 use super::{CashPass, Lease, Reached, Walked};
 use crate::{
     adapter::new_entries::{self, NotWalked, Place, Walk},
     domain::{
-        Account, AccountType, Entry, Line,
+        Account, AccountType, BatchStep, Entry, Line,
         cash_match::{
             expected::{Posted, Unnamed, payout_confirmed_by, request_of},
             inside::key_of_an_entry,
@@ -62,6 +63,9 @@ const LINES_OF_THE_BANK_ENTRIES: &str = "SELECT entry.entry_key, entry.recorded_
 
 const RESERVED: &str = "SELECT payment_id::text AS payment_id, attempt_key FROM payout_reservation \
      WHERE payment_id = ANY($1)";
+
+const RETURNED: &str = "SELECT batch_id, return_request_id FROM payout_batch_evidence \
+     WHERE batch_id = ANY($1) AND kind = 'RETURN'";
 
 const REFUNDS: &str = "SELECT request_id, refunded_request_id FROM wallet_change \
      WHERE request_id = ANY($1) AND refunded_request_id IS NOT NULL";
@@ -118,6 +122,17 @@ pub async fn bank_movements(
         .await?
         .into_iter()
         .collect();
+    let batches: Vec<Uuid> = entries
+        .keys()
+        .filter_map(|key| Entry::bank_step_of_a_batch(key))
+        .filter_map(|(step, batch_id)| (step == BatchStep::Return).then_some(batch_id))
+        .collect();
+    let returned: HashMap<Uuid, String> = sqlx::query_as(RETURNED)
+        .bind(&batches)
+        .fetch_all(&mut *connection)
+        .await?
+        .into_iter()
+        .collect();
     let keys: Vec<&str> = entries.keys().copied().collect();
     let refunds: HashMap<String, String> = sqlx::query_as(REFUNDS)
         .bind(&keys)
@@ -139,6 +154,9 @@ pub async fn bank_movements(
                         .and_then(|payment_id| reserved.get(payment_id))
                         .map(String::as_str),
                     refunds: refunds.get(key).map(String::as_str),
+                    returned_as: Entry::bank_step_of_a_batch(key)
+                        .and_then(|(_, batch_id)| returned.get(&batch_id))
+                        .map(String::as_str),
                 };
                 (request_of(&posted), key_of_an_entry(&posted))
             });

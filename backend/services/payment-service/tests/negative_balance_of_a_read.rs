@@ -9,7 +9,7 @@ use payment_service::{
         metrics::{MerchantReconciliationGauges, UnpaidGauges},
         persistence::{PgStore, migrations},
     },
-    application::{Payments, Payouts},
+    application::{Payments, PayoutBatches, Payouts},
     domain::{MembershipId, Period, ReceivedFilter, UnpaidReason},
 };
 use sqlx::{Connection, PgConnection};
@@ -134,14 +134,18 @@ async fn every_read_agrees_with_the_sums_of_each_payment(
         .collect();
     assert_eq!(read, payable);
     assert_eq!(store.payable_count().await.unwrap(), payable.len() as i64);
-    let of_the_day: BTreeSet<i64> = store
-        .payable_on(day_after_all(), &tokyo())
+    let of_the_day: i64 = store
+        .merchants_due(day_after_all(), &tokyo())
         .await
         .unwrap()
         .iter()
-        .flat_map(|due| due.payments.iter().map(|payment| payment.id))
-        .collect();
-    assert_eq!(of_the_day, payable);
+        .map(|due| due.new_payments)
+        .sum();
+    let not_started = ids(database, "payment.payout_owed IS NULL").await;
+    assert_eq!(
+        of_the_day,
+        payable.intersection(&not_started).count() as i64
+    );
     let mut paged = BTreeSet::new();
     let mut after = None;
     loop {
@@ -329,11 +333,11 @@ async fn a_read_adds_up_the_payments_of_a_merchant_once_however_many_of_them_wai
             "a page" => store.payable_after(None, MANY).await.unwrap().len() as i64,
             "the count" => store.payable_count().await.unwrap(),
             "a day" => store
-                .payable_on(day_after_all(), &tokyo())
+                .merchants_due(day_after_all(), &tokyo())
                 .await
                 .unwrap()
                 .iter()
-                .map(|due| due.payments.len() as i64)
+                .map(|due| due.new_payments)
                 .sum(),
             "unpaid" => store.unpaid().await.unwrap().len() as i64,
             _ => {

@@ -3404,6 +3404,7 @@ A 200 carries `decision`:
 | --- | --- |
 | `HELD_BY_EVIDENCE` | A batch of the merchant has a [hold](#post-ledgerpayout-batchesevidence). Nothing yet: no route lifts one |
 | `LAST_BATCH_UNFINISHED` | The job confirms, reverses or releases the rest of the payments of the batch in `waitsFor`, see [the work on them](flow-states.md#the-work-on-the-payments-of-a-batch) |
+| `TOO_MANY_PAYMENTS` | More than 10,000 payments are ready, and no batch is made of a part of them. Nothing yet, see [0291](decisions/0291-a-merchant-is-paid-once-a-banking-day-by-one-transfer-for-many-payments.md) |
 | `NEW_ACCOUNT_NEEDED` | The merchant registers another account than the one the bank refused |
 | `OWES_MORE` | Later sales bring what is sent up to what the merchant owes |
 | `LIMIT_NOT_APPROVED`, `OVER_THE_MAXIMUM` | Two people approve a larger batch, see [the runbook](runbooks/payout-budget-limits.md#the-limits-of-a-batch) |
@@ -3450,6 +3451,7 @@ Request body: `object`
 | `kind` | `string` |
 | `transactionNumber` | `string` |
 | `returnNumber` | `string` |
+| `returnRequestId` | `string` |
 | `ofTheAccount` | `boolean` |
 
 | `kind` | With | What the ledger does, in one transaction |
@@ -3457,7 +3459,7 @@ Request body: `object`
 | `MOVEMENT` | `transactionNumber` | Books the amount out of the bank in one entry, closes the batch as `MOVED`, frees what was unresolved and puts the confirmation of the payments on the list |
 | `REFUSAL` | `transactionNumber`, `ofTheAccount` | Closes the batch as `REFUSED`, frees what was unresolved and puts the release of the payments to a later batch on the list |
 | `CANCELLATION` | `transactionNumber` | As a refusal, as `CANCELLED` |
-| `RETURN` | `transactionNumber` of the movement, `returnNumber` | Books the amount back in one entry and puts the reversal of every confirmation on the list. The batch stays `MOVED` and its payments are in no later batch |
+| `RETURN` | `transactionNumber` of the movement, `returnNumber` and `returnRequestId`, the number and the request under which the bank booked the money back | Books the amount back in one entry and puts the reversal of every confirmation on the list. The batch stays `MOVED` and its payments are in no later batch |
 | `HOLD` | | Holds the batch. Of its terms only the batch and the merchant are compared |
 
 The payments follow in parts, see [the work on them](flow-states.md#the-work-on-the-payments-of-a-batch), so the time of the answer does not grow with the batch.
@@ -3588,7 +3590,7 @@ Use positive canonical decimal IDs, the original attempt key, the positive net p
 
 A 200 JSON reply carries `callId`, `attemptKey` and `decision`. The grant that commits the reservation returns `GRANTED_NOW`. The ledger reads the stop, the deciding run and the control values of the request before it looks for a reservation. An exact repeat for an open reservation, one with no receipt, cancellation, return or hold, returns `GRANTED_NOW` again without another charge when the request names the current control incarnation and revision and a new payout would pass. Under a stop, a deciding run, an older revision or another incarnation the repeat gives 409. An exact repeat for a closed reservation returns `INQUIRE_ONLY`. A reply with `GRANTED_NOW` also carries `controlRevision`, the positive control revision stored with the reservation. Banking checks both reply identifiers before using the decision and refuses a `controlRevision` that is not an integer from the obligation revision through the control revision of the request. An unanswered or unusable reply permits inquiry only. So does a `GRANTED_NOW` without `controlRevision`, which the ledger of 0.22.0 gives: banking does not send under a reservation whose revision it does not know, because the cancellation of that payout would name another revision and the ledger would refuse it. Banking-service of 0.22.0 cannot read `controlRevision` and treats such a reply as inquiry only.
 
-banking-service no longer calls this route and the routes that take the evidence of one payment: it sends [batches](#post-bankingpayout-batchesprepare). Payment-service sends the preparation of a claimed payment in every run until the ledger shows an outcome, see [Settlement and payout](flow-states.md#settlement-and-payout). See [0272](decisions/0272-an-open-reservation-is-granted-again-and-a-key-is-sent-only-while-the-bank-has-no-record-of-it.md).
+banking-service no longer calls this route and the routes that take the evidence of one payment: it sends [batches](#post-bankingpayout-batchesprepare). See [0272](decisions/0272-an-open-reservation-is-granted-again-and-a-key-is-sent-only-while-the-bank-has-no-record-of-it.md).
 
 A refusal gives 409, malformed input gives 400 and storage failure gives 503. A missing verified direct peer gives 403 at the handler. Authentication can reject the request earlier. See the commit and recovery rules in [0206](decisions/archive/0.22.0/0206-recover-a-prepared-payout-without-repeating-permission-to-send.md).
 
@@ -3638,9 +3640,9 @@ Only a verified direct payment-service request can read this internal route. It 
 
 A 200 returns the [movement fields](#post-ledgerpayoutsmovements) with `outcome` set to `CONFIRMED` or `RETURNED`, plus the original `controlIncarnation` (UUID string) and `obligationRevision` (positive integer). Only a return includes `returnNumber`, a positive decimal string distinct from the original transaction number. The ledger must verify the original posting and its full reversal together for a return.
 
-A reservation that [closed without a movement](#post-ledgerpayoutscancellations) answers 200 with the same fields and `outcome` set to `REFUSED` or `CANCELLED`. Its `transactionNumber` is the number of the bank that the closing names, and it has no `returnNumber`. The ledger answers so only while the verified revision of the closing is that of the reservation and no hold, movement, return or confirmation exists. A caller that does not know the two outcomes takes them as no outcome. payment-service of 0.23.0 takes them as a closing when the answer names the payment, its merchant, the amount and the incarnation and obligation revision of its claim, and then calls banking-service for that payout neither to [prepare](#post-bankingpayout-batchesprepare) nor to [inquire](#post-bankingpayout-batchesinquire), see [0286](decisions/0286-payment-service-reads-that-the-ledger-closed-a-payout-and-takes-it-to-no-sender.md).
+A reservation that [closed without a movement](#post-ledgerpayoutscancellations) answers 200 with the same fields and `outcome` set to `REFUSED` or `CANCELLED`. Its `transactionNumber` is the number of the bank that the closing names, and it has no `returnNumber`. The ledger answers so only while the verified revision of the closing is that of the reservation and no hold, movement, return or confirmation exists. A caller that does not know the two outcomes takes them as no outcome.
 
-Missing or conflicting proof, a closing beside a movement or a hold gives 409. Malformed input gives 400, an unverified peer gives 403 at the handler and unavailable storage gives 503. A timeout leaves the payment unchanged. Repeat the read with the same payment number. payment-service of 0.23.0 asks about a payment it settled only after a page of [`GET /ledger/payment-entries`](#get-ledgerpayment-entries) told the entry of its return. 0.22.0 does not call this route.
+Missing or conflicting proof, a closing beside a movement or a hold gives 409. Malformed input gives 400, an unverified peer gives 403 at the handler and unavailable storage gives 503. A timeout leaves the payment unchanged. Repeat the read with the same payment number. No service calls this route: payment-service reads a [batch](#get-ledgerpayout-batchesbatchid), and 0.22.0 calls neither.
 
 ### POST `/ledger/payouts/returns`
 
@@ -4612,7 +4614,7 @@ Response body: `object`
 
 `GET /merchants/{merchantId}/payments` lists the payments a merchant received, newest first, a page at a time.
 
-For a prepared payout the payment stays `PAID` until the ledger proves the movement. A full return keeps `paymentStatus` at `SETTLED` and adds `payoutReturned: true`. The original settlement time and gross payout remain in the summary. No bank number is exposed.
+For a prepared payout the payment stays `PAID` until the ledger proves the movement. A payment of a batch stays `PAID` until the ledger also confirmed every payment of the batch. A full return leaves `paymentStatus` as it is and adds `payoutReturned: true`: `SETTLED` when the payment was settled before, and `PAID` with `unpaidReason` `PAYOUT_UNCONFIRMED` when it was not. No later payout takes it. The original settlement time and gross payout remain in the summary. No bank number is exposed.
 
 Query parameters:
 
