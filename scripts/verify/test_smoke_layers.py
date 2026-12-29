@@ -47,6 +47,78 @@ class Layers(unittest.TestCase):
     def check(self):
         smoke_layers.audit(self.store, self.root)
 
+    def export(self):
+        smoke_layers.audit(self.store, self.root, export=True)
+
+    def test_only_export_strips_buildkit_locks(self):
+        self.write()
+        expected = {path for path in self.store.rglob("*") if path.is_file()}
+        locks = self.store / "ingest-locks"
+        locks.mkdir()
+        for name in ("ab" * 32, "09" * 32):
+            (locks / name).touch()
+        self.assertRaises(ValueError, self.check)
+        self.export()
+        self.export()
+        self.assertEqual(expected, {path for path in self.store.rglob("*") if path.is_file()})
+        self.check()
+
+    def test_export_rejects_unrecognized_files(self):
+        self.write()
+        locks = self.store / "ingest-locks"
+        locks.mkdir()
+        other = self.store / "other"
+        other.mkdir()
+        for path in (locks / ("a" * 63), locks / ("a" * 65), locks / ("A" * 64),
+                     locks / ("g" * 64), other / ("a" * 64)):
+            with self.subTest(path=path):
+                path.touch()
+                self.assertRaises(ValueError, self.export)
+                path.unlink()
+
+    def test_export_requires_empty_regular_lock_files(self):
+        self.write()
+        locks = self.store / "ingest-locks"
+        locks.mkdir()
+        lock = locks / ("a" * 64)
+        lock.write_bytes(b"x")
+        self.assertRaises(ValueError, self.export)
+        lock.unlink()
+        target = self.root / "empty"
+        target.touch()
+        lock.symlink_to(target)
+        self.assertRaises(ValueError, self.export)
+        lock.unlink()
+        lock.hardlink_to(target)
+        self.assertRaises(ValueError, self.export)
+        lock.unlink()
+        lock.mkdir()
+        self.assertRaises(ValueError, self.export)
+        (lock / ("b" * 64)).touch()
+        self.assertRaises(ValueError, self.export)
+
+    def test_export_preserves_existing_destination(self):
+        self.write()
+        locks = self.store / "ingest-locks"
+        locks.mkdir()
+        lock = locks / ("a" * 64)
+        lock.touch()
+        destination = self.root / "export-ingest-locks"
+        destination.mkdir()
+        self.assertRaises(ValueError, self.export)
+        self.assertEqual(list(destination.iterdir()), [])
+        self.assertTrue(lock.exists())
+
+    def test_export_rejects_linked_lock_directory(self):
+        self.write()
+        target = self.root / "outside"
+        target.mkdir()
+        lock = target / ("a" * 64)
+        lock.touch()
+        (self.store / "ingest-locks").symlink_to(target, target_is_directory=True)
+        self.assertRaises(ValueError, self.export)
+        self.assertTrue(lock.exists())
+
     def test_valid_then_corrupted(self):
         self.write()
         self.check()

@@ -108,6 +108,7 @@ What each release adds and changes, newest first. Every PR into `main` that chan
 
 ### Fixed
 
+- Smoke keeps empty BuildKit ingest locks out of the optional dependency cache upload and still rejects them on import ([#396](https://github.com/chrysaor/jaypay-rs/issues/396))
 - The offline running image comparison keeps valid findings in its totals when another scan record is malformed and marks the result incomplete ([#1021](https://github.com/chrysaor/jaypay-rs/issues/1021))
 - Settlement, the lists of payable and unpaid payments and the payments of a merchant stay fast when a merchant with a refund after a payout has many payments waiting. Each of those payments added up the whole merchant again, so with about 10,000 of them the read took over 57 seconds, `DATABASE_STATEMENT_MS` would have ended it after 10, and no merchant would have been paid. It takes about 1 second now, and who is paid does not change ([#1073](https://github.com/chrysaor/jaypay-rs/issues/1073))
 - The money-service bootstrap now checks database access on every run. After a restore it stops if `PUBLIC` has `CONNECT` or `TEMPORARY`, or a required role cannot connect, even if `money_owner` already owns the database ([#806](https://github.com/chrysaor/jaypay-rs/issues/806))
