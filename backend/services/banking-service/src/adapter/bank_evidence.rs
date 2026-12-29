@@ -175,7 +175,7 @@ async fn movement_in(
            AND NOT EXISTS (SELECT FROM payout_batch_bank_evidence WHERE batch_id = $1
                            AND answer IN ('CANCELLED', 'REFUSED', 'REFUSED_BUT_MOVED'))
            AND NOT EXISTS (SELECT FROM payout_batch_delivery
-                           WHERE batch_id = $1 AND kind NOT IN ('MOVEMENT', 'RETURN'))
+                           WHERE batch_id = $1 AND kind NOT IN ('MOVEMENT', 'RETURN', 'HOLD'))
            AND NOT EXISTS (SELECT FROM bank_transfer WHERE request_id = a.attempt_key)
            AND NOT EXISTS (SELECT FROM pretend_bank_return WHERE return_number = r.transaction_number)
            AND NOT EXISTS (SELECT FROM pretend_bank_booking_correction

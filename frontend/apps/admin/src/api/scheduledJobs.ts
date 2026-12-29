@@ -11,6 +11,7 @@ export const jobPlaces: readonly JobPlace[] = [
   { service: 'payment', under: '/payment', label: 'payment-service' },
   { service: 'money-query', under: '/money/query', label: 'money-query-service' },
   { service: 'banking', under: '/banking', label: 'banking-service' },
+  { service: 'money', under: '/money', label: 'money-service' },
 ]
 
 const changeSchema = z.object({

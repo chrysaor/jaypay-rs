@@ -1,6 +1,7 @@
 use jaypay_business_zone::BusinessZone;
 use jaypay_common::database::Database;
 use jaypay_id::PayoutPublicId;
+use serde::Deserialize;
 use sqlx::{FromRow, PgConnection, Postgres, Transaction};
 use time::{Date, OffsetDateTime};
 use uuid::Uuid;
@@ -13,6 +14,12 @@ use crate::{
         payout_batch::{BatchStanding, BatchVerdict, BatchWaits, Exposure},
     },
 };
+
+mod evidence;
+pub mod posting;
+mod work;
+pub use evidence::{EvidenceAnswer, EvidenceTerms, take_evidence};
+use work::unfinished_besides;
 
 pub const PAYMENTS_A_PAGE: i64 = 1_000;
 
@@ -33,6 +40,39 @@ pub struct Batch {
     pub closed_at: Option<OffsetDateTime>,
     pub closed_as: Option<String>,
     pub of_the_account: Option<bool>,
+    pub transaction_number: Option<i64>,
+    pub return_number: Option<i64>,
+    #[sqlx(json(nullable))]
+    pub held: Option<Held>,
+    #[sqlx(json)]
+    pub work: Vec<Work>,
+    pub waits_for: Option<Uuid>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct Work {
+    pub kind: String,
+    pub payments: i64,
+    pub amount: i64,
+    #[serde(with = "time::serde::rfc3339")]
+    pub queued_at: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339")]
+    pub served_at: OffsetDateTime,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub done_at: Option<OffsetDateTime>,
+    #[serde(with = "time::serde::rfc3339::option")]
+    pub stopped_at: Option<OffsetDateTime>,
+    pub stopped_because: Option<String>,
+    pub stopped_at_payment: Option<i64>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct Held {
+    #[serde(with = "time::serde::rfc3339")]
+    pub since: OffsetDateTime,
+    pub because: String,
+    pub told_kind: String,
+    pub told_number: Option<i64>,
 }
 
 pub enum BatchAnswer {
@@ -47,6 +87,7 @@ pub enum BatchAnswer {
         reason: BatchWaits,
         since: OffsetDateTime,
         amount: i64,
+        waits_for: Option<Uuid>,
     },
     Blocked,
     NotToday,
@@ -61,7 +102,21 @@ pub struct BatchPayment {
 
 macro_rules! batch_columns {
     () => {
-        "batch_id, merchant_id, payout_day, amount, payments, made_at, closed_at, closed_as, of_the_account"
+        "batch_id, merchant_id, payout_day, amount, payments, made_at, closed_at, closed_as, of_the_account, \
+           (SELECT transaction_number FROM payout_batch_evidence e WHERE e.batch_id = payout_batch.batch_id \
+              AND kind IN ('MOVEMENT', 'REFUSAL', 'CANCELLATION')) AS transaction_number, \
+           (SELECT transaction_number FROM payout_batch_evidence e WHERE e.batch_id = payout_batch.batch_id \
+              AND kind = 'RETURN') AS return_number, \
+           (SELECT jsonb_build_object('since', recorded_at, 'because', held_because, 'told_kind', told_kind, \
+                     'told_number', told_number) \
+            FROM payout_batch_evidence e WHERE e.batch_id = payout_batch.batch_id AND kind = 'HOLD') AS held, \
+           (SELECT coalesce(jsonb_agg(w ORDER BY w.queued_at, w.kind), '[]') \
+            FROM payout_batch_work w WHERE w.batch_id = payout_batch.batch_id) AS work, \
+           (SELECT w.batch_id FROM payout_batch_work w JOIN payout_batch other USING (batch_id) \
+            WHERE other.merchant_id = payout_batch.merchant_id AND other.batch_id <> payout_batch.batch_id \
+              AND w.done_at IS NULL AND payout_batch.closed_at IS NULL \
+              AND NOT EXISTS (SELECT 1 FROM payout_batch_reservation r WHERE r.batch_id = payout_batch.batch_id) \
+            ORDER BY w.queued_at LIMIT 1) AS waits_for"
     };
 }
 
@@ -90,7 +145,7 @@ pub async fn readiness(
 ) -> Result<BatchAnswer, sqlx::Error> {
     let mut tx = begin(database).await?;
     let answer = match standing(&mut tx, zone, asked, coming).await? {
-        Stands::Answered(answer) => answer,
+        Stands::Answered(answer) => *answer,
         Stands::Ready { amount, .. } => BatchAnswer::Ready { amount },
     };
     tx.commit().await?;
@@ -104,7 +159,7 @@ pub async fn make(
 ) -> Result<BatchAnswer, sqlx::Error> {
     let mut tx = begin(database).await?;
     let answer = match standing(&mut tx, zone, asked, 0).await? {
-        Stands::Answered(answer) => answer,
+        Stands::Answered(answer) => *answer,
         Stands::Ready { payments, amount } => {
             BatchAnswer::Made(made_of(&mut tx, asked, &payments, amount).await?)
         }
@@ -114,8 +169,14 @@ pub async fn make(
 }
 
 enum Stands {
-    Answered(BatchAnswer),
+    Answered(Box<BatchAnswer>),
     Ready { payments: Vec<i64>, amount: i64 },
+}
+
+impl Stands {
+    fn answered(answer: BatchAnswer) -> Self {
+        Self::Answered(Box::new(answer))
+    }
 }
 
 #[derive(FromRow)]
@@ -133,7 +194,7 @@ async fn standing(
 ) -> Result<Stands, sqlx::Error> {
     let merchant = asked.merchant_id.to_string();
     let Some((control, gate)) = hold_for_a_batch(tx, &merchant).await? else {
-        return Ok(Stands::Answered(BatchAnswer::ControlNotRead));
+        return Ok(Stands::answered(BatchAnswer::ControlNotRead));
     };
     lock_merchant(tx, asked.merchant_id).await?;
     if let Some(batch) = batch_in_the_way(tx, asked).await? {
@@ -142,10 +203,10 @@ async fn standing(
         } else {
             BatchAnswer::Open(batch)
         };
-        return Ok(Stands::Answered(answer));
+        return Ok(Stands::answered(answer));
     }
     if gate != PayoutGate::Open {
-        return Ok(Stands::Answered(BatchAnswer::Blocked));
+        return Ok(Stands::answered(BatchAnswer::Blocked));
     }
     let today: bool = sqlx::query_scalar("SELECT (now() AT TIME ZONE $1)::date = $2")
         .bind(zone.name())
@@ -153,13 +214,14 @@ async fn standing(
         .fetch_one(&mut *tx)
         .await?;
     if !today {
-        return Ok(Stands::Answered(BatchAnswer::NotToday));
+        return Ok(Stands::answered(BatchAnswer::NotToday));
     }
     let receivable = tx
         .receivable_of(&merchant)
         .await
         .map_err(|_| sqlx::Error::Protocol("Could not read what the merchant owes".into()))?;
     let recorded = recorded(tx, asked.merchant_id, control).await?;
+    let unfinished = unfinished_besides(tx, asked.merchant_id, None).await?;
     let verdict = BatchStanding {
         recorded: recorded
             .sent
@@ -168,19 +230,22 @@ async fn standing(
         coming,
         receivable,
         maximum: maximum_of(tx, asked.merchant_id).await?,
+        held: held(tx, asked.merchant_id).await?,
+        last_unfinished: unfinished.is_some(),
         refused_for_this_account: refused_for(tx, asked).await?,
         of_another_incarnation: recorded.of_another_incarnation,
     }
     .verdict();
     Ok(match verdict {
-        BatchVerdict::Waits { reason, amount } => Stands::Answered(BatchAnswer::Waits {
+        BatchVerdict::Waits { reason, amount } => Stands::answered(BatchAnswer::Waits {
             since: keep_waiting(tx, asked.merchant_id, reason, amount).await?,
             reason,
             amount,
+            waits_for: unfinished.filter(|_| reason == BatchWaits::LastBatchUnfinished),
         }),
         BatchVerdict::NothingToSend => {
             stop_waiting(tx, asked.merchant_id).await?;
-            Stands::Answered(BatchAnswer::NothingToSend)
+            Stands::answered(BatchAnswer::NothingToSend)
         }
         BatchVerdict::Ready { amount } => {
             stop_waiting(tx, asked.merchant_id).await?;
@@ -240,6 +305,16 @@ async fn maximum_of(tx: &mut PgConnection, merchant_id: i64) -> Result<i64, sqlx
     Ok(maximum.unwrap_or(0))
 }
 
+async fn held(tx: &mut PgConnection, merchant_id: i64) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM payout_batch_evidence JOIN payout_batch USING (batch_id) \
+         WHERE kind = 'HOLD' AND merchant_id = $1)",
+    )
+    .bind(merchant_id)
+    .fetch_one(tx)
+    .await
+}
+
 async fn refused_for(tx: &mut PgConnection, asked: &BatchAsked) -> Result<bool, sqlx::Error> {
     let refused = sqlx::query_scalar(
         "SELECT r.account_id IS NULL OR r.account_id = $2 \
@@ -295,7 +370,7 @@ async fn made_of(
            SELECT made.batch_id, picked.payment_id, picked.sent FROM made, picked) \
          SELECT ",
         batch_columns!(),
-        " FROM made"
+        " FROM made AS payout_batch"
     ))
     .bind(PayoutPublicId::generate().as_uuid())
     .bind(asked.merchant_id)
@@ -401,6 +476,7 @@ async fn granted(
     else {
         return Ok(BatchGrant::Refused);
     };
+    let held = held(tx, asked.merchant_id).await?;
     let reserved: Option<Reserved> = sqlx::query_as(
         "SELECT account_id, incarnation, control_revision FROM payout_batch_reservation WHERE batch_id = $1",
     )
@@ -410,7 +486,7 @@ async fn granted(
     if let Some(reserved) = reserved {
         return Ok(if reserved.account_id != asked.account_id {
             BatchGrant::Refused
-        } else if closed {
+        } else if closed || held {
             BatchGrant::InquireOnly
         } else if open_now && reserved.incarnation == control.incarnation {
             BatchGrant::Granted {
@@ -420,7 +496,14 @@ async fn granted(
             BatchGrant::Refused
         });
     }
-    if closed || !open_now || !holds_its_payouts(tx, asked, control).await? {
+    if closed
+        || held
+        || !open_now
+        || unfinished_besides(tx, asked.merchant_id, Some(asked.batch_id))
+            .await?
+            .is_some()
+        || !holds_its_payouts(tx, asked.batch_id, control).await?
+    {
         return Ok(BatchGrant::Refused);
     }
     let Some(round_id) = charge(tx, asked, control).await? else {
@@ -447,7 +530,7 @@ async fn granted(
 
 async fn holds_its_payouts(
     tx: &mut PgConnection,
-    asked: &BatchDispatch,
+    batch_id: Uuid,
     control: Control,
 ) -> Result<bool, sqlx::Error> {
     sqlx::query_scalar(
@@ -455,12 +538,14 @@ async fn holds_its_payouts(
            AND coalesce(bool_and(i.released_at IS NULL AND o.for_batch AND o.provenance = 'LIVE' \
              AND o.merchant_id = b.merchant_id AND o.sent = i.sent AND o.currency = b.currency \
              AND o.control_incarnation = $2 AND o.control_revision <= $3 \
-             AND NOT EXISTS (SELECT 1 FROM ledger_entry WHERE entry_key = 'confirmed:' || o.entry_key)), false) \
+             AND NOT EXISTS (SELECT 1 FROM ledger_entry WHERE entry_key = 'confirmed:' || o.entry_key) \
+             AND NOT EXISTS (SELECT 1 FROM ledger_command WHERE scope = 'PAYOUT_CONFIRMATION' \
+                             AND business_id = o.payment_id::text)), false) \
          FROM payout_batch b LEFT JOIN payout_batch_item i USING (batch_id) \
          LEFT JOIN payout_obligation o USING (payment_id) \
          WHERE b.batch_id = $1 GROUP BY b.batch_id",
     )
-    .bind(asked.batch_id)
+    .bind(batch_id)
     .bind(control.incarnation)
     .bind(control.revision)
     .fetch_one(tx)

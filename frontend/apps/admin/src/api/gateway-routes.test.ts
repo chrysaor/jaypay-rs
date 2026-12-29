@@ -278,6 +278,7 @@ const labels = ['actionsOn', 'allowedByRefund', 'chargeConfirmed', 'flowTypeLabe
 
 const routesWithoutAScreenYet = [
   'GET /banking/jobs/[a-z-]+',
+  'GET /money/jobs/[a-z-]+',
   'GET /ledger/cash-reconciliation/days',
   'GET /ledger/cash-reconciliation/items',
   'GET /wallet/jobs/[a-z-]+',
@@ -371,6 +372,9 @@ describe('the admin console routes of the gateway', () => {
       'admin POST /money/approvals/[0-9]+/approve-as-admin',
       'operator POST /money/approvals/[0-9]+/refuse',
       'operator POST /money/approvals/[0-9]+/cancel',
+      'admin POST /money/jobs/[a-z-]+/pause',
+      'operator POST /money/jobs/[a-z-]+/resume',
+      'operator POST /money/jobs/[a-z-]+/run-now',
       'operator POST /ledger/bank-balance/differences/[0-9]+/investigate',
       'operator POST /ledger/bank-balance/differences/[0-9]+/resolve',
       'operator POST /ledger/bank-balance/checkpoints/candidates/[0-9]+/approval',

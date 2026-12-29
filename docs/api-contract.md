@@ -115,6 +115,9 @@ The two endpoints under `/banking/firmbanking/recharge` are the charge and the r
 | money-service | GET | `/ledger/top-ups` |
 | money-service | GET | `/ledger/top-ups/{requestId}` |
 | money-service | GET | `/money/approvals` |
+| money-service | GET | `/money/jobs` |
+| money-service | GET | `/money/jobs/{name}` |
+| money-service | GET | `/money/jobs/{name}/changes` |
 | money-service | POST | `/ledger/adjustment-requests` |
 | money-service | POST | `/ledger/account-balances/recount` |
 | money-service | POST | `/ledger/bank-claims/answer` |
@@ -134,6 +137,7 @@ The two endpoints under `/banking/firmbanking/recharge` are the charge and the r
 | money-service | POST | `/ledger/open-holds/{holdKey}/release` |
 | money-service | POST | `/ledger/payout-batches` |
 | money-service | POST | `/ledger/payout-batches/dispatch-grants` |
+| money-service | POST | `/ledger/payout-batches/evidence` |
 | money-service | POST | `/ledger/payout-batches/payouts` |
 | money-service | POST | `/ledger/payout-batches/readiness` |
 | money-service | GET | `/ledger/payout-batches/{batchId}` |
@@ -167,6 +171,9 @@ The two endpoints under `/banking/firmbanking/recharge` are the charge and the r
 | money-service | POST | `/money/decrease/void` |
 | money-service | POST | `/money/increase` |
 | money-service | POST | `/money/increase/void` |
+| money-service | POST | `/money/jobs/{name}/pause` |
+| money-service | POST | `/money/jobs/{name}/resume` |
+| money-service | POST | `/money/jobs/{name}/run-now` |
 | money-service | POST | `/money/member-money` |
 | money-service | POST | `/money/refund` |
 | payment-service | DELETE | `/merchants/{merchantId}/api-keys/{keyId}` |
@@ -2606,6 +2613,24 @@ Response body: `object`
 | `amount` | integer | yes |
 | `status` | one of PENDING, SUCCEEDED, FAILED, ROLLBACK_UNCONFIRMED, VOIDED, CHARGE_REFUSED_BUT_MOVED | yes |
 
+### GET `/money/jobs`
+
+`GET /money/jobs` lists the scheduled jobs of money-service, which is one: `post-the-payments-of-batches`, [the work on the payments of a batch](flow-states.md#the-work-on-the-payments-of-a-batch). Its `periodSeconds` is 60 and its `offsetSeconds` 0. The timer starts a run only when there is work, so a job without a run is `IDLE` and not `OVERDUE`. The answer has the fields of [`GET /wallet/jobs`](#get-walletjobs). `openRun` is the row of `scheduled_job_run` without an end, and `openRun.movedAt` the time of its last part. The gateway has no route to the job yet.
+
+Request body: none
+
+### GET `/money/jobs/{name}`
+
+`GET /money/jobs/{name}` answers one scheduled job with what it does at `readAt`, with the fields, the states and the errors of [`GET /wallet/jobs/{name}`](#get-walletjobsname).
+
+Request body: none
+
+### GET `/money/jobs/{name}/changes`
+
+`GET /money/jobs/{name}/changes` lists what staff did to the job, newest first, as [`GET /wallet/jobs/{name}/changes`](#get-walletjobsnamechanges) does, with the same pages and errors.
+
+Request body: none
+
 ### GET `/money/approvals`
 
 `GET /money/approvals` and `POST /money/approvals/{approvalId}/approve`, `/approve-as-admin`, `/refuse` and `/cancel` list and decide the requests of money-service, see [Approval of an action on money](services.md#approval-of-an-action-on-money).
@@ -3351,7 +3376,7 @@ Response body: `object`
 
 ### POST `/ledger/payout-batches`
 
-Makes the batch of a merchant for a day, one transfer for many payouts, see [0291](decisions/0291-a-merchant-is-paid-once-a-banking-day-by-one-transfer-for-many-payments.md). The five routes under `/ledger/payout-batches` are internal, have no gateway mapping and are registered only with `MONEY_PAYOUT_DISPATCH_GRANTS=true`. Only a verified direct payment-service request reaches them, and for the [grant](#post-ledgerpayout-batchesdispatch-grants) only one of banking-service. A caller that is not verified gives 403, and a body over 4096 bytes, an unknown field or a value out of form gives 400.
+Makes the batch of a merchant for a day, one transfer for many payouts, see [0291](decisions/0291-a-merchant-is-paid-once-a-banking-day-by-one-transfer-for-many-payments.md). The six routes under `/ledger/payout-batches` are internal, have no gateway mapping and are registered only with `MONEY_PAYOUT_DISPATCH_GRANTS=true`. Only a verified direct payment-service request reaches them, and for the [grant](#post-ledgerpayout-batchesdispatch-grants) and the [evidence](#post-ledgerpayout-batchesevidence) only one of banking-service. A caller that is not verified gives 403, and a body over 4096 bytes, an unknown field or a value out of form gives 400.
 
 Request body: `object`
 
@@ -3372,17 +3397,19 @@ A 200 carries `decision`:
 | `BATCH_OF_THE_DAY` | `batch` | The merchant has a batch of this day, open or closed. A repeat of a request whose answer was lost gets it, under a stop too |
 | `OPEN_BATCH` | `batch` | A batch of an earlier day is open, so none is made |
 | `NOTHING_TO_SEND` | | No recorded payout waits for a batch |
-| `WAITS` | `reason`, `since`, `amount` | No batch is made. `since` is when the merchant began to wait for this reason, and `amount` what the batch would send |
+| `WAITS` | `reason`, `since`, `amount`, `waitsFor` | No batch is made. `waitsFor` names the earlier batch of `LAST_BATCH_UNFINISHED` and is null for the other reasons. `since` is when the merchant began to wait for this reason, and `amount` what the batch would send |
 | `BLOCKED` | | The payout control lets no payout of this merchant through. `GET /ledger/payout-control` says why |
 
 | `reason` | What ends it |
 | --- | --- |
+| `HELD_BY_EVIDENCE` | A batch of the merchant has a [hold](#post-ledgerpayout-batchesevidence). Nothing yet: no route lifts one |
+| `LAST_BATCH_UNFINISHED` | The job confirms, reverses or releases the rest of the payments of the batch in `waitsFor`, see [the work on them](flow-states.md#the-work-on-the-payments-of-a-batch) |
 | `NEW_ACCOUNT_NEEDED` | The merchant registers another account than the one the bank refused |
 | `OWES_MORE` | Later sales bring what is sent up to what the merchant owes |
 | `LIMIT_NOT_APPROVED`, `OVER_THE_MAXIMUM` | Two people approve a larger batch, see [the runbook](runbooks/payout-budget-limits.md#the-limits-of-a-batch) |
 | `OF_ANOTHER_INCARNATION` | A payout was recorded before the ledger was restored. Nothing yet, see [#911](https://github.com/chrysaor/jaypay-rs/issues/911) |
 
-`batch` has `batchId`, `merchantId`, `currency`, `payoutDay`, `amount`, the number of `payments`, `madeAt`, `state`, which is `OPEN`, `MOVED`, `REFUSED` or `CANCELLED`, `closedAt` and `ofTheAccount`, which tells of a refused batch whether the account was the reason. A day that is not today and has no batch gives 409. 503 means that nothing is known to have changed, and the same request can be sent again.
+`batch` has `batchId`, `merchantId`, `currency`, `payoutDay`, `amount`, the number of `payments`, `madeAt`, `state`, which is `OPEN`, `MOVED`, `REFUSED` or `CANCELLED`, `closedAt` and `ofTheAccount`, which tells of a refused batch whether the account was the reason. `transactionNumber` is the number under which the bank booked how the batch ended, `returnNumber` that of a return, and both are null before. `held` is null or has `since`, `reason`, `toldKind` and `toldNumber`, see [the evidence](#post-ledgerpayout-batchesevidence). `work` and `waitsFor` are those of [`GET /ledger/payout-batches/{batchId}`](#get-ledgerpayout-batchesbatchid). A day that is not today and has no batch gives 409. 503 means that nothing is known to have changed, and the same request can be sent again.
 
 ### POST `/ledger/payout-batches/dispatch-grants`
 
@@ -3402,7 +3429,42 @@ Request body: `object`
 | `controlRevision` | `integer` |
 | `callId` | `string` |
 
-`attemptKey` is `payout-batch-` and the `batchId`. The control values are the current ones. The first grant stores the account and the control revision and adds the amount to the usage of the round and to what is unresolved. An exact repeat for an open batch answers `GRANTED_NOW` again, with the `controlRevision` of the first grant and without another charge. A closed batch that had a grant answers `INQUIRE_ONLY`. A stop, a deciding run, older control values, other terms, another account, a batch above the largest amount of its merchant and a limit without room give 409.
+`attemptKey` is `payout-batch-` and the `batchId`. The control values are the current ones. The first grant stores the account and the control revision and adds the amount to the usage of the round and to what is unresolved. An exact repeat for an open batch answers `GRANTED_NOW` again, with the `controlRevision` of the first grant and without another charge. A granted batch that is closed or [held](#post-ledgerpayout-batchesevidence) answers `INQUIRE_ONLY`. A stop, a deciding run, older control values, other terms, another account, a batch above the largest amount of its merchant, a merchant with a held batch, a first grant while the [work](flow-states.md#the-work-on-the-payments-of-a-batch) on another batch of the merchant is not done, and a limit without room give 409.
+
+### POST `/ledger/payout-batches/evidence`
+
+Takes what the bank did with a batch. The body has the terms of the grant, with the control values of the reservation and without `callId`, and the evidence.
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `batchId` | `string` |
+| `merchantId` | `string` |
+| `accountId` | `string` |
+| `attemptKey` | `string` |
+| `amount` | `integer` |
+| `currency` | `string` |
+| `controlIncarnation` | `string` |
+| `controlRevision` | `integer` |
+| `kind` | `string` |
+| `transactionNumber` | `string` |
+| `returnNumber` | `string` |
+| `ofTheAccount` | `boolean` |
+
+| `kind` | With | What the ledger does, in one transaction |
+| --- | --- | --- |
+| `MOVEMENT` | `transactionNumber` | Books the amount out of the bank in one entry, closes the batch as `MOVED`, frees what was unresolved and puts the confirmation of the payments on the list |
+| `REFUSAL` | `transactionNumber`, `ofTheAccount` | Closes the batch as `REFUSED`, frees what was unresolved and puts the release of the payments to a later batch on the list |
+| `CANCELLATION` | `transactionNumber` | As a refusal, as `CANCELLED` |
+| `RETURN` | `transactionNumber` of the movement, `returnNumber` | Books the amount back in one entry and puts the reversal of every confirmation on the list. The batch stays `MOVED` and its payments are in no later batch |
+| `HOLD` | | Holds the batch. Of its terms only the batch and the merchant are compared |
+
+The payments follow in parts, see [the work on them](flow-states.md#the-work-on-the-payments-of-a-batch), so the time of the answer does not grow with the batch.
+
+A 200 without a body means that the ledger holds this evidence, and a repeat gets it again and writes nothing. A 409 without a body means that the ledger did not take it. If the batch, its reservation or one of the terms is another, nothing is kept. If the terms are right and the evidence contradicts what the ledger holds, the ledger holds the batch itself. Its `reason` is `ANOTHER_OUTCOME` or `NUMBER_OF_ANOTHER_EVIDENCE`, `PAYOUTS_DO_NOT_MATCH` when the work found a payment that is not as recorded, and `TOLD_BY_BANKING` when banking-service sent the hold. `toldKind` and `toldNumber` keep the evidence that led to it.
+
+A held batch takes no refusal and no cancellation. It takes a movement while its `reason` is `TOLD_BY_BANKING`, and the return of a movement the ledger booked for every `reason`, and it stays held. Everything else gives 409 and changes nothing. Its merchant gets no batch and no grant, and its amount counts as unresolved. Entries that were written stay. Evidence is taken under a stop of the payouts and in a later round. 503 means that the outcome is not known, and the same request can be sent again.
 
 ### POST `/ledger/payout-batches/payouts`
 
@@ -3435,7 +3497,9 @@ Request body: `object`
 
 ### GET `/ledger/payout-batches/{batchId}`
 
-Reads a batch and its payments, by payment number. `after` takes the last number of the page before, and `limit` 1 through 1000, 1000 when it is left out. The answer has `batch`, `payments`, each with `paymentId` and `sent`, and `next`, the `after` of the next page or null. An unknown batch gives 404.
+Reads a batch and its payments, by payment number. `after` takes the last number of the page before, and `limit` 1 through 1000, 1000 when it is left out. The answer has `batch`, `payments`, each with `paymentId` and `sent`, and `next`, the `after` of the next page or null. payment-service reads here how a batch ended.
+
+`batch.work` has one element for each [work on the payments](flow-states.md#the-work-on-the-payments-of-a-batch): `kind`, `state` as `WAITING`, `DONE` or `STOPPED`, `payments` and `amount` as far as it got, of the `payments` and `amount` of the batch, `queuedAt`, `servedAt`, `doneAt`, `stoppedAt`, `stoppedBecause` and `stoppedAtPayment`. A payout reached the merchant and is confirmed in full when `state` is `MOVED`, `held` and `returnNumber` are null and the work `CONFIRMATION` is `DONE`. `batch.waitsFor` names the batch of the merchant whose work keeps an open batch from its first grant, or is null. An unknown batch gives 404.
 
 ### POST `/ledger/payouts`
 
@@ -4267,6 +4331,18 @@ Response body: `object`
 | --- | --- |
 | `outcome` | `one of VOIDED, FAILED, APPLIED, NOT_SETTLED` |
 | `requestId` | `string` |
+
+### POST `/money/jobs/{name}/pause`
+
+`POST /money/jobs/{name}/pause` keeps the job from starting a run until `until`. A run that is open ends `STOPPED` after the part it is in. While the job is paused the evidence of the bank is still taken, and the merchants whose payments wait get no other batch. It takes the body and gives the answer and the errors of [`POST /wallet/jobs/{name}/pause`](#post-walletjobsnamepause).
+
+### POST `/money/jobs/{name}/resume`
+
+`POST /money/jobs/{name}/resume` ends the pause of the job before its time and starts nothing. The run of the next slot goes on after the last payment of each batch. It takes the body and gives the answer and the errors of [`POST /wallet/jobs/{name}/resume`](#post-walletjobsnameresume).
+
+### POST `/money/jobs/{name}/run-now`
+
+`POST /money/jobs/{name}/run-now` asks for one run of the job outside its schedule, which the next look starts, a few seconds later. With no work the run ends `DONE` with no payment. It takes the body and gives the answer and the errors of [`POST /wallet/jobs/{name}/run-now`](#post-walletjobsnamerun-now).
 
 ### POST `/money/member-money`
 

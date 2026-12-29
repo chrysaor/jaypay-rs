@@ -543,6 +543,22 @@ services:
       money-migrate:
         condition: service_completed_successfully
 
+  money-service-jobs:
+    <<: *service
+    extends:
+      file: service-images.yaml
+      service: money-service
+    command: ["jobs"]
+    environment:
+      <<: *service-env
+      DATABASE_POOL_SIZE: "2"
+      DATABASE_URL: postgres://money_service@postgres:5432/money
+      DATABASE_PASSWORD: ${MONEY_DATABASE_PASSWORD:?run scripts/stack/init-env.py}
+    depends_on:
+      <<: *database-depends-on
+      money-migrate:
+        condition: service_completed_successfully
+
   remittance-service:
     <<: *service
     extends:

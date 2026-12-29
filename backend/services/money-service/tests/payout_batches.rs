@@ -1,5 +1,9 @@
+#[path = "payout_batches/banking_evidence.rs"]
+mod banking_evidence;
 #[path = "payout_batches/banking_sends.rs"]
 mod banking_sends;
+#[path = "payout_batches/evidence.rs"]
+mod evidence;
 #[path = "payout_obligations/grant_identity.rs"]
 #[allow(dead_code)]
 mod grant_identity;
@@ -11,6 +15,8 @@ mod limits;
 mod locks;
 #[path = "payout_batches/making.rs"]
 mod making;
+#[path = "payout_batches/posting.rs"]
+mod posting;
 #[path = "payout_batches/rollback_to_0_22_0.rs"]
 mod rollback_to_0_22_0;
 mod support;

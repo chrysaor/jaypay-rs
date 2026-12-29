@@ -9,9 +9,10 @@ fn main() -> ExitCode {
             server::once(money_service::NAME, "bootstrap", money_service::bootstrap)
         }
         Some("migrate") => server::once(money_service::NAME, "migrate", money_service::migrate),
+        Some("jobs") => server::work(money_service::NAME, money_service::jobs),
         Some(other) => {
             eprintln!(
-                "{} knows no command {other}; it knows bootstrap and migrate",
+                "{} knows no command {other}; it knows bootstrap, migrate and jobs",
                 money_service::NAME
             );
             ExitCode::FAILURE
