@@ -834,7 +834,7 @@ where
             batch_id = %batch.batch_id,
             merchant_id = batch.merchant.as_str(),
             return_number,
-            "The bank returned batch {} of {} won, so merchant {} does not have the money no later batch takes its payments, and a person looks",
+            "The bank returned batch {} of {} won, so merchant {} does not have the money, no later batch takes its payments, and a person looks",
             batch.batch_id,
             batch.amount,
             batch.merchant.as_str()
