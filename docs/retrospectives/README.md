@@ -108,4 +108,6 @@ One file for each bug that was worth learning from, in the format of [the Java v
 | 2026-12-28 | [A restored money database lost its grants](2026-12-28-restored-money-database-lost-its-grants.md) | [#806](https://github.com/chrysaor/jaypay-rs/issues/806) |
 | 2026-12-28 | [Each waiting payment added up its merchant again](2026-12-28-each-waiting-payment-added-up-its-merchant-again.md) | [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073) |
 | 2026-12-28 | [A malformed scan record hid valid findings](2026-12-28-malformed-scan-record-hid-valid-findings.md) | [#1021](https://github.com/chrysaor/jaypay-rs/issues/1021) |
+| 2026-12-29 | [A test dependency turned on a feature the image lacked](2026-12-29-a-test-dependency-turned-on-a-feature-the-image-lacked.md) | [#1137](https://github.com/chrysaor/jaypay-rs/pull/1137) |
+| 2026-12-29 | [A failed migration kept its lock in the pool of a test](2026-12-29-a-failed-migration-kept-its-lock-in-the-pool-of-a-test.md) | [#1137](https://github.com/chrysaor/jaypay-rs/pull/1137) |
 | 2026-12-29 | [An entry without lines stopped the payouts of a test](2026-12-29-an-entry-without-lines-stopped-the-payouts-of-a-test.md) | [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073) |

@@ -1,5 +1,12 @@
+mod evidence;
+mod work;
+pub use evidence::{BatchEvidence, BatchKnown, BatchOutcome, EvidenceVerdict, HeldBecause};
+pub use work::{BatchWork, Kept, PaymentSeen, PaymentStep, Progress, StoppedBecause};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BatchWaits {
+    HeldByEvidence,
+    LastBatchUnfinished,
     OfAnotherIncarnation,
     NewAccountNeeded,
     OwesMore,
@@ -10,6 +17,8 @@ pub enum BatchWaits {
 impl BatchWaits {
     pub fn name(self) -> &'static str {
         match self {
+            Self::HeldByEvidence => "HELD_BY_EVIDENCE",
+            Self::LastBatchUnfinished => "LAST_BATCH_UNFINISHED",
             Self::OfAnotherIncarnation => "OF_ANOTHER_INCARNATION",
             Self::NewAccountNeeded => "NEW_ACCOUNT_NEEDED",
             Self::OwesMore => "OWES_MORE",
@@ -25,6 +34,8 @@ pub struct BatchStanding {
     pub coming: i64,
     pub receivable: i64,
     pub maximum: i64,
+    pub held: bool,
+    pub last_unfinished: bool,
     pub refused_for_this_account: bool,
     pub of_another_incarnation: bool,
 }
@@ -38,14 +49,18 @@ pub enum BatchVerdict {
 
 impl BatchStanding {
     pub fn verdict(self) -> BatchVerdict {
-        if self.recorded == 0 && self.coming == 0 {
+        if self.recorded == 0 && self.coming == 0 && !self.last_unfinished {
             return BatchVerdict::NothingToSend;
         }
         let offset = self.coming.min(self.receivable.max(0));
         let still_owed = self.receivable - offset;
         let amount = self.recorded.saturating_add(self.coming - offset);
         let waits = |reason| BatchVerdict::Waits { reason, amount };
-        if self.of_another_incarnation {
+        if self.held {
+            waits(BatchWaits::HeldByEvidence)
+        } else if self.last_unfinished {
+            waits(BatchWaits::LastBatchUnfinished)
+        } else if self.of_another_incarnation {
             waits(BatchWaits::OfAnotherIncarnation)
         } else if amount < still_owed {
             waits(BatchWaits::OwesMore)

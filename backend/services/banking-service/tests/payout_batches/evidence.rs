@@ -200,6 +200,15 @@ fn worker(database: &Database, url: &Url) -> Delivery {
     .unwrap()
 }
 
+async fn deliver_what_is_due(telling: &Delivery) {
+    for _ in 0..10 {
+        if !telling.deliver_once().await.unwrap() {
+            return;
+        }
+    }
+    panic!("the evidence was still due after ten deliveries");
+}
+
 const OUTCOMES: [&str; 3] = ["MOVEMENT", "REFUSAL", "CANCELLATION"];
 
 #[tokio::test]
@@ -262,13 +271,20 @@ async fn a_worker_that_ended_after_it_sent_leaves_the_same_proof_and_a_refusal_b
         }
 
         ledger.answer(StatusCode::OK, "");
-        sent.all_due().await;
-        assert!(next.deliver_once().await.unwrap());
+        sent.sql(
+            "UPDATE payout_batch_delivery SET due_at = statement_timestamp()
+             WHERE due_at <= statement_timestamp() + interval '1 minute'",
+        )
+        .await;
+        deliver_what_is_due(&next).await;
         assert_eq!(ledger.heard(), [sent.held()]);
         sent.is(&[(kind, false), ("HOLD", true)]).await;
         sent.all_due().await;
-        assert!(!next.deliver_once().await.unwrap());
-        assert_eq!(ledger.heard(), [] as [Value; 0]);
+        deliver_what_is_due(&next).await;
+        let moved = kind == "MOVEMENT";
+        let again = moved.then(|| sent.told.clone());
+        assert_eq!(ledger.heard(), again.into_iter().collect::<Vec<_>>());
+        sent.is(&[(kind, moved), ("HOLD", true)]).await;
     }
 }
 
@@ -297,12 +313,7 @@ async fn another_answer_of_the_bank_holds_the_batch_before_while_and_after_the_l
         let before = sent(kind).await;
         before.contradict().await;
         let ledger = EvidenceLedger::answering(StatusCode::OK).await;
-        assert!(
-            worker(before.database(), &ledger.url)
-                .deliver_once()
-                .await
-                .unwrap()
-        );
+        deliver_what_is_due(&worker(before.database(), &ledger.url)).await;
         assert_eq!(ledger.heard(), [before.held()]);
         before.is(&[(kind, false), ("HOLD", true)]).await;
 
@@ -533,7 +544,7 @@ async fn a_hold_that_waits_for_the_ledger_does_not_stop_another_batch() {
     sent.contradict().await;
     let ledger = EvidenceLedger::answering(StatusCode::SERVICE_UNAVAILABLE).await;
     let telling = worker(sent.database(), &ledger.url);
-    assert!(telling.deliver_once().await.unwrap());
+    deliver_what_is_due(&telling).await;
     assert_eq!(ledger.heard(), [sent.held()]);
     let another = batch(5000);
     assert_eq!(sent.sender.prepare(&another).await, StatusCode::ACCEPTED);
@@ -624,6 +635,37 @@ async fn a_return_of_a_part_twice_or_taken_back_is_held_and_never_told_as_a_retu
         sent.is(&[("MOVEMENT", true), ("HOLD", true)]).await;
         assert!(!telling.deliver_once().await.unwrap());
     }
+}
+
+#[tokio::test]
+async fn a_return_that_is_proven_only_after_the_hold_is_told_beside_it() {
+    let sent = sent("MOVEMENT").await;
+    let ledger = EvidenceLedger::answering(StatusCode::OK).await;
+    let telling = worker(sent.database(), &ledger.url);
+    deliver_what_is_due(&telling).await;
+    let (request, number) = returned(&sent, 30_000_000).await;
+    bank(&sent.banking)
+        .correct_booking(&request, Some(4999))
+        .await;
+    deliver_what_is_due(&telling).await;
+    assert_eq!(ledger.heard(), [sent.told.clone(), sent.held()]);
+    sent.all_due().await;
+    deliver_what_is_due(&telling).await;
+    assert_eq!(ledger.heard(), [] as [Value; 0]);
+
+    sent.sql("DELETE FROM pretend_bank_booking_correction")
+        .await;
+    deliver_what_is_due(&telling).await;
+    assert_eq!(ledger.heard(), [] as [Value; 0]);
+    sent.all_due().await;
+    deliver_what_is_due(&telling).await;
+
+    let mut told = sent.told.clone();
+    told["kind"] = "RETURN".into();
+    told["returnNumber"] = json!(number.to_string());
+    assert_eq!(ledger.heard(), [told]);
+    sent.is(&[("MOVEMENT", true), ("HOLD", true), ("RETURN", true)])
+        .await;
 }
 
 #[tokio::test]

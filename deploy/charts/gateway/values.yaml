@@ -87,6 +87,12 @@ adminConsole:
     - { role: admin, service: money, method: POST, path: "/money/approvals/[0-9]+/approve-as-admin" }
     - { role: operator, service: money, method: POST, path: "/money/approvals/[0-9]+/refuse" }
     - { role: operator, service: money, method: POST, path: "/money/approvals/[0-9]+/cancel" }
+    - { role: viewer, service: money, method: GET, path: /money/jobs }
+    - { role: viewer, service: money, method: GET, path: "/money/jobs/[a-z-]+" }
+    - { role: viewer, service: money, method: GET, path: "/money/jobs/[a-z-]+/changes" }
+    - { role: admin, service: money, method: POST, path: "/money/jobs/[a-z-]+/pause" }
+    - { role: operator, service: money, method: POST, path: "/money/jobs/[a-z-]+/resume" }
+    - { role: operator, service: money, method: POST, path: "/money/jobs/[a-z-]+/run-now" }
     - { role: viewer, service: money, method: GET, path: /ledger/bank-balance/comparisons }
     - { role: viewer, service: money, method: GET, path: /ledger/bank-balance/differences }
     - { role: viewer, service: money, method: GET, path: "/ledger/bank-balance/differences/[0-9]+/changes" }

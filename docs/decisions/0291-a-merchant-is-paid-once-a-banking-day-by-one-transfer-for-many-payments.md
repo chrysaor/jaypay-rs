@@ -45,13 +45,25 @@ Later on 2026-12-28 the owner approved these three as well:
 | 8 | The largest batch has one default for every merchant, and a merchant with a value of its own uses that. Two people approve the default and each value. No figure is approved |
 | 9 | Without a list of the holidays only the transfers wait, and the service starts. After a refusal for another reason than the account, the payments go into the batch of the next banking day without another account. When a merchant owes more than what its batch would send, no batch is made and it waits |
 
+After a review of large batches the owner approved these three too:
+
+| # | Approved |
+| --- | --- |
+| 10 | One transfer a day for a merchant stays, also for a large batch |
+| 11 | The records of the payments are written in parts, after the entry of the bank |
+| 12 | The next transfer of a merchant waits until the records of the last one are done |
+
 **The batch.** The ledger makes it from its own rows, in one transaction under a lock of the merchant. It takes every payout that was recorded for a batch and is in no batch that is open or moved, adds the amounts, and stores the batch with its payments. The caller names a merchant and the day of the payout, and no payment and no amount. The same day asked again gets the batch it got before.
 
 **The rules.**
 
 - A merchant has one open batch at most. A batch is open until the bank proved that it moved the money or never will. Time, silence and a missing record prove nothing.
 - A batch has one key, and the rule of 0272 holds for it: an open reservation is granted again, and the key is sent only in the transaction that found no record of the bank for it. A refused batch never gets a second key. Its payments get into another batch, which has its own.
-- A batch that moved writes the confirmation of every payment in one transaction, or none.
+- The evidence of the bank is taken in one short transaction whatever the size of the batch: the evidence, one entry between the bank and the clearing account of the batch, the end of the batch, the unresolved amount and the work that is left. A job then confirms, reverses or releases up to 1,000 payments in a transaction, each against the clearing account of the batch.
+- The work is done when every payment was looked at by its number and their count and sum are those of the batch. A balance of zero does not say so: a batch that came back before its first confirmation has one. An entry that is there already is passed only when it and its command are exactly the expected ones, and any other stops the work and holds the batch.
+- A return waits for no confirmation to be booked, and its reversals begin when all confirmations are there. So it ends whether it comes before, between or after them.
+- A hold stops decisions, not facts. A movement and a return that the bank proves are booked on a held batch, a claim that is not proven makes no entry, and the batch stays held.
+- Until the work of a batch is done, the release after a refusal as well, its merchant gets no other batch and no first grant, and the answer names the batch.
 - A batch that came back stays a batch that moved. Its payments are in no later one, and a person sees it.
 - A refusal for the account keeps the merchant without a batch until another account is registered. banking-service tells the ledger whether the account was the reason.
 - A payout of the old sender is in no batch. The ledger marks a payout that was recorded for a batch, and a row without the mark, which is every row 0.22.0 writes, is left out.
@@ -67,21 +79,23 @@ This replaces:
 | [0284](0284-the-ledger-closes-a-reservation-on-a-proven-refusal-and-records-how-it-closed.md) | That the money of a refused payout waits for a new key in 0.24.0. The proof and the two outcomes stand, for a batch |
 | [0286](0286-payment-service-reads-that-the-ledger-closed-a-payout-and-takes-it-to-no-sender.md) | That a closed payout has no next step in 0.23.0. That payment-service sends it no other way stands |
 
-money-service records a payout for a batch, makes the batch and grants it, behind `MONEY_PAYOUT_DISPATCH_GRANTS`, and banking-service sends a granted batch, behind `BANKING_PREPARE_PAYOUTS` and `BANKING_SIMULATE_PAYOUTS`. All are off. payment-service does not ask for a batch yet, and money-service does not take the evidence that closes one. The [`PayoutBatch`](../models/settlement-gate/README.md) model came first. It holds the rules and eleven weaker ones, eight of which pay a payment twice.
+money-service records a payout for a batch, makes the batch and grants it, behind `MONEY_PAYOUT_DISPATCH_GRANTS`, and banking-service sends a granted batch, behind `BANKING_PREPARE_PAYOUTS` and `BANKING_SIMULATE_PAYOUTS`. All are off. payment-service does not ask for a batch yet. money-service takes the evidence of banking-service, one row of `payout_batch_evidence` for each kind. Evidence that contradicts what the ledger holds is kept as a hold with its reason and time. It counts the batch as unresolved again and keeps its merchant without a batch and a grant. The [`PayoutBatch`](../models/settlement-gate/README.md) model came first. It holds the rules and sixteen weaker ones, eight of which pay a payment twice.
 
 ## What we gave up
 
-- The entries of the ledger do not get fewer. A large batch writes all its confirmations in one transaction, and the largest number of payments is not measured yet.
+- The entries of the ledger get more, not fewer: one or two for the batch beside those of its payments. Between the evidence and the last part the clearing account of the batch holds the rest, and a reader of one payment sees it unconfirmed although the money moved. The largest number of payments in a batch is not measured yet. One part of 1,000 took between 0.7 and 1.3 seconds against a PostgreSQL of the tests on a shared machine, so it says nothing of AWS. A third of it or less was needed with one statement that writes `outlast_outbox` beside the library, and a part is short enough without that exception.
+- The process of the job takes the last four connections PostgreSQL has while a rollout runs.
 - A bank that takes a final refusal back can pay twice, because the payments may be in the next batch by then. The model shows it in `batch_refusal_taken_back`. The simulated bank never does.
 - Several days can come together after a holiday, an unknown result or a refusal. A largest amount that fits one day may not fit them, and the merchant then waits for a person.
 - A refund after the payout was recorded does not change the batch, also when the batch was refused and is made again. The merchant owes it from later sales.
+- A hold stops every later batch of its merchant, and nothing lifts it yet.
 - A merchant waits up to a day longer for its money, and longer over a holiday.
 - The model has one merchant, three batches and no stop. It proves neither the three services together nor the absence of a deadlock.
 
 ## When to decide again
 
 - Before a real bank is connected: its contract has to say which refusals are final.
-- When the measurement of a large batch shows that one transaction takes too long.
+- When the work on a large batch keeps its merchant from the batch of the next day.
 - When merchants wait because a batch is above the largest amount.
 - When money that came back has to be paid again without a person.
 

@@ -1860,11 +1860,14 @@
       "AtMostOnce",
       "OneOpen",
       "Whole",
+      "Finishes",
+      "WaitsForTheLast",
       "Proven",
-      "NotToARefusedAccount"
+      "NotToARefusedAccount",
+      "HoldStands"
     ],
     "expected": "PASS",
-    "distinct": 230102
+    "distinct": 2220124
   },
   {
     "case": "batch_unlocked",
@@ -1966,13 +1969,57 @@
     "expected": "FAIL"
   },
   {
-    "case": "batch_confirmed_piecemeal",
+    "case": "batch_done_at_a_balance_of_zero",
     "module": "PayoutBatch",
     "constants": {
-      "Rule": "Piecemeal"
+      "Rule": "NetZero"
+    },
+    "invariants": [
+      "Finishes"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "batch_done_after_its_first_part",
+    "module": "PayoutBatch",
+    "constants": {
+      "Rule": "FirstPart"
+    },
+    "invariants": [
+      "Finishes"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "batch_return_stops_the_confirmations",
+    "module": "PayoutBatch",
+    "constants": {
+      "Rule": "ReturnFirst"
+    },
+    "invariants": [
+      "Finishes"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "batch_reversed_before_it_is_confirmed",
+    "module": "PayoutBatch",
+    "constants": {
+      "Rule": "AnyOrder"
     },
     "invariants": [
       "Whole"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "batch_before_the_last_is_done",
+    "module": "PayoutBatch",
+    "constants": {
+      "Rule": "Hurry"
+    },
+    "invariants": [
+      "WaitsForTheLast"
     ],
     "expected": "FAIL"
   },
@@ -1984,6 +2031,17 @@
     },
     "invariants": [
       "NotToARefusedAccount"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "batch_hold_ignored",
+    "module": "PayoutBatch",
+    "constants": {
+      "Rule": "HoldIgnored"
+    },
+    "invariants": [
+      "HoldStands"
     ],
     "expected": "FAIL"
   },
@@ -2028,6 +2086,28 @@
     },
     "invariants": [
       "NoNextAfterReturn"
+    ],
+    "expected": "WITNESS"
+  },
+  {
+    "case": "batch_paid_beside_a_hold",
+    "module": "PayoutBatch",
+    "constants": {
+      "Rule": "Batch"
+    },
+    "invariants": [
+      "NoOtherPaidBesideAHold"
+    ],
+    "expected": "WITNESS"
+  },
+  {
+    "case": "batch_returned_while_held",
+    "module": "PayoutBatch",
+    "constants": {
+      "Rule": "Batch"
+    },
+    "invariants": [
+      "NoReturnBeforeItsPayments"
     ],
     "expected": "WITNESS"
   }

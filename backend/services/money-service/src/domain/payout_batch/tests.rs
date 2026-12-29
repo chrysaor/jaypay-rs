@@ -2,7 +2,8 @@ use super::{
     BatchStanding, BatchVerdict,
     BatchVerdict::{NothingToSend, Ready},
     BatchWaits::{
-        self, LimitNotApproved, NewAccountNeeded, OfAnotherIncarnation, OverTheMaximum, OwesMore,
+        self, HeldByEvidence, LastBatchUnfinished, LimitNotApproved, NewAccountNeeded,
+        OfAnotherIncarnation, OverTheMaximum, OwesMore,
     },
     Exposure,
 };
@@ -18,6 +19,8 @@ const OPEN: BatchStanding = BatchStanding {
     maximum: 100,
     refused_for_this_account: false,
     of_another_incarnation: false,
+    held: false,
+    last_unfinished: false,
 };
 
 #[test]
@@ -92,7 +95,7 @@ fn a_day_offset_in_full_needs_no_limit_and_no_account_and_an_empty_day_sends_not
 }
 
 #[test]
-fn a_refused_account_and_a_restored_ledger_hold_the_batch() {
+fn a_refused_account_a_restored_ledger_and_held_evidence_keep_the_batch_waiting() {
     let refused = BatchStanding {
         refused_for_this_account: true,
         ..OPEN
@@ -103,6 +106,31 @@ fn a_refused_account_and_a_restored_ledger_hold_the_batch() {
         ..refused
     };
     assert_eq!(restored.verdict(), waits(OfAnotherIncarnation, 100));
+    let held = BatchStanding {
+        held: true,
+        ..restored
+    };
+    assert_eq!(held.verdict(), waits(HeldByEvidence, 100));
+}
+
+#[test]
+fn an_unfinished_last_batch_keeps_even_an_empty_one_waiting_and_a_hold_goes_before_it() {
+    let unfinished = BatchStanding {
+        last_unfinished: true,
+        of_another_incarnation: true,
+        ..OPEN
+    };
+    assert_eq!(unfinished.verdict(), waits(LastBatchUnfinished, 100));
+    let nothing_seen_yet = BatchStanding {
+        recorded: 0,
+        ..unfinished
+    };
+    assert_eq!(nothing_seen_yet.verdict(), waits(LastBatchUnfinished, 0));
+    let held = BatchStanding {
+        held: true,
+        ..unfinished
+    };
+    assert_eq!(held.verdict(), waits(HeldByEvidence, 100));
 }
 
 #[test]

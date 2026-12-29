@@ -85,6 +85,7 @@ A member who reads its own history through the customer site gets every row with
 | money-service | `POST /ledger/payouts/cancellations` | Exempt | The ledger stores the verified cancellation or refusal, its outcome and the original reservation revision in `payout_cancellation` |
 | money-service | `POST /ledger/payout-batches` | Exempt | The ledger keeps the batch and its payments in `payout_batch` and `payout_batch_item`, or why there is none in `payout_batch_wait` |
 | money-service | `POST /ledger/payout-batches/dispatch-grants` | Exempt | The ledger keeps the grant with the account and the control version in `payout_batch_reservation` and its amount in `payout_usage` |
+| money-service | `POST /ledger/payout-batches/evidence` | Exempt | Called by banking-service. The ledger keeps what it took and each hold with its reason in `payout_batch_evidence` and the work it leaves in `payout_batch_work`. The confirmations of the job are in `ledger_command` |
 | money-service | `POST /ledger/payout-batches/payouts` | Exempt | Called by payment-service. The ledger keeps the payout in `payout_obligation` and `ledger_command`, like `POST /ledger/payouts` |
 | money-service | `POST /ledger/payout-batches/readiness` | Exempt | It keeps no more than why a merchant waits and since when, in `payout_batch_wait` |
 | money-service | `POST /ledger/payouts/dispatch-grants` | Exempt | The ledger keeps the payout grant and its budget charge in `payout_reservation` with the reserved attempt and control version |

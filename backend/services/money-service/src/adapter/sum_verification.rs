@@ -182,7 +182,7 @@ WITH entry_of_the_bank AS ( \
   SELECT moved, lines, \
     starts_with(entry_key, 'opening:') AS opening, \
     starts_with(entry_key, 'remittance-') OR starts_with(entry_key, 'confirmed:remittance-') AS remittance, \
-    starts_with(entry_key, 'confirmed:payout:') AS payout, \
+    starts_with(entry_key, 'confirmed:payout:') OR starts_with(entry_key, 'confirmed:payout-batch:') AS payout, \
     moves_the_suspense AND NOT starts_with(entry_key, 'adjustment:') AS held \
   FROM entry_of_the_bank \
 ) \
