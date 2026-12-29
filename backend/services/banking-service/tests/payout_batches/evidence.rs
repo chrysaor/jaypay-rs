@@ -813,6 +813,52 @@ async fn a_return_that_stops_being_proven_is_a_new_hold_though_nothing_else_chan
 }
 
 #[tokio::test]
+async fn what_the_bank_shows_again_after_it_showed_something_else_is_a_new_hold() {
+    let sent = sent("MOVEMENT").await;
+    let ledger = EvidenceLedger::answering(StatusCode::OK).await;
+    let telling = worker(sent.database(), &ledger.url);
+    deliver_what_is_due(&telling).await;
+    let (request, _) = returned(&sent, 30_000_000).await;
+    ledger.answer(StatusCode::CONFLICT, "");
+    sent.all_due().await;
+    deliver_what_is_due(&telling).await;
+
+    for (days, sent_back) in [
+        (-1, "BEYOND_THE_RETURN"),
+        (1, "AWAITS_RETURN"),
+        (-1, "BEYOND_THE_RETURN"),
+    ] {
+        sqlx::query(
+            "UPDATE pretend_bank_received_transfer SET received_at = received_at + $2 * interval '1 day'
+             WHERE request_id = $1",
+        )
+        .bind(&request)
+        .bind(days)
+        .execute(sent.database().pool())
+        .await
+        .unwrap();
+        for _ in 0..2 {
+            sent.all_due().await;
+            deliver_what_is_due(&telling).await;
+        }
+        let last: String = sqlx::query_scalar(
+            "SELECT sent_back FROM payout_batch_delivery WHERE kind = 'HOLD' ORDER BY hold_number DESC LIMIT 1",
+        )
+        .fetch_one(sent.database().pool())
+        .await
+        .unwrap();
+        assert_eq!(last, sent_back);
+    }
+
+    let holds: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM payout_batch_delivery WHERE kind = 'HOLD'")
+            .fetch_one(sent.database().pool())
+            .await
+            .unwrap();
+    assert_eq!(holds, 4);
+}
+
+#[tokio::test]
 async fn a_return_of_a_part_twice_or_taken_back_is_held_and_never_told_as_a_return() {
     for case in ["part", "twice", "taken back"] {
         let sent = sent("MOVEMENT").await;

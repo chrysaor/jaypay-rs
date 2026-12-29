@@ -163,8 +163,8 @@ pub(super) async fn hold(
          SELECT $1, 'HOLD',
              (SELECT coalesce(max(hold_number), 0) + 1 FROM payout_batch_delivery WHERE batch_id = $1),
              $2, $3, $4, clock_timestamp(), clock_timestamp()
-         WHERE NOT EXISTS (SELECT FROM payout_batch_delivery
-                           WHERE batch_id = $1 AND kind = 'HOLD' AND held_on = $3)
+         WHERE (SELECT held_on FROM payout_batch_delivery
+                WHERE batch_id = $1 AND kind = 'HOLD' ORDER BY hold_number DESC LIMIT 1) IS DISTINCT FROM $3
          RETURNING hold_number",
     )
     .bind(batch_id)
