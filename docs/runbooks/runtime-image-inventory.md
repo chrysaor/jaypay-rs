@@ -18,6 +18,12 @@ PY
 
 Expect three observations, two potential scan targets and zero discrepancies. To simulate missing evidence, put `data["descriptors"].pop()` before the print. The last replica becomes unresolved. The other two still share one target. Restore the descriptor and repeat to recover the original counts.
 
+## Compare two snapshots during a rollout
+
+Run `make runtime-image-rollout` from the repository root. The built-in exercise uses synthetic Dev data with a replacement Pod, a restart, an unlisted image and a short job that runs between snapshots.
+
+Expect two snapshots, 3,014 bytes of compact synthetic PodList pages, six running container observations, three distinct scan targets, one unlisted image and one unexpected image. The independent short-job fixture adds one `missed_targets` count because its target appears in neither snapshot. The two supplied pages are complete, but complete pages only describe what was running when each was taken. The byte count measures the two synthetic pages only.
+
 ## Supply the records
 
 - Set `environment` to `dev` and `namespaces` to `["dev"]`. This trial requires a single complete PodList in `pages`, marked with its namespace and resource version. Retry the entire collection after an incomplete page. Never remove a continuation token to make a page pass.
