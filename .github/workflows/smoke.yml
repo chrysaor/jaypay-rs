@@ -19,13 +19,19 @@ jobs:
     steps:
       - id: enable
         if: >-
-          vars.SMOKE_DEPENDENCY_CACHE == 'true' &&
+          vars.SMOKE_DEPENDENCY_CACHE != '' &&
           github.event_name == 'push' &&
           github.repository == 'chrysaor/jaypay-rs' &&
           github.ref == 'refs/heads/main' &&
           github.workflow_ref == 'chrysaor/jaypay-rs/.github/workflows/smoke.yml@refs/heads/main' &&
           github.run_attempt == 1 && runner.arch == 'X64'
-        run: echo "enabled=true" >> "$GITHUB_OUTPUT"
+        env:
+          START: ${{ vars.SMOKE_DEPENDENCY_CACHE }}
+        run: |
+          now=$(date +%s)
+          if [[ "$START" =~ ^[1-9][0-9]{9}$ ]] && (( START <= now && now - START < 23 * 3600 )); then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          fi
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

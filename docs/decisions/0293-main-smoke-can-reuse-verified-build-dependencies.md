@@ -14,7 +14,7 @@ One isolated amd64 comparison saved 273 seconds on image building, including dow
 
 ## Decision
 
-Add an experiment for native amd64 Smoke on the first attempt of a push to `main`. The repository variable `SMOKE_DEPENDENCY_CACHE` defaults to off. Only successful runs of that workflow in the repository can supply artifacts. Check the producer, commit ancestry, expiration, digest, build inputs and layer contents. Use only dependency layers from the previous 24 hours. Each run compiles its current workspace and runs the existing tests.
+Add an experiment for native amd64 Smoke on the first attempt of a push to `main`. The repository variable `SMOKE_DEPENDENCY_CACHE` defaults to off. Set it to the UTC start time in Unix seconds for one trial. The runner admits new jobs for 23 hours and reserves the final hour for the job timeout. A missing, malformed, future or expired start leaves the normal build in place. Remove the variable to stop new trials early. Only successful runs of that workflow in the repository can supply artifacts. Check the producer, commit ancestry, expiration, digest, build inputs and layer contents. Use only dependency layers from the previous 24 hours. Each run compiles its current workspace and runs the existing tests.
 
 On a cache miss, use a fresh builder. After a successful cold run, export only the dependency stage from that builder. Unknown tool versions skip reuse and export. Compilation and test failures still fail the run. The release workflow, release platforms and pull request checks keep their existing paths.
 

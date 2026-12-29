@@ -91,11 +91,30 @@ class SmokeSource(unittest.TestCase):
 
 
 class SmokeWorkflow(unittest.TestCase):
+    def test_smoke_window_reserves_an_hour_for_the_last_job(self):
+        import subprocess
+        import tempfile
+        import textwrap
+        smoke = (WORKFLOWS / "smoke.yml").read_text()
+        enable = smoke.split("      - id: enable")[1].split("      - uses:")[0]
+        script = textwrap.dedent(enable.split("run: |")[1])
+        self.assertIn("timeout-minutes: 60", smoke)
+        self.assertIn("START: ${{ vars.SMOKE_DEPENDENCY_CACHE }}", enable)
+        for value, active in [("", False), ("true", False), ("+1", False), ("0000000008", False),
+                              ("1800000001", False), ("1800000000", True), ("1799917201", True),
+                              ("1799917200", False), ("1799913600", False)]:
+            with self.subTest(value=value), tempfile.TemporaryDirectory() as temp:
+                output = Path(temp) / "outputs"
+                output.touch()
+                subprocess.run(["bash", "-eu", "-c", "date() { echo 1800000000; }\n" + script],
+                               env={"START": value, "GITHUB_OUTPUT": str(output)}, check=True)
+                self.assertEqual(output.read_text().strip(), "enabled=true" if active else "")
+
     def test_cache_requires_opt_in_on_the_first_main_push_attempt(self):
         smoke = (WORKFLOWS / "smoke.yml").read_text()
         enable, = (step for step in smoke.split("\n      - ") if "vars.SMOKE_DEPENDENCY_CACHE" in step)
         self.assertNotIn("||", enable)
-        for guard in ("vars.SMOKE_DEPENDENCY_CACHE == 'true'", "github.event_name == 'push'",
+        for guard in ("vars.SMOKE_DEPENDENCY_CACHE != ''", "github.event_name == 'push'",
                       "github.ref == 'refs/heads/main'", "github.repository == 'chrysaor/jaypay-rs'",
                       "github.run_attempt == 1", "runner.arch == 'X64'", "github.workflow_ref =="):
             self.assertIn(guard, enable)
