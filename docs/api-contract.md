@@ -106,6 +106,7 @@ The two endpoints under `/banking/firmbanking/recharge` are the charge and the r
 | money-service | GET | `/ledger/payout-control/commands/{commandKey}` |
 | money-service | GET | `/ledger/payout-progress/batches` |
 | money-service | GET | `/ledger/payout-progress/batches/{batchId}` |
+| money-service | GET | `/ledger/payout-progress/batches/{batchId}/holds` |
 | money-service | GET | `/ledger/payout-progress/batches/{batchId}/payments` |
 | money-service | GET | `/ledger/payout-progress/batches/{batchId}/rechecks` |
 | money-service | GET | `/ledger/open-items` |
@@ -144,6 +145,7 @@ The two endpoints under `/banking/firmbanking/recharge` are the charge and the r
 | money-service | POST | `/ledger/payout-batches/evidence` |
 | money-service | POST | `/ledger/payout-batches/payouts` |
 | money-service | POST | `/ledger/payout-batches/readiness` |
+| money-service | POST | `/ledger/payout-progress/batches/{batchId}/hold-release` |
 | money-service | POST | `/ledger/payout-progress/batches/{batchId}/recheck` |
 | money-service | GET | `/ledger/payout-batches/{batchId}` |
 | money-service | POST | `/ledger/payouts` |
@@ -2150,6 +2152,7 @@ Response body: `object`
 | `batches[].draft.stoppedBecause` | `one of PAYMENT_DIFFERS, TOTAL_DIFFERS` |
 | `batches[].grantedAt` | `instant, null` |
 | `batches[].held` | `object, null` |
+| `batches[].held.number` | `int64` |
 | `batches[].held.reason` | `one of TOLD_BY_BANKING, ANOTHER_OUTCOME, NUMBER_OF_ANOTHER_EVIDENCE, PAYOUTS_DO_NOT_MATCH` |
 | `batches[].held.since` | `instant` |
 | `batches[].held.toldKind` | `string, null` |
@@ -2182,6 +2185,8 @@ Response body: `object`
 
 `GET /ledger/payout-progress/batches/{batchId}` answers one batch or draft as the list does, also a draft that was dropped, with what the [statement of the bank](flow-states.md#lines-of-the-bank-and-entries-of-the-ledger-matched-by-request) says of it. `statement` is null while the matching has not started. Otherwise it has `MOVEMENT`, and `RETURN` once the money came back. `MATCHED` names the `day` of the statement, `CHANGED_AFTER_THE_MATCH` says that the bank changed or withdrew the line later, `LINE_WITHOUT_AN_ENTRY` that only the bank knows the transfer, and `NOT_YET` that no line is there. An id that no batch and no draft has answers 404 `PAYOUT_BATCH_NOT_FOUND`.
 
+`held` is the earliest hold that is open, and `held.number` its number among the holds of the batch. `release` is null for a batch without an open hold and without a request to release one. Otherwise `release.holds` counts the open holds and `release.throughHold` is the number of the last hold, which a [request to release them](#post-ledgerpayout-progressbatchesbatchidhold-release) would name. `release.unmet` lists what the ledger cannot prove now, in the codes of that request, and is empty when a release can be asked for. `release.asked` is the request that waits for its approval or is approved and not carried out yet, with the hold it had seen.
+
 Request body: none
 
 Response body: `object`
@@ -2208,6 +2213,7 @@ Response body: `object`
 | `batch.draft.stoppedBecause` | `one of PAYMENT_DIFFERS, TOTAL_DIFFERS` |
 | `batch.grantedAt` | `instant, null` |
 | `batch.held` | `object, null` |
+| `batch.held.number` | `int64` |
 | `batch.held.reason` | `one of TOLD_BY_BANKING, ANOTHER_OUTCOME, NUMBER_OF_ANOTHER_EVIDENCE, PAYOUTS_DO_NOT_MATCH` |
 | `batch.held.since` | `instant` |
 | `batch.held.toldKind` | `string, null` |
@@ -2237,7 +2243,57 @@ Response body: `object`
 | `statement` | `list of object, null` |
 | `statement[].day` | `date, null` |
 | `statement[].state` | `one of MATCHED, CHANGED_AFTER_THE_MATCH, AMBIGUOUS, AMOUNT_MISMATCH, SOURCE_INCOMPLETE, LINE_WITHOUT_AN_ENTRY, NOT_YET` |
+| `release` | `object, null` |
+| `release.asked` | `object, null` |
+| `release.asked.approvalId` | `int64` |
+| `release.asked.askedAt` | `instant` |
+| `release.asked.status` | `one of WAITING, APPROVED` |
+| `release.asked.throughHold` | `int64` |
+| `release.holds` | `int64` |
+| `release.throughHold` | `int64, null` |
+| `release.unmet` | `list of string` |
 | `statement[].step` | `one of MOVEMENT, RETURN` |
+
+### GET `/ledger/payout-progress/batches/{batchId}/holds`
+
+`GET /ledger/payout-progress/batches/{batchId}/holds` lists every hold the ledger ever kept for one batch, the newest first, the open ones and the ones that ended. It pages as [`GET /ledger/payout-progress/batches/{batchId}/rechecks`](#get-ledgerpayout-progressbatchesbatchidrechecks) does. Every staff role may read it. An id that no batch and no draft has answers 404 `PAYOUT_BATCH_NOT_FOUND`, and 503 `PAYOUT_PROGRESS_NOT_READ` says that the ledger could not be read.
+
+`number` counts the holds of the batch from 1. `reason`, `toldKind` and `toldNumber` are those of [the evidence](#post-ledgerpayout-batchesevidence) that led to the hold, and `toldHold` is the number banking-service gave the hold it sent. `endedBecause` is `RELEASED` for a hold that [two people released](#post-ledgerpayout-progressbatchesbatchidhold-release), `CHECKED_AGAIN` for one that a [check](#post-ledgerpayout-progressbatchesbatchidrecheck) ended and `TAKEN_OVER_BY_THE_BANK` for a hold of a stop that gave way to one for what the bank said. `release` names the approval that released the hold and the last hold that approval had seen, with the two staff members, who are null for a caller that names no staff member.
+
+Path parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `batchId` | `string` | yes |
+
+Query parameters:
+
+| Parameter | Type | Required |
+| --- | --- | --- |
+| `size` | `int32` | no |
+| `before` | `int64` | no |
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `holds` | `list of object` |
+| `holds[].endedAt` | `instant, null` |
+| `holds[].endedBecause` | `one of RELEASED, CHECKED_AGAIN, TAKEN_OVER_BY_THE_BANK` |
+| `holds[].number` | `int64` |
+| `holds[].reason` | `one of TOLD_BY_BANKING, ANOTHER_OUTCOME, NUMBER_OF_ANOTHER_EVIDENCE, PAYOUTS_DO_NOT_MATCH` |
+| `holds[].release` | `object, null` |
+| `holds[].release.approvalId` | `int64` |
+| `holds[].release.approvedBy` | `string, null` |
+| `holds[].release.requestedBy` | `string, null` |
+| `holds[].release.throughHold` | `int64` |
+| `holds[].since` | `instant` |
+| `holds[].toldHold` | `int64, null` |
+| `holds[].toldKind` | `string, null` |
+| `holds[].toldNumber` | `string, null` |
+| `nextBefore` | `int64, null` |
 
 ### GET `/ledger/payout-progress/batches/{batchId}/payments`
 
@@ -3602,7 +3658,7 @@ A 200 carries `decision`:
 | `reason` | What ends it |
 | --- | --- |
 | `DRAFT_STOPPED` | The job found a payment, a count or a sum that is not as recorded, see [the draft](flow-states.md#the-draft-of-a-batch). An operator has it [checked again](#post-ledgerpayout-progressbatchesbatchidrecheck) once the cause is gone |
-| `HELD_BY_EVIDENCE` | A batch of the merchant has a [hold](#post-ledgerpayout-batchesevidence). One with the reason `PAYOUTS_DO_NOT_MATCH` ends when a [check](#post-ledgerpayout-progressbatchesbatchidrecheck) finds every payment as recorded. Nothing yet for the others: no route lifts one |
+| `HELD_BY_EVIDENCE` | A batch of the merchant has a [hold](#post-ledgerpayout-batchesevidence). One with the reason `PAYOUTS_DO_NOT_MATCH` ends when a [check](#post-ledgerpayout-progressbatchesbatchidrecheck) finds every payment as recorded. The others end when [one person asks to release them and another approves](#post-ledgerpayout-progressbatchesbatchidhold-release) |
 | `LAST_BATCH_UNFINISHED` | The job confirms, reverses or releases the rest of the payments of the batch in `waitsFor`, see [the work on them](flow-states.md#the-work-on-the-payments-of-a-batch) |
 | `TOO_MANY_PAYMENTS` | More than 10,000 payments are ready, and no batch is made of a part of them. Nothing yet, see [0291](decisions/0291-a-merchant-is-paid-once-a-banking-day-by-one-transfer-for-many-payments.md) |
 | `NEW_ACCOUNT_NEEDED` | The merchant registers another account than the one the bank refused |
@@ -3655,6 +3711,7 @@ Request body: `object`
 | `returnNumber` | `string` |
 | `returnRequestId` | `string` |
 | `ofTheAccount` | `boolean` |
+| `holdNumber` | `integer` |
 
 | `kind` | With | What the ledger does, in one transaction |
 | --- | --- | --- |
@@ -3662,15 +3719,17 @@ Request body: `object`
 | `REFUSAL` | `transactionNumber`, `ofTheAccount` | Closes the batch as `REFUSED`, frees what was unresolved and puts the release of the payments to a later batch on the list |
 | `CANCELLATION` | `transactionNumber` | As a refusal, as `CANCELLED` |
 | `RETURN` | `transactionNumber` of the movement, `returnNumber` and `returnRequestId`, the number and the request under which the bank booked the money back | Books the amount back in one entry and puts the reversal of every confirmation on the list. The batch stays `MOVED` and its payments are in no later batch |
-| `HOLD` | | Holds the batch. Of its terms only the batch and the merchant are compared |
+| `HOLD` | `holdNumber`, the number banking-service gave this hold among the holds of the batch, 1 or more | Holds the batch under the next number of the ledger. Of its terms only the batch and the merchant are compared. Without `holdNumber` it answers 400 |
 
 The payments follow in parts, see [the work on them](flow-states.md#the-work-on-the-payments-of-a-batch), so the time of the answer does not grow with the batch.
 
 A 200 without a body means that the ledger holds this evidence, and a repeat gets it again and writes nothing. A 409 without a body means that the ledger did not take it. If the batch, its reservation or one of the terms is another, nothing is kept. If the terms are right and the evidence contradicts what the ledger holds, the ledger holds the batch itself. Its `reason` is `ANOTHER_OUTCOME` or `NUMBER_OF_ANOTHER_EVIDENCE`, `PAYOUTS_DO_NOT_MATCH` when the work found a payment that is not as recorded, and `TOLD_BY_BANKING` when banking-service sent the hold. `toldKind` and `toldNumber` keep the evidence that led to it.
 
+A batch can have several holds, and the ledger numbers them from 1 in the order it kept them. A `HOLD` with a `holdNumber` the ledger has not kept for the batch is a new hold, also on a batch that is held already and on one whose holds were [released](#post-ledgerpayout-progressbatchesbatchidhold-release). The same `holdNumber` again writes nothing. A contradiction that the ledger finds itself is a new hold unless it kept one for the same reason and the same evidence before, open or released, so evidence that is sent again every 30 seconds does not hold a released batch again, and evidence that differs does. No hold is deleted: one that is over keeps its row with how it ended.
+
 A hold for `PAYOUTS_DO_NOT_MATCH` can end with a [check](#post-ledgerpayout-progressbatchesbatchidrecheck), so it hides nothing the bank says. A `HOLD` or a contradiction that comes meanwhile takes its place with its own reason and gets the answer it gets on a batch that is not held. That hold does not end with the check.
 
-A held batch takes no refusal and no cancellation. It takes a movement while its `reason` is `TOLD_BY_BANKING`, and the return of a movement the ledger booked for every `reason`, and it stays held. Everything else gives 409 and, unless it takes the place of `PAYOUTS_DO_NOT_MATCH`, changes nothing. Its merchant gets no batch and no grant, and its amount counts as unresolved. Entries that were written stay. Evidence is taken under a stop of the payouts and in a later round. 503 means that the outcome is not known, and the same request can be sent again.
+A held batch takes no refusal and no cancellation. It takes a movement while its `reason` is `TOLD_BY_BANKING`, and the return of a movement the ledger booked for every `reason`, and it stays held. Everything else gives 409 and, unless it takes the place of `PAYOUTS_DO_NOT_MATCH`, changes nothing. Its merchant gets no batch and no grant, and its amount counts as unresolved, until no hold of the batch is open. Entries that were written stay. Evidence is taken under a stop of the payouts and in a later round. 503 means that the outcome is not known, and the same request can be sent again.
 
 ### POST `/ledger/payout-batches/payouts`
 
@@ -3716,6 +3775,100 @@ Request body: `object`
 | `currency` | `string` |
 | `payments` | `integer` |
 | `amount` | `integer` |
+
+### POST `/ledger/payout-progress/batches/{batchId}/hold-release`
+
+`POST /ledger/payout-progress/batches/{batchId}/hold-release` asks to release the holds of a batch that are for what the bank said. An operator may send it through the gateway. It releases nothing by itself: it opens the approval `PAYOUT_HOLD_RELEASE` of [`GET /money/approvals`](#get-moneyapprovals), which needs a second person whatever the amount of the batch, and the holds end when another staff member [approves](#post-moneyapprovalsapprovalidapprove) it. The Payout batches page of the admin console sends the request and the Approvals page the approval. No person writes what the bank did: the ledger reads it from the evidence and the statements it holds.
+
+The request names no hold. The ledger keeps the number of the last hold of the batch as `throughHold`, in the request and in `detail.throughHold` of the approval, so the record says how far the two people had seen. The ledger checks the batch when the request comes and again in the transaction that carries the approval out, and each of these has to hold both times:
+
+| `unmet` | What has to hold |
+| --- | --- |
+| `OUTCOME_NOT_PROVEN` | The batch is closed as `MOVED`, `REFUSED` or `CANCELLED` by evidence the ledger took |
+| `MOVEMENT_NOT_ON_THE_STATEMENT` | The movement of a `MOVED` batch is [matched](flow-states.md#lines-of-the-bank-and-entries-of-the-ledger-matched-by-request) with one line of a statement. A line that the bank changed or withdrew after the match does not count, also when the bank gave it another request id |
+| `RETURN_NOT_ON_THE_STATEMENT` | The same for the return, when the ledger booked one |
+| `STATEMENT_NOT_COMPLETE` | For a `REFUSED` or `CANCELLED` batch the newest statement of every day from the day of the grant to the day of its last hold was taken into the matching, because a statement that is not there cannot say that no money moved |
+| `REQUEST_ON_THE_STATEMENT` | For a `REFUSED` or `CANCELLED` batch no line and no match of a statement names the request of the batch or the bank number of its evidence, under whatever request id |
+| `PAYMENTS_STOPPED` | No [work on the payments](flow-states.md#the-work-on-the-payments-of-a-batch) is stopped and no hold for `PAYOUTS_DO_NOT_MATCH` is open. A [check](#post-ledgerpayout-progressbatchesbatchidrecheck) ends that one |
+
+When one does not hold at the request, it answers 409 `PAYOUT_HOLD_NOT_RELEASABLE` with the codes in `unmet`, and keeps nothing. When one does not hold at the approval, or a hold with a number above `throughHold` came meanwhile, the approval ends as `OVERTAKEN` with the reason, the holds stay and a new request is needed. An approval the requester sends is refused with 403 `APPROVAL_OF_OWN_REQUEST`.
+
+A release ends every open hold up to `throughHold` in one transaction: each keeps its row with `endedBecause` `RELEASED` and the approval. The amount of the batch leaves what is unresolved, and the merchant stops waiting as `HELD_BY_EVIDENCE` unless another batch of it is held. No money is sent and no entry is written. payment-service settles what is left of the batch in its next run, and the merchant gets the ordinary batch of the next payout day. Evidence that comes later and contradicts the batch again is a new hold with the next number.
+
+It needs `reasonCode`, `reason` and `requestKey` as the [check](#post-ledgerpayout-progressbatchesbatchidrecheck) does, and answers 202 with the request that was kept and the batch. The same `requestKey` with the same reason, reference and staff member answers the request that was kept. With anything else it answers 409 `REQUEST_KEY_REUSED`. 409 `APPROVAL_ALREADY_OPEN` says that a request for this batch waits already, 409 `PAYOUT_BATCH_NOT_HELD` that no hold for what the bank said is open, 403 `STAFF_NOT_NAMED` that the caller names no staff member, and 404 `PAYOUT_BATCH_NOT_FOUND` that no batch has the id. 503 `PAYOUT_HOLD_RELEASE_NOT_KEPT` says that the outcome is not known: send the same body again.
+
+Path parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `batchId` | `string` | yes |
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+| `requestKey` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `batch` | `object` |
+| `batch.amount` | `int64` |
+| `batch.batchId` | `string` |
+| `batch.closedAs` | `one of MOVED, REFUSED, CANCELLED` |
+| `batch.closedAt` | `instant, null` |
+| `batch.currency` | `string` |
+| `batch.draft` | `object` |
+| `batch.draft.amount` | `int64` |
+| `batch.draft.droppedAt` | `instant, null` |
+| `batch.draft.droppedBecause` | `string, null` |
+| `batch.draft.emptiedAt` | `instant, null` |
+| `batch.draft.payments` | `int64` |
+| `batch.draft.queuedAt` | `instant` |
+| `batch.draft.sealedAt` | `instant, null` |
+| `batch.draft.servedAt` | `instant` |
+| `batch.draft.stoppedAt` | `instant, null` |
+| `batch.draft.stoppedAtPayment` | `string, null` |
+| `batch.draft.stoppedBecause` | `one of PAYMENT_DIFFERS, TOTAL_DIFFERS` |
+| `batch.grantedAt` | `instant, null` |
+| `batch.held` | `object, null` |
+| `batch.held.number` | `int64` |
+| `batch.held.reason` | `one of TOLD_BY_BANKING, ANOTHER_OUTCOME, NUMBER_OF_ANOTHER_EVIDENCE, PAYOUTS_DO_NOT_MATCH` |
+| `batch.held.since` | `instant` |
+| `batch.held.toldKind` | `string, null` |
+| `batch.held.toldNumber` | `string, null` |
+| `batch.madeAt` | `instant, null` |
+| `batch.merchantId` | `string` |
+| `batch.ofTheAccount` | `boolean, null` |
+| `batch.payments` | `int64` |
+| `batch.payoutDay` | `date` |
+| `batch.returnNumber` | `string, null` |
+| `batch.returnedAt` | `instant, null` |
+| `batch.since` | `instant` |
+| `batch.stage` | `one of HELD, DRAFT_STOPPED, DRAFT_DROPPED, DRAFT_FILLING, MADE, AT_THE_BANK, CONFIRMING, CONFIRMED, REFUSED, CANCELLED, RETURNED` |
+| `batch.stuck` | `boolean` |
+| `batch.transactionNumber` | `string, null` |
+| `batch.work` | `list of object` |
+| `batch.work[].amount` | `int64` |
+| `batch.work[].doneAt` | `instant, null` |
+| `batch.work[].kind` | `one of CONFIRMATION, REVERSAL, RELEASE` |
+| `batch.work[].payments` | `int64` |
+| `batch.work[].queuedAt` | `instant` |
+| `batch.work[].servedAt` | `instant` |
+| `batch.work[].state` | `one of WAITING, DONE, STOPPED` |
+| `batch.work[].stoppedAt` | `instant, null` |
+| `batch.work[].stoppedAtPayment` | `string, null` |
+| `batch.work[].stoppedBecause` | `one of PAYMENT_DIFFERS, TOTAL_DIFFERS` |
+| `release` | `object` |
+| `release.approvalId` | `int64` |
+| `release.askedAt` | `instant` |
+| `release.releaseId` | `int64` |
+| `release.requestKey` | `string` |
+| `release.throughHold` | `int64` |
 
 ### POST `/ledger/payout-progress/batches/{batchId}/recheck`
 
@@ -3764,6 +3917,7 @@ Response body: `object`
 | `batch.draft.stoppedBecause` | `one of PAYMENT_DIFFERS, TOTAL_DIFFERS` |
 | `batch.grantedAt` | `instant, null` |
 | `batch.held` | `object, null` |
+| `batch.held.number` | `int64` |
 | `batch.held.reason` | `one of TOLD_BY_BANKING, ANOTHER_OUTCOME, NUMBER_OF_ANOTHER_EVIDENCE, PAYOUTS_DO_NOT_MATCH` |
 | `batch.held.since` | `instant` |
 | `batch.held.toldKind` | `string, null` |
