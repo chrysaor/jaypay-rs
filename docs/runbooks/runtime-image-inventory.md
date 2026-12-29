@@ -6,7 +6,7 @@ Use `make runtime-image-inventory` with synthetic data only. This offline compar
 
 From the repository root, run `make runtime-image-operator`. The command obtains the pinned chart if needed, checks its checksum and renders it locally with Helm in a container without network access. The [example values](../../deploy/examples/trivy-operator/values.json) are inputs to this check only. Keep them out of GitOps.
 
-Expect a successful local check with `installation` set to `blocked`, three aggregate roles, 12 CRDs and zero operator replicas. The render also contains one metrics service. Never apply the raw render. The [decision record](../decisions/0294-rehearse-trivy-operator-before-installation.md) explains why the roles prevent installation and what to verify in a future trial.
+Expect a successful local check with `installation` set to `blocked`, three aggregate roles, 12 CRDs and zero operator replicas. The render also contains one metrics service. Never apply the raw render. The [decision record](../decisions/0295-rehearse-trivy-operator-before-installation.md) explains why the roles prevent installation and what to verify in a future trial.
 
 ## Try two platforms
 

@@ -1,4 +1,4 @@
-# 0294. Rehearse Trivy Operator before installation
+# 0295. Rehearse Trivy Operator before installation
 
 ## Release
 
