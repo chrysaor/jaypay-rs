@@ -9,8 +9,8 @@ use super::MoneyService;
 use crate::domain::{
     MembershipId,
     payout_batch::{
-        BatchAnswer, BatchAsked, BatchOutcome, BatchPage, BatchTold, BatchWait, MerchantDue,
-        PayoutBatch,
+        BATCH_BEING_MADE, BatchAnswer, BatchAsked, BatchOutcome, BatchPage, BatchTold, BatchWait,
+        MerchantDue, PayoutBatch,
     },
 };
 
@@ -32,6 +32,7 @@ struct Making<'a> {
 struct Readiness<'a> {
     #[serde(flatten)]
     making: Making<'a>,
+    payments: i64,
     amount: i64,
 }
 
@@ -40,10 +41,20 @@ struct Readiness<'a> {
 struct Answered {
     decision: String,
     batch: Option<BatchShown>,
+    draft: Option<DraftShown>,
     reason: Option<String>,
     since: Option<String>,
     amount: Option<i64>,
     waits_for: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DraftShown {
+    batch_id: String,
+    merchant_id: String,
+    of_amount: i64,
+    queued_at: String,
 }
 
 #[derive(Deserialize)]
@@ -134,11 +145,23 @@ impl BatchShown {
     }
 }
 
+impl DraftShown {
+    fn being_made_for(self, merchant: &str) -> Option<BatchWait> {
+        (self.merchant_id == merchant && self.of_amount > 0).then_some(BatchWait {
+            reason: BATCH_BEING_MADE.into(),
+            since: Some(instant::parse(&self.queued_at)?),
+            amount: self.of_amount,
+            waits_for: Some(Uuid::parse_str(&self.batch_id).ok()?),
+        })
+    }
+}
+
 impl Answered {
-    fn read(self) -> Option<BatchAnswer> {
+    fn read(self, merchant: &str) -> Option<BatchAnswer> {
         Some(match self.decision.as_str() {
             "READY" => BatchAnswer::Ready,
-            "MADE" | "BATCH_OF_THE_DAY" | "OPEN_BATCH" => BatchAnswer::Batch(self.batch?.told()?),
+            "MAKING" => BatchAnswer::Making(self.draft?.being_made_for(merchant)?),
+            "BATCH_OF_THE_DAY" | "OPEN_BATCH" => BatchAnswer::Batch(self.batch?.told()?),
             "NOTHING_TO_SEND" => BatchAnswer::NothingToSend,
             "WAITS" => BatchAnswer::Waits(BatchWait {
                 reason: self
@@ -180,6 +203,7 @@ impl MoneyService {
     ) -> BatchAnswer {
         let request = Readiness {
             making: making(asked),
+            payments: due.new_payments,
             amount: due.new_amount,
         };
         self.asks(asked, "/ledger/payout-batches/readiness", &request)
@@ -212,7 +236,11 @@ impl MoneyService {
             }
         };
         let answer = (reply.status == StatusCode::OK)
-            .then(|| serde_json::from_slice::<Answered>(&reply.body).ok()?.read())
+            .then(|| {
+                serde_json::from_slice::<Answered>(&reply.body)
+                    .ok()?
+                    .read(merchant_id)
+            })
             .flatten();
         answer.unwrap_or_else(|| {
             warn!(
@@ -289,7 +317,36 @@ mod tests {
     use super::*;
 
     fn read(answer: Value) -> Option<BatchAnswer> {
-        serde_json::from_value::<Answered>(answer).unwrap().read()
+        serde_json::from_value::<Answered>(answer)
+            .unwrap()
+            .read("1042")
+    }
+
+    #[test]
+    fn a_batch_that_is_being_made_is_read_only_for_the_merchant_that_was_asked_about() {
+        let batch = Uuid::from_u128(7);
+        let making = |merchant: &str| {
+            json!({
+                "decision": "MAKING",
+                "draft": {
+                    "batchId": batch.to_string(), "merchantId": merchant, "currency": "KRW",
+                    "payoutDay": "2027-01-15", "state": "FILLING", "payments": 0, "amount": 0,
+                    "ofPayments": 1, "ofAmount": 9_700, "queuedAt": "2027-01-15T01:00:00Z",
+                    "servedAt": "2027-01-15T01:00:00Z", "droppedBecause": null,
+                },
+            })
+        };
+        assert_eq!(
+            read(making("1042")),
+            Some(BatchAnswer::Making(BatchWait {
+                reason: BATCH_BEING_MADE.into(),
+                since: Some(datetime!(2027-01-15 1:00 UTC)),
+                amount: 9_700,
+                waits_for: Some(batch),
+            }))
+        );
+        assert_eq!(read(making("1043")), None);
+        assert_eq!(read(json!({"decision": "MAKING"})), None);
     }
 
     #[test]

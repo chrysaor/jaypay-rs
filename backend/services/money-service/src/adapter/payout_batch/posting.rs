@@ -3,14 +3,15 @@ use std::time::Duration;
 use jaypay_common::{
     database::Database,
     jobs::{
-        Begun, Definition, Ending, Every, Job, LastRun, LeasedRuns, OpenRun, Standing, StartedBy,
+        Begun, Definition, Ending, Every, HeldRun, Job, LastRun, LeasedRuns, OpenRun, Standing,
+        StartedBy,
     },
 };
 use sqlx::PgConnection;
 use tracing::{info, warn};
 use uuid::Uuid;
 
-use super::work::{Fence, Turned, post_a_part, put_behind};
+use super::work::{Turned, post_a_part, put_behind};
 
 pub const JOB: &str = "post-the-payments-of-batches";
 
@@ -20,9 +21,11 @@ const STANDING: &str = "SELECT \
          (SELECT greatest( \
             min(queued_at), \
             (SELECT started_at FROM scheduled_job_run WHERE job_name = $1 ORDER BY run_id DESC LIMIT 1)) \
-          FROM payout_batch_work work WHERE done_at IS NULL AND stopped_at IS NULL \
-            AND NOT EXISTS (SELECT 1 FROM payout_batch_work first WHERE first.batch_id = work.batch_id \
-              AND first.kind = 'CONFIRMATION' AND first.stopped_at IS NOT NULL) \
+          FROM (SELECT queued_at FROM payout_batch_work work WHERE done_at IS NULL AND stopped_at IS NULL \
+              AND NOT EXISTS (SELECT 1 FROM payout_batch_work first WHERE first.batch_id = work.batch_id \
+                AND first.kind = 'CONFIRMATION' AND first.stopped_at IS NOT NULL) \
+            UNION ALL SELECT queued_at FROM payout_batch_draft \
+              WHERE sealed_at IS NULL AND emptied_at IS NULL AND stopped_at IS NULL) waiting \
           HAVING count(*) > 0), \
          clock_timestamp()) AS started_last";
 
@@ -86,12 +89,7 @@ impl BatchPosting {
             return Ok(None);
         };
         let run_id = held.run_id;
-        let fence = Fence {
-            run_id,
-            lease_id: held.lease_id,
-            lease: self.pace.lease,
-        };
-        let ended = match self.post(&fence).await {
+        let ended = match self.post(&held).await {
             Ok(ended) => ended,
             Err(failure) => Ended::Failed(failure.to_string()),
         };
@@ -122,17 +120,17 @@ impl BatchPosting {
         Ok(Some(ended))
     }
 
-    async fn post(&self, fence: &Fence) -> Result<Ended, sqlx::Error> {
+    async fn post(&self, held: &HeldRun) -> Result<Ended, sqlx::Error> {
         let mut failed: Vec<Uuid> = Vec::new();
         let mut failures: Vec<String> = Vec::new();
         loop {
-            match fence.held(self.database.pool()).await? {
+            match self.runs.stop_asked_while_held(held, 0).await? {
                 None => return Ok(Ended::LeaseLost),
                 Some(true) => return Ok(Ended::Stopped),
                 Some(false) => {}
             }
             let part = i64::from(self.pace.payments_at_once);
-            match post_a_part(&self.database, fence, part, &failed).await? {
+            match post_a_part(&self.database, &self.runs, held, part, &failed).await? {
                 Turned::Moved => {}
                 Turned::LeaseLost => return Ok(Ended::LeaseLost),
                 Turned::Failed { batch_id, failure } => {

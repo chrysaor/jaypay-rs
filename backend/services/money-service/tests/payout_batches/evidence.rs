@@ -306,10 +306,9 @@ async fn payouts_refused_for_the_account_wait_for_another_one() {
 
     let waits = batches.make(&granted.merchant, ACCOUNT).await;
     assert_eq!(waits["reason"], "NEW_ACCOUNT_NEEDED", "{waits}");
-    let made = batches.make(&granted.merchant, ANOTHER_ACCOUNT).await;
+    let made = batches.made_to(&granted.merchant, ANOTHER_ACCOUNT).await;
 
-    assert_eq!(made["decision"], "MADE", "{made}");
-    assert_eq!(made["batch"]["amount"], 6 * PRICE);
+    assert_eq!(made["amount"], 6 * PRICE);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -683,10 +682,9 @@ async fn a_movement_that_waits_for_the_usage_keeps_no_refund_no_payout_and_no_ot
             .post_json("/ledger/refund-decisions", &refunded)
             .await;
         let payout = batches.record(&waiting, PRICE, 0).await;
-        let made = batches.make(&other, ACCOUNT).await;
+        batches.made_to(&other, ACCOUNT).await;
         assert_eq!(refund.0, StatusCode::OK, "{}", refund.1);
         assert_eq!(payout.0, StatusCode::OK, "{}", payout.1);
-        assert_eq!(made["decision"], "MADE", "{made}");
     };
     let blocked = async {
         loop {

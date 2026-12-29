@@ -488,6 +488,17 @@ where
                 self.store.stop_waiting(&of.merchant).await?;
                 Ok(Went::On)
             }
+            BatchAnswer::Making(wait) => {
+                info!(
+                    merchant_id = of.merchant.as_str(),
+                    batch_id = wait.waits_for.map(tracing::field::display),
+                    amount = wait.amount,
+                    "The ledger makes the batch of merchant {}, so the next run asks for it again and sends it",
+                    of.merchant.as_str()
+                );
+                self.store.keep_waiting(&of.merchant, &wait).await?;
+                Ok(Went::On)
+            }
             BatchAnswer::Waits(wait) => {
                 self.waits_as(&of.merchant, &wait).await?;
                 Ok(Went::On)

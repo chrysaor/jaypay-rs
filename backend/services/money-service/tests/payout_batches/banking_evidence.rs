@@ -146,17 +146,16 @@ impl Sent {
             .money
             .execute("UPDATE payout_usage SET round_id = round_id + 1, round_amount = 0")
             .await;
-        let made = self.batches().make(self.merchant(), account).await;
-        assert_eq!(made["decision"], "MADE", "{made}");
-        assert_eq!(made["batch"]["amount"], self.batch["amount"]);
-        let body = self.joined.asked_now(&made["batch"]).await;
+        let made = self.batches().made_to(self.merchant(), account).await;
+        assert_eq!(made["amount"], self.batch["amount"]);
+        let body = self.joined.asked_now(&made).await;
         assert_eq!(self.banking.prepare(&body).await, StatusCode::ACCEPTED);
         self.deliver_all().await;
-        assert_eq!(self.batches().read(&made["batch"]).await["state"], "MOVED");
+        assert_eq!(self.batches().read(&made).await["state"], "MOVED");
         assert_eq!(self.batches().confirmed().await, 2);
         assert_eq!(
             self.joined.booked().await.last(),
-            Some(&booking(&made["batch"], number))
+            Some(&booking(&made, number))
         );
         assert_eq!(self.joined.charged().await, (2 * PRICE, 0));
     }
@@ -362,8 +361,8 @@ async fn a_hold_of_one_merchant_leaves_another_merchant_paid_under_a_stop() {
     let merchant = new_member();
     let account = sent.joined.register(&merchant, "100-2").await;
     sent.batches().recorded(&merchant, PRICE).await;
-    let made = sent.batches().make(&merchant, account).await;
-    let body = sent.joined.asked_now(&made["batch"]).await;
+    let made = sent.batches().made_to(&merchant, account).await;
+    let body = sent.joined.asked_now(&made).await;
     assert_eq!(sent.banking.prepare(&body).await, StatusCode::ACCEPTED);
     sent.bank().correct_booking(&sent.key(), Some(4_500)).await;
     sent.batches().stop().await;
@@ -371,7 +370,7 @@ async fn a_hold_of_one_merchant_leaves_another_merchant_paid_under_a_stop() {
     sent.deliver_all().await;
 
     assert_eq!(sent.read().await["held"]["reason"], "TOLD_BY_BANKING");
-    let paid = sent.batches().read(&made["batch"]).await;
+    let paid = sent.batches().read(&made).await;
     assert_eq!(paid["state"], "MOVED", "{paid}");
     assert_eq!(sent.batches().confirmed().await, 1);
     assert_eq!(sent.joined.charged().await.1, 2 * PRICE);

@@ -1,7 +1,7 @@
 use std::time::Instant;
 
 use money_service::domain::Entry;
-use support::asked;
+use support::{asked, sealed_draft};
 
 use super::{
     days::{KEPT_AS_THE_FIRST, balanced},
@@ -40,12 +40,14 @@ fn the_return() -> (String, i64, String) {
 impl Books {
     async fn batch_moved(&self, at: &str) {
         self.sql(&format!(
-            "INSERT INTO payout_batch (batch_id, merchant_id, currency, payout_day, amount, payments, \
+            "{}; \
+             INSERT INTO payout_batch (batch_id, merchant_id, currency, payout_day, amount, payments, \
                closed_at, closed_as) VALUES ('{BATCH}', 5, 'KRW', '2026-01-01', {SENT}, 3, now(), 'MOVED'); \
              INSERT INTO payout_batch_reservation (batch_id, attempt_key, account_id, amount, incarnation, \
                control_revision, round_id) VALUES ('{BATCH}', '{}', 9, {SENT}, '{BATCH}', 1, 1); \
              INSERT INTO payout_batch_evidence (batch_id, kind, transaction_number) \
                VALUES ('{BATCH}', 'MOVEMENT', {NUMBER}); {}",
+            sealed_draft(BATCH, 5, "2026-01-01", SENT, 3),
             request(),
             pairing::posting(&Entry::batch_moved(BATCH, SENT), at, "KRW"),
         ))
@@ -269,8 +271,8 @@ fn paid_in_the_batch(payments: i64) -> [String; 3] {
         ),
         format!(
             "INSERT INTO payout_obligation (payment_id, debit_request_id, entry_key, merchant_id, owed, \
-                 offset_kept, sent, provenance, control_incarnation, control_revision, for_batch) \
-               SELECT nth, 'payment-' || nth || '-decrease', key, 5, 1, 0, 1, 'LIVE', incarnation, revision, true \
+                 offset_kept, sent, provenance, control_incarnation, control_revision, for_batch, batch_order) \
+               SELECT nth, 'payment-' || nth || '-decrease', key, 5, 1, 0, 1, 'LIVE', incarnation, revision, true, nth \
                FROM ({day}) paid CROSS JOIN payout_control; \
              INSERT INTO payout_batch_item (batch_id, payment_id, sent) \
                SELECT '{BATCH}', nth, 1 FROM ({day}) paid; \

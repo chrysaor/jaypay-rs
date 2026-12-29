@@ -74,7 +74,7 @@ async fn a_grant_that_waits_for_the_usage_keeps_no_refund_no_payout_and_no_other
         assert_eq!(refund.0, StatusCode::OK, "{}", refund.1);
         assert_eq!(payout.0, StatusCode::OK, "{}", payout.1);
         assert_eq!(made.0, StatusCode::OK, "{}", made.1);
-        assert_eq!(made.1["decision"], "MADE", "{}", made.1);
+        assert_eq!(made.1["decision"], "MAKING", "{}", made.1);
     };
     tokio::select! {
         () = beside => {}
@@ -148,8 +148,12 @@ async fn refunds_payouts_batches_grants_and_rounds_at_once_never_deadlock() {
         }
     };
     let sending = async |merchant: &str| {
-        let answer = batches.make(merchant, ACCOUNT).await;
-        assert_eq!(answer["decision"], "MADE", "{answer}");
+        let mut answer = batches.make(merchant, ACCOUNT).await;
+        while answer["decision"] == "MAKING" {
+            batches.post_the_payments().await;
+            answer = batches.make(merchant, ACCOUNT).await;
+        }
+        assert_eq!(answer["decision"], "BATCH_OF_THE_DAY", "{answer}");
         for _ in 0..8 {
             let (status, answer) = batches.dispatch(&answer["batch"]).await;
             assert_eq!(status, StatusCode::OK, "{answer}");

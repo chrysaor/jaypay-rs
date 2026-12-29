@@ -92,7 +92,7 @@ impl Batches {
         (status, answer)
     }
 
-    async fn job_asked(&self, action: &str, body: Value) -> (StatusCode, Value) {
+    pub(super) async fn job_asked(&self, action: &str, body: Value) -> (StatusCode, Value) {
         let asked = self
             .money
             .client()
@@ -395,7 +395,7 @@ async fn instances_that_look_at_once_confirm_every_payout_once() {
         batches
             .total("SELECT sum(done)::bigint FROM scheduled_job_run")
             .await,
-        6
+        9
     );
 }
 

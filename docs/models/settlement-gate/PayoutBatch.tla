@@ -2,9 +2,11 @@
 EXTENDS Naturals, FiniteSets
 CONSTANT Rule
 VARIABLES recorded, items, state, account, to, refusedAt, flight, moves, fenced,
-          returned, posted, undone, freed, oldMoved, view, told, stranded, held, crossed, hurried
+          returned, posted, undone, freed, oldMoved, view, told, stranded, held, crossed, hurried,
+          aim, got, leaving, partly
 vars == <<recorded, items, state, account, to, refusedAt, flight, moves, fenced,
-          returned, posted, undone, freed, oldMoved, view, told, stranded, held, crossed, hurried>>
+          returned, posted, undone, freed, oldMoved, view, told, stranded, held, crossed, hurried,
+          aim, got, leaving, partly>>
 
 New == 1..2
 Old == 3
@@ -20,6 +22,7 @@ Init ==
  /\ undone = {} /\ freed = [b \in Batches |-> {}] /\ hurried = FALSE
  /\ oldMoved = FALSE /\ view = [i \in Instances |-> {}] /\ told = {} /\ stranded = FALSE
  /\ held = 0 /\ crossed = FALSE
+ /\ aim = {} /\ got = {} /\ leaving = FALSE /\ partly = FALSE
 
 Open == {b \in Batches : state[b] = "open"}
 Used == {b \in Batches : state[b] # "none"}
@@ -29,7 +32,7 @@ Taken == IF Rule = "Caller" THEN told
          ELSE UNION ({items[b] : b \in Holding}
                      \cup {items[b] \ freed[b] : b \in {c \in Batches : state[c] = "refused"}})
 Eligible == recorded \cup (IF Rule = "AnyRecord" THEN {Old} ELSE {})
-Free == Eligible \ Taken
+Free == Eligible \ (Taken \cup got)
 Settled(b) ==
  CASE state[b] = "moved" -> items[b] \subseteq posted /\ (b \in returned => items[b] \subseteq undone)
    [] state[b] = "refused" -> items[b] = freed[b]
@@ -43,11 +46,11 @@ Done(b) ==
    [] OTHER -> Settled(b)
 LastDone(b) == Rule = "Hurry" \/ \A other \in Batches \ {b} : Done(other)
 NoneHeld == held = 0 \/ Rule = "HoldIgnored"
-MayMake ==
+Allowed ==
  /\ NoneHeld /\ LastDone(0)
- /\ Free # {} /\ Used # Batches
  /\ Open = {} \/ Rule = "Beside"
  /\ account \notin refusedAt \/ Rule = "SameAccount"
+MayMake == Allowed /\ Free # {} /\ Used # Batches /\ aim = {}
 Made(chosen) ==
  LET b == Cardinality(Used) + 1
  IN items' = [items EXCEPT ![b] = chosen] /\ state' = [state EXCEPT ![b] = "open"]
@@ -60,10 +63,33 @@ OldLands ==
  /\ ~oldMoved /\ oldMoved' = TRUE
  /\ UNCHANGED <<recorded, items, state, account, to, refusedAt, flight, moves, fenced,
                 returned, posted, undone, freed, view, told, stranded, held>>
-Make ==
- /\ Rule # "Unlocked" /\ MayMake /\ Made(Free)
- /\ UNCHANGED <<recorded, account, to, refusedAt, flight, moves, fenced, returned,
-                posted, undone, freed, oldMoved, view, told, stranded, held>>
+Elsewhere == <<recorded, account, to, refusedAt, flight, moves, fenced, returned,
+               posted, undone, freed, oldMoved, view, told, stranded, held>>
+CloseTheTarget ==
+ /\ Rule # "Unlocked" /\ MayMake /\ aim' = Free
+ /\ UNCHANGED <<Elsewhere, items, state, got, leaving, partly>>
+Missing == (IF Rule = "LateJoins" THEN Free ELSE aim) \ got
+Gather(p) ==
+ /\ aim # {} /\ ~leaving /\ p \in Missing /\ got' = got \cup {p}
+ /\ UNCHANGED <<Elsewhere, items, state, aim, leaving, partly>>
+Sealable ==
+ /\ aim # {} /\ ~leaving /\ (Allowed \/ Rule = "SealedUnseen")
+ /\ aim \subseteq got \/ (Rule = "HalfSealed" /\ got # {})
+Seal ==
+ /\ Sealable /\ Made(got) /\ aim' = {} /\ got' = {} /\ partly' = (partly \/ got # aim)
+ /\ UNCHANGED <<Elsewhere, leaving>>
+Droppable == aim # {} /\ ~leaving /\ aim \subseteq got /\ ~Allowed /\ Rule # "LeftOpen"
+GiveUp ==
+ /\ Droppable
+ /\ IF Rule = "DroppedAtOnce" THEN aim' = {} /\ UNCHANGED leaving ELSE leaving' = TRUE /\ UNCHANGED aim
+ /\ UNCHANGED <<Elsewhere, items, state, got, partly>>
+Empty(p) ==
+ /\ leaving /\ p \in got /\ got' = got \ {p}
+ /\ UNCHANGED <<Elsewhere, items, state, aim, leaving, partly>>
+Emptied ==
+ /\ leaving /\ got = {} /\ aim' = {} /\ leaving' = FALSE
+ /\ UNCHANGED <<Elsewhere, items, state, got, partly>>
+Drafting == CloseTheTarget \/ Seal \/ GiveUp \/ Emptied \/ \E p \in Payments : Gather(p) \/ Empty(p)
 Read(i) ==
  /\ Rule = "Unlocked" /\ MayMake /\ view[i] = {} /\ view' = [view EXCEPT ![i] = Free]
  /\ UNCHANGED <<recorded, items, state, account, to, refusedAt, flight, moves, fenced,
@@ -143,7 +169,7 @@ Hold(b) ==
  /\ UNCHANGED <<recorded, items, state, account, to, refusedAt, flight, moves, fenced,
                 returned, posted, undone, freed, oldMoved, view, told, stranded>>
 Step ==
- \/ OldLands \/ Make \/ Register
+ \/ OldLands \/ Register
  \/ \E p \in New : Record(p)
  \/ \E i \in Instances : Read(i) \/ Write(i)
  \/ \E b \in Batches :
@@ -158,7 +184,8 @@ Crosses ==
 Hurries ==
  LET begun == (Used' \ Used) \cup {b \in Batches : to[b] = 0 /\ to'[b] # 0}
  IN \E b \in begun : \E other \in Batches \ {b} : ~Settled(other)
-Next == Step /\ crossed' = (crossed \/ Crosses) /\ hurried' = (hurried \/ Hurries)
+Draft == <<aim, got, leaving, partly>>
+Next == (Drafting \/ (Step /\ UNCHANGED Draft)) /\ crossed' = (crossed \/ Crosses) /\ hurried' = (hurried \/ Hurries)
 Spec == Init /\ [][Next]_vars
 
 Times(p) ==
@@ -175,12 +202,17 @@ Finishes == \A b \in Batches :
  /\ Done(b) => Settled(b)
  /\ ~Settled(b) => Posts(b) \cup Reverses(b) \cup Frees(b) # {}
 WaitsForTheLast == ~hurried
+AsClosed == ~partly
+DraftEnds ==
+ /\ got \subseteq (IF Rule = "LateJoins" THEN got ELSE aim)
+ /\ aim # {} => leaving \/ Missing # {} \/ Sealable \/ Droppable
 Proven == \A p \in posted : Times(p) > 0
 NotToARefusedAccount == \A b \in Open : to[b] = 0 \/ to[b] \notin refusedAt
 HoldStands == ~crossed
 NoOtherPaidBesideAHold == ~(held = 1 /\ state[1] = "refused" /\ state[2] = "moved")
 NoCarriedPaid == ~(\E a, b \in Batches :
  a < b /\ state[a] = "refused" /\ state[b] = "moved" /\ items[a] \cap items[b] # {})
+NoDraftDropped == ~leaving
 NoLateRecordPaid == ~(state[1] = "moved" /\ state[2] = "moved")
 NoPaidAfterLoss == ~(stranded /\ state[1] = "moved")
 NoReturnBeforeItsPayments == ~(\E b \in returned : posted \cap items[b] = {} /\ held = b)

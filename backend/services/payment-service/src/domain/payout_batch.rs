@@ -13,6 +13,7 @@ pub const LEDGER_NOT_ANSWERED: &str = "LEDGER_NOT_ANSWERED";
 pub const BALANCE_NEGATIVE: &str = "BALANCE_NEGATIVE";
 pub const BLOCKED: &str = "BLOCKED";
 pub const OPEN_BATCH: &str = "OPEN_BATCH";
+pub const BATCH_BEING_MADE: &str = "BATCH_BEING_MADE";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BatchOutcome {
@@ -174,6 +175,7 @@ impl BatchWait {
 pub enum BatchAnswer {
     Ready,
     Batch(BatchTold),
+    Making(BatchWait),
     NothingToSend,
     Waits(BatchWait),
     Blocked,

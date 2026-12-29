@@ -100,6 +100,134 @@ async fn a_merchant_is_paid_once_for_the_payments_of_the_day_before() {
     paying.books_agree(&instance).await;
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_passes_over_a_batch_that_is_being_made_and_the_next_one_sends_it() {
+    let paying = Paying::start().await;
+    let (one, other) = (
+        paying.merchant("1042", "100-1").await,
+        paying.merchant("1043", "100-2").await,
+    );
+    let ids = [
+        paying.pays(&one, PRICE).await,
+        paying.pays(&other, PRICE).await,
+        paying.pays(&other, PRICE).await,
+    ];
+    paying.shows(FRIDAY, TEN).await;
+    let instance = paying.instance().await;
+    let being_made = [
+        waits(&one, "BATCH_BEING_MADE", NET),
+        waits(&other, "BATCH_BEING_MADE", 2 * NET),
+    ]
+    .concat();
+    let mut since = Vec::new();
+
+    for _ in 0..2 {
+        assert_eq!(paying.runs_once(&instance).await, SettlementRun::PaidOut);
+        assert_eq!(paying.waits().await, being_made);
+        since.push(
+            paying
+                .count("SELECT sum(extract(epoch FROM since) * 1000000)::bigint FROM payout_batch_wait")
+                .await,
+        );
+        assert_eq!(paying.kept().await, []);
+        paying.sent_once_to(&[]).await;
+    }
+    assert_eq!(since[0], since[1]);
+    assert_eq!(
+        paying
+            .count("SELECT count(*) FROM scheduled_job_run WHERE result = 'FAILED'")
+            .await,
+        0
+    );
+    assert_eq!(paying.ledger.asked(MAKE), 2);
+    paying.books_agree(&instance).await;
+
+    paying.batches().post_the_payments().await;
+    assert_eq!(paying.runs_once(&instance).await, SettlementRun::PaidOut);
+    assert_eq!(paying.waits().await, []);
+    paying
+        .sent_once_to(&[("100-1", NET), ("100-2", 2 * NET)])
+        .await;
+    paying.pays_out(&instance).await;
+    assert_eq!(paying.statuses().await, all(&ids, "SETTLED"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_payments_of_a_draft_the_day_passed_or_a_stop_dropped_leave_in_the_next_batch() {
+    for (stopped, sent_on) in [(false, MONDAY), (true, FRIDAY)] {
+        let (paying, merchant, ids) = paid_to("100-1", &[PRICE; 3]).await;
+        let instance = paying.instance().await;
+        paying.runs_once(&instance).await;
+        if stopped {
+            paying.batches().stop().await;
+        } else {
+            paying.shows(MONDAY, TEN).await;
+        }
+
+        paying.batches().post_the_payments().await;
+
+        let dropped: Vec<(String, bool)> = sqlx::query_as(
+            "SELECT dropped_because, emptied_at IS NOT NULL FROM payout_batch_draft",
+        )
+        .fetch_all(paying.batches().money.database.pool())
+        .await
+        .unwrap();
+        let because = if stopped { "BLOCKED" } else { "DAY_PASSED" };
+        assert_eq!(dropped, [(because.to_owned(), true)]);
+        paying.sent_once_to(&[]).await;
+        assert_eq!(paying.kept().await, []);
+        if stopped {
+            paying.batches().lift().await;
+        }
+        paying.pays_out(&instance).await;
+
+        assert_eq!(paying.statuses().await, all(&ids, "SETTLED"), "{because}");
+        assert_eq!(paying.kept().await, [moved(&merchant, 3 * NET, 3, false)]);
+        let day: time::Date = sqlx::query_scalar("SELECT payout_day FROM payout_batch")
+            .fetch_one(paying.pay.pool())
+            .await
+            .unwrap();
+        assert_eq!(day, sent_on);
+        paying.sent_once_to(&[("100-1", 3 * NET)]).await;
+        assert_eq!(paying.waits().await, []);
+        paying.books_agree(&instance).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_draft_that_stopped_keeps_only_its_merchant_waiting_and_says_why() {
+    let paying = Paying::start().await;
+    let (stopped, other) = (
+        paying.merchant("1042", "100-1").await,
+        paying.merchant("1043", "100-2").await,
+    );
+    let ids = [
+        paying.pays(&stopped, PRICE).await,
+        paying.pays(&other, PRICE).await,
+    ];
+    paying.shows(FRIDAY, TEN).await;
+    let instance = paying.instance().await;
+    paying.runs_once(&instance).await;
+    paying
+        .batches()
+        .money
+        .execute(&format!(
+            "UPDATE ledger_command SET fingerprint = 'another' \
+             WHERE scope = 'PAYOUT' AND business_id = '{}'",
+            ids[0]
+        ))
+        .await;
+    paying.batches().post_the_payments().await;
+
+    for _ in 0..2 {
+        assert_eq!(paying.runs_once(&instance).await, SettlementRun::PaidOut);
+        assert_eq!(paying.waits().await, waits(&stopped, "DRAFT_STOPPED", NET));
+    }
+
+    paying.sent_once_to(&[("100-2", NET)]).await;
+    assert_eq!(paying.kept().await, [(other, NET, 1, None, true, false)]);
+}
+
 async fn a_run_dies_at_each_of(points: &[&'static str]) {
     for point in points {
         let (paying, merchant, ids) = paid_to("100-1", &[PRICE; 5]).await;
@@ -228,7 +356,7 @@ async fn one_of_two_instances_takes_the_run_of_a_slot() {
     let ran = [first.unwrap(), second.unwrap()];
     assert_eq!(ran.iter().flatten().count(), 1, "{ran:?}");
     paying.delivered().await;
-    paying.runs(&other).await;
+    paying.pays_out(&other).await;
     assert_eq!(paying.statuses().await, all(&ids, "SETTLED"));
     paying.sent_once_to(&[("100-1", NET)]).await;
 }
@@ -666,6 +794,9 @@ async fn a_payment_the_ledger_refused_is_left_out_of_the_batch_of_the_others() {
     let instance = paying.instance().await;
     paying.ledger.fails(RECORD, Fault::Refused, 1);
 
+    paying.runs_once(&instance).await;
+    let held = "SELECT count(*) FROM payment WHERE settlement_hold IS NOT NULL";
+    assert_eq!(paying.count(held).await, 1);
     paying.pays_out(&instance).await;
 
     assert_eq!(paying.kept().await, [moved(&merchant, 2 * NET, 2, false)]);
@@ -676,12 +807,6 @@ async fn a_payment_the_ledger_refused_is_left_out_of_the_batch_of_the_others() {
             (ids[1], "SETTLED".to_owned()),
             (ids[2], "SETTLED".to_owned())
         ]
-    );
-    assert_eq!(
-        paying
-            .count("SELECT count(*) FROM payment WHERE settlement_hold IS NOT NULL")
-            .await,
-        1
     );
     paying.sent_once_to(&[("100-1", 2 * NET)]).await;
 }

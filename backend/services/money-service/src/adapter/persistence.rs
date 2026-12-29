@@ -15,6 +15,7 @@ use uuid::Uuid;
 
 use crate::{
     adapter::notices::{THE_EVENTS, TOLD_FROM},
+    adapter::payout_batch::lock_the_order,
     adapter::payout_control,
     application::{
         Books, ChangeKept, CommandKept, LineKept, RequestIdRecords, Store, StoreFailed,
@@ -56,11 +57,11 @@ const BUILT_CONCURRENTLY: [BuiltConcurrently; 2] = [
         dropped: "DROP INDEX CONCURRENTLY IF EXISTS ledger_entry_posting_xid",
     },
     BuiltConcurrently {
-        index: "payout_obligation_for_a_batch",
-        migration: 89,
-        definition: "CREATE INDEX payout_obligation_for_a_batch ON public.payout_obligation \
-             USING btree (merchant_id) WHERE (for_batch AND (sent > 0))",
-        dropped: "DROP INDEX CONCURRENTLY IF EXISTS payout_obligation_for_a_batch",
+        index: "payout_obligation_in_the_order_of_a_batch",
+        migration: 96,
+        definition: "CREATE UNIQUE INDEX payout_obligation_in_the_order_of_a_batch ON public.payout_obligation \
+             USING btree (merchant_id, batch_order) WHERE (for_batch AND (sent > 0))",
+        dropped: "DROP INDEX CONCURRENTLY IF EXISTS payout_obligation_in_the_order_of_a_batch",
     },
 ];
 const INDEX_AS_IT_IS: &str = "SELECT indisvalid AND indisready, pg_get_indexdef(indexrelid) \
@@ -1486,6 +1487,12 @@ impl Books for PgConnection {
         }
     }
 
+    async fn lock_the_order_of(&mut self, merchant_id: &str) -> Result<(), StoreFailed> {
+        lock_the_order(self, member_number(merchant_id)?)
+            .await
+            .map_err(failed)
+    }
+
     async fn obligation_of_payment(
         &mut self,
         payment_id: &str,
@@ -1530,9 +1537,10 @@ impl Books for PgConnection {
         let noted = sqlx::query(
             "INSERT INTO payout_obligation \
              (payment_id, debit_request_id, entry_key, merchant_id, owed, offset_kept, sent, fee, provenance, \
-              control_incarnation, control_revision, for_batch) \
+              control_incarnation, control_revision, for_batch, batch_order) \
              SELECT $1::bigint, $2::varchar, $3::varchar, $4::bigint, $5::bigint, $6::bigint, $7::bigint, \
-                    $8::bigint, $9::text, control.incarnation, control.revision, $10 \
+                    $8::bigint, $9::text, control.incarnation, control.revision, $10, \
+                    CASE WHEN $10 THEN nextval('payout_batch_order') END \
              FROM (SELECT 1) one LEFT JOIN payout_control control ON $9 = 'LIVE' \
              ON CONFLICT DO NOTHING",
         )

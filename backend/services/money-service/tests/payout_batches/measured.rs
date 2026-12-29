@@ -28,9 +28,12 @@ async fn a_large_batch_is_made_told_and_posted_and_every_step_is_timed() {
         .await;
 
     let began = Instant::now();
+    batches.closed(&merchant).await;
+    println!("measured {payments} payments: close {:?}", began.elapsed());
+    let (looks, filled) = batches.posted_in().await;
+    println!("measured {payments} payments: fill and seal {filled:?} in {looks} looks");
     let made = batches.make(&merchant, ACCOUNT).await;
-    println!("measured {payments} payments: make {:?}", began.elapsed());
-    assert_eq!(made["decision"], "MADE", "{made}");
+    assert_eq!(made["decision"], "BATCH_OF_THE_DAY", "{made}");
     let batch = &made["batch"];
     let began = Instant::now();
     batches.granted(batch).await;
