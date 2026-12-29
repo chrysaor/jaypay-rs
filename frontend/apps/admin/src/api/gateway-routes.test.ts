@@ -360,7 +360,7 @@ describe('the admin console routes of the gateway', () => {
     expect(unused.map((route) => route.key)).toEqual(routesWithoutAScreenYet)
   })
 
-  it('lets every staff role read, only an operator or an admin change a member or a merchant, act on a review, control the refunds of a merchant, refund a payment, disable the webhook endpoint of a merchant, revoke an API key of a merchant, adjust the ledger, accept a finding of the check of the top-ups, of the remittances or of the payments against the ledger or withdraw that, or approve, refuse or cancel an action on money, only an admin approve as admin, only an operator or an admin resume a scheduled job or ask for a run of it, only an admin pause one, only an operator or an admin approve a candidate of the checkpoint of the bank balance, only an admin take the other steps on it, and nothing of the settlement site', () => {
+  it('lets every staff role read, only an operator or an admin change a member or a merchant, act on a review, control the refunds of a merchant, refund a payment, disable the webhook endpoint of a merchant, revoke an API key of a merchant, adjust the ledger, have a stopped payout batch checked again, accept a finding of the check of the top-ups, of the remittances or of the payments against the ledger or withdraw that, or approve, refuse or cancel an action on money, only an admin approve as admin, only an operator or an admin resume a scheduled job or ask for a run of it, only an admin pause one, only an operator or an admin approve a candidate of the checkpoint of the bank balance, only an admin take the other steps on it, and nothing of the settlement site', () => {
     const table = routes()
     expect(table.length).toBeGreaterThan(0)
     expect(table.filter((route) => route.key.includes(' /settlement/'))).toEqual([])
@@ -374,6 +374,7 @@ describe('the admin console routes of the gateway', () => {
       'operator POST /banking/jobs/[a-z-]+/run-now',
       'operator POST /ledger/adjustment-requests',
       'operator POST /ledger/clearing/direct-top-ups/[^/]+/settle',
+      'operator POST /ledger/payout-progress/batches/[0-9a-f-]+/recheck',
       'operator POST /ledger/entries-not-posted/[0-9]+/close',
       'operator POST /ledger/open-holds/[^/]+/release',
       'operator POST /ledger/wallets/reserved/recount',
