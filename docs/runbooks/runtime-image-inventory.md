@@ -2,6 +2,12 @@
 
 Use `make runtime-image-inventory` with synthetic data only. This offline comparison reads one UTF-8 JSON object of at most 4 MiB from standard input. It contacts no cluster or registry, performs no vulnerability scan and sends no notification. Never provide real Pod lists, credentials or production identifiers.
 
+## Check the inactive Operator chart
+
+From the repository root, run `make runtime-image-operator`. The command obtains the pinned chart if needed, checks its checksum and renders it locally with Helm in a container without network access. The [example values](../../deploy/examples/trivy-operator/values.json) are inputs to this check only. Keep them out of GitOps.
+
+Expect a successful local check with `installation` set to `blocked`, three aggregate roles, 12 CRDs and zero operator replicas. The render also contains one metrics service. Never apply the raw render. The [decision record](../decisions/0294-rehearse-trivy-operator-before-installation.md) explains why the roles prevent installation and what to verify in a future trial.
+
 ## Try two platforms
 
 Run from the repository root. The [fixture](../../scripts/verify/test_runtime_inventory.py) supplies two replicas on amd64 and one on arm64.
