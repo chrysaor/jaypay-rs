@@ -1,4 +1,5 @@
 import os
+import subprocess
 import tempfile
 import unittest
 
@@ -60,6 +61,18 @@ class AffectedCratesTest(unittest.TestCase):
         self.assertIsNone(affected("backend/Cargo.lock"))
         self.assertIsNone(affected("backend/services/money/src/lib.rs", "backend/rust-toolchain.toml"))
 
+    def test_a_file_that_decides_how_the_backend_is_tested_tests_every_crate(self):
+        for path in ("Makefile", ".github/workflows/ci.yml", "scripts/verify/verify.sh", "scripts/verify/affected_crates.py", "scripts/verify/backend_shares.py"):
+            self.assertIsNone(affected(path), path)
+
+    def test_a_file_the_rule_cannot_place_tests_every_crate(self):
+        self.assertIsNone(affected("contracts/new.json"))
+        self.assertIsNone(affected("rust-toolchain.toml"))
+        self.assertIsNone(affected("docs/errors.md", "contracts/new.json"))
+
+    def test_a_document_or_another_folder_without_a_reader_tests_no_crate(self):
+        self.assertEqual(affected("README.md", "deploy/README.md", "infra/terraform/main.tf", "scripts/verify/check-docs.py", ".github/workflows/smoke.yml"), [])
+
     def test_a_crate_whose_folder_starts_like_another_is_not_mixed_up(self):
         self.assertEqual(affected("backend/services/moneyx/src/lib.rs"), None)
 
@@ -86,6 +99,38 @@ class AffectedCratesTest(unittest.TestCase):
             affected_crates.relative_reads(source, os.path.join(crate, "tests"), crate, root),
             {"docs/events", "backend/services/money/migrations"},
         )
+
+
+def git(root, *command):
+    subprocess.run(
+        ["git", "-c", "user.name=test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", *command],
+        cwd=root,
+        check=True,
+        capture_output=True,
+    )
+
+
+class ChangedFilesTest(unittest.TestCase):
+    def setUp(self):
+        self.root = tempfile.mkdtemp()
+        git(self.root, "init", "-q", "-b", "main")
+        os.makedirs(os.path.join(self.root, "one"))
+        os.makedirs(os.path.join(self.root, "two"))
+        with open(os.path.join(self.root, "one", "moved.rs"), "w", encoding="utf-8") as file:
+            file.write("fn moved() {}\n" * 20)
+        git(self.root, "add", "-A")
+        git(self.root, "commit", "-q", "-m", "first")
+        git(self.root, "checkout", "-q", "-b", "change")
+
+    def test_a_file_that_moved_counts_where_it_was_and_where_it_is(self):
+        git(self.root, "mv", "one/moved.rs", "two/moved.rs")
+        git(self.root, "commit", "-q", "-m", "move")
+        self.assertEqual(affected_crates.changed_files(self.root, "main"), ["one/moved.rs", "two/moved.rs"])
+
+    def test_a_name_with_a_space_stays_one_path(self):
+        with open(os.path.join(self.root, "two", "a name.sql"), "w", encoding="utf-8") as file:
+            file.write("select 1;\n")
+        self.assertEqual(affected_crates.changed_files(self.root, "main"), ["two/a name.sql"])
 
 
 if __name__ == "__main__":

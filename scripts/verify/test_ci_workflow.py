@@ -6,6 +6,8 @@ import ci_workflow
 
 WORKFLOW = """jobs:
   changes:
+    env:
+      BACKEND_BASE: ${{ github.event_name == 'pull_request' && !startsWith(github.base_ref, 'release/') && format('origin/{0}', github.base_ref) || '' }}
     steps:
       - with:
           filters: |
@@ -23,6 +25,8 @@ WORKFLOW = """jobs:
             packages: two three
           - part: rest
             exclude: one two three
+    env:
+      VERIFY_BACKEND_AFFECTED: ${{ needs.changes.outputs.backend }}
   selftest-shares:
     strategy:
       matrix:
@@ -134,6 +138,8 @@ class CiWorkflowTest(unittest.TestCase):
                 "ci.yml names no shares of the self-test",
                 "ci.yml has no job backend-tests",
                 "ci.yml has no job frontend",
+                "the job changes must name a BACKEND_BASE only for a pull request that is not for a release branch, so main tests every crate",
+                "the job backend-tests does not take the affected crates from the job changes",
             ],
         )
 
@@ -149,10 +155,22 @@ class CiWorkflowTest(unittest.TestCase):
         self.assertEqual(
             found,
             [
-                "the job backend-tests runs only for some changes, and every pull request runs the whole gate",
-                "the job frontend runs only for some changes, and every pull request runs the whole gate",
+                "the job backend-tests runs only for some changes, and every pull request reports it",
+                "the job frontend runs only for some changes, and every pull request reports it",
             ],
         )
+
+    def test_a_push_that_would_test_only_the_affected_crates_is_named(self):
+        for old, new in (("github.event_name == 'pull_request' && ", ""), ("!startsWith(github.base_ref, 'release/') && ", "")):
+            found = ci_workflow.problems(repository(WORKFLOW.replace(old, new)))
+            self.assertEqual(
+                found,
+                ["the job changes must name a BACKEND_BASE only for a pull request that is not for a release branch, so main tests every crate"],
+            )
+
+    def test_backend_tests_that_do_not_take_the_affected_crates_are_named(self):
+        found = ci_workflow.problems(repository(WORKFLOW.replace("needs.changes.outputs.backend", "needs.changes.outputs.selftest")))
+        self.assertEqual(found, ["the job backend-tests does not take the affected crates from the job changes"])
 
     def test_a_workflow_without_a_test_job_names_it(self):
         found = ci_workflow.problems(repository(WORKFLOW.replace("  frontend:\n", "  web:\n")))
