@@ -25,6 +25,8 @@ const batchSchema = z.object({
   stage: z.string(),
   since: z.string(),
   stuck: z.boolean(),
+  takenAgain: z.boolean(),
+  merchantWaitsFor: z.string().nullable(),
   draft: z.object({
     payments: z.number(),
     amount: z.number(),
