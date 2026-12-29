@@ -104,3 +104,24 @@ Run `make runtime-image-reports` with a synthetic Dev inventory in one JSON obje
 - Supply vulnerability DB metadata schema version 2. Include timezone offsets in timestamps. The required order is database `UpdatedAt`, report `CreatedAt` and current UTC time, allowing equality between those three. The database `NextUpdate` must be later than the current time.
 - The comparison applies `image-exceptions.json` on the current UTC date. A release image must match only the approved release to use the policy. Missing reports, mismatches, conflicting repeats and scan errors prevent a complete result. Identical repeats count once. The same rules apply to malformed daily records and valid findings in [the notice comparison](#compare-daily-and-running-image-findings).
 - A successful exit requires complete evidence, zero blocked findings and zero unused exceptions. The output contains totals only, including findings without a fix. The supplied data cannot establish who ran the scanner, which DB it used or whether a notification was delivered.
+
+### Resolve an index reported by containerd
+
+If a running container's `imageID` names an approved release index, add both `identities` and `manifests` to the report comparison input. The Pod spec must pin that index or the resolved child.
+
+- Each `identities` entry has the Pod `uid`, the container `kind` (`containers`, `initContainers` or `ephemeralContainers`), its `name`, its complete `containerID` from Pod status, and the `config` digest observed for that instance via the container runtime. Supply one entry per running instance that needs index resolution.
+- The `manifests` array contains the original UTF-8 JSON strings of both platform manifests for each index being resolved. Preserve the bytes, including whitespace. The checker verifies the SHA-256 digest against the release catalog and accepts OCI image manifests and Docker schema 2 image manifests with their corresponding config and layer types. Exactly one child config must match the runtime config digest.
+- For the resolved child, the standalone report must name the exact repository and child in `ArtifactName` and `Metadata.RepoDigests`, and the matched config digest in `Metadata.ImageID`. The platform and database checks above still apply.
+
+Missing, stale, duplicate or conflicting evidence prevents a complete result. This offline comparison trusts the supplied Pod snapshot, runtime observations and release catalog. It provides no collector or authenticated provenance.
+
+Replay the index match with the fixed-clock fixture.
+
+```sh
+make -f - <<'MAKE'
+check:
+	PYTHONPATH=scripts/verify python3 -m unittest test_runtime_identity.RuntimeIdentity.test_index_or_child_pin_with_runtime_config
+MAKE
+```
+
+Expect one scan target for each pin variant and a complete comparison.
