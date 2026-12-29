@@ -20,7 +20,22 @@ macro_rules! in_a_batch_that_counts {
     () => {
         "EXISTS (SELECT 1 FROM payout_batch_payment linked JOIN payout_batch USING (batch_id) \
                  WHERE linked.payment_id = payment.payment_id \
-                   AND (payout_batch.outcome IS NULL OR payout_batch.outcome = 'MOVED'))"
+                   AND (payout_batch.outcome IS NULL \
+                        OR (payout_batch.outcome = 'MOVED' AND payout_batch.return_number IS NULL)))"
+    };
+}
+
+macro_rules! settled_and_sent_back {
+    () => {
+        concat!(
+            "(payment.payment_status = 'SETTLED' AND payment.payout_owed > payment.payout_offset \
+              AND EXISTS (SELECT 1 FROM payout_batch_payment linked JOIN payout_batch USING (batch_id) \
+                          WHERE linked.payment_id = payment.payment_id \
+                            AND payout_batch.return_number IS NOT NULL) \
+              AND NOT ",
+            in_a_batch_that_counts!(),
+            ")"
+        )
     };
 }
 
@@ -58,12 +73,18 @@ macro_rules! merchants_due {
                     coalesce(sum(payout_owed - payout_offset) FILTER (WHERE payout_owed IS NOT NULL), 0)::bigint AS started_amount, \
                     EXISTS (SELECT 1 FROM payout_batch earlier \
                             WHERE earlier.merchant_id = payment.franchise_id AND earlier.outcome IS NULL) AS open_batch \
-             FROM payment WHERE ($3::bigint IS NULL OR payment.franchise_id = $3) AND ",
+             FROM payment WHERE ($3::bigint IS NULL OR payment.franchise_id = $3) AND ((",
             payable_where!(),
             " AND (",
             new_on_the_day!("$1", "$2"),
             " OR (",
             started_for_a_batch!(),
+            "))) OR (",
+            settled_and_sent_back!(),
+            " AND ",
+            merchant_is_paid!("payment.franchise_id"),
+            " AND NOT ",
+            merchant_mismatched!("payment.franchise_id"),
             ")) AND NOT EXISTS (SELECT 1 FROM payout_batch today \
                                 WHERE today.merchant_id = payment.franchise_id AND today.payout_day = $1) \
              GROUP BY payment.franchise_id ORDER BY payment.franchise_id"
@@ -414,8 +435,10 @@ impl PayoutBatches for PgStore {
         let taken: Vec<Payment> = sqlx::query(concat!(
             "UPDATE payment SET payout_posted_at = coalesce(payout_posted_at, now()), \
                                 settlement_hold = NULL, settlement_held_at = NULL \
-             WHERE payment_id = ANY($1) AND franchise_id = $2 AND payment_status = 'PAID' \
-               AND payout_owed > payout_offset RETURNING ",
+             WHERE payment_id = ANY($1) AND franchise_id = $2 AND payout_owed > payout_offset \
+               AND (payment_status = 'PAID' OR ",
+            settled_and_sent_back!(),
+            ") RETURNING ",
             columns!()
         ))
         .bind(&new)
@@ -515,7 +538,20 @@ impl PayoutBatches for PgStore {
         .iter()
         .map(payment)
         .collect::<Result<_, _>>()?;
-        if settled.len() != next.len() {
+        let settled_before: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM payment WHERE payment_id = ANY($1) AND payment_id <> ALL($2) \
+               AND payment_status = 'SETTLED' \
+               AND EXISTS (SELECT 1 FROM payout_batch_payment linked JOIN payout_batch USING (batch_id) \
+                           WHERE linked.payment_id = payment.payment_id AND linked.batch_id <> $3 \
+                             AND payout_batch.return_number IS NOT NULL)",
+        )
+        .bind(&next)
+        .bind(settled.iter().map(|payment| payment.id).collect::<Vec<_>>())
+        .bind(batch.batch_id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(failed)?;
+        if usize::try_from(settled_before).ok() != next.len().checked_sub(settled.len()) {
             return Ok(PageSettled::OfOtherFacts);
         }
         let whole: bool = sqlx::query_scalar(
@@ -525,7 +561,7 @@ impl PayoutBatches for PgStore {
         )
         .bind(batch.batch_id)
         .bind(last)
-        .bind(i64::try_from(settled.len()).map_err(|_| unreadable("payments"))?)
+        .bind(i64::try_from(next.len()).map_err(|_| unreadable("payments"))?)
         .fetch_one(&mut *tx)
         .await
         .map_err(failed)?;

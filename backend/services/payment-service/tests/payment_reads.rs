@@ -70,6 +70,7 @@ fn recorded(owed: i64, offset: i64, transfer: Transfer) -> PayoutSeen {
         owed,
         offset,
         transfer,
+        sent_before: 0,
     })
 }
 

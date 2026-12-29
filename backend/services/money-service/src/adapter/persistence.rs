@@ -52,7 +52,7 @@ struct BuiltConcurrently {
     definition: &'static str,
     dropped: &'static str,
 }
-const BUILT_CONCURRENTLY: [BuiltConcurrently; 3] = [
+const BUILT_CONCURRENTLY: [BuiltConcurrently; 4] = [
     BuiltConcurrently {
         index: "ledger_entry_posting_xid",
         migration: 57,
@@ -72,6 +72,13 @@ const BUILT_CONCURRENTLY: [BuiltConcurrently; 3] = [
         definition: "CREATE INDEX cash_item_bank_of_request ON public.cash_item \
              USING btree (account, currency, request_id) WHERE (side = 'BANK'::text)",
         dropped: "DROP INDEX CONCURRENTLY IF EXISTS cash_item_bank_of_request",
+    },
+    BuiltConcurrently {
+        index: "payout_batch_item_of_a_payment",
+        migration: 106,
+        definition: "CREATE INDEX payout_batch_item_of_a_payment ON public.payout_batch_item \
+             USING btree (payment_id, batch_id)",
+        dropped: "DROP INDEX CONCURRENTLY IF EXISTS payout_batch_item_of_a_payment",
     },
 ];
 const INDEX_AS_IT_IS: &str = "SELECT indisvalid AND indisready, pg_get_indexdef(indexrelid) \

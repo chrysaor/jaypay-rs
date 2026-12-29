@@ -254,7 +254,7 @@ async fn a_cancelled_batch_frees_what_was_unresolved_and_the_next_one_leaves() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_batch_the_bank_returned_in_full_is_taken_back_once_and_leaves_no_more() {
+async fn a_batch_the_bank_returned_in_full_is_taken_back_once_and_waits_for_its_statement() {
     let sent = Sent::to("100-1").await;
     sent.ends("MOVED").await;
     sent.the_bank_returns(amount(&sent.batch)).await;
@@ -268,7 +268,9 @@ async fn a_batch_the_bank_returned_in_full_is_taken_back_once_and_leaves_no_more
     sent.asked_again().await;
     sent.batches().a_day_passes().await;
     let next = sent.batches().make(sent.merchant(), 1).await;
-    assert_eq!(next["decision"], "NOTHING_TO_SEND", "{next}");
+    assert_eq!(next["decision"], "WAITS", "{next}");
+    assert_eq!(next["reason"], "RETURN_NOT_ON_THE_STATEMENT", "{next}");
+    assert_eq!(sent.batches().returned().await, 2);
 }
 
 #[tokio::test(flavor = "multi_thread")]

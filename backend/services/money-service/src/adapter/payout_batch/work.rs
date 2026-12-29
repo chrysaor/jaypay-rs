@@ -15,14 +15,15 @@ use super::{
 };
 use crate::{
     adapter::{
-        payout_records::{PayoutKept, PayoutRecords, payouts_of},
+        payout_records::{PayoutKept, PayoutRecords, payouts_in},
         persistence::{post_all, record_new_commands},
     },
     application::{StoreFailed, posting},
     domain::{
         Entry,
         payout_batch::{
-            BatchWork, HeldBecause, Kept, PaymentSeen, PaymentStep, Progress, StoppedBecause,
+            BatchWork, HeldBecause, Kept, PaymentSeen, PaymentStep, Progress, Sending,
+            StoppedBecause,
         },
     },
     ledger::{Command, FINGERPRINT_VERSION},
@@ -48,6 +49,7 @@ const NEXT: &str = "SELECT work.batch_id, work.kind, work.through_payment_id, wo
      ORDER BY work.served_at, work.batch_id LIMIT 1 FOR UPDATE OF work SKIP LOCKED";
 
 const PAYMENTS: &str = "SELECT item.payment_id, item.sent, item.released_at IS NOT NULL AS released, \
+         item.sent_again, \
          coalesce(owed.merchant_id, 0) AS merchant_id, coalesce(owed.owed, 0) AS owed, \
          coalesce(owed.offset_kept, 0) AS offset_kept, \
          coalesce(owed.for_batch AND owed.provenance = 'LIVE' AND owed.merchant_id = batch.merchant_id \
@@ -124,6 +126,7 @@ struct Payment {
     payment_id: i64,
     sent: i64,
     released: bool,
+    sent_again: bool,
     merchant_id: i64,
     owed: i64,
     offset_kept: i64,
@@ -142,6 +145,7 @@ impl Payment {
             as_granted: self.as_granted
                 && kept.is_some_and(|kept| {
                     is_the_payout(kept, self.merchant_id, self.owed, self.offset_kept)
+                        && (kept.sent_before > 0) == self.sent_again
                 }),
             released: self.released,
             confirmation: kept.map_or(Kept::Otherwise, |kept| of(kept.confirmed)),
@@ -150,14 +154,20 @@ impl Payment {
         }
     }
 
-    fn confirmation(&self, batch_id: Uuid) -> Option<Entry> {
+    fn sending(&self, batch_id: Uuid) -> Sending {
+        Sending {
+            batch_id,
+            again: self.sent_again,
+        }
+    }
+
+    fn payout(&self) -> Entry {
         Entry::payout(
             &self.id(),
             &self.merchant_id.to_string(),
             self.owed,
             self.offset_kept,
         )
-        .confirmed_by_its_batch(&batch_id.to_string())
     }
 }
 
@@ -282,8 +292,13 @@ impl Next {
     ) -> Result<Result<(Progress, Vec<&'a Payment>), StoppedBecause>, sqlx::Error> {
         let ids: Vec<String> = payments.iter().map(Payment::id).collect();
         let names: Vec<&str> = ids.iter().map(String::as_str).collect();
-        let records = payouts_of(tx, &names).await.map_err(store)?;
-        let commands = confirmations_of(tx, &names).await?;
+        let records = payouts_in(tx, self.batch_id, &names).await.map_err(store)?;
+        let sent: Vec<_> = payments
+            .iter()
+            .zip(&names)
+            .map(|(payment, id)| (*id, payment.sending(self.batch_id)))
+            .collect();
+        let commands = confirmations_of(tx, &sent).await?;
         let mut progress = Progress {
             through: self.through_payment_id,
             payments: self.payments,
@@ -317,7 +332,40 @@ impl Next {
         work: BatchWork,
         payments: &[&Payment],
     ) -> Result<(), sqlx::Error> {
-        if work == BatchWork::Release {
+        if work != BatchWork::Release {
+            let entries = payments
+                .iter()
+                .map(|payment| {
+                    let sending = payment.sending(self.batch_id);
+                    match work {
+                        BatchWork::Reversal => sending.reversal(&payment.payout(), &payment.id()),
+                        BatchWork::Confirmation | BatchWork::Release => {
+                            sending.confirmation(&payment.payout())
+                        }
+                    }
+                })
+                .collect::<Option<Vec<_>>>()
+                .ok_or_else(|| sqlx::Error::Protocol("A payout of a batch sends nothing".into()))?;
+            post(tx, &entries).await?;
+            if work == BatchWork::Confirmation {
+                let commands: Vec<_> = payments
+                    .iter()
+                    .zip(&entries)
+                    .map(|(payment, entry)| {
+                        let confirmed_under = payment
+                            .sending(self.batch_id)
+                            .confirmed_under(&payment.id());
+                        let command =
+                            Command::payout_confirmation(Some(CONFIRMED_BY), &confirmed_under);
+                        (command, entry.key())
+                    })
+                    .collect();
+                record_new_commands(tx, &commands, CONFIRMED)
+                    .await
+                    .map_err(store)?;
+            }
+        }
+        if work != BatchWork::Confirmation {
             sqlx::query(RELEASE)
                 .bind(self.batch_id)
                 .bind(
@@ -328,34 +376,6 @@ impl Next {
                 )
                 .execute(tx)
                 .await?;
-            return Ok(());
-        }
-        let entries = payments
-            .iter()
-            .map(|payment| {
-                let confirmation = payment.confirmation(self.batch_id)?;
-                Some(match work {
-                    BatchWork::Reversal => {
-                        confirmation.reversed_as(&Entry::returned_payout_key(&payment.id()))
-                    }
-                    BatchWork::Confirmation | BatchWork::Release => confirmation,
-                })
-            })
-            .collect::<Option<Vec<_>>>()
-            .ok_or_else(|| sqlx::Error::Protocol("A payout of a batch sends nothing".into()))?;
-        post(tx, &entries).await?;
-        if work == BatchWork::Confirmation {
-            let commands: Vec<_> = payments
-                .iter()
-                .zip(&entries)
-                .map(|(payment, entry)| {
-                    let command = Command::payout_confirmation(Some(CONFIRMED_BY), &payment.id());
-                    (command, entry.key())
-                })
-                .collect();
-            record_new_commands(tx, &commands, CONFIRMED)
-                .await
-                .map_err(store)?;
         }
         Ok(())
     }
@@ -387,18 +407,29 @@ impl Next {
 
 pub(super) async fn confirmations_of(
     tx: &mut PgConnection,
-    payment_ids: &[&str],
+    sent: &[(&str, Sending)],
 ) -> Result<HashMap<String, Kept>, sqlx::Error> {
-    let asked: Vec<_> = payment_ids
+    let asked: Vec<_> = sent
         .iter()
-        .map(|id| {
-            (
-                Command::payout_confirmation(Some(CONFIRMED_BY), id),
-                Entry::confirmed_payout_key(id),
-            )
+        .map(|(id, sending)| {
+            let entry_key = if sending.again {
+                Entry::confirmed_again_payout_key(id, &sending.batch_id.to_string())
+            } else {
+                Entry::confirmed_payout_key(id)
+            };
+            let command =
+                Command::payout_confirmation(Some(CONFIRMED_BY), &sending.confirmed_under(id));
+            (command, entry_key)
         })
         .collect();
-    commands_of(tx, &asked, CONFIRMED).await
+    let kept = commands_of(tx, &asked, CONFIRMED).await?;
+    Ok(sent
+        .iter()
+        .filter_map(|(id, sending)| {
+            let kept = kept.get(&sending.confirmed_under(id))?;
+            Some(((*id).to_owned(), *kept))
+        })
+        .collect())
 }
 
 pub(super) async fn commands_of(

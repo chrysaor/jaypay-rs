@@ -600,7 +600,7 @@ async fn the_payments_of_a_cancelled_batch_leave_in_the_next_one() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_batch_that_was_returned_after_it_was_settled_reads_as_returned_and_is_not_sent_again() {
+async fn a_batch_that_was_returned_after_it_was_settled_reads_as_returned_and_waits() {
     let (paying, merchant, ids) = paid_to("100-1", &[PRICE, PRICE]).await;
     let instance = paying.instance().await;
     paying.pays_out(&instance).await;
@@ -613,10 +613,10 @@ async fn a_batch_that_was_returned_after_it_was_settled_reads_as_returned_and_is
     paying.runs(&instance).await;
 
     assert_eq!(paying.statuses().await, all(&ids, "SETTLED"));
-    is_returned_and_never_sent_again(&paying, &instance, &merchant, 2).await;
+    is_returned_and_waits_for_its_statement(&paying, &instance, &merchant, 2).await;
 }
 
-async fn is_returned_and_never_sent_again(
+async fn is_returned_and_waits_for_its_statement(
     paying: &Paying,
     instance: &Instance,
     merchant: &str,
@@ -630,7 +630,8 @@ async fn is_returned_and_never_sent_again(
     }
     paying.books_agree(instance).await;
     paying.shows(MONDAY, TEN).await;
-    assert_eq!(paying.runs(instance).await, SettlementRun::NothingToPay);
+    paying.batches().post_the_payments().await;
+    waits_for(paying, instance, "RETURN_NOT_ON_THE_STATEMENT").await;
     assert_eq!(paying.kept().await, returned);
     assert_eq!(paying.statuses().await, statuses);
     let amount = payments * NET;
@@ -674,7 +675,7 @@ async fn no_payment_is_settled_when_the_batch_was_returned_before_its_payments_w
     paying.runs(&instance).await;
 
     assert_eq!(paying.statuses().await, all(&ids, "PAID"));
-    is_returned_and_never_sent_again(&paying, &instance, &merchant, 2).await;
+    is_returned_and_waits_for_its_statement(&paying, &instance, &merchant, 2).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -688,7 +689,7 @@ async fn no_payment_is_settled_when_the_batch_was_returned_before_a_run_settled_
     paying.runs(&instance).await;
 
     assert_eq!(paying.statuses().await, all(&ids, "PAID"));
-    is_returned_and_never_sent_again(&paying, &instance, &merchant, 2).await;
+    is_returned_and_waits_for_its_statement(&paying, &instance, &merchant, 2).await;
 }
 
 struct ReturnedOnceTwoAreSettled<'a> {
@@ -734,7 +735,7 @@ async fn a_return_or_a_hold_between_two_pages_leaves_the_payments_after_it_paid(
         paying.runs(&instance).await;
         assert_eq!(paying.statuses().await, halfway, "returned {returned}");
         if returned {
-            is_returned_and_never_sent_again(&paying, &instance, &merchant, 5).await;
+            is_returned_and_waits_for_its_statement(&paying, &instance, &merchant, 5).await;
         } else {
             assert_eq!(paying.kept().await, [moved(&merchant, 5 * NET, 5, false)]);
         }
@@ -1333,4 +1334,118 @@ async fn a_pause_stops_a_run_between_two_payouts_and_the_run_after_it_goes_on() 
             .await,
         3
     );
+}
+
+async fn the_return_is_on_a_statement(paying: &Paying) {
+    let returns: Vec<(String, i64)> = sqlx::query_as(
+        "SELECT told.return_request_id, told.transaction_number FROM payout_batch_evidence told \
+         WHERE told.kind = 'RETURN' AND NOT EXISTS (SELECT 1 FROM cash_allocation matched \
+           WHERE matched.request_id = told.return_request_id) ORDER BY told.recorded_at",
+    )
+    .fetch_all(paying.batches().money.database.pool())
+    .await
+    .unwrap();
+    assert_eq!(returns.len(), 1);
+    for (request, number) in returns {
+        paying.batches().matches_a_line(&request, number).await;
+    }
+}
+
+async fn waits_for(paying: &Paying, instance: &Instance, reason: &str) {
+    paying.runs(instance).await;
+    let waits: Vec<_> = paying
+        .waits()
+        .await
+        .into_iter()
+        .map(|(_, reason, _)| reason)
+        .collect();
+    assert_eq!(waits, [reason]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn money_the_bank_returned_leaves_again_to_an_account_registered_after_the_return() {
+    let (paying, merchant, ids) = paid_to("100-1", &[PRICE, PRICE]).await;
+    let instance = paying.instance().await;
+    paying.pays_out(&instance).await;
+    paying.the_bank_returns(2 * NET).await;
+    paying.delivered().await;
+    paying.runs(&instance).await;
+    paying.batches().post_the_payments().await;
+    let returned = moved(&merchant, 2 * NET, 2, true);
+    paying.shows(MONDAY, TEN).await;
+
+    waits_for(&paying, &instance, "RETURN_NOT_ON_THE_STATEMENT").await;
+    the_return_is_on_a_statement(&paying).await;
+    waits_for(&paying, &instance, "NEW_ACCOUNT_NEEDED").await;
+    assert_eq!(paying.kept().await, [returned.clone()]);
+    paying.books_agree(&instance).await;
+    paying.joined.register(&merchant, "100-2").await;
+
+    paying.pays_out(&instance).await;
+    paying.batches().post_the_payments().await;
+    paying.runs(&instance).await;
+
+    assert_eq!(
+        paying.kept().await,
+        [returned.clone(), moved(&merchant, 2 * NET, 2, false)]
+    );
+    assert_eq!(paying.statuses().await, all(&ids, "SETTLED"));
+    assert_eq!(paying.waits().await, []);
+    for shown in paying.shown_to(&merchant).await {
+        assert_ne!(shown["payoutReturned"], true, "{shown}");
+    }
+    paying
+        .sent_once_to(&[
+            ("100-1", 2 * NET),
+            (ACCOUNT_OF_JAYPAY, 2 * NET),
+            ("100-2", 2 * NET),
+        ])
+        .await;
+    assert_eq!(paying.batches().confirmed().await, 4);
+    assert_eq!(paying.batches().returned().await, 2);
+    paying.books_agree(&instance).await;
+    paying.shows(TUESDAY, TEN).await;
+    assert_eq!(paying.runs(&instance).await, SettlementRun::NothingToPay);
+    assert_eq!(paying.kept().await.len(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn money_returned_before_its_payments_settled_leaves_again_with_the_payments_of_the_next_day()
+{
+    let (paying, merchant, ids) = paid_to("100-1", &[PRICE, PRICE]).await;
+    let instance = paying.instance().await;
+    paying.runs(&instance).await;
+    paying.the_bank_returns(2 * NET).await;
+    paying.delivered().await;
+    paying.runs(&instance).await;
+    paying.batches().post_the_payments().await;
+    paying.runs(&instance).await;
+    assert_eq!(paying.statuses().await, all(&ids, "PAID"));
+    the_return_is_on_a_statement(&paying).await;
+    let later = paying.pays(&merchant, PRICE).await;
+    paying.joined.register(&merchant, "100-2").await;
+    paying.shows(MONDAY, TEN).await;
+
+    paying.pays_out(&instance).await;
+    paying.batches().post_the_payments().await;
+    paying.runs(&instance).await;
+
+    assert_eq!(
+        paying.kept().await,
+        [
+            moved(&merchant, 2 * NET, 2, true),
+            moved(&merchant, 3 * NET, 3, false)
+        ]
+    );
+    let mut all_three = ids.clone();
+    all_three.push(later);
+    assert_eq!(paying.statuses().await, all(&all_three, "SETTLED"));
+    paying
+        .sent_once_to(&[
+            ("100-1", 2 * NET),
+            (ACCOUNT_OF_JAYPAY, 2 * NET),
+            ("100-2", 3 * NET),
+        ])
+        .await;
+    paying.books_agree(&instance).await;
 }

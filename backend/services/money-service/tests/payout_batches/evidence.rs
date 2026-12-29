@@ -315,7 +315,7 @@ async fn payouts_refused_for_the_account_wait_for_another_one() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_returned_batch_stays_moved_and_its_payouts_join_no_other_batch() {
+async fn a_returned_batch_stays_moved_and_its_payouts_join_no_batch_by_the_return_alone() {
     let granted = Granted::start().await;
     let batches = &granted.batches;
     assert_eq!(granted.tell("MOVEMENT", 71).await, StatusCode::OK);
@@ -339,8 +339,17 @@ async fn a_returned_batch_stays_moved_and_its_payouts_join_no_other_batch() {
     assert_eq!(read["returnNumber"], "1071");
     assert_eq!(batches.unresolved().await, 0);
     batches.a_day_passes().await;
-    let next = batches.make(&granted.merchant, ACCOUNT).await;
-    assert_eq!(next, json!({"decision": "NOTHING_TO_SEND"}));
+    for account in [ACCOUNT, ANOTHER_ACCOUNT] {
+        let next = batches.make(&granted.merchant, account).await;
+        assert_eq!(next["decision"], "WAITS", "{next}");
+        assert_eq!(next["reason"], "RETURN_NOT_ON_THE_STATEMENT", "{next}");
+    }
+    assert_eq!(
+        batches
+            .total("SELECT count(*) FROM payout_batch_draft")
+            .await,
+        1
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

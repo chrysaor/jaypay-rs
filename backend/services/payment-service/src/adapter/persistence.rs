@@ -2063,6 +2063,11 @@ impl Payments for PgStore {
                 ),
                 " AS prepared, ",
                 linked_to_a_batch!("payout_batch.return_number IS NOT NULL"),
+                " AND NOT ",
+                linked_to_a_batch!(
+                    "(payout_batch.outcome IS NULL OR (payout_batch.outcome = 'MOVED' \
+                      AND payout_batch.return_number IS NULL))"
+                ),
                 " AS payout_returned, ",
                 merchant_is_paid!("payment.franchise_id"),
                 " AS merchant_is_paid, ",
@@ -3258,8 +3263,12 @@ impl MerchantReconciliations for PgStore {
                              AND payout.acknowledged_at IS NOT NULL) AS acknowledged_closed_but_paid \
                    FROM payment LEFT JOIN ( \
                        SELECT linked.payment_id, bool_or(payout_batch.outcome IS NULL OR payout_batch.outcome = 'MOVED') AS taken, \
-                              count(*) FILTER (WHERE payout_batch.outcome = 'MOVED') AS moved, \
-                              bool_or(payout_batch.return_number IS NOT NULL) AS returned \
+                              greatest(count(*) FILTER (WHERE payout_batch.outcome = 'MOVED' \
+                                                          AND payout_batch.return_number IS NULL), \
+                                       least(count(*) FILTER (WHERE payout_batch.outcome = 'MOVED'), 1)) AS moved, \
+                              bool_or(payout_batch.return_number IS NOT NULL) \
+                                AND NOT bool_or(payout_batch.outcome = 'MOVED' \
+                                                AND payout_batch.return_number IS NULL) AS returned \
                        FROM payout_batch_payment linked JOIN payout_batch USING (batch_id) \
                        GROUP BY linked.payment_id) batches USING (payment_id) LEFT JOIN LATERAL ( \
                        SELECT sum(merchant_share) FILTER (WHERE refund_status = 'REQUESTED' AND NOT after_payout) AS shares_in_flight, \

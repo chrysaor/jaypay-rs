@@ -78,6 +78,7 @@ mod tests {
         held: false,
         last_unfinished: false,
         refused_for_this_account: false,
+        returned: None,
         of_another_incarnation: false,
     };
 

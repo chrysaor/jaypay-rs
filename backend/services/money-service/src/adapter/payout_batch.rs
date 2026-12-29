@@ -11,7 +11,10 @@ use crate::{
     application::Books,
     domain::{
         CURRENCY, PayoutGate,
-        payout_batch::{BatchStanding, BatchVerdict, BatchWaits, Exposure, attempt_key},
+        payout_batch::{
+            AccountNow, BatchStanding, BatchVerdict, BatchWaits, Exposure, ReturnedBatch,
+            attempt_key, first_wait,
+        },
     },
 };
 
@@ -32,6 +35,16 @@ pub struct BatchAsked {
     pub merchant_id: i64,
     pub payout_day: Date,
     pub account_id: i64,
+    pub account_current_since: Option<OffsetDateTime>,
+}
+
+impl BatchAsked {
+    fn account(&self) -> AccountNow {
+        AccountNow {
+            id: self.account_id,
+            current_since: self.account_current_since,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -276,8 +289,15 @@ async fn standing(
     }
     lock_the_order(tx, asked.merchant_id).await?;
     let recorded = recorded(tx, asked.merchant_id, control).await?;
-    let (standing, unfinished) =
-        standing_of(tx, asked.merchant_id, asked.account_id, &recorded, coming).await?;
+    let (standing, unfinished) = standing_of(
+        tx,
+        asked.merchant_id,
+        asked.account(),
+        &recorded,
+        coming,
+        None,
+    )
+    .await?;
     Ok(match standing.verdict() {
         BatchVerdict::Waits { reason, amount } => Stands::answered(BatchAnswer::Waits {
             since: keep_waiting(tx, asked.merchant_id, reason, amount).await?,
@@ -300,13 +320,75 @@ async fn standing(
     })
 }
 
+const RETURNED_AND_FREE: &str = "SELECT DISTINCT ON (back.batch_id) back.batch_id, granted.account_id AS sent_to, \
+       told.recorded_at AS returned_at, told.return_request_id \
+     FROM payout_obligation o \
+     JOIN payout_batch_item sent ON sent.payment_id = o.payment_id \
+     JOIN payout_batch back ON back.batch_id = sent.batch_id AND back.closed_as = 'MOVED' \
+     LEFT JOIN payout_batch_reservation granted ON granted.batch_id = back.batch_id \
+     LEFT JOIN payout_batch_evidence told ON told.batch_id = back.batch_id AND told.kind = 'RETURN' \
+     WHERE o.merchant_id = $1 AND o.for_batch AND o.sent > 0 AND back.batch_id IS DISTINCT FROM $2 \
+       AND NOT EXISTS (SELECT 1 FROM payout_batch_item i \
+                       WHERE i.payment_id = o.payment_id AND i.released_at IS NULL \
+                         AND i.batch_id IS DISTINCT FROM $2) \
+     ORDER BY back.batch_id";
+
+const SENT_BEFORE: &str = "SELECT DISTINCT ON (back.batch_id) back.batch_id, granted.account_id AS sent_to, \
+       told.recorded_at AS returned_at, told.return_request_id \
+     FROM payout_batch_item mine \
+     JOIN payout_batch_item sent ON sent.payment_id = mine.payment_id AND sent.batch_id <> mine.batch_id \
+     JOIN payout_batch back ON back.batch_id = sent.batch_id AND back.closed_as = 'MOVED' \
+     LEFT JOIN payout_batch_reservation granted ON granted.batch_id = back.batch_id \
+     LEFT JOIN payout_batch_evidence told ON told.batch_id = back.batch_id AND told.kind = 'RETURN' \
+     WHERE mine.batch_id = $1 ORDER BY back.batch_id";
+
+#[derive(FromRow)]
+struct SentBack {
+    sent_to: Option<i64>,
+    returned_at: Option<OffsetDateTime>,
+    return_request_id: Option<String>,
+}
+
+async fn returned(
+    tx: &mut PgConnection,
+    sent_back: Vec<SentBack>,
+) -> Result<Vec<ReturnedBatch>, sqlx::Error> {
+    let mut returned = Vec::with_capacity(sent_back.len());
+    for batch in sent_back {
+        let on_the_statement = match &batch.return_request_id {
+            Some(request_id) => {
+                sqlx::query_scalar(release::MATCHES_ITS_LINES)
+                    .bind(CURRENCY)
+                    .bind(request_id)
+                    .fetch_one(&mut *tx)
+                    .await?
+            }
+            None => false,
+        };
+        let known = batch.sent_to.zip(batch.returned_at);
+        returned.push(ReturnedBatch {
+            on_the_statement: on_the_statement && known.is_some(),
+            sent_to: known.map_or(0, |(sent_to, _)| sent_to),
+            returned_at: known.map_or(OffsetDateTime::UNIX_EPOCH, |(_, returned_at)| returned_at),
+        });
+    }
+    Ok(returned)
+}
+
 async fn standing_of(
     tx: &mut PgConnection,
     merchant_id: i64,
-    account_id: i64,
+    account: AccountNow,
     recorded: &Recorded,
     coming: Coming,
+    of_the_draft: Option<Uuid>,
 ) -> Result<(BatchStanding, Option<Uuid>), sqlx::Error> {
+    let sent_back = sqlx::query_as(RETURNED_AND_FREE)
+        .bind(merchant_id)
+        .bind(of_the_draft)
+        .fetch_all(&mut *tx)
+        .await?;
+    let returned = returned(tx, sent_back).await?;
     let receivable = tx
         .receivable_of(&merchant_id.to_string())
         .await
@@ -320,7 +402,8 @@ async fn standing_of(
         maximum: maximum_of(tx, merchant_id).await?,
         held: held(tx, merchant_id).await?,
         last_unfinished: unfinished.is_some(),
-        refused_for_this_account: refused_for(tx, merchant_id, account_id).await?,
+        refused_for_this_account: refused_for(tx, merchant_id, account.id).await?,
+        returned: first_wait(returned, account),
         of_another_incarnation: recorded.of_another_incarnation,
     };
     Ok((standing, unfinished))
@@ -544,6 +627,17 @@ async fn granted(
     {
         return Ok(BatchGrant::Refused);
     }
+    let sent_before = sqlx::query_as(SENT_BEFORE)
+        .bind(asked.batch_id)
+        .fetch_all(&mut *tx)
+        .await?;
+    let came_back = returned(tx, sent_before).await?;
+    if !came_back
+        .into_iter()
+        .all(|back| back.may_leave_again_to(asked.account_id))
+    {
+        return Ok(BatchGrant::Refused);
+    }
     let Some(round_id) = charge(tx, asked, control).await? else {
         return Ok(BatchGrant::Refused);
     };
@@ -576,9 +670,24 @@ async fn holds_its_payouts(
            AND coalesce(bool_and(i.released_at IS NULL AND o.for_batch AND o.provenance = 'LIVE' \
              AND o.merchant_id = b.merchant_id AND o.sent = i.sent AND o.currency = b.currency \
              AND o.control_incarnation = $2 AND o.control_revision <= $3 \
-             AND NOT EXISTS (SELECT 1 FROM ledger_entry WHERE entry_key = 'confirmed:' || o.entry_key) \
+             AND i.sent_again = EXISTS (SELECT 1 FROM payout_batch_item before \
+               JOIN payout_batch moved USING (batch_id) \
+               WHERE before.payment_id = i.payment_id AND before.batch_id <> i.batch_id \
+                 AND moved.closed_as = 'MOVED') \
+             AND NOT EXISTS (SELECT 1 FROM payout_batch_item before \
+               JOIN payout_batch moved USING (batch_id) \
+               WHERE before.payment_id = i.payment_id AND before.batch_id <> i.batch_id \
+                 AND moved.closed_as = 'MOVED' \
+                 AND (before.released_at IS NULL OR NOT EXISTS (SELECT 1 FROM ledger_entry \
+                   WHERE entry_key = 'returned:' || o.entry_key || CASE WHEN before.sent_again \
+                     THEN ':batch:' || before.batch_id::text ELSE '' END))) \
+             AND (i.sent_again OR NOT EXISTS (SELECT 1 FROM ledger_entry \
+               WHERE entry_key = 'returned:' || o.entry_key)) \
+             AND NOT EXISTS (SELECT 1 FROM ledger_entry WHERE entry_key = 'confirmed:' || o.entry_key \
+               || CASE WHEN i.sent_again THEN ':batch:' || i.batch_id::text ELSE '' END) \
              AND NOT EXISTS (SELECT 1 FROM ledger_command WHERE scope = 'PAYOUT_CONFIRMATION' \
-                             AND business_id = o.payment_id::text)), false) \
+               AND business_id = o.payment_id::text \
+                 || CASE WHEN i.sent_again THEN ':batch:' || i.batch_id::text ELSE '' END)), false) \
          FROM payout_batch b LEFT JOIN payout_batch_item i USING (batch_id) \
          LEFT JOIN payout_obligation o USING (payment_id) \
          WHERE b.batch_id = $1 GROUP BY b.batch_id",

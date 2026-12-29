@@ -28,6 +28,7 @@ pub struct Recorded {
     pub owed: i64,
     pub offset: i64,
     pub transfer: Transfer,
+    pub sent_before: usize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,6 +45,7 @@ pub struct PayoutKept {
     pub offset: i64,
     pub confirmed: bool,
     pub returned: bool,
+    pub sent_before: usize,
     pub paid_again: usize,
 }
 
@@ -143,7 +145,13 @@ impl Recorded {
                 Ok(PayoutVerdict::Agrees)
             };
         }
+        if matches!(self.transfer, Transfer::Prepared(_)) && kept.sent_before != self.sent_before {
+            return Ok(PayoutVerdict::InProgress);
+        }
         match self.transfer {
+            Transfer::Prepared(Prepared::Waiting) if self.sent_before > 0 => {
+                Ok(PayoutVerdict::InProgress)
+            }
             Transfer::Prepared(Prepared::Returned { .. }) if kept.confirmed && kept.returned => {
                 Ok(PayoutVerdict::Agrees)
             }

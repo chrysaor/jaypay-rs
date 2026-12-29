@@ -39,6 +39,8 @@ mod recording;
 mod releases;
 #[path = "payout_batches/rollback_to_0_22_0.rs"]
 mod rollback_to_0_22_0;
+#[path = "payout_batches/sent_again.rs"]
+mod sent_again;
 mod support;
 
 use std::time::Duration;

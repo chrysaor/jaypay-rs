@@ -19,12 +19,22 @@ macro_rules! payments_where {
              coalesce(payment.payout_offset, 0)::bigint AS payout_offset, \
              attempts.made AS payout_attempted, attempts.paid AS payout_paid, \
              prepared.payment_id IS NOT NULL AS payout_prepared, \
-             batches.transaction_number, batches.return_number \
+             batches.transaction_number, batches.return_number, \
+             (SELECT count(*) FROM payout_batch_payment linked JOIN payout_batch USING (batch_id) \
+              WHERE linked.payment_id = payment.payment_id AND payout_batch.outcome = 'MOVED' \
+                AND payout_batch.return_number IS NOT NULL \
+                AND payout_batch.batch_id IS DISTINCT FROM batches.batch_id) AS sent_before \
              FROM payment LEFT JOIN payout_preparation prepared ON prepared.payment_id = payment.payment_id \
-             LEFT JOIN LATERAL (SELECT payout_batch.transaction_number, payout_batch.return_number \
+             LEFT JOIN LATERAL (SELECT payout_batch.batch_id, \
+                   CASE WHEN payout_batch.outcome = 'MOVED' AND (payout_batch.return_number IS NOT NULL \
+                       OR (payment.payment_status = 'SETTLED' AND (payout_batch.settled_at IS NOT NULL \
+                           OR payout_batch.settled_to >= payment.payment_id))) \
+                     THEN payout_batch.transaction_number END AS transaction_number, \
+                   payout_batch.return_number \
                  FROM payout_batch_payment linked JOIN payout_batch USING (batch_id) \
-                 WHERE linked.payment_id = payment.payment_id AND payout_batch.outcome = 'MOVED' \
-                   AND (payment.payment_status = 'SETTLED' OR payout_batch.return_number IS NOT NULL) LIMIT 1) batches ON true \
+                 WHERE linked.payment_id = payment.payment_id \
+                   AND (payout_batch.outcome IS NULL OR payout_batch.outcome = 'MOVED') \
+                 ORDER BY payout_batch.batch_id DESC LIMIT 1) batches ON true \
              CROSS JOIN LATERAL (SELECT count(*) > 0 AS made, \
                  coalesce(bool_or(payout.payout_status = ANY(",
             $moved_money,
@@ -72,6 +82,7 @@ struct Row {
     payout_prepared: bool,
     transaction_number: Option<i64>,
     return_number: Option<i64>,
+    sent_before: i64,
 }
 
 impl Row {
@@ -99,6 +110,7 @@ impl Row {
                 owed: self.payout_owed,
                 offset: self.payout_offset,
                 transfer: self.transfer(),
+                sent_before: usize::try_from(self.sent_before).unwrap_or(usize::MAX),
             }),
         }
     }

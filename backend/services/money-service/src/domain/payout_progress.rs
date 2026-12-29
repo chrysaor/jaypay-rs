@@ -65,10 +65,16 @@ pub struct Reached {
     pub closed: Option<(Closed, OffsetDateTime)>,
     pub confirmed_at: Option<OffsetDateTime>,
     pub returned_at: Option<OffsetDateTime>,
+    pub taken_again: bool,
     pub held_at: Option<OffsetDateTime>,
 }
 
 impl Reached {
+    pub fn is_stuck(&self) -> bool {
+        let (stage, _) = self.stage();
+        stage.is_stuck() && !(stage == Stage::Returned && self.taken_again)
+    }
+
     pub fn stage(&self) -> (Stage, OffsetDateTime) {
         if let Some(at) = self.held_at {
             return (Stage::Held, at);
@@ -166,8 +172,37 @@ mod tests {
             closed: None,
             confirmed_at: None,
             returned_at: None,
+            taken_again: false,
             held_at: None,
         }
+    }
+
+    #[test]
+    fn a_returned_batch_is_stuck_until_a_later_batch_takes_all_its_payments() {
+        let returned = Reached {
+            closed: Some((Closed::Moved, at(3))),
+            returned_at: Some(at(5)),
+            ..filling()
+        };
+        assert!(returned.is_stuck());
+        let taken = Reached {
+            taken_again: true,
+            ..returned
+        };
+        assert_eq!(taken.stage(), (Stage::Returned, at(5)));
+        assert!(!taken.is_stuck());
+        let held = Reached {
+            held_at: Some(at(6)),
+            ..taken
+        };
+        assert!(held.is_stuck());
+        let stopped = Reached {
+            stopped_at: Some(at(1)),
+            taken_again: true,
+            ..filling()
+        };
+        assert!(stopped.is_stuck());
+        assert!(!filling().is_stuck());
     }
 
     #[test]

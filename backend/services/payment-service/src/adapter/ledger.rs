@@ -109,6 +109,8 @@ struct PayoutRecordsTold {
     confirmed: Option<bool>,
     #[serde(deserialize_with = "sent_even_when_null")]
     returned: Option<bool>,
+    #[serde(default)]
+    sent_before: Option<usize>,
     paid_again: Vec<Value>,
     #[serde(deserialize_with = "sent_even_when_null")]
     evidence: Option<PayoutEvidenceTold>,
@@ -155,6 +157,7 @@ impl PayoutRecordsTold {
                     offset,
                     confirmed,
                     returned,
+                    sent_before: self.sent_before.unwrap_or(0),
                     paid_again: self.paid_again.len(),
                 }))
             }

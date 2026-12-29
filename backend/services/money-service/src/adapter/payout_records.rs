@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use serde::Serialize;
 use sqlx::{FromRow, PgConnection, types::Json};
 use time::OffsetDateTime;
+use uuid::Uuid;
 
 use super::{
     facts::PostedLine,
@@ -11,7 +12,7 @@ use super::{
 };
 use crate::{
     application::StoreFailed,
-    domain::{AccountType, ClaimStatus, Entry},
+    domain::{AccountType, ClaimStatus, Entry, payout_batch::Sending},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -36,6 +37,7 @@ pub struct PayoutKept {
     pub offset: i64,
     pub confirmed: bool,
     pub returned: bool,
+    pub sent_before: usize,
     pub paid_again: Vec<PaidAgain>,
 }
 
@@ -73,8 +75,82 @@ struct EntryRow {
     lines: Json<Vec<PostedLine>>,
 }
 
-const BATCHES: &str = "SELECT payment_id::text, batch_id::text FROM payout_batch_item \
-     WHERE payment_id = ANY($1) AND released_at IS NULL";
+const SENDINGS: &str = "SELECT item.payment_id::text AS payment_id, item.batch_id, item.sent_again, \
+       coalesce(batch.closed_as = 'MOVED', false) AS moved \
+     FROM payout_batch_item item JOIN payout_batch_draft draft USING (batch_id) \
+     LEFT JOIN payout_batch batch USING (batch_id) \
+     WHERE item.payment_id = ANY($1) \
+       AND (item.released_at IS NULL OR batch.closed_as = 'MOVED' OR item.batch_id = $2) \
+     ORDER BY item.payment_id, draft.payout_day, item.batch_id";
+
+#[derive(FromRow)]
+struct SentRow {
+    payment_id: String,
+    batch_id: Uuid,
+    sent_again: bool,
+    moved: bool,
+}
+
+#[derive(Default)]
+struct Sent {
+    before: Vec<Sending>,
+    now: Option<Sending>,
+    told_otherwise: bool,
+}
+
+impl Sent {
+    fn of(rows: &[SentRow], in_batch: Option<Uuid>) -> Self {
+        let sending = |row: &SentRow| Sending {
+            batch_id: row.batch_id,
+            again: row.sent_again,
+        };
+        let moved_among = |rows: &[SentRow]| -> Vec<Sending> {
+            rows.iter().filter(|row| row.moved).map(sending).collect()
+        };
+        let at = match in_batch {
+            Some(batch_id) => rows.iter().position(|row| row.batch_id == batch_id),
+            None => rows.len().checked_sub(1),
+        };
+        match (at, in_batch) {
+            (Some(at), _) => {
+                let before = moved_among(&rows[..at]);
+                Self {
+                    told_otherwise: rows[at].sent_again == before.is_empty(),
+                    now: Some(sending(&rows[at])),
+                    before,
+                }
+            }
+            (None, Some(batch_id)) => {
+                let before = moved_among(rows);
+                Self {
+                    now: Some(Sending {
+                        batch_id,
+                        again: !before.is_empty(),
+                    }),
+                    before,
+                    told_otherwise: false,
+                }
+            }
+            (None, None) => Self::default(),
+        }
+    }
+
+    fn keys(&self, payment_id: &str) -> impl Iterator<Item = String> {
+        self.before
+            .iter()
+            .chain(&self.now)
+            .filter(|sending| sending.again)
+            .flat_map(|sending| {
+                let batch_id = sending.batch_id.to_string();
+                [
+                    Entry::confirmed_again_payout_key(payment_id, &batch_id),
+                    Entry::returned_again_payout_key(payment_id, &batch_id),
+                ]
+            })
+            .collect::<Vec<_>>()
+            .into_iter()
+    }
+}
 
 struct Claimed {
     request_id: String,
@@ -141,24 +217,20 @@ impl Entries {
                 offset,
                 confirmed: false,
                 returned: false,
+                sent_before: 0,
                 paid_again: Vec::new(),
             },
         )))
     }
 
-    fn told(
-        &self,
-        payment_id: &str,
-        batch_id: Option<&str>,
-        claimed: Vec<Claimed>,
-    ) -> Option<PayoutRecords> {
-        self.read(payment_id, batch_id, claimed).transpose()
+    fn told(&self, payment_id: &str, sent: &Sent, claimed: Vec<Claimed>) -> Option<PayoutRecords> {
+        self.read(payment_id, sent, claimed).transpose()
     }
 
     fn read(
         &self,
         payment_id: &str,
-        batch_id: Option<&str>,
+        sent: &Sent,
         claimed: Vec<Claimed>,
     ) -> Result<Option<PayoutKept>, PayoutEvidence> {
         let (confirmed_key, returned_key) = (
@@ -181,15 +253,34 @@ impl Entries {
                 Err(self.against(PayoutDisagreement::NoPayout, &key))
             });
         };
+        if sent.told_otherwise {
+            return Err(self.against(PayoutDisagreement::EntryOfOtherLines, &confirmed_key));
+        }
+        for before in &sent.before {
+            let steps = before
+                .confirmation(&payout)
+                .zip(before.reversal(&payout, payment_id));
+            let Some((confirmation, reversal)) = steps else {
+                return Err(self.against(PayoutDisagreement::EntryOfOtherLines, &confirmed_key));
+            };
+            self.requires(&confirmation)?;
+            self.requires(&reversal)?;
+        }
+        kept.sent_before = sent.before.len();
+        let steps = match sent.now {
+            Some(now) => now
+                .confirmation(&payout)
+                .zip(now.reversal(&payout, payment_id)),
+            None => payout.confirmed_by_the_bank().map(|confirmation| {
+                let reversal = confirmation.reversed_as(&returned_key);
+                (confirmation, reversal)
+            }),
+        };
         let sent = kept.amount - kept.offset;
-        let confirmation = batch_id.map_or_else(
-            || payout.confirmed_by_the_bank(),
-            |batch_id| payout.confirmed_by_its_batch(batch_id),
-        );
-        match confirmation {
-            Some(confirmation) => {
+        match steps {
+            Some((confirmation, reversal)) => {
                 kept.confirmed = self.is(&confirmation)?;
-                kept.returned = self.is(&confirmation.reversed_as(&returned_key))?;
+                kept.returned = self.is(&reversal)?;
             }
             None if self.holds(&confirmed_key) => {
                 return Err(self.against(PayoutDisagreement::EntryOfOtherLines, &confirmed_key));
@@ -227,22 +318,52 @@ pub(super) async fn payouts_of(
     snapshot: &mut PgConnection,
     payment_ids: &[&str],
 ) -> Result<BTreeMap<String, PayoutRecords>, StoreFailed> {
+    payouts(snapshot, None, payment_ids).await
+}
+
+pub(super) async fn payouts_in(
+    snapshot: &mut PgConnection,
+    batch_id: Uuid,
+    payment_ids: &[&str],
+) -> Result<BTreeMap<String, PayoutRecords>, StoreFailed> {
+    payouts(snapshot, Some(batch_id), payment_ids).await
+}
+
+async fn payouts(
+    snapshot: &mut PgConnection,
+    in_batch: Option<Uuid>,
+    payment_ids: &[&str],
+) -> Result<BTreeMap<String, PayoutRecords>, StoreFailed> {
     let claims: Vec<ClaimRow> = sqlx::query_as(PAID_AGAIN)
         .bind(payment_ids)
         .fetch_all(&mut *snapshot)
         .await
         .map_err(failed)?;
-    let batches: BTreeMap<String, String> = sqlx::query_as(BATCHES)
+    let rows: Vec<SentRow> = sqlx::query_as(SENDINGS)
         .bind(
             payment_ids
                 .iter()
                 .filter_map(|payment_id| payment_id.parse().ok())
                 .collect::<Vec<i64>>(),
         )
+        .bind(in_batch)
         .fetch_all(&mut *snapshot)
         .await
-        .map_err(failed)?
-        .into_iter()
+        .map_err(failed)?;
+    let mut sent_rows: BTreeMap<String, Vec<SentRow>> = BTreeMap::new();
+    for row in rows {
+        sent_rows
+            .entry(row.payment_id.clone())
+            .or_default()
+            .push(row);
+    }
+    let sent: BTreeMap<&str, Sent> = payment_ids
+        .iter()
+        .map(|payment_id| {
+            let rows = sent_rows.get(*payment_id).map_or(&[][..], Vec::as_slice);
+            let in_batch = in_batch.filter(|_| payment_id.parse::<i64>().is_ok());
+            (*payment_id, Sent::of(rows, in_batch))
+        })
         .collect();
     let mut keys: Vec<String> = payment_ids
         .iter()
@@ -254,6 +375,10 @@ pub(super) async fn payouts_of(
             ]
         })
         .collect();
+    keys.extend(
+        sent.iter()
+            .flat_map(|(payment_id, sent)| sent.keys(payment_id)),
+    );
     keys.extend(claims.iter().flat_map(|claim| {
         [
             Entry::paid_twice(&claim.payment_id, &claim.debit_request_id, 0),
@@ -293,11 +418,7 @@ pub(super) async fn payouts_of(
         .filter_map(|payment_id| {
             let claimed = claimed.remove(*payment_id).unwrap_or_default();
             entries
-                .told(
-                    payment_id,
-                    batches.get(*payment_id).map(String::as_str),
-                    claimed,
-                )
+                .told(payment_id, &sent[*payment_id], claimed)
                 .map(|told| ((*payment_id).to_owned(), told))
         })
         .collect())

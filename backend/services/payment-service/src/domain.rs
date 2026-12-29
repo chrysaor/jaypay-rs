@@ -430,7 +430,7 @@ impl Posted {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AccountOnFile {
     Missing,
-    Valid(BankAccount, Option<i64>),
+    Valid(BankAccount, Option<i64>, Option<OffsetDateTime>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

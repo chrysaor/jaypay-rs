@@ -28,6 +28,7 @@ fn recorded(offset: i64, transfer: Transfer) -> PayoutSeen {
         owed: OWED,
         offset,
         transfer,
+        sent_before: 0,
     })
 }
 
@@ -55,6 +56,7 @@ fn kept(offset: i64) -> PayoutKept {
         offset,
         confirmed: false,
         returned: false,
+        sent_before: 0,
         paid_again: 0,
     }
 }
@@ -669,5 +671,82 @@ fn what_the_ledger_shows_of_a_payout_is_cut_like_the_rest_of_its_evidence() {
     assert_eq!(
         ledger.chars().count(),
         crate::domain::ledger_check::LONGEST_LEDGER_EVIDENCE
+    );
+}
+
+fn sent_again(transfer: Transfer, sent_before: usize) -> PayoutSeen {
+    PayoutSeen::Recorded(Recorded {
+        owed: OWED,
+        offset: 0,
+        transfer,
+        sent_before,
+    })
+}
+
+fn told_after(sent_before: usize, kept: PayoutKept) -> PayoutTold {
+    PayoutTold::Kept(PayoutKept {
+        sent_before,
+        ..kept
+    })
+}
+
+#[test]
+fn a_payout_sent_again_is_judged_like_the_first_one_when_both_count_the_same_returns() {
+    let waiting = Transfer::Prepared(Prepared::Waiting);
+    for (transfer, told, verdict) in [
+        (waiting, kept(0), InProgress),
+        (waiting, confirmed(0), InProgress),
+        (moved(), confirmed(0), Agrees),
+        (given_back(), returned(), Agrees),
+    ] {
+        assert_eq!(
+            judged(Settled, sent_again(transfer, 1), told_after(1, told)),
+            verdict,
+            "{transfer:?}"
+        );
+    }
+    assert_eq!(
+        finding(judged(
+            Settled,
+            sent_again(moved(), 1),
+            told_after(1, kept(0))
+        )),
+        Finding::PayoutWithoutAnEntry
+    );
+    assert_eq!(
+        finding(judged(
+            Settled,
+            sent_again(given_back(), 1),
+            told_after(1, confirmed(0))
+        )),
+        Finding::PayoutWithoutAnEntry
+    );
+}
+
+#[test]
+fn a_ledger_and_a_service_that_count_other_returns_of_a_payout_are_between_two_steps() {
+    for (transfer, ours, told, theirs) in [
+        (given_back(), 0, kept(0), 1),
+        (given_back(), 0, confirmed(0), 1),
+        (Transfer::Prepared(Prepared::Waiting), 1, returned(), 0),
+        (moved(), 2, confirmed(0), 1),
+    ] {
+        assert_eq!(
+            judged(
+                Settled,
+                sent_again(transfer, ours),
+                told_after(theirs, told)
+            ),
+            InProgress,
+            "{transfer:?}"
+        );
+    }
+    assert_eq!(
+        finding(judged(
+            Settled,
+            sent_again(by_attempts(true), 0),
+            told_after(1, kept(0))
+        )),
+        Finding::PayoutWithoutAnEntry
     );
 }

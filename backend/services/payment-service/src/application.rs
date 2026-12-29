@@ -1990,7 +1990,7 @@ where
                     let account = self.bank.registered_account(merchant).await;
                     failpoint!(self, SETTLEMENT_AFTER_ACCOUNT);
                     let account = match account {
-                        Ok(AccountOnFile::Valid(account, _)) => Some(account),
+                        Ok(AccountOnFile::Valid(account, _, _)) => Some(account),
                         Ok(AccountOnFile::Missing) => {
                             banking_lost_the_account_of(merchant);
                             None
@@ -3013,10 +3013,10 @@ where
         }
         let (account, registration) = match self.bank.registered_account(&request.merchant).await? {
             AccountOnFile::Missing => return Err(AdmissionRefused::NoBankAccount),
-            AccountOnFile::Valid(_, None) => {
+            AccountOnFile::Valid(_, None, _) => {
                 return Err(AdmissionRefused::BankAccountNotConfirmed);
             }
-            AccountOnFile::Valid(account, Some(registration)) => (account, registration),
+            AccountOnFile::Valid(account, Some(registration), _) => (account, registration),
         };
         if let AccountCheck::Refused(refusal) = self.bank.check_account(&account).await? {
             return Err(AdmissionRefused::AccountRefused(refusal));
@@ -3454,7 +3454,9 @@ where
             .registered_account(&payment.request.merchant)
             .await
         {
-            Ok(AccountOnFile::Valid(account, _)) => self.settle(&payment, &account, None).await?,
+            Ok(AccountOnFile::Valid(account, _, _)) => {
+                self.settle(&payment, &account, None).await?
+            }
             Ok(AccountOnFile::Missing) => banking_lost_the_account_of(&payment.request.merchant),
             Err(BankNotAnswered) => {}
         }
