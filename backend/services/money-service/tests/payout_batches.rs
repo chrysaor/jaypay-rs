@@ -31,6 +31,8 @@ mod posting;
 mod progress;
 #[path = "payout_batches/rechecks.rs"]
 mod rechecks;
+#[path = "payout_batches/recording.rs"]
+mod recording;
 #[path = "payout_batches/rollback_to_0_22_0.rs"]
 mod rollback_to_0_22_0;
 mod support;
@@ -46,6 +48,7 @@ use reqwest::{RequestBuilder, StatusCode};
 use serde_json::{Value, json};
 use support::{Money, Postgres, business_zone, clock::Clock, new_member};
 use time::Date;
+use tokio::task::JoinHandle;
 
 const PRICE: i64 = 10_000;
 const ACCOUNT: i64 = 41;
@@ -94,6 +97,17 @@ impl Paid {
             "paymentId": self.payment_id, "debitRequestId": self.debit,
             "merchantId": self.merchant, "amount": amount, "offset": offset,
         })
+    }
+
+    fn in_a_request(&self, amount: i64, offset: i64) -> Value {
+        json!({
+            "paymentId": self.payment_id, "debitRequestId": self.debit,
+            "amount": amount, "offset": offset,
+        })
+    }
+
+    fn alone_in_a_request(&self, amount: i64, offset: i64) -> Value {
+        json!({"merchantId": self.merchant, "payments": [self.in_a_request(amount, offset)]})
     }
 }
 
@@ -174,8 +188,9 @@ impl Batches {
     }
 
     async fn record(&self, paid: &Paid, amount: i64, offset: i64) -> (StatusCode, Value) {
-        self.asked("/ledger/payout-batches/payouts", &paid.body(amount, offset))
-            .await
+        let body = paid.alone_in_a_request(amount, offset);
+        let (status, answer) = self.asked("/ledger/payout-batches/payouts", &body).await;
+        (status, answer["payments"][0].clone())
     }
 
     async fn recorded(&self, merchant: &str, price: i64) -> Paid {
@@ -359,6 +374,32 @@ fn sorted(paid: &[&Paid]) -> Vec<String> {
 
 fn names(items: Vec<(String, i64)>) -> Vec<String> {
     items.into_iter().map(|(id, _)| id).collect()
+}
+
+const TRIES: usize = 10;
+
+fn sent(request: RequestBuilder) -> JoinHandle<(StatusCode, Value)> {
+    tokio::spawn(async move {
+        let answer = request.send().await.unwrap();
+        let status = answer.status();
+        let body = answer.text().await.unwrap();
+        (status, serde_json::from_str(&body).unwrap_or(Value::Null))
+    })
+}
+
+async fn waits_before_it_is_answered<T>(
+    money: &Money,
+    statement: &str,
+    before: &JoinHandle<T>,
+) -> bool {
+    tokio::select! {
+        _ = until_waits_for(money, statement) => true,
+        () = async {
+            while !before.is_finished() {
+                tokio::task::yield_now().await;
+            }
+        } => false,
+    }
 }
 
 async fn until_waits_for(money: &Money, statement: &str) -> i32 {

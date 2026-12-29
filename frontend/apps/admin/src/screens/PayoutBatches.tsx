@@ -266,7 +266,7 @@ export function PayoutBatches() {
             {waits.error ? <p className="summary">payment-service could not be read, so it is not known which merchants wait.</p> : null}
             {waits.data && waiting.length === 0 ? (
               <p className="empty">
-                No merchant waits here. While all payouts are stopped no merchant is listed: see <Link to="/scheduled-jobs">Scheduled jobs</Link>.
+                No merchant waits here. While all payouts are stopped no merchant is listed: see the Payout stop page of the settlement site.
               </p>
             ) : null}
             {waiting.length > 0 ? (

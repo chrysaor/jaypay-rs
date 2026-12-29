@@ -67,7 +67,7 @@ impl HeldRun for Unleased {
         Ok(true)
     }
 
-    fn recorded_a_payout(&self) {}
+    fn recorded_payouts(&self, _: usize) {}
 }
 
 const ATTEMPT: Duration = Duration::from_secs(2);

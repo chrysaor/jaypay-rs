@@ -8,7 +8,7 @@ mod batches;
 
 use super::ledger::{ENTRIES_READ_AT_ONCE, EntriesRead, Ledger, NotWalked, Walk};
 use crate::{
-    application::{LedgerPage, PayoutControl, PayoutWay, Wallet},
+    application::{LedgerPage, PayoutControl, Wallet},
     domain::{
         Activation, Asked, ControlBlock, ControlReceipt, ControlSeen, Debit, DebitVoiding,
         ENTRY_NOT_POSTABLE, JournalRead, LedgerAnswer, MembershipId, MerchantLedger, MoneyControl,
@@ -117,12 +117,31 @@ struct RefundVoidResult {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct PayoutRecord<'a> {
-    payment_id: &'a str,
-    debit_request_id: &'a str,
     merchant_id: &'a str,
+    #[serde(flatten)]
+    terms: PayoutTerms,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PayoutTerms {
+    payment_id: String,
+    debit_request_id: String,
     amount: i64,
     fee: i64,
     offset: i64,
+}
+
+impl PayoutTerms {
+    fn of(payment: &Payment) -> Self {
+        Self {
+            payment_id: payment.id.to_string(),
+            debit_request_id: payment.debit_request_id(),
+            amount: payment.payout_owed(),
+            fee: payment.payout_fee(),
+            offset: payment.payout_offset(),
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -184,7 +203,7 @@ impl PayoutAnswer {
         Posted::named(self.recorded.as_deref())
     }
 
-    fn of_the_payout(&self, asked: &PayoutRecord<'_>) -> bool {
+    fn of_the_payout(&self, merchant_id: &str, asked: &PayoutTerms) -> bool {
         let debit_matches = match (self.posted(), self.debit_request_id.as_deref()) {
             (Some(Posted::Now | Posted::Before), Some(id)) => id == asked.debit_request_id,
             (Some(Posted::Before), None) => true,
@@ -195,13 +214,44 @@ impl PayoutAnswer {
                 .entry_key
                 .as_deref()
                 .and_then(|key| key.strip_prefix("payout:"))
-                == Some(asked.payment_id)
-            && self.merchant_id.as_deref() == Some(asked.merchant_id)
+                == Some(asked.payment_id.as_str())
+            && self.merchant_id.as_deref() == Some(merchant_id)
             && self.currency.as_deref() == Some("KRW")
             && self.amount == Some(asked.amount)
             && self.owed == Some(asked.amount)
             && self.offset == Some(asked.offset)
             && self.sent == Some(asked.amount - asked.offset)
+    }
+
+    fn recorded_as_asked(
+        &self,
+        payment_id: &str,
+        route: &'static str,
+        as_asked: bool,
+    ) -> LedgerAnswer {
+        match self.posted().filter(|_| as_asked) {
+            Some(posted) => LedgerAnswer::Recorded(posted),
+            None => {
+                error!(
+                    payment_id,
+                    route,
+                    recorded = self.recorded.as_deref(),
+                    owed = self.owed,
+                    offset = self.offset,
+                    sent = self.sent,
+                    "money-service answered a payout recorded with other facts than the one that was asked, so nothing is sent for it"
+                );
+                LedgerAnswer::Refused(SettlementHold::LedgerRefused)
+            }
+        }
+    }
+
+    fn refused_for(error: Option<&str>) -> LedgerAnswer {
+        match error {
+            Some(MERCHANT_MONEY_HELD | PAYOUTS_BLOCKED) => LedgerAnswer::NotAnswered,
+            Some(PAYOUT_QUOTE_STALE) => LedgerAnswer::QuoteStale,
+            error => LedgerAnswer::Refused(SettlementHold::of_the_ledger_refusal(error)),
+        }
     }
 
     fn of_payment(&self, payment_id: &str) -> bool {
@@ -369,21 +419,7 @@ impl MoneyService {
                 .as_ref()
                 .filter(|answer| answer.of_payment(payment_id))
         {
-            return match answer.posted().filter(|_| as_asked(answer)) {
-                Some(posted) => LedgerAnswer::Recorded(posted),
-                None => {
-                    error!(
-                        payment_id,
-                        route,
-                        recorded = answer.recorded.as_deref(),
-                        owed = answer.owed,
-                        offset = answer.offset,
-                        sent = answer.sent,
-                        "money-service answered a payout recorded with other facts than the one that was asked, so nothing is sent for it"
-                    );
-                    LedgerAnswer::Refused(SettlementHold::LedgerRefused)
-                }
-            };
+            return answer.recorded_as_asked(payment_id, route, as_asked(answer));
         }
         warn!(
             payment_id,
@@ -395,21 +431,13 @@ impl MoneyService {
             return LedgerAnswer::Refused(SettlementHold::EntryNotPostable);
         }
         let error = answer.and_then(|answer| answer.error);
-        if status == StatusCode::CONFLICT
-            && matches!(
-                error.as_deref(),
-                Some(MERCHANT_MONEY_HELD | PAYOUTS_BLOCKED)
-            )
-        {
-            return LedgerAnswer::NotAnswered;
+        match status {
+            StatusCode::CONFLICT => PayoutAnswer::refused_for(error.as_deref()),
+            StatusCode::BAD_REQUEST => {
+                LedgerAnswer::Refused(SettlementHold::of_the_ledger_refusal(error.as_deref()))
+            }
+            _ => LedgerAnswer::NotAnswered,
         }
-        if status == StatusCode::CONFLICT && error.as_deref() == Some(PAYOUT_QUOTE_STALE) {
-            return LedgerAnswer::QuoteStale;
-        }
-        if matches!(status, StatusCode::BAD_REQUEST | StatusCode::CONFLICT) {
-            return LedgerAnswer::Refused(SettlementHold::of_the_ledger_refusal(error.as_deref()));
-        }
-        LedgerAnswer::NotAnswered
     }
 }
 
@@ -564,24 +592,27 @@ impl Wallet for MoneyService {
         DebitVoiding::Unconfirmed
     }
 
-    async fn record_payout(&self, payment: &Payment, way: PayoutWay) -> LedgerAnswer {
-        let payment_id = payment.id.to_string();
+    async fn record_payout(&self, payment: &Payment) -> LedgerAnswer {
         let request = PayoutRecord {
-            payment_id: &payment_id,
-            debit_request_id: &payment.debit_request_id(),
             merchant_id: payment.request.merchant.as_str(),
-            amount: payment.payout_owed(),
-            fee: payment.payout_fee(),
-            offset: payment.payout_offset(),
+            terms: PayoutTerms::of(payment),
         };
-        let (client, route) = match way {
-            PayoutWay::Alone => (&self.client, "/ledger/payouts"),
-            PayoutWay::InABatch => (&self.direct_client, "/ledger/payout-batches/payouts"),
-        };
-        self.ledger(client, route, &payment_id, &request, |answer| {
-            answer.of_the_payout(&request)
-        })
+        self.ledger(
+            &self.client,
+            "/ledger/payouts",
+            &request.terms.payment_id,
+            &request,
+            |answer| answer.of_the_payout(request.merchant_id, &request.terms),
+        )
         .await
+    }
+
+    async fn record_batch_payouts(
+        &self,
+        merchant: &MembershipId,
+        payouts: &[Payment],
+    ) -> Option<Vec<LedgerAnswer>> {
+        self.payouts_recorded(merchant.as_str(), payouts).await
     }
 
     async fn batch_readiness(&self, asked: &BatchAsked<'_>, due: &MerchantDue) -> BatchAnswer {

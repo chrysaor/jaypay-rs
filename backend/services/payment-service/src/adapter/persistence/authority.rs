@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use serde::{Deserialize, Serialize};
 use sqlx::{PgConnection, PgPool, Row};
 
@@ -6,8 +8,8 @@ use crate::{
     application::{Adopted, AdoptedAgain, Adoptions, PayoutAuthority, StoreFailed},
     domain::{
         Activation, ControlBlock, Cutover, FirstControl, FrozenStop, LeftBeforeTheHandover,
-        MoneyControl, OpenPermit, PayoutAuthorityNow, PayoutAuthorityState, PayoutEffect, Reason,
-        StopCause,
+        MoneyControl, OpenPermit, Payment, PayoutAuthorityNow, PayoutAuthorityState, PayoutEffect,
+        Reason, StopCause,
         adoption::{AdoptionRecord, BlockReadBefore},
         digest_of_no_stops,
     },
@@ -400,6 +402,41 @@ impl PayoutAuthority for PgStore {
         transaction.commit().await.map_err(failed)?;
         self.unpaid.report_authority(PayoutAuthorityState::Money);
         Ok(Adopted::Now(activation))
+    }
+
+    async fn permits_to_record(
+        &self,
+        payouts: &[Payment],
+    ) -> Result<Option<Vec<i64>>, StoreFailed> {
+        let mut transaction = self.database.begin().await.map_err(failed)?;
+        if state_held(&mut transaction, Held::Shared).await? != PayoutAuthorityState::Money {
+            return Ok(None);
+        }
+        let ids: Vec<i64> = payouts.iter().map(|payout| payout.id).collect();
+        let request_ids: Vec<String> = payouts
+            .iter()
+            .map(Payment::payout_entry_request_id)
+            .collect();
+        let opened: HashMap<i64, i64> = sqlx::query_as(
+            "INSERT INTO payout_effect_permit (effect, payment_id, request_id, executor) \
+             SELECT $1, payment_id, request_id, $4 FROM unnest($2::bigint[], $3::text[]) AS asked (payment_id, request_id) \
+             RETURNING payment_id, permit_id",
+        )
+        .bind(PayoutEffect::LedgerEntry.as_str())
+        .bind(&ids)
+        .bind(&request_ids)
+        .bind(&self.executor)
+        .fetch_all(&mut *transaction)
+        .await
+        .map_err(failed)?
+        .into_iter()
+        .collect();
+        transaction.commit().await.map_err(failed)?;
+        ids.iter()
+            .map(|id| opened.get(id).copied())
+            .collect::<Option<_>>()
+            .map(Some)
+            .ok_or_else(|| unreadable("permit_id"))
     }
 
     async fn permit(

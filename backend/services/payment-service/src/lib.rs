@@ -51,6 +51,7 @@ pub mod failpoints {
     pub const SETTLEMENT_BEFORE_RETURNS_TOLD: &str = "settlement-before-returns-told";
     pub const SETTLEMENT_AFTER_RETURNS_TOLD: &str = "settlement-after-returns-told";
     pub const BATCH_AFTER_QUOTE: &str = "batch-after-quote";
+    pub const BATCH_AFTER_RECORDED_PAGE: &str = "batch-after-recorded-page";
     pub const BATCH_BEFORE_MAKE: &str = "batch-before-make";
     pub const BATCH_AFTER_MAKE: &str = "batch-after-make";
     pub const BATCH_AFTER_KEEP: &str = "batch-after-keep";
@@ -180,6 +181,7 @@ pub mod failpoints {
         SETTLEMENT_BEFORE_PERMIT_TO_RECORD,
         SETTLEMENT_BEFORE_RECORD,
         SETTLEMENT_AFTER_RECORD,
+        BATCH_AFTER_RECORDED_PAGE,
         BATCH_BEFORE_MAKE,
         BATCH_AFTER_MAKE,
         BATCH_AFTER_KEEP,
@@ -452,6 +454,7 @@ pub fn payout_policy(
         )?,
         in_batches: unset.in_batches,
         payments_a_page: unset.payments_a_page,
+        payouts_a_request: unset.payouts_a_request,
         account_lookups: unset.account_lookups,
         unanswered_inquiries: unset.unanswered_inquiries,
         unanswered_confirmations: unset.unanswered_confirmations,

@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use jaypay_business_zone::BusinessZone;
 use sqlx::{Row, postgres::PgRow};
 use time::{Date, OffsetDateTime};
@@ -177,7 +179,7 @@ impl PayoutBatches for PgStore {
         merchant: &MembershipId,
         payout_day: Date,
         zone: &BusinessZone,
-        limit: i64,
+        limit: u16,
     ) -> Result<QuotedForBatch, StoreFailed> {
         let mut tx = self.database.begin().await.map_err(failed)?;
         let locked: bool = sqlx::query_scalar(
@@ -200,7 +202,7 @@ impl PayoutBatches for PgStore {
         .bind(merchant.number())
         .bind(payout_day)
         .bind(zone.name())
-        .bind(limit)
+        .bind(i64::from(limit))
         .fetch_all(&mut *tx)
         .await
         .map_err(failed)?;
@@ -296,6 +298,48 @@ impl PayoutBatches for PgStore {
                 })
                 .collect(),
         ))
+    }
+
+    async fn note_what_the_ledger_took(
+        &self,
+        permits: &[i64],
+        recorded: &[&Payment],
+    ) -> Result<HashSet<i64>, StoreFailed> {
+        let mut tx = self.database.begin().await.map_err(failed)?;
+        sqlx::query(
+            "UPDATE payout_effect_permit open SET closed_at = now(), \
+               closed_as = CASE WHEN open.permit_id = answered.permit_id THEN 'RETURNED' ELSE 'ANSWERED_LATER' END \
+             FROM payout_effect_permit answered \
+             WHERE answered.permit_id = ANY($1) AND open.closed_at IS NULL \
+               AND open.effect = answered.effect AND open.request_id = answered.request_id \
+               AND open.permit_id <= answered.permit_id",
+        )
+        .bind(permits)
+        .execute(&mut *tx)
+        .await
+        .map_err(failed)?;
+        let ids: Vec<i64> = recorded.iter().map(|payout| payout.id).collect();
+        let quotes: Vec<i64> = recorded
+            .iter()
+            .map(|payout| payout.payout_quote())
+            .collect();
+        let in_force: Vec<i64> = sqlx::query_scalar(
+            "WITH answered AS ( \
+                 SELECT payment.payment_id FROM payment \
+                 JOIN unnest($1::bigint[], $2::bigint[]) AS told (payment_id, quote) USING (payment_id) \
+                 WHERE payment.payout_owed IS NOT NULL AND payment.payout_quote = told.quote \
+                 ORDER BY payment.payment_id FOR UPDATE OF payment) \
+             UPDATE payment SET payout_posted_at = coalesce(payout_posted_at, now()), \
+                 settlement_hold = NULL, settlement_held_at = NULL \
+             FROM answered WHERE payment.payment_id = answered.payment_id RETURNING payment.payment_id",
+        )
+        .bind(&ids)
+        .bind(&quotes)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(failed)?;
+        tx.commit().await.map_err(failed)?;
+        Ok(in_force.into_iter().collect())
     }
 
     async fn payouts_without_an_answer(&self, merchant: &MembershipId) -> Result<i64, StoreFailed> {

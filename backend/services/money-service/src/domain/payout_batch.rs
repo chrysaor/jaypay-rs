@@ -12,6 +12,7 @@ pub use evidence::{
 pub use recheck::{Checked, RecheckOutcome};
 pub use work::{BatchWork, Kept, PaymentSeen, PaymentStep, Progress, StoppedBecause};
 
+pub const MOST_PAYMENTS_OF_A_RECORDING: usize = 100;
 pub const MOST_PAYMENTS_OF_A_BATCH: i64 = 10_000;
 
 pub fn attempt_key(batch_id: Uuid) -> String {
