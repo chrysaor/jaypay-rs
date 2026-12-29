@@ -49,6 +49,8 @@ A row of the first is a payout that waits for the bank, for the ledger or for a 
 
 ### Why a merchant waits
 
+The Payout batches page of the admin console lists the merchants that wait with the reason in words, since when and who has to act, and next to them each batch with its steps. The page has no action. The rows behind it:
+
 `SELECT merchant_id, reason, since, amount, waits_for, noted_at FROM payout_batch_wait ORDER BY since` in the database of payment-service lists every merchant that has something to be paid and was not paid in the last run. `noted_at` is the last run that found the reason, and `waits_for` the batch of `LAST_BATCH_UNFINISHED` and of `BATCH_BEING_MADE`.
 
 | `reason` | What ends it |
@@ -110,7 +112,7 @@ Keep delivery off until every ledger instance has money migration 0092 and its r
 
 ### Held batches
 
-This query lists each held batch of the ledger with its reason and its start:
+Stuck only on the Payout batches page lists the held batches, the returned ones and the drafts that stopped. It says of a held batch whether the bank proved its end, whether the statement agrees and whether the work on its payments stopped. This query lists each held batch of the ledger with its reason and its start:
 
 ```sql
 SELECT b.merchant_id, b.batch_id, b.amount, b.closed_as, e.held_because, e.told_kind, e.told_number, e.recorded_at

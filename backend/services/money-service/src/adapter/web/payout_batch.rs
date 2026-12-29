@@ -205,7 +205,7 @@ fn shown_draft(draft: &Draft) -> Value {
     })
 }
 
-fn shown_work(work: &Work) -> Value {
+pub(super) fn shown_work(work: &Work) -> Value {
     let state = match (work.done_at, work.stopped_at) {
         (Some(_), _) => "DONE",
         (None, Some(_)) => "STOPPED",

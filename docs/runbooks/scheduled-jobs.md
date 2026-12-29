@@ -132,7 +132,7 @@ WHERE sealed_at IS NULL AND emptied_at IS NULL ORDER BY queued_at;
 
 `pay-merchants-by-batch` of payment-service is a scheduled job too, decision [0291](../decisions/0291-a-merchant-is-paid-once-a-banking-day-by-one-transfer-for-many-payments.md). Every 5 minutes it pays the merchants of the day and reads how their batches ended, see [the steps](../flow-states.md#batches-of-the-payouts-in-payment-service). payment-service starts it itself in every environment and looks every 10 seconds. With `PAYMENT_PREPARE_PAYOUTS` off, as it is everywhere, a run starts no batch.
 
-- **No route and no page** reads, pauses or starts it yet, [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073). A [stop of the payouts](../flow-states.md#blocks-of-the-payouts) keeps it from sending.
+- **Read, pause and start it** with `/payment/jobs/pay-merchants-by-batch` or on the Scheduled jobs page, as the checks. `switchedOn` is false while `PAYMENT_PREPARE_PAYOUTS` is off, and the page says so. While the job is paused no merchant is paid and no payment of a moved batch is settled, and what is at the bank already goes on. A pause has no alert. The [Payout batches page](payout-sender-cutover.md#why-a-merchant-waits) shows how far each batch is and why a merchant waits. A [stop of the payouts](../flow-states.md#blocks-of-the-payouts) keeps it from sending.
 - **The runs** are the rows of `scheduled_job_run` in the database `payment`: `SELECT run_id, slot_start, started_at, moved_at, leased_by, done, result, failure, slots_passed_over, ended_at FROM scheduled_job_run WHERE job_name = 'pay-merchants-by-batch' ORDER BY run_id DESC LIMIT 24`. `done` is the number of payouts the ledger recorded. It grows while the run goes on.
 
 | What you see | What it means | What to do |
@@ -145,6 +145,6 @@ WHERE sealed_at IS NULL AND emptied_at IS NULL ORDER BY queued_at;
 ## What this does not do
 
 - It does not end a pass at once. A step that already asked the ledger ends first.
-- It does not pause the sweeps, the payouts or any worker but the three checks, the deletion of money-query-service, the notices of banking-service and the payments of the payout batches.
+- It does not pause the sweeps, or any worker but the three checks, the deletion of money-query-service, the notices of banking-service, the payments of the payout batches and the payouts of the merchants by batch.
 - It does not make up the hours of a pause: the first pass after it reads from where the last one stopped.
 - The service does not check the role. A request that reaches it past the gateway with a staff name is taken, so the network policy and the gateway are the control.

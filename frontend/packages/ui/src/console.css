@@ -304,6 +304,35 @@ tr[aria-current='true'] td {
   background: var(--danger);
 }
 
+.step-wait::before {
+  background: var(--line);
+}
+
+.step-now::before {
+  background: var(--link);
+}
+
+.step-bar {
+  display: block;
+  width: 100%;
+  height: 8px;
+  margin: 6px 0;
+  accent-color: var(--accent);
+}
+
+.batches {
+  margin-top: 24px;
+}
+
+.batch-id {
+  overflow-wrap: anywhere;
+}
+
+.toolbar button[aria-pressed='true'] {
+  border-color: var(--link);
+  color: var(--link);
+}
+
 .step-head {
   display: flex;
   align-items: center;
@@ -540,7 +569,7 @@ td.evidence select {
 
 @media (max-width: 1500px) {
   .flow-layout {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .flow-layout > .card {
@@ -570,6 +599,10 @@ td.evidence select {
 
   .member-layout {
     grid-template-columns: 1fr;
+  }
+
+  .only-wide {
+    display: none;
   }
 }
 

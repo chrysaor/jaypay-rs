@@ -7,6 +7,7 @@ use tracing::{error, info, warn};
 use uuid::Uuid;
 
 mod adoption;
+mod batch_switch;
 mod batches;
 mod exports;
 mod webhooks;

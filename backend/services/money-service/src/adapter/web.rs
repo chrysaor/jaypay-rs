@@ -1341,8 +1341,10 @@ fn payout_control_not_read() -> Rejection {
 }
 
 mod payout_batch;
+mod payout_progress;
 mod payout_receipt;
 pub use payout_batch::batch_routes;
+pub use payout_progress::payout_progress_routes;
 pub use payout_receipt::{dispatch_routes, movement_routes};
 
 pub fn payout_control_routes(pool: sqlx::PgPool) -> Router {

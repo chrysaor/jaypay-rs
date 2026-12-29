@@ -279,6 +279,25 @@ describe('the scheduled jobs', () => {
     expect(sentTo(received, runOfTheBatches)).toHaveLength(1)
   })
 
+  test.each([true, false])('says of the payouts by batch what a pause of them means, with their switch on: %s', async (switchedOn) => {
+    const name = 'pay-merchants-by-batch'
+    fakeRoutes({
+      ...routesOf('ADMIN'),
+      [paymentJobs]: jobs(ofThePayments, { ...idle, name, switchedOn, periodSeconds: 300 }),
+      [`${paymentJobs}/${name}/changes`]: changes(),
+    })
+    const user = renderApp(page)
+    const card = await region('Payouts of the merchants by batch')
+    expect(card.getByText('payment-service, every 5 minutes')).toBeInTheDocument()
+    expect(card.queryByText('Switched off') !== null).toBe(!switchedOn)
+    expect(card.queryByText(/they pay no merchant/) !== null).toBe(!switchedOn)
+    expect(card.getByRole('link', { name: 'Payout batches' })).toHaveAttribute('href', '/payout-batches')
+    expect(card.getByRole('button', { name: 'Run now' })).toBeInTheDocument()
+    await user.click(card.getByRole('button', { name: 'Pause' }))
+    expect(card.getByText(/no merchant is paid/)).toBeInTheDocument()
+    expect((await checkOfThePayments()).queryByText('Switched off')).not.toBeInTheDocument()
+  })
+
   test('says in seconds how late a run of the payments of the payout batches may start', async () => {
     const late = { ...ofTheBatches, states: ['OVERDUE'], lastRun: null, overdueSlotAt: '2026-12-26T03:19:00.000Z' }
     changingRoutes({ ...routesOf(), [moneyJobs]: jobs(late) })
