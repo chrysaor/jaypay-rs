@@ -44,6 +44,7 @@ use reqwest::{RequestBuilder, StatusCode};
 use serde_json::{Value, json};
 use support::{Money, Postgres, business_zone, clock::Clock, new_member};
 use time::Date;
+use tokio::task::JoinHandle;
 
 const PRICE: i64 = 10_000;
 const ACCOUNT: i64 = 41;
@@ -369,6 +370,32 @@ fn sorted(paid: &[&Paid]) -> Vec<String> {
 
 fn names(items: Vec<(String, i64)>) -> Vec<String> {
     items.into_iter().map(|(id, _)| id).collect()
+}
+
+const TRIES: usize = 10;
+
+fn sent(request: RequestBuilder) -> JoinHandle<(StatusCode, Value)> {
+    tokio::spawn(async move {
+        let answer = request.send().await.unwrap();
+        let status = answer.status();
+        let body = answer.text().await.unwrap();
+        (status, serde_json::from_str(&body).unwrap_or(Value::Null))
+    })
+}
+
+async fn waits_before_it_is_answered<T>(
+    money: &Money,
+    statement: &str,
+    before: &JoinHandle<T>,
+) -> bool {
+    tokio::select! {
+        _ = until_waits_for(money, statement) => true,
+        () = async {
+            while !before.is_finished() {
+                tokio::task::yield_now().await;
+            }
+        } => false,
+    }
 }
 
 async fn until_waits_for(money: &Money, statement: &str) -> i32 {
