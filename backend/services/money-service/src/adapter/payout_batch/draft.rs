@@ -14,6 +14,7 @@ use crate::{
         payout_control::hold_for_a_batch,
         payout_records::{PayoutRecords, payouts_of},
     },
+    application::RECORDED,
     domain::{
         CURRENCY, Entry, PayoutGate,
         payout_batch::{
@@ -25,7 +26,6 @@ use crate::{
 };
 
 const RECORDED_BY: &str = "payment-service";
-const RECORDED: &str = "RECORDED";
 
 macro_rules! draft_columns {
     () => {

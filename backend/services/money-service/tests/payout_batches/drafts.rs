@@ -149,7 +149,7 @@ async fn closes_after_the_payout_before_it(batches: &Batches) -> bool {
     let recording = sent(batches.post(
         &batches.payment,
         "/ledger/payout-batches/payouts",
-        &late.body(PRICE, 0),
+        &late.alone_in_a_request(PRICE, 0),
     ));
     until_waits_for(&batches.money, "FROM wallet_change").await;
     let closing = sent(batches.post(&batches.payment, "/ledger/payout-batches", &body));

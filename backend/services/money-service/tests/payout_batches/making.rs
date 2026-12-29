@@ -248,6 +248,16 @@ pub(super) async fn refunded_after_its_payout(
     paid: &Paid,
     amount: i64,
 ) {
+    refunded(batches, merchant, paid, amount, true).await;
+}
+
+pub(super) async fn refunded(
+    batches: &Batches,
+    merchant: &str,
+    paid: &Paid,
+    amount: i64,
+    after_payout: bool,
+) {
     let (status, answer) = batches
         .money
         .post_json(
@@ -255,7 +265,7 @@ pub(super) async fn refunded_after_its_payout(
             &json!({
                 "paymentId": paid.payment_id, "refundId": new_member(),
                 "debitRequestId": paid.debit, "payerId": paid.payer,
-                "merchantId": merchant, "amount": amount, "fee": 0, "afterPayout": true
+                "merchantId": merchant, "amount": amount, "fee": 0, "afterPayout": after_payout
             })
             .to_string(),
         )
@@ -309,7 +319,7 @@ async fn a_payout_is_marked_once_and_neither_way_takes_the_payout_of_the_other()
         .await;
     assert_eq!(status, StatusCode::OK, "{answer}");
     let (status, answer) = batches.record(&alone, PRICE, 0).await;
-    assert_eq!(status, StatusCode::CONFLICT, "{answer}");
+    assert_eq!(status, StatusCode::OK, "{answer}");
     assert_eq!(answer["error"], "PAYOUT_RECORDED_OTHERWISE");
     assert_eq!(
         batches
@@ -499,7 +509,7 @@ async fn a_batch_needs_the_proven_caller_and_the_grants_switched_on() {
     asking["payments"] = json!(1);
     let batch = json!({"batchId": uuid::Uuid::now_v7().to_string(), "merchantId": merchant, "amount": PRICE});
     let dispatching = batches.dispatch_body(&batch).await;
-    let recording = paid.body(PRICE, 0);
+    let recording = paid.alone_in_a_request(PRICE, 0);
     let off = serve(money_service::payout_batch_routes(
         batches.money.database.clone(),
         batches.money.ledger.clone(),

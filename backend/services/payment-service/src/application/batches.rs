@@ -1,4 +1,7 @@
-use std::time::{Duration, Instant};
+use std::{
+    collections::HashSet,
+    time::{Duration, Instant},
+};
 
 use jaypay_business_zone::BusinessZone;
 use time::{Date, OffsetDateTime};
@@ -6,11 +9,11 @@ use tracing::{error, info, warn};
 
 use super::{
     Bank, BankNotAnswered, Encryption, FlowSteps, LedgerTook, Members, PaymentService,
-    PayoutControl, PayoutWay, RepeatedRequests, SettlementRun, Store, StoreFailed, Wallet,
-    WebhookSender, banking_lost_the_account_of,
+    PayoutControl, RepeatedRequests, SettlementRun, Store, StoreFailed, Wallet, WebhookSender,
+    banking_lost_the_account_of,
 };
 use crate::domain::{
-    AccountOnFile, MembershipId, MoneyControl, Payment, PayoutStatus,
+    AccountOnFile, LedgerAnswer, MembershipId, MoneyControl, Payment, PayoutStatus,
     payout_batch::{
         ACCOUNT_NOT_ANSWERED, ACCOUNT_NOT_REGISTERED, BALANCE_NEGATIVE, BLOCKED, BatchAnswer,
         BatchAsked, BatchFollowed, BatchKept, BatchOutcome, BatchStage, BatchTold, BatchWait,
@@ -20,12 +23,10 @@ use crate::domain::{
     payout_day::payout_day_at,
 };
 
-const PAYOUTS_QUOTED_AT_ONCE: i64 = 100;
-
 pub trait HeldRun {
     fn goes_on(&self) -> impl Future<Output = Result<bool, StoreFailed>> + Send;
 
-    fn recorded_a_payout(&self);
+    fn recorded_payouts(&self, payouts: usize);
 }
 
 pub trait PayoutBatches {
@@ -56,8 +57,14 @@ pub trait PayoutBatches {
         merchant: &MembershipId,
         payout_day: Date,
         zone: &BusinessZone,
-        limit: i64,
+        limit: u16,
     ) -> impl Future<Output = Result<QuotedForBatch, StoreFailed>> + Send;
+
+    fn note_what_the_ledger_took(
+        &self,
+        permits: &[i64],
+        recorded: &[&Payment],
+    ) -> impl Future<Output = Result<HashSet<i64>, StoreFailed>> + Send;
 
     fn payouts_without_an_answer(
         &self,
@@ -301,7 +308,7 @@ where
         loop {
             let started_before = self
                 .store
-                .payouts_to_ask_again(merchant, asked_again_to, self.payouts.payments_a_page)
+                .payouts_to_ask_again(merchant, asked_again_to, self.payouts.payouts_a_request)
                 .await?;
             let Some(last) = started_before.last() else {
                 break;
@@ -343,7 +350,12 @@ where
         loop {
             let quoted = match self
                 .store
-                .quote_for_a_batch(merchant, today.day, today.zone, PAYOUTS_QUOTED_AT_ONCE)
+                .quote_for_a_batch(
+                    merchant,
+                    today.day,
+                    today.zone,
+                    self.payouts.payouts_a_request,
+                )
                 .await?
             {
                 QuotedForBatch::Payouts(quoted) => quoted,
@@ -379,34 +391,70 @@ where
         payouts: &[Payment],
         today: &PayoutDay<'_, impl HeldRun + Sync>,
     ) -> Result<Option<Went>, StoreFailed> {
-        let mut quoted_again = false;
-        for payment in payouts {
-            if !today.run.goes_on().await? {
-                return Ok(Some(Went::Stopped));
-            }
-            match self
-                .record_in_the_ledger(payment, PayoutWay::InABatch)
-                .await?
-            {
-                LedgerTook::ThePayout => {
-                    today.run.recorded_a_payout();
-                    if payment.payout_sent() == 0 {
-                        self.settle_what_the_offset_took_whole(payment).await?;
-                    }
+        if !today.run.goes_on().await? {
+            return Ok(Some(Went::Stopped));
+        }
+        failpoint!(self, SETTLEMENT_BEFORE_PERMIT_TO_RECORD);
+        let Some(permits) = self.store.permits_to_record(payouts).await? else {
+            warn!(
+                merchant_id = of.merchant.as_str(),
+                "No payout of merchant {} is recorded, because this service does not follow the payout control of money-service any more, although it did when this run began",
+                of.merchant.as_str()
+            );
+            return self.payouts_not_recorded(of, Went::WithoutTheLedger).await;
+        };
+        failpoint!(self, SETTLEMENT_BEFORE_RECORD);
+        let answers = self
+            .wallet
+            .record_batch_payouts(&of.merchant, payouts)
+            .await;
+        failpoint!(self, SETTLEMENT_AFTER_RECORD);
+        let Some(answers) = answers else {
+            return self.payouts_not_recorded(of, Went::WithoutTheLedger).await;
+        };
+        let answered: Vec<i64> = permits
+            .into_iter()
+            .zip(&answers)
+            .filter(|(_, answer)| **answer != LedgerAnswer::NotAnswered)
+            .map(|(permit, _)| permit)
+            .collect();
+        let recorded: Vec<&Payment> = payouts
+            .iter()
+            .zip(&answers)
+            .filter(|(_, answer)| matches!(answer, LedgerAnswer::Recorded(_)))
+            .map(|(payment, _)| payment)
+            .collect();
+        let in_force = self
+            .store
+            .note_what_the_ledger_took(&answered, &recorded)
+            .await?;
+        today.run.recorded_payouts(in_force.len());
+        failpoint!(self, BATCH_AFTER_RECORDED_PAGE);
+        let mut left = None;
+        for (payment, answer) in payouts.iter().zip(answers) {
+            let in_force = in_force.contains(&payment.id);
+            match self.what_the_ledger_took(payment, answer, in_force).await? {
+                LedgerTook::ThePayout if payment.payout_sent() == 0 => {
+                    self.settle_what_the_offset_took_whole(payment).await?;
                 }
-                LedgerTook::Nothing => {}
-                LedgerTook::AnotherQuote => quoted_again = true,
-                LedgerTook::NoAnswer => {
-                    self.waits(of, PAYOUTS_NOT_RECORDED).await?;
-                    return Ok(Some(Went::WithoutTheLedger));
-                }
+                LedgerTook::ThePayout | LedgerTook::Nothing => {}
+                LedgerTook::AnotherQuote => left = left.or(Some(Went::On)),
+                LedgerTook::NoAnswer => left = Some(Went::WithoutTheLedger),
             }
         }
-        if quoted_again {
-            self.waits(of, PAYOUTS_NOT_RECORDED).await?;
-            return Ok(Some(Went::On));
+        match left {
+            Some(went) => self.payouts_not_recorded(of, went).await,
+            None => Ok(None),
         }
-        Ok(None)
+    }
+
+    async fn payouts_not_recorded(
+        &self,
+        of: &MerchantDue,
+        went: Went,
+    ) -> Result<Option<Went>, StoreFailed> {
+        self.waits(of, PAYOUTS_NOT_RECORDED).await?;
+        Ok(Some(went))
     }
 
     async fn settle_what_the_offset_took_whole(
