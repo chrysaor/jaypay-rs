@@ -27,6 +27,19 @@ const CHECKED_AGAIN: &str = "UPDATE payout_batch_evidence \
        SELECT max(recheck_id) FROM payout_batch_recheck WHERE batch_id = $1 AND kind = $4) \
      WHERE batch_id = $1 AND kind = 'HOLD' AND held_because = $2 AND told_kind = $3 AND ended_at IS NULL";
 
+pub(super) const OPEN_HOLDS: &str = "SELECT count(*) FROM payout_batch_evidence \
+     WHERE batch_id = $1 AND kind = 'HOLD' AND ended_at IS NULL";
+
+const TOLD_BEFORE: &str = "SELECT EXISTS (SELECT 1 FROM payout_batch_evidence \
+     WHERE batch_id = $1 AND kind = 'HOLD' AND held_because = $2 AND told_kind = $3 \
+       AND told_number IS NOT DISTINCT FROM $4 AND told_hold IS NOT DISTINCT FROM $5)";
+
+const HOLD: &str = "INSERT INTO payout_batch_evidence \
+       (batch_id, kind, held_because, told_kind, told_number, told_hold, hold_number, recorded_at) \
+     SELECT $1, 'HOLD', $2, $3, $4, $5, coalesce(max(hold_number), 0) + 1, clock_timestamp() \
+     FROM payout_batch_evidence WHERE batch_id = $1 AND kind = 'HOLD' \
+     RETURNING (SELECT closed_at IS NOT NULL FROM payout_batch b WHERE b.batch_id = $1), hold_number";
+
 pub struct EvidenceTerms {
     pub batch_id: Uuid,
     pub merchant_id: i64,
@@ -81,18 +94,23 @@ pub async fn take_evidence(
     let Some(batch) = what_was_told(&mut tx, terms).await? else {
         return Ok(EvidenceAnswer::Contradicted);
     };
-    if *told != BatchEvidence::Hold && !batch.of_these_terms {
+    if told.hold_number().is_none() && !batch.of_these_terms {
         return Ok(EvidenceAnswer::Contradicted);
     }
     let known = batch.known();
     let held_because = match known.verdict(told) {
         EvidenceVerdict::Known => return Ok(EvidenceAnswer::Taken),
-        EvidenceVerdict::Refuse => return Ok(EvidenceAnswer::Contradicted),
         EvidenceVerdict::Hold(because) => Some(because),
         EvidenceVerdict::Take => taken(&mut tx, terms, &known, told).await?,
     };
     if let Some(because) = held_because {
-        hold(&mut tx, terms.batch_id, because, told.kind(), told.number()).await?;
+        let contradiction = Contradiction {
+            because,
+            told_kind: told.kind(),
+            told_number: told.number(),
+            told_hold: told.hold_number(),
+        };
+        hold(&mut tx, terms.batch_id, contradiction).await?;
     }
     tx.commit().await?;
     Ok(
@@ -112,15 +130,15 @@ async fn what_was_told(
         "SELECT b.closed_at IS NOT NULL AS closed, b.closed_as, b.of_the_account, \
            outcome.transaction_number AS outcome_number, back.transaction_number AS return_number, \
            back.return_request_id, \
-           held.held_because, \
+           (SELECT hold.held_because FROM payout_batch_evidence hold \
+            WHERE hold.batch_id = b.batch_id AND hold.kind = 'HOLD' AND hold.ended_at IS NULL \
+            ORDER BY hold.held_because = 'TOLD_BY_BANKING', hold.hold_number LIMIT 1) AS held_because, \
            coalesce(b.amount = $3 AND b.currency = $4 AND r.account_id = $5 AND r.incarnation = $6 \
                     AND r.control_revision = $7, false) AS of_these_terms \
          FROM payout_batch b LEFT JOIN payout_batch_reservation r USING (batch_id) \
          LEFT JOIN payout_batch_evidence outcome ON outcome.batch_id = b.batch_id \
            AND outcome.kind IN ('MOVEMENT', 'REFUSAL', 'CANCELLATION') \
          LEFT JOIN payout_batch_evidence back ON back.batch_id = b.batch_id AND back.kind = 'RETURN' \
-         LEFT JOIN payout_batch_evidence held ON held.batch_id = b.batch_id AND held.kind = 'HOLD' \
-           AND held.ended_at IS NULL \
          WHERE b.batch_id = $1 AND b.merchant_id = $2",
     )
     .bind(terms.batch_id)
@@ -189,55 +207,72 @@ fn moved_at_the_bank(terms: &EvidenceTerms, told: &BatchEvidence) -> Option<Entr
             ..
         } => Some(Entry::batch_moved(&batch_id, terms.amount)),
         BatchEvidence::Return { .. } => Some(Entry::batch_returned(&batch_id, terms.amount)),
-        BatchEvidence::Outcome { .. } | BatchEvidence::Hold => None,
+        BatchEvidence::Outcome { .. } | BatchEvidence::Hold { .. } => None,
     }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Contradiction<'a> {
+    pub because: HeldBecause,
+    pub told_kind: &'a str,
+    pub told_number: Option<i64>,
+    pub told_hold: Option<i64>,
 }
 
 pub(super) async fn hold(
     tx: &mut PgConnection,
     batch_id: Uuid,
-    because: HeldBecause,
-    told_kind: &str,
-    told_number: Option<i64>,
+    told: Contradiction<'_>,
 ) -> Result<(), sqlx::Error> {
-    let counted_before = because.is_of_the_bank() && taken_over_by_the_bank(tx, batch_id).await?;
-    let closed: Option<bool> = sqlx::query_scalar(
-        "INSERT INTO payout_batch_evidence (batch_id, kind, held_because, told_kind, told_number, recorded_at) \
-         VALUES ($1, 'HOLD', $2, $3, $4, clock_timestamp()) ON CONFLICT (batch_id, kind, ended_at) DO NOTHING \
-         RETURNING (SELECT closed_at IS NOT NULL FROM payout_batch b WHERE b.batch_id = $1)",
-    )
-    .bind(batch_id)
-    .bind(because.name())
-    .bind(told_kind)
-    .bind(told_number)
-    .fetch_optional(&mut *tx)
-    .await?;
-    let Some(closed) = closed else {
+    let open_before: i64 = sqlx::query_scalar(OPEN_HOLDS)
+        .bind(batch_id)
+        .fetch_one(&mut *tx)
+        .await?;
+    if told.because.is_of_the_bank() {
+        let told_before: bool = sqlx::query_scalar(TOLD_BEFORE)
+            .bind(batch_id)
+            .bind(told.because.name())
+            .bind(told.told_kind)
+            .bind(told.told_number)
+            .bind(told.told_hold)
+            .fetch_one(&mut *tx)
+            .await?;
+        if told_before {
+            return Ok(());
+        }
+        taken_over_by_the_bank(tx, batch_id).await?;
+    } else if open_before > 0 {
         return Ok(());
-    };
+    }
+    let (closed, hold_number): (bool, i64) = sqlx::query_as(HOLD)
+        .bind(batch_id)
+        .bind(told.because.name())
+        .bind(told.told_kind)
+        .bind(told.told_number)
+        .bind(told.told_hold)
+        .fetch_one(&mut *tx)
+        .await?;
     warn!(
         %batch_id,
-        because = because.name(),
-        told = told_kind,
-        number = told_number,
+        hold_number,
+        because = told.because.name(),
+        told = told.told_kind,
+        number = told.told_number,
         "A payout batch is held, and its merchant gets no batch and no grant until a person looked at it"
     );
-    if closed && !counted_before {
+    if closed && open_before == 0 {
         change_unresolved(tx, batch_id, 1).await?;
     }
     Ok(())
 }
 
-async fn taken_over_by_the_bank(
-    tx: &mut PgConnection,
-    batch_id: Uuid,
-) -> Result<bool, sqlx::Error> {
-    let ended = sqlx::query(TAKEN_OVER_BY_THE_BANK)
+async fn taken_over_by_the_bank(tx: &mut PgConnection, batch_id: Uuid) -> Result<(), sqlx::Error> {
+    sqlx::query(TAKEN_OVER_BY_THE_BANK)
         .bind(batch_id)
         .bind(HeldBecause::PayoutsDoNotMatch.name())
         .execute(tx)
         .await?;
-    Ok(ended.rows_affected() > 0)
+    Ok(())
 }
 
 pub(super) async fn end_the_hold_of_the_work(
@@ -264,7 +299,7 @@ pub(super) async fn end_the_hold_of_the_work(
     Ok(())
 }
 
-async fn change_unresolved(
+pub(super) async fn change_unresolved(
     tx: &mut PgConnection,
     batch_id: Uuid,
     times: i64,

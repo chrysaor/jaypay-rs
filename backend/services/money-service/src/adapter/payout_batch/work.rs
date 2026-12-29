@@ -10,7 +10,7 @@ use uuid::Uuid;
 
 use super::{
     begin, draft,
-    evidence::{end_the_hold_of_the_work, hold},
+    evidence::{Contradiction, end_the_hold_of_the_work, hold},
     lock_merchant,
 };
 use crate::{
@@ -373,14 +373,13 @@ impl Next {
             .bind(because.payment_id())
             .execute(&mut *tx)
             .await?;
-        hold(
-            tx,
-            self.batch_id,
-            HeldBecause::PayoutsDoNotMatch,
-            &self.told_kind,
-            Some(self.told_number),
-        )
-        .await
+        let stopped = Contradiction {
+            because: HeldBecause::PayoutsDoNotMatch,
+            told_kind: &self.told_kind,
+            told_number: Some(self.told_number),
+            told_hold: None,
+        };
+        hold(tx, self.batch_id, stopped).await
     }
 }
 

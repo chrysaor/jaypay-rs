@@ -40,7 +40,9 @@ impl Batches {
             "controlIncarnation": incarnation.to_string(), "controlRevision": revision,
             "kind": kind,
         });
-        if kind != "HOLD" {
+        if kind == "HOLD" {
+            body["holdNumber"] = json!(number.max(1));
+        } else {
             body["transactionNumber"] = json!(number.to_string());
         }
         if kind == "REFUSAL" {
@@ -562,6 +564,10 @@ async fn evidence_of_other_terms_or_without_a_grant_is_refused_and_a_hold_is_tak
     );
     of_it["kind"] = json!("HOLD");
     of_it.as_object_mut().unwrap().remove("transactionNumber");
+    assert_eq!(batches.told(&of_it).await, StatusCode::BAD_REQUEST);
+    of_it["holdNumber"] = json!(0);
+    assert_eq!(batches.told(&of_it).await, StatusCode::BAD_REQUEST);
+    of_it["holdNumber"] = json!(1);
     assert_eq!(batches.told(&of_it).await, StatusCode::OK);
     assert_eq!(batches.dispatch(&ungranted).await.0, StatusCode::CONFLICT);
     assert_eq!(batches.unresolved().await, 6 * PRICE);
@@ -586,6 +592,7 @@ async fn only_banking_tells_and_a_request_out_of_form_is_refused() {
     for wrong in [
         changed("kind", json!("PAID")),
         changed("kind", json!("HOLD")),
+        changed("holdNumber", json!(1)),
         changed("kind", json!("REFUSAL")),
         changed("kind", json!("RETURN")),
         changed("transactionNumber", json!(null)),

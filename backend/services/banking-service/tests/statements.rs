@@ -1291,7 +1291,7 @@ async fn a_confirmed_batch_matches_its_line_without_a_general_transfer() {
     assert_eq!(balance["statementDifferences"], 0);
 }
 
-const HELD: &str = "INSERT INTO payout_batch_delivery (batch_id, kind) SELECT batch_id, 'HOLD' FROM payout_batch_attempt";
+const HELD: &str = "INSERT INTO payout_batch_delivery (batch_id, kind, hold_number, held_because, held_on) SELECT batch_id, 'HOLD', 1, 'BANK_ANSWER', '' FROM payout_batch_attempt";
 const RETURN: &str = "of-the-bank-8";
 
 impl Books {

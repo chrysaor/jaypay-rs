@@ -1,12 +1,14 @@
 use jaypay_business_zone::BusinessZone;
 use jaypay_id::PayoutPublicId;
 use sqlx::PgConnection;
+use tracing::warn;
 
 use super::payout_attempt::Attempt;
 use crate::{
     COMPANY_BANK_ACCOUNT_NUMBER,
     domain::{
-        AccountRefusal, BankLookup, EvidenceStep, PayoutEvidence, RefusalCode, after_an_answer,
+        AccountRefusal, BankLookup, EvidenceStep, HoldCause, PayoutEvidence, RefusalCode,
+        after_an_answer,
     },
 };
 
@@ -47,7 +49,7 @@ pub(super) async fn observe_in(
         .and_then(|(kind, _)| PayoutEvidence::named(kind));
     match after_an_answer(queued, answer) {
         EvidenceStep::Nothing => Ok(()),
-        EvidenceStep::Hold => hold(db, &attempt.attempt_key).await,
+        EvidenceStep::Hold => hold(db, &attempt.attempt_key, HoldCause::BankAnswer).await,
         EvidenceStep::Prove(kind) => {
             let number = proven(db, attempt.batch_id, kind, zone).await?;
             match (number, outcome) {
@@ -58,7 +60,7 @@ pub(super) async fn observe_in(
                     queue(db, attempt.batch_id, kind, number, of_the_account).await
                 }
                 (Some(number), Some((_, before))) if number == before => Ok(()),
-                _ => hold(db, &attempt.attempt_key).await,
+                _ => hold(db, &attempt.attempt_key, HoldCause::BankAnswer).await,
             }
         }
     }
@@ -73,7 +75,7 @@ pub(super) async fn queue(
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
         "INSERT INTO payout_batch_delivery (batch_id, kind, transaction_number, of_the_account)
-         VALUES ($1, $2, $3, $4) ON CONFLICT (batch_id, kind) DO NOTHING",
+         VALUES ($1, $2, $3, $4) ON CONFLICT (batch_id, kind, hold_number) DO NOTHING",
     )
     .bind(batch_id)
     .bind(kind.name())
@@ -84,16 +86,83 @@ pub(super) async fn queue(
     Ok(())
 }
 
-pub(super) async fn hold(db: &mut PgConnection, attempt_key: &str) -> Result<(), sqlx::Error> {
-    sqlx::query(
-        "INSERT INTO payout_batch_delivery (batch_id, kind)
-         SELECT batch_id, $2 FROM payout_batch_attempt WHERE attempt_key = $1 FOR UPDATE
-         ON CONFLICT (batch_id, kind) DO NOTHING",
+const SEEN_OF_THE_BANK: &str = "SELECT concat_ws('|', \
+       (SELECT coalesce(string_agg(DISTINCT (e.answer, e.refusal_code)::text, ';'), '') \
+        FROM payout_batch_bank_evidence e WHERE e.batch_id = a.batch_id), \
+       (SELECT (r.transaction_number, r.bank_decision, r.cancelled, r.answers_cancel, r.money_moved, \
+                r.pays_late, r.amount, r.refusal_code, r.refusal_message)::text \
+        FROM pretend_bank_received_transfer r WHERE r.request_id = a.attempt_key), \
+       (SELECT coalesce(string_agg((back.return_number, t.bank_decision, t.cancelled, t.money_moved, \
+                 t.amount, t.refusal_code, t.refusal_message)::text, ';' ORDER BY back.return_number), '') \
+        FROM pretend_bank_received_transfer r \
+        JOIN pretend_bank_return back ON back.original_number = r.transaction_number \
+        JOIN pretend_bank_received_transfer t ON t.transaction_number = back.return_number \
+        WHERE r.request_id = a.attempt_key), \
+       (SELECT coalesce(string_agg((c.transaction_number, c.amount, \
+                 extract(epoch FROM c.corrected_at))::text, ';' ORDER BY c.transaction_number), '') \
+        FROM pretend_bank_booking_correction c \
+        WHERE c.transaction_number IN ( \
+            SELECT r.transaction_number FROM pretend_bank_received_transfer r \
+            WHERE r.request_id = a.attempt_key \
+            UNION ALL \
+            SELECT back.return_number FROM pretend_bank_received_transfer r \
+            JOIN pretend_bank_return back ON back.original_number = r.transaction_number \
+            WHERE r.request_id = a.attempt_key)), \
+       (SELECT count(DISTINCT (l.day, l.transaction_number, l.request_id, l.amount, l.booked_at)) \
+        FROM bank_statement_line l \
+        WHERE l.request_id = a.attempt_key OR l.transaction_number IN ( \
+            SELECT r.transaction_number FROM pretend_bank_received_transfer r \
+            WHERE r.request_id = a.attempt_key \
+            UNION ALL \
+            SELECT back.return_number FROM pretend_bank_received_transfer r \
+            JOIN pretend_bank_return back ON back.original_number = r.transaction_number \
+            WHERE r.request_id = a.attempt_key)), \
+       (SELECT count(*) FROM bank_transfer t WHERE t.request_id = a.attempt_key), \
+       (SELECT coalesce(string_agg((d.kind, d.transaction_number)::text, ';' ORDER BY d.kind), '') \
+        FROM payout_batch_delivery d WHERE d.batch_id = a.batch_id AND d.kind <> 'HOLD')) \
+     FROM payout_batch_attempt a WHERE a.batch_id = $1";
+
+pub(super) async fn hold(
+    db: &mut PgConnection,
+    attempt_key: &str,
+    because: HoldCause,
+) -> Result<(), sqlx::Error> {
+    let batch_id: Option<PayoutPublicId> = sqlx::query_scalar(
+        "SELECT batch_id FROM payout_batch_attempt WHERE attempt_key = $1 FOR UPDATE",
     )
     .bind(attempt_key)
-    .bind(PayoutEvidence::Hold.name())
-    .execute(db)
+    .fetch_optional(&mut *db)
     .await?;
+    let Some(batch_id) = batch_id else {
+        return Ok(());
+    };
+    let seen: String = sqlx::query_scalar(SEEN_OF_THE_BANK)
+        .bind(batch_id)
+        .fetch_one(&mut *db)
+        .await?;
+    let number: Option<i64> = sqlx::query_scalar(
+        "INSERT INTO payout_batch_delivery
+             (batch_id, kind, hold_number, held_because, held_on, queued_at, due_at)
+         SELECT $1, 'HOLD',
+             (SELECT coalesce(max(hold_number), 0) + 1 FROM payout_batch_delivery WHERE batch_id = $1),
+             $2, $3, clock_timestamp(), clock_timestamp()
+         WHERE NOT EXISTS (SELECT FROM payout_batch_delivery
+                           WHERE batch_id = $1 AND kind = 'HOLD' AND held_on = $3)
+         RETURNING hold_number",
+    )
+    .bind(batch_id)
+    .bind(because.name())
+    .bind(&seen)
+    .fetch_optional(&mut *db)
+    .await?;
+    if let Some(hold_number) = number {
+        warn!(
+            attempt_key,
+            hold_number,
+            because = because.name(),
+            "The bank evidence of a payout batch contradicts itself or the ledger, so the batch is held"
+        );
+    }
     Ok(())
 }
 

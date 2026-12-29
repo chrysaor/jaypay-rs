@@ -85,7 +85,10 @@ use crate::{
         metrics::ReconciliationMetrics,
         metrics::{BankBalanceGauges, GaveUpGauges, LedgerGauges},
         notices::{NOTICES, NOTICES_OF_A_READ, RechargeNotices, WORKERS_OF_THE_NOTICES},
-        payout_batch::posting::{self, BatchPosting, Pace},
+        payout_batch::{
+            posting::{self, BatchPosting, Pace},
+            release::Releases,
+        },
         persistence::PgMoney,
         reconciliation::{PgReconciliations, RECONCILIATION_POOL, reconciliation_pool},
         revision::RevisionTiming,
@@ -592,7 +595,10 @@ pub fn router(
             open: settings.holds_open,
         })))
         .merge(web::payout_control_routes(money.store().pool().clone()))
-        .merge(web::payout_progress_routes(database.clone()))
+        .merge(web::payout_progress_routes(
+            database.clone(),
+            settings.business_zone.clone(),
+        ))
         .merge(web::payment_routes(money.store().pool().clone()))
         .merge(web::remittance_routes(money.store().pool().clone()))
         .merge(jaypay_common::approval_book::routes(
@@ -629,6 +635,10 @@ pub fn approvals(
                 settings.tiers,
             ),
             pool: money.store().pool().clone(),
+            releases: Releases::new(
+                money.store().database().clone(),
+                settings.business_zone.clone(),
+            ),
             money,
             #[cfg(feature = "failpoints")]
             failpoints: settings.failpoints.clone(),

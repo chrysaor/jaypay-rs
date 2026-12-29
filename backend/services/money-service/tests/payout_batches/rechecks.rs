@@ -15,7 +15,7 @@ const ALL: i64 = 6 * PRICE;
 const PROGRESS: &str = "/ledger/payout-progress/batches";
 const ASKED: &str = "SELECT count(*) FROM payout_batch_recheck";
 const KINDS: [&str; 3] = ["CONFIRMATION", "REVERSAL", "RELEASE"];
-const LOCK_OF_THE_MERCHANT: &str =
+pub(super) const LOCK_OF_THE_MERCHANT: &str =
     "SELECT pg_advisory_xact_lock(hashtext('payout-batch'), hashtext('{merchant}'))";
 
 fn because(key: &str) -> Value {
@@ -106,7 +106,7 @@ impl Batches {
         .unwrap()
     }
 
-    async fn ends_waiting(&self, statement: &str) {
+    pub(super) async fn ends_waiting(&self, statement: &str) {
         let pid = until_waits_for(&self.money, statement).await;
         sqlx::query("SELECT pg_terminate_backend($1)")
             .bind(pid)

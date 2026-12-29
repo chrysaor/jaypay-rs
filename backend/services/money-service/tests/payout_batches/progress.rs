@@ -340,8 +340,8 @@ async fn a_page_reads_as_many_rows_among_twenty_thousand_batches_as_among_a_few(
     batches
         .money
         .execute(
-            "INSERT INTO payout_batch_evidence (batch_id, kind, held_because, told_kind) \
-             SELECT batch_id, 'HOLD', 'TOLD_BY_BANKING', 'HOLD' FROM payout_batch WHERE merchant_id % 100 = 0; \
+            "INSERT INTO payout_batch_evidence (batch_id, kind, held_because, told_kind, hold_number, told_hold) \
+             SELECT batch_id, 'HOLD', 'TOLD_BY_BANKING', 'HOLD', 1, 1 FROM payout_batch WHERE merchant_id % 100 = 0; \
              INSERT INTO payout_batch_evidence (batch_id, kind, transaction_number) \
              SELECT batch_id, 'MOVEMENT', merchant_id FROM payout_batch; \
              ANALYZE payout_batch_evidence",

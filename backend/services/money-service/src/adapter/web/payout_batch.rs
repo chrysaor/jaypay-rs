@@ -183,7 +183,8 @@ fn shown(batch: &Batch) -> Value {
         "transactionNumber": batch.transaction_number.map(|number| number.to_string()),
         "returnNumber": batch.return_number.map(|number| number.to_string()),
         "held": batch.held.as_ref().map(|held| json!({
-            "since": text(held.since), "reason": held.because, "toldKind": held.told_kind,
+            "since": text(held.since), "number": held.number, "reason": held.because,
+            "toldKind": held.told_kind,
             "toldNumber": held.told_number.map(|number| number.to_string()),
         })),
         "work": batch.work.iter().map(shown_work).collect::<Vec<_>>(),
@@ -434,6 +435,7 @@ struct EvidenceSent {
     return_number: Option<String>,
     return_request_id: Option<String>,
     of_the_account: Option<bool>,
+    hold_number: Option<i64>,
 }
 
 impl EvidenceSent {
@@ -471,15 +473,18 @@ impl EvidenceSent {
             number(&self.return_number)?,
             self.return_request_id.as_deref(),
             self.of_the_account,
+            self.hold_number,
         ) {
-            ("MOVEMENT", Some(number), None, None, None) => outcome(BatchOutcome::Moved, number),
-            ("REFUSAL", Some(number), None, None, Some(of_the_account)) => {
+            ("MOVEMENT", Some(number), None, None, None, None) => {
+                outcome(BatchOutcome::Moved, number)
+            }
+            ("REFUSAL", Some(number), None, None, Some(of_the_account), None) => {
                 outcome(BatchOutcome::Refused { of_the_account }, number)
             }
-            ("CANCELLATION", Some(number), None, None, None) => {
+            ("CANCELLATION", Some(number), None, None, None, None) => {
                 outcome(BatchOutcome::Cancelled, number)
             }
-            ("RETURN", Some(movement_number), Some(number), Some(request_id), None)
+            ("RETURN", Some(movement_number), Some(number), Some(request_id), None, None)
                 if well_formed_request_id(request_id) =>
             {
                 Ok(BatchEvidence::Return {
@@ -490,7 +495,9 @@ impl EvidenceSent {
                     },
                 })
             }
-            ("HOLD", None, None, None, None) => Ok(BatchEvidence::Hold),
+            ("HOLD", None, None, None, None, Some(number)) if number > 0 => {
+                Ok(BatchEvidence::Hold { number })
+            }
             _ => Err(StatusCode::BAD_REQUEST),
         }
     }

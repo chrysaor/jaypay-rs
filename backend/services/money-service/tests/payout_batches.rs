@@ -33,6 +33,8 @@ mod progress;
 mod rechecks;
 #[path = "payout_batches/recording.rs"]
 mod recording;
+#[path = "payout_batches/releases.rs"]
+mod releases;
 #[path = "payout_batches/rollback_to_0_22_0.rs"]
 mod rollback_to_0_22_0;
 mod support;

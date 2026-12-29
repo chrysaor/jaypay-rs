@@ -9,8 +9,8 @@ use crate::{
     application::{Bank, BankAnswer, StatementAnswer, Statements},
     domain::{
         AccountCheck, AccountRefusal, BANK, BankDecision, BankLookup, BankTransfer, CURRENCY,
-        Refusal, RefusalCode, Statement, StatementControls, StatementIssue, StatementLine,
-        statement_digest,
+        HoldCause, Refusal, RefusalCode, Statement, StatementControls, StatementIssue,
+        StatementLine, statement_digest,
     },
 };
 
@@ -471,7 +471,7 @@ impl PretendBank {
         .execute(&mut *tx)
         .await?;
         if corrected.rows_affected() == 1 {
-            super::bank_evidence::hold(&mut tx, request_id).await?;
+            super::bank_evidence::hold(&mut tx, request_id, HoldCause::BookingCorrected).await?;
             let original: Option<String> = sqlx::query_scalar(
                 "SELECT original.request_id FROM pretend_bank_received_transfer corrected
                  JOIN pretend_bank_return link ON link.return_number = corrected.transaction_number
@@ -483,7 +483,7 @@ impl PretendBank {
             .fetch_optional(&mut *tx)
             .await?;
             if let Some(key) = original {
-                super::bank_evidence::hold(&mut tx, &key).await?;
+                super::bank_evidence::hold(&mut tx, &key, HoldCause::BookingCorrected).await?;
             }
         }
         tx.commit().await

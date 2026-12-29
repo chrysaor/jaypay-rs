@@ -78,6 +78,7 @@ impl Sent {
     fn held(&self) -> Value {
         let mut held = self.told.clone();
         held["kind"] = "HOLD".into();
+        held["holdNumber"] = 1.into();
         held.as_object_mut().unwrap().remove("transactionNumber");
         held.as_object_mut().unwrap().remove("ofTheAccount");
         held
@@ -341,6 +342,70 @@ async fn another_answer_of_the_bank_holds_the_batch_before_while_and_after_the_l
 }
 
 #[tokio::test]
+async fn each_new_contradiction_of_a_held_batch_is_a_hold_of_the_next_number_and_a_repeat_is_none()
+{
+    for kind in ["REFUSAL", "CANCELLATION"] {
+        let sent = sent(kind).await;
+        let ledger = EvidenceLedger::answering(StatusCode::OK).await;
+        let telling = worker(sent.database(), &ledger.url);
+        deliver_what_is_due(&telling).await;
+        sent.contradict().await;
+        deliver_what_is_due(&telling).await;
+        assert_eq!(ledger.heard(), [sent.told.clone(), sent.held()]);
+        for _ in 0..2 {
+            assert_eq!(sent.sender.inquire(&sent.batch).await, StatusCode::ACCEPTED);
+            sent.all_due().await;
+            deliver_what_is_due(&telling).await;
+            assert_eq!(ledger.heard(), [] as [Value; 0], "{kind}");
+        }
+
+        sent.sql("UPDATE pretend_bank_received_transfer SET refusal_message = 'late'")
+            .await;
+        sent.all_due().await;
+        deliver_what_is_due(&telling).await;
+
+        let mut second = sent.held();
+        second["holdNumber"] = 2.into();
+        assert_eq!(ledger.heard(), [second], "{kind}");
+        bank(&sent.banking)
+            .correct_booking(&key_of(&sent.batch), Some(4999))
+            .await;
+        deliver_what_is_due(&telling).await;
+        let mut third = sent.held();
+        third["holdNumber"] = 3.into();
+        assert_eq!(ledger.heard(), [third], "{kind}");
+        for _ in 0..2 {
+            sent.all_due().await;
+            deliver_what_is_due(&telling).await;
+        }
+        assert_eq!(ledger.heard(), [] as [Value; 0], "{kind}");
+        let holds: Vec<(i64, String, bool)> = sqlx::query_as(
+            "SELECT hold_number, held_because, acknowledged_at IS NOT NULL
+             FROM payout_batch_delivery WHERE kind = 'HOLD' ORDER BY hold_number",
+        )
+        .fetch_all(sent.database().pool())
+        .await
+        .unwrap();
+        assert_eq!(
+            holds,
+            [
+                (1, "BANK_ANSWER".to_owned(), true),
+                (2, "NO_LONGER_PROVEN".to_owned(), true),
+                (3, "BOOKING_CORRECTED".to_owned(), true)
+            ],
+            "{kind}"
+        );
+        let seen: i64 = sqlx::query_scalar(
+            "SELECT count(DISTINCT held_on) FROM payout_batch_delivery WHERE kind = 'HOLD'",
+        )
+        .fetch_one(sent.database().pool())
+        .await
+        .unwrap();
+        assert_eq!(seen, 3);
+    }
+}
+
+#[tokio::test]
 async fn a_closed_batch_is_looked_at_again_without_an_inquiry_and_held_when_its_booking_changed() {
     for kind in ["REFUSAL", "CANCELLATION"] {
         let sent = sent(kind).await;
@@ -520,7 +585,13 @@ async fn a_correction_that_waits_does_not_miss_the_first_look_at_the_booking() {
         .into_iter()
         .map(|(_, kind, _)| kind)
         .collect();
-    assert_eq!(kinds, ["HOLD"]);
+    assert_eq!(kinds, ["HOLD", "HOLD"]);
+    let held: Vec<String> =
+        sqlx::query_scalar("SELECT held_because FROM payout_batch_delivery ORDER BY hold_number")
+            .fetch_all(banking.database.pool())
+            .await
+            .unwrap();
+    assert_eq!(held, ["BOOKING_CORRECTED", "BANK_ANSWER"]);
 }
 
 #[tokio::test]

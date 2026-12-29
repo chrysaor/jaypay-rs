@@ -20,6 +20,7 @@ use crate::{
     Money,
     adapter::{
         adjustment_requests::{self, RequestLink},
+        payout_batch::release::{self, Releases},
         payout_control,
     },
     application::Books,
@@ -37,6 +38,7 @@ pub struct MoneyCarry {
     pub receivables: super::receivables::Actions,
     pub money: Arc<Money>,
     pub pool: PgPool,
+    pub releases: Releases,
     #[cfg(feature = "failpoints")]
     pub failpoints: Arc<crate::failpoints::FailPointRegistry>,
 }
@@ -861,6 +863,7 @@ impl CarryOut for MoneyCarry {
             "MERCHANT_COLLECTION" | "MERCHANT_WRITE_OFF" => self.receivables.carry(request).await,
             LEDGER_ADJUSTMENT => self.adjust_approved(request).await,
             SETTLE_DIRECT_TOP_UP => self.settle_approved(request).await,
+            release::ACTION => self.releases.carry(request).await,
             other => CarriedOut::Overtaken(format!("UNKNOWN_ACTION {other}")),
         }
     }
@@ -875,6 +878,7 @@ impl CarryOut for MoneyCarry {
                     .ok()
                     .map(|open| open.is_some())
             }
+            release::ACTION => self.releases.still_fits(request).await,
             _ => Some(true),
         }
     }

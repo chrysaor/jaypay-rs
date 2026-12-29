@@ -29,7 +29,7 @@ impl BatchWork {
                 BatchOutcome::Refused { .. } | BatchOutcome::Cancelled => Self::Release,
             }),
             BatchEvidence::Return { .. } => Some(Self::Reversal),
-            BatchEvidence::Hold => None,
+            BatchEvidence::Hold { .. } => None,
         }
     }
 }

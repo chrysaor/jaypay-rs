@@ -34,6 +34,27 @@ impl PayoutEvidence {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HoldCause {
+    BankAnswer,
+    NoLongerProven,
+    RefusedByTheLedger,
+    ReturnNotProven,
+    BookingCorrected,
+}
+
+impl HoldCause {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::BankAnswer => "BANK_ANSWER",
+            Self::NoLongerProven => "NO_LONGER_PROVEN",
+            Self::RefusedByTheLedger => "REFUSED_BY_THE_LEDGER",
+            Self::ReturnNotProven => "RETURN_NOT_PROVEN",
+            Self::BookingCorrected => "BOOKING_CORRECTED",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EvidenceStep {
     Nothing,
     Prove(PayoutEvidence),

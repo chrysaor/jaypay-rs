@@ -1,6 +1,7 @@
 mod draft;
 mod evidence;
 mod recheck;
+mod release;
 mod work;
 
 use uuid::Uuid;
@@ -10,6 +11,7 @@ pub use evidence::{
     BatchEvidence, BatchKnown, BatchOutcome, EvidenceVerdict, HeldBecause, Returned,
 };
 pub use recheck::{Checked, RecheckOutcome};
+pub use release::{HeldBatch, OnTheStatements, Seen, Unmet};
 pub use work::{BatchWork, Kept, PaymentSeen, PaymentStep, Progress, StoppedBecause};
 
 pub const MOST_PAYMENTS_OF_A_RECORDING: usize = 100;
