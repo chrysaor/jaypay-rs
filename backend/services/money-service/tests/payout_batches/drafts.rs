@@ -10,15 +10,16 @@ use super::{
 };
 use crate::support::concurrently;
 
-const MANY: i64 = 1_000 * PRICE;
+pub(super) const MANY: i64 = 1_000 * PRICE;
 const PUT_IN: &str = "INSERT INTO payout_batch_item";
-const OPEN_DRAFTS: &str =
+pub(super) const OPEN_DRAFTS: &str =
     "SELECT count(*) FROM payout_batch_draft WHERE sealed_at IS NULL AND emptied_at IS NULL";
-const HELD_ITEMS: &str = "SELECT count(*) FROM payout_batch_item WHERE released_at IS NULL";
-const BATCHES: &str = "SELECT count(*) FROM payout_batch";
+pub(super) const HELD_ITEMS: &str =
+    "SELECT count(*) FROM payout_batch_item WHERE released_at IS NULL";
+pub(super) const BATCHES: &str = "SELECT count(*) FROM payout_batch";
 
 impl Batches {
-    async fn three_recorded(&self, merchant: &str) -> Vec<Paid> {
+    pub(super) async fn three_recorded(&self, merchant: &str) -> Vec<Paid> {
         let mut paid = Vec::new();
         for price in [PRICE, 2 * PRICE, 3 * PRICE] {
             paid.push(self.recorded(merchant, price).await);
@@ -62,7 +63,7 @@ impl Batches {
         );
     }
 
-    async fn dropped_because(&self, draft: &Value) -> Option<String> {
+    pub(super) async fn dropped_because(&self, draft: &Value) -> Option<String> {
         sqlx::query_scalar(
             "SELECT dropped_because FROM payout_batch_draft WHERE batch_id::text = $1",
         )

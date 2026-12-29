@@ -228,6 +228,48 @@ async fn a_draft_that_stopped_keeps_only_its_merchant_waiting_and_says_why() {
     assert_eq!(paying.kept().await, [(other, NET, 1, None, true, false)]);
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_batch_whose_confirmations_stopped_settles_only_once_a_recheck_passed_every_payment() {
+    let (paying, merchant, ids) = paid_to("100-1", &[PRICE, 2 * PRICE, 3 * PRICE]).await;
+    let instance = paying.instance().await;
+    paying.runs(&instance).await;
+    let spoils = async |by: i64| {
+        paying
+            .batches()
+            .money
+            .execute(&format!(
+                "UPDATE payout_obligation SET control_revision = control_revision + {by} WHERE payment_id = {}",
+                ids[1]
+            ))
+            .await;
+    };
+    spoils(1_000_000).await;
+    paying.delivered().await;
+    let batch: Uuid = sqlx::query_scalar("SELECT batch_id FROM payout_batch")
+        .fetch_one(paying.pay.pool())
+        .await
+        .unwrap();
+    let batch = json!({"batchId": batch.to_string()});
+    let settles_nothing = async || {
+        paying.runs_once(&instance).await;
+        assert_eq!(paying.statuses().await, all(&ids, "PAID"));
+        assert_eq!(linked_and_settled(&paying).await, (3, 0));
+    };
+    settles_nothing().await;
+
+    spoils(-1_000_000).await;
+    paying.batches().checks_again(&batch, "again-1").await;
+    settles_nothing().await;
+    paying.batches().post_the_payments().await;
+
+    paying.runs_once(&instance).await;
+    assert_eq!(paying.statuses().await, all(&ids, "SETTLED"));
+    assert_eq!(paying.kept().await, [moved(&merchant, 6 * NET, 3, false)]);
+    paying.sent_once_to(&[("100-1", 6 * NET)]).await;
+    assert_eq!(paying.entries_named("confirmed:payout:").await, 3);
+    paying.books_agree(&instance).await;
+}
+
 async fn a_run_dies_at_each_of(points: &[&'static str]) {
     for point in points {
         let (paying, merchant, ids) = paid_to("100-1", &[PRICE; 5]).await;

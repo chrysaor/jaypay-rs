@@ -136,6 +136,7 @@ async fn an_empty_database_gets_the_tables_the_service_uses_and_no_others() {
             "payout_batch_item",
             "payout_batch_limit_receipt",
             "payout_batch_limit_request",
+            "payout_batch_recheck",
             "payout_batch_reservation",
             "payout_batch_wait",
             "payout_batch_work",

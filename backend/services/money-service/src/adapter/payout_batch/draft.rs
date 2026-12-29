@@ -59,12 +59,14 @@ const NEXT: &str = concat!(
 const PAYMENTS: &str = "SELECT owed.payment_id, owed.batch_order, owed.debit_request_id, owed.merchant_id, \
          owed.owed, owed.offset_kept, owed.sent, owed.fee, \
          coalesce(owed.provenance = 'LIVE' AND owed.currency = $4 AND owed.control_incarnation = $5, false) \
-           AS as_recorded \
+           AS as_recorded, \
+         mine.sent AS taken_in \
      FROM payout_obligation owed \
+     LEFT JOIN payout_batch_item mine ON mine.batch_id = $7 AND mine.payment_id = owed.payment_id \
      WHERE owed.merchant_id = $1 AND owed.for_batch AND owed.sent > 0 \
        AND owed.batch_order > $2 AND owed.batch_order <= $3 \
        AND NOT EXISTS (SELECT 1 FROM payout_batch_item item \
-                       WHERE item.payment_id = owed.payment_id AND item.released_at IS NULL) \
+                       WHERE item.payment_id = owed.payment_id AND item.batch_id <> $7 AND item.released_at IS NULL) \
      ORDER BY owed.batch_order LIMIT $6";
 
 const PUT_IN: &str = "INSERT INTO payout_batch_item (batch_id, payment_id, sent) \
@@ -127,6 +129,7 @@ struct Payment {
     sent: i64,
     fee: Option<i64>,
     as_recorded: bool,
+    taken_in: Option<i64>,
 }
 
 impl Payment {
@@ -232,6 +235,7 @@ impl Draft {
             .bind(CURRENCY)
             .bind(self.incarnation)
             .bind(payments_at_once)
+            .bind(self.batch_id)
             .fetch_all(&mut *tx)
             .await?;
         if payments.is_empty() {
@@ -244,20 +248,15 @@ impl Draft {
             Ok(progress) => progress,
             Err(because) => return self.stop(tx, because).await.map(|()| 0),
         };
+        let (ids, amounts): (Vec<_>, Vec<_>) = payments
+            .iter()
+            .filter(|payment| payment.taken_in.is_none())
+            .map(|payment| (payment.payment_id, payment.sent))
+            .unzip();
         sqlx::query(PUT_IN)
             .bind(self.batch_id)
-            .bind(
-                payments
-                    .iter()
-                    .map(|payment| payment.payment_id)
-                    .collect::<Vec<_>>(),
-            )
-            .bind(
-                payments
-                    .iter()
-                    .map(|payment| payment.sent)
-                    .collect::<Vec<_>>(),
-            )
+            .bind(ids)
+            .bind(amounts)
             .execute(&mut *tx)
             .await?;
         sqlx::query(ADVANCE)
@@ -291,7 +290,8 @@ impl Draft {
         };
         for (payment, id) in payments.iter().zip(&ids) {
             let confirmation = confirmations.get(id).copied().unwrap_or(Kept::Not);
-            let fits = commands.get(id) == Some(&Kept::AsExpected)
+            let fits = payment.taken_in.is_none_or(|sent| sent == payment.sent)
+                && commands.get(id) == Some(&Kept::AsExpected)
                 && payment.seen(records.get(id), confirmation).is_untouched();
             let past = progress
                 .past(payment.batch_order, payment.sent)

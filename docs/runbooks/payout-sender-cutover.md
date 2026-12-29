@@ -49,7 +49,7 @@ A row of the first is a payout that waits for the bank, for the ledger or for a 
 
 ### Why a merchant waits
 
-The Payout batches page of the admin console lists the merchants that wait with the reason in words, since when and who has to act, and next to them each batch with its steps. The page has no action. The rows behind it:
+The Payout batches page of the admin console lists the merchants that wait with the reason in words, since when and who has to act, and next to them each batch with its steps. The one action of the page [checks a stopped batch again](scheduled-jobs.md#check-a-stopped-batch-again). The rows behind it:
 
 `SELECT merchant_id, reason, since, amount, waits_for, noted_at FROM payout_batch_wait ORDER BY since` in the database of payment-service lists every merchant that has something to be paid and was not paid in the last run. `noted_at` is the last run that found the reason, and `waits_for` the batch of `LAST_BATCH_UNFINISHED` and of `BATCH_BEING_MADE`.
 
@@ -60,7 +60,7 @@ The Payout batches page of the admin console lists the merchants that wait with 
 | `OPEN_BATCH` | The end of the batch before, which only the bank can prove |
 | `LAST_BATCH_UNFINISHED` | The job of money-service confirms, reverses or releases the last payment of the batch in `waits_for`, see [its runs](scheduled-jobs.md#the-payments-of-the-payout-batches) |
 | `BATCH_BEING_MADE` | Nothing is wrong. The ledger closed the target of the batch in `waits_for` at `since`, and its job [makes the batch](../flow-states.md#the-draft-of-a-batch) within about a minute. The next run sends it. When the reason stays longer than two runs, look at [the job](scheduled-jobs.md#the-payments-of-the-payout-batches) |
-| `DRAFT_STOPPED` | Nothing yet. A payment of the draft is not as the ledger recorded it. `stopped_because` and `stopped_at_payment` of `payout_batch_draft` in the database of money-service say which |
+| `DRAFT_STOPPED` | A [check](scheduled-jobs.md#check-a-stopped-batch-again) once the cause is gone. A payment of the draft is not as the ledger recorded it. `stopped_because` and `stopped_at_payment` of `payout_batch_draft` in the database of money-service say which |
 | `TOO_MANY_PAYMENTS` | Nothing yet. The merchant has more than 10,000 payments that are in no batch, with those that are not recorded yet, and each later payment adds one |
 | `PAYOUTS_NOT_RECORDED` | An answer of money-service to every payout that was asked. The next run asks again |
 | `LEDGER_NOT_ANSWERED` | An answer of money-service that agrees with the batch kept here. An `ERROR` in the log means that it did not agree |
@@ -117,10 +117,10 @@ Stuck only on the Payout batches page lists the held batches, the returned ones 
 ```sql
 SELECT b.merchant_id, b.batch_id, b.amount, b.closed_as, e.held_because, e.told_kind, e.told_number, e.recorded_at
 FROM payout_batch_evidence e JOIN payout_batch b USING (batch_id)
-WHERE e.kind = 'HOLD' ORDER BY e.recorded_at;
+WHERE e.kind = 'HOLD' AND e.ended_at IS NULL ORDER BY e.recorded_at;
 ```
 
-The merchant gets no batch and no grant meanwhile, and the amount stays unresolved. A movement or a return the bank proves is booked beside the hold. With `PAYOUTS_DO_NOT_MATCH` read [the work of the batch](scheduled-jobs.md#the-payments-of-the-payout-batches) first. Compare the batch with `payout_batch_bank_evidence` and `payout_batch_delivery` of banking-service and with the statement of the bank. No action lifts a hold yet. Do not delete the row and do not change the usage by hand.
+The merchant gets no batch and no grant meanwhile, and the amount stays unresolved. A movement or a return the bank proves is booked beside the hold. A hold for `PAYOUTS_DO_NOT_MATCH` ends when [a check of the stopped work](scheduled-jobs.md#check-a-stopped-batch-again) finds every payment as recorded. For every other reason compare the bank, and for a stopped work beside it do both. Compare the batch with `payout_batch_bank_evidence` and `payout_batch_delivery` of banking-service and with the statement of the bank. No action lifts a hold for what the bank said yet. A row with `ended_at` is a hold that is over, `ended_because` says how: `CHECKED_AGAIN` with the check in `ended_by_recheck`, or `TAKEN_OVER_BY_THE_BANK` when a hold for what the bank said took its place. Do not delete the row and do not change the usage by hand.
 
 To stop delivery, keep the switch off and wait for in-flight requests to finish. Preserve the delivery rows and inspect outstanding attempts before rolling back. Review all outstanding holds before any restart. A banking-service of 0.22.0 reads none of the batch tables.
 
