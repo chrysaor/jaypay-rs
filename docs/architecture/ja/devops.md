@@ -36,6 +36,8 @@ flowchart LR
 
 [Dev のインベントリ演習](../../runbooks/runtime-image-inventory.md)では模擬コンテナをリポジトリ、プラットフォーム、子マニフェストのダイジェストごとにまとめます。提供された Trivy レポートとスナップショットを照合し、スキャンに失敗した件数を集計します。
 
+`main` のネイティブ amd64 Smoke は、実験を有効にすると検証済みの依存レイヤーを再利用できます。既定では無効です。決定 [0293](../../decisions/0293-main-smoke-can-reuse-verified-build-dependencies.md) を参照してください。
+
 ## 評価
 
 | 能力 | 状態 | 根拠と範囲 |
