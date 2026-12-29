@@ -33,7 +33,7 @@ const JOB_NOT_FOUND: Refusal = Refusal {
     message: "This service runs no scheduled job with this name. Read the jobs again.",
 };
 
-const INVALID_REQUEST_KEY: Refusal = Refusal {
+pub const INVALID_REQUEST_KEY: Refusal = Refusal {
     error: "INVALID_REQUEST_KEY",
     message: "Send requestKey, 1 to 100 characters, the same for each try of one action.",
 };
@@ -63,7 +63,7 @@ const JOB_NOT_PAUSED: Refusal = Refusal {
     message: "The job is not paused, so nothing changed. A pause whose end has passed is over by itself.",
 };
 
-const REQUEST_KEY_REUSED: Refusal = Refusal {
+pub const REQUEST_KEY_REUSED: Refusal = Refusal {
     error: "REQUEST_KEY_REUSED",
     message: "This requestKey was sent with another action, reason, staff member or end of the pause. Send a new key for a new action.",
 };
@@ -287,7 +287,7 @@ async fn changes_of<J: Job>(
     }
 }
 
-fn request_key(sent: Sent<String>) -> Option<String> {
+pub fn request_key(sent: Sent<String>) -> Option<String> {
     sent.read().ok().flatten().filter(|key| {
         !key.trim().is_empty()
             && key.chars().count() <= LONGEST_REQUEST_KEY

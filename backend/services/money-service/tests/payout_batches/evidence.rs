@@ -23,7 +23,7 @@ pub(super) struct Granted {
 }
 
 impl Batches {
-    async fn evidence_body(&self, batch: &Value, kind: &str, number: i64) -> Value {
+    pub(super) async fn evidence_body(&self, batch: &Value, kind: &str, number: i64) -> Value {
         let (incarnation, revision, account): (uuid::Uuid, i64, i64) = sqlx::query_as(
             "SELECT incarnation, control_revision, account_id FROM payout_batch_reservation
              WHERE batch_id::text = $1",
@@ -53,7 +53,7 @@ impl Batches {
         body
     }
 
-    async fn told(&self, body: &Value) -> StatusCode {
+    pub(super) async fn told(&self, body: &Value) -> StatusCode {
         let answer = self
             .post(&self.banking, EVIDENCE, body)
             .send()
@@ -94,7 +94,7 @@ impl Batches {
             .await
     }
 
-    async fn unresolved(&self) -> i64 {
+    pub(super) async fn unresolved(&self) -> i64 {
         self.usage().await.2
     }
 

@@ -5,6 +5,27 @@ import subprocess
 import sys
 
 
+QUIET_FOLDERS = {".github", "agent", "deploy", "docs", "frontend", "infra", "scripts"}
+QUIET_FILES = {".gitignore", ".trivyignore.yaml", "LICENSE", "image-exceptions.json", "zap-baseline.json"}
+TEST_RULES = {
+    ".github/workflows/ci.yml",
+    "scripts/verify/affected_crates.py",
+    "scripts/verify/backend-timings.json",
+    "scripts/verify/backend_scope.py",
+    "scripts/verify/backend_shares.py",
+    "scripts/verify/deadline.py",
+    "scripts/verify/remove-left-test-containers.sh",
+    "scripts/verify/verify.sh",
+}
+
+
+def quiet(path):
+    if path in TEST_RULES:
+        return False
+    folder, _, rest = path.partition("/")
+    return folder in QUIET_FOLDERS if rest else path in QUIET_FILES or path.endswith(".md")
+
+
 def crate_folders(metadata):
     members = set(metadata["workspace_members"])
     return {
@@ -79,6 +100,8 @@ def affected(metadata, root, changed, reads):
         full = os.path.join(root, path)
         readers |= read_by(reads, path)
         if not full.startswith(backend + os.sep):
+            if not quiet(path):
+                return None
             continue
         owner = next((name for name, folder in folders.items() if full.startswith(folder + os.sep)), None)
         if owner is None:
@@ -95,19 +118,23 @@ def affected(metadata, root, changed, reads):
 
 
 def changed_files(root, base):
-    def lines(*command):
-        return subprocess.run(command, cwd=root, check=True, capture_output=True, text=True).stdout.split()
+    def paths(*command):
+        listed = subprocess.run(command, cwd=root, check=True, capture_output=True, text=True).stdout
+        return {path for path in listed.split("\0") if path}
 
     return sorted(
-        set(lines("git", "diff", "--name-only", f"{base}...HEAD"))
-        | set(lines("git", "diff", "--name-only", "HEAD"))
-        | set(lines("git", "ls-files", "--others", "--exclude-standard"))
+        paths("git", "diff", "--name-only", "--no-renames", "-z", f"{base}...HEAD")
+        | paths("git", "diff", "--name-only", "--no-renames", "-z", "HEAD")
+        | paths("git", "ls-files", "--others", "--exclude-standard", "-z")
     )
 
 
 def main():
     root = os.path.abspath(sys.argv[1])
     base = sys.argv[2]
+    if not base:
+        print("all")
+        return
     metadata = json.loads(
         subprocess.run(
             ["cargo", "metadata", "--no-deps", "--format-version", "1", "--locked"],
@@ -118,7 +145,7 @@ def main():
         ).stdout
     )
     found = affected(metadata, root, changed_files(root, base), reads_of_crates(root, crate_folders(metadata)))
-    print("all" if found is None else " ".join(found))
+    print("all" if found is None else " ".join(found) or "none")
 
 
 if __name__ == "__main__":

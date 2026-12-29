@@ -29,6 +29,8 @@ mod payment_pays;
 mod posting;
 #[path = "payout_batches/progress.rs"]
 mod progress;
+#[path = "payout_batches/rechecks.rs"]
+mod rechecks;
 #[path = "payout_batches/recording.rs"]
 mod recording;
 #[path = "payout_batches/rollback_to_0_22_0.rs"]

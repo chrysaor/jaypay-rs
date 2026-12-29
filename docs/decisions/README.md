@@ -9,6 +9,7 @@ Unreleased decisions stay here until their release ships. The release column nam
 | # | Decision | Release | Status | Evidence |
 | --- | --- | --- | --- | --- |
 | [0295](0295-rehearse-trivy-operator-before-installation.md) | Rehearse Trivy Operator before installation | 0.23.0 (unreleased) | accepted | [#1021](https://github.com/chrysaor/jaypay-rs/issues/1021) |
+| [0294](0294-a-pull-request-tests-the-services-it-affects-and-main-tests-all.md) | A pull request tests the services it affects, and main tests all | 0.23.0 (unreleased) | accepted | [#1152](https://github.com/chrysaor/jaypay-rs/issues/1152) |
 | [0293](0293-main-smoke-can-reuse-verified-build-dependencies.md) | Main Smoke can reuse verified build dependencies | 0.24.0 (unreleased) | accepted | [#396](https://github.com/chrysaor/jaypay-rs/issues/396) |
 | [0292](0292-settlement-verifies-external-postgresql-over-tls.md) | Settlement verifies external PostgreSQL over TLS | 0.24.0 (unreleased) | accepted | [#194](https://github.com/chrysaor/jaypay-rs/issues/194) |
 | [0291](0291-a-merchant-is-paid-once-a-banking-day-by-one-transfer-for-many-payments.md) | A merchant is paid once a banking day by one transfer for many payments | 0.23.0 (unreleased) | accepted | [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073) |

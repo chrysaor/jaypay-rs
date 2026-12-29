@@ -302,9 +302,9 @@ docker_host() {
   [ -z "${DOCKER_HOST:-}" ] || export DOCKER_HOST
 }
 
-backend_packages() {
-  if [ -n "${VERIFY_BACKEND_PACKAGES:-}" ]; then
-    echo "$VERIFY_BACKEND_PACKAGES"
+affected_backend() {
+  if [ -n "${VERIFY_BACKEND_AFFECTED:-}" ]; then
+    echo "$VERIFY_BACKEND_AFFECTED"
   elif [ "${VERIFY_BACKEND:-$([ -n "${CI:-}" ] && echo all || echo affected)}" = all ]; then
     echo all
   else
@@ -313,35 +313,33 @@ backend_packages() {
 }
 
 step_backend() {
-  local scope=(--workspace) linted package packages
-  packages=$(backend_packages) || return
-  if [ -z "$packages" ]; then
-    echo "no backend crate changed against ${VERIFY_BACKEND_BASE:-origin/main}; VERIFY_BACKEND=all tests them all"
+  local affected scopes tested linted share=()
+  affected=$(affected_backend) || return
+  scopes=$(VERIFY_BACKEND_AFFECTED=$affected python3 scripts/verify/backend_scope.py) || return
+  { read -ra tested; read -ra linted; } <<<"$scopes"$'\n'
+  echo "backend crates: $affected"
+  if [ $((${#tested[@]} + ${#linted[@]})) = 0 ]; then
+    echo "nothing of this run changed; VERIFY_BACKEND=all tests every crate"
     return 0
-  fi
-  if [ "$packages" != all ]; then
-    echo "backend crates: $packages"
-    scope=()
-    for package in $packages; do scope+=(-p "$package"); done
-  fi
-  linted=("${scope[@]}")
-  for package in ${VERIFY_BACKEND_EXCLUDE:-}; do scope+=(--exclude "$package"); done
-  local crates=("${scope[@]}") share=() targets
-  if [ -n "${VERIFY_BACKEND_SHARE:-}" ]; then
-    targets=$(python3 scripts/verify/backend_shares.py . "$VERIFY_BACKEND_SHARE" $packages) || return
-    read -ra share <<<"$targets"
-    echo "backend tests: the share $VERIFY_BACKEND_SHARE of $packages"
-    scope+=("${share[@]}")
   fi
   docker_host
   bash scripts/verify/remove-left-test-containers.sh || return
   (cd backend && rm -rf target/skeleton && sh skeleton.sh target/skeleton && cargo fetch --locked --quiet --manifest-path target/skeleton/Cargo.toml) || return
-  if [ -z "${VERIFY_BACKEND_PACKAGES:-}" ]; then
+  if [ ${#linted[@]} != 0 ]; then
     (cd backend && cargo fmt --all --check && cargo clippy --locked "${linted[@]}" --all-targets -- -D warnings) || return
   fi
-  (cd backend && cargo test --locked "${scope[@]}" --no-run && python3 ../scripts/verify/deadline.py "${VERIFY_TEST_DEADLINE:-2700}" cargo test --locked "${scope[@]}") || return
+  if [ ${#tested[@]} = 0 ]; then
+    echo "the other parts test the crates that changed"
+    return 0
+  fi
+  if [ -n "${VERIFY_BACKEND_SHARE:-}" ]; then
+    share=$(python3 scripts/verify/backend_shares.py . "$VERIFY_BACKEND_SHARE" "${tested[@]:1}") || return
+    read -ra share <<<"$share"
+    echo "backend tests: the share $VERIFY_BACKEND_SHARE of ${tested[*]:1}"
+  fi
+  (cd backend && cargo test --locked "${tested[@]}" ${share[@]+"${share[@]}"} --no-run && python3 ../scripts/verify/deadline.py "${VERIFY_TEST_DEADLINE:-2700}" cargo test --locked "${tested[@]}" ${share[@]+"${share[@]}"}) || return
   if [ -n "${VERIFY_BACKEND_SHARE:-}" ] && [ "${VERIFY_BACKEND_SHARE%%/*}" = 1 ]; then
-    (cd backend && cargo test --locked "${crates[@]}" --doc)
+    (cd backend && cargo test --locked "${tested[@]}" --doc)
   fi
 }
 
