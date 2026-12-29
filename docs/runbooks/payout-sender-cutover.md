@@ -128,10 +128,24 @@ To release the holds for what the bank said:
 2. As an operator press Release the holds and give the reason. The request names the last hold you saw.
 3. Another staff member approves it on the Approvals page, under Wallets and the ledger. The ledger checks everything again then. When a hold came meanwhile or a line changed, the approval ends as overtaken, the batch stays held and step 1 begins again.
 
+A batch that is still open, because the bank never proved how its transfer ended, shows `OUTCOME_NOT_PROVEN` there. To close it as cancelled:
+
+1. Make sure with the bank that the transfer did not arrive. Then, as an operator, press Ask the bank to cancel under Cancel at the bank and give the reason. banking-service asks the bank under the request id of the batch and keeps the answer. From then on the batch is held, whatever the bank answered, and it no longer ends by itself as refused or cancelled.
+2. Read the answer. Only an answer that the transfer is cancelled or was refused, for the record of this very transfer and with no money moved, confirms the cancel, and the page then names the bank number. No answer, a transfer the bank still processes and one the bank does not know confirm nothing: ask again later. Asking twice does no harm.
+3. Wait for the statements. Release of the holds lists what is missing and names the day of the last statement, the second banking day after the last hold. A line of the transfer on any of them keeps the batch open.
+4. Press Close the batch as cancelled and give the reason. Another staff member approves it on the Approvals page. The ledger checks all of it again, and an answer of the bank or a statement that changed meanwhile ends the approval as overtaken.
+
+The payments of a closed batch are in the batch of the next payout day. If the transfer shows up after the close, in an answer of the bank or on a statement, the batch is held again and its merchant gets no further batch: reconcile it with the bank at once, because the same payments may have been paid a second time. The requests to the bank are in the database of banking-service:
+
+```sql
+SELECT cancel_id, staff, reason_code, reason, answer, cancelled_number, asked_at
+FROM payout_batch_cancel_request WHERE batch_id = '<batch id>' ORDER BY cancel_id;
+```
+
 A release sends no money. The amount leaves what is unresolved, payment-service settles what is left of the batch in its next run, and the merchant is in the ordinary batch of the next payout day. `payout_batch_hold_release` keeps each request with its approval:
 
 ```sql
-SELECT r.release_id, r.approval_id, r.through_hold, r.asked_at, a.status, a.requested_by, a.outcome
+SELECT r.release_id, r.approval_id, r.through_hold, r.closes_as, r.asked_at, a.status, a.requested_by, a.outcome
 FROM payout_batch_hold_release r JOIN approval_request a ON a.approval_id = r.approval_id
 WHERE r.batch_id = '<batch id>' ORDER BY r.release_id;
 ```
