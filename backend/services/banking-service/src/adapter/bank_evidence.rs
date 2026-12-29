@@ -7,7 +7,7 @@ use super::payout_attempt::Attempt;
 use crate::{
     COMPANY_BANK_ACCOUNT_NUMBER,
     domain::{
-        AccountRefusal, BankLookup, EvidenceStep, HoldCause, PayoutEvidence, RefusalCode,
+        AccountRefusal, BankLookup, EvidenceStep, HoldCause, PayoutEvidence, RefusalCode, SentBack,
         after_an_answer,
     },
 };
@@ -147,7 +147,8 @@ const SEEN_OF_THE_BANK: &str = "SELECT concat_ws('|', \
 const SENT_BACK: &str = "SELECT EXISTS (SELECT FROM payout_batch_attempt a \
        JOIN pretend_bank_received_transfer r ON r.request_id = a.attempt_key \
        JOIN pretend_bank_return back ON back.original_number = r.transaction_number \
-     WHERE a.batch_id = $1)";
+     WHERE a.batch_id = $1), \
+     (SELECT transaction_number FROM payout_batch_delivery WHERE batch_id = $1 AND kind = 'RETURN')";
 
 pub(super) async fn hold(
     db: &mut PgConnection,
@@ -178,40 +179,36 @@ pub(super) async fn held(
         .bind(batch_id)
         .fetch_one(&mut *db)
         .await?;
-    let sent_back: bool = sqlx::query_scalar(SENT_BACK)
+    let (bank_sent_back, queued_return): (bool, Option<i64>) = sqlx::query_as(SENT_BACK)
         .bind(batch_id)
         .fetch_one(&mut *db)
         .await?;
-    let return_unproven = sent_back && return_in(db, batch_id, zone).await?.is_none();
-    let cancel_asked: bool = sqlx::query_scalar(CANCEL_ASKED)
-        .bind(batch_id)
-        .fetch_one(&mut *db)
-        .await?;
+    let sent_back = SentBack::of(
+        bank_sent_back,
+        return_in(db, batch_id, zone).await?,
+        queued_return,
+    );
     let cancelled = cancelled_in(db, batch_id).await?;
     let seen = match cancelled {
-        Some(number) => format!("{seen}|{return_unproven}|cancelled:{number}"),
-        None => format!("{seen}|{return_unproven}"),
+        Some(number) => format!("{seen}|{}|cancelled:{number}", sent_back.name()),
+        None => format!("{seen}|{}", sent_back.name()),
     };
     let number: Option<i64> = sqlx::query_scalar(
         "INSERT INTO payout_batch_delivery
-             (batch_id, kind, hold_number, held_because, held_on, return_unproven, cancelled_number,
+             (batch_id, kind, hold_number, held_because, held_on, sent_back, cancelled_number,
               queued_at, due_at)
          SELECT $1, 'HOLD',
              (SELECT coalesce(max(hold_number), 0) + 1 FROM payout_batch_delivery WHERE batch_id = $1),
              $2, $3, $4, $5, clock_timestamp(), clock_timestamp()
-         WHERE NOT EXISTS (SELECT FROM payout_batch_delivery said
-                           WHERE said.batch_id = $1 AND said.kind = 'HOLD' AND said.held_on = $3
-                             AND (NOT $6 OR said.hold_number = (
-                                 SELECT max(last.hold_number) FROM payout_batch_delivery last
-                                 WHERE last.batch_id = $1 AND last.kind = 'HOLD')))
+         WHERE (SELECT held_on FROM payout_batch_delivery
+                WHERE batch_id = $1 AND kind = 'HOLD' ORDER BY hold_number DESC LIMIT 1) IS DISTINCT FROM $3
          RETURNING hold_number",
     )
     .bind(batch_id)
     .bind(because.name())
     .bind(&seen)
-    .bind(return_unproven)
+    .bind(sent_back.name())
     .bind(cancelled)
-    .bind(cancel_asked)
     .fetch_optional(&mut *db)
     .await?;
     if let Some(hold_number) = number {
@@ -219,16 +216,13 @@ pub(super) async fn held(
             attempt_key,
             hold_number,
             because = because.name(),
-            return_unproven,
+            sent_back = sent_back.name(),
             cancelled,
             "The bank evidence of a payout batch contradicts itself or the ledger, so the batch is held"
         );
     }
     Ok(cancelled)
 }
-
-const CANCEL_ASKED: &str =
-    "SELECT EXISTS (SELECT FROM payout_batch_cancel_request WHERE batch_id = $1)";
 
 macro_rules! the_transfer_that_moved_nothing {
     () => {

@@ -15,7 +15,7 @@ Every line holds, or the check waits.
 | The job `tell-of-confirmed-bank-accounts` runs | It makes a member valid whose notice was lost | [The notices of banking-service](scheduled-jobs.md#the-notices-of-banking-service): not `PAUSED`, not `OVERDUE`, and the last run ended `DONE` |
 | The last instance of banking-service 0.22.0 stopped more than 24 hours ago | It stored accounts without asking the bank, and the job tells of every registration of the last 24 hours. A member the check turned off for such an account would be valid again within 10 minutes | The time the rollout of banking-service ended |
 | Nobody plans to take a service back to 0.22.0 | See [Before you take a service back](#before-you-take-a-service-back) | The release notes of the environment |
-| The gateway routes the two requests for an admin | It has no route until the owner approved one | `GET` answers 200 through the admin console session, and not 404 |
+| The gateway of the environment routes the two requests for an admin | A gateway of 0.22.0 has no route to them | `GET` answers 200 through the admin console session, and not 404 |
 | The owner approved the run for this environment, with the count of the step below | The rule of the repository for a change of what members may do | The issue or the ticket, which goes into `reference` |
 
 ## Count

@@ -12,7 +12,7 @@ use super::{
     ledger_contract::{Evidence, Ledger, Told},
     payout_attempt::Attempt,
 };
-use crate::domain::{HoldCause, PayoutEvidence};
+use crate::domain::{HoldCause, PayoutEvidence, SentBack};
 
 const LOOK_AGAIN: Duration = Duration::from_secs(30);
 const TELL_WHAT_WAS_REFUSED_AGAIN: Duration = Duration::from_secs(60 * 60);
@@ -47,7 +47,7 @@ struct Due {
     batch_id: PayoutPublicId,
     kind: String,
     hold_number: i64,
-    return_unproven: Option<bool>,
+    sent_back: Option<String>,
     cancelled_number: Option<i64>,
     transaction_number: Option<i64>,
     of_the_account: Option<bool>,
@@ -76,7 +76,7 @@ impl Due {
             },
             PayoutEvidence::Hold => Evidence::Hold {
                 hold_number: self.hold_number,
-                return_not_proven: self.return_unproven?,
+                sent_back: SentBack::named(self.sent_back.as_deref()?)?,
                 cancelled_number: self.cancelled_number,
             },
         };
@@ -87,7 +87,7 @@ impl Due {
 macro_rules! due {
     ($of:literal) => {
         concat!(
-            "SELECT d.batch_id, d.kind, d.hold_number, d.return_unproven, d.cancelled_number, d.transaction_number, \
+            "SELECT d.batch_id, d.kind, d.hold_number, d.sent_back, d.cancelled_number, d.transaction_number, \
                d.of_the_account, \
                (SELECT m.transaction_number FROM payout_batch_delivery m \
                 WHERE m.batch_id = d.batch_id AND m.kind = 'MOVEMENT') AS movement_number, \

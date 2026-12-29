@@ -25,14 +25,14 @@ impl Granted {
         body
     }
 
-    async fn banking_holds(&self, hold: i64, cancelled: Option<i64>) {
+    async fn banking_holds_with(&self, hold: i64, cancelled: Option<i64>) {
         let body = self.hold_of_banking(hold, cancelled).await;
         assert_eq!(self.batches.told(&body).await, StatusCode::OK);
     }
 
     async fn cancel_confirmed() -> Self {
         let granted = Self::start().await;
-        granted.banking_holds(1, Some(CANCELLED)).await;
+        granted.banking_holds_with(1, Some(CANCELLED)).await;
         granted.batches.every_statement_is_taken().await;
         granted
     }
@@ -219,7 +219,7 @@ async fn nothing_is_closed_while_one_thing_a_close_needs_is_missing() {
     assert_eq!(status, StatusCode::CONFLICT, "{open}");
     assert_eq!(open["error"], "PAYOUT_BATCH_NOT_HELD", "{open}");
 
-    granted.banking_holds(1, None).await;
+    granted.banking_holds_with(1, None).await;
     batches.every_statement_is_taken().await;
     assert_eq!(
         batches.unmet(&granted.batch).await,
@@ -230,7 +230,7 @@ async fn nothing_is_closed_while_one_thing_a_close_needs_is_missing() {
         json!(null)
     );
 
-    granted.banking_holds(2, Some(CANCELLED)).await;
+    granted.banking_holds_with(2, Some(CANCELLED)).await;
     assert_eq!(batches.unmet(&granted.batch).await, json!([]));
     assert_eq!(
         batches.releasable(&granted.batch).await["closesAs"],
@@ -269,7 +269,7 @@ async fn nothing_is_closed_while_one_thing_a_close_needs_is_missing() {
         batches.money.execute("DELETE FROM cash_item").await;
     }
 
-    granted.banking_holds(3, None).await;
+    granted.banking_holds_with(3, None).await;
     assert_eq!(
         batches.unmet(&granted.batch).await,
         json!(["OUTCOME_NOT_PROVEN"])
@@ -325,7 +325,7 @@ async fn what_the_bank_says_between_the_request_and_the_approval_overtakes_the_c
     let batches = &granted.batches;
     let asked = batches.asks_to_release(&granted.batch, "close-1").await;
 
-    granted.banking_holds(2, None).await;
+    granted.banking_holds_with(2, None).await;
     let (status, overtaken) = batches.approves(APPROVER, &asked["approvalId"]).await;
 
     assert_eq!(status, StatusCode::OK, "{overtaken}");
@@ -571,14 +571,14 @@ async fn a_transfer_that_shows_up_after_the_close_holds_the_batch_again_and_its_
     let batches = &granted.batches;
     batches.releases(&granted.batch, "close-1").await;
     batches.post_the_payments().await;
-    granted.banking_holds(1, Some(CANCELLED)).await;
+    granted.banking_holds_with(1, Some(CANCELLED)).await;
     granted
         .is_closed_as_cancelled(json!([[1, "TOLD_BY_BANKING", "RELEASED"]]))
         .await;
     batches.a_day_passes().await;
     let next = batches.made(&granted.merchant).await;
 
-    granted.banking_holds(2, None).await;
+    granted.banking_holds_with(2, None).await;
 
     let again = json!([
         [1, "TOLD_BY_BANKING", "RELEASED"],
@@ -619,8 +619,8 @@ async fn the_last_hold_of_banking_decides_whether_a_cancel_is_confirmed_in_whate
     let batches = &granted.batches;
     let holds = "SELECT count(*) FROM payout_batch_evidence WHERE kind = 'HOLD'";
 
-    granted.banking_holds(2, None).await;
-    granted.banking_holds(1, Some(CANCELLED)).await;
+    granted.banking_holds_with(2, None).await;
+    granted.banking_holds_with(1, Some(CANCELLED)).await;
     batches.every_statement_is_taken().await;
 
     for _ in 0..2 {
@@ -632,8 +632,8 @@ async fn the_last_hold_of_banking_decides_whether_a_cancel_is_confirmed_in_whate
             batches.releasable(&granted.batch).await["closesAs"],
             json!(null)
         );
-        granted.banking_holds(1, Some(CANCELLED)).await;
-        granted.banking_holds(2, None).await;
+        granted.banking_holds_with(1, Some(CANCELLED)).await;
+        granted.banking_holds_with(2, None).await;
         assert_eq!(batches.total(holds).await, 2);
     }
     let (status, refused) = batches
@@ -642,8 +642,8 @@ async fn the_last_hold_of_banking_decides_whether_a_cancel_is_confirmed_in_whate
     assert_eq!(status, StatusCode::CONFLICT, "{refused}");
     assert_eq!(refused["error"], "PAYOUT_HOLD_NOT_RELEASABLE", "{refused}");
 
-    granted.banking_holds(4, Some(CANCELLED)).await;
-    granted.banking_holds(3, None).await;
+    granted.banking_holds_with(4, Some(CANCELLED)).await;
+    granted.banking_holds_with(3, None).await;
     batches.every_statement_is_taken().await;
 
     assert_eq!(batches.unmet(&granted.batch).await, json!([]));

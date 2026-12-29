@@ -13,7 +13,7 @@ use crate::{
         CURRENCY, Entry,
         payout_batch::{
             BatchEvidence, BatchKnown, BatchOutcome, BatchWork, EvidenceVerdict, HeldBecause,
-            Returned,
+            Returned, SentBack,
         },
     },
 };
@@ -35,7 +35,7 @@ const TOLD_BEFORE: &str = "SELECT EXISTS (SELECT 1 FROM payout_batch_evidence \
        AND told_number IS NOT DISTINCT FROM $4 AND told_hold IS NOT DISTINCT FROM $5)";
 
 const HOLD: &str = "INSERT INTO payout_batch_evidence \
-       (batch_id, kind, held_because, told_kind, told_number, told_hold, told_return_unproven, \
+       (batch_id, kind, held_because, told_kind, told_number, told_hold, told_sent_back, \
         told_cancelled_number, hold_number, recorded_at) \
      SELECT $1, 'HOLD', $2, $3, $4, $5, $6, $7, coalesce(max(hold_number), 0) + 1, clock_timestamp() \
      FROM payout_batch_evidence WHERE batch_id = $1 AND kind = 'HOLD' \
@@ -113,7 +113,7 @@ pub async fn take_evidence(
             told_kind: told.kind(),
             told_number: told.number(),
             told_hold: told.hold_number(),
-            told_return_unproven: told.return_not_proven(),
+            told_sent_back: told.sent_back(),
             told_cancelled_number: told.cancelled_number(),
         };
         hold(&mut tx, terms.batch_id, contradiction).await?;
@@ -224,7 +224,7 @@ pub(super) struct Contradiction<'a> {
     pub told_kind: &'a str,
     pub told_number: Option<i64>,
     pub told_hold: Option<i64>,
-    pub told_return_unproven: Option<bool>,
+    pub told_sent_back: Option<SentBack>,
     pub told_cancelled_number: Option<i64>,
 }
 
@@ -259,7 +259,7 @@ pub(super) async fn hold(
         .bind(told.told_kind)
         .bind(told.told_number)
         .bind(told.told_hold)
-        .bind(told.told_return_unproven)
+        .bind(told.told_sent_back.map(SentBack::name))
         .bind(told.told_cancelled_number)
         .fetch_one(&mut *tx)
         .await?;

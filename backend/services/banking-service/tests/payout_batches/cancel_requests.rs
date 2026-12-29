@@ -166,10 +166,16 @@ async fn a_cancel_the_bank_confirms_is_told_in_a_hold_and_the_batch_is_never_clo
             heard[0]["kind"],
             heard[0]["holdNumber"],
             heard[0]["cancelledNumber"],
-            heard[0]["returnNotProven"],
+            heard[0]["sentBack"],
             heard[0]["attemptKey"]
         ]),
-        json!(["HOLD", 1, number.to_string(), false, key_of(&sent.batch)]),
+        json!([
+            "HOLD",
+            1,
+            number.to_string(),
+            "NOTHING",
+            key_of(&sent.batch)
+        ]),
         "{heard:?}"
     );
     for _ in 0..2 {
