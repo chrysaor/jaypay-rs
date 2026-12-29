@@ -23,6 +23,10 @@ const notices = 'tell-of-confirmed-bank-accounts'
 const bankingJobs = 'GET /api/banking/banking/jobs'
 const bankingChanges = `${bankingJobs}/${notices}/changes`
 const runOfTheNotices = `POST /api/banking/banking/jobs/${notices}/run-now`
+const batches = 'post-the-payments-of-batches'
+const moneyJobs = 'GET /api/money/money/jobs'
+const moneyChanges = `${moneyJobs}/${batches}/changes`
+const runOfTheBatches = `POST /api/money/money/jobs/${batches}/run-now`
 const pauseRoute = `POST /api/wallet/wallet/jobs/${topUps}/pause`
 const resumeRoute = `POST /api/wallet/wallet/jobs/${topUps}/resume`
 const runRoute = `POST /api/wallet/wallet/jobs/${topUps}/run-now`
@@ -46,6 +50,8 @@ const ofTheRemittances = { ...idle, name: remittances, offsetSeconds: 900, nextS
 const ofTheDeletion = { ...idle, name: forgets, offsetSeconds: 300, nextSlotAt: '2026-12-26T04:05:00.000Z' }
 
 const ofTheNotices = { ...idle, name: notices, periodSeconds: 600, nextSlotAt: '2026-12-26T03:30:00.000Z' }
+
+const ofTheBatches = { ...idle, name: batches, periodSeconds: 60, nextSlotAt: '2026-12-26T03:21:00.000Z' }
 
 const pause = {
   changeId: 5,
@@ -95,6 +101,8 @@ function routesOf(role: TestRole = 'ADMIN', job: object = idle): Routes {
     [moneyQueryChanges]: changes(),
     [bankingJobs]: jobs(ofTheNotices),
     [bankingChanges]: changes(),
+    [moneyJobs]: jobs(ofTheBatches),
+    [moneyChanges]: changes(),
   }
 }
 
@@ -244,6 +252,42 @@ describe('the scheduled jobs', () => {
     expect(sentTo(received, runOfTheNotices)).toHaveLength(1)
   })
 
+  test('says of the payments of the payout batches that a pause keeps the next payout of a merchant waiting, and asks for a run', async () => {
+    const { received, change } = changingRoutes({
+      ...routesOf('ADMIN'),
+      [runOfTheBatches]: { body: { change: asked, job: { ...ofTheBatches, states: ['RUN_ASKED'], runAsked: asked } } },
+    })
+    const user = renderApp(page)
+
+    const job = await region('Payments of the payout batches')
+    expect(job.getByText('money-service, every 1 minute')).toBeInTheDocument()
+    expect(job.queryByRole('link', { name: 'Passes of this check' })).not.toBeInTheDocument()
+    await user.click(job.getByRole('button', { name: 'Pause' }))
+    expect(within(job.getByText(/Before you pause the payments of the payout batches/)).getAllByRole('listitem').map((item) => item.textContent)).toEqual([
+      'The money the bank moved is booked all the same. While the job is paused, no payment of a batch is confirmed, taken back or released for the next one.',
+      'A merchant whose batch waits gets no next payout until the job ran again and its batch is done. Each other merchant is paid as before.',
+      'No alert fires for a job that is paused. This page shows the pause until it ends.',
+      'A run the pause stopped does not come back with the resume. The next run goes on after the last payment that was written.',
+    ])
+    await user.click(job.getByRole('button', { name: 'Cancel' }))
+    await user.click(job.getByRole('button', { name: 'Run now' }))
+    await givesAReason(user, 'the run of the payments of the payout batches', 'A merchant waits')
+    change({ [moneyJobs]: jobs(ofTheBatches) })
+    await user.click(screen.getByRole('button', { name: 'Ask for the run' }))
+
+    expect(await job.findByRole('status')).toHaveTextContent('The next look of a worker starts it, a few seconds later')
+    expect(sentTo(received, runOfTheBatches)).toHaveLength(1)
+  })
+
+  test('says in seconds how late a run of the payments of the payout batches may start', async () => {
+    const late = { ...ofTheBatches, states: ['OVERDUE'], lastRun: null, overdueSlotAt: '2026-12-26T03:19:00.000Z' }
+    changingRoutes({ ...routesOf(), [moneyJobs]: jobs(late) })
+    renderApp(page)
+
+    const job = await region('Payments of the payout batches')
+    expect(job.getByText(/a pass starts within 30 seconds of its slot\. Read the log of money-service-jobs\./)).toBeInTheDocument()
+  })
+
   test('says of a run asked for the deletion that the next wake of its CronJob starts it, up to an hour later, and not within a minute', async () => {
     const runOfTheDeletion = `POST /api/money-query/money/query/jobs/${forgets}/run-now`
     const askedFor = {
@@ -358,6 +402,7 @@ describe('the scheduled jobs', () => {
       'Check of the payments against the ledger',
       'Deletion of the old records of counted top-ups',
       'Notices of confirmed bank accounts',
+      'Payments of the payout batches',
     ])
     await user.click(await job.findByRole('button', { name: 'Run now' }))
     await givesAReason(user, 'the run of the check of the remittances', 'Compare after the restore')
