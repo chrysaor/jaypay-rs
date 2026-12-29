@@ -1,5 +1,7 @@
-import { call } from '@jaypay/api/client'
+import { call, postJson } from '@jaypay/api/client'
+import { beforeOf } from '@jaypay/ui/trail'
 import { z } from 'zod'
+import type { ReasonCode } from './remittanceReview'
 
 const workSchema = z.object({
   kind: z.string(),
@@ -80,6 +82,34 @@ const settlementSchema = z.object({
   settledAt: z.string().nullable(),
 })
 
+const recheckSchema = z.object({
+  recheckId: z.number(),
+  kind: z.string(),
+  requestKey: z.string(),
+  staff: z.string().nullable(),
+  reasonCode: z.string(),
+  reason: z.string(),
+  reference: z.string().nullable(),
+  askedAt: z.string(),
+  stoppedAt: z.string(),
+  stoppedBecause: z.string(),
+  stoppedAtPayment: z.string().nullable(),
+  payments: z.number(),
+  amount: z.number(),
+})
+
+const recheckKeptSchema = recheckSchema.extend({
+  outcome: z.string(),
+  heldSince: z.string().nullable(),
+  holdEndedAt: z.string().nullable(),
+})
+
+const recheckedSchema = z.object({ recheck: recheckSchema, batch: batchSchema })
+
+const rechecksSchema = z.object({ rechecks: z.array(recheckKeptSchema), nextBefore: z.number().nullable() })
+
+export type RecheckKept = z.output<typeof recheckKeptSchema>
+export type RecheckAsk = { reasonCode: ReasonCode; reason: string; reference: string; requestKey: string }
 export type PayoutBatch = z.output<typeof batchSchema>
 export type BatchWork = z.output<typeof workSchema>
 export type BatchDetail = z.output<typeof detailSchema>
@@ -110,6 +140,14 @@ export function findBatch(batchId: string) {
 
 export function findBatchPayments(batchId: string, after: string | null) {
   return call('money', `${progress}/${encodeURIComponent(batchId)}/payments?${pageOf(paymentsPerPage, after)}`, paymentsSchema)
+}
+
+export function recheckBatch(batchId: string, { reference, ...rest }: RecheckAsk) {
+  return call('money', `${progress}/${encodeURIComponent(batchId)}/recheck`, recheckedSchema, postJson(reference === '' ? rest : { ...rest, reference }))
+}
+
+export function findRechecks(batchId: string, before: number | null) {
+  return call('money', `${progress}/${encodeURIComponent(batchId)}/rechecks${beforeOf(before)}`, rechecksSchema)
 }
 
 export function findMerchantWaits(stuck: boolean, after: string | null) {

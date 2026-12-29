@@ -16,6 +16,7 @@ import {
   findSettlements,
   type MerchantWait,
 } from '../api/payoutBatches'
+import { PayoutRecheck, Rechecks } from './PayoutRecheck'
 import { paymentStateOf, reasonOf, stageOf, stepsOf, troubleOf, troubleOfWait, type Settlement, type Trouble } from './payoutBatchSteps'
 
 const readEvery = 15_000
@@ -133,6 +134,7 @@ function BatchCard({ batchId }: { batchId: string }) {
     <Card title={`Merchant ${batch.merchantId}`}>
       <ErrorNotice error={detail.error} />
       {trouble === null ? null : <TroubleBox trouble={trouble} />}
+      <PayoutRecheck batch={batch} />
       <p className="amount">{formatWon(batch.amount)}</p>
       <p className="muted">
         {`${batch.payments.toLocaleString('en-US')} payment${batch.payments === 1 ? '' : 's'}, payout day ${batch.payoutDay}`}
@@ -156,6 +158,7 @@ function BatchCard({ batchId }: { batchId: string }) {
         <dt>Batch</dt>
         <dd className="batch-id">{batch.batchId}</dd>
       </dl>
+      <Rechecks batchId={batchId} />
       <p>
         <Link to={withParams(params, { payments: open ? null : 'shown', paymentsAfter: null })}>
           {open ? 'Hide the payments of this batch' : 'See the payments of this batch'}
@@ -179,7 +182,7 @@ function WaitCard({ merchantId, wait, read }: { merchantId: string; wait: Mercha
           <p className="muted">There is no batch yet. The last run looked {formatDateTime(wait.notedAt)}.</p>
           {wait.waitsFor === null ? null : (
             <p>
-              <Link to={withParams(params, { merchant: null, batch: wait.waitsFor, payments: null, paymentsAfter: null })}>
+              <Link to={withParams(params, { merchant: null, batch: wait.waitsFor, payments: null, paymentsAfter: null, rechecks: null })}>
                 {wait.stuck ? 'See the earlier batch' : 'See the batch'}
               </Link>
             </p>
@@ -231,7 +234,7 @@ export function PayoutBatches() {
   const waiting = waits.data?.waits ?? []
   const settlements = useSettlements(listed.map((batch) => batch.batchId))
   const choose = (changes: Record<string, string | null>) =>
-    withParams(params, { batch: null, merchant: null, payments: null, paymentsAfter: null, ...changes })
+    withParams(params, { batch: null, merchant: null, payments: null, paymentsAfter: null, rechecks: null, ...changes })
   const show = (only: 'stuck' | null) => {
     setParams(only === null ? {} : { show: only })
   }
