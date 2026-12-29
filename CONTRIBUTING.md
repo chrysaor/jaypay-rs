@@ -7,7 +7,7 @@ Everything runs from the repository root through `make`. You need Docker, rustup
 One maintainer develops JayPay with coding agents. The agents follow the rules in [CLAUDE.md](CLAUDE.md), and the maintainer decides what to build, answers the open decisions and confirms every release.
 
 - Every change starts from an issue. An agent branches from `main`, writes the failing test first, and opens a pull request that names the issue.
-- `make verify` is the one gate, and CI runs every step of it on every pull request. Work is done once every step passed in CI. An agent runs the affected scope before a push and leaves the whole gate to CI, see [Before a push and while CI runs](#before-a-push-and-while-ci-runs).
+- `make verify` is the one gate, and CI runs every step of it on every pull request, the backend tests for the affected crates. `main` and the release branches test every crate. Work is done once every step passed in CI. An agent runs the affected scope before a push and leaves the whole gate to CI, see [Before a push and while CI runs](#before-a-push-and-while-ci-runs).
 - On every push to `main` and to a release branch, CI also starts the Compose stack and runs `make smoke`, and `release.yml` publishes images only after that smoke passed.
 - An agent chooses how to do the work and merges its pull request into `main` once CI passes and the review is answered. A large change needs the maintainer's confirmation of its design before the code and of the result before the merge. Tagging and publishing a release need the maintainer's confirmation every time.
 - A pull request that makes a decision adds a record to `docs/decisions/`, and a bug that reached `main` or took more than one attempt gets a retrospective in `docs/retrospectives/`. The records from before this repository are in the [decisions](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/decisions/README.md) and [retrospectives](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/retrospectives/README.md).
@@ -19,7 +19,8 @@ Every command runs from the repository root. Run `make` to list all of them.
 | Command | What it does |
 | --- | --- |
 | `make build`, `make test` | Builds and tests the Cargo workspace in `backend/` and the frontend |
-| `make verify` | Runs the gate that CI runs: `changelog migrations docs english env scripts models terraform actionlint charts dependencies npm frontend backend`. `make verify STEPS="docs backend"` runs only the named steps. Out of CI the `backend` step tests only the affected crates, `VERIFY_BACKEND=all` all of them |
+| `make build SERVICE=<name>`, `make test SERVICE=<name>` | Builds or tests one service of the backend and what it uses. Another name is refused with the list of the services |
+| `make verify` | Runs the gate that CI runs: `changelog migrations docs english env scripts models terraform actionlint charts dependencies npm frontend backend`. `make verify STEPS="docs backend"` runs only the named steps. The `backend` step tests only the affected crates, `VERIFY_BACKEND=all` all of them |
 | `make verify-selftest` | Plants errors and proves that the gate fails on each of them |
 | `make e2e` | Gives the demo shop an API key, then drives the sites of the running stack in a browser, with a payment on the shop |
 | `make zap` | Runs the OWASP ZAP baseline scan on the six sites of the running stack and fails on a finding that `zap-baseline.json` does not accept, see [SECURITY.md](SECURITY.md#stack-findings) |
@@ -176,7 +177,8 @@ make down
 
 | Command | What it does |
 | --- | --- |
-| `make images` | Builds the nine services, the three sites and the gateway |
+| `make images` | Builds the services of the backend, the sites and the gateway |
+| `make image SERVICE=<name>` | Builds the image of one service under the name `make images` gives it, and compiles only that service and what it uses. For several services `make images` is faster, because they share one build |
 | `make up` | Writes `infra/docker/.env` with random secrets the first time, starts the Compose project `jaypay` and waits until every container is healthy. `make up STACK=top-up` starts only the workloads the top-ups of `make load` use, see [docs/load.md](docs/load.md) |
 | `make seed` | Stops the stack, deletes its databases and the Kafka log, starts it again and fills it with the customers, the merchant, the bank accounts, the top-ups, the remittances and the payments of `scripts/stack/seed.json`, through the customer site. The operator account of `infra/docker/.env` makes the merchant corporate through the admin console. Everything else that the stack held is gone. It prints every address it seeds with its balance |
 | `make smoke` | Drives the stack end to end through both sites: sign-up, bank account, top-ups through the saga, a payment, the staff roles, and the logs, traces and metrics. It prints the cause and exits non-zero on the first failure, and before it exits it writes the logs of every container of the Compose stack, with the values of `infra/docker/.env` redacted, to `build/stack-logs/smoke-<UTC time>`, or to `SMOKE_LOGS_DIR` when set, so they outlast `make down`. The smoke of a cluster, `make k8s-smoke`, writes none |
@@ -194,7 +196,7 @@ The first `make up` writes `infra/docker/.env` with random secrets. `make smoke`
 
 ### Before a push and while CI runs
 
-CI runs every step on every pull request, the backend tests in eight jobs, whatever files the pull request changes. Each of them restores the Cargo registry and the build of its part that the last run on `main` saved, see decision 0153. The tests of money-service run in four shares and those of payment-service in two, balanced by the measured time of each test binary, see [docs/testing.md](docs/testing.md#what-the-test-files-share) and decisions 0199 and 0240. `scripts/verify/ci_workflow.py` fails when the backend or the frontend job runs only for some changes. The self-test keeps its own filter. Before a push, run:
+CI runs every step on every pull request, the backend tests in eight jobs. The job `changes` names the crates the pull request affects, and each of the eight tests its own among them and ends at once without any, see [decision 0294](docs/decisions/0294-a-pull-request-tests-the-services-it-affects-and-main-tests-all.md). A change of `backend/Cargo.lock`, of a rule of the tests or of a path the rule cannot place runs all of them, as every push to `main` and to a release branch does. Each job restores the Cargo registry and the build of its part that the last run on `main` saved, see decision 0153. The tests of money-service run in four shares and those of payment-service in two, balanced by the measured time of each test binary, see [docs/testing.md](docs/testing.md#what-the-test-files-share) and decisions 0199 and 0240. `scripts/verify/ci_workflow.py` fails when the backend or the frontend job runs only for some changes, or when `main` would not test every crate. The self-test keeps its own filter. Before a push, run:
 
 - the affected scope: `make verify STEPS=backend` and the steps that check what changed, such as `docs`, `frontend` or `charts`;
 - a new test five times when it waits on a processor, Kafka, a scheduler or polling;

@@ -32,7 +32,7 @@ Report work as done when all of these hold, and name every check that was skippe
 
 - Each acceptance criterion of the issue has a test or a recorded run.
 - The test of a behaviour was written first and failed before the change. A new test that waits on a processor, Kafka, a scheduler or polling passed five times in a row before the push.
-- Every CI check of the PR passed on the commit that is merged. CI runs every step of `make verify`, the gate, on every PR.
+- Every CI check of the PR passed on the commit that is merged. CI runs every step of `make verify`, the gate, on every PR, the backend tests for the crates the PR affects. `main` tests every crate, so look at its run after a merge.
 - The Codex review of the PR is answered and no Critical or High finding is open, by the [severity](CONTRIBUTING.md#severity) of this repository. A finding left as it is has its reason in the PR.
 - `CHANGELOG.md` says what changed for a user or an operator, or a commit carries `Changelog: none`.
 - A decision has a record in `docs/decisions/`. A bug that reached `main`, that `make verify` missed or that took more than one attempt has a retrospective in `docs/retrospectives/`.

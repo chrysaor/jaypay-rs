@@ -27,10 +27,13 @@ FRONTEND_DEPS := frontend/node_modules/.package-lock.json
 GIT_COMMON_DIR :=$(shell git rev-parse --path-format=absolute --git-common-dir)
 
 .DEFAULT_GOAL := help
-.PHONY: runtime-image-inventory runtime-image-notices rollout-dev-observe rollout-dev-rollback rollout-dev rollout-dev-stage rollout-dev-stage-pods help events build test coverage verify verify-selftest images scan scan-images third-party-images scan-third-party-images scan-release-images image-fingerprint save-images load-images scan-notice push push-manifest subjects sboms push-charts release-manifest approved-manifest promote publish-release deploy-dev promote-prod up up-prebuilt seed smoke zap e2e down k8s-up k8s-smoke k8s-argocd-ui k8s-oidc-check k8s-gitops-check k8s-policy-check k8s-down network-policy dependency-images gateway-config diagrams terraform-docs lock release-branch cluster-up cluster-down traffic load shop-key k8s-admission-check
+.PHONY: runtime-image-inventory runtime-image-notices rollout-dev-observe rollout-dev-rollback rollout-dev rollout-dev-stage rollout-dev-stage-pods help events build test coverage verify verify-selftest image images scan scan-images third-party-images scan-third-party-images scan-release-images image-fingerprint save-images load-images scan-notice push push-manifest subjects sboms push-charts release-manifest approved-manifest promote publish-release deploy-dev promote-prod up up-prebuilt seed smoke zap e2e down k8s-up k8s-smoke k8s-argocd-ui k8s-oidc-check k8s-gitops-check k8s-policy-check k8s-down network-policy dependency-images gateway-config diagrams terraform-docs lock release-branch cluster-up cluster-down traffic load shop-key k8s-admission-check
 
 help:
 	@echo "make build                     compile the backend and build the frontend"
+	@echo "make build SERVICE=<name>      compile one service of the backend"
+	@echo "make test SERVICE=<name>       run the tests of one service"
+	@echo "make image SERVICE=<name>      build the image of one service, and compile only that service and what it uses"
 	@echo "make test                      run backend and frontend tests"
 	@echo "make coverage                  run the frontend tests and print their line coverage"
 	@echo "make verify [STEPS=...]        the gate: $$(sed -n 's/^ALL_STEPS=(\(.*\))/\1/p' scripts/verify/verify.sh)"
@@ -103,6 +106,20 @@ help:
 $(FRONTEND_DEPS): frontend/package-lock.json
 	cd frontend && npm ci --no-audit --no-fund
 
+ifeq ($(origin SERVICE),command line)
+ifneq ($(words $(SERVICE)) $(filter $(SERVICE),$(SERVICES)),1 $(SERVICE))
+$(error SERVICE=$(SERVICE) is no service of the backend, send one of: $(SERVICES))
+endif
+
+build:
+	cd backend && cargo build --locked -p $(SERVICE)
+
+test:
+	cd backend && DOCKER_HOST=$${DOCKER_HOST:-$$(docker context inspect --format '{{.Endpoints.docker.Host}}')} cargo test --locked -p $(SERVICE)
+
+image:
+	docker build --pull --build-arg SERVICE=$(SERVICE) --build-arg "CRATES=-p $(SERVICE)" --tag jaypay/$(SERVICE) backend
+else
 build: $(FRONTEND_DEPS)
 	cd backend && cargo build --locked --workspace
 	cd frontend && npm run build
@@ -110,6 +127,10 @@ build: $(FRONTEND_DEPS)
 test: $(FRONTEND_DEPS)
 	cd backend && DOCKER_HOST=$${DOCKER_HOST:-$$(docker context inspect --format '{{.Endpoints.docker.Host}}')} cargo test --locked --workspace
 	cd frontend && npm test
+
+image:
+	$(error make image needs SERVICE=<name>, one of: $(SERVICES))
+endif
 
 coverage: $(FRONTEND_DEPS)
 	cd frontend && npm test

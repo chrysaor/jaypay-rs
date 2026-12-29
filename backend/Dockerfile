@@ -25,11 +25,12 @@ USER 10001:10001
 ENTRYPOINT ["/issuer"]
 
 FROM toolchain AS build
+ARG CRATES
 COPY --from=skeleton /skeleton/ ./
-RUN cargo auditable build --release --locked --workspace --exclude compose-identity
+RUN cargo auditable build --release --locked ${CRATES:---workspace --exclude compose-identity}
 COPY . .
 RUN find libs services -name '*.rs' -exec touch {} + \
-    && cargo auditable build --release --locked --workspace --exclude compose-identity
+    && cargo auditable build --release --locked ${CRATES:---workspace --exclude compose-identity}
 
 FROM build AS binary
 ARG SERVICE

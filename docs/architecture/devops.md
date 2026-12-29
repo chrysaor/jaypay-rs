@@ -19,7 +19,7 @@ Current.
 | Stage | What runs | What it stops |
 | --- | --- | --- |
 | A machine | `make verify`, one command for every check | A difference between what a developer and CI check |
-| Pull request | `ci.yml` runs every step of the gate, `security.yml` the security jobs behind one check, and `pull-request-labels.yml` labels it `schema`, `contract`, `workload` or `gate` by the files it changes. | Broken code, a vulnerable dependency, a committed secret |
+| Pull request | `ci.yml` runs every step of the gate, the backend tests for the crates the change affects, `security.yml` the security jobs behind one check, and `pull-request-labels.yml` labels it `schema`, `contract`, `workload` or `gate` by the files it changes. | Broken code, a vulnerable dependency, a committed secret |
 | Push to `main` | `smoke.yml` builds every image, starts the stack on Compose and runs the scenarios | Parts that pass alone and fail together |
 | Push to `release/**` | `release.yml` builds and scans both platforms in parallel, runs smoke on the amd64 images and verifies image archives in separate publishing jobs. The candidate checks CI and Security for the same push | An image that was not checked |
 | Tag `vX.Y.Z` | The tag gives the version to the digests of the candidate and builds nothing. It fails when it is not on the tip of its release branch, or when its message does not name the list of digests of that candidate | A release that differs from what was checked |
@@ -42,7 +42,7 @@ An opt-in experiment can reuse verified dependency layers for native amd64 Smoke
 
 | Capability | State | Evidence and scope |
 | --- | --- | --- |
-| CI and a machine run the same gate | Implemented | `ci.yml` calls `make verify` with every step, and a machine runs the same target with the backend tests of the affected crates |
+| CI and a machine run the same gate | Implemented | `ci.yml` calls `make verify` with every step. A pull request and a machine test the affected crates, `main` and a release branch test all, [0294](../decisions/0294-a-pull-request-tests-the-services-it-affects-and-main-tests-all.md) |
 | The gate catches what it claims to catch | Verified | `make verify-selftest` plants a fault for each check, and CI runs it when a check can change, [0105](../decisions/archive/0.16.0/0105-ci-runs-the-self-test-when-the-checks-can-change-and-the-backend-tests-in-three-jobs.md) |
 | A release is the candidate that was checked | Implemented | `scripts/release/release_publication.py` and its tests. The release holds the list of digests that the tag names, [0247](../decisions/0247-a-release-is-the-list-of-digests-its-tag-names.md). The workflow itself runs only on a release branch, so a change of it first runs at the next release |
 | An image names the workflow and the commit that built it | Implemented | An attestation for each image. The tag refuses a candidate without one, and `make deploy-dev` and `make promote-prod` a digest without one, [0133](../decisions/archive/0.19.0/0133-an-image-carries-its-provenance-and-two-sboms-and-a-tag-checks-the-provenance.md). Its first run is the candidate of 0.19.0 |
@@ -80,6 +80,7 @@ An opt-in experiment can reuse verified dependency layers for native amd64 Smoke
 | 0.21.0 | The migrations of money-service run in Jobs before its Deployment | [0196](../decisions/archive/0.21.0/0196-money-service-migrates-in-a-job-before-it-starts-and-refuses-to-start-with-too-much.md) |
 | 0.23.0 (unreleased) | One long-lived branch, `main`, and a release is tagged on the tip of its own branch | [0246](../decisions/0246-release-flow-with-one-main-branch.md) |
 | 0.23.0 (unreleased) | A release holds the list of its digests, and `prod` takes only a locked release | [0247](../decisions/0247-a-release-is-the-list-of-digests-its-tag-names.md) |
+| 0.23.0 (unreleased) | A pull request tests the crates it affects, and `main` tests all | [0294](../decisions/0294-a-pull-request-tests-the-services-it-affects-and-main-tests-all.md) |
 
 ## Next Steps
 

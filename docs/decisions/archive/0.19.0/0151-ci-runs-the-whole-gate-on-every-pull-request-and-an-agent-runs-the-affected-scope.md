@@ -6,7 +6,7 @@
 
 ## Status
 
-accepted
+accepted, the whole backend on every pull request superseded by [0294](../../0294-a-pull-request-tests-the-services-it-affects-and-main-tests-all.md)
 
 ## Context
 

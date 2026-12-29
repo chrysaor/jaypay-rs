@@ -19,7 +19,7 @@ flowchart LR
 | 段階 | 実行されるもの | 防ぐもの |
 | --- | --- | --- |
 | 開発者のマシン | `make verify`。すべての検査をコマンド一つで | 開発者と CI が別々のものを検査すること |
-| Pull request | `ci.yml` が gate のすべてのステップを、`security.yml` がセキュリティの job を検査一つの後ろで実行し、`pull-request-labels.yml` が変わったファイルに応じて `schema`、`contract`、`workload`、`gate` のラベルを付ける | 壊れたコード、脆弱な依存、コミットされた秘密の値 |
+| Pull request | `ci.yml` が gate のすべてのステップを（バックエンドのテストは変更が影響する crate だけ）、`security.yml` がセキュリティの job を検査一つの後ろで実行し、`pull-request-labels.yml` が変わったファイルに応じて `schema`、`contract`、`workload`、`gate` のラベルを付ける | 壊れたコード、脆弱な依存、コミットされた秘密の値 |
 | `main` への push | `smoke.yml` がすべてのイメージをビルドし、Compose でスタックを起動してシナリオを実行 | 別々には通り、一緒には失敗する組み合わせ |
 | `release/**` への push | `release.yml` が両プラットフォームのビルドとスキャンを並行して実行し、amd64 イメージで smoke 試験を行い、公開専用のジョブがイメージのアーカイブを検証し、同じ push の CI と Security の成功を確認してから候補を公開します | 検査していないイメージ |
 | タグ `vX.Y.Z` | 候補の digest にバージョンの名前を付けるだけでビルドしない。リリースブランチの先端でない場合や、タグのメッセージがその候補の digest の一覧を示さない場合は失敗 | 検査したものと違うリリース |
@@ -42,7 +42,7 @@ flowchart LR
 
 | 能力 | 状態 | 根拠と範囲 |
 | --- | --- | --- |
-| CI と開発者のマシンが同じ gate を実行する | Implemented | `ci.yml` がすべてのステップで `make verify` を呼び、開発者のマシンは同じ target を影響を受ける crate のバックエンドテストで実行します |
+| CI と開発者のマシンが同じ gate を実行する | Implemented | `ci.yml` がすべてのステップで `make verify` を呼びます。pull request と開発者のマシンは影響を受ける crate を、`main` とリリースブランチはすべての crate をテストします。[0294](../../decisions/0294-a-pull-request-tests-the-services-it-affects-and-main-tests-all.md) |
 | gate が、捕まえると言ったものを実際に捕まえる | Verified | `make verify-selftest` が検査ごとに欠陥を仕込み、検査が変わりうるときに CI がこれを実行します。[0105](../../decisions/archive/0.16.0/0105-ci-runs-the-self-test-when-the-checks-can-change-and-the-backend-tests-in-three-jobs.md) |
 | リリースは検査を通ったその候補である | Implemented | `scripts/release/release_publication.py` とそのテスト。リリースには、タグが示した digest の一覧が付きます。[0247](../../decisions/0247-a-release-is-the-list-of-digests-its-tag-names.md)。workflow 自体はリリースブランチでしか動かないため、直した内容は次のリリースで初めて実行されます |
 | イメージが、自分をビルドした workflow と commit を示す | Implemented | イメージごとに証明が付きます。証明のない候補はタグが、証明のない digest は `make deploy-dev` と `make promote-prod` が拒否します。[0133](../../decisions/archive/0.19.0/0133-an-image-carries-its-provenance-and-two-sboms-and-a-tag-checks-the-provenance.md)。最初の実行は 0.19.0 の候補です |
@@ -80,6 +80,7 @@ flowchart LR
 | 0.21.0 | money-service のマイグレーションが Deployment より先に Job で実行される | [0196](../../decisions/archive/0.21.0/0196-money-service-migrates-in-a-job-before-it-starts-and-refuses-to-start-with-too-much.md) |
 | 0.23.0 (unreleased) | 長く続くブランチは `main` 一つで、リリースは自分のブランチの先端にタグを付ける | [0246](../../decisions/0246-release-flow-with-one-main-branch.md) |
 | 0.23.0 (unreleased) | リリースに digest の一覧を付け、`prod` はロックされたリリースだけを受け取る | [0247](../../decisions/0247-a-release-is-the-list-of-digests-its-tag-names.md) |
+| 0.23.0 (unreleased) | pull request は影響を受ける crate をテストし、`main` はすべてをテスト | [0294](../../decisions/0294-a-pull-request-tests-the-services-it-affects-and-main-tests-all.md) |
 
 ## 次のステップ
 
