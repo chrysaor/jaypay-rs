@@ -1102,6 +1102,10 @@ spec:
           path:
             type: RegularExpression
             value: /api/banking/banking/jobs/[a-z-]+/run-now
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/banking/banking/payout-batches/[0-9a-f-]+/cancel-requests
       filters:
         - type: ExtensionRef
           extensionRef:
@@ -1612,6 +1616,10 @@ spec:
           path:
             type: RegularExpression
             value: /api/banking/banking/jobs/[a-z-]+/changes
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/banking/banking/payout-batches/[0-9a-f-]+/cancel-requests
       filters:
         - type: ExtensionRef
           extensionRef:
