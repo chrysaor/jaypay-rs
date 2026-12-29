@@ -113,6 +113,23 @@ const known: Record<string, Known> = {
       'The pause holds no registration, no payout to a merchant, no top-up and no payment back. It stops this job and nothing else.',
     ],
   },
+  'post-the-payments-of-batches': {
+    title: 'Payments of the payout batches',
+    subject: 'the payments of the payout batches',
+    passes: null,
+    job: 'the job',
+    again: 'post the payments',
+    startsARun: 'The next look of a worker starts it, a few seconds later',
+    beforeARun: null,
+    whenStalled: 'Read the log of money-service-jobs. The next look of a worker takes the run up.',
+    whenOverdue: 'Read the log of money-service-jobs. Run now asks for a run.',
+    beforeAPause: [
+      'The money the bank moved is booked all the same. While the job is paused, no payment of a batch is confirmed, taken back or released for the next one.',
+      'A merchant whose batch waits gets no next payout until the job ran again and its batch is done. Each other merchant is paid as before.',
+      'No alert fires for a job that is paused. This page shows the pause until it ends.',
+      'A run the pause stopped does not come back with the resume. The next run goes on after the last payment that was written.',
+    ],
+  },
 }
 
 function knownOf(name: string): Known {
@@ -143,6 +160,11 @@ const results: Record<string, { label: string; tone: Tone }> = {
 
 function many(count: number, unit: string) {
   return `${String(count)} ${unit}${count === 1 ? '' : 's'}`
+}
+
+function lateAfter({ periodSeconds }: ScheduledJob) {
+  const seconds = Math.min(600, periodSeconds / 2)
+  return seconds < 60 ? many(seconds, 'second') : many(Math.floor(seconds / 60), 'minute')
 }
 
 function tookOf(run: LastRun) {
@@ -192,7 +214,7 @@ function saidOf(job: ScheduledJob, state: string) {
     case 'OVERDUE':
       return `No pass started in the slot ${
         job.overdueSlotAt == null ? 'of now' : `that began ${formatDateTime(job.overdueSlotAt)}`
-      }, and a pass starts within ${many(Math.floor(Math.min(600, job.periodSeconds / 2) / 60), 'minute')} of its slot. ${knownOf(job.name).whenOverdue}`
+      }, and a pass starts within ${lateAfter(job)} of its slot. ${knownOf(job.name).whenOverdue}`
     case 'RUNNING':
       return run === null ? null : `${pass} runs. ${run.leasedBy ?? 'An instance'} holds it until ${formatDateTime(run.leasedUntil)}.`
     case 'WAITING':

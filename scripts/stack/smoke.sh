@@ -37,7 +37,7 @@ services=(
   membership-service banking-service money-service remittance-service payment-service
   money-aggregation-service money-query-service event-flow-service wallet-service
 )
-jobs=(remittance-service-jobs payment-service-jobs wallet-service-jobs)
+jobs=(money-service-jobs remittance-service-jobs payment-service-jobs wallet-service-jobs)
 read -r -a service_urls <<<"${SMOKE_SERVICE_URLS:-$(printf 'http://%s:8080 ' "${services[@]}")}"
 
 work=$(mktemp -d)

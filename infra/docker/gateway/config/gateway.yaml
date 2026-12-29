@@ -849,6 +849,10 @@ spec:
           path:
             type: RegularExpression
             value: /api/money/money/approvals/[0-9]+/approve-as-admin
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/money/money/jobs/[a-z-]+/pause
       filters:
         - type: ExtensionRef
           extensionRef:
@@ -1191,6 +1195,14 @@ spec:
           path:
             type: RegularExpression
             value: /api/money/money/approvals/[0-9]+/cancel
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/money/money/jobs/[a-z-]+/resume
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/money/money/jobs/[a-z-]+/run-now
         - method: POST
           path:
             type: RegularExpression
@@ -1685,6 +1697,18 @@ spec:
           path:
             type: RegularExpression
             value: /api/money/money/approvals
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/money/money/jobs
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/money/money/jobs/[a-z-]+
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/money/money/jobs/[a-z-]+/changes
         - method: GET
           path:
             type: RegularExpression
