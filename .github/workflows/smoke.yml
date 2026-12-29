@@ -8,14 +8,94 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
   smoke:
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    env:
+      SMOKE_DIR: ${{ github.workspace }}/build/smoke-deps
     steps:
+      - id: enable
+        if: >-
+          vars.SMOKE_DEPENDENCY_CACHE != '' &&
+          github.event_name == 'push' &&
+          github.repository == 'chrysaor/jaypay-rs' &&
+          github.ref == 'refs/heads/main' &&
+          github.workflow_ref == 'chrysaor/jaypay-rs/.github/workflows/smoke.yml@refs/heads/main' &&
+          github.run_attempt == 1 && runner.arch == 'X64'
+        env:
+          START: ${{ vars.SMOKE_DEPENDENCY_CACHE }}
+        run: |
+          now=$(date +%s)
+          if [[ "$START" =~ ^[1-9][0-9]{9}$ ]] && (( START <= now && now - START < 23 * 3600 )); then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          fi
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: make images
+          fetch-depth: ${{ steps.enable.outputs.enabled == 'true' && '0' || '1' }}
+
+      - id: prepare
+        if: steps.enable.outputs.enabled == 'true'
+        continue-on-error: true
+        run: |
+          bash scripts/verify/smoke_build.sh prepare
+          python3 scripts/verify/smoke_layers.py key
+
+      - id: lookup
+        if: steps.prepare.outputs.key != ''
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          KEY: ${{ steps.prepare.outputs.key }}
+        run: python3 scripts/verify/smoke_source.py
+
+      - id: download
+        if: steps.lookup.outputs.artifact != ''
+        continue-on-error: true
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.lookup.outputs.run }}
+          artifact-ids: ${{ steps.lookup.outputs.artifact }}
+          digest-mismatch: error
+          merge-multiple: true
+          path: ${{ env.SMOKE_DIR }}/transfer
+
+      - name: Admit only verified dependency layers
+        if: steps.download.outcome == 'success'
+        continue-on-error: true
+        run: |
+          python3 scripts/verify/smoke_layers.py transfer
+          mv "$SMOKE_DIR/transfer" "$SMOKE_DIR/import"
+
+      - if: steps.prepare.outputs.key == ''
+        run: make images
+      - id: build
+        if: steps.prepare.outputs.key != ''
+        run: bash scripts/verify/smoke_build.sh build
+
       - uses: ./.github/actions/smoke
+
+      - id: export
+        if: success() && steps.build.outputs.cold == 'true'
+        continue-on-error: true
+        run: |
+          bash scripts/verify/smoke_build.sh export
+          python3 scripts/verify/smoke_layers.py export
+
+      - if: steps.export.outcome == 'success'
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: smoke-deps-${{ steps.prepare.outputs.key }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ env.SMOKE_DIR }}/export
+          retention-days: 1
+          compression-level: 0
+          if-no-files-found: error
+
+      - if: always() && steps.prepare.outputs.key != ''
+        run: bash scripts/verify/smoke_build.sh cleanup
