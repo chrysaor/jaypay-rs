@@ -82,6 +82,8 @@ adminConsole:
     - { role: viewer, service: money, method: GET, path: "/ledger/payout-progress/batches/[0-9a-f-]+/payments" }
     - { role: viewer, service: money, method: GET, path: "/ledger/payout-progress/batches/[0-9a-f-]+/rechecks" }
     - { role: operator, service: money, method: POST, path: "/ledger/payout-progress/batches/[0-9a-f-]+/recheck" }
+    - { role: viewer, service: money, method: GET, path: "/ledger/payout-progress/batches/[0-9a-f-]+/holds" }
+    - { role: operator, service: money, method: POST, path: "/ledger/payout-progress/batches/[0-9a-f-]+/hold-release" }
     - { role: viewer, service: money, method: GET, path: /ledger/entries-not-posted }
     - { role: operator, service: money, method: POST, path: "/ledger/entries-not-posted/[0-9]+/close" }
     - { role: operator, service: money, method: POST, path: "/ledger/open-holds/[^/]+/release" }

@@ -1174,6 +1174,10 @@ spec:
         - method: POST
           path:
             type: RegularExpression
+            value: /api/money/ledger/payout-progress/batches/[0-9a-f-]+/hold-release
+        - method: POST
+          path:
+            type: RegularExpression
             value: /api/money/ledger/entries-not-posted/[0-9]+/close
         - method: POST
           path:
@@ -1709,6 +1713,10 @@ spec:
           path:
             type: RegularExpression
             value: /api/money/ledger/payout-progress/batches/[0-9a-f-]+/rechecks
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/money/ledger/payout-progress/batches/[0-9a-f-]+/holds
         - method: GET
           path:
             type: RegularExpression
