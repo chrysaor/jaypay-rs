@@ -16,6 +16,7 @@ import {
   findSettlements,
   type MerchantWait,
 } from '../api/payoutBatches'
+import { Holds, PayoutHoldRelease } from './PayoutHoldRelease'
 import { PayoutRecheck, Rechecks } from './PayoutRecheck'
 import { paymentStateOf, reasonOf, stageOf, stepsOf, troubleOf, troubleOfWait, type Settlement, type Trouble } from './payoutBatchSteps'
 
@@ -135,6 +136,7 @@ function BatchCard({ batchId }: { batchId: string }) {
       <ErrorNotice error={detail.error} />
       {trouble === null ? null : <TroubleBox trouble={trouble} />}
       <PayoutRecheck batch={batch} />
+      <PayoutHoldRelease batchId={batchId} release={shown.release} />
       <p className="amount">{formatWon(batch.amount)}</p>
       <p className="muted">
         {`${batch.payments.toLocaleString('en-US')} payment${batch.payments === 1 ? '' : 's'}, payout day ${batch.payoutDay}`}
@@ -158,6 +160,7 @@ function BatchCard({ batchId }: { batchId: string }) {
         <dt>Batch</dt>
         <dd className="batch-id">{batch.batchId}</dd>
       </dl>
+      <Holds batchId={batchId} />
       <Rechecks batchId={batchId} />
       <p>
         <Link to={withParams(params, { payments: open ? null : 'shown', paymentsAfter: null })}>
@@ -182,7 +185,7 @@ function WaitCard({ merchantId, wait, read }: { merchantId: string; wait: Mercha
           <p className="muted">There is no batch yet. The last run looked {formatDateTime(wait.notedAt)}.</p>
           {wait.waitsFor === null ? null : (
             <p>
-              <Link to={withParams(params, { merchant: null, batch: wait.waitsFor, payments: null, paymentsAfter: null, rechecks: null })}>
+              <Link to={withParams(params, { merchant: null, batch: wait.waitsFor, payments: null, paymentsAfter: null, rechecks: null, holds: null })}>
                 {wait.stuck ? 'See the earlier batch' : 'See the batch'}
               </Link>
             </p>
@@ -234,7 +237,7 @@ export function PayoutBatches() {
   const waiting = waits.data?.waits ?? []
   const settlements = useSettlements(listed.map((batch) => batch.batchId))
   const choose = (changes: Record<string, string | null>) =>
-    withParams(params, { batch: null, merchant: null, payments: null, paymentsAfter: null, rechecks: null, ...changes })
+    withParams(params, { batch: null, merchant: null, payments: null, paymentsAfter: null, rechecks: null, holds: null, ...changes })
   const show = (only: 'stuck' | null) => {
     setParams(only === null ? {} : { show: only })
   }

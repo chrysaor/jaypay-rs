@@ -92,6 +92,8 @@ const screenCalls: Record<string, () => Promise<unknown>> = {
   findBatch: () => payoutBatches.findBatch('01934c4e-0000-7000-8000-000000000001'),
   findRechecks: () => payoutBatches.findRechecks('01934c4e-0000-7000-8000-000000000001', null),
   recheckBatch: () => payoutBatches.recheckBatch('01934c4e-0000-7000-8000-000000000001', jobEvidence),
+  askHoldRelease: () => payoutBatches.askHoldRelease('01934c4e-0000-7000-8000-000000000001', jobEvidence),
+  findHolds: () => payoutBatches.findHolds('01934c4e-0000-7000-8000-000000000001', null),
   findBatchPayments: () => payoutBatches.findBatchPayments('01934c4e-0000-7000-8000-000000000001', null),
   findMerchantWaits: () => payoutBatches.findMerchantWaits(true, null),
   findSettlements: () => payoutBatches.findSettlements(['01934c4e-0000-7000-8000-000000000001']),

@@ -71,6 +71,20 @@ function lists(remittance: unknown[], money: unknown[] = [], wallet: unknown[] =
 }
 
 describe('approvals', () => {
+  test('says of a release of payout holds up to which hold it saw, and leads to the batch', async () => {
+    const release = {
+      ...waiting,
+      approvalId: 31,
+      action: 'PAYOUT_HOLD_RELEASE',
+      subject: 'payout-batch:01942f3a-0000-7000-8000-000000000001',
+      detail: { batchId: '01942f3a-0000-7000-8000-000000000001', throughHold: 3, closedAs: 'MOVED' },
+    }
+    fakeRoutes({ ...signedInAs('OPERATOR'), ...lists([], [release]) })
+    renderApp('/approvals')
+    const cell = await screen.findByText(/PAYOUT_HOLD_RELEASE of the holds up to hold 3/)
+    expect(within(cell).getByRole('link', { name: 'See the batch' })).toHaveAttribute('href', '/payout-batches?batch=01942f3a-0000-7000-8000-000000000001')
+  })
+
   test('each place pages its requests older and newer on its own and keeps the page in the address', async () => {
     fakeRoutes({
       ...signedInAs('OPERATOR'),

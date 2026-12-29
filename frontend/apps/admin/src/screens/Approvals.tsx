@@ -6,6 +6,7 @@ import { formatDateTime, formatWon } from '@jaypay/ui/format'
 import { CursorPager } from '@jaypay/ui/CursorPager'
 import { useTrail } from '@jaypay/ui/trail'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { Link } from 'react-router'
 import {
   approvalPlaces,
   decideApproval,
@@ -150,6 +151,12 @@ function Place({ place }: { place: ApprovalPlace }) {
                 <td>
                   {approval.action}
                   {approval.detail?.outcome === undefined ? null : ` as ${approval.detail.outcome}`}
+                  {approval.detail?.throughHold === undefined || approval.detail.batchId === undefined ? null : (
+                    <>
+                      {` of the holds up to hold ${String(approval.detail.throughHold)}. `}
+                      <Link to={`/payout-batches?batch=${encodeURIComponent(approval.detail.batchId)}`}>See the batch</Link>
+                    </>
+                  )}
                   <br />
                   {approval.reason} {approval.reference}
                 </td>
