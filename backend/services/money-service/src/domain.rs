@@ -2815,6 +2815,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn payouts_take_the_room_of_their_merchant_in_order_and_a_refused_one_takes_none() {
+        let mut room = MerchantRoom {
+            receivable: 10,
+            booked: 100,
+            reserved: 20,
+        };
+        assert_eq!(room.take(30, 6), Ok(()));
+        assert_eq!(room.take(30, 5), Err(NoRoom::OffsetOverTheReceivable));
+        assert_eq!(room.take(51, 0), Err(NoRoom::Held));
+        assert_eq!(room.take(71, 0), Err(NoRoom::Short));
+        assert_eq!(room.take(50, 4), Ok(()));
+        assert_eq!(
+            room,
+            MerchantRoom {
+                receivable: 0,
+                booked: 20,
+                reserved: 20,
+            }
+        );
+    }
+
+    #[test]
     fn a_batch_returned_at_any_point_keeps_its_three_balances_and_ends_with_each_payout_open() {
         let batch = "0199";
         let clearing = Account::bank_transfer_clearing("payout-batch:0199");
@@ -4465,10 +4487,34 @@ pub struct PayoutFact {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PayableCover {
-    Covered,
+pub enum NoRoom {
+    OffsetOverTheReceivable,
     Held,
     Short,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MerchantRoom {
+    pub receivable: i64,
+    pub booked: i64,
+    pub reserved: i64,
+}
+
+impl MerchantRoom {
+    pub fn take(&mut self, owed: i64, offset: i64) -> Result<(), NoRoom> {
+        if offset > 0 && self.receivable < offset {
+            return Err(NoRoom::OffsetOverTheReceivable);
+        }
+        if self.booked < owed {
+            return Err(NoRoom::Short);
+        }
+        if self.booked - self.reserved < owed {
+            return Err(NoRoom::Held);
+        }
+        self.receivable -= offset;
+        self.booked -= owed;
+        Ok(())
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

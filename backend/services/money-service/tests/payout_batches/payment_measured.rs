@@ -87,11 +87,6 @@ async fn ends_the_reconciliation_left_open(owner: &PgPool) {
     after_every_start.commit().await.unwrap();
 }
 
-fn apart(recorded: &[&Answered]) -> Duration {
-    let (first, last) = (recorded.first().unwrap(), recorded.last().unwrap());
-    each(last.asked - first.asked, recorded.len() - 1)
-}
-
 fn only<'a>(answers: &'a [Answered], path: &str) -> &'a Answered {
     answers.iter().find(|answer| answer.path == path).unwrap()
 }
@@ -129,6 +124,11 @@ async fn the_steps_that_pay_a_merchant_of_many_payments_are_timed() {
     let began = Instant::now();
     paying.batches().post_the_payments().await;
     let making = began.elapsed();
+    let ledger_owner = paying.batches().money.owner.pool();
+    sqlx::raw_sql("ANALYZE")
+        .execute(ledger_owner)
+        .await
+        .unwrap();
     let began = Instant::now();
     assert_eq!(paying.runs_once(&instance).await, SettlementRun::PaidOut);
     let sending = began.elapsed();
@@ -138,7 +138,7 @@ async fn the_steps_that_pay_a_merchant_of_many_payments_are_timed() {
         .iter()
         .filter(|answer| answer.path == RECORD)
         .collect();
-    assert_eq!(recorded.len(), payments);
+    assert_eq!(recorded.len(), payments.div_ceil(TOGETHER));
     let of_the_ledger: Duration = recorded.iter().map(|answer| answer.took).sum();
     let slowest = recorded.iter().map(|answer| answer.took).max().unwrap();
     let (ready, make) = (only(&ledger, READINESS), only(&ledger, MAKE));
@@ -150,12 +150,13 @@ async fn the_steps_that_pay_a_merchant_of_many_payments_are_timed() {
         each(recording, payments),
         each(of_the_ledger, payments),
     );
-    let tenth = payments / 10;
-    println!(
-        "measured {payments} payments: record {:?} each in the first tenth, {:?} each in the last",
-        apart(&recorded[..tenth]),
-        apart(&recorded[payments - tenth..]),
-    );
+    if let [first, second, .., before, last] = recorded.as_slice() {
+        println!(
+            "measured {payments} payments: the first {TOGETHER} take {:?} until the next request, the last before the end {:?}",
+            second.asked - first.asked,
+            last.asked - before.asked,
+        );
+    }
     println!(
         "measured {payments} payments: close {:?}, the run that records them {whole:?}, the ledger makes the batch in {making:?}, link {linking:?}, the run that sends it {sending:?}",
         make.took
@@ -218,7 +219,7 @@ async fn the_steps_that_pay_a_merchant_of_many_payments_are_timed() {
             &merchant,
             MONDAY,
             &business_zone(),
-            i64::try_from(TOGETHER).unwrap(),
+            u16::try_from(TOGETHER).unwrap(),
         )
         .await
         .unwrap();

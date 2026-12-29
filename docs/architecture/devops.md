@@ -36,6 +36,8 @@ The local OCI rehearsal compares packaged service charts with the working tree a
 
 The [Dev inventory rehearsal](../runbooks/runtime-image-inventory.md) groups synthetic running containers by repository, platform and child digest. It also compares supplied Trivy reports with the snapshot and counts scan failures.
 
+An opt-in experiment can reuse verified dependency layers for native amd64 Smoke on `main`. The switch defaults to off. See decision [0293](../decisions/0293-main-smoke-can-reuse-verified-build-dependencies.md).
+
 ## Assessment
 
 | Capability | State | Evidence and scope |

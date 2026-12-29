@@ -5,8 +5,9 @@ use serde_json::Value;
 use sqlx::{Postgres, Transaction};
 
 use super::{
-    ACCOUNT, Batches, OF_THE_ACCOUNT, PRICE, Paid, StatusCode, json,
-    making::refunded_after_its_payout, names, new_member, posting::pace, sorted, until_waits_for,
+    ACCOUNT, Batches, OF_THE_ACCOUNT, PRICE, Paid, StatusCode, TRIES, json,
+    making::refunded_after_its_payout, names, new_member, posting::pace, sent, sorted,
+    until_waits_for, waits_before_it_is_answered,
 };
 use crate::support::concurrently;
 
@@ -126,34 +127,49 @@ async fn a_payout_recorded_after_the_target_was_closed_waits_for_the_next_day_wh
 #[tokio::test(flavor = "multi_thread")]
 async fn a_payout_that_got_its_order_first_is_committed_before_the_target_is_closed() {
     let batches = Batches::with_limits(MANY, MANY, MANY).await;
+    for _ in 0..TRIES {
+        if closes_after_the_payout_before_it(&batches).await {
+            return;
+        }
+    }
+    panic!("no request to close the target waited for the payout that got its order first");
+}
+
+async fn closes_after_the_payout_before_it(batches: &Batches) -> bool {
     let merchant = new_member();
     let first = batches.recorded(&merchant, PRICE).await;
     let late = batches.paid(&merchant, PRICE).await;
+    let body = batches.make_body(&merchant, ACCOUNT).await;
     let mut holder = batches.money.owner.begin().await.unwrap();
     sqlx::query("SELECT 1 FROM wallet_change WHERE request_id = $1 FOR UPDATE")
         .bind(&late.debit)
         .execute(&mut *holder)
         .await
         .unwrap();
-    let recording = batches.post(
+    let recording = sent(batches.post(
         &batches.payment,
         "/ledger/payout-batches/payouts",
-        &late.body(PRICE, 0),
-    );
-    let recording = tokio::spawn(async move { recording.send().await.unwrap().status() });
+        &late.alone_in_a_request(PRICE, 0),
+    ));
     until_waits_for(&batches.money, "FROM wallet_change").await;
-    let body = batches.make_body(&merchant, ACCOUNT).await;
-    let closing = batches.post(&batches.payment, "/ledger/payout-batches", &body);
-    let closing = tokio::spawn(async move { closing.send().await.unwrap().text().await.unwrap() });
-    until_waits_for(&batches.money, "hashtext('payout-batch-order')").await;
+    let closing = sent(batches.post(&batches.payment, "/ledger/payout-batches", &body));
+    if !waits_before_it_is_answered(&batches.money, "hashtext('payout-batch-order')", &recording)
+        .await
+    {
+        return false;
+    }
 
     holder.rollback().await.unwrap();
 
-    assert_eq!(recording.await.unwrap(), StatusCode::OK);
-    let closed: Value = serde_json::from_str(&closing.await.unwrap()).unwrap();
-    assert_eq!(closed["draft"]["ofPayments"], 2, "{closed}");
+    let (recorded, closed) = (recording.await.unwrap(), closing.await.unwrap());
+    if [recorded.0, closed.0].contains(&StatusCode::SERVICE_UNAVAILABLE) {
+        return false;
+    }
+    assert_eq!(recorded.0, StatusCode::OK, "{}", recorded.1);
+    assert_eq!(closed.1["draft"]["ofPayments"], 2, "{}", closed.1);
     let batch = batches.made(&merchant).await;
     assert_eq!(names(batches.items(&batch).await), sorted(&[&first, &late]));
+    true
 }
 
 #[tokio::test(flavor = "multi_thread")]

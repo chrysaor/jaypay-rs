@@ -96,7 +96,7 @@ const reasons: Record<string, Reason> = {
     tone: 'warn',
     title: 'A stop of the payouts is in force',
     why: 'Staff or a check of the system stopped the payouts of this merchant or of all merchants.',
-    todo: 'An operator lifts the stop on the Settlement page once its cause is gone.',
+    todo: 'A settlement manager lifts a stop of staff on the Payout stop page of the settlement site. A stop of the system ends with a check that passes.',
   },
   OPEN_BATCH: {
     label: 'Earlier batch open',

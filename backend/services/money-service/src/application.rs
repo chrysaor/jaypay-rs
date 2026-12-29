@@ -11,8 +11,8 @@ use crate::domain::{
     AccountType, BalanceComparison, BalanceDifference, BalanceDifferenceAction,
     BalanceDifferenceChange, BalanceRow, BankClaim, BankDay, BankSide, ChangeStatus, ChangeType,
     ClaimOf, ClaimStatus, ComparedDay, ControlResult, ControlSeen, DayCompared, DebitMismatch,
-    Entry, Finding, KeptRun, LedgerRead, LiftOf, MerchantLedgerPage, MerchantLedgers, NotPosted,
-    NotRefundable, ObligationProvenance, ObligationUnproven, OpenedTopUp, PaidTwice, PayableCover,
+    Entry, Finding, KeptRun, LedgerRead, LiftOf, MerchantLedgerPage, MerchantLedgers, MerchantRoom,
+    NotPosted, NotRefundable, ObligationProvenance, ObligationUnproven, OpenedTopUp, PaidTwice,
     Payee, PaymentRefund, PayoutFact, PayoutGate, PayoutObligation, PayoutRecordedWhen, Posting,
     Reason, Reconciliation, RefundMismatch, ReviewAction, ReviewActionKind, RunOutcome, RunReason,
     Scoped, SumsRun, VerifyWhen, Voiding, Wallet, WalletChange, WalletEvent, WalletEventMismatches,
@@ -23,6 +23,10 @@ use crate::domain::{
     repair::{CheckpointView, Owed, Owing, RepairRun},
 };
 use crate::ledger::{Command, Operation, Recorded, Scope, staff_named};
+
+mod payouts_for_a_batch;
+
+pub use payouts_for_a_batch::{DebitKept, KeptPayout, NewPayout, PayoutAnswer, PayoutsAtOnce};
 
 pub const MISMATCHES_SHOWN: i64 = 50;
 #[derive(Debug, PartialEq, Eq)]
@@ -134,7 +138,66 @@ pub struct PayoutRequest {
     pub amount: i64,
     pub fee: Option<i64>,
     pub offset: i64,
-    pub for_batch: bool,
+}
+
+impl PayoutRequest {
+    fn command(&self, caller: Option<&str>) -> Command {
+        Command::payout(
+            caller,
+            &self.payment_id,
+            &self.debit_request_id,
+            &self.merchant_id,
+            self.amount,
+            self.offset,
+            self.fee,
+        )
+    }
+
+    fn payout(&self) -> Entry {
+        Entry::payout(
+            &self.payment_id,
+            &self.merchant_id,
+            self.amount,
+            self.offset,
+        )
+    }
+
+    fn obligation(&self) -> PayoutObligation {
+        PayoutObligation::asked(
+            &self.payment_id,
+            &self.debit_request_id,
+            &self.merchant_id,
+            self.amount,
+            self.offset,
+        )
+    }
+
+    fn backed_by(
+        &self,
+        debit: &Entry,
+        refunds: &[Entry],
+        fee: Option<i64>,
+    ) -> Result<(), PayoutFailed> {
+        let net = debit.less(refunds);
+        let backed = net.backs_the_payout(&self.merchant_id, self.amount, fee);
+        let stale = !refunds.is_empty()
+            && matches!(
+                backed,
+                Err(DebitMismatch::OfAnotherAmount | DebitMismatch::NotInLedger)
+            )
+            && debit
+                .backs_the_payout(&self.merchant_id, debit.owes(&self.merchant_id), None)
+                .is_ok()
+            && net.owes(&self.merchant_id) < self.amount
+            && self.amount <= debit.owes(&self.merchant_id);
+        backed.map_err(|mismatch| {
+            if stale {
+                PayoutFailed::QuoteStale
+            } else {
+                PayoutFailed::DebitMismatch(mismatch)
+            }
+        })
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -481,11 +544,6 @@ pub trait Books: Send {
         merchant_id: &str,
     ) -> impl Future<Output = Result<PayoutGate, StoreFailed>> + Send;
 
-    fn lock_the_order_of(
-        &mut self,
-        merchant_id: &str,
-    ) -> impl Future<Output = Result<(), StoreFailed>> + Send;
-
     fn receivable_of(
         &mut self,
         merchant_id: &str,
@@ -514,11 +572,11 @@ pub trait Books: Send {
         reason: ObligationUnproven,
     ) -> impl Future<Output = Result<(), StoreFailed>> + Send;
 
-    fn payable_covers(
+    fn room_of(
         &mut self,
         merchant_id: &str,
-        owed: i64,
-    ) -> impl Future<Output = Result<PayableCover, StoreFailed>> + Send;
+        with_an_offset: bool,
+    ) -> impl Future<Output = Result<MerchantRoom, StoreFailed>> + Send;
 
     fn claim_balance_rows(
         &mut self,
@@ -1361,31 +1419,9 @@ impl<S: Store, M: Members, F: RepeatedRequests> MoneyService<S, M, F> {
         caller: Option<&str>,
         asked: &PayoutRequest,
     ) -> Result<PayoutFact, PayoutFailed> {
-        let command = Command::payout(
-            caller,
-            &asked.payment_id,
-            &asked.debit_request_id,
-            &asked.merchant_id,
-            asked.amount,
-            asked.offset,
-            asked.fee,
-        );
-        let payout = Entry::payout(
-            &asked.payment_id,
-            &asked.merchant_id,
-            asked.amount,
-            asked.offset,
-        );
-        let obligation = PayoutObligation {
-            for_batch: asked.for_batch,
-            ..PayoutObligation::asked(
-                &asked.payment_id,
-                &asked.debit_request_id,
-                &asked.merchant_id,
-                asked.amount,
-                asked.offset,
-            )
-        };
+        let command = asked.command(caller);
+        let payout = asked.payout();
+        let obligation = asked.obligation();
         let mut work = self.store.begin().await?;
         let books = work.books();
         if let Some(recorded) = books.find_entry(payout.key()).await? {
@@ -1408,9 +1444,6 @@ impl<S: Store, M: Members, F: RepeatedRequests> MoneyService<S, M, F> {
                 asked.payment_id
             );
             return Err(PayoutFailed::ControlNotRead);
-        }
-        if asked.for_batch {
-            books.lock_the_order_of(&asked.merchant_id).await?;
         }
         if books
             .find_for_update(&asked.debit_request_id)
@@ -1484,36 +1517,20 @@ impl<S: Store, M: Members, F: RepeatedRequests> MoneyService<S, M, F> {
             );
             return Err(mismatch);
         }
-        if asked.offset > 0 && books.receivable_of(&asked.merchant_id).await? < asked.offset {
-            info!(
-                payment_id = asked.payment_id,
-                merchant_id = asked.merchant_id,
-                offset = asked.offset,
-                "The payout of payment {} is refused, because merchant {} owes less than the offset {}",
-                asked.payment_id,
-                asked.merchant_id,
-                asked.offset
-            );
-            return Err(PayoutFailed::OffsetOverTheReceivable);
-        }
-        let cover = books
-            .payable_covers(&asked.merchant_id, asked.amount)
-            .await?;
-        if cover != PayableCover::Covered {
+        let mut room = books.room_of(&asked.merchant_id, asked.offset > 0).await?;
+        if let Err(no_room) = room.take(asked.amount, asked.offset) {
             info!(
                 payment_id = asked.payment_id,
                 merchant_id = asked.merchant_id,
                 owed = asked.amount,
-                ?cover,
-                "The payout of payment {} is refused, because what merchant {} is owed and no hold set aside does not cover {}",
+                offset = asked.offset,
+                ?no_room,
+                "The payout of payment {} is refused, because what merchant {} owes and is owed leaves no room for {}",
                 asked.payment_id,
                 asked.merchant_id,
                 asked.amount
             );
-            return Err(match cover {
-                PayableCover::Held => PayoutFailed::MoneyHeld,
-                _ => PayoutFailed::PayableShort,
-            });
+            return Err(no_room.into());
         }
         if !books.record(posting(&payout)?).await? {
             let Some(recorded) = books.find_entry(payout.key()).await? else {
@@ -1697,7 +1714,6 @@ impl<S: Store, M: Members, F: RepeatedRequests> MoneyService<S, M, F> {
             amount: owed,
             fee: None,
             offset,
-            for_batch: false,
         };
         if self.backs(books, &asked, None).await?.is_err() {
             return Ok(Err(ObligationUnproven::DebitDoesNotBackThePayout));
@@ -1762,9 +1778,6 @@ impl<S: Store, M: Members, F: RepeatedRequests> MoneyService<S, M, F> {
         if let Some(kept) = books.obligation_of_payment(&asked.payment_id).await? {
             return Ok(RecordedBefore::kept(kept, &obligation));
         }
-        if asked.for_batch {
-            return Ok(RecordedBefore::otherwise(obligation));
-        }
         let debit_named_by_the_ledger = of_the_command == Some(true)
             || asked.debit_request_id == Entry::debit_of_the_payment(&asked.payment_id);
         if !debit_named_by_the_ledger {
@@ -1825,23 +1838,7 @@ impl<S: Store, M: Members, F: RepeatedRequests> MoneyService<S, M, F> {
         let refunds = books
             .refunds_before_payout_of(&asked.debit_request_id)
             .await?;
-        let net = debit.less(&refunds);
-        let backed = net.backs_the_payout(&asked.merchant_id, asked.amount, fee);
-        let stale = !refunds.is_empty()
-            && matches!(
-                backed,
-                Err(DebitMismatch::OfAnotherAmount | DebitMismatch::NotInLedger)
-            )
-            && debit
-                .backs_the_payout(&asked.merchant_id, debit.owes(&asked.merchant_id), None)
-                .is_ok()
-            && net.owes(&asked.merchant_id) < asked.amount
-            && asked.amount <= debit.owes(&asked.merchant_id);
-        Ok(match backed {
-            Ok(()) => Ok(()),
-            Err(_) if stale => Err(PayoutFailed::QuoteStale),
-            Err(mismatch) => Err(PayoutFailed::DebitMismatch(mismatch)),
-        })
+        Ok(asked.backed_by(&debit, &refunds, fee))
     }
 
     pub async fn record_refund(
@@ -2441,7 +2438,7 @@ enum ObligationProof {
     Unproven(ObligationUnproven),
 }
 
-const RECORDED: &str = "RECORDED";
+pub(crate) const RECORDED: &str = "RECORDED";
 const CONFIRMED: &str = "CONFIRMED";
 
 fn recorded_otherwise(recorded: Option<Recorded>, command: &Command) -> bool {

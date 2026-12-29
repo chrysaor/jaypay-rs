@@ -3632,18 +3632,33 @@ A held batch takes no refusal and no cancellation. It takes a movement while its
 
 ### POST `/ledger/payout-batches/payouts`
 
-Records the payout of one payment for a batch. The request, the answer and the refusals are those of [`POST /ledger/payouts`](#post-ledgerpayouts). A payout is marked once: one that was recorded by the other route gives 409 `PAYOUT_RECORDED_OTHERWISE` here, and one that was recorded here gives it there, and nothing changes.
+Records the payouts of up to 100 payments of one merchant for a batch, in one transaction, and answers each payment. The body must fit in 32768 bytes.
 
 Request body: `object`
 
 | Field | Type |
 | --- | --- |
+| `merchantId` | `string` |
+| `payments` | `object[]` |
+
+Each of `payments`:
+
+| Field | Type |
+| --- | --- |
 | `paymentId` | `string` |
 | `debitRequestId` | `string` |
-| `merchantId` | `string` |
 | `amount` | `integer` |
 | `fee` | `integer` |
 | `offset` | `integer` |
+
+The fields mean what they mean in [`POST /ledger/payouts`](#post-ledgerpayouts), and `fee` and `offset` may be left out. A payment that names a merchant, no payment, more than 100, or a `paymentId` or a `debitRequestId` that is there twice gives 400, and so does a value out of form in any payment. Nothing is recorded then.
+
+A 200 has `merchantId` and `payments`, one answer for each payment in the order of the request. A recorded payout has the fields of the answer of [`POST /ledger/payouts`](#post-ledgerpayouts), with `recorded` as `NOW` or `BEFORE`. A refused one has `paymentId`, `error` and `message`, with the `error` that the other route answers with 409. A refused payment keeps no other one from being recorded.
+
+- The payments are looked at in the order of the request and share what the merchant owes and is owed. An `offset` over what the ones before it left of the debt gets `OFFSET_OVER_THE_RECEIVABLE`, and a later payment that fits is recorded.
+- The same payments can be sent again, also grouped in another way. What is recorded answers `BEFORE` with the same values, and what is not is looked at anew.
+- A payout is marked once. One that was recorded by the other route gets `PAYOUT_RECORDED_OTHERWISE` here, and one that was recorded here gets it there.
+- 503 means that nothing is known to have changed, and the same request can be sent again. It is also the answer when the payout control was not read.
 
 ### POST `/ledger/payout-batches/readiness`
 
