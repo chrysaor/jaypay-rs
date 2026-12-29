@@ -622,3 +622,27 @@ async fn a_batch_whose_item_says_of_a_first_transfer_that_it_is_sent_again_gets_
     let (status, answer) = batches.granted_to(&made, ACCOUNT).await;
     assert_eq!(status, StatusCode::OK, "{answer}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_batch_gets_no_grant_when_the_batch_its_payments_left_has_no_evidence_of_a_return() {
+    let returned = Returned::start().await;
+    let batches = returned.batches();
+    let made = batches
+        .made_from(returned.merchant(), ANOTHER_ACCOUNT)
+        .await;
+    let gone = sqlx::query("DELETE FROM payout_batch_evidence WHERE kind = 'RETURN'")
+        .execute(batches.money.owner.pool())
+        .await
+        .unwrap();
+    assert_eq!(gone.rows_affected(), 1);
+
+    let (status, answer) = batches.granted_to(&made, ANOTHER_ACCOUNT).await;
+
+    assert_eq!(status, StatusCode::CONFLICT, "{answer}");
+    assert_eq!(
+        batches
+            .total("SELECT count(*) FROM payout_batch_reservation")
+            .await,
+        1
+    );
+}

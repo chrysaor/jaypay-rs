@@ -417,3 +417,119 @@ async fn a_page_reads_as_many_rows_among_twenty_thousand_batches_as_among_a_few(
         assert!(most <= 153, "{most} rows\n{plan}");
     }
 }
+
+impl Batches {
+    async fn a_merchant_with_a_long_history_and_two_returns(&self) {
+        self.money
+            .execute(
+                "SET session_replication_role = replica; \
+                 INSERT INTO payout_batch_draft (batch_id, merchant_id, currency, payout_day, day_ends_at, \
+                   account_id, incarnation, through_order, of_payments, of_amount, passed_order, payments, \
+                   amount, sealed_at) \
+                 SELECT lpad(to_hex(1048576 + n), 32, '0')::uuid, 5, 'KRW', DATE '2026-01-01' + n, DATE '2026-01-02' + n, \
+                   9, incarnation, n * 100, 100, 100, n * 100, 100, 100, now() \
+                 FROM payout_control CROSS JOIN generate_series(1, 1001) n; \
+                 INSERT INTO payout_batch (batch_id, merchant_id, currency, payout_day, amount, payments, \
+                   closed_at, closed_as) \
+                 SELECT batch_id, 5, 'KRW', payout_day, 100, 100, now(), 'MOVED' FROM payout_batch_draft \
+                   WHERE of_payments = 100; \
+                 INSERT INTO payout_obligation (payment_id, debit_request_id, entry_key, merchant_id, owed, \
+                   offset_kept, sent, provenance, for_batch, batch_order) \
+                 SELECT n, 'debit-' || n, 'payout:' || n, 5, 1, 0, 1, 'VERIFIED_LEGACY', true, n \
+                 FROM generate_series(1, 100000) n; \
+                 INSERT INTO payout_batch_item (batch_id, payment_id, sent, released_at) \
+                 SELECT lpad(to_hex(1048576 + (n - 1) / 100 + 1), 32, '0')::uuid, n, 1, \
+                   CASE WHEN (n - 1) / 100 + 1 IN (100, 200) THEN now() END \
+                 FROM generate_series(1, 100000) n; \
+                 INSERT INTO payout_batch_item (batch_id, payment_id, sent, sent_again) \
+                 SELECT lpad(to_hex(1048576 + 1001), 32, '0')::uuid, n, 1, true FROM generate_series(19901, 20000) n; \
+                 INSERT INTO payout_batch_reservation (batch_id, attempt_key, account_id, amount, incarnation, \
+                   control_revision, round_id) \
+                 SELECT batch_id, 'payout-batch-' || batch_id, 9, amount, incarnation, 1, 1 \
+                 FROM payout_batch CROSS JOIN payout_control; \
+                 INSERT INTO payout_batch_evidence (batch_id, kind, transaction_number) \
+                 SELECT batch_id, 'MOVEMENT', 1000000 + payout_day - DATE '2026-01-01' FROM payout_batch \
+                 WHERE amount = 100; \
+                 INSERT INTO payout_batch_evidence (batch_id, kind, transaction_number, return_request_id) \
+                 SELECT batch_id, 'RETURN', 2000000 + payout_day - DATE '2026-01-01', 'return-' || batch_id \
+                 FROM payout_batch WHERE amount = 100 AND payout_day - DATE '2026-01-01' IN (100, 200); \
+                 SET session_replication_role = origin; \
+                 ANALYZE",
+            )
+            .await;
+    }
+}
+
+fn reads_no_table_whole(plan: &str, at_most: i64) {
+    for table in [
+        "payout_obligation",
+        "payout_batch_draft",
+        "payout_batch",
+        "payout_batch_item",
+        "payout_batch_evidence",
+        "payout_batch_reservation",
+    ] {
+        assert!(
+            !plan.lines().any(|line| line.contains("Seq Scan")
+                && line.contains(&format!("on {table} "))
+                && !line.contains("never executed")),
+            "{plan}"
+        );
+    }
+    let most = plan
+        .lines()
+        .filter_map(|line| line.split("rows=").nth(1))
+        .filter_map(|rest| rest.split([' ', '.', ')']).next()?.parse::<i64>().ok())
+        .max()
+        .unwrap();
+    assert!(most <= at_most, "{most} rows\n{plan}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn returned_money_is_read_from_the_returned_batches_and_not_from_the_history_of_the_merchant()
+{
+    use money_service::adapter::{
+        payout_batch::{RETURNED_AND_FREE, SENT_BEFORE},
+        payout_progress::{EVERY, STUCK},
+    };
+
+    let batches = Batches::start().await;
+    batches.drafts_of_a_history(20_000).await;
+    batches
+        .money
+        .execute(
+            "INSERT INTO payout_batch_evidence (batch_id, kind, transaction_number) \
+             SELECT batch_id, 'MOVEMENT', merchant_id FROM payout_batch",
+        )
+        .await;
+    batches
+        .a_merchant_with_a_long_history_and_two_returns()
+        .await;
+    let free: Vec<Uuid> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "SELECT batch_id FROM ({RETURNED_AND_FREE}) free"
+    )))
+    .bind(5_i64)
+    .bind(None::<Uuid>)
+    .fetch_all(batches.money.owner.pool())
+    .await
+    .unwrap();
+    assert_eq!(free, [Uuid::from_u128(1_048_576 + 100)]);
+
+    let last = "'ffffffff-ffff-ffff-ffff-ffffffffffff', 51";
+    for mode in ["force_generic_plan", "force_custom_plan"] {
+        for (sql, binds) in [
+            (RETURNED_AND_FREE, "5, NULL"),
+            (
+                RETURNED_AND_FREE,
+                "5, '00000000-0000-0000-0000-0000001003e9'",
+            ),
+            (SENT_BEFORE, "'00000000-0000-0000-0000-0000001003e9'"),
+            (EVERY, last),
+            (STUCK, last),
+        ] {
+            let plan = batches.plan_in(mode, sql, binds).await;
+            println!("{mode} {binds}\n{plan}\n");
+            reads_no_table_whole(&plan, 1_100);
+        }
+    }
+}

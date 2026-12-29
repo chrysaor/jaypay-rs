@@ -320,20 +320,20 @@ async fn standing(
     })
 }
 
-const RETURNED_AND_FREE: &str = "SELECT DISTINCT ON (back.batch_id) back.batch_id, granted.account_id AS sent_to, \
+pub const RETURNED_AND_FREE: &str = "SELECT back.batch_id, granted.account_id AS sent_to, \
        told.recorded_at AS returned_at, told.return_request_id \
-     FROM payout_obligation o \
-     JOIN payout_batch_item sent ON sent.payment_id = o.payment_id \
-     JOIN payout_batch back ON back.batch_id = sent.batch_id AND back.closed_as = 'MOVED' \
+     FROM payout_batch back \
+     JOIN payout_batch_evidence told ON told.batch_id = back.batch_id AND told.kind = 'RETURN' \
      LEFT JOIN payout_batch_reservation granted ON granted.batch_id = back.batch_id \
-     LEFT JOIN payout_batch_evidence told ON told.batch_id = back.batch_id AND told.kind = 'RETURN' \
-     WHERE o.merchant_id = $1 AND o.for_batch AND o.sent > 0 AND back.batch_id IS DISTINCT FROM $2 \
-       AND NOT EXISTS (SELECT 1 FROM payout_batch_item i \
-                       WHERE i.payment_id = o.payment_id AND i.released_at IS NULL \
-                         AND i.batch_id IS DISTINCT FROM $2) \
+     WHERE back.merchant_id = $1 AND back.closed_as = 'MOVED' AND back.batch_id IS DISTINCT FROM $2 \
+       AND EXISTS (SELECT 1 FROM payout_batch_item sent \
+                   WHERE sent.batch_id = back.batch_id \
+                     AND NOT EXISTS (SELECT 1 FROM payout_batch_item i \
+                                     WHERE i.payment_id = sent.payment_id AND i.released_at IS NULL \
+                                       AND i.batch_id IS DISTINCT FROM $2)) \
      ORDER BY back.batch_id";
 
-const SENT_BEFORE: &str = "SELECT DISTINCT ON (back.batch_id) back.batch_id, granted.account_id AS sent_to, \
+pub const SENT_BEFORE: &str = "SELECT DISTINCT ON (back.batch_id) back.batch_id, granted.account_id AS sent_to, \
        told.recorded_at AS returned_at, told.return_request_id \
      FROM payout_batch_item mine \
      JOIN payout_batch_item sent ON sent.payment_id = mine.payment_id AND sent.batch_id <> mine.batch_id \

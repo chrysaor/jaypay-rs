@@ -152,22 +152,26 @@ impl Row {
     }
 }
 
+pub const A_PAGE: &str = payments_where!(
+    "$4",
+    "payment.payment_id > $1 AND payment.payment_id <= $2 ORDER BY payment.payment_id LIMIT $3"
+);
+
+pub const THESE: &str = payments_where!("$2", "payment.payment_id = ANY($1)");
+
 pub async fn read_after(
     pool: &PgPool,
     after: i64,
     until: i64,
     size: usize,
 ) -> Result<Vec<(i64, Look)>, sqlx::Error> {
-    let rows: Vec<Row> = sqlx::query_as(payments_where!(
-        "$4",
-        "payment.payment_id > $1 AND payment.payment_id <= $2 ORDER BY payment.payment_id LIMIT $3"
-    ))
-    .bind(after)
-    .bind(until)
-    .bind(i64::try_from(size).unwrap_or(i64::MAX))
-    .bind(moved_money())
-    .fetch_all(pool)
-    .await?;
+    let rows: Vec<Row> = sqlx::query_as(A_PAGE)
+        .bind(after)
+        .bind(until)
+        .bind(i64::try_from(size).unwrap_or(i64::MAX))
+        .bind(moved_money())
+        .fetch_all(pool)
+        .await?;
     Ok(rows.into_iter().map(Row::look).collect())
 }
 
@@ -175,7 +179,7 @@ pub async fn read_these(
     pool: &PgPool,
     payment_ids: &[i64],
 ) -> Result<BTreeMap<i64, Look>, sqlx::Error> {
-    let rows: Vec<Row> = sqlx::query_as(payments_where!("$2", "payment.payment_id = ANY($1)"))
+    let rows: Vec<Row> = sqlx::query_as(THESE)
         .bind(payment_ids)
         .bind(moved_money())
         .fetch_all(pool)

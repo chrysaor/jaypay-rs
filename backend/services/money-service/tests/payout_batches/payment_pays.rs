@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
 
 use banking_service::{adapter::bank::PretendBank, application::Bank};
 use money_service::domain::payout_batch::MOST_PAYMENTS_OF_A_RECORDING;
@@ -1381,7 +1381,11 @@ async fn money_the_bank_returned_leaves_again_to_an_account_registered_after_the
     paying.books_agree(&instance).await;
     paying.joined.register(&merchant, "100-2").await;
 
-    paying.pays_out(&instance).await;
+    paying.runs(&instance).await;
+    paying.books_agree(&instance).await;
+    paying.delivered().await;
+    paying.books_agree(&instance).await;
+    paying.runs(&instance).await;
     paying.batches().post_the_payments().await;
     paying.runs(&instance).await;
 
@@ -1444,6 +1448,123 @@ async fn money_returned_before_its_payments_settled_leaves_again_with_the_paymen
         .sent_once_to(&[
             ("100-1", 2 * NET),
             (ACCOUNT_OF_JAYPAY, 2 * NET),
+            ("100-2", 3 * NET),
+        ])
+        .await;
+    paying.books_agree(&instance).await;
+}
+
+const JOURNAL: &str = "/ledger/payment-entries";
+
+async fn the_batches_of_the_ledger(paying: &Paying) -> Vec<(i64, i64, bool)> {
+    sqlx::query_as(
+        "SELECT batch.payments, batch.amount, bool_or(item.sent_again) FROM payout_batch batch \
+         JOIN payout_batch_item item USING (batch_id) GROUP BY batch.batch_id ORDER BY batch.made_at",
+    )
+    .fetch_all(paying.batches().money.database.pool())
+    .await
+    .unwrap()
+}
+
+struct ReturnedWhileAnotherMerchantIsPaid<'a> {
+    paying: &'a Paying,
+    merchant: &'a str,
+    told: AtomicBool,
+}
+
+impl HeldRun for ReturnedWhileAnotherMerchantIsPaid<'_> {
+    async fn goes_on(&self) -> Result<bool, StoreFailed> {
+        let started =
+            "SELECT count(*) FROM payment WHERE franchise_id = 1041 AND payout_owed IS NOT NULL";
+        if self.paying.count(started).await == 1 && !self.told.swap(true, SeqCst) {
+            self.paying.the_bank_returns(2 * NET).await;
+            self.paying.delivered().await;
+            the_return_is_on_a_statement(self.paying).await;
+            self.paying.joined.register(self.merchant, "100-2").await;
+            self.paying.ledger.fails(JOURNAL, Fault::NotReached, 50);
+        }
+        Ok(true)
+    }
+
+    fn recorded_payouts(&self, _: usize) {}
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_batch_the_ledger_makes_of_returned_money_before_settlement_read_the_return_leaves_once()
+{
+    let (paying, merchant, ids) = paid_to("100-1", &[PRICE, PRICE]).await;
+    let instance = paying.instance().await;
+    paying.pays_out(&instance).await;
+    let another = paying.merchant("1041", "200-1").await;
+    let of_another = paying.pays(&another, PRICE).await;
+    let later = paying.pays(&merchant, PRICE).await;
+    paying.shows(MONDAY, TEN).await;
+    let between = ReturnedWhileAnotherMerchantIsPaid {
+        paying: &paying,
+        merchant: &merchant,
+        told: AtomicBool::new(false),
+    };
+    let first = moved(&merchant, 2 * NET, 2, false);
+    let made_by_the_ledger = [(2, 2 * NET, false), (1, NET, false), (3, 3 * NET, true)];
+
+    instance
+        .payments
+        .pay_merchants_by_batch(&business_zone(), &between)
+        .await
+        .unwrap();
+    paying.batches().post_the_payments().await;
+
+    assert_eq!(the_batches_of_the_ledger(&paying).await, made_by_the_ledger);
+    assert_eq!(paying.kept().await, std::slice::from_ref(&first));
+    for _ in 0..2 {
+        let run = instance
+            .payments
+            .pay_merchants_by_batch(&business_zone(), &Unleased)
+            .await
+            .unwrap();
+        assert_eq!(run, SettlementRun::ReturnsUnread);
+        paying.delivered().await;
+        let kept = paying.kept().await;
+        assert_eq!(kept[0], first);
+        assert_eq!(kept.len(), 2, "{kept:?}");
+        assert_eq!(kept[1].0, another);
+    }
+    assert_eq!(
+        paying.statuses().await,
+        [
+            all(&ids, "SETTLED"),
+            all(&[of_another], "SETTLED"),
+            all(&[later], "PAID")
+        ]
+        .concat()
+    );
+
+    paying.ledger.works_again();
+    paying.runs(&instance).await;
+    paying.books_agree(&instance).await;
+    paying.pays_out(&instance).await;
+    paying.batches().post_the_payments().await;
+    paying.runs(&instance).await;
+
+    assert_eq!(
+        paying.kept().await,
+        [
+            moved(&merchant, 2 * NET, 2, true),
+            moved(&another, NET, 1, false),
+            moved(&merchant, 3 * NET, 3, false)
+        ]
+    );
+    assert_eq!(the_batches_of_the_ledger(&paying).await, made_by_the_ledger);
+    assert_eq!(
+        paying.statuses().await,
+        all(&[ids[0], ids[1], of_another, later], "SETTLED")
+    );
+    assert_eq!(paying.waits().await, []);
+    paying
+        .sent_once_to(&[
+            ("100-1", 2 * NET),
+            (ACCOUNT_OF_JAYPAY, 2 * NET),
+            ("200-1", NET),
             ("100-2", 3 * NET),
         ])
         .await;

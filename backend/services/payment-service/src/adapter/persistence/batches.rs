@@ -39,6 +39,13 @@ macro_rules! settled_and_sent_back {
     };
 }
 
+macro_rules! due_columns {
+    () => {
+        "payment.franchise_id, payment.payout, payment.refunded_amount, payment.refunded_fee, \
+         payment.payout_owed, payment.payout_offset"
+    };
+}
+
 macro_rules! started_for_a_batch {
     () => {
         concat!(
@@ -67,30 +74,47 @@ macro_rules! new_on_the_day {
 macro_rules! merchants_due {
     () => {
         concat!(
-            "SELECT payment.franchise_id, \
+            "SELECT due.franchise_id, \
                     count(*) FILTER (WHERE payout_owed IS NULL) AS new_payments, \
                     coalesce(sum(payout - refunded_amount + refunded_fee) FILTER (WHERE payout_owed IS NULL), 0)::bigint AS new_amount, \
                     coalesce(sum(payout_owed - payout_offset) FILTER (WHERE payout_owed IS NOT NULL), 0)::bigint AS started_amount, \
                     EXISTS (SELECT 1 FROM payout_batch earlier \
-                            WHERE earlier.merchant_id = payment.franchise_id AND earlier.outcome IS NULL) AS open_batch \
-             FROM payment WHERE ($3::bigint IS NULL OR payment.franchise_id = $3) AND ((",
+                            WHERE earlier.merchant_id = due.franchise_id AND earlier.outcome IS NULL) AS open_batch \
+             FROM (SELECT ",
+            due_columns!(),
+            " FROM payment WHERE ($3::bigint IS NULL OR payment.franchise_id = $3) AND ",
             payable_where!(),
             " AND (",
             new_on_the_day!("$1", "$2"),
             " OR (",
             started_for_a_batch!(),
-            "))) OR (",
-            settled_and_sent_back!(),
+            ")) UNION ALL SELECT ",
+            due_columns!(),
+            " FROM payout_batch sent_back \
+                   JOIN payout_batch_payment of_it ON of_it.batch_id = sent_back.batch_id \
+                   JOIN payment ON payment.payment_id = of_it.payment_id \
+                   WHERE sent_back.return_number IS NOT NULL \
+                     AND ($3::bigint IS NULL OR sent_back.merchant_id = $3) \
+                     AND payment.payment_status = 'SETTLED' AND payment.payout_owed > payment.payout_offset \
+                     AND NOT EXISTS (SELECT 1 FROM payout_batch_payment again \
+                                     JOIN payout_batch later ON later.batch_id = again.batch_id \
+                                     WHERE again.payment_id = payment.payment_id \
+                                       AND later.batch_id > sent_back.batch_id \
+                                       AND later.return_number IS NOT NULL) \
+                     AND NOT ",
+            in_a_batch_that_counts!(),
             " AND ",
             merchant_is_paid!("payment.franchise_id"),
             " AND NOT ",
             merchant_mismatched!("payment.franchise_id"),
-            ")) AND NOT EXISTS (SELECT 1 FROM payout_batch today \
-                                WHERE today.merchant_id = payment.franchise_id AND today.payout_day = $1) \
-             GROUP BY payment.franchise_id ORDER BY payment.franchise_id"
+            ") due WHERE NOT EXISTS (SELECT 1 FROM payout_batch today \
+                                     WHERE today.merchant_id = due.franchise_id AND today.payout_day = $1) \
+             GROUP BY due.franchise_id ORDER BY due.franchise_id"
         )
     };
 }
+
+pub const MERCHANTS_DUE: &str = merchants_due!();
 
 fn due(row: &PgRow) -> Result<MerchantDue, StoreFailed> {
     Ok(MerchantDue {
@@ -142,7 +166,7 @@ impl PayoutBatches for PgStore {
         zone: &BusinessZone,
     ) -> Result<Vec<MerchantDue>, StoreFailed> {
         self.rows(
-            sqlx::query(merchants_due!())
+            sqlx::query(MERCHANTS_DUE)
                 .bind(payout_day)
                 .bind(zone.name())
                 .bind(None::<i64>),
@@ -160,7 +184,7 @@ impl PayoutBatches for PgStore {
         zone: &BusinessZone,
     ) -> Result<Option<MerchantDue>, StoreFailed> {
         self.row(
-            sqlx::query(merchants_due!())
+            sqlx::query(MERCHANTS_DUE)
                 .bind(payout_day)
                 .bind(zone.name())
                 .bind(merchant.number()),

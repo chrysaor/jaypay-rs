@@ -43,6 +43,7 @@ mod public_ids;
 mod webhooks;
 
 pub use authority::left_for_the_release_before;
+pub use batches::MERCHANTS_DUE;
 pub use public_ids::PublicIdFill;
 pub use webhooks::{WebhookFanOut, merchant_webhook_key};
 
@@ -3216,7 +3217,8 @@ impl MerchantReconciliations for PgStore {
                     coalesce(sum(fee - refunded_fee) FILTER (WHERE paid), 0)::bigint AS fees, \
                     coalesce(sum(sent) FILTER (WHERE payment_status = 'SETTLED'), 0)::bigint AS paid_out, \
                     coalesce(sum(sent) FILTER (WHERE payment_status = 'PAID'), 0)::bigint AS not_paid_out, \
-                    coalesce(sum(sent) FILTER (WHERE payment_status = 'SETTLED' AND returned), 0)::bigint AS returned_payouts,
+                    coalesce(sum(sent) FILTER (WHERE payment_status = 'SETTLED' AND returned), 0)::bigint AS returned_payouts, \
+                    coalesce(sum(sent) FILTER (WHERE payment_status = 'SETTLED' AND returned AND leaving_again), 0)::bigint AS returned_payouts_leaving_again, \
                     coalesce(sum(sent) FILTER (WHERE payment_status = 'PAID' AND tried), 0)::bigint AS tried_payouts, \
                     coalesce(sum(shares_in_flight), 0)::bigint AS shares_in_flight, \
                     coalesce(sum(shares_unrecorded), 0)::bigint AS shares_unrecorded, \
@@ -3250,6 +3252,7 @@ impl MerchantReconciliations for PgStore {
                           refunds.after_shares, refunds.after_shares_recorded, refunds.after_shares_in_flight, \
                           refunds.after_shares_undecided, \
                           coalesce(batches.returned, false) AS returned, \
+                          coalesce(batches.leaving_again, false) AS leaving_again, \
                           (coalesce(batches.taken, false) OR EXISTS (SELECT 1 FROM payout_payment
                                   WHERE payout_payment.payment_id = payment.payment_id)) AS tried, \
                           (SELECT count(*) FROM payout_payment \
@@ -3268,7 +3271,8 @@ impl MerchantReconciliations for PgStore {
                                        least(count(*) FILTER (WHERE payout_batch.outcome = 'MOVED'), 1)) AS moved, \
                               bool_or(payout_batch.return_number IS NOT NULL) \
                                 AND NOT bool_or(payout_batch.outcome = 'MOVED' \
-                                                AND payout_batch.return_number IS NULL) AS returned \
+                                                AND payout_batch.return_number IS NULL) AS returned, \
+                              bool_or(payout_batch.outcome IS NULL) AS leaving_again \
                        FROM payout_batch_payment linked JOIN payout_batch USING (batch_id) \
                        GROUP BY linked.payment_id) batches USING (payment_id) LEFT JOIN LATERAL ( \
                        SELECT sum(merchant_share) FILTER (WHERE refund_status = 'REQUESTED' AND NOT after_payout) AS shares_in_flight, \
@@ -3322,6 +3326,7 @@ impl MerchantReconciliations for PgStore {
                     given_up_payouts: whole("given_up_payouts")?,
                     payouts_out_of_step: whole("out_of_step")?,
                     returned_payouts: whole("returned_payouts")?,
+                    returned_payouts_leaving_again: whole("returned_payouts_leaving_again")?,
                     refunds: whole("refunds")?,
                     refunded_shares_in_flight: whole("shares_in_flight")?,
                     refunded_shares_unrecorded: whole("shares_unrecorded")?,

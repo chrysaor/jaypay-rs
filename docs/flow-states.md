@@ -699,7 +699,7 @@ The payments of the merchant that were never sent wait with the returned ones, a
 
 A payment in a batch that sends it again has `payout_batch_item.sent_again`. The work on that batch writes `confirmed:payout:<id>:batch:<batchId>` under the command `<id>:batch:<batchId>`, and a return of that batch `returned:payout:<id>:batch:<batchId>`, so the first transfer, its return and each later transfer keep their own entries. The grant reads the entries again: a payment that is sent again has the entry that took each earlier transfer back and none yet for this batch, and a payment that is sent for the first time has no earlier transfer. Otherwise the batch is not granted. A returned payment is in one row of `payout_batch_item` with `released_at` null at most, by the unique index that keeps every payment so, which is what keeps two instances from putting it into two batches.
 
-In payment-service the payment stays `SETTLED` when it was, and the batch that sends it again links it as it links a `PAID` one. It counts for the books as moved while a transfer of it is not returned, and no second settlement event is published.
+In payment-service the payment stays `SETTLED` when it was, and the batch that sends it again links it as it links a `PAID` one. It counts for the books as moved while a transfer of it is not returned, and no second settlement event is published. While the batch that sends it again has no outcome yet, the reconciliation of the merchant takes its amount as in flight for the confirmed payouts, so the ledger may confirm the second transfer before payment-service settles the batch without a mismatch.
 
 ### The work on the payments of a batch
 
