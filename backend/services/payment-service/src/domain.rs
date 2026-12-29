@@ -1247,6 +1247,10 @@ impl Payment {
         debit_request_id(self.id)
     }
 
+    pub fn payout_entry_request_id(&self) -> String {
+        format!("payout-{}", self.id)
+    }
+
     pub fn settlement_id(&self) -> String {
         format!("settlement-{}", self.id)
     }

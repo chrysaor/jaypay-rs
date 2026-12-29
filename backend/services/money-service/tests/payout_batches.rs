@@ -27,6 +27,8 @@ mod payment_measured;
 mod payment_pays;
 #[path = "payout_batches/posting.rs"]
 mod posting;
+#[path = "payout_batches/recording.rs"]
+mod recording;
 #[path = "payout_batches/rollback_to_0_22_0.rs"]
 mod rollback_to_0_22_0;
 mod support;
@@ -90,6 +92,17 @@ impl Paid {
             "paymentId": self.payment_id, "debitRequestId": self.debit,
             "merchantId": self.merchant, "amount": amount, "offset": offset,
         })
+    }
+
+    fn in_a_request(&self, amount: i64, offset: i64) -> Value {
+        json!({
+            "paymentId": self.payment_id, "debitRequestId": self.debit,
+            "amount": amount, "offset": offset,
+        })
+    }
+
+    fn alone_in_a_request(&self, amount: i64, offset: i64) -> Value {
+        json!({"merchantId": self.merchant, "payments": [self.in_a_request(amount, offset)]})
     }
 }
 
@@ -170,8 +183,9 @@ impl Batches {
     }
 
     async fn record(&self, paid: &Paid, amount: i64, offset: i64) -> (StatusCode, Value) {
-        self.asked("/ledger/payout-batches/payouts", &paid.body(amount, offset))
-            .await
+        let body = paid.alone_in_a_request(amount, offset);
+        let (status, answer) = self.asked("/ledger/payout-batches/payouts", &body).await;
+        (status, answer["payments"][0].clone())
     }
 
     async fn recorded(&self, merchant: &str, price: i64) -> Paid {

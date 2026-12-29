@@ -138,7 +138,7 @@ async fn a_payout_that_got_its_order_first_is_committed_before_the_target_is_clo
     let recording = batches.post(
         &batches.payment,
         "/ledger/payout-batches/payouts",
-        &late.body(PRICE, 0),
+        &late.alone_in_a_request(PRICE, 0),
     );
     let recording = tokio::spawn(async move { recording.send().await.unwrap().status() });
     until_waits_for(&batches.money, "FROM wallet_change").await;

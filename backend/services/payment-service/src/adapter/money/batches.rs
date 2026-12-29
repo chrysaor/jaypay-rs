@@ -5,9 +5,9 @@ use time::{Date, format_description::well_known::Iso8601};
 use tracing::warn;
 use uuid::Uuid;
 
-use super::MoneyService;
+use super::{MoneyService, PayoutAnswer, PayoutTerms};
 use crate::domain::{
-    MembershipId,
+    LedgerAnswer, MembershipId, Payment,
     payout_batch::{
         BATCH_BEING_MADE, BatchAnswer, BatchAsked, BatchOutcome, BatchPage, BatchTold, BatchWait,
         MerchantDue, PayoutBatch,
@@ -17,6 +17,47 @@ use crate::domain::{
 const CURRENCY: &str = "KRW";
 const CONFIRMATION: &str = "CONFIRMATION";
 const DONE: &str = "DONE";
+const PAYOUTS: &str = "/ledger/payout-batches/payouts";
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PayoutsSent<'a> {
+    merchant_id: &'a str,
+    payments: Vec<PayoutTerms>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PayoutsTold {
+    merchant_id: String,
+    payments: Vec<PayoutAnswer>,
+}
+
+impl PayoutsTold {
+    fn of(self, asked: &PayoutsSent<'_>) -> Option<Vec<LedgerAnswer>> {
+        let each_is_answered = self.merchant_id == asked.merchant_id
+            && self.payments.len() == asked.payments.len()
+            && self
+                .payments
+                .iter()
+                .zip(&asked.payments)
+                .all(|(told, asked)| told.of_payment(&asked.payment_id));
+        each_is_answered.then(|| {
+            self.payments
+                .iter()
+                .zip(&asked.payments)
+                .map(|(told, terms)| match told.error.as_deref() {
+                    Some(error) => PayoutAnswer::refused_for(Some(error)),
+                    None => told.recorded_as_asked(
+                        &terms.payment_id,
+                        PAYOUTS,
+                        told.of_the_payout(asked.merchant_id, terms),
+                    ),
+                })
+                .collect()
+        })
+    }
+}
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -213,6 +254,46 @@ impl MoneyService {
     pub(super) async fn make_a_batch(&self, asked: &BatchAsked<'_>) -> BatchAnswer {
         self.asks(asked, "/ledger/payout-batches", &making(asked))
             .await
+    }
+
+    pub(super) async fn payouts_recorded(
+        &self,
+        merchant_id: &str,
+        payouts: &[Payment],
+    ) -> Option<Vec<LedgerAnswer>> {
+        let request = PayoutsSent {
+            merchant_id,
+            payments: payouts.iter().map(PayoutTerms::of).collect(),
+        };
+        let reply = match self
+            .direct_client
+            .exchange(Method::POST, &self.base, PAYOUTS, &[], |builder| {
+                builder.json(&request)
+            })
+            .await
+        {
+            Ok(reply) => reply,
+            Err(unanswered) => {
+                warn!(merchant_id, payouts = payouts.len(), error = %unanswered, "money-service did not answer about the payouts of a merchant");
+                return None;
+            }
+        };
+        let told = (reply.status == StatusCode::OK)
+            .then(|| {
+                serde_json::from_slice::<PayoutsTold>(&reply.body)
+                    .ok()?
+                    .of(&request)
+            })
+            .flatten();
+        if told.is_none() {
+            warn!(
+                merchant_id,
+                payouts = payouts.len(),
+                status = reply.status.as_u16(),
+                "money-service did not answer each payout of a merchant that was asked, so none of the answers is used"
+            );
+        }
+        told
     }
 
     async fn asks(
