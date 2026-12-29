@@ -37,8 +37,8 @@ macro_rules! draft_columns {
 
 const CLOSE: &str = concat!(
     "INSERT INTO payout_batch_draft (batch_id, merchant_id, currency, payout_day, day_ends_at, account_id, \
-         incarnation, through_order, of_payments, of_amount) \
-     VALUES ($1, $2, $3, $4, ($4::date + 1)::timestamp AT TIME ZONE $5, $6, $7, $8, $9, $10) RETURNING ",
+         incarnation, through_order, of_payments, of_amount, queued_at, served_at) \
+     VALUES ($1, $2, $3, $4, ($4::date + 1)::timestamp AT TIME ZONE $5, $6, $7, $8, $9, $10, clock_timestamp(), clock_timestamp()) RETURNING ",
     draft_columns!()
 );
 
@@ -90,8 +90,8 @@ const EMPTIED: &str = "UPDATE payout_batch_draft SET served_at = clock_timestamp
 const SEAL: &str = "WITH sealed AS ( \
          UPDATE payout_batch_draft SET served_at = clock_timestamp(), sealed_at = clock_timestamp() \
          WHERE batch_id = $1 RETURNING batch_id, merchant_id, currency, payout_day, amount, payments) \
-     INSERT INTO payout_batch (batch_id, merchant_id, currency, payout_day, amount, payments) \
-     SELECT batch_id, merchant_id, currency, payout_day, amount, payments FROM sealed";
+     INSERT INTO payout_batch (batch_id, merchant_id, currency, payout_day, amount, payments, made_at) \
+     SELECT batch_id, merchant_id, currency, payout_day, amount, payments, now() FROM sealed";
 
 const PUT_BEHIND: &str = "UPDATE payout_batch_draft SET served_at = clock_timestamp() \
      WHERE batch_id = $1 AND sealed_at IS NULL AND emptied_at IS NULL AND stopped_at IS NULL";

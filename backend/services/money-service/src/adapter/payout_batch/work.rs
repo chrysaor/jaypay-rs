@@ -437,11 +437,14 @@ pub(super) async fn put_on_the_list(
     batch_id: Uuid,
     work: BatchWork,
 ) -> Result<(), sqlx::Error> {
-    sqlx::query("INSERT INTO payout_batch_work (batch_id, kind) VALUES ($1, $2)")
-        .bind(batch_id)
-        .bind(work.name())
-        .execute(tx)
-        .await?;
+    sqlx::query(
+        "INSERT INTO payout_batch_work (batch_id, kind, queued_at, served_at) \
+         VALUES ($1, $2, clock_timestamp(), clock_timestamp())",
+    )
+    .bind(batch_id)
+    .bind(work.name())
+    .execute(tx)
+    .await?;
     Ok(())
 }
 

@@ -645,6 +645,22 @@ async fn the_timer_starts_no_run_without_work_and_staff_get_one_of_no_payment() 
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn the_payments_are_due_by_the_clock_the_job_reads() {
+    let batches = Batches::with_limits(ALL, ALL, ALL).await;
+    let yesterday = batches.today().await.previous_day().unwrap();
+    batches
+        .clock
+        .shows(yesterday, time::macros::time!(12:00))
+        .await;
+    let (_, moved) = batches.granted_batch(&new_member(), &[PRICE; 3]).await;
+
+    assert_eq!(batches.tell(&moved, "MOVEMENT", 71).await, StatusCode::OK);
+    batches.post_the_payments().await;
+
+    assert_eq!(batches.confirmed().await, 3);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_paused_job_posts_nothing_stops_its_open_run_and_goes_on_once_resumed() {
     let granted = Granted::start().await;
     let batches = &granted.batches;
@@ -654,7 +670,7 @@ async fn a_paused_job_posts_nothing_stops_its_open_run_and_goes_on_once_resumed(
     let begun = jobs::Begun {
         by: jobs::StartedBy::Timer,
         at: sqlx::query_scalar("SELECT clock_timestamp()")
-            .fetch_one(&mut *connection)
+            .fetch_one(batches.money.database.pool())
             .await
             .unwrap(),
     };
