@@ -100,12 +100,23 @@ impl LeasedRuns {
         held: &Held,
         done: u64,
     ) -> Result<Option<bool>, sqlx::Error> {
+        let mut connection = self.pool.acquire().await?;
+        self.stop_asked_while_held_in(&mut connection, held, done)
+            .await
+    }
+
+    pub async fn stop_asked_while_held_in(
+        &self,
+        connection: &mut PgConnection,
+        held: &Held,
+        done: u64,
+    ) -> Result<Option<bool>, sqlx::Error> {
         sqlx::query_scalar(HOLD)
             .bind(held.run_id)
             .bind(held.lease_id)
             .bind(self.lease.as_secs_f64())
             .bind(i64::try_from(done).unwrap_or(i64::MAX))
-            .fetch_optional(&self.pool)
+            .fetch_optional(connection)
             .await
     }
 

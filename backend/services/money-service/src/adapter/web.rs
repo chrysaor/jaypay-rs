@@ -317,6 +317,15 @@ impl From<VoidFailed> for Refused {
     }
 }
 
+impl Refused {
+    fn conflict(self) -> Option<Rejection> {
+        match self {
+            Self::Conflict(rejection) => Some(rejection),
+            _ => None,
+        }
+    }
+}
+
 impl From<PayoutFailed> for Refused {
     fn from(failed: PayoutFailed) -> Self {
         match failed {
@@ -1341,8 +1350,10 @@ fn payout_control_not_read() -> Rejection {
 }
 
 mod payout_batch;
+mod payout_progress;
 mod payout_receipt;
 pub use payout_batch::batch_routes;
+pub use payout_progress::payout_progress_routes;
 pub use payout_receipt::{dispatch_routes, movement_routes};
 
 pub fn payout_control_routes(pool: sqlx::PgPool) -> Router {
@@ -2819,7 +2830,7 @@ async fn record_payout(
     body: Bytes,
 ) -> Response {
     let answer = async {
-        let asked = payout_asked(&headers, &body, false)?;
+        let asked = payout_asked(body::read(&headers, &body)?)?;
         let fact = money.record_payout(service_named(&headers), &asked).await?;
         let proven =
             peer.is_some_and(|Extension(peer)| peer.matches(crate::NAME, "payment-service"));
@@ -2828,20 +2839,25 @@ async fn record_payout(
     answered(uri.path(), answer.await)
 }
 
-fn payout_asked(
-    headers: &HeaderMap,
-    body: &Bytes,
-    for_batch: bool,
-) -> Result<PayoutRequest, Refused> {
-    let asked: PayoutSent = body::read(headers, body)?;
-    let (payment, debit, merchant, sent, fee) = (
+fn payout_asked(asked: PayoutSent) -> Result<PayoutRequest, Refused> {
+    payout_of(
         asked.payment_id.read()?,
         asked.debit_request_id.read()?,
         asked.merchant_id.read()?,
         asked.amount.read()?,
         asked.fee.read()?,
-    );
-    let offset = asked.offset;
+        asked.offset.read()?,
+    )
+}
+
+fn payout_of(
+    payment: Option<String>,
+    debit: Option<String>,
+    merchant: Option<String>,
+    sent: Option<Whole>,
+    fee: Option<Whole>,
+    offset: Option<Whole>,
+) -> Result<PayoutRequest, Refused> {
     let sent = amount(sent)?;
     Ok(PayoutRequest {
         payment_id: payment_id(payment.filter(|id| canonical_number(id)))?,
@@ -2849,8 +2865,7 @@ fn payout_asked(
         merchant_id: member_number(merchant.filter(|id| canonical_number(id)), "merchantId")?,
         amount: sent,
         fee: payout_fee(fee)?,
-        offset: payout_offset(offset.read()?, sent)?,
-        for_batch,
+        offset: payout_offset(offset, sent)?,
     })
 }
 

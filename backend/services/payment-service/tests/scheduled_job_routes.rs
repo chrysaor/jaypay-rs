@@ -166,7 +166,7 @@ async fn staff_pause_the_check_of_the_payments_resume_it_and_ask_for_a_run_of_it
 
     let listed = desk.get("/payment/jobs").await;
     let jobs = listed["jobs"].as_array().unwrap();
-    assert_eq!(jobs.len(), 1, "{listed}");
+    assert_eq!(jobs.len(), 2, "{listed}");
     assert_eq!(jobs[0]["name"], JOB);
     assert_eq!(jobs[0]["periodSeconds"], 3600);
     assert_eq!(jobs[0]["offsetSeconds"], 1800);

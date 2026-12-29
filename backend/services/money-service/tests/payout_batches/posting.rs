@@ -92,7 +92,7 @@ impl Batches {
         (status, answer)
     }
 
-    async fn job_asked(&self, action: &str, body: Value) -> (StatusCode, Value) {
+    pub(super) async fn job_asked(&self, action: &str, body: Value) -> (StatusCode, Value) {
         let asked = self
             .money
             .client()
@@ -395,7 +395,7 @@ async fn instances_that_look_at_once_confirm_every_payout_once() {
         batches
             .total("SELECT sum(done)::bigint FROM scheduled_job_run")
             .await,
-        6
+        9
     );
 }
 
@@ -646,21 +646,18 @@ async fn the_timer_starts_no_run_without_work_and_staff_get_one_of_no_payment() 
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_payments_are_due_by_the_clock_the_job_reads() {
-    let granted = Granted::start().await;
-    let batches = &granted.batches;
+    let batches = Batches::with_limits(ALL, ALL, ALL).await;
     let yesterday = batches.today().await.previous_day().unwrap();
     batches
         .clock
         .shows(yesterday, time::macros::time!(12:00))
         .await;
+    let (_, moved) = batches.granted_batch(&new_member(), &[PRICE; 3]).await;
 
-    granted.told("MOVEMENT", 71).await;
+    assert_eq!(batches.tell(&moved, "MOVEMENT", 71).await, StatusCode::OK);
     batches.post_the_payments().await;
 
-    assert_eq!(
-        granted.states().await,
-        [json!(["CONFIRMATION", "DONE", 3, ALL])]
-    );
+    assert_eq!(batches.confirmed().await, 3);
 }
 
 #[tokio::test(flavor = "multi_thread")]

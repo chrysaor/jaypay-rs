@@ -6,6 +6,7 @@ use std::{
 
 use axum::{
     Json, Router,
+    body::to_bytes,
     extract::{Path, Request},
     middleware::{Next, from_fn},
     response::IntoResponse,
@@ -55,7 +56,24 @@ pub(super) const A_BATCH: &str = "/ledger/payout-batches/{batchId}";
 pub(super) enum Fault {
     AnswerLost,
     NotReached,
-    Refused,
+    LastPayoutLeftOut,
+    PayoutsTurned,
+    AnotherPayoutTold,
+}
+
+impl Fault {
+    fn retold(self, mut answer: Value) -> Value {
+        let payouts = answer["payments"].as_array_mut().unwrap();
+        match self {
+            Self::LastPayoutLeftOut => {
+                payouts.pop();
+            }
+            Self::PayoutsTurned => payouts.reverse(),
+            Self::AnotherPayoutTold => payouts[0]["paymentId"] = json!("999999"),
+            Self::AnswerLost | Self::NotReached => {}
+        }
+        answer
+    }
 }
 
 #[derive(Clone)]
@@ -121,14 +139,15 @@ impl Line {
                     let answer = match fault {
                         None => next.run(request).await,
                         Some(Fault::NotReached) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
-                        Some(Fault::Refused) => (
-                            StatusCode::CONFLICT,
-                            Json(json!({"error": "PAYOUT_RECORDED_OTHERWISE"})),
-                        )
-                            .into_response(),
                         Some(Fault::AnswerLost) => {
                             next.run(request).await;
                             StatusCode::BAD_GATEWAY.into_response()
+                        }
+                        Some(retells) => {
+                            let answer = next.run(request).await;
+                            let body = to_bytes(answer.into_body(), usize::MAX).await.unwrap();
+                            Json(retells.retold(serde_json::from_slice(&body).unwrap()))
+                                .into_response()
                         }
                     };
                     answered.lock().unwrap().push(Answered {
@@ -340,6 +359,14 @@ impl Paying {
             PassTiming::default(),
         )
         .unwrap();
+        let payouts = payment_service::adapter::batch_payouts::BatchPayouts::new(
+            of.payments.clone(),
+            self.pay.pool().clone(),
+            jaypay_business_zone::BusinessZone::named("Asia/Tokyo").unwrap(),
+            "payment-service-under-test".to_owned(),
+            payment_service::adapter::batch_payouts::Pace::default(),
+            payment_service::adapter::metrics::SettlementRuns::default(),
+        );
         let read = payment_service::read_model(
             &metrics,
             Url::parse("http://127.0.0.1:9").unwrap(),
@@ -353,7 +380,7 @@ impl Paying {
             gate,
             read,
             self.pay.pool().clone(),
-            checked,
+            vec![checked.into(), payouts.into()],
         ))
         .await;
         format!("http://{address}")
@@ -371,17 +398,13 @@ impl Paying {
         self.instance_of(in_batches, 2, pace).await
     }
 
-    pub(super) async fn instance_of(
-        &self,
-        in_batches: bool,
-        payments_a_page: u16,
-        pace: Pace,
-    ) -> Instance {
+    pub(super) async fn instance_of(&self, in_batches: bool, at_once: u16, pace: Pace) -> Instance {
         let metrics = Metrics::default();
         let (flow, events) = FlowEvents::waiting_on(&metrics);
         let mut policy = Policy::default();
         policy.payouts.in_batches = in_batches;
-        policy.payouts.payments_a_page = payments_a_page;
+        policy.payouts.payments_a_page = at_once;
+        policy.payouts.payouts_a_request = at_once.min(policy.payouts.payouts_a_request);
         let mut neighbours = self.neighbours.clone();
         if !in_batches {
             neighbours.banking = self.bank_of_0_22_0.clone();
@@ -427,6 +450,21 @@ impl Paying {
     }
 
     pub(super) async fn runs(&self, instance: &Instance) -> SettlementRun {
+        let run = self.runs_once(instance).await;
+        if !self.waits_for_a_batch_that_is_being_made().await {
+            return run;
+        }
+        self.batches().post_the_payments().await;
+        self.runs_once(instance).await
+    }
+
+    async fn waits_for_a_batch_that_is_being_made(&self) -> bool {
+        self.count("SELECT count(*) FROM payout_batch_wait WHERE reason = 'BATCH_BEING_MADE'")
+            .await
+            > 0
+    }
+
+    pub(super) async fn runs_once(&self, instance: &Instance) -> SettlementRun {
         for _ in 0..50 {
             self.begins().await;
             let run = instance.payouts.turn().await.unwrap().unwrap();

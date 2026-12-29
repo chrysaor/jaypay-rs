@@ -102,9 +102,17 @@ pub(super) async fn read<T: serde::de::DeserializeOwned>(
     request: Request,
     caller: &str,
 ) -> Result<T, StatusCode> {
+    read_up_to(request, caller, 4096).await
+}
+
+pub(super) async fn read_up_to<T: serde::de::DeserializeOwned>(
+    request: Request,
+    caller: &str,
+    most_bytes: usize,
+) -> Result<T, StatusCode> {
     called_by(&request, caller)?;
     let (parts, body) = request.into_parts();
-    let bytes = to_bytes(body, 4096)
+    let bytes = to_bytes(body, most_bytes)
         .await
         .map_err(|_| StatusCode::BAD_REQUEST)?;
     body::read(&parts.headers, &bytes).map_err(|_| StatusCode::BAD_REQUEST)

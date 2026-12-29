@@ -61,6 +61,7 @@ use crate::{
 mod exports;
 pub mod ledger_findings;
 mod payout_authority;
+pub mod payout_progress;
 mod webhooks;
 
 const FEE_RATE_MAX: i64 = 1_000;

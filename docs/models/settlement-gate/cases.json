@@ -1864,10 +1864,12 @@
       "WaitsForTheLast",
       "Proven",
       "NotToARefusedAccount",
-      "HoldStands"
+      "HoldStands",
+      "AsClosed",
+      "DraftEnds"
     ],
     "expected": "PASS",
-    "distinct": 2220124
+    "distinct": 2323404
   },
   {
     "case": "batch_unlocked",
@@ -2046,6 +2048,61 @@
     "expected": "FAIL"
   },
   {
+    "case": "batch_a_late_record_joins_the_draft",
+    "module": "PayoutBatch",
+    "constants": {
+      "Rule": "LateJoins"
+    },
+    "invariants": [
+      "AsClosed"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "batch_sealed_in_part",
+    "module": "PayoutBatch",
+    "constants": {
+      "Rule": "HalfSealed"
+    },
+    "invariants": [
+      "AsClosed"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "batch_sealed_without_another_look",
+    "module": "PayoutBatch",
+    "constants": {
+      "Rule": "SealedUnseen"
+    },
+    "invariants": [
+      "HoldStands"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "batch_draft_left_open",
+    "module": "PayoutBatch",
+    "constants": {
+      "Rule": "LeftOpen"
+    },
+    "invariants": [
+      "DraftEnds"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "batch_draft_dropped_at_once",
+    "module": "PayoutBatch",
+    "constants": {
+      "Rule": "DroppedAtOnce"
+    },
+    "invariants": [
+      "DraftEnds"
+    ],
+    "expected": "FAIL"
+  },
+  {
     "case": "batch_refused_then_paid",
     "module": "PayoutBatch",
     "constants": {
@@ -2064,6 +2121,17 @@
     },
     "invariants": [
       "NoLateRecordPaid"
+    ],
+    "expected": "WITNESS"
+  },
+  {
+    "case": "batch_draft_dropped",
+    "module": "PayoutBatch",
+    "constants": {
+      "Rule": "Batch"
+    },
+    "invariants": [
+      "NoDraftDropped"
     ],
     "expected": "WITNESS"
   },

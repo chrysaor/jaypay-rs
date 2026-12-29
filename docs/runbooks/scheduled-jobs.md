@@ -103,21 +103,27 @@ Keep `jobs.replicas` at 1. A second pod of one does not fit the connections of P
 
 ## The payments of the payout batches
 
-`post-the-payments-of-batches` of money-service is a scheduled job too, decision [0291](../decisions/0291-a-merchant-is-paid-once-a-banking-day-by-one-transfer-for-many-payments.md). It confirms, reverses or releases the payments of a payout batch after the bank decided, see [the work](../flow-states.md#the-work-on-the-payments-of-a-batch). It runs in `money-service-jobs`, looks every 5 seconds and starts a run in a minute that has work. Its paths begin with `/money`. The states, the pause, the resume and the request to run are those above, with these differences.
+`post-the-payments-of-batches` of money-service is a scheduled job too, decision [0291](../decisions/0291-a-merchant-is-paid-once-a-banking-day-by-one-transfer-for-many-payments.md). It fills [the draft of a batch](../flow-states.md#the-draft-of-a-batch) and makes the batch, and it confirms, reverses or releases the payments of a batch after the bank decided, see [the work](../flow-states.md#the-work-on-the-payments-of-a-batch). It runs in `money-service-jobs`, looks every 5 seconds and starts a run in a minute that has work. Its paths begin with `/money`. The states, the pause, the resume and the request to run are those above, with these differences.
 
-- **No work, no run.** The timer starts nothing when no batch waits, and the job is then `IDLE` and never `OVERDUE`. A run that staff ask for still runs and ends `DONE` with `done` 0.
-- **A pause** stops the open run after the part it is in, up to 1,000 payments. The money that moved is booked all the same, because the service does that when banking-service tells it. The merchants whose batches wait get no other batch and no first grant.
-- **The runs** are the rows of `scheduled_job_run` in the database `money`. `done` is the number of payments. What is left is in `payout_batch_work`:
+- **No work, no run.** The timer starts nothing when no draft and no batch waits, and the job is then `IDLE` and never `OVERDUE`. A run that staff ask for still runs and ends `DONE` with `done` 0.
+- **A pause** stops the open run after the part it is in, up to 1,000 payments. The money that moved is booked all the same, because the service does that when banking-service tells it. The merchants whose batches wait get no other batch and no first grant. No merchant gets a new batch either: a request for one is taken and answers `MAKING` until the job runs again, and a draft that is not whole when the day ends is dropped. To stop new payouts and let the records of the last ones go on, use the [stop of the payouts](payout-budget-limits.md) and not the pause.
+- **The runs** are the rows of `scheduled_job_run` in the database `money`. `done` is the number of payments, those put into a draft or taken out of one as well. What is left is in `payout_batch_work` and `payout_batch_draft`:
 
 ```sql
 SELECT b.merchant_id, w.batch_id, w.kind, w.payments, b.payments AS of_payments, w.queued_at, w.served_at, w.stopped_because, w.stopped_at_payment
 FROM payout_batch_work w JOIN payout_batch b USING (batch_id)
 WHERE w.done_at IS NULL ORDER BY w.queued_at;
+
+SELECT merchant_id, batch_id, payout_day, payments, of_payments, queued_at, served_at, dropped_because, stopped_because, stopped_at_payment
+FROM payout_batch_draft
+WHERE sealed_at IS NULL AND emptied_at IS NULL ORDER BY queued_at;
 ```
 
 | What you see | What it means | What to do |
 | --- | --- | --- |
 | A run with `result` `FAILED` and the id of a batch in `failure` | A part of that batch failed and changed nothing. The other batches went on | Nothing the first time: the run of the next minute tries it again. When it repeats, read `failure` and the log of `money-service-jobs` |
+| A draft with `dropped_because` | Something changed while it was filled. Its payments are released in parts, and nothing was granted or sent | Nothing. End what the reason names, see [`POST /ledger/payout-batches`](../api-contract.md#post-ledgerpayout-batches) |
+| A draft with `stopped_because` | A payment, the count or the sum is not what was recorded when the target was closed. The merchant waits as `DRAFT_STOPPED` | Compare the payment in `stopped_at_payment` with `payout_obligation`, its entries and its row in `ledger_command`. No action starts or drops the draft. Do not change the row by hand |
 | Work with `stopped_because` | A payment, or the count and the sum, is not what the batch recorded. The batch is held as `PAYOUTS_DO_NOT_MATCH` | Compare the payment in `stopped_at_payment` with `payout_obligation`, its entries and its row in `ledger_command`. No action starts the work again |
 | `ServiceDown` with `service` `money-service-jobs` | The process is not there. The evidence is still taken, and no payment follows | As for [the checks](#where-the-checks-run). It needs PostgreSQL with the migrations of its release and no other service |
 | A `REVERSAL` that waits beside a stopped `CONFIRMATION` | A reversal begins only after the confirmation of its batch is done | As for the stopped work |
@@ -126,7 +132,7 @@ WHERE w.done_at IS NULL ORDER BY w.queued_at;
 
 `pay-merchants-by-batch` of payment-service is a scheduled job too, decision [0291](../decisions/0291-a-merchant-is-paid-once-a-banking-day-by-one-transfer-for-many-payments.md). Every 5 minutes it pays the merchants of the day and reads how their batches ended, see [the steps](../flow-states.md#batches-of-the-payouts-in-payment-service). payment-service starts it itself in every environment and looks every 10 seconds. With `PAYMENT_PREPARE_PAYOUTS` off, as it is everywhere, a run starts no batch.
 
-- **No route and no page** reads, pauses or starts it yet, [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073). A [stop of the payouts](../flow-states.md#blocks-of-the-payouts) keeps it from sending.
+- **Read, pause and start it** with `/payment/jobs/pay-merchants-by-batch` or on the Scheduled jobs page, as the checks. `switchedOn` is false while `PAYMENT_PREPARE_PAYOUTS` is off, and the page says so. While the job is paused no merchant is paid and no payment of a moved batch is settled, and what is at the bank already goes on. A pause has no alert. The [Payout batches page](payout-sender-cutover.md#why-a-merchant-waits) shows how far each batch is and why a merchant waits. A [stop of the payouts](../flow-states.md#blocks-of-the-payouts) keeps it from sending.
 - **The runs** are the rows of `scheduled_job_run` in the database `payment`: `SELECT run_id, slot_start, started_at, moved_at, leased_by, done, result, failure, slots_passed_over, ended_at FROM scheduled_job_run WHERE job_name = 'pay-merchants-by-batch' ORDER BY run_id DESC LIMIT 24`. `done` is the number of payouts the ledger recorded. It grows while the run goes on.
 
 | What you see | What it means | What to do |
@@ -139,6 +145,6 @@ WHERE w.done_at IS NULL ORDER BY w.queued_at;
 ## What this does not do
 
 - It does not end a pass at once. A step that already asked the ledger ends first.
-- It does not pause the sweeps, the payouts or any worker but the three checks, the deletion of money-query-service, the notices of banking-service and the payments of the payout batches.
+- It does not pause the sweeps, or any worker but the three checks, the deletion of money-query-service, the notices of banking-service, the payments of the payout batches and the payouts of the merchants by batch.
 - It does not make up the hours of a pause: the first pass after it reads from where the last one stopped.
 - The service does not check the role. A request that reaches it past the gateway with a staff name is taken, so the network policy and the gateway are the control.

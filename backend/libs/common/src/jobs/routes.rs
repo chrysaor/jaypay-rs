@@ -70,7 +70,7 @@ const REQUEST_KEY_REUSED: Refusal = Refusal {
 
 struct Desk<J> {
     pool: PgPool,
-    job: J,
+    jobs: Vec<J>,
 }
 
 #[derive(Clone, Copy)]
@@ -116,6 +116,8 @@ impl ChangeShown {
 #[serde(rename_all = "camelCase")]
 struct JobShown {
     name: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    switched_on: Option<bool>,
     period_seconds: u64,
     offset_seconds: u64,
     states: Vec<State>,
@@ -129,10 +131,11 @@ struct JobShown {
 }
 
 impl JobShown {
-    fn of(status: Status, names_staff: bool) -> Self {
+    fn of(status: Status, switched_on: Option<bool>, names_staff: bool) -> Self {
         let schedule = status.definition.schedule;
         Self {
             name: status.definition.name,
+            switched_on,
             period_seconds: schedule.period.as_secs(),
             offset_seconds: schedule.offset.as_secs(),
             states: status.states(),
@@ -153,7 +156,7 @@ impl JobShown {
 
 #[derive(Serialize)]
 struct Jobs {
-    jobs: [JobShown; 1],
+    jobs: Vec<JobShown>,
 }
 
 #[derive(Serialize)]
@@ -185,6 +188,10 @@ struct ActionSent {
 }
 
 pub fn routes<J: Job>(under: &str, pool: PgPool, job: J) -> Router {
+    routes_of_several(under, pool, vec![job])
+}
+
+pub fn routes_of_several<J: Job>(under: &str, pool: PgPool, jobs: Vec<J>) -> Router {
     let one = format!("{under}/jobs/{{name}}");
     Router::new()
         .route(&format!("{under}/jobs"), get(listed::<J>))
@@ -193,7 +200,7 @@ pub fn routes<J: Job>(under: &str, pool: PgPool, job: J) -> Router {
         .route(&format!("{one}/pause"), post(paused::<J>))
         .route(&format!("{one}/resume"), post(resumed::<J>))
         .route(&format!("{one}/run-now"), post(asked_to_run::<J>))
-        .with_state(Arc::new(Desk { pool, job }))
+        .with_state(Arc::new(Desk { pool, jobs }))
 }
 
 fn unavailable(failure: &sqlx::Error, path: &str) -> Response {
@@ -203,27 +210,31 @@ fn unavailable(failure: &sqlx::Error, path: &str) -> Response {
 }
 
 impl<J: Job> Desk<J> {
-    fn runs(&self, name: &str) -> Result<(), Box<Response>> {
-        if name == self.job.definition().name {
-            Ok(())
-        } else {
-            Err(Box::new(JOB_NOT_FOUND.answer(StatusCode::NOT_FOUND)))
-        }
+    fn named(&self, name: &str) -> Result<&J, Box<Response>> {
+        self.jobs
+            .iter()
+            .find(|job| job.definition().name == name)
+            .ok_or_else(|| Box::new(JOB_NOT_FOUND.answer(StatusCode::NOT_FOUND)))
     }
 
-    async fn job(&self, names_staff: bool, path: &str) -> Result<JobShown, Box<Response>> {
-        match status(&self.pool, &self.job).await {
-            Ok(status) => Ok(JobShown::of(status, names_staff)),
+    async fn job(&self, job: &J, names_staff: bool, path: &str) -> Result<JobShown, Box<Response>> {
+        match status(&self.pool, job).await {
+            Ok(status) => Ok(JobShown::of(status, job.switched_on(), names_staff)),
             Err(failure) => Err(Box::new(unavailable(&failure, path))),
         }
     }
 }
 
 async fn listed<J: Job>(Held(desk): Held<Arc<Desk<J>>>, uri: Uri, headers: HeaderMap) -> Response {
-    match desk.job(staff::names_staff(&headers), uri.path()).await {
-        Ok(job) => Json(Jobs { jobs: [job] }).into_response(),
-        Err(answer) => *answer,
+    let names_staff = staff::names_staff(&headers);
+    let mut jobs = Vec::with_capacity(desk.jobs.len());
+    for job in &desk.jobs {
+        match desk.job(job, names_staff, uri.path()).await {
+            Ok(job) => jobs.push(job),
+            Err(answer) => return *answer,
+        }
     }
+    Json(Jobs { jobs }).into_response()
 }
 
 async fn shown<J: Job>(
@@ -232,10 +243,14 @@ async fn shown<J: Job>(
     uri: Uri,
     headers: HeaderMap,
 ) -> Response {
-    if let Err(answer) = desk.runs(&name) {
-        return *answer;
-    }
-    match desk.job(staff::names_staff(&headers), uri.path()).await {
+    let job = match desk.named(&name) {
+        Ok(job) => job,
+        Err(answer) => return *answer,
+    };
+    match desk
+        .job(job, staff::names_staff(&headers), uri.path())
+        .await
+    {
         Ok(job) => Json(job).into_response(),
         Err(answer) => *answer,
     }
@@ -248,7 +263,7 @@ async fn changes_of<J: Job>(
     uri: Uri,
     headers: HeaderMap,
 ) -> Response {
-    if let Err(answer) = desk.runs(&name) {
+    if let Err(answer) = desk.named(&name) {
         return *answer;
     }
     let page = match Page::asked(&query) {
@@ -297,22 +312,23 @@ fn refused(refused: Refused) -> Response {
     }
 }
 
-struct Read {
+struct Read<'a, J> {
+    job: &'a J,
     by: StaffReason,
     request_key: String,
     until: Sent<String>,
 }
 
-fn read<J: Job>(
-    desk: &Desk<J>,
+fn read<'a, J: Job>(
+    desk: &'a Desk<J>,
     name: &str,
     path: &str,
     headers: &HeaderMap,
     sent: &Bytes,
-) -> Result<Read, Box<Response>> {
+) -> Result<Read<'a, J>, Box<Response>> {
     let sent: ActionSent =
         body::read(headers, sent).map_err(|refused| Box::new(refused.answer(path)))?;
-    desk.runs(name)?;
+    let job = desk.named(name)?;
     let reason = ReasonSent {
         reason: sent.reason,
         reason_code: sent.reason_code,
@@ -322,6 +338,7 @@ fn read<J: Job>(
     let request_key = request_key(sent.request_key)
         .ok_or_else(|| Box::new(INVALID_REQUEST_KEY.answer(StatusCode::BAD_REQUEST)))?;
     Ok(Read {
+        job,
         by,
         request_key,
         until: sent.until,
@@ -349,10 +366,10 @@ async fn acted<J: Job>(
             let Some(until) = pause_until(read.until) else {
                 return INVALID_PAUSE_UNTIL.answer(StatusCode::BAD_REQUEST);
             };
-            pause(&desk.pool, &desk.job, asked, until).await
+            pause(&desk.pool, read.job, asked, until).await
         }
-        Action::Resume => resume(&desk.pool, &desk.job, asked).await,
-        Action::RunNow => run_now(&desk.pool, &desk.job, asked).await,
+        Action::Resume => resume(&desk.pool, read.job, asked).await,
+        Action::RunNow => run_now(&desk.pool, read.job, asked).await,
     };
     let change = match answered {
         Ok(Ok(change)) => change,
@@ -369,7 +386,7 @@ async fn acted<J: Job>(
         staff = change.staff,
         "A staff member acted on a scheduled job"
     );
-    match desk.job(true, path).await {
+    match desk.job(read.job, true, path).await {
         Ok(job) => Json(Acted {
             change: ChangeShown::of(change, true),
             job,

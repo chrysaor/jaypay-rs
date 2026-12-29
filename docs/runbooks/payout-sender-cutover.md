@@ -49,7 +49,9 @@ A row of the first is a payout that waits for the bank, for the ledger or for a 
 
 ### Why a merchant waits
 
-`SELECT merchant_id, reason, since, amount, waits_for, noted_at FROM payout_batch_wait ORDER BY since` in the database of payment-service lists every merchant that has something to be paid and was not paid in the last run. `noted_at` is the last run that found the reason, and `waits_for` the batch of `LAST_BATCH_UNFINISHED`.
+The Payout batches page of the admin console lists the merchants that wait with the reason in words, since when and who has to act, and next to them each batch with its steps. The page has no action. The rows behind it:
+
+`SELECT merchant_id, reason, since, amount, waits_for, noted_at FROM payout_batch_wait ORDER BY since` in the database of payment-service lists every merchant that has something to be paid and was not paid in the last run. `noted_at` is the last run that found the reason, and `waits_for` the batch of `LAST_BATCH_UNFINISHED` and of `BATCH_BEING_MADE`.
 
 | `reason` | What ends it |
 | --- | --- |
@@ -57,7 +59,9 @@ A row of the first is a payout that waits for the bank, for the ledger or for a 
 | `BLOCKED` | The lift of the stop of the merchant or of all payouts |
 | `OPEN_BATCH` | The end of the batch before, which only the bank can prove |
 | `LAST_BATCH_UNFINISHED` | The job of money-service confirms, reverses or releases the last payment of the batch in `waits_for`, see [its runs](scheduled-jobs.md#the-payments-of-the-payout-batches) |
-| `TOO_MANY_PAYMENTS` | Nothing yet. The merchant has more than 10,000 payouts that are recorded and in no batch. They stay recorded, and each later payment adds one |
+| `BATCH_BEING_MADE` | Nothing is wrong. The ledger closed the target of the batch in `waits_for` at `since`, and its job [makes the batch](../flow-states.md#the-draft-of-a-batch) within about a minute. The next run sends it. When the reason stays longer than two runs, look at [the job](scheduled-jobs.md#the-payments-of-the-payout-batches) |
+| `DRAFT_STOPPED` | Nothing yet. A payment of the draft is not as the ledger recorded it. `stopped_because` and `stopped_at_payment` of `payout_batch_draft` in the database of money-service say which |
+| `TOO_MANY_PAYMENTS` | Nothing yet. The merchant has more than 10,000 payments that are in no batch, with those that are not recorded yet, and each later payment adds one |
 | `PAYOUTS_NOT_RECORDED` | An answer of money-service to every payout that was asked. The next run asks again |
 | `LEDGER_NOT_ANSWERED` | An answer of money-service that agrees with the batch kept here. An `ERROR` in the log means that it did not agree |
 | `ACCOUNT_NOT_REGISTERED` | The merchant registers a bank account |
@@ -108,7 +112,7 @@ Keep delivery off until every ledger instance has money migration 0092 and its r
 
 ### Held batches
 
-This query lists each held batch of the ledger with its reason and its start:
+Stuck only on the Payout batches page lists the held batches, the returned ones and the drafts that stopped. It says of a held batch whether the bank proved its end, whether the statement agrees and whether the work on its payments stopped. This query lists each held batch of the ledger with its reason and its start:
 
 ```sql
 SELECT b.merchant_id, b.batch_id, b.amount, b.closed_as, e.held_because, e.told_kind, e.told_number, e.recorded_at

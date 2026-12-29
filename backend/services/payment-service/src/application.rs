@@ -7,6 +7,7 @@ use tracing::{error, info, warn};
 use uuid::Uuid;
 
 mod adoption;
+mod batch_switch;
 mod batches;
 mod exports;
 mod webhooks;
@@ -947,6 +948,11 @@ pub trait PayoutAuthority {
         control: &FirstControl,
     ) -> impl Future<Output = Result<Adopted, StoreFailed>> + Send;
 
+    fn permits_to_record(
+        &self,
+        payouts: &[Payment],
+    ) -> impl Future<Output = Result<Option<Vec<i64>>, StoreFailed>> + Send;
+
     fn permit(
         &self,
         effect: PayoutEffect,
@@ -1041,11 +1047,13 @@ pub trait Wallet {
 
     fn void_debit(&self, payment: &Payment) -> impl Future<Output = DebitVoiding> + Send;
 
-    fn record_payout(
+    fn record_payout(&self, payment: &Payment) -> impl Future<Output = LedgerAnswer> + Send;
+
+    fn record_batch_payouts(
         &self,
-        payment: &Payment,
-        way: PayoutWay,
-    ) -> impl Future<Output = LedgerAnswer> + Send;
+        merchant: &MembershipId,
+        payouts: &[Payment],
+    ) -> impl Future<Output = Option<Vec<LedgerAnswer>>> + Send;
 
     fn batch_readiness(
         &self,
@@ -1521,6 +1529,7 @@ const PERMIT_CLOSE_ATTEMPTS: usize = 3;
 pub struct PayoutPolicy {
     pub in_batches: bool,
     pub payments_a_page: u16,
+    pub payouts_a_request: u16,
     pub processing_alert: Duration,
     pub review_after: Duration,
     pub account_lookups: Duration,
@@ -1533,6 +1542,7 @@ impl Default for PayoutPolicy {
         Self {
             in_batches: false,
             payments_a_page: 1_000,
+            payouts_a_request: 100,
             processing_alert: Duration::from_secs(3600),
             review_after: Duration::from_secs(3600),
             account_lookups: Duration::from_secs(30),
@@ -1545,12 +1555,6 @@ impl Default for PayoutPolicy {
 struct SendHeld {
     by: NewPayoutsHeldBy,
     for_every_merchant: bool,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PayoutWay {
-    Alone,
-    InABatch,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2170,7 +2174,7 @@ where
             );
             return Ok(());
         };
-        if self.record_in_the_ledger(payment, PayoutWay::Alone).await? != LedgerTook::ThePayout {
+        if self.record_in_the_ledger(payment).await? != LedgerTook::ThePayout {
             return Ok(());
         }
         if payment.payout_sent() == 0 {
@@ -2186,18 +2190,14 @@ where
         self.after_the_bank_answered(payment, status).await
     }
 
-    async fn record_in_the_ledger(
-        &self,
-        payment: &Payment,
-        way: PayoutWay,
-    ) -> Result<LedgerTook, StoreFailed> {
+    async fn record_in_the_ledger(&self, payment: &Payment) -> Result<LedgerTook, StoreFailed> {
         failpoint!(self, SETTLEMENT_BEFORE_PERMIT_TO_RECORD);
         let Some(permit) = self
             .store
             .permit(
                 PayoutEffect::LedgerEntry,
                 payment.id,
-                &format!("payout-{}", payment.id),
+                &payment.payout_entry_request_id(),
             )
             .await?
         else {
@@ -2205,12 +2205,29 @@ where
             return Ok(LedgerTook::NoAnswer);
         };
         failpoint!(self, SETTLEMENT_BEFORE_RECORD);
-        let recorded = self.wallet.record_payout(payment, way).await;
+        let recorded = self.wallet.record_payout(payment).await;
         failpoint!(self, SETTLEMENT_AFTER_RECORD);
         if recorded != LedgerAnswer::NotAnswered {
             self.close_permit_returned(permit, payment).await;
         }
-        match recorded {
+        let in_force = matches!(recorded, LedgerAnswer::Recorded(_))
+            && self
+                .store
+                .payout_posted(payment.id, payment.payout_quote())
+                .await?;
+        if in_force {
+            self.store.release(payment.id).await?;
+        }
+        self.what_the_ledger_took(payment, recorded, in_force).await
+    }
+
+    async fn what_the_ledger_took(
+        &self,
+        payment: &Payment,
+        answer: LedgerAnswer,
+        in_force: bool,
+    ) -> Result<LedgerTook, StoreFailed> {
+        match answer {
             LedgerAnswer::Recorded(posted) => {
                 if posted == Posted::Before {
                     info!(
@@ -2219,22 +2236,17 @@ where
                         payment.id
                     );
                 }
-                if !self
-                    .store
-                    .payout_posted(payment.id, payment.payout_quote())
-                    .await?
-                {
-                    warn!(
-                        payment_id = payment.id,
-                        quote = payment.payout_quote(),
-                        "The ledger answered about quote {} of the payout of payment {}, which is no longer the quote of that payment, so nothing is sent on this answer and the next run asks about the quote in force",
-                        payment.payout_quote(),
-                        payment.id
-                    );
-                    return Ok(LedgerTook::AnotherQuote);
+                if in_force {
+                    return Ok(LedgerTook::ThePayout);
                 }
-                self.store.release(payment.id).await?;
-                Ok(LedgerTook::ThePayout)
+                warn!(
+                    payment_id = payment.id,
+                    quote = payment.payout_quote(),
+                    "The ledger answered about quote {} of the payout of payment {}, which is no longer the quote of that payment, so nothing is sent on this answer and the next run asks about the quote in force",
+                    payment.payout_quote(),
+                    payment.id
+                );
+                Ok(LedgerTook::AnotherQuote)
             }
             LedgerAnswer::QuoteStale => self.quote_gone_stale(payment).await,
             LedgerAnswer::Refused(hold) => {

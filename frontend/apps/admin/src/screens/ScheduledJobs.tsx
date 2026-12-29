@@ -130,6 +130,23 @@ const known: Record<string, Known> = {
       'A run the pause stopped does not come back with the resume. The next run goes on after the last payment that was written.',
     ],
   },
+  'pay-merchants-by-batch': {
+    title: 'Payouts of the merchants by batch',
+    subject: 'the payouts of the merchants by batch',
+    passes: '/payout-batches',
+    job: 'the job',
+    again: 'pay',
+    startsARun: 'The next look of payment-service starts it, a few seconds later',
+    beforeARun: 'A run before 9:00 on a banking day, or on a day the banks are closed, only follows the batches there are. It sends no money twice.',
+    whenStalled: 'Read the log of payment-service. Another instance takes the run up, 6 minutes later at most.',
+    whenOverdue: 'Read the log of payment-service. Run now asks for a run.',
+    beforeAPause: [
+      'While the job is paused, no merchant is paid, and no payment of a batch the bank paid is settled.',
+      'A transfer that is at the bank already goes on. The ledger still books what the bank did with it.',
+      'Merchants that were not paid stay on the Payout batches page with the reason of the last run. The first run after the pause pays what waited.',
+      'No alert fires for a job that is paused. This page shows the pause until it ends.',
+    ],
+  },
 }
 
 function knownOf(name: string): Known {
@@ -455,12 +472,22 @@ function JobCard({ place, job }: { place: JobPlace; job: ScheduledJob }) {
       <h2>{title}</h2>
       <p className="summary">{`${place.label}, ${scheduleOf(job)}`}</p>
       <ul className="badges" aria-label={`States of ${subject}`}>
+        {job.switchedOn === false ? (
+          <li>
+            <StatusBadge tone="off">Switched off</StatusBadge>
+          </li>
+        ) : null}
         {job.states.map((state) => (
           <li key={state}>
             <StatusBadge tone={states[state]?.tone}>{states[state]?.label ?? state}</StatusBadge>
           </li>
         ))}
       </ul>
+      {job.switchedOn === false ? (
+        <p className="notice notice-info">
+          {`The configuration of ${place.label} switches this job off. Its runs still follow the batches that were made before, and they pay no merchant. Run now does not change that.`}
+        </p>
+      ) : null}
       {job.states.map((state) => {
         const said = saidOf(job, state)
         return said === null ? null : <p key={state}>{said}</p>
@@ -487,7 +514,7 @@ function JobCard({ place, job }: { place: JobPlace; job: ScheduledJob }) {
       </dl>
       {passes === null ? null : (
         <p>
-          <Link to={passes}>Passes of this check</Link>
+          <Link to={passes}>{passes === '/payout-batches' ? 'Payout batches' : 'Passes of this check'}</Link>
         </p>
       )}
       {done === null ? null : (

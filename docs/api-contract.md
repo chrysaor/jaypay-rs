@@ -104,6 +104,9 @@ The two endpoints under `/banking/firmbanking/recharge` are the charge and the r
 | money-service | GET | `/ledger/open-holds` |
 | money-service | GET | `/ledger/payout-control` |
 | money-service | GET | `/ledger/payout-control/commands/{commandKey}` |
+| money-service | GET | `/ledger/payout-progress/batches` |
+| money-service | GET | `/ledger/payout-progress/batches/{batchId}` |
+| money-service | GET | `/ledger/payout-progress/batches/{batchId}/payments` |
 | money-service | GET | `/ledger/open-items` |
 | money-service | GET | `/ledger/holds/{holdKey}` |
 | money-service | GET | `/ledger/payment-entries` |
@@ -203,6 +206,8 @@ The two endpoints under `/banking/firmbanking/recharge` are the charge and the r
 | payment-service | GET | `/payment/ledger-findings/{findingId}/actions` |
 | payment-service | GET | `/payment/ledger-passes` |
 | payment-service | GET | `/payment/normal-status` |
+| payment-service | GET | `/payment/payout-progress/batches` |
+| payment-service | GET | `/payment/payout-progress/waits` |
 | payment-service | GET | `/payment/reviews` |
 | payment-service | GET | `/payments/{paymentId}/refunds` |
 | payment-service | GET | `/settlement/payout-authority` |
@@ -2101,6 +2106,160 @@ Response body: `object`
 | `revision` | integer | yes |
 | `runId` | integer | no |
 
+### GET `/ledger/payout-progress/batches`
+
+`GET /ledger/payout-progress/batches` lists the [batches of the payouts](flow-states.md#batches-of-the-payouts) and the [drafts](flow-states.md#the-draft-of-a-batch) that are not made yet, the newest first, with how far each is. The Payout batches page of the admin console reads it. Every staff role may, the gateway checks the role, and the route is there whatever the switches say, with an empty list before the first batch. A draft that was dropped leaves the list once its payments are released.
+
+`size` is 1 to 200 and 50 when it is not sent, and `after` is the `nextAfter` of the page before, which is null on the last page. `stuck=true` lists only what nothing moves on by itself: a held batch, a draft that stopped and a returned batch. Another value answers 400 `INVALID_BATCHES_ASKED`.
+
+`stage` is the last step the batch reached and `since` when it did. A hold goes before everything else, and a return before the end of the batch. `AT_THE_BANK` is a granted batch without a proven end, and `CONFIRMING` a moved one whose payments the ledger still confirms. `payments` and `amount` are those the batch was closed with, and `draft.payments` and `work[].payments` say how far the making and the work on the payments are. No payment is counted for the answer. Whether the payments are settled is the fact of payment-service, see [`GET /payment/payout-progress/batches`](#get-paymentpayout-progressbatches). When the ledger could not be read the answer is 503 `PAYOUT_PROGRESS_NOT_READ`.
+
+Query parameters:
+
+| Parameter | Type | Required |
+| --- | --- | --- |
+| `stuck` | `boolean` | no |
+| `size` | `int32` | no |
+| `after` | `string` | no |
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `batches` | `list of object` |
+| `batches[].amount` | `int64` |
+| `batches[].batchId` | `string` |
+| `batches[].closedAs` | `one of MOVED, REFUSED, CANCELLED` |
+| `batches[].closedAt` | `instant, null` |
+| `batches[].currency` | `string` |
+| `batches[].draft` | `object` |
+| `batches[].draft.amount` | `int64` |
+| `batches[].draft.droppedAt` | `instant, null` |
+| `batches[].draft.droppedBecause` | `string, null` |
+| `batches[].draft.emptiedAt` | `instant, null` |
+| `batches[].draft.payments` | `int64` |
+| `batches[].draft.queuedAt` | `instant` |
+| `batches[].draft.sealedAt` | `instant, null` |
+| `batches[].draft.servedAt` | `instant` |
+| `batches[].draft.stoppedAt` | `instant, null` |
+| `batches[].draft.stoppedAtPayment` | `string, null` |
+| `batches[].draft.stoppedBecause` | `one of PAYMENT_DIFFERS, TOTAL_DIFFERS` |
+| `batches[].grantedAt` | `instant, null` |
+| `batches[].held` | `object, null` |
+| `batches[].held.reason` | `one of TOLD_BY_BANKING, ANOTHER_OUTCOME, NUMBER_OF_ANOTHER_EVIDENCE, PAYOUTS_DO_NOT_MATCH` |
+| `batches[].held.since` | `instant` |
+| `batches[].held.toldKind` | `string, null` |
+| `batches[].held.toldNumber` | `string, null` |
+| `batches[].madeAt` | `instant, null` |
+| `batches[].merchantId` | `string` |
+| `batches[].ofTheAccount` | `boolean, null` |
+| `batches[].payments` | `int64` |
+| `batches[].payoutDay` | `date` |
+| `batches[].returnNumber` | `string, null` |
+| `batches[].returnedAt` | `instant, null` |
+| `batches[].since` | `instant` |
+| `batches[].stage` | `one of HELD, DRAFT_STOPPED, DRAFT_DROPPED, DRAFT_FILLING, MADE, AT_THE_BANK, CONFIRMING, CONFIRMED, REFUSED, CANCELLED, RETURNED` |
+| `batches[].stuck` | `boolean` |
+| `batches[].transactionNumber` | `string, null` |
+| `batches[].work` | `list of object` |
+| `batches[].work[].amount` | `int64` |
+| `batches[].work[].doneAt` | `instant, null` |
+| `batches[].work[].kind` | `one of CONFIRMATION, REVERSAL, RELEASE` |
+| `batches[].work[].payments` | `int64` |
+| `batches[].work[].queuedAt` | `instant` |
+| `batches[].work[].servedAt` | `instant` |
+| `batches[].work[].state` | `one of WAITING, DONE, STOPPED` |
+| `batches[].work[].stoppedAt` | `instant, null` |
+| `batches[].work[].stoppedAtPayment` | `string, null` |
+| `batches[].work[].stoppedBecause` | `one of PAYMENT_DIFFERS, TOTAL_DIFFERS` |
+| `nextAfter` | `string, null` |
+
+### GET `/ledger/payout-progress/batches/{batchId}`
+
+`GET /ledger/payout-progress/batches/{batchId}` answers one batch or draft as the list does, also a draft that was dropped, with what the [statement of the bank](flow-states.md#lines-of-the-bank-and-entries-of-the-ledger-matched-by-request) says of it. `statement` is null while the matching has not started. Otherwise it has `MOVEMENT`, and `RETURN` once the money came back. `MATCHED` names the `day` of the statement, `CHANGED_AFTER_THE_MATCH` says that the bank changed or withdrew the line later, `LINE_WITHOUT_AN_ENTRY` that only the bank knows the transfer, and `NOT_YET` that no line is there. An id that no batch and no draft has answers 404 `PAYOUT_BATCH_NOT_FOUND`.
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `batch` | `object` |
+| `batch.amount` | `int64` |
+| `batch.batchId` | `string` |
+| `batch.closedAs` | `one of MOVED, REFUSED, CANCELLED` |
+| `batch.closedAt` | `instant, null` |
+| `batch.currency` | `string` |
+| `batch.draft` | `object` |
+| `batch.draft.amount` | `int64` |
+| `batch.draft.droppedAt` | `instant, null` |
+| `batch.draft.droppedBecause` | `string, null` |
+| `batch.draft.emptiedAt` | `instant, null` |
+| `batch.draft.payments` | `int64` |
+| `batch.draft.queuedAt` | `instant` |
+| `batch.draft.sealedAt` | `instant, null` |
+| `batch.draft.servedAt` | `instant` |
+| `batch.draft.stoppedAt` | `instant, null` |
+| `batch.draft.stoppedAtPayment` | `string, null` |
+| `batch.draft.stoppedBecause` | `one of PAYMENT_DIFFERS, TOTAL_DIFFERS` |
+| `batch.grantedAt` | `instant, null` |
+| `batch.held` | `object, null` |
+| `batch.held.reason` | `one of TOLD_BY_BANKING, ANOTHER_OUTCOME, NUMBER_OF_ANOTHER_EVIDENCE, PAYOUTS_DO_NOT_MATCH` |
+| `batch.held.since` | `instant` |
+| `batch.held.toldKind` | `string, null` |
+| `batch.held.toldNumber` | `string, null` |
+| `batch.madeAt` | `instant, null` |
+| `batch.merchantId` | `string` |
+| `batch.ofTheAccount` | `boolean, null` |
+| `batch.payments` | `int64` |
+| `batch.payoutDay` | `date` |
+| `batch.returnNumber` | `string, null` |
+| `batch.returnedAt` | `instant, null` |
+| `batch.since` | `instant` |
+| `batch.stage` | `one of HELD, DRAFT_STOPPED, DRAFT_DROPPED, DRAFT_FILLING, MADE, AT_THE_BANK, CONFIRMING, CONFIRMED, REFUSED, CANCELLED, RETURNED` |
+| `batch.stuck` | `boolean` |
+| `batch.transactionNumber` | `string, null` |
+| `batch.work` | `list of object` |
+| `batch.work[].amount` | `int64` |
+| `batch.work[].doneAt` | `instant, null` |
+| `batch.work[].kind` | `one of CONFIRMATION, REVERSAL, RELEASE` |
+| `batch.work[].payments` | `int64` |
+| `batch.work[].queuedAt` | `instant` |
+| `batch.work[].servedAt` | `instant` |
+| `batch.work[].state` | `one of WAITING, DONE, STOPPED` |
+| `batch.work[].stoppedAt` | `instant, null` |
+| `batch.work[].stoppedAtPayment` | `string, null` |
+| `batch.work[].stoppedBecause` | `one of PAYMENT_DIFFERS, TOTAL_DIFFERS` |
+| `statement` | `list of object, null` |
+| `statement[].day` | `date, null` |
+| `statement[].state` | `one of MATCHED, CHANGED_AFTER_THE_MATCH, AMBIGUOUS, AMOUNT_MISMATCH, SOURCE_INCOMPLETE, LINE_WITHOUT_AN_ENTRY, NOT_YET` |
+| `statement[].step` | `one of MOVEMENT, RETURN` |
+
+### GET `/ledger/payout-progress/batches/{batchId}/payments`
+
+`GET /ledger/payout-progress/batches/{batchId}/payments` lists the payments of a batch by their number, in pages as the list of the batches. `sent` is what the batch sends for the payment. `CONFIRMED` and `RETURNED` follow the work of the batch, and `RELEASED` is a payment that a later batch may take.
+
+Query parameters:
+
+| Parameter | Type | Required |
+| --- | --- | --- |
+| `size` | `int32` | no |
+| `after` | `string` | no |
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `nextAfter` | `string, null` |
+| `payments` | `list of object` |
+| `payments[].paymentId` | `string` |
+| `payments[].sent` | `int64` |
+| `payments[].state` | `one of WAITING, CONFIRMED, RETURNED, RELEASED` |
+
 ### GET `/ledger/open-items`
 
 `GET /ledger/open-items` lists the open items of one clearing or suspense account, oldest first. `account` is `BANK_TRANSFER_CLEARING`, `DIRECT_TOP_UP_CLEARING` or `RECHARGE_SUSPENSE`, sent once, and anything else answers 400 `INVALID_ACCOUNT_OF_OPEN_ITEMS`. An open item is an owner of that account whose lines do not add up to 0, with `accountType`, `accountOwner`, `currency`, `amount`, where a debit is positive, `openedAt`, the time of its first entry, and `ageSeconds`. Two items in opposite directions cancel in the balance that `GET /ledger/reconciliation` answers for the account, and both are listed here. `olderThanSeconds` keeps only the items open for at least that long, and 0, the default, keeps every item, and anything but one whole number from 0 answers 400 `INVALID_AGE`. It pages as every queue of work does, by `openedAt`, then by `currency` and then by `accountOwner`, the oldest first: `size`, 1 to 200 and 50 when it is not sent, and `after`, the `nextAfter` of the page before, an opaque mark of the time and the key of the last item. It answers `{"openItems":[…],"nextAfter":…,"total":…}`, `nextAfter` null on the last page and `total` the items of the account that `olderThanSeconds` keeps. Another `size` or `after`, one sent twice, or `before` answers 400 `INVALID_QUEUE_PAGE`.
@@ -3376,7 +3535,7 @@ Response body: `object`
 
 ### POST `/ledger/payout-batches`
 
-Makes the batch of a merchant for a day, one transfer for many payouts, see [0291](decisions/0291-a-merchant-is-paid-once-a-banking-day-by-one-transfer-for-many-payments.md). The six routes under `/ledger/payout-batches` are internal, have no gateway mapping and are registered only with `MONEY_PAYOUT_DISPATCH_GRANTS=true`. Only a verified direct payment-service request reaches them, and for the [grant](#post-ledgerpayout-batchesdispatch-grants) and the [evidence](#post-ledgerpayout-batchesevidence) only one of banking-service. A caller that is not verified gives 403, and a body over 4096 bytes, an unknown field or a value out of form gives 400.
+Asks for the batch of a merchant for a day, one transfer for many payouts, see [0291](decisions/0291-a-merchant-is-paid-once-a-banking-day-by-one-transfer-for-many-payments.md). The six routes under `/ledger/payout-batches` are internal, have no gateway mapping and are registered only with `MONEY_PAYOUT_DISPATCH_GRANTS=true`. Only a verified direct payment-service request reaches them, and for the [grant](#post-ledgerpayout-batchesdispatch-grants) and the [evidence](#post-ledgerpayout-batchesevidence) only one of banking-service. A caller that is not verified gives 403, and a body over 4096 bytes, an unknown field or a value out of form gives 400.
 
 Request body: `object`
 
@@ -3387,14 +3546,14 @@ Request body: `object`
 | `accountId` | `string` |
 | `currency` | `string` |
 
-`payoutDay` is today in the business time zone, as `YYYY-MM-DD`. `accountId` is the current registration of the bank account of the merchant. The ledger takes every payout it recorded [for a batch](#post-ledgerpayout-batchespayouts) that sends money and is in no batch that is open or moved. The request names no payment and no amount.
+`payoutDay` is today in the business time zone, as `YYYY-MM-DD`. `accountId` is the current registration of the bank account of the merchant. The request names no payment and no amount. The ledger takes every payout it recorded [for a batch](#post-ledgerpayout-batchespayouts) that sends money and is in no batch that is open or moved, and closes that target in the request: it keeps the place of the last payout, the count and the sum. A payout recorded later waits for the next payout day. The request ends there, and a job [fills the draft and makes the batch](flow-states.md#the-draft-of-a-batch). Send the same request again to read how far it is.
 
 A 200 carries `decision`:
 
 | `decision` | With | Meaning |
 | --- | --- | --- |
-| `MADE` | `batch` | This request made the batch |
-| `BATCH_OF_THE_DAY` | `batch` | The merchant has a batch of this day, open or closed. A repeat of a request whose answer was lost gets it, under a stop too |
+| `MAKING` | `draft` | The merchant has a draft, which this request opened or an earlier one did, also for another day. It is no batch: nothing can be granted or sent for it |
+| `BATCH_OF_THE_DAY` | `batch` | The merchant has a batch of this day, open or closed. The repeat of a request gets it once the draft is whole, under a stop too |
 | `OPEN_BATCH` | `batch` | A batch of an earlier day is open, so none is made |
 | `NOTHING_TO_SEND` | | No recorded payout waits for a batch |
 | `WAITS` | `reason`, `since`, `amount`, `waitsFor` | No batch is made. `waitsFor` names the earlier batch of `LAST_BATCH_UNFINISHED` and is null for the other reasons. `since` is when the merchant began to wait for this reason, and `amount` what the batch would send |
@@ -3402,6 +3561,7 @@ A 200 carries `decision`:
 
 | `reason` | What ends it |
 | --- | --- |
+| `DRAFT_STOPPED` | The job found a payment, a count or a sum that is not as recorded, see [the draft](flow-states.md#the-draft-of-a-batch). Nothing yet: no route starts it again |
 | `HELD_BY_EVIDENCE` | A batch of the merchant has a [hold](#post-ledgerpayout-batchesevidence). Nothing yet: no route lifts one |
 | `LAST_BATCH_UNFINISHED` | The job confirms, reverses or releases the rest of the payments of the batch in `waitsFor`, see [the work on them](flow-states.md#the-work-on-the-payments-of-a-batch) |
 | `TOO_MANY_PAYMENTS` | More than 10,000 payments are ready, and no batch is made of a part of them. Nothing yet, see [0291](decisions/0291-a-merchant-is-paid-once-a-banking-day-by-one-transfer-for-many-payments.md) |
@@ -3409,6 +3569,8 @@ A 200 carries `decision`:
 | `OWES_MORE` | Later sales bring what is sent up to what the merchant owes |
 | `LIMIT_NOT_APPROVED`, `OVER_THE_MAXIMUM` | Two people approve a larger batch, see [the runbook](runbooks/payout-budget-limits.md#the-limits-of-a-batch) |
 | `OF_ANOTHER_INCARNATION` | A payout was recorded before the ledger was restored. Nothing yet, see [#911](https://github.com/chrysaor/jaypay-rs/issues/911) |
+
+`draft` has `batchId`, the number the batch will have, `merchantId`, `currency`, `payoutDay`, `state`, `payments` and `amount` as far as they are in, `ofPayments` and `ofAmount`, the target, `queuedAt`, `servedAt`, when the job last worked on it, and `droppedBecause`. `state` is `FILLING`, or `EMPTYING` after the draft was dropped for the reason in `droppedBecause`. A dropped draft is emptied, and the request after that closes a new target or says why the merchant waits.
 
 `batch` has `batchId`, `merchantId`, `currency`, `payoutDay`, `amount`, the number of `payments`, `madeAt`, `state`, which is `OPEN`, `MOVED`, `REFUSED` or `CANCELLED`, `closedAt` and `ofTheAccount`, which tells of a refused batch whether the account was the reason. `transactionNumber` is the number under which the bank booked how the batch ended, `returnNumber` that of a return, and both are null before. `held` is null or has `since`, `reason`, `toldKind` and `toldNumber`, see [the evidence](#post-ledgerpayout-batchesevidence). `work` and `waitsFor` are those of [`GET /ledger/payout-batches/{batchId}`](#get-ledgerpayout-batchesbatchid). A day that is not today and has no batch gives 409. 503 means that nothing is known to have changed, and the same request can be sent again.
 
@@ -3470,22 +3632,37 @@ A held batch takes no refusal and no cancellation. It takes a movement while its
 
 ### POST `/ledger/payout-batches/payouts`
 
-Records the payout of one payment for a batch. The request, the answer and the refusals are those of [`POST /ledger/payouts`](#post-ledgerpayouts). A payout is marked once: one that was recorded by the other route gives 409 `PAYOUT_RECORDED_OTHERWISE` here, and one that was recorded here gives it there, and nothing changes.
+Records the payouts of up to 100 payments of one merchant for a batch, in one transaction, and answers each payment. The body must fit in 32768 bytes.
 
 Request body: `object`
 
 | Field | Type |
 | --- | --- |
+| `merchantId` | `string` |
+| `payments` | `object[]` |
+
+Each of `payments`:
+
+| Field | Type |
+| --- | --- |
 | `paymentId` | `string` |
 | `debitRequestId` | `string` |
-| `merchantId` | `string` |
 | `amount` | `integer` |
 | `fee` | `integer` |
 | `offset` | `integer` |
 
+The fields mean what they mean in [`POST /ledger/payouts`](#post-ledgerpayouts), and `fee` and `offset` may be left out. A payment that names a merchant, no payment, more than 100, or a `paymentId` or a `debitRequestId` that is there twice gives 400, and so does a value out of form in any payment. Nothing is recorded then.
+
+A 200 has `merchantId` and `payments`, one answer for each payment in the order of the request. A recorded payout has the fields of the answer of [`POST /ledger/payouts`](#post-ledgerpayouts), with `recorded` as `NOW` or `BEFORE`. A refused one has `paymentId`, `error` and `message`, with the `error` that the other route answers with 409. A refused payment keeps no other one from being recorded.
+
+- The payments are looked at in the order of the request and share what the merchant owes and is owed. An `offset` over what the ones before it left of the debt gets `OFFSET_OVER_THE_RECEIVABLE`, and a later payment that fits is recorded.
+- The same payments can be sent again, also grouped in another way. What is recorded answers `BEFORE` with the same values, and what is not is looked at anew.
+- A payout is marked once. One that was recorded by the other route gets `PAYOUT_RECORDED_OTHERWISE` here, and one that was recorded here gets it there.
+- 503 means that nothing is known to have changed, and the same request can be sent again. It is also the answer when the payout control was not read.
+
 ### POST `/ledger/payout-batches/readiness`
 
-Asks before the payouts are recorded whether a batch could be made, so that the money of a merchant that has to wait stays in its payables. It takes the fields of [`POST /ledger/payout-batches`](#post-ledgerpayout-batches) and `amount`, what is owed for the payments that are not recorded yet, from zero, before anything is kept for what the merchant owes. The answer is one of the same decisions, with `READY` and the `amount` the batch would send in the place of `MADE`. A `READY` with zero means that everything is kept for what the merchant owes. A wait is kept as it is for the making.
+Asks before the payouts are recorded whether a batch could be made, so that the money of a merchant that has to wait stays in its payables. It takes the fields of [`POST /ledger/payout-batches`](#post-ledgerpayout-batches), `payments`, the number of the payments that are not recorded yet, and `amount`, what is owed for them before anything is kept for what the merchant owes. Both are required and are zero together or above zero together, otherwise 400. The answer is one of the same decisions, with `READY` and the `amount` the batch would send when a draft could be opened, and `MAKING` while one is open. `TOO_MANY_PAYMENTS` counts these payments with the recorded ones. A payment that is kept whole for what the merchant owes sends nothing and is counted all the same, so close to the largest number the answer can be a wait that the recording would not have needed. A `READY` with zero means that everything is kept for what the merchant owes. A wait is kept as it is for the making.
 
 Request body: `object`
 
@@ -3495,13 +3672,14 @@ Request body: `object`
 | `payoutDay` | `string` |
 | `accountId` | `string` |
 | `currency` | `string` |
+| `payments` | `integer` |
 | `amount` | `integer` |
 
 ### GET `/ledger/payout-batches/{batchId}`
 
 Reads a batch and its payments, by payment number. `after` takes the last number of the page before, and `limit` 1 through 1000, 1000 when it is left out. The answer has `batch`, `payments`, each with `paymentId` and `sent`, and `next`, the `after` of the next page or null. payment-service reads here how a batch ended.
 
-`batch.work` has one element for each [work on the payments](flow-states.md#the-work-on-the-payments-of-a-batch): `kind`, `state` as `WAITING`, `DONE` or `STOPPED`, `payments` and `amount` as far as it got, of the `payments` and `amount` of the batch, `queuedAt`, `servedAt`, `doneAt`, `stoppedAt`, `stoppedBecause` and `stoppedAtPayment`. A payout reached the merchant and is confirmed in full when `state` is `MOVED`, `held` and `returnNumber` are null and the work `CONFIRMATION` is `DONE`. `batch.waitsFor` names the batch of the merchant whose work keeps an open batch from its first grant, or is null. An unknown batch gives 404.
+`batch.work` has one element for each [work on the payments](flow-states.md#the-work-on-the-payments-of-a-batch): `kind`, `state` as `WAITING`, `DONE` or `STOPPED`, `payments` and `amount` as far as it got, of the `payments` and `amount` of the batch, `queuedAt`, `servedAt`, `doneAt`, `stoppedAt`, `stoppedBecause` and `stoppedAtPayment`. A payout reached the merchant and is confirmed in full when `state` is `MOVED`, `held` and `returnNumber` are null and the work `CONFIRMATION` is `DONE`. `batch.waitsFor` names the batch of the merchant whose work keeps an open batch from its first grant, or is null. An unknown batch gives 404, and so does a draft.
 
 ### POST `/ledger/payouts`
 
@@ -5063,7 +5241,7 @@ Response body: `object`
 
 ### GET `/payment/jobs`
 
-`GET /payment/jobs` lists the scheduled jobs of payment-service, which is one: `check-payments-against-the-ledger`, the [check against the ledger](flow-states.md#check-of-the-payments-against-the-ledger), decision [0260](decisions/0260-a-scheduled-job-starts-once-in-a-slot-and-a-pause-ends-its-open-run-incomplete.md). Each job is answered as by [`GET /payment/jobs/{name}`](#get-paymentjobsname). The Scheduled jobs page of the admin console reads it every 15 seconds, and shows the jobs of the services that answered when another did not.
+`GET /payment/jobs` lists the scheduled jobs of payment-service: `check-payments-against-the-ledger`, the [check against the ledger](flow-states.md#check-of-the-payments-against-the-ledger), and `pay-merchants-by-batch`, the [payouts of the merchants by batch](flow-states.md#batches-of-the-payouts-in-payment-service), decision [0260](decisions/0260-a-scheduled-job-starts-once-in-a-slot-and-a-pause-ends-its-open-run-incomplete.md). `switchedOn` is only in a job that the configuration can switch off. `pay-merchants-by-batch` has it false without `PAYMENT_PREPARE_PAYOUTS`: its runs then follow the batches there are and pay no merchant. Each job is answered as by [`GET /payment/jobs/{name}`](#get-paymentjobsname). The Scheduled jobs page of the admin console reads it every 15 seconds, and shows the jobs of the services that answered when another did not.
 
 Request body: none
 
@@ -5117,6 +5295,7 @@ Response body: `object`
 | `jobs[].runAsked.staff` | `string` |
 | `jobs[].runAsked.withdrewChange` | `int64` |
 | `jobs[].states` | `list of one of PAUSED, STOPPING, RUNNING, WAITING, STALLED, RUN_ASKED, OVERDUE, IDLE` |
+| `jobs[].switchedOn` | `boolean` |
 
 ### GET `/payment/jobs/{name}`
 
@@ -5183,6 +5362,7 @@ Response body: `object`
 | `runAsked.staff` | `string` |
 | `runAsked.withdrewChange` | `int64` |
 | `states` | `list of one of PAUSED, STOPPING, RUNNING, WAITING, STALLED, RUN_ASKED, OVERDUE, IDLE` |
+| `switchedOn` | `boolean` |
 
 ### GET `/payment/jobs/{name}/changes`
 
@@ -5419,6 +5599,65 @@ Response body: `object`
 | `payments[].requestedAt` | `instant` |
 | `payments[].sweepAttempts` | `int32` |
 | `total` | `int64` |
+
+### GET `/payment/payout-progress/batches`
+
+`GET /payment/payout-progress/batches?batchId=<id>&batchId=<id>` answers how far the settlement of the batches it is asked for is, 1 to 200 of them, otherwise 400 `INVALID_BATCHES_ASKED`. The Payout batches page asks it for the batches that [money-service listed](#get-ledgerpayout-progressbatches), and every staff role may read it. A batch that payment-service does not know, as one that no run read yet, is left out of the answer. The counts are those of the row of the batch. When the database could not be read the answer is 503.
+
+Query parameters:
+
+| Parameter | Type | Required |
+| --- | --- | --- |
+| `batchId` | `list of string` | yes |
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `batches` | `list of object` |
+| `batches[].batchId` | `string` |
+| `batches[].concludedAt` | `instant, null` |
+| `batches[].linkedAt` | `instant, null` |
+| `batches[].linkedPayments` | `int64` |
+| `batches[].outcome` | `one of MOVED, REFUSED, CANCELLED` |
+| `batches[].payments` | `int64` |
+| `batches[].returnNumber` | `string, null` |
+| `batches[].returnToldAt` | `instant, null` |
+| `batches[].settledAt` | `instant, null` |
+| `batches[].settledPayments` | `int64` |
+
+### GET `/payment/payout-progress/waits`
+
+`GET /payment/payout-progress/waits` lists the merchants that have something to be paid and were not paid in the last run of `pay-merchants-by-batch`, the one that waits longest first, with the [reason](runbooks/payout-sender-cutover.md#why-a-merchant-waits). It has the reasons of money-service too. Every staff role may read it, and it is there with the payouts by batch switched off, which `paysByBatch` says. The stop of every merchant writes no wait.
+
+`size` is 1 to 200 and 50 when it is not sent, and `after` is the `nextAfter` of the page before. `stuck=true` leaves out `BATCH_BEING_MADE`, the one reason that is no hindrance, and another value answers 400 `INVALID_WAITS_ASKED`. `amount` is what the merchant was owed when the run looked at `notedAt`, and `waitsFor` the batch it waits for. A reader has to take a reason it does not know. When the database could not be read the answer is 503.
+
+Query parameters:
+
+| Parameter | Type | Required |
+| --- | --- | --- |
+| `stuck` | `boolean` | no |
+| `size` | `int32` | no |
+| `after` | `string` | no |
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `nextAfter` | `string, null` |
+| `paysByBatch` | `boolean` |
+| `waits` | `list of object` |
+| `waits[].amount` | `int64` |
+| `waits[].merchantId` | `string` |
+| `waits[].notedAt` | `instant` |
+| `waits[].reason` | `one of PAYOUTS_NOT_RECORDED, HOLIDAYS_NOT_LISTED, ACCOUNT_NOT_REGISTERED, ACCOUNT_NOT_ANSWERED, LEDGER_NOT_ANSWERED, BALANCE_NEGATIVE, BLOCKED, OPEN_BATCH, BATCH_BEING_MADE, DRAFT_STOPPED, HELD_BY_EVIDENCE, LAST_BATCH_UNFINISHED, OF_ANOTHER_INCARNATION, TOO_MANY_PAYMENTS, NEW_ACCOUNT_NEEDED, OWES_MORE, LIMIT_NOT_APPROVED, OVER_THE_MAXIMUM` |
+| `waits[].since` | `instant` |
+| `waits[].stuck` | `boolean` |
+| `waits[].waitsFor` | `string, null` |
 
 ### GET `/payment/reviews`
 

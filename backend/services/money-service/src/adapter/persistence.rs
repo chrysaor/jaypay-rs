@@ -7,7 +7,11 @@ use sqlx::{
     migrate::{MigrateError, Migrator},
     types::Json,
 };
-use std::time::{Duration, SystemTime};
+use std::{
+    borrow::Borrow,
+    collections::{BTreeMap, HashMap},
+    time::{Duration, SystemTime},
+};
 use time::OffsetDateTime;
 use tokio::time::sleep;
 use tracing::{error, warn};
@@ -23,7 +27,7 @@ use crate::{
     domain::{
         Account, AccountType, BalanceRow, BankClaim, ChangeStatus, ChangeType, ClaimOf,
         ClaimStatus, Entry, EventsAndJournal, Line, MerchantLedger, MerchantLedgerPage,
-        MerchantLedgers, ObligationProvenance, ObligationUnproven, OpenedTopUp, PayableCover,
+        MerchantLedgers, MerchantRoom, ObligationProvenance, ObligationUnproven, OpenedTopUp,
         PaymentRefund, PayoutGate, PayoutObligation, Posting, ReviewAction, Wallet, WalletChange,
         WalletEvent, WalletEventMismatches, holds_the_recharge_of,
     },
@@ -56,11 +60,11 @@ const BUILT_CONCURRENTLY: [BuiltConcurrently; 2] = [
         dropped: "DROP INDEX CONCURRENTLY IF EXISTS ledger_entry_posting_xid",
     },
     BuiltConcurrently {
-        index: "payout_obligation_for_a_batch",
-        migration: 89,
-        definition: "CREATE INDEX payout_obligation_for_a_batch ON public.payout_obligation \
-             USING btree (merchant_id) WHERE (for_batch AND (sent > 0))",
-        dropped: "DROP INDEX CONCURRENTLY IF EXISTS payout_obligation_for_a_batch",
+        index: "payout_obligation_in_the_order_of_a_batch",
+        migration: 96,
+        definition: "CREATE UNIQUE INDEX payout_obligation_in_the_order_of_a_batch ON public.payout_obligation \
+             USING btree (merchant_id, batch_order) WHERE (for_batch AND (sent > 0))",
+        dropped: "DROP INDEX CONCURRENTLY IF EXISTS payout_obligation_in_the_order_of_a_batch",
     },
 ];
 const INDEX_AS_IT_IS: &str = "SELECT indisvalid AND indisready, pg_get_indexdef(indexrelid) \
@@ -311,6 +315,7 @@ struct OpenedTopUpRow {
 
 #[derive(FromRow)]
 struct LineRow {
+    entry_key: String,
     account_type: String,
     account_owner: String,
     amount: i64,
@@ -586,7 +591,7 @@ async fn locked_balance_row(
     .map_err(failed)
 }
 
-fn member_number(membership_id: &str) -> Result<i64, StoreFailed> {
+pub(super) fn member_number(membership_id: &str) -> Result<i64, StoreFailed> {
     membership_id.parse().map_err(|_| {
         error!(membership_id, "A membership id is not a number");
         StoreFailed
@@ -1236,34 +1241,7 @@ impl Books for PgConnection {
         let Some(posted_at) = post_new(self, &[entry]).await?.pop() else {
             return Ok(false);
         };
-        for (account, booked) in entry.changes_of_the_balance_rows() {
-            let written = sqlx::query(
-                "INSERT INTO account_balance (account_type, account_owner, booked) VALUES ($1, $2, $3) \
-                 ON CONFLICT (account_type, account_owner, currency) DO UPDATE \
-                 SET booked = account_balance.booked + EXCLUDED.booked, changed_at = now() \
-                 WHERE EXCLUDED.booked >= 0 OR account_balance.reserved = 0 \
-                    OR account_balance.booked + EXCLUDED.booked >= account_balance.reserved",
-            )
-            .bind(account.kind.name())
-            .bind(&account.owner)
-            .bind(booked)
-            .execute(&mut *self)
-            .await
-            .map_err(failed)?
-            .rows_affected();
-            if written == 0 {
-                error!(
-                    entry_key = entry.key(),
-                    account_type = account.kind.name(),
-                    account_owner = account.owner,
-                    "The entry {} is not recorded, because it takes what an open hold set aside of the account {} of {}",
-                    entry.key(),
-                    account.kind.name(),
-                    account.owner
-                );
-                return Err(StoreFailed);
-            }
-        }
+        change_the_balance_rows(self, &[entry]).await?;
         post_lines(self, &[entry]).await?;
         crate::adapter::facts::publish(self, entry, posted_at)
             .await
@@ -1272,35 +1250,7 @@ impl Books for PgConnection {
     }
 
     async fn find_entry(&mut self, key: &str) -> Result<Option<Entry>, StoreFailed> {
-        let rows = sqlx::query_as::<_, LineRow>(
-            "SELECT account_type, account_owner, amount FROM ledger_line WHERE entry_key = $1 ORDER BY line_id",
-        )
-        .bind(key)
-        .fetch_all(&mut *self)
-        .await
-        .map_err(failed)?;
-        if rows.is_empty() {
-            return Ok(None);
-        }
-        let lines = rows
-            .into_iter()
-            .map(|row| {
-                Ok(Line {
-                    account: Account {
-                        kind: account_type(&row.account_type)?,
-                        owner: row.account_owner,
-                    },
-                    amount: row.amount,
-                })
-            })
-            .collect::<Result<Vec<_>, StoreFailed>>()?;
-        Entry::found(key, lines).map(Some).ok_or_else(|| {
-            error!(
-                entry_key = key,
-                "A ledger entry does not balance or names an account wrongly"
-            );
-            StoreFailed
-        })
+        Ok(entries_found(self, &[key]).await?.remove(key))
     }
 
     async fn open_bank_claim(&mut self, claim: &BankClaim) -> Result<(), StoreFailed> {
@@ -1513,9 +1463,9 @@ impl Books for PgConnection {
         let noted = sqlx::query(
             "INSERT INTO payout_obligation \
              (payment_id, debit_request_id, entry_key, merchant_id, owed, offset_kept, sent, fee, provenance, \
-              control_incarnation, control_revision, for_batch) \
+              control_incarnation, control_revision) \
              SELECT $1::bigint, $2::varchar, $3::varchar, $4::bigint, $5::bigint, $6::bigint, $7::bigint, \
-                    $8::bigint, $9::text, control.incarnation, control.revision, $10 \
+                    $8::bigint, $9::text, control.incarnation, control.revision \
              FROM (SELECT 1) one LEFT JOIN payout_control control ON $9 = 'LIVE' \
              ON CONFLICT DO NOTHING",
         )
@@ -1528,7 +1478,6 @@ impl Books for PgConnection {
         .bind(obligation.sent())
         .bind(fee)
         .bind(provenance.name())
-        .bind(obligation.for_batch)
         .execute(&mut *self)
         .await
         .map_err(failed)?;
@@ -1560,11 +1509,16 @@ impl Books for PgConnection {
         Ok(())
     }
 
-    async fn payable_covers(
+    async fn room_of(
         &mut self,
         merchant_id: &str,
-        owed: i64,
-    ) -> Result<PayableCover, StoreFailed> {
+        with_an_offset: bool,
+    ) -> Result<MerchantRoom, StoreFailed> {
+        let receivable = if with_an_offset {
+            self.receivable_of(merchant_id).await?
+        } else {
+            0
+        };
         let row: Option<(i64, i64)> = sqlx::query_as(
             "SELECT booked, reserved FROM account_balance \
              WHERE account_type = 'MERCHANT_PAYABLES' AND account_owner = $1 AND currency = 'KRW' FOR UPDATE",
@@ -1573,10 +1527,11 @@ impl Books for PgConnection {
         .fetch_optional(&mut *self)
         .await
         .map_err(failed)?;
-        Ok(match row {
-            Some((booked, reserved)) if booked - reserved >= owed => PayableCover::Covered,
-            Some((booked, _)) if booked >= owed => PayableCover::Held,
-            _ => PayableCover::Short,
+        let (booked, reserved) = row.unwrap_or_default();
+        Ok(MerchantRoom {
+            receivable,
+            booked,
+            reserved,
         })
     }
 
@@ -1743,11 +1698,11 @@ macro_rules! obligation_columns {
          control_incarnation, control_revision, for_batch"
     };
 }
-use obligation_columns;
+pub(super) use obligation_columns;
 
 #[derive(sqlx::FromRow)]
-struct ObligationRow {
-    payment_id: i64,
+pub(super) struct ObligationRow {
+    pub payment_id: i64,
     debit_request_id: String,
     entry_key: String,
     merchant_id: i64,
@@ -1774,7 +1729,7 @@ impl From<ObligationRow> for PayoutObligation {
     }
 }
 
-fn number(value: &str) -> Result<i64, StoreFailed> {
+pub(super) fn number(value: &str) -> Result<i64, StoreFailed> {
     value.parse().map_err(|_| {
         error!(value, "A payment or refund id is not a number");
         StoreFailed
@@ -1786,16 +1741,6 @@ pub(super) async fn post_all(
     postings: &[Posting<'_>],
 ) -> Result<(), StoreFailed> {
     let entries: Vec<&Entry> = postings.iter().map(Posting::entry).collect();
-    if let Some(entry) = entries
-        .iter()
-        .find(|entry| !entry.changes_of_the_balance_rows().is_empty())
-    {
-        error!(
-            entry_key = entry.key(),
-            "An entry that changes a balance row is not posted together with others"
-        );
-        return Err(StoreFailed);
-    }
     let posted = post_new(connection, &entries).await?;
     if posted.len() != entries.len() {
         error!("An entry of several that are posted together was posted before");
@@ -1804,6 +1749,7 @@ pub(super) async fn post_all(
     let Some(posted_at) = posted.first().copied() else {
         return Ok(());
     };
+    change_the_balance_rows(connection, &entries).await?;
     post_lines(connection, &entries).await?;
     for entry in entries {
         crate::adapter::facts::publish(connection, entry, posted_at)
@@ -1826,6 +1772,86 @@ async fn post_new(
     .fetch_all(connection)
     .await
     .map_err(failed)
+}
+
+async fn change_the_balance_rows(
+    connection: &mut PgConnection,
+    entries: &[&Entry],
+) -> Result<(), StoreFailed> {
+    let mut rows: BTreeMap<(&'static str, String), i64> = BTreeMap::new();
+    for (account, booked) in entries
+        .iter()
+        .flat_map(|entry| entry.changes_of_the_balance_rows())
+    {
+        *rows
+            .entry((account.kind.name(), account.owner))
+            .or_default() += booked;
+    }
+    for ((account_type, account_owner), booked) in rows {
+        let written = sqlx::query(
+            "INSERT INTO account_balance (account_type, account_owner, booked) VALUES ($1, $2, $3) \
+             ON CONFLICT (account_type, account_owner, currency) DO UPDATE \
+             SET booked = account_balance.booked + EXCLUDED.booked, changed_at = now() \
+             WHERE EXCLUDED.booked >= 0 OR account_balance.reserved = 0 \
+                OR account_balance.booked + EXCLUDED.booked >= account_balance.reserved",
+        )
+        .bind(account_type)
+        .bind(&account_owner)
+        .bind(booked)
+        .execute(&mut *connection)
+        .await
+        .map_err(failed)?
+        .rows_affected();
+        if written == 0 {
+            let entry_key = entries.first().map(|entry| entry.key());
+            error!(
+                entry_key,
+                entries = entries.len(),
+                account_type,
+                account_owner,
+                "Nothing is recorded, because the entries take what an open hold set aside of the account {account_type} of {account_owner}"
+            );
+            return Err(StoreFailed);
+        }
+    }
+    Ok(())
+}
+
+pub(super) async fn entries_found<K: AsRef<str>>(
+    connection: &mut PgConnection,
+    keys: &[K],
+) -> Result<HashMap<String, Entry>, StoreFailed> {
+    let rows: Vec<LineRow> = sqlx::query_as(
+        "SELECT entry_key, account_type, account_owner, amount FROM ledger_line \
+         WHERE entry_key = ANY($1) ORDER BY line_id",
+    )
+    .bind(keys.iter().map(AsRef::as_ref).collect::<Vec<_>>())
+    .fetch_all(connection)
+    .await
+    .map_err(failed)?;
+    let mut lines: HashMap<String, Vec<Line>> = HashMap::new();
+    for row in rows {
+        lines.entry(row.entry_key).or_default().push(Line {
+            account: Account {
+                kind: account_type(&row.account_type)?,
+                owner: row.account_owner,
+            },
+            amount: row.amount,
+        });
+    }
+    lines
+        .into_iter()
+        .map(|(key, lines)| {
+            let entry = Entry::found(&key, lines).ok_or_else(|| {
+                error!(
+                    entry_key = key,
+                    "A ledger entry does not balance or names an account wrongly"
+                );
+                StoreFailed
+            })?;
+            Ok((key, entry))
+        })
+        .collect()
 }
 
 async fn post_lines(connection: &mut PgConnection, entries: &[&Entry]) -> Result<(), StoreFailed> {
@@ -1866,37 +1892,38 @@ async fn post_lines(connection: &mut PgConnection, entries: &[&Entry]) -> Result
 
 pub(super) async fn record_new_commands(
     connection: &mut PgConnection,
-    commands: &[(Command, &str)],
+    commands: &[(impl Borrow<Command>, &str)],
     result: &str,
 ) -> Result<(), StoreFailed> {
     let of = |read: fn(&Command) -> &str| {
         commands
             .iter()
-            .map(|(command, _)| read(command))
+            .map(|(command, _)| read(command.borrow()))
             .collect::<Vec<_>>()
     };
     sqlx::query(
         "INSERT INTO ledger_command \
-         (scope, business_id, operation, caller, fingerprint, fingerprint_version, result, entry_keys) \
-         SELECT scope, business_id, operation, caller, fingerprint, $1, $2, ARRAY[entry_key] \
-         FROM unnest($3::text[], $4::text[], $5::text[], $6::text[], $7::text[], $8::text[]) \
-           AS command (scope, business_id, operation, caller, fingerprint, entry_key)",
+         (scope, business_id, operation, caller, fingerprint, fingerprint_version, result, entry_keys, checked) \
+         SELECT scope, business_id, operation, caller, fingerprint, $1, $2, ARRAY[entry_key], checked \
+         FROM unnest($3::text[], $4::text[], $5::text[], $6::text[], $7::text[], $8::text[], $9::jsonb[]) \
+           AS command (scope, business_id, operation, caller, fingerprint, entry_key, checked)",
     )
     .bind(FINGERPRINT_VERSION)
     .bind(result)
     .bind(of(|command| command.operation().scope().name()))
     .bind(of(Command::business_id))
     .bind(of(|command| command.operation().name()))
-    .bind(commands.iter().map(|(command, _)| command.caller()).collect::<Vec<_>>())
-    .bind(commands.iter().map(|(command, _)| command.fingerprint()).collect::<Vec<_>>())
+    .bind(commands.iter().map(|(command, _)| command.borrow().caller()).collect::<Vec<_>>())
+    .bind(commands.iter().map(|(command, _)| command.borrow().fingerprint()).collect::<Vec<_>>())
     .bind(commands.iter().map(|(_, entry_key)| *entry_key).collect::<Vec<_>>())
+    .bind(commands.iter().map(|(command, _)| command.borrow().checked()).collect::<Vec<_>>())
     .execute(connection)
     .await
     .map_err(failed)?;
     Ok(())
 }
 
-fn failed(failure: sqlx::Error) -> StoreFailed {
+pub(super) fn failed(failure: sqlx::Error) -> StoreFailed {
     jaypay_common::database::noted(&failure);
     error!(error = %failure, "The money store failed");
     StoreFailed

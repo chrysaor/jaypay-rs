@@ -1,14 +1,17 @@
+mod draft;
 mod evidence;
 mod work;
 
 use uuid::Uuid;
 
+pub use draft::{DraftVerdict, DroppedBecause, WholeDraft};
 pub use evidence::{
     BatchEvidence, BatchKnown, BatchOutcome, EvidenceVerdict, HeldBecause, Returned,
 };
 pub use work::{BatchWork, Kept, PaymentSeen, PaymentStep, Progress, StoppedBecause};
 
-pub const MOST_PAYMENTS_OF_A_BATCH: usize = 10_000;
+pub const MOST_PAYMENTS_OF_A_RECORDING: usize = 100;
+pub const MOST_PAYMENTS_OF_A_BATCH: i64 = 10_000;
 
 pub fn attempt_key(batch_id: Uuid) -> String {
     format!("payout-batch-{batch_id}")
@@ -16,6 +19,7 @@ pub fn attempt_key(batch_id: Uuid) -> String {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BatchWaits {
+    DraftStopped,
     HeldByEvidence,
     LastBatchUnfinished,
     OfAnotherIncarnation,
@@ -29,6 +33,7 @@ pub enum BatchWaits {
 impl BatchWaits {
     pub fn name(self) -> &'static str {
         match self {
+            Self::DraftStopped => "DRAFT_STOPPED",
             Self::HeldByEvidence => "HELD_BY_EVIDENCE",
             Self::LastBatchUnfinished => "LAST_BATCH_UNFINISHED",
             Self::OfAnotherIncarnation => "OF_ANOTHER_INCARNATION",
@@ -43,7 +48,7 @@ impl BatchWaits {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct BatchStanding {
-    pub payments: usize,
+    pub payments: i64,
     pub recorded: i64,
     pub coming: i64,
     pub receivable: i64,

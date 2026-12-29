@@ -51,6 +51,7 @@ pub mod failpoints {
     pub const SETTLEMENT_BEFORE_RETURNS_TOLD: &str = "settlement-before-returns-told";
     pub const SETTLEMENT_AFTER_RETURNS_TOLD: &str = "settlement-after-returns-told";
     pub const BATCH_AFTER_QUOTE: &str = "batch-after-quote";
+    pub const BATCH_AFTER_RECORDED_PAGE: &str = "batch-after-recorded-page";
     pub const BATCH_BEFORE_MAKE: &str = "batch-before-make";
     pub const BATCH_AFTER_MAKE: &str = "batch-after-make";
     pub const BATCH_AFTER_KEEP: &str = "batch-after-keep";
@@ -180,6 +181,7 @@ pub mod failpoints {
         SETTLEMENT_BEFORE_PERMIT_TO_RECORD,
         SETTLEMENT_BEFORE_RECORD,
         SETTLEMENT_AFTER_RECORD,
+        BATCH_AFTER_RECORDED_PAGE,
         BATCH_BEFORE_MAKE,
         BATCH_AFTER_MAKE,
         BATCH_AFTER_KEEP,
@@ -255,6 +257,7 @@ use crate::{
             left_for_the_release_before, migrations,
         },
         reports::{self, CopyGauges, ReadModel},
+        scheduled::Scheduled,
         web,
         webhook::HttpWebhookSender,
     },
@@ -451,6 +454,7 @@ pub fn payout_policy(
         )?,
         in_batches: unset.in_batches,
         payments_a_page: unset.payments_a_page,
+        payouts_a_request: unset.payouts_a_request,
         account_lookups: unset.account_lookups,
         unanswered_inquiries: unset.unanswered_inquiries,
         unanswered_confirmations: unset.unanswered_confirmations,
@@ -613,11 +617,8 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
     let gauges = SettlementGauges::new(&metrics);
     run_in_background(&payments, &metrics, &gauges, BACKGROUND);
     let workers = Workers::new(&metrics);
-    pay_by_batch_in_background(
-        &workers,
-        batch_payouts(&payments, &database, zone, &gauges, Pace::default()),
-        database.pool().clone(),
-    );
+    let payouts = batch_payouts(&payments, &database, zone, &gauges, Pace::default());
+    pay_by_batch_in_background(&workers, payouts.clone(), database.pool().clone());
     let dispatcher = Arc::new(webhook_dispatcher(&database));
     workers.start_counted(
         "webhook-outbox",
@@ -680,7 +681,7 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
             gate,
             read_model,
             database.pool().clone(),
-            checked,
+            vec![checked.into(), payouts.into()],
         ),
         metrics,
         database,
@@ -831,13 +832,15 @@ pub fn router(
     gate: web::StaffGate,
     read_model: ReadModel,
     pool: sqlx::PgPool,
-    checked: LedgerPass,
+    scheduled: Vec<Scheduled>,
 ) -> Router {
+    let pays_by_batch = payments.pays_by_batch();
     web::routes(payments, amount_max, gate)
         .merge(web::ledger_findings::routes(LedgerFindings::new(
             pool.clone(),
         )))
-        .merge(jobs::routes("/payment", pool, checked))
+        .merge(web::payout_progress::routes(pool.clone(), pays_by_batch))
+        .merge(jobs::routes_of_several("/payment", pool, scheduled))
         .merge(
             jaypay_common::approval_book::routes("/settlement", approvals)
                 .route_layer(axum::middleware::from_fn(adapter::settlement_site::admit)),

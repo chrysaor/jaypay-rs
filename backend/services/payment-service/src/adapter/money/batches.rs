@@ -5,18 +5,59 @@ use time::{Date, format_description::well_known::Iso8601};
 use tracing::warn;
 use uuid::Uuid;
 
-use super::MoneyService;
+use super::{MoneyService, PayoutAnswer, PayoutTerms};
 use crate::domain::{
-    MembershipId,
+    LedgerAnswer, MembershipId, Payment,
     payout_batch::{
-        BatchAnswer, BatchAsked, BatchOutcome, BatchPage, BatchTold, BatchWait, MerchantDue,
-        PayoutBatch,
+        BATCH_BEING_MADE, BatchAnswer, BatchAsked, BatchOutcome, BatchPage, BatchTold, BatchWait,
+        MerchantDue, PayoutBatch,
     },
 };
 
 const CURRENCY: &str = "KRW";
 const CONFIRMATION: &str = "CONFIRMATION";
 const DONE: &str = "DONE";
+const PAYOUTS: &str = "/ledger/payout-batches/payouts";
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PayoutsSent<'a> {
+    merchant_id: &'a str,
+    payments: Vec<PayoutTerms>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PayoutsTold {
+    merchant_id: String,
+    payments: Vec<PayoutAnswer>,
+}
+
+impl PayoutsTold {
+    fn of(self, asked: &PayoutsSent<'_>) -> Option<Vec<LedgerAnswer>> {
+        let each_is_answered = self.merchant_id == asked.merchant_id
+            && self.payments.len() == asked.payments.len()
+            && self
+                .payments
+                .iter()
+                .zip(&asked.payments)
+                .all(|(told, asked)| told.of_payment(&asked.payment_id));
+        each_is_answered.then(|| {
+            self.payments
+                .iter()
+                .zip(&asked.payments)
+                .map(|(told, terms)| match told.error.as_deref() {
+                    Some(error) => PayoutAnswer::refused_for(Some(error)),
+                    None => told.recorded_as_asked(
+                        &terms.payment_id,
+                        PAYOUTS,
+                        told.of_the_payout(asked.merchant_id, terms),
+                    ),
+                })
+                .collect()
+        })
+    }
+}
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -32,6 +73,7 @@ struct Making<'a> {
 struct Readiness<'a> {
     #[serde(flatten)]
     making: Making<'a>,
+    payments: i64,
     amount: i64,
 }
 
@@ -40,10 +82,20 @@ struct Readiness<'a> {
 struct Answered {
     decision: String,
     batch: Option<BatchShown>,
+    draft: Option<DraftShown>,
     reason: Option<String>,
     since: Option<String>,
     amount: Option<i64>,
     waits_for: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DraftShown {
+    batch_id: String,
+    merchant_id: String,
+    of_amount: i64,
+    queued_at: String,
 }
 
 #[derive(Deserialize)]
@@ -134,11 +186,23 @@ impl BatchShown {
     }
 }
 
+impl DraftShown {
+    fn being_made_for(self, merchant: &str) -> Option<BatchWait> {
+        (self.merchant_id == merchant && self.of_amount > 0).then_some(BatchWait {
+            reason: BATCH_BEING_MADE.into(),
+            since: Some(instant::parse(&self.queued_at)?),
+            amount: self.of_amount,
+            waits_for: Some(Uuid::parse_str(&self.batch_id).ok()?),
+        })
+    }
+}
+
 impl Answered {
-    fn read(self) -> Option<BatchAnswer> {
+    fn read(self, merchant: &str) -> Option<BatchAnswer> {
         Some(match self.decision.as_str() {
             "READY" => BatchAnswer::Ready,
-            "MADE" | "BATCH_OF_THE_DAY" | "OPEN_BATCH" => BatchAnswer::Batch(self.batch?.told()?),
+            "MAKING" => BatchAnswer::Making(self.draft?.being_made_for(merchant)?),
+            "BATCH_OF_THE_DAY" | "OPEN_BATCH" => BatchAnswer::Batch(self.batch?.told()?),
             "NOTHING_TO_SEND" => BatchAnswer::NothingToSend,
             "WAITS" => BatchAnswer::Waits(BatchWait {
                 reason: self
@@ -180,6 +244,7 @@ impl MoneyService {
     ) -> BatchAnswer {
         let request = Readiness {
             making: making(asked),
+            payments: due.new_payments,
             amount: due.new_amount,
         };
         self.asks(asked, "/ledger/payout-batches/readiness", &request)
@@ -189,6 +254,46 @@ impl MoneyService {
     pub(super) async fn make_a_batch(&self, asked: &BatchAsked<'_>) -> BatchAnswer {
         self.asks(asked, "/ledger/payout-batches", &making(asked))
             .await
+    }
+
+    pub(super) async fn payouts_recorded(
+        &self,
+        merchant_id: &str,
+        payouts: &[Payment],
+    ) -> Option<Vec<LedgerAnswer>> {
+        let request = PayoutsSent {
+            merchant_id,
+            payments: payouts.iter().map(PayoutTerms::of).collect(),
+        };
+        let reply = match self
+            .direct_client
+            .exchange(Method::POST, &self.base, PAYOUTS, &[], |builder| {
+                builder.json(&request)
+            })
+            .await
+        {
+            Ok(reply) => reply,
+            Err(unanswered) => {
+                warn!(merchant_id, payouts = payouts.len(), error = %unanswered, "money-service did not answer about the payouts of a merchant");
+                return None;
+            }
+        };
+        let told = (reply.status == StatusCode::OK)
+            .then(|| {
+                serde_json::from_slice::<PayoutsTold>(&reply.body)
+                    .ok()?
+                    .of(&request)
+            })
+            .flatten();
+        if told.is_none() {
+            warn!(
+                merchant_id,
+                payouts = payouts.len(),
+                status = reply.status.as_u16(),
+                "money-service did not answer each payout of a merchant that was asked, so none of the answers is used"
+            );
+        }
+        told
     }
 
     async fn asks(
@@ -212,7 +317,11 @@ impl MoneyService {
             }
         };
         let answer = (reply.status == StatusCode::OK)
-            .then(|| serde_json::from_slice::<Answered>(&reply.body).ok()?.read())
+            .then(|| {
+                serde_json::from_slice::<Answered>(&reply.body)
+                    .ok()?
+                    .read(merchant_id)
+            })
             .flatten();
         answer.unwrap_or_else(|| {
             warn!(
@@ -289,7 +398,36 @@ mod tests {
     use super::*;
 
     fn read(answer: Value) -> Option<BatchAnswer> {
-        serde_json::from_value::<Answered>(answer).unwrap().read()
+        serde_json::from_value::<Answered>(answer)
+            .unwrap()
+            .read("1042")
+    }
+
+    #[test]
+    fn a_batch_that_is_being_made_is_read_only_for_the_merchant_that_was_asked_about() {
+        let batch = Uuid::from_u128(7);
+        let making = |merchant: &str| {
+            json!({
+                "decision": "MAKING",
+                "draft": {
+                    "batchId": batch.to_string(), "merchantId": merchant, "currency": "KRW",
+                    "payoutDay": "2027-01-15", "state": "FILLING", "payments": 0, "amount": 0,
+                    "ofPayments": 1, "ofAmount": 9_700, "queuedAt": "2027-01-15T01:00:00Z",
+                    "servedAt": "2027-01-15T01:00:00Z", "droppedBecause": null,
+                },
+            })
+        };
+        assert_eq!(
+            read(making("1042")),
+            Some(BatchAnswer::Making(BatchWait {
+                reason: BATCH_BEING_MADE.into(),
+                since: Some(datetime!(2027-01-15 1:00 UTC)),
+                amount: 9_700,
+                waits_for: Some(batch),
+            }))
+        );
+        assert_eq!(read(making("1043")), None);
+        assert_eq!(read(json!({"decision": "MAKING"})), None);
     }
 
     #[test]

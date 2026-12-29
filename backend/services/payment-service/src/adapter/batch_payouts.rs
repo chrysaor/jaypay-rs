@@ -96,8 +96,9 @@ impl HeldRun for Holding<'_> {
         Ok(self.look(self.renewed_every).await? == Look::GoesOn)
     }
 
-    fn recorded_a_payout(&self) {
-        self.recorded.fetch_add(1, Relaxed);
+    fn recorded_payouts(&self, payouts: usize) {
+        self.recorded
+            .fetch_add(u64::try_from(payouts).unwrap_or(u64::MAX), Relaxed);
     }
 }
 
@@ -170,6 +171,10 @@ impl Job for BatchPayouts {
             name: JOB,
             schedule: self.pace.every,
         }
+    }
+
+    fn switched_on(&self) -> Option<bool> {
+        Some(self.payments.pays_by_batch())
     }
 
     async fn standing(&self, holding_the_job: &mut PgConnection) -> Result<Standing, sqlx::Error> {
