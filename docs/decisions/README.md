@@ -8,6 +8,7 @@ Unreleased decisions stay here until their release ships. The release column nam
 
 | # | Decision | Release | Status | Evidence |
 | --- | --- | --- | --- | --- |
+| [0293](0293-main-smoke-can-reuse-verified-build-dependencies.md) | Main Smoke can reuse verified build dependencies | 0.24.0 (unreleased) | accepted | [#396](https://github.com/chrysaor/jaypay-rs/issues/396) |
 | [0292](0292-settlement-verifies-external-postgresql-over-tls.md) | Settlement verifies external PostgreSQL over TLS | 0.24.0 (unreleased) | accepted | [#194](https://github.com/chrysaor/jaypay-rs/issues/194) |
 | [0291](0291-a-merchant-is-paid-once-a-banking-day-by-one-transfer-for-many-payments.md) | A merchant is paid once a banking day by one transfer for many payments | 0.23.0 (unreleased) | accepted | [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073) |
 | [0290](0290-settlement-reads-the-journal-of-the-ledger-from-its-own-place-to-hear-of-a-return.md) | Settlement reads the journal of the ledger from its own place to hear of a return | 0.23.0 (unreleased) | accepted | [#1088](https://github.com/chrysaor/jaypay-rs/issues/1088) |

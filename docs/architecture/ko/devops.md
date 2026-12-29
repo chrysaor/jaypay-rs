@@ -36,6 +36,8 @@ flowchart LR
 
 [Dev 인벤토리 실습](../../runbooks/runtime-image-inventory.md)은 모의 실행 컨테이너를 저장소, 플랫폼, 하위 이미지 다이제스트별로 묶습니다. 제공된 Trivy 보고서를 스냅샷과 대조하고 검사 실패 건수를 집계합니다.
 
+`main`의 네이티브 amd64 Smoke는 실험을 켜면 검증한 의존성 레이어를 재사용할 수 있습니다. 스위치의 기본값은 꺼짐입니다. 결정 [0293](../../decisions/0293-main-smoke-can-reuse-verified-build-dependencies.md)을 참고하세요.
+
 ## 평가
 
 | 능력 | 상태 | 근거와 범위 |
