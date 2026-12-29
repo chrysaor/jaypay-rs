@@ -18,6 +18,7 @@ import * as money from './money'
 import * as parked from './parked'
 import * as paymentLedgerCheck from './paymentLedgerCheck'
 import * as paymentReview from './paymentReview'
+import * as payoutBatches from './payoutBatches'
 import * as remittanceLedgerCheck from './remittanceLedgerCheck'
 import * as remittanceReview from './remittanceReview'
 import * as scheduledJobs from './scheduledJobs'
@@ -87,6 +88,11 @@ const screenCalls: Record<string, () => Promise<unknown>> = {
       }
     }
   },
+  findBatches: () => payoutBatches.findBatches(true, null),
+  findBatch: () => payoutBatches.findBatch('01934c4e-0000-7000-8000-000000000001'),
+  findBatchPayments: () => payoutBatches.findBatchPayments('01934c4e-0000-7000-8000-000000000001', null),
+  findMerchantWaits: () => payoutBatches.findMerchantWaits(true, null),
+  findSettlements: () => payoutBatches.findSettlements(['01934c4e-0000-7000-8000-000000000001']),
   findTopUpReviews: () => topUpReview.findTopUpReviews(null),
   investigateTopUp: () => topUpReview.investigateTopUp('w-1'),
   actOnTopUp: async () => {
@@ -330,7 +336,7 @@ async function screenRequests() {
 
 describe('the admin console routes of the gateway', () => {
   it('lists every API call the screens make', () => {
-    const apiCalls = functionsOf(approval, bankBalance, bankStatement, checkpoint, directTopUp, eventFlow, ledger, ledgerCheck, member, membership, membershipShared, merchant, money, parked, paymentLedgerCheck, paymentReview, remittanceLedgerCheck, remittanceReview, scheduledJobs, settlement, topUpReview).filter(
+    const apiCalls = functionsOf(approval, bankBalance, bankStatement, checkpoint, directTopUp, eventFlow, ledger, ledgerCheck, member, membership, membershipShared, merchant, money, parked, paymentLedgerCheck, paymentReview, payoutBatches, remittanceLedgerCheck, remittanceReview, scheduledJobs, settlement, topUpReview).filter(
       (name) => !labels.includes(name),
     )
     expect(Object.keys(screenCalls).sort()).toEqual(apiCalls.sort())

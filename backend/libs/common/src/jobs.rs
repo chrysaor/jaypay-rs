@@ -13,7 +13,7 @@ use time::OffsetDateTime;
 pub use admit::{Admitted, admit};
 pub use control::{Asked, Change, LONGEST_PAUSE, Refused, changes, pause, resume, run_now};
 pub use leased::{Ending, Held as HeldRun, LeasedRuns};
-pub use routes::routes;
+pub use routes::{routes, routes_of_several};
 pub use runner::{look, look_every};
 pub use status::{LastRun, OVERDUE_AFTER, OpenRun, STALLED_AFTER, State, Status, status};
 
@@ -81,6 +81,10 @@ pub struct Standing {
 
 pub trait Job: Send + Sync + 'static {
     fn definition(&self) -> Definition;
+
+    fn switched_on(&self) -> Option<bool> {
+        None
+    }
 
     fn standing(
         &self,

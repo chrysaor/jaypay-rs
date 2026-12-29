@@ -257,6 +257,7 @@ use crate::{
             left_for_the_release_before, migrations,
         },
         reports::{self, CopyGauges, ReadModel},
+        scheduled::Scheduled,
         web,
         webhook::HttpWebhookSender,
     },
@@ -616,11 +617,8 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
     let gauges = SettlementGauges::new(&metrics);
     run_in_background(&payments, &metrics, &gauges, BACKGROUND);
     let workers = Workers::new(&metrics);
-    pay_by_batch_in_background(
-        &workers,
-        batch_payouts(&payments, &database, zone, &gauges, Pace::default()),
-        database.pool().clone(),
-    );
+    let payouts = batch_payouts(&payments, &database, zone, &gauges, Pace::default());
+    pay_by_batch_in_background(&workers, payouts.clone(), database.pool().clone());
     let dispatcher = Arc::new(webhook_dispatcher(&database));
     workers.start_counted(
         "webhook-outbox",
@@ -683,7 +681,7 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
             gate,
             read_model,
             database.pool().clone(),
-            checked,
+            vec![checked.into(), payouts.into()],
         ),
         metrics,
         database,
@@ -834,13 +832,15 @@ pub fn router(
     gate: web::StaffGate,
     read_model: ReadModel,
     pool: sqlx::PgPool,
-    checked: LedgerPass,
+    scheduled: Vec<Scheduled>,
 ) -> Router {
+    let pays_by_batch = payments.pays_by_batch();
     web::routes(payments, amount_max, gate)
         .merge(web::ledger_findings::routes(LedgerFindings::new(
             pool.clone(),
         )))
-        .merge(jobs::routes("/payment", pool, checked))
+        .merge(web::payout_progress::routes(pool.clone(), pays_by_batch))
+        .merge(jobs::routes_of_several("/payment", pool, scheduled))
         .merge(
             jaypay_common::approval_book::routes("/settlement", approvals)
                 .route_layer(axum::middleware::from_fn(adapter::settlement_site::admit)),

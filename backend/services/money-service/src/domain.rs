@@ -9,6 +9,7 @@ pub mod checkpoint;
 pub mod dispatch;
 pub mod payout_batch;
 pub mod payout_budget;
+pub mod payout_progress;
 pub mod repair;
 pub mod statement;
 pub mod steps;

@@ -1692,6 +1692,18 @@ spec:
         - method: GET
           path:
             type: RegularExpression
+            value: /api/money/ledger/payout-progress/batches
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/money/ledger/payout-progress/batches/[0-9a-f-]+
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/money/ledger/payout-progress/batches/[0-9a-f-]+/payments
+        - method: GET
+          path:
+            type: RegularExpression
             value: /api/money/ledger/entries-not-posted
         - method: GET
           path:
@@ -1897,6 +1909,14 @@ spec:
           path:
             type: RegularExpression
             value: /api/payment/payment/ledger-passes
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/payment/payment/payout-progress/batches
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/payment/payment/payout-progress/waits
         - method: GET
           path:
             type: RegularExpression

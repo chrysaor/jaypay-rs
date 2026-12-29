@@ -359,6 +359,14 @@ impl Paying {
             PassTiming::default(),
         )
         .unwrap();
+        let payouts = payment_service::adapter::batch_payouts::BatchPayouts::new(
+            of.payments.clone(),
+            self.pay.pool().clone(),
+            jaypay_business_zone::BusinessZone::named("Asia/Tokyo").unwrap(),
+            "payment-service-under-test".to_owned(),
+            payment_service::adapter::batch_payouts::Pace::default(),
+            payment_service::adapter::metrics::SettlementRuns::default(),
+        );
         let read = payment_service::read_model(
             &metrics,
             Url::parse("http://127.0.0.1:9").unwrap(),
@@ -372,7 +380,7 @@ impl Paying {
             gate,
             read,
             self.pay.pool().clone(),
-            checked,
+            vec![checked.into(), payouts.into()],
         ))
         .await;
         format!("http://{address}")

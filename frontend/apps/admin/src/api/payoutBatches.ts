@@ -1,0 +1,123 @@
+import { call } from '@jaypay/api/client'
+import { z } from 'zod'
+
+const workSchema = z.object({
+  kind: z.string(),
+  state: z.string(),
+  payments: z.number(),
+  amount: z.number(),
+  queuedAt: z.string(),
+  servedAt: z.string(),
+  doneAt: z.string().nullable(),
+  stoppedAt: z.string().nullable(),
+  stoppedBecause: z.string().nullable(),
+  stoppedAtPayment: z.string().nullable(),
+})
+
+const batchSchema = z.object({
+  batchId: z.string(),
+  merchantId: z.string(),
+  payoutDay: z.string(),
+  payments: z.number(),
+  amount: z.number(),
+  stage: z.string(),
+  since: z.string(),
+  stuck: z.boolean(),
+  draft: z.object({
+    payments: z.number(),
+    amount: z.number(),
+    queuedAt: z.string(),
+    droppedAt: z.string().nullable(),
+    droppedBecause: z.string().nullable(),
+    stoppedAt: z.string().nullable(),
+    stoppedBecause: z.string().nullable(),
+    stoppedAtPayment: z.string().nullable(),
+  }),
+  madeAt: z.string().nullable(),
+  grantedAt: z.string().nullable(),
+  closedAt: z.string().nullable(),
+  closedAs: z.string().nullable(),
+  ofTheAccount: z.boolean().nullable(),
+  transactionNumber: z.string().nullable(),
+  returnNumber: z.string().nullable(),
+  returnedAt: z.string().nullable(),
+  held: z
+    .object({ since: z.string(), reason: z.string(), toldKind: z.string().nullable(), toldNumber: z.string().nullable() })
+    .nullable(),
+  work: z.array(workSchema),
+})
+
+const statementSchema = z.object({ step: z.string(), state: z.string(), day: z.string().nullable() })
+
+const batchesSchema = z.object({ batches: z.array(batchSchema), nextAfter: z.string().nullable() })
+
+const detailSchema = z.object({ batch: batchSchema, statement: z.array(statementSchema).nullable() })
+
+const paymentsSchema = z.object({
+  payments: z.array(z.object({ paymentId: z.string(), sent: z.number(), state: z.string() })),
+  nextAfter: z.string().nullable(),
+})
+
+const waitSchema = z.object({
+  merchantId: z.string(),
+  reason: z.string(),
+  since: z.string(),
+  amount: z.number(),
+  waitsFor: z.string().nullable(),
+  notedAt: z.string(),
+  stuck: z.boolean(),
+})
+
+const waitsSchema = z.object({ paysByBatch: z.boolean(), waits: z.array(waitSchema), nextAfter: z.string().nullable() })
+
+const settlementSchema = z.object({
+  batchId: z.string(),
+  payments: z.number(),
+  linkedPayments: z.number(),
+  linkedAt: z.string().nullable(),
+  outcome: z.string().nullable(),
+  settledPayments: z.number(),
+  settledAt: z.string().nullable(),
+})
+
+export type PayoutBatch = z.output<typeof batchSchema>
+export type BatchWork = z.output<typeof workSchema>
+export type BatchDetail = z.output<typeof detailSchema>
+export type OnTheStatement = z.output<typeof statementSchema>
+export type MerchantWait = z.output<typeof waitSchema>
+export type BatchSettlement = z.output<typeof settlementSchema>
+
+export const batchesPerPage = 20
+export const paymentsPerPage = 50
+
+const progress = '/ledger/payout-progress/batches'
+
+function pageOf(size: number, after: string | null, stuck = false) {
+  return new URLSearchParams({
+    ...(stuck ? { stuck: 'true' } : {}),
+    size: String(size),
+    ...(after === null ? {} : { after }),
+  }).toString()
+}
+
+export function findBatches(stuck: boolean, after: string | null) {
+  return call('money', `${progress}?${pageOf(batchesPerPage, after, stuck)}`, batchesSchema)
+}
+
+export function findBatch(batchId: string) {
+  return call('money', `${progress}/${encodeURIComponent(batchId)}`, detailSchema)
+}
+
+export function findBatchPayments(batchId: string, after: string | null) {
+  return call('money', `${progress}/${encodeURIComponent(batchId)}/payments?${pageOf(paymentsPerPage, after)}`, paymentsSchema)
+}
+
+export function findMerchantWaits(stuck: boolean, after: string | null) {
+  return call('payment', `/payment/payout-progress/waits?${pageOf(batchesPerPage, after, stuck)}`, waitsSchema)
+}
+
+export async function findSettlements(batchIds: readonly string[]) {
+  const query = new URLSearchParams(batchIds.map((batchId) => ['batchId', batchId]))
+  const { batches } = await call('payment', `/payment/payout-progress/batches?${query.toString()}`, z.object({ batches: z.array(settlementSchema) }))
+  return batches
+}

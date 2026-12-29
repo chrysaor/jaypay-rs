@@ -49,6 +49,7 @@ const lastRunSchema = z.object({
 
 const jobSchema = z.object({
   name: z.string(),
+  switchedOn: z.boolean().nullish(),
   periodSeconds: z.number(),
   offsetSeconds: z.number(),
   states: z.array(z.string()),

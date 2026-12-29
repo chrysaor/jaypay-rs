@@ -35,7 +35,12 @@ use jaypay_common::{
 use payment_service::{
     AMOUNT_MAX, Neighbours, PaymentApprovals, Payments, Policy,
     adapter::{
-        encryption::Aes, ledger_pass::PassTiming, persistence::migrations, reports::ReadModel,
+        batch_payouts::{BatchPayouts, Pace},
+        encryption::Aes,
+        ledger_pass::PassTiming,
+        metrics::SettlementRuns,
+        persistence::migrations,
+        reports::ReadModel,
     },
     application::{HeldRun, SettlementRun, StoreFailed},
     application::{PayoutPolicy, SweepPolicy},
@@ -252,6 +257,14 @@ pub fn staffed_router_reading(
         PassTiming::default(),
     )
     .unwrap();
+    let payouts = BatchPayouts::new(
+        payments.clone(),
+        pool.clone(),
+        BusinessZone::named("Asia/Tokyo").unwrap(),
+        "payment-service-under-test".to_owned(),
+        Pace::default(),
+        SettlementRuns::default(),
+    );
     let gate =
         payment_service::staff_gate(approvals.clone(), owner_tiers(), money, metrics).unwrap();
     (
@@ -262,7 +275,7 @@ pub fn staffed_router_reading(
             gate,
             read_model,
             pool,
-            checked,
+            vec![checked.into(), payouts.into()],
         ),
         approvals,
     )

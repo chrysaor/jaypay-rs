@@ -11,6 +11,7 @@ import { Members } from './screens/Members'
 import { MyAccount } from './screens/MyAccount'
 import { ParkedRecords } from './screens/ParkedRecords'
 import { PaymentLedgerCheck } from './screens/PaymentLedgerCheck'
+import { PayoutBatches } from './screens/PayoutBatches'
 import { RegionalMoney } from './screens/RegionalMoney'
 import { RemittanceLedgerCheck } from './screens/RemittanceLedgerCheck'
 import { Reviews } from './screens/Reviews'
@@ -24,6 +25,7 @@ const menu = [
   { to: '/members', label: 'Members' },
   { to: '/event-flow', label: 'Event flow' },
   { to: '/settlement', label: 'Settlement' },
+  { to: '/payout-batches', label: 'Payout batches' },
   { to: '/ledger', label: 'Ledger' },
   { to: '/bank-statement', label: 'Bank statement' },
   { to: '/top-up-ledger-check', label: 'Top-up ledger check' },
@@ -104,6 +106,7 @@ export function App() {
         <Route path="members/:membershipId" element={<MemberDetail />} />
         <Route path="money" element={<RegionalMoney />} />
         <Route path="settlement" element={<Settlement />} />
+        <Route path="payout-batches" element={<PayoutBatches />} />
         <Route path="ledger" element={<Ledger />} />
         <Route path="bank-statement" element={<BankStatement />} />
         <Route path="top-up-ledger-check" element={<TopUpLedgerCheck />} />
