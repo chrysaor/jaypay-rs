@@ -399,7 +399,8 @@ export function stepsOf({ batch, statement }: BatchDetail, settlement: Settlemen
 }
 
 const unmet: Words = {
-  OUTCOME_NOT_PROVEN: 'The bank has not proven how the transfer ended.',
+  OUTCOME_NOT_PROVEN:
+    'The bank has not proven how the transfer ended. When it never does, an operator asks the bank to cancel the transfer, and once the bank confirms that it does not pay it the batch can be closed as cancelled.',
   MOVEMENT_NOT_ON_THE_STATEMENT: 'The transfer does not agree with one line of a bank statement, or the bank changed or withdrew that line.',
   RETURN_NOT_ON_THE_STATEMENT:
     'The money that came back does not agree with one line of a bank statement, or the bank changed or withdrew that line.',

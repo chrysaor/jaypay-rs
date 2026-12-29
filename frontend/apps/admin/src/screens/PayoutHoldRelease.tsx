@@ -9,7 +9,18 @@ import { useTrail } from '@jaypay/ui/trail'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import { Link } from 'react-router'
-import { askHoldRelease, findHolds, type HoldKept, type HoldRelease, type RecheckAsk } from '../api/payoutBatches'
+import {
+  askHoldRelease,
+  askToCancel,
+  findCancelRequests,
+  findHolds,
+  type CancelAsk,
+  type CancelRequest,
+  type HoldKept,
+  type HoldRelease,
+  type PayoutBatch,
+  type RecheckAsk,
+} from '../api/payoutBatches'
 import { reasonCodes, type ReasonCode } from '../api/remittanceReview'
 import { useAccess } from '../permissions'
 import { heldWhyOf, holdEndOf, toldOf, unmetOf } from './payoutBatchSteps'
@@ -40,7 +51,19 @@ function meaningOf(error: Error) {
   return `Nothing changed. ${error.message}`
 }
 
-function ReleaseForm({ batchId, throughHold, onDone, onClosed }: { batchId: string; throughHold: number; onDone: (message: string) => void; onClosed: () => void }) {
+function ReleaseForm({
+  batchId,
+  throughHold,
+  closes,
+  onDone,
+  onClosed,
+}: {
+  batchId: string
+  throughHold: number
+  closes: boolean
+  onDone: (message: string) => void
+  onClosed: () => void
+}) {
   const queryClient = useQueryClient()
   const evidence = useEvidence<ReasonCode>('CONFIRMED_WITH_THE_OTHER_SIDE')
   const [unanswered, setUnanswered] = useState<RecheckAsk | null>(null)
@@ -52,7 +75,9 @@ function ReleaseForm({ batchId, throughHold, onDone, onClosed }: { batchId: stri
     },
     onSuccess: ({ release }) => {
       onDone(
-        `The server kept the request as approval ${String(release.approvalId)}, for the holds up to hold ${String(release.throughHold)}. Another staff member approves it on the Approvals page. Until then the batch stays held.`,
+        closes
+          ? `The server kept the request as approval ${String(release.approvalId)}, to close the batch as cancelled. Another staff member approves it on the Approvals page. Until then the batch stays open and held.`
+          : `The server kept the request as approval ${String(release.approvalId)}, for the holds up to hold ${String(release.throughHold)}. Another staff member approves it on the Approvals page. Until then the batch stays held.`,
       )
     },
     onError: (error, ask) => {
@@ -66,7 +91,9 @@ function ReleaseForm({ batchId, throughHold, onDone, onClosed }: { batchId: stri
   return (
     <div className="stack">
       <p className="summary">
-        {`You ask to release every hold of this batch up to hold ${String(throughHold)}. The ledger checks the bank records again when another staff member approves, and a hold that comes after this request keeps the batch held. A release sends no money: the payments that are left go into the batch of the next payout day.`}
+        {closes
+          ? `You ask to close this batch as cancelled and to release every hold of it up to hold ${String(throughHold)}. The bank confirmed that it does not pay the transfer, no statement shows it through the second banking day after the last hold, and the transfer can never be sent again. The ledger checks all of that again when another staff member approves, and a hold that comes after this request keeps the batch open. A close sends no money: the payments go into the batch of the next payout day.`
+          : `You ask to release every hold of this batch up to hold ${String(throughHold)}. The ledger checks the bank records again when another staff member approves, and a hold that comes after this request keeps the batch held. A release sends no money: the payments that are left go into the batch of the next payout day.`}
       </p>
       <fieldset className="stack" disabled={unanswered !== null || send.isPending}>
         <EvidenceFields subject="the release" codes={reasonCodes} evidence={evidence} />
@@ -79,7 +106,7 @@ function ReleaseForm({ batchId, throughHold, onDone, onClosed }: { batchId: stri
             send.mutate(unanswered ?? { ...evidence.taken(), requestKey: crypto.randomUUID() })
           }}
         >
-          {unanswered === null ? 'Ask for the release' : 'Send the same request again'}
+          {unanswered !== null ? 'Send the same request again' : closes ? 'Ask to close the batch' : 'Ask for the release'}
         </button>
         <button type="button" disabled={send.isPending} onClick={onClosed}>
           Cancel
@@ -153,6 +180,7 @@ export function PayoutHoldRelease({ batchId, release }: { batchId: string; relea
     )
   if (release === null || release.holds === 0) return said
   const { asked, throughHold, unmet } = release
+  const closes = release.closesAs === 'CANCELLED'
   return (
     <section aria-label="Release of the holds">
       <h3>Release of the holds</h3>
@@ -177,6 +205,7 @@ export function PayoutHoldRelease({ batchId, release }: { batchId: string; relea
         <ReleaseForm
           batchId={batchId}
           throughHold={throughHold}
+          closes={closes}
           onDone={(message) => {
             setOpen(false)
             setDone(message)
@@ -194,11 +223,185 @@ export function PayoutHoldRelease({ batchId, release }: { batchId: string; relea
               setOpen(true)
             }}
           >
-            Release the holds
+            {closes ? 'Close the batch as cancelled' : 'Release the holds'}
           </button>
         </div>
       ) : (
         <p className="muted">An operator can ask to release the holds, and another staff member approves it.</p>
+      )}
+    </section>
+  )
+}
+
+const cancelRefusals: Record<string, string> = {
+  PAYOUT_BATCH_NOT_SENT:
+    'Nothing shows that the transfer was sent to the bank, so nothing was asked of the bank. There is nothing to cancel, and the batch can still be sent.',
+  PAYOUT_BATCH_OUTCOME_PROVEN: 'The bank proved how the transfer ended and the ledger is told, so nothing was asked of the bank. A cancel changes nothing.',
+  PAYOUT_REQUEST_OF_ANOTHER_TRANSFER:
+    'Another transfer carries the request id of this batch, so nothing was asked of the bank. Someone reads both transfers before anything is cancelled.',
+  PAYOUT_BATCH_NOT_FOUND: 'banking-service keeps no transfer of this batch, so nothing was asked of the bank. Refresh the page.',
+}
+
+const cancelNotKnown =
+  'No answer says what happened, so it is not known whether the bank was asked. Ask again: the bank cancels a transfer once, and every request is kept with its answer.'
+
+function cancelMeaningOf(error: Error) {
+  if (!refused(error)) return cancelNotKnown
+  const said = cancelRefusals[error.code ?? '']
+  if (said !== undefined) return said
+  if (error.status === 403) return 'Your account may not do this, so nothing was asked of the bank. Sign in again, or ask an admin.'
+  return `It was refused, so nothing was asked of the bank. ${error.message}`
+}
+
+const cancelAnswers: Record<string, string> = {
+  CANCELLED: 'The bank answered that the transfer is cancelled',
+  REFUSED: 'The bank answered that it refused the transfer',
+  NO_ANSWER: 'The bank did not answer',
+  STILL_PROCESSING: 'The bank answered that it still processes the transfer',
+  LANDED: 'The bank answered that the money arrived',
+  NEVER_RECEIVED: 'The bank answered that it never received the transfer',
+  REFUSED_BUT_MOVED: 'The bank answered that it refused the transfer, and money moved all the same',
+}
+
+const cancelNext: Record<string, string> = {
+  NO_ANSWER: 'so nothing is confirmed. Ask again later.',
+  STILL_PROCESSING: 'so nothing is confirmed. Ask again later.',
+  LANDED: 'so there is nothing to cancel. The batch ends by what the bank proves.',
+  REFUSED_BUT_MOVED: 'so there is nothing to cancel. The batch stays held until the money is found.',
+}
+
+function answerOf({ answer, cancelledNumber }: CancelRequest) {
+  const said = cancelAnswers[answer] ?? `The bank answered ${answer}`
+  return cancelledNumber === null ? said : `${said}, bank number ${cancelledNumber}`
+}
+
+function keptOf(asked: CancelRequest) {
+  if (asked.cancelledNumber !== null)
+    return `The bank confirmed under bank number ${asked.cancelledNumber} that it does not pay this transfer. The batch stays held until two people close it as cancelled.`
+  if (asked.answer === 'NEVER_RECEIVED') return `${answerOf(asked)}. That is not a cancel of this transfer, so nothing is confirmed.`
+  const next = cancelNext[asked.answer]
+  if (next !== undefined) return `${answerOf(asked)}, ${next}`
+  return `${answerOf(asked)}, and the records of the bank do not confirm that it pays nothing, so nothing is confirmed.`
+}
+
+function CancelForm({ batchId, onDone, onClosed }: { batchId: string; onDone: (message: string) => void; onClosed: () => void }) {
+  const queryClient = useQueryClient()
+  const evidence = useEvidence<ReasonCode>('CONFIRMED_WITH_THE_OTHER_SIDE')
+  const [unanswered, setUnanswered] = useState<CancelAsk | null>(null)
+  const [refusal, setRefusal] = useState<Error | null>(null)
+  const send = useMutation({
+    mutationFn: (ask: CancelAsk) => askToCancel(batchId, ask),
+    onMutate: () => {
+      setRefusal(null)
+    },
+    onSuccess: (asked) => {
+      onDone(keptOf(asked))
+    },
+    onError: (error, ask) => {
+      setUnanswered(refused(error) ? null : ask)
+      setRefusal(new Error(cancelMeaningOf(error)))
+    },
+    onSettled: () => {
+      void queryClient.invalidateQueries({ queryKey: ['payout-batches'] })
+    },
+  })
+  return (
+    <div className="stack">
+      <p className="summary">
+        You ask the bank to cancel the transfer of this batch under its request id. A cancel sends no money and closes nothing: whatever the bank answers, the batch is held, and it ends only by what the bank proves or when two people close it as cancelled. Ask when the bank never proves how the transfer ended.
+      </p>
+      <fieldset className="stack" disabled={unanswered !== null || send.isPending}>
+        <EvidenceFields subject="the cancel" codes={reasonCodes} evidence={evidence} />
+      </fieldset>
+      <div className="toolbar">
+        <button
+          type="button"
+          disabled={send.isPending || (unanswered === null && !evidence.given)}
+          onClick={() => {
+            send.mutate(unanswered ?? evidence.taken())
+          }}
+        >
+          {unanswered === null ? 'Ask the bank' : 'Ask the bank again'}
+        </button>
+        <button type="button" disabled={send.isPending} onClick={onClosed}>
+          Cancel
+        </button>
+      </div>
+      <ErrorNotice error={refusal} />
+    </div>
+  )
+}
+
+export function CancelAtTheBank({ batch }: { batch: PayoutBatch }) {
+  const access = useAccess()
+  const [open, setOpen] = useState(false)
+  const [done, setDone] = useState<string | null>(null)
+  const granted = batch.grantedAt !== null
+  const listed = useQuery({
+    queryKey: ['payout-batches', 'cancel-requests', batch.batchId],
+    queryFn: () => findCancelRequests(batch.batchId),
+    refetchInterval: readEvery,
+    enabled: granted,
+  })
+  if (!granted || listed.data === null || (listed.data === undefined && !listed.error)) return null
+  const asked = listed.data?.cancelRequests ?? []
+  const confirmed = listed.data?.cancelledNumber ?? null
+  const ended = batch.closedAt !== null
+  if (ended && asked.length === 0 && !listed.error) return null
+  return (
+    <section aria-label="Cancel at the bank">
+      <h3>Cancel at the bank</h3>
+      <ErrorNotice error={listed.error} />
+      {done === null ? null : (
+        <p className="notice notice-success" role="status">
+          {done}
+        </p>
+      )}
+      {listed.data === undefined || ended ? null : (
+        <p className="muted">
+          {confirmed !== null
+            ? `The bank confirms under bank number ${confirmed} that it does not pay this transfer. The batch is closed as cancelled above, once every bank statement that could still show the transfer has been compared.`
+            : asked.length === 0
+              ? 'Nobody has asked the bank to cancel this transfer.'
+              : 'The bank has not confirmed that it does not pay this transfer, or its records showed something else since it did. The batch cannot be closed as cancelled.'}
+        </p>
+      )}
+      {asked.length > 0 ? (
+        <ol className="timeline" aria-label="Cancels asked of the bank, the newest first">
+          {asked.map((request) => (
+            <li key={request.cancelId} className={`step step-${request.cancelledNumber === null ? 'wait' : 'ok'}`}>
+              <strong>{`Asked ${formatDateTime(request.askedAt)} by ${request.askedBy}`}</strong>
+              <div className="step-meta">{`${answerOf(request)}.`}</div>
+              <div className="step-meta">{`${request.reasonCode}: ${request.reason}${request.reference === null ? '' : ` (${request.reference})`}`}</div>
+            </li>
+          ))}
+        </ol>
+      ) : null}
+      {ended || listed.data === undefined ? null : open ? (
+        <CancelForm
+          batchId={batch.batchId}
+          onDone={(message) => {
+            setOpen(false)
+            setDone(message)
+          }}
+          onClosed={() => {
+            setOpen(false)
+          }}
+        />
+      ) : access.releasePayoutHolds ? (
+        <div className="toolbar">
+          <button
+            type="button"
+            onClick={() => {
+              setDone(null)
+              setOpen(true)
+            }}
+          >
+            Ask the bank to cancel
+          </button>
+        </div>
+      ) : (
+        <p className="muted">An operator can ask the bank to cancel the transfer.</p>
       )}
     </section>
   )

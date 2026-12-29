@@ -16,7 +16,7 @@ import {
   findSettlements,
   type MerchantWait,
 } from '../api/payoutBatches'
-import { Holds, PayoutHoldRelease } from './PayoutHoldRelease'
+import { CancelAtTheBank, Holds, PayoutHoldRelease } from './PayoutHoldRelease'
 import { PayoutRecheck, Rechecks } from './PayoutRecheck'
 import { paymentStateOf, reasonOf, stageOf, stepsOf, troubleOf, troubleOfWait, type Settlement, type Trouble } from './payoutBatchSteps'
 
@@ -137,6 +137,7 @@ function BatchCard({ batchId }: { batchId: string }) {
       {trouble === null ? null : <TroubleBox trouble={trouble} />}
       <PayoutRecheck batch={batch} />
       <PayoutHoldRelease batchId={batchId} release={shown.release} />
+      <CancelAtTheBank batch={batch} />
       <p className="amount">{formatWon(batch.amount)}</p>
       <p className="muted">
         {`${batch.payments.toLocaleString('en-US')} payment${batch.payments === 1 ? '' : 's'}, payout day ${batch.payoutDay}`}

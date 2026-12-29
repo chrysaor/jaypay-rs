@@ -464,7 +464,7 @@ describe('the payout batches', () => {
     stuck: true,
     held: { number: 2, since: '2027-01-05T00:04:00Z', reason: 'ANOTHER_OUTCOME', toldKind: 'REFUSAL', toldNumber: '90118' },
   }
-  const releasable: HoldRelease = { holds: 2, throughHold: 3, unmet: [], statementsThrough: null, asked: null }
+  const releasable: HoldRelease = { holds: 2, throughHold: 3, unmet: [], closesAs: null, statementsThrough: null, asked: null }
   const releaseRoute = `POST /api/money/ledger/payout-progress/batches/${id}/hold-release`
   const releaseKept = { release: { releaseId: 4, approvalId: 31, throughHold: 3, requestKey: 'k', askedAt: '2027-01-05T02:00:00Z' }, batch: heldByTheBank }
 
@@ -563,6 +563,147 @@ describe('the payout batches', () => {
     const user = renderApp(`${page}?batch=${id}`)
     await asksForTheRelease(user)
     expect(await screen.findByText(said)).toHaveTextContent('nothing changed')
+  })
+
+  const openAndHeld: PayoutBatch = { ...heldByTheBank, stage: 'SENT', closedAt: null, closedAs: null, transactionNumber: null }
+  const cancelRoute = `/api/banking/banking/payout-batches/${id}/cancel-requests`
+  const cancelAsked = {
+    cancelId: '7',
+    batchId: id,
+    answer: 'CANCELLED',
+    cancelledNumber: '90131',
+    askedBy: 'kim',
+    reasonCode: 'CONFIRMED_WITH_THE_OTHER_SIDE',
+    reason: 'The bank never proved it',
+    reference: null,
+    askedAt: '2027-01-06T01:00:00Z',
+  }
+
+  test('asks to close an open batch as cancelled once the ledger says a release closes it, and says that its payments leave in the next batch', async () => {
+    const closes = { ...releasable, closesAs: 'CANCELLED' }
+    const received = serve({ ...routesOf({ role: 'OPERATOR', batches: [openAndHeld], release: closes }), [releaseRoute]: { status: 202, body: releaseKept } })
+    const user = renderApp(`${page}?batch=${id}`)
+    await user.click(await screen.findByRole('button', { name: 'Close the batch as cancelled' }))
+    expect(screen.queryByRole('button', { name: 'Release the holds' })).not.toBeInTheDocument()
+    expect(
+      screen.getByText(/You ask to close this batch as cancelled.*The bank confirmed that it does not pay the transfer.*no statement shows it.*can never be sent again.*go into the batch of the next payout day/),
+    ).toBeInTheDocument()
+    await user.type(screen.getByRole('textbox', { name: /^Reason for/ }), 'Reconciled with the bank')
+    await user.click(screen.getByRole('button', { name: 'Ask to close the batch' }))
+
+    expect(await screen.findByRole('status')).toHaveTextContent('as approval 31, to close the batch as cancelled. Another staff member approves it on the Approvals page. Until then the batch stays open and held.')
+    expect(received.filter(({ url }) => url.endsWith('/hold-release'))).toHaveLength(1)
+  })
+
+  test('lets an operator ask the bank to cancel the transfer of an open batch, and shows who asked and what the bank answered', async () => {
+    const routes = {
+      ...routesOf({ role: 'OPERATOR', batches: [openAndHeld], release: { ...releasable, unmet: ['OUTCOME_NOT_PROVEN'] } }),
+      [`GET ${cancelRoute}`]: { body: { cancelRequests: [], cancelledNumber: null } } as Reply,
+      [`POST ${cancelRoute}`]: { status: 201, body: cancelAsked } as Reply,
+    }
+    const received = serve(routes)
+    const user = renderApp(`${page}?batch=${id}`)
+    const box = await region('Cancel at the bank')
+    expect(box.getByText(/Nobody has asked the bank to cancel this transfer/)).toBeInTheDocument()
+    await user.click(box.getByRole('button', { name: 'Ask the bank to cancel' }))
+    expect(box.getByText(/A cancel sends no money and closes nothing.*two people close it as cancelled/)).toBeInTheDocument()
+    await user.type(box.getByRole('textbox', { name: /^Reason for/ }), 'The bank never proved it')
+    routes[`GET ${cancelRoute}`] = { body: { cancelRequests: [cancelAsked], cancelledNumber: '90131' } }
+    await user.click(box.getByRole('button', { name: 'Ask the bank' }))
+
+    expect(await box.findByRole('status')).toHaveTextContent('The bank confirmed under bank number 90131 that it does not pay this transfer.')
+    const sent = received.filter(({ method, url }) => method === 'POST' && url.endsWith('/cancel-requests'))
+    expect(sent).toHaveLength(1)
+    expect(JSON.parse(sent[0]?.body ?? '')).toEqual({ reasonCode: 'CONFIRMED_WITH_THE_OTHER_SIDE', reason: 'The bank never proved it' })
+    const asked = within(await box.findByRole('list', { name: 'Cancels asked of the bank, the newest first' })).getAllByRole('listitem')
+    expect(asked[0]).toHaveTextContent('by kim')
+    expect(asked[0]).toHaveTextContent('The bank answered that the transfer is cancelled, bank number 90131')
+    expect(asked[0]).toHaveTextContent('The bank never proved it')
+    expect(box.getByText(/The bank confirms under bank number 90131 that it does not pay this transfer/)).toBeInTheDocument()
+  })
+
+  test.each([
+    ['NO_ANSWER', 'The bank did not answer, so nothing is confirmed. Ask again later.'],
+    ['STILL_PROCESSING', 'The bank answered that it still processes the transfer, so nothing is confirmed. Ask again later.'],
+    ['LANDED', 'The bank answered that the money arrived, so there is nothing to cancel. The batch ends by what the bank proves.'],
+    ['NEVER_RECEIVED', 'The bank answered that it never received the transfer. That is not a cancel of this transfer, so nothing is confirmed.'],
+  ])('says what an answer of %s to a cancel means and confirms nothing', async (answer, said) => {
+    const unconfirmed = { ...cancelAsked, answer, cancelledNumber: null }
+    serve({
+      ...routesOf({ role: 'OPERATOR', batches: [openAndHeld] }),
+      [`GET ${cancelRoute}`]: { body: { cancelRequests: [unconfirmed], cancelledNumber: null } },
+      [`POST ${cancelRoute}`]: { status: 201, body: unconfirmed },
+    })
+    const user = renderApp(`${page}?batch=${id}`)
+    const box = await region('Cancel at the bank')
+    expect(box.getByText(/The bank has not confirmed that it does not pay this transfer/)).toBeInTheDocument()
+    await user.click(box.getByRole('button', { name: 'Ask the bank to cancel' }))
+    await user.type(box.getByRole('textbox', { name: /^Reason for/ }), 'Again')
+    await user.click(box.getByRole('button', { name: 'Ask the bank' }))
+    expect(await box.findByRole('status')).toHaveTextContent(said)
+  })
+
+  test.each([
+    ['PAYOUT_BATCH_NOT_SENT', /Nothing shows that the transfer was sent to the bank/],
+    ['PAYOUT_BATCH_OUTCOME_PROVEN', /The bank proved how the transfer ended/],
+    ['PAYOUT_REQUEST_OF_ANOTHER_TRANSFER', /Another transfer carries the request id of this batch/],
+  ])('says what a refusal of a cancel with %s means and that nothing was asked of the bank', async (error, said) => {
+    serve({
+      ...routesOf({ role: 'OPERATOR', batches: [openAndHeld] }),
+      [`GET ${cancelRoute}`]: { body: { cancelRequests: [], cancelledNumber: null } },
+      [`POST ${cancelRoute}`]: { status: 409, body: { error, message: 'Said by the server.' } },
+    })
+    const user = renderApp(`${page}?batch=${id}`)
+    const box = await region('Cancel at the bank')
+    await user.click(box.getByRole('button', { name: 'Ask the bank to cancel' }))
+    await user.type(box.getByRole('textbox', { name: /^Reason for/ }), 'Again')
+    await user.click(box.getByRole('button', { name: 'Ask the bank' }))
+    expect(await box.findByText(said)).toHaveTextContent('nothing was asked of the bank')
+  })
+
+  test('asks the bank again when no answer said whether a cancel was kept, because the bank cancels a transfer once', async () => {
+    const routes: Record<string, Reply> = {
+      ...routesOf({ role: 'OPERATOR', batches: [openAndHeld] }),
+      [`GET ${cancelRoute}`]: { body: { cancelRequests: [], cancelledNumber: null } },
+      [`POST ${cancelRoute}`]: { status: 503 },
+    }
+    const received = serve(routes)
+    const user = renderApp(`${page}?batch=${id}`)
+    const box = await region('Cancel at the bank')
+    await user.click(box.getByRole('button', { name: 'Ask the bank to cancel' }))
+    await user.type(box.getByRole('textbox', { name: /^Reason for/ }), 'Again')
+    await user.click(box.getByRole('button', { name: 'Ask the bank' }))
+    expect(await box.findByText(/it is not known whether the bank was asked/)).toBeInTheDocument()
+
+    routes[`POST ${cancelRoute}`] = { status: 201, body: cancelAsked }
+    await user.click(box.getByRole('button', { name: 'Ask the bank again' }))
+    expect(await box.findByRole('status')).toHaveTextContent('bank number 90131')
+    const [first, second] = received.filter(({ method, url }) => method === 'POST' && url.endsWith('/cancel-requests')).map(({ body }) => body)
+    expect(second).toEqual(first)
+  })
+
+  test('offers a viewer no cancel and says who asks for it', async () => {
+    serve({ ...routesOf({ batches: [openAndHeld] }), [`GET ${cancelRoute}`]: { body: { cancelRequests: [], cancelledNumber: null } } })
+    renderApp(`${page}?batch=${id}`)
+    const box = await region('Cancel at the bank')
+    expect(box.getByText('An operator can ask the bank to cancel the transfer.')).toBeInTheDocument()
+    expect(box.queryByRole('button', { name: 'Ask the bank to cancel' })).not.toBeInTheDocument()
+  })
+
+  test('keeps the cancels that were asked of a batch that ended and offers no further one', async () => {
+    serve({ ...routesOf({ role: 'OPERATOR', batches: [heldByTheBank] }), [`GET ${cancelRoute}`]: { body: { cancelRequests: [cancelAsked], cancelledNumber: null } } })
+    renderApp(`${page}?batch=${id}`)
+    const ended = await region('Cancel at the bank')
+    expect(ended.getByText(/by kim/)).toBeInTheDocument()
+    expect(ended.queryByRole('button', { name: 'Ask the bank to cancel' })).not.toBeInTheDocument()
+  })
+
+  test('shows nothing of a cancel where the bank service keeps no transfer of the batch', async () => {
+    serve(routesOf({ role: 'OPERATOR', batches: [openAndHeld], release: releasable }))
+    renderApp(`${page}?batch=${id}`)
+    await region('Release of the holds')
+    expect(screen.queryByRole('region', { name: 'Cancel at the bank' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   })
 
   test('keeps every hold of a batch with what was said, how it ended and who released it', async () => {
