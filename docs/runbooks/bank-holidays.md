@@ -1,8 +1,8 @@
 # List the holidays of the banks
 
-payment-service computes the day a merchant is paid from the days the banks in Korea are open, decision [0291](../decisions/0291-a-merchant-is-paid-once-a-banking-day-by-one-transfer-for-many-payments.md). The holidays of a year are a file in `backend/services/payment-service/src/domain/payout_day/`. Nothing pays by them yet: settlement still pays each payment by itself.
+payment-service computes the day a merchant is paid from the days the banks in Korea are open, decision [0291](../decisions/0291-a-merchant-is-paid-once-a-banking-day-by-one-transfer-for-many-payments.md). The holidays of a year are a file in `backend/services/payment-service/src/domain/payout_day/`. The [batches of the payouts](../flow-states.md#batches-of-the-payouts-in-payment-service) pay by them. They are off, and settlement as it is today pays on every day.
 
-A day of a year without a file is neither open nor closed. The payout day of a payment is then unknown, and the service starts and takes payments as always.
+A day of a year without a file is neither open nor closed. The payout day of a payment is then unknown. The service starts and takes payments as always, and only the batches wait: each run of `pay-merchants-by-batch` ends as `HOLIDAYS_NOT_LISTED`, and `payout_batch_wait` keeps each merchant with that reason and the time it began to wait. A batch that was sent before is still read to its end. The first run of a release with the list pays all days that waited together.
 
 ## Add a year
 

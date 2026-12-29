@@ -23,6 +23,7 @@ use axum::{
     middleware::{Next, from_fn_with_state},
     response::Response,
 };
+use jaypay_business_zone::BusinessZone;
 use jaypay_common::{
     approval::Tiers,
     database::Database,
@@ -36,6 +37,7 @@ use payment_service::{
     adapter::{
         encryption::Aes, ledger_pass::PassTiming, persistence::migrations, reports::ReadModel,
     },
+    application::{HeldRun, SettlementRun, StoreFailed},
     application::{PayoutPolicy, SweepPolicy},
     domain::{FeeRate, ReconcileEvery, RefundPolicy, webhook::WebhookPolicy},
 };
@@ -52,6 +54,16 @@ use uuid::Uuid;
 
 pub use jaypay::JayPay;
 use money::Money;
+
+pub struct Unleased;
+
+impl HeldRun for Unleased {
+    async fn goes_on(&self) -> Result<bool, StoreFailed> {
+        Ok(true)
+    }
+
+    fn recorded_a_payout(&self) {}
+}
 
 const ATTEMPT: Duration = Duration::from_secs(2);
 pub const POSTGRES: &str = "postgres";
@@ -721,6 +733,55 @@ impl Payment {
 
     pub async fn settle(&self) {
         self.payments.settle_paid_payments().await.unwrap();
+    }
+
+    pub async fn follow_batches(&self) -> SettlementRun {
+        self.payments
+            .pay_merchants_by_batch(&BusinessZone::named("Asia/Tokyo").unwrap(), &Unleased)
+            .await
+            .unwrap()
+    }
+
+    pub async fn in_a_batch(&self, payment: i64, transaction: Option<i64>) -> Uuid {
+        let batch = Uuid::now_v7();
+        let mut together = self.database.begin().await.unwrap();
+        for sql in [
+            "UPDATE payment SET payout_started_at = coalesce(payout_started_at, now()), \
+                 payout_owed = coalesce(payout_owed, payout), payout_offset = coalesce(payout_offset, 0), \
+                 payout_fee = coalesce(payout_fee, fee), payout_quote = greatest(payout_quote, 1), \
+                 payout_posted_at = coalesce(payout_posted_at, now()), \
+                 payment_status = CASE WHEN $3::bigint IS NULL THEN 'PAID' ELSE 'SETTLED' END, \
+                 settled_at = CASE WHEN $3::bigint IS NOT NULL THEN now() END \
+             WHERE payment_id = $1 AND $2::uuid IS NOT NULL",
+            "INSERT INTO payout_batch (batch_id, merchant_id, payout_day, amount, payments, made_at, \
+                 linked_to, linked_payments, linked_amount, linked_at, outcome, concluded_at, \
+                 transaction_number, settled_to, settled_payments, settled_at) \
+             SELECT $2, franchise_id, current_date, payout_owed - payout_offset, 1, '2027-01-15T00:00:00Z', \
+                 $1, 1, payout_owed - payout_offset, now(), CASE WHEN $3 IS NOT NULL THEN 'MOVED' END, \
+                 CASE WHEN $3 IS NOT NULL THEN now() END, $3, CASE WHEN $3 IS NOT NULL THEN $1 END, \
+                 CASE WHEN $3 IS NULL THEN 0 ELSE 1 END, CASE WHEN $3 IS NOT NULL THEN now() END \
+             FROM payment WHERE payment_id = $1",
+            "INSERT INTO payout_batch_payment (batch_id, payment_id) \
+             SELECT $2, $1 WHERE $3::bigint IS NULL OR $3 IS NOT NULL",
+        ] {
+            let changed = sqlx::query(sql)
+                .bind(payment)
+                .bind(batch)
+                .bind(transaction)
+                .execute(&mut *together)
+                .await
+                .unwrap();
+            assert_eq!(changed.rows_affected(), 1, "{sql}");
+        }
+        sqlx::query(
+            "INSERT INTO payout_preparation (payment_id) VALUES ($1) ON CONFLICT DO NOTHING",
+        )
+        .bind(payment)
+        .execute(&mut *together)
+        .await
+        .unwrap();
+        together.commit().await.unwrap();
+        batch
     }
 
     pub async fn paid(&self, merchant: &str, payout: i64) -> i64 {

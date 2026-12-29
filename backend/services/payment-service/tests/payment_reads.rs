@@ -317,8 +317,11 @@ async fn a_prepared_payout_is_read_with_the_numbers_of_its_movement_and_of_its_r
 
     execute(
         &pool,
-        "UPDATE payout_preparation SET claimed_at = now(), account_id = 5, \
-         control_incarnation = gen_random_uuid(), obligation_revision = 1 WHERE payment_id = $1",
+        "WITH made AS (INSERT INTO payout_batch (batch_id, merchant_id, payout_day, amount, payments, \
+             made_at, linked_payments, linked_amount, linked_at) \
+             SELECT gen_random_uuid(), franchise_id, current_date, 97, 1, now(), 1, 97, now() \
+             FROM payment WHERE payment_id = $1 RETURNING batch_id) \
+         INSERT INTO payout_batch_payment (batch_id, payment_id) SELECT batch_id, $1 FROM made",
         id,
     )
     .await;
@@ -326,10 +329,14 @@ async fn a_prepared_payout_is_read_with_the_numbers_of_its_movement_and_of_its_r
 
     execute(
         &pool,
-        "UPDATE payout_preparation SET transaction_number = 41 WHERE payment_id = $1",
+        "UPDATE payout_batch SET outcome = 'MOVED', concluded_at = now(), transaction_number = 41 \
+         WHERE batch_id IN (SELECT batch_id FROM payout_batch_payment WHERE payment_id = $1)",
         id,
     )
     .await;
+    assert_eq!(payout_of(&pool, id).await, prepared(Prepared::Waiting));
+
+    change(&pool, id, "payment_status = 'SETTLED', settled_at = now()").await;
     assert_eq!(
         payout_of(&pool, id).await,
         prepared(Prepared::Moved {
@@ -339,7 +346,8 @@ async fn a_prepared_payout_is_read_with_the_numbers_of_its_movement_and_of_its_r
 
     execute(
         &pool,
-        "UPDATE payout_preparation SET return_number = 42 WHERE payment_id = $1",
+        "UPDATE payout_batch SET return_number = 42 \
+         WHERE batch_id IN (SELECT batch_id FROM payout_batch_payment WHERE payment_id = $1)",
         id,
     )
     .await;
@@ -349,6 +357,21 @@ async fn a_prepared_payout_is_read_with_the_numbers_of_its_movement_and_of_its_r
             transaction_number: 41,
             return_number: 42
         })
+    );
+
+    execute(
+        &pool,
+        "UPDATE payment SET payment_status = 'PAID', settled_at = NULL WHERE payment_id = $1",
+        id,
+    )
+    .await;
+    assert_eq!(
+        payout_of(&pool, id).await,
+        prepared(Prepared::Returned {
+            transaction_number: 41,
+            return_number: 42
+        }),
+        "a payment that was not settled when its batch came back"
     );
 
     attempted(&pool, id, 1, "UNCONFIRMED").await;

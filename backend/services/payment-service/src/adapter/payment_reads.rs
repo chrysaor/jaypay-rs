@@ -19,8 +19,12 @@ macro_rules! payments_where {
              coalesce(payment.payout_offset, 0)::bigint AS payout_offset, \
              attempts.made AS payout_attempted, attempts.paid AS payout_paid, \
              prepared.payment_id IS NOT NULL AS payout_prepared, \
-             prepared.transaction_number, prepared.return_number \
+             batches.transaction_number, batches.return_number \
              FROM payment LEFT JOIN payout_preparation prepared ON prepared.payment_id = payment.payment_id \
+             LEFT JOIN LATERAL (SELECT payout_batch.transaction_number, payout_batch.return_number \
+                 FROM payout_batch_payment linked JOIN payout_batch USING (batch_id) \
+                 WHERE linked.payment_id = payment.payment_id AND payout_batch.outcome = 'MOVED' \
+                   AND (payment.payment_status = 'SETTLED' OR payout_batch.return_number IS NOT NULL) LIMIT 1) batches ON true \
              CROSS JOIN LATERAL (SELECT count(*) > 0 AS made, \
                  coalesce(bool_or(payout.payout_status = ANY(",
             $moved_money,

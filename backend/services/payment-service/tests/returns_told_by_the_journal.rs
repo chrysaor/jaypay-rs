@@ -1,11 +1,12 @@
 mod support;
 
-use payment_service::Policy;
+use jaypay_business_zone::BusinessZone;
+use payment_service::application::SettlementRun;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use std::time::Duration;
 use support::{
-    Payment, Postgres,
+    Payment, Unleased,
     jaypay::{FIRST_JOURNALLED, Ledger},
     test_policy,
 };
@@ -14,37 +15,34 @@ const SETTLED_BEFORE: i64 = 2_000;
 const BEFORE_THE_RETURNS_ARE_KEPT: &str = "settlement-before-returns-told";
 const AFTER_THE_RETURNS_ARE_KEPT: &str = "settlement-after-returns-told";
 
-fn preparing() -> Policy {
-    let mut policy = test_policy();
-    policy.payouts.prepare_only = true;
-    policy
-}
-
 async fn claimed() -> (Payment, i64, Value) {
     claimed_beside_the_ledger(None).await
 }
 
 async fn claimed_beside_the_ledger(named: Option<&str>) -> (Payment, i64, Value) {
-    let service = Payment::start_with(Postgres::start().await, preparing()).await;
+    let service = Payment::start().await;
     let merchant = service.merchant_with_account("bank", "500-1").await;
     let payment = service.paid(&merchant, 9700).await;
-    let (incarnation, revision): (String, i64) =
-        sqlx::query_as("SELECT incarnation::text, revision FROM payout_control")
-            .fetch_one(service.money().database.pool())
-            .await
-            .unwrap();
-    service.jaypay.with(|ledger| {
-        ledger.payout_control = Some((incarnation.clone(), revision));
-        ledger.preparation_status = Some(StatusCode::ACCEPTED);
-        ledger.journal_incarnation = named.map(str::to_owned);
+    let batch = service.in_a_batch(payment, None).await;
+    service
+        .jaypay
+        .with(|ledger| ledger.journal_incarnation = named.map(str::to_owned));
+    let payout_day: String = sqlx::query_scalar("SELECT payout_day::text FROM payout_batch")
+        .fetch_one(service.database.pool())
+        .await
+        .unwrap();
+    let told = json!({
+        "batch": {
+            "batchId": batch.to_string(), "merchantId": merchant, "currency": "KRW",
+            "payoutDay": payout_day, "amount": 9700, "payments": 1,
+            "madeAt": "2027-01-15T00:00:00Z", "state": "MOVED",
+            "transactionNumber": "101", "returnNumber": null, "held": null,
+            "work": [{"kind": "CONFIRMATION", "state": "DONE"}],
+        },
+        "payments": [{"paymentId": payment.to_string(), "sent": 9700}],
+        "next": null,
     });
-    service.settle().await;
-    let mut proof = service.jaypay.with(|ledger| ledger.preparations[0].clone());
-    proof.as_object_mut().unwrap().remove("controlRevision");
-    proof["accountId"] = json!("1");
-    proof["transactionNumber"] = json!("101");
-    proof["outcome"] = json!("CONFIRMED");
-    (service, payment, proof)
+    (service, payment, told)
 }
 
 async fn settled() -> (Payment, i64, Value) {
@@ -56,12 +54,12 @@ async fn settled() -> (Payment, i64, Value) {
 async fn settles(service: &Payment, payment: i64, confirmed: &Value) {
     let service = &service;
     answers(service, confirmed);
-    service.settle().await;
+    service.follow_batches().await;
     assert_eq!(service.status_of(payment).await, "SETTLED");
     assert_eq!(saved(service, payment).await, (Some(101), None, false));
     assert_eq!(place(service).await, (read_to(0), None, None));
     service.jaypay.with(|ledger| {
-        ledger.outcome_queries.clear();
+        ledger.batches_read.clear();
         ledger.journal_walks.clear();
     });
 }
@@ -79,18 +77,17 @@ async fn moves(service: &Payment) -> i64 {
 fn answers(service: &Payment, proof: &Value) {
     service
         .jaypay
-        .with(|ledger| ledger.prepared_outcome = Some((StatusCode::OK, proof.clone())));
+        .with(|ledger| ledger.batch = Some(proof.clone()));
 }
 
 fn returned(confirmed: &Value) -> Value {
     let mut returned = confirmed.clone();
-    returned["outcome"] = json!("RETURNED");
-    returned["returnNumber"] = json!("102");
+    returned["batch"]["returnNumber"] = json!("102");
     returned
 }
 
 fn asked_about_outcomes(service: &Payment) -> usize {
-    service.jaypay.with(|ledger| ledger.outcome_queries.len())
+    service.jaypay.with(|ledger| ledger.batches_read.len())
 }
 
 fn walks(service: &Payment) -> Vec<(Option<String>, Option<String>)> {
@@ -107,7 +104,7 @@ fn walks(service: &Payment) -> Vec<(Option<String>, Option<String>)> {
 async fn saved(service: &Payment, payment: i64) -> (Option<i64>, Option<i64>, bool) {
     sqlx::query_as(
         "SELECT transaction_number, return_number, return_told_at IS NOT NULL \
-         FROM payout_preparation WHERE payment_id = $1",
+         FROM payout_batch JOIN payout_batch_payment USING (batch_id) WHERE payment_id = $1",
     )
     .bind(payment)
     .fetch_one(service.database.pool())
@@ -130,8 +127,8 @@ async fn nothing_was_sent(service: &Payment) {
         assert!(ledger.voids.is_empty());
         assert!(ledger.closings.is_empty());
         assert!(ledger.confirmed_payouts.is_empty());
-        assert_eq!(ledger.preparations.len(), 1);
-        assert!(ledger.preparation_inquiries.is_empty());
+        assert!(ledger.batches_prepared.is_empty());
+        assert!(ledger.batches_inquired.is_empty());
     });
 }
 
@@ -143,12 +140,15 @@ async fn many_more_settled_like(service: &Payment, payment: i64) {
          SELECT gen_random_uuid()::text, request_membership_id, franchise_id, request_price, \
              fee_rate_basis_points, fee, payout, payment_status, requested_at, approved_at, \
              settled_at, payout_started_at, payout_posted_at, payout_owed, payout_offset \
-         FROM payment, generate_series(1, $2) WHERE payment_id = $1 RETURNING payment_id) \
-         INSERT INTO payout_preparation (payment_id, claimed_at, account_id, control_incarnation, \
-             obligation_revision, transaction_number) \
-         SELECT copied.payment_id, p.claimed_at, p.account_id, p.control_incarnation, \
-             p.obligation_revision, 1000 + copied.payment_id \
-         FROM copied, payout_preparation p WHERE p.payment_id = $1",
+         FROM payment, generate_series(1, $2) WHERE payment_id = $1 RETURNING payment_id), \
+         batches AS (INSERT INTO payout_batch (batch_id, merchant_id, payout_day, amount, payments, made_at, \
+             linked_payments, linked_amount, linked_at, outcome, concluded_at, transaction_number, \
+             settled_payments, settled_at) \
+         SELECT gen_random_uuid(), merchant_id, payout_day - nth::int, amount, 1, made_at, 1, amount, linked_at, \
+             outcome, concluded_at, 1000 + copied.payment_id, 1, settled_at \
+         FROM (SELECT payment_id, row_number() OVER () AS nth FROM copied) copied, payout_batch \
+         RETURNING batch_id, transaction_number - 1000 AS payment_id) \
+         INSERT INTO payout_batch_payment (batch_id, payment_id) SELECT batch_id, payment_id FROM batches",
     )
     .bind(payment)
     .bind(SETTLED_BEFORE - 1)
@@ -164,16 +164,13 @@ async fn a_run_reads_a_page_of_the_journal_and_asks_only_about_the_payout_whose_
     many_more_settled_like(&service, payment).await;
     assert_eq!(
         service
-            .count(
-                "SELECT count(*) FROM payout_preparation \
-                 WHERE claimed_at IS NOT NULL AND transaction_number IS NOT NULL"
-            )
+            .count("SELECT count(*) FROM payout_batch WHERE outcome = 'MOVED'")
             .await,
         SETTLED_BEFORE
     );
 
     for run in 1..=5 {
-        service.settle().await;
+        service.follow_batches().await;
         assert_eq!(asked_about_outcomes(&service), 0, "run {run}");
         assert_eq!(walks(&service).len(), run, "run {run}");
     }
@@ -182,19 +179,19 @@ async fn a_run_reads_a_page_of_the_journal_and_asks_only_about_the_payout_whose_
     service
         .jaypay
         .with(|ledger| ledger.journals_the_return_of(payment));
-    service.settle().await;
+    service.follow_batches().await;
     assert_eq!(walks(&service).len(), 6);
     assert_eq!(asked_about_outcomes(&service), 1);
     assert_eq!(saved(&service, payment).await, (Some(101), Some(102), true));
 
     for _ in 0..2 {
-        service.settle().await;
+        service.follow_batches().await;
     }
     assert_eq!(walks(&service).len(), 8);
     assert_eq!(asked_about_outcomes(&service), 1);
     assert_eq!(
         service
-            .count("SELECT count(*) FROM payout_preparation WHERE return_told_at IS NOT NULL")
+            .count("SELECT count(*) FROM payout_batch WHERE return_told_at IS NOT NULL")
             .await,
         1
     );
@@ -212,14 +209,14 @@ async fn a_page_whose_answer_is_lost_is_read_again_from_the_same_place() {
             .push_back((StatusCode::INTERNAL_SERVER_ERROR, Value::Null));
     });
 
-    service.settle().await;
+    service.follow_batches().await;
     let (after, until, held_by) = place(&service).await;
     assert_eq!((after, until), (read_to(0), None));
     assert!(held_by.unwrap().contains("500"));
     assert_eq!(asked_about_outcomes(&service), 0);
     assert_eq!(saved(&service, payment).await, (Some(101), None, false));
 
-    service.settle().await;
+    service.follow_batches().await;
     assert_eq!(walks(&service), [(read_to(0), None), (read_to(0), None)]);
     assert_eq!(place(&service).await, (read_to(1), None, None));
     assert_eq!(saved(&service, payment).await, (Some(101), Some(102), true));
@@ -239,7 +236,12 @@ async fn a_run_that_dies_around_the_mark_leaves_the_mark_and_the_place_together(
             .with(|ledger| ledger.journals_the_return_of(payment));
         let payments = service.payments.clone();
         fail_parallel::cfg(payments.failpoints(), point, "1*panic").unwrap();
-        let interrupted = tokio::spawn(async move { payments.settle_paid_payments().await }).await;
+        let interrupted = tokio::spawn(async move {
+            payments
+                .pay_merchants_by_batch(&BusinessZone::named("Asia/Tokyo").unwrap(), &Unleased)
+                .await
+        })
+        .await;
         assert!(interrupted.unwrap_err().is_panic(), "{point}");
 
         let (after, until, _) = place(&service).await;
@@ -251,7 +253,7 @@ async fn a_run_that_dies_around_the_mark_leaves_the_mark_and_the_place_together(
             "{point}"
         );
 
-        service.settle().await;
+        service.follow_batches().await;
         assert_eq!(saved(&service, payment).await, (Some(101), Some(102), true));
         assert_eq!(asked_about_outcomes(&service), 1, "{point}");
     }
@@ -262,34 +264,34 @@ async fn a_return_the_ledger_does_not_answer_about_stays_told_and_is_recorded_on
     let (service, payment, confirmed) = settled().await;
     service.jaypay.with(|ledger| {
         ledger.journals_the_return_of(payment);
-        ledger.prepared_outcome = None;
+        ledger.batch = None;
     });
     for run in 1..=3 {
-        service.settle().await;
+        service.follow_batches().await;
         assert_eq!(asked_about_outcomes(&service), run);
         assert_eq!(saved(&service, payment).await, (Some(101), None, true));
     }
     answers(&service, &returned(&confirmed));
-    service.jaypay.with(|ledger| ledger.outcome_silent = true);
-    service.settle().await;
+    service.jaypay.with(|ledger| ledger.batches_silent = true);
+    service.follow_batches().await;
     assert_eq!(asked_about_outcomes(&service), 4);
     assert_eq!(saved(&service, payment).await, (Some(101), None, true));
-    service.jaypay.with(|ledger| ledger.outcome_silent = false);
+    service.jaypay.with(|ledger| ledger.batches_silent = false);
 
     answers(&service, &confirmed);
-    service.settle().await;
+    service.follow_batches().await;
     assert_eq!(asked_about_outcomes(&service), 5);
     assert_eq!(saved(&service, payment).await, (Some(101), None, true));
 
     let mut of_another_transfer = returned(&confirmed);
-    of_another_transfer["transactionNumber"] = json!("103");
+    of_another_transfer["batch"]["transactionNumber"] = json!("103");
     answers(&service, &of_another_transfer);
-    service.settle().await;
+    service.follow_batches().await;
     assert_eq!(saved(&service, payment).await, (Some(101), None, true));
 
     answers(&service, &returned(&confirmed));
     for _ in 0..3 {
-        service.settle().await;
+        service.follow_batches().await;
     }
     assert_eq!(asked_about_outcomes(&service), 7);
     assert_eq!(saved(&service, payment).await, (Some(101), Some(102), true));
@@ -307,9 +309,10 @@ async fn two_instances_that_read_the_same_page_move_the_place_once_and_record_th
     });
     let before = moves(&service).await;
     let other = service.instance(test_policy());
+    let zone = BusinessZone::named("Asia/Tokyo").unwrap();
     let (first, second) = tokio::join!(
-        service.payments.settle_paid_payments(),
-        other.settle_paid_payments()
+        service.payments.pay_merchants_by_batch(&zone, &Unleased),
+        other.pay_merchants_by_batch(&zone, &Unleased)
     );
     first.unwrap();
     second.unwrap();
@@ -320,11 +323,11 @@ async fn two_instances_that_read_the_same_page_move_the_place_once_and_record_th
     service
         .jaypay
         .with(|ledger| ledger.journal_delay = Duration::ZERO);
-    service.settle().await;
+    service.follow_batches().await;
     assert_eq!(saved(&service, payment).await, (Some(101), Some(102), true));
     let asked = asked_about_outcomes(&service);
     assert!((1..=2).contains(&asked), "{asked}");
-    service.settle().await;
+    service.follow_batches().await;
     assert_eq!(asked_about_outcomes(&service), asked);
     nothing_was_sent(&service).await;
 }
@@ -338,28 +341,28 @@ async fn a_ledger_that_went_back_or_is_another_one_is_read_from_the_start_and_ne
     service
         .jaypay
         .with(|ledger| ledger.journals_the_return_of(payment));
-    service.settle().await;
+    service.follow_batches().await;
     assert_eq!(place(&service).await, (read_to(1), None, None));
     assert_eq!(saved(&service, payment).await, (Some(101), Some(102), true));
 
     service
         .jaypay
         .with(|ledger| ledger.journal_answers.push_back(Ledger::went_back()));
-    service.settle().await;
+    service.follow_batches().await;
     let (after, until, held_by) = place(&service).await;
     assert_eq!((after, until), (None, None));
     assert!(held_by.unwrap().contains("LEDGER_WENT_BACK"));
-    service.settle().await;
+    service.follow_batches().await;
     assert_eq!(place(&service).await, (read_to(1), None, None));
 
     service
         .jaypay
         .with(|ledger| ledger.journal_incarnation = Some("two".to_owned()));
-    service.settle().await;
+    service.follow_batches().await;
     let (after, until, held_by) = place(&service).await;
     assert_eq!((after, until), (None, None));
     assert!(held_by.unwrap().contains("incarnation"));
-    service.settle().await;
+    service.follow_batches().await;
     assert_eq!(place(&service).await, (read_to(1), None, None));
 
     assert_eq!(
@@ -387,7 +390,7 @@ async fn a_page_of_a_ledger_that_tells_no_entries_of_payouts_moves_no_place() {
             Some(|page| _ = page.as_object_mut().unwrap().remove("payoutEntries"));
     });
     for _ in 0..2 {
-        service.settle().await;
+        service.follow_batches().await;
         let (after, until, held_by) = place(&service).await;
         assert_eq!((after, until), (read_to(0), None));
         assert!(held_by.unwrap().contains("no entries of payouts"));
@@ -396,7 +399,7 @@ async fn a_page_of_a_ledger_that_tells_no_entries_of_payouts_moves_no_place() {
     assert_eq!(walks(&service), [(read_to(0), None), (read_to(0), None)]);
 
     service.jaypay.with(|ledger| ledger.journal_change = None);
-    service.settle().await;
+    service.follow_batches().await;
     assert_eq!(saved(&service, payment).await, (Some(101), Some(102), true));
     assert_eq!(place(&service).await.2, None);
 }
@@ -409,8 +412,7 @@ async fn a_page_that_does_not_count_what_it_read_moves_no_place_and_says_why() {
         ledger.journals_the_return_of(payment);
         ledger.journal_change = Some(|page| page["counted"] = json!(2));
     });
-    assert!(!service.metrics().await.contains("RETURNS_UNREAD"));
-    payment_service::settle_once(&service.payments, &service.gauges).await;
+    assert_eq!(service.follow_batches().await, SettlementRun::ReturnsUnread);
     let (after, until, held_by) = place(&service).await;
     assert_eq!((after, until), (read_to(0), None));
     assert!(
@@ -420,16 +422,10 @@ async fn a_page_that_does_not_count_what_it_read_moves_no_place_and_says_why() {
     );
     assert_eq!(saved(&service, payment).await, (Some(101), None, false));
     assert_eq!(asked_about_outcomes(&service), 0);
-    assert!(
-        service
-            .metrics()
-            .await
-            .contains("jaypay_settlement_runs_total{outcome=\"RETURNS_UNREAD\"}")
-    );
 }
 
 #[tokio::test]
-async fn a_return_of_a_payout_this_service_did_not_prepare_is_passed_over_and_the_place_moves() {
+async fn a_return_of_a_payout_no_batch_sent_is_passed_over_and_the_place_moves() {
     let (service, payment, _) = settled().await;
     let merchant = service.merchant_with_account("bank", "500-2").await;
     let of_the_old_sender = service.paid(&merchant, 9700).await;
@@ -439,7 +435,7 @@ async fn a_return_of_a_payout_this_service_did_not_prepare_is_passed_over_and_th
         .await
         .unwrap();
     assert_eq!(service.payouts().await.len(), 1);
-    service.jaypay.with(|ledger| ledger.outcome_queries.clear());
+    service.jaypay.with(|ledger| ledger.batches_read.clear());
     let id = json!(payment.to_string());
     service.jaypay.with(|ledger| {
         ledger.journals_the_return_of(987_654);
@@ -452,12 +448,12 @@ async fn a_return_of_a_payout_this_service_did_not_prepare_is_passed_over_and_th
             id,
         );
     });
-    service.settle().await;
+    service.follow_batches().await;
     assert_eq!(place(&service).await, (read_to(6), None, None));
     assert_eq!(asked_about_outcomes(&service), 0);
     assert_eq!(
         service
-            .count("SELECT count(*) FROM payout_preparation WHERE return_told_at IS NOT NULL")
+            .count("SELECT count(*) FROM payout_batch WHERE return_told_at IS NOT NULL")
             .await,
         0
     );
@@ -465,18 +461,19 @@ async fn a_return_of_a_payout_this_service_did_not_prepare_is_passed_over_and_th
 }
 
 #[tokio::test]
-async fn a_return_told_before_the_movement_is_recorded_is_recorded_with_it_at_once() {
+async fn a_return_told_before_the_movement_is_recorded_with_it_and_leaves_the_payment_paid() {
     let (service, payment, confirmed) = claimed().await;
     answers(&service, &returned(&confirmed));
     service
         .jaypay
         .with(|ledger| ledger.journals_the_return_of(payment));
-    service.settle().await;
+    service.follow_batches().await;
     assert_eq!(saved(&service, payment).await, (Some(101), Some(102), true));
-    assert_eq!(service.status_of(payment).await, "SETTLED");
     let asked = asked_about_outcomes(&service);
-    service.settle().await;
-    assert_eq!(asked_about_outcomes(&service), asked);
+    service.follow_batches().await;
+    assert_eq!(asked_about_outcomes(&service), asked + 1);
+    assert_eq!(service.status_of(payment).await, "PAID");
+    assert_eq!(saved(&service, payment).await, (Some(101), Some(102), true));
 }
 
 #[tokio::test]
@@ -492,7 +489,7 @@ async fn a_long_journal_is_read_page_after_page_in_one_run_with_the_bound_of_its
         }
         ledger.journals_the_return_of(payment)
     });
-    service.settle().await;
+    service.follow_batches().await;
     let until = Some((last + 1).to_string());
     assert_eq!(
         walks(&service),

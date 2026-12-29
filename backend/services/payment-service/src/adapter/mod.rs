@@ -1,5 +1,6 @@
 pub mod approvals;
 pub mod banking;
+pub mod batch_payouts;
 pub mod csv;
 pub mod encryption;
 pub mod flow;

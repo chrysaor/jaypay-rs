@@ -2,7 +2,9 @@ use std::time::Duration;
 
 use jaypay_common::{
     database::Database,
-    jobs::{Begun, Definition, Every, Job, LastRun, OpenRun, Standing, StartedBy},
+    jobs::{
+        Begun, Definition, Ending, Every, Job, LastRun, LeasedRuns, OpenRun, Standing, StartedBy,
+    },
 };
 use sqlx::PgConnection;
 use tracing::{info, warn};
@@ -11,7 +13,6 @@ use uuid::Uuid;
 use super::work::{Fence, Turned, post_a_part, put_behind};
 
 pub const JOB: &str = "post-the-payments-of-batches";
-const LONGEST_FAILURE: usize = 1000;
 
 const STANDING: &str = "SELECT \
        EXISTS (SELECT 1 FROM scheduled_job_run WHERE job_name = $1 AND ended_at IS NULL) AS open, \
@@ -28,24 +29,6 @@ const STANDING: &str = "SELECT \
 const START: &str = "INSERT INTO scheduled_job_run \
          (job_name, slot_start, started_by, asked_by_change, started_at, moved_at) \
      VALUES ($1, $2, $3, $4, $5, $5) ON CONFLICT DO NOTHING RETURNING run_id";
-
-const ASK_TO_STOP: &str = "UPDATE scheduled_job_run SET stop_asked_by_change = $2 \
-     WHERE job_name = $1 AND ended_at IS NULL AND stop_asked_by_change IS NULL";
-
-const OPEN_RUN: &str = "SELECT run_id, started_at, started_by, moved_at, stop_asked_by_change, leased_by, leased_until \
-     FROM scheduled_job_run WHERE job_name = $1 AND ended_at IS NULL";
-
-const LAST_RUN: &str = "SELECT run_id, started_at, ended_at, started_by, result, result = 'STOPPED' AS stopped, failure \
-     FROM scheduled_job_run WHERE job_name = $1 AND ended_at IS NOT NULL ORDER BY run_id DESC LIMIT 1";
-
-const TAKE: &str = "UPDATE scheduled_job_run SET lease_id = $2, leased_by = $3, \
-         leased_until = clock_timestamp() + make_interval(secs => $4), moved_at = clock_timestamp() \
-     WHERE job_name = $1 AND ended_at IS NULL AND (leased_until IS NULL OR leased_until <= clock_timestamp()) \
-     RETURNING run_id";
-
-const END: &str = "UPDATE scheduled_job_run SET result = $3, failure = $4, ended_at = clock_timestamp(), \
-         moved_at = clock_timestamp(), lease_id = NULL, leased_by = NULL, leased_until = NULL \
-     WHERE run_id = $1 AND lease_id = $2 AND ended_at IS NULL";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Pace {
@@ -78,47 +61,44 @@ pub enum Ended {
 #[derive(Clone)]
 pub struct BatchPosting {
     database: Database,
-    instance: String,
+    runs: LeasedRuns,
     pace: Pace,
 }
 
 impl BatchPosting {
     pub fn new(database: Database, instance: String, pace: Pace) -> Self {
+        let runs = LeasedRuns::new(
+            database.pool().clone(),
+            JOB,
+            pace.every,
+            instance,
+            pace.lease,
+        );
         Self {
             database,
-            instance,
+            runs,
             pace,
         }
     }
 
     pub async fn turn(&self) -> Result<Option<Ended>, sqlx::Error> {
-        let lease_id = Uuid::now_v7();
-        let Some(run_id) = sqlx::query_scalar(TAKE)
-            .bind(JOB)
-            .bind(lease_id)
-            .bind(&self.instance)
-            .bind(self.pace.lease.as_secs_f64())
-            .fetch_optional(self.database.pool())
-            .await?
-        else {
+        let Some(held) = self.runs.take().await? else {
             return Ok(None);
         };
+        let run_id = held.run_id;
         let fence = Fence {
             run_id,
-            lease_id,
+            lease_id: held.lease_id,
             lease: self.pace.lease,
         };
         let ended = match self.post(&fence).await {
             Ok(ended) => ended,
             Err(failure) => Ended::Failed(failure.to_string()),
         };
-        let (result, failure) = match &ended {
-            Ended::Done => ("DONE", None),
-            Ended::Stopped => ("STOPPED", None),
-            Ended::Failed(failure) => (
-                "FAILED",
-                Some(failure.chars().take(LONGEST_FAILURE).collect::<String>()),
-            ),
+        let ending = match &ended {
+            Ended::Done => Ending::Done,
+            Ended::Stopped => Ending::Stopped,
+            Ended::Failed(failure) => Ending::Failed(failure),
             Ended::LeaseLost => {
                 warn!(
                     run_id,
@@ -127,21 +107,16 @@ impl BatchPosting {
                 return Ok(Some(ended));
             }
         };
-        sqlx::query(END)
-            .bind(run_id)
-            .bind(lease_id)
-            .bind(result)
-            .bind(&failure)
-            .execute(self.database.pool())
-            .await?;
-        match failure {
-            None => info!(
-                run_id,
-                result, "A run over the payments of the payout batches ended"
-            ),
-            Some(failure) => warn!(
+        self.runs.end(&held, ending).await?;
+        match ending {
+            Ending::Failed(failure) => warn!(
                 run_id,
                 failure, "A run over the payments of the payout batches failed"
+            ),
+            _ => info!(
+                run_id,
+                ?ending,
+                "A run over the payments of the payout batches ended"
             ),
         }
         Ok(Some(ended))
@@ -214,12 +189,7 @@ impl Job for BatchPosting {
         holding_the_job: &mut PgConnection,
         change: i64,
     ) -> Result<(), sqlx::Error> {
-        sqlx::query(ASK_TO_STOP)
-            .bind(JOB)
-            .bind(change)
-            .execute(holding_the_job)
-            .await?;
-        Ok(())
+        self.runs.ask_to_stop(holding_the_job, change).await
     }
 
     async fn turn(&self) -> Result<(), sqlx::Error> {
@@ -227,16 +197,10 @@ impl Job for BatchPosting {
     }
 
     async fn open_run(&self, reading: &mut PgConnection) -> Result<Option<OpenRun>, sqlx::Error> {
-        sqlx::query_as(OPEN_RUN)
-            .bind(JOB)
-            .fetch_optional(reading)
-            .await
+        self.runs.open_run(reading).await
     }
 
     async fn last_run(&self, reading: &mut PgConnection) -> Result<Option<LastRun>, sqlx::Error> {
-        sqlx::query_as(LAST_RUN)
-            .bind(JOB)
-            .fetch_optional(reading)
-            .await
+        self.runs.last_run(reading).await
     }
 }

@@ -11,6 +11,7 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 pub mod adoption;
 pub mod export;
 pub mod ledger_check;
+pub mod payout_batch;
 pub mod payout_check;
 pub mod payout_day;
 pub mod refund_check;
@@ -387,7 +388,7 @@ pub struct PayoutsToHandle {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LedgerAnswer {
-    Recorded(Posted, Option<PayoutFence>),
+    Recorded(Posted),
     Refused(SettlementHold),
     QuoteStale,
     NotAnswered,
@@ -1257,12 +1258,6 @@ impl Payment {
     pub fn waiting_seconds(&self, now: OffsetDateTime) -> i64 {
         (now - self.paid_at()).whole_seconds().max(0)
     }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct MerchantPayable {
-    pub merchant: MembershipId,
-    pub payments: Vec<Payment>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2402,73 +2397,6 @@ pub enum Refusal {
 pub struct BankAccount {
     pub bank_name: String,
     pub account_number: String,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct PayoutFence {
-    pub incarnation: uuid::Uuid,
-    pub revision: i64,
-}
-
-impl PayoutFence {
-    pub fn recorded_under(&self, control: &MoneyControl) -> bool {
-        control.incarnation == self.incarnation.to_string() && control.revision >= self.revision
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct PayoutPreparation {
-    pub payment_id: i64,
-    pub merchant_id: i64,
-    pub amount: i64,
-    pub fence: PayoutFence,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ClaimedPreparation {
-    pub payment_id: i64,
-    pub fence: PayoutFence,
-    pub settled: bool,
-    pub payable: bool,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PreparedOutcome {
-    pub payout: PayoutPreparation,
-    pub attempt_key: String,
-    pub currency: String,
-    pub transaction_number: i64,
-    pub return_number: Option<i64>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PayoutClosing {
-    Cancelled,
-    Refused,
-}
-
-impl PayoutClosing {
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Cancelled => "CANCELLED",
-            Self::Refused => "REFUSED",
-        }
-    }
-
-    pub fn named(name: &str) -> Option<Self> {
-        [Self::Cancelled, Self::Refused]
-            .into_iter()
-            .find(|closing| closing.name() == name)
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum LedgerOutcome {
-    Moved(PreparedOutcome),
-    Closed {
-        payout: PayoutPreparation,
-        closing: PayoutClosing,
-    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

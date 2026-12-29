@@ -664,7 +664,6 @@ async fn payout_outcome_first_read_after_return_requires_both_exact_entries() {
 async fn read_payout_outcome(returned: bool) {
     use crate::grant_identity::identity_for;
     use money_service::payout_routes;
-    use payment_service::application::Wallet;
 
     let money = enforcing().await;
     let db = &money.database;
@@ -688,13 +687,11 @@ async fn read_payout_outcome(returned: bool) {
     ))
     .await;
     let (proof, payment) = identity_for("money-service", "payment-service").await;
-    let guarded = guard(
+    let reader = serve(guard(
         routes.clone(),
         Guard::proven("money-service", &metrics, proof),
-    );
-    let reader = serve(guarded.clone()).await;
-    let wallet = payment_wallet(guarded, &payment).await;
-    let inquire = || wallet.prepared_outcome(original.payment_id);
+    ))
+    .await;
     let request = json!({"paymentId": payout.payment_id});
     let read = |address: SocketAddr, headers: &HeaderMap, body: &Value| {
         money.send_once(
@@ -713,7 +710,6 @@ async fn read_payout_outcome(returned: bool) {
     });
     if !returned {
         assert_eq!(lookup().await.0, StatusCode::CONFLICT);
-        assert!(inquire().await.is_none());
         assert_eq!(
             read(reader, &payment, &json!({"paymentId": new_member()}))
                 .await
@@ -770,24 +766,8 @@ async fn read_payout_outcome(returned: bool) {
     }
     receipt["controlIncarnation"] = json!(seen.incarnation.to_string());
     receipt["obligationRevision"] = json!(payout.control_revision);
-    let (one, parsed) = tokio::join!(lookup(), inquire());
+    let one = lookup().await;
     assert_eq!(one, (StatusCode::OK, receipt));
-    let Some(payment_service::domain::LedgerOutcome::Moved(parsed)) = parsed else {
-        panic!("{parsed:?}");
-    };
-    assert_eq!(parsed.payout.payment_id, original.payment_id);
-    assert_eq!(parsed.payout.merchant_id, original.merchant_id);
-    assert_eq!(parsed.payout.amount, original.amount);
-    assert_eq!(parsed.payout.fence.incarnation, seen.incarnation);
-    assert_eq!(Some(parsed.payout.fence.revision), payout.control_revision);
-    assert_eq!(parsed.attempt_key, key);
-    assert_eq!(parsed.currency, original.currency);
-    assert_eq!(parsed.transaction_number, 71);
-    assert_eq!(parsed.return_number, returned.then_some(72));
-    assert_eq!(
-        inquire().await,
-        Some(payment_service::domain::LedgerOutcome::Moved(parsed))
-    );
     if returned {
         money
             .execute("UPDATE payout_return SET return_number = 71")
@@ -810,33 +790,4 @@ async fn read_payout_outcome(returned: bool) {
     }
     assert_eq!(hold(&money, writer, &bank, &terms).await, StatusCode::OK);
     assert_eq!(lookup().await.0, StatusCode::CONFLICT);
-    assert!(inquire().await.is_none());
-}
-
-async fn payment_wallet(
-    routes: axum::Router,
-    payment: &HeaderMap,
-) -> payment_service::adapter::money::MoneyService {
-    use axum::{
-        extract::Request,
-        middleware::{Next, from_fn},
-    };
-    use jaypay_common::{
-        http_client::{HttpClient, REQUEST_TIMEOUT},
-        service_identity::TOKEN_HEADER,
-    };
-    use payment_service::{NAME, adapter::money::MoneyService};
-
-    let credential = payment[TOKEN_HEADER].clone();
-    let proxy = from_fn(move |mut request: Request, next: Next| {
-        request
-            .headers_mut()
-            .insert(TOKEN_HEADER, credential.clone());
-        next.run(request)
-    });
-    let address = serve(routes.layer(proxy)).await;
-    MoneyService::new(
-        HttpClient::direct(NAME, Metrics::default(), REQUEST_TIMEOUT).unwrap(),
-        crate::support::url(address),
-    )
 }

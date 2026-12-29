@@ -1,0 +1,208 @@
+use std::{
+    env,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    time::{Duration, Instant},
+};
+
+use jaypay_common::metrics::{Gauge, Metrics};
+use money_service::adapter::reconciliation::RECONCILIATION_POOL;
+use payment_service::{
+    adapter::{
+        batch_payouts::Pace,
+        metrics::{MerchantReconciliationGauges, UnpaidGauges},
+        persistence::PgStore,
+    },
+    application::{PayoutBatches, Refunds, SettlementRun},
+    domain::{MembershipId, payout_batch::QuotedForBatch},
+};
+
+use super::paying::{Answered, FRIDAY, MONDAY, Paying, TEN};
+use crate::support::business_zone;
+
+const PRICE: i64 = 10_000;
+const NET: i64 = 9_700;
+const ALONE: usize = 20;
+const TOGETHER: usize = 100;
+const RECORD: &str = "/ledger/payout-batches/payouts";
+const READINESS: &str = "/ledger/payout-batches/readiness";
+const MAKE: &str = "/ledger/payout-batches";
+const PREPARE: &str = "/banking/payout-batches/prepare";
+
+fn payments() -> usize {
+    env::var("BATCH_PAYMENTS").map_or(100, |payments| payments.parse().unwrap())
+}
+
+async fn pay(paying: &Paying, merchant: &str, payments: usize) {
+    let begun = AtomicUsize::new(0);
+    let one_of_eight = || async {
+        while begun.fetch_add(1, Ordering::SeqCst) < payments {
+            paying.pays(merchant, PRICE).await;
+        }
+    };
+    tokio::join!(
+        one_of_eight(),
+        one_of_eight(),
+        one_of_eight(),
+        one_of_eight(),
+        one_of_eight(),
+        one_of_eight(),
+        one_of_eight(),
+        one_of_eight(),
+    );
+}
+
+fn reconciles_as_in_production(paying: &Paying) {
+    let money = &paying.batches().money;
+    money.reconciling.abort();
+    let reconciliations = money_service::reconciliations(
+        &money.database,
+        &money.settings,
+        &Metrics::default(),
+        "measured",
+        RECONCILIATION_POOL,
+        money_service::RECONCILIATION_TIMING,
+    );
+    tokio::spawn(money_service::reconcile_every(Arc::new(reconciliations)));
+}
+
+fn apart(recorded: &[&Answered]) -> Duration {
+    let (first, last) = (recorded.first().unwrap(), recorded.last().unwrap());
+    each(last.asked - first.asked, recorded.len() - 1)
+}
+
+fn only<'a>(answers: &'a [Answered], path: &str) -> &'a Answered {
+    answers.iter().find(|answer| answer.path == path).unwrap()
+}
+
+fn each(took: Duration, payments: usize) -> Duration {
+    took / u32::try_from(payments).unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_steps_that_pay_a_merchant_of_many_payments_are_timed() {
+    let payments = payments();
+    let paying = Paying::start().await;
+    let merchant = paying.merchant("1042", "100-1").await;
+    reconciles_as_in_production(&paying);
+    pay(&paying, &merchant, payments).await;
+    paying.shows(FRIDAY, TEN).await;
+    paying.in_payment("ANALYZE").await;
+    let instance = paying.instance_of(true, 1_000, Pace::default()).await;
+    let store = PgStore::new(
+        paying.pay.clone(),
+        Gauge::default(),
+        UnpaidGauges::default(),
+        MerchantReconciliationGauges::default(),
+    );
+
+    let began = Instant::now();
+    let due = store.merchants_due(FRIDAY, &business_zone()).await.unwrap();
+    println!("measured {payments} payments: due {:?}", began.elapsed());
+    assert_eq!(due.len(), 1);
+
+    let began = Instant::now();
+    assert_eq!(paying.runs(&instance).await, SettlementRun::PaidOut);
+    let whole = began.elapsed();
+    let ledger = paying.ledger.answers_since_the_last_look();
+    let bank = paying.bank.answers_since_the_last_look();
+    let recorded: Vec<_> = ledger
+        .iter()
+        .filter(|answer| answer.path == RECORD)
+        .collect();
+    assert_eq!(recorded.len(), payments);
+    let of_the_ledger: Duration = recorded.iter().map(|answer| answer.took).sum();
+    let slowest = recorded.iter().map(|answer| answer.took).max().unwrap();
+    let (ready, make) = (only(&ledger, READINESS), only(&ledger, MAKE));
+    let recording = make.asked - (ready.asked + ready.took);
+    let linking = only(&bank, PREPARE).asked - (make.asked + make.took);
+    println!(
+        "measured {payments} payments: record {recording:?}, {:?} each, of it the ledger {of_the_ledger:?}, {:?} each, slowest {slowest:?}",
+        each(recording, payments),
+        each(of_the_ledger, payments),
+    );
+    let tenth = payments / 10;
+    println!(
+        "measured {payments} payments: record {:?} each in the first tenth, {:?} each in the last",
+        apart(&recorded[..tenth]),
+        apart(&recorded[payments - tenth..]),
+    );
+    println!(
+        "measured {payments} payments: make {:?}, link {linking:?}, the whole run {whole:?}",
+        make.took
+    );
+
+    paying.told_to_the_ledger().await;
+    let began = Instant::now();
+    paying.batches().post_the_payments().await;
+    println!(
+        "measured {payments} payments: the ledger confirms them in {:?}",
+        began.elapsed()
+    );
+    paying.ledger.answers_since_the_last_look();
+    let began = Instant::now();
+    assert_eq!(paying.runs(&instance).await, SettlementRun::NothingToPay);
+    let settling = began.elapsed();
+    let reads: Vec<_> = paying
+        .ledger
+        .answers_since_the_last_look()
+        .into_iter()
+        .filter(|answer| answer.path.starts_with("/ledger/payout-batches/"))
+        .map(|answer| answer.took)
+        .collect();
+    println!(
+        "measured {payments} payments: the run that settles {settling:?}, of it {} reads of the batch {:?}, slowest {:?}",
+        reads.len(),
+        reads.iter().sum::<Duration>(),
+        reads.iter().max().unwrap()
+    );
+    assert_eq!(
+        paying
+            .count("SELECT count(*) FROM payment WHERE payment_status = 'SETTLED'")
+            .await,
+        i64::try_from(payments).unwrap()
+    );
+    paying
+        .sent_once_to(&[("100-1", NET * i64::try_from(payments).unwrap())])
+        .await;
+
+    paying.shows(FRIDAY, TEN).await;
+    pay(&paying, &merchant, ALONE + TOGETHER).await;
+    paying.in_payment("ANALYZE").await;
+    let ids: Vec<i64> = sqlx::query_scalar(
+        "SELECT payment_id FROM payment WHERE payment_status = 'PAID' ORDER BY payment_id LIMIT $1",
+    )
+    .bind(i64::try_from(ALONE).unwrap())
+    .fetch_all(paying.pay.pool())
+    .await
+    .unwrap();
+    let began = Instant::now();
+    for id in ids {
+        assert!(store.start_payout(id).await.unwrap().is_some());
+    }
+    let alone = began.elapsed();
+    paying.shows(MONDAY, TEN).await;
+    let merchant = MembershipId::parse(&merchant).unwrap();
+    let began = Instant::now();
+    let quoted = store
+        .quote_for_a_batch(
+            &merchant,
+            MONDAY,
+            &business_zone(),
+            i64::try_from(TOGETHER).unwrap(),
+        )
+        .await
+        .unwrap();
+    let together = began.elapsed();
+    let QuotedForBatch::Payouts(quoted) = quoted else {
+        panic!("the payments of Friday are quoted on Monday");
+    };
+    assert_eq!(quoted.len(), TOGETHER);
+    println!(
+        "measured a history of {payments} payments: quote one {:?}, quote {TOGETHER} together {together:?}, {:?} each",
+        each(alone, ALONE),
+        each(together, TOGETHER)
+    );
+}

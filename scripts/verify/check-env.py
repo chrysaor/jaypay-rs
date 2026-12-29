@@ -10,6 +10,7 @@ DEFAULTED = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*):?-")
 SAME_IN_BOTH = (
     (("money-service", "CASH_STATEMENT_WATCHED_DAYS"), ("banking-service", "BANKING_STATEMENT_RECHECK_DAYS"), "5"),
     (("money-service", "BUSINESS_TIME_ZONE"), ("banking-service", "BUSINESS_TIME_ZONE"), "Asia/Tokyo"),
+    (("money-service", "BUSINESS_TIME_ZONE"), ("payment-service", "BUSINESS_TIME_ZONE"), "Asia/Tokyo"),
 )
 
 
@@ -45,10 +46,10 @@ def settings_of_both_services(root, services):
         if os.path.isdir(os.path.join(root, "deploy", "envs", environment, "service")):
             places[f"deploy/envs/{environment}"] = lambda service, key, unless_set, environment=environment: set_in_values(root, environment, service, key, unless_set)
     for place, value_of in places.items():
-        for (money, of_money), (banking, of_banking), unless_set in SAME_IN_BOTH:
-            in_money, in_banking = value_of(money, of_money, unless_set), value_of(banking, of_banking, unless_set)
-            if in_money != in_banking:
-                problems.append(f"{place}: {of_money} of {money} is {in_money} but {of_banking} of {banking} is {in_banking}")
+        for (one, of_one), (other, of_other), unless_set in SAME_IN_BOTH:
+            in_one, in_other = value_of(one, of_one, unless_set), value_of(other, of_other, unless_set)
+            if in_one != in_other:
+                problems.append(f"{place}: {of_one} of {one} is {in_one} but {of_other} of {other} is {in_other}")
     return problems
 
 
