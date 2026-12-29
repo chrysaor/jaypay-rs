@@ -79,7 +79,23 @@ def check_config(config, manifest):
                 require(0 <= item.get("link", 0) < len(records))
 
 
-def audit(store, root):
+def separate_locks(store, root):
+    locks = store / "ingest-locks"
+    if not locks.exists():
+        return
+    require(locks.is_dir() and not locks.is_symlink())
+    for path in locks.iterdir():
+        require(re.fullmatch("[0-9a-f]{64}", path.name))
+        require(path.is_file() and not path.is_symlink())
+        info = path.stat()
+        require(info.st_size == 0 and info.st_nlink == 1)
+    destination = root / "export-ingest-locks"
+    require(not destination.exists() and not destination.is_symlink())
+    locks.rename(destination)
+
+
+def audit(store, root, *, export=False):
+    require(not store.is_symlink())
     require(not any(p.is_symlink() for p in store.rglob("*")))
     files = {store / "index.json", store / "oci-layout", store / "cache.lock"}
 
@@ -102,6 +118,8 @@ def audit(store, root):
     for layer in image["layers"]:
         inspect_layer(blob(layer), expected, packages, seen)
     require(expected and packages and seen == set(expected) | {"smoke-packages"})
+    if export:
+        separate_locks(store, root)
     require(all(p in files for p in store.rglob("*") if not p.is_dir()))
     print("Verified Smoke dependency bytes:", sum(p.stat().st_size for p in files if p.exists()))
 
@@ -117,6 +135,6 @@ if __name__ == "__main__":
         with open(os.environ["GITHUB_OUTPUT"], "a") as output:
             print("key=" + value, file=output)
     elif operation in ("transfer", "export"):
-        audit(root / operation, root)
+        audit(root / operation, root, export=operation == "export")
     else:
         sys.exit("Unknown Smoke cache operation")
