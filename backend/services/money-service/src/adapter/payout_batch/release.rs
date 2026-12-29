@@ -14,14 +14,15 @@ use uuid::Uuid;
 
 use super::{
     begin,
-    evidence::{OPEN_HOLDS, change_unresolved},
+    evidence::{OPEN_HOLDS, change_unresolved, taken},
     lock_merchant,
     recheck::is_known,
 };
 use crate::domain::{
     CURRENCY,
     payout_batch::{
-        HeldBatch, OnTheStatements, Seen, StatementDays, Statements, Unmet, attempt_key,
+        BatchEvidence, BatchOutcome, HeldBatch, OnTheStatements, Seen, StatementDays, Statements,
+        Unmet, attempt_key,
     },
 };
 
@@ -29,6 +30,8 @@ pub const ACTION: &str = "PAYOUT_HOLD_RELEASE";
 const SUBJECT: &str = "money:payout-hold:";
 const NOT_HELD: &str = "PAYOUT_BATCH_NOT_HELD";
 const NEW_CONTRADICTION: &str = "NEW_CONTRADICTION";
+const CLOSED_MEANWHILE: &str = "PAYOUT_BATCH_CLOSED_MEANWHILE";
+const CANCELLED: &str = "CANCELLED";
 
 const MERCHANT: &str = "SELECT merchant_id FROM payout_batch WHERE batch_id = $1";
 
@@ -45,6 +48,12 @@ const STANDS: &str = "SELECT b.merchant_id, b.amount, b.closed_as, \
        coalesce((SELECT hold.told_return_unproven FROM payout_batch_evidence hold \
                  WHERE hold.batch_id = b.batch_id AND hold.kind = 'HOLD' AND hold.told_hold IS NOT NULL \
                  ORDER BY hold.told_hold DESC LIMIT 1), false) AS banking_last_said_a_return_is_not_proven, \
+       (SELECT hold.told_cancelled_number FROM payout_batch_evidence hold \
+        WHERE hold.batch_id = b.batch_id AND hold.kind = 'HOLD' AND hold.told_hold IS NOT NULL \
+          AND NOT EXISTS (SELECT 1 FROM payout_batch_evidence moved \
+                          WHERE moved.batch_id = b.batch_id AND moved.kind = 'HOLD' \
+                            AND moved.ended_at IS NULL AND moved.told_kind IN ('MOVEMENT', 'RETURN')) \
+        ORDER BY hold.told_hold DESC LIMIT 1) AS cancelled_number, \
        EXISTS (SELECT 1 FROM payout_batch_work work \
                WHERE work.batch_id = b.batch_id AND work.stopped_at IS NOT NULL) AS payments_stopped \
      FROM payout_batch b \
@@ -100,16 +109,20 @@ pub const NAMES_THE_REQUEST: &str = "SELECT EXISTS (SELECT 1 FROM cash_genesis g
          JOIN cash_allocation_bank line ON line.account = genesis.account AND line.currency = genesis.currency \
          WHERE genesis.currency = $1 AND line.transaction_number = $3)";
 
+const NUMBER_OF_ANOTHER_EVIDENCE: &str =
+    "SELECT EXISTS (SELECT 1 FROM payout_batch_evidence WHERE transaction_number = $1)";
+
 const ASKED_BEFORE: &str = "SELECT release.release_id, release.approval_id, release.through_hold, release.asked_at, \
        asked.requested_by, asked.reason_code, asked.reason, asked.reference \
      FROM payout_batch_hold_release release JOIN approval_request asked USING (approval_id) \
      WHERE release.batch_id = $1 AND release.request_key = $2";
 
 const RECORD: &str = "INSERT INTO payout_batch_hold_release \
-       (batch_id, approval_id, request_key, through_hold, closed_as, returned, asked_at) \
-     VALUES ($1, $2, $3, $4, $5, $6, clock_timestamp()) RETURNING release_id, asked_at";
+       (batch_id, approval_id, request_key, through_hold, closed_as, returned, closes_as, asked_at) \
+     VALUES ($1, $2, $3, $4, $5, $6, $7, clock_timestamp()) RETURNING release_id, asked_at";
 
-const APPROVED: &str = "SELECT release.release_id, release.batch_id, release.through_hold, asked.status, \
+const APPROVED: &str = "SELECT release.release_id, release.batch_id, release.through_hold, release.closes_as, \
+       asked.status, \
        asked.needed, asked.requested_by, asked.outcome \
      FROM payout_batch_hold_release release JOIN approval_request asked USING (approval_id) \
      WHERE release.approval_id = $1 FOR UPDATE OF asked";
@@ -161,6 +174,7 @@ struct Stands {
     last_hold: Option<i64>,
     last_held_on: Option<Date>,
     banking_last_said_a_return_is_not_proven: bool,
+    cancelled_number: Option<i64>,
     payments_stopped: bool,
 }
 
@@ -169,6 +183,7 @@ pub struct Releasable {
     pub open_holds: i64,
     pub last_hold: Option<i64>,
     pub unmet: Vec<Unmet>,
+    pub closes_as: Option<&'static str>,
     pub statements_through: Option<Date>,
     pub asked: Option<OpenRequest>,
 }
@@ -234,6 +249,7 @@ struct Approved {
     release_id: i64,
     batch_id: Uuid,
     through_hold: i64,
+    closes_as: Option<String>,
     status: String,
     needed: String,
     requested_by: String,
@@ -318,9 +334,32 @@ impl Releases {
         stands: &Stands,
     ) -> Result<(HeldBatch, Option<Date>), sqlx::Error> {
         let key = attempt_key(batch_id);
-        let (proven, statements_through) = match stands.closed_as.as_deref() {
-            None => (None, None),
-            Some("MOVED") => {
+        let not_moved = match (stands.closed_as.as_deref(), stands.cancelled_number) {
+            (Some("MOVED"), _) | (None, None) => None,
+            (Some(_), _) => Some(stands.outcome_number),
+            (None, Some(cancelled)) => {
+                let of_another: bool = sqlx::query_scalar(NUMBER_OF_ANOTHER_EVIDENCE)
+                    .bind(cancelled)
+                    .fetch_one(&mut *tx)
+                    .await?;
+                (!of_another).then_some(Some(cancelled))
+            }
+        };
+        let (proven, statements_through) = match (stands.closed_as.as_deref(), not_moved) {
+            (_, Some(number)) => {
+                let (statements, through) = self.statements(tx, stands).await?;
+                let not_moved = OnTheStatements::NotMoved {
+                    statements,
+                    names_the_request: sqlx::query_scalar(NAMES_THE_REQUEST)
+                        .bind(CURRENCY)
+                        .bind(&key)
+                        .bind(number)
+                        .fetch_one(&mut *tx)
+                        .await?,
+                };
+                (Some(not_moved), through)
+            }
+            (Some(_), None) => {
                 let return_matched = match &stands.return_request_id {
                     Some(request_id) => Some(matched(tx, request_id).await?),
                     None => None,
@@ -331,19 +370,7 @@ impl Releases {
                 };
                 (Some(moved), None)
             }
-            Some(_) => {
-                let (statements, through) = self.statements(tx, stands).await?;
-                let not_moved = OnTheStatements::NotMoved {
-                    statements,
-                    names_the_request: sqlx::query_scalar(NAMES_THE_REQUEST)
-                        .bind(CURRENCY)
-                        .bind(&key)
-                        .bind(stands.outcome_number)
-                        .fetch_one(&mut *tx)
-                        .await?,
-                };
-                (Some(not_moved), through)
-            }
+            (None, None) => (None, None),
         };
         let held = HeldBatch {
             proven,
@@ -360,11 +387,12 @@ impl Releases {
         let Some(stands) = self.stands(&mut tx, batch_id).await? else {
             return Ok(None);
         };
-        let (unmet, statements_through) = if stands.open_holds > 0 {
+        let (unmet, closes_as, statements_through) = if stands.open_holds > 0 {
             let (held, through) = self.held(&mut tx, batch_id, &stands).await?;
-            (held.unmet(), through)
+            let closes = stands.closed_as.is_none() && held.proven.is_some();
+            (held.unmet(), closes.then_some(CANCELLED), through)
         } else {
-            (Vec::new(), None)
+            (Vec::new(), None, None)
         };
         let asked = sqlx::query_as(OPEN_REQUEST)
             .bind(batch_id)
@@ -375,6 +403,7 @@ impl Releases {
             open_holds: stands.open_holds,
             last_hold: stands.last_hold,
             unmet,
+            closes_as,
             statements_through,
             asked,
         }))
@@ -416,12 +445,14 @@ impl Releases {
         };
         let (held, statements_through) = self.held(&mut tx, batch_id, &stands).await?;
         let unmet = held.unmet();
-        let (Some(closed_as), true) = (stands.closed_as.as_deref(), unmet.is_empty()) else {
+        if !unmet.is_empty() {
             return Ok(Err(NotAsked::Unmet {
                 unmet,
                 statements_through,
             }));
-        };
+        }
+        let closed_as = stands.closed_as.as_deref();
+        let closes_as = closed_as.is_none().then_some(CANCELLED);
         let returned = stands.return_request_id.is_some();
         let new = NewApproval {
             action: ACTION,
@@ -435,6 +466,7 @@ impl Releases {
                 "merchantId": stands.merchant_id.to_string(),
                 "throughHold": through_hold,
                 "closedAs": closed_as,
+                "closesAs": closes_as,
                 "returned": returned,
                 "currency": CURRENCY,
             }),
@@ -450,6 +482,7 @@ impl Releases {
             .bind(through_hold)
             .bind(closed_as)
             .bind(returned)
+            .bind(closes_as)
             .fetch_one(&mut *tx)
             .await?;
         tx.commit().await?;
@@ -458,6 +491,7 @@ impl Releases {
             release_id,
             approval_id = approval.id,
             through_hold,
+            closes_as,
             staff = asked.reason.staff,
             "A staff member asked to release the holds of a payout batch, and another one decides"
         );
@@ -523,9 +557,22 @@ impl Releases {
         if !seen.is_all_of(stands.last_hold) {
             return overtaken(NEW_CONTRADICTION);
         }
+        if approved.closes_as.is_some() != stands.closed_as.is_none() {
+            return overtaken(CLOSED_MEANWHILE);
+        }
         let unmet = self.held(&mut tx, batch_id, &stands).await?.0.unmet();
         if !unmet.is_empty() {
             return overtaken(&names(&unmet));
+        }
+        if let (Some(_), Some(number)) = (&approved.closes_as, stands.cancelled_number) {
+            let cancelled = BatchEvidence::Outcome {
+                outcome: BatchOutcome::Cancelled,
+                number,
+            };
+            if let Some(because) = taken(&mut tx, batch_id, stands.amount, true, &cancelled).await?
+            {
+                return overtaken(because.name());
+            }
         }
         let ended = sqlx::query(RELEASE)
             .bind(batch_id)
@@ -556,6 +603,7 @@ impl Releases {
             approval_id,
             through_hold = approved.through_hold,
             holds = ended,
+            closes_as = approved.closes_as,
             "The holds of a payout batch were released after a second person approved, \
              and its merchant is paid again from the next payout day"
         );

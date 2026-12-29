@@ -48,6 +48,7 @@ struct Due {
     kind: String,
     hold_number: i64,
     return_unproven: Option<bool>,
+    cancelled_number: Option<i64>,
     transaction_number: Option<i64>,
     of_the_account: Option<bool>,
     movement_number: Option<i64>,
@@ -76,6 +77,7 @@ impl Due {
             PayoutEvidence::Hold => Evidence::Hold {
                 hold_number: self.hold_number,
                 return_not_proven: self.return_unproven?,
+                cancelled_number: self.cancelled_number,
             },
         };
         Some((kind, evidence))
@@ -85,7 +87,8 @@ impl Due {
 macro_rules! due {
     ($of:literal) => {
         concat!(
-            "SELECT d.batch_id, d.kind, d.hold_number, d.return_unproven, d.transaction_number, d.of_the_account, \
+            "SELECT d.batch_id, d.kind, d.hold_number, d.return_unproven, d.cancelled_number, d.transaction_number, \
+               d.of_the_account, \
                (SELECT m.transaction_number FROM payout_batch_delivery m \
                 WHERE m.batch_id = d.batch_id AND m.kind = 'MOVEMENT') AS movement_number, \
                (SELECT back.request_id FROM pretend_bank_received_transfer back \
@@ -127,7 +130,8 @@ impl Delivery {
         let returned = self.find_a_return().await?;
         let delivered = self.deliver().await?;
         let checked = self.check_a_closed_batch_again().await?;
-        Ok(returned || delivered || checked)
+        let asked = self.check_a_cancel_again().await?;
+        Ok(returned || delivered || checked || asked)
     }
 
     async fn begin(&self) -> Result<Transaction<'static, Postgres>, sqlx::Error> {
@@ -304,6 +308,30 @@ impl Delivery {
             .await?;
         }
         look_again(&mut tx, closed.batch_id, kind, LOOK_AGAIN).await?;
+        tx.commit().await?;
+        Ok(true)
+    }
+
+    async fn check_a_cancel_again(&self) -> Result<bool, sqlx::Error> {
+        let mut tx = self.begin().await?;
+        let asked: Option<(PayoutPublicId, String)> = sqlx::query_as(
+            "SELECT a.batch_id, a.attempt_key
+             FROM payout_batch_attempt a JOIN payout_batch_delivery d USING (batch_id)
+             WHERE d.kind = 'HOLD' AND d.acknowledged_at IS NOT NULL AND d.due_at <= statement_timestamp()
+               AND d.hold_number = (SELECT max(last.hold_number) FROM payout_batch_delivery last
+                                    WHERE last.batch_id = a.batch_id AND last.kind = 'HOLD')
+               AND EXISTS (SELECT FROM payout_batch_cancel_request c WHERE c.batch_id = a.batch_id)
+               AND NOT EXISTS (SELECT FROM payout_batch_delivery m
+                               WHERE m.batch_id = a.batch_id AND m.kind = 'MOVEMENT')
+             ORDER BY d.due_at, a.batch_id LIMIT 1 FOR UPDATE OF a, d SKIP LOCKED",
+        )
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some((batch_id, attempt_key)) = asked else {
+            return Ok(false);
+        };
+        hold(&mut tx, &attempt_key, HoldCause::NoLongerProven, &self.zone).await?;
+        look_again(&mut tx, batch_id, PayoutEvidence::Hold, LOOK_AGAIN).await?;
         tx.commit().await?;
         Ok(true)
     }

@@ -50,6 +50,7 @@ pub enum BatchEvidence {
     Hold {
         number: i64,
         return_not_proven: bool,
+        cancelled_number: Option<i64>,
     },
 }
 
@@ -86,6 +87,15 @@ impl BatchEvidence {
             Self::Hold {
                 return_not_proven, ..
             } => Some(*return_not_proven),
+            Self::Outcome { .. } | Self::Return { .. } => None,
+        }
+    }
+
+    pub fn cancelled_number(&self) -> Option<i64> {
+        match self {
+            Self::Hold {
+                cancelled_number, ..
+            } => *cancelled_number,
             Self::Outcome { .. } | Self::Return { .. } => None,
         }
     }
@@ -310,7 +320,8 @@ mod tests {
                     assert_eq!(
                         known.verdict(&BatchEvidence::Hold {
                             number,
-                            return_not_proven: false
+                            return_not_proven: false,
+                            cancelled_number: Some(71)
                         }),
                         told_again
                     );
@@ -344,7 +355,8 @@ mod tests {
         assert_eq!(
             BatchKnown::default().verdict(&BatchEvidence::Hold {
                 number: 1,
-                return_not_proven: false
+                return_not_proven: false,
+                cancelled_number: None
             }),
             told_again
         );

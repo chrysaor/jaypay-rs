@@ -139,14 +139,14 @@ fn bank(banking: &Banking) -> PretendBank {
 }
 
 #[derive(Clone)]
-struct EvidenceLedger {
+pub(super) struct EvidenceLedger {
     answers: Arc<Mutex<(StatusCode, &'static str)>>,
     heard: Arc<Mutex<Vec<Value>>>,
-    url: Url,
+    pub(super) url: Url,
 }
 
 impl EvidenceLedger {
-    async fn answering(status: StatusCode) -> Self {
+    pub(super) async fn answering(status: StatusCode) -> Self {
         let answers = Arc::new(Mutex::new((status, "")));
         let heard = Arc::new(Mutex::new(Vec::new()));
         let (answered, kept) = (answers.clone(), heard.clone());
@@ -172,7 +172,7 @@ impl EvidenceLedger {
         *self.answers.lock().unwrap() = (status, body);
     }
 
-    fn heard(&self) -> Vec<Value> {
+    pub(super) fn heard(&self) -> Vec<Value> {
         std::mem::take(&mut *self.heard.lock().unwrap())
     }
 }
@@ -199,7 +199,7 @@ async fn next(asked: &mut mpsc::UnboundedReceiver<Asked>) -> Asked {
         .unwrap()
 }
 
-fn worker(database: &Database, url: &Url) -> Delivery {
+pub(super) fn worker(database: &Database, url: &Url) -> Delivery {
     Delivery::new(
         database.clone(),
         Metrics::default(),
@@ -209,7 +209,7 @@ fn worker(database: &Database, url: &Url) -> Delivery {
     .unwrap()
 }
 
-async fn deliver_what_is_due(telling: &Delivery) {
+pub(super) async fn deliver_what_is_due(telling: &Delivery) {
     for _ in 0..10 {
         if !telling.deliver_once().await.unwrap() {
             return;

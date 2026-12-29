@@ -379,6 +379,7 @@ impl Next {
             told_number: Some(self.told_number),
             told_hold: None,
             told_return_unproven: None,
+            told_cancelled_number: None,
         };
         hold(tx, self.batch_id, stopped).await
     }

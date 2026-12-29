@@ -141,6 +141,7 @@ fn shown_releasable(release: &Releasable) -> Option<Value> {
             "holds": release.open_holds,
             "throughHold": release.last_hold,
             "unmet": names(&release.unmet),
+            "closesAs": release.closes_as,
             "statementsThrough": release.statements_through.map(|day| day.to_string()),
             "asked": release.asked.as_ref().map(|asked| json!({
                 "approvalId": asked.approval_id,

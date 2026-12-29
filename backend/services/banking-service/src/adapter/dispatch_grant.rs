@@ -1,19 +1,56 @@
 use jaypay_business_zone::BusinessZone;
-use jaypay_common::{database::Database, http_client::Url, metrics::Metrics};
+use jaypay_common::{database::Database, http_client::Url, metrics::Metrics, staff::StaffReason};
 use jaypay_id::PayoutPublicId;
-use sqlx::{PgConnection, Postgres, Transaction};
+use sqlx::{FromRow, PgConnection, Postgres, Transaction};
+use time::OffsetDateTime;
+use tracing::info;
 
 use super::{
     bank::PretendBank,
-    bank_evidence::observe_in,
+    bank_evidence::{NO_ANSWER, cancelled_in, held, observe_in, refusal_of, witness},
     ledger_contract::{Decision, Ledger},
     payout_attempt::{Attempt, Batch, attempt_key, record},
     persistence::lock_request,
 };
 use crate::{
     application::BankAnswer,
-    domain::{BankDecision, BankLookup},
+    domain::{BankDecision, BankLookup, HoldCause},
 };
+
+const CANCEL_REQUESTS_SHOWN: i64 = 20;
+
+macro_rules! cancel_request {
+    () => {
+        "cancel_id, batch_id, staff, reason_code, reason, reference, answer, cancelled_number, asked_at"
+    };
+}
+
+#[derive(Clone, Debug, FromRow)]
+pub(super) struct CancelRequest {
+    pub cancel_id: i64,
+    pub batch_id: PayoutPublicId,
+    pub staff: String,
+    pub reason_code: String,
+    pub reason: String,
+    pub reference: Option<String>,
+    pub answer: String,
+    pub cancelled_number: Option<i64>,
+    pub asked_at: OffsetDateTime,
+}
+
+#[derive(Clone, Debug)]
+pub(super) enum CancelAsked {
+    Asked(CancelRequest),
+    Unknown,
+    OfAnotherTransfer,
+    NotSent,
+    OutcomeProven,
+}
+
+pub(super) struct CancelRequests {
+    pub asked: Vec<CancelRequest>,
+    pub cancelled_number: Option<i64>,
+}
 
 pub struct Client {
     database: Database,
@@ -91,6 +128,108 @@ impl Client {
             return Ok(Inquired::Unknown);
         };
         self.inquire_in(tx, &attempt).await
+    }
+
+    pub(super) async fn ask_to_cancel(
+        &self,
+        batch_id: PayoutPublicId,
+        by: &StaffReason,
+    ) -> Result<CancelAsked, sqlx::Error> {
+        let Some((mut tx, attempt)) = self.lock(batch_id).await? else {
+            return Ok(CancelAsked::Unknown);
+        };
+        let (of_a_transfer, proven): (bool, bool) = sqlx::query_as(
+            "SELECT EXISTS (SELECT FROM bank_transfer WHERE request_id = $2),
+                    EXISTS (SELECT FROM payout_batch_delivery told
+                            WHERE told.batch_id = $1 AND told.kind IN ('MOVEMENT', 'REFUSAL', 'CANCELLATION')
+                              AND (told.kind = 'MOVEMENT' OR NOT EXISTS (
+                                  SELECT FROM payout_batch_delivery hold
+                                  WHERE hold.batch_id = $1 AND hold.kind = 'HOLD')))",
+        )
+        .bind(batch_id)
+        .bind(&attempt.attempt_key)
+        .fetch_one(&mut *tx)
+        .await?;
+        if of_a_transfer {
+            return Ok(CancelAsked::OfAnotherTransfer);
+        }
+        if never_sent(&mut tx, &attempt).await? {
+            return Ok(CancelAsked::NotSent);
+        }
+        if proven {
+            return Ok(CancelAsked::OutcomeProven);
+        }
+        let answer = PretendBank::cancel_payout(&mut tx, &attempt.attempt_key).await?;
+        let answered = answer.as_ref().map_or(NO_ANSWER, BankLookup::name);
+        witness(&mut tx, batch_id, answered, refusal_of(answer.as_ref())).await?;
+        let cancel_id: i64 = sqlx::query_scalar(
+            "INSERT INTO payout_batch_cancel_request
+                 (batch_id, staff, reason_code, reason, reference, answer, asked_at)
+             VALUES ($1, $2, $3, $4, $5, $6, clock_timestamp()) RETURNING cancel_id",
+        )
+        .bind(batch_id)
+        .bind(&by.staff)
+        .bind(by.code)
+        .bind(&by.note)
+        .bind(by.reference.as_deref())
+        .bind(answered)
+        .fetch_one(&mut *tx)
+        .await?;
+        let cancelled = held(
+            &mut tx,
+            &attempt.attempt_key,
+            HoldCause::CancelAsked,
+            &self.zone,
+        )
+        .await?;
+        let asked: CancelRequest = sqlx::query_as(concat!(
+            "UPDATE payout_batch_cancel_request SET cancelled_number = $2 WHERE cancel_id = $1 RETURNING ",
+            cancel_request!()
+        ))
+        .bind(cancel_id)
+        .bind(cancelled)
+        .fetch_one(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        info!(
+            attempt_key = attempt.attempt_key,
+            cancel_id,
+            answer = answered,
+            cancelled,
+            staff = by.staff,
+            "A staff member asked the bank to cancel the transfer of a payout batch, \
+             and the batch stays held until two people close it"
+        );
+        Ok(CancelAsked::Asked(asked))
+    }
+
+    pub(super) async fn asked_to_cancel(
+        &self,
+        batch_id: PayoutPublicId,
+    ) -> Result<Option<CancelRequests>, sqlx::Error> {
+        let mut db = self.database.acquire().await?;
+        let known: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT FROM payout_batch_attempt WHERE batch_id = $1)",
+        )
+        .bind(batch_id)
+        .fetch_one(&mut *db)
+        .await?;
+        if !known {
+            return Ok(None);
+        }
+        let asked = sqlx::query_as(concat!(
+            "SELECT ",
+            cancel_request!(),
+            " FROM payout_batch_cancel_request WHERE batch_id = $1 ORDER BY cancel_id DESC LIMIT $2"
+        ))
+        .bind(batch_id)
+        .bind(CANCEL_REQUESTS_SHOWN)
+        .fetch_all(&mut *db)
+        .await?;
+        Ok(Some(CancelRequests {
+            asked,
+            cancelled_number: cancelled_in(&mut db, batch_id).await?,
+        }))
     }
 
     async fn lock(

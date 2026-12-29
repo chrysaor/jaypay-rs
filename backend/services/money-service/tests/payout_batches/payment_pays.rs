@@ -763,6 +763,92 @@ async fn no_payment_of_a_held_batch_is_settled_and_none_is_in_a_later_batch() {
     );
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_transfer_the_bank_never_proves_is_cancelled_at_the_bank_closed_by_two_people_and_paid_next()
+ {
+    let (paying, merchant, ids) = paid_to("100-1-processing", &[PRICE]).await;
+    let instance = paying.instance().await;
+    paying.pays_out(&instance).await;
+    let open = [(merchant.clone(), NET, 1, None, true, false)];
+    assert_eq!(paying.kept().await, open);
+    let held = the_held_batch_of(&paying).await;
+    let batches = paying.batches();
+    let cancel_requests = format!(
+        "{}/banking/payout-batches/{}/cancel-requests",
+        paying.joined.console_of_banking().await,
+        held["batchId"].as_str().unwrap()
+    );
+
+    let asked = reqwest::Client::new()
+        .post(&cancel_requests)
+        .header("x-jaypay-staff", "ops-1")
+        .json(&json!({"reasonCode": "CONFIRMED_WITH_THE_OTHER_SIDE", "reason": "The bank never proved it"}))
+        .send()
+        .await
+        .unwrap();
+
+    assert_eq!(asked.status(), StatusCode::CREATED);
+    let asked: serde_json::Value = asked.json().await.unwrap();
+    assert_eq!(asked["answer"], "CANCELLED", "{asked}");
+    let number = asked["cancelledNumber"].as_str().unwrap().to_owned();
+    let paid = [ids, vec![paying.pays(&merchant, PRICE).await]].concat();
+    for day in [FRIDAY, MONDAY] {
+        paying.shows(day, TEN).await;
+        paying.pays_out(&instance).await;
+        assert_eq!(paying.kept().await, open);
+        assert_eq!(paying.statuses().await, all(&paid, "PAID"));
+    }
+    assert_eq!(paying.waits().await, waits(&merchant, "OPEN_BATCH", NET));
+    assert_eq!(
+        json!(batches.ended(&held).await),
+        json!([[1, "TOLD_BY_BANKING", null]])
+    );
+    assert_eq!(
+        batches.unmet(&held).await,
+        json!(["STATEMENT_NOT_COMPLETE"])
+    );
+    batches.every_statement_is_taken().await;
+    assert_eq!(batches.releasable(&held).await["closesAs"], "CANCELLED");
+
+    batches.releases(&held, "close-1").await;
+
+    let read = batches.read(&held).await;
+    assert_eq!(
+        json!([read["state"], read["transactionNumber"]]),
+        json!(["CANCELLED", number]),
+        "{read}"
+    );
+    paying.joined.register(&merchant, "100-2").await;
+    paying.pays_out(&instance).await;
+    paying.pays_out(&instance).await;
+    assert_eq!(paying.statuses().await, all(&paid, "SETTLED"));
+    assert_eq!(
+        paying.kept().await,
+        [
+            ended(&merchant, NET, 1, "CANCELLED", false),
+            moved(&merchant, 2 * NET, 2, false)
+        ]
+    );
+    assert_eq!(paying.waits().await, []);
+    paying
+        .sent_once_to(&[("100-1-processing", NET), ("100-2", 2 * NET)])
+        .await;
+    let cancelled: Vec<(String, bool)> = sqlx::query_as(
+        "SELECT to_account, cancelled FROM pretend_bank_received_transfer ORDER BY transaction_number",
+    )
+    .fetch_all(paying.joined.bank.pool())
+    .await
+    .unwrap();
+    assert_eq!(
+        cancelled,
+        [
+            ("100-1-processing".to_owned(), true),
+            ("100-2".to_owned(), false)
+        ]
+    );
+    paying.books_agree(&instance).await;
+}
+
 async fn the_held_batch_of(paying: &Paying) -> serde_json::Value {
     let held: Uuid =
         sqlx::query_scalar("SELECT batch_id FROM payout_batch ORDER BY made_at LIMIT 1")

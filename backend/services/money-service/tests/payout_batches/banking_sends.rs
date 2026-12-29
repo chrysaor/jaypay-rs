@@ -180,6 +180,35 @@ impl Joined {
         }
     }
 
+    pub(super) async fn console_of_banking(&self) -> String {
+        let database = self.batches.money.postgres.banking_database().await;
+        let client = Client::new(
+            database.clone(),
+            Metrics::default(),
+            self.ledger(
+                Arc::new(AtomicUsize::new(0)),
+                Arc::new(Mutex::new(Reply::Delivered)),
+            )
+            .await,
+            business_zone(),
+        )
+        .unwrap();
+        let service = banking_service::banking(
+            database.clone(),
+            "http://127.0.0.1:9".parse().unwrap(),
+            PretendBank::new(database, business_zone()),
+            Metrics::default(),
+            Duration::from_secs(1),
+        )
+        .unwrap();
+        let address = serve(banking_service::banking_routes(
+            Arc::new(service),
+            Some(client),
+        ))
+        .await;
+        format!("http://{address}")
+    }
+
     pub(super) async fn register(&self, merchant: &str, number: &str) -> i64 {
         PgBanking::new(
             self.bank.clone(),

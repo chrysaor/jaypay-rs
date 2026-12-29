@@ -437,6 +437,7 @@ struct EvidenceSent {
     of_the_account: Option<bool>,
     hold_number: Option<i64>,
     return_not_proven: Option<bool>,
+    cancelled_number: Option<String>,
 }
 
 impl EvidenceSent {
@@ -468,7 +469,10 @@ impl EvidenceSent {
                 .transpose()
         };
         let outcome = |outcome, number| Ok(BatchEvidence::Outcome { outcome, number });
-        if (self.kind == "HOLD") != self.return_not_proven.is_some() {
+        let cancelled_number = number(&self.cancelled_number)?;
+        if (self.kind == "HOLD") != self.return_not_proven.is_some()
+            || (self.kind != "HOLD" && cancelled_number.is_some())
+        {
             return Err(StatusCode::BAD_REQUEST);
         }
         match (
@@ -503,6 +507,7 @@ impl EvidenceSent {
                 Ok(BatchEvidence::Hold {
                     number,
                     return_not_proven: self.return_not_proven.ok_or(StatusCode::BAD_REQUEST)?,
+                    cancelled_number,
                 })
             }
             _ => Err(StatusCode::BAD_REQUEST),
