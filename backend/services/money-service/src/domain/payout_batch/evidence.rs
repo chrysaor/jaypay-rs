@@ -97,6 +97,10 @@ impl HeldBecause {
         }
     }
 
+    pub fn is_of_the_bank(self) -> bool {
+        self != Self::PayoutsDoNotMatch
+    }
+
     pub fn named(name: &str) -> Option<Self> {
         [
             Self::ToldByBanking,
@@ -129,7 +133,7 @@ impl BatchKnown {
     pub fn verdict(&self, told: &BatchEvidence) -> EvidenceVerdict {
         let (known, follows) = match told {
             BatchEvidence::Hold => {
-                return if self.held.is_some() {
+                return if self.held_by_the_bank() {
                     EvidenceVerdict::Known
                 } else {
                     EvidenceVerdict::Hold(HeldBecause::ToldByBanking)
@@ -153,11 +157,15 @@ impl BatchKnown {
             EvidenceVerdict::Known
         } else if follows && self.is_taken_beside_the_hold(told) {
             EvidenceVerdict::Take
-        } else if self.held.is_some() {
+        } else if self.held_by_the_bank() {
             EvidenceVerdict::Refuse
         } else {
             EvidenceVerdict::Hold(HeldBecause::AnotherOutcome)
         }
+    }
+
+    fn held_by_the_bank(&self) -> bool {
+        self.held.is_some_and(HeldBecause::is_of_the_bank)
     }
 
     fn is_taken_beside_the_hold(&self, told: &BatchEvidence) -> bool {
@@ -271,7 +279,7 @@ mod tests {
     }
 
     #[test]
-    fn a_held_batch_takes_a_movement_no_claim_disputes_and_the_return_of_its_movement() {
+    fn a_held_batch_takes_the_return_of_its_movement_and_only_the_bank_makes_its_own_hold_final() {
         for because in [
             HeldBecause::ToldByBanking,
             HeldBecause::AnotherOutcome,
@@ -287,10 +295,19 @@ mod tests {
                 held,
                 ..after(&MOVED)
             };
+            let of_the_bank = because.is_of_the_bank();
+            let (told_again, contradicted) = if of_the_bank {
+                (EvidenceVerdict::Known, EvidenceVerdict::Refuse)
+            } else {
+                (
+                    EvidenceVerdict::Hold(HeldBecause::ToldByBanking),
+                    EvidenceVerdict::Hold(HeldBecause::AnotherOutcome),
+                )
+            };
             for known in [&open, &moved] {
-                assert_eq!(known.verdict(&BatchEvidence::Hold), EvidenceVerdict::Known);
+                assert_eq!(known.verdict(&BatchEvidence::Hold), told_again);
                 for told in [CANCELLED, refused(true), refused(false), returned(70, 72)] {
-                    assert_eq!(known.verdict(&told), EvidenceVerdict::Refuse, "{told:?}");
+                    assert_eq!(known.verdict(&told), contradicted, "{told:?}");
                 }
             }
             let undisputed = because == HeldBecause::ToldByBanking;
@@ -299,7 +316,7 @@ mod tests {
                 if undisputed {
                     EvidenceVerdict::Take
                 } else {
-                    EvidenceVerdict::Refuse
+                    contradicted
                 },
                 "{because:?}"
             );
@@ -313,10 +330,7 @@ mod tests {
                 known_back.verdict(&returned(71, 72)),
                 EvidenceVerdict::Known
             );
-            assert_eq!(
-                known_back.verdict(&returned(71, 73)),
-                EvidenceVerdict::Refuse
-            );
+            assert_eq!(known_back.verdict(&returned(71, 73)), contradicted);
         }
         assert_eq!(
             BatchKnown::default().verdict(&BatchEvidence::Hold),

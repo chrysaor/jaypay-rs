@@ -81,6 +81,9 @@ A draft is no batch: nothing is granted or sent for it. The same day asked again
 - The place of a payout is a number taken under a lock that the recording and the closing of a target share, and not its payment number. A payment with a lower number can be recorded later. The lock is not the one of the merchant, because the grant holds that one while it waits for the usage row, and no recording may wait for that.
 - The job that posts the payments makes the batches too. A merchant gets no target while its last work is open, so the two never compete for one merchant, and one place in the queue lets them take turns. A pause of the job stops both. The stop of the payouts stops only new batches.
 - A draft whose payment, count or sum is not as recorded is not dropped. It stops, and its merchant waits as `DRAFT_STOPPED`, because the next draft would meet the same payment.
+- A stopped draft and stopped work are checked again when one operator asks for it with a reason. The person decides nothing about the money: the job looks at every payment from the first one, counts anew and compares what is written instead of writing it again. No action leaves a payment out.
+- The hold that a stop made ends in the transaction that finishes the check, and no other hold does. The batch stays held until then, so nothing is settled or sent on the word of a check that has not ended. The row of the hold stays with its end and the check that ended it.
+- A hold for a stop gives way to what the bank says. While there was one hold for a batch and it never ended, a contradiction of the bank could be passed over on a held batch. Since this hold can end, such a contradiction takes its place under its own reason.
 - A batch takes 10,000 payments at most. A merchant with more waits as `TOO_MANY_PAYMENTS`. No transaction needs this number since a batch is made in parts. It stays until a larger batch was measured. It is a technical bound of the implementer and not one of the figures the owner approves.
 - A batch above the largest amount is not made and not split. The reason and the time it began to wait are kept and shown.
 
@@ -106,7 +109,8 @@ money-service records a payout for a batch, makes the batch and grants it, behin
 - A refund after the payout was recorded does not change the batch, also when the batch was refused and is made again. The merchant owes it from later sales.
 - A merchant with more than 10,000 payments ready gets no batch at all, and its number only grows. Nothing ends that yet.
 - A return that the bank booked before the end of a day and the ledger took after it shows as a difference of that day. The ledger does not know when the bank booked it, and explaining the day with a later entry would give another answer for the same moment.
-- A hold and a draft that stopped each keep their merchant without a later batch, and nothing lifts either yet.
+- A hold for what the bank said keeps its merchant without a later batch, and nothing lifts it yet. A stop does so until its cause is put right and a check passes, and no action puts the cause right.
+- A check looks at every payment again and not only at those after the stop. For 10,000 payments that is ten parts of the job, during which the list of the payments shows them as not confirmed yet.
 - A batch is made up to a minute after it was asked for, because the job starts once a minute, and the caller has to ask again.
 - A draft that is dropped was filled for nothing, and emptying it takes parts of the job as well.
 - A merchant waits up to a day longer for its money, and longer over a holiday.

@@ -21,10 +21,13 @@ const STANDING: &str = "SELECT \
          (SELECT greatest( \
             min(queued_at), \
             (SELECT started_at FROM scheduled_job_run WHERE job_name = $1 ORDER BY run_id DESC LIMIT 1)) \
-          FROM (SELECT queued_at FROM payout_batch_work work WHERE done_at IS NULL AND stopped_at IS NULL \
+          FROM (SELECT greatest(queued_at, (SELECT max(asked_at) FROM payout_batch_recheck again \
+                WHERE again.batch_id = work.batch_id AND again.kind = work.kind)) AS queued_at \
+              FROM payout_batch_work work WHERE done_at IS NULL AND stopped_at IS NULL \
               AND NOT EXISTS (SELECT 1 FROM payout_batch_work first WHERE first.batch_id = work.batch_id \
                 AND first.kind = 'CONFIRMATION' AND first.stopped_at IS NOT NULL) \
-            UNION ALL SELECT queued_at FROM payout_batch_draft \
+            UNION ALL SELECT greatest(queued_at, (SELECT max(asked_at) FROM payout_batch_recheck again \
+                WHERE again.batch_id = draft.batch_id AND again.kind = 'DRAFT')) FROM payout_batch_draft draft \
               WHERE sealed_at IS NULL AND emptied_at IS NULL AND stopped_at IS NULL) waiting \
           HAVING count(*) > 0), \
          clock_timestamp()) AS started_last";

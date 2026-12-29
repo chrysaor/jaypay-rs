@@ -3,8 +3,8 @@ import { screen, within } from '@testing-library/react'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { describe, expect, test } from 'vitest'
-import type { BatchSettlement, BatchWork, OnTheStatement, PayoutBatch } from '../api/payoutBatches'
-import { region, renderApp, signedInAs } from '../test/render'
+import type { BatchSettlement, BatchWork, OnTheStatement, PayoutBatch, RecheckKept } from '../api/payoutBatches'
+import { region, renderApp, signedInAs, type TestRole } from '../test/render'
 import { reasonOf } from './payoutBatchSteps'
 
 const page = '/payout-batches'
@@ -91,9 +91,63 @@ const wait = {
   stuck: true,
 }
 
+const stopped: PayoutBatch = {
+  ...batch,
+  stage: 'HELD',
+  stuck: true,
+  held: { since: '2027-01-05T00:04:00Z', reason: 'PAYOUTS_DO_NOT_MATCH', toldKind: 'MOVEMENT', toldNumber: '90117' },
+  work: [
+    work('CONFIRMATION', {
+      state: 'STOPPED',
+      payments: 500,
+      doneAt: null,
+      stoppedAt: '2027-01-05T00:04:00Z',
+      stoppedBecause: 'PAYMENT_DIFFERS',
+      stoppedAtPayment: '701',
+    }),
+  ],
+}
+
+const stoppedDraft: PayoutBatch = {
+  ...filling,
+  stage: 'DRAFT_STOPPED',
+  stuck: true,
+  draft: { ...filling.draft, stoppedAt: '2027-01-05T00:01:00Z', stoppedBecause: 'TOTAL_DIFFERS' },
+}
+
+const recheck: RecheckKept = {
+  recheckId: 7,
+  kind: 'CONFIRMATION',
+  requestKey: 'again-7',
+  staff: 'kim',
+  reasonCode: 'SYSTEM_FAULT',
+  reason: 'The entry was put right',
+  reference: 'INC-12',
+  askedAt: '2027-01-05T01:00:00Z',
+  stoppedAt: '2027-01-05T00:04:00Z',
+  stoppedBecause: 'PAYMENT_DIFFERS',
+  stoppedAtPayment: '701',
+  payments: 500,
+  amount: 20_000_000,
+  outcome: 'CHECKING',
+  heldSince: null,
+  holdEndedAt: null,
+}
+
+const recheckRoute = `POST /api/money/ledger/payout-progress/batches/${id}/recheck`
+
+async function asksForTheCheck(user: ReturnType<typeof renderApp>) {
+  await user.click(await screen.findByRole('button', { name: 'Check again' }))
+  await user.type(screen.getByRole('textbox', { name: /^Reason for/ }), 'The entry was put right')
+  await user.click(screen.getByRole('button', { name: 'Start the check' }))
+}
+
 const matched: OnTheStatement[] = [{ step: 'MOVEMENT', state: 'MATCHED', day: '2027-01-05' }]
 
 type Shown = {
+  role?: TestRole
+  rechecks?: RecheckKept[]
+  nextRechecks?: number
   batches?: PayoutBatch[]
   waits?: object[]
   settlements?: BatchSettlement[]
@@ -103,14 +157,17 @@ type Shown = {
   nextWaits?: string
 }
 
-function routesOf({ batches = [], waits = [], settlements = [], statement = null, paysByBatch = true, nextBatches, nextWaits }: Shown) {
+function routesOf({ role = 'VIEWER', rechecks = [], nextRechecks, batches = [], waits = [], settlements = [], statement = null, paysByBatch = true, nextBatches, nextWaits }: Shown) {
   const routes: Record<string, Reply> = {
-    ...signedInAs('VIEWER'),
+    ...signedInAs(role),
     [listRoute]: { body: { batches, nextAfter: nextBatches ?? null } },
     [waitsRoute]: { body: { paysByBatch, waits, nextAfter: nextWaits ?? null } },
     [settledRoute]: { body: { batches: settlements } },
   }
-  for (const shown of batches) routes[`${listRoute}/${shown.batchId}`] = { body: { batch: shown, statement } }
+  for (const shown of batches) {
+    routes[`${listRoute}/${shown.batchId}`] = { body: { batch: shown, statement } }
+    routes[`${listRoute}/${shown.batchId}/rechecks`] = { body: { rechecks, nextBefore: nextRechecks ?? null } }
+  }
   return routes
 }
 
@@ -211,7 +268,7 @@ describe('the payout batches', () => {
       'The bank statement agrees: yes',
       'No record of a payment stopped: yes',
     ])
-    expect(note).toHaveTextContent('There is no action yet that lifts a hold')
+    expect(note).toHaveTextContent('There is no action yet that lifts this hold')
     const card = await region('Merchant 2071')
     expect(card.queryByRole('button')).not.toBeInTheDocument()
     expect((await steps())[5]?.text).toContain('does not go on while the batch is held')
@@ -321,6 +378,110 @@ describe('the payout batches', () => {
     expect(await screen.findByText(/Payouts by batch are switched off/)).toBeInTheDocument()
     expect(screen.getByText('No batch has been made yet.')).toBeInTheDocument()
     expect(screen.getByText(/While all payouts are stopped no merchant is listed/)).toBeInTheDocument()
+  })
+
+  test.each<[string, PayoutBatch, RegExp]>([
+    ['work stopped', stopped, /has it checked again below\. The hold ends once every payment is as recorded/],
+    ['draft stopped', stoppedDraft, /has it checked again below/],
+  ])('lets an operator have a batch whose %s checked again, with a reason', async (_, shown, todo) => {
+    const received = serve({
+      ...routesOf({ role: 'OPERATOR', batches: [shown] }),
+      [recheckRoute]: { body: { recheck, batch: shown } },
+    })
+    const user = renderApp(`${page}?batch=${id}`)
+    expect(await screen.findByRole('note')).toHaveTextContent(todo)
+    await user.click(await screen.findByRole('button', { name: 'Check again' }))
+    expect(screen.getByRole('button', { name: 'Start the check' })).toBeDisabled()
+    await user.click(screen.getByRole('button', { name: 'Cancel' }))
+    await asksForTheCheck(user)
+
+    expect(await screen.findByRole('status')).toHaveTextContent('The server kept the request as check 7')
+    const sent = received.filter(({ url }) => url.endsWith('/recheck'))
+    expect(sent).toHaveLength(1)
+    expect(JSON.parse(sent[0]?.body ?? '')).toEqual({ reasonCode: 'SYSTEM_FAULT', reason: 'The entry was put right', requestKey: expect.any(String) as string })
+    expect(screen.queryByRole('button', { name: 'Start the check' })).not.toBeInTheDocument()
+  })
+
+  test('sends the same request again when no answer came', async () => {
+    const routes = { ...routesOf({ role: 'OPERATOR', batches: [stopped] }), [recheckRoute]: { status: 503 } as Reply }
+    const received = serve(routes)
+    const user = renderApp(`${page}?batch=${id}`)
+    await asksForTheCheck(user)
+    expect(await screen.findByText(/it is not known whether the server kept this/)).toBeInTheDocument()
+    expect(screen.getByRole('textbox', { name: /^Reason for/ })).toBeDisabled()
+
+    routes[recheckRoute] = { body: { recheck, batch: stopped } }
+    await user.click(screen.getByRole('button', { name: 'Send the same request again' }))
+    expect(await screen.findByRole('status')).toHaveTextContent('as check 7')
+    const [first, second] = received.filter(({ url }) => url.endsWith('/recheck')).map(({ body }) => body)
+    expect(second).toEqual(first)
+  })
+
+  test.each([
+    ['PAYOUT_BATCH_NOT_STOPPED', /Nothing of this batch is stopped any more/],
+    ['REQUEST_KEY_REUSED', /it goes with a new key/],
+  ])('says what a refusal with %s means and that nothing changed', async (error, said) => {
+    serve({
+      ...routesOf({ role: 'OPERATOR', batches: [stopped] }),
+      [recheckRoute]: { status: 409, body: { error, message: 'Said by the server.' } },
+    })
+    const user = renderApp(`${page}?batch=${id}`)
+    await asksForTheCheck(user)
+    expect(await screen.findByText(said)).toHaveTextContent('nothing changed')
+    expect(screen.getByRole('button', { name: 'Start the check' })).toBeEnabled()
+  })
+
+  test('offers a viewer no check and says who has it done', async () => {
+    serve(routesOf({ batches: [stopped] }))
+    renderApp(`${page}?batch=${id}`)
+    expect(await screen.findByText('An operator can have it checked again.')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Check again' })).not.toBeInTheDocument()
+  })
+
+  test('offers no check of a hold of the bank, and says beside a stop that the hold stays', async () => {
+    const ofTheBank = { ...stopped, held: { since: batch.since, reason: 'ANOTHER_OUTCOME', toldKind: 'REFUSAL', toldNumber: '90118' } }
+    const routes = routesOf({ role: 'OPERATOR', batches: [{ ...ofTheBank, work: batch.work }] })
+    serve(routes)
+    const first = renderApp(`${page}?batch=${id}`)
+    expect(await screen.findByRole('note')).toHaveTextContent('There is no action yet that lifts this hold')
+    expect(screen.queryByRole('button', { name: 'Check again' })).not.toBeInTheDocument()
+
+    routes[`${listRoute}/${id}`] = { body: { batch: ofTheBank, statement: null } }
+    await first.click(screen.getByRole('link', { name: 'See the payments of this batch' }))
+    await first.click(screen.getByRole('button', { name: 'Stuck only' }))
+    await first.click(await screen.findByRole('link', { name: '2071' }))
+    expect(await screen.findByRole('button', { name: 'Check again' })).toBeInTheDocument()
+    expect(screen.getByRole('note')).toHaveTextContent('There is no action yet that lifts this hold')
+    expect(screen.getByRole('note')).toHaveTextContent('The check leaves this hold as it is')
+  })
+
+  test('says while a check runs that it counts from the first payment and that the hold ends by itself', async () => {
+    const checking = { ...stopped, work: [work('CONFIRMATION', { state: 'WAITING', payments: 0, doneAt: null })] }
+    serve(routesOf({ role: 'OPERATOR', batches: [checking], rechecks: [recheck] }))
+    renderApp(`${page}?batch=${id}`)
+    expect(await screen.findByRole('note')).toHaveTextContent('being checked again from the first one')
+    expect(screen.getByRole('note')).toHaveTextContent('The hold ends by itself')
+    expect(await screen.findByText('Being checked')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Check again' })).not.toBeInTheDocument()
+  })
+
+  test('keeps who had a batch checked again, when, why, where it had stopped and how it ended', async () => {
+    const passed = { ...recheck, recheckId: 8, outcome: 'PASSED', heldSince: '2027-01-05T00:04:00Z', holdEndedAt: '2027-01-05T02:00:00Z' }
+    const received = serve(
+      routesOf({ batches: [batch], rechecks: [passed, { ...recheck, outcome: 'STOPPED_AGAIN', staff: null }], nextRechecks: 7 }),
+    )
+    const user = renderApp(`${page}?batch=${id}`)
+    const history = await region('Checks asked for by staff')
+    const [first, second] = await history.findAllByRole('listitem')
+    expect(first).toHaveTextContent('kim')
+    expect(first).toHaveTextContent('The entry was put right, reference INC-12')
+    expect(first).toHaveTextContent('Payment 701 is not as the ledger recorded it')
+    expect(first).toHaveTextContent('All as recorded')
+    expect(first).toHaveTextContent('Held from Jan 5, 2027')
+    expect(second).toHaveTextContent('a staff member who is not named')
+    expect(second).toHaveTextContent('Stopped again')
+    await user.click(history.getByRole('button', { name: 'Older' }))
+    expect(askedOf(received, `${listRoute}/${id}/rechecks`).at(-1)).toBe('before=7')
   })
 
   test('has plain words for every reason of the API contract', () => {

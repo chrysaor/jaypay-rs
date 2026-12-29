@@ -8,7 +8,11 @@ use sqlx::{FromRow, PgConnection};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
-use super::{begin, draft, evidence::hold, lock_merchant};
+use super::{
+    begin, draft,
+    evidence::{end_the_hold_of_the_work, hold},
+    lock_merchant,
+};
 use crate::{
     adapter::{
         payout_records::{PayoutKept, PayoutRecords, payouts_of},
@@ -29,7 +33,10 @@ const CONFIRMED: &str = "CONFIRMED";
 
 const NEXT: &str = "SELECT work.batch_id, work.kind, work.through_payment_id, work.payments, work.amount, \
          batch.merchant_id, batch.payments AS of_payments, batch.amount AS of_amount, \
-         told.kind AS told_kind, told.transaction_number AS told_number, work.served_at \
+         told.kind AS told_kind, told.transaction_number AS told_number, work.served_at, \
+         EXISTS (SELECT 1 FROM payout_batch_evidence held WHERE held.batch_id = work.batch_id \
+           AND held.kind = 'HOLD' AND held.held_because = 'PAYOUTS_DO_NOT_MATCH' AND held.told_kind = told.kind \
+           AND held.ended_at IS NULL) AS holds_its_batch \
      FROM payout_batch_work work JOIN payout_batch batch USING (batch_id) \
      JOIN payout_batch_evidence told ON told.batch_id = work.batch_id AND CASE work.kind \
        WHEN 'CONFIRMATION' THEN told.kind = 'MOVEMENT' WHEN 'REVERSAL' THEN told.kind = 'RETURN' \
@@ -95,6 +102,7 @@ struct Next {
     told_kind: String,
     told_number: i64,
     served_at: OffsetDateTime,
+    holds_its_batch: bool,
 }
 
 enum Turn {
@@ -243,6 +251,10 @@ impl Next {
                 Ok(0)
             }
             Ok((progress, unwritten)) => {
+                let ends_its_hold = last && self.holds_its_batch;
+                if ends_its_hold {
+                    lock_merchant(tx, self.merchant_id).await?;
+                }
                 self.write(tx, work, &unwritten).await?;
                 sqlx::query(ADVANCE)
                     .bind(self.batch_id)
@@ -251,8 +263,11 @@ impl Next {
                     .bind(progress.payments)
                     .bind(progress.amount)
                     .bind(last)
-                    .execute(tx)
+                    .execute(&mut *tx)
                     .await?;
+                if ends_its_hold {
+                    end_the_hold_of_the_work(tx, self.batch_id, work, &self.told_kind).await?;
+                }
                 Ok(progress.payments - self.payments)
             }
         }

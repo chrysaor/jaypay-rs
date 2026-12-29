@@ -117,14 +117,14 @@ const reasons: Record<string, Reason> = {
     tone: 'danger',
     title: 'The making of the batch stopped',
     why: 'A payment is not as the ledger recorded it, or the sum is not.',
-    todo: 'An operator compares the payment with the ledger. There is no action yet that starts the making again.',
+    todo: 'An operator compares the payment with the ledger and has the cause put right. The operator then opens this merchant under Batches and has it checked again.',
   },
   HELD_BY_EVIDENCE: {
     label: 'Earlier batch held',
     tone: 'danger',
     title: 'An earlier batch of this merchant is held',
-    why: 'What the bank said about the earlier batch does not agree, so nothing more is sent to this merchant.',
-    todo: 'An operator reconciles the held batch with the bank. There is no action yet that lifts a hold.',
+    why: 'What the bank said about the earlier batch does not agree, or a payment of it is not as the ledger recorded it. Nothing more is sent to this merchant.',
+    todo: 'An operator opens the held batch under Batches. It says what keeps it and what can be done.',
   },
   LAST_BATCH_UNFINISHED: {
     label: 'Earlier batch unfinished',
@@ -216,12 +216,27 @@ const heldWhy: Words = {
   PAYOUTS_DO_NOT_MATCH: 'A payment of the batch, or their sum, is not as the ledger recorded it.',
 }
 
-function stoppedAt(payment: string | null) {
+export function stoppedAt(payment: string | null) {
   return payment === null ? 'The sum of the payments is not that of the batch.' : `Payment ${payment} is not as the ledger recorded it.`
 }
 
 function matched(statement: OnTheStatement[] | null) {
   return statement !== null && statement.length > 0 && statement.every(({ state }) => state === 'MATCHED')
+}
+
+export function isStopped({ draft, work }: PayoutBatch) {
+  return draft.stoppedAt !== null || work.some(({ state }) => state === 'STOPPED')
+}
+
+function whatEndsTheHold(batch: PayoutBatch) {
+  const stopped = isStopped(batch)
+  if (batch.held?.reason !== 'PAYOUTS_DO_NOT_MATCH') {
+    const beside = stopped ? ' A record of its payments stopped too and can be checked again below. The check leaves this hold as it is.' : ''
+    return `An operator reconciles the batch with the bank. There is no action yet that lifts this hold.${beside}`
+  }
+  return stopped
+    ? 'An operator compares it with the ledger, has the cause put right and then has it checked again below. The hold ends once every payment is as recorded.'
+    : 'The payments are being checked again from the first one. The hold ends by itself once every payment is as recorded.'
 }
 
 export function troubleOf({ batch, statement }: BatchDetail): Trouble | null {
@@ -232,7 +247,7 @@ export function troubleOf({ batch, statement }: BatchDetail): Trouble | null {
       tone: 'danger',
       title: 'The batch is held, and this merchant gets no other payout',
       why: `${wordsOf(heldWhy, reason)}${also}`,
-      todo: 'An operator reconciles the batch with the bank. There is no action yet that lifts a hold.',
+      todo: whatEndsTheHold(batch),
       since,
       checks: [
         { said: 'The bank proved how the transfer ended', holds: batch.closedAs !== null },
@@ -246,7 +261,7 @@ export function troubleOf({ batch, statement }: BatchDetail): Trouble | null {
       tone: 'danger',
       title: 'The making of the batch stopped, and nothing was sent',
       why: stoppedAt(batch.draft.stoppedAtPayment),
-      todo: 'An operator compares it with the ledger. There is no action yet that starts the making again.',
+      todo: 'An operator compares it with the ledger, has the cause put right and then has it checked again below.',
       since: batch.since,
       checks: [],
     }
@@ -381,6 +396,28 @@ export function stepsOf({ batch, statement }: BatchDetail, settlement: Settlemen
     ...steps,
     step('Money that came back', state, `${formatDateTime(batch.returnedAt)}${number}. ${reversal.note}. Statement: ${line.note}`, reversal.bar),
   ]
+}
+
+const outcomes: Record<string, Badge> = {
+  CHECKING: { label: 'Being checked', tone: 'warn' },
+  PASSED: { label: 'All as recorded', tone: 'ok' },
+  STOPPED_AGAIN: { label: 'Stopped again', tone: 'danger' },
+  DROPPED: { label: 'Making given up', tone: 'off' },
+}
+
+export function outcomeOf(outcome: string): Badge {
+  return outcomes[outcome] ?? { label: outcome }
+}
+
+const checked: Words = {
+  DRAFT: 'The making of the batch',
+  CONFIRMATION: 'The confirmation of the payments',
+  REVERSAL: 'The taking back of the payments',
+  RELEASE: 'The release of the payments',
+}
+
+export function checkedOf(kind: string) {
+  return wordsOf(checked, kind)
 }
 
 const paymentStates: Record<string, Badge> = {
