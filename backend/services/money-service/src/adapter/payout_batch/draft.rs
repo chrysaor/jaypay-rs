@@ -90,8 +90,8 @@ const EMPTIED: &str = "UPDATE payout_batch_draft SET served_at = clock_timestamp
 const SEAL: &str = "WITH sealed AS ( \
          UPDATE payout_batch_draft SET served_at = clock_timestamp(), sealed_at = clock_timestamp() \
          WHERE batch_id = $1 RETURNING batch_id, merchant_id, currency, payout_day, amount, payments) \
-     INSERT INTO payout_batch (batch_id, merchant_id, currency, payout_day, amount, payments) \
-     SELECT batch_id, merchant_id, currency, payout_day, amount, payments FROM sealed";
+     INSERT INTO payout_batch (batch_id, merchant_id, currency, payout_day, amount, payments, made_at) \
+     SELECT batch_id, merchant_id, currency, payout_day, amount, payments, now() FROM sealed";
 
 const PUT_BEHIND: &str = "UPDATE payout_batch_draft SET served_at = clock_timestamp() \
      WHERE batch_id = $1 AND sealed_at IS NULL AND emptied_at IS NULL AND stopped_at IS NULL";
