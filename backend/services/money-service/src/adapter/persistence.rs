@@ -870,49 +870,32 @@ impl Store for PgMoney {
                  WHERE line.account_type IN ('MERCHANT_PAYABLES', 'MERCHANT_RECEIVABLES', 'BANK_TRANSFER_CLEARING') AND ",
             counted!(),
             " ), merchants AS ( \
-                 SELECT account_owner AS merchant_id, -sum(amount) AS payables FROM counted \
-                 WHERE account_type = 'MERCHANT_PAYABLES' AND ($2::text IS NULL OR account_owner > $2) \
-                 GROUP BY account_owner ORDER BY account_owner LIMIT $3 \
+                 SELECT account_owner AS merchant_id, \
+                        -sum(amount) FILTER (WHERE account_type = 'MERCHANT_PAYABLES') AS payables, \
+                        sum(amount) FILTER (WHERE account_type = 'MERCHANT_RECEIVABLES') AS receivable, \
+                        count(DISTINCT entry_key) FILTER (WHERE entry_key LIKE 'refund:%') AS refunds \
+                 FROM counted WHERE account_type IN ('MERCHANT_PAYABLES', 'MERCHANT_RECEIVABLES') \
+                   AND ($2::text IS NULL OR account_owner > $2) \
+                 GROUP BY account_owner HAVING bool_or(account_type = 'MERCHANT_PAYABLES') \
+                 ORDER BY account_owner LIMIT $3 \
              ), payouts AS ( \
-                 SELECT entry_key AS payout_key, account_owner AS merchant_id \
-                 FROM counted WHERE account_type = 'MERCHANT_PAYABLES' AND entry_key LIKE 'payout:%' \
-                   AND account_owner IN (SELECT merchant_id FROM merchants) \
-                 GROUP BY entry_key, account_owner \
-             ), sent AS ( \
-                 SELECT entry_key AS payout_key, -sum(amount) AS recorded FROM counted \
-                 WHERE account_type = 'BANK_TRANSFER_CLEARING' AND account_owner = entry_key \
-                   AND entry_key IN (SELECT payout_key FROM payouts) \
-                 GROUP BY entry_key \
-             ), clearing AS ( \
-                 SELECT account_owner AS payout_key, -sum(amount) AS open FROM counted \
-                 WHERE account_type = 'BANK_TRANSFER_CLEARING' \
-                   AND account_owner IN (SELECT payout_key FROM payouts) \
-                 GROUP BY account_owner \
+                 SELECT min(account_owner) FILTER (WHERE account_type = 'MERCHANT_PAYABLES') AS merchant_id, \
+                        -sum(amount) FILTER (WHERE account_type = 'BANK_TRANSFER_CLEARING' \
+                          AND account_owner = entry_key) AS recorded, \
+                        -sum(amount) FILTER (WHERE account_type = 'BANK_TRANSFER_CLEARING') AS open \
+                 FROM counted WHERE account_type = 'BANK_TRANSFER_CLEARING' \
+                   OR (account_type = 'MERCHANT_PAYABLES' AND entry_key LIKE 'payout:%') \
+                 GROUP BY CASE account_type WHEN 'BANK_TRANSFER_CLEARING' THEN account_owner ELSE entry_key END \
              ), paid_out AS ( \
-                 SELECT payouts.merchant_id, sum(coalesce(clearing.open, 0)) AS open, \
-                        sum(coalesce(sent.recorded, 0) - coalesce(clearing.open, 0)) AS confirmed \
-                 FROM payouts LEFT JOIN clearing ON clearing.payout_key = payouts.payout_key \
-                 LEFT JOIN sent ON sent.payout_key = payouts.payout_key \
-                 GROUP BY payouts.merchant_id \
-             ), refunded AS ( \
-                 SELECT account_owner AS merchant_id, count(DISTINCT entry_key) AS refunds FROM counted \
-                 WHERE account_type IN ('MERCHANT_PAYABLES', 'MERCHANT_RECEIVABLES') AND entry_key LIKE 'refund:%' \
-                   AND account_owner IN (SELECT merchant_id FROM merchants) \
-                 GROUP BY account_owner \
-             ), owed AS ( \
-                 SELECT account_owner AS merchant_id, sum(amount) AS receivable FROM counted \
-                 WHERE account_type = 'MERCHANT_RECEIVABLES' \
-                   AND account_owner IN (SELECT merchant_id FROM merchants) \
-                 GROUP BY account_owner \
+                 SELECT merchant_id, sum(coalesce(open, 0)) AS open, \
+                        sum(coalesce(recorded, 0) - coalesce(open, 0)) AS confirmed \
+                 FROM payouts WHERE merchant_id IS NOT NULL GROUP BY merchant_id \
              ) \
              SELECT merchants.merchant_id, merchants.payables::bigint AS payables, \
                     coalesce(paid_out.open, 0)::bigint AS open_payouts, \
                     coalesce(paid_out.confirmed, 0)::bigint AS confirmed_payouts, \
-                    coalesce(refunded.refunds, 0)::bigint AS refunds, \
-                    coalesce(owed.receivable, 0)::bigint AS receivable \
+                    merchants.refunds, coalesce(merchants.receivable, 0)::bigint AS receivable \
              FROM merchants LEFT JOIN paid_out ON paid_out.merchant_id = merchants.merchant_id \
-             LEFT JOIN refunded ON refunded.merchant_id = merchants.merchant_id \
-             LEFT JOIN owed ON owed.merchant_id = merchants.merchant_id \
              ORDER BY merchants.merchant_id"
         ))
         .bind(page.up_to)
