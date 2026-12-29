@@ -115,12 +115,28 @@ Keep delivery off until every ledger instance has money migration 0092 and its r
 Stuck only on the Payout batches page lists the held batches, the returned ones and the drafts that stopped. It says of a held batch whether the bank proved its end, whether the statement agrees and whether the work on its payments stopped. This query lists each held batch of the ledger with its reason and its start:
 
 ```sql
-SELECT b.merchant_id, b.batch_id, b.amount, b.closed_as, e.held_because, e.told_kind, e.told_number, e.recorded_at
+SELECT b.merchant_id, b.batch_id, b.amount, b.closed_as, e.hold_number, e.held_because, e.told_kind, e.told_number, e.told_hold, e.recorded_at
 FROM payout_batch_evidence e JOIN payout_batch b USING (batch_id)
 WHERE e.kind = 'HOLD' AND e.ended_at IS NULL ORDER BY e.recorded_at;
 ```
 
-The merchant gets no batch and no grant meanwhile, and the amount stays unresolved. A movement or a return the bank proves is booked beside the hold. A hold for `PAYOUTS_DO_NOT_MATCH` ends when [a check of the stopped work](scheduled-jobs.md#check-a-stopped-batch-again) finds every payment as recorded. For every other reason compare the bank, and for a stopped work beside it do both. Compare the batch with `payout_batch_bank_evidence` and `payout_batch_delivery` of banking-service and with the statement of the bank. No action lifts a hold for what the bank said yet. A row with `ended_at` is a hold that is over, `ended_because` says how: `CHECKED_AGAIN` with the check in `ended_by_recheck`, or `TAKEN_OVER_BY_THE_BANK` when a hold for what the bank said took its place. Do not delete the row and do not change the usage by hand.
+The merchant gets no batch and no grant meanwhile, and the amount stays unresolved. A movement or a return the bank proves is booked beside the hold. A hold for `PAYOUTS_DO_NOT_MATCH` ends when [a check of the stopped work](scheduled-jobs.md#check-a-stopped-batch-again) finds every payment as recorded. For every other reason compare the bank, and for a stopped work beside it do both. Compare the batch with `payout_batch_bank_evidence` and `payout_batch_delivery` of banking-service and with the statement of the bank. A row with `ended_at` is a hold that is over, `ended_because` says how: `CHECKED_AGAIN` with the check in `ended_by_recheck`, `TAKEN_OVER_BY_THE_BANK` when a hold for what the bank said took its place, or `RELEASED` with the request in `ended_by_release`. Do not delete the row and do not change the usage by hand.
+
+To release the holds for what the bank said:
+
+1. Open the batch on the Payout batches page. Under Release of the holds it lists what the ledger cannot prove yet. A movement or a return has to agree with one line of a statement that the bank did not change afterwards. For a refused or cancelled batch every statement from the day of the grant through the second banking day after the later of the grant and the last hold has to be taken, and none may name the transfer. The page names that day. A batch of which the bank sent money back cannot be released before the ledger booked the return of the whole amount, and not at all when more came back than that one return, and no action finishes such a batch yet. A stopped record of the payments is [checked again](scheduled-jobs.md#check-a-stopped-batch-again) first. Nothing on the page writes a fact of the bank: mend the statement or the evidence at its source.
+2. As an operator press Release the holds and give the reason. The request names the last hold you saw.
+3. Another staff member approves it on the Approvals page, under Wallets and the ledger. The ledger checks everything again then. When a hold came meanwhile or a line changed, the approval ends as overtaken, the batch stays held and step 1 begins again.
+
+A release sends no money. The amount leaves what is unresolved, payment-service settles what is left of the batch in its next run, and the merchant is in the ordinary batch of the next payout day. `payout_batch_hold_release` keeps each request with its approval:
+
+```sql
+SELECT r.release_id, r.approval_id, r.through_hold, r.asked_at, a.status, a.requested_by, a.outcome
+FROM payout_batch_hold_release r JOIN approval_request a ON a.approval_id = r.approval_id
+WHERE r.batch_id = '<batch id>' ORDER BY r.release_id;
+```
+
+banking-service numbers its own holds in `payout_batch_delivery.hold_number`, with the cause in `held_because`. It does not hear of a release, and a state of the records of the bank it held once makes no second hold. When the records change again, it sends a hold with the next number and the batch is held again.
 
 To stop delivery, keep the switch off and wait for in-flight requests to finish. Preserve the delivery rows and inspect outstanding attempts before rolling back. Review all outstanding holds before any restart. A banking-service of 0.22.0 reads none of the batch tables.
 

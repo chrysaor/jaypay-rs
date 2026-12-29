@@ -75,9 +75,18 @@ impl Sent {
         &self.banking.database
     }
 
+    fn held_with(&self, number: i64, sent_back: &str) -> Value {
+        let mut held = self.held();
+        held["holdNumber"] = number.into();
+        held["sentBack"] = sent_back.into();
+        held
+    }
+
     fn held(&self) -> Value {
         let mut held = self.told.clone();
         held["kind"] = "HOLD".into();
+        held["holdNumber"] = 1.into();
+        held["sentBack"] = "NOTHING".into();
         held.as_object_mut().unwrap().remove("transactionNumber");
         held.as_object_mut().unwrap().remove("ofTheAccount");
         held
@@ -341,6 +350,70 @@ async fn another_answer_of_the_bank_holds_the_batch_before_while_and_after_the_l
 }
 
 #[tokio::test]
+async fn each_new_contradiction_of_a_held_batch_is_a_hold_of_the_next_number_and_a_repeat_is_none()
+{
+    for kind in ["REFUSAL", "CANCELLATION"] {
+        let sent = sent(kind).await;
+        let ledger = EvidenceLedger::answering(StatusCode::OK).await;
+        let telling = worker(sent.database(), &ledger.url);
+        deliver_what_is_due(&telling).await;
+        sent.contradict().await;
+        deliver_what_is_due(&telling).await;
+        assert_eq!(ledger.heard(), [sent.told.clone(), sent.held()]);
+        for _ in 0..2 {
+            assert_eq!(sent.sender.inquire(&sent.batch).await, StatusCode::ACCEPTED);
+            sent.all_due().await;
+            deliver_what_is_due(&telling).await;
+            assert_eq!(ledger.heard(), [] as [Value; 0], "{kind}");
+        }
+
+        sent.sql("UPDATE pretend_bank_received_transfer SET refusal_message = 'late'")
+            .await;
+        sent.all_due().await;
+        deliver_what_is_due(&telling).await;
+
+        let mut second = sent.held();
+        second["holdNumber"] = 2.into();
+        assert_eq!(ledger.heard(), [second], "{kind}");
+        bank(&sent.banking)
+            .correct_booking(&key_of(&sent.batch), Some(4999))
+            .await;
+        deliver_what_is_due(&telling).await;
+        let mut third = sent.held();
+        third["holdNumber"] = 3.into();
+        assert_eq!(ledger.heard(), [third], "{kind}");
+        for _ in 0..2 {
+            sent.all_due().await;
+            deliver_what_is_due(&telling).await;
+        }
+        assert_eq!(ledger.heard(), [] as [Value; 0], "{kind}");
+        let holds: Vec<(i64, String, bool)> = sqlx::query_as(
+            "SELECT hold_number, held_because, acknowledged_at IS NOT NULL
+             FROM payout_batch_delivery WHERE kind = 'HOLD' ORDER BY hold_number",
+        )
+        .fetch_all(sent.database().pool())
+        .await
+        .unwrap();
+        assert_eq!(
+            holds,
+            [
+                (1, "BANK_ANSWER".to_owned(), true),
+                (2, "NO_LONGER_PROVEN".to_owned(), true),
+                (3, "BOOKING_CORRECTED".to_owned(), true)
+            ],
+            "{kind}"
+        );
+        let seen: i64 = sqlx::query_scalar(
+            "SELECT count(DISTINCT held_on) FROM payout_batch_delivery WHERE kind = 'HOLD'",
+        )
+        .fetch_one(sent.database().pool())
+        .await
+        .unwrap();
+        assert_eq!(seen, 3);
+    }
+}
+
+#[tokio::test]
 async fn a_closed_batch_is_looked_at_again_without_an_inquiry_and_held_when_its_booking_changed() {
     for kind in ["REFUSAL", "CANCELLATION"] {
         let sent = sent(kind).await;
@@ -520,7 +593,13 @@ async fn a_correction_that_waits_does_not_miss_the_first_look_at_the_booking() {
         .into_iter()
         .map(|(_, kind, _)| kind)
         .collect();
-    assert_eq!(kinds, ["HOLD"]);
+    assert_eq!(kinds, ["HOLD", "HOLD"]);
+    let held: Vec<String> =
+        sqlx::query_scalar("SELECT held_because FROM payout_batch_delivery ORDER BY hold_number")
+            .fetch_all(banking.database.pool())
+            .await
+            .unwrap();
+    assert_eq!(held, ["BOOKING_CORRECTED", "BANK_ANSWER"]);
 }
 
 #[tokio::test]
@@ -609,7 +688,174 @@ async fn a_return_is_told_after_its_movement_was_taken_and_with_both_numbers() {
         .correct_booking(&request, Some(4999))
         .await;
     assert!(telling.deliver_once().await.unwrap());
+    assert_eq!(ledger.heard(), [sent.held_with(1, "BEYOND_THE_RETURN")]);
+}
+
+#[tokio::test]
+async fn money_the_bank_sends_back_again_after_the_return_was_told_is_a_hold_beyond_the_return() {
+    let sent = sent("MOVEMENT").await;
+    let ledger = EvidenceLedger::answering(StatusCode::OK).await;
+    let telling = worker(sent.database(), &ledger.url);
+    deliver_what_is_due(&telling).await;
+    returned(&sent, 30_000_000).await;
+    sent.all_due().await;
+    deliver_what_is_due(&telling).await;
+    sent.is(&[("MOVEMENT", true), ("RETURN", true)]).await;
+    ledger.heard();
+
+    returned(&sent, 30_000_000).await;
+    sent.all_due().await;
+    deliver_what_is_due(&telling).await;
+
+    assert_eq!(ledger.heard(), [sent.held_with(1, "BEYOND_THE_RETURN")]);
+    for _ in 0..2 {
+        sent.all_due().await;
+        deliver_what_is_due(&telling).await;
+    }
+    assert_eq!(ledger.heard(), [] as [Value; 0]);
+}
+
+#[tokio::test]
+async fn a_return_that_the_ledger_refused_is_held_as_one_the_ledger_still_awaits() {
+    let sent = sent("MOVEMENT").await;
+    let ledger = EvidenceLedger::answering(StatusCode::OK).await;
+    let telling = worker(sent.database(), &ledger.url);
+    deliver_what_is_due(&telling).await;
+    returned(&sent, 30_000_000).await;
+    ledger.heard();
+    ledger.answer(StatusCode::CONFLICT, "");
+    sent.all_due().await;
+    deliver_what_is_due(&telling).await;
+    sent.is(&[("MOVEMENT", true), ("RETURN", false), ("HOLD", false)])
+        .await;
+
+    ledger.answer(StatusCode::OK, "");
+    sent.sql("UPDATE payout_batch_delivery SET due_at = statement_timestamp() WHERE kind = 'HOLD'")
+        .await;
+    deliver_what_is_due(&telling).await;
+
+    assert_eq!(
+        ledger.heard().last(),
+        Some(&sent.held_with(1, "AWAITS_RETURN"))
+    );
+}
+
+#[tokio::test]
+async fn a_hold_says_whether_the_bank_sent_money_back_that_is_not_proven_as_a_return() {
+    let sent = sent("MOVEMENT").await;
+    let ledger = EvidenceLedger::answering(StatusCode::OK).await;
+    let telling = worker(sent.database(), &ledger.url);
+    deliver_what_is_due(&telling).await;
+    ledger.heard();
+    bank(&sent.banking)
+        .correct_booking(&key_of(&sent.batch), Some(4999))
+        .await;
+    deliver_what_is_due(&telling).await;
     assert_eq!(ledger.heard(), [sent.held()]);
+
+    returned(&sent, 30_000_000).await;
+    sent.all_due().await;
+    deliver_what_is_due(&telling).await;
+
+    assert_eq!(ledger.heard(), [sent.held_with(2, "AWAITS_RETURN")]);
+    for _ in 0..2 {
+        sent.all_due().await;
+        deliver_what_is_due(&telling).await;
+    }
+    assert_eq!(ledger.heard(), [] as [Value; 0]);
+    let kept: Vec<(i64, String)> = sqlx::query_as(
+        "SELECT hold_number, sent_back FROM payout_batch_delivery
+         WHERE kind = 'HOLD' ORDER BY hold_number",
+    )
+    .fetch_all(sent.database().pool())
+    .await
+    .unwrap();
+    assert_eq!(
+        kept,
+        [(1, "NOTHING".to_owned()), (2, "AWAITS_RETURN".to_owned())]
+    );
+}
+
+#[tokio::test]
+async fn a_return_that_stops_being_proven_is_a_new_hold_though_nothing_else_changed() {
+    let sent = sent("MOVEMENT").await;
+    let ledger = EvidenceLedger::answering(StatusCode::OK).await;
+    let telling = worker(sent.database(), &ledger.url);
+    deliver_what_is_due(&telling).await;
+    let (request, _) = returned(&sent, 30_000_000).await;
+    ledger.answer(StatusCode::CONFLICT, "");
+    sent.all_due().await;
+    deliver_what_is_due(&telling).await;
+    ledger.answer(StatusCode::OK, "");
+    sent.sql("UPDATE payout_batch_delivery SET due_at = statement_timestamp() WHERE kind = 'HOLD'")
+        .await;
+    deliver_what_is_due(&telling).await;
+    assert_eq!(
+        ledger.heard().last(),
+        Some(&sent.held_with(1, "AWAITS_RETURN"))
+    );
+
+    sqlx::query(
+        "UPDATE pretend_bank_received_transfer SET received_at = received_at - interval '1 day'
+         WHERE request_id = $1",
+    )
+    .bind(&request)
+    .execute(sent.database().pool())
+    .await
+    .unwrap();
+    sent.all_due().await;
+    deliver_what_is_due(&telling).await;
+
+    assert_eq!(
+        ledger.heard().last(),
+        Some(&sent.held_with(2, "BEYOND_THE_RETURN"))
+    );
+}
+
+#[tokio::test]
+async fn what_the_bank_shows_again_after_it_showed_something_else_is_a_new_hold() {
+    let sent = sent("MOVEMENT").await;
+    let ledger = EvidenceLedger::answering(StatusCode::OK).await;
+    let telling = worker(sent.database(), &ledger.url);
+    deliver_what_is_due(&telling).await;
+    let (request, _) = returned(&sent, 30_000_000).await;
+    ledger.answer(StatusCode::CONFLICT, "");
+    sent.all_due().await;
+    deliver_what_is_due(&telling).await;
+
+    for (days, sent_back) in [
+        (-1, "BEYOND_THE_RETURN"),
+        (1, "AWAITS_RETURN"),
+        (-1, "BEYOND_THE_RETURN"),
+    ] {
+        sqlx::query(
+            "UPDATE pretend_bank_received_transfer SET received_at = received_at + $2 * interval '1 day'
+             WHERE request_id = $1",
+        )
+        .bind(&request)
+        .bind(days)
+        .execute(sent.database().pool())
+        .await
+        .unwrap();
+        for _ in 0..2 {
+            sent.all_due().await;
+            deliver_what_is_due(&telling).await;
+        }
+        let last: String = sqlx::query_scalar(
+            "SELECT sent_back FROM payout_batch_delivery WHERE kind = 'HOLD' ORDER BY hold_number DESC LIMIT 1",
+        )
+        .fetch_one(sent.database().pool())
+        .await
+        .unwrap();
+        assert_eq!(last, sent_back);
+    }
+
+    let holds: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM payout_batch_delivery WHERE kind = 'HOLD'")
+            .fetch_one(sent.database().pool())
+            .await
+            .unwrap();
+    assert_eq!(holds, 4);
 }
 
 #[tokio::test]
@@ -632,7 +878,11 @@ async fn a_return_of_a_part_twice_or_taken_back_is_held_and_never_told_as_a_retu
 
         assert!(telling.deliver_once().await.unwrap(), "{case}");
 
-        assert_eq!(ledger.heard(), [sent.held()], "{case}");
+        assert_eq!(
+            ledger.heard(),
+            [sent.held_with(1, "AWAITS_RETURN")],
+            "{case}"
+        );
         sent.is(&[("MOVEMENT", true), ("HOLD", true)]).await;
         assert!(!telling.deliver_once().await.unwrap());
     }
@@ -649,7 +899,10 @@ async fn a_return_that_is_proven_only_after_the_hold_is_told_beside_it() {
         .correct_booking(&request, Some(4999))
         .await;
     deliver_what_is_due(&telling).await;
-    assert_eq!(ledger.heard(), [sent.told.clone(), sent.held()]);
+    assert_eq!(
+        ledger.heard(),
+        [sent.told.clone(), sent.held_with(1, "AWAITS_RETURN")]
+    );
     sent.all_due().await;
     deliver_what_is_due(&telling).await;
     assert_eq!(ledger.heard(), [] as [Value; 0]);

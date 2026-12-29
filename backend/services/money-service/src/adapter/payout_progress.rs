@@ -99,7 +99,8 @@ macro_rules! progress_of {
                returned.transaction_number AS return_number, returned.recorded_at AS returned_at, \
                returned.return_request_id, \
                CASE WHEN hold.batch_id IS NOT NULL THEN jsonb_build_object('since', hold.recorded_at, \
-                 'because', hold.held_because, 'told_kind', hold.told_kind, 'told_number', hold.told_number) END AS held, \
+                 'number', hold.hold_number, 'because', hold.held_because, 'told_kind', hold.told_kind, \
+                 'told_number', hold.told_number) END AS held, \
                (SELECT coalesce(jsonb_agg(work ORDER BY work.queued_at, work.kind), '[]') \
                 FROM payout_batch_work work WHERE work.batch_id = draft.batch_id) AS work \
              FROM payout_batch_draft draft \
@@ -110,7 +111,8 @@ macro_rules! progress_of {
              LEFT JOIN LATERAL (SELECT * FROM payout_batch_evidence told \
                WHERE told.batch_id = draft.batch_id AND told.kind = 'RETURN' LIMIT 1) returned ON true \
              LEFT JOIN LATERAL (SELECT * FROM payout_batch_evidence told \
-               WHERE told.batch_id = draft.batch_id AND told.kind = 'HOLD' AND told.ended_at IS NULL LIMIT 1) hold ON true \
+               WHERE told.batch_id = draft.batch_id AND told.kind = 'HOLD' AND told.ended_at IS NULL \
+               ORDER BY told.hold_number LIMIT 1) hold ON true \
              WHERE draft.batch_id = ANY(ARRAY(",
             $listed,
             ")) ORDER BY draft.batch_id DESC"
@@ -124,7 +126,7 @@ pub const EVERY: &str = progress_of!(
 );
 
 pub const STUCK: &str = progress_of!(
-    "(SELECT batch_id FROM payout_batch_evidence WHERE kind = 'HOLD' AND ended_at IS NULL AND batch_id < $1 \
+    "(SELECT DISTINCT batch_id FROM payout_batch_evidence WHERE kind = 'HOLD' AND ended_at IS NULL AND batch_id < $1 \
         ORDER BY batch_id DESC LIMIT $2) \
      UNION (SELECT batch_id FROM payout_batch_evidence WHERE kind = 'RETURN' AND batch_id < $1 \
         ORDER BY batch_id DESC LIMIT $2) \

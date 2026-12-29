@@ -232,7 +232,7 @@ function whatEndsTheHold(batch: PayoutBatch) {
   const stopped = isStopped(batch)
   if (batch.held?.reason !== 'PAYOUTS_DO_NOT_MATCH') {
     const beside = stopped ? ' A record of its payments stopped too and can be checked again below. The check leaves this hold as it is.' : ''
-    return `An operator reconciles the batch with the bank. There is no action yet that lifts this hold.${beside}`
+    return `An operator reconciles the batch with the bank and then asks below to release the hold, and another staff member approves it. Nothing is sent at once: the payments that are left go into the batch of the next payout day.${beside}`
   }
   return stopped
     ? 'An operator compares it with the ledger, has the cause put right and then has it checked again below. The hold ends once every payment is as recorded.'
@@ -396,6 +396,45 @@ export function stepsOf({ batch, statement }: BatchDetail, settlement: Settlemen
     ...steps,
     step('Money that came back', state, `${formatDateTime(batch.returnedAt)}${number}. ${reversal.note}. Statement: ${line.note}`, reversal.bar),
   ]
+}
+
+const unmet: Words = {
+  OUTCOME_NOT_PROVEN: 'The bank has not proven how the transfer ended.',
+  MOVEMENT_NOT_ON_THE_STATEMENT: 'The transfer does not agree with one line of a bank statement, or the bank changed or withdrew that line.',
+  RETURN_NOT_ON_THE_STATEMENT:
+    'The money that came back does not agree with one line of a bank statement, or the bank changed or withdrew that line.',
+  STATEMENT_NOT_COMPLETE:
+    'Not every bank statement from the day of the grant to the second banking day after the last hold has been compared, so a line of this transfer could still come.',
+  BANK_HOLIDAYS_NOT_LISTED:
+    'The bank holidays after the last hold are not listed in this release, so the last statement to wait for is not known. A release that lists them is needed.',
+  RETURN_NOT_PROVEN:
+    'The bank sent money of this transfer back, and the ledger has not booked it as one return of the whole amount, or more came back than that return. The holds stay until the bank service proves the return. A return of a part or a second return cannot be finished here yet.',
+  REQUEST_ON_THE_STATEMENT: 'A bank statement has a line of this transfer, although the bank said that no money moved.',
+  PAYMENTS_STOPPED: 'A record of the payments of this batch stopped. Have it checked again first.',
+}
+
+export function unmetOf(code: string, statementsThrough: string | null) {
+  if (code === 'STATEMENT_NOT_COMPLETE' && statementsThrough !== null)
+    return `Not every bank statement from the day of the grant through ${statementsThrough} has been compared. That day is the second banking day after the later of the grant and the last hold, and a line of this transfer could come until then.`
+  return wordsOf(unmet, code)
+}
+
+const holdEnds: Record<string, Badge> = {
+  RELEASED: { label: 'Released', tone: 'ok' },
+  CHECKED_AGAIN: { label: 'Ended by a check', tone: 'ok' },
+  TAKEN_OVER_BY_THE_BANK: { label: 'Became a hold of the bank', tone: 'off' },
+}
+
+export function holdEndOf(endedBecause: string | null): Badge {
+  return endedBecause === null ? { label: 'Open', tone: 'danger' } : (holdEnds[endedBecause] ?? { label: endedBecause })
+}
+
+export function heldWhyOf(reason: string) {
+  return wordsOf(heldWhy, reason)
+}
+
+export function toldOf(kind: string) {
+  return wordsOf(told, kind)
 }
 
 const outcomes: Record<string, Badge> = {

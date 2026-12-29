@@ -19,6 +19,7 @@ mod draft;
 mod evidence;
 pub mod posting;
 pub mod recheck;
+pub mod release;
 mod work;
 pub use draft::Draft;
 use draft::{close_the_target, open_draft};
@@ -80,6 +81,7 @@ pub struct Work {
 pub struct Held {
     #[serde(with = "time::serde::rfc3339")]
     pub since: OffsetDateTime,
+    pub number: i64,
     pub because: String,
     pub told_kind: String,
     pub told_number: Option<i64>,
@@ -117,9 +119,10 @@ macro_rules! batch_columns {
               AND kind IN ('MOVEMENT', 'REFUSAL', 'CANCELLATION')) AS transaction_number, \
            (SELECT transaction_number FROM payout_batch_evidence e WHERE e.batch_id = payout_batch.batch_id \
               AND kind = 'RETURN') AS return_number, \
-           (SELECT jsonb_build_object('since', recorded_at, 'because', held_because, 'told_kind', told_kind, \
-                     'told_number', told_number) \
-            FROM payout_batch_evidence e WHERE e.batch_id = payout_batch.batch_id AND kind = 'HOLD' AND ended_at IS NULL) AS held, \
+           (SELECT jsonb_build_object('since', recorded_at, 'number', hold_number, 'because', held_because, \
+                     'told_kind', told_kind, 'told_number', told_number) \
+            FROM payout_batch_evidence e WHERE e.batch_id = payout_batch.batch_id AND kind = 'HOLD' AND ended_at IS NULL \
+            ORDER BY hold_number LIMIT 1) AS held, \
            (SELECT coalesce(jsonb_agg(w ORDER BY w.queued_at, w.kind), '[]') \
             FROM payout_batch_work w WHERE w.batch_id = payout_batch.batch_id) AS work, \
            (SELECT w.batch_id FROM payout_batch_work w JOIN payout_batch other USING (batch_id) \

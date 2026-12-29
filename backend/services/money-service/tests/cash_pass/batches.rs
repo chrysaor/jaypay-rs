@@ -14,8 +14,8 @@ const NUMBER: i64 = 100;
 const RETURN_NUMBER: i64 = 201;
 const RETURN_REQUEST: &str = "return-of-100";
 const BATCH: &str = "0198a000-0000-7000-8000-000000000001";
-const HOLD: &str = "INSERT INTO payout_batch_evidence (batch_id, kind, held_because, told_kind) \
-     SELECT batch_id, 'HOLD', 'TOLD_BY_BANKING', 'HOLD' FROM payout_batch";
+const HOLD: &str = "INSERT INTO payout_batch_evidence (batch_id, kind, held_because, told_kind, hold_number, told_hold, told_sent_back) \
+     SELECT batch_id, 'HOLD', 'TOLD_BY_BANKING', 'HOLD', 1, 1, 'NOTHING' FROM payout_batch";
 
 fn request() -> String {
     format!("payout-batch-{BATCH}")

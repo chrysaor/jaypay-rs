@@ -323,7 +323,7 @@ async fn a_hold_stays_while_the_movement_and_the_return_proven_later_are_booked(
 #[tokio::test(flavor = "multi_thread")]
 async fn a_movement_proven_before_the_hold_is_told_beside_it() {
     let sent = Sent::to("100-1").await;
-    sent.in_bank("INSERT INTO payout_batch_delivery (batch_id, kind) SELECT batch_id, 'HOLD' FROM payout_batch_attempt")
+    sent.in_bank("INSERT INTO payout_batch_delivery (batch_id, kind, hold_number, held_because, held_on, sent_back) SELECT batch_id, 'HOLD', 1, 'BANK_ANSWER', '', 'NOTHING' FROM payout_batch_attempt")
         .await;
 
     sent.deliver_all().await;

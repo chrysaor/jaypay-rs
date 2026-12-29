@@ -1,0 +1,5 @@
+SET LOCAL lock_timeout = '5s';
+
+ALTER TABLE payout_batch_delivery VALIDATE CONSTRAINT payout_batch_delivery_numbers_its_holds;
+ALTER TABLE payout_batch_delivery VALIDATE CONSTRAINT payout_batch_delivery_says_why_it_holds;
+ALTER TABLE payout_batch_delivery VALIDATE CONSTRAINT payout_batch_delivery_held_for_a_known_cause;

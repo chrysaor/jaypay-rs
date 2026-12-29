@@ -678,13 +678,33 @@ impl Paying {
         answer["payments"].as_array().unwrap().clone()
     }
 
+    pub(super) async fn the_bank_corrects_what_it_booked_for_the_batches(&self) {
+        let keys: Vec<String> = sqlx::query_scalar("SELECT attempt_key FROM payout_batch_attempt")
+            .fetch_all(self.joined.bank.pool())
+            .await
+            .unwrap();
+        let bank = PretendBank::new(self.joined.bank.clone(), business_zone());
+        for key in keys {
+            bank.correct_booking(&key, Some(1)).await;
+        }
+    }
+
     pub(super) async fn the_bank_returns(&self, amount: i64) {
+        self.the_bank_returns_as("returned-", amount).await;
+    }
+
+    pub(super) async fn the_bank_returns_again(&self, amount: i64) {
+        self.the_bank_returns_as("returned-again-", amount).await;
+    }
+
+    async fn the_bank_returns_as(&self, named: &str, amount: i64) {
         self.in_bank(&format!(
             "WITH sent AS (SELECT * FROM pretend_bank_received_transfer \
-                           WHERE request_id LIKE 'payout-batch-%' AND money_moved), \
+                           WHERE request_id LIKE 'payout-batch-%' AND money_moved \
+                           ORDER BY transaction_number LIMIT 1), \
              back AS (INSERT INTO pretend_bank_received_transfer \
                         (request_id, bank_decision, money_moved, amount, from_account, to_account) \
-                      SELECT 'returned-' || request_id, 'ACCEPTED', true, {amount}, to_account, from_account \
+                      SELECT '{named}' || request_id, 'ACCEPTED', true, {amount}, to_account, from_account \
                       FROM sent RETURNING transaction_number) \
              INSERT INTO pretend_bank_return (original_number, return_number) \
              SELECT sent.transaction_number, back.transaction_number FROM sent, back"

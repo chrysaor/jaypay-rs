@@ -34,6 +34,65 @@ impl PayoutEvidence {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HoldCause {
+    BankAnswer,
+    NoLongerProven,
+    RefusedByTheLedger,
+    ReturnNotProven,
+    BookingCorrected,
+}
+
+impl HoldCause {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::BankAnswer => "BANK_ANSWER",
+            Self::NoLongerProven => "NO_LONGER_PROVEN",
+            Self::RefusedByTheLedger => "REFUSED_BY_THE_LEDGER",
+            Self::ReturnNotProven => "RETURN_NOT_PROVEN",
+            Self::BookingCorrected => "BOOKING_CORRECTED",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SentBack {
+    Nothing,
+    AwaitsReturn,
+    BeyondTheReturn,
+}
+
+impl SentBack {
+    pub const ALL: [Self; 3] = [Self::Nothing, Self::AwaitsReturn, Self::BeyondTheReturn];
+
+    pub fn of(
+        bank_sent_back: bool,
+        proven_return: Option<i64>,
+        queued_return: Option<i64>,
+    ) -> Self {
+        match queued_return {
+            Some(queued) if proven_return != Some(queued) => Self::BeyondTheReturn,
+            Some(_) => Self::AwaitsReturn,
+            None if bank_sent_back => Self::AwaitsReturn,
+            None => Self::Nothing,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Nothing => "NOTHING",
+            Self::AwaitsReturn => "AWAITS_RETURN",
+            Self::BeyondTheReturn => "BEYOND_THE_RETURN",
+        }
+    }
+
+    pub fn named(name: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|sent_back| sent_back.name() == name)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EvidenceStep {
     Nothing,
     Prove(PayoutEvidence),
@@ -140,6 +199,22 @@ mod tests {
             assert_eq!(after_an_answer(Some(Movement), Some(&answer)), Nothing);
             assert_eq!(after_an_answer(Some(Cancellation), Some(&answer)), Hold);
         }
+    }
+
+    #[test]
+    fn money_sent_back_awaits_the_one_return_that_is_queued_and_is_beyond_any_other() {
+        let of = SentBack::of;
+        assert_eq!(of(false, None, None), SentBack::Nothing);
+        assert_eq!(of(true, None, None), SentBack::AwaitsReturn);
+        assert_eq!(of(true, Some(8), None), SentBack::AwaitsReturn);
+        assert_eq!(of(true, Some(8), Some(8)), SentBack::AwaitsReturn);
+        assert_eq!(of(true, Some(9), Some(8)), SentBack::BeyondTheReturn);
+        assert_eq!(of(true, None, Some(8)), SentBack::BeyondTheReturn);
+        assert_eq!(of(false, None, Some(8)), SentBack::BeyondTheReturn);
+        for sent_back in SentBack::ALL {
+            assert_eq!(SentBack::named(sent_back.name()), Some(sent_back));
+        }
+        assert_eq!(SentBack::named("AWAITS"), None);
     }
 
     #[test]

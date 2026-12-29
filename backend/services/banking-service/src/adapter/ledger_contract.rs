@@ -7,7 +7,10 @@ use serde::{Deserialize, Serialize};
 use sqlx::types::Uuid;
 
 use super::payout_attempt::{Attempt, Control};
-use crate::{NAME, domain::PayoutEvidence};
+use crate::{
+    NAME,
+    domain::{PayoutEvidence, SentBack},
+};
 
 const GRANTS: &str = "/ledger/payout-batches/dispatch-grants";
 const EVIDENCE: &str = "/ledger/payout-batches/evidence";
@@ -106,7 +109,10 @@ pub(super) enum Evidence {
         return_number: i64,
         return_request_id: String,
     },
-    Hold,
+    Hold {
+        hold_number: i64,
+        sent_back: SentBack,
+    },
 }
 
 #[derive(Serialize)]
@@ -123,10 +129,21 @@ struct EvidenceTold<'a> {
     return_request_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     of_the_account: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    hold_number: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sent_back: Option<&'static str>,
 }
 
 impl<'a> EvidenceTold<'a> {
     fn of(attempt: &'a Attempt, evidence: Evidence) -> Self {
+        let (hold_number, sent_back) = match evidence {
+            Evidence::Hold {
+                hold_number,
+                sent_back,
+            } => (Some(hold_number), Some(sent_back.name())),
+            _ => (None, None),
+        };
         let (kind, transaction, returned, of_the_account) = match evidence {
             Evidence::Movement { transaction_number } => (
                 PayoutEvidence::Movement,
@@ -159,7 +176,7 @@ impl<'a> EvidenceTold<'a> {
                 Some((return_number, return_request_id)),
                 None,
             ),
-            Evidence::Hold => (PayoutEvidence::Hold, None, None, None),
+            Evidence::Hold { .. } => (PayoutEvidence::Hold, None, None, None),
         };
         let reserved = Control {
             incarnation: attempt.control_incarnation,
@@ -172,6 +189,8 @@ impl<'a> EvidenceTold<'a> {
             return_number: returned.as_ref().map(|(number, _)| number.to_string()),
             return_request_id: returned.map(|(_, request_id)| request_id),
             of_the_account,
+            hold_number,
+            sent_back,
         }
     }
 }

@@ -133,6 +133,7 @@ async fn an_empty_database_gets_the_tables_the_service_uses_and_no_others() {
             "payout_batch",
             "payout_batch_draft",
             "payout_batch_evidence",
+            "payout_batch_hold_release",
             "payout_batch_item",
             "payout_batch_limit_receipt",
             "payout_batch_limit_request",

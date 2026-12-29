@@ -3,7 +3,7 @@ import { screen, within } from '@testing-library/react'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { describe, expect, test } from 'vitest'
-import type { BatchSettlement, BatchWork, OnTheStatement, PayoutBatch, RecheckKept } from '../api/payoutBatches'
+import type { BatchSettlement, BatchWork, HoldKept, HoldRelease, OnTheStatement, PayoutBatch, RecheckKept } from '../api/payoutBatches'
 import { region, renderApp, signedInAs, type TestRole } from '../test/render'
 import { reasonOf } from './payoutBatchSteps'
 
@@ -95,7 +95,7 @@ const stopped: PayoutBatch = {
   ...batch,
   stage: 'HELD',
   stuck: true,
-  held: { since: '2027-01-05T00:04:00Z', reason: 'PAYOUTS_DO_NOT_MATCH', toldKind: 'MOVEMENT', toldNumber: '90117' },
+  held: { number: 1, since: '2027-01-05T00:04:00Z', reason: 'PAYOUTS_DO_NOT_MATCH', toldKind: 'MOVEMENT', toldNumber: '90117' },
   work: [
     work('CONFIRMATION', {
       state: 'STOPPED',
@@ -147,6 +147,8 @@ const matched: OnTheStatement[] = [{ step: 'MOVEMENT', state: 'MATCHED', day: '2
 type Shown = {
   role?: TestRole
   rechecks?: RecheckKept[]
+  release?: HoldRelease | null
+  holds?: HoldKept[]
   nextRechecks?: number
   batches?: PayoutBatch[]
   waits?: object[]
@@ -157,7 +159,7 @@ type Shown = {
   nextWaits?: string
 }
 
-function routesOf({ role = 'VIEWER', rechecks = [], nextRechecks, batches = [], waits = [], settlements = [], statement = null, paysByBatch = true, nextBatches, nextWaits }: Shown) {
+function routesOf({ role = 'VIEWER', release = null, holds = [], rechecks = [], nextRechecks, batches = [], waits = [], settlements = [], statement = null, paysByBatch = true, nextBatches, nextWaits }: Shown) {
   const routes: Record<string, Reply> = {
     ...signedInAs(role),
     [listRoute]: { body: { batches, nextAfter: nextBatches ?? null } },
@@ -165,7 +167,8 @@ function routesOf({ role = 'VIEWER', rechecks = [], nextRechecks, batches = [], 
     [settledRoute]: { body: { batches: settlements } },
   }
   for (const shown of batches) {
-    routes[`${listRoute}/${shown.batchId}`] = { body: { batch: shown, statement } }
+    routes[`${listRoute}/${shown.batchId}`] = { body: { batch: shown, statement, release } }
+    routes[`${listRoute}/${shown.batchId}/holds`] = { body: { holds, nextBefore: null } }
     routes[`${listRoute}/${shown.batchId}/rechecks`] = { body: { rechecks, nextBefore: nextRechecks ?? null } }
   }
   return routes
@@ -247,13 +250,13 @@ describe('the payout batches', () => {
     expect(screen.queryByRole('note')).not.toBeInTheDocument()
   })
 
-  test('says first of a held batch why, since when, what is proven and who does what, and offers no action', async () => {
+  test('says first of a held batch why, since when, what is proven and who does what, and offers a viewer no action', async () => {
     const held = {
       ...batch,
       stage: 'HELD',
       stuck: true,
       since: '2027-01-05T00:04:00Z',
-      held: { since: '2027-01-05T00:04:00Z', reason: 'ANOTHER_OUTCOME', toldKind: 'REFUSAL', toldNumber: '90118' },
+      held: { number: 1, since: '2027-01-05T00:04:00Z', reason: 'ANOTHER_OUTCOME', toldKind: 'REFUSAL', toldNumber: '90118' },
     }
     serve(routesOf({ batches: [held], settlements: [{ ...settled, settledPayments: 0, settledAt: null }], statement: matched }))
     renderApp(`${page}?batch=${id}`)
@@ -268,7 +271,7 @@ describe('the payout batches', () => {
       'The bank statement agrees: yes',
       'No record of a payment stopped: yes',
     ])
-    expect(note).toHaveTextContent('There is no action yet that lifts this hold')
+    expect(note).toHaveTextContent('asks below to release the hold, and another staff member approves it. Nothing is sent at once')
     const card = await region('Merchant 2071')
     expect(card.queryByRole('button')).not.toBeInTheDocument()
     expect((await steps())[5]?.text).toContain('does not go on while the batch is held')
@@ -333,7 +336,7 @@ describe('the payout batches', () => {
       ...batch,
       stage: 'A_STAGE_OF_LATER',
       closedAs: 'AN_END_OF_LATER',
-      held: { since: batch.since, reason: 'A_HOLD_OF_LATER', toldKind: 'A_KIND_OF_LATER', toldNumber: null },
+      held: { number: 1, since: batch.since, reason: 'A_HOLD_OF_LATER', toldKind: 'A_KIND_OF_LATER', toldNumber: null },
     }
     serve(routesOf({ batches: [later], waits: [{ ...wait, reason: 'A_REASON_OF_LATER' }], statement: [{ step: 'MOVEMENT', state: 'A_STATE_OF_LATER', day: null }] }))
     const user = renderApp(`${page}?batch=${id}`)
@@ -439,20 +442,152 @@ describe('the payout batches', () => {
   })
 
   test('offers no check of a hold of the bank, and says beside a stop that the hold stays', async () => {
-    const ofTheBank = { ...stopped, held: { since: batch.since, reason: 'ANOTHER_OUTCOME', toldKind: 'REFUSAL', toldNumber: '90118' } }
+    const ofTheBank = { ...stopped, held: { number: 1, since: batch.since, reason: 'ANOTHER_OUTCOME', toldKind: 'REFUSAL', toldNumber: '90118' } }
     const routes = routesOf({ role: 'OPERATOR', batches: [{ ...ofTheBank, work: batch.work }] })
     serve(routes)
     const first = renderApp(`${page}?batch=${id}`)
-    expect(await screen.findByRole('note')).toHaveTextContent('There is no action yet that lifts this hold')
+    expect(await screen.findByRole('note')).toHaveTextContent('asks below to release the hold')
     expect(screen.queryByRole('button', { name: 'Check again' })).not.toBeInTheDocument()
 
-    routes[`${listRoute}/${id}`] = { body: { batch: ofTheBank, statement: null } }
+    routes[`${listRoute}/${id}`] = { body: { batch: ofTheBank, statement: null, release: null } }
     await first.click(screen.getByRole('link', { name: 'See the payments of this batch' }))
     await first.click(screen.getByRole('button', { name: 'Stuck only' }))
     await first.click(await screen.findByRole('link', { name: '2071' }))
     expect(await screen.findByRole('button', { name: 'Check again' })).toBeInTheDocument()
-    expect(screen.getByRole('note')).toHaveTextContent('There is no action yet that lifts this hold')
+    expect(screen.getByRole('note')).toHaveTextContent('asks below to release the hold')
     expect(screen.getByRole('note')).toHaveTextContent('The check leaves this hold as it is')
+  })
+
+  const heldByTheBank: PayoutBatch = {
+    ...batch,
+    stage: 'HELD',
+    stuck: true,
+    held: { number: 2, since: '2027-01-05T00:04:00Z', reason: 'ANOTHER_OUTCOME', toldKind: 'REFUSAL', toldNumber: '90118' },
+  }
+  const releasable: HoldRelease = { holds: 2, throughHold: 3, unmet: [], statementsThrough: null, asked: null }
+  const releaseRoute = `POST /api/money/ledger/payout-progress/batches/${id}/hold-release`
+  const releaseKept = { release: { releaseId: 4, approvalId: 31, throughHold: 3, requestKey: 'k', askedAt: '2027-01-05T02:00:00Z' }, batch: heldByTheBank }
+
+  async function asksForTheRelease(user: ReturnType<typeof renderApp>) {
+    await user.click(await screen.findByRole('button', { name: 'Release the holds' }))
+    await user.type(screen.getByRole('textbox', { name: /^Reason for/ }), 'Reconciled with the bank')
+    await user.click(screen.getByRole('button', { name: 'Ask for the release' }))
+  }
+
+  test('lets an operator ask to release the holds it has seen, and says that another person approves and that nothing is sent', async () => {
+    const received = serve({ ...routesOf({ role: 'OPERATOR', batches: [heldByTheBank], release: releasable }), [releaseRoute]: { status: 202, body: releaseKept } })
+    const user = renderApp(`${page}?batch=${id}`)
+    const box = await region('Release of the holds')
+    expect(box.getByText('2 holds are open, the last of them hold 3.')).toBeInTheDocument()
+    await user.click(await screen.findByRole('button', { name: 'Release the holds' }))
+    expect(screen.getByText(/up to hold 3\. The ledger checks the bank records again when another staff member approves.*A release sends no money/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Ask for the release' })).toBeDisabled()
+    await user.click(screen.getByRole('button', { name: 'Cancel' }))
+    await asksForTheRelease(user)
+
+    expect(await screen.findByRole('status')).toHaveTextContent('as approval 31, for the holds up to hold 3. Another staff member approves it on the Approvals page. Until then the batch stays held.')
+    const sent = received.filter(({ url }) => url.endsWith('/hold-release'))
+    expect(sent).toHaveLength(1)
+    expect(JSON.parse(sent[0]?.body ?? '')).toEqual({ reasonCode: 'CONFIRMED_WITH_THE_OTHER_SIDE', reason: 'Reconciled with the bank', requestKey: expect.any(String) as string })
+  })
+
+  test('shows what a release still needs in place of the button', async () => {
+    const unmet = ['MOVEMENT_NOT_ON_THE_STATEMENT', 'STATEMENT_NOT_COMPLETE', 'RETURN_NOT_PROVEN', 'BANK_HOLIDAYS_NOT_LISTED', 'A_NEW_ONE']
+    const release = { ...releasable, unmet, statementsThrough: '2027-01-20' }
+    serve(routesOf({ role: 'OPERATOR', batches: [heldByTheBank], release }))
+    renderApp(`${page}?batch=${id}`)
+    const needs = await screen.findByRole('group', { name: 'What a release still needs' })
+    expect(within(needs).getAllByRole('listitem').map((item) => item.textContent)).toEqual([
+      'The transfer does not agree with one line of a bank statement, or the bank changed or withdrew that line.',
+      'Not every bank statement from the day of the grant through 2027-01-20 has been compared. That day is the second banking day after the later of the grant and the last hold, and a line of this transfer could come until then.',
+      'The bank sent money of this transfer back, and the ledger has not booked it as one return of the whole amount, or more came back than that return. The holds stay until the bank service proves the return. A return of a part or a second return cannot be finished here yet.',
+      'The bank holidays after the last hold are not listed in this release, so the last statement to wait for is not known. A release that lists them is needed.',
+      'A_NEW_ONE',
+    ])
+    expect(screen.queryByRole('button', { name: 'Release the holds' })).not.toBeInTheDocument()
+  })
+
+  test('names no day of the last statement while the ledger knows none', async () => {
+    serve(routesOf({ role: 'OPERATOR', batches: [heldByTheBank], release: { ...releasable, unmet: ['STATEMENT_NOT_COMPLETE'] } }))
+    renderApp(`${page}?batch=${id}`)
+    const needs = await screen.findByRole('group', { name: 'What a release still needs' })
+    expect(within(needs).getByRole('listitem')).toHaveTextContent(
+      'Not every bank statement from the day of the grant to the second banking day after the last hold has been compared, so a line of this transfer could still come.',
+    )
+  })
+
+  test.each<[string, number, RegExp]>([
+    ['waits for another person', 3, /up to hold 3 was asked for .* and waits as approval 31\. Another staff member approves it on the Approvals page/],
+    ['was overtaken by a later hold', 2, /up to hold 2 was asked for .* A hold came after it, so its approval releases nothing and a new request is needed/],
+  ])('offers no second request while one %s', async (_, seen, said) => {
+    const asked = { approvalId: 31, throughHold: seen, status: 'WAITING', askedAt: '2027-01-05T02:00:00Z' }
+    serve(routesOf({ role: 'OPERATOR', batches: [heldByTheBank], release: { ...releasable, asked } }))
+    renderApp(`${page}?batch=${id}`)
+    const box = await region('Release of the holds')
+    const link = box.getByRole('link', { name: 'Approvals page' })
+    expect(link).toHaveAttribute('href', '/approvals')
+    expect(link.parentElement).toHaveTextContent(said)
+    expect(screen.queryByRole('button', { name: 'Release the holds' })).not.toBeInTheDocument()
+  })
+
+  test('offers a viewer no release and says who asks and who approves', async () => {
+    serve(routesOf({ batches: [heldByTheBank], release: releasable }))
+    renderApp(`${page}?batch=${id}`)
+    expect(await screen.findByText('An operator can ask to release the holds, and another staff member approves it.')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Release the holds' })).not.toBeInTheDocument()
+  })
+
+  test('sends the same request for a release again when no answer came', async () => {
+    const routes = { ...routesOf({ role: 'OPERATOR', batches: [heldByTheBank], release: releasable }), [releaseRoute]: { status: 503 } as Reply }
+    const received = serve(routes)
+    const user = renderApp(`${page}?batch=${id}`)
+    await asksForTheRelease(user)
+    expect(await screen.findByText(/it is not known whether the server kept this/)).toBeInTheDocument()
+
+    routes[releaseRoute] = { status: 202, body: releaseKept }
+    await user.click(screen.getByRole('button', { name: 'Send the same request again' }))
+    expect(await screen.findByRole('status')).toHaveTextContent('as approval 31')
+    const [first, second] = received.filter(({ url }) => url.endsWith('/hold-release')).map(({ body }) => body)
+    expect(second).toEqual(first)
+  })
+
+  test.each([
+    ['PAYOUT_HOLD_NOT_RELEASABLE', /can no longer prove what a release needs/],
+    ['APPROVAL_ALREADY_OPEN', /already waits for its approval/],
+    ['PAYOUT_BATCH_NOT_HELD', /is not held any more/],
+  ])('says what a refusal of a release with %s means and that nothing changed', async (error, said) => {
+    serve({
+      ...routesOf({ role: 'OPERATOR', batches: [heldByTheBank], release: releasable }),
+      [releaseRoute]: { status: 409, body: { error, message: 'Said by the server.' } },
+    })
+    const user = renderApp(`${page}?batch=${id}`)
+    await asksForTheRelease(user)
+    expect(await screen.findByText(said)).toHaveTextContent('nothing changed')
+  })
+
+  test('keeps every hold of a batch with what was said, how it ended and who released it', async () => {
+    const holds: HoldKept[] = [
+      { number: 2, since: '2027-01-06T00:00:00Z', reason: 'TOLD_BY_BANKING', toldKind: 'HOLD', toldNumber: null, toldHold: 2, endedAt: null, endedBecause: null, release: null },
+      {
+        number: 1,
+        since: '2027-01-05T00:04:00Z',
+        reason: 'ANOTHER_OUTCOME',
+        toldKind: 'REFUSAL',
+        toldNumber: '90118',
+        toldHold: null,
+        endedAt: '2027-01-05T03:00:00Z',
+        endedBecause: 'RELEASED',
+        release: { approvalId: 31, throughHold: 1, requestedBy: 'kim', approvedBy: 'lee' },
+      },
+    ]
+    serve(routesOf({ role: 'OPERATOR', batches: [heldByTheBank], holds }))
+    renderApp(`${page}?batch=${id}`)
+    const kept = within(await screen.findByRole('list', { name: 'Holds of this batch, the newest first' })).getAllByRole('listitem')
+    expect(kept[0]).toHaveTextContent('Hold 2')
+    expect(kept[0]).toHaveTextContent('Open')
+    expect(kept[0]).toHaveTextContent('hold 2 of banking-service')
+    expect(kept[1]).toHaveTextContent('Hold 1')
+    expect(kept[1]).toHaveTextContent('by approval 31, which had seen the holds up to hold 1, asked for by kim and approved by lee')
   })
 
   test('says while a check runs that it counts from the first payment and that the hold ends by itself', async () => {

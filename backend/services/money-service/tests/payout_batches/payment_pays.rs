@@ -763,6 +763,143 @@ async fn no_payment_of_a_held_batch_is_settled_and_none_is_in_a_later_batch() {
     );
 }
 
+async fn the_held_batch_of(paying: &Paying) -> serde_json::Value {
+    let held: Uuid =
+        sqlx::query_scalar("SELECT batch_id FROM payout_batch ORDER BY made_at LIMIT 1")
+            .fetch_one(paying.pay.pool())
+            .await
+            .unwrap();
+    json!({"batchId": held.to_string()})
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hold_that_two_people_release_lets_the_batch_settle_and_the_next_batch_pay_once() {
+    let (paying, merchant, ids) = paid_to("100-1", &[PRICE, PRICE]).await;
+    let instance = paying.instance().await;
+    paying.runs(&instance).await;
+    paying.delivered().await;
+    paying
+        .the_bank_corrects_what_it_booked_for_the_batches()
+        .await;
+    paying.delivered().await;
+    let next = paying.pays(&merchant, PRICE).await;
+    for day in [FRIDAY, MONDAY] {
+        paying.shows(day, TEN).await;
+        paying.runs(&instance).await;
+    }
+    assert_eq!(
+        paying.statuses().await,
+        all(&[ids.clone(), vec![next]].concat(), "PAID")
+    );
+    assert_eq!(
+        paying.waits().await,
+        waits(&merchant, "HELD_BY_EVIDENCE", NET)
+    );
+    let held = the_held_batch_of(&paying).await;
+    let batches = paying.batches();
+    batches.movement_matches_a_line(&held).await;
+
+    batches.releases(&held, "release-1").await;
+
+    paying.sent_once_to(&[("100-1", 2 * NET)]).await;
+    paying.pays_out(&instance).await;
+    assert_eq!(
+        paying.statuses().await,
+        all(&[ids, vec![next]].concat(), "SETTLED")
+    );
+    assert_eq!(paying.waits().await, []);
+    paying
+        .sent_once_to(&[("100-1", 2 * NET), ("100-1", NET)])
+        .await;
+
+    paying.the_bank_returns(2 * NET - 1).await;
+    paying.delivered().await;
+    paying.delivered().await;
+
+    assert_eq!(
+        json!(batches.ended(&held).await),
+        json!([
+            [1, "TOLD_BY_BANKING", "RELEASED"],
+            [2, "TOLD_BY_BANKING", null]
+        ])
+    );
+    assert_eq!(batches.unmet(&held).await, json!(["RETURN_NOT_PROVEN"]));
+    paying.pays(&merchant, PRICE).await;
+    paying.shows(TUESDAY, TEN).await;
+    paying.runs(&instance).await;
+    assert_eq!(
+        paying.waits().await,
+        waits(&merchant, "HELD_BY_EVIDENCE", NET)
+    );
+    paying
+        .sent_once_to(&[
+            ("100-1", 2 * NET),
+            ("100-1", NET),
+            (ACCOUNT_OF_JAYPAY, 2 * NET - 1),
+        ])
+        .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn money_that_comes_back_again_after_the_ledger_booked_the_return_keeps_the_batch_held() {
+    let (paying, _, _) = paid_to("100-1", &[PRICE, PRICE]).await;
+    let instance = paying.instance().await;
+    paying.runs(&instance).await;
+    paying.delivered().await;
+    paying.the_bank_returns(2 * NET).await;
+    paying.delivered().await;
+    let held = the_held_batch_of(&paying).await;
+    let batches = paying.batches();
+    let returned = "SELECT count(*) FROM payout_batch_evidence WHERE kind = 'RETURN'";
+    assert_eq!(batches.total(returned).await, 1);
+    batches.movement_matches_a_line(&held).await;
+    let id = held["batchId"].as_str().unwrap();
+    batches
+        .matches_a_line(&format!("returned-payout-batch-{id}"), 2)
+        .await;
+
+    paying.the_bank_returns_again(2 * NET).await;
+    paying.delivered().await;
+    paying.delivered().await;
+
+    assert_eq!(batches.total(returned).await, 1);
+    assert_eq!(
+        json!(batches.ended(&held).await),
+        json!([[1, "TOLD_BY_BANKING", null]])
+    );
+    assert_eq!(batches.unmet(&held).await, json!(["RETURN_NOT_PROVEN"]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_batch_of_which_a_part_came_back_is_not_released_and_none_of_it_is_settled() {
+    let (paying, merchant, ids) = paid_to("100-1", &[PRICE, PRICE]).await;
+    let instance = paying.instance().await;
+    paying.runs(&instance).await;
+    paying.delivered().await;
+    paying.the_bank_returns(2 * NET - 1).await;
+    paying.delivered().await;
+    paying.delivered().await;
+    let held = the_held_batch_of(&paying).await;
+    let batches = paying.batches();
+    batches.movement_matches_a_line(&held).await;
+
+    assert_eq!(batches.unmet(&held).await, json!(["RETURN_NOT_PROVEN"]));
+
+    let next = paying.pays(&merchant, PRICE).await;
+    for day in [FRIDAY, MONDAY] {
+        paying.shows(day, TEN).await;
+        paying.runs(&instance).await;
+    }
+    assert_eq!(
+        paying.statuses().await,
+        all(&[ids, vec![next]].concat(), "PAID")
+    );
+    assert_eq!(
+        paying.waits().await,
+        waits(&merchant, "HELD_BY_EVIDENCE", NET)
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_merchant_waits_for_the_batch_whose_payments_the_ledger_did_not_confirm_yet() {
     let (paying, merchant, _) = paid_to("100-1", &[PRICE]).await;

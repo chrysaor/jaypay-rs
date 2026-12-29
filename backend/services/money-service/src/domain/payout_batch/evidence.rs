@@ -47,7 +47,43 @@ pub enum BatchEvidence {
         movement_number: i64,
         returned: Returned,
     },
-    Hold,
+    Hold {
+        number: i64,
+        sent_back: SentBack,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SentBack {
+    Nothing,
+    AwaitsReturn,
+    BeyondTheReturn,
+}
+
+impl SentBack {
+    pub const ALL: [Self; 3] = [Self::Nothing, Self::AwaitsReturn, Self::BeyondTheReturn];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Nothing => "NOTHING",
+            Self::AwaitsReturn => "AWAITS_RETURN",
+            Self::BeyondTheReturn => "BEYOND_THE_RETURN",
+        }
+    }
+
+    pub fn named(name: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|sent_back| sent_back.name() == name)
+    }
+
+    pub fn keeps_the_batch_held(self, return_proven: bool) -> bool {
+        match self {
+            Self::Nothing => false,
+            Self::AwaitsReturn => !return_proven,
+            Self::BeyondTheReturn => true,
+        }
+    }
 }
 
 impl BatchEvidence {
@@ -59,7 +95,7 @@ impl BatchEvidence {
                 BatchOutcome::Cancelled => "CANCELLATION",
             },
             Self::Return { .. } => "RETURN",
-            Self::Hold => "HOLD",
+            Self::Hold { .. } => "HOLD",
         }
     }
 
@@ -67,14 +103,28 @@ impl BatchEvidence {
         match self {
             Self::Outcome { number, .. } => Some(*number),
             Self::Return { returned, .. } => Some(returned.number),
-            Self::Hold => None,
+            Self::Hold { .. } => None,
+        }
+    }
+
+    pub fn hold_number(&self) -> Option<i64> {
+        match self {
+            Self::Hold { number, .. } => Some(*number),
+            Self::Outcome { .. } | Self::Return { .. } => None,
+        }
+    }
+
+    pub fn sent_back(&self) -> Option<SentBack> {
+        match self {
+            Self::Hold { sent_back, .. } => Some(*sent_back),
+            Self::Outcome { .. } | Self::Return { .. } => None,
         }
     }
 
     pub fn return_request_id(&self) -> Option<&str> {
         match self {
             Self::Return { returned, .. } => Some(&returned.request_id),
-            Self::Outcome { .. } | Self::Hold => None,
+            Self::Outcome { .. } | Self::Hold { .. } => None,
         }
     }
 }
@@ -118,7 +168,6 @@ pub enum EvidenceVerdict {
     Known,
     Take,
     Hold(HeldBecause),
-    Refuse,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -132,12 +181,8 @@ pub struct BatchKnown {
 impl BatchKnown {
     pub fn verdict(&self, told: &BatchEvidence) -> EvidenceVerdict {
         let (known, follows) = match told {
-            BatchEvidence::Hold => {
-                return if self.held_by_the_bank() {
-                    EvidenceVerdict::Known
-                } else {
-                    EvidenceVerdict::Hold(HeldBecause::ToldByBanking)
-                };
+            BatchEvidence::Hold { .. } => {
+                return EvidenceVerdict::Hold(HeldBecause::ToldByBanking);
             }
             BatchEvidence::Outcome { outcome, number } => {
                 (self.outcome == Some((*outcome, *number)), !self.closed)
@@ -157,15 +202,9 @@ impl BatchKnown {
             EvidenceVerdict::Known
         } else if follows && self.is_taken_beside_the_hold(told) {
             EvidenceVerdict::Take
-        } else if self.held_by_the_bank() {
-            EvidenceVerdict::Refuse
         } else {
             EvidenceVerdict::Hold(HeldBecause::AnotherOutcome)
         }
-    }
-
-    fn held_by_the_bank(&self) -> bool {
-        self.held.is_some_and(HeldBecause::is_of_the_bank)
     }
 
     fn is_taken_beside_the_hold(&self, told: &BatchEvidence) -> bool {
@@ -178,7 +217,7 @@ impl BatchKnown {
                 },
                 Some(because),
             ) => because == HeldBecause::ToldByBanking,
-            (BatchEvidence::Outcome { .. } | BatchEvidence::Hold, Some(_)) => false,
+            (BatchEvidence::Outcome { .. } | BatchEvidence::Hold { .. }, Some(_)) => false,
         }
     }
 }
@@ -279,7 +318,9 @@ mod tests {
     }
 
     #[test]
-    fn a_held_batch_takes_the_return_of_its_movement_and_only_the_bank_makes_its_own_hold_final() {
+    fn a_held_batch_takes_the_return_of_its_movement_and_holds_again_for_all_else_it_is_told() {
+        let told_again = EvidenceVerdict::Hold(HeldBecause::ToldByBanking);
+        let contradicted = EvidenceVerdict::Hold(HeldBecause::AnotherOutcome);
         for because in [
             HeldBecause::ToldByBanking,
             HeldBecause::AnotherOutcome,
@@ -295,17 +336,16 @@ mod tests {
                 held,
                 ..after(&MOVED)
             };
-            let of_the_bank = because.is_of_the_bank();
-            let (told_again, contradicted) = if of_the_bank {
-                (EvidenceVerdict::Known, EvidenceVerdict::Refuse)
-            } else {
-                (
-                    EvidenceVerdict::Hold(HeldBecause::ToldByBanking),
-                    EvidenceVerdict::Hold(HeldBecause::AnotherOutcome),
-                )
-            };
             for known in [&open, &moved] {
-                assert_eq!(known.verdict(&BatchEvidence::Hold), told_again);
+                for number in [1, 2] {
+                    assert_eq!(
+                        known.verdict(&BatchEvidence::Hold {
+                            number,
+                            sent_back: SentBack::Nothing
+                        }),
+                        told_again
+                    );
+                }
                 for told in [CANCELLED, refused(true), refused(false), returned(70, 72)] {
                     assert_eq!(known.verdict(&told), contradicted, "{told:?}");
                 }
@@ -333,8 +373,11 @@ mod tests {
             assert_eq!(known_back.verdict(&returned(71, 73)), contradicted);
         }
         assert_eq!(
-            BatchKnown::default().verdict(&BatchEvidence::Hold),
-            EvidenceVerdict::Hold(HeldBecause::ToldByBanking)
+            BatchKnown::default().verdict(&BatchEvidence::Hold {
+                number: 1,
+                sent_back: SentBack::Nothing
+            }),
+            told_again
         );
     }
 }

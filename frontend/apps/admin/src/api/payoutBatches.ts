@@ -44,7 +44,7 @@ const batchSchema = z.object({
   returnNumber: z.string().nullable(),
   returnedAt: z.string().nullable(),
   held: z
-    .object({ since: z.string(), reason: z.string(), toldKind: z.string().nullable(), toldNumber: z.string().nullable() })
+    .object({ number: z.number(), since: z.string(), reason: z.string(), toldKind: z.string().nullable(), toldNumber: z.string().nullable() })
     .nullable(),
   work: z.array(workSchema),
 })
@@ -53,7 +53,36 @@ const statementSchema = z.object({ step: z.string(), state: z.string(), day: z.s
 
 const batchesSchema = z.object({ batches: z.array(batchSchema), nextAfter: z.string().nullable() })
 
-const detailSchema = z.object({ batch: batchSchema, statement: z.array(statementSchema).nullable() })
+const releaseSchema = z.object({
+  holds: z.number(),
+  throughHold: z.number().nullable(),
+  unmet: z.array(z.string()),
+  statementsThrough: z.string().nullable(),
+  asked: z.object({ approvalId: z.number(), throughHold: z.number(), status: z.string(), askedAt: z.string() }).nullable(),
+})
+
+const detailSchema = z.object({ batch: batchSchema, statement: z.array(statementSchema).nullable(), release: releaseSchema.nullable() })
+
+const holdSchema = z.object({
+  number: z.number(),
+  since: z.string(),
+  reason: z.string(),
+  toldKind: z.string().nullable(),
+  toldNumber: z.string().nullable(),
+  toldHold: z.number().nullable(),
+  endedAt: z.string().nullable(),
+  endedBecause: z.string().nullable(),
+  release: z
+    .object({ approvalId: z.number(), throughHold: z.number(), requestedBy: z.string().nullable(), approvedBy: z.string().nullable() })
+    .nullable(),
+})
+
+const holdsSchema = z.object({ holds: z.array(holdSchema), nextBefore: z.number().nullable() })
+
+const releaseAskedSchema = z.object({
+  release: z.object({ releaseId: z.number(), approvalId: z.number(), throughHold: z.number(), requestKey: z.string(), askedAt: z.string() }),
+  batch: batchSchema,
+})
 
 const paymentsSchema = z.object({
   payments: z.array(z.object({ paymentId: z.string(), sent: z.number(), state: z.string() })),
@@ -111,6 +140,8 @@ const rechecksSchema = z.object({ rechecks: z.array(recheckKeptSchema), nextBefo
 export type RecheckKept = z.output<typeof recheckKeptSchema>
 export type RecheckAsk = { reasonCode: ReasonCode; reason: string; reference: string; requestKey: string }
 export type PayoutBatch = z.output<typeof batchSchema>
+export type HoldRelease = z.output<typeof releaseSchema>
+export type HoldKept = z.output<typeof holdSchema>
 export type BatchWork = z.output<typeof workSchema>
 export type BatchDetail = z.output<typeof detailSchema>
 export type OnTheStatement = z.output<typeof statementSchema>
@@ -148,6 +179,14 @@ export function recheckBatch(batchId: string, { reference, ...rest }: RecheckAsk
 
 export function findRechecks(batchId: string, before: number | null) {
   return call('money', `${progress}/${encodeURIComponent(batchId)}/rechecks${beforeOf(before)}`, rechecksSchema)
+}
+
+export function askHoldRelease(batchId: string, { reference, ...rest }: RecheckAsk) {
+  return call('money', `${progress}/${encodeURIComponent(batchId)}/hold-release`, releaseAskedSchema, postJson(reference === '' ? rest : { ...rest, reference }))
+}
+
+export function findHolds(batchId: string, before: number | null) {
+  return call('money', `${progress}/${encodeURIComponent(batchId)}/holds${beforeOf(before)}`, holdsSchema)
 }
 
 export function findMerchantWaits(stuck: boolean, after: string | null) {

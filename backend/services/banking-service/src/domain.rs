@@ -13,7 +13,9 @@ pub use disagreement::{
 };
 
 mod payout_evidence;
-pub use payout_evidence::{EvidenceStep, PayoutEvidence, after_an_answer, refusals_of_the_account};
+pub use payout_evidence::{
+    EvidenceStep, HoldCause, PayoutEvidence, SentBack, after_an_answer, refusals_of_the_account,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TransferStatus {
