@@ -112,4 +112,5 @@ One file for each bug that was worth learning from, in the format of [the Java v
 | 2026-12-29 | [A failed migration kept its lock in the pool of a test](2026-12-29-a-failed-migration-kept-its-lock-in-the-pool-of-a-test.md) | [#1137](https://github.com/chrysaor/jaypay-rs/pull/1137) |
 | 2026-12-29 | [An entry without lines stopped the payouts of a test](2026-12-29-an-entry-without-lines-stopped-the-payouts-of-a-test.md) | [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073) |
 | 2026-12-29 | [A default of a column kept the real clock in a test](2026-12-29-a-default-of-a-column-kept-the-real-clock-in-a-test.md) | [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073) |
+| 2026-12-29 | [The read of the merchants compared each payout with every other one](2026-12-29-the-read-of-the-merchants-compared-each-payout-with-every-other-one.md) | [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073) |
 | 2026-12-29 | [Empty BuildKit locks can block a Smoke cache export](2026-12-29-smoke-export-locks.md) | [#396](https://github.com/chrysaor/jaypay-rs/issues/396) |

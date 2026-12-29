@@ -1,8 +1,11 @@
 mod support;
 
+use std::time::Duration;
+
 use reqwest::StatusCode;
 use serde_json::{Value, json};
-use support::{Money, new_member, new_request_id};
+use sqlx::AssertSqlSafe;
+use support::{Money, Postgres, new_member, new_request_id};
 
 async fn wallet_of(money: &Money, balance: i64) -> String {
     let member = new_member();
@@ -175,6 +178,60 @@ async fn refuses_a_page_or_a_payment_it_cannot_read() {
         assert_eq!(status, StatusCode::BAD_REQUEST, "{query} {body}");
         assert_eq!(body["error"], error, "{query} {body}");
     }
+}
+
+#[tokio::test]
+async fn answers_for_many_payouts_with_a_plan_made_for_no_payment_in_particular() {
+    const PAYOUTS: i64 = 20_000;
+    let postgres = Postgres::start().await;
+    sqlx::raw_sql(
+        "DO $$ BEGIN EXECUTE format('ALTER DATABASE %I SET plan_cache_mode = force_generic_plan', current_database()); END $$",
+    )
+    .execute(postgres.owner().await.pool())
+    .await
+    .unwrap();
+    let money = Money::start_on(postgres).await;
+    let first = "100000000001";
+    let mut ledger = money.owner.pool().acquire().await.unwrap();
+    sqlx::raw_sql(AssertSqlSafe(format!(
+        "ALTER TABLE ledger_entry SET (autovacuum_enabled = false);
+         ALTER TABLE ledger_line SET (autovacuum_enabled = false);
+         INSERT INTO ledger_entry (entry_key, recorded_at)
+             SELECT 'payment-' || id || '-decrease', now() FROM generate_series(1, {PAYOUTS}) AS id;
+         INSERT INTO ledger_line (entry_key, account_type, account_owner, amount)
+             SELECT 'payment-' || id || '-decrease', account, owner, amount
+             FROM generate_series(1, {PAYOUTS}) AS id, (VALUES
+                 ('MERCHANT_PAYABLES', '{first}', -1000), ('BANK', '', 1000)) AS of (account, owner, amount);
+         ANALYZE;
+         INSERT INTO ledger_entry (entry_key, recorded_at)
+             SELECT 'payout:' || id, now() FROM generate_series(1, {PAYOUTS}) AS id
+             UNION ALL SELECT 'confirmed:payout:' || id, now() FROM generate_series(2, {PAYOUTS}, 2) AS id;
+         INSERT INTO ledger_line (entry_key, account_type, account_owner, amount)
+             SELECT 'payout:' || id, 'MERCHANT_PAYABLES', '{first}', 970 FROM generate_series(1, {PAYOUTS}) AS id
+             UNION ALL SELECT 'payout:' || id, 'BANK_TRANSFER_CLEARING', 'payout:' || id, -970
+                 FROM generate_series(1, {PAYOUTS}) AS id
+             UNION ALL SELECT 'confirmed:payout:' || id, 'BANK_TRANSFER_CLEARING', 'payout:' || id, 970
+                 FROM generate_series(2, {PAYOUTS}, 2) AS id
+             UNION ALL SELECT 'confirmed:payout:' || id, 'BANK', '', -970
+                 FROM generate_series(2, {PAYOUTS}, 2) AS id"
+    )))
+    .execute(&mut *ledger)
+    .await
+    .unwrap();
+
+    let answered = tokio::time::timeout(Duration::from_secs(10), ledgers(&money, "?upTo=20000"))
+        .await
+        .expect("the ledgers of the merchants are read within the limit of a statement");
+
+    assert_eq!(
+        answered["merchants"],
+        json!([merchant(
+            first,
+            30 * PAYOUTS,
+            970 * PAYOUTS / 2,
+            970 * PAYOUTS / 2,
+        )])
+    );
 }
 
 #[tokio::test]
