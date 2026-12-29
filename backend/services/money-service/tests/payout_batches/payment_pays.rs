@@ -1377,7 +1377,7 @@ async fn money_the_bank_returned_leaves_again_to_an_account_registered_after_the
     waits_for(&paying, &instance, "RETURN_NOT_ON_THE_STATEMENT").await;
     the_return_is_on_a_statement(&paying).await;
     waits_for(&paying, &instance, "NEW_ACCOUNT_NEEDED").await;
-    assert_eq!(paying.kept().await, [returned.clone()]);
+    assert_eq!(paying.kept().await, std::slice::from_ref(&returned));
     paying.books_agree(&instance).await;
     paying.joined.register(&merchant, "100-2").await;
 

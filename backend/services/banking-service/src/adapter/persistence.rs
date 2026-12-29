@@ -297,13 +297,13 @@ impl Accounts for PgBanking {
         .await
         .map(RegisteredBankAccount::from)
         .map_err(failed)?;
-        sqlx::query(
+        let current_since: OffsetDateTime = sqlx::query_scalar(
             "INSERT INTO bank_account_change \
              (membership_id, account_before, account_after, changed_by, staff, reason_code, reason, reference, service, \
              service_proof) \
              SELECT $1, (SELECT account_after FROM bank_account_change \
              WHERE membership_id = $1 ORDER BY change_id DESC LIMIT 1), \
-             $2, $3, $4, $5, $6, $7, $8, $9",
+             $2, $3, $4, $5, $6, $7, $8, $9 RETURNING changed_at",
         )
         .bind(registration.membership_id.as_deref())
         .bind(account.registered_bank_account_id)
@@ -314,11 +314,14 @@ impl Accounts for PgBanking {
         .bind(by.reference())
         .bind(by.service())
         .bind(by.service_proof())
-        .execute(&mut *transaction)
+        .fetch_one(&mut *transaction)
         .await
         .map_err(failed)?;
         transaction.commit().await.map_err(failed)?;
-        Ok(account)
+        Ok(RegisteredBankAccount {
+            current_since: Some(current_since),
+            ..account
+        })
     }
 
     async fn changes_of(

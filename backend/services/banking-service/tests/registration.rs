@@ -37,6 +37,10 @@ async fn registers_the_account_of_a_valid_member_and_answers_it() {
 
     assert_eq!(status, StatusCode::OK);
     assert!(is_uuid(&answer["aggregateIdentifier"]), "{answer}");
+    let current_since = answer["currentSince"].as_str().map(|since| {
+        time::OffsetDateTime::parse(since, &time::format_description::well_known::Rfc3339)
+    });
+    assert!(matches!(current_since, Some(Ok(_))), "{answer}");
     assert_eq!(
         answer,
         json!({
@@ -44,6 +48,7 @@ async fn registers_the_account_of_a_valid_member_and_answers_it() {
             "membershipId": "1",
             "bankName": "KB bank",
             "bankAccountNumber": "100-1",
+            "currentSince": answer["currentSince"],
             "linkedStatusIsValid": true,
             "aggregateIdentifier": answer["aggregateIdentifier"],
         })

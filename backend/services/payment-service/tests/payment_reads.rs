@@ -338,6 +338,15 @@ async fn a_prepared_payout_is_read_with_the_numbers_of_its_movement_and_of_its_r
     assert_eq!(payout_of(&pool, id).await, prepared(Prepared::Waiting));
 
     change(&pool, id, "payment_status = 'SETTLED', settled_at = now()").await;
+    assert_eq!(payout_of(&pool, id).await, prepared(Prepared::Waiting));
+
+    execute(
+        &pool,
+        "UPDATE payout_batch SET settled_to = $1, settled_payments = 1 \
+         WHERE batch_id IN (SELECT batch_id FROM payout_batch_payment WHERE payment_id = $1)",
+        id,
+    )
+    .await;
     assert_eq!(
         payout_of(&pool, id).await,
         prepared(Prepared::Moved {
@@ -377,4 +386,117 @@ async fn a_prepared_payout_is_read_with_the_numbers_of_its_movement_and_of_its_r
 
     attempted(&pool, id, 1, "UNCONFIRMED").await;
     assert_eq!(payout_of(&pool, id).await, by_attempts(97, 0, false));
+}
+
+const FIRST_BATCH: &str = "01920000-0000-7000-8000-000000000001";
+const LATER_BATCH: &str = "01920000-0000-7000-8000-000000000002";
+
+async fn linked_to(pool: &PgPool, id: i64, batch: &str, day: i32) {
+    execute(
+        pool,
+        &format!(
+            "WITH made AS (INSERT INTO payout_batch (batch_id, merchant_id, payout_day, amount, payments, \
+                 made_at, linked_payments, linked_amount, linked_at) \
+                 SELECT '{batch}', franchise_id, current_date + {day}, 97, 1, now(), 1, 97, now() \
+                 FROM payment WHERE payment_id = $1 RETURNING batch_id) \
+             INSERT INTO payout_batch_payment (batch_id, payment_id) SELECT batch_id, $1 FROM made"
+        ),
+        id,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_payout_that_a_later_batch_sends_again_is_read_with_how_often_it_came_back() {
+    let postgres = Postgres::start().await;
+    let pool = migrated(&postgres).await;
+    let id = stored(&pool, "SETTLED", 100, 3).await;
+    change(
+        &pool,
+        id,
+        "payout_started_at = now(), payout_owed = 97, payout_offset = 0, payout_fee = 3, \
+         payout_posted_at = now(), settled_at = now()",
+    )
+    .await;
+    execute(
+        &pool,
+        "INSERT INTO payout_preparation (payment_id) VALUES ($1)",
+        id,
+    )
+    .await;
+    linked_to(&pool, id, FIRST_BATCH, 0).await;
+    execute(
+        &pool,
+        &format!(
+            "UPDATE payout_batch SET outcome = 'MOVED', concluded_at = now(), transaction_number = 41, \
+                 return_number = 42, settled_to = $1, settled_payments = 1, settled_at = now() \
+             WHERE batch_id = '{FIRST_BATCH}'"
+        ),
+        id,
+    )
+    .await;
+    let again = |transfer: Prepared| {
+        PayoutSeen::Recorded(Recorded {
+            owed: 97,
+            offset: 0,
+            transfer: Transfer::Prepared(transfer),
+            sent_before: 1,
+        })
+    };
+
+    linked_to(&pool, id, LATER_BATCH, 1).await;
+    assert_eq!(payout_of(&pool, id).await, again(Prepared::Waiting));
+
+    execute(
+        &pool,
+        &format!(
+            "UPDATE payout_batch SET outcome = 'MOVED', concluded_at = now(), transaction_number = 43 \
+             WHERE batch_id = '{LATER_BATCH}' AND $1 > 0"
+        ),
+        id,
+    )
+    .await;
+    assert_eq!(
+        payout_of(&pool, id).await,
+        again(Prepared::Waiting),
+        "the payment was settled by the first batch, and the later one has not come to it"
+    );
+
+    execute(
+        &pool,
+        &format!(
+            "UPDATE payout_batch SET settled_to = $1, settled_payments = 1, settled_at = now() \
+             WHERE batch_id = '{LATER_BATCH}'"
+        ),
+        id,
+    )
+    .await;
+    assert_eq!(
+        payout_of(&pool, id).await,
+        again(Prepared::Moved {
+            transaction_number: 43
+        })
+    );
+
+    execute(
+        &pool,
+        &format!(
+            "UPDATE payout_batch SET outcome = 'REFUSED', settled_to = NULL, settled_payments = 0, \
+                 settled_at = NULL, transaction_number = NULL \
+             WHERE batch_id = '{LATER_BATCH}' AND $1 > 0"
+        ),
+        id,
+    )
+    .await;
+    assert_eq!(
+        payout_of(&pool, id).await,
+        recorded(
+            97,
+            0,
+            Transfer::Prepared(Prepared::Returned {
+                transaction_number: 41,
+                return_number: 42
+            })
+        )
+    );
 }
