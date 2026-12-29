@@ -146,8 +146,10 @@ pub const ON_THE_STATEMENT: &str = "SELECT allocated.statement_day, entry.state 
        AND currency = genesis.currency AND side = 'LEDGER' AND request_id = $2 AND closed_at IS NULL \
        ORDER BY item_id LIMIT 1) entry ON true \
      LEFT JOIN LATERAL (SELECT state, detail FROM cash_item WHERE account = genesis.account \
-       AND currency = genesis.currency AND side = 'BANK' AND request_id = $2 AND closed_at IS NULL \
-       ORDER BY item_id LIMIT 1) line ON true \
+       AND currency = genesis.currency AND side = 'BANK' AND closed_at IS NULL \
+       AND (request_id = $2 OR transaction_number = ANY(ARRAY(SELECT transaction_number FROM cash_allocation_bank \
+         WHERE account = genesis.account AND currency = genesis.currency AND request_id = $2))) \
+       ORDER BY coalesce(detail LIKE 'ALLOCATED_LINE_%', false) DESC, item_id LIMIT 1) line ON true \
      WHERE genesis.currency = $1";
 
 pub const PAYMENTS: &str = "SELECT item.payment_id, item.sent, \
