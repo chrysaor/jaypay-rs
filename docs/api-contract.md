@@ -3712,7 +3712,7 @@ Request body: `object`
 | `returnRequestId` | `string` |
 | `ofTheAccount` | `boolean` |
 | `holdNumber` | `integer` |
-| `returnNotProven` | `boolean` |
+| `sentBack` | `string` |
 
 | `kind` | With | What the ledger does, in one transaction |
 | --- | --- | --- |
@@ -3720,7 +3720,7 @@ Request body: `object`
 | `REFUSAL` | `transactionNumber`, `ofTheAccount` | Closes the batch as `REFUSED`, frees what was unresolved and puts the release of the payments to a later batch on the list |
 | `CANCELLATION` | `transactionNumber` | As a refusal, as `CANCELLED` |
 | `RETURN` | `transactionNumber` of the movement, `returnNumber` and `returnRequestId`, the number and the request under which the bank booked the money back | Books the amount back in one entry and puts the reversal of every confirmation on the list. The batch stays `MOVED` and its payments are in no later batch |
-| `HOLD` | `holdNumber`, the number banking-service gave this hold among the holds of the batch, 1 or more, and `returnNotProven`, whether the bank has a record of money it sent back for this transfer that banking-service could not prove as a return of the whole amount | Holds the batch under the next number of the ledger and keeps `returnNotProven` with the hold. Of its terms only the batch and the merchant are compared. Without `holdNumber` or without `returnNotProven` it answers 400, and so does another kind with `returnNotProven` |
+| `HOLD` | `holdNumber`, the number banking-service gave this hold among the holds of the batch, 1 or more, and `sentBack`, what the records of the bank say of money it sent back for this transfer: `NOTHING` when it sent none back, `AWAITS_RETURN` when the one `RETURN` that banking-service told or will tell accounts for what came back, also while that return is not proven yet or came in part, and `BEYOND_THE_RETURN` when banking-service queued a `RETURN` and the return it can prove now is another one or none | Holds the batch under the next number of the ledger and keeps `sentBack` with the hold. Of its terms only the batch and the merchant are compared. Without `holdNumber`, without `sentBack` or with a value of `sentBack` it does not know it answers 400, and so does another kind with `sentBack` |
 
 The payments follow in parts, see [the work on them](flow-states.md#the-work-on-the-payments-of-a-batch), so the time of the answer does not grow with the batch.
 
@@ -3788,7 +3788,7 @@ The request names no hold. The ledger keeps the number of the last hold of the b
 | `OUTCOME_NOT_PROVEN` | The batch is closed as `MOVED`, `REFUSED` or `CANCELLED` by evidence the ledger took |
 | `MOVEMENT_NOT_ON_THE_STATEMENT` | The movement of a `MOVED` batch is [matched](flow-states.md#lines-of-the-bank-and-entries-of-the-ledger-matched-by-request) with one line of a statement. A line that the bank changed or withdrew after the match does not count, also when the bank gave it another request id |
 | `RETURN_NOT_ON_THE_STATEMENT` | The same for the return, when the ledger booked one |
-| `RETURN_NOT_PROVEN` | The hold that banking-service sent last does not say `returnNotProven`, or the ledger booked a return. Money that came back in part, twice or under a booking the bank corrected is still at JayPay, and a release would settle the batch as paid in full. No action finishes such a batch yet, see [the limits](limitations.md) |
+| `RETURN_NOT_PROVEN` | The hold that banking-service sent last says `NOTHING` as `sentBack`, or it says `AWAITS_RETURN` and the ledger booked the return. With `BEYOND_THE_RETURN` it does not hold whatever the ledger booked, and the order in which the hold and the return arrived changes nothing. Money that came back in part, twice, again after its return was booked or under a booking the bank corrected is still at JayPay, and a release would settle the batch as paid in full. No action finishes such a batch yet, see [the limits](limitations.md) |
 | `STATEMENT_NOT_COMPLETE` | For a `REFUSED` or `CANCELLED` batch the newest statement of every day from the day of the grant through the second banking day after the later of the grant and the last hold was taken into the matching, because a statement that is not there cannot say that no money moved. `statementsThrough` names that last day |
 | `BANK_HOLIDAYS_NOT_LISTED` | The [holidays of the banks](runbooks/bank-holidays.md) are listed for every year that this second banking day needs. Without the list the day is unknown and the batch stays held until a release lists the year |
 | `REQUEST_ON_THE_STATEMENT` | For a `REFUSED` or `CANCELLED` batch no line and no match of a statement names the request of the batch or the bank number of its evidence, under whatever request id |

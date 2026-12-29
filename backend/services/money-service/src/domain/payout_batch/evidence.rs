@@ -49,8 +49,41 @@ pub enum BatchEvidence {
     },
     Hold {
         number: i64,
-        return_not_proven: bool,
+        sent_back: SentBack,
     },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SentBack {
+    Nothing,
+    AwaitsReturn,
+    BeyondTheReturn,
+}
+
+impl SentBack {
+    pub const ALL: [Self; 3] = [Self::Nothing, Self::AwaitsReturn, Self::BeyondTheReturn];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Nothing => "NOTHING",
+            Self::AwaitsReturn => "AWAITS_RETURN",
+            Self::BeyondTheReturn => "BEYOND_THE_RETURN",
+        }
+    }
+
+    pub fn named(name: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|sent_back| sent_back.name() == name)
+    }
+
+    pub fn keeps_the_batch_held(self, return_proven: bool) -> bool {
+        match self {
+            Self::Nothing => false,
+            Self::AwaitsReturn => !return_proven,
+            Self::BeyondTheReturn => true,
+        }
+    }
 }
 
 impl BatchEvidence {
@@ -81,11 +114,9 @@ impl BatchEvidence {
         }
     }
 
-    pub fn return_not_proven(&self) -> Option<bool> {
+    pub fn sent_back(&self) -> Option<SentBack> {
         match self {
-            Self::Hold {
-                return_not_proven, ..
-            } => Some(*return_not_proven),
+            Self::Hold { sent_back, .. } => Some(*sent_back),
             Self::Outcome { .. } | Self::Return { .. } => None,
         }
     }
@@ -310,7 +341,7 @@ mod tests {
                     assert_eq!(
                         known.verdict(&BatchEvidence::Hold {
                             number,
-                            return_not_proven: false
+                            sent_back: SentBack::Nothing
                         }),
                         told_again
                     );
@@ -344,7 +375,7 @@ mod tests {
         assert_eq!(
             BatchKnown::default().verdict(&BatchEvidence::Hold {
                 number: 1,
-                return_not_proven: false
+                sent_back: SentBack::Nothing
             }),
             told_again
         );

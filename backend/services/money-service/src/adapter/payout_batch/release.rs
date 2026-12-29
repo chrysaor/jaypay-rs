@@ -21,7 +21,7 @@ use super::{
 use crate::domain::{
     CURRENCY,
     payout_batch::{
-        HeldBatch, OnTheStatements, Seen, StatementDays, Statements, Unmet, attempt_key,
+        HeldBatch, OnTheStatements, Seen, SentBack, StatementDays, Statements, Unmet, attempt_key,
     },
 };
 
@@ -42,9 +42,9 @@ const STANDS: &str = "SELECT b.merchant_id, b.amount, b.closed_as, \
         WHERE hold.batch_id = b.batch_id AND hold.kind = 'HOLD') AS last_hold, \
        (SELECT (max(hold.recorded_at) AT TIME ZONE $2)::date FROM payout_batch_evidence hold \
         WHERE hold.batch_id = b.batch_id AND hold.kind = 'HOLD') AS last_held_on, \
-       coalesce((SELECT hold.told_return_unproven FROM payout_batch_evidence hold \
-                 WHERE hold.batch_id = b.batch_id AND hold.kind = 'HOLD' AND hold.told_hold IS NOT NULL \
-                 ORDER BY hold.told_hold DESC LIMIT 1), false) AS banking_last_said_a_return_is_not_proven, \
+       (SELECT hold.told_sent_back FROM payout_batch_evidence hold \
+        WHERE hold.batch_id = b.batch_id AND hold.kind = 'HOLD' AND hold.told_hold IS NOT NULL \
+        ORDER BY hold.told_hold DESC LIMIT 1) AS sent_back_as_banking_last_said, \
        EXISTS (SELECT 1 FROM payout_batch_work work \
                WHERE work.batch_id = b.batch_id AND work.stopped_at IS NOT NULL) AS payments_stopped \
      FROM payout_batch b \
@@ -160,7 +160,7 @@ struct Stands {
     open_holds: i64,
     last_hold: Option<i64>,
     last_held_on: Option<Date>,
-    banking_last_said_a_return_is_not_proven: bool,
+    sent_back_as_banking_last_said: Option<String>,
     payments_stopped: bool,
 }
 
@@ -347,8 +347,12 @@ impl Releases {
         };
         let held = HeldBatch {
             proven,
-            banking_last_said_a_return_is_not_proven: stands
-                .banking_last_said_a_return_is_not_proven,
+            sent_back_as_banking_last_said: stands
+                .sent_back_as_banking_last_said
+                .as_deref()
+                .map_or(SentBack::Nothing, |told| {
+                    SentBack::named(told).unwrap_or(SentBack::BeyondTheReturn)
+                }),
             return_proven: stands.return_request_id.is_some(),
             payments_stopped: stands.payments_stopped,
         };

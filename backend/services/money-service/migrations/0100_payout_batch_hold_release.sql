@@ -18,7 +18,7 @@ CREATE INDEX payout_batch_hold_release_of_a_batch ON payout_batch_hold_release (
 ALTER TABLE payout_batch_evidence
     ADD COLUMN hold_number bigint,
     ADD COLUMN told_hold bigint,
-    ADD COLUMN told_return_unproven boolean,
+    ADD COLUMN told_sent_back text,
     ADD COLUMN ended_by_release bigint REFERENCES payout_batch_hold_release;
 
 UPDATE payout_batch_evidence held SET hold_number = numbered.hold_number
@@ -26,7 +26,7 @@ FROM (SELECT ctid, row_number() OVER (PARTITION BY batch_id ORDER BY recorded_at
       FROM payout_batch_evidence WHERE kind = 'HOLD') numbered
 WHERE held.ctid = numbered.ctid;
 
-UPDATE payout_batch_evidence SET told_hold = 1, told_return_unproven = true WHERE told_kind = 'HOLD';
+UPDATE payout_batch_evidence SET told_hold = 1, told_sent_back = 'BEYOND_THE_RETURN' WHERE told_kind = 'HOLD';
 
 ALTER TABLE payout_batch_evidence
     DROP CONSTRAINT payout_batch_evidence_one_of_a_kind_at_once,
@@ -44,7 +44,8 @@ ALTER TABLE payout_batch_evidence
         CHECK ((kind = 'HOLD') = (hold_number IS NOT NULL) AND hold_number > 0) NOT VALID,
     ADD CONSTRAINT payout_batch_evidence_names_the_hold_of_banking
         CHECK ((told_hold IS NOT NULL) = coalesce(told_kind = 'HOLD', false) AND told_hold > 0
-            AND (told_return_unproven IS NOT NULL) = (told_hold IS NOT NULL)) NOT VALID;
+            AND (told_sent_back IS NOT NULL) = (told_hold IS NOT NULL)
+            AND told_sent_back IN ('NOTHING', 'AWAITS_RETURN', 'BEYOND_THE_RETURN')) NOT VALID;
 
 CREATE UNIQUE INDEX payout_batch_evidence_one_of_a_kind ON payout_batch_evidence (batch_id, kind) WHERE kind <> 'HOLD';
 CREATE UNIQUE INDEX payout_batch_evidence_hold_of_a_number ON payout_batch_evidence (batch_id, hold_number)

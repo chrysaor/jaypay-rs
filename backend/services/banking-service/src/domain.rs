@@ -14,7 +14,7 @@ pub use disagreement::{
 
 mod payout_evidence;
 pub use payout_evidence::{
-    EvidenceStep, HoldCause, PayoutEvidence, after_an_answer, refusals_of_the_account,
+    EvidenceStep, HoldCause, PayoutEvidence, SentBack, after_an_answer, refusals_of_the_account,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

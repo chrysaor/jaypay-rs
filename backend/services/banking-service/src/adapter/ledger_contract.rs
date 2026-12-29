@@ -7,7 +7,10 @@ use serde::{Deserialize, Serialize};
 use sqlx::types::Uuid;
 
 use super::payout_attempt::{Attempt, Control};
-use crate::{NAME, domain::PayoutEvidence};
+use crate::{
+    NAME,
+    domain::{PayoutEvidence, SentBack},
+};
 
 const GRANTS: &str = "/ledger/payout-batches/dispatch-grants";
 const EVIDENCE: &str = "/ledger/payout-batches/evidence";
@@ -108,7 +111,7 @@ pub(super) enum Evidence {
     },
     Hold {
         hold_number: i64,
-        return_not_proven: bool,
+        sent_back: SentBack,
     },
 }
 
@@ -129,16 +132,16 @@ struct EvidenceTold<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     hold_number: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    return_not_proven: Option<bool>,
+    sent_back: Option<&'static str>,
 }
 
 impl<'a> EvidenceTold<'a> {
     fn of(attempt: &'a Attempt, evidence: Evidence) -> Self {
-        let (hold_number, return_not_proven) = match evidence {
+        let (hold_number, sent_back) = match evidence {
             Evidence::Hold {
                 hold_number,
-                return_not_proven,
-            } => (Some(hold_number), Some(return_not_proven)),
+                sent_back,
+            } => (Some(hold_number), Some(sent_back.name())),
             _ => (None, None),
         };
         let (kind, transaction, returned, of_the_account) = match evidence {
@@ -187,7 +190,7 @@ impl<'a> EvidenceTold<'a> {
             return_request_id: returned.map(|(_, request_id)| request_id),
             of_the_account,
             hold_number,
-            return_not_proven,
+            sent_back,
         }
     }
 }

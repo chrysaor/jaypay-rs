@@ -841,6 +841,36 @@ async fn a_hold_that_two_people_release_lets_the_batch_settle_and_the_next_batch
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn money_that_comes_back_again_after_the_ledger_booked_the_return_keeps_the_batch_held() {
+    let (paying, _, _) = paid_to("100-1", &[PRICE, PRICE]).await;
+    let instance = paying.instance().await;
+    paying.runs(&instance).await;
+    paying.delivered().await;
+    paying.the_bank_returns(2 * NET).await;
+    paying.delivered().await;
+    let held = the_held_batch_of(&paying).await;
+    let batches = paying.batches();
+    let returned = "SELECT count(*) FROM payout_batch_evidence WHERE kind = 'RETURN'";
+    assert_eq!(batches.total(returned).await, 1);
+    batches.movement_matches_a_line(&held).await;
+    let id = held["batchId"].as_str().unwrap();
+    batches
+        .matches_a_line(&format!("returned-payout-batch-{id}"), 2)
+        .await;
+
+    paying.the_bank_returns_again(2 * NET).await;
+    paying.delivered().await;
+    paying.delivered().await;
+
+    assert_eq!(batches.total(returned).await, 1);
+    assert_eq!(
+        json!(batches.ended(&held).await),
+        json!([[1, "TOLD_BY_BANKING", null]])
+    );
+    assert_eq!(batches.unmet(&held).await, json!(["RETURN_NOT_PROVEN"]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_batch_of_which_a_part_came_back_is_not_released_and_none_of_it_is_settled() {
     let (paying, merchant, ids) = paid_to("100-1", &[PRICE, PRICE]).await;
     let instance = paying.instance().await;

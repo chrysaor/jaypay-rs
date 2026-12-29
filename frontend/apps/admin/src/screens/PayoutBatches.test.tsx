@@ -500,7 +500,7 @@ describe('the payout batches', () => {
     expect(within(needs).getAllByRole('listitem').map((item) => item.textContent)).toEqual([
       'The transfer does not agree with one line of a bank statement, or the bank changed or withdrew that line.',
       'Not every bank statement from the day of the grant through 2027-01-20 has been compared. That day is the second banking day after the later of the grant and the last hold, and a line of this transfer could come until then.',
-      'The bank sent money of this transfer back, and it is not proven as a return of the whole amount. The holds stay until the bank service proves the return. A return of a part cannot be finished here yet.',
+      'The bank sent money of this transfer back, and the ledger has not booked it as one return of the whole amount, or more came back than that return. The holds stay until the bank service proves the return. A return of a part or a second return cannot be finished here yet.',
       'The bank holidays after the last hold are not listed in this release, so the last statement to wait for is not known. A release that lists them is needed.',
       'A_NEW_ONE',
     ])

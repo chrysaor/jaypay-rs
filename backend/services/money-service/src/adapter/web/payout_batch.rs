@@ -30,7 +30,8 @@ use crate::{
     domain::{
         CURRENCY,
         payout_batch::{
-            BatchEvidence, BatchOutcome, MOST_PAYMENTS_OF_A_RECORDING, Returned, attempt_key,
+            BatchEvidence, BatchOutcome, MOST_PAYMENTS_OF_A_RECORDING, Returned, SentBack,
+            attempt_key,
         },
         well_formed_request_id,
     },
@@ -436,7 +437,7 @@ struct EvidenceSent {
     return_request_id: Option<String>,
     of_the_account: Option<bool>,
     hold_number: Option<i64>,
-    return_not_proven: Option<bool>,
+    sent_back: Option<String>,
 }
 
 impl EvidenceSent {
@@ -468,9 +469,11 @@ impl EvidenceSent {
                 .transpose()
         };
         let outcome = |outcome, number| Ok(BatchEvidence::Outcome { outcome, number });
-        if (self.kind == "HOLD") != self.return_not_proven.is_some() {
-            return Err(StatusCode::BAD_REQUEST);
-        }
+        let sent_back = self
+            .sent_back
+            .as_deref()
+            .map(|sent_back| SentBack::named(sent_back).ok_or(StatusCode::BAD_REQUEST))
+            .transpose()?;
         match (
             self.kind.as_str(),
             number(&self.transaction_number)?,
@@ -478,17 +481,18 @@ impl EvidenceSent {
             self.return_request_id.as_deref(),
             self.of_the_account,
             self.hold_number,
+            sent_back,
         ) {
-            ("MOVEMENT", Some(number), None, None, None, None) => {
+            ("MOVEMENT", Some(number), None, None, None, None, None) => {
                 outcome(BatchOutcome::Moved, number)
             }
-            ("REFUSAL", Some(number), None, None, Some(of_the_account), None) => {
+            ("REFUSAL", Some(number), None, None, Some(of_the_account), None, None) => {
                 outcome(BatchOutcome::Refused { of_the_account }, number)
             }
-            ("CANCELLATION", Some(number), None, None, None, None) => {
+            ("CANCELLATION", Some(number), None, None, None, None, None) => {
                 outcome(BatchOutcome::Cancelled, number)
             }
-            ("RETURN", Some(movement_number), Some(number), Some(request_id), None, None)
+            ("RETURN", Some(movement_number), Some(number), Some(request_id), None, None, None)
                 if well_formed_request_id(request_id) =>
             {
                 Ok(BatchEvidence::Return {
@@ -499,11 +503,8 @@ impl EvidenceSent {
                     },
                 })
             }
-            ("HOLD", None, None, None, None, Some(number)) if number > 0 => {
-                Ok(BatchEvidence::Hold {
-                    number,
-                    return_not_proven: self.return_not_proven.ok_or(StatusCode::BAD_REQUEST)?,
-                })
+            ("HOLD", None, None, None, None, Some(number), Some(sent_back)) if number > 0 => {
+                Ok(BatchEvidence::Hold { number, sent_back })
             }
             _ => Err(StatusCode::BAD_REQUEST),
         }

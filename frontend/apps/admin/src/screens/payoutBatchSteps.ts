@@ -408,7 +408,7 @@ const unmet: Words = {
   BANK_HOLIDAYS_NOT_LISTED:
     'The bank holidays after the last hold are not listed in this release, so the last statement to wait for is not known. A release that lists them is needed.',
   RETURN_NOT_PROVEN:
-    'The bank sent money of this transfer back, and it is not proven as a return of the whole amount. The holds stay until the bank service proves the return. A return of a part cannot be finished here yet.',
+    'The bank sent money of this transfer back, and the ledger has not booked it as one return of the whole amount, or more came back than that return. The holds stay until the bank service proves the return. A return of a part or a second return cannot be finished here yet.',
   REQUEST_ON_THE_STATEMENT: 'A bank statement has a line of this transfer, although the bank said that no money moved.',
   PAYMENTS_STOPPED: 'A record of the payments of this batch stopped. Have it checked again first.',
 }

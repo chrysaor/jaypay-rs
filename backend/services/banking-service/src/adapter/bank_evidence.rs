@@ -7,7 +7,7 @@ use super::payout_attempt::Attempt;
 use crate::{
     COMPANY_BANK_ACCOUNT_NUMBER,
     domain::{
-        AccountRefusal, BankLookup, EvidenceStep, HoldCause, PayoutEvidence, RefusalCode,
+        AccountRefusal, BankLookup, EvidenceStep, HoldCause, PayoutEvidence, RefusalCode, SentBack,
         after_an_answer,
     },
 };
@@ -125,7 +125,8 @@ const SEEN_OF_THE_BANK: &str = "SELECT concat_ws('|', \
 const SENT_BACK: &str = "SELECT EXISTS (SELECT FROM payout_batch_attempt a \
        JOIN pretend_bank_received_transfer r ON r.request_id = a.attempt_key \
        JOIN pretend_bank_return back ON back.original_number = r.transaction_number \
-     WHERE a.batch_id = $1)";
+     WHERE a.batch_id = $1), \
+     (SELECT transaction_number FROM payout_batch_delivery WHERE batch_id = $1 AND kind = 'RETURN')";
 
 pub(super) async fn hold(
     db: &mut PgConnection,
@@ -146,15 +147,19 @@ pub(super) async fn hold(
         .bind(batch_id)
         .fetch_one(&mut *db)
         .await?;
-    let sent_back: bool = sqlx::query_scalar(SENT_BACK)
+    let (bank_sent_back, queued_return): (bool, Option<i64>) = sqlx::query_as(SENT_BACK)
         .bind(batch_id)
         .fetch_one(&mut *db)
         .await?;
-    let return_unproven = sent_back && return_in(db, batch_id, zone).await?.is_none();
-    let seen = format!("{seen}|{return_unproven}");
+    let sent_back = SentBack::of(
+        bank_sent_back,
+        return_in(db, batch_id, zone).await?,
+        queued_return,
+    );
+    let seen = format!("{seen}|{}", sent_back.name());
     let number: Option<i64> = sqlx::query_scalar(
         "INSERT INTO payout_batch_delivery
-             (batch_id, kind, hold_number, held_because, held_on, return_unproven, queued_at, due_at)
+             (batch_id, kind, hold_number, held_because, held_on, sent_back, queued_at, due_at)
          SELECT $1, 'HOLD',
              (SELECT coalesce(max(hold_number), 0) + 1 FROM payout_batch_delivery WHERE batch_id = $1),
              $2, $3, $4, clock_timestamp(), clock_timestamp()
@@ -165,7 +170,7 @@ pub(super) async fn hold(
     .bind(batch_id)
     .bind(because.name())
     .bind(&seen)
-    .bind(return_unproven)
+    .bind(sent_back.name())
     .fetch_optional(&mut *db)
     .await?;
     if let Some(hold_number) = number {
@@ -173,7 +178,7 @@ pub(super) async fn hold(
             attempt_key,
             hold_number,
             because = because.name(),
-            return_unproven,
+            sent_back = sent_back.name(),
             "The bank evidence of a payout batch contradicts itself or the ledger, so the batch is held"
         );
     }

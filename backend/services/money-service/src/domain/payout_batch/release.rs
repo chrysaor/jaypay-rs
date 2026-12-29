@@ -1,6 +1,8 @@
 use jaypay_business_zone::{HolidaysNotListed, banking_day_after};
 use time::Date;
 
+use super::SentBack;
+
 const BANKING_DAYS_OF_STATEMENTS_AFTER_THE_LAST_WORD: u8 = 2;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -73,7 +75,7 @@ pub enum OnTheStatements {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HeldBatch {
     pub proven: Option<OnTheStatements>,
-    pub banking_last_said_a_return_is_not_proven: bool,
+    pub sent_back_as_banking_last_said: SentBack,
     pub return_proven: bool,
     pub payments_stopped: bool,
 }
@@ -107,8 +109,9 @@ impl HeldBatch {
             .flatten()
             .collect(),
         };
-        let return_not_proven =
-            self.banking_last_said_a_return_is_not_proven && !self.return_proven;
+        let return_not_proven = self
+            .sent_back_as_banking_last_said
+            .keeps_the_batch_held(self.return_proven);
         of_the_outcome
             .into_iter()
             .chain(return_not_proven.then_some(Unmet::ReturnNotProven))
@@ -137,7 +140,7 @@ mod tests {
     fn held(proven: Option<OnTheStatements>) -> HeldBatch {
         HeldBatch {
             proven,
-            banking_last_said_a_return_is_not_proven: false,
+            sent_back_as_banking_last_said: SentBack::Nothing,
             return_proven: false,
             payments_stopped: false,
         }
@@ -206,29 +209,45 @@ mod tests {
         );
     }
 
-    #[test]
-    fn money_that_banking_last_said_came_back_without_proof_is_unmet_until_a_return_is_proven() {
-        let came_back = |batch: HeldBatch| HeldBatch {
-            banking_last_said_a_return_is_not_proven: true,
+    fn said(sent_back: SentBack, batch: HeldBatch) -> HeldBatch {
+        HeldBatch {
+            sent_back_as_banking_last_said: sent_back,
             ..batch
-        };
+        }
+    }
+
+    #[test]
+    fn money_that_banking_last_said_awaits_its_return_is_unmet_until_the_return_is_proven() {
+        let awaits = |batch| said(SentBack::AwaitsReturn, batch);
+        assert_eq!(awaits(moved(true, None)).unmet(), [Unmet::ReturnNotProven]);
         assert_eq!(
-            came_back(moved(true, None)).unmet(),
+            awaits(not_moved(Statements::Taken, false)).unmet(),
             [Unmet::ReturnNotProven]
         );
         assert_eq!(
-            came_back(not_moved(Statements::Taken, false)).unmet(),
-            [Unmet::ReturnNotProven]
-        );
-        assert_eq!(
-            came_back(held(None)).unmet(),
+            awaits(held(None)).unmet(),
             [Unmet::OutcomeNotProven, Unmet::ReturnNotProven]
         );
-        assert_eq!(came_back(moved(true, Some(true))).unmet(), []);
+        assert_eq!(awaits(moved(true, Some(true))).unmet(), []);
         assert_eq!(
-            came_back(moved(true, Some(false))).unmet(),
+            awaits(moved(true, Some(false))).unmet(),
             [Unmet::ReturnNotOnTheStatement]
         );
+    }
+
+    #[test]
+    fn money_that_banking_last_said_is_beyond_the_return_is_unmet_though_a_return_is_proven() {
+        let beyond = |batch| said(SentBack::BeyondTheReturn, batch);
+        assert_eq!(beyond(moved(true, None)).unmet(), [Unmet::ReturnNotProven]);
+        assert_eq!(
+            beyond(moved(true, Some(true))).unmet(),
+            [Unmet::ReturnNotProven]
+        );
+        assert_eq!(
+            beyond(moved(true, Some(false))).unmet(),
+            [Unmet::ReturnNotOnTheStatement, Unmet::ReturnNotProven]
+        );
+        assert_eq!(said(SentBack::Nothing, moved(true, Some(true))).unmet(), []);
     }
 
     #[test]

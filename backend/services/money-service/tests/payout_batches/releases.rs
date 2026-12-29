@@ -152,7 +152,7 @@ impl Batches {
         .await;
     }
 
-    async fn matches_a_line(&self, request_id: &str, number: i64) {
+    pub(super) async fn matches_a_line(&self, request_id: &str, number: i64) {
         self.is_allocated(request_id).await;
         self.has_the_line(request_id, number).await;
     }
@@ -624,27 +624,38 @@ async fn a_batch_that_did_not_move_stays_held_while_the_bank_holidays_after_its_
         .await;
 }
 
+const RETURN_REQUEST: &str = "return-71";
+
+impl Granted {
+    async fn banking_holds(&self, number: i64, sent_back: &str) {
+        let mut held = self
+            .batches
+            .evidence_body(&self.batch, "HOLD", number)
+            .await;
+        held["sentBack"] = json!(sent_back);
+        assert_eq!(self.batches.told(&held).await, StatusCode::OK);
+    }
+
+    async fn return_is_booked_and_on_a_statement(&self) {
+        self.told("RETURN", MOVEMENT).await;
+        self.batches.matches_a_line(RETURN_REQUEST, 1071).await;
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
-async fn a_batch_whose_last_hold_of_banking_says_a_return_is_not_proven_is_not_released() {
+async fn a_batch_whose_last_hold_of_banking_awaits_a_return_is_not_released_without_the_return() {
     let moved = Granted::moved_and_held().await;
     let batches = &moved.batches;
     assert_eq!(batches.unmet(&moved.batch).await, json!([]));
 
-    let mut held = batches.evidence_body(&moved.batch, "HOLD", 1).await;
-    held["returnNotProven"] = json!(true);
-    assert_eq!(batches.told(&held).await, StatusCode::OK);
-
+    moved.banking_holds(1, "AWAITS_RETURN").await;
     assert_eq!(
         batches.unmet(&moved.batch).await,
         json!(["RETURN_NOT_PROVEN"])
     );
-    held["holdNumber"] = json!(2);
-    held["returnNotProven"] = json!(false);
-    assert_eq!(batches.told(&held).await, StatusCode::OK);
+    moved.banking_holds(2, "NOTHING").await;
     assert_eq!(batches.unmet(&moved.batch).await, json!([]));
-    held["holdNumber"] = json!(3);
-    held["returnNotProven"] = json!(true);
-    assert_eq!(batches.told(&held).await, StatusCode::OK);
+    moved.banking_holds(3, "AWAITS_RETURN").await;
     assert_eq!(
         batches.unmet(&moved.batch).await,
         json!(["RETURN_NOT_PROVEN"])
@@ -658,14 +669,60 @@ async fn a_batch_whose_last_hold_of_banking_says_a_return_is_not_proven_is_not_r
         ]))
         .await;
 
-    assert_eq!(
-        batches.tell(&moved.batch, "RETURN", MOVEMENT).await,
-        StatusCode::OK
-    );
+    moved.told("RETURN", MOVEMENT).await;
     assert_eq!(
         batches.unmet(&moved.batch).await,
         json!(["RETURN_NOT_ON_THE_STATEMENT"])
     );
+    batches.matches_a_line(RETURN_REQUEST, 1071).await;
+    assert_eq!(batches.unmet(&moved.batch).await, json!([]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn what_banking_last_said_was_sent_back_decides_the_same_whichever_of_hold_and_return_came_first()
+ {
+    for (sent_back, unmet) in [
+        ("NOTHING", json!([])),
+        ("AWAITS_RETURN", json!([])),
+        ("BEYOND_THE_RETURN", json!(["RETURN_NOT_PROVEN"])),
+    ] {
+        for hold_first in [true, false] {
+            let moved = Granted::moved_and_held().await;
+            if hold_first {
+                moved.banking_holds(1, sent_back).await;
+                moved.return_is_booked_and_on_a_statement().await;
+            } else {
+                moved.return_is_booked_and_on_a_statement().await;
+                moved.banking_holds(1, sent_back).await;
+            }
+            assert_eq!(
+                moved.batches.unmet(&moved.batch).await,
+                unmet,
+                "{sent_back}, the hold first: {hold_first}"
+            );
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn money_sent_back_beyond_the_return_keeps_the_batch_held_though_the_return_is_booked() {
+    let moved = Granted::moved_and_held().await;
+    let batches = &moved.batches;
+    moved.return_is_booked_and_on_a_statement().await;
+    assert_eq!(batches.unmet(&moved.batch).await, json!([]));
+
+    moved.banking_holds(1, "BEYOND_THE_RETURN").await;
+
+    assert_eq!(
+        batches.unmet(&moved.batch).await,
+        json!(["RETURN_NOT_PROVEN"])
+    );
+    assert_eq!(
+        json!(batches.ended(&moved.batch).await),
+        json!([[1, "ANOTHER_OUTCOME", null], [2, "TOLD_BY_BANKING", null]])
+    );
+    moved.banking_holds(2, "AWAITS_RETURN").await;
+    assert_eq!(batches.unmet(&moved.batch).await, json!([]));
 }
 
 #[tokio::test(flavor = "multi_thread")]
