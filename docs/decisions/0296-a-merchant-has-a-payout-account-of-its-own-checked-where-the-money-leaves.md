@@ -1,0 +1,73 @@
+# 0296. A merchant has a payout account of its own, checked where the money leaves
+
+## Release
+
+0.23.0 (unreleased)
+
+## Status
+
+accepted
+
+## Context
+
+A merchant may change its bank account while payments wait to be paid. [0278](0278-banking-service-chooses-the-account-of-a-payout.md) binds an attempt to the account that is current when it is recorded and never compares it again, so a batch that waits for a limit is sent to the account of before. A stolen login can change the account, and the next payout goes to the thief. The account a member tops up from is also the one a merchant is paid to. A merchant that goes back to an account gets another registration id for it, and the ledger, which compares ids, reads it as another account.
+
+Two outside reviews compared the designs with the code. The second found that 0.22.0 reads the greatest registration id of a member as its current account, and later releases the last row of `bank_account_change`. An early form of this change used the id of an earlier registration again. Beside 0.22.0, or after a rollback to it, a member that went back from C to A would have been debited at C by a top-up. A run of both reads on PostgreSQL 18 showed it.
+
+## Options
+
+For a change while payments wait:
+
+1. Refuse it.
+2. Take it and pay the new account at once.
+3. Take it, wait before the new account is paid, and check the account again at the moment the money leaves.
+
+For who decides a change: a second person of the staff, or the merchant with a confirmed account and holder.
+
+For the identity of an account: use a registration id again once no instance of 0.22.0 is left, or keep payout accounts in a table of their own.
+
+## Decision
+
+Option 3, by the merchant, in a table of its own. On 2026-12-30 the owner approved these:
+
+| # | Approved |
+| --- | --- |
+| 1 | The payout account is separate from the funding account, and the merchant changes it itself, also while payments wait to be paid. No staff approval |
+| 2 | After every designation the merchant waits until 09:00 in Tokyo on the second Korean banking day after it. The first designation waits too |
+| 3 | An attempt of an earlier designation, or of a payout day that is over, that the bank has not seen is closed, in the place of the sentence of 0278 that an attempt keeps its account whatever comes. Its payments go into the next batch |
+| 4 | Money that came back leaves again when the payout account is another real account than the one it went to, once the check where the money leaves is in place. This takes the place of "registered after the return" of [0291](0291-a-merchant-is-paid-once-a-banking-day-by-one-transfer-for-many-payments.md) |
+| 5 | The holder is compared before an account is designated, so [#1087](https://github.com/chrysaor/jaypay-rs/issues/1087) comes first |
+| 6 | The gateway gets the routes for the merchant and a read for the staff. They open in the cutover of [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073) that ends the sender of single payments |
+| 7 | A second proof of identity, a notice that is sent and a freeze are there before a real bank is connected |
+
+A table of its own needs no order between a rollout and a write: 0.22.0 never reads a payout account, so it cannot take one for the funding account. The other way is safe only while everybody keeps the order, also at a rollback.
+
+The rest are choices of the implementation and can be changed without the owner. They are added to here as each part is built.
+
+**The funding account stays as 0.22.0 reads it.** Each registration of another account than the current one is a new row, also for an account of before. Under the lock of the member its id is greater than every id the member has: when the block of ids of the instance is behind, the next value of the sequence is taken on the same connection. So the greatest id and the last change name one account, whichever instance of this release registered it.
+
+**The change a request saw.** A request for another account sends `expectedChangeId`, the number of the last row of `bank_account_change` it saw. Equal to the last row, it changes the account. When it names the current account, it is answered that account whatever it saw, which ends a repeat after a lost answer or a 503. Otherwise it is refused with 409 `BANK_ACCOUNT_CHANGED` and the account of now. A request without the field is one that saw no change. Every caller in the repository that sends none registers a first account, and a second way in for callers of before would be a way around the check.
+
+**The same number written in another way.** Account numbers of digits, `-` and spaces are compared by their digits, zeros at the front included. A number with another character is compared as it is written, because the simulated bank decides by the ending of a number, such as `-refused`, and `100-1-refused` must not become the account `1001-refused`. What is stored and sent to the bank is what the member wrote, without the spaces around it.
+
+**The time of a change.** The registration sets `READ COMMITTED` itself, so what it reads after the lock is what the request before it committed, and writes `changed_at` from `clock_timestamp()` after the lock.
+
+## What we gave up
+
+- Until the payout account is built, a merchant that goes back to an account has another id for it, as before. The sender of batches is off.
+- An account can be stored twice, once to top up from and once to be paid to. They are two choices of the member and are not kept equal.
+- An instance of 0.22.0 can still give a later registration a smaller id than one before it. Only an instance of this release takes care of it.
+- Bank names are compared as they are written until a list of banks takes their place.
+- The customer site of 0.22.0 cannot replace an account beside a banking-service of this release, until the page is loaded again.
+- The first payout of a new merchant leaves a banking day later than without the wait, and later still when its designation is late.
+
+## When to decide again
+
+- Before a real bank is connected: the second proof of identity, the notice that is sent, the freeze and the protocol of the call to the bank.
+- When the cutover does not fit in 0.23.0. The parts before it stay closed until then.
+- With each later part of [#1160](https://github.com/chrysaor/jaypay-rs/issues/1160).
+
+## Links
+
+- [#1160](https://github.com/chrysaor/jaypay-rs/issues/1160), [#1087](https://github.com/chrysaor/jaypay-rs/issues/1087), [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073)
+- [0278](0278-banking-service-chooses-the-account-of-a-payout.md), [0291](0291-a-merchant-is-paid-once-a-banking-day-by-one-transfer-for-many-payments.md)

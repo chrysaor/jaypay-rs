@@ -15,7 +15,7 @@ use axum::{
 use banking_service::{
     adapter::{bank::PretendBank, dispatch_grant::Client, persistence::PgBanking},
     application::Accounts,
-    domain::{ChangedBy, Registration},
+    domain::{ChangedBy, Registered, Registration},
 };
 use jaypay_common::{
     database::Database,
@@ -210,7 +210,14 @@ impl Joined {
     }
 
     pub(super) async fn register(&self, merchant: &str, number: &str) -> i64 {
-        PgBanking::new(
+        let seen_change = sqlx::query_scalar(
+            "SELECT change_id FROM bank_account_change WHERE membership_id = $1 ORDER BY change_id DESC LIMIT 1",
+        )
+        .bind(merchant)
+        .fetch_optional(self.bank.pool())
+        .await
+        .unwrap();
+        let registered = PgBanking::new(
             self.bank.clone(),
             Metrics::default().gauge("refused_but_moved", "Refused transfers that moved"),
         )
@@ -219,12 +226,16 @@ impl Joined {
                 membership_id: Some(merchant.to_owned()),
                 bank_name: Some("KB bank".to_owned()),
                 bank_account_number: Some(number.to_owned()),
+                seen_change,
             },
             &ChangedBy::Member,
         )
         .await
-        .unwrap()
-        .registered_bank_account_id
+        .unwrap();
+        match registered {
+            Registered::Current(account) => account.registered_bank_account_id,
+            Registered::ChangedMeanwhile(now) => panic!("{now:?}"),
+        }
     }
 
     pub(super) async fn made(&self, number: &str, prices: &[i64]) -> Value {

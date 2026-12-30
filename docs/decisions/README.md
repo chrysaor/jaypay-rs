@@ -8,7 +8,8 @@ Unreleased decisions stay here until their release ships. The release column nam
 
 | # | Decision | Release | Status | Evidence |
 | --- | --- | --- | --- | --- |
-| [0296](0296-rehearse-durable-claims-for-image-notices.md) | Rehearse durable claims for image notices | 0.23.0 (unreleased) | accepted | [#1021](https://github.com/chrysaor/jaypay-rs/issues/1021) |
+| [0297](0297-rehearse-durable-claims-for-image-notices.md) | Rehearse durable claims for image notices | 0.23.0 (unreleased) | accepted | [#1021](https://github.com/chrysaor/jaypay-rs/issues/1021) |
+| [0296](0296-a-merchant-has-a-payout-account-of-its-own-checked-where-the-money-leaves.md) | A merchant has a payout account of its own, checked where the money leaves | 0.23.0 (unreleased) | accepted | [#1160](https://github.com/chrysaor/jaypay-rs/issues/1160) |
 | [0295](0295-rehearse-trivy-operator-before-installation.md) | Rehearse Trivy Operator before installation | 0.23.0 (unreleased) | accepted | [#1021](https://github.com/chrysaor/jaypay-rs/issues/1021) |
 | [0294](0294-a-pull-request-tests-the-services-it-affects-and-main-tests-all.md) | A pull request tests the services it affects, and main tests all | 0.23.0 (unreleased) | accepted | [#1152](https://github.com/chrysaor/jaypay-rs/issues/1152) |
 | [0293](0293-main-smoke-can-reuse-verified-build-dependencies.md) | Main Smoke can reuse verified build dependencies | 0.24.0 (unreleased) | accepted | [#396](https://github.com/chrysaor/jaypay-rs/issues/396) |

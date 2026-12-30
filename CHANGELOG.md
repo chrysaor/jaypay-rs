@@ -75,6 +75,9 @@ What each release adds and changes, newest first. Every PR into `main` that chan
 
 ### Changed
 
+- A registration of a bank account gets a greater `registeredBankAccountId` than every one the member has, whichever instance stores it. 0.22.0 reads the greatest one as the current account, so a rollback, or an instance of 0.22.0 beside this release, tops up from the account this release registered last. Decision [0296](docs/decisions/0296-a-merchant-has-a-payout-account-of-its-own-checked-where-the-money-leaves.md) ([#1160](https://github.com/chrysaor/jaypay-rs/issues/1160))
+- The current bank account named again with other spaces or `-` in its number is answered as it is stored and adds no registration, and the company account is refused in every such writing. The bank name and the account number are stored without the spaces around them ([#1160](https://github.com/chrysaor/jaypay-rs/issues/1160))
+- A change of a bank account names the change it saw. `GET /banking/account/{membershipId}` and a registration answer `changeId`, and a request for another account sends it as `expectedChangeId`. When the account changed in between, the request is refused with the new 409 `BANK_ACCOUNT_CHANGED` and the account of now, so a request whose answer was lost no longer undoes a later change. The Account page of the customer site shows that account and sends the next change with its number. A caller that sends no `expectedChangeId` can only register the first account of a member ([#1160](https://github.com/chrysaor/jaypay-rs/issues/1160))
 - The offline `make runtime-image-reports` comparison reports how many targets have valid scan coverage and distinguishes missing scans, vulnerability database failures, scanner failures and invalid reports ([#1021](https://github.com/chrysaor/jaypay-rs/issues/1021))
 - The offline `make runtime-image-reports` comparison can match an approved release index reported by containerd to the child image checked by Trivy using instance and manifest evidence ([#1021](https://github.com/chrysaor/jaypay-rs/issues/1021))
 
@@ -118,6 +121,8 @@ What each release adds and changes, newest first. Every PR into `main` that chan
 - `make promote-prod` writes nothing unless `dev` runs the images and charts of a published, immutable release. Versions up to 0.22.0 have no list, so `prod` cannot take them ([#945](https://github.com/chrysaor/jaypay-rs/issues/945))
 
 ### Fixed
+
+- Two changes of one bank account at once no longer both go through on a database whose transactions start above `READ COMMITTED`: the registration reads the account after it took the lock of the member, and dates the change by the clock at that moment and not by the start of its transaction ([#1160](https://github.com/chrysaor/jaypay-rs/issues/1160))
 
 - `GET /ledger/merchants`, which settlement reads before it pays anyone, no longer passes its limit of 10 seconds when many payouts are newer than the statistics of the ledger or PostgreSQL reuses a plan. With 20,000 payouts it takes about 0.1 seconds ([#1073](https://github.com/chrysaor/jaypay-rs/issues/1073))
 - Smoke keeps empty BuildKit ingest locks out of the optional dependency cache upload and still rejects them on import ([#396](https://github.com/chrysaor/jaypay-rs/issues/396))

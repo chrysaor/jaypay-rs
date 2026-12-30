@@ -243,7 +243,7 @@ pub(super) const TUESDAY: Date = day(Month::January, 19);
 
 impl Paying {
     pub(super) async fn start() -> Self {
-        let joined = Joined::start().await;
+        let mut joined = Joined::start().await;
         joined.batches.limits(MOST, MOST, MOST).await;
         let pay = payment_database(&joined).await;
         pay.migrate(payment_service::adapter::persistence::migrations())
@@ -255,6 +255,7 @@ impl Paying {
             Clock::showing(&joined.bank, business_zone(), THURSDAY, TEN).await,
         ];
         let pay = payment_database(&joined).await;
+        joined.bank = joined.batches.money.postgres.banking_database().await;
         let money = &joined.batches.money;
         let routes = money_service::router(
             money.ledger.clone(),

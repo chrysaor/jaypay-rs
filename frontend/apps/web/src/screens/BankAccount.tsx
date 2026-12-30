@@ -3,19 +3,35 @@ import { Card } from '@jaypay/ui/Card'
 import { ErrorNotice } from '@jaypay/ui/ErrorNotice'
 import { readForm } from '@jaypay/ui/form'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { bankAccountChangedSchema } from '@jaypay/api/banking'
+import { ServerError } from '@jaypay/api/client'
+import { useState } from 'react'
 import { findBankAccount, registerBankAccount } from '../api/banking'
 import { useMember } from '../session'
+
+function changedMeanwhile(error: unknown) {
+  if (!(error instanceof ServerError) || error.code !== 'BANK_ACCOUNT_CHANGED') return null
+  const told = bankAccountChangedSchema.safeParse(error.body)
+  return told.success ? told.data : null
+}
 
 export function BankAccount() {
   const { membershipId } = useMember()
   const queryClient = useQueryClient()
   const accountKey = ['bank-account', membershipId]
   const account = useQuery({ queryKey: accountKey, queryFn: () => findBankAccount(membershipId) })
+  const [changeWithoutAccount, setChangeWithoutAccount] = useState<number | null>(null)
   const link = useMutation({
     mutationFn: registerBankAccount,
     onSuccess: (linked) => {
       queryClient.setQueryData(accountKey, linked)
       return queryClient.invalidateQueries({ queryKey: ['membership', membershipId] })
+    },
+    onError: (error) => {
+      const now = changedMeanwhile(error)
+      if (now === null) return
+      setChangeWithoutAccount(now.changeId)
+      queryClient.setQueryData(accountKey, now.account)
     },
   })
   return (
@@ -54,6 +70,7 @@ export function BankAccount() {
                 membershipId,
                 bankName: form.text('bankName'),
                 bankAccountNumber: form.text('bankAccountNumber'),
+                expectedChangeId: account.data ? (account.data.changeId ?? null) : changeWithoutAccount,
               })
             }}
           >

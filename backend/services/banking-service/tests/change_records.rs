@@ -63,6 +63,12 @@ fn account(member: &str, number: &str) -> Value {
     serde_json::from_str(&registration(member, number)).unwrap()
 }
 
+async fn after_the_last(banking: &Banking, mut body: Value) -> Value {
+    let member = body["membershipId"].as_str().unwrap().to_owned();
+    body["expectedChangeId"] = banking.seen_change(&member).await;
+    body
+}
+
 fn with_reason(member: &str, number: &str) -> Value {
     let mut body = account(member, number);
     body.as_object_mut().unwrap().extend(
@@ -90,10 +96,19 @@ async fn a_registration_writes_a_row_that_names_the_account_before_and_after_and
         )
         .await;
     let (by_staff, answer) = banking
-        .send(register(&banking, with_reason("1", "100-2")).header("x-jaypay-staff", STAFF))
+        .send(
+            register(
+                &banking,
+                after_the_last(&banking, with_reason("1", "100-2")).await,
+            )
+            .header("x-jaypay-staff", STAFF),
+        )
         .await;
     let (by_the_network, _) = banking
-        .send(register(&banking, account("1", "100-3")))
+        .send(register(
+            &banking,
+            after_the_last(&banking, account("1", "100-3")).await,
+        ))
         .await;
 
     assert_eq!(
@@ -257,7 +272,13 @@ async fn staff_and_the_member_read_the_account_history_newest_first_and_only_sta
         .post_json("/banking/account/register", &registration("1", "100-1"))
         .await;
     let (status, _) = banking
-        .send(register(&banking, with_reason("1", "100-2")).header("x-jaypay-staff", STAFF))
+        .send(
+            register(
+                &banking,
+                after_the_last(&banking, with_reason("1", "100-2")).await,
+            )
+            .header("x-jaypay-staff", STAFF),
+        )
         .await;
     assert_eq!(status, StatusCode::OK);
     let url = format!("{}/banking/account/1/changes", banking.service);
@@ -338,9 +359,7 @@ async fn the_account_history_shows_only_the_last_four_characters_of_an_account_n
     let banking = Banking::start().await;
     banking.members.answer("1", Reply::member(true));
     for number in ["1002-12345678", "123"] {
-        let (status, _) = banking
-            .post_json("/banking/account/register", &registration("1", number))
-            .await;
+        let (status, _) = banking.replace("1", number).await;
         assert_eq!(status, StatusCode::OK);
     }
     let url = format!("{}/banking/account/1/changes", banking.service);

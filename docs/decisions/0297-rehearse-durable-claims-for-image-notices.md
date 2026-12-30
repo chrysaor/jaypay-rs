@@ -1,4 +1,4 @@
-# 0296. Rehearse durable claims for image notices
+# 0297. Rehearse durable claims for image notices
 
 ## Release
 

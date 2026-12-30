@@ -6,4 +6,10 @@ export const registeredBankAccountSchema = z.object({
   bankName: z.string().nullish(),
   bankAccountNumber: z.string().nullish(),
   linkedStatusIsValid: z.boolean(),
+  changeId: z.number().int().nullish(),
+})
+
+export const bankAccountChangedSchema = z.object({
+  changeId: z.number().int().nullable(),
+  account: registeredBankAccountSchema.nullable(),
 })
