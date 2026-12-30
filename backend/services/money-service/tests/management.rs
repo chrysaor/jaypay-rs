@@ -312,10 +312,31 @@ async fn a_failed_reconciliation_keeps_the_time_and_the_numbers_of_the_last_succ
         .await;
     let (status, _) = service.get("/ledger/reconciliation").await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
-    let reconciled_at = value(
-        &scrape().await,
-        "jaypay_ledger_reconciled_timestamp_seconds",
-    );
+    let last_success = async || -> Option<f64> {
+        sqlx::query_scalar(
+            "SELECT extract(epoch FROM date_trunc('milliseconds', ended_at))::float8 \
+             FROM ledger_reconciliation_run \
+             WHERE outcome = 'COMPLETED' AND EXISTS \
+               (SELECT 1 FROM ledger_reconciliation_run WHERE outcome = 'FAILED') \
+             ORDER BY read_at DESC, run_id DESC LIMIT 1",
+        )
+        .fetch_optional(service.owner.pool())
+        .await
+        .unwrap()
+    };
+    let shown = async || {
+        value(
+            &scrape().await,
+            "jaypay_ledger_reconciled_timestamp_seconds",
+        )
+    };
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut reconciled_at = last_success().await;
+    while (reconciled_at.is_none() || shown().await != reconciled_at) && Instant::now() < deadline {
+        sleep(Duration::from_millis(20)).await;
+        reconciled_at = last_success().await;
+    }
+    assert!(reconciled_at.is_some());
     sleep(Duration::from_millis(1000)).await;
     let text = scrape().await;
 
