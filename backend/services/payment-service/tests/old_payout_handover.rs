@@ -495,3 +495,57 @@ async fn only_an_admin_of_the_settlement_site_hands_a_payout_over_and_names_a_ru
     assert_eq!(kept(&service, payment).await, None);
     assert!(asked_of_the_ledger(&service).is_empty());
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_attempt_of_the_staff_that_waited_for_the_handover_to_be_asked_is_not_started() {
+    let service = Payment::start().await;
+    let merchant = service.merchant().await;
+    let payment = refused_once_by_the_old_sender(&service, &merchant).await;
+    let payout: i64 =
+        sqlx::query_scalar("SELECT payout_id FROM payout_payment WHERE payment_id = $1")
+            .bind(payment)
+            .fetch_one(service.database.pool())
+            .await
+            .unwrap();
+    let mut asking = service.database.pool().begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM payment WHERE payment_id = $1 FOR UPDATE")
+        .bind(payment)
+        .execute(&mut *asking)
+        .await
+        .unwrap();
+    let store = store(&service);
+    let started = tokio::spawn(async move {
+        let reason = Reason {
+            code: ReasonCode::Other,
+            note: "The account was corrected".to_owned(),
+            reference: None,
+            staff: "operator-kim".to_owned(),
+        };
+        store.note_new_attempt(payout, &reason).await.unwrap()
+    });
+    while service
+        .count(
+            "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' \
+             AND query LIKE '%FROM payment WHERE payment_id = $1 FOR UPDATE%' \
+             AND pid <> pg_backend_pid()",
+        )
+        .await
+        == 0
+    {
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    sqlx::query(ASKED)
+        .bind(payment)
+        .execute(&mut *asking)
+        .await
+        .unwrap();
+    asking.commit().await.unwrap();
+
+    assert!(started.await.unwrap().is_none());
+    assert_eq!(
+        service
+            .count("SELECT count(*) FROM payout_payment WHERE attempt = 2")
+            .await,
+        0
+    );
+}

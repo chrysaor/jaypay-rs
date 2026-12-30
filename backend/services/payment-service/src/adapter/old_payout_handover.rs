@@ -34,11 +34,10 @@ const REFUSALS_ABOUT_THE_PAYOUT: [&str; 9] = [
 ];
 
 const PAYMENT: &str = "SELECT payment.payment_status, payment.franchise_id AS merchant_id, \
-       (payment.payout_owed - coalesce(payment.payout_offset, 0))::bigint AS sent, \
-       (EXISTS (SELECT 1 FROM payout_preparation prepared WHERE prepared.payment_id = payment.payment_id) \
-        OR EXISTS (SELECT 1 FROM payout_batch_payment linked WHERE linked.payment_id = payment.payment_id)) \
-         AS of_the_batches \
-     FROM payment WHERE payment.payment_id = $1 FOR UPDATE OF payment";
+       (payment.payout_owed - coalesce(payment.payout_offset, 0))::bigint AS sent \
+     FROM payment WHERE payment.payment_id = $1 FOR UPDATE";
+const OF_THE_BATCHES: &str = "SELECT EXISTS (SELECT 1 FROM payout_preparation WHERE payment_id = $1) \
+       OR EXISTS (SELECT 1 FROM payout_batch_payment WHERE payment_id = $1)";
 const KEPT: &str = "SELECT run_id, sent, attempts, staff, reason_code, reason, reference, \
        handed_over_at, refused_as \
      FROM old_payout_handover WHERE payment_id = $1";
@@ -63,7 +62,6 @@ struct PaymentSeen {
     payment_status: String,
     merchant_id: i64,
     sent: Option<i64>,
-    of_the_batches: bool,
 }
 
 #[derive(FromRow)]
@@ -251,12 +249,12 @@ impl OldPayoutHandovers {
                 Err(Handover::OfAnotherRun(kept.run_id))
             });
         }
+        let of_the_batches: bool = sqlx::query_scalar(OF_THE_BATCHES)
+            .bind(payment_id)
+            .fetch_one(&mut *asking)
+            .await?;
         let sent = match payment.sent {
-            Some(sent)
-                if sent > 0 && payment.payment_status == "PAID" && !payment.of_the_batches =>
-            {
-                sent
-            }
+            Some(sent) if sent > 0 && payment.payment_status == "PAID" && !of_the_batches => sent,
             _ => return Ok(Err(Handover::NotToHandOver(NOT_OF_THE_OLD_SENDER))),
         };
         let tried: Vec<Tried> = sqlx::query_as(ATTEMPTS)
