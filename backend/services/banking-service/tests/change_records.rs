@@ -1,8 +1,17 @@
 mod support;
 
+use banking_service::{NAME, payout_account_routes};
+use jaypay_common::{
+    metrics::Metrics,
+    service_identity::{Guard, TOKEN_HEADER, guard},
+};
 use reqwest::{RequestBuilder, StatusCode};
 use serde_json::{Value, json};
-use support::{Banking, CALLER, Reply, registration};
+use support::{
+    Banking, CALLER, Reply,
+    identity::{GATEWAY_SUBJECT, PAYMENT, proven, subject},
+    registration,
+};
 
 const STAFF: &str = "operator-kim";
 const SITE: &str = "x-jaypay-customer-site";
@@ -402,7 +411,39 @@ async fn the_account_history_shows_only_the_last_four_characters_of_an_account_n
     assert_eq!(account["bankAccountNumber"], "123");
 }
 
+async fn on_a_payout_account(banking: &Banking, method: &str, path: &str) -> RequestBuilder {
+    let (verifier, [gateway, payment]) = proven(NAME, [GATEWAY_SUBJECT, &subject(PAYMENT)]).await;
+    let routes = payout_account_routes(
+        banking.database.clone(),
+        support::business_zone(),
+        banking.bank.clone(),
+    );
+    let guarded = Guard::proven(NAME, &Metrics::default(), verifier);
+    let address = support::serve(guard(routes, guarded)).await;
+    let url = format!("http://{address}{path}");
+    if method == "PUT" {
+        reqwest::Client::new()
+            .put(url)
+            .header(TOKEN_HEADER, gateway)
+            .header(SITE, "true")
+            .header(MEMBER, "1")
+            .json(&json!({
+                "bankCode": "004", "bankAccountNumber": "300-2", "expectedRevision": 1,
+            }))
+    } else {
+        reqwest::Client::new()
+            .post(url)
+            .header(TOKEN_HEADER, payment)
+            .json(&json!({
+                "bankCode": "004", "bankAccountNumber": "300-1",
+                "holderBusinessNumber": "0000000017", "source": "ADMISSION",
+            }))
+    }
+}
+
 const RECORDED: &[(&str, &str)] = &[
+    ("POST", "/banking/payout-accounts/{merchantId}/designation"),
+    ("PUT", "/banking/payout-accounts/{merchantId}"),
     ("POST", "/banking/account/register"),
     ("POST", "/banking/firmbanking/void"),
     ("POST", "/banking/firmbanking/close-as-not-paid"),
@@ -443,6 +484,7 @@ async fn recorded(banking: &Banking) -> usize {
     banking
         .rows(
             "SELECT ((SELECT count(*) FROM bank_account_change) \
+             + (SELECT count(*) FROM payout_designation) \
              + (SELECT count(*) FROM bank_transfer_closing) \
              + (SELECT count(*) FROM bank_statement_difference_change WHERE changed_by = 'STAFF'))::text",
         )
@@ -460,11 +502,13 @@ async fn every_route_that_changes_a_bank_account_writes_a_row_of_its_history() {
         let path = if path.contains("{differenceId}") {
             path.replace("{differenceId}", &a_difference(&banking).await.to_string())
         } else {
-            (*path).to_owned()
+            path.replace("{merchantId}", "1")
         };
         let before = recorded(&banking).await;
         let request = banking.client().post(format!("{}{path}", banking.service));
-        let request = if path.starts_with("/banking/statement-reconciliation/") {
+        let request = if path.starts_with("/banking/payout-accounts/") {
+            on_a_payout_account(&banking, method, &path).await
+        } else if path.starts_with("/banking/statement-reconciliation/") {
             request.header("x-jaypay-staff", STAFF).json(&json!({
                 "reasonCode": "CONFIRMED_WITH_THE_OTHER_SIDE",
                 "reason": "The bank confirmed the line",
@@ -483,7 +527,7 @@ async fn every_route_that_changes_a_bank_account_writes_a_row_of_its_history() {
                 .body(registration("1", "100-1"))
         };
         let (status, body) = match *method {
-            "POST" => banking.send(request).await,
+            "POST" | "PUT" => banking.send(request).await,
             other => panic!("{other} {path} has no request in this test"),
         };
 
