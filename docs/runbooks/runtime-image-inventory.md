@@ -185,3 +185,11 @@ Run `make runtime-image-health` with Docker available. The command uses syntheti
 The sweep checks each due batch against the expected schedule, including a batch that never started. Late evidence preserves the original missing source reasons. The rehearsal also checks that Trivy database failures and scanner failures retain separate reasons, and that the observer detects missing work when the sweep still reports progress.
 
 Expect `issues` to be 1 and `alerts` to be 2. Two held batches share a simulated security issue and each receives one alert. The completed batch adds no alert. `detection_ms` measures the first sweep that recovers missing work. `recovery_ms` measures the subsequent replay and reconciliation exercise. Both durations describe the local fixture under test.
+
+## Rehearse unlisted images and private report access
+
+Run `make runtime-image-access` with Docker available. The command uses synthetic observations, a disposable PostgreSQL 18 database and a simulated notice provider. It checks the child digest and platform against trusted fixture evidence and both complete catalogs. A verified unlisted image counts as uncovered even when both sources finish the listed scans. An independent scan gap can still raise a health signal. Conflicting evidence or scope retirement blocks any inventory send that has yet to start.
+
+Expect `observations` to be 2 and `uncovered` to be 1. The two running containers share the same unlisted child. Expect `issues` and `alerts` to be 1 each after reconciliation of the simulated delivery.
+
+The fixture controls login selection and uses separate PostgreSQL roles for the adapter, reviewer and publisher. The reviewer can read normalized details within a grant. Each page checks the current grant, including when revocation commits while a read waits. The publisher sees only the count and a fixed protected landing link. After restoring an earlier database copy, the fixture blocks reads and sends using the database selection kept outside the restored copy. These checks cover PostgreSQL privileges and fixture recovery. Production identity, Kubernetes report access and retention need separate validation.
