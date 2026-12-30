@@ -419,10 +419,10 @@ async fn recorded(
 ) -> Result<Recorded, sqlx::Error> {
     sqlx::query_as(
         "SELECT count(*) AS payments, least(coalesce(sum(sent), 0), 9223372036854775807)::bigint AS amount, \
-           coalesce(max(batch_order), 0) AS through_order, \
+           coalesce(max(listed.batch_order), 0) AS through_order, \
            coalesce(bool_or(control_incarnation IS DISTINCT FROM $2), false) AS of_another_incarnation \
-         FROM payout_obligation o \
-         WHERE merchant_id = $1 AND for_batch AND sent > 0 \
+         FROM payout_batch_input listed JOIN payout_obligation o USING (payment_id) \
+         WHERE listed.merchant_id = $1 AND o.merchant_id = $1 AND sent > 0 \
            AND NOT EXISTS (SELECT 1 FROM payout_batch_item i \
                            WHERE i.payment_id = o.payment_id AND i.released_at IS NULL)",
     )
@@ -662,7 +662,7 @@ async fn holds_its_payouts(
 ) -> Result<bool, sqlx::Error> {
     sqlx::query_scalar(
         "SELECT count(*) = b.payments AND coalesce(sum(i.sent), 0) = b.amount \
-           AND coalesce(bool_and(i.released_at IS NULL AND o.for_batch AND o.provenance = 'LIVE' \
+           AND coalesce(bool_and(i.released_at IS NULL AND listed.payment_id IS NOT NULL AND o.provenance = 'LIVE' \
              AND o.merchant_id = b.merchant_id AND o.sent = i.sent AND o.currency = b.currency \
              AND o.control_incarnation = $2 AND o.control_revision <= $3 \
              AND i.sent_again = EXISTS (SELECT 1 FROM payout_batch_item before \
@@ -685,6 +685,7 @@ async fn holds_its_payouts(
                  || CASE WHEN i.sent_again THEN ':batch:' || i.batch_id::text ELSE '' END)), false) \
          FROM payout_batch b LEFT JOIN payout_batch_item i USING (batch_id) \
          LEFT JOIN payout_obligation o USING (payment_id) \
+         LEFT JOIN payout_batch_input listed USING (payment_id) \
          WHERE b.batch_id = $1 GROUP BY b.batch_id",
     )
     .bind(batch_id)

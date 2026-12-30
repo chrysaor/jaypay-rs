@@ -32,18 +32,23 @@ const PAID_UNDER: &str =
 const REFUNDS_BEFORE_THE_PAYOUT: &str = "SELECT debit_request_id, entry_key FROM payment_refund \
      WHERE debit_request_id = ANY($1) AND NOT after_payout ORDER BY entry_key";
 
-const NOTE_OBLIGATIONS: &str = concat!(
-    "INSERT INTO payout_obligation \
-         (payment_id, debit_request_id, entry_key, merchant_id, owed, offset_kept, sent, fee, provenance, \
-          control_incarnation, control_revision, for_batch, batch_order) \
-     SELECT payment_id, debit_request_id, entry_key, merchant_id, owed, offset_kept, owed - offset_kept, fee, $1, \
-            control.incarnation, control.revision, true, nextval('payout_batch_order') \
-     FROM unnest($2::bigint[], $3::text[], $4::text[], $5::bigint[], $6::bigint[], $7::bigint[], $8::bigint[]) \
-       AS new (payment_id, debit_request_id, entry_key, merchant_id, owed, offset_kept, fee) \
-     CROSS JOIN payout_control control \
-     ON CONFLICT DO NOTHING RETURNING ",
-    obligation_columns!()
-);
+const NOTE_OBLIGATIONS: &str = "WITH noted AS ( \
+       INSERT INTO payout_obligation \
+           (payment_id, debit_request_id, entry_key, merchant_id, owed, offset_kept, sent, fee, provenance, \
+            control_incarnation, control_revision) \
+       SELECT payment_id, debit_request_id, entry_key, merchant_id, owed, offset_kept, owed - offset_kept, fee, $1, \
+              control.incarnation, control.revision \
+       FROM unnest($2::bigint[], $3::text[], $4::text[], $5::bigint[], $6::bigint[], $7::bigint[], $8::bigint[]) \
+         AS new (payment_id, debit_request_id, entry_key, merchant_id, owed, offset_kept, fee) \
+       CROSS JOIN payout_control control \
+       ON CONFLICT DO NOTHING \
+       RETURNING payment_id, debit_request_id, entry_key, merchant_id, owed, offset_kept, \
+                 control_incarnation, control_revision), \
+     listed AS ( \
+       INSERT INTO payout_batch_input (payment_id, merchant_id, batch_order) \
+       SELECT payment_id, merchant_id, nextval('payout_batch_order') FROM noted \
+       RETURNING payment_id) \
+     SELECT noted.*, true AS in_batch_input FROM noted JOIN listed USING (payment_id)";
 
 #[derive(FromRow)]
 struct CommandRow {
