@@ -125,3 +125,19 @@ MAKE
 ```
 
 Expect one scan target for each pin variant and a complete comparison.
+
+## Rehearse deduplicating issue and alert delivery
+
+Run `make runtime-image-delivery` to replay six synthetic Trivy reports with matching daily evidence.
+
+```json
+{"alerts": 1, "blocked": 49, "issues": 1, "pending": 0, "rows": 294}
+```
+
+The 294 runtime rows reduce to 49 blocking findings shared with the daily scan. The counts record one simulated issue and one simulated alert with no pending attempts.
+
+Only accepted batches contribute to these totals. Check the original report comparison for missing scans and for findings in incomplete batches.
+
+The rehearsal keeps claims in memory in one process. It allows one issue per category and one alert per category and batch once the issue is confirmed. The release and third-party categories have separate claims. An incomplete or conflicting replay of a batch already accepted holds further claims for that batch.
+
+An uncertain delivery stays pending until the attempt is confirmed or both non-delivery and the end of the original sender's ability to deliver are established. The command prints aggregate counts and simulates confirmation locally. See the [delivery model](../models/runtime-images.md#recover-a-notification-attempt) for the recovery rules and prerequisites for a live publisher.

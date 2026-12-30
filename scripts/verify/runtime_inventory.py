@@ -145,12 +145,18 @@ def scan_evidence(records, allowed):
     return set(seen), blocked, len(failures), consistent
 
 
-def compare_notices(data, targets, listed):
+def notice_evidence(data, targets, listed):
     _, daily, daily_errors, daily_ok = scan_evidence(data.get("daily"), listed)
     covered, runtime, runtime_errors, runtime_ok = scan_evidence(data.get("runtime"), targets)
     errors = daily_errors + runtime_errors
-    return dict(blocked=len(daily | runtime), shared=len(daily & runtime), runtime_only=len(runtime - daily),
-                scan_errors=errors, complete=daily_ok and runtime_ok and covered == targets and not errors)
+    findings = daily | runtime
+    summary = dict(blocked=len(findings), shared=len(daily & runtime), runtime_only=len(runtime - daily),
+                   scan_errors=errors, complete=daily_ok and runtime_ok and covered == targets and not errors)
+    return summary, findings
+
+
+def compare_notices(data, targets, listed):
+    return notice_evidence(data, targets, listed)[0]
 
 
 def compare_attestations(records, targets, versions):
