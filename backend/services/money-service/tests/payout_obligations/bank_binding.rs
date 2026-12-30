@@ -8,10 +8,6 @@ use jaypay_common::{database::Database, metrics::Metrics};
 use money_service::adapter::payout_reservation::Prepared;
 
 pub(super) async fn register(bank: &Database, merchant: &str) -> i64 {
-    registered(bank, merchant, &new_member()).await
-}
-
-pub(super) async fn registered(bank: &Database, merchant: &str, number: &str) -> i64 {
     let seen_change = sqlx::query_scalar(
         "SELECT change_id FROM bank_account_change WHERE membership_id = $1 ORDER BY change_id DESC LIMIT 1",
     )
@@ -27,7 +23,7 @@ pub(super) async fn registered(bank: &Database, merchant: &str, number: &str) ->
         &Registration {
             membership_id: Some(merchant.to_owned()),
             bank_name: Some("KB bank".to_owned()),
-            bank_account_number: Some(number.to_owned()),
+            bank_account_number: Some(new_member()),
             seen_change,
         },
         &ChangedBy::Member,

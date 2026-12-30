@@ -67,7 +67,7 @@ async fn account_at(banking: &Banking, instance: &str, member: &str) -> (StatusC
 }
 
 #[tokio::test]
-async fn two_instances_whose_ids_cross_answer_the_account_registered_last() {
+async fn two_instances_answer_the_account_registered_last_and_give_it_the_greatest_number() {
     let banking = Banking::start().await;
     banking.members.answer("1", Reply::member(true));
     banking.members.answer("2", Reply::member(true));
@@ -75,7 +75,7 @@ async fn two_instances_whose_ids_cross_answer_the_account_registered_last() {
     registered_at(&banking, &banking.service, "2", "200-1").await;
     let abandoned = registered_at(&banking, &other, "1", "100-abandoned").await;
     let chosen = registered_at(&banking, &banking.service, "1", "100-chosen").await;
-    assert!(chosen < abandoned, "{chosen} {abandoned}");
+    assert!(chosen > abandoned, "{chosen} {abandoned}");
 
     for instance in [&banking.service, &other] {
         let (status, body) = account_at(&banking, instance, "1").await;
@@ -86,7 +86,7 @@ async fn two_instances_whose_ids_cross_answer_the_account_registered_last() {
     }
 
     let last = registered_at(&banking, &banking.service, "1", "100-last").await;
-    assert!(last < abandoned, "{last} {abandoned}");
+    assert!(last > chosen, "{last} {chosen}");
     let (status, history) = banking
         .send(
             banking
@@ -119,8 +119,7 @@ async fn two_instances_whose_ids_cross_answer_the_account_registered_last() {
 }
 
 #[tokio::test]
-async fn an_account_registered_again_after_another_keeps_its_first_registration_on_every_instance()
-{
+async fn an_account_registered_again_after_another_is_a_new_registration_that_0_22_0_reads_too() {
     let banking = Banking::start().await;
     banking.members.answer("1", Reply::member(true));
     banking.members.answer("2", Reply::member(true));
@@ -128,19 +127,59 @@ async fn an_account_registered_again_after_another_keeps_its_first_registration_
     registered_at(&banking, &banking.service, "2", "200-1").await;
     let first = registered_at(&banking, &other, "1", "100-first").await;
     let second = registered_at(&banking, &banking.service, "1", "100-second").await;
-    assert!(second < first, "{second} {first}");
+    assert!(second > first, "{second} {first}");
 
     let again = registered_at(&banking, &banking.service, "1", "100-first").await;
     let repeated = registered_at(&banking, &other, "1", "100-first").await;
 
-    assert_eq!(again, first);
-    assert_eq!(repeated, first);
-    assert_eq!(stored(&banking, "1").await, (2, 3));
+    assert!(again > second, "{again} {second}");
+    assert_eq!(repeated, again);
+    assert_eq!(stored(&banking, "1").await, (3, 3));
+    assert_eq!(read_by_0_22_0(&banking, "1").await, again);
     for instance in [&banking.service, &other] {
         let (_, body) = account_at(&banking, instance, "1").await;
         assert_eq!(body["bankAccountNumber"], "100-first");
-        assert_eq!(body["registeredBankAccountId"], first.to_string());
+        assert_eq!(body["registeredBankAccountId"], again.to_string());
     }
+}
+
+async fn read_by_0_22_0(banking: &Banking, member: &str) -> i64 {
+    sqlx::query_scalar(
+        "SELECT registered_bank_account_id FROM registered_bank_account \
+         WHERE membership_id = $1 ORDER BY registered_bank_account_id DESC LIMIT 1",
+    )
+    .bind(member)
+    .fetch_one(banking.database.pool())
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn whatever_instance_registers_an_account_0_22_0_and_this_release_read_the_same_one() {
+    let banking = Banking::start().await;
+    for member in ["1", "2", "3"] {
+        banking.members.answer(member, Reply::member(true));
+    }
+    let other = another_instance(&banking).await;
+    registered_at(&banking, &banking.service, "2", "100-warms-up").await;
+    registered_at(&banking, &other, "3", "100-warms-up").await;
+
+    for (instance, number) in [
+        (&other, "100-a"),
+        (&banking.service, "100-b"),
+        (&other, "100-c"),
+        (&banking.service, "100-a"),
+        (&other, "100-b"),
+    ] {
+        let registered = registered_at(&banking, instance, "1", number).await;
+        assert_eq!(read_by_0_22_0(&banking, "1").await, registered, "{number}");
+        for reader in [&banking.service, &other] {
+            let (_, now) = account_at(&banking, reader, "1").await;
+            assert_eq!(now["registeredBankAccountId"], registered.to_string());
+            assert_eq!(now["bankAccountNumber"], number);
+        }
+    }
+    assert_eq!(stored(&banking, "1").await, (5, 5));
 }
 
 const PATIENCE: std::time::Duration = std::time::Duration::from_secs(10);
@@ -157,8 +196,8 @@ async fn stored(banking: &Banking, member: &str) -> (i64, i64) {
 }
 
 #[tokio::test]
-async fn one_account_written_with_other_separators_or_spaces_is_one_registration_and_keeps_what_was_stored()
- {
+async fn the_current_account_written_with_other_separators_or_spaces_is_answered_as_it_was_stored()
+{
     let banking = Banking::start().await;
     banking.members.answer("1", Reply::member(true));
     let first = registered_at(&banking, &banking.service, "1", "110-123").await;
@@ -174,10 +213,10 @@ async fn one_account_written_with_other_separators_or_spaces_is_one_registration
     assert_eq!(kept["bankAccountNumber"], "0110-123");
 
     let again = registered_at(&banking, &banking.service, "1", "110123").await;
-    assert_eq!(again, first);
+    assert_ne!(again, first);
     let (_, current) = banking.get("/banking/account/1").await;
-    assert_eq!(current["bankAccountNumber"], "110-123");
-    assert_eq!(stored(&banking, "1").await, (2, 3));
+    assert_eq!(current["bankAccountNumber"], "110123");
+    assert_eq!(stored(&banking, "1").await, (3, 3));
 }
 
 #[tokio::test]
@@ -194,41 +233,25 @@ async fn an_account_number_with_letters_is_compared_as_it_is_written_and_stored_
 }
 
 #[tokio::test]
-async fn a_registration_of_before_that_was_stored_with_spaces_or_twice_is_found_and_the_one_that_was_current_last_is_taken()
- {
+async fn a_registration_gets_a_greater_number_than_every_one_the_member_has() {
     let banking = Banking::start().await;
     banking.members.answer("1", Reply::member(true));
-    let pool = banking.database.pool();
-    for (id, number, valid) in [
-        (60, " 220 9 ", true),
-        (61, "220-9", true),
-        (62, "2209", true),
-        (63, "22-09", false),
-        (64, "330-1", true),
-    ] {
+    for (id, valid) in [(130_i64, true), (170, false)] {
         sqlx::query(ACCOUNT)
             .bind(id)
             .bind("1")
             .bind("KB bank")
-            .bind(number)
+            .bind("100-old")
             .bind(valid)
-            .execute(pool)
-            .await
-            .unwrap();
-    }
-    for account in [60_i64, 61, 63, 64] {
-        sqlx::query(CHANGE)
-            .bind("1")
-            .bind(account)
-            .execute(pool)
+            .execute(banking.database.pool())
             .await
             .unwrap();
     }
 
-    let taken = registered_at(&banking, &banking.service, "1", "220 9").await;
+    let registered = registered_at(&banking, &banking.service, "1", "100-new").await;
 
-    assert_eq!(taken, 61);
-    assert_eq!(stored(&banking, "1").await, (5, 5));
+    assert!(registered > 170, "{registered}");
+    assert_eq!(read_by_0_22_0(&banking, "1").await, registered);
 }
 
 #[tokio::test]
@@ -302,18 +325,13 @@ async fn a_change_names_the_change_it_saw_and_one_that_saw_an_older_change_is_re
 }
 
 #[tokio::test]
-async fn a_change_that_saw_the_account_before_it_came_back_is_refused_though_the_registration_is_the_same()
+async fn a_change_that_saw_the_account_before_it_came_back_is_refused_though_the_account_is_the_same()
  {
     let banking = Banking::start().await;
     banking.members.answer("1", Reply::member(true));
     let (_, a) = banking.replace("1", "100-a").await;
     banking.replace("1", "100-b").await;
     let (_, back) = banking.replace("1", "100-a").await;
-    assert_eq!(
-        back["registeredBankAccountId"],
-        a["registeredBankAccountId"]
-    );
-
     let (status, refused) = banking
         .post_json(
             "/banking/account/register",
@@ -326,7 +344,7 @@ async fn a_change_that_saw_the_account_before_it_came_back_is_refused_though_the
         changed_meanwhile(&refused),
         ("BANK_ACCOUNT_CHANGED", &back["changeId"], &json!("100-a"))
     );
-    assert_eq!(stored(&banking, "1").await, (2, 3));
+    assert_eq!(stored(&banking, "1").await, (3, 3));
 }
 
 #[tokio::test]

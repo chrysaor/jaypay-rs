@@ -134,22 +134,21 @@ async fn a_registration_whose_notice_fails_is_stored_answers_503_and_its_repeat_
 }
 
 #[tokio::test]
-async fn the_first_account_registered_again_after_another_keeps_its_registration_and_only_the_change_is_new()
- {
+async fn another_account_of_the_same_member_and_the_first_one_again_after_it_are_each_stored() {
     let banking = Banking::start().await;
     banking.members.answer("1", Reply::member(true));
 
     for (account, id) in [
         ("100-1", "1"),
         ("100-2", "2"),
-        ("100-1", "1"),
-        ("100-1", "1"),
+        ("100-1", "3"),
+        ("100-1", "3"),
     ] {
         let (status, answer) = banking.replace("1", account).await;
         assert_eq!(status, StatusCode::OK, "{account}: {answer}");
         assert_eq!(answer["registeredBankAccountId"], id, "{account}");
     }
-    assert_eq!((count(&banking).await, changes(&banking).await), (2, 3));
+    assert_eq!((count(&banking).await, changes(&banking).await), (3, 3));
 }
 
 #[tokio::test]

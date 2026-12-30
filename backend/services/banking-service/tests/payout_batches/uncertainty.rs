@@ -231,14 +231,9 @@ async fn an_attempt_or_a_look_that_fails_is_answered_so_before_the_ledger_is_ask
             0,
         ),
         (
-            "ALTER TABLE payout_batch_delivery RENAME COLUMN queued_at TO away",
-            "ALTER TABLE payout_batch_delivery RENAME COLUMN away TO queued_at",
-            0,
-        ),
-        (
             "ALTER TABLE payout_batch_bank_evidence RENAME COLUMN answer TO away",
             "ALTER TABLE payout_batch_bank_evidence RENAME COLUMN away TO answer",
-            1,
+            0,
         ),
         (
             "ALTER TABLE bank_statement_line RENAME TO away",

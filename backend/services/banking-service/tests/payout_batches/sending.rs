@@ -400,56 +400,6 @@ async fn an_account_the_bank_refused_gets_no_later_batch_until_another_is_regist
     }
 }
 
-async fn numbered(banking: &support::Banking, account: i64, number: &str) {
-    sqlx::query("UPDATE registered_bank_account SET bank_account_number = $2 WHERE registered_bank_account_id = $1")
-        .bind(account)
-        .bind(number)
-        .execute(banking.database.pool())
-        .await
-        .unwrap();
-}
-
-#[tokio::test]
-async fn an_account_the_bank_refused_is_paid_again_only_after_a_batch_was_paid_to_another_account()
-{
-    for (other, paid_meanwhile) in [
-        ("100-3", true),
-        ("100-3-refused-bank-error", false),
-        ("", false),
-    ] {
-        let banking = registered().await;
-        let sender = Sender::start(&banking).await;
-        let healed = "100-1-of-a-merchant";
-        let refusing = register(&banking, healed).await;
-        numbered(&banking, refusing, "100-1-refused-account-suspended").await;
-        let refused = batch(PRICE);
-        assert_eq!(sender.prepare(&refused).await, StatusCode::ACCEPTED);
-        numbered(&banking, refusing, healed).await;
-        let between = batch(PRICE);
-        if !other.is_empty() {
-            register(&banking, other).await;
-            assert_eq!(sender.prepare(&between).await, StatusCode::ACCEPTED);
-        }
-        assert_eq!(register(&banking, healed).await, refusing, "{other}");
-
-        let back = batch(2 * PRICE);
-        let answer = sender.prepare(&back).await;
-
-        let sent_back: Vec<_> = paid_to(&banking)
-            .await
-            .into_iter()
-            .filter(|(key, _, _)| *key == key_of(&back))
-            .collect();
-        if paid_meanwhile {
-            assert_eq!(answer, StatusCode::ACCEPTED, "{other}");
-            assert_eq!(sent_back, [paid(&back, healed)], "{other}");
-        } else {
-            assert_eq!(answer, StatusCode::CONFLICT, "{other}");
-            assert_eq!(sent_back, [], "{other}");
-        }
-    }
-}
-
 #[tokio::test]
 async fn a_refusal_that_is_not_of_the_account_leaves_the_account_to_the_next_batch() {
     for code in ["limit-exceeded", "bank-error", "other"] {

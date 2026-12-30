@@ -270,7 +270,7 @@ impl Accounts for PgBanking {
         registration: &Registration,
         by: &ChangedBy,
     ) -> Result<Registered, StoreFailed> {
-        let id = self.ids.next(&self.database).await.map_err(failed)?;
+        let mut id = self.ids.next(&self.database).await.map_err(failed)?;
         let member = registration.membership_id.as_deref();
         let mut transaction = self.database.begin().await.map_err(failed)?;
         sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
@@ -306,41 +306,34 @@ impl Accounts for PgBanking {
                 account: current,
             }));
         }
-        let registered_before = sqlx::query_as::<_, AccountRow>(
-            "SELECT registered_bank_account_id, membership_id, bank_name, bank_account_number, \
-             linked_status_is_valid, aggregate_identifier \
-             FROM registered_bank_account account \
-             WHERE membership_id = $1 AND linked_status_is_valid \
-             ORDER BY (SELECT max(change_id) FROM bank_account_change \
-                       WHERE membership_id = $1 \
-                         AND account_after = account.registered_bank_account_id) DESC NULLS LAST, \
-                      registered_bank_account_id DESC",
+        let greatest: Option<i64> = sqlx::query_scalar(
+            "SELECT max(registered_bank_account_id) FROM registered_bank_account WHERE membership_id = $1",
         )
         .bind(member)
-        .fetch_all(&mut *transaction)
+        .fetch_one(&mut *transaction)
         .await
-        .map_err(failed)?
-        .into_iter()
+        .map_err(failed)?;
+        while greatest.is_some_and(|greatest| id <= greatest) {
+            id = sqlx::query_scalar("SELECT nextval('registered_bank_account_seq')")
+                .fetch_one(&mut *transaction)
+                .await
+                .map_err(failed)?;
+        }
+        let account = sqlx::query_as::<_, AccountRow>(
+            "INSERT INTO registered_bank_account (registered_bank_account_id, membership_id, bank_name, \
+             bank_account_number, linked_status_is_valid, aggregate_identifier) \
+             VALUES ($1, $2, $3, $4, true, gen_random_uuid()::text) \
+             RETURNING registered_bank_account_id, membership_id, bank_name, bank_account_number, \
+             linked_status_is_valid, aggregate_identifier",
+        )
+        .bind(id)
+        .bind(member)
+        .bind(registration.bank_name.as_deref())
+        .bind(registration.bank_account_number.as_deref())
+        .fetch_one(&mut *transaction)
+        .await
         .map(RegisteredBankAccount::from)
-        .find(|before| registration.names(before));
-        let account = match registered_before {
-            Some(before) => before,
-            None => sqlx::query_as::<_, AccountRow>(
-                "INSERT INTO registered_bank_account (registered_bank_account_id, membership_id, bank_name, \
-                 bank_account_number, linked_status_is_valid, aggregate_identifier) \
-                 VALUES ($1, $2, $3, $4, true, gen_random_uuid()::text) \
-                 RETURNING registered_bank_account_id, membership_id, bank_name, bank_account_number, \
-                 linked_status_is_valid, aggregate_identifier",
-            )
-            .bind(id)
-            .bind(member)
-            .bind(registration.bank_name.as_deref())
-            .bind(registration.bank_account_number.as_deref())
-            .fetch_one(&mut *transaction)
-            .await
-            .map(RegisteredBankAccount::from)
-            .map_err(failed)?,
-        };
+        .map_err(failed)?;
         let (change_id, current_since): (i64, OffsetDateTime) = sqlx::query_as(
             "INSERT INTO bank_account_change \
              (membership_id, account_before, account_after, changed_by, staff, reason_code, reason, reference, service, \

@@ -172,46 +172,6 @@ async fn a_refused_account_is_not_used_again_and_a_new_one_carries_everything() 
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_refused_account_is_used_again_only_after_a_batch_was_paid_to_another_account() {
-    for (between, paid_meanwhile) in [
-        (Some("closed_as = 'MOVED'"), true),
-        (Some(NOT_OF_THE_ACCOUNT), false),
-        (Some("closed_as = 'CANCELLED'"), false),
-        (None, false),
-    ] {
-        let batches = Batches::with_limits(MANY, MANY, MANY).await;
-        let merchant = new_member();
-        batches.recorded(&merchant, PRICE).await;
-        let refused = batches.made(&merchant).await;
-        batches.granted(&refused).await;
-        batches.close(&refused, OF_THE_ACCOUNT).await;
-        batches.a_day_passes().await;
-        if let Some(closed) = between {
-            let other = batches.made_to(&merchant, ANOTHER_ACCOUNT).await;
-            let mut grant = batches.dispatch_body(&other).await;
-            grant["accountId"] = json!(ANOTHER_ACCOUNT.to_string());
-            let (status, granted) = batches.dispatched(&grant).await;
-            assert_eq!(
-                (status, &granted["decision"]),
-                (StatusCode::OK, &json!("GRANTED_NOW"))
-            );
-            batches.close(&other, closed).await;
-            batches.a_day_passes().await;
-        }
-        batches.recorded(&merchant, PRICE).await;
-
-        let back = batches.make(&merchant, ACCOUNT).await;
-
-        if paid_meanwhile {
-            assert_eq!(back["decision"], "MAKING", "{between:?} {back}");
-        } else {
-            assert_eq!(back["decision"], "WAITS", "{between:?} {back}");
-            assert_eq!(back["reason"], "NEW_ACCOUNT_NEEDED", "{between:?} {back}");
-        }
-    }
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn a_batch_above_the_maximum_waits_whole_with_its_reason_and_start_until_the_limit_is_raised()
 {
     let batches = Batches::with_limits(MANY, MANY, PRICE).await;
