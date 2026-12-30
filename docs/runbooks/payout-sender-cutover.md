@@ -70,6 +70,16 @@ WHERE payment_status = 'PAID' AND approved_at IS NULL;
 
 A row of the first is a payout that waits for the bank, for the ledger or for a person, see [Settlement and payout](../flow-states.md#settlement-and-payout). A row of the second has no day it was approved on, so no batch takes it.
 
+### The preview of the payouts of the old sender
+
+Before anything is stopped, read `GET /payment/old-payouts/preview` page by page, see [the route](../api-contract.md#get-paymentold-payoutspreview) and [the verdicts](../flow-states.md#the-verdict-on-a-payout-of-the-old-sender). It changes nothing.
+
+- A merchant with `stopsTheCutover` has a payment with an attempt that proves nothing, or with money that moved twice. Settle each by the bank or by a person first. The cutover does not start while one is left.
+- `ENDS_THE_OLD_WAY` is settled by the next run of settlement and then leaves the preview.
+- `TO_HAND_OVER` and `TO_ASK_THE_LEDGER` are what the cutover takes over. Their number for one merchant, with the payments that come in while payouts are stopped, has to stay under the 10,000 payments of one batch.
+
+The read is of one moment. Read it again after the stop and before the closure, because a payment can change between the two.
+
 ### The closure of the single grant at the ledger
 
 money-service grants no payout of one payment once `single_payout_grant_closure` has its row, see [its states](../flow-states.md#the-closure-of-the-single-grant). Nothing writes the row yet. The command that does comes with the cutover, and the owner approves closing it each time.

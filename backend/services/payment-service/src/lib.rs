@@ -253,6 +253,7 @@ use crate::{
         membership::MembershipService,
         metrics::{MerchantReconciliationGauges, PublicIdGauges, SettlementRuns, UnpaidGauges},
         money::MoneyService,
+        old_payout_preview::OldPayoutPreview,
         payout_account_preview::PayoutAccountPreview,
         persistence::{
             PAYOUTS_STOPPED, PAYOUTS_STOPPED_HELP, PgStore, PublicIdFill, WebhookFanOut,
@@ -693,6 +694,7 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
         )
     });
     let previewed = payout_account_preview(database.pool().clone(), banking, &metrics)?;
+    let old_payouts = old_payout_preview(database.pool().clone());
     Ok(App::with_database(
         router(
             payments,
@@ -706,7 +708,8 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
                 .chain(first_accounts.map(Into::into))
                 .collect(),
         )
-        .merge(previewed),
+        .merge(previewed)
+        .merge(old_payouts),
         metrics,
         database,
     ))
@@ -973,6 +976,10 @@ pub fn payout_account_preview(
             banking,
         ),
     ))
+}
+
+pub fn old_payout_preview(pool: sqlx::PgPool) -> Router {
+    web::old_payout_preview::routes(OldPayoutPreview::new(pool))
 }
 
 pub fn first_payout_accounts(
