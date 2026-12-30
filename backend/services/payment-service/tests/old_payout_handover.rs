@@ -10,6 +10,8 @@ use payment_service::{
     application::{PayoutBatches, Payouts},
     domain::{BankAccount, MembershipId, PayoutAttempt, Reason, ReasonCode},
 };
+use reqwest::StatusCode;
+use serde_json::{Value, json};
 use support::Payment;
 use time::{Date, Month};
 
@@ -174,4 +176,322 @@ async fn the_staff_start_no_new_attempt_for_a_payout_whose_handover_was_asked() 
             .await,
         1
     );
+}
+
+const RUN: &str = "0198f6a0-0000-7000-8000-000000000001";
+const ANOTHER_RUN: &str = "0198f6a0-0000-7000-8000-000000000002";
+
+fn asking(service: &Payment, payment: i64, staff: &str, role: &str) -> reqwest::RequestBuilder {
+    reqwest::Client::new()
+        .post(format!(
+            "{}/payment/old-payouts/{payment}/handover",
+            service.service
+        ))
+        .header("x-jaypay-staff", staff)
+        .header("x-jaypay-staff-roles", role)
+        .header("x-jaypay-staff-groups", "finance")
+}
+
+async fn hand_over_in(service: &Payment, payment: i64, run: &str) -> (StatusCode, Value) {
+    service
+        .send_once(
+            asking(service, payment, "admin-kim", "settlement-admin").json(&json!({
+                "runId": run,
+                "reasonCode": "SYSTEM_FAULT",
+                "reason": "The old sender is replaced by the batches",
+                "reference": "CUTOVER-1073",
+            })),
+        )
+        .await
+}
+
+async fn hand_over(service: &Payment, payment: i64) -> (StatusCode, Value) {
+    hand_over_in(service, payment, RUN).await
+}
+
+async fn kept(service: &Payment, payment: i64) -> Option<String> {
+    sqlx::query_scalar(
+        "SELECT CASE WHEN handed_over_at IS NOT NULL THEN 'HANDED_OVER' \
+                     WHEN refused_as IS NOT NULL THEN refused_as ELSE 'ASKED' END \
+         FROM old_payout_handover WHERE payment_id = $1",
+    )
+    .bind(payment)
+    .fetch_optional(service.database.pool())
+    .await
+    .unwrap()
+}
+
+fn closed(service: &Payment) {
+    service
+        .jaypay
+        .with(|ledger| ledger.old_payout_sender_closed = true);
+}
+
+fn asked_of_the_ledger(service: &Payment) -> Vec<Value> {
+    service.jaypay.with(|ledger| ledger.handovers.clone())
+}
+
+#[tokio::test]
+async fn a_payout_the_bank_proves_not_sent_is_handed_over_once_and_then_goes_into_a_batch() {
+    let service = Payment::start().await;
+    let merchant = service.merchant().await;
+    let payment = refused_once_by_the_old_sender(&service, &merchant).await;
+    closed(&service);
+
+    let (status, answer) = hand_over(&service, payment).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(
+        answer,
+        json!({
+            "decision": "HANDED_OVER",
+            "paymentId": payment.to_string(),
+            "runId": RUN,
+            "handedOverAt": "2027-01-18T01:02:03Z",
+        })
+    );
+    assert_eq!(
+        kept(&service, payment).await.as_deref(),
+        Some("HANDED_OVER")
+    );
+    assert_eq!(started_amount_due(&service, &merchant).await, Some(SENT));
+    assert_eq!(
+        asked_of_the_ledger(&service),
+        [json!({
+            "runId": RUN,
+            "paymentId": payment.to_string(),
+            "merchantId": merchant,
+            "sent": SENT,
+            "currency": "KRW",
+            "attempts": [format!("settlement-{payment}")],
+            "staff": "admin-kim",
+            "reasonCode": "SYSTEM_FAULT",
+            "reason": "The old sender is replaced by the batches",
+            "reference": "CUTOVER-1073",
+        })]
+    );
+    assert_eq!(
+        service
+            .jaypay
+            .with(|ledger| ledger.old_transfers_asked.clone()),
+        [[format!("settlement-{payment}")]]
+    );
+
+    let (status, again) = hand_over(&service, payment).await;
+    assert_eq!((status, &again), (StatusCode::OK, &answer));
+    assert_eq!(asked_of_the_ledger(&service).len(), 1);
+}
+
+#[tokio::test]
+async fn nothing_is_kept_or_asked_for_a_payout_that_is_not_to_hand_over() {
+    let service = Payment::start().await;
+    let merchant = service.merchant().await;
+    closed(&service);
+    let paid = refused_once_by_the_old_sender(&service, &merchant).await;
+    execute(
+        &service,
+        "UPDATE payout SET payout_status = 'PAID' WHERE payout_id = \
+           (SELECT payout_id FROM payout_payment WHERE payment_id = $1)",
+        paid,
+    )
+    .await;
+    let never_tried = service.paid(&merchant, SENT).await;
+    execute(
+        &service,
+        "UPDATE payment SET payout_started_at = now(), payout_owed = payout, payout_offset = 0, \
+           payout_fee = fee, payout_quote = 1, payout_posted_at = now() WHERE payment_id = $1",
+        never_tried,
+    )
+    .await;
+
+    for (payment, verdict) in [
+        (paid, "ENDS_THE_OLD_WAY"),
+        (never_tried, "TO_ASK_THE_LEDGER"),
+    ] {
+        let (status, answer) = hand_over(&service, payment).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{answer}");
+        assert_eq!(answer["error"], "OLD_PAYOUT_NOT_TO_HAND_OVER", "{answer}");
+        assert_eq!(answer["verdict"], verdict, "{answer}");
+        assert_eq!(kept(&service, payment).await, None);
+    }
+    let (status, answer) = hand_over(&service, i64::MAX).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{answer}");
+    assert!(asked_of_the_ledger(&service).is_empty());
+    assert!(
+        service
+            .jaypay
+            .with(|ledger| ledger.old_transfers_asked.is_empty())
+    );
+}
+
+#[tokio::test]
+async fn a_handover_the_bank_does_not_prove_yet_stays_asked_and_is_finished_by_the_same_request() {
+    let service = Payment::start().await;
+    let merchant = service.merchant().await;
+    let payment = refused_once_by_the_old_sender(&service, &merchant).await;
+
+    let (status, answer) = hand_over(&service, payment).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(
+        (answer["decision"].as_str(), answer["waitsFor"].as_str()),
+        (Some("ASKED"), Some("OLD_SENDER_NOT_CLOSED"))
+    );
+    closed(&service);
+    service
+        .jaypay
+        .with(|ledger| ledger.old_transfers_unanswered = true);
+    let (_, answer) = hand_over(&service, payment).await;
+    assert_eq!(answer["waitsFor"], "BANKING_NOT_ANSWERED", "{answer}");
+    service.jaypay.with(|ledger| {
+        ledger.old_transfers_unanswered = false;
+        ledger
+            .old_transfers_proved
+            .insert(format!("settlement-{payment}"), "NOTHING");
+    });
+    let (_, answer) = hand_over(&service, payment).await;
+    assert_eq!(answer["waitsFor"], "TRANSFER_NOT_PROVED", "{answer}");
+    assert_eq!(kept(&service, payment).await.as_deref(), Some("ASKED"));
+    assert!(asked_of_the_ledger(&service).is_empty());
+    assert_eq!(started_amount_due(&service, &merchant).await, None);
+
+    let (status, answer) = hand_over_in(&service, payment, ANOTHER_RUN).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{answer}");
+    assert_eq!(answer["error"], "OLD_PAYOUT_HANDOVER_OF_ANOTHER_RUN");
+    assert_eq!(answer["runId"], RUN);
+
+    service
+        .jaypay
+        .with(|ledger| ledger.old_transfers_proved.clear());
+    let (_, answer) = hand_over(&service, payment).await;
+    assert_eq!(answer["decision"], "HANDED_OVER", "{answer}");
+}
+
+#[tokio::test]
+async fn a_transfer_the_bank_says_moved_ends_the_handover_as_refused_before_the_ledger_is_asked() {
+    let service = Payment::start().await;
+    let merchant = service.merchant().await;
+    let payment = refused_once_by_the_old_sender(&service, &merchant).await;
+    closed(&service);
+    service.jaypay.with(|ledger| {
+        ledger
+            .old_transfers_proved
+            .insert(format!("settlement-{payment}"), "MOVED");
+    });
+
+    for _ in 0..2 {
+        let (status, answer) = hand_over(&service, payment).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(
+            answer,
+            json!({
+                "decision": "REFUSED",
+                "paymentId": payment.to_string(),
+                "runId": RUN,
+                "reason": "OLD_TRANSFER_MOVED",
+            })
+        );
+    }
+    assert_eq!(
+        kept(&service, payment).await.as_deref(),
+        Some("OLD_TRANSFER_MOVED")
+    );
+    assert!(asked_of_the_ledger(&service).is_empty());
+    assert_eq!(
+        service
+            .jaypay
+            .with(|ledger| ledger.old_transfers_asked.len()),
+        1
+    );
+    assert_eq!(started_amount_due(&service, &merchant).await, None);
+}
+
+#[tokio::test]
+async fn a_refusal_about_the_payout_ends_the_handover_and_one_about_the_stop_or_no_answer_does_not()
+{
+    let service = Payment::start().await;
+    let merchant = service.merchant().await;
+    let waits = refused_once_by_the_old_sender(&service, &merchant).await;
+    let ends = refused_once_by_the_old_sender(&service, &merchant).await;
+    closed(&service);
+    let refusing = |reason: &str| (200, json!({ "decision": "REFUSED", "reason": reason }));
+    service.jaypay.with(|ledger| {
+        ledger.handover_answers.extend([
+            refusing("PAYOUTS_NOT_STOPPED"),
+            (503, json!({})),
+            (
+                200,
+                json!({ "decision": "HANDED_OVER", "runId": ANOTHER_RUN,
+                          "handedOverAt": "2027-01-18T01:02:03Z" }),
+            ),
+            refusing("A_REASON_THIS_VERSION_DOES_NOT_KNOW"),
+        ]);
+    });
+
+    for waits_for in [
+        "PAYOUTS_NOT_STOPPED",
+        "LEDGER_NOT_ANSWERED",
+        "LEDGER_NOT_ANSWERED",
+        "A_REASON_THIS_VERSION_DOES_NOT_KNOW",
+    ] {
+        let (status, answer) = hand_over(&service, waits).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(
+            (answer["decision"].as_str(), answer["waitsFor"].as_str()),
+            (Some("ASKED"), Some(waits_for))
+        );
+        assert_eq!(kept(&service, waits).await.as_deref(), Some("ASKED"));
+    }
+    let sent = asked_of_the_ledger(&service);
+    assert_eq!(sent.len(), 4);
+    assert!(sent.iter().all(|asked| asked == &sent[0]));
+    let (_, answer) = hand_over(&service, waits).await;
+    assert_eq!(answer["decision"], "HANDED_OVER", "{answer}");
+
+    service.jaypay.with(|ledger| {
+        ledger
+            .handover_answers
+            .push_back(refusing("PAYOUT_DIFFERS"))
+    });
+    for _ in 0..2 {
+        let (status, answer) = hand_over(&service, ends).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(
+            (answer["decision"].as_str(), answer["reason"].as_str()),
+            (Some("REFUSED"), Some("PAYOUT_DIFFERS"))
+        );
+    }
+    assert_eq!(
+        kept(&service, ends).await.as_deref(),
+        Some("PAYOUT_DIFFERS")
+    );
+    assert_eq!(asked_of_the_ledger(&service).len(), 6);
+    assert_eq!(started_amount_due(&service, &merchant).await, Some(SENT));
+}
+
+#[tokio::test]
+async fn only_an_admin_of_the_settlement_site_hands_a_payout_over_and_names_a_run_and_a_reason() {
+    let service = Payment::start().await;
+    let merchant = service.merchant().await;
+    let payment = refused_once_by_the_old_sender(&service, &merchant).await;
+    closed(&service);
+    let body = json!({
+        "runId": RUN, "reasonCode": "SYSTEM_FAULT",
+        "reason": "The old sender is replaced by the batches",
+    });
+
+    let (status, _) = service
+        .send_once(asking(&service, payment, "manager-kim", "settlement-manager").json(&body))
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    for wrong in [
+        json!({ "reasonCode": "SYSTEM_FAULT", "reason": "No run" }),
+        json!({ "runId": "not-a-run", "reasonCode": "SYSTEM_FAULT", "reason": "A run that is no UUID" }),
+        json!({ "runId": RUN }),
+    ] {
+        let (status, answer) = service
+            .send_once(asking(&service, payment, "admin-kim", "settlement-admin").json(&wrong))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
+    }
+    assert_eq!(kept(&service, payment).await, None);
+    assert!(asked_of_the_ledger(&service).is_empty());
 }

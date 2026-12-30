@@ -101,6 +101,11 @@ pub struct Ledger {
     pub processing_accounts: HashSet<String>,
     pub never_received_accounts: HashSet<String>,
     pub old_payout_sender_closed: bool,
+    pub old_transfers_proved: HashMap<String, &'static str>,
+    pub old_transfers_asked: Vec<Vec<String>>,
+    pub old_transfers_unanswered: bool,
+    pub handovers: Vec<Value>,
+    pub handover_answers: VecDeque<(u16, Value)>,
     pub inquiries_unanswered: bool,
     pub inquired: Vec<String>,
     pub cancels_unanswered: bool,
@@ -433,6 +438,8 @@ impl JayPay {
                 post(preview_designation),
             )
             .route("/banking/payout-batches/inquire", post(inquire_batch))
+            .route("/banking/old-payout-sender/transfers", get(old_transfers))
+            .route("/ledger/payout-batches/handovers", post(hand_over))
             .route("/banking/firmbanking/request", post(firmbanking))
             .route("/banking/firmbanking/inquire", post(inquire))
             .route("/banking/firmbanking/void", post(void))
@@ -931,6 +938,50 @@ async fn payout_account(State(jaypay): State<JayPay>, Path(member): Path<String>
     } else {
         respond(404, r#"{"error":"PAYOUT_ACCOUNT_NOT_DESIGNATED"}"#)
     }
+}
+
+async fn old_transfers(
+    State(jaypay): State<JayPay>,
+    Query(asked): Query<Vec<(String, String)>>,
+) -> Response {
+    let asked: Vec<String> = asked.into_iter().map(|(_, id)| id).collect();
+    jaypay.with(|ledger| {
+        ledger.old_transfers_asked.push(asked.clone());
+        if ledger.old_transfers_unanswered {
+            return respond(503, r#"{"error":"INTERNAL_SERVER_ERROR"}"#);
+        }
+        let closed = ledger.old_payout_sender_closed;
+        let transfers: Vec<Value> = asked
+            .iter()
+            .map(|id| {
+                let proved = ledger
+                    .old_transfers_proved
+                    .get(id)
+                    .copied()
+                    .unwrap_or(if closed { "NOT_SENT" } else { "NOTHING" });
+                json!({ "requestId": id, "kept": "FAILED", "bank": "REFUSED", "proved": proved })
+            })
+            .collect();
+        respond(
+            200,
+            json!({ "closed": closed, "transfers": transfers }).to_string(),
+        )
+    })
+}
+
+async fn hand_over(State(jaypay): State<JayPay>, body: Bytes) -> Response {
+    let asked = read(&body);
+    jaypay.with(|ledger| {
+        ledger.handovers.push(asked.clone());
+        let (status, answer) = ledger.handover_answers.pop_front().unwrap_or((
+            200,
+            json!({
+                "decision": "HANDED_OVER", "runId": asked["runId"],
+                "handedOverAt": "2027-01-18T01:02:03Z",
+            }),
+        ));
+        respond(status, answer.to_string())
+    })
 }
 
 async fn check_account(State(jaypay): State<JayPay>, body: Bytes) -> Response {
