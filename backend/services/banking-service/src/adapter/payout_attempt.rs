@@ -64,7 +64,7 @@ impl Attempt {
         )
     }
 
-    pub async fn lock(
+    pub async fn lock_with_its_merchant(
         db: &mut PgConnection,
         batch_id: PayoutPublicId,
     ) -> Result<Option<Self>, sqlx::Error> {
@@ -77,6 +77,13 @@ impl Attempt {
             return Ok(None);
         };
         lock_merchant(db, merchant_id).await?;
+        Self::lock(db, batch_id).await
+    }
+
+    pub async fn lock(
+        db: &mut PgConnection,
+        batch_id: PayoutPublicId,
+    ) -> Result<Option<Self>, sqlx::Error> {
         sqlx::query_as(concat!(
             attempts!(),
             "WHERE a.batch_id = $1 FOR UPDATE OF a FOR SHARE OF b"

@@ -122,6 +122,11 @@ impl Sent {
     }
 
     async fn contradict(&self) {
+        self.the_bank_changes_its_record().await;
+        assert_eq!(self.sender.inquire(&self.batch).await, StatusCode::ACCEPTED);
+    }
+
+    async fn the_bank_changes_its_record(&self) {
         self.sql(
             "UPDATE pretend_bank_received_transfer
              SET money_moved = true, cancelled = false, answers_cancel = false,
@@ -130,7 +135,6 @@ impl Sent {
                  refusal_message = CASE WHEN money_moved THEN 'Refused' ELSE refusal_message END",
         )
         .await;
-        assert_eq!(self.sender.inquire(&self.batch).await, StatusCode::ACCEPTED);
     }
 }
 
@@ -253,6 +257,36 @@ async fn an_outcome_is_told_with_the_terms_of_its_grant_until_the_ledger_took_it
         first.deliver_once().await.unwrap();
         assert_eq!(ledger.heard(), [] as [Value; 0]);
         sent.is(&[(kind, true)]).await;
+    }
+}
+
+#[tokio::test]
+async fn evidence_is_told_and_checked_again_while_another_request_holds_the_lock_of_the_merchant() {
+    for kind in OUTCOMES {
+        let sent = sent(kind).await;
+        let ledger = EvidenceLedger::answering(StatusCode::OK).await;
+        let telling = worker(sent.database(), &ledger.url);
+        let mut inquiring = sent.database().begin().await.unwrap();
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 292))")
+            .bind(sent.batch["merchantId"].as_str().unwrap())
+            .execute(&mut *inquiring)
+            .await
+            .unwrap();
+
+        assert!(telling.deliver_once().await.unwrap());
+
+        assert_eq!(ledger.heard(), std::slice::from_ref(&sent.told));
+        sent.is(&[(kind, true)]).await;
+        if kind != "MOVEMENT" {
+            sent.the_bank_changes_its_record().await;
+            sent.all_due().await;
+            assert!(telling.deliver_once().await.unwrap());
+            sent.is(&[(kind, true), ("HOLD", false)]).await;
+        }
+        sqlx::query("SELECT FROM payout_batch_attempt FOR UPDATE NOWAIT")
+            .execute(&mut *inquiring)
+            .await
+            .unwrap();
     }
 }
 

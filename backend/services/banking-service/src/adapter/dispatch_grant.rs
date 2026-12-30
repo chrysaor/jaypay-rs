@@ -254,7 +254,7 @@ impl Client {
         batch_id: PayoutPublicId,
     ) -> Result<Option<(Transaction<'static, Postgres>, Attempt)>, sqlx::Error> {
         let mut tx = lock_request(&self.database, &attempt_key(batch_id)).await?;
-        let attempt = Attempt::lock(&mut tx, batch_id).await?;
+        let attempt = Attempt::lock_with_its_merchant(&mut tx, batch_id).await?;
         Ok(attempt.map(|attempt| (tx, attempt)))
     }
 
