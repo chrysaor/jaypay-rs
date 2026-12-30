@@ -2882,9 +2882,13 @@ impl Payouts for PgStore {
             return Ok(None);
         };
         let payment_id: i64 = refused.try_get("payment_id").map_err(failed)?;
+        sqlx::query("SELECT 1 FROM payment WHERE payment_id = $1 FOR UPDATE")
+            .bind(payment_id)
+            .execute(&mut *transaction)
+            .await
+            .map_err(failed)?;
         let handover_asked: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM old_payout_handover asked WHERE asked.payment_id = locked.payment_id) \
-             FROM (SELECT payment_id FROM payment WHERE payment_id = $1 FOR UPDATE) locked",
+            "SELECT EXISTS (SELECT 1 FROM old_payout_handover asked WHERE asked.payment_id = $1)",
         )
         .bind(payment_id)
         .fetch_one(&mut *transaction)
