@@ -13,6 +13,7 @@ const account = {
   bankAccountNumber: '123-456',
   linkedStatusIsValid: true,
   aggregateIdentifier: '',
+  changeId: 31,
 }
 
 describe('bank account', () => {
@@ -42,6 +43,7 @@ describe('bank account', () => {
       membershipId: '1',
       bankName: 'Kookmin Bank',
       bankAccountNumber: '123-456',
+      expectedChangeId: null,
     })
   })
 
@@ -91,7 +93,74 @@ describe('bank account', () => {
       membershipId: '1',
       bankName: 'Shinhan Bank',
       bankAccountNumber: '987-654',
+      expectedChangeId: 31,
     })
+  })
+
+  test('an account that changed since the page read it is shown, and the next link names that change', async () => {
+    const meanwhile = { ...account, registeredBankAccountId: '9', bankName: 'Woori Bank', bankAccountNumber: '555-000', changeId: 32 }
+    const changed = {
+      error: 'BANK_ACCOUNT_CHANGED',
+      message: 'The bank account of the member changed after this request read it, so nothing was registered. Read the account again.',
+      changeId: 32,
+      account: meanwhile,
+    }
+    const routes: Record<string, { status?: number; body?: unknown }> = {
+      ...signedInRoutes,
+      [accountRoute]: { body: account },
+      [registerRoute]: { status: 409, body: changed },
+    }
+    const requests = fakeRoutes(routes)
+    const user = renderApp('/account', { signedIn: true })
+
+    const form = await region('Link another account')
+    await user.type(form.getByLabelText('Bank name'), 'Shinhan Bank')
+    await user.type(form.getByLabelText('Account number'), '987-654')
+    await user.click(form.getByRole('button', { name: 'Link account' }))
+
+    expect(await (await region('Linked account')).findByText('555-000')).toBeInTheDocument()
+    expect(await screen.findByRole('alert')).toHaveTextContent(changed.message)
+    routes[registerRoute] = { body: { ...account, registeredBankAccountId: '8', bankAccountNumber: '987-654', changeId: 33 } }
+    const again = await region('Link another account')
+    await user.type(again.getByLabelText('Bank name'), 'Shinhan Bank')
+    await user.type(again.getByLabelText('Account number'), '987-654')
+    await user.click(again.getByRole('button', { name: 'Link account' }))
+
+    expect(await (await region('Linked account')).findByText('987-654')).toBeInTheDocument()
+    expect(requests.filter((r) => r.url.endsWith('/register')).map((r) => jsonBody(r))).toEqual([
+      { membershipId: '1', bankName: 'Shinhan Bank', bankAccountNumber: '987-654', expectedChangeId: 31 },
+      { membershipId: '1', bankName: 'Shinhan Bank', bankAccountNumber: '987-654', expectedChangeId: 32 },
+    ])
+  })
+
+  test('a member whose last account can no longer be used links one with the change the refusal names', async () => {
+    const changed = {
+      error: 'BANK_ACCOUNT_CHANGED',
+      message: 'The bank account of the member changed after this request read it, so nothing was registered. Read the account again.',
+      changeId: -60,
+      account: null,
+    }
+    const routes: Record<string, { status?: number; body?: unknown }> = {
+      ...signedInRoutes,
+      [accountRoute]: { status: 404 },
+      [registerRoute]: { status: 409, body: changed },
+    }
+    const requests = fakeRoutes(routes)
+    const user = renderApp('/account', { signedIn: true })
+
+    const form = await region('Link a bank account')
+    await user.type(form.getByLabelText('Bank name'), 'Kookmin Bank')
+    await user.type(form.getByLabelText('Account number'), '123-456')
+    await user.click(form.getByRole('button', { name: 'Link account' }))
+    expect(await form.findByRole('alert')).toHaveTextContent(changed.message)
+    routes[registerRoute] = { body: account }
+    await user.click(form.getByRole('button', { name: 'Link account' }))
+
+    expect(await (await region('Linked account')).findByText('123-456')).toBeInTheDocument()
+    expect(requests.filter((r) => r.url.endsWith('/register')).map((r) => jsonBody(r))).toEqual([
+      { membershipId: '1', bankName: 'Kookmin Bank', bankAccountNumber: '123-456', expectedChangeId: null },
+      { membershipId: '1', bankName: 'Kookmin Bank', bankAccountNumber: '123-456', expectedChangeId: -60 },
+    ])
   })
 
   test('another account the bank refuses leaves the linked one as it is', async () => {

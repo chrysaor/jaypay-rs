@@ -430,6 +430,10 @@ impl CompanyAccount {
         self.bank_account_number == bank_account_number
     }
 
+    pub fn is_written_as(&self, bank_account_number: &str) -> bool {
+        same_account_number(&self.bank_account_number, bank_account_number)
+    }
+
     pub fn is_the_other_side_of(&self, transfer: &BankTransfer) -> bool {
         [
             &transfer.from_bank_account_number,
@@ -557,6 +561,34 @@ pub struct Registration {
     pub membership_id: Option<String>,
     pub bank_name: Option<String>,
     pub bank_account_number: Option<String>,
+    pub seen_change: Option<i64>,
+}
+
+impl Registration {
+    pub fn names(&self, account: &RegisteredBankAccount) -> bool {
+        self.bank_name == account.bank_name
+            && match (&self.bank_account_number, &account.bank_account_number) {
+                (Some(asked), Some(stored)) => same_account_number(asked, stored),
+                (None, None) => true,
+                _ => false,
+            }
+    }
+}
+
+pub fn same_account_number(one: &str, other: &str) -> bool {
+    compared(one) == compared(other)
+}
+
+fn compared(bank_account_number: &str) -> String {
+    let written = bank_account_number.trim();
+    let only_digits_and_separators = written
+        .chars()
+        .all(|letter| letter.is_ascii_digit() || letter == '-' || letter.is_whitespace());
+    if only_digits_and_separators && written.chars().any(|letter| letter.is_ascii_digit()) {
+        written.chars().filter(char::is_ascii_digit).collect()
+    } else {
+        written.to_owned()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -568,6 +600,19 @@ pub struct RegisteredBankAccount {
     pub linked_status_is_valid: bool,
     pub aggregate_identifier: Option<String>,
     pub current_since: Option<OffsetDateTime>,
+    pub change_id: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccountOfNow {
+    pub change_id: Option<i64>,
+    pub account: Option<RegisteredBankAccount>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Registered {
+    Current(RegisteredBankAccount),
+    ChangedMeanwhile(AccountOfNow),
 }
 
 pub const INSIDE_THE_NETWORK: &str = "INSIDE_THE_NETWORK";
@@ -1567,6 +1612,30 @@ mod tests {
             &stored,
             &company().send("t-1", Some("KB".to_owned()), Some("779".to_owned()), 2001)
         ));
+    }
+
+    #[test]
+    fn an_account_number_of_digits_is_the_same_however_it_is_separated_and_any_other_as_it_is_written()
+     {
+        for (one, other, same) in [
+            ("110-123", " 110 123 ", true),
+            ("110-123", "110123", true),
+            ("110-123", "0110-123", false),
+            ("0110-123", "0110123", true),
+            ("110-123", "110-124", false),
+            ("100-1-refused", "1001-refused", false),
+            ("100-1-refused", " 100-1-refused ", true),
+            ("100-1-refused", "100-1-Refused", false),
+            ("-", "--", false),
+            ("-", " - ", true),
+        ] {
+            assert_eq!(same_account_number(one, other), same, "{one} {other}");
+            assert_eq!(same_account_number(other, one), same, "{other} {one}");
+        }
+        assert!(company().is_written_as("1233339999"));
+        assert!(company().is_written_as(" 123 333 9999 "));
+        assert!(!company().is_written_as("123-333-99990"));
+        assert!(!company().holds("1233339999"));
     }
 
     #[test]

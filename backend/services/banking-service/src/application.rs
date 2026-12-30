@@ -8,13 +8,14 @@ use time::{Date, OffsetDateTime, PrimitiveDateTime, Time};
 use uuid::Uuid;
 
 use crate::domain::{
-    AccountChange, AccountCheck, AccountRefusal, BalanceOfADay, BankBalance, BankLookup,
-    BankTransfer, ChangedBy, ChargeStatus, ClosedBy, Closing, CompanyAccount, Difference,
-    DifferenceAction, DifferenceChange, DifferenceState, Evidence, Finding, Inquiry, IssuesInForce,
-    LinesInForce, RecordedTransfer, Refusal, RegisteredBankAccount, Registration, RollbackOutcome,
-    RunOutcome, Settlement, StaffReason, Statement, StatementControls, StatementInForce,
-    StatementIssue, StatementRevision, StatementRun, TransferStatus, Voiding, charge_request_id,
-    judge, last_due_day, lists_each_day_once, refund_request_id,
+    AccountChange, AccountCheck, AccountOfNow, AccountRefusal, BalanceOfADay, BankBalance,
+    BankLookup, BankTransfer, ChangedBy, ChargeStatus, ClosedBy, Closing, CompanyAccount,
+    Difference, DifferenceAction, DifferenceChange, DifferenceState, Evidence, Finding, Inquiry,
+    IssuesInForce, LinesInForce, RecordedTransfer, Refusal, Registered, RegisteredBankAccount,
+    Registration, RollbackOutcome, RunOutcome, Settlement, StaffReason, Statement,
+    StatementControls, StatementInForce, StatementIssue, StatementRevision, StatementRun,
+    TransferStatus, Voiding, charge_request_id, judge, last_due_day, lists_each_day_once,
+    refund_request_id,
 };
 
 #[derive(Debug, PartialEq, Eq)]
@@ -31,6 +32,7 @@ pub enum RegisterFailed {
     AccountNotConfirmed,
     StoreFailed,
     MemberNotValidYet,
+    ChangedMeanwhile(Box<AccountOfNow>),
 }
 
 impl From<StoreFailed> for RegisterFailed {
@@ -105,7 +107,7 @@ pub trait Accounts: Send + Sync {
         &self,
         registration: &Registration,
         by: &ChangedBy,
-    ) -> impl Future<Output = Result<RegisteredBankAccount, StoreFailed>> + Send;
+    ) -> impl Future<Output = Result<Registered, StoreFailed>> + Send;
 
     fn changes_of(
         &self,
@@ -297,7 +299,7 @@ impl<S: Accounts + Transfers, B: Bank, M: Members, R: Remittances> BankingServic
     }
 
     pub fn check_account(&self, bank_name: &str, bank_account_number: &str) -> AccountCheck {
-        if self.company.holds(bank_account_number) {
+        if self.company.is_written_as(bank_account_number) {
             AccountCheck::Refused(AccountRefusal::CompanyAccount)
         } else {
             self.bank.check_account(bank_name, bank_account_number)
@@ -314,7 +316,7 @@ impl<S: Accounts + Transfers, B: Bank, M: Members, R: Remittances> BankingServic
             .bank_account_number
             .as_deref()
             .unwrap_or_default();
-        if self.company.holds(bank_account_number) {
+        if self.company.is_written_as(bank_account_number) {
             return Err(RegisterFailed::AccountRefused(
                 AccountRefusal::CompanyAccount,
             ));
@@ -328,7 +330,12 @@ impl<S: Accounts + Transfers, B: Bank, M: Members, R: Remittances> BankingServic
             AccountCheck::Refused(refusal) => return Err(RegisterFailed::AccountRefused(refusal)),
             AccountCheck::NoAnswer => return Err(RegisterFailed::AccountNotConfirmed),
         }
-        let account = self.store.add(registration, by).await?;
+        let account = match self.store.add(registration, by).await? {
+            Registered::Current(account) => account,
+            Registered::ChangedMeanwhile(now) => {
+                return Err(RegisterFailed::ChangedMeanwhile(Box::new(now)));
+            }
+        };
         failpoint!(self, REGISTER_AFTER_STORE);
         self.members
             .tell_of_a_confirmed_account(membership_id)

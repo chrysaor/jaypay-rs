@@ -30,12 +30,12 @@ use crate::{
         StatementReconciliation, Statements, StoreFailed, TransferFailed,
     },
     domain::{
-        AccountChange, AccountCheck, AccountRefusal, BalanceOfADay, BankDecision, BankTransfer,
-        ChangedBy, ClosedBy, CompanyAccount, Difference, DifferenceAction, DifferenceChange,
-        IssuesInForce, LinesInForce, ListedIssue, OpenDisagreement, RecordedTransfer,
-        RegisteredBankAccount, Registration, RevisionChanges, Settlement, StaffReason,
-        StatementInForce, StatementLine, StatementRevision, StatementRun, TransferStatus,
-        day_named, day_text, masked, revision_changes, well_formed_request_id,
+        AccountChange, AccountCheck, AccountOfNow, AccountRefusal, BalanceOfADay, BankDecision,
+        BankTransfer, ChangedBy, ClosedBy, CompanyAccount, Difference, DifferenceAction,
+        DifferenceChange, IssuesInForce, LinesInForce, ListedIssue, OpenDisagreement,
+        RecordedTransfer, RegisteredBankAccount, Registration, RevisionChanges, Settlement,
+        StaffReason, StatementInForce, StatementLine, StatementRevision, StatementRun,
+        TransferStatus, day_named, day_text, masked, revision_changes, well_formed_request_id,
     },
 };
 
@@ -122,6 +122,29 @@ struct AccountResponse<'a> {
     aggregate_identifier: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     current_since: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    change_id: Option<i64>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ChangedMeanwhile<'a> {
+    error: &'static str,
+    message: &'static str,
+    change_id: Option<i64>,
+    account: Option<AccountResponse<'a>>,
+}
+
+impl<'a> From<&'a AccountOfNow> for ChangedMeanwhile<'a> {
+    fn from(now: &'a AccountOfNow) -> Self {
+        Self {
+            error: "BANK_ACCOUNT_CHANGED",
+            message: "The bank account of the member is not the one this request saw, so nothing was registered. \
+                      Read the account again and send expectedChangeId with its changeId.",
+            change_id: now.change_id,
+            account: now.account.as_ref().map(AccountResponse::from),
+        }
+    }
 }
 
 impl<'a> From<&'a RegisteredBankAccount> for AccountResponse<'a> {
@@ -134,6 +157,7 @@ impl<'a> From<&'a RegisteredBankAccount> for AccountResponse<'a> {
             linked_status_is_valid: account.linked_status_is_valid,
             aggregate_identifier: account.aggregate_identifier.as_deref(),
             current_since: account.current_since.map(instant::text),
+            change_id: account.change_id,
         }
     }
 }
@@ -234,6 +258,8 @@ struct RegistrationSent {
     bank_name: Option<String>,
     #[serde(default)]
     bank_account_number: Option<String>,
+    #[serde(default)]
+    expected_change_id: Option<i64>,
     #[serde(flatten)]
     reason: ReasonSent,
 }
@@ -248,6 +274,7 @@ fn registration(
             membership_id: sent.membership_id,
             bank_name: sent.bank_name,
             bank_account_number: sent.bank_account_number,
+            seen_change: sent.expected_change_id,
         },
         sent.reason,
     ))
@@ -272,8 +299,9 @@ fn checked(registration: Registration) -> Result<Registration, Rejection> {
     let bank_account_number = present(registration.bank_account_number, "member's")?;
     Ok(Registration {
         membership_id: Some(membership_id),
-        bank_name: Some(bank_name),
-        bank_account_number: Some(bank_account_number),
+        bank_name: Some(bank_name.trim().to_owned()),
+        bank_account_number: Some(bank_account_number.trim().to_owned()),
+        seen_change: registration.seen_change,
     })
 }
 
@@ -431,6 +459,9 @@ async fn register<B: Bank + 'static>(
         )
         .answer(StatusCode::SERVICE_UNAVAILABLE),
         Err(RegisterFailed::StoreFailed) => store_failed(path),
+        Err(RegisterFailed::ChangedMeanwhile(now)) => {
+            (StatusCode::CONFLICT, Json(ChangedMeanwhile::from(&*now))).into_response()
+        }
         Err(RegisterFailed::MemberNotValidYet) => Rejection::new(
             "MEMBER_NOT_VALID_YET",
             "The bank account is registered, and the member is not valid yet. Send the same request again.",

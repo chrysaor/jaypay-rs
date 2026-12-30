@@ -5,7 +5,7 @@ use sqlx::{FromRow, PgConnection, types::Uuid};
 use super::persistence::{current_account, lock_request};
 use crate::{
     COMPANY_BANK_ACCOUNT_NUMBER, company_account,
-    domain::{BankTransfer, CURRENCY, refusals_of_the_account},
+    domain::{BankTransfer, CURRENCY},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -91,10 +91,13 @@ pub(super) async fn record(
         current_account!(),
         ") current \
          WHERE NOT EXISTS (SELECT 1 FROM bank_transfer WHERE request_id = $4) \
-           AND NOT EXISTS (SELECT 1 FROM payout_batch_attempt before \
-                           JOIN payout_batch_bank_evidence e USING (batch_id) \
-                           WHERE before.account_id = current.registered_bank_account_id \
-                             AND e.answer = 'REFUSED' AND e.refusal_code = ANY($10)) \
+           AND NOT coalesce((SELECT d.kind = 'REFUSAL' \
+                                    AND before.account_id = current.registered_bank_account_id \
+                             FROM payout_batch_attempt before \
+                             JOIN payout_batch_delivery d USING (batch_id) \
+                             WHERE before.merchant_id = $5 \
+                               AND (d.kind = 'MOVEMENT' OR (d.kind = 'REFUSAL' AND d.of_the_account)) \
+                             ORDER BY d.queued_at DESC, d.batch_id DESC LIMIT 1), false) \
          ON CONFLICT DO NOTHING"
     ))
     .bind(&member)
@@ -106,7 +109,6 @@ pub(super) async fn record(
     .bind(CURRENCY)
     .bind(batch.control.incarnation)
     .bind(batch.control.revision)
-    .bind(refusals_of_the_account())
     .execute(&mut *tx)
     .await?;
     let kept = sqlx::query_as(concat!(

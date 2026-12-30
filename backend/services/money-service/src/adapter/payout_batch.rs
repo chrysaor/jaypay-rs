@@ -474,9 +474,10 @@ async fn refused_for(
     account_id: i64,
 ) -> Result<bool, sqlx::Error> {
     let refused = sqlx::query_scalar(
-        "SELECT r.account_id IS NULL OR r.account_id = $2 \
+        "SELECT b.of_the_account IS TRUE AND (r.account_id IS NULL OR r.account_id = $2) \
          FROM payout_batch b LEFT JOIN payout_batch_reservation r USING (batch_id) \
-         WHERE b.merchant_id = $1 AND b.of_the_account ORDER BY b.payout_day DESC LIMIT 1",
+         WHERE b.merchant_id = $1 AND (b.closed_as = 'MOVED' OR b.of_the_account) \
+         ORDER BY b.payout_day DESC LIMIT 1",
     )
     .bind(merchant_id)
     .bind(account_id)

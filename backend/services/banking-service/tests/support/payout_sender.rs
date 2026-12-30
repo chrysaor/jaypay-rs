@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 use tokio::sync::Barrier;
 use uuid::Uuid;
 
-use super::{self as support, Banking, identity::callers, registration};
+use super::{self as support, Banking, identity::callers};
 
 pub const PREPARE: &str = "/banking/payout-batches/prepare";
 pub const INQUIRE: &str = "/banking/payout-batches/inquire";
@@ -225,9 +225,7 @@ pub fn key_of(batch: &Value) -> String {
 
 pub async fn register(banking: &Banking, number: &str) -> i64 {
     banking.members.answer("1", support::Reply::member(true));
-    let (status, body) = banking
-        .post_json("/banking/account/register", &registration("1", number))
-        .await;
+    let (status, body) = banking.replace("1", number).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     body["registeredBankAccountId"]
         .as_str()

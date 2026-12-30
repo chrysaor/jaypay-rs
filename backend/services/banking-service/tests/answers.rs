@@ -2,7 +2,7 @@ mod support;
 
 use reqwest::Method;
 use serde_json::{Value, json};
-use support::{Banking, Members, Postgres, Reply, registration, transfer_body};
+use support::{Banking, Members, Postgres, Reply, registration, replacement, transfer_body};
 
 const WRITTEN: &str = include_str!("fixtures/answers.json");
 const TIMES: [&str; 2] = ["timestamp", "currentSince"];
@@ -134,8 +134,14 @@ async fn answers_every_read_and_every_refused_request_as_written() {
         post("/banking/account/register", registration("2", "100-2")),
         post("/banking/firmbanking/request", sent.clone()),
         post("/banking/firmbanking/request", refused.clone()),
-        post("/banking/account/register", registration("1", "100-3")),
-        post("/banking/account/register", registration("2", "100-4")),
+        post(
+            "/banking/account/register",
+            replacement("1", "100-3", &json!(1)),
+        ),
+        post(
+            "/banking/account/register",
+            replacement("2", "100-4", &json!(2)),
+        ),
     ];
     for path in [
         "/banking/account/1",
@@ -198,7 +204,7 @@ async fn answers_every_read_and_every_refused_request_as_written() {
     }
     asks.push(post(
         "/banking/account/register",
-        registration("12", "100-12"),
+        replacement("12", "100-12", &json!(7)),
     ));
     asks.push(get("/banking/account/1", &[]));
     asks.push(get("/banking/account/12", &[]));
@@ -269,13 +275,13 @@ fn unreadable_bodies() -> [&'static str; 6] {
 
 fn registration_bodies() -> Vec<String> {
     [
-        registration("1", "100-6"),
+        replacement("1", "100-6", &json!(3)),
         registration("3", "100-6"),
         registration("404", "100-6"),
         registration("5", "100-6"),
         registration("7", "100-6"),
         r#"{"membershipId":"12","bankName":"KB","bankAccountNumber":"1","valid":true,"unknown":[1]}"#.to_owned(),
-        r#"{"membershipId":"1","bankName":"KB","bankAccountNumber":"1","isValid":true}"#.to_owned(),
+        r#"{"membershipId":"1","bankName":"KB","bankAccountNumber":"1","isValid":true,"expectedChangeId":5}"#.to_owned(),
         r#"{"membershipId":"1","bankName":"KB","bankAccountNumber":"1","valid":"maybe"}"#.to_owned(),
         r#"{"membershipId":"1","bankName":{"x":1}}"#.to_owned(),
         r#"{"bankName":"KB","bankAccountNumber":"1"}"#.to_owned(),
