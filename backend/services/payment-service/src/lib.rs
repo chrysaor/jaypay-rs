@@ -245,6 +245,7 @@ use crate::{
         banking::BankingService,
         batch_payouts::{BatchPayouts, Pace},
         encryption::Aes,
+        first_payout_accounts::FirstPayoutAccounts,
         flow::Flow,
         ledger::Ledger,
         ledger_findings::LedgerFindings,
@@ -453,6 +454,7 @@ pub fn payout_policy(
             unset.review_after,
         )?,
         in_batches: unset.in_batches,
+        designate_first_accounts: unset.designate_first_accounts,
         payments_a_page: unset.payments_a_page,
         payouts_a_request: unset.payouts_a_request,
         account_lookups: unset.account_lookups,
@@ -551,11 +553,13 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
     let neighbours = Neighbours::from_env()?;
     let tiers = config::approval_tiers()?;
     let money = neighbours.money.clone();
+    let banking = neighbours.banking.clone();
     let mut payouts = payout_policy(
         std::env::var(PROCESSING_ALERT_SECONDS).ok().as_deref(),
         std::env::var(UNANSWERED_REVIEW_SECONDS).ok().as_deref(),
     )?;
     payouts.in_batches = config::switch("PAYMENT_PREPARE_PAYOUTS")?;
+    payouts.designate_first_accounts = config::switch("PAYMENT_DESIGNATE_PAYOUT_ACCOUNTS")?;
     let reconcile_every = merchant_reconcile_every(&config::required(MERCHANT_RECONCILE_EVERY)?)
         .ok_or_else(|| {
             format!(
@@ -564,6 +568,7 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
                 ReconcileEvery::LONGEST_SECONDS
             )
         })?;
+    let payouts_designated_first = payouts.designate_first_accounts;
     let refund = refund_policy_from_env()?;
     let encryption = webhook_encryption_from_env()?;
     let private_addresses_allowed = webhook_private_addresses_allowed_from_env()?;
@@ -619,6 +624,12 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
     let workers = Workers::new(&metrics);
     let payouts = batch_payouts(&payments, &database, zone, &gauges, Pace::default());
     pay_by_batch_in_background(&workers, payouts.clone(), database.pool().clone());
+    let first_accounts = payouts_designated_first
+        .then(|| first_payout_accounts(database.pool().clone(), banking, &metrics, instance()))
+        .transpose()?;
+    if let Some(accounts) = &first_accounts {
+        designate_in_background(&workers, accounts.clone(), database.pool().clone());
+    }
     let dispatcher = Arc::new(webhook_dispatcher(&database));
     workers.start_counted(
         "webhook-outbox",
@@ -681,7 +692,10 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
             gate,
             read_model,
             database.pool().clone(),
-            vec![checked.into(), payouts.into()],
+            [checked.into(), payouts.into()]
+                .into_iter()
+                .chain(first_accounts.map(Into::into))
+                .collect(),
         ),
         metrics,
         database,
@@ -901,6 +915,12 @@ pub struct Background {
     pub restart_after: Duration,
 }
 
+const FIRST_ACCOUNTS_EVERY: jobs::Every = jobs::Every {
+    period: Duration::from_secs(60),
+    offset: Duration::ZERO,
+};
+const FIRST_ACCOUNTS_LEASE: Duration = Duration::from_secs(60);
+
 pub const BACKGROUND: Background = Background {
     sweep_every: SWEEP_EVERY,
     settle_every: SETTLE_EVERY,
@@ -929,6 +949,30 @@ pub fn pay_by_batch_in_background(workers: &Workers, payouts: BatchPayouts, pool
     workers.start(adapter::batch_payouts::JOB, RESTART_AFTER, move || {
         jobs::look_every(pool.clone(), payouts.clone(), LOOK_FOR_THE_BATCHES_EVERY)
     });
+}
+
+pub fn first_payout_accounts(
+    pool: sqlx::PgPool,
+    banking: Url,
+    metrics: &Metrics,
+    instance: String,
+) -> Result<FirstPayoutAccounts, reqwest::Error> {
+    Ok(FirstPayoutAccounts::new(
+        pool,
+        HttpClient::direct(NAME, metrics.clone(), REQUEST_TIMEOUT)?,
+        banking,
+        instance,
+        FIRST_ACCOUNTS_EVERY,
+        FIRST_ACCOUNTS_LEASE,
+    ))
+}
+
+fn designate_in_background(workers: &Workers, accounts: FirstPayoutAccounts, pool: sqlx::PgPool) {
+    workers.start(
+        adapter::first_payout_accounts::JOB,
+        RESTART_AFTER,
+        move || jobs::look_every(pool.clone(), accounts.clone(), LOOK_FOR_THE_BATCHES_EVERY),
+    );
 }
 
 pub fn run_in_background(

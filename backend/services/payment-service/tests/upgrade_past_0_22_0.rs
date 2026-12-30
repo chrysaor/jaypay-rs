@@ -132,6 +132,7 @@ async fn a_database_that_was_handed_over_goes_on_with_its_stops_as_history() {
         jobs,
         [
             ("check-payments-against-the-ledger".to_owned(), None, None),
+            ("designate-first-payout-accounts".to_owned(), None, None),
             ("pay-merchants-by-batch".to_owned(), None, None),
         ]
     );

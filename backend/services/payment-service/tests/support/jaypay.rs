@@ -54,6 +54,8 @@ pub struct Ledger {
     pub payout_control: Option<(String, i64)>,
     pub payout_control_unread: bool,
     pub batches_prepared: Vec<Value>,
+    pub designations_asked: Vec<(String, Value)>,
+    pub designation_answers: VecDeque<(u16, Value)>,
     pub batches_inquired: Vec<Value>,
     pub batches_read: Vec<String>,
     pub batch: Option<Value>,
@@ -417,6 +419,10 @@ impl JayPay {
             .route("/banking/account/{member}", get(account))
             .route("/banking/info", post(check_account))
             .route("/banking/payout-batches/prepare", post(prepare_batch))
+            .route(
+                "/banking/payout-accounts/{member}/designation",
+                post(designate),
+            )
             .route("/banking/payout-batches/inquire", post(inquire_batch))
             .route("/banking/firmbanking/request", post(firmbanking))
             .route("/banking/firmbanking/inquire", post(inquire))
@@ -922,6 +928,23 @@ async fn check_account(State(jaypay): State<JayPay>, body: Bytes) -> Response {
         }
         respond(200, answer.to_string())
     })
+}
+
+async fn designate(
+    State(jaypay): State<JayPay>,
+    Path(member): Path<String>,
+    body: Bytes,
+) -> Response {
+    let (status, answer) = jaypay.with(|ledger| {
+        ledger
+            .designations_asked
+            .push((member.clone(), read(&body)));
+        ledger
+            .designation_answers
+            .pop_front()
+            .unwrap_or_else(|| (200, json!({ "merchantId": member, "revision": 1 })))
+    });
+    respond(status, answer.to_string())
 }
 
 async fn prepare_batch(State(jaypay): State<JayPay>, body: Bytes) -> StatusCode {
