@@ -26,16 +26,17 @@ use crate::{
         statements::PgStatements,
     },
     application::{
-        ActFailed, Admission, Bank, BankingService, Inquired, Recharge, RegisterFailed,
-        StatementReconciliation, Statements, StoreFailed, TransferFailed,
+        ActFailed, Admission, Bank, BankingService, Inquired, OldTransfers, Recharge,
+        RegisterFailed, StatementReconciliation, Statements, StoreFailed, TransferFailed,
     },
     domain::{
         AccountChange, AccountCheck, AccountOfNow, AccountRefusal, BalanceOfADay, BankDecision,
         BankTransfer, BusinessNumber, ChangedBy, ClosedBy, CompanyAccount, Difference,
         DifferenceAction, DifferenceChange, IssuesInForce, LinesInForce, ListedIssue,
-        OpenDisagreement, RecordedTransfer, RegisteredBankAccount, Registration, RevisionChanges,
-        Settlement, StaffReason, StatementInForce, StatementLine, StatementRevision, StatementRun,
-        TransferStatus, day_named, day_text, masked, revision_changes, well_formed_request_id,
+        OLD_PAYOUT_REQUEST_PREFIX, OpenDisagreement, RecordedTransfer, RegisteredBankAccount,
+        Registration, RevisionChanges, Settlement, StaffReason, StatementInForce, StatementLine,
+        StatementRevision, StatementRun, TransferStatus, day_named, day_text, masked,
+        revision_changes, well_formed_request_id,
     },
 };
 
@@ -72,6 +73,10 @@ fn transfer_routes<B: Bank + 'static, const RESTRICTED: bool>(banking: Arc<Banki
             post(close_as_not_paid::<B>),
         )
         .route("/banking/firmbanking/inquire", post(inquire::<B>))
+        .route(
+            "/banking/old-payout-sender/transfers",
+            get(old_transfers::<B>),
+        )
         .route("/banking/firmbanking/recharge", post(charge::<B>))
         .route(
             "/banking/firmbanking/recharge/rollback",
@@ -820,6 +825,79 @@ impl<'a> InquiryDetail<'a> {
             money_amount,
             answer: BankAnswerDetail::from(inquired.settlement.as_ref()),
         }
+    }
+}
+
+const MOST_OLD_TRANSFERS_ASKED: usize = 100;
+
+fn old_transfers_asked(pairs: Vec<(String, String)>) -> Option<Vec<String>> {
+    let asked: Vec<String> = pairs
+        .into_iter()
+        .map(|(name, value)| (name == "requestId").then_some(value))
+        .collect::<Option<_>>()?;
+    let all_of_the_old_sender = asked.iter().all(|request_id| {
+        well_formed_request_id(request_id) && request_id.starts_with(OLD_PAYOUT_REQUEST_PREFIX)
+    });
+    ((1..=MOST_OLD_TRANSFERS_ASKED).contains(&asked.len()) && all_of_the_old_sender)
+        .then_some(asked)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct OldTransferRead<'a> {
+    request_id: &'a str,
+    kept: Option<&'static str>,
+    bank: Option<&'static str>,
+    proved: &'static str,
+}
+
+#[derive(Serialize)]
+struct OldTransfersRead<'a> {
+    closed: bool,
+    transfers: Vec<OldTransferRead<'a>>,
+}
+
+impl<'a> OldTransfersRead<'a> {
+    fn of(read: &'a OldTransfers) -> Self {
+        Self {
+            closed: read.closed,
+            transfers: read
+                .transfers
+                .iter()
+                .map(|transfer| OldTransferRead {
+                    request_id: &transfer.request_id,
+                    kept: transfer.kept.map(TransferStatus::name),
+                    bank: transfer.bank.as_ref().map(|bank| bank.name()),
+                    proved: transfer.proved.name(),
+                })
+                .collect(),
+        }
+    }
+}
+
+async fn old_transfers<B: Bank + 'static>(
+    State(banking): Service<B>,
+    uri: Uri,
+    headers: HeaderMap,
+    Query(pairs): Query<Vec<(String, String)>>,
+) -> Response {
+    if staff::requester(&headers) == Requester::CustomerSite {
+        return Rejection::new(
+            "OLD_TRANSFERS_NOT_FOR_A_MEMBER",
+            "Only the staff and the services read what the transfers of the old payout sender prove.",
+        )
+        .answer(StatusCode::FORBIDDEN);
+    }
+    let Some(asked) = old_transfers_asked(pairs) else {
+        return Rejection::new(
+            "INVALID_OLD_TRANSFERS_ASKED",
+            "Send 1 to 100 requestId, each the request id of a payout of the old sender.",
+        )
+        .answer(StatusCode::BAD_REQUEST);
+    };
+    match banking.old_transfers(&asked).await {
+        Ok(read) => Json(OldTransfersRead::of(&read)).into_response(),
+        Err(StoreFailed) => store_failed(uri.path()),
     }
 }
 

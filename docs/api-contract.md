@@ -38,6 +38,7 @@ The two endpoints under `/banking/firmbanking/recharge` are the charge and the r
 | banking-service | GET | `/banking/account/{membershipId}/changes` |
 | banking-service | GET | `/banking/statement-reconciliation/differences` |
 | banking-service | GET | `/banking/statement-reconciliation/differences/{differenceId}/changes` |
+| banking-service | GET | `/banking/old-payout-sender/transfers` |
 | banking-service | GET | `/banking/payout-accounts/{merchantId}` |
 | banking-service | GET | `/banking/payout-batches/{batchId}/cancel-requests` |
 | banking-service | GET | `/banking/jobs` |
@@ -415,6 +416,31 @@ Request body: none
 `GET /banking/jobs/{name}/changes` lists what staff did to the job, newest first, as [`GET /wallet/jobs/{name}/changes`](#get-walletjobsnamechanges) does, with the same pages and errors.
 
 Request body: none
+
+### GET `/banking/old-payout-sender/transfers`
+
+`GET /banking/old-payout-sender/transfers?requestId=<id>&requestId=<id>` says what the record of banking-service and the bank together prove about transfers of the old payout sender, for the cutover of [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073). It changes nothing: unlike [the inquiry](#post-bankingfirmbankinginquire) it cancels no transfer and writes no answer. For the staff and for payment-service, the one service the list of callers names for it, so another service gets 403 `CALLER_NOT_ALLOWED` where the identity of a caller is proven. A member gets 403 `OLD_TRANSFERS_NOT_FOR_A_MEMBER`, and the gateway has no route to it. 1 to 100 `requestId`, each well formed and starting with `settlement-`, and no other parameter, otherwise 400 `INVALID_OLD_TRANSFERS_ASKED`. When the database could not be read the answer is 500.
+
+- `closed` is whether [the old sender is closed](flow-states.md#the-closure-of-the-old-payout-sender). It is read in one snapshot with the records, and the bank is asked after that.
+- `transfers` has one entry for each `requestId`, in the order asked. `kept` is the status of the row of `bank_transfer` and null without a row. `bank` is what the bank answered, `LANDED`, `STILL_PROCESSING`, `REFUSED`, `REFUSED_BUT_MOVED`, `CANCELLED` or `NEVER_RECEIVED`, and null when it did not answer in time.
+- `proved` is `MOVED` when the row is `SUCCEEDED` or `REFUSED_BUT_MOVED` and the bank says the money moved. It is `NOT_SENT` only when the old sender is closed, the row is `FAILED`, `CANCELLED` or missing, and the bank says it never received the transfer, cancelled it, or refused it without moving money. Everything else is `NOTHING`: an open sender, a `PENDING` row, a transfer the bank still processes, a bank that did not answer, and a record and a bank that disagree.
+
+Query parameters:
+
+| Parameter | Type | Required |
+| --- | --- | --- |
+| `requestId` | `list of string` | yes |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `closed` | `boolean` |
+| `transfers` | `array` |
+| `transfers[].bank` | `string or null` |
+| `transfers[].kept` | `string or null` |
+| `transfers[].proved` | `string` |
+| `transfers[].requestId` | `string` |
 
 ### GET `/banking/statement-reconciliation/balance`
 
