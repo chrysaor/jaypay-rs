@@ -1,4 +1,4 @@
-# 0297. The bank compares the holder of a merchant account by its business number
+# 0298. The bank compares the holder of a merchant account by its business number
 
 ## Release
 
