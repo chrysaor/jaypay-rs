@@ -520,6 +520,10 @@ async fn info<B: Bank + 'static>(
     .into_response()
 }
 
+pub(super) fn account_refusal_code(refusal: AccountRefusal) -> &'static str {
+    refused_account(refusal).error
+}
+
 pub(super) fn account_refused(refusal: AccountRefusal) -> Response {
     refused_account(refusal).answer(StatusCode::BAD_REQUEST)
 }

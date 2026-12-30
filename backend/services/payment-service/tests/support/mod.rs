@@ -438,7 +438,13 @@ impl Payment {
             neighbours.money.clone(),
             &metrics,
         );
-        let app = App::with_database(router, metrics, database.clone());
+        let previewed = payment_service::payout_account_preview(
+            database.pool().clone(),
+            neighbours.banking.clone(),
+            &metrics,
+        )
+        .unwrap();
+        let app = App::with_database(router.merge(previewed), metrics, database.clone());
         Self {
             service: format!("http://{}", serve(app.service).await),
             management: format!("http://{}", serve(app.management).await),

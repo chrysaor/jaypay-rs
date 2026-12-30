@@ -56,6 +56,8 @@ The rest are choices of the implementation and can be changed without the owner.
 
 **The first designation.** payment-service names the registration it checked at the admission, by its id. It does not read the current account again, which can be another by then, and it copies no account number. The row is written in the transaction of the admission and a scheduled job hands it over until banking-service designates or refuses it. It is written only while the switch is on. Rows collected before the cutover would name the account of the admission for a merchant that is paid to a later one. A bank name that is not known to mean one bank is refused and not guessed.
 
+**The merchants of before.** A preview asks banking-service about each admitted merchant and counts the answers by reason. It runs the checks of the designation itself, so the two cannot disagree on an account that did not change between them. A page without every answer counts nobody.
+
 **Closed until the cutover.** The routes exist only with `BANKING_PAYOUT_ACCOUNTS`, and a change needs a gateway that proved its name, which the default Compose does not have.
 
 ## What we gave up
