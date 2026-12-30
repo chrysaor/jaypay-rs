@@ -1,7 +1,7 @@
 pub mod payout_accounts;
 
 use jaypay_business_zone::BusinessZone;
-use std::time::Duration;
+use std::{collections::HashMap, time::Duration};
 
 use tokio::time::{Instant, sleep, timeout};
 use tracing::{error, info, warn};
@@ -13,9 +13,9 @@ use crate::domain::{
     AccountChange, AccountCheck, AccountOfNow, AccountRefusal, BalanceOfADay, BankBalance,
     BankLookup, BankTransfer, BusinessNumber, ChangedBy, ChargeStatus, ClosedBy, Closing,
     CompanyAccount, Difference, DifferenceAction, DifferenceChange, DifferenceState, Evidence,
-    Finding, Inquiry, IssuesInForce, LinesInForce, RecordedTransfer, Refusal, Registered,
-    RegisteredBankAccount, Registration, RollbackOutcome, RunOutcome, Settlement, StaffReason,
-    Statement, StatementControls, StatementInForce, StatementIssue, StatementRevision,
+    Finding, Inquiry, IssuesInForce, LinesInForce, OldTransferProof, RecordedTransfer, Refusal,
+    Registered, RegisteredBankAccount, Registration, RollbackOutcome, RunOutcome, Settlement,
+    StaffReason, Statement, StatementControls, StatementInForce, StatementIssue, StatementRevision,
     StatementRun, TransferStatus, Voiding, charge_request_id, judge, last_due_day,
     lists_each_day_once, refund_request_id,
 };
@@ -256,6 +256,31 @@ pub trait Transfers: Send + Sync {
         &self,
         request_id: &str,
     ) -> impl Future<Output = Result<Option<i64>, StoreFailed>> + Send;
+
+    fn kept_of_the_old_sender(
+        &self,
+        request_ids: &[String],
+    ) -> impl Future<Output = Result<KeptOfTheOldSender, StoreFailed>> + Send;
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeptOfTheOldSender {
+    pub closed: bool,
+    pub transfers: HashMap<String, TransferStatus>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OldTransfer {
+    pub request_id: String,
+    pub kept: Option<TransferStatus>,
+    pub bank: Option<BankLookup>,
+    pub proved: OldTransferProof,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OldTransfers {
+    pub closed: bool,
+    pub transfers: Vec<OldTransfer>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -585,6 +610,28 @@ impl<S: Accounts + Transfers, B: Bank, M: Members, R: Remittances> BankingServic
 
     pub async fn amount_of(&self, request_id: &str) -> Result<Option<i64>, StoreFailed> {
         self.store.amount_of(request_id).await
+    }
+
+    pub async fn old_transfers(&self, request_ids: &[String]) -> Result<OldTransfers, StoreFailed> {
+        let kept = self.store.kept_of_the_old_sender(request_ids).await?;
+        let mut transfers = Vec::with_capacity(request_ids.len());
+        for request_id in request_ids {
+            let bank = timeout(self.timing.bank_answer, self.bank.inquire(request_id))
+                .await
+                .ok()
+                .flatten();
+            let of = kept.transfers.get(request_id).copied();
+            transfers.push(OldTransfer {
+                request_id: request_id.clone(),
+                kept: of,
+                proved: OldTransferProof::of(kept.closed, of, bank.as_ref()),
+                bank,
+            });
+        }
+        Ok(OldTransfers {
+            closed: kept.closed,
+            transfers,
+        })
     }
 
     pub async fn inquire(&self, request_id: &str) -> Result<Inquired, StoreFailed> {
