@@ -198,7 +198,9 @@ async fn a_member_is_admitted_once_its_account_is_registered_and_then_takes_a_pa
     assert_eq!(recorded, (1, "MEMBER".to_owned(), true));
     assert_eq!(
         service.jaypay.with(|ledger| ledger.account_checks.clone()),
-        [json!({"bankName": "Shinhan", "bankAccountNumber": "110-1"})]
+        [
+            json!({"bankName": "Shinhan", "bankAccountNumber": "110-1", "holderBusinessNumber": admitted["businessNumber"]})
+        ]
     );
 
     let asked_of_banking = service
@@ -318,6 +320,30 @@ async fn an_account_the_bank_refuses_admits_nobody_and_an_answer_nobody_can_read
     assert_eq!(answered, StatusCode::BAD_REQUEST, "{answer}");
     assert_eq!(error(&answer), "NO_BANK_ACCOUNT");
     assert_eq!(stored(&service).await, (0, 0, 0));
+}
+
+#[tokio::test]
+async fn an_account_whose_holder_was_not_compared_admits_nobody_until_the_bank_says_who_holds_it() {
+    let service = Payment::start().await;
+    let member = member_with_an_account(&service);
+    let number = format!("110-{member}");
+    service.jaypay.with(|ledger| {
+        ledger
+            .account_checks_without_the_holder
+            .insert(number.clone())
+    });
+
+    let (status, answer) = service.admit(&member, admission_of(&member)).await;
+
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{answer}");
+    assert_eq!(error(&answer), "BANK_ACCOUNT_NOT_CONFIRMED");
+    assert_eq!(stored(&service).await, (0, 0, 0));
+    service
+        .jaypay
+        .with(|ledger| ledger.account_checks_without_the_holder.clear());
+    let (status, answer) = service.admit(&member, admission_of(&member)).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(stored(&service).await, (1, 1, 2));
 }
 
 fn asked_by(member: &str, number: &str) -> AdmissionRequest {

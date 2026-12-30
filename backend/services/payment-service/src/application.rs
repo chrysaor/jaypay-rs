@@ -26,19 +26,19 @@ pub use webhooks::{
 use crate::domain::{
     API_KEY_RANDOM_BYTES, AccountCheck, AccountOnFile, AccountRefusal, Activation,
     AdmissionRequest, ApiKey, ApprovalDecision, Asked, AskedRefund, BankAccount, BankAnswer,
-    Bucket, ChangedBy, Charge, Checkout, CheckoutSession, CloseOutcome, ClosedReview,
-    ControlReceipt, ControlSeen, Debit, DebitVoiding, FeeRate, FirstControl, IssuedKey,
-    JournalRead, KeyChange, KeyDigest, KeyHolder, KeyScope, LONGEST_STATISTICS, LastPayout,
-    LedgerAnswer, LedgerBooks, Listed, Membership, MembershipId, Merchant, MerchantLedger,
-    MerchantPayout, MerchantReconciliation, MerchantStanding, Mismatch, MoneyControl,
-    NEGATIVE_BALANCE_OVERDUE_AFTER, NegativeBalance, NewPayment, NewPayoutsHeldBy, NewSession,
-    OpenPermit, OpenRefunds, Page, PaidTwice, Payment, PaymentBooks, PaymentStatus, Payout,
-    PayoutAttempt, PayoutAuthorityNow, PayoutEffect, PayoutPage, PayoutStatus, PayoutsListed,
-    PayoutsToHandle, Period, Posted, PreparedPayout, QuoteDiscard, RECONCILIATION_UNREAD,
-    REFUND_SENT_BEFORE_THE_TURN, Reason, ReceivedFilter, ReceivedPayment, ReconcileEvery,
-    ReconcileSchedule, Reconciliation, RecordedChange, Refund, RefundAsked, RefundAttempt,
-    RefundControlChange, RefundControls, RefundDispatch, RefundLedgerAnswer, RefundPolicy,
-    RefundStatus, RefundVoiding, Refusal, RequestId, ReturnWalkPlace, ReturnsTold,
+    Bucket, BusinessNumber, ChangedBy, Charge, Checkout, CheckoutSession, CloseOutcome,
+    ClosedReview, ControlReceipt, ControlSeen, Debit, DebitVoiding, FeeRate, FirstControl,
+    IssuedKey, JournalRead, KeyChange, KeyDigest, KeyHolder, KeyScope, LONGEST_STATISTICS,
+    LastPayout, LedgerAnswer, LedgerBooks, Listed, Membership, MembershipId, Merchant,
+    MerchantLedger, MerchantPayout, MerchantReconciliation, MerchantStanding, Mismatch,
+    MoneyControl, NEGATIVE_BALANCE_OVERDUE_AFTER, NegativeBalance, NewPayment, NewPayoutsHeldBy,
+    NewSession, OpenPermit, OpenRefunds, Page, PaidTwice, Payment, PaymentBooks, PaymentStatus,
+    Payout, PayoutAttempt, PayoutAuthorityNow, PayoutEffect, PayoutPage, PayoutStatus,
+    PayoutsListed, PayoutsToHandle, Period, Posted, PreparedPayout, QuoteDiscard,
+    RECONCILIATION_UNREAD, REFUND_SENT_BEFORE_THE_TURN, Reason, ReceivedFilter, ReceivedPayment,
+    ReconcileEvery, ReconcileSchedule, Reconciliation, RecordedChange, Refund, RefundAsked,
+    RefundAttempt, RefundControlChange, RefundControls, RefundDispatch, RefundLedgerAnswer,
+    RefundPolicy, RefundStatus, RefundVoiding, Refusal, RequestId, ReturnWalkPlace, ReturnsTold,
     SESSION_RANDOM_BYTES, Sales, ScheduleChange, SessionId, SettlementHold, Statistics,
     StatisticsUnit, TimeZoneName, TransferCancel, UnpaidPayment, UnpaidReason, mismatches,
     payout_batch::{BatchAnswer, BatchAsked, BatchPage, MerchantDue, PayoutBatch},
@@ -1111,6 +1111,7 @@ pub trait Bank {
     fn check_account(
         &self,
         account: &BankAccount,
+        holder: &BusinessNumber,
     ) -> impl Future<Output = Result<AccountCheck, BankNotAnswered>> + Send;
 
     fn pay(
@@ -3018,7 +3019,11 @@ where
             }
             AccountOnFile::Valid(account, Some(registration), _) => (account, registration),
         };
-        if let AccountCheck::Refused(refusal) = self.bank.check_account(&account).await? {
+        if let AccountCheck::Refused(refusal) = self
+            .bank
+            .check_account(&account, &request.business_number)
+            .await?
+        {
             return Err(AdmissionRefused::AccountRefused(refusal));
         }
         match self

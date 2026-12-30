@@ -915,7 +915,7 @@ async fn account(State(world): State<World>, Path(member): Path<String>) -> Resp
 }
 
 async fn account_confirmed() -> Response {
-    Json(json!({ "valid": true })).into_response()
+    Json(json!({ "valid": true, "holderConfirmed": true })).into_response()
 }
 
 async fn firmbanking(State(world): State<World>, Json(request): Json<Value>) -> Response {

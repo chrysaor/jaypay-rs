@@ -29,7 +29,9 @@ use axum::{
 use banking_service::{
     adapter::{bank::PretendBank, persistence::migrations, web},
     application::{Bank, BankAnswer, SendTiming},
-    domain::{AccountCheck, BankDecision, BankLookup, BankTransfer, Refusal, RefusalCode},
+    domain::{
+        AccountCheck, BankDecision, BankLookup, BankTransfer, BusinessNumber, Refusal, RefusalCode,
+    },
     failpoints::FailPointRegistry,
 };
 use jaypay_business_zone::BusinessZone;
@@ -669,7 +671,12 @@ impl RecordingBank {
 }
 
 impl Bank for RecordingBank {
-    fn check_account(&self, _bank_name: &str, bank_account_number: &str) -> AccountCheck {
+    fn check_account(
+        &self,
+        _bank_name: &str,
+        bank_account_number: &str,
+        holder: Option<&BusinessNumber>,
+    ) -> AccountCheck {
         if self
             .0
             .lock()
@@ -679,7 +686,7 @@ impl Bank for RecordingBank {
         {
             AccountCheck::NoAnswer
         } else {
-            PretendBank::checks(bank_account_number)
+            PretendBank::checks(bank_account_number, holder)
         }
     }
 

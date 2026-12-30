@@ -4,8 +4,9 @@ use std::sync::Arc;
 
 use banking_service::{
     adapter::bank::{
-        PAYS_LATE_ACCOUNT_SUFFIX, PretendBank, REFUSAL_MESSAGE, REFUSED_BUT_MOVED_ACCOUNT_SUFFIX,
-        SUSPENDED_LATER_ACCOUNT_SUFFIX, UNANSWERED_CHECK_ACCOUNT_SUFFIX, refused_as_account_suffix,
+        HELD_BY, PAYS_LATE_ACCOUNT_SUFFIX, PretendBank, REFUSAL_MESSAGE,
+        REFUSED_BUT_MOVED_ACCOUNT_SUFFIX, SUSPENDED_LATER_ACCOUNT_SUFFIX,
+        UNANSWERED_CHECK_ACCOUNT_SUFFIX, refused_as_account_suffix,
     },
     application::{Bank, BankAnswer},
     domain::{BankDecision, BankLookup, BankTransfer, Refusal, RefusalCode},
@@ -421,4 +422,71 @@ async fn a_transfer_between_the_company_account_and_itself_from_before_keeps_its
         .await,
         0
     );
+}
+
+async fn checked_for(stack: &Stack, account: &str, holder: Value) -> (StatusCode, Value) {
+    stack
+        .post(
+            "/banking/info",
+            json!({ "bankName": "KB", "bankAccountNumber": account, "holderBusinessNumber": holder }),
+        )
+        .await
+}
+
+#[tokio::test]
+async fn the_bank_says_whether_a_business_holds_an_account_and_a_transfer_to_it_goes_on() {
+    let postgres = Postgres::start().await;
+    let stack = Stack::start(&postgres).await;
+    let holder = "0000000017";
+    let other = "0000000024";
+
+    for (account, asked, valid, confirmed) in [
+        (format!("9{HELD_BY}{holder}"), json!(holder), true, true),
+        (format!("9{HELD_BY}{holder}"), json!(other), false, false),
+        (format!("9{HELD_BY}a-person"), json!(holder), false, false),
+        (format!("9{HELD_BY}{holder}"), Value::Null, true, false),
+        ("9".to_owned(), json!(holder), true, true),
+        ("9".to_owned(), Value::Null, true, false),
+    ] {
+        let (status, check) = checked_for(&stack, &account, asked.clone()).await;
+
+        assert_eq!(status, StatusCode::OK, "{account} {asked} {check}");
+        assert_eq!(check["valid"], valid, "{account} {asked}");
+        assert_eq!(check["holderConfirmed"], confirmed, "{account} {asked}");
+        assert_eq!(
+            check["refusalCode"],
+            if valid {
+                Value::Null
+            } else {
+                json!("HOLDER_MISMATCH")
+            },
+            "{account} {asked}"
+        );
+    }
+
+    let suspended = format!(
+        "9{}",
+        refused_as_account_suffix(RefusalCode::AccountSuspended)
+    );
+    let (_, check) = checked_for(&stack, &suspended, json!(holder)).await;
+    assert_eq!(check["refusalCode"], "ACCOUNT_SUSPENDED");
+    assert_eq!(check["holderConfirmed"], false);
+
+    let (_, sent) = stack
+        .transfer(&new_request_id(), &format!("9{HELD_BY}{holder}"))
+        .await;
+    assert_eq!(sent["transferStatus"], "SUCCEEDED", "{sent}");
+}
+
+#[tokio::test]
+async fn a_holder_that_is_not_ten_digits_is_refused_before_the_bank_is_asked() {
+    let postgres = Postgres::start().await;
+    let stack = Stack::start(&postgres).await;
+
+    for holder in ["", "000000001", "00000000170", "000-00-00017", "00000000a7"] {
+        let (status, refused) = checked_for(&stack, "9", json!(holder)).await;
+
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{holder} {refused}");
+        assert_eq!(refused["error"], "INVALID_BUSINESS_NUMBER", "{holder}");
+    }
 }
