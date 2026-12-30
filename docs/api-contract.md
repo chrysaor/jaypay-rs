@@ -150,6 +150,7 @@ The two endpoints under `/banking/firmbanking/recharge` are the charge and the r
 | money-service | POST | `/ledger/payout-batches` |
 | money-service | POST | `/ledger/payout-batches/dispatch-grants` |
 | money-service | POST | `/ledger/payout-batches/evidence` |
+| money-service | POST | `/ledger/payout-batches/handovers` |
 | money-service | POST | `/ledger/payout-batches/payouts` |
 | money-service | POST | `/ledger/payout-batches/readiness` |
 | money-service | POST | `/ledger/payout-progress/batches/{batchId}/hold-release` |
@@ -3957,6 +3958,51 @@ A batch can have several holds, and the ledger numbers them from 1 in the order 
 A hold for `PAYOUTS_DO_NOT_MATCH` can end with a [check](#post-ledgerpayout-progressbatchesbatchidrecheck), so it hides nothing the bank says. A `HOLD` or a contradiction that comes meanwhile takes its place with its own reason and gets the answer it gets on a batch that is not held. That hold does not end with the check.
 
 A held batch takes no refusal, no cancellation and no `NOT_SENT`. It takes a movement while its `reason` is `TOLD_BY_BANKING`, and the return of a movement the ledger booked for every `reason`, and it stays held. Everything else gives 409 and, unless it takes the place of `PAYOUTS_DO_NOT_MATCH`, changes nothing. Its merchant gets no batch and no grant, and its amount counts as unresolved, until no hold of the batch is open. Entries that were written stay. Evidence is taken under a stop of the payouts and in a later round. 503 means that the outcome is not known, and the same request can be sent again.
+
+### POST `/ledger/payout-batches/handovers`
+
+Hands one payout that was recorded for the old sender over to the batches, for the cutover of [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073): the payment gets its row in `payout_batch_input`, after every payout the merchant has there, and a receipt in `payout_handover`. From then on the payout leaves in a batch and `POST /ledger/payouts/confirm` answers 409 `PAYOUT_EVIDENCE_REQUIRED` for it. Only payment-service calls it, with a proven identity, and the route exists only where the grants of the ledger are on. The ledger does not ask the bank: `attempts` is what the caller proved, see [what a transfer of the old sender proves](#get-bankingold-payout-sendertransfers).
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `runId` | `string` |
+| `paymentId` | `string` |
+| `merchantId` | `string` |
+| `sent` | `integer` |
+| `currency` | `string` |
+| `attempts` | `array of string` |
+| `staff` | `string` |
+| `reasonCode` | `string` |
+| `reason` | `string` |
+| `reference` | `string` |
+
+- `runId` is the UUID of the run of the cutover that hands the payout over. `sent` is the amount the ledger holds as to send, more than zero, and `currency` is `KRW`.
+- `attempts` are the request ids of every attempt of the old sender that was proved not sent, 1 to 100, each once, each `settlement-<paymentId>` or `settlement-<paymentId>-<n>`.
+- `staff`, `reasonCode` and `reason` name who decided and why. `reference` is optional.
+- Anything else is 400 without a body. Another caller gets 403. 503 means that the control row or the database could not be read, and the same request can be sent again.
+
+The answer is 200 with a `decision`.
+
+| `decision` | With | Meaning |
+| --- | --- | --- |
+| `HANDED_OVER` | `runId`, `handedOverAt` | The ledger holds the handover. The same request gets the same answer again and writes nothing, also after the stop was lifted |
+| `REFUSED` | `reason` | Nothing was written |
+
+| `reason` | When |
+| --- | --- |
+| `HANDED_OVER_OTHERWISE` | The payout was handed over by another run, for another merchant or amount, or on other attempts |
+| `SINGLE_GRANTS_NOT_CLOSED` | [The single grant](flow-states.md#the-closure-of-the-single-grant) is still open |
+| `PAYOUTS_NOT_STOPPED` | No block of the staff stops the payouts of the merchant |
+| `NO_PAYOUT_RECORDED` | The ledger has no payout for the payment |
+| `PAYOUT_DIFFERS` | The merchant, the amount to send or the currency is another |
+| `RECORDED_FOR_A_BATCH` | The payout is on the list already and was not handed over |
+| `OF_ANOTHER_INCARNATION` | The payout was not recorded under the control row of now, or was proved from before the enforcement |
+| `COMMAND_DIFFERS` | The command that recorded the payout is not the one a batch expects, such as one that payment-service did not send |
+| `HAS_A_GRANT` | The payout has a reservation of a single grant or a hold on its evidence |
+| `SETTLED` | The payout was confirmed or returned |
+| `CLAIMED_AS_PAID_TWICE` | A claim on the bank says the payout was paid twice |
 
 ### POST `/ledger/payout-batches/payouts`
 

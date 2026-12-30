@@ -150,6 +150,7 @@ async fn an_empty_database_gets_the_tables_the_service_uses_and_no_others() {
             "payout_control_activation",
             "payout_control_command",
             "payout_evidence_hold",
+            "payout_handover",
             "payout_limit_receipt",
             "payout_limit_request",
             "payout_merchant_limit",

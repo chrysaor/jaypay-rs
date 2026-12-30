@@ -36,6 +36,7 @@
     "POST /ledger/payout-batches": ["payment-service"],
     "POST /ledger/payout-batches/dispatch-grants": ["banking-service"],
     "POST /ledger/payout-batches/evidence": ["banking-service"],
+    "POST /ledger/payout-batches/handovers": ["payment-service"],
     "POST /ledger/payout-batches/payouts": ["payment-service"],
     "POST /ledger/payout-batches/readiness": ["payment-service"],
     "POST /ledger/payouts": ["payment-service"],
