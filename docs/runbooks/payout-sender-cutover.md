@@ -47,6 +47,14 @@ Every instance of banking-service has to run a release with banking migration `0
 
 A payout that was `PENDING` at the closure keeps its row and is not sent again: the request answers 403 and counts as refused, also when the bank moved the money before and the answer was lost. Inquire with its request id. The inquiry settles it by what the bank holds, and the transfer moved at most once.
 
+### What a transfer of the old sender proves
+
+After the closure, read `GET /banking/old-payout-sender/transfers` with the request ids of every attempt of a payment, see [the route](../api-contract.md#get-bankingold-payout-sendertransfers). It changes nothing, so it is safe where the inquiry is not.
+
+- `NOT_SENT` for every attempt is the evidence that a payout can be handed over. It is given only while `closed` is true.
+- `MOVED` is a payout that ends the old way.
+- `NOTHING` is no evidence. A `PENDING` row is settled by `POST /banking/firmbanking/inquire` or by a person, a bank that did not answer is asked again, and a record that disagrees with the bank is compared with the statement. The cutover waits for each.
+
 ### Before the switch
 
 Settlement and the batches do not share a payment: a payout that settlement started stays with settlement, and it sends no new attempt once the switch is on. Finish those first. Both queries have to answer no row.

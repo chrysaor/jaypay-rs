@@ -12,8 +12,10 @@ pub use disagreement::{
     disagreement,
 };
 
+mod old_transfer;
 pub mod payout_account;
 mod payout_evidence;
+pub use old_transfer::OldTransferProof;
 pub use payout_evidence::{
     EvidenceStep, HoldCause, PayoutEvidence, SentBack, after_an_answer, refusals_of_the_account,
 };

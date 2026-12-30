@@ -11,7 +11,9 @@ use tracing::{error, warn};
 use super::old_payout_sender;
 use crate::{
     COMPANY_BANK_ACCOUNT_NUMBER,
-    application::{Accounts, Admission, Lease, NotSent, StoreFailed, Taken, Transfers},
+    application::{
+        Accounts, Admission, KeptOfTheOldSender, Lease, NotSent, StoreFailed, Taken, Transfers,
+    },
     domain::{
         AccountChange, AccountOfNow, BankDecision, BankLookup, BankTransfer, ChangedBy, ClosedBy,
         Closing, FailureReason, RecordedTransfer, Refusal, RefusalCode, Registered,
@@ -787,6 +789,38 @@ impl Transfers for PgBanking {
         .await
         .map(drop)
         .map_err(failed)
+    }
+
+    async fn kept_of_the_old_sender(
+        &self,
+        request_ids: &[String],
+    ) -> Result<KeptOfTheOldSender, StoreFailed> {
+        let mut read = self.database.begin().await.map_err(failed)?;
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+            .execute(&mut *read)
+            .await
+            .map_err(failed)?;
+        let closed = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM old_payout_sender_closure)")
+            .fetch_one(&mut *read)
+            .await
+            .map_err(failed)?;
+        let kept: Vec<(String, String)> = sqlx::query_as(
+            "SELECT request_id, status FROM bank_transfer WHERE request_id = ANY($1)",
+        )
+        .bind(request_ids)
+        .fetch_all(&mut *read)
+        .await
+        .map_err(failed)?;
+        read.commit().await.map_err(failed)?;
+        let transfers = kept
+            .into_iter()
+            .map(|(request_id, status)| {
+                TransferStatus::named(&status)
+                    .ok_or_else(|| unknown(&request_id, "status", &status))
+                    .map(|status| (request_id, status))
+            })
+            .collect::<Result<_, _>>()?;
+        Ok(KeptOfTheOldSender { closed, transfers })
     }
 
     async fn amount_of(&self, request_id: &str) -> Result<Option<i64>, StoreFailed> {

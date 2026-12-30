@@ -676,6 +676,7 @@ banking-service. The truth is the one row of `old_payout_sender_closure`, bankin
 - A new request is refused where its row would be stored, under the same lock, so a closed sender leaves no `bank_transfer` row to recover. The answer is 403 `OLD_PAYOUT_SENDER_CLOSED`. payment-service 0.22.0 reads any answer but 200 and 400 as not confirmed, inquires under the same id, hears `NO_TRANSFER` and asks again, so a payment keeps one attempt that stays `UNCONFIRMED`. A transfer the bank never received gets one more attempt, which is refused in the same way.
 - A transfer that has its answer is answered as before. One stored before the closure without an answer is not asked of the bank again: the request answers the same 403 and releases its lease, also when the bank moved the money and the answer was lost. The inquiry, the void and the closing as not paid work as before, so the inquiry settles it by what the bank holds.
 - A binary older than this migration does not take the lock. The closure is not a fence against it, see [the runbook](runbooks/payout-sender-cutover.md#the-closure-of-the-old-sender-at-the-bank).
+- What a transfer of the old sender proves is read with [`GET /banking/old-payout-sender/transfers`](api-contract.md#get-bankingold-payout-sendertransfers), which writes nothing. That a transfer was not sent is proved only after the closure: before it, a row that is missing or failed can still be sent under the same request id.
 
 ### The closure of the single grant
 
