@@ -98,12 +98,29 @@ Only totals leave the command. It never posts a message or creates an issue. Bat
 
 ## Compare supplied Trivy reports
 
-Run `make runtime-image-reports` with a synthetic Dev inventory in one JSON object of at most 4 MiB. Add the normalized `daily` array described above and a `reports` array in place of `runtime`. For each running target, provide its `name`, child `digest`, `platform`, integer `exit_code`, `db` metadata and sanitized Trivy `report`. Use fixtures that contain only synthetic identifiers and findings.
+Run `make runtime-image-reports` with a synthetic Dev inventory in one JSON object of at most 4 MiB. Add the normalized `daily` array described above and a `reports` array in place of `runtime`. Each record identifies a target by `name`, child `digest` and `platform` and supplies an integer `exit_code`. Use fixtures that contain only synthetic identifiers and findings.
 
-- The exit code must be zero. Use vulnerability output from the standalone Trivy version pinned in the Makefile. The JSON report must use schema version 2, identify the repository and child digest, explicitly name the platform and include an OS or language package result.
+- For a successful scan, set `exit_code` to zero, omit `failure` and supply `db` metadata and a sanitized Trivy `report`. Use vulnerability output from the standalone Trivy version pinned in the Makefile. The JSON report must use schema version 2, identify the repository and child digest, explicitly name the platform and include an OS or language package result.
 - Supply vulnerability DB metadata schema version 2. Include timezone offsets in timestamps. The required order is database `UpdatedAt`, report `CreatedAt` and current UTC time, allowing equality between those three. The database `NextUpdate` must be later than the current time.
 - The comparison applies `image-exceptions.json` on the current UTC date. A release image must match only the approved release to use the policy. Missing reports, mismatches, conflicting repeats and scan errors prevent a complete result. Identical repeats count once. The same rules apply to malformed daily records and valid findings in [the notice comparison](#compare-daily-and-running-image-findings).
 - A successful exit requires complete evidence, zero blocked findings and zero unused exceptions. The output contains totals only, including findings without a fix. The supplied data cannot establish who ran the scanner, which DB it used or whether a notification was delivered.
+
+### Read coverage and recover an incomplete batch
+
+A failed scan record uses a nonzero integer `exit_code`. Set `failure` to `"database"` for a known vulnerability database failure. Omit `failure` for a general scanner failure.
+
+| Output | Meaning |
+| --- | --- |
+| `scan_targets` | Distinct targets in the inventory, grouped by repository, child digest and platform |
+| `covered_targets` | Targets with valid report evidence and no failures or conflicting reports in this batch, including successful scans that found vulnerabilities |
+| `missing_reports` | Targets with no matching scan record |
+| `db_errors` | Targets with a reported database failure or missing, invalid or stale database metadata on a supplied report |
+| `scanner_errors` | Targets with a nonzero exit code and no explicit failure reason |
+| `invalid_reports` | Targets with malformed or mismatched scan evidence, or conflicting valid reports |
+
+Each reason counts distinct targets. One target can contribute to more than one reason while adding only one to `scan_errors`. Unmatched runtime records and daily scan failures also increase `scan_errors` without reducing runtime coverage. Conflicting or unlisted daily records can make `complete` false even when `scan_errors` is zero. Valid findings still count when other records for the same target fail.
+
+Inspect the source evidence for each gap. Restore database access or freshness for database failures, and correct scanner or report errors before rerunning. Compare a new complete batch against its matching inventory. A successful retry in the original batch leaves its earlier failure visible.
 
 ### Resolve an index reported by containerd
 

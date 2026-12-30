@@ -73,6 +73,7 @@ What each release adds and changes, newest first. Every PR into `main` that chan
 
 ### Changed
 
+- The offline `make runtime-image-reports` comparison reports how many targets have valid scan coverage and distinguishes missing scans, vulnerability database failures, scanner failures and invalid reports ([#1021](https://github.com/chrysaor/jaypay-rs/issues/1021))
 - The offline `make runtime-image-reports` comparison can match an approved release index reported by containerd to the child image checked by Trivy using instance and manifest evidence ([#1021](https://github.com/chrysaor/jaypay-rs/issues/1021))
 
 - `make build`, `make test` and the new `make image` take `SERVICE=<name>` and work on one service of the backend. A pull request tests the crates it affects, and `main` and the release branches test all. Decision [0294](docs/decisions/0294-a-pull-request-tests-the-services-it-affects-and-main-tests-all.md) ([#1152](https://github.com/chrysaor/jaypay-rs/issues/1152))
