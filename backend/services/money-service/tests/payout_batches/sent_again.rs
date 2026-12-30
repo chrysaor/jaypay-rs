@@ -404,6 +404,39 @@ async fn a_made_batch_gets_no_grant_when_the_line_changed_or_the_account_is_the_
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_grant_asked_again_after_the_line_of_the_return_changed_only_lets_the_bank_be_asked() {
+    for detail in ["ALLOCATED_LINE_CHANGED", "ALLOCATED_LINE_WITHDRAWN"] {
+        let returned = Returned::start().await;
+        let batches = returned.batches();
+        let made = batches
+            .made_from(returned.merchant(), ANOTHER_ACCOUNT)
+            .await;
+        let (status, first) = batches.granted_to(&made, ANOTHER_ACCOUNT).await;
+        assert_eq!(status, StatusCode::OK, "{first}");
+        assert_eq!(first["decision"], "GRANTED_NOW", "{first}");
+        let (_, again) = batches.granted_to(&made, ANOTHER_ACCOUNT).await;
+        assert_eq!(again["decision"], "GRANTED_NOW", "{again}");
+        let unresolved = batches.unresolved().await;
+
+        batches
+            .the_bank_changes_the_line(RETURN_NUMBER, RETURN_REQUEST, detail)
+            .await;
+        let (status, answer) = batches.granted_to(&made, ANOTHER_ACCOUNT).await;
+
+        assert_eq!(status, StatusCode::OK, "{detail} {answer}");
+        assert_eq!(answer["decision"], "INQUIRE_ONLY", "{detail} {answer}");
+        assert_eq!(batches.unresolved().await, unresolved, "{detail}");
+        assert_eq!(
+            batches
+                .total("SELECT count(*) FROM payout_batch_reservation")
+                .await,
+            2,
+            "{detail}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn evidence_told_again_after_the_money_left_again_books_nothing_twice() {
     let returned = Returned::start().await;
     let batches = returned.batches();

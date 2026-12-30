@@ -132,6 +132,19 @@ step_actionlint() {
   docker run --rm -v "$root:/repo:ro" -w /repo "$ZIZMOR_IMAGE" --offline --no-progress --color never --config .github/zizmor.yml .github/workflows .github/actions
 }
 
+step_operator_rehearsal() {
+  local version=0.39.0
+  local chart="$root/build/install/trivy-operator-$version.tgz"
+  local url="https://github.com/aquasecurity/helm-charts/releases/download/trivy-operator-$version/trivy-operator-$version.tgz"
+  local check=scripts/verify/operator_rehearsal.py
+  pinned_download trivy-operator chart "$version" "$(python3 "$check" checksum)" "$url" "$chart" &&
+    python3 "$check" inputs "$chart" &&
+    scripts/verify/pull-image.sh "$HELM_IMAGE" &&
+    docker run --rm --network none -v "$chart:/chart.tgz:ro" -v "$root/deploy/examples/trivy-operator/values.json:/values.json:ro" \
+      "$HELM_IMAGE" template trivy-operator /chart.tgz --namespace trivy-system --include-crds --values /values.json |
+      python3 "$check" render
+}
+
 pinned_download() {
   local name=$1 file=$2 version=$3 sha256=$4 url=$5 path=$6
   mkdir -p "$(dirname "$path")" || return

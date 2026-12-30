@@ -5,7 +5,8 @@ import re
 import sys
 
 import image_scan
-from runtime_inventory import INVALID, LIMIT, compare_notices, observations, require, unique_fields
+import runtime_identity
+from runtime_inventory import INVALID, LIMIT, notice_evidence, observations, require, unique_fields
 
 
 def timestamp(text):
@@ -59,8 +60,9 @@ def policy_entries(text, today):
     return entries
 
 
-def compare(data, now, exceptions, version):
+def report_evidence(data, now, exceptions, version):
     require("runtime" not in data and "attestations" not in data)
+    data, expected, configs = runtime_identity.resolve(data)
     result, targets, versions, listed = observations(data)
     records, seen, errors = [], {}, set()
     unused, unfixed = set(), set()
@@ -82,6 +84,13 @@ def compare(data, now, exceptions, version):
                 errors.add(target)
             image = name + "@" + digest
             report = validate(record, image, platform, now, version)
+            if target in expected:
+                metadata = report["Metadata"]
+                require(metadata["ImageID"] == configs[digest])
+                require(report["ArtifactName"] == image and image in metadata["RepoDigests"])
+                for reference in metadata["RepoDigests"]:
+                    child = reference.partition("@")[2]
+                    require(child not in configs or configs[child] == metadata["ImageID"])
             policy = exceptions if target not in versions or set(versions[target]) == {data["approved"]} else []
             scan = image_scan.evaluate(image, report, policy, now.date(), policy_name(name, target in versions))
             for entries, keys in ((scan["unused"], unused), (scan["unfixed"], unfixed)):
@@ -91,11 +100,19 @@ def compare(data, now, exceptions, version):
         except INVALID:
             errors.add(target)
     errors.update(targets - seen.keys())
-    notices = compare_notices(dict(runtime=records, daily=data.get("daily")), targets, listed)
+    notices, findings = notice_evidence(dict(runtime=records, daily=data.get("daily")), targets, listed)
     notices["scan_errors"] += len(errors)
     notices["complete"] = (notices["complete"] and result["complete"] and not errors
                            and not any(result[k] for k in ("unlisted", "ambiguous", "unexpected")))
-    return dict(result, **notices, unused=len(unused), unfixed=len(unfixed))
+    summary = dict(result, **notices, unused=len(unused), unfixed=len(unfixed))
+    evidence = frozenset(("release" if target in versions else "third-party", target, advisory, package,
+                          data["environment"] if target in targets else None)
+                         for target, advisory, package in findings)
+    return summary, evidence
+
+
+def compare(data, now, exceptions, version):
+    return report_evidence(data, now, exceptions, version)[0]
 
 
 def evaluate(data, now, policy_text, version):

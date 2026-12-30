@@ -608,7 +608,7 @@ async fn granted(
     if let Some(reserved) = reserved {
         return Ok(if reserved.account_id != asked.account_id {
             BatchGrant::Refused
-        } else if closed || held {
+        } else if closed || held || !may_leave_again(tx, asked).await? {
             BatchGrant::InquireOnly
         } else if open_now && reserved.incarnation == control.incarnation {
             BatchGrant::Granted {
@@ -628,15 +628,7 @@ async fn granted(
     {
         return Ok(BatchGrant::Refused);
     }
-    let sent_before = sqlx::query_as(SENT_BEFORE)
-        .bind(asked.batch_id)
-        .fetch_all(&mut *tx)
-        .await?;
-    let came_back = returned(tx, sent_before).await?;
-    if !came_back
-        .into_iter()
-        .all(|back| back.may_leave_again_to(asked.account_id))
-    {
+    if !may_leave_again(tx, asked).await? {
         return Ok(BatchGrant::Refused);
     }
     let Some(round_id) = charge(tx, asked, control).await? else {
@@ -659,6 +651,20 @@ async fn granted(
     Ok(BatchGrant::Granted {
         control_revision: control.revision,
     })
+}
+
+async fn may_leave_again(
+    tx: &mut PgConnection,
+    asked: &BatchDispatch,
+) -> Result<bool, sqlx::Error> {
+    let sent_before = sqlx::query_as(SENT_BEFORE)
+        .bind(asked.batch_id)
+        .fetch_all(&mut *tx)
+        .await?;
+    Ok(returned(tx, sent_before)
+        .await?
+        .into_iter()
+        .all(|back| back.may_leave_again_to(asked.account_id)))
 }
 
 async fn holds_its_payouts(
