@@ -49,7 +49,7 @@ async fn a_batch_above_the_limit_of_a_transfer_leaves_whole_and_a_transfer_keeps
 
     assert_eq!(sender.prepare(&large).await, StatusCode::ACCEPTED);
 
-    assert_eq!(paid_to(&banking).await, [paid(&large, "100-1")]);
+    assert_eq!(paid_to(&banking).await, [paid(&large, "1001")]);
     assert_eq!(
         queued(&banking).await,
         [(key_of(&large), "MOVEMENT".to_owned(), None)]
@@ -107,7 +107,7 @@ async fn the_largest_batch_is_booked_by_the_bank_and_one_won_more_is_not_recorde
 
     assert_eq!(sender.prepare(&largest).await, StatusCode::ACCEPTED);
 
-    assert_eq!(paid_to(&banking).await, [paid(&largest, "100-1")]);
+    assert_eq!(paid_to(&banking).await, [paid(&largest, "1001")]);
     assert_eq!(evidence(&banking, &largest).await, ["LANDED"]);
 }
 
@@ -133,7 +133,7 @@ async fn two_instances_granted_at_once_make_one_booking_at_the_bank() {
     assert_eq!((one, two), (StatusCode::ACCEPTED, StatusCode::ACCEPTED));
     assert_eq!((first.asked(), second.asked()), (1, 1));
     assert_eq!(attempts(&banking).await, [(key_of(&body), 1, PRICE)]);
-    assert_eq!(paid_to(&banking).await, [paid(&body, "100-1")]);
+    assert_eq!(paid_to(&banking).await, [paid(&body, "1001")]);
     assert_eq!(evidence(&banking, &body).await, ["LANDED"]);
     assert_eq!(queued(&banking).await.len(), 1);
 }
@@ -162,7 +162,7 @@ async fn the_attempt_is_kept_and_nothing_reaches_the_bank_before_the_ledger_gran
     sender.ledger(Ledger::GrantedAt(3));
     assert_eq!(sender.prepare(&body).await, StatusCode::ACCEPTED);
 
-    assert_eq!(paid_to(&banking).await, [paid(&body, "100-1")]);
+    assert_eq!(paid_to(&banking).await, [paid(&body, "1001")]);
     let reserved: i64 = sqlx::query_scalar("SELECT control_revision FROM payout_batch_attempt")
         .fetch_one(banking.database.pool())
         .await
@@ -175,7 +175,7 @@ async fn the_attempt_is_kept_and_nothing_reaches_the_bank_before_the_ledger_gran
         last,
         &json!({
             "batchId": body["batchId"], "merchantId": "1", "accountId": "1",
-            "attemptKey": key_of(&body), "amount": PRICE, "currency": "KRW",
+            "payoutDay": "2027-01-14", "attemptKey": key_of(&body), "amount": PRICE, "currency": "KRW",
             "controlIncarnation": body["controlIncarnation"], "controlRevision": 4,
             "callId": last["callId"],
         })
@@ -207,7 +207,7 @@ async fn an_instance_that_ends_after_the_grant_leaves_the_batch_to_be_sent_once_
     }
 
     assert_eq!(next.asked(), 1);
-    assert_eq!(paid_to(&banking).await, [paid(&body, "100-1")]);
+    assert_eq!(paid_to(&banking).await, [paid(&body, "1001")]);
     assert_eq!(evidence(&banking, &body).await, ["LANDED"]);
 }
 
@@ -254,13 +254,12 @@ async fn the_same_batch_asked_again_with_other_terms_is_refused_and_keeps_its_ac
     let body = batch(PRICE);
     sender.ledger(Ledger::Refuses);
     assert_eq!(sender.prepare(&body).await, StatusCode::CONFLICT);
-    let next = register(&banking, "100-2").await;
-    assert_ne!(next, 1);
     sender.ledger(Ledger::Grants);
 
     for changes in [
         json!({"amount": PRICE + 1}),
         json!({"merchantId": "2"}),
+        json!({"payoutDay": "2027-01-15"}),
         json!({"controlIncarnation": Uuid::new_v4().to_string()}),
     ] {
         assert_eq!(
@@ -270,11 +269,13 @@ async fn the_same_batch_asked_again_with_other_terms_is_refused_and_keeps_its_ac
         );
     }
     for changes in [
-        json!({"accountId": next.to_string()}),
+        json!({"accountId": "1"}),
         json!({"attemptKey": key_of(&body)}),
         json!({"batchId": Uuid::new_v4().to_string()}),
         json!({"batchId": body["batchId"].as_str().unwrap().to_uppercase()}),
         json!({"merchantId": "01"}),
+        json!({"payoutDay": "2027-1-14"}),
+        json!({"payoutDay": null}),
         json!({"amount": PRICE.to_string()}),
         json!({"currency": "USD"}),
         json!({"controlIncarnation": Uuid::nil().to_string()}),
@@ -291,7 +292,7 @@ async fn the_same_batch_asked_again_with_other_terms_is_refused_and_keeps_its_ac
 
     assert_eq!(sender.prepare(&body).await, StatusCode::ACCEPTED);
     assert_eq!(attempts(&banking).await, [(key_of(&body), 1, PRICE)]);
-    assert_eq!(paid_to(&banking).await, [paid(&body, "100-1")]);
+    assert_eq!(paid_to(&banking).await, [paid(&body, "1001")]);
     for changes in [json!({"amount": PRICE + 1}), json!({"merchantId": "2"})] {
         assert_eq!(
             sender.prepare(&with(&body, &changes)).await,
@@ -351,7 +352,7 @@ async fn a_batch_refused_during_a_stop_leaves_once_after_the_stop_ended() {
     }
 
     assert_eq!(sender.asked(), 4);
-    assert_eq!(paid_to(&banking).await, [paid(&body, "100-1")]);
+    assert_eq!(paid_to(&banking).await, [paid(&body, "1001")]);
 }
 
 #[tokio::test]
@@ -360,13 +361,7 @@ async fn an_account_the_bank_refused_gets_no_later_batch_until_another_is_regist
         let banking = registered().await;
         let sender = Sender::start(&banking).await;
         let number = format!("100-1-refused-{code}");
-        let refusing = register(&banking, "100-1-of-a-merchant").await;
-        sqlx::query("UPDATE registered_bank_account SET bank_account_number = $2 WHERE registered_bank_account_id = $1")
-            .bind(refusing)
-            .bind(&number)
-            .execute(banking.database.pool())
-            .await
-            .unwrap();
+        let refusing = register(&banking, &number).await;
         let refused = batch(PRICE);
         assert_eq!(sender.prepare(&refused).await, StatusCode::ACCEPTED);
         assert_eq!(evidence(&banking, &refused).await, ["REFUSED"]);
@@ -383,7 +378,7 @@ async fn an_account_the_bank_refused_gets_no_later_batch_until_another_is_regist
             [(key_of(&refused), refusing, PRICE)]
         );
 
-        let another = register(&banking, "100-3").await;
+        let another = register(&banking, "1003").await;
         assert_eq!(sender.prepare(&next).await, StatusCode::ACCEPTED);
         assert_eq!(sender.prepare(&refused).await, StatusCode::ACCEPTED);
         assert_eq!(
@@ -395,7 +390,7 @@ async fn an_account_the_bank_refused_gets_no_later_batch_until_another_is_regist
         );
         assert_eq!(
             paid_to(&banking).await,
-            [paid(&refused, &number), paid(&next, "100-3")]
+            [paid(&refused, &number), paid(&next, "1003")]
         );
     }
 }
@@ -433,7 +428,10 @@ const OF_THE_RELEASE_BEFORE: &str = "SELECT string_agg(kept, E'\\n' ORDER BY kep
 async fn attempts_of_the_release_before_and_batches_do_not_read_each_other() {
     let banking = registered().await;
     sqlx::raw_sql(
-        "INSERT INTO payout_attempt (payment_id, attempt_key, merchant_id, account_id, amount, currency,
+        "INSERT INTO registered_bank_account
+             (registered_bank_account_id, membership_id, bank_name, bank_account_number, linked_status_is_valid)
+         VALUES (1, '1', 'KB bank', '100-1', true);
+         INSERT INTO payout_attempt (payment_id, attempt_key, merchant_id, account_id, amount, currency,
                                      control_incarnation, control_revision, obligation_revision)
          VALUES (10, 'settlement-10', 1, 1, 5000, 'KRW', gen_random_uuid(), 4, 3),
                 (11, 'settlement-11', 1, 1, 5000, 'KRW', gen_random_uuid(), 4, 3);
@@ -456,7 +454,7 @@ async fn attempts_of_the_release_before_and_batches_do_not_read_each_other() {
     assert_eq!(sender.prepare(&body).await, StatusCode::ACCEPTED);
     assert_eq!(sender.inquire(&body).await, StatusCode::ACCEPTED);
 
-    assert_eq!(paid_to(&banking).await, [paid(&body, "100-1")]);
+    assert_eq!(paid_to(&banking).await, [paid(&body, "1001")]);
     assert_eq!(attempts(&banking).await, [(key_of(&body), 1, PRICE)]);
     assert_eq!(
         queued(&banking).await,
@@ -593,15 +591,22 @@ async fn only_payment_service_asks_and_only_where_the_sender_is_on() {
 }
 
 #[test]
-fn simulation_requires_preparation_at_startup() {
-    for (value, error) in [
+fn simulation_requires_preparation_and_preparation_the_payout_accounts_at_startup() {
+    for (switch, value, error) in [
         (
+            "BANKING_SIMULATE_PAYOUTS",
             "true",
             "BANKING_SIMULATE_PAYOUTS requires BANKING_PREPARE_PAYOUTS",
         ),
         (
+            "BANKING_SIMULATE_PAYOUTS",
             "sometimes",
             "BANKING_SIMULATE_PAYOUTS must be true or false",
+        ),
+        (
+            "BANKING_PREPARE_PAYOUTS",
+            "true",
+            "BANKING_PREPARE_PAYOUTS requires BANKING_PAYOUT_ACCOUNTS",
         ),
     ] {
         let output = std::process::Command::new(env!("CARGO_BIN_EXE_banking-service"))
@@ -609,7 +614,8 @@ fn simulation_requires_preparation_at_startup() {
             .env("SERVICE_IDENTITY", "declared")
             .env("SERVICE_MEMBERSHIP_URL", "http://localhost")
             .env("SERVICE_MONEY_URL", "http://localhost")
-            .env("BANKING_SIMULATE_PAYOUTS", value)
+            .env("SERVICE_REMITTANCE_URL", "http://localhost")
+            .env(switch, value)
             .output()
             .unwrap();
         assert!(!output.status.success());

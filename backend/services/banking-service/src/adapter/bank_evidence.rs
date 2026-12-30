@@ -46,7 +46,7 @@ pub(super) async fn observe_in(
                     let of_the_account = (kind == PayoutEvidence::Refusal).then(|| {
                         refusal.is_some_and(|code| AccountRefusal::of_a_transfer(code).is_some())
                     });
-                    queue(db, attempt.batch_id, kind, number, of_the_account).await
+                    queue(db, attempt.batch_id, kind, Some(number), of_the_account).await
                 }
                 (Some(number), Some((_, before))) if Some(number) == before => Ok(()),
                 _ => hold(db, &attempt.attempt_key, HoldCause::BankAnswer, zone).await,
@@ -92,7 +92,7 @@ pub(super) async fn queue(
     db: &mut PgConnection,
     batch_id: PayoutPublicId,
     kind: PayoutEvidence,
-    transaction_number: i64,
+    transaction_number: Option<i64>,
     of_the_account: Option<bool>,
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
@@ -227,10 +227,10 @@ pub(super) async fn held(
 macro_rules! the_transfer_that_moved_nothing {
     () => {
         "FROM payout_batch_attempt a
-         JOIN registered_bank_account b ON b.registered_bank_account_id = a.account_id
+         JOIN merchant_bank_account b ON b.account_id = a.account_id
          JOIN pretend_bank_received_transfer r ON r.request_id = a.attempt_key
          WHERE a.batch_id = $1
-           AND b.membership_id = a.merchant_id::text AND b.bank_account_number = r.to_account
+           AND b.merchant_id = a.merchant_id AND b.account_number = r.to_account
            AND r.from_account = $2 AND r.from_account <> r.to_account
            AND r.amount = a.amount AND r.transaction_number > 0
            AND NOT r.money_moved AND NOT r.pays_late
@@ -351,10 +351,10 @@ async fn movement_in(
 ) -> Result<Option<i64>, sqlx::Error> {
     sqlx::query_scalar(
         "SELECT r.transaction_number FROM payout_batch_attempt a
-         JOIN registered_bank_account b ON b.registered_bank_account_id = a.account_id
+         JOIN merchant_bank_account b ON b.account_id = a.account_id
          JOIN pretend_bank_received_transfer r ON r.request_id = a.attempt_key
          WHERE a.batch_id = $1
-           AND b.membership_id = a.merchant_id::text AND b.bank_account_number = r.to_account
+           AND b.merchant_id = a.merchant_id AND b.account_number = r.to_account
            AND r.from_account = $2 AND r.from_account <> r.to_account
            AND r.amount = a.amount AND r.transaction_number > 0
            AND r.bank_decision = 'ACCEPTED' AND NOT r.cancelled AND r.money_moved

@@ -11,7 +11,7 @@ use crate::{
     application::{Bank, BankNotAnswered},
     domain::{
         AccountCheck, AccountOnFile, AccountRefusal, BankAccount, BankAnswer, BankRefusal,
-        BusinessNumber, MembershipId, MoneyControl, Reason, TransferCancel,
+        BusinessNumber, MembershipId, MoneyControl, PayoutAccount, Reason, TransferCancel,
         payout_batch::PayoutBatch,
     },
 };
@@ -32,9 +32,36 @@ struct RegisteredAccount {
     bank_account_number: Option<String>,
     #[serde(default)]
     linked_status_is_valid: Option<bool>,
-    #[serde(default)]
-    current_since: Option<String>,
 }
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DesignatedAccount {
+    merchant_id: String,
+    account_id: String,
+    designated_at: String,
+}
+
+impl DesignatedAccount {
+    fn of(&self, merchant: &MembershipId) -> Option<PayoutAccount> {
+        Some(PayoutAccount {
+            account_id: self
+                .account_id
+                .parse::<i64>()
+                .ok()
+                .filter(|id| *id > 0 && id.to_string() == self.account_id)
+                .filter(|_| self.merchant_id == merchant.as_str())?,
+            designated_at: instant::parse(&self.designated_at)?,
+        })
+    }
+}
+
+#[derive(Deserialize)]
+struct Refused {
+    error: String,
+}
+
+const NOT_DESIGNATED: &str = "PAYOUT_ACCOUNT_NOT_DESIGNATED";
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -60,6 +87,7 @@ struct AccountAnswered {
 struct BatchToPrepare<'a> {
     batch_id: String,
     merchant_id: &'a str,
+    payout_day: String,
     amount: i64,
     currency: &'static str,
     control_incarnation: &'a str,
@@ -271,8 +299,46 @@ impl Bank for BankingService {
                     .ok()
                     .filter(|n| *n > 0 && n.to_string() == id)
             });
-        let current_since = registered.current_since.as_deref().and_then(instant::parse);
-        Ok(AccountOnFile::Valid(account, registration, current_since))
+        Ok(AccountOnFile::Valid(account, registration))
+    }
+
+    async fn payout_account(
+        &self,
+        merchant: &MembershipId,
+    ) -> Result<Option<PayoutAccount>, BankNotAnswered> {
+        let reply = self
+            .client
+            .exchange(
+                Method::GET,
+                &self.base,
+                "/banking/payout-accounts/{merchantId}",
+                &[merchant.as_str()],
+                |request| request,
+            )
+            .await
+            .map_err(|unanswered| {
+                warn!(merchant_id = merchant.as_str(), error = %unanswered, "banking-service did not answer about the payout account of a merchant");
+                BankNotAnswered
+            })?;
+        let answered = match reply.status {
+            StatusCode::OK => serde_json::from_slice::<DesignatedAccount>(&reply.body)
+                .ok()
+                .and_then(|account| account.of(merchant))
+                .map(Some),
+            StatusCode::NOT_FOUND => serde_json::from_slice::<Refused>(&reply.body)
+                .ok()
+                .filter(|refused| refused.error == NOT_DESIGNATED)
+                .map(|_| None),
+            _ => None,
+        };
+        answered.ok_or_else(|| {
+            warn!(
+                merchant_id = merchant.as_str(),
+                status = reply.status.as_u16(),
+                "banking-service answered about the payout account of a merchant with nothing this version reads"
+            );
+            BankNotAnswered
+        })
     }
 
     async fn check_account(
@@ -324,6 +390,7 @@ impl Bank for BankingService {
             &BatchToPrepare {
                 batch_id: batch.batch_id.to_string(),
                 merchant_id: batch.merchant.as_str(),
+                payout_day: batch.payout_day.to_string(),
                 amount: batch.amount,
                 currency: "KRW",
                 control_incarnation: &control.incarnation,

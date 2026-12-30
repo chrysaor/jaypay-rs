@@ -14,7 +14,9 @@ const RESERVED: &str = "SELECT count(*) FROM payout_batch_reservation";
 impl Batches {
     async fn not_sent(&self, batch: &Value) -> Value {
         let mut body = self.dispatch_body(batch).await;
-        body.as_object_mut().unwrap().remove("callId");
+        let terms = body.as_object_mut().unwrap();
+        terms.remove("callId");
+        terms.remove("payoutDay");
         body["kind"] = json!("NOT_SENT");
         body
     }

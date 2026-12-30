@@ -7,6 +7,7 @@ What each release adds and changes, newest first. Every PR into `main` that chan
 ### Added
 
 - `make runtime-image-access` rehearses classifying unlisted running images, limiting report reads to authorized scopes, and recovering simulated inventory notices ([#1021](https://github.com/chrysaor/jaypay-rs/issues/1021))
+- A payout batch goes to the payout account of the merchant and no longer to the bank account it tops up from. banking-service checks it before it asks the ledger and again where the transfer is written: a batch whose payout day is over, or whose merchant changed the account since, is closed as not sent and its payments go into the next batch, and one whose account still waits its two banking days stays open. `POST /banking/payout-batches/prepare` and `POST /ledger/payout-batches/dispatch-grants` need `payoutDay`, `GET /banking/payout-accounts/{merchantId}` answers `accountId`, and banking-service starts with `BANKING_PREPARE_PAYOUTS` only when `BANKING_PAYOUT_ACCOUNTS` is on. The switches stay off ([#1160](https://github.com/chrysaor/jaypay-rs/issues/1160))
 - `make runtime-image-health` rehearses detecting missing or failed image scans and recovering simulated alerts across worker restarts ([#1021](https://github.com/chrysaor/jaypay-rs/issues/1021))
 
 - `make runtime-image-intake` rehearses joining daily and runtime scan evidence, holding incomplete or conflicting batches, and deduplicating simulated notices across worker restarts ([#1021](https://github.com/chrysaor/jaypay-rs/issues/1021))

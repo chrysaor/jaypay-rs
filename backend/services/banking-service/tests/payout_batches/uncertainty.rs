@@ -105,14 +105,14 @@ async fn a_send_that_the_bank_does_not_know_after_all_is_asked_about_and_not_sen
 }
 
 #[tokio::test]
-async fn a_granted_batch_keeps_its_account_when_the_merchant_registers_another_meanwhile() {
+async fn a_granted_batch_is_not_sent_when_the_merchant_changes_its_account_before_it_leaves() {
     let banking = registered().await;
     let gate = Arc::new(Barrier::new(2));
     let sender = Sender::gated(&banking, gate.clone()).await;
     let body = batch(5000);
     let change = async {
         gate.wait().await;
-        register(&banking, "100-2").await;
+        register(&banking, "1002").await;
         gate.wait().await;
     };
 
@@ -123,9 +123,10 @@ async fn a_granted_batch_keeps_its_account_when_the_merchant_registers_another_m
     .unwrap();
 
     assert_eq!(status, StatusCode::ACCEPTED);
+    assert_eq!(paid_to(&banking).await, []);
     assert_eq!(
-        paid_to(&banking).await,
-        [(key_of(&body), "100-1".to_owned(), 5000)]
+        queued(&banking).await,
+        [(key_of(&body), "NOT_SENT".to_owned(), None)]
     );
 }
 
@@ -224,21 +225,18 @@ async fn a_booking_of_another_transfer_under_the_key_is_not_taken_for_the_batch(
 
 #[tokio::test]
 async fn an_attempt_or_a_look_that_fails_is_answered_so_before_the_ledger_is_asked() {
-    for (breaks, repairs, kept) in [
+    for (breaks, repairs) in [
         (
             "ALTER TABLE payout_batch_attempt ADD CONSTRAINT fails CHECK (false)",
             "ALTER TABLE payout_batch_attempt DROP CONSTRAINT fails",
-            0,
         ),
         (
             "ALTER TABLE payout_batch_bank_evidence RENAME COLUMN answer TO away",
             "ALTER TABLE payout_batch_bank_evidence RENAME COLUMN away TO answer",
-            0,
         ),
         (
             "ALTER TABLE bank_statement_line RENAME TO away",
             "ALTER TABLE away RENAME TO bank_statement_line",
-            1,
         ),
     ] {
         let banking = registered().await;
@@ -247,7 +245,7 @@ async fn an_attempt_or_a_look_that_fails_is_answered_so_before_the_ledger_is_ask
         sql(&banking, breaks).await;
         assert_eq!(sender.prepare(&body).await, StatusCode::SERVICE_UNAVAILABLE);
         sql(&banking, repairs).await;
-        assert_eq!(attempts(&banking).await.len(), kept, "{breaks}");
+        assert_eq!(attempts(&banking).await.len(), 0, "{breaks}");
         assert_eq!(sender.asked(), 0);
         assert_eq!(paid_to(&banking).await, []);
 

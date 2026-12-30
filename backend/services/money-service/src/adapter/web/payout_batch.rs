@@ -382,6 +382,7 @@ struct DispatchSent {
     merchant_id: String,
     account_id: String,
     attempt_key: String,
+    payout_day: String,
     amount: i64,
     currency: String,
     control_incarnation: String,
@@ -411,6 +412,7 @@ async fn dispatch(
         batch_id,
         merchant_id: positive(&sent.merchant_id).ok_or(StatusCode::BAD_REQUEST)?,
         account_id: positive(&sent.account_id).ok_or(StatusCode::BAD_REQUEST)?,
+        payout_day: day_named(&sent.payout_day).ok_or(StatusCode::BAD_REQUEST)?,
         amount: sent.amount,
     };
     match payout_batch::grant(&batches.database, seen, &asked)

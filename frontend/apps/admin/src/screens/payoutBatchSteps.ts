@@ -65,11 +65,11 @@ const reasons: Record<string, Reason> = {
     todo: 'A developer releases payment-service with the holidays of the year. Until then no merchant this concerns is paid.',
   },
   ACCOUNT_NOT_REGISTERED: {
-    label: 'No bank account',
+    label: 'No payout account',
     tone: 'warn',
-    title: 'The merchant has no bank account',
-    why: 'There is no registered account to send the money to.',
-    todo: 'The merchant registers a bank account. The next run then pays by itself.',
+    title: 'The merchant has no payout account',
+    why: 'No account is designated to send the money to. The bank account the merchant registered for its top-ups is not used in its place.',
+    todo: 'A payout account is designated for the merchant. It is paid by itself once that account has waited two banking days.',
   },
   ACCOUNT_NOT_ANSWERED: {
     label: 'Account not read',

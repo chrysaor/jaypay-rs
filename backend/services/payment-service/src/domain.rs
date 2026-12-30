@@ -427,10 +427,16 @@ impl Posted {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PayoutAccount {
+    pub account_id: i64,
+    pub designated_at: OffsetDateTime,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AccountOnFile {
     Missing,
-    Valid(BankAccount, Option<i64>, Option<OffsetDateTime>),
+    Valid(BankAccount, Option<i64>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
