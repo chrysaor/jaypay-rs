@@ -1,4 +1,41 @@
+use uuid::Uuid;
+
 use super::{BatchEvidence, BatchOutcome};
+use crate::domain::Entry;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Sending {
+    pub batch_id: Uuid,
+    pub again: bool,
+}
+
+impl Sending {
+    pub fn confirmation(self, payout: &Entry) -> Option<Entry> {
+        let batch_id = self.batch_id.to_string();
+        if self.again {
+            payout.confirmed_again_by_its_batch(&batch_id)
+        } else {
+            payout.confirmed_by_its_batch(&batch_id)
+        }
+    }
+
+    pub fn reversal(self, payout: &Entry, payment_id: &str) -> Option<Entry> {
+        let key = if self.again {
+            Entry::returned_again_payout_key(payment_id, &self.batch_id.to_string())
+        } else {
+            Entry::returned_payout_key(payment_id)
+        };
+        Some(self.confirmation(payout)?.reversed_as(&key))
+    }
+
+    pub fn confirmed_under(self, payment_id: &str) -> String {
+        if self.again {
+            format!("{payment_id}:batch:{}", self.batch_id)
+        } else {
+            payment_id.to_owned()
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BatchWork {
@@ -74,7 +111,7 @@ impl BatchWork {
             | (Self::Reversal, true, false, (AsExpected, AsExpected, Not))
             | (Self::Release, true, false, (Not, Not, Not)) => PaymentStep::Write,
             (Self::Confirmation, true, false, (AsExpected, AsExpected, Not))
-            | (Self::Reversal, true, false, (AsExpected, AsExpected, AsExpected))
+            | (Self::Reversal, true, true, (AsExpected, AsExpected, AsExpected))
             | (Self::Release, true, true, (Not, Not, Not)) => PaymentStep::Written,
             _ => PaymentStep::Differs,
         }
@@ -164,7 +201,7 @@ mod tests {
             (
                 BatchWork::Reversal,
                 seen(false, [Is, Is, Not]),
-                seen(false, [Is, Is, Is]),
+                seen(true, [Is, Is, Is]),
             ),
             (
                 BatchWork::Release,
@@ -183,6 +220,45 @@ mod tests {
                 assert_eq!(work.step(payment), expected, "{work:?} {payment:?}");
             }
         }
+    }
+
+    #[test]
+    fn a_payout_sent_again_is_confirmed_and_returned_under_the_number_of_its_batch() {
+        let payout = Entry::payout("71", "9", 300, 10);
+        let batch_id = Uuid::from_u128(0x0198_a000_0000_7000_8000_0000_0000_0002);
+        let first = Sending {
+            batch_id,
+            again: false,
+        };
+        let again = Sending {
+            batch_id,
+            again: true,
+        };
+        let confirmed = first.confirmation(&payout).unwrap();
+        let confirmed_again = again.confirmation(&payout).unwrap();
+        assert_eq!(confirmed.key(), "confirmed:payout:71");
+        assert_eq!(
+            confirmed_again.key(),
+            format!("confirmed:payout:71:batch:{batch_id}")
+        );
+        assert_eq!(confirmed.lines(), confirmed_again.lines());
+        assert_eq!(
+            first.reversal(&payout, "71").unwrap().key(),
+            "returned:payout:71"
+        );
+        let returned_again = again.reversal(&payout, "71").unwrap();
+        assert_eq!(
+            returned_again.key(),
+            format!("returned:payout:71:batch:{batch_id}")
+        );
+        assert!(returned_again.same_as(&confirmed_again.reversed_as(
+            &Entry::returned_again_payout_key("71", &batch_id.to_string())
+        )));
+        assert_eq!(first.confirmed_under("71"), "71");
+        assert_eq!(again.confirmed_under("71"), format!("71:batch:{batch_id}"));
+        let nothing_sent = Entry::payout("71", "9", 300, 300);
+        assert_eq!(again.confirmation(&nothing_sent), None);
+        assert_eq!(again.reversal(&nothing_sent, "71"), None);
     }
 
     #[test]

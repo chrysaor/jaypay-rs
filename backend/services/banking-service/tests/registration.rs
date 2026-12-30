@@ -37,6 +37,10 @@ async fn registers_the_account_of_a_valid_member_and_answers_it() {
 
     assert_eq!(status, StatusCode::OK);
     assert!(is_uuid(&answer["aggregateIdentifier"]), "{answer}");
+    let current_since = answer["currentSince"].as_str().map(|since| {
+        time::OffsetDateTime::parse(since, &time::format_description::well_known::Rfc3339)
+    });
+    assert!(matches!(current_since, Some(Ok(_))), "{answer}");
     assert_eq!(
         answer,
         json!({
@@ -44,6 +48,7 @@ async fn registers_the_account_of_a_valid_member_and_answers_it() {
             "membershipId": "1",
             "bankName": "KB bank",
             "bankAccountNumber": "100-1",
+            "currentSince": answer["currentSince"],
             "linkedStatusIsValid": true,
             "aggregateIdentifier": answer["aggregateIdentifier"],
         })
@@ -195,6 +200,37 @@ async fn a_member_who_cannot_be_read_after_the_store_answers_503_and_the_account
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{answer}");
     assert_refused(&answer, NOT_VALID_YET, NOT_VALID_YET_MESSAGE);
     assert_eq!(count(&banking).await, 1);
+}
+
+fn current_since(answer: &Value) -> time::OffsetDateTime {
+    time::OffsetDateTime::parse(
+        answer["currentSince"].as_str().unwrap(),
+        &time::format_description::well_known::Rfc3339,
+    )
+    .unwrap()
+}
+
+#[tokio::test]
+async fn an_account_is_current_since_the_member_changed_to_it_and_not_since_a_repeat_of_it() {
+    let banking = Banking::start().await;
+    banking.members.answer("1", Reply::member(true));
+    let mut since = Vec::new();
+    for account in ["100-1", "100-2", "100-2", "100-1"] {
+        let (status, answer) = banking
+            .post_json("/banking/account/register", &registration("1", account))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{account}: {answer}");
+        assert_eq!(
+            banking.get("/banking/account/1").await.1["currentSince"],
+            answer["currentSince"],
+            "{account}"
+        );
+        since.push(current_since(&answer));
+    }
+
+    assert!(since[0] < since[1], "{since:?}");
+    assert_eq!(since[1], since[2]);
+    assert!(since[2] < since[3], "{since:?}");
 }
 
 #[tokio::test]

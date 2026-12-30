@@ -1,4 +1,7 @@
-use jaypay_common::http_client::{HttpClient, Method, Url};
+use jaypay_common::{
+    http_client::{HttpClient, Method, Url},
+    instant,
+};
 use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
 use tracing::{info, warn};
@@ -28,6 +31,8 @@ struct RegisteredAccount {
     bank_account_number: Option<String>,
     #[serde(default)]
     linked_status_is_valid: Option<bool>,
+    #[serde(default)]
+    current_since: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -262,7 +267,8 @@ impl Bank for BankingService {
                     .ok()
                     .filter(|n| *n > 0 && n.to_string() == id)
             });
-        Ok(AccountOnFile::Valid(account, registration))
+        let current_since = registered.current_since.as_deref().and_then(instant::parse);
+        Ok(AccountOnFile::Valid(account, registration, current_since))
     }
 
     async fn check_account(&self, account: &BankAccount) -> Result<AccountCheck, BankNotAnswered> {

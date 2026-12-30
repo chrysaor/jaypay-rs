@@ -448,7 +448,8 @@ fn shown_kept(kept: &RecheckKept, names_staff: bool) -> Value {
 }
 
 fn shown(batch: &Progress) -> Value {
-    let (stage, since) = batch.reached().stage();
+    let reached = batch.reached();
+    let (stage, since) = reached.stage();
     json!({
         "batchId": batch.batch_id.to_string(),
         "merchantId": batch.merchant_id.to_string(),
@@ -458,7 +459,9 @@ fn shown(batch: &Progress) -> Value {
         "amount": batch.of_amount,
         "stage": stage.name(),
         "since": text(since),
-        "stuck": stage.is_stuck(),
+        "stuck": reached.is_stuck(),
+        "takenAgain": batch.taken_again,
+        "merchantWaitsFor": batch.merchant_waits_for,
         "draft": {
             "payments": batch.drafted_payments,
             "amount": batch.drafted_amount,

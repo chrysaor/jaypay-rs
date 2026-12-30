@@ -31,6 +31,7 @@ const DEBIT_OF_A_PAYMENT_SUFFIX: &str = "-decrease";
 pub(crate) const CONFIRMED_PREFIX: &str = "confirmed:";
 pub(crate) const NOT_PAID_PREFIX: &str = "not-paid:";
 const PAID_AGAIN_BY: &str = ":again:";
+const SENT_AGAIN_IN: &str = ":batch:";
 pub(crate) const RECOVERED_PREFIX: &str = "recovered:";
 const RETURNED_PREFIX: &str = "returned:";
 const REFUND_PREFIX: &str = "refund:";
@@ -1005,6 +1006,14 @@ impl Entry {
         format!("{RETURNED_PREFIX}{PAYOUT_PREFIX}{payment_id}")
     }
 
+    pub fn confirmed_again_payout_key(payment_id: &str, batch_id: &str) -> String {
+        format!("{CONFIRMED_PREFIX}{PAYOUT_PREFIX}{payment_id}{SENT_AGAIN_IN}{batch_id}")
+    }
+
+    pub fn returned_again_payout_key(payment_id: &str, batch_id: &str) -> String {
+        format!("{RETURNED_PREFIX}{PAYOUT_PREFIX}{payment_id}{SENT_AGAIN_IN}{batch_id}")
+    }
+
     pub fn debit_of_the_payment(payment_id: &str) -> String {
         format!("{DEBIT_OF_A_PAYMENT_PREFIX}{payment_id}{DEBIT_OF_A_PAYMENT_SUFFIX}")
     }
@@ -1033,7 +1042,18 @@ impl Entry {
                 payment_id
             }
             Some(_) => return Some(PayoutEntryOf::NoPayment),
-            None => of_the_payout,
+            None => match of_the_payout.split_once(SENT_AGAIN_IN) {
+                Some((payment_id, batch_id))
+                    if !step.is_empty()
+                        && batch_id
+                            .parse::<Uuid>()
+                            .is_ok_and(|batch| batch.to_string() == batch_id) =>
+                {
+                    payment_id
+                }
+                Some(_) => return Some(PayoutEntryOf::NoPayment),
+                None => of_the_payout,
+            },
         };
         Some(if canonical_number(payment_id) {
             PayoutEntryOf::Payment(payment_id)
@@ -1270,6 +1290,19 @@ impl Entry {
         (sent > 0).then(|| {
             Self::of(
                 &format!("{CONFIRMED_PREFIX}{}", self.key),
+                [
+                    debit(Account::bank_transfer_clearing(&self.key), sent),
+                    credit(Self::clearing_of_a_batch(batch_id), sent),
+                ],
+            )
+        })
+    }
+
+    pub fn confirmed_again_by_its_batch(&self, batch_id: &str) -> Option<Self> {
+        let sent = self.sent_to_the_bank();
+        (sent > 0).then(|| {
+            Self::of(
+                &format!("{CONFIRMED_PREFIX}{}{SENT_AGAIN_IN}{batch_id}", self.key),
                 [
                     debit(Account::bank_transfer_clearing(&self.key), sent),
                     credit(Self::clearing_of_a_batch(batch_id), sent),
@@ -2891,7 +2924,29 @@ mod tests {
         let confirmed = payout.confirmed_by_the_bank().unwrap();
         let returned = confirmed.reversed_as(&Entry::returned_payout_key("71"));
         let again = Entry::paid_twice("71", "settlement-71_2", 290);
-        for entry in [&payout, &confirmed, &returned, &again] {
+        let batch = "0198a000-0000-7000-8000-000000000002";
+        let sent_again = payout.confirmed_again_by_its_batch(batch).unwrap();
+        let returned_again = sent_again.reversed_as(&Entry::returned_again_payout_key("71", batch));
+        assert_eq!(
+            sent_again.key(),
+            Entry::confirmed_again_payout_key("71", batch)
+        );
+        assert_ne!(
+            sent_again.key(),
+            payout.confirmed_by_its_batch(batch).unwrap().key()
+        );
+        assert_eq!(
+            sent_again.lines(),
+            payout.confirmed_by_its_batch(batch).unwrap().lines()
+        );
+        for entry in [
+            &payout,
+            &confirmed,
+            &returned,
+            &again,
+            &sent_again,
+            &returned_again,
+        ] {
             assert_eq!(
                 Entry::named_as_of_a_payout(entry.key()),
                 Some(PayoutEntryOf::Payment("71")),
@@ -2922,6 +2977,11 @@ mod tests {
             "confirmed:payout:x:again:settlement-71",
             "returned:payout:71:again:settlement-71",
             "returned:payout:71 ",
+            "payout:71:batch:0198a000-0000-7000-8000-000000000002",
+            "confirmed:payout:71:batch:",
+            "confirmed:payout:71:batch:0198A000-0000-7000-8000-000000000002",
+            "confirmed:payout:71:batch:0198a000-0000-7000-8000-000000000002:batch:0198a000-0000-7000-8000-000000000003",
+            "returned:payout:x:batch:0198a000-0000-7000-8000-000000000002",
         ] {
             assert_eq!(
                 Entry::named_as_of_a_payout(key),

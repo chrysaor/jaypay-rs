@@ -430,7 +430,7 @@ impl Posted {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AccountOnFile {
     Missing,
-    Valid(BankAccount, Option<i64>),
+    Valid(BankAccount, Option<i64>, Option<OffsetDateTime>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -2568,6 +2568,7 @@ pub struct MerchantPayments {
     pub given_up_payouts: i64,
     pub payouts_out_of_step: i64,
     pub returned_payouts: i64,
+    pub returned_payouts_leaving_again: i64,
     pub refunds: i64,
     pub refunded_shares_in_flight: i64,
     pub refunded_shares_unrecorded: i64,
@@ -2695,7 +2696,9 @@ pub fn mismatches(payments: &PaymentBooks, ledger: &LedgerBooks) -> Vec<Mismatch
                     Some(merchant),
                     Equation::ConfirmedPayouts,
                     paid.paid_out - paid.returned_payouts,
-                    paid.not_paid_out + paid.requested_payouts,
+                    paid.not_paid_out
+                        + paid.requested_payouts
+                        + paid.returned_payouts_leaving_again,
                     held.confirmed_payouts,
                 ),
                 Mismatch::of(
@@ -3773,6 +3776,44 @@ mod tests {
             }),
             [(Some(7), "CONFIRMED_PAYOUTS", 970, 4850, 0)]
         );
+    }
+
+    #[test]
+    fn a_returned_payout_the_ledger_confirmed_again_is_a_mismatch_unless_a_batch_sends_it_again() {
+        let sent_again = |leaving_again: i64| {
+            let payments = PaymentBooks {
+                merchants: BTreeMap::from([(
+                    7,
+                    MerchantPayments {
+                        sales: 1000,
+                        fees: 30,
+                        paid_out: 970,
+                        returned_payouts: 970,
+                        returned_payouts_leaving_again: leaving_again,
+                        ..MerchantPayments::default()
+                    },
+                )]),
+                fees: 30,
+                ..PaymentBooks::default()
+            };
+            let ledger = LedgerBooks {
+                fee_revenue: 30,
+                merchants: BTreeMap::from([(
+                    7,
+                    MerchantLedger {
+                        confirmed_payouts: 970,
+                        ..MerchantLedger::default()
+                    },
+                )]),
+            };
+            mismatches(&payments, &ledger)
+                .into_iter()
+                .map(|found| (found.equation.as_str(), found.expected, found.found))
+                .collect::<Vec<_>>()
+        };
+
+        assert_eq!(sent_again(0), [("CONFIRMED_PAYOUTS", 0, 970)]);
+        assert_eq!(sent_again(970), []);
     }
 
     #[test]

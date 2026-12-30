@@ -36,6 +36,8 @@ const batch: PayoutBatch = {
   stage: 'CONFIRMED',
   since: '2027-01-05T00:04:00Z',
   stuck: false,
+  takenAgain: false,
+  merchantWaitsFor: null,
   draft: {
     payments: 1204,
     amount: 48_160_000,
@@ -277,7 +279,7 @@ describe('the payout batches', () => {
     expect((await steps())[5]?.text).toContain('does not go on while the batch is held')
   })
 
-  test('adds a step for the money that came back and says that nothing sends it again', async () => {
+  test('adds a step for the money that came back and says what it waits for before it leaves again', async () => {
     const returned = {
       ...batch,
       stage: 'RETURNED',
@@ -285,18 +287,41 @@ describe('the payout batches', () => {
       since: '2027-01-05T06:40:00Z',
       returnedAt: '2027-01-05T06:40:00Z',
       returnNumber: '90166',
+      merchantWaitsFor: 'RETURN_NOT_ON_THE_STATEMENT',
       work: [work('CONFIRMATION'), work('REVERSAL')],
     }
     serve(routesOf({ batches: [returned], settlements: [settled], statement: [...matched, { step: 'RETURN', state: 'NOT_YET', day: null }] }))
     renderApp(`${page}?batch=${id}`)
 
-    expect(await screen.findByRole('note')).toHaveTextContent('nothing sends it a second time by itself yet')
+    const note = await screen.findByRole('note')
+    expect(note).toHaveTextContent('goes into the batch of a later payout day by itself, and no person approves it')
+    expect(note).toHaveTextContent('Now: No bank statement shows yet that the money came back')
+    expect(note).toHaveTextContent('One line of a bank statement agrees with the return')
     const shown = await steps()
     expect(shown).toHaveLength(8)
     expect(shown[7]?.state).toBe('warn')
     expect(shown[7]?.text).toContain('bank number 90166')
     expect(shown[7]?.text).toContain('1,204 payments taken back')
     expect(shown[7]?.text).toContain('No line of a statement yet')
+  })
+
+  test('shows no trouble for a returned batch whose payments a later batch took', async () => {
+    const taken = {
+      ...batch,
+      stage: 'RETURNED',
+      takenAgain: true,
+      since: '2027-01-05T06:40:00Z',
+      returnedAt: '2027-01-05T06:40:00Z',
+      returnNumber: '90166',
+      work: [work('CONFIRMATION'), work('REVERSAL')],
+    }
+    serve(routesOf({ batches: [taken], settlements: [settled], statement: [...matched, { step: 'RETURN', state: 'MATCHED', day: '2027-01-05' }] }))
+    renderApp(`${page}?batch=${id}`)
+
+    const shown = await steps()
+    expect(shown[7]?.state).toBe('ok')
+    expect(shown[7]?.text).toContain('A later batch took its payments')
+    expect(screen.queryByRole('note')).not.toBeInTheDocument()
   })
 
   test('shows the steps of the ledger while payment-service does not answer, and says which part was not read', async () => {

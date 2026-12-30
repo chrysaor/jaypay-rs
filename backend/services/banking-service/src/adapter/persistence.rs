@@ -32,6 +32,8 @@ struct AccountRow {
     bank_account_number: Option<String>,
     linked_status_is_valid: bool,
     aggregate_identifier: Option<String>,
+    #[sqlx(default)]
+    current_since: Option<OffsetDateTime>,
 }
 
 impl From<AccountRow> for RegisteredBankAccount {
@@ -43,6 +45,7 @@ impl From<AccountRow> for RegisteredBankAccount {
             bank_account_number: row.bank_account_number,
             linked_status_is_valid: row.linked_status_is_valid,
             aggregate_identifier: row.aggregate_identifier,
+            current_since: row.current_since,
         }
     }
 }
@@ -135,6 +138,7 @@ impl From<ChangeRow> for AccountChange {
             bank_account_number: row.before_bank_account_number,
             linked_status_is_valid: row.before_valid.unwrap_or(false),
             aggregate_identifier: row.before_aggregate,
+            current_since: None,
         });
         Self {
             id: row.change_id,
@@ -146,6 +150,7 @@ impl From<ChangeRow> for AccountChange {
                 bank_account_number: row.after_bank_account_number,
                 linked_status_is_valid: row.after_valid,
                 aggregate_identifier: row.after_aggregate,
+                current_since: None,
             },
             changed_by: row.changed_by,
             staff: row.staff,
@@ -241,7 +246,10 @@ fn taken(settlement: Settlement) -> Taken {
 macro_rules! current_account {
     () => {
         "SELECT registered_bank_account_id, membership_id, bank_name, bank_account_number, \
-         linked_status_is_valid, aggregate_identifier FROM registered_bank_account \
+         linked_status_is_valid, aggregate_identifier, \
+         (SELECT changed_at FROM bank_account_change \
+             WHERE membership_id = $1 ORDER BY change_id DESC LIMIT 1) AS current_since \
+         FROM registered_bank_account \
          WHERE registered_bank_account_id = (SELECT account_after FROM bank_account_change \
              WHERE membership_id = $1 ORDER BY change_id DESC LIMIT 1) \
            AND linked_status_is_valid AND bank_account_number <> $2"
@@ -289,13 +297,13 @@ impl Accounts for PgBanking {
         .await
         .map(RegisteredBankAccount::from)
         .map_err(failed)?;
-        sqlx::query(
+        let current_since: OffsetDateTime = sqlx::query_scalar(
             "INSERT INTO bank_account_change \
              (membership_id, account_before, account_after, changed_by, staff, reason_code, reason, reference, service, \
              service_proof) \
              SELECT $1, (SELECT account_after FROM bank_account_change \
              WHERE membership_id = $1 ORDER BY change_id DESC LIMIT 1), \
-             $2, $3, $4, $5, $6, $7, $8, $9",
+             $2, $3, $4, $5, $6, $7, $8, $9 RETURNING changed_at",
         )
         .bind(registration.membership_id.as_deref())
         .bind(account.registered_bank_account_id)
@@ -306,11 +314,14 @@ impl Accounts for PgBanking {
         .bind(by.reference())
         .bind(by.service())
         .bind(by.service_proof())
-        .execute(&mut *transaction)
+        .fetch_one(&mut *transaction)
         .await
         .map_err(failed)?;
         transaction.commit().await.map_err(failed)?;
-        Ok(account)
+        Ok(RegisteredBankAccount {
+            current_since: Some(current_since),
+            ..account
+        })
     }
 
     async fn changes_of(

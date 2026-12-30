@@ -192,7 +192,7 @@ impl Granted {
         );
         let written = match kind {
             "CONFIRMATION" => (3, 0, 0),
-            "REVERSAL" => (3, 3, 0),
+            "REVERSAL" => (3, 3, 3),
             _ => (0, 0, 3),
         };
         let of_its_payments: (i64, i64, i64, i64) = sqlx::query_as(
@@ -307,6 +307,11 @@ async fn each_kind_of_work_is_checked_from_its_first_payment_and_ends_with_the_h
                 true
             )]
         );
+        if kind == "REVERSAL" {
+            let next = batches.make(&granted.merchant, ACCOUNT).await;
+            assert_eq!(next["reason"], "RETURN_NOT_ON_THE_STATEMENT", "{next}");
+            continue;
+        }
         let next = batches.made(&granted.merchant).await;
         assert_eq!(next["payments"], if kind == "RELEASE" { 4 } else { 1 });
         batches.granted(&next).await;
@@ -764,8 +769,8 @@ async fn a_return_that_comes_while_the_confirmations_are_checked_is_booked_and_r
     assert_eq!(batches.progress(&granted.batch).await["stage"], "RETURNED");
     batches.a_day_passes().await;
     assert_eq!(
-        batches.make(&granted.merchant, ACCOUNT).await["decision"],
-        "NOTHING_TO_SEND"
+        batches.make(&granted.merchant, ACCOUNT).await["reason"],
+        "RETURN_NOT_ON_THE_STATEMENT"
     );
 }
 

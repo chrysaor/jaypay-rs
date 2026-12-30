@@ -325,21 +325,23 @@ where
             self.store.stop_waiting(merchant).await?;
             return Ok(Went::On);
         };
-        let account_registration = match self.registration_of(merchant, silence).await {
-            Ok(Some(registration)) => registration,
-            Ok(None) => {
-                self.waits(&of, ACCOUNT_NOT_REGISTERED).await?;
-                return Ok(Went::WithoutTheAccount);
-            }
-            Err(BankNotAnswered) => {
-                self.waits(&of, ACCOUNT_NOT_ANSWERED).await?;
-                return Ok(Went::WithoutTheAccount);
-            }
-        };
+        let (account_registration, account_current_since) =
+            match self.registration_of(merchant, silence).await {
+                Ok(Some(registration)) => registration,
+                Ok(None) => {
+                    self.waits(&of, ACCOUNT_NOT_REGISTERED).await?;
+                    return Ok(Went::WithoutTheAccount);
+                }
+                Err(BankNotAnswered) => {
+                    self.waits(&of, ACCOUNT_NOT_ANSWERED).await?;
+                    return Ok(Went::WithoutTheAccount);
+                }
+            };
         let asked = BatchAsked {
             merchant,
             payout_day: today.day,
             account_registration,
+            account_current_since,
         };
         let ready = self.wallet.batch_readiness(&asked, &of).await;
         if ready != BatchAnswer::Ready {
@@ -473,14 +475,16 @@ where
         &self,
         merchant: &MembershipId,
         silence: &mut Silence,
-    ) -> Result<Option<i64>, BankNotAnswered> {
+    ) -> Result<Option<(i64, Option<OffsetDateTime>)>, BankNotAnswered> {
         if silence.of_the_accounts >= self.payouts.account_lookups {
             return Err(BankNotAnswered);
         }
         let started = Instant::now();
         match self.bank.registered_account(merchant).await {
-            Ok(AccountOnFile::Valid(_, Some(registration))) => Ok(Some(registration)),
-            Ok(AccountOnFile::Valid(_, None)) => {
+            Ok(AccountOnFile::Valid(_, Some(registration), since)) => {
+                Ok(Some((registration, since)))
+            }
+            Ok(AccountOnFile::Valid(_, None, _)) => {
                 warn!(
                     merchant_id = merchant.as_str(),
                     "banking-service did not name the registration of the account of merchant {}, so no batch of it is made in this run",
@@ -893,7 +897,7 @@ where
             batch_id = %batch.batch_id,
             merchant_id = batch.merchant.as_str(),
             return_number,
-            "The bank returned batch {} of {} won, so merchant {} does not have the money, no later batch takes its payments, and a person looks",
+            "The bank returned batch {} of {} won, so merchant {} does not have the money, and a later batch takes its payments once a statement of the bank shows the return and the merchant has another account",
             batch.batch_id,
             batch.amount,
             batch.merchant.as_str()

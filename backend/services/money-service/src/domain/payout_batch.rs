@@ -2,6 +2,7 @@ mod draft;
 mod evidence;
 mod recheck;
 mod release;
+mod resend;
 mod work;
 
 use uuid::Uuid;
@@ -12,7 +13,8 @@ pub use evidence::{
 };
 pub use recheck::{Checked, RecheckOutcome};
 pub use release::{HeldBatch, OnTheStatements, Seen, StatementDays, Statements, Unmet};
-pub use work::{BatchWork, Kept, PaymentSeen, PaymentStep, Progress, StoppedBecause};
+pub use resend::{AccountNow, ReturnWaits, ReturnedBatch, first_wait};
+pub use work::{BatchWork, Kept, PaymentSeen, PaymentStep, Progress, Sending, StoppedBecause};
 
 pub const MOST_PAYMENTS_OF_A_RECORDING: usize = 100;
 pub const MOST_PAYMENTS_OF_A_BATCH: i64 = 10_000;
@@ -28,6 +30,7 @@ pub enum BatchWaits {
     LastBatchUnfinished,
     OfAnotherIncarnation,
     TooManyPayments,
+    ReturnNotOnTheStatement,
     NewAccountNeeded,
     OwesMore,
     LimitNotApproved,
@@ -42,6 +45,7 @@ impl BatchWaits {
             Self::LastBatchUnfinished => "LAST_BATCH_UNFINISHED",
             Self::OfAnotherIncarnation => "OF_ANOTHER_INCARNATION",
             Self::TooManyPayments => "TOO_MANY_PAYMENTS",
+            Self::ReturnNotOnTheStatement => "RETURN_NOT_ON_THE_STATEMENT",
             Self::NewAccountNeeded => "NEW_ACCOUNT_NEEDED",
             Self::OwesMore => "OWES_MORE",
             Self::LimitNotApproved => "LIMIT_NOT_APPROVED",
@@ -60,6 +64,7 @@ pub struct BatchStanding {
     pub held: bool,
     pub last_unfinished: bool,
     pub refused_for_this_account: bool,
+    pub returned: Option<ReturnWaits>,
     pub of_another_incarnation: bool,
 }
 
@@ -91,7 +96,9 @@ impl BatchStanding {
             waits(BatchWaits::OwesMore)
         } else if amount == 0 {
             BatchVerdict::Ready { amount }
-        } else if self.refused_for_this_account {
+        } else if self.returned == Some(ReturnWaits::ForTheStatement) {
+            waits(BatchWaits::ReturnNotOnTheStatement)
+        } else if self.refused_for_this_account || self.returned.is_some() {
             waits(BatchWaits::NewAccountNeeded)
         } else if self.maximum == 0 {
             waits(BatchWaits::LimitNotApproved)

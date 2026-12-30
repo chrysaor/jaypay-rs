@@ -43,6 +43,8 @@ pub struct Progress {
     pub return_number: Option<i64>,
     pub returned_at: Option<OffsetDateTime>,
     pub return_request_id: Option<String>,
+    pub taken_again: bool,
+    pub merchant_waits_for: Option<String>,
     #[sqlx(json(nullable))]
     pub held: Option<Held>,
     #[sqlx(json)]
@@ -68,6 +70,7 @@ impl Progress {
                 .find(|work| work.kind == "CONFIRMATION")
                 .and_then(|work| work.done_at),
             returned_at: self.returned_at,
+            taken_again: self.taken_again,
             held_at: self.held.as_ref().map(|held| held.since),
         }
     }
@@ -87,6 +90,19 @@ pub struct PaymentProgress {
     pub state: String,
 }
 
+macro_rules! taken_again {
+    ($batch:literal) => {
+        concat!(
+            "NOT EXISTS (SELECT 1 FROM payout_batch_item sent WHERE sent.batch_id = ",
+            $batch,
+            " AND NOT EXISTS (SELECT 1 FROM payout_batch_item later \
+               LEFT JOIN payout_batch left_again ON left_again.batch_id = later.batch_id \
+               WHERE later.payment_id = sent.payment_id AND later.batch_id > sent.batch_id \
+                 AND (later.released_at IS NULL OR left_again.closed_as = 'MOVED')))"
+        )
+    };
+}
+
 macro_rules! progress_of {
     ($listed:expr) => {
         concat!(
@@ -98,6 +114,9 @@ macro_rules! progress_of {
                reserved.recorded_at AS granted_at, outcome.transaction_number, \
                returned.transaction_number AS return_number, returned.recorded_at AS returned_at, \
                returned.return_request_id, \
+               returned.batch_id IS NOT NULL AND ", taken_again!("draft.batch_id"), " AS taken_again, \
+               (SELECT wait.reason FROM payout_batch_wait wait \
+                WHERE wait.merchant_id = draft.merchant_id) AS merchant_waits_for, \
                CASE WHEN hold.batch_id IS NOT NULL THEN jsonb_build_object('since', hold.recorded_at, \
                  'number', hold.hold_number, 'because', hold.held_because, 'told_kind', hold.told_kind, \
                  'told_number', hold.told_number) END AS held, \
@@ -125,15 +144,18 @@ pub const EVERY: &str = progress_of!(
      ORDER BY batch_id DESC LIMIT $2"
 );
 
-pub const STUCK: &str = progress_of!(
+pub const STUCK: &str = progress_of!(concat!(
     "(SELECT DISTINCT batch_id FROM payout_batch_evidence WHERE kind = 'HOLD' AND ended_at IS NULL AND batch_id < $1 \
         ORDER BY batch_id DESC LIMIT $2) \
-     UNION (SELECT batch_id FROM payout_batch_evidence WHERE kind = 'RETURN' AND batch_id < $1 \
-        ORDER BY batch_id DESC LIMIT $2) \
+     UNION (SELECT told.batch_id FROM payout_batch_evidence told WHERE told.kind = 'RETURN' AND told.batch_id < $1 \
+        AND NOT ",
+    taken_again!("told.batch_id"),
+    " \
+        ORDER BY told.batch_id DESC LIMIT $2) \
      UNION (SELECT batch_id FROM payout_batch_draft WHERE stopped_at IS NOT NULL AND batch_id < $1 \
         ORDER BY batch_id DESC LIMIT $2) \
      ORDER BY batch_id DESC LIMIT $2"
-);
+));
 
 const ONE: &str = progress_of!("SELECT $1::uuid");
 
@@ -153,8 +175,8 @@ pub const ON_THE_STATEMENT: &str = "SELECT allocated.statement_day, entry.state 
      WHERE genesis.currency = $1";
 
 pub const PAYMENTS: &str = "SELECT item.payment_id, item.sent, \
-       CASE WHEN item.released_at IS NOT NULL THEN 'RELEASED' \
-            WHEN item.payment_id <= reversal.through_payment_id THEN 'RETURNED' \
+       CASE WHEN item.payment_id <= reversal.through_payment_id THEN 'RETURNED' \
+            WHEN item.released_at IS NOT NULL THEN 'RELEASED' \
             WHEN item.payment_id <= confirmation.through_payment_id THEN 'CONFIRMED' \
             ELSE 'WAITING' END AS state \
      FROM payout_batch_item item \

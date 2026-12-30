@@ -217,6 +217,7 @@ async fn the_payout_of_each_debit_is_read_and_a_money_service_that_tells_none_is
         offset: 7,
         confirmed: true,
         returned: false,
+        sent_before: 0,
         paid_again: 0,
     };
     assert_eq!(read.payouts.len(), 5);

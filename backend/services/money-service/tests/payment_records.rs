@@ -867,6 +867,7 @@ fn kept(merchant: &str, offset: i64, confirmed: bool, returned: bool, again: Val
         "amount": SENT,
         "offset": offset,
         "sent": SENT - offset,
+        "sentBefore": 0,
         "confirmed": confirmed,
         "returned": returned,
         "paidAgain": again,

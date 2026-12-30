@@ -502,12 +502,13 @@ async fn what_the_bank_tells_about_the_last_batch_drops_the_draft_of_the_next_on
             Some(reason)
         );
         assert_eq!(batches.total(BATCHES).await, 1);
-        assert_eq!(batches.total(HELD_ITEMS).await, 1);
-        if kind == "RETURN" {
-            assert_eq!(batches.made(&merchant).await["payments"], 3);
+        let (held_items, waits_for) = if kind == "RETURN" {
+            (0, "RETURN_NOT_ON_THE_STATEMENT")
         } else {
-            assert_eq!(batches.make(&merchant, ACCOUNT).await["reason"], reason);
-        }
+            (1, reason)
+        };
+        assert_eq!(batches.total(HELD_ITEMS).await, held_items);
+        assert_eq!(batches.make(&merchant, ACCOUNT).await["reason"], waits_for);
     }
 }
 

@@ -151,8 +151,15 @@ const reasons: Record<string, Reason> = {
     label: 'New account needed',
     tone: 'warn',
     title: 'The merchant has to register another bank account',
-    why: 'The bank refused the account that JayPay last sent to.',
+    why: 'The bank refused the account that JayPay last sent to, or sent the money back from it. Money that came back leaves again only to an account that was registered after it came back.',
     todo: 'The merchant registers another account. The next batch then goes to it by itself.',
+  },
+  RETURN_NOT_ON_THE_STATEMENT: {
+    label: 'Return not on a statement',
+    tone: 'warn',
+    title: 'No bank statement shows yet that the money came back',
+    why: 'The bank sent a batch of this merchant back. JayPay sends that money again only after one line of a bank statement agrees with the return.',
+    todo: 'It goes on by itself once the statement of that day is taken. If the line was changed by the bank or does not agree, an operator looks at the returned batch under Batches and at the cash differences.',
   },
   OWES_MORE: {
     label: 'Merchant owes more',
@@ -266,14 +273,18 @@ export function troubleOf({ batch, statement }: BatchDetail): Trouble | null {
       checks: [],
     }
   }
-  if (batch.stage === 'RETURNED') {
+  if (batch.stage === 'RETURNED' && !batch.takenAgain) {
+    const waits = batch.merchantWaitsFor === null ? '' : ` Now: ${reasonOf(batch.merchantWaitsFor).title}.`
     return {
       tone: 'warn',
       title: 'The bank sent the whole amount back',
-      why: 'The money is with JayPay again, and nothing sends it a second time by itself yet.',
-      todo: 'An operator agrees with the merchant how it gets the money.',
+      why: `The money is with JayPay again. It goes into the batch of a later payout day by itself, and no person approves it, once both of these hold and the merchant has registered another account after the money came back.${waits}`,
+      todo: 'The merchant registers another bank account. Staff act only when the statement does not agree or the batch is held.',
       since: batch.since,
-      checks: [],
+      checks: [
+        { said: 'One line of a bank statement agrees with the return', holds: onTheStatement(statement, 'RETURN').state === 'ok' },
+        { said: 'Every payment is taken back in the ledger', holds: batch.work.some(({ kind, state }) => kind === 'REVERSAL' && state === 'DONE') },
+      ],
     }
   }
   return null
@@ -391,10 +402,11 @@ export function stepsOf({ batch, statement }: BatchDetail, settlement: Settlemen
   const line = onTheStatement(statement, 'RETURN')
   const reversal = workStep('', batch.work.find((work) => work.kind === 'REVERSAL'), batch.payments, 'taken back')
   const number = batch.returnNumber === null ? '' : `, bank number ${batch.returnNumber}`
-  const state = [reversal.state, line.state].includes('danger') ? 'danger' : 'warn'
+  const taken = batch.takenAgain ? '. A later batch took its payments' : ''
+  const state = [reversal.state, line.state].includes('danger') ? 'danger' : batch.takenAgain ? 'ok' : 'warn'
   return [
     ...steps,
-    step('Money that came back', state, `${formatDateTime(batch.returnedAt)}${number}. ${reversal.note}. Statement: ${line.note}`, reversal.bar),
+    step('Money that came back', state, `${formatDateTime(batch.returnedAt)}${number}. ${reversal.note}. Statement: ${line.note}${taken}`, reversal.bar),
   ]
 }
 

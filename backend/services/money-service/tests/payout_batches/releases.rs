@@ -166,7 +166,12 @@ impl Batches {
         self.matches_a_line(&key_of(batch), MOVEMENT).await;
     }
 
-    async fn the_bank_changes_the_line(&self, number: i64, request_id: &str, detail: &str) {
+    pub(super) async fn the_bank_changes_the_line(
+        &self,
+        number: i64,
+        request_id: &str,
+        detail: &str,
+    ) {
         self.in_the_statements(&format!(
             "INSERT INTO cash_item (account, currency, side, transaction_number, statement_day, \
                statement_revision, request_id, amount, occurred_at, first_day, state, detail) \

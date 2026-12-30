@@ -567,6 +567,7 @@ pub struct RegisteredBankAccount {
     pub bank_account_number: Option<String>,
     pub linked_status_is_valid: bool,
     pub aggregate_identifier: Option<String>,
+    pub current_since: Option<OffsetDateTime>,
 }
 
 pub const INSIDE_THE_NETWORK: &str = "INSIDE_THE_NETWORK";

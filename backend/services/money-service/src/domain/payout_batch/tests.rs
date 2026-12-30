@@ -3,9 +3,9 @@ use super::{
     BatchVerdict::{NothingToSend, Ready},
     BatchWaits::{
         self, HeldByEvidence, LastBatchUnfinished, LimitNotApproved, NewAccountNeeded,
-        OfAnotherIncarnation, OverTheMaximum, OwesMore, TooManyPayments,
+        OfAnotherIncarnation, OverTheMaximum, OwesMore, ReturnNotOnTheStatement, TooManyPayments,
     },
-    Exposure, MOST_PAYMENTS_OF_A_BATCH,
+    Exposure, MOST_PAYMENTS_OF_A_BATCH, ReturnWaits,
 };
 
 fn waits(reason: BatchWaits, amount: i64) -> BatchVerdict {
@@ -19,6 +19,7 @@ const OPEN: BatchStanding = BatchStanding {
     receivable: 0,
     maximum: 100,
     refused_for_this_account: false,
+    returned: None,
     of_another_incarnation: false,
     held: false,
     last_unfinished: false,
@@ -128,6 +129,38 @@ fn a_refused_account_a_restored_ledger_and_held_evidence_keep_the_batch_waiting(
         ..restored
     };
     assert_eq!(held.verdict(), waits(HeldByEvidence, 100));
+}
+
+#[test]
+fn returned_money_keeps_the_batch_waiting_for_its_statement_and_then_for_a_new_account() {
+    let unproven = BatchStanding {
+        returned: Some(ReturnWaits::ForTheStatement),
+        refused_for_this_account: true,
+        maximum: 0,
+        ..OPEN
+    };
+    assert_eq!(unproven.verdict(), waits(ReturnNotOnTheStatement, 100));
+    let proven = BatchStanding {
+        returned: Some(ReturnWaits::ForANewAccount),
+        maximum: 0,
+        ..OPEN
+    };
+    assert_eq!(proven.verdict(), waits(NewAccountNeeded, 100));
+    let owing = BatchStanding {
+        receivable: 101,
+        ..unproven
+    };
+    assert_eq!(owing.verdict(), waits(OwesMore, 100));
+    let held = BatchStanding {
+        held: true,
+        ..unproven
+    };
+    assert_eq!(held.verdict(), waits(HeldByEvidence, 100));
+    let answered = BatchStanding {
+        returned: None,
+        ..proven
+    };
+    assert_eq!(answered.verdict(), waits(LimitNotApproved, 100));
 }
 
 #[test]

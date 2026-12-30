@@ -3686,6 +3686,7 @@ struct PayoutRecordsDetail {
     sent: Option<i64>,
     confirmed: Option<bool>,
     returned: Option<bool>,
+    sent_before: Option<usize>,
     paid_again: Vec<PaidAgainDetail>,
     evidence: Option<PayoutEvidenceDetail>,
 }
@@ -3701,6 +3702,7 @@ impl From<PayoutRecords> for PayoutRecordsDetail {
                 sent: Some(kept.amount - kept.offset),
                 confirmed: Some(kept.confirmed),
                 returned: Some(kept.returned),
+                sent_before: Some(kept.sent_before),
                 paid_again: kept.paid_again.into_iter().map(Into::into).collect(),
                 evidence: None,
             },

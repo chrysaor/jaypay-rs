@@ -70,6 +70,7 @@ fn recorded(owed: i64, offset: i64, transfer: Transfer) -> PayoutSeen {
         owed,
         offset,
         transfer,
+        sent_before: 0,
     })
 }
 
@@ -337,6 +338,15 @@ async fn a_prepared_payout_is_read_with_the_numbers_of_its_movement_and_of_its_r
     assert_eq!(payout_of(&pool, id).await, prepared(Prepared::Waiting));
 
     change(&pool, id, "payment_status = 'SETTLED', settled_at = now()").await;
+    assert_eq!(payout_of(&pool, id).await, prepared(Prepared::Waiting));
+
+    execute(
+        &pool,
+        "UPDATE payout_batch SET settled_to = $1, settled_payments = 1 \
+         WHERE batch_id IN (SELECT batch_id FROM payout_batch_payment WHERE payment_id = $1)",
+        id,
+    )
+    .await;
     assert_eq!(
         payout_of(&pool, id).await,
         prepared(Prepared::Moved {
@@ -376,4 +386,285 @@ async fn a_prepared_payout_is_read_with_the_numbers_of_its_movement_and_of_its_r
 
     attempted(&pool, id, 1, "UNCONFIRMED").await;
     assert_eq!(payout_of(&pool, id).await, by_attempts(97, 0, false));
+}
+
+const FIRST_BATCH: &str = "01920000-0000-7000-8000-000000000001";
+const LATER_BATCH: &str = "01920000-0000-7000-8000-000000000002";
+
+async fn linked_to(pool: &PgPool, id: i64, batch: &str, day: i32) {
+    execute(
+        pool,
+        &format!(
+            "WITH made AS (INSERT INTO payout_batch (batch_id, merchant_id, payout_day, amount, payments, \
+                 made_at, linked_payments, linked_amount, linked_at) \
+                 SELECT '{batch}', franchise_id, current_date + {day}, 97, 1, now(), 1, 97, now() \
+                 FROM payment WHERE payment_id = $1 RETURNING batch_id) \
+             INSERT INTO payout_batch_payment (batch_id, payment_id) SELECT batch_id, $1 FROM made"
+        ),
+        id,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn a_payout_that_a_later_batch_sends_again_is_read_with_how_often_it_came_back() {
+    let postgres = Postgres::start().await;
+    let pool = migrated(&postgres).await;
+    let id = stored(&pool, "SETTLED", 100, 3).await;
+    change(
+        &pool,
+        id,
+        "payout_started_at = now(), payout_owed = 97, payout_offset = 0, payout_fee = 3, \
+         payout_posted_at = now(), settled_at = now()",
+    )
+    .await;
+    execute(
+        &pool,
+        "INSERT INTO payout_preparation (payment_id) VALUES ($1)",
+        id,
+    )
+    .await;
+    linked_to(&pool, id, FIRST_BATCH, 0).await;
+    execute(
+        &pool,
+        &format!(
+            "UPDATE payout_batch SET outcome = 'MOVED', concluded_at = now(), transaction_number = 41, \
+                 return_number = 42, settled_to = $1, settled_payments = 1, settled_at = now() \
+             WHERE batch_id = '{FIRST_BATCH}'"
+        ),
+        id,
+    )
+    .await;
+    let again = |transfer: Prepared| {
+        PayoutSeen::Recorded(Recorded {
+            owed: 97,
+            offset: 0,
+            transfer: Transfer::Prepared(transfer),
+            sent_before: 1,
+        })
+    };
+
+    linked_to(&pool, id, LATER_BATCH, 1).await;
+    assert_eq!(payout_of(&pool, id).await, again(Prepared::Waiting));
+
+    execute(
+        &pool,
+        &format!(
+            "UPDATE payout_batch SET outcome = 'MOVED', concluded_at = now(), transaction_number = 43 \
+             WHERE batch_id = '{LATER_BATCH}' AND $1 > 0"
+        ),
+        id,
+    )
+    .await;
+    assert_eq!(
+        payout_of(&pool, id).await,
+        again(Prepared::Waiting),
+        "the payment was settled by the first batch, and the later one has not come to it"
+    );
+
+    execute(
+        &pool,
+        &format!(
+            "UPDATE payout_batch SET settled_to = $1, settled_payments = 1, settled_at = now() \
+             WHERE batch_id = '{LATER_BATCH}'"
+        ),
+        id,
+    )
+    .await;
+    assert_eq!(
+        payout_of(&pool, id).await,
+        again(Prepared::Moved {
+            transaction_number: 43
+        })
+    );
+
+    execute(
+        &pool,
+        &format!(
+            "UPDATE payout_batch SET outcome = 'REFUSED', settled_to = NULL, settled_payments = 0, \
+                 settled_at = NULL, transaction_number = NULL \
+             WHERE batch_id = '{LATER_BATCH}' AND $1 > 0"
+        ),
+        id,
+    )
+    .await;
+    assert_eq!(
+        payout_of(&pool, id).await,
+        recorded(
+            97,
+            0,
+            Transfer::Prepared(Prepared::Returned {
+                transaction_number: 41,
+                return_number: 42
+            })
+        )
+    );
+}
+
+const SETTLED_BEFORE: i64 = 30_000;
+
+async fn many_settled_and_a_few_sent_back(pool: &PgPool) {
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "INSERT INTO payment (request_id, request_membership_id, franchise_id, request_price, \
+           fee_rate_basis_points, fee, payout, payment_status, requested_at, approved_at, settled_at, \
+           payout_started_at, payout_posted_at, payout_owed, payout_offset, payout_fee) \
+         SELECT 'settled-' || n, 7, 8 + n % 3, 100, 300, 3, 97, 'SETTLED', now(), now(), now(), \
+           now(), now(), 97, 0, 3 FROM generate_series(1, {SETTLED_BEFORE}) n; \
+         INSERT INTO payment (request_id, request_membership_id, franchise_id, request_price, \
+           fee_rate_basis_points, fee, payout, payment_status, requested_at, approved_at) \
+         SELECT 'paid-' || n, 7, 8 + n % 3, 100, 300, 3, 97, 'PAID', now(), now() - interval '2 days' \
+         FROM generate_series(1, 20) n; \
+         INSERT INTO payout_preparation (payment_id) SELECT payment_id FROM payment \
+           WHERE payment_status = 'SETTLED'; \
+         WITH added AS (INSERT INTO merchant (merchant_id, fee_rate_basis_points, merchant_status) \
+           SELECT number, 300, 'ACTIVE' FROM generate_series(8, 10) number RETURNING merchant_id) \
+         INSERT INTO merchant_admission (merchant_id, business_number, representative_name, \
+           account_registration, terms_accepted_at, admitted_by) \
+         SELECT merchant_id, lpad(merchant_id::text, 10, '0'), 'Kim', merchant_id, now(), 'member' \
+         FROM added; \
+         INSERT INTO payout_batch (batch_id, merchant_id, payout_day, amount, payments, made_at, \
+           linked_payments, linked_amount, linked_at, outcome, concluded_at, transaction_number, \
+           settled_to, settled_payments, settled_at, return_number) \
+         SELECT lpad(to_hex(day * 10 + merchant), 32, '0')::uuid, merchant, current_date - day, 4850, 50, \
+           now(), 50, 4850, now(), 'MOVED', now(), day * 10 + merchant, {SETTLED_BEFORE}, 50, now(), \
+           CASE WHEN day % 100 = 0 THEN day * 10 + merchant END \
+         FROM generate_series(1, 200) day CROSS JOIN generate_series(8, 10) merchant; \
+         INSERT INTO payout_batch_payment (batch_id, payment_id) \
+         SELECT lpad(to_hex(((payment_id - 1) / 150 + 1) * 10 + franchise_id), 32, '0')::uuid, payment_id \
+         FROM payment WHERE payment_status = 'SETTLED'; \
+         ANALYZE"
+    )))
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+async fn plan_of(pool: &PgPool, mode: &str, types: &str, sql: &str, binds: &str) -> String {
+    let mut transaction = pool.begin().await.unwrap();
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        "SET LOCAL plan_cache_mode = {mode}; PREPARE asked ({types}) AS {sql}"
+    )))
+    .execute(&mut *transaction)
+    .await
+    .unwrap();
+    let lines: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+        "EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF, SUMMARY OFF) EXECUTE asked ({binds})"
+    )))
+    .persistent(false)
+    .fetch_all(&mut *transaction)
+    .await
+    .unwrap();
+    sqlx::raw_sql("DEALLOCATE asked")
+        .execute(&mut *transaction)
+        .await
+        .unwrap();
+    lines.join("\n")
+}
+
+#[tokio::test]
+async fn the_merchants_that_are_due_are_found_without_reading_every_settled_payment() {
+    use payment_service::adapter::persistence::MERCHANTS_DUE;
+
+    let postgres = Postgres::start().await;
+    let pool = migrated(&postgres).await;
+    many_settled_and_a_few_sent_back(&pool).await;
+
+    let due: Vec<(i64, i64, i64, i64)> = sqlx::query_as(MERCHANTS_DUE)
+        .bind(time::OffsetDateTime::now_utc().date())
+        .bind("Asia/Tokyo")
+        .bind(None::<i64>)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        due,
+        [(8, 6, 582, 9700), (9, 7, 679, 9700), (10, 7, 679, 9700)]
+    );
+    let of_one: Vec<(i64, i64, i64, i64)> = sqlx::query_as(MERCHANTS_DUE)
+        .bind(time::OffsetDateTime::now_utc().date())
+        .bind("Asia/Tokyo")
+        .bind(9_i64)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+    assert_eq!(of_one, [(9, 7, 679, 9700)]);
+
+    for mode in ["force_generic_plan", "force_custom_plan"] {
+        for merchant in ["NULL", "9"] {
+            let plan = plan_of(
+                &pool,
+                mode,
+                "date, text, bigint",
+                MERCHANTS_DUE,
+                &format!("current_date, 'Asia/Tokyo', {merchant}"),
+            )
+            .await;
+            println!("{mode} {merchant}\n{plan}\n");
+            assert!(!plan.contains("Seq Scan on payment "), "{plan}");
+            assert!(!plan.contains("Seq Scan on payout_batch_payment"), "{plan}");
+            let most = plan
+                .lines()
+                .filter_map(|line| line.split("Rows Removed by Filter: ").nth(1))
+                .filter_map(|removed| removed.trim().parse::<i64>().ok())
+                .max()
+                .unwrap_or(0);
+            assert!(most < 1_000, "{most}\n{plan}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn payments_are_read_with_their_batches_without_reading_every_batch_or_payment() {
+    use payment_service::adapter::payment_reads::{A_PAGE, THESE};
+
+    let postgres = Postgres::start().await;
+    let pool = migrated(&postgres).await;
+    many_settled_and_a_few_sent_back(&pool).await;
+    let sent_back: i64 = sqlx::query_scalar(
+        "SELECT min(payment_id) FROM payout_batch_payment JOIN payout_batch USING (batch_id) \
+         WHERE return_number IS NOT NULL",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let page = format!(
+        "{}, {}, 500, ARRAY['SUCCEEDED']",
+        sent_back - 1,
+        SETTLED_BEFORE + 20
+    );
+    let these = format!(
+        "ARRAY[{sent_back}, {}, 1]::bigint[], ARRAY['SUCCEEDED']",
+        sent_back + 1
+    );
+
+    for mode in ["force_generic_plan", "force_custom_plan"] {
+        for (types, sql, binds) in [
+            ("bigint, bigint, bigint, text[]", A_PAGE, &page),
+            ("bigint[], text[]", THESE, &these),
+        ] {
+            let plan = plan_of(&pool, mode, types, sql, binds).await;
+            println!("{mode} {binds}\n{plan}\n");
+            for table in [
+                "payment",
+                "payout_batch_payment",
+                "payout_batch",
+                "payout_preparation",
+            ] {
+                assert!(
+                    !plan.lines().any(|line| line.contains("Seq Scan")
+                        && line.contains(&format!("on {table} "))
+                        && !line.contains("never executed")),
+                    "{plan}"
+                );
+            }
+            let most = plan
+                .lines()
+                .filter(|line| line.contains("payout_batch"))
+                .filter_map(|line| line.split("rows=").nth(1))
+                .filter_map(|rest| rest.split([' ', '.', ')']).next()?.parse::<i64>().ok())
+                .max()
+                .unwrap();
+            assert!(most <= 1, "{most} rows\n{plan}");
+        }
+    }
 }

@@ -12,14 +12,14 @@ use super::{
 use crate::{
     adapter::{
         payout_control::hold_for_a_batch,
-        payout_records::{PayoutRecords, payouts_of},
+        payout_records::{PayoutRecords, payouts_in},
     },
     application::RECORDED,
     domain::{
         CURRENCY, Entry, PayoutGate,
         payout_batch::{
-            BatchWaits, DraftVerdict, DroppedBecause, Kept, PaymentSeen, Progress, StoppedBecause,
-            WholeDraft,
+            AccountNow, BatchWaits, DraftVerdict, DroppedBecause, Kept, PaymentSeen, Progress,
+            Sending, StoppedBecause, WholeDraft,
         },
     },
     ledger::Command,
@@ -29,7 +29,8 @@ const RECORDED_BY: &str = "payment-service";
 
 macro_rules! draft_columns {
     () => {
-        "batch_id, merchant_id, payout_day, account_id, incarnation, through_order, of_payments, of_amount, \
+        "batch_id, merchant_id, payout_day, account_id, account_current_since, incarnation, through_order, \
+         of_payments, of_amount, \
          passed_order, payments, amount, queued_at, served_at, dropped_because, stopped_at IS NOT NULL AS stopped, \
          clock_timestamp() < day_ends_at AS of_today"
     };
@@ -37,8 +38,9 @@ macro_rules! draft_columns {
 
 const CLOSE: &str = concat!(
     "INSERT INTO payout_batch_draft (batch_id, merchant_id, currency, payout_day, day_ends_at, account_id, \
-         incarnation, through_order, of_payments, of_amount, queued_at, served_at) \
-     VALUES ($1, $2, $3, $4, ($4::date + 1)::timestamp AT TIME ZONE $5, $6, $7, $8, $9, $10, clock_timestamp(), clock_timestamp()) RETURNING ",
+         incarnation, through_order, of_payments, of_amount, account_current_since, queued_at, served_at) \
+     VALUES ($1, $2, $3, $4, ($4::date + 1)::timestamp AT TIME ZONE $5, $6, $7, $8, $9, $10, $11, \
+             clock_timestamp(), clock_timestamp()) RETURNING ",
     draft_columns!()
 );
 
@@ -69,8 +71,11 @@ const PAYMENTS: &str = "SELECT owed.payment_id, owed.batch_order, owed.debit_req
                        WHERE item.payment_id = owed.payment_id AND item.batch_id <> $7 AND item.released_at IS NULL) \
      ORDER BY owed.batch_order LIMIT $6";
 
-const PUT_IN: &str = "INSERT INTO payout_batch_item (batch_id, payment_id, sent) \
-     SELECT $1, payment_id, sent FROM unnest($2::bigint[], $3::bigint[]) AS item (payment_id, sent)";
+const PUT_IN: &str = "INSERT INTO payout_batch_item (batch_id, payment_id, sent, sent_again) \
+     SELECT $1, item.payment_id, item.sent, EXISTS ( \
+         SELECT 1 FROM payout_batch_item before JOIN payout_batch moved USING (batch_id) \
+         WHERE before.payment_id = item.payment_id AND moved.closed_as = 'MOVED') \
+     FROM unnest($2::bigint[], $3::bigint[]) AS item (payment_id, sent)";
 
 const ADVANCE: &str = "UPDATE payout_batch_draft SET passed_order = $2, payments = $3, amount = $4, \
          served_at = clock_timestamp() WHERE batch_id = $1";
@@ -104,6 +109,7 @@ pub struct Draft {
     pub merchant_id: i64,
     pub payout_day: Date,
     pub account_id: i64,
+    pub account_current_since: Option<OffsetDateTime>,
     pub incarnation: Uuid,
     pub through_order: i64,
     pub of_payments: i64,
@@ -182,6 +188,7 @@ pub(super) async fn close_the_target(
         .bind(recorded.through_order)
         .bind(recorded.payments)
         .bind(recorded.amount)
+        .bind(asked.account_current_since)
         .fetch_one(tx)
         .await
 }
@@ -279,10 +286,21 @@ impl Draft {
             .map(|payment| payment.payment_id.to_string())
             .collect();
         let names: Vec<&str> = ids.iter().map(String::as_str).collect();
-        let records = payouts_of(tx, &names).await.map_err(store)?;
+        let records = payouts_in(tx, self.batch_id, &names).await.map_err(store)?;
         let asked: Vec<_> = payments.iter().map(Payment::command).collect();
         let commands: HashMap<String, Kept> = commands_of(tx, &asked, RECORDED).await?;
-        let confirmations = confirmations_of(tx, &names).await?;
+        let sent: Vec<_> = names
+            .iter()
+            .map(|id| {
+                let again = matches!(records.get(*id), Some(Ok(kept)) if kept.sent_before > 0);
+                let sending = Sending {
+                    batch_id: self.batch_id,
+                    again,
+                };
+                (*id, sending)
+            })
+            .collect();
+        let confirmations = confirmations_of(tx, &sent).await?;
         let mut progress = Progress {
             through: self.passed_order,
             payments: self.payments,
@@ -320,12 +338,17 @@ impl Draft {
             through_order: self.through_order,
             of_another_incarnation: self.incarnation != control.incarnation,
         };
+        let account = AccountNow {
+            id: self.account_id,
+            current_since: self.account_current_since,
+        };
         let (standing, _) = standing_of(
             tx,
             self.merchant_id,
-            self.account_id,
+            account,
             &recorded,
             Default::default(),
+            Some(self.batch_id),
         )
         .await?;
         let whole = WholeDraft {
