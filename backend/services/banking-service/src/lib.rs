@@ -64,6 +64,7 @@ use crate::{
         bank::PretendBank,
         membership::MembershipService,
         payout_delivery::Delivery,
+        payout_designation::PgDesignations,
         persistence::{PgBanking, migrations},
         remittance::RemittanceService,
         statements::{PgStatements, StatementGauges},
@@ -71,6 +72,7 @@ use crate::{
     },
     application::{
         Bank, BankingService, SendTiming, StatementReconciliation, StatementSchedule, Statements,
+        payout_accounts::PayoutAccounts,
     },
     domain::{CompanyAccount, time_of_day_named},
 };
@@ -250,6 +252,7 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
         return Err("BANKING_SIMULATE_PAYOUTS requires BANKING_PREPARE_PAYOUTS".into());
     }
     let deliver_evidence = config::switch("BANKING_DELIVER_PAYOUT_EVIDENCE")?;
+    let keep_payout_accounts = config::switch("BANKING_PAYOUT_ACCOUNTS")?;
     let timing = send_timing(
         env::var(BANK_ANSWER_SECONDS).ok().as_deref(),
         env::var(TRANSFER_LEASE_SECONDS).ok().as_deref(),
@@ -307,6 +310,15 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
     } else {
         None
     };
+    let payout_accounts = if keep_payout_accounts {
+        payout_account_routes(
+            database.clone(),
+            zone.clone(),
+            PretendBank::new(database.clone(), zone.clone()),
+        )
+    } else {
+        Router::new()
+    };
     if deliver_evidence {
         let delivery = Delivery::new(database.clone(), metrics.clone(), money, zone)?;
         Workers::new(&metrics).start("deliver-payout-evidence", RESTART_AFTER, move || {
@@ -316,7 +328,8 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
     Ok(App::with_database(
         banking_routes(Arc::new(banking), dispatch)
             .merge(web::statement_routes(statements))
-            .merge(job_routes(&database, notices)),
+            .merge(job_routes(&database, notices))
+            .merge(payout_accounts),
         metrics,
         database,
     ))
@@ -406,6 +419,18 @@ pub fn banking_routes<B: Bank + 'static>(
         }
         None => router(banking),
     }
+}
+
+pub fn payout_account_routes<B: Bank + 'static>(
+    database: Database,
+    zone: BusinessZone,
+    bank: B,
+) -> Router {
+    adapter::payout_account::routes(Arc::new(PayoutAccounts::new(
+        PgDesignations::new(database, zone),
+        bank,
+        company_account(),
+    )))
 }
 
 pub fn router<B: Bank + 'static>(banking: Arc<web::Banking<B>>) -> Router {

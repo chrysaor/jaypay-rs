@@ -522,7 +522,7 @@ impl HibernateIds {
             None => match self.next_value(database).await? {
                 FIRST_ID => IdBlock {
                     next: FIRST_ID,
-                    last: self.next_value(database).await?,
+                    last: FIRST_ID,
                 },
                 last => IdBlock::ending_at(last),
             },

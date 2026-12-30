@@ -14,7 +14,7 @@ use axum::{
     routing::get,
 };
 use jaypay_common::{
-    database::{Database, Pool, START_WAIT},
+    database::{Database, HibernateIds, Pool, START_WAIT},
     error::default_error,
     metrics::Metrics,
     server::App,
@@ -162,6 +162,41 @@ async fn a_transaction_waits_for_a_connection_no_longer_than_any_other_caller() 
     assert!(matches!(refused, Err(sqlx::Error::PoolTimedOut)));
     assert!(started.elapsed() >= WAIT);
     assert!(started.elapsed() < ANSWERS_WITHIN);
+}
+
+#[tokio::test]
+async fn an_id_taken_from_the_sequence_while_the_first_block_is_read_is_given_to_nobody_else() {
+    let metrics = Metrics::default();
+    let pool = Pool {
+        size: 1,
+        ..Pool::default()
+    };
+    let (_container, database) = connected(&metrics, pool).await;
+    sqlx::query("CREATE SEQUENCE shared_seq START WITH 1 INCREMENT BY 50")
+        .execute(database.pool())
+        .await
+        .unwrap();
+    let ids = HibernateIds::of("shared_seq");
+    let taken = || async {
+        let mut connection = database.acquire().await.unwrap();
+        sqlx::query_scalar::<_, i64>("SELECT nextval('shared_seq')")
+            .fetch_one(&mut *connection)
+            .await
+            .unwrap()
+    };
+    let only_connection = database.acquire().await.unwrap();
+
+    let (first, beside, ()) = tokio::join!(ids.next(&database), taken(), async {
+        drop(only_connection)
+    });
+
+    let mut given = vec![first.unwrap(), beside];
+    for _ in 0..120 {
+        given.push(ids.next(&database).await.unwrap());
+    }
+    let different: std::collections::BTreeSet<_> = given.iter().collect();
+    assert_eq!(different.len(), given.len(), "{given:?}");
+    assert_eq!(given[..2], [1, 51]);
 }
 
 fn sources(folder: &Path, found: &mut Vec<PathBuf>) {
