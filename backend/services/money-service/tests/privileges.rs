@@ -53,6 +53,7 @@ const INSERT_ONLY: &[&str] = &[
     "payout_cancellation",
     "payout_control_activation",
     "payout_evidence_hold",
+    "payout_handover",
     "payout_movement",
     "payout_obligation",
     "payout_reservation",
