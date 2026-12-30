@@ -1,6 +1,6 @@
 use std::{error::Error, fmt, sync::Arc};
 
-use jiff::{Timestamp, tz::TimeZone};
+use jiff::{Timestamp, civil, tz::TimeZone};
 use time::{Date, OffsetDateTime, UtcOffset};
 
 mod banking_days;
@@ -47,6 +47,18 @@ impl BusinessZone {
 
     pub fn day_of(&self, at: OffsetDateTime) -> Option<Date> {
         self.clock_at(at).map(OffsetDateTime::date)
+    }
+
+    pub fn at_hour(&self, day: Date, hour: u8) -> Option<OffsetDateTime> {
+        let clock = civil::Date::new(
+            i16::try_from(day.year()).ok()?,
+            i8::try_from(u8::from(day.month())).ok()?,
+            i8::try_from(day.day()).ok()?,
+        )
+        .ok()?
+        .at(i8::try_from(hour).ok().filter(|hour| *hour < 24)?, 0, 0, 0);
+        let instant = self.rules.to_timestamp(clock).ok()?;
+        OffsetDateTime::from_unix_timestamp(instant.as_second()).ok()
     }
 }
 
@@ -123,6 +135,24 @@ mod tests {
             assert_eq!(clock.date(), day(2027, month, day_of_month));
             assert_eq!(clock.hour(), 9);
         }
+    }
+
+    #[test]
+    fn an_hour_of_a_day_is_the_instant_the_clock_of_the_zone_shows_it() {
+        for (name, month, day_of_month, hour_in_utc) in [
+            ("Asia/Tokyo", Month::March, 12, 0),
+            ("UTC", Month::March, 12, 9),
+            ("America/New_York", Month::March, 12, 14),
+            ("America/New_York", Month::March, 15, 13),
+        ] {
+            let asked = day(2027, month, day_of_month);
+            assert_eq!(
+                zone(name).at_hour(asked, 9),
+                Some(asked.with_hms(hour_in_utc, 0, 0).unwrap().assume_utc()),
+                "{name}"
+            );
+        }
+        assert_eq!(zone("UTC").at_hour(day(2027, Month::March, 12), 24), None);
     }
 
     #[test]

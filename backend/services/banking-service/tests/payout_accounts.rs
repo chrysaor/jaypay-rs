@@ -1,0 +1,550 @@
+mod support;
+
+use std::time::Duration;
+
+use axum::http::HeaderValue;
+use banking_service::{
+    NAME,
+    adapter::bank::{HELD_BY, UNANSWERED_CHECK_ACCOUNT_SUFFIX},
+    domain::payout_account::eligible_at,
+    payout_account_routes,
+};
+use jaypay_common::{
+    metrics::Metrics,
+    service_identity::{Guard, TOKEN_HEADER, guard},
+};
+use reqwest::{Method, StatusCode};
+use serde_json::{Value, json};
+use support::{
+    Banking, COMPANY_BANK_ACCOUNT_NUMBER, Reply, business_zone,
+    identity::{GATEWAY_SUBJECT, PAYMENT, REMITTANCE, proven, subject},
+    payout_sender::{answered, wait_for_claims},
+    serve,
+};
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+use tokio::time::timeout;
+
+const HOLDER: &str = "0000000017";
+const PATIENCE: Duration = Duration::from_secs(10);
+
+struct Accounts {
+    banking: Banking,
+    proven: [std::net::SocketAddr; 2],
+    declared: std::net::SocketAddr,
+    gateway: HeaderValue,
+    payment: HeaderValue,
+    remittance: HeaderValue,
+}
+
+impl Accounts {
+    async fn start() -> Self {
+        let banking = Banking::start().await;
+        let (verifier, [gateway, payment, remittance]) = proven(
+            NAME,
+            [GATEWAY_SUBJECT, &subject(PAYMENT), &subject(REMITTANCE)],
+        )
+        .await;
+        let mut instances = Vec::new();
+        for _ in 0..2 {
+            let routes = payout_account_routes(
+                banking.postgres.database().await,
+                business_zone(),
+                banking.bank.clone(),
+            );
+            let guarded = Guard::proven(NAME, &Metrics::default(), verifier.clone());
+            instances.push(serve(guard(routes, guarded)).await);
+        }
+        let routes = payout_account_routes(
+            banking.database.clone(),
+            business_zone(),
+            banking.bank.clone(),
+        );
+        let declared = serve(guard(routes, Guard::declared(NAME, &Metrics::default()))).await;
+        Self {
+            banking,
+            proven: instances.try_into().unwrap(),
+            declared,
+            gateway,
+            payment,
+            remittance,
+        }
+    }
+
+    fn asked(
+        &self,
+        method: Method,
+        address: std::net::SocketAddr,
+        path: &str,
+    ) -> reqwest::RequestBuilder {
+        reqwest::Client::new().request(
+            method,
+            format!("http://{address}/banking/payout-accounts/{path}"),
+        )
+    }
+
+    fn by_the_merchant(
+        &self,
+        instance: usize,
+        method: Method,
+        merchant: &str,
+    ) -> reqwest::RequestBuilder {
+        self.asked(method, self.proven[instance], merchant)
+            .header(TOKEN_HEADER, self.gateway.clone())
+            .header("x-jaypay-customer-site", "true")
+            .header("x-jaypay-member-id", merchant)
+    }
+
+    async fn first_at(&self, instance: usize, merchant: &str, body: &Value) -> (StatusCode, Value) {
+        answered(
+            self.asked(
+                Method::POST,
+                self.proven[instance],
+                &format!("{merchant}/designation"),
+            )
+            .header(TOKEN_HEADER, self.payment.clone())
+            .json(body),
+        )
+        .await
+    }
+
+    async fn first(&self, merchant: &str, number: &str) -> Value {
+        let (status, designated) = self.first_at(0, merchant, &first(number)).await;
+        assert_eq!(status, StatusCode::OK, "{designated}");
+        designated
+    }
+
+    async fn replace(&self, merchant: &str, number: &str, seen: i64) -> (StatusCode, Value) {
+        self.replace_at(0, merchant, number, seen).await
+    }
+
+    async fn replace_at(
+        &self,
+        instance: usize,
+        merchant: &str,
+        number: &str,
+        seen: i64,
+    ) -> (StatusCode, Value) {
+        answered(
+            self.by_the_merchant(instance, Method::PUT, merchant)
+                .json(&replacement(number, seen)),
+        )
+        .await
+    }
+
+    async fn read(&self, merchant: &str) -> (StatusCode, Value) {
+        answered(self.by_the_merchant(1, Method::GET, merchant)).await
+    }
+
+    async fn rows(&self) -> Vec<(i64, i64, i64, String, String)> {
+        sqlx::query_as(
+            "SELECT merchant_id, revision, account_id, source, actor FROM payout_designation \
+             ORDER BY merchant_id, revision",
+        )
+        .fetch_all(self.banking.database.pool())
+        .await
+        .unwrap()
+    }
+}
+
+fn first(number: &str) -> Value {
+    json!({
+        "bankCode": "004", "bankAccountNumber": number,
+        "holderBusinessNumber": HOLDER, "source": "ADMISSION",
+    })
+}
+
+fn replacement(number: &str, seen: i64) -> Value {
+    json!({ "bankCode": "004", "bankAccountNumber": number, "expectedRevision": seen })
+}
+
+fn instant(value: &Value) -> OffsetDateTime {
+    OffsetDateTime::parse(value.as_str().unwrap(), &Rfc3339).unwrap()
+}
+
+#[tokio::test]
+async fn an_account_that_comes_back_keeps_its_id_and_each_change_is_a_revision_with_its_own_wait() {
+    let accounts = Accounts::start().await;
+    let designated = accounts.first("7", "110-1234567").await;
+    assert_eq!(
+        designated,
+        json!({
+            "merchantId": "7", "revision": 1, "bankCode": "004", "bankName": "KB Kookmin Bank",
+            "bankAccountNumber": "****4567", "source": "ADMISSION",
+            "designatedAt": designated["designatedAt"], "eligibleAt": designated["eligibleAt"],
+        })
+    );
+    assert_eq!(
+        Ok(instant(&designated["eligibleAt"])),
+        eligible_at(&business_zone(), instant(&designated["designatedAt"]))
+    );
+
+    let (status, away) = accounts.replace("7", "110-7654321", 1).await;
+    assert_eq!(status, StatusCode::OK, "{away}");
+    let (status, back) = accounts.replace("7", "110 123 4567", 2).await;
+    assert_eq!(status, StatusCode::OK, "{back}");
+    assert_eq!(
+        (&away["revision"], &back["revision"]),
+        (&json!(2), &json!(3))
+    );
+    assert!(instant(&back["designatedAt"]) > instant(&away["designatedAt"]));
+
+    let (status, repeated) = accounts.replace("7", "1101234567", 1).await;
+    assert_eq!((status, &repeated), (StatusCode::OK, &back));
+    assert_eq!(accounts.read("7").await, (StatusCode::OK, back));
+    let rows = accounts.rows().await;
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[0].2, rows[2].2);
+    assert_ne!(rows[0].2, rows[1].2);
+    assert_eq!(
+        rows.iter()
+            .map(|row| (row.3.as_str(), row.4.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            ("ADMISSION", "payment-service"),
+            ("MERCHANT", "7"),
+            ("MERCHANT", "7")
+        ]
+    );
+}
+
+#[tokio::test]
+async fn the_payout_account_and_the_funding_account_do_not_move_each_other_and_share_no_id() {
+    let accounts = Accounts::start().await;
+    let banking = &accounts.banking;
+    banking.members.answer("7", Reply::member(true));
+    let (_, funding) = banking.replace("7", "200-1").await;
+
+    accounts.first("7", "300-1").await;
+    accounts.replace("7", "300-2", 1).await;
+
+    let (_, still) = banking.get("/banking/account/7").await;
+    assert_eq!(still, funding);
+    let read_by_0_22_0: String = sqlx::query_scalar(
+        "SELECT bank_account_number FROM registered_bank_account \
+         WHERE membership_id = '7' ORDER BY registered_bank_account_id DESC LIMIT 1",
+    )
+    .fetch_one(banking.database.pool())
+    .await
+    .unwrap();
+    assert_eq!(read_by_0_22_0, "200-1");
+    let (_, before) = accounts.read("7").await;
+
+    for number in ["200-2", "200-3", "200-1"] {
+        let (status, answer) = banking.replace("7", number).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+    }
+
+    assert_eq!(accounts.read("7").await.1, before);
+    let shared: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM merchant_bank_account \
+         JOIN registered_bank_account ON registered_bank_account_id = account_id",
+    )
+    .fetch_one(banking.database.pool())
+    .await
+    .unwrap();
+    assert_eq!(shared, 0);
+}
+
+#[tokio::test]
+async fn a_change_that_saw_an_older_revision_is_refused_with_the_masked_account_of_now() {
+    let accounts = Accounts::start().await;
+    accounts.first("7", "110-1111111").await;
+    let (_, now) = accounts.replace("7", "110-2222222", 1).await;
+
+    let (status, refused) = accounts.replace("7", "110-3333333", 1).await;
+
+    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+    assert_eq!(refused["error"], "PAYOUT_ACCOUNT_CHANGED");
+    assert_eq!(refused["payoutAccount"], now);
+    assert!(!refused.to_string().contains("2222222"), "{refused}");
+    assert_eq!(accounts.rows().await.len(), 2);
+}
+
+#[tokio::test]
+async fn a_merchant_without_a_designation_is_told_so_and_its_funding_account_is_not_taken() {
+    let accounts = Accounts::start().await;
+    accounts.banking.members.answer("7", Reply::member(true));
+    accounts.banking.replace("7", "200-1").await;
+
+    let (read, missing) = accounts.read("7").await;
+    let (changed, refused) = accounts.replace("7", "110-1", 1).await;
+
+    assert_eq!(read, StatusCode::NOT_FOUND);
+    assert_eq!(changed, StatusCode::CONFLICT);
+    for answer in [missing, refused] {
+        assert_eq!(answer["error"], "PAYOUT_ACCOUNT_NOT_DESIGNATED");
+    }
+    assert_eq!(accounts.rows().await, []);
+}
+
+#[tokio::test]
+async fn an_account_the_bank_does_not_confirm_for_the_holder_of_before_leaves_the_designation() {
+    let accounts = Accounts::start().await;
+    let before = accounts.first("7", &format!("1{HELD_BY}{HOLDER}")).await;
+
+    for (number, status, code) in [
+        (
+            format!("2{HELD_BY}0000000024"),
+            StatusCode::BAD_REQUEST,
+            "BANK_ACCOUNT_HOLDER_MISMATCH",
+        ),
+        (
+            "2-refused-account-suspended".to_owned(),
+            StatusCode::BAD_REQUEST,
+            "BANK_ACCOUNT_SUSPENDED",
+        ),
+        (
+            format!("2{UNANSWERED_CHECK_ACCOUNT_SUFFIX}"),
+            StatusCode::SERVICE_UNAVAILABLE,
+            "BANK_ACCOUNT_NOT_CONFIRMED",
+        ),
+        (
+            COMPANY_BANK_ACCOUNT_NUMBER.replace('-', " "),
+            StatusCode::BAD_REQUEST,
+            "INVALID_BANK_ACCOUNT",
+        ),
+    ] {
+        let (answer, refused) = accounts.replace("7", &number, 1).await;
+        assert_eq!(answer, status, "{number} {refused}");
+        assert_eq!(refused["error"], code, "{number}");
+        let (first_answer, refused) = accounts.first_at(0, "8", &first(&number)).await;
+        assert_eq!(first_answer, status, "{number} {refused}");
+    }
+
+    assert_eq!(accounts.read("7").await.1, before);
+    assert_eq!(accounts.rows().await.len(), 1);
+}
+
+#[tokio::test]
+async fn only_the_signed_in_merchant_behind_a_proven_gateway_changes_its_account() {
+    let accounts = Accounts::start().await;
+    let before = accounts.first("7", "110-1").await;
+    let [address, _] = accounts.proven;
+    let put = |address| {
+        accounts
+            .asked(Method::PUT, address, "7")
+            .json(&replacement("110-2", 1))
+    };
+    let gateway = || put(address).header(TOKEN_HEADER, accounts.gateway.clone());
+    let site = |request: reqwest::RequestBuilder| request.header("x-jaypay-customer-site", "true");
+
+    for (who, request) in [
+        ("nobody", put(address)),
+        ("no site", gateway()),
+        ("staff", gateway().header("x-jaypay-staff", "operator-kim")),
+        (
+            "staff and a site",
+            site(gateway())
+                .header("x-jaypay-member-id", "7")
+                .header("x-jaypay-staff", "operator-kim"),
+        ),
+        ("a site without a member", site(gateway())),
+        (
+            "another member",
+            site(gateway()).header("x-jaypay-member-id", "8"),
+        ),
+        (
+            "two members",
+            site(gateway())
+                .header("x-jaypay-member-id", "7")
+                .header("x-jaypay-member-id", "7"),
+        ),
+        (
+            "payment-service",
+            put(address).header(TOKEN_HEADER, accounts.payment.clone()),
+        ),
+        (
+            "a name that is only declared",
+            site(put(accounts.declared)).header("x-jaypay-member-id", "7"),
+        ),
+    ] {
+        let (status, refused) = answered(request).await;
+        assert!(
+            [StatusCode::FORBIDDEN, StatusCode::UNAUTHORIZED].contains(&status),
+            "{who} {status} {refused}"
+        );
+    }
+    assert_eq!(accounts.read("7").await.1, before);
+    assert_eq!(accounts.rows().await.len(), 1);
+}
+
+#[tokio::test]
+async fn only_payment_service_designates_and_only_it_the_staff_and_the_merchant_read() {
+    let accounts = Accounts::start().await;
+    let [address, _] = accounts.proven;
+    let post = |address| {
+        accounts
+            .asked(Method::POST, address, "7/designation")
+            .json(&first("110-1"))
+    };
+    for (who, request) in [
+        ("nobody", post(address)),
+        (
+            "the gateway",
+            post(address).header(TOKEN_HEADER, accounts.gateway.clone()),
+        ),
+        (
+            "remittance-service",
+            post(address).header(TOKEN_HEADER, accounts.remittance.clone()),
+        ),
+        (
+            "a name that is only declared",
+            post(accounts.declared).header("x-jaypay-service", PAYMENT),
+        ),
+    ] {
+        let (status, refused) = answered(request).await;
+        assert!(
+            [StatusCode::FORBIDDEN, StatusCode::UNAUTHORIZED].contains(&status),
+            "{who} {status} {refused}"
+        );
+    }
+    assert_eq!(accounts.rows().await, []);
+
+    accounts.first("7", "110-1").await;
+    let get = || accounts.asked(Method::GET, address, "7");
+    for (who, request, expected) in [
+        (
+            "payment-service",
+            get().header(TOKEN_HEADER, accounts.payment.clone()),
+            StatusCode::OK,
+        ),
+        (
+            "staff",
+            get()
+                .header(TOKEN_HEADER, accounts.gateway.clone())
+                .header("x-jaypay-staff", "operator-kim"),
+            StatusCode::OK,
+        ),
+        (
+            "another member",
+            get()
+                .header(TOKEN_HEADER, accounts.gateway.clone())
+                .header("x-jaypay-customer-site", "true")
+                .header("x-jaypay-member-id", "8"),
+            StatusCode::FORBIDDEN,
+        ),
+        (
+            "nobody behind the gateway",
+            get().header(TOKEN_HEADER, accounts.gateway.clone()),
+            StatusCode::FORBIDDEN,
+        ),
+    ] {
+        let (status, answer) = answered(request).await;
+        assert_eq!(status, expected, "{who} {answer}");
+    }
+}
+
+#[tokio::test]
+async fn a_later_delivery_of_a_first_designation_answers_the_one_that_is_there() {
+    let accounts = Accounts::start().await;
+    let designated = accounts.first("7", "110-1").await;
+    let mut seed = first("110-2");
+    seed["source"] = json!("SEED");
+
+    for body in [first("110-1"), seed] {
+        let (status, answer) = accounts.first_at(1, "7", &body).await;
+        assert_eq!((status, &answer), (StatusCode::OK, &designated));
+    }
+
+    assert_eq!(accounts.rows().await.len(), 1);
+}
+
+#[tokio::test]
+async fn a_request_that_names_no_usable_account_is_refused_before_the_bank_is_asked() {
+    let accounts = Accounts::start().await;
+    accounts.first("7", "110-1").await;
+    let changed = |field: &str, value: Value, mut body: Value| {
+        body[field] = value;
+        body
+    };
+    for (body, code) in [
+        (
+            changed("bankCode", json!("999"), replacement("110-2", 1)),
+            "INVALID_PAYOUT_ACCOUNT",
+        ),
+        (
+            changed("bankAccountNumber", json!(" - "), replacement("110-2", 1)),
+            "INVALID_PAYOUT_ACCOUNT",
+        ),
+        (
+            changed("expectedRevision", Value::Null, replacement("110-2", 1)),
+            "INVALID_EXPECTED_REVISION",
+        ),
+    ] {
+        let (status, refused) =
+            answered(accounts.by_the_merchant(0, Method::PUT, "7").json(&body)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body} {refused}");
+        assert_eq!(refused["error"], code, "{body}");
+    }
+    for (body, code) in [
+        (
+            changed("holderBusinessNumber", json!("1"), first("110-1")),
+            "INVALID_BUSINESS_NUMBER",
+        ),
+        (
+            changed("source", json!("STAFF"), first("110-1")),
+            "INVALID_DESIGNATION_SOURCE",
+        ),
+    ] {
+        let (status, refused) = accounts.first_at(0, "8", &body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body} {refused}");
+        assert_eq!(refused["error"], code, "{body}");
+    }
+    let (status, _) = accounts.first_at(0, "07", &first("110-1")).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn two_instances_at_once_make_one_first_designation_and_let_one_change_through() {
+    let accounts = Accounts::start().await;
+    let mut barrier = accounts.banking.database.begin().await.unwrap();
+    hold(&mut barrier).await;
+    let (one, other) = (first("110-1"), first("110-2"));
+    let firsts = async {
+        tokio::join!(
+            accounts.first_at(0, "7", &one),
+            accounts.first_at(1, "7", &other)
+        )
+    };
+    tokio::pin!(firsts);
+    tokio::select! {
+        answers = &mut firsts => panic!("a designation did not wait {answers:?}"),
+        waited = timeout(PATIENCE, wait_for_claims(&mut barrier, 2)) => waited.unwrap(),
+    }
+    barrier.commit().await.unwrap();
+    let (one, other) = timeout(PATIENCE, firsts).await.unwrap();
+    assert_eq!(one, other);
+    assert_eq!(one.0, StatusCode::OK, "{}", one.1);
+
+    let mut barrier = accounts.banking.database.begin().await.unwrap();
+    hold(&mut barrier).await;
+    let changes = async {
+        tokio::join!(
+            accounts.replace_at(0, "7", "110-3", 1),
+            accounts.replace_at(1, "7", "110-4", 1)
+        )
+    };
+    tokio::pin!(changes);
+    tokio::select! {
+        answers = &mut changes => panic!("a change did not wait {answers:?}"),
+        waited = timeout(PATIENCE, wait_for_claims(&mut barrier, 2)) => waited.unwrap(),
+    }
+    barrier.commit().await.unwrap();
+    let (one, other) = timeout(PATIENCE, changes).await.unwrap();
+
+    let (won, lost) = if one.0 == StatusCode::OK {
+        (one, other)
+    } else {
+        (other, one)
+    };
+    assert_eq!((won.0, lost.0), (StatusCode::OK, StatusCode::CONFLICT));
+    assert_eq!(lost.1["payoutAccount"], won.1);
+    assert_eq!(accounts.rows().await.len(), 2);
+}
+
+async fn hold(db: &mut sqlx::PgConnection) {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('7', 292))")
+        .execute(db)
+        .await
+        .unwrap();
+}

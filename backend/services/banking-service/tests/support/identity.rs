@@ -17,7 +17,23 @@ pub async fn callers() -> (Verifier, HeaderValue, HeaderValue) {
     identities(NAME, REMITTANCE).await
 }
 
+pub const GATEWAY_SUBJECT: &str =
+    "system:serviceaccount:envoy-gateway-system:envoy-local-gateway-1";
+
+pub fn subject(service: &str) -> String {
+    format!("system:serviceaccount:local:{service}")
+}
+
 pub async fn identities(audience: &str, caller: &str) -> (Verifier, HeaderValue, HeaderValue) {
+    let (verifier, [caller, payment]) =
+        proven(audience, [&subject(caller), &subject(PAYMENT)]).await;
+    (verifier, caller, payment)
+}
+
+pub async fn proven<const N: usize>(
+    audience: &str,
+    subjects: [&str; N],
+) -> (Verifier, [HeaderValue; N]) {
     let rng = SystemRandom::new();
     let algorithm = &ECDSA_P256_SHA256_FIXED_SIGNING;
     let document = EcdsaKeyPair::generate_pkcs8(algorithm, &rng).unwrap();
@@ -48,9 +64,9 @@ pub async fn identities(audience: &str, caller: &str) -> (Verifier, HeaderValue,
         refetch_gap: Duration::ZERO,
     })
     .unwrap();
-    let signed = |caller| {
+    let signed = |subject: &str| {
         let claims = json!({
-            "iss":api, "aud":audience, "sub":format!("system:serviceaccount:local:{caller}"),
+            "iss":api, "aud":audience, "sub":subject,
             "exp": SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs()+300
         });
         let message = format!(
@@ -65,5 +81,5 @@ pub async fn identities(audience: &str, caller: &str) -> (Verifier, HeaderValue,
         value.set_sensitive(true);
         value
     };
-    (verifier, signed(caller), signed(PAYMENT))
+    (verifier, subjects.map(signed))
 }

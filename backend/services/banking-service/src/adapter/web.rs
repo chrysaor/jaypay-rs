@@ -451,7 +451,7 @@ async fn register<B: Bank + 'static>(
         )
         .answer(StatusCode::NOT_FOUND),
         Err(RegisterFailed::AccountRefused(refusal)) => {
-            account_refused(refusal).answer(StatusCode::BAD_REQUEST)
+            refused_account(refusal).answer(StatusCode::BAD_REQUEST)
         }
         Err(RegisterFailed::AccountNotConfirmed) => account_not_confirmed(),
         Err(RegisterFailed::MembershipNotConfirmed) => Rejection::new(
@@ -520,7 +520,11 @@ async fn info<B: Bank + 'static>(
     .into_response()
 }
 
-fn account_refused(refusal: AccountRefusal) -> Rejection {
+pub(super) fn account_refused(refusal: AccountRefusal) -> Response {
+    refused_account(refusal).answer(StatusCode::BAD_REQUEST)
+}
+
+fn refused_account(refusal: AccountRefusal) -> Rejection {
     match refusal {
         AccountRefusal::CompanyAccount => company_account("member's"),
         AccountRefusal::NoSuchAccount => Rejection::new(

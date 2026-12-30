@@ -12,6 +12,7 @@ pub use disagreement::{
     disagreement,
 };
 
+pub mod payout_account;
 mod payout_evidence;
 pub use payout_evidence::{
     EvidenceStep, HoldCause, PayoutEvidence, SentBack, after_an_answer, refusals_of_the_account,
@@ -523,6 +524,12 @@ pub fn well_formed_request_id(request_id: &str) -> bool {
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct BusinessNumber(String);
+
+impl std::fmt::Debug for BusinessNumber {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("BusinessNumber(not shown)")
+    }
+}
 
 impl BusinessNumber {
     const DIGITS: usize = 10;

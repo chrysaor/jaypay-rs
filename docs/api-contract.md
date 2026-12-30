@@ -38,6 +38,7 @@ The two endpoints under `/banking/firmbanking/recharge` are the charge and the r
 | banking-service | GET | `/banking/account/{membershipId}/changes` |
 | banking-service | GET | `/banking/statement-reconciliation/differences` |
 | banking-service | GET | `/banking/statement-reconciliation/differences/{differenceId}/changes` |
+| banking-service | GET | `/banking/payout-accounts/{merchantId}` |
 | banking-service | GET | `/banking/payout-batches/{batchId}/cancel-requests` |
 | banking-service | GET | `/banking/jobs` |
 | banking-service | GET | `/banking/jobs/{name}` |
@@ -55,6 +56,8 @@ The two endpoints under `/banking/firmbanking/recharge` are the charge and the r
 | banking-service | POST | `/banking/firmbanking/recharge/rollback` |
 | banking-service | POST | `/banking/firmbanking/request` |
 | banking-service | POST | `/banking/firmbanking/void` |
+| banking-service | POST | `/banking/payout-accounts/{merchantId}/designation` |
+| banking-service | PUT | `/banking/payout-accounts/{merchantId}` |
 | banking-service | POST | `/banking/payout-batches/prepare` |
 | banking-service | POST | `/banking/jobs/{name}/pause` |
 | banking-service | POST | `/banking/jobs/{name}/resume` |
@@ -792,6 +795,84 @@ Response body: `object`
 ### POST `/banking/jobs/{name}/run-now`
 
 `POST /banking/jobs/{name}/run-now` asks for one run of the job outside its schedule, which the next look starts, a minute later at most. It takes the body and gives the answer and the errors of [`POST /wallet/jobs/{name}/run-now`](#post-walletjobsnamerun-now).
+
+### GET `/banking/payout-accounts/{merchantId}`
+
+`GET /banking/payout-accounts/{merchantId}` answers the account a merchant is paid to. It and the two routes after it exist only with `BANKING_PAYOUT_ACCOUNTS`, which is off, and the gateway has none of them. No payout reads this account yet. Decision [0296](decisions/0296-a-merchant-has-a-payout-account-of-its-own-checked-where-the-money-leaves.md).
+
+It answers the merchant itself through the customer site, the staff through the admin console and payment-service with its proven name. Another member is refused with 403 `NOT_YOUR_MEMBERSHIP` and every other caller with 403 `PAYOUT_ACCOUNT_CALLER_NOT_ALLOWED`. A merchant without a designation is 404 `PAYOUT_ACCOUNT_NOT_DESIGNATED`, and its [funding account](#get-bankingaccountmembershipid) is never answered in its place. `bankAccountNumber` shows the last four characters only, to everybody and also in a 409. `revision` counts the designations of the merchant from 1. `eligibleAt` is the first moment a payout may leave to this account: 09:00 in the business time zone on the second Korean banking day after the day of `designatedAt`.
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `bankAccountNumber` | `string` |
+| `bankCode` | `string` |
+| `bankName` | `string` |
+| `designatedAt` | `string` |
+| `eligibleAt` | `string` |
+| `merchantId` | `string` |
+| `revision` | `int64` |
+| `source` | `one of ADMISSION, SEED, MERCHANT` |
+
+### PUT `/banking/payout-accounts/{merchantId}`
+
+`PUT /banking/payout-accounts/{merchantId}` changes the payout account of a merchant, and leaves the funding account of the member as it is.
+
+- Only the merchant itself, signed in on the customer site, behind a gateway that proved its name. The staff, a service and a caller whose name is only declared get 403 `PAYOUT_ACCOUNT_ONLY_BY_ITS_MERCHANT`, and another member 403 `NOT_YOUR_MEMBERSHIP`, before anything is read.
+- `bankCode` is the three digits of a bank in the list of banking-service. `bankAccountNumber` has a digit in it and at most 64 characters. An account number of digits, `-` and spaces is kept as its digits, zeros at the front included, and any other as it is written. Otherwise 400 `INVALID_PAYOUT_ACCOUNT`.
+- `expectedRevision` is the `revision` the merchant saw. Under the lock of the merchant it has to be the last one, or 409 `PAYOUT_ACCOUNT_CHANGED` with the account of now in `payoutAccount`. A request that names the account of now is answered with it whatever revision it sends, and starts no new wait.
+- The bank confirms the account and that the business number of the first designation holds it. A refusal answers as a [registration](#post-bankingaccountregister) does, and no answer is 503 `BANK_ACCOUNT_NOT_CONFIRMED`. The designation of before stays then, and nothing is applied later.
+- 409 `PAYOUT_ACCOUNT_NOT_DESIGNATED` for a merchant without a first designation. 503 `BANK_HOLIDAYS_NOT_LISTED` when the wait reaches a year whose bank holidays this release does not list.
+
+One real account of a merchant keeps one id, also when the merchant comes back to it, and every change is a new revision with a wait of its own.
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `bankAccountNumber` | `string` |
+| `bankCode` | `string` |
+| `expectedRevision` | `int64` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `bankAccountNumber` | `string` |
+| `bankCode` | `string` |
+| `bankName` | `string` |
+| `designatedAt` | `string` |
+| `eligibleAt` | `string` |
+| `merchantId` | `string` |
+| `revision` | `int64` |
+| `source` | `one of ADMISSION, SEED, MERCHANT` |
+
+### POST `/banking/payout-accounts/{merchantId}/designation`
+
+`POST /banking/payout-accounts/{merchantId}/designation` makes the first designation of a merchant. Only payment-service with its proven name, or 403 `PAYOUT_ACCOUNT_CALLER_NOT_ALLOWED`. A merchant that has a designation keeps it, and the request is answered with it whatever it names, so a repeat and a second source change nothing. `source` says why it is made: `ADMISSION`, `SEED` for a merchant of before, or `MERCHANT` when the merchant named the account itself, or 400 `INVALID_DESIGNATION_SOURCE`. The bank confirms the account for `holderBusinessNumber`, as in the `PUT`, and the number is kept with the designation for the changes after it. The first designation waits like every other.
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `bankAccountNumber` | `string` |
+| `bankCode` | `string` |
+| `holderBusinessNumber` | `string` |
+| `source` | `one of ADMISSION, SEED, MERCHANT` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `bankAccountNumber` | `string` |
+| `bankCode` | `string` |
+| `bankName` | `string` |
+| `designatedAt` | `string` |
+| `eligibleAt` | `string` |
+| `merchantId` | `string` |
+| `revision` | `int64` |
+| `source` | `one of ADMISSION, SEED, MERCHANT` |
 
 ### POST `/banking/payout-batches/prepare`
 

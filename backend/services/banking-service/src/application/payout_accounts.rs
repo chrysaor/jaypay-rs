@@ -1,0 +1,140 @@
+use std::future::Future;
+
+use super::{Bank, StoreFailed};
+use crate::domain::{
+    AccountCheck, AccountRefusal, BusinessNumber, CompanyAccount,
+    payout_account::{Designating, Designation, Destination, Expected, Source},
+};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Kept {
+    Designated(Designation),
+    Before(Designation),
+    ChangedMeanwhile(Designation),
+    NotDesignated,
+    HolidaysNotListed { year: i32 },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NotChanged {
+    ChangedMeanwhile(Box<Designation>),
+    NotDesignated,
+    AccountRefused(AccountRefusal),
+    AccountNotConfirmed,
+    HolidaysNotListed { year: i32 },
+    StoreFailed,
+}
+
+impl From<StoreFailed> for NotChanged {
+    fn from(_: StoreFailed) -> Self {
+        Self::StoreFailed
+    }
+}
+
+pub trait Designations: Send + Sync {
+    fn current(
+        &self,
+        merchant_id: i64,
+    ) -> impl Future<Output = Result<Option<Designation>, StoreFailed>> + Send;
+
+    fn designate(
+        &self,
+        designating: &Designating,
+    ) -> impl Future<Output = Result<Kept, StoreFailed>> + Send;
+}
+
+pub struct FirstDesignation {
+    pub merchant_id: i64,
+    pub destination: Destination,
+    pub holder: BusinessNumber,
+    pub source: Source,
+    pub actor: String,
+}
+
+pub struct PayoutAccounts<S, B> {
+    store: S,
+    bank: B,
+    company: CompanyAccount,
+}
+
+impl<S: Designations, B: Bank> PayoutAccounts<S, B> {
+    pub fn new(store: S, bank: B, company: CompanyAccount) -> Self {
+        Self {
+            store,
+            bank,
+            company,
+        }
+    }
+
+    pub async fn current(&self, merchant_id: i64) -> Result<Option<Designation>, StoreFailed> {
+        self.store.current(merchant_id).await
+    }
+
+    pub async fn designate_first(
+        &self,
+        first: FirstDesignation,
+    ) -> Result<Designation, NotChanged> {
+        if let Some(before) = self.store.current(first.merchant_id).await? {
+            return Ok(before);
+        }
+        self.confirmed(Designating {
+            merchant_id: first.merchant_id,
+            destination: first.destination,
+            holder: first.holder,
+            source: first.source,
+            actor: first.actor,
+            expected: Expected::NoDesignation,
+        })
+        .await
+    }
+
+    pub async fn replace(
+        &self,
+        merchant_id: i64,
+        destination: Destination,
+        seen: i64,
+    ) -> Result<Designation, NotChanged> {
+        let now = self
+            .store
+            .current(merchant_id)
+            .await?
+            .ok_or(NotChanged::NotDesignated)?;
+        if now.destination == destination {
+            return Ok(now);
+        }
+        if now.revision != seen {
+            return Err(NotChanged::ChangedMeanwhile(Box::new(now)));
+        }
+        self.confirmed(Designating {
+            merchant_id,
+            destination,
+            holder: now.holder,
+            source: Source::Merchant,
+            actor: merchant_id.to_string(),
+            expected: Expected::Revision(seen),
+        })
+        .await
+    }
+
+    async fn confirmed(&self, designating: Designating) -> Result<Designation, NotChanged> {
+        let destination = &designating.destination;
+        if self.company.is_written_as(destination.account_number()) {
+            return Err(NotChanged::AccountRefused(AccountRefusal::CompanyAccount));
+        }
+        match self.bank.check_account(
+            destination.bank().name(),
+            destination.account_number(),
+            Some(&designating.holder),
+        ) {
+            AccountCheck::Confirmed => {}
+            AccountCheck::Refused(refusal) => return Err(NotChanged::AccountRefused(refusal)),
+            AccountCheck::NoAnswer => return Err(NotChanged::AccountNotConfirmed),
+        }
+        match self.store.designate(&designating).await? {
+            Kept::Designated(designation) | Kept::Before(designation) => Ok(designation),
+            Kept::ChangedMeanwhile(now) => Err(NotChanged::ChangedMeanwhile(Box::new(now))),
+            Kept::NotDesignated => Err(NotChanged::NotDesignated),
+            Kept::HolidaysNotListed { year } => Err(NotChanged::HolidaysNotListed { year }),
+        }
+    }
+}

@@ -52,6 +52,10 @@ The rest are choices of the implementation and can be changed without the owner.
 
 **The time of a change.** The registration sets `READ COMMITTED` itself, so what it reads after the lock is what the request before it committed, and writes `changed_at` from `clock_timestamp()` after the lock.
 
+**The payout account.** `merchant_bank_account` has one row for one bank code and account number of a merchant, kept by a unique constraint, and `payout_designation` one row for each revision. No row is changed. The id of an account comes from the sequence of the registrations, so no id names a payout account here and a registration in what the ledger recorded before. A designation keeps the business number the bank confirmed as the holder. A change is compared with that number, so no request states its own holder and banking-service asks no other service. The column cannot be empty, so there is no designation whose holder was not compared.
+
+**Closed until the cutover.** The routes exist only with `BANKING_PAYOUT_ACCOUNTS`, and a change needs a gateway that proved its name, which the default Compose does not have.
+
 ## What we gave up
 
 - Until the payout account is built, a merchant that goes back to an account has another id for it, as before. The sender of batches is off.
