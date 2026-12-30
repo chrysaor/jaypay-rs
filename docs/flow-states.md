@@ -691,6 +691,22 @@ money-service. The truth is the one row of `single_payout_grant_closure`, money 
 - The evidence of a reservation of before is taken as before: the movement, the cancellation, the refusal, the return and the hold.
 - The grant of a [batch](#batches-of-the-payouts) is another table and is not closed by this row.
 
+## The verdict on a payout of the old sender
+
+payment-service. Read only: nothing is written, and the verdict is derived on each read from `payment`, `payout_payment` and `payout`, for a payment without a row of `payout_preparation`. [`GET /payment/old-payouts/preview`](api-contract.md#get-paymentold-payoutspreview) counts them. The cutover of [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073) acts on the verdict in a later part.
+
+An attempt proves that money moved when it is `PAID`, `PAID_DESPITE_REFUSAL`, `CLOSED_AS_PAID` or `CLOSED_BUT_PAID`. It proves that nothing was sent when it is `NOT_SENT`, `REFUSED`, or `CLOSED_AS_NOT_PAID` unless a person closed it before the bank answered and the bank has not answered since. Every other attempt, and one in a state this version does not know, proves nothing.
+
+| Verdict | Attempts | What the cutover does | What a person can do |
+| --- | --- | --- | --- |
+| `ATTEMPT_NOT_PROVED` | One or more prove nothing, whatever the others prove | Stops | Have the bank asked, or close the payout with evidence, see [Settlement and payout](#settlement-and-payout) |
+| `MOVED_MORE_THAN_ONCE` | All proved, money moved twice or more | Stops | Compare with the statement of the bank and correct by a new entry |
+| `ENDS_THE_OLD_WAY` | All proved, money moved once | Nothing, settlement settles the payment | None |
+| `TO_HAND_OVER` | One or more, all proved not sent | Hands the payout the ledger recorded to the batches, after the closure | None |
+| `TO_ASK_THE_LEDGER` | None | Asks the ledger and the bank: a payout that was recorded is handed over, one that nobody recorded is put up to be recorded, anything else stops | None |
+
+A payment without an attempt is never handed over because "every attempt was proved not sent" holds for an empty list.
+
 ## Batches of the payouts
 
 money-service, behind `MONEY_PAYOUT_DISPATCH_GRANTS`, which is off. A request closes the target of a batch in `payout_batch_draft`, and a job makes the batch from it. The truth is `payout_batch`, one row for a merchant and a day, with its payments in `payout_batch_item` and its grant in `payout_batch_reservation`. banking-service sends a granted batch once, see [below](#a-batch-of-payouts-at-the-bank). What the bank did comes back over [the evidence](api-contract.md#post-ledgerpayout-batchesevidence) and is kept in `payout_batch_evidence`. The transaction that takes it books what the bank moved, once for the batch, and puts the work on each payment in `payout_batch_work`, which the scheduled job `post-the-payments-of-batches` does in parts of up to 1,000 payments. The entry of a movement and that of a return are each [matched with one line of the statement](#lines-of-the-bank-and-entries-of-the-ledger-matched-by-request). payment-service asks for the batches, see [its side](#batches-of-the-payouts-in-payment-service). Staff see how far each batch is on the [Payout batches page](api-contract.md#get-ledgerpayout-progressbatches), which can have a stopped record checked again and has no other action. Every switch stays off. See [0291](decisions/0291-a-merchant-is-paid-once-a-banking-day-by-one-transfer-for-many-payments.md).
