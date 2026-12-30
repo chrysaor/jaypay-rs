@@ -79,10 +79,7 @@ impl<'a> Asked<'a> {
             request,
             payout: request.payout(),
             command: request.command(Some(caller)),
-            obligation: PayoutObligation {
-                for_batch: true,
-                ..request.obligation()
-            },
+            obligation: request.obligation(),
         }
     }
 
@@ -97,6 +94,7 @@ impl<'a> Asked<'a> {
                 kept.entry == self.payout
                     && !command_differs
                     && obligation.same_obligation_as(&self.obligation)
+                    && obligation.in_batch_input
             })
             .cloned()
     }

@@ -271,9 +271,11 @@ fn paid_in_the_batch(payments: i64) -> [String; 3] {
         ),
         format!(
             "INSERT INTO payout_obligation (payment_id, debit_request_id, entry_key, merchant_id, owed, \
-                 offset_kept, sent, provenance, control_incarnation, control_revision, for_batch, batch_order) \
-               SELECT nth, 'payment-' || nth || '-decrease', key, 5, 1, 0, 1, 'LIVE', incarnation, revision, true, nth \
+                 offset_kept, sent, provenance, control_incarnation, control_revision) \
+               SELECT nth, 'payment-' || nth || '-decrease', key, 5, 1, 0, 1, 'LIVE', incarnation, revision \
                FROM ({day}) paid CROSS JOIN payout_control; \
+             INSERT INTO payout_batch_input (payment_id, merchant_id, batch_order) \
+               SELECT nth, 5, nth FROM ({day}) paid; \
              INSERT INTO payout_batch_item (batch_id, payment_id, sent) \
                SELECT '{BATCH}', nth, 1 FROM ({day}) paid; \
              ANALYZE"

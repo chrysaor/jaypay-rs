@@ -58,18 +58,18 @@ const NEXT: &str = concat!(
      ORDER BY served_at, batch_id LIMIT 1 FOR NO KEY UPDATE SKIP LOCKED"
 );
 
-const PAYMENTS: &str = "SELECT owed.payment_id, owed.batch_order, owed.debit_request_id, owed.merchant_id, \
+const PAYMENTS: &str = "SELECT owed.payment_id, listed.batch_order, owed.debit_request_id, owed.merchant_id, \
          owed.owed, owed.offset_kept, owed.sent, owed.fee, \
          coalesce(owed.provenance = 'LIVE' AND owed.currency = $4 AND owed.control_incarnation = $5, false) \
            AS as_recorded, \
          mine.sent AS taken_in \
-     FROM payout_obligation owed \
+     FROM payout_batch_input listed JOIN payout_obligation owed USING (payment_id) \
      LEFT JOIN payout_batch_item mine ON mine.batch_id = $7 AND mine.payment_id = owed.payment_id \
-     WHERE owed.merchant_id = $1 AND owed.for_batch AND owed.sent > 0 \
-       AND owed.batch_order > $2 AND owed.batch_order <= $3 \
+     WHERE listed.merchant_id = $1 AND owed.merchant_id = $1 AND owed.sent > 0 \
+       AND listed.batch_order > $2 AND listed.batch_order <= $3 \
        AND NOT EXISTS (SELECT 1 FROM payout_batch_item item \
                        WHERE item.payment_id = owed.payment_id AND item.batch_id <> $7 AND item.released_at IS NULL) \
-     ORDER BY owed.batch_order LIMIT $6";
+     ORDER BY listed.batch_order LIMIT $6";
 
 const PUT_IN: &str = "INSERT INTO payout_batch_item (batch_id, payment_id, sent, sent_again) \
      SELECT $1, item.payment_id, item.sent, EXISTS ( \

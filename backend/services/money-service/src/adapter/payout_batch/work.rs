@@ -52,7 +52,7 @@ const PAYMENTS: &str = "SELECT item.payment_id, item.sent, item.released_at IS N
          item.sent_again, \
          coalesce(owed.merchant_id, 0) AS merchant_id, coalesce(owed.owed, 0) AS owed, \
          coalesce(owed.offset_kept, 0) AS offset_kept, \
-         coalesce(owed.for_batch AND owed.provenance = 'LIVE' AND owed.merchant_id = batch.merchant_id \
+         coalesce(listed.payment_id IS NOT NULL AND owed.provenance = 'LIVE' AND owed.merchant_id = batch.merchant_id \
            AND owed.sent = item.sent AND owed.currency = batch.currency \
            AND (batch.closed_as = 'NOT_SENT' AND granted.batch_id IS NULL \
              OR owed.control_incarnation = granted.incarnation \
@@ -60,6 +60,7 @@ const PAYMENTS: &str = "SELECT item.payment_id, item.sent, item.released_at IS N
      FROM payout_batch_item item JOIN payout_batch batch USING (batch_id) \
      LEFT JOIN payout_batch_reservation granted USING (batch_id) \
      LEFT JOIN payout_obligation owed USING (payment_id) \
+     LEFT JOIN payout_batch_input listed USING (payment_id) \
      WHERE item.batch_id = $1 AND item.payment_id > $2 ORDER BY item.payment_id LIMIT $3";
 
 const COMMANDS: &str = "SELECT command.business_id, coalesce(command.operation = $2 AND command.caller = $3 \

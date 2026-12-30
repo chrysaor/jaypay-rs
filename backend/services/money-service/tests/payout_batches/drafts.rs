@@ -594,7 +594,7 @@ async fn a_payout_that_differs_from_what_was_recorded_stops_its_draft_for_a_pers
             "PAYMENT_DIFFERS",
         ),
         (
-            "UPDATE payout_obligation SET for_batch = false, batch_order = NULL WHERE payment_id = {id}",
+            "DELETE FROM payout_batch_input WHERE payment_id = {id}",
             "TOTAL_DIFFERS",
         ),
     ] {

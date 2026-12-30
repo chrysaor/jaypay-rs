@@ -10,7 +10,7 @@ use money_service::domain::payout_batch::MOST_PAYMENTS_OF_A_RECORDING;
 
 const MANY: i64 = 1_000 * PRICE;
 const PATH: &str = "/ledger/payout-batches/payouts";
-const RECORDED: &str = "SELECT count(*) FROM payout_obligation WHERE for_batch";
+const RECORDED: &str = "SELECT count(*) FROM payout_batch_input";
 const ENTRIES: &str = "SELECT count(*) FROM ledger_entry WHERE entry_key LIKE 'payout:%'";
 const COMMANDS: &str = "SELECT count(*) FROM ledger_command WHERE scope = 'PAYOUT'";
 const FACTS: &str = "SELECT count(*) FROM ledger_fact WHERE entry_key LIKE 'payout:%'";

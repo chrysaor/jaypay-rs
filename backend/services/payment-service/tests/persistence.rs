@@ -8,7 +8,7 @@ use payment_service::{
         metrics::{MerchantReconciliationGauges, UnpaidGauges},
         persistence::{PgStore, migrations},
     },
-    application::{Payments, PayoutAuthority, Payouts, Refunds},
+    application::{Payments, PayoutAuthority, PayoutBatches, Payouts, Refunds},
     domain::{
         BankAccount, BankAnswer, BankRefusal, Charge, FeeRate, MembershipId, NewPayment,
         PaymentStatus, PayoutAttempt, PayoutEffect, PayoutStatus, Price, QuoteDiscard, RequestId,
@@ -238,6 +238,11 @@ async fn settles_only_a_paid_payment_and_only_once() {
         .answered(&paid_out, &BankAnswer::Landed, Duration::from_secs(3600))
         .await
         .unwrap();
+    assert!(!store.settle_what_the_offset_took_whole(id).await.unwrap());
+    assert_eq!(
+        store.find(id).await.unwrap().unwrap().status,
+        PaymentStatus::Paid
+    );
     assert!(store.settle(id).await.unwrap());
     assert!(!store.settle(id).await.unwrap());
     let settled = store.find(id).await.unwrap().unwrap();

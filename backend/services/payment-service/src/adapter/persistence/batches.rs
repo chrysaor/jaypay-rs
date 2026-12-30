@@ -512,6 +512,18 @@ impl PayoutBatches for PgStore {
         .await
     }
 
+    async fn settle_what_the_offset_took_whole(&self, payment: i64) -> Result<bool, StoreFailed> {
+        self.changed(
+            sqlx::query(
+                "UPDATE payment SET payment_status = 'SETTLED', settled_at = now() \
+                 WHERE payment_id = $1 AND payment_status = 'PAID' \
+                   AND payout_owed = payout_offset AND payout_posted_at IS NOT NULL",
+            )
+            .bind(payment),
+        )
+        .await
+    }
+
     async fn settle_payments(
         &self,
         batch: &PayoutBatch,
