@@ -394,3 +394,112 @@ async fn a_remittance_a_top_up_and_any_other_transfer_pass_after_the_closure() {
     assert_eq!(status, StatusCode::OK, "{answer}");
     assert_eq!(banking.rows(REFUSED).await, ["0 "]);
 }
+
+const TRANSFERS: &str = "/banking/old-payout-sender/transfers";
+
+async fn proved(banking: &Banking, request_ids: &[&str]) -> (StatusCode, serde_json::Value) {
+    let asked: Vec<String> = request_ids
+        .iter()
+        .map(|request_id| format!("requestId={request_id}"))
+        .collect();
+    banking
+        .get(&format!("{TRANSFERS}?{}", asked.join("&")))
+        .await
+}
+
+#[tokio::test]
+async fn the_transfers_of_the_old_sender_are_proved_by_the_record_and_the_bank_only_after_the_closure()
+ {
+    let banking = Banking::start().await;
+    let (moved, refused, lost, never) = (old_payout(), old_payout(), old_payout(), old_payout());
+    banking.transfer(&moved, "561", "3000").await;
+    banking.bank.refuse("562");
+    banking.transfer(&refused, "562", "3000").await;
+    banking.bank.lose_answers("563");
+    banking.transfer(&lost, "563", "3000").await;
+    let all = [
+        moved.as_str(),
+        refused.as_str(),
+        lost.as_str(),
+        never.as_str(),
+    ];
+
+    let (status, open) = proved(&banking, &all).await;
+
+    assert_eq!(status, StatusCode::OK, "{open}");
+    assert_eq!(open["closed"], false);
+    let of = |answer: &serde_json::Value| -> Vec<String> {
+        answer["transfers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|transfer| {
+                format!(
+                    "{} {} {}",
+                    transfer["kept"].as_str().unwrap_or("-"),
+                    transfer["bank"].as_str().unwrap_or("-"),
+                    transfer["proved"].as_str().unwrap()
+                )
+            })
+            .collect()
+    };
+    assert_eq!(
+        of(&open),
+        [
+            "SUCCEEDED LANDED MOVED",
+            "FAILED REFUSED NOTHING",
+            "PENDING LANDED NOTHING",
+            "- NEVER_RECEIVED NOTHING",
+        ]
+    );
+    assert_eq!(open["transfers"][0]["requestId"], moved);
+
+    old_payout_sender::close(&banking.database, &staff(), "payment-service")
+        .await
+        .unwrap();
+    let (_, closed) = proved(&banking, &all).await;
+
+    assert_eq!(closed["closed"], true);
+    assert_eq!(
+        of(&closed),
+        [
+            "SUCCEEDED LANDED MOVED",
+            "FAILED REFUSED NOT_SENT",
+            "PENDING LANDED NOTHING",
+            "- NEVER_RECEIVED NOT_SENT",
+        ]
+    );
+    banking.bank.answers_inquiry(&never, None);
+    let (_, silent) = proved(&banking, &[&never]).await;
+    assert_eq!(of(&silent), ["- - NOTHING"]);
+    assert_eq!(
+        banking.answer_of_the_bank(&lost).await.unwrap(),
+        "PENDING - - - - - false"
+    );
+    assert_eq!(banking.status_of(&never).await, None);
+}
+
+#[tokio::test]
+async fn only_transfers_of_the_old_sender_are_asked_about_and_not_by_a_member() {
+    let banking = Banking::start().await;
+    let other = new_request_id();
+    let old = old_payout();
+    let many: Vec<String> = (0..101).map(|_| old_payout()).collect();
+    let many: Vec<&str> = many.iter().map(String::as_str).collect();
+
+    for asked in [
+        vec![],
+        vec![other.as_str()],
+        vec![old.as_str(), "not a key"],
+        many,
+    ] {
+        let (status, answer) = proved(&banking, &asked).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
+        assert_eq!(answer["error"], "INVALID_OLD_TRANSFERS_ASKED");
+    }
+    let (status, answer) = banking
+        .get_as(&format!("{TRANSFERS}?requestId={old}"), "7")
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{answer}");
+    assert_eq!(answer["error"], "OLD_TRANSFERS_NOT_FOR_A_MEMBER");
+}

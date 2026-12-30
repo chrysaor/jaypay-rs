@@ -8,6 +8,7 @@ Unreleased decisions stay here until their release ships. The release column nam
 
 | # | Decision | Release | Status | Evidence |
 | --- | --- | --- | --- | --- |
+| [0303](0303-a-transfer-of-the-old-sender-is-proved-by-the-record-and-the-bank-after-the-closure.md) | A transfer of the old sender is proved by the record and the bank after the closure | 0.23.0 (unreleased) | accepted | [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073) |
 | [0300](0300-the-single-grant-of-the-ledger-is-closed-under-the-lock-of-the-budget.md) | The single grant of the ledger is closed under the lock of the budget | 0.23.0 (unreleased) | accepted | [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073) |
 | [0299](0299-the-old-payout-sender-is-closed-where-the-bank-is-written.md) | The old payout sender is closed where the bank is written | 0.23.0 (unreleased) | accepted | [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073) |
 | [0298](0298-the-bank-compares-the-holder-of-a-merchant-account-by-its-business-number.md) | The bank compares the holder of a merchant account by its business number | 0.23.0 (unreleased) | accepted | [#1087](https://github.com/chrysaor/jaypay-rs/issues/1087) |

@@ -150,6 +150,7 @@ Send a request that moves money again under the same request id. A repeat then m
 | `INVALID_MERCHANT_STATUS` | 400 | payment-service | Send a merchantStatus of ACTIVE or SUSPENDED. | Change the request. The same request gets the same answer. |
 | `INVALID_OBLIGATION_ID` | 400 | money-service | Send the id of the obligation, a number from 1. | Change the request. The same request gets the same answer. |
 | `INVALID_OFFSET` | 400 | money-service | Send the offset kept for what the merchant owes as a whole number from 0 to the amount, or no offset. | Change the request. The same request gets the same answer. |
+| `INVALID_OLD_TRANSFERS_ASKED` | 400 | banking-service | Send 1 to 100 requestId, each the request id of a payout of the old sender. | Send only request ids that start with `settlement-`, at most 100 in one request. |
 | `INVALID_ORDER` | 400 | shop-server | An order holds products of the shop, each once, in a quantity from 1 to 20. | Change the request. The same request gets the same answer. |
 | `INVALID_ORDER_ID` | 400 | payment-service | Send an orderId of 1 to 64 letters, digits, '-' or '_'. | Change the request. The same request gets the same answer. |
 | `INVALID_ORDER_NAME` | 400 | payment-service | Send an orderName of 1 to 100 characters. | Change the request. The same request gets the same answer. |
@@ -231,6 +232,7 @@ Send a request that moves money again under the same request id. A repeat then m
 | `OBLIGATION_NOT_FOUND` | 404 | money-service | No coverage obligation of the bank balance has this id. | Change the request. The same request gets the same answer. |
 | `OFFSET_OVER_THE_RECEIVABLE` | 409 | money-service | The merchant owes less than the offset, so the payout was not recorded. | Read the record again before another attempt. Nothing changed. |
 | `OLD_PAYOUT_SENDER_CLOSED` | 403 | banking-service | The sender of one payout for each payment is closed. Nothing was sent to the bank. | Do not send it again. The payment is paid by the batch of its merchant, see [the closure](flow-states.md#the-closure-of-the-old-payout-sender). The operator reads `old_payout_sender_closure`, see [the runbook](runbooks/payout-sender-cutover.md#the-closure-of-the-old-sender-at-the-bank). |
+| `OLD_TRANSFERS_NOT_FOR_A_MEMBER` | 403 | banking-service | Only the staff and the services read what the transfers of the old payout sender prove. | Read it as the staff. |
 | `OLD_TOP_UP_NOT_CONFIRMED` | 503 | wallet-service | Whether the ledger used this requestId could not be checked, so nothing changed. Send the same request again. | Send the same request again, after the seconds of `Retry-After` when the answer has the header. When it stays, the operator reads the log of wallet-service, see [the runbook](runbooks/wallet-top-ups.md#the-retirement-of-the-old-top-ups-that-wallet-service-keeps). |
 | `ORDER_ID_REUSED` | 409 | payment-service | This orderId already has a checkout session with another amount, orderName or returnUrl. | Read the record again before another attempt. Nothing changed. |
 | `ORDER_NOT_FOUND` | 404 | shop-server | The shop holds no order with this id. | Check the id. |
