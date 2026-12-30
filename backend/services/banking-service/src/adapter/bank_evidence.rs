@@ -26,9 +26,9 @@ pub(super) async fn observe_in(
         refusal,
     )
     .await?;
-    let outcome: Option<(String, i64)> = sqlx::query_as(
+    let outcome: Option<(String, Option<i64>)> = sqlx::query_as(
         "SELECT kind, transaction_number FROM payout_batch_delivery
-         WHERE batch_id = $1 AND kind IN ('MOVEMENT', 'REFUSAL', 'CANCELLATION')",
+         WHERE batch_id = $1 AND kind IN ('MOVEMENT', 'REFUSAL', 'CANCELLATION', 'NOT_SENT')",
     )
     .bind(attempt.batch_id)
     .fetch_optional(&mut *db)
@@ -48,7 +48,7 @@ pub(super) async fn observe_in(
                     });
                     queue(db, attempt.batch_id, kind, number, of_the_account).await
                 }
-                (Some(number), Some((_, before))) if number == before => Ok(()),
+                (Some(number), Some((_, before))) if Some(number) == before => Ok(()),
                 _ => hold(db, &attempt.attempt_key, HoldCause::BankAnswer, zone).await,
             }
         }
@@ -296,8 +296,25 @@ pub(super) async fn proven(
         PayoutEvidence::Refusal => closing_in(db, batch_id, kind, "REFUSED").await,
         PayoutEvidence::Cancellation => closing_in(db, batch_id, kind, "CANCELLED").await,
         PayoutEvidence::Return => return_in(db, batch_id, zone).await,
-        PayoutEvidence::Hold => Ok(None),
+        PayoutEvidence::NotSent | PayoutEvidence::Hold => Ok(None),
     }
+}
+
+pub(super) async fn still_not_sent(
+    db: &mut PgConnection,
+    batch_id: PayoutPublicId,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT NOT EXISTS (SELECT FROM payout_batch_bank_evidence
+                            WHERE batch_id = $1 AND answer NOT IN ('NEVER_RECEIVED', 'NO_ANSWER'))
+            AND NOT EXISTS (SELECT FROM bank_transfer WHERE request_id = a.attempt_key)
+            AND NOT EXISTS (SELECT FROM pretend_bank_received_transfer WHERE request_id = a.attempt_key)
+            AND NOT EXISTS (SELECT FROM bank_statement_line WHERE request_id = a.attempt_key)
+         FROM payout_batch_attempt a WHERE a.batch_id = $1",
+    )
+    .bind(batch_id)
+    .fetch_one(db)
+    .await
 }
 
 async fn closing_in(

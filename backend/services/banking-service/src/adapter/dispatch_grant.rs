@@ -141,7 +141,7 @@ impl Client {
         let (of_a_transfer, proven): (bool, bool) = sqlx::query_as(
             "SELECT EXISTS (SELECT FROM bank_transfer WHERE request_id = $2),
                     EXISTS (SELECT FROM payout_batch_delivery told
-                            WHERE told.batch_id = $1 AND told.kind IN ('MOVEMENT', 'REFUSAL', 'CANCELLATION')
+                            WHERE told.batch_id = $1 AND told.kind IN ('MOVEMENT', 'REFUSAL', 'CANCELLATION', 'NOT_SENT')
                               AND (told.kind = 'MOVEMENT' OR NOT EXISTS (
                                   SELECT FROM payout_batch_delivery hold
                                   WHERE hold.batch_id = $1 AND hold.kind = 'HOLD')))",

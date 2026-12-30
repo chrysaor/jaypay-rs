@@ -1,3 +1,5 @@
+pub const NOT_SENT: &str = "NOT_SENT";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BatchOutcome {
     Moved,
@@ -43,6 +45,7 @@ pub enum BatchEvidence {
         outcome: BatchOutcome,
         number: i64,
     },
+    NotSent,
     Return {
         movement_number: i64,
         returned: Returned,
@@ -95,6 +98,7 @@ impl BatchEvidence {
                 BatchOutcome::Refused { .. } => "REFUSAL",
                 BatchOutcome::Cancelled => "CANCELLATION",
             },
+            Self::NotSent => NOT_SENT,
             Self::Return { .. } => "RETURN",
             Self::Hold { .. } => "HOLD",
         }
@@ -104,21 +108,36 @@ impl BatchEvidence {
         match self {
             Self::Outcome { number, .. } => Some(*number),
             Self::Return { returned, .. } => Some(returned.number),
-            Self::Hold { .. } => None,
+            Self::NotSent | Self::Hold { .. } => None,
+        }
+    }
+
+    pub fn closes_as(&self) -> Option<&'static str> {
+        match self {
+            Self::Outcome { outcome, .. } => Some(outcome.closed_as()),
+            Self::NotSent => Some(NOT_SENT),
+            Self::Return { .. } | Self::Hold { .. } => None,
+        }
+    }
+
+    pub fn of_the_account(&self) -> Option<bool> {
+        match self {
+            Self::Outcome { outcome, .. } => outcome.of_the_account(),
+            Self::NotSent | Self::Return { .. } | Self::Hold { .. } => None,
         }
     }
 
     pub fn hold_number(&self) -> Option<i64> {
         match self {
             Self::Hold { number, .. } => Some(*number),
-            Self::Outcome { .. } | Self::Return { .. } => None,
+            Self::Outcome { .. } | Self::NotSent | Self::Return { .. } => None,
         }
     }
 
     pub fn sent_back(&self) -> Option<SentBack> {
         match self {
             Self::Hold { sent_back, .. } => Some(*sent_back),
-            Self::Outcome { .. } | Self::Return { .. } => None,
+            Self::Outcome { .. } | Self::NotSent | Self::Return { .. } => None,
         }
     }
 
@@ -127,14 +146,14 @@ impl BatchEvidence {
             Self::Hold {
                 cancelled_number, ..
             } => *cancelled_number,
-            Self::Outcome { .. } | Self::Return { .. } => None,
+            Self::Outcome { .. } | Self::NotSent | Self::Return { .. } => None,
         }
     }
 
     pub fn return_request_id(&self) -> Option<&str> {
         match self {
             Self::Return { returned, .. } => Some(&returned.request_id),
-            Self::Outcome { .. } | Self::Hold { .. } => None,
+            Self::Outcome { .. } | Self::NotSent | Self::Hold { .. } => None,
         }
     }
 }
@@ -184,6 +203,7 @@ pub enum EvidenceVerdict {
 pub struct BatchKnown {
     pub closed: bool,
     pub outcome: Option<(BatchOutcome, i64)>,
+    pub not_sent: bool,
     pub returned: Option<Returned>,
     pub held: Option<HeldBecause>,
 }
@@ -197,6 +217,7 @@ impl BatchKnown {
             BatchEvidence::Outcome { outcome, number } => {
                 (self.outcome == Some((*outcome, *number)), !self.closed)
             }
+            BatchEvidence::NotSent => (self.not_sent, !self.closed),
             BatchEvidence::Return {
                 movement_number,
                 returned,
@@ -227,7 +248,10 @@ impl BatchKnown {
                 },
                 Some(because),
             ) => because == HeldBecause::ToldByBanking,
-            (BatchEvidence::Outcome { .. } | BatchEvidence::Hold { .. }, Some(_)) => false,
+            (
+                BatchEvidence::Outcome { .. } | BatchEvidence::NotSent | BatchEvidence::Hold { .. },
+                Some(_),
+            ) => false,
         }
     }
 }
@@ -267,19 +291,28 @@ mod tests {
     }
 
     fn after(told: &BatchEvidence) -> BatchKnown {
-        let BatchEvidence::Outcome { outcome, number } = told else {
-            panic!("{told:?} closes no batch");
+        let outcome = match told {
+            BatchEvidence::Outcome { outcome, number } => Some((*outcome, *number)),
+            BatchEvidence::NotSent => None,
+            _ => panic!("{told:?} closes no batch"),
         };
         BatchKnown {
             closed: true,
-            outcome: Some((*outcome, *number)),
+            outcome,
+            not_sent: *told == BatchEvidence::NotSent,
             ..BatchKnown::default()
         }
     }
 
     #[test]
     fn the_first_outcome_is_taken_its_repeat_is_known_and_another_holds() {
-        let outcomes = [MOVED, CANCELLED, refused(true), refused(false)];
+        let outcomes = [
+            MOVED,
+            CANCELLED,
+            refused(true),
+            refused(false),
+            BatchEvidence::NotSent,
+        ];
         for first in &outcomes {
             assert_eq!(BatchKnown::default().verdict(first), EvidenceVerdict::Take);
             for then in &outcomes {
@@ -319,6 +352,7 @@ mod tests {
             (known_back.clone(), returned(71, 73)),
             (known_back, of_another_request),
             (after(&CANCELLED), returned(71, 72)),
+            (after(&BatchEvidence::NotSent), returned(71, 72)),
         ] {
             assert_eq!(
                 known.verdict(&told),
@@ -357,7 +391,13 @@ mod tests {
                         told_again
                     );
                 }
-                for told in [CANCELLED, refused(true), refused(false), returned(70, 72)] {
+                for told in [
+                    CANCELLED,
+                    refused(true),
+                    refused(false),
+                    BatchEvidence::NotSent,
+                    returned(70, 72),
+                ] {
                     assert_eq!(known.verdict(&told), contradicted, "{told:?}");
                 }
             }

@@ -65,6 +65,7 @@ impl BatchWork {
                 BatchOutcome::Moved => Self::Confirmation,
                 BatchOutcome::Refused { .. } | BatchOutcome::Cancelled => Self::Release,
             }),
+            BatchEvidence::NotSent => Some(Self::Release),
             BatchEvidence::Return { .. } => Some(Self::Reversal),
             BatchEvidence::Hold { .. } => None,
         }

@@ -9,7 +9,8 @@ use uuid::Uuid;
 
 pub use draft::{DraftVerdict, DroppedBecause, WholeDraft};
 pub use evidence::{
-    BatchEvidence, BatchKnown, BatchOutcome, EvidenceVerdict, HeldBecause, Returned, SentBack,
+    BatchEvidence, BatchKnown, BatchOutcome, EvidenceVerdict, HeldBecause, NOT_SENT, Returned,
+    SentBack,
 };
 pub use recheck::{Checked, RecheckOutcome};
 pub use release::{HeldBatch, OnTheStatements, Seen, StatementDays, Statements, Unmet};

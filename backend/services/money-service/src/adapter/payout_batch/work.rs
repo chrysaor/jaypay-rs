@@ -41,7 +41,7 @@ const NEXT: &str = "SELECT work.batch_id, work.kind, work.through_payment_id, wo
      FROM payout_batch_work work JOIN payout_batch batch USING (batch_id) \
      JOIN payout_batch_evidence told ON told.batch_id = work.batch_id AND CASE work.kind \
        WHEN 'CONFIRMATION' THEN told.kind = 'MOVEMENT' WHEN 'REVERSAL' THEN told.kind = 'RETURN' \
-       ELSE told.kind IN ('REFUSAL', 'CANCELLATION') END \
+       ELSE told.kind IN ('REFUSAL', 'CANCELLATION', 'NOT_SENT') END \
      WHERE work.done_at IS NULL AND work.stopped_at IS NULL AND work.batch_id <> ALL($1) \
        AND (work.kind <> 'REVERSAL' OR EXISTS ( \
          SELECT 1 FROM payout_batch_work first WHERE first.batch_id = work.batch_id \
@@ -54,8 +54,9 @@ const PAYMENTS: &str = "SELECT item.payment_id, item.sent, item.released_at IS N
          coalesce(owed.offset_kept, 0) AS offset_kept, \
          coalesce(owed.for_batch AND owed.provenance = 'LIVE' AND owed.merchant_id = batch.merchant_id \
            AND owed.sent = item.sent AND owed.currency = batch.currency \
-           AND owed.control_incarnation = granted.incarnation \
-           AND owed.control_revision <= granted.control_revision, false) AS as_granted \
+           AND (batch.closed_as = 'NOT_SENT' AND granted.batch_id IS NULL \
+             OR owed.control_incarnation = granted.incarnation \
+               AND owed.control_revision <= granted.control_revision), false) AS as_granted \
      FROM payout_batch_item item JOIN payout_batch batch USING (batch_id) \
      LEFT JOIN payout_batch_reservation granted USING (batch_id) \
      LEFT JOIN payout_obligation owed USING (payment_id) \
@@ -102,7 +103,7 @@ struct Next {
     of_payments: i64,
     of_amount: i64,
     told_kind: String,
-    told_number: i64,
+    told_number: Option<i64>,
     served_at: OffsetDateTime,
     holds_its_batch: bool,
 }
@@ -396,7 +397,7 @@ impl Next {
         let stopped = Contradiction {
             because: HeldBecause::PayoutsDoNotMatch,
             told_kind: &self.told_kind,
-            told_number: Some(self.told_number),
+            told_number: self.told_number,
             told_hold: None,
             told_sent_back: None,
             told_cancelled_number: None,

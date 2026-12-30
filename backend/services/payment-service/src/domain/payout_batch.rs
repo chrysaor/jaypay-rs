@@ -27,6 +27,7 @@ pub enum BatchOutcome {
     Cancelled {
         transaction_number: Option<i64>,
     },
+    NotSent,
 }
 
 impl BatchOutcome {
@@ -49,6 +50,7 @@ impl BatchOutcome {
             ("CANCELLED", transaction_number, None) => {
                 Some(Some(Self::Cancelled { transaction_number }))
             }
+            ("NOT_SENT", None, None) => Some(Some(Self::NotSent)),
             _ => None,
         }
     }
@@ -58,6 +60,7 @@ impl BatchOutcome {
             Self::Moved { .. } => "MOVED",
             Self::Refused { .. } => "REFUSED",
             Self::Cancelled { .. } => "CANCELLED",
+            Self::NotSent => "NOT_SENT",
         }
     }
 
@@ -69,13 +72,14 @@ impl BatchOutcome {
             Self::Refused { transaction_number } | Self::Cancelled { transaction_number } => {
                 transaction_number
             }
+            Self::NotSent => None,
         }
     }
 
     pub fn return_number(self) -> Option<i64> {
         match self {
             Self::Moved { return_number, .. } => return_number,
-            Self::Refused { .. } | Self::Cancelled { .. } => None,
+            Self::Refused { .. } | Self::Cancelled { .. } | Self::NotSent => None,
         }
     }
 }
@@ -232,7 +236,15 @@ mod tests {
         let cancelled = Some(BatchOutcome::Cancelled {
             transaction_number: Some(7),
         });
-        for outcome in [None, moved(None), moved(Some(8)), refused, cancelled] {
+        let not_sent = Some(BatchOutcome::NotSent);
+        for outcome in [
+            None,
+            moved(None),
+            moved(Some(8)),
+            refused,
+            cancelled,
+            not_sent,
+        ] {
             for every_payment_confirmed in [false, true] {
                 for held_for in [None, Some("TOLD_BY_BANKING".to_owned())] {
                     let settles =
@@ -270,6 +282,10 @@ mod tests {
             BatchOutcome::named("MOVED", Some(7), Some(8)),
             moved(Some(8))
         );
+        assert_eq!(
+            BatchOutcome::named("NOT_SENT", None, None),
+            Some(Some(BatchOutcome::NotSent))
+        );
         for (name, transaction, returned) in [
             ("OPEN", Some(7), None),
             ("OPEN", None, Some(8)),
@@ -277,6 +293,8 @@ mod tests {
             ("MOVED", Some(7), Some(7)),
             ("REFUSED", Some(7), Some(8)),
             ("CANCELLED", None, Some(8)),
+            ("NOT_SENT", Some(7), None),
+            ("NOT_SENT", None, Some(8)),
             ("SENT", None, None),
         ] {
             assert_eq!(

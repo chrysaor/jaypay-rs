@@ -4,6 +4,8 @@ mod accounts;
 mod cancel_requests;
 #[path = "payout_batches/evidence.rs"]
 mod evidence;
+#[path = "payout_batches/not_sent.rs"]
+mod not_sent;
 #[path = "payout_batches/release_before.rs"]
 mod release_before;
 #[path = "payout_batches/sending.rs"]

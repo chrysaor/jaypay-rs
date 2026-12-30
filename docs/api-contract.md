@@ -2326,7 +2326,7 @@ Response body: `object`
 | `batches[].returnNumber` | `string, null` |
 | `batches[].returnedAt` | `instant, null` |
 | `batches[].since` | `instant` |
-| `batches[].stage` | `one of HELD, DRAFT_STOPPED, DRAFT_DROPPED, DRAFT_FILLING, MADE, AT_THE_BANK, CONFIRMING, CONFIRMED, REFUSED, CANCELLED, RETURNED` |
+| `batches[].stage` | `one of HELD, DRAFT_STOPPED, DRAFT_DROPPED, DRAFT_FILLING, MADE, AT_THE_BANK, CONFIRMING, CONFIRMED, REFUSED, CANCELLED, NOT_SENT, RETURNED` |
 | `batches[].stuck` | `boolean` |
 | `batches[].takenAgain` | `boolean` |
 | `batches[].transactionNumber` | `string, null` |
@@ -2389,7 +2389,7 @@ Response body: `object`
 | `batch.returnNumber` | `string, null` |
 | `batch.returnedAt` | `instant, null` |
 | `batch.since` | `instant` |
-| `batch.stage` | `one of HELD, DRAFT_STOPPED, DRAFT_DROPPED, DRAFT_FILLING, MADE, AT_THE_BANK, CONFIRMING, CONFIRMED, REFUSED, CANCELLED, RETURNED` |
+| `batch.stage` | `one of HELD, DRAFT_STOPPED, DRAFT_DROPPED, DRAFT_FILLING, MADE, AT_THE_BANK, CONFIRMING, CONFIRMED, REFUSED, CANCELLED, NOT_SENT, RETURNED` |
 | `batch.stuck` | `boolean` |
 | `batch.takenAgain` | `boolean` |
 | `batch.transactionNumber` | `string, null` |
@@ -3835,7 +3835,7 @@ A 200 carries `decision`:
 
 `draft` has `batchId`, the number the batch will have, `merchantId`, `currency`, `payoutDay`, `state`, `payments` and `amount` as far as they are in, `ofPayments` and `ofAmount`, the target, `queuedAt`, `servedAt`, when the job last worked on it, and `droppedBecause`. `state` is `FILLING`, or `EMPTYING` after the draft was dropped for the reason in `droppedBecause`. A dropped draft is emptied, and the request after that closes a new target or says why the merchant waits.
 
-`batch` has `batchId`, `merchantId`, `currency`, `payoutDay`, `amount`, the number of `payments`, `madeAt`, `state`, which is `OPEN`, `MOVED`, `REFUSED` or `CANCELLED`, `closedAt` and `ofTheAccount`, which tells of a refused batch whether the account was the reason. `transactionNumber` is the number under which the bank booked how the batch ended, `returnNumber` that of a return, and both are null before. `held` is null or has `since`, `reason`, `toldKind` and `toldNumber`, see [the evidence](#post-ledgerpayout-batchesevidence). `work` and `waitsFor` are those of [`GET /ledger/payout-batches/{batchId}`](#get-ledgerpayout-batchesbatchid). A day that is not today and has no batch gives 409. 503 means that nothing is known to have changed, and the same request can be sent again.
+`batch` has `batchId`, `merchantId`, `currency`, `payoutDay`, `amount`, the number of `payments`, `madeAt`, `state`, which is `OPEN`, `MOVED`, `REFUSED`, `CANCELLED` or `NOT_SENT`, `closedAt` and `ofTheAccount`, which tells of a refused batch whether the account was the reason. `transactionNumber` is the number under which the bank booked how the batch ended, `returnNumber` that of a return, and both are null before. A batch that was not sent never gets a number. `held` is null or has `since`, `reason`, `toldKind` and `toldNumber`, see [the evidence](#post-ledgerpayout-batchesevidence). `work` and `waitsFor` are those of [`GET /ledger/payout-batches/{batchId}`](#get-ledgerpayout-batchesbatchid). A day that is not today and has no batch gives 409. 503 means that nothing is known to have changed, and the same request can be sent again.
 
 ### POST `/ledger/payout-batches/dispatch-grants`
 
@@ -3886,6 +3886,7 @@ Request body: `object`
 | `MOVEMENT` | `transactionNumber` | Books the amount out of the bank in one entry, closes the batch as `MOVED`, frees what was unresolved and puts the confirmation of the payments on the list |
 | `REFUSAL` | `transactionNumber`, `ofTheAccount` | Closes the batch as `REFUSED`, frees what was unresolved and puts the release of the payments to a later batch on the list |
 | `CANCELLATION` | `transactionNumber` | As a refusal, as `CANCELLED` |
+| `NOT_SENT` | Nothing. banking-service says from its own records that the batch never went to the bank, so there is no number of the bank | As a refusal, as `NOT_SENT`, also for a batch without a grant, which had nothing unresolved. The batch, the merchant, the amount and the currency have to be right, and the account when the batch was granted. The control values are not compared, because banking-service may have lost the answer of the grant |
 | `RETURN` | `transactionNumber` of the movement, `returnNumber` and `returnRequestId`, the number and the request under which the bank booked the money back | Books the amount back in one entry and puts the reversal of every confirmation on the list. The batch stays `MOVED` and its payments are in no later batch |
 | `HOLD` | `holdNumber`, the number banking-service gave this hold among the holds of the batch, 1 or more, and `sentBack`, what the records of the bank say of money it sent back for this transfer: `NOTHING` when it sent none back, `AWAITS_RETURN` when the one `RETURN` that banking-service told or will tell accounts for what came back, also while that return is not proven yet or came in part, and `BEYOND_THE_RETURN` when banking-service queued a `RETURN` and the return it can prove now is another one or none. `cancelledNumber`, a number above 0 as a string, only when a cancel that staff asked of the bank [is confirmed](#post-bankingpayout-batchesbatchidcancel-requests) as the hold is made | Holds the batch under the next number of the ledger and keeps `sentBack` and `cancelledNumber` with the hold. Of its terms only the batch and the merchant are compared. Without `holdNumber`, without `sentBack` or with a value of `sentBack` it does not know it answers 400, and so does another kind with `sentBack` or with `cancelledNumber` |
 
@@ -3897,7 +3898,7 @@ A batch can have several holds, and the ledger numbers them from 1 in the order 
 
 A hold for `PAYOUTS_DO_NOT_MATCH` can end with a [check](#post-ledgerpayout-progressbatchesbatchidrecheck), so it hides nothing the bank says. A `HOLD` or a contradiction that comes meanwhile takes its place with its own reason and gets the answer it gets on a batch that is not held. That hold does not end with the check.
 
-A held batch takes no refusal and no cancellation. It takes a movement while its `reason` is `TOLD_BY_BANKING`, and the return of a movement the ledger booked for every `reason`, and it stays held. Everything else gives 409 and, unless it takes the place of `PAYOUTS_DO_NOT_MATCH`, changes nothing. Its merchant gets no batch and no grant, and its amount counts as unresolved, until no hold of the batch is open. Entries that were written stay. Evidence is taken under a stop of the payouts and in a later round. 503 means that the outcome is not known, and the same request can be sent again.
+A held batch takes no refusal, no cancellation and no `NOT_SENT`. It takes a movement while its `reason` is `TOLD_BY_BANKING`, and the return of a movement the ledger booked for every `reason`, and it stays held. Everything else gives 409 and, unless it takes the place of `PAYOUTS_DO_NOT_MATCH`, changes nothing. Its merchant gets no batch and no grant, and its amount counts as unresolved, until no hold of the batch is open. Entries that were written stay. Evidence is taken under a stop of the payouts and in a later round. 503 means that the outcome is not known, and the same request can be sent again.
 
 ### POST `/ledger/payout-batches/payouts`
 
@@ -3953,13 +3954,13 @@ The request names no hold. The ledger keeps the number of the last hold of the b
 
 | `unmet` | What has to hold |
 | --- | --- |
-| `OUTCOME_NOT_PROVEN` | The batch is closed as `MOVED`, `REFUSED` or `CANCELLED` by evidence the ledger took, or it is open and [a cancel is confirmed](#a-transfer-the-bank-never-proves-is-closed-as-cancelled) |
+| `OUTCOME_NOT_PROVEN` | The batch is closed as `MOVED`, `REFUSED`, `CANCELLED` or `NOT_SENT` by evidence the ledger took, or it is open and [a cancel is confirmed](#a-transfer-the-bank-never-proves-is-closed-as-cancelled) |
 | `MOVEMENT_NOT_ON_THE_STATEMENT` | The movement of a `MOVED` batch is [matched](flow-states.md#lines-of-the-bank-and-entries-of-the-ledger-matched-by-request) with one line of a statement. A line that the bank changed or withdrew after the match does not count, also when the bank gave it another request id |
 | `RETURN_NOT_ON_THE_STATEMENT` | The same for the return, when the ledger booked one |
 | `RETURN_NOT_PROVEN` | The hold that banking-service sent last says `NOTHING` as `sentBack`, or it says `AWAITS_RETURN` and the ledger booked the return. With `BEYOND_THE_RETURN` it does not hold whatever the ledger booked, and the order in which the hold and the return arrived changes nothing. Money that came back in part, twice, again after its return was booked or under a booking the bank corrected is still at JayPay, and a release would settle the batch as paid in full. No action finishes such a batch yet, see [the limits](limitations.md) |
-| `STATEMENT_NOT_COMPLETE` | For a `REFUSED` or `CANCELLED` batch the newest statement of every day from the day of the grant through the second banking day after the later of the grant and the last hold was taken into the matching, because a statement that is not there cannot say that no money moved. `statementsThrough` names that last day |
+| `STATEMENT_NOT_COMPLETE` | For a `REFUSED`, `CANCELLED` or `NOT_SENT` batch the newest statement of every day from the day of the grant, or the day the batch was made when it was not granted, through the second banking day after the later of the grant and the last hold was taken into the matching, because a statement that is not there cannot say that no money moved. `statementsThrough` names that last day |
 | `BANK_HOLIDAYS_NOT_LISTED` | The [holidays of the banks](runbooks/bank-holidays.md) are listed for every year that this second banking day needs. Without the list the day is unknown and the batch stays held until a release lists the year |
-| `REQUEST_ON_THE_STATEMENT` | For a `REFUSED` or `CANCELLED` batch no line and no match of a statement names the request of the batch or the bank number of its evidence, under whatever request id |
+| `REQUEST_ON_THE_STATEMENT` | For a `REFUSED`, `CANCELLED` or `NOT_SENT` batch no line and no match of a statement names the request of the batch or the bank number of its evidence, under whatever request id |
 | `PAYMENTS_STOPPED` | No [work on the payments](flow-states.md#the-work-on-the-payments-of-a-batch) is stopped and no hold for `PAYOUTS_DO_NOT_MATCH` is open. A [check](#post-ledgerpayout-progressbatchesbatchidrecheck) ends that one |
 
 When one does not hold at the request, it answers 409 `PAYOUT_HOLD_NOT_RELEASABLE` with the codes in `unmet` and with `statementsThrough` as the batch has it, and keeps nothing. When one does not hold at the approval, or a hold with a number above `throughHold` came meanwhile, the approval ends as `OVERTAKEN` with the reason, the holds stay and a new request is needed. An approval the requester sends is refused with 403 `APPROVAL_OF_OWN_REQUEST`.
@@ -4034,7 +4035,7 @@ Response body: `object`
 | `batch.returnNumber` | `string, null` |
 | `batch.returnedAt` | `instant, null` |
 | `batch.since` | `instant` |
-| `batch.stage` | `one of HELD, DRAFT_STOPPED, DRAFT_DROPPED, DRAFT_FILLING, MADE, AT_THE_BANK, CONFIRMING, CONFIRMED, REFUSED, CANCELLED, RETURNED` |
+| `batch.stage` | `one of HELD, DRAFT_STOPPED, DRAFT_DROPPED, DRAFT_FILLING, MADE, AT_THE_BANK, CONFIRMING, CONFIRMED, REFUSED, CANCELLED, NOT_SENT, RETURNED` |
 | `batch.stuck` | `boolean` |
 | `batch.takenAgain` | `boolean` |
 | `batch.transactionNumber` | `string, null` |
@@ -4117,7 +4118,7 @@ Response body: `object`
 | `batch.returnNumber` | `string, null` |
 | `batch.returnedAt` | `instant, null` |
 | `batch.since` | `instant` |
-| `batch.stage` | `one of HELD, DRAFT_STOPPED, DRAFT_DROPPED, DRAFT_FILLING, MADE, AT_THE_BANK, CONFIRMING, CONFIRMED, REFUSED, CANCELLED, RETURNED` |
+| `batch.stage` | `one of HELD, DRAFT_STOPPED, DRAFT_DROPPED, DRAFT_FILLING, MADE, AT_THE_BANK, CONFIRMING, CONFIRMED, REFUSED, CANCELLED, NOT_SENT, RETURNED` |
 | `batch.stuck` | `boolean` |
 | `batch.takenAgain` | `boolean` |
 | `batch.transactionNumber` | `string, null` |

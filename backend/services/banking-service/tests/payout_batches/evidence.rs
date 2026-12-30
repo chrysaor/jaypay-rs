@@ -168,7 +168,7 @@ impl EvidenceLedger {
         }
     }
 
-    fn answer(&self, status: StatusCode, body: &'static str) {
+    pub(super) fn answer(&self, status: StatusCode, body: &'static str) {
         *self.answers.lock().unwrap() = (status, body);
     }
 

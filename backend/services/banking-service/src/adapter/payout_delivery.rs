@@ -8,7 +8,7 @@ use tokio::time::sleep;
 use tracing::warn;
 
 use super::{
-    bank_evidence::{hold, proven, queue},
+    bank_evidence::{hold, proven, queue, still_not_sent},
     ledger_contract::{Evidence, Ledger, Told},
     payout_attempt::Attempt,
 };
@@ -69,6 +69,7 @@ impl Due {
             PayoutEvidence::Cancellation => Evidence::Cancellation {
                 transaction_number: self.transaction_number?,
             },
+            PayoutEvidence::NotSent => Evidence::NotSent,
             PayoutEvidence::Return => Evidence::Return {
                 transaction_number: self.movement_number?,
                 return_number: self.transaction_number?,
@@ -286,7 +287,7 @@ impl Delivery {
     async fn check_a_closed_batch_again(&self) -> Result<bool, sqlx::Error> {
         let mut tx = self.begin().await?;
         let closed: Option<Due> = sqlx::query_as(due!(
-            "d.acknowledged_at IS NOT NULL AND d.kind IN ('REFUSAL', 'CANCELLATION')"
+            "d.acknowledged_at IS NOT NULL AND d.kind IN ('REFUSAL', 'CANCELLATION', 'NOT_SENT')"
         ))
         .fetch_optional(&mut *tx)
         .await?;
@@ -342,7 +343,10 @@ impl Delivery {
         due: &Due,
         kind: PayoutEvidence,
     ) -> Result<bool, sqlx::Error> {
-        Ok(kind == PayoutEvidence::Hold
-            || proven(db, due.batch_id, kind, &self.zone).await? == due.transaction_number)
+        match kind {
+            PayoutEvidence::Hold => Ok(true),
+            PayoutEvidence::NotSent => still_not_sent(db, due.batch_id).await,
+            _ => Ok(proven(db, due.batch_id, kind, &self.zone).await? == due.transaction_number),
+        }
     }
 }
