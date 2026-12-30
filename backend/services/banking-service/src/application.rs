@@ -53,13 +53,42 @@ impl From<MembershipNotConfirmed> for RegisterFailed {
 pub enum TransferFailed {
     CompanyAccountOnBothSides,
     RequestIdReused,
+    OldPayoutSenderClosed,
     StoreFailed,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum NotSent {
+    OldPayoutSenderClosed,
+    StoreFailed,
+}
+
+impl From<StoreFailed> for NotSent {
+    fn from(_: StoreFailed) -> Self {
+        Self::StoreFailed
+    }
+}
+
+impl From<NotSent> for TransferFailed {
+    fn from(not_sent: NotSent) -> Self {
+        match not_sent {
+            NotSent::OldPayoutSenderClosed => Self::OldPayoutSenderClosed,
+            NotSent::StoreFailed => Self::StoreFailed,
+        }
+    }
 }
 
 impl From<StoreFailed> for TransferFailed {
     fn from(_: StoreFailed) -> Self {
         Self::StoreFailed
     }
+}
+
+fn not_reversed(not_sent: NotSent) -> StoreFailed {
+    if not_sent == NotSent::OldPayoutSenderClosed {
+        error!("A reversal was taken for a payout of the old sender, which is closed");
+    }
+    StoreFailed
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -78,6 +107,13 @@ pub trait Bank: Send + Sync {
     ) -> AccountCheck;
 
     fn send(&self, transfer: &BankTransfer) -> impl Future<Output = BankAnswer> + Send;
+
+    fn send_while_the_old_sender_is_open(
+        &self,
+        transfer: &BankTransfer,
+    ) -> impl Future<Output = Option<BankAnswer>> + Send {
+        async move { Some(self.send(transfer).await) }
+    }
 
     fn inquire(&self, request_id: &str) -> impl Future<Output = Option<BankLookup>> + Send;
 
@@ -167,7 +203,7 @@ pub trait Transfers: Send + Sync {
         transfer: &BankTransfer,
         status: TransferStatus,
         admission: Admission,
-    ) -> impl Future<Output = Result<RecordedTransfer, StoreFailed>> + Send;
+    ) -> impl Future<Output = Result<RecordedTransfer, NotSent>> + Send;
 
     fn take(
         &self,
@@ -511,7 +547,8 @@ impl<S: Accounts + Transfers, B: Bank, M: Members, R: Remittances> BankingServic
                 TransferStatus::Cancelled,
                 Admission::Standard,
             )
-            .await?;
+            .await
+            .map_err(not_reversed)?;
         if !recorded.is_final() && self.store.cancel_unsent(request_id).await? {
             info!(
                 request_id,
@@ -519,7 +556,10 @@ impl<S: Accounts + Transfers, B: Bank, M: Members, R: Remittances> BankingServic
             );
             return Ok(TransferStatus::Cancelled);
         }
-        let original = self.sent(recorded, Admission::Standard).await?;
+        let original = self
+            .sent(recorded, Admission::Standard)
+            .await
+            .map_err(not_reversed)?;
         if !original.is_final() {
             return Ok(TransferStatus::Pending);
         }
@@ -530,8 +570,13 @@ impl<S: Accounts + Transfers, B: Bank, M: Members, R: Remittances> BankingServic
         let recorded = self
             .store
             .record(&reversal, TransferStatus::Pending, Admission::Standard)
-            .await?;
-        Ok(self.sent(recorded, Admission::Standard).await?.status())
+            .await
+            .map_err(not_reversed)?;
+        Ok(self
+            .sent(recorded, Admission::Standard)
+            .await
+            .map_err(not_reversed)?
+            .status())
     }
 
     pub async fn recount_refused_but_moved(&self) -> Result<i64, StoreFailed> {
@@ -694,7 +739,7 @@ impl<S: Accounts + Transfers, B: Bank, M: Members, R: Remittances> BankingServic
         &self,
         recorded: RecordedTransfer,
         admission: Admission,
-    ) -> Result<RecordedTransfer, StoreFailed> {
+    ) -> Result<RecordedTransfer, NotSent> {
         if recorded.is_final() {
             return Ok(recorded);
         }
@@ -717,15 +762,21 @@ impl<S: Accounts + Transfers, B: Bank, M: Members, R: Remittances> BankingServic
         })
     }
 
-    async fn send(
-        &self,
-        transfer: &BankTransfer,
-        lease: &Lease,
-    ) -> Result<Settlement, StoreFailed> {
+    async fn send(&self, transfer: &BankTransfer, lease: &Lease) -> Result<Settlement, NotSent> {
         failpoint!(self, TRANSFER_BEFORE_BANK);
-        let answer = timeout(self.timing.bank_answer, self.bank.send(transfer))
-            .await
-            .unwrap_or(BankAnswer::NoAnswer);
+        let Some(answer) = timeout(
+            self.timing.bank_answer,
+            self.bank.send_while_the_old_sender_is_open(transfer),
+        )
+        .await
+        .unwrap_or(Some(BankAnswer::NoAnswer)) else {
+            warn!(
+                request_id = transfer.request_id,
+                "a payout of the old sender was not sent, because the old sender is closed"
+            );
+            self.store.release(&transfer.request_id, lease).await?;
+            return Err(NotSent::OldPayoutSenderClosed);
+        };
         failpoint!(self, TRANSFER_AFTER_BANK);
         let settlement = match answer {
             BankAnswer::NoAnswer => {

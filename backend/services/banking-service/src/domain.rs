@@ -336,6 +336,8 @@ impl Voiding {
     }
 }
 
+pub const OLD_PAYOUT_REQUEST_PREFIX: &str = "settlement-";
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BankTransfer {
     pub request_id: String,
@@ -347,6 +349,10 @@ pub struct BankTransfer {
 }
 
 impl BankTransfer {
+    pub fn is_a_payout_of_the_old_sender(&self) -> bool {
+        self.request_id.starts_with(OLD_PAYOUT_REQUEST_PREFIX)
+    }
+
     pub fn cancelled(request_id: &str) -> Self {
         Self {
             request_id: request_id.to_owned(),
