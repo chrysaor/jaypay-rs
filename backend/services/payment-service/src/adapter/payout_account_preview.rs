@@ -1,6 +1,6 @@
 use jaypay_common::{
     http_client::{HttpClient, Method, Url},
-    paging::KeyPage,
+    paging::{KeyPage, Queued},
 };
 use serde::{Deserialize, Serialize};
 use sqlx::{FromRow, PgPool};
@@ -52,18 +52,22 @@ impl PayoutAccountPreview {
         }
     }
 
-    pub async fn page(&self, page: &KeyPage) -> Result<Vec<Previewed>, NotPreviewed> {
+    pub async fn page(&self, page: &KeyPage) -> Result<Queued<Previewed>, NotPreviewed> {
         let admitted: Vec<Admitted> = sqlx::query_as(ADMITTED)
             .bind(page.after.unwrap_or_default())
             .bind(page.one_more())
             .fetch_all(&self.pool)
             .await
             .map_err(NotPreviewed::Store)?;
-        let mut previewed = Vec::with_capacity(admitted.len());
-        for merchant in admitted {
-            previewed.push(self.of(&merchant).await?);
+        let listed = page.cut(admitted, |merchant| merchant.merchant_id);
+        let mut items = Vec::with_capacity(listed.items.len());
+        for merchant in &listed.items {
+            items.push(self.of(merchant).await?);
         }
-        Ok(previewed)
+        Ok(Queued {
+            items,
+            next_after: listed.next_after,
+        })
     }
 
     async fn of(&self, merchant: &Admitted) -> Result<Previewed, NotPreviewed> {

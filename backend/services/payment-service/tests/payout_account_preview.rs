@@ -89,6 +89,27 @@ async fn a_page_banking_did_not_answer_for_counts_nobody() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_merchant_of_the_next_page_is_not_asked_about_and_holds_no_page_up() {
+    let service = Payment::start().await;
+    let first = service.merchant().await;
+    let next = service.merchant().await;
+    service
+        .jaypay
+        .with(|ledger| ledger.previews_unanswered.insert(next.clone()));
+
+    let (status, answer) = read(&service, "?size=1").await;
+
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer["counts"], json!({ "READY": 1 }));
+    let after = answer["nextAfter"].as_str().unwrap();
+    let asked = service.jaypay.with(|ledger| ledger.previews_asked.clone());
+    assert_eq!(asked.len(), 1);
+    assert_eq!(asked[0].0, first);
+    let (status, _) = read(&service, &format!("?size=1&after={after}")).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn only_staff_read_the_preview() {
     let service = Payment::start().await;
     let merchant = service.merchant().await;

@@ -16,7 +16,7 @@ use jaypay_common::{
 use serde_json::json;
 use tracing::error;
 
-use crate::adapter::payout_account_preview::{NotPreviewed, PayoutAccountPreview, Previewed};
+use crate::adapter::payout_account_preview::{NotPreviewed, PayoutAccountPreview};
 
 const ONLY_FOR_STAFF: Refusal = Refusal {
     error: "PAYOUT_ACCOUNT_PREVIEW_ONLY_FOR_STAFF",
@@ -46,8 +46,8 @@ async fn page(
         Ok(asked) => asked,
         Err(refused) => return *refused,
     };
-    let found = match preview.page(&asked).await {
-        Ok(found) => found,
+    let listed = match preview.page(&asked).await {
+        Ok(listed) => listed,
         Err(NotPreviewed::BankingDidNotAnswer) => {
             return BANKING_DID_NOT_ANSWER.answer(StatusCode::SERVICE_UNAVAILABLE);
         }
@@ -57,9 +57,6 @@ async fn page(
             return default_error(StatusCode::SERVICE_UNAVAILABLE, uri.path());
         }
     };
-    let listed = asked.cut(found, |merchant: &Previewed| {
-        merchant.merchant_id.parse().unwrap_or_default()
-    });
     let mut counts = BTreeMap::<&str, u64>::new();
     for merchant in &listed.items {
         *counts.entry(&merchant.outcome).or_default() += 1;
