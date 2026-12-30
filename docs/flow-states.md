@@ -691,6 +691,20 @@ money-service. The truth is the one row of `single_payout_grant_closure`, money 
 - The evidence of a reservation of before is taken as before: the movement, the cancellation, the refusal, the return and the hold.
 - The grant of a [batch](#batches-of-the-payouts) is another table and is not closed by this row.
 
+### The handover of a payout to the batches
+
+money-service. The truth is the row of `payout_handover`, money migration `0114`, which points at the row of `payout_batch_input` it made. A payout without it that is on the list was recorded for a batch from the start.
+
+| State | Row | What moves it on | When recovery gives up | What a person can do | Missing |
+| --- | --- | --- | --- | --- | --- |
+| Of the old sender | A row of `payout_obligation` and none of `payout_batch_input` | [The handover](api-contract.md#post-ledgerpayout-batcheshandovers), or the confirmation of the old sender | Never | Nothing here. The cutover decides, see [the verdict](#the-verdict-on-a-payout-of-the-old-sender) | The runner that asks for the handover comes with the cutover of [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073) |
+| Handed over | A row of `payout_handover` with the run, the merchant, the amount, the attempts that were proved not sent, the staff member, the reason and the time | Final. The payout goes on as [recorded for a batch](#batches-of-the-payouts) | Does not apply | Read the row | None |
+
+- The handover takes the shared lock of the control row, then the lock of the order of the merchant, then the lock of the payout, which the confirmation of the old sender and the single grant take too. So a payout is either handed over or confirmed, never both, and its place in the order is after every target that was closed before.
+- It is written only after the closure of the single grant and while a block of the staff stops the payouts, and only for a payout that a batch would take as it is: recorded under the control row of now, by the command a batch expects, without a reservation, a hold, a confirmation, a return or a claim.
+- The ledger does not ask the bank. That every attempt was not sent is what the caller proved, and the request ids are kept on the row.
+- The service can insert the row and cannot change or delete it. A handover is not taken back.
+
 ## The verdict on a payout of the old sender
 
 payment-service. Read only: nothing is written, and the verdict is derived on each read from `payment`, `payout_payment` and `payout`, for a payment without a row of `payout_preparation`. [`GET /payment/old-payouts/preview`](api-contract.md#get-paymentold-payoutspreview) counts them. The cutover of [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073) acts on the verdict in a later part.

@@ -100,6 +100,17 @@ FROM single_payout_grant_closure;
 
 No row means the single grant is open. It is also refused without the row while `payout_total_limit` has a row or the budget of the round is missing, so a refusal alone does not show the closure. After the closure `refused` counts what was turned away, and a count that grows names a sender of one payment that still runs, by its attempt key. The row is never deleted, and a release from before money migration `0111` does not read it: keep its instances stopped.
 
+### The handover of a payout at the ledger
+
+A payout of the old sender whose attempts were all proved not sent is handed over with `POST /ledger/payout-batches/handovers`, see [the route](../api-contract.md#post-ledgerpayout-batcheshandovers) and [its states](../flow-states.md#the-handover-of-a-payout-to-the-batches). It answers only after the closure of the single grant and while the payouts are stopped.
+
+```sql
+SELECT payment_id, merchant_id, sent, attempts, run_id, staff, reason_code, reference, handed_over_at
+FROM payout_handover ORDER BY handed_over_at;
+```
+
+A refusal writes nothing and names its reason. `HAS_A_GRANT`, `SETTLED`, `CLAIMED_AS_PAID_TWICE`, `COMMAND_DIFFERS` and `OF_ANOTHER_INCARNATION` are payouts the batches would stop on, so they stay with the old sender and a person decides. A handover cannot be taken back: the row of `payout_batch_input` stays.
+
 ### Why a merchant waits
 
 The Payout batches page of the admin console lists the merchants that wait with the reason in words, since when and who has to act, and next to them each batch with its steps. The one action of the page [checks a stopped batch again](scheduled-jobs.md#check-a-stopped-batch-again). The rows behind it:
