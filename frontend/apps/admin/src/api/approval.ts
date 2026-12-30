@@ -26,7 +26,7 @@ export const approvalSchema = z.object({
   status: z.string(),
   outcome: z.string().nullable(),
   requestedAt: z.string(),
-  detail: z.object({ outcome: z.string().optional(), throughHold: z.number().optional(), batchId: z.string().optional() }).nullish(),
+  detail: z.object({ outcome: z.string().optional(), throughHold: z.number().optional(), batchId: z.string().optional(), closesAs: z.string().nullish() }).nullish(),
   decisions: z.array(decisionSchema),
 })
 

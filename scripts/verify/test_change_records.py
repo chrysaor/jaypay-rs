@@ -73,6 +73,18 @@ class ChangeRecordsTest(unittest.TestCase):
             ["thing-service POST /things/{id}/parts changes data and has no row in docs/change-records.md"],
         )
 
+    def test_a_route_outside_the_web_modules_is_seen(self):
+        root = self.repository()
+        module = os.path.join(root, "backend", "services", "thing-service", "src", "adapter")
+        os.makedirs(module, exist_ok=True)
+        with open(os.path.join(module, "preparation.rs"), "w", encoding="utf-8") as handle:
+            handle.write('Router::new().route("/things/{id}/cancel-requests", post(ask).get(asked))')
+
+        self.assertEqual(
+            change_records.problems(root),
+            ["thing-service POST /things/{id}/cancel-requests changes data and has no row in docs/change-records.md"],
+        )
+
     def test_a_route_written_over_several_lines_is_read_with_each_method(self):
         self.assertEqual(
             change_records.routes_of(WEB),

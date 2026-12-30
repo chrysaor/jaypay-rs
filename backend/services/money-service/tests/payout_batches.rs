@@ -2,6 +2,8 @@
 mod banking_evidence;
 #[path = "payout_batches/banking_sends.rs"]
 mod banking_sends;
+#[path = "payout_batches/closes.rs"]
+mod closes;
 #[path = "payout_batches/drafts.rs"]
 mod drafts;
 #[path = "payout_batches/evidence.rs"]

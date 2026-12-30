@@ -40,6 +40,7 @@ pub enum HoldCause {
     RefusedByTheLedger,
     ReturnNotProven,
     BookingCorrected,
+    CancelAsked,
 }
 
 impl HoldCause {
@@ -50,6 +51,7 @@ impl HoldCause {
             Self::RefusedByTheLedger => "REFUSED_BY_THE_LEDGER",
             Self::ReturnNotProven => "RETURN_NOT_PROVEN",
             Self::BookingCorrected => "BOOKING_CORRECTED",
+            Self::CancelAsked => "CANCEL_ASKED",
         }
     }
 }

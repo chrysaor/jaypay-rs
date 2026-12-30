@@ -1,4 +1,4 @@
-import { call, postJson } from '@jaypay/api/client'
+import { call, postJson, ServerError } from '@jaypay/api/client'
 import { beforeOf } from '@jaypay/ui/trail'
 import { z } from 'zod'
 import type { ReasonCode } from './remittanceReview'
@@ -57,6 +57,7 @@ const releaseSchema = z.object({
   holds: z.number(),
   throughHold: z.number().nullable(),
   unmet: z.array(z.string()),
+  closesAs: z.string().nullable(),
   statementsThrough: z.string().nullable(),
   asked: z.object({ approvalId: z.number(), throughHold: z.number(), status: z.string(), askedAt: z.string() }).nullable(),
 })
@@ -83,6 +84,20 @@ const releaseAskedSchema = z.object({
   release: z.object({ releaseId: z.number(), approvalId: z.number(), throughHold: z.number(), requestKey: z.string(), askedAt: z.string() }),
   batch: batchSchema,
 })
+
+const cancelRequestSchema = z.object({
+  cancelId: z.string(),
+  batchId: z.string(),
+  answer: z.string(),
+  cancelledNumber: z.string().nullable(),
+  askedBy: z.string(),
+  reasonCode: z.string(),
+  reason: z.string(),
+  reference: z.string().nullable(),
+  askedAt: z.string(),
+})
+
+const cancelRequestsSchema = z.object({ cancelRequests: z.array(cancelRequestSchema), cancelledNumber: z.string().nullable() })
 
 const paymentsSchema = z.object({
   payments: z.array(z.object({ paymentId: z.string(), sent: z.number(), state: z.string() })),
@@ -138,6 +153,8 @@ const recheckedSchema = z.object({ recheck: recheckSchema, batch: batchSchema })
 const rechecksSchema = z.object({ rechecks: z.array(recheckKeptSchema), nextBefore: z.number().nullable() })
 
 export type RecheckKept = z.output<typeof recheckKeptSchema>
+export type CancelRequest = z.output<typeof cancelRequestSchema>
+export type CancelAsk = { reasonCode: ReasonCode; reason: string; reference: string }
 export type RecheckAsk = { reasonCode: ReasonCode; reason: string; reference: string; requestKey: string }
 export type PayoutBatch = z.output<typeof batchSchema>
 export type HoldRelease = z.output<typeof releaseSchema>
@@ -187,6 +204,21 @@ export function askHoldRelease(batchId: string, { reference, ...rest }: RecheckA
 
 export function findHolds(batchId: string, before: number | null) {
   return call('money', `${progress}/${encodeURIComponent(batchId)}/holds${beforeOf(before)}`, holdsSchema)
+}
+
+const cancelRequests = (batchId: string) => `/banking/payout-batches/${encodeURIComponent(batchId)}/cancel-requests`
+
+export async function findCancelRequests(batchId: string) {
+  try {
+    return await call('banking', cancelRequests(batchId), cancelRequestsSchema)
+  } catch (error) {
+    if (error instanceof ServerError && error.status === 404) return null
+    throw error
+  }
+}
+
+export function askToCancel(batchId: string, { reference, ...rest }: CancelAsk) {
+  return call('banking', cancelRequests(batchId), cancelRequestSchema, postJson(reference === '' ? rest : { ...rest, reference }))
 }
 
 export function findMerchantWaits(stuck: boolean, after: string | null) {

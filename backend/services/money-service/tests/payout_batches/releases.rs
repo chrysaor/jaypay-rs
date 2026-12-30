@@ -9,18 +9,18 @@ use super::{
 };
 use crate::support::{business_zone, concurrently};
 
-const ALL: i64 = 6 * PRICE;
-const PROGRESS: &str = "/ledger/payout-progress/batches";
+pub(super) const ALL: i64 = 6 * PRICE;
+pub(super) const PROGRESS: &str = "/ledger/payout-progress/batches";
 const ASKED: &str = "SELECT count(*) FROM payout_batch_hold_release";
 const APPROVALS: &str = "SELECT count(*) FROM approval_request";
 const BATCHES: &str = "SELECT count(*) FROM payout_batch";
-const GRANTS: &str = "SELECT count(*) FROM payout_batch_reservation";
+pub(super) const GRANTS: &str = "SELECT count(*) FROM payout_batch_reservation";
 const MOVEMENT: i64 = 71;
 const RETURN: i64 = 1071;
-const REQUESTER: &str = "ops-1";
-const APPROVER: &str = "ops-2";
+pub(super) const REQUESTER: &str = "ops-1";
+pub(super) const APPROVER: &str = "ops-2";
 
-fn because(key: &str) -> Value {
+pub(super) fn because(key: &str) -> Value {
     json!({
         "requestKey": key, "reasonCode": "OTHER",
         "reason": "The statement shows the transfer, and the other word of the bank is a mistake",
@@ -37,7 +37,12 @@ fn decision() -> Value {
 }
 
 impl Batches {
-    async fn release_as(&self, staff: &str, batch: &Value, body: &Value) -> (StatusCode, Value) {
+    pub(super) async fn release_as(
+        &self,
+        staff: &str,
+        batch: &Value,
+        body: &Value,
+    ) -> (StatusCode, Value) {
         let id = batch["batchId"].as_str().unwrap();
         let asked = self
             .money
@@ -51,13 +56,13 @@ impl Batches {
         self.money.send_once(asked).await
     }
 
-    async fn asks_to_release(&self, batch: &Value, key: &str) -> Value {
+    pub(super) async fn asks_to_release(&self, batch: &Value, key: &str) -> Value {
         let (status, answer) = self.release_as(REQUESTER, batch, &because(key)).await;
         assert_eq!(status, StatusCode::ACCEPTED, "{answer}");
         answer["release"].clone()
     }
 
-    fn approval(&self, staff: &str, approval: &Value) -> reqwest::RequestBuilder {
+    pub(super) fn approval(&self, staff: &str, approval: &Value) -> reqwest::RequestBuilder {
         self.money
             .client()
             .post(format!(
@@ -68,7 +73,7 @@ impl Batches {
             .json(&decision())
     }
 
-    async fn approves(&self, staff: &str, approval: &Value) -> (StatusCode, Value) {
+    pub(super) async fn approves(&self, staff: &str, approval: &Value) -> (StatusCode, Value) {
         self.money.send_once(self.approval(staff, approval)).await
     }
 
@@ -103,7 +108,7 @@ impl Batches {
         holds
     }
 
-    async fn releasable(&self, batch: &Value) -> Value {
+    pub(super) async fn releasable(&self, batch: &Value) -> Value {
         let id = batch["batchId"].as_str().unwrap();
         let (status, answer) = self.money.get(&format!("{PROGRESS}/{id}")).await;
         assert_eq!(status, StatusCode::OK, "{answer}");
@@ -121,7 +126,7 @@ impl Batches {
         unmet
     }
 
-    async fn in_the_statements(&self, sql: &str) {
+    pub(super) async fn in_the_statements(&self, sql: &str) {
         self.money
             .execute(&format!(
                 "SET session_replication_role = replica; \
@@ -171,7 +176,7 @@ impl Batches {
         .await;
     }
 
-    async fn statements_end_on(&self) -> Date {
+    pub(super) async fn statements_end_on(&self) -> Date {
         let last_word: Date = sqlx::query_scalar(
             "SELECT greatest( \
                (SELECT (max(recorded_at) AT TIME ZONE $1)::date FROM payout_batch_reservation), \
@@ -185,7 +190,7 @@ impl Batches {
         banking_day_after(last_word, 2).unwrap()
     }
 
-    async fn statements_are_taken_through(&self, last: Date) {
+    pub(super) async fn statements_are_taken_through(&self, last: Date) {
         self.in_the_statements(&format!(
             "WITH days AS (SELECT day::date AS day FROM generate_series( \
                (SELECT (min(recorded_at) AT TIME ZONE '{zone}')::date FROM payout_batch_reservation), \
@@ -201,7 +206,7 @@ impl Batches {
         .await;
     }
 
-    async fn every_statement_is_taken(&self) {
+    pub(super) async fn every_statement_is_taken(&self) {
         self.statements_are_taken_through(self.statements_end_on().await)
             .await;
     }
@@ -232,21 +237,21 @@ impl Granted {
         granted
     }
 
-    async fn contradicted_by(&self, kind: &str, number: i64) {
+    pub(super) async fn contradicted_by(&self, kind: &str, number: i64) {
         assert_eq!(
             self.batches.tell(&self.batch, kind, number).await,
             StatusCode::CONFLICT
         );
     }
 
-    async fn stays_held(&self, holds: Value) {
+    pub(super) async fn stays_held(&self, holds: Value) {
         assert_eq!(json!(self.batches.ended(&self.batch).await), holds);
         assert!(self.batches.read(&self.batch).await["held"].is_object());
         assert_eq!(self.batches.unresolved().await, ALL);
         self.waits().await;
     }
 
-    async fn waits(&self) {
+    pub(super) async fn waits(&self) {
         self.batches.a_day_passes().await;
         let next = self.batches.ready(&self.merchant, PRICE).await;
         assert_eq!(
@@ -256,7 +261,7 @@ impl Granted {
         );
     }
 
-    async fn is_released(&self, holds: Value) {
+    pub(super) async fn is_released(&self, holds: Value) {
         assert_eq!(json!(self.batches.ended(&self.batch).await), holds);
         assert_eq!(self.batches.read(&self.batch).await["held"], json!(null));
         assert_eq!(self.batches.unresolved().await, 0);
@@ -270,7 +275,7 @@ async fn one_asks_and_another_approves_and_the_merchant_is_paid_again_by_the_nex
     let batches = &granted.batches;
     assert_eq!(
         batches.releasable(&granted.batch).await,
-        json!({"holds": 1, "throughHold": 1, "unmet": [], "statementsThrough": null, "asked": null})
+        json!({"holds": 1, "throughHold": 1, "unmet": [], "closesAs": null, "statementsThrough": null, "asked": null})
     );
 
     let asked = batches.asks_to_release(&granted.batch, "release-1").await;
@@ -850,7 +855,7 @@ async fn a_contradiction_between_the_request_and_the_approval_overtakes_it_and_t
     granted.stays_held(both_open.clone()).await;
     assert_eq!(
         batches.releasable(&granted.batch).await,
-        json!({"holds": 2, "throughHold": 2, "unmet": [], "statementsThrough": null, "asked": null})
+        json!({"holds": 2, "throughHold": 2, "unmet": [], "closesAs": null, "statementsThrough": null, "asked": null})
     );
 
     let waiting = batches.asks_to_release(&granted.batch, "release-2").await;

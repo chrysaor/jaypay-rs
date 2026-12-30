@@ -318,6 +318,42 @@ impl PretendBank {
         })
     }
 
+    pub(super) async fn cancel_payout(
+        db: &mut sqlx::PgConnection,
+        request_id: &str,
+    ) -> Result<Option<BankLookup>, sqlx::Error> {
+        sqlx::query(
+            "INSERT INTO pretend_bank_received_transfer AS received \
+             (request_id, bank_decision, money_moved, cancelled) VALUES ($1, $2, false, true) \
+             ON CONFLICT (request_id) DO UPDATE SET cancelled = true \
+             WHERE received.bank_decision = $2 AND NOT received.money_moved \
+               AND received.answers_cancel",
+        )
+        .bind(request_id)
+        .bind(ACCEPTED)
+        .execute(&mut *db)
+        .await?;
+        sqlx::query(
+            "UPDATE pretend_bank_received_transfer SET money_moved = true \
+             WHERE request_id = $1 AND pays_late AND bank_decision = $2 AND NOT cancelled",
+        )
+        .bind(request_id)
+        .bind(ACCEPTED)
+        .execute(&mut *db)
+        .await?;
+        let received = sqlx::query_as::<_, Received>(concat!(
+            "SELECT ",
+            received!(),
+            " FROM pretend_bank_received_transfer WHERE request_id = $1"
+        ))
+        .bind(request_id)
+        .fetch_optional(db)
+        .await?;
+        Ok(received
+            .filter(|received| !received.pays_late && !received.ignores_a_cancel())
+            .map(Received::lookup))
+    }
+
     pub fn decides(transfer: &BankTransfer) -> BankAnswer {
         Pretends::of_the_transfer(transfer).sent()
     }
@@ -363,39 +399,16 @@ impl Bank for PretendBank {
     }
 
     async fn cancel(&self, request_id: &str) -> Option<BankLookup> {
-        let cancelled = sqlx::query(
-            "INSERT INTO pretend_bank_received_transfer AS received \
-             (request_id, bank_decision, money_moved, cancelled) VALUES ($1, $2, false, true) \
-             ON CONFLICT (request_id) DO UPDATE SET cancelled = true \
-             WHERE received.bank_decision = $2 AND NOT received.money_moved \
-               AND received.answers_cancel",
-        )
-        .bind(request_id)
-        .bind(ACCEPTED)
-        .execute(self.database.pool())
-        .await;
-        if let Err(failure) = cancelled {
-            error!(request_id, error = %failure, "The pretend bank did not cancel a transfer");
-            return None;
-        }
-        let paid = sqlx::query(
-            "UPDATE pretend_bank_received_transfer SET money_moved = true \
-             WHERE request_id = $1 AND pays_late AND bank_decision = $2 AND NOT cancelled",
-        )
-        .bind(request_id)
-        .bind(ACCEPTED)
-        .execute(self.database.pool())
-        .await;
-        if let Err(failure) = paid {
-            error!(request_id, error = %failure, "The pretend bank did not pay a transfer late");
-            return None;
-        }
-        match self.received(request_id).await {
-            Ok(Some(received)) if received.pays_late || received.ignores_a_cancel() => None,
-            Ok(Some(received)) => Some(received.lookup()),
-            Ok(None) => None,
+        let cancelled = async {
+            let mut tx = self.database.begin().await?;
+            let answer = Self::cancel_payout(&mut tx, request_id).await?;
+            tx.commit().await?;
+            Ok::<_, sqlx::Error>(answer)
+        };
+        match cancelled.await {
+            Ok(answer) => answer,
             Err(failure) => {
-                error!(request_id, error = %failure, "The pretend bank did not read what it received");
+                error!(request_id, error = %failure, "The pretend bank did not cancel a transfer");
                 None
             }
         }

@@ -35,9 +35,9 @@ const TOLD_BEFORE: &str = "SELECT EXISTS (SELECT 1 FROM payout_batch_evidence \
        AND told_number IS NOT DISTINCT FROM $4 AND told_hold IS NOT DISTINCT FROM $5)";
 
 const HOLD: &str = "INSERT INTO payout_batch_evidence \
-       (batch_id, kind, held_because, told_kind, told_number, told_hold, told_sent_back, hold_number, \
-        recorded_at) \
-     SELECT $1, 'HOLD', $2, $3, $4, $5, $6, coalesce(max(hold_number), 0) + 1, clock_timestamp() \
+       (batch_id, kind, held_because, told_kind, told_number, told_hold, told_sent_back, \
+        told_cancelled_number, hold_number, recorded_at) \
+     SELECT $1, 'HOLD', $2, $3, $4, $5, $6, $7, coalesce(max(hold_number), 0) + 1, clock_timestamp() \
      FROM payout_batch_evidence WHERE batch_id = $1 AND kind = 'HOLD' \
      RETURNING (SELECT closed_at IS NOT NULL FROM payout_batch b WHERE b.batch_id = $1), hold_number";
 
@@ -102,7 +102,10 @@ pub async fn take_evidence(
     let held_because = match known.verdict(told) {
         EvidenceVerdict::Known => return Ok(EvidenceAnswer::Taken),
         EvidenceVerdict::Hold(because) => Some(because),
-        EvidenceVerdict::Take => taken(&mut tx, terms, &known, told).await?,
+        EvidenceVerdict::Take => {
+            let held = known.held.is_some();
+            taken(&mut tx, terms.batch_id, terms.amount, held, told).await?
+        }
     };
     if let Some(because) = held_because {
         let contradiction = Contradiction {
@@ -111,6 +114,7 @@ pub async fn take_evidence(
             told_number: told.number(),
             told_hold: told.hold_number(),
             told_sent_back: told.sent_back(),
+            told_cancelled_number: told.cancelled_number(),
         };
         hold(&mut tx, terms.batch_id, contradiction).await?;
     }
@@ -154,10 +158,11 @@ async fn what_was_told(
     .await
 }
 
-async fn taken(
+pub(super) async fn taken(
     tx: &mut PgConnection,
-    terms: &EvidenceTerms,
-    known: &BatchKnown,
+    batch_id: Uuid,
+    amount: i64,
+    held: bool,
     told: &BatchEvidence,
 ) -> Result<Option<HeldBecause>, sqlx::Error> {
     let used: bool = sqlx::query_scalar(
@@ -173,42 +178,42 @@ async fn taken(
         "INSERT INTO payout_batch_evidence (batch_id, kind, transaction_number, return_request_id) \
          VALUES ($1, $2, $3, $4)",
     )
-    .bind(terms.batch_id)
+    .bind(batch_id)
     .bind(told.kind())
     .bind(told.number())
     .bind(told.return_request_id())
     .execute(&mut *tx)
     .await?;
-    if let Some(entry) = moved_at_the_bank(terms, told) {
+    if let Some(entry) = moved_at_the_bank(batch_id, amount, told) {
         post(tx, &[entry]).await?;
     }
     if let Some(work) = BatchWork::after(told) {
-        put_on_the_list(tx, terms.batch_id, work).await?;
+        put_on_the_list(tx, batch_id, work).await?;
     }
     if let BatchEvidence::Outcome { outcome, .. } = told {
         sqlx::query(
             "UPDATE payout_batch SET closed_at = now(), closed_as = $2, of_the_account = $3 WHERE batch_id = $1",
         )
-        .bind(terms.batch_id)
+        .bind(batch_id)
         .bind(outcome.closed_as())
         .bind(outcome.of_the_account())
         .execute(&mut *tx)
         .await?;
-        if known.held.is_none() {
-            change_unresolved(tx, terms.batch_id, -1).await?;
+        if !held {
+            change_unresolved(tx, batch_id, -1).await?;
         }
     }
     Ok(None)
 }
 
-fn moved_at_the_bank(terms: &EvidenceTerms, told: &BatchEvidence) -> Option<Entry> {
-    let batch_id = terms.batch_id.to_string();
+fn moved_at_the_bank(batch_id: Uuid, amount: i64, told: &BatchEvidence) -> Option<Entry> {
+    let batch_id = batch_id.to_string();
     match told {
         BatchEvidence::Outcome {
             outcome: BatchOutcome::Moved,
             ..
-        } => Some(Entry::batch_moved(&batch_id, terms.amount)),
-        BatchEvidence::Return { .. } => Some(Entry::batch_returned(&batch_id, terms.amount)),
+        } => Some(Entry::batch_moved(&batch_id, amount)),
+        BatchEvidence::Return { .. } => Some(Entry::batch_returned(&batch_id, amount)),
         BatchEvidence::Outcome { .. } | BatchEvidence::Hold { .. } => None,
     }
 }
@@ -220,6 +225,7 @@ pub(super) struct Contradiction<'a> {
     pub told_number: Option<i64>,
     pub told_hold: Option<i64>,
     pub told_sent_back: Option<SentBack>,
+    pub told_cancelled_number: Option<i64>,
 }
 
 pub(super) async fn hold(
@@ -254,6 +260,7 @@ pub(super) async fn hold(
         .bind(told.told_number)
         .bind(told.told_hold)
         .bind(told.told_sent_back.map(SentBack::name))
+        .bind(told.told_cancelled_number)
         .fetch_one(&mut *tx)
         .await?;
     warn!(

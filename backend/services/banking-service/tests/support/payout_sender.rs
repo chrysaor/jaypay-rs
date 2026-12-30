@@ -41,6 +41,7 @@ pub enum Ledger {
 #[derive(Clone)]
 pub struct Sender {
     address: std::net::SocketAddr,
+    console: std::net::SocketAddr,
     payment: HeaderValue,
     remittance: HeaderValue,
     asked: Arc<AtomicUsize>,
@@ -92,6 +93,7 @@ impl Sender {
         let (verifier, remittance, payment) = callers().await;
         let routes = banking_service::banking_routes(Arc::new(service), Some(client));
         Self {
+            console: support::serve(routes.clone()).await,
             address: support::serve(guard(routes, Guard::proven(NAME, &metrics, verifier))).await,
             payment,
             remittance,
@@ -122,6 +124,33 @@ impl Sender {
             .await
     }
 
+    pub fn cancel_requests(&self, batch: &Value) -> String {
+        format!(
+            "http://{}/banking/payout-batches/{}/cancel-requests",
+            self.console,
+            batch["batchId"].as_str().unwrap()
+        )
+    }
+
+    pub async fn ask_to_cancel(
+        &self,
+        staff: &str,
+        batch: &Value,
+        body: &Value,
+    ) -> (StatusCode, Value) {
+        answered(
+            reqwest::Client::new()
+                .post(self.cancel_requests(batch))
+                .header("x-jaypay-staff", staff)
+                .json(body),
+        )
+        .await
+    }
+
+    pub async fn asked_to_cancel(&self, batch: &Value) -> (StatusCode, Value) {
+        answered(reqwest::Client::new().get(self.cancel_requests(batch))).await
+    }
+
     pub async fn post(&self, path: &str, body: &Value) -> StatusCode {
         self.sent_by("payment-service", self.payment.clone(), path, body)
             .await
@@ -149,6 +178,13 @@ impl Sender {
             .unwrap()
             .status()
     }
+}
+
+pub async fn answered(request: reqwest::RequestBuilder) -> (StatusCode, Value) {
+    let answer = request.send().await.unwrap();
+    let status = answer.status();
+    let body = answer.text().await.unwrap();
+    (status, serde_json::from_str(&body).unwrap_or(Value::Null))
 }
 
 fn answer(how: Ledger, body: &Value) -> Response {

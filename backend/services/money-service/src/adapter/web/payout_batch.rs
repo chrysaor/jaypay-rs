@@ -438,6 +438,7 @@ struct EvidenceSent {
     of_the_account: Option<bool>,
     hold_number: Option<i64>,
     sent_back: Option<String>,
+    cancelled_number: Option<String>,
 }
 
 impl EvidenceSent {
@@ -474,6 +475,10 @@ impl EvidenceSent {
             .as_deref()
             .map(|sent_back| SentBack::named(sent_back).ok_or(StatusCode::BAD_REQUEST))
             .transpose()?;
+        let cancelled_number = number(&self.cancelled_number)?;
+        if self.kind != "HOLD" && cancelled_number.is_some() {
+            return Err(StatusCode::BAD_REQUEST);
+        }
         match (
             self.kind.as_str(),
             number(&self.transaction_number)?,
@@ -504,7 +509,11 @@ impl EvidenceSent {
                 })
             }
             ("HOLD", None, None, None, None, Some(number), Some(sent_back)) if number > 0 => {
-                Ok(BatchEvidence::Hold { number, sent_back })
+                Ok(BatchEvidence::Hold {
+                    number,
+                    sent_back,
+                    cancelled_number,
+                })
             }
             _ => Err(StatusCode::BAD_REQUEST),
         }

@@ -85,6 +85,20 @@ describe('approvals', () => {
     expect(within(cell).getByRole('link', { name: 'See the batch' })).toHaveAttribute('href', '/payout-batches?batch=01942f3a-0000-7000-8000-000000000001')
   })
 
+  test('says of a release that closes an open batch that the batch ends as cancelled', async () => {
+    const close = {
+      ...waiting,
+      approvalId: 32,
+      action: 'PAYOUT_HOLD_RELEASE',
+      subject: 'payout-batch:01942f3a-0000-7000-8000-000000000001',
+      detail: { batchId: '01942f3a-0000-7000-8000-000000000001', throughHold: 3, closedAs: null, closesAs: 'CANCELLED' },
+    }
+    fakeRoutes({ ...signedInAs('OPERATOR'), ...lists([], [close]) })
+    renderApp('/approvals')
+    const cell = await screen.findByText(/PAYOUT_HOLD_RELEASE of the holds up to hold 3\. It closes the batch as cancelled, and its payments leave in the next batch\./)
+    expect(within(cell).getByRole('link', { name: 'See the batch' })).toBeInTheDocument()
+  })
+
   test('each place pages its requests older and newer on its own and keeps the page in the address', async () => {
     fakeRoutes({
       ...signedInAs('OPERATOR'),

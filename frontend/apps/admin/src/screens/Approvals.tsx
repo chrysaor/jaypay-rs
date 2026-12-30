@@ -154,6 +154,7 @@ function Place({ place }: { place: ApprovalPlace }) {
                   {approval.detail?.throughHold === undefined || approval.detail.batchId === undefined ? null : (
                     <>
                       {` of the holds up to hold ${String(approval.detail.throughHold)}. `}
+                      {approval.detail.closesAs === 'CANCELLED' ? 'It closes the batch as cancelled, and its payments leave in the next batch. ' : null}
                       <Link to={`/payout-batches?batch=${encodeURIComponent(approval.detail.batchId)}`}>See the batch</Link>
                     </>
                   )}

@@ -94,6 +94,8 @@ const screenCalls: Record<string, () => Promise<unknown>> = {
   recheckBatch: () => payoutBatches.recheckBatch('01934c4e-0000-7000-8000-000000000001', jobEvidence),
   askHoldRelease: () => payoutBatches.askHoldRelease('01934c4e-0000-7000-8000-000000000001', jobEvidence),
   findHolds: () => payoutBatches.findHolds('01934c4e-0000-7000-8000-000000000001', null),
+  findCancelRequests: () => payoutBatches.findCancelRequests('01934c4e-0000-7000-8000-000000000001'),
+  askToCancel: () => payoutBatches.askToCancel('01934c4e-0000-7000-8000-000000000001', { reasonCode: 'OTHER', reason: 'r', reference: '' }),
   findBatchPayments: () => payoutBatches.findBatchPayments('01934c4e-0000-7000-8000-000000000001', null),
   findMerchantWaits: () => payoutBatches.findMerchantWaits(true, null),
   findSettlements: () => payoutBatches.findSettlements(['01934c4e-0000-7000-8000-000000000001']),
@@ -362,7 +364,7 @@ describe('the admin console routes of the gateway', () => {
     expect(unused.map((route) => route.key)).toEqual(routesWithoutAScreenYet)
   })
 
-  it('lets every staff role read, only an admin count or turn off the members of before without a confirmed bank account, only an operator or an admin change a member or a merchant, act on a review, control the refunds of a merchant, refund a payment, disable the webhook endpoint of a merchant, revoke an API key of a merchant, adjust the ledger, have a stopped payout batch checked again, ask for the release of the holds of a payout batch, accept a finding of the check of the top-ups, of the remittances or of the payments against the ledger or withdraw that, or approve, refuse or cancel an action on money, only an admin approve as admin, only an operator or an admin resume a scheduled job or ask for a run of it, only an admin pause one, only an operator or an admin approve a candidate of the checkpoint of the bank balance, only an admin take the other steps on it, and nothing of the settlement site', () => {
+  it('lets every staff role read, only an admin count or turn off the members of before without a confirmed bank account, only an operator or an admin change a member or a merchant, act on a review, control the refunds of a merchant, refund a payment, disable the webhook endpoint of a merchant, revoke an API key of a merchant, adjust the ledger, have a stopped payout batch checked again, ask for the release of the holds of a payout batch, ask the bank to cancel the transfer of a payout batch, accept a finding of the check of the top-ups, of the remittances or of the payments against the ledger or withdraw that, or approve, refuse or cancel an action on money, only an admin approve as admin, only an operator or an admin resume a scheduled job or ask for a run of it, only an admin pause one, only an operator or an admin approve a candidate of the checkpoint of the bank balance, only an admin take the other steps on it, and nothing of the settlement site', () => {
     const table = routes()
     expect(table.length).toBeGreaterThan(0)
     expect(table.filter((route) => route.key.includes(' /settlement/'))).toEqual([])
@@ -376,6 +378,7 @@ describe('the admin console routes of the gateway', () => {
       'admin POST /banking/jobs/[a-z-]+/pause',
       'operator POST /banking/jobs/[a-z-]+/resume',
       'operator POST /banking/jobs/[a-z-]+/run-now',
+      'operator POST /banking/payout-batches/[0-9a-f-]+/cancel-requests',
       'operator POST /ledger/adjustment-requests',
       'operator POST /ledger/clearing/direct-top-ups/[^/]+/settle',
       'operator POST /ledger/payout-progress/batches/[0-9a-f-]+/recheck',

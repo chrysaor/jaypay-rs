@@ -71,6 +71,8 @@ adminConsole:
     - { role: admin, service: banking, method: POST, path: "/banking/jobs/[a-z-]+/pause" }
     - { role: operator, service: banking, method: POST, path: "/banking/jobs/[a-z-]+/resume" }
     - { role: operator, service: banking, method: POST, path: "/banking/jobs/[a-z-]+/run-now" }
+    - { role: viewer, service: banking, method: GET, path: "/banking/payout-batches/[0-9a-f-]+/cancel-requests" }
+    - { role: operator, service: banking, method: POST, path: "/banking/payout-batches/[0-9a-f-]+/cancel-requests" }
     - { role: viewer, service: money, method: POST, path: /money/member-money }
     - { role: viewer, service: money, moved: wallet, method: GET, path: "/money/top-ups/[0-9]+" }
     - { role: operator, service: money, method: POST, path: /ledger/adjustment-requests }

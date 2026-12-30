@@ -112,6 +112,7 @@ pub(super) enum Evidence {
     Hold {
         hold_number: i64,
         sent_back: SentBack,
+        cancelled_number: Option<i64>,
     },
 }
 
@@ -133,16 +134,19 @@ struct EvidenceTold<'a> {
     hold_number: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     sent_back: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cancelled_number: Option<String>,
 }
 
 impl<'a> EvidenceTold<'a> {
     fn of(attempt: &'a Attempt, evidence: Evidence) -> Self {
-        let (hold_number, sent_back) = match evidence {
+        let (hold_number, sent_back, cancelled_number) = match evidence {
             Evidence::Hold {
                 hold_number,
                 sent_back,
-            } => (Some(hold_number), Some(sent_back.name())),
-            _ => (None, None),
+                cancelled_number,
+            } => (Some(hold_number), Some(sent_back.name()), cancelled_number),
+            _ => (None, None, None),
         };
         let (kind, transaction, returned, of_the_account) = match evidence {
             Evidence::Movement { transaction_number } => (
@@ -191,6 +195,7 @@ impl<'a> EvidenceTold<'a> {
             of_the_account,
             hold_number,
             sent_back,
+            cancelled_number: cancelled_number.map(|number| number.to_string()),
         }
     }
 }
