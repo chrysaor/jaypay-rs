@@ -6,6 +6,7 @@ What each release adds and changes, newest first. Every PR into `main` that chan
 
 ### Added
 
+- `make runtime-image-access` rehearses classifying unlisted running images, limiting report reads to authorized scopes, and recovering simulated inventory notices ([#1021](https://github.com/chrysaor/jaypay-rs/issues/1021))
 - `make runtime-image-health` rehearses detecting missing or failed image scans and recovering simulated alerts across worker restarts ([#1021](https://github.com/chrysaor/jaypay-rs/issues/1021))
 
 - `make runtime-image-intake` rehearses joining daily and runtime scan evidence, holding incomplete or conflicting batches, and deduplicating simulated notices across worker restarts ([#1021](https://github.com/chrysaor/jaypay-rs/issues/1021))
