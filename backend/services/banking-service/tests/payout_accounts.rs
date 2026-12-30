@@ -640,3 +640,97 @@ async fn a_first_designation_names_its_account_in_one_way() {
     }
     assert_eq!(accounts.rows().await, []);
 }
+
+impl Accounts {
+    async fn preview(&self, merchant: &str, holder: &str) -> (StatusCode, Value) {
+        answered(
+            self.asked(
+                Method::POST,
+                self.proven[0],
+                &format!("{merchant}/designation/preview"),
+            )
+            .header(TOKEN_HEADER, self.payment.clone())
+            .json(&json!({ "holderBusinessNumber": holder })),
+        )
+        .await
+    }
+}
+
+#[tokio::test]
+async fn a_preview_says_what_a_designation_from_the_current_account_would_do_and_keeps_nothing() {
+    let accounts = Accounts::start().await;
+    registered(&accounts, "1", "KB bank", "110-1").await;
+    let ready = registered(&accounts, "1", "KB bank", "110-2").await;
+    registered(&accounts, "3", "The bank on the corner", "110-3").await;
+    registered(&accounts, "4", "KB bank", &format!("4{HELD_BY}0000000024")).await;
+    registered(&accounts, "5", "KB bank", "110-5-suspended-later").await;
+    registered(&accounts, "6", "KB bank", &format!("6{HELD_BY}{HOLDER}")).await;
+    accounts.first("7", "110-7").await;
+    let kept = accounts.rows().await;
+
+    for (merchant, outcome) in [
+        ("1", "READY"),
+        ("2", "NO_FUNDING_ACCOUNT"),
+        ("3", "BANK_NAME_NOT_LISTED"),
+        ("4", "BANK_ACCOUNT_HOLDER_MISMATCH"),
+        ("5", "READY"),
+        ("6", "READY"),
+        ("7", "DESIGNATED"),
+    ] {
+        let (status, answer) = accounts.preview(merchant, HOLDER).await;
+        assert_eq!(status, StatusCode::OK, "{merchant} {answer}");
+        assert_eq!(answer["outcome"], outcome, "{merchant} {answer}");
+        assert_eq!(answer["merchantId"], merchant);
+        assert!(!answer.to_string().contains("110-"), "{answer}");
+        if outcome == "READY" {
+            let named = answer["accountRegistration"].as_str().unwrap();
+            let (status, designated) = accounts
+                .first_at(1, merchant, &of_registration(named))
+                .await;
+            assert_eq!(status, StatusCode::OK, "{merchant} {designated}");
+        } else {
+            assert_eq!(answer["accountRegistration"], Value::Null, "{answer}");
+        }
+        if merchant == "1" {
+            assert_eq!(answer["accountRegistration"], ready);
+        }
+    }
+
+    let designated: Vec<i64> = accounts.rows().await.iter().map(|row| row.0).collect();
+    assert_eq!(designated, [1, 5, 6, 7]);
+    assert_eq!(kept.len(), 1);
+}
+
+#[tokio::test]
+async fn a_preview_alone_leaves_every_table_as_it_was_and_answers_only_payment_service() {
+    let accounts = Accounts::start().await;
+    registered(&accounts, "1", "KB bank", "110-1").await;
+
+    let (status, answer) = accounts.preview("1", HOLDER).await;
+    assert_eq!(
+        (status, &answer["outcome"]),
+        (StatusCode::OK, &json!("READY"))
+    );
+    let (status, refused) = accounts.preview("1", "17").await;
+    assert_eq!(
+        (status, &refused["error"]),
+        (StatusCode::BAD_REQUEST, &json!("INVALID_BUSINESS_NUMBER"))
+    );
+    for identity in [&accounts.gateway, &accounts.remittance] {
+        let (status, refused) = answered(
+            accounts
+                .asked(Method::POST, accounts.proven[0], "1/designation/preview")
+                .header(TOKEN_HEADER, identity.clone())
+                .json(&json!({ "holderBusinessNumber": HOLDER })),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{refused}");
+    }
+
+    assert_eq!(accounts.rows().await, []);
+    let kept: i64 = sqlx::query_scalar("SELECT count(*) FROM merchant_bank_account")
+        .fetch_one(accounts.banking.database.pool())
+        .await
+        .unwrap();
+    assert_eq!(kept, 0);
+}

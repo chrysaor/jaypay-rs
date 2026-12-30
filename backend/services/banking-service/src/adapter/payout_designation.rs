@@ -1,10 +1,12 @@
 use jaypay_business_zone::BusinessZone;
 use jaypay_common::database::Database;
-use sqlx::{FromRow, PgConnection};
+use sqlx::{FromRow, PgConnection, Row as _};
 use time::OffsetDateTime;
 use tracing::error;
 
+use super::persistence::current_account;
 use crate::{
+    COMPANY_BANK_ACCOUNT_NUMBER,
     application::{
         StoreFailed,
         payout_accounts::{Designations, Kept, WrittenAccount},
@@ -161,6 +163,21 @@ impl PgDesignations {
 }
 
 impl Designations for PgDesignations {
+    async fn funding_registration(&self, merchant_id: i64) -> Result<Option<i64>, StoreFailed> {
+        let mut connection = self.database.acquire().await.map_err(failed)?;
+        sqlx::query(current_account!())
+            .bind(merchant_id.to_string())
+            .bind(COMPANY_BANK_ACCOUNT_NUMBER)
+            .fetch_optional(&mut *connection)
+            .await
+            .and_then(|found| {
+                found
+                    .map(|row| row.try_get("registered_bank_account_id"))
+                    .transpose()
+            })
+            .map_err(failed)
+    }
+
     async fn registered(
         &self,
         merchant_id: i64,

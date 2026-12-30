@@ -12,6 +12,7 @@ pub mod membership;
 pub mod metrics;
 pub mod money;
 pub mod payment_reads;
+pub mod payout_account_preview;
 pub mod payout_progress;
 pub mod persistence;
 pub mod refund_reads;
