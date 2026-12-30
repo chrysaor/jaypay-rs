@@ -34,6 +34,14 @@ const BANKS: [(&str, &str); 24] = [
     ("092", "Toss Bank"),
 ];
 
+const WRITTEN_NAMES: [(&str, &str); 5] = [
+    ("kb", "004"),
+    ("kbbank", "004"),
+    ("kookminbank", "004"),
+    ("nhbank", "011"),
+    ("shinhan", "088"),
+];
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ListedBank {
     code: &'static str,
@@ -48,6 +56,21 @@ impl ListedBank {
             .map(|(code, name)| Self { code, name })
     }
 
+    pub fn written(name: &str) -> Option<Self> {
+        let asked = without_spaces(name);
+        BANKS
+            .into_iter()
+            .find(|(_, listed)| without_spaces(listed) == asked)
+            .map(|(code, _)| code)
+            .or_else(|| {
+                WRITTEN_NAMES
+                    .into_iter()
+                    .find(|(written, _)| *written == asked)
+                    .map(|(_, code)| code)
+            })
+            .and_then(Self::coded)
+    }
+
     pub fn code(self) -> &'static str {
         self.code
     }
@@ -55,6 +78,10 @@ impl ListedBank {
     pub fn name(self) -> &'static str {
         self.name
     }
+}
+
+fn without_spaces(name: &str) -> String {
+    name.split_whitespace().collect::<String>().to_lowercase()
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -65,7 +92,10 @@ pub struct Destination {
 
 impl Destination {
     pub fn named(bank_code: &str, account_number: &str) -> Option<Self> {
-        let bank = ListedBank::coded(bank_code)?;
+        Self::at(ListedBank::coded(bank_code)?, account_number)
+    }
+
+    pub fn at(bank: ListedBank, account_number: &str) -> Option<Self> {
         let account_number = compared(account_number);
         ((1..=LONGEST_ACCOUNT_NUMBER).contains(&account_number.chars().count())
             && account_number.chars().any(|letter| letter.is_ascii_digit())
@@ -253,6 +283,33 @@ mod tests {
             assert_eq!(Destination::named(bank, number), None, "{bank} {number:?}");
         }
         assert_eq!(Destination::named("004", &"1".repeat(65)), None);
+    }
+
+    #[test]
+    fn a_written_name_gives_a_bank_only_when_it_is_known_to_mean_that_one() {
+        for (name, code) in [
+            ("KB", "004"),
+            ("KB bank", "004"),
+            (" kookmin  Bank ", "004"),
+            ("KB Kookmin Bank", "004"),
+            ("Shinhan", "088"),
+            ("SHINHAN BANK", "088"),
+            ("Woori bank", "020"),
+        ] {
+            assert_eq!(
+                ListedBank::written(name).map(ListedBank::code),
+                Some(code),
+                "{name}"
+            );
+        }
+        for name in ["", " ", "bank", "004", "Jay Bank", "KB Shinhan"] {
+            assert_eq!(ListedBank::written(name), None, "{name}");
+        }
+        for (name, code) in WRITTEN_NAMES {
+            assert_eq!(without_spaces(name), name);
+            assert_eq!(ListedBank::written(name), ListedBank::coded(code));
+            assert!(ListedBank::coded(code).is_some(), "{name}");
+        }
     }
 
     #[test]

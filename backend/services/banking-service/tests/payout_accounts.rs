@@ -548,3 +548,95 @@ async fn hold(db: &mut sqlx::PgConnection) {
         .await
         .unwrap();
 }
+
+async fn registered(accounts: &Accounts, member: &str, bank: &str, number: &str) -> String {
+    let banking = &accounts.banking;
+    banking.members.answer(member, Reply::member(true));
+    let seen = banking.seen_change(member).await;
+    let mut body: Value =
+        serde_json::from_str(&support::replacement(member, number, &seen)).unwrap();
+    body["bankName"] = json!(bank);
+    let (status, answer) = banking
+        .post_json("/banking/account/register", &body.to_string())
+        .await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    answer["registeredBankAccountId"]
+        .as_str()
+        .unwrap()
+        .to_owned()
+}
+
+fn of_registration(registration: &str) -> Value {
+    json!({
+        "accountRegistration": registration, "holderBusinessNumber": HOLDER, "source": "ADMISSION",
+    })
+}
+
+#[tokio::test]
+async fn a_first_designation_takes_the_registration_that_was_checked_and_not_the_current_account() {
+    let accounts = Accounts::start().await;
+    let checked = registered(&accounts, "7", "KB bank", "110-1111111").await;
+    registered(&accounts, "7", "Shinhan Bank", "220-2222222").await;
+
+    let (status, designated) = accounts.first_at(0, "7", &of_registration(&checked)).await;
+
+    assert_eq!(status, StatusCode::OK, "{designated}");
+    assert_eq!(designated["bankCode"], "004");
+    assert_eq!(designated["bankAccountNumber"], "****1111");
+    assert_eq!(designated["source"], "ADMISSION");
+}
+
+#[tokio::test]
+async fn a_registration_that_gives_no_sure_account_designates_nothing_and_says_why() {
+    let accounts = Accounts::start().await;
+    let of_another = registered(&accounts, "8", "KB bank", "110-1").await;
+    let unlisted = registered(&accounts, "7", "The bank on the corner", "110-2").await;
+    let held_by_another =
+        registered(&accounts, "7", "KB bank", &format!("3{HELD_BY}0000000024")).await;
+
+    for (registration, status, code) in [
+        (
+            of_another.as_str(),
+            StatusCode::NOT_FOUND,
+            "REGISTERED_ACCOUNT_NOT_FOUND",
+        ),
+        (
+            "999999",
+            StatusCode::NOT_FOUND,
+            "REGISTERED_ACCOUNT_NOT_FOUND",
+        ),
+        (
+            unlisted.as_str(),
+            StatusCode::CONFLICT,
+            "BANK_NAME_NOT_LISTED",
+        ),
+        (
+            held_by_another.as_str(),
+            StatusCode::BAD_REQUEST,
+            "BANK_ACCOUNT_HOLDER_MISMATCH",
+        ),
+    ] {
+        let (answered, refused) = accounts
+            .first_at(0, "7", &of_registration(registration))
+            .await;
+        assert_eq!(answered, status, "{registration} {refused}");
+        assert_eq!(refused["error"], code, "{registration}");
+    }
+    assert_eq!(accounts.rows().await, []);
+}
+
+#[tokio::test]
+async fn a_first_designation_names_its_account_in_one_way() {
+    let accounts = Accounts::start().await;
+    let registration = registered(&accounts, "7", "KB bank", "110-1").await;
+    let mut both = first("110-1");
+    both["accountRegistration"] = json!(registration);
+    let neither = json!({ "holderBusinessNumber": HOLDER, "source": "ADMISSION" });
+
+    for body in [both, neither, of_registration("0"), of_registration("x")] {
+        let (status, refused) = accounts.first_at(0, "7", &body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body} {refused}");
+        assert_eq!(refused["error"], "INVALID_PAYOUT_ACCOUNT", "{body}");
+    }
+    assert_eq!(accounts.rows().await, []);
+}

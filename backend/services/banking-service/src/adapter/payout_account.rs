@@ -23,7 +23,7 @@ use crate::{
     NAME,
     application::{
         Bank, StoreFailed,
-        payout_accounts::{FirstDesignation, NotChanged, PayoutAccounts},
+        payout_accounts::{FirstAccount, FirstDesignation, NotChanged, PayoutAccounts},
     },
     domain::{
         BusinessNumber, masked,
@@ -32,7 +32,7 @@ use crate::{
 };
 
 const PAYMENT_SERVICE: &str = "payment-service";
-const LONGEST_MERCHANT_NUMBER: usize = 18;
+const LONGEST_NUMBER: usize = 18;
 
 const ONLY_ITS_MERCHANT: Refusal = Refusal {
     error: "PAYOUT_ACCOUNT_ONLY_BY_ITS_MERCHANT",
@@ -73,6 +73,14 @@ const HOLIDAYS_NOT_LISTED: Refusal = Refusal {
 const NOT_CONFIRMED: Refusal = Refusal {
     error: "BANK_ACCOUNT_NOT_CONFIRMED",
     message: "The bank account could not be checked, so nothing changed. Send the same request again.",
+};
+const REGISTRATION_NOT_FOUND: Refusal = Refusal {
+    error: "REGISTERED_ACCOUNT_NOT_FOUND",
+    message: "This merchant has no registered account with that number.",
+};
+const BANK_NAME_NOT_LISTED: Refusal = Refusal {
+    error: "BANK_NAME_NOT_LISTED",
+    message: "The bank name of the registered account names no bank of the list for sure, so nothing was designated.",
 };
 const CHANGED: &str = "PAYOUT_ACCOUNT_CHANGED";
 const CHANGED_MESSAGE: &str = "The payout account is not the one this request saw, so nothing changed. Read it again and send expectedRevision with its revision.";
@@ -145,6 +153,8 @@ struct ReplacementSent {
 #[serde(rename_all = "camelCase")]
 struct DesignationSent {
     #[serde(default)]
+    account_registration: Option<String>,
+    #[serde(default)]
     bank_code: Option<String>,
     #[serde(default)]
     bank_account_number: Option<String>,
@@ -154,8 +164,8 @@ struct DesignationSent {
     source: Option<String>,
 }
 
-fn merchant_named(value: &str) -> Option<i64> {
-    (value.len() <= LONGEST_MERCHANT_NUMBER)
+fn positive_number(value: &str) -> Option<i64> {
+    (value.len() <= LONGEST_NUMBER)
         .then(|| value.parse::<i64>().ok())
         .flatten()
         .filter(|number| *number > 0 && number.to_string() == value)
@@ -163,6 +173,20 @@ fn merchant_named(value: &str) -> Option<i64> {
 
 fn destination(bank_code: Option<String>, number: Option<String>) -> Option<Destination> {
     Destination::named(&bank_code?, &number?)
+}
+
+fn first_account(
+    registration: Option<String>,
+    bank_code: Option<String>,
+    number: Option<String>,
+) -> Option<FirstAccount> {
+    match (registration, bank_code, number) {
+        (Some(registration), None, None) => {
+            positive_number(&registration).map(FirstAccount::Registered)
+        }
+        (None, bank_code, number) => destination(bank_code, number).map(FirstAccount::Named),
+        _ => None,
+    }
 }
 
 fn is_payment_service(peer: Option<&Extension<DirectPeer>>) -> bool {
@@ -210,6 +234,10 @@ fn answered(path: &str, outcome: Result<Designation, NotChanged>) -> Response {
         Err(NotChanged::AccountNotConfirmed) => {
             NOT_CONFIRMED.answer(StatusCode::SERVICE_UNAVAILABLE)
         }
+        Err(NotChanged::RegistrationNotFound) => {
+            REGISTRATION_NOT_FOUND.answer(StatusCode::NOT_FOUND)
+        }
+        Err(NotChanged::BankNameNotListed) => BANK_NAME_NOT_LISTED.answer(StatusCode::CONFLICT),
         Err(NotChanged::HolidaysNotListed { year }) => {
             tracing::error!(
                 year,
@@ -231,7 +259,7 @@ async fn current<B: Bank + 'static>(
     if let Err(refused) = may_read(&headers, peer.as_ref(), &merchant) {
         return *refused;
     }
-    let Some(merchant_id) = merchant_named(&merchant) else {
+    let Some(merchant_id) = positive_number(&merchant) else {
         return NOT_A_MERCHANT.answer(StatusCode::BAD_REQUEST);
     };
     match accounts.current(merchant_id).await {
@@ -251,7 +279,7 @@ async fn replace<B: Bank + 'static>(
     if let Err(refused) = may_replace(&headers, &merchant) {
         return *refused;
     }
-    let Some(merchant_id) = merchant_named(&merchant) else {
+    let Some(merchant_id) = positive_number(&merchant) else {
         return NOT_A_MERCHANT.answer(StatusCode::BAD_REQUEST);
     };
     let sent: ReplacementSent = match body::read(&headers, &sent) {
@@ -281,14 +309,18 @@ async fn designate_first<B: Bank + 'static>(
     if !is_payment_service(peer.as_ref()) {
         return NOT_ALLOWED.answer(StatusCode::FORBIDDEN);
     }
-    let Some(merchant_id) = merchant_named(&merchant) else {
+    let Some(merchant_id) = positive_number(&merchant) else {
         return NOT_A_MERCHANT.answer(StatusCode::BAD_REQUEST);
     };
     let sent: DesignationSent = match body::read(&headers, &sent) {
         Ok(sent) => sent,
         Err(refused) => return refused.answer(uri.path()),
     };
-    let Some(destination) = destination(sent.bank_code, sent.bank_account_number) else {
+    let Some(account) = first_account(
+        sent.account_registration,
+        sent.bank_code,
+        sent.bank_account_number,
+    ) else {
         return INVALID_ACCOUNT.answer(StatusCode::BAD_REQUEST);
     };
     let Some(holder) = sent
@@ -306,7 +338,7 @@ async fn designate_first<B: Bank + 'static>(
         accounts
             .designate_first(FirstDesignation {
                 merchant_id,
-                destination,
+                account,
                 holder,
                 source,
                 actor: PAYMENT_SERVICE.to_owned(),

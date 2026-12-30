@@ -3,7 +3,7 @@ use std::future::Future;
 use super::{Bank, StoreFailed};
 use crate::domain::{
     AccountCheck, AccountRefusal, BusinessNumber, CompanyAccount,
-    payout_account::{Designating, Designation, Destination, Expected, Source},
+    payout_account::{Designating, Designation, Destination, Expected, ListedBank, Source},
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -21,6 +21,8 @@ pub enum NotChanged {
     NotDesignated,
     AccountRefused(AccountRefusal),
     AccountNotConfirmed,
+    RegistrationNotFound,
+    BankNameNotListed,
     HolidaysNotListed { year: i32 },
     StoreFailed,
 }
@@ -31,7 +33,24 @@ impl From<StoreFailed> for NotChanged {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WrittenAccount {
+    pub bank_name: String,
+    pub account_number: String,
+}
+
+pub enum FirstAccount {
+    Named(Destination),
+    Registered(i64),
+}
+
 pub trait Designations: Send + Sync {
+    fn registered(
+        &self,
+        merchant_id: i64,
+        registration: i64,
+    ) -> impl Future<Output = Result<Option<WrittenAccount>, StoreFailed>> + Send;
+
     fn current(
         &self,
         merchant_id: i64,
@@ -45,7 +64,7 @@ pub trait Designations: Send + Sync {
 
 pub struct FirstDesignation {
     pub merchant_id: i64,
-    pub destination: Destination,
+    pub account: FirstAccount,
     pub holder: BusinessNumber,
     pub source: Source,
     pub actor: String,
@@ -77,15 +96,37 @@ impl<S: Designations, B: Bank> PayoutAccounts<S, B> {
         if let Some(before) = self.store.current(first.merchant_id).await? {
             return Ok(before);
         }
+        let destination = match first.account {
+            FirstAccount::Named(destination) => destination,
+            FirstAccount::Registered(registration) => {
+                self.of_registration(first.merchant_id, registration)
+                    .await?
+            }
+        };
         self.confirmed(Designating {
             merchant_id: first.merchant_id,
-            destination: first.destination,
+            destination,
             holder: first.holder,
             source: first.source,
             actor: first.actor,
             expected: Expected::NoDesignation,
         })
         .await
+    }
+
+    async fn of_registration(
+        &self,
+        merchant_id: i64,
+        registration: i64,
+    ) -> Result<Destination, NotChanged> {
+        let written = self
+            .store
+            .registered(merchant_id, registration)
+            .await?
+            .ok_or(NotChanged::RegistrationNotFound)?;
+        let bank = ListedBank::written(&written.bank_name).ok_or(NotChanged::BankNameNotListed)?;
+        Destination::at(bank, &written.account_number)
+            .ok_or(NotChanged::AccountRefused(AccountRefusal::NoSuchAccount))
     }
 
     pub async fn replace(
