@@ -14,7 +14,7 @@ pub use evidence::{
 };
 pub use recheck::{Checked, RecheckOutcome};
 pub use release::{HeldBatch, OnTheStatements, Seen, StatementDays, Statements, Unmet};
-pub use resend::{AccountNow, ReturnWaits, ReturnedBatch, first_wait};
+pub use resend::{ReturnWaits, ReturnedBatch, first_wait};
 pub use work::{BatchWork, Kept, PaymentSeen, PaymentStep, Progress, Sending, StoppedBecause};
 
 pub const MOST_PAYMENTS_OF_A_RECORDING: usize = 100;

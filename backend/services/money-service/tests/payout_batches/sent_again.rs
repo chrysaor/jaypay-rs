@@ -1,5 +1,4 @@
 use serde_json::{Value, json};
-use time::{Duration, OffsetDateTime, format_description::well_known::Rfc3339};
 
 use super::{
     ACCOUNT, ANOTHER_ACCOUNT, Batches, PRICE, StatusCode, evidence::Granted, names, new_member,
@@ -13,34 +12,18 @@ const RETURN_NUMBER: i64 = 1071;
 const ALL: i64 = 6 * PRICE;
 
 impl Batches {
-    async fn registered(&self, after: Duration) -> String {
-        let now: OffsetDateTime = sqlx::query_scalar("SELECT clock_timestamp()")
-            .fetch_one(self.money.database.pool())
-            .await
-            .unwrap();
-        (now + after).format(&Rfc3339).unwrap()
-    }
-
-    async fn later(&self) -> Option<String> {
-        Some(self.registered(Duration::minutes(1)).await)
-    }
-
-    async fn make_from(&self, merchant: &str, account: i64, since: Option<String>) -> Value {
-        let mut body = self.make_body(merchant, account).await;
-        if let Some(since) = since {
-            body["accountCurrentSince"] = json!(since);
-        }
+    async fn make_from(&self, merchant: &str, account: i64) -> Value {
+        let body = self.make_body(merchant, account).await;
         let (status, answer) = self.asked("/ledger/payout-batches", &body).await;
         assert_eq!(status, StatusCode::OK, "{answer}");
         answer
     }
 
     async fn made_from(&self, merchant: &str, account: i64) -> Value {
-        let since = self.later().await;
-        let answer = self.make_from(merchant, account, since.clone()).await;
+        let answer = self.make_from(merchant, account).await;
         assert_eq!(answer["decision"], "MAKING", "{answer}");
         self.post_the_payments().await;
-        let sealed = self.make_from(merchant, account, since).await;
+        let sealed = self.make_from(merchant, account).await;
         assert_eq!(sealed["decision"], "BATCH_OF_THE_DAY", "{sealed}");
         sealed["batch"].clone()
     }
@@ -125,11 +108,8 @@ impl Returned {
         &self.granted.merchant
     }
 
-    async fn waits(&self, account: i64, since: Option<String>) -> Value {
-        let answer = self
-            .batches()
-            .make_from(self.merchant(), account, since)
-            .await;
+    async fn waits(&self, account: i64) -> Value {
+        let answer = self.batches().make_from(self.merchant(), account).await;
         assert_eq!(answer["decision"], "WAITS", "{answer}");
         answer["reason"].clone()
     }
@@ -163,27 +143,11 @@ async fn returned_money_joins_the_next_batch_when_its_three_conditions_hold_and_
     let batches = returned.batches();
 
     assert_eq!(
-        returned
-            .waits(ANOTHER_ACCOUNT, returned.batches().later().await)
-            .await,
+        returned.waits(ANOTHER_ACCOUNT).await,
         "RETURN_NOT_ON_THE_STATEMENT"
     );
     batches.matches_a_line(RETURN_REQUEST, RETURN_NUMBER).await;
-    for (account, since) in [
-        (ACCOUNT, returned.batches().later().await),
-        (ACCOUNT, None),
-        (ANOTHER_ACCOUNT, None),
-        (
-            ANOTHER_ACCOUNT,
-            Some(returned.batches().registered(Duration::days(-1)).await),
-        ),
-    ] {
-        assert_eq!(
-            returned.waits(account, since.clone()).await,
-            "NEW_ACCOUNT_NEEDED",
-            "{account} {since:?}"
-        );
-    }
+    assert_eq!(returned.waits(ACCOUNT).await, "NEW_ACCOUNT_NEEDED");
     assert_eq!(
         batches
             .total("SELECT count(*) FROM payout_batch_draft")
@@ -224,9 +188,7 @@ async fn returned_money_waits_while_its_return_is_not_posted_or_its_batch_is_hel
     batches.a_day_passes().await;
 
     assert_eq!(
-        returned
-            .waits(ANOTHER_ACCOUNT, returned.batches().later().await)
-            .await,
+        returned.waits(ANOTHER_ACCOUNT).await,
         "LAST_BATCH_UNFINISHED"
     );
     batches.post_the_payments().await;
@@ -234,12 +196,7 @@ async fn returned_money_waits_while_its_return_is_not_posted_or_its_batch_is_hel
         batches.tell(&returned.granted.batch, "HOLD", 1).await,
         StatusCode::OK
     );
-    assert_eq!(
-        returned
-            .waits(ANOTHER_ACCOUNT, returned.batches().later().await)
-            .await,
-        "HELD_BY_EVIDENCE"
-    );
+    assert_eq!(returned.waits(ANOTHER_ACCOUNT).await, "HELD_BY_EVIDENCE");
     assert_eq!(
         batches
             .total("SELECT count(*) FROM payout_batch_draft")
@@ -252,14 +209,9 @@ async fn returned_money_waits_while_its_return_is_not_posted_or_its_batch_is_hel
 async fn a_payment_is_in_one_batch_at_a_time_though_two_instances_ask_at_once() {
     let returned = Returned::start().await;
     let batches = returned.batches();
-    let since = returned.batches().later().await;
-    let body = {
-        let mut body = batches
-            .make_body(returned.merchant(), ANOTHER_ACCOUNT)
-            .await;
-        body["accountCurrentSince"] = json!(since);
-        body
-    };
+    let body = batches
+        .make_body(returned.merchant(), ANOTHER_ACCOUNT)
+        .await;
 
     let asked: Vec<_> = (0..4)
         .map(|_| sent(batches.post(&batches.payment, "/ledger/payout-batches", &body)))
@@ -282,13 +234,7 @@ async fn a_payment_is_in_one_batch_at_a_time_though_two_instances_ask_at_once() 
         2
     );
     assert_eq!(batches.unreleased_twice().await, 0);
-    let third = batches
-        .make_from(
-            returned.merchant(),
-            THIRD_ACCOUNT,
-            returned.batches().later().await,
-        )
-        .await;
+    let third = batches.make_from(returned.merchant(), THIRD_ACCOUNT).await;
     assert_eq!(
         json!([third["draft"]["batchId"].to_string()]),
         json!(drafts),
@@ -303,7 +249,8 @@ async fn a_payment_is_in_one_batch_at_a_time_though_two_instances_ask_at_once() 
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn money_that_comes_back_a_second_time_is_taken_back_and_leaves_a_third_time() {
+async fn money_that_comes_back_a_second_time_leaves_a_third_time_to_neither_account_it_came_back_from()
+ {
     let returned = Returned::start().await;
     let batches = returned.batches();
     let second = returned.leaves_again(ANOTHER_ACCOUNT, 81).await;
@@ -319,18 +266,17 @@ async fn money_that_comes_back_a_second_time_is_taken_back_and_leaves_a_third_ti
     returned.granted.balances().await;
     batches.a_day_passes().await;
     assert_eq!(
-        returned
-            .waits(THIRD_ACCOUNT, returned.batches().later().await)
-            .await,
+        returned.waits(THIRD_ACCOUNT).await,
         "RETURN_NOT_ON_THE_STATEMENT"
     );
     batches.matches_a_line("return-81", 1081).await;
-    assert_eq!(
-        returned
-            .waits(ANOTHER_ACCOUNT, returned.batches().later().await)
-            .await,
-        "NEW_ACCOUNT_NEEDED"
-    );
+    for account in [ACCOUNT, ANOTHER_ACCOUNT] {
+        assert_eq!(
+            returned.waits(account).await,
+            "NEW_ACCOUNT_NEEDED",
+            "{account}"
+        );
+    }
 
     let third = returned.leaves_again(THIRD_ACCOUNT, 91).await;
 
@@ -352,9 +298,8 @@ async fn money_that_comes_back_a_second_time_is_taken_back_and_leaves_a_third_ti
 async fn a_line_the_bank_changes_after_the_match_stops_the_money_at_every_step_before_it_leaves() {
     let returned = Returned::start().await;
     let batches = returned.batches();
-    let since = returned.batches().later().await;
     let draft = batches
-        .make_from(returned.merchant(), ANOTHER_ACCOUNT, since.clone())
+        .make_from(returned.merchant(), ANOTHER_ACCOUNT)
         .await;
     assert_eq!(draft["decision"], "MAKING", "{draft}");
     batches
@@ -364,7 +309,7 @@ async fn a_line_the_bank_changes_after_the_match_stops_the_money_at_every_step_b
     batches.post_the_payments().await;
 
     let dropped = batches
-        .make_from(returned.merchant(), ANOTHER_ACCOUNT, since)
+        .make_from(returned.merchant(), ANOTHER_ACCOUNT)
         .await;
     assert_eq!(dropped["decision"], "WAITS", "{dropped}");
     assert_eq!(dropped["reason"], "RETURN_NOT_ON_THE_STATEMENT");
@@ -553,9 +498,7 @@ async fn a_returned_batch_is_stuck_and_says_what_it_waits_for_until_a_later_batc
     let returned = Returned::not_yet_on_a_statement().await;
     let batches = returned.batches();
     let first = returned.granted.batch["batchId"].clone();
-    returned
-        .waits(ANOTHER_ACCOUNT, returned.batches().later().await)
-        .await;
+    returned.waits(ANOTHER_ACCOUNT).await;
 
     assert_eq!(
         returned.progress().await,
@@ -563,14 +506,13 @@ async fn a_returned_batch_is_stuck_and_says_what_it_waits_for_until_a_later_batc
     );
     assert_eq!(returned.stuck().await, std::slice::from_ref(&first));
     batches.matches_a_line(RETURN_REQUEST, RETURN_NUMBER).await;
-    returned.waits(ACCOUNT, None).await;
+    returned.waits(ACCOUNT).await;
     assert_eq!(
         returned.progress().await,
         json!(["RETURNED", true, false, "NEW_ACCOUNT_NEEDED"])
     );
-    let since = returned.batches().later().await;
     let draft = batches
-        .make_from(returned.merchant(), ANOTHER_ACCOUNT, since.clone())
+        .make_from(returned.merchant(), ANOTHER_ACCOUNT)
         .await;
     assert_eq!(draft["decision"], "MAKING", "{draft}");
     assert_eq!(returned.stuck().await, std::slice::from_ref(&first));
@@ -595,7 +537,7 @@ async fn a_returned_batch_is_stuck_and_says_what_it_waits_for_until_a_later_batc
         .collect();
     assert_eq!(states, ["RETURNED"; 3], "{payments}");
     let sealed = batches
-        .make_from(returned.merchant(), ANOTHER_ACCOUNT, since)
+        .make_from(returned.merchant(), ANOTHER_ACCOUNT)
         .await;
     let (status, answer) = batches.granted_to(&sealed["batch"], ANOTHER_ACCOUNT).await;
     assert_eq!(status, StatusCode::OK, "{answer}");

@@ -151,9 +151,9 @@ const reasons: Record<string, Reason> = {
   NEW_ACCOUNT_NEEDED: {
     label: 'New account needed',
     tone: 'warn',
-    title: 'The merchant has to register another bank account',
-    why: 'The bank refused the account that JayPay last sent to, or sent the money back from it. Money that came back leaves again only to an account that was registered after it came back.',
-    todo: 'The merchant registers another account. The next batch then goes to it by itself.',
+    title: 'The merchant has to change its payout account',
+    why: 'The bank refused the account that JayPay last sent to, or sent the money back from it. Money that came back leaves again only to another account.',
+    todo: 'The merchant changes its payout account. The next batch goes to it by itself once that account has waited two banking days.',
   },
   RETURN_NOT_ON_THE_STATEMENT: {
     label: 'Return not on a statement',
@@ -280,8 +280,8 @@ export function troubleOf({ batch, statement }: BatchDetail): Trouble | null {
     return {
       tone: 'warn',
       title: 'The bank sent the whole amount back',
-      why: `The money is with JayPay again. It goes into the batch of a later payout day by itself, and no person approves it, once both of these hold and the merchant has registered another account after the money came back.${waits}`,
-      todo: 'The merchant registers another bank account. Staff act only when the statement does not agree or the batch is held.',
+      why: `The money is with JayPay again. It goes into the batch of a later payout day by itself, and no person approves it, once both of these hold and the payout account of the merchant is another one than the money came back from.${waits}`,
+      todo: 'The merchant changes its payout account, unless it already did. Staff act only when the statement does not agree or the batch is held.',
       since: batch.since,
       checks: [
         { said: 'One line of a bank statement agrees with the return', holds: onTheStatement(statement, 'RETURN').state === 'ok' },
@@ -333,7 +333,7 @@ function sending({ grantedAt, closedAt, closedAs, transactionNumber, ofTheAccoun
       return step(
         title,
         'warn',
-        `The bank refused it ${formatDateTime(closedAt)}${number}. No money moved.${ofTheAccount === true ? ' The account was the reason, so the merchant has to register another one.' : ''}`,
+        `The bank refused it ${formatDateTime(closedAt)}${number}. No money moved.${ofTheAccount === true ? ' The account was the reason, so the merchant has to change its payout account.' : ''}`,
       )
     case 'CANCELLED':
       return step(title, 'warn', `Cancelled ${formatDateTime(closedAt)}${number}. No money moved.`)

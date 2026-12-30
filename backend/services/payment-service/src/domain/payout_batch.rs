@@ -3,7 +3,7 @@ use std::borrow::Cow;
 use time::{Date, OffsetDateTime};
 use uuid::Uuid;
 
-use super::{MembershipId, Payment};
+use super::{MembershipId, Payment, PayoutAccountId};
 
 pub const PAYOUTS_NOT_RECORDED: &str = "PAYOUTS_NOT_RECORDED";
 pub const HOLIDAYS_NOT_LISTED: &str = "HOLIDAYS_NOT_LISTED";
@@ -153,8 +153,7 @@ pub enum PageSettled {
 pub struct BatchAsked<'a> {
     pub merchant: &'a MembershipId,
     pub payout_day: Date,
-    pub account_registration: i64,
-    pub account_current_since: OffsetDateTime,
+    pub account: PayoutAccountId,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

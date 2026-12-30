@@ -12,7 +12,7 @@ use super::{
     PayoutControl, RepeatedRequests, SettlementRun, Store, StoreFailed, Wallet, WebhookSender,
 };
 use crate::domain::{
-    LedgerAnswer, MembershipId, MoneyControl, Payment, PayoutAccount, PayoutStatus,
+    LedgerAnswer, MembershipId, MoneyControl, Payment, PayoutAccountId, PayoutStatus,
     payout_batch::{
         ACCOUNT_NOT_ANSWERED, ACCOUNT_NOT_REGISTERED, BALANCE_NEGATIVE, BLOCKED, BatchAnswer,
         BatchAsked, BatchFollowed, BatchKept, BatchOutcome, BatchStage, BatchTold, BatchWait,
@@ -338,8 +338,7 @@ where
         let asked = BatchAsked {
             merchant,
             payout_day: today.day,
-            account_registration: account.account_id,
-            account_current_since: account.designated_at,
+            account,
         };
         let ready = self.wallet.batch_readiness(&asked, &of).await;
         if ready != BatchAnswer::Ready {
@@ -473,7 +472,7 @@ where
         &self,
         merchant: &MembershipId,
         silence: &mut Silence,
-    ) -> Result<Option<PayoutAccount>, BankNotAnswered> {
+    ) -> Result<Option<PayoutAccountId>, BankNotAnswered> {
         if silence.of_the_accounts >= self.payouts.account_lookups {
             return Err(BankNotAnswered);
         }

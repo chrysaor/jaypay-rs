@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use support::{Banking, Members, Postgres, Reply, registration, replacement, transfer_body};
 
 const WRITTEN: &str = include_str!("fixtures/answers.json");
-const TIMES: [&str; 2] = ["timestamp", "currentSince"];
+const TIMES: [&str; 1] = ["timestamp"];
 const A_TIME: &str = "{time}";
 const MADE_BY_THE_SERVICE: [&str; 1] = ["aggregateIdentifier"];
 const SITE_1: &[(&str, &str)] = &[

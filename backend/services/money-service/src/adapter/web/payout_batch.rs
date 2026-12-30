@@ -11,7 +11,6 @@ use jaypay_common::{body::Whole, database::Database, instant::text};
 use jaypay_id::PayoutPublicId;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use time::OffsetDateTime;
 use uuid::Uuid;
 
 use super::{
@@ -70,8 +69,6 @@ struct MakeSent {
     merchant_id: String,
     payout_day: String,
     account_id: String,
-    #[serde(default, with = "time::serde::rfc3339::option")]
-    account_current_since: Option<OffsetDateTime>,
     currency: String,
 }
 
@@ -81,8 +78,6 @@ struct ReadinessSent {
     merchant_id: String,
     payout_day: String,
     account_id: String,
-    #[serde(default, with = "time::serde::rfc3339::option")]
-    account_current_since: Option<OffsetDateTime>,
     currency: String,
     payments: i64,
     amount: i64,
@@ -95,7 +90,6 @@ impl MakeSent {
                 merchant_id: positive(&self.merchant_id)?,
                 payout_day: day_named(&self.payout_day)?,
                 account_id: positive(&self.account_id)?,
-                account_current_since: self.account_current_since,
             })
         };
         asked()
@@ -117,7 +111,6 @@ async fn readiness(
         merchant_id,
         payout_day,
         account_id,
-        account_current_since,
         currency,
         payments,
         amount,
@@ -126,7 +119,6 @@ async fn readiness(
         merchant_id,
         payout_day,
         account_id,
-        account_current_since,
         currency,
     }
     .asked()?;
