@@ -86,6 +86,7 @@ pub struct Ledger {
     pub account_checks: Vec<Value>,
     pub account_checks_refused: HashMap<String, Value>,
     pub account_checks_unanswered: HashSet<String>,
+    pub account_checks_without_the_holder: HashSet<String>,
     pub invalid_accounts: HashSet<String>,
     pub refused_accounts: HashSet<String>,
     pub silent_accounts: HashSet<String>,
@@ -914,10 +915,12 @@ async fn check_account(State(jaypay): State<JayPay>, body: Bytes) -> Response {
             );
         }
         let refusal = ledger.account_checks_refused.get(&number);
-        respond(
-            200,
-            json!({"bankName": asked["bankName"], "bankAccountNumber": number, "valid": refusal.is_none(), "refusalCode": refusal}).to_string(),
-        )
+        let mut answer = json!({"bankName": asked["bankName"], "bankAccountNumber": number, "valid": refusal.is_none(), "refusalCode": refusal});
+        if !ledger.account_checks_without_the_holder.contains(&number) {
+            answer["holderConfirmed"] =
+                json!(refusal.is_none() && asked["holderBusinessNumber"].is_string());
+        }
+        respond(200, answer.to_string())
     })
 }
 

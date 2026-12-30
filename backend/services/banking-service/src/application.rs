@@ -9,13 +9,13 @@ use uuid::Uuid;
 
 use crate::domain::{
     AccountChange, AccountCheck, AccountOfNow, AccountRefusal, BalanceOfADay, BankBalance,
-    BankLookup, BankTransfer, ChangedBy, ChargeStatus, ClosedBy, Closing, CompanyAccount,
-    Difference, DifferenceAction, DifferenceChange, DifferenceState, Evidence, Finding, Inquiry,
-    IssuesInForce, LinesInForce, RecordedTransfer, Refusal, Registered, RegisteredBankAccount,
-    Registration, RollbackOutcome, RunOutcome, Settlement, StaffReason, Statement,
-    StatementControls, StatementInForce, StatementIssue, StatementRevision, StatementRun,
-    TransferStatus, Voiding, charge_request_id, judge, last_due_day, lists_each_day_once,
-    refund_request_id,
+    BankLookup, BankTransfer, BusinessNumber, ChangedBy, ChargeStatus, ClosedBy, Closing,
+    CompanyAccount, Difference, DifferenceAction, DifferenceChange, DifferenceState, Evidence,
+    Finding, Inquiry, IssuesInForce, LinesInForce, RecordedTransfer, Refusal, Registered,
+    RegisteredBankAccount, Registration, RollbackOutcome, RunOutcome, Settlement, StaffReason,
+    Statement, StatementControls, StatementInForce, StatementIssue, StatementRevision,
+    StatementRun, TransferStatus, Voiding, charge_request_id, judge, last_due_day,
+    lists_each_day_once, refund_request_id,
 };
 
 #[derive(Debug, PartialEq, Eq)]
@@ -68,7 +68,12 @@ pub enum BankAnswer {
 }
 
 pub trait Bank: Send + Sync {
-    fn check_account(&self, bank_name: &str, bank_account_number: &str) -> AccountCheck;
+    fn check_account(
+        &self,
+        bank_name: &str,
+        bank_account_number: &str,
+        holder: Option<&BusinessNumber>,
+    ) -> AccountCheck;
 
     fn send(&self, transfer: &BankTransfer) -> impl Future<Output = BankAnswer> + Send;
 
@@ -298,11 +303,17 @@ impl<S: Accounts + Transfers, B: Bank, M: Members, R: Remittances> BankingServic
         &self.company
     }
 
-    pub fn check_account(&self, bank_name: &str, bank_account_number: &str) -> AccountCheck {
+    pub fn check_account(
+        &self,
+        bank_name: &str,
+        bank_account_number: &str,
+        holder: Option<&BusinessNumber>,
+    ) -> AccountCheck {
         if self.company.is_written_as(bank_account_number) {
             AccountCheck::Refused(AccountRefusal::CompanyAccount)
         } else {
-            self.bank.check_account(bank_name, bank_account_number)
+            self.bank
+                .check_account(bank_name, bank_account_number, holder)
         }
     }
 
@@ -325,7 +336,10 @@ impl<S: Accounts + Transfers, B: Bank, M: Members, R: Remittances> BankingServic
         if self.members.find(membership_id).await? == Member::NotFound {
             return Err(RegisterFailed::NoMember);
         }
-        match self.bank.check_account(bank_name, bank_account_number) {
+        match self
+            .bank
+            .check_account(bank_name, bank_account_number, None)
+        {
             AccountCheck::Confirmed => {}
             AccountCheck::Refused(refusal) => return Err(RegisterFailed::AccountRefused(refusal)),
             AccountCheck::NoAnswer => return Err(RegisterFailed::AccountNotConfirmed),

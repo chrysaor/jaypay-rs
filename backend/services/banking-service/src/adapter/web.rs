@@ -31,10 +31,10 @@ use crate::{
     },
     domain::{
         AccountChange, AccountCheck, AccountOfNow, AccountRefusal, BalanceOfADay, BankDecision,
-        BankTransfer, ChangedBy, ClosedBy, CompanyAccount, Difference, DifferenceAction,
-        DifferenceChange, IssuesInForce, LinesInForce, ListedIssue, OpenDisagreement,
-        RecordedTransfer, RegisteredBankAccount, Registration, RevisionChanges, Settlement,
-        StaffReason, StatementInForce, StatementLine, StatementRevision, StatementRun,
+        BankTransfer, BusinessNumber, ChangedBy, ClosedBy, CompanyAccount, Difference,
+        DifferenceAction, DifferenceChange, IssuesInForce, LinesInForce, ListedIssue,
+        OpenDisagreement, RecordedTransfer, RegisteredBankAccount, Registration, RevisionChanges,
+        Settlement, StaffReason, StatementInForce, StatementLine, StatementRevision, StatementRun,
         TransferStatus, day_named, day_text, masked, revision_changes, well_formed_request_id,
     },
 };
@@ -169,6 +169,7 @@ struct InfoResponse {
     bank_account_number: String,
     valid: bool,
     refusal_code: Option<&'static str>,
+    holder_confirmed: bool,
 }
 
 #[derive(Serialize)]
@@ -480,6 +481,7 @@ async fn info<B: Bank + 'static>(
     let InfoSent {
         bank_name,
         bank_account_number,
+        holder_business_number,
     } = match body::read(&headers, &body) {
         Ok(sent) => sent,
         Err(refused) => return refused.answer(path),
@@ -490,7 +492,20 @@ async fn info<B: Bank + 'static>(
         Ok(account) => account,
         Err(rejected) => return rejected.answer(StatusCode::BAD_REQUEST),
     };
-    let refusal = match banking.check_account(&bank_name, &bank_account_number) {
+    let holder = match holder_business_number
+        .map(|number| BusinessNumber::parse(&number).ok_or(()))
+        .transpose()
+    {
+        Ok(holder) => holder,
+        Err(()) => {
+            return Rejection::new(
+                "INVALID_BUSINESS_NUMBER",
+                "Send holderBusinessNumber as the ten digits of a business registration number.",
+            )
+            .answer(StatusCode::BAD_REQUEST);
+        }
+    };
+    let refusal = match banking.check_account(&bank_name, &bank_account_number, holder.as_ref()) {
         AccountCheck::Confirmed => None,
         AccountCheck::Refused(refusal) => Some(refusal),
         AccountCheck::NoAnswer => return account_not_confirmed(),
@@ -500,6 +515,7 @@ async fn info<B: Bank + 'static>(
         bank_account_number,
         valid: refusal.is_none(),
         refusal_code: refusal.map(AccountRefusal::name),
+        holder_confirmed: refusal.is_none() && holder.is_some(),
     })
     .into_response()
 }
@@ -585,6 +601,8 @@ struct InfoSent {
     bank_name: Option<String>,
     #[serde(default)]
     bank_account_number: Option<String>,
+    #[serde(default)]
+    holder_business_number: Option<String>,
 }
 
 #[derive(Deserialize)]

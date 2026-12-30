@@ -521,6 +521,22 @@ pub fn well_formed_request_id(request_id: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
 }
 
+#[derive(Clone, PartialEq, Eq)]
+pub struct BusinessNumber(String);
+
+impl BusinessNumber {
+    const DIGITS: usize = 10;
+
+    pub fn parse(value: &str) -> Option<Self> {
+        (value.len() == Self::DIGITS && value.bytes().all(|byte| byte.is_ascii_digit()))
+            .then(|| Self(value.to_owned()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AccountRefusal {
     CompanyAccount,

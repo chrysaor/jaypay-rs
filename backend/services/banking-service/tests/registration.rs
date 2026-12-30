@@ -534,6 +534,7 @@ async fn refuses_an_account_the_bank_refuses_names_the_reason_and_registers_noth
                     "bankAccountNumber": number,
                     "valid": false,
                     "refusalCode": reason,
+                    "holderConfirmed": false,
                 })
             )
         );
@@ -571,6 +572,7 @@ async fn registers_an_account_that_only_a_transfer_finds_out_about() {
                     "bankAccountNumber": number,
                     "valid": true,
                     "refusalCode": null,
+                    "holderConfirmed": false,
                 })
             )
         );
@@ -628,6 +630,7 @@ async fn refuses_the_company_account_before_it_asks_about_the_member() {
                 "bankAccountNumber": support::COMPANY_BANK_ACCOUNT_NUMBER,
                 "valid": false,
                 "refusalCode": "COMPANY_ACCOUNT",
+                "holderConfirmed": false,
             })
         )
     );

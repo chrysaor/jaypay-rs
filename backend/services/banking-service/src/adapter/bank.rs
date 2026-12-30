@@ -8,8 +8,8 @@ use time::{Date, OffsetDateTime};
 use crate::{
     application::{Bank, BankAnswer, StatementAnswer, Statements},
     domain::{
-        AccountCheck, AccountRefusal, BANK, BankDecision, BankLookup, BankTransfer, CURRENCY,
-        HoldCause, Refusal, RefusalCode, Statement, StatementControls, StatementIssue,
+        AccountCheck, AccountRefusal, BANK, BankDecision, BankLookup, BankTransfer, BusinessNumber,
+        CURRENCY, HoldCause, Refusal, RefusalCode, Statement, StatementControls, StatementIssue,
         StatementLine, statement_digest,
     },
 };
@@ -21,6 +21,7 @@ pub const REFUSED_BUT_MOVED_ACCOUNT_SUFFIX: &str = "-refused-moved";
 pub const PAYS_LATE_ACCOUNT_SUFFIX: &str = "-pays-late";
 pub const SUSPENDED_LATER_ACCOUNT_SUFFIX: &str = "-suspended-later";
 pub const UNANSWERED_CHECK_ACCOUNT_SUFFIX: &str = "-check-unanswered";
+pub const HELD_BY: &str = "-held-by-";
 pub const REFUSAL_MESSAGE: &str = "The bank refused the transfer";
 pub const CANCELLED_MESSAGE: &str = "The bank cancelled the transfer before it moved any money";
 
@@ -358,14 +359,28 @@ impl PretendBank {
         Pretends::of_the_transfer(transfer).sent()
     }
 
-    pub fn checks(bank_account_number: &str) -> AccountCheck {
-        Pretends::of_the_account(bank_account_number).checked()
+    pub fn checks(bank_account_number: &str, holder: Option<&BusinessNumber>) -> AccountCheck {
+        let checked = Pretends::of_the_account(bank_account_number).checked();
+        let held_by_another = bank_account_number
+            .rsplit_once(HELD_BY)
+            .zip(holder)
+            .is_some_and(|((_, holds), asked)| holds != asked.as_str());
+        if checked == AccountCheck::Confirmed && held_by_another {
+            AccountCheck::Refused(AccountRefusal::HolderMismatch)
+        } else {
+            checked
+        }
     }
 }
 
 impl Bank for PretendBank {
-    fn check_account(&self, _bank_name: &str, bank_account_number: &str) -> AccountCheck {
-        Self::checks(bank_account_number)
+    fn check_account(
+        &self,
+        _bank_name: &str,
+        bank_account_number: &str,
+        holder: Option<&BusinessNumber>,
+    ) -> AccountCheck {
+        Self::checks(bank_account_number, holder)
     }
 
     async fn send(&self, transfer: &BankTransfer) -> BankAnswer {

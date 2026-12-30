@@ -243,7 +243,7 @@ describe('the merchant console', () => {
     [400, 'NO_BANK_ACCOUNT', /No bank account is linked.*Link one.*apply again/],
     [400, 'BANK_ACCOUNT_UNKNOWN_TO_THE_BANK', /bank does not know.*Link another account.*apply again/],
     [400, 'BANK_ACCOUNT_SUSPENDED', /suspended.*your bank.*link another account.*apply again/],
-    [400, 'BANK_ACCOUNT_HOLDER_MISMATCH', /holder.*name of your membership.*apply again/],
+    [400, 'BANK_ACCOUNT_HOLDER_MISMATCH', /holder.*not the business with this registration number.*apply again/],
     [400, 'INVALID_BANK_ACCOUNT', /cannot take payouts.*Link another account.*apply again/],
     [409, 'BUSINESS_NUMBER_TAKEN', /Another merchant holds this.*Check the number.*contact JayPay/],
     [409, 'MERCHANT_ALREADY_ADMITTED', /already a merchant with another business registration number or representative.*contact JayPay/],

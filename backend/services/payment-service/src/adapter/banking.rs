@@ -11,7 +11,8 @@ use crate::{
     application::{Bank, BankNotAnswered},
     domain::{
         AccountCheck, AccountOnFile, AccountRefusal, BankAccount, BankAnswer, BankRefusal,
-        MembershipId, MoneyControl, Reason, TransferCancel, payout_batch::PayoutBatch,
+        BusinessNumber, MembershipId, MoneyControl, Reason, TransferCancel,
+        payout_batch::PayoutBatch,
     },
 };
 
@@ -40,6 +41,7 @@ struct RegisteredAccount {
 struct AccountAsked<'a> {
     bank_name: &'a str,
     bank_account_number: &'a str,
+    holder_business_number: &'a str,
 }
 
 #[derive(Deserialize)]
@@ -49,6 +51,8 @@ struct AccountAnswered {
     valid: Option<bool>,
     #[serde(default)]
     refusal_code: Option<String>,
+    #[serde(default)]
+    holder_confirmed: bool,
 }
 
 #[derive(Serialize)]
@@ -271,10 +275,15 @@ impl Bank for BankingService {
         Ok(AccountOnFile::Valid(account, registration, current_since))
     }
 
-    async fn check_account(&self, account: &BankAccount) -> Result<AccountCheck, BankNotAnswered> {
+    async fn check_account(
+        &self,
+        account: &BankAccount,
+        holder: &BusinessNumber,
+    ) -> Result<AccountCheck, BankNotAnswered> {
         let asked = AccountAsked {
             bank_name: &account.bank_name,
             bank_account_number: &account.account_number,
+            holder_business_number: holder.as_str(),
         };
         let reply = self
             .client
@@ -287,6 +296,7 @@ impl Bank for BankingService {
         let answered = reply.body.as_ref().map(|answered| {
             (
                 answered.valid,
+                answered.holder_confirmed,
                 answered
                     .refusal_code
                     .as_deref()
@@ -294,8 +304,8 @@ impl Bank for BankingService {
             )
         });
         match answered {
-            Some((Some(true), _)) => Ok(AccountCheck::Confirmed),
-            Some((Some(false), Some(refusal))) => Ok(AccountCheck::Refused(refusal)),
+            Some((Some(true), true, _)) => Ok(AccountCheck::Confirmed),
+            Some((Some(false), _, Some(refusal))) => Ok(AccountCheck::Refused(refusal)),
             _ => {
                 warn!(
                     status = reply.status.as_u16(),

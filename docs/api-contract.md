@@ -937,12 +937,15 @@ Response body: `object`
 
 `POST /banking/info` asks the bank about an account, with the check a [registration](#post-bankingaccountregister) makes. `valid` is `true` for an account the bank confirmed. For an account that is refused it is `false` and `refusalCode` names the reason: `NO_SUCH_ACCOUNT`, `ACCOUNT_SUSPENDED` or `HOLDER_MISMATCH` from the bank, the codes it refuses a transfer to that account with, or `COMPANY_ACCOUNT` for the company account of JayPay. `refusalCode` is `null` for a valid account. It answers 400 `INVALID_BANK_ACCOUNT` when the bank name or the account number is missing or blank, and 503 `BANK_ACCOUNT_NOT_CONFIRMED` when the bank did not answer, which says nothing about the account.
 
+`holderBusinessNumber` is the business registration number the holder of the account should have, ten digits without hyphens, or 400 `INVALID_BUSINESS_NUMBER` before the bank is asked. It is left out or null by a caller that compares no holder. With it, the bank compares the number with that of the holder: `holderConfirmed` is `true` only when the account is valid and the bank said that this business holds it, and another holder is `HOLDER_MISMATCH`. Without it `holderConfirmed` is `false`, also for a valid account. A caller that sent the number and gets a valid account without `holderConfirmed` `true`, such as from a banking-service that does not know the field, takes it as no answer. The name of the holder is not answered. Decision [0298](decisions/0298-the-bank-compares-the-holder-of-a-merchant-account-by-its-business-number.md).
+
 Request body: `object`
 
 | Field | Type |
 | --- | --- |
 | `bankAccountNumber` | `string` |
 | `bankName` | `string` |
+| `holderBusinessNumber` | `string or null` |
 
 Response body: `object`
 
@@ -950,6 +953,7 @@ Response body: `object`
 | --- | --- |
 | `bankAccountNumber` | `string` |
 | `bankName` | `string` |
+| `holderConfirmed` | `boolean` |
 | `refusalCode` | `one of NO_SUCH_ACCOUNT, ACCOUNT_SUSPENDED, HOLDER_MISMATCH, COMPANY_ACCOUNT, or null` |
 | `valid` | `boolean` |
 
@@ -8077,8 +8081,8 @@ Response body: `object`
 - The member itself sends it through the customer site, and the admission records `MEMBER`. A staff member sends it with `X-JayPay-Staff`, and the admission records that name. Without either, 403 `STAFF_NOT_NAMED`. Another member answers 403 `NOT_YOUR_MEMBERSHIP`.
 - `businessNumber` is the business registration number, ten digits or the same as `NNN-NN-NNNNN`, whose last digit is its check digit, or 400 `INVALID_BUSINESS_NUMBER`. `representativeName` is 1 to 100 characters without control characters, or 400 `INVALID_REPRESENTATIVE_NAME`. `termsAccepted` must be `true`, or 400 `TERMS_NOT_ACCEPTED`. The three are checked in this order, before any other service is asked.
 - The member must be a valid corporate member at membership-service, or 400 `INVALID_MERCHANT`.
-- The member must have a [current account](#get-bankingaccountmembershipid) at banking-service, or 400 `NO_BANK_ACCOUNT`. payment-service asks the bank about that account through [`POST /banking/info`](#post-bankinginfo). An account the bank refuses answers what its registration would: 400 `BANK_ACCOUNT_UNKNOWN_TO_THE_BANK`, 400 `BANK_ACCOUNT_SUSPENDED`, 400 `BANK_ACCOUNT_HOLDER_MISMATCH`, or 400 `INVALID_BANK_ACCOUNT` for the company account of JayPay.
-- 503 `MEMBERSHIP_NOT_CONFIRMED` when membership-service gets no answer, and 503 `BANK_ACCOUNT_NOT_CONFIRMED` when banking-service gets none, answers without the id of the registration, or refuses the account without a code this version knows. Nothing is stored, and the same request is sent again.
+- The member must have a [current account](#get-bankingaccountmembershipid) at banking-service, or 400 `NO_BANK_ACCOUNT`. payment-service asks the bank about that account, and whether the business of `businessNumber` holds it, through [`POST /banking/info`](#post-bankinginfo). An account the bank refuses answers what its registration would: 400 `BANK_ACCOUNT_UNKNOWN_TO_THE_BANK`, 400 `BANK_ACCOUNT_SUSPENDED`, 400 `BANK_ACCOUNT_HOLDER_MISMATCH`, or 400 `INVALID_BANK_ACCOUNT` for the company account of JayPay.
+- 503 `MEMBERSHIP_NOT_CONFIRMED` when membership-service gets no answer, and 503 `BANK_ACCOUNT_NOT_CONFIRMED` when banking-service gets none, answers without the id of the registration, calls the account valid without saying that the holder is confirmed, or refuses the account without a code this version knows. Nothing is stored, and the same request is sent again.
 - One transaction writes the record of the merchant with its two `ENROLLED` rows of `merchant_term_change`, when the member has none, and the row of `merchant_admission`: the business number, the representative, the id of the registration that was checked, the time the terms were accepted, who sent it and when. A merchant of an earlier release keeps its record, its fee rate and its history.
 - The same request again answers 200 with what is stored and writes nothing, also from two instances at once. Another business number or representative for a member that was admitted answers 409 `MERCHANT_ALREADY_ADMITTED`. A business number of another merchant answers 409 `BUSINESS_NUMBER_TAKEN`, and of two members that send one number together one is admitted.
 - An admission is not changed and not withdrawn. The account is checked once: a merchant may register another account, and banking-service chooses the account of each payout.

@@ -19,7 +19,7 @@ const whatToDo: Record<string, string> = {
   NO_BANK_ACCOUNT: 'No bank account is linked. Link one on the Bank account page and apply again.',
   BANK_ACCOUNT_UNKNOWN_TO_THE_BANK: 'The bank does not know your linked account. Link another account and apply again.',
   BANK_ACCOUNT_SUSPENDED: 'The bank says your linked account is suspended. Settle it with your bank or link another account, and apply again.',
-  BANK_ACCOUNT_HOLDER_MISMATCH: 'The holder of your linked account is not the name of your membership. Link an account in the name of the business and apply again.',
+  BANK_ACCOUNT_HOLDER_MISMATCH: 'The bank says the holder of your linked account is not the business with this registration number. Check the number, or link an account of the business, and apply again.',
   INVALID_BANK_ACCOUNT: 'Your linked account cannot take payouts. Link another account and apply again.',
   BUSINESS_NUMBER_TAKEN: 'Another merchant holds this business registration number. Check the number, and contact JayPay if it is yours.',
   MERCHANT_ALREADY_ADMITTED:
