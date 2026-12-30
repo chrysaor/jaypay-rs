@@ -668,3 +668,55 @@ async fn payments_are_read_with_their_batches_without_reading_every_batch_or_pay
         }
     }
 }
+
+#[tokio::test]
+async fn a_payout_whose_attempts_were_handed_over_is_read_as_prepared_only_once_the_ledger_took_it()
+{
+    let postgres = Postgres::start().await;
+    let pool = migrated(&postgres).await;
+    let id = stored(&pool, "PAID", 100, 3).await;
+    change(
+        &pool,
+        id,
+        "payout_started_at = now(), payout_owed = 97, payout_offset = 0, payout_fee = 3, \
+         payout_posted_at = now()",
+    )
+    .await;
+    execute(
+        &pool,
+        "WITH sent AS (INSERT INTO payout (amount, merchant_id, requested_at, request_id, \
+             bank_account_number, bank_name, payout_status) \
+           VALUES (97, 8, now(), 'settlement-' || $1, '100-1', 'jaybank', 'REFUSED') RETURNING payout_id) \
+         INSERT INTO payout_payment (payout_id, payment_id, attempt) SELECT payout_id, $1, 1 FROM sent",
+        id,
+    )
+    .await;
+    execute(
+        &pool,
+        "INSERT INTO payout_preparation (payment_id) VALUES ($1)",
+        id,
+    )
+    .await;
+    assert_eq!(payout_of(&pool, id).await, by_attempts(97, 0, false));
+
+    execute(
+        &pool,
+        "INSERT INTO old_payout_handover (payment_id, run_id, sent, attempts, staff, reason_code, reason) \
+         VALUES ($1, gen_random_uuid(), 97, ARRAY['settlement-' || $1], 'operator-kim', 'CUTOVER', \
+                 'Every attempt was proved not sent')",
+        id,
+    )
+    .await;
+    assert_eq!(payout_of(&pool, id).await, by_attempts(97, 0, false));
+
+    execute(
+        &pool,
+        "UPDATE old_payout_handover SET handed_over_at = now() WHERE payment_id = $1",
+        id,
+    )
+    .await;
+    assert_eq!(
+        payout_of(&pool, id).await,
+        recorded(97, 0, Transfer::Prepared(Prepared::Waiting))
+    );
+}
