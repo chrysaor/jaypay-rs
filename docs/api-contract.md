@@ -216,6 +216,7 @@ The two endpoints under `/banking/firmbanking/recharge` are the charge and the r
 | payment-service | GET | `/payment/ledger-findings/{findingId}/actions` |
 | payment-service | GET | `/payment/ledger-passes` |
 | payment-service | GET | `/payment/normal-status` |
+| payment-service | GET | `/payment/old-payouts/preview` |
 | payment-service | GET | `/payment/payout-accounts/preview` |
 | payment-service | GET | `/payment/payout-progress/batches` |
 | payment-service | GET | `/payment/payout-progress/waits` |
@@ -6104,6 +6105,27 @@ Response body: `object`
 | `payments[].requestedAt` | `instant` |
 | `payments[].sweepAttempts` | `int32` |
 | `total` | `int64` |
+
+### GET `/payment/old-payouts/preview`
+
+`GET /payment/old-payouts/preview` says for each merchant what the cutover of [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073) would do with its payouts of the old sender, the one that sends one transfer for each payment, by the number of the merchant. It changes nothing and asks no other service. Only for the staff, or 403 `OLD_PAYOUT_PREVIEW_ONLY_FOR_STAFF`, and the gateway has no route to it. When the database could not be read the answer is 503.
+
+- A payment is in it when it has no row of `payout_preparation` and either is `PAID` with a payout amount, or has an attempt that proves nothing, whatever the state of the payment. A merchant without such a payment is not listed.
+- `size` is 1 to 200, 50 when it is not sent, and `after` the `nextAfter` of the page before, or 400 `INVALID_QUEUE_PAGE`.
+- `merchants[].payments` has one entry for each [verdict](flow-states.md#the-verdict-on-a-payout-of-the-old-sender) the merchant has a payment of, with `payments`, their number, and `amount`, the money they would send. `stopsTheCutover` is true when one of them is `ATTEMPT_NOT_PROVED` or `MOVED_MORE_THAN_ONCE`.
+- `counts` counts the payments of this page by verdict.
+- The verdict is from the rows of payment-service alone. `TO_HAND_OVER` and `TO_ASK_THE_LEDGER` are decided for good only after the closure, against the ledger and the bank.
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `counts` | `object` |
+| `merchants` | `array` |
+| `merchants[].merchantId` | `string` |
+| `merchants[].payments` | `object` |
+| `merchants[].stopsTheCutover` | `boolean` |
+| `nextAfter` | `string or null` |
 
 ### GET `/payment/payout-accounts/preview`
 

@@ -444,7 +444,13 @@ impl Payment {
             &metrics,
         )
         .unwrap();
-        let app = App::with_database(router.merge(previewed), metrics, database.clone());
+        let app = App::with_database(
+            router
+                .merge(previewed)
+                .merge(payment_service::old_payout_preview(database.pool().clone())),
+            metrics,
+            database.clone(),
+        );
         Self {
             service: format!("http://{}", serve(app.service).await),
             management: format!("http://{}", serve(app.management).await),

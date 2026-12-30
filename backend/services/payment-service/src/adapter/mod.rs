@@ -11,6 +11,7 @@ pub mod ledger_pass;
 pub mod membership;
 pub mod metrics;
 pub mod money;
+pub mod old_payout_preview;
 pub mod payment_reads;
 pub mod payout_account_preview;
 pub mod payout_progress;
