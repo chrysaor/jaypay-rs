@@ -158,3 +158,13 @@ Only accepted batches contribute to these totals. Check the original report comp
 The rehearsal keeps claims in memory in one process. It allows one issue per category and one alert per category and batch once the issue is confirmed. The release and third-party categories have separate claims. An incomplete or conflicting replay of a batch already accepted holds further claims for that batch.
 
 An uncertain delivery stays pending until the attempt is confirmed or both non-delivery and the end of the original sender's ability to deliver are established. The command prints aggregate counts and simulates confirmation locally. See the [delivery model](../models/runtime-images.md#recover-a-notification-attempt) for the recovery rules and prerequisites for a live publisher.
+
+## Rehearse durable notice recovery
+
+Run `make runtime-image-recovery` with Docker available. The command uses the pinned PostgreSQL 18 image in a disposable container with networking disabled and temporary storage. It uses synthetic evidence and simulated provider calls without live credentials.
+
+The rehearsal assumes trusted batch identifiers and one open episode per repository and category. A confirmed issue permits an alert for an eligible batch. Concurrent workers share the database and commit the dispatch before the simulated provider records an effect. A receipt must match the attempt, its generation, provider and destination, and name the external object. A missing receipt or an unconfigured alert destination leaves the attempt pending. A held issue reservation blocks another issue across batches until authoritative absence and fencing of the old sender permit retirement.
+
+Expect `simulated_issues` and `simulated_alerts` to be one each after racing workers on the issue and the same batch alert. One subsequent batch lacks an alert destination and another loses the dispatch commit reply. Both attempts remain pending, so `pending_before_restore` is two. Expect `restore_disabled` to be true after switching to an earlier snapshot. The command reports the rehearsal duration in `elapsed_ms`. The simulated provider tracks effects separately from PostgreSQL and stays disabled after the snapshot restore, including after a new database generation is assigned.
+
+For future live recovery, stop sends outside the restored database, reconcile against authoritative provider evidence and verify that old senders cannot deliver before re-enabling. A timed-out send stays pending until a receipt is verified or authoritative absence and the end of the old sender's ability to deliver are both proven. See the [pilot decision](../decisions/0297-rehearse-durable-claims-for-image-notices.md).
