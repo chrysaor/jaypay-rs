@@ -193,3 +193,36 @@ Run `make runtime-image-access` with Docker available. The command uses syntheti
 Expect `observations` to be 2 and `uncovered` to be 1. The two running containers share the same unlisted child. Expect `issues` and `alerts` to be 1 each after reconciliation of the simulated delivery.
 
 The fixture controls login selection and uses separate PostgreSQL roles for the adapter, reviewer and publisher. The reviewer can read normalized details within a grant. Each page checks the current grant, including when revocation commits while a read waits. The publisher sees only the count and a fixed protected landing link. After restoring an earlier database copy, the fixture blocks reads and sends using the database selection kept outside the restored copy. These checks cover PostgreSQL privileges and fixture recovery. Production identity, Kubernetes report access and retention need separate validation.
+
+## Replay evidence from an isolated ARM64 kind cluster
+
+Use a disposable kind cluster with its own kubeconfig and a private directory for evidence. Preload the two public Alpine fixtures by the index digests pinned in `scripts/verify/runtime_kind.py` and set the workloads' pull policy to `Never`. Plan the expected workload before collection. Record its container IDs during the run with a separate setup identity, including a short Job. Collect the same workload through a scoped Pod watch. Match the container ID and Pod UID against the node before recording its runtime configuration digest and read its Pod status again. Preserve the original index, child manifest and config bytes, including whitespace, so the replay can check their digests.
+
+Scan the listed child twice with the pinned Trivy CLI, once for each source, using the same fresh vulnerability database with updates disabled. Scan OS packages for `linux/arm64` and record the exact repository and child digest. Keep the unlisted image outside both catalogs and collect its identity evidence without scanning it.
+
+Supply one trusted JSON object of at most 4 MiB. Use cluster and namespace identifiers for the isolated run and an evaluation time in UTC within the recorded slot.
+
+| Fields | Evidence |
+| --- | --- |
+| `cluster`, `namespace`, `starts`, `deadline`, `evaluated` | Scope and slot times with timezone offsets |
+| `expected_instances` | The independent list of complete container IDs |
+| `instances` | For each instance, matching `before` and `after` records with `uid`, `kind`, `name`, `containerID`, `image`, `imageID` and `running`. Supply the original UTF-8 JSON as strings named `index`, `manifest` and `config`, and the runtime config digest as `observed_config`. |
+| `daily`, `runtime` | Each wrapper supplies `name`, child `digest`, `platform`, zero `exit_code`, `db` and `report` as in the report comparison above. Require matching database metadata, matching sets of blocking findings and distinct scan times. |
+
+Run the replay with Docker available. Keep the input and any raw scanner or cluster output outside Git and CI. Use only public fixtures and remove the private evidence and dedicated cluster after recording the totals.
+
+```sh
+make runtime-image-kind < "$EVIDENCE_JSON"
+```
+
+The command verifies the supplied identity and report evidence, joins the allowed scan results with the uncovered image record, and runs local PostgreSQL trials with a simulated provider. It prints integer totals and returns an error for inconsistent evidence. This replay depends on the accuracy of the supplied watch, runtime observations, independent inventory and scanner records. It does not authenticate their origin.
+
+### Observed in the isolated run
+
+All six rounds recorded four expected containers, including one Job per round that was absent from a later list. No image pull events were observed. Each pair of CLI scans shared nine blocking findings, counted once each, and the replay counted one uncovered image. The complete batch produced two simulated issues and two alerts across the finding and inventory categories. A held batch retained the findings, blocked their delivery and produced the same number of simulated effects across health and inventory. A separate UTC replay suppressed one finding while its exception was valid and produced one simulated alert after expiry.
+
+Across the twelve scans, each used 203–269 ms of CPU time and peaked at 31–34 MiB of container memory. Elapsed time per scan was 2.18–3.08 s, including container startup. An empty database cache and a missing scanner executable produced distinct failure signals. Both independent scans subsequently completed with the restored cache and scanner.
+
+In a separate 102.7 s rollout, the observer verified all 11 instances across five overlapping replacements and five restarts. After each watch timed out, a fresh list recovered the running replacement. The checks rejected ten stale observations. The rollout harness issued 229 API commands, including three denied reads. A new list alone cannot recover a deleted Job. Keep a gap open if the independent record contains an instance that the watch missed.
+
+The admission probe denied a reproduction of the Operator's default configuration whether the pinned ConfigMap was present or absent, so the Operator trial stopped at the bootstrap gate. The admission and access probes used fixture resources. They cannot establish the permissions or cost of a running Operator. The observed scan timings and findings are from the CLI. The trial used public ARM64 fixtures and simulated receipts. JayPay release provenance, live collection, provider delivery and Dev rollout remain outside this evidence. See the [reviewed experiment plan](https://github.com/chrysaor/jaypay-rs/issues/1021).
