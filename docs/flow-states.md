@@ -722,6 +722,19 @@ An attempt proves that money moved when it is `PAID`, `PAID_DESPITE_REFUSAL`, `C
 
 A payment without an attempt is never handed over because "every attempt was proved not sent" holds for an empty list.
 
+## The mark of a handover at the payment
+
+payment-service, table `old_payout_handover`, one row for a payment. The row is written before the ledger is asked to take the payout over, with the run, the amount, the request ids of the attempts that were proved not sent, the staff member and the reason. Nothing writes it yet: the runner of the cutover is a later part of [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073). The reasons are in [decision 0305](decisions/0305-a-handover-is-marked-at-the-payment-before-the-ledger-is-asked.md).
+
+| State | Recorded as | Final | What it changes | How to find it |
+| --- | --- | --- | --- | --- |
+| Asked | A row with neither `handed_over_at` nor `refused_as` | No. The same values are sent to the ledger again | No new attempt is written for the payment, neither by the old sender nor by `POST /settlement/payouts/{id}/new-attempt`, which answers as for a payout that cannot be sent again | `SELECT payment_id, run_id, asked_at FROM old_payout_handover WHERE handed_over_at IS NULL AND refused_as IS NULL` |
+| Handed over | `handed_over_at` | Yes | As asked, and the payment goes into a batch although it has attempts, and the comparison with the ledger reads its transfer from the batch | `handed_over_at IS NOT NULL` |
+| Refused | `refused_as` with the reason of the ledger, and `refused_at` | Yes | As asked. The payment goes into no batch and waits for a person | `refused_as IS NOT NULL` |
+
+- The claim of an attempt and the new attempt of the staff take the row lock of the payment before they look for the row, so an attempt is either in the list the row carries or is never written.
+- A payment goes into a batch with attempts only when the row has `handed_over_at` and the payment has its row in `payout_preparation`.
+
 ## Batches of the payouts
 
 money-service, behind `MONEY_PAYOUT_DISPATCH_GRANTS`, which is off. A request closes the target of a batch in `payout_batch_draft`, and a job makes the batch from it. The truth is `payout_batch`, one row for a merchant and a day, with its payments in `payout_batch_item` and its grant in `payout_batch_reservation`. banking-service sends a granted batch once, see [below](#a-batch-of-payouts-at-the-bank). What the bank did comes back over [the evidence](api-contract.md#post-ledgerpayout-batchesevidence) and is kept in `payout_batch_evidence`. The transaction that takes it books what the bank moved, once for the batch, and puts the work on each payment in `payout_batch_work`, which the scheduled job `post-the-payments-of-batches` does in parts of up to 1,000 payments. The entry of a movement and that of a return are each [matched with one line of the statement](#lines-of-the-bank-and-entries-of-the-ledger-matched-by-request). payment-service asks for the batches, see [its side](#batches-of-the-payouts-in-payment-service). Staff see how far each batch is on the [Payout batches page](api-contract.md#get-ledgerpayout-progressbatches), which can have a stopped record checked again and has no other action. Every switch stays off. See [0291](decisions/0291-a-merchant-is-paid-once-a-banking-day-by-one-transfer-for-many-payments.md).

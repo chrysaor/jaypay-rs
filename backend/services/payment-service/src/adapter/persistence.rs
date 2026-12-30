@@ -2475,9 +2475,13 @@ impl Payouts for PgStore {
         merchant: &MembershipId,
         amount: i64,
     ) -> Result<(PayoutAttempt, PayoutStatus, bool), StoreFailed> {
-        let claimed = self
-            .changed(
-            sqlx::query(concat!(
+        let mut transaction = self.database.begin().await.map_err(failed)?;
+        sqlx::query("SELECT 1 FROM payment WHERE payment_id = $1 FOR UPDATE")
+            .bind(attempt.payment_id)
+            .execute(&mut *transaction)
+            .await
+            .map_err(failed)?;
+        let claimed = sqlx::query(concat!(
                 "WITH previous AS ( \
                      SELECT payout_payment.attempt, payout.payout_status, ",
                 bank_silent_since_close!(),
@@ -2492,6 +2496,7 @@ impl Payouts for PgStore {
                        AND EXISTS (SELECT 1 FROM payment posted WHERE posted.payment_id = $6 \
                                    AND posted.payout_owed IS NOT NULL AND posted.payout_posted_at IS NOT NULL) \
                        AND coalesce((SELECT payout_status = ANY($8) AND NOT bank_silent_since_close FROM previous), true) \
+                       AND NOT EXISTS (SELECT 1 FROM old_payout_handover asked WHERE asked.payment_id = $6) \
                        AND NOT EXISTS (SELECT 1 FROM payout_payment earlier \
                                        JOIN payout closed ON closed.payout_id = earlier.payout_id \
                                        WHERE earlier.payment_id = $6 AND closed.payout_status = 'CLOSED_BUT_PAID') \
@@ -2508,9 +2513,13 @@ impl Payouts for PgStore {
             .bind(attempt.payment_id)
             .bind(attempt.attempt)
             .bind(statuses(&PayoutStatus::BEFORE_A_NEW_ATTEMPT))
-            .bind(PayoutPublicId::generate()),
-        )
-        .await?;
+            .bind(PayoutPublicId::generate())
+            .execute(&mut *transaction)
+            .await
+            .map_err(failed)?
+            .rows_affected()
+            > 0;
+        transaction.commit().await.map_err(failed)?;
         let (last, payout) = self
             .last_attempt(attempt.payment_id)
             .await?
@@ -2873,6 +2882,21 @@ impl Payouts for PgStore {
             return Ok(None);
         };
         let payment_id: i64 = refused.try_get("payment_id").map_err(failed)?;
+        sqlx::query("SELECT 1 FROM payment WHERE payment_id = $1 FOR UPDATE")
+            .bind(payment_id)
+            .execute(&mut *transaction)
+            .await
+            .map_err(failed)?;
+        let handover_asked: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM old_payout_handover asked WHERE asked.payment_id = $1)",
+        )
+        .bind(payment_id)
+        .fetch_one(&mut *transaction)
+        .await
+        .map_err(failed)?;
+        if handover_asked {
+            return Ok(None);
+        }
         let (previous, _) = attempt_of(payment_id, &refused)?;
         let next = PayoutAttempt {
             attempt: previous.attempt + 1,
