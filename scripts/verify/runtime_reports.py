@@ -14,11 +14,26 @@ def timestamp(text):
     return datetime.datetime.fromisoformat(text.replace("Z", "+00:00"))
 
 
-def validate(record, image, platform, now, version):
-    require(type(record["exit_code"]) is int and record["exit_code"] == 0)
-    db, report = record["db"], record["report"]
-    require(type(db["Version"]) is int and db["Version"] == 2)
-    require(timestamp(db["UpdatedAt"]) <= timestamp(report["CreatedAt"]) <= now < timestamp(db["NextUpdate"]))
+def scan_failure(record, now):
+    require(type(record["exit_code"]) is int)
+    if record["exit_code"] != 0:
+        if "failure" not in record:
+            return "scanner_errors"
+        require(record["failure"] == "database")
+        return "db_errors"
+    require("failure" not in record)
+    created = timestamp(record["report"]["CreatedAt"])
+    require(created <= now)
+    try:
+        db = record["db"]
+        require(type(db["Version"]) is int and db["Version"] == 2)
+        require(timestamp(db["UpdatedAt"]) <= created and now < timestamp(db["NextUpdate"]))
+    except INVALID:
+        return "db_errors"
+    return None
+
+
+def validate(report, image, platform, version):
     require(report["Trivy"] == {"Version": version})
     require(image_scan.valid_image_report(report) and image_scan.matches_request(report, image, platform))
     metadata = report["Metadata"]
@@ -64,26 +79,31 @@ def report_evidence(data, now, exceptions, version):
     require("runtime" not in data and "attestations" not in data)
     data, expected, configs = runtime_identity.resolve(data)
     result, targets, versions, listed = observations(data)
-    records, seen, errors = [], {}, set()
+    records, seen = [], {}
+    gaps = dict(missing_reports=targets.copy(), db_errors=set(), scanner_errors=set(), invalid_reports=set())
+    unmatched = 0
     unused, unfixed = set(), set()
     reports = data.get("reports")
     if not isinstance(reports, list):
         if not targets:
-            errors.add("reports")
+            unmatched += 1
         reports = []
-    for index, record in enumerate(reports):
+    for record in reports:
         try:
             target = record["name"], record["digest"], record["platform"]
             require(target in targets)
         except INVALID:
-            errors.add(index)
+            unmatched += 1
             continue
+        gaps["missing_reports"].discard(target)
         name, digest, platform = target
         try:
-            if seen.setdefault(target, record) != record:
-                errors.add(target)
+            failure = scan_failure(record, now)
+            if failure:
+                gaps[failure].add(target)
+                continue
             image = name + "@" + digest
-            report = validate(record, image, platform, now, version)
+            report = validate(record["report"], image, platform, version)
             if target in expected:
                 metadata = report["Metadata"]
                 require(metadata["ImageID"] == configs[digest])
@@ -91,6 +111,9 @@ def report_evidence(data, now, exceptions, version):
                 for reference in metadata["RepoDigests"]:
                     child = reference.partition("@")[2]
                     require(child not in configs or configs[child] == metadata["ImageID"])
+            serialized = json.dumps(record, sort_keys=True)
+            if seen.setdefault(target, serialized) != serialized:
+                gaps["invalid_reports"].add(target)
             policy = exceptions if target not in versions or set(versions[target]) == {data["approved"]} else []
             scan = image_scan.evaluate(image, report, policy, now.date(), policy_name(name, target in versions))
             for entries, keys in ((scan["unused"], unused), (scan["unfixed"], unfixed)):
@@ -98,13 +121,14 @@ def report_evidence(data, now, exceptions, version):
             blocked = [dict(id=item["id"], package=item["package"]) for item in scan["blocked"]]
             records.append(dict(name=name, digest=digest, platform=platform, blocked=blocked, error=False))
         except INVALID:
-            errors.add(target)
-    errors.update(targets - seen.keys())
+            gaps["invalid_reports"].add(target)
+    uncovered = set().union(*gaps.values())
     notices, findings = notice_evidence(dict(runtime=records, daily=data.get("daily")), targets, listed)
-    notices["scan_errors"] += len(errors)
-    notices["complete"] = (notices["complete"] and result["complete"] and not errors
+    notices["scan_errors"] += len(uncovered) + unmatched
+    notices["complete"] = (notices["complete"] and result["complete"] and not notices["scan_errors"]
                            and not any(result[k] for k in ("unlisted", "ambiguous", "unexpected")))
-    summary = dict(result, **notices, unused=len(unused), unfixed=len(unfixed))
+    summary = dict(result, **notices, unused=len(unused), unfixed=len(unfixed), covered_targets=len(targets - uncovered))
+    summary.update({reason: len(items) for reason, items in gaps.items()})
     evidence = frozenset(("release" if target in versions else "third-party", target, advisory, package,
                           data["environment"] if target in targets else None)
                          for target, advisory, package in findings)
