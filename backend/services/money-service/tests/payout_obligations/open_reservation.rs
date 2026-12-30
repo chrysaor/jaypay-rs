@@ -10,7 +10,7 @@ use super::{
 use axum::http::HeaderMap;
 use jaypay_common::{database::Database, service_identity::Verifier};
 use money_service::{
-    adapter::payout_reservation::{Grant, Prepared, grant},
+    adapter::payout_reservation::{Closing, Grant, Prepared, close_single_grants, grant},
     application::PayoutRounds,
 };
 
@@ -83,6 +83,114 @@ impl Asked {
         .unwrap();
         assert!(charged.0 <= 1 && charged.1 <= PRICE, "{charged:?}");
     }
+}
+
+const CLOSURE_ROW: &str = "INSERT INTO single_payout_grant_closure ";
+const REFUSED_BY_THE_CLOSURE: &str = "SELECT refused::text || ' ' || coalesce(last_refused_attempt_key, '') \
+     FROM single_payout_grant_closure";
+
+fn cutover() -> Closing<'static> {
+    Closing {
+        staff: "operator-kim",
+        reason_code: "CUTOVER",
+        reason: "The payouts leave in batches from now on",
+        reference: Some("cutover-1073"),
+        service: "payment-service",
+    }
+}
+
+async fn closes(database: &Database) -> time::OffsetDateTime {
+    close_single_grants(database, &cutover()).await.unwrap()
+}
+
+async fn refused_by_the_closure(money: &Money) -> Vec<String> {
+    sqlx::query_scalar(REFUSED_BY_THE_CLOSURE)
+        .fetch_all(money.database.pool())
+        .await
+        .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn no_single_payout_is_granted_after_the_closure_and_the_refusal_is_counted() {
+    let asked = Asked::new().await;
+    let seen = control(&asked.money).await;
+
+    closes(&asked.money.database).await;
+
+    assert_eq!(asked.grant(seen).await, Grant::Refused);
+    assert_eq!(asked.grant(seen).await, Grant::Refused);
+    assert_eq!(recorded_usage(&asked.money).await, (0, 0));
+    assert_eq!(
+        refused_by_the_closure(&asked.money).await,
+        [format!("2 {}", asked.key)]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_open_reservation_of_before_the_closure_is_only_inquired_about_and_never_granted_again()
+{
+    let asked = Asked::new().await;
+    let seen = asked.reserved().await;
+
+    closes(&asked.money.database).await;
+
+    assert_eq!(asked.grant(seen).await, Grant::InquireOnly);
+    asked.charged_once().await;
+    assert_eq!(refused_by_the_closure(&asked.money).await, ["0 "]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_closure_waits_for_a_grant_under_way_which_is_kept_and_the_next_is_refused() {
+    let asked = Asked::new().await;
+    let seen = control(&asked.money).await;
+    let peer = asked.money.postgres.database().await;
+
+    let (granted, _) = overlap(
+        &asked.money,
+        BEFORE_RESERVATION,
+        BUDGET_LOCK,
+        asked.grant(seen),
+        closes(&peer),
+    )
+    .await;
+
+    assert_eq!(granted, Grant::GrantedNow);
+    assert_eq!(asked.grant(seen).await, Grant::InquireOnly);
+    asked.charged_once().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_grant_that_waits_for_a_closure_under_way_is_refused() {
+    let asked = Asked::new().await;
+    let seen = control(&asked.money).await;
+    let peer = asked.money.postgres.database().await;
+
+    let (_, granted) = overlap(
+        &asked.money,
+        (
+            "LOCK TABLE single_payout_grant_closure IN SHARE MODE",
+            CLOSURE_ROW,
+        ),
+        BUDGET_LOCK,
+        closes(&peer),
+        asked.grant(seen),
+    )
+    .await;
+
+    assert_eq!(granted, Grant::Refused);
+    assert_eq!(recorded_usage(&asked.money).await, (0, 0));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_first_closure_is_kept_when_two_instances_close() {
+    let asked = Asked::new().await;
+    let peer = asked.money.postgres.database().await;
+
+    let first = closes(&asked.money.database).await;
+    let second = closes(&peer).await;
+
+    assert_eq!(first, second);
+    assert_eq!(refused_by_the_closure(&asked.money).await, ["0 "]);
 }
 
 #[tokio::test(flavor = "multi_thread")]

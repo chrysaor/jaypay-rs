@@ -2,8 +2,10 @@ use axum::http::HeaderMap;
 use jaypay_common::{database::Database, service_identity::Verifier};
 use sqlx::{FromRow, PgConnection, Postgres, Transaction};
 
+mod closure;
 mod outcome;
 mod receipt;
+pub use closure::{Closing, close_single_grants};
 pub(super) use outcome::payout_outcome;
 pub(super) use receipt::{record_cancellation, record_evidence_hold, record_movement};
 
@@ -153,9 +155,13 @@ async fn reserve_for(
         return Ok(Reservation::Refused);
     }
     let mut tx = lock_budget(database).await?;
-    let result = record(&mut tx, seen, binding, attempt, account_id).await?;
+    let closed = closure::closed(&mut tx).await?;
+    let result = record(&mut tx, seen, binding, attempt, account_id, closed).await?;
     if result == Reservation::Recorded {
         tx.commit().await?;
+    } else if closed && result == Reservation::Refused {
+        tx.rollback().await?;
+        closure::refused(database, attempt).await?;
     } else {
         tx.rollback().await?;
     }
@@ -675,6 +681,7 @@ async fn record(
     binding: &PayoutObligation,
     attempt: &str,
     account_id: Option<i64>,
+    closed: bool,
 ) -> Result<Reservation, sqlx::Error> {
     let (Ok(payment), Ok(merchant), Some(sent)) = (
         binding.payment_id.parse::<i64>(),
@@ -718,11 +725,12 @@ async fn record(
     .await?;
     if !prior.is_empty() {
         return Ok(match prior.as_slice() {
+            [reserved] if reserved.same && closed => Reservation::InquireOnly,
             [reserved] if reserved.same => reserved.answered_under(gate, seen),
             _ => Reservation::Refused,
         });
     }
-    if gate != DispatchEvidence::Matches {
+    if closed || gate != DispatchEvidence::Matches {
         return Ok(Reservation::Refused);
     }
     let held: bool = sqlx::query_scalar(
