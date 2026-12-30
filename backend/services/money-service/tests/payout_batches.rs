@@ -13,6 +13,8 @@ mod evidence;
 mod grant_identity;
 #[path = "payout_batches/grants.rs"]
 mod grants;
+#[path = "payout_batches/handovers.rs"]
+mod handovers;
 #[path = "payout_batches/limits.rs"]
 mod limits;
 #[path = "payout_batches/locks.rs"]
