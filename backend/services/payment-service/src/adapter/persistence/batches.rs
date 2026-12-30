@@ -52,7 +52,9 @@ macro_rules! started_for_a_batch {
             "payment.payment_status = 'PAID' AND payment.payout_owed IS NOT NULL \
              AND EXISTS (SELECT 1 FROM payout_preparation started \
                          WHERE started.payment_id = payment.payment_id AND started.claimed_at IS NULL) \
-             AND NOT EXISTS (SELECT 1 FROM payout_payment sent WHERE sent.payment_id = payment.payment_id) \
+             AND (NOT EXISTS (SELECT 1 FROM payout_payment sent WHERE sent.payment_id = payment.payment_id) \
+                  OR EXISTS (SELECT 1 FROM old_payout_handover handed \
+                             WHERE handed.payment_id = payment.payment_id AND handed.handed_over_at IS NOT NULL)) \
              AND NOT ",
             in_a_batch_that_counts!()
         )

@@ -8,6 +8,7 @@ Unreleased decisions stay here until their release ships. The release column nam
 
 | # | Decision | Release | Status | Evidence |
 | --- | --- | --- | --- | --- |
+| [0305](0305-a-handover-is-marked-at-the-payment-before-the-ledger-is-asked.md) | A handover is marked at the payment before the ledger is asked | 0.23.0 (unreleased) | accepted | [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073) |
 | [0304](0304-a-payout-is-handed-over-to-the-batches-under-the-lock-of-its-confirmation.md) | A payout is handed over to the batches under the lock of its confirmation | 0.23.0 (unreleased) | accepted | [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073) |
 | [0302](0302-a-payout-of-the-old-sender-is-judged-by-all-its-attempts.md) | A payout of the old sender is judged by all its attempts | 0.23.0 (unreleased) | accepted | [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073) |
 | [0301](0301-the-list-of-inputs-says-which-payout-goes-into-a-batch.md) | The list of inputs says which payout goes into a batch | 0.23.0 (unreleased) | accepted | [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073) |
