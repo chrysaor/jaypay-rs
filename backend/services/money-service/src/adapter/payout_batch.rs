@@ -28,7 +28,7 @@ mod work;
 pub use draft::Draft;
 use draft::{close_the_target, open_draft};
 pub use evidence::{EvidenceAnswer, EvidenceTerms, take_evidence};
-pub use handover::{HandoverAnswer, HandoverAsked, hand_over};
+pub use handover::{HandoverAnswer, HandoverAsked, RecordedForAPayout, hand_over, recorded_for};
 use work::unfinished_besides;
 
 pub const PAYMENTS_A_PAGE: i64 = 1_000;
