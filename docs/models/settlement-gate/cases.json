@@ -1869,7 +1869,7 @@
       "DraftEnds"
     ],
     "expected": "PASS",
-    "distinct": 2323404
+    "distinct": 3828632
   },
   {
     "case": "batch_unlocked",
@@ -2103,6 +2103,17 @@
     "expected": "FAIL"
   },
   {
+    "case": "batch_closed_as_not_sent_after_it_left",
+    "module": "PayoutBatch",
+    "constants": {
+      "Rule": "ShutUnseen"
+    },
+    "invariants": [
+      "AtMostOnce"
+    ],
+    "expected": "FAIL"
+  },
+  {
     "case": "batch_refused_then_paid",
     "module": "PayoutBatch",
     "constants": {
@@ -2176,6 +2187,17 @@
     },
     "invariants": [
       "NoReturnBeforeItsPayments"
+    ],
+    "expected": "WITNESS"
+  },
+  {
+    "case": "batch_not_sent_is_paid_later",
+    "module": "PayoutBatch",
+    "constants": {
+      "Rule": "Batch"
+    },
+    "invariants": [
+      "NoUngrantedPaid"
     ],
     "expected": "WITNESS"
   }

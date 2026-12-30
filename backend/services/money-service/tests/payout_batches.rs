@@ -21,6 +21,8 @@ mod locks;
 mod making;
 #[path = "payout_batches/measured.rs"]
 mod measured;
+#[path = "payout_batches/not_sent.rs"]
+mod not_sent;
 #[path = "payout_batches/paying.rs"]
 mod paying;
 #[path = "payout_batches/payment_measured.rs"]

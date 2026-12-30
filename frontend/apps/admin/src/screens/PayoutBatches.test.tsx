@@ -245,6 +245,7 @@ describe('the payout batches', () => {
     ['is at the bank', { ...filling, stage: 'AT_THE_BANK', madeAt: batch.madeAt, grantedAt: batch.grantedAt }, 'ok ok ok now wait wait wait'],
     ['was given up', { ...filling, stage: 'DRAFT_DROPPED', draft: { ...batch.draft, droppedAt: batch.closedAt, droppedBecause: 'DAY_PASSED' } }, 'ok warn wait wait wait wait wait'],
     ['was refused', { ...batch, stage: 'REFUSED', closedAs: 'REFUSED', ofTheAccount: true, work: [work('RELEASE')] }, 'ok ok ok warn ok wait wait'],
+    ['was not sent', { ...batch, stage: 'NOT_SENT', closedAs: 'NOT_SENT', grantedAt: null, transactionNumber: null, work: [work('RELEASE')] }, 'ok ok wait warn ok wait wait'],
   ])('shows the steps of a batch that %s', async (_, shownBatch, states) => {
     serve(routesOf({ batches: [shownBatch] }))
     renderApp(`${page}?batch=${id}`)

@@ -37,7 +37,7 @@ const MERCHANT: &str = "SELECT merchant_id FROM payout_batch WHERE batch_id = $1
 
 const STANDS: &str = "SELECT b.merchant_id, b.amount, b.closed_as, \
        outcome.transaction_number AS outcome_number, back.return_request_id, \
-       (granted.recorded_at AT TIME ZONE $2)::date AS granted_on, \
+       (coalesce(granted.recorded_at, b.made_at) AT TIME ZONE $2)::date AS granted_on, \
        (SELECT count(*) FROM payout_batch_evidence hold WHERE hold.batch_id = b.batch_id \
           AND hold.kind = 'HOLD' AND hold.ended_at IS NULL \
           AND hold.held_because <> 'PAYOUTS_DO_NOT_MATCH') AS open_holds, \

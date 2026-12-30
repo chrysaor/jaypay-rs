@@ -5,15 +5,17 @@ pub enum PayoutEvidence {
     Movement,
     Refusal,
     Cancellation,
+    NotSent,
     Return,
     Hold,
 }
 
 impl PayoutEvidence {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Movement,
         Self::Refusal,
         Self::Cancellation,
+        Self::NotSent,
         Self::Return,
         Self::Hold,
     ];
@@ -23,6 +25,7 @@ impl PayoutEvidence {
             Self::Movement => "MOVEMENT",
             Self::Refusal => "REFUSAL",
             Self::Cancellation => "CANCELLATION",
+            Self::NotSent => "NOT_SENT",
             Self::Return => "RETURN",
             Self::Hold => "HOLD",
         }
@@ -122,6 +125,9 @@ pub fn after_an_answer(
             decision: BankDecision::Refused(_),
             money_moved: true,
         } => return EvidenceStep::Hold,
+        BankLookup::NeverReceived if queued == Some(PayoutEvidence::NotSent) => {
+            return EvidenceStep::Nothing;
+        }
         BankLookup::NeverReceived
         | BankLookup::Received {
             decision: BankDecision::Accepted,
@@ -152,7 +158,7 @@ mod tests {
     use super::{
         super::Refusal,
         EvidenceStep::{Hold, Nothing, Prove},
-        PayoutEvidence::{Cancellation, Movement},
+        PayoutEvidence::{Cancellation, Movement, NotSent},
         *,
     };
 
@@ -183,12 +189,13 @@ mod tests {
                 let step = after_an_answer(Some(*before), Some(answer));
                 assert_eq!(step, if before == told { Prove(*told) } else { Hold });
             }
+            assert_eq!(after_an_answer(Some(NotSent), Some(answer)), Hold);
         }
     }
 
     #[test]
     fn a_refusal_that_moved_the_money_always_holds_and_a_lost_answer_never_does() {
-        for queued in [None, Some(Movement), Some(Cancellation)] {
+        for queued in [None, Some(Movement), Some(Cancellation), Some(NotSent)] {
             assert_eq!(after_an_answer(queued, Some(&received(true, true))), Hold);
             assert_eq!(after_an_answer(queued, None), Nothing);
         }
@@ -201,6 +208,9 @@ mod tests {
             assert_eq!(after_an_answer(Some(Movement), Some(&answer)), Nothing);
             assert_eq!(after_an_answer(Some(Cancellation), Some(&answer)), Hold);
         }
+        let of_not_sent = |answer| after_an_answer(Some(NotSent), Some(&answer));
+        assert_eq!(of_not_sent(BankLookup::NeverReceived), Nothing);
+        assert_eq!(of_not_sent(received(false, false)), Hold);
     }
 
     #[test]

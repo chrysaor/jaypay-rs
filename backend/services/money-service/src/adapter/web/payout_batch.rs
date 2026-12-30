@@ -505,6 +505,7 @@ impl EvidenceSent {
             ("CANCELLATION", Some(number), None, None, None, None, None) => {
                 outcome(BatchOutcome::Cancelled, number)
             }
+            ("NOT_SENT", None, None, None, None, None, None) => Ok(BatchEvidence::NotSent),
             ("RETURN", Some(movement_number), Some(number), Some(request_id), None, None, None)
                 if well_formed_request_id(request_id) =>
             {

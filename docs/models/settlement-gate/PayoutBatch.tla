@@ -130,6 +130,12 @@ Refuse(i, b) ==
  /\ flight' = flight \ {<<i, b>>} /\ fenced' = fenced \cup {b}
  /\ UNCHANGED <<recorded, items, state, account, to, refusedAt, moves, returned, posted, undone, freed,
                 oldMoved, view, told, stranded, held>>
+Shut(b) ==
+ /\ state[b] = "open" /\ held # b /\ b \notin fenced
+ /\ moves[b] = 0 \/ Rule = "ShutUnseen"
+ /\ fenced' = fenced \cup {b}
+ /\ UNCHANGED <<recorded, items, state, account, to, refusedAt, flight, moves, returned, posted, undone, freed,
+                oldMoved, view, told, stranded, held>>
 Closable(b) ==
  \/ b \in fenced
  \/ Rule = "Absence" /\ to[b] # 0 /\ moves[b] = 0
@@ -173,7 +179,7 @@ Step ==
  \/ \E p \in New : Record(p)
  \/ \E i \in Instances : Read(i) \/ Write(i)
  \/ \E b \in Batches :
-      \/ Tell(b) \/ Confirm(b) \/ Return(b) \/ Hold(b)
+      \/ Tell(b) \/ Confirm(b) \/ Return(b) \/ Hold(b) \/ Shut(b)
       \/ \E p \in Payments : Post(b, p) \/ Reverse(b, p) \/ Release(b, p)
       \/ \E cause \in BOOLEAN : Close(b, cause)
       \/ \E i \in Instances : Grant(i, b) \/ Drop(i, b) \/ Send(i, b) \/ Refuse(i, b)
@@ -212,6 +218,8 @@ HoldStands == ~crossed
 NoOtherPaidBesideAHold == ~(held = 1 /\ state[1] = "refused" /\ state[2] = "moved")
 NoCarriedPaid == ~(\E a, b \in Batches :
  a < b /\ state[a] = "refused" /\ state[b] = "moved" /\ items[a] \cap items[b] # {})
+NoUngrantedPaid == ~(\E a, b \in Batches :
+ a < b /\ state[a] = "refused" /\ to[a] = 0 /\ state[b] = "moved" /\ items[a] \cap items[b] # {})
 NoDraftDropped == ~leaving
 NoLateRecordPaid == ~(state[1] = "moved" /\ state[2] = "moved")
 NoPaidAfterLoss == ~(stranded /\ state[1] = "moved")

@@ -12,6 +12,7 @@ pub enum Stage {
     Confirmed,
     Refused,
     Cancelled,
+    NotSent,
     Returned,
 }
 
@@ -28,6 +29,7 @@ impl Stage {
             Self::Confirmed => "CONFIRMED",
             Self::Refused => "REFUSED",
             Self::Cancelled => "CANCELLED",
+            Self::NotSent => "NOT_SENT",
             Self::Returned => "RETURNED",
         }
     }
@@ -42,6 +44,7 @@ pub enum Closed {
     Moved,
     Refused,
     Cancelled,
+    NotSent,
 }
 
 impl Closed {
@@ -50,6 +53,7 @@ impl Closed {
             "MOVED" => Some(Self::Moved),
             "REFUSED" => Some(Self::Refused),
             "CANCELLED" => Some(Self::Cancelled),
+            "NOT_SENT" => Some(Self::NotSent),
             _ => None,
         }
     }
@@ -85,6 +89,7 @@ impl Reached {
         match self.closed {
             Some((Closed::Refused, at)) => return (Stage::Refused, at),
             Some((Closed::Cancelled, at)) => return (Stage::Cancelled, at),
+            Some((Closed::NotSent, at)) => return (Stage::NotSent, at),
             Some((Closed::Moved, moved_at)) => {
                 return self
                     .confirmed_at
@@ -238,6 +243,7 @@ mod tests {
         for (closed, stage) in [
             (Closed::Refused, Stage::Refused),
             (Closed::Cancelled, Stage::Cancelled),
+            (Closed::NotSent, Stage::NotSent),
         ] {
             let ended = Reached {
                 made_at: Some(at(1)),

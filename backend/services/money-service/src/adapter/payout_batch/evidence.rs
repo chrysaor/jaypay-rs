@@ -13,7 +13,7 @@ use crate::{
         CURRENCY, Entry,
         payout_batch::{
             BatchEvidence, BatchKnown, BatchOutcome, BatchWork, EvidenceVerdict, HeldBecause,
-            Returned, SentBack,
+            NOT_SENT, Returned, SentBack,
         },
     },
 };
@@ -65,9 +65,18 @@ struct Told {
     return_request_id: Option<String>,
     held_because: Option<String>,
     of_these_terms: bool,
+    of_this_payout: bool,
 }
 
 impl Told {
+    fn is_described_by(&self, told: &BatchEvidence) -> bool {
+        match told {
+            BatchEvidence::Hold { .. } => true,
+            BatchEvidence::NotSent => self.of_this_payout,
+            BatchEvidence::Outcome { .. } | BatchEvidence::Return { .. } => self.of_these_terms,
+        }
+    }
+
     fn known(&self) -> BatchKnown {
         BatchKnown {
             closed: self.closed,
@@ -76,6 +85,7 @@ impl Told {
                 .as_deref()
                 .and_then(|closed_as| BatchOutcome::read(closed_as, self.of_the_account))
                 .zip(self.outcome_number),
+            not_sent: self.closed_as.as_deref() == Some(NOT_SENT),
             returned: self
                 .return_number
                 .zip(self.return_request_id.clone())
@@ -95,7 +105,7 @@ pub async fn take_evidence(
     let Some(batch) = what_was_told(&mut tx, terms).await? else {
         return Ok(EvidenceAnswer::Contradicted);
     };
-    if told.hold_number().is_none() && !batch.of_these_terms {
+    if !batch.is_described_by(told) {
         return Ok(EvidenceAnswer::Contradicted);
     }
     let known = batch.known();
@@ -140,7 +150,8 @@ async fn what_was_told(
             WHERE hold.batch_id = b.batch_id AND hold.kind = 'HOLD' AND hold.ended_at IS NULL \
             ORDER BY hold.held_because = 'TOLD_BY_BANKING', hold.hold_number LIMIT 1) AS held_because, \
            coalesce(b.amount = $3 AND b.currency = $4 AND r.account_id = $5 AND r.incarnation = $6 \
-                    AND r.control_revision = $7, false) AS of_these_terms \
+                    AND r.control_revision = $7, false) AS of_these_terms, \
+           b.amount = $3 AND b.currency = $4 AND coalesce(r.account_id = $5, true) AS of_this_payout \
          FROM payout_batch b LEFT JOIN payout_batch_reservation r USING (batch_id) \
          LEFT JOIN payout_batch_evidence outcome ON outcome.batch_id = b.batch_id \
            AND outcome.kind IN ('MOVEMENT', 'REFUSAL', 'CANCELLATION') \
@@ -190,13 +201,13 @@ pub(super) async fn taken(
     if let Some(work) = BatchWork::after(told) {
         put_on_the_list(tx, batch_id, work).await?;
     }
-    if let BatchEvidence::Outcome { outcome, .. } = told {
+    if let Some(closes_as) = told.closes_as() {
         sqlx::query(
             "UPDATE payout_batch SET closed_at = now(), closed_as = $2, of_the_account = $3 WHERE batch_id = $1",
         )
         .bind(batch_id)
-        .bind(outcome.closed_as())
-        .bind(outcome.of_the_account())
+        .bind(closes_as)
+        .bind(told.of_the_account())
         .execute(&mut *tx)
         .await?;
         if !held {
@@ -214,7 +225,7 @@ fn moved_at_the_bank(batch_id: Uuid, amount: i64, told: &BatchEvidence) -> Optio
             ..
         } => Some(Entry::batch_moved(&batch_id, amount)),
         BatchEvidence::Return { .. } => Some(Entry::batch_returned(&batch_id, amount)),
-        BatchEvidence::Outcome { .. } | BatchEvidence::Hold { .. } => None,
+        BatchEvidence::Outcome { .. } | BatchEvidence::NotSent | BatchEvidence::Hold { .. } => None,
     }
 }
 

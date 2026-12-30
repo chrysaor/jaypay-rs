@@ -34,6 +34,7 @@ const stages: Record<string, Badge> = {
   CONFIRMED: { label: 'Payments confirmed', tone: 'ok' },
   REFUSED: { label: 'Refused by the bank', tone: 'warn' },
   CANCELLED: { label: 'Cancelled', tone: 'warn' },
+  NOT_SENT: { label: 'Not sent', tone: 'warn' },
   RETURNED: { label: 'Returned', tone: 'warn' },
 }
 
@@ -212,6 +213,7 @@ const told: Words = {
   MOVEMENT: 'that the money moved',
   REFUSAL: 'that the bank refused the transfer',
   CANCELLATION: 'that the transfer was cancelled',
+  NOT_SENT: 'that the batch never went to the bank',
   RETURN: 'that the money came back',
   HOLD: 'that its answers contradict each other',
 }
@@ -335,6 +337,8 @@ function sending({ grantedAt, closedAt, closedAs, transactionNumber, ofTheAccoun
       )
     case 'CANCELLED':
       return step(title, 'warn', `Cancelled ${formatDateTime(closedAt)}${number}. No money moved.`)
+    case 'NOT_SENT':
+      return step(title, 'warn', `Closed ${formatDateTime(closedAt)} before it went to the bank. No money moved.`)
     default:
       return step(title, 'warn', `${closedAs} ${formatDateTime(closedAt)}${number}`)
   }
@@ -351,7 +355,7 @@ function workStep(title: string, work: BatchWork | undefined, of: number, done: 
 
 function eachPayment(batch: PayoutBatch): Step {
   const of = (kind: string) => batch.work.find((work) => work.kind === kind)
-  return batch.closedAs === 'REFUSED' || batch.closedAs === 'CANCELLED'
+  return batch.closedAs !== null && ['REFUSED', 'CANCELLED', 'NOT_SENT'].includes(batch.closedAs)
     ? workStep('Release each payment', of('RELEASE'), batch.payments, 'released for a later batch')
     : workStep('Confirm each payment', of('CONFIRMATION'), batch.payments, 'confirmed')
 }

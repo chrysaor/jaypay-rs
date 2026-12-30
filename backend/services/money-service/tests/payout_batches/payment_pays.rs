@@ -48,6 +48,8 @@ fn moved(merchant: &str, amount: i64, payments: i64, returned: bool) -> Kept {
     ended(merchant, amount, payments, "MOVED", returned)
 }
 
+const MANY: i64 = 1_000 * PRICE;
+
 type Kept = (String, i64, i64, Option<String>, bool, bool);
 
 fn ended(merchant: &str, amount: i64, payments: i64, outcome: &str, returned: bool) -> Kept {
@@ -596,6 +598,45 @@ async fn the_payments_of_a_cancelled_batch_leave_in_the_next_one() {
         paying.kept().await,
         [cancelled, moved(&merchant, NET, 1, false)]
     );
+    paying.books_agree(&instance).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_payments_of_a_batch_that_was_not_sent_leave_in_the_next_one() {
+    let (paying, merchant, ids) = paid_to("100-1", &[PRICE, PRICE]).await;
+    let instance = paying.instance().await;
+    paying.batches().limits(1, MANY, MANY).await;
+    paying.runs(&instance).await;
+    assert_eq!(
+        paying.kept().await,
+        [(merchant.clone(), 2 * NET, 2, None, true, false)]
+    );
+    paying.sent_once_to(&[]).await;
+    paying
+        .in_bank(
+            "INSERT INTO payout_batch_delivery (batch_id, kind)
+             SELECT batch_id, 'NOT_SENT' FROM payout_batch_attempt",
+        )
+        .await;
+    paying.batches().limits(MANY, MANY, MANY).await;
+
+    paying.pays_out(&instance).await;
+
+    let not_sent = ended(&merchant, 2 * NET, 2, "NOT_SENT", false);
+    assert_eq!(paying.kept().await, std::slice::from_ref(&not_sent));
+    assert_eq!(paying.statuses().await, all(&ids, "PAID"));
+    paying.sent_once_to(&[]).await;
+    paying.books_agree(&instance).await;
+
+    paying.shows(MONDAY, TEN).await;
+    paying.pays_out(&instance).await;
+
+    assert_eq!(paying.statuses().await, all(&ids, "SETTLED"));
+    assert_eq!(
+        paying.kept().await,
+        [not_sent, moved(&merchant, 2 * NET, 2, false)]
+    );
+    paying.sent_once_to(&[("100-1", 2 * NET)]).await;
     paying.books_agree(&instance).await;
 }
 

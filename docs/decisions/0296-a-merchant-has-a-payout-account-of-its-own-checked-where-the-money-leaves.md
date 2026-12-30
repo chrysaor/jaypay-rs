@@ -58,6 +58,8 @@ The rest are choices of the implementation and can be changed without the owner.
 
 **The merchants of before.** A preview asks banking-service about each admitted merchant and counts the answers by reason. It runs the checks of the designation itself, so the two cannot disagree on an account that did not change between them. A page without every answer counts nobody.
 
+**A batch that never left.** A batch whose account or day is over has to end, or its merchant gets no other. A refusal and a cancellation are words of the bank and carry its number, and a batch that never went there has none. So there is a fourth outcome, `NOT_SENT`, that banking-service says from its own records. Its row in `payout_batch_delivery` is the proof, the queue and the bar at once: no request sends a batch that has one, however late its grant arrives. The ledger takes it before and after a grant, gives the unresolved amount back once, and frees the payments for the next batch. When the bank says anything of the batch later, it is held for a person. Silence and time prove nothing, so a batch the bank may have received is never closed this way. This release can take the outcome. What queues it is a later part.
+
 **Closed until the cutover.** The routes exist only with `BANKING_PAYOUT_ACCOUNTS`, and a change needs a gateway that proved its name, which the default Compose does not have.
 
 ## What we gave up

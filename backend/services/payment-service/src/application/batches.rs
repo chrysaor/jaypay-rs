@@ -856,6 +856,15 @@ where
                 }
             }
             (BatchKept::KnownBefore, _) => {}
+            (BatchKept::Changed, BatchOutcome::NotSent) => {
+                warn!(
+                    batch_id = %batch.batch_id,
+                    merchant_id = batch.merchant.as_str(),
+                    "Batch {} was closed before it went to the bank, so its payments stay paid and the next batch of merchant {} takes them",
+                    batch.batch_id,
+                    batch.merchant.as_str()
+                );
+            }
             (BatchKept::Changed, BatchOutcome::Refused { .. } | BatchOutcome::Cancelled { .. }) => {
                 error!(
                     batch_id = %batch.batch_id,

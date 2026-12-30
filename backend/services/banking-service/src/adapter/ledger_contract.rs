@@ -104,6 +104,7 @@ pub(super) enum Evidence {
     Cancellation {
         transaction_number: i64,
     },
+    NotSent,
     Return {
         transaction_number: i64,
         return_number: i64,
@@ -180,6 +181,7 @@ impl<'a> EvidenceTold<'a> {
                 Some((return_number, return_request_id)),
                 None,
             ),
+            Evidence::NotSent => (PayoutEvidence::NotSent, None, None, None),
             Evidence::Hold { .. } => (PayoutEvidence::Hold, None, None, None),
         };
         let reserved = Control {
