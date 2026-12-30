@@ -8,7 +8,8 @@ Unreleased decisions stay here until their release ships. The release column nam
 
 | # | Decision | Release | Status | Evidence |
 | --- | --- | --- | --- | --- |
-| [0297](0297-the-bank-compares-the-holder-of-a-merchant-account-by-its-business-number.md) | The bank compares the holder of a merchant account by its business number | 0.23.0 (unreleased) | accepted | [#1087](https://github.com/chrysaor/jaypay-rs/issues/1087) |
+| [0298](0298-the-bank-compares-the-holder-of-a-merchant-account-by-its-business-number.md) | The bank compares the holder of a merchant account by its business number | 0.23.0 (unreleased) | accepted | [#1087](https://github.com/chrysaor/jaypay-rs/issues/1087) |
+| [0297](0297-rehearse-durable-claims-for-image-notices.md) | Rehearse durable claims for image notices | 0.23.0 (unreleased) | accepted | [#1021](https://github.com/chrysaor/jaypay-rs/issues/1021) |
 | [0296](0296-a-merchant-has-a-payout-account-of-its-own-checked-where-the-money-leaves.md) | A merchant has a payout account of its own, checked where the money leaves | 0.23.0 (unreleased) | accepted | [#1160](https://github.com/chrysaor/jaypay-rs/issues/1160) |
 | [0295](0295-rehearse-trivy-operator-before-installation.md) | Rehearse Trivy Operator before installation | 0.23.0 (unreleased) | accepted | [#1021](https://github.com/chrysaor/jaypay-rs/issues/1021) |
 | [0294](0294-a-pull-request-tests-the-services-it-affects-and-main-tests-all.md) | A pull request tests the services it affects, and main tests all | 0.23.0 (unreleased) | accepted | [#1152](https://github.com/chrysaor/jaypay-rs/issues/1152) |
