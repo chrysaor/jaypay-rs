@@ -8,7 +8,7 @@ use reqwest::StatusCode;
 use serde_json::{Value, json};
 use support::{
     Banking, Notices, Postgres, Reply, TEST_TIMEOUT,
-    payout_sender::{Sender, attempts, batch, key_of, wait_for_claims},
+    payout_sender::{Sender, attempts, batch, wait_for_claims},
     registration, replacement, serve,
 };
 
@@ -629,8 +629,7 @@ type Change = (
 );
 
 #[tokio::test]
-async fn a_registration_older_than_the_change_records_gets_one_and_what_no_payout_may_use_is_marked()
- {
+async fn a_registration_older_than_the_change_records_gets_one_and_is_never_a_payout_account() {
     let postgres = Postgres::start().await;
     let database = postgres.database().await;
     let mut connection = database.pool().acquire().await.unwrap();
@@ -728,31 +727,16 @@ async fn a_registration_older_than_the_change_records_gets_one_and_what_no_payou
         assert_eq!(status, StatusCode::NOT_FOUND, "{member}: {body}");
     }
     let sender = Sender::start(&banking).await;
-    for (member, bound) in [
-        ("1", Some(7)),
-        ("2", Some(5)),
-        ("3", None),
-        ("4", None),
-        ("5", None),
-        ("6", None),
-        ("7", None),
-        ("8", None),
-    ] {
+    for member in ["1", "2", "3", "4", "5", "6", "7", "8"] {
         let mut payout = batch(5000);
         payout["merchantId"] = member.into();
-        let answer = if bound.is_some() {
-            StatusCode::ACCEPTED
-        } else {
-            StatusCode::CONFLICT
-        };
-        assert_eq!(sender.prepare(&payout).await, answer, "{member}");
-        let kept = attempts(&banking).await;
-        let account = kept
-            .iter()
-            .find(|(key, ..)| *key == key_of(&payout))
-            .map(|(_, account, _)| *account);
-        assert_eq!(account, bound, "{member}");
+        assert_eq!(
+            sender.prepare(&payout).await,
+            StatusCode::CONFLICT,
+            "{member}"
+        );
     }
+    assert_eq!(attempts(&banking).await, []);
     let (status, history) = banking
         .send(
             banking
