@@ -209,6 +209,64 @@ async fn a_payout_the_bank_never_received_is_closed_and_a_new_attempt_lands_once
 }
 
 #[tokio::test]
+async fn a_payout_banking_service_refuses_because_the_old_sender_is_closed_stays_one_open_attempt()
+{
+    let service = Payment::start().await;
+    let one = service
+        .paid(&merchant_with(&service, ACCOUNT).await, 9700)
+        .await;
+    service
+        .jaypay
+        .with(|ledger| ledger.old_payout_sender_closed = true);
+
+    for _ in 0..4 {
+        service.settle().await;
+    }
+
+    assert_eq!(
+        service.payouts().await,
+        [format!("settlement-{one} 1 100-1 UNCONFIRMED")]
+    );
+    assert_eq!(service.jaypay.landed(), 0);
+    assert_eq!(service.status_of(one).await, "PAID");
+    assert_eq!(
+        reason_of(&service, one).await.as_deref(),
+        Some("PAYOUT_UNCONFIRMED")
+    );
+}
+
+#[tokio::test]
+async fn a_payout_the_bank_never_received_gets_one_more_attempt_that_the_closed_old_sender_refuses()
+{
+    let service = Payment::start().await;
+    let one = service
+        .paid(&merchant_with(&service, ACCOUNT).await, 9700)
+        .await;
+    on(&service, ACCOUNT, |ledger, account| {
+        ledger.never_received_accounts.insert(account);
+    });
+    service.settle().await;
+    service.jaypay.with(|ledger| {
+        ledger.never_received_accounts.clear();
+        ledger.old_payout_sender_closed = true;
+    });
+
+    for _ in 0..4 {
+        service.settle().await;
+    }
+
+    assert_eq!(
+        service.payouts().await,
+        [
+            format!("settlement-{one} 1 100-1 NOT_SENT"),
+            format!("settlement-{one}-2 2 100-1 UNCONFIRMED")
+        ]
+    );
+    assert_eq!(service.jaypay.landed(), 0);
+    assert_eq!(service.status_of(one).await, "PAID");
+}
+
+#[tokio::test]
 async fn a_refused_payout_keeps_the_refusal_of_the_bank_and_is_listed_with_it() {
     let service = Payment::start().await;
     let one = service

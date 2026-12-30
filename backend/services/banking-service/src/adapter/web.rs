@@ -980,6 +980,11 @@ fn transfer_failed(failed: TransferFailed, side: &str, path: &str) -> Response {
             "This requestId was already used for a different transfer.",
         )
         .answer(StatusCode::CONFLICT),
+        TransferFailed::OldPayoutSenderClosed => Rejection::new(
+            "OLD_PAYOUT_SENDER_CLOSED",
+            "The sender of one payout for each payment is closed. Nothing was sent to the bank.",
+        )
+        .answer(StatusCode::FORBIDDEN),
         TransferFailed::StoreFailed => store_failed(path),
     }
 }

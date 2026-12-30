@@ -100,6 +100,7 @@ pub struct Ledger {
     pub moved_despite_refusal: HashSet<String>,
     pub processing_accounts: HashSet<String>,
     pub never_received_accounts: HashSet<String>,
+    pub old_payout_sender_closed: bool,
     pub inquiries_unanswered: bool,
     pub inquired: Vec<String>,
     pub cancels_unanswered: bool,
@@ -1042,6 +1043,9 @@ async fn firmbanking(State(jaypay): State<JayPay>, body: Bytes) -> Response {
             return respond(500, r#"{"status":500}"#);
         }
         let id = text(&transfer["requestId"]);
+        if ledger.old_payout_sender_closed && !ledger.transfers.contains_key(&id) {
+            return respond(403, r#"{"error":"OLD_PAYOUT_SENDER_CLOSED"}"#);
+        }
         let status = match ledger.transfers.get(&id) {
             Some((bound, _)) if *bound != transfer => {
                 return respond(409, r#"{"error":"REQUEST_ID_REUSED"}"#);

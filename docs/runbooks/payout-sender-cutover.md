@@ -32,6 +32,21 @@ Before any future isolated test, stop old writers and reconcile open transfers. 
 
 Keep `PAYMENT_PREPARE_PAYOUTS` and `BANKING_SIMULATE_PAYOUTS` off. banking-service sends [batches](../flow-states.md#a-batch-of-payouts-at-the-bank) since its migration 0027, and payment-service asks for them with `PAYMENT_PREPARE_PAYOUTS`. The switches stay off until a hold can be lifted by a person, the owner approved limits above zero, and the owner approved turning them on. Only in an isolated rehearsal with synthetic accounts, apply payment migration 0069 and banking migration 0027 before starting the new binaries. Verify direct identities, enable grants, preparation, simulation and evidence delivery before `PAYMENT_PREPARE_PAYOUTS`. Check one batch, one booking, one entry of the bank for the batch and one confirmation for each payment. A verified full return adds one entry for the batch and one reversal for each payment. Every run of an instance with `PAYMENT_PREPARE_PAYOUTS` on asks again for each open batch, so a batch that waited behind a stop or a full round is sent by the first run after the stop is lifted or a round has room, without a person. An instance with the switch off only inquires. Stop the producer first on rollback. 0.22.0 does not read `payout_batch`: fence it, preserve all records and wait for every open batch to end before allowing any transfer.
 
+### The closure of the old sender at the bank
+
+banking-service refuses a payout of the old sender, a request id that starts with `settlement-`, once `old_payout_sender_closure` has its row, see [its states](../flow-states.md#the-closure-of-the-old-payout-sender). Nothing writes the row yet. The command that does comes with the cutover, and the owner approves closing it each time.
+
+```sql
+SELECT closed_at, staff, reason_code, reference, service, refused, last_refused_at, last_refused_request_id
+FROM old_payout_sender_closure;
+```
+
+No row means the old sender is open. After the closure `refused` counts the payouts that were turned away. A count that still grows names a sender that was not stopped: find it by `last_refused_request_id`, whose number after `settlement-` is the payment.
+
+Every instance of banking-service has to run a release with banking migration `0036` before the row is written. An instance of 0.22.0 neither takes the lock nor reads the row and would still send. Stop those instances and end their sessions first, as the Move rights step says. The row is never deleted: a rollback keeps it, and 0.22.0 ignores a table it does not know.
+
+A payout that was `PENDING` at the closure keeps its row and is not sent again: the request answers 403 and counts as refused, also when the bank moved the money before and the answer was lost. Inquire with its request id. The inquiry settles it by what the bank holds, and the transfer moved at most once.
+
 ### Before the switch
 
 Settlement and the batches do not share a payment: a payout that settlement started stays with settlement, and it sends no new attempt once the switch is on. Finish those first. Both queries have to answer no row.

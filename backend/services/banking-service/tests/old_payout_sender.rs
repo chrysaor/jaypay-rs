@@ -1,0 +1,396 @@
+mod support;
+
+use std::{sync::Arc, time::Duration};
+
+use banking_service::{
+    adapter::{bank::PretendBank, old_payout_sender, web},
+    application::TransferFailed,
+    domain::{BankTransfer, OLD_PAYOUT_REQUEST_PREFIX, StaffReason, TransferStatus},
+    failpoints::{FailPointRegistry, TRANSFER_AFTER_BANK, TRANSFER_BEFORE_BANK},
+};
+use jaypay_common::{database::Database, metrics::Metrics};
+use reqwest::StatusCode;
+use support::{Banking, Members, Postgres, TEST_TIMEOUT, company_sends, generated, new_request_id};
+use tokio::{task::JoinHandle, time::sleep};
+
+const SHORT_OF_A_LOCK_WAIT: Duration = Duration::from_millis(400);
+const INQUIRE: &str = "/banking/firmbanking/inquire";
+const BOOKED: &str = "SELECT count(*) FILTER (WHERE money_moved)::text || ' of ' || count(*)::text \
+     FROM pretend_bank_received_transfer WHERE request_id = $1";
+const KEPT: &str = "SELECT status || ' ' || (sending_until IS NOT NULL)::text \
+                    FROM bank_transfer WHERE request_id = $1";
+const REFUSED: &str = "SELECT refused::text || ' ' || coalesce(last_refused_request_id, '') \
+                       FROM old_payout_sender_closure";
+const CLOSURES: &str = "SELECT count(*)::text FROM old_payout_sender_closure";
+
+fn old_payout() -> String {
+    format!("{OLD_PAYOUT_REQUEST_PREFIX}{}", generated(12))
+}
+
+fn to(request_id: &str) -> BankTransfer {
+    company_sends(request_id, "KB bank", "561", 3000)
+}
+
+fn staff() -> StaffReason {
+    StaffReason {
+        code: "CUTOVER".to_owned(),
+        note: "The payouts leave in batches from now on".to_owned(),
+        reference: Some(generated(12)),
+        staff: "operator-kim".to_owned(),
+    }
+}
+
+struct Sender {
+    banking: Arc<web::Banking<PretendBank>>,
+    failpoints: Arc<FailPointRegistry>,
+    database: Database,
+}
+
+impl Sender {
+    async fn on(postgres: &Postgres, members: &Members) -> Self {
+        let database = postgres.database_that_waits_for_locks().await;
+        database.migrate(postgres.migrations()).await.unwrap();
+        let failpoints = Arc::<FailPointRegistry>::default();
+        let banking = banking_service::banking(
+            database.clone(),
+            members.start().await,
+            PretendBank::new(database.clone(), support::business_zone()),
+            Metrics::default(),
+            TEST_TIMEOUT,
+        )
+        .unwrap()
+        .with_failpoints(failpoints.clone());
+        Self {
+            banking: Arc::new(banking),
+            failpoints,
+            database,
+        }
+    }
+
+    fn sends(&self, transfer: &BankTransfer) -> JoinHandle<Result<TransferStatus, TransferFailed>> {
+        let banking = self.banking.clone();
+        let transfer = transfer.clone();
+        tokio::spawn(async move {
+            banking
+                .transfer(&transfer)
+                .await
+                .map(|recorded| recorded.status())
+        })
+    }
+
+    async fn sent(&self, transfer: &BankTransfer) -> Result<TransferStatus, TransferFailed> {
+        self.sends(transfer).await.unwrap()
+    }
+
+    fn sleeps_before_the_bank(&self) {
+        fail_parallel::cfg(self.failpoints.clone(), TRANSFER_BEFORE_BANK, "pause").unwrap();
+    }
+
+    fn wakes(&self) {
+        fail_parallel::cfg(self.failpoints.clone(), TRANSFER_BEFORE_BANK, "off").unwrap();
+    }
+
+    async fn closes(&self) {
+        old_payout_sender::close(&self.database, &staff(), "payment-service")
+            .await
+            .unwrap();
+    }
+
+    async fn one(&self, sql: &'static str, request_id: &str) -> Option<String> {
+        sqlx::query_scalar(sql)
+            .bind(request_id)
+            .fetch_optional(self.database.pool())
+            .await
+            .unwrap()
+    }
+
+    async fn all(&self, sql: &'static str) -> Vec<String> {
+        sqlx::query_scalar(sql)
+            .fetch_all(self.database.pool())
+            .await
+            .unwrap()
+    }
+
+    async fn holds_the_lease_of(&self, request_id: &str) {
+        for _ in 0..200 {
+            if self.one(KEPT, request_id).await.as_deref() == Some("PENDING true") {
+                return;
+            }
+            sleep(Duration::from_millis(25)).await;
+        }
+        panic!("no sender took the lease of {request_id}");
+    }
+}
+
+impl Drop for Sender {
+    fn drop(&mut self) {
+        self.wakes();
+    }
+}
+
+struct Two {
+    one: Sender,
+    other: Sender,
+    _members: Members,
+    _postgres: Postgres,
+}
+
+impl Two {
+    async fn start() -> Self {
+        let postgres = Postgres::start().await;
+        let members = Members::new();
+        Self {
+            one: Sender::on(&postgres, &members).await,
+            other: Sender::on(&postgres, &members).await,
+            _members: members,
+            _postgres: postgres,
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_sender_that_slept_with_the_lease_books_nothing_after_the_closure() {
+    let two = Two::start().await;
+    let payout = to(&old_payout());
+    two.one.sleeps_before_the_bank();
+    let slept = two.one.sends(&payout);
+    two.one.holds_the_lease_of(&payout.request_id).await;
+
+    two.other.closes().await;
+    two.one.wakes();
+
+    assert_eq!(
+        slept.await.unwrap(),
+        Err(TransferFailed::OldPayoutSenderClosed)
+    );
+    assert_eq!(
+        two.one.one(BOOKED, &payout.request_id).await.as_deref(),
+        Some("0 of 0")
+    );
+    assert_eq!(
+        two.one.one(KEPT, &payout.request_id).await.as_deref(),
+        Some("PENDING false")
+    );
+    assert_eq!(
+        two.other.sent(&payout).await,
+        Err(TransferFailed::OldPayoutSenderClosed)
+    );
+    assert_eq!(
+        two.one.one(BOOKED, &payout.request_id).await.as_deref(),
+        Some("0 of 0")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_payout_booked_before_the_closure_moved_once_and_is_still_answered() {
+    let two = Two::start().await;
+    let payout = to(&old_payout());
+    assert_eq!(two.one.sent(&payout).await, Ok(TransferStatus::Succeeded));
+
+    two.other.closes().await;
+
+    assert_eq!(two.other.sent(&payout).await, Ok(TransferStatus::Succeeded));
+    assert_eq!(
+        two.one.one(BOOKED, &payout.request_id).await.as_deref(),
+        Some("1 of 1")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_payout_the_bank_moved_whose_answer_was_lost_is_not_sent_again_and_the_inquiry_settles_it()
+ {
+    let two = Two::start().await;
+    let payout = to(&old_payout());
+    fail_parallel::cfg(two.one.failpoints.clone(), TRANSFER_AFTER_BANK, "panic").unwrap();
+    assert!(two.one.sends(&payout).await.is_err());
+    sqlx::query("UPDATE bank_transfer SET sending_until = NULL WHERE request_id = $1")
+        .bind(&payout.request_id)
+        .execute(two.one.database.pool())
+        .await
+        .unwrap();
+    assert_eq!(
+        two.one.one(KEPT, &payout.request_id).await.as_deref(),
+        Some("PENDING false")
+    );
+
+    two.other.closes().await;
+
+    assert_eq!(
+        two.other.sent(&payout).await,
+        Err(TransferFailed::OldPayoutSenderClosed)
+    );
+    two.other.banking.inquire(&payout.request_id).await.unwrap();
+    assert_eq!(
+        two.other.one(KEPT, &payout.request_id).await.as_deref(),
+        Some("SUCCEEDED false")
+    );
+    assert_eq!(
+        two.one.one(BOOKED, &payout.request_id).await.as_deref(),
+        Some("1 of 1")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_booking_that_waits_for_a_closure_under_way_books_nothing() {
+    let two = Two::start().await;
+    let payout = to(&old_payout());
+    two.one.sleeps_before_the_bank();
+    let slept = two.one.sends(&payout);
+    two.one.holds_the_lease_of(&payout.request_id).await;
+    let mut another_closure = two.other.database.begin().await.unwrap();
+    sqlx::query(
+        "INSERT INTO old_payout_sender_closure (staff, reason_code, reason, service) \
+         VALUES ('operator-lee', 'CUTOVER', 'It is rolled back', 'payment-service')",
+    )
+    .execute(&mut *another_closure)
+    .await
+    .unwrap();
+    let other = two.other.database.clone();
+    let closing =
+        tokio::spawn(
+            async move { old_payout_sender::close(&other, &staff(), "payment-service").await },
+        );
+    sleep(SHORT_OF_A_LOCK_WAIT).await;
+    assert!(!closing.is_finished());
+
+    two.one.wakes();
+    sleep(SHORT_OF_A_LOCK_WAIT).await;
+    assert!(
+        !slept.is_finished(),
+        "the booking did not wait for the closure"
+    );
+    assert_eq!(
+        two.one.one(BOOKED, &payout.request_id).await.as_deref(),
+        Some("0 of 0")
+    );
+    another_closure.rollback().await.unwrap();
+    closing.await.unwrap().unwrap();
+
+    assert_eq!(
+        slept.await.unwrap(),
+        Err(TransferFailed::OldPayoutSenderClosed)
+    );
+    assert_eq!(
+        two.one.one(BOOKED, &payout.request_id).await.as_deref(),
+        Some("0 of 0")
+    );
+    assert_eq!(
+        two.one.all(REFUSED).await,
+        [format!("1 {}", payout.request_id)]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_closure_waits_for_a_booking_under_way_and_that_payout_moved_once() {
+    let two = Two::start().await;
+    let payout = to(&old_payout());
+    let mut the_bank_is_busy = two.other.database.begin().await.unwrap();
+    sqlx::query(
+        "INSERT INTO pretend_bank_received_transfer (request_id, bank_decision, money_moved) \
+         VALUES ($1, 'ACCEPTED', false)",
+    )
+    .bind(&payout.request_id)
+    .execute(&mut *the_bank_is_busy)
+    .await
+    .unwrap();
+    let booking = two.one.sends(&payout);
+    two.one.holds_the_lease_of(&payout.request_id).await;
+    sleep(SHORT_OF_A_LOCK_WAIT).await;
+    let other = two.other.database.clone();
+    let closing =
+        tokio::spawn(
+            async move { old_payout_sender::close(&other, &staff(), "payment-service").await },
+        );
+    sleep(SHORT_OF_A_LOCK_WAIT).await;
+    assert!(
+        !closing.is_finished(),
+        "the closure did not wait for the booking"
+    );
+
+    the_bank_is_busy.rollback().await.unwrap();
+
+    assert_eq!(booking.await.unwrap(), Ok(TransferStatus::Succeeded));
+    closing.await.unwrap().unwrap();
+    assert_eq!(
+        two.one.one(BOOKED, &payout.request_id).await.as_deref(),
+        Some("1 of 1")
+    );
+    assert_eq!(
+        two.other.sent(&to(&old_payout())).await,
+        Err(TransferFailed::OldPayoutSenderClosed)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_first_closure_is_kept_when_two_instances_close() {
+    let two = Two::start().await;
+    let (one, other) = (two.one.database.clone(), two.other.database.clone());
+    let first =
+        tokio::spawn(
+            async move { old_payout_sender::close(&one, &staff(), "payment-service").await },
+        );
+    let second =
+        tokio::spawn(
+            async move { old_payout_sender::close(&other, &staff(), "payment-service").await },
+        );
+
+    let (first, second) = (
+        first.await.unwrap().unwrap(),
+        second.await.unwrap().unwrap(),
+    );
+
+    assert_eq!(first, second);
+    assert_eq!(two.one.all(CLOSURES).await, ["1"]);
+}
+
+#[tokio::test]
+async fn a_new_payout_of_the_old_sender_is_refused_after_the_closure_and_leaves_no_row() {
+    let banking = Banking::start().await;
+    let before = old_payout();
+    let (status, answer) = banking.transfer(&before, "561", "3000").await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    old_payout_sender::close(&banking.database, &staff(), "payment-service")
+        .await
+        .unwrap();
+    let after = old_payout();
+
+    for _ in 0..2 {
+        let (status, answer) = banking.transfer(&after, "561", "3000").await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{answer}");
+        assert_eq!(answer["error"], "OLD_PAYOUT_SENDER_CLOSED");
+        assert!(answer.get("transferStatus").is_none(), "{answer}");
+    }
+
+    assert_eq!(banking.status_of(&after).await, None);
+    assert_eq!(banking.bank.reached(&after), 0);
+    assert_eq!(banking.rows(REFUSED).await, [format!("2 {after}")]);
+    let (status, answer) = banking.transfer(&before, "561", "3000").await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer["transferStatus"], "SUCCEEDED");
+    assert_eq!(banking.bank.sent(&before), 1);
+    let (status, answer) = banking
+        .post_json(INQUIRE, &format!(r#"{{"requestId": "{after}"}}"#))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer["outcome"], "NO_TRANSFER");
+}
+
+#[tokio::test]
+async fn a_remittance_a_top_up_and_any_other_transfer_pass_after_the_closure() {
+    let banking = Banking::start().await;
+    old_payout_sender::close(&banking.database, &staff(), "payment-service")
+        .await
+        .unwrap();
+    let other = new_request_id();
+    let remittance = format!("remittance-{}", new_request_id());
+
+    for request_id in [&other, &remittance] {
+        let (status, answer) = banking.transfer(request_id, "561", "3000").await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(answer["transferStatus"], "SUCCEEDED");
+    }
+    let (status, answer) = banking.charge(&new_request_id(), "561", 3000).await;
+
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(banking.rows(REFUSED).await, ["0 "]);
+}
