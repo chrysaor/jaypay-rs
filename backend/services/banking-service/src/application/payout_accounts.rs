@@ -44,7 +44,20 @@ pub enum FirstAccount {
     Registered(i64),
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Preview {
+    Ready { registration: i64 },
+    Designated,
+    NoFundingAccount,
+    Refused(NotChanged),
+}
+
 pub trait Designations: Send + Sync {
+    fn funding_registration(
+        &self,
+        merchant_id: i64,
+    ) -> impl Future<Output = Result<Option<i64>, StoreFailed>> + Send;
+
     fn registered(
         &self,
         merchant_id: i64,
@@ -114,6 +127,28 @@ impl<S: Designations, B: Bank> PayoutAccounts<S, B> {
         .await
     }
 
+    pub async fn preview(
+        &self,
+        merchant_id: i64,
+        holder: &BusinessNumber,
+    ) -> Result<Preview, StoreFailed> {
+        if self.store.current(merchant_id).await?.is_some() {
+            return Ok(Preview::Designated);
+        }
+        let Some(registration) = self.store.funding_registration(merchant_id).await? else {
+            return Ok(Preview::NoFundingAccount);
+        };
+        let checked = match self.of_registration(merchant_id, registration).await {
+            Ok(destination) => self.checked(&destination, holder),
+            Err(refused) => Err(refused),
+        };
+        match checked {
+            Ok(()) => Ok(Preview::Ready { registration }),
+            Err(NotChanged::StoreFailed) => Err(StoreFailed),
+            Err(refused) => Ok(Preview::Refused(refused)),
+        }
+    }
+
     async fn of_registration(
         &self,
         merchant_id: i64,
@@ -157,20 +192,27 @@ impl<S: Designations, B: Bank> PayoutAccounts<S, B> {
         .await
     }
 
-    async fn confirmed(&self, designating: Designating) -> Result<Designation, NotChanged> {
-        let destination = &designating.destination;
+    fn checked(
+        &self,
+        destination: &Destination,
+        holder: &BusinessNumber,
+    ) -> Result<(), NotChanged> {
         if self.company.is_written_as(destination.account_number()) {
             return Err(NotChanged::AccountRefused(AccountRefusal::CompanyAccount));
         }
         match self.bank.check_account(
             destination.bank().name(),
             destination.account_number(),
-            Some(&designating.holder),
+            Some(holder),
         ) {
-            AccountCheck::Confirmed => {}
-            AccountCheck::Refused(refusal) => return Err(NotChanged::AccountRefused(refusal)),
-            AccountCheck::NoAnswer => return Err(NotChanged::AccountNotConfirmed),
+            AccountCheck::Confirmed => Ok(()),
+            AccountCheck::Refused(refusal) => Err(NotChanged::AccountRefused(refusal)),
+            AccountCheck::NoAnswer => Err(NotChanged::AccountNotConfirmed),
         }
+    }
+
+    async fn confirmed(&self, designating: Designating) -> Result<Designation, NotChanged> {
+        self.checked(&designating.destination, &designating.holder)?;
         match self.store.designate(&designating).await? {
             Kept::Designated(designation) | Kept::Before(designation) => Ok(designation),
             Kept::ChangedMeanwhile(now) => Err(NotChanged::ChangedMeanwhile(Box::new(now))),

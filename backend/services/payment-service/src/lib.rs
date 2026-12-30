@@ -253,6 +253,7 @@ use crate::{
         membership::MembershipService,
         metrics::{MerchantReconciliationGauges, PublicIdGauges, SettlementRuns, UnpaidGauges},
         money::MoneyService,
+        payout_account_preview::PayoutAccountPreview,
         persistence::{
             PAYOUTS_STOPPED, PAYOUTS_STOPPED_HELP, PgStore, PublicIdFill, WebhookFanOut,
             left_for_the_release_before, migrations,
@@ -625,7 +626,14 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
     let payouts = batch_payouts(&payments, &database, zone, &gauges, Pace::default());
     pay_by_batch_in_background(&workers, payouts.clone(), database.pool().clone());
     let first_accounts = payouts_designated_first
-        .then(|| first_payout_accounts(database.pool().clone(), banking, &metrics, instance()))
+        .then(|| {
+            first_payout_accounts(
+                database.pool().clone(),
+                banking.clone(),
+                &metrics,
+                instance(),
+            )
+        })
         .transpose()?;
     if let Some(accounts) = &first_accounts {
         designate_in_background(&workers, accounts.clone(), database.pool().clone());
@@ -684,6 +692,7 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
             PUBLIC_ID_FILL_EVERY,
         )
     });
+    let previewed = payout_account_preview(database.pool().clone(), banking, &metrics)?;
     Ok(App::with_database(
         router(
             payments,
@@ -696,7 +705,8 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
                 .into_iter()
                 .chain(first_accounts.map(Into::into))
                 .collect(),
-        ),
+        )
+        .merge(previewed),
         metrics,
         database,
     ))
@@ -949,6 +959,20 @@ pub fn pay_by_batch_in_background(workers: &Workers, payouts: BatchPayouts, pool
     workers.start(adapter::batch_payouts::JOB, RESTART_AFTER, move || {
         jobs::look_every(pool.clone(), payouts.clone(), LOOK_FOR_THE_BATCHES_EVERY)
     });
+}
+
+pub fn payout_account_preview(
+    pool: sqlx::PgPool,
+    banking: Url,
+    metrics: &Metrics,
+) -> Result<Router, reqwest::Error> {
+    Ok(web::payout_account_preview::routes(
+        PayoutAccountPreview::new(
+            pool,
+            HttpClient::direct(NAME, metrics.clone(), REQUEST_TIMEOUT)?,
+            banking,
+        ),
+    ))
 }
 
 pub fn first_payout_accounts(

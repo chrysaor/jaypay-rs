@@ -57,6 +57,7 @@ The two endpoints under `/banking/firmbanking/recharge` are the charge and the r
 | banking-service | POST | `/banking/firmbanking/request` |
 | banking-service | POST | `/banking/firmbanking/void` |
 | banking-service | POST | `/banking/payout-accounts/{merchantId}/designation` |
+| banking-service | POST | `/banking/payout-accounts/{merchantId}/designation/preview` |
 | banking-service | PUT | `/banking/payout-accounts/{merchantId}` |
 | banking-service | POST | `/banking/payout-batches/prepare` |
 | banking-service | POST | `/banking/jobs/{name}/pause` |
@@ -215,6 +216,7 @@ The two endpoints under `/banking/firmbanking/recharge` are the charge and the r
 | payment-service | GET | `/payment/ledger-findings/{findingId}/actions` |
 | payment-service | GET | `/payment/ledger-passes` |
 | payment-service | GET | `/payment/normal-status` |
+| payment-service | GET | `/payment/payout-accounts/preview` |
 | payment-service | GET | `/payment/payout-progress/batches` |
 | payment-service | GET | `/payment/payout-progress/waits` |
 | payment-service | GET | `/payment/reviews` |
@@ -874,6 +876,26 @@ Response body: `object`
 | `merchantId` | `string` |
 | `revision` | `int64` |
 | `source` | `one of ADMISSION, SEED, MERCHANT` |
+
+### POST `/banking/payout-accounts/{merchantId}/designation/preview`
+
+`POST /banking/payout-accounts/{merchantId}/designation/preview` says what a first designation from the current [funding account](#get-bankingaccountmembershipid) of the merchant would do, and stores nothing. It takes the same decisions as the designation: the bank name, the account and its holder. Only payment-service with its proven name, or 403 `PAYOUT_ACCOUNT_CALLER_NOT_ALLOWED`. It exists with `BANKING_PAYOUT_ACCOUNTS` only.
+
+`outcome` is `READY` with the registration in `accountRegistration`, `DESIGNATED` for a merchant that has a payout account, `NO_FUNDING_ACCOUNT`, or the error code the designation would answer, such as `BANK_NAME_NOT_LISTED` or `BANK_ACCOUNT_HOLDER_MISMATCH`. `BANK_ACCOUNT_NOT_CONFIRMED` says that the bank did not answer, not that the account is wrong.
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `holderBusinessNumber` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `accountRegistration` | `string or null` |
+| `merchantId` | `string` |
+| `outcome` | `string` |
 
 ### POST `/banking/payout-batches/prepare`
 
@@ -6072,6 +6094,25 @@ Response body: `object`
 | `payments[].requestedAt` | `instant` |
 | `payments[].sweepAttempts` | `int32` |
 | `total` | `int64` |
+
+### GET `/payment/payout-accounts/preview`
+
+`GET /payment/payout-accounts/preview` says for each admitted merchant whether it can be given a [payout account](#post-bankingpayout-accountsmerchantiddesignationpreview) from its current funding account, by the number of the merchant. It changes nothing. Only for the staff, or 403 `PAYOUT_ACCOUNT_PREVIEW_ONLY_FOR_STAFF`, and the gateway has no route to it. A merchant that was not admitted is not in it, because it is neither paid nor moved.
+
+- `size` is 1 to 200, 50 when it is not sent, and `after` the `nextAfter` of the page before, or 400 `INVALID_QUEUE_PAGE`.
+- `counts` counts the merchants of this page by `outcome`. The counts of all pages together are the counts of all merchants.
+- banking-service is asked for one merchant after another. When it does not answer for one, the page is 503 `PAYOUT_ACCOUNT_PREVIEW_INCOMPLETE` and counts nobody, so a merchant nobody asked about is not counted as one that cannot be moved. This is also the answer while `BANKING_PAYOUT_ACCOUNTS` is off.
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `counts` | `object` |
+| `merchants` | `array` |
+| `merchants[].accountRegistration` | `string or null` |
+| `merchants[].merchantId` | `string` |
+| `merchants[].outcome` | `string` |
+| `nextAfter` | `string or null` |
 
 ### GET `/payment/payout-progress/batches`
 

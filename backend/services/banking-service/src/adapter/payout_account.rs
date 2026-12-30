@@ -18,12 +18,15 @@ use jaypay_common::{
 };
 use serde::{Deserialize, Serialize};
 
-use super::{payout_designation::PgDesignations, web::account_refused};
+use super::{
+    payout_designation::PgDesignations,
+    web::{account_refusal_code, account_refused},
+};
 use crate::{
     NAME,
     application::{
         Bank, StoreFailed,
-        payout_accounts::{FirstAccount, FirstDesignation, NotChanged, PayoutAccounts},
+        payout_accounts::{FirstAccount, FirstDesignation, NotChanged, PayoutAccounts, Preview},
     },
     domain::{
         BusinessNumber, masked,
@@ -98,6 +101,10 @@ pub fn routes<B: Bank + 'static>(accounts: Arc<Accounts<B>>) -> Router {
             "/banking/payout-accounts/{merchantId}/designation",
             post(designate_first::<B>),
         )
+        .route(
+            "/banking/payout-accounts/{merchantId}/designation/preview",
+            post(preview::<B>),
+        )
         .with_state(accounts)
 }
 
@@ -162,6 +169,48 @@ struct DesignationSent {
     holder_business_number: Option<String>,
     #[serde(default)]
     source: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PreviewSent {
+    #[serde(default)]
+    holder_business_number: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Previewed {
+    merchant_id: String,
+    outcome: &'static str,
+    account_registration: Option<String>,
+}
+
+fn previewed(merchant_id: i64, preview: &Preview) -> Previewed {
+    let (outcome, registration) = match preview {
+        Preview::Ready { registration } => ("READY", Some(registration.to_string())),
+        Preview::Designated => ("DESIGNATED", None),
+        Preview::NoFundingAccount => ("NO_FUNDING_ACCOUNT", None),
+        Preview::Refused(why) => (code_of(why), None),
+    };
+    Previewed {
+        merchant_id: merchant_id.to_string(),
+        outcome,
+        account_registration: registration,
+    }
+}
+
+fn code_of(why: &NotChanged) -> &'static str {
+    match why {
+        NotChanged::ChangedMeanwhile(_) => CHANGED,
+        NotChanged::NotDesignated => NOT_DESIGNATED.error,
+        NotChanged::AccountRefused(refusal) => account_refusal_code(*refusal),
+        NotChanged::AccountNotConfirmed => NOT_CONFIRMED.error,
+        NotChanged::RegistrationNotFound => REGISTRATION_NOT_FOUND.error,
+        NotChanged::BankNameNotListed => BANK_NAME_NOT_LISTED.error,
+        NotChanged::HolidaysNotListed { .. } => HOLIDAYS_NOT_LISTED.error,
+        NotChanged::StoreFailed => "STORE_FAILED",
+    }
 }
 
 fn positive_number(value: &str) -> Option<i64> {
@@ -345,4 +394,35 @@ async fn designate_first<B: Bank + 'static>(
             })
             .await,
     )
+}
+
+async fn preview<B: Bank + 'static>(
+    State(accounts): Shared<B>,
+    uri: Uri,
+    peer: Option<Extension<DirectPeer>>,
+    headers: HeaderMap,
+    Path(merchant): Path<String>,
+    sent: Bytes,
+) -> Response {
+    if !is_payment_service(peer.as_ref()) {
+        return NOT_ALLOWED.answer(StatusCode::FORBIDDEN);
+    }
+    let Some(merchant_id) = positive_number(&merchant) else {
+        return NOT_A_MERCHANT.answer(StatusCode::BAD_REQUEST);
+    };
+    let sent: PreviewSent = match body::read(&headers, &sent) {
+        Ok(sent) => sent,
+        Err(refused) => return refused.answer(uri.path()),
+    };
+    let Some(holder) = sent
+        .holder_business_number
+        .as_deref()
+        .and_then(BusinessNumber::parse)
+    else {
+        return INVALID_HOLDER.answer(StatusCode::BAD_REQUEST);
+    };
+    match accounts.preview(merchant_id, &holder).await {
+        Ok(preview) => Json(previewed(merchant_id, &preview)).into_response(),
+        Err(StoreFailed) => default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path()),
+    }
 }

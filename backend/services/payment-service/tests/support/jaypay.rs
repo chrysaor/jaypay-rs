@@ -56,6 +56,9 @@ pub struct Ledger {
     pub batches_prepared: Vec<Value>,
     pub designations_asked: Vec<(String, Value)>,
     pub designation_answers: VecDeque<(u16, Value)>,
+    pub previews: HashMap<String, String>,
+    pub previews_asked: Vec<(String, Value)>,
+    pub previews_unanswered: HashSet<String>,
     pub batches_inquired: Vec<Value>,
     pub batches_read: Vec<String>,
     pub batch: Option<Value>,
@@ -422,6 +425,10 @@ impl JayPay {
             .route(
                 "/banking/payout-accounts/{member}/designation",
                 post(designate),
+            )
+            .route(
+                "/banking/payout-accounts/{member}/designation/preview",
+                post(preview_designation),
             )
             .route("/banking/payout-batches/inquire", post(inquire_batch))
             .route("/banking/firmbanking/request", post(firmbanking))
@@ -945,6 +952,26 @@ async fn designate(
             .unwrap_or_else(|| (200, json!({ "merchantId": member, "revision": 1 })))
     });
     respond(status, answer.to_string())
+}
+
+async fn preview_designation(
+    State(jaypay): State<JayPay>,
+    Path(member): Path<String>,
+    body: Bytes,
+) -> Response {
+    jaypay.with(|ledger| {
+        ledger.previews_asked.push((member.clone(), read(&body)));
+        if ledger.previews_unanswered.contains(&member) {
+            return respond(503, "");
+        }
+        let outcome = ledger.previews.get(&member).map_or("READY", String::as_str);
+        let registration = (outcome == "READY").then_some("1");
+        respond(
+            200,
+            json!({ "merchantId": member, "outcome": outcome, "accountRegistration": registration })
+                .to_string(),
+        )
+    })
 }
 
 async fn prepare_batch(State(jaypay): State<JayPay>, body: Bytes) -> StatusCode {

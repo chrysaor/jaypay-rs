@@ -60,6 +60,7 @@ use crate::{
 
 mod exports;
 pub mod ledger_findings;
+pub mod payout_account_preview;
 mod payout_authority;
 pub mod payout_progress;
 mod webhooks;
