@@ -86,6 +86,11 @@ pub trait PayoutBatches {
         batch: &PayoutBatch,
     ) -> impl Future<Output = Result<bool, StoreFailed>> + Send;
 
+    fn settle_what_the_offset_took_whole(
+        &self,
+        payment: i64,
+    ) -> impl Future<Output = Result<bool, StoreFailed>> + Send;
+
     fn settle_payments(
         &self,
         batch: &PayoutBatch,
@@ -460,7 +465,11 @@ where
         &self,
         payment: &Payment,
     ) -> Result<(), StoreFailed> {
-        if self.store.settle(payment.id).await? {
+        if self
+            .store
+            .settle_what_the_offset_took_whole(payment.id)
+            .await?
+        {
             self.flow.settlement_started(payment);
             self.flow.paid_out(payment, PayoutStatus::Paid);
             self.flow.settled(payment);

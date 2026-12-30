@@ -1413,7 +1413,7 @@ impl Books for PgConnection {
         sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM payout_obligation o \
              WHERE o.entry_key = $1 AND (
-                 o.for_batch
+                 EXISTS (SELECT 1 FROM payout_batch_input WHERE payment_id = o.payment_id)
                  OR EXISTS (SELECT 1 FROM payout_reservation WHERE payment_id = o.payment_id)
                  OR EXISTS (SELECT 1 FROM payout_evidence_hold WHERE payment_id = o.payment_id)))",
         )
@@ -1709,7 +1709,9 @@ async fn refund_entries(
 macro_rules! obligation_columns {
     () => {
         "payment_id, debit_request_id, entry_key, merchant_id, owed, offset_kept, \
-         control_incarnation, control_revision, for_batch"
+         control_incarnation, control_revision, \
+         EXISTS (SELECT 1 FROM payout_batch_input listed \
+                 WHERE listed.payment_id = payout_obligation.payment_id) AS in_batch_input"
     };
 }
 pub(super) use obligation_columns;
@@ -1724,7 +1726,7 @@ pub(super) struct ObligationRow {
     offset_kept: i64,
     control_incarnation: Option<Uuid>,
     control_revision: Option<i64>,
-    for_batch: bool,
+    in_batch_input: bool,
 }
 
 impl From<ObligationRow> for PayoutObligation {
@@ -1738,7 +1740,7 @@ impl From<ObligationRow> for PayoutObligation {
             entry_key: row.entry_key,
             control_incarnation: row.control_incarnation,
             control_revision: row.control_revision,
-            for_batch: row.for_batch,
+            in_batch_input: row.in_batch_input,
         }
     }
 }

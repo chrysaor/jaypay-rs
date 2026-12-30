@@ -70,7 +70,9 @@ pub(super) async fn request_dispatch(
         "SELECT debit_request_id, owed, offset_kept FROM payout_obligation
          WHERE payment_id = $1 AND entry_key = $2 AND merchant_id = $3
            AND control_incarnation = $4 AND control_revision = $5 AND provenance = 'LIVE'
-           AND currency = $6 AND sent = $7 AND NOT for_batch",
+           AND currency = $6 AND sent = $7
+           AND NOT EXISTS (SELECT 1 FROM payout_batch_input listed
+                           WHERE listed.payment_id = payout_obligation.payment_id)",
     )
     .bind(prepared.payment_id)
     .bind(&entry_key)
@@ -93,7 +95,7 @@ pub(super) async fn request_dispatch(
         merchant_id: prepared.merchant_id.to_string(),
         control_incarnation: Some(seen.incarnation),
         control_revision: Some(obligation_revision),
-        for_batch: false,
+        in_batch_input: false,
     };
     grant_verified(database, seen, &binding, prepared).await
 }

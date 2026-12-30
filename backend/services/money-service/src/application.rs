@@ -1800,7 +1800,7 @@ impl<S: Store, M: Members, F: RepeatedRequests> MoneyService<S, M, F> {
                     asked.payment_id
                 );
                 RecordedBefore {
-                    as_asked: proved.same_obligation_as(&obligation),
+                    as_asked: proved.same_obligation_as(&obligation) && !proved.in_batch_input,
                     obligation: proved,
                     debit_proved: true,
                     wrote: true,
@@ -2415,7 +2415,7 @@ impl RecordedBefore {
 
     fn kept(kept: PayoutObligation, asked: &PayoutObligation) -> Self {
         Self {
-            as_asked: kept.same_obligation_as(asked),
+            as_asked: kept.same_obligation_as(asked) && !kept.in_batch_input,
             obligation: kept,
             debit_proved: true,
             wrote: false,

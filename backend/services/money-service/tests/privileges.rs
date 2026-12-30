@@ -44,6 +44,7 @@ const INSERT_ONLY: &[&str] = &[
     "payout_batch_draft",
     "payout_batch_evidence",
     "payout_batch_hold_release",
+    "payout_batch_input",
     "payout_batch_item",
     "payout_batch_recheck",
     "payout_batch_reservation",

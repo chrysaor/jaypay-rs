@@ -2881,7 +2881,7 @@ impl PayoutDetail {
             entry_key,
             control_incarnation,
             control_revision,
-            for_batch: _,
+            in_batch_input: _,
         } = fact.obligation;
         let control_incarnation = control_incarnation
             .filter(|id| {

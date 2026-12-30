@@ -434,9 +434,11 @@ impl Batches {
                  SELECT batch_id, 5, 'KRW', payout_day, 100, 100, now(), 'MOVED' FROM payout_batch_draft \
                    WHERE of_payments = 100; \
                  INSERT INTO payout_obligation (payment_id, debit_request_id, entry_key, merchant_id, owed, \
-                   offset_kept, sent, provenance, for_batch, batch_order) \
-                 SELECT n, 'debit-' || n, 'payout:' || n, 5, 1, 0, 1, 'VERIFIED_LEGACY', true, n \
+                   offset_kept, sent, provenance) \
+                 SELECT n, 'debit-' || n, 'payout:' || n, 5, 1, 0, 1, 'VERIFIED_LEGACY' \
                  FROM generate_series(1, 100000) n; \
+                 INSERT INTO payout_batch_input (payment_id, merchant_id, batch_order) \
+                 SELECT n, 5, n FROM generate_series(1, 100000) n; \
                  INSERT INTO payout_batch_item (batch_id, payment_id, sent, released_at) \
                  SELECT lpad(to_hex(1048576 + (n - 1) / 100 + 1), 32, '0')::uuid, n, 1, \
                    CASE WHEN (n - 1) / 100 + 1 IN (100, 200) THEN now() END \

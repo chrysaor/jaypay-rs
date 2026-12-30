@@ -47,7 +47,7 @@ pub(in crate::adapter) async fn record_movement(
         entry_key,
         control_incarnation: Some(incarnation),
         control_revision: Some(control_revision),
-        for_batch: false,
+        in_batch_input: false,
     };
     let attempt = Prepared {
         payment_id: movement.payment_id,

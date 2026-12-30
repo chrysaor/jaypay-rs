@@ -309,6 +309,59 @@ async fn a_merchant_that_owes_more_than_the_batch_waits_and_a_day_offset_in_full
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn the_list_of_inputs_alone_says_which_payout_is_for_a_batch_whatever_its_old_columns_say() {
+    let batches = Batches::with_limits(MANY, MANY, MANY).await;
+    let merchant = new_member();
+    let alone = batches.paid(&merchant, PRICE).await;
+    let (status, answer) = batches
+        .money
+        .post_json("/ledger/payouts", &alone.body(PRICE, 0).to_string())
+        .await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let batched = batches.recorded(&merchant, PRICE).await;
+    assert_eq!(
+        batches
+            .total(
+                "SELECT count(*) FROM payout_obligation WHERE for_batch OR batch_order IS NOT NULL"
+            )
+            .await,
+        0
+    );
+    batches
+        .money
+        .execute(&format!(
+            "UPDATE payout_obligation SET for_batch = true, batch_order = 7 WHERE payment_id = {}",
+            alone.payment_id
+        ))
+        .await;
+
+    let (_, answer) = batches.record(&alone, PRICE, 0).await;
+    assert_eq!(answer["error"], "PAYOUT_RECORDED_OTHERWISE");
+    let (status, answer) = batches
+        .money
+        .post_json("/ledger/payouts", &alone.body(PRICE, 0).to_string())
+        .await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let (status, answer) = batches
+        .money
+        .post_json("/ledger/payouts", &batched.body(PRICE, 0).to_string())
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{answer}");
+    let listed: Vec<(String, String, bool)> = sqlx::query_as(
+        "SELECT payment_id::text, merchant_id::text, batch_order > 0 FROM payout_batch_input",
+    )
+    .fetch_all(batches.money.database.pool())
+    .await
+    .unwrap();
+    assert_eq!(
+        listed,
+        [(batched.payment_id.clone(), merchant.clone(), true)]
+    );
+    let batch = batches.made(&merchant).await;
+    assert_eq!(names(batches.items(&batch).await), sorted(&[&batched]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_payout_is_marked_once_and_neither_way_takes_the_payout_of_the_other() {
     let batches = Batches::with_limits(MANY, MANY, MANY).await;
     let merchant = new_member();
@@ -323,7 +376,7 @@ async fn a_payout_is_marked_once_and_neither_way_takes_the_payout_of_the_other()
     assert_eq!(answer["error"], "PAYOUT_RECORDED_OTHERWISE");
     assert_eq!(
         batches
-            .total("SELECT count(*) FROM payout_obligation WHERE for_batch")
+            .total("SELECT count(*) FROM payout_batch_input")
             .await,
         0
     );
@@ -622,9 +675,11 @@ impl Batches {
                      (VALUES ('MERCHANT_PAYABLES', '{merchant}', {PRICE}), \
                              ('BANK_TRANSFER_CLEARING', key, -{PRICE})) side (kind, owner, amount); \
                  INSERT INTO payout_obligation (payment_id, debit_request_id, entry_key, merchant_id, owed, \
-                     offset_kept, sent, provenance, control_incarnation, control_revision, for_batch, batch_order) \
+                     offset_kept, sent, provenance, control_incarnation, control_revision) \
                    SELECT id, 'payment-' || id || '-decrease', key, {merchant}, {PRICE}, 0, {PRICE}, 'LIVE', \
-                     incarnation, revision, true, nextval('payout_batch_order') FROM many CROSS JOIN payout_control; \
+                     incarnation, revision FROM many CROSS JOIN payout_control; \
+                 INSERT INTO payout_batch_input (payment_id, merchant_id, batch_order) \
+                   SELECT id, {merchant}, nextval('payout_batch_order') FROM many; \
                  DROP TABLE many; RESET statement_timeout; \
                  ANALYZE ledger_entry; ANALYZE ledger_line; ANALYZE payout_obligation"
             ))
@@ -686,7 +741,7 @@ async fn a_merchant_with_more_payments_than_a_batch_takes_waits_whole_for_its_ow
 
     batches
         .money
-        .execute("UPDATE payout_obligation SET for_batch = false, batch_order = NULL WHERE payment_id = 9000000000")
+        .execute("DELETE FROM payout_batch_input WHERE payment_id = 9000000000")
         .await;
     assert_eq!(batches.made(&merchant).await["payments"], 10_000);
 }

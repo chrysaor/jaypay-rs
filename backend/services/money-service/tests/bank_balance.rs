@@ -640,10 +640,10 @@ impl Books {
         .await;
         self.sql(&format!(
             "INSERT INTO payout_obligation (payment_id, debit_request_id, entry_key, merchant_id, owed, \
-               offset_kept, sent, provenance, control_incarnation, control_revision, for_batch, \
-               batch_order) \
-               SELECT 55, 'payment-55-decrease', 'payout:55', 9, 300, 0, 300, 'LIVE', incarnation, revision, true, 1 \
+               offset_kept, sent, provenance, control_incarnation, control_revision) \
+               SELECT 55, 'payment-55-decrease', 'payout:55', 9, 300, 0, 300, 'LIVE', incarnation, revision \
                FROM payout_control; \
+             INSERT INTO payout_batch_input (payment_id, merchant_id, batch_order) VALUES (55, 9, 1); \
              {}; \
              INSERT INTO payout_batch (batch_id, merchant_id, currency, payout_day, amount, payments) \
                VALUES ('{BATCH}', 9, 'KRW', '2026-01-10', 300, 1); \

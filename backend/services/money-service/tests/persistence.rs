@@ -134,6 +134,7 @@ async fn an_empty_database_gets_the_tables_the_service_uses_and_no_others() {
             "payout_batch_draft",
             "payout_batch_evidence",
             "payout_batch_hold_release",
+            "payout_batch_input",
             "payout_batch_item",
             "payout_batch_limit_receipt",
             "payout_batch_limit_request",
@@ -236,4 +237,39 @@ async fn the_items_kept_before_they_were_keyed_stay_as_they_were() {
     .await
     .unwrap();
     assert_eq!(unproven, 0);
+}
+
+const BEFORE_THE_LIST_OF_INPUTS: i64 = 111;
+const PAYOUTS_OF_BEFORE_THE_LIST: &str = "INSERT INTO ledger_entry (entry_key, recorded_at) \
+       SELECT 'payout:' || n, now() FROM generate_series(1, 3) n; \
+     INSERT INTO payout_obligation (payment_id, debit_request_id, entry_key, merchant_id, owed, \
+       offset_kept, sent, provenance, for_batch, batch_order) \
+     VALUES (1, 'debit-1', 'payout:1', 5, 100, 0, 100, 'VERIFIED_LEGACY', true, 41), \
+            (2, 'debit-2', 'payout:2', 5, 100, 100, 0, 'VERIFIED_LEGACY', true, 42), \
+            (3, 'debit-3', 'payout:3', 5, 100, 0, 100, 'VERIFIED_LEGACY', false, NULL)";
+
+#[tokio::test]
+async fn the_payouts_marked_for_a_batch_before_the_list_are_listed_with_their_place_in_the_order() {
+    let postgres = Postgres::start_unmigrated().await;
+    let mut owner = <sqlx::PgConnection as sqlx::Connection>::connect(&postgres.owner_url)
+        .await
+        .unwrap();
+    migrations()
+        .run_to(BEFORE_THE_LIST_OF_INPUTS, &mut owner)
+        .await
+        .unwrap();
+    sqlx::raw_sql(PAYOUTS_OF_BEFORE_THE_LIST)
+        .execute(&mut owner)
+        .await
+        .unwrap();
+
+    migrations().run(&mut owner).await.unwrap();
+
+    let listed: Vec<(i64, i64, i64)> = sqlx::query_as(
+        "SELECT payment_id, merchant_id, batch_order FROM payout_batch_input ORDER BY payment_id",
+    )
+    .fetch_all(&mut owner)
+    .await
+    .unwrap();
+    assert_eq!(listed, [(1, 5, 41), (2, 5, 42)]);
 }
