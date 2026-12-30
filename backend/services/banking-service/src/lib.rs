@@ -253,6 +253,9 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
     }
     let deliver_evidence = config::switch("BANKING_DELIVER_PAYOUT_EVIDENCE")?;
     let keep_payout_accounts = config::switch("BANKING_PAYOUT_ACCOUNTS")?;
+    if prepare_payouts && !keep_payout_accounts {
+        return Err("BANKING_PREPARE_PAYOUTS requires BANKING_PAYOUT_ACCOUNTS".into());
+    }
     let timing = send_timing(
         env::var(BANK_ANSWER_SECONDS).ok().as_deref(),
         env::var(TRANSFER_LEASE_SECONDS).ok().as_deref(),

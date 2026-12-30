@@ -18,17 +18,23 @@ use banking_service::{
     domain::{ChangedBy, Registered, Registration},
 };
 use jaypay_common::{
-    database::Database,
+    database::{Database, Pool},
     metrics::Metrics,
     service_identity::{Guard, TOKEN_HEADER, guard},
 };
 use money_service::application::SlotRun;
 use tokio::{sync::Barrier, time::timeout};
 
-use super::{Batches, PRICE, StatusCode, Value, grants::scheduler, json, new_member};
+use super::{
+    Batches, PRICE, StatusCode, Value,
+    banking_evidence::delivery,
+    grants::scheduler,
+    json, new_member,
+    paying::{TEN, THURSDAY, shows_between_two_reconciliations},
+};
 use crate::{
     grant_identity::identity_for,
-    support::{business_zone, concurrently, serve, url},
+    support::{business_zone, clock::Clock, concurrently, serve, url},
 };
 
 const MANY: i64 = 1_000_000 * PRICE;
@@ -85,13 +91,26 @@ impl Instance {
 pub(super) struct Joined {
     pub(super) batches: Batches,
     pub(super) bank: Database,
+    pub(super) clock_of_the_bank: Clock,
 }
 
 impl Joined {
     pub(super) async fn start() -> Self {
         let batches = Batches::start().await;
+        shows_between_two_reconciliations(&batches, THURSDAY, TEN).await;
+        let clock_of_the_bank = Clock::showing(
+            &batches.money.postgres.banking_database().await,
+            business_zone(),
+            THURSDAY,
+            TEN,
+        )
+        .await;
         let bank = batches.money.postgres.banking_database().await;
-        Self { batches, bank }
+        Self {
+            batches,
+            bank,
+            clock_of_the_bank,
+        }
     }
 
     pub(super) async fn with_room() -> Self {
@@ -138,14 +157,27 @@ impl Joined {
     }
 
     pub(super) async fn instance(&self) -> Instance {
-        self.instance_that(true).await
+        self.instance_that(true, Pool::default()).await
     }
 
-    async fn instance_that(&self, sends: bool) -> Instance {
+    async fn instance_that_waits_for_locks(&self) -> Instance {
+        let pool = Pool {
+            lock_wait: Duration::from_secs(9),
+            ..Pool::default()
+        };
+        self.instance_that(true, pool).await
+    }
+
+    async fn instance_that(&self, sends: bool, pool: Pool) -> Instance {
         let asked = Arc::new(AtomicUsize::new(0));
         let reply = Arc::new(Mutex::new(Reply::Delivered));
         let metrics = Metrics::default();
-        let database = self.batches.money.postgres.banking_database().await;
+        let database = self
+            .batches
+            .money
+            .postgres
+            .banking_database_with(pool)
+            .await;
         let client = Client::new(
             database.clone(),
             metrics.clone(),
@@ -232,10 +264,45 @@ impl Joined {
         )
         .await
         .unwrap();
-        match registered {
-            Registered::Current(account) => account.registered_bank_account_id,
-            Registered::ChangedMeanwhile(now) => panic!("{now:?}"),
-        }
+        assert!(
+            matches!(registered, Registered::Current(_)),
+            "{registered:?}"
+        );
+        self.designate(merchant, number).await
+    }
+
+    async fn designate(&self, merchant: &str, number: &str) -> i64 {
+        let merchant: i64 = merchant.parse().unwrap();
+        let mut tx = self.bank.begin().await.unwrap();
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 292))")
+            .bind(merchant.to_string())
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO merchant_bank_account (merchant_id, bank_code, account_number)
+             VALUES ($1, '004', $2) ON CONFLICT DO NOTHING",
+        )
+        .bind(merchant)
+        .bind(number)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        let account = sqlx::query_scalar(
+            "INSERT INTO payout_designation (merchant_id, revision, account_id, holder_business_number,
+                 source, actor, designated_at, eligible_at)
+             SELECT $1, (SELECT count(*) + 1 FROM payout_designation WHERE merchant_id = $1), account_id,
+                    '0000000017', 'MERCHANT', $1::text, at, at + interval '1 microsecond'
+             FROM merchant_bank_account, clock_timestamp() AS at
+             WHERE merchant_id = $1 AND account_number = $2 RETURNING account_id",
+        )
+        .bind(merchant)
+        .bind(number)
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+        account
     }
 
     pub(super) async fn made(&self, number: &str, prices: &[i64]) -> Value {
@@ -251,7 +318,7 @@ impl Joined {
         let (incarnation, revision) = self.batches.control().await;
         json!({
             "batchId": batch["batchId"], "merchantId": batch["merchantId"],
-            "amount": batch["amount"], "currency": "KRW",
+            "payoutDay": batch["payoutDay"], "amount": batch["amount"], "currency": "KRW",
             "controlIncarnation": incarnation.to_string(), "controlRevision": revision,
         })
     }
@@ -322,7 +389,7 @@ pub(super) fn booking(batch: &Value, number: &str) -> (String, String, i64) {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_batch_of_many_payouts_leaves_once_under_the_revision_of_its_reservation() {
     let joined = Joined::with_room().await;
-    let batch = joined.made("100-1", &[9_000_000, 8_000_000, PRICE]).await;
+    let batch = joined.made("1001", &[9_000_000, 8_000_000, PRICE]).await;
     assert!(amount(&batch) > banking_service::AMOUNT_MAX);
     let banking = joined.instance().await;
     let body = joined.asked_now(&batch).await;
@@ -333,13 +400,13 @@ async fn a_batch_of_many_payouts_leaves_once_under_the_revision_of_its_reservati
 
     assert_eq!(banking.asked(), 1);
     assert_eq!(joined.answers().await, ["LANDED"]);
-    joined.left_once(&batch, "100-1").await;
+    joined.left_once(&batch, "1001").await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_lost_grant_is_charged_once_and_the_next_request_sends_the_batch_once() {
     let joined = Joined::with_room().await;
-    let batch = joined.made("100-1", &[PRICE]).await;
+    let batch = joined.made("1001", &[PRICE]).await;
     let (first, next) = (joined.instance().await, joined.instance().await);
     let body = joined.asked_now(&batch).await;
     first.reply(Reply::Lost);
@@ -352,13 +419,13 @@ async fn a_lost_grant_is_charged_once_and_the_next_request_sends_the_batch_once(
         assert_eq!(next.prepare(&body).await, StatusCode::ACCEPTED);
     }
     assert_eq!((first.asked(), next.asked()), (1, 1));
-    joined.left_once(&batch, "100-1").await;
+    joined.left_once(&batch, "1001").await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_instance_that_ended_after_the_ledger_granted_leaves_the_batch_to_another() {
     let joined = Joined::with_room().await;
-    let batch = joined.made("100-1", &[PRICE]).await;
+    let batch = joined.made("1001", &[PRICE]).await;
     let (ends, next) = (joined.instance().await, joined.instance().await);
     let body = joined.asked_now(&batch).await;
     let gate = Arc::new(Barrier::new(2));
@@ -376,13 +443,13 @@ async fn an_instance_that_ended_after_the_ledger_granted_leaves_the_batch_to_ano
     for _ in 0..2 {
         assert_eq!(next.prepare(&body).await, StatusCode::ACCEPTED);
     }
-    joined.left_once(&batch, "100-1").await;
+    joined.left_once(&batch, "1001").await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_grant_the_ledger_could_not_keep_leaves_the_attempt_alone_and_no_charge() {
     let joined = Joined::with_room().await;
-    let batch = joined.made("100-1", &[PRICE]).await;
+    let batch = joined.made("1001", &[PRICE]).await;
     let banking = joined.instance().await;
     let body = joined.asked_now(&batch).await;
     let ledger = &joined.batches.money;
@@ -402,13 +469,13 @@ async fn a_grant_the_ledger_could_not_keep_leaves_the_attempt_alone_and_no_charg
     for _ in 0..2 {
         assert_eq!(banking.prepare(&body).await, StatusCode::ACCEPTED);
     }
-    joined.left_once(&batch, "100-1").await;
+    joined.left_once(&batch, "1001").await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_batch_refused_under_a_stop_leaves_once_with_the_revision_read_after_the_lift() {
     let joined = Joined::with_room().await;
-    let batch = joined.made("100-1", &[PRICE]).await;
+    let batch = joined.made("1001", &[PRICE]).await;
     let banking = joined.instance().await;
     let before = joined.asked_now(&batch).await;
     joined.batches.stop().await;
@@ -432,13 +499,13 @@ async fn a_batch_refused_under_a_stop_leaves_once_with_the_revision_read_after_t
         joined.attempts().await[0].3,
         lifted["controlRevision"].as_i64().unwrap()
     );
-    joined.left_once(&batch, "100-1").await;
+    joined.left_once(&batch, "1001").await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_batch_granted_before_a_stop_leaves_after_the_lift_under_its_first_revision() {
     let joined = Joined::with_room().await;
-    let batch = joined.made("100-1", &[PRICE]).await;
+    let batch = joined.made("1001", &[PRICE]).await;
     let banking = joined.instance().await;
     let before = joined.asked_now(&batch).await;
     banking.reply(Reply::Lost);
@@ -459,7 +526,7 @@ async fn a_batch_granted_before_a_stop_leaves_after_the_lift_under_its_first_rev
         joined.attempts().await[0].3,
         before["controlRevision"].as_i64().unwrap()
     );
-    joined.left_once(&batch, "100-1").await;
+    joined.left_once(&batch, "1001").await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -492,8 +559,11 @@ async fn a_batch_sent_before_a_stop_is_asked_about_during_it_and_never_sent_agai
 #[tokio::test(flavor = "multi_thread")]
 async fn many_requests_to_two_bankings_and_two_ledgers_reserve_charge_and_book_once() {
     let joined = Joined::with_room().await;
-    let batch = joined.made("100-1", &[PRICE]).await;
-    let instances = [joined.instance().await, joined.instance().await];
+    let batch = joined.made("1001", &[PRICE]).await;
+    let instances = [
+        joined.instance_that_waits_for_locks().await,
+        joined.instance_that_waits_for_locks().await,
+    ];
     let body = joined.asked_now(&batch).await;
     let turn = AtomicUsize::new(0);
 
@@ -505,13 +575,13 @@ async fn many_requests_to_two_bankings_and_two_ledgers_reserve_charge_and_book_o
     .await;
 
     assert_eq!(statuses, [StatusCode::ACCEPTED; 24]);
-    joined.left_once(&batch, "100-1").await;
+    joined.left_once(&batch, "1001").await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn two_bankings_that_hold_a_grant_of_two_ledgers_book_the_batch_once() {
     let joined = Joined::with_room().await;
-    let batch = joined.made("100-1", &[PRICE]).await;
+    let batch = joined.made("1001", &[PRICE]).await;
     let (one, two) = (joined.instance().await, joined.instance().await);
     let gate = Arc::new(Barrier::new(3));
     for banking in [&one, &two] {
@@ -532,7 +602,7 @@ async fn two_bankings_that_hold_a_grant_of_two_ledgers_book_the_batch_once() {
         (StatusCode::ACCEPTED, StatusCode::ACCEPTED)
     );
     assert_eq!((one.asked(), two.asked()), (1, 1));
-    joined.left_once(&batch, "100-1").await;
+    joined.left_once(&batch, "1001").await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -541,7 +611,7 @@ async fn batches_over_the_limit_of_a_round_wait_and_each_leaves_once_when_a_roun
     joined.batches.limits(PRICE, 3 * PRICE, PRICE).await;
     let (one, two) = (joined.instance().await, joined.instance().await);
     let mut waiting = Vec::new();
-    for number in ["100-1", "100-2", "100-3"] {
+    for number in ["1001", "1002", "1003"] {
         waiting.push((joined.made(number, &[PRICE]).await, number));
     }
     let mut left = Vec::new();
@@ -576,53 +646,99 @@ async fn batches_over_the_limit_of_a_round_wait_and_each_leaves_once_when_a_roun
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_granted_batch_goes_to_the_account_of_its_attempt_after_the_merchant_changed_it() {
-    let joined = Joined::with_room().await;
-    let batch = joined.made("100-1", &[PRICE]).await;
-    let merchant = batch["merchantId"].as_str().unwrap();
-    let (holds, next) = (joined.instance().await, joined.instance().await);
-    let gate = Arc::new(Barrier::new(2));
-    holds.reply(Reply::Held(gate.clone()));
-    let body = joined.asked_now(&batch).await;
-    let changed_and_stopped = async {
-        meet(&gate).await;
-        joined.register(merchant, "100-2").await;
-        joined.batches.stop().await;
-        let stopped = joined.asked_now(&batch).await;
-        assert_eq!(next.prepare(&stopped).await, StatusCode::CONFLICT);
+async fn a_granted_batch_leaves_during_a_stop_and_gives_its_charge_back_when_the_account_changed() {
+    for changed in [false, true] {
+        let joined = Joined::with_room().await;
+        let batch = joined.made("1001", &[PRICE]).await;
+        let merchant = batch["merchantId"].as_str().unwrap();
+        let (holds, next) = (joined.instance().await, joined.instance().await);
+        let gate = Arc::new(Barrier::new(2));
+        holds.reply(Reply::Held(gate.clone()));
+        let body = joined.asked_now(&batch).await;
+        let meanwhile = async {
+            meet(&gate).await;
+            if changed {
+                joined.register(merchant, "1002").await;
+            }
+            joined.batches.stop().await;
+            let stopped = joined.asked_now(&batch).await;
+            let expected = if changed {
+                StatusCode::ACCEPTED
+            } else {
+                StatusCode::CONFLICT
+            };
+            assert_eq!(next.prepare(&stopped).await, expected);
+            assert_eq!(joined.booked().await, []);
+            meet(&gate).await;
+        };
+
+        let (status, ()) = tokio::join!(holds.prepare(&body), meanwhile);
+
+        assert_eq!(status, StatusCode::ACCEPTED);
+        if !changed {
+            joined.left_once(&batch, "1001").await;
+            continue;
+        }
         assert_eq!(joined.booked().await, []);
-        meet(&gate).await;
-    };
-
-    let (status, ()) = tokio::join!(holds.prepare(&body), changed_and_stopped);
-
-    assert_eq!(status, StatusCode::ACCEPTED);
-    joined.left_once(&batch, "100-1").await;
+        assert_eq!(joined.charged().await, (PRICE, PRICE));
+        let (told, _) = delivery(&joined).await;
+        assert!(told.deliver_once().await.unwrap());
+        assert!(!told.deliver_once().await.unwrap());
+        assert_eq!(joined.charged().await, (PRICE, 0));
+        let closed: Option<String> =
+            sqlx::query_scalar("SELECT closed_as FROM payout_batch WHERE batch_id = $1::uuid")
+                .bind(batch["batchId"].as_str().unwrap())
+                .fetch_one(joined.batches.money.database.pool())
+                .await
+                .unwrap();
+        assert_eq!(closed.as_deref(), Some("NOT_SENT"));
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_batch_that_waited_for_a_limit_keeps_the_account_of_its_attempt() {
+async fn a_batch_that_waited_for_a_limit_is_not_charged_or_sent_after_its_account_changed() {
     let joined = Joined::with_room().await;
-    let batch = joined.made("100-1", &[PRICE]).await;
+    let batch = joined.made("1001", &[PRICE]).await;
     let merchant = batch["merchantId"].as_str().unwrap();
     joined.batches.limits(0, 0, MANY).await;
     let banking = joined.instance().await;
     let body = joined.asked_now(&batch).await;
     assert_eq!(banking.prepare(&body).await, StatusCode::CONFLICT);
-    assert_eq!(joined.charged().await, (0, 0));
-    joined.register(merchant, "100-2").await;
+    joined.register(merchant, "1002").await;
     joined.batches.limits(MANY, MANY, MANY).await;
 
     assert_eq!(banking.prepare(&body).await, StatusCode::ACCEPTED);
 
-    joined.left_once(&batch, "100-1").await;
+    assert_eq!(banking.asked(), 1);
+    assert_eq!(joined.booked().await, []);
+    assert_eq!(joined.charged().await, (0, 0));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_ledger_grants_nothing_for_another_day_than_the_one_of_its_batch() {
+    let joined = Joined::with_room().await;
+    let batch = joined.made("1001", &[PRICE]).await;
+    let mut body = joined.batches.dispatch_body(&batch).await;
+    for (day, status) in [
+        (json!("2027-01-15"), StatusCode::CONFLICT),
+        (json!("2027-1-14"), StatusCode::BAD_REQUEST),
+        (Value::Null, StatusCode::BAD_REQUEST),
+    ] {
+        body["payoutDay"] = day;
+        let (answer, _) = joined.batches.dispatched(&body).await;
+        assert_eq!(answer, status, "{body}");
+    }
+    assert_eq!(joined.charged().await, (0, 0));
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_grant_to_an_instance_that_does_not_send_stays_open_until_one_that_does_asks() {
     let joined = Joined::with_room().await;
-    let batch = joined.made("100-1", &[PRICE]).await;
-    let (quiet, sends) = (joined.instance_that(false).await, joined.instance().await);
+    let batch = joined.made("1001", &[PRICE]).await;
+    let (quiet, sends) = (
+        joined.instance_that(false, Pool::default()).await,
+        joined.instance().await,
+    );
     let body = joined.asked_now(&batch).await;
     for _ in 0..2 {
         assert_eq!(quiet.prepare(&body).await, StatusCode::ACCEPTED);
@@ -633,5 +749,5 @@ async fn a_grant_to_an_instance_that_does_not_send_stays_open_until_one_that_doe
 
     assert_eq!(sends.prepare(&body).await, StatusCode::ACCEPTED);
 
-    joined.left_once(&batch, "100-1").await;
+    joined.left_once(&batch, "1001").await;
 }

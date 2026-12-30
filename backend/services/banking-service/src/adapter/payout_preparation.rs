@@ -19,6 +19,7 @@ use jaypay_id::PayoutPublicId;
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use sqlx::types::Uuid;
+use time::{Date, format_description::well_known::Iso8601};
 
 use super::{
     dispatch_grant::{CancelAsked, CancelRequest, Client, Inquired, Prepared},
@@ -42,6 +43,7 @@ pub fn routes(client: Client) -> Router {
 struct Preparation {
     batch_id: String,
     merchant_id: String,
+    payout_day: String,
     amount: i64,
     currency: String,
     control_incarnation: String,
@@ -64,6 +66,12 @@ fn batch_named(value: &str) -> Option<PayoutPublicId> {
     PayoutPublicId::try_from(canonical_uuid(value)?).ok()
 }
 
+fn day_named(value: &str) -> Option<Date> {
+    Date::parse(value, &Iso8601::DATE)
+        .ok()
+        .filter(|day| day.to_string() == value)
+}
+
 impl Preparation {
     fn batch(&self) -> Option<Batch> {
         if self.currency != CURRENCY
@@ -80,6 +88,7 @@ impl Preparation {
         Some(Batch {
             batch_id: batch_named(&self.batch_id)?,
             merchant_id,
+            payout_day: day_named(&self.payout_day)?,
             amount: self.amount,
             control: Control {
                 incarnation: canonical_uuid(&self.control_incarnation)?,

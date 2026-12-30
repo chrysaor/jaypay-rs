@@ -3,18 +3,22 @@ use jaypay_common::{database::Database, http_client::Url, metrics::Metrics, staf
 use jaypay_id::PayoutPublicId;
 use sqlx::{FromRow, PgConnection, Postgres, Transaction};
 use time::OffsetDateTime;
-use tracing::info;
+use tracing::{error, info};
 
 use super::{
     bank::PretendBank,
-    bank_evidence::{NO_ANSWER, cancelled_in, held, observe_in, refusal_of, witness},
+    bank_evidence::{NO_ANSWER, cancelled_in, held, observe_in, queue, refusal_of, witness},
     ledger_contract::{Decision, Ledger},
     payout_attempt::{Attempt, Batch, attempt_key, record},
+    payout_designation::last_of,
     persistence::lock_request,
 };
 use crate::{
     application::BankAnswer,
-    domain::{BankDecision, BankLookup, HoldCause},
+    domain::{
+        BankDecision, BankLookup, HoldCause, PayoutEvidence,
+        payout_account::{Leaving, leaving},
+    },
 };
 
 const CANCEL_REQUESTS_SHOWN: i64 = 20;
@@ -60,6 +64,14 @@ pub struct Client {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Leaves {
+    Now,
+    Later,
+    Closed,
+    OnlyAskedAbout,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Prepared {
     Accepted,
     Refused,
@@ -94,14 +106,15 @@ impl Client {
     }
 
     pub(super) async fn prepare(&self, batch: &Batch) -> Result<Prepared, sqlx::Error> {
-        let Some(attempt) = record(&self.database, batch).await? else {
+        let Some((mut tx, attempt)) = record(&self.database, batch).await? else {
             return Ok(Prepared::Refused);
         };
-        let unsent = never_sent(&mut *self.database.acquire().await?, &attempt).await?;
-        let decision = if unsent {
-            self.ledger.grant(&attempt, batch.control).await
-        } else {
-            Decision::InquireOnly
+        let leaves = self.leaves(&mut tx, &attempt).await?;
+        tx.commit().await?;
+        let decision = match leaves {
+            Leaves::Now => self.ledger.grant(&attempt, batch.control).await,
+            Leaves::Later | Leaves::Closed => return Ok(Prepared::Accepted),
+            Leaves::OnlyAskedAbout => Decision::InquireOnly,
         };
         match decision {
             Decision::Refused => {
@@ -124,9 +137,13 @@ impl Client {
     }
 
     pub(super) async fn inquire(&self, batch_id: PayoutPublicId) -> Result<Inquired, sqlx::Error> {
-        let Some((tx, attempt)) = self.lock(batch_id).await? else {
+        let Some((mut tx, attempt)) = self.lock(batch_id).await? else {
             return Ok(Inquired::Unknown);
         };
+        if self.leaves(&mut tx, &attempt).await? == Leaves::Closed {
+            tx.commit().await?;
+            return Ok(Inquired::Answered);
+        }
         self.inquire_in(tx, &attempt).await
     }
 
@@ -241,6 +258,53 @@ impl Client {
         Ok(attempt.map(|attempt| (tx, attempt)))
     }
 
+    async fn leaves(
+        &self,
+        tx: &mut PgConnection,
+        attempt: &Attempt,
+    ) -> Result<Leaves, sqlx::Error> {
+        if !never_sent(tx, attempt).await? {
+            return Ok(Leaves::OnlyAskedAbout);
+        }
+        let Some(current) = last_of(tx, attempt.merchant_id).await? else {
+            return Ok(Leaves::Later);
+        };
+        let now = sqlx::query_scalar("SELECT clock_timestamp()")
+            .fetch_one(&mut *tx)
+            .await?;
+        match leaving(
+            &self.zone,
+            attempt.designation_revision,
+            attempt.payout_day,
+            &current,
+            now,
+        ) {
+            Ok(Leaving::Now) => Ok(Leaves::Now),
+            Ok(Leaving::Later) => Ok(Leaves::Later),
+            Ok(Leaving::Never(because)) => {
+                queue(tx, attempt.batch_id, PayoutEvidence::NotSent, None, None).await?;
+                info!(
+                    attempt_key = attempt.attempt_key,
+                    ?because,
+                    addressed_to = attempt.designation_revision,
+                    current = current.revision,
+                    payout_day = %attempt.payout_day,
+                    "A payout batch that never went to the bank is closed as not sent, and its payments go with the next batch"
+                );
+                Ok(Leaves::Closed)
+            }
+            Err(missing) => {
+                error!(
+                    attempt_key = attempt.attempt_key,
+                    year = missing.year,
+                    "The bank holidays of {} are not listed in this release, so no payout batch leaves until a release lists them",
+                    missing.year
+                );
+                Ok(Leaves::Later)
+            }
+        }
+    }
+
     async fn book(
         &self,
         batch_id: PayoutPublicId,
@@ -249,8 +313,8 @@ impl Client {
         let Some((mut tx, attempt)) = self.lock(batch_id).await? else {
             return Ok(());
         };
-        if !never_sent(&mut tx, &attempt).await? {
-            return Ok(());
+        if self.leaves(&mut tx, &attempt).await? != Leaves::Now {
+            return tx.commit().await;
         }
         let Some(answer) = PretendBank::book_payout(&mut tx, &attempt.transfer()).await? else {
             return Ok(());

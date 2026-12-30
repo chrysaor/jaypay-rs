@@ -388,7 +388,7 @@ fn making<'a>(asked: &BatchAsked<'a>) -> Making<'a> {
         merchant_id: asked.merchant.as_str(),
         payout_day: asked.payout_day.to_string(),
         account_id: asked.account_registration.to_string(),
-        account_current_since: asked.account_current_since.map(instant::text),
+        account_current_since: Some(instant::text(asked.account_current_since)),
         currency: CURRENCY,
     }
 }

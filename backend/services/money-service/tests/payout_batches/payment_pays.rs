@@ -81,7 +81,7 @@ async fn paid_to(account: &str, prices: &[i64]) -> (Paying, String, Vec<i64>) {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_merchant_is_paid_once_for_the_payments_of_the_day_before() {
-    let (paying, merchant, ids) = paid_to("100-1", &[PRICE, 2 * PRICE, 3 * PRICE]).await;
+    let (paying, merchant, ids) = paid_to("1001", &[PRICE, 2 * PRICE, 3 * PRICE]).await;
     let instance = paying.instance().await;
 
     assert_eq!(paying.runs(&instance).await, SettlementRun::PaidOut);
@@ -93,7 +93,7 @@ async fn a_merchant_is_paid_once_for_the_payments_of_the_day_before() {
     for payment in paying.shown_to(&merchant).await {
         assert_eq!(payment["unpaidReason"], "PAYOUT_UNCONFIRMED", "{payment}");
     }
-    paying.sent_once_to(&[("100-1", 6 * NET)]).await;
+    paying.sent_once_to(&[("1001", 6 * NET)]).await;
     paying.books_agree(&instance).await;
 
     paying.delivered().await;
@@ -101,7 +101,7 @@ async fn a_merchant_is_paid_once_for_the_payments_of_the_day_before() {
     assert_eq!(paying.statuses().await, all(&ids, "SETTLED"));
     assert_eq!(paying.kept().await, [moved(&merchant, 6 * NET, 3, false)]);
     paying.runs(&instance).await;
-    paying.sent_once_to(&[("100-1", 6 * NET)]).await;
+    paying.sent_once_to(&[("1001", 6 * NET)]).await;
     assert_eq!(paying.entries_named("confirmed:payout:").await, 3);
     assert_eq!(paying.waits().await, []);
     paying.books_agree(&instance).await;
@@ -111,8 +111,8 @@ async fn a_merchant_is_paid_once_for_the_payments_of_the_day_before() {
 async fn a_run_passes_over_a_batch_that_is_being_made_and_the_next_one_sends_it() {
     let paying = Paying::start().await;
     let (one, other) = (
-        paying.merchant("1042", "100-1").await,
-        paying.merchant("1043", "100-2").await,
+        paying.merchant("1042", "1001").await,
+        paying.merchant("1043", "1002").await,
     );
     let ids = [
         paying.pays(&one, PRICE).await,
@@ -153,7 +153,7 @@ async fn a_run_passes_over_a_batch_that_is_being_made_and_the_next_one_sends_it(
     assert_eq!(paying.runs_once(&instance).await, SettlementRun::PaidOut);
     assert_eq!(paying.waits().await, []);
     paying
-        .sent_once_to(&[("100-1", NET), ("100-2", 2 * NET)])
+        .sent_once_to(&[("1001", NET), ("1002", 2 * NET)])
         .await;
     paying.pays_out(&instance).await;
     assert_eq!(paying.statuses().await, all(&ids, "SETTLED"));
@@ -162,7 +162,7 @@ async fn a_run_passes_over_a_batch_that_is_being_made_and_the_next_one_sends_it(
 #[tokio::test(flavor = "multi_thread")]
 async fn the_payments_of_a_draft_the_day_passed_or_a_stop_dropped_leave_in_the_next_batch() {
     for (stopped, sent_on) in [(false, MONDAY), (true, FRIDAY)] {
-        let (paying, merchant, ids) = paid_to("100-1", &[PRICE; 3]).await;
+        let (paying, merchant, ids) = paid_to("1001", &[PRICE; 3]).await;
         let instance = paying.instance().await;
         paying.runs_once(&instance).await;
         if stopped {
@@ -195,7 +195,7 @@ async fn the_payments_of_a_draft_the_day_passed_or_a_stop_dropped_leave_in_the_n
             .await
             .unwrap();
         assert_eq!(day, sent_on);
-        paying.sent_once_to(&[("100-1", 3 * NET)]).await;
+        paying.sent_once_to(&[("1001", 3 * NET)]).await;
         assert_eq!(paying.waits().await, []);
         paying.books_agree(&instance).await;
     }
@@ -205,8 +205,8 @@ async fn the_payments_of_a_draft_the_day_passed_or_a_stop_dropped_leave_in_the_n
 async fn a_draft_that_stopped_keeps_only_its_merchant_waiting_and_says_why() {
     let paying = Paying::start().await;
     let (stopped, other) = (
-        paying.merchant("1042", "100-1").await,
-        paying.merchant("1043", "100-2").await,
+        paying.merchant("1042", "1001").await,
+        paying.merchant("1043", "1002").await,
     );
     let ids = [
         paying.pays(&stopped, PRICE).await,
@@ -231,13 +231,13 @@ async fn a_draft_that_stopped_keeps_only_its_merchant_waiting_and_says_why() {
         assert_eq!(paying.waits().await, waits(&stopped, "DRAFT_STOPPED", NET));
     }
 
-    paying.sent_once_to(&[("100-2", NET)]).await;
+    paying.sent_once_to(&[("1002", NET)]).await;
     assert_eq!(paying.kept().await, [(other, NET, 1, None, true, false)]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_batch_whose_confirmations_stopped_settles_only_once_a_recheck_passed_every_payment() {
-    let (paying, merchant, ids) = paid_to("100-1", &[PRICE, 2 * PRICE, 3 * PRICE]).await;
+    let (paying, merchant, ids) = paid_to("1001", &[PRICE, 2 * PRICE, 3 * PRICE]).await;
     let instance = paying.instance().await;
     paying.runs(&instance).await;
     let spoils = async |by: i64| {
@@ -272,14 +272,14 @@ async fn a_batch_whose_confirmations_stopped_settles_only_once_a_recheck_passed_
     paying.runs_once(&instance).await;
     assert_eq!(paying.statuses().await, all(&ids, "SETTLED"));
     assert_eq!(paying.kept().await, [moved(&merchant, 6 * NET, 3, false)]);
-    paying.sent_once_to(&[("100-1", 6 * NET)]).await;
+    paying.sent_once_to(&[("1001", 6 * NET)]).await;
     assert_eq!(paying.entries_named("confirmed:payout:").await, 3);
     paying.books_agree(&instance).await;
 }
 
 async fn a_run_dies_at_each_of(points: &[&'static str]) {
     for point in points {
-        let (paying, merchant, ids) = paid_to("100-1", &[PRICE; 5]).await;
+        let (paying, merchant, ids) = paid_to("1001", &[PRICE; 5]).await;
         assert!(paying.dies_at(point).await, "no run reached {point}");
         let instance = paying.instance().await;
         paying.books_agree(&instance).await;
@@ -291,7 +291,7 @@ async fn a_run_dies_at_each_of(points: &[&'static str]) {
             [moved(&merchant, 5 * NET, 5, false)],
             "{point}"
         );
-        paying.sent_once_to(&[("100-1", 5 * NET)]).await;
+        paying.sent_once_to(&[("1001", 5 * NET)]).await;
         assert_eq!(paying.entries_named("confirmed:payout:").await, 5);
         paying.books_agree(&instance).await;
     }
@@ -340,7 +340,7 @@ async fn linked_and_settled(paying: &Paying) -> (i64, i64) {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn how_far_a_merchant_is_can_be_read_after_every_step_a_run_died_in() {
-    let (paying, merchant, _) = paid_to("100-1", &[PRICE; 5]).await;
+    let (paying, merchant, _) = paid_to("1001", &[PRICE; 5]).await;
     let merchant: i64 = merchant.parse().unwrap();
     assert_eq!(how_far(&paying).await, [(merchant, 5, 0, 0, 0)]);
     assert!(paying.dies_at(BATCH_AFTER_QUOTE).await);
@@ -358,7 +358,7 @@ async fn how_far_a_merchant_is_can_be_read_after_every_step_a_run_died_in() {
 async fn two_instances_that_both_believe_they_hold_the_run_pay_each_merchant_once() {
     let paying = Paying::start().await;
     let mut ids = Vec::new();
-    for (merchant, account) in [("1042", "100-1"), ("1043", "100-2"), ("1044", "100-3")] {
+    for (merchant, account) in [("1042", "1001"), ("1043", "1002"), ("1044", "1003")] {
         let merchant = paying.merchant(merchant, account).await;
         for _ in 0..7 {
             ids.push(paying.pays(&merchant, PRICE).await);
@@ -388,7 +388,7 @@ async fn two_instances_that_both_believe_they_hold_the_run_pay_each_merchant_onc
 
     assert_eq!(paying.statuses().await, all(&ids, "SETTLED"));
     paying
-        .sent_once_to(&[("100-1", 7 * NET), ("100-2", 7 * NET), ("100-3", 7 * NET)])
+        .sent_once_to(&[("1001", 7 * NET), ("1002", 7 * NET), ("1003", 7 * NET)])
         .await;
     assert_eq!(paying.entries_named("confirmed:payout:").await, 21);
     paying.books_agree(&instances[0]).await;
@@ -396,7 +396,7 @@ async fn two_instances_that_both_believe_they_hold_the_run_pay_each_merchant_onc
 
 #[tokio::test(flavor = "multi_thread")]
 async fn one_of_two_instances_takes_the_run_of_a_slot() {
-    let (paying, _, ids) = paid_to("100-1", &[PRICE]).await;
+    let (paying, _, ids) = paid_to("1001", &[PRICE]).await;
     let (one, other) = (paying.instance().await, paying.instance().await);
     paying.begins().await;
 
@@ -407,7 +407,7 @@ async fn one_of_two_instances_takes_the_run_of_a_slot() {
     paying.delivered().await;
     paying.pays_out(&other).await;
     assert_eq!(paying.statuses().await, all(&ids, "SETTLED"));
-    paying.sent_once_to(&[("100-1", NET)]).await;
+    paying.sent_once_to(&[("1001", NET)]).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -422,7 +422,7 @@ async fn an_answer_that_is_lost_is_asked_for_again_and_nothing_is_sent_twice() {
         (PREPARE, Fault::NotReached, None),
         (PREPARE, Fault::AnswerLost, None),
     ] {
-        let (paying, merchant, ids) = paid_to("100-1", &[PRICE, PRICE]).await;
+        let (paying, merchant, ids) = paid_to("1001", &[PRICE, PRICE]).await;
         let instance = paying.instance().await;
         let line = if path == PREPARE {
             &paying.bank
@@ -445,7 +445,7 @@ async fn an_answer_that_is_lost_is_asked_for_again_and_nothing_is_sent_twice() {
             all(&ids, "SETTLED"),
             "{path} {fault:?}"
         );
-        paying.sent_once_to(&[("100-1", 2 * NET)]).await;
+        paying.sent_once_to(&[("1001", 2 * NET)]).await;
         assert_eq!(paying.waits().await, []);
         paying.books_agree(&instance).await;
     }
@@ -455,7 +455,7 @@ async fn an_answer_that_is_lost_is_asked_for_again_and_nothing_is_sent_twice() {
 async fn the_payouts_of_a_day_leave_from_nine_on_a_banking_day_and_hold_what_was_paid_before_midnight()
  {
     let paying = Paying::start().await;
-    let merchant = paying.merchant("1042", "100-1").await;
+    let merchant = paying.merchant("1042", "1001").await;
     let last = paying.pays(&merchant, PRICE).await;
     let first_of_the_next = paying.pays(&merchant, PRICE).await;
     paying
@@ -493,16 +493,16 @@ async fn the_payouts_of_a_day_leave_from_nine_on_a_banking_day_and_hold_what_was
             "{closed} {at}"
         );
     }
-    paying.sent_once_to(&[("100-1", NET)]).await;
+    paying.sent_once_to(&[("1001", NET)]).await;
     paying.shows(day(Month::February, 10), NINE).await;
     paying.pays_out(&instance).await;
     assert_eq!(paying.waits().await, []);
-    paying.sent_once_to(&[("100-1", NET), ("100-1", NET)]).await;
+    paying.sent_once_to(&[("1001", NET), ("1001", NET)]).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_year_without_its_holidays_holds_the_payouts_back_and_says_since_when() {
-    let (paying, merchant, ids) = paid_to("100-1", &[PRICE]).await;
+    let (paying, merchant, ids) = paid_to("1001", &[PRICE]).await;
     let instance = paying.instance().await;
     let first = time::Date::from_calendar_date(2028, Month::January, 3).unwrap();
     paying.shows(first, TEN).await;
@@ -530,7 +530,7 @@ async fn a_year_without_its_holidays_holds_the_payouts_back_and_says_since_when(
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_year_without_its_holidays_still_reads_the_outcome_of_a_batch_that_was_sent() {
-    let (paying, merchant, ids) = paid_to("100-1", &[PRICE]).await;
+    let (paying, merchant, ids) = paid_to("1001", &[PRICE]).await;
     let instance = paying.instance().await;
     paying.runs(&instance).await;
     paying.delivered().await;
@@ -554,7 +554,7 @@ async fn the_payments_of_a_refused_batch_leave_in_the_next_one_to_a_new_account(
     paying.books_agree(&instance).await;
     assert_eq!(paying.runs(&instance).await, SettlementRun::NothingToPay);
 
-    paying.joined.register(&merchant, "100-2").await;
+    paying.joined.register(&merchant, "1002").await;
     paying.shows(MONDAY, TEN).await;
     paying.pays_out(&instance).await;
 
@@ -589,7 +589,7 @@ async fn the_payments_of_a_cancelled_batch_leave_in_the_next_one() {
     assert_eq!(paying.kept().await, std::slice::from_ref(&cancelled));
     assert_eq!(paying.statuses().await, all(&ids, "PAID"));
 
-    paying.joined.register(&merchant, "100-2").await;
+    paying.joined.register(&merchant, "1002").await;
     paying.shows(MONDAY, TEN).await;
     paying.pays_out(&instance).await;
 
@@ -602,8 +602,8 @@ async fn the_payments_of_a_cancelled_batch_leave_in_the_next_one() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_payments_of_a_batch_that_was_not_sent_leave_in_the_next_one() {
-    let (paying, merchant, ids) = paid_to("100-1", &[PRICE, PRICE]).await;
+async fn a_batch_of_the_account_before_is_not_sent_and_its_payments_leave_to_the_next_one() {
+    let (paying, merchant, ids) = paid_to("1001", &[PRICE, PRICE]).await;
     let instance = paying.instance().await;
     paying.batches().limits(1, MANY, MANY).await;
     paying.runs(&instance).await;
@@ -612,12 +612,7 @@ async fn the_payments_of_a_batch_that_was_not_sent_leave_in_the_next_one() {
         [(merchant.clone(), 2 * NET, 2, None, true, false)]
     );
     paying.sent_once_to(&[]).await;
-    paying
-        .in_bank(
-            "INSERT INTO payout_batch_delivery (batch_id, kind)
-             SELECT batch_id, 'NOT_SENT' FROM payout_batch_attempt",
-        )
-        .await;
+    paying.joined.register(&merchant, "1002").await;
     paying.batches().limits(MANY, MANY, MANY).await;
 
     paying.pays_out(&instance).await;
@@ -636,13 +631,38 @@ async fn the_payments_of_a_batch_that_was_not_sent_leave_in_the_next_one() {
         paying.kept().await,
         [not_sent, moved(&merchant, 2 * NET, 2, false)]
     );
-    paying.sent_once_to(&[("100-1", 2 * NET)]).await;
+    paying.sent_once_to(&[("1002", 2 * NET)]).await;
+    paying.books_agree(&instance).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_batch_whose_day_passed_is_not_sent_and_its_payments_leave_with_the_later_ones() {
+    let (paying, merchant, ids) = paid_to("1001", &[PRICE, PRICE]).await;
+    let instance = paying.instance().await;
+    paying.batches().limits(1, MANY, MANY).await;
+    paying.runs(&instance).await;
+    paying.shows(MONDAY, TEN).await;
+    paying.batches().limits(MANY, MANY, MANY).await;
+
+    paying.pays_out(&instance).await;
+    paying.shows(TUESDAY, TEN).await;
+    paying.pays_out(&instance).await;
+
+    assert_eq!(paying.statuses().await, all(&ids, "SETTLED"));
+    assert_eq!(
+        paying.kept().await,
+        [
+            ended(&merchant, 2 * NET, 2, "NOT_SENT", false),
+            moved(&merchant, 2 * NET, 2, false)
+        ]
+    );
+    paying.sent_once_to(&[("1001", 2 * NET)]).await;
     paying.books_agree(&instance).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_batch_that_was_returned_after_it_was_settled_reads_as_returned_and_waits() {
-    let (paying, merchant, ids) = paid_to("100-1", &[PRICE, PRICE]).await;
+    let (paying, merchant, ids) = paid_to("1001", &[PRICE, PRICE]).await;
     let instance = paying.instance().await;
     paying.pays_out(&instance).await;
     assert_eq!(
@@ -677,13 +697,13 @@ async fn is_returned_and_waits_for_its_statement(
     assert_eq!(paying.statuses().await, statuses);
     let amount = payments * NET;
     paying
-        .sent_once_to(&[("100-1", amount), (ACCOUNT_OF_JAYPAY, amount)])
+        .sent_once_to(&[("1001", amount), (ACCOUNT_OF_JAYPAY, amount)])
         .await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_payments_of_a_batch_that_moved_stay_paid_until_the_ledger_confirmed_each() {
-    let (paying, merchant, ids) = paid_to("100-1", &[PRICE; 3]).await;
+    let (paying, merchant, ids) = paid_to("1001", &[PRICE; 3]).await;
     let instance = paying.instance().await;
     paying.runs(&instance).await;
     paying.told_to_the_ledger().await;
@@ -703,7 +723,7 @@ async fn the_payments_of_a_batch_that_moved_stay_paid_until_the_ledger_confirmed
 
 #[tokio::test(flavor = "multi_thread")]
 async fn no_payment_is_settled_when_the_batch_was_returned_before_its_payments_were_confirmed() {
-    let (paying, merchant, ids) = paid_to("100-1", &[PRICE, PRICE]).await;
+    let (paying, merchant, ids) = paid_to("1001", &[PRICE, PRICE]).await;
     let instance = paying.instance().await;
     paying.runs(&instance).await;
     paying.told_to_the_ledger().await;
@@ -721,7 +741,7 @@ async fn no_payment_is_settled_when_the_batch_was_returned_before_its_payments_w
 
 #[tokio::test(flavor = "multi_thread")]
 async fn no_payment_is_settled_when_the_batch_was_returned_before_a_run_settled_one() {
-    let (paying, merchant, ids) = paid_to("100-1", &[PRICE, PRICE]).await;
+    let (paying, merchant, ids) = paid_to("1001", &[PRICE, PRICE]).await;
     let instance = paying.instance().await;
     paying.runs(&instance).await;
     paying.delivered().await;
@@ -754,7 +774,7 @@ impl HeldRun for ReturnedOnceTwoAreSettled<'_> {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_return_or_a_hold_between_two_pages_leaves_the_payments_after_it_paid() {
     for returned in [true, false] {
-        let (paying, merchant, ids) = paid_to("100-1", &[PRICE; 5]).await;
+        let (paying, merchant, ids) = paid_to("1001", &[PRICE; 5]).await;
         let instance = paying.instance().await;
         paying.runs(&instance).await;
         paying.delivered().await;
@@ -785,7 +805,7 @@ async fn a_return_or_a_hold_between_two_pages_leaves_the_payments_after_it_paid(
 
 #[tokio::test(flavor = "multi_thread")]
 async fn no_payment_of_a_held_batch_is_settled_and_none_is_in_a_later_batch() {
-    let (paying, merchant, ids) = paid_to("100-1", &[PRICE, PRICE]).await;
+    let (paying, merchant, ids) = paid_to("1001", &[PRICE, PRICE]).await;
     let instance = paying.instance().await;
     paying.runs(&instance).await;
     paying.delivered().await;
@@ -860,7 +880,7 @@ async fn a_transfer_the_bank_never_proves_is_cancelled_at_the_bank_closed_by_two
         json!(["CANCELLED", number]),
         "{read}"
     );
-    paying.joined.register(&merchant, "100-2").await;
+    paying.joined.register(&merchant, "1002").await;
     paying.pays_out(&instance).await;
     paying.pays_out(&instance).await;
     assert_eq!(paying.statuses().await, all(&paid, "SETTLED"));
@@ -873,7 +893,7 @@ async fn a_transfer_the_bank_never_proves_is_cancelled_at_the_bank_closed_by_two
     );
     assert_eq!(paying.waits().await, []);
     paying
-        .sent_once_to(&[("100-1-processing", NET), ("100-2", 2 * NET)])
+        .sent_once_to(&[("100-1-processing", NET), ("1002", 2 * NET)])
         .await;
     let cancelled: Vec<(String, bool)> = sqlx::query_as(
         "SELECT to_account, cancelled FROM pretend_bank_received_transfer ORDER BY transaction_number",
@@ -885,7 +905,7 @@ async fn a_transfer_the_bank_never_proves_is_cancelled_at_the_bank_closed_by_two
         cancelled,
         [
             ("100-1-processing".to_owned(), true),
-            ("100-2".to_owned(), false)
+            ("1002".to_owned(), false)
         ]
     );
     paying.books_agree(&instance).await;
@@ -902,7 +922,7 @@ async fn the_held_batch_of(paying: &Paying) -> serde_json::Value {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_hold_that_two_people_release_lets_the_batch_settle_and_the_next_batch_pay_once() {
-    let (paying, merchant, ids) = paid_to("100-1", &[PRICE, PRICE]).await;
+    let (paying, merchant, ids) = paid_to("1001", &[PRICE, PRICE]).await;
     let instance = paying.instance().await;
     paying.runs(&instance).await;
     paying.delivered().await;
@@ -929,7 +949,7 @@ async fn a_hold_that_two_people_release_lets_the_batch_settle_and_the_next_batch
 
     batches.releases(&held, "release-1").await;
 
-    paying.sent_once_to(&[("100-1", 2 * NET)]).await;
+    paying.sent_once_to(&[("1001", 2 * NET)]).await;
     paying.pays_out(&instance).await;
     assert_eq!(
         paying.statuses().await,
@@ -937,7 +957,7 @@ async fn a_hold_that_two_people_release_lets_the_batch_settle_and_the_next_batch
     );
     assert_eq!(paying.waits().await, []);
     paying
-        .sent_once_to(&[("100-1", 2 * NET), ("100-1", NET)])
+        .sent_once_to(&[("1001", 2 * NET), ("1001", NET)])
         .await;
 
     paying.the_bank_returns(2 * NET - 1).await;
@@ -961,8 +981,8 @@ async fn a_hold_that_two_people_release_lets_the_batch_settle_and_the_next_batch
     );
     paying
         .sent_once_to(&[
-            ("100-1", 2 * NET),
-            ("100-1", NET),
+            ("1001", 2 * NET),
+            ("1001", NET),
             (ACCOUNT_OF_JAYPAY, 2 * NET - 1),
         ])
         .await;
@@ -970,7 +990,7 @@ async fn a_hold_that_two_people_release_lets_the_batch_settle_and_the_next_batch
 
 #[tokio::test(flavor = "multi_thread")]
 async fn money_that_comes_back_again_after_the_ledger_booked_the_return_keeps_the_batch_held() {
-    let (paying, _, _) = paid_to("100-1", &[PRICE, PRICE]).await;
+    let (paying, _, _) = paid_to("1001", &[PRICE, PRICE]).await;
     let instance = paying.instance().await;
     paying.runs(&instance).await;
     paying.delivered().await;
@@ -1000,7 +1020,7 @@ async fn money_that_comes_back_again_after_the_ledger_booked_the_return_keeps_th
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_batch_of_which_a_part_came_back_is_not_released_and_none_of_it_is_settled() {
-    let (paying, merchant, ids) = paid_to("100-1", &[PRICE, PRICE]).await;
+    let (paying, merchant, ids) = paid_to("1001", &[PRICE, PRICE]).await;
     let instance = paying.instance().await;
     paying.runs(&instance).await;
     paying.delivered().await;
@@ -1030,7 +1050,7 @@ async fn a_batch_of_which_a_part_came_back_is_not_released_and_none_of_it_is_set
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_merchant_waits_for_the_batch_whose_payments_the_ledger_did_not_confirm_yet() {
-    let (paying, merchant, _) = paid_to("100-1", &[PRICE]).await;
+    let (paying, merchant, _) = paid_to("1001", &[PRICE]).await;
     let instance = paying.instance().await;
     paying.runs(&instance).await;
     paying.told_to_the_ledger().await;
@@ -1051,12 +1071,12 @@ async fn a_merchant_waits_for_the_batch_whose_payments_the_ledger_did_not_confir
     paying.delivered().await;
     paying.pays_out(&instance).await;
     assert_eq!(paying.waits().await, []);
-    paying.sent_once_to(&[("100-1", NET), ("100-1", NET)]).await;
+    paying.sent_once_to(&[("1001", NET), ("1001", NET)]).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_batch_the_bank_returned_in_part_keeps_the_next_payouts_of_its_merchant_waiting() {
-    let (paying, merchant, ids) = paid_to("100-1", &[PRICE]).await;
+    let (paying, merchant, ids) = paid_to("1001", &[PRICE]).await;
     let instance = paying.instance().await;
     paying.pays_out(&instance).await;
     let next = paying.pays(&merchant, PRICE).await;
@@ -1078,7 +1098,7 @@ async fn a_batch_the_bank_returned_in_part_keeps_the_next_payouts_of_its_merchan
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_payment_that_an_offset_takes_whole_is_settled_without_a_transfer() {
-    let (paying, merchant, first) = paid_to("100-1", &[PRICE]).await;
+    let (paying, merchant, first) = paid_to("1001", &[PRICE]).await;
     let instance = paying.instance().await;
     paying.pays_out(&instance).await;
     let taken = paying.pays(&merchant, PRICE).await;
@@ -1096,7 +1116,7 @@ async fn a_payment_that_an_offset_takes_whole_is_settled_without_a_transfer() {
     assert_eq!(paying.kept().await[1].1, NET);
     assert_eq!(paying.kept().await[1].2, 1);
     assert_eq!(paying.statuses().await[2], (sent, "SETTLED".to_owned()));
-    paying.sent_once_to(&[("100-1", NET), ("100-1", NET)]).await;
+    paying.sent_once_to(&[("1001", NET), ("1001", NET)]).await;
     paying.books_agree(&instance).await;
 }
 
@@ -1115,7 +1135,7 @@ async fn records_alone(paying: &Paying, merchant: &str, payment: i64) {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn one_payout_of_a_hundred_that_the_ledger_refuses_is_held_and_the_others_leave() {
-    let (paying, merchant, ids) = paid_to("100-1", &[PRICE; 100]).await;
+    let (paying, merchant, ids) = paid_to("1001", &[PRICE; 100]).await;
     let refused = ids[41];
     records_alone(&paying, &merchant, refused).await;
     let instance = paying.instance_of(true, 1_000, Pace::default()).await;
@@ -1156,7 +1176,7 @@ async fn one_payout_of_a_hundred_that_the_ledger_refuses_is_held_and_the_others_
         })
         .collect();
     assert_eq!(paying.statuses().await, expected);
-    paying.sent_once_to(&[("100-1", 99 * NET)]).await;
+    paying.sent_once_to(&[("1001", 99 * NET)]).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1166,7 +1186,7 @@ async fn an_answer_that_does_not_name_each_payout_that_was_asked_is_no_answer() 
         Fault::PayoutsTurned,
         Fault::AnotherPayoutTold,
     ] {
-        let (paying, merchant, ids) = paid_to("100-1", &[PRICE; 2]).await;
+        let (paying, merchant, ids) = paid_to("1001", &[PRICE; 2]).await;
         let instance = paying.instance().await;
         paying.ledger.fails(RECORD, fault, 1);
 
@@ -1185,7 +1205,7 @@ async fn an_answer_that_does_not_name_each_payout_that_was_asked_is_no_answer() 
         paying.pays_out(&instance).await;
         assert_eq!(paying.statuses().await, all(&ids, "SETTLED"), "{fault:?}");
         assert_eq!(paying.entries_named("payout:").await, 2);
-        paying.sent_once_to(&[("100-1", 2 * NET)]).await;
+        paying.sent_once_to(&[("1001", 2 * NET)]).await;
         assert_eq!(paying.waits().await, []);
         paying.books_agree(&instance).await;
     }
@@ -1211,7 +1231,7 @@ impl HeldRun for StoppedOnceTwoAreRecorded<'_> {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stop_between_two_requests_leaves_the_payouts_after_it_for_the_run_after_the_lift() {
-    let (paying, merchant, ids) = paid_to("100-1", &[PRICE; 5]).await;
+    let (paying, merchant, ids) = paid_to("1001", &[PRICE; 5]).await;
     let instance = paying.instance().await;
     let stopped = StoppedOnceTwoAreRecorded {
         paying: &paying,
@@ -1254,7 +1274,7 @@ async fn a_stop_between_two_requests_leaves_the_payouts_after_it_for_the_run_aft
     paying.pays_out(&instance).await;
     assert_eq!(paying.kept().await, [moved(&merchant, 5 * NET, 5, false)]);
     assert_eq!(paying.statuses().await, all(&ids, "SETTLED"));
-    paying.sent_once_to(&[("100-1", 5 * NET)]).await;
+    paying.sent_once_to(&[("1001", 5 * NET)]).await;
 }
 
 #[test]
@@ -1266,7 +1286,7 @@ fn payment_service_records_no_more_payouts_in_a_request_than_the_ledger_takes() 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stop_holds_every_step_that_sends_and_the_lift_lets_the_same_batch_leave() {
     for point in ["batch-before-make", "batch-after-link"] {
-        let (paying, _, ids) = paid_to("100-1", &[PRICE]).await;
+        let (paying, _, ids) = paid_to("1001", &[PRICE]).await;
         assert!(paying.dies_at(point).await);
         paying.batches().stop().await;
         let instance = paying.instance().await;
@@ -1280,13 +1300,13 @@ async fn a_stop_holds_every_step_that_sends_and_the_lift_lets_the_same_batch_lea
         paying.pays_out(&instance).await;
 
         assert_eq!(paying.statuses().await, all(&ids, "SETTLED"), "{point}");
-        paying.sent_once_to(&[("100-1", NET)]).await;
+        paying.sent_once_to(&[("1001", NET)]).await;
     }
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_day_over_the_limit_of_its_merchant_records_nothing_until_there_is_room() {
-    let (paying, merchant, ids) = paid_to("100-1", &[PRICE, PRICE]).await;
+    let (paying, merchant, ids) = paid_to("1001", &[PRICE, PRICE]).await;
     paying.batches().limits(MOST, MOST, 2 * NET - 1).await;
     let instance = paying.instance().await;
     paying.runs(&instance).await;
@@ -1303,7 +1323,7 @@ async fn a_day_over_the_limit_of_its_merchant_records_nothing_until_there_is_roo
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_payment_without_its_approval_and_one_the_old_way_started_are_in_no_batch() {
-    let (paying, merchant, ids) = paid_to("100-1", &[PRICE]).await;
+    let (paying, merchant, ids) = paid_to("1001", &[PRICE]).await;
     let old = paying.instance_that(false).await;
     paying
         .bank
@@ -1336,7 +1356,7 @@ async fn a_payment_without_its_approval_and_one_the_old_way_started_are_in_no_ba
 
 #[tokio::test(flavor = "multi_thread")]
 async fn with_the_switch_off_the_job_pays_nobody_and_0_22_0_pays_each_payment() {
-    let (paying, _, ids) = paid_to("100-1", &[PRICE, PRICE]).await;
+    let (paying, _, ids) = paid_to("1001", &[PRICE, PRICE]).await;
     let instance = paying.instance_that(false).await;
 
     assert_eq!(paying.runs(&instance).await, SettlementRun::NothingToPay);
@@ -1350,7 +1370,7 @@ async fn with_the_switch_off_the_job_pays_nobody_and_0_22_0_pays_each_payment() 
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_pause_stops_a_run_between_two_payouts_and_the_run_after_it_goes_on() {
-    let (paying, _, ids) = paid_to("100-1", &[PRICE; 3]).await;
+    let (paying, _, ids) = paid_to("1001", &[PRICE; 3]).await;
     let instance = paying.instance().await;
     paying.begins().await;
     paying
@@ -1405,7 +1425,7 @@ async fn waits_for(paying: &Paying, instance: &Instance, reason: &str) {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn money_the_bank_returned_leaves_again_to_an_account_registered_after_the_return() {
-    let (paying, merchant, ids) = paid_to("100-1", &[PRICE, PRICE]).await;
+    let (paying, merchant, ids) = paid_to("1001", &[PRICE, PRICE]).await;
     let instance = paying.instance().await;
     paying.pays_out(&instance).await;
     paying.the_bank_returns(2 * NET).await;
@@ -1420,7 +1440,7 @@ async fn money_the_bank_returned_leaves_again_to_an_account_registered_after_the
     waits_for(&paying, &instance, "NEW_ACCOUNT_NEEDED").await;
     assert_eq!(paying.kept().await, std::slice::from_ref(&returned));
     paying.books_agree(&instance).await;
-    paying.joined.register(&merchant, "100-2").await;
+    paying.joined.register(&merchant, "1002").await;
 
     paying.runs(&instance).await;
     paying.books_agree(&instance).await;
@@ -1441,9 +1461,9 @@ async fn money_the_bank_returned_leaves_again_to_an_account_registered_after_the
     }
     paying
         .sent_once_to(&[
-            ("100-1", 2 * NET),
+            ("1001", 2 * NET),
             (ACCOUNT_OF_JAYPAY, 2 * NET),
-            ("100-2", 2 * NET),
+            ("1002", 2 * NET),
         ])
         .await;
     assert_eq!(paying.batches().confirmed().await, 4);
@@ -1457,7 +1477,7 @@ async fn money_the_bank_returned_leaves_again_to_an_account_registered_after_the
 #[tokio::test(flavor = "multi_thread")]
 async fn money_returned_before_its_payments_settled_leaves_again_with_the_payments_of_the_next_day()
 {
-    let (paying, merchant, ids) = paid_to("100-1", &[PRICE, PRICE]).await;
+    let (paying, merchant, ids) = paid_to("1001", &[PRICE, PRICE]).await;
     let instance = paying.instance().await;
     paying.runs(&instance).await;
     paying.the_bank_returns(2 * NET).await;
@@ -1468,7 +1488,7 @@ async fn money_returned_before_its_payments_settled_leaves_again_with_the_paymen
     assert_eq!(paying.statuses().await, all(&ids, "PAID"));
     the_return_is_on_a_statement(&paying).await;
     let later = paying.pays(&merchant, PRICE).await;
-    paying.joined.register(&merchant, "100-2").await;
+    paying.joined.register(&merchant, "1002").await;
     paying.shows(MONDAY, TEN).await;
 
     paying.pays_out(&instance).await;
@@ -1487,9 +1507,9 @@ async fn money_returned_before_its_payments_settled_leaves_again_with_the_paymen
     assert_eq!(paying.statuses().await, all(&all_three, "SETTLED"));
     paying
         .sent_once_to(&[
-            ("100-1", 2 * NET),
+            ("1001", 2 * NET),
             (ACCOUNT_OF_JAYPAY, 2 * NET),
-            ("100-2", 3 * NET),
+            ("1002", 3 * NET),
         ])
         .await;
     paying.books_agree(&instance).await;
@@ -1521,7 +1541,7 @@ impl HeldRun for ReturnedWhileAnotherMerchantIsPaid<'_> {
             self.paying.the_bank_returns(2 * NET).await;
             self.paying.delivered().await;
             the_return_is_on_a_statement(self.paying).await;
-            self.paying.joined.register(self.merchant, "100-2").await;
+            self.paying.joined.register(self.merchant, "1002").await;
             self.paying.ledger.fails(JOURNAL, Fault::NotReached, 50);
         }
         Ok(true)
@@ -1533,7 +1553,7 @@ impl HeldRun for ReturnedWhileAnotherMerchantIsPaid<'_> {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_batch_the_ledger_makes_of_returned_money_before_settlement_read_the_return_leaves_once()
 {
-    let (paying, merchant, ids) = paid_to("100-1", &[PRICE, PRICE]).await;
+    let (paying, merchant, ids) = paid_to("1001", &[PRICE, PRICE]).await;
     let instance = paying.instance().await;
     paying.pays_out(&instance).await;
     let another = paying.merchant("1041", "200-1").await;
@@ -1603,10 +1623,10 @@ async fn a_batch_the_ledger_makes_of_returned_money_before_settlement_read_the_r
     assert_eq!(paying.waits().await, []);
     paying
         .sent_once_to(&[
-            ("100-1", 2 * NET),
+            ("1001", 2 * NET),
             (ACCOUNT_OF_JAYPAY, 2 * NET),
             ("200-1", NET),
-            ("100-2", 3 * NET),
+            ("1002", 3 * NET),
         ])
         .await;
     paying.books_agree(&instance).await;

@@ -54,6 +54,7 @@ impl<'a> Terms<'a> {
 struct GrantAsked<'a> {
     #[serde(flatten)]
     terms: Terms<'a>,
+    payout_day: String,
     call_id: String,
 }
 
@@ -220,6 +221,7 @@ impl Ledger {
     pub async fn grant(&self, attempt: &Attempt, seen: Control) -> Decision {
         let asked = GrantAsked {
             terms: Terms::of(attempt, seen),
+            payout_day: attempt.payout_day.to_string(),
             call_id: Uuid::new_v4().to_string(),
         };
         let reply = self

@@ -64,11 +64,11 @@ The Payout batches page of the admin console lists the merchants that wait with 
 | `TOO_MANY_PAYMENTS` | Nothing yet. The merchant has more than 10,000 payments that are in no batch, with those that are not recorded yet, and each later payment adds one |
 | `PAYOUTS_NOT_RECORDED` | An answer of money-service to every payout that was asked. The next run asks again |
 | `LEDGER_NOT_ANSWERED` | An answer of money-service that agrees with the batch kept here. An `ERROR` in the log means that it did not agree |
-| `ACCOUNT_NOT_REGISTERED` | The merchant registers a bank account |
+| `ACCOUNT_NOT_REGISTERED` | The first designation of a [payout account](../api-contract.md#get-bankingpayout-accountsmerchantid). A registered bank account alone does not end it |
 | `ACCOUNT_NOT_ANSWERED` | banking-service answers |
 | `BALANCE_NEGATIVE` | Sales that cover what the merchant owes |
 | `RETURN_NOT_ON_THE_STATEMENT` | The statement of the day the bank booked the return. The bank sent a batch of the merchant back, and the ledger sends that money again only after one line of a statement agrees. When the statement was taken and the reason stays, open the returned batch on the Payout batches page: its last step says what the statement shows, and a line the bank changed is under the cash differences. Nobody approves the second transfer |
-| `NEW_ACCOUNT_NEEDED` | The merchant registers another bank account. After a return it has to be another account than the one the money came back from, registered after the ledger took the return, see [money that came back](../flow-states.md#money-that-came-back-leaves-again) |
+| `NEW_ACCOUNT_NEEDED` | The merchant changes its payout account. After a return it has to be another account than the one the money came back from, designated after the ledger took the return, see [money that came back](../flow-states.md#money-that-came-back-leaves-again) |
 | Any other | Told by money-service, see [the table](../api-contract.md#post-ledgerpayout-batches) |
 
 The stop of every merchant writes no row. The run ends as `PAYOUTS_STOPPED` then.

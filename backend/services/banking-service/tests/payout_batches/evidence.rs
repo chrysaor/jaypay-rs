@@ -19,7 +19,7 @@ use tokio::{
 
 use super::support::{
     self, Banking,
-    payout_sender::{Sender, batch, evidence, key_of, queued, register, registered},
+    payout_sender::{Sender, batch, evidence, key_of, queued, register, registered, terms_of},
 };
 
 const EVIDENCE: &str = "/ledger/payout-batches/evidence";
@@ -54,7 +54,7 @@ async fn sent(kind: &str) -> Sent {
             .fetch_one(banking.database.pool())
             .await
             .unwrap();
-    let mut told = batch.clone();
+    let mut told = terms_of(&batch);
     told["accountId"] = account.to_string().into();
     told["attemptKey"] = key_of(&batch).into();
     told["kind"] = kind.into();
@@ -932,7 +932,7 @@ async fn a_closed_batch_that_is_looked_at_again_does_not_delay_the_next_outcome(
         assert!(telling.deliver_once().await.unwrap());
         ledger.heard();
         sent.all_due().await;
-        register(&sent.banking, "100-7").await;
+        register(&sent.banking, "1007").await;
         let another = batch(5000);
         assert_eq!(sent.sender.prepare(&another).await, StatusCode::ACCEPTED);
 

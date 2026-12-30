@@ -178,7 +178,7 @@ impl Sent {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_movement_whose_answer_was_lost_is_told_again_by_another_instance_and_confirmed_once() {
-    let sent = Sent::to("100-1").await;
+    let sent = Sent::to("1001").await;
     *sent.reply.lock().unwrap() = Reply::Lost;
     assert!(sent.told.deliver_once().await.unwrap());
     assert_eq!(sent.read().await["state"], "MOVED");
@@ -205,7 +205,7 @@ async fn a_movement_whose_answer_was_lost_is_told_again_by_another_instance_and_
 #[tokio::test(flavor = "multi_thread")]
 async fn a_refused_batch_frees_its_limit_is_never_sent_again_and_the_next_one_leaves_under_it() {
     let sent = Sent::to("100-1-refused").await;
-    let other = sent.joined.made("100-3", &[PRICE]).await;
+    let other = sent.joined.made("1003", &[PRICE]).await;
     let waits = sent.joined.asked_now(&other).await;
     assert_eq!(sent.banking.prepare(&waits).await, StatusCode::CONFLICT);
 
@@ -214,7 +214,7 @@ async fn a_refused_batch_frees_its_limit_is_never_sent_again_and_the_next_one_le
     assert_eq!(sent.read().await["ofTheAccount"], false);
     assert_eq!(sent.batches().confirmed().await, 0);
     sent.asked_again().await;
-    sent.the_next_batch_leaves("100-2").await;
+    sent.the_next_batch_leaves("1002").await;
     sent.asked_again().await;
 }
 
@@ -231,7 +231,7 @@ async fn a_batch_refused_for_its_account_leaves_only_to_another_one() {
     let waits = sent.batches().make(sent.merchant(), refused).await;
     assert_eq!(waits["reason"], "NEW_ACCOUNT_NEEDED", "{waits}");
 
-    sent.the_next_batch_leaves("100-2").await;
+    sent.the_next_batch_leaves("1002").await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -250,12 +250,12 @@ async fn a_cancelled_batch_frees_what_was_unresolved_and_the_next_one_leaves() {
     sent.ends("CANCELLED").await;
 
     sent.asked_again().await;
-    sent.the_next_batch_leaves("100-2").await;
+    sent.the_next_batch_leaves("1002").await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_batch_the_bank_returned_in_full_is_taken_back_once_and_waits_for_its_statement() {
-    let sent = Sent::to("100-1").await;
+    let sent = Sent::to("1001").await;
     sent.ends("MOVED").await;
     sent.the_bank_returns(amount(&sent.batch)).await;
 
@@ -275,7 +275,7 @@ async fn a_batch_the_bank_returned_in_full_is_taken_back_once_and_waits_for_its_
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_batch_the_bank_returned_in_part_waits_for_a_person_and_reverses_nothing() {
-    let sent = Sent::to("100-1").await;
+    let sent = Sent::to("1001").await;
     sent.ends("MOVED").await;
     sent.the_bank_returns(amount(&sent.batch) - 1).await;
 
@@ -295,7 +295,7 @@ async fn a_batch_the_bank_returned_in_part_waits_for_a_person_and_reverses_nothi
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_hold_stays_while_the_movement_and_the_return_proven_later_are_booked() {
-    let sent = Sent::to("100-1").await;
+    let sent = Sent::to("1001").await;
     sent.bank().correct_booking(&sent.key(), Some(4_500)).await;
     sent.deliver_all().await;
     sent.is_held("TOLD_BY_BANKING").await;
@@ -324,7 +324,7 @@ async fn a_hold_stays_while_the_movement_and_the_return_proven_later_are_booked(
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_movement_proven_before_the_hold_is_told_beside_it() {
-    let sent = Sent::to("100-1").await;
+    let sent = Sent::to("1001").await;
     sent.in_bank("INSERT INTO payout_batch_delivery (batch_id, kind, hold_number, held_because, held_on, sent_back) SELECT batch_id, 'HOLD', 1, 'BANK_ANSWER', '', 'NOTHING' FROM payout_batch_attempt")
         .await;
 
@@ -339,7 +339,7 @@ async fn a_movement_proven_before_the_hold_is_told_beside_it() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn evidence_the_ledger_contradicts_holds_the_batch_on_both_sides() {
-    let sent = Sent::to("100-1").await;
+    let sent = Sent::to("1001").await;
     assert_eq!(
         sent.batches().tell(&sent.batch, "REFUSAL", 9_999).await,
         StatusCode::OK
@@ -358,10 +358,10 @@ async fn evidence_the_ledger_contradicts_holds_the_batch_on_both_sides() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_hold_of_one_merchant_leaves_another_merchant_paid_under_a_stop() {
-    let sent = Sent::to("100-1").await;
+    let sent = Sent::to("1001").await;
     sent.batches().limits(ROOM, ROOM, ROOM).await;
     let merchant = new_member();
-    let account = sent.joined.register(&merchant, "100-2").await;
+    let account = sent.joined.register(&merchant, "1002").await;
     sent.batches().recorded(&merchant, PRICE).await;
     let made = sent.batches().made_to(&merchant, account).await;
     let body = sent.joined.asked_now(&made).await;
@@ -443,7 +443,7 @@ impl Sent {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_statement_of_the_bank_and_both_services_name_a_batch_and_its_return_alike() {
-    let sent = Sent::to("100-1").await;
+    let sent = Sent::to("1001").await;
     sent.ends("MOVED").await;
     sent.the_bank_returns(amount(&sent.batch)).await;
     sent.ends("MOVED").await;
@@ -462,7 +462,7 @@ async fn the_statement_of_the_bank_and_both_services_name_a_batch_and_its_return
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_return_in_part_stays_a_difference_beside_the_proven_movement_of_its_held_batch() {
-    let sent = Sent::to("100-1").await;
+    let sent = Sent::to("1001").await;
     sent.ends("MOVED").await;
     let whole = amount(&sent.batch);
     sent.the_bank_returns(whole - 1).await;

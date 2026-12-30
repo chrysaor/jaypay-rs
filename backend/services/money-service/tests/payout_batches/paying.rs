@@ -173,7 +173,7 @@ pub(super) struct Paying {
     encryption: String,
     front: String,
     told: Delivery,
-    clocks: [Clock; 2],
+    clock: Clock,
 }
 
 pub(super) struct Instance {
@@ -195,7 +195,7 @@ async fn payment_database(joined: &Joined) -> Database {
         .unwrap()
 }
 
-async fn shows_between_two_reconciliations(batches: &Batches, day: Date, at: Time) {
+pub(super) async fn shows_between_two_reconciliations(batches: &Batches, day: Date, at: Time) {
     let owner = batches.money.owner.pool();
     for _ in 0..200 {
         let mut none_starts = owner.begin().await.unwrap();
@@ -243,19 +243,14 @@ pub(super) const TUESDAY: Date = day(Month::January, 19);
 
 impl Paying {
     pub(super) async fn start() -> Self {
-        let mut joined = Joined::start().await;
+        let joined = Joined::start().await;
         joined.batches.limits(MOST, MOST, MOST).await;
         let pay = payment_database(&joined).await;
         pay.migrate(payment_service::adapter::persistence::migrations())
             .await
             .unwrap();
-        shows_between_two_reconciliations(&joined.batches, THURSDAY, TEN).await;
-        let clocks = [
-            Clock::showing(&pay, business_zone(), THURSDAY, TEN).await,
-            Clock::showing(&joined.bank, business_zone(), THURSDAY, TEN).await,
-        ];
+        let clock = Clock::showing(&pay, business_zone(), THURSDAY, TEN).await;
         let pay = payment_database(&joined).await;
-        joined.bank = joined.batches.money.postgres.banking_database().await;
         let money = &joined.batches.money;
         let routes = money_service::router(
             money.ledger.clone(),
@@ -308,7 +303,13 @@ impl Paying {
             money: ledger.between(routes, "money-service").await,
             banking: bank
                 .between(
-                    banking_service::banking_routes(banking(), Some(grants)),
+                    banking_service::banking_routes(banking(), Some(grants)).merge(
+                        banking_service::payout_account_routes(
+                            database.clone(),
+                            business_zone(),
+                            PretendBank::new(database.clone(), business_zone()),
+                        ),
+                    ),
                     "banking-service",
                 )
                 .await,
@@ -324,7 +325,7 @@ impl Paying {
             encryption: Uuid::new_v4().simple().to_string(),
             front: String::new(),
             told,
-            clocks,
+            clock,
         };
         let first = paying.instance().await;
         first
@@ -514,9 +515,8 @@ impl Paying {
 
     pub(super) async fn shows(&self, day: Date, at: Time) {
         shows_between_two_reconciliations(self.batches(), day, at).await;
-        for clock in &self.clocks {
-            clock.shows(day, at).await;
-        }
+        self.clock.shows(day, at).await;
+        self.joined.clock_of_the_bank.shows(day, at).await;
     }
 
     pub(super) async fn merchant(&self, id: &str, account: &str) -> String {

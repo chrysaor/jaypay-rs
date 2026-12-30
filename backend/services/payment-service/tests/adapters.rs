@@ -20,7 +20,10 @@ use jaypay_common::{
 use payment_service::{
     adapter::{banking::BankingService, membership::MembershipService},
     application::{Bank, Members},
-    domain::{AccountOnFile, BankAccount, BankAnswer, BankRefusal, Membership, MembershipId},
+    domain::{
+        AccountOnFile, BankAccount, BankAnswer, BankRefusal, Membership, MembershipId,
+        PayoutAccount,
+    },
 };
 use support::{serve, url};
 
@@ -62,6 +65,28 @@ async fn account(Path(member): Path<String>) -> Response {
         "17" => json(500, r#"{"status":500}"#),
         "18" => json(200, ""),
         "19" => json(204, ""),
+        _ => json(404, r#"{"status":404}"#),
+    }
+}
+
+async fn payout_account(Path(merchant): Path<String>) -> Response {
+    let named = |merchant: &str, account: &str, since: &str| {
+        json(
+            200,
+            format!(
+                r#"{{"merchantId":"{merchant}","accountId":"{account}","revision":2,"designatedAt":"{since}"}}"#
+            ),
+        )
+    };
+    match merchant.as_str() {
+        "9" => named("9", "51", "2027-01-14T01:00:00Z"),
+        "10" => json(404, r#"{"error":"PAYOUT_ACCOUNT_NOT_DESIGNATED"}"#),
+        "11" => named("9", "51", "2027-01-14T01:00:00Z"),
+        "12" => named("12", "051", "2027-01-14T01:00:00Z"),
+        "13" => named("13", "51", "soon"),
+        "14" => json(200, "not json"),
+        "15" => json(503, r#"{"error":"PAYOUT_ACCOUNT_NOT_DESIGNATED"}"#),
+        "16" => json(403, r#"{"error":"PAYOUT_ACCOUNT_CALLER_NOT_ALLOWED"}"#),
         _ => json(404, r#"{"status":404}"#),
     }
 }
@@ -123,6 +148,7 @@ async fn banking() -> (BankingService, Requests) {
     let requests = Requests::default();
     let router = Router::new()
         .route("/banking/account/{member}", get(account))
+        .route("/banking/payout-accounts/{merchant}", get(payout_account))
         .route("/banking/firmbanking/request", post(firmbanking))
         .route("/banking/firmbanking/inquire", post(inquire))
         .with_state(requests.clone());
@@ -153,12 +179,34 @@ async fn reads_the_registered_account_from_the_banking_service() {
 
     assert_eq!(
         banking.registered_account(&member("9")).await.unwrap(),
-        AccountOnFile::Valid(account_at("jaybank", "123-456-789"), Some(3), None)
+        AccountOnFile::Valid(account_at("jaybank", "123-456-789"), Some(3))
     );
     assert_eq!(
         banking.registered_account(&member("12")).await.unwrap(),
-        AccountOnFile::Valid(account_at("", "777"), None, None)
+        AccountOnFile::Valid(account_at("", "777"), None)
     );
+}
+
+#[tokio::test]
+async fn a_merchant_has_no_payout_account_only_when_banking_service_says_so() {
+    let (banking, _) = banking().await;
+    let silent = BankingService::new(client(), Url::parse("http://127.0.0.1:1").unwrap());
+
+    assert_eq!(
+        banking.payout_account(&member("9")).await.unwrap(),
+        Some(PayoutAccount {
+            account_id: 51,
+            designated_at: jaypay_common::instant::parse("2027-01-14T01:00:00Z").unwrap(),
+        })
+    );
+    assert_eq!(banking.payout_account(&member("10")).await.unwrap(), None);
+    for unread in ["11", "12", "13", "14", "15", "16", "17"] {
+        assert!(
+            banking.payout_account(&member(unread)).await.is_err(),
+            "{unread}"
+        );
+    }
+    assert!(silent.payout_account(&member("9")).await.is_err());
 }
 
 #[tokio::test]

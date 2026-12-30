@@ -420,6 +420,7 @@ impl JayPay {
             .route("/ledger/reconciliation", get(reconciliation))
             .route("/ledger/merchants", get(merchant_ledgers))
             .route("/banking/account/{member}", get(account))
+            .route("/banking/payout-accounts/{member}", get(payout_account))
             .route("/banking/info", post(check_account))
             .route("/banking/payout-batches/prepare", post(prepare_batch))
             .route(
@@ -914,6 +915,21 @@ async fn account(State(jaypay): State<JayPay>, Path(member): Path<String>) -> Re
             None => respond(404, ""),
         }
     })
+}
+
+async fn payout_account(State(jaypay): State<JayPay>, Path(member): Path<String>) -> Response {
+    if jaypay.with(|ledger| ledger.accounts.contains_key(&member)) {
+        respond(
+            200,
+            json!({
+                "merchantId": member, "accountId": "1", "revision": 1,
+                "designatedAt": "2026-01-05T00:00:00Z", "eligibleAt": "2026-01-07T00:00:00Z",
+            })
+            .to_string(),
+        )
+    } else {
+        respond(404, r#"{"error":"PAYOUT_ACCOUNT_NOT_DESIGNATED"}"#)
+    }
 }
 
 async fn check_account(State(jaypay): State<JayPay>, body: Bytes) -> Response {
