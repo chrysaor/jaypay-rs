@@ -40,7 +40,7 @@ Registered bank accounts and firm banking requests against a fake bank.
 | --- | --- |
 | Host port | none |
 | Memory limit | `64m` |
-| Database | PostgreSQL `banking`, tables `approved_remittance`, `admitted_remittance`, `registered_bank_account`, `bank_account_change`, `bank_transfer`, `bank_transfer_closing`, `bank_statement`, `bank_statement_line`, `bank_statement_run`, `bank_statement_schedule`, `bank_statement_difference`, `bank_statement_difference_change`, `bank_statement_issue`, `bank_statement_listed_day`, `bank_statement_list_unanswered`, `bank_statement_disagreement`, `pretend_bank_booking_correction`, `pretend_bank_statement_issue`, `scheduled_job`, `scheduled_job_change` and `scheduled_job_run`, and the views `bank_statement_in_force` and `bank_statement_line_in_force` |
+| Database | PostgreSQL `banking`, tables `approved_remittance`, `admitted_remittance`, `registered_bank_account`, `bank_account_change`, `bank_transfer`, `bank_transfer_closing`, `old_payout_sender_closure`, `bank_statement`, `bank_statement_line`, `bank_statement_run`, `bank_statement_schedule`, `bank_statement_difference`, `bank_statement_difference_change`, `bank_statement_issue`, `bank_statement_listed_day`, `bank_statement_list_unanswered`, `bank_statement_disagreement`, `pretend_bank_booking_correction`, `pretend_bank_statement_issue`, `scheduled_job`, `scheduled_job_change` and `scheduled_job_run`, and the views `bank_statement_in_force` and `bank_statement_line_in_force` |
 | Calls | `membership-service`, `money-service`, `remittance-service` |
 | Called by | `membership-service`, `money-service`, `payment-service`, `remittance-service`, `wallet-service`, `gateway` |
 | Kafka | none |

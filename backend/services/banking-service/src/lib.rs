@@ -1,7 +1,7 @@
 #[cfg(feature = "failpoints")]
 macro_rules! failpoint {
     ($banking:expr, $name:ident) => {
-        fail_parallel::fail_point!($banking.failpoints.clone(), $crate::failpoints::$name)
+        fail_parallel::fail_point_async!($banking.failpoints.clone(), $crate::failpoints::$name)
     };
 }
 
