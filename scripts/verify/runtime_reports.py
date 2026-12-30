@@ -5,6 +5,7 @@ import re
 import sys
 
 import image_scan
+import runtime_identity
 from runtime_inventory import INVALID, LIMIT, compare_notices, observations, require, unique_fields
 
 
@@ -61,6 +62,7 @@ def policy_entries(text, today):
 
 def compare(data, now, exceptions, version):
     require("runtime" not in data and "attestations" not in data)
+    data, expected, configs = runtime_identity.resolve(data)
     result, targets, versions, listed = observations(data)
     records, seen, errors = [], {}, set()
     unused, unfixed = set(), set()
@@ -82,6 +84,13 @@ def compare(data, now, exceptions, version):
                 errors.add(target)
             image = name + "@" + digest
             report = validate(record, image, platform, now, version)
+            if target in expected:
+                metadata = report["Metadata"]
+                require(metadata["ImageID"] == configs[digest])
+                require(report["ArtifactName"] == image and image in metadata["RepoDigests"])
+                for reference in metadata["RepoDigests"]:
+                    child = reference.partition("@")[2]
+                    require(child not in configs or configs[child] == metadata["ImageID"])
             policy = exceptions if target not in versions or set(versions[target]) == {data["approved"]} else []
             scan = image_scan.evaluate(image, report, policy, now.date(), policy_name(name, target in versions))
             for entries, keys in ((scan["unused"], unused), (scan["unfixed"], unfixed)):
