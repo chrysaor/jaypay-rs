@@ -2,15 +2,24 @@ mod support;
 
 use std::{sync::Arc, time::Duration};
 
+use banking_service::NAME;
 use banking_service::{
     adapter::{bank::PretendBank, old_payout_sender, web},
     application::TransferFailed,
     domain::{BankTransfer, OLD_PAYOUT_REQUEST_PREFIX, StaffReason, TransferStatus},
     failpoints::{FailPointRegistry, TRANSFER_AFTER_BANK, TRANSFER_BEFORE_BANK},
 };
-use jaypay_common::{database::Database, metrics::Metrics};
+use jaypay_common::{
+    database::Database,
+    metrics::Metrics,
+    service_identity::{Guard, TOKEN_HEADER, guard},
+};
 use reqwest::StatusCode;
-use support::{Banking, Members, Postgres, TEST_TIMEOUT, company_sends, generated, new_request_id};
+use support::{
+    Banking, Members, Postgres, TEST_TIMEOUT, company_sends, generated,
+    identity::{PAYMENT, REMITTANCE, proven, subject},
+    new_request_id,
+};
 use tokio::{task::JoinHandle, time::sleep};
 
 const SHORT_OF_A_LOCK_WAIT: Duration = Duration::from_millis(400);
@@ -502,4 +511,38 @@ async fn only_transfers_of_the_old_sender_are_asked_about_and_not_by_a_member() 
         .await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{answer}");
     assert_eq!(answer["error"], "OLD_TRANSFERS_NOT_FOR_A_MEMBER");
+}
+
+#[tokio::test]
+async fn payment_service_reads_what_the_old_transfers_prove_with_a_proven_identity_and_no_other_service()
+ {
+    let postgres = Postgres::start().await;
+    let members = Members::new();
+    let sender = Sender::on(&postgres, &members).await;
+    let (verifier, [payment, remittance]) =
+        proven(NAME, [&subject(PAYMENT), &subject(REMITTANCE)]).await;
+    let guarded = Guard::proven(NAME, &Metrics::default(), verifier);
+    let address = support::serve(guard(
+        banking_service::router(sender.banking.clone()),
+        guarded,
+    ))
+    .await;
+    let asked = |token: reqwest::header::HeaderValue| {
+        reqwest::Client::new()
+            .get(format!(
+                "http://{address}{TRANSFERS}?requestId={}",
+                old_payout()
+            ))
+            .header(TOKEN_HEADER, token)
+            .send()
+    };
+
+    let answered = asked(payment).await.unwrap();
+    assert_eq!(answered.status(), StatusCode::OK);
+    let answer: serde_json::Value = answered.json().await.unwrap();
+    assert_eq!(answer["closed"], false, "{answer}");
+    assert_eq!(
+        asked(remittance).await.unwrap().status(),
+        StatusCode::FORBIDDEN
+    );
 }

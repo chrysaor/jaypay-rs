@@ -5,6 +5,7 @@
     "GET /banking/statement-reconciliation/issues": ["money-service"],
     "GET /banking/statement-reconciliation/statements/{day}/in-force": ["money-service"],
     "GET /banking/statement-reconciliation/statements/{day}/in-force/lines": ["money-service"],
+    "GET /banking/old-payout-sender/transfers": ["payment-service"],
     "GET /banking/payout-accounts/{merchantId}": ["payment-service"],
     "POST /banking/payout-accounts/{merchantId}/designation": ["payment-service"],
     "POST /banking/payout-accounts/{merchantId}/designation/preview": ["payment-service"],
