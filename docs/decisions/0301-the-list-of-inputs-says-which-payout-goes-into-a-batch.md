@@ -38,6 +38,7 @@ Option 1 is less code now and leaves the handover as an update without a record.
 ## What we gave up
 
 - The reads of a batch join one more table.
+- Migration `0112` makes the table and `0113` lists the payouts that were marked before. They are two, so that the lock the foreign key takes on `payout_obligation` is released before the history is read.
 - A release between migration `0088` and `0112` that ran against this schema would not see a payout that this release recorded for a batch. No such release was tagged.
 
 ## When to decide again
