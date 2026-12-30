@@ -850,12 +850,13 @@ Response body: `object`
 
 ### POST `/banking/payout-accounts/{merchantId}/designation`
 
-`POST /banking/payout-accounts/{merchantId}/designation` makes the first designation of a merchant. Only payment-service with its proven name, or 403 `PAYOUT_ACCOUNT_CALLER_NOT_ALLOWED`. A merchant that has a designation keeps it, and the request is answered with it whatever it names, so a repeat and a second source change nothing. `source` says why it is made: `ADMISSION`, `SEED` for a merchant of before, or `MERCHANT` when the merchant named the account itself, or 400 `INVALID_DESIGNATION_SOURCE`. The bank confirms the account for `holderBusinessNumber`, as in the `PUT`, and the number is kept with the designation for the changes after it. The first designation waits like every other.
+`POST /banking/payout-accounts/{merchantId}/designation` makes the first designation of a merchant. Only payment-service with its proven name, or 403 `PAYOUT_ACCOUNT_CALLER_NOT_ALLOWED`. A merchant that has a designation keeps it, and the request is answered with it whatever it names, so a repeat and a second source change nothing. `source` says why it is made: `ADMISSION`, `SEED` for a merchant of before, or `MERCHANT` when the merchant named the account itself, or 400 `INVALID_DESIGNATION_SOURCE`. The account is named in one way, or 400 `INVALID_PAYOUT_ACCOUNT`: `accountRegistration`, the id of a [registration](#post-bankingaccountregister) of this member, or `bankCode` with `bankAccountNumber`. A registration is read by its id, so a later change of the funding account does not change what is designated. A registration of another member or of none is 404 `REGISTERED_ACCOUNT_NOT_FOUND`. A written bank name that is not known to mean one bank of the list is 409 `BANK_NAME_NOT_LISTED`, and nothing is guessed. The bank confirms the account for `holderBusinessNumber`, as in the `PUT`, and the number is kept with the designation for the changes after it. The first designation waits like every other.
 
 Request body: `object`
 
 | Field | Type |
 | --- | --- |
+| `accountRegistration` | `string` |
 | `bankAccountNumber` | `string` |
 | `bankCode` | `string` |
 | `holderBusinessNumber` | `string` |

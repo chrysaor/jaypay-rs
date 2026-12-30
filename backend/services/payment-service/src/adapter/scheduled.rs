@@ -1,11 +1,21 @@
 use jaypay_common::jobs::{Begun, Definition, Job, LastRun, OpenRun, Standing};
 use sqlx::PgConnection;
 
-use super::{batch_payouts::BatchPayouts, ledger_pass::LedgerPass};
+use super::{
+    batch_payouts::BatchPayouts, first_payout_accounts::FirstPayoutAccounts,
+    ledger_pass::LedgerPass,
+};
 
 pub enum Scheduled {
     Check(Box<LedgerPass>),
     Payouts(BatchPayouts),
+    FirstAccounts(Box<FirstPayoutAccounts>),
+}
+
+impl From<FirstPayoutAccounts> for Scheduled {
+    fn from(accounts: FirstPayoutAccounts) -> Self {
+        Self::FirstAccounts(Box::new(accounts))
+    }
 }
 
 impl From<LedgerPass> for Scheduled {
@@ -25,6 +35,7 @@ macro_rules! of_the_job {
         match $scheduled {
             Self::Check($job) => $asked,
             Self::Payouts($job) => $asked,
+            Self::FirstAccounts($job) => $asked,
         }
     };
 }
@@ -62,6 +73,7 @@ impl Job for Scheduled {
         match self {
             Self::Check(job) => Job::turn(job.as_ref()).await,
             Self::Payouts(job) => Job::turn(job).await,
+            Self::FirstAccounts(job) => Job::turn(job.as_ref()).await,
         }
     }
 

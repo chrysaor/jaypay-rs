@@ -2175,6 +2175,7 @@ impl Merchants for PgStore {
         request: &AdmissionRequest,
         account_registration: i64,
         fee_rate: FeeRate,
+        designates_its_payout_account: bool,
     ) -> Result<Admitted, StoreFailed> {
         let enrolled = Merchant {
             id: request.merchant.clone(),
@@ -2228,6 +2229,17 @@ impl Merchants for PgStore {
             }
             Err(failure) => return Err(failed(failure)),
         };
+        if stored && designates_its_payout_account {
+            sqlx::query(
+                "INSERT INTO first_payout_account (merchant_id, account_registration, source) \
+                 VALUES ($1, $2, 'ADMISSION')",
+            )
+            .bind(request.merchant.number())
+            .bind(account_registration)
+            .execute(&mut *transaction)
+            .await
+            .map_err(failed)?;
+        }
         transaction.commit().await.map_err(failed)?;
         Ok(if stored {
             Admitted::Stored

@@ -468,6 +468,19 @@ impl Payment {
         .unwrap()
     }
 
+    pub fn first_payout_accounts(
+        &self,
+        instance: &str,
+    ) -> payment_service::adapter::first_payout_accounts::FirstPayoutAccounts {
+        payment_service::first_payout_accounts(
+            self.database.pool().clone(),
+            self.neighbours.banking.clone(),
+            &Metrics::default(),
+            instance.to_owned(),
+        )
+        .unwrap()
+    }
+
     pub fn client(&self) -> &reqwest::Client {
         &self.client
     }

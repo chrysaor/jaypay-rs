@@ -7,7 +7,7 @@ use tracing::error;
 use crate::{
     application::{
         StoreFailed,
-        payout_accounts::{Designations, Kept},
+        payout_accounts::{Designations, Kept, WrittenAccount},
     },
     domain::{
         BusinessNumber,
@@ -161,6 +161,27 @@ impl PgDesignations {
 }
 
 impl Designations for PgDesignations {
+    async fn registered(
+        &self,
+        merchant_id: i64,
+        registration: i64,
+    ) -> Result<Option<WrittenAccount>, StoreFailed> {
+        let mut connection = self.database.acquire().await.map_err(failed)?;
+        let written: Option<(Option<String>, Option<String>)> = sqlx::query_as(
+            "SELECT bank_name, bank_account_number FROM registered_bank_account \
+             WHERE registered_bank_account_id = $1 AND membership_id = $2",
+        )
+        .bind(registration)
+        .bind(merchant_id.to_string())
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(failed)?;
+        Ok(written.map(|(bank_name, account_number)| WrittenAccount {
+            bank_name: bank_name.unwrap_or_default(),
+            account_number: account_number.unwrap_or_default(),
+        }))
+    }
+
     async fn current(&self, merchant_id: i64) -> Result<Option<Designation>, StoreFailed> {
         let mut connection = self.database.acquire().await.map_err(failed)?;
         last_of(&mut connection, merchant_id).await.map_err(failed)

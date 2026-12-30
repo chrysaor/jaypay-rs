@@ -580,6 +580,7 @@ pub trait Merchants {
         request: &AdmissionRequest,
         account_registration: i64,
         fee_rate: FeeRate,
+        designates_its_payout_account: bool,
     ) -> impl Future<Output = Result<Admitted, StoreFailed>> + Send;
 
     fn merchant(
@@ -1529,6 +1530,7 @@ const PERMIT_CLOSE_ATTEMPTS: usize = 3;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PayoutPolicy {
     pub in_batches: bool,
+    pub designate_first_accounts: bool,
     pub payments_a_page: u16,
     pub payouts_a_request: u16,
     pub processing_alert: Duration,
@@ -1542,6 +1544,7 @@ impl Default for PayoutPolicy {
     fn default() -> Self {
         Self {
             in_batches: false,
+            designate_first_accounts: false,
             payments_a_page: 1_000,
             payouts_a_request: 100,
             processing_alert: Duration::from_secs(3600),
@@ -3028,7 +3031,12 @@ where
         }
         match self
             .store
-            .admit(request, registration, self.fee_rate)
+            .admit(
+                request,
+                registration,
+                self.fee_rate,
+                self.payouts.designate_first_accounts,
+            )
             .await?
         {
             Admitted::BusinessNumberTaken => return Err(AdmissionRefused::BusinessNumberTaken),

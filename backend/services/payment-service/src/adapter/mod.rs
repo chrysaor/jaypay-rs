@@ -3,6 +3,7 @@ pub mod banking;
 pub mod batch_payouts;
 pub mod csv;
 pub mod encryption;
+pub mod first_payout_accounts;
 pub mod flow;
 pub mod ledger;
 pub mod ledger_findings;
