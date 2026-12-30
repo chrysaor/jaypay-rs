@@ -5,7 +5,7 @@ use super::{
     evidence::{EvidenceLedger, deliver_what_is_due, worker},
     support::{
         Banking,
-        payout_sender::{Ledger, Sender, batch, key_of, paid_to, queued, registered},
+        payout_sender::{Ledger, Sender, batch, key_of, paid_to, queued, registered, terms_of},
     },
 };
 
@@ -47,7 +47,7 @@ impl Closed {
     }
 
     fn told(&self) -> Value {
-        let mut told = self.batch.clone();
+        let mut told = terms_of(&self.batch);
         told["accountId"] = json!("1");
         told["attemptKey"] = json!(key_of(&self.batch));
         told["kind"] = json!("NOT_SENT");

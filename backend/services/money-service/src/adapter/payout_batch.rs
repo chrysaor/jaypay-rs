@@ -546,6 +546,7 @@ pub struct BatchDispatch {
     pub batch_id: Uuid,
     pub merchant_id: i64,
     pub account_id: i64,
+    pub payout_day: Date,
     pub amount: i64,
 }
 
@@ -586,12 +587,13 @@ async fn granted(
     lock_merchant(tx, asked.merchant_id).await?;
     let Some(closed) = sqlx::query_scalar::<_, bool>(
         "SELECT closed_at IS NOT NULL FROM payout_batch \
-         WHERE batch_id = $1 AND merchant_id = $2 AND amount = $3 AND currency = $4",
+         WHERE batch_id = $1 AND merchant_id = $2 AND amount = $3 AND currency = $4 AND payout_day = $5",
     )
     .bind(asked.batch_id)
     .bind(asked.merchant_id)
     .bind(asked.amount)
     .bind(CURRENCY)
+    .bind(asked.payout_day)
     .fetch_optional(&mut *tx)
     .await?
     else {

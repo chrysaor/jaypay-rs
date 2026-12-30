@@ -270,7 +270,7 @@ impl Batches {
             "batchId": batch["batchId"], "merchantId": batch["merchantId"],
             "accountId": ACCOUNT.to_string(),
             "attemptKey": format!("payout-batch-{}", batch["batchId"].as_str().unwrap()),
-            "amount": batch["amount"], "currency": "KRW",
+            "payoutDay": batch["payoutDay"], "amount": batch["amount"], "currency": "KRW",
             "controlIncarnation": incarnation.to_string(), "controlRevision": revision,
             "callId": uuid::Uuid::new_v4().to_string(),
         })

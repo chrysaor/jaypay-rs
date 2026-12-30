@@ -1243,10 +1243,11 @@ const BATCH: &str = "payout-batch-01997c3f-0000-7000-8000-000000000077";
 async fn confirmed_payout() -> Books {
     let books = Books::start().await;
     let day = books.day(2).await;
-    books.sql("INSERT INTO registered_bank_account (registered_bank_account_id,membership_id,bank_name,bank_account_number,linked_status_is_valid)
-              VALUES (1,'13','KB','100-1',true)").await;
-    books.sql("INSERT INTO payout_batch_attempt (batch_id,attempt_key,merchant_id,account_id,amount,currency,control_incarnation,control_revision)
-              VALUES ('01997c3f-0000-7000-8000-000000000077','payout-batch-01997c3f-0000-7000-8000-000000000077',13,1,500,'KRW',gen_random_uuid(),4)").await;
+    books.sql("INSERT INTO merchant_bank_account (account_id,merchant_id,bank_code,account_number) VALUES (1,13,'004','100-1')").await;
+    books.sql("INSERT INTO payout_designation (merchant_id,revision,account_id,holder_business_number,source,actor,designated_at,eligible_at)
+              VALUES (13,1,1,'0000000017','MERCHANT','13',now() - interval '9 days',now() - interval '7 days')").await;
+    books.sql("INSERT INTO payout_batch_attempt (batch_id,attempt_key,merchant_id,account_id,designation_revision,payout_day,amount,currency,control_incarnation,control_revision)
+              VALUES ('01997c3f-0000-7000-8000-000000000077','payout-batch-01997c3f-0000-7000-8000-000000000077',13,1,1,current_date,500,'KRW',gen_random_uuid(),4)").await;
     books.execute("UPDATE payout_batch_attempt SET recorded_at = ($2::timestamp + $3::interval) AT TIME ZONE $4 WHERE attempt_key = $1",
         BATCH, day, "10 hours").await;
     sqlx::query(

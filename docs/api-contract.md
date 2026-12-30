@@ -800,14 +800,15 @@ Response body: `object`
 
 ### GET `/banking/payout-accounts/{merchantId}`
 
-`GET /banking/payout-accounts/{merchantId}` answers the account a merchant is paid to. It and the two routes after it exist only with `BANKING_PAYOUT_ACCOUNTS`, which is off, and the gateway has none of them. No payout reads this account yet. Decision [0296](decisions/0296-a-merchant-has-a-payout-account-of-its-own-checked-where-the-money-leaves.md).
+`GET /banking/payout-accounts/{merchantId}` answers the account a merchant is paid to. It and the two routes after it exist only with `BANKING_PAYOUT_ACCOUNTS`, which is off, and the gateway has none of them. The [batches of payouts](#post-bankingpayout-batchesprepare) go to this account, and the payouts of the old sender still go to the funding account. Decision [0296](decisions/0296-a-merchant-has-a-payout-account-of-its-own-checked-where-the-money-leaves.md).
 
-It answers the merchant itself through the customer site, the staff through the admin console and payment-service with its proven name. Another member is refused with 403 `NOT_YOUR_MEMBERSHIP` and every other caller with 403 `PAYOUT_ACCOUNT_CALLER_NOT_ALLOWED`. A merchant without a designation is 404 `PAYOUT_ACCOUNT_NOT_DESIGNATED`, and its [funding account](#get-bankingaccountmembershipid) is never answered in its place. `bankAccountNumber` shows the last four characters only, to everybody and also in a 409. `revision` counts the designations of the merchant from 1. `eligibleAt` is the first moment a payout may leave to this account: 09:00 in the business time zone on the second Korean banking day after the day of `designatedAt`.
+It answers the merchant itself through the customer site, the staff through the admin console and payment-service with its proven name. Another member is refused with 403 `NOT_YOUR_MEMBERSHIP` and every other caller with 403 `PAYOUT_ACCOUNT_CALLER_NOT_ALLOWED`. A merchant without a designation is 404 `PAYOUT_ACCOUNT_NOT_DESIGNATED`, and its [funding account](#get-bankingaccountmembershipid) is never answered in its place. `bankAccountNumber` shows the last four characters only, to everybody and also in a 409. `revision` counts the designations of the merchant from 1. `accountId` stays the same when the merchant comes back to an account. `eligibleAt` is the first moment a payout may leave to this account: 09:00 in the business time zone on the second Korean banking day after the day of `designatedAt`.
 
 Response body: `object`
 
 | Field | Type |
 | --- | --- |
+| `accountId` | `string` |
 | `bankAccountNumber` | `string` |
 | `bankCode` | `string` |
 | `bankName` | `string` |
@@ -905,20 +906,30 @@ Sends one [batch of payouts](decisions/0291-a-merchant-is-paid-once-a-banking-da
 | --- | --- |
 | `batchId` | The UUID v7 the ledger gave the batch, in lowercase with hyphens |
 | `merchantId` | The id of the merchant as a string |
+| `payoutDay` | The day of the batch in the ledger, as `2027-01-14` |
 | `amount` | 1 through 100000000000, which the [largest batch of a merchant](runbooks/payout-budget-limits.md#the-limits-of-a-batch) cannot exceed either. The limit of a transfer and of a top-up stays 10000000 |
 | `currency` | `KRW` |
 | `controlIncarnation` | The incarnation of the payout control, a UUID |
 | `controlRevision` | The revision of the payout control the caller just read, above 0 |
 
-Banking names the key of the batch itself, `payout-batch-{batchId}`, and chooses the account. It records the attempt if none exists, and binds it to the [current account](#get-bankingaccountmembershipid) of the merchant in the statement that inserts it. A merchant without a current account gives 409 and no attempt. So does an account to which the bank refused an earlier batch because no such account exists, because it is suspended or because its holder is another, until the merchant registers another account. A refusal for another reason leaves the account in use. The attempt keeps its account, and a batch has at most one attempt. A repeat is the same request when the batch, the merchant, the amount, the currency and the control incarnation agree with the attempt. The control revision is not compared.
+Banking names the key of the batch itself, `payout-batch-{batchId}`, and chooses the account. It records the attempt if none exists, and binds it to the last revision of the [payout account](#get-bankingpayout-accountsmerchantid) of the merchant in the statement that inserts it. A merchant without a payout account gives 409 and no attempt, and its funding account is never taken in its place. So does an account to which the bank refused an earlier batch because no such account exists, because it is suspended or because its holder is another, until the merchant changes its payout account. A refusal for another reason leaves the account in use. The attempt keeps its account, its revision and its day, and a batch has at most one attempt. A repeat is the same request when the batch, the merchant, the payout day, the amount, the currency and the control incarnation agree with the attempt. The control revision is not compared.
 
-When the key has a record at the bank, bank evidence other than `NEVER_RECEIVED` or a delivery, banking asks the simulated bank about the key as the inquiry does, and neither asks the ledger nor sends. Otherwise every request asks the ledger for a grant, with the control incarnation and revision of the request. Only with `BANKING_SIMULATE_PAYOUTS=true` does a grant book the transfer in the simulated bank, in the one transaction that finds, under the lock of the key, that the key still has none of those records. That transaction writes the revision of the reservation, which the grant names, into the attempt and queues the evidence for the ledger.
+When the key has a record at the bank, bank evidence other than `NEVER_RECEIVED` or a delivery, banking asks the simulated bank about the key as the inquiry does, and neither asks the ledger nor sends. Otherwise it checks, under the lock of the merchant that a change of the account takes too, whether the batch may leave now. The first line that applies decides:
 
-A 202 with an empty body tells none of these apart: a booking, an inquiry, a grant that was not used and a lost reply of the ledger all give it. A refusal of the ledger for a batch that has no record at the bank, a request that differs from the attempt and a key an ordinary transfer holds give 409. A refusal of the ledger only says not to send. If another instance sent the batch meanwhile, banking asks the bank about it and answers 202. So a 409 never says that the bank refused, and the inquiry goes on after it. A malformed request gives 400, an unverified caller 403 and a storage error 503. The same request can be sent again after every answer. See [0272](decisions/0272-an-open-reservation-is-granted-again-and-a-key-is-sent-only-while-the-bank-has-no-record-of-it.md) and [0278](decisions/0278-banking-service-chooses-the-account-of-a-payout.md).
+| What it finds | What it does |
+| --- | --- |
+| The payout account has a later revision than the attempt, also when the merchant came back to the same account | Closes the batch as `NOT_SENT` |
+| The payout day is over in the business time zone | Closes the batch as `NOT_SENT` |
+| It is before `eligibleAt` of the account, before 09:00 or before the payout day, or today is no Korean banking day or a day this release does not list | Leaves the batch open. The next request looks again |
+| None of these | Goes on |
+
+A batch that goes on asks the ledger for a grant, with the control incarnation and revision of the request. Only with `BANKING_SIMULATE_PAYOUTS=true` does a grant book the transfer in the simulated bank, in the one transaction that finds, under the lock of the key, that the key still has none of those records and that the batch may still leave by the same check. A batch whose account or day changed while the ledger answered is closed there and not sent. That transaction writes the revision of the reservation, which the grant names, into the attempt and queues the evidence for the ledger.
+
+A 202 with an empty body tells none of these apart: a booking, an inquiry, a batch that waits, one that was closed as not sent, a grant that was not used and a lost reply of the ledger all give it. A refusal of the ledger for a batch that has no record at the bank, a request that differs from the attempt and a key an ordinary transfer holds give 409. A refusal of the ledger only says not to send. If another instance sent the batch meanwhile, banking asks the bank about it and answers 202. So a 409 never says that the bank refused, and the inquiry goes on after it. A malformed request gives 400, an unverified caller 403 and a storage error 503. The same request can be sent again after every answer. See [0272](decisions/0272-an-open-reservation-is-granted-again-and-a-key-is-sent-only-while-the-bank-has-no-record-of-it.md) and [0278](decisions/0278-banking-service-chooses-the-account-of-a-payout.md).
 
 ### POST `/banking/payout-batches/inquire`
 
-The same switch and caller apply. The request contains only `batchId`. Banking asks the bank about the key of the batch and records the answer when the answer or the code of its refusal differs from the last one recorded. An answer that proves a movement, a refusal or a cancellation queues its delivery to the ledger, and one that contradicts the evidence before it holds the batch. The inquiry cannot request a grant or send money, and once the ledger took the movement it no longer asks the bank. It gives 202 with an empty body, 404 for a batch without an attempt, 409 when the record of the bank is of another transfer or an ordinary transfer holds the key, and 400, 403 and 503 as above.
+The same switch and caller apply. The request contains only `batchId`. A batch that never went to the bank and whose account or day is over is closed as `NOT_SENT`, as in the preparation. For every other batch banking asks the bank about the key of the batch and records the answer when the answer or the code of its refusal differs from the last one recorded. An answer that proves a movement, a refusal or a cancellation queues its delivery to the ledger, and one that contradicts the evidence before it holds the batch. The inquiry cannot request a grant or send money, and once the ledger took the movement it no longer asks the bank. It gives 202 with an empty body, 404 for a batch without an attempt, 409 when the record of the bank is of another transfer or an ordinary transfer holds the key, and 400, 403 and 503 as above.
 
 ### POST `/banking/payout-batches/{batchId}/cancel-requests`
 
@@ -3830,7 +3841,7 @@ Request body: `object`
 | `accountCurrentSince` | `instant, null` |
 | `currency` | `string` |
 
-`payoutDay` is today in the business time zone, as `YYYY-MM-DD`. `accountId` is the current registration of the bank account of the merchant, and `accountCurrentSince` the `currentSince` [banking-service answers for it](#get-bankingaccountmembershipid). A request without it is taken as one whose account is not known to be new. The request names no payment and no amount. The ledger takes every payout it recorded [for a batch](#post-ledgerpayout-batchespayouts) that sends money and is in no batch that is open or moved, and closes that target in the request: it keeps the place of the last payout, the count and the sum. A payout recorded later waits for the next payout day. The request ends there, and a job [fills the draft and makes the batch](flow-states.md#the-draft-of-a-batch). Send the same request again to read how far it is.
+`payoutDay` is today in the business time zone, as `YYYY-MM-DD`. `accountId` is the `accountId` of the payout account of the merchant, and `accountCurrentSince` the `designatedAt` [banking-service answers for it](#get-bankingpayout-accountsmerchantid). A request without it is taken as one whose account is not known to be new. The request names no payment and no amount. The ledger takes every payout it recorded [for a batch](#post-ledgerpayout-batchespayouts) that sends money and is in no batch that is open or moved, and closes that target in the request: it keeps the place of the last payout, the count and the sum. A payout recorded later waits for the next payout day. The request ends there, and a job [fills the draft and makes the batch](flow-states.md#the-draft-of-a-batch). Send the same request again to read how far it is.
 
 A 200 carries `decision`:
 
@@ -3849,7 +3860,7 @@ A 200 carries `decision`:
 | `HELD_BY_EVIDENCE` | A batch of the merchant has a [hold](#post-ledgerpayout-batchesevidence). One with the reason `PAYOUTS_DO_NOT_MATCH` ends when a [check](#post-ledgerpayout-progressbatchesbatchidrecheck) finds every payment as recorded. The others end when [one person asks to release them and another approves](#post-ledgerpayout-progressbatchesbatchidhold-release) |
 | `LAST_BATCH_UNFINISHED` | The job confirms, reverses or releases the rest of the payments of the batch in `waitsFor`, see [the work on them](flow-states.md#the-work-on-the-payments-of-a-batch) |
 | `TOO_MANY_PAYMENTS` | More than 10,000 payments are ready, and no batch is made of a part of them. Nothing yet, see [0291](decisions/0291-a-merchant-is-paid-once-a-banking-day-by-one-transfer-for-many-payments.md) |
-| `NEW_ACCOUNT_NEEDED` | The merchant registers another account than the one the bank refused. After a return it registers another account than the one the money came back from, and after the ledger took the return: `accountCurrentSince` has to be later than the time the ledger recorded the return |
+| `NEW_ACCOUNT_NEEDED` | The merchant changes its payout account to another one than the bank refused. After a return it changes to another account than the one the money came back from, and after the ledger took the return: `accountCurrentSince` has to be later than the time the ledger recorded the return |
 | `RETURN_NOT_ON_THE_STATEMENT` | The bank sent a batch of the merchant back, its payments are in no later batch, and no line of a bank statement agrees with the return, or the line that agreed was changed. The statement of that day ends it. See [money that came back](flow-states.md#money-that-came-back-leaves-again) |
 | `OWES_MORE` | Later sales bring what is sent up to what the merchant owes |
 | `LIMIT_NOT_APPROVED`, `OVER_THE_MAXIMUM` | Two people approve a larger batch, see [the runbook](runbooks/payout-budget-limits.md#the-limits-of-a-batch) |
@@ -3871,17 +3882,18 @@ Request body: `object`
 | `merchantId` | `string` |
 | `accountId` | `string` |
 | `attemptKey` | `string` |
+| `payoutDay` | `string` |
 | `amount` | `integer` |
 | `currency` | `string` |
 | `controlIncarnation` | `string` |
 | `controlRevision` | `integer` |
 | `callId` | `string` |
 
-`attemptKey` is `payout-batch-` and the `batchId`. The control values are the current ones. The first grant stores the account and the control revision and adds the amount to the usage of the round and to what is unresolved. An exact repeat for an open batch answers `GRANTED_NOW` again, with the `controlRevision` of the first grant and without another charge. A granted batch that is closed or [held](#post-ledgerpayout-batchesevidence) answers `INQUIRE_ONLY`. So does a granted batch that sends returned money again once the line of that return no longer agrees with a statement, because the transfer may have left already. A stop, a deciding run, older control values, other terms, another account, a batch above the largest amount of its merchant, a merchant with a held batch, a first grant while the [work](flow-states.md#the-work-on-the-payments-of-a-batch) on another batch of the merchant is not done, and a limit without room give 409.
+`attemptKey` is `payout-batch-` and the `batchId`. `payoutDay` has to be the day of the batch. The control values are the current ones. The first grant stores the account and the control revision and adds the amount to the usage of the round and to what is unresolved. An exact repeat for an open batch answers `GRANTED_NOW` again, with the `controlRevision` of the first grant and without another charge. A granted batch that is closed or [held](#post-ledgerpayout-batchesevidence) answers `INQUIRE_ONLY`. So does a granted batch that sends returned money again once the line of that return no longer agrees with a statement, because the transfer may have left already. A stop, a deciding run, older control values, other terms, another account, a batch above the largest amount of its merchant, a merchant with a held batch, a first grant while the [work](flow-states.md#the-work-on-the-payments-of-a-batch) on another batch of the merchant is not done, and a limit without room give 409.
 
 ### POST `/ledger/payout-batches/evidence`
 
-Takes what the bank did with a batch. The body has the terms of the grant, with the control values of the reservation and without `callId`, and the evidence.
+Takes what the bank did with a batch. The body has the terms of the grant, with the control values of the reservation and without `callId` and `payoutDay`, and the evidence.
 
 Request body: `object`
 

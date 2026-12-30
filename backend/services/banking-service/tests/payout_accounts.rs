@@ -168,7 +168,8 @@ async fn an_account_that_comes_back_keeps_its_id_and_each_change_is_a_revision_w
     assert_eq!(
         designated,
         json!({
-            "merchantId": "7", "revision": 1, "bankCode": "004", "bankName": "KB Kookmin Bank",
+            "merchantId": "7", "accountId": "1", "revision": 1,
+            "bankCode": "004", "bankName": "KB Kookmin Bank",
             "bankAccountNumber": "****4567", "source": "ADMISSION",
             "designatedAt": designated["designatedAt"], "eligibleAt": designated["eligibleAt"],
         })

@@ -112,6 +112,7 @@ pub fn routes<B: Bank + 'static>(accounts: Arc<Accounts<B>>) -> Router {
 #[serde(rename_all = "camelCase")]
 struct View {
     merchant_id: String,
+    account_id: String,
     revision: i64,
     bank_code: &'static str,
     bank_name: &'static str,
@@ -126,6 +127,7 @@ impl From<&Designation> for View {
         let bank = designation.destination.bank();
         Self {
             merchant_id: designation.merchant_id.to_string(),
+            account_id: designation.account_id.to_string(),
             revision: designation.revision,
             bank_code: bank.code(),
             bank_name: bank.name(),

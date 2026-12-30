@@ -99,7 +99,7 @@ fn each(took: Duration, payments: usize) -> Duration {
 async fn the_steps_that_pay_a_merchant_of_many_payments_are_timed() {
     let payments = payments();
     let paying = Paying::start().await;
-    let merchant = paying.merchant("1042", "100-1").await;
+    let merchant = paying.merchant("1042", "1001").await;
     reconciles_as_in_production(&paying).await;
     pay(&paying, &merchant, payments).await;
     paying.shows(FRIDAY, TEN).await;
@@ -193,7 +193,7 @@ async fn the_steps_that_pay_a_merchant_of_many_payments_are_timed() {
         i64::try_from(payments).unwrap()
     );
     paying
-        .sent_once_to(&[("100-1", NET * i64::try_from(payments).unwrap())])
+        .sent_once_to(&[("1001", NET * i64::try_from(payments).unwrap())])
         .await;
 
     paying.shows(FRIDAY, TEN).await;

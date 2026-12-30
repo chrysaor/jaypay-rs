@@ -10,10 +10,9 @@ use tracing::{error, info, warn};
 use super::{
     Bank, BankNotAnswered, Encryption, FlowSteps, LedgerTook, Members, PaymentService,
     PayoutControl, RepeatedRequests, SettlementRun, Store, StoreFailed, Wallet, WebhookSender,
-    banking_lost_the_account_of,
 };
 use crate::domain::{
-    AccountOnFile, LedgerAnswer, MembershipId, MoneyControl, Payment, PayoutStatus,
+    LedgerAnswer, MembershipId, MoneyControl, Payment, PayoutAccount, PayoutStatus,
     payout_batch::{
         ACCOUNT_NOT_ANSWERED, ACCOUNT_NOT_REGISTERED, BALANCE_NEGATIVE, BLOCKED, BatchAnswer,
         BatchAsked, BatchFollowed, BatchKept, BatchOutcome, BatchStage, BatchTold, BatchWait,
@@ -325,23 +324,22 @@ where
             self.store.stop_waiting(merchant).await?;
             return Ok(Went::On);
         };
-        let (account_registration, account_current_since) =
-            match self.registration_of(merchant, silence).await {
-                Ok(Some(registration)) => registration,
-                Ok(None) => {
-                    self.waits(&of, ACCOUNT_NOT_REGISTERED).await?;
-                    return Ok(Went::WithoutTheAccount);
-                }
-                Err(BankNotAnswered) => {
-                    self.waits(&of, ACCOUNT_NOT_ANSWERED).await?;
-                    return Ok(Went::WithoutTheAccount);
-                }
-            };
+        let account = match self.payout_account_of(merchant, silence).await {
+            Ok(Some(account)) => account,
+            Ok(None) => {
+                self.waits(&of, ACCOUNT_NOT_REGISTERED).await?;
+                return Ok(Went::WithoutTheAccount);
+            }
+            Err(BankNotAnswered) => {
+                self.waits(&of, ACCOUNT_NOT_ANSWERED).await?;
+                return Ok(Went::WithoutTheAccount);
+            }
+        };
         let asked = BatchAsked {
             merchant,
             payout_day: today.day,
-            account_registration,
-            account_current_since,
+            account_registration: account.account_id,
+            account_current_since: account.designated_at,
         };
         let ready = self.wallet.batch_readiness(&asked, &of).await;
         if ready != BatchAnswer::Ready {
@@ -471,36 +469,26 @@ where
         Ok(())
     }
 
-    async fn registration_of(
+    async fn payout_account_of(
         &self,
         merchant: &MembershipId,
         silence: &mut Silence,
-    ) -> Result<Option<(i64, Option<OffsetDateTime>)>, BankNotAnswered> {
+    ) -> Result<Option<PayoutAccount>, BankNotAnswered> {
         if silence.of_the_accounts >= self.payouts.account_lookups {
             return Err(BankNotAnswered);
         }
         let started = Instant::now();
-        match self.bank.registered_account(merchant).await {
-            Ok(AccountOnFile::Valid(_, Some(registration), since)) => {
-                Ok(Some((registration, since)))
-            }
-            Ok(AccountOnFile::Valid(_, None, _)) => {
-                warn!(
-                    merchant_id = merchant.as_str(),
-                    "banking-service did not name the registration of the account of merchant {}, so no batch of it is made in this run",
-                    merchant.as_str()
-                );
-                Err(BankNotAnswered)
-            }
-            Ok(AccountOnFile::Missing) => {
-                banking_lost_the_account_of(merchant);
-                Ok(None)
-            }
-            Err(BankNotAnswered) => {
-                silence.of_the_accounts += started.elapsed();
-                Err(BankNotAnswered)
-            }
+        let account = self.bank.payout_account(merchant).await;
+        match account {
+            Ok(None) => warn!(
+                merchant_id = merchant.as_str(),
+                "Merchant {} has no payout account, so no batch of it is made until one is designated",
+                merchant.as_str()
+            ),
+            Ok(Some(_)) => {}
+            Err(BankNotAnswered) => silence.of_the_accounts += started.elapsed(),
         }
+        account
     }
 
     async fn answered_about_the_batch(

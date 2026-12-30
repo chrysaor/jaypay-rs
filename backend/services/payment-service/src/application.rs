@@ -33,8 +33,8 @@ use crate::domain::{
     MerchantLedger, MerchantPayout, MerchantReconciliation, MerchantStanding, Mismatch,
     MoneyControl, NEGATIVE_BALANCE_OVERDUE_AFTER, NegativeBalance, NewPayment, NewPayoutsHeldBy,
     NewSession, OpenPermit, OpenRefunds, Page, PaidTwice, Payment, PaymentBooks, PaymentStatus,
-    Payout, PayoutAttempt, PayoutAuthorityNow, PayoutEffect, PayoutPage, PayoutStatus,
-    PayoutsListed, PayoutsToHandle, Period, Posted, PreparedPayout, QuoteDiscard,
+    Payout, PayoutAccount, PayoutAttempt, PayoutAuthorityNow, PayoutEffect, PayoutPage,
+    PayoutStatus, PayoutsListed, PayoutsToHandle, Period, Posted, PreparedPayout, QuoteDiscard,
     RECONCILIATION_UNREAD, REFUND_SENT_BEFORE_THE_TURN, Reason, ReceivedFilter, ReceivedPayment,
     ReconcileEvery, ReconcileSchedule, Reconciliation, RecordedChange, Refund, RefundAsked,
     RefundAttempt, RefundControlChange, RefundControls, RefundDispatch, RefundLedgerAnswer,
@@ -1109,6 +1109,11 @@ pub trait Bank {
         merchant: &MembershipId,
     ) -> impl Future<Output = Result<AccountOnFile, BankNotAnswered>> + Send;
 
+    fn payout_account(
+        &self,
+        merchant: &MembershipId,
+    ) -> impl Future<Output = Result<Option<PayoutAccount>, BankNotAnswered>> + Send;
+
     fn check_account(
         &self,
         account: &BankAccount,
@@ -1994,7 +1999,7 @@ where
                     let account = self.bank.registered_account(merchant).await;
                     failpoint!(self, SETTLEMENT_AFTER_ACCOUNT);
                     let account = match account {
-                        Ok(AccountOnFile::Valid(account, _, _)) => Some(account),
+                        Ok(AccountOnFile::Valid(account, _)) => Some(account),
                         Ok(AccountOnFile::Missing) => {
                             banking_lost_the_account_of(merchant);
                             None
@@ -3017,10 +3022,10 @@ where
         }
         let (account, registration) = match self.bank.registered_account(&request.merchant).await? {
             AccountOnFile::Missing => return Err(AdmissionRefused::NoBankAccount),
-            AccountOnFile::Valid(_, None, _) => {
+            AccountOnFile::Valid(_, None) => {
                 return Err(AdmissionRefused::BankAccountNotConfirmed);
             }
-            AccountOnFile::Valid(account, Some(registration), _) => (account, registration),
+            AccountOnFile::Valid(account, Some(registration)) => (account, registration),
         };
         if let AccountCheck::Refused(refusal) = self
             .bank
@@ -3467,9 +3472,7 @@ where
             .registered_account(&payment.request.merchant)
             .await
         {
-            Ok(AccountOnFile::Valid(account, _, _)) => {
-                self.settle(&payment, &account, None).await?
-            }
+            Ok(AccountOnFile::Valid(account, _)) => self.settle(&payment, &account, None).await?,
             Ok(AccountOnFile::Missing) => banking_lost_the_account_of(&payment.request.merchant),
             Err(BankNotAnswered) => {}
         }

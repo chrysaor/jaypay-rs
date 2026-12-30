@@ -704,7 +704,7 @@ The owner approved on 2026-12-29 that money the bank returned goes into the next
 | --- | --- | --- |
 | One line of a bank statement agrees with the return | The amount of `returned:payout-batch:<batchId>` against the lines `cash_allocation_bank` keeps for the `return_request_id` of the row `RETURN`, with no open or changed `cash_item` of that request, as the [release of a hold](api-contract.md#post-ledgerpayout-progressbatchesbatchidhold-release) reads it | The merchant waits with `RETURN_NOT_ON_THE_STATEMENT`. A draft that is being filled is dropped for it, and a batch that is made is not granted |
 | Every payment is taken back, and no hold is open | `payout_batch_item.released_at`, which the work `REVERSAL` sets with the entry of the payment, and `payout_evidence_hold` | `LAST_BATCH_UNFINISHED` until the work is done, `HELD_BY_EVIDENCE` while a hold is open |
-| The merchant registered another account after the return, and the bank confirmed it | `accountId` and `accountCurrentSince` of the request against `payout_batch_reservation.account_id` and `payout_batch_evidence.recorded_at` of the return. payment-service sends only an account that banking-service answers as valid | `NEW_ACCOUNT_NEEDED` |
+| The merchant changed its payout account after the return, to another one that the bank confirmed | `accountId` and `accountCurrentSince` of the request against `payout_batch_reservation.account_id` and `payout_batch_evidence.recorded_at` of the return. payment-service sends the payout account banking-service answers, with its `designatedAt` | `NEW_ACCOUNT_NEEDED` |
 
 A grant that is asked again for a batch with a reservation reads the first condition again, and that the account is not the one the money came back from. When one does not hold it answers `INQUIRE_ONLY` and not a refusal, because the transfer may have left already, so banking-service asks the bank and sends nothing.
 
@@ -728,14 +728,14 @@ A payment is passed without a write only when its entry and its command are exac
 
 ### A batch of payouts at the bank
 
-banking-service keeps one row of `payout_batch_attempt` for a batch, with the account it chose and the control values of the reservation. What the bank said is in `payout_batch_bank_evidence`, a row for each answer that differs from the one before. What the ledger has to hear is in `payout_batch_delivery`.
+banking-service keeps one row of `payout_batch_attempt` for a batch, with the revision of the payout account it goes to, its payout day and the control values of the reservation. What the bank said is in `payout_batch_bank_evidence`, a row for each answer that differs from the one before. What the ledger has to hear is in `payout_batch_delivery`.
 
 | `kind` | Queued when | Ends |
 | --- | --- | --- |
 | `MOVEMENT` | The bank moved the amount to the account of the attempt | The ledger took it |
 | `REFUSAL` | The bank refused and moved nothing. `of_the_account` says whether the account was the reason | The ledger took it. It is proven again every 30 seconds |
 | `CANCELLATION` | The bank cancelled the transfer and moves nothing | As a refusal |
-| `NOT_SENT` | Nothing queues it yet. It says that the batch never went to the bank, and once the row is there no request sends it | As a refusal. An answer, a transfer or a line of a statement for the batch makes it no longer proven. An inquiry without an answer does not, because nothing leaves after the row |
+| `NOT_SENT` | The batch never went to the bank, and its payout day is over or the merchant changed its payout account. The next [preparation or inquiry](api-contract.md#post-bankingpayout-batchesprepare) finds it. It says that the batch never went to the bank, and once the row is there no request sends it | As a refusal. An answer, a transfer or a line of a statement for the batch makes it no longer proven. An inquiry without an answer does not, because nothing leaves after the row |
 | `RETURN` | The bank returned the whole amount after the ledger took the movement | The ledger took it |
 | `HOLD` | Two answers contradict each other, the evidence is no longer proven, the bank corrected the booking or returned a part, the ledger refused the evidence, or staff asked the bank to cancel the transfer, `CANCEL_ASKED`. `held_because` keeps which, `cancelled_number` the bank number of a cancel that is confirmed then, `held_on` what the records of the bank said then, and `hold_number` counts the holds of the batch from 1 | The ledger took the hold with its number. A person reconciles the batch |
 

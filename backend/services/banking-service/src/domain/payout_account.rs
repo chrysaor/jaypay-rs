@@ -1,5 +1,5 @@
-use jaypay_business_zone::{BusinessZone, HolidaysNotListed, banking_day_after};
-use time::OffsetDateTime;
+use jaypay_business_zone::{BusinessZone, HolidaysNotListed, banking_day_after, is_banking_day};
+use time::{Date, OffsetDateTime};
 
 use super::{BusinessNumber, compared};
 
@@ -204,6 +204,43 @@ pub fn eligible_at(
         .ok_or(HolidaysNotListed { year: first.year() })
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotSentBecause {
+    AccountChanged,
+    DayOver,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Leaving {
+    Now,
+    Later,
+    Never(NotSentBecause),
+}
+
+pub fn leaving(
+    zone: &BusinessZone,
+    addressed_to: i64,
+    payout_day: Date,
+    current: &Designation,
+    at: OffsetDateTime,
+) -> Result<Leaving, HolidaysNotListed> {
+    if addressed_to != current.revision {
+        return Ok(Leaving::Never(NotSentBecause::AccountChanged));
+    }
+    let unreadable = HolidaysNotListed { year: at.year() };
+    let today = zone.day_of(at).ok_or(unreadable)?;
+    if payout_day < today {
+        return Ok(Leaving::Never(NotSentBecause::DayOver));
+    }
+    let opens = zone
+        .at_hour(today, PAYOUTS_START_AT_HOUR)
+        .ok_or(HolidaysNotListed { year: today.year() })?;
+    if payout_day > today || at < current.eligible_at || at < opens || !is_banking_day(today)? {
+        return Ok(Leaving::Later);
+    }
+    Ok(Leaving::Now)
+}
+
 #[cfg(test)]
 mod tests {
     use time::{
@@ -254,6 +291,97 @@ mod tests {
         }
         assert_eq!(
             eligible_at(&zone, in_tokyo(2098, December, 31, 10, 0)),
+            Err(HolidaysNotListed { year: 2099 })
+        );
+    }
+
+    fn designated(revision: i64, eligible_at: OffsetDateTime) -> Designation {
+        Designation {
+            merchant_id: 1,
+            revision,
+            account_id: 7,
+            destination: Destination::named("004", "110").unwrap(),
+            holder: BusinessNumber::parse("0000000017").unwrap(),
+            source: Source::Merchant,
+            designated_at: eligible_at - time::Duration::days(2),
+            eligible_at,
+        }
+    }
+
+    #[test]
+    fn a_batch_leaves_on_its_banking_day_from_nine_to_an_account_that_waited() {
+        use Leaving::*;
+        use NotSentBecause::*;
+        let zone = BusinessZone::named("Asia/Tokyo").unwrap();
+        let january = |day| Date::from_calendar_date(2027, January, day).unwrap();
+        let waited = in_tokyo(2027, January, 14, 9, 0);
+        let waits = in_tokyo(2027, January, 20, 9, 0);
+        for (addressed_to, payout_day, eligible_at, at, expected) in [
+            (3, 18, waited, in_tokyo(2027, January, 18, 9, 0), Now),
+            (3, 18, waited, in_tokyo(2027, January, 18, 23, 59), Now),
+            (3, 20, waits, in_tokyo(2027, January, 20, 9, 0), Now),
+            (3, 18, waited, in_tokyo(2027, January, 18, 8, 59), Later),
+            (3, 19, waited, in_tokyo(2027, January, 18, 10, 0), Later),
+            (3, 18, waits, in_tokyo(2027, January, 18, 10, 0), Later),
+            (3, 17, waited, in_tokyo(2027, January, 17, 10, 0), Later),
+            (
+                3,
+                18,
+                waited,
+                in_tokyo(2027, January, 19, 0, 0),
+                Never(DayOver),
+            ),
+            (
+                3,
+                18,
+                waits,
+                in_tokyo(2027, January, 19, 0, 0),
+                Never(DayOver),
+            ),
+            (
+                3,
+                17,
+                waited,
+                in_tokyo(2027, January, 18, 0, 0),
+                Never(DayOver),
+            ),
+            (
+                2,
+                18,
+                waited,
+                in_tokyo(2027, January, 18, 10, 0),
+                Never(AccountChanged),
+            ),
+            (
+                2,
+                18,
+                waits,
+                in_tokyo(2027, January, 18, 8, 0),
+                Never(AccountChanged),
+            ),
+            (
+                1,
+                18,
+                waits,
+                in_tokyo(2027, January, 19, 0, 0),
+                Never(AccountChanged),
+            ),
+        ] {
+            assert_eq!(
+                leaving(
+                    &zone,
+                    addressed_to,
+                    january(payout_day),
+                    &designated(3, eligible_at),
+                    at
+                ),
+                Ok(expected),
+                "{addressed_to} {payout_day} {eligible_at} {at}"
+            );
+        }
+        let unlisted = in_tokyo(2099, January, 5, 10, 0);
+        assert_eq!(
+            leaving(&zone, 3, unlisted.date(), &designated(3, waited), unlisted),
             Err(HolidaysNotListed { year: 2099 })
         );
     }

@@ -2,10 +2,10 @@
 EXTENDS Naturals, FiniteSets
 CONSTANT Rule
 VARIABLES recorded, items, state, account, to, refusedAt, flight, moves, fenced,
-          returned, posted, undone, freed, oldMoved, view, told, stranded, held, crossed, hurried,
+          returned, posted, undone, freed, oldMoved, view, told, stranded, held, crossed, hurried, strayed,
           aim, got, leaving, partly
 vars == <<recorded, items, state, account, to, refusedAt, flight, moves, fenced,
-          returned, posted, undone, freed, oldMoved, view, told, stranded, held, crossed, hurried,
+          returned, posted, undone, freed, oldMoved, view, told, stranded, held, crossed, hurried, strayed,
           aim, got, leaving, partly>>
 
 New == 1..2
@@ -19,7 +19,7 @@ Init ==
  /\ state = [b \in Batches |-> "none"] /\ account = 1
  /\ to = [b \in Batches |-> 0] /\ refusedAt = {} /\ flight = {}
  /\ moves = [b \in Batches |-> 0] /\ fenced = {} /\ returned = {} /\ posted = {}
- /\ undone = {} /\ freed = [b \in Batches |-> {}] /\ hurried = FALSE
+ /\ undone = {} /\ freed = [b \in Batches |-> {}] /\ hurried = FALSE /\ strayed = FALSE
  /\ oldMoved = FALSE /\ view = [i \in Instances |-> {}] /\ told = {} /\ stranded = FALSE
  /\ held = 0 /\ crossed = FALSE
  /\ aim = {} /\ got = {} /\ leaving = FALSE /\ partly = FALSE
@@ -122,6 +122,7 @@ Drop(i, b) ==
 Send(i, b) ==
  /\ <<i, b>> \in flight /\ flight' = flight \ {<<i, b>>}
  /\ moves' = IF (b \notin fenced \/ Rule = "Reversed") /\ (moves[b] = 0 \/ (Rule = "Unchecked" /\ moves[b] = 1))
+                /\ (to[b] = account \/ Rule = "AccountBefore")
              THEN [moves EXCEPT ![b] = @ + 1] ELSE moves
  /\ UNCHANGED <<recorded, items, state, account, to, refusedAt, fenced, returned, posted, undone, freed,
                 oldMoved, view, told, stranded, held>>
@@ -190,8 +191,10 @@ Crosses ==
 Hurries ==
  LET begun == (Used' \ Used) \cup {b \in Batches : to[b] = 0 /\ to'[b] # 0}
  IN \E b \in begun : \E other \in Batches \ {b} : ~Settled(other)
+Strays == \E b \in Batches : moves'[b] > moves[b] /\ to[b] # account
 Draft == <<aim, got, leaving, partly>>
 Next == (Drafting \/ (Step /\ UNCHANGED Draft)) /\ crossed' = (crossed \/ Crosses) /\ hurried' = (hurried \/ Hurries)
+ /\ strayed' = (strayed \/ Strays)
 Spec == Init /\ [][Next]_vars
 
 Times(p) ==
@@ -214,6 +217,7 @@ DraftEnds ==
  /\ aim # {} => leaving \/ Missing # {} \/ Sealable \/ Droppable
 Proven == \A p \in posted : Times(p) > 0
 NotToARefusedAccount == \A b \in Open : to[b] = 0 \/ to[b] \notin refusedAt
+ToTheAccountOfNow == ~strayed
 HoldStands == ~crossed
 NoOtherPaidBesideAHold == ~(held = 1 /\ state[1] = "refused" /\ state[2] = "moved")
 NoCarriedPaid == ~(\E a, b \in Batches :

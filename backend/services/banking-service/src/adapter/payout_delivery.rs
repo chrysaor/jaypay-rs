@@ -164,7 +164,14 @@ impl Delivery {
         };
         match proven(&mut tx, batch_id, PayoutEvidence::Return, &self.zone).await? {
             Some(number) => {
-                queue(&mut tx, batch_id, PayoutEvidence::Return, number, None).await?;
+                queue(
+                    &mut tx,
+                    batch_id,
+                    PayoutEvidence::Return,
+                    Some(number),
+                    None,
+                )
+                .await?;
             }
             None => {
                 hold(

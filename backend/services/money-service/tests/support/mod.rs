@@ -213,10 +213,20 @@ impl Postgres {
     }
 
     pub async fn banking_database(&self) -> Database {
+        self.banking_database_with(Pool::default()).await
+    }
+
+    pub async fn banking_database_with(&self, pool: Pool) -> Database {
         let (server, _) = self.owner_url.rsplit_once('/').unwrap();
-        let database = Database::connect(&format!("{server}/banking"), None, &Metrics::default())
-            .await
-            .unwrap();
+        let database = Database::connect_sized(
+            &format!("{server}/banking"),
+            None,
+            &Metrics::default(),
+            START_WAIT,
+            pool,
+        )
+        .await
+        .unwrap();
         database
             .migrate(banking_service::adapter::persistence::migrations())
             .await

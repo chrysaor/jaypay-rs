@@ -62,7 +62,7 @@ fn failed(failure: sqlx::Error) -> StoreFailed {
     StoreFailed
 }
 
-async fn last_of(
+pub(super) async fn last_of(
     db: &mut PgConnection,
     merchant_id: i64,
 ) -> Result<Option<Designation>, sqlx::Error> {

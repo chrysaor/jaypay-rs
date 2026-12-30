@@ -9,7 +9,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::post,
 };
-use banking_service::{NAME, adapter::dispatch_grant::Client};
+use banking_service::{NAME, adapter::dispatch_grant::Client, domain::payout_account::Destination};
 use jaypay_common::{
     database::Database,
     metrics::Metrics,
@@ -17,14 +17,23 @@ use jaypay_common::{
 };
 use reqwest::StatusCode;
 use serde_json::{Value, json};
+use time::{Date, Month, Time};
 use tokio::sync::Barrier;
 use uuid::Uuid;
 
-use super::{self as support, Banking, identity::callers};
+use super::{self as support, Banking, Postgres, clock::Clock, identity::callers};
 
 pub const PREPARE: &str = "/banking/payout-batches/prepare";
 pub const INQUIRE: &str = "/banking/payout-batches/inquire";
 pub const GRANT: &str = "/ledger/payout-batches/dispatch-grants";
+pub const PAYOUT_DAY: Date = match Date::from_calendar_date(2027, Month::January, 14) {
+    Ok(day) => day,
+    Err(_) => panic!("the day is in the calendar"),
+};
+pub const TEN: Time = match Time::from_hms(10, 0, 0) {
+    Ok(ten) => ten,
+    Err(_) => panic!("ten is a time of day"),
+};
 pub const INCARNATION: &str = "11111111-1111-4111-8111-111111111111";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -214,29 +223,68 @@ fn answer(how: Ledger, body: &Value) -> Response {
 pub fn batch(amount: i64) -> Value {
     json!({
         "batchId": Uuid::now_v7().to_string(), "merchantId": "1",
+        "payoutDay": PAYOUT_DAY.to_string(),
         "amount": amount, "currency": "KRW",
         "controlIncarnation": INCARNATION, "controlRevision": 4,
     })
+}
+
+pub fn terms_of(batch: &Value) -> Value {
+    let mut terms = batch.clone();
+    terms.as_object_mut().unwrap().remove("payoutDay");
+    terms
 }
 
 pub fn key_of(batch: &Value) -> String {
     format!("payout-batch-{}", batch["batchId"].as_str().unwrap())
 }
 
+pub async fn designated(banking: &Banking, number: &str, eligible_in: &str) -> i64 {
+    let destination = Destination::named("004", number).unwrap();
+    let mut tx = banking.database.begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('1', 292))")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO merchant_bank_account (merchant_id, bank_code, account_number)
+         VALUES (1, '004', $1) ON CONFLICT DO NOTHING",
+    )
+    .bind(destination.account_number())
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    let account = sqlx::query_scalar(
+        "INSERT INTO payout_designation
+             (merchant_id, revision, account_id, holder_business_number, source, actor, designated_at, eligible_at)
+         SELECT 1, (SELECT count(*) + 1 FROM payout_designation WHERE merchant_id = 1), account_id,
+                '0000000017', 'MERCHANT', '1', now() - interval '30 days', now() + $2::interval
+         FROM merchant_bank_account WHERE merchant_id = 1 AND account_number = $1 RETURNING account_id",
+    )
+    .bind(destination.account_number())
+    .bind(eligible_in)
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    account
+}
+
 pub async fn register(banking: &Banking, number: &str) -> i64 {
-    banking.members.answer("1", support::Reply::member(true));
-    let (status, body) = banking.replace("1", number).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    body["registeredBankAccountId"]
-        .as_str()
-        .unwrap()
-        .parse()
-        .unwrap()
+    designated(banking, number, "-1 day").await
+}
+
+pub async fn on_the_payout_day() -> (Banking, Clock) {
+    let postgres = Postgres::start().await;
+    let database = postgres.database().await;
+    database.migrate(postgres.migrations()).await.unwrap();
+    let clock = Clock::showing(&database, support::business_zone(), PAYOUT_DAY, TEN).await;
+    (Banking::start_on(postgres).await, clock)
 }
 
 pub async fn registered() -> Banking {
-    let banking = Banking::start().await;
-    assert_eq!(register(&banking, "100-1").await, 1);
+    let (banking, _) = on_the_payout_day().await;
+    assert_eq!(register(&banking, "1001").await, 1);
     banking
 }
 

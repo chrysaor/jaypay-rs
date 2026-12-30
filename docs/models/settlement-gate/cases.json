@@ -1858,6 +1858,7 @@
     },
     "invariants": [
       "AtMostOnce",
+      "ToTheAccountOfNow",
       "OneOpen",
       "Whole",
       "Finishes",
@@ -1869,7 +1870,18 @@
       "DraftEnds"
     ],
     "expected": "PASS",
-    "distinct": 3828632
+    "distinct": 3828880
+  },
+  {
+    "case": "batch_to_the_account_before",
+    "module": "PayoutBatch",
+    "constants": {
+      "Rule": "AccountBefore"
+    },
+    "invariants": [
+      "ToTheAccountOfNow"
+    ],
+    "expected": "FAIL"
   },
   {
     "case": "batch_unlocked",

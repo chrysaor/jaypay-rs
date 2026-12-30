@@ -154,7 +154,7 @@ pub struct BatchAsked<'a> {
     pub merchant: &'a MembershipId,
     pub payout_day: Date,
     pub account_registration: i64,
-    pub account_current_since: Option<OffsetDateTime>,
+    pub account_current_since: OffsetDateTime,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
