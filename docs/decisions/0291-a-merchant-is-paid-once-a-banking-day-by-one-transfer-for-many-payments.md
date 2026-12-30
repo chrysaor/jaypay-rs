@@ -143,7 +143,7 @@ The owner approved that money the bank returned goes into the next batch by itse
 
 The rest are choices of the implementation and can be changed without the owner:
 
-- The same rule as after a refusal for the account decides it, in the same code: the request that closes a target, the end of the draft and the grant each read the three conditions, so a line the bank changes after the draft opened drops the draft, and one it changes after the batch was made keeps the grant back.
+- The same rule as after a refusal for the account decides it, in the same code: the request that closes a target, the end of the draft and the grant each read the three conditions, so a line the bank changes after the draft opened drops the draft, and one it changes after the batch was made keeps the grant back. A grant asked again for a batch that has its reservation reads the line and the account again as well, and answers that the bank may only be asked, because the transfer may have left.
 - While a condition does not hold, the payments of the merchant that were never sent wait too. Before this addition they went to the same account the day after a return.
 - "After the return" compares the time the ledger recorded the return with the time banking-service wrote the change of the account, each by the clock of its own database. Another account that was registered before the return does not count, and the same account registered again is no change at all.
 - A second transfer of a payment has its own keys, `confirmed:payout:<id>:batch:<batchId>` and `returned:payout:<id>:batch:<batchId>`, so the first transfer, the return and the second transfer all stay in the journal. One new reason a merchant waits, `RETURN_NOT_ON_THE_STATEMENT`, and no new alert.
@@ -152,6 +152,8 @@ The rest are choices of the implementation and can be changed without the owner:
 What it leaves open:
 
 - A part of the amount that comes back, and a second return of the same transfer, hold the batch as before.
+- An account is compared by its registration, and banking-service gives the same bank account a new registration when it is registered again after another one. So the account the money came back from can count as another account, [#1160](https://github.com/chrysaor/jaypay-rs/issues/1160).
+- The two times of "after the return" are of two databases, and the time of a change is the start of its transaction. #1160 replaces the comparison.
 - A return the ledger records before payment-service heard of it can be asked for a later batch first. payment-service then cannot link the payments and asks again in the next run.
 - When the two sides do not agree on how often a payment came back, the check reads it as under way and not as a finding.
 - The model `batch_refusal_taken_back` was not extended to a return, and no model covers the second transfer.
