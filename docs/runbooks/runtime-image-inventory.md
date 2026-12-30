@@ -168,3 +168,12 @@ The rehearsal assumes trusted batch identifiers and one open episode per reposit
 Expect `simulated_issues` and `simulated_alerts` to be one each after racing workers on the issue and the same batch alert. One subsequent batch lacks an alert destination and another loses the dispatch commit reply. Both attempts remain pending, so `pending_before_restore` is two. Expect `restore_disabled` to be true after switching to an earlier snapshot. The command reports the rehearsal duration in `elapsed_ms`. The simulated provider tracks effects separately from PostgreSQL and stays disabled after the snapshot restore, including after a new database generation is assigned.
 
 For future live recovery, stop sends outside the restored database, reconcile against authoritative provider evidence and verify that old senders cannot deliver before re-enabling. A timed-out send stays pending until a receipt is verified or authoritative absence and the end of the old sender's ability to deliver are both proven. See the [pilot decision](../decisions/0297-rehearse-durable-claims-for-image-notices.md).
+
+
+## Rehearse daily and runtime evidence intake
+
+Run `make runtime-image-intake` with Docker available. This offline rehearsal uses the disposable PostgreSQL 18 container from [durable notice recovery](#rehearse-durable-notice-recovery), synthetic daily and runtime reports, and a simulated provider. The fixtures supply trusted batch identity, expected targets, release and policy context, and a collection deadline. The command takes no live reports or credentials.
+
+A batch seals after both sources cover their expected targets with consistent evidence. Expiry holds a batch even when neither source arrived. Incomplete scans or a conflicting source replay hold further finding claims, including after a batch seals. A held batch retains valid findings. Health and verified unlisted image signals can still qualify independently. Recover incomplete collection in a fresh batch. A stopped issue episode stays blocked pending reconciliation.
+
+Expect `runtime_rows` to be 294 and `findings` to be 49. The fixture deduplicates by repository, child digest, platform, advisory and package. Expect `issues` and `alerts` to be one each after reopening claim state from another process. The command also prints `elapsed_ms`. See the [durable claims decision](../decisions/0297-rehearse-durable-claims-for-image-notices.md).

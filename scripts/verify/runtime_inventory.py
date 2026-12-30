@@ -184,7 +184,7 @@ def compare_attestations(records, targets, versions):
     return dict(missing_attestations=len(missing), complete=bool(required) and not missing)
 
 
-def observations(data):
+def observations(data, unlisted=None):
     versions, indexes, third_party, descriptors, approved = catalog(data)
     listed = versions.keys() | third_party
     repositories = {repo for repo, _, _ in listed}
@@ -214,6 +214,8 @@ def observations(data):
                 require(indexes[repo, pin][platform.split("/")[1]] == child)
             if target not in listed:
                 require(data["history_complete"])
+                if unlisted is not None:
+                    unlisted.add(target)
                 result["unlisted"] += 1
                 continue
             targets.add(target)

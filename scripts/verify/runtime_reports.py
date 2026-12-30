@@ -1,3 +1,4 @@
+from dataclasses import dataclass
 import datetime
 import json
 from pathlib import Path
@@ -75,10 +76,21 @@ def policy_entries(text, today):
     return entries
 
 
-def report_evidence(data, now, exceptions, version):
-    require("runtime" not in data and "attestations" not in data)
-    data, expected, configs = runtime_identity.resolve(data)
-    result, targets, versions, listed = observations(data)
+@dataclass
+class ReportSet:
+    records: list
+    gaps: dict
+    unmatched: int
+    unused: set
+    unfixed: set
+    scans: dict
+
+    def uncovered(self):
+        return set().union(*self.gaps.values())
+
+
+def collect_reports(data, targets, versions, now, exceptions, version, expected=(), configs=None):
+    scans = {}
     records, seen = [], {}
     gaps = dict(missing_reports=targets.copy(), db_errors=set(), scanner_errors=set(), invalid_reports=set())
     unmatched = 0
@@ -116,19 +128,28 @@ def report_evidence(data, now, exceptions, version):
                 gaps["invalid_reports"].add(target)
             policy = exceptions if target not in versions or set(versions[target]) == {data["approved"]} else []
             scan = image_scan.evaluate(image, report, policy, now.date(), policy_name(name, target in versions))
+            scans[target] = report, record["db"], version
             for entries, keys in ((scan["unused"], unused), (scan["unfixed"], unfixed)):
                 keys.update((target, item["id"], item["package"]) for item in entries)
             blocked = [dict(id=item["id"], package=item["package"]) for item in scan["blocked"]]
             records.append(dict(name=name, digest=digest, platform=platform, blocked=blocked, error=False))
         except INVALID:
             gaps["invalid_reports"].add(target)
-    uncovered = set().union(*gaps.values())
-    notices, findings = notice_evidence(dict(runtime=records, daily=data.get("daily")), targets, listed)
-    notices["scan_errors"] += len(uncovered) + unmatched
+    return ReportSet(records, gaps, unmatched, unused, unfixed, scans)
+
+
+def report_evidence(data, now, exceptions, version):
+    require("runtime" not in data and "attestations" not in data)
+    data, expected, configs = runtime_identity.resolve(data)
+    result, targets, versions, listed = observations(data)
+    reports = collect_reports(data, targets, versions, now, exceptions, version, expected, configs)
+    uncovered = reports.uncovered()
+    notices, findings = notice_evidence(dict(runtime=reports.records, daily=data.get("daily")), targets, listed)
+    notices["scan_errors"] += len(uncovered) + reports.unmatched
     notices["complete"] = (notices["complete"] and result["complete"] and not notices["scan_errors"]
                            and not any(result[k] for k in ("unlisted", "ambiguous", "unexpected")))
-    summary = dict(result, **notices, unused=len(unused), unfixed=len(unfixed), covered_targets=len(targets - uncovered))
-    summary.update({reason: len(items) for reason, items in gaps.items()})
+    summary = dict(result, **notices, unused=len(reports.unused), unfixed=len(reports.unfixed), covered_targets=len(targets - uncovered))
+    summary.update({reason: len(items) for reason, items in reports.gaps.items()})
     evidence = frozenset(("release" if target in versions else "third-party", target, advisory, package,
                           data["environment"] if target in targets else None)
                          for target, advisory, package in findings)

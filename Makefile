@@ -53,6 +53,7 @@ help:
 	@echo "make third-party-images        list the images that Compose and the charts run and this repository does not build"
 	@echo "make runtime-image-evidence    compare synthetic Dev provenance and SBOM checks on stdin"
 	@echo "make runtime-image-reports     compare offline Trivy reports for synthetic Dev observations"
+	@echo "make runtime-image-intake      join synthetic daily and runtime reports before a notice"
 	@echo "make runtime-image-recovery    rehearse durable image notices in disposable PostgreSQL"
 	@echo "make runtime-image-delivery    rehearse one issue and one alert for repeated image findings"
 	@echo "make runtime-image-notices     compare synthetic daily and Dev findings on stdin"
@@ -192,6 +193,10 @@ runtime-image-evidence:
 .PHONY: runtime-image-reports
 runtime-image-reports:
 	@python3 scripts/verify/runtime_reports.py "$(TRIVY_IMAGE)"
+
+.PHONY: runtime-image-intake
+runtime-image-intake:
+	@python3 scripts/verify/runtime_intake_replay.py
 
 .PHONY: runtime-image-recovery
 runtime-image-recovery:
