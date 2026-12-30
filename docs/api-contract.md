@@ -996,7 +996,7 @@ Response body: `object`
 
 With payout preparation enabled, only a verified direct remittance-service caller can request a transfer. For a new request, banking reads [the recorded debit](#post-remittancetransfer-proof) before taking the request lock. It checks `remittance-{remittanceId}-transfer`, the company account, the destination and the amount. Banking commits the approval, transfer and admission together. Missing or conflicting evidence leaves the outcome unresolved. A lost reply calls for inquiry with the original key. An earlier pending transfer cannot gain admission on a repeat.
 
-`POST /banking/firmbanking/request` sends a bank transfer once per request id and returns its result. A new transfer to the company account of JayPay answers 400 `INVALID_BANK_ACCOUNT` and stores nothing, because the company account is the sending side. A request id that already has a transfer answers that transfer.
+`POST /banking/firmbanking/request` sends a bank transfer once per request id and returns its result. A new transfer to the company account of JayPay answers 400 `INVALID_BANK_ACCOUNT` and stores nothing, because the company account is the sending side. A request id that already has a transfer answers that transfer. Once [the sender of one payout for each payment is closed](flow-states.md#the-closure-of-the-old-payout-sender), a new request id that starts with `settlement-` answers 403 `OLD_PAYOUT_SENDER_CLOSED` and stores nothing. A transfer that has its answer answers as before. One stored before the closure that has no answer yet is not sent again: the request answers the same 403, and its inquiry asks the bank and settles it.
 
 Request body: `object`
 
