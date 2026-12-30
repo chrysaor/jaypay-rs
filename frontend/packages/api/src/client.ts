@@ -28,13 +28,17 @@ const problemSchema = z.object({
   answeredMessage: z.string().optional(),
 })
 
-function readProblem(text: string) {
+function readJson(text: string): unknown {
   try {
-    const parsed = problemSchema.safeParse(JSON.parse(text))
-    return parsed.success ? parsed.data : null
+    return JSON.parse(text)
   } catch {
     return null
   }
+}
+
+function readProblem(text: string) {
+  const parsed = problemSchema.safeParse(readJson(text))
+  return parsed.success ? parsed.data : null
 }
 
 export class ServerError extends Error {
@@ -42,11 +46,13 @@ export class ServerError extends Error {
   readonly code: string | null
   readonly violations: string[]
   readonly answered: { error: string; message: string } | null
+  readonly body: unknown
 
   constructor(status: number, text: string) {
     const problem = readProblem(text)
     super(problem?.message ?? `The server returned an error (HTTP ${String(status)}). ${text}`.trim())
     this.status = status
+    this.body = readJson(text)
     this.code = problem?.error ?? null
     this.violations = problem?.violations?.map((violation) => violation.message) ?? []
     this.answered =

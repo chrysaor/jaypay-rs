@@ -6,17 +6,16 @@ use tokio::time::timeout;
 
 use super::support::{
     Banking,
-    payout_sender::{
-        Sender, attempts, batch, key_of, paid_to, register, registered, wait_for_claims,
-    },
+    payout_sender::{Sender, attempts, batch, key_of, paid_to, registered, wait_for_claims},
 };
 
-async fn registered_elsewhere(db: &mut sqlx::PgConnection, number: &str, valid: bool) {
+async fn registered_elsewhere(db: &mut sqlx::PgConnection, id: i64, number: &str, valid: bool) {
     sqlx::query(
         "INSERT INTO registered_bank_account \
          (registered_bank_account_id, membership_id, bank_name, bank_account_number, linked_status_is_valid) \
-         VALUES (60, '1', 'KB bank', $1, $2)",
+         VALUES ($1, '1', 'KB bank', $2, $3)",
     )
+    .bind(id)
     .bind(number)
     .bind(valid)
     .execute(&mut *db)
@@ -24,8 +23,9 @@ async fn registered_elsewhere(db: &mut sqlx::PgConnection, number: &str, valid: 
     .unwrap();
     sqlx::query(
         "INSERT INTO bank_account_change (membership_id, account_before, account_after, changed_by) \
-         VALUES ('1', NULL, 60, 'MEMBER')",
+         VALUES ('1', NULL, $1, 'MEMBER')",
     )
+    .bind(id)
     .execute(db)
     .await
     .unwrap();
@@ -34,14 +34,16 @@ async fn registered_elsewhere(db: &mut sqlx::PgConnection, number: &str, valid: 
 #[tokio::test]
 async fn a_batch_goes_to_the_account_registered_last_when_the_ids_of_two_instances_cross() {
     let banking = registered().await;
-    registered_elsewhere(
-        &mut banking.database.acquire().await.unwrap(),
-        "100-abandoned",
-        true,
-    )
-    .await;
-    let chosen = register(&banking, "100-chosen").await;
-    assert!(chosen < 60);
+    let chosen = 40;
+    for (id, number) in [(60, "100-abandoned"), (chosen, "100-chosen")] {
+        registered_elsewhere(
+            &mut banking.database.acquire().await.unwrap(),
+            id,
+            number,
+            true,
+        )
+        .await;
+    }
     let sender = Sender::start(&banking).await;
     let body = batch(5000);
 
@@ -74,6 +76,7 @@ async fn no_batch_starts_without_a_current_account_that_can_be_paid() {
         let banking = registered().await;
         registered_elsewhere(
             &mut banking.database.acquire().await.unwrap(),
+            60,
             number,
             valid,
         )
@@ -99,7 +102,7 @@ async fn a_change_of_account_that_overlaps_two_requests_leaves_one_attempt_for_o
             .execute(&mut *change)
             .await
             .unwrap();
-        registered_elsewhere(&mut change, "100-2", true).await;
+        registered_elsewhere(&mut change, 60, "100-2", true).await;
         let body = batch(5000);
         let prepared = async { tokio::join!(sender.prepare(&body), sender.prepare(&body)) };
         tokio::pin!(prepared);

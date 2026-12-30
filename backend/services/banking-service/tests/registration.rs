@@ -48,6 +48,7 @@ async fn registers_the_account_of_a_valid_member_and_answers_it() {
             "membershipId": "1",
             "bankName": "KB bank",
             "bankAccountNumber": "100-1",
+            "changeId": 1,
             "currentSince": answer["currentSince"],
             "linkedStatusIsValid": true,
             "aggregateIdentifier": answer["aggregateIdentifier"],
@@ -143,9 +144,7 @@ async fn another_account_of_the_same_member_and_the_first_one_again_after_it_are
         ("100-1", "3"),
         ("100-1", "3"),
     ] {
-        let (status, answer) = banking
-            .post_json("/banking/account/register", &registration("1", account))
-            .await;
+        let (status, answer) = banking.replace("1", account).await;
         assert_eq!(status, StatusCode::OK, "{account}: {answer}");
         assert_eq!(answer["registeredBankAccountId"], id, "{account}");
     }
@@ -216,9 +215,7 @@ async fn an_account_is_current_since_the_member_changed_to_it_and_not_since_a_re
     banking.members.answer("1", Reply::member(true));
     let mut since = Vec::new();
     for account in ["100-1", "100-2", "100-2", "100-1"] {
-        let (status, answer) = banking
-            .post_json("/banking/account/register", &registration("1", account))
-            .await;
+        let (status, answer) = banking.replace("1", account).await;
         assert_eq!(status, StatusCode::OK, "{account}: {answer}");
         assert_eq!(
             banking.get("/banking/account/1").await.1["currentSince"],
@@ -240,9 +237,7 @@ async fn answers_the_latest_account_of_a_member_and_says_when_a_member_has_none(
     banking
         .post_json("/banking/account/register", &registration("1", "100-1"))
         .await;
-    banking
-        .post_json("/banking/account/register", &registration("1", "100-2"))
-        .await;
+    banking.replace("1", "100-2").await;
 
     let (status, answer) = banking.get("/banking/account/1").await;
     assert_eq!(status, StatusCode::OK);
@@ -480,16 +475,15 @@ async fn the_bank_and_not_the_request_says_whether_an_account_is_valid() {
         ("100-4", "1"),
         ("100-5", "null"),
     ] {
+        let seen = banking.seen_change("1").await;
         let body = format!(
-            r#"{{"membershipId":"1","bankName":"KB bank","bankAccountNumber":"{number}","valid":{valid}}}"#
+            r#"{{"membershipId":"1","bankName":"KB bank","bankAccountNumber":"{number}","expectedChangeId":{seen},"valid":{valid}}}"#
         );
         let (status, answer) = banking.post_json("/banking/account/register", &body).await;
         assert_eq!(status, StatusCode::OK, "{body}: {answer}");
         assert_eq!(answer["linkedStatusIsValid"], true, "{body}");
     }
-    let (status, answer) = banking
-        .post_json("/banking/account/register", &registration("1", "100-6"))
-        .await;
+    let (status, answer) = banking.replace("1", "100-6").await;
     assert_eq!(status, StatusCode::OK, "{answer}");
     assert_eq!(answer["linkedStatusIsValid"], true);
     assert_eq!(
@@ -580,9 +574,7 @@ async fn registers_an_account_that_only_a_transfer_finds_out_about() {
                 })
             )
         );
-        let (status, answer) = banking
-            .post_json("/banking/account/register", &registration("1", &number))
-            .await;
+        let (status, answer) = banking.replace("1", &number).await;
         assert_eq!(status, StatusCode::OK, "{number}: {answer}");
         assert_eq!(answer["linkedStatusIsValid"], true, "{number}");
     }

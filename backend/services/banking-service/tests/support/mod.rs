@@ -911,6 +911,19 @@ impl Banking {
         .await
     }
 
+    pub async fn seen_change(&self, member: &str) -> Value {
+        self.get(&format!("/banking/account/{member}")).await.1["changeId"].clone()
+    }
+
+    pub async fn replace(&self, member: &str, bank_account_number: &str) -> (StatusCode, Value) {
+        let seen = self.seen_change(member).await;
+        self.post_json(
+            "/banking/account/register",
+            &replacement(member, bank_account_number, &seen),
+        )
+        .await
+    }
+
     pub async fn post_json(&self, path: &str, body: &str) -> (StatusCode, Value) {
         self.send(
             self.client
@@ -1093,6 +1106,16 @@ pub fn registration(membership_id: &str, bank_account_number: &str) -> String {
         "membershipId": membership_id,
         "bankName": "KB bank",
         "bankAccountNumber": bank_account_number,
+    })
+    .to_string()
+}
+
+pub fn replacement(membership_id: &str, bank_account_number: &str, seen: &Value) -> String {
+    json!({
+        "membershipId": membership_id,
+        "bankName": "KB bank",
+        "bankAccountNumber": bank_account_number,
+        "expectedChangeId": seen,
     })
     .to_string()
 }
