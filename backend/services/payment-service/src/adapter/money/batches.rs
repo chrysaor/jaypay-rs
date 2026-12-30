@@ -65,8 +65,6 @@ struct Making<'a> {
     merchant_id: &'a str,
     payout_day: String,
     account_id: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    account_current_since: Option<String>,
     currency: &'static str,
 }
 
@@ -387,8 +385,7 @@ fn making<'a>(asked: &BatchAsked<'a>) -> Making<'a> {
     Making {
         merchant_id: asked.merchant.as_str(),
         payout_day: asked.payout_day.to_string(),
-        account_id: asked.account_registration.to_string(),
-        account_current_since: Some(instant::text(asked.account_current_since)),
+        account_id: asked.account.0.to_string(),
         currency: CURRENCY,
     }
 }

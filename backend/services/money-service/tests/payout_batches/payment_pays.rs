@@ -1424,7 +1424,8 @@ async fn waits_for(paying: &Paying, instance: &Instance, reason: &str) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn money_the_bank_returned_leaves_again_to_an_account_registered_after_the_return() {
+async fn money_the_bank_returned_leaves_again_to_another_account_and_not_to_the_one_it_came_back_from()
+ {
     let (paying, merchant, ids) = paid_to("1001", &[PRICE, PRICE]).await;
     let instance = paying.instance().await;
     paying.pays_out(&instance).await;
@@ -1440,7 +1441,10 @@ async fn money_the_bank_returned_leaves_again_to_an_account_registered_after_the
     waits_for(&paying, &instance, "NEW_ACCOUNT_NEEDED").await;
     assert_eq!(paying.kept().await, std::slice::from_ref(&returned));
     paying.books_agree(&instance).await;
-    paying.joined.register(&merchant, "1002").await;
+    let first = paying.joined.register(&merchant, "1002").await;
+    assert_ne!(first, paying.joined.register(&merchant, "1001").await);
+    waits_for(&paying, &instance, "NEW_ACCOUNT_NEEDED").await;
+    assert_eq!(first, paying.joined.register(&merchant, "1002").await);
 
     paying.runs(&instance).await;
     paying.books_agree(&instance).await;
@@ -1472,6 +1476,40 @@ async fn money_the_bank_returned_leaves_again_to_an_account_registered_after_the
     paying.shows(TUESDAY, TEN).await;
     assert_eq!(paying.runs(&instance).await, SettlementRun::NothingToPay);
     assert_eq!(paying.kept().await.len(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn money_the_bank_returned_leaves_to_an_account_chosen_before_the_return() {
+    let (paying, merchant, ids) = paid_to("1001", &[PRICE, PRICE]).await;
+    let instance = paying.instance().await;
+    paying.pays_out(&instance).await;
+    paying.joined.register(&merchant, "1002").await;
+    paying.the_bank_returns(2 * NET).await;
+    paying.delivered().await;
+    paying.runs(&instance).await;
+    paying.batches().post_the_payments().await;
+    paying.shows(MONDAY, TEN).await;
+    waits_for(&paying, &instance, "RETURN_NOT_ON_THE_STATEMENT").await;
+    the_return_is_on_a_statement(&paying).await;
+
+    paying.pays_out(&instance).await;
+
+    assert_eq!(
+        paying.kept().await,
+        [
+            moved(&merchant, 2 * NET, 2, true),
+            moved(&merchant, 2 * NET, 2, false)
+        ]
+    );
+    assert_eq!(paying.statuses().await, all(&ids, "SETTLED"));
+    paying
+        .sent_once_to(&[
+            ("1001", 2 * NET),
+            (ACCOUNT_OF_JAYPAY, 2 * NET),
+            ("1002", 2 * NET),
+        ])
+        .await;
+    paying.books_agree(&instance).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

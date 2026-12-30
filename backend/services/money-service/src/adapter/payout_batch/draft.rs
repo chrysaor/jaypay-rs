@@ -18,8 +18,8 @@ use crate::{
     domain::{
         CURRENCY, Entry, PayoutGate,
         payout_batch::{
-            AccountNow, BatchWaits, DraftVerdict, DroppedBecause, Kept, PaymentSeen, Progress,
-            Sending, StoppedBecause, WholeDraft,
+            BatchWaits, DraftVerdict, DroppedBecause, Kept, PaymentSeen, Progress, Sending,
+            StoppedBecause, WholeDraft,
         },
     },
     ledger::Command,
@@ -29,7 +29,7 @@ const RECORDED_BY: &str = "payment-service";
 
 macro_rules! draft_columns {
     () => {
-        "batch_id, merchant_id, payout_day, account_id, account_current_since, incarnation, through_order, \
+        "batch_id, merchant_id, payout_day, account_id, incarnation, through_order, \
          of_payments, of_amount, \
          passed_order, payments, amount, queued_at, served_at, dropped_because, stopped_at IS NOT NULL AS stopped, \
          clock_timestamp() < day_ends_at AS of_today"
@@ -38,8 +38,8 @@ macro_rules! draft_columns {
 
 const CLOSE: &str = concat!(
     "INSERT INTO payout_batch_draft (batch_id, merchant_id, currency, payout_day, day_ends_at, account_id, \
-         incarnation, through_order, of_payments, of_amount, account_current_since, queued_at, served_at) \
-     VALUES ($1, $2, $3, $4, ($4::date + 1)::timestamp AT TIME ZONE $5, $6, $7, $8, $9, $10, $11, \
+         incarnation, through_order, of_payments, of_amount, queued_at, served_at) \
+     VALUES ($1, $2, $3, $4, ($4::date + 1)::timestamp AT TIME ZONE $5, $6, $7, $8, $9, $10, \
              clock_timestamp(), clock_timestamp()) RETURNING ",
     draft_columns!()
 );
@@ -109,7 +109,6 @@ pub struct Draft {
     pub merchant_id: i64,
     pub payout_day: Date,
     pub account_id: i64,
-    pub account_current_since: Option<OffsetDateTime>,
     pub incarnation: Uuid,
     pub through_order: i64,
     pub of_payments: i64,
@@ -188,7 +187,6 @@ pub(super) async fn close_the_target(
         .bind(recorded.through_order)
         .bind(recorded.payments)
         .bind(recorded.amount)
-        .bind(asked.account_current_since)
         .fetch_one(tx)
         .await
 }
@@ -338,14 +336,10 @@ impl Draft {
             through_order: self.through_order,
             of_another_incarnation: self.incarnation != control.incarnation,
         };
-        let account = AccountNow {
-            id: self.account_id,
-            current_since: self.account_current_since,
-        };
         let (standing, _) = standing_of(
             tx,
             self.merchant_id,
-            account,
+            self.account_id,
             &recorded,
             Default::default(),
             Some(self.batch_id),

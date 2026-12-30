@@ -428,10 +428,7 @@ impl Posted {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct PayoutAccount {
-    pub account_id: i64,
-    pub designated_at: OffsetDateTime,
-}
+pub struct PayoutAccountId(pub i64);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AccountOnFile {

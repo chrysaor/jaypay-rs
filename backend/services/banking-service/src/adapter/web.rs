@@ -121,8 +121,6 @@ struct AccountResponse<'a> {
     linked_status_is_valid: bool,
     aggregate_identifier: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    current_since: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     change_id: Option<i64>,
 }
 
@@ -156,7 +154,6 @@ impl<'a> From<&'a RegisteredBankAccount> for AccountResponse<'a> {
             bank_account_number: account.bank_account_number.as_deref(),
             linked_status_is_valid: account.linked_status_is_valid,
             aggregate_identifier: account.aggregate_identifier.as_deref(),
-            current_since: account.current_since.map(instant::text),
             change_id: account.change_id,
         }
     }

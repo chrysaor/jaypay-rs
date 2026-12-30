@@ -12,8 +12,8 @@ use crate::{
     domain::{
         CURRENCY, PayoutGate,
         payout_batch::{
-            AccountNow, BatchStanding, BatchVerdict, BatchWaits, Exposure, ReturnedBatch,
-            attempt_key, first_wait,
+            BatchStanding, BatchVerdict, BatchWaits, Exposure, ReturnedBatch, attempt_key,
+            first_wait,
         },
     },
 };
@@ -35,16 +35,6 @@ pub struct BatchAsked {
     pub merchant_id: i64,
     pub payout_day: Date,
     pub account_id: i64,
-    pub account_current_since: Option<OffsetDateTime>,
-}
-
-impl BatchAsked {
-    fn account(&self) -> AccountNow {
-        AccountNow {
-            id: self.account_id,
-            current_since: self.account_current_since,
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -292,7 +282,7 @@ async fn standing(
     let (standing, unfinished) = standing_of(
         tx,
         asked.merchant_id,
-        asked.account(),
+        asked.account_id,
         &recorded,
         coming,
         None,
@@ -321,7 +311,7 @@ async fn standing(
 }
 
 pub const RETURNED_AND_FREE: &str = "SELECT back.batch_id, granted.account_id AS sent_to, \
-       told.recorded_at AS returned_at, told.return_request_id \
+       told.return_request_id \
      FROM payout_batch back \
      JOIN payout_batch_evidence told ON told.batch_id = back.batch_id AND told.kind = 'RETURN' \
      LEFT JOIN payout_batch_reservation granted ON granted.batch_id = back.batch_id \
@@ -334,7 +324,7 @@ pub const RETURNED_AND_FREE: &str = "SELECT back.batch_id, granted.account_id AS
      ORDER BY back.batch_id";
 
 pub const SENT_BEFORE: &str = "SELECT DISTINCT ON (back.batch_id) back.batch_id, granted.account_id AS sent_to, \
-       told.recorded_at AS returned_at, told.return_request_id \
+       told.return_request_id \
      FROM payout_batch_item mine \
      JOIN payout_batch_item sent ON sent.payment_id = mine.payment_id AND sent.batch_id <> mine.batch_id \
      JOIN payout_batch back ON back.batch_id = sent.batch_id AND back.closed_as = 'MOVED' \
@@ -345,7 +335,6 @@ pub const SENT_BEFORE: &str = "SELECT DISTINCT ON (back.batch_id) back.batch_id,
 #[derive(FromRow)]
 struct SentBack {
     sent_to: Option<i64>,
-    returned_at: Option<OffsetDateTime>,
     return_request_id: Option<String>,
 }
 
@@ -365,11 +354,9 @@ async fn returned(
             }
             None => false,
         };
-        let known = batch.sent_to.zip(batch.returned_at);
         returned.push(ReturnedBatch {
-            on_the_statement: on_the_statement && known.is_some(),
-            sent_to: known.map_or(0, |(sent_to, _)| sent_to),
-            returned_at: known.map_or(OffsetDateTime::UNIX_EPOCH, |(_, returned_at)| returned_at),
+            on_the_statement: on_the_statement && batch.sent_to.is_some(),
+            sent_to: batch.sent_to.unwrap_or_default(),
         });
     }
     Ok(returned)
@@ -378,7 +365,7 @@ async fn returned(
 async fn standing_of(
     tx: &mut PgConnection,
     merchant_id: i64,
-    account: AccountNow,
+    account_id: i64,
     recorded: &Recorded,
     coming: Coming,
     of_the_draft: Option<Uuid>,
@@ -402,8 +389,8 @@ async fn standing_of(
         maximum: maximum_of(tx, merchant_id).await?,
         held: held(tx, merchant_id).await?,
         last_unfinished: unfinished.is_some(),
-        refused_for_this_account: refused_for(tx, merchant_id, account.id).await?,
-        returned: first_wait(returned, account),
+        refused_for_this_account: refused_for(tx, merchant_id, account_id).await?,
+        returned: first_wait(returned, account_id),
         of_another_incarnation: recorded.of_another_incarnation,
     };
     Ok((standing, unfinished))

@@ -345,7 +345,7 @@ The two endpoints under `/banking/firmbanking/recharge` are the charge and the r
 
 ### GET `/banking/account/{membershipId}`
 
-`GET /banking/account/{membershipId}` returns the current account of a member: the registration that the last row of `bank_account_change` of the member names as `account_after`. Every instance answers the same account, whatever ids the instances gave their registrations. It answers 404 `BANK_ACCOUNT_NOT_FOUND` when the member has no change record, or when that registration is not valid or is the company account of JayPay, and never an earlier registration in its place. The top-up, the settlement and the payout read this account. `currentSince` is when that last row was written, by the clock of the database of banking-service: since then this registration is the current one, also when the member went back to an account it had before. The ledger compares it with the time money [came back](#post-ledgerpayout-batches). `changeId` is the number of that last row. A caller that changes the account sends it back as `expectedChangeId` of [`POST /banking/account/register`](#post-bankingaccountregister). It grows with every change of a member and is negative for a member whose only row a migration wrote for an account registered before the rows were kept. Decisions [0278](decisions/0278-banking-service-chooses-the-account-of-a-payout.md) and [0296](decisions/0296-a-merchant-has-a-payout-account-of-its-own-checked-where-the-money-leaves.md).
+`GET /banking/account/{membershipId}` returns the current account of a member: the registration that the last row of `bank_account_change` of the member names as `account_after`. Every instance answers the same account, whatever ids the instances gave their registrations. It answers 404 `BANK_ACCOUNT_NOT_FOUND` when the member has no change record, or when that registration is not valid or is the company account of JayPay, and never an earlier registration in its place. The top-up, the settlement and the payout of the old sender read this account. A [batch](#post-bankingpayout-batchesprepare) does not. `changeId` is the number of that last row. A caller that changes the account sends it back as `expectedChangeId` of [`POST /banking/account/register`](#post-bankingaccountregister). It grows with every change of a member and is negative for a member whose only row a migration wrote for an account registered before the rows were kept. Decisions [0278](decisions/0278-banking-service-chooses-the-account-of-a-payout.md) and [0296](decisions/0296-a-merchant-has-a-payout-account-of-its-own-checked-where-the-money-leaves.md).
 
 Request body: none
 
@@ -357,7 +357,6 @@ Response body: `object`
 | `bankAccountNumber` | `string` |
 | `bankName` | `string` |
 | `changeId` | `int64` |
-| `currentSince` | `instant` |
 | `linkedStatusIsValid` | `boolean` |
 | `membershipId` | `string` |
 | `registeredBankAccountId` | `string` |
@@ -668,7 +667,7 @@ A request for another account than the current one says which change of the acco
 
 Every account that becomes the current one is a new registration, also an account the member had before. Its `registeredBankAccountId` is greater than that of every other registration of the member, because 0.22.0 reads the greatest one as the current account. The bank name and the account number are stored without the spaces around them. Two account numbers that hold only digits, `-` and spaces are the same account when their digits are the same, zeros at the front included, so `110-123`, `110 123` and `110123` name one account and `0110-123` another. A number with any other character is compared as it is written. A request that names the current account in another such writing is answered with it as it is stored. The company account is refused in every such writing of its number. Bank names are compared as they are written. Decision [0296](decisions/0296-a-merchant-has-a-payout-account-of-its-own-checked-where-the-money-leaves.md).
 
-The bank and not the request says whether the account is valid. Only an account the bank confirmed is stored, so `linkedStatusIsValid` of a registration is `true`. `currentSince` is when the account became the current one, as [`GET /banking/account/{membershipId}`](#get-bankingaccountmembershipid) answers it: the time this request took the lock of the member for an account that becomes the current one, by the clock of the database and not by the start of the transaction, and the earlier time when the current account is registered again, which changes nothing. `changeId` is the number of the change that made the account the current one. A field `valid` in the request, which the customer site of 0.22.0 sends, is not read.
+The bank and not the request says whether the account is valid. Only an account the bank confirmed is stored, so `linkedStatusIsValid` of a registration is `true`. `changeId` is the number of the change that made the account the current one. A field `valid` in the request, which the customer site of 0.22.0 sends, is not read.
 
 Every registration writes a row to `bank_account_change` in its transaction, with the member, the id of the account it replaces, which is the `account_after` of the last change of the member, if any, and the id of the new one, so no account number is copied, and a trigger refuses every update and delete of the rows. The row names `MEMBER` for a request of the customer site, `STAFF` with the staff member of `X-JayPay-Staff`, a reason code and a reason, which a request of the admin console must send, or `SYSTEM` with `INSIDE_THE_NETWORK` and the calling service of `X-JayPay-Service` with `service_proof` `PROVEN` or `DECLARED` for a request from inside the network that names no person, which is refused with 403 `SERVICE_NOT_NAMED` when it names no service either. Decision [0069](decisions/archive/0.14.0/0069-who-changed-a-member-an-api-key-or-a-bank-account-is-recorded.md).
 
@@ -692,7 +691,6 @@ Response body: `object`
 | `bankAccountNumber` | `string` |
 | `bankName` | `string` |
 | `changeId` | `int64` |
-| `currentSince` | `instant` |
 | `linkedStatusIsValid` | `boolean` |
 | `membershipId` | `string` |
 | `registeredBankAccountId` | `string` |
@@ -3838,10 +3836,9 @@ Request body: `object`
 | `merchantId` | `string` |
 | `payoutDay` | `string` |
 | `accountId` | `string` |
-| `accountCurrentSince` | `instant, null` |
 | `currency` | `string` |
 
-`payoutDay` is today in the business time zone, as `YYYY-MM-DD`. `accountId` is the `accountId` of the payout account of the merchant, and `accountCurrentSince` the `designatedAt` [banking-service answers for it](#get-bankingpayout-accountsmerchantid). A request without it is taken as one whose account is not known to be new. The request names no payment and no amount. The ledger takes every payout it recorded [for a batch](#post-ledgerpayout-batchespayouts) that sends money and is in no batch that is open or moved, and closes that target in the request: it keeps the place of the last payout, the count and the sum. A payout recorded later waits for the next payout day. The request ends there, and a job [fills the draft and makes the batch](flow-states.md#the-draft-of-a-batch). Send the same request again to read how far it is.
+`payoutDay` is today in the business time zone, as `YYYY-MM-DD`. `accountId` is the `accountId` of the [payout account](#get-bankingpayout-accountsmerchantid) of the merchant. The request names no payment and no amount. The ledger takes every payout it recorded [for a batch](#post-ledgerpayout-batchespayouts) that sends money and is in no batch that is open or moved, and closes that target in the request: it keeps the place of the last payout, the count and the sum. A payout recorded later waits for the next payout day. The request ends there, and a job [fills the draft and makes the batch](flow-states.md#the-draft-of-a-batch). Send the same request again to read how far it is.
 
 A 200 carries `decision`:
 
@@ -3860,7 +3857,7 @@ A 200 carries `decision`:
 | `HELD_BY_EVIDENCE` | A batch of the merchant has a [hold](#post-ledgerpayout-batchesevidence). One with the reason `PAYOUTS_DO_NOT_MATCH` ends when a [check](#post-ledgerpayout-progressbatchesbatchidrecheck) finds every payment as recorded. The others end when [one person asks to release them and another approves](#post-ledgerpayout-progressbatchesbatchidhold-release) |
 | `LAST_BATCH_UNFINISHED` | The job confirms, reverses or releases the rest of the payments of the batch in `waitsFor`, see [the work on them](flow-states.md#the-work-on-the-payments-of-a-batch) |
 | `TOO_MANY_PAYMENTS` | More than 10,000 payments are ready, and no batch is made of a part of them. Nothing yet, see [0291](decisions/0291-a-merchant-is-paid-once-a-banking-day-by-one-transfer-for-many-payments.md) |
-| `NEW_ACCOUNT_NEEDED` | The merchant changes its payout account to another one than the bank refused. After a return it changes to another account than the one the money came back from, and after the ledger took the return: `accountCurrentSince` has to be later than the time the ledger recorded the return |
+| `NEW_ACCOUNT_NEEDED` | The merchant changes its payout account to another one than the bank refused. After a return the payout account has to be another one than the money came back from, whenever it was designated |
 | `RETURN_NOT_ON_THE_STATEMENT` | The bank sent a batch of the merchant back, its payments are in no later batch, and no line of a bank statement agrees with the return, or the line that agreed was changed. The statement of that day ends it. See [money that came back](flow-states.md#money-that-came-back-leaves-again) |
 | `OWES_MORE` | Later sales bring what is sent up to what the merchant owes |
 | `LIMIT_NOT_APPROVED`, `OVER_THE_MAXIMUM` | Two people approve a larger batch, see [the runbook](runbooks/payout-budget-limits.md#the-limits-of-a-batch) |
@@ -3975,7 +3972,6 @@ Request body: `object`
 | `merchantId` | `string` |
 | `payoutDay` | `string` |
 | `accountId` | `string` |
-| `accountCurrentSince` | `instant, null` |
 | `currency` | `string` |
 | `payments` | `integer` |
 | `amount` | `integer` |

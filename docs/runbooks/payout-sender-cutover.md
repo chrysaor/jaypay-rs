@@ -68,7 +68,7 @@ The Payout batches page of the admin console lists the merchants that wait with 
 | `ACCOUNT_NOT_ANSWERED` | banking-service answers |
 | `BALANCE_NEGATIVE` | Sales that cover what the merchant owes |
 | `RETURN_NOT_ON_THE_STATEMENT` | The statement of the day the bank booked the return. The bank sent a batch of the merchant back, and the ledger sends that money again only after one line of a statement agrees. When the statement was taken and the reason stays, open the returned batch on the Payout batches page: its last step says what the statement shows, and a line the bank changed is under the cash differences. Nobody approves the second transfer |
-| `NEW_ACCOUNT_NEEDED` | The merchant changes its payout account. After a return it has to be another account than the one the money came back from, designated after the ledger took the return, see [money that came back](../flow-states.md#money-that-came-back-leaves-again) |
+| `NEW_ACCOUNT_NEEDED` | The merchant changes its payout account. After a return it has to be another account than the one the money came back from, see [money that came back](../flow-states.md#money-that-came-back-leaves-again) |
 | Any other | Told by money-service, see [the table](../api-contract.md#post-ledgerpayout-batches) |
 
 The stop of every merchant writes no row. The run ends as `PAYOUTS_STOPPED` then.

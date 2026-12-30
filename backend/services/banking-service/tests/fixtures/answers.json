@@ -6,7 +6,6 @@
       "bankAccountNumber": "100-1",
       "bankName": "KB bank",
       "changeId": 1,
-      "currentSince": "{time}",
       "linkedStatusIsValid": true,
       "membershipId": "1",
       "registeredBankAccountId": "1"
@@ -20,7 +19,6 @@
       "bankAccountNumber": "100-2",
       "bankName": "KB bank",
       "changeId": 2,
-      "currentSince": "{time}",
       "linkedStatusIsValid": true,
       "membershipId": "2",
       "registeredBankAccountId": "2"
@@ -68,7 +66,6 @@
       "bankAccountNumber": "100-3",
       "bankName": "KB bank",
       "changeId": 3,
-      "currentSince": "{time}",
       "linkedStatusIsValid": true,
       "membershipId": "1",
       "registeredBankAccountId": "3"
@@ -82,7 +79,6 @@
       "bankAccountNumber": "100-4",
       "bankName": "KB bank",
       "changeId": 4,
-      "currentSince": "{time}",
       "linkedStatusIsValid": true,
       "membershipId": "2",
       "registeredBankAccountId": "4"
@@ -96,7 +92,6 @@
       "bankAccountNumber": "100-3",
       "bankName": "KB bank",
       "changeId": 3,
-      "currentSince": "{time}",
       "linkedStatusIsValid": true,
       "membershipId": "1",
       "registeredBankAccountId": "3"
@@ -110,7 +105,6 @@
       "bankAccountNumber": "100-4",
       "bankName": "KB bank",
       "changeId": 4,
-      "currentSince": "{time}",
       "linkedStatusIsValid": true,
       "membershipId": "2",
       "registeredBankAccountId": "4"
@@ -188,7 +182,6 @@
       "bankAccountNumber": "100-3",
       "bankName": "KB bank",
       "changeId": 3,
-      "currentSince": "{time}",
       "linkedStatusIsValid": true,
       "membershipId": "1",
       "registeredBankAccountId": "3"
@@ -648,7 +641,6 @@
       "bankAccountNumber": "100-6",
       "bankName": "KB bank",
       "changeId": 5,
-      "currentSince": "{time}",
       "linkedStatusIsValid": true,
       "membershipId": "1",
       "registeredBankAccountId": "5"
@@ -673,7 +665,6 @@
       "bankAccountNumber": "100-6",
       "bankName": "KB bank",
       "changeId": 6,
-      "currentSince": "{time}",
       "linkedStatusIsValid": true,
       "membershipId": "3",
       "registeredBankAccountId": "6"
@@ -755,7 +746,6 @@
       "bankAccountNumber": "1",
       "bankName": "KB",
       "changeId": 7,
-      "currentSince": "{time}",
       "linkedStatusIsValid": true,
       "membershipId": "12",
       "registeredBankAccountId": "7"
@@ -780,7 +770,6 @@
       "bankAccountNumber": "1",
       "bankName": "KB",
       "changeId": 8,
-      "currentSince": "{time}",
       "linkedStatusIsValid": true,
       "membershipId": "1",
       "registeredBankAccountId": "8"
@@ -805,7 +794,6 @@
       "bankAccountNumber": "1",
       "bankName": "KB",
       "changeId": 8,
-      "currentSince": "{time}",
       "linkedStatusIsValid": true,
       "membershipId": "1",
       "registeredBankAccountId": "8"
@@ -978,7 +966,6 @@
         "bankAccountNumber": "1",
         "bankName": "KB",
         "changeId": 8,
-        "currentSince": "{time}",
         "linkedStatusIsValid": true,
         "membershipId": "1",
         "registeredBankAccountId": "8"
@@ -1042,7 +1029,6 @@
       "bankAccountNumber": "100-12",
       "bankName": "KB bank",
       "changeId": 9,
-      "currentSince": "{time}",
       "linkedStatusIsValid": true,
       "membershipId": "12",
       "registeredBankAccountId": "11"
@@ -1056,7 +1042,6 @@
       "bankAccountNumber": "1",
       "bankName": "KB",
       "changeId": 8,
-      "currentSince": "{time}",
       "linkedStatusIsValid": true,
       "membershipId": "1",
       "registeredBankAccountId": "8"
@@ -1070,7 +1055,6 @@
       "bankAccountNumber": "100-12",
       "bankName": "KB bank",
       "changeId": 9,
-      "currentSince": "{time}",
       "linkedStatusIsValid": true,
       "membershipId": "12",
       "registeredBankAccountId": "11"

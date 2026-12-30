@@ -22,7 +22,7 @@ use payment_service::{
     application::{Bank, Members},
     domain::{
         AccountOnFile, BankAccount, BankAnswer, BankRefusal, Membership, MembershipId,
-        PayoutAccount,
+        PayoutAccountId,
     },
 };
 use support::{serve, url};
@@ -70,20 +70,20 @@ async fn account(Path(member): Path<String>) -> Response {
 }
 
 async fn payout_account(Path(merchant): Path<String>) -> Response {
-    let named = |merchant: &str, account: &str, since: &str| {
+    let named = |merchant: &str, account: &str| {
         json(
             200,
             format!(
-                r#"{{"merchantId":"{merchant}","accountId":"{account}","revision":2,"designatedAt":"{since}"}}"#
+                r#"{{"merchantId":"{merchant}","accountId":"{account}","revision":2,"designatedAt":"2027-01-14T01:00:00Z"}}"#
             ),
         )
     };
     match merchant.as_str() {
-        "9" => named("9", "51", "2027-01-14T01:00:00Z"),
+        "9" => named("9", "51"),
         "10" => json(404, r#"{"error":"PAYOUT_ACCOUNT_NOT_DESIGNATED"}"#),
-        "11" => named("9", "51", "2027-01-14T01:00:00Z"),
-        "12" => named("12", "051", "2027-01-14T01:00:00Z"),
-        "13" => named("13", "51", "soon"),
+        "11" => named("9", "51"),
+        "12" => named("12", "051"),
+        "13" => named("13", "0"),
         "14" => json(200, "not json"),
         "15" => json(503, r#"{"error":"PAYOUT_ACCOUNT_NOT_DESIGNATED"}"#),
         "16" => json(403, r#"{"error":"PAYOUT_ACCOUNT_CALLER_NOT_ALLOWED"}"#),
@@ -194,10 +194,7 @@ async fn a_merchant_has_no_payout_account_only_when_banking_service_says_so() {
 
     assert_eq!(
         banking.payout_account(&member("9")).await.unwrap(),
-        Some(PayoutAccount {
-            account_id: 51,
-            designated_at: jaypay_common::instant::parse("2027-01-14T01:00:00Z").unwrap(),
-        })
+        Some(PayoutAccountId(51))
     );
     assert_eq!(banking.payout_account(&member("10")).await.unwrap(), None);
     for unread in ["11", "12", "13", "14", "15", "16", "17"] {

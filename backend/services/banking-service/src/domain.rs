@@ -622,7 +622,6 @@ pub struct RegisteredBankAccount {
     pub bank_account_number: Option<String>,
     pub linked_status_is_valid: bool,
     pub aggregate_identifier: Option<String>,
-    pub current_since: Option<OffsetDateTime>,
     pub change_id: Option<i64>,
 }
 

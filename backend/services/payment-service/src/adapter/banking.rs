@@ -1,7 +1,4 @@
-use jaypay_common::{
-    http_client::{HttpClient, Method, Url},
-    instant,
-};
+use jaypay_common::http_client::{HttpClient, Method, Url};
 use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
 use tracing::{info, warn};
@@ -11,7 +8,7 @@ use crate::{
     application::{Bank, BankNotAnswered},
     domain::{
         AccountCheck, AccountOnFile, AccountRefusal, BankAccount, BankAnswer, BankRefusal,
-        BusinessNumber, MembershipId, MoneyControl, PayoutAccount, Reason, TransferCancel,
+        BusinessNumber, MembershipId, MoneyControl, PayoutAccountId, Reason, TransferCancel,
         payout_batch::PayoutBatch,
     },
 };
@@ -39,20 +36,16 @@ struct RegisteredAccount {
 struct DesignatedAccount {
     merchant_id: String,
     account_id: String,
-    designated_at: String,
 }
 
 impl DesignatedAccount {
-    fn of(&self, merchant: &MembershipId) -> Option<PayoutAccount> {
-        Some(PayoutAccount {
-            account_id: self
-                .account_id
-                .parse::<i64>()
-                .ok()
-                .filter(|id| *id > 0 && id.to_string() == self.account_id)
-                .filter(|_| self.merchant_id == merchant.as_str())?,
-            designated_at: instant::parse(&self.designated_at)?,
-        })
+    fn of(&self, merchant: &MembershipId) -> Option<PayoutAccountId> {
+        self.account_id
+            .parse::<i64>()
+            .ok()
+            .filter(|id| *id > 0 && id.to_string() == self.account_id)
+            .filter(|_| self.merchant_id == merchant.as_str())
+            .map(PayoutAccountId)
     }
 }
 
@@ -305,7 +298,7 @@ impl Bank for BankingService {
     async fn payout_account(
         &self,
         merchant: &MembershipId,
-    ) -> Result<Option<PayoutAccount>, BankNotAnswered> {
+    ) -> Result<Option<PayoutAccountId>, BankNotAnswered> {
         let reply = self
             .client
             .exchange(

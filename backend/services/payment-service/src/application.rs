@@ -33,7 +33,7 @@ use crate::domain::{
     MerchantLedger, MerchantPayout, MerchantReconciliation, MerchantStanding, Mismatch,
     MoneyControl, NEGATIVE_BALANCE_OVERDUE_AFTER, NegativeBalance, NewPayment, NewPayoutsHeldBy,
     NewSession, OpenPermit, OpenRefunds, Page, PaidTwice, Payment, PaymentBooks, PaymentStatus,
-    Payout, PayoutAccount, PayoutAttempt, PayoutAuthorityNow, PayoutEffect, PayoutPage,
+    Payout, PayoutAccountId, PayoutAttempt, PayoutAuthorityNow, PayoutEffect, PayoutPage,
     PayoutStatus, PayoutsListed, PayoutsToHandle, Period, Posted, PreparedPayout, QuoteDiscard,
     RECONCILIATION_UNREAD, REFUND_SENT_BEFORE_THE_TURN, Reason, ReceivedFilter, ReceivedPayment,
     ReconcileEvery, ReconcileSchedule, Reconciliation, RecordedChange, Refund, RefundAsked,
@@ -1112,7 +1112,7 @@ pub trait Bank {
     fn payout_account(
         &self,
         merchant: &MembershipId,
-    ) -> impl Future<Output = Result<Option<PayoutAccount>, BankNotAnswered>> + Send;
+    ) -> impl Future<Output = Result<Option<PayoutAccountId>, BankNotAnswered>> + Send;
 
     fn check_account(
         &self,

@@ -33,8 +33,6 @@ struct AccountRow {
     linked_status_is_valid: bool,
     aggregate_identifier: Option<String>,
     #[sqlx(default)]
-    current_since: Option<OffsetDateTime>,
-    #[sqlx(default)]
     change_id: Option<i64>,
 }
 
@@ -47,7 +45,6 @@ impl From<AccountRow> for RegisteredBankAccount {
             bank_account_number: row.bank_account_number,
             linked_status_is_valid: row.linked_status_is_valid,
             aggregate_identifier: row.aggregate_identifier,
-            current_since: row.current_since,
             change_id: row.change_id,
         }
     }
@@ -141,7 +138,6 @@ impl From<ChangeRow> for AccountChange {
             bank_account_number: row.before_bank_account_number,
             linked_status_is_valid: row.before_valid.unwrap_or(false),
             aggregate_identifier: row.before_aggregate,
-            current_since: None,
             change_id: None,
         });
         Self {
@@ -154,7 +150,6 @@ impl From<ChangeRow> for AccountChange {
                 bank_account_number: row.after_bank_account_number,
                 linked_status_is_valid: row.after_valid,
                 aggregate_identifier: row.after_aggregate,
-                current_since: None,
                 change_id: None,
             },
             changed_by: row.changed_by,
@@ -252,8 +247,6 @@ macro_rules! current_account {
     () => {
         "SELECT registered_bank_account_id, membership_id, bank_name, bank_account_number, \
          linked_status_is_valid, aggregate_identifier, \
-         (SELECT changed_at FROM bank_account_change \
-             WHERE membership_id = $1 ORDER BY change_id DESC LIMIT 1) AS current_since, \
          (SELECT change_id FROM bank_account_change \
              WHERE membership_id = $1 ORDER BY change_id DESC LIMIT 1) AS change_id \
          FROM registered_bank_account \
@@ -334,13 +327,13 @@ impl Accounts for PgBanking {
         .await
         .map(RegisteredBankAccount::from)
         .map_err(failed)?;
-        let (change_id, current_since): (i64, OffsetDateTime) = sqlx::query_as(
+        let change_id: i64 = sqlx::query_scalar(
             "INSERT INTO bank_account_change \
              (membership_id, account_before, account_after, changed_by, staff, reason_code, reason, reference, service, \
              service_proof, changed_at) \
              SELECT $1, (SELECT account_after FROM bank_account_change \
              WHERE membership_id = $1 ORDER BY change_id DESC LIMIT 1), \
-             $2, $3, $4, $5, $6, $7, $8, $9, clock_timestamp() RETURNING change_id, changed_at",
+             $2, $3, $4, $5, $6, $7, $8, $9, clock_timestamp() RETURNING change_id",
         )
         .bind(member)
         .bind(account.registered_bank_account_id)
@@ -356,7 +349,6 @@ impl Accounts for PgBanking {
         .map_err(failed)?;
         transaction.commit().await.map_err(failed)?;
         Ok(Registered::Current(RegisteredBankAccount {
-            current_since: Some(current_since),
             change_id: Some(change_id),
             ..account
         }))
