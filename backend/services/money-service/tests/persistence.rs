@@ -165,6 +165,7 @@ async fn an_empty_database_gets_the_tables_the_service_uses_and_no_others() {
             "scheduled_job",
             "scheduled_job_change",
             "scheduled_job_run",
+            "single_payout_grant_closure",
             "staff_alone_action",
             "top_up_admission",
             "top_up_retirement",

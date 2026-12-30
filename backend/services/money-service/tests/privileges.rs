@@ -58,6 +58,7 @@ const INSERT_ONLY: &[&str] = &[
     "payout_return",
     "review_action",
     "scheduled_job_change",
+    "single_payout_grant_closure",
     "staff_alone_action",
     "top_up_retirement",
     "wallet_reserved_recount",
@@ -178,6 +179,11 @@ const COLUMNS: &[(&str, &str, &[&str])] = &[
         ],
     ),
     ("payout_batch_item", "UPDATE", &["released_at"]),
+    (
+        "single_payout_grant_closure",
+        "UPDATE",
+        &["refused", "last_refused_at", "last_refused_attempt_key"],
+    ),
     (
         "payout_batch_work",
         "UPDATE",

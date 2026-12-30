@@ -8,6 +8,7 @@ Unreleased decisions stay here until their release ships. The release column nam
 
 | # | Decision | Release | Status | Evidence |
 | --- | --- | --- | --- | --- |
+| [0300](0300-the-single-grant-of-the-ledger-is-closed-under-the-lock-of-the-budget.md) | The single grant of the ledger is closed under the lock of the budget | 0.23.0 (unreleased) | accepted | [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073) |
 | [0298](0298-the-bank-compares-the-holder-of-a-merchant-account-by-its-business-number.md) | The bank compares the holder of a merchant account by its business number | 0.23.0 (unreleased) | accepted | [#1087](https://github.com/chrysaor/jaypay-rs/issues/1087) |
 | [0297](0297-rehearse-durable-claims-for-image-notices.md) | Rehearse durable claims for image notices | 0.23.0 (unreleased) | accepted | [#1021](https://github.com/chrysaor/jaypay-rs/issues/1021) |
 | [0296](0296-a-merchant-has-a-payout-account-of-its-own-checked-where-the-money-leaves.md) | A merchant has a payout account of its own, checked where the money leaves | 0.23.0 (unreleased) | accepted | [#1160](https://github.com/chrysaor/jaypay-rs/issues/1160) |

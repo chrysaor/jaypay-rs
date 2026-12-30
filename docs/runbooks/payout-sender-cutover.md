@@ -47,6 +47,17 @@ WHERE payment_status = 'PAID' AND approved_at IS NULL;
 
 A row of the first is a payout that waits for the bank, for the ledger or for a person, see [Settlement and payout](../flow-states.md#settlement-and-payout). A row of the second has no day it was approved on, so no batch takes it.
 
+### The closure of the single grant at the ledger
+
+money-service grants no payout of one payment once `single_payout_grant_closure` has its row, see [its states](../flow-states.md#the-closure-of-the-single-grant). Nothing writes the row yet. The command that does comes with the cutover, and the owner approves closing it each time.
+
+```sql
+SELECT closed_at, staff, reason_code, reference, service, refused, last_refused_at, last_refused_attempt_key
+FROM single_payout_grant_closure;
+```
+
+No row means the single grant is open. It is also refused without the row while `payout_total_limit` has a row or the budget of the round is missing, so a refusal alone does not show the closure. After the closure `refused` counts what was turned away, and a count that grows names a sender of one payment that still runs, by its attempt key. The row is never deleted, and a release from before money migration `0111` does not read it: keep its instances stopped.
+
 ### Why a merchant waits
 
 The Payout batches page of the admin console lists the merchants that wait with the reason in words, since when and who has to act, and next to them each batch with its steps. The one action of the page [checks a stopped batch again](scheduled-jobs.md#check-a-stopped-batch-again). The rows behind it:

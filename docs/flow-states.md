@@ -661,6 +661,20 @@ The ledger closes the reservation of one payment on a proven cancellation. The c
 
 The ledger takes a final refusal of the bank on the same route and with the same checks, and `payout_cancellation.outcome` says which of the two closed the reservation. The stop is not read, so a reservation closes during one. While the closing stands, the [outcome](api-contract.md#post-ledgerpayoutsoutcome) of the payment answers `REFUSED` or `CANCELLED`, and after a hold it answers 409 again. No payout of a single payment is reserved any more, so nothing closes this way in 0.23.0. A payment of a refused batch goes into the next one, see [below](#batches-of-the-payouts). See [0284](decisions/0284-the-ledger-closes-a-reservation-on-a-proven-refusal-and-records-how-it-closed.md).
 
+### The closure of the single grant
+
+money-service. The truth is the one row of `single_payout_grant_closure`, money migration `0111`. No row means a grant for one payment can still be reserved, when the limits allow it. The row is written once and never removed, decision [0300](decisions/0300-the-single-grant-of-the-ledger-is-closed-under-the-lock-of-the-budget.md).
+
+| State | Row | What moves it on | When recovery gives up | What a person can do | Missing |
+| --- | --- | --- | --- | --- | --- |
+| Open | No row | The closure, which nothing calls over HTTP yet | Does not apply | Nothing | The command that closes it comes with the cutover of [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073) |
+| Closed | One row with `closed_at`, the staff member, the reason code, the reason, the reference of the evidence and the service that asked | Final | Does not apply | Read `refused`, `last_refused_at` and `last_refused_attempt_key` to see whether a sender still asks | No alert on a refusal: a count that grows after the closure is read by the person who runs the cutover |
+
+- A grant and the closure both take the advisory lock of the payout budget alone, and the grant reads the row in the statement after it. The closure waits for a grant under way, whose reservation is kept, and a grant that starts later is refused.
+- After the closure a request without a reservation answers 409 and is counted on the row. An exact repeat for a reservation of before answers `INQUIRE_ONLY`, also while the reservation is open, so its key is not sent to the bank again and only the inquiry tells what became of it.
+- The evidence of a reservation of before is taken as before: the movement, the cancellation, the refusal, the return and the hold.
+- The grant of a [batch](#batches-of-the-payouts) is another table and is not closed by this row.
+
 ## Batches of the payouts
 
 money-service, behind `MONEY_PAYOUT_DISPATCH_GRANTS`, which is off. A request closes the target of a batch in `payout_batch_draft`, and a job makes the batch from it. The truth is `payout_batch`, one row for a merchant and a day, with its payments in `payout_batch_item` and its grant in `payout_batch_reservation`. banking-service sends a granted batch once, see [below](#a-batch-of-payouts-at-the-bank). What the bank did comes back over [the evidence](api-contract.md#post-ledgerpayout-batchesevidence) and is kept in `payout_batch_evidence`. The transaction that takes it books what the bank moved, once for the batch, and puts the work on each payment in `payout_batch_work`, which the scheduled job `post-the-payments-of-batches` does in parts of up to 1,000 payments. The entry of a movement and that of a return are each [matched with one line of the statement](#lines-of-the-bank-and-entries-of-the-ledger-matched-by-request). payment-service asks for the batches, see [its side](#batches-of-the-payouts-in-payment-service). Staff see how far each batch is on the [Payout batches page](api-contract.md#get-ledgerpayout-progressbatches), which can have a stopped record checked again and has no other action. Every switch stays off. See [0291](decisions/0291-a-merchant-is-paid-once-a-banking-day-by-one-transfer-for-many-payments.md).
