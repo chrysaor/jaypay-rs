@@ -93,7 +93,8 @@ BEGIN
 END;
 $$;
 
-CREATE FUNCTION ingest(p_epoch integer, p_batch text, p_source text, p_context jsonb, p_snapshot jsonb)
+CREATE FUNCTION ingest(p_epoch integer, p_batch text, p_source text, p_context jsonb, p_snapshot jsonb,
+                       at_time timestamptz DEFAULT NULL)
 RETURNS text LANGUAGE plpgsql AS $$
 DECLARE
     intake intakes;
@@ -116,7 +117,7 @@ BEGIN
         RETURN 'held';
     END IF;
     hold := intake.state = 'held' OR p_snapshot->'history_complete' IS DISTINCT FROM 'true'
-        OR (intake.state = 'collecting' AND clock_timestamp() >= intake.deadline);
+        OR (intake.state = 'collecting' AND coalesce(at_time, clock_timestamp()) >= intake.deadline);
     IF NOT intake_strings(p_snapshot->'covered') OR NOT intake_strings(p_snapshot->'gaps')
        OR NOT intake_strings(p_snapshot->'inventory')
        OR jsonb_typeof(p_snapshot->'findings') IS DISTINCT FROM 'array' THEN

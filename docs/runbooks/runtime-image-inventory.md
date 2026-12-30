@@ -177,3 +177,11 @@ Run `make runtime-image-intake` with Docker available. This offline rehearsal us
 A batch seals after both sources cover their expected targets with consistent evidence. Expiry holds a batch even when neither source arrived. Incomplete scans or a conflicting source replay hold further finding claims, including after a batch seals. A held batch retains valid findings. Health and verified unlisted image signals can still qualify independently. Recover incomplete collection in a fresh batch. A stopped issue episode stays blocked pending reconciliation.
 
 Expect `runtime_rows` to be 294 and `findings` to be 49. The fixture deduplicates by repository, child digest, platform, advisory and package. Expect `issues` and `alerts` to be one each after reopening claim state from another process. The command also prints `elapsed_ms`. See the [durable claims decision](../decisions/0297-rehearse-durable-claims-for-image-notices.md).
+
+## Rehearse image scan health alerts
+
+Run `make runtime-image-health` with Docker available. The command uses synthetic scan schedules and reports, the disposable PostgreSQL container from [durable notice recovery](#rehearse-durable-notice-recovery), and a simulated provider.
+
+The sweep checks each due batch against the expected schedule, including a batch that never started. Late evidence preserves the original missing source reasons. The rehearsal also checks that Trivy database failures and scanner failures retain separate reasons, and that the observer detects missing work when the sweep still reports progress.
+
+Expect `issues` to be 1 and `alerts` to be 2. Two held batches share a simulated security issue and each receives one alert. The completed batch adds no alert. `detection_ms` measures the first sweep that recovers missing work. `recovery_ms` measures the subsequent replay and reconciliation exercise. Both durations describe the local fixture under test.

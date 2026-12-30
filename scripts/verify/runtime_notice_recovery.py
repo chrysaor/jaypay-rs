@@ -24,14 +24,15 @@ def query(container, database, sql, stderr=None):
 
 
 @contextmanager
-def postgres():
+def postgres(*, private=False):
     image = compose_services("infra/docker")["postgres"]["image"]
     require(re.fullmatch(r"postgres:18\.[^@]+@sha256:[0-9a-f]{64}", image))
+    logging = " -c log_min_error_statement=panic -c log_min_messages=panic" if private else ""
     container = docker("run", "--rm", "-d", "--network", "none", "--user", "postgres",
                        "--memory", "512m", "--cpus", "1", "--tmpfs", "/tmp:mode=1777",
                        "--entrypoint", "sh", image, "-ec",
                        "initdb -D /tmp/data --auth-local=trust --auth-host=reject >/dev/null && "
-                       "exec postgres -D /tmp/data -k /tmp -c listen_addresses='' -c log_statement=none",
+                       "exec postgres -D /tmp/data -k /tmp -c listen_addresses='' -c log_statement=none" + logging,
                        timeout=180)
     try:
         deadline = monotonic() + 40
