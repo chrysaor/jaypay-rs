@@ -99,12 +99,23 @@ Then hand the payouts over, seed the payout accounts and read [the two checks](#
 | 5 | `BANKING_PREPARE_PAYOUTS` with `BANKING_SIMULATE_PAYOUTS` | banking-service | The preparation of a batch, and the simulated bank for it | The instance started: it refuses to start with 5 and without 2, with simulation and without preparation, and without `SERVICE_REMITTANCE_URL` |
 | 6 | `BANKING_DELIVER_PAYOUT_EVIDENCE` | banking-service | The delivery of what the bank did with a batch to the ledger | `payout_batch_delivery` has no row that stays due |
 | 7 | `PAYMENT_PREPARE_PAYOUTS` | payment-service | The job `pay-merchants-by-batch` asks for batches, and settlement starts no payout of one payment | `GET /payment/jobs/pay-merchants-by-batch` of each instance answers `switchedOn` true |
+| 8 | `PAYOUT_DECIDING_ROUNDS` | money-service | The scheduled reconciliation of the ledger, each minute, decides a round: a clean one starts the next round and sets what the round used back to zero | Under the stop only that the instance started with the value: it refuses to start with anything but `true` or `false`. After the lift, `payout_round_id` in [the query below](#the-order-of-the-switches) |
 
 - 4 comes before 5 because an instance of banking-service with preparation on asks remittance-service for the proof of every transfer of a member, and one that gets none leaves the remittance in `TRANSFERRING`.
 - 7 is read by each instance for itself. An instance that still has it off starts the payout of a new payment the old way, which the closed grant refuses, and that payment is in no batch until it is [handed over](#the-handover-of-a-payout-at-the-payment). When it holds the lease of the job, that run only inquires. So all instances are changed under the stop, and each is read before anything else.
-- After 7 come the limits, which are [approved only under the stop](payout-budget-limits.md) and by the owner. Without a limit no batch is granted.
+- 8 comes before the limits and the lift. With it off nothing ever sets the amount of a round back, so once the batches used up the limit of the round every later batch is refused. It does nothing yet when it is switched on: it decides no round while the staff stop is in force or a limit is missing.
+- After the lift read whether the newest clean check of each instance of money-service decided a round. An empty `payout_round_id` on a row that ended after the lift names an instance that runs with 8 off, or a check that has not published its round yet, which the check after it does. One instance runs each check, so wait until every instance has a row that ended after the lift. An instance that is gone keeps its old row:
+
+  ```sql
+  SELECT DISTINCT ON (instance) instance, run_id, ended_at, payout_round_id
+  FROM ledger_reconciliation_run
+  WHERE reason = 'SCHEDULED' AND result = 'PASS'
+  ORDER BY instance, run_id DESC;
+  ```
+
+- After 8 come the limits, which are [approved only under the stop](payout-budget-limits.md) and by the owner. Without a limit no batch is granted.
 - The lift of the stop is the last step, after the forecast, the open handovers and the two checks were read once more. The first run of the job after it sends the batches.
-- Going back: stop every payout first, then switch off in the opposite order, 7 first. The two closures stay. An instance of 0.22.0 is not started again.
+- Going back: stop every payout first, then switch off in the opposite order, 8 first and only while `deciding_run_id` of `payout_control` is empty: a round that is being decided when 8 goes off keeps the payouts held, and nothing ends that hold. The two closures stay. An instance of 0.22.0 is not started again.
 
 ### The closure of the old sender at the bank
 
