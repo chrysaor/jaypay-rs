@@ -115,3 +115,4 @@ One file for each bug that was worth learning from, in the format of [the Java v
 | 2026-12-29 | [The read of the merchants compared each payout with every other one](2026-12-29-the-read-of-the-merchants-compared-each-payout-with-every-other-one.md) | [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073) |
 | 2026-12-29 | [Empty BuildKit locks can block a Smoke cache export](2026-12-29-smoke-export-locks.md) | [#396](https://github.com/chrysaor/jaypay-rs/issues/396) |
 | 2026-12-29 | [The check of the change records read only the web modules](2026-12-29-the-check-of-the-change-records-read-only-the-web-modules.md) | [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073) |
+| 2026-12-31 | [Unmeasured backend tests piled up in one share](2026-12-31-unmeasured-backend-tests.md) | [#1191](https://github.com/chrysaor/jaypay-rs/issues/1191) |
