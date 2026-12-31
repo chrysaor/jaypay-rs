@@ -959,15 +959,17 @@ async fn close_the_old_sender<B: Bank + 'static>(
     State(banking): Service<B>,
     uri: Uri,
     peer: Peer,
+    headers: HeaderMap,
     body: Bytes,
 ) -> Response {
     if !is_payment_service(&peer) {
         return StatusCode::FORBIDDEN.into_response();
     }
-    let Some(by) = serde_json::from_slice::<OldSenderClosing>(&body)
-        .ok()
-        .and_then(OldSenderClosing::by)
-    else {
+    let closing: OldSenderClosing = match body::read(&headers, &body) {
+        Ok(closing) => closing,
+        Err(refused) => return refused.answer(uri.path()),
+    };
+    let Some(by) = closing.by() else {
         return StatusCode::BAD_REQUEST.into_response();
     };
     match banking.close_the_old_sender(&by, PAYMENT_SERVICE).await {

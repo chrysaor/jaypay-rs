@@ -717,3 +717,22 @@ async fn no_other_service_and_no_caller_without_a_proven_identity_closes_the_old
     }
     assert_eq!(guarded.kept().await, Vec::<String>::new());
 }
+
+#[tokio::test]
+async fn a_closing_that_is_not_sent_as_json_closes_nothing() {
+    let postgres = Postgres::start().await;
+    let guarded = Guarded::on(&postgres).await;
+
+    let status = reqwest::Client::new()
+        .post(format!("http://{}{CLOSURE}", guarded.address))
+        .header(TOKEN_HEADER, &guarded.payment)
+        .header("content-type", "text/plain")
+        .body(closing("operator-kim", "cutover-1073").to_string())
+        .send()
+        .await
+        .unwrap()
+        .status();
+
+    assert_eq!(status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    assert_eq!(guarded.kept().await, Vec::<String>::new());
+}
