@@ -377,7 +377,7 @@ copies_are_current() {
   [ "$http_status" = 200 ] && python3 - "$work/body" <<'PY'
 import json, sys
 copies = json.load(open(sys.argv[1]))["copies"]
-sys.exit(0 if len(copies) == 4 and all(copy["state"] == "CURRENT" for copy in copies) else 1)
+sys.exit(0 if len(copies) == 5 and all(copy["state"] == "CURRENT" for copy in copies) else 1)
 PY
 }
 

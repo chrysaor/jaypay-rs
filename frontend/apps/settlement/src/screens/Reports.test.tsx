@@ -43,6 +43,7 @@ function report(copies: object[], rows: object[], more: object = {}) {
 const everyCopy = [
   ...['ledger_entry', 'ledger_line', 'payment'].map((name) => copy(name)),
   copy('payout', { tookMilliseconds: null }),
+  copy('payout_batch'),
 ]
 const sale = {
   merchantId: '1009001',

@@ -24,7 +24,13 @@ const CLICKHOUSE: &str = "settlement-clickhouse";
 const MANAGER: (&str, &str) = ("settlement-manager", "finance");
 const VIEWER: (&str, &str) = ("settlement-viewer", "risk");
 const EVERY_DAY: &str = "from=2026-06-01&to=2027-05-31";
-const COPIES: [&str; 4] = ["ledger_entry", "ledger_line", "payment", "payout"];
+const COPIES: [&str; 5] = [
+    "ledger_entry",
+    "ledger_line",
+    "payment",
+    "payout",
+    "payout_batch",
+];
 
 fn repository() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..")
@@ -331,6 +337,15 @@ const PAYOUTS: &str = "INSERT INTO payout (amount, merchant_id, answered_at, req
                    'NOT_SENT', 'PROCESSING'])[1 + payment_id % 7] \
      FROM payment WHERE settled_at IS NOT NULL";
 
+const PAYOUT_BATCHES: &str = "INSERT INTO payout_batch (batch_id, merchant_id, payout_day, amount, payments, made_at, \
+     linked_payments, linked_amount, linked_at, outcome, concluded_at, transaction_number, return_number) \
+     SELECT gen_random_uuid(), 1000040 + n % 5, date '2026-12-01' + n, 100000 + n, 3, made, 3, 100000 + n, made, \
+            outcome, CASE WHEN outcome IS NOT NULL THEN made + interval '20 hours' END, \
+            CASE WHEN outcome = 'MOVED' THEN 2 * n END, CASE WHEN n % 6 = 1 THEN 2 * n + 1 END \
+     FROM (SELECT n, timestamptz '2026-12-01 00:05+00' + n * interval '1 day' AS made, \
+                  (ARRAY['MOVED', 'MOVED', 'REFUSED', 'CANCELLED', 'NOT_SENT', NULL])[1 + n % 6] AS outcome \
+           FROM generate_series(1, 60) n) numbered";
+
 const ENTRIES: &str = "INSERT INTO ledger_entry (entry_key, recorded_at) \
      SELECT 'entry-' || n, timestamptz '2026-11-20 23:59:58.5+00' + n * interval '5 hours 11 minutes' \
      FROM generate_series(1, 300) n";
@@ -346,7 +361,7 @@ const LINES: &str = "INSERT INTO ledger_line (amount, account_owner, account_typ
      WHERE amount IS NOT NULL";
 
 async fn filled(databases: &(Postgres, String, String, PgPool, PgPool)) {
-    for statement in [PAYMENTS, PAYOUTS] {
+    for statement in [PAYMENTS, PAYOUTS, PAYOUT_BATCHES] {
         sqlx::query(statement).execute(&databases.3).await.unwrap();
     }
     for statement in [ENTRIES, LINES] {
@@ -366,6 +381,10 @@ const SALES_OF_POSTGRESQL: &str = "SELECT merchant_id::text AS \"merchantId\", t
        SELECT merchant_id, (coalesce(answered_at, requested_at) AT TIME ZONE 'UTC')::date, 0, 0, 0, 0, 0, \
               count(*), sum(amount) \
        FROM payout WHERE payout_status IN ('PAID', 'PAID_DESPITE_REFUSAL', 'CLOSED_AS_PAID', 'CLOSED_BUT_PAID') \
+       GROUP BY 1, 2 \
+       UNION ALL \
+       SELECT merchant_id, (concluded_at AT TIME ZONE 'UTC')::date, 0, 0, 0, 0, 0, count(*), sum(amount) \
+       FROM payout_batch WHERE outcome = 'MOVED' AND return_number IS NULL \
        GROUP BY 1, 2) both_sides \
      GROUP BY merchant_id, day ORDER BY day DESC, merchant_id";
 
@@ -432,7 +451,7 @@ async fn every_view_answers_with_the_numbers_postgresql_gives_on_the_schema_the_
         .iter()
         .map(|copy| copy["copy"].as_str().unwrap())
         .collect();
-    assert_eq!(read, ["payment", "payout"]);
+    assert_eq!(read, ["payment", "payout", "payout_batch"]);
     let copied_at = jaypay_common::instant::parse(sales["copiedAt"].as_str().unwrap()).unwrap();
     let age = (stack.now().await - copied_at).whole_seconds();
     assert!((0..180).contains(&age), "{sales}");
@@ -526,6 +545,40 @@ async fn every_view_answers_with_the_numbers_postgresql_gives_on_the_schema_the_
         views, answered,
         "a view of settlement.xml that no report of this test reads"
     );
+}
+
+#[tokio::test]
+async fn the_sales_count_the_transfer_of_a_batch_once_and_no_money_that_came_back_or_never_left() {
+    let databases = databases().await;
+    may_log_in(&databases.3, true).await;
+    for statement in [
+        "INSERT INTO payout (amount, merchant_id, answered_at, requested_at, request_id, \
+             bank_account_number, bank_name, payout_status) VALUES \
+         (500, 1000041, '2027-01-04 01:00+00', '2027-01-04 01:00+00', 'settlement-1', 'account', 'bank', 'PAID'), \
+         (700, 1000041, '2027-01-04 01:00+00', '2027-01-04 01:00+00', 'settlement-2', 'account', 'bank', 'REFUSED')",
+        "INSERT INTO payout_batch (batch_id, merchant_id, payout_day, amount, payments, made_at, \
+             linked_payments, linked_amount, linked_at, outcome, concluded_at, transaction_number, return_number) \
+         SELECT gen_random_uuid(), 1000041, date '2027-01-04' + place, 700, 1, '2027-01-04 02:00+00', \
+                1, 700, '2027-01-04 02:00+00', outcome, \
+                CASE WHEN outcome IS NOT NULL THEN timestamptz '2027-01-04 02:01+00' END, moved, back \
+         FROM (VALUES (0, 'NOT_SENT', NULL::bigint, NULL::bigint), (1, 'CANCELLED', NULL, NULL), \
+                      (2, 'REFUSED', 11, NULL), (3, 'MOVED', 12, 13), (4, 'MOVED', 14, NULL), \
+                      (5, NULL, NULL, NULL)) AS told (place, outcome, moved, back)",
+    ] {
+        sqlx::query(statement).execute(&databases.3).await.unwrap();
+    }
+    let stack = clickhouse(databases, configuration("config.d/settlement.xml")).await;
+    stack.every_copy_is("CURRENT").await;
+
+    let (status, sales) = stack
+        .get("/settlement/reports/sales?from=2027-01-01&to=2027-01-31")
+        .await;
+    assert_eq!(status, StatusCode::OK, "{sales}");
+    let rows = sales["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 1, "{sales}");
+    assert_eq!(rows[0]["day"], "2027-01-04", "{sales}");
+    assert_eq!(rows[0]["payouts"], 2, "{sales}");
+    assert_eq!(rows[0]["paidOut"], 1200, "{sales}");
 }
 
 const ENTRIES_OF_EACH_DOMAIN: &str = "INSERT INTO ledger_entry (entry_key, recorded_at) VALUES \
@@ -965,12 +1018,14 @@ fn copy_line(copy: &str, age: i64) -> String {
 }
 
 #[tokio::test]
-async fn a_report_over_two_copies_is_as_of_the_older_one_and_ignores_the_copies_it_does_not_read() {
+async fn a_report_over_several_copies_is_as_of_the_oldest_one_and_ignores_the_copies_it_does_not_read()
+ {
     let copies = [
         copy_line("ledger_entry", 30),
         copy_line("ledger_line", 20),
         copy_line("payment", 10),
         copy_line("payout", 200),
+        copy_line("payout_batch", 15),
     ]
     .join("\n");
     let clickhouse = axum::Router::new().route(
@@ -994,7 +1049,7 @@ async fn a_report_over_two_copies_is_as_of_the_older_one_and_ignores_the_copies_
     let service = format!("http://{}", serve(router).await);
 
     for (path, copied_at, age, state, read) in [
-        ("sales", "2027-01-15T07:56:40Z", 200, "BEHIND", 2),
+        ("sales", "2027-01-15T07:56:40Z", 200, "BEHIND", 3),
         ("settlement-times", "2027-01-15T07:59:50Z", 10, "CURRENT", 1),
         ("payables", "2027-01-15T07:59:30Z", 30, "CURRENT", 2),
         ("failed-payments", "2027-01-15T07:59:50Z", 10, "CURRENT", 1),
@@ -1074,6 +1129,14 @@ async fn the_account_of_clickhouse_reads_the_columns_of_the_reports_and_writes_n
     .await
     .unwrap();
     assert_eq!(payouts, 0);
+    let batches: i64 = sqlx::query_scalar(
+        "SELECT count(batch_id) FROM payout_batch WHERE merchant_id > 0 AND amount > 0 \
+         AND outcome = 'MOVED' AND concluded_at IS NOT NULL AND return_number IS NULL",
+    )
+    .fetch_one(&account)
+    .await
+    .unwrap();
+    assert_eq!(batches, 0);
 
     for statement in [
         "SELECT request_membership_id FROM payment",
@@ -1081,6 +1144,9 @@ async fn the_account_of_clickhouse_reads_the_columns_of_the_reports_and_writes_n
         "SELECT * FROM payment",
         "SELECT bank_account_number FROM payout",
         "SELECT * FROM payout",
+        "SELECT * FROM payout_batch",
+        "SELECT payment_id FROM payout_batch_payment",
+        "UPDATE payout_batch SET outcome = 'MOVED'",
         "SELECT * FROM merchant",
         "SELECT * FROM refund",
         "SELECT * FROM merchant_api_key",
