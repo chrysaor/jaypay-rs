@@ -98,10 +98,19 @@ function movementOf(payout: Payout): string | null {
 }
 
 function accountOf(payout: Payout): string {
-  if (payout.bankName !== null && payout.bankAccountNumber !== null) return `${payout.bankName} ${payout.bankAccountNumber}`
-  return payout.accountRegistration === null || payout.accountRegistration === undefined
-    ? '-'
-    : `Account registration ${String(payout.accountRegistration)}`
+  return payout.bankName === null || payout.bankAccountNumber === null
+    ? 'Registered payout account'
+    : `${payout.bankName} ${payout.bankAccountNumber}`
+}
+
+function paymentsOf(payout: Payout): string {
+  if (payout.paymentId !== null) return `#${String(payout.paymentId)}, attempt ${String(payout.attempt)}`
+  return payout.paymentCount === 1 ? '1 payment' : `${String(payout.paymentCount)} payments`
+}
+
+function paymentStatusOf(payout: Payout): string {
+  if (payout.paymentStatus === null) return '-'
+  return payout.lastAttempt ? payout.paymentStatus : `${payout.paymentStatus}, a later attempt followed`
 }
 
 function Act({ payout, payoutId, actions }: { payout: Payout; payoutId: number; actions: PayoutAction[] }) {
@@ -131,7 +140,7 @@ function Act({ payout, payoutId, actions }: { payout: Payout; payoutId: number; 
         <p className="notice notice-success" role="status">
           {isApproval(act.data)
             ? waitingFor(act.data)
-            : `${answerOf(act.data)} The payment is ${act.data.paymentStatus}.`}
+            : `${answerOf(act.data)} The payment is ${act.data.paymentStatus ?? '-'}.`}
         </p>
       ) : null}
       <ErrorNotice error={act.error} />
@@ -177,11 +186,12 @@ export function Payouts() {
         reference.
       </p>
       <p className="summary">
-        A prepared payout is sent by banking-service once the ledger lets it go, and the ledger confirms it from the
-        evidence of the bank. It stands first on a page, has no action here and names the registration of the account
-        instead of its number. While it is unconfirmed it waits for the ledger, which a stop, a verification of the
-        round or a limit that is missing or used up holds back, or for the answer of the bank, or the ledger closed it on
-        a refusal of the bank. This page cannot tell which.
+        A batch pays the payments of one merchant for one payout day in one transfer. banking-service sends it once the
+        ledger lets it go, and the ledger confirms it from the evidence of the bank. It stands before the payouts of
+        single payments and has no action here. While it is unconfirmed it waits for the ledger, which a stop, a
+        verification of the round or a limit that is missing or used up holds back, or for the answer of the bank. This
+        page cannot tell which. The payments of a batch that was refused, not sent or closed as not paid go into a later
+        batch. A batch the bank sent back stays paid and names the transaction of its return.
       </p>
       <div className="toolbar">
         <label>
@@ -228,15 +238,13 @@ export function Payouts() {
               <tr key={payout.requestId}>
                 <td>
                   {payout.payoutId === null ? (
-                    <strong>Prepared</strong>
+                    <strong>Batch of {payout.payoutDay}</strong>
                   ) : (
                     <PublicId id={payout.publicId ?? null} internal={payout.payoutId} />
                   )}{' '}
                   <span className="muted">{payout.requestId}</span>
                 </td>
-                <td>
-                  #{payout.paymentId}, attempt {payout.attempt}
-                </td>
+                <td>{paymentsOf(payout)}</td>
                 <td>{memberId(payout.merchantId)}</td>
                 <td>{formatWon(payout.amount)}</td>
                 <td>{accountOf(payout)}</td>
@@ -249,7 +257,7 @@ export function Payouts() {
                 </td>
                 <td>{payout.refusalCode === null ? 'None' : bankRefusalOf(payout.refusalCode, payout.refusalMessage)}</td>
                 <td>{payout.outcome === null ? '-' : (outcomes[payout.outcome] ?? payout.outcome)}</td>
-                <td>{payout.lastAttempt ? payout.paymentStatus : `${payout.paymentStatus}, a later attempt followed`}</td>
+                <td>{paymentStatusOf(payout)}</td>
                 {acts ? (
                   <td>
                     {payout.payoutId !== null && actionsOf(payout).length > 0 ? (

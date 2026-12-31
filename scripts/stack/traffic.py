@@ -20,7 +20,7 @@ import compose_probe
 import sign_in
 
 CURL_IMAGE = "curlimages/curl:8.23.0@sha256:3fb7e13e5d179a845c97d78204f3f1064d1907037f26a3ebf91710571151fd93"
-BANK = "Jay Bank"
+BANK = "Shinhan Bank"
 SETTLE_POLL_SECONDS = 15
 TOKEN_REFRESH_SECONDS = 40
 SAME_REQUEST_TRIES = 4

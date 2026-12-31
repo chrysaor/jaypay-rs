@@ -27,7 +27,7 @@ Current.
 
 - **Branches**: `main` is the one long-lived branch and takes every change through a pull request. A release branch is cut from it, takes only backports and is not merged back. A tag waits for the word of the owner. [Release Flow](../runbooks/release-flow.md) has the steps.
 - **Deployment**: Argo CD reads the environment repository and syncs by itself, prunes and heals. A deployment is a pull request there that pins the chart version and the digest of every workload. `make deploy-dev` writes it from a candidate, and `make promote-prod` copies what `dev` runs once that version is released. The Dev command checks service identity compatibility against the rendered manifests before writing the change. See [Deploy, promote and roll back](../../deploy/README.md#deploy-promote-and-roll-back).
-- **Taking a release back**: a revert of that pull request. The schema is never reverted, which is why the previous release must run on it.
+- **Taking a release back**: a revert of that pull request. The schema is never reverted, which is why the previous release must run on it. It never goes past [the oldest release to go back to](../runbooks/release-flow.md#the-oldest-release-to-go-back-to), which is 0.23.0.
 - **Environments**: Each cluster runs `platform` and one workload environment. [Kind](../../deploy/README.md#local-cluster) selects working-tree `local` or repository-backed `dev`. An [external cluster](../../deploy/README.md#a-cluster-that-exists) requires `K8S_ENVIRONMENT=dev` or `prod`.
 
 The local Dev compatibility check renders a proposed chart revision with an environment snapshot and checks service identity and platform alert routing. [Deployment guide](../../deploy/README.md#check-dev-compatibility-with-a-proposed-chart-revision).

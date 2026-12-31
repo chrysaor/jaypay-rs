@@ -25,20 +25,21 @@ const payoutSchema = z.object({
   payoutId: z.number().nullable(),
   publicId: z.string().nullish(),
   requestId: z.string(),
-  paymentId: z.number(),
-  attempt: z.number(),
+  paymentId: z.number().nullable(),
+  attempt: z.number().nullable(),
   merchantId: z.string(),
   amount: z.number(),
   bankName: z.string().nullable(),
   bankAccountNumber: z.string().nullable(),
-  prepared: z.boolean().optional(),
-  accountRegistration: z.number().nullish(),
+  batchId: z.string().nullish(),
+  payoutDay: z.string().nullish(),
+  paymentCount: z.number().optional(),
   transactionNumber: z.number().nullish(),
   returnNumber: z.number().nullish(),
   payoutStatus: z.string(),
   refusalCode: z.string().nullable(),
   refusalMessage: z.string().nullable(),
-  paymentStatus: z.string(),
+  paymentStatus: z.string().nullable(),
   lastAttempt: z.boolean(),
   requestedAt: z.string(),
   answeredAt: z.string().nullable(),
@@ -201,7 +202,7 @@ const payoutPageSchema = z.object({
 })
 
 export function isPayoutMark(mark: string) {
-  return /^(prepared-)?[1-9][0-9]*$/.test(mark)
+  return /^([1-9][0-9]*|batch-[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12})$/.test(mark)
 }
 
 export function findPayouts(status: PayoutStatus, before: string | null) {

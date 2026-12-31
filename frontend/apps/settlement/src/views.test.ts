@@ -18,7 +18,7 @@ const days = { from: '2026-12-01', to: '2026-12-07', merchantId: '1009001', doma
 const screenCalls: Record<string, (() => Promise<unknown>)[]> = {
   payouts: [
     () => payout.findPayouts('PAID', null),
-    () => payout.findPayouts('PAID', 'prepared-9'),
+    () => payout.findPayouts('PAID', 'batch-019f0000-0000-7000-8000-000000000009'),
     () => exportCsv(withFilter(exportPaths.payouts, { status: 'PAID' })),
     ...payout.payoutActions.map((action) => () => payout.actOnPayout({ ...evidence, payoutId: 5, action })),
   ],

@@ -50,12 +50,18 @@ A backport holds no migration, and the `migrations` step fails when it does. `ma
 
 A tag is never moved and a version is never published again. When 0.23.0 has a fault, 0.23.1 corrects it.
 
-1. When the fault hurts now, take the deployment back first, see [Deploy, promote and roll back](../../deploy/README.md#deploy-promote-and-roll-back).
+1. When the fault hurts now, take the deployment back first, see [Deploy, promote and roll back](../../deploy/README.md#deploy-promote-and-roll-back), but never past [the oldest release to go back to](#the-oldest-release-to-go-back-to). When there is no release to take it back to and the fault touches payouts, [stop every payout](payout-stop.md) and go on with the next step.
 2. Merge the fix into `main`.
 3. Cut the branch from the tag: `git switch --create release/0.23.1 v0.23.0`. Write the section `## [0.23.1] - <today>` of `CHANGELOG.md` by hand, because `make release-branch` starts from `main`. Commit and push to create the target for the backport. This first candidate still lacks the fix. Never promote or tag it. The full external image check runs on the prepared backport in the next step.
 4. Bring the fix in as [a backport](#bring-a-fix-into-a-candidate), and go on with step 3 of [the release](#make-a-release).
 
 The `migrations` step compares a release branch and a backport with the newest release below their version, so 0.23.1 passes after 0.24.0 is out.
+
+## The oldest release to go back to
+
+0.23.0 is the oldest release to go back to. A correction such as 0.23.1 can be taken back to 0.23.0. An environment that ran 0.23.0 starts no instance of 0.22.0 or an earlier release again, whether or not it paid a batch yet. Decision [0320](../decisions/0320-an-environment-on-0-23-0-does-not-go-back-to-the-old-payouts.md) says why.
+
+During the rollout of 0.23.0 instances of 0.22.0 still run beside it, so the schema of 0.23.0 works for both. The rollout ends with every instance on 0.23.0. One that fails halfway is finished with a corrected release and not undone.
 
 ## After the release
 

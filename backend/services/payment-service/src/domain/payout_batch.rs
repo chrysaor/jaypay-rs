@@ -31,36 +31,44 @@ pub enum BatchOutcome {
 }
 
 impl BatchOutcome {
+    pub const OPEN: &str = "OPEN";
+    pub const MOVED: &str = "MOVED";
+    pub const REFUSED: &str = "REFUSED";
+    pub const CANCELLED: &str = "CANCELLED";
+    pub const NOT_SENT: &str = "NOT_SENT";
+
     pub fn named(
         name: &str,
         transaction_number: Option<i64>,
         return_number: Option<i64>,
     ) -> Option<Option<Self>> {
         match (name, transaction_number, return_number) {
-            ("OPEN", None, None) => Some(None),
-            ("MOVED", Some(transaction_number), _) if return_number != Some(transaction_number) => {
+            (Self::OPEN, None, None) => Some(None),
+            (Self::MOVED, Some(transaction_number), _)
+                if return_number != Some(transaction_number) =>
+            {
                 Some(Some(Self::Moved {
                     transaction_number,
                     return_number,
                 }))
             }
-            ("REFUSED", transaction_number, None) => {
+            (Self::REFUSED, transaction_number, None) => {
                 Some(Some(Self::Refused { transaction_number }))
             }
-            ("CANCELLED", transaction_number, None) => {
+            (Self::CANCELLED, transaction_number, None) => {
                 Some(Some(Self::Cancelled { transaction_number }))
             }
-            ("NOT_SENT", None, None) => Some(Some(Self::NotSent)),
+            (Self::NOT_SENT, None, None) => Some(Some(Self::NotSent)),
             _ => None,
         }
     }
 
     pub fn name(self) -> &'static str {
         match self {
-            Self::Moved { .. } => "MOVED",
-            Self::Refused { .. } => "REFUSED",
-            Self::Cancelled { .. } => "CANCELLED",
-            Self::NotSent => "NOT_SENT",
+            Self::Moved { .. } => Self::MOVED,
+            Self::Refused { .. } => Self::REFUSED,
+            Self::Cancelled { .. } => Self::CANCELLED,
+            Self::NotSent => Self::NOT_SENT,
         }
     }
 

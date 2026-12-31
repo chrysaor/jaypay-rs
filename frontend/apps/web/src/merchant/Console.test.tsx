@@ -523,7 +523,7 @@ describe('the merchant console', () => {
     expect(within(payout).getByRole('rowheader').textContent).not.toContain('3')
   })
 
-  test('lists a prepared payout beside one of the old sender and pages them by the mark of the page before', async () => {
+  test('lists a batch beside a payout of the old sender with a few of its payments and pages them by the mark of the page before', async () => {
     const sent = {
       payoutId: 3,
       publicId: PAYOUT,
@@ -540,17 +540,19 @@ describe('the merchant console', () => {
       payments: [{ paymentId: 8, publicId: PAYMENT, attempt: 1 }],
     }
     const answerOfAnOlderService = Object.fromEntries(Object.entries(sent).filter(([name]) => name !== 'requestId' && name !== 'returned'))
-    const prepared = {
+    const batched = {
       ...sent,
       payoutId: null,
       publicId: null,
-      requestId: 'settlement-9',
+      requestId: 'payout-batch-9',
       bankName: null,
       bankAccountNumber: null,
       payoutStatus: 'UNCONFIRMED',
       notPaidReason: 'PAYOUT_UNCONFIRMED',
       answeredAt: null,
-      payments: [{ paymentId: 9, publicId: null, attempt: 1 }],
+      payoutDay: '2026-11-04',
+      paymentCount: 103,
+      payments: Array.from({ length: 100 }, (_, index) => ({ paymentId: 9000 + index, publicId: null, attempt: null })),
     }
     const asked: string[] = []
     fakeServer((request: ReceivedRequest) => {
@@ -558,14 +560,14 @@ describe('the merchant console', () => {
       const before = new URLSearchParams(query ?? '').get('before')
       if (path === '/api/payment/merchants/1/payouts') {
         asked.push(before ?? 'newest')
-        return before === 'prepared-10'
+        return before === 'batch-10'
           ? { body: { payouts: [answerOfAnOlderService], nextBefore: 3 } }
           : before === '3'
             ? { body: { payouts: [{ ...sent, payoutId: 2, publicId: null, bankAccountNumber: '100-2' }], nextBefore: null } }
             : {
                 body: {
-                  payouts: [prepared, { ...prepared, requestId: 'settlement-10', payoutStatus: 'PAID', notPaidReason: null, returned: true }],
-                  nextBefore: 'prepared-10',
+                  payouts: [batched, { ...batched, requestId: 'payout-batch-10', paymentCount: 1, payments: [{ paymentId: 9500, publicId: null, attempt: null }], payoutStatus: 'PAID', notPaidReason: null, returned: true }],
+                  nextBefore: 'batch-10',
                 },
               }
       }
@@ -580,20 +582,24 @@ describe('the merchant console', () => {
     const user = renderApp('/merchant/payments', { signedIn: true })
     const payouts = await region('Payouts')
 
-    const waiting = within(await payouts.findByRole('row', { name: /settlement-9/ }))
-    expect(waiting.getByRole('rowheader')).toHaveTextContent('settlement-9')
+    const waiting = within(await payouts.findByRole('row', { name: /payout-batch-9/ }))
+    expect(waiting.getByRole('rowheader')).toHaveTextContent('payout-batch-9')
     expect(waiting.getByText('Your registered account')).toBeInTheDocument()
     expect(waiting.getByText('UNCONFIRMED')).toBeInTheDocument()
     expect(waiting.getByText('Payout confirmation pending')).toBeInTheDocument()
-    expect(within(payouts.getByRole('row', { name: /settlement-10/ })).getByText('PAID, returned by the bank')).toBeInTheDocument()
+    expect(waiting.getByText('9002')).toBeInTheDocument()
+    expect(waiting.queryByText('9003')).not.toBeInTheDocument()
+    expect(waiting.getByText('and 100 more')).toBeInTheDocument()
+    expect(within(payouts.getByRole('row', { name: /payout-batch-10/ })).getByText('PAID, returned by the bank')).toBeInTheDocument()
+    expect(within(payouts.getByRole('row', { name: /payout-batch-10/ })).queryByText(/more$/)).not.toBeInTheDocument()
     await user.click(payouts.getByRole('button', { name: 'Older' }))
     const old = within(await payouts.findByRole('row', { name: /jaybank 100-1/ }))
     expect(old.getByRole('button', { name: PAYOUT })).toBeInTheDocument()
     expect(old.getByText('PAID')).toBeInTheDocument()
-    expect(payouts.queryByRole('row', { name: /settlement-9/ })).not.toBeInTheDocument()
+    expect(payouts.queryByRole('row', { name: /payout-batch-9/ })).not.toBeInTheDocument()
     await user.click(payouts.getByRole('button', { name: 'Older' }))
     expect(await payouts.findByRole('row', { name: /jaybank 100-2/ })).toBeInTheDocument()
-    expect(asked).toEqual(['newest', 'prepared-10', '3'])
+    expect(asked).toEqual(['newest', 'batch-10', '3'])
   })
 
   test('opens a payment at its public id from a pasted id with the spaces around it trimmed', async () => {

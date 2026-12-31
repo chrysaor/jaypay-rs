@@ -8,6 +8,9 @@ use jaypay_id::{PaymentPublicId, PayoutPublicId, RefundPublicId};
 use sha2::{Digest, Sha256};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
+use payout_batch::{BatchOutcome, PayoutBatch};
+use payout_day::PayoutsDue;
+
 pub mod adoption;
 pub mod export;
 pub mod ledger_check;
@@ -644,20 +647,33 @@ pub struct UnpaidOfReason {
     pub reason: UnpaidReason,
     pub payments: i64,
     pub oldest_age_seconds: i64,
+    pub most_overdue_seconds: i64,
 }
 
-pub fn unpaid_by_reason(unpaid: &[UnpaidPayment], now: OffsetDateTime) -> Vec<UnpaidOfReason> {
+pub fn unpaid_by_reason(
+    unpaid: &[UnpaidPayment],
+    due: &PayoutsDue,
+    now: OffsetDateTime,
+) -> Vec<UnpaidOfReason> {
     UnpaidReason::ALL
         .into_iter()
         .map(|reason| {
-            let ages = unpaid
+            let waiting = unpaid
                 .iter()
                 .filter(|waiting| waiting.reason == reason)
-                .map(|waiting| waiting.payment.waiting_seconds(now));
+                .map(|waiting| &waiting.payment);
             UnpaidOfReason {
                 reason,
-                payments: ages.clone().count() as i64,
-                oldest_age_seconds: ages.max().unwrap_or_default(),
+                payments: waiting.clone().count() as i64,
+                oldest_age_seconds: waiting
+                    .clone()
+                    .map(|payment| payment.waiting_seconds(now))
+                    .max()
+                    .unwrap_or_default(),
+                most_overdue_seconds: waiting
+                    .map(|payment| due.overdue_seconds(payment.paid_at(), now))
+                    .max()
+                    .unwrap_or_default(),
             }
         })
         .collect()
@@ -758,31 +774,30 @@ pub struct Listed<T> {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PayoutMark {
-    Prepared(i64),
+    Batch(uuid::Uuid),
     OfTheOldSender(i64),
 }
 
 impl PayoutMark {
-    const PREPARED: &str = "prepared-";
+    const BATCH: &str = "batch-";
 
     pub fn parse(text: &str) -> Option<Self> {
-        let id = |digits: &str| {
-            digits
-                .parse::<i64>()
+        let mark = match text.strip_prefix(Self::BATCH) {
+            Some(batch) => batch.parse().ok().map(Self::Batch),
+            None => text
+                .parse()
                 .ok()
-                .filter(|id| *id > 0 && id.to_string() == digits)
+                .filter(|payout| *payout > 0)
+                .map(Self::OfTheOldSender),
         };
-        match text.strip_prefix(Self::PREPARED) {
-            Some(payment) => id(payment).map(Self::Prepared),
-            None => id(text).map(Self::OfTheOldSender),
-        }
+        mark.filter(|mark| mark.to_string() == text)
     }
 }
 
 impl fmt::Display for PayoutMark {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Prepared(payment) => write!(f, "{}{payment}", Self::PREPARED),
+            Self::Batch(batch) => write!(f, "{}{batch}", Self::BATCH),
             Self::OfTheOldSender(payout) => write!(f, "{payout}"),
         }
     }
@@ -806,10 +821,10 @@ impl PayoutPage {
         self.size + 1
     }
 
-    pub fn prepared_before(&self) -> Option<Option<i64>> {
+    pub fn batches_before(&self) -> Option<Option<uuid::Uuid>> {
         match self.before {
             None => Some(None),
-            Some(PayoutMark::Prepared(payment)) => Some(Some(payment)),
+            Some(PayoutMark::Batch(batch)) => Some(Some(batch)),
             Some(PayoutMark::OfTheOldSender(_)) => None,
         }
     }
@@ -821,19 +836,19 @@ impl PayoutPage {
         }
     }
 
-    pub fn room_after(&self, prepared: &[PreparedPayout]) -> i64 {
-        self.one_more() - i64::try_from(prepared.len()).unwrap_or(i64::MAX)
+    pub fn room_after(&self, batches: &[BatchPayout]) -> i64 {
+        self.one_more() - i64::try_from(batches.len()).unwrap_or(i64::MAX)
     }
 
     pub fn cut<T>(
         &self,
-        prepared: Vec<PreparedPayout>,
+        batches: Vec<BatchPayout>,
         of_the_old_sender: Vec<T>,
         id: impl Fn(&T) -> i64,
     ) -> PayoutsListed<T> {
-        let mut found: Vec<BySender<T>> = prepared
+        let mut found: Vec<BySender<T>> = batches
             .into_iter()
-            .map(BySender::Prepared)
+            .map(BySender::Batch)
             .chain(of_the_old_sender.into_iter().map(BySender::Old))
             .collect();
         let size = usize::try_from(self.size).unwrap_or(usize::MAX);
@@ -842,7 +857,7 @@ impl PayoutPage {
         let next_before = more
             .then(|| {
                 found.last().map(|last| match last {
-                    BySender::Prepared(payout) => PayoutMark::Prepared(payout.payment_id),
+                    BySender::Batch(payout) => PayoutMark::Batch(payout.batch.batch_id),
                     BySender::Old(payout) => PayoutMark::OfTheOldSender(id(payout)),
                 })
             })
@@ -856,7 +871,7 @@ impl PayoutPage {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BySender<T> {
-    Prepared(PreparedPayout),
+    Batch(BatchPayout),
     Old(T),
 }
 
@@ -867,46 +882,56 @@ pub struct PayoutsListed<T> {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PreparedPayout {
-    pub payment_id: i64,
-    pub payment_public_id: Option<PaymentPublicId>,
-    pub merchant: MembershipId,
-    pub amount: i64,
-    pub account_registration: i64,
-    pub claimed_at: OffsetDateTime,
-    pub settled_at: Option<OffsetDateTime>,
-    pub transaction_number: Option<i64>,
-    pub return_number: Option<i64>,
-    pub payment_status: PaymentStatus,
+pub struct BatchPayout {
+    pub batch: PayoutBatch,
+    pub outcome: Option<BatchOutcome>,
+    pub concluded_at: Option<OffsetDateTime>,
+    pub first_payments: Vec<(i64, Option<PaymentPublicId>)>,
 }
 
-impl PreparedPayout {
-    pub fn moved_under(status: PayoutStatus) -> Option<bool> {
+impl BatchPayout {
+    pub const PAYMENTS_NAMED: i64 = 100;
+
+    pub fn outcome_under(status: PayoutStatus) -> Option<&'static str> {
         match status {
-            PayoutStatus::Unconfirmed => Some(false),
-            PayoutStatus::Paid => Some(true),
-            _ => None,
+            PayoutStatus::Unconfirmed => Some(BatchOutcome::OPEN),
+            PayoutStatus::Paid => Some(BatchOutcome::MOVED),
+            PayoutStatus::Refused => Some(BatchOutcome::REFUSED),
+            PayoutStatus::NotSent => Some(BatchOutcome::NOT_SENT),
+            PayoutStatus::ClosedAsNotPaid => Some(BatchOutcome::CANCELLED),
+            PayoutStatus::Processing
+            | PayoutStatus::PaidDespiteRefusal
+            | PayoutStatus::NeedsReview
+            | PayoutStatus::ClosedAsPaid
+            | PayoutStatus::ClosedButPaid => None,
         }
     }
 
     pub fn status(&self) -> PayoutStatus {
-        if self.transaction_number.is_some() {
-            PayoutStatus::Paid
-        } else {
-            PayoutStatus::Unconfirmed
+        match self.outcome {
+            None => PayoutStatus::Unconfirmed,
+            Some(BatchOutcome::Moved { .. }) => PayoutStatus::Paid,
+            Some(BatchOutcome::Refused { .. }) => PayoutStatus::Refused,
+            Some(BatchOutcome::NotSent) => PayoutStatus::NotSent,
+            Some(BatchOutcome::Cancelled { .. }) => PayoutStatus::ClosedAsNotPaid,
         }
     }
 
+    pub fn close_outcome(&self) -> Option<CloseOutcome> {
+        matches!(self.outcome, Some(BatchOutcome::Cancelled { .. }))
+            .then_some(CloseOutcome::BankVoided)
+    }
+
     pub fn request_id(&self) -> String {
-        format!("settlement-{}", self.payment_id)
+        format!("payout-batch-{}", self.batch.batch_id)
     }
 
-    pub fn answered_at(&self) -> Option<OffsetDateTime> {
-        self.transaction_number.and(self.settled_at)
+    pub fn transaction_number(&self) -> Option<i64> {
+        self.outcome.and_then(BatchOutcome::transaction_number)
     }
 
-    pub fn returned(&self) -> bool {
-        self.return_number.is_some()
+    pub fn return_number(&self) -> Option<i64> {
+        self.outcome.and_then(BatchOutcome::return_number)
     }
 }
 
@@ -2920,28 +2945,36 @@ pub struct ScheduleChange {
 
 #[cfg(test)]
 mod tests {
-    fn prepared_payout(payment_id: i64) -> super::PreparedPayout {
-        super::PreparedPayout {
-            payment_id,
-            payment_public_id: None,
-            merchant: super::MembershipId::parse("9001").unwrap(),
-            amount: 9700,
-            account_registration: 1,
-            claimed_at: time::OffsetDateTime::UNIX_EPOCH,
-            settled_at: None,
-            transaction_number: None,
-            return_number: None,
-            payment_status: super::PaymentStatus::Paid,
+    fn batch_payout(batch: u128, outcome: Option<super::BatchOutcome>) -> super::BatchPayout {
+        super::BatchPayout {
+            batch: super::PayoutBatch {
+                batch_id: uuid::Uuid::from_u128(batch),
+                merchant: super::MembershipId::parse("9001").unwrap(),
+                payout_day: time::Date::MIN,
+                amount: 9700,
+                payments: 1,
+                made_at: time::OffsetDateTime::UNIX_EPOCH,
+            },
+            outcome,
+            concluded_at: None,
+            first_payments: Vec::new(),
         }
     }
 
     #[test]
     fn a_mark_of_a_payout_names_its_sender_and_reads_back_only_as_it_is_written() {
-        use super::PayoutMark::{OfTheOldSender, Prepared};
-        for mark in [Prepared(1), Prepared(i64::MAX), OfTheOldSender(7)] {
+        use super::PayoutMark::{Batch, OfTheOldSender};
+        for mark in [
+            Batch(uuid::Uuid::from_u128(1)),
+            Batch(uuid::Uuid::max()),
+            OfTheOldSender(7),
+        ] {
             assert_eq!(super::PayoutMark::parse(&mark.to_string()), Some(mark));
         }
-        assert_eq!(Prepared(12).to_string(), "prepared-12");
+        assert_eq!(
+            Batch(uuid::Uuid::from_u128(12)).to_string(),
+            "batch-00000000-0000-0000-0000-00000000000c"
+        );
         assert_eq!(OfTheOldSender(12).to_string(), "12");
         for text in [
             "",
@@ -2951,72 +2984,95 @@ mod tests {
             "01",
             " 1",
             "1.0",
-            "prepared-",
-            "prepared-0",
-            "prepared--1",
-            "prepared-01",
-            "Prepared-1",
-            "prepared-9223372036854775808",
+            "9223372036854775808",
+            "batch-",
+            "batch-1",
+            "batch-0000000000000000000000000000000c",
+            "batch-00000000-0000-0000-0000-00000000000C",
+            "Batch-00000000-0000-0000-0000-00000000000c",
+            "00000000-0000-0000-0000-00000000000c",
         ] {
             assert_eq!(super::PayoutMark::parse(text), None, "{text}");
         }
     }
 
     #[test]
-    fn a_page_of_payouts_reads_the_prepared_ones_first_and_marks_where_the_next_begins() {
-        use super::PayoutMark::{OfTheOldSender, Prepared};
+    fn a_page_of_payouts_reads_the_batches_first_and_marks_where_the_next_begins() {
+        use super::PayoutMark::{Batch, OfTheOldSender};
+        let id = uuid::Uuid::from_u128;
         let page = |before, size| super::PayoutPage::new(before, Some(size)).unwrap();
         assert!(super::PayoutPage::new(None, Some(0)).is_none());
         assert!(super::PayoutPage::new(None, Some(201)).is_none());
         assert_eq!(super::PayoutPage::new(None, None).unwrap().size, 50);
-        assert_eq!(page(None, 2).prepared_before(), Some(None));
-        assert_eq!(page(Some(Prepared(5)), 2).prepared_before(), Some(Some(5)));
-        assert_eq!(page(Some(OfTheOldSender(5)), 2).prepared_before(), None);
-        assert_eq!(page(Some(Prepared(5)), 2).of_the_old_sender_before(), None);
+        assert_eq!(page(None, 2).batches_before(), Some(None));
+        assert_eq!(
+            page(Some(Batch(id(5))), 2).batches_before(),
+            Some(Some(id(5)))
+        );
+        assert_eq!(page(Some(OfTheOldSender(5)), 2).batches_before(), None);
+        assert_eq!(page(Some(Batch(id(5))), 2).of_the_old_sender_before(), None);
         assert_eq!(
             page(Some(OfTheOldSender(5)), 2).of_the_old_sender_before(),
             Some(5)
         );
-        let prepared = vec![prepared_payout(9), prepared_payout(8)];
-        assert_eq!(page(None, 2).room_after(&prepared), 1);
+        let batches = vec![batch_payout(9, None), batch_payout(8, None)];
+        assert_eq!(page(None, 2).room_after(&batches), 1);
         assert_eq!(page(None, 2).room_after(&[]), 3);
 
-        let within = page(None, 2).cut(prepared.clone(), vec![4_i64], |id| *id);
+        let within = page(None, 2).cut(batches.clone(), vec![4_i64], |id| *id);
         assert_eq!(within.items.len(), 2);
-        assert_eq!(within.next_before, Some(Prepared(8)));
-        let across = page(None, 3).cut(prepared.clone(), vec![4_i64, 3], |id| *id);
+        assert_eq!(within.next_before, Some(Batch(id(8))));
+        let across = page(None, 3).cut(batches.clone(), vec![4_i64, 3], |id| *id);
         assert_eq!(across.items.len(), 3);
         assert_eq!(across.next_before, Some(OfTheOldSender(4)));
-        let whole = page(None, 3).cut(prepared, vec![4_i64], |id| *id);
+        let whole = page(None, 3).cut(batches, vec![4_i64], |id| *id);
         assert_eq!(whole.items.len(), 3);
         assert_eq!(whole.next_before, None);
     }
 
     #[test]
-    fn a_prepared_payout_is_unconfirmed_until_the_ledger_named_its_movement() {
-        let mut payout = prepared_payout(3);
-        payout.settled_at = Some(time::OffsetDateTime::UNIX_EPOCH);
-        assert_eq!(payout.status(), super::PayoutStatus::Unconfirmed);
-        assert_eq!(payout.answered_at(), None);
-        assert!(!payout.returned());
-        assert_eq!(payout.request_id(), "settlement-3");
-        payout.transaction_number = Some(101);
-        assert_eq!(payout.status(), super::PayoutStatus::Paid);
-        assert_eq!(payout.answered_at(), payout.settled_at);
-        payout.return_number = Some(102);
-        assert_eq!(payout.status(), super::PayoutStatus::Paid);
-        assert!(payout.returned());
-        for status in super::PayoutStatus::ALL {
-            assert_eq!(
-                super::PreparedPayout::moved_under(status),
-                match status {
-                    super::PayoutStatus::Unconfirmed => Some(false),
-                    super::PayoutStatus::Paid => Some(true),
-                    _ => None,
-                },
-                "{status:?}"
-            );
+    fn a_batch_is_listed_under_the_one_status_it_shows() {
+        use super::BatchOutcome::{Cancelled, Moved, NotSent, Refused};
+        let moved = |return_number| {
+            Some(Moved {
+                transaction_number: 101,
+                return_number,
+            })
+        };
+        for (outcome, status) in [
+            (None, super::PayoutStatus::Unconfirmed),
+            (moved(None), super::PayoutStatus::Paid),
+            (moved(Some(102)), super::PayoutStatus::Paid),
+            (
+                Some(Refused {
+                    transaction_number: Some(101),
+                }),
+                super::PayoutStatus::Refused,
+            ),
+            (
+                Some(Cancelled {
+                    transaction_number: None,
+                }),
+                super::PayoutStatus::ClosedAsNotPaid,
+            ),
+            (Some(NotSent), super::PayoutStatus::NotSent),
+        ] {
+            let payout = batch_payout(3, outcome);
+            assert_eq!(payout.status(), status);
+            let name = outcome.map_or(super::BatchOutcome::OPEN, super::BatchOutcome::name);
+            for asked in super::PayoutStatus::ALL {
+                assert_eq!(
+                    super::BatchPayout::outcome_under(asked) == Some(name),
+                    asked == status,
+                    "{outcome:?} under {asked:?}"
+                );
+            }
         }
+        assert_eq!(batch_payout(3, moved(Some(102))).return_number(), Some(102));
+        assert_eq!(
+            batch_payout(3, None).request_id(),
+            "payout-batch-00000000-0000-0000-0000-000000000003"
+        );
     }
 
     #[test]

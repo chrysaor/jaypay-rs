@@ -1,3 +1,4 @@
+import json
 import sqlite3
 import tempfile
 import unittest
@@ -118,6 +119,25 @@ class Removal(unittest.TestCase):
             return ""
         with tempfile.TemporaryDirectory() as root, self.assertRaises(guard.Refused):
             stack.Stack(run=run, root=Path(root)).remove()
+
+
+class Shape(unittest.TestCase):
+    def test_only_the_rehearsal_makes_payments_and_a_switch_does_not_bring_the_traffic_back(self):
+        with tempfile.TemporaryDirectory() as root:
+            (Path(root) / "build").mkdir()
+            rehearsed = stack.Stack(run=lambda command, text=None: "", root=Path(root))
+            rehearsed.shape()
+            self.services(root)
+            rehearsed.switch_on("payment-service", "PAYMENT_PREPARE_PAYOUTS")
+            services = self.services(root)
+            self.assertEqual(services["payment-service"]["environment"], {"PAYMENT_PREPARE_PAYOUTS": "true"})
+
+    def services(self, root):
+        services = json.loads((Path(root) / stack.SHAPE).read_text())["services"]
+        self.assertEqual(services["traffic-generator"], {"deploy": {"replicas": 0}})
+        self.assertEqual({name: services[name]["deploy"] for name in stack.TWICE},
+                         {name: {"replicas": 2} for name in stack.TWICE})
+        return services
 
 
 class Clock(unittest.TestCase):

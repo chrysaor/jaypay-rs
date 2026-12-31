@@ -45,7 +45,9 @@ use payment_service::{
     },
     application::{HeldRun, SettlementRun, StoreFailed},
     application::{PayoutPolicy, SweepPolicy},
-    domain::{FeeRate, ReconcileEvery, RefundPolicy, webhook::WebhookPolicy},
+    domain::{
+        FeeRate, ReconcileEvery, RefundPolicy, payout_day::PayoutsDue, webhook::WebhookPolicy,
+    },
 };
 use reqwest::StatusCode;
 use serde_json::Value;
@@ -88,6 +90,7 @@ pub fn test_policy() -> Policy {
         sweep: TEST_SWEEP,
         refund: RefundPolicy::default(),
         negative_balance_overdue_after: payment_service::domain::NEGATIVE_BALANCE_OVERDUE_AFTER,
+        payouts_due: PayoutsDue::AtOnce,
         payouts: PayoutPolicy {
             account_lookups: Duration::from_secs(3),
             ..PayoutPolicy::default()

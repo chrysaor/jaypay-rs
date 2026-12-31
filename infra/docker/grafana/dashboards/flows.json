@@ -782,7 +782,7 @@
       "id": 14,
       "type": "bargauge",
       "title": "Age of the oldest waiting item",
-      "description": "How long the oldest item of each kind has waited. The alerts fire past their limits: an hour for an unpaid payment, a clearing item or a mismatch, 5 minutes for a message or a deadline.",
+      "description": "How long the oldest item of each kind has waited. The alerts fire past their limits: an hour for a payout past due, a clearing item or a mismatch, 5 minutes for a message or a deadline.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -818,8 +818,8 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "max by (reason) (jaypay_settlement_oldest_unpaid_payment_age_seconds{namespace=~\"$env\"})",
-          "legendFormat": "unpaid payment {{reason}}",
+          "expr": "max by (reason) (jaypay_settlement_most_overdue_payout_seconds{namespace=~\"$env\"})",
+          "legendFormat": "payout past due {{reason}}",
           "instant": true,
           "range": false
         },

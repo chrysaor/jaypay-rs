@@ -48,7 +48,7 @@ export async function signUpAndLinkBankAccount(page: Page, name: string, account
   await expect(page.getByRole('heading', { name: 'Bank account', exact: true })).toBeVisible()
   const start = page.getByText('Link a bank account to start.')
   await expect(start).toBeVisible()
-  await page.getByLabel('Bank name').fill('Jay Bank')
+  await page.getByLabel('Bank name').fill('Shinhan Bank')
   await page.getByLabel('Account number').fill(accountNumber)
   await page.getByRole('button', { name: 'Link account' }).click()
   await expect(page.getByText('Linked', { exact: true })).toBeVisible()

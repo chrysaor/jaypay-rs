@@ -8,7 +8,7 @@ import { timeZone } from '@jaypay/ui/timeZone'
 import { useQuery } from '@tanstack/react-query'
 import { useState } from 'react'
 import { Link, useNavigate } from 'react-router'
-import { findPayouts, findReceived } from '../api/merchant'
+import { findPayouts, findReceived, type PaidOut } from '../api/merchant'
 import { paymentPath } from './paymentPath'
 import { orderText } from './order'
 import { useMerchant } from './useMerchant'
@@ -26,6 +26,12 @@ function Pages<M extends number | string>({ next, pages, onPage }: { next: M | n
       </button>
     </div>
   )
+}
+
+const PAYMENTS_SHOWN = 3
+
+function paymentsNotShown(payout: PaidOut) {
+  return (payout.paymentCount ?? payout.payments.length) - Math.min(payout.payments.length, PAYMENTS_SHOWN)
 }
 
 export function Payments() {
@@ -178,9 +184,10 @@ export function Payments() {
                     {payout.refusalCode ? ` (bank code ${payout.refusalCode})` : ''}
                   </td>
                   <td>
-                    {payout.payments.map((payment) => (
-                      <PublicId key={`${String(payment.paymentId)}-${String(payment.attempt)}`} id={payment.publicId ?? null} fallback={payment.paymentId} />
+                    {payout.payments.slice(0, PAYMENTS_SHOWN).map((payment) => (
+                      <PublicId key={payment.paymentId} id={payment.publicId ?? null} fallback={payment.paymentId} />
                     ))}
+                    {paymentsNotShown(payout) > 0 ? <span className="muted">and {paymentsNotShown(payout)} more</span> : null}
                   </td>
                 </tr>
               ))}

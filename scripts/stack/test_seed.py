@@ -24,7 +24,7 @@ OPERATOR = "operator"
 OPERATOR_PASSWORD = secrets.token_urlsafe(18)
 
 SMALL = {
-    "bankName": "Jay Bank",
+    "bankName": "Shinhan Bank",
     "customers": [
         {"key": "ann", "name": "Ann Test", "email": "ann@example.com", "address": "Seoul", "corp": False, "bankAccountNumber": "SEED-0000-0001"},
         {"key": "ben", "name": "Ben Test", "email": "ben@example.com", "address": "Busan", "corp": False, "bankAccountNumber": "SEED-0000-0002"},
