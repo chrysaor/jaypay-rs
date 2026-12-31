@@ -56,6 +56,8 @@ pub struct Ledger {
     pub batches_prepared: Vec<Value>,
     pub designations_asked: Vec<(String, Value)>,
     pub designation_answers: VecDeque<(u16, Value)>,
+    pub payout_accounts_read: Vec<String>,
+    pub payout_account_answers: HashMap<String, (u16, Value)>,
     pub previews: HashMap<String, String>,
     pub previews_asked: Vec<(String, Value)>,
     pub previews_unanswered: HashSet<String>,
@@ -932,18 +934,24 @@ async fn account(State(jaypay): State<JayPay>, Path(member): Path<String>) -> Re
 }
 
 async fn payout_account(State(jaypay): State<JayPay>, Path(member): Path<String>) -> Response {
-    if jaypay.with(|ledger| ledger.accounts.contains_key(&member)) {
-        respond(
-            200,
-            json!({
-                "merchantId": member, "accountId": "1", "revision": 1,
-                "designatedAt": "2026-01-05T00:00:00Z", "eligibleAt": "2026-01-07T00:00:00Z",
-            })
-            .to_string(),
-        )
-    } else {
-        respond(404, r#"{"error":"PAYOUT_ACCOUNT_NOT_DESIGNATED"}"#)
-    }
+    jaypay.with(|ledger| {
+        ledger.payout_accounts_read.push(member.clone());
+        if let Some((status, answer)) = ledger.payout_account_answers.get(&member) {
+            return respond(*status, answer.to_string());
+        }
+        if ledger.accounts.contains_key(&member) {
+            respond(
+                200,
+                json!({
+                    "merchantId": member, "accountId": "1", "revision": 1,
+                    "designatedAt": "2026-01-05T00:00:00Z", "eligibleAt": "2026-01-07T00:00:00Z",
+                })
+                .to_string(),
+            )
+        } else {
+            respond(404, r#"{"error":"PAYOUT_ACCOUNT_NOT_DESIGNATED"}"#)
+        }
+    })
 }
 
 async fn old_transfers(

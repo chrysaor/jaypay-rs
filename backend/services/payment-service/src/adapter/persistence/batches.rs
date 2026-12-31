@@ -726,10 +726,12 @@ impl PayoutBatches for PgStore {
     ) -> Result<(), StoreFailed> {
         self.changed(
             sqlx::query(
-                "INSERT INTO payout_batch_wait AS kept (merchant_id, reason, since, amount, waits_for) \
-                 VALUES ($1, $2, coalesce($3, now()), $4, $5) \
+                "INSERT INTO payout_batch_wait AS kept \
+                   (merchant_id, reason, since, amount, waits_for, account_id) \
+                 VALUES ($1, $2, coalesce($3, now()), $4, $5, $6) \
                  ON CONFLICT (merchant_id) DO UPDATE SET reason = EXCLUDED.reason, \
-                     amount = EXCLUDED.amount, waits_for = EXCLUDED.waits_for, noted_at = now(), \
+                     amount = EXCLUDED.amount, waits_for = EXCLUDED.waits_for, \
+                     account_id = EXCLUDED.account_id, noted_at = now(), \
                      since = CASE WHEN kept.reason = EXCLUDED.reason \
                                   THEN least(kept.since, EXCLUDED.since) ELSE EXCLUDED.since END",
             )
@@ -737,7 +739,8 @@ impl PayoutBatches for PgStore {
             .bind(wait.reason.as_ref())
             .bind(wait.since)
             .bind(wait.amount)
-            .bind(wait.waits_for),
+            .bind(wait.waits_for)
+            .bind(wait.account.map(|account| account.0)),
         )
         .await
         .map(drop)

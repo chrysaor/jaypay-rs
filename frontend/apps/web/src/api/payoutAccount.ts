@@ -2,6 +2,7 @@ import { call, postJson, ServerError } from '@jaypay/api/client'
 import { z } from 'zod'
 
 const payoutAccountSchema = z.object({
+  accountId: z.string(),
   revision: z.number().int(),
   bankName: z.string(),
   bankAccountNumber: z.string(),

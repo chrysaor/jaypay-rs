@@ -129,6 +129,16 @@ FROM first_payout_account WHERE source = 'SEED' GROUP BY 1, 2, 3, 4, 5, 6;
 - `outcome` null is a row the job `designate-first-payout-accounts` still hands to banking-service, once a minute. `last_answer` `HTTP_409` before the closure is expected.
 - `REFUSED` is final for the job. `NO_FUNDING_ACCOUNT` is a merchant without a valid funding account, and any other reason is what banking-service said about the registered account. Each of these merchants has to [name its payout account itself](../api-contract.md#put-merchantsmerchantidpayout-account), and is not paid by a batch until it did and the two banking days passed. Tell them before the payouts run again. The seed never takes another account in its place.
 - A payout account waits two banking days after it was designated, so the first batch of a seeded merchant leaves after them.
+
+A refused merchant whose own request for a first payout account has no known end, because the answer of banking-service was lost or payment-service stopped, keeps `merchant_asks_open` above 0. The job reads banking-service for each of them once a minute, designates nothing, and ends the row when the merchant has a payout account. The rows it has not ended:
+
+```sql
+SELECT merchant_id, last_answer, merchant_asks_open, merchant_asked_at
+FROM first_payout_account WHERE merchant_asks_open > 0 ORDER BY merchant_asked_at;
+```
+
+- A row that stays here over several runs is a merchant banking-service holds no payout account for, or does not answer about. Compare with [`GET /banking/payout-accounts/{merchantId}`](../api-contract.md#get-bankingpayout-accountsmerchantid): 404 `PAYOUT_ACCOUNT_NOT_DESIGNATED` means that the request was not kept, and the merchant sends an account again. Nothing is to be done for the row itself, and no account is named in the place of the merchant.
+- The row leaves the list when the merchant names an account that is kept.
 ### The two checks after the handovers
 
 Read both checks twice: once every payout of the old sender is handed over, raised or refused and no handover is open, and again two banking days later, before the stop of the payouts is lifted. Neither changes a payment.
@@ -182,7 +192,7 @@ The Payout batches page of the admin console lists the merchants that wait with 
 | `ACCOUNT_NOT_ANSWERED` | banking-service answers |
 | `BALANCE_NEGATIVE` | Sales that cover what the merchant owes |
 | `RETURN_NOT_ON_THE_STATEMENT` | The statement of the day the bank booked the return. The bank sent a batch of the merchant back, and the ledger sends that money again only after one line of a statement agrees. When the statement was taken and the reason stays, open the returned batch on the Payout batches page: its last step says what the statement shows, and a line the bank changed is under the cash differences. Nobody approves the second transfer |
-| `NEW_ACCOUNT_NEEDED` | The merchant changes its payout account. After a return it has to be another account than the one the money came back from, see [money that came back](../flow-states.md#money-that-came-back-leaves-again) |
+| `NEW_ACCOUNT_NEEDED` | The merchant changes its payout account. After a return it has to be another account than the one the money came back from, see [money that came back](../flow-states.md#money-that-came-back-leaves-again). `account_id` of the row is the account that is not paid to, and the merchant reads it as `newPayoutAccountNeeded` of [`GET /merchants/{merchantId}`](../api-contract.md#get-merchantsmerchantid) |
 | Any other | Told by money-service, see [the table](../api-contract.md#post-ledgerpayout-batches) |
 
 The stop of every merchant writes no row. The run ends as `PAYOUTS_STOPPED` then.

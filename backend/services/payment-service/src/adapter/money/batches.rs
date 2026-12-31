@@ -193,6 +193,7 @@ impl DraftShown {
             since: Some(instant::parse(&self.queued_at)?),
             amount: self.of_amount,
             waits_for: Some(Uuid::parse_str(&self.batch_id).ok()?),
+            account: None,
         })
     }
 }
@@ -215,6 +216,7 @@ impl Answered {
                     None => None,
                     Some(batch) => Some(Uuid::parse_str(&batch).ok()?),
                 },
+                account: None,
             }),
             "BLOCKED" => BatchAnswer::Blocked,
             _ => return None,
@@ -424,6 +426,7 @@ mod tests {
                 since: Some(datetime!(2027-01-15 1:00 UTC)),
                 amount: 9_700,
                 waits_for: Some(batch),
+                account: None,
             }))
         );
         assert_eq!(read(making("1043")), None);
@@ -450,6 +453,7 @@ mod tests {
                     since: Some(datetime!(2027-01-15 1:00 UTC)),
                     amount: 9_700,
                     waits_for,
+                    account: None,
                 }))
             );
             assert_eq!(read(wait(json!("seven"))), None);

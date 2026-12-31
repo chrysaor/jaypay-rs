@@ -533,3 +533,239 @@ async fn what_banking_refuses_is_told_to_the_merchant_in_its_own_words_and_the_r
         ))
     );
 }
+
+async fn run(service: &Payment) {
+    let job = service.first_payout_accounts("one");
+    sqlx::query(
+        "INSERT INTO scheduled_job_run (job_name, slot_start, started_by) \
+         VALUES ('designate-first-payout-accounts', clock_timestamp(), 'TIMER')",
+    )
+    .execute(service.database.pool())
+    .await
+    .unwrap();
+    assert!(job.turn().await.unwrap());
+}
+
+async fn asks_open(service: &Payment, merchant: &str) -> (i64, bool) {
+    sqlx::query_as(
+        "SELECT merchant_asks_open, merchant_asked_at IS NOT NULL FROM first_payout_account \
+         WHERE merchant_id = $1",
+    )
+    .bind(merchant.parse::<i64>().unwrap())
+    .fetch_one(service.database.pool())
+    .await
+    .unwrap()
+}
+
+fn banking_reads(service: &Payment, merchant: &str, status: u16, answer: Value) {
+    service.jaypay.with(|ledger| {
+        ledger
+            .payout_account_answers
+            .insert(merchant.to_owned(), (status, answer))
+    });
+}
+
+fn banking_has_none(service: &Payment, merchant: &str) {
+    banking_reads(
+        service,
+        merchant,
+        404,
+        json!({ "error": "PAYOUT_ACCOUNT_NOT_DESIGNATED" }),
+    );
+}
+
+fn read_at_banking(service: &Payment) -> Vec<String> {
+    service
+        .jaypay
+        .with(|ledger| ledger.payout_accounts_read.clone())
+}
+
+async fn lost(service: &Payment, merchant: &str) {
+    banking_answers(service, 200, json!("the answer was cut"));
+    let (status, answer) = name(service, merchant, "110-222-333444").await;
+    assert_eq!(
+        (status, answer["error"].as_str()),
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Some("PAYOUT_ACCOUNT_NOT_ANSWERED")
+        ),
+        "{answer}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_account_banking_kept_while_its_answer_was_lost_is_ended_by_the_next_run_that_only_reads()
+ {
+    let service = designating().await;
+    let merchant = refused_merchant(&service).await;
+    let untouched = refused_merchant(&service).await;
+
+    lost(&service, &merchant).await;
+
+    assert_eq!(asks_open(&service, &merchant).await, (1, true));
+    assert_eq!(asks_open(&service, &untouched).await, (0, false));
+    assert_eq!(
+        shown(&service, &merchant).await["payoutAccount"]["state"],
+        "REFUSED"
+    );
+
+    banking_reads(&service, &merchant, 200, designated(&merchant, "3444"));
+    run(&service).await;
+
+    assert_eq!(
+        kept(&service, &merchant).await,
+        Some((
+            Some("DESIGNATED".to_owned()),
+            Some("BANK_NAME_NOT_LISTED".to_owned()),
+            true
+        ))
+    );
+    assert_eq!(asks_open(&service, &merchant).await.0, 0);
+    assert_eq!(
+        shown(&service, &merchant).await["payoutAccount"],
+        json!({ "state": "DESIGNATED" })
+    );
+    assert_eq!(asked(&service).len(), 1);
+    assert_eq!(read_at_banking(&service), std::slice::from_ref(&merchant));
+    assert_eq!(
+        kept(&service, &untouched).await.unwrap().0.as_deref(),
+        Some("REFUSED")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_account_banking_commits_late_is_found_by_a_later_run_because_the_mark_stays() {
+    let service = designating().await;
+    let merchant = refused_merchant(&service).await;
+    lost(&service, &merchant).await;
+    banking_has_none(&service, &merchant);
+
+    run(&service).await;
+    run(&service).await;
+
+    assert_eq!(
+        kept(&service, &merchant).await.unwrap().0.as_deref(),
+        Some("REFUSED")
+    );
+    assert_eq!(asks_open(&service, &merchant).await, (1, true));
+    assert_eq!(read_at_banking(&service).len(), 2);
+
+    banking_reads(&service, &merchant, 200, designated(&merchant, "3444"));
+    run(&service).await;
+
+    assert_eq!(
+        kept(&service, &merchant).await.unwrap().0.as_deref(),
+        Some("DESIGNATED")
+    );
+    assert_eq!(asked(&service).len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_read_that_banking_does_not_answer_or_answers_for_another_merchant_ends_no_row() {
+    let service = designating().await;
+    let merchant = refused_merchant(&service).await;
+    lost(&service, &merchant).await;
+
+    for (status, answer) in [
+        (503, json!({ "error": "INTERNAL_SERVER_ERROR" })),
+        (404, json!({ "status": 404, "error": "Not Found" })),
+        (200, json!({ "merchantId": "1", "revision": 1 })),
+        (200, json!({ "merchantId": merchant, "revision": 0 })),
+        (200, json!("cut")),
+    ] {
+        banking_reads(&service, &merchant, status, answer);
+        run(&service).await;
+        assert_eq!(
+            kept(&service, &merchant).await.unwrap().0.as_deref(),
+            Some("REFUSED")
+        );
+        assert_eq!(asks_open(&service, &merchant).await, (1, true));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refusal_that_is_certain_takes_its_own_mark_away_and_no_run_reads_for_it() {
+    let service = designating().await;
+    let merchant = refused_merchant(&service).await;
+
+    for (status, answer) in [
+        (400, json!({ "error": "BANK_ACCOUNT_HOLDER_MISMATCH" })),
+        (409, json!({ "error": "OLD_PAYOUT_SENDER_NOT_CLOSED" })),
+        (503, json!({ "error": "BANK_ACCOUNT_NOT_CONFIRMED" })),
+    ] {
+        banking_answers(&service, status, answer);
+        name(&service, &merchant, "110-222-333444").await;
+        assert_eq!(asks_open(&service, &merchant).await, (0, true));
+    }
+    run(&service).await;
+
+    assert_eq!(read_at_banking(&service), Vec::<String>::new());
+
+    for (status, answer) in [
+        (503, json!({ "error": "BANK_HOLIDAYS_NOT_LISTED" })),
+        (500, json!({ "error": "INTERNAL_SERVER_ERROR" })),
+    ] {
+        banking_answers(&service, status, answer);
+        name(&service, &merchant, "110-222-333444").await;
+    }
+    assert_eq!(asks_open(&service, &merchant).await, (2, true));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_refusal_of_one_request_leaves_the_mark_of_another_whose_answer_was_lost() {
+    let service = designating().await;
+    let lost_first = refused_merchant(&service).await;
+    let refused_first = refused_merchant(&service).await;
+    let at_once = refused_merchant(&service).await;
+
+    lost(&service, &lost_first).await;
+    banking_answers(&service, 400, json!({ "error": "BANK_ACCOUNT_SUSPENDED" }));
+    name(&service, &lost_first, "110-999-000111").await;
+
+    banking_answers(&service, 400, json!({ "error": "BANK_ACCOUNT_SUSPENDED" }));
+    name(&service, &refused_first, "110-999-000111").await;
+    lost(&service, &refused_first).await;
+
+    banking_answers(&service, 200, json!("the answer was cut"));
+    banking_answers(&service, 400, json!({ "error": "BANK_ACCOUNT_SUSPENDED" }));
+    tokio::join!(
+        name(&service, &at_once, "110-222-333444"),
+        name(&service, &at_once, "110-999-000111"),
+    );
+
+    for merchant in [&lost_first, &refused_first, &at_once] {
+        assert_eq!(asks_open(&service, merchant).await, (1, true));
+        banking_reads(&service, merchant, 200, designated(merchant, "3444"));
+    }
+    run(&service).await;
+
+    for merchant in [&lost_first, &refused_first, &at_once] {
+        assert_eq!(
+            kept(&service, merchant).await,
+            Some((
+                Some("DESIGNATED".to_owned()),
+                Some("BANK_NAME_NOT_LISTED".to_owned()),
+                true
+            ))
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_that_ends_the_row_leaves_no_mark_and_one_sent_after_it_adds_none() {
+    let service = designating().await;
+    let merchant = refused_merchant(&service).await;
+    lost(&service, &merchant).await;
+    banking_answers(&service, 200, designated(&merchant, "3444"));
+
+    let (status, _) = name(&service, &merchant, "110-222-333444").await;
+
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(asks_open(&service, &merchant).await.0, 0);
+
+    lost(&service, &merchant).await;
+
+    assert_eq!(asks_open(&service, &merchant).await.0, 0);
+    run(&service).await;
+    assert_eq!(read_at_banking(&service), Vec::<String>::new());
+}

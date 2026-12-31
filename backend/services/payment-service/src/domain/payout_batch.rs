@@ -162,6 +162,7 @@ pub struct BatchWait {
     pub since: Option<OffsetDateTime>,
     pub amount: i64,
     pub waits_for: Option<Uuid>,
+    pub account: Option<PayoutAccountId>,
 }
 
 impl BatchWait {
@@ -171,6 +172,7 @@ impl BatchWait {
             since: None,
             amount,
             waits_for: None,
+            account: None,
         }
     }
 }

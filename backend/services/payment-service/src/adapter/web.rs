@@ -442,6 +442,15 @@ struct MerchantDetail<'a> {
     admitted_at: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     payout_account: Option<FirstPayoutAccountDetail<'a>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    new_payout_account_needed: Option<NewPayoutAccountNeededDetail>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct NewPayoutAccountNeededDetail {
+    account_id: String,
+    since: String,
 }
 
 #[derive(Serialize)]
@@ -469,6 +478,12 @@ impl<'a> MerchantDetail<'a> {
             suspended_at: suspension.map(|change| instant(&change.changed_at)),
             suspension_reason_code: suspension.map(|change| change.reason_code.as_str()),
             suspension_reason: suspension.map(|change| change.reason.as_str()),
+            new_payout_account_needed: standing.new_payout_account_needed.as_ref().map(|needed| {
+                NewPayoutAccountNeededDetail {
+                    account_id: needed.account.0.to_string(),
+                    since: instant(&needed.since),
+                }
+            }),
             payout_account: standing.first_payout_account.as_ref().map(|noted| {
                 FirstPayoutAccountDetail {
                     state: noted.state(),

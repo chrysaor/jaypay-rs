@@ -23,9 +23,15 @@ const STANDING: &str = "SELECT merchant_admission.business_number, noted.outcome
      FROM merchant JOIN merchant_admission USING (merchant_id) \
      LEFT JOIN first_payout_account noted USING (merchant_id) \
      WHERE merchant_id = $1";
+const ASKED: &str = "UPDATE first_payout_account \
+     SET merchant_asks_open = merchant_asks_open + 1, merchant_asked_at = clock_timestamp() \
+     WHERE merchant_id = $1 AND outcome = 'REFUSED'";
+const NOT_KEPT: &str = "UPDATE first_payout_account \
+     SET merchant_asks_open = merchant_asks_open - 1 \
+     WHERE merchant_id = $1 AND outcome = 'REFUSED' AND merchant_asks_open > 0";
 const NAMED: &str = "UPDATE first_payout_account \
      SET outcome = 'DESIGNATED', concluded_at = clock_timestamp(), \
-         merchant_named_at = clock_timestamp() \
+         merchant_named_at = clock_timestamp(), merchant_asks_open = 0 \
      WHERE merchant_id = $1 AND outcome = 'REFUSED'";
 
 #[derive(FromRow)]
@@ -70,6 +76,25 @@ pub struct FirstPayoutAccountNamed {
     banking: Url,
 }
 
+pub(crate) async fn ended_by_its_merchant(
+    pool: &PgPool,
+    merchant_id: i64,
+) -> Result<bool, sqlx::Error> {
+    let ended = sqlx::query(NAMED)
+        .bind(merchant_id)
+        .execute(pool)
+        .await?
+        .rows_affected()
+        > 0;
+    if ended {
+        info!(
+            merchant_id,
+            "Merchant {merchant_id} named its first payout account itself"
+        );
+    }
+    Ok(ended)
+}
+
 fn of_the_merchant(account: Value, merchant: &str) -> Option<Value> {
     let named = account.get("merchantId").and_then(Value::as_str) == Some(merchant);
     let revised = account
@@ -106,6 +131,31 @@ impl FirstPayoutAccountNamed {
             (Some("DESIGNATED"), false) => return Ok(Named::AlreadyDesignated(None)),
             _ => return Ok(Named::BeingDesignated),
         }
+        let marked = sqlx::query(ASKED)
+            .bind(merchant_id)
+            .execute(&self.pool)
+            .await?
+            .rows_affected()
+            > 0;
+        let named = self
+            .asked(merchant_id, bank_code, account_number, &standing)
+            .await?;
+        if marked && matches!(named, Named::NotOpen | Named::AccountRefused(_)) {
+            sqlx::query(NOT_KEPT)
+                .bind(merchant_id)
+                .execute(&self.pool)
+                .await?;
+        }
+        Ok(named)
+    }
+
+    async fn asked(
+        &self,
+        merchant_id: i64,
+        bank_code: &str,
+        account_number: &str,
+        standing: &Standing,
+    ) -> Result<Named, sqlx::Error> {
         let merchant = merchant_id.to_string();
         let asked = Asked {
             bank_code,
@@ -141,7 +191,7 @@ impl FirstPayoutAccountNamed {
                 );
                 return Ok(Named::NotAnswered);
             };
-            self.named(merchant_id).await?;
+            ended_by_its_merchant(&self.pool, merchant_id).await?;
             return Ok(Named::Kept(kept));
         }
         let refused = serde_json::from_slice::<Refused>(&reply.body).ok();
@@ -149,7 +199,7 @@ impl FirstPayoutAccountNamed {
             .as_ref()
             .map_or("", |refused| refused.error.as_str());
         if reply.status == StatusCode::CONFLICT && code == ANOTHER_ACCOUNT_KEPT {
-            self.named(merchant_id).await?;
+            ended_by_its_merchant(&self.pool, merchant_id).await?;
             return Ok(Named::AlreadyDesignated(
                 refused
                     .and_then(|refused| refused.payout_account)
@@ -172,20 +222,5 @@ impl FirstPayoutAccountNamed {
             "banking-service did not take the first payout account a merchant named"
         );
         Ok(Named::NotAnswered)
-    }
-
-    async fn named(&self, merchant_id: i64) -> Result<(), sqlx::Error> {
-        let ended = sqlx::query(NAMED)
-            .bind(merchant_id)
-            .execute(&self.pool)
-            .await?
-            .rows_affected();
-        if ended > 0 {
-            info!(
-                merchant_id,
-                "Merchant {merchant_id} named its first payout account itself"
-            );
-        }
-        Ok(())
     }
 }

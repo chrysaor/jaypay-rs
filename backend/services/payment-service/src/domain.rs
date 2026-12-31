@@ -2109,6 +2109,13 @@ pub struct MerchantStanding {
     pub suspension: Option<RecordedChange>,
     pub admission: Admission,
     pub first_payout_account: Option<FirstPayoutAccount>,
+    pub new_payout_account_needed: Option<NewPayoutAccountNeeded>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewPayoutAccountNeeded {
+    pub account: PayoutAccountId,
+    pub since: OffsetDateTime,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
