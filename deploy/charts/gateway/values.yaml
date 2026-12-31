@@ -73,6 +73,7 @@ adminConsole:
     - { role: operator, service: banking, method: POST, path: "/banking/jobs/[a-z-]+/run-now" }
     - { role: viewer, service: banking, method: GET, path: "/banking/payout-batches/[0-9a-f-]+/cancel-requests" }
     - { role: operator, service: banking, method: POST, path: "/banking/payout-batches/[0-9a-f-]+/cancel-requests" }
+    - { role: admin, service: banking, method: GET, path: /banking/old-payout-sender/transfers }
     - { role: viewer, service: money, method: POST, path: /money/member-money }
     - { role: viewer, service: money, moved: wallet, method: GET, path: "/money/top-ups/[0-9]+" }
     - { role: operator, service: money, method: POST, path: /ledger/adjustment-requests }
@@ -194,6 +195,13 @@ adminConsole:
     - { role: admin, service: payment, method: POST, path: "/payment/jobs/[a-z-]+/pause" }
     - { role: operator, service: payment, method: POST, path: "/payment/jobs/[a-z-]+/resume" }
     - { role: operator, service: payment, method: POST, path: "/payment/jobs/[a-z-]+/run-now" }
+    - { role: admin, service: payment, method: GET, path: /payment/payout-accounts/preview }
+    - { role: admin, service: payment, method: POST, path: /payment/payout-accounts/seed, roles: true }
+    - { role: admin, service: payment, method: GET, path: /payment/old-payouts/preview }
+    - { role: admin, service: payment, method: GET, path: /payment/old-payouts/forecast }
+    - { role: admin, service: payment, method: GET, path: /payment/old-payouts/closure }
+    - { role: admin, service: payment, method: POST, path: /payment/old-payouts/closure, roles: true }
+    - { role: admin, service: payment, method: POST, path: "/payment/old-payouts/[0-9]+/handover", roles: true }
     - { role: viewer, service: payment, method: GET, path: "/merchants/[0-9]+" }
     - { role: operator, service: payment, method: PUT, path: "/merchants/[0-9]+" }
     - { role: operator, service: payment, method: PUT, path: "/merchants/[0-9]+/admission" }

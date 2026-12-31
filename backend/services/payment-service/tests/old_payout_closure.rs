@@ -11,7 +11,6 @@ fn as_staff(request: reqwest::RequestBuilder, staff: &str, role: &str) -> reqwes
     request
         .header("x-jaypay-staff", staff)
         .header("x-jaypay-staff-roles", role)
-        .header("x-jaypay-staff-groups", "finance")
 }
 
 fn closing(reference: &str) -> Value {
@@ -37,7 +36,7 @@ async fn closes(service: &Payment) -> (StatusCode, Value) {
     closes_as(
         service,
         "admin-kim",
-        "settlement-admin",
+        "admin,settlement-admin,default-roles-staff",
         &closing("CUTOVER-1073"),
     )
     .await
