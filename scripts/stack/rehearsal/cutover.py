@@ -59,6 +59,12 @@ def payment_of(request_id):
     return named[1] if named else None
 
 
+def in_force(attempts):
+    if not attempts or any(status != "NOT_SENT" for _, status in attempts[:-1]):
+        raise Failed(f"an attempt followed one that may have been sent: {attempts}")
+    return attempts[-1][0]
+
+
 def standing(owed, posted, attempts):
     if "PAID" in attempts:
         return "SENT"
@@ -184,6 +190,9 @@ class Cutover:
                                     "JOIN payout_payment ON payout_payment.payout_id = payout.payout_id "
                                     f"WHERE payout_payment.payment_id = {payment} ORDER BY payout_payment.attempt")
 
+    def request_in_force(self, name):
+        return in_force(self.attempts(self.paid[name]))
+
     def status(self, name):
         return self.column("payment", f"SELECT payment_status FROM payment WHERE payment_id = {self.paid[name]}")[0]
 
@@ -263,9 +272,9 @@ class Cutover:
                 "voided": "UNPROVED", "unproved": "UNPROVED", "refused": "NOT_SENT"}, "where each payout of the old sender stands")
         expect(self.rows("payment", f"SELECT payout_owed, payout_offset FROM payment WHERE payment_id = {self.paid['offset']}"),
                [[str(payout_of(50_000)), str(payout_of(50_000))]], "the payout an offset took whole")
-        expect(self.batches.transfers_to(self.at["plain"].account), [[f"settlement-{self.paid['sent']}", str(payout_of(300_000))]],
+        expect(self.batches.transfers_to(self.at["plain"].account), [[self.request_in_force("sent"), str(payout_of(300_000))]],
                "the transfers of the old sender to the merchant it paid")
-        expect(self.column("banking", f"SELECT status FROM bank_transfer WHERE request_id = 'settlement-{self.paid['refused']}'"),
+        expect(self.column("banking", f"SELECT status FROM bank_transfer WHERE request_id = '{self.request_in_force('refused')}'"),
                ["FAILED"], "the payout the bank refused")
 
     def pages(self, url, rows):
@@ -366,7 +375,8 @@ class Cutover:
         named = {name: [request for request, _ in self.attempts(self.paid[name])] or [f"settlement-{self.paid[name]}"]
                  for name in ("recorded", "quoted", "moved", "voided", "unproved", "refused")}
         proved = self.proved([request for requests in named.values() for request in requests])
-        expect({name: sorted({proved[request] for request in requests}) for name, requests in named.items()},
+        in_force(self.attempts(self.paid["unproved"]))
+        expect({name: sorted({proved[request] for request in (requests[-1:] if name == "unproved" else requests)}) for name, requests in named.items()},
                {"recorded": ["NOT_SENT"], "quoted": ["NOT_SENT"], "moved": ["MOVED"], "voided": ["NOT_SENT"],
                 "unproved": ["NOTHING"], "refused": ["NOT_SENT"]}, "what the transfers of the old sender prove")
         refusal = lambda verdict: (409, "OLD_PAYOUT_NOT_TO_HAND_OVER", verdict)
@@ -504,7 +514,7 @@ class Cutover:
             (batch, outcome), = self.batches_with(name)
             expect(outcome, "MOVED", f"the batch of the payment {name}")
             self.batches.paid_by(batch, payout_of(price), self.at[merchant].account, [self.paid[name]])
-        expect(self.batches.transfers_to(self.at["plain"].account)[0], [f"settlement-{self.paid['sent']}", str(payout_of(300_000))],
+        expect(self.batches.transfers_to(self.at["plain"].account)[0], [self.request_in_force("sent"), str(payout_of(300_000))],
                "the transfer of the old sender to the merchant it paid")
         expect(len(self.batches.transfers_to(self.at["plain"].account)), 2, "the transfers to the merchant the old sender paid")
         expect([row[0].split("-")[0] for row in self.batches.transfers_to(self.at["quoted"].account)], ["settlement", "payout"],
@@ -546,7 +556,7 @@ class Cutover:
         expect(self.preview(), {"processing": (True, {"ATTEMPT_NOT_PROVED": (1, payout_of(60_000))}),
                                 "quoted": (False, {"TO_ASK_THE_LEDGER": (1, payout_of(90_000))})},
                "the payouts the preview still shows as stopped at the end")
-        expect(self.column("banking", f"SELECT status FROM bank_transfer WHERE request_id = 'settlement-{self.paid['unproved']}'"),
+        expect(self.column("banking", f"SELECT status FROM bank_transfer WHERE request_id = '{self.request_in_force('unproved')}'"),
                ["PENDING"],
                "the transfer the bank never answered for")
         for merchant in self.at.values():

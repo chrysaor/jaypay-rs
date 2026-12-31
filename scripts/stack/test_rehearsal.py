@@ -254,6 +254,14 @@ class Cutover(unittest.TestCase):
         self.assertEqual(cutover.ending("3", "SETTLED", transfers, batches), cutover.Ending("SETTLED", 1, 1, 1))
         self.assertEqual(cutover.ending("4", "PAID", transfers, batches), cutover.Ending("PAID", 0, 0, 0))
 
+    def test_the_attempt_in_force_follows_only_attempts_that_were_not_sent(self):
+        self.assertEqual(cutover.in_force([["settlement-1", "PAID"]]), "settlement-1")
+        self.assertEqual(cutover.in_force([["settlement-1", "NOT_SENT"], ["settlement-1-2", "PAID"]]), "settlement-1-2")
+        self.assertEqual(cutover.in_force([["settlement-1", "NOT_SENT"], ["settlement-1-2", "PROCESSING"]]), "settlement-1-2")
+        for attempts in ([], [["settlement-1", "PAID"], ["settlement-1-2", "PAID"]], [["settlement-1", "PROCESSING"], ["settlement-1-2", "NOT_SENT"]]):
+            with self.subTest(attempts=attempts), self.assertRaises(cutover.Failed):
+                cutover.in_force(attempts)
+
     def test_money_that_left_twice_for_one_payment_is_found(self):
         once = {"1": cutover.Ending("SETTLED", 1, 0, 0), "2": cutover.Ending("SETTLED", 0, 1, 0), "3": cutover.Ending("PAID", 0, 0, 1)}
         self.assertEqual(cutover.paid_twice(once), [])
