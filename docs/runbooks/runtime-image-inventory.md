@@ -192,6 +192,12 @@ The same command exercises a single watch reader with synthetic Pod events. Each
 
 The reader checks scope permission on open, at each event and when the caller polls while idle. A denied check closes the stream, including one that Kubernetes still allows to send events. The check and event processing occur separately, so revocation takes effect when the reader detects it. An expired resource version, denied permission or malformed event holds the batch. A new list can start a fresh batch. The earlier hold remains across restarts. This separate database has no proof of complete watch coverage. It holds even a batch with both scan reports if the reader never starts or coverage remains unverified.
 
+### Rehearse completion with watch and scan evidence
+
+The command also uses a separate disposable PostgreSQL database to rehearse completing one synthetic batch for a pinned Alpine ARM64 image. The fixture covers regular containers and uses an empty exception policy. The recovery rehearsal above supplies the control and holds batches whose watch coverage remains unverified.
+
+In the completion rehearsal, the opening list and ordered events through a fixed marker must match a reference trace. Each container instance, including a restart or a deleted Pod, must match an independent fixture record before the rehearsal groups instances by scan target. The transaction seals the batch only after the watch evidence and both scan reports agree. Sealing retains the recorded findings. Missing or conflicting evidence holds the batch. A direct intake call returns the state stored after the coverage trigger runs. The result applies only to the fixture interval and the image under test.
+
 ## Rehearse unlisted images and private report access
 
 Run `make runtime-image-access` with Docker available. The command uses synthetic observations, a disposable PostgreSQL 18 database and a simulated notice provider. It checks the child digest and platform against trusted fixture evidence and both complete catalogs. A verified unlisted image counts as uncovered even when both sources finish the listed scans. An independent scan gap can still raise a health signal. Conflicting evidence or scope retirement blocks any inventory send that has yet to start.

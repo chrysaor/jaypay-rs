@@ -120,3 +120,4 @@ One file for each bug that was worth learning from, in the format of [the Java v
 | 2026-12-31 | [A payment whose handover was asked ended the run of the old sender](2026-12-31-a-payment-whose-handover-was-asked-ended-the-run-of-the-old-sender.md) | [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073) |
 | 2026-12-31 | [The browser test looked for a label the page no longer had](2026-12-31-the-browser-test-looked-for-a-label-the-page-no-longer-had.md) | [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073) |
 | 2026-12-31 | [A run without a number left a handover asked for good](2026-12-31-a-run-without-a-number-left-a-handover-asked-for-good.md) | [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073) |
+| 2026-12-31 | [Image intake returned the state before the watch trigger](2026-12-31-image-intake-returned-the-state-before-the-watch-trigger.md) | [#1021](https://github.com/chrysaor/jaypay-rs/issues/1021) |
