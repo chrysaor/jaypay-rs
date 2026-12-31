@@ -153,6 +153,7 @@ The two endpoints under `/banking/firmbanking/recharge` are the charge and the r
 | money-service | POST | `/ledger/payout-batches/handovers` |
 | money-service | POST | `/ledger/payout-batches/payouts` |
 | money-service | POST | `/ledger/payout-batches/readiness` |
+| money-service | GET | `/ledger/payout-batches/recorded/{paymentId}` |
 | money-service | POST | `/ledger/payout-progress/batches/{batchId}/hold-release` |
 | money-service | POST | `/ledger/payout-progress/batches/{batchId}/recheck` |
 | money-service | GET | `/ledger/payout-batches/{batchId}` |
@@ -3960,6 +3961,21 @@ A batch can have several holds, and the ledger numbers them from 1 in the order 
 A hold for `PAYOUTS_DO_NOT_MATCH` can end with a [check](#post-ledgerpayout-progressbatchesbatchidrecheck), so it hides nothing the bank says. A `HOLD` or a contradiction that comes meanwhile takes its place with its own reason and gets the answer it gets on a batch that is not held. That hold does not end with the check.
 
 A held batch takes no refusal, no cancellation and no `NOT_SENT`. It takes a movement while its `reason` is `TOLD_BY_BANKING`, and the return of a movement the ledger booked for every `reason`, and it stays held. Everything else gives 409 and, unless it takes the place of `PAYOUTS_DO_NOT_MATCH`, changes nothing. Its merchant gets no batch and no grant, and its amount counts as unresolved, until no hold of the batch is open. Entries that were written stay. Evidence is taken under a stop of the payouts and in a later round. 503 means that the outcome is not known, and the same request can be sent again.
+
+### GET `/ledger/payout-batches/recorded/{paymentId}`
+
+Says whether the ledger holds anything for the payout of one payment, for the cutover of [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073). A payment that the old sender never tried is put before the batches only when the ledger holds nothing for it, and this is where payment-service reads that.
+
+`GET /ledger/payout-batches/recorded/<paymentId>?merchantId=<id>`, both numbers above zero. Called by payment-service only, another caller gets 403. Anything else is 400 without a body. 503 means that the control row or the database could not be read, and the request can be sent again. It writes nothing.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `paymentId` | `string` | The payment that was asked about |
+| `nothingRecorded` | `boolean` | `true` when the ledger has no payout for the payment, no entry of it, no command that records or confirms it, no row on the list of inputs, no handover, no reservation of a single grant and no hold on its evidence |
+| `singleGrantsClosed` | `boolean` | [The single grant](flow-states.md#the-closure-of-the-single-grant) is closed |
+| `payoutsStopped` | `boolean` | A block of the staff stops the payouts of the merchant |
+
+The three are read in one transaction that holds the control row shared. `nothingRecorded` is evidence that lasts only while `payoutsStopped` is `true`: the ledger refuses to record a new payout of a merchant whose payouts are stopped, for the old sender and for a batch alike, and records one again once the stop is lifted. `singleGrantsClosed` says that the cutover has closed the single grant, which is not what keeps a payout from being recorded.
 
 ### POST `/ledger/payout-batches/handovers`
 

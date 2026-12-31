@@ -80,6 +80,15 @@ const PAYOUT: &str = "SELECT o.debit_request_id, o.merchant_id, o.owed, o.offset
          AS claimed_as_paid_twice \
      FROM payout_obligation o WHERE o.payment_id = $1";
 
+const ANYTHING_OF_THE_PAYOUT: &str = "SELECT EXISTS (SELECT 1 FROM payout_obligation WHERE payment_id = $1) \
+       OR EXISTS (SELECT 1 FROM ledger_entry WHERE entry_key = $2) \
+       OR EXISTS (SELECT 1 FROM ledger_command \
+                  WHERE scope IN ('PAYOUT', 'PAYOUT_CONFIRMATION') AND business_id = $1::text) \
+       OR EXISTS (SELECT 1 FROM payout_batch_input WHERE payment_id = $1) \
+       OR EXISTS (SELECT 1 FROM payout_handover WHERE payment_id = $1) \
+       OR EXISTS (SELECT 1 FROM payout_reservation WHERE payment_id = $1) \
+       OR EXISTS (SELECT 1 FROM payout_evidence_hold WHERE payment_id = $1)";
+
 const LIST: &str = "INSERT INTO payout_batch_input (payment_id, merchant_id, batch_order) \
      VALUES ($1, $2, nextval('payout_batch_order'))";
 
@@ -126,6 +135,36 @@ pub async fn hand_over(
     };
     tx.commit().await?;
     Ok(answer)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RecordedForAPayout {
+    pub nothing: bool,
+    pub single_grants_closed: bool,
+    pub payouts_stopped: bool,
+}
+
+pub async fn recorded_for(
+    database: &Database,
+    payment_id: i64,
+    merchant_id: i64,
+) -> Result<Option<RecordedForAPayout>, sqlx::Error> {
+    let mut tx = begin(database).await?;
+    let Some((_, gate)) = hold_for_a_batch(&mut tx, &merchant_id.to_string()).await? else {
+        return Ok(None);
+    };
+    let single_grants_closed = single_grants_closed(&mut tx).await?;
+    let something: bool = sqlx::query_scalar(ANYTHING_OF_THE_PAYOUT)
+        .bind(payment_id)
+        .bind(Entry::payout_key(&payment_id.to_string()))
+        .fetch_one(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(Some(RecordedForAPayout {
+        nothing: !something,
+        single_grants_closed,
+        payouts_stopped: gate == PayoutGate::Blocked(PayoutBlockedBy::Block),
+    }))
 }
 
 impl KeptHandover {

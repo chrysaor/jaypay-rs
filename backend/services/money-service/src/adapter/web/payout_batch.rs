@@ -56,6 +56,7 @@ pub fn batch_routes(database: Database, money: Arc<Money>, zone: BusinessZone) -
         .route("/ledger/payout-batches/dispatch-grants", post(dispatch))
         .route("/ledger/payout-batches/evidence", post(evidence))
         .route("/ledger/payout-batches/handovers", post(hand_over))
+        .route("/ledger/payout-batches/recorded/{paymentId}", get(recorded))
         .route("/ledger/payout-batches/{batchId}", get(batch))
         .with_state(Batches {
             database,
@@ -383,6 +384,33 @@ async fn hand_over(
         }
         HandoverAnswer::ControlNotRead => Err(StatusCode::SERVICE_UNAVAILABLE),
     }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct OfAMerchant {
+    merchant_id: String,
+}
+
+async fn recorded(
+    State(batches): State<Batches>,
+    Path(payment): Path<String>,
+    merchant: Result<Query<OfAMerchant>, QueryRejection>,
+    request: Request,
+) -> Result<Json<Value>, StatusCode> {
+    called_by(&request, PAYMENT)?;
+    let Query(merchant) = merchant.map_err(|_| StatusCode::BAD_REQUEST)?;
+    let (payment_id, merchant_id) = positive(&payment)
+        .zip(positive(&merchant.merchant_id))
+        .ok_or(StatusCode::BAD_REQUEST)?;
+    let read = payout_batch::recorded_for(&batches.database, payment_id, merchant_id)
+        .await
+        .map_err(|failure| not_answered(&failure))?
+        .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+    Ok(Json(json!({
+        "paymentId": payment_id.to_string(), "nothingRecorded": read.nothing,
+        "singleGrantsClosed": read.single_grants_closed, "payoutsStopped": read.payouts_stopped,
+    })))
 }
 
 async fn record(

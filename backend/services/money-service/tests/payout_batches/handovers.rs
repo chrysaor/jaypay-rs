@@ -9,7 +9,7 @@ use super::{Batches, PRICE, Paid, support};
 const HANDOVERS: &str = "/ledger/payout-batches/handovers";
 
 impl Batches {
-    async fn recorded_the_old_way(&self, merchant: &str) -> Paid {
+    pub(super) async fn recorded_the_old_way(&self, merchant: &str) -> Paid {
         let paid = self.paid(merchant, PRICE).await;
         let (status, answer) = self
             .money
@@ -40,7 +40,7 @@ impl Batches {
         .unwrap();
     }
 
-    async fn stopped_after_the_closure(&self) {
+    pub(super) async fn stopped_after_the_closure(&self) {
         self.single_grants_closed().await;
         self.stop().await;
     }
