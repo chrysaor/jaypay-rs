@@ -14,6 +14,7 @@ IDENTITY = "build/rehearsal-identity.json"
 SHAPE = "build/rehearsal-shape.json"
 BASE = "infra/docker/compose.yaml"
 TWICE = ("payment-service", "money-service", "banking-service")
+OFF = ("traffic-generator",)
 AUDIENCES = (*compose_probe.AUDIENCES, "payment-service")
 KEPT_SETTINGS = ("PATH", "HOME", "DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "XDG_RUNTIME_DIR", "TMPDIR")
 SEPARATOR = "\x1f"
@@ -62,7 +63,7 @@ class Stack:
         return self.config()["payment-service"]["environment"]["BUSINESS_TIME_ZONE"]
 
     def shape(self):
-        services = {name: {"deploy": {"replicas": 2}} for name in TWICE}
+        services = {name: {"deploy": {"replicas": count}} for names, count in ((TWICE, 2), (OFF, 0)) for name in names}
         for service, names in self.switches.items():
             services.setdefault(service, {})["environment"] = {name: "true" for name in names}
         (self.root / SHAPE).write_text(json.dumps({"services": services}, indent=2) + "\n")
