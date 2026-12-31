@@ -40,6 +40,10 @@ class ComposeIdentity(unittest.TestCase):
                 self.assertEqual(service["environment"]["SERVICE_IDENTITY"], "proven")
         self.assertNotIn("identity-state", names)
 
+    def test_another_project_takes_its_own_name(self):
+        config, _ = overlay(self.services, {"money-service", "payment-service"}, "jaypay-rehearsal")
+        self.assertEqual(config["name"], "jaypay-rehearsal")
+
     def test_only_gateway_receives_the_opt_in_configuration(self):
         config, plan = overlay(self.services, {"money-service", "payment-service"})
         with TemporaryDirectory() as directory:
