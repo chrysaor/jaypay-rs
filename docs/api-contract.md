@@ -219,6 +219,7 @@ The two endpoints under `/banking/firmbanking/recharge` are the charge and the r
 | payment-service | GET | `/payment/ledger-findings/{findingId}/actions` |
 | payment-service | GET | `/payment/ledger-passes` |
 | payment-service | GET | `/payment/normal-status` |
+| payment-service | GET | `/payment/old-payouts/forecast` |
 | payment-service | GET | `/payment/old-payouts/preview` |
 | payment-service | GET | `/payment/payout-accounts/preview` |
 | payment-service | GET | `/payment/payout-progress/batches` |
@@ -6194,6 +6195,32 @@ Response body: `object`
 | `payments[].requestedAt` | `instant` |
 | `payments[].sweepAttempts` | `int32` |
 | `total` | `int64` |
+
+### GET `/payment/old-payouts/forecast`
+
+`GET /payment/old-payouts/forecast?days=<n>` says for each merchant how many payments would wait for one batch after the payouts were stopped for `days` days, for the cutover of [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073), by the number of the merchant. It changes nothing and asks no other service. Only for the staff, or 403 `OLD_PAYOUT_FORECAST_ONLY_FOR_STAFF`, and the gateway has no route to it. When the database could not be read the answer is 503. The reason for the way it counts is in decision [0308](decisions/0308-the-forecast-of-a-merchant-adds-its-busiest-day-for-each-day-of-the-stop.md).
+
+- `days` is required, once, 1 to 31 calendar days, or 400 `INVALID_FORECAST_DAYS`. `size` is 1 to 200, 50 when it is not sent, and `after` the `nextAfter` of the page before, or 400 `INVALID_QUEUE_PAGE`.
+- A merchant is in it when it has a payment that is `PAID`, or one that is `SETTLED` and was approved in the last 28 days of the business zone.
+- `waiting` is every payment of the merchant that is `PAID` now, with `payments`, their number, and `amount`, the money they would send.
+- `busiestDay` is the day among the last 28 and today on which most of its payments that are `PAID` or `SETTLED` now were approved.
+- `forecast` is `waiting` plus `busiestDay` for each of the `days`. `overABatch` is true when it has more than `mostPaymentsOfABatch` payments, the 10,000 one batch takes. Such a merchant would get no batch after the stop.
+- `counts` counts the merchants of this page and those of them that are over a batch.
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `counts` | `object` |
+| `days` | `integer` |
+| `merchants` | `array` |
+| `merchants[].busiestDay` | `object` |
+| `merchants[].forecast` | `object` |
+| `merchants[].merchantId` | `string` |
+| `merchants[].overABatch` | `boolean` |
+| `merchants[].waiting` | `object` |
+| `mostPaymentsOfABatch` | `integer` |
+| `nextAfter` | `string or null` |
 
 ### GET `/payment/old-payouts/preview`
 

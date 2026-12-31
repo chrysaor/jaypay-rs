@@ -9,6 +9,7 @@ Unreleased decisions stay here until their release ships. The release column nam
 | # | Decision | Release | Status | Evidence |
 | --- | --- | --- | --- | --- |
 | [0309](0309-a-recorded-payout-the-old-sender-never-tried-is-handed-over-or-settled.md) | A recorded payout the old sender never tried is handed over or settled | 0.23.0 (unreleased) | accepted | [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073) |
+| [0308](0308-the-forecast-of-a-merchant-adds-its-busiest-day-for-each-day-of-the-stop.md) | The forecast of a merchant adds its busiest day for each day of the stop | 0.23.0 (unreleased) | accepted | [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073) |
 | [0307](0307-a-payout-the-old-sender-never-tried-is-raised-with-the-mark-of-a-handover.md) | A payout the old sender never tried is raised with the mark of a handover | 0.23.0 (unreleased) | accepted | [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073) |
 | [0306](0306-one-request-of-the-staff-hands-one-payout-of-the-old-sender-over.md) | One request of the staff hands one payout of the old sender over | 0.23.0 (unreleased) | accepted | [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073) |
 | [0305](0305-a-handover-is-marked-at-the-payment-before-the-ledger-is-asked.md) | A handover is marked at the payment before the ledger is asked | 0.23.0 (unreleased) | accepted | [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073) |
