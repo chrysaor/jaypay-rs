@@ -16,7 +16,9 @@ use jaypay_common::{
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
 use support::{
-    Banking, COMPANY_BANK_ACCOUNT_NUMBER, Reply, business_zone,
+    Banking, COMPANY_BANK_ACCOUNT_NUMBER, Reply,
+    backup::{Backup, Bank},
+    business_zone,
     identity::{GATEWAY_SUBJECT, PAYMENT, REMITTANCE, proven, subject},
     payout_sender::{answered, wait_for_claims},
     serve,
@@ -932,4 +934,44 @@ async fn a_preview_alone_leaves_every_table_as_it_was_and_answers_only_payment_s
         .await
         .unwrap();
     assert_eq!(kept, 0);
+}
+
+#[tokio::test]
+async fn a_bank_restored_from_before_the_closure_keeps_no_payout_account_and_designates_none_until_it_is_closed_again()
+ {
+    let accounts = Accounts::start_while_the_old_sender_is_open().await;
+    let before_the_closure = Backup::of(&accounts.banking.postgres).await;
+    accounts.banking.closes_the_old_payout_sender().await;
+    let designated = accounts.first("7", "110-1").await;
+    assert_eq!(
+        accounts.read("7").await,
+        (StatusCode::OK, designated.clone())
+    );
+
+    before_the_closure
+        .restore(&accounts.banking.postgres, Bank::KeepsWhatItReceived)
+        .await;
+
+    let (status, lost) = accounts.read("7").await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{lost}");
+    assert_eq!(lost["error"], "PAYOUT_ACCOUNT_NOT_DESIGNATED");
+    for instance in 0..2 {
+        let (status, refused) = accounts.first_at(instance, "7", &first("110-1")).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+        assert_eq!(refused["error"], "OLD_PAYOUT_SENDER_NOT_CLOSED");
+    }
+    let (status, refused) = accounts.replace("7", "110-2", 1).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+    assert_eq!(refused["error"], "PAYOUT_ACCOUNT_NOT_DESIGNATED");
+    assert_eq!(accounts.rows().await, []);
+
+    accounts.banking.closes_the_old_payout_sender().await;
+
+    let again = accounts.first("7", "110-1").await;
+    assert_eq!(again["revision"], 1);
+    assert_eq!(
+        Ok(instant(&again["eligibleAt"])),
+        eligible_at(&business_zone(), instant(&again["designatedAt"]))
+    );
+    assert!(instant(&again["designatedAt"]) > instant(&designated["designatedAt"]));
 }

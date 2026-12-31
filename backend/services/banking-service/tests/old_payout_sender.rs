@@ -16,7 +16,9 @@ use jaypay_common::{
 };
 use reqwest::StatusCode;
 use support::{
-    Banking, Members, Postgres, TEST_TIMEOUT, company_sends, generated,
+    Banking, Members, Postgres, TEST_TIMEOUT,
+    backup::{Backup, Bank},
+    company_sends, generated,
     identity::{PAYMENT, REMITTANCE, proven, subject},
     new_request_id,
 };
@@ -735,4 +737,119 @@ async fn a_closing_that_is_not_sent_as_json_closes_nothing() {
 
     assert_eq!(status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
     assert_eq!(guarded.kept().await, Vec::<String>::new());
+}
+
+fn proofs(answer: &serde_json::Value) -> Vec<String> {
+    answer["transfers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|transfer| {
+            format!(
+                "{} {} {}",
+                transfer["kept"].as_str().unwrap_or("-"),
+                transfer["bank"].as_str().unwrap_or("-"),
+                transfer["proved"].as_str().unwrap()
+            )
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_bank_restored_from_before_the_closure_books_an_old_payout_until_it_is_closed_again() {
+    let banking = Banking::start().await;
+    let before_the_closure = Backup::of(&banking.postgres).await;
+    banking.closes_the_old_payout_sender().await;
+    let (refused, booked, refused_again) = (old_payout(), old_payout(), old_payout());
+    let (status, _) = banking.transfer(&refused, "561", "3000").await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    before_the_closure
+        .restore(&banking.postgres, Bank::KeepsWhatItReceived)
+        .await;
+
+    assert_eq!(banking.rows(CLOSURES).await, ["0"]);
+    let (_, open) = proved(&banking, &[&refused]).await;
+    assert_eq!(open["closed"], false);
+    assert_eq!(proofs(&open), ["- NEVER_RECEIVED NOTHING"]);
+    let (status, answer) = banking.transfer(&booked, "561", "3000").await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(banking.bank.sent(&booked), 1);
+
+    banking.closes_the_old_payout_sender().await;
+
+    let (status, answer) = banking.transfer(&refused_again, "561", "3000").await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{answer}");
+    assert_eq!(answer["error"], "OLD_PAYOUT_SENDER_CLOSED");
+    assert_eq!(banking.bank.sent(&refused_again), 0);
+    assert_eq!(banking.rows(CLOSURES).await, ["1"]);
+    let (_, closed) = proved(&banking, &[&refused, &booked, &refused_again]).await;
+    assert_eq!(closed["closed"], true);
+    assert_eq!(
+        proofs(&closed),
+        [
+            "- NEVER_RECEIVED NOT_SENT",
+            "SUCCEEDED LANDED MOVED",
+            "- NEVER_RECEIVED NOT_SENT",
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_payout_that_moved_after_the_backup_is_never_proved_not_sent_while_the_bank_remembers_it()
+{
+    let banking = Banking::start().await;
+    let before_the_payout = Backup::of(&banking.postgres).await;
+    let moved = old_payout();
+    let (status, _) = banking.transfer(&moved, "561", "3000").await;
+    assert_eq!(status, StatusCode::OK);
+    banking.closes_the_old_payout_sender().await;
+    let (_, kept) = proved(&banking, &[&moved]).await;
+    assert_eq!(proofs(&kept), ["SUCCEEDED LANDED MOVED"]);
+
+    before_the_payout
+        .restore(&banking.postgres, Bank::KeepsWhatItReceived)
+        .await;
+
+    assert_eq!(banking.status_of(&moved).await, None);
+    let (_, open) = proved(&banking, &[&moved]).await;
+    assert_eq!(open["closed"], false);
+    assert_eq!(proofs(&open), ["- LANDED NOTHING"]);
+    let (status, inquired) = banking.inquire(&moved).await;
+    assert_eq!(status, StatusCode::OK, "{inquired}");
+    assert_eq!(inquired["outcome"], "NO_TRANSFER", "{inquired}");
+
+    banking.closes_the_old_payout_sender().await;
+
+    let (_, closed) = proved(&banking, &[&moved]).await;
+    assert_eq!(closed["closed"], true);
+    assert_eq!(proofs(&closed), ["- LANDED NOTHING"]);
+    let (status, _) = banking.transfer(&moved, "561", "3000").await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(banking.bank.sent(&moved), 1);
+}
+
+#[tokio::test]
+async fn the_same_old_payout_sent_to_a_restored_bank_that_is_open_reaches_the_bank_again_under_its_key()
+ {
+    let banking = Banking::start().await;
+    let before_the_payout = Backup::of(&banking.postgres).await;
+    let moved = old_payout();
+    let (status, _) = banking.transfer(&moved, "561", "3000").await;
+    assert_eq!(status, StatusCode::OK);
+    banking.closes_the_old_payout_sender().await;
+
+    before_the_payout
+        .restore(&banking.postgres, Bank::KeepsWhatItReceived)
+        .await;
+    let (status, again) = banking.transfer(&moved, "561", "3000").await;
+
+    assert_eq!(status, StatusCode::OK, "{again}");
+    let delivered: Vec<_> = banking
+        .bank
+        .delivered()
+        .into_iter()
+        .map(|transfer| transfer.request_id)
+        .collect();
+    assert_eq!(delivered, [moved.clone(), moved]);
 }
