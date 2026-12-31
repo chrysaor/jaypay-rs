@@ -7675,7 +7675,7 @@ Request body: `object`
 | `reason` | `string` |
 | `reference` | `string` |
 
-- `runId` is the UUID of the run of the cutover. `reasonCode` and `reason` are required as for every command of the staff, `reference` is optional. Anything else is 400 `INVALID_REQUEST`.
+- `runId` is the UUID of the run of the cutover, and not the one of zeros only. `reasonCode` and `reason` are required as for every command of the staff, `reference` is optional. Anything else is 400 `INVALID_REQUEST`.
 - 404 `PAYMENT_NOT_FOUND` when no payment has the id.
 - 409 `OLD_PAYOUT_NOT_TO_HAND_OVER`, and nothing changed, when the attempts of the payment are judged neither `TO_HAND_OVER` nor `TO_ASK_THE_LEDGER`. `verdict` is the [verdict](flow-states.md#the-verdict-on-a-payout-of-the-old-sender), or `NOT_A_PAYOUT_OF_THE_OLD_SENDER` for a payment that is not `PAID`, has no amount of a payout, has attempts and nothing to send, or already belongs to the batches, or `TOO_MANY_ATTEMPTS` above 100 attempts.
 - A payment without an attempt, the verdict `TO_ASK_THE_LEDGER`, goes one of three ways. Without `payout_posted_at` it is raised, whether it sends money or an offset takes all of it. With `payout_posted_at` and money to send it is handed over like a payment with attempts, with `settlement-<paymentId>`, the request id its first attempt would have had, as its one attempt. With `payout_posted_at` and nothing to send it is settled.

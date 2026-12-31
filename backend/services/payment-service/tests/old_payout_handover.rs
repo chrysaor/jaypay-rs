@@ -530,6 +530,7 @@ async fn only_an_admin_of_the_settlement_site_hands_a_payout_over_and_names_a_ru
     for wrong in [
         json!({ "reasonCode": "SYSTEM_FAULT", "reason": "No run" }),
         json!({ "runId": "not-a-run", "reasonCode": "SYSTEM_FAULT", "reason": "A run that is no UUID" }),
+        json!({ "runId": "00000000-0000-0000-0000-000000000000", "reasonCode": "SYSTEM_FAULT", "reason": "A run without a number" }),
         json!({ "runId": RUN }),
     ] {
         let (status, answer) = service

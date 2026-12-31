@@ -305,6 +305,10 @@ async fn only_a_settlement_admin_of_the_staff_who_confirms_that_it_cannot_be_und
             "INVALID_REQUEST",
         ),
         (
+            json!({"runId": "00000000-0000-0000-0000-000000000000", "irreversible": true, "reasonCode": "SYSTEM_FAULT", "reason": "r"}),
+            "INVALID_REQUEST",
+        ),
+        (
             json!({"irreversible": true, "reasonCode": "SYSTEM_FAULT", "reason": "r"}),
             "INVALID_REQUEST",
         ),
