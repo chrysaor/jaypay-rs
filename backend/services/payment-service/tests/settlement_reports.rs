@@ -27,8 +27,8 @@ const EVERY_DAY: &str = "from=2026-06-01&to=2027-05-31";
 const COPIES: [&str; 5] = [
     "ledger_entry",
     "ledger_line",
+    "old_payout",
     "payment",
-    "payout",
     "payout_batch",
 ];
 
@@ -329,12 +329,14 @@ const PAYMENTS: &str = "INSERT INTO payment (fee_rate_basis_points, approved_at,
                   timestamptz '2026-11-20 23:59:58.5+00' + n * interval '3 hours 7 minutes 1.25 seconds' AS requested \
            FROM generate_series(1, 400) n) numbered";
 
-const PAYOUTS: &str = "INSERT INTO payout (amount, merchant_id, answered_at, requested_at, request_id, \
-     bank_account_number, bank_name, payout_status) \
-     SELECT payout, franchise_id, CASE WHEN payment_id % 9 <> 0 THEN settled_at END, \
+const OLD_PAYOUTS: &str = "INSERT INTO old_payout (payout_id, public_id, payment_id, attempt, amount, merchant_id, \
+     answered_at, requested_at, request_id, bank_account_number, bank_name, payout_status, acknowledged_at, \
+     closed_without_the_bank) \
+     SELECT payment_id, gen_random_uuid(), payment_id, 1, payout, franchise_id, \
+            CASE WHEN payment_id % 9 <> 0 THEN settled_at END, \
             settled_at - interval '7 hours', 'settlement-' || payment_id, 'account', 'bank', \
             (ARRAY['PAID', 'PAID_DESPITE_REFUSAL', 'CLOSED_AS_PAID', 'CLOSED_BUT_PAID', 'REFUSED', \
-                   'NOT_SENT', 'PROCESSING'])[1 + payment_id % 7] \
+                   'NOT_SENT', 'CLOSED_AS_NOT_PAID'])[1 + payment_id % 7], settled_at, false \
      FROM payment WHERE settled_at IS NOT NULL";
 
 const PAYOUT_BATCHES: &str = "INSERT INTO payout_batch (batch_id, merchant_id, payout_day, amount, payments, made_at, \
@@ -361,7 +363,7 @@ const LINES: &str = "INSERT INTO ledger_line (amount, account_owner, account_typ
      WHERE amount IS NOT NULL";
 
 async fn filled(databases: &(Postgres, String, String, PgPool, PgPool)) {
-    for statement in [PAYMENTS, PAYOUTS, PAYOUT_BATCHES] {
+    for statement in [PAYMENTS, OLD_PAYOUTS, PAYOUT_BATCHES] {
         sqlx::query(statement).execute(&databases.3).await.unwrap();
     }
     for statement in [ENTRIES, LINES] {
@@ -380,7 +382,7 @@ const SALES_OF_POSTGRESQL: &str = "SELECT merchant_id::text AS \"merchantId\", t
        UNION ALL \
        SELECT merchant_id, (coalesce(answered_at, requested_at) AT TIME ZONE 'UTC')::date, 0, 0, 0, 0, 0, \
               count(*), sum(amount) \
-       FROM payout WHERE payout_status IN ('PAID', 'PAID_DESPITE_REFUSAL', 'CLOSED_AS_PAID', 'CLOSED_BUT_PAID') \
+       FROM old_payout WHERE payout_status IN ('PAID', 'PAID_DESPITE_REFUSAL', 'CLOSED_AS_PAID', 'CLOSED_BUT_PAID') \
        GROUP BY 1, 2 \
        UNION ALL \
        SELECT merchant_id, (concluded_at AT TIME ZONE 'UTC')::date, 0, 0, 0, 0, 0, count(*), sum(amount) \
@@ -451,7 +453,7 @@ async fn every_view_answers_with_the_numbers_postgresql_gives_on_the_schema_the_
         .iter()
         .map(|copy| copy["copy"].as_str().unwrap())
         .collect();
-    assert_eq!(read, ["payment", "payout", "payout_batch"]);
+    assert_eq!(read, ["old_payout", "payment", "payout_batch"]);
     let copied_at = jaypay_common::instant::parse(sales["copiedAt"].as_str().unwrap()).unwrap();
     let age = (stack.now().await - copied_at).whole_seconds();
     assert!((0..180).contains(&age), "{sales}");
@@ -552,10 +554,15 @@ async fn the_sales_count_the_transfer_of_a_batch_once_and_no_money_that_came_bac
     let databases = databases().await;
     may_log_in(&databases.3, true).await;
     for statement in [
-        "INSERT INTO payout (amount, merchant_id, answered_at, requested_at, request_id, \
-             bank_account_number, bank_name, payout_status) VALUES \
-         (500, 1000041, '2027-01-04 01:00+00', '2027-01-04 01:00+00', 'settlement-1', 'account', 'bank', 'PAID'), \
-         (700, 1000041, '2027-01-04 01:00+00', '2027-01-04 01:00+00', 'settlement-2', 'account', 'bank', 'REFUSED')",
+        "INSERT INTO payment (fee_rate_basis_points, fee, franchise_id, payout, request_membership_id, \
+             request_price, requested_at, request_id, payment_status) \
+         VALUES (300, 21, 1000041, 700, 7001, 721, '2026-01-01 00:00+00', 'report-of-an-old-payout', 'FAILED')",
+        "INSERT INTO old_payout (payout_id, public_id, payment_id, attempt, amount, merchant_id, answered_at, \
+             requested_at, request_id, bank_account_number, bank_name, payout_status, closed_without_the_bank) \
+         SELECT attempt, gen_random_uuid(), payment_id, attempt, amount, 1000041, '2027-01-04 01:00+00', \
+                '2027-01-04 01:00+00', 'settlement-' || attempt, 'account', 'bank', payout_status, false \
+         FROM payment CROSS JOIN (VALUES (1, 700, 'REFUSED'), (2, 500, 'PAID')) AS tried (attempt, amount, payout_status) \
+         WHERE request_id = 'report-of-an-old-payout'",
         "INSERT INTO payout_batch (batch_id, merchant_id, payout_day, amount, payments, made_at, \
              linked_payments, linked_amount, linked_at, outcome, concluded_at, transaction_number, return_number) \
          SELECT gen_random_uuid(), 1000041, date '2027-01-04' + place, 700, 1, '2027-01-04 02:00+00', \
@@ -1024,7 +1031,7 @@ async fn a_report_over_several_copies_is_as_of_the_oldest_one_and_ignores_the_co
         copy_line("ledger_entry", 30),
         copy_line("ledger_line", 20),
         copy_line("payment", 10),
-        copy_line("payout", 200),
+        copy_line("old_payout", 200),
         copy_line("payout_batch", 15),
     ]
     .join("\n");

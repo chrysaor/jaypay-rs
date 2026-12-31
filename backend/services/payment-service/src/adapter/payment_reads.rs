@@ -39,11 +39,10 @@ macro_rules! payments_where {
                    AND (payout_batch.outcome IS NULL OR payout_batch.outcome = 'MOVED') \
                  ORDER BY payout_batch.batch_id DESC LIMIT 1) batches ON true \
              CROSS JOIN LATERAL (SELECT count(*) > 0 AS made, \
-                 coalesce(bool_or(payout.payout_status = ANY(",
+                 coalesce(bool_or(old_payout.payout_status = ANY(",
             $moved_money,
             ")), false) AS paid \
-                 FROM payout_payment JOIN payout ON payout.payout_id = payout_payment.payout_id \
-                 WHERE payout_payment.payment_id = payment.payment_id) attempts WHERE ",
+                 FROM old_payout WHERE old_payout.payment_id = payment.payment_id) attempts WHERE ",
             $condition
         )
     };

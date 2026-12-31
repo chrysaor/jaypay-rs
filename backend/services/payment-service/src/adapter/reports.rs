@@ -88,7 +88,7 @@ pub const REPORTS: [Report; 5] = [
     Report {
         path: "/settlement/reports/sales",
         views: &["sales_by_merchant_and_day"],
-        copies: &["payment", "payout", "payout_batch"],
+        copies: &["payment", "old_payout", "payout_batch"],
         by_merchant: true,
         by_domain: false,
         sql: "SELECT toString(merchant_id) AS merchantId, toString(day) AS day, payments, sales, fees, \

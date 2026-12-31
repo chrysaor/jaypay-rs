@@ -41,6 +41,7 @@ use crate::{
 
 mod authority;
 mod exports;
+pub use exports::PAYOUTS_SELECTED;
 mod old_sender;
 mod public_ids;
 mod webhooks;
@@ -447,6 +448,198 @@ macro_rules! select_session_where {
 
 mod batches;
 
+pub const PAID_AND_NOT_PAID_OUT: &str = concat!(
+    "SELECT paid.*, payout.payout_status AS last_payout_status, ",
+    bank_silent_since_close!(),
+    " AS last_payout_bank_silent FROM (SELECT ",
+    columns!(),
+    ", settlement_hold, ",
+    linked_to_a_batch!("(payout_batch.outcome IS NULL OR payout_batch.outcome = 'MOVED')"),
+    " AS prepared, ",
+    merchant_is_paid!("payment.franchise_id"),
+    " AS merchant_is_paid, ",
+    merchant_mismatched!("payment.franchise_id"),
+    " AS merchant_held, ",
+    merchant_stop_named!("payment.franchise_id"),
+    " AS merchant_stopped, ",
+    refund_open!(),
+    " AS refund_open, ",
+    balance_negative_of_an_unpaid_payment!(),
+    " AS balance_negative, \
+                 (SELECT old_payout.payout_id FROM old_payout \
+                  WHERE old_payout.payment_id = payment.payment_id \
+                  ORDER BY old_payout.attempt DESC LIMIT 1) AS last_payout_id \
+                 FROM payment WHERE payment_status = 'PAID' \
+                   AND ($1::bigint IS NULL OR payment.payment_id > $1) \
+                   AND (payout_owed IS NOT NULL OR payout - refunded_amount + refunded_fee > 0)) paid \
+                 LEFT JOIN old_payout payout ON payout.payout_id = paid.last_payout_id \
+                 ORDER BY paid.payment_id LIMIT $2"
+);
+
+pub const RECEIVED_BY_A_MERCHANT: &str = concat!(
+    "SELECT listed.*, payout.payout_status AS last_payout_status, ",
+    bank_silent_since_close!(),
+    " AS last_payout_bank_silent FROM (SELECT ",
+    columns!(),
+    ", settlement_hold, ",
+    linked_to_a_batch!("(payout_batch.outcome IS NULL OR payout_batch.outcome = 'MOVED')"),
+    " AS prepared, ",
+    linked_to_a_batch!("payout_batch.return_number IS NOT NULL"),
+    " AND NOT ",
+    linked_to_a_batch!(
+        "(payout_batch.outcome IS NULL OR (payout_batch.outcome = 'MOVED' \
+                      AND payout_batch.return_number IS NULL))"
+    ),
+    " AS payout_returned, ",
+    merchant_is_paid!("payment.franchise_id"),
+    " AS merchant_is_paid, ",
+    merchant_mismatched!("payment.franchise_id"),
+    " AS merchant_held, ",
+    merchant_stop_named!("payment.franchise_id"),
+    " AS merchant_stopped, ",
+    refund_open!(),
+    " AS refund_open, ",
+    balance_negative_of_the_merchant!("$1"),
+    " AS balance_negative, \
+                 (SELECT old_payout.payout_id FROM old_payout \
+                  WHERE old_payout.payment_id = payment.payment_id \
+                  ORDER BY old_payout.attempt DESC LIMIT 1) AS last_payout_id \
+                 FROM payment WHERE franchise_id = $1 \
+                   AND ($2::timestamptz IS NULL OR requested_at >= $2) \
+                   AND ($3::timestamptz IS NULL OR requested_at < $3) \
+                   AND ($4::text IS NULL OR payment_status = $4) \
+                   AND ($5::text IS NULL OR order_id = $5) \
+                   AND ($6::uuid IS NULL OR public_id = $6) \
+                   AND ($7::bigint IS NULL OR payment_id < $7) \
+                 ORDER BY payment_id DESC LIMIT $8) listed \
+                 LEFT JOIN old_payout payout ON payout.payout_id = listed.last_payout_id \
+                 ORDER BY listed.payment_id DESC"
+);
+
+pub const OLD_PAYOUTS_OF_A_STATUS: &str = "\
+SELECT payout.payout_id, payout.public_id, payout.merchant_id, payout.amount, payout.bank_name, \
+       payout.bank_account_number, payout.payout_status, payout.requested_at, payout.answered_at, \
+       payout.refusal_code, payout.refusal_message, payout.acknowledged_at, \
+       payout.payment_id, payout.attempt, payment.payment_status, \
+       NOT EXISTS (SELECT 1 FROM old_payout later \
+                   WHERE later.payment_id = payout.payment_id \
+                     AND later.attempt > payout.attempt) AS last_attempt, \
+       (SELECT review_action.outcome FROM review_action \
+        WHERE review_action.payout_id = payout.payout_id AND review_action.outcome IS NOT NULL \
+        ORDER BY review_action.action_id DESC LIMIT 1) AS outcome \
+FROM old_payout payout JOIN payment ON payment.payment_id = payout.payment_id \
+WHERE payout.payout_status = $1 AND ($2::bigint IS NULL OR payout.payout_id < $2) \
+ORDER BY payout.payout_id DESC LIMIT $3";
+
+pub const OLD_PAYOUTS_OF_A_MERCHANT: &str = concat!(
+    "SELECT payout_id, public_id, request_id, amount, bank_name, bank_account_number, payout_status, \
+                 refusal_code, requested_at, answered_at, ",
+    bank_silent_since_close!(),
+    " AS bank_silent_since_close, \
+                 ARRAY[payment_id] AS payment_ids, \
+     ARRAY(SELECT payment.public_id FROM payment \
+           WHERE payment.payment_id = payout.payment_id) AS payment_public_ids, \
+     ARRAY[attempt] AS attempts \
+     FROM old_payout payout WHERE merchant_id = $1 \
+                   AND ($2::timestamptz IS NULL OR requested_at >= $2) \
+                   AND ($3::timestamptz IS NULL OR requested_at < $3) \
+                   AND ($4::bigint IS NULL OR payout_id < $4) \
+                 ORDER BY payout_id DESC LIMIT $5"
+);
+
+pub const PAYMENT_BOOKS: &str = "SELECT franchise_id, \
+                    coalesce(sum(request_price) FILTER (WHERE paid), 0)::bigint AS sales, \
+                    coalesce(sum(refunded_amount) FILTER (WHERE paid), 0)::bigint AS refunds, \
+                    coalesce(sum(fee - refunded_fee) FILTER (WHERE paid), 0)::bigint AS fees, \
+                    coalesce(sum(sent) FILTER (WHERE payment_status = 'SETTLED'), 0)::bigint AS paid_out, \
+                    coalesce(sum(sent) FILTER (WHERE payment_status = 'PAID'), 0)::bigint AS not_paid_out, \
+                    coalesce(sum(sent) FILTER (WHERE payment_status = 'SETTLED' AND returned), 0)::bigint AS returned_payouts, \
+                    coalesce(sum(sent) FILTER (WHERE payment_status = 'SETTLED' AND returned AND leaving_again), 0)::bigint AS returned_payouts_leaving_again, \
+                    coalesce(sum(sent) FILTER (WHERE payment_status = 'PAID' AND tried), 0)::bigint AS tried_payouts, \
+                    coalesce(sum(shares_in_flight), 0)::bigint AS shares_in_flight, \
+                    coalesce(sum(shares_unrecorded), 0)::bigint AS shares_unrecorded, \
+                    coalesce(sum(fees_back_in_flight), 0)::bigint AS fees_back_in_flight, \
+                    coalesce(sum(fees_back_unrecorded), 0)::bigint AS fees_back_unrecorded, \
+                    coalesce(sum(refund_entries), 0)::bigint AS refund_entries, \
+                    coalesce(sum(refund_entries_in_flight), 0)::bigint AS refund_entries_in_flight, \
+                    coalesce(sum(coalesce(after_shares, 0) - kept) FILTER (WHERE paid), 0)::bigint AS receivable, \
+                    coalesce(sum(coalesce(after_shares_recorded, 0) - kept) FILTER (WHERE paid), 0)::bigint AS receivable_recorded, \
+                    coalesce(sum(after_shares_in_flight) FILTER (WHERE paid), 0)::bigint AS after_shares_in_flight, \
+                    coalesce(sum(after_shares_undecided) FILTER (WHERE payment_status = 'PAID' AND NOT posted AND NOT tried), 0)::bigint AS after_shares_undecided, \
+                    coalesce(sum(kept) FILTER (WHERE payment_status = 'PAID' AND NOT tried), 0)::bigint AS offsets_in_flight, \
+                    coalesce(sum(payout) FILTER (WHERE payment_status = 'REQUESTED' AND NOT given_up), 0)::bigint AS requested_payouts, \
+                    coalesce(sum(fee) FILTER (WHERE payment_status = 'REQUESTED' AND NOT given_up), 0)::bigint AS requested_fees, \
+                    coalesce(sum(payout) FILTER (WHERE payment_status = 'REQUESTED' AND given_up), 0)::bigint AS given_up_payouts, \
+                    coalesce(sum(fee) FILTER (WHERE payment_status = 'REQUESTED' AND given_up), 0)::bigint AS given_up_fees, \
+                    count(*) FILTER (WHERE (payment_status = 'SETTLED' AND paid_payouts \
+                                              - CASE WHEN paid_payouts > 1 THEN acknowledged_closed_but_paid ELSE 0 END \
+                                              <> CASE WHEN sent > 0 THEN 1 ELSE 0 END) \
+                                        OR (payment_status NOT IN ('PAID', 'SETTLED') AND paid_payouts > 0)) AS out_of_step \
+             FROM (SELECT payment.franchise_id, payment.payment_status, payment.request_price, payment.fee, payment.payout, \
+                          payment.refunded_amount, payment.refunded_fee, \
+                          payment.payment_status IN ('PAID', 'SETTLED') AS paid, \
+                          payment.sweep_attempts >= $2 AS given_up, \
+                          coalesce(payment.payout_owed - payment.payout_offset, \
+                                   payment.payout - payment.refunded_amount + payment.refunded_fee) AS sent, \
+                          coalesce(payment.payout_offset, 0) AS kept, \
+                          payment.payout_posted_at IS NOT NULL AS posted, \
+                          refunds.shares_in_flight, refunds.shares_unrecorded, refunds.fees_back_in_flight, \
+                          refunds.fees_back_unrecorded, refunds.refund_entries, refunds.refund_entries_in_flight, \
+                          refunds.after_shares, refunds.after_shares_recorded, refunds.after_shares_in_flight, \
+                          refunds.after_shares_undecided, \
+                          coalesce(batches.returned, false) AS returned, \
+                          coalesce(batches.leaving_again, false) AS leaving_again, \
+                          (coalesce(batches.taken, false) OR EXISTS (SELECT 1 FROM old_payout \
+                      WHERE old_payout.payment_id = payment.payment_id)) AS tried, \
+              (SELECT count(*) FROM old_payout \
+               WHERE old_payout.payment_id = payment.payment_id \
+                 AND old_payout.payout_status = ANY($1)) + coalesce(batches.moved, 0) AS paid_payouts, \
+              (SELECT count(*) FROM old_payout \
+               WHERE old_payout.payment_id = payment.payment_id \
+                 AND old_payout.payout_status = 'CLOSED_BUT_PAID' \
+                 AND old_payout.acknowledged_at IS NOT NULL) AS acknowledged_closed_but_paid \
+                   FROM payment LEFT JOIN ( \
+                       SELECT linked.payment_id, bool_or(payout_batch.outcome IS NULL OR payout_batch.outcome = 'MOVED') AS taken, \
+                              greatest(count(*) FILTER (WHERE payout_batch.outcome = 'MOVED' \
+                                                          AND payout_batch.return_number IS NULL), \
+                                       least(count(*) FILTER (WHERE payout_batch.outcome = 'MOVED'), 1)) AS moved, \
+                              bool_or(payout_batch.return_number IS NOT NULL) \
+                                AND NOT bool_or(payout_batch.outcome = 'MOVED' \
+                                                AND payout_batch.return_number IS NULL) AS returned, \
+                              bool_or(payout_batch.outcome IS NULL) AS leaving_again \
+                       FROM payout_batch_payment linked JOIN payout_batch USING (batch_id) \
+                       GROUP BY linked.payment_id) batches USING (payment_id) LEFT JOIN LATERAL ( \
+                       SELECT sum(merchant_share) FILTER (WHERE refund_status = 'REQUESTED' AND NOT after_payout) AS shares_in_flight, \
+                              sum(merchant_share) FILTER (WHERE refund_status IN ('AWAITING_APPROVAL', 'NO_WALLET_TO_RECEIVE') \
+                                                            AND NOT after_payout) AS shares_unrecorded, \
+                              sum(fee_back) FILTER (WHERE refund_status = 'REQUESTED') AS fees_back_in_flight, \
+                              sum(fee_back) FILTER (WHERE refund_status IN ('AWAITING_APPROVAL', 'NO_WALLET_TO_RECEIVE')) AS fees_back_unrecorded, \
+                              count(*) FILTER (WHERE refund_status = 'SUCCEEDED' AND merchant_share > 0) AS refund_entries, \
+                              count(*) FILTER (WHERE refund_status = 'REQUESTED' AND merchant_share > 0) AS refund_entries_in_flight, \
+                              sum(merchant_share) FILTER (WHERE refund_status <> 'REFUSED' AND after_payout) AS after_shares, \
+                              sum(merchant_share) FILTER (WHERE refund_status = 'SUCCEEDED' AND after_payout) AS after_shares_recorded, \
+                              sum(merchant_share) FILTER (WHERE refund_status = 'REQUESTED' AND after_payout) AS after_shares_in_flight, \
+                              sum(merchant_share) FILTER (WHERE refund_status = 'REQUESTED' AND after_payout AND line_mode = 'LEDGER') AS after_shares_undecided \
+                       FROM refund WHERE refund.payment_id = payment.payment_id) refunds ON true) counted \
+             GROUP BY franchise_id";
+
+pub const WHAT_PROVES_THE_QUOTE: &str = "SELECT payment_status, payout_owed IS NOT NULL, \
+                payment_status = 'SETTLED' OR payout_posted_at IS NOT NULL \
+                OR EXISTS (SELECT 1 FROM old_payout WHERE old_payout.payment_id = payment.payment_id) \
+                OR EXISTS (SELECT 1 FROM refund WHERE refund.payment_id = payment.payment_id \
+                             AND refund.after_payout AND refund.refund_status = 'SUCCEEDED') \
+         FROM payment WHERE payment_id = $1";
+
+pub const QUOTE_OF_A_PAYMENT_THAT_WAS_PAID_OUT: &str = "UPDATE payment SET payout_owed = payout - refunded_amount + refunded_fee, payout_offset = 0, \
+                                payout_fee = fee - refunded_fee, payout_quote = payout_quote + 1 \
+             WHERE payment_id = $1 AND payout_owed IS NULL \
+               AND (payout_started_at IS NOT NULL OR payment_status = 'SETTLED' \
+                    OR EXISTS (SELECT 1 FROM old_payout WHERE old_payout.payment_id = payment.payment_id))";
+
+pub const DISCARD_THE_QUOTE_OF_NO_BATCH: &str = discard_the_quote_where!(
+    "NOT EXISTS (SELECT 1 FROM old_payout WHERE old_payout.payment_id = payment.payment_id)"
+);
+
 pub struct PgStore {
     database: Database,
     payouts_stopped: Gauge,
@@ -489,38 +682,7 @@ impl PgStore {
         after: Option<i64>,
         limit: Option<i64>,
     ) -> Result<Vec<UnpaidPayment>, StoreFailed> {
-        self
-            .rows(
-                sqlx::query(concat!(
-                "SELECT paid.*, payout.payout_status AS last_payout_status, ",
-                bank_silent_since_close!(),
-                " AS last_payout_bank_silent FROM (SELECT ",
-                columns!(),
-                ", settlement_hold, ",
-                linked_to_a_batch!("(payout_batch.outcome IS NULL OR payout_batch.outcome = 'MOVED')"),
-                " AS prepared, ",
-                merchant_is_paid!("payment.franchise_id"),
-                " AS merchant_is_paid, ",
-                merchant_mismatched!("payment.franchise_id"),
-                " AS merchant_held, ",
-                merchant_stop_named!("payment.franchise_id"),
-                " AS merchant_stopped, ",
-                refund_open!(),
-                " AS refund_open, ",
-                balance_negative_of_an_unpaid_payment!(),
-                " AS balance_negative, \
-                 (SELECT payout_payment.payout_id FROM payout_payment \
-                  WHERE payout_payment.payment_id = payment.payment_id \
-                  ORDER BY payout_payment.attempt DESC LIMIT 1) AS last_payout_id \
-                 FROM payment WHERE payment_status = 'PAID' \
-                   AND ($1::bigint IS NULL OR payment.payment_id > $1) \
-                   AND (payout_owed IS NOT NULL OR payout - refunded_amount + refunded_fee > 0)) paid \
-                 LEFT JOIN payout ON payout.payout_id = paid.last_payout_id \
-                 ORDER BY paid.payment_id LIMIT $2"
-                ))
-                .bind(after)
-                .bind(limit),
-            )
+        self.rows(sqlx::query(PAID_AND_NOT_PAID_OUT).bind(after).bind(limit))
             .await?
             .iter()
             .map(unpaid_payment)
@@ -862,9 +1024,7 @@ async fn discard_the_quote(
                        AND started.batch_source IN ('QUOTE', 'RAISE'))"
         )
     } else {
-        discard_the_quote_where!(
-            "NOT EXISTS (SELECT 1 FROM payout_payment WHERE payout_payment.payment_id = payment.payment_id)"
-        )
+        DISCARD_THE_QUOTE_OF_NO_BATCH
     })
     .bind(payment_id)
     .bind(by_refund)
@@ -899,18 +1059,11 @@ async fn drop_the_quote_the_ledger_does_not_hold(
     {
         return Ok(());
     }
-    let (status, quoted, proven): (String, bool, bool) = sqlx::query_as(
-        "SELECT payment_status, payout_owed IS NOT NULL, \
-                payment_status = 'SETTLED' OR payout_posted_at IS NOT NULL \
-                OR EXISTS (SELECT 1 FROM payout_payment WHERE payout_payment.payment_id = payment.payment_id) \
-                OR EXISTS (SELECT 1 FROM refund WHERE refund.payment_id = payment.payment_id \
-                             AND refund.after_payout AND refund.refund_status = 'SUCCEEDED') \
-         FROM payment WHERE payment_id = $1",
-    )
-    .bind(refund.payment_id)
-    .fetch_one(&mut **transaction)
-    .await
-    .map_err(failed)?;
+    let (status, quoted, proven): (String, bool, bool) = sqlx::query_as(WHAT_PROVES_THE_QUOTE)
+        .bind(refund.payment_id)
+        .fetch_one(&mut **transaction)
+        .await
+        .map_err(failed)?;
     if !quoted && !proven {
         return Ok(());
     }
@@ -2093,55 +2246,15 @@ impl Payments for PgStore {
         limit: i64,
     ) -> Result<Vec<ReceivedPayment>, StoreFailed> {
         self.rows(
-            sqlx::query(concat!(
-                "SELECT listed.*, payout.payout_status AS last_payout_status, ",
-                bank_silent_since_close!(),
-                " AS last_payout_bank_silent FROM (SELECT ",
-                columns!(),
-                ", settlement_hold, ",
-                linked_to_a_batch!(
-                    "(payout_batch.outcome IS NULL OR payout_batch.outcome = 'MOVED')"
-                ),
-                " AS prepared, ",
-                linked_to_a_batch!("payout_batch.return_number IS NOT NULL"),
-                " AND NOT ",
-                linked_to_a_batch!(
-                    "(payout_batch.outcome IS NULL OR (payout_batch.outcome = 'MOVED' \
-                      AND payout_batch.return_number IS NULL))"
-                ),
-                " AS payout_returned, ",
-                merchant_is_paid!("payment.franchise_id"),
-                " AS merchant_is_paid, ",
-                merchant_mismatched!("payment.franchise_id"),
-                " AS merchant_held, ",
-                merchant_stop_named!("payment.franchise_id"),
-                " AS merchant_stopped, ",
-                refund_open!(),
-                " AS refund_open, ",
-                balance_negative_of_the_merchant!("$1"),
-                " AS balance_negative, \
-                 (SELECT payout_payment.payout_id FROM payout_payment \
-                  WHERE payout_payment.payment_id = payment.payment_id \
-                  ORDER BY payout_payment.attempt DESC LIMIT 1) AS last_payout_id \
-                 FROM payment WHERE franchise_id = $1 \
-                   AND ($2::timestamptz IS NULL OR requested_at >= $2) \
-                   AND ($3::timestamptz IS NULL OR requested_at < $3) \
-                   AND ($4::text IS NULL OR payment_status = $4) \
-                   AND ($5::text IS NULL OR order_id = $5) \
-                   AND ($6::uuid IS NULL OR public_id = $6) \
-                   AND ($7::bigint IS NULL OR payment_id < $7) \
-                 ORDER BY payment_id DESC LIMIT $8) listed \
-                 LEFT JOIN payout ON payout.payout_id = listed.last_payout_id \
-                 ORDER BY listed.payment_id DESC"
-            ))
-            .bind(filter.merchant.number())
-            .bind(filter.period.from)
-            .bind(filter.period.to)
-            .bind(filter.status.map(PaymentStatus::as_str))
-            .bind(filter.order_id.as_ref().map(OrderId::as_str))
-            .bind(filter.public_id)
-            .bind(before)
-            .bind(limit),
+            sqlx::query(RECEIVED_BY_A_MERCHANT)
+                .bind(filter.merchant.number())
+                .bind(filter.period.from)
+                .bind(filter.period.to)
+                .bind(filter.status.map(PaymentStatus::as_str))
+                .bind(filter.order_id.as_ref().map(OrderId::as_str))
+                .bind(filter.public_id)
+                .bind(before)
+                .bind(limit),
         )
         .await?
         .iter()
@@ -2768,13 +2881,10 @@ impl Payouts for PgStore {
         limit: i64,
     ) -> Result<Vec<Payout>, StoreFailed> {
         self.rows(
-            sqlx::query(select_payouts_where!(
-                "payout.payout_status = $1 AND ($2::bigint IS NULL OR payout.payout_id < $2) \
-                 ORDER BY payout.payout_id DESC LIMIT $3"
-            ))
-            .bind(status.as_str())
-            .bind(before)
-            .bind(limit),
+            sqlx::query(OLD_PAYOUTS_OF_A_STATUS)
+                .bind(status.as_str())
+                .bind(before)
+                .bind(limit),
         )
         .await?
         .iter()
@@ -2853,32 +2963,12 @@ impl Payouts for PgStore {
         limit: i64,
     ) -> Result<Vec<MerchantPayout>, StoreFailed> {
         self.rows(
-            sqlx::query(concat!(
-                "SELECT payout_id, public_id, request_id, amount, bank_name, bank_account_number, payout_status, \
-                 refusal_code, requested_at, answered_at, ",
-                bank_silent_since_close!(),
-                " AS bank_silent_since_close, \
-                 ARRAY(SELECT payout_payment.payment_id FROM payout_payment \
-                       WHERE payout_payment.payout_id = payout.payout_id \
-                       ORDER BY payout_payment.payment_id, payout_payment.attempt) AS payment_ids, \
-                 ARRAY(SELECT payment.public_id FROM payout_payment \
-                       JOIN payment ON payment.payment_id = payout_payment.payment_id \
-                       WHERE payout_payment.payout_id = payout.payout_id \
-                       ORDER BY payout_payment.payment_id, payout_payment.attempt) AS payment_public_ids, \
-                 ARRAY(SELECT payout_payment.attempt FROM payout_payment \
-                       WHERE payout_payment.payout_id = payout.payout_id \
-                       ORDER BY payout_payment.payment_id, payout_payment.attempt) AS attempts \
-                 FROM payout WHERE merchant_id = $1 \
-                   AND ($2::timestamptz IS NULL OR requested_at >= $2) \
-                   AND ($3::timestamptz IS NULL OR requested_at < $3) \
-                   AND ($4::bigint IS NULL OR payout_id < $4) \
-                 ORDER BY payout_id DESC LIMIT $5"
-            ))
-            .bind(merchant.number())
-            .bind(period.from)
-            .bind(period.to)
-            .bind(before)
-            .bind(limit),
+            sqlx::query(OLD_PAYOUTS_OF_A_MERCHANT)
+                .bind(merchant.number())
+                .bind(period.from)
+                .bind(period.to)
+                .bind(before)
+                .bind(limit),
         )
         .await?
         .iter()
@@ -3324,96 +3414,18 @@ impl MerchantReconciliations for PgStore {
         .fetch_one(&mut *transaction)
         .await
         .map_err(failed)?;
-        let rows = sqlx::query(
-            "SELECT franchise_id, \
-                    coalesce(sum(request_price) FILTER (WHERE paid), 0)::bigint AS sales, \
-                    coalesce(sum(refunded_amount) FILTER (WHERE paid), 0)::bigint AS refunds, \
-                    coalesce(sum(fee - refunded_fee) FILTER (WHERE paid), 0)::bigint AS fees, \
-                    coalesce(sum(sent) FILTER (WHERE payment_status = 'SETTLED'), 0)::bigint AS paid_out, \
-                    coalesce(sum(sent) FILTER (WHERE payment_status = 'PAID'), 0)::bigint AS not_paid_out, \
-                    coalesce(sum(sent) FILTER (WHERE payment_status = 'SETTLED' AND returned), 0)::bigint AS returned_payouts, \
-                    coalesce(sum(sent) FILTER (WHERE payment_status = 'SETTLED' AND returned AND leaving_again), 0)::bigint AS returned_payouts_leaving_again, \
-                    coalesce(sum(sent) FILTER (WHERE payment_status = 'PAID' AND tried), 0)::bigint AS tried_payouts, \
-                    coalesce(sum(shares_in_flight), 0)::bigint AS shares_in_flight, \
-                    coalesce(sum(shares_unrecorded), 0)::bigint AS shares_unrecorded, \
-                    coalesce(sum(fees_back_in_flight), 0)::bigint AS fees_back_in_flight, \
-                    coalesce(sum(fees_back_unrecorded), 0)::bigint AS fees_back_unrecorded, \
-                    coalesce(sum(refund_entries), 0)::bigint AS refund_entries, \
-                    coalesce(sum(refund_entries_in_flight), 0)::bigint AS refund_entries_in_flight, \
-                    coalesce(sum(coalesce(after_shares, 0) - kept) FILTER (WHERE paid), 0)::bigint AS receivable, \
-                    coalesce(sum(coalesce(after_shares_recorded, 0) - kept) FILTER (WHERE paid), 0)::bigint AS receivable_recorded, \
-                    coalesce(sum(after_shares_in_flight) FILTER (WHERE paid), 0)::bigint AS after_shares_in_flight, \
-                    coalesce(sum(after_shares_undecided) FILTER (WHERE payment_status = 'PAID' AND NOT posted AND NOT tried), 0)::bigint AS after_shares_undecided, \
-                    coalesce(sum(kept) FILTER (WHERE payment_status = 'PAID' AND NOT tried), 0)::bigint AS offsets_in_flight, \
-                    coalesce(sum(payout) FILTER (WHERE payment_status = 'REQUESTED' AND NOT given_up), 0)::bigint AS requested_payouts, \
-                    coalesce(sum(fee) FILTER (WHERE payment_status = 'REQUESTED' AND NOT given_up), 0)::bigint AS requested_fees, \
-                    coalesce(sum(payout) FILTER (WHERE payment_status = 'REQUESTED' AND given_up), 0)::bigint AS given_up_payouts, \
-                    coalesce(sum(fee) FILTER (WHERE payment_status = 'REQUESTED' AND given_up), 0)::bigint AS given_up_fees, \
-                    count(*) FILTER (WHERE (payment_status = 'SETTLED' AND paid_payouts \
-                                              - CASE WHEN paid_payouts > 1 THEN acknowledged_closed_but_paid ELSE 0 END \
-                                              <> CASE WHEN sent > 0 THEN 1 ELSE 0 END) \
-                                        OR (payment_status NOT IN ('PAID', 'SETTLED') AND paid_payouts > 0)) AS out_of_step \
-             FROM (SELECT payment.franchise_id, payment.payment_status, payment.request_price, payment.fee, payment.payout, \
-                          payment.refunded_amount, payment.refunded_fee, \
-                          payment.payment_status IN ('PAID', 'SETTLED') AS paid, \
-                          payment.sweep_attempts >= $2 AS given_up, \
-                          coalesce(payment.payout_owed - payment.payout_offset, \
-                                   payment.payout - payment.refunded_amount + payment.refunded_fee) AS sent, \
-                          coalesce(payment.payout_offset, 0) AS kept, \
-                          payment.payout_posted_at IS NOT NULL AS posted, \
-                          refunds.shares_in_flight, refunds.shares_unrecorded, refunds.fees_back_in_flight, \
-                          refunds.fees_back_unrecorded, refunds.refund_entries, refunds.refund_entries_in_flight, \
-                          refunds.after_shares, refunds.after_shares_recorded, refunds.after_shares_in_flight, \
-                          refunds.after_shares_undecided, \
-                          coalesce(batches.returned, false) AS returned, \
-                          coalesce(batches.leaving_again, false) AS leaving_again, \
-                          (coalesce(batches.taken, false) OR EXISTS (SELECT 1 FROM payout_payment
-                                  WHERE payout_payment.payment_id = payment.payment_id)) AS tried, \
-                          (SELECT count(*) FROM payout_payment \
-                           JOIN payout ON payout.payout_id = payout_payment.payout_id \
-                           WHERE payout_payment.payment_id = payment.payment_id \
-                             AND payout.payout_status = ANY($1)) + coalesce(batches.moved, 0) AS paid_payouts, \
-                          (SELECT count(*) FROM payout_payment \
-                           JOIN payout ON payout.payout_id = payout_payment.payout_id \
-                           WHERE payout_payment.payment_id = payment.payment_id \
-                             AND payout.payout_status = 'CLOSED_BUT_PAID' \
-                             AND payout.acknowledged_at IS NOT NULL) AS acknowledged_closed_but_paid \
-                   FROM payment LEFT JOIN ( \
-                       SELECT linked.payment_id, bool_or(payout_batch.outcome IS NULL OR payout_batch.outcome = 'MOVED') AS taken, \
-                              greatest(count(*) FILTER (WHERE payout_batch.outcome = 'MOVED' \
-                                                          AND payout_batch.return_number IS NULL), \
-                                       least(count(*) FILTER (WHERE payout_batch.outcome = 'MOVED'), 1)) AS moved, \
-                              bool_or(payout_batch.return_number IS NOT NULL) \
-                                AND NOT bool_or(payout_batch.outcome = 'MOVED' \
-                                                AND payout_batch.return_number IS NULL) AS returned, \
-                              bool_or(payout_batch.outcome IS NULL) AS leaving_again \
-                       FROM payout_batch_payment linked JOIN payout_batch USING (batch_id) \
-                       GROUP BY linked.payment_id) batches USING (payment_id) LEFT JOIN LATERAL ( \
-                       SELECT sum(merchant_share) FILTER (WHERE refund_status = 'REQUESTED' AND NOT after_payout) AS shares_in_flight, \
-                              sum(merchant_share) FILTER (WHERE refund_status IN ('AWAITING_APPROVAL', 'NO_WALLET_TO_RECEIVE') \
-                                                            AND NOT after_payout) AS shares_unrecorded, \
-                              sum(fee_back) FILTER (WHERE refund_status = 'REQUESTED') AS fees_back_in_flight, \
-                              sum(fee_back) FILTER (WHERE refund_status IN ('AWAITING_APPROVAL', 'NO_WALLET_TO_RECEIVE')) AS fees_back_unrecorded, \
-                              count(*) FILTER (WHERE refund_status = 'SUCCEEDED' AND merchant_share > 0) AS refund_entries, \
-                              count(*) FILTER (WHERE refund_status = 'REQUESTED' AND merchant_share > 0) AS refund_entries_in_flight, \
-                              sum(merchant_share) FILTER (WHERE refund_status <> 'REFUSED' AND after_payout) AS after_shares, \
-                              sum(merchant_share) FILTER (WHERE refund_status = 'SUCCEEDED' AND after_payout) AS after_shares_recorded, \
-                              sum(merchant_share) FILTER (WHERE refund_status = 'REQUESTED' AND after_payout) AS after_shares_in_flight, \
-                              sum(merchant_share) FILTER (WHERE refund_status = 'REQUESTED' AND after_payout AND line_mode = 'LEDGER') AS after_shares_undecided \
-                       FROM refund WHERE refund.payment_id = payment.payment_id) refunds ON true) counted \
-             GROUP BY franchise_id",
-        )
-        .bind(
-            PayoutStatus::ALL
-                .into_iter()
-                .filter(|status| status.moved_money())
-                .map(PayoutStatus::as_str)
-                .collect::<Vec<_>>(),
-        )
-        .bind(given_up_after)
-        .fetch_all(&mut *transaction)
-        .await
-        .map_err(failed)?;
+        let rows = sqlx::query(PAYMENT_BOOKS)
+            .bind(
+                PayoutStatus::ALL
+                    .into_iter()
+                    .filter(|status| status.moved_money())
+                    .map(PayoutStatus::as_str)
+                    .collect::<Vec<_>>(),
+            )
+            .bind(given_up_after)
+            .fetch_all(&mut *transaction)
+            .await
+            .map_err(failed)?;
         transaction.commit().await.map_err(failed)?;
         let mut books = PaymentBooks {
             up_to,
@@ -3742,17 +3754,11 @@ impl Refunds for PgStore {
                 RefundAsked::KeyReused
             });
         }
-        sqlx::query(
-            "UPDATE payment SET payout_owed = payout - refunded_amount + refunded_fee, payout_offset = 0, \
-                                payout_fee = fee - refunded_fee, payout_quote = payout_quote + 1 \
-             WHERE payment_id = $1 AND payout_owed IS NULL \
-               AND (payout_started_at IS NOT NULL OR payment_status = 'SETTLED' \
-                    OR EXISTS (SELECT 1 FROM payout_payment WHERE payout_payment.payment_id = payment.payment_id))",
-        )
-        .bind(paid.id)
-        .execute(&mut *transaction)
-        .await
-        .map_err(failed)?;
+        sqlx::query(QUOTE_OF_A_PAYMENT_THAT_WAS_PAID_OUT)
+            .bind(paid.id)
+            .execute(&mut *transaction)
+            .await
+            .map_err(failed)?;
         let after_payout: bool =
             sqlx::query_scalar("SELECT payout_owed IS NOT NULL FROM payment WHERE payment_id = $1")
                 .bind(paid.id)
