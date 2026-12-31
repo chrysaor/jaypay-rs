@@ -8,6 +8,7 @@ const merchantSchema = z.object({
   businessNumber: z.string(),
   representativeName: z.string().nullish(),
   admittedAt: z.string(),
+  payoutAccount: z.object({ state: z.string(), reason: z.string().nullish() }).nullish(),
 })
 
 export type Merchant = z.output<typeof merchantSchema>

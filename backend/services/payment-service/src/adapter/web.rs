@@ -59,11 +59,13 @@ use crate::{
 };
 
 mod exports;
+pub mod first_payout_account_named;
 pub mod ledger_findings;
 pub mod old_payout_forecast;
 pub mod old_payout_handover;
 pub mod old_payout_preview;
 pub mod payout_account_preview;
+pub mod payout_account_seed;
 mod payout_authority;
 pub mod payout_progress;
 mod webhooks;
@@ -438,6 +440,15 @@ struct MerchantDetail<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     representative_name: Option<&'a str>,
     admitted_at: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    payout_account: Option<FirstPayoutAccountDetail<'a>>,
+}
+
+#[derive(Serialize)]
+struct FirstPayoutAccountDetail<'a> {
+    state: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<&'a str>,
 }
 
 impl<'a> MerchantDetail<'a> {
@@ -458,6 +469,12 @@ impl<'a> MerchantDetail<'a> {
             suspended_at: suspension.map(|change| instant(&change.changed_at)),
             suspension_reason_code: suspension.map(|change| change.reason_code.as_str()),
             suspension_reason: suspension.map(|change| change.reason.as_str()),
+            payout_account: standing.first_payout_account.as_ref().map(|noted| {
+                FirstPayoutAccountDetail {
+                    state: noted.state(),
+                    reason: noted.reason(),
+                }
+            }),
         }
     }
 }

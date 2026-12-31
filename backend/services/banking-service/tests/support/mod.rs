@@ -27,10 +27,11 @@ use axum::{
     routing::{get, put},
 };
 use banking_service::{
-    adapter::{bank::PretendBank, persistence::migrations, web},
+    adapter::{bank::PretendBank, old_payout_sender, persistence::migrations, web},
     application::{Bank, BankAnswer, SendTiming},
     domain::{
         AccountCheck, BankDecision, BankLookup, BankTransfer, BusinessNumber, Refusal, RefusalCode,
+        StaffReason,
     },
     failpoints::FailPointRegistry,
 };
@@ -778,6 +779,18 @@ pub struct Banking {
 impl Banking {
     pub async fn start() -> Self {
         Self::start_on(Postgres::start().await).await
+    }
+
+    pub async fn closes_the_old_payout_sender(&self) {
+        let by = StaffReason {
+            code: "CUTOVER".to_owned(),
+            note: "The payouts leave in batches from now on".to_owned(),
+            reference: None,
+            staff: "operator-kim".to_owned(),
+        };
+        old_payout_sender::close(&self.database, &by, "payment-service")
+            .await
+            .unwrap();
     }
 
     pub async fn start_on(postgres: Postgres) -> Self {

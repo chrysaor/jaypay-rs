@@ -3,7 +3,9 @@ use std::future::Future;
 use super::{Bank, StoreFailed};
 use crate::domain::{
     AccountCheck, AccountRefusal, BusinessNumber, CompanyAccount,
-    payout_account::{Designating, Designation, Destination, Expected, ListedBank, Source},
+    payout_account::{
+        Decided, Designating, Designation, Destination, Expected, ListedBank, Source,
+    },
 };
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -12,6 +14,7 @@ pub enum Kept {
     Before(Designation),
     ChangedMeanwhile(Designation),
     NotDesignated,
+    OldPayoutSenderOpen,
     HolidaysNotListed { year: i32 },
 }
 
@@ -19,6 +22,7 @@ pub enum Kept {
 pub enum NotChanged {
     ChangedMeanwhile(Box<Designation>),
     NotDesignated,
+    OldPayoutSenderOpen,
     AccountRefused(AccountRefusal),
     AccountNotConfirmed,
     RegistrationNotFound,
@@ -69,6 +73,8 @@ pub trait Designations: Send + Sync {
         merchant_id: i64,
     ) -> impl Future<Output = Result<Option<Designation>, StoreFailed>> + Send;
 
+    fn old_payout_sender_closed(&self) -> impl Future<Output = Result<bool, StoreFailed>> + Send;
+
     fn designate(
         &self,
         designating: &Designating,
@@ -106,9 +112,10 @@ impl<S: Designations, B: Bank> PayoutAccounts<S, B> {
         &self,
         first: FirstDesignation,
     ) -> Result<Designation, NotChanged> {
-        if let Some(before) = self.store.current(first.merchant_id).await? {
-            return Ok(before);
-        }
+        let before = match self.store.current(first.merchant_id).await? {
+            Some(before) if first.source != Source::Merchant => return Ok(before),
+            before => before,
+        };
         let destination = match first.account {
             FirstAccount::Named(destination) => destination,
             FirstAccount::Registered(registration) => {
@@ -116,14 +123,17 @@ impl<S: Designations, B: Bank> PayoutAccounts<S, B> {
                     .await?
             }
         };
-        self.confirmed(Designating {
-            merchant_id: first.merchant_id,
-            destination,
-            holder: first.holder,
-            source: first.source,
-            actor: first.actor,
-            expected: Expected::NoDesignation,
-        })
+        self.settled(
+            Designating {
+                merchant_id: first.merchant_id,
+                destination,
+                holder: first.holder,
+                source: first.source,
+                actor: first.actor,
+                expected: Expected::NoDesignation,
+            },
+            before,
+        )
         .await
     }
 
@@ -175,21 +185,37 @@ impl<S: Designations, B: Bank> PayoutAccounts<S, B> {
             .current(merchant_id)
             .await?
             .ok_or(NotChanged::NotDesignated)?;
-        if now.destination == destination {
-            return Ok(now);
-        }
-        if now.revision != seen {
-            return Err(NotChanged::ChangedMeanwhile(Box::new(now)));
-        }
-        self.confirmed(Designating {
-            merchant_id,
-            destination,
-            holder: now.holder,
-            source: Source::Merchant,
-            actor: merchant_id.to_string(),
-            expected: Expected::Revision(seen),
-        })
+        self.settled(
+            Designating {
+                merchant_id,
+                destination,
+                holder: now.holder.clone(),
+                source: Source::Merchant,
+                actor: merchant_id.to_string(),
+                expected: Expected::Revision(seen),
+            },
+            Some(now),
+        )
         .await
+    }
+
+    async fn settled(
+        &self,
+        designating: Designating,
+        seen: Option<Designation>,
+    ) -> Result<Designation, NotChanged> {
+        match designating.against(seen) {
+            Decided::Designate { .. } => {}
+            Decided::Keep(kept) => return Ok(kept),
+            Decided::ChangedMeanwhile(now) => {
+                return Err(NotChanged::ChangedMeanwhile(Box::new(now)));
+            }
+            Decided::NotDesignated => return Err(NotChanged::NotDesignated),
+        }
+        if !self.store.old_payout_sender_closed().await? {
+            return Err(NotChanged::OldPayoutSenderOpen);
+        }
+        self.confirmed(designating).await
     }
 
     fn checked(
@@ -217,6 +243,7 @@ impl<S: Designations, B: Bank> PayoutAccounts<S, B> {
             Kept::Designated(designation) | Kept::Before(designation) => Ok(designation),
             Kept::ChangedMeanwhile(now) => Err(NotChanged::ChangedMeanwhile(Box::new(now))),
             Kept::NotDesignated => Err(NotChanged::NotDesignated),
+            Kept::OldPayoutSenderOpen => Err(NotChanged::OldPayoutSenderOpen),
             Kept::HolidaysNotListed { year } => Err(NotChanged::HolidaysNotListed { year }),
         }
     }
