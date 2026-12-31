@@ -1,54 +1,49 @@
-# Rehearse service identity in Compose
+# Service identity in Compose
 
-Run `make compose-identity-config` from the repository root. It renders the base Compose file with `infra/docker/.env.example`, validates the combined configuration, and writes `build/compose-identity.json` and public files for the audience plan, gateway routes and controller under `build/`. It runs the pinned Helm image without network access and starts no Compose services. It generates no credentials.
+Every service and job of `infra/docker/compose.yaml` runs with `SERVICE_IDENTITY: proven`, as in a cluster, see [service identity](../../SECURITY.md#service-identity). A call to a service port without a token is refused with 401 `SERVICE_TOKEN_MISSING`, and a name in `X-JayPay-Service` proves nothing. shop-server is the one workload that stays `declared`: it stands for a company outside JayPay, takes no call from a service and calls the gateway with its API key. [Decision 0321](../decisions/0321-the-default-compose-stack-proves-service-identity.md) says why.
 
-The default Compose project uses declared service names. The overlay selects proven identity in a separate local project and gives each workload read-only access to its own credentials. The issuer creates and renews credentials and keeps its signing and TLS material in a separate volume. Treat Docker host and volume access as issuer access. Keep runtime credentials and application data out of evidence.
+## What issues the tokens
 
-## Start and stop the isolated issuer
+The container `compose-identity` stands where the API server of a cluster stands. `make up` builds its image from `backend/libs/compose-identity`, and it has no host port and no Kubernetes deployment.
 
-Run these commands from the repository root with the generated overlay. The startup command selects only the issuer, which publishes no host port.
+- It reads `infra/docker/compose-identity/plan.json`, which names for the gateway and for each workload the services it calls. `make verify STEPS=charts` derives the same from the `SERVICE_*_URL` of `compose.yaml` and fails when the file differs, when a service or job is `declared`, when a workload differs from `deploy/envs/local`, or when a workload mounts the volume of another. After adding a workload or a `SERVICE_*_URL`, run `make identity-plan` and commit the file. A new workload also needs its volume `identity-<workload>` in `compose.yaml`, mounted read-only at `/var/run/jaypay` in the workload and at `/run/jaypay/<workload>` in the issuer, and the check names each mount that is missing. A workload that is neither a service nor the jobs of one also needs its name in `known_workload` of the issuer, which the check reads, and its directory in the `compose-identity` stage of `backend/Dockerfile`.
+- It writes into the volume of each workload a token for each service it calls, with that service as the audience and a life of 10 minutes, and writes them again every 5 minutes. A workload reads the file before every call, so nothing restarts when a token is renewed.
+- It answers the discovery document and the public keys at `https://kubernetes.default.svc` inside the Compose network, which a service reads with the token of its own volume, keeps for 5 minutes and reads again.
+- It keeps its signing key and its TLS certificate in the volume `identity-state`. A restart of the container signs with the same key, so every token and every service goes on.
 
-```sh
-docker compose --env-file infra/docker/.env.example -p jaypay-proven -f infra/docker/compose.yaml -f build/compose-identity.json up -d --build --wait --wait-timeout 90 compose-identity
-docker compose --env-file infra/docker/.env.example -p jaypay-proven -f infra/docker/compose.yaml -f build/compose-identity.json ps compose-identity
-docker compose --env-file infra/docker/.env.example -p jaypay-proven -f infra/docker/compose.yaml -f build/compose-identity.json stop compose-identity
-```
+Whoever reaches the Docker socket of the host reads every volume, and with it the signing key. Treat access to the Docker host as access to the issuer.
 
-A healthy issuer confirms local credential publication and HTTPS readiness. Verify live gateway and service calls separately before a full-stack rollout.
+## Call a service directly
 
-## Check the full local project
-
-Use a disposable Docker environment with the usual local ports free. Finish the [local image build](../../CONTRIBUTING.md) for this checkout first. Use Python 3.12 or later, Docker with volume subpath support and the repository's pinned curl image. Stop any other JayPay stack before starting this one. The local log collector reads Docker container logs on its host.
-
-Run `make compose-identity-config` before the first start and after changing the chart or the service destinations. Use a fresh project for this exercise. Check for existing volumes before generating the environment file. If any data volumes already exist, recover the matching environment file before starting. Keep the file private and retain it while the volumes exist. Never copy a production environment into this project.
+No service port is published on the host. `scripts/stack/compose_probe.py` starts a curl container in the Compose network that mounts one token of the gateway, the one for the service of the URL, and sends it. It reads further curl options from its standard input and prints the body and then the status.
 
 ```sh
-docker volume ls --filter label=com.docker.compose.project=jaypay-proven
+python3 scripts/stack/compose_probe.py http://money-service:8080/ledger/reconciliation </dev/null
+printf 'header = "X-JayPay-Staff: %s"\n' "$USER" | python3 scripts/stack/compose_probe.py http://money-service:8080/ledger/bank-balance/checkpoint
+python3 scripts/stack/compose_probe.py --check
 ```
 
-On the first start with no existing data volumes, generate new local credentials. Skip this step on restart.
+- The call arrives as the gateway, which may call every route and whose staff and site headers a service accepts. That is the right of the operator of the local stack and of nobody in a cluster.
+- It proves itself to banking-service, money-service and wallet-service only, the three that `make smoke` and `make traffic` read directly. Another service answers 401 to it. Reach the others through a site, `http://localhost:8090/api/<service>/` and the like.
+- `--check` fails when a service of the running project does not verify its callers or when money-service takes the name of the gateway without a token. `--unproven <url>` sends no token and `--named <service> <url>` sends the token of the gateway under another name. `make smoke` uses both to see 401 `SERVICE_TOKEN_MISSING` and 403 `SERVICE_NAME_MISMATCH`.
+- `COMPOSE_PROJECT_NAME` names another project than `jaypay`, and `make traffic TRAFFIC_ARGS="--compose-project <name>"` does so for the traffic.
 
-```sh
-python3 scripts/stack/init-env.py build/compose-identity.env
-```
+A plain `docker run --network jaypay_default curlimages/curl ...` and a `docker compose exec` into a container are callers without a token. They reach the management port 9080 of a service, with health and metrics, and are refused on port 8080.
 
-Run the following commands from the repository root. The smoke test creates synthetic users and payments, restarts the project Vault and replaces its site containers. Traffic runs against the local mock bank. Use a clean shell. Exported variables take precedence over the environment file, so unset all keys named in that file, including both alert webhook URLs. Keep payout switches off.
+## When the issuer is down
 
-```sh
-docker compose -p jaypay-proven --env-file build/compose-identity.env -f infra/docker/compose.yaml -f build/compose-identity.json build compose-identity otel-collector
-docker compose -p jaypay-proven --env-file build/compose-identity.env -f infra/docker/compose.yaml -f build/compose-identity.json up -d --no-build --wait
-scripts/stack/wait-for-gateway.sh
-make compose-identity-smoke
-make compose-identity-traffic TRAFFIC_ARGS="--duration 60 --rate 1"
-```
+`docker compose -f infra/docker/compose.yaml ps compose-identity` shows it, and its health check fails when it cannot publish the tokens or answer over HTTPS. Compose restarts it when it exits.
 
-The tools require a local Docker socket. They check the published ports, service identity modes and rejection of a gateway name without a token before starting. Like the local Kubernetes smoke test, direct checks use the gateway identity. Each curl container reads one file for its destination from the gateway volume. The smoke test calls banking, money and wallet directly. Traffic reads the ledger reconciliation from money. Other internal probes carry no proof. Leave all URL and network overrides unset.
+- The tokens in the volumes stay valid for 5 to 10 minutes after the last renewal. After that every call between services and from the gateway is refused with 401 `SERVICE_TOKEN_INVALID`, and `service_identity_refusals_total` counts them.
+- A service that already read the keys goes on checking tokens with the keys it holds, and logs `the signing keys of the cluster were not read` on each attempt to read them again. A service that starts while the issuer is down holds no keys and answers 503 `SERVICE_KEYS_NOT_READ` until the issuer answers.
+- Start it again with `docker compose -f infra/docker/compose.yaml up -d --wait compose-identity`. It writes every token at its start, and no other container needs a restart.
+- Two instances of a service, as `--scale` or the rehearsal start them, read the same volume. Each proves the same name, as two pods of one service account do.
 
-Stop only the rehearsal project and retain its volumes. Before going back to the default stack, confirm the rehearsal no longer holds the local ports. The default stack keeps its own credentials and data.
+## An existing stack
 
-```sh
-docker compose -p jaypay-proven --env-file build/compose-identity.env -f infra/docker/compose.yaml -f build/compose-identity.json down
-```
+A stack that was started before this change keeps its data: `make up` adds the container `compose-identity` and the volumes named `jaypay_identity-*`, starts every service again with its volume of tokens, and changes no other volume and no key of `infra/docker/.env`. The gateway image has to be the one of this checkout, because the token policy is part of its configuration: run `make images` first.
+
+To go back, check out the earlier commit and run `make images` and `make up`. The services start as `declared` again, `--remove-orphans` removes the container of the issuer, and the `jaypay_identity-*` volumes stay unused. Change records written meanwhile keep `PROVEN` in `service_proof`, see [change records](../change-records.md).
 
 ## Rehearse the payouts by batch
 
@@ -59,8 +54,8 @@ make images
 make compose-rehearsal
 ```
 
-- It prepares the overlay of the identities as `build/rehearsal-identity.json`, creates `build/rehearsal.env` with new credentials, and writes the two instances and the switches into `build/rehearsal-shape.json`. Git ignores `build/`. No file of the repository gets a switch, and `infra/docker/.env` is not read.
-- It moves the clock of the databases banking, money and payment with the file the Rust tests use, see [decision 0316](../decisions/0316-the-rehearsal-moves-the-clock-of-the-databases-and-approves-its-limits-as-two-logins.md). The databases cannot be used afterwards, which is why the project is not `jaypay-proven`.
+- It creates `build/rehearsal.env` with new credentials and writes the two instances and the switches into `build/rehearsal-shape.json`. The identities are those of `compose.yaml`, and `build/rehearsal-identity.json`, which the rehearsal still names, adds nothing to them. Git ignores `build/`. No file of the repository gets a switch, and `infra/docker/.env` is not read.
+- It moves the clock of the databases banking, money and payment with the file the Rust tests use, see [decision 0316](../decisions/0316-the-rehearsal-moves-the-clock-of-the-databases-and-approves-its-limits-as-two-logins.md). The databases cannot be used afterwards, which is why the project is not `jaypay`.
 - It takes no address. Start it in a shell without `DATABASE_URL`, `KUBECONFIG` and every variable that begins with `PG`, `AWS_` or `SMOKE_`, with Docker on a local socket and without volumes of `jaypay-rehearsal`. Otherwise it stops with `REFUSED` and the reason before it starts anything.
 - A step that fails prints what was expected and found, and the last lines of payment-service, money-service, banking-service and remittance-service with the values of `build/rehearsal.env` taken out. The project is removed then too.
 - `make compose-rehearsal REHEARSAL_ARGS=--keep` leaves the project running after the end or a failure. Read it, then remove it:
@@ -73,6 +68,15 @@ The removal asks Docker for the containers, the network and the volumes with the
 
 ## Replace the authority
 
-Stop the old issuer using the command above. Repeat the issuer-only rehearsal with a fresh project name, such as `jaypay-proven-next`, in each `-p` argument. The fresh project gets new identity volumes and independent trust material. Retain the old volumes and application data. Resume the old issuer with its original project and files if the replacement fails.
+The issuer refuses to start when the volume `identity-state` is empty and a workload volume still holds the certificate of an earlier authority, so that no service trusts two authorities without anyone having decided it. To replace the signing key and the certificate, stop the stack and remove only the identity volumes, then start it again. No volume of a database is named `identity-`.
 
-See [decision 0269](../decisions/0269-rehearse-proven-service-identity-in-compose.md).
+```sh
+make down
+docker volume ls --quiet --filter label=com.docker.compose.project=jaypay --filter name=jaypay_identity-
+docker volume ls --quiet --filter label=com.docker.compose.project=jaypay --filter name=jaypay_identity- | xargs docker volume rm
+make up
+```
+
+Read the list the second command prints before the third removes it. Every token of the old authority is refused from then on, and the new ones are written before a service starts.
+
+See [decision 0321](../decisions/0321-the-default-compose-stack-proves-service-identity.md) and, for the rehearsal that came before it, [decision 0269](../decisions/0269-rehearse-proven-service-identity-in-compose.md).
