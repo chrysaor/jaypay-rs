@@ -5,6 +5,7 @@ pub mod faults;
 pub mod handovers;
 pub mod jaypay;
 pub mod money;
+pub mod old_payouts;
 pub mod passes;
 pub mod refunds;
 

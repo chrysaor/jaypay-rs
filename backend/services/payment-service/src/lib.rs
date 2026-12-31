@@ -263,7 +263,7 @@ use crate::{
         payout_account_seed::PayoutAccountSeed,
         persistence::{
             PAYOUTS_STOPPED, PAYOUTS_STOPPED_HELP, PgStore, PublicIdFill, WebhookFanOut,
-            left_for_the_release_before, migrations,
+            left_by_the_old_sender, left_for_the_release_before, migrations,
         },
         reports::{self, CopyGauges, ReadModel},
         scheduled::Scheduled,
@@ -277,7 +277,8 @@ use crate::{
     domain::{
         FeeRate, LeftBeforeTheHandover, NEGATIVE_BALANCE_OVERDUE_AFTER, PayoutAuthorityNow,
         REFUND_LIMIT, REFUND_SENT_BEFORE_THE_TURN, REFUND_WINDOW_DAYS, REFUNDS_SENT_BEFORE_LISTED,
-        ReconcileEvery, RefundPolicy, webhook::WebhookPolicy,
+        ReconcileEvery, RefundPolicy, left_by_the_old_sender::OldSenderLeft,
+        webhook::WebhookPolicy,
     },
 };
 
@@ -303,6 +304,9 @@ pub const HANDOVER_OF_THE_RELEASE_BEFORE: &str =
 pub const TURN_OF_THE_REFUND_LINE: &str =
     "https://github.com/chrysaor/jaypay-rs/blob/v0.21.0/docs/runbooks/refund-line-by-ledger.md";
 pub const LAST_MIGRATION_OF_0_22_0: i64 = 55;
+pub const OLD_PAYOUTS_NOT_ENDED: &str = "OLD_PAYOUTS_NOT_ENDED";
+pub const OLD_PAYOUTS_BEFORE_THIS_RELEASE: &str =
+    "https://github.com/chrysaor/jaypay-rs/blob/v0.23.0/docs/runbooks/old-payouts-before-0-23-0.md";
 pub const REFUND_WINDOW: &str = "PAYMENT_REFUND_WINDOW_DAYS";
 pub const REFUND_LIMIT_PER_PAYMENT: &str = "PAYMENT_REFUND_LIMIT_PER_PAYMENT";
 pub const NEGATIVE_BALANCE_OVERDUE: &str = "PAYMENT_NEGATIVE_BALANCE_OVERDUE_AFTER_SECONDS";
@@ -541,6 +545,36 @@ pub fn starts_under(authority: &PayoutAuthorityNow) -> Result<(), String> {
         .map_or(Ok(()), |left| Err(refused(left)))
 }
 
+#[derive(Clone, Copy)]
+enum Migrated {
+    NotYet,
+    ByThisStart,
+}
+
+fn refused_by_the_old_sender(left: &OldSenderLeft, migrated: Migrated) -> String {
+    let changed = match migrated {
+        Migrated::NotYet => "Nothing was changed",
+        Migrated::ByThisStart => {
+            "The migrations of this release ran, and no payment or payout was changed"
+        }
+    };
+    format!(
+        "{OLD_PAYOUTS_NOT_ENDED}: this database holds payouts of the sender of 0.22.0 that are not ended, and this release does not start on it. {changed}. Left: {}. Stop every payout, end them with payment-service 0.22.0 as {OLD_PAYOUTS_BEFORE_THIS_RELEASE} says, stop every instance of 0.22.0, then start this release",
+        left.named()
+    )
+}
+
+async fn ended_by_the_old_sender(database: &Database, migrated: Migrated) -> Result<(), String> {
+    let left = left_by_the_old_sender(database.pool())
+        .await
+        .map_err(|StoreFailed| "the store failed while what the old sender left was read")?;
+    if left.nothing() {
+        Ok(())
+    } else {
+        Err(refused_by_the_old_sender(&left, migrated))
+    }
+}
+
 pub async fn upgrade(database: &Database) -> Result<(), Box<dyn Error>> {
     let mut of_0_22_0 = migrations();
     of_0_22_0
@@ -554,7 +588,9 @@ pub async fn upgrade(database: &Database) -> Result<(), Box<dyn Error>> {
     if let Some(left) = left {
         return Err(refused(left).into());
     }
+    ended_by_the_old_sender(database, Migrated::NotYet).await?;
     database.migrate(migrations()).await?;
+    ended_by_the_old_sender(database, Migrated::ByThisStart).await?;
     Ok(())
 }
 

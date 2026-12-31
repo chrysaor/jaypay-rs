@@ -14,6 +14,7 @@ use payout_day::PayoutsDue;
 pub mod adoption;
 pub mod export;
 pub mod ledger_check;
+pub mod left_by_the_old_sender;
 pub mod old_payout;
 pub mod payout_batch;
 pub mod payout_check;

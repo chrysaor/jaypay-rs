@@ -10,6 +10,7 @@ use support::{
 };
 
 const THE_RELEASE_BEFORE: i64 = 56;
+const THE_LAST_BEFORE_THE_OLD_PAYOUTS_ARE_KEPT: i64 = 82;
 const NONE: [i64; 0] = [];
 const PAID_OUT: i64 = PRICE - FEE;
 const OWED_AFTER_A_REFUND: i64 = REFUNDED - REFUNDED * FEE / PRICE;
@@ -466,7 +467,11 @@ async fn the_payouts_under_way_at_the_migration_wait_to_be_compared() {
     .await
     .unwrap();
 
-    postgres.migrations().run(&mut connection).await.unwrap();
+    postgres
+        .migrations()
+        .run_to(THE_LAST_BEFORE_THE_OLD_PAYOUTS_ARE_KEPT, &mut connection)
+        .await
+        .unwrap();
 
     let waiting: Vec<i64> =
         sqlx::query_scalar("SELECT payment_id FROM payment_ledger_late_payout ORDER BY payment_id")

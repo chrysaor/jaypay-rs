@@ -41,11 +41,13 @@ use crate::{
 
 mod authority;
 mod exports;
+mod old_sender;
 mod public_ids;
 mod webhooks;
 
 pub use authority::left_for_the_release_before;
 pub use batches::MERCHANTS_DUE;
+pub use old_sender::left_by_the_old_sender;
 pub use public_ids::PublicIdFill;
 pub use webhooks::{WebhookFanOut, merchant_webhook_key};
 
