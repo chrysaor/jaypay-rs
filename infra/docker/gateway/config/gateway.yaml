@@ -1020,9 +1020,6 @@ spec:
       name: settlement-payout-stop-viewer
     - group: gateway.networking.k8s.io
       kind: HTTPRoute
-      name: settlement-payouts-manager
-    - group: gateway.networking.k8s.io
-      kind: HTTPRoute
       name: settlement-payouts-operator
     - group: gateway.networking.k8s.io
       kind: HTTPRoute
