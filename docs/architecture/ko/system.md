@@ -50,7 +50,7 @@ flowchart LR
 | 한 서비스의 인스턴스 여러 개가 동시에 돈다 | Implemented | 코드의 lease, advisory lock, `SKIP LOCKED`, 그리고 worker를 동시에 돌리는 테스트. 부하 측정은 모두 인스턴스 하나로 했습니다 |
 | 서비스 내부의 의존 방향 | Implemented | 이것을 잡는 검사는 없습니다. [#506](https://github.com/chrysaor/jaypay-rs/issues/506)에서 점검합니다 |
 | 실패하는 서비스를 호출자가 그만 부른다 | Planned | [#220](https://github.com/chrysaor/jaypay-rs/issues/220) |
-| 지급 정지가 지급을 기록하는 곳과 보내는 곳에서 지켜진다 | Planned | payment-service가 판단하고 money-service가 기록하므로, 둘 사이에 커밋된 정지는 아무것도 막지 못합니다. [#729](https://github.com/chrysaor/jaypay-rs/issues/729), [#730](https://github.com/chrysaor/jaypay-rs/issues/730), [#731](https://github.com/chrysaor/jaypay-rs/issues/731)에서 판단을 money-service로 옮깁니다 |
+| 지급 정지가 지급을 기록하는 곳과 보내는 곳에서 지켜진다 | Verified | money-service가 판단합니다. 정지 중에는 새 지급을 기록하지 않고 [`recording.rs`](../../../backend/services/money-service/tests/payout_batches/recording.rs), 묶음의 송금도 허가하지 않습니다 [`grants.rs`](../../../backend/services/money-service/tests/payout_batches/grants.rs). 정지 전에 허가가 커밋된 묶음은 나갈 수 있습니다 |
 | payment-service가 결제, 가맹점, 정산을 한 서비스에 담고 있다 | Partial | 동작하지만 큽니다. 무엇을 떼어낼지는 [#483](https://github.com/chrysaor/jaypay-rs/issues/483)에서 정합니다 |
 
 ## 목표 구조

@@ -48,7 +48,7 @@ Every service and site has a section in [services.md](services.md) with what it 
 | [banking-service](services.md#banking-service) | Bank accounts and firm banking against a fake bank | none |
 | [money-service](services.md#money-service) | Wallet balances and the double-entry ledger | none |
 | [remittance-service](services.md#remittance-service) | Sends money to a member or a bank account | none |
-| [payment-service](services.md#payment-service) | Payments to merchants and their settlement every 30 seconds | none |
+| [payment-service](services.md#payment-service) | Payments to merchants and their payout by one batch a banking day | none |
 | [money-aggregation-service](services.md#money-aggregation-service) | Sums the wallet balances of one address | none |
 | [money-query-service](services.md#money-query-service) | Read model of top-ups per address | none |
 | [event-flow-service](services.md#event-flow-service) | Collects the steps of each money flow for the admin console | none |

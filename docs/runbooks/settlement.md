@@ -7,7 +7,7 @@ The run of 0.22.0 that sent one transfer for each payment every 30 seconds, with
 What an operator reads when a payment is not paid out:
 
 - The Unpaid payments page of the settlement site, with the reason of each payment, see [the unpaid payments](payout-stop.md#the-unpaid-payments-and-the-actions-on-a-payout). A settlement manager settles again there a payment the ledger refused, which takes its hold away and moves no money.
-- The Payout batches page, with each batch and [why a merchant waits](payout-sender-cutover.md#why-a-merchant-waits), [how far a merchant is](payout-sender-cutover.md#how-far-a-merchant-is) and [the held batches](payout-sender-cutover.md#held-batches).
+- The Payout batches page, with each batch and [why a merchant waits](payouts-by-batch.md#why-a-merchant-waits), [how far a merchant is](payouts-by-batch.md#how-far-a-merchant-is) and [the held batches](payouts-by-batch.md#held-batches).
 - The job itself, see [the scheduled jobs](scheduled-jobs.md), and [the stop of the payouts](payout-stop.md).
 - The payouts the old sender left, which are records in `old_payout`, see [the old payouts before 0.23.0](old-payouts-before-0-23-0.md).
 
