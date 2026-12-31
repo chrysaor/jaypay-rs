@@ -10,7 +10,6 @@ from rehearsal import guard
 
 ROOT = Path(__file__).resolve().parents[3]
 ENV = "build/rehearsal.env"
-IDENTITY = "build/rehearsal-identity.json"
 SHAPE = "build/rehearsal-shape.json"
 BASE = "infra/docker/compose.yaml"
 TWICE = ("payment-service", "money-service", "banking-service")
@@ -49,11 +48,11 @@ class Stack:
         self.sleep = time.sleep
 
     def compose(self, *words):
-        return ["docker", "compose", "-p", self.project, "--env-file", ENV, "-f", BASE, "-f", IDENTITY, "-f", SHAPE, *words]
+        return ["docker", "compose", "-p", self.project, "--env-file", ENV, "-f", BASE, "-f", SHAPE, *words]
 
     def config(self):
         return json.loads(self.run(["docker", "compose", "-p", self.project, "--env-file", "infra/docker/.env.example",
-                                    "-f", BASE, "-f", IDENTITY, "config", "--format", "json"]))["services"]
+                                    "-f", BASE, "config", "--format", "json"]))["services"]
 
     def published_ports(self):
         return sorted({int(port["published"]) for service in self.config().values()
@@ -82,7 +81,7 @@ class Stack:
         self.run(self.compose("build", "--quiet", "compose-identity", "otel-collector"))
         self.run(self.compose("up", "--detach", "--no-build", "--wait", "--wait-timeout", "900"))
         self.run(["scripts/stack/wait-for-gateway.sh"])
-        compose_probe.require_stack(self.project, ENV, (IDENTITY, SHAPE))
+        compose_probe.require_stack(self.project, ENV, (SHAPE,))
 
     def switch_on(self, service, *names):
         self.switches.setdefault(service, []).extend(names)

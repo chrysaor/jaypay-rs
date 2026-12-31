@@ -3,17 +3,10 @@ set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
 compose_file="$root/infra/docker/compose.yaml"
-env_file="$root/infra/docker/.env"
+env_file=${COMPOSE_ENV_FILES:-$root/infra/docker/.env}
 compose=(docker compose -f "$compose_file")
-proven=no
-if [ "${1:-}" = --compose-identity ]; then
-  if [ -n "${!SMOKE_*}" ]; then echo "Remove SMOKE_ overrides for the isolated project" >&2; exit 2; fi
-  proven=yes
-  export no_proxy='*' NO_PROXY='*'
-  env_file="$root/build/compose-identity.env"
-  compose=(docker compose -p jaypay-proven --env-file "$env_file" -f "$compose_file" -f "$root/build/compose-identity.json")
-  python3 "$root/scripts/stack/compose_probe.py" --check
-fi
+probe=()
+claimed=""
 web=${SMOKE_WEB_URL:-http://localhost:8090}
 admin=${SMOKE_ADMIN_URL:-http://localhost:8091}
 partner=${SMOKE_PARTNER_URL:-http://localhost:8094}
@@ -28,8 +21,6 @@ clickhouse=${SMOKE_CLICKHOUSE_URL:-http://localhost:8123}
 prometheus=${SMOKE_PROMETHEUS_URL:-http://localhost:9090}
 grafana=${SMOKE_GRAFANA_URL:-http://localhost:3030}
 vault=${SMOKE_VAULT_URL:-http://localhost:8200}
-compose_network=${SMOKE_COMPOSE_NETWORK:-jaypay_default}
-curl_image=curlimages/curl:8.23.0@sha256:3fb7e13e5d179a845c97d78204f3f1064d1907037f26a3ebf91710571151fd93
 management_port=9080
 stack=${SMOKE_STACK:-compose}
 service_name=${SMOKE_SERVICE_NAME:-smoke}
@@ -63,10 +54,6 @@ remove_smoke_users() {
 keep_logs() {
   local target=${SMOKE_LOGS_DIR:-$root/build/stack-logs/smoke-$(date -u +%Y%m%dT%H%M%SZ)}
   [ "$stack" = compose ] || return 0
-  if [ "$proven" = yes ]; then
-    "${compose[@]}" ps --all >&2 || true
-    return
-  fi
   python3 "$root/scripts/stack/stack-logs.py" "$target" >&2 || echo "smoke: the logs of the services could not be written to $target" >&2
 }
 end_smoke() {
@@ -120,21 +107,15 @@ call() {
       http_status=$(curl "${args[@]}" --config "$work/request-url" 2>"$work/curl-error") || true ;;
     *)
       {
-        if [ "$proven" = no ]; then
-          printf 'url = "%s"\n' "$url"
-          printf 'header = "X-JayPay-Service: %s"\n' "$service_name"
-        fi
+        [ -z "$claimed" ] || printf 'header = "X-JayPay-Service: %s"\n' "$claimed"
         printf 'request = "%s"\n' "$method"
         printf 'header = "traceparent: 00-%s-%s-01"\n' "$trace" "$(hex 8)"
         [ -z "$body" ] || printf 'header = "Content-Type: %s"\ndata-binary = "%s"\n' "$type" "$(config_string "$body")"
         [ -z "$bearer" ] || printf 'header = "Authorization: Bearer %s"\n' "$bearer"
         [ -z "$forged_member" ] || printf 'header = "X-JayPay-Member-Id: %s"\n' "$forged_member"
       } >"$work/container-config"
-      if [ "$proven" = yes ]; then
-        python3 "$root/scripts/stack/compose_probe.py" "$url"
-      else
-        docker run --rm -i --network "$compose_network" "$curl_image" -sS --path-as-is --max-time 90 -o - -w '\n%{http_code}' --config -
-      fi <"$work/container-config" >"$work/container-out" 2>"$work/curl-error" || true
+      python3 "$root/scripts/stack/compose_probe.py" ${probe[@]+"${probe[@]}"} "$url" \
+        <"$work/container-config" >"$work/container-out" 2>"$work/curl-error" || true
       http_status=$(tail -n 1 "$work/container-out")
       sed '$d' "$work/container-out" >"$work/body" ;;
   esac
@@ -157,6 +138,14 @@ expect() {
   shift 2
   call "$@"
   [ "$http_status" = "$expected" ] || fail "$what returned HTTP $http_status instead of $expected: $(response)"
+}
+
+refused() {
+  local what=$1 expected=$2 error=$3
+  shift 3
+  call "$@"
+  [ "$http_status" = "$expected" ] && grep -q "\"error\":\"$error\"" "$work/body" ||
+    fail "$what returned HTTP $http_status instead of $expected $error: $(response)"
 }
 
 as() {
@@ -271,20 +260,13 @@ sites=("web $web" "admin $admin" "partner $partner" "settlement $settlement" "de
 [ -z "$shop" ] || sites+=("shop $shop")
 
 replace_site_containers() {
-  local site app url old="" current scale=() services=()
+  local site app url old scale=() services=()
   for site in "${sites[@]}"; do
     read -r app url <<<"$site"
-    if [ "$proven" = yes ]; then
-      current=$("${compose[@]}" ps -q "frontend-$app") || fail "could not find frontend-$app"
-      [[ "$current" =~ ^[0-9a-f]+$ ]] || fail "expected one frontend-$app before replacement"
-      old="$old $current"
-    fi
     services+=("frontend-$app")
     scale+=(--scale "frontend-$app=2")
   done
-  if [ "$proven" = no ]; then
-    old=$("${compose[@]}" ps -q "${services[@]}") || fail "could not list the site containers"
-  fi
+  old=$("${compose[@]}" ps -q "${services[@]}") || fail "could not list the site containers"
   "${compose[@]}" up --detach --wait --no-recreate "${scale[@]}" "${services[@]}" >"$work/replace" 2>&1 &&
     docker stop $old >>"$work/replace" 2>&1 &&
     docker rm $old >>"$work/replace" 2>&1 ||
@@ -588,6 +570,23 @@ printf 'X-ClickHouse-User: grafana\nX-ClickHouse-Key: %s\n' "$(sed -n 's/^CLICKH
 printf 'X-Vault-Token: %s\n' "$(sed -n 's/^VAULT_MEMBERSHIP_TOKEN=//p' "$env_file")" >"$work/vault-membership-auth"
 run=$(date +%s)
 region="Smoke-$run"
+
+if [ "$stack" = compose ]; then
+  log "every service and job of the Compose stack checks the proof of its callers"
+  (cd "$root" && python3 scripts/stack/compose_probe.py --check) ||
+    fail "the Compose stack does not run the proven identities of this checkout, run make up"
+  log "a service refuses a call without a token, a name without its proof and the token of the gateway under another name"
+  probe=(--unproven)
+  refused "a call to money-service without a token" 401 SERVICE_TOKEN_MISSING GET "$money/ledger/reconciliation" "$(hex 16)"
+  for claimed in gateway payment-service; do
+    refused "a call to banking-service that only names $claimed" 401 SERVICE_TOKEN_MISSING \
+      POST "$banking/banking/firmbanking/request" "$(hex 16)" '{"requestId":"smoke-unproven"}'
+  done
+  claimed=""
+  probe=(--named payment-service)
+  refused "the token of the gateway under the name payment-service" 403 SERVICE_NAME_MISMATCH GET "$money/ledger/reconciliation" "$(hex 16)"
+  probe=()
+fi
 
 log "the customer site, the admin console and the settlement site answer"
 for site in "$web" "$admin" "$settlement"; do

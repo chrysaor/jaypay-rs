@@ -19,7 +19,7 @@ flowchart LR
 
 - **사람**: Keycloak이 realm 셋에 자격 정보를 갖고 있습니다. 게이트웨이는 모든 경로에서 토큰을, 관리자 콘솔에서는 역할을, 정산 사이트에서는 역할과 그룹을 확인합니다. 서비스는 누구도 로그인시키지 않습니다.
 - **가맹점**: 가맹점 서버는 API 키로 호출하고, JayPay는 보내는 webhook에 서명합니다.
-- **서비스**: Kubernetes에서 서비스는 service account 토큰으로 자기 이름을 증명하고, 받는 쪽은 서명, 대상, 그리고 그 호출자가 그 경로를 불러도 되는지를 확인합니다. NetworkPolicy도 같은 호출만 허용합니다. 기본 Compose 프로젝트에서는 호출자가 밝힌 이름을 그대로 받습니다. 격리된 실습은 별도 프로젝트에서 서비스 신원 증명을 준비합니다. [Compose 신원 증명 운영 안내](../../runbooks/compose-identity.md)
+- **서비스**: Kubernetes에서 서비스는 service account 토큰으로 자기 이름을 증명하고, 받는 쪽은 서명, 대상, 그리고 그 호출자가 그 경로를 불러도 되는지를 확인합니다. NetworkPolicy도 같은 호출만 허용합니다. Compose 스택도 같은 증명을 확인하며, 토큰은 로컬 발급기가 워크로드마다 따로 둔 볼륨에 써 줍니다. [Compose 신원 증명 운영 안내](../../runbooks/compose-identity.md)
 - money-service는 banking-service가 직접 보낸 것으로 검증된 지급 증거와 예약된 시도의 보류 요청만 받습니다. 인증 미들웨어는 토큰을 제거하고 검증한 호출자와 수신 서비스만 요청 내부에 남깁니다. 게이트웨이 경유 요청이나 이름만 선언한 요청에는 이 증명이 없습니다.
 - 데이터베이스 소유자 함수 `request_payout_limit`과 `approve_payout_limit`, 묶음용 `request_payout_batch_limit`과 `approve_payout_batch_limit`을 사용하는 요청자와 승인자는 서로 다른 개인 데이터베이스 로그인으로 접속해야 합니다. 마이그레이션은 이 함수의 실행 권한을 새로 부여하지 않습니다.
 - 격리된 지급 허가 처리기에도 검증된 banking-service 직접 요청이 필요합니다. 응답은 시도와 HTTP 요청을 식별합니다. 실행 중인 서비스에는 처리기를 등록하지 않습니다.
@@ -36,7 +36,7 @@ flowchart LR
 
 | 능력 | 상태 | 근거와 범위 |
 | --- | --- | --- |
-| 서비스는 이름을 증명하지 못한 호출자를 거절한다 | Verified | 로컬 클러스터의 `make k8s-smoke`가 거절돼야 하는 토큰을 보내 봅니다. `make compose-identity-smoke`는 격리된 원장이 토큰 없이 게이트웨이 이름만 보낸 요청을 거부하는지 확인합니다 |
+| 서비스는 이름을 증명하지 못한 호출자를 거절한다 | Verified | 로컬 클러스터의 `make k8s-smoke`가 거절돼야 하는 토큰을 보내 봅니다. `make smoke`는 Compose에서 서비스가 토큰 없는 호출, 토큰 없이 게이트웨이 이름만 보낸 호출, 게이트웨이 토큰에 다른 이름을 붙인 호출을 거절하는지 확인합니다 |
 | 코드가 허용한 호출자와 네트워크가 허용한 호출자가 같다 | Verified | `charts` 단계가 `callers.json`과 NetworkPolicy를 비교합니다 |
 | 허용되지 않은 호출을 네트워크가 막는다 | Partial | 로컬 클러스터는 막습니다. EKS는 막지 않습니다. [#202](https://github.com/chrysaor/jaypay-rs/issues/202) |
 | 규칙을 어긴 pod를 거절한다 | Implemented | `make deploy-dev`와 `make promote-prod`가 환경 저장소에 거절을 쓰고, 로컬 클러스터는 경고하며, `charts` 단계가 둘 다 렌더합니다. [0165](../../decisions/archive/0.20.0/0165-the-environment-repository-refuses-a-pod-that-breaks-a-pod-rule-and-this-repository-warns.md). AWS에서는 아직 돌지 않았습니다 |
