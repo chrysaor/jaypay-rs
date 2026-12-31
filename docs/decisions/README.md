@@ -8,6 +8,7 @@ Unreleased decisions stay here until their release ships. The release column nam
 
 | # | Decision | Release | Status | Evidence |
 | --- | --- | --- | --- | --- |
+| [0323](0323-the-sender-of-one-payout-for-each-payment-is-deleted.md) | The sender of one payout for each payment is deleted | 0.23.0 (unreleased) | accepted | [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073) |
 | [0322](0322-a-database-with-old-payouts-that-are-not-ended-does-not-start-and-the-ended-ones-are-kept-in-a-table-of-their-own.md) | A database with old payouts that are not ended does not start, and the ended ones are kept in a table of their own | 0.23.0 (unreleased) | accepted | [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073) |
 | [0320](0320-an-environment-on-0-23-0-does-not-go-back-to-the-old-payouts.md) | An environment on 0.23.0 does not go back to the old payouts | 0.23.0 (unreleased) | accepted | [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073) |
 | [0319](0319-a-batch-is-one-payout-in-the-lists-the-report-and-the-alert.md) | A batch is one payout in the lists, the report and the alert | 0.23.0 (unreleased) | accepted | [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073) |

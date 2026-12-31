@@ -8,7 +8,7 @@ WITH refunds AS (
     SELECT franchise_id, payment_status, payout_owed, payout_posted_at, payout_offset,
            payout, refunded_amount, refunded_fee,
            payout_started_at IS NOT NULL OR payout_posted_at IS NOT NULL
-           OR EXISTS (SELECT 1 FROM payout_payment WHERE payout_payment.payment_id = payment.payment_id)
+           OR EXISTS (SELECT 1 FROM old_payout WHERE old_payout.payment_id = payment.payment_id)
                AS started
     FROM payment
 ), payments AS (

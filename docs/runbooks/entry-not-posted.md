@@ -6,7 +6,7 @@ money-service did not post an entry of the ledger, so the payment, the top-up or
 
 payment-service and remittance-service void a debit or a credit that meets it under its request id and stop sending it, see [0150](../decisions/archive/0.19.0/0150-a-caller-voids-a-change-the-ledger-cannot-post-and-stops-sending-it-again.md). What waits for a person once the defect is fixed:
 
-- A payout: the payment is held with `ENTRY_NOT_POSTABLE`. Settle it again.
+- A payout: a run of `pay-merchants-by-batch` holds the payment with `LEDGER_REFUSED` and asks the ledger for it again in each run, so nothing waits for a person. A payment that the sender of 0.22.0 held with `ENTRY_NOT_POSTABLE` is different: no run asks the ledger for it again. Settle it again on the Unpaid payments page: that takes the hold away and moves no money, and the next run of `pay-merchants-by-batch` quotes the payment again, see [the unpaid payments](payout-stop.md#the-unpaid-payments-and-the-actions-on-a-payout).
 - A refund of a payment: it stays `REQUESTED` with `ledgerDefectAt` in `GET /settlement/refunds?status=REQUESTED`, and its payment is not paid out, nor any payout of the merchant for a refund after the payout. Ask again. It cannot be closed, so fix the defect first.
 - A refund of a remittance: it is listed with `refundRefusal` `ENTRY_NOT_POSTABLE`. Try again, or close the refused refund, which asks the ledger first.
 

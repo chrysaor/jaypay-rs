@@ -36,9 +36,9 @@ Settlement의 `Refunds`를 엽니다. 목록은 상태별로 `GET /settlement/re
 
 근거 · [Refunds.tsx](../../../frontend/apps/settlement/src/screens/Refunds.tsx) · [refund.ts](../../../frontend/apps/settlement/src/api/refund.ts)
 
-## operator-payouts | 지급에 `The bank still has not answered.`가 뜨면 어떻게 하나요?
+## operator-payouts | 지급에 `Unconfirmed`가 뜨면 무슨 뜻인가요?
 
-`Payouts`에서 지급 건, 원래 결제 및 `Payment status`를 함께 확인합니다. 이 문구는 `UNCONFIRMED`일 때 표시됩니다. 권한이 있고 버튼이 표시되면 `Ask the bank again`으로 `POST /settlement/payouts/{payoutId}/ask-again`에 조회를 보냅니다. 은행 근거가 확정될 때까지 미확인으로 처리합니다. 새 시도를 검토할 때는 현재 상태에서 제공되는 조치부터 확인하세요. 은행 답변 없이 종료된 지급은 은행이 미지급을 확인할 때까지 새 시도가 보류됩니다.
+`Payouts`에서 지급 건, 그 결제들 및 `Payment status`를 함께 확인합니다. `Unconfirmed`는 `UNCONFIRMED`일 때 표시되며, 은행이 이체가 나갔는지 아직 답하지 않았다는 뜻입니다. 은행 근거가 확정될 때까지 미확인으로 처리합니다. 0.23.0부터 이 화면에는 지급에 대한 조치가 없습니다. `pay-merchants-by-batch` 작업이 실행될 때마다 묶음을 은행에 다시 조회하고, 돈이 움직이지 않은 묶음의 결제는 다음 실행의 묶음으로 넘어갑니다. 0.23.0 이전의 결제 건별 지급은 이미 끝난 기록이며 다시 보내지 않습니다.
 
 근거 · [Payouts.tsx](../../../frontend/apps/settlement/src/screens/Payouts.tsx) · [payout.ts](../../../frontend/apps/settlement/src/api/payout.ts)
 
