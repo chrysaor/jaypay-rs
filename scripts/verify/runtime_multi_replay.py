@@ -19,13 +19,16 @@ from runtime_reports import timestamp
 SOURCES = {"daily": ("A", "B"), "runtime": ("A", "C")}
 
 
-def register(db, scope, initial, reference, ledger, marker, plans, receipts, unlisted, now):
+def register(db, scope, initial, reference, ledger, marker, plans, receipts, unlisted, now, releases, proofs):
     targets = {key: plan_target(plan) for key, plan in plans.items()}
     expected = {source: sorted(targets[k] for k in keys) for source, keys in SOURCES.items()}
     launches = {source: {targets[k]: receipts.get(source + ":" + k) for k in keys}
                 for source, keys in SOURCES.items()}
-    context = dict(repository="example/repo", approved="fixture", environments=["lab"], release=[],
-                   dependencies=sorted(targets.values()), catalog=[], references={}, policy=revision([]),
+    references = {} if proofs is None else proofs
+    require(references.keys() <= set(releases) <= set(targets.values()))
+    context = dict(repository="example/repo", approved="fixture", environments=["lab"], release=sorted(releases),
+                   dependencies=sorted(set(targets.values()) - set(releases)), catalog=[], references=references,
+                   policy=revision([]),
                    date=now.date().isoformat(), scope=scope, inputs=revision(plans), receipts=launches,
                    trace=revision([initial, reference, ledger, marker]), unlisted=unlisted)
     slot = Slot(plans["A"]["batch"], context, expected, timestamp(plans["A"]["starts"]), timestamp(plans["A"]["deadline"]))
@@ -63,7 +66,7 @@ def notices(db, categories):
 
 
 def exercise(db, scope, initial, reference, observed, ledger, marker, plans, reports, receipts, now,
-             granted, fault=None):
+             granted, fault=None, releases=(), proofs=None):
     if db("SELECT to_regclass('scan_parts') IS NULL") == "t":
         for schema in ("runtime_coverage", "runtime_multi"):
             db(Path(__file__).with_name(schema + ".sql").read_text())
@@ -71,7 +74,7 @@ def exercise(db, scope, initial, reference, observed, ledger, marker, plans, rep
         unlisted = classify(scope, initial, reference, observed, ledger, marker, plans)
     except INVALID:
         unlisted = None
-    slot = register(db, scope, initial, reference, ledger, marker, plans, receipts, unlisted, now)
+    slot = register(db, scope, initial, reference, ledger, marker, plans, receipts, unlisted, now, releases, proofs)
     batch = slot.batch
     reader, _, cursor = json.loads(db(f"SELECT resume_trace('{batch}')"))
 
