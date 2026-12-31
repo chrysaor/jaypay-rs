@@ -126,7 +126,7 @@ fn due(row: &PgRow) -> Result<MerchantDue, StoreFailed> {
     })
 }
 
-fn batch(row: &PgRow) -> Result<PayoutBatch, StoreFailed> {
+pub(super) fn batch(row: &PgRow) -> Result<PayoutBatch, StoreFailed> {
     Ok(PayoutBatch {
         batch_id: row.try_get("batch_id").map_err(failed)?,
         merchant: member(row, "merchant_id")?,

@@ -54,11 +54,12 @@ describe('unpaid payments', () => {
     expect(other.getByText('Payout confirmation pending')).toBeInTheDocument()
     expect(other.getByText('Payout 5, UNCONFIRMED')).toBeInTheDocument()
   })
-  test('a payment whose payout is prepared and has no outcome says what it can wait for', async () => {
+  test('a payment in a batch without an outcome says so, also after a refusal of the old sender, and when a payment is late', async () => {
     fakeRoutes({
       ...signedInAs('settlement-operator'),
       [unpaidRoute]: queue([
         { ...unpaid, paymentId: 45, reason: 'PAYOUT_UNCONFIRMED', payoutPrepared: true },
+        { ...unpaid, paymentId: 46, reason: 'PAYOUT_UNCONFIRMED', payoutId: 6, payoutStatus: 'REFUSED', payoutPrepared: true },
         { ...unconfirmedPayment, payoutPrepared: false },
       ]),
     })
@@ -66,10 +67,13 @@ describe('unpaid payments', () => {
 
     const row = within(await screen.findByRole('row', { name: /#45/ }))
     expect(row.getByText('Payout confirmation pending')).toBeInTheDocument()
-    expect(row.getByText('Prepared as settlement-45, no outcome yet')).toBeInTheDocument()
+    expect(row.getByText('In a batch without an outcome yet')).toBeInTheDocument()
+    expect(
+      within(screen.getByRole('row', { name: /#46/ })).getByText('Payout 6, REFUSED, now in a batch without an outcome yet'),
+    ).toBeInTheDocument()
     expect(within(screen.getByRole('row', { name: /#42/ })).getByText('Payout 5, UNCONFIRMED')).toBeInTheDocument()
     expect(
-      screen.getByText(/A prepared payout without an outcome waits for the ledger to let it go, which a stop, a verification of the round or a limit that is missing or used up holds back, or for the answer of the bank, or the ledger closed it on a refusal of the bank\. This list cannot tell which\./),
+      screen.getByText(/The alert PaidPaymentNotPaidOut fires when a payout is an hour past due.* due at 09:00 of the banking day after the payment.*A batch without an outcome waits for the ledger to let it go/),
     ).toBeInTheDocument()
   })
 

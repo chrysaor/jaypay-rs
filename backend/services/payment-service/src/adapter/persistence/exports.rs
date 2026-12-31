@@ -6,7 +6,7 @@ use super::{PgStore, failed};
 use crate::{
     application::{Exports, StoreFailed},
     domain::{
-        NegativeBalance, PreparedPayout, StoredMismatch, UnpaidPayment,
+        BatchPayout, NegativeBalance, StoredMismatch, UnpaidPayment,
         export::{ExportRecord, NewExport, Selected},
     },
 };
@@ -102,12 +102,11 @@ impl Exports for PgStore {
         let query = match selected {
             Selected::Payouts(status) => sqlx::query(
                 "SELECT (SELECT count(*) FROM payout WHERE payout_status = $1) \
-                          + (SELECT count(*) FROM payout_preparation \
-                             WHERE claimed_at IS NOT NULL \
-                               AND (transaction_number IS NOT NULL) = $2) AS found",
+                          + (SELECT count(*) FROM payout_batch \
+                             WHERE coalesce(outcome, 'OPEN') = $2) AS found",
             )
             .bind(status.as_str())
-            .bind(PreparedPayout::moved_under(status)),
+            .bind(BatchPayout::outcome_under(status)),
             Selected::Refunds(status) => {
                 sqlx::query("SELECT count(*) AS found FROM refund WHERE refund_status = $1")
                     .bind(status.as_str())

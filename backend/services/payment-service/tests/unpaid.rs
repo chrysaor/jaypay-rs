@@ -1,10 +1,14 @@
 mod support;
 
+use jaypay_business_zone::BusinessZone;
+use payment_service::domain::payout_day::PayoutsDue;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use support::{Payment, error};
 
 const STAFF: &str = "operator-kim";
+const OLDEST_AGE: &str = "jaypay_settlement_oldest_unpaid_payment_age_seconds";
+const MOST_OVERDUE: &str = "jaypay_settlement_most_overdue_payout_seconds";
 const ACCOUNT: (&str, &str) = ("jaybank", "100-1");
 const OTHER: (&str, &str) = ("otherbank", "200-2");
 const BALANCED_NO_LONGER: &str =
@@ -389,6 +393,11 @@ async fn the_gauges_count_the_unpaid_payments_of_each_reason_and_the_age_of_the_
     .unwrap();
     let waited_at_most = 7210 + approved_two_hours_ago.elapsed().as_secs() as i64;
     assert!((7190..waited_at_most).contains(&oldest), "{oldest}");
+    assert_eq!(
+        gauge(&metrics, MOST_OVERDUE, "NOT_TRIED"),
+        Some(oldest.to_string()),
+        "while the batches are off a payout is due when its payment is paid"
+    );
     for reason in [
         "MERCHANT_SWITCHED_OFF",
         "LEDGER_REFUSED",
@@ -415,6 +424,11 @@ async fn the_gauges_count_the_unpaid_payments_of_each_reason_and_the_age_of_the_
             Some("0"),
             "{reason}"
         );
+        assert_eq!(
+            gauge(&metrics, MOST_OVERDUE, reason).as_deref(),
+            Some("0"),
+            "{reason}"
+        );
     }
     service.jaypay.with(|ledger| {
         ledger.accounts.insert(
@@ -432,6 +446,50 @@ async fn the_gauges_count_the_unpaid_payments_of_each_reason_and_the_age_of_the_
         .as_deref(),
         Some("0")
     );
+}
+
+#[tokio::test]
+async fn a_payment_that_waits_for_its_payout_day_ages_without_being_past_due() {
+    let service = Payment::start_with(
+        support::Postgres::start().await,
+        payment_service::Policy {
+            payouts_due: PayoutsDue::OnPayoutDays(BusinessZone::named("Asia/Tokyo").unwrap()),
+            ..support::test_policy()
+        },
+    )
+    .await;
+    let merchant = service.merchant_whose_account_banking_lost().await;
+    let seconds = async |service: &Payment, name: &str| -> i64 {
+        gauge(&service.metrics().await, name, "NOT_TRIED")
+            .unwrap()
+            .parse()
+            .unwrap()
+    };
+    let paid = async |hours_ago: i64| {
+        let payment = service.paid(&merchant, 1000).await;
+        sqlx::query(
+            "UPDATE payment SET approved_at = now() - $2 * interval '1 hour' WHERE payment_id = $1",
+        )
+        .bind(payment)
+        .bind(hours_ago)
+        .execute(service.database.pool())
+        .await
+        .unwrap();
+    };
+
+    paid(2).await;
+    payment_service::settle_once(&service.payments, &service.gauges).await;
+    assert!(seconds(&service, OLDEST_AGE).await >= 7200);
+    assert_eq!(seconds(&service, MOST_OVERDUE).await, 0);
+
+    paid(480).await;
+    payment_service::settle_once(&service.payments, &service.gauges).await;
+    let (age, overdue) = (
+        seconds(&service, OLDEST_AGE).await,
+        seconds(&service, MOST_OVERDUE).await,
+    );
+    assert!(overdue > 3600, "{overdue}");
+    assert!(overdue < age, "{overdue} {age}");
 }
 
 #[tokio::test]

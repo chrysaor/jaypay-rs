@@ -8,6 +8,7 @@ use payment_service::{
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use support::{Payment, test_policy};
+use uuid::Uuid;
 
 const OLD_ACCOUNT: (&str, &str) = ("old-bank", "500-1");
 
@@ -24,44 +25,102 @@ async fn sent_by_the_old_sender(service: &Payment, merchant: &str) -> i64 {
     payment
 }
 
-async fn changed(service: &Payment, sql: &'static str, payment: i64) {
-    let changed = sqlx::query(sql)
-        .bind(payment)
+struct Batch {
+    id: Uuid,
+    payments: Vec<i64>,
+}
+
+impl Batch {
+    fn request(&self) -> String {
+        format!("payout-batch-{}", self.id)
+    }
+}
+
+async fn batched(service: &Payment, merchant: &str, payments: usize) -> Batch {
+    let mut covered = Vec::new();
+    for _ in 0..payments {
+        covered.push(service.paid(merchant, 9700).await);
+    }
+    batch_of(service, merchant, covered).await
+}
+
+async fn batch_of(service: &Payment, merchant: &str, payments: Vec<i64>) -> Batch {
+    let id = Uuid::now_v7();
+    let mut together = service.database.begin().await.unwrap();
+    for of_the_payments in [
+        "UPDATE payment SET payout_started_at = now(), payout_owed = payout, payout_offset = 0, \
+             payout_fee = fee, payout_quote = 1, payout_posted_at = now() \
+         WHERE payment_id = ANY($1)",
+        "INSERT INTO payout_preparation (payment_id, batch_source) \
+         SELECT unnest($1::bigint[]), 'QUOTE' ON CONFLICT DO NOTHING",
+    ] {
+        sqlx::query(of_the_payments)
+            .bind(&payments)
+            .execute(&mut *together)
+            .await
+            .unwrap();
+    }
+    for of_the_batch in [
+        "INSERT INTO payout_batch (batch_id, merchant_id, payout_day, amount, payments, made_at, \
+             linked_to, linked_payments, linked_amount, linked_at) \
+         SELECT $2, franchise_id, date '2027-01-04' + (SELECT count(*)::int FROM payout_batch), \
+             sum(payout), count(*), clock_timestamp(), max(payment_id), count(*), sum(payout), now() \
+         FROM payment WHERE payment_id = ANY($1) GROUP BY franchise_id",
+        "INSERT INTO payout_batch_payment (batch_id, payment_id) SELECT $2, unnest($1::bigint[])",
+    ] {
+        sqlx::query(of_the_batch)
+            .bind(&payments)
+            .bind(id)
+            .execute(&mut *together)
+            .await
+            .unwrap();
+    }
+    let paid_to: i64 =
+        sqlx::query_scalar("SELECT merchant_id FROM payout_batch WHERE batch_id = $1")
+            .bind(id)
+            .fetch_one(&mut *together)
+            .await
+            .unwrap();
+    assert_eq!(paid_to.to_string(), merchant);
+    together.commit().await.unwrap();
+    Batch { id, payments }
+}
+
+async fn concluded(service: &Payment, batch: &Batch, outcome: &str, transaction: Option<i64>) {
+    let moved = outcome == "MOVED";
+    sqlx::query(
+        "UPDATE payout_batch SET outcome = $2, concluded_at = clock_timestamp(), transaction_number = $3, \
+             settled_payments = CASE WHEN $4 THEN payments ELSE 0 END, \
+             settled_to = CASE WHEN $4 THEN linked_to END, settled_at = CASE WHEN $4 THEN now() END \
+         WHERE batch_id = $1",
+    )
+    .bind(batch.id)
+    .bind(outcome)
+    .bind(transaction)
+    .bind(moved)
+    .execute(service.database.pool())
+    .await
+    .unwrap();
+    if moved {
+        sqlx::query(
+            "UPDATE payment SET payment_status = 'SETTLED', settled_at = now() \
+             WHERE payment_id = ANY($1) AND payment_status = 'PAID'",
+        )
+        .bind(&batch.payments)
         .execute(service.database.pool())
         .await
         .unwrap();
-    assert_eq!(changed.rows_affected(), 1, "{sql}");
-}
-
-async fn prepared(service: &Payment, merchant: &str) -> i64 {
-    let payment = service.paid(merchant, 9700).await;
-    for sql in [
-        "UPDATE payment SET payout_started_at = now(), payout_owed = payout, payout_offset = 0, \
-             payout_fee = fee, payout_quote = 1, payout_posted_at = now() WHERE payment_id = $1",
-        "INSERT INTO payout_preparation (payment_id, claimed_at, account_id, control_incarnation, \
-             obligation_revision) VALUES ($1, now(), 1, gen_random_uuid(), 1)",
-    ] {
-        changed(service, sql, payment).await;
-    }
-    payment
-}
-
-async fn moved(service: &Payment, payment: i64) {
-    for sql in [
-        "UPDATE payout_preparation SET transaction_number = 101 WHERE payment_id = $1",
-        "UPDATE payment SET payment_status = 'SETTLED', settled_at = now() WHERE payment_id = $1",
-    ] {
-        changed(service, sql, payment).await;
     }
 }
 
-async fn returned(service: &Payment, payment: i64) {
-    changed(
-        service,
-        "UPDATE payout_preparation SET return_number = 102 WHERE payment_id = $1",
-        payment,
-    )
-    .await;
+async fn returned(service: &Payment, batch: &Batch, number: i64) {
+    let changed = sqlx::query("UPDATE payout_batch SET return_number = $2 WHERE batch_id = $1")
+        .bind(batch.id)
+        .bind(number)
+        .execute(service.database.pool())
+        .await
+        .unwrap();
+    assert_eq!(changed.rows_affected(), 1);
 }
 
 async fn listed(service: &Payment, query: &str) -> Value {
@@ -83,125 +142,147 @@ async fn of_merchant(service: &Payment, merchant: &str, query: &[(&str, &str)]) 
     body
 }
 
-fn payments_of(page: &Value) -> Vec<i64> {
+fn requests_of(page: &Value) -> Vec<String> {
     page["payouts"]
         .as_array()
         .unwrap()
         .iter()
-        .map(|payout| {
-            payout["paymentId"]
-                .as_i64()
-                .unwrap_or_else(|| payout["payments"][0]["paymentId"].as_i64().unwrap())
-        })
+        .map(|payout| payout["requestId"].as_str().unwrap().to_owned())
         .collect()
 }
 
-async fn registration_of(service: &Payment, payment: i64) -> i64 {
-    sqlx::query_scalar("SELECT account_id FROM payout_preparation WHERE payment_id = $1")
-        .bind(payment)
-        .fetch_one(service.database.pool())
-        .await
-        .unwrap()
+fn of_the_old(payment: i64) -> String {
+    format!("settlement-{payment}")
 }
 
 #[tokio::test]
-async fn staff_see_a_prepared_payout_beside_one_of_the_old_sender_through_its_outcome_and_return() {
+async fn staff_see_a_batch_as_one_payout_beside_one_of_the_old_sender_through_its_outcome_and_return()
+ {
     let service = Payment::start().await;
     let merchant = service
         .merchant_with_account(OLD_ACCOUNT.0, OLD_ACCOUNT.1)
         .await;
     let old = sent_by_the_old_sender(&service, &merchant).await;
-    let new = prepared(&service, &merchant).await;
+    let batch = batched(&service, &merchant, 3).await;
 
     let unconfirmed = listed(&service, "status=UNCONFIRMED").await;
-    assert_eq!(payments_of(&unconfirmed), [new, old], "{unconfirmed}");
+    assert_eq!(
+        requests_of(&unconfirmed),
+        [batch.request(), of_the_old(old)],
+        "{unconfirmed}"
+    );
     assert_eq!(unconfirmed["nextBefore"], Value::Null);
-    let (of_new, of_old) = (&unconfirmed["payouts"][0], &unconfirmed["payouts"][1]);
-    assert_eq!(of_new["prepared"], true, "{of_new}");
-    assert_eq!(of_new["payoutId"], Value::Null);
-    assert_eq!(of_new["publicId"], Value::Null);
-    assert_eq!(of_new["requestId"], format!("settlement-{new}"));
-    assert_eq!(of_new["attempt"], 1);
-    assert_eq!(of_new["merchantId"], merchant.as_str());
-    assert_eq!(of_new["amount"], 9700);
-    assert_eq!(of_new["bankName"], Value::Null);
-    assert_eq!(of_new["bankAccountNumber"], Value::Null);
-    assert_eq!(
-        of_new["accountRegistration"],
-        registration_of(&service, new).await
-    );
-    assert_eq!(of_new["payoutStatus"], "UNCONFIRMED");
-    assert_eq!(of_new["paymentStatus"], "PAID");
-    assert_eq!(of_new["lastAttempt"], true);
-    assert!(of_new["requestedAt"].is_string(), "{of_new}");
-    assert_eq!(of_new["answeredAt"], Value::Null);
-    assert_eq!(of_new["transactionNumber"], Value::Null);
-    assert_eq!(of_new["returnNumber"], Value::Null);
-    assert!(of_new["waitingSeconds"].is_i64(), "{of_new}");
-    assert_eq!(of_old["prepared"], false, "{of_old}");
+    let (of_batch, of_old) = (&unconfirmed["payouts"][0], &unconfirmed["payouts"][1]);
+    for (name, expected) in [
+        ("batchId", json!(batch.id.to_string())),
+        ("payoutDay", json!("2027-01-04")),
+        ("paymentCount", json!(3)),
+        ("payoutId", Value::Null),
+        ("publicId", Value::Null),
+        ("paymentId", Value::Null),
+        ("attempt", Value::Null),
+        ("merchantId", json!(merchant)),
+        ("amount", json!(29100)),
+        ("bankName", Value::Null),
+        ("bankAccountNumber", Value::Null),
+        ("payoutStatus", json!("UNCONFIRMED")),
+        ("paymentStatus", Value::Null),
+        ("answeredAt", Value::Null),
+        ("transactionNumber", Value::Null),
+        ("returnNumber", Value::Null),
+        ("outcome", Value::Null),
+    ] {
+        assert_eq!(of_batch[name], expected, "{name} of {of_batch}");
+    }
+    assert!(of_batch["requestedAt"].is_string(), "{of_batch}");
+    assert!(of_batch["waitingSeconds"].is_i64(), "{of_batch}");
     assert!(of_old["payoutId"].is_i64(), "{of_old}");
+    assert_eq!(of_old["paymentId"], old);
+    assert_eq!(of_old["paymentCount"], 1);
+    assert_eq!(of_old["batchId"], Value::Null, "{of_old}");
+    assert_eq!(of_old["payoutDay"], Value::Null, "{of_old}");
     assert_eq!(of_old["bankAccountNumber"], OLD_ACCOUNT.1);
-    assert_eq!(of_old["accountRegistration"], Value::Null);
-    assert_eq!(of_old["transactionNumber"], Value::Null);
-    assert!(payments_of(&listed(&service, "status=PAID").await).is_empty());
 
-    moved(&service, new).await;
+    concluded(&service, &batch, "MOVED", Some(101)).await;
     assert_eq!(
-        payments_of(&listed(&service, "status=UNCONFIRMED").await),
-        [old]
+        requests_of(&listed(&service, "status=UNCONFIRMED").await),
+        [of_the_old(old)]
     );
     let paid = listed(&service, "status=PAID").await;
-    assert_eq!(payments_of(&paid), [new], "{paid}");
-    let of_new = &paid["payouts"][0];
-    assert_eq!(of_new["payoutStatus"], "PAID");
-    assert_eq!(of_new["paymentStatus"], "SETTLED");
-    assert_eq!(of_new["transactionNumber"], 101);
-    assert_eq!(of_new["returnNumber"], Value::Null);
-    assert!(of_new["answeredAt"].is_string(), "{of_new}");
+    assert_eq!(requests_of(&paid), [batch.request()], "{paid}");
+    assert_eq!(paid["payouts"][0]["transactionNumber"], 101);
+    assert_eq!(paid["payouts"][0]["returnNumber"], Value::Null);
+    assert!(paid["payouts"][0]["answeredAt"].is_string(), "{paid}");
 
-    returned(&service, new).await;
+    returned(&service, &batch, 102).await;
     let paid = listed(&service, "status=PAID").await;
-    assert_eq!(payments_of(&paid), [new], "{paid}");
+    assert_eq!(requests_of(&paid), [batch.request()], "{paid}");
     assert_eq!(paid["payouts"][0]["transactionNumber"], 101);
     assert_eq!(paid["payouts"][0]["returnNumber"], 102);
-    for status in [
-        "PROCESSING",
-        "NOT_SENT",
-        "REFUSED",
-        "PAID_DESPITE_REFUSAL",
-        "NEEDS_REVIEW",
-        "CLOSED_AS_PAID",
-        "CLOSED_AS_NOT_PAID",
-        "CLOSED_BUT_PAID",
+}
+
+#[tokio::test]
+async fn a_batch_that_paid_nothing_is_listed_to_staff_under_what_became_of_it_and_nowhere_else() {
+    let service = Payment::start().await;
+    let merchant = service.merchant().await;
+    let refused = batched(&service, &merchant, 1).await;
+    concluded(&service, &refused, "REFUSED", Some(201)).await;
+    let not_sent = batched(&service, &merchant, 1).await;
+    concluded(&service, &not_sent, "NOT_SENT", None).await;
+    let cancelled = batched(&service, &merchant, 1).await;
+    concluded(&service, &cancelled, "CANCELLED", None).await;
+
+    for (status, batch, outcome) in [
+        ("REFUSED", Some(&refused), Value::Null),
+        ("NOT_SENT", Some(&not_sent), Value::Null),
+        ("CLOSED_AS_NOT_PAID", Some(&cancelled), json!("BANK_VOIDED")),
+        ("UNCONFIRMED", None, Value::Null),
+        ("PAID", None, Value::Null),
+        ("PROCESSING", None, Value::Null),
+        ("PAID_DESPITE_REFUSAL", None, Value::Null),
+        ("NEEDS_REVIEW", None, Value::Null),
+        ("CLOSED_AS_PAID", None, Value::Null),
+        ("CLOSED_BUT_PAID", None, Value::Null),
     ] {
-        let none = listed(&service, &format!("status={status}")).await;
-        assert!(payments_of(&none).is_empty(), "{status} {none}");
+        let page = listed(&service, &format!("status={status}")).await;
+        let expected: Vec<String> = batch.into_iter().map(Batch::request).collect();
+        assert_eq!(requests_of(&page), expected, "{status} {page}");
+        if batch.is_some() {
+            assert_eq!(page["payouts"][0]["payoutStatus"], status, "{page}");
+            assert_eq!(page["payouts"][0]["outcome"], outcome, "{page}");
+        }
     }
 }
 
 #[tokio::test]
-async fn a_merchant_reads_its_prepared_payouts_beside_those_of_the_old_sender() {
+async fn a_merchant_reads_its_batches_beside_the_payouts_of_the_old_sender() {
     let service = Payment::start().await;
     let merchant = service
         .merchant_with_account(OLD_ACCOUNT.0, OLD_ACCOUNT.1)
         .await;
     let other = service.merchant_with_account("bank", "500-9").await;
     let old = sent_by_the_old_sender(&service, &merchant).await;
-    let waiting = prepared(&service, &merchant).await;
-    let paid = prepared(&service, &merchant).await;
-    let of_another = prepared(&service, &other).await;
-    moved(&service, paid).await;
+    let waiting = batched(&service, &merchant, 1).await;
+    let paid = batched(&service, &merchant, 2).await;
+    let of_another = batched(&service, &other, 1).await;
+    concluded(&service, &paid, "MOVED", Some(101)).await;
 
     let page = of_merchant(&service, &merchant, &[]).await;
-    assert_eq!(payments_of(&page), [paid, waiting, old], "{page}");
+    assert_eq!(
+        requests_of(&page),
+        [paid.request(), waiting.request(), of_the_old(old)],
+        "{page}"
+    );
     assert_eq!(page["nextBefore"], Value::Null);
     let all = page["payouts"].as_array().unwrap();
-    for (payout, status, reason, answered) in [
-        (&all[0], "PAID", Value::Null, true),
+    for (payout, status, reason, amount, payments, answered) in [
+        (&all[0], "PAID", Value::Null, 19400, &paid.payments, true),
         (
             &all[1],
             "UNCONFIRMED",
             Value::from("PAYOUT_UNCONFIRMED"),
+            9700,
+            &waiting.payments,
             false,
         ),
     ] {
@@ -210,39 +291,137 @@ async fn a_merchant_reads_its_prepared_payouts_beside_those_of_the_old_sender() 
         assert_eq!(payout["payoutStatus"], status, "{payout}");
         assert_eq!(payout["notPaidReason"], reason, "{payout}");
         assert_eq!(payout["refusalCode"], Value::Null, "{payout}");
-        assert_eq!(payout["amount"], 9700, "{payout}");
+        assert_eq!(payout["amount"], amount, "{payout}");
         assert_eq!(payout["bankName"], Value::Null, "{payout}");
         assert_eq!(payout["bankAccountNumber"], Value::Null, "{payout}");
         assert_eq!(payout["returned"], false, "{payout}");
-        assert_eq!(payout["payments"].as_array().unwrap().len(), 1, "{payout}");
-        assert_eq!(payout["payments"][0]["attempt"], 1, "{payout}");
+        assert!(payout["payoutDay"].is_string(), "{payout}");
+        assert_eq!(payout["paymentCount"], payments.len(), "{payout}");
+        let named: Vec<i64> = payout["payments"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|payment| payment["paymentId"].as_i64().unwrap())
+            .collect();
+        assert_eq!(&named, payments, "{payout}");
         assert!(payout["requestedAt"].is_string(), "{payout}");
         assert_eq!(payout["answeredAt"].is_string(), answered, "{payout}");
     }
-    assert_eq!(all[0]["requestId"], format!("settlement-{paid}"));
     assert!(all[2]["payoutId"].is_i64(), "{}", all[2]);
     assert_eq!(all[2]["bankAccountNumber"], OLD_ACCOUNT.1);
     assert_eq!(all[2]["returned"], false);
+    assert_eq!(all[2]["payoutDay"], Value::Null);
+    assert_eq!(all[2]["paymentCount"], 1);
     assert_eq!(
-        payments_of(&of_merchant(&service, &other, &[]).await),
-        [of_another]
+        requests_of(&of_merchant(&service, &other, &[]).await),
+        [of_another.request()]
     );
 
-    returned(&service, paid).await;
-    let page = of_merchant(&service, &merchant, &[]).await;
-    assert_eq!(page["payouts"][0]["payoutStatus"], "PAID", "{page}");
-    assert_eq!(page["payouts"][0]["returned"], true, "{page}");
-    assert_eq!(page["payouts"][0]["notPaidReason"], Value::Null, "{page}");
-
     let at = |index: usize| all[index]["requestedAt"].as_str().unwrap().to_owned();
-    let only_the_first_claim =
+    let only_the_first_batch =
         of_merchant(&service, &merchant, &[("from", &at(1)), ("to", &at(0))]).await;
-    assert_eq!(payments_of(&only_the_first_claim), [waiting]);
+    assert_eq!(requests_of(&only_the_first_batch), [waiting.request()]);
     let before_any = of_merchant(&service, &merchant, &[("to", &at(2))]).await;
-    assert!(payments_of(&before_any).is_empty(), "{before_any}");
+    assert!(requests_of(&before_any).is_empty(), "{before_any}");
 }
 
-async fn every_page(service: &Payment, path: &str, size: usize) -> Vec<i64> {
+#[tokio::test]
+async fn a_merchant_sees_no_batch_that_was_not_sent_and_counts_money_that_came_back_once() {
+    let service = Payment::start().await;
+    let merchant = service.merchant().await;
+    let not_sent = batched(&service, &merchant, 2).await;
+    concluded(&service, &not_sent, "NOT_SENT", None).await;
+    let cancelled = batch_of(&service, &merchant, not_sent.payments.clone()).await;
+    concluded(&service, &cancelled, "CANCELLED", Some(301)).await;
+    assert!(
+        requests_of(&of_merchant(&service, &merchant, &[]).await).is_empty(),
+        "a payout that was never paid looks like one"
+    );
+
+    let refused = batch_of(&service, &merchant, not_sent.payments.clone()).await;
+    concluded(&service, &refused, "REFUSED", Some(302)).await;
+    let sent_back = batch_of(&service, &merchant, not_sent.payments.clone()).await;
+    concluded(&service, &sent_back, "MOVED", Some(303)).await;
+    returned(&service, &sent_back, 304).await;
+    let again = batch_of(&service, &merchant, not_sent.payments.clone()).await;
+    concluded(&service, &again, "MOVED", Some(305)).await;
+
+    let page = of_merchant(&service, &merchant, &[]).await;
+    let seen: Vec<(String, &str, bool, &Value)> = page["payouts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|payout| {
+            (
+                payout["requestId"].as_str().unwrap().to_owned(),
+                payout["payoutStatus"].as_str().unwrap(),
+                payout["returned"].as_bool().unwrap(),
+                &payout["notPaidReason"],
+            )
+        })
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            (again.request(), "PAID", false, &Value::Null),
+            (sent_back.request(), "PAID", true, &Value::Null),
+            (
+                refused.request(),
+                "REFUSED",
+                false,
+                &Value::from("PAYOUT_REFUSED")
+            ),
+        ],
+        "{page}"
+    );
+    let received: i64 = page["payouts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|payout| payout["payoutStatus"] == "PAID" && payout["returned"] == false)
+        .map(|payout| payout["amount"].as_i64().unwrap())
+        .sum();
+    assert_eq!(received, 19400, "{page}");
+}
+
+#[tokio::test]
+async fn a_large_batch_names_its_first_hundred_payments_and_counts_them_all() {
+    let service = Payment::start().await;
+    let merchant = service.merchant().await;
+    let batch = batched(&service, &merchant, 103).await;
+
+    let page = of_merchant(&service, &merchant, &[]).await;
+    let payout = &page["payouts"][0];
+    assert_eq!(payout["paymentCount"], 103);
+    let named = payout["payments"].as_array().unwrap();
+    assert_eq!(named.len(), 100);
+    assert_eq!(named[0]["paymentId"], batch.payments[0]);
+    assert_eq!(named[99]["paymentId"], batch.payments[99]);
+}
+
+#[tokio::test]
+async fn a_payment_that_was_kept_whole_for_what_the_merchant_owes_is_in_no_list_of_payouts() {
+    let service = Payment::start().await;
+    let merchant = service.merchant().await;
+    let kept = service.paid(&merchant, 9700).await;
+    sqlx::query(
+        "UPDATE payment SET payout_started_at = now(), payout_owed = payout, payout_offset = payout, \
+             payout_fee = fee, payout_quote = 1, payout_posted_at = now(), \
+             payment_status = 'SETTLED', settled_at = now() WHERE payment_id = $1",
+    )
+    .bind(kept)
+    .execute(service.database.pool())
+    .await
+    .unwrap();
+
+    assert!(requests_of(&of_merchant(&service, &merchant, &[]).await).is_empty());
+    for status in PayoutStatus::ALL {
+        let page = listed(&service, &format!("status={}", status.as_str())).await;
+        assert!(requests_of(&page).is_empty(), "{page}");
+    }
+}
+
+async fn every_page(service: &Payment, path: &str, size: usize) -> Vec<String> {
     let mut read = Vec::new();
     let mut before: Option<String> = None;
     for _ in 0..20 {
@@ -259,13 +438,13 @@ async fn every_page(service: &Payment, path: &str, size: usize) -> Vec<i64> {
             )
             .await;
         assert_eq!(status, StatusCode::OK, "{page}");
-        let payments = payments_of(&page);
-        assert!(payments.len() <= size, "{page}");
-        read.extend(payments);
+        let requests = requests_of(&page);
+        assert!(requests.len() <= size, "{page}");
+        read.extend(requests);
         match &page["nextBefore"] {
             Value::Null => return read,
             Value::String(mark) => {
-                assert!(mark.starts_with("prepared-"), "{page}");
+                assert!(mark.starts_with("batch-"), "{page}");
                 before = Some(mark.clone());
             }
             Value::Number(payout) => before = Some(payout.to_string()),
@@ -292,9 +471,14 @@ async fn the_pages_of_both_lists_name_every_payout_once_whatever_their_size() {
         .unwrap();
     let mut new = Vec::new();
     for _ in 0..3 {
-        new.push(prepared(&service, &merchant).await);
+        new.push(batched(&service, &merchant, 2).await);
     }
-    let expected: Vec<i64> = new.iter().rev().chain(old.iter().rev()).copied().collect();
+    let expected: Vec<String> = new
+        .iter()
+        .rev()
+        .map(Batch::request)
+        .chain(old.iter().rev().copied().map(of_the_old))
+        .collect();
 
     for size in 1..=7 {
         assert_eq!(
@@ -309,7 +493,7 @@ async fn the_pages_of_both_lists_name_every_payout_once_whatever_their_size() {
         );
     }
     let first = listed(&service, "status=UNCONFIRMED&size=2").await;
-    assert_eq!(first["nextBefore"], format!("prepared-{}", new[1]));
+    assert_eq!(first["nextBefore"], format!("batch-{}", new[1].id));
     let across = listed(&service, "status=UNCONFIRMED&size=4").await;
     assert!(across["nextBefore"].is_i64(), "{across}");
     assert_eq!(across["nextBefore"], across["payouts"][3]["payoutId"]);
@@ -317,13 +501,13 @@ async fn the_pages_of_both_lists_name_every_payout_once_whatever_their_size() {
     assert_eq!(exactly["nextBefore"], Value::Null);
 
     for mark in [
-        "prepared-",
-        "prepared-0",
-        "prepared-x",
+        "batch-",
+        "batch-0",
+        "batch-x",
         "0",
         "-3",
         "01",
-        "prepared-01",
+        "prepared-1",
         "x",
     ] {
         for path in [
@@ -342,13 +526,35 @@ async fn the_pages_of_both_lists_name_every_payout_once_whatever_their_size() {
 }
 
 #[tokio::test]
-async fn the_unpaid_payments_tell_a_prepared_payout_from_no_payout_and_from_one_of_the_old_sender()
-{
+async fn the_unpaid_payments_tell_a_payout_of_a_batch_from_no_payout_and_from_one_of_the_old_sender()
+ {
     let service = Payment::start().await;
     let merchant = service
         .merchant_with_account(OLD_ACCOUNT.0, OLD_ACCOUNT.1)
         .await;
     let old = sent_by_the_old_sender(&service, &merchant).await;
+    let of_a_refused_account = service.merchant_with_account("bank", "500-3").await;
+    service
+        .jaypay
+        .with(|ledger| ledger.refused_accounts.insert("500-3".to_owned()));
+    let handed_over = service.paid(&of_a_refused_account, 9700).await;
+    service
+        .instance(test_policy())
+        .settle_paid_payments()
+        .await
+        .unwrap();
+    let (_, refused) = service.get("/settlement/unpaid-payments").await;
+    assert!(
+        refused["payments"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|waiting| {
+                waiting["paymentId"] == handed_over && waiting["reason"] == "PAYOUT_REFUSED"
+            }),
+        "{refused}"
+    );
+    service.in_a_batch(handed_over, None).await;
     let new = service.paid(&merchant, 9700).await;
     service.in_a_batch(new, None).await;
     let untried = service.paid(&merchant, 9700).await;
@@ -373,19 +579,29 @@ async fn the_unpaid_payments_tell_a_prepared_payout_from_no_payout_and_from_one_
     assert_eq!(of_old["reason"], "PAYOUT_UNCONFIRMED", "{of_old}");
     assert_eq!(of_old["payoutPrepared"], false, "{of_old}");
     assert!(of_old["payoutId"].is_i64(), "{of_old}");
+    let of_handed_over = of(handed_over);
+    assert_eq!(
+        of_handed_over["reason"], "PAYOUT_UNCONFIRMED",
+        "{of_handed_over}"
+    );
+    assert_eq!(of_handed_over["payoutPrepared"], true, "{of_handed_over}");
+    assert_eq!(
+        of_handed_over["payoutStatus"], "REFUSED",
+        "{of_handed_over}"
+    );
     let of_untried = of(untried);
     assert_eq!(of_untried["reason"], "NOT_TRIED", "{of_untried}");
     assert_eq!(of_untried["payoutPrepared"], false, "{of_untried}");
 }
 
 #[tokio::test]
-async fn an_export_of_the_payouts_holds_the_prepared_ones_once_beside_those_of_the_old_sender() {
+async fn an_export_of_the_payouts_holds_a_batch_once_beside_those_of_the_old_sender() {
     let service = Payment::start().await;
     let merchant = service
         .merchant_with_account(OLD_ACCOUNT.0, OLD_ACCOUNT.1)
         .await;
     let old = sent_by_the_old_sender(&service, &merchant).await;
-    let new = prepared(&service, &merchant).await;
+    let batch = batched(&service, &merchant, 2).await;
 
     let response = service
         .client()
@@ -414,22 +630,26 @@ async fn an_export_of_the_payouts_holds_the_prepared_ones_once_beside_those_of_t
             .unwrap_or_else(|| panic!("no column {name}: {text}"))
     };
     assert_eq!(table.len(), 3, "{text}");
-    assert_eq!(table[1][column("paymentId")], new.to_string());
-    assert_eq!(table[1][column("prepared")], "true");
-    assert_eq!(table[1][column("payoutId")], "");
-    assert_eq!(table[1][column("requestId")], format!("settlement-{new}"));
-    assert_eq!(table[1][column("bankAccountLast4")], "");
-    assert_eq!(
-        table[1][column("accountRegistration")],
-        registration_of(&service, new).await.to_string()
-    );
+    for (name, expected) in [
+        ("batchId", batch.id.to_string()),
+        ("payoutDay", "2027-01-04".to_owned()),
+        ("paymentCount", "2".to_owned()),
+        ("amount", "19400".to_owned()),
+        ("requestId", batch.request()),
+        ("paymentId", String::new()),
+        ("payoutId", String::new()),
+        ("bankAccountLast4", String::new()),
+    ] {
+        assert_eq!(table[1][column(name)], expected, "{name}");
+    }
     assert_eq!(table[2][column("paymentId")], old.to_string());
-    assert_eq!(table[2][column("prepared")], "false");
+    assert_eq!(table[2][column("batchId")], "");
+    assert_eq!(table[2][column("paymentCount")], "1");
     assert_eq!(table[2][column("bankAccountLast4")], "00-1");
 }
 
 #[tokio::test]
-async fn the_count_of_an_export_counts_a_payment_of_either_sender_once() {
+async fn the_count_of_an_export_counts_a_payout_of_either_sender_once() {
     let service = Payment::start().await;
     let merchant = service
         .merchant_with_account(OLD_ACCOUNT.0, OLD_ACCOUNT.1)
@@ -440,9 +660,16 @@ async fn the_count_of_an_export_counts_a_payment_of_either_sender_once() {
         .execute(service.database.pool())
         .await
         .unwrap();
-    prepared(&service, &merchant).await;
-    let paid = prepared(&service, &merchant).await;
-    moved(&service, paid).await;
+    batched(&service, &merchant, 2).await;
+    for (outcome, transaction) in [
+        ("MOVED", Some(101)),
+        ("REFUSED", Some(102)),
+        ("NOT_SENT", None),
+        ("CANCELLED", None),
+    ] {
+        let batch = batched(&service, &merchant, 2).await;
+        concluded(&service, &batch, outcome, transaction).await;
+    }
     let store = PgStore::new(
         service.database.clone(),
         Default::default(),
@@ -453,7 +680,9 @@ async fn the_count_of_an_export_counts_a_payment_of_either_sender_once() {
     for (status, payouts) in [
         (PayoutStatus::Unconfirmed, 2),
         (PayoutStatus::Paid, 1),
-        (PayoutStatus::Refused, 0),
+        (PayoutStatus::Refused, 1),
+        (PayoutStatus::NotSent, 1),
+        (PayoutStatus::ClosedAsNotPaid, 1),
         (PayoutStatus::NeedsReview, 0),
     ] {
         assert_eq!(
@@ -466,7 +695,7 @@ async fn the_count_of_an_export_counts_a_payment_of_either_sender_once() {
         );
         let listed = listed(&service, &format!("status={}", status.as_str())).await;
         assert_eq!(
-            i64::try_from(payments_of(&listed).len()).unwrap(),
+            i64::try_from(requests_of(&listed).len()).unwrap(),
             payouts,
             "{status:?}"
         );
@@ -474,7 +703,7 @@ async fn the_count_of_an_export_counts_a_payment_of_either_sender_once() {
 }
 
 #[tokio::test]
-async fn without_a_prepared_payout_the_lists_answer_as_before_with_new_fields_only() {
+async fn without_a_batch_the_lists_answer_as_before_with_new_fields_only() {
     let service = Payment::start().await;
     let merchant = service
         .merchant_with_account(OLD_ACCOUNT.0, OLD_ACCOUNT.1)
@@ -492,7 +721,7 @@ async fn without_a_prepared_payout_the_lists_answer_as_before_with_new_fields_on
     .unwrap();
 
     let staff = listed(&service, "status=UNCONFIRMED&size=1").await;
-    assert_eq!(payments_of(&staff), [second], "{staff}");
+    assert_eq!(requests_of(&staff), [of_the_old(second)], "{staff}");
     assert_eq!(staff["nextBefore"], json!(payout), "{staff}");
     let row = staff["payouts"][0].as_object().unwrap();
     let mut names: Vec<&str> = row.keys().map(String::as_str).collect();
@@ -500,21 +729,22 @@ async fn without_a_prepared_payout_the_lists_answer_as_before_with_new_fields_on
     assert_eq!(
         names,
         [
-            "accountRegistration",
             "acknowledgedAt",
             "amount",
             "answeredAt",
             "attempt",
             "bankAccountNumber",
             "bankName",
+            "batchId",
             "lastAttempt",
             "merchantId",
             "outcome",
+            "paymentCount",
             "paymentId",
             "paymentStatus",
+            "payoutDay",
             "payoutId",
             "payoutStatus",
-            "prepared",
             "publicId",
             "refusalCode",
             "refusalMessage",
@@ -538,8 +768,9 @@ async fn without_a_prepared_payout_the_lists_answer_as_before_with_new_fields_on
         ("paymentStatus", json!("PAID")),
         ("lastAttempt", json!(true)),
         ("answeredAt", Value::Null),
-        ("prepared", json!(false)),
-        ("accountRegistration", Value::Null),
+        ("batchId", Value::Null),
+        ("payoutDay", Value::Null),
+        ("paymentCount", json!(1)),
         ("transactionNumber", Value::Null),
         ("returnNumber", Value::Null),
     ] {
@@ -553,7 +784,7 @@ async fn without_a_prepared_payout_the_lists_answer_as_before_with_new_fields_on
         &format!("status=UNCONFIRMED&size=1&before={payout}"),
     )
     .await;
-    assert_eq!(payments_of(&older), [first], "{older}");
+    assert_eq!(requests_of(&older), [of_the_old(first)], "{older}");
     assert_eq!(older["nextBefore"], Value::Null, "{older}");
 
     let own = of_merchant(&service, &merchant, &[("size", "1")]).await;
@@ -573,6 +804,8 @@ async fn without_a_prepared_payout_the_lists_answer_as_before_with_new_fields_on
             "refusalCode": null,
             "requestedAt": requested_at,
             "answeredAt": null,
+            "payoutDay": null,
+            "paymentCount": 1,
             "payments": [{"paymentId": second, "publicId": null, "attempt": 1}],
         }),
         "{own}"

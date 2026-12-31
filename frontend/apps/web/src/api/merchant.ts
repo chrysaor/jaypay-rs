@@ -76,7 +76,8 @@ const payoutsSchema = z.object({
       refusalCode: z.string().nullable(),
       requestedAt: z.string(),
       answeredAt: z.string().nullable(),
-      payments: z.array(z.object({ paymentId: z.number(), publicId: z.string().nullish(), attempt: z.number() })),
+      paymentCount: z.number().optional(),
+      payments: z.array(z.object({ paymentId: z.number(), publicId: z.string().nullish(), attempt: z.number().nullable() })),
     }),
   ),
   nextBefore: z
@@ -178,6 +179,7 @@ const keySchema = z.object({
 
 const shownKeySchema = keySchema.omit({ revokedAt: true }).extend({ key: z.string() })
 
+export type PaidOut = z.output<typeof payoutsSchema>['payouts'][number]
 export type Figures = z.output<typeof figuresSchema>
 export type Statistics = z.output<typeof statisticsSchema>
 export type Statement = z.output<typeof statementSchema>

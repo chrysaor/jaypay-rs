@@ -222,6 +222,7 @@ pub mod failpoints {
 use std::{error::Error, sync::Arc, time::Duration};
 
 use axum::Router;
+use domain::payout_day::PayoutsDue;
 use jaypay_business_zone::BusinessZone;
 use jaypay_common::{
     approval::Tiers,
@@ -381,13 +382,14 @@ impl Neighbours {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct Policy {
     pub fee_rate: FeeRate,
     pub sweep: SweepPolicy,
     pub refund: RefundPolicy,
     pub negative_balance_overdue_after: Duration,
     pub payouts: PayoutPolicy,
+    pub payouts_due: PayoutsDue,
     pub request_timeout: Duration,
     pub webhook: WebhookPolicy,
     pub merchant_reconcile_every: ReconcileEvery,
@@ -401,6 +403,7 @@ impl Default for Policy {
             refund: RefundPolicy::default(),
             negative_balance_overdue_after: NEGATIVE_BALANCE_OVERDUE_AFTER,
             payouts: PayoutPolicy::default(),
+            payouts_due: PayoutsDue::default(),
             request_timeout: REQUEST_TIMEOUT,
             webhook: WebhookPolicy::default(),
             merchant_reconcile_every: ReconcileEvery::of_seconds(MERCHANT_RECONCILE_EVERY_SECONDS)
@@ -611,6 +614,7 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
                 ..WebhookPolicy::default()
             },
             payouts,
+            payouts_due: payouts_due(payouts.in_batches, &zone),
             merchant_reconcile_every: reconcile_every,
             ..Policy::default()
         },
@@ -759,7 +763,8 @@ pub fn payments(
     let client = HttpClient::new(NAME, metrics.clone(), policy.request_timeout)?;
     let direct = HttpClient::direct(NAME, metrics, policy.request_timeout)?;
     Ok(PaymentService::new(
-        PgStore::new(database, payouts_stopped, unpaid, reconciliation),
+        PgStore::new(database, payouts_stopped, unpaid, reconciliation)
+            .with_payouts_due(policy.payouts_due),
         MembershipService::new(client.clone(), neighbours.membership),
         MoneyService::new(client, neighbours.money).with_direct_client(direct.clone()),
         BankingService::new(direct, neighbours.banking),
@@ -776,6 +781,14 @@ pub fn payments(
     .with_refund_policy(policy.refund)
     .with_negative_balance_overdue_after(policy.negative_balance_overdue_after)
     .with_payouts(policy.payouts))
+}
+
+fn payouts_due(in_batches: bool, zone: &BusinessZone) -> PayoutsDue {
+    if in_batches {
+        PayoutsDue::OnPayoutDays(zone.clone())
+    } else {
+        PayoutsDue::AtOnce
+    }
 }
 
 fn instance() -> String {
@@ -1337,6 +1350,16 @@ async fn reconcile_merchants_on_schedule(payments: Arc<Payments>, check_every: D
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_payout_is_due_on_its_payout_day_only_while_the_batches_are_on() {
+        let zone = BusinessZone::named("Asia/Tokyo").unwrap();
+        assert_eq!(payouts_due(false, &zone), PayoutsDue::AtOnce);
+        assert_eq!(
+            payouts_due(true, &zone),
+            PayoutsDue::OnPayoutDays(zone.clone())
+        );
+    }
 
     #[test]
     fn a_payout_is_flagged_after_an_hour_of_processing_and_needs_review_after_an_hour_without_an_answer_when_nothing_is_set()

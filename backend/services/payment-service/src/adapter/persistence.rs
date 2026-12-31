@@ -14,18 +14,19 @@ use crate::{
         Swept,
     },
     domain::{
-        Admission, AdmissionRequest, BankAccount, BankAnswer, BankRefusal, Bucket, BusinessNumber,
-        ChangedBy, Charge, CheckoutSession, CloseOutcome, CoveredPayment, ENROLLED,
+        Admission, AdmissionRequest, BankAccount, BankAnswer, BankRefusal, BatchPayout, Bucket,
+        BusinessNumber, ChangedBy, Charge, CheckoutSession, CloseOutcome, CoveredPayment, ENROLLED,
         ENROLLED_REASON, Equation, FeeRate, FirstPayoutAccount, IssuedKey, KeyAction, KeyChange,
         KeyDigest, LastPayout, MembershipId, Merchant, MerchantPayments, MerchantPayout,
         MerchantPayouts, MerchantReconciliation, MerchantStanding, MerchantStatus, Mismatch,
         NewPayment, NewPayoutAccountNeeded, NewSession, OrderId, PaidTwice, Payment, PaymentBooks,
         PaymentStatus, Payout, PayoutAccountId, PayoutAttempt, PayoutSituation, PayoutStatus,
-        PayoutsToHandle, Period, PreparedPayout, Price, QuoteDiscard, Reason, ReceivedFilter,
-        ReceivedPayment, ReconcileEvery, ReconcileSchedule, RecordedChange, RepresentativeName,
-        RequestId, ReturnUrl, ReturnWalkPlace, ReturnsTold, Sales, ScheduleChange, SessionId,
-        SettlementHold, StatisticsUnit, StoredMismatch, Term, TermChange, TimeZoneName,
-        UnpaidPayment, UnpaidReason, ledger_check::cut, unpaid_by_reason,
+        PayoutsToHandle, Period, Price, QuoteDiscard, Reason, ReceivedFilter, ReceivedPayment,
+        ReconcileEvery, ReconcileSchedule, RecordedChange, RepresentativeName, RequestId,
+        ReturnUrl, ReturnWalkPlace, ReturnsTold, Sales, ScheduleChange, SessionId, SettlementHold,
+        StatisticsUnit, StoredMismatch, Term, TermChange, TimeZoneName, UnpaidPayment,
+        UnpaidReason, ledger_check::cut, payout_batch::BatchOutcome, payout_day::PayoutsDue,
+        unpaid_by_reason,
     },
     domain::{
         ApprovalDecision, ApprovalReason, DebitVoiding, KeyHolder, KeyScope, ReasonCode,
@@ -348,15 +349,18 @@ macro_rules! select_payouts_where {
     };
 }
 
-macro_rules! select_prepared_payouts_where {
+macro_rules! select_batch_payouts_where {
     ($condition:literal) => {
         concat!(
-            "SELECT p.payment_id, payment.public_id AS payment_public_id, \
-             payment.franchise_id AS merchant_id, \
-             (payment.payout_owed - payment.payout_offset)::bigint AS amount, p.account_id, \
-             p.claimed_at, payment.settled_at, p.transaction_number, p.return_number, \
-             payment.payment_status \
-             FROM payout_preparation p JOIN payment ON payment.payment_id = p.payment_id WHERE ",
+            "SELECT batch_id, merchant_id, payout_day, amount, payments, made_at, \
+             coalesce(outcome, 'OPEN') AS outcome, concluded_at, transaction_number, return_number, \
+             named.payment_ids, named.payment_public_ids \
+             FROM payout_batch CROSS JOIN LATERAL ( \
+                 SELECT coalesce(array_agg(first.payment_id ORDER BY first.payment_id), '{}') AS payment_ids, \
+                        coalesce(array_agg(first.public_id ORDER BY first.payment_id), '{}') AS payment_public_ids \
+                 FROM (SELECT linked.payment_id, payment.public_id FROM payout_batch_payment linked \
+                       JOIN payment USING (payment_id) WHERE linked.batch_id = payout_batch.batch_id \
+                       ORDER BY linked.payment_id LIMIT $1) first) named WHERE ",
             $condition
         )
     };
@@ -446,6 +450,7 @@ pub struct PgStore {
     payouts_stopped: Gauge,
     unpaid: UnpaidGauges,
     reconciliation: MerchantReconciliationGauges,
+    payouts_due: PayoutsDue,
     executor: String,
 }
 
@@ -461,11 +466,19 @@ impl PgStore {
             payouts_stopped,
             unpaid,
             reconciliation,
+            payouts_due: PayoutsDue::default(),
             executor: format!(
                 "{}/{}",
                 std::env::var("HOSTNAME").unwrap_or_else(|_| "payment-service".to_owned()),
                 uuid::Uuid::now_v7()
             ),
+        }
+    }
+
+    pub fn with_payouts_due(self, payouts_due: PayoutsDue) -> Self {
+        Self {
+            payouts_due,
+            ..self
         }
     }
 
@@ -1028,7 +1041,7 @@ fn unpaid_payment(row: &PgRow) -> Result<UnpaidPayment, StoreFailed> {
         payment: payment(row)?,
         reason,
         last_payout,
-        payout_prepared: prepared && last_payout.is_none(),
+        payout_prepared: prepared,
     })
 }
 
@@ -1069,7 +1082,11 @@ fn waiting(row: &PgRow) -> Result<(UnpaidReason, PayoutIdAndStatus), StoreFailed
         UnpaidReason::MerchantNotReconciled => UnpaidReason::MerchantNotReconciled,
         _ if refund_open => UnpaidReason::RefundInProgress,
         _ if balance_negative => UnpaidReason::MerchantBalanceNegative,
-        UnpaidReason::NotTried if prepared => UnpaidReason::PayoutUnconfirmed,
+        UnpaidReason::NotTried | UnpaidReason::PayoutRefused | UnpaidReason::PayoutNotSent
+            if prepared =>
+        {
+            UnpaidReason::PayoutUnconfirmed
+        }
         reason => reason,
     };
     Ok((reason, last_payout))
@@ -1098,16 +1115,6 @@ fn received_payment(row: &PgRow) -> Result<ReceivedPayment, StoreFailed> {
 
 fn merchant_payout(row: &PgRow) -> Result<MerchantPayout, StoreFailed> {
     let payment_ids: Vec<i64> = row.try_get("payment_ids").map_err(failed)?;
-    let public_ids = row
-        .try_get::<Vec<Option<uuid::Uuid>>, _>("payment_public_ids")
-        .map_err(failed)?
-        .into_iter()
-        .map(|uuid| {
-            uuid.map(PaymentPublicId::try_from)
-                .transpose()
-                .map_err(|_| unreadable("payment_public_ids"))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
     let attempts: Vec<i32> = row.try_get("attempts").map_err(failed)?;
     Ok(MerchantPayout {
         id: row.try_get("payout_id").map_err(failed)?,
@@ -1125,7 +1132,7 @@ fn merchant_payout(row: &PgRow) -> Result<MerchantPayout, StoreFailed> {
         answered_at: row.try_get("answered_at").map_err(failed)?,
         payments: payment_ids
             .into_iter()
-            .zip(public_ids)
+            .zip(public_ids(row)?)
             .zip(attempts)
             .map(|((id, public_id), attempt)| CoveredPayment {
                 id,
@@ -1136,25 +1143,30 @@ fn merchant_payout(row: &PgRow) -> Result<MerchantPayout, StoreFailed> {
     })
 }
 
-fn prepared_payout(row: &PgRow) -> Result<PreparedPayout, StoreFailed> {
-    let payment_status: String = row.try_get("payment_status").map_err(failed)?;
-    Ok(PreparedPayout {
-        payment_id: row.try_get("payment_id").map_err(failed)?,
-        payment_public_id: row
-            .try_get::<Option<uuid::Uuid>, _>("payment_public_id")
-            .map_err(failed)?
-            .map(PaymentPublicId::try_from)
-            .transpose()
-            .map_err(|_| unreadable("payment_public_id"))?,
-        merchant: member(row, "merchant_id")?,
-        amount: row.try_get("amount").map_err(failed)?,
-        account_registration: row.try_get("account_id").map_err(failed)?,
-        claimed_at: row.try_get("claimed_at").map_err(failed)?,
-        settled_at: row.try_get("settled_at").map_err(failed)?,
-        transaction_number: row.try_get("transaction_number").map_err(failed)?,
-        return_number: row.try_get("return_number").map_err(failed)?,
-        payment_status: PaymentStatus::parse(&payment_status)
-            .ok_or_else(|| unreadable("payment_status"))?,
+fn public_ids(row: &PgRow) -> Result<Vec<Option<PaymentPublicId>>, StoreFailed> {
+    row.try_get::<Vec<Option<uuid::Uuid>>, _>("payment_public_ids")
+        .map_err(failed)?
+        .into_iter()
+        .map(|uuid| {
+            uuid.map(PaymentPublicId::try_from)
+                .transpose()
+                .map_err(|_| unreadable("payment_public_ids"))
+        })
+        .collect()
+}
+
+fn batch_payout(row: &PgRow) -> Result<BatchPayout, StoreFailed> {
+    let payment_ids: Vec<i64> = row.try_get("payment_ids").map_err(failed)?;
+    Ok(BatchPayout {
+        batch: batches::batch(row)?,
+        outcome: BatchOutcome::named(
+            &row.try_get::<String, _>("outcome").map_err(failed)?,
+            row.try_get("transaction_number").map_err(failed)?,
+            row.try_get("return_number").map_err(failed)?,
+        )
+        .ok_or_else(|| unreadable("outcome"))?,
+        concluded_at: row.try_get("concluded_at").map_err(failed)?,
+        first_payments: payment_ids.into_iter().zip(public_ids(row)?).collect(),
     })
 }
 
@@ -2703,8 +2715,11 @@ impl Payouts for PgStore {
 
     async fn unpaid(&self) -> Result<Vec<UnpaidPayment>, StoreFailed> {
         let unpaid = self.unpaid_rows(None, None).await?;
-        self.unpaid
-            .report(unpaid_by_reason(&unpaid, OffsetDateTime::now_utc()));
+        self.unpaid.report(unpaid_by_reason(
+            &unpaid,
+            &self.payouts_due,
+            OffsetDateTime::now_utc(),
+        ));
         Ok(unpaid)
     }
 
@@ -2765,46 +2780,49 @@ impl Payouts for PgStore {
         .collect()
     }
 
-    async fn prepared_payouts(
+    async fn batch_payouts(
         &self,
-        moved: bool,
-        before: Option<i64>,
+        status: PayoutStatus,
+        before: Option<uuid::Uuid>,
         limit: i64,
-    ) -> Result<Vec<PreparedPayout>, StoreFailed> {
-        let query = if moved {
-            sqlx::query(select_prepared_payouts_where!(
-                "p.transaction_number IS NOT NULL AND ($1::bigint IS NULL OR p.payment_id < $1) \
-                 ORDER BY p.payment_id DESC LIMIT $2"
+    ) -> Result<Vec<BatchPayout>, StoreFailed> {
+        let query = match BatchPayout::outcome_under(status) {
+            None => return Ok(Vec::new()),
+            Some(BatchOutcome::OPEN) => sqlx::query(select_batch_payouts_where!(
+                "outcome IS NULL AND ($2::uuid IS NULL OR batch_id < $2) \
+                 ORDER BY batch_id DESC LIMIT $3"
             ))
-        } else {
-            sqlx::query(select_prepared_payouts_where!(
-                "p.claimed_at IS NOT NULL AND p.transaction_number IS NULL \
-                 AND ($1::bigint IS NULL OR p.payment_id < $1) \
-                 ORDER BY p.payment_id DESC LIMIT $2"
+            .bind(BatchPayout::PAYMENTS_NAMED)
+            .bind(before)
+            .bind(limit),
+            Some(outcome) => sqlx::query(select_batch_payouts_where!(
+                "outcome = $4 AND ($2::uuid IS NULL OR batch_id < $2) \
+                 ORDER BY batch_id DESC LIMIT $3"
             ))
+            .bind(BatchPayout::PAYMENTS_NAMED)
+            .bind(before)
+            .bind(limit)
+            .bind(outcome),
         };
-        self.rows(query.bind(before).bind(limit))
-            .await?
-            .iter()
-            .map(prepared_payout)
-            .collect()
+        self.rows(query).await?.iter().map(batch_payout).collect()
     }
 
-    async fn prepared_payouts_of(
+    async fn batch_payouts_of(
         &self,
         merchant: &MembershipId,
         period: Period,
-        before: Option<i64>,
+        before: Option<uuid::Uuid>,
         limit: i64,
-    ) -> Result<Vec<PreparedPayout>, StoreFailed> {
+    ) -> Result<Vec<BatchPayout>, StoreFailed> {
         self.rows(
-            sqlx::query(select_prepared_payouts_where!(
-                "payment.franchise_id = $1 AND p.claimed_at IS NOT NULL \
-                 AND ($2::timestamptz IS NULL OR p.claimed_at >= $2) \
-                 AND ($3::timestamptz IS NULL OR p.claimed_at < $3) \
-                 AND ($4::bigint IS NULL OR payment.payment_id < $4) \
-                 ORDER BY payment.payment_id DESC LIMIT $5"
+            sqlx::query(select_batch_payouts_where!(
+                "merchant_id = $2 AND (outcome IS NULL OR outcome IN ('MOVED', 'REFUSED')) \
+                 AND ($3::timestamptz IS NULL OR made_at >= $3) \
+                 AND ($4::timestamptz IS NULL OR made_at < $4) \
+                 AND ($5::uuid IS NULL OR batch_id < $5) \
+                 ORDER BY batch_id DESC LIMIT $6"
             ))
+            .bind(BatchPayout::PAYMENTS_NAMED)
             .bind(merchant.number())
             .bind(period.from)
             .bind(period.to)
@@ -2813,7 +2831,7 @@ impl Payouts for PgStore {
         )
         .await?
         .iter()
-        .map(prepared_payout)
+        .map(batch_payout)
         .collect()
     }
 

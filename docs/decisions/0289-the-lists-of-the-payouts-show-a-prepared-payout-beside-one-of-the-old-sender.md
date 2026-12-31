@@ -6,7 +6,7 @@
 
 ## Status
 
-accepted
+superseded by [0319](0319-a-batch-is-one-payout-in-the-lists-the-report-and-the-alert.md)
 
 ## Context
 

@@ -67,6 +67,8 @@ pub const UNPAID_PAYMENTS_HELP: &str =
     "Paid payments that no settlement run has paid out, by the reason they wait, at the last read";
 pub const OLDEST_UNPAID_PAYMENT_AGE: &str = "jaypay_settlement_oldest_unpaid_payment_age_seconds";
 pub const OLDEST_UNPAID_PAYMENT_AGE_HELP: &str = "Seconds since the oldest paid payment that no settlement run has paid out was paid, by the reason it waits, 0 when none waits";
+pub const MOST_OVERDUE_PAYOUT: &str = "jaypay_settlement_most_overdue_payout_seconds";
+pub const MOST_OVERDUE_PAYOUT_HELP: &str = "Seconds since the payout of a paid payment that no settlement run has paid out was due, of the one most past due, by the reason it waits, 0 when none is past due: due when it was paid, or at 09:00 of its payout day when the payouts go out in batches";
 
 pub const PAYOUTS_TO_HANDLE: &str = "jaypay_settlement_payouts_to_handle";
 pub const PAYOUTS_TO_HANDLE_HELP: &str = "Payouts a person has to look at, by situation: CLOSED_BUT_PAID a person closed it as not paid without the bank and the bank paid it later and nobody acknowledged it, PROCESSING_OVERDUE the bank has processed longer than PAYOUT_PROCESSING_ALERT_SECONDS, NEEDS_REVIEW nobody could ask the bank for longer than PAYOUT_UNANSWERED_REVIEW_SECONDS, PAID_DESPITE_REFUSAL the bank refused although the money moved and nobody acknowledged it";
@@ -167,6 +169,16 @@ impl Collector for UnpaidGauges {
         for of_reason in unpaid.iter() {
             ConstGauge::new(of_reason.oldest_age_seconds)
                 .encode(ages.encode_family(&[("reason", of_reason.reason.as_str())])?)?;
+        }
+        let mut overdue = encoder.encode_descriptor(
+            MOST_OVERDUE_PAYOUT,
+            MOST_OVERDUE_PAYOUT_HELP,
+            None,
+            MetricType::Gauge,
+        )?;
+        for of_reason in unpaid.iter() {
+            ConstGauge::new(of_reason.most_overdue_seconds)
+                .encode(overdue.encode_family(&[("reason", of_reason.reason.as_str())])?)?;
         }
         Ok(())
     }

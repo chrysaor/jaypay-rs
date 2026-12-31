@@ -472,15 +472,17 @@ tests:
             exp_annotations:
               summary: A payout or a bank transfer has waited 1h 1m 0s for the bank to confirm it, so nobody knows whether the money left
 
-  - name: a paid payment that has waited an hour for its payout raises the alert with its reason
+  - name: a payout that is an hour past due raises the alert with its reason and a payment that waits for its payout day raises none
     interval: 1m
     input_series:
-      - series: 'jaypay_settlement_oldest_unpaid_payment_age_seconds{reason="LEDGER_REFUSED", instance="payment-service:9080", job="jaypay", service="payment-service"}'
+      - series: 'jaypay_settlement_most_overdue_payout_seconds{reason="LEDGER_REFUSED", instance="payment-service:9080", job="jaypay", service="payment-service"}'
         values: '3000+60x20'
-      - series: 'jaypay_settlement_oldest_unpaid_payment_age_seconds{reason="NOT_TRIED", instance="payment-service:9080", job="jaypay", service="payment-service"}'
+      - series: 'jaypay_settlement_most_overdue_payout_seconds{reason="NOT_TRIED", instance="payment-service:9080", job="jaypay", service="payment-service"}'
         values: '0 30 0 30 0 30 0 30 0 30 0 30 0 30 0 30 0 30 0 30 0'
-      - series: 'jaypay_settlement_oldest_unpaid_payment_age_seconds{reason="PAYOUT_REFUSED", instance="payment-service:9080", job="jaypay", service="payment-service"}'
+      - series: 'jaypay_settlement_most_overdue_payout_seconds{reason="PAYOUT_REFUSED", instance="payment-service:9080", job="jaypay", service="payment-service"}'
         values: '0x20'
+      - series: 'jaypay_settlement_oldest_unpaid_payment_age_seconds{reason="PAYOUT_REFUSED", instance="payment-service:9080", job="jaypay", service="payment-service"}'
+        values: '200000+60x20'
     alert_rule_test:
       - eval_time: 9m
         alertname: PaidPaymentNotPaidOut
@@ -493,7 +495,7 @@ tests:
               service: payment-service
               reason: LEDGER_REFUSED
             exp_annotations:
-              summary: A paid payment has waited 1h 1m 0s for its payout to the merchant, reason LEDGER_REFUSED, and the Unpaid payments page of the settlement site lists it
+              summary: The payout of a paid payment to its merchant is 1h 1m 0s past due, reason LEDGER_REFUSED, and the Unpaid payments page of the settlement site lists it
 
   - name: a payout the ledger refuses for the debit of its payment raises the alert at once and another refusal does not
     interval: 1m
@@ -518,16 +520,16 @@ tests:
             exp_annotations:
               summary: The ledger refused the payout of 2 paid payments, reason PAYMENT_DEBIT_NOT_IN_LEDGER, so nothing was sent to the bank and the Payouts page of the admin console lists them
 
-  - name: paid payments that wait in two environments for two reasons raise an alert each and a switched-off merchant raises none
+  - name: payouts that are past due in two environments for two reasons raise an alert each and a switched-off merchant raises none
     interval: 1m
     input_series:
-      - series: 'jaypay_settlement_oldest_unpaid_payment_age_seconds{reason="MERCHANT_SWITCHED_OFF", instance="payment-service.dev.svc.cluster.local:9080", job="jaypay", namespace="dev", service="payment-service"}'
+      - series: 'jaypay_settlement_most_overdue_payout_seconds{reason="MERCHANT_SWITCHED_OFF", instance="payment-service.dev.svc.cluster.local:9080", job="jaypay", namespace="dev", service="payment-service"}'
         values: '7200+60x20'
-      - series: 'jaypay_settlement_oldest_unpaid_payment_age_seconds{reason="LEDGER_REFUSED", instance="payment-service.dev.svc.cluster.local:9080", job="jaypay", namespace="dev", service="payment-service"}'
+      - series: 'jaypay_settlement_most_overdue_payout_seconds{reason="LEDGER_REFUSED", instance="payment-service.dev.svc.cluster.local:9080", job="jaypay", namespace="dev", service="payment-service"}'
         values: '7200+60x20'
-      - series: 'jaypay_settlement_oldest_unpaid_payment_age_seconds{reason="PAYOUT_UNCONFIRMED", instance="payment-service.prod.svc.cluster.local:9080", job="jaypay", namespace="prod", service="payment-service"}'
+      - series: 'jaypay_settlement_most_overdue_payout_seconds{reason="PAYOUT_UNCONFIRMED", instance="payment-service.prod.svc.cluster.local:9080", job="jaypay", namespace="prod", service="payment-service"}'
         values: '3660+60x20'
-      - series: 'jaypay_settlement_oldest_unpaid_payment_age_seconds{reason="MERCHANT_SWITCHED_OFF", instance="payment-service.prod.svc.cluster.local:9080", job="jaypay", namespace="prod", service="payment-service"}'
+      - series: 'jaypay_settlement_most_overdue_payout_seconds{reason="MERCHANT_SWITCHED_OFF", instance="payment-service.prod.svc.cluster.local:9080", job="jaypay", namespace="prod", service="payment-service"}'
         values: '0x20'
     alert_rule_test:
       - eval_time: 1m
@@ -539,14 +541,14 @@ tests:
               namespace: dev
               reason: LEDGER_REFUSED
             exp_annotations:
-              summary: A paid payment has waited 2h 1m 0s for its payout to the merchant, reason LEDGER_REFUSED, and the Unpaid payments page of the settlement site lists it
+              summary: The payout of a paid payment to its merchant is 2h 1m 0s past due, reason LEDGER_REFUSED, and the Unpaid payments page of the settlement site lists it
           - exp_labels:
               severity: warning
               service: payment-service
               namespace: prod
               reason: PAYOUT_UNCONFIRMED
             exp_annotations:
-              summary: A paid payment has waited 1h 2m 0s for its payout to the merchant, reason PAYOUT_UNCONFIRMED, and the Unpaid payments page of the settlement site lists it
+              summary: The payout of a paid payment to its merchant is 1h 2m 0s past due, reason PAYOUT_UNCONFIRMED, and the Unpaid payments page of the settlement site lists it
 
   - name: a payout the bank processes too long raises the alert while it lasts
     interval: 1m
