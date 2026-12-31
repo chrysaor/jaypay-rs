@@ -70,7 +70,7 @@ After `NOLOGIN` is set, the old login fails with SQLSTATE `28000` before and aft
 
 ### The rehearsal of the payouts by batch in Compose
 
-`make compose-rehearsal` starts the Compose project `jaypay-rehearsal` from nothing, with [proven identities](runbooks/compose-identity.md) and two instances each of payment-service, money-service and banking-service, drives it with `scripts/stack/rehearsal.py` and removes it. It is the one test that pays a merchant by batch through the released images, the gateway and real tokens. [How to run it](runbooks/compose-identity.md#rehearse-the-payouts-by-batch) and what it refuses are in the runbook, and [decision 0316](decisions/0316-the-rehearsal-moves-the-clock-of-the-databases-and-approves-its-limits-as-two-logins.md) says why the clock and the limits are done this way.
+`make compose-rehearsal` starts the Compose project `jaypay-rehearsal` from nothing, with [proven identities](runbooks/compose-identity.md) and two instances each of payment-service, money-service and banking-service and without the traffic generator, whose payments the old sender would pay before the closure, drives it with `scripts/stack/rehearsal.py` and removes it. It is the one test that pays a merchant by batch through the released images, the gateway and real tokens. [How to run it](runbooks/compose-identity.md#rehearse-the-payouts-by-batch) and what it refuses are in the runbook, and [decision 0316](decisions/0316-the-rehearsal-moves-the-clock-of-the-databases-and-approves-its-limits-as-two-logins.md) says why the clock and the limits are done this way.
 
 | Step | What it holds |
 | --- | --- |
