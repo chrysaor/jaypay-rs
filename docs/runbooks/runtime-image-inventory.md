@@ -206,6 +206,12 @@ A successful report with a fresh database and a supported OS package analysis ca
 
 Expect four accepted scan receipts and two distinct findings in the sealed fixture. The shared finding from A counts once. The sealed batch sends one simulated third-party notice to each of the repository and alerts destinations. Held batches use the health category, and the unlisted case also uses the inventory category. Repeated receipt confirmation leaves those delivery counts unchanged. These results describe the synthetic fixture and its simulated destinations.
 
+### Rehearse third-party exception expiry
+
+The same command runs a separate synthetic PostgreSQL trial for third-party images. It preserves the verified findings privately with the advisory ID, package, installed and fixed versions, severity and publication date. This evidence lets the exception evaluator distinguish a suppressed finding from a scan with zero findings.
+
+An exception applies through its expiry date in UTC. On the next UTC day the previous seal stays in the record. The new evaluation waits for a fresh sealed batch. The rehearsal rechecks the policy, UTC date, grant, deadline and database freshness. A policy change during evaluation discards the stale result. The synthetic clock and provider exercise exception extension, permission loss, concurrent evaluation and a lost delivery reply. Only simulated third-party notices use the resulting counts.
+
 ## Rehearse unlisted images and private report access
 
 Run `make runtime-image-access` with Docker available. The command uses synthetic observations, a disposable PostgreSQL 18 database and a simulated notice provider. It checks the child digest and platform against trusted fixture evidence and both complete catalogs. A verified unlisted image counts as uncovered even when both sources finish the listed scans. An independent scan gap can still raise a health signal. Conflicting evidence or scope retirement blocks any inventory send that has yet to start.
