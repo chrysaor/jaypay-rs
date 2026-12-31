@@ -18,7 +18,8 @@ from runtime_shared import options
 
 
 def start(db, now, text):
-    db(Path(__file__).with_name("runtime_policy.sql").read_text())
+    if db("SELECT to_regclass('policy_clock') IS NULL") == "t":
+        db(Path(__file__).with_name("runtime_policy.sql").read_text())
     db(f"""INSERT INTO policy_clock(scope, batch, observed, policy, granted)
         SELECT (context->'scope') - 'run', batch, '{now.isoformat()}', {literal(text)}::jsonb #>> '{{}}', true
         FROM intakes WHERE batch = 'lab'""")
@@ -72,7 +73,7 @@ def race_change(db, now, batch, text):
 def candidate(db):
     data = json.loads(db("SELECT policy_input()"))
     try:
-        result = evaluate(data["parts"], data["policy"], date.fromisoformat(data["day"]))
+        result = evaluate(data["parts"], data["policy"], date.fromisoformat(data["day"]), data)
     except INVALID:
         result = None
     return f"SELECT apply_policy({literal(data)}, {literal(result)})"
@@ -89,13 +90,13 @@ def tick(db):
 def pending(db):
     return json.loads(db("""
         SELECT coalesce(jsonb_agg(batch ORDER BY batch), '[]')
-        FROM policy_changes WHERE remaining <> '[]' AND eligible(batch, 'third-party')
+        FROM policy_changes WHERE remaining <> '[]' AND eligible(batch, category)
     """))
 
 
 def send(db, provider, batch, lose_reply=False):
     key = UUID(batch)
-    db(f"SELECT claim(1,'{key}','third-party')")
+    db(f"SELECT claim(1,batch,category) FROM policy_changes WHERE batch='{key}'")
     row = db(f"""SELECT jsonb_build_array(id,destination,state) FROM attempts
         WHERE batch='{key}' AND state IN ('reserved','dispatching')""")
     if not row:
@@ -155,7 +156,9 @@ def offline(db, now):
     return dict(blocked=len(result["blocked"]), zero=len(result["zero"]), effects=len(provider.effects))
 
 
-def fresh(db, batch, now):
+def fresh(db, batch, now, *, release=False, fault=None):
+    from runtime_multi import check_report, plan_target
+    from runtime_release_fixture import approved_proof
     from test_runtime_multi import sample
 
     scope, initial, reference, observed, ledger, marker, plans, reports, receipts, _ = sample()
@@ -164,6 +167,8 @@ def fresh(db, batch, now):
         plan.update(batch=batch, scope=revision(scope), repo="registry.invalid/images/" + key.lower(),
                     starts=now.isoformat(), deadline=(now + timedelta(hours=2)).isoformat(),
                     db=dict(Version=2, UpdatedAt=now.isoformat(), NextUpdate=(now + timedelta(hours=1)).isoformat()))
+        if release and key == "A":
+            plan["repo"] = "ghcr.io/chrysaor/jaypay-rs-payment-service"
         plan["profile"] = "sha256:" + revision(options("os")[:-1] + [plan["repo"] + "@" + plan["child"]])
     for row in ledger + [item for trace in (reference, observed) for event in trace for item in event["instances"]]:
         row[5] = plans["C" if row[0] == "c" else "A"]["repo"]
@@ -172,8 +177,20 @@ def fresh(db, batch, now):
         report.update(ArtifactName=plan["repo"] + "@" + plan["child"], CreatedAt=now.isoformat())
         report["Metadata"]["RepoDigests"] = [report["ArtifactName"]]
         receipts[name].update(inputs=revision(plan), report=revision(report))
+    if batch == "lab":
+        for schema in ("runtime_coverage", "runtime_multi", "runtime_policy"):
+            db(Path(__file__).with_name(schema + ".sql").read_text())
+    releases, proofs = [], {}
+    if release:
+        target = plan_target(plans["A"])
+        part = check_report(plans["A"], "daily", reports["daily:A"], receipts["daily:A"], now)
+        releases.append(target)
+        if fault != "absent":
+            proofs[target] = approved_proof(target, part["metadata"]["evidence"], fault)
+            if fault == "partial":
+                proofs[target] = {key: proofs[target][key] for key in ("target", "evidence")}
     require(exercise(db, scope, initial, reference, observed, ledger, marker, plans, reports, receipts, now,
-                     lambda: True) == "sealed")
+                     lambda: True, releases=releases, proofs=proofs) == "sealed")
 
 
 def synthetic(db):
