@@ -64,7 +64,7 @@ After the traffic it checks:
 | ledger | `GET /ledger/reconciliation` of money-service answers a `difference`, `unbalancedEntries` or `mismatchedWalletCount` other than 0, or cannot be read |
 | merchant reconciliation | after a reconcile-again of each merchant of the run, `GET /settlement/merchant-reconciliation` lists an open mismatch that was first seen after the run started. A mismatch that was open before the run is listed in the report as `open before the run` and counted in the table, and does not fail the run |
 | wallets | a wallet of a customer of the run holds another balance than the one the script adds up from the final state of each of its requests. A customer with a request still `REQUESTED` is listed as not judged |
-| leftovers | a pending top-up, a remittance or payment that is not final, a review, an unpaid payment, a payout `NEEDS_REVIEW`, `PAID_DESPITE_REFUSAL` or `CLOSED_BUT_PAID` not acknowledged of the run is not explained by the fault injected into its request, or a fault left more than it was injected. Each such leftover is printed with its id |
+| leftovers | a pending top-up, a remittance or payment that is not final, a review, an unpaid payment that is not [held for a batch](#paid-payments-held-for-a-batch), a payout `NEEDS_REVIEW`, `PAID_DESPITE_REFUSAL` or `CLOSED_BUT_PAID` not acknowledged of the run is not explained by the fault injected into its request, or a fault left more than it was injected. Each such leftover is printed with its id |
 | answers | a call answered something the scenario does not expect. A top-up, a remittance or a payment that answers 503 with an `error` is sent again with the same request id, up to 4 times, as the answer asks, and only the last answer is judged. The report counts these as `sentAgain`. A request that still answers 503 with an `error` after that, such as a remittance whose bank keeps processing, is stored and not finished: its answer is not unexpected, and the leftovers check judges where it ended |
 
 The gateway does not route `/ledger/reconciliation`, so the script reads it from money-service directly: in Compose through a curl container in the network of the project `jaypay` that sends the token of the gateway for money-service, see [calling a service directly](runbooks/compose-identity.md#call-a-service-directly), `--compose-project` or `TRAFFIC_COMPOSE_PROJECT` to name another project, and on a cluster at `--money-url` or `TRAFFIC_MONEY_URL`, a port-forward to money-service. `--web` and `--admin`, or `TRAFFIC_WEB_URL` and `TRAFFIC_ADMIN_URL`, name the gateways, `http://localhost:8090` and `http://localhost:8091` by default. The staff operator comes from `STAFF_OPERATOR_USERNAME` and `STAFF_OPERATOR_PASSWORD`, and `make traffic` also reads those two from `infra/docker/.env`. The passwords of the customers are generated each run. The result is written to `build/traffic/traffic-<run>.json` and `.txt`, and the table is printed.
@@ -75,3 +75,16 @@ make traffic TRAFFIC_ARGS="--duration 3600 --rate 0.5 --seed 7"
 kubectl --namespace <namespace> port-forward service/money-service 18080:8080 &
 TRAFFIC_WEB_URL=https://<customer site> TRAFFIC_ADMIN_URL=https://<admin console> TRAFFIC_SETTLEMENT_URL=https://<settlement site> TRAFFIC_MONEY_URL=http://localhost:18080 make traffic
 ```
+
+### Paid payments held for a batch
+
+A stack that pays its merchants by batch, `paysByBatch` of `GET /payment/payout-progress/waits`, pays a payment on the banking day after it was approved, from 09:00 of `BUSINESS_TIME_ZONE`. So a run leaves its paid payments unpaid, and the check takes out of the leftovers only what a batch explains, and counts it by reason in `leftovers.heldForABatch` of the report and in the line `paid payments held for a batch`:
+
+| Reason | A paid payment that was never tried, and |
+| --- | --- |
+| `PAYOUT_DAY_NOT_COME` | 09:00 of the next weekday after it was paid has not come. The script reads the zone from `--business-zone` or `TRAFFIC_BUSINESS_ZONE`, `Asia/Tokyo` when neither is set |
+| `ACCOUNT_NOT_REGISTERED` | its payout day has come and the merchant is listed as waiting for its payout account |
+
+Everything else stays a leftover and fails the run unless a fault explains it: a paid payment past its payout day whose merchant is not listed as waiting, one whose merchant waits for another reason, which is printed beside the state, and every unpaid payment with a payout. The script does not know the holidays of the bank, so a run that is still waiting at 09:00 of a holiday reports the payments of the day before as unexplained. On a stack that pays each payment by itself nothing is held and the check is as before.
+
+The scenarios that put a fault into the payout of one payment, `pay_refused_payout_account` and the others whose name ends with `_payout_account`, and the operator scenarios that ask about or close a payout, still run on such a stack. The payment is made, no payout of one payment follows, and they leave nothing.

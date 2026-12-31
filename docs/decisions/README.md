@@ -8,6 +8,7 @@ Unreleased decisions stay here until their release ships. The release column nam
 
 | # | Decision | Release | Status | Evidence |
 | --- | --- | --- | --- | --- |
+| [0324](0324-the-value-files-switch-the-payouts-by-batch-on.md) | The value files switch the payouts by batch on | 0.23.0 (unreleased) | accepted | [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073) |
 | [0321](0321-the-default-compose-stack-proves-service-identity.md) | The default Compose stack proves service identity | 0.23.0 (unreleased) | accepted | [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073) |
 | [0320](0320-an-environment-on-0-23-0-does-not-go-back-to-the-old-payouts.md) | An environment on 0.23.0 does not go back to the old payouts | 0.23.0 (unreleased) | accepted | [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073) |
 | [0319](0319-a-batch-is-one-payout-in-the-lists-the-report-and-the-alert.md) | A batch is one payout in the lists, the report and the alert | 0.23.0 (unreleased) | accepted | [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073) |
