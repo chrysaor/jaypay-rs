@@ -742,6 +742,7 @@ payment-service, table `old_payout_handover`, one row for a payment. The row is 
 | Refused | `refused_as` with the reason of the ledger or of the bank, and `refused_at` | Yes | As asked. The payment goes into no batch and waits for a person | `refused_as IS NOT NULL` |
 
 - The claim of an attempt and the new attempt of the staff take the row lock of the payment before they look for the row, so an attempt is either in the list the row carries or is never written.
+- A run of the old sender that reaches a payment with a row and no attempt writes none, sends nothing for it, logs a warning that names the payment and goes on with the next one. The row is not changed.
 - A payment goes into a batch with attempts only when the row has `handed_over_at` and the payment has its row in `payout_preparation`. Both are written in one statement when the ledger answered that it took the payout.
 - A row stays asked while the old sender is not closed at the bank, a transfer proves nothing, banking-service or the ledger did not answer, or the ledger refused for a reason that is not about the payout. The same request, with the same run, goes on from there, and the ledger is sent the values of the row each time.
 - A row ends as refused when the bank says a transfer of the row moved money, `OLD_TRANSFER_MOVED`, or when the ledger refuses for a reason about the payout.

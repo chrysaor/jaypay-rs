@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 use support::{
     Payment,
     handovers::{RUN, asking, closed, hand_over, hand_over_in, kept},
+    logged,
 };
 use time::{Date, Month};
 
@@ -120,11 +121,16 @@ async fn the_old_sender_makes_no_new_attempt_for_a_payout_whose_handover_was_ask
     };
     let merchant = MembershipId::parse(&merchant).unwrap();
 
-    let (_, _, claimed) = store.attempt(&second(free), &merchant, SENT).await.unwrap();
+    let (_, _, claimed) = store
+        .attempt(&second(free), &merchant, SENT)
+        .await
+        .unwrap()
+        .unwrap();
     assert!(claimed);
     let (last, _, claimed) = store
         .attempt(&second(asked), &merchant, SENT)
         .await
+        .unwrap()
         .unwrap();
     assert!(!claimed);
     assert_eq!(last.attempt, 1);
@@ -884,13 +890,53 @@ async fn the_old_sender_writes_no_first_attempt_for_a_recorded_payout_whose_hand
     };
     let written = store(&service)
         .attempt(&first, &MembershipId::parse(&merchant).unwrap(), SENT)
-        .await;
+        .await
+        .unwrap();
 
-    assert!(written.is_err());
+    assert_eq!(written, None);
     assert_eq!(
         service.count("SELECT count(*) FROM payout_payment").await,
         0
     );
+}
+
+#[tokio::test]
+async fn the_old_sender_passes_over_a_payment_whose_handover_was_asked_and_pays_the_ones_after_it()
+{
+    let service = Payment::start().await;
+    let merchant = service.merchant().await;
+    let asked = quoted_but_never_tried(&service, &merchant).await;
+    let recorded = recorded_but_never_tried(&service, &merchant).await;
+    let after = service.paid(&merchant, SENT).await;
+    service
+        .jaypay
+        .with(|ledger| ledger.old_transfers_unanswered = true);
+    for payment in [asked, recorded] {
+        let (_, answer) = hand_over(&service, payment).await;
+        assert_eq!(answer["decision"], "ASKED", "{answer}");
+    }
+
+    let (run, log) = logged(service.payments.settle_paid_payments()).await;
+
+    assert_eq!(status_of(&service, after).await, "SETTLED", "{run:?}");
+    assert!(run.is_ok(), "{run:?}");
+    for payment in [asked, recorded] {
+        assert_eq!(status_of(&service, payment).await, "PAID");
+        assert!(
+            log.lines().iter().any(|line| line.contains(&format!(
+                "The payout of payment {payment} is not sent, because its handover from the old sender to the batches was asked"
+            ))),
+            "{:?}",
+            log.lines()
+        );
+    }
+    assert_eq!(
+        service
+            .count("SELECT count(*) FROM payout_payment JOIN payment USING (payment_id) WHERE payment_status = 'PAID'")
+            .await,
+        0
+    );
+    assert_eq!(service.jaypay.landed(), 1);
 }
 
 #[tokio::test]

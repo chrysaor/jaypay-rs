@@ -2505,7 +2505,7 @@ impl Payouts for PgStore {
         attempt: &PayoutAttempt,
         merchant: &MembershipId,
         amount: i64,
-    ) -> Result<(PayoutAttempt, PayoutStatus, bool), StoreFailed> {
+    ) -> Result<Option<(PayoutAttempt, PayoutStatus, bool)>, StoreFailed> {
         let mut transaction = self.database.begin().await.map_err(failed)?;
         sqlx::query("SELECT 1 FROM payment WHERE payment_id = $1 FOR UPDATE")
             .bind(attempt.payment_id)
@@ -2551,11 +2551,10 @@ impl Payouts for PgStore {
             .rows_affected()
             > 0;
         transaction.commit().await.map_err(failed)?;
-        let (last, payout) = self
+        Ok(self
             .last_attempt(attempt.payment_id)
             .await?
-            .ok_or_else(|| unreadable("payout_payment"))?;
-        Ok((last, payout.status, claimed))
+            .map(|(last, payout)| (last, payout.status, claimed)))
     }
 
     async fn last_attempt(

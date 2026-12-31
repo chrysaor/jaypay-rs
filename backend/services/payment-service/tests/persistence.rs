@@ -390,7 +390,11 @@ async fn keeps_one_payout_attempt_for_each_number_with_the_account_it_was_claime
     let wait = Duration::from_secs(3600);
 
     quote_posted(&store, id).await;
-    let (claimed, _, inserted) = store.attempt(&first, &merchant, 970).await.unwrap();
+    let (claimed, _, inserted) = store
+        .attempt(&first, &merchant, 970)
+        .await
+        .unwrap()
+        .unwrap();
     let (again, _, inserted_again) = store
         .attempt(
             &PayoutAttempt {
@@ -401,6 +405,7 @@ async fn keeps_one_payout_attempt_for_each_number_with_the_account_it_was_claime
             970,
         )
         .await
+        .unwrap()
         .unwrap();
     let too_early = store
         .attempt(
@@ -433,12 +438,20 @@ async fn keeps_one_payout_attempt_for_each_number_with_the_account_it_was_claime
             970,
         )
         .await
+        .unwrap()
         .unwrap();
-    let (current, _, current_inserted) = store.attempt(&first, &merchant, 970).await.unwrap();
+    let (current, _, current_inserted) = store
+        .attempt(&first, &merchant, 970)
+        .await
+        .unwrap()
+        .unwrap();
 
     assert_eq!(claimed, first);
     assert_eq!(again, first);
-    assert_eq!(too_early, (first.clone(), PayoutStatus::Unconfirmed, false));
+    assert_eq!(
+        too_early,
+        Some((first.clone(), PayoutStatus::Unconfirmed, false))
+    );
     assert_eq!(
         (inserted, inserted_again, second_inserted, current_inserted),
         (true, false, true, false)
