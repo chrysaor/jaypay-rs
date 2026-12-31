@@ -76,6 +76,8 @@ A row of the first is a payout that waits for the bank, for the ledger or for a 
 
 Before anything is stopped, read `GET /payment/old-payouts/preview` page by page, see [the route](../api-contract.md#get-paymentold-payoutspreview) and [the verdicts](../flow-states.md#the-verdict-on-a-payout-of-the-old-sender). It changes nothing.
 
+Then read `GET /payment/old-payouts/forecast?days=<n>` page by page, with the calendar days the stop may last, weekends included, see [the route](../api-contract.md#get-paymentold-payoutsforecast). Do not close anything while a merchant has `overABatch`: it would have more payments than one batch takes when the payouts run again, and would get no batch at all. Read the forecast again after the closure and before the stop is lifted.
+
 - A merchant with `stopsTheCutover` has a payment with an attempt that proves nothing, or with money that moved twice. Settle each by the bank or by a person first. The cutover does not start while one is left.
 - `ENDS_THE_OLD_WAY` is settled by the next run of settlement and then leaves the preview.
 - `TO_HAND_OVER` and `TO_ASK_THE_LEDGER` are what the cutover takes over. Their number for one merchant, with the payments that come in while payouts are stopped, has to stay under the 10,000 payments of one batch.

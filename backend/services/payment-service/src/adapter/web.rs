@@ -60,6 +60,7 @@ use crate::{
 
 mod exports;
 pub mod ledger_findings;
+pub mod old_payout_forecast;
 pub mod old_payout_handover;
 pub mod old_payout_preview;
 pub mod payout_account_preview;
