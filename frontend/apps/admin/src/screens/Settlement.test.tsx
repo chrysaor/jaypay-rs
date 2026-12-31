@@ -74,7 +74,7 @@ describe('settlement', () => {
     const row = within(await screen.findByRole('row', { name: /#10/ }))
     expect(row.queryByRole('button')).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Mark settled' })).not.toBeInTheDocument()
-    expect(requests.some((r) => r.url.endsWith('/finish-settlement'))).toBe(false)
+    expect(requests.filter((r) => r.url.startsWith('/api/payment/')).map((r) => r.method)).toEqual(['GET'])
   })
 
   test('an empty queue says nothing is waiting', async () => {

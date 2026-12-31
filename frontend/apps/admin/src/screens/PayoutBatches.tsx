@@ -248,12 +248,6 @@ export function PayoutBatches() {
       <p className="summary">
         How far the one transfer a day to each merchant is, and why and since when it waits. The page reads again every 15 seconds.
       </p>
-      {waits.data?.paysByBatch === false ? (
-        <p className="notice notice-info">
-          Payouts by batch are switched off in payment-service (PAYMENT_PREPARE_PAYOUTS), so no new batch is made. Batches made before are
-          still followed.
-        </p>
-      ) : null}
       <div className="toolbar" role="group" aria-label="Which payouts are shown">
         <button type="button" aria-pressed={!stuck} onClick={() => { show(null) }}>
           All payouts

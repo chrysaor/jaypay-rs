@@ -4,11 +4,11 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { renderApp, signedInAs } from './test/render'
 
-const reviewList = 'GET /api/payment/settlement/payouts?status=NEEDS_REVIEW&size=50'
+const reviewList = 'GET /api/payment/settlement/payouts?status=REFUSED&size=50'
 const unconfirmedList = 'GET /api/payment/settlement/payouts?status=UNCONFIRMED&size=50'
-const reviewExport = 'GET /api/payment/settlement/payouts/export?status=NEEDS_REVIEW'
+const reviewExport = 'GET /api/payment/settlement/payouts/export?status=REFUSED'
 const unconfirmedExport = 'GET /api/payment/settlement/payouts/export?status=UNCONFIRMED'
-const fileName = 'payouts-status-NEEDS_REVIEW-20261207T101503Z.csv'
+const fileName = 'payouts-status-REFUSED-20261207T101503Z.csv'
 
 const saved: Blob[] = []
 const clicked: string[] = []
@@ -46,7 +46,7 @@ describe('the export menu of a list', () => {
         headers: { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="${fileName}"` },
       },
     })
-    renderApp('/payouts?status=NEEDS_REVIEW')
+    renderApp('/payouts?status=REFUSED')
     const user = userEvent.setup()
 
     await user.click(await screen.findByRole('button', { name: 'Download the payouts of this status as CSV' }))

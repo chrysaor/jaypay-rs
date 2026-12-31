@@ -14,12 +14,12 @@ const exported = {
   groups: 'finance,risk',
   view: 'payouts',
   list: 'payouts',
-  filter: 'status=NEEDS_REVIEW',
+  filter: 'status=REFUSED',
   format: 'CSV',
   memberIds: 'MASKED',
   outcome: 'EXPORTED',
   rows: 1234,
-  fileName: 'payouts-status-NEEDS_REVIEW-20261207T101503Z.csv',
+  fileName: 'payouts-status-REFUSED-20261207T101503Z.csv',
   exportedAt: '2026-12-07T10:15:03.000Z',
 }
 const refused = { ...exported, exportId: 13, staff: 'lee', role: 'settlement-manager', memberIds: 'WHOLE', outcome: 'TOO_MANY_ROWS', rows: 50002, fileName: null, filter: '' }
@@ -50,11 +50,11 @@ describe('the export record of the settlement site', () => {
 
     const row = within(await screen.findByRole('row', { name: /dana/ }))
     expect(row.getByText('payouts of payouts')).toBeInTheDocument()
-    expect(row.getByText('status=NEEDS_REVIEW')).toBeInTheDocument()
+    expect(row.getByText('status=REFUSED')).toBeInTheDocument()
     expect(row.getByText('1,234')).toBeInTheDocument()
     expect(row.getByText('Masked')).toBeInTheDocument()
     expect(row.getByText('Exported')).toBeInTheDocument()
-    expect(row.getByText(/payouts-status-NEEDS_REVIEW-20261207T101503Z\.csv/)).toBeInTheDocument()
+    expect(row.getByText(/payouts-status-REFUSED-20261207T101503Z\.csv/)).toBeInTheDocument()
     const other = within(screen.getByRole('row', { name: /lee/ }))
     expect(other.getByText('Refused, too many rows')).toBeInTheDocument()
     expect(other.getByText('50,002')).toBeInTheDocument()

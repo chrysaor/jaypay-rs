@@ -21,11 +21,8 @@
     "merchant_reads": 2,
     "operator_reads": 1,
     "operator_closes_stuck_remittance": 1,
-    "operator_asks_payout_again": 1,
     "operator_confirms_bank_mismatch": 1,
-    "operator_acknowledges_refunded_but_paid": 1,
-    "operator_closes_unanswered_payout": 1,
-    "operator_acknowledges_payouts": 1
+    "operator_acknowledges_refunded_but_paid": 1
   },
   "faults": {
     "top_up_bank_refuses": 1,

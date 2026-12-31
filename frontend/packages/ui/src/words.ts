@@ -134,6 +134,7 @@ export const evidenceReasonCodes = {
 export type EvidenceReasonCode = keyof typeof evidenceReasonCodes
 
 export const unpaidReasons: Words = {
+  PAYOUT_QUOTED_OUTSIDE_THE_BATCHES: 'Another release started the payout and no batch takes it',
   MERCHANT_SWITCHED_OFF: 'The merchant is switched off or was not admitted',
   LEDGER_REFUSED: 'The ledger refused to record the payout',
   PAYMENT_DEBIT_NOT_IN_LEDGER: 'The ledger holds no debit of the payment',
@@ -142,14 +143,8 @@ export const unpaidReasons: Words = {
   PAYMENT_DEBIT_OF_ANOTHER_FEE: 'The ledger holds the debit of the payment with another fee',
   ENTRY_NOT_POSTABLE: 'The ledger cannot post the entry of the payout until its defect is fixed',
   PAYOUT_UNCONFIRMED: 'Payout confirmation pending',
-  PAYOUT_PROCESSING: 'The bank still processes the payout',
-  PAYOUT_NEEDS_REVIEW: 'Nobody could ask the bank about the payout for too long',
-  PAYOUT_NOT_SENT: 'The bank never received the payout, and the next run sends a new attempt',
-  PAYOUT_CLOSED_WITHOUT_THE_BANK:
-    'A person closed the payout as not paid without the bank, and no new attempt is sent until the bank answers',
+  PAYOUT_NOT_SENT: 'The bank never received the payout, and its payments join the batch of the next payout day',
   PAYOUT_REFUSED: 'The bank refused the payout',
-  PAYOUT_CLOSED_BUT_PAID: 'The bank paid a payout a person had closed as not paid without the bank',
-  PAYOUT_NOT_SETTLED: 'The bank paid, and the ledger has not confirmed it',
   NOT_TRIED: 'No settlement run has tried it',
   MERCHANT_PAYOUTS_STOPPED: 'A settlement manager stopped the payouts of the merchant',
   MERCHANT_NOT_RECONCILED: 'The payments of the merchant do not reconcile with the ledger',
@@ -158,6 +153,7 @@ export const unpaidReasons: Words = {
 }
 
 export const merchantUnpaidReasons: Words = {
+  PAYOUT_QUOTED_OUTSIDE_THE_BATCHES: 'Our team checks the payout before it is paid',
   MERCHANT_SWITCHED_OFF: 'Your merchant is switched off or was not admitted',
   MERCHANT_PAYOUTS_STOPPED: 'Your payouts are stopped while our team checks them',
   MERCHANT_NOT_RECONCILED: 'Your payments are still being checked',
@@ -168,13 +164,8 @@ export const merchantUnpaidReasons: Words = {
   PAYMENT_DEBIT_OF_ANOTHER_FEE: 'Our team checks the payment before it is paid out',
   ENTRY_NOT_POSTABLE: 'Our team checks the payout and pays it again',
   PAYOUT_UNCONFIRMED: 'Payout confirmation pending',
-  PAYOUT_PROCESSING: 'The bank is processing the payout',
-  PAYOUT_NEEDS_REVIEW: 'Our team reviews the payout',
   PAYOUT_NOT_SENT: 'The payout was not sent and is sent again',
-  PAYOUT_CLOSED_WITHOUT_THE_BANK: 'Our team reviews the payout',
   PAYOUT_REFUSED: 'The bank refused the payout',
-  PAYOUT_NOT_SETTLED: 'The money moved and is not settled yet',
-  PAYOUT_CLOSED_BUT_PAID: 'The bank paid after the payout was closed',
   NOT_TRIED: 'No settlement run has reached it yet',
   REFUND_IN_PROGRESS: 'A refund is in progress',
   MERCHANT_BALANCE_NEGATIVE: 'Your refunds after payouts owe more than your next payouts',

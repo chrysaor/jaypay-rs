@@ -5,7 +5,7 @@ import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from rehearsal import batches, clock, cutover, guard, limits, stack
+from rehearsal import batches, clock, guard, limits, stack
 
 
 def docker(endpoint="unix:///var/run/docker.sock", volumes=""):
@@ -128,9 +128,9 @@ class Shape(unittest.TestCase):
             rehearsed = stack.Stack(run=lambda command, text=None: "", root=Path(root))
             rehearsed.shape()
             self.services(root)
-            rehearsed.switch_on("payment-service", "PAYMENT_PREPARE_PAYOUTS")
+            rehearsed.switch_on("banking-service", "BANKING_PREPARE_PAYOUTS")
             services = self.services(root)
-            self.assertEqual(services["payment-service"]["environment"], {"PAYMENT_PREPARE_PAYOUTS": "true"})
+            self.assertEqual(services["banking-service"]["environment"], {"BANKING_PREPARE_PAYOUTS": "true"})
 
     def services(self, root):
         services = json.loads((Path(root) / stack.SHAPE).read_text())["services"]
@@ -187,92 +187,6 @@ class Limits(unittest.TestCase):
         last = limits.scripts("key")[-1].sql
         for login in (limits.REQUESTER, limits.APPROVER):
             self.assertIn(f"ALTER ROLE {login} NOLOGIN", last)
-
-
-def passed(lap, began, ended="2027-01-04T01:10:00Z", **changed):
-    return {"passId": 1, "result": "PASS", "phase": "ENDED", "notCompared": 0, "lapId": lap, "lapStartedAt": began,
-            "lapEndedAt": ended, "lapHeldBy": None, **changed}
-
-
-class Cutover(unittest.TestCase):
-    HANDED_OVER = datetime(2027, 1, 4, 1, 0, tzinfo=timezone.utc)
-
-    def test_a_request_of_the_old_sender_names_its_payment(self):
-        self.assertEqual(cutover.payment_of("settlement-3"), "3")
-        self.assertEqual(cutover.payment_of("settlement-3-2"), "3")
-        self.assertEqual(cutover.payment_of("settlement-30"), "30")
-        for other in ("payout-batch-3", "settlement-", "settlement-3-", "settlement-3-2-1", "xsettlement-3", "settlement-3x"):
-            with self.subTest(other=other):
-                self.assertIsNone(cutover.payment_of(other))
-
-    def test_a_payout_stands_where_its_rows_say(self):
-        self.assertEqual(cutover.standing("", False, []), "NOT_STARTED")
-        self.assertEqual(cutover.standing("77600", False, []), "QUOTED")
-        self.assertEqual(cutover.standing("77600", True, []), "RECORDED")
-        self.assertEqual(cutover.standing("77600", True, ["NOT_SENT", "REFUSED"]), "NOT_SENT")
-        self.assertEqual(cutover.standing("77600", True, ["NOT_SENT", "PROCESSING"]), "UNPROVED")
-        self.assertEqual(cutover.standing("77600", True, ["UNCONFIRMED"]), "UNPROVED")
-        self.assertEqual(cutover.standing("77600", True, ["NOT_SENT", "PAID"]), "SENT")
-
-    def test_an_ending_counts_the_transfers_and_the_batches_of_one_payment(self):
-        transfers = [("settlement-3", False), ("settlement-3-2", True), ("settlement-30", True), ("payout-batch-b1", True)]
-        batches = [("b1", "3", "MOVED"), ("b2", "3", ""), ("b3", "3", "REFUSED"), ("b4", "30", "MOVED")]
-        self.assertEqual(cutover.ending("3", "SETTLED", transfers, batches), cutover.Ending("SETTLED", 1, 1, 1))
-        self.assertEqual(cutover.ending("4", "PAID", transfers, batches), cutover.Ending("PAID", 0, 0, 0))
-
-    def test_money_that_left_twice_for_one_payment_is_found(self):
-        once = {"1": cutover.Ending("SETTLED", 1, 0, 0), "2": cutover.Ending("SETTLED", 0, 1, 0), "3": cutover.Ending("PAID", 0, 0, 1)}
-        self.assertEqual(cutover.paid_twice(once), [])
-        self.assertEqual(cutover.paid_twice({**once, "4": cutover.Ending("SETTLED", 1, 1, 0)}), ["4"])
-        self.assertEqual(cutover.paid_twice({**once, "5": cutover.Ending("SETTLED", 0, 2, 0)}), ["5"])
-        self.assertEqual(cutover.paid_twice({**once, "6": cutover.Ending("PAID", 2, 0, 0)}), ["6"])
-
-    def test_an_ending_that_was_not_meant_is_found(self):
-        meant = {"1": cutover.Ending("SETTLED", 1, 0, 0), "2": cutover.Ending("PAID", 0, 0, 1)}
-        self.assertEqual(cutover.not_as_meant(dict(meant), meant), {})
-        paid_again = {**meant, "1": cutover.Ending("SETTLED", 1, 1, 0)}
-        self.assertEqual(cutover.not_as_meant(paid_again, meant), {"1": (meant["1"], paid_again["1"])})
-        self.assertEqual(cutover.not_as_meant({"1": meant["1"]}, meant), {"2": (meant["2"], None)})
-        sent = {**meant, "2": cutover.Ending("SETTLED", 0, 1, 0)}
-        self.assertEqual(cutover.not_as_meant(sent, meant), {"2": (meant["2"], sent["2"])})
-
-    def test_only_the_payouts_that_were_meant_to_wait_are_left(self):
-        self.assertEqual(cutover.left_unmeant({"4": "PAID", "11": "PAID", "5": "SETTLED"}, {"4", "11"}), [])
-        self.assertEqual(cutover.left_unmeant({"4": "PAID", "5": "PAID"}, {"4"}), ["5"])
-        self.assertEqual(cutover.left_unmeant({"4": "SETTLED"}, {"4"}), ["4"])
-
-    def test_a_lap_judges_the_handovers_only_when_it_began_after_them_and_ended_whole(self):
-        after, before = "2027-01-04T01:05:00Z", "2027-01-04T00:55:00Z"
-        self.assertIsNone(cutover.what_the_lap_lacks([passed(2, after)], self.HANDED_OVER))
-        self.assertIsNone(cutover.what_the_lap_lacks([passed(3, after, None), passed(2, after)], self.HANDED_OVER))
-        for name, passes in (
-                ("no pass", []),
-                ("a pass without a lap", [passed(None, None, None)]),
-                ("a lap of before the handover", [passed(1, before)]),
-                ("a lap that has not ended", [passed(2, after, None)]),
-                ("the newest pass did not pass", [passed(3, after, result="DIFFERS"), passed(2, after)]),
-                ("the newest pass has not ended", [passed(3, after, result=None, phase="COMPARING"), passed(2, after)]),
-                ("a pass of the lap left payments", [passed(2, after), passed(2, after, notCompared=1)]),
-                ("a lap that judged no payout", [passed(2, after, lapHeldBy="LEDGER_TELLS_NO_PAYOUT")])):
-            with self.subTest(name=name):
-                self.assertIsNotNone(cutover.what_the_lap_lacks(passes, self.HANDED_OVER))
-
-    def test_the_pages_of_a_seed_are_added_up(self):
-        pages = [{"fixed": 1, "refused": {}, "skipped": 0, "notedBefore": 1, "nextAfter": "6"},
-                 {"fixed": 2, "refused": {"NO_FUNDING_ACCOUNT": 1}, "skipped": 1, "notedBefore": 0, "nextAfter": None}]
-        self.assertEqual(cutover.seeded(pages), {"fixed": 3, "refused": 1, "skipped": 1, "notedBefore": 1})
-
-    def test_the_cutover_only_adds_steps_between_the_steps_of_the_batches(self):
-        kept = batches.Batches(None)
-        woven = cutover.Cutover(kept).steps()
-        self.assertEqual([step for step in woven if step in kept.steps()], kept.steps())
-        self.assertGreater(len(woven), len(kept.steps()))
-        self.assertEqual(woven[0], kept.steps()[0])
-        self.assertEqual(len({name for name, _ in woven}), len(woven))
-        with self.assertRaises(SystemExit):
-            cutover.woven(kept.steps(), {"a_step_the_batches_do_not_have": [("more", kept.start)]}, {})
-        with self.assertRaises(SystemExit):
-            cutover.woven(kept.steps(), {}, {"a_step_the_batches_do_not_have": [("more", kept.start)]})
 
 
 class TheReconciliationsOfTheLedger(unittest.TestCase):

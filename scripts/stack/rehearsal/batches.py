@@ -7,7 +7,6 @@ from zoneinfo import ZoneInfo
 from rehearsal import clock, limits
 from rehearsal.people import ADMIN, BANK_NOT_LISTED, LISTED_BANK, SETTLEMENT, WEB, People, Unexpected
 
-CLOSURE = f"{ADMIN}/api/payment/payment/old-payouts/closure"
 STOP = f"{SETTLEMENT}/api/payment/settlement/payout-stop"
 BY_BATCH = "pay-merchants-by-batch"
 SATURDAY = 5
@@ -41,9 +40,6 @@ class Batches:
         self.run = secrets.token_hex(4)
         self.people = People(stack, self.run)
         self.zone = None
-        self.closer = None
-        self.cutover_run = str(uuid.uuid4())
-        self.old_transfers = None
         self.payer = None
         self.plain = None
         self.large = None
@@ -59,12 +55,11 @@ class Batches:
     def steps(self):
         return [
             ("start the stack with two instances of payment, money and banking", self.start),
-            ("stop every payout", self.stop_every_payout),
-            ("close the old payouts through the admin console", self.close_the_old_payouts),
-            ("install the clock and switch on the grants, the payout accounts and the designation", self.switch_on_the_accounts),
-            ("admit the merchants after the closure and read their payout accounts", self.admit_the_merchants),
+            ("stop every payout", self.stop),
+            ("install the clock and switch on the grants and the payout accounts", self.switch_on_the_accounts),
+            ("admit the merchants and read their payout accounts", self.admit_the_merchants),
             ("pay the merchants and move to the day before the first payout", self.pay_and_wait_a_day),
-            ("move to the morning of the payout and switch on the batches under the stop", self.switch_on_the_batches),
+            ("move to the morning of the payout and switch on the batches of the bank under the stop", self.switch_on_the_batches),
             ("approve the limits with two logins under the stop", self.approve_the_limits),
             ("lift the stop before 09:00 and find no batch", self.lift_before_nine),
             ("pay the eligible merchants by batch after 09:00", self.pay_by_batch),
@@ -104,7 +99,7 @@ class Batches:
 
     def stop(self):
         self.people.call(self.manager(), "POST", STOP,
-                         {**self.people.reason("stops every payout for the cutover"), "commandKey": f"rehearsal-stop-{self.run}"})
+                         {**self.people.reason("stops every payout before the batches are switched on"), "commandKey": f"rehearsal-stop-{self.run}"})
         read = self.stopped()
         expect((read["stopped"], read["cause"], read["newPayoutsStart"]), (True, "STAFF", False), "the stop of every payout")
 
@@ -112,46 +107,16 @@ class Batches:
         read = self.stopped()
         control = read["control"]
         self.people.call(self.manager(), "POST", f"{STOP}/lift", {
-            **self.people.reason("lifts the stop after the cutover"), "commandKey": f"rehearsal-lift-{self.run}",
+            **self.people.reason("lifts the stop after the batches are switched on"), "commandKey": f"rehearsal-lift-{self.run}",
             "blockId": read["blockId"], "revision": control["revision"], "incarnation": control["incarnation"]})
 
     def payouts_start(self):
         return self.stopped()["newPayoutsStart"]
 
-    def closure(self):
-        return {"runId": self.cutover_run, "irreversible": True, **self.people.reason("closes the old payouts")}
-
-    def stop_every_payout(self):
-        self.closer = self.people.staff_with("admin", "settlement-admin")
-        _, answer = self.people.call(self.closer, "POST", CLOSURE, self.closure(), expect=(409,))
-        expect(answer.get("error"), "OLD_PAYOUT_CLOSURE_NEEDS_THE_STOP", "a closure without the stop")
-        self.stop()
-
-    def close_the_old_payouts(self):
-        body = self.closure()
-        _, answer = self.people.call(self.people.staff("ADMIN"), "POST", CLOSURE, body, expect=(403,))
-        expect(answer.get("error"), "FORBIDDEN", "what the gateway answers an admin without settlement-admin")
-        expect(self.closed_sides(), (0, 0), "the sides that are closed before the closure")
-        for _ in range(5):
-            _, answer = self.people.call(self.closer, "POST", CLOSURE, body)
-            if answer["decision"] == "CLOSED":
-                break
-        expect(answer["decision"], "CLOSED", "the closure of the old payouts")
-        expect((answer["ledger"]["staff"], answer["banking"]["staff"]), (self.closer.name, self.closer.name),
-               "the staff member the two closures name")
-        _, read = self.people.call(self.closer, "GET", CLOSURE)
-        expect(read["closed"], True, "the closure as it is read")
-        expect(self.closed_sides(), (1, 1), "the rows of the two closures")
-        self.old_transfers = self.transfers_of_the_old_sender()
-
     def transfers_of_the_old_sender(self):
         return self.stack.number(
             "banking", "SELECT (SELECT count(*) FROM pretend_bank_received_transfer WHERE request_id LIKE 'settlement-%') "
                        "+ (SELECT count(*) FROM bank_transfer WHERE request_id LIKE 'settlement-%')")
-
-    def closed_sides(self):
-        return (self.stack.number("money", "SELECT count(*) FROM single_payout_grant_closure"),
-                self.stack.number("banking", "SELECT count(*) FROM old_payout_sender_closure"))
 
     def every_instance(self, service, what, holds):
         for instance in self.stack.instances(service):
@@ -172,34 +137,24 @@ class Batches:
             return (None, None) if routed == on and status < 500 else (status, answer)
         return asked
 
-    def seed_answers(self, on):
+    def seeds(self):
         def asked(instance):
             status, answer = self.stack.ask(
                 "http://payment-service:8080/payment/payout-accounts/seed?size=1", instance, "POST",
                 ("X-JayPay-Staff: rehearsal-check", "X-JayPay-Staff-Roles: settlement-admin"),
                 {"runId": str(uuid.uuid4()), **self.people.reason("reads the first page of the seed")})
-            off = status == 409 and answer.get("error") == "PAYOUT_ACCOUNT_SEED_SWITCHED_OFF"
-            return (None, None) if (status == 200 and on) or (off and not on) else (status, answer)
-        return asked
-
-    def pays_by_batch(self, on):
-        def asked(instance):
-            status, answer = self.stack.ask(f"http://payment-service:8080/payment/jobs/{BY_BATCH}", instance,
-                                            headers=("X-JayPay-Staff: rehearsal-check",))
-            return (None, None) if status == 200 and answer.get("switchedOn") is on else (status, answer)
+            return (None, None) if status == 200 else (status, answer)
         return asked
 
     def switch_on_the_accounts(self):
         self.every_instance("money-service", "has the grants before the switch", self.grants_answer(False))
         self.every_instance("banking-service", "has the payout accounts before the switch", self.accounts_answer(False))
-        self.every_instance("payment-service", "seeds before the switch", self.seed_answers(False))
         clock.install(self.stack)
         self.stack.switch_on("money-service", "MONEY_PAYOUT_DISPATCH_GRANTS")
         self.every_instance("money-service", "does not have the grants", self.grants_answer(True))
         self.stack.switch_on("banking-service", "BANKING_PAYOUT_ACCOUNTS")
         self.every_instance("banking-service", "does not have the payout accounts", self.accounts_answer(True))
-        self.stack.switch_on("payment-service", "PAYMENT_DESIGNATE_PAYOUT_ACCOUNTS")
-        self.every_instance("payment-service", "does not seed", self.seed_answers(True))
+        self.every_instance("payment-service", "does not seed", self.seeds())
         self.stack.roll("money-service-jobs", "payment-service-jobs")
         expect(self.stopped()["stopped"], True, "the stop after the instances started again")
 
@@ -300,14 +255,11 @@ class Batches:
     def switch_on_the_batches(self):
         self.move(self.eligible_at - timedelta(minutes=30))
         expect(self.stopped()["stopped"], True, "the stop on the morning of the payout")
-        self.every_instance("payment-service", "pays by batch before the switch", self.pays_by_batch(False))
         self.stack.switch_on("remittance-service", "REMITTANCE_TRANSFER_PROOFS")
         self.stack.switch_on("banking-service", "BANKING_PREPARE_PAYOUTS", "BANKING_SIMULATE_PAYOUTS")
         self.every_instance("banking-service", "lost the payout accounts", self.accounts_answer(True))
         self.remit()
         self.stack.switch_on("banking-service", "BANKING_DELIVER_PAYOUT_EVIDENCE")
-        self.stack.switch_on("payment-service", "PAYMENT_PREPARE_PAYOUTS")
-        self.every_instance("payment-service", "does not pay by batch", self.pays_by_batch(True))
         self.stack.switch_on("money-service", "PAYOUT_DECIDING_ROUNDS")
         self.job("payment", BY_BATCH)
         expect(self.batch_attempts(), 0, "the batches at the bank under the stop")
@@ -383,7 +335,6 @@ class Batches:
 
     def waits(self):
         _, read = self.people.call(self.operator(), "GET", f"{ADMIN}/api/payment/payment/payout-progress/waits")
-        expect(read["paysByBatch"], True, "what the progress says about the switch")
         return {wait["merchantId"]: (wait["reason"], wait["amount"]) for wait in read["waits"]}
 
     def waits_above_the_maximum(self):
@@ -467,7 +418,7 @@ class Batches:
                                                              "WHERE request_id LIKE 'payout-batch-%' AND money_moved")),
                [f"payout-batch-{batch}" for batch in moved], "the transfers of batches at the bank")
         counted["attempts of the old sender"] = self.stack.number("banking", "SELECT count(*) FROM payout_attempt")
-        counted["transfers of the old sender after the closure"] = self.transfers_of_the_old_sender() - self.old_transfers
+        counted["transfers of the old sender"] = self.transfers_of_the_old_sender()
         counted["batches the bank answered before the account was eligible"] = self.stack.number(
             "banking", "SELECT count(*) FROM payout_batch_bank_evidence AS evidence JOIN payout_batch_attempt AS attempt USING (batch_id) "
                        "JOIN payout_designation AS designation ON designation.merchant_id = attempt.merchant_id "

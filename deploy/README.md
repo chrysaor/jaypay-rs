@@ -101,10 +101,10 @@ The `values.yaml` of each chart lists every key with its default, and `values.sc
 
 ### Shorter review times for a test
 
-`REMITTANCE_BANK_PROCESSING_REVIEW_SECONDS`, `PAYOUT_UNANSWERED_REVIEW_SECONDS` and `PAYOUT_PROCESSING_ALERT_SECONDS` decide when a remittance or a payout reaches a list a person works through, and when a person may close it. Every environment sets them to 3600, and `prod` keeps that. In Compose, `make up REVIEW_SECONDS=300` sets all three to 300, see [the traffic run](../docs/traffic.md#traffic-that-reaches-every-flow-and-the-check-of-the-money). In a cluster each environment sets them in `deploy/envs/<env>/service/payment-service.yaml` and `remittance-service.yaml`. `local` reads the working tree that `make k8s-up` publishes, so a test run changes them there without a commit and puts them back after:
+`REMITTANCE_BANK_PROCESSING_REVIEW_SECONDS` decides when a remittance reaches a list a person works through, and when a person may close it. Every environment sets it to 3600, and `prod` keeps that. In Compose, `make up REVIEW_SECONDS=300` sets it to 300, see [the traffic run](../docs/traffic.md#traffic-that-reaches-every-flow-and-the-check-of-the-money). In a cluster each environment sets it in `deploy/envs/<env>/service/remittance-service.yaml`. `local` reads the working tree that `make k8s-up` publishes, so a test run changes it there without a commit and puts it back after:
 
 ```sh
-perl -pi -e 's/^(  (?:REMITTANCE_BANK_PROCESSING_REVIEW|PAYOUT_UNANSWERED_REVIEW|PAYOUT_PROCESSING_ALERT)_SECONDS): "\d+"$/$1: "300"/' deploy/envs/local/service/payment-service.yaml deploy/envs/local/service/remittance-service.yaml
+perl -pi -e 's/^(  REMITTANCE_BANK_PROCESSING_REVIEW_SECONDS): "\d+"$/$1: "300"/' deploy/envs/local/service/remittance-service.yaml
 make k8s-up
 git checkout deploy/envs/local/service
 ```

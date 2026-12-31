@@ -230,12 +230,6 @@ bank_account_registered() {
   [ -n "$aggregate" ]
 }
 
-payment_settled() {
-  call GET "$admin/api/payment/payment/normal-status?size=200" "$(hex 16)"
-  observed "HTTP $http_status: $(response)"
-  [ "$http_status" = 200 ] && python3 -c 'import json, sys; page = json.load(open(sys.argv[1])); sys.exit(0 if all(p["paymentId"] != int(sys.argv[2]) for p in page["payments"]) and page["nextAfter"] is None else 1)' "$work/body" "$1"
-}
-
 region_total_is() {
   local expected=$1 total=""
   call GET "$admin/api/money-query/money/query/get-money-sum-by-address/$region" "$(hex 16)"
@@ -985,7 +979,7 @@ python3 "$root/scripts/stack/realm_check.py" "$keycloak" "$work/keycloak-admin" 
 
 log "the customer site forwards only the requests its screens make"
 for refused in \
-  "POST $web/api/payment/payment/finish-settlement" \
+  "POST $web/api/payment/payment/payout-accounts/seed" \
   "POST $web/api/banking/banking/firmbanking/request" \
   "POST $web/api/money/money/increase" \
   "GET $web/api/money/metrics" \
@@ -1193,10 +1187,6 @@ member=$(python3 -c 'import json, sys; member = json.load(open(sys.argv[1])); me
 as_staff VIEWER request "settlement list for a viewer" GET "$admin/api/payment/payment/normal-status?size=200" "$(hex 16)"
 as_staff VIEWER expect "member edit by a viewer" 403 PUT "$member_url" "$(hex 16)" "$member"
 [ "$(json_field error)" = FORBIDDEN ] || fail "member edit by a viewer answered $(response)"
-for role in VIEWER OPERATOR; do
-  as_staff "$role" expect "settling a payment by hand as $role" 404 POST "$admin/api/payment/payment/finish-settlement" "$(hex 16)" \
-    '{"paymentId":"'$payment_id'"}'
-done
 
 log "a viewer finds a member in the member list and reads the wallet, the bank account and the history of the member"
 staff_members="$admin/api/membership/memberships"
@@ -1291,18 +1281,12 @@ python3 -c 'import json, sys; flows = json.load(open(sys.argv[1]))["flows"]; ids
 as_staff VIEWER expect "the event flows of a type nobody knows" 400 GET "$flows?flowType=TRANSFER" "$(hex 16)"
 [ "$(json_field error)" = INVALID_FLOW_TYPE ] || fail "the event flows of an unknown type answered $(response)"
 
-log "the settlement job settles the payment once the bank confirms its payout"
-as_staff VIEWER eventually 90 "the settlement job never settled payment $payment_id" payment_settled "$payment_id"
-payout='{"requestId":"settlement-'$payment_id'","toBankName":"Shinhan Bank","toBankAccountNumber":"3002-'$run'","moneyAmount":2910}'
-request "the payout the settlement job sent, sent again" POST "$banking/banking/firmbanking/request" "$(hex 16)" "$payout"
-[ "$(json_field transferStatus)" = SUCCEEDED ] || fail "the bank holds no settled payout for payment $payment_id: $(response)"
-[ "$(json_field fromBankAccountNumber)" = "$company_account" ] || fail "the payout of payment $payment_id left another account than the bank transfer: $(response)"
-expect "the payout id of payment $payment_id for another amount" 409 POST "$banking/banking/firmbanking/request" "$(hex 16)" \
-  '{"requestId":"settlement-'$payment_id'","toBankName":"Shinhan Bank","toBankAccountNumber":"3002-'$run'","moneyAmount":2911}'
-as_staff VIEWER eventually 60 "the settlement of payment $payment_id never showed every step as SUCCEEDED" flow_is SETTLEMENT "settlement-$payment_id" SUCCEEDED "" \
-  "SETTLEMENT_STARTED MERCHANT_PAID_OUT PAYMENT_SETTLED"
-[ "$(json_field membershipId)" = "$merchant" ] && [ "$(json_field amount)" = 2910 ] || fail "the flow settlement-$payment_id names $(response)"
-! grep -q -e "3002-$run" -e "$company_account" "$work/body" || fail "the flow settlement-$payment_id shows a bank account: $(response)"
+log "a paid payment waits for the batch of its merchant and no payout of one payment is sent for it"
+as_staff VIEWER request "the payments that wait for their payout" GET "$admin/api/payment/payment/normal-status?size=200" "$(hex 16)"
+lists "paymentId=$payment_id" paymentStatus=PAID || fail "payment $payment_id does not wait for the batch of its merchant: $(response)"
+as_staff VIEWER expect "the flow of a payout of one payment for payment $payment_id" 404 GET "$flows/SETTLEMENT/settlement-$payment_id" "$(hex 16)"
+[ "$(postgres_number banking "SELECT count(*) FROM bank_transfer WHERE request_id = 'settlement-$payment_id' OR request_id LIKE 'settlement-$payment_id-%'")" = 0 ] ||
+  fail "the bank holds a transfer of a payout of one payment for payment $payment_id"
 
 log "a viewer reads the saga top-ups of region $region"
 as_staff VIEWER eventually 60 "the region total never reached 22500" region_total_is "22500"

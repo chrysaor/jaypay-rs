@@ -8,7 +8,6 @@ from unittest import mock
 
 import business_number
 from traffic import (
-    operator_asks_payout_again,
     generated_credential,
     PLANNED,
     staff_desk,
@@ -205,19 +204,15 @@ class ExplainTest(unittest.TestCase):
         ops = [
             op("remittance", "r1", "1", 100, to_bank="9-refused-moved", fault="send_to_bank_refused_but_moved"),
             op("remittance", "r2", "1", 100, to_bank="9-pays-late", fault="send_to_bank_paid_late"),
-            op("payment", "p1", "2", 100, merchant="5", fault="pay_refused_but_moved_payout_account"),
-            op("payment", "p2", "2", 100, merchant="6", fault="pay_late_paid_payout_account"),
             op("remittance", "r3", "1", 100, to_bank="9-refused-limit-exceeded", fault="send_to_bank_refused_with_code"),
         ]
         leftovers = [
             {"kind": "remittance_review", "id": "40", "request_id": "r1", "state": "BANK_ANSWER_MISMATCH"},
             {"kind": "remittance_review", "id": "41", "request_id": "r2", "state": "REFUNDED_BUT_PAID"},
-            {"kind": "payout", "id": "70", "request_id": "p1", "state": "PAID_DESPITE_REFUSAL"},
-            {"kind": "payout", "id": "71", "request_id": "p2", "state": "CLOSED_BUT_PAID"},
             {"kind": "remittance_review", "id": "42", "request_id": "r3", "state": "BANK_ANSWER_MISMATCH"},
         ]
         explained, unexplained = explain(leftovers, ops)
-        self.assertEqual([item["id"] for item in explained], ["40", "41", "70", "71"])
+        self.assertEqual([item["id"] for item in explained], ["40", "41"])
         self.assertEqual([item["id"] for item in unexplained], ["42"])
 
     def test_every_fault_with_a_weight_by_default_has_its_explanation(self):
@@ -361,7 +356,7 @@ class NamedAnswerTest(unittest.TestCase):
 
 class StaffDeskTest(unittest.TestCase):
     def test_a_settlement_path_goes_to_the_settlement_site(self):
-        for path in ("/payment/settlement/payouts?status=NEEDS_REVIEW", "/payment/settlement/merchant-reconciliation", "/payment/settlement/payouts/7/ask-again"):
+        for path in ("/payment/settlement/payouts?status=UNCONFIRMED", "/payment/settlement/merchant-reconciliation", "/payment/settlement/payout-stop/lift"):
             self.assertEqual(staff_desk(path), "settlement", path)
 
     def test_every_other_path_goes_to_the_admin_console(self):
@@ -442,51 +437,6 @@ class PagesTest(unittest.TestCase):
 
         self.assertEqual([row["remittanceId"] for row in traffic.every("/remittance/remittance/reviews", "reviews", "after")], ["a", "b"])
 
-class PayoutsTest(unittest.TestCase):
-    def test_reads_every_page_of_the_payouts_of_a_status(self):
-        traffic = Traffic.__new__(Traffic)
-        base = "/payment/settlement/payouts?status=NEEDS_REVIEW&size=200"
-        pages = {
-            base: {"payouts": [{"payoutId": 9}, {"payoutId": 8}], "nextBefore": 8},
-            f"{base}&before=8": {"payouts": [{"payoutId": 7}], "nextBefore": None},
-        }
-        asked = []
-        traffic.listed = lambda path: asked.append(path) or pages[path]
-
-        self.assertEqual([row["payoutId"] for row in traffic.payouts("NEEDS_REVIEW")], [9, 8, 7])
-        self.assertEqual(asked, [base, f"{base}&before=8"])
-
-    def test_reads_the_page_after_a_batch_from_its_mark(self):
-        traffic = Traffic.__new__(Traffic)
-        base = "/payment/settlement/payouts?status=UNCONFIRMED&size=200"
-        pages = {
-            base: {"payouts": [{"payoutId": None, "requestId": "payout-batch-9"}], "nextBefore": "batch-019f0000-0000-7000-8000-000000000009"},
-            f"{base}&before=batch-019f0000-0000-7000-8000-000000000009": {"payouts": [{"payoutId": 7}], "nextBefore": None},
-        }
-        traffic.listed = pages.__getitem__
-
-        self.assertEqual([row["payoutId"] for row in traffic.payouts("UNCONFIRMED")], [None, 7])
-
-    def test_the_operator_asks_again_about_a_payout_of_the_old_sender_and_never_about_a_batch(self):
-        traffic = Traffic.__new__(Traffic)
-        traffic.members = ["9"]
-        listed = {
-            "UNCONFIRMED": [{"payoutId": None, "requestId": "payout-batch-9", "merchantId": "9"}, {"payoutId": 7, "merchantId": "9"}],
-        }
-        traffic.payouts = lambda status: listed.get(status, [])
-        traffic.reason = lambda what: {"reason": what}
-        asked = []
-        traffic.as_staff = lambda method, path, body=None: asked.append(path) or (200, {})
-
-        operator_asks_payout_again(traffic)
-
-        self.assertEqual(asked, ["/payment/settlement/payouts/7/ask-again"])
-
-    def test_a_page_it_could_not_read_ends_the_rows(self):
-        traffic = Traffic.__new__(Traffic)
-        traffic.listed = lambda path: None
-
-        self.assertEqual(traffic.payouts("PAID"), [])
 
 if __name__ == "__main__":
     unittest.main()

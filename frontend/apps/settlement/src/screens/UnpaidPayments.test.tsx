@@ -15,10 +15,9 @@ const unpaid = {
   reason: 'NOT_TRIED',
   paidAt: '2026-12-06T01:00:00.000Z',
   waitingSeconds: 7500,
-  payoutId: null,
-  payoutStatus: null,
+  payoutPrepared: false,
 }
-const unconfirmedPayment = { ...unpaid, paymentId: 42, reason: 'PAYOUT_UNCONFIRMED', payoutId: 5, payoutStatus: 'UNCONFIRMED' }
+const unconfirmedPayment = { ...unpaid, paymentId: 42, reason: 'PAYOUT_UNCONFIRMED' }
 const refusedByTheLedger = { ...unpaid, paymentId: 43, reason: 'LEDGER_REFUSED' }
 
 function queue<T extends { reason: string }>(payments: T[], nextAfter: string | null = null) {
@@ -52,15 +51,14 @@ describe('unpaid payments', () => {
     expect(row.getByText('None')).toBeInTheDocument()
     const other = within(screen.getByRole('row', { name: /#42/ }))
     expect(other.getByText('Payout confirmation pending')).toBeInTheDocument()
-    expect(other.getByText('Payout 5, UNCONFIRMED')).toBeInTheDocument()
+    expect(other.getByText('None')).toBeInTheDocument()
   })
-  test('a payment in a batch without an outcome says so, also after a refusal of the old sender, and when a payment is late', async () => {
+  test('a payment in a batch without an outcome says so, and when a payment is late', async () => {
     fakeRoutes({
       ...signedInAs('settlement-operator'),
       [unpaidRoute]: queue([
         { ...unpaid, paymentId: 45, reason: 'PAYOUT_UNCONFIRMED', payoutPrepared: true },
-        { ...unpaid, paymentId: 46, reason: 'PAYOUT_UNCONFIRMED', payoutId: 6, payoutStatus: 'REFUSED', payoutPrepared: true },
-        { ...unconfirmedPayment, payoutPrepared: false },
+        unconfirmedPayment,
       ]),
     })
     renderApp('/unpaid-payments')
@@ -68,10 +66,7 @@ describe('unpaid payments', () => {
     const row = within(await screen.findByRole('row', { name: /#45/ }))
     expect(row.getByText('Payout confirmation pending')).toBeInTheDocument()
     expect(row.getByText('In a batch without an outcome yet')).toBeInTheDocument()
-    expect(
-      within(screen.getByRole('row', { name: /#46/ })).getByText('Payout 6, REFUSED, now in a batch without an outcome yet'),
-    ).toBeInTheDocument()
-    expect(within(screen.getByRole('row', { name: /#42/ })).getByText('Payout 5, UNCONFIRMED')).toBeInTheDocument()
+    expect(within(screen.getByRole('row', { name: /#42/ })).getByText('None')).toBeInTheDocument()
     expect(
       screen.getByText(/The alert PaidPaymentNotPaidOut fires when a payout is an hour past due.* due at 09:00 of the banking day after the payment.*A batch without an outcome waits for the ledger to let it go/),
     ).toBeInTheDocument()
@@ -131,12 +126,12 @@ describe('unpaid payments', () => {
     expect(await screen.findByRole('row', { name: /#41/ })).toBeInTheDocument()
     expect(screen.queryByRole('navigation', { name: 'Pages of the unpaid payments' })).not.toBeInTheDocument()
   })
-  test('a settlement manager settles again a payment the ledger refused', async () => {
+  test('a settlement manager settles again a payment the ledger refused, which moves no money', async () => {
     const ledger = { ...unpaid, paymentId: 44, reason: 'PAYMENT_DEBIT_OF_ANOTHER_AMOUNT' }
     const received = fakeRoutes({
       ...signedInAs('settlement-manager'),
       [unpaidRoute]: queue([ledger, unpaid]),
-      [settleAgainRoute]: { body: { paymentId: 44, paymentStatus: 'SETTLED' } },
+      [settleAgainRoute]: { body: { paymentId: 44, paymentStatus: 'PAID' } },
     })
     renderApp('/unpaid-payments')
     const user = userEvent.setup()
@@ -147,7 +142,9 @@ describe('unpaid payments', () => {
     await user.type(row.getByLabelText('Reason for payment 44'), 'The ledger entry was corrected')
     await user.click(row.getByRole('button', { name: 'Settle again' }))
 
-    expect(await screen.findByRole('status')).toHaveTextContent('The payment is SETTLED.')
+    expect(await screen.findByRole('status')).toHaveTextContent(
+      'The hold of the ledger is gone. The next payout run takes the payment.',
+    )
     const sent = received.find((request) => `${request.method} ${request.url}` === settleAgainRoute)
     expect(jsonBody(sent)).toEqual({ reasonCode: 'SYSTEM_FAULT', reason: 'The ledger entry was corrected' })
   })
@@ -163,15 +160,17 @@ describe('unpaid payments', () => {
     expect(row.getByText('The ledger cannot post the entry of the payout until its defect is fixed')).toBeInTheDocument()
     expect(row.getByRole('button', { name: 'Settle again' })).toBeInTheDocument()
   })
-  test('names a payout the bank paid after a close without the bank', async () => {
-    fakeRoutes({
+  test('an operator reads the payments the ledger refused and has no action on them', async () => {
+    const received = fakeRoutes({
       ...signedInAs('settlement-operator'),
-      [unpaidRoute]: queue([{ ...unpaid, paymentId: 42, reason: 'PAYOUT_CLOSED_BUT_PAID', payoutId: 10, payoutStatus: 'CLOSED_BUT_PAID' }]),
+      [unpaidRoute]: queue([{ ...unpaid, paymentId: 45, reason: 'ENTRY_NOT_POSTABLE' }]),
     })
     renderApp('/unpaid-payments')
 
-    const row = within(await screen.findByRole('row', { name: /#42/ }))
-    expect(row.getByText('The bank paid a payout a person had closed as not paid without the bank')).toBeInTheDocument()
-    expect(row.queryByRole('button')).not.toBeInTheDocument()
+    await screen.findByRole('row', { name: /#45/ })
+    const table = within(screen.getByRole('table'))
+    expect(table.queryByRole('button', { name: 'Settle again' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('columnheader', { name: 'Payment action' })).not.toBeInTheDocument()
+    expect(received.filter((request) => request.url.startsWith('/api/payment/')).map((request) => request.method)).toEqual(['GET'])
   })
 })

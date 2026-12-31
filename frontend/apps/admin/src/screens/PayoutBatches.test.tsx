@@ -156,16 +156,15 @@ type Shown = {
   waits?: object[]
   settlements?: BatchSettlement[]
   statement?: OnTheStatement[] | null
-  paysByBatch?: boolean
   nextBatches?: string
   nextWaits?: string
 }
 
-function routesOf({ role = 'VIEWER', release = null, holds = [], rechecks = [], nextRechecks, batches = [], waits = [], settlements = [], statement = null, paysByBatch = true, nextBatches, nextWaits }: Shown) {
+function routesOf({ role = 'VIEWER', release = null, holds = [], rechecks = [], nextRechecks, batches = [], waits = [], settlements = [], statement = null, nextBatches, nextWaits }: Shown) {
   const routes: Record<string, Reply> = {
     ...signedInAs(role),
     [listRoute]: { body: { batches, nextAfter: nextBatches ?? null } },
-    [waitsRoute]: { body: { paysByBatch, waits, nextAfter: nextWaits ?? null } },
+    [waitsRoute]: { body: { waits, nextAfter: nextWaits ?? null } },
     [settledRoute]: { body: { batches: settlements } },
   }
   for (const shown of batches) {
@@ -401,11 +400,11 @@ describe('the payout batches', () => {
     expect(askedOf(received, paymentsRoute)).toEqual(['size=50', 'size=50&after=52'])
   })
 
-  test('says that payouts by batch are switched off, and what an empty list means', async () => {
-    serve(routesOf({ paysByBatch: false }))
+  test('says what an empty list means, and nothing of a switch', async () => {
+    serve(routesOf({}))
     renderApp(page)
-    expect(await screen.findByText(/Payouts by batch are switched off/)).toBeInTheDocument()
-    expect(screen.getByText('No batch has been made yet.')).toBeInTheDocument()
+    expect(await screen.findByText('No batch has been made yet.')).toBeInTheDocument()
+    expect(screen.queryByText(/switched off/)).not.toBeInTheDocument()
     expect(screen.getByText(/While all payouts are stopped no merchant is listed/)).toBeInTheDocument()
   })
 
