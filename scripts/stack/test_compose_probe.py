@@ -1,7 +1,7 @@
 import unittest
 from unittest.mock import patch
 
-from compose_probe import command
+from compose_probe import arguments, command
 
 
 class ComposeProbe(unittest.TestCase):
@@ -9,10 +9,10 @@ class ComposeProbe(unittest.TestCase):
         for service in ("banking-service", "money-service", "wallet-service"):
             with self.subTest(service=service):
                 args = command(f"http://{service}:8080/ledger/reconciliation")
-                self.assertEqual(args[args.index("--network") + 1], "jaypay-proven_default")
+                self.assertEqual(args[args.index("--network") + 1], "jaypay_default")
                 self.assertEqual(args.count("--mount"), 1)
                 mount = args[args.index("--mount") + 1].split(",")
-                self.assertIn("src=jaypay-proven_identity-gateway", mount)
+                self.assertIn("src=jaypay_identity-gateway", mount)
                 self.assertIn("readonly", mount)
                 self.assertIn(f"volume-subpath=service-tokens/{service}", mount)
                 self.assertIn("X-JayPay-Service: gateway", args)
@@ -30,7 +30,7 @@ class ComposeProbe(unittest.TestCase):
         self.assertEqual(args[args.index("--connect-to") + 1],
                          "payment-service:8080:jaypay-rehearsal-payment-service-2:8080")
         self.assertNotIn("--mount", command("http://payment-service:8080/health"))
-        for instance in ("jaypay-proven-payment-service-1", "jaypay-rehearsal-money-service-1",
+        for instance in ("jaypay-payment-service-1", "jaypay-rehearsal-money-service-1",
                          "jaypay-rehearsal-payment-service-x", "evil:80"):
             with self.subTest(instance=instance), self.assertRaises(ValueError):
                 command("http://payment-service:8080/health", project="jaypay-rehearsal", instance=instance)
@@ -67,16 +67,32 @@ class ComposeProbe(unittest.TestCase):
         ) as ps:
             with self.assertRaises(SystemExit):
                 require_stack()
-            self.assertIn("jaypay-proven", ps.call_args.args[0])
+            self.assertEqual(ps.call_args.args[0], ["docker", "compose", "-p", "jaypay", "-f", "infra/docker/compose.yaml",
+                                                    "ps", "--status", "running", "--format", "json"])
 
-    def test_traffic_rejects_remote_overrides_before_running(self):
-        from contextlib import redirect_stderr
-        from io import StringIO
-        from traffic import arguments
-        for flag in ("--money-url", "--web", "--admin", "--settlement", "--compose-network", "--env-file"):
-            with self.subTest(flag=flag), redirect_stderr(StringIO()), self.assertRaises(SystemExit) as result:
-                arguments(["--compose-identity", flag, "other"])
-            self.assertEqual(result.exception.code, 2)
+    def test_a_call_can_leave_the_proof_out_or_carry_it_under_another_name(self):
+        url = "http://money-service:8080/ledger/reconciliation"
+        bare = command(url, proof=False)
+        self.assertNotIn("--mount", bare)
+        self.assertFalse([word for word in bare if "X-JayPay-Service" in word])
+        named = command(url, name="banking-service")
+        self.assertEqual(named.count("--mount"), 1)
+        self.assertIn("X-JayPay-Service: banking-service", named)
+        self.assertNotIn("X-JayPay-Service: gateway", named)
+        self.assertEqual(arguments([url]), command(url))
+        self.assertEqual(arguments(["--unproven", url]), bare)
+        self.assertEqual(arguments(["--named", "banking-service", url]), named)
+        for words in ([], ["--unproven"], ["--named", url], ["--named", "bad name", url], ["--other", url], [url, url]):
+            with self.subTest(words=words), self.assertRaises(SystemExit):
+                arguments(words)
+
+    def test_the_project_of_the_shell_is_the_one_that_is_asked(self):
+        with patch.dict("os.environ", {"COMPOSE_PROJECT_NAME": "jaypay-trial"}):
+            args = command("http://money-service:8080/ledger/reconciliation")
+            self.assertEqual(args[args.index("--network") + 1], "jaypay-trial_default")
+            self.assertIn("src=jaypay-trial_identity-gateway", args[args.index("--mount") + 1].split(","))
+            named = command("http://money-service:8080/ledger/reconciliation", "jaypay-rehearsal")
+            self.assertEqual(named[named.index("--network") + 1], "jaypay-rehearsal_default")
 
     def test_a_stack_that_accepts_a_declared_gateway_is_refused(self):
         from compose_probe import require_refusal
