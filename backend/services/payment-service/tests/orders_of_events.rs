@@ -17,6 +17,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
+use jaypay_business_zone::banking_day_after;
 use jaypay_common::{
     database::Database,
     flow::{FlowEvents, WaitingSteps},
@@ -26,9 +27,8 @@ use jaypay_common::{
 use payment_service::{
     Neighbours, Payments,
     failpoints::{
-        FailPointRegistry, OF_A_CLOSE_AS_NOT_PAID, OF_A_NEW_ATTEMPT, OF_A_REFUND,
-        OF_A_REFUND_SWEEP, OF_A_REQUEST, OF_A_REVIEW_RETRY, OF_A_SETTLEMENT, OF_A_SWEEP, OF_AN_ASK,
-        OF_AN_INQUIRY,
+        FailPointRegistry, OF_A_BATCH, OF_A_REFUND, OF_A_REFUND_SWEEP, OF_A_REQUEST,
+        OF_A_REVIEW_RETRY, OF_A_SWEEP,
     },
 };
 use proptest::{
@@ -45,6 +45,7 @@ use support::{
     money::{BALANCED, Money},
     payment as payment_body, serve, test_policy, url,
 };
+use time::{Date, Month};
 use tokio::{runtime::Runtime, sync::watch, task::JoinError, time::timeout};
 use uuid::Uuid;
 
@@ -56,33 +57,31 @@ const MERCHANTS: usize = 2;
 const FIRST_PAYER: i64 = 100_000_000_001;
 const FIRST_MERCHANT: i64 = 900_000_000_001;
 const FEE_RATES_THAT_LEAVE_A_PAYOUT: [i64; 6] = [0, 1, 250, 300, 333, 1000];
-const RUNS_TO_SETTLE: usize = 2;
+const RUNS_TO_SETTLE: usize = 3;
+const NOTHING_JOURNALLED: u64 = 100;
 const STAFF: &str = "operator-1";
 const A_CASE_ENDS_WITHIN: Duration = Duration::from_secs(120);
 
 const DEBITED_AT_MOST_ONCE: &str = "the payer is debited at most once per payment, by its price";
-const PAID_OUT_AT_MOST_ONCE: &str = "a payout lands at the bank at most once per payment, over all its attempts, by the stored payout and on the stored account";
+const PAID_OUT_AT_MOST_ONCE: &str = "a payout lands at the bank at most once per payment, over all the batches that took it, and a batch lands at most once, by the sum of the stored payouts of its payments, for the merchant and on the account the ledger made it for";
 const FEE_AND_PAYOUT_ADD_UP: &str =
     "the fee and the payout of every payment add up to the price that was asked";
-const NO_ATTEMPT_AFTER_AN_UNANSWERED_ONE: &str = "a payout attempt is replaced only after the bank never received it or refused it without moving the money";
-const PAYOUT_STOP_HOLDS: &str =
-    "no transfer goes to the bank while a payout stop is in force or the ledger is off or unread";
-const SWITCHED_OFF_IS_NOT_PAID: &str =
-    "no transfer goes out for a merchant that was switched off before the run read its list";
-const STATUS_AND_MONEY_AGREE: &str = "the status of a payment agrees with the money: a payout lands only after the ledger recorded it, SETTLED has one landed and confirmed payout, PAID has a debit and at most one landed payout, REQUESTED has no payout, FAILED has neither a debit nor a payout";
+const NO_BATCH_AFTER_AN_UNANSWERED_ONE: &str = "a payment is taken into another batch only after the bank refused the batch that held it without moving the money";
+const PAYOUT_STOP_HOLDS: &str = "no batch goes to the bank while a payout stop is in force, and no batch is made while a payout stop is in force or the ledger is off or unread";
+const SWITCHED_OFF_IS_NOT_PAID: &str = "no batch is made for a merchant that was switched off before the run read its list, and none of its batches goes to the bank";
+const STATUS_AND_MONEY_AGREE: &str = "the status of a payment agrees with the money: a payout lands only after the ledger recorded it, a batch is kept as moved or refused only as the bank acted, SETTLED has one landed and confirmed payout in a batch kept as moved, PAID has a debit and at most one landed payout, REQUESTED has no payout, FAILED has neither a debit nor a payout";
 const MONEY_IS_CONSERVED: &str = "money is conserved: what the payers were debited and not refunded equals the payouts that landed, the fees and the payouts still owed, less what the merchants owe for refunds after their payouts";
 const ANSWERS_STAY_TRUE: &str = "an answer about a payment stays true";
 const EVERY_PAYMENT_ENDS: &str =
     "every payment ends as FAILED or SETTLED, or waits where a person finds it";
 const REFUNDED_WITHIN_THE_PAYMENT: &str = "the refunds of a payment add up to at most its price and its fee, each reaches the payer once and only through the ledger, a refund after the payout is owed by the merchant and a payout keeps back no more than the merchant owes, and a refund the ledger recorded is never refused";
-const A_STEP_IS_PUBLISHED_ONCE: &str =
-    "the flow of a payment holds its accepted request and the debit of its payer at most once";
-const A_REFUSAL_IS_PUBLISHED_ONCE: &str =
-    "the flow of a payment holds a refused payout at most once for each attempt the bank refused";
+const A_STEP_IS_PUBLISHED_ONCE: &str = "the flow of a payment holds its accepted request, the debit of its payer and its payout at most once, and the start of its settlement at most once for each batch that took it";
+const NO_REFUSAL_IS_PUBLISHED: &str = "the flow of a payment holds no refused payout, because the payments of a refused batch stay paid for the next batch";
+const SETTLING_AGAIN_MOVES_NO_MONEY: &str =
+    "settling a payment again that the ledger refused sends nothing to the bank";
 const NO_WORKER_PANICS: &str = "a worker without a fail point does not panic";
 const A_CASE_ENDS: &str = "an order of events ends";
 const EVERY_MERCHANT_RECONCILES: &str = "once every payment ended, the payments of every merchant reconcile with the ledger and the payouts, and no mismatch stays open";
-const A_PAYOUT_PAID_TWICE_IS_NAMED: &str = "a payment whose payout landed twice had an attempt a person closed as not paid without the bank, that attempt is CLOSED_BUT_PAID once a settlement run asked the bank, and the reconciliation holds the merchant until a person acknowledges it";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Answering {
@@ -93,13 +92,27 @@ enum Answering {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Recording {
+    #[default]
+    Answers,
+    DoesNotAnswer,
+    LosesTheAnswer,
+    Refuses,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Confirming {
+    #[default]
+    AtOnce,
+    Later,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Transferring {
     #[default]
     Confirms,
     Refuses,
-    RefusesAndMovesTheMoney,
     Processes,
-    NeverReceives,
     DoesNotAnswer,
     LosesTheAnswer,
 }
@@ -115,15 +128,23 @@ enum Inquiring {
 enum Outcome {
     Landed,
     Refused,
-    MovedDespiteRefusal,
     Processing,
-    NeverReceived,
-    Cancelled,
 }
 
-impl Outcome {
-    fn landed(self) -> bool {
-        matches!(self, Self::Landed | Self::MovedDespiteRefusal)
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Told {
+    Open,
+    Moved,
+    Refused,
+}
+
+impl Told {
+    fn state(self) -> &'static str {
+        match self {
+            Self::Open => "OPEN",
+            Self::Moved => "MOVED",
+            Self::Refused => "REFUSED",
+        }
     }
 }
 
@@ -178,17 +199,21 @@ struct Refunded {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+struct Batch {
+    merchant: String,
+    account: String,
+    day: String,
+    amount: i64,
+    payments: Vec<String>,
+    made: usize,
+    told: Told,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct Transfer {
     account: String,
     amount: i64,
     outcome: Outcome,
-    closed_by_hand: bool,
-}
-
-impl Transfer {
-    fn landed(&self) -> bool {
-        self.outcome.landed()
-    }
 }
 
 #[derive(Clone, Debug)]
@@ -198,17 +223,11 @@ struct Landing {
     amount: i64,
 }
 
-enum Transferred {
-    Answered(Outcome),
-    Invalid,
-    Reused,
-}
-
 #[derive(Clone, Default)]
 struct Books {
     debiting: Answering,
-    recording: Answering,
-    confirming: Answering,
+    recording: Recording,
+    confirming: Confirming,
     refunding: Answering,
     transferring: Transferring,
     inquiring: Inquiring,
@@ -217,9 +236,9 @@ struct Books {
     accounts: BTreeMap<String, u32>,
     debits: BTreeMap<String, Debit>,
     recorded: BTreeMap<String, Recorded>,
+    refused: BTreeSet<String>,
+    batches: BTreeMap<String, Batch>,
     confirmed: BTreeSet<String>,
-    claimed: BTreeSet<String>,
-    recovered: BTreeSet<String>,
     refunds: BTreeMap<String, Refunded>,
     transfers: BTreeMap<String, Transfer>,
     landings: Vec<Landing>,
@@ -393,42 +412,218 @@ impl Books {
             })
     }
 
-    fn transfer(&mut self, id: &str, account: &str, amount: i64) -> Transferred {
-        if amount < 1 {
-            return Transferred::Invalid;
-        }
-        let outcome = match self.transfers.get(id) {
-            Some(first) if first.account != account || first.amount != amount => {
-                self.bank_complaints.push(format!(
-                    "{id} was sent to {account} by {amount} after {first:?}"
-                ));
-                return Transferred::Reused;
-            }
-            Some(first) => first.outcome,
-            None => {
-                let outcome = match self.transferring {
-                    Transferring::Refuses => Outcome::Refused,
-                    Transferring::RefusesAndMovesTheMoney => Outcome::MovedDespiteRefusal,
-                    Transferring::Processes => Outcome::Processing,
-                    Transferring::NeverReceives => Outcome::NeverReceived,
-                    _ => Outcome::Landed,
-                };
-                self.transfers.insert(
-                    id.to_owned(),
-                    Transfer {
-                        account: account.to_owned(),
-                        amount,
-                        outcome,
-                        closed_by_hand: false,
-                    },
-                );
-                if outcome.landed() {
-                    self.lands(id, account, amount);
-                }
-                outcome
-            }
+    fn payout_recorded(&mut self, merchant: &str, term: &Value) -> Value {
+        let payment = text(&term["paymentId"]);
+        let asked = Recorded {
+            debit: text(&term["debitRequestId"]),
+            merchant: merchant.to_owned(),
+            amount: term["amount"].as_i64().unwrap_or_default(),
+            offset: term["offset"].as_i64().unwrap_or_default(),
         };
-        Transferred::Answered(outcome)
+        let before = self.recorded.contains_key(&payment);
+        let error = if self.recording == Recording::Refuses && !before {
+            self.refused.insert(payment.clone());
+            Some("NO_BANK_ACCOUNT")
+        } else if asked.amount < 1 {
+            Some("INVALID_AMOUNT")
+        } else if asked.offset < 0 || asked.offset > asked.amount {
+            Some("INVALID_OFFSET")
+        } else if !before && self.stale_quote(&asked) {
+            Some("PAYOUT_QUOTE_STALE")
+        } else if !self.record(&payment, asked) {
+            Some("PAYOUT_RECORDED_OTHERWISE")
+        } else {
+            None
+        };
+        if let Some(error) = error {
+            return json!({"paymentId": payment, "error": error});
+        }
+        let kept = &self.recorded[&payment];
+        json!({
+            "paymentId": payment,
+            "recorded": if before { "BEFORE" } else { "NOW" },
+            "entryKey": format!("payout:{payment}"),
+            "debitRequestId": kept.debit,
+            "merchantId": kept.merchant,
+            "currency": "KRW",
+            "amount": kept.amount,
+            "owed": kept.amount,
+            "offset": kept.offset,
+            "sent": kept.amount - kept.offset,
+            "controlRevision": null,
+        })
+    }
+
+    fn account_of(&self, merchant: &str) -> String {
+        (self.accounts.get(merchant).copied().unwrap_or_default() + 1).to_string()
+    }
+
+    fn in_a_batch_that_counts(&self, payment: &str) -> bool {
+        self.batches.values().any(|batch| {
+            batch.told != Told::Refused && batch.payments.iter().any(|taken| taken == payment)
+        })
+    }
+
+    fn shown(&self, id: &str) -> Option<Value> {
+        let batch = self.batches.get(id)?;
+        let moved = batch.told == Told::Moved;
+        let confirmed = moved
+            && batch
+                .payments
+                .iter()
+                .all(|payment| self.confirmed.contains(payment));
+        Some(json!({
+            "batchId": id,
+            "merchantId": batch.merchant,
+            "currency": "KRW",
+            "payoutDay": batch.day,
+            "amount": batch.amount,
+            "payments": batch.payments.len(),
+            "madeAt": format!("2027-01-01T00:{:02}:{:02}Z", batch.made / 60 % 60, batch.made % 60),
+            "state": batch.told.state(),
+            "transactionNumber": moved.then(|| (batch.made + 1).to_string()),
+            "returnNumber": null,
+            "held": null,
+            "work": if confirmed {
+                json!([{"kind": "CONFIRMATION", "state": "DONE"}])
+            } else {
+                json!([])
+            },
+        }))
+    }
+
+    fn page(&self, id: &str) -> Option<Value> {
+        let payments: Vec<Value> = self
+            .batches
+            .get(id)?
+            .payments
+            .iter()
+            .map(|payment| json!({ "paymentId": payment }))
+            .collect();
+        Some(json!({"batch": self.shown(id)?, "payments": payments, "next": null}))
+    }
+
+    fn batch_that_answers(&self, merchant: &str, day: &str) -> Option<Value> {
+        let of_the_merchant = || {
+            self.batches
+                .iter()
+                .filter(|(_, batch)| batch.merchant == merchant)
+        };
+        let open = of_the_merchant()
+            .find(|(_, batch)| batch.told == Told::Open)
+            .map(|(id, _)| ("OPEN_BATCH", id));
+        let of_the_day = of_the_merchant()
+            .find(|(_, batch)| batch.day == day)
+            .map(|(id, _)| ("BATCH_OF_THE_DAY", id));
+        let (decision, id) = open.or(of_the_day)?;
+        Some(json!({"decision": decision, "batch": self.shown(id)?}))
+    }
+
+    fn makes_a_batch(&mut self, merchant: &str, day: &str, account: &str) -> Value {
+        let mut payments: Vec<(i64, i64)> = self
+            .recorded
+            .iter()
+            .filter(|(payment, recorded)| {
+                recorded.merchant == merchant && !self.in_a_batch_that_counts(payment)
+            })
+            .filter_map(|(payment, recorded)| {
+                Some((payment.parse().ok()?, recorded.amount - recorded.offset))
+            })
+            .filter(|(_, sent)| *sent > 0)
+            .collect();
+        payments.sort_unstable();
+        if payments.is_empty() {
+            return json!({"decision": "NOTHING_TO_SEND"});
+        }
+        let designated = self.account_of(merchant);
+        if account != designated {
+            self.ledger_complaints.push(format!(
+                "a batch of merchant {merchant} was asked for the account {account}, and its payout account is {designated}"
+            ));
+        }
+        let id = Uuid::now_v7().to_string();
+        self.batches.insert(
+            id.clone(),
+            Batch {
+                merchant: merchant.to_owned(),
+                account: account.to_owned(),
+                day: day.to_owned(),
+                amount: payments.iter().map(|(_, sent)| sent).sum(),
+                payments: payments
+                    .iter()
+                    .map(|(payment, _)| payment.to_string())
+                    .collect(),
+                made: self.batches.len(),
+                told: Told::Open,
+            },
+        );
+        json!({"decision": "BATCH_OF_THE_DAY", "batch": self.shown(&id)})
+    }
+
+    fn the_bank_takes(&mut self, id: &str, merchant: &str, amount: i64) {
+        let Some(batch) = self.batches.get(id) else {
+            self.bank_complaints.push(format!(
+                "the bank was asked to send the batch {id}, which the ledger did not make"
+            ));
+            return;
+        };
+        if batch.merchant != merchant || batch.amount != amount {
+            self.bank_complaints.push(format!(
+                "the bank was asked to send the batch {id} to {merchant} by {amount}, and the ledger made it as {batch:?}"
+            ));
+            return;
+        }
+        if batch.told != Told::Open || self.transfers.contains_key(id) {
+            return;
+        }
+        let outcome = match self.transferring {
+            Transferring::Refuses => Outcome::Refused,
+            Transferring::Processes => Outcome::Processing,
+            _ => Outcome::Landed,
+        };
+        let (account, amount) = (batch.account.clone(), batch.amount);
+        self.transfers.insert(
+            id.to_owned(),
+            Transfer {
+                account: account.clone(),
+                amount,
+                outcome,
+            },
+        );
+        if outcome == Outcome::Landed {
+            self.lands(id, &account, amount);
+        }
+    }
+
+    fn the_ledger_learns_of(&mut self, id: &str) {
+        let Some(outcome) = self.transfers.get(id).map(|transfer| transfer.outcome) else {
+            return;
+        };
+        let Some(batch) = self
+            .batches
+            .get_mut(id)
+            .filter(|batch| batch.told == Told::Open)
+        else {
+            return;
+        };
+        match outcome {
+            Outcome::Landed => {
+                batch.told = Told::Moved;
+                if self.confirming == Confirming::AtOnce {
+                    self.confirmed.extend(batch.payments.iter().cloned());
+                }
+            }
+            Outcome::Refused => batch.told = Told::Refused,
+            Outcome::Processing => {}
+        }
+    }
+
+    fn confirms_what_moved(&mut self) {
+        for batch in self.batches.values() {
+            if batch.told == Told::Moved {
+                self.confirmed.extend(batch.payments.iter().cloned());
+            }
+        }
     }
 
     fn lands(&mut self, id: &str, account: &str, amount: i64) {
@@ -452,38 +647,6 @@ impl Books {
         for (id, account, amount) in processing {
             self.lands(&id, &account, amount);
         }
-    }
-
-    fn cancels(&mut self, id: &str, by_hand: bool) -> Option<&'static str> {
-        let unanswered = self.inquiring == Inquiring::DoesNotAnswer;
-        let transfer = self.transfers.get_mut(id)?;
-        Some(match transfer.outcome {
-            Outcome::Landed | Outcome::MovedDespiteRefusal => "APPLIED",
-            Outcome::Refused | Outcome::NeverReceived => "FAILED",
-            Outcome::Cancelled => "VOIDED",
-            Outcome::Processing if by_hand => {
-                transfer.closed_by_hand = true;
-                "CLOSED_AS_NOT_PAID"
-            }
-            Outcome::Processing if unanswered => "BANK_ANSWER_UNKNOWN",
-            Outcome::Processing => {
-                transfer.outcome = Outcome::Cancelled;
-                "VOIDED"
-            }
-        })
-    }
-
-    fn closed_by_hand(&self, id: &str) -> bool {
-        self.transfers
-            .get(id)
-            .is_some_and(|transfer| transfer.closed_by_hand)
-    }
-
-    fn account_of(&self, merchant: &str) -> String {
-        format!(
-            "{merchant}-{}",
-            self.accounts.get(merchant).copied().unwrap_or_default()
-        )
     }
 }
 
@@ -522,23 +685,19 @@ impl World {
             Router::new()
                 .route("/memberships/{member}", get(membership))
                 .route("/money/decrease", post(decrease))
-                .route("/ledger/payouts", post(record_payout))
-                .route("/ledger/payouts/confirm", post(confirm_payout))
-                .route("/ledger/bank-claims/paid-twice", post(claim_paid_twice))
-                .route("/ledger/bank-claims/recover", post(recover_claim))
-                .route("/ledger/staff-alone-actions", post(acted_alone))
+                .route("/ledger/payout-batches/payouts", post(record_payouts))
+                .route("/ledger/payout-batches/readiness", post(batch_readiness))
+                .route("/ledger/payout-batches", post(make_batch))
+                .route("/ledger/payout-batches/{batch}", get(read_batch))
+                .route("/ledger/payment-entries", get(journal))
                 .route("/ledger/refund-decisions", post(record_refund))
                 .route("/ledger/reconciliation", get(reconciliation))
                 .route("/ledger/merchants", get(merchant_ledgers))
                 .route("/banking/account/{member}", get(account))
                 .route("/banking/info", post(account_confirmed))
-                .route("/banking/firmbanking/request", post(firmbanking))
-                .route("/banking/firmbanking/inquire", post(inquire))
-                .route("/banking/firmbanking/void", post(void))
-                .route(
-                    "/banking/firmbanking/close-as-not-paid",
-                    post(close_as_not_paid),
-                )
+                .route("/banking/payout-accounts/{member}", get(payout_account))
+                .route("/banking/payout-batches/prepare", post(prepare_batch))
+                .route("/banking/payout-batches/inquire", post(inquire_batch))
                 .with_state(self.clone())
                 .merge(self.money.routes()),
         )
@@ -566,13 +725,14 @@ impl World {
     fn answers_again(&self) {
         self.with(|books| {
             books.debiting = Answering::Answers;
-            books.recording = Answering::Answers;
-            books.confirming = Answering::Answers;
+            books.recording = Recording::Answers;
+            books.confirming = Confirming::AtOnce;
             books.refunding = Answering::Answers;
             books.transferring = Transferring::Confirms;
             books.inquiring = Inquiring::Answers;
             books.reconciling = Reconciling::Balanced;
             books.finishes_processing();
+            books.confirms_what_moved();
         });
     }
 
@@ -587,6 +747,10 @@ impl World {
 
     fn sent(&self) -> usize {
         self.with(|books| books.asked.len())
+    }
+
+    fn made(&self) -> usize {
+        self.with(|books| books.batches.len())
     }
 
     fn holds_the_next_call(&self, held: Held) {
@@ -686,91 +850,103 @@ async fn decrease(State(world): State<World>, Json(request): Json<Value>) -> Res
     })
 }
 
-async fn record_payout(State(world): State<World>, Json(request): Json<Value>) -> Response {
-    let payment = text(&request["paymentId"]);
-    let asked = Recorded {
-        debit: text(&request["debitRequestId"]),
-        merchant: text(&request["merchantId"]),
-        amount: request["amount"].as_i64().unwrap_or_default(),
-        offset: request["offset"].as_i64().unwrap_or_default(),
+async fn record_payouts(State(world): State<World>, Json(request): Json<Value>) -> Response {
+    let merchant = text(&request["merchantId"]);
+    let terms = request["payments"].as_array().cloned().unwrap_or_default();
+    world.with(|books| {
+        if books.recording == Recording::DoesNotAnswer {
+            return unavailable();
+        }
+        let payments: Vec<Value> = terms
+            .iter()
+            .map(|term| books.payout_recorded(&merchant, term))
+            .collect();
+        if books.recording == Recording::LosesTheAnswer {
+            return unavailable();
+        }
+        Json(json!({"merchantId": merchant, "payments": payments})).into_response()
+    })
+}
+
+async fn batch_readiness(State(world): State<World>, Json(request): Json<Value>) -> Response {
+    let merchant = text(&request["merchantId"]);
+    let day = text(&request["payoutDay"]);
+    world.with(|books| {
+        if books.recording == Recording::DoesNotAnswer {
+            return unavailable();
+        }
+        Json(
+            books
+                .batch_that_answers(&merchant, &day)
+                .unwrap_or_else(|| json!({"decision": "READY"})),
+        )
+        .into_response()
+    })
+}
+
+async fn make_batch(State(world): State<World>, Json(request): Json<Value>) -> Response {
+    let merchant = text(&request["merchantId"]);
+    let day = text(&request["payoutDay"]);
+    let account = text(&request["accountId"]);
+    world.with(|books| {
+        if books.recording == Recording::DoesNotAnswer {
+            return unavailable();
+        }
+        let answer = books
+            .batch_that_answers(&merchant, &day)
+            .unwrap_or_else(|| books.makes_a_batch(&merchant, &day, &account));
+        if books.recording == Recording::LosesTheAnswer {
+            return unavailable();
+        }
+        Json(answer).into_response()
+    })
+}
+
+async fn read_batch(State(world): State<World>, Path(batch): Path<String>) -> Response {
+    world.with(|books| {
+        if books.recording == Recording::DoesNotAnswer {
+            return unavailable();
+        }
+        match books.page(&batch) {
+            Some(page) => Json(page).into_response(),
+            None => refused(StatusCode::NOT_FOUND, "NO_BATCH"),
+        }
+    })
+}
+
+async fn journal(
+    State(world): State<World>,
+    Query(asked): Query<Vec<(String, String)>>,
+) -> Response {
+    if world.with(|books| books.recording == Recording::DoesNotAnswer) {
+        return unavailable();
+    }
+    let place = |name: &str| {
+        asked
+            .iter()
+            .find(|(asked, _)| asked == name)
+            .map(|(_, value)| value.clone())
     };
-    world.with(|books| {
-        if books.recording == Answering::DoesNotAnswer {
-            return unavailable();
-        }
-        if asked.amount < 1 {
-            return refused(StatusCode::BAD_REQUEST, "INVALID_AMOUNT");
-        }
-        if asked.offset < 0 || asked.offset > asked.amount {
-            return refused(StatusCode::BAD_REQUEST, "INVALID_OFFSET");
-        }
-        let before = books.recorded.contains_key(&payment);
-        let stale = !before && books.stale_quote(&asked);
-        let recorded = !stale && books.record(&payment, asked);
-        if books.recording == Answering::LosesTheAnswer {
-            return unavailable();
-        }
-        if stale {
-            return refused(StatusCode::CONFLICT, "PAYOUT_QUOTE_STALE");
-        }
-        if recorded {
-            let kept = &books.recorded[&payment];
-            Json(json!({
-                "paymentId": payment,
-                "recorded": if before { "BEFORE" } else { "NOW" },
-                "entryKey": format!("payout:{payment}"),
-                "debitRequestId": kept.debit,
-                "merchantId": kept.merchant,
-                "currency": "KRW",
-                "amount": kept.amount,
-                "owed": kept.amount,
-                "offset": kept.offset,
-                "sent": kept.amount - kept.offset,
-                "controlRevision": null,
-            }))
-            .into_response()
-        } else {
-            refused(StatusCode::CONFLICT, "PAYOUT_RECORDED_OTHERWISE")
-        }
-    })
-}
-
-async fn confirm_payout(State(world): State<World>, Json(request): Json<Value>) -> Response {
-    let payment = text(&request["paymentId"]);
-    world.with(|books| {
-        if books.confirming == Answering::DoesNotAnswer {
-            return unavailable();
-        }
-        if !books.recorded.contains_key(&payment) {
-            return refused(StatusCode::CONFLICT, "PAYOUT_NOT_RECORDED");
-        }
-        books.confirmed.insert(payment.clone());
-        if books.confirming == Answering::LosesTheAnswer {
-            return unavailable();
-        }
-        Json(json!({ "paymentId": payment })).into_response()
-    })
-}
-
-async fn claim_paid_twice(State(world): State<World>, Json(request): Json<Value>) -> Response {
-    let claim = text(&request["requestId"]);
-    world.with(|books| books.claimed.insert(claim.clone()));
-    Json(json!({"requestId": claim, "status": "RECOVERABLE"})).into_response()
-}
-
-async fn recover_claim(State(world): State<World>, Json(request): Json<Value>) -> Response {
-    let claim = text(&request["requestId"]);
-    world.with(|books| {
-        if !books.claimed.contains(&claim) {
-            return refused(StatusCode::CONFLICT, "NO_BANK_CLAIM");
-        }
-        books.recovered.insert(claim.clone());
-        Json(json!({"requestId": claim, "status": "RECOVERED"})).into_response()
-    })
-}
-
-async fn acted_alone() -> Response {
-    Json(json!({"recorded": true, "totalBefore": 0})).into_response()
+    let until = place("until")
+        .and_then(|until| until.parse::<u64>().ok())
+        .unwrap_or(NOTHING_JOURNALLED);
+    Json(json!({
+        "entries": [],
+        "refundEntries": [],
+        "payoutEntries": [],
+        "ofAnotherFlow": 0,
+        "after": place("after"),
+        "until": until.to_string(),
+        "next": null,
+        "read": 0,
+        "counted": 0,
+        "countedOfPayments": 0,
+        "countedOfRefunds": 0,
+        "watermark": until.max(NOTHING_JOURNALLED).to_string(),
+        "incarnation": null,
+        "entriesWithoutATransactionId": false,
+    }))
+    .into_response()
 }
 
 async fn record_refund(State(world): State<World>, Json(request): Json<Value>) -> Response {
@@ -902,13 +1078,12 @@ async fn merchant_ledgers(
     })
 }
 
-async fn account(State(world): State<World>, Path(member): Path<String>) -> Response {
-    let number = world.with(|books| books.account_of(&member));
+async fn account(Path(member): Path<String>) -> Response {
     Json(json!({
         "registeredBankAccountId": "1",
         "membershipId": member,
         "bankName": "jay-bank",
-        "bankAccountNumber": number,
+        "bankAccountNumber": format!("{member}-0"),
         "linkedStatusIsValid": true,
     }))
     .into_response()
@@ -918,85 +1093,46 @@ async fn account_confirmed() -> Response {
     Json(json!({ "valid": true, "holderConfirmed": true })).into_response()
 }
 
-async fn firmbanking(State(world): State<World>, Json(request): Json<Value>) -> Response {
-    let id = text(&request["requestId"]);
-    let to = text(&request["toBankAccountNumber"]);
-    let amount = request["moneyAmount"].as_i64().unwrap_or_default();
+async fn payout_account(State(world): State<World>, Path(member): Path<String>) -> Response {
+    let account = world.with(|books| books.account_of(&member));
+    Json(json!({
+        "merchantId": member,
+        "accountId": account,
+        "revision": 1,
+        "designatedAt": "2026-01-05T00:00:00Z",
+        "eligibleAt": "2026-01-07T00:00:00Z",
+    }))
+    .into_response()
+}
+
+async fn prepare_batch(State(world): State<World>, Json(request): Json<Value>) -> Response {
+    let id = text(&request["batchId"]);
+    let merchant = text(&request["merchantId"]);
+    let amount = request["amount"].as_i64().unwrap_or_default();
     world.with(|books| books.asked.push(id.clone()));
     world.park(Held::BeforeTheBankActs).await;
     let transferring = world.with(|books| books.transferring);
     if transferring == Transferring::DoesNotAnswer {
         return unavailable();
     }
-    let transferred = world.with(|books| books.transfer(&id, &to, amount));
+    world.with(|books| books.the_bank_takes(&id, &merchant, amount));
     world.park(Held::AfterTheBankActs).await;
     if transferring == Transferring::LosesTheAnswer {
         return unavailable();
     }
-    let outcome = match transferred {
-        Transferred::Answered(outcome) => outcome,
-        Transferred::Invalid => return refused(StatusCode::BAD_REQUEST, "INVALID_AMOUNT"),
-        Transferred::Reused => return refused(StatusCode::CONFLICT, "REQUEST_ID_REUSED"),
-    };
-    let mut answer = match outcome {
-        Outcome::Processing => {
-            return refused(StatusCode::SERVICE_UNAVAILABLE, "TRANSFER_NOT_CONFIRMED");
-        }
-        Outcome::Landed => {
-            json!({"transferStatus": "SUCCEEDED", "bankDecision": "ACCEPTED", "moneyMoved": true})
-        }
-        Outcome::MovedDespiteRefusal => {
-            json!({"transferStatus": "SUCCEEDED", "bankDecision": "REFUSED", "moneyMoved": true, "refusalCode": "HOLDER_MISMATCH", "refusalMessage": "The holder differs"})
-        }
-        Outcome::Refused => {
-            json!({"transferStatus": "FAILED", "bankDecision": "REFUSED", "moneyMoved": false, "refusalCode": "LIMIT_EXCEEDED", "refusalMessage": "Over the limit"})
-        }
-        Outcome::NeverReceived | Outcome::Cancelled => json!({"transferStatus": "FAILED"}),
-    };
-    answer["requestId"] = json!(id);
-    answer["moneyAmount"] = json!(amount);
-    Json(answer).into_response()
+    world.with(|books| books.the_ledger_learns_of(&id));
+    StatusCode::ACCEPTED.into_response()
 }
 
-async fn inquire(State(world): State<World>, Json(request): Json<Value>) -> Response {
-    let id = text(&request["requestId"]);
-    let outcome = world.with(|books| {
+async fn inquire_batch(State(world): State<World>, Json(request): Json<Value>) -> Response {
+    let id = text(&request["batchId"]);
+    world.with(|books| {
         if books.inquiring == Inquiring::DoesNotAnswer {
-            return "BANK_DID_NOT_ANSWER";
+            return unavailable();
         }
-        match books.transfers.get(&id).map(|transfer| transfer.outcome) {
-            None => "NO_TRANSFER",
-            Some(Outcome::Landed) => "APPLIED",
-            Some(Outcome::Refused) => "REFUSED",
-            Some(Outcome::MovedDespiteRefusal) => "REFUSED_BUT_MOVED",
-            Some(Outcome::Processing) => "STILL_PROCESSING",
-            Some(Outcome::NeverReceived) => "NEVER_RECEIVED",
-            Some(Outcome::Cancelled) => "VOIDED",
-        }
-    });
-    Json(json!({
-        "requestId": id,
-        "outcome": outcome,
-        "refusalCode": "LIMIT_EXCEEDED",
-        "refusalMessage": "Over the limit",
-    }))
-    .into_response()
-}
-
-async fn void(State(world): State<World>, Json(request): Json<Value>) -> Response {
-    cancelled(&world, &request, false)
-}
-
-async fn close_as_not_paid(State(world): State<World>, Json(request): Json<Value>) -> Response {
-    cancelled(&world, &request, true)
-}
-
-fn cancelled(world: &World, request: &Value, by_hand: bool) -> Response {
-    let id = text(&request["requestId"]);
-    match world.with(|books| books.cancels(&id, by_hand)) {
-        Some(outcome) => Json(json!({"requestId": id, "outcome": outcome})).into_response(),
-        None => refused(StatusCode::INTERNAL_SERVER_ERROR, "NO_TRANSFER"),
-    }
+        books.the_ledger_learns_of(&id);
+        StatusCode::ACCEPTED.into_response()
+    })
 }
 
 #[derive(Clone, Debug)]
@@ -1031,25 +1167,17 @@ enum Event {
         payment: usize,
         dies_at: Option<&'static str>,
     },
-    OperatorAsksTheBankAgain {
+    OperatorSettlesAgain {
         payment: usize,
-        dies_at: Option<&'static str>,
     },
-    OperatorSendsANewAttempt {
-        payment: usize,
-        dies_at: Option<&'static str>,
-    },
-    OperatorClosesAsNotPaid {
-        payment: usize,
-        dies_at: Option<&'static str>,
-    },
-    UnansweredPayoutsWaitTooLong,
     Settles {
         runs: usize,
+        on_the_next_payout_day: bool,
     },
     SettlementDies {
         at: &'static str,
         passes_first: usize,
+        on_the_next_payout_day: bool,
     },
     RunStalls {
         held: Held,
@@ -1058,8 +1186,8 @@ enum Event {
     BankTransfers(Transferring),
     BankAnswersInquiries(Inquiring),
     BankFinishesProcessing,
-    LedgerRecords(Answering),
-    LedgerConfirms(Answering),
+    LedgerRecords(Recording),
+    LedgerConfirms(Confirming),
     LedgerReconciles(Reconciling),
     AdminLiftsTheStop,
     MerchantChangesItsAccount {
@@ -1105,12 +1233,24 @@ fn answering() -> impl Strategy<Value = Answering> {
     ])
 }
 
+fn recording() -> impl Strategy<Value = Recording> {
+    select(vec![
+        Recording::Answers,
+        Recording::DoesNotAnswer,
+        Recording::LosesTheAnswer,
+        Recording::Refuses,
+    ])
+}
+
+fn on_the_next_payout_day() -> impl Strategy<Value = bool> {
+    prop_oneof![
+        3 => Just(true),
+        1 => Just(false),
+    ]
+}
+
 fn points_of_a_run() -> Vec<&'static str> {
-    OF_A_SETTLEMENT
-        .iter()
-        .chain(OF_AN_INQUIRY)
-        .copied()
-        .collect()
+    OF_A_BATCH.to_vec()
 }
 
 fn every_point() -> impl Iterator<Item = &'static str> {
@@ -1119,12 +1259,8 @@ fn every_point() -> impl Iterator<Item = &'static str> {
         .chain(OF_A_REQUEST.iter().copied())
         .chain(OF_A_SWEEP.iter().copied())
         .chain(OF_A_REVIEW_RETRY.iter().copied())
-        .chain(OF_AN_ASK.iter().copied())
         .chain(OF_A_REFUND.iter().copied())
         .chain(OF_A_REFUND_SWEEP.iter().copied())
-        .chain(OF_AN_INQUIRY.iter().copied())
-        .chain(OF_A_NEW_ATTEMPT.iter().copied())
-        .chain(OF_A_CLOSE_AS_NOT_PAID.iter().copied())
 }
 
 impl ReferenceStateMachine for Orders {
@@ -1197,14 +1333,27 @@ impl ReferenceStateMachine for Orders {
             ),
             (
                 8,
-                (1..=4_usize)
-                    .prop_map(|runs| Event::Settles { runs })
+                (1..=4_usize, on_the_next_payout_day())
+                    .prop_map(|(runs, on_the_next_payout_day)| Event::Settles {
+                        runs,
+                        on_the_next_payout_day,
+                    })
                     .boxed(),
             ),
             (
                 3,
-                (select(points_of_a_run()), 0..=1_usize)
-                    .prop_map(|(at, passes_first)| Event::SettlementDies { at, passes_first })
+                (
+                    select(points_of_a_run()),
+                    0..=1_usize,
+                    on_the_next_payout_day(),
+                )
+                    .prop_map(
+                        |(at, passes_first, on_the_next_payout_day)| Event::SettlementDies {
+                            at,
+                            passes_first,
+                            on_the_next_payout_day,
+                        },
+                    )
                     .boxed(),
             ),
             (
@@ -1226,9 +1375,7 @@ impl ReferenceStateMachine for Orders {
                 select(vec![
                     Transferring::Confirms,
                     Transferring::Refuses,
-                    Transferring::RefusesAndMovesTheMoney,
                     Transferring::Processes,
-                    Transferring::NeverReceives,
                     Transferring::DoesNotAnswer,
                     Transferring::LosesTheAnswer,
                 ])
@@ -1242,9 +1389,13 @@ impl ReferenceStateMachine for Orders {
                     .boxed(),
             ),
             (1, Just(Event::BankFinishesProcessing).boxed()),
-            (1, Just(Event::UnansweredPayoutsWaitTooLong).boxed()),
-            (1, answering().prop_map(Event::LedgerRecords).boxed()),
-            (1, answering().prop_map(Event::LedgerConfirms).boxed()),
+            (2, recording().prop_map(Event::LedgerRecords).boxed()),
+            (
+                1,
+                select(vec![Confirming::AtOnce, Confirming::Later])
+                    .prop_map(Event::LedgerConfirms)
+                    .boxed(),
+            ),
             (1, answering().prop_map(Event::LedgerRefunds).boxed()),
             (
                 2,
@@ -1300,29 +1451,8 @@ impl ReferenceStateMachine for Orders {
             ));
             events.push((
                 2,
-                (0..drawn.payments, death_at(OF_AN_ASK))
-                    .prop_map(|(payment, dies_at)| Event::OperatorAsksTheBankAgain {
-                        payment,
-                        dies_at,
-                    })
-                    .boxed(),
-            ));
-            events.push((
-                1,
-                (0..drawn.payments, death_at(OF_A_NEW_ATTEMPT))
-                    .prop_map(|(payment, dies_at)| Event::OperatorSendsANewAttempt {
-                        payment,
-                        dies_at,
-                    })
-                    .boxed(),
-            ));
-            events.push((
-                2,
-                (0..drawn.payments, death_at(OF_A_CLOSE_AS_NOT_PAID))
-                    .prop_map(|(payment, dies_at)| Event::OperatorClosesAsNotPaid {
-                        payment,
-                        dies_at,
-                    })
+                (0..drawn.payments)
+                    .prop_map(|payment| Event::OperatorSettlesAgain { payment })
                     .boxed(),
             ));
             events.push((
@@ -1358,10 +1488,8 @@ impl ReferenceStateMachine for Orders {
         match event {
             Event::PayAgain { payment }
             | Event::OperatorRetries { payment, .. }
-            | Event::OperatorAsksTheBankAgain { payment, .. }
-            | Event::StaffRefund { payment, .. }
-            | Event::OperatorSendsANewAttempt { payment, .. }
-            | Event::OperatorClosesAsNotPaid { payment, .. } => *payment < drawn.payments,
+            | Event::OperatorSettlesAgain { payment }
+            | Event::StaffRefund { payment, .. } => *payment < drawn.payments,
             _ => true,
         }
     }
@@ -1418,48 +1546,6 @@ fn payment_of_debit(id: &str) -> Option<i64> {
         .strip_suffix("-decrease")?
         .parse()
         .ok()
-}
-
-fn attempt_of(id: &str) -> Option<(i64, i32)> {
-    let numbers = id.strip_prefix("settlement-")?;
-    match numbers.split_once('-') {
-        None => Some((numbers.parse().ok()?, 1)),
-        Some((payment, attempt)) => Some((payment.parse().ok()?, attempt.parse().ok()?)),
-    }
-}
-
-fn paid_twice_by_hand(
-    landed: &BTreeMap<i64, Vec<&Landing>>,
-    attempts: &BTreeMap<i64, Vec<Attempt>>,
-    books: &Books,
-) -> BTreeSet<i64> {
-    landed
-        .iter()
-        .filter(|(payment, landings)| {
-            landings.len() == 2
-                && landings.iter().any(|landing| {
-                    books.closed_by_hand(&landing.id)
-                        && attempts.get(payment).is_some_and(|all| {
-                            all.iter().any(|attempt| {
-                                attempt.request_id == landing.id
-                                    && matches!(
-                                        attempt.status.as_str(),
-                                        "CLOSED_AS_NOT_PAID" | "CLOSED_BUT_PAID"
-                                    )
-                            })
-                        })
-                })
-        })
-        .map(|(payment, _)| *payment)
-        .collect()
-}
-
-fn request_id_of(payment_id: i64, attempt: i32) -> String {
-    if attempt == 1 {
-        format!("settlement-{payment_id}")
-    } else {
-        format!("settlement-{payment_id}-{attempt}")
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1523,18 +1609,27 @@ struct RefundRow {
 }
 
 #[derive(Debug)]
-struct Attempt {
-    attempt: i32,
-    request_id: String,
+struct Kept {
+    id: String,
+    merchant: i64,
     amount: i64,
-    account: String,
-    status: String,
+    payments: i64,
+    outcome: Option<String>,
+    linked: bool,
+    taken: Vec<i64>,
+}
+
+impl Kept {
+    fn counts(&self) -> bool {
+        matches!(self.outcome.as_deref(), None | Some("MOVED"))
+    }
 }
 
 struct Before {
     stopped: bool,
     reconciling: Reconciling,
     sent: usize,
+    batches: BTreeSet<String>,
     switched_off: BTreeSet<i64>,
 }
 
@@ -1616,6 +1711,10 @@ impl Stack {
             .await
             .unwrap();
         database.migrate(postgres.migrations()).await.unwrap();
+        support::batches::clock_moves(database.pool()).await;
+        let database = Database::connect(&postgres.url, None, &metrics)
+            .await
+            .unwrap();
         let (flow, steps) = FlowEvents::waiting();
         let payments = Arc::new(
             payment_service::payments(
@@ -1661,11 +1760,34 @@ impl Stack {
         taken
     }
 
-    async fn starts_empty(&self, opening: &[i64]) {
+    async fn the_clock_shows(&self, day: Date) {
         sqlx::query(
-            "TRUNCATE refund, payment, merchant, merchant_admission, payout, payout_payment, \
-             payout_stop, review_action, merchant_reconciliation_mismatch, \
-             merchant_reconciliation_run RESTART IDENTITY CASCADE",
+            "UPDATE public.moved_clock \
+             SET by = (($1::date + time '10:00') AT TIME ZONE 'Asia/Tokyo') - pg_catalog.clock_timestamp()",
+        )
+        .bind(day)
+        .execute(self.pool())
+        .await
+        .unwrap();
+    }
+
+    async fn the_next_payout_day_begins(&self) {
+        let today: Date = sqlx::query_scalar("SELECT (now() AT TIME ZONE 'Asia/Tokyo')::date")
+            .fetch_one(self.pool())
+            .await
+            .unwrap();
+        self.the_clock_shows(banking_day_after(today, 1).unwrap())
+            .await;
+    }
+
+    async fn starts_empty(&self, opening: &[i64]) {
+        self.the_clock_shows(Date::from_calendar_date(2027, Month::January, 12).unwrap())
+            .await;
+        sqlx::query(
+            "TRUNCATE refund, payment, merchant, merchant_admission, payout_batch, \
+             payout_batch_payment, payout_batch_wait, payout_preparation, payout_effect_permit, \
+             review_action, merchant_reconciliation_mismatch, merchant_reconciliation_run \
+             RESTART IDENTITY CASCADE",
         )
         .execute(self.pool())
         .await
@@ -1738,7 +1860,12 @@ impl Stack {
         let payments = &self.payments;
         for run in at_once(runs, || {
             let payments = payments.clone();
-            async move { payments.settle_paid_payments().await.is_ok() }
+            async move {
+                payments
+                    .pay_merchants_by_batch(&support::batches::tokyo(), &support::Unleased)
+                    .await
+                    .is_ok()
+            }
         })
         .await
         {
@@ -1752,16 +1879,26 @@ impl Stack {
         let _ = self
             .dying_at(
                 Some((at, passes_first)),
-                tokio::spawn(async move { payments.settle_paid_payments().await.is_ok() }),
+                tokio::spawn(async move {
+                    payments
+                        .pay_merchants_by_batch(&support::batches::tokyo(), &support::Unleased)
+                        .await
+                        .is_ok()
+                }),
             )
             .await;
     }
 
     async fn a_run_stalls(&self, held: Held, meanwhile: Meanwhile) -> Result<(), Broken> {
+        self.the_next_payout_day_begins().await;
         self.world.holds_the_next_call(held);
         let payments = self.payments.clone();
-        let mut stalled =
-            tokio::spawn(async move { payments.settle_paid_payments().await.is_ok() });
+        let mut stalled = tokio::spawn(async move {
+            payments
+                .pay_merchants_by_batch(&support::batches::tokyo(), &support::Unleased)
+                .await
+                .is_ok()
+        });
         let ended = tokio::select! {
             ended = &mut stalled => Some(ended),
             () = self.world.holds_a_call() => None,
@@ -1794,9 +1931,10 @@ impl Stack {
                     }
                     self.world.lets_go();
                     let ended = stalled.await;
-                    let sent = self.world.sent();
+                    let (sent, made) = (self.world.sent(), self.world.made());
                     let later = self.settles(1).await;
                     let sent_later = self.world.sent() - sent;
+                    let made_later = self.world.made() - made;
                     for merchant in 0..MERCHANTS {
                         let (on, fee_rate) = switched_on
                             .get(&merchant)
@@ -1804,11 +1942,15 @@ impl Stack {
                         self.switches(merchant, on, fee_rate).await;
                     }
                     later?;
-                    holds(SWITCHED_OFF_IS_NOT_PAID, sent_later == 0, || {
-                        format!(
-                            "a run that started after every merchant was switched off sent {sent_later} transfers"
-                        )
-                    })?;
+                    holds(
+                        SWITCHED_OFF_IS_NOT_PAID,
+                        sent_later == 0 && made_later == 0,
+                        || {
+                            format!(
+                                "a run that started after every merchant was switched off made {made_later} batches and sent {sent_later} to the bank"
+                            )
+                        },
+                    )?;
                     ended
                 }
                 Meanwhile::EveryPaymentIsRefunded => {
@@ -1960,17 +2102,27 @@ impl Stack {
         answer.json().await.unwrap()
     }
 
-    async fn payouts_in(&self, status: &str) -> Vec<Value> {
-        let mut payouts = Vec::new();
-        let mut path = format!("/settlement/payouts?status={status}&size=200");
-        loop {
-            let page = self.get(&path).await;
-            payouts.extend(page["payouts"].as_array().unwrap().iter().cloned());
-            let Some(before) = page["nextBefore"].as_i64() else {
-                return payouts;
-            };
-            path = format!("/settlement/payouts?status={status}&size=200&before={before}");
-        }
+    async fn settles_again(&self, payment: i64) -> StatusCode {
+        self.client
+            .post(format!(
+                "{}/settlement/unpaid-payments/{payment}/settle-again",
+                self.service
+            ))
+            .header("x-jaypay-staff", STAFF)
+            .json(&json!({"reasonCode": "CONFIRMED_WITH_THE_OTHER_SIDE", "reason": "the ledger answers again", "reference": "LEDGER-CASE-7"}))
+            .send()
+            .await
+            .unwrap()
+            .status()
+    }
+
+    async fn unpaid(&self) -> BTreeMap<i64, Value> {
+        self.get("/settlement/unpaid-payments").await["payments"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|waiting| Some((waiting["paymentId"].as_i64()?, waiting.clone())))
+            .collect()
     }
 
     async fn stopped(&self) -> bool {
@@ -1984,37 +2136,82 @@ impl Stack {
         .fetch_all(self.pool())
         .await
         .unwrap();
+        let (reconciling, sent, batches) = self.world.with(|books| {
+            (
+                books.reconciling,
+                books.asked.len(),
+                books.batches.keys().cloned().collect(),
+            )
+        });
         Before {
             stopped: self.stopped().await,
-            reconciling: self.world.with(|books| books.reconciling),
-            sent: self.world.sent(),
+            reconciling,
+            sent,
+            batches,
             switched_off: switched_off.into_iter().collect(),
         }
     }
 
     async fn sent_only_what_it_may(&self, before: &Before) -> Result<(), Broken> {
-        let sent = self.world.with(|books| books.asked[before.sent..].to_vec());
+        let (sent, made) = self.world.with(|books| {
+            let made: Vec<(String, String)> = books
+                .batches
+                .iter()
+                .filter(|(id, _)| !before.batches.contains(*id))
+                .map(|(id, batch)| (id.clone(), batch.merchant.clone()))
+                .collect();
+            let sent: Vec<(String, Option<String>)> = books.asked[before.sent..]
+                .iter()
+                .map(|id| {
+                    (
+                        id.clone(),
+                        books.batches.get(id).map(|batch| batch.merchant.clone()),
+                    )
+                })
+                .collect();
+            (sent, made)
+        });
+        let switched_off_before = |merchant: &str| {
+            merchant
+                .parse()
+                .is_ok_and(|merchant: i64| before.switched_off.contains(&merchant))
+        };
         holds(
             PAYOUT_STOP_HOLDS,
-            sent.is_empty() || (!before.stopped && before.reconciling == Reconciling::Balanced),
+            sent.is_empty() || !before.stopped,
+            || format!("{sent:?} went to the bank, while a stop was in force"),
+        )?;
+        holds(
+            PAYOUT_STOP_HOLDS,
+            made.is_empty() || (!before.stopped && before.reconciling == Reconciling::Balanced),
             || {
                 format!(
-                    "{sent:?} went to the bank, while a stop in force was {} and the ledger was {:?}",
+                    "the batches {made:?} were made, while a stop in force was {} and the ledger was {:?}",
                     before.stopped, before.reconciling
                 )
             },
         )?;
-        let stored = self.stored().await;
-        for id in sent {
-            let paid_to = attempt_of(&id)
-                .and_then(|(payment, _)| stored.get(&payment))
-                .map(|payment| payment.merchant);
+        for (id, merchant) in &made {
             holds(
                 SWITCHED_OFF_IS_NOT_PAID,
-                paid_to.is_some_and(|merchant| !before.switched_off.contains(&merchant)),
+                !switched_off_before(merchant),
                 || {
                     format!(
-                        "{id} went to the bank for the merchant {paid_to:?}, and {:?} were switched off before",
+                        "the batch {id} was made for the merchant {merchant}, and {:?} were switched off before",
+                        before.switched_off
+                    )
+                },
+            )?;
+        }
+        for (id, merchant) in &sent {
+            holds(
+                SWITCHED_OFF_IS_NOT_PAID,
+                merchant
+                    .as_deref()
+                    .is_some_and(|merchant| !switched_off_before(merchant)),
+                || {
+                    format!(
+                        "the batch {id} went to the bank for the merchant {merchant:?}, and {:?} were switched off before",
                         before.switched_off
                     )
                 },
@@ -2076,48 +2273,33 @@ impl Stack {
             .await;
     }
 
-    async fn attempts(&self) -> BTreeMap<i64, Vec<Attempt>> {
-        let rows: Vec<(i64, i32, String, i64, String, String)> = sqlx::query_as(
-            "SELECT payout_payment.payment_id, payout_payment.attempt, payout.request_id, \
-             payout.amount, payout.bank_account_number, payout.payout_status \
-             FROM payout JOIN payout_payment ON payout_payment.payout_id = payout.payout_id \
-             ORDER BY payout_payment.payment_id, payout_payment.attempt",
+    async fn batches(&self) -> Vec<Kept> {
+        type Row = (String, i64, i64, i64, Option<String>, bool, Vec<i64>);
+        let rows: Vec<Row> = sqlx::query_as(
+            "SELECT payout_batch.batch_id::text, payout_batch.merchant_id, payout_batch.amount, \
+             payout_batch.payments, payout_batch.outcome, payout_batch.linked_at IS NOT NULL, \
+             coalesce(array_agg(payout_batch_payment.payment_id \
+               ORDER BY payout_batch_payment.payment_id) \
+               FILTER (WHERE payout_batch_payment.payment_id IS NOT NULL), '{}') \
+             FROM payout_batch LEFT JOIN payout_batch_payment \
+               ON payout_batch_payment.batch_id = payout_batch.batch_id \
+             GROUP BY payout_batch.batch_id ORDER BY payout_batch.made_at, payout_batch.batch_id",
         )
         .fetch_all(self.pool())
         .await
         .unwrap();
-        let mut attempts: BTreeMap<i64, Vec<Attempt>> = BTreeMap::new();
-        for (payment, attempt, request_id, amount, account, status) in rows {
-            attempts.entry(payment).or_default().push(Attempt {
-                attempt,
-                request_id,
-                amount,
-                account,
-                status,
-            });
-        }
-        attempts
-    }
-
-    async fn paid_twice(&self) -> BTreeSet<i64> {
-        let attempts = self.attempts().await;
-        self.world.with(|books| {
-            let mut landed: BTreeMap<i64, Vec<&Landing>> = BTreeMap::new();
-            for landing in &books.landings {
-                if let Some((payment, _)) = attempt_of(&landing.id) {
-                    landed.entry(payment).or_default().push(landing);
-                }
-            }
-            paid_twice_by_hand(&landed, &attempts, books)
-        })
-    }
-
-    async fn held_merchants(&self) -> BTreeSet<i64> {
-        self.get("/settlement/merchant-reconciliation").await["mismatches"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter_map(|mismatch| mismatch["merchantId"].as_str()?.parse().ok())
+        rows.into_iter()
+            .map(
+                |(id, merchant, amount, payments, outcome, linked, taken)| Kept {
+                    id,
+                    merchant,
+                    amount,
+                    payments,
+                    outcome,
+                    linked,
+                    taken,
+                },
+            )
             .collect()
     }
 
@@ -2131,11 +2313,9 @@ impl Stack {
         for refund in self.refunds().await {
             let _ = writeln!(text, "  {refund:?}");
         }
-        let _ = writeln!(text, "payout attempts:");
-        for (payment, attempts) in self.attempts().await {
-            for attempt in attempts {
-                let _ = writeln!(text, "  of payment {payment}: {attempt:?}");
-            }
+        let _ = writeln!(text, "batches kept:");
+        for batch in self.batches().await {
+            let _ = writeln!(text, "  {batch:?}");
         }
         let _ = writeln!(
             text,
@@ -2152,6 +2332,15 @@ impl Stack {
             let _ = writeln!(text, "the ledger recorded: {:?}", books.recorded);
             let _ = writeln!(text, "the ledger confirmed: {:?}", books.confirmed);
             let _ = writeln!(text, "the ledger refunded: {:?}", books.refunds);
+            let _ = writeln!(
+                text,
+                "the ledger refused the payouts of: {:?}",
+                books.refused
+            );
+            let _ = writeln!(text, "the ledger made:");
+            for (id, batch) in &books.batches {
+                let _ = writeln!(text, "  {id}: {batch:?}");
+            }
             let _ = writeln!(text, "the bank:");
             for (id, transfer) in &books.transfers {
                 let _ = writeln!(text, "  {id}: {transfer:?}");
@@ -2285,53 +2474,34 @@ impl Run<'_> {
         )
     }
 
-    async fn an_operator_acts_on_the_last_payout(
-        &self,
-        payment: usize,
-        action: &str,
-        dies_at: Option<&'static str>,
-    ) -> Result<(), Broken> {
+    async fn an_operator_settles_again(&self, payment: usize) -> Result<(), Broken> {
         let stack = self.stack;
         let Some(id) = self.payment_id_of(payment).await else {
             return Ok(());
         };
-        let payout: Option<i64> = sqlx::query_scalar(
-            "SELECT payout_id FROM payout_payment WHERE payment_id = $1 \
-             ORDER BY attempt DESC LIMIT 1",
-        )
-        .bind(id)
-        .fetch_optional(stack.pool())
-        .await
-        .unwrap();
-        let Some(payout) = payout else {
-            return Ok(());
+        let at_the_bank = |books: &mut Books| {
+            (
+                books.asked.len(),
+                books.transfers.len(),
+                books.landings.len(),
+            )
         };
-        let ask = stack
-            .client
-            .post(format!(
-                "{}/settlement/payouts/{payout}/{action}",
-                stack.service
-            ))
-            .header("x-jaypay-staff", STAFF)
-            .json(&json!({"reasonCode": "CONFIRMED_WITH_THE_OTHER_SIDE", "reason": "the bank answers again", "reference": "BANK-CASE-7"}))
-            .send();
-        let answer = stack
-            .dying_at(dies_at.map(|point| (point, 0)), ask)
-            .await
-            .map(|answer| answer.status());
+        let before = stack.world.with(at_the_bank);
+        let answer = stack.settles_again(id).await;
         holds(
             ANSWERS_STAY_TRUE,
             matches!(
                 answer,
-                Err(_)
-                    | Ok(StatusCode::OK | StatusCode::CONFLICT | StatusCode::SERVICE_UNAVAILABLE)
+                StatusCode::OK | StatusCode::CONFLICT | StatusCode::SERVICE_UNAVAILABLE
             ),
-            || {
-                format!(
-                    "the {action} of the payout {payout} of payment {id} was answered {answer:?}"
-                )
-            },
-        )
+            || format!("settling payment {id} again was answered {answer}"),
+        )?;
+        let after = stack.world.with(at_the_bank);
+        holds(SETTLING_AGAIN_MOVES_NO_MONEY, before == after, || {
+            format!(
+                "the bank was asked, held transfers and saw landings {before:?} times before payment {id} was settled again and {after:?} times after"
+            )
+        })
     }
 
     async fn staff_refund(
@@ -2450,29 +2620,28 @@ impl Run<'_> {
             Event::OperatorRetries { payment, dies_at } => {
                 self.an_operator_retries(payment, dies_at).await?;
             }
-            Event::OperatorAsksTheBankAgain { payment, dies_at } => {
-                self.an_operator_acts_on_the_last_payout(payment, "ask-again", dies_at)
-                    .await?;
+            Event::OperatorSettlesAgain { payment } => {
+                self.an_operator_settles_again(payment).await?;
             }
-            Event::OperatorSendsANewAttempt { payment, dies_at } => {
-                self.an_operator_acts_on_the_last_payout(payment, "new-attempt", dies_at)
-                    .await?;
+            Event::Settles {
+                runs,
+                on_the_next_payout_day,
+            } => {
+                if on_the_next_payout_day {
+                    stack.the_next_payout_day_begins().await;
+                }
+                stack.settles(runs).await?;
             }
-            Event::OperatorClosesAsNotPaid { payment, dies_at } => {
-                self.an_operator_acts_on_the_last_payout(payment, "close-as-not-paid", dies_at)
-                    .await?;
+            Event::SettlementDies {
+                at,
+                passes_first,
+                on_the_next_payout_day,
+            } => {
+                if on_the_next_payout_day {
+                    stack.the_next_payout_day_begins().await;
+                }
+                stack.a_run_dies(at, passes_first).await;
             }
-            Event::UnansweredPayoutsWaitTooLong => {
-                sqlx::query(
-                    "UPDATE payout SET unanswered_since = unanswered_since - interval '1 day' \
-                     WHERE unanswered_since IS NOT NULL",
-                )
-                .execute(stack.pool())
-                .await
-                .unwrap();
-            }
-            Event::Settles { runs } => stack.settles(runs).await?,
-            Event::SettlementDies { at, passes_first } => stack.a_run_dies(at, passes_first).await,
             Event::RunStalls { held, meanwhile } => stack.a_run_stalls(held, meanwhile).await?,
             Event::BankTransfers(transferring) => {
                 stack.world.with(|books| books.transferring = transferring);
@@ -2484,9 +2653,12 @@ impl Run<'_> {
             Event::LedgerRecords(recording) => {
                 stack.world.with(|books| books.recording = recording);
             }
-            Event::LedgerConfirms(confirming) => {
-                stack.world.with(|books| books.confirming = confirming);
-            }
+            Event::LedgerConfirms(confirming) => stack.world.with(|books| {
+                books.confirming = confirming;
+                if confirming == Confirming::AtOnce {
+                    books.confirms_what_moved();
+                }
+            }),
             Event::LedgerReconciles(reconciling) => {
                 stack.world.with(|books| books.reconciling = reconciling);
             }
@@ -2535,67 +2707,15 @@ impl Run<'_> {
         }
         stack.the_database_clock_passes_the_last_refund_try().await;
         stack.refunds_sweep().await?;
+        stack.the_next_payout_day_begins().await;
         for _ in 0..RUNS_TO_SETTLE {
             stack.settles(1).await?;
         }
         stack.sent_only_what_it_may(&before).await
     }
 
-    async fn names_what_was_paid_twice(&self) -> Result<(), Broken> {
-        let stack = self.stack;
-        let twice = stack.paid_twice().await;
-        let stored = stack.stored().await;
-        let attempts = stack.attempts().await;
-        let reconciled = stack.payments.reconcile_merchants().await;
-        let held = stack.held_merchants().await;
-        for payment in &twice {
-            let named = attempts.get(payment).is_some_and(|all| {
-                all.iter()
-                    .any(|attempt| attempt.status == "CLOSED_BUT_PAID")
-            });
-            let settled = stored
-                .get(payment)
-                .filter(|stored| stored.status == "SETTLED");
-            holds(
-                A_PAYOUT_PAID_TWICE_IS_NAMED,
-                named && settled.is_none_or(|settled| held.contains(&settled.merchant)),
-                || {
-                    format!(
-                        "payment {payment} landed twice, named: {named}, the merchants held by the reconciliation are {held:?} after it answered {reconciled:?}"
-                    )
-                },
-            )?;
-        }
-        for payout in stack
-            .payouts_in("CLOSED_BUT_PAID")
-            .await
-            .iter()
-            .filter(|payout| payout["acknowledgedAt"].is_null())
-        {
-            let id = payout["payoutId"].as_i64().unwrap();
-            let answer = stack
-                .client
-                .post(format!(
-                    "{}/settlement/payouts/{id}/acknowledge-closed-but-paid",
-                    stack.service
-                ))
-                .header("x-jaypay-staff", STAFF)
-                .json(&json!({"reasonCode": "CONFIRMED_WITH_THE_OTHER_SIDE", "reason": "the merchant returned the second payout", "reference": "RETURNED-1"}))
-                .send()
-                .await
-                .map(|answer| answer.status());
-            holds(
-                A_PAYOUT_PAID_TWICE_IS_NAMED,
-                matches!(answer, Ok(StatusCode::OK)),
-                || format!("the acknowledgement of the payout {id} was answered {answer:?}"),
-            )?;
-        }
-        Ok(())
-    }
-
     async fn operators_act(&mut self) -> Result<(), Broken> {
         let stack = self.stack;
-        self.names_what_was_paid_twice().await?;
         if stack.stopped().await {
             let answer = stack.lifts_the_stop().await;
             holds(EVERY_PAYMENT_ENDS, answer == StatusCode::OK, || {
@@ -2608,6 +2728,17 @@ impl Run<'_> {
         for merchant in 0..MERCHANTS {
             stack.world.a_merchant_changes_its_account(merchant);
         }
+        for (payment, waiting) in stack.unpaid().await {
+            if waiting["reason"] == "LEDGER_REFUSED" {
+                let answer = stack.settles_again(payment).await;
+                holds(EVERY_PAYMENT_ENDS, answer == StatusCode::OK, || {
+                    format!(
+                        "settling payment {payment} again, which the ledger refused, was answered {answer}"
+                    )
+                })?;
+            }
+        }
+        stack.the_next_payout_day_begins().await;
         for _ in 0..RUNS_TO_SETTLE {
             stack.settles(1).await?;
         }
@@ -2629,30 +2760,35 @@ impl Run<'_> {
                 *self.published.entry((flow_id, step)).or_default() += 1;
             }
         }
-        for ((flow_id, step), times) in &self.published {
-            holds(A_STEP_IS_PUBLISHED_ONCE, *times == 1, || {
-                format!("the flow {flow_id} holds {step} {times} times")
-            })?;
-        }
         let stored = stack.stored().await;
-        let attempts = stack.attempts().await;
+        let kept = stack.batches().await;
         let books = stack.world.with(|books| books.clone());
-        for (flow_id, times) in &self.refusals {
-            let refused = attempts
-                .iter()
-                .find(|(payment, _)| format!("settlement-{payment}") == *flow_id)
-                .map_or(0, |(_, attempts)| {
-                    attempts
-                        .iter()
-                        .filter(|attempt| attempt.status == "REFUSED")
+        for ((flow_id, step), times) in &self.published {
+            let batches = flow_id
+                .strip_prefix("settlement-")
+                .and_then(|payment| payment.parse::<i64>().ok())
+                .map_or(0, |payment| {
+                    kept.iter()
+                        .filter(|batch| batch.taken.contains(&payment))
                         .count()
                 });
-            holds(A_REFUSAL_IS_PUBLISHED_ONCE, *times <= refused, || {
+            let at_most = if step == "SETTLEMENT_STARTED" {
+                batches.max(1)
+            } else {
+                1
+            };
+            holds(A_STEP_IS_PUBLISHED_ONCE, *times <= at_most, || {
                 format!(
-                    "the flow {flow_id} holds MERCHANT_PAID_OUT FAILED {times} times for {refused} refused attempts"
+                    "the flow {flow_id} holds {step} {times} times, and {batches} batches took its payment"
                 )
             })?;
         }
+        holds(NO_REFUSAL_IS_PUBLISHED, self.refusals.is_empty(), || {
+            format!(
+                "MERCHANT_PAID_OUT FAILED was published for {:?}",
+                self.refusals
+            )
+        })?;
 
         for payment in stored.values() {
             let asked = self
@@ -2724,28 +2860,46 @@ impl Run<'_> {
             || books.bank_complaints.join("\n"),
         )?;
         let mut landed: BTreeMap<i64, Vec<&Landing>> = BTreeMap::new();
+        let mut landed_batches: BTreeSet<&str> = BTreeSet::new();
         for landing in &books.landings {
-            let stored_as = attempt_of(&landing.id).and_then(|(payment, attempt)| {
-                let payout = stored.get(&payment)?.sent();
-                let attempt = attempts
-                    .get(&payment)?
+            let made = books.batches.get(&landing.id);
+            let taken: Option<Vec<i64>> = made.and_then(|made| {
+                made.payments
                     .iter()
-                    .find(|stored| stored.attempt == attempt)?;
-                landed.entry(payment).or_default().push(landing);
-                Some((payout, attempt))
+                    .map(|payment| payment.parse().ok())
+                    .collect()
             });
+            let payouts: Option<i64> = taken.as_ref().and_then(|taken| {
+                taken
+                    .iter()
+                    .map(|payment| stored.get(payment).map(Stored::sent))
+                    .sum()
+            });
+            let kept_as = kept.iter().find(|batch| batch.id == landing.id);
+            for payment in taken.iter().flatten() {
+                landed.entry(*payment).or_default().push(landing);
+            }
             holds(
                 PAID_OUT_AT_MOST_ONCE,
-                stored_as.is_some_and(|(payout, attempt)| {
-                    landing.amount == payout
-                        && attempt.request_id == landing.id
-                        && attempt.account == landing.account
-                        && attempt.amount == landing.amount
-                }),
-                || format!("{landing:?} landed at the bank, for the stored {stored_as:?}"),
+                landed_batches.insert(&landing.id)
+                    && payouts == Some(landing.amount)
+                    && made.is_some_and(|made| {
+                        made.amount == landing.amount
+                            && made.account == landing.account
+                            && kept_as.is_some_and(|kept| {
+                                kept.linked
+                                    && kept.amount == landing.amount
+                                    && kept.merchant.to_string() == made.merchant
+                                    && Some(&kept.taken) == taken.as_ref()
+                            })
+                    }),
+                || {
+                    format!(
+                        "{landing:?} landed at the bank, for the batch the ledger made as {made:?} and this service keeps as {kept_as:?}, whose payments have stored payouts of {payouts:?}"
+                    )
+                },
             )?;
         }
-        let twice = paid_twice_by_hand(&landed, &attempts, &books);
         for (payment, landings) in &landed {
             holds(PAID_OUT_AT_MOST_ONCE, landings.len() <= 1, || {
                 format!(
@@ -2753,67 +2907,61 @@ impl Run<'_> {
                     landings.len()
                 )
             })?;
-            holds(
-                A_PAYOUT_PAID_TWICE_IS_NAMED,
-                landings.len() == 1 || twice.contains(payment),
-                || {
-                    format!(
-                        "payment {payment} landed at the bank {} times, and no attempt that landed was closed as not paid without the bank: {landings:?}",
-                        landings.len()
-                    )
-                },
-            )?;
         }
 
-        for (payment, all) in &attempts {
-            for (index, attempt) in all.iter().enumerate() {
-                let number = i32::try_from(index).unwrap() + 1;
-                let replaced = index + 1 < all.len();
-                let at_the_bank = books
-                    .transfers
-                    .get(&attempt.request_id)
-                    .map(Transfer::landed);
-                let closed_by_hand = books.closed_by_hand(&attempt.request_id);
+        let mut in_order: Vec<(&String, &Batch)> = books.batches.iter().collect();
+        in_order.sort_by_key(|(_, batch)| batch.made);
+        let mut taken_by: BTreeMap<&str, Vec<(&String, &Batch)>> = BTreeMap::new();
+        for (id, batch) in in_order {
+            for payment in &batch.payments {
+                taken_by.entry(payment).or_default().push((id, batch));
+            }
+        }
+        for (payment, batches) in &taken_by {
+            for (id, batch) in &batches[..batches.len() - 1] {
+                let at_the_bank = books.transfers.get(*id).map(|transfer| transfer.outcome);
+                let kept_as = kept
+                    .iter()
+                    .find(|kept| kept.id == **id)
+                    .and_then(|kept| kept.outcome.as_deref());
                 holds(
-                    NO_ATTEMPT_AFTER_AN_UNANSWERED_ONE,
-                    attempt.attempt == number
-                        && attempt.request_id == request_id_of(*payment, number)
-                        && (!replaced
-                            || matches!(
-                                attempt.status.as_str(),
-                                "REFUSED" | "NOT_SENT" | "CLOSED_AS_NOT_PAID"
-                            ) && at_the_bank == Some(false)
-                            || matches!(
-                                attempt.status.as_str(),
-                                "CLOSED_AS_NOT_PAID" | "CLOSED_BUT_PAID"
-                            ) && closed_by_hand),
+                    NO_BATCH_AFTER_AN_UNANSWERED_ONE,
+                    batch.told == Told::Refused
+                        && at_the_bank == Some(Outcome::Refused)
+                        && kept_as == Some("REFUSED"),
                     || {
                         format!(
-                            "payment {payment} has {} attempts, and attempt {number} is {attempt:?} while the bank says it landed: {at_the_bank:?}",
-                            all.len()
-                        )
-                    },
-                )?;
-                holds(
-                    STATUS_AND_MONEY_AGREE,
-                    stored
-                        .get(payment)
-                        .is_some_and(|stored| stored.sent() == attempt.amount)
-                        && match attempt.status.as_str() {
-                            "PAID" | "PAID_DESPITE_REFUSAL" => at_the_bank == Some(true),
-                            "REFUSED" | "NOT_SENT" => at_the_bank == Some(false),
-                            "UNCONFIRMED" | "PROCESSING" | "NEEDS_REVIEW" => true,
-                            "CLOSED_AS_NOT_PAID" => at_the_bank == Some(false) || closed_by_hand,
-                            "CLOSED_BUT_PAID" => at_the_bank == Some(true) && closed_by_hand,
-                            _ => false,
-                        },
-                    || {
-                        format!(
-                            "attempt {number} of payment {payment} is {attempt:?} while the bank says it landed: {at_the_bank:?}"
+                            "payment {payment} is in {} batches, and the batch {id} before the last one is {batch:?}, which this service keeps as {kept_as:?} while the bank holds it as {at_the_bank:?}",
+                            batches.len()
                         )
                     },
                 )?;
             }
+        }
+        for batch in &kept {
+            let made = books.batches.get(&batch.id);
+            let at_the_bank = books
+                .transfers
+                .get(&batch.id)
+                .map(|transfer| transfer.outcome);
+            holds(
+                STATUS_AND_MONEY_AGREE,
+                made.is_some_and(|made| {
+                    made.merchant == batch.merchant.to_string()
+                        && made.amount == batch.amount
+                        && i64::try_from(made.payments.len()).ok() == Some(batch.payments)
+                }) && match batch.outcome.as_deref() {
+                    None => true,
+                    Some("MOVED") => at_the_bank == Some(Outcome::Landed),
+                    Some("REFUSED") => at_the_bank == Some(Outcome::Refused),
+                    _ => false,
+                },
+                || {
+                    format!(
+                        "this service keeps {batch:?}, which the ledger made as {made:?} and the bank holds as {at_the_bank:?}"
+                    )
+                },
+            )?;
         }
 
         holds(
@@ -2821,11 +2969,16 @@ impl Run<'_> {
             books.ledger_complaints.is_empty(),
             || books.ledger_complaints.join("\n"),
         )?;
-        for id in books.recorded.keys().chain(&books.confirmed) {
+        for id in books
+            .recorded
+            .keys()
+            .chain(&books.confirmed)
+            .chain(&books.refused)
+        {
             holds(
                 STATUS_AND_MONEY_AGREE,
                 id.parse().is_ok_and(|id: i64| stored.contains_key(&id)),
-                || format!("the ledger holds the payout of {id}, which is no payment"),
+                || format!("the ledger was asked for the payout of {id}, which is no payment"),
             )?;
         }
         for payment in stored.values() {
@@ -2833,29 +2986,20 @@ impl Run<'_> {
             let landings = landed.get(&payment.id).map_or(0, Vec::len);
             let recorded = books.recorded.get(&id);
             let confirmed = books.confirmed.contains(&id);
-            let all = attempts.get(&payment.id);
-            let last_is_paid = all.and_then(|all| all.last()).is_some_and(|last| {
-                matches!(
-                    last.status.as_str(),
-                    "PAID" | "PAID_DESPITE_REFUSAL" | "CLOSED_BUT_PAID"
-                )
-            }) || all.is_some_and(|all| {
-                all.iter()
-                    .any(|attempt| attempt.status == "CLOSED_BUT_PAID")
+            let kept_as_moved = kept.iter().any(|batch| {
+                batch.outcome.as_deref() == Some("MOVED") && batch.taken.contains(&payment.id)
             });
-            let paid_twice = twice.contains(&payment.id);
-            let landed_once = landings == 1 || paid_twice;
             let agrees = match payment.status.as_str() {
                 "SETTLED" => {
                     debited(payment)
-                        && confirmed
+                        && recorded.is_some()
                         && if payment.sent() == 0 {
-                            landings == 0 && recorded.is_some()
+                            landings == 0
                         } else {
-                            landed_once && last_is_paid
+                            landings == 1 && confirmed && kept_as_moved
                         }
                 }
-                "PAID" => debited(payment) && (landings <= 1 || paid_twice),
+                "PAID" => debited(payment) && landings <= 1,
                 "REQUESTED" => landings == 0 && recorded.is_none(),
                 "FAILED" => !debited(payment) && landings == 0 && recorded.is_none(),
                 _ => false,
@@ -2864,7 +3008,7 @@ impl Run<'_> {
                 STATUS_AND_MONEY_AGREE,
                 agrees
                     && (landings == 0 || recorded.is_some())
-                    && (!confirmed || landed_once || payment.sent() == 0)
+                    && (!confirmed || landings == 1)
                     && recorded.is_none_or(|recorded| {
                         payment.owed == Some(recorded.amount)
                             && payment.kept == Some(recorded.offset)
@@ -2873,7 +3017,7 @@ impl Run<'_> {
                     }),
                 || {
                     format!(
-                        "{payment:?} has the debit {:?}, {landings} landed payouts, the ledger recorded {recorded:?} and confirmed it: {confirmed}",
+                        "{payment:?} has the debit {:?}, {landings} landed payouts, the ledger recorded {recorded:?} and confirmed it: {confirmed}, and a batch kept as moved holds it: {kept_as_moved}",
                         debit_of(payment)
                     )
                 },
@@ -2886,17 +3030,11 @@ impl Run<'_> {
             .filter(|debit| debit.applied)
             .map(|debit| debit.amount)
             .sum();
-        let paid_twice: i64 = twice
-            .iter()
-            .filter_map(|payment| stored.get(payment))
-            .map(Stored::sent)
-            .sum();
         let paid_out: i64 = books
             .landings
             .iter()
             .map(|landing| landing.amount)
-            .sum::<i64>()
-            - paid_twice;
+            .sum::<i64>();
         let refunded: i64 = books.refunds.values().map(|refund| refund.amount).sum();
         let (mut fees, mut owed, mut owing) = (0, 0, 0);
         for payment in stored.values().filter(|payment| debited(payment)) {
@@ -2921,7 +3059,7 @@ impl Run<'_> {
             taken - refunded == paid_out + fees + owed - owing,
             || {
                 format!(
-                    "the payers were debited {taken} and refunded {refunded}, {paid_out} landed at the bank once per payment, {paid_twice} landed a second time, {fees} are fees, {owed} are still owed to the merchants and the merchants owe {owing}"
+                    "the payers were debited {taken} and refunded {refunded}, {paid_out} landed at the bank, {fees} are fees, {owed} are still owed to the merchants and the merchants owe {owing}"
                 )
             },
         )?;
@@ -3015,7 +3153,7 @@ impl Run<'_> {
     async fn waits_where_a_person_finds_it(&self) -> Result<(), Broken> {
         let stack = self.stack;
         let stored = stack.stored().await;
-        let attempts = stack.attempts().await;
+        let kept = stack.batches().await;
         let in_review: BTreeSet<i64> = stack.get("/payment/reviews").await["reviews"]
             .as_array()
             .unwrap()
@@ -3024,33 +3162,17 @@ impl Run<'_> {
             .collect();
         let stop_shown = stack.get("/settlement/payout-stop").await["stopped"] == true;
         let merchants = stack.merchants().await;
-        let twice = stack.paid_twice().await;
-        let held = stack.held_merchants().await;
-        let held_for_paying_twice: BTreeSet<i64> = stored
-            .values()
-            .filter(|payment| twice.contains(&payment.id) && held.contains(&payment.merchant))
-            .map(|payment| payment.merchant)
-            .collect();
-        let unpaid: BTreeMap<i64, Value> =
-            stack.get("/settlement/unpaid-payments").await["payments"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .filter_map(|waiting| Some((waiting["paymentId"].as_i64()?, waiting.clone())))
-                .collect();
+        let unpaid = stack.unpaid().await;
         let negative = stack.negative_merchants().await;
-        let unconfirmed: BTreeSet<i64> = stack
-            .payouts_in("UNCONFIRMED")
-            .await
-            .iter()
-            .filter_map(|payout| payout["paymentId"].as_i64())
-            .collect();
+        let (refused, at_the_bank) = stack.world.with(|books| {
+            let at_the_bank: BTreeSet<String> = books.transfers.keys().cloned().collect();
+            (books.refused.clone(), at_the_bank)
+        });
         for payment in stored.values() {
             let listed = unpaid.get(&payment.id);
             let reason = listed
                 .and_then(|waiting| waiting["reason"].as_str())
                 .unwrap_or_default();
-            let last = attempts.get(&payment.id).and_then(|all| all.last());
             let found = match payment.status.as_str() {
                 "FAILED" | "SETTLED" => listed.is_none(),
                 "PAID" if payment.owes_no_payout() => listed.is_none(),
@@ -3063,54 +3185,31 @@ impl Run<'_> {
                     let switched_off = merchants
                         .iter()
                         .any(|(index, (on, _))| merchant(*index) == payment.merchant && !on);
-                    let refused_on_the_account_it_still_has = last.is_some_and(|last| {
-                        last.status == "REFUSED"
-                            && last.account
-                                == stack
-                                    .world
-                                    .with(|books| books.account_of(&payment.merchant.to_string()))
-                    });
-                    let sent_without_a_transfer_at_the_bank = last
-                        .filter(|last| {
-                            stack
-                                .world
-                                .with(|books| !books.transfers.contains_key(&last.request_id))
-                        })
-                        .and_then(|last| match last.status.as_str() {
-                            "UNCONFIRMED" => Some("PAYOUT_UNCONFIRMED"),
-                            "NEEDS_REVIEW" => Some("PAYOUT_NEEDS_REVIEW"),
-                            _ => None,
-                        });
-                    let says_its_last_payout = match last.map(|last| last.status.as_str()) {
-                        Some("UNCONFIRMED") => {
-                            listed.is_some_and(|waiting| waiting["payoutStatus"] == "UNCONFIRMED")
-                                && unconfirmed.contains(&payment.id)
-                        }
-                        Some(status) => {
-                            listed.is_some_and(|waiting| waiting["payoutStatus"] == status)
-                        }
-                        None => listed.is_some_and(|waiting| waiting["payoutId"].is_null()),
-                    };
-                    says_its_last_payout
-                        && if reason == "MERCHANT_BALANCE_NEGATIVE" {
-                            negative.contains(&payment.merchant)
-                        } else if switched_off {
-                            reason
-                                == sent_without_a_transfer_at_the_bank
-                                    .unwrap_or("MERCHANT_SWITCHED_OFF")
-                        } else if held_for_paying_twice.contains(&payment.merchant) {
-                            reason == "MERCHANT_NOT_RECONCILED"
-                        } else if stop_shown {
-                            !reason.is_empty() && reason != "MERCHANT_SWITCHED_OFF"
-                        } else {
-                            refused_on_the_account_it_still_has && reason == "PAYOUT_REFUSED"
-                        }
+                    let in_a_batch_that_counts = kept
+                        .iter()
+                        .any(|batch| batch.counts() && batch.taken.contains(&payment.id));
+                    if reason == "MERCHANT_BALANCE_NEGATIVE" {
+                        negative.contains(&payment.merchant)
+                    } else if switched_off && !in_a_batch_that_counts {
+                        reason == "MERCHANT_SWITCHED_OFF"
+                    } else if stop_shown {
+                        !reason.is_empty() && reason != "MERCHANT_SWITCHED_OFF"
+                    } else if switched_off {
+                        reason == "PAYOUT_UNCONFIRMED"
+                            && kept.iter().any(|batch| {
+                                batch.outcome.is_none()
+                                    && batch.taken.contains(&payment.id)
+                                    && !at_the_bank.contains(&batch.id)
+                            })
+                    } else {
+                        reason == "LEDGER_REFUSED" && refused.contains(&payment.id.to_string())
+                    }
                 }
                 _ => false,
             };
             holds(EVERY_PAYMENT_ENDS, found, || {
                 format!(
-                    "{payment:?} neither ended nor waits in the review list or in the list of unpaid payments with the reason it waits for, a switched-off merchant, a payout to it that the bank holds no transfer of, the payout stop that is shown or a payout the bank refused on the account the merchant still has, once every call answers again, every request was repeated and the sweep and the settlement ran. The list says {listed:?}"
+                    "{payment:?} neither ended nor waits in the review list or in the list of unpaid payments with the reason it waits for, a switched-off merchant, a batch of it that the bank holds no transfer of, the payout stop that is shown or a payout the ledger refused, once every call answers again, every request was repeated and the sweep and the settlement of the next payout day ran. The list says {listed:?}"
                 )
             })?;
         }
@@ -3141,11 +3240,10 @@ impl Run<'_> {
                 || format!("{refund:?} did not end once the ledger answered and the sweep ran"),
             )?;
         }
-        let twice = stack.paid_twice().await;
         let settled: i64 = stored
             .values()
             .filter(|payment| payment.status == "SETTLED")
-            .map(|payment| payment.sent() * if twice.contains(&payment.id) { 2 } else { 1 })
+            .map(Stored::sent)
             .sum();
         let (paid_out, confirmed) = stack.world.with(|books| {
             (
@@ -3157,16 +3255,16 @@ impl Run<'_> {
                 books.confirmed.len(),
             )
         });
-        let settled_payments = stored
+        let settled_by_a_batch = stored
             .values()
-            .filter(|payment| payment.status == "SETTLED")
+            .filter(|payment| payment.status == "SETTLED" && payment.sent() > 0)
             .count();
         holds(
             MONEY_IS_CONSERVED,
-            settled == paid_out && confirmed == settled_payments,
+            settled == paid_out && confirmed == settled_by_a_batch,
             || {
                 format!(
-                    "the settled payments have payouts of {settled} and {paid_out} landed at the bank, and the ledger confirmed {confirmed} payouts of {settled_payments} settled payments"
+                    "the settled payments have payouts of {settled} and {paid_out} landed at the bank, and the ledger confirmed {confirmed} payouts of {settled_by_a_batch} payments a batch settled"
                 )
             },
         )?;
@@ -3233,31 +3331,7 @@ fn any_order_of_payments_repeats_crashes_sweeps_settlement_runs_and_lost_answers
     }
 }
 
-fn closed_without_the_bank_then(after_the_close: &[Event]) -> Vec<Event> {
-    let mut events = vec![
-        Event::Pay {
-            payer: 0,
-            merchant: 0,
-            price: 500,
-            copies: 1,
-            dies_at: None,
-        },
-        Event::BankTransfers(Transferring::Processes),
-        Event::Settles { runs: 1 },
-        Event::BankAnswersInquiries(Inquiring::DoesNotAnswer),
-        Event::Settles { runs: 1 },
-        Event::UnansweredPayoutsWaitTooLong,
-        Event::Settles { runs: 1 },
-        Event::OperatorClosesAsNotPaid {
-            payment: 0,
-            dies_at: None,
-        },
-    ];
-    events.extend_from_slice(after_the_close);
-    events
-}
-
-fn runs_in_order(events: &[Event]) -> (Vec<String>, usize, Vec<String>) {
+fn runs_in_order(events: &[Event]) -> (Vec<String>, usize, usize) {
     let runtime = Runtime::new().unwrap();
     let stack = runtime.block_on(Stack::start());
     let drawn = Drawn {
@@ -3266,24 +3340,16 @@ fn runs_in_order(events: &[Event]) -> (Vec<String>, usize, Vec<String>) {
     };
     let outcome = runtime.block_on(stack.runs(&drawn, events, None));
     let seen = runtime.block_on(async {
-        let attempts: Vec<String> = stack
-            .attempts()
+        let batches: Vec<String> = stack
+            .batches()
             .await
-            .into_values()
-            .flatten()
-            .map(|attempt| format!("{} {}", attempt.attempt, attempt.status))
+            .into_iter()
+            .map(|batch| batch.outcome.unwrap_or_else(|| "OPEN".to_owned()))
             .collect();
-        let actions: Vec<String> = sqlx::query_scalar(
-            "SELECT action || ' ' || coalesce(outcome, '-') FROM review_action ORDER BY action_id",
-        )
-        .fetch_all(stack.pool())
-        .await
-        .unwrap();
-        (
-            attempts,
-            stack.world.with(|books| books.landings.len()),
-            actions,
-        )
+        let (landings, recorded) = stack
+            .world
+            .with(|books| (books.landings.len(), books.recorded.len()));
+        (batches, landings, recorded)
     });
     runtime.block_on(async move { drop(stack) });
     if let Err(failure) = outcome {
@@ -3292,51 +3358,58 @@ fn runs_in_order(events: &[Event]) -> (Vec<String>, usize, Vec<String>) {
     seen
 }
 
-#[test]
-fn a_payout_closed_without_the_bank_that_the_bank_pays_before_a_new_attempt_is_sent_lands_once_and_is_named()
- {
-    let (attempts, landings, actions) = runs_in_order(&closed_without_the_bank_then(&[
-        Event::BankFinishesProcessing,
-        Event::BankAnswersInquiries(Inquiring::Answers),
-        Event::Settles { runs: 1 },
-    ]));
-
-    assert_eq!(attempts, ["1 CLOSED_BUT_PAID"]);
-    assert_eq!(landings, 1);
-    assert_eq!(
-        actions,
-        [
-            "CLOSE_AS_NOT_PAID CLOSED_WITHOUT_THE_BANK",
-            "ACKNOWLEDGE_CLOSED_BUT_PAID -"
-        ]
-    );
+fn pays_once() -> Event {
+    Event::Pay {
+        payer: 0,
+        merchant: 0,
+        price: 500,
+        copies: 1,
+        dies_at: None,
+    }
 }
 
 #[test]
-fn a_payout_closed_without_the_bank_gets_no_new_attempt_from_the_runs_before_the_bank_pays_it_and_lands_once()
- {
-    let (attempts, landings, actions) = runs_in_order(&closed_without_the_bank_then(&[
+fn a_batch_whose_answer_from_the_bank_was_lost_is_asked_again_by_the_next_run_and_lands_once() {
+    let (batches, landings, _) = runs_in_order(&[
+        pays_once(),
+        Event::BankTransfers(Transferring::LosesTheAnswer),
+        Event::Settles {
+            runs: 1,
+            on_the_next_payout_day: true,
+        },
         Event::BankTransfers(Transferring::Confirms),
-        Event::BankAnswersInquiries(Inquiring::Answers),
-        Event::Settles { runs: 1 },
-        Event::BankFinishesProcessing,
-        Event::Settles { runs: 1 },
-    ]));
+        Event::Settles {
+            runs: 1,
+            on_the_next_payout_day: false,
+        },
+    ]);
 
-    assert_eq!(attempts, ["1 CLOSED_BUT_PAID"]);
+    assert_eq!(batches, ["MOVED"]);
     assert_eq!(landings, 1);
-    assert_eq!(
-        actions,
-        [
-            "CLOSE_AS_NOT_PAID CLOSED_WITHOUT_THE_BANK",
-            "ACKNOWLEDGE_CLOSED_BUT_PAID -"
-        ]
-    );
+}
+
+#[test]
+fn the_payments_of_a_batch_the_bank_refused_are_paid_once_by_the_batch_of_the_next_payout_day() {
+    let (batches, landings, _) = runs_in_order(&[
+        pays_once(),
+        Event::BankTransfers(Transferring::Refuses),
+        Event::Settles {
+            runs: 1,
+            on_the_next_payout_day: true,
+        },
+        Event::Settles {
+            runs: 1,
+            on_the_next_payout_day: false,
+        },
+    ]);
+
+    assert_eq!(batches, ["REFUSED", "MOVED"]);
+    assert_eq!(landings, 1);
 }
 
 #[test]
 fn a_lost_refund_answer_cannot_leave_the_old_payout_quote_recorded() {
-    let (attempts, landings, _) = runs_in_order(&[
+    let (batches, landings, recorded) = runs_in_order(&[
         Event::Pay {
             payer: 0,
             merchant: 0,
@@ -3344,8 +3417,11 @@ fn a_lost_refund_answer_cannot_leave_the_old_payout_quote_recorded() {
             copies: 1,
             dies_at: None,
         },
-        Event::LedgerRecords(Answering::DoesNotAnswer),
-        Event::Settles { runs: 1 },
+        Event::LedgerRecords(Recording::DoesNotAnswer),
+        Event::Settles {
+            runs: 1,
+            on_the_next_payout_day: true,
+        },
         Event::LedgerRefunds(Answering::LosesTheAnswer),
         Event::StaffRefund {
             payment: 0,
@@ -3353,9 +3429,13 @@ fn a_lost_refund_answer_cannot_leave_the_old_payout_quote_recorded() {
             copies: 1,
             dies_at: None,
         },
-        Event::LedgerRecords(Answering::LosesTheAnswer),
-        Event::Settles { runs: 1 },
+        Event::LedgerRecords(Recording::LosesTheAnswer),
+        Event::Settles {
+            runs: 1,
+            on_the_next_payout_day: false,
+        },
     ]);
-    assert!(attempts.is_empty());
+    assert!(batches.is_empty());
     assert_eq!(landings, 0);
+    assert_eq!(recorded, 0);
 }

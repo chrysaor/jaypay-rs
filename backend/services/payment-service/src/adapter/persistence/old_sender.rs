@@ -3,10 +3,7 @@ use sqlx::{PgPool, Row};
 use super::failed;
 use crate::{
     application::StoreFailed,
-    domain::{
-        PayoutStatus,
-        left_by_the_old_sender::{LeftByTheOldSender, OldSenderLeft},
-    },
+    domain::left_by_the_old_sender::{LeftByTheOldSender, OldSenderLeft},
 };
 
 const SCHEMA: &str = "\
@@ -17,6 +14,13 @@ const KEPT: &str = "\
 SELECT to_regclass('old_payout') IS NOT NULL \
        AND EXISTS (SELECT 1 FROM _sqlx_migrations WHERE version = $1 AND success)";
 pub const OLD_PAYOUTS_KEPT_BY_MIGRATION: i64 = 84;
+const OPEN: [&str; 3] = ["UNCONFIRMED", "PROCESSING", "NEEDS_REVIEW"];
+const MOVED_MONEY: [&str; 4] = [
+    "PAID",
+    "PAID_DESPITE_REFUSAL",
+    "CLOSED_AS_PAID",
+    "CLOSED_BUT_PAID",
+];
 
 macro_rules! payouts_left {
     () => {
@@ -117,14 +121,6 @@ const LEFT_BESIDE_WHAT_THIS_START_KEPT: &str = left!(
 const WRITTEN_SINCE_THE_PAYOUTS_WERE_KEPT: &str =
     concat!(payouts_left!(), changed_since_it_was_kept!());
 
-fn statuses(of: impl Fn(PayoutStatus) -> bool) -> Vec<&'static str> {
-    PayoutStatus::ALL
-        .into_iter()
-        .filter(|status| of(*status))
-        .map(PayoutStatus::as_str)
-        .collect()
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OldPayouts {
     NotKeptYet,
@@ -166,8 +162,8 @@ pub async fn left_by_the_old_sender(
         (OldPayouts::NotKeptYet, true) => LEFT_BESIDE_THE_BATCHES,
         (OldPayouts::NotKeptYet, false) => LEFT_ON_THE_SCHEMA_OF_0_22_0,
     })
-    .bind(statuses(PayoutStatus::open))
-    .bind(statuses(PayoutStatus::moved_money))
+    .bind(OPEN)
+    .bind(MOVED_MONEY)
     .fetch_one(&mut *read)
     .await
     .map_err(failed)?;

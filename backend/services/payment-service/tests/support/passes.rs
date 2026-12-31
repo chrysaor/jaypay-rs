@@ -111,17 +111,29 @@ impl Stack {
         let id = self.beside.paid_to(&self.beside.a_merchant().await).await;
         self.beside.service.settle().await;
         assert_eq!(self.beside.service.status_of(id).await, "SETTLED");
+        id
+    }
+
+    pub async fn settled_by_the_old_sender(&self) -> i64 {
+        let id = self.settled_by_the_new_sender().await;
         let mut together = self.pool().begin().await.unwrap();
-        sqlx::query(
-            "WITH sent AS (DELETE FROM payout_payment WHERE payment_id = $1 RETURNING payout_id) \
-         DELETE FROM payout WHERE payout_id IN (SELECT payout_id FROM sent)",
-        )
-        .bind(id)
-        .execute(&mut *together)
-        .await
-        .unwrap();
+        for sql in [
+            "DELETE FROM payout_batch_payment WHERE payment_id = $1",
+            "INSERT INTO old_payout (payout_id, public_id, request_id, payment_id, attempt, \
+                 merchant_id, amount, bank_name, bank_account_number, payout_status, requested_at, \
+                 answered_at, closed_without_the_bank) \
+             SELECT payment_id, uuidv7(), 'settlement-' || payment_id, payment_id, 1, franchise_id, \
+                 payout_owed - payout_offset, 'KB', 'account', 'PAID', now(), now(), false \
+             FROM payment WHERE payment_id = $1",
+        ] {
+            let changed = sqlx::query(sql)
+                .bind(id)
+                .execute(&mut *together)
+                .await
+                .unwrap();
+            assert_eq!(changed.rows_affected(), 1, "{sql}");
+        }
         together.commit().await.unwrap();
-        self.beside.service.in_a_batch(id, Some(101)).await;
         id
     }
 

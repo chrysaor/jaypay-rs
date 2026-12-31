@@ -8,7 +8,6 @@ use tracing::{info, warn};
 const ROUTE: &str = "/banking/payout-accounts/{merchantId}/designation";
 const SOURCE: &str = "MERCHANT";
 const ANOTHER_ACCOUNT_KEPT: &str = "PAYOUT_ACCOUNT_CHANGED";
-const OLD_SENDER_OPEN: &str = "OLD_PAYOUT_SENDER_NOT_CLOSED";
 const REFUSALS_OF_THE_ACCOUNT: [&str; 6] = [
     "BANK_ACCOUNT_HOLDER_MISMATCH",
     "BANK_ACCOUNT_NOT_CONFIRMED",
@@ -63,7 +62,6 @@ pub enum Named {
     Kept(Value),
     AlreadyDesignated(Option<Value>),
     BeingDesignated,
-    NotOpen,
     AccountRefused(&'static str),
     NotAnswered,
     NoMerchant,
@@ -140,7 +138,7 @@ impl FirstPayoutAccountNamed {
         let named = self
             .asked(merchant_id, bank_code, account_number, &standing)
             .await?;
-        if marked && matches!(named, Named::NotOpen | Named::AccountRefused(_)) {
+        if marked && matches!(named, Named::AccountRefused(_)) {
             sqlx::query(NOT_KEPT)
                 .bind(merchant_id)
                 .execute(&self.pool)
@@ -205,9 +203,6 @@ impl FirstPayoutAccountNamed {
                     .and_then(|refused| refused.payout_account)
                     .and_then(|account| of_the_merchant(account, &merchant)),
             ));
-        }
-        if reply.status == StatusCode::CONFLICT && code == OLD_SENDER_OPEN {
-            return Ok(Named::NotOpen);
         }
         if let Some(known) = REFUSALS_OF_THE_ACCOUNT
             .into_iter()

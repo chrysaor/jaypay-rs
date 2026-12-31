@@ -89,6 +89,7 @@ async fn open_session(service: &Payment, credential: &str) -> (StatusCode, Value
 }
 
 async fn as_0_22_0_left(service: &Payment, merchant: &str) {
+    service.as_admitted_by_0_22_0(merchant).await;
     sqlx::query("DELETE FROM merchant_admission WHERE merchant_id = $1")
         .bind(merchant.parse::<i64>().unwrap())
         .execute(service.database.pool())

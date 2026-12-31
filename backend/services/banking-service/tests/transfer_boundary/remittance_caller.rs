@@ -66,6 +66,19 @@ async fn transfer_boundary_requires_a_verified_remittance_caller_and_matching_pr
     }
     assert!(banking.transfer_row(&key).await.is_none());
     assert_eq!(banking.bank.reached(&key), 0);
+    let of_the_old_payout_sender = "settlement-19";
+    let response = request(PAYMENT)
+        .header(TOKEN_HEADER, payment.clone())
+        .body(support::transfer_body(
+            of_the_old_payout_sender,
+            "100-1",
+            "5000",
+        ))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::FORBIDDEN);
+    unadmitted(&banking, of_the_old_payout_sender).await;
     for other in [
         support::new_request_id(),
         "settlement-10".to_owned(),

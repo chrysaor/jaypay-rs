@@ -105,101 +105,6 @@ async fn the_debit_names_the_merchant_and_the_fee_so_that_the_ledger_splits_the_
     assert_eq!(debits[0]["amount"], 3000);
 }
 
-async fn paid_out_and_not_confirmed(service: &Payment) -> i64 {
-    let merchant = service.merchant_with_account("jaybank", "100-1").await;
-    let payer = service.jaypay.member_with_balance(10000);
-    let payment_id = id(&service
-        .pay(&payment(&request_id(), &payer, &merchant, "3000"))
-        .await);
-    service
-        .jaypay
-        .with(|ledger| ledger.confirmations_lost.insert(payment_id.to_string()));
-    service.settle().await;
-    assert_eq!(service.status_of(payment_id).await, "PAID");
-    assert_eq!(
-        service.payouts().await,
-        [format!("settlement-{payment_id} 1 100-1 PAID")]
-    );
-    payment_id
-}
-
-#[tokio::test]
-async fn finishing_a_payment_the_bank_paid_out_settles_it_once_without_recording_its_payout_again()
-{
-    let service = Payment::start().await;
-    let payment_id = paid_out_and_not_confirmed(&service).await;
-
-    let first = service.finish(payment_id).await;
-    let second = service.finish(payment_id).await;
-
-    assert_eq!(first.0, StatusCode::OK, "{}", first.1);
-    assert_eq!(first.1["paymentId"], payment_id);
-    assert_eq!(first.1["paymentStatus"], "SETTLED");
-    assert_eq!(first.1["alreadySettled"], false);
-    assert_eq!(second.0, StatusCode::OK, "{}", second.1);
-    assert_eq!(second.1["paymentStatus"], "SETTLED");
-    assert_eq!(second.1["alreadySettled"], true);
-    assert_eq!(
-        service.jaypay.payout_records(),
-        vec![payment_id.to_string()]
-    );
-    assert_eq!(
-        service.jaypay.confirmed_payouts(),
-        vec![payment_id.to_string()]
-    );
-    assert_eq!(service.jaypay.sent(), ["100-1:2925 SUCCEEDED"]);
-}
-
-#[tokio::test]
-async fn finishing_a_paid_payment_the_bank_has_not_paid_out_is_refused_and_changes_nothing() {
-    let service = Payment::start().await;
-    let merchant = service.merchant().await;
-    let payer = service.jaypay.member_with_balance(10000);
-    let payment_id = id(&service
-        .pay(&payment(&request_id(), &payer, &merchant, "3000"))
-        .await);
-
-    let (refused, answer) = service.finish(payment_id).await;
-
-    assert_eq!(refused, StatusCode::CONFLICT, "{answer}");
-    assert_eq!(error(&answer), "PAYOUT_NOT_PAID");
-    assert_eq!(
-        answer["message"],
-        "The bank has not paid this payment out, so only the settlement run settles it."
-    );
-    assert_eq!(service.status_of(payment_id).await, "PAID");
-    assert!(service.payable_ids().await.contains(&payment_id));
-    assert_eq!(service.jaypay.payout_records(), Vec::<String>::new());
-    assert_eq!(service.jaypay.confirmed_payouts(), Vec::<String>::new());
-    assert_eq!(service.payouts().await, Vec::<String>::new());
-}
-
-#[tokio::test]
-async fn a_payout_the_ledger_did_not_confirm_leaves_the_payment_paid_until_the_settlement_comes_again()
- {
-    let service = Payment::start().await;
-    let payment_id = paid_out_and_not_confirmed(&service).await;
-    service
-        .jaypay
-        .with(|ledger| ledger.confirmations_lost.insert(payment_id.to_string()));
-
-    let (unconfirmed, answer) = service.finish(payment_id).await;
-
-    assert_eq!(unconfirmed, StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(error(&answer), "PAYOUT_NOT_RECORDED");
-    assert_eq!(
-        answer["message"],
-        "The ledger did not record the payout, so the payment stays paid. Send the same request again."
-    );
-    assert!(service.payable_ids().await.contains(&payment_id));
-    assert_eq!(service.finish(payment_id).await.1["alreadySettled"], false);
-    assert!(!service.payable_ids().await.contains(&payment_id));
-    assert_eq!(
-        service.jaypay.confirmed_payouts(),
-        vec![payment_id.to_string()]
-    );
-}
-
 #[tokio::test]
 async fn a_payment_above_the_balance_fails_keeps_the_balance_and_is_recorded_as_failed() {
     let service = Payment::start().await;
@@ -944,60 +849,6 @@ async fn lists_only_paid_payments_for_settlement() {
 }
 
 #[tokio::test]
-async fn concurrent_settlements_of_one_payment_settle_it_once() {
-    for _ in 0..3 {
-        let service = Arc::new(Payment::start().await);
-        let payment_id = paid_out_and_not_confirmed(&service).await;
-
-        let results = concurrently(&service, move |service, _| async move {
-            Some(service.finish(payment_id).await.1)
-        })
-        .await;
-
-        let results: Vec<Value> = results.into_iter().flatten().collect();
-        assert!(
-            results
-                .iter()
-                .all(|result| result["paymentStatus"] == "SETTLED"),
-            "{results:?}"
-        );
-        assert_eq!(
-            results
-                .iter()
-                .filter(|result| result["alreadySettled"] == false)
-                .count(),
-            1
-        );
-        assert_eq!(service.finish(payment_id).await.1["alreadySettled"], true);
-        assert!(!service.payable_ids().await.contains(&payment_id));
-    }
-}
-
-#[tokio::test]
-async fn refuses_to_settle_a_failed_or_unknown_payment() {
-    let service = Payment::start().await;
-    let payer = service.jaypay.member_with_balance(0);
-    let merchant = service.merchant().await;
-    let failed = id(&service
-        .pay(&payment(&request_id(), &payer, &merchant, "3000"))
-        .await);
-
-    let (not_paid, not_paid_answer) = service.finish(failed).await;
-    let (unknown, unknown_answer) = service.finish(999_999_999).await;
-    let (unreadable, unreadable_answer) = service
-        .post_json("/payment/finish-settlement", r#"{"paymentId":"one"}"#)
-        .await;
-
-    assert_eq!(not_paid, StatusCode::CONFLICT);
-    assert_eq!(error(&not_paid_answer), "PAYMENT_NOT_PAID");
-    assert_eq!(unknown, StatusCode::NOT_FOUND);
-    assert_eq!(error(&unknown_answer), "PAYMENT_NOT_FOUND");
-    assert_eq!(unreadable, StatusCode::BAD_REQUEST);
-    assert_eq!(error(&unreadable_answer), "INVALID_PAYMENT_ID");
-    assert_eq!(service.jaypay.payout_records(), Vec::<String>::new());
-}
-
-#[tokio::test]
 async fn a_paid_payment_reports_its_request_and_its_debit_to_its_flow_under_its_request_id() {
     let service = Payment::start().await;
     let payer = service.jaypay.member_with_balance(10000);
@@ -1103,6 +954,7 @@ async fn a_merchant_is_recorded_at_its_admission_with_the_server_fee_rate_and_sw
             "businessNumber": business_number(merchant.parse().unwrap()),
             "feeRateBasisPoints": 250,
             "merchantStatus": "ACTIVE",
+            "payoutAccount": {"state": "WAITING"},
             "suspendedAt": null,
             "suspensionReasonCode": null,
             "suspensionReason": null

@@ -116,8 +116,6 @@ impl ChangeShown {
 #[serde(rename_all = "camelCase")]
 struct JobShown {
     name: &'static str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    switched_on: Option<bool>,
     period_seconds: u64,
     offset_seconds: u64,
     states: Vec<State>,
@@ -131,11 +129,10 @@ struct JobShown {
 }
 
 impl JobShown {
-    fn of(status: Status, switched_on: Option<bool>, names_staff: bool) -> Self {
+    fn of(status: Status, names_staff: bool) -> Self {
         let schedule = status.definition.schedule;
         Self {
             name: status.definition.name,
-            switched_on,
             period_seconds: schedule.period.as_secs(),
             offset_seconds: schedule.offset.as_secs(),
             states: status.states(),
@@ -219,7 +216,7 @@ impl<J: Job> Desk<J> {
 
     async fn job(&self, job: &J, names_staff: bool, path: &str) -> Result<JobShown, Box<Response>> {
         match status(&self.pool, job).await {
-            Ok(status) => Ok(JobShown::of(status, job.switched_on(), names_staff)),
+            Ok(status) => Ok(JobShown::of(status, names_staff)),
             Err(failure) => Err(Box::new(unavailable(&failure, path))),
         }
     }

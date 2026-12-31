@@ -8,10 +8,8 @@ use std::{
 use jaypay_common::metrics::Metrics;
 
 use payment_service::failpoints::{
-    ACTION_BEFORE_NOTE, FailPointRegistry, OF_A_CLOSE_AS_NOT_PAID, OF_A_NEW_ATTEMPT, OF_A_REQUEST,
-    OF_A_REVIEW_RETRY, OF_A_SETTLEMENT, OF_A_SWEEP, OF_AN_INQUIRY, PAYMENT_BEFORE_CLAIM,
-    PAYMENT_BEFORE_DEBIT, REVIEW_BEFORE_NOTE, REVIEW_BEFORE_VOID, SETTLEMENT_AFTER_CLOSE_BY_HAND,
-    SETTLEMENT_AFTER_RECONCILIATION, SETTLEMENT_AFTER_VOID, SETTLEMENT_BEFORE_CONFIRM,
+    FailPointRegistry, OF_A_REQUEST, OF_A_REVIEW_RETRY, OF_A_SWEEP, PAYMENT_BEFORE_CLAIM,
+    PAYMENT_BEFORE_DEBIT, REVIEW_BEFORE_NOTE, REVIEW_BEFORE_VOID, SETTLEMENT_AFTER_RECONCILIATION,
     SETTLEMENT_BEFORE_RECONCILIATION, SWEEP_AFTER_PICK, SWEEP_BEFORE_PICK,
 };
 use payment_service::{Background, run_in_background};
@@ -42,15 +40,6 @@ struct Left {
     balance: i64,
     debits_applied: usize,
     retries_noted: i64,
-}
-
-struct PaidOut {
-    status: String,
-    landed: Vec<(String, String, i64)>,
-    asked: usize,
-    recorded: usize,
-    confirmed: usize,
-    attempts: Vec<String>,
 }
 
 impl Stack {
@@ -124,85 +113,6 @@ impl Stack {
             .map(|answer| answer.status())
     }
 
-    async fn new_attempt(&self, payout_id: i64) -> Option<StatusCode> {
-        self.payment
-            .client()
-            .post(format!(
-                "{}/settlement/payouts/{payout_id}/new-attempt",
-                self.payment.service
-            ))
-            .header("x-jaypay-staff", STAFF)
-            .json(&json!({"reasonCode": "SYSTEM_FAULT", "reason": "the bank accepts the account again"}))
-            .send()
-            .await
-            .ok()
-            .map(|answer| answer.status())
-    }
-
-    async fn close_as_not_paid(&self, payout_id: i64) -> Option<StatusCode> {
-        self.payment
-            .client()
-            .post(format!(
-                "{}/settlement/payouts/{payout_id}/close-as-not-paid",
-                self.payment.service
-            ))
-            .header("x-jaypay-staff", STAFF)
-            .json(&json!({"reasonCode": "CONFIRMED_WITH_THE_OTHER_SIDE", "reason": "the bank cannot find the transfer", "reference": "BANK-CASE-7"}))
-            .send()
-            .await
-            .ok()
-            .map(|answer| answer.status())
-    }
-
-    async fn needs_review(&self, number: &str) -> i64 {
-        let merchant = self.payment.merchant_with_account("jay-bank", number).await;
-        let payment_id = self.payment.paid(&merchant, PAYOUT).await;
-        self.payment
-            .jaypay
-            .with(|ledger| ledger.silent_accounts.insert(number.to_owned()));
-        self.payment.settle().await;
-        self.payment.settle().await;
-        sqlx::query(
-            "UPDATE payout SET unanswered_since = unanswered_since - interval '2 hours' \
-             WHERE request_id = $1",
-        )
-        .bind(format!("settlement-{payment_id}"))
-        .execute(self.payment.database.pool())
-        .await
-        .unwrap();
-        self.payment.settle().await;
-        let payout_id = self.payout_id(payment_id, 1).await;
-        self.payment.jaypay.with(|ledger| {
-            ledger
-                .transfers
-                .get_mut(&format!("settlement-{payment_id}"))
-                .unwrap()
-                .1 = "PENDING".to_owned();
-        });
-        payout_id
-    }
-
-    async fn closes_of(&self, payout_id: i64) -> Vec<String> {
-        sqlx::query_scalar(
-            "SELECT action || ' ' || coalesce(outcome, '-') FROM review_action WHERE payout_id = $1 ORDER BY action_id",
-        )
-        .bind(payout_id)
-        .fetch_all(self.payment.database.pool())
-        .await
-        .unwrap()
-    }
-
-    async fn payout_id(&self, payment_id: i64, attempt: i32) -> i64 {
-        sqlx::query_scalar(
-            "SELECT payout_id FROM payout_payment WHERE payment_id = $1 AND attempt = $2",
-        )
-        .bind(payment_id)
-        .bind(attempt)
-        .fetch_one(self.payment.database.pool())
-        .await
-        .unwrap()
-    }
-
     async fn dying_at<T>(&self, point: &str, how: &str, work: impl Future<Output = T>) -> T {
         fail_parallel::cfg(self.failpoints.clone(), point, how).unwrap();
         let done = work.await;
@@ -225,10 +135,16 @@ impl Stack {
     }
 
     async fn the_settlement_dies_at(&self, point: &str, how: &str) {
+        self.payment.the_next_payout_day_begins().await;
         let payments = self.payment.payments.clone();
         let died = self
             .dying_at(point, how, async move {
-                tokio::spawn(async move { payments.settle_paid_payments().await }).await
+                tokio::spawn(async move {
+                    payments
+                        .pay_merchants_by_batch(&support::batches::tokyo(), &support::Unleased)
+                        .await
+                })
+                .await
             })
             .await;
         assert!(
@@ -342,58 +258,6 @@ impl Stack {
             .map(|review| review["paymentId"].as_i64().unwrap())
             .collect()
     }
-
-    async fn paid_out(&self, payment_id: i64) -> PaidOut {
-        let first = format!("settlement-{payment_id}");
-        let later = format!("settlement-{payment_id}-");
-        let of_the_payment = |id: &str| id == first || id.starts_with(&later);
-        let attempts = sqlx::query_scalar(
-            "SELECT payout_payment.attempt || ' ' || payout.bank_account_number || ' ' || payout.payout_status \
-             FROM payout JOIN payout_payment ON payout_payment.payout_id = payout.payout_id \
-             WHERE payout_payment.payment_id = $1 ORDER BY payout_payment.attempt",
-        )
-        .bind(payment_id)
-        .fetch_all(self.payment.database.pool())
-        .await
-        .unwrap();
-        let status = self.payment.status_of(payment_id).await;
-        let id = payment_id.to_string();
-        self.payment.jaypay.with(|ledger| {
-            let mut landed: Vec<(String, String, i64)> = ledger
-                .transfers
-                .iter()
-                .filter(|(id, (_, status))| of_the_payment(id) && status == "SUCCEEDED")
-                .map(|(id, (transfer, _))| {
-                    (
-                        id.clone(),
-                        transfer["toBankAccountNumber"].as_str().unwrap().to_owned(),
-                        transfer["moneyAmount"].as_i64().unwrap(),
-                    )
-                })
-                .collect();
-            landed.sort();
-            PaidOut {
-                status,
-                landed,
-                asked: ledger
-                    .asked
-                    .iter()
-                    .filter(|transfer| of_the_payment(transfer["requestId"].as_str().unwrap()))
-                    .count(),
-                recorded: ledger.recorded.iter().filter(|paid| **paid == id).count(),
-                confirmed: ledger
-                    .confirmed_payouts
-                    .iter()
-                    .filter(|paid| **paid == id)
-                    .count(),
-                attempts,
-            }
-        })
-    }
-}
-
-fn account(of: &str, point: &str) -> String {
-    format!("{of}-{point}")
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -616,238 +480,6 @@ async fn a_review_retry_that_dies_at_any_of_its_points_leaves_the_payment_listed
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_settlement_run_that_dies_at_any_of_its_points_is_carried_on_by_the_next_run_and_pays_out_once()
- {
-    let stack = Stack::start().await;
-    for point in OF_A_SETTLEMENT {
-        let number = account("paid", point);
-        let merchant = stack
-            .payment
-            .merchant_with_account("jay-bank", &number)
-            .await;
-        let payment_id = stack.payment.paid(&merchant, PAYOUT).await;
-
-        stack.the_settlement_dies_at(point, DIES).await;
-        let left_by_the_dead = stack.paid_out(payment_id).await;
-        stack.payment.settle().await;
-        stack.payment.settle().await;
-
-        assert!(left_by_the_dead.landed.len() <= 1, "{point}");
-        let paid_out = stack.paid_out(payment_id).await;
-        assert_eq!(paid_out.status, "SETTLED", "{point}");
-        assert_eq!(
-            paid_out.landed,
-            [(format!("settlement-{payment_id}"), number.clone(), PAYOUT)],
-            "{point}"
-        );
-        assert_eq!(paid_out.recorded, 1, "{point}");
-        assert_eq!(paid_out.confirmed, 1, "{point}");
-        assert_eq!(paid_out.attempts, [format!("1 {number} PAID")], "{point}");
-    }
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_run_that_dies_while_the_answer_of_the_bank_is_lost_never_sends_the_payout_to_a_second_account()
- {
-    let stack = Stack::start().await;
-    let reached_without_an_answer = OF_AN_INQUIRY
-        .iter()
-        .take_while(|point| **point != SETTLEMENT_BEFORE_CONFIRM);
-    for point in reached_without_an_answer {
-        let first = account("silent", point);
-        let second = account("changed", point);
-        let merchant = stack
-            .payment
-            .merchant_with_account("jay-bank", &first)
-            .await;
-        let payment_id = stack.payment.paid(&merchant, PAYOUT).await;
-        stack
-            .payment
-            .jaypay
-            .with(|ledger| ledger.silent_accounts.insert(first.clone()));
-        stack.payment.settle().await;
-        stack.payment.jaypay.with(|ledger| {
-            ledger
-                .accounts
-                .insert(merchant.clone(), ("jay-bank".to_owned(), second.clone()));
-        });
-
-        stack.the_settlement_dies_at(point, DIES).await;
-        let left_by_the_dead = stack.paid_out(payment_id).await;
-        stack.payment.settle().await;
-        stack
-            .payment
-            .jaypay
-            .with(|ledger| ledger.silent_accounts.remove(&first));
-        stack.payment.settle().await;
-
-        assert_eq!(
-            left_by_the_dead.attempts,
-            [format!("1 {first} UNCONFIRMED")],
-            "{point}"
-        );
-        let paid_out = stack.paid_out(payment_id).await;
-        assert_eq!(paid_out.status, "SETTLED", "{point}");
-        assert_eq!(
-            paid_out.landed,
-            [(format!("settlement-{payment_id}"), first.clone(), PAYOUT)],
-            "{point}"
-        );
-        assert_eq!(paid_out.asked, 1, "{point}");
-        assert_eq!(paid_out.attempts, [format!("1 {first} PAID")], "{point}");
-        assert_eq!(paid_out.confirmed, 1, "{point}");
-    }
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_run_that_dies_between_the_answer_of_an_inquiry_and_its_commit_asks_again_and_never_sends_twice()
- {
-    let stack = Stack::start().await;
-    for point in OF_AN_INQUIRY {
-        let number = account("lost", point);
-        let merchant = stack
-            .payment
-            .merchant_with_account("jay-bank", &number)
-            .await;
-        let payment_id = stack.payment.paid(&merchant, PAYOUT).await;
-        stack
-            .payment
-            .jaypay
-            .with(|ledger| ledger.silent_accounts.insert(number.clone()));
-        stack.payment.settle().await;
-        stack
-            .payment
-            .jaypay
-            .with(|ledger| ledger.silent_accounts.remove(&number));
-
-        stack.the_settlement_dies_at(point, DIES).await;
-        let left_by_the_dead = stack.paid_out(payment_id).await;
-        stack.payment.settle().await;
-        stack.payment.settle().await;
-
-        assert_eq!(left_by_the_dead.asked, 1, "{point}");
-        let paid_out = stack.paid_out(payment_id).await;
-        assert_eq!(paid_out.status, "SETTLED", "{point}");
-        assert_eq!(
-            paid_out.landed,
-            [(format!("settlement-{payment_id}"), number.clone(), PAYOUT)],
-            "{point}"
-        );
-        assert_eq!(paid_out.asked, 1, "{point}");
-        assert_eq!(paid_out.attempts, [format!("1 {number} PAID")], "{point}");
-        assert_eq!(paid_out.recorded, 1, "{point}");
-        assert_eq!(paid_out.confirmed, 1, "{point}");
-    }
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_run_that_dies_while_it_replaces_a_refused_payout_sends_the_next_attempt_once_to_the_new_account()
- {
-    let stack = Stack::start().await;
-    for point in OF_A_SETTLEMENT {
-        let refused = account("refused", point);
-        let accepted = account("accepted", point);
-        let merchant = stack
-            .payment
-            .merchant_with_account("jay-bank", &refused)
-            .await;
-        let payment_id = stack.payment.paid(&merchant, PAYOUT).await;
-        stack
-            .payment
-            .jaypay
-            .with(|ledger| ledger.refused_accounts.insert(refused.clone()));
-        stack.payment.settle().await;
-        stack.payment.jaypay.with(|ledger| {
-            ledger
-                .accounts
-                .insert(merchant.clone(), ("jay-bank".to_owned(), accepted.clone()));
-        });
-
-        stack.the_settlement_dies_at(point, DIES).await;
-        let left_by_the_dead = stack.paid_out(payment_id).await;
-        stack.payment.settle().await;
-        stack.payment.settle().await;
-
-        assert!(left_by_the_dead.landed.len() <= 1, "{point}");
-        let paid_out = stack.paid_out(payment_id).await;
-        assert_eq!(paid_out.status, "SETTLED", "{point}");
-        assert_eq!(
-            paid_out.landed,
-            [(
-                format!("settlement-{payment_id}-2"),
-                accepted.clone(),
-                PAYOUT
-            )],
-            "{point}"
-        );
-        assert_eq!(
-            paid_out.attempts,
-            [format!("1 {refused} REFUSED"), format!("2 {accepted} PAID")],
-            "{point}"
-        );
-        assert_eq!(paid_out.asked, 2, "{point}");
-        assert_eq!(paid_out.recorded, 1, "{point}");
-        assert_eq!(paid_out.confirmed, 1, "{point}");
-    }
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_new_attempt_whose_process_dies_at_any_of_its_points_is_sent_once_and_never_followed_by_another()
- {
-    let stack = Stack::start().await;
-    for point in OF_A_NEW_ATTEMPT {
-        let number = account("refused-once", point);
-        let merchant = stack
-            .payment
-            .merchant_with_account("jay-bank", &number)
-            .await;
-        let payment_id = stack.payment.paid(&merchant, PAYOUT).await;
-        stack
-            .payment
-            .jaypay
-            .with(|ledger| ledger.refused_accounts.insert(number.clone()));
-        stack.payment.settle().await;
-        stack
-            .payment
-            .jaypay
-            .with(|ledger| ledger.refused_accounts.remove(&number));
-        let refused = stack.payout_id(payment_id, 1).await;
-
-        let answer = stack
-            .dying_at(point, DIES, stack.new_attempt(refused))
-            .await;
-        let left_by_the_dead = stack.paid_out(payment_id).await;
-        let repeated = stack.new_attempt(refused).await;
-        stack.payment.settle().await;
-        stack.payment.settle().await;
-
-        assert_ne!(answer, Some(StatusCode::OK), "{point}");
-        assert!(left_by_the_dead.landed.len() <= 1, "{point}");
-        let paid_out = stack.paid_out(payment_id).await;
-        let repeat_answers = if left_by_the_dead.attempts.len() == 1 {
-            StatusCode::OK
-        } else {
-            StatusCode::CONFLICT
-        };
-        assert_eq!(repeated, Some(repeat_answers), "{point}");
-        assert_eq!(paid_out.status, "SETTLED", "{point}");
-        assert_eq!(
-            paid_out.landed,
-            [(format!("settlement-{payment_id}-2"), number.clone(), PAYOUT)],
-            "{point}"
-        );
-        assert_eq!(
-            paid_out.attempts,
-            [format!("1 {number} REFUSED"), format!("2 {number} PAID")],
-            "{point}"
-        );
-        assert_eq!(paid_out.asked, 2, "{point}");
-        assert_eq!(paid_out.recorded, 1, "{point}");
-        assert_eq!(paid_out.confirmed, 1, "{point}");
-    }
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn a_run_that_dies_around_the_read_of_a_ledger_that_is_off_sends_nothing_and_one_block_is_kept()
  {
     let stack = Stack::start().await;
@@ -865,15 +497,26 @@ async fn a_run_that_dies_around_the_read_of_a_ledger_that_is_off_sends_nothing_a
             r#"{"difference":5,"unbalancedEntries":0,"mismatchedWalletCount":0}"#,
         );
         stack.the_settlement_dies_at(point, DIES).await;
-        let asked_by_the_dead = stack.paid_out(payment_id).await.asked;
+        let sent_by_the_dead = stack.payment.jaypay.sent();
         stack.payment.settle().await;
         stack.payment.settle().await;
 
-        assert_eq!(asked_by_the_dead, 0, "{point}");
-        let paid_out = stack.paid_out(payment_id).await;
-        assert_eq!(paid_out.status, "PAID", "{point}");
-        assert_eq!(paid_out.asked, 0, "{point}");
-        assert_eq!(paid_out.recorded, 0, "{point}");
+        assert_eq!(sent_by_the_dead, Vec::<String>::new(), "{point}");
+        assert_eq!(stack.payment.status_of(payment_id).await, "PAID", "{point}");
+        assert_eq!(stack.payment.jaypay.sent(), Vec::<String>::new(), "{point}");
+        assert_eq!(
+            stack.payment.jaypay.payout_records(),
+            Vec::<String>::new(),
+            "{point}"
+        );
+        assert_eq!(
+            stack
+                .payment
+                .jaypay
+                .with(|ledger| ledger.batches_made.len()),
+            0,
+            "{point}"
+        );
         assert_eq!(
             stack.payment.money().open_blocks().await.len(),
             1,
@@ -897,126 +540,7 @@ async fn a_run_that_dies_around_the_read_of_a_ledger_that_is_off_sends_nothing_a
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_close_as_not_paid_whose_process_dies_at_any_of_its_points_closes_the_payout_once_and_its_late_payment_is_named()
- {
-    let stack = Stack::start().await;
-    for point in OF_A_CLOSE_AS_NOT_PAID {
-        let number = account("closed-by-hand", point);
-        let payout_id = stack.needs_review(&number).await;
-        let payment_id = sqlx::query_scalar::<_, i64>(
-            "SELECT payment_id FROM payout_payment WHERE payout_id = $1",
-        )
-        .bind(payout_id)
-        .fetch_one(stack.payment.database.pool())
-        .await
-        .unwrap();
-        assert_eq!(
-            stack.paid_out(payment_id).await.attempts,
-            [format!("1 {number} NEEDS_REVIEW")],
-            "{point}"
-        );
-
-        let answer = stack
-            .dying_at(point, DIES, stack.close_as_not_paid(payout_id))
-            .await;
-        let left_by_the_dead = stack.closes_of(payout_id).await;
-        let repeated = stack.close_as_not_paid(payout_id).await;
-
-        assert_ne!(answer, Some(StatusCode::OK), "{point}");
-        let repeat_answers = if left_by_the_dead.is_empty() {
-            StatusCode::OK
-        } else {
-            StatusCode::CONFLICT
-        };
-        assert_eq!(repeated, Some(repeat_answers), "{point}");
-        assert_eq!(
-            stack.closes_of(payout_id).await,
-            ["CLOSE_AS_NOT_PAID CLOSED_WITHOUT_THE_BANK"],
-            "{point}"
-        );
-
-        stack.payment.jaypay.with(|ledger| {
-            ledger.silent_accounts.remove(&number);
-            ledger
-                .transfers
-                .get_mut(&format!("settlement-{payment_id}"))
-                .unwrap()
-                .1 = "SUCCEEDED".to_owned();
-        });
-        stack.payment.settle().await;
-        stack.payment.settle().await;
-
-        let paid_out = stack.paid_out(payment_id).await;
-        assert_eq!(paid_out.status, "SETTLED", "{point}");
-        assert_eq!(
-            paid_out.attempts,
-            [format!("1 {number} CLOSED_BUT_PAID")],
-            "{point}"
-        );
-        assert_eq!(
-            paid_out.landed,
-            [(format!("settlement-{payment_id}"), number.clone(), PAYOUT)],
-            "{point}"
-        );
-        assert_eq!(paid_out.asked, 1, "{point}");
-        assert_eq!(paid_out.confirmed, 1, "{point}");
-    }
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_close_as_not_paid_whose_process_dies_after_the_bank_closed_it_leaves_who_closed_it_and_why_with_banking()
- {
-    let stack = Stack::start().await;
-    for (point, calls) in [
-        (SETTLEMENT_AFTER_VOID, &["void"][..]),
-        (
-            SETTLEMENT_AFTER_CLOSE_BY_HAND,
-            &["void", "close-as-not-paid"][..],
-        ),
-        (ACTION_BEFORE_NOTE, &["void", "close-as-not-paid"][..]),
-    ] {
-        let number = account("recorded-by-banking", point);
-        let payout_id = stack.needs_review(&number).await;
-        let request_id =
-            sqlx::query_scalar::<_, String>("SELECT request_id FROM payout WHERE payout_id = $1")
-                .bind(payout_id)
-                .fetch_one(stack.payment.database.pool())
-                .await
-                .unwrap();
-
-        let answer = stack
-            .dying_at(point, DIES, stack.close_as_not_paid(payout_id))
-            .await;
-
-        assert_ne!(answer, Some(StatusCode::OK), "{point}");
-        assert_eq!(
-            stack.closes_of(payout_id).await,
-            Vec::<String>::new(),
-            "{point}"
-        );
-        let recorded: Vec<String> = stack.payment.jaypay.with(|ledger| {
-            ledger
-                .closings
-                .iter()
-                .filter(|closing| closing.contains(&request_id))
-                .cloned()
-                .collect()
-        });
-        assert_eq!(
-            recorded,
-            calls
-                .iter()
-                .map(|call| format!(
-                    "{call} {request_id} {STAFF} CONFIRMED_WITH_THE_OTHER_SIDE the bank cannot find the transfer"
-                ))
-                .collect::<Vec<_>>(),
-            "{point}"
-        );
-    }
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn the_sweep_and_the_settlement_that_panic_once_run_again_and_are_counted() {
+async fn the_sweep_that_panics_once_runs_again_and_is_counted() {
     let stack = Stack::start().await;
     let asked = stack.asked_with_balance(PRICE + 500).await;
     stack
@@ -1030,18 +554,7 @@ async fn the_sweep_and_the_settlement_that_panic_once_run_again_and_are_counted(
         .jaypay
         .with(|ledger| ledger.money_silent.remove(&asked.payer));
     stack.payment.requests_grow_half_a_minute_older().await;
-    let merchant = stack
-        .payment
-        .merchant_with_account("jay-bank", "100-77")
-        .await;
-    let paid = stack.payment.paid(&merchant, PAYOUT).await;
     fail_parallel::cfg(stack.failpoints.clone(), SWEEP_BEFORE_PICK, "1*panic").unwrap();
-    fail_parallel::cfg(
-        stack.failpoints.clone(),
-        SETTLEMENT_BEFORE_RECONCILIATION,
-        "1*panic",
-    )
-    .unwrap();
     let metrics = Metrics::default();
 
     run_in_background(
@@ -1050,33 +563,25 @@ async fn the_sweep_and_the_settlement_that_panic_once_run_again_and_are_counted(
         &payment_service::SettlementGauges::new(&metrics),
         Background {
             sweep_every: Duration::from_millis(50),
-            settle_every: Duration::from_millis(50),
+            watch_unpaid_every: Duration::from_millis(50),
             merchant_reconcile_check_every: Duration::from_secs(3600),
             restart_after: Duration::from_millis(10),
         },
     );
 
     let swept = stack.id_of(&asked).await;
-    let mut statuses = (String::new(), String::new());
+    let mut status = String::new();
     for _ in 0..300 {
-        statuses = (
-            stack.payment.status_of(swept).await,
-            stack.payment.status_of(paid).await,
-        );
-        if statuses.0 != "REQUESTED" && statuses.1 == "SETTLED" {
+        status = stack.payment.status_of(swept).await;
+        if status != "REQUESTED" {
             break;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     let served = metrics.encode();
-    assert_ne!(statuses.0, "REQUESTED", "the sweep never ran again");
-    assert_eq!(statuses.1, "SETTLED", "the settlement never ran again");
+    assert_ne!(status, "REQUESTED", "the sweep never ran again");
     assert!(
         served.contains("\njaypay_worker_panics_total{worker=\"sweep\"} 1\n"),
-        "{served}"
-    );
-    assert!(
-        served.contains("\njaypay_worker_panics_total{worker=\"settle\"} 1\n"),
         "{served}"
     );
 }

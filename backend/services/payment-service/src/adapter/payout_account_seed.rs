@@ -51,20 +51,14 @@ pub struct Seeded {
 pub struct PayoutAccountSeed {
     pool: PgPool,
     bank: Arc<BankingService>,
-    switched_on: bool,
 }
 
 impl PayoutAccountSeed {
-    pub fn new(pool: PgPool, bank: BankingService, switched_on: bool) -> Self {
+    pub fn new(pool: PgPool, bank: BankingService) -> Self {
         Self {
             pool,
             bank: Arc::new(bank),
-            switched_on,
         }
-    }
-
-    pub fn switched_on(&self) -> bool {
-        self.switched_on
     }
 
     pub async fn page(

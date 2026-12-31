@@ -3,14 +3,13 @@ mod support;
 use std::sync::{Arc, Barrier};
 
 use payment_service::application::SettlementRun;
-use payment_service::failpoints::{
-    SETTLEMENT_BEFORE_PERMIT_TO_RECORD, SETTLEMENT_BEFORE_PERMIT_TO_SEND,
-    SETTLEMENT_BEFORE_TRANSFER,
-};
+use payment_service::failpoints::SETTLEMENT_BEFORE_PERMIT_TO_RECORD;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use support::{
-    Payment, Postgres, error,
+    Payment, Postgres, Unleased,
+    batches::tokyo,
+    error,
     money::{BALANCED, Money},
 };
 
@@ -80,18 +79,6 @@ async fn authority(service: &Payment) -> Value {
     authority
 }
 
-async fn manager(service: &Payment, path: &str, body: Value) -> (StatusCode, Value) {
-    service
-        .send(
-            service
-                .client()
-                .post(format!("{}{path}", service.service))
-                .header("x-jaypay-staff", MANAGER)
-                .json(&body),
-        )
-        .await
-}
-
 async fn in_payment(service: &Payment, sql: &'static str) {
     sqlx::raw_sql(sql)
         .execute(service.database.pool())
@@ -119,8 +106,14 @@ impl Suspended {
             });
         })
         .unwrap();
+        service.the_next_payout_day_begins().await;
         let payments = service.payments.clone();
-        let run = tokio::spawn(async move { payments.settle_paid_payments().await.unwrap() });
+        let run = tokio::spawn(async move {
+            payments
+                .pay_merchants_by_batch(&tokyo(), &Unleased)
+                .await
+                .unwrap()
+        });
         let reaches = reached.clone();
         tokio::task::spawn_blocking(move || reaches.wait())
             .await
@@ -146,48 +139,6 @@ impl Suspended {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_send_that_was_permitted_is_an_open_permit_until_it_returned() {
-    let service = Arc::new(Payment::start().await);
-    let one = service.paid(&merchant(&service).await, 9700).await;
-    let suspended = Suspended::at(&service, SETTLEMENT_BEFORE_TRANSFER).await;
-
-    let during = authority(&service).await;
-    assert_eq!(during["authority"], "MONEY");
-    assert_eq!(during["drained"], false, "{during}");
-    assert_eq!(during["openPermits"][0]["effect"], "BANK_SEND");
-    assert_eq!(
-        during["openPermits"][0]["requestId"],
-        format!("settlement-{one}")
-    );
-    assert_eq!(service.jaypay.asked_ids(), Vec::<String>::new());
-
-    suspended.resume().await;
-
-    assert_eq!(service.jaypay.asked_ids(), [format!("settlement-{one}")]);
-    assert_eq!(authority(&service).await["drained"], true);
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_worker_that_wakes_once_the_authority_is_not_with_money_gets_no_permit_and_sends_nothing_to_the_bank()
- {
-    let service = Arc::new(Payment::start().await);
-    let one = service.paid(&merchant(&service).await, 9700).await;
-    let suspended = Suspended::at(&service, SETTLEMENT_BEFORE_PERMIT_TO_SEND).await;
-
-    in_payment(&service, PAUSED_BY_THE_RELEASE_BEFORE).await;
-    suspended.resume().await;
-
-    assert_eq!(service.jaypay.payout_records().len(), 1);
-    assert_eq!(service.jaypay.asked_ids(), Vec::<String>::new());
-    assert_eq!(service.status_of(one).await, "PAID");
-    assert_eq!(
-        permits(&service, Some("RETURNED")).await,
-        [("LEDGER_ENTRY".to_owned(), format!("payout-{one}"))]
-    );
-    assert_eq!(permits(&service, None).await, []);
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_worker_that_wakes_once_the_authority_is_not_with_money_gets_no_permit_and_records_nothing_in_the_ledger()
  {
     let service = Arc::new(Payment::start().await);
@@ -198,7 +149,7 @@ async fn a_worker_that_wakes_once_the_authority_is_not_with_money_gets_no_permit
     suspended.resume().await;
 
     assert_eq!(service.jaypay.payout_records(), Vec::<String>::new());
-    assert_eq!(service.jaypay.asked_ids(), Vec::<String>::new());
+    assert_eq!(service.jaypay.sent(), Vec::<String>::new());
     assert_eq!(service.status_of(one).await, "PAID");
     assert_eq!(
         service
@@ -206,10 +157,11 @@ async fn a_worker_that_wakes_once_the_authority_is_not_with_money_gets_no_permit
             .await,
         0
     );
+    assert_eq!(service.count("SELECT count(*) FROM payout_batch").await, 0);
 }
 
 #[tokio::test]
-async fn a_run_without_the_authority_with_money_starts_nothing_and_still_asks_the_bank_and_confirms_what_it_paid()
+async fn a_run_without_the_authority_with_money_starts_nothing_and_still_settles_the_batch_that_moved()
  {
     let service = Payment::start().await;
     let merchant = merchant(&service).await;
@@ -218,57 +170,22 @@ async fn a_run_without_the_authority_with_money_starts_nothing_and_still_asks_th
         .jaypay
         .with(|ledger| ledger.processing_accounts.insert(ACCOUNT.1.to_owned()));
     service.settle().await;
+    assert_eq!(service.status_of(sent).await, "PAID");
+    let batch = service.batch_of(sent).await;
     let waiting = service.paid(&merchant, 500).await;
+    service.the_next_payout_day_begins().await;
 
     in_payment(&service, PAUSED_BY_THE_RELEASE_BEFORE).await;
     service
         .jaypay
-        .transfer_becomes(&format!("settlement-{sent}"), "SUCCEEDED");
-    let run = service.payments.settle_paid_payments().await.unwrap();
+        .with(|ledger| ledger.the_bank_answers(&batch, "SUCCEEDED"));
+    let run = service.settle_today().await;
 
     assert_eq!(run, SettlementRun::ControlUnread);
     assert_eq!(service.status_of(sent).await, "SETTLED");
-    assert_eq!(service.jaypay.confirmed_payouts().len(), 1);
     assert_eq!(service.status_of(waiting).await, "PAID");
     assert_eq!(service.jaypay.payout_records().len(), 1);
-    assert_eq!(service.jaypay.asked_ids(), [format!("settlement-{sent}")]);
-}
-
-#[tokio::test]
-async fn a_new_attempt_by_hand_without_the_authority_with_money_is_refused_and_sends_nothing() {
-    let service = Payment::start().await;
-    let one = service.paid(&merchant(&service).await, 9700).await;
-    service.jaypay.with(|ledger| {
-        ledger.refused_accounts.insert(ACCOUNT.1.to_owned());
-        ledger
-            .refusal_codes
-            .insert(ACCOUNT.1.to_owned(), "BANK_ERROR".to_owned());
-    });
-    service.settle().await;
-    service
-        .jaypay
-        .with(|ledger| ledger.refused_accounts.clear());
-    let payout: i64 = sqlx::query_scalar(
-        "SELECT payout_id FROM payout_payment WHERE payment_id = $1 ORDER BY attempt DESC LIMIT 1",
-    )
-    .bind(one)
-    .fetch_one(service.database.pool())
-    .await
-    .unwrap();
-    let before = service.jaypay.asked_ids();
-
-    in_payment(&service, PAUSED_BY_THE_RELEASE_BEFORE).await;
-    let (status, refused) = manager(
-        &service,
-        &format!("/settlement/payouts/{payout}/new-attempt"),
-        json!({"reasonCode": "SYSTEM_FAULT", "reason": "The bank accepts the account again"}),
-    )
-    .await;
-
-    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{refused}");
-    assert_eq!(error(&refused), "PAYOUT_CONTROL_NOT_READ");
-    assert_eq!(service.jaypay.asked_ids(), before);
-    assert_eq!(service.jaypay.payout_records().len(), 1);
+    assert_eq!(service.jaypay.with(|ledger| ledger.batches_made.len()), 1);
 }
 
 #[tokio::test]
@@ -325,23 +242,23 @@ async fn permits(service: &Payment, closed_as: Option<&str>) -> Vec<(String, Str
 }
 
 #[tokio::test]
-async fn a_permit_stays_open_while_its_receiver_has_not_answered_and_a_later_answer_under_the_same_id_closes_it()
+async fn a_permit_to_record_stays_open_while_the_ledger_has_not_answered_and_a_later_answer_under_the_same_id_closes_it()
  {
     let service = Payment::start().await;
     let one = service.paid(&merchant(&service).await, 9700).await;
-    let (entry, send) = (format!("payout-{one}"), format!("settlement-{one}"));
+    let entry = format!("payout-{one}");
     service.jaypay.with(|ledger| ledger.records_lost = 1);
+    service.the_next_payout_day_begins().await;
 
-    service.settle().await;
+    service.run_the_batches().await;
     assert_eq!(
         permits(&service, None).await,
         [("LEDGER_ENTRY".to_owned(), entry.clone())]
     );
+    assert_eq!(authority(&service).await["drained"], false);
 
-    service
-        .jaypay
-        .with(|ledger| ledger.silent_accounts.insert(ACCOUNT.1.to_owned()));
-    service.settle().await;
+    service.run_the_batches().await;
+
     assert_eq!(
         permits(&service, Some("ANSWERED_LATER")).await,
         [("LEDGER_ENTRY".to_owned(), entry.clone())]
@@ -350,23 +267,8 @@ async fn a_permit_stays_open_while_its_receiver_has_not_answered_and_a_later_ans
         permits(&service, Some("RETURNED")).await,
         [("LEDGER_ENTRY".to_owned(), entry)]
     );
-    assert_eq!(
-        permits(&service, None).await,
-        [("BANK_SEND".to_owned(), send.clone())]
-    );
-    assert_eq!(authority(&service).await["drained"], false);
-
-    service.jaypay.with(|ledger| ledger.silent_accounts.clear());
-    service
-        .jaypay
-        .already_paid(&send, ACCOUNT.0, ACCOUNT.1, 9700);
-    service.settle().await;
-
-    assert_eq!(
-        permits(&service, Some("ANSWERED_LATER")).await.last(),
-        Some(&("BANK_SEND".to_owned(), send))
-    );
     assert_eq!(permits(&service, None).await, []);
+    assert_eq!(authority(&service).await["drained"], true);
 }
 
 #[tokio::test]
@@ -536,7 +438,7 @@ async fn a_database_that_the_release_before_handed_over_pays_by_money_and_its_ow
     service.settle().await;
 
     assert_eq!(service.status_of(paid).await, "SETTLED");
-    assert_eq!(service.jaypay.asked_ids(), [format!("settlement-{paid}")]);
+    assert_eq!(service.jaypay.sent(), ["100-1:9700 SUCCEEDED"]);
     assert_eq!(service.payout_stop().await["stopped"], false);
     for table in TABLES_OF_A_HANDOVER {
         assert_eq!(

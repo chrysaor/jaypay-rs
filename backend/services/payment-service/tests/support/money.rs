@@ -1,19 +1,29 @@
 use std::{sync::Arc, time::Duration};
 
 use axum::Router;
-use jaypay_common::{approval::Tiers, database::Database, http_client::Url, metrics::Metrics};
+use jaypay_common::{
+    approval::Tiers,
+    database::Database,
+    http_client::Url,
+    jobs::{self, Every},
+    metrics::Metrics,
+};
 use money_service::{
     ASKED_RECONCILIATIONS, Reconciliations, Settings,
-    adapter::web::{payout_control_routes, payout_ledger_lift_routes},
+    adapter::{
+        payout_batch::posting::{BatchPosting, Pace},
+        web::{payout_control_routes, payout_ledger_lift_routes},
+    },
     application::{AskedReads, Freshness, ReconciliationTiming},
 };
 use payment_service::{Payments, domain::PayoutAuthorityState};
 use serde_json::{Value, json};
 use sqlx::{Connection, PgConnection};
+use time::Date;
 use tokio::{sync::Mutex, time::Instant};
 use uuid::Uuid;
 
-use super::Postgres;
+use super::{Postgres, batches::clock_moves};
 
 pub const NOWHERE: &str = "http://127.0.0.1:9";
 const AN_HOUR: Duration = Duration::from_secs(60 * 60);
@@ -34,6 +44,15 @@ INSERT INTO ledger_line (entry_key, account_type, account_owner, amount, currenc
 const LOPSIDED_NO_LONGER: &str = "\
 DELETE FROM ledger_line WHERE entry_key = 'lopsided'; \
 DELETE FROM ledger_entry WHERE entry_key = 'lopsided'";
+
+const PAYS_BATCHES: &str = "\
+UPDATE payout_control SET enforced_since = clock_timestamp(), evidence_max_age_seconds = 3600; \
+INSERT INTO payout_usage SELECT 'KRW', incarnation, 1, 0, 0 FROM payout_control \
+  ON CONFLICT DO NOTHING; \
+DELETE FROM payout_total_limit; \
+DELETE FROM payout_merchant_limit WHERE merchant_id IS NULL; \
+INSERT INTO payout_total_limit VALUES ('KRW', 100000000000, 100000000000); \
+INSERT INTO payout_merchant_limit VALUES ('KRW', NULL, 100000000000)";
 
 const NO_BLOCK: i64 = 0;
 const THE_RELEASE_BEFORE: i64 = 69;
@@ -66,17 +85,22 @@ pub fn settings(membership: Url) -> Settings {
 
 impl Money {
     pub async fn beside(postgres: &Postgres, ledger: &'static str) -> Self {
-        Self::beside_after(postgres, ledger, None).await
+        Self::beside_after(postgres, ledger, None, false).await
+    }
+
+    pub async fn paying_batches_beside(postgres: &Postgres) -> Self {
+        Self::beside_after(postgres, EMPTY, None, true).await
     }
 
     pub async fn used_before_the_handover(postgres: &Postgres, ledger: &'static str) -> Self {
-        Self::beside_after(postgres, ledger, Some(USED_BY_THE_RELEASE_BEFORE)).await
+        Self::beside_after(postgres, ledger, Some(USED_BY_THE_RELEASE_BEFORE), false).await
     }
 
     async fn beside_after(
         postgres: &Postgres,
         ledger: &'static str,
         used_by_the_release_before: Option<&'static str>,
+        pays_batches: bool,
     ) -> Self {
         sqlx::raw_sql("CREATE DATABASE money")
             .execute(postgres.database().await.pool())
@@ -106,6 +130,14 @@ impl Money {
             .execute(database.pool())
             .await
             .unwrap();
+        let database = if pays_batches {
+            clock_moves(database.pool()).await;
+            Database::connect(&url, None, &Metrics::default())
+                .await
+                .unwrap()
+        } else {
+            database
+        };
         let timing = ReconciliationTiming {
             every: AN_HOUR,
             scheduled_budget: Duration::from_secs(5),
@@ -129,6 +161,54 @@ impl Money {
             reconciliations,
             lopsided: Mutex::new(false),
         }
+    }
+
+    pub async fn pays_batches(&self) {
+        sqlx::raw_sql(PAYS_BATCHES)
+            .execute(self.database.pool())
+            .await
+            .unwrap();
+    }
+
+    pub async fn shows(&self, day: Date) -> bool {
+        let moves: bool =
+            sqlx::query_scalar("SELECT to_regclass('public.moved_clock') IS NOT NULL")
+                .fetch_one(self.database.pool())
+                .await
+                .unwrap();
+        if moves {
+            sqlx::query(
+                "UPDATE public.moved_clock \
+                 SET by = (($1::date + time '10:00') AT TIME ZONE 'Asia/Tokyo') - pg_catalog.clock_timestamp()",
+            )
+            .bind(day)
+            .execute(self.database.pool())
+            .await
+            .unwrap();
+        }
+        moves
+    }
+
+    pub async fn posts_the_batches(&self) {
+        let posting = BatchPosting::new(
+            self.database.clone(),
+            "beside-payment".into(),
+            Pace {
+                every: Every {
+                    period: Duration::from_micros(1),
+                    offset: Duration::ZERO,
+                },
+                payments_at_once: 1_000,
+                ..Pace::default()
+            },
+        );
+        for _ in 0..50 {
+            let run = jobs::look(self.database.pool(), &posting).await.unwrap();
+            if !run.has_an_open_run() {
+                return;
+            }
+        }
+        panic!("the payments of the batches were not posted in fifty runs");
     }
 
     pub fn reconciliations(&self) -> Arc<Reconciliations> {

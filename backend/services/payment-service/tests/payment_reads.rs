@@ -126,11 +126,12 @@ async fn the_fee_of_a_payout_is_read_as_the_payment_keeps_it_and_as_none_when_it
 
 async fn attempted(pool: &PgPool, id: i64, attempt: i32, status: &str) {
     sqlx::query(
-        "WITH sent AS (INSERT INTO payout (request_id, merchant_id, amount, bank_name, \
-             bank_account_number, payout_status, requested_at, public_id) \
-             VALUES (gen_random_uuid()::text, 8, 97, 'KB', 'account', $3, now(), gen_random_uuid()) \
-             RETURNING payout_id) \
-         INSERT INTO payout_payment (payout_id, payment_id, attempt) SELECT payout_id, $1, $2 FROM sent",
+        "INSERT INTO old_payout (payout_id, public_id, request_id, payment_id, attempt, merchant_id, \
+             amount, bank_name, bank_account_number, payout_status, requested_at, answered_at, \
+             acknowledged_at, closed_without_the_bank) \
+         SELECT (SELECT coalesce(max(payout_id), 0) + 1 FROM old_payout), gen_random_uuid(), \
+             'settlement-' || $1 || CASE WHEN $2 > 1 THEN '-' || $2 ELSE '' END, $1, $2, 8, 97, \
+             'KB', 'account', $3, now(), now(), now(), false",
     )
     .bind(id)
     .bind(attempt)
@@ -288,7 +289,7 @@ async fn what_a_payment_keeps_of_its_payout_is_read_with_the_payment() {
 
     for (attempt, status, paid) in [
         (1, "REFUSED", false),
-        (2, "UNCONFIRMED", false),
+        (2, "CLOSED_AS_NOT_PAID", false),
         (3, "PAID", true),
     ] {
         attempted(&pool, id, attempt, status).await;
@@ -423,7 +424,7 @@ async fn a_prepared_payout_is_read_with_the_numbers_of_its_movement_and_of_its_r
         "a payment that was not settled when its batch came back"
     );
 
-    attempted(&pool, id, 1, "UNCONFIRMED").await;
+    attempted(&pool, id, 1, "REFUSED").await;
     assert_eq!(payout_of(&pool, id).await, by_attempts(97, 0, false));
 }
 
@@ -722,15 +723,7 @@ async fn a_payout_whose_attempts_were_handed_over_is_read_as_prepared_only_once_
          payout_posted_at = now()",
     )
     .await;
-    execute(
-        &pool,
-        "WITH sent AS (INSERT INTO payout (amount, merchant_id, requested_at, request_id, \
-             bank_account_number, bank_name, payout_status) \
-           VALUES (97, 8, now(), 'settlement-' || $1, '100-1', 'jaybank', 'REFUSED') RETURNING payout_id) \
-         INSERT INTO payout_payment (payout_id, payment_id, attempt) SELECT payout_id, $1, 1 FROM sent",
-        id,
-    )
-    .await;
+    attempted(&pool, id, 1, "REFUSED").await;
     execute(
         &pool,
         "INSERT INTO payout_preparation (payment_id) VALUES ($1)",

@@ -173,7 +173,11 @@ impl Restored {
     }
 
     async fn run(&self) -> SettlementRun {
-        self.service.payments.settle_paid_payments().await.unwrap()
+        self.service
+            .payments
+            .pay_merchants_by_batch(&support::batches::tokyo(), &support::Unleased)
+            .await
+            .unwrap()
     }
 }
 
@@ -199,6 +203,7 @@ async fn an_incarnation_is_adopted_under_a_stop_of_every_payout_and_pays_once_th
         .service
         .paid(&restored.merchant().await, 9700)
         .await;
+    restored.service.the_next_payout_day_begins().await;
     let before = restored.activation().await;
     restored.replace().await;
     assert_eq!(restored.run().await, SettlementRun::ControlUnread);
@@ -232,7 +237,11 @@ async fn an_incarnation_is_adopted_under_a_stop_of_every_payout_and_pays_once_th
     assert_eq!(now["newPayoutsStart"], false);
     assert_eq!(now["newPayoutsHeldBy"], "BLOCK");
     assert_eq!(restored.run().await, SettlementRun::PayoutsStopped);
-    assert_eq!(restored.service.jaypay.asked_ids(), Vec::<String>::new());
+    assert_eq!(
+        restored.service.jaypay.payout_records(),
+        Vec::<String>::new()
+    );
+    assert_eq!(restored.service.jaypay.sent(), Vec::<String>::new());
 
     let (status, lifted) = restored
         .manager(
@@ -246,11 +255,12 @@ async fn an_incarnation_is_adopted_under_a_stop_of_every_payout_and_pays_once_th
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{lifted}");
-    restored.run().await;
+    restored.service.settle_today().await;
     assert_eq!(
-        restored.service.jaypay.asked_ids(),
-        [format!("settlement-{paid}")]
+        restored.service.jaypay.sent(),
+        [format!("{}:9700 SUCCEEDED", ACCOUNT.1)]
     );
+    assert_eq!(restored.service.status_of(paid).await, "SETTLED");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

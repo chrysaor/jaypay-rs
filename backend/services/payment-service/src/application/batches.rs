@@ -183,11 +183,7 @@ where
         if !self.follow_batches(run, &mut silence).await? {
             return Ok(SettlementRun::Stopped);
         }
-        let paid = if self.payouts.in_batches {
-            self.pay_the_day(zone, run, &mut silence).await?
-        } else {
-            SettlementRun::NothingToPay
-        };
+        let paid = self.pay_the_day(zone, run, &mut silence).await?;
         let quiet = matches!(
             paid,
             SettlementRun::NothingToPay | SettlementRun::NotAPayoutTime | SettlementRun::PaidOut
@@ -595,7 +591,7 @@ where
         let mut returns = self.payouts.unanswered_confirmations;
         self.read_the_returns_the_journal_tells(&mut returns)
             .await?;
-        let mut held_for_every_merchant = !self.payouts.in_batches;
+        let mut held_for_every_merchant = false;
         for followed in self.store.batches_to_follow().await? {
             if !run.goes_on().await? {
                 return Ok(false);
@@ -832,7 +828,7 @@ where
         held_for_every_merchant: &mut bool,
     ) -> Result<bool, StoreFailed> {
         let batch = &followed.batch;
-        if self.payouts.in_batches && followed.may_be_sent && !*held_for_every_merchant {
+        if followed.may_be_sent && !*held_for_every_merchant {
             match self.control_or_what_holds_the_send(&batch.merchant).await? {
                 Ok(control) => {
                     failpoint!(self, BATCH_BEFORE_SEND);

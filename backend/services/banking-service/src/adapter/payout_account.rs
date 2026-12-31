@@ -69,10 +69,6 @@ const NOT_DESIGNATED: Refusal = Refusal {
     error: "PAYOUT_ACCOUNT_NOT_DESIGNATED",
     message: "This merchant has no payout account, so nothing is paid to it and there is nothing to change.",
 };
-const OLD_SENDER_NOT_CLOSED: Refusal = Refusal {
-    error: "OLD_PAYOUT_SENDER_NOT_CLOSED",
-    message: "The sender of one payout for each payment is not closed yet, and no payout account is designated or changed before it is. Nothing changed. Send the same request again after the closure.",
-};
 const HOLIDAYS_NOT_LISTED: Refusal = Refusal {
     error: "BANK_HOLIDAYS_NOT_LISTED",
     message: "The bank holidays this change has to wait for are not listed in this release, so nothing changed.",
@@ -210,7 +206,6 @@ fn code_of(why: &NotChanged) -> &'static str {
     match why {
         NotChanged::ChangedMeanwhile(_) => CHANGED,
         NotChanged::NotDesignated => NOT_DESIGNATED.error,
-        NotChanged::OldPayoutSenderOpen => OLD_SENDER_NOT_CLOSED.error,
         NotChanged::AccountRefused(refusal) => account_refusal_code(*refusal),
         NotChanged::AccountNotConfirmed => NOT_CONFIRMED.error,
         NotChanged::RegistrationNotFound => REGISTRATION_NOT_FOUND.error,
@@ -286,7 +281,6 @@ fn answered(path: &str, outcome: Result<Designation, NotChanged>) -> Response {
         )
             .into_response(),
         Err(NotChanged::NotDesignated) => NOT_DESIGNATED.answer(StatusCode::CONFLICT),
-        Err(NotChanged::OldPayoutSenderOpen) => OLD_SENDER_NOT_CLOSED.answer(StatusCode::CONFLICT),
         Err(NotChanged::AccountRefused(refusal)) => account_refused(refusal),
         Err(NotChanged::AccountNotConfirmed) => {
             NOT_CONFIRMED.answer(StatusCode::SERVICE_UNAVAILABLE)

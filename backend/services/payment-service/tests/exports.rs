@@ -23,8 +23,8 @@ struct Listing {
 
 const LISTINGS: [Listing; 10] = [
     Listing {
-        list: "/settlement/payouts?status=UNCONFIRMED",
-        export: "/settlement/payouts/export?status=UNCONFIRMED",
+        list: "/settlement/payouts?status=REFUSED",
+        export: "/settlement/payouts/export?status=REFUSED",
         rows_under: Some("payouts"),
         role: OPERATOR,
     },
@@ -246,11 +246,7 @@ async fn every_list_has_a_row(service: &Payment) -> String {
     service.jaypay.with(|ledger| ledger.next_member = 1_000_000);
     let merchant = service.merchant_with_account(ACCOUNT.0, ACCOUNT.1).await;
     assert_eq!(merchant, "1009001");
-    let payment = service.paid(&merchant, 9700).await;
-    service
-        .jaypay
-        .with(|ledger| ledger.silent_accounts.insert(ACCOUNT.1.to_owned()));
-    service.settle().await;
+    let payment = service.refused_by_the_old_sender(&merchant, ACCOUNT).await;
     change_schedule(service, 600, "The month end needs it sooner").await;
     stop_payouts_of(service, &merchant).await;
     execute(
@@ -482,7 +478,7 @@ async fn an_export_holds_every_row_the_filter_selects_and_not_only_the_page_of_t
 
     let filtered = read(
         &service,
-        "/settlement/payouts/export?status=NEEDS_REVIEW",
+        "/settlement/payouts/export?status=CLOSED_AS_PAID",
         "manager-kim",
         MANAGER,
     )
@@ -490,7 +486,7 @@ async fn an_export_holds_every_row_the_filter_selects_and_not_only_the_page_of_t
     assert!(
         filtered
             .file_name()
-            .starts_with("payouts-status-NEEDS_REVIEW-"),
+            .starts_with("payouts-status-CLOSED_AS_PAID-"),
         "{}",
         filtered.file_name()
     );
@@ -502,11 +498,9 @@ async fn a_cell_that_starts_like_a_formula_is_exported_as_text() {
     let service = Payment::start().await;
     let planted = "=HYPERLINK(\"https://evil.example\",\"Pay, here\")";
     let merchant = service.merchant_with_account(planted, ACCOUNT.1).await;
-    service.paid(&merchant, 9700).await;
     service
-        .jaypay
-        .with(|ledger| ledger.silent_accounts.insert(ACCOUNT.1.to_owned()));
-    service.settle().await;
+        .refused_by_the_old_sender(&merchant, (planted, ACCOUNT.1))
+        .await;
     for (seconds, reason) in [
         (600, "+1+1"),
         (700, "-2+3"),
@@ -518,7 +512,7 @@ async fn a_cell_that_starts_like_a_formula_is_exported_as_text() {
 
     let payouts = read(
         &service,
-        "/settlement/payouts/export?status=UNCONFIRMED",
+        "/settlement/payouts/export?status=REFUSED",
         "manager-kim",
         MANAGER,
     )
@@ -583,7 +577,7 @@ async fn every_export_is_recorded_for_good_and_a_settlement_manager_reads_the_re
 
     let exported = read_as(
         &service,
-        "/settlement/payouts/export?status=UNCONFIRMED",
+        "/settlement/payouts/export?status=REFUSED",
         Some("operator-lee"),
         OPERATOR,
         "/merchant-operations",
@@ -600,7 +594,7 @@ async fn every_export_is_recorded_for_good_and_a_settlement_manager_reads_the_re
             "merchant-operations".to_owned(),
             "payouts".to_owned(),
             "payouts".to_owned(),
-            "status=UNCONFIRMED".to_owned(),
+            "status=REFUSED".to_owned(),
             "MASKED".to_owned(),
             "EXPORTED".to_owned(),
             1
@@ -632,7 +626,7 @@ async fn every_export_is_recorded_for_good_and_a_settlement_manager_reads_the_re
             "groups": "merchant-operations",
             "view": "payouts",
             "list": "payouts",
-            "filter": "status=UNCONFIRMED",
+            "filter": "status=REFUSED",
             "format": "CSV",
             "memberIds": "MASKED",
             "outcome": "EXPORTED",
@@ -773,6 +767,7 @@ async fn the_store_reads_no_more_rows_of_a_list_than_an_export_asks_for() {
         metrics.gauge(PAYOUTS_STOPPED, PAYOUTS_STOPPED_HELP),
         UnpaidGauges::new(&metrics),
         MerchantReconciliationGauges::new(&metrics),
+        support::batches::tokyo(),
     );
     let a_day = Duration::from_secs(86_400);
 
@@ -873,7 +868,7 @@ fn leaked_by_an_error(body: &str, path: &str) -> Vec<String> {
 
 #[test]
 fn a_time_that_holds_the_digits_of_a_value_is_not_a_leak_and_a_value_in_another_field_is() {
-    let path = "/settlement/payouts/export?status=UNCONFIRMED";
+    let path = "/settlement/payouts/export?status=REFUSED";
     let at_a_time_with_7890 = r#"{"timestamp":"2026-12-12T08:03:21.178905Z","status":500,"error":"Internal Server Error","path":"/settlement/payouts/export"}"#;
     let with_a_member = r#"{"timestamp":"2026-12-12T08:03:21.1Z","status":500,"error":"member 1009001","path":"/settlement/payouts/export"}"#;
 

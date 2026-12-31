@@ -73,8 +73,14 @@ impl Suspended {
             });
         })
         .unwrap();
+        service.the_next_payout_day_begins().await;
         let payments = service.payments.clone();
-        let run = tokio::spawn(async move { payments.settle_paid_payments().await.unwrap() });
+        let run = tokio::spawn(async move {
+            payments
+                .pay_merchants_by_batch(&support::batches::tokyo(), &support::Unleased)
+                .await
+                .unwrap()
+        });
         tokio::task::spawn_blocking(move || reached.wait())
             .await
             .unwrap();
@@ -109,42 +115,7 @@ async fn a_stop_committed_after_the_run_read_the_control_keeps_a_recorded_payout
 
     assert_eq!(again, SettlementRun::PayoutsStopped);
     assert_eq!(controlled.service.jaypay.recorded(), [paid.to_string()]);
-    assert_eq!(controlled.service.jaypay.asked_ids(), Vec::<String>::new());
-    assert_eq!(controlled.payouts().await, 0);
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_payout_that_keeps_all_of_it_back_is_not_settled_under_a_stop_committed_after_the_read() {
-    let controlled = Controlled::beside_money_holding(BALANCED).await;
-    let paid = controlled
-        .service
-        .paid(&controlled.merchant().await, 9700)
-        .await;
-    sqlx::query(
-        "UPDATE payment SET payout_started_at = now(), payout_owed = 9700, payout_offset = 9700 \
-         WHERE payment_id = $1",
-    )
-    .bind(paid)
-    .execute(controlled.service.database.pool())
-    .await
-    .unwrap();
-    let suspended = Suspended::at(&controlled.service, SETTLEMENT_BEFORE_CONTROL_OF_THE_SEND).await;
-    controlled.stopped("stop-after-the-read").await;
-
-    suspended.resume(&controlled.service).await;
-
-    assert_eq!(controlled.service.jaypay.recorded(), [paid.to_string()]);
-    assert_eq!(
-        controlled.service.jaypay.confirmed_payouts(),
-        Vec::<String>::new()
-    );
-    let status: String =
-        sqlx::query_scalar("SELECT payment_status FROM payment WHERE payment_id = $1")
-            .bind(paid)
-            .fetch_one(controlled.service.database.pool())
-            .await
-            .unwrap();
-    assert_eq!(status, "PAID");
+    assert_eq!(controlled.sent().await, Vec::<i64>::new());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -167,8 +138,7 @@ async fn a_recorded_payout_is_not_sent_while_a_reconciliation_of_money_is_past_i
     controlled.run().await;
 
     assert_eq!(controlled.service.jaypay.recorded(), [paid.to_string()]);
-    assert_eq!(controlled.service.jaypay.asked_ids(), Vec::<String>::new());
-    assert_eq!(controlled.payouts().await, 0);
+    assert_eq!(controlled.sent().await, Vec::<i64>::new());
 
     sqlx::query("DELETE FROM ledger_reconciliation_run WHERE outcome = 'RUNNING'")
         .execute(controlled.money.database.pool())
@@ -176,10 +146,7 @@ async fn a_recorded_payout_is_not_sent_while_a_reconciliation_of_money_is_past_i
         .unwrap();
     controlled.run().await;
 
-    assert_eq!(
-        controlled.service.jaypay.asked_ids(),
-        [format!("settlement-{paid}")]
-    );
+    assert_eq!(controlled.sent().await, [paid]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -193,7 +160,7 @@ async fn a_payout_the_ledger_recorded_before_is_sent_once_the_control_lets_it() 
         .with(|ledger| ledger.records_lost = 1);
 
     controlled.run().await;
-    assert_eq!(controlled.service.jaypay.asked_ids(), Vec::<String>::new());
+    assert_eq!(controlled.sent().await, Vec::<i64>::new());
     controlled.service.jaypay.with(|ledger| {
         let asked = json!({
             "paymentId": paid.to_string(),
@@ -206,10 +173,7 @@ async fn a_payout_the_ledger_recorded_before_is_sent_once_the_control_lets_it() 
     });
     controlled.run().await;
 
-    assert_eq!(
-        controlled.service.jaypay.asked_ids(),
-        [format!("settlement-{paid}")]
-    );
+    assert_eq!(controlled.sent().await, [paid]);
 }
 
 impl Controlled {
@@ -230,14 +194,26 @@ impl Controlled {
     }
 
     async fn run(&self) -> SettlementRun {
-        self.service.payments.settle_paid_payments().await.unwrap()
+        self.service.the_next_payout_day_begins().await;
+        self.service.run_the_batches().await
     }
 
-    async fn payouts(&self) -> i64 {
-        sqlx::query_scalar("SELECT count(*) FROM payout")
-            .fetch_one(self.service.database.pool())
-            .await
-            .unwrap()
+    async fn sent(&self) -> Vec<i64> {
+        let batches: Vec<uuid::Uuid> = self.service.jaypay.with(|ledger| {
+            ledger
+                .batches_prepared
+                .iter()
+                .map(|asked| asked["batchId"].as_str().unwrap().parse().unwrap())
+                .collect()
+        });
+        sqlx::query_scalar(
+            "SELECT linked.payment_id FROM unnest($1::uuid[]) WITH ORDINALITY AS sent (batch_id, place) \
+             JOIN payout_batch_payment linked USING (batch_id) ORDER BY sent.place, linked.payment_id",
+        )
+        .bind(batches)
+        .fetch_all(self.service.database.pool())
+        .await
+        .unwrap()
     }
 }
 
@@ -331,10 +307,7 @@ async fn the_stop_is_the_block_of_money_and_a_lift_names_the_block_and_what_was_
         "jaypay_settlement_payouts_stopped 0"
     );
     controlled.run().await;
-    assert_eq!(
-        controlled.service.jaypay.asked_ids(),
-        [format!("settlement-{paid}")]
-    );
+    assert_eq!(controlled.sent().await, [paid]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -408,10 +381,8 @@ async fn a_stop_of_one_merchant_is_one_command_and_holds_only_its_payouts() {
         "{exported}"
     );
     controlled.run().await;
-    assert_eq!(
-        controlled.service.jaypay.asked_ids(),
-        [format!("settlement-{free}")]
-    );
+    assert_eq!(controlled.sent().await, [free]);
+    controlled.service.settle_today().await;
     let (status, unpaid) = controlled.service.get("/settlement/unpaid-payments").await;
     assert_eq!(status, StatusCode::OK, "{unpaid}");
     let waiting: Vec<(i64, &str)> = unpaid["payments"]
@@ -441,13 +412,8 @@ async fn a_stop_of_one_merchant_is_one_command_and_holds_only_its_payouts() {
         .await;
     assert_eq!(status, StatusCode::OK, "{lifted}");
     controlled.run().await;
-    assert!(
-        controlled
-            .service
-            .jaypay
-            .asked_ids()
-            .contains(&format!("settlement-{held}"))
-    );
+    assert_eq!(controlled.sent().await, [free, held]);
+    controlled.service.settle_today().await;
     let (_, unpaid) = controlled.service.get("/settlement/unpaid-payments").await;
     assert_eq!(unpaid["payments"], json!([]));
 
@@ -501,7 +467,7 @@ async fn a_control_that_is_not_the_one_activated_starts_nothing_and_shows_no_all
         controlled.service.jaypay.payout_records(),
         Vec::<String>::new()
     );
-    assert_eq!(controlled.service.jaypay.asked_ids(), Vec::<String>::new());
+    assert_eq!(controlled.sent().await, Vec::<i64>::new());
     let (status, merchants) = controlled
         .service
         .get("/settlement/payout-stop/merchants")
@@ -534,7 +500,7 @@ async fn a_block_of_the_ledger_is_lifted_only_by_a_reconciliation_of_money() {
     assert_eq!(refused["answeredError"], "LEDGER_MISMATCH_FOUND");
     assert_eq!(controlled.stop_now().await["stopped"], true);
     assert_eq!(controlled.run().await, SettlementRun::PayoutsStopped);
-    assert_eq!(controlled.service.jaypay.asked_ids(), Vec::<String>::new());
+    assert_eq!(controlled.sent().await, Vec::<i64>::new());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -600,8 +566,5 @@ async fn a_copy_of_a_block_that_money_lifted_names_a_reason_and_holds_no_payout(
 
     controlled.run().await;
 
-    assert_eq!(
-        controlled.service.jaypay.asked_ids(),
-        [format!("settlement-{paid}")]
-    );
+    assert_eq!(controlled.sent().await, [paid]);
 }

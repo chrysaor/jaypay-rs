@@ -29,9 +29,9 @@ fn says(service: &Payment, merchant: &str, outcome: &str) {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_preview_counts_every_admitted_merchant_by_what_banking_says_page_by_page() {
     let service = Payment::start().await;
-    let one = service.merchant().await;
-    let two = service.merchant().await;
-    let three = service.merchant().await;
+    let one = service.merchant_admitted_by_0_22_0().await;
+    let two = service.merchant_admitted_by_0_22_0().await;
+    let three = service.merchant_admitted_by_0_22_0().await;
     let not_admitted = service.jaypay.corporate_member();
     says(&service, &two, "BANK_NAME_NOT_LISTED");
 
@@ -75,8 +75,8 @@ async fn the_preview_counts_every_admitted_merchant_by_what_banking_says_page_by
 #[tokio::test(flavor = "multi_thread")]
 async fn a_page_banking_did_not_answer_for_counts_nobody() {
     let service = Payment::start().await;
-    service.merchant().await;
-    let second = service.merchant().await;
+    service.merchant_admitted_by_0_22_0().await;
+    let second = service.merchant_admitted_by_0_22_0().await;
     service
         .jaypay
         .with(|ledger| ledger.previews_unanswered.insert(second));
@@ -91,8 +91,8 @@ async fn a_page_banking_did_not_answer_for_counts_nobody() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_merchant_of_the_next_page_is_not_asked_about_and_holds_no_page_up() {
     let service = Payment::start().await;
-    let first = service.merchant().await;
-    let next = service.merchant().await;
+    let first = service.merchant_admitted_by_0_22_0().await;
+    let next = service.merchant_admitted_by_0_22_0().await;
     service
         .jaypay
         .with(|ledger| ledger.previews_unanswered.insert(next.clone()));
@@ -112,7 +112,7 @@ async fn a_merchant_of_the_next_page_is_not_asked_about_and_holds_no_page_up() {
 #[tokio::test(flavor = "multi_thread")]
 async fn only_staff_read_the_preview() {
     let service = Payment::start().await;
-    let merchant = service.merchant().await;
+    let merchant = service.merchant_admitted_by_0_22_0().await;
     let url = format!("{}{PREVIEW}", service.service);
     let plain = reqwest::Client::new();
 

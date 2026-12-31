@@ -6,7 +6,7 @@ use axum::http::HeaderValue;
 use banking_service::{
     NAME,
     adapter::bank::{HELD_BY, UNANSWERED_CHECK_ACCOUNT_SUFFIX},
-    domain::payout_account::{Destination, eligible_at},
+    domain::payout_account::eligible_at,
     payout_account_routes,
 };
 use jaypay_common::{
@@ -558,102 +558,38 @@ async fn two_instances_at_once_make_one_first_designation_and_let_one_change_thr
 }
 
 #[tokio::test]
-async fn no_payout_account_is_designated_or_changed_while_the_old_sender_is_open() {
+async fn a_payout_account_is_designated_and_changed_without_a_closure_of_the_old_sender() {
     let accounts = Accounts::start_while_the_old_sender_is_open().await;
-    let pool = accounts.banking.database.pool();
-    sqlx::query(
-        "WITH account AS (INSERT INTO merchant_bank_account (merchant_id, bank_code, account_number) \
-         VALUES (9, '004', $2) RETURNING merchant_id, account_id) \
-         INSERT INTO payout_designation (merchant_id, revision, account_id, holder_business_number, \
-         source, actor, designated_at, eligible_at) \
-         SELECT merchant_id, 1, account_id, $1, 'SEED', 'payment-service', now(), \
-         now() + interval '2 days' FROM account",
-    )
-    .bind(HOLDER)
-    .bind(Destination::named("004", "110-9").unwrap().account_number())
-    .execute(pool)
-    .await
-    .unwrap();
-    let before = accounts.rows().await;
-    let held_by_another = format!("2{HELD_BY}0000000024");
     let firsts = [
         ("7", first_from("ADMISSION", "110-1")),
         ("8", first_from("SEED", "110-2")),
         ("10", first_from("MERCHANT", "110-3")),
     ];
 
-    for (merchant, body) in firsts
-        .iter()
-        .chain(&[("11", first_from("ADMISSION", &held_by_another))])
-    {
-        let (status, refused) = accounts.first_at(0, merchant, body).await;
-        assert_eq!(status, StatusCode::CONFLICT, "{body} {refused}");
-        assert_eq!(refused["error"], "OLD_PAYOUT_SENDER_NOT_CLOSED", "{body}");
-    }
-    for number in ["110-9-1", held_by_another.as_str()] {
-        let (status, refused) = accounts.replace("9", number, 1).await;
-        assert_eq!(status, StatusCode::CONFLICT, "{number} {refused}");
-        assert_eq!(refused["error"], "OLD_PAYOUT_SENDER_NOT_CLOSED", "{number}");
-    }
-    let (status, kept) = accounts.replace("9", "110-9", 1).await;
-    assert_eq!((status, &kept["revision"]), (StatusCode::OK, &json!(1)));
-    let (status, read) = accounts.read("9").await;
-    assert_eq!((status, &read), (StatusCode::OK, &kept));
-    let (status, seed) = accounts
-        .first_at(1, "9", &first_from("SEED", "110-4"))
-        .await;
-    assert_eq!((status, &seed), (StatusCode::OK, &kept));
-    assert_eq!(accounts.rows().await, before);
-    let accounts_kept: i64 = sqlx::query_scalar("SELECT count(*) FROM merchant_bank_account")
-        .fetch_one(pool)
-        .await
-        .unwrap();
-    assert_eq!(accounts_kept, 1);
-
-    accounts.banking.closes_the_old_payout_sender().await;
-
-    for (merchant, body) in &firsts {
-        let (status, designated) = accounts.first_at(1, merchant, body).await;
+    for (instance, (merchant, body)) in firsts.iter().enumerate() {
+        let (status, designated) = accounts.first_at(instance % 2, merchant, body).await;
         assert_eq!(status, StatusCode::OK, "{body} {designated}");
         assert_eq!(designated["revision"], 1, "{body}");
     }
-    let (status, changed) = accounts.replace("9", "110-9-1", 1).await;
+    let (status, changed) = accounts.replace("7", "110-1-1", 1).await;
     assert_eq!(
         (status, &changed["revision"]),
         (StatusCode::OK, &json!(2)),
         "{changed}"
     );
+
     let designated: Vec<(i64, i64)> = accounts
         .rows()
         .await
         .iter()
         .map(|row| (row.0, row.1))
         .collect();
-    assert_eq!(designated, [(7, 1), (8, 1), (9, 1), (9, 2), (10, 1)]);
-}
-
-#[tokio::test]
-async fn the_closure_is_read_again_where_the_designation_is_written() {
-    let accounts = Accounts::start().await;
-    accounts.first("7", "110-1").await;
-    let mut barrier = accounts.banking.database.begin().await.unwrap();
-    hold(&mut barrier).await;
-    let asked = accounts.replace_at(0, "7", "110-3", 1);
-    tokio::pin!(asked);
-    tokio::select! {
-        answer = &mut asked => panic!("a change did not wait {answer:?}"),
-        waited = timeout(PATIENCE, wait_for_claims(&mut barrier, 1)) => waited.unwrap(),
-    }
-    sqlx::query("DELETE FROM old_payout_sender_closure")
-        .execute(accounts.banking.database.pool())
+    assert_eq!(designated, [(7, 1), (7, 2), (8, 1), (10, 1)]);
+    let closures: i64 = sqlx::query_scalar("SELECT count(*) FROM old_payout_sender_closure")
+        .fetch_one(accounts.banking.database.pool())
         .await
         .unwrap();
-    barrier.commit().await.unwrap();
-    let change = timeout(PATIENCE, asked).await.unwrap();
-
-    assert_eq!(change.0, StatusCode::CONFLICT, "{}", change.1);
-    assert_eq!(change.1["error"], "OLD_PAYOUT_SENDER_NOT_CLOSED");
-    assert_eq!(accounts.rows().await.len(), 1);
+    assert_eq!(closures, 0);
 }
 
 #[tokio::test]
@@ -937,7 +873,7 @@ async fn a_preview_alone_leaves_every_table_as_it_was_and_answers_only_payment_s
 }
 
 #[tokio::test]
-async fn a_bank_restored_from_before_the_closure_keeps_no_payout_account_and_designates_none_until_it_is_closed_again()
+async fn a_bank_restored_from_before_a_designation_keeps_no_payout_account_until_one_is_designated_again()
  {
     let accounts = Accounts::start_while_the_old_sender_is_open().await;
     let before_the_closure = Backup::of(&accounts.banking.postgres).await;
@@ -955,17 +891,10 @@ async fn a_bank_restored_from_before_the_closure_keeps_no_payout_account_and_des
     let (status, lost) = accounts.read("7").await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{lost}");
     assert_eq!(lost["error"], "PAYOUT_ACCOUNT_NOT_DESIGNATED");
-    for instance in 0..2 {
-        let (status, refused) = accounts.first_at(instance, "7", &first("110-1")).await;
-        assert_eq!(status, StatusCode::CONFLICT, "{refused}");
-        assert_eq!(refused["error"], "OLD_PAYOUT_SENDER_NOT_CLOSED");
-    }
     let (status, refused) = accounts.replace("7", "110-2", 1).await;
     assert_eq!(status, StatusCode::CONFLICT, "{refused}");
     assert_eq!(refused["error"], "PAYOUT_ACCOUNT_NOT_DESIGNATED");
     assert_eq!(accounts.rows().await, []);
-
-    accounts.banking.closes_the_old_payout_sender().await;
 
     let again = accounts.first("7", "110-1").await;
     assert_eq!(again["revision"], 1);

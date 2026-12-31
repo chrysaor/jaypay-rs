@@ -120,7 +120,7 @@ async fn place(service: &Payment) -> (Option<String>, Option<String>, Option<Str
 }
 
 async fn nothing_was_sent(service: &Payment) {
-    assert!(service.payouts().await.is_empty());
+    assert_eq!(service.count("SELECT count(*) FROM payout").await, 0);
     service.jaypay.with(|ledger| {
         assert!(ledger.asked.is_empty());
         assert!(ledger.inquired.is_empty());
@@ -428,13 +428,10 @@ async fn a_page_that_does_not_count_what_it_read_moves_no_place_and_says_why() {
 async fn a_return_of_a_payout_no_batch_sent_is_passed_over_and_the_place_moves() {
     let (service, payment, _) = settled().await;
     let merchant = service.merchant_with_account("bank", "500-2").await;
-    let of_the_old_sender = service.paid(&merchant, 9700).await;
-    service
-        .instance(test_policy())
-        .settle_paid_payments()
-        .await
-        .unwrap();
-    assert_eq!(service.payouts().await.len(), 1);
+    let of_the_old_sender = service
+        .refused_by_the_old_sender(&merchant, ("bank", "500-2"))
+        .await;
+    assert_eq!(service.count("SELECT count(*) FROM old_payout").await, 1);
     service.jaypay.with(|ledger| ledger.batches_read.clear());
     let id = json!(payment.to_string());
     service.jaypay.with(|ledger| {

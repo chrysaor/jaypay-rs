@@ -326,7 +326,7 @@ async fn a_settlement_manager_stops_every_payout_with_evidence_and_only_a_lift_e
     assert_eq!(service.status_of(one).await, "PAID");
     assert!(service.jaypay.sent().is_empty());
     assert!(service.jaypay.recorded().is_empty());
-    assert!(service.payouts().await.is_empty());
+    assert!(service.batches().await.is_empty());
     assert_eq!(service.payout_stop().await["cause"], "STAFF");
 
     for (body, refusal) in [
@@ -394,7 +394,7 @@ async fn a_stop_of_one_merchant_holds_only_its_payouts_names_its_cause_and_outli
     assert_eq!(service.status_of(held).await, "PAID");
     assert_eq!(service.jaypay.sent(), ["200-2:4825 SUCCEEDED"]);
     assert_eq!(service.jaypay.recorded().len(), 1);
-    assert_eq!(service.payouts().await.len(), 1);
+    assert_eq!(service.batches().await.len(), 1);
     let (_, unpaid) = service.get("/settlement/unpaid-payments").await;
     assert_eq!(unpaid["payments"][0]["paymentId"], held);
     assert_eq!(unpaid["payments"][0]["reason"], "MERCHANT_PAYOUTS_STOPPED");

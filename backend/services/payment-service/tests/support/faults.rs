@@ -22,15 +22,6 @@ use tokio::{sync::Semaphore, time::sleep};
 const RECORDS: &str = "/ledger/payment-records";
 const REFUNDS: &str = "/ledger/refund-records";
 const ENTRIES: &str = "/ledger/payment-entries";
-const HANDOVERS: &str = "/ledger/payout-batches/handovers";
-const RECORDED_FOR: &str = "/ledger/payout-batches/recorded/";
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Lost {
-    Nothing,
-    TheRequest,
-    TheAnswer,
-}
 
 pub type AnswerRule = Arc<dyn Fn(&mut Value) + Send + Sync>;
 pub type PageRule = Arc<dyn Fn(&str, &mut Value) -> Option<StatusCode> + Send + Sync>;
@@ -97,7 +88,6 @@ pub struct Faults {
     page_rule: Arc<Mutex<Option<PageRule>>>,
     walked: Arc<Mutex<Vec<String>>>,
     page_slow_by: Arc<Mutex<Duration>>,
-    of_the_batches: Arc<Mutex<Option<Lost>>>,
 }
 
 impl Deref for Faults {
@@ -205,23 +195,6 @@ impl Faults {
         *self.page_slow_by.lock().unwrap() = each;
     }
 
-    pub fn the_batches_lose(&self, lost: Lost) {
-        *self.of_the_batches.lock().unwrap() = Some(lost);
-    }
-
-    async fn of_the_batches(&self, request: Request, next: Next) -> Response {
-        let lost = self.of_the_batches.lock().unwrap().unwrap_or(Lost::Nothing);
-        if lost == Lost::TheRequest {
-            return StatusCode::SERVICE_UNAVAILABLE.into_response();
-        }
-        let answer = next.run(request).await;
-        if lost == Lost::TheAnswer {
-            assert!(answer.status().is_success(), "{}", answer.status());
-            return StatusCode::SERVICE_UNAVAILABLE.into_response();
-        }
-        answer
-    }
-
     pub fn walked(&self) -> Vec<String> {
         std::mem::take(&mut self.walked.lock().unwrap())
     }
@@ -257,10 +230,6 @@ pub async fn with_faults(State(faults): State<Faults>, request: Request, next: N
     }
     if request.uri().path() == ENTRIES {
         return faults.entries(request, next).await;
-    }
-    let path = request.uri().path();
-    if path == HANDOVERS || path.starts_with(RECORDED_FOR) {
-        return faults.of_the_batches(request, next).await;
     }
     next.run(request).await
 }

@@ -90,8 +90,6 @@ const UNPAID_PAYMENTS: Export = Export {
         "reason",
         "paidAt",
         "waitingSeconds",
-        "payoutId",
-        "payoutStatus",
         "payoutPrepared",
         "publicId",
     ],
@@ -601,7 +599,7 @@ async fn approvals_to_export<S: PaymentUseCases>(
     web: &Web<S>,
     statuses: &[ApprovalStatus],
 ) -> Result<Bounded<ApprovalRequest>, StoreFailed> {
-    let book = &web.gate.approvals.book;
+    let book = &web.approvals.book;
     let rows = book
         .listed_up_to(statuses, EXPORT_ROW_LIMIT + 1)
         .await

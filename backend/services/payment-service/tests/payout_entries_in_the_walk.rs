@@ -197,10 +197,11 @@ async fn a_second_transfer_booked_after_the_payout_agreed_is_read_again_and_is_n
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_return_booked_after_the_payout_agreed_is_found_until_the_ledger_has_it_no_longer() {
+async fn a_return_booked_after_the_payout_of_the_old_sender_agreed_is_found_until_the_ledger_has_it_no_longer()
+ {
     let stack = Stack::start().await;
     let worker = stack.worker("a");
-    let id = a_settled_payment(&stack).await;
+    let id = stack.settled_by_the_old_sender().await;
     agreed_to_its_end(&stack, &worker).await;
 
     let returned = returns_to_the_bank(&stack, id).await;

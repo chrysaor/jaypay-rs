@@ -1,9 +1,8 @@
 mod support;
 
-use payment_service::Policy;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
-use support::{Payment, Postgres};
+use support::Payment;
 use uuid::Uuid;
 
 const WAITS: &str = "/payment/payout-progress/waits";
@@ -23,12 +22,6 @@ async fn execute(service: &Payment, sql: &str) {
         .unwrap();
 }
 
-async fn paying_by_batch() -> Payment {
-    let mut policy = Policy::default();
-    policy.payouts.in_batches = true;
-    Payment::start_with(Postgres::start().await, policy).await
-}
-
 fn merchants(listed: &Value) -> Vec<&str> {
     listed["waits"]
         .as_array()
@@ -40,7 +33,7 @@ fn merchants(listed: &Value) -> Vec<&str> {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_waits_are_read_oldest_first_in_pages_with_a_reason_this_build_does_not_know() {
-    let service = paying_by_batch().await;
+    let service = Payment::start().await;
     let batch = Uuid::now_v7();
     execute(
         &service,
@@ -56,7 +49,7 @@ async fn the_waits_are_read_oldest_first_in_pages_with_a_reason_this_build_does_
 
     let listed = read(&service, WAITS).await;
     assert_eq!(merchants(&listed), ["74", "72", "71", "73"]);
-    assert_eq!(listed["paysByBatch"], true);
+    assert_eq!(listed.get("paysByBatch"), None);
     assert_eq!(listed["nextAfter"], Value::Null);
     assert_eq!(
         listed["waits"][1],
@@ -141,62 +134,55 @@ async fn the_settlement_of_the_batches_of_a_page_is_read_by_their_ids() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_job_that_pays_by_batch_is_listed_and_paused_also_while_its_switch_is_off() {
-    for on in [false, true] {
-        let service = if on {
-            paying_by_batch().await
-        } else {
-            Payment::start().await
-        };
-        assert_eq!(read(&service, WAITS).await["paysByBatch"], on);
+async fn the_job_that_pays_by_batch_is_listed_and_paused_without_a_switch() {
+    let service = Payment::start().await;
 
-        let listed = read(&service, "/payment/jobs").await;
-        let jobs = listed["jobs"].as_array().unwrap();
-        assert_eq!(jobs.len(), 2, "{listed}");
-        assert_eq!(jobs[0].get("switchedOn"), None, "{listed}");
-        assert_eq!(jobs[1]["name"], JOB);
-        assert_eq!(jobs[1]["switchedOn"], on);
-        assert_eq!(jobs[1]["periodSeconds"], 300);
+    let listed = read(&service, "/payment/jobs").await;
+    let jobs = listed["jobs"].as_array().unwrap();
+    assert_eq!(jobs.len(), 2, "{listed}");
+    assert_eq!(jobs[0].get("switchedOn"), None, "{listed}");
+    assert_eq!(jobs[1]["name"], JOB);
+    assert_eq!(jobs[1].get("switchedOn"), None, "{listed}");
+    assert_eq!(jobs[1]["periodSeconds"], 300);
 
-        let act = async |action: &str, more: Value| {
-            let mut body = json!({
-                "requestKey": Uuid::now_v7().to_string(), "reasonCode": "SYSTEM_FAULT",
-                "reason": "The bank asked us to wait", "reference": "OPS-1073",
-            });
-            body.as_object_mut()
-                .unwrap()
-                .extend(more.as_object().unwrap().clone());
-            service
-                .send(
-                    reqwest::Client::new()
-                        .post(format!("{}/payment/jobs/{JOB}/{action}", service.service))
-                        .header("x-jaypay-staff", "admin-lee")
-                        .json(&body),
-                )
-                .await
-        };
-        let until: String = sqlx::query_scalar(
-            "SELECT to_char(now() AT TIME ZONE 'UTC' + interval '1 hour', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"')",
-        )
-        .fetch_one(service.database.pool())
-        .await
-        .unwrap();
-        let (status, paused) = act("pause", json!({ "until": until })).await;
-        assert_eq!(status, StatusCode::OK, "{paused}");
-        assert_eq!(paused["job"]["name"], JOB);
-        let (status, refused) = act("run-now", json!({})).await;
-        assert_eq!(status, StatusCode::CONFLICT, "{refused}");
-        assert_eq!(refused["error"], "JOB_PAUSED");
-        let (status, resumed) = act("resume", json!({})).await;
-        assert_eq!(status, StatusCode::OK, "{resumed}");
-        let (status, asked) = act("run-now", json!({})).await;
-        assert_eq!(status, StatusCode::OK, "{asked}");
-        assert_eq!(asked["job"]["states"], json!(["RUN_ASKED"]));
-        let check = read(&service, "/payment/jobs/check-payments-against-the-ledger").await;
-        assert_eq!(check["states"], json!(["IDLE"]), "{check}");
-        let changes = read(&service, &format!("/payment/jobs/{JOB}/changes")).await;
-        assert_eq!(changes["changes"].as_array().unwrap().len(), 3, "{changes}");
-    }
+    let act = async |action: &str, more: Value| {
+        let mut body = json!({
+            "requestKey": Uuid::now_v7().to_string(), "reasonCode": "SYSTEM_FAULT",
+            "reason": "The bank asked us to wait", "reference": "OPS-1073",
+        });
+        body.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        service
+            .send(
+                reqwest::Client::new()
+                    .post(format!("{}/payment/jobs/{JOB}/{action}", service.service))
+                    .header("x-jaypay-staff", "admin-lee")
+                    .json(&body),
+            )
+            .await
+    };
+    let until: String = sqlx::query_scalar(
+        "SELECT to_char(now() AT TIME ZONE 'UTC' + interval '1 hour', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"')",
+    )
+    .fetch_one(service.database.pool())
+    .await
+    .unwrap();
+    let (status, paused) = act("pause", json!({ "until": until })).await;
+    assert_eq!(status, StatusCode::OK, "{paused}");
+    assert_eq!(paused["job"]["name"], JOB);
+    let (status, refused) = act("run-now", json!({})).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+    assert_eq!(refused["error"], "JOB_PAUSED");
+    let (status, resumed) = act("resume", json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{resumed}");
+    let (status, asked) = act("run-now", json!({})).await;
+    assert_eq!(status, StatusCode::OK, "{asked}");
+    assert_eq!(asked["job"]["states"], json!(["RUN_ASKED"]));
+    let check = read(&service, "/payment/jobs/check-payments-against-the-ledger").await;
+    assert_eq!(check["states"], json!(["IDLE"]), "{check}");
+    let changes = read(&service, &format!("/payment/jobs/{JOB}/changes")).await;
+    assert_eq!(changes["changes"].as_array().unwrap().len(), 3, "{changes}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

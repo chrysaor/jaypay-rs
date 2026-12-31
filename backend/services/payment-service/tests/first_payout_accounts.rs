@@ -8,8 +8,7 @@ use support::{Payment, Postgres, admission_of, business_number};
 type Kept = (String, Option<String>, Option<String>, i64);
 
 async fn designating() -> Payment {
-    let mut policy = Policy::default();
-    policy.payouts.designate_first_accounts = true;
+    let policy = Policy::in_zone(support::batches::tokyo());
     Payment::start_with(Postgres::start().await, policy).await
 }
 
@@ -81,15 +80,6 @@ async fn an_admission_notes_the_account_it_checked_and_a_run_hands_it_over_once(
             1
         )]
     );
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn while_it_is_switched_off_an_admission_notes_nothing() {
-    let service = Payment::start().await;
-
-    service.merchant().await;
-
-    assert_eq!(kept(&service).await, []);
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -100,44 +100,8 @@ const fn route(
 
 use SettlementRole::{Admin, Manager, Operator, Viewer};
 
-pub const ROUTES: [SiteRoute; 50] = [
+pub const ROUTES: [SiteRoute; 44] = [
     route("GET", "/settlement/payouts", "payouts", Operator),
-    route(
-        "POST",
-        "/settlement/payouts/{payoutId}/ask-again",
-        "payouts",
-        Manager,
-    ),
-    route(
-        "POST",
-        "/settlement/payouts/{payoutId}/new-attempt",
-        "payouts",
-        Manager,
-    ),
-    route(
-        "POST",
-        "/settlement/payouts/{payoutId}/acknowledge",
-        "payouts",
-        Manager,
-    ),
-    route(
-        "POST",
-        "/settlement/payouts/{payoutId}/acknowledge-closed-but-paid",
-        "payouts",
-        Manager,
-    ),
-    route(
-        "POST",
-        "/settlement/payouts/{payoutId}/close-as-paid",
-        "payouts",
-        Manager,
-    ),
-    route(
-        "POST",
-        "/settlement/payouts/{payoutId}/close-as-not-paid",
-        "payouts",
-        Manager,
-    ),
     route(
         "GET",
         "/settlement/unpaid-payments",

@@ -31,17 +31,13 @@ const INVALID_BATCHES_ASKED: Refusal = Refusal {
 #[derive(Clone)]
 struct Desk {
     pool: PgPool,
-    pays_by_batch: bool,
 }
 
-pub fn routes(pool: PgPool, pays_by_batch: bool) -> Router {
+pub fn routes(pool: PgPool) -> Router {
     Router::new()
         .route("/payment/payout-progress/waits", get(waits))
         .route("/payment/payout-progress/batches", get(batches))
-        .with_state(Desk {
-            pool,
-            pays_by_batch,
-        })
+        .with_state(Desk { pool })
 }
 
 fn unavailable(failure: &sqlx::Error, path: &str) -> Response {
@@ -75,7 +71,6 @@ async fn waits(
         Ok(found) => {
             let listed = page.cut(found, MerchantWait::mark);
             Json(json!({
-                "paysByBatch": desk.pays_by_batch,
                 "waits": listed.items.iter().map(shown_wait).collect::<Vec<_>>(),
                 "nextAfter": listed.next_after,
             }))

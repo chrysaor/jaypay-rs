@@ -91,6 +91,21 @@ async fn a_day_of_the_pause_goes_by(stack: &Stack) {
     assert_eq!(nearer.rows_affected(), 1);
 }
 
+async fn settled_on_the_next_payout_day_of_the_pause(stack: &Stack) {
+    let before = in_the_database(stack, "0").await;
+    stack.beside.service.settle().await;
+    let as_long = sqlx::query(
+        "UPDATE scheduled_job SET paused_until = paused_until + (clock_timestamp() - $2) \
+         WHERE job_name = $1",
+    )
+    .bind(JOB)
+    .bind(before)
+    .execute(stack.pool())
+    .await
+    .unwrap();
+    assert_eq!(as_long.rows_affected(), 1);
+}
+
 async fn waiting_for_their_payout(stack: &Stack) -> Vec<i64> {
     sqlx::query_scalar("SELECT payment_id FROM payment_ledger_late_payout ORDER BY payment_id")
         .fetch_all(stack.pool())
@@ -235,7 +250,7 @@ async fn a_check_paused_for_seven_days_holds_no_payout_back_keeps_every_finding_
     let mut paid_out = vec![before_the_pause];
     for day in 1..=7 {
         let paid = stack.beside.paid_to(&merchant).await;
-        stack.beside.service.settle().await;
+        settled_on_the_next_payout_day_of_the_pause(&stack).await;
         assert_eq!(
             stack.beside.service.status_of(paid).await,
             "SETTLED",

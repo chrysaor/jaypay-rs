@@ -155,9 +155,34 @@ async fn kept() -> Kept {
     }
 }
 
+const THE_LAST_PAYOUT_OF_THE_OLD_SENDER: [&str; 3] = [
+    "last_payout_id",
+    "last_payout_status",
+    "last_payout_bank_silent",
+];
+
+fn without_the_last_payout(rows: Vec<String>) -> Vec<String> {
+    without(&THE_LAST_PAYOUT_OF_THE_OLD_SENDER, rows)
+}
+
+fn without(dropped: &[&str], rows: Vec<String>) -> Vec<String> {
+    rows.into_iter()
+        .map(|row| {
+            let mut read: serde_json::Value = serde_json::from_str(&row).unwrap();
+            let columns = read.as_object_mut().unwrap();
+            for column in dropped {
+                assert!(columns.remove(*column).is_some(), "{column}: {row}");
+            }
+            read.to_string()
+        })
+        .collect()
+}
+
 fn the_same(read: &str, before: &[String], now: &[String]) {
     assert_eq!(before.len(), now.len(), "{read}");
     for (before, now) in before.iter().zip(now) {
+        let before: serde_json::Value = serde_json::from_str(before).unwrap();
+        let now: serde_json::Value = serde_json::from_str(now).unwrap();
         assert_eq!(before, now, "{read}");
     }
 }
@@ -218,7 +243,7 @@ async fn the_payments_and_the_payouts_are_listed_as_before() {
     ] {
         the_same(
             "PAID_AND_NOT_PAID_OUT",
-            &rows!(kept.as_before, PAID_AND_NOT_PAID_OUT, after, limit),
+            &without_the_last_payout(rows!(kept.as_before, PAID_AND_NOT_PAID_OUT, after, limit)),
             &rows!(
                 kept.as_now,
                 persistence::PAID_AND_NOT_PAID_OUT,
@@ -250,7 +275,7 @@ async fn the_payments_and_the_payouts_are_listed_as_before() {
             listed += as_before.len();
             the_same(
                 "RECEIVED_BY_A_MERCHANT",
-                &as_before,
+                &without_the_last_payout(as_before),
                 &rows!(
                     kept.as_now,
                     persistence::RECEIVED_BY_A_MERCHANT,
@@ -278,7 +303,7 @@ async fn the_payments_and_the_payouts_are_listed_as_before() {
             payouts += as_before.len();
             the_same(
                 "OLD_PAYOUTS_OF_A_MERCHANT",
-                &as_before,
+                &without(&["bank_silent_since_close"], as_before),
                 &rows!(
                     kept.as_now,
                     persistence::OLD_PAYOUTS_OF_A_MERCHANT,

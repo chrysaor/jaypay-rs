@@ -39,6 +39,7 @@ fn store(service: &Payment) -> PgStore {
         Gauge::default(),
         UnpaidGauges::default(),
         MerchantReconciliationGauges::default(),
+        BusinessZone::named("Asia/Tokyo").unwrap(),
     )
 }
 

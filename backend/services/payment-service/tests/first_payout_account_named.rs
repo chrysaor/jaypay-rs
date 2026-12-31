@@ -8,8 +8,7 @@ use support::{Payment, Postgres, business_number};
 type Kept = (Option<String>, Option<String>, bool);
 
 async fn designating() -> Payment {
-    let mut policy = Policy::default();
-    policy.payouts.designate_first_accounts = true;
+    let policy = Policy::in_zone(support::batches::tokyo());
     Payment::start_with(Postgres::start().await, policy).await
 }
 
@@ -326,6 +325,11 @@ async fn the_merchant_reads_why_no_payout_account_was_designated() {
 async fn a_merchant_without_a_row_is_shown_as_before() {
     let service = Payment::start().await;
     let merchant = service.merchant().await;
+    sqlx::query("DELETE FROM first_payout_account WHERE merchant_id = $1")
+        .bind(merchant.parse::<i64>().unwrap())
+        .execute(service.database.pool())
+        .await
+        .unwrap();
 
     let answer = shown(&service, &merchant).await;
 
@@ -450,12 +454,6 @@ async fn what_banking_refuses_is_told_to_the_merchant_in_its_own_words_and_the_r
     let merchant = refused_merchant(&service).await;
     let told = [
         (
-            409,
-            json!({ "error": "OLD_PAYOUT_SENDER_NOT_CLOSED", "message": "The old sender of payouts is not closed." }),
-            StatusCode::CONFLICT,
-            "PAYOUT_ACCOUNTS_NOT_OPEN",
-        ),
-        (
             400,
             json!({ "error": "BANK_ACCOUNT_HOLDER_MISMATCH" }),
             StatusCode::BAD_REQUEST,
@@ -520,7 +518,6 @@ async fn what_banking_refuses_is_told_to_the_merchant_in_its_own_words_and_the_r
             "{answer}"
         );
         let message = answer["message"].as_str().unwrap().to_lowercase();
-        assert!(!message.contains("old sender"), "{message}");
         assert!(!message.contains("expectedrevision"), "{message}");
     }
 
@@ -690,7 +687,6 @@ async fn a_refusal_that_is_certain_takes_its_own_mark_away_and_no_run_reads_for_
 
     for (status, answer) in [
         (400, json!({ "error": "BANK_ACCOUNT_HOLDER_MISMATCH" })),
-        (409, json!({ "error": "OLD_PAYOUT_SENDER_NOT_CLOSED" })),
         (503, json!({ "error": "BANK_ACCOUNT_NOT_CONFIRMED" })),
     ] {
         banking_answers(&service, status, answer);

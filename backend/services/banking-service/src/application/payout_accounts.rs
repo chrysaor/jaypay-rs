@@ -14,7 +14,6 @@ pub enum Kept {
     Before(Designation),
     ChangedMeanwhile(Designation),
     NotDesignated,
-    OldPayoutSenderOpen,
     HolidaysNotListed { year: i32 },
 }
 
@@ -22,7 +21,6 @@ pub enum Kept {
 pub enum NotChanged {
     ChangedMeanwhile(Box<Designation>),
     NotDesignated,
-    OldPayoutSenderOpen,
     AccountRefused(AccountRefusal),
     AccountNotConfirmed,
     RegistrationNotFound,
@@ -72,8 +70,6 @@ pub trait Designations: Send + Sync {
         &self,
         merchant_id: i64,
     ) -> impl Future<Output = Result<Option<Designation>, StoreFailed>> + Send;
-
-    fn old_payout_sender_closed(&self) -> impl Future<Output = Result<bool, StoreFailed>> + Send;
 
     fn designate(
         &self,
@@ -212,9 +208,6 @@ impl<S: Designations, B: Bank> PayoutAccounts<S, B> {
             }
             Decided::NotDesignated => return Err(NotChanged::NotDesignated),
         }
-        if !self.store.old_payout_sender_closed().await? {
-            return Err(NotChanged::OldPayoutSenderOpen);
-        }
         self.confirmed(designating).await
     }
 
@@ -243,7 +236,6 @@ impl<S: Designations, B: Bank> PayoutAccounts<S, B> {
             Kept::Designated(designation) | Kept::Before(designation) => Ok(designation),
             Kept::ChangedMeanwhile(now) => Err(NotChanged::ChangedMeanwhile(Box::new(now))),
             Kept::NotDesignated => Err(NotChanged::NotDesignated),
-            Kept::OldPayoutSenderOpen => Err(NotChanged::OldPayoutSenderOpen),
             Kept::HolidaysNotListed { year } => Err(NotChanged::HolidaysNotListed { year }),
         }
     }

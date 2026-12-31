@@ -60,6 +60,7 @@ async fn store(postgres: &Postgres) -> (Database, PgStore) {
         Gauge::default(),
         UnpaidGauges::default(),
         MerchantReconciliationGauges::default(),
+        BusinessZone::named("Asia/Tokyo").unwrap(),
     );
     (database, store)
 }
@@ -126,7 +127,7 @@ async fn every_read_agrees_with_the_sums_of_each_payment(
     let negative = ids(database, &format!("{OWES_A_PAYOUT} AND {negative}")).await;
 
     let read: BTreeSet<i64> = store
-        .payable()
+        .payable_after(None, MANY)
         .await
         .unwrap()
         .iter()
@@ -318,18 +319,10 @@ async fn a_read_adds_up_the_payments_of_a_merchant_once_however_many_of_them_wai
     database.pool().close().await;
     let mut watch = PgConnection::connect(&postgres.url).await.unwrap();
 
-    for read in [
-        "payable",
-        "a page",
-        "the count",
-        "a day",
-        "unpaid",
-        "received",
-    ] {
+    for read in ["a page", "the count", "a day", "unpaid", "received"] {
         let before = payments_read(&mut watch).await;
         let (database, store) = store(&postgres).await;
         let found = match read {
-            "payable" => store.payable().await.unwrap().len() as i64,
             "a page" => store.payable_after(None, MANY).await.unwrap().len() as i64,
             "the count" => store.payable_count().await.unwrap(),
             "a day" => store

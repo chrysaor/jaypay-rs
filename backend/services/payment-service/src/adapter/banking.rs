@@ -1,15 +1,14 @@
 use jaypay_common::http_client::{HttpClient, Method, Url};
 use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
-use tracing::{info, warn};
+use tracing::warn;
 use uuid::Uuid;
 
 use crate::{
     application::{Bank, BankNotAnswered},
     domain::{
-        AccountCheck, AccountOnFile, AccountRefusal, BankAccount, BankAnswer, BankRefusal,
-        BusinessNumber, MembershipId, MoneyControl, PayoutAccountId, Reason, TransferCancel,
-        payout_batch::PayoutBatch,
+        AccountCheck, AccountOnFile, AccountRefusal, BankAccount, BusinessNumber, MembershipId,
+        MoneyControl, PayoutAccountId, payout_batch::PayoutBatch,
     },
 };
 
@@ -93,66 +92,6 @@ struct BatchInquiry {
     batch_id: String,
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct TransferRequest<'a> {
-    request_id: &'a str,
-    to_bank_name: &'a str,
-    to_bank_account_number: &'a str,
-    money_amount: i64,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct TransferResult {
-    #[serde(default)]
-    request_id: Option<String>,
-    #[serde(default)]
-    transfer_status: Option<String>,
-    #[serde(default)]
-    outcome: Option<String>,
-    #[serde(default)]
-    bank_decision: Option<String>,
-    #[serde(default)]
-    money_moved: Option<bool>,
-    #[serde(default)]
-    refusal_code: Option<String>,
-    #[serde(default)]
-    refusal_message: Option<String>,
-}
-
-impl TransferResult {
-    fn refusal(&self) -> BankRefusal {
-        BankRefusal {
-            code: self
-                .refusal_code
-                .clone()
-                .unwrap_or_else(|| "OTHER".to_owned()),
-            message: self.refusal_message.clone().unwrap_or_default(),
-        }
-    }
-
-    fn refused_by_the_bank(&self) -> bool {
-        self.bank_decision.as_deref() == Some("REFUSED")
-    }
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct InquiryRequest<'a> {
-    request_id: &'a str,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct CancelRequest<'a> {
-    request_id: &'a str,
-    reason_code: &'static str,
-    reason: &'a str,
-    reference: Option<&'a str>,
-    staff: &'a str,
-}
-
 impl BankingService {
     pub fn new(client: HttpClient, base: Url) -> Self {
         Self { client, base }
@@ -188,46 +127,6 @@ impl BankingService {
                 false
             }
         }
-    }
-
-    async fn cancel(
-        &self,
-        path: &'static str,
-        request_id: &str,
-        reason: &Reason,
-    ) -> Option<TransferCancel> {
-        let request = CancelRequest {
-            request_id,
-            reason_code: reason.code.as_str(),
-            reason: &reason.note,
-            reference: reason.reference.as_deref(),
-            staff: &reason.staff,
-        };
-        let reply = match self
-            .client
-            .post::<_, TransferResult>(&self.base, path, &[], &request)
-            .await
-        {
-            Ok(reply) => reply,
-            Err(unanswered) => {
-                warn!(request_id, path, error = %unanswered, "banking-service did not answer the cancel of a payout");
-                return None;
-            }
-        };
-        let cancel = reply
-            .body
-            .filter(|result| result.request_id.as_deref() == Some(request_id))
-            .and_then(|result| result.outcome)
-            .and_then(|outcome| TransferCancel::named(&outcome));
-        if cancel.is_none() {
-            warn!(
-                request_id,
-                path,
-                status = reply.status.as_u16(),
-                "banking-service did not answer the cancel of a payout"
-            );
-        }
-        cancel
     }
 }
 
@@ -402,109 +301,5 @@ impl Bank for BankingService {
             },
         )
         .await
-    }
-
-    async fn pay(&self, request_id: &str, account: &BankAccount, amount: i64) -> BankAnswer {
-        let request = TransferRequest {
-            request_id,
-            to_bank_name: &account.bank_name,
-            to_bank_account_number: &account.account_number,
-            money_amount: amount,
-        };
-        let reply = match self
-            .client
-            .post::<_, TransferResult>(&self.base, "/banking/firmbanking/request", &[], &request)
-            .await
-        {
-            Ok(reply) => reply,
-            Err(unanswered) => {
-                warn!(request_id, error = %unanswered, "banking-service did not answer the payout");
-                return BankAnswer::NotAnswered;
-            }
-        };
-        if let Some(result) = &reply.body
-            && result.request_id.as_deref() == Some(request_id)
-        {
-            match result.transfer_status.as_deref() {
-                Some("SUCCEEDED")
-                    if result.refused_by_the_bank() && result.money_moved != Some(false) =>
-                {
-                    return BankAnswer::LandedDespiteRefusal(result.refusal());
-                }
-                Some("SUCCEEDED") => return BankAnswer::Landed,
-                Some("FAILED") if result.refused_by_the_bank() => {
-                    return BankAnswer::Refused(result.refusal());
-                }
-                _ => {}
-            }
-        }
-        if reply.status == StatusCode::BAD_REQUEST {
-            info!(request_id, "banking-service refused the payout as invalid");
-            return BankAnswer::Refused(BankRefusal {
-                code: "INVALID_REQUEST".to_owned(),
-                message: "banking-service refused the payout as invalid".to_owned(),
-            });
-        }
-        warn!(
-            request_id,
-            status = reply.status.as_u16(),
-            "banking-service did not confirm the payout, so the next run asks the bank about it"
-        );
-        BankAnswer::NotAnswered
-    }
-
-    async fn inquire(&self, request_id: &str) -> BankAnswer {
-        let reply = match self
-            .client
-            .post::<_, TransferResult>(
-                &self.base,
-                "/banking/firmbanking/inquire",
-                &[],
-                &InquiryRequest { request_id },
-            )
-            .await
-        {
-            Ok(reply) => reply,
-            Err(unanswered) => {
-                warn!(request_id, error = %unanswered, "banking-service did not answer an inquiry about a payout");
-                return BankAnswer::NotAnswered;
-            }
-        };
-        let Some(result) = reply
-            .body
-            .filter(|result| result.request_id.as_deref() == Some(request_id))
-        else {
-            warn!(
-                request_id,
-                status = reply.status.as_u16(),
-                "banking-service did not answer an inquiry about a payout"
-            );
-            return BankAnswer::NotAnswered;
-        };
-        match result.outcome.as_deref() {
-            Some("APPLIED") => BankAnswer::Landed,
-            Some("REFUSED") => BankAnswer::Refused(result.refusal()),
-            Some("REFUSED_BUT_MOVED") => BankAnswer::LandedDespiteRefusal(result.refusal()),
-            Some("NEVER_RECEIVED" | "VOIDED") => BankAnswer::NeverReceived,
-            Some("STILL_PROCESSING") => BankAnswer::StillProcessing,
-            Some("NO_TRANSFER") => BankAnswer::NoTransfer,
-            outcome => {
-                info!(
-                    request_id,
-                    outcome, "the bank did not answer an inquiry about a payout"
-                );
-                BankAnswer::NotAnswered
-            }
-        }
-    }
-
-    async fn void(&self, request_id: &str, reason: &Reason) -> Option<TransferCancel> {
-        self.cancel("/banking/firmbanking/void", request_id, reason)
-            .await
-    }
-
-    async fn close_as_not_paid(&self, request_id: &str, reason: &Reason) -> Option<TransferCancel> {
-        self.cancel("/banking/firmbanking/close-as-not-paid", request_id, reason)
-            .await
     }
 }

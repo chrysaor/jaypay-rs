@@ -220,7 +220,8 @@ impl Desk {
         let payments = sqlx::query_scalar(
             "SELECT jsonb_build_array( \
                  (SELECT jsonb_agg(payment ORDER BY payment_id) FROM payment), \
-                 (SELECT jsonb_agg(payout ORDER BY payout_id) FROM payout), \
+                 (SELECT jsonb_agg(batch ORDER BY batch_id) FROM payout_batch batch), \
+                 (SELECT jsonb_agg(kept ORDER BY payout_id) FROM old_payout kept), \
                  (SELECT jsonb_agg(refund ORDER BY refund_id) FROM refund))",
         )
         .fetch_one(self.stack.pool())
