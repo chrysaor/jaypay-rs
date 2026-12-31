@@ -1,12 +1,17 @@
 #![allow(dead_code)]
 
+pub mod as_0_22_0;
 pub mod bank_statement;
 #[path = "../../../banking-service/tests/support/clock.rs"]
 pub mod clock;
 pub mod ended_process;
+pub mod identity;
 pub mod kafka;
 pub mod ledger;
 pub mod old_top_ups;
+pub mod payouts;
+#[path = "../../../banking-service/tests/support/remittance.rs"]
+pub mod remittance;
 pub mod request_ids;
 
 use clock::Clock;
@@ -492,6 +497,7 @@ pub struct Money {
     pub reconciling: tokio::task::AbortHandle,
     pub(super) ledger: Arc<money_service::Money>,
     client: reqwest::Client,
+    payment_service: tokio::sync::OnceCell<payouts::Proven>,
     _warnings: WarningsOnFailure,
 }
 
@@ -662,6 +668,7 @@ impl Money {
             reconciling,
             ledger: money,
             client: reqwest::Client::new(),
+            payment_service: tokio::sync::OnceCell::new(),
             _warnings: warnings,
         };
         money.past_its_first_reconciliation().await;

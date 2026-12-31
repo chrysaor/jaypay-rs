@@ -7,7 +7,7 @@ use payment_service::{
     domain::debit_request_id,
     ledger_pass,
 };
-use serde_json::{Value, json};
+use serde_json::Value;
 use sqlx::{PgConnection, PgPool, Postgres, Transaction};
 use tokio::time::{sleep, timeout};
 
@@ -288,19 +288,8 @@ impl Stack {
     }
 
     pub async fn is_paid_out(&self, id: i64, terms: &Terms) {
-        let payment = id.to_string();
         self.beside
-            .ledger(
-                "/ledger/payouts",
-                json!({
-                    "paymentId": payment, "debitRequestId": debit_request_id(id),
-                    "merchantId": terms.merchant, "amount": terms.price - terms.fee,
-                    "fee": terms.fee, "offset": 0,
-                }),
-            )
-            .await;
-        self.beside
-            .ledger("/ledger/payouts/confirm", json!({ "paymentId": payment }))
+            .paid_out_as_0_22_0_did(id, &terms.merchant, terms.price - terms.fee, terms.fee)
             .await;
     }
 

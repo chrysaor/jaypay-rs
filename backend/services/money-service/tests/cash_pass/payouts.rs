@@ -1,4 +1,4 @@
-use money_service::{adapter::payout_reservation::confirmed_movement, domain::Entry};
+use money_service::{adapter::cash_allocation::confirmed_movement, domain::Entry};
 
 use super::{
     days::{Judged, KEPT_AS_THE_FIRST, balanced, judged},

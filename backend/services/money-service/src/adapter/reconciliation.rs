@@ -1521,30 +1521,6 @@ impl ReconciliationBooks for PgReconciliations {
         Ok(swept.len() as u64)
     }
 
-    async fn claim_slot(
-        &self,
-        every: Duration,
-        budget: Duration,
-    ) -> Result<Option<Claim>, StoreFailed> {
-        let started = Instant::now();
-        let claimed: Option<i64> = sqlx::query_scalar(SLOT_CLAIMED)
-            .bind(seconds(every))
-            .bind(RECONCILIATION_ALGORITHM)
-            .bind(&self.instance)
-            .bind(seconds(budget))
-            .fetch_optional(&self.writes)
-            .await
-            .map_err(failed)?;
-        Ok(claimed.map(|run_id| Claim {
-            run_id,
-            reason: RunReason::Scheduled,
-            started,
-            budget,
-            lift: None,
-            decides_payout_round: false,
-        }))
-    }
-
     async fn start(&self, budget: Duration) -> Result<Claim, StoreFailed> {
         let started = Instant::now();
         let run_id: i64 = sqlx::query_scalar(STARTED)

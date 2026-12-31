@@ -1,6 +1,5 @@
 mod draft;
 mod evidence;
-mod handover;
 mod recheck;
 mod release;
 mod resend;
@@ -13,7 +12,6 @@ pub use evidence::{
     BatchEvidence, BatchKnown, BatchOutcome, EvidenceVerdict, HeldBecause, NOT_SENT, Returned,
     SentBack,
 };
-pub use handover::{HandedOverBefore, Handover, HandoverSeen, NotHandedOver, PayoutToHandOver};
 pub use recheck::{Checked, RecheckOutcome};
 pub use release::{HeldBatch, OnTheStatements, Seen, StatementDays, Statements, Unmet};
 pub use resend::{ReturnWaits, ReturnedBatch, first_wait};

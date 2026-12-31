@@ -313,11 +313,10 @@ async fn the_list_of_inputs_alone_says_which_payout_is_for_a_batch_whatever_its_
     let batches = Batches::with_limits(MANY, MANY, MANY).await;
     let merchant = new_member();
     let alone = batches.paid(&merchant, PRICE).await;
-    let (status, answer) = batches
+    batches
         .money
-        .post_json("/ledger/payouts", &alone.body(PRICE, 0).to_string())
+        .payout_recorded_as_0_22_0_did(&alone.body(PRICE, 0))
         .await;
-    assert_eq!(status, StatusCode::OK, "{answer}");
     let batched = batches.recorded(&merchant, PRICE).await;
     assert_eq!(
         batches
@@ -337,16 +336,6 @@ async fn the_list_of_inputs_alone_says_which_payout_is_for_a_batch_whatever_its_
 
     let (_, answer) = batches.record(&alone, PRICE, 0).await;
     assert_eq!(answer["error"], "PAYOUT_RECORDED_OTHERWISE");
-    let (status, answer) = batches
-        .money
-        .post_json("/ledger/payouts", &alone.body(PRICE, 0).to_string())
-        .await;
-    assert_eq!(status, StatusCode::OK, "{answer}");
-    let (status, answer) = batches
-        .money
-        .post_json("/ledger/payouts", &batched.body(PRICE, 0).to_string())
-        .await;
-    assert_eq!(status, StatusCode::CONFLICT, "{answer}");
     let listed: Vec<(String, String, bool)> = sqlx::query_as(
         "SELECT payment_id::text, merchant_id::text, batch_order > 0 FROM payout_batch_input",
     )
@@ -362,15 +351,14 @@ async fn the_list_of_inputs_alone_says_which_payout_is_for_a_batch_whatever_its_
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_payout_is_marked_once_and_neither_way_takes_the_payout_of_the_other() {
+async fn a_payout_is_marked_once_and_one_recorded_as_0_22_0_did_is_not_taken_for_a_batch() {
     let batches = Batches::with_limits(MANY, MANY, MANY).await;
     let merchant = new_member();
     let alone = batches.paid(&merchant, PRICE).await;
-    let (status, answer) = batches
+    batches
         .money
-        .post_json("/ledger/payouts", &alone.body(PRICE, 0).to_string())
+        .payout_recorded_as_0_22_0_did(&alone.body(PRICE, 0))
         .await;
-    assert_eq!(status, StatusCode::OK, "{answer}");
     let (status, answer) = batches.record(&alone, PRICE, 0).await;
     assert_eq!(status, StatusCode::OK, "{answer}");
     assert_eq!(answer["error"], "PAYOUT_RECORDED_OTHERWISE");
@@ -387,20 +375,6 @@ async fn a_payout_is_marked_once_and_neither_way_takes_the_payout_of_the_other()
         (status, &answer["recorded"]),
         (StatusCode::OK, &json!("BEFORE"))
     );
-    let (status, answer) = batches
-        .money
-        .post_json("/ledger/payouts", &batched.body(PRICE, 0).to_string())
-        .await;
-    assert_eq!(status, StatusCode::CONFLICT, "{answer}");
-    let (status, answer) = batches
-        .money
-        .post_json(
-            "/ledger/payouts/confirm",
-            &json!({"paymentId": batched.payment_id}).to_string(),
-        )
-        .await;
-    assert_eq!(status, StatusCode::CONFLICT, "{answer}");
-    assert_eq!(answer["error"], "PAYOUT_EVIDENCE_REQUIRED");
     let batch = batches.made(&merchant).await;
     assert_eq!(names(batches.items(&batch).await), sorted(&[&batched]));
 }
@@ -552,7 +526,7 @@ async fn a_batch_is_read_with_its_payments_page_by_page() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_batch_needs_the_proven_caller_and_the_grants_switched_on() {
+async fn a_batch_needs_the_proven_caller() {
     let batches = Batches::with_limits(MANY, MANY, MANY).await;
     let merchant = new_member();
     let paid = batches.recorded(&merchant, PRICE).await;
@@ -563,18 +537,10 @@ async fn a_batch_needs_the_proven_caller_and_the_grants_switched_on() {
     let batch = json!({"batchId": uuid::Uuid::now_v7().to_string(), "merchantId": merchant, "amount": PRICE});
     let dispatching = batches.dispatch_body(&batch).await;
     let recording = paid.alone_in_a_request(PRICE, 0);
-    let off = serve(money_service::payout_batch_routes(
+    let unproven = serve(money_service::adapter::web::batch_routes(
         batches.money.database.clone(),
         batches.money.ledger.clone(),
         business_zone(),
-        false,
-    ))
-    .await;
-    let unproven = serve(money_service::payout_batch_routes(
-        batches.money.database.clone(),
-        batches.money.ledger.clone(),
-        business_zone(),
-        true,
     ))
     .await;
     for (path, body, stranger) in [
@@ -611,11 +577,6 @@ async fn a_batch_needs_the_proven_caller_and_the_grants_switched_on() {
         assert_eq!(
             batches.money.send_once(to(unproven)).await.0,
             StatusCode::FORBIDDEN,
-            "{path}"
-        );
-        assert_eq!(
-            batches.money.send_once(to(off)).await.0,
-            StatusCode::NOT_FOUND,
             "{path}"
         );
     }

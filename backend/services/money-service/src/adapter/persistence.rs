@@ -1399,30 +1399,6 @@ impl Books for PgConnection {
         refund_entries(self, debit_request_id, true).await
     }
 
-    async fn lock_payout_and_check_reservation(
-        &mut self,
-        entry_key: &str,
-    ) -> Result<bool, StoreFailed> {
-        sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
-            .execute(&mut *self)
-            .await
-            .map_err(failed)?;
-        payout_control::lock_obligation(self, entry_key)
-            .await
-            .map_err(failed)?;
-        sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM payout_obligation o \
-             WHERE o.entry_key = $1 AND (
-                 EXISTS (SELECT 1 FROM payout_batch_input WHERE payment_id = o.payment_id)
-                 OR EXISTS (SELECT 1 FROM payout_reservation WHERE payment_id = o.payment_id)
-                 OR EXISTS (SELECT 1 FROM payout_evidence_hold WHERE payment_id = o.payment_id)))",
-        )
-        .bind(entry_key)
-        .fetch_one(&mut *self)
-        .await
-        .map_err(failed)
-    }
-
     async fn payout_gate_until_the_commit(
         &mut self,
         merchant_id: &str,

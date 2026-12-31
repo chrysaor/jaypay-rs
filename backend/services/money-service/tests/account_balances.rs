@@ -43,21 +43,6 @@ async fn row(pool: &PgPool, merchant: &str) -> Option<(i64, i64, String)> {
     .unwrap()
 }
 
-async fn posted(money: &Money, path: &str, body: Value) -> Value {
-    let (status, answer) = money
-        .send(
-            money
-                .client()
-                .post(format!("{}{path}", money.service))
-                .header("content-type", "application/json")
-                .header("x-jaypay-service", "payment-service")
-                .body(body.to_string()),
-        )
-        .await;
-    assert_eq!(status, StatusCode::OK, "{answer}");
-    answer
-}
-
 #[tokio::test]
 async fn what_a_merchant_is_owed_has_a_row_that_follows_each_entry() {
     let money = Money::start().await;
@@ -84,12 +69,9 @@ async fn what_a_merchant_is_owed_has_a_row_that_follows_each_entry() {
         row(money.database.pool(), &merchant).await,
         Some((3910, 0, "KRW".to_owned()))
     );
-    posted(
-        &money,
-        "/ledger/payouts",
-        json!({"paymentId": payment_id, "debitRequestId": debit, "merchantId": merchant, "amount": 2910, "fee": 90}),
-    )
-    .await;
+    money
+        .payout_recorded(&json!({"paymentId": payment_id, "debitRequestId": debit, "merchantId": merchant, "amount": 2910, "fee": 90}))
+        .await;
     assert_eq!(
         row(money.database.pool(), &merchant).await,
         Some((1000, 0, "KRW".to_owned()))

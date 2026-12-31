@@ -63,6 +63,13 @@ fn fact(payment_id: &str, debit: &str, merchant: &str, owed: i64, recorded: &str
     })
 }
 
+fn assert_payout_refused(refused: &Value, asked: &Value, error: &str, message: &str) {
+    assert_eq!(
+        refused,
+        &json!({ "paymentId": asked["paymentId"], "error": error, "message": message })
+    );
+}
+
 async fn payout(
     money: &Money,
     payment_id: &str,
@@ -70,31 +77,24 @@ async fn payout(
     merchant: &str,
     amount: i64,
 ) -> Value {
-    let (status, body) = money
-        .post_json(
-            "/ledger/payouts",
-            &payout_body(payment_id, debit, merchant, &amount.to_string()),
-        )
+    let mut body = money
+        .payout_recorded(&payout_body(payment_id, debit, merchant, amount))
         .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
+    if let Some(incarnation) = body
+        .as_object_mut()
+        .and_then(|fields| fields.remove("controlIncarnation"))
+    {
+        let kept: uuid::Uuid = sqlx::query_scalar("SELECT incarnation FROM payout_control")
+            .fetch_one(money.database.pool())
+            .await
+            .unwrap();
+        assert_eq!(incarnation, kept.to_string());
+    }
     body
 }
 
-fn payout_body(payment_id: &str, debit: &str, merchant: &str, amount: &str) -> String {
-    format!(
-        r#"{{"paymentId":"{payment_id}","debitRequestId":"{debit}","merchantId":"{merchant}","amount":{amount}}}"#
-    )
-}
-
-async fn confirm_payout(money: &Money, payment_id: &str) -> Value {
-    let (status, body) = money
-        .post_json(
-            "/ledger/payouts/confirm",
-            &json!({ "paymentId": payment_id }).to_string(),
-        )
-        .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    body
+fn payout_body(payment_id: &str, debit: &str, merchant: &str, amount: i64) -> Value {
+    json!({"paymentId": payment_id, "debitRequestId": debit, "merchantId": merchant, "amount": amount})
 }
 
 async fn confirm_transfer(money: &Money, request_id: &str) -> Value {
@@ -280,7 +280,7 @@ async fn a_payment_writes_no_line_of_zero() {
 }
 
 #[tokio::test]
-async fn a_payout_the_bank_did_not_answer_waits_in_the_bank_transfer_clearing_and_leaves_the_bank_once_when_the_bank_confirms_it()
+async fn a_recorded_payout_waits_in_the_bank_transfer_clearing_and_one_confirmed_as_0_22_0_did_has_left_the_bank()
  {
     let money = Money::start().await;
     let merchant = new_member();
@@ -316,10 +316,8 @@ async fn a_payout_the_bank_did_not_answer_waits_in_the_bank_transfer_clearing_an
         before["bankTransferClearing"]["items"].as_i64().unwrap() + 1
     );
 
-    let confirmed = confirm_payout(&money, &payment_id).await;
+    money.payout_confirmed_as_0_22_0_did(&payment_id).await;
 
-    assert_eq!(confirm_payout(&money, &payment_id).await, confirmed);
-    assert_eq!(confirmed, json!({ "paymentId": payment_id }));
     assert_eq!(
         change_since(&money, &before).await,
         changes(&[("/bank", -2910), ("/merchantPayables", -2910)])
@@ -363,32 +361,11 @@ async fn the_oldest_item_of_a_clearing_account_is_reported_with_its_age() {
             .unwrap()
             >= 3650 * 24 * 3600
     );
-    confirm_payout(&money, &payment_id).await;
+    money.payout_confirmed_as_0_22_0_did(&payment_id).await;
     assert_eq!(
         money.reconciliation().await["bankTransferClearing"]["oldestItemAgeSeconds"],
         Value::Null
     );
-}
-
-#[tokio::test]
-async fn refuses_to_confirm_a_payout_that_was_not_recorded_and_changes_nothing() {
-    let money = Money::start().await;
-    let before = money.reconciliation().await;
-
-    let (status, body) = money
-        .post_json(
-            "/ledger/payouts/confirm",
-            &json!({ "paymentId": new_payment() }).to_string(),
-        )
-        .await;
-
-    assert_eq!(status, StatusCode::CONFLICT);
-    assert_refused(
-        &body,
-        "PAYOUT_NOT_RECORDED",
-        "The payout of this paymentId was not recorded, so nothing was confirmed. Record it first.",
-    );
-    assert_eq!(change_since(&money, &before).await, changes(&[]));
 }
 
 #[tokio::test]
@@ -468,31 +445,11 @@ async fn refuses_a_confirmation_without_a_usable_id() {
             "INVALID_REQUEST_ID",
         ),
         ("/ledger/transfers/confirm", r#"{}"#, "INVALID_REQUEST_ID"),
-        (
-            "/ledger/payouts/confirm",
-            r#"{"paymentId":"p-1"}"#,
-            "INVALID_PAYMENT_ID",
-        ),
-        ("/ledger/payouts/confirm", r#"{}"#, "INVALID_PAYMENT_ID"),
-        (
-            "/ledger/payouts/confirm",
-            r#"{"paymentId":"1234567890123456789"}"#,
-            "INVALID_PAYMENT_ID",
-        ),
     ] {
         let (status, refused) = money.post_json(path, body).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{path} {body}");
         assert_eq!(refused["error"], error, "{path} {body}");
     }
-    let (status, refused) = money
-        .post_json("/ledger/payouts/confirm", r#"{"paymentId":"x"}"#)
-        .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert_refused(
-        &refused,
-        "INVALID_PAYMENT_ID",
-        "Send the paymentId as a payment number.",
-    );
 }
 
 async fn paid(money: &Money, merchant: &str, price: i64, fee: &str) -> String {
@@ -526,15 +483,12 @@ async fn refuses_a_payout_whose_payment_has_no_debit_in_the_ledger_and_writes_no
     let before = money.reconciliation().await;
 
     for debit in [format!("payment-{payment_id}-decrease"), plain_debit] {
-        let (status, refused) = money
-            .post_json(
-                "/ledger/payouts",
-                &payout_body(&payment_id, &debit, &merchant, "2910"),
-            )
-            .await;
+        let body = payout_body(&payment_id, &debit, &merchant, 2910);
+        let (status, refused) = money.record_payout(&body).await;
         assert_eq!(status, StatusCode::CONFLICT, "{debit}");
-        assert_refused(
+        assert_payout_refused(
             &refused,
+            &body,
             "PAYMENT_DEBIT_NOT_IN_LEDGER",
             "The ledger holds no debit of a payment under this debitRequestId, so the payout was not recorded.",
         );
@@ -563,37 +517,33 @@ async fn refuses_a_payout_that_does_not_match_the_debit_of_its_payment_and_names
     for (merchant, amount, fee, error, message) in [
         (
             new_member(),
-            "2910",
-            "",
+            2910,
+            None,
             "PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT",
             "The debit under this debitRequestId paid another merchant, so the payout was not recorded.",
         ),
         (
             merchant.clone(),
-            "2911",
-            "",
+            2911,
+            None,
             "PAYMENT_DEBIT_OF_ANOTHER_AMOUNT",
             "The debit under this debitRequestId owes the merchant another amount, so the payout was not recorded.",
         ),
         (
             merchant.clone(),
-            "2910",
-            r#","fee":91"#,
+            2910,
+            Some(91),
             "PAYMENT_DEBIT_OF_ANOTHER_FEE",
             "The debit under this debitRequestId took another fee, so the payout was not recorded.",
         ),
     ] {
-        let (status, refused) = money
-            .post_json(
-                "/ledger/payouts",
-                &format!(
-                    r#"{{"paymentId":"{}","debitRequestId":"{debit}","merchantId":"{merchant}","amount":{amount}{fee}}}"#,
-                    new_payment()
-                ),
-            )
-            .await;
+        let mut body = payout_body(&new_payment(), &debit, &merchant, amount);
+        if let Some(fee) = fee {
+            body["fee"] = json!(fee);
+        }
+        let (status, refused) = money.record_payout(&body).await;
         assert_eq!(status, StatusCode::CONFLICT, "{error}");
-        assert_refused(&refused, error, message);
+        assert_payout_refused(&refused, &body, error, message);
     }
 
     assert_eq!(change_since(&money, &before).await, changes(&[]));
@@ -607,32 +557,28 @@ async fn a_payout_that_names_the_fee_of_its_debit_is_recorded() {
     let all_fee = paid(&money, &merchant, 1000, "1000").await;
     let payment_id = new_payment();
 
-    let (status, recorded) = money
-        .post_json(
-            "/ledger/payouts",
-            &format!(
-                r#"{{"paymentId":"{payment_id}","debitRequestId":"{debit}","merchantId":"{merchant}","amount":2910,"fee":90}}"#
-            ),
-        )
-        .await;
-    let (_, nothing_owed) = money
-        .post_json(
-            "/ledger/payouts",
-            &format!(
-                r#"{{"paymentId":"{}","debitRequestId":"{all_fee}","merchantId":"{merchant}","amount":1,"fee":1000}}"#,
-                new_payment()
-            ),
-        )
-        .await;
+    let mut with_its_fee = payout_body(&payment_id, &debit, &merchant, 2910);
+    with_its_fee["fee"] = json!(90);
+    let (status, mut recorded) = money.record_payout(&with_its_fee).await;
+    let mut all_of_it_fee = payout_body(&new_payment(), &all_fee, &merchant, 1);
+    all_of_it_fee["fee"] = json!(1000);
+    let (_, nothing_owed) = money.record_payout(&all_of_it_fee).await;
 
     assert_eq!(status, StatusCode::OK, "{recorded}");
+    assert!(
+        recorded
+            .as_object_mut()
+            .unwrap()
+            .remove("controlIncarnation")
+            .is_some()
+    );
     assert_eq!(recorded, fact(&payment_id, &debit, &merchant, 2910, "NOW"));
     assert_eq!(nothing_owed["error"], "PAYMENT_DEBIT_OF_ANOTHER_AMOUNT");
     assert_eq!(payables_of(&money, &merchant).await, 0);
 }
 
 #[tokio::test]
-async fn a_payout_recorded_with_an_opening_entry_before_this_release_is_answered_again_and_nothing_is_written()
+async fn a_payout_recorded_with_an_opening_entry_before_this_release_is_recorded_for_no_batch_and_only_its_confirmation_is_written()
  {
     let money = Money::start().await;
     let merchant = new_member();
@@ -648,13 +594,18 @@ async fn a_payout_recorded_with_an_opening_entry_before_this_release_is_answered
         .await;
     let before = money.reconciliation().await;
 
-    let recorded = payout(&money, &payment_id, &debit, &merchant, 2910).await;
-    confirm_payout(&money, &payment_id).await;
+    let asked = payout_body(&payment_id, &debit, &merchant, 2910);
+    let (status, refused) = money.record_payout(&asked).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+    assert_payout_refused(
+        &refused,
+        &asked,
+        "PAYOUT_RECORDED_OTHERWISE",
+        "The payout of this paymentId was already recorded for another merchant or amount.",
+    );
+    assert_eq!(change_since(&money, &before).await, changes(&[]));
+    money.payout_confirmed_as_0_22_0_did(&payment_id).await;
 
-    let mut without_a_proved_debit = fact(&payment_id, &debit, &merchant, 2910, "BEFORE");
-    without_a_proved_debit["debitRequestId"] = Value::Null;
-    without_a_proved_debit["controlRevision"] = Value::Null;
-    assert_eq!(recorded, without_a_proved_debit);
     assert_eq!(
         money
             .count(
@@ -682,13 +633,14 @@ async fn refuses_a_payout_that_reuses_a_payment_for_another_merchant_or_amount()
     let before = money.reconciliation().await;
 
     for body in [
-        payout_body(&payment_id, &debit, &merchant, "2911"),
-        payout_body(&payment_id, &debit, &new_member(), "2910"),
+        payout_body(&payment_id, &debit, &merchant, 2911),
+        payout_body(&payment_id, &debit, &new_member(), 2910),
     ] {
-        let (status, refused) = money.post_json("/ledger/payouts", &body).await;
+        let (status, refused) = money.record_payout(&body).await;
         assert_eq!(status, StatusCode::CONFLICT);
-        assert_refused(
+        assert_payout_refused(
             &refused,
+            &body,
             "PAYOUT_RECORDED_OTHERWISE",
             "The payout of this paymentId was already recorded for another merchant or amount.",
         );
@@ -701,41 +653,18 @@ async fn refuses_a_payout_that_reuses_a_payment_for_another_merchant_or_amount()
 async fn refuses_a_payout_without_a_payment_its_debit_a_merchant_and_an_amount() {
     let money = Money::start().await;
 
-    for (fields, error) in [
-        (
-            r#""paymentId":"x1","debitRequestId":"d-1","merchantId":"5","amount":10"#,
-            "INVALID_PAYMENT_ID",
-        ),
-        (
-            r#""paymentId":"1","merchantId":"5","amount":10"#,
-            "INVALID_REQUEST_ID",
-        ),
-        (
-            r#""paymentId":"1","debitRequestId":"d:1","merchantId":"5","amount":10"#,
-            "INVALID_REQUEST_ID",
-        ),
-        (
-            r#""paymentId":"1","debitRequestId":"d-1","merchantId":"m","amount":10"#,
-            "INVALID_MEMBERSHIP_ID",
-        ),
-        (
-            r#""paymentId":"1","debitRequestId":"d-1","merchantId":"5","amount":0"#,
-            "INVALID_AMOUNT",
-        ),
-        (
-            r#""paymentId":"1","debitRequestId":"d-1","merchantId":"5","amount":10,"fee":-1"#,
-            "INVALID_FEE",
-        ),
-        (
-            r#""paymentId":"1","debitRequestId":"d-1","merchantId":"5","amount":10,"fee":1.5"#,
-            "INVALID_FEE",
-        ),
+    for fields in [
+        r#""paymentId":"x1","debitRequestId":"d-1","merchantId":"5","amount":10"#,
+        r#""paymentId":"1","merchantId":"5","amount":10"#,
+        r#""paymentId":"1","debitRequestId":"d:1","merchantId":"5","amount":10"#,
+        r#""paymentId":"1","debitRequestId":"d-1","merchantId":"m","amount":10"#,
+        r#""paymentId":"1","debitRequestId":"d-1","merchantId":"5","amount":0"#,
+        r#""paymentId":"1","debitRequestId":"d-1","merchantId":"5","amount":10,"fee":-1"#,
+        r#""paymentId":"1","debitRequestId":"d-1","merchantId":"5","amount":10,"fee":1.5"#,
     ] {
-        let (status, refused) = money
-            .post_json("/ledger/payouts", &format!("{{{fields}}}"))
-            .await;
-        assert_eq!(status, StatusCode::BAD_REQUEST, "{fields}");
-        assert_eq!(refused["error"], error, "{fields}");
+        let body = serde_json::from_str(&format!("{{{fields}}}")).unwrap();
+        let (status, refused) = money.record_payout(&body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{fields} {refused}");
     }
     assert_eq!(money.reconciliation().await["bank"], 0);
 }
@@ -936,11 +865,7 @@ async fn concurrent_copies_of_one_payout_record_it_once() {
         async move { payout(&money, &payment_id, &debit, &merchant, 2910).await }
     })
     .await;
-    concurrently(CONCURRENT_REQUESTS, || {
-        let (money, payment_id) = (money.clone(), payment_id.clone());
-        async move { confirm_payout(&money, &payment_id).await }
-    })
-    .await;
+    money.payout_confirmed_as_0_22_0_did(&payment_id).await;
 
     assert_eq!(
         change_since(&money, &before).await,

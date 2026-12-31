@@ -26,11 +26,13 @@ use super::{
     payment, request_id, serve, test_policy,
 };
 
-#[path = "../../../money-service/tests/payout_obligations/grant_identity.rs"]
-mod grant_identity;
+#[path = "../../../money-service/tests/support/as_0_22_0.rs"]
+mod as_0_22_0;
+#[path = "../../../money-service/tests/support/identity.rs"]
+mod identity;
 
 async fn called_by(routes: Router, service: &str) -> Router {
-    let (verifier, headers) = grant_identity::identity_for("money-service", service).await;
+    let (verifier, headers) = identity::identity_for("money-service", service).await;
     let proof = headers[TOKEN_HEADER].clone();
     guard(
         routes,
@@ -89,7 +91,7 @@ impl Beside {
         let approvals = money_service::approvals(books.clone(), &settings, &metrics);
         let recording = books.clone();
         let batches =
-            || money_service::payout_batch_routes(money.clone(), recording.clone(), tokyo(), true);
+            || money_service::adapter::web::batch_routes(money.clone(), recording.clone(), tokyo());
         let faults = Faults::default();
         let ledger = Url::parse(&format!(
             "http://{}",
@@ -144,6 +146,28 @@ impl Beside {
             .await;
         assert_eq!(status, StatusCode::OK, "{path}: {answer}");
         answer
+    }
+
+    pub async fn paid_out_as_0_22_0_did(
+        &self,
+        payment_id: i64,
+        merchant: &str,
+        sent: i64,
+        fee: i64,
+    ) {
+        let payment = payment_id.to_string();
+        let answer = self
+            .asks(
+                "/ledger/payout-batches/payouts",
+                json!({"merchantId": merchant, "payments": [{
+                    "paymentId": payment, "debitRequestId": debit_request_id(payment_id),
+                    "amount": sent, "fee": fee, "offset": 0,
+                }]}),
+            )
+            .await;
+        assert_eq!(answer["payments"][0]["recorded"], "NOW", "{answer}");
+        as_0_22_0::not_listed_for_a_batch(self.money.pool(), &payment).await;
+        as_0_22_0::confirmed_by_the_bank(&self.books, &payment).await;
     }
 
     pub async fn asks(&self, path: &str, body: Value) -> Value {

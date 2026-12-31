@@ -30,16 +30,12 @@ async fn paid(money: &Money) -> Paid {
 
 async fn payout(money: &Money, paid: &Paid, owed: i64) -> (StatusCode, Value) {
     money
-        .post_json(
-            "/ledger/payouts",
-            &json!({
-                "paymentId": paid.payment_id,
-                "debitRequestId": paid.debit,
-                "merchantId": paid.merchant,
-                "amount": owed,
-            })
-            .to_string(),
-        )
+        .record_payout(&json!({
+            "paymentId": paid.payment_id,
+            "debitRequestId": paid.debit,
+            "merchantId": paid.merchant,
+            "amount": owed,
+        }))
         .await
 }
 

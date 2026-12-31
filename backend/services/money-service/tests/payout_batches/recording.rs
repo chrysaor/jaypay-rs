@@ -72,11 +72,10 @@ async fn each_payment_gets_its_own_answer_and_a_refused_one_keeps_no_other_from_
     let before = batches.recorded(&merchant, PRICE).await;
     let earlier = batches.recorded(&merchant, PRICE).await;
     let alone = batches.paid(&merchant, PRICE).await;
-    let (status, answer) = batches
+    batches
         .money
-        .post_json("/ledger/payouts", &alone.body(PRICE, 0).to_string())
+        .payout_recorded_as_0_22_0_did(&alone.body(PRICE, 0))
         .await;
-    assert_eq!(status, StatusCode::OK, "{answer}");
     refunded(&batches, &merchant, &paid[1], 1_000, false).await;
     let mut unknown = paid[2].in_a_request(PRICE, 0);
     unknown["debitRequestId"] = json!("payment-1-elsewhere");

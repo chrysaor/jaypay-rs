@@ -2,7 +2,7 @@ mod support;
 
 use reqwest::StatusCode;
 use serde_json::{Value, json};
-use support::{Money, new_member, new_request_id};
+use support::{Money, new_member, new_request_id, payouts::RECORDING};
 
 const CALLER: &str = "payment-service";
 const KIM: &str = "operator-kim";
@@ -43,6 +43,9 @@ async fn sent(money: &Money, header: (&str, &str), path: &str, body: Value) -> (
 }
 
 async fn by_a_service(money: &Money, path: &str, body: &Value) -> (StatusCode, Value) {
+    if path == RECORDING {
+        return money.record_payout(body).await;
+    }
     sent(money, ("x-jaypay-service", CALLER), path, body.clone()).await
 }
 
@@ -106,7 +109,7 @@ async fn recorded_once(
 }
 
 #[tokio::test]
-async fn a_payout_its_confirmation_and_a_refund_of_a_payment_each_leave_one_record() {
+async fn a_payout_and_a_refund_of_a_payment_each_leave_one_record() {
     let money = Money::start().await;
     let paid_out = paid(&money).await;
     let refunded = paid(&money).await;
@@ -122,20 +125,11 @@ async fn a_payout_its_confirmation_and_a_refund_of_a_payment_each_leave_one_reco
 
     recorded_once(
         &money,
-        "/ledger/payouts",
+        RECORDING,
         &payout_of(&paid_out, 90),
         "PAYOUT",
         &paid_out.payment_id,
         "RECORDED",
-    )
-    .await;
-    recorded_once(
-        &money,
-        "/ledger/payouts/confirm",
-        &json!({"paymentId": paid_out.payment_id}),
-        "PAYOUT_CONFIRMATION",
-        &paid_out.payment_id,
-        "CONFIRMED",
     )
     .await;
     recorded_once(
@@ -168,15 +162,15 @@ async fn a_payout_sent_again_for_another_debit_is_refused_and_its_record_stays()
             "90",
         )
         .await;
-    let (status, first) = by_a_service(&money, "/ledger/payouts", &payout_of(&paid, 90)).await;
+    let (status, first) = money.record_payout(&payout_of(&paid, 90)).await;
     assert_eq!(status, StatusCode::OK, "{first}");
 
-    let (status, refused) = by_a_service(&money, "/ledger/payouts", &payout_of(&other, 90)).await;
+    let (status, refused) = money.record_payout(&payout_of(&other, 90)).await;
 
     assert_eq!(status, StatusCode::CONFLICT, "{refused}");
     assert_eq!(refused["error"], "PAYOUT_RECORDED_OTHERWISE");
     assert_eq!(commands(&money, "PAYOUT", &paid.payment_id).await.len(), 1);
-    let again = by_a_service(&money, "/ledger/payouts", &payout_of(&paid, 5)).await;
+    let again = money.record_payout(&payout_of(&paid, 5)).await;
     assert_eq!(again, answered_again(&(StatusCode::OK, first)));
 }
 
@@ -184,13 +178,13 @@ async fn a_payout_sent_again_for_another_debit_is_refused_and_its_record_stays()
 async fn a_payout_recorded_before_the_command_record_is_answered_as_it_was() {
     let money = Money::start().await;
     let paid = paid(&money).await;
-    let first = by_a_service(&money, "/ledger/payouts", &payout_of(&paid, 90)).await;
+    let first = money.record_payout(&payout_of(&paid, 90)).await;
     sqlx::query("DELETE FROM ledger_command")
         .execute(money.owner.pool())
         .await
         .unwrap();
 
-    let again = by_a_service(&money, "/ledger/payouts", &payout_of(&paid, 90)).await;
+    let again = money.record_payout(&payout_of(&paid, 90)).await;
 
     assert_eq!(first.0, StatusCode::OK);
     assert_eq!(first.1["recorded"], "NOW");
@@ -246,16 +240,8 @@ async fn a_second_transfer_of_a_payout_and_its_recovery_are_recorded_and_another
  {
     let money = Money::start().await;
     let paid = paid(&money).await;
-    for (path, body) in [
-        ("/ledger/payouts", payout_of(&paid, 90)),
-        (
-            "/ledger/payouts/confirm",
-            json!({"paymentId": paid.payment_id}),
-        ),
-    ] {
-        let (status, body) = by_a_service(&money, path, &body).await;
-        assert_eq!(status, StatusCode::OK, "{body}");
-    }
+    money.payout_recorded(&payout_of(&paid, 90)).await;
+    money.payout_confirmed_as_0_22_0_did(&paid.payment_id).await;
     let transfer = format!("payout-{}", new_request_id());
     let twice = |amount: i64| json!({"requestId": transfer, "paymentId": paid.payment_id, "merchantId": paid.merchant, "amount": amount});
 
@@ -364,8 +350,8 @@ async fn a_payout_keeps_the_fee_it_was_checked_with_and_a_repeat_with_another_fe
     let money = Money::start().await;
     let paid = paid(&money).await;
 
-    let (status, first) = by_a_service(&money, "/ledger/payouts", &payout_of(&paid, 90)).await;
-    let again = by_a_service(&money, "/ledger/payouts", &payout_of(&paid, 5)).await;
+    let (status, first) = money.record_payout(&payout_of(&paid, 90)).await;
+    let again = money.record_payout(&payout_of(&paid, 5)).await;
     let (asked, answer) = money
         .send(
             money

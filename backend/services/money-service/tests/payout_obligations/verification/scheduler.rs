@@ -27,7 +27,6 @@ fn scheduler(store: PgReconciliations, every: Duration) -> Reconciliations {
             ..RECONCILIATION_TIMING
         },
     )
-    .with_deciding_rounds(true)
 }
 
 async fn published(worker: &Reconciliations) -> bool {

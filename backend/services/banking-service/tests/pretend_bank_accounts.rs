@@ -56,7 +56,9 @@ impl Stack {
             remittance.proofs.clone(),
         )
         .unwrap();
-        let address = serve(remittance.routes(Arc::new(banking), &database).await).await;
+        let address =
+            serve(support::behind_remittance(&remittance, Arc::new(banking), &database).await)
+                .await;
         Self {
             service: format!("http://{address}"),
             client: named_client(),

@@ -89,17 +89,13 @@ async fn by_staff(money: &Money, path: &str, body: Value) -> (StatusCode, Value)
 
 async fn payout(money: &Money, paid: &Paid, amount: i64, fee: i64) -> (StatusCode, Value) {
     money
-        .post_json(
-            "/ledger/payouts",
-            &json!({
-                "paymentId": paid.payment_id,
-                "debitRequestId": paid.debit,
-                "merchantId": paid.merchant,
-                "amount": amount,
-                "fee": fee,
-            })
-            .to_string(),
-        )
+        .record_payout(&json!({
+            "paymentId": paid.payment_id,
+            "debitRequestId": paid.debit,
+            "merchantId": paid.merchant,
+            "amount": amount,
+            "fee": fee,
+        }))
         .await
 }
 
@@ -445,13 +441,7 @@ async fn holds_and_a_payout_at_the_same_time_never_set_aside_or_take_more_than_t
             )
         })
         .collect();
-    requests.push(
-        money
-            .client()
-            .post(format!("{}/ledger/payouts", money.service))
-            .header("content-type", "application/json")
-            .body(payout_body.to_string()),
-    );
+    requests.push(money.payout_request(&payout_body).await);
     let start = Arc::new(Barrier::new(requests.len()));
     let tasks: Vec<_> = requests
         .into_iter()
@@ -459,16 +449,19 @@ async fn holds_and_a_payout_at_the_same_time_never_set_aside_or_take_more_than_t
             let start = start.clone();
             tokio::spawn(async move {
                 start.wait().await;
-                request.send().await.unwrap().status()
+                let answer = request.send().await.unwrap();
+                (answer.status(), answer.json::<Value>().await.unwrap())
             })
         })
         .collect();
 
-    let mut answers = Vec::new();
+    let mut answered = Vec::new();
     for task in tasks {
-        answers.push(task.await.unwrap());
+        answered.push(task.await.unwrap());
     }
-    let paid_out = answers.pop().unwrap();
+    let (status, recorded) = answered.pop().unwrap();
+    let (paid_out, _) = support::payouts::answer_of_the_one(status, recorded);
+    let answers: Vec<StatusCode> = answered.into_iter().map(|(status, _)| status).collect();
 
     let opened = answers
         .iter()
