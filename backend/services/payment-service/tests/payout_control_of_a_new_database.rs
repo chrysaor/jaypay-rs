@@ -98,6 +98,7 @@ impl New {
         let service = Arc::new(
             Payment::as_its_database_is_beside(postgres, money.clone(), control_answers).await,
         );
+        service.the_next_payout_day_begins().await;
         Self { service, money }
     }
 
