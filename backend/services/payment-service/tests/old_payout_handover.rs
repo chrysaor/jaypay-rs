@@ -549,3 +549,148 @@ async fn a_new_attempt_of_the_staff_that_waited_for_the_handover_to_be_asked_is_
         0
     );
 }
+
+async fn quoted_but_never_tried(service: &Payment, merchant: &str) -> i64 {
+    let payment = service.paid(merchant, SENT).await;
+    execute(
+        service,
+        "UPDATE payment SET payout_started_at = now(), payout_owed = payout, payout_offset = 0, \
+           payout_fee = fee, payout_quote = 1 WHERE payment_id = $1",
+        payment,
+    )
+    .await;
+    payment
+}
+
+fn the_ledger_says(service: &Payment, nothing: bool, closed: bool, stopped: bool) {
+    service.jaypay.with(|ledger| {
+        ledger.recorded_answers.push_back((
+            200,
+            json!({
+                "paymentId": "0", "nothingRecorded": nothing,
+                "singleGrantsClosed": closed, "payoutsStopped": stopped,
+            }),
+        ));
+    });
+}
+
+#[tokio::test]
+async fn a_payout_the_old_sender_never_tried_is_raised_for_the_batches_when_the_ledger_and_the_bank_hold_nothing()
+ {
+    let service = Payment::start().await;
+    let merchant = service.merchant().await;
+    let payment = quoted_but_never_tried(&service, &merchant).await;
+    closed(&service);
+
+    let (status, answer) = hand_over(&service, payment).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer["decision"], "RAISED", "{answer}");
+    assert_eq!(answer["paymentId"], payment.to_string());
+    assert_eq!(answer["runId"], RUN);
+    assert!(answer["raisedAt"].is_string(), "{answer}");
+    assert_eq!(started_amount_due(&service, &merchant).await, Some(SENT));
+    assert_eq!(
+        service
+            .count("SELECT count(*) FROM payment WHERE payout_posted_at IS NOT NULL")
+            .await,
+        0
+    );
+    assert_eq!(
+        service
+            .count("SELECT count(*) FROM old_payout_handover WHERE attempts = '{}' AND sent = 970")
+            .await,
+        1
+    );
+    assert!(asked_of_the_ledger(&service).is_empty());
+    service.jaypay.with(|ledger| {
+        assert_eq!(
+            ledger.old_transfers_asked,
+            [[format!("settlement-{payment}")]]
+        );
+        assert_eq!(
+            ledger.recorded_asked,
+            [(payment.to_string(), merchant.clone())]
+        );
+    });
+
+    let (status, again) = hand_over(&service, payment).await;
+    assert_eq!((status, &again), (StatusCode::OK, &answer));
+    assert_eq!(service.jaypay.with(|ledger| ledger.recorded_asked.len()), 1);
+}
+
+#[tokio::test]
+async fn a_raise_waits_while_the_payouts_are_not_stopped_or_the_ledger_does_not_answer() {
+    let service = Payment::start().await;
+    let merchant = service.merchant().await;
+    let payment = quoted_but_never_tried(&service, &merchant).await;
+
+    let (_, answer) = hand_over(&service, payment).await;
+    assert_eq!(
+        (answer["decision"].as_str(), answer["waitsFor"].as_str()),
+        (Some("ASKED"), Some("OLD_SENDER_NOT_CLOSED")),
+        "{answer}"
+    );
+    assert!(
+        service
+            .jaypay
+            .with(|ledger| ledger.recorded_asked.is_empty())
+    );
+    closed(&service);
+    the_ledger_says(&service, true, false, true);
+    let (_, answer) = hand_over(&service, payment).await;
+    assert_eq!(answer["waitsFor"], "SINGLE_GRANTS_NOT_CLOSED", "{answer}");
+    the_ledger_says(&service, true, true, false);
+    let (_, answer) = hand_over(&service, payment).await;
+    assert_eq!(answer["waitsFor"], "PAYOUTS_NOT_STOPPED", "{answer}");
+    service.jaypay.with(|ledger| {
+        ledger
+            .recorded_answers
+            .push_back((503, json!({"error": "INTERNAL_SERVER_ERROR"})));
+        ledger
+            .recorded_answers
+            .push_back((200, json!({"paymentId": "0"})));
+    });
+    for _ in 0..2 {
+        let (_, answer) = hand_over(&service, payment).await;
+        assert_eq!(answer["waitsFor"], "LEDGER_NOT_ANSWERED", "{answer}");
+    }
+    assert_eq!(kept(&service, payment).await.as_deref(), Some("ASKED"));
+    assert_eq!(started_amount_due(&service, &merchant).await, None);
+
+    let (_, answer) = hand_over(&service, payment).await;
+    assert_eq!(answer["decision"], "RAISED", "{answer}");
+}
+
+#[tokio::test]
+async fn a_raise_ends_as_refused_when_the_ledger_holds_something_or_the_bank_says_that_money_moved()
+{
+    let service = Payment::start().await;
+    let merchant = service.merchant().await;
+    let held = quoted_but_never_tried(&service, &merchant).await;
+    let moved = quoted_but_never_tried(&service, &merchant).await;
+    closed(&service);
+    service.jaypay.with(|ledger| {
+        ledger
+            .old_transfers_proved
+            .insert(format!("settlement-{moved}"), "MOVED");
+    });
+    the_ledger_says(&service, false, true, true);
+
+    let (status, answer) = hand_over(&service, held).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(
+        (answer["decision"].as_str(), answer["reason"].as_str()),
+        (Some("REFUSED"), Some("LEDGER_HOLDS_THE_PAYOUT")),
+        "{answer}"
+    );
+    let (_, answer) = hand_over(&service, moved).await;
+    assert_eq!(answer["reason"], "OLD_TRANSFER_MOVED", "{answer}");
+    assert_eq!(service.jaypay.with(|ledger| ledger.recorded_asked.len()), 1);
+    assert_eq!(started_amount_due(&service, &merchant).await, None);
+    assert_eq!(
+        service
+            .count("SELECT count(*) FROM payout_preparation")
+            .await,
+        0
+    );
+}

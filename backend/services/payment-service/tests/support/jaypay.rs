@@ -106,6 +106,8 @@ pub struct Ledger {
     pub old_transfers_unanswered: bool,
     pub handovers: Vec<Value>,
     pub handover_answers: VecDeque<(u16, Value)>,
+    pub recorded_asked: Vec<(String, String)>,
+    pub recorded_answers: VecDeque<(u16, Value)>,
     pub inquiries_unanswered: bool,
     pub inquired: Vec<String>,
     pub cancels_unanswered: bool,
@@ -440,6 +442,10 @@ impl JayPay {
             .route("/banking/payout-batches/inquire", post(inquire_batch))
             .route("/banking/old-payout-sender/transfers", get(old_transfers))
             .route("/ledger/payout-batches/handovers", post(hand_over))
+            .route(
+                "/ledger/payout-batches/recorded/{paymentId}",
+                get(recorded_for),
+            )
             .route("/banking/firmbanking/request", post(firmbanking))
             .route("/banking/firmbanking/inquire", post(inquire))
             .route("/banking/firmbanking/void", post(void))
@@ -966,6 +972,26 @@ async fn old_transfers(
             200,
             json!({ "closed": closed, "transfers": transfers }).to_string(),
         )
+    })
+}
+
+async fn recorded_for(
+    State(jaypay): State<JayPay>,
+    Path(payment): Path<String>,
+    Query(asked): Query<HashMap<String, String>>,
+) -> Response {
+    jaypay.with(|ledger| {
+        ledger
+            .recorded_asked
+            .push((payment.clone(), asked["merchantId"].clone()));
+        let (status, answer) = ledger.recorded_answers.pop_front().unwrap_or((
+            200,
+            json!({
+                "paymentId": payment, "nothingRecorded": true,
+                "singleGrantsClosed": true, "payoutsStopped": true,
+            }),
+        ));
+        respond(status, answer.to_string())
     })
 }
 
