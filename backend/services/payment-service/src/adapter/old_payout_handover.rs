@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use jaypay_common::http_client::{HttpClient, Method, Url};
 use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
@@ -6,7 +8,11 @@ use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use tracing::{info, warn};
 use uuid::Uuid;
 
-use crate::domain::{LastPayout, PayoutStatus, Reason, old_payout::OldPayout};
+use crate::{
+    Payments,
+    application::StoreFailed,
+    domain::{LastPayout, PayoutAttempt, PayoutStatus, Reason, old_payout::OldPayout},
+};
 
 const TRANSFERS: &str = "/banking/old-payout-sender/transfers";
 const HANDOVERS: &str = "/ledger/payout-batches/handovers";
@@ -22,6 +28,7 @@ pub const TRANSFER_NOT_PROVED: &str = "TRANSFER_NOT_PROVED";
 pub const BANKING_NOT_ANSWERED: &str = "BANKING_NOT_ANSWERED";
 pub const LEDGER_NOT_ANSWERED: &str = "LEDGER_NOT_ANSWERED";
 pub const LEDGER_HOLDS_THE_PAYOUT: &str = "LEDGER_HOLDS_THE_PAYOUT";
+pub const LEDGER_HOLDS_NOTHING_OF_THE_PAYOUT: &str = "LEDGER_HOLDS_NOTHING_OF_THE_PAYOUT";
 pub const SINGLE_GRANTS_NOT_CLOSED: &str = "SINGLE_GRANTS_NOT_CLOSED";
 pub const PAYOUTS_NOT_STOPPED: &str = "PAYOUTS_NOT_STOPPED";
 
@@ -44,7 +51,9 @@ const PAYMENT: &str = "SELECT payment.payment_status, payment.franchise_id AS me
 const OF_THE_BATCHES: &str = "SELECT EXISTS (SELECT 1 FROM payout_preparation WHERE payment_id = $1) \
        OR EXISTS (SELECT 1 FROM payout_batch_payment WHERE payment_id = $1)";
 const KEPT: &str = "SELECT run_id, sent, attempts, staff, reason_code, reason, reference, \
-       handed_over_at, refused_as \
+       handed_over_at, refused_as, \
+       EXISTS (SELECT 1 FROM payout_preparation raised \
+               WHERE raised.payment_id = old_payout_handover.payment_id) AS raised \
      FROM old_payout_handover WHERE payment_id = $1";
 const ATTEMPTS: &str = "SELECT payout.request_id, payout.payout_status, \
        (payout.closed_without_the_bank AND payout.bank_answered_after_close_at IS NULL) AS silent \
@@ -53,7 +62,8 @@ const ATTEMPTS: &str = "SELECT payout.request_id, payout.payout_status, \
 const ASK: &str = "INSERT INTO old_payout_handover \
        (payment_id, run_id, sent, attempts, staff, reason_code, reason, reference) \
      VALUES ($1, $2, $3, $4, $5, $6, $7, $8) \
-     RETURNING run_id, sent, attempts, staff, reason_code, reason, reference, handed_over_at, refused_as";
+     RETURNING run_id, sent, attempts, staff, reason_code, reason, reference, handed_over_at, refused_as, \
+       false AS raised";
 const REFUSE: &str = "UPDATE old_payout_handover SET refused_as = $2, refused_at = clock_timestamp() \
      WHERE payment_id = $1 AND handed_over_at IS NULL AND refused_as IS NULL";
 const RAISED: &str = "WITH raised AS ( \
@@ -62,6 +72,23 @@ const RAISED: &str = "WITH raised AS ( \
          AND cardinality(attempts) = 0 RETURNING payment_id) \
      INSERT INTO payout_preparation (payment_id) SELECT payment_id FROM raised \
      ON CONFLICT (payment_id) DO NOTHING";
+const PAYMENT_LOCKED: &str = "SELECT 1 FROM payment WHERE payment_id = $1 FOR UPDATE";
+const SETTLED: &str = "UPDATE payment SET payment_status = 'SETTLED', settled_at = now() \
+     WHERE payment_id = $1 AND payment_status = 'PAID' \
+       AND payout_owed = payout_offset AND payout_posted_at IS NOT NULL \
+       AND NOT EXISTS (SELECT 1 FROM payout_preparation raised WHERE raised.payment_id = $1) \
+       AND EXISTS (SELECT 1 FROM old_payout_handover asked \
+                   WHERE asked.payment_id = $1 AND asked.handed_over_at IS NULL \
+                     AND asked.refused_as IS NULL AND asked.sent = 0 \
+                     AND cardinality(asked.attempts) = 0)";
+const ENDED_AS_SETTLED: &str = "UPDATE old_payout_handover SET handed_over_at = clock_timestamp() \
+     WHERE payment_id = $1 AND handed_over_at IS NULL AND refused_as IS NULL \
+       AND sent = 0 AND cardinality(attempts) = 0 \
+       AND EXISTS (SELECT 1 FROM payment settled \
+                   WHERE settled.payment_id = $1 AND settled.payment_status = 'SETTLED' \
+                     AND settled.payout_owed = settled.payout_offset \
+                     AND settled.payout_posted_at IS NOT NULL) \
+       AND NOT EXISTS (SELECT 1 FROM payout_preparation raised WHERE raised.payment_id = $1)";
 const TAKEN: &str = "WITH taken AS ( \
        UPDATE old_payout_handover SET handed_over_at = $2 \
        WHERE payment_id = $1 AND handed_over_at IS NULL AND refused_as IS NULL RETURNING payment_id) \
@@ -87,6 +114,13 @@ struct Kept {
     reference: Option<String>,
     handed_over_at: Option<OffsetDateTime>,
     refused_as: Option<String>,
+    raised: bool,
+}
+
+struct Asked {
+    merchant_id: i64,
+    recorded: bool,
+    kept: Kept,
 }
 
 #[derive(FromRow)]
@@ -155,6 +189,18 @@ enum Nothing {
     Waits(&'static str),
 }
 
+impl Nothing {
+    fn read(answered: Option<RecordedAtTheLedger>) -> Self {
+        match answered {
+            None => Nothing::Waits(LEDGER_NOT_ANSWERED),
+            Some(read) if !read.nothing_recorded => Nothing::Held,
+            Some(read) if !read.single_grants_closed => Nothing::Waits(SINGLE_GRANTS_NOT_CLOSED),
+            Some(read) if !read.payouts_stopped => Nothing::Waits(PAYOUTS_NOT_STOPPED),
+            Some(_) => Nothing::Confirmed,
+        }
+    }
+}
+
 enum Ledger {
     Took(OffsetDateTime),
     Refuses(String),
@@ -165,6 +211,7 @@ enum Ledger {
 pub enum Handover {
     HandedOver { run_id: Uuid, at: OffsetDateTime },
     Raised { run_id: Uuid, at: OffsetDateTime },
+    Settled { run_id: Uuid, at: OffsetDateTime },
     Refused { run_id: Uuid, reason: String },
     Asked { run_id: Uuid, waits_for: String },
     NotToHandOver(&'static str),
@@ -174,6 +221,7 @@ pub enum Handover {
 
 #[derive(Clone)]
 pub struct OldPayoutHandovers {
+    payments: Arc<Payments>,
     pool: PgPool,
     ledger: HttpClient,
     bank: HttpClient,
@@ -183,6 +231,7 @@ pub struct OldPayoutHandovers {
 
 impl OldPayoutHandovers {
     pub fn new(
+        payments: Arc<Payments>,
         pool: PgPool,
         ledger: HttpClient,
         money: Url,
@@ -190,6 +239,7 @@ impl OldPayoutHandovers {
         banking: Url,
     ) -> Self {
         Self {
+            payments,
             pool,
             ledger,
             bank,
@@ -203,8 +253,27 @@ impl OldPayoutHandovers {
         payment_id: i64,
         run_id: Uuid,
         reason: &Reason,
+    ) -> Result<Handover, HandoverFailed> {
+        let ended = self.ended_or_asked(payment_id, run_id, reason).await?;
+        if matches!(ended, Handover::Settled { .. }) {
+            self.payments
+                .tell_the_flow_of_a_payout_the_offset_took_whole(payment_id)
+                .await?;
+        }
+        Ok(ended)
+    }
+
+    async fn ended_or_asked(
+        &self,
+        payment_id: i64,
+        run_id: Uuid,
+        reason: &Reason,
     ) -> Result<Handover, sqlx::Error> {
-        let (merchant_id, kept) = match self.asked(payment_id, run_id, reason).await? {
+        let Asked {
+            merchant_id,
+            recorded,
+            kept,
+        } = match self.asked(payment_id, run_id, reason).await? {
             Ok(asked) => asked,
             Err(ended) => return Ok(ended),
         };
@@ -212,7 +281,10 @@ impl OldPayoutHandovers {
             return Ok(kept.ended());
         }
         let never_tried = kept.attempts.is_empty();
-        let first_attempt = [format!("settlement-{payment_id}")];
+        if never_tried && recorded && kept.sent == 0 {
+            return self.settled(payment_id, merchant_id, &kept).await;
+        }
+        let first_attempt = [PayoutAttempt::first_request_id(payment_id)];
         let to_prove = if never_tried {
             &first_attempt[..]
         } else {
@@ -233,7 +305,8 @@ impl OldPayoutHandovers {
             }
         }
         if never_tried {
-            return match self.nothing_at_the_ledger(payment_id, merchant_id).await {
+            let recorded = self.recorded_at_the_ledger(payment_id, merchant_id).await;
+            return match Nothing::read(recorded) {
                 Nothing::Confirmed => {
                     sqlx::query(RAISED)
                         .bind(payment_id)
@@ -285,7 +358,7 @@ impl OldPayoutHandovers {
         payment_id: i64,
         run_id: Uuid,
         reason: &Reason,
-    ) -> Result<Result<(i64, Kept), Handover>, sqlx::Error> {
+    ) -> Result<Result<Asked, Handover>, sqlx::Error> {
         let mut asking = self.pool.begin().await?;
         let Some(payment) = sqlx::query_as::<_, PaymentSeen>(PAYMENT)
             .bind(payment_id)
@@ -300,7 +373,11 @@ impl OldPayoutHandovers {
             .await?
         {
             return Ok(if kept.run_id == run_id {
-                Ok((payment.merchant_id, kept))
+                Ok(Asked {
+                    merchant_id: payment.merchant_id,
+                    recorded: payment.posted,
+                    kept,
+                })
             } else {
                 Err(Handover::OfAnotherRun(kept.run_id))
             });
@@ -328,8 +405,7 @@ impl OldPayoutHandovers {
             })
             .collect();
         let verdict = OldPayout::judged(&attempts);
-        let to_raise = verdict == OldPayout::ToAskTheLedger && !payment.posted;
-        if verdict != OldPayout::ToHandOver && !to_raise {
+        if verdict != OldPayout::ToHandOver && verdict != OldPayout::ToAskTheLedger {
             return Ok(Err(Handover::NotToHandOver(verdict.name())));
         }
         if sent == 0 && !tried.is_empty() {
@@ -338,7 +414,11 @@ impl OldPayoutHandovers {
         if tried.len() > MOST_ATTEMPTS {
             return Ok(Err(Handover::NotToHandOver(TOO_MANY_ATTEMPTS)));
         }
-        let requests: Vec<String> = tried.into_iter().map(|tried| tried.request_id).collect();
+        let requests: Vec<String> = if tried.is_empty() && payment.posted && sent > 0 {
+            vec![PayoutAttempt::first_request_id(payment_id)]
+        } else {
+            tried.into_iter().map(|tried| tried.request_id).collect()
+        };
         let kept: Kept = sqlx::query_as(ASK)
             .bind(payment_id)
             .bind(run_id)
@@ -359,7 +439,63 @@ impl OldPayoutHandovers {
             "{} asked to hand the payout of payment {payment_id} over from the old sender to the batches, so no new attempt is written for it",
             reason.staff
         );
-        Ok(Ok((payment.merchant_id, kept)))
+        Ok(Ok(Asked {
+            merchant_id: payment.merchant_id,
+            recorded: payment.posted,
+            kept,
+        }))
+    }
+
+    async fn settled(
+        &self,
+        payment_id: i64,
+        merchant_id: i64,
+        kept: &Kept,
+    ) -> Result<Handover, sqlx::Error> {
+        let run_id = kept.run_id;
+        match self.recorded_at_the_ledger(payment_id, merchant_id).await {
+            None => {
+                return Ok(Handover::Asked {
+                    run_id,
+                    waits_for: LEDGER_NOT_ANSWERED.to_owned(),
+                });
+            }
+            Some(read) if read.nothing_recorded => {
+                return self
+                    .refused(
+                        payment_id,
+                        run_id,
+                        LEDGER_HOLDS_NOTHING_OF_THE_PAYOUT.to_owned(),
+                    )
+                    .await;
+            }
+            Some(_) => {}
+        }
+        let mut settling = self.pool.begin().await?;
+        sqlx::query(PAYMENT_LOCKED)
+            .bind(payment_id)
+            .execute(&mut *settling)
+            .await?;
+        let settled = sqlx::query(SETTLED)
+            .bind(payment_id)
+            .execute(&mut *settling)
+            .await?
+            .rows_affected()
+            == 1;
+        sqlx::query(ENDED_AS_SETTLED)
+            .bind(payment_id)
+            .execute(&mut *settling)
+            .await?;
+        settling.commit().await?;
+        if settled {
+            info!(
+                payment_id,
+                run = %run_id,
+                staff = kept.staff,
+                "The payout of payment {payment_id}, which the ledger recorded and an offset took whole, is settled without a request to the bank, because the old sender stopped before it settled it"
+            );
+        }
+        self.ended(payment_id).await
     }
 
     async fn refused(
@@ -390,7 +526,11 @@ impl OldPayoutHandovers {
         Ok(kept.ended())
     }
 
-    async fn nothing_at_the_ledger(&self, payment_id: i64, merchant_id: i64) -> Nothing {
+    async fn recorded_at_the_ledger(
+        &self,
+        payment_id: i64,
+        merchant_id: i64,
+    ) -> Option<RecordedAtTheLedger> {
         let payment = payment_id.to_string();
         let merchant = merchant_id.to_string();
         let reply = self
@@ -401,7 +541,7 @@ impl OldPayoutHandovers {
                     .query(&[("merchantId", merchant.as_str())])
             })
             .await;
-        let answered = match reply {
+        match reply {
             Ok(reply) if reply.status == StatusCode::OK => {
                 serde_json::from_slice::<RecordedAtTheLedger>(&reply.body).ok()
             }
@@ -417,13 +557,6 @@ impl OldPayoutHandovers {
                 warn!(payment_id, error = %unanswered, "money-service did not answer whether it holds anything for a payout the old sender never tried");
                 None
             }
-        };
-        match answered {
-            None => Nothing::Waits(LEDGER_NOT_ANSWERED),
-            Some(read) if !read.nothing_recorded => Nothing::Held,
-            Some(read) if !read.single_grants_closed => Nothing::Waits(SINGLE_GRANTS_NOT_CLOSED),
-            Some(read) if !read.payouts_stopped => Nothing::Waits(PAYOUTS_NOT_STOPPED),
-            Some(_) => Nothing::Confirmed,
         }
     }
 
@@ -555,7 +688,10 @@ impl Kept {
     fn ended(self) -> Handover {
         let run_id = self.run_id;
         match (self.handed_over_at, self.refused_as) {
-            (Some(at), _) if self.attempts.is_empty() => Handover::Raised { run_id, at },
+            (Some(at), _) if self.attempts.is_empty() && self.raised => {
+                Handover::Raised { run_id, at }
+            }
+            (Some(at), _) if self.attempts.is_empty() => Handover::Settled { run_id, at },
             (Some(at), _) => Handover::HandedOver { run_id, at },
             (None, Some(reason)) => Handover::Refused { run_id, reason },
             (None, None) => Handover::Asked {
@@ -563,6 +699,24 @@ impl Kept {
                 waits_for: LEDGER_NOT_ANSWERED.to_owned(),
             },
         }
+    }
+}
+
+#[derive(Debug)]
+pub enum HandoverFailed {
+    Database(sqlx::Error),
+    Store,
+}
+
+impl From<sqlx::Error> for HandoverFailed {
+    fn from(failure: sqlx::Error) -> Self {
+        Self::Database(failure)
+    }
+}
+
+impl From<StoreFailed> for HandoverFailed {
+    fn from(_: StoreFailed) -> Self {
+        Self::Store
     }
 }
 

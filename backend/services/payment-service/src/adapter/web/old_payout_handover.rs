@@ -19,7 +19,7 @@ use uuid::Uuid;
 
 use super::{INVALID_REQUEST, instant, read, review_reason};
 use crate::adapter::{
-    old_payout_handover::{Handover, OldPayoutHandovers},
+    old_payout_handover::{Handover, HandoverFailed, OldPayoutHandovers},
     settlement_site::{self, SettlementRole},
 };
 
@@ -99,9 +99,16 @@ async fn hand_over(
     };
     let ended = match handovers.hand_over(payment_id, run_id, &reason).await {
         Ok(ended) => ended,
-        Err(failure) => {
+        Err(HandoverFailed::Database(failure)) => {
             database::noted(&failure);
             error!(payment_id, error = %failure, "The handover of a payout of the old sender could not be read or kept");
+            return default_error(StatusCode::SERVICE_UNAVAILABLE, uri.path());
+        }
+        Err(HandoverFailed::Store) => {
+            error!(
+                payment_id,
+                "The flow was not told that the payout of payment {payment_id} is settled, so the same request tells it again"
+            );
             return default_error(StatusCode::SERVICE_UNAVAILABLE, uri.path());
         }
     };
@@ -115,6 +122,11 @@ async fn hand_over(
         Handover::Raised { run_id, at } => Json(json!({
             "decision": "RAISED", "paymentId": payment_id, "runId": run_id.to_string(),
             "raisedAt": instant(&at),
+        }))
+        .into_response(),
+        Handover::Settled { run_id, at } => Json(json!({
+            "decision": "SETTLED", "paymentId": payment_id, "runId": run_id.to_string(),
+            "settledAt": instant(&at),
         }))
         .into_response(),
         Handover::Refused { run_id, reason } => Json(json!({

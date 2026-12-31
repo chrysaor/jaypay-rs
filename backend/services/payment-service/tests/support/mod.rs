@@ -450,6 +450,7 @@ impl Payment {
                 .merge(payment_service::old_payout_preview(database.pool().clone()))
                 .merge(
                     payment_service::old_payout_handover(
+                        payments.clone(),
                         database.pool().clone(),
                         neighbours.money.clone(),
                         neighbours.banking.clone(),
