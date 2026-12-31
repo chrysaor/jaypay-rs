@@ -2812,7 +2812,7 @@ fn payout_of(
 }
 
 impl PayoutDetail {
-    fn of(fact: PayoutFact, proven: bool) -> Self {
+    fn of(fact: PayoutFact) -> Self {
         let sent = fact.obligation.sent();
         let PayoutObligation {
             payment_id,
@@ -2827,8 +2827,7 @@ impl PayoutDetail {
         } = fact.obligation;
         let control_incarnation = control_incarnation
             .filter(|id| {
-                proven
-                    && !id.is_nil()
+                !id.is_nil()
                     && fact.debit_proved
                     && sent > 0
                     && control_revision.is_some_and(|revision| revision > 0)

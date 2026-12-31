@@ -2239,7 +2239,8 @@ async fn a_complete_read_of_an_empty_ledger_closes_an_evidence_gap() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn runs_still_end_while_the_row_of_the_control_is_missing_and_write_no_block() {
+async fn while_the_row_of_the_control_is_missing_a_run_asked_for_still_ends_no_slot_is_claimed_and_no_block_is_written()
+ {
     let bare = Bare::holding(LOPSIDED).await;
     sqlx::raw_sql("DELETE FROM payout_control")
         .execute(bare.postgres.owner().await.pool())
@@ -2254,9 +2255,9 @@ async fn runs_still_end_while_the_row_of_the_control_is_missing_and_write_no_blo
     let scheduled = store
         .claim_round_or_monitor(None, AN_HOUR, Duration::from_secs(5))
         .await
-        .unwrap()
         .unwrap();
-    let failed = store.not_read(&scheduled, &unread()).await.unwrap();
+    let asked = store.start(Duration::from_secs(5)).await.unwrap();
+    let failed = store.not_read(&asked, &unread()).await.unwrap();
     let left = store.start(Duration::from_secs(5)).await.unwrap();
     bare.overdue(left.run_id).await;
     let swept = store.sweep(Duration::from_millis(200)).await.unwrap();
@@ -2265,6 +2266,7 @@ async fn runs_still_end_while_the_row_of_the_control_is_missing_and_write_no_blo
         ended,
         Ended::Kept(RunOutcome::Completed, ControlResult::Mismatch)
     );
+    assert!(scheduled.is_none());
     assert_eq!(
         failed,
         Ended::Kept(RunOutcome::Failed, ControlResult::Incomplete)

@@ -157,7 +157,8 @@ impl Beside {
     ) {
         let payment = payment_id.to_string();
         let answer = self
-            .asks(
+            .asks_as(
+                None,
                 "/ledger/payout-batches/payouts",
                 json!({"merchantId": merchant, "payments": [{
                     "paymentId": payment, "debitRequestId": debit_request_id(payment_id),
@@ -171,21 +172,28 @@ impl Beside {
     }
 
     pub async fn asks(&self, path: &str, body: Value) -> Value {
-        let (status, answer) = self
-            .service
-            .send(
-                self.service
-                    .client()
-                    .post(format!(
-                        "{}{path}",
-                        self.ledger.as_str().trim_end_matches('/')
-                    ))
-                    .header("content-type", "application/json")
-                    .header("x-jaypay-service", "payment-service")
-                    .header("x-jaypay-staff", "operator-kim")
-                    .body(body.to_string()),
-            )
-            .await;
+        self.asks_as(Some("operator-kim"), path, body).await
+    }
+
+    async fn asks_as(&self, staff: Option<&str>, path: &str, body: Value) -> Value {
+        let named_by_no_gateway = reqwest::Client::new();
+        let client = match staff {
+            Some(_) => self.service.client(),
+            None => &named_by_no_gateway,
+        };
+        let asked = client
+            .post(format!(
+                "{}{path}",
+                self.ledger.as_str().trim_end_matches('/')
+            ))
+            .header("content-type", "application/json")
+            .header("x-jaypay-service", "payment-service")
+            .body(body.to_string());
+        let asked = match staff {
+            Some(staff) => asked.header("x-jaypay-staff", staff),
+            None => asked,
+        };
+        let (status, answer) = self.service.send(asked).await;
         assert!(status.is_success(), "{path}: {answer}");
         answer
     }

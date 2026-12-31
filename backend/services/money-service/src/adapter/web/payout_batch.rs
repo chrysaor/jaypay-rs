@@ -302,7 +302,7 @@ async fn record(
         .iter()
         .zip(answers)
         .map(|(request, answer)| match answer {
-            Ok(fact) => Ok(json!(PayoutDetail::of(fact, true))),
+            Ok(fact) => Ok(json!(PayoutDetail::of(fact))),
             Err(failed) => {
                 let rejection = Refused::from(failed)
                     .conflict()

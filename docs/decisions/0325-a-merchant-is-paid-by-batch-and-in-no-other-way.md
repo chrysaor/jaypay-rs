@@ -37,6 +37,8 @@ The third.
 - A database that still holds an open reservation of a payout of one payment has no code that closes it: its amount stays in `payout_usage.unresolved_amount`. Only the start check of payment-service stands between such a database and this release.
 - The mark of the simulated bank is gone from the configuration. banking-service books every granted batch at its simulated bank, and [the limitations](../limitations.md#banking-service) name the one place that changes when a real bank is connected.
 - The record of a payout no longer says why it refuses a body: the route of the batches answers 400 without one.
+- A payout of 0.22.0 without an obligation is no longer proved by the request that names its debit, because the route that took such a request is gone. The worker proves it under the debit that the payment names, and the record of a refund under the debit of the refund. A payout that neither proves stays in `payout_obligation_unproven` with its reason.
+- Every scheduled reconciliation decides a round, so it needs the control row of the payouts. While the row is missing, no slot is claimed. A reconciliation that is asked for still runs and ends, and every payout is refused with 503.
 - The closures and the handovers that an environment made are rows nobody reads. They stay as evidence until 0.24.0.
 - The rehearsal of the cutover no longer switches anything on. It checks that the services start again on the clock and pay by batch, and nothing checks the old order of the switches because there is none.
 

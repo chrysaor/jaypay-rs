@@ -237,7 +237,9 @@ async fn a_refund_of_a_payout_of_an_earlier_release_is_one_after_it_once_the_led
     let money = Money::start().await;
     let paid = paid(&money).await;
     let (posted, payout) = payout(&money, &paid, PRICE).await;
-    money.execute("DELETE FROM payout_obligation").await;
+    money
+        .execute("DELETE FROM payout_batch_input; DELETE FROM payout_obligation")
+        .await;
 
     let (status, recorded) = refund(&money, &paid, 1, 2_000, false).await;
 
@@ -265,7 +267,7 @@ async fn a_refund_of_a_payout_the_ledger_does_not_prove_is_not_recorded_and_the_
     let (posted, payout) = payout(&money, &paid, PRICE).await;
     money
         .execute(
-            "DELETE FROM payout_obligation; \
+            "DELETE FROM payout_batch_input; DELETE FROM payout_obligation; \
              UPDATE ledger_command SET fingerprint = repeat('0', 64) WHERE operation = 'PAYOUT'",
         )
         .await;
@@ -531,7 +533,7 @@ async fn a_refund_under_a_debit_the_ledger_does_not_name_for_the_payment_proves_
     let (posted, payout) = payout(&money, &paid, PRICE).await;
     money
         .execute(
-            "DELETE FROM payout_obligation; DELETE FROM ledger_command WHERE operation = 'PAYOUT'",
+            "DELETE FROM payout_batch_input; DELETE FROM payout_obligation; DELETE FROM ledger_command WHERE operation = 'PAYOUT'",
         )
         .await;
 
