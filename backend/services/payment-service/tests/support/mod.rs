@@ -465,6 +465,15 @@ impl Payment {
                     .unwrap(),
                 )
                 .merge(
+                    payment_service::old_payout_closure(
+                        database.pool().clone(),
+                        neighbours.money.clone(),
+                        neighbours.banking.clone(),
+                        &metrics,
+                    )
+                    .unwrap(),
+                )
+                .merge(
                     payment_service::payout_account_seed(
                         database.pool().clone(),
                         neighbours.banking.clone(),

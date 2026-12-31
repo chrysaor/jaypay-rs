@@ -254,6 +254,7 @@ use crate::{
         membership::MembershipService,
         metrics::{MerchantReconciliationGauges, PublicIdGauges, SettlementRuns, UnpaidGauges},
         money::MoneyService,
+        old_payout_closure::OldPayoutClosures,
         old_payout_forecast::OldPayoutForecast,
         old_payout_handover::OldPayoutHandovers,
         old_payout_preview::OldPayoutPreview,
@@ -707,6 +708,12 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
         payouts_designated_first,
     )?;
     let named = first_payout_account_named(database.pool().clone(), banking.clone(), &metrics)?;
+    let closure = old_payout_closure(
+        database.pool().clone(),
+        money.clone(),
+        banking.clone(),
+        &metrics,
+    )?;
     let handovers = old_payout_handover(
         payments.clone(),
         database.pool().clone(),
@@ -729,6 +736,7 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
         )
         .merge(previewed)
         .merge(old_payouts)
+        .merge(closure)
         .merge(handovers)
         .merge(seeded)
         .merge(named),
@@ -1039,6 +1047,21 @@ pub fn old_payout_handover(
 ) -> Result<Router, reqwest::Error> {
     Ok(web::old_payout_handover::routes(OldPayoutHandovers::new(
         payments,
+        pool,
+        HttpClient::new(NAME, metrics.clone(), REQUEST_TIMEOUT)?,
+        money,
+        HttpClient::direct(NAME, metrics.clone(), REQUEST_TIMEOUT)?,
+        banking,
+    )))
+}
+
+pub fn old_payout_closure(
+    pool: sqlx::PgPool,
+    money: Url,
+    banking: Url,
+    metrics: &Metrics,
+) -> Result<Router, reqwest::Error> {
+    Ok(web::old_payout_closure::routes(OldPayoutClosures::new(
         pool,
         HttpClient::new(NAME, metrics.clone(), REQUEST_TIMEOUT)?,
         money,
