@@ -310,7 +310,7 @@ impl OldPayoutHandovers {
             .fetch_one(&mut *asking)
             .await?;
         let sent = match payment.sent {
-            Some(sent) if sent > 0 && payment.payment_status == "PAID" && !of_the_batches => sent,
+            Some(sent) if sent >= 0 && payment.payment_status == "PAID" && !of_the_batches => sent,
             _ => return Ok(Err(Handover::NotToHandOver(NOT_OF_THE_OLD_SENDER))),
         };
         let tried: Vec<Tried> = sqlx::query_as(ATTEMPTS)
@@ -331,6 +331,9 @@ impl OldPayoutHandovers {
         let to_raise = verdict == OldPayout::ToAskTheLedger && !payment.posted;
         if verdict != OldPayout::ToHandOver && !to_raise {
             return Ok(Err(Handover::NotToHandOver(verdict.name())));
+        }
+        if sent == 0 && !tried.is_empty() {
+            return Ok(Err(Handover::NotToHandOver(NOT_OF_THE_OLD_SENDER)));
         }
         if tried.len() > MOST_ATTEMPTS {
             return Ok(Err(Handover::NotToHandOver(TOO_MANY_ATTEMPTS)));

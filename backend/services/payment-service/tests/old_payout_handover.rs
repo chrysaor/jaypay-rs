@@ -619,6 +619,59 @@ async fn a_payout_the_old_sender_never_tried_is_raised_for_the_batches_when_the_
 }
 
 #[tokio::test]
+async fn a_payout_that_an_offset_takes_whole_and_nobody_recorded_is_raised_and_asked_of_the_ledger_again()
+ {
+    let service = Payment::start().await;
+    let merchant = service.merchant().await;
+    let payment = quoted_but_never_tried(&service, &merchant).await;
+    execute(
+        &service,
+        "UPDATE payment SET payout_offset = payout_owed WHERE payment_id = $1",
+        payment,
+    )
+    .await;
+    closed(&service);
+
+    let (status, answer) = hand_over(&service, payment).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer["decision"], "RAISED", "{answer}");
+
+    let of = MembershipId::parse(&merchant).unwrap();
+    let asked_again: Vec<i64> = store(&service)
+        .payouts_to_ask_again(&of, 0, 10)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|payment| payment.id)
+        .collect();
+    assert_eq!(asked_again, [payment]);
+    assert!(asked_of_the_ledger(&service).is_empty());
+}
+
+#[tokio::test]
+async fn a_payout_with_attempts_and_nothing_to_send_is_not_handed_over() {
+    let service = Payment::start().await;
+    let merchant = service.merchant().await;
+    let payment = refused_once_by_the_old_sender(&service, &merchant).await;
+    execute(
+        &service,
+        "UPDATE payment SET payout_offset = payout_owed WHERE payment_id = $1",
+        payment,
+    )
+    .await;
+    closed(&service);
+
+    let (status, answer) = hand_over(&service, payment).await;
+
+    assert_eq!(status, StatusCode::CONFLICT, "{answer}");
+    assert_eq!(
+        answer["verdict"], "NOT_A_PAYOUT_OF_THE_OLD_SENDER",
+        "{answer}"
+    );
+    assert_eq!(kept(&service, payment).await, None);
+}
+
+#[tokio::test]
 async fn a_raise_waits_while_the_payouts_are_not_stopped_or_the_ledger_does_not_answer() {
     let service = Payment::start().await;
     let merchant = service.merchant().await;
