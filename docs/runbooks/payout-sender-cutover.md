@@ -83,6 +83,8 @@ Then send the request with a new UUID as `runId`, the one of the whole cutover, 
 
 Every switch below is off by default and is read once, when an instance starts. Change them only while the stop of every payout is in force, one after the other, and roll the service out each time. After each, check every instance, not the service: an instance that still runs with the old value does the old thing.
 
+The switches work only where the services prove their names, `SERVICE_IDENTITY` `proven`. The routes of the batches, of the payout accounts and of the proofs take a caller by its token alone, and a caller whose name is only declared gets 403. `deploy/envs` and the two [Compose projects with identities](compose-identity.md) prove them. The default Compose project of `make up` declares them, so no value of `infra/docker/compose.yaml` turns the batches on: with the switches on there, no batch leaves and every transfer of a member to a bank is refused. `make verify STEPS=charts` fails on such a file, and on a set of switches that leaves out one that another needs, `scripts/verify/payout_switches.py`.
+
 After [the closure](#close-the-old-payouts):
 
 | # | Switch | Service | What it adds | Check on every instance |
@@ -115,7 +117,23 @@ Then hand the payouts over, seed the payout accounts and read [the two checks](#
 
 - After 8 come the limits, which are [approved only under the stop](payout-budget-limits.md) and by the owner. Without a limit no batch is granted.
 - The lift of the stop is the last step, after the forecast, the open handovers and the two checks were read once more. The first run of the job after it sends the batches.
-- Going back: stop every payout first, then switch off in the opposite order, 8 first and only while `deciding_run_id` of `payout_control` is empty: a round that is being decided when 8 goes off keeps the payouts held, and nothing ends that hold. The two closures stay. This turns the batches off and does not turn the old sender on. [An instance of 0.22.0 is not started again](release-flow.md#the-oldest-release-to-go-back-to).
+- Going back is [a stop](#stop-the-batches-once-they-are-on), not the old sender.
+
+### Stop the batches once they are on
+
+Nothing turns the old sender on again: the two closures stay, and [an instance of 0.22.0 is not started again](release-flow.md#the-oldest-release-to-go-back-to), [decision 0320](../decisions/0320-an-environment-on-0-23-0-does-not-go-back-to-the-old-payouts.md). A fault of the batches is answered by one of these, the first that is enough:
+
+| What | How | What it holds back | What goes on |
+| --- | --- | --- | --- |
+| Stop every payout | `POST /settlement/payout-stop` without a merchant, as a settlement manager, see [the stop](payout-stop.md#stop) | Every new grant of the ledger, so no batch is sent. A run ends as `PAYOUTS_STOPPED` | The batches the bank already has are followed and booked. Payments, refunds and top-ups |
+| Stop one merchant | The same request with the merchant | The batches of that merchant | Every other merchant |
+| Pause the job | Pause `pay-merchants-by-batch` on the Scheduled jobs page, as an admin, for seven days at most, see [the payouts of the merchants](scheduled-jobs.md#the-payouts-of-the-merchants) | New batches, and the settling of the payments of a batch that moved | What is at the bank already. A pause has no alert, so name it in the incident |
+| A corrected release | Roll it out under the stop of every payout, then lift the stop | Nothing by itself | The first run after the lift sends what waited, without a person |
+
+- Start with the stop of every payout when it is not clear what is wrong. The ledger enforces a stop for every instance at once, also for one that still runs an older value. A value is read by each instance when it starts.
+- Money is not lost by any of them. A payment that was not paid out stays `PAID`, what the merchant is owed stays in the ledger, and the Payout batches page [names why each merchant waits](#why-a-merchant-waits). Under a stop of every payout no row of a wait is written, and `GET /settlement/payout-stop` names the stop.
+- The limits are no stop: a limit is [changed only under the stop](payout-budget-limits.md) and by two people.
+- While the switches exist, the batches can also be turned off by value: stop every payout first, then switch off in the opposite order of [the table](#the-order-of-the-switches), 8 first and only while `deciding_run_id` of `payout_control` is empty. A round that is being decided when 8 goes off keeps the payouts held, and nothing ends that hold. This turns the batches off and does not turn the old sender on, so the merchants are not paid until the batches are on again.
 
 ### The closure of the old sender at the bank
 
