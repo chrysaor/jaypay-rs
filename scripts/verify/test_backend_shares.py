@@ -53,6 +53,19 @@ class BackendSharesTest(unittest.TestCase):
         self.assertEqual(found[1], ["--test", "slow", "--test", "middle", "--test", "new"])
         self.assertIn("new has no measured time in scripts/verify/backend-timings.json", said.getvalue())
 
+    def test_each_share_gets_one_unmeasured_binary_before_any_gets_another(self):
+        measured = {"a": 100, "b": 80, "c": 70, "d": 40, "e": 30, "f": 10}
+        root = repository({"one": measured}, tests=(*measured, "new5", "new2", "new4", "new1", "new3"))
+        with redirect_stderr(io.StringIO()):
+            found = shares(root, 4)
+            self.assertEqual(found, shares(root, 4))
+        self.assertEqual(found, [
+            ["--lib", "--bins", "--test", "a", "--test", "new4"],
+            ["--test", "b", "--test", "new2"],
+            ["--test", "c", "--test", "f", "--test", "new3"],
+            ["--test", "d", "--test", "e", "--test", "new1", "--test", "new5"],
+        ])
+
     def test_a_measured_name_that_is_no_test_binary_of_the_crate_fails(self):
         root = repository({"one": {**TIMED["one"], "renamed": 5}})
         with self.assertRaisesRegex(backend_shares.Refused, "renamed has a measured time for one, and one has no tests/renamed.rs"):
