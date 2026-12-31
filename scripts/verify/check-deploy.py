@@ -10,6 +10,7 @@ import sys
 import admission_policy
 import attestation_policy
 import collector_start
+import compose_identity
 import database_connections
 import image_scan
 import network_policy
@@ -752,9 +753,23 @@ def compose_gateway_identity(root, rendered_dir):
         problems.append("Compose must bind the gateway to its identity proxy")
     if proxies != [{"validationType": "Strict", "strictValidation": {"allowedPaths": ["/var/run/jaypay/service-tokens"]}}]:
         problems.append("Compose must limit strict Lua validation to the service token directory")
-    if "EnvoyExtensionPolicy" in read(os.path.join(rendered_dir, "compose", "gateway.yaml")):
-        problems.append("The default Compose gateway must stay independent of service tokens")
+    controller = os.path.join("infra", "docker", "gateway", "envoy-gateway.yaml")
+    if not re.search(r"^  enableLua: true$", read(os.path.join(root, controller)), re.MULTILINE):
+        problems.append(f"{controller}: extensionApis.enableLua is not true, so the gateway of Compose skips the service tokens and every service refuses it")
     return problems
+
+
+def compose_identities(root, services, deployed, write=False):
+    path = os.path.join(root, compose_identity.PLAN)
+    if write:
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(compose_identity.written(compose_identity.plan(services)))
+        print(f"check-deploy: wrote {compose_identity.PLAN}")
+        return []
+    planned = json.loads(read(path)) if os.path.isfile(path) else {}
+    local = {name: next((entry.get("value") for entry in container.get("env") or [] if entry["name"] == compose_identity.MODE), None)
+             for name, container in deployed.items()}
+    return compose_identity.problems(services, planned, local, read(os.path.join(root, compose_identity.SOURCE)))
 
 
 def lua_policies_the_gateway_skips(root, local):
@@ -882,6 +897,9 @@ def main():
     if sys.argv[3:] == ["--write-gateway-config"]:
         report(gateway_config(root, rendered_dir, write=True), "check-deploy: run make verify STEPS=charts to check the result")
         return
+    if sys.argv[3:] == ["--write-identity-plan"]:
+        report(compose_identities(root, compose_services(os.path.join(root, "infra", "docker")), {}, write=True), "check-deploy: run make verify STEPS=charts to check the result")
+        return
     local = os.path.join(rendered_dir, "local.json")
     stack = [os.path.join(rendered_dir, f"{env}.json") for env in COMPOSE_ENVS]
     deployed_pods = {name: pod for path in stack for name, pod in rendered_pods(path, "Deployment").items()}
@@ -948,6 +966,7 @@ def main():
     problems += limits_that_miss_query_strings(local)
     problems += listeners_that_keep_identity_headers(local)
     problems += compose_gateway_identity(root, rendered_dir)
+    problems += compose_identities(root, services, deployed)
     problems += lua_policies_the_gateway_skips(root, local)
     problems += demo_shop_where_none_runs(rendered_dir)
     problems += password_lists_too_short(root)

@@ -200,8 +200,8 @@ perl -pi -e 's/ and Grafana shows all three\.\]/.]/' "$dir/docs/system-reference
 expect docs fail "$dir" "docs/system-reference.md: the text of diagrams/overview.svg differs from its description"
 
 dir=$(copy_repo stack-memory)
-perl -pi -e 's/add up to 8,256 MiB/add up to 7,000 MiB/' "$dir/infra/docker/README.md"
-expect docs fail "$dir" "infra/docker/README.md: says 37 containers and 7,000 MiB, compose.yaml has 37 containers and 8,256 MiB"
+perl -pi -e 's/add up to 8,320 MiB/add up to 7,000 MiB/' "$dir/infra/docker/README.md"
+expect docs fail "$dir" "infra/docker/README.md: says 38 containers and 7,000 MiB, compose.yaml has 38 containers and 8,320 MiB"
 
 dir=$(copy_repo docs-call)
 perl -0pi -e 's/(\n  banking-service:\n    http: \[)/$1money-query-service, /' "$dir/deploy/envs/local/network-policy/calls.yaml"
@@ -843,8 +843,20 @@ perl -pi -e 's{(image: docker.io/envoyproxy/ratelimit:a7a61514)\@sha256:[0-9a-f]
 expect_later charts fail "$dir" "runs docker.io/envoyproxy/ratelimit:a7a61514 by tag, pin it by digest"
 
 dir=$(copy_repo charts-compose-identity)
-perl -pi -e 's/validationType: Strict/validationType: Disabled/' "$dir/deploy/charts/gateway/templates/compose-identity.yaml"
+perl -pi -e 's/validationType: Strict/validationType: Disabled/' "$dir/deploy/charts/gateway/templates/standalone-identity.yaml"
 expect_later charts fail "$dir" "Compose must limit strict Lua validation"
+
+dir=$(copy_repo charts-compose-declared)
+perl -pi -e 's/^  SERVICE_IDENTITY: proven$/  SERVICE_IDENTITY: declared/' "$dir/infra/docker/compose.yaml"
+expect_later charts fail "$dir" "money-service: SERVICE_IDENTITY is declared in compose.yaml, and a service of the default Compose stack takes no name without its proof"
+
+dir=$(copy_repo charts-compose-identity-plan)
+perl -0pi -e 's/"payment-service-jobs": \[\n    "money-service"\n  \]/"payment-service-jobs": []/' "$dir/infra/docker/compose-identity/plan.json"
+expect_later charts fail "$dir" "plan.json differs from the destinations compose.yaml names, run make identity-plan"
+
+dir=$(copy_repo charts-compose-gateway-lua)
+perl -ni -e 'print unless /enableLua/' "$dir/infra/docker/gateway/envoy-gateway.yaml"
+expect_later charts fail "$dir" "so the gateway of Compose skips the service tokens"
 
 dir=$(copy_repo charts-gateway-limit-query)
 perl -pi -e 's{printf "\(\?:%s\)\(\?:\\\\\?\.\*\)\?"}{printf "%s"}' "$dir/deploy/charts/gateway/templates/customer-site.yaml"

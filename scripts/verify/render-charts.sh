@@ -183,7 +183,7 @@ done
 
 rm -rf "$converter/rendered"
 mkdir "$converter/rendered"
-render gateway deploy/charts/gateway "$converter/rendered/proven.yaml" -f infra/docker/gateway/values.yaml --set composeIdentity=true
+cp "$out/compose/gateway.yaml" "$converter/rendered/gateway.yaml"
 helm template to-json "$converter" --show-only templates/manifests.yaml | grep '^{' >"$out/config/compose-gateway.json"
 
 mkdir "$converter/gitops"
