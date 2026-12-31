@@ -10,7 +10,7 @@ TARGET = [REPO, CHILD, CONFIG, PLATFORM, "v8"]
 
 
 def instance(row):
-    require(isinstance(row, list) and len(row) == 10 and row[5:] == TARGET)
+    require(isinstance(row, list) and len(row) == 10)
     uid, kind, name, identity, restart = row[:5]
     require(kind == "regular" and all(token(item) for item in (uid, name, identity)))
     require(type(restart) is int and restart >= 0)
@@ -20,10 +20,15 @@ def instance(row):
 
 
 def verify_trace(scope, initial, reference, observed, ledger, marker, plan):
-    require(isinstance(scope, dict) and set(scope) == {"cluster", "namespace", "observer", "run"})
-    require(token(initial) and all(token(value) for value in scope.values()))
     require(isinstance(plan, dict) and plan.get("scope") == revision(scope))
     require([plan.get(key) for key in ("repo", "child", "config", "platform", "variant")] == TARGET)
+    verify_instances(scope, initial, reference, observed, ledger, marker)
+    require(all(row[5:] == TARGET for row in ledger))
+
+
+def verify_instances(scope, initial, reference, observed, ledger, marker):
+    require(isinstance(scope, dict) and set(scope) == {"cluster", "namespace", "observer", "run"})
+    require(token(initial) and all(token(value) for value in scope.values()))
     require(isinstance(observed, list) and observed and observed == reference)
     require(isinstance(ledger, list) and ledger)
     expected = {}
