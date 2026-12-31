@@ -58,17 +58,18 @@ def targets(root, share, crates):
     loads = [0] * count
     placed = [[] for _ in range(count)]
 
-    def lightest():
-        return min(range(count), key=lambda share: (loads[share], len(placed[share]), share))
+    def load(share):
+        return loads[share], len(placed[share]), share
 
     for name in sorted((name for name in binaries if name in measured), key=lambda name: (-measured[name], name)):
-        least = lightest()
+        least = min(range(count), key=load)
         placed[least].append(name)
         loads[least] += measured[name]
-    for name in (name for name in binaries if name not in measured):
-        least = lightest()
-        placed[least].append(name)
-        print(f"backend-shares: {name} has no measured time in {TIMINGS}, so it runs in the share {least + 1}/{count}, the one with the least time", file=sys.stderr)
+    order = sorted(range(count), key=load)
+    for index_in_round, name in enumerate(name for name in binaries if name not in measured):
+        assigned = order[index_in_round % count]
+        placed[assigned].append(name)
+        print(f"backend-shares: {name} has no measured time in {TIMINGS}, so it runs in the share {assigned + 1}/{count}", file=sys.stderr)
     found = [arg for name in placed[index - 1] for arg in ("--test", name)]
     return ["--lib", "--bins"] + found if index == 1 else found
 

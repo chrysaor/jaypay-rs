@@ -308,6 +308,76 @@ async fn a_merchant_without_a_funding_account_is_refused_with_its_reason_and_no_
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_merchant_the_seed_found_no_funding_account_of_names_its_first_payout_account() {
+    let service = Payment::start().await;
+    let taken = service.merchant_whose_account_banking_lost().await;
+    let had_another = service.merchant_whose_account_banking_lost().await;
+    let seeding = service.another_instance_that_seeds().await;
+    seed_at(&service, &seeding, "", RUN).await;
+    let account = |merchant: &str| {
+        json!({
+            "merchantId": merchant, "accountId": "5", "revision": 1,
+            "bankCode": "088", "bankName": "Shinhan Bank",
+            "bankAccountNumber": "****3444", "source": "MERCHANT",
+            "designatedAt": "2027-01-04T01:00:00Z", "eligibleAt": "2027-01-06T00:00:00Z",
+        })
+    };
+
+    for (merchant, status, answer) in [
+        (&taken, StatusCode::OK, account(&taken)),
+        (
+            &had_another,
+            StatusCode::CONFLICT,
+            json!({
+                "error": "PAYOUT_ACCOUNT_CHANGED", "message": "Another account is kept.",
+                "payoutAccount": account(&had_another),
+            }),
+        ),
+    ] {
+        service.jaypay.with(|ledger| {
+            ledger
+                .designation_answers
+                .push_back((status.as_u16(), answer));
+        });
+        let (answered, told) = service
+            .send_once(
+                reqwest::Client::new()
+                    .put(format!(
+                        "{}/merchants/{merchant}/payout-account",
+                        service.service
+                    ))
+                    .header("x-jaypay-customer-site", "1")
+                    .header("x-jaypay-service-proof", "PROVEN")
+                    .header("x-jaypay-member-id", merchant)
+                    .json(&json!({
+                        "bankCode": "088", "bankAccountNumber": "110-222-333444",
+                    })),
+            )
+            .await;
+        assert_eq!(answered, status, "{told}");
+    }
+
+    let named = |merchant: &str| -> Kept {
+        (
+            merchant.parse().unwrap(),
+            None,
+            "SEED".to_owned(),
+            Some("DESIGNATED".to_owned()),
+            Some("NO_FUNDING_ACCOUNT".to_owned()),
+        )
+    };
+    assert_eq!(kept(&service).await, [named(&taken), named(&had_another)]);
+    let refused = sqlx::query("UPDATE first_payout_account SET merchant_named_at = NULL")
+        .execute(service.database.pool())
+        .await
+        .unwrap_err();
+    assert_eq!(
+        refused.as_database_error().unwrap().constraint(),
+        Some("first_payout_account_names_an_account_or_is_refused")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_merchant_banking_does_not_answer_about_is_skipped_and_gets_no_row() {
     let service = Payment::start().await;
     let failing = service.merchant().await;

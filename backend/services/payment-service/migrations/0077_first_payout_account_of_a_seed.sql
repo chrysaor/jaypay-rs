@@ -9,7 +9,8 @@ ALTER TABLE first_payout_account
     ADD COLUMN reference text,
     ADD COLUMN merchant_named_at timestamptz,
     ADD CONSTRAINT first_payout_account_names_an_account_or_is_refused
-        CHECK (account_registration IS NOT NULL OR outcome IS NOT DISTINCT FROM 'REFUSED'),
+        CHECK (account_registration IS NOT NULL OR merchant_named_at IS NOT NULL
+            OR outcome IS NOT DISTINCT FROM 'REFUSED'),
     ADD CONSTRAINT first_payout_account_seed_names_its_run
         CHECK ((source = 'SEED') = (seed_run IS NOT NULL)
             AND (seed_run IS NULL) = (staff IS NULL)
