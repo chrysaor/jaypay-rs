@@ -5,6 +5,7 @@ import time
 
 from rehearsal import guard
 from rehearsal.batches import Batches
+from rehearsal.cutover import Cutover
 from rehearsal.stack import Stack, run
 
 
@@ -22,7 +23,7 @@ def main(words):
     started = time.monotonic()
     took = []
     try:
-        for name, step in Batches(stack).steps():
+        for name, step in Cutover(Batches(stack)).steps():
             print(f"rehearsal: {name}", flush=True)
             began = time.monotonic()
             step()
