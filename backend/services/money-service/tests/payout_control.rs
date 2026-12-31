@@ -32,22 +32,24 @@ async fn paid(money: &Money) -> Paid {
     }
 }
 
-fn payout_of(money: &Money, paid: &Paid, fee: i64) -> reqwest::RequestBuilder {
+async fn payout_of(money: &Money, paid: &Paid, fee: i64) -> reqwest::RequestBuilder {
     money
-        .client()
-        .post(format!("{}/ledger/payouts", money.service))
-        .header("content-type", "application/json")
-        .header("x-jaypay-service", "payment-service")
-        .body(
-            json!({
-                "paymentId": paid.payment_id,
-                "debitRequestId": paid.debit,
-                "merchantId": paid.merchant,
-                "amount": PRICE - fee,
-                "fee": fee,
-            })
-            .to_string(),
-        )
+        .payout_request(&json!({
+            "paymentId": paid.payment_id,
+            "debitRequestId": paid.debit,
+            "merchantId": paid.merchant,
+            "amount": PRICE - fee,
+            "fee": fee,
+        }))
+        .await
+}
+
+async fn answered(request: reqwest::RequestBuilder) -> (StatusCode, Value) {
+    let response = request.send().await.unwrap();
+    let status = response.status();
+    let body = response.bytes().await.unwrap();
+    let answer = serde_json::from_slice(&body).unwrap_or(Value::Null);
+    support::payouts::answer_of_the_one(status, answer)
 }
 
 async fn enforcing() -> Money {
@@ -64,7 +66,7 @@ async fn enforcing() -> Money {
 }
 
 async fn payout(money: &Money, paid: &Paid) -> (StatusCode, Value) {
-    money.send_once(payout_of(money, paid, FEE)).await
+    answered(payout_of(money, paid, FEE).await).await
 }
 
 async fn entries_of(money: &Money, paid: &Paid) -> i64 {
@@ -295,7 +297,7 @@ async fn a_recorded_payout_is_answered_under_a_stop_and_another_content_of_it_is
 
     let (status, repeated) = payout(&money, &paid).await;
     assert_eq!(status, StatusCode::OK, "{repeated}");
-    let (status, refused) = money.send_once(payout_of(&money, &paid, FEE - 1)).await;
+    let (status, refused) = answered(payout_of(&money, &paid, FEE - 1).await).await;
     assert_eq!(status, StatusCode::CONFLICT, "{refused}");
     assert_eq!(refused["error"], "PAYOUT_RECORDED_OTHERWISE", "{refused}");
     assert_eq!(entries_of(&money, &paid).await, 1);
@@ -310,7 +312,7 @@ async fn a_payout_is_refused_when_the_control_row_is_gone() {
     let (status, refused) = payout(&money, &paid).await;
 
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{refused}");
-    assert_eq!(refused["error"], "PAYOUT_CONTROL_NOT_READ", "{refused}");
+    assert_eq!(refused, Value::Null);
     assert_eq!(entries_of(&money, &paid).await, 0);
 }
 
@@ -333,18 +335,17 @@ async fn a_payout_that_waits_behind_a_stop_reads_the_stop_once_it_commits() {
     .unwrap();
 
     let racing = tokio::spawn({
-        let request = payout_of(&money, &paid, FEE);
-        async move { request.send().await.unwrap() }
+        let request = payout_of(&money, &paid, FEE).await;
+        answered(request)
     });
     let mut watching = PgConnection::connect(&money.postgres.owner_url)
         .await
         .unwrap();
     waits_for_the_control(&mut watching).await;
     sqlx::query("COMMIT").execute(&mut stopping).await.unwrap();
-    let answered = racing.await.unwrap();
+    let (status, refused) = racing.await.unwrap();
 
-    assert_eq!(answered.status(), StatusCode::CONFLICT);
-    let refused: Value = answered.json().await.unwrap();
+    assert_eq!(status, StatusCode::CONFLICT);
     assert_eq!(refused["error"], "PAYOUTS_BLOCKED", "{refused}");
     assert_eq!(entries_of(&money, &paid).await, 0);
 }
@@ -365,7 +366,7 @@ async fn a_payout_is_refused_when_a_stop_holds_the_control_row_longer_than_it_wa
     let (status, refused) = payout(&money, &paid).await;
 
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{refused}");
-    assert_eq!(refused["error"], "PAYOUT_CONTROL_NOT_READ", "{refused}");
+    assert_eq!(refused, Value::Null);
     sqlx::query("ROLLBACK")
         .execute(&mut stopping)
         .await
@@ -443,8 +444,8 @@ async fn a_payout_that_arrives_while_a_stop_waits_queues_behind_the_stop_and_rea
     }
 
     let arriving = tokio::spawn({
-        let request = payout_of(&money, &paid, FEE);
-        async move { request.send().await.unwrap() }
+        let request = payout_of(&money, &paid, FEE).await;
+        answered(request)
     });
     while queued_for_the_control(&mut watching, "pg_advisory_xact_lock_shared(").await == 0
         && !arriving.is_finished()
@@ -454,9 +455,8 @@ async fn a_payout_that_arrives_while_a_stop_waits_queues_behind_the_stop_and_rea
     sqlx::query("COMMIT").execute(&mut paying).await.unwrap();
 
     assert_eq!(stopping.await.unwrap().status(), StatusCode::OK);
-    let answered = arriving.await.unwrap();
-    assert_eq!(answered.status(), StatusCode::CONFLICT);
-    let refused: Value = answered.json().await.unwrap();
+    let (status, refused) = arriving.await.unwrap();
+    assert_eq!(status, StatusCode::CONFLICT);
     assert_eq!(refused["error"], "PAYOUTS_BLOCKED", "{refused}");
     assert_eq!(entries_of(&money, &paid).await, 0);
 }
@@ -671,12 +671,7 @@ async fn a_payout_and_a_refund_of_a_recorded_payment_are_confirmed_under_a_stop(
     assert_eq!(status, StatusCode::OK, "{answer}");
     stop(&money, &generated(12), None).await;
 
-    let (status, confirmed) = money
-        .post_json(
-            "/ledger/payouts/confirm",
-            &json!({ "paymentId": sent.payment_id }).to_string(),
-        )
-        .await;
+    money.payout_confirmed_as_0_22_0_did(&sent.payment_id).await;
     let (refund_status, refund) = money
         .post_json(
             "/ledger/refund-decisions",
@@ -693,7 +688,6 @@ async fn a_payout_and_a_refund_of_a_recorded_payment_are_confirmed_under_a_stop(
         )
         .await;
 
-    assert_eq!(status, StatusCode::OK, "{confirmed}");
     assert_eq!(refund_status, StatusCode::OK, "{refund}");
 }
 
@@ -702,15 +696,16 @@ async fn the_same_payout_sent_many_times_at_once_is_recorded_once_and_answered_t
     let money = enforcing().await;
     let paid = paid(&money).await;
 
+    let request = payout_of(&money, &paid, FEE).await;
     let answers = concurrently(8, || {
-        let request = payout_of(&money, &paid, FEE);
-        async move { request.send().await.unwrap().status() }
+        let request = request.try_clone().unwrap();
+        async move { answered(request).await.0 }
     })
     .await;
 
     assert_eq!(answers, [StatusCode::OK; 8]);
     assert_eq!(entries_of(&money, &paid).await, 1);
-    let (status, refused) = money.send_once(payout_of(&money, &paid, FEE - 1)).await;
+    let (status, refused) = answered(payout_of(&money, &paid, FEE - 1).await).await;
     assert_eq!(status, StatusCode::CONFLICT, "{refused}");
     assert_eq!(refused["error"], "PAYOUT_RECORDED_OTHERWISE", "{refused}");
     let other_merchant = Paid {
@@ -743,10 +738,8 @@ async fn payouts_sent_at_once_with_a_stop_are_each_recorded_or_refused_and_none_
     });
     let mut paying = Vec::new();
     for paid in &all {
-        let request = payout_of(&money, paid, FEE);
-        paying.push(tokio::spawn(async move {
-            request.send().await.unwrap().status()
-        }));
+        let request = payout_of(&money, paid, FEE).await;
+        paying.push(tokio::spawn(async move { answered(request).await.0 }));
     }
     assert_eq!(stopping.await.unwrap(), StatusCode::OK);
     for answer in paying {

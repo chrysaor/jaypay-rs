@@ -16,20 +16,24 @@ async fn held_by_a_batch(banking: &Banking) -> String {
     key_of(&body)
 }
 
-async fn restrict_transfers(banking: &Banking) {
-    let mut tx = banking.database.begin().await.unwrap();
-    sqlx::raw_sql(include_str!("fixtures/remittance_only.sql"))
-        .execute(&mut *tx)
-        .await
-        .unwrap();
-    tx.commit().await.unwrap();
+async fn never_admitted(banking: &Banking, key: &str) {
+    for delete in [
+        "DELETE FROM admitted_remittance WHERE request_id = $1",
+        "DELETE FROM approved_remittance WHERE request_id = $1",
+    ] {
+        sqlx::query(delete)
+            .bind(key)
+            .execute(banking.database.pool())
+            .await
+            .unwrap();
+    }
 }
 
 #[tokio::test]
 async fn transfer_boundary_rejects_another_key_even_for_a_known_destination() {
     let banking = registered().await;
-    restrict_transfers(&banking).await;
     let key = held_by_a_batch(&banking).await;
+    banking.remittance.approve_nothing_more();
     let alias = format!("remittance-{}-transfer", new_request_id());
     for other in ["settlement-10", "settlement-10-2", &alias, &key] {
         let (status, _) = banking.transfer(other, "100-1", "5000").await;
@@ -51,12 +55,17 @@ async fn approve_remittance(banking: &Banking, id: &str) {
     .execute(banking.database.pool())
     .await
     .unwrap();
+    banking.remittance.approve(
+        &format!("remittance-{id}-transfer"),
+        "KB bank",
+        "100-1",
+        5000,
+    );
 }
 
 #[tokio::test]
 async fn transfer_boundary_keeps_a_separate_remittance_to_the_same_account() {
     let banking = registered().await;
-    restrict_transfers(&banking).await;
     let payout = held_by_a_batch(&banking).await;
     let id = new_request_id();
     let key = format!("remittance-{id}-transfer");
@@ -109,7 +118,6 @@ async fn transfer_boundary_never_adopts_an_old_pending_request() {
     .execute(banking.database.pool())
     .await
     .unwrap();
-    restrict_transfers(&banking).await;
     approve_remittance(&banking, &id).await;
     assert_eq!(
         banking.transfer(&key, "100-1", "5000").await.0,
@@ -122,7 +130,6 @@ async fn transfer_boundary_never_adopts_an_old_pending_request() {
 #[tokio::test]
 async fn transfer_boundary_rechecks_the_terms_of_an_admitted_remittance_before_retry() {
     let banking = registered().await;
-    restrict_transfers(&banking).await;
     let id = new_request_id();
     let key = format!("remittance-{id}-transfer");
     approve_remittance(&banking, &id).await;
@@ -163,14 +170,14 @@ async fn transfer_boundary_rechecks_the_terms_of_an_admitted_remittance_before_r
 #[tokio::test]
 async fn transfer_boundary_allows_inquiry_after_a_lost_answer_but_no_second_send() {
     let banking = registered().await;
-    let key = "settlement-10";
+    let key = &support::new_transfer_id();
     banking.bank.lose_answers("100-1");
     assert_eq!(
         banking.transfer(key, "100-1", "5000").await.0,
         reqwest::StatusCode::SERVICE_UNAVAILABLE
     );
     assert_eq!(banking.bank.sent(key), 1);
-    restrict_transfers(&banking).await;
+    never_admitted(&banking, key).await;
     assert_eq!(
         banking.transfer(key, "100-1", "5000").await.0,
         reqwest::StatusCode::INTERNAL_SERVER_ERROR

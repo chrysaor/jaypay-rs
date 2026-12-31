@@ -133,16 +133,13 @@ async fn an_answer_that_settles_nothing_is_asked_again_and_holds_no_other_mercha
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_first_account_asked_before_the_old_sender_is_closed_waits_and_is_designated_after() {
+async fn a_first_account_refused_with_a_conflict_the_job_does_not_know_waits_and_is_designated_after()
+ {
     let service = designating().await;
     let job = service.first_payout_accounts("one");
     service.merchant().await;
     for turn in 1..=2 {
-        answers(
-            &service,
-            409,
-            json!({ "error": "OLD_PAYOUT_SENDER_NOT_CLOSED" }),
-        );
+        answers(&service, 409, json!({ "error": "NOT_YET" }));
         run(&service, &job).await;
         assert_eq!(
             kept(&service).await,

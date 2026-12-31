@@ -1,10 +1,10 @@
 # Payout obligation unproven
 
-money-service keeps one row of `payout_obligation` for the payout of a payment, with the debit that backs it. A payout recorded before the table existed gets its row from a worker and from the requests that meet it, and only when the ledger proves it. `PayoutObligationUnproven` fires while a row of `payout_obligation_unproven` is open. [observability.md](../observability.md) lists the reasons.
+money-service keeps one row of `payout_obligation` for the payout of a payment, with the debit that backs it. A payout recorded before the table existed gets its row from a worker, which looks at it once, or from the record of a refund of its payment, and only when the ledger proves it. `PayoutObligationUnproven` fires while a row of `payout_obligation_unproven` is open. [observability.md](../observability.md) lists the reasons.
 
 ## What waits
 
-- The payout keeps its entry and `POST /ledger/payouts` answers it as recorded.
+- The payout keeps its entry, and [`POST /ledger/payout-batches/payouts`](../api-contract.md#post-ledgerpayout-batchespayouts) answers `PAYOUT_RECORDED_OTHERWISE` for its payment, so no batch pays it again.
 - A refund of the payment answers 500 and stays `REQUESTED` on payment-service, because the ledger does not say whether it is before or after the payout. A row of `refund_line_unproven` keeps it, and `RefundLineUnproven` and `RefundNotRecorded` follow.
 - No money moves for the refund on either side until the payout is proved.
 
@@ -13,7 +13,7 @@ money-service keeps one row of `payout_obligation` for the payout of a payment, 
 1. Read the rows: `SELECT entry_key, reason, seen_at FROM payout_obligation_unproven ORDER BY seen_at`.
 2. Read the lines and the command of the payout: `SELECT account_type, account_owner, amount FROM ledger_line WHERE entry_key = $1` and `SELECT operation, fingerprint FROM ledger_command WHERE entry_key = $1`.
 3. Find the debit of the payment in `wallet_change` under the request id `payment-<paymentId>-decrease`, its payer and its merchant.
-4. When the debit exists and backs this payout, let payment-service ask again: the next run of `pay-merchants-by-batch` asks for a payment that is held too, unless the hold is `ENTRY_NOT_POSTABLE`, which `POST /settlement/unpaid-payments/{paymentId}/settle-again` takes away first. A request that names the debit proves the payout and removes the row.
+4. When the debit exists and backs this payout, nothing proves it by itself: no request for a payout proves one since 0.23.0, see [decision 0325](../decisions/0325-a-merchant-is-paid-by-batch-and-in-no-other-way.md), and the worker does not look at the entry again. Only the record of a refund of the payment under that debit proves the payout and removes the row. Report it with the entry, the reason and the debit, and leave the row.
 5. When the reason is `DEBIT_OF_ANOTHER_OBLIGATION` or the debit is that of another payment, two payouts claim one debit. Nothing corrects the ledger yet, see [#34](https://github.com/chrysaor/jaypay-rs/issues/34). Report it with both keys and leave the refund `REQUESTED`.
 
 ## A refund the ledger cannot place

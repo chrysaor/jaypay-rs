@@ -108,7 +108,7 @@ No request, setting or job of 0.23.0 copies a row a second time, and this page h
 
 ## A payment 0.22.0 quoted after the upgrade
 
-An instance of payment-service 0.22.0 that runs after the payouts were kept can quote a paid payment and record its payout in the ledger without writing a row of `payout`, for example when it asks banking-service of 0.23.0 for a preparation, which that service no longer takes. No start reads that. The batches take a quoted payment only with the mark they write themselves, so the payment stays `PAID` and no run pays it.
+An instance of payment-service 0.22.0 that runs after the payouts were kept can quote a paid payment without writing a row of `payout`. Beside a money-service of 0.22.0 it also records the payout in the ledger. A money-service of 0.23.0 answers 404 to that record, decision [0325](../decisions/0325-a-merchant-is-paid-by-batch-and-in-no-other-way.md), so the ledger holds nothing of it and the instance asks again at each run. No start reads that. The batches take a quoted payment only with the mark they write themselves, so the payment stays `PAID` and no run pays it.
 
 The Unpaid payments page of the settlement site and `GET /settlement/unpaid-payments` list it with the reason `PAYOUT_QUOTED_OUTSIDE_THE_BATCHES`, before any other reason, `jaypay_settlement_unpaid_payments` counts it under that reason and `PaidPaymentNotPaidOut` fires an hour after its payout was due.
 

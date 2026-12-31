@@ -15,7 +15,7 @@ use money_service::{
         web::{payout_ledger_lift_routes, reconciliation_routes},
     },
     application::{
-        Asked, AskedReads, Caller, Claim, Ended, Freshness, Pace, Read, ReadRefused,
+        Asked, AskedReads, Caller, Claim, Ended, Freshness, Pace, PayoutRounds, Read, ReadRefused,
         ReconciliationBooks, ReconciliationTiming, SlotRun, Unread,
     },
     domain::{
@@ -292,7 +292,7 @@ async fn two_instances_keep_one_run_for_a_slot() {
 
     let (one, other) = tokio::join!(first.run_slot(), second.run_slot());
     let mut ran = [one.unwrap(), other.unwrap()];
-    ran.sort_by_key(|run| matches!(run, SlotRun::ClaimedElsewhere));
+    ran.sort_by_key(|run| matches!(run, SlotRun::NoDecision));
 
     assert_eq!(
         ran,
@@ -301,7 +301,7 @@ async fn two_instances_keep_one_run_for_a_slot() {
                 RunOutcome::Completed,
                 ControlResult::NotApplicable
             )),
-            SlotRun::ClaimedElsewhere,
+            SlotRun::NoDecision,
         ]
     );
     assert_eq!(
@@ -403,7 +403,7 @@ async fn an_instance_that_dies_after_its_claim_leaves_a_run_the_sweep_abandons()
 
     assert!(died.unwrap_err().is_panic());
     assert_eq!(running, 1);
-    assert_eq!(ran, SlotRun::ClaimedElsewhere);
+    assert_eq!(ran, SlotRun::NoDecision);
     assert_eq!(
         bare.run(run_id).await,
         ("ABANDONED".to_owned(), Some("INCOMPLETE".to_owned()))
@@ -448,7 +448,7 @@ async fn a_result_that_comes_after_its_run_was_abandoned_is_not_kept() {
     let late = bare.instance("late", timing(Duration::from_secs(5)));
     let claim = late
         .store()
-        .claim_slot(AN_HOUR, Duration::from_secs(5))
+        .claim_round_or_monitor(None, AN_HOUR, Duration::from_secs(5))
         .await
         .unwrap()
         .unwrap();
@@ -476,7 +476,7 @@ async fn a_result_that_comes_after_its_deadline_is_kept_as_timed_out() {
     let late = bare.instance("late", timing(Duration::from_secs(5)));
     let claim = late
         .store()
-        .claim_slot(AN_HOUR, Duration::from_secs(5))
+        .claim_round_or_monitor(None, AN_HOUR, Duration::from_secs(5))
         .await
         .unwrap()
         .unwrap();
@@ -1296,7 +1296,7 @@ async fn a_mismatch_opens_the_block_of_the_ledger_and_the_next_one_is_an_observa
     let store = instance.store();
 
     let first = store
-        .claim_slot(AN_HOUR, Duration::from_secs(5))
+        .claim_round_or_monitor(None, AN_HOUR, Duration::from_secs(5))
         .await
         .unwrap()
         .unwrap();
@@ -1367,7 +1367,7 @@ async fn a_scheduled_run_that_is_not_read_opens_an_evidence_gap_and_a_run_asked_
     assert_eq!(bare.revision().await, AT_ITS_BIRTH);
 
     let scheduled = store
-        .claim_slot(AN_HOUR, Duration::from_secs(5))
+        .claim_round_or_monitor(None, AN_HOUR, Duration::from_secs(5))
         .await
         .unwrap()
         .unwrap();
@@ -1395,7 +1395,7 @@ async fn a_complete_read_taken_after_an_evidence_gap_closes_it_and_one_taken_bef
     let before = store.start(Duration::from_secs(5)).await.unwrap();
     let read_before = store.read(&before).await.unwrap();
     let scheduled = store
-        .claim_slot(AN_HOUR, Duration::from_secs(5))
+        .claim_round_or_monitor(None, AN_HOUR, Duration::from_secs(5))
         .await
         .unwrap()
         .unwrap();
@@ -1431,7 +1431,7 @@ async fn a_mismatch_closes_an_evidence_gap_only_together_with_the_block_of_the_l
     let instance = bare.instance("finding", timing(Duration::from_secs(5)));
     let store = instance.store();
     let scheduled = store
-        .claim_slot(AN_HOUR, Duration::from_secs(5))
+        .claim_round_or_monitor(None, AN_HOUR, Duration::from_secs(5))
         .await
         .unwrap()
         .unwrap();
@@ -1496,7 +1496,7 @@ async fn a_run_of_another_incarnation_opens_the_block_of_the_ledger_and_closes_n
     let instance = bare.instance("restored", timing(Duration::from_secs(5)));
     let store = instance.store();
     let scheduled = store
-        .claim_slot(AN_HOUR, Duration::from_secs(5))
+        .claim_round_or_monitor(None, AN_HOUR, Duration::from_secs(5))
         .await
         .unwrap()
         .unwrap();
@@ -1519,7 +1519,7 @@ async fn a_run_the_sweep_abandons_opens_an_evidence_gap_and_its_late_mismatch_ad
     let instance = bare.instance("late", timing(Duration::from_secs(5)));
     let store = instance.store();
     let claim = store
-        .claim_slot(AN_HOUR, Duration::from_secs(5))
+        .claim_round_or_monitor(None, AN_HOUR, Duration::from_secs(5))
         .await
         .unwrap()
         .unwrap();
@@ -1660,7 +1660,7 @@ async fn the_gate_of_a_payout_is_closed_by_a_scheduled_run_past_its_deadline_tha
 
     let scheduled = instance
         .store()
-        .claim_slot(AN_HOUR, Duration::from_secs(5))
+        .claim_round_or_monitor(None, AN_HOUR, Duration::from_secs(5))
         .await
         .unwrap()
         .unwrap();
@@ -1683,7 +1683,7 @@ async fn the_gate_of_a_payout_is_closed_by_an_open_block_of_a_run_and_opens_when
     let instance = bare.instance("failing", timing(Duration::from_secs(5)));
     let scheduled = instance
         .store()
-        .claim_slot(AN_HOUR, Duration::from_secs(5))
+        .claim_round_or_monitor(None, AN_HOUR, Duration::from_secs(5))
         .await
         .unwrap()
         .unwrap();
@@ -1901,7 +1901,7 @@ async fn a_lift_by_reconciliation_closes_only_the_block_it_names_and_leaves_an_e
     let (lifting, block) = Lifting::with_a_mismatch_found().await;
     let store = lifting.instance.store();
     let scheduled = store
-        .claim_slot(AN_HOUR, Duration::from_secs(5))
+        .claim_round_or_monitor(None, AN_HOUR, Duration::from_secs(5))
         .await
         .unwrap()
         .unwrap();
@@ -1978,7 +1978,7 @@ async fn a_run_of_an_algorithm_the_control_does_not_accept_neither_lifts_nor_clo
     let (lifting, block) = Lifting::with_a_mismatch_found().await;
     let store = lifting.instance.store();
     let scheduled = store
-        .claim_slot(AN_HOUR, Duration::from_secs(5))
+        .claim_round_or_monitor(None, AN_HOUR, Duration::from_secs(5))
         .await
         .unwrap()
         .unwrap();
@@ -2021,7 +2021,7 @@ async fn a_lift_by_reconciliation_is_refused_for_a_block_that_is_not_of_the_ledg
     let lifting = Lifting::of(Bare::start().await).await;
     let store = lifting.instance.store();
     let scheduled = store
-        .claim_slot(AN_HOUR, Duration::from_secs(5))
+        .claim_round_or_monitor(None, AN_HOUR, Duration::from_secs(5))
         .await
         .unwrap()
         .unwrap();
@@ -2220,7 +2220,7 @@ async fn a_complete_read_of_an_empty_ledger_closes_an_evidence_gap() {
     let instance = bare.instance("empty", timing(Duration::from_secs(5)));
     let store = instance.store();
     let scheduled = store
-        .claim_slot(AN_HOUR, Duration::from_secs(5))
+        .claim_round_or_monitor(None, AN_HOUR, Duration::from_secs(5))
         .await
         .unwrap()
         .unwrap();
@@ -2239,7 +2239,8 @@ async fn a_complete_read_of_an_empty_ledger_closes_an_evidence_gap() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn runs_still_end_while_the_row_of_the_control_is_missing_and_write_no_block() {
+async fn while_the_row_of_the_control_is_missing_a_run_asked_for_still_ends_no_slot_is_claimed_and_no_block_is_written()
+ {
     let bare = Bare::holding(LOPSIDED).await;
     sqlx::raw_sql("DELETE FROM payout_control")
         .execute(bare.postgres.owner().await.pool())
@@ -2252,11 +2253,11 @@ async fn runs_still_end_while_the_row_of_the_control_is_missing_and_write_no_blo
     let read = store.read(&found).await.unwrap();
     let ended = store.finish(&found, &read).await.unwrap();
     let scheduled = store
-        .claim_slot(AN_HOUR, Duration::from_secs(5))
+        .claim_round_or_monitor(None, AN_HOUR, Duration::from_secs(5))
         .await
-        .unwrap()
         .unwrap();
-    let failed = store.not_read(&scheduled, &unread()).await.unwrap();
+    let asked = store.start(Duration::from_secs(5)).await.unwrap();
+    let failed = store.not_read(&asked, &unread()).await.unwrap();
     let left = store.start(Duration::from_secs(5)).await.unwrap();
     bare.overdue(left.run_id).await;
     let swept = store.sweep(Duration::from_millis(200)).await.unwrap();
@@ -2265,6 +2266,7 @@ async fn runs_still_end_while_the_row_of_the_control_is_missing_and_write_no_blo
         ended,
         Ended::Kept(RunOutcome::Completed, ControlResult::Mismatch)
     );
+    assert!(scheduled.is_none());
     assert_eq!(
         failed,
         Ended::Kept(RunOutcome::Failed, ControlResult::Incomplete)
@@ -2349,7 +2351,7 @@ async fn an_evidence_gap_of_an_earlier_incarnation_is_closed_by_a_complete_read_
     let instance = bare.instance("after-restore", timing(Duration::from_secs(5)));
     let store = instance.store();
     let scheduled = store
-        .claim_slot(AN_HOUR, Duration::from_secs(5))
+        .claim_round_or_monitor(None, AN_HOUR, Duration::from_secs(5))
         .await
         .unwrap()
         .unwrap();

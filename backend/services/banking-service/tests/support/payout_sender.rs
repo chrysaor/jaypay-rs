@@ -89,18 +89,18 @@ impl Sender {
             support::url(support::serve(Router::new().route(GRANT, post(grant))).await),
             support::business_zone(),
         )
-        .unwrap()
-        .with_simulated_payouts();
+        .unwrap();
         let service = banking_service::banking(
             banking.database.clone(),
             banking.members.start().await,
             banking.bank.clone(),
             metrics.clone(),
             support::TEST_TIMEOUT,
+            banking.remittance.proofs.clone(),
         )
         .unwrap();
         let (verifier, remittance, payment) = callers().await;
-        let routes = banking_service::banking_routes(Arc::new(service), Some(client));
+        let routes = banking_service::router(Arc::new(service), client);
         Self {
             console: support::serve(routes.clone()).await,
             address: support::serve(guard(routes, Guard::proven(NAME, &metrics, verifier))).await,

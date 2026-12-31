@@ -802,13 +802,10 @@ async fn entries_of_the_other_flows(money: &Money, payer: &str) {
     money
         .pay("payment-71-decrease", payer, &merchant, 3_000, "90")
         .await;
-    done(
-        money,
-        "/ledger/payouts",
-        json!({"paymentId": "71", "debitRequestId": "payment-71-decrease", "merchantId": merchant, "amount": 2_910}),
-    )
-    .await;
-    done(money, "/ledger/payouts/confirm", json!({"paymentId": "71"})).await;
+    money
+        .payout_recorded(&json!({"paymentId": "71", "debitRequestId": "payment-71-decrease", "merchantId": merchant, "amount": 2_910}))
+        .await;
+    money.payout_confirmed_as_0_22_0_did("71").await;
     done(
         money,
         "/ledger/bank-claims/paid-twice",

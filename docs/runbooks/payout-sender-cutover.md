@@ -24,19 +24,19 @@ Use read-only requests for this assessment. On 0.22.0 the handover command is go
 | Verify | Run the actual old binary with the recorded digest and platform. Test both fresh and already-established writer and sender paths. Require an explicit denial or observed termination for each path, plus unchanged protected rows and zero bank calls or late movements. A timeout or the absence of traffic is insufficient. |
 | Roll back stopped | Reassert both gate closures before changing the application version. Roll back only to a release that understands `MONEY` and the current schema. Confine pre-handover binaries to isolated denial probes. If no compatible release exists, remain stopped and fix forward. Keep `MONEY`, the global stop and zero grants. Preserve the new records and leave old roles, credentials and sender access revoked. Repeat the denial and no-effect probes after rollback. |
 
-Set `BANKING_PREPARE_PAYOUTS` and `MONEY_PAYOUT_DISPATCH_GRANTS` to `false` during the stopped rehearsal of the gates above: [the value files set them](#where-the-switches-are-on), so leaving them out of an overlay no longer turns them off. Migration 0021 adds empty tables for approved and admitted remittances. Set `REMITTANCE_TRANSFER_PROOFS` to `false` too. The cutover itself switches them on under the stop, in [the order of the switches](#the-order-of-the-switches).
+No value turns the batches, the payout accounts or the proof of a transfer off, decision [0325](../decisions/0325-a-merchant-is-paid-by-batch-and-in-no-other-way.md): the stopped rehearsal of the gates above runs under the stop of every payout and with the limits at 0. Migration 0021 adds empty tables for approved and admitted remittances.
 
-The proof read shares request capacity with the waiting remittance. A single instance with `WORK_AT_ONCE=1` cannot serve both at once. Before enabling this path, test with concurrent senders and keep capacity available for proof reads. At saturation expect 503 `SERVICE_BUSY` on the read, no new approval and a remittance in `TRANSFERRING`. After capacity returns, verify inquiry and recovery with the same key and a single debit and transfer.
+The proof read shares request capacity with the waiting remittance. A single instance with `WORK_AT_ONCE=1` cannot serve both at once. Test with concurrent senders and keep capacity available for proof reads. At saturation expect 503 `SERVICE_BUSY` on the read, no new approval and a remittance in `TRANSFERRING`. After capacity returns, verify inquiry and recovery with the same key and a single debit and transfer.
 
-Before any future isolated test, stop old writers and reconcile open transfers. Check the direct identities in both directions. Verify that every remittance instance can serve the proof before testing restricted banking with `SERVICE_REMITTANCE_URL`. Banking writes the approval on the first matching request. Never seed it by hand. An older instance without the proof route leaves a new request unresolved. Inquire with the original key. For rollback, stop sending, preserve approvals and admissions and reconcile pending requests before withdrawing the reader. Never mix it with unrestricted writers, even during rollback.
+Before any future isolated test, stop old writers and reconcile open transfers. Check the direct identities in both directions. Verify that every remittance instance can serve the proof before banking-service of 0.23.0 is rolled out, which reads it at `SERVICE_REMITTANCE_URL`. Banking writes the approval on the first matching request. Never seed it by hand. An older instance without the proof route leaves a new request unresolved. Inquire with the original key. For rollback, stop sending, preserve approvals and admissions and reconcile pending requests before withdrawing the reader. Never mix it with unrestricted writers, even during rollback.
 
-Payment-service of 0.23.0 has no sender of one payout for each payment and no switch for the batches: the job `pay-merchants-by-batch` asks for them in every instance, decision [0323](../decisions/0323-the-sender-of-one-payout-for-each-payment-is-deleted.md). The closure of the old payouts, their preview and forecast and the handover of a payout were requests of earlier candidates of 0.23.0 and are in no release, so a database comes to 0.23.0 only after [its old payouts ended](old-payouts-before-0-23-0.md). What stays here is what an operator still does: the switches of banking-service and money-service, the seed of the payout accounts, the rows the two closures left, a restore, and the reads of a merchant that waits.
+Payment-service of 0.23.0 has no sender of one payout for each payment and no switch for the batches: the job `pay-merchants-by-batch` asks for them in every instance, decision [0323](../decisions/0323-the-sender-of-one-payout-for-each-payment-is-deleted.md). The closure of the old payouts, their preview and forecast and the handover of a payout were requests of earlier candidates of 0.23.0 and are in no release, so a database comes to 0.23.0 only after [its old payouts ended](old-payouts-before-0-23-0.md). What stays here is what an operator still does: the order of the rollout, the seed of the payout accounts, a restore, and the reads of a merchant that waits.
 
-`BANKING_PREPARE_PAYOUTS` and `BANKING_SIMULATE_PAYOUTS` are on in [the value files of this repository](#where-the-switches-are-on). banking-service sends [batches](../flow-states.md#a-batch-of-payouts-at-the-bank) since its migration 0027 and prepares them only with `BANKING_PREPARE_PAYOUTS`. The values send no money by themselves: a batch leaves only for a merchant whose payout account is designated and eligible, within limits above zero that the owner approved, and while no stop is in force. Apply payment migration 0069 and banking migration 0027 before starting the new binaries. Verify direct identities and follow [the order of the switches](#the-order-of-the-switches). Check one batch, one booking, one entry of the bank for the batch and one confirmation for each payment. A verified full return adds one entry for the batch and one reversal for each payment. Every run of `pay-merchants-by-batch` asks again for each open batch, so a batch that waited behind a stop or a full round is sent by the first run after the stop is lifted or a round has room, without a person. To turn the batches off, stop every payout, see [the stop](payout-stop.md). 0.22.0 does not read `payout_batch`, so none of its instances is [started again](release-flow.md#the-oldest-release-to-go-back-to).
+banking-service sends [batches](../flow-states.md#a-batch-of-payouts-at-the-bank) since its migration 0027, and no switch is left for it, decision [0325](../decisions/0325-a-merchant-is-paid-by-batch-and-in-no-other-way.md). The release sends no money by itself: a batch leaves only for a merchant whose payout account is designated and eligible, within limits above zero that the owner approved, and while no stop is in force. Apply payment migration 0069 and banking migration 0027 before starting the new binaries. Verify direct identities and follow [the order of the rollout](#the-order-of-the-rollout). Check one batch, one booking, one entry of the bank for the batch and one confirmation for each payment. A verified full return adds one entry for the batch and one reversal for each payment. Every run of `pay-merchants-by-batch` asks again for each open batch, so a batch that waited behind a stop or a full round is sent by the first run after the stop is lifted or a round has room, without a person. To turn the batches off, stop every payout, see [the stop](payout-stop.md). 0.22.0 does not read `payout_batch`, so none of its instances is [started again](release-flow.md#the-oldest-release-to-go-back-to).
 
 ### The requests of the cutover through the admin console
 
-The staff send the requests of the cutover through the admin listener of the gateway, signed in to the admin console. The gateway takes the staff member from the token and removes every staff header a caller sends itself, so the rows name the person who signed in. The customer site has none of these routes. All of them go away with the old sender once the cutover is over.
+The staff send the requests of the cutover through the admin listener of the gateway, signed in to the admin console. The gateway takes the staff member from the token and removes every staff header a caller sends itself, so the rows name the person who signed in. The customer site has none of these routes. All of them go away once the cutover is over.
 
 | Request | Path at the admin listener | Roles of the token |
 | --- | --- | --- |
@@ -47,56 +47,39 @@ The staff send the requests of the cutover through the admin listener of the gat
 - The console has no page for them. Send each with the access token of the staff member as `Authorization: Bearer`, the one the console itself sends. The gateway checks the token and answers 401 or 403 before any service is asked.
 - The stop and its lift stay on [the settlement site](payout-stop.md), and the limits in [the database](payout-budget-limits.md).
 
-### The order of the switches
+### What the services need to pay by batch
 
-Every switch below is off when no value names it and is read once, when an instance starts. [The value files of this repository set all of them](#where-the-switches-are-on). In an environment that holds payments, change them only while the stop of every payout is in force, one after the other, and roll the service out each time. After each, check every instance, not the service: an instance that still runs with the old value does the old thing.
+No switch is left at banking-service, money-service and remittance-service, decision [0325](../decisions/0325-a-merchant-is-paid-by-batch-and-in-no-other-way.md): the routes of the batches, of the payout accounts and of the proofs are always there, the ledger decides a round at each scheduled reconciliation, and banking-service delivers what the bank did with a batch.
 
-The switches work only where the services prove their names, `SERVICE_IDENTITY` `proven`. The routes of the batches, of the payout accounts and of the proofs take a caller by its token alone, and a caller whose name is only declared gets 403. `deploy/envs` and `infra/docker/compose.yaml` [prove them](compose-identity.md). `make verify STEPS=charts` fails on a file that sets a switch for a service whose name is only declared, and on a set of switches that leaves out one that another needs, `scripts/verify/payout_switches.py`.
+The routes take a caller by its token alone, so the services prove their names, `SERVICE_IDENTITY` `proven`, and a caller whose name is only declared gets 403. `deploy/envs` and `infra/docker/compose.yaml` [prove them](compose-identity.md). banking-service does not start without `SERVICE_REMITTANCE_URL`. `make verify STEPS=charts` fails on a file where payment-service, money-service, banking-service or remittance-service only declares its name, where banking-service has no address of remittance-service, and where payment-service is deployed without one of the three, `scripts/verify/payouts_by_batch.py`.
 
-### Where the switches are on
+### A new database pays nobody at first
 
-`infra/docker/compose.yaml` and the values of `deploy/envs/local`, `dev` and `prod` set all seven switches of the table below to `true`, [decision 0324](../decisions/0324-the-value-files-switch-the-payouts-by-batch-on.md). The rehearsal of `make compose-rehearsal` writes every one of them as `false` into its overlay and switches them on in the order of the table.
-
-**A new database pays nobody at first.** payment-service designates the first payout account of a merchant when it is admitted, and banking-service pays to an account only two banking days after its designation. So on a stack that `make up` or a first rollout starts from nothing:
+payment-service designates the first payout account of a merchant when it is admitted, and banking-service pays to an account only two banking days after its designation. So on a stack that `make up` or a first rollout starts from nothing:
 
 - A paid payment stays `PAID`. No payout of one payment exists, and no batch is made before the account is eligible and a limit is approved.
 - The merchant page shows the payout account as waiting until the job `designate-first-payout-accounts` designated it, and as designated and not paid to yet after that.
 - From 09:00 of the payout day the Payout batches page lists the merchant with why it waits, and an hour later `PaidPaymentNotPaidOut` fires and stays. It is true: the merchants are not paid.
 - `make smoke` and `make seed` approve no limit. [The limits](payout-budget-limits.md) start at 0, and a limit above zero is approved by two people each time.
 
-**An environment that holds payments** comes to 0.23.0 only after [its old payouts ended](old-payouts-before-0-23-0.md): payment-service of 0.23.0 does not start on a database where one is open. It takes the values under the stop of every payout, in [the order of the switches](#the-order-of-the-switches), and with [the seed](#the-seed-of-the-payout-accounts) of this page.
+**The bank.** banking-service has one bank, the simulated one, which also answers the top-ups and the transfers of the members. A granted batch is booked in that simulation, so no real money moves in any environment of this repository, `prod` among them. [The limits](../limitations.md#banking-service) name the one place to change when a real bank is connected.
 
-Before the old sender was deleted, rolling the values out was tried on a Compose stack with one instance of each service, where the old sender had paid 125 payments and three of its payouts were waiting for the bank. That candidate still had `PAYMENT_PREPARE_PAYOUTS`, and 0.23.0 refuses to start on such a database, so the trial is kept as what it showed then:
+### The order of the rollout
 
-| | Under the stop of every payout | Without a stop |
-| --- | --- | --- |
-| Payments that were paid and not tried yet | Stay `PAID`, nothing is sent | The same |
-| Payouts the old sender had open at the bank | Stay as they were, nothing asks the bank for a new transfer | The same |
-| Payments made afterwards | Stay `PAID`, in no batch | The same |
-| Transfers of the bank whose money moved twice for one payment | 0 | 0 |
+**An environment that holds payments** comes to 0.23.0 only after [its old payouts ended](old-payouts-before-0-23-0.md): payment-service of 0.23.0 does not start on a database where one is open. Every service stays on 0.22.0 until then, because money-service of 0.23.0 no longer records or confirms a payout of one payment and banking-service of 0.23.0 no longer takes its transfer. Roll 0.23.0 out under the stop of every payout, one service after the other, and check every instance, not the service:
 
-Neither sent money twice. With the nine values of that candidate set to `false` again, its old sender paid the 35 payments that had waited within two minutes after the stop was lifted, each once. No release has that way back, see [the stops](#stop-the-batches-once-they-are-on).
+| # | Service | What it brings | Check on every instance |
+| --- | --- | --- | --- |
+| 1 | remittance-service | The proof of a transfer of a member, which banking-service asks for from 3 on | `POST /remittance/transfer-proof` is no 404 |
+| 2 | money-service | The routes of the batches and the grants, and the reconciliation that decides a round | `POST /ledger/payout-batches/readiness` is no 404 |
+| 3 | banking-service | The payout accounts, the preparation of a batch and the delivery of what the bank did with it. A transfer is taken from remittance-service only | A read of a payout account is no 404 without a body, and one remittance of a member goes through |
+| 4 | payment-service | The job of the batches, after [the start read what the old sender left](old-payouts-before-0-23-0.md#what-the-start-does) | The instance started |
 
-**`BANKING_SIMULATE_PAYOUTS` in `prod`.** banking-service has one bank, the simulated one, which also answers the top-ups and the transfers of the members. The switch says that a granted batch is sent to that simulation. With preparation on and this switch off, banking-service keeps a batch and takes its grant and sends it nowhere, because no other sender of a batch exists. So `prod` has it on like every other file, and no real money moves in any environment of this repository. When a real bank is connected, read this value first: while it is on, the batches go to the simulation and no money reaches a merchant, whatever the other transfers use.
-
-| # | Switch | Service | What it adds | Check on every instance |
-| --- | --- | --- | --- | --- |
-| 1 | `MONEY_PAYOUT_DISPATCH_GRANTS` | money-service | The routes of the batches and the grants | `GET /ledger/payout-batches/recorded/{paymentId}` answers and is no 404 |
-| 2 | `BANKING_PAYOUT_ACCOUNTS` | banking-service | The routes of the payout accounts | A read of a payout account is no 404 without a body |
-
-Payment-service designates the first payout account of an admitted merchant without a switch. [Seed the payout accounts](#the-seed-of-the-payout-accounts) of the merchants that came from a release before 0.23.0 once 2 is on. After the two banking days a payout account waits:
-
-| # | Switch | Service | What it adds | Check on every instance |
-| --- | --- | --- | --- | --- |
-| 3 | `REMITTANCE_TRANSFER_PROOFS` | remittance-service | The proof of a transfer of a member, which banking-service asks for once 4 is on | One remittance of a member goes through after 4 |
-| 4 | `BANKING_PREPARE_PAYOUTS` with `BANKING_SIMULATE_PAYOUTS` | banking-service | The preparation of a batch, and the simulated bank for it | The instance started: it refuses to start with 4 and without 2, with simulation and without preparation, and without `SERVICE_REMITTANCE_URL` |
-| 5 | `BANKING_DELIVER_PAYOUT_EVIDENCE` | banking-service | The delivery of what the bank did with a batch to the ledger | `payout_batch_delivery` has no row that stays due |
-| 6 | `PAYOUT_DECIDING_ROUNDS` | money-service | The scheduled reconciliation of the ledger, each minute, decides a round: a clean one starts the next round and sets what the round used back to zero | Under the stop only that the instance started with the value: it refuses to start with anything but `true` or `false`. After the lift, `payout_round_id` in [the query below](#the-order-of-the-switches) |
-
-- 3 comes before 4 because an instance of banking-service with preparation on asks remittance-service for the proof of every transfer of a member, and one that gets none leaves the remittance in `TRANSFERRING`.
-- Payment-service runs the job of the batches in every instance whatever the switches say. While the routes of 1 or 2 answer 404, a run ends before it makes a batch and sends nothing, which `tests/old_sender_is_gone.rs` of payment-service keeps, and the payments stay `PAID`. So the stop of every payout stays until the last switch is on.
-- 6 comes before the limits and the lift. With it off nothing ever sets the amount of a round back, so once the batches used up the limit of the round every later batch is refused. It does nothing yet when it is switched on: it decides no round while the staff stop is in force or a limit is missing.
-- After the lift read whether the newest clean check of each instance of money-service decided a round. An empty `payout_round_id` on a row that ended after the lift names an instance that runs with 6 off, or a check that has not published its round yet, which the check after it does. One instance runs each check, so wait until every instance has a row that ended after the lift. An instance that is gone keeps its old row:
+- 1 comes before 3 because banking-service asks remittance-service for the proof of every transfer of a member, and one that gets none leaves the remittance in `TRANSFERRING`.
+- An instance of payment-service 0.22.0 that still runs beside 2 and 3 pays nobody: money-service answers 404 to the record of its payout, which it reads as no answer, so it writes no attempt and asks again at its next run, and banking-service answers 403 to a transfer it still sends for a payout recorded before. Nothing is recorded, stored or sent for either. A confirmation of a payout the bank answered for gets 404 too and is never recorded, which is why the old payouts end first.
+- [Seed the payout accounts](#the-seed-of-the-payout-accounts) of the merchants that came from a release before 0.23.0 once 3 is on. Payment-service designates the first payout account of a merchant it admits itself.
+- Payment-service runs the job of the batches in every instance. While money-service or banking-service of 0.22.0 answers 404 for a route of the batches or of the payout accounts, a run ends before it makes a batch and sends nothing, which `tests/old_sender_is_gone.rs` of payment-service keeps, and the payments stay `PAID`.
+- The scheduled reconciliation of the ledger decides a round each minute: a clean one starts the next round and sets what the round used back to zero. It decides no round while the staff stop is in force or a limit is missing. After the lift read whether the newest clean check of each instance of money-service decided a round. An empty `payout_round_id` on a row that ended after the lift names a check that has not published its round yet, which the check after it does, or an instance of 0.22.0. One instance runs each check, so wait until every instance has a row that ended after the lift. An instance that is gone keeps its old row:
 
   ```sql
   SELECT DISTINCT ON (instance) instance, run_id, ended_at, payout_round_id
@@ -105,7 +88,7 @@ Payment-service designates the first payout account of an admitted merchant with
   ORDER BY instance, run_id DESC;
   ```
 
-- After 6 come the limits, which are [approved only under the stop](payout-budget-limits.md) and by the owner. Without a limit no batch is granted.
+- Then come the limits, which are [approved only under the stop](payout-budget-limits.md) and by the owner. Without a limit no batch is granted.
 - The lift of the stop is the last step, after [the merchant reconciliation](merchant-reconciliation.md) and the [check of the payments against the ledger](payments-against-the-ledger.md) were read once more. The first run of the job after it sends the batches.
 - Going back is [a stop](#stop-the-batches-once-they-are-on), not the old sender.
 
@@ -120,37 +103,26 @@ No release from 0.23.0 on has an old sender to turn on, and [an instance of 0.22
 | Pause the job | Pause `pay-merchants-by-batch` on the Scheduled jobs page, as an admin, for seven days at most, see [the payouts of the merchants](scheduled-jobs.md#the-payouts-of-the-merchants) | New batches, and the settling of the payments of a batch that moved | What is at the bank already. A pause has no alert, so name it in the incident |
 | A corrected release | Roll it out under the stop of every payout, then lift the stop | Nothing by itself | The first run after the lift sends what waited, without a person |
 
-- Start with the stop of every payout when it is not clear what is wrong. The ledger enforces a stop for every instance at once, also for one that still runs an older value. A value is read by each instance when it starts.
+- Start with the stop of every payout when it is not clear what is wrong. The ledger enforces a stop for every instance at once.
 - Money is not lost by any of them. A payment that was not paid out stays `PAID`, what the merchant is owed stays in the ledger, and the Payout batches page [names why each merchant waits](#why-a-merchant-waits). Under a stop of every payout no row of a wait is written, and `GET /settlement/payout-stop` names the stop.
 - The limits are no stop: a limit is [changed only under the stop](payout-budget-limits.md) and by two people.
-- While the switches of money-service and banking-service exist, the batches can also be turned off by value: stop every payout first, then switch off in the opposite order of [the table](#the-order-of-the-switches), 6 first and only while `deciding_run_id` of `payout_control` is empty. A round that is being decided when 6 goes off keeps the payouts held, and nothing ends that hold. This turns the batches off, and the merchants are not paid until the batches are on again.
+- No value turns the batches off, decision [0325](../decisions/0325-a-merchant-is-paid-by-batch-and-in-no-other-way.md).
 
-### The closure of the old sender at the bank
+### What the closures left
 
-banking-service refuses a payout of the old sender, a request id that starts with `settlement-`, once `old_payout_sender_closure` has its row, see [its states](../flow-states.md#the-closure-of-the-old-payout-sender). The closure of the old payouts, a request of an earlier candidate of 0.23.0, wrote the row as its second step. Payment-service of 0.23.0 does not write it and sends no such payout, decision [0323](../decisions/0323-the-sender-of-one-payout-for-each-payment-is-deleted.md), so a database that never ran such a candidate has no row and needs none.
+An earlier candidate of 0.23.0 closed the sender of one payout for each payment in two steps, at the ledger and at the bank, and handed payouts over to the batches. No release has those requests, and 0.23.0 reads none of their rows, decision [0325](../decisions/0325-a-merchant-is-paid-by-batch-and-in-no-other-way.md): `old_payout_sender_closure` of banking-service, and `single_payout_grant_closure` and `payout_handover` of money-service, stay as they are until 0.24.0 drops them, see [what is left](../flow-states.md#what-the-payout-of-one-payment-left-at-the-ledger-and-at-the-bank). A database that never ran such a candidate has no row and needs none.
 
-```sql
-SELECT closed_at, staff, reason_code, reference, service, refused, last_refused_at, last_refused_request_id
-FROM old_payout_sender_closure;
-```
-
-No row means the old sender is open. After the closure `refused` counts the payouts that were turned away. A count that still grows names a sender that was not stopped: find it by `last_refused_request_id`, whose number after `settlement-` is the payment.
-
-The row is never deleted.
-
-A payout account is designated and changed with or without the row since 0.23.0: [the first designation](../api-contract.md#post-bankingpayout-accountsmerchantiddesignation) and [the change](../api-contract.md#put-bankingpayout-accountsmerchantid) no longer wait for it, decision [0323](../decisions/0323-the-sender-of-one-payout-for-each-payment-is-deleted.md).
-
-A payout that was `PENDING` at the closure keeps its row and is not sent again: the request answers 403 and counts as refused, also when the bank moved the money before and the answer was lost. Inquire with its request id. The inquiry settles it by what the bank holds, and the transfer moved at most once.
+A transfer of 0.22.0 that is `PENDING`, under a request id that starts with `settlement-`, keeps its row and is not sent again: banking-service takes a transfer from remittance-service only. Inquire with its request id. The inquiry settles it by what the bank holds, and the transfer moved at most once.
 
 ### After a restore of a database
 
-A backup of banking-service from before the closure brings the old sender back open, while the ledger stays closed. The restored database has no row of `old_payout_sender_closure`, no payout account, no attempt of a batch and no record of a transfer that was made after the backup. Nothing in 0.23.0 writes the row of the closure again.
+The restored database of banking-service has no payout account, no attempt of a batch and no record of a transfer that was made after the backup.
 
 What holds meanwhile:
 
-- No instance of 0.23.0 sends a payout of one payment, a request id that starts with `settlement-`, so the open sender has nobody that asks it. An instance of 0.22.0 would, which is one more reason that [none is started again](release-flow.md#the-oldest-release-to-go-back-to).
+- No instance of 0.23.0 sends a payout of one payment, a request id that starts with `settlement-`, and banking-service of 0.23.0 answers 403 to an instance of payment-service 0.22.0 that does. [None is started again](release-flow.md#the-oldest-release-to-go-back-to).
 - A batch that left before the restore is not sent again. `POST /banking/payout-batches/{batchId}/prepare` answers 409 and the inquiry 404 until an account is designated and its two banking days passed. After that banking-service asks the bank under the request id of the batch before it sends, finds the transfer and keeps it as a movement to book.
-- A payout account is designated and changed while the sender is open. Every merchant waits with `ACCOUNT_NOT_REGISTERED` until it has one again.
+- A payout account is designated and changed as on a new database. Every merchant waits with `ACCOUNT_NOT_REGISTERED` until it has one again.
 
 The order:
 
@@ -162,14 +134,14 @@ The order:
 
 With the bank that this repository runs, the records of the bank are tables of the same database and go back with it. A transfer that left after the backup is then unknown to everyone, and a batch leaves again by a new grant. No test and no rehearsal with this bank shows what a real bank answers, so step 2 compares with the statement.
 
-A restore of money-service loses the closure of the single grant, the handovers and the batches of after the backup. Follow [a payout control after a recovery](payout-control-incarnation.md) first: nothing is paid before its adoption. Nothing in 0.23.0 closes the single grant again, and no instance of 0.23.0 asks for a grant of one payment. A payout that an earlier candidate of 0.23.0 handed over after the backup is in no batch of the restored ledger, and the payments of it that 0.23.0 keeps are in `payout_preparation` with `batch_source` `HANDOVER`: list them and bring them to the owner. No test restores the database of money-service or of payment-service.
+A restore of money-service loses the batches of after the backup. Follow [a payout control after a recovery](payout-control-incarnation.md) first: nothing is paid before its adoption. No instance of 0.23.0 asks for a grant of one payment, and the ledger gives none. A payout that an earlier candidate of 0.23.0 handed over after the backup is in no batch of the restored ledger, and the payments of it that 0.23.0 keeps are in `payout_preparation` with `batch_source` `HANDOVER`: list them and bring them to the owner. No test restores the database of money-service or of payment-service.
 
 ### The seed of the payout accounts
 
 A merchant admitted by a release before 0.23.0 can be without a row of `first_payout_account`, so nothing designates its payout account and no batch pays it. The seed writes those rows from the funding account each merchant is paid to at that moment, see [the route](../api-contract.md#post-paymentpayout-accountsseed) and [the states](../flow-states.md#the-first-payout-account-of-a-merchant). [The preview](../api-contract.md#get-paymentpayout-accountspreview) says which merchants can be moved. The seed is the only way such a merchant gets a first payout account without naming one itself, so the two routes stay and no switch turns them off, decision [0323](../decisions/0323-the-sender-of-one-payout-for-each-payment-is-deleted.md). The order:
 
 1. Stop every payout, see [the stop](payout-stop.md): a merchant could change its funding account between the seed and a batch.
-2. Switch `BANKING_PAYOUT_ACCOUNTS` on and roll banking-service out, see [the order of the switches](#the-order-of-the-switches). An instance of banking-service with its switch off has no route for a payout account, so a designation that reaches it answers 404 and the row stays open for the next run of the job.
+2. Roll banking-service of 0.23.0 out, see [the order of the rollout](#the-order-of-the-rollout). An instance of banking-service 0.22.0 has no route for a payout account, so a designation that reaches it answers 404 and the row stays open for the next run of the job.
 3. Send `POST /payment/payout-accounts/seed` with one `runId` page by page, each with the `nextAfter` of the page before, until `nextAfter` is null. Add up `fixed`, `refused`, `skipped` and `notedBefore`.
 4. Send every page once more. This run fixes what the first skipped. Repeat until a whole run answers `fixed` 0 and `skipped` 0 on every page.
 5. Check that no admitted merchant is without a row. The query has to answer no row:
@@ -199,28 +171,6 @@ FROM first_payout_account WHERE merchant_asks_open > 0 ORDER BY merchant_asked_a
 
 - A row that stays here over several runs is a merchant banking-service holds no payout account for, or does not answer about. Compare with [`GET /banking/payout-accounts/{merchantId}`](../api-contract.md#get-bankingpayout-accountsmerchantid): 404 `PAYOUT_ACCOUNT_NOT_DESIGNATED` means that the request was not kept, and the merchant sends an account again. Nothing is to be done for the row itself, and no account is named in the place of the merchant.
 - The row leaves the list when the merchant names an account that is kept.
-
-### The closure of the single grant at the ledger
-
-money-service grants no payout of one payment once `single_payout_grant_closure` has its row, see [its states](../flow-states.md#the-closure-of-the-single-grant). The closure of the old payouts, a request of an earlier candidate of 0.23.0, wrote the row as its first step. Payment-service of 0.23.0 does not write it and asks for no grant of one payment, decision [0323](../decisions/0323-the-sender-of-one-payout-for-each-payment-is-deleted.md).
-
-```sql
-SELECT closed_at, staff, reason_code, reference, service, refused, last_refused_at, last_refused_attempt_key
-FROM single_payout_grant_closure;
-```
-
-No row means the single grant is open. It is also refused without the row while `payout_total_limit` has a row or the budget of the round is missing, so a refusal alone does not show the closure. After the closure `refused` counts what was turned away, and a count that grows names a sender of one payment that still runs, by its attempt key. The row is never deleted, and a release from before money migration `0111` does not read it: keep its instances stopped.
-
-### The handover of a payout at the ledger
-
-A payout of the old sender whose attempts were all proved not sent was handed over by an earlier candidate of 0.23.0 with `POST /ledger/payout-batches/handovers`, which payment-service of 0.23.0 does not send, see [the route](../api-contract.md#post-ledgerpayout-batcheshandovers) and [its states](../flow-states.md#the-handover-of-a-payout-to-the-batches). It answers only after the closure of the single grant and while the payouts are stopped.
-
-```sql
-SELECT payment_id, merchant_id, sent, attempts, run_id, staff, reason_code, reference, handed_over_at
-FROM payout_handover ORDER BY handed_over_at;
-```
-
-A refusal writes nothing and names its reason. `HAS_A_GRANT`, `SETTLED`, `CLAIMED_AS_PAID_TWICE`, `COMMAND_DIFFERS` and `OF_ANOTHER_INCARNATION` are payouts the batches would stop on, so they stayed with the old sender for a person to decide, and [0.23.0 starts only after each ended](old-payouts-before-0-23-0.md). A handover cannot be taken back: the row of `payout_batch_input` stays.
 
 ### Why a merchant waits
 
@@ -269,23 +219,23 @@ GROUP BY franchise_id ORDER BY franchise_id;
 
 Once there is a batch, its row says how many payments are linked and settled: `SELECT merchant_id, payout_day, payments, linked_payments, linked_at, outcome, settled_payments, settled_at, return_number FROM payout_batch ORDER BY payout_day DESC, merchant_id`.
 
-For an isolated cancellation rehearsal, keep senders stopped while applying money migrations 0085 and 0087 after 0084 and banking migrations 0023 and 0026. Migration 0087 records every closing there is as `CANCELLED`, and a ledger instance built before it cannot record a closing afterwards, so replace every ledger instance before the banking worker delivers. Upgrade the ledger receiver before the banking worker. Isolate old writers. Never convert an existing unverified cancellation into a release by hand. Keep operating switches off and limits at zero.
+For an isolated cancellation rehearsal, keep senders stopped while applying money migrations 0085 and 0087 after 0084 and banking migrations 0023 and 0026. Migration 0087 records every closing there is as `CANCELLED`, and a ledger instance built before it cannot record a closing afterwards, so replace every ledger instance before the banking worker delivers. Upgrade the ledger receiver before the banking worker. Isolate old writers. Never convert an existing unverified cancellation into a release by hand. Keep the stop in force and limits at zero.
 
 Use a synthetic batch whose processing transfer the simulated bank has definitively cancelled, or one to an account the simulated bank refuses. Inquire with its `batchId`. Check the `kind`, the number and `of_the_account` in `payout_batch_delivery` and the control incarnation and revision of the reservation in `payout_batch_attempt`. A lost reply leaves the same row due. A `HOLD` requires reconciliation. On rollback stop delivery and keep all rows. Before restarting any writer, reconcile pending, held and previously acknowledged batches against bank evidence and ledger usage.
 
-Without simulation the [preparation route](../api-contract.md#post-bankingpayout-batchesprepare) is granted a reservation without a bank call. The reservation stays open and counts as unresolved. A later request for the same batch sends it once simulation is on, the stop is lifted and the bank has no record of the key, so close such a reservation or expect that send before the stop is lifted. Banking-service of 0.23.0 does not send under a grant of a ledger of 0.22.0, which does not name the revision of the reservation. Preserve legacy permits so that the drain and denial probes can account for earlier requests. Use the isolated route with synthetic attempts when exercising the new grant contract. See [0228](../decisions/archive/0.22.0/0228-bankings-first-dispatch-grant-keeps-the-original-control-version.md).
+Banking-service of 0.23.0 does not send under a grant of a ledger of 0.22.0, which does not name the revision of the reservation. Preserve legacy permits so that the drain and denial probes can account for earlier requests. See [0228](../decisions/archive/0.22.0/0228-bankings-first-dispatch-grant-keeps-the-original-control-version.md).
 
-Before enabling a sender, check that the statement matcher compares the bank transaction number with the [confirmed movement](../testing.md#models) in the same snapshot. Rehearse a correction that replaces transaction 100 with 101 under the same request and amount before the first match. The payout must stay unresolved. The reservation key alone cannot establish that match. Keep dispatch off until this check passes. The [payout matching tests](../../backend/services/money-service/tests/cash_pass/payouts.rs) play that correction on fixture rows, [0230](../decisions/archive/0.22.0/0230-a-reserved-payout-is-matched-only-with-the-line-its-receipt-names.md). They do not replace the rehearsal in the environment.
+Check that the statement matcher compares the bank transaction number with the [confirmed movement](../testing.md#models) in the same snapshot. Rehearse a correction that replaces transaction 100 with 101 under the same request and amount before the first match. The payout must stay unresolved. The reservation key alone cannot establish that match. The [payout matching tests](../../backend/services/money-service/tests/cash_pass/payouts.rs) play that correction on fixture rows, [0230](../decisions/archive/0.22.0/0230-a-reserved-payout-is-matched-only-with-the-line-its-receipt-names.md). They do not replace the rehearsal in the environment.
 
-A hold that reaches the ledger after the statement matcher closed the payout changes neither the match nor the result of its day. Decide again how the matcher treats such a hold before enabling a sender or the delivery of payout evidence.
+A hold that reaches the ledger after the statement matcher closed the payout changes neither the match nor the result of its day. Decide again how the matcher treats such a hold.
 
-Keep `BANKING_DELIVER_PAYOUT_EVIDENCE=false` in Compose and all clusters until the cutover reaches that switch in [the order of the switches](#the-order-of-the-switches). Before that, test the worker only with synthetic evidence and a simulated ledger. It cannot ask a bank to move money. Verify that a new `LANDED` observation and its delivery record commit together. Inventory earlier observations without delivery records before any rollout. A migration does not authorize sending historical evidence. Check the receiving version and service identity on every replica first.
+banking-service delivers what the bank did with a batch in every environment, without a switch, decision [0325](../decisions/0325-a-merchant-is-paid-by-batch-and-in-no-other-way.md). The worker cannot ask a bank to move money. Verify that a new `LANDED` observation and its delivery record commit together. Inventory earlier observations without delivery records before any rollout. A migration does not authorize sending historical evidence. Check the receiving version and service identity on every replica first.
 
 Read `payout_batch_delivery` by batch, see [its states](../flow-states.md#a-batch-of-payouts-at-the-bank). Another instance can claim a row without `acknowledged_at` once `due_at` has passed. Compare the original transaction and amount with the ledger after an unknown reply. An acknowledged row records acceptance at that time, and a later contradiction adds a `HOLD`. Leave a held batch unresolved and reconcile the original confirmation, bank observations, any return and the statement. A conflicting observation during delivery can arrive after the ledger committed. A hold cannot reverse that entry. Never delete a hold, create another attempt or release a limit to make a retry succeed.
 
-A committed movement frees unresolved capacity in money-service. Its charge for the original round stays in place. A hold in the ledger counts the reservation as unresolved again, even in a later round. Until the ledger commits the [hold](../api-contract.md#post-ledgerpayoutsevidence-holds), another grant can consume that capacity. Count both reservations even if that exceeds a limit. Keep dispatch stopped and reconcile both attempts. See [0226](../decisions/archive/0.22.0/0226-banking-reports-conflicting-payout-evidence-to-the-ledger.md).
+A committed movement frees unresolved capacity in money-service. Its charge for the original round stays in place. A hold in the ledger counts the batch as unresolved again, even in a later round, see [the evidence of a batch](../api-contract.md#post-ledgerpayout-batchesevidence).
 
-Keep delivery off until every ledger instance has money migration 0092 and its route for the evidence of a batch. A row that no receiver takes stays due, and nothing is lost.
+A row that no receiver takes, as while an instance of the ledger is older than money migration 0092, stays due, and nothing is lost.
 
 ### Held batches
 
@@ -329,7 +279,7 @@ WHERE r.batch_id = '<batch id>' ORDER BY r.release_id;
 
 banking-service numbers its own holds in `payout_batch_delivery.hold_number`, with the cause in `held_because`. It does not hear of a release, and a state of the records of the bank it held once makes no second hold. When the records change again, it sends a hold with the next number and the batch is held again.
 
-To stop delivery, keep the switch off and wait for in-flight requests to finish. Preserve the delivery rows and inspect outstanding attempts before rolling back. Review all outstanding holds before any restart. A banking-service of 0.22.0 reads none of the batch tables.
+To stop delivery, stop banking-service and wait for in-flight requests to finish. Preserve the delivery rows and inspect outstanding attempts before rolling back. Review all outstanding holds before any restart. A banking-service of 0.22.0 reads none of the batch tables.
 
 An unknown outcome requires inquiry. A later return or hold can cause a conflict even after a successful commit. Preserve the original evidence and never resend the batch on that basis.
 

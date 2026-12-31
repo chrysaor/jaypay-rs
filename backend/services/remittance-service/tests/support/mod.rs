@@ -203,7 +203,6 @@ impl Remittance {
                 AMOUNT_MAX,
                 approvals.clone(),
                 gate,
-                false,
                 database.pool().clone(),
                 remittance_service::ledger_pass(
                     database.pool().clone(),

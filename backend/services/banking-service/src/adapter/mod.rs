@@ -4,7 +4,6 @@ mod bank_evidence;
 pub mod dispatch_grant;
 mod ledger_contract;
 pub mod membership;
-pub mod old_payout_sender;
 pub mod payout_account;
 pub mod payout_attempt;
 pub mod payout_delivery;

@@ -839,12 +839,11 @@ async fn payout_recorded(money: &Money, merchant: &str) {
     let body = json!({
         "paymentId": "71", "debitRequestId": ID, "merchantId": merchant, "amount": SENT,
     });
-    done(money, CALLER, "/ledger/payouts", &body).await;
+    money.payout_recorded(&body).await;
 }
 
 async fn payout_confirmed(money: &Money) {
-    let body = json!({"paymentId": "71"});
-    done(money, CALLER, "/ledger/payouts/confirm", &body).await;
+    money.payout_confirmed_as_0_22_0_did("71").await;
 }
 
 async fn paid_twice(money: &Money, merchant: &str, transfer: &str) {
@@ -965,7 +964,7 @@ async fn a_payout_is_told_with_the_fee_its_obligation_keeps() {
         "paymentId": "71", "debitRequestId": ID, "merchantId": merchant, "amount": SENT,
         "fee": FEE,
     });
-    done(&money, CALLER, "/ledger/payouts", &body).await;
+    money.payout_recorded(&body).await;
 
     let mut with_the_fee = kept(&merchant, 0, false, false, json!([]));
     with_the_fee["fee"] = json!(FEE);

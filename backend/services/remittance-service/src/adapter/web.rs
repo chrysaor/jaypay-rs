@@ -51,14 +51,12 @@ struct Web<S> {
     remittances: Arc<S>,
     amount_max: i64,
     gate: StaffGate,
-    transfer_proofs: bool,
 }
 
 pub fn routes<S: RemittanceUseCases>(
     remittances: Arc<S>,
     amount_max: i64,
     gate: StaffGate,
-    transfer_proofs: bool,
 ) -> Router {
     Router::new()
         .route("/remittance/request", post(request::<S>))
@@ -94,7 +92,6 @@ pub fn routes<S: RemittanceUseCases>(
             remittances,
             amount_max,
             gate,
-            transfer_proofs,
         }))
 }
 
@@ -111,9 +108,6 @@ async fn transfer_proof<S: RemittanceUseCases>(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    if !web.transfer_proofs {
-        return StatusCode::NOT_FOUND.into_response();
-    }
     if !peer.is_some_and(|peer| peer.matches(crate::NAME, "banking-service")) {
         return StatusCode::FORBIDDEN.into_response();
     }

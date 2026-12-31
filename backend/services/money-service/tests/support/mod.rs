@@ -1,12 +1,17 @@
 #![allow(dead_code)]
 
+pub mod as_0_22_0;
 pub mod bank_statement;
 #[path = "../../../banking-service/tests/support/clock.rs"]
 pub mod clock;
 pub mod ended_process;
+pub mod identity;
 pub mod kafka;
 pub mod ledger;
 pub mod old_top_ups;
+pub mod payouts;
+#[path = "../../../banking-service/tests/support/remittance.rs"]
+pub mod remittance;
 pub mod request_ids;
 
 use clock::Clock;
@@ -492,6 +497,7 @@ pub struct Money {
     pub reconciling: tokio::task::AbortHandle,
     pub(super) ledger: Arc<money_service::Money>,
     client: reqwest::Client,
+    payment_service: tokio::sync::OnceCell<payouts::Proven>,
     _warnings: WarningsOnFailure,
 }
 
@@ -592,7 +598,23 @@ impl Money {
     }
 
     pub async fn start_wired(postgres: Postgres, members: Members, settings: Settings) -> Self {
-        Self::start_sized(postgres, members, settings, Pool::default()).await
+        Self::start_sized(postgres, members, settings, Pool::default(), true).await
+    }
+
+    pub async fn start_with_rounds_left_to_the_test(postgres: Postgres) -> Self {
+        let members = Members::default();
+        let settings = Settings {
+            business_zone: crate::support::business_zone(),
+            membership: members.start().await,
+            banking: Url::parse(NOWHERE).unwrap(),
+            request_timeout: TEST_TIMEOUT,
+            tiers: owner_tiers(),
+            approval_waits_at_most: APPROVAL_WAITS_AT_MOST,
+            holds_open: true,
+            compares_bank_balances: true,
+            failpoints: Arc::default(),
+        };
+        Self::start_sized(postgres, members, settings, Pool::default(), false).await
     }
 
     pub async fn start_waiting_for_locks_on(postgres: Postgres, lock_wait: Duration) -> Self {
@@ -612,7 +634,7 @@ impl Money {
             lock_wait,
             ..Pool::default()
         };
-        Self::start_sized(postgres, members, settings, pool).await
+        Self::start_sized(postgres, members, settings, pool, true).await
     }
 
     async fn start_sized(
@@ -620,6 +642,7 @@ impl Money {
         members: Members,
         settings: Settings,
         pool: Pool,
+        reconciles_every_slot: bool,
     ) -> Self {
         let warnings = WarningsOnFailure::default();
         let metrics = Metrics::default();
@@ -639,8 +662,13 @@ impl Money {
             money_service::adapter::reconciliation::RECONCILIATION_POOL,
             RECONCILIATION_TIMING,
         ));
-        let reconciling =
-            tokio::spawn(money_service::reconcile_every(reconciliations.clone())).abort_handle();
+        let every_slot = reconciliations.clone();
+        let reconciling = tokio::spawn(async move {
+            if reconciles_every_slot {
+                money_service::reconcile_every(every_slot).await;
+            }
+        })
+        .abort_handle();
         let approvals = money_service::approvals(money.clone(), &settings, &metrics);
         let app = App::with_database(
             money_service::router(money.clone(), approvals.clone(), &settings).merge(
@@ -662,6 +690,7 @@ impl Money {
             reconciling,
             ledger: money,
             client: reqwest::Client::new(),
+            payment_service: tokio::sync::OnceCell::new(),
             _warnings: warnings,
         };
         money.past_its_first_reconciliation().await;

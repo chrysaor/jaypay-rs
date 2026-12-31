@@ -15,7 +15,7 @@ use tokio::{sync::Barrier, time::timeout};
 use uuid::Uuid;
 
 use super::support::{
-    self, new_request_id,
+    self, new_transfer_id,
     payout_sender::{
         INQUIRE, Ledger, PREPARE, Sender, attempts, batch, evidence, key_of, paid_to, queued,
         register, registered,
@@ -84,13 +84,13 @@ async fn a_batch_above_the_limit_of_a_transfer_leaves_whole_and_a_transfer_keeps
         );
     }
     let over = (AMOUNT_MAX + 1).to_string();
-    let (status, body) = banking.transfer(&new_request_id(), "771", &over).await;
+    let (status, body) = banking.transfer(&new_transfer_id(), "771", &over).await;
     assert_eq!(
         (status, &body["error"]),
         (StatusCode::BAD_REQUEST, &json!("INVALID_AMOUNT"))
     );
     let (status, body) = banking
-        .charge(&new_request_id(), "888", AMOUNT_MAX + 1)
+        .charge(&support::new_request_id(), "888", AMOUNT_MAX + 1)
         .await;
     assert_eq!(
         (status, &body["error"]),
@@ -469,7 +469,14 @@ async fn a_batch_and_a_transfer_never_share_a_key() {
     let sender = Sender::start(&banking).await;
     let taken = batch(PRICE);
     let (status, _) = banking.transfer(&key_of(&taken), "771", "5000").await;
-    assert_eq!(status, StatusCode::OK);
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(banking.transfer_row(&key_of(&taken)).await.is_none());
+    assert_eq!(banking.remittance.approved(), 0);
+    assert!(
+        banking
+            .transfer_past_the_route(&key_of(&taken), "771", 5000)
+            .await
+    );
     assert_eq!(sender.prepare(&taken).await, StatusCode::CONFLICT);
     assert_eq!(attempts(&banking).await, []);
     assert_eq!(sender.asked(), 0);
@@ -479,6 +486,11 @@ async fn a_batch_and_a_transfer_never_share_a_key() {
     assert_eq!(sender.prepare(&kept).await, StatusCode::CONFLICT);
     let (status, _) = banking.transfer(&key_of(&kept), "771", "5000").await;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert!(
+        !banking
+            .transfer_past_the_route(&key_of(&kept), "771", 5000)
+            .await
+    );
     for path in ["void", "inquire", "close-as-not-paid"] {
         let asked = json!({
             "requestId": key_of(&kept), "staff": "operator-kim",
@@ -587,39 +599,5 @@ async fn only_payment_service_asks_and_only_where_the_sender_is_on() {
     }
     for path in ["/banking/payouts/prepare", "/banking/payouts/inquire"] {
         assert_eq!(sender.post(path, &body).await, StatusCode::NOT_FOUND);
-    }
-}
-
-#[test]
-fn simulation_requires_preparation_and_preparation_the_payout_accounts_at_startup() {
-    for (switch, value, error) in [
-        (
-            "BANKING_SIMULATE_PAYOUTS",
-            "true",
-            "BANKING_SIMULATE_PAYOUTS requires BANKING_PREPARE_PAYOUTS",
-        ),
-        (
-            "BANKING_SIMULATE_PAYOUTS",
-            "sometimes",
-            "BANKING_SIMULATE_PAYOUTS must be true or false",
-        ),
-        (
-            "BANKING_PREPARE_PAYOUTS",
-            "true",
-            "BANKING_PREPARE_PAYOUTS requires BANKING_PAYOUT_ACCOUNTS",
-        ),
-    ] {
-        let output = std::process::Command::new(env!("CARGO_BIN_EXE_banking-service"))
-            .env_clear()
-            .env("SERVICE_IDENTITY", "declared")
-            .env("SERVICE_MEMBERSHIP_URL", "http://localhost")
-            .env("SERVICE_MONEY_URL", "http://localhost")
-            .env("SERVICE_REMITTANCE_URL", "http://localhost")
-            .env(switch, value)
-            .output()
-            .unwrap();
-        assert!(!output.status.success());
-        let message = [output.stdout, output.stderr].concat();
-        assert!(String::from_utf8_lossy(&message).contains(error));
     }
 }

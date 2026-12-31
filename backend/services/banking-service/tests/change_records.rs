@@ -496,7 +496,6 @@ async fn recorded(banking: &Banking) -> usize {
 #[tokio::test]
 async fn every_route_that_changes_a_bank_account_writes_a_row_of_its_history() {
     let banking = Banking::start().await;
-    banking.closes_the_old_payout_sender().await;
     banking.members.answer("1", Reply::member(true));
 
     for (method, path) in RECORDED {

@@ -246,11 +246,10 @@ async fn a_payout_after_a_refund_takes_only_what_is_left_of_the_payment_and_its_
             "amount": amount,
             "fee": fee,
         })
-        .to_string()
     };
 
-    let (whole, refused) = money.post_json("/ledger/payouts", &payout(9700, 300)).await;
-    let (left, recorded) = money.post_json("/ledger/payouts", &payout(5820, 180)).await;
+    let (whole, refused) = money.record_payout(&payout(9700, 300)).await;
+    let (left, recorded) = money.record_payout(&payout(5820, 180)).await;
 
     assert_eq!(whole, StatusCode::CONFLICT);
     assert_eq!(refused["error"], "PAYOUT_QUOTE_STALE");
@@ -396,7 +395,7 @@ async fn refuses_a_refund_without_its_fields_and_changes_nothing() {
     assert_eq!(entries_of(&money, &paid).await, 0);
 }
 
-fn payout_body(paid: &Paid, amount: i64, fee: i64, offset: Option<i64>) -> String {
+fn payout_body(paid: &Paid, amount: i64, fee: i64, offset: Option<i64>) -> Value {
     let mut body = json!({
         "paymentId": paid.payment_id,
         "debitRequestId": paid.debit,
@@ -407,14 +406,13 @@ fn payout_body(paid: &Paid, amount: i64, fee: i64, offset: Option<i64>) -> Strin
     if let Some(offset) = offset {
         body["offset"] = json!(offset);
     }
-    body.to_string()
+    body
 }
 
 async fn paid_out(money: &Money, paid: &Paid, amount: i64, fee: i64, offset: Option<i64>) {
-    let (status, body) = money
-        .post_json("/ledger/payouts", &payout_body(paid, amount, fee, offset))
+    money
+        .payout_recorded(&payout_body(paid, amount, fee, offset))
         .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
 }
 
 fn after_payout(paid: &Paid, refund_id: i64, amount: i64, fee: i64) -> String {
@@ -537,14 +535,10 @@ async fn a_payout_keeps_back_what_the_merchant_owes_and_sends_only_the_rest() {
     let second = another_sale(&money, &first, 10000, 300).await;
 
     paid_out(&money, &second, 9700, 300, Some(3880)).await;
-    let (confirmed, _) = money
-        .post_json(
-            "/ledger/payouts/confirm",
-            &json!({ "paymentId": second.payment_id }).to_string(),
-        )
+    money
+        .payout_confirmed_as_0_22_0_did(&second.payment_id)
         .await;
 
-    assert_eq!(confirmed, StatusCode::OK);
     let key = format!("payout:{}", second.payment_id);
     assert_eq!(
         lines_of(&money, &key).await,
@@ -581,27 +575,22 @@ async fn refuses_to_keep_back_more_than_the_merchant_owes_or_more_than_the_payou
         .await;
     let second = another_sale(&money, &first, 1000, 30).await;
 
-    let (over_the_payout, refused) = money
-        .post_json("/ledger/payouts", &payout_body(&second, 970, 30, Some(971)))
+    let (over_the_payout, _) = money
+        .record_payout(&payout_body(&second, 970, 30, Some(971)))
         .await;
-    let (below_zero, invalid) = money
-        .post_json("/ledger/payouts", &payout_body(&second, 970, 30, Some(-1)))
+    let (below_zero, _) = money
+        .record_payout(&payout_body(&second, 970, 30, Some(-1)))
         .await;
     let third = another_sale(&money, &first, 10000, 300).await;
-    let (owed, too_much) = money
-        .post_json(
-            "/ledger/payouts",
-            &payout_body(&third, 9700, 300, Some(3881)),
-        )
-        .await;
+    let over_the_receivable = payout_body(&third, 9700, 300, Some(3881));
+    let (owed, too_much) = money.record_payout(&over_the_receivable).await;
 
     assert_eq!(over_the_payout, StatusCode::BAD_REQUEST);
-    assert_eq!(refused["error"], "INVALID_OFFSET");
     assert_eq!(below_zero, StatusCode::BAD_REQUEST);
-    assert_eq!(invalid["error"], "INVALID_OFFSET");
     assert_eq!(owed, StatusCode::CONFLICT);
-    assert_refused(
+    support::payouts::assert_payout_refused(
         &too_much,
+        &over_the_receivable,
         "OFFSET_OVER_THE_RECEIVABLE",
         "The merchant owes less than the offset, so the payout was not recorded.",
     );
@@ -630,10 +619,7 @@ async fn concurrent_payouts_of_one_merchant_never_keep_back_more_than_it_owes() 
             async move {
                 let sale = sales.lock().unwrap().pop().unwrap();
                 money
-                    .post_json(
-                        "/ledger/payouts",
-                        &payout_body(&sale, 9700, 300, Some(3880)),
-                    )
+                    .record_payout(&payout_body(&sale, 9700, 300, Some(3880)))
                     .await
                     .0
             }
@@ -668,7 +654,7 @@ async fn a_payout_and_a_refund_of_one_payment_sent_together_never_pay_the_mercha
                 async move {
                     if turn.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
                         let (status, _) = money
-                            .post_json("/ledger/payouts", &payout_body(&paid, 9700, 300, None))
+                            .record_payout(&payout_body(&paid, 9700, 300, None))
                             .await;
                         (PAYOUT, status)
                     } else {

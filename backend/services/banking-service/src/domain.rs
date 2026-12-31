@@ -12,10 +12,8 @@ pub use disagreement::{
     disagreement,
 };
 
-mod old_transfer;
 pub mod payout_account;
 mod payout_evidence;
-pub use old_transfer::OldTransferProof;
 pub use payout_evidence::{
     EvidenceStep, HoldCause, PayoutEvidence, SentBack, after_an_answer, refusals_of_the_account,
 };
@@ -338,8 +336,6 @@ impl Voiding {
     }
 }
 
-pub const OLD_PAYOUT_REQUEST_PREFIX: &str = "settlement-";
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BankTransfer {
     pub request_id: String,
@@ -351,10 +347,6 @@ pub struct BankTransfer {
 }
 
 impl BankTransfer {
-    pub fn is_a_payout_of_the_old_sender(&self) -> bool {
-        self.request_id.starts_with(OLD_PAYOUT_REQUEST_PREFIX)
-    }
-
     pub fn cancelled(request_id: &str) -> Self {
         Self {
             request_id: request_id.to_owned(),
@@ -656,18 +648,6 @@ pub struct StaffReason {
     pub note: String,
     pub reference: Option<String>,
     pub staff: String,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct OldSenderClosure {
-    pub closed_at: OffsetDateTime,
-    pub staff: String,
-    pub reason_code: String,
-    pub reference: Option<String>,
-    pub service: String,
-    pub refused: i64,
-    pub last_refused_at: Option<OffsetDateTime>,
-    pub last_refused_request_id: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

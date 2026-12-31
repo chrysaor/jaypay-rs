@@ -8,9 +8,8 @@ use money_service::{
 };
 
 use super::{
-    Money, PRICE, Reservation, StatusCode, approve_limit, blocked_by, control, enforcing,
-    entries_of, generated, lift_the_stop, new_member, paid_by, payout, posted, recorded_usage,
-    reserve, stop_every_payout,
+    Money, PRICE, StatusCode, approve_limit, blocked_by, control, enforcing, entries_of, generated,
+    lift_the_stop, new_member, paid_by, payout, posted, stop_every_payout,
 };
 
 #[path = "verification/scheduler.rs"]
@@ -179,48 +178,24 @@ pub(super) async fn rounds(money: &Money) -> Vec<i64> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_deciding_run_holds_new_entries_and_reservations_before_the_deadline() {
+async fn a_deciding_run_holds_new_entries_before_the_deadline() {
     let money = enforcing().await;
     let merchant = new_member();
-    let first = posted(&money, &merchant).await;
+    posted(&money, &merchant).await;
     let second = paid_by(&money, &merchant, PRICE).await;
     approve_limit(&money, None, 1).await;
     approve_limit(&money, Some(&merchant), 1).await;
     let run = begin_run(&money).await;
     assert!(!publish(&money, &run).await);
     assert_eq!(rounds(&money).await, [1, 1]);
-    let result = reserve(
-        &money.database,
-        control(&money).await,
-        &first,
-        &new_member(),
-    )
-    .await
-    .unwrap();
     let (status, body) = payout(&money, &second, PRICE).await;
-    assert_eq!(
-        (result, status),
-        (Reservation::Refused, StatusCode::CONFLICT),
-        "{body}"
-    );
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
     assert_eq!(body["error"], "PAYOUTS_BLOCKED");
     assert_eq!(entries_of(&money, &second).await, 0);
-    assert_eq!(recorded_usage(&money).await, (0, 0));
     complete(&money, &run, "PASS").await;
     assert!(publish(&money, &run).await);
     assert_eq!(rounds(&money).await, [2, 2]);
     assert_eq!(payout(&money, &second, PRICE).await.0, StatusCode::OK);
-    assert_eq!(
-        reserve(
-            &money.database,
-            control(&money).await,
-            &first,
-            &new_member()
-        )
-        .await
-        .unwrap(),
-        Reservation::Recorded
-    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -250,75 +225,10 @@ async fn a_mismatch_or_a_stale_pass_keeps_the_hold_and_both_limits() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn competing_publishers_advance_once_and_do_not_release_outstanding_usage() {
-    let money = enforcing().await;
-    let merchant = new_member();
-    let first = posted(&money, &merchant).await;
-    let second = posted(&money, &merchant).await;
-    approve_limit(&money, None, 1).await;
-    approve_limit(&money, Some(&merchant), 1).await;
-    assert_eq!(
-        reserve(
-            &money.database,
-            control(&money).await,
-            &first,
-            &new_member()
-        )
-        .await
-        .unwrap(),
-        Reservation::Recorded
-    );
-    let run = begin_run(&money).await;
-    complete(&money, &run, "PASS").await;
-    let mut hold = money.owner.begin().await.unwrap();
-    sqlx::query("LOCK TABLE payout_budget_limit IN SHARE MODE")
-        .execute(&mut *hold)
-        .await
-        .unwrap();
-    let blocker = sqlx::query_scalar("SELECT pg_backend_pid()")
-        .fetch_one(&mut *hold)
-        .await
-        .unwrap();
-    let one = publish(&money, &run);
-    tokio::pin!(one);
-    let worker = tokio::select! {
-        result = &mut one => panic!("publisher bypassed the limit update lock {result:?}"),
-        pid = blocked_by(money.database.pool(), blocker) => pid,
-    };
-    let two = publish(&money, &run);
-    tokio::pin!(two);
-    tokio::select! {
-        result = &mut two => panic!("peer bypassed the budget lock {result:?}"),
-        _ = blocked_by(money.database.pool(), worker) => {}
-    }
-    hold.commit().await.unwrap();
-    assert!(one.await);
-    assert!(!two.await);
-    assert_eq!(rounds(&money).await, [2, 2]);
-    let seen = control(&money).await;
-    let key = new_member();
-    assert_eq!(
-        reserve(&money.database, seen, &second, &key).await.unwrap(),
-        Reservation::Refused
-    );
-    assert_eq!(recorded_usage(&money).await, (1, PRICE));
-    sqlx::query("UPDATE payout_budget_limit SET unresolved_count = 2, unresolved_amount = $1")
-        .bind(2 * PRICE)
-        .execute(money.owner.pool())
-        .await
-        .unwrap();
-    assert_eq!(
-        reserve(&money.database, seen, &second, &key).await.unwrap(),
-        Reservation::Recorded
-    );
-    assert_eq!(recorded_usage(&money).await, (2, 2 * PRICE));
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn an_interrupted_run_keeps_the_gate_until_a_fresh_verification_publishes_once() {
     let money = enforcing().await;
     let merchant = new_member();
-    let first = posted(&money, &merchant).await;
+    posted(&money, &merchant).await;
     let second = paid_by(&money, &merchant, PRICE).await;
     approve_limit(&money, None, 1).await;
     approve_limit(&money, Some(&merchant), 1).await;
@@ -373,96 +283,12 @@ async fn an_interrupted_run_keeps_the_gate_until_a_fresh_verification_publishes_
     assert!(!publish(&money, &old).await);
     assert_eq!(payout(&money, &second, PRICE).await.0, StatusCode::CONFLICT);
     assert_eq!(entries_of(&money, &second).await, 0);
-    let key = new_member();
-    assert_eq!(
-        reserve(&money.database, control(&money).await, &first, &key)
-            .await
-            .unwrap(),
-        Reservation::Refused
-    );
-    assert_eq!(recorded_usage(&money).await, (0, 0));
     complete(&money, &next, "PASS").await;
     assert!(publish(&money, &next).await);
     assert!(!publish(&money, &old).await);
     assert!(!publish(&money, &next).await);
     assert_eq!(rounds(&money).await, [2, 2]);
     assert_eq!(payout(&money, &second, PRICE).await.0, StatusCode::OK);
-    assert_eq!(
-        reserve(&money.database, control(&money).await, &first, &key)
-            .await
-            .unwrap(),
-        Reservation::Recorded
-    );
-    assert_eq!(recorded_usage(&money).await, (1, PRICE));
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_failed_publication_commit_preserves_the_hold_and_usage_until_retry() {
-    let money = enforcing().await;
-    let merchant = new_member();
-    let first = posted(&money, &merchant).await;
-    let second = posted(&money, &merchant).await;
-    approve_limit(&money, None, 2).await;
-    approve_limit(&money, Some(&merchant), 2).await;
-    assert_eq!(
-        reserve(
-            &money.database,
-            control(&money).await,
-            &first,
-            &new_member()
-        )
-        .await
-        .unwrap(),
-        Reservation::Recorded
-    );
-    let run = begin_run(&money).await;
-    complete(&money, &run, "PASS").await;
-    let before = control(&money).await;
-    sqlx::raw_sql(
-        "CREATE FUNCTION fail_publication() RETURNS trigger LANGUAGE plpgsql AS $$
-         BEGIN RAISE EXCEPTION 'publication commit failed'; END; $$;
-         CREATE CONSTRAINT TRIGGER fail_publication AFTER UPDATE ON payout_budget_limit
-         DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION fail_publication()",
-    )
-    .execute(money.owner.pool())
-    .await
-    .unwrap();
-    let error = try_publish(&money, &run).await.unwrap_err();
-    let db = error.as_database_error().unwrap();
-    assert_eq!(db.code().as_deref(), Some("P0001"));
-    assert_eq!(db.message(), "publication commit failed");
-    let open: bool =
-        sqlx::query_scalar("SELECT closed_at IS NULL FROM payout_block WHERE block_id = $1")
-            .bind(run.block)
-            .fetch_one(money.owner.pool())
-            .await
-            .unwrap();
-    assert!(open);
-    assert_eq!(control(&money).await, before);
-    assert_eq!(rounds(&money).await, [1, 1]);
-    let key = new_member();
-    assert_eq!(
-        reserve(&money.database, before, &second, &key)
-            .await
-            .unwrap(),
-        Reservation::Refused
-    );
-    assert_eq!(recorded_usage(&money).await, (1, PRICE));
-    sqlx::query("DROP TRIGGER fail_publication ON payout_budget_limit")
-        .execute(money.owner.pool())
-        .await
-        .unwrap();
-    assert!(publish(&money, &run).await);
-    assert!(!publish(&money, &run).await);
-    assert_eq!(rounds(&money).await, [2, 2]);
-    assert_eq!(recorded_usage(&money).await, (1, PRICE));
-    assert_eq!(
-        reserve(&money.database, control(&money).await, &second, &key)
-            .await
-            .unwrap(),
-        Reservation::Recorded
-    );
-    assert_eq!(recorded_usage(&money).await, (2, 2 * PRICE));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -513,22 +339,13 @@ fn worker(money: &Money) -> money_service::Reconciliations {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn deciding_slot_holds_new_writes_and_repeated_grants_but_keeps_ledger_reads() {
+async fn deciding_slot_holds_new_writes_but_keeps_ledger_reads() {
     let money = enforcing().await;
     let merchant = new_member();
-    let reserved = posted(&money, &merchant).await;
-    let pending = posted(&money, &merchant).await;
+    posted(&money, &merchant).await;
     let fresh = paid_by(&money, &merchant, PRICE).await;
     approve_limit(&money, None, 2).await;
     approve_limit(&money, Some(&merchant), 2).await;
-    let key = new_member();
-    let db = &money.database;
-    assert_eq!(
-        reserve(db, control(&money).await, &reserved, &key)
-            .await
-            .unwrap(),
-        Reservation::Recorded
-    );
     let claim = money
         .reconciliations
         .store()
@@ -536,24 +353,39 @@ async fn deciding_slot_holds_new_writes_and_repeated_grants_but_keeps_ledger_rea
         .await
         .unwrap()
         .unwrap();
-    let current = control(&money).await;
     let first = payout(&money, &fresh, PRICE).await;
-    let second = reserve(db, current, &pending, &new_member()).await.unwrap();
-    assert_eq!(
-        (first.0, second),
-        (StatusCode::CONFLICT, Reservation::Refused)
-    );
+    assert_eq!(first.0, StatusCode::CONFLICT);
     assert_eq!(first.1["error"], "PAYOUTS_BLOCKED");
     assert_eq!(entries_of(&money, &fresh).await, 0);
-    assert_eq!(
-        reserve(db, current, &reserved, &key).await.unwrap(),
-        Reservation::Refused
-    );
-    assert_eq!(recorded_usage(&money).await, (1, PRICE));
     assert_eq!(money.get("/ledger/reconciliation").await.0, StatusCode::OK);
     assert_eq!(deciding_owner(&money).await, Some(claim.run_id));
     assert_eq!(rounds(&money).await, [1, 1]);
     assert!(claim.left() > Duration::ZERO);
+}
+
+async fn monitoring_as_0_22_0_did(store: &PgReconciliations, every: Duration) -> Claim {
+    let started = std::time::Instant::now();
+    let run_id = sqlx::query_scalar(
+        "INSERT INTO ledger_reconciliation_run
+         (reason, slot, algorithm_version, instance, outcome, started_at, deadline_at)
+         SELECT 'SCHEDULED', date_bin(make_interval(secs => $1), clock_timestamp(), timestamptz 'epoch'),
+           algorithm_version, 'monitoring', 'RUNNING', clock_timestamp(),
+           clock_timestamp() + make_interval(secs => $2)
+         FROM payout_control RETURNING run_id",
+    )
+    .bind(every.as_secs_f64())
+    .bind(BUDGET.as_secs_f64())
+    .fetch_one(store.writes())
+    .await
+    .unwrap();
+    Claim {
+        run_id,
+        reason: money_service::domain::RunReason::Scheduled,
+        started,
+        budget: BUDGET,
+        lift: None,
+        decides_payout_round: false,
+    }
 }
 
 async fn deciding_owner(money: &Money) -> Option<i64> {
@@ -567,7 +399,7 @@ async fn deciding_owner(money: &Money) -> Option<i64> {
 async fn deciding_slots_compete_for_one_owner_and_a_failed_read_keeps_the_hold() {
     let money = enforcing().await;
     let merchant = new_member();
-    let pending = posted(&money, &merchant).await;
+    posted(&money, &merchant).await;
     let fresh = paid_by(&money, &merchant, PRICE).await;
     approve_limit(&money, None, 1).await;
     approve_limit(&money, Some(&merchant), 1).await;
@@ -598,22 +430,10 @@ async fn deciding_slots_compete_for_one_owner_and_a_failed_read_keeps_the_hold()
     assert_eq!(deciding_owner(&money).await, Some(winner.run_id));
     assert_eq!(rounds(&money).await, [1, 1]);
     assert_eq!(payout(&money, &fresh, PRICE).await.0, StatusCode::CONFLICT);
-    assert_eq!(
-        reserve(
-            &money.database,
-            control(&money).await,
-            &pending,
-            &new_member()
-        )
-        .await
-        .unwrap(),
-        Reservation::Refused
-    );
     assert_eq!(entries_of(&money, &fresh).await, 0);
-    assert_eq!(recorded_usage(&money).await, (0, 0));
     assert!(
         loser
-            .claim_slot(other_slot, BUDGET)
+            .claim_round_or_monitor(Some(winner.run_id), other_slot, BUDGET)
             .await
             .unwrap()
             .is_some()
@@ -760,21 +580,9 @@ async fn checked_owner(store: &PgReconciliations) -> Claim {
 async fn verified_round_a_clean_owner_advances_both_limits_once() {
     let money = enforcing().await;
     let merchant = new_member();
-    let reserved = posted(&money, &merchant).await;
-    let pending = posted(&money, &merchant).await;
+    posted(&money, &merchant).await;
     approve_limit(&money, None, 1).await;
     approve_limit(&money, Some(&merchant), 1).await;
-    assert_eq!(
-        reserve(
-            &money.database,
-            control(&money).await,
-            &reserved,
-            &new_member()
-        )
-        .await
-        .unwrap(),
-        Reservation::Recorded
-    );
     let store = money.reconciliations.store();
     let peer = worker(&money);
     let claim = store
@@ -796,18 +604,6 @@ async fn verified_round_a_clean_owner_advances_both_limits_once() {
     assert_eq!(control(&money).await.revision, held.revision + 1);
     assert_eq!(published_round(store, claim.run_id).await, Some(2));
     assert_eq!(rounds(&money).await, [2, 2]);
-    assert_eq!(
-        reserve(
-            &money.database,
-            control(&money).await,
-            &pending,
-            &new_member()
-        )
-        .await
-        .unwrap(),
-        Reservation::Refused
-    );
-    assert_eq!(recorded_usage(&money).await, (1, PRICE));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -957,7 +753,7 @@ async fn verified_round_an_unrelated_pass_or_a_later_stop_cannot_publish() {
     let money = enforcing().await;
     let claim = ready_to_publish(&money).await;
     let store = money.reconciliations.store();
-    let other = store.claim_slot(OTHER_SLOT, BUDGET).await.unwrap().unwrap();
+    let other = monitoring_as_0_22_0_did(store, OTHER_SLOT).await;
     checked_pass(store, &other).await;
     assert!(!store.publish_deciding_round(other.run_id).await.unwrap());
     assert_eq!(published_round(store, other.run_id).await, None);
@@ -1197,7 +993,7 @@ async fn fresh_verification_cannot_finish_with_another_runs_read_of_the_same_rev
         .await
         .unwrap()
         .unwrap();
-    let other = store.claim_slot(OTHER_SLOT, BUDGET).await.unwrap().unwrap();
+    let other = monitoring_as_0_22_0_did(store, OTHER_SLOT).await;
     let other_read = store.read(&other).await.unwrap();
     let own_read = store.read(&deciding).await.unwrap();
     assert_eq!(other_read.control, own_read.control);
@@ -1313,47 +1109,4 @@ async fn apply_budget(money: &Money, merchant: &str, count: i64) {
     let key = request_budget(money, merchant, count).await;
     approve_budget(money, &key).await.unwrap();
     lift_the_stop(money, &stopped).await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn approved_limits_reach_reservations_without_erasing_usage() {
-    let money = enforcing().await;
-    let merchant = new_member();
-    let first = posted(&money, &merchant).await;
-    let second = posted(&money, &merchant).await;
-    let key = new_member();
-    let next = new_member();
-    budget_logins(&money).await;
-    apply_budget(&money, &merchant, 1).await;
-    let seen = control(&money).await;
-    assert_eq!(
-        reserve(&money.database, seen, &first, &key).await.unwrap(),
-        Reservation::Recorded
-    );
-    for count in [0, 1] {
-        apply_budget(&money, &merchant, count).await;
-        let seen = control(&money).await;
-        assert_eq!(
-            reserve(&money.database, seen, &second, &next)
-                .await
-                .unwrap(),
-            Reservation::Refused
-        );
-        assert_eq!(recorded_usage(&money).await, (1, PRICE));
-    }
-    apply_budget(&money, &merchant, 2).await;
-    let seen = control(&money).await;
-    assert_eq!(
-        reserve(&money.database, seen, &second, &next)
-            .await
-            .unwrap(),
-        Reservation::Recorded
-    );
-    assert_eq!(recorded_usage(&money).await, (2, 2 * PRICE));
-    let store = money.reconciliations.store();
-    let claim = checked_owner(store).await;
-    assert!(store.publish_deciding_round(claim.run_id).await.unwrap());
-    apply_budget(&money, &merchant, 0).await;
-    assert_eq!(rounds(&money).await, [2, 2]);
-    assert_eq!(recorded_usage(&money).await, (2, 2 * PRICE));
 }

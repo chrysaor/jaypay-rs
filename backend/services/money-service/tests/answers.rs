@@ -271,25 +271,11 @@ async fn fill(client: &reqwest::Client, base: &str, side: &str) {
     }
 }
 
-async fn payouts(client: &reqwest::Client, base: &str, side: &str, payment_id: &str) {
-    answered(
-        client,
-        base,
-        post(
-            "/ledger/payouts",
-            payout(payment_id, &format!("{side}-pay"), "12", "2910"),
-        ),
-    )
-    .await;
-    answered(
-        client,
-        base,
-        post(
-            "/ledger/payouts/confirm",
-            json!({ "paymentId": payment_id }).to_string(),
-        ),
-    )
-    .await;
+async fn payouts(money: &Money, side: &str, payment_id: &str) {
+    let recorded: Value =
+        serde_json::from_str(&payout(payment_id, &format!("{side}-pay"), "12", "2910")).unwrap();
+    money.payout_recorded(&recorded).await;
+    money.payout_confirmed_as_0_22_0_did(payment_id).await;
 }
 
 fn reads() -> Vec<Ask> {
@@ -468,26 +454,6 @@ fn edges() -> Vec<Ask> {
         asks.push(get(path));
     }
     for body in [
-        payout("x1", "d-1", "12", "10"),
-        payout("{payment}", "d:1", "12", "10"),
-        payout("{payment}", "d-1", "m", "10"),
-        payout("1234567890123456789", "d-1", "12", "10"),
-        r#"{"debitRequestId":"d-1","merchantId":"12","amount":10}"#.to_owned(),
-        r#"{"paymentId":"1","merchantId":"12","amount":10}"#.to_owned(),
-        r#"{"paymentId":"1","debitRequestId":"d-1","amount":10}"#.to_owned(),
-    ] {
-        asks.push(post("/ledger/payouts", body));
-    }
-    for body in [
-        r#"{"paymentId":"{payment}"}"#,
-        r#"{"paymentId":"p-1"}"#,
-        r#"{}"#,
-        r#"{"paymentId":"1234567890123456789"}"#,
-        r#"{"paymentId":[1]}"#,
-    ] {
-        asks.push(post("/ledger/payouts/confirm", body));
-    }
-    for body in [
         r#"{"requestId":"{id}"}"#,
         r#"{"requestId":"has space"}"#,
         r#"{}"#,
@@ -501,8 +467,6 @@ fn edges() -> Vec<Ask> {
         "/money/refund",
         "/money/create-member-money",
         "/money/member-money",
-        "/ledger/payouts",
-        "/ledger/payouts/confirm",
         "/ledger/transfers/confirm",
     ];
     for path in posted {
@@ -535,13 +499,9 @@ async fn answers_each_read_repeat_and_malformed_request_as_it_is_written() {
     let client = reqwest::Client::new();
     fill(&client, &money.service, "first").await;
     let payment_id = new_member();
-    payouts(&client, &money.service, "first", &payment_id).await;
+    payouts(&money, "first", &payment_id).await;
     let mut asks = reads();
     asks.extend(replays("first"));
-    asks.push(post(
-        "/ledger/payouts",
-        payout(ID, "first-pay", "12", "2910"),
-    ));
     asks.extend(edges());
     let mut answered = Vec::new();
     for ask in asks {

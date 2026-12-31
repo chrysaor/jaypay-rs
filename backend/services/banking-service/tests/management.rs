@@ -1,7 +1,7 @@
 mod support;
 
 use reqwest::StatusCode;
-use support::{Banking, new_request_id};
+use support::{Banking, new_transfer_id};
 
 #[tokio::test]
 async fn the_health_reports_the_database_and_liveness_and_readiness_do_not() {
@@ -29,7 +29,7 @@ async fn the_health_reports_the_database_and_liveness_and_readiness_do_not() {
 #[tokio::test]
 async fn the_management_port_answers_the_request_timings_the_dashboards_read() {
     let service = Banking::start().await;
-    service.transfer(&new_request_id(), "1", "1000").await;
+    service.transfer(&new_transfer_id(), "1", "1000").await;
     service.get("/banking/account/7").await;
 
     let text = service

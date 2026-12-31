@@ -127,8 +127,8 @@ async fn answers_every_read_and_every_refused_request_as_written() {
     let members = members();
     let membership = members.start().await;
     let service = Banking::start_with(Postgres::start().await, members, membership).await;
-    let sent = transfer_body("answers-1", "222", "5000");
-    let refused = transfer_body("answers-2", "x-refused", "5000");
+    let sent = transfer_body(&transfer_id(1), "222", "5000");
+    let refused = transfer_body(&transfer_id(2), "x-refused", "5000");
     let mut asks = vec![
         post("/banking/account/register", registration("1", "100-1")),
         post("/banking/account/register", registration("2", "100-2")),
@@ -166,15 +166,15 @@ async fn answers_every_read_and_every_refused_request_as_written() {
     for body in [
         sent,
         refused,
-        transfer_body("answers-1", "222", "5001"),
-        transfer_body("answers-1", "223", "5000"),
+        transfer_body(&transfer_id(1), "222", "5001"),
+        transfer_body(&transfer_id(1), "223", "5000"),
     ] {
         asks.push(post("/banking/firmbanking/request", body));
     }
     for (number, body) in transfer_bodies().into_iter().enumerate() {
         asks.push(post(
             "/banking/firmbanking/request",
-            body.replace("{id}", &format!("answers-transfer-{number}")),
+            body.replace("{id}", &transfer_id(100 + number)),
         ));
     }
     for body in unreadable_bodies() {
@@ -232,6 +232,10 @@ async fn answers_every_read_and_every_refused_request_as_written() {
         answers.as_array().unwrap().len(),
         written.as_array().unwrap().len()
     );
+}
+
+fn transfer_id(number: usize) -> String {
+    format!("remittance-00000000-0000-4000-8000-{number:012}-transfer")
 }
 
 fn transfer_bodies() -> Vec<String> {

@@ -8,13 +8,8 @@ mod closes;
 mod drafts;
 #[path = "payout_batches/evidence.rs"]
 mod evidence;
-#[path = "payout_obligations/grant_identity.rs"]
-#[allow(dead_code)]
-mod grant_identity;
 #[path = "payout_batches/grants.rs"]
 mod grants;
-#[path = "payout_batches/handovers.rs"]
-mod handovers;
 #[path = "payout_batches/limits.rs"]
 mod limits;
 #[path = "payout_batches/locks.rs"]
@@ -25,8 +20,6 @@ mod making;
 mod measured;
 #[path = "payout_batches/not_sent.rs"]
 mod not_sent;
-#[path = "payout_batches/nothing_recorded.rs"]
-mod nothing_recorded;
 #[path = "payout_batches/paying.rs"]
 mod paying;
 #[path = "payout_batches/payment_measured.rs"]
@@ -51,43 +44,17 @@ mod support;
 
 use std::time::Duration;
 
-use axum::http::HeaderMap;
-use jaypay_common::{
-    metrics::Metrics,
-    service_identity::{Guard, guard},
-};
 use reqwest::{RequestBuilder, StatusCode};
 use serde_json::{Value, json};
-use support::{Money, Postgres, business_zone, clock::Clock, new_member};
+use support::{
+    Money, Postgres, business_zone, clock::Clock, new_member, payouts::Proven as Caller,
+};
 use time::Date;
 use tokio::task::JoinHandle;
 
 const PRICE: i64 = 10_000;
 const ACCOUNT: i64 = 41;
 const ANOTHER_ACCOUNT: i64 = 42;
-
-struct Caller {
-    address: String,
-    headers: HeaderMap,
-}
-
-impl Caller {
-    async fn of(money: &Money, service: &str) -> Self {
-        let (verifier, headers) = grant_identity::identity_for("money-service", service).await;
-        let direct = Guard::proven("money-service", &Metrics::default(), verifier);
-        let routes = money_service::payout_batch_routes(
-            money.database.clone(),
-            money.ledger.clone(),
-            business_zone(),
-            true,
-        );
-        let address = support::serve(guard(routes, direct)).await;
-        Self {
-            address: format!("http://{address}"),
-            headers,
-        }
-    }
-}
 
 struct Batches {
     money: Money,
@@ -127,7 +94,7 @@ impl Batches {
     async fn start() -> Self {
         let postgres = Postgres::start_used_before_the_handover().await;
         let clock = Clock::at_noon(&postgres.owner().await).await;
-        let money = Money::start_on(postgres).await;
+        let money = Money::start_with_rounds_left_to_the_test(postgres).await;
         let (status, read) = money.get("/ledger/reconciliation").await;
         assert_eq!(status, StatusCode::OK, "{read}");
         money

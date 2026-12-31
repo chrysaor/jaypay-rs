@@ -29,30 +29,21 @@ async fn paid(money: &Money, payment_id: i64, merchant: &str, price: i64, fee: i
 }
 
 async fn paid_out(money: &Money, payment_id: i64, merchant: &str, amount: i64, fee: i64) {
-    let (status, body) = money
-        .post_json(
-            "/ledger/payouts",
-            &json!({
-                "paymentId": payment_id.to_string(),
-                "debitRequestId": format!("payment-{payment_id}-decrease"),
-                "merchantId": merchant,
-                "amount": amount,
-                "fee": fee,
-            })
-            .to_string(),
-        )
+    money
+        .payout_recorded(&json!({
+            "paymentId": payment_id.to_string(),
+            "debitRequestId": format!("payment-{payment_id}-decrease"),
+            "merchantId": merchant,
+            "amount": amount,
+            "fee": fee,
+        }))
         .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
 }
 
 async fn confirmed(money: &Money, payment_id: i64) {
-    let (status, body) = money
-        .post_json(
-            "/ledger/payouts/confirm",
-            &json!({ "paymentId": payment_id.to_string() }).to_string(),
-        )
+    money
+        .payout_confirmed_as_0_22_0_did(&payment_id.to_string())
         .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
 }
 
 async fn ledgers(money: &Money, query: &str) -> Value {

@@ -100,25 +100,17 @@ async fn counts_a_payout_and_the_confirmations_sent_again() {
             "merchantId": merchant,
             "amount": amount
         })
-        .to_string()
     };
     let transfer = new_request_id();
     let transfer_body = format!(
         r#"{{"requestId":"{transfer}","targetMembershipId":"{payer}","amount":500,"bankTransfer":true}}"#
     );
-    let confirm_payout = json!({ "paymentId": payment_id }).to_string();
     let confirm_transfer = json!({ "requestId": transfer }).to_string();
 
+    assert_eq!(money.record_payout(&payout(2910)).await.0, StatusCode::OK);
+    assert_eq!(money.record_payout(&payout(2910)).await.0, StatusCode::OK);
     assert_eq!(
-        answers(&money, "/ledger/payouts", &payout(2910)).await,
-        StatusCode::OK
-    );
-    assert_eq!(
-        answers(&money, "/ledger/payouts", &payout(2910)).await,
-        StatusCode::OK
-    );
-    assert_eq!(
-        answers(&money, "/ledger/payouts", &payout(2900)).await,
+        money.record_payout(&payout(2900)).await.0,
         StatusCode::CONFLICT
     );
     assert_eq!(
@@ -126,8 +118,6 @@ async fn counts_a_payout_and_the_confirmations_sent_again() {
         StatusCode::OK
     );
     for (path, body) in [
-        ("/ledger/payouts/confirm", &confirm_payout),
-        ("/ledger/payouts/confirm", &confirm_payout),
         ("/ledger/transfers/confirm", &confirm_transfer),
         ("/ledger/transfers/confirm", &confirm_transfer),
     ] {
@@ -137,16 +127,14 @@ async fn counts_a_payout_and_the_confirmations_sent_again() {
     let metrics = money.metrics().await;
     assert_eq!(counted(&metrics, "PAYOUT", "SAME_REQUEST"), 1, "{metrics}");
     assert_eq!(counted(&metrics, "PAYOUT", "OTHER_CONTENT"), 1, "{metrics}");
-    for request in ["PAYOUT_CONFIRMATION", "TRANSFER_CONFIRMATION"] {
-        assert_eq!(
-            counted(&metrics, request, "SAME_REQUEST"),
-            1,
-            "{request} {metrics}"
-        );
-        assert_eq!(
-            counted(&metrics, request, "OTHER_CONTENT"),
-            0,
-            "{request} {metrics}"
-        );
-    }
+    assert_eq!(
+        counted(&metrics, "TRANSFER_CONFIRMATION", "SAME_REQUEST"),
+        1,
+        "{metrics}"
+    );
+    assert_eq!(
+        counted(&metrics, "TRANSFER_CONFIRMATION", "OTHER_CONTENT"),
+        0,
+        "{metrics}"
+    );
 }

@@ -9,7 +9,7 @@ use banking_service::{
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use support::{
-    Banking, COMPANY_BANK_ACCOUNT_NUMBER, COMPANY_BANK_NAME, new_request_id, refused_as,
+    Banking, COMPANY_BANK_ACCOUNT_NUMBER, COMPANY_BANK_NAME, admit, new_transfer_id, refused_as,
     refused_but_moved, still_processing, until,
 };
 
@@ -70,12 +70,13 @@ async fn stored_but_never_asked(banking: &Banking, request_id: &str) {
     .execute(banking.database.pool())
     .await
     .unwrap();
+    admit(&banking.database, request_id, "KB bank", ACCOUNT, AMOUNT).await;
 }
 
 #[tokio::test]
 async fn a_transfer_that_landed_is_settled_as_succeeded_by_an_inquiry_without_sending_it_again() {
     let banking = Banking::start().await;
-    let request_id = new_request_id();
+    let request_id = new_transfer_id();
     banking.bank.lose_answers(ACCOUNT);
     sent_and_answer_lost(&banking, &request_id).await;
 
@@ -104,7 +105,7 @@ async fn a_transfer_that_landed_is_settled_as_succeeded_by_an_inquiry_without_se
 #[tokio::test]
 async fn a_transfer_the_bank_refused_without_moving_money_fails_with_the_reason_of_the_bank() {
     let banking = Banking::start().await;
-    let request_id = new_request_id();
+    let request_id = new_transfer_id();
     banking.bank.refuse_as(ACCOUNT, RefusalCode::LimitExceeded);
     banking.bank.lose_answers(ACCOUNT);
     sent_and_answer_lost(&banking, &request_id).await;
@@ -136,7 +137,7 @@ async fn a_transfer_the_bank_refused_without_moving_money_fails_with_the_reason_
 async fn a_transfer_the_bank_refused_but_whose_money_moved_is_kept_apart_counted_and_never_sent_again()
  {
     let banking = Banking::start().await;
-    let request_id = new_request_id();
+    let request_id = new_transfer_id();
     banking.bank.lose_answers(ACCOUNT);
     sent_and_answer_lost(&banking, &request_id).await;
     banking.bank.answers_inquiry(
@@ -188,7 +189,7 @@ async fn a_transfer_the_bank_refused_but_whose_money_moved_is_kept_apart_counted
 async fn a_transfer_the_bank_still_processes_stays_pending_with_the_time_and_the_answer_of_the_inquiry()
  {
     let banking = Banking::start().await;
-    let request_id = new_request_id();
+    let request_id = new_transfer_id();
     banking.bank.lose_answers(ACCOUNT);
     sent_and_answer_lost(&banking, &request_id).await;
     banking
@@ -228,7 +229,7 @@ async fn a_transfer_the_bank_still_processes_stays_pending_with_the_time_and_the
 #[tokio::test]
 async fn a_transfer_the_bank_never_received_fails_and_its_request_id_can_never_reach_the_bank() {
     let banking = Banking::start().await;
-    let request_id = new_request_id();
+    let request_id = new_transfer_id();
     banking.bank.silence(ACCOUNT);
     sent_and_answer_lost(&banking, &request_id).await;
 
@@ -266,7 +267,7 @@ fn late(request_id: &str) -> BankTransfer {
 #[tokio::test]
 async fn a_transfer_that_reaches_the_bank_after_an_inquiry_found_nothing_is_never_paid() {
     let banking = Banking::start().await;
-    let request_id = new_request_id();
+    let request_id = new_transfer_id();
     banking.bank.silence(ACCOUNT);
     sent_and_answer_lost(&banking, &request_id).await;
     banking.bank.reset();
@@ -288,7 +289,7 @@ async fn a_transfer_that_reaches_the_bank_after_an_inquiry_found_nothing_is_neve
 #[tokio::test]
 async fn a_transfer_that_reaches_the_bank_between_the_inquiry_and_the_cancel_is_recorded_as_paid() {
     let banking = Banking::start().await;
-    let request_id = new_request_id();
+    let request_id = new_transfer_id();
     banking.bank.silence(ACCOUNT);
     sent_and_answer_lost(&banking, &request_id).await;
     banking.bank.reset();
@@ -312,7 +313,7 @@ async fn a_transfer_that_reaches_the_bank_between_the_inquiry_and_the_cancel_is_
 #[tokio::test]
 async fn a_transfer_the_bank_never_received_and_whose_cancel_it_does_not_answer_stays_in_flight() {
     let banking = Banking::start().await;
-    let request_id = new_request_id();
+    let request_id = new_transfer_id();
     banking.bank.silence(ACCOUNT);
     sent_and_answer_lost(&banking, &request_id).await;
     banking.bank.reset();
@@ -344,7 +345,7 @@ async fn a_transfer_the_bank_never_received_and_whose_cancel_it_does_not_answer_
 #[tokio::test]
 async fn an_inquiry_the_bank_does_not_answer_changes_nothing_and_says_so() {
     let banking = Banking::start().await;
-    let request_id = new_request_id();
+    let request_id = new_transfer_id();
     banking.bank.silence(ACCOUNT);
     sent_and_answer_lost(&banking, &request_id).await;
     let before = banking.answer_of_the_bank(&request_id).await;
@@ -366,7 +367,8 @@ async fn an_inquiry_the_bank_does_not_answer_changes_nothing_and_says_so() {
 #[tokio::test]
 async fn an_inquiry_of_a_settled_transfer_answers_the_row_without_asking_the_bank() {
     let banking = Banking::start().await;
-    let (landed_id, refused_id, voided_id) = (new_request_id(), new_request_id(), new_request_id());
+    let (landed_id, refused_id, voided_id) =
+        (new_transfer_id(), new_transfer_id(), new_transfer_id());
     banking.transfer(&landed_id, ACCOUNT, AMOUNT).await;
     banking.bank.refuse_as("882", RefusalCode::NoSuchAccount);
     let refusal = banking.transfer(&refused_id, "882", AMOUNT).await;
@@ -408,7 +410,7 @@ async fn an_inquiry_of_a_settled_transfer_answers_the_row_without_asking_the_ban
 #[tokio::test]
 async fn an_inquiry_of_a_request_id_nobody_sent_stores_nothing_and_a_malformed_one_is_refused() {
     let banking = Banking::start().await;
-    let request_id = new_request_id();
+    let request_id = new_transfer_id();
 
     let unknown = banking.inquire(&request_id).await;
     let malformed = banking.inquire("has spaces").await;
@@ -444,7 +446,7 @@ fn quick_to_give_up() -> SendTiming {
 #[tokio::test]
 async fn an_inquiry_while_a_send_holds_the_lease_does_not_ask_the_bank_and_says_it_is_being_sent() {
     let banking = Arc::new(Banking::start_timed(quick_to_give_up()).await);
-    let request_id = new_request_id();
+    let request_id = new_transfer_id();
     banking.bank.hold();
     let sending = tokio::spawn({
         let (banking, request_id) = (banking.clone(), request_id.clone());
@@ -475,7 +477,7 @@ async fn an_inquiry_while_a_send_holds_the_lease_does_not_ask_the_bank_and_says_
 async fn a_send_while_an_inquiry_holds_the_lease_does_not_reach_the_bank_and_then_finds_it_closed()
 {
     let banking = Arc::new(Banking::start_timed(quick_to_give_up()).await);
-    let request_id = new_request_id();
+    let request_id = new_transfer_id();
     stored_but_never_asked(&banking, &request_id).await;
     banking.bank.hold();
     let inquiring = tokio::spawn({
@@ -510,7 +512,7 @@ async fn an_inquiry_and_a_send_at_once_end_with_the_money_moved_once_or_the_requ
     banking.bank.slow_down(Duration::from_millis(2));
     let (mut landed, mut closed) = (0, 0);
     for pair in 0..PAIRS {
-        let request_id = new_request_id();
+        let request_id = new_transfer_id();
         stored_but_never_asked(&banking, &request_id).await;
         let transfer = {
             let (banking, request_id) = (banking.clone(), request_id.clone());

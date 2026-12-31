@@ -5,7 +5,7 @@ use std::time::Duration;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use support::{
-    Banking, Notices, Reply, assert_default_error, assert_refused, logged, new_request_id,
+    Banking, Notices, Reply, assert_default_error, assert_refused, logged, new_transfer_id,
     registration,
 };
 
@@ -525,7 +525,7 @@ async fn refuses_an_account_the_bank_refuses_names_the_reason_and_registers_noth
                 })
             )
         );
-        let (status, sent) = banking.transfer(&new_request_id(), &number, "700").await;
+        let (status, sent) = banking.transfer(&new_transfer_id(), &number, "700").await;
         assert_eq!(status, StatusCode::OK, "{number}: {sent}");
         assert_eq!(sent["refusalCode"], reason, "{number}");
     }
@@ -581,7 +581,7 @@ async fn an_account_the_bank_suspended_after_the_check_is_registered_and_its_tra
         .await;
     assert_eq!(status, StatusCode::OK, "{answer}");
 
-    let (status, sent) = banking.transfer(&new_request_id(), number, "700").await;
+    let (status, sent) = banking.transfer(&new_transfer_id(), number, "700").await;
     assert_eq!(status, StatusCode::OK, "{sent}");
     assert_eq!(sent["transferStatus"], "FAILED");
     assert_eq!(sent["refusalCode"], "ACCOUNT_SUSPENDED");

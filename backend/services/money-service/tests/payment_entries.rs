@@ -1108,14 +1108,8 @@ async fn the_entries_of_a_payout_are_told_with_their_payment_and_change_nothing_
         "paymentId": "1", "debitRequestId": "payment-1-decrease", "merchantId": merchant,
         "amount": sent, "fee": 9, "offset": 0,
     });
-    done(&money, CALLER, "/ledger/payouts", &payout).await;
-    done(
-        &money,
-        CALLER,
-        "/ledger/payouts/confirm",
-        &json!({"paymentId": "1"}),
-    )
-    .await;
+    money.payout_recorded(&payout).await;
+    money.payout_confirmed_as_0_22_0_did("1").await;
     for transfer in ["second-transfer", "third-transfer"] {
         let twice = json!({"requestId": transfer, "paymentId": "1", "merchantId": merchant, "amount": sent});
         let (status, claimed) = money

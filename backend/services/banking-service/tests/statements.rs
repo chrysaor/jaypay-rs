@@ -17,7 +17,7 @@ use banking_service::{
     domain::{RunOutcome, StatementRun},
 };
 use jaypay_business_zone::BusinessZone;
-use jaypay_common::{database::Database, metrics::Metrics};
+use jaypay_common::{database::Database, http_client::Url, metrics::Metrics};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use support::{
@@ -63,6 +63,7 @@ impl Books {
             PretendBank::new(database.clone(), zone.clone()),
             metrics.clone(),
             TEST_TIMEOUT,
+            Url::parse("http://127.0.0.1:9").unwrap(),
         )
         .unwrap();
         let reconciliation = Arc::new(Self::reconciliation_on(&database, &zone, &metrics));

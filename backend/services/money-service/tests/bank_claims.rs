@@ -13,16 +13,10 @@ async fn paid_out(money: &Money) -> (String, String) {
     money
         .pay("payment-71-decrease", &payer, &merchant, 3_000, "90")
         .await;
-    for (path, body) in [
-        (
-            "/ledger/payouts",
-            json!({"paymentId": payment, "debitRequestId": "payment-71-decrease", "merchantId": merchant, "amount": SENT}),
-        ),
-        ("/ledger/payouts/confirm", json!({"paymentId": payment})),
-    ] {
-        let (status, body) = money.post_json(path, &body.to_string()).await;
-        assert_eq!(status, StatusCode::OK, "{body}");
-    }
+    money
+        .payout_recorded(&json!({"paymentId": payment, "debitRequestId": "payment-71-decrease", "merchantId": merchant, "amount": SENT}))
+        .await;
+    money.payout_confirmed_as_0_22_0_did(payment).await;
     (payment.to_owned(), merchant)
 }
 

@@ -39,7 +39,7 @@ use uuid::Uuid;
 
 use super::{Batches, banking_evidence::delivery, banking_sends::Joined};
 use crate::{
-    grant_identity::identity_for,
+    support::identity::identity_for,
     support::{business_zone, clock::Clock, new_request_id, serve, url},
 };
 
@@ -258,11 +258,10 @@ impl Paying {
         .merge(money_service::adapter::web::reconciliation_routes(
             money.reconciliations.clone(),
         ))
-        .merge(money_service::payout_batch_routes(
+        .merge(money_service::adapter::web::batch_routes(
             money.database.clone(),
             money.ledger.clone(),
             business_zone(),
-            true,
         ));
         let (ledger, bank) = (Line::default(), Line::default());
         let members = url(serve(Router::new().route("/memberships/{id}", get(member))).await);
@@ -278,8 +277,7 @@ impl Paying {
                 .await,
             business_zone(),
         )
-        .unwrap()
-        .with_simulated_payouts();
+        .unwrap();
         let banking = || {
             let banking = banking_service::banking(
                 database.clone(),
@@ -287,6 +285,7 @@ impl Paying {
                 PretendBank::new(database.clone(), business_zone()),
                 Metrics::default(),
                 Duration::from_secs(5),
+                "http://127.0.0.1:9".parse().unwrap(),
             );
             Arc::new(banking.unwrap())
         };
@@ -295,7 +294,7 @@ impl Paying {
             money: ledger.between(routes, "money-service").await,
             banking: bank
                 .between(
-                    banking_service::banking_routes(banking(), Some(grants)).merge(
+                    banking_service::router(banking(), grants).merge(
                         banking_service::payout_account_routes(
                             database.clone(),
                             business_zone(),

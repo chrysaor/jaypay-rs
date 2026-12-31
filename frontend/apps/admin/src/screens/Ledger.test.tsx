@@ -36,7 +36,7 @@ const entry = {
   defectId: 9,
   entryKey: 'payout:42',
   reason: 'NOT_BALANCED',
-  metAt: 'POST /ledger/payouts',
+  metAt: 'POST /ledger/payout-batches/payouts',
   times: 3,
   firstAt: '2026-12-10T00:00:00.000Z',
   lastAt: '2026-12-10T02:00:00.000Z',
@@ -178,7 +178,7 @@ describe('the ledger', () => {
 
     const row = within(await screen.findByRole('row', { name: /payout:42/ }))
     expect(row.getByText('The lines of the entry do not add up to 0')).toBeInTheDocument()
-    expect(row.getByText('POST /ledger/payouts')).toBeInTheDocument()
+    expect(row.getByText('POST /ledger/payout-batches/payouts')).toBeInTheDocument()
     expect(row.getByText('3')).toBeInTheDocument()
 
     await user.click(row.getByRole('button', { name: 'Close payout:42' }))

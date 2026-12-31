@@ -3,7 +3,7 @@ use std::{collections::BTreeSet, sync::Arc, time::SystemTime};
 use time::{Date, OffsetDateTime};
 
 use axum::{
-    Extension, Json, Router,
+    Json, Router,
     body::Bytes,
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode, Uri},
@@ -20,7 +20,7 @@ use jaypay_common::{
     customer::{NotYourMembership, SITE_HEADER, may_act_for},
     error::{Refusal, default_error},
     paging::{INVALID_PAGE, KeyPage, Mark, MarkId, Page, QueuePage},
-    service_identity::{DirectPeer, may_call},
+    service_identity::may_call,
     staff::{
         LONGEST_STAFF, ReasonSent, Requester, SERVICE_HEADER, SERVICE_NOT_NAMED, STAFF_NOT_NAMED,
         StaffReason, reason_of, requester, service_named, staff_named, staff_reason,
@@ -115,8 +115,6 @@ pub fn routes(money: Arc<Money>) -> Router {
         .route("/money/refund", post(refund))
         .route("/money/create-member-money", post(create_member_money))
         .route("/money/member-money", post(member_money))
-        .route("/ledger/payouts", post(record_payout))
-        .route("/ledger/payouts/confirm", post(confirm_payout))
         .route("/ledger/refunds/void", post(void_refund))
         .route("/ledger/refund-decisions", post(record_refund))
         .route("/ledger/transfers/confirm", post(confirm_transfer))
@@ -372,14 +370,6 @@ impl From<PayoutFailed> for Refused {
             PayoutFailed::QuoteStale => Self::Conflict(Rejection::new(
                 "PAYOUT_QUOTE_STALE",
                 "A refund recorded before this payout changed what the merchant is owed, so the payout was not recorded. Ask again with what is owed now.",
-            )),
-            PayoutFailed::NotRecorded => Self::Conflict(Rejection::new(
-                "PAYOUT_NOT_RECORDED",
-                "The payout of this paymentId was not recorded, so nothing was confirmed. Record it first.",
-            )),
-            PayoutFailed::EvidenceRequired => Self::Conflict(Rejection::new(
-                "PAYOUT_EVIDENCE_REQUIRED",
-                "This payout has a reservation and needs verified bank evidence for confirmation.",
             )),
             PayoutFailed::PayoutsBlocked => Self::Conflict(Rejection::new(
                 PAYOUTS_BLOCKED,
@@ -1015,23 +1005,6 @@ struct ClaimSent {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct PayoutSent {
-    #[serde(default)]
-    payment_id: Sent<String>,
-    #[serde(default)]
-    debit_request_id: Sent<String>,
-    #[serde(default)]
-    merchant_id: Sent<String>,
-    #[serde(default)]
-    amount: Sent<Whole>,
-    #[serde(default)]
-    fee: Sent<Whole>,
-    #[serde(default)]
-    offset: Sent<Whole>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
 struct PaymentRefundSent {
     #[serde(default)]
     payment_id: Sent<String>,
@@ -1054,8 +1027,6 @@ struct PaymentRefundSent {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct ConfirmedSent {
-    #[serde(default)]
-    payment_id: Sent<String>,
     #[serde(default)]
     request_id: Sent<String>,
 }
@@ -1349,14 +1320,11 @@ fn payout_control_not_read() -> Rejection {
     )
 }
 
+mod direct_call;
 mod payout_batch;
 mod payout_progress;
-mod payout_receipt;
-mod single_grant_closure;
 pub use payout_batch::batch_routes;
 pub use payout_progress::payout_progress_routes;
-pub use payout_receipt::{dispatch_routes, movement_routes};
-pub use single_grant_closure::single_grant_closure_routes;
 
 pub fn payout_control_routes(pool: sqlx::PgPool) -> Router {
     Router::new()
@@ -2824,34 +2792,6 @@ struct PayoutDetail {
     control_revision: Option<i64>,
 }
 
-async fn record_payout(
-    State(money): Service,
-    peer: Option<Extension<DirectPeer>>,
-    uri: Uri,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    let answer = async {
-        let asked = payout_asked(body::read(&headers, &body)?)?;
-        let fact = money.record_payout(service_named(&headers), &asked).await?;
-        let proven =
-            peer.is_some_and(|Extension(peer)| peer.matches(crate::NAME, "payment-service"));
-        Ok(PayoutDetail::of(fact, proven))
-    };
-    answered(uri.path(), answer.await)
-}
-
-fn payout_asked(asked: PayoutSent) -> Result<PayoutRequest, Refused> {
-    payout_of(
-        asked.payment_id.read()?,
-        asked.debit_request_id.read()?,
-        asked.merchant_id.read()?,
-        asked.amount.read()?,
-        asked.fee.read()?,
-        asked.offset.read()?,
-    )
-}
-
 fn payout_of(
     payment: Option<String>,
     debit: Option<String>,
@@ -2872,7 +2812,7 @@ fn payout_of(
 }
 
 impl PayoutDetail {
-    fn of(fact: PayoutFact, proven: bool) -> Self {
+    fn of(fact: PayoutFact) -> Self {
         let sent = fact.obligation.sent();
         let PayoutObligation {
             payment_id,
@@ -2887,8 +2827,7 @@ impl PayoutDetail {
         } = fact.obligation;
         let control_incarnation = control_incarnation
             .filter(|id| {
-                proven
-                    && !id.is_nil()
+                !id.is_nil()
                     && fact.debit_proved
                     && sent > 0
                     && control_revision.is_some_and(|revision| revision > 0)
@@ -4564,30 +4503,6 @@ async fn remittance_entries_named(
             watermark: read.watermark,
             incarnation: read.incarnation,
         })
-    };
-    answered(uri.path(), answer.await)
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct PayoutConfirmation {
-    payment_id: Option<String>,
-}
-
-async fn confirm_payout(
-    State(money): Service,
-    uri: Uri,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    let answer = async {
-        let sent = body::read::<ConfirmedSent>(&headers, &body)?
-            .payment_id
-            .read()?;
-        money
-            .confirm_payout(service_named(&headers), &payment_id(sent.clone())?)
-            .await?;
-        Ok(PayoutConfirmation { payment_id: sent })
     };
     answered(uri.path(), answer.await)
 }

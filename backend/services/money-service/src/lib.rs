@@ -232,9 +232,7 @@ pub async fn jobs(metrics: Metrics) -> Result<Database, Box<dyn Error>> {
 }
 
 pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
-    let dispatch_grants = config::switch("MONEY_PAYOUT_DISPATCH_GRANTS")?;
     let settings = Settings::from_env()?;
-    let decides_payout_rounds = config::switch("PAYOUT_DECIDING_ROUNDS")?;
     let kafka = config::required("KAFKA_BOOTSTRAP_SERVERS")?;
     let database = Database::from_env(&metrics).await?;
     business_zone::known_to(database.pool(), &settings.business_zone).await?;
@@ -265,17 +263,14 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
         let facts = facts.clone();
         async move { facts.run(pending()).await }
     });
-    let reconciliations = Arc::new(
-        reconciliations(
-            &database,
-            &settings,
-            &metrics,
-            &instance(),
-            config::count_or("DATABASE_RECONCILIATION_POOL_SIZE", RECONCILIATION_POOL)?,
-            RECONCILIATION_TIMING,
-        )
-        .with_deciding_rounds(decides_payout_rounds),
-    );
+    let reconciliations = Arc::new(reconciliations(
+        &database,
+        &settings,
+        &metrics,
+        &instance(),
+        config::count_or("DATABASE_RECONCILIATION_POOL_SIZE", RECONCILIATION_POOL)?,
+        RECONCILIATION_TIMING,
+    ));
     let reconciling = reconciliations.clone();
     workers.start("reconcile", RESTART_AFTER, move || {
         reconcile_every(reconciling.clone())
@@ -347,15 +342,13 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
     workers.start("approvals", RESTART_AFTER, move || {
         approvals_every(swept.clone(), APPROVALS_EVERY)
     });
-    let batches = payout_batch_routes(
+    let batches = web::batch_routes(
         database.clone(),
         money.clone(),
         settings.business_zone.clone(),
-        dispatch_grants,
     );
     Ok(App::with_database(
         router(money, approving, &settings)
-            .merge(payout_routes(database.clone(), dispatch_grants))
             .merge(batches)
             .merge(web::bank_balance_routes(balances))
             .merge(web::cash_reconciliation_routes(cash_days))
@@ -555,29 +548,6 @@ pub fn ledger_facts(
         LedgerFacts::new(bootstrap_servers, metrics),
         several_steps_at_once(),
     )
-}
-
-pub fn payout_routes(database: Database, dispatch_grants: bool) -> Router {
-    let routes = web::movement_routes(database.clone())
-        .merge(web::single_grant_closure_routes(database.clone()));
-    if dispatch_grants {
-        routes.merge(web::dispatch_routes(database))
-    } else {
-        routes
-    }
-}
-
-pub fn payout_batch_routes(
-    database: Database,
-    money: Arc<Money>,
-    zone: BusinessZone,
-    dispatch_grants: bool,
-) -> Router {
-    if dispatch_grants {
-        web::batch_routes(database, money, zone)
-    } else {
-        Router::new()
-    }
 }
 
 pub fn router(

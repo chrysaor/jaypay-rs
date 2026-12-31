@@ -88,7 +88,7 @@ async fn identities<const N: usize>(
     )
 }
 
-fn routes(service: &Remittance, enabled: bool) -> Router {
+fn routes(service: &Remittance) -> Router {
     let gate = remittance_service::staff_gate(
         service.approvals.clone(),
         support::owner_tiers(),
@@ -101,7 +101,6 @@ fn routes(service: &Remittance, enabled: bool) -> Router {
         AMOUNT_MAX,
         service.approvals.clone(),
         gate,
-        enabled,
         service.database.pool().clone(),
         remittance_service::ledger_pass(
             service.database.pool().clone(),
@@ -134,7 +133,7 @@ async fn only_banking_can_read_a_committed_transfer_until_its_outcome_is_known()
     }));
     let (identity, [banking, payment, gateway]) =
         identities(NAME, [BANKING, "payment-service", "gateway-0"]).await;
-    let address = serve(guard(routes(&service, true), identity.clone())).await;
+    let address = serve(guard(routes(&service), identity)).await;
     let ask = || {
         service
             .client()
@@ -164,21 +163,8 @@ async fn only_banking_can_read_a_committed_transfer_until_its_outcome_is_known()
     ] {
         assert_eq!(denied.send().await.unwrap().status(), StatusCode::FORBIDDEN);
     }
-    let disabled = serve(guard(routes(&service, false), identity)).await;
-    assert_eq!(
-        service
-            .client()
-            .post(format!("http://{disabled}{PROOF}"))
-            .header(TOKEN_HEADER, banking.clone())
-            .json(&json!({"remittanceId":id}))
-            .send()
-            .await
-            .unwrap()
-            .status(),
-        StatusCode::NOT_FOUND
-    );
     let declared = serve(guard(
-        routes(&service, true),
+        routes(&service),
         Guard::declared(NAME, &Metrics::default()),
     ))
     .await;
@@ -239,7 +225,7 @@ async fn a_busy_remittance_service_withholds_the_proof_until_a_slot_is_free() {
     let (identity, [banking, gateway]) = identities(NAME, [BANKING, "gateway-0"]).await;
     let slot = Arc::new(Barrier::new(2));
     let occupied = slot.clone();
-    let routes = routes(&service, true).route(
+    let routes = routes(&service).route(
         "/busy",
         get(move || async move {
             occupied.wait().await;
@@ -286,7 +272,7 @@ async fn a_busy_remittance_service_withholds_the_proof_until_a_slot_is_free() {
 async fn no_proof_for_missing_member_or_uncommitted_transfers() {
     let service = Remittance::start().await;
     let (identity, [banking]) = identities(NAME, [BANKING]).await;
-    let address = serve(guard(routes(&service, true), identity)).await;
+    let address = serve(guard(routes(&service), identity)).await;
     let proof = |id: &str| {
         service
             .client()
@@ -419,16 +405,25 @@ async fn a_redirect_cannot_forward_a_transfer_or_its_identity() {
 }
 
 #[test]
-fn malformed_proof_switch_stops_startup() {
-    let result = std::process::Command::new(env!("CARGO_BIN_EXE_remittance-service"))
-        .env_clear()
-        .env("SERVICE_IDENTITY", "declared")
-        .env("REMITTANCE_TRANSFER_PROOFS", "yes")
-        .output()
-        .unwrap();
-    assert!(!result.status.success());
-    let log = [result.stdout, result.stderr].concat();
-    assert!(
-        String::from_utf8_lossy(&log).contains("REMITTANCE_TRANSFER_PROOFS must be true or false")
+fn no_setting_switches_the_proof_of_a_transfer_on_or_off() {
+    fn sources(folder: &std::path::Path, found: &mut Vec<std::path::PathBuf>) {
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                sources(&path, found);
+            } else {
+                found.push(path);
+            }
+        }
+    }
+    let mut found = Vec::new();
+    sources(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+        &mut found,
     );
+    assert!(found.len() > 5);
+    for path in found {
+        let source = std::fs::read_to_string(&path).unwrap();
+        assert!(!source.contains("switch("), "{}", path.display());
+    }
 }

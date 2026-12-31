@@ -17,7 +17,7 @@ use uuid::Uuid;
 
 const MONEY: &str = "money-service";
 const PAYMENT: &str = "payment-service";
-const ROUTE: &str = "/ledger/payouts";
+const ROUTE: &str = "/ledger/payout-batches";
 
 struct Stack {
     root: PathBuf,

@@ -6,7 +6,7 @@ use banking_service::failpoints::{
 };
 use reqwest::StatusCode;
 use serde_json::json;
-use support::{Banking, new_request_id, transfer_body};
+use support::{Banking, new_request_id, new_transfer_id, transfer_body};
 
 const TRANSFER: &str = "/banking/firmbanking/request";
 const CHARGE: &str = "/banking/firmbanking/recharge";
@@ -93,7 +93,7 @@ async fn the_process_dies_at(banking: &Banking, point: &str, path: &str, body: &
 async fn a_transfer_whose_process_dies_at_any_point_keeps_its_row_and_its_repeat_lands_it_once() {
     let banking = Banking::start().await;
     for point in points() {
-        let request_id = new_request_id();
+        let request_id = new_transfer_id();
         let body = transfer_body(&request_id, "571", "3000");
 
         the_process_dies_at(&banking, point.name, TRANSFER, &body).await;
@@ -282,7 +282,7 @@ async fn an_inquiry_whose_process_dies_at_any_point_leaves_a_row_the_next_inquir
         .into_iter()
         .zip(inquiry_points())
     {
-        let request_id = new_request_id();
+        let request_id = new_transfer_id();
         banking.bank.lose_answers(account);
         let (unconfirmed, _) = banking.transfer(&request_id, account, "3000").await;
         assert_eq!(unconfirmed, StatusCode::SERVICE_UNAVAILABLE, "{point}");
@@ -314,7 +314,7 @@ async fn an_inquiry_whose_process_dies_at_any_point_leaves_a_row_the_next_inquir
 async fn an_inquiry_that_dies_after_the_bank_said_never_received_closes_nothing_so_the_next_request_decides()
  {
     let banking = Banking::start().await;
-    let (closed_id, sent_id) = (new_request_id(), new_request_id());
+    let (closed_id, sent_id) = (new_transfer_id(), new_transfer_id());
     banking.bank.silence("576");
     for request_id in [&closed_id, &sent_id] {
         let (unconfirmed, _) = banking.transfer(request_id, "576", "3000").await;

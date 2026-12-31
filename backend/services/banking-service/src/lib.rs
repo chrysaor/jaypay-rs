@@ -14,8 +14,6 @@ pub mod adapter;
 pub mod application;
 pub mod domain;
 
-pub use adapter::web::remittance_router;
-
 #[cfg(feature = "failpoints")]
 pub mod failpoints {
     pub use fail_parallel::FailPointRegistry;
@@ -243,19 +241,7 @@ async fn reconcile_statements_on_schedule<T: Statements>(
 pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
     let membership = config::url("SERVICE_MEMBERSHIP_URL")?;
     let money = config::url("SERVICE_MONEY_URL")?;
-    let prepare_payouts = config::switch("BANKING_PREPARE_PAYOUTS")?;
-    let remittance = prepare_payouts
-        .then(|| config::url("SERVICE_REMITTANCE_URL"))
-        .transpose()?;
-    let simulate_payouts = config::switch("BANKING_SIMULATE_PAYOUTS")?;
-    if simulate_payouts && !prepare_payouts {
-        return Err("BANKING_SIMULATE_PAYOUTS requires BANKING_PREPARE_PAYOUTS".into());
-    }
-    let deliver_evidence = config::switch("BANKING_DELIVER_PAYOUT_EVIDENCE")?;
-    let keep_payout_accounts = config::switch("BANKING_PAYOUT_ACCOUNTS")?;
-    if prepare_payouts && !keep_payout_accounts {
-        return Err("BANKING_PREPARE_PAYOUTS requires BANKING_PAYOUT_ACCOUNTS".into());
-    }
+    let remittance = config::url("SERVICE_REMITTANCE_URL")?;
     let timing = send_timing(
         env::var(BANK_ANSWER_SECONDS).ok().as_deref(),
         env::var(TRANSFER_LEASE_SECONDS).ok().as_deref(),
@@ -288,7 +274,7 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
         ACCOUNT_NOTICES,
     )?;
     tell_of_confirmed_accounts_in_background(&database, notices.clone(), &metrics);
-    let banking = banking_with_remittance(
+    let banking = banking(
         database.clone(),
         membership,
         PretendBank::new(database.clone(), zone.clone()),
@@ -298,38 +284,23 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
     )?
     .with_timing(timing);
     let _ = banking.recount_refused_but_moved().await;
-    let dispatch = if prepare_payouts {
-        let client = adapter::dispatch_grant::Client::new(
-            database.clone(),
-            metrics.clone(),
-            money.clone(),
-            zone.clone(),
-        )?;
-        Some(if simulate_payouts {
-            client.with_simulated_payouts()
-        } else {
-            client
-        })
-    } else {
-        None
-    };
-    let payout_accounts = if keep_payout_accounts {
-        payout_account_routes(
-            database.clone(),
-            zone.clone(),
-            PretendBank::new(database.clone(), zone.clone()),
-        )
-    } else {
-        Router::new()
-    };
-    if deliver_evidence {
-        let delivery = Delivery::new(database.clone(), metrics.clone(), money, zone)?;
-        Workers::new(&metrics).start("deliver-payout-evidence", RESTART_AFTER, move || {
-            delivery.clone().run()
-        });
-    }
+    let dispatch = adapter::dispatch_grant::Client::new(
+        database.clone(),
+        metrics.clone(),
+        money.clone(),
+        zone.clone(),
+    )?;
+    let payout_accounts = payout_account_routes(
+        database.clone(),
+        zone.clone(),
+        PretendBank::new(database.clone(), zone.clone()),
+    );
+    let delivery = Delivery::new(database.clone(), metrics.clone(), money, zone)?;
+    Workers::new(&metrics).start("deliver-payout-evidence", RESTART_AFTER, move || {
+        delivery.clone().run()
+    });
     Ok(App::with_database(
-        banking_routes(Arc::new(banking), dispatch)
+        router(Arc::new(banking), dispatch)
             .merge(web::statement_routes(statements))
             .merge(job_routes(&database, notices))
             .merge(payout_accounts),
@@ -382,24 +353,12 @@ pub fn banking<B: Bank>(
     bank: B,
     metrics: Metrics,
     request_timeout: Duration,
+    remittance: Url,
 ) -> Result<web::Banking<B>, Box<dyn Error>> {
-    banking_with_remittance(database, membership, bank, metrics, request_timeout, None)
-}
-
-pub fn banking_with_remittance<B: Bank>(
-    database: Database,
-    membership: Url,
-    bank: B,
-    metrics: Metrics,
-    request_timeout: Duration,
-    remittance: Option<Url>,
-) -> Result<web::Banking<B>, Box<dyn Error>> {
-    let remittances = remittance
-        .map(|url| {
-            HttpClient::direct(NAME, metrics.clone(), request_timeout)
-                .map(|client| RemittanceService::new(client, url))
-        })
-        .transpose()?;
+    let remittances = RemittanceService::new(
+        HttpClient::direct(NAME, metrics.clone(), request_timeout)?,
+        remittance,
+    );
     Ok(BankingService::new(
         PgBanking::new(
             database,
@@ -412,16 +371,11 @@ pub fn banking_with_remittance<B: Bank>(
     ))
 }
 
-pub fn banking_routes<B: Bank + 'static>(
+pub fn router<B: Bank + 'static>(
     banking: Arc<web::Banking<B>>,
-    dispatch: Option<adapter::dispatch_grant::Client>,
+    dispatch: adapter::dispatch_grant::Client,
 ) -> Router {
-    match dispatch {
-        Some(client) => {
-            remittance_router(banking).merge(adapter::payout_preparation::routes(client))
-        }
-        None => router(banking),
-    }
+    web::routes(banking).merge(adapter::payout_preparation::routes(dispatch))
 }
 
 pub fn payout_account_routes<B: Bank + 'static>(
@@ -434,10 +388,6 @@ pub fn payout_account_routes<B: Bank + 'static>(
         bank,
         company_account(),
     )))
-}
-
-pub fn router<B: Bank + 'static>(banking: Arc<web::Banking<B>>) -> Router {
-    web::routes(banking)
 }
 
 #[cfg(test)]

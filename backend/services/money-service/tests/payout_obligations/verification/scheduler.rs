@@ -27,7 +27,6 @@ fn scheduler(store: PgReconciliations, every: Duration) -> Reconciliations {
             ..RECONCILIATION_TIMING
         },
     )
-    .with_deciding_rounds(true)
 }
 
 async fn published(worker: &Reconciliations) -> bool {
@@ -178,26 +177,6 @@ async fn an_expired_pass_needs_a_fresh_read_and_cannot_cover_a_mismatch() {
     );
     assert_eq!(owner(worker.store()).await, Some(fresh));
     check(worker.store(), 3, false).await;
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn ordinary_reconciliation_preserves_a_pending_hold_on_rollback() {
-    let (_postgres, _admin, store, peer) = zero_limits().await;
-    let old = checked_owner(&store).await;
-    let worker = Reconciliations::new(
-        peer,
-        ReconciliationTiming {
-            every: OTHER_SLOT,
-            ..RECONCILIATION_TIMING
-        },
-    );
-    assert!(matches!(
-        worker.run_slot().await.unwrap(),
-        SlotRun::Ended(_)
-    ));
-    assert_eq!(published_round(&store, old.run_id).await, None);
-    assert_eq!(owner(&store).await, Some(old.run_id));
-    check(&store, 2, false).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

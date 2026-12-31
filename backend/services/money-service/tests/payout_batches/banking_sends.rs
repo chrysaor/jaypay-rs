@@ -33,7 +33,7 @@ use super::{
     paying::{TEN, THURSDAY, shows_between_two_reconciliations},
 };
 use crate::{
-    grant_identity::identity_for,
+    support::identity::identity_for,
     support::{business_zone, clock::Clock, concurrently, serve, url},
 };
 
@@ -127,11 +127,10 @@ impl Joined {
         let money = &self.batches.money;
         let (verifier, headers) = identity_for("money-service", "banking-service").await;
         let routes = guard(
-            money_service::payout_batch_routes(
+            money_service::adapter::web::batch_routes(
                 money.postgres.database().await,
                 money.ledger.clone(),
                 business_zone(),
-                true,
             ),
             Guard::proven("money-service", &Metrics::default(), verifier),
         );
@@ -157,7 +156,7 @@ impl Joined {
     }
 
     pub(super) async fn instance(&self) -> Instance {
-        self.instance_that(true, Pool::default()).await
+        self.instance_with(Pool::default()).await
     }
 
     async fn instance_that_waits_for_locks(&self) -> Instance {
@@ -165,10 +164,10 @@ impl Joined {
             lock_wait: Duration::from_secs(9),
             ..Pool::default()
         };
-        self.instance_that(true, pool).await
+        self.instance_with(pool).await
     }
 
-    async fn instance_that(&self, sends: bool, pool: Pool) -> Instance {
+    async fn instance_with(&self, pool: Pool) -> Instance {
         let asked = Arc::new(AtomicUsize::new(0));
         let reply = Arc::new(Mutex::new(Reply::Delivered));
         let metrics = Metrics::default();
@@ -185,22 +184,18 @@ impl Joined {
             business_zone(),
         )
         .unwrap();
-        let client = if sends {
-            client.with_simulated_payouts()
-        } else {
-            client
-        };
         let service = banking_service::banking(
             database.clone(),
             "http://127.0.0.1:9".parse().unwrap(),
             PretendBank::new(database, business_zone()),
             metrics.clone(),
             Duration::from_secs(1),
+            "http://127.0.0.1:9".parse().unwrap(),
         )
         .unwrap();
         let (verifier, headers) = identity_for("banking-service", "payment-service").await;
         let address = serve(guard(
-            banking_service::banking_routes(Arc::new(service), Some(client)),
+            banking_service::router(Arc::new(service), client),
             Guard::proven("banking-service", &metrics, verifier),
         ))
         .await;
@@ -231,13 +226,10 @@ impl Joined {
             PretendBank::new(database, business_zone()),
             Metrics::default(),
             Duration::from_secs(1),
+            "http://127.0.0.1:9".parse().unwrap(),
         )
         .unwrap();
-        let address = serve(banking_service::banking_routes(
-            Arc::new(service),
-            Some(client),
-        ))
-        .await;
+        let address = serve(banking_service::router(Arc::new(service), client)).await;
         format!("http://{address}")
     }
 
@@ -729,25 +721,4 @@ async fn the_ledger_grants_nothing_for_another_day_than_the_one_of_its_batch() {
         assert_eq!(answer, status, "{body}");
     }
     assert_eq!(joined.charged().await, (0, 0));
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_grant_to_an_instance_that_does_not_send_stays_open_until_one_that_does_asks() {
-    let joined = Joined::with_room().await;
-    let batch = joined.made("1001", &[PRICE]).await;
-    let (quiet, sends) = (
-        joined.instance_that(false, Pool::default()).await,
-        joined.instance().await,
-    );
-    let body = joined.asked_now(&batch).await;
-    for _ in 0..2 {
-        assert_eq!(quiet.prepare(&body).await, StatusCode::ACCEPTED);
-    }
-    assert_eq!(quiet.asked(), 2);
-    assert_eq!(joined.booked().await, []);
-    assert_eq!(joined.charged().await, (PRICE, PRICE));
-
-    assert_eq!(sends.prepare(&body).await, StatusCode::ACCEPTED);
-
-    joined.left_once(&batch, "1001").await;
 }

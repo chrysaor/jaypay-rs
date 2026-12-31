@@ -4,16 +4,12 @@ use super::{ACCOUNT, Batches, NOT_OF_THE_ACCOUNT, PRICE, StatusCode, Value, json
 use crate::support::concurrently;
 use money_service::{
     RECONCILIATION_TIMING, Reconciliations,
-    adapter::{
-        payout_control::Control,
-        payout_reservation::{Reservation, reserve},
-    },
-    application::{ReconciliationTiming, SlotRun},
-    domain::PayoutObligation,
+    application::{PayoutRounds, ReconciliationBooks, ReconciliationTiming, SlotRun},
 };
 
 const MANY: i64 = 1_000 * PRICE;
 const SLOT: Duration = Duration::from_secs(100 * 365 * 24 * 60 * 60);
+const BUDGET: Duration = Duration::from_secs(60);
 
 async fn batch_of(batches: &Batches, amount: i64) -> Value {
     let merchant = new_member();
@@ -101,6 +97,40 @@ async fn a_stop_refuses_a_first_and_an_open_grant_and_its_end_lets_both_go_on() 
     assert_eq!(batches.usage().await, (1, PRICE, PRICE));
     batches.granted(&fresh).await;
     assert_eq!(batches.usage().await, (1, 2 * PRICE, 2 * PRICE));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_that_decides_the_round_refuses_a_first_and_an_open_grant_until_it_published() {
+    let batches = Batches::with_limits(MANY, MANY, MANY).await;
+    let (open, fresh) = (
+        batch_of(&batches, PRICE).await,
+        batch_of(&batches, PRICE).await,
+    );
+    batches.granted(&open).await;
+    let deciding = scheduler(&batches);
+    let store = deciding.store();
+    let claim = store
+        .claim_deciding_slot(SLOT, BUDGET)
+        .await
+        .unwrap()
+        .unwrap();
+    for held in [&open, &fresh] {
+        let (status, refused) = batches.dispatch(held).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+    }
+    assert_eq!(batches.usage().await, (1, PRICE, PRICE));
+    assert_eq!(
+        batches
+            .total("SELECT count(*) FROM payout_batch_reservation")
+            .await,
+        1
+    );
+    let read = store.read(&claim).await.unwrap();
+    store.finish(&claim, &read).await.unwrap();
+    assert!(store.publish_deciding_round(claim.run_id).await.unwrap());
+    batches.granted(&open).await;
+    batches.granted(&fresh).await;
+    assert_eq!(batches.usage().await, (2, PRICE, 2 * PRICE));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -237,7 +267,6 @@ pub(super) fn scheduler(batches: &Batches) -> Reconciliations {
             ..RECONCILIATION_TIMING
         },
     )
-    .with_deciding_rounds(true)
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -291,48 +320,4 @@ async fn a_new_round_moves_the_limits_of_both_ways_together() {
             .await,
         2
     );
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn no_payout_is_granted_alone_once_batches_have_a_total_limit_or_when_it_is_for_a_batch() {
-    let batches = Batches::start().await;
-    let merchant = new_member();
-    let alone = batches.paid(&merchant, PRICE).await;
-    let (status, answer) = batches
-        .money
-        .post_json("/ledger/payouts", &alone.body(PRICE, 0).to_string())
-        .await;
-    assert_eq!(status, StatusCode::OK, "{answer}");
-    let batched = batches.recorded(&merchant, PRICE).await;
-    batches
-        .money
-        .execute(&format!(
-            "INSERT INTO payout_budget_limit
-             SELECT incarnation, 1, 'KRW', merchant, 9, {MANY}, 9, {MANY}
-             FROM payout_control, (VALUES (NULL::bigint), ({merchant})) AS scope(merchant)"
-        ))
-        .await;
-    let (incarnation, revision) = batches.control().await;
-    let seen = Control {
-        incarnation,
-        revision,
-    };
-    let reserved = |paid: &super::Paid| {
-        let binding =
-            PayoutObligation::asked(&paid.payment_id, &paid.debit, &paid.merchant, PRICE, 0);
-        let database = batches.money.database.clone();
-        async move {
-            reserve(&database, seen, &binding, &new_member())
-                .await
-                .unwrap()
-        }
-    };
-    assert_eq!(reserved(&batched).await, Reservation::Refused);
-    batches.limits(0, 0, 0).await;
-    assert_eq!(reserved(&alone).await, Reservation::Refused);
-    batches
-        .money
-        .execute("DELETE FROM payout_total_limit")
-        .await;
-    assert_eq!(reserved(&alone).await, Reservation::Recorded);
 }

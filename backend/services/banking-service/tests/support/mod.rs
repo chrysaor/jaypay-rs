@@ -4,6 +4,9 @@ pub mod backup;
 pub mod clock;
 pub mod identity;
 pub mod payout_sender;
+pub mod remittance;
+
+pub use remittance::{Remittance, TRANSFER, remittance_of};
 
 use sqlx::migrate::Migrator;
 use std::{
@@ -28,11 +31,10 @@ use axum::{
     routing::{get, put},
 };
 use banking_service::{
-    adapter::{bank::PretendBank, old_payout_sender, persistence::migrations, web},
+    adapter::{bank::PretendBank, persistence::migrations, web},
     application::{Bank, BankAnswer, SendTiming},
     domain::{
         AccountCheck, BankDecision, BankLookup, BankTransfer, BusinessNumber, Refusal, RefusalCode,
-        StaffReason,
     },
     failpoints::FailPointRegistry,
 };
@@ -42,6 +44,7 @@ use jaypay_common::{
     http_client::Url,
     metrics::Metrics,
     server::App,
+    service_identity::{Guard, guard},
 };
 use serde_json::{Value, json};
 use sqlx::{Connection, PgConnection};
@@ -186,6 +189,10 @@ pub fn generated(length: usize) -> String {
 
 pub fn new_request_id() -> String {
     Uuid::new_v4().to_string()
+}
+
+pub fn new_transfer_id() -> String {
+    format!("remittance-{}-transfer", Uuid::new_v4())
 }
 
 #[derive(Clone, Debug)]
@@ -763,8 +770,40 @@ async fn counting_the_callers_that_left(
     response
 }
 
+pub async fn admit(database: &Database, request_id: &str, bank: &str, account: &str, amount: &str) {
+    sqlx::query(
+        "WITH approved AS (INSERT INTO approved_remittance (remittance_id, source_bank, \
+         source_account, destination_bank, destination_account, amount) \
+         VALUES ($1::text::uuid, $2, $3, $4, $5, $6::text::bigint) RETURNING request_id) \
+         INSERT INTO admitted_remittance (request_id) SELECT request_id FROM approved",
+    )
+    .bind(remittance_of(request_id).unwrap())
+    .bind(COMPANY_BANK_NAME)
+    .bind(COMPANY_BANK_ACCOUNT_NUMBER)
+    .bind(bank)
+    .bind(account)
+    .bind(amount)
+    .execute(database.pool())
+    .await
+    .unwrap();
+}
+
+pub async fn behind_remittance<B: Bank + 'static>(
+    remittance: &Remittance,
+    banking: Arc<web::Banking<B>>,
+    database: &Database,
+) -> Router {
+    let (verifier, token, _) = identity::callers().await;
+    remittance
+        .in_front_of(web::routes(banking), database, verifier, token)
+        .await
+}
+
 pub struct Banking {
     pub service: String,
+    pub unproven: String,
+    pub remittance: Remittance,
+    pub inside: Arc<web::Banking<RecordingBank>>,
     pub management: String,
     pub database: Database,
     pub members: Members,
@@ -780,18 +819,6 @@ pub struct Banking {
 impl Banking {
     pub async fn start() -> Self {
         Self::start_on(Postgres::start().await).await
-    }
-
-    pub async fn closes_the_old_payout_sender(&self) {
-        let by = StaffReason {
-            code: "CUTOVER".to_owned(),
-            note: "The payouts leave in batches from now on".to_owned(),
-            reference: None,
-            staff: "operator-kim".to_owned(),
-        };
-        old_payout_sender::close(&self.database, &by, "payment-service")
-            .await
-            .unwrap();
     }
 
     pub async fn start_on(postgres: Postgres) -> Self {
@@ -823,16 +850,29 @@ impl Banking {
         database.migrate(postgres.migrations()).await.unwrap();
         let bank = RecordingBank::default();
         let failpoints = Arc::<FailPointRegistry>::default();
-        let banking = banking_service::banking(
-            database.clone(),
-            membership.clone(),
-            bank.clone(),
-            metrics.clone(),
-            TEST_TIMEOUT,
-        )
-        .unwrap()
-        .with_timing(timing)
-        .with_failpoints(failpoints.clone());
+        let remittance = Remittance::start().await;
+        let banking = Arc::new(
+            banking_service::banking(
+                database.clone(),
+                membership.clone(),
+                bank.clone(),
+                metrics.clone(),
+                TEST_TIMEOUT,
+                remittance.proofs.clone(),
+            )
+            .unwrap()
+            .with_timing(timing)
+            .with_failpoints(failpoints.clone()),
+        );
+        let inside = banking.clone();
+        let unproven = format!(
+            "http://{}",
+            serve(guard(
+                web::routes(banking.clone()),
+                Guard::declared(banking_service::NAME, &metrics)
+            ))
+            .await
+        );
         let statements = Arc::new(banking_service::reconciliation(
             database.clone(),
             PretendBank::new(database.clone(), crate::support::business_zone()),
@@ -851,7 +891,8 @@ impl Banking {
         )
         .unwrap();
         let app = App::with_database(
-            banking_service::router(Arc::new(banking))
+            behind_remittance(&remittance, banking, &database)
+                .await
                 .merge(web::statement_routes(statements.clone()))
                 .merge(banking_service::job_routes(&database, notices))
                 .layer(middleware::from_fn_with_state(
@@ -863,6 +904,9 @@ impl Banking {
         );
         Self {
             service: format!("http://{}", serve(app.service).await),
+            unproven,
+            remittance,
+            inside,
             management: format!("http://{}", serve(app.management).await),
             database,
             members,
@@ -973,11 +1017,8 @@ impl Banking {
         to_account: &str,
         amount: &str,
     ) -> (StatusCode, Value) {
-        self.post_json(
-            "/banking/firmbanking/request",
-            &transfer_body(request_id, to_account, amount),
-        )
-        .await
+        self.post_json(TRANSFER, &transfer_body(request_id, to_account, amount))
+            .await
     }
 
     pub async fn charge(
@@ -1093,6 +1134,21 @@ impl Banking {
             );
             sleep(Duration::from_millis(10)).await;
         }
+    }
+
+    pub async fn transfer_past_the_route(
+        &self,
+        request_id: &str,
+        account: &str,
+        amount: i64,
+    ) -> bool {
+        let transfer = banking_service::company_account().send(
+            request_id,
+            Some("KB bank".to_owned()),
+            Some(account.to_owned()),
+            amount,
+        );
+        self.inside.transfer(&transfer).await.is_ok()
     }
 
     pub async fn transfer_row(&self, request_id: &str) -> Option<String> {

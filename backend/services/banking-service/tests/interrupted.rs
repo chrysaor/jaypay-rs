@@ -6,7 +6,8 @@ use banking_service::application::SendTiming;
 use reqwest::StatusCode;
 use serde_json::json;
 use support::{
-    Banking, COMPANY_BANK_ACCOUNT_NUMBER, COMPANY_BANK_NAME, new_request_id, transfer_body, until,
+    Banking, COMPANY_BANK_ACCOUNT_NUMBER, COMPANY_BANK_NAME, new_request_id, new_transfer_id,
+    transfer_body, until,
 };
 
 const PATIENCE_OF_THE_CALLER: Duration = Duration::from_millis(200);
@@ -59,7 +60,7 @@ async fn the_caller_gives_up_while_the_bank_is_held(
 async fn a_transfer_whose_caller_gave_up_before_the_bank_answered_stores_the_answer_and_its_repeat_does_not_ask_again()
  {
     let banking = Banking::start().await;
-    let request_id = new_request_id();
+    let request_id = new_transfer_id();
     let succeeded =
         format!("SUCCEEDED {COMPANY_BANK_NAME} {COMPANY_BANK_ACCOUNT_NUMBER} KB bank 561 3000");
 
@@ -88,7 +89,7 @@ async fn a_transfer_whose_caller_gave_up_before_the_bank_answered_stores_the_ans
 #[tokio::test]
 async fn a_transfer_the_bank_refused_after_its_caller_gave_up_stores_the_refusal() {
     let banking = Banking::start().await;
-    let request_id = new_request_id();
+    let request_id = new_transfer_id();
     banking.bank.refuse("566");
 
     the_caller_gives_up_while_the_bank_is_held(
@@ -213,7 +214,7 @@ async fn a_bank_slower_than_the_wait_for_its_answer_counts_as_no_answer_and_free
         ..SendTiming::default()
     })
     .await;
-    let request_id = new_request_id();
+    let request_id = new_transfer_id();
     banking.bank.hold();
 
     let (status, answer) = banking.transfer(&request_id, "565", "3000").await;

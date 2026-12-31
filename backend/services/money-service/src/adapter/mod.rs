@@ -30,7 +30,6 @@ pub mod payout_batch;
 pub mod payout_control;
 pub mod payout_progress;
 pub mod payout_records;
-pub mod payout_reservation;
 mod payouts_at_once;
 pub mod persistence;
 pub mod receivables;

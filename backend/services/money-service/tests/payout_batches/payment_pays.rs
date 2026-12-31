@@ -1125,12 +1125,11 @@ async fn records_alone(paying: &Paying, merchant: &str, payment: i64) {
         "paymentId": payment.to_string(), "debitRequestId": format!("payment-{payment}-decrease"),
         "merchantId": merchant, "amount": NET, "fee": PRICE - NET, "offset": 0
     });
-    let (status, answer) = paying
+    paying
         .batches()
         .money
-        .post_json("/ledger/payouts", &payout.to_string())
+        .payout_recorded_as_0_22_0_did(&payout)
         .await;
-    assert_eq!(status, StatusCode::OK, "{answer}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

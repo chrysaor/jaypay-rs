@@ -194,85 +194,6 @@ pub async fn gate_until_the_commit(
     Ok(gate)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DispatchEvidence {
-    Matches,
-    StaleControl,
-    Blocked,
-    Unproven,
-}
-
-pub(super) async fn lock_obligation(
-    connection: &mut PgConnection,
-    entry_key: &str,
-) -> Result<(), sqlx::Error> {
-    wait_at_most(connection, WAIT_OF_A_PAYOUT).await?;
-    sqlx::query("SELECT pg_advisory_xact_lock(hashtext('payout-obligation'), hashtext($1))")
-        .bind(entry_key)
-        .execute(&mut *connection)
-        .await?;
-    sqlx::query("SET LOCAL lock_timeout TO DEFAULT")
-        .execute(&mut *connection)
-        .await?;
-    Ok(())
-}
-
-pub async fn inspect_dispatch(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    seen: Control,
-    binding: &crate::domain::PayoutObligation,
-) -> Result<DispatchEvidence, sqlx::Error> {
-    let isolation: String = sqlx::query_scalar("SHOW transaction_isolation")
-        .fetch_one(&mut **tx)
-        .await?;
-    if isolation != "read committed" {
-        return Ok(DispatchEvidence::Unproven);
-    }
-    let Some(control) = lock_row(tx, Lock::Shared, WAIT_OF_A_PAYOUT).await? else {
-        return Ok(DispatchEvidence::Unproven);
-    };
-    if seen != control {
-        return Ok(DispatchEvidence::StaleControl);
-    }
-    let Ok(payment_id) = binding.payment_id.parse::<i64>() else {
-        return Ok(DispatchEvidence::Unproven);
-    };
-    if payment_id.to_string() != binding.payment_id {
-        return Ok(DispatchEvidence::Unproven);
-    }
-    lock_obligation(tx, &binding.entry_key).await?;
-    let merchant: Option<String> = sqlx::query_scalar(
-        "SELECT merchant_id::text FROM payout_obligation \
-         WHERE payment_id = $1 AND debit_request_id = $2 AND entry_key = $3 \
-           AND owed = $4 AND offset_kept = $5 AND sent > 0 AND sent = owed - offset_kept \
-           AND currency = 'KRW' AND provenance = 'LIVE' AND control_incarnation = $6 \
-           AND NOT EXISTS (SELECT 1 FROM payout_batch_input listed \
-                           WHERE listed.payment_id = payout_obligation.payment_id) \
-           AND control_revision BETWEEN 1 AND $7 \
-           AND ($8::bigint IS NULL OR control_revision = $8) \
-           AND NOT EXISTS (SELECT 1 FROM ledger_entry \
-                           WHERE entry_key = 'confirmed:' || payout_obligation.entry_key)",
-    )
-    .bind(payment_id)
-    .bind(&binding.debit_request_id)
-    .bind(&binding.entry_key)
-    .bind(binding.owed)
-    .bind(binding.offset)
-    .bind(control.incarnation)
-    .bind(control.revision)
-    .bind(binding.control_revision)
-    .fetch_optional(&mut **tx)
-    .await?;
-    let Some(merchant) = merchant.filter(|id| id == &binding.merchant_id) else {
-        return Ok(DispatchEvidence::Unproven);
-    };
-    Ok(match gate_read(tx, &merchant).await? {
-        PayoutGate::Open => DispatchEvidence::Matches,
-        PayoutGate::Blocked(_) => DispatchEvidence::Blocked,
-        PayoutGate::NotRead => DispatchEvidence::Unproven,
-    })
-}
-
 pub(super) async fn hold_for_a_batch(
     connection: &mut PgConnection,
     merchant_id: &str,
@@ -281,25 +202,6 @@ pub(super) async fn hold_for_a_batch(
         return Ok(None);
     };
     Ok(Some((control, gate_read(connection, merchant_id).await?)))
-}
-
-pub(super) async fn stop_of_the_staff_held(
-    connection: &mut PgConnection,
-) -> Result<Option<Option<i64>>, sqlx::Error> {
-    if lock_row(connection, Lock::Shared, WAIT_OF_A_PAYOUT)
-        .await?
-        .is_none()
-    {
-        return Ok(None);
-    }
-    let block = sqlx::query_scalar(
-        "SELECT block_id FROM payout_block \
-         WHERE closed_at IS NULL AND scope = 'GLOBAL' AND cause = $1",
-    )
-    .bind(STAFF)
-    .fetch_optional(&mut *connection)
-    .await?;
-    Ok(Some(block))
 }
 
 async fn gate_read(

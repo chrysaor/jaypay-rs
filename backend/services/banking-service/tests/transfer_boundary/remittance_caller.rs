@@ -1,5 +1,5 @@
 use super::{
-    approve_remittance, registered,
+    approve_remittance, never_admitted, registered,
     support::{
         self,
         identity::{PAYMENT, REMITTANCE, callers, identities},
@@ -130,6 +130,7 @@ async fn transfer_boundary_requires_a_verified_remittance_caller_and_matching_pr
         banking.transfer(&old_key, "100-1", "5000").await.0,
         StatusCode::SERVICE_UNAVAILABLE
     );
+    never_admitted(&banking, &old_key).await;
     approve_remittance(&banking, &old_id).await;
     let old = request(REMITTANCE)
         .header(TOKEN_HEADER, remittance.clone())
@@ -169,13 +170,12 @@ async fn transfer_boundary_requires_a_verified_remittance_caller_and_matching_pr
     assert_eq!(banking.bank.sent(&lost_key), 1);
 }
 
-fn startup_error(prepare: &std::ffi::OsStr, url: Option<&str>) -> String {
+fn startup_error(url: Option<&str>) -> String {
     let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_banking-service"));
     cmd.env_clear()
         .env("SERVICE_IDENTITY", "declared")
         .env("SERVICE_MEMBERSHIP_URL", "http://127.0.0.1:9")
-        .env("SERVICE_MONEY_URL", "http://127.0.0.1:9")
-        .env("BANKING_PREPARE_PAYOUTS", prepare);
+        .env("SERVICE_MONEY_URL", "http://127.0.0.1:9");
     if let Some(url) = url {
         cmd.env("SERVICE_REMITTANCE_URL", url);
     }
@@ -184,19 +184,56 @@ fn startup_error(prepare: &std::ffi::OsStr, url: Option<&str>) -> String {
     String::from_utf8([result.stdout, result.stderr].concat()).unwrap()
 }
 
-#[cfg(unix)]
 #[test]
-fn invalid_preparation_switch_cannot_start_an_unrestricted_writer() {
-    use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
-    let log = startup_error(OsStr::from_bytes(&[0xff]), None);
-    assert!(log.contains("BANKING_PREPARE_PAYOUTS is not unicode"));
+fn the_service_does_not_start_without_the_remittance_service_that_proves_a_transfer() {
+    for url in [None, Some("malformed")] {
+        let log = startup_error(url);
+        assert!(log.contains("SERVICE_REMITTANCE_URL"), "{log}");
+    }
 }
 
 #[test]
-fn preparation_requires_the_remittance_service_url() {
-    for url in [None, Some("malformed")] {
-        assert!(startup_error("true".as_ref(), url).contains("SERVICE_REMITTANCE_URL"));
+fn no_setting_switches_a_part_of_the_service_on_or_off() {
+    fn sources(folder: &std::path::Path, found: &mut Vec<std::path::PathBuf>) {
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                sources(&path, found);
+            } else {
+                found.push(path);
+            }
+        }
     }
+    let mut found = Vec::new();
+    sources(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+        &mut found,
+    );
+    assert!(found.len() > 10);
+    for path in found {
+        let source = std::fs::read_to_string(&path).unwrap();
+        assert!(!source.contains("switch("), "{}", path.display());
+    }
+}
+
+#[tokio::test]
+async fn a_transfer_is_refused_to_every_declared_name_that_no_token_proves() {
+    let banking = registered().await;
+    let key = support::new_transfer_id();
+    for declared in [REMITTANCE, PAYMENT, NAME] {
+        let response = reqwest::Client::new()
+            .post(format!("{}{}", banking.unproven, support::TRANSFER))
+            .header("content-type", "application/json")
+            .header("x-jaypay-service", declared)
+            .body(support::transfer_body(&key, "100-1", "5000"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN, "{declared}");
+    }
+    assert!(banking.transfer_row(&key).await.is_none());
+    assert_eq!(banking.bank.reached(&key), 0);
+    assert_eq!(banking.remittance.approved(), 0);
 }
 
 async fn replica(
@@ -205,17 +242,17 @@ async fn replica(
     verifier: Verifier,
 ) -> reqwest::RequestBuilder {
     let metrics = Metrics::default();
-    let service = banking_service::banking_with_remittance(
+    let service = banking_service::banking(
         banking.postgres.database().await,
         banking.members.start().await,
         banking.bank.clone(),
         metrics.clone(),
         support::TEST_TIMEOUT,
-        Some(support::url(support::serve(reader).await)),
+        support::url(support::serve(reader).await),
     )
     .unwrap()
     .with_failpoints(banking.failpoints.clone());
-    let routes = banking_service::remittance_router(Arc::new(service));
+    let routes = banking_service::adapter::web::routes(Arc::new(service));
     let address = support::serve(guard(routes, Guard::proven(NAME, &metrics, verifier))).await;
     reqwest::Client::new()
         .post(format!("http://{address}/banking/firmbanking/request"))

@@ -13,15 +13,15 @@ use ring::{
 };
 use serde_json::json;
 
-pub(super) async fn identity() -> (Verifier, HeaderMap) {
+pub async fn identity() -> (Verifier, HeaderMap) {
     identity_for("money-service", "banking-service").await
 }
 
-pub(super) async fn identity_for(audience: &str, service: &str) -> (Verifier, HeaderMap) {
+pub async fn identity_for(audience: &str, service: &str) -> (Verifier, HeaderMap) {
     identity_lasting(audience, service, 3_600).await
 }
 
-pub(super) async fn identity_lasting(
+pub async fn identity_lasting(
     audience: &str,
     service: &str,
     seconds: u64,

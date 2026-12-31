@@ -26,7 +26,7 @@
     "status": 200
   },
   {
-    "ask": "POST /banking/firmbanking/request application/json {\"requestId\": \"answers-1\", \"toBankName\": \"KB bank\", \"toBankAccountNumber\": \"222\", \"moneyAmount\": 5000}",
+    "ask": "POST /banking/firmbanking/request application/json {\"requestId\": \"remittance-00000000-0000-4000-8000-000000000001-transfer\", \"toBankName\": \"KB bank\", \"toBankAccountNumber\": \"222\", \"moneyAmount\": 5000}",
     "body": {
       "bankDecision": "ACCEPTED",
       "fromBankAccountNumber": "123-333-9999",
@@ -35,7 +35,7 @@
       "moneyMoved": true,
       "refusalCode": null,
       "refusalMessage": null,
-      "requestId": "answers-1",
+      "requestId": "remittance-00000000-0000-4000-8000-000000000001-transfer",
       "toBankAccountNumber": "222",
       "toBankName": "KB bank",
       "transferStatus": "SUCCEEDED"
@@ -43,7 +43,7 @@
     "status": 200
   },
   {
-    "ask": "POST /banking/firmbanking/request application/json {\"requestId\": \"answers-2\", \"toBankName\": \"KB bank\", \"toBankAccountNumber\": \"x-refused\", \"moneyAmount\": 5000}",
+    "ask": "POST /banking/firmbanking/request application/json {\"requestId\": \"remittance-00000000-0000-4000-8000-000000000002-transfer\", \"toBankName\": \"KB bank\", \"toBankAccountNumber\": \"x-refused\", \"moneyAmount\": 5000}",
     "body": {
       "bankDecision": "REFUSED",
       "fromBankAccountNumber": "123-333-9999",
@@ -52,7 +52,7 @@
       "moneyMoved": false,
       "refusalCode": "OTHER",
       "refusalMessage": "The bank refused the transfer",
-      "requestId": "answers-2",
+      "requestId": "remittance-00000000-0000-4000-8000-000000000002-transfer",
       "toBankAccountNumber": "x-refused",
       "toBankName": "KB bank",
       "transferStatus": "FAILED"
@@ -205,7 +205,7 @@
     "status": 403
   },
   {
-    "ask": "POST /banking/firmbanking/request application/json {\"requestId\": \"answers-1\", \"toBankName\": \"KB bank\", \"toBankAccountNumber\": \"222\", \"moneyAmount\": 5000}",
+    "ask": "POST /banking/firmbanking/request application/json {\"requestId\": \"remittance-00000000-0000-4000-8000-000000000001-transfer\", \"toBankName\": \"KB bank\", \"toBankAccountNumber\": \"222\", \"moneyAmount\": 5000}",
     "body": {
       "bankDecision": "ACCEPTED",
       "fromBankAccountNumber": "123-333-9999",
@@ -214,7 +214,7 @@
       "moneyMoved": true,
       "refusalCode": null,
       "refusalMessage": null,
-      "requestId": "answers-1",
+      "requestId": "remittance-00000000-0000-4000-8000-000000000001-transfer",
       "toBankAccountNumber": "222",
       "toBankName": "KB bank",
       "transferStatus": "SUCCEEDED"
@@ -222,7 +222,7 @@
     "status": 200
   },
   {
-    "ask": "POST /banking/firmbanking/request application/json {\"requestId\": \"answers-2\", \"toBankName\": \"KB bank\", \"toBankAccountNumber\": \"x-refused\", \"moneyAmount\": 5000}",
+    "ask": "POST /banking/firmbanking/request application/json {\"requestId\": \"remittance-00000000-0000-4000-8000-000000000002-transfer\", \"toBankName\": \"KB bank\", \"toBankAccountNumber\": \"x-refused\", \"moneyAmount\": 5000}",
     "body": {
       "bankDecision": "REFUSED",
       "fromBankAccountNumber": "123-333-9999",
@@ -231,7 +231,7 @@
       "moneyMoved": false,
       "refusalCode": "OTHER",
       "refusalMessage": "The bank refused the transfer",
-      "requestId": "answers-2",
+      "requestId": "remittance-00000000-0000-4000-8000-000000000002-transfer",
       "toBankAccountNumber": "x-refused",
       "toBankName": "KB bank",
       "transferStatus": "FAILED"
@@ -239,23 +239,27 @@
     "status": 200
   },
   {
-    "ask": "POST /banking/firmbanking/request application/json {\"requestId\": \"answers-1\", \"toBankName\": \"KB bank\", \"toBankAccountNumber\": \"222\", \"moneyAmount\": 5001}",
+    "ask": "POST /banking/firmbanking/request application/json {\"requestId\": \"remittance-00000000-0000-4000-8000-000000000001-transfer\", \"toBankName\": \"KB bank\", \"toBankAccountNumber\": \"222\", \"moneyAmount\": 5001}",
     "body": {
-      "error": "REQUEST_ID_REUSED",
-      "message": "This requestId was already used for a different transfer."
+      "error": "Internal Server Error",
+      "path": "/banking/firmbanking/request",
+      "status": 500,
+      "timestamp": "{time}"
     },
-    "status": 409
+    "status": 500
   },
   {
-    "ask": "POST /banking/firmbanking/request application/json {\"requestId\": \"answers-1\", \"toBankName\": \"KB bank\", \"toBankAccountNumber\": \"223\", \"moneyAmount\": 5000}",
+    "ask": "POST /banking/firmbanking/request application/json {\"requestId\": \"remittance-00000000-0000-4000-8000-000000000001-transfer\", \"toBankName\": \"KB bank\", \"toBankAccountNumber\": \"223\", \"moneyAmount\": 5000}",
     "body": {
-      "error": "REQUEST_ID_REUSED",
-      "message": "This requestId was already used for a different transfer."
+      "error": "Internal Server Error",
+      "path": "/banking/firmbanking/request",
+      "status": 500,
+      "timestamp": "{time}"
     },
-    "status": 409
+    "status": 500
   },
   {
-    "ask": "POST /banking/firmbanking/request application/json {\"requestId\":\"answers-transfer-0\",\"toBankName\":\"KB\",\"toBankAccountNumber\":\"1\",\"moneyAmount\":100}",
+    "ask": "POST /banking/firmbanking/request application/json {\"requestId\":\"remittance-00000000-0000-4000-8000-000000000100-transfer\",\"toBankName\":\"KB\",\"toBankAccountNumber\":\"1\",\"moneyAmount\":100}",
     "body": {
       "bankDecision": "ACCEPTED",
       "fromBankAccountNumber": "123-333-9999",
@@ -264,7 +268,7 @@
       "moneyMoved": true,
       "refusalCode": null,
       "refusalMessage": null,
-      "requestId": "answers-transfer-0",
+      "requestId": "remittance-00000000-0000-4000-8000-000000000100-transfer",
       "toBankAccountNumber": "1",
       "toBankName": "KB",
       "transferStatus": "SUCCEEDED"
@@ -272,7 +276,7 @@
     "status": 200
   },
   {
-    "ask": "POST /banking/firmbanking/request application/json {\"requestId\":\"answers-transfer-1\",\"toBankName\":\"KB\",\"toBankAccountNumber\":\"1\",\"moneyAmount\":10000000}",
+    "ask": "POST /banking/firmbanking/request application/json {\"requestId\":\"remittance-00000000-0000-4000-8000-000000000101-transfer\",\"toBankName\":\"KB\",\"toBankAccountNumber\":\"1\",\"moneyAmount\":10000000}",
     "body": {
       "bankDecision": "ACCEPTED",
       "fromBankAccountNumber": "123-333-9999",
@@ -281,7 +285,7 @@
       "moneyMoved": true,
       "refusalCode": null,
       "refusalMessage": null,
-      "requestId": "answers-transfer-1",
+      "requestId": "remittance-00000000-0000-4000-8000-000000000101-transfer",
       "toBankAccountNumber": "1",
       "toBankName": "KB",
       "transferStatus": "SUCCEEDED"
@@ -289,7 +293,7 @@
     "status": 200
   },
   {
-    "ask": "POST /banking/firmbanking/request application/json {\"requestId\":\"answers-transfer-2\",\"toBankName\":\"KB\",\"toBankAccountNumber\":\"1\",\"moneyAmount\":null}",
+    "ask": "POST /banking/firmbanking/request application/json {\"requestId\":\"remittance-00000000-0000-4000-8000-000000000102-transfer\",\"toBankName\":\"KB\",\"toBankAccountNumber\":\"1\",\"moneyAmount\":null}",
     "body": {
       "error": "INVALID_AMOUNT",
       "message": "Send a moneyAmount that is a whole number from 1 to 10000000."
@@ -297,7 +301,7 @@
     "status": 400
   },
   {
-    "ask": "POST /banking/firmbanking/request application/json {\"requestId\":\"answers-transfer-3\",\"toBankName\":\"KB\",\"toBankAccountNumber\":\"1\",\"moneyAmount\":0}",
+    "ask": "POST /banking/firmbanking/request application/json {\"requestId\":\"remittance-00000000-0000-4000-8000-000000000103-transfer\",\"toBankName\":\"KB\",\"toBankAccountNumber\":\"1\",\"moneyAmount\":0}",
     "body": {
       "error": "INVALID_AMOUNT",
       "message": "Send a moneyAmount that is a whole number from 1 to 10000000."
@@ -305,7 +309,7 @@
     "status": 400
   },
   {
-    "ask": "POST /banking/firmbanking/request application/json {\"requestId\":\"answers-transfer-4\",\"toBankName\":\"KB\",\"toBankAccountNumber\":\"1\",\"moneyAmount\":-1}",
+    "ask": "POST /banking/firmbanking/request application/json {\"requestId\":\"remittance-00000000-0000-4000-8000-000000000104-transfer\",\"toBankName\":\"KB\",\"toBankAccountNumber\":\"1\",\"moneyAmount\":-1}",
     "body": {
       "error": "INVALID_AMOUNT",
       "message": "Send a moneyAmount that is a whole number from 1 to 10000000."
@@ -313,7 +317,7 @@
     "status": 400
   },
   {
-    "ask": "POST /banking/firmbanking/request application/json {\"requestId\":\"answers-transfer-5\",\"toBankName\":\"KB\",\"toBankAccountNumber\":\"1\",\"moneyAmount\":10000001}",
+    "ask": "POST /banking/firmbanking/request application/json {\"requestId\":\"remittance-00000000-0000-4000-8000-000000000105-transfer\",\"toBankName\":\"KB\",\"toBankAccountNumber\":\"1\",\"moneyAmount\":10000001}",
     "body": {
       "error": "INVALID_AMOUNT",
       "message": "Send a moneyAmount that is a whole number from 1 to 10000000."
@@ -321,7 +325,7 @@
     "status": 400
   },
   {
-    "ask": "POST /banking/firmbanking/request application/json {\"requestId\":\"answers-transfer-6\",\"toBankName\":\"KB\",\"toBankAccountNumber\":\"1\",\"moneyAmount\":1.5}",
+    "ask": "POST /banking/firmbanking/request application/json {\"requestId\":\"remittance-00000000-0000-4000-8000-000000000106-transfer\",\"toBankName\":\"KB\",\"toBankAccountNumber\":\"1\",\"moneyAmount\":1.5}",
     "body": {
       "error": "INVALID_AMOUNT",
       "message": "Send a moneyAmount that is a whole number from 1 to 10000000."
@@ -329,7 +333,7 @@
     "status": 400
   },
   {
-    "ask": "POST /banking/firmbanking/request application/json {\"requestId\":\"answers-transfer-7\",\"toBankName\":\"KB\",\"toBankAccountNumber\":\"1\",\"moneyAmount\":1e30}",
+    "ask": "POST /banking/firmbanking/request application/json {\"requestId\":\"remittance-00000000-0000-4000-8000-000000000107-transfer\",\"toBankName\":\"KB\",\"toBankAccountNumber\":\"1\",\"moneyAmount\":1e30}",
     "body": {
       "error": "INVALID_AMOUNT",
       "message": "Send a moneyAmount that is a whole number from 1 to 10000000."
@@ -337,7 +341,7 @@
     "status": 400
   },
   {
-    "ask": "POST /banking/firmbanking/request application/json {\"requestId\":\"answers-transfer-8\",\"toBankName\":\"KB\",\"toBankAccountNumber\":\"1\",\"moneyAmount\":true}",
+    "ask": "POST /banking/firmbanking/request application/json {\"requestId\":\"remittance-00000000-0000-4000-8000-000000000108-transfer\",\"toBankName\":\"KB\",\"toBankAccountNumber\":\"1\",\"moneyAmount\":true}",
     "body": {
       "error": "INVALID_REQUEST",
       "message": "Send a JSON body with requestId, both bank accounts and moneyAmount."
@@ -345,7 +349,7 @@
     "status": 400
   },
   {
-    "ask": "POST /banking/firmbanking/request application/json {\"requestId\":\"answers-transfer-9\",\"toBankName\":\"KB\",\"toBankAccountNumber\":\"1\",\"moneyAmount\":[1]}",
+    "ask": "POST /banking/firmbanking/request application/json {\"requestId\":\"remittance-00000000-0000-4000-8000-000000000109-transfer\",\"toBankName\":\"KB\",\"toBankAccountNumber\":\"1\",\"moneyAmount\":[1]}",
     "body": {
       "error": "INVALID_REQUEST",
       "message": "Send a JSON body with requestId, both bank accounts and moneyAmount."
@@ -353,7 +357,7 @@
     "status": 400
   },
   {
-    "ask": "POST /banking/firmbanking/request application/json {\"requestId\":\"answers-transfer-10\",\"toBankName\":\"KB\",\"toBankAccountNumber\":\"1\",\"moneyAmount\":{}}",
+    "ask": "POST /banking/firmbanking/request application/json {\"requestId\":\"remittance-00000000-0000-4000-8000-000000000110-transfer\",\"toBankName\":\"KB\",\"toBankAccountNumber\":\"1\",\"moneyAmount\":{}}",
     "body": {
       "error": "INVALID_REQUEST",
       "message": "Send a JSON body with requestId, both bank accounts and moneyAmount."
@@ -361,7 +365,7 @@
     "status": 400
   },
   {
-    "ask": "POST /banking/firmbanking/request application/json {\"requestId\":\"answers-transfer-11\",\"toBankName\":\"KB\",\"toBankAccountNumber\":\"1\",\"moneyAmount\":\"0x10\"}",
+    "ask": "POST /banking/firmbanking/request application/json {\"requestId\":\"remittance-00000000-0000-4000-8000-000000000111-transfer\",\"toBankName\":\"KB\",\"toBankAccountNumber\":\"1\",\"moneyAmount\":\"0x10\"}",
     "body": {
       "error": "INVALID_REQUEST",
       "message": "Send a JSON body with requestId, both bank accounts and moneyAmount."
@@ -369,7 +373,7 @@
     "status": 400
   },
   {
-    "ask": "POST /banking/firmbanking/request application/json {\"requestId\":\"answers-transfer-12\",\"toBankName\":\"KB\",\"toBankAccountNumber\":\"1\",\"moneyAmount\":\"NaN\"}",
+    "ask": "POST /banking/firmbanking/request application/json {\"requestId\":\"remittance-00000000-0000-4000-8000-000000000112-transfer\",\"toBankName\":\"KB\",\"toBankAccountNumber\":\"1\",\"moneyAmount\":\"NaN\"}",
     "body": {
       "error": "INVALID_REQUEST",
       "message": "Send a JSON body with requestId, both bank accounts and moneyAmount."
@@ -377,7 +381,7 @@
     "status": 400
   },
   {
-    "ask": "POST /banking/firmbanking/request application/json {\"requestId\":\"answers-transfer-13\",\"toBankName\":\"KB\",\"toBankAccountNumber\":\"1\",\"moneyAmount\":\"1e99999999999\"}",
+    "ask": "POST /banking/firmbanking/request application/json {\"requestId\":\"remittance-00000000-0000-4000-8000-000000000113-transfer\",\"toBankName\":\"KB\",\"toBankAccountNumber\":\"1\",\"moneyAmount\":\"1e99999999999\"}",
     "body": {
       "error": "INVALID_REQUEST",
       "message": "Send a JSON body with requestId, both bank accounts and moneyAmount."
@@ -385,7 +389,7 @@
     "status": 400
   },
   {
-    "ask": "POST /banking/firmbanking/request application/json {\"requestId\":\"answers-transfer-14\",\"toBankName\":\" \",\"toBankAccountNumber\":\"1\",\"moneyAmount\":1}",
+    "ask": "POST /banking/firmbanking/request application/json {\"requestId\":\"remittance-00000000-0000-4000-8000-000000000114-transfer\",\"toBankName\":\" \",\"toBankAccountNumber\":\"1\",\"moneyAmount\":1}",
     "body": {
       "error": "INVALID_BANK_ACCOUNT",
       "message": "Send the bank name and account number of the receiving account."
@@ -393,7 +397,7 @@
     "status": 400
   },
   {
-    "ask": "POST /banking/firmbanking/request application/json {\"requestId\":\"answers-transfer-15\",\"toBankName\":\"KB\",\"moneyAmount\":1}",
+    "ask": "POST /banking/firmbanking/request application/json {\"requestId\":\"remittance-00000000-0000-4000-8000-000000000115-transfer\",\"toBankName\":\"KB\",\"moneyAmount\":1}",
     "body": {
       "error": "INVALID_BANK_ACCOUNT",
       "message": "Send the bank name and account number of the receiving account."
@@ -401,7 +405,7 @@
     "status": 400
   },
   {
-    "ask": "POST /banking/firmbanking/request application/json {\"requestId\":\"answers-transfer-16\",\"toBankName\":\"KB\",\"toBankAccountNumber\":\"x-refused\",\"moneyAmount\":1}",
+    "ask": "POST /banking/firmbanking/request application/json {\"requestId\":\"remittance-00000000-0000-4000-8000-000000000116-transfer\",\"toBankName\":\"KB\",\"toBankAccountNumber\":\"x-refused\",\"moneyAmount\":1}",
     "body": {
       "bankDecision": "REFUSED",
       "fromBankAccountNumber": "123-333-9999",
@@ -410,7 +414,7 @@
       "moneyMoved": false,
       "refusalCode": "OTHER",
       "refusalMessage": "The bank refused the transfer",
-      "requestId": "answers-transfer-16",
+      "requestId": "remittance-00000000-0000-4000-8000-000000000116-transfer",
       "toBankAccountNumber": "x-refused",
       "toBankName": "KB",
       "transferStatus": "FAILED"
@@ -418,7 +422,7 @@
     "status": 200
   },
   {
-    "ask": "POST /banking/firmbanking/request application/json {\"requestId\":\"answers-transfer-17\",\"fromBankName\":\"jaypay\",\"fromBankAccountNumber\":\"7\",\"toBankName\":\"KB\",\"toBankAccountNumber\":\"1\",\"moneyAmount\":2}",
+    "ask": "POST /banking/firmbanking/request application/json {\"requestId\":\"remittance-00000000-0000-4000-8000-000000000117-transfer\",\"fromBankName\":\"jaypay\",\"fromBankAccountNumber\":\"7\",\"toBankName\":\"KB\",\"toBankAccountNumber\":\"1\",\"moneyAmount\":2}",
     "body": {
       "bankDecision": "ACCEPTED",
       "fromBankAccountNumber": "123-333-9999",
@@ -427,7 +431,7 @@
       "moneyMoved": true,
       "refusalCode": null,
       "refusalMessage": null,
-      "requestId": "answers-transfer-17",
+      "requestId": "remittance-00000000-0000-4000-8000-000000000117-transfer",
       "toBankAccountNumber": "1",
       "toBankName": "KB",
       "transferStatus": "SUCCEEDED"
@@ -459,7 +463,7 @@
     "status": 400
   },
   {
-    "ask": "POST /banking/firmbanking/request application/json {\"requestId\":\"answers-transfer-21\",\"toBankName\":{},\"toBankAccountNumber\":\"1\",\"moneyAmount\":1}",
+    "ask": "POST /banking/firmbanking/request application/json {\"requestId\":\"remittance-00000000-0000-4000-8000-000000000121-transfer\",\"toBankName\":{},\"toBankAccountNumber\":\"1\",\"moneyAmount\":1}",
     "body": {
       "error": "INVALID_REQUEST",
       "message": "Send a JSON body with requestId, both bank accounts and moneyAmount."

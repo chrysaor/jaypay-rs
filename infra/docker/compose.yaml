@@ -527,10 +527,6 @@ services:
       SERVICE_MEMBERSHIP_URL: http://membership-service:8080
       SERVICE_MONEY_URL: http://money-service:8080
       SERVICE_REMITTANCE_URL: http://remittance-service:8080
-      BANKING_PAYOUT_ACCOUNTS: "true"
-      BANKING_PREPARE_PAYOUTS: "true"
-      BANKING_SIMULATE_PAYOUTS: "true"
-      BANKING_DELIVER_PAYOUT_EVIDENCE: "true"
       BANKING_BANK_ANSWER_SECONDS: "30"
       BANKING_TRANSFER_LEASE_SECONDS: "60"
       BANKING_STATEMENT_RECONCILE_AT: "06:00"
@@ -601,8 +597,6 @@ services:
       DATABASE_PASSWORD: ${MONEY_DATABASE_PASSWORD:?run scripts/stack/init-env.py}
       DATABASE_RECONCILIATION_POOL_SIZE: "3"
       KAFKA_BOOTSTRAP_SERVERS: kafka:29092
-      MONEY_PAYOUT_DISPATCH_GRANTS: "true"
-      PAYOUT_DECIDING_ROUNDS: "true"
       SERVICE_MEMBERSHIP_URL: http://membership-service:8080
       SERVICE_BANKING_URL: http://banking-service:8080
     depends_on:
@@ -654,7 +648,6 @@ services:
       DATABASE_PASSWORD: ${POSTGRES_PASSWORD:?run scripts/stack/init-env.py}
       KAFKA_BOOTSTRAP_SERVERS: kafka:29092
       REMITTANCE_BANK_PROCESSING_REVIEW_SECONDS: ${REVIEW_SECONDS:-3600}
-      REMITTANCE_TRANSFER_PROOFS: "true"
       SERVICE_MEMBERSHIP_URL: http://membership-service:8080
       SERVICE_BANKING_URL: http://banking-service:8080
       SERVICE_MONEY_URL: http://money-service:8080

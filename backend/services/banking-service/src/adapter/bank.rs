@@ -5,7 +5,6 @@ use tracing::error;
 
 use time::{Date, OffsetDateTime};
 
-use super::old_payout_sender;
 use crate::{
     application::{Bank, BankAnswer, StatementAnswer, Statements},
     domain::{
@@ -284,16 +283,11 @@ impl PretendBank {
         received
     }
 
-    async fn booked(&self, transfer: &BankTransfer) -> Result<Option<BankAnswer>, sqlx::Error> {
+    async fn booked(&self, transfer: &BankTransfer) -> Result<BankAnswer, sqlx::Error> {
         let mut tx = self.database.begin().await?;
         sqlx::query("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
             .execute(&mut *tx)
             .await?;
-        if old_payout_sender::closed_to(&mut tx, transfer).await? {
-            old_payout_sender::refused(&mut tx, &transfer.request_id).await?;
-            tx.commit().await?;
-            return Ok(None);
-        }
         let decided = Self::received_for(transfer);
         let received = book!(
             transfer,
@@ -303,7 +297,7 @@ impl PretendBank {
         .fetch_one(&mut *tx)
         .await?;
         tx.commit().await?;
-        Ok(Some(received.answer()))
+        Ok(received.answer())
     }
 
     pub(super) async fn book_payout(
@@ -407,20 +401,11 @@ impl Bank for PretendBank {
     }
 
     async fn send(&self, transfer: &BankTransfer) -> BankAnswer {
-        self.send_while_the_old_sender_is_open(transfer)
-            .await
-            .unwrap_or(BankAnswer::NoAnswer)
-    }
-
-    async fn send_while_the_old_sender_is_open(
-        &self,
-        transfer: &BankTransfer,
-    ) -> Option<BankAnswer> {
         match self.booked(transfer).await {
             Ok(answer) => answer,
             Err(failure) => {
                 error!(request_id = transfer.request_id, error = %failure, "The pretend bank did not keep a transfer");
-                Some(BankAnswer::NoAnswer)
+                BankAnswer::NoAnswer
             }
         }
     }

@@ -6,9 +6,7 @@ use std::{
 pub mod cash_day;
 pub mod cash_match;
 pub mod checkpoint;
-pub mod dispatch;
 pub mod payout_batch;
-pub mod payout_budget;
 pub mod payout_progress;
 pub mod repair;
 pub mod statement;
@@ -4448,29 +4446,6 @@ impl ObligationProvenance {
         match self {
             Self::Live => "LIVE",
             Self::VerifiedLegacy => "VERIFIED_LEGACY",
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PayoutClosing {
-    Cancelled,
-    Refused,
-}
-
-impl PayoutClosing {
-    pub fn named(name: &str) -> Option<Self> {
-        match name {
-            "CANCELLED" => Some(Self::Cancelled),
-            "REFUSED" => Some(Self::Refused),
-            _ => None,
-        }
-    }
-
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Cancelled => "CANCELLED",
-            Self::Refused => "REFUSED",
         }
     }
 }

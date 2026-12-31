@@ -110,7 +110,7 @@ impl Paid {
             "amount": amount,
             "fee": fee,
         });
-        done(money, "/ledger/payouts", &payout).await;
+        money.payout_recorded(&payout).await;
     }
 }
 

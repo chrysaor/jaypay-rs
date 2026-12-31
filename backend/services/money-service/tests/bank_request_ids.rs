@@ -3,7 +3,10 @@ mod support;
 use std::{sync::Arc, time::Duration};
 
 use banking_service::adapter::bank::PretendBank;
-use jaypay_common::{database::Database, flow::FlowEvents, http_client::Url, metrics::Metrics};
+use jaypay_common::{
+    database::Database, flow::FlowEvents, http_client::Url, metrics::Metrics,
+    service_identity::TOKEN_HEADER,
+};
 use money_service::{Settings, domain::cash_match::expected::Unnamed};
 use remittance_service::{
     Neighbours,
@@ -13,7 +16,10 @@ use remittance_service::{
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use support::{
-    Members, Money, Postgres, TEST_TIMEOUT, change_body, new_member, new_request_id, refund_body,
+    Members, Money, Postgres, TEST_TIMEOUT, change_body,
+    identity::identity_for,
+    new_member, new_request_id, refund_body,
+    remittance::Remittance,
     request_ids::{booked_by_the_bank, named_by_the_ledger},
     serve, url,
 };
@@ -24,6 +30,7 @@ struct Stack {
     money: Money,
     membership: Url,
     banking: Url,
+    inside: Arc<banking_service::adapter::web::Banking<PretendBank>>,
     of_banking: Database,
 }
 
@@ -33,15 +40,30 @@ impl Stack {
         let of_banking = postgres.banking_database().await;
         let members = Members::default();
         let membership = members.start().await;
-        let banking = banking_service::banking(
-            of_banking.clone(),
-            membership.clone(),
-            PretendBank::new(of_banking.clone(), crate::support::business_zone()),
-            Metrics::default(),
-            TEST_TIMEOUT,
+        let remittance = Remittance::start().await;
+        let inside = Arc::new(
+            banking_service::banking(
+                of_banking.clone(),
+                membership.clone(),
+                PretendBank::new(of_banking.clone(), crate::support::business_zone()),
+                Metrics::default(),
+                TEST_TIMEOUT,
+                remittance.proofs.clone(),
+            )
+            .unwrap(),
+        );
+        let (verifier, proven) = identity_for("banking-service", "remittance-service").await;
+        let banking = url(serve(
+            remittance
+                .in_front_of(
+                    banking_service::adapter::web::routes(inside.clone()),
+                    &of_banking,
+                    verifier,
+                    proven[TOKEN_HEADER].clone(),
+                )
+                .await,
         )
-        .unwrap();
-        let banking = url(serve(banking_service::router(Arc::new(banking))).await);
+        .await);
         let settings = Settings {
             business_zone: crate::support::business_zone(),
             membership: membership.clone(),
@@ -58,8 +80,19 @@ impl Stack {
             money,
             membership,
             banking,
+            inside,
             of_banking,
         }
+    }
+
+    async fn sent_as_0_22_0_did(&self, request_id: &str, account: &str, amount: i64) {
+        let transfer = banking_service::company_account().send(
+            request_id,
+            Some("KB bank".to_owned()),
+            Some(account.to_owned()),
+            amount,
+        );
+        self.inside.transfer(&transfer).await.unwrap();
     }
 
     async fn asked_of_banking(&self, path: &str, body: Value) {
@@ -426,28 +459,20 @@ async fn a_payout_names_a_request_only_when_it_was_paid_again_and_its_recovery_n
         .await;
     for attempt in [1, 2] {
         stack
-            .asked_of_banking(
-                "/banking/firmbanking/request",
-                json!({
-                    "requestId": requested(attempt),
-                    "toBankName": "KB bank",
-                    "toBankAccountNumber": "1002-71",
-                    "moneyAmount": 2910,
-                }),
-            )
+            .sent_as_0_22_0_did(&requested(attempt), "1002-71", 2910)
             .await;
     }
+    stack
+        .money
+        .payout_recorded(&json!({
+            "paymentId": "71",
+            "debitRequestId": "payment-71-decrease",
+            "merchantId": merchant,
+            "amount": 2910,
+        }))
+        .await;
+    stack.money.payout_confirmed_as_0_22_0_did("71").await;
     for (path, body) in [
-        (
-            "/ledger/payouts",
-            json!({
-                "paymentId": "71",
-                "debitRequestId": "payment-71-decrease",
-                "merchantId": merchant,
-                "amount": 2910,
-            }),
-        ),
-        ("/ledger/payouts/confirm", json!({ "paymentId": "71" })),
         (
             "/ledger/bank-claims/paid-twice",
             json!({

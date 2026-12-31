@@ -7,22 +7,23 @@ use axum::{
     routing::{get, post},
 };
 use jaypay_business_zone::BusinessZone;
-use jaypay_common::{body::Whole, database::Database, instant::text, staff};
+use jaypay_common::{body::Whole, database::Database, instant::text};
 use jaypay_id::PayoutPublicId;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::{
-    Money, PayoutDetail, Refused, payout_of,
-    payout_receipt::{called_by, canonical_uuid, named_call, positive, read, read_up_to},
+    Money, PayoutDetail, Refused,
+    direct_call::{called_by, canonical_uuid, named_call, positive, read, read_up_to},
+    payout_of,
 };
 use crate::{
     adapter::{
         bank_balance::{day_named, day_text},
         payout_batch::{
             self, Batch, BatchAnswer, BatchAsked, BatchDispatch, BatchGrant, Coming, Draft,
-            EvidenceAnswer, EvidenceTerms, HandoverAnswer, HandoverAsked, PAYMENTS_A_PAGE, Work,
+            EvidenceAnswer, EvidenceTerms, PAYMENTS_A_PAGE, Work,
         },
         payout_control::Control,
     },
@@ -55,8 +56,6 @@ pub fn batch_routes(database: Database, money: Arc<Money>, zone: BusinessZone) -
         .route("/ledger/payout-batches/payouts", post(record))
         .route("/ledger/payout-batches/dispatch-grants", post(dispatch))
         .route("/ledger/payout-batches/evidence", post(evidence))
-        .route("/ledger/payout-batches/handovers", post(hand_over))
-        .route("/ledger/payout-batches/recorded/{paymentId}", get(recorded))
         .route("/ledger/payout-batches/{batchId}", get(batch))
         .with_state(Batches {
             database,
@@ -285,134 +284,6 @@ impl RecordingSent {
     }
 }
 
-const MOST_ATTEMPTS_OF_A_HANDOVER: usize = 100;
-const MOST_BYTES_OF_A_HANDOVER: usize = 16 * 1024;
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct HandoverSent {
-    run_id: String,
-    payment_id: String,
-    merchant_id: String,
-    sent: i64,
-    currency: String,
-    attempts: Vec<String>,
-    staff: String,
-    reason_code: String,
-    reason: String,
-    #[serde(default)]
-    reference: Option<String>,
-}
-
-impl HandoverSent {
-    fn asked(self) -> Option<HandoverAsked> {
-        let trimmed = |text: &str, longest: usize| {
-            let text = text.trim();
-            (!text.is_empty() && text.chars().count() <= longest).then(|| text.to_owned())
-        };
-        let payment_id = positive(&self.payment_id)?;
-        let first = format!("settlement-{payment_id}");
-        let later = format!("{first}-");
-        let of_this_payment = |attempt: &String| {
-            well_formed_request_id(attempt)
-                && (*attempt == first
-                    || attempt
-                        .strip_prefix(&later)
-                        .is_some_and(|number| positive(number).is_some()))
-        };
-        let each_once = self.attempts.iter().collect::<HashSet<_>>().len() == self.attempts.len();
-        let well_formed = (1..=MOST_ATTEMPTS_OF_A_HANDOVER).contains(&self.attempts.len())
-            && each_once
-            && self.attempts.iter().all(of_this_payment)
-            && self.currency == CURRENCY
-            && self.sent > 0;
-        let reference = match self.reference.as_deref().map(str::trim) {
-            None | Some("") => None,
-            Some(reference) => Some(trimmed(reference, staff::LONGEST_REFERENCE)?),
-        };
-        well_formed.then_some(())?;
-        Some(HandoverAsked {
-            run_id: canonical_uuid(&self.run_id).ok()?,
-            payment_id,
-            merchant_id: positive(&self.merchant_id)?,
-            sent: self.sent,
-            attempts: self.attempts,
-            staff: trimmed(&self.staff, staff::LONGEST_STAFF)?,
-            reason_code: trimmed(&self.reason_code, 64)?,
-            reason: trimmed(&self.reason, staff::LONGEST_REASON)?,
-            reference,
-            service: PAYMENT,
-        })
-    }
-}
-
-async fn hand_over(
-    State(batches): State<Batches>,
-    request: Request,
-) -> Result<Json<Value>, StatusCode> {
-    let asked = read_up_to::<HandoverSent>(request, PAYMENT, MOST_BYTES_OF_A_HANDOVER)
-        .await?
-        .asked()
-        .ok_or(StatusCode::BAD_REQUEST)?;
-    let answer = payout_batch::hand_over(&batches.database, &asked)
-        .await
-        .map_err(|failure| not_answered(&failure))?;
-    match answer {
-        HandoverAnswer::HandedOver { run_id, at } => {
-            tracing::info!(
-                payment_id = asked.payment_id,
-                merchant_id = asked.merchant_id,
-                %run_id,
-                staff = asked.staff,
-                "Payout {} of the old sender is handed over to the batches",
-                asked.payment_id
-            );
-            Ok(Json(json!({
-                "decision": "HANDED_OVER", "runId": run_id.to_string(), "handedOverAt": text(at),
-            })))
-        }
-        HandoverAnswer::Refused(why) => {
-            tracing::warn!(
-                payment_id = asked.payment_id,
-                merchant_id = asked.merchant_id,
-                reason = why.name(),
-                "Payout {} of the old sender is not handed over to the batches: {}",
-                asked.payment_id,
-                why.name()
-            );
-            Ok(Json(json!({"decision": "REFUSED", "reason": why.name()})))
-        }
-        HandoverAnswer::ControlNotRead => Err(StatusCode::SERVICE_UNAVAILABLE),
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct OfAMerchant {
-    merchant_id: String,
-}
-
-async fn recorded(
-    State(batches): State<Batches>,
-    Path(payment): Path<String>,
-    merchant: Result<Query<OfAMerchant>, QueryRejection>,
-    request: Request,
-) -> Result<Json<Value>, StatusCode> {
-    called_by(&request, PAYMENT)?;
-    let Query(merchant) = merchant.map_err(|_| StatusCode::BAD_REQUEST)?;
-    let (payment_id, merchant_id) = positive(&payment)
-        .zip(positive(&merchant.merchant_id))
-        .ok_or(StatusCode::BAD_REQUEST)?;
-    let read = payout_batch::recorded_for(&batches.database, payment_id, merchant_id)
-        .await
-        .map_err(|failure| not_answered(&failure))?
-        .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
-    Ok(Json(json!({
-        "paymentId": payment_id.to_string(), "nothingRecorded": read.nothing,
-        "singleGrantsClosed": read.single_grants_closed, "payoutsStopped": read.payouts_stopped,
-    })))
-}
-
 async fn record(
     State(batches): State<Batches>,
     request: Request,
@@ -431,7 +302,7 @@ async fn record(
         .iter()
         .zip(answers)
         .map(|(request, answer)| match answer {
-            Ok(fact) => Ok(json!(PayoutDetail::of(fact, true))),
+            Ok(fact) => Ok(json!(PayoutDetail::of(fact))),
             Err(failed) => {
                 let rejection = Refused::from(failed)
                     .conflict()
