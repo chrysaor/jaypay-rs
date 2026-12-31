@@ -84,7 +84,7 @@ export function Admission({ membershipId }: { membershipId: string }) {
       ) : null}
       {membership.data?.corp && account.data === null ? (
         <>
-          <p className="muted">No bank account is linked. A merchant is paid out to its linked account, so link one first and come back to apply.</p>
+          <p className="muted">No bank account is linked. When you apply, JayPay asks the bank about your linked account and sets up your payouts from it, so link one first and come back to apply.</p>
           <p>
             <Link to="/account">Link a bank account</Link>
           </p>
@@ -93,11 +93,11 @@ export function Admission({ membershipId }: { membershipId: string }) {
       {membership.data?.corp && account.data ? (
         <>
           <p className="muted">
-            JayPay checks the business registration number, and asks the bank about the account your payouts go to. You take payments as soon as the
-            application is accepted.
+            JayPay checks the business registration number, asks the bank about the bank account below, and sets up your payouts from it. You take payments as
+            soon as the application is accepted.
           </p>
           <dl className="details">
-            <dt>Payouts go to</dt>
+            <dt>Linked bank account</dt>
             <dd>
               {account.data.bankName} {account.data.bankAccountNumber}
             </dd>
