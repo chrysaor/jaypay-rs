@@ -80,6 +80,23 @@ Before anything is stopped, read `GET /payment/old-payouts/preview` page by page
 
 The read is of one moment. Read it again after the stop and before the closure, because a payment can change between the two.
 
+### The handover of a payout at the payment
+
+After the old sender is closed at the bank, the single grant is closed at the ledger and the staff stopped every payout, a payout the preview counts as `TO_HAND_OVER` is handed over with [`POST /payment/old-payouts/{paymentId}/handover`](../api-contract.md#post-paymentold-payoutspaymentidhandover), one payment at a time, with one `runId` for the whole cutover. Call payment-service directly as a staff member with the role `settlement-admin`: the gateway has no route.
+
+- `HANDED_OVER`: done. The payment leaves with the next batch of its merchant once the payouts run again.
+- `ASKED`: `waitsFor` names what is missing. Remove the cause and send the same request with the same `runId`. Until then the payment is in no batch and gets no new attempt.
+- `REFUSED`: final, and the payment waits. `OLD_TRANSFER_MOVED` means that the bank holds a transfer that the records of payment-service call not sent. Compare with the statement of the bank before anything else is done for the payment.
+
+Before the stop of the payouts is lifted, no handover may be open:
+
+```sql
+SELECT payment_id, run_id, asked_at FROM old_payout_handover
+WHERE handed_over_at IS NULL AND refused_as IS NULL;
+```
+
+A refused handover stays in the table and is listed with `refused_as IS NOT NULL`.
+
 ### The closure of the single grant at the ledger
 
 money-service grants no payout of one payment once `single_payout_grant_closure` has its row, see [its states](../flow-states.md#the-closure-of-the-single-grant). Nothing writes the row yet. The command that does comes with the cutover, and the owner approves closing it each time.

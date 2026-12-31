@@ -1,0 +1,469 @@
+use jaypay_common::http_client::{HttpClient, Method, Url};
+use reqwest::StatusCode;
+use serde::{Deserialize, Serialize};
+use sqlx::{FromRow, PgPool};
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+use tracing::{info, warn};
+use uuid::Uuid;
+
+use crate::domain::{LastPayout, PayoutStatus, Reason, old_payout::OldPayout};
+
+const TRANSFERS: &str = "/banking/old-payout-sender/transfers";
+const HANDOVERS: &str = "/ledger/payout-batches/handovers";
+const LEDGER_WAITS_AT_MOST: std::time::Duration = std::time::Duration::from_secs(15);
+const MOST_ATTEMPTS: usize = 100;
+
+pub const NOT_OF_THE_OLD_SENDER: &str = "NOT_A_PAYOUT_OF_THE_OLD_SENDER";
+pub const TOO_MANY_ATTEMPTS: &str = "TOO_MANY_ATTEMPTS";
+pub const OLD_TRANSFER_MOVED: &str = "OLD_TRANSFER_MOVED";
+pub const OLD_SENDER_NOT_CLOSED: &str = "OLD_SENDER_NOT_CLOSED";
+pub const TRANSFER_NOT_PROVED: &str = "TRANSFER_NOT_PROVED";
+pub const BANKING_NOT_ANSWERED: &str = "BANKING_NOT_ANSWERED";
+pub const LEDGER_NOT_ANSWERED: &str = "LEDGER_NOT_ANSWERED";
+
+const REFUSALS_ABOUT_THE_PAYOUT: [&str; 9] = [
+    "HANDED_OVER_OTHERWISE",
+    "NO_PAYOUT_RECORDED",
+    "PAYOUT_DIFFERS",
+    "RECORDED_FOR_A_BATCH",
+    "OF_ANOTHER_INCARNATION",
+    "COMMAND_DIFFERS",
+    "HAS_A_GRANT",
+    "SETTLED",
+    "CLAIMED_AS_PAID_TWICE",
+];
+
+const PAYMENT: &str = "SELECT payment.payment_status, payment.franchise_id AS merchant_id, \
+       (payment.payout_owed - coalesce(payment.payout_offset, 0))::bigint AS sent \
+     FROM payment WHERE payment.payment_id = $1 FOR UPDATE";
+const OF_THE_BATCHES: &str = "SELECT EXISTS (SELECT 1 FROM payout_preparation WHERE payment_id = $1) \
+       OR EXISTS (SELECT 1 FROM payout_batch_payment WHERE payment_id = $1)";
+const KEPT: &str = "SELECT run_id, sent, attempts, staff, reason_code, reason, reference, \
+       handed_over_at, refused_as \
+     FROM old_payout_handover WHERE payment_id = $1";
+const ATTEMPTS: &str = "SELECT payout.request_id, payout.payout_status, \
+       (payout.closed_without_the_bank AND payout.bank_answered_after_close_at IS NULL) AS silent \
+     FROM payout_payment JOIN payout ON payout.payout_id = payout_payment.payout_id \
+     WHERE payout_payment.payment_id = $1 ORDER BY payout_payment.attempt";
+const ASK: &str = "INSERT INTO old_payout_handover \
+       (payment_id, run_id, sent, attempts, staff, reason_code, reason, reference) \
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8) \
+     RETURNING run_id, sent, attempts, staff, reason_code, reason, reference, handed_over_at, refused_as";
+const REFUSE: &str = "UPDATE old_payout_handover SET refused_as = $2, refused_at = clock_timestamp() \
+     WHERE payment_id = $1 AND handed_over_at IS NULL AND refused_as IS NULL";
+const TAKEN: &str = "WITH taken AS ( \
+       UPDATE old_payout_handover SET handed_over_at = $2 \
+       WHERE payment_id = $1 AND handed_over_at IS NULL AND refused_as IS NULL RETURNING payment_id) \
+     INSERT INTO payout_preparation (payment_id) SELECT payment_id FROM taken \
+     ON CONFLICT (payment_id) DO NOTHING";
+
+#[derive(FromRow)]
+struct PaymentSeen {
+    payment_status: String,
+    merchant_id: i64,
+    sent: Option<i64>,
+}
+
+#[derive(FromRow)]
+struct Kept {
+    run_id: Uuid,
+    sent: i64,
+    attempts: Vec<String>,
+    staff: String,
+    reason_code: String,
+    reason: String,
+    reference: Option<String>,
+    handed_over_at: Option<OffsetDateTime>,
+    refused_as: Option<String>,
+}
+
+#[derive(FromRow)]
+struct Tried {
+    request_id: String,
+    payout_status: String,
+    silent: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ToTheLedger<'a> {
+    run_id: String,
+    payment_id: String,
+    merchant_id: String,
+    sent: i64,
+    currency: &'static str,
+    attempts: &'a [String],
+    staff: &'a str,
+    reason_code: &'a str,
+    reason: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reference: Option<&'a str>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OfTheBank {
+    closed: bool,
+    transfers: Vec<Proof>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Proof {
+    request_id: String,
+    proved: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OfTheLedger {
+    decision: String,
+    run_id: Option<String>,
+    handed_over_at: Option<String>,
+    reason: Option<String>,
+}
+
+enum Bank {
+    NotSent,
+    Moved,
+    Waits(&'static str),
+}
+
+enum Ledger {
+    Took(OffsetDateTime),
+    Refuses(String),
+    Waits(String),
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Handover {
+    HandedOver { run_id: Uuid, at: OffsetDateTime },
+    Refused { run_id: Uuid, reason: String },
+    Asked { run_id: Uuid, waits_for: String },
+    NotToHandOver(&'static str),
+    OfAnotherRun(Uuid),
+    NoSuchPayment,
+}
+
+#[derive(Clone)]
+pub struct OldPayoutHandovers {
+    pool: PgPool,
+    ledger: HttpClient,
+    bank: HttpClient,
+    money: Url,
+    banking: Url,
+}
+
+impl OldPayoutHandovers {
+    pub fn new(
+        pool: PgPool,
+        ledger: HttpClient,
+        money: Url,
+        bank: HttpClient,
+        banking: Url,
+    ) -> Self {
+        Self {
+            pool,
+            ledger,
+            bank,
+            money,
+            banking,
+        }
+    }
+
+    pub async fn hand_over(
+        &self,
+        payment_id: i64,
+        run_id: Uuid,
+        reason: &Reason,
+    ) -> Result<Handover, sqlx::Error> {
+        let (merchant_id, kept) = match self.asked(payment_id, run_id, reason).await? {
+            Ok(asked) => asked,
+            Err(ended) => return Ok(ended),
+        };
+        if let Some(at) = kept.handed_over_at {
+            return Ok(Handover::HandedOver { run_id, at });
+        }
+        if let Some(reason) = kept.refused_as {
+            return Ok(Handover::Refused { run_id, reason });
+        }
+        match self.proved_by_the_bank(&kept.attempts).await {
+            Bank::NotSent => {}
+            Bank::Moved => {
+                return self
+                    .refused(payment_id, run_id, OLD_TRANSFER_MOVED.to_owned())
+                    .await;
+            }
+            Bank::Waits(waits_for) => {
+                return Ok(Handover::Asked {
+                    run_id,
+                    waits_for: waits_for.to_owned(),
+                });
+            }
+        }
+        match self
+            .asked_of_the_ledger(payment_id, merchant_id, &kept)
+            .await
+        {
+            Ledger::Took(at) => {
+                sqlx::query(TAKEN)
+                    .bind(payment_id)
+                    .bind(at)
+                    .execute(&self.pool)
+                    .await?;
+                info!(
+                    payment_id,
+                    run = %run_id,
+                    staff = kept.staff,
+                    "The ledger took the payout of payment {payment_id} over from the old sender, so it leaves in a batch"
+                );
+                self.ended(payment_id, run_id).await
+            }
+            Ledger::Refuses(reason) => self.refused(payment_id, run_id, reason).await,
+            Ledger::Waits(waits_for) => Ok(Handover::Asked { run_id, waits_for }),
+        }
+    }
+
+    async fn asked(
+        &self,
+        payment_id: i64,
+        run_id: Uuid,
+        reason: &Reason,
+    ) -> Result<Result<(i64, Kept), Handover>, sqlx::Error> {
+        let mut asking = self.pool.begin().await?;
+        let Some(payment) = sqlx::query_as::<_, PaymentSeen>(PAYMENT)
+            .bind(payment_id)
+            .fetch_optional(&mut *asking)
+            .await?
+        else {
+            return Ok(Err(Handover::NoSuchPayment));
+        };
+        if let Some(kept) = sqlx::query_as::<_, Kept>(KEPT)
+            .bind(payment_id)
+            .fetch_optional(&mut *asking)
+            .await?
+        {
+            return Ok(if kept.run_id == run_id {
+                Ok((payment.merchant_id, kept))
+            } else {
+                Err(Handover::OfAnotherRun(kept.run_id))
+            });
+        }
+        let of_the_batches: bool = sqlx::query_scalar(OF_THE_BATCHES)
+            .bind(payment_id)
+            .fetch_one(&mut *asking)
+            .await?;
+        let sent = match payment.sent {
+            Some(sent) if sent > 0 && payment.payment_status == "PAID" && !of_the_batches => sent,
+            _ => return Ok(Err(Handover::NotToHandOver(NOT_OF_THE_OLD_SENDER))),
+        };
+        let tried: Vec<Tried> = sqlx::query_as(ATTEMPTS)
+            .bind(payment_id)
+            .fetch_all(&mut *asking)
+            .await?;
+        let attempts: Vec<Option<LastPayout>> = tried
+            .iter()
+            .map(|tried| {
+                PayoutStatus::parse(&tried.payout_status).map(|status| LastPayout {
+                    status,
+                    bank_silent_since_close: tried.silent
+                        && status == PayoutStatus::ClosedAsNotPaid,
+                })
+            })
+            .collect();
+        let verdict = OldPayout::judged(&attempts);
+        if verdict != OldPayout::ToHandOver {
+            return Ok(Err(Handover::NotToHandOver(verdict.name())));
+        }
+        if tried.len() > MOST_ATTEMPTS {
+            return Ok(Err(Handover::NotToHandOver(TOO_MANY_ATTEMPTS)));
+        }
+        let requests: Vec<String> = tried.into_iter().map(|tried| tried.request_id).collect();
+        let kept: Kept = sqlx::query_as(ASK)
+            .bind(payment_id)
+            .bind(run_id)
+            .bind(sent)
+            .bind(&requests)
+            .bind(&reason.staff)
+            .bind(reason.code.as_str())
+            .bind(&reason.note)
+            .bind(&reason.reference)
+            .fetch_one(&mut *asking)
+            .await?;
+        asking.commit().await?;
+        warn!(
+            payment_id,
+            run = %run_id,
+            staff = reason.staff,
+            reason_code = reason.code.as_str(),
+            "{} asked to hand the payout of payment {payment_id} over from the old sender to the batches, so no new attempt is written for it",
+            reason.staff
+        );
+        Ok(Ok((payment.merchant_id, kept)))
+    }
+
+    async fn refused(
+        &self,
+        payment_id: i64,
+        run_id: Uuid,
+        reason: String,
+    ) -> Result<Handover, sqlx::Error> {
+        sqlx::query(REFUSE)
+            .bind(payment_id)
+            .bind(&reason)
+            .execute(&self.pool)
+            .await?;
+        warn!(
+            payment_id,
+            run = %run_id,
+            reason,
+            "The handover of the payout of payment {payment_id} from the old sender ended as refused, and the payment waits for a person"
+        );
+        self.ended(payment_id, run_id).await
+    }
+
+    async fn ended(&self, payment_id: i64, run_id: Uuid) -> Result<Handover, sqlx::Error> {
+        let kept: Kept = sqlx::query_as(KEPT)
+            .bind(payment_id)
+            .fetch_one(&self.pool)
+            .await?;
+        Ok(match (kept.handed_over_at, kept.refused_as) {
+            (Some(at), _) => Handover::HandedOver { run_id, at },
+            (None, Some(reason)) => Handover::Refused { run_id, reason },
+            (None, None) => Handover::Asked {
+                run_id,
+                waits_for: LEDGER_NOT_ANSWERED.to_owned(),
+            },
+        })
+    }
+
+    async fn proved_by_the_bank(&self, attempts: &[String]) -> Bank {
+        let asked: Vec<(&str, &str)> = attempts
+            .iter()
+            .map(|request| ("requestId", request.as_str()))
+            .collect();
+        let reply = self
+            .bank
+            .exchange(Method::GET, &self.banking, TRANSFERS, &[], |builder| {
+                builder.query(&asked)
+            })
+            .await;
+        let answered = match reply {
+            Ok(reply) if reply.status == StatusCode::OK => {
+                serde_json::from_slice::<OfTheBank>(&reply.body).ok()
+            }
+            Ok(reply) => {
+                warn!(
+                    status = reply.status.as_u16(),
+                    "banking-service did not say what the transfers of the old sender prove"
+                );
+                None
+            }
+            Err(unanswered) => {
+                warn!(error = %unanswered, "banking-service did not answer what the transfers of the old sender prove");
+                None
+            }
+        };
+        let Some(answered) = answered.filter(|answered| {
+            answered
+                .transfers
+                .iter()
+                .map(|proof| &proof.request_id)
+                .eq(attempts)
+        }) else {
+            return Bank::Waits(BANKING_NOT_ANSWERED);
+        };
+        let every = |proved: &str| {
+            answered
+                .transfers
+                .iter()
+                .all(|proof| proof.proved == proved)
+        };
+        if answered
+            .transfers
+            .iter()
+            .any(|proof| proof.proved == "MOVED")
+        {
+            Bank::Moved
+        } else if !answered.closed {
+            Bank::Waits(OLD_SENDER_NOT_CLOSED)
+        } else if every("NOT_SENT") {
+            Bank::NotSent
+        } else {
+            Bank::Waits(TRANSFER_NOT_PROVED)
+        }
+    }
+
+    async fn asked_of_the_ledger(&self, payment_id: i64, merchant_id: i64, kept: &Kept) -> Ledger {
+        let request = ToTheLedger {
+            run_id: kept.run_id.to_string(),
+            payment_id: payment_id.to_string(),
+            merchant_id: merchant_id.to_string(),
+            sent: kept.sent,
+            currency: "KRW",
+            attempts: &kept.attempts,
+            staff: &kept.staff,
+            reason_code: &kept.reason_code,
+            reason: &kept.reason,
+            reference: kept.reference.as_deref(),
+        };
+        let reply = self
+            .ledger
+            .exchange(Method::POST, &self.money, HANDOVERS, &[], |builder| {
+                builder.timeout(LEDGER_WAITS_AT_MOST).json(&request)
+            })
+            .await;
+        let answered = match reply {
+            Ok(reply) if reply.status == StatusCode::OK => {
+                serde_json::from_slice::<OfTheLedger>(&reply.body).ok()
+            }
+            Ok(reply) => {
+                warn!(
+                    payment_id,
+                    status = reply.status.as_u16(),
+                    "money-service did not decide the handover of a payout of the old sender"
+                );
+                None
+            }
+            Err(unanswered) => {
+                warn!(payment_id, error = %unanswered, "money-service did not answer the handover of a payout of the old sender");
+                None
+            }
+        };
+        match answered {
+            Some(OfTheLedger {
+                decision,
+                run_id: Some(run_id),
+                handed_over_at: Some(at),
+                ..
+            }) if decision == "HANDED_OVER" => {
+                match (
+                    Uuid::parse_str(&run_id),
+                    OffsetDateTime::parse(&at, &Rfc3339),
+                ) {
+                    (Ok(run_id), Ok(at)) if run_id == kept.run_id => Ledger::Took(at),
+                    _ => Ledger::Waits(LEDGER_NOT_ANSWERED.to_owned()),
+                }
+            }
+            Some(OfTheLedger {
+                decision,
+                reason: Some(reason),
+                ..
+            }) if decision == "REFUSED" && named(&reason) => {
+                if REFUSALS_ABOUT_THE_PAYOUT.contains(&reason.as_str()) {
+                    Ledger::Refuses(reason)
+                } else {
+                    Ledger::Waits(reason)
+                }
+            }
+            _ => Ledger::Waits(LEDGER_NOT_ANSWERED.to_owned()),
+        }
+    }
+}
+
+fn named(reason: &str) -> bool {
+    (1..=64).contains(&reason.len())
+        && reason
+            .bytes()
+            .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_')
+}

@@ -724,7 +724,7 @@ A payment without an attempt is never handed over because "every attempt was pro
 
 ## The mark of a handover at the payment
 
-payment-service, table `old_payout_handover`, one row for a payment. The row is written before the ledger is asked to take the payout over, with the run, the amount, the request ids of the attempts that were proved not sent, the staff member and the reason. Nothing writes it yet: the runner of the cutover is a later part of [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073). The reasons are in [decision 0305](decisions/0305-a-handover-is-marked-at-the-payment-before-the-ledger-is-asked.md).
+payment-service, table `old_payout_handover`, one row for a payment. The row is written before the ledger is asked to take the payout over, with the run, the amount, the request ids of the attempts that were proved not sent, the staff member and the reason. [`POST /payment/old-payouts/{paymentId}/handover`](api-contract.md#post-paymentold-payoutspaymentidhandover) writes it, asks banking-service what the attempts prove, asks the ledger to take the payout over and ends the row. The reasons are in decisions [0305](decisions/0305-a-handover-is-marked-at-the-payment-before-the-ledger-is-asked.md) and [0306](decisions/0306-one-request-of-the-staff-hands-one-payout-of-the-old-sender-over.md).
 
 | State | Recorded as | Final | What it changes | How to find it |
 | --- | --- | --- | --- | --- |
@@ -733,7 +733,9 @@ payment-service, table `old_payout_handover`, one row for a payment. The row is 
 | Refused | `refused_as` with the reason of the ledger, and `refused_at` | Yes | As asked. The payment goes into no batch and waits for a person | `refused_as IS NOT NULL` |
 
 - The claim of an attempt and the new attempt of the staff take the row lock of the payment before they look for the row, so an attempt is either in the list the row carries or is never written.
-- A payment goes into a batch with attempts only when the row has `handed_over_at` and the payment has its row in `payout_preparation`.
+- A payment goes into a batch with attempts only when the row has `handed_over_at` and the payment has its row in `payout_preparation`. Both are written in one statement when the ledger answered that it took the payout.
+- A row stays asked while the old sender is not closed at the bank, a transfer proves nothing, banking-service or the ledger did not answer, or the ledger refused for a reason that is not about the payout. The same request, with the same run, goes on from there, and the ledger is sent the values of the row each time.
+- A row ends as refused when the bank says a transfer of the row moved money, `OLD_TRANSFER_MOVED`, or when the ledger refuses for a reason about the payout.
 
 ## Batches of the payouts
 

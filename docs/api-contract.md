@@ -267,6 +267,7 @@ The two endpoints under `/banking/firmbanking/recharge` are the charge and the r
 | payment-service | POST | `/payment/jobs/{name}/run-now` |
 | payment-service | POST | `/payment/ledger-findings/{findingId}/accept` |
 | payment-service | POST | `/payment/ledger-findings/{findingId}/withdraw` |
+| payment-service | POST | `/payment/old-payouts/{paymentId}/handover` |
 | payment-service | POST | `/payment/request` |
 | payment-service | POST | `/payment/reviews/{paymentId}/close` |
 | payment-service | POST | `/payment/reviews/{paymentId}/retry` |
@@ -7422,6 +7423,44 @@ Response body: `object`
 | `postingXid` | `string` |
 | `refundId` | `int64` |
 | `state` | `one of OPEN, ACCEPTED, NOT_COMPARED, STILL_OPEN, CLEARED` |
+
+### POST `/payment/old-payouts/{paymentId}/handover`
+
+`POST /payment/old-payouts/{paymentId}/handover` hands the payout of one payment over from the old sender, the one that sends one transfer for each payment, to the batches, for the cutover of [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073). Only a staff member with the role `settlement-admin`, or 403 `OLD_PAYOUT_HANDOVER_NEEDS_AN_ADMIN`, and the gateway has no route to it. The [states](flow-states.md#the-mark-of-a-handover-at-the-payment) say what each step keeps.
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `runId` | `string` |
+| `reasonCode` | `string` |
+| `reason` | `string` |
+| `reference` | `string` |
+
+- `runId` is the UUID of the run of the cutover. `reasonCode` and `reason` are required as for every command of the staff, `reference` is optional. Anything else is 400 `INVALID_REQUEST`.
+- 404 `PAYMENT_NOT_FOUND` when no payment has the id.
+- 409 `OLD_PAYOUT_NOT_TO_HAND_OVER`, and nothing changed, when the attempts of the payment are not judged `TO_HAND_OVER`. `verdict` is the [verdict](flow-states.md#the-verdict-on-a-payout-of-the-old-sender), or `NOT_A_PAYOUT_OF_THE_OLD_SENDER` for a payment that is not `PAID`, has no amount to send or already belongs to the batches, or `TOO_MANY_ATTEMPTS` above 100 attempts.
+- 409 `OLD_PAYOUT_HANDOVER_OF_ANOTHER_RUN`, and nothing changed, when another run asked first. `runId` names it.
+- 503 when the database could not be read or written. The same request can be sent again.
+
+Otherwise the answer is 200 with `paymentId`, `runId` and a `decision`. The same request sent again finishes what an earlier one left and answers the same once the handover ended.
+
+| `decision` | With | Meaning |
+| --- | --- | --- |
+| `HANDED_OVER` | `handedOverAt` | The ledger took the payout. The payment leaves in a batch |
+| `REFUSED` | `reason` | Final. `OLD_TRANSFER_MOVED` when the bank says a transfer moved money, or the reason of the ledger about the payout, see [the handover at the ledger](#post-ledgerpayout-batcheshandovers). The payment waits for a person |
+| `ASKED` | `waitsFor` | Not finished, and no new attempt is written for the payment meanwhile. `OLD_SENDER_NOT_CLOSED`, `TRANSFER_NOT_PROVED`, `BANKING_NOT_ANSWERED`, `LEDGER_NOT_ANSWERED`, or a reason of the ledger that is not about the payout, such as `PAYOUTS_NOT_STOPPED`. Send the same request again once the cause is gone |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `decision` | `string` |
+| `handedOverAt` | `string` |
+| `paymentId` | `string` |
+| `reason` | `string` |
+| `runId` | `string` |
+| `waitsFor` | `string` |
 
 ### POST `/payment/request`
 
