@@ -253,6 +253,7 @@ use crate::{
         membership::MembershipService,
         metrics::{MerchantReconciliationGauges, PublicIdGauges, SettlementRuns, UnpaidGauges},
         money::MoneyService,
+        old_payout_handover::OldPayoutHandovers,
         old_payout_preview::OldPayoutPreview,
         payout_account_preview::PayoutAccountPreview,
         persistence::{
@@ -671,7 +672,7 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
             APPROVAL_WAITS_AT_MOST_SECONDS,
         )?)),
     );
-    let gate = staff_gate(approving.clone(), tiers, money, &metrics)?;
+    let gate = staff_gate(approving.clone(), tiers, money.clone(), &metrics)?;
     let swept = approving.clone();
     workers.start("approvals", RESTART_AFTER, move || {
         approvals_every(swept.clone(), SWEEP_EVERY)
@@ -693,8 +694,9 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
             PUBLIC_ID_FILL_EVERY,
         )
     });
-    let previewed = payout_account_preview(database.pool().clone(), banking, &metrics)?;
+    let previewed = payout_account_preview(database.pool().clone(), banking.clone(), &metrics)?;
     let old_payouts = old_payout_preview(database.pool().clone());
+    let handovers = old_payout_handover(database.pool().clone(), money, banking, &metrics)?;
     Ok(App::with_database(
         router(
             payments,
@@ -709,7 +711,8 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
                 .collect(),
         )
         .merge(previewed)
-        .merge(old_payouts),
+        .merge(old_payouts)
+        .merge(handovers),
         metrics,
         database,
     ))
@@ -976,6 +979,21 @@ pub fn payout_account_preview(
             banking,
         ),
     ))
+}
+
+pub fn old_payout_handover(
+    pool: sqlx::PgPool,
+    money: Url,
+    banking: Url,
+    metrics: &Metrics,
+) -> Result<Router, reqwest::Error> {
+    Ok(web::old_payout_handover::routes(OldPayoutHandovers::new(
+        pool,
+        HttpClient::new(NAME, metrics.clone(), REQUEST_TIMEOUT)?,
+        money,
+        HttpClient::direct(NAME, metrics.clone(), REQUEST_TIMEOUT)?,
+        banking,
+    )))
 }
 
 pub fn old_payout_preview(pool: sqlx::PgPool) -> Router {

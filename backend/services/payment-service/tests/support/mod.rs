@@ -447,7 +447,16 @@ impl Payment {
         let app = App::with_database(
             router
                 .merge(previewed)
-                .merge(payment_service::old_payout_preview(database.pool().clone())),
+                .merge(payment_service::old_payout_preview(database.pool().clone()))
+                .merge(
+                    payment_service::old_payout_handover(
+                        database.pool().clone(),
+                        neighbours.money.clone(),
+                        neighbours.banking.clone(),
+                        &metrics,
+                    )
+                    .unwrap(),
+                ),
             metrics,
             database.clone(),
         );
