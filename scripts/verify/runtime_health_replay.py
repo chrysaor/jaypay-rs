@@ -19,6 +19,7 @@ from runtime_inventory import require
 from runtime_multi_replay import rehearsal as multi_rehearsal
 from runtime_notice_recovery import Provider, docker, postgres, query
 from runtime_policy_replay import synthetic as policy_rehearsal
+from runtime_release_replay import siblings, synthetic as release_rehearsal
 from runtime_watch_replay import watch_cases
 from test_runtime_inventory import AMD, ARM, REPO, fixture
 from test_runtime_reports import FIXED, NOW, scan
@@ -156,10 +157,11 @@ def run():
             multi = partial(query, container, name, stderr=subprocess.PIPE)
             multi(Path(__file__).with_name("runtime_watch.sql").read_text())
             multi_rehearsal(multi, fault)
-        admin("CREATE DATABASE policy TEMPLATE postgres")
-        policy = partial(query, container, "policy", stderr=subprocess.PIPE)
-        policy(Path(__file__).with_name("runtime_watch.sql").read_text())
-        policy_rehearsal(policy)
+        for name, replay in (("policy", policy_rehearsal), ("proof", release_rehearsal), ("siblings", siblings)):
+            admin(f"CREATE DATABASE {name} TEMPLATE postgres")
+            policy = partial(query, container, name, stderr=subprocess.PIPE)
+            policy(Path(__file__).with_name("runtime_watch.sql").read_text())
+            replay(policy)
         exercise(admin)
         totals = rehearsal(container, admin)
         require("PRIVATE-CANARY" not in docker("logs", container, stderr=subprocess.STDOUT))

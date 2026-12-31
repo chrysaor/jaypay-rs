@@ -212,6 +212,30 @@ The same command runs a separate synthetic PostgreSQL trial for third-party imag
 
 An exception applies through its expiry date in UTC. On the next UTC day the previous seal stays in the record. The new evaluation waits for a fresh sealed batch. The rehearsal rechecks the policy, UTC date, grant, deadline and database freshness. A policy change during evaluation discards the stale result. The synthetic clock and provider exercise exception extension, permission loss, concurrent evaluation and a lost delivery reply. Only simulated third-party notices use the resulting counts.
 
+### Rehearse release approval and notice recovery
+
+Run `make runtime-image-health` with Docker available. The release trial uses
+a disposable PostgreSQL database and local fixtures for the tag, registry and
+attestation verifier. For the design and the read-only checks of the legacy
+release, see [issue #1021](https://github.com/chrysaor/jaypay-rs/issues/1021#issuecomment-8257326891).
+
+The trial checks that the tag names the candidate commit and the approved hash
+of the original release manifest. It checks the repository, index digest and
+Linux child digest for the running platform. The verifier must confirm
+provenance for the index and CycloneDX and SPDX attestations for that child
+from the release workflow and candidate commit.
+
+Missing or conflicting proof holds the affected target, preserves its active
+findings and lets other verified targets proceed. A legacy tag without an
+approved manifest leaves release approval unconfirmed. Use the counts from
+`make runtime-image-evidence` for comparing supplied records.
+
+Expect an accepted exception to suppress the simulated claim. After UTC
+expiry, require fresh scan evidence and release proof before a release claim.
+Check that repeated daily and runtime findings use one claim in their
+category and that recovery confirms a lost reply against the original
+attempt.
+
 ## Rehearse unlisted images and private report access
 
 Run `make runtime-image-access` with Docker available. The command uses synthetic observations, a disposable PostgreSQL 18 database and a simulated notice provider. It checks the child digest and platform against trusted fixture evidence and both complete catalogs. A verified unlisted image counts as uncovered even when both sources finish the listed scans. An independent scan gap can still raise a health signal. Conflicting evidence or scope retirement blocks any inventory send that has yet to start.
