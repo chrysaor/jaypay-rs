@@ -637,7 +637,7 @@ pub trait Payouts {
         attempt: &PayoutAttempt,
         merchant: &MembershipId,
         amount: i64,
-    ) -> impl Future<Output = Result<(PayoutAttempt, PayoutStatus, bool), StoreFailed>> + Send;
+    ) -> impl Future<Output = Result<Option<(PayoutAttempt, PayoutStatus, bool)>, StoreFailed>> + Send;
 
     fn last_attempt(
         &self,
@@ -2409,10 +2409,19 @@ where
             return Ok(PayoutStatus::Unconfirmed);
         }
         failpoint!(self, SETTLEMENT_BEFORE_ATTEMPT);
-        let (attempt, status, claimed) = self
+        let Some((attempt, status, claimed)) = self
             .store
             .attempt(&wanted, &payment.request.merchant, payment.payout_sent())
-            .await?;
+            .await?
+        else {
+            warn!(
+                payment_id = payment.id,
+                merchant_id = payment.request.merchant.as_str(),
+                "The payout of payment {} is not sent, because its handover from the old sender to the batches was asked, it is of the batches or the ledger did not record the quote in force, so no attempt is written for it and this run goes on with the next payment",
+                payment.id
+            );
+            return Ok(PayoutStatus::Unconfirmed);
+        };
         failpoint!(self, SETTLEMENT_AFTER_ATTEMPT);
         if claimed && number == 1 {
             self.flow.settlement_started(payment);

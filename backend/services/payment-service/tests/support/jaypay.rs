@@ -103,6 +103,13 @@ pub struct Ledger {
     pub processing_accounts: HashSet<String>,
     pub never_received_accounts: HashSet<String>,
     pub old_payout_sender_closed: bool,
+    pub payouts_stopped_by_the_staff: bool,
+    pub single_grant_closure: Option<Value>,
+    pub old_sender_closure: Option<Value>,
+    pub closures_asked: Vec<(&'static str, Value)>,
+    pub closure_answers_lost: Vec<&'static str>,
+    pub closures_unanswered: Vec<&'static str>,
+    pub closure_reads_unanswered: Vec<&'static str>,
     pub old_transfers_proved: HashMap<String, &'static str>,
     pub old_transfers_asked: Vec<Vec<String>>,
     pub old_transfers_unanswered: bool,
@@ -444,6 +451,14 @@ impl JayPay {
             .route("/banking/payout-batches/inquire", post(inquire_batch))
             .route("/banking/old-payout-sender/transfers", get(old_transfers))
             .route("/ledger/payout-batches/handovers", post(hand_over))
+            .route(
+                "/ledger/payouts/single-grant-closure",
+                get(single_grant_closure).post(close_single_grants),
+            )
+            .route(
+                "/banking/old-payout-sender/closure",
+                get(old_sender_closure).post(close_the_old_sender),
+            )
             .route(
                 "/ledger/payout-batches/recorded/{paymentId}",
                 get(recorded_for),
@@ -1015,6 +1030,101 @@ async fn hand_over(State(jaypay): State<JayPay>, body: Bytes) -> Response {
             }),
         ));
         respond(status, answer.to_string())
+    })
+}
+
+const LEDGER_SIDE: &str = "LEDGER";
+const BANKING_SIDE: &str = "BANKING";
+
+fn once(waiting: &mut Vec<&'static str>, side: &str) -> bool {
+    let found = waiting.iter().position(|waits| *waits == side);
+    found.map(|at| waiting.remove(at)).is_some()
+}
+
+fn closure_kept(asked: &Value) -> Value {
+    json!({
+        "closedAt": "2027-01-18T01:02:03Z", "staff": asked["staff"],
+        "reasonCode": asked["reasonCode"], "reference": asked["reference"],
+        "service": "payment-service",
+    })
+}
+
+fn closure_answered(ledger: &mut Ledger, side: &'static str, kept: &Value) -> Response {
+    if once(&mut ledger.closure_answers_lost, side) {
+        return respond(503, r#"{"error":"INTERNAL_SERVER_ERROR"}"#);
+    }
+    let mut answer = kept.clone();
+    answer["decision"] = json!("CLOSED");
+    respond(200, answer.to_string())
+}
+
+fn closure_read(ledger: &mut Ledger, side: &'static str, kept: Option<Value>) -> Response {
+    if ledger.closure_reads_unanswered.contains(&side) {
+        return respond(503, r#"{"error":"INTERNAL_SERVER_ERROR"}"#);
+    }
+    let mut answer = match kept {
+        None => json!({"closed": false}),
+        Some(mut kept) => {
+            kept["closed"] = json!(true);
+            kept["refused"] = json!(0);
+            kept["lastRefusedAt"] = Value::Null;
+            kept
+        }
+    };
+    if side == LEDGER_SIDE {
+        answer["payoutsStoppedByTheStaff"] = json!(ledger.payouts_stopped_by_the_staff);
+    }
+    respond(200, answer.to_string())
+}
+
+async fn close_single_grants(State(jaypay): State<JayPay>, body: Bytes) -> Response {
+    let asked = read(&body);
+    jaypay.with(|ledger| {
+        ledger.closures_asked.push((LEDGER_SIDE, asked.clone()));
+        if once(&mut ledger.closures_unanswered, LEDGER_SIDE) {
+            return respond(503, r#"{"error":"INTERNAL_SERVER_ERROR"}"#);
+        }
+        if ledger.single_grant_closure.is_none() {
+            if !ledger.payouts_stopped_by_the_staff {
+                return respond(
+                    200,
+                    r#"{"decision":"REFUSED","reason":"PAYOUTS_NOT_STOPPED"}"#,
+                );
+            }
+            ledger.single_grant_closure = Some(closure_kept(&asked));
+        }
+        let kept = ledger.single_grant_closure.clone().unwrap();
+        closure_answered(ledger, LEDGER_SIDE, &kept)
+    })
+}
+
+async fn single_grant_closure(State(jaypay): State<JayPay>) -> Response {
+    jaypay.with(|ledger| {
+        let kept = ledger.single_grant_closure.clone();
+        closure_read(ledger, LEDGER_SIDE, kept)
+    })
+}
+
+async fn close_the_old_sender(State(jaypay): State<JayPay>, body: Bytes) -> Response {
+    let asked = read(&body);
+    jaypay.with(|ledger| {
+        ledger.closures_asked.push((BANKING_SIDE, asked.clone()));
+        if once(&mut ledger.closures_unanswered, BANKING_SIDE) {
+            return respond(503, r#"{"error":"INTERNAL_SERVER_ERROR"}"#);
+        }
+        if ledger.old_sender_closure.is_none() {
+            ledger.old_sender_closure = Some(closure_kept(&asked));
+            ledger.old_payout_sender_closed = true;
+        }
+        let kept = ledger.old_sender_closure.clone().unwrap();
+        closure_answered(ledger, BANKING_SIDE, &kept)
+    })
+}
+
+async fn old_sender_closure(State(jaypay): State<JayPay>) -> Response {
+    jaypay.with(|ledger| {
+        let kept = ledger.old_sender_closure.clone();
+        closure_read(ledger, BANKING_SIDE, kept)
     })
 }
 

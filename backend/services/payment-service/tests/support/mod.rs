@@ -465,6 +465,15 @@ impl Payment {
                     .unwrap(),
                 )
                 .merge(
+                    payment_service::old_payout_closure(
+                        database.pool().clone(),
+                        neighbours.money.clone(),
+                        neighbours.banking.clone(),
+                        &metrics,
+                    )
+                    .unwrap(),
+                )
+                .merge(
                     payment_service::payout_account_seed(
                         database.pool().clone(),
                         neighbours.banking.clone(),
@@ -856,7 +865,8 @@ impl Payment {
             assert_eq!(changed.rows_affected(), 1, "{sql}");
         }
         sqlx::query(
-            "INSERT INTO payout_preparation (payment_id) VALUES ($1) ON CONFLICT DO NOTHING",
+            "INSERT INTO payout_preparation (payment_id, batch_source) VALUES ($1, 'QUOTE') \
+             ON CONFLICT DO NOTHING",
         )
         .bind(payment)
         .execute(&mut *together)

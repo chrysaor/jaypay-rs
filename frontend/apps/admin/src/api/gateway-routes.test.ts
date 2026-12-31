@@ -292,6 +292,7 @@ const routesWithoutAScreenYet = [
   'GET /memberships/members-of-before/bank-account-checks',
   'POST /memberships/members-of-before/bank-account-checks',
   'GET /banking/jobs/[a-z-]+',
+  'GET /banking/old-payout-sender/transfers',
   'GET /money/jobs/[a-z-]+',
   'GET /ledger/cash-reconciliation/days',
   'GET /ledger/cash-reconciliation/items',
@@ -299,6 +300,13 @@ const routesWithoutAScreenYet = [
   'GET /remittance/jobs/[a-z-]+',
   'GET /money/query/jobs/[a-z-]+',
   'GET /payment/jobs/[a-z-]+',
+  'GET /payment/payout-accounts/preview',
+  'POST /payment/payout-accounts/seed',
+  'GET /payment/old-payouts/preview',
+  'GET /payment/old-payouts/forecast',
+  'GET /payment/old-payouts/closure',
+  'POST /payment/old-payouts/closure',
+  'POST /payment/old-payouts/[0-9]+/handover',
   'PUT /merchants/[0-9]+/admission',
   'GET /merchants/[0-9]+/payments',
   'GET /merchants/[0-9]+/payments/summary',
@@ -364,7 +372,7 @@ describe('the admin console routes of the gateway', () => {
     expect(unused.map((route) => route.key)).toEqual(routesWithoutAScreenYet)
   })
 
-  it('lets every staff role read, only an admin count or turn off the members of before without a confirmed bank account, only an operator or an admin change a member or a merchant, act on a review, control the refunds of a merchant, refund a payment, disable the webhook endpoint of a merchant, revoke an API key of a merchant, adjust the ledger, have a stopped payout batch checked again, ask for the release of the holds of a payout batch, ask the bank to cancel the transfer of a payout batch, accept a finding of the check of the top-ups, of the remittances or of the payments against the ledger or withdraw that, or approve, refuse or cancel an action on money, only an admin approve as admin, only an operator or an admin resume a scheduled job or ask for a run of it, only an admin pause one, only an operator or an admin approve a candidate of the checkpoint of the bank balance, only an admin take the other steps on it, and nothing of the settlement site', () => {
+  it('lets every staff role read, only an admin count or turn off the members of before without a confirmed bank account, only an operator or an admin change a member or a merchant, act on a review, control the refunds of a merchant, refund a payment, disable the webhook endpoint of a merchant, revoke an API key of a merchant, adjust the ledger, have a stopped payout batch checked again, ask for the release of the holds of a payout batch, ask the bank to cancel the transfer of a payout batch, accept a finding of the check of the top-ups, of the remittances or of the payments against the ledger or withdraw that, or approve, refuse or cancel an action on money, only an admin approve as admin, only an operator or an admin resume a scheduled job or ask for a run of it, only an admin pause one, only an operator or an admin approve a candidate of the checkpoint of the bank balance, only an admin take the other steps on it, only an admin read or take a step of the cutover of the payouts, and nothing of the settlement site', () => {
     const table = routes()
     expect(table.length).toBeGreaterThan(0)
     expect(table.filter((route) => route.key.includes(' /settlement/'))).toEqual([])
@@ -379,6 +387,7 @@ describe('the admin console routes of the gateway', () => {
       'operator POST /banking/jobs/[a-z-]+/resume',
       'operator POST /banking/jobs/[a-z-]+/run-now',
       'operator POST /banking/payout-batches/[0-9a-f-]+/cancel-requests',
+      'admin GET /banking/old-payout-sender/transfers',
       'operator POST /ledger/adjustment-requests',
       'operator POST /ledger/clearing/direct-top-ups/[^/]+/settle',
       'operator POST /ledger/payout-progress/batches/[0-9a-f-]+/recheck',
@@ -441,6 +450,13 @@ describe('the admin console routes of the gateway', () => {
       'admin POST /payment/jobs/[a-z-]+/pause',
       'operator POST /payment/jobs/[a-z-]+/resume',
       'operator POST /payment/jobs/[a-z-]+/run-now',
+      'admin GET /payment/payout-accounts/preview',
+      'admin POST /payment/payout-accounts/seed',
+      'admin GET /payment/old-payouts/preview',
+      'admin GET /payment/old-payouts/forecast',
+      'admin GET /payment/old-payouts/closure',
+      'admin POST /payment/old-payouts/closure',
+      'admin POST /payment/old-payouts/[0-9]+/handover',
       'operator PUT /merchants/[0-9]+',
       'operator PUT /merchants/[0-9]+/admission',
       'operator DELETE /merchants/[0-9]+/api-keys/[0-9]+',
@@ -452,13 +468,16 @@ describe('the admin console routes of the gateway', () => {
     ])
   })
 
-  it('passes the roles of the staff member only on the steps on the checkpoint of the bank balance, whose role money-service checks again', () => {
+  it('passes the roles of the staff member only on the steps on the checkpoint of the bank balance, whose role money-service checks again, and on the steps of the cutover of the payouts, for which payment-service asks for settlement-admin', () => {
     expect(routes().filter((route) => route.roles).map((route) => `${route.role} ${route.key}`)).toEqual([
       'operator POST /ledger/bank-balance/checkpoints/candidates/[0-9]+/approval',
       'admin POST /ledger/bank-balance/integrity-findings/events',
       'admin POST /ledger/bank-balance/checkpoints/repairs/[0-9]+/disposition',
       'admin POST /ledger/bank-balance/checkpoints/restart',
       'admin POST /ledger/bank-balance/coverage-obligations/[0-9]+/end',
+      'admin POST /payment/payout-accounts/seed',
+      'admin POST /payment/old-payouts/closure',
+      'admin POST /payment/old-payouts/[0-9]+/handover',
     ])
   })
 })

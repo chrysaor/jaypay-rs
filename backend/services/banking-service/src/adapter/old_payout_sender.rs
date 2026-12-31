@@ -2,7 +2,7 @@ use jaypay_common::database::Database;
 use sqlx::PgConnection;
 use time::OffsetDateTime;
 
-use crate::domain::{BankTransfer, StaffReason};
+use crate::domain::{BankTransfer, OldSenderClosure, StaffReason};
 
 const BOOKINGS_AND_THE_CLOSURE: i64 = 1073;
 
@@ -66,4 +66,45 @@ pub async fn close(
         .await?;
     tx.commit().await?;
     Ok(closed_at)
+}
+
+type Kept = (
+    OffsetDateTime,
+    String,
+    String,
+    Option<String>,
+    String,
+    i64,
+    Option<OffsetDateTime>,
+    Option<String>,
+);
+
+pub(super) async fn kept(database: &Database) -> Result<Option<OldSenderClosure>, sqlx::Error> {
+    let kept: Option<Kept> = sqlx::query_as(
+        "SELECT closed_at, staff, reason_code, reference, service, refused, last_refused_at, \
+         last_refused_request_id FROM old_payout_sender_closure",
+    )
+    .fetch_optional(database.pool())
+    .await?;
+    Ok(kept.map(
+        |(
+            closed_at,
+            staff,
+            reason_code,
+            reference,
+            service,
+            refused,
+            last_refused_at,
+            last_refused_request_id,
+        )| OldSenderClosure {
+            closed_at,
+            staff,
+            reason_code,
+            reference,
+            service,
+            refused,
+            last_refused_at,
+            last_refused_request_id,
+        },
+    ))
 }

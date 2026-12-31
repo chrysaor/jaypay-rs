@@ -254,6 +254,28 @@ macro_rules! merchant_is_paid {
     };
 }
 
+macro_rules! discard_the_quote_where {
+    ($never_tried:literal) => {
+        concat!(
+            "UPDATE payment SET payout_owed = NULL, payout_offset = NULL, payout_fee = NULL, \
+                                payout_started_at = NULL, \
+                                settlement_hold = CASE WHEN $2 AND settlement_hold = 'ENTRY_NOT_POSTABLE' THEN settlement_hold END, \
+                                settlement_held_at = CASE WHEN $2 AND settlement_hold = 'ENTRY_NOT_POSTABLE' THEN settlement_held_at END, \
+                                payout_stale_owed = payout_owed, payout_quote = payout_quote + 1 \
+             WHERE payment_id = $1 AND payment_status = 'PAID' AND payout_owed IS NOT NULL \
+               AND payout_posted_at IS NULL AND ($2 OR payout_stale_owed IS DISTINCT FROM payout_owed) \
+               AND ",
+            $never_tried,
+            " AND NOT EXISTS (SELECT 1 FROM refund WHERE refund.payment_id = payment.payment_id \
+                                AND refund.after_payout \
+                                AND refund.refund_status IN ('REQUESTED', 'AWAITING_APPROVAL', 'SUCCEEDED', 'NO_WALLET_TO_RECEIVE') \
+                                AND (NOT $2 OR refund.refund_status = 'SUCCEEDED' \
+                                     OR refund.line_mode = 'LEGACY' \
+                                     OR (refund.line_mode IS NULL AND refund.ledger_attempts > 0)))"
+        )
+    };
+}
+
 macro_rules! payable_where {
     () => {
         concat!(
@@ -810,22 +832,25 @@ async fn discard_the_quote(
     dropped_for: QuoteDroppedFor,
 ) -> Result<bool, StoreFailed> {
     let by_refund = dropped_for == QuoteDroppedFor::RefundBeforeThePayout;
-    let discarded = sqlx::query(
-        "UPDATE payment SET payout_owed = NULL, payout_offset = NULL, payout_fee = NULL, \
-                            payout_started_at = NULL, \
-                            settlement_hold = CASE WHEN $2 AND settlement_hold = 'ENTRY_NOT_POSTABLE' THEN settlement_hold END, \
-                            settlement_held_at = CASE WHEN $2 AND settlement_hold = 'ENTRY_NOT_POSTABLE' THEN settlement_held_at END, \
-                            payout_stale_owed = payout_owed, payout_quote = payout_quote + 1 \
-         WHERE payment_id = $1 AND payment_status = 'PAID' AND payout_owed IS NOT NULL \
-           AND payout_posted_at IS NULL AND ($2 OR payout_stale_owed IS DISTINCT FROM payout_owed) \
-           AND NOT EXISTS (SELECT 1 FROM payout_payment WHERE payout_payment.payment_id = payment.payment_id) \
-           AND NOT EXISTS (SELECT 1 FROM refund WHERE refund.payment_id = payment.payment_id \
-                             AND refund.after_payout \
-                             AND refund.refund_status IN ('REQUESTED', 'AWAITING_APPROVAL', 'SUCCEEDED', 'NO_WALLET_TO_RECEIVE') \
-                             AND (NOT $2 OR refund.refund_status = 'SUCCEEDED' \
-                                  OR refund.line_mode = 'LEGACY' \
-                                  OR (refund.line_mode IS NULL AND refund.ledger_attempts > 0)))",
+    let of_the_batches: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM payout_preparation \
+                        WHERE payment_id = $1 AND claimed_at IS NULL AND batch_source IS NOT NULL)",
     )
+    .bind(payment_id)
+    .fetch_one(&mut **transaction)
+    .await
+    .map_err(failed)?;
+    let discarded = sqlx::query(if of_the_batches {
+        discard_the_quote_where!(
+            "EXISTS (SELECT 1 FROM payout_preparation started \
+                     WHERE started.payment_id = payment.payment_id AND started.claimed_at IS NULL \
+                       AND started.batch_source IN ('QUOTE', 'RAISE'))"
+        )
+    } else {
+        discard_the_quote_where!(
+            "NOT EXISTS (SELECT 1 FROM payout_payment WHERE payout_payment.payment_id = payment.payment_id)"
+        )
+    })
     .bind(payment_id)
     .bind(by_refund)
     .execute(&mut **transaction)
@@ -2505,7 +2530,7 @@ impl Payouts for PgStore {
         attempt: &PayoutAttempt,
         merchant: &MembershipId,
         amount: i64,
-    ) -> Result<(PayoutAttempt, PayoutStatus, bool), StoreFailed> {
+    ) -> Result<Option<(PayoutAttempt, PayoutStatus, bool)>, StoreFailed> {
         let mut transaction = self.database.begin().await.map_err(failed)?;
         sqlx::query("SELECT 1 FROM payment WHERE payment_id = $1 FOR UPDATE")
             .bind(attempt.payment_id)
@@ -2528,6 +2553,9 @@ impl Payouts for PgStore {
                                    AND posted.payout_owed IS NOT NULL AND posted.payout_posted_at IS NOT NULL) \
                        AND coalesce((SELECT payout_status = ANY($8) AND NOT bank_silent_since_close FROM previous), true) \
                        AND NOT EXISTS (SELECT 1 FROM old_payout_handover asked WHERE asked.payment_id = $6) \
+                       AND NOT EXISTS (SELECT 1 FROM payout_preparation of_the_batches \
+                                       WHERE of_the_batches.payment_id = $6 \
+                                         AND of_the_batches.batch_source IS NOT NULL) \
                        AND NOT EXISTS (SELECT 1 FROM payout_payment earlier \
                                        JOIN payout closed ON closed.payout_id = earlier.payout_id \
                                        WHERE earlier.payment_id = $6 AND closed.payout_status = 'CLOSED_BUT_PAID') \
@@ -2551,11 +2579,10 @@ impl Payouts for PgStore {
             .rows_affected()
             > 0;
         transaction.commit().await.map_err(failed)?;
-        let (last, payout) = self
+        Ok(self
             .last_attempt(attempt.payment_id)
             .await?
-            .ok_or_else(|| unreadable("payout_payment"))?;
-        Ok((last, payout.status, claimed))
+            .map(|(last, payout)| (last, payout.status, claimed)))
     }
 
     async fn last_attempt(

@@ -117,3 +117,6 @@ One file for each bug that was worth learning from, in the format of [the Java v
 | 2026-12-29 | [The check of the change records read only the web modules](2026-12-29-the-check-of-the-change-records-read-only-the-web-modules.md) | [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073) |
 | 2026-12-31 | [Unmeasured backend tests piled up in one share](2026-12-31-unmeasured-backend-tests.md) | [#1191](https://github.com/chrysaor/jaypay-rs/issues/1191) |
 | 2026-12-31 | [The cases of the charts self-test replaced a schema another one copied](2026-12-31-the-cases-of-the-charts-self-test-replaced-a-schema-another-one-copied.md) | [#1196](https://github.com/chrysaor/jaypay-rs/issues/1196) |
+| 2026-12-31 | [A payment whose handover was asked ended the run of the old sender](2026-12-31-a-payment-whose-handover-was-asked-ended-the-run-of-the-old-sender.md) | [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073) |
+| 2026-12-31 | [The browser test looked for a label the page no longer had](2026-12-31-the-browser-test-looked-for-a-label-the-page-no-longer-had.md) | [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073) |
+| 2026-12-31 | [A run without a number left a handover asked for good](2026-12-31-a-run-without-a-number-left-a-handover-asked-for-good.md) | [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073) |

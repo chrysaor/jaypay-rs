@@ -659,6 +659,18 @@ pub struct StaffReason {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OldSenderClosure {
+    pub closed_at: OffsetDateTime,
+    pub staff: String,
+    pub reason_code: String,
+    pub reference: Option<String>,
+    pub service: String,
+    pub refused: i64,
+    pub last_refused_at: Option<OffsetDateTime>,
+    pub last_refused_request_id: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ChangedBy {
     Staff(StaffReason),
     Member,

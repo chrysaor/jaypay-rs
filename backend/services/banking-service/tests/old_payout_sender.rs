@@ -546,3 +546,193 @@ async fn payment_service_reads_what_the_old_transfers_prove_with_a_proven_identi
         StatusCode::FORBIDDEN
     );
 }
+
+const CLOSURE: &str = "/banking/old-payout-sender/closure";
+const KEPT_CLOSURE: &str = "SELECT staff || ' ' || reason_code || ' ' || coalesce(reference, '-') \
+     || ' ' || service FROM old_payout_sender_closure";
+
+fn closing(staff: &str, reference: &str) -> serde_json::Value {
+    serde_json::json!({
+        "runId": "0198f6a0-0000-7000-8000-000000000001", "staff": staff,
+        "reasonCode": "SYSTEM_FAULT", "reason": "The payouts leave in batches from now on",
+        "reference": reference,
+    })
+}
+
+struct Guarded {
+    address: std::net::SocketAddr,
+    sender: Sender,
+    payment: reqwest::header::HeaderValue,
+    remittance: reqwest::header::HeaderValue,
+}
+
+impl Guarded {
+    async fn on(postgres: &Postgres) -> Self {
+        let members = Members::new();
+        let sender = Sender::on(postgres, &members).await;
+        let (verifier, [payment, remittance]) =
+            proven(NAME, [&subject(PAYMENT), &subject(REMITTANCE)]).await;
+        let guarded = Guard::proven(NAME, &Metrics::default(), verifier);
+        let address = support::serve(guard(
+            banking_service::router(sender.banking.clone()),
+            guarded,
+        ))
+        .await;
+        Self {
+            address,
+            sender,
+            payment,
+            remittance,
+        }
+    }
+
+    async fn closes(
+        &self,
+        token: &reqwest::header::HeaderValue,
+        body: &serde_json::Value,
+    ) -> (StatusCode, serde_json::Value) {
+        let answered = reqwest::Client::new()
+            .post(format!("http://{}{CLOSURE}", self.address))
+            .header(TOKEN_HEADER, token)
+            .json(body)
+            .send()
+            .await
+            .unwrap();
+        (
+            answered.status(),
+            answered.json().await.unwrap_or(serde_json::Value::Null),
+        )
+    }
+
+    async fn reads(&self, token: &reqwest::header::HeaderValue) -> (StatusCode, serde_json::Value) {
+        let answered = reqwest::Client::new()
+            .get(format!("http://{}{CLOSURE}", self.address))
+            .header(TOKEN_HEADER, token)
+            .send()
+            .await
+            .unwrap();
+        (
+            answered.status(),
+            answered.json().await.unwrap_or(serde_json::Value::Null),
+        )
+    }
+
+    async fn kept(&self) -> Vec<String> {
+        sqlx::query_scalar(KEPT_CLOSURE)
+            .fetch_all(self.sender.database.pool())
+            .await
+            .unwrap()
+    }
+}
+
+#[tokio::test]
+async fn payment_service_closes_the_old_sender_and_everyone_who_asks_later_is_told_the_first_closure()
+ {
+    let postgres = Postgres::start().await;
+    let guarded = Guarded::on(&postgres).await;
+
+    let (status, before) = guarded.reads(&guarded.payment).await;
+    assert_eq!(status, StatusCode::OK, "{before}");
+    assert_eq!(before, serde_json::json!({"closed": false}));
+
+    let (status, first) = guarded
+        .closes(&guarded.payment, &closing("operator-kim", "cutover-1073"))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    assert_eq!(first["decision"], "CLOSED", "{first}");
+    assert_eq!(first["staff"], "operator-kim");
+    assert_eq!(first["reasonCode"], "SYSTEM_FAULT");
+    assert_eq!(first["reference"], "cutover-1073");
+    assert_eq!(first["service"], "payment-service");
+    assert!(first["closedAt"].is_string(), "{first}");
+
+    let (_, again) = guarded
+        .closes(&guarded.payment, &closing("operator-kim", "cutover-1073"))
+        .await;
+    let (status, other) = guarded
+        .closes(&guarded.payment, &closing("operator-lee", "another"))
+        .await;
+
+    assert_eq!(again, first);
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(other, first);
+    assert_eq!(
+        guarded.kept().await,
+        ["operator-kim SYSTEM_FAULT cutover-1073 payment-service"]
+    );
+    let (_, read) = guarded.reads(&guarded.payment).await;
+    assert_eq!(read["closed"], true, "{read}");
+    assert_eq!(read["closedAt"], first["closedAt"]);
+    assert_eq!(read["staff"], "operator-kim");
+    assert_eq!(read["refused"], 0);
+    assert_eq!(read["lastRefusedAt"], serde_json::Value::Null);
+}
+
+#[tokio::test]
+async fn no_other_service_and_no_caller_without_a_proven_identity_closes_the_old_sender_or_reads_the_closure()
+ {
+    let postgres = Postgres::start().await;
+    let guarded = Guarded::on(&postgres).await;
+    let named_only = support::serve(guard(
+        banking_service::router(guarded.sender.banking.clone()),
+        Guard::declared(NAME, &Metrics::default()),
+    ))
+    .await;
+
+    let (closing_of_another, _) = guarded
+        .closes(
+            &guarded.remittance,
+            &closing("operator-kim", "cutover-1073"),
+        )
+        .await;
+    let (reading_of_another, _) = guarded.reads(&guarded.remittance).await;
+    let declared = reqwest::Client::new()
+        .post(format!("http://{named_only}{CLOSURE}"))
+        .header("x-jaypay-service", "payment-service")
+        .json(&closing("operator-kim", "cutover-1073"))
+        .send()
+        .await
+        .unwrap()
+        .status();
+    let declared_read = reqwest::Client::new()
+        .get(format!("http://{named_only}{CLOSURE}"))
+        .header("x-jaypay-service", "payment-service")
+        .send()
+        .await
+        .unwrap()
+        .status();
+
+    assert_eq!(closing_of_another, StatusCode::FORBIDDEN);
+    assert_eq!(reading_of_another, StatusCode::FORBIDDEN);
+    assert_eq!(declared, StatusCode::FORBIDDEN);
+    assert_eq!(declared_read, StatusCode::FORBIDDEN);
+    for unreadable in [
+        serde_json::json!({"runId": "not-a-run", "staff": "kim", "reasonCode": "SYSTEM_FAULT", "reason": "r"}),
+        serde_json::json!({"runId": "0198f6a0-0000-7000-8000-000000000001", "staff": " ", "reasonCode": "SYSTEM_FAULT", "reason": "r"}),
+        serde_json::json!({"runId": "0198f6a0-0000-7000-8000-000000000001", "staff": "kim", "reasonCode": "SYSTEM_FAULT", "reason": ""}),
+        serde_json::json!({"runId": "0198f6a0-0000-7000-8000-000000000001", "staff": "kim", "reasonCode": "SYSTEM_FAULT", "reason": "r", "more": 1}),
+    ] {
+        let (status, _) = guarded.closes(&guarded.payment, &unreadable).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{unreadable}");
+    }
+    assert_eq!(guarded.kept().await, Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn a_closing_that_is_not_sent_as_json_closes_nothing() {
+    let postgres = Postgres::start().await;
+    let guarded = Guarded::on(&postgres).await;
+
+    let status = reqwest::Client::new()
+        .post(format!("http://{}{CLOSURE}", guarded.address))
+        .header(TOKEN_HEADER, &guarded.payment)
+        .header("content-type", "text/plain")
+        .body(closing("operator-kim", "cutover-1073").to_string())
+        .send()
+        .await
+        .unwrap()
+        .status();
+
+    assert_eq!(status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    assert_eq!(guarded.kept().await, Vec::<String>::new());
+}

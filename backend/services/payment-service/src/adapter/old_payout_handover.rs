@@ -70,7 +70,7 @@ const RAISED: &str = "WITH raised AS ( \
        UPDATE old_payout_handover SET handed_over_at = clock_timestamp() \
        WHERE payment_id = $1 AND handed_over_at IS NULL AND refused_as IS NULL \
          AND cardinality(attempts) = 0 RETURNING payment_id) \
-     INSERT INTO payout_preparation (payment_id) SELECT payment_id FROM raised \
+     INSERT INTO payout_preparation (payment_id, batch_source) SELECT payment_id, 'RAISE' FROM raised \
      ON CONFLICT (payment_id) DO NOTHING";
 const PAYMENT_LOCKED: &str = "SELECT 1 FROM payment WHERE payment_id = $1 FOR UPDATE";
 const SETTLED: &str = "UPDATE payment SET payment_status = 'SETTLED', settled_at = now() \
@@ -92,7 +92,7 @@ const ENDED_AS_SETTLED: &str = "UPDATE old_payout_handover SET handed_over_at = 
 const TAKEN: &str = "WITH taken AS ( \
        UPDATE old_payout_handover SET handed_over_at = $2 \
        WHERE payment_id = $1 AND handed_over_at IS NULL AND refused_as IS NULL RETURNING payment_id) \
-     INSERT INTO payout_preparation (payment_id) SELECT payment_id FROM taken \
+     INSERT INTO payout_preparation (payment_id, batch_source) SELECT payment_id, 'HANDOVER' FROM taken \
      ON CONFLICT (payment_id) DO NOTHING";
 
 #[derive(FromRow)]

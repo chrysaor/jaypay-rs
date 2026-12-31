@@ -1,5 +1,7 @@
 #[path = "payout_obligations/bank_binding.rs"]
 mod bank_binding;
+#[path = "payout_obligations/closure_command.rs"]
+mod closure_command;
 #[path = "payout_obligations/first_grant.rs"]
 mod first_grant;
 #[path = "payout_obligations/grant_caller.rs"]

@@ -12,6 +12,7 @@ pub mod ledger_pass;
 pub mod membership;
 pub mod metrics;
 pub mod money;
+pub mod old_payout_closure;
 pub mod old_payout_forecast;
 pub mod old_payout_handover;
 pub mod old_payout_preview;

@@ -266,6 +266,9 @@ spec:
       name: admin-admin-payment
     - group: gateway.networking.k8s.io
       kind: HTTPRoute
+      name: admin-admin-payment-with-roles
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
       name: admin-admin-remittance
     - group: gateway.networking.k8s.io
       kind: HTTPRoute
@@ -822,6 +825,10 @@ spec:
           path:
             type: RegularExpression
             value: /api/banking/banking/jobs/[a-z-]+/pause
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/banking/banking/old-payout-sender/transfers
       filters:
         - type: ExtensionRef
           extensionRef:
@@ -992,6 +999,60 @@ spec:
           path:
             type: RegularExpression
             value: /api/payment/payment/jobs/[a-z-]+/pause
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/payment/payment/payout-accounts/preview
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/payment/payment/old-payouts/preview
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/payment/payment/old-payouts/forecast
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/payment/payment/old-payouts/closure
+      filters:
+        - type: ExtensionRef
+          extensionRef:
+            group: gateway.envoyproxy.io
+            kind: HTTPRouteFilter
+            name: admin-api-payment
+      backendRefs:
+        - group: gateway.envoyproxy.io
+          kind: Backend
+          name: payment-service
+
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: admin-admin-payment-with-roles
+  labels:
+    app.kubernetes.io/name: gateway
+    app.kubernetes.io/part-of: jaypay
+spec:
+  parentRefs:
+    -
+      name: gateway
+      sectionName: admin
+  rules:
+    - matches:
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/payment/payment/payout-accounts/seed
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/payment/payment/old-payouts/closure
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/payment/payment/old-payouts/[0-9]+/handover
       filters:
         - type: ExtensionRef
           extensionRef:
@@ -3957,6 +4018,9 @@ spec:
     - group: gateway.networking.k8s.io
       kind: HTTPRoute
       name: admin-admin-money-with-roles
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: admin-admin-payment-with-roles
   jwt:
     providers:
       - name: staff

@@ -5,7 +5,10 @@ use sqlx::{FromRow, PgConnection, Postgres, Transaction};
 mod closure;
 mod outcome;
 mod receipt;
-pub use closure::{Closing, close_single_grants};
+pub use closure::{
+    ClosedUnderTheStop, Closing, SingleGrantClosure, SingleGrantClosureRead, close_single_grants,
+    close_single_grants_under_the_stop, single_grant_closure,
+};
 pub(super) use outcome::payout_outcome;
 pub(super) use receipt::{record_cancellation, record_evidence_hold, record_movement};
 

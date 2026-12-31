@@ -61,6 +61,7 @@ use crate::{
 mod exports;
 pub mod first_payout_account_named;
 pub mod ledger_findings;
+pub mod old_payout_closure;
 pub mod old_payout_forecast;
 pub mod old_payout_handover;
 pub mod old_payout_preview;
@@ -1378,6 +1379,11 @@ async fn close_review<S: PaymentUseCases>(
             default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path())
         }
     }
+}
+
+fn run_of_the_cutover(sent: Sent<String>) -> Option<uuid::Uuid> {
+    let run = sent.read().ok().flatten()?;
+    uuid::Uuid::parse_str(&run).ok().filter(|run| !run.is_nil())
 }
 
 fn review_reason(sent: &ReasonSent, headers: &HeaderMap) -> Result<Reason, Box<Response>> {

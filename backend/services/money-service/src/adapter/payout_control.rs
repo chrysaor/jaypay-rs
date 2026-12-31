@@ -283,6 +283,25 @@ pub(super) async fn hold_for_a_batch(
     Ok(Some((control, gate_read(connection, merchant_id).await?)))
 }
 
+pub(super) async fn stop_of_the_staff_held(
+    connection: &mut PgConnection,
+) -> Result<Option<Option<i64>>, sqlx::Error> {
+    if lock_row(connection, Lock::Shared, WAIT_OF_A_PAYOUT)
+        .await?
+        .is_none()
+    {
+        return Ok(None);
+    }
+    let block = sqlx::query_scalar(
+        "SELECT block_id FROM payout_block \
+         WHERE closed_at IS NULL AND scope = 'GLOBAL' AND cause = $1",
+    )
+    .bind(STAFF)
+    .fetch_optional(&mut *connection)
+    .await?;
+    Ok(Some(block))
+}
+
 async fn gate_read(
     connection: &mut PgConnection,
     merchant_id: &str,

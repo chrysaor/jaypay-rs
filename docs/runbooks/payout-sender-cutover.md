@@ -24,17 +24,91 @@ Use read-only requests for this assessment. On 0.22.0 the handover command is go
 | Verify | Run the actual old binary with the recorded digest and platform. Test both fresh and already-established writer and sender paths. Require an explicit denial or observed termination for each path, plus unchanged protected rows and zero bank calls or late movements. A timeout or the absence of traffic is insufficient. |
 | Roll back stopped | Reassert both gate closures before changing the application version. Roll back only to a release that understands `MONEY` and the current schema. Confine pre-handover binaries to isolated denial probes. If no compatible release exists, remain stopped and fix forward. Keep `MONEY`, the global stop and zero grants. Preserve the new records and leave old roles, credentials and sender access revoked. Repeat the denial and no-effect probes after rollback. |
 
-Leave `BANKING_PREPARE_PAYOUTS` and `MONEY_PAYOUT_DISPATCH_GRANTS` unset during the stopped rehearsal. Migration 0021 adds empty tables for approved and admitted remittances. Leave `REMITTANCE_TRANSFER_PROOFS` off too.
+Leave `BANKING_PREPARE_PAYOUTS` and `MONEY_PAYOUT_DISPATCH_GRANTS` unset during the stopped rehearsal of the gates above. Migration 0021 adds empty tables for approved and admitted remittances. Leave `REMITTANCE_TRANSFER_PROOFS` off too. The cutover itself switches them on under the stop, in [the order of the switches](#the-order-of-the-switches): the handover needs the routes that `MONEY_PAYOUT_DISPATCH_GRANTS` adds.
 
 The proof read shares request capacity with the waiting remittance. A single instance with `WORK_AT_ONCE=1` cannot serve both at once. Before enabling this path, test with concurrent senders and keep capacity available for proof reads. At saturation expect 503 `SERVICE_BUSY` on the read, no new approval and a remittance in `TRANSFERRING`. After capacity returns, verify inquiry and recovery with the same key and a single debit and transfer.
 
 Before any future isolated test, stop old writers and reconcile open transfers. Check the direct identities in both directions. Verify that every remittance instance can serve the proof before testing restricted banking with `SERVICE_REMITTANCE_URL`. Banking writes the approval on the first matching request. Never seed it by hand. An older instance without the proof route leaves a new request unresolved. Inquire with the original key. For rollback, stop sending, preserve approvals and admissions and reconcile pending requests before withdrawing the reader. Never mix it with unrestricted writers, even during rollback.
 
-Keep `PAYMENT_PREPARE_PAYOUTS` and `BANKING_SIMULATE_PAYOUTS` off. banking-service sends [batches](../flow-states.md#a-batch-of-payouts-at-the-bank) since its migration 0027, and payment-service asks for them with `PAYMENT_PREPARE_PAYOUTS`. The switches stay off until a hold can be lifted by a person, the owner approved limits above zero, and the owner approved turning them on. Only in an isolated rehearsal with synthetic accounts, apply payment migration 0069 and banking migration 0027 before starting the new binaries. Verify direct identities, enable grants, preparation, simulation and evidence delivery before `PAYMENT_PREPARE_PAYOUTS`. Check one batch, one booking, one entry of the bank for the batch and one confirmation for each payment. A verified full return adds one entry for the batch and one reversal for each payment. Every run of an instance with `PAYMENT_PREPARE_PAYOUTS` on asks again for each open batch, so a batch that waited behind a stop or a full round is sent by the first run after the stop is lifted or a round has room, without a person. An instance with the switch off only inquires. Stop the producer first on rollback. 0.22.0 does not read `payout_batch`: fence it, preserve all records and wait for every open batch to end before allowing any transfer.
+Keep `PAYMENT_PREPARE_PAYOUTS` and `BANKING_SIMULATE_PAYOUTS` off. banking-service sends [batches](../flow-states.md#a-batch-of-payouts-at-the-bank) since its migration 0027, and payment-service asks for them with `PAYMENT_PREPARE_PAYOUTS`. The switches stay off until a hold can be lifted by a person, the owner approved limits above zero, and the owner approved turning them on. Only in an isolated rehearsal with synthetic accounts, apply payment migration 0069 and banking migration 0027 before starting the new binaries. Verify direct identities and follow [the order of the switches](#the-order-of-the-switches), which ends with `PAYMENT_PREPARE_PAYOUTS`. Check one batch, one booking, one entry of the bank for the batch and one confirmation for each payment. A verified full return adds one entry for the batch and one reversal for each payment. Every run of an instance with `PAYMENT_PREPARE_PAYOUTS` on asks again for each open batch, so a batch that waited behind a stop or a full round is sent by the first run after the stop is lifted or a round has room, without a person. An instance with the switch off only inquires. Stop the producer first on rollback. 0.22.0 does not read `payout_batch`: fence it, preserve all records and wait for every open batch to end before allowing any transfer.
+
+### The requests of the cutover through the admin console
+
+The staff send the requests of the cutover through the admin listener of the gateway, signed in to the admin console. The gateway takes the staff member from the token and removes every staff header a caller sends itself, so the rows name the person who signed in. The customer site has none of these routes. All of them go away with the old sender once the cutover is over.
+
+| Request | Path at the admin listener | Roles of the token |
+| --- | --- | --- |
+| [The preview of the payouts](#the-preview-of-the-payouts-of-the-old-sender) | `GET /api/payment/payment/old-payouts/preview` | `admin` |
+| The forecast | `GET /api/payment/payment/old-payouts/forecast` | `admin` |
+| [The closure](#close-the-old-payouts), read | `GET /api/payment/payment/old-payouts/closure` | `admin` |
+| The closure | `POST /api/payment/payment/old-payouts/closure` | `admin` and `settlement-admin` |
+| [What the transfers prove](#what-a-transfer-of-the-old-sender-proves) | `GET /api/banking/banking/old-payout-sender/transfers` | `admin` |
+| [The handover](#the-handover-of-a-payout-at-the-payment) | `POST /api/payment/payment/old-payouts/{paymentId}/handover` | `admin` and `settlement-admin` |
+| [The preview of the payout accounts](#the-seed-of-the-payout-accounts) | `GET /api/payment/payment/payout-accounts/preview` | `admin` |
+| The seed | `POST /api/payment/payment/payout-accounts/seed` | `admin` and `settlement-admin` |
+
+- `admin` is the role of the admin console that opens the route, and `settlement-admin` is the role payment-service asks for. A write needs both in the same token: the gateway passes the roles of the token on these three routes, and payment-service answers 403 without `settlement-admin`. No user of the local realm holds both, so give one staff member both roles for the cutover and take `admin` or `settlement-admin` away after it.
+- The console has no page for them. Send each with the access token of the staff member as `Authorization: Bearer`, the one the console itself sends. The gateway checks the token and answers 401 or 403 before any service is asked.
+- The stop and its lift stay on [the settlement site](payout-stop.md), and the limits in [the database](payout-budget-limits.md).
+
+### Close the old payouts
+
+[`POST /payment/old-payouts/closure`](../api-contract.md#post-paymentold-payoutsclosure) closes the single grant at the ledger and then the old sender at the bank. It cannot be undone: nothing deletes either row, and no route reopens a side. The owner approves it each time, for one environment.
+
+Before it:
+
+1. Every instance of banking-service runs a release with banking migration `0036` and every instance of money-service one with money migration `0111`, see the two closures below. Older instances are stopped and their sessions ended.
+2. [The preview](#the-preview-of-the-payouts-of-the-old-sender) lists no merchant with `stopsTheCutover`, and the forecast none with `overABatch` for the days the stop may last.
+3. Stop every payout with `POST /settlement/payout-stop` without a merchant, see [the stop](payout-stop.md), and read `GET /settlement/payout-stop`: `stopped` is true and the block is the one of the staff. A stop of one merchant and a block the ledger opened itself are not enough, and `newPayoutsStart` false alone does not show a stop of the staff.
+4. Read the preview and both queries of [Before the switch](#before-the-switch) again. The request itself checks only the stop and the merchants that already wait for more than one batch. The rest is yours: a payout that is under way at the closure is not lost, see [the closure at the bank](#the-closure-of-the-old-sender-at-the-bank), and is judged after it by [what its transfers prove](#what-a-transfer-of-the-old-sender-proves).
+
+Then send the request with a new UUID as `runId`, the one of the whole cutover, with `irreversible` `true`, a reason code, a reason and the reference of the approval of the owner.
+
+| Answer | What it means | What to do |
+| --- | --- | --- |
+| 200 `CLOSED` | Both sides are closed. `ledger` and `banking` say who closed each and when, which is the first request that got there and can be another person | Go on with [the order of the switches](#the-order-of-the-switches) |
+| 200 `ASKED`, `waitsFor` `LEDGER_NOT_ANSWERED` | The ledger did not answer. It may have closed or not, and the bank was not asked | Read `GET /payment/old-payouts/closure`, then send the same request again |
+| 200 `ASKED`, `waitsFor` `BANKING_NOT_ANSWERED` | The ledger is closed and the bank is not. The old sender gets no grant, so nothing is paid the old way, and no payout account is designated yet | Send the same request again until it answers `CLOSED`. Do not lift the stop before |
+| 409 `OLD_PAYOUT_CLOSURE_NEEDS_THE_STOP` | No stop of the staff on every payout was open when the ledger looked. Nothing changed on either side | Stop every payout and send it again |
+| 409 `OLD_PAYOUT_CLOSURE_OVER_A_BATCH` | A merchant in `merchantIds` waits for more than the 10,000 payments of one batch. Nothing changed | Lift the stop, let the old sender pay those merchants, stop again and send it again |
+| 400 `OLD_PAYOUT_CLOSURE_NOT_CONFIRMED` | `irreversible` was not `true`. Nothing changed | Send it only when the closure is meant |
+| 403 `OLD_PAYOUT_CLOSURE_NEEDS_AN_ADMIN` | The token has no `settlement-admin`, or the request did not come through the admin console | See [the requests of the cutover](#the-requests-of-the-cutover-through-the-admin-console) |
+
+- A stop that is lifted while the request runs does not get between the check and the row: the lift waits until the ledger committed the closure, and a closure that waited for a lift writes nothing and answers 409.
+- The same request can be sent again at any time, by anyone with the roles, with any reason. A side that is closed keeps its first row. Once the ledger is closed the request goes on to the bank also without a stop.
+- `GET /payment/old-payouts/closure` says where it stands: `closed`, `remaining` with `LEDGER` or `BANKING`, and for each side who closed it, when, and how many requests it refused since. After the closure a `refused` that still grows on either side names a sender of one payment that was not stopped.
+- An unreachable owner or a doubtful answer means that the stop stays and nothing else is sent.
+
+### The order of the switches
+
+Every switch below is off by default and is read once, when an instance starts. Change them only while the stop of every payout is in force, one after the other, and roll the service out each time. After each, check every instance, not the service: an instance that still runs with the old value does the old thing.
+
+After [the closure](#close-the-old-payouts):
+
+| # | Switch | Service | What it adds | Check on every instance |
+| --- | --- | --- | --- | --- |
+| 1 | `MONEY_PAYOUT_DISPATCH_GRANTS` | money-service | The routes of the batches, [the handover at the ledger](#the-handover-of-a-payout-at-the-ledger) among them, and the grants. The grant of one payment is closed and answers 409 | `GET /ledger/payout-batches/recorded/{paymentId}` answers and is no 404 |
+| 2 | `BANKING_PAYOUT_ACCOUNTS` | banking-service | The routes of the payout accounts | A read of a payout account is no 404 without a body |
+| 3 | `PAYMENT_DESIGNATE_PAYOUT_ACCOUNTS` | payment-service | The first payout account of an admitted merchant, and [the seed](#the-seed-of-the-payout-accounts) | The first page of the seed is no 409 `PAYOUT_ACCOUNT_SEED_SWITCHED_OFF` |
+
+Then hand the payouts over, seed the payout accounts and read [the two checks](#the-two-checks-after-the-handovers). After the two banking days a payout account waits:
+
+| # | Switch | Service | What it adds | Check on every instance |
+| --- | --- | --- | --- | --- |
+| 4 | `REMITTANCE_TRANSFER_PROOFS` | remittance-service | The proof of a transfer of a member, which banking-service asks for once 5 is on | One remittance of a member goes through after 5 |
+| 5 | `BANKING_PREPARE_PAYOUTS` with `BANKING_SIMULATE_PAYOUTS` | banking-service | The preparation of a batch, and the simulated bank for it | The instance started: it refuses to start with 5 and without 2, with simulation and without preparation, and without `SERVICE_REMITTANCE_URL` |
+| 6 | `BANKING_DELIVER_PAYOUT_EVIDENCE` | banking-service | The delivery of what the bank did with a batch to the ledger | `payout_batch_delivery` has no row that stays due |
+| 7 | `PAYMENT_PREPARE_PAYOUTS` | payment-service | The job `pay-merchants-by-batch` asks for batches, and settlement starts no payout of one payment | `GET /payment/jobs/pay-merchants-by-batch` of each instance answers `switchedOn` true |
+
+- 4 comes before 5 because an instance of banking-service with preparation on asks remittance-service for the proof of every transfer of a member, and one that gets none leaves the remittance in `TRANSFERRING`.
+- 7 is read by each instance for itself. An instance that still has it off starts the payout of a new payment the old way, which the closed grant refuses, and that payment is in no batch until it is [handed over](#the-handover-of-a-payout-at-the-payment). When it holds the lease of the job, that run only inquires. So all instances are changed under the stop, and each is read before anything else.
+- After 7 come the limits, which are [approved only under the stop](payout-budget-limits.md) and by the owner. Without a limit no batch is granted.
+- The lift of the stop is the last step, after the forecast, the open handovers and the two checks were read once more. The first run of the job after it sends the batches.
+- Going back: stop every payout first, then switch off in the opposite order, 7 first. The two closures stay. An instance of 0.22.0 is not started again.
 
 ### The closure of the old sender at the bank
 
-banking-service refuses a payout of the old sender, a request id that starts with `settlement-`, once `old_payout_sender_closure` has its row, see [its states](../flow-states.md#the-closure-of-the-old-payout-sender). Nothing writes the row yet. The command that does comes with the cutover, and the owner approves closing it each time.
+banking-service refuses a payout of the old sender, a request id that starts with `settlement-`, once `old_payout_sender_closure` has its row, see [its states](../flow-states.md#the-closure-of-the-old-payout-sender). The row is written by [the closure of the old payouts](#close-the-old-payouts), as its second step, and the owner approves closing it each time.
 
 ```sql
 SELECT closed_at, staff, reason_code, reference, service, refused, last_refused_at, last_refused_request_id
@@ -59,7 +133,7 @@ After the closure, read `GET /banking/old-payout-sender/transfers` with the requ
 
 ### Before the switch
 
-Settlement and the batches do not share a payment: a payout that settlement started stays with settlement, and it sends no new attempt once the switch is on. Finish those first. Both queries have to answer no row.
+Settlement and the batches do not share a payment: a payout that settlement started stays with settlement, and it sends no new attempt once the switch is on. Finish those first. The three queries have to answer no row.
 
 ```sql
 SELECT payment_id, franchise_id, payout_started_at, settlement_hold FROM payment
@@ -68,9 +142,13 @@ WHERE payment_status = 'PAID' AND payout_owed IS NOT NULL
 
 SELECT payment_id, franchise_id, requested_at FROM payment
 WHERE payment_status = 'PAID' AND approved_at IS NULL;
+
+SELECT started.payment_id, payment.franchise_id, started.started_at FROM payout_preparation started
+JOIN payment ON payment.payment_id = started.payment_id
+WHERE started.claimed_at IS NULL AND started.batch_source IS NULL AND payment.payment_status = 'PAID';
 ```
 
-A row of the first is a payout that waits for the bank, for the ledger or for a person, see [Settlement and payout](../flow-states.md#settlement-and-payout). A row of the second has no day it was approved on, so no batch takes it.
+A row of the first is a payout that waits for the bank, for the ledger or for a person, see [Settlement and payout](../flow-states.md#settlement-and-payout). A row of the second has no day it was approved on, so no batch takes it. A row of the third was written by an instance of before payment migration `0081`, or its payment had an attempt of the old sender when the migration ran, so it has [no mark of the batches](../flow-states.md#the-mark-of-a-payment-of-the-batches) and no batch takes it. No route marks it. A quote marks it once the payment has no amount. Report any other such row in [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073) and leave the batches off.
 
 ### The preview of the payouts of the old sender
 
@@ -86,7 +164,7 @@ The read is of one moment. Read it again after the stop and before the closure, 
 
 ### The handover of a payout at the payment
 
-After the old sender is closed at the bank, the single grant is closed at the ledger and the staff stopped every payout, a payout the preview counts as `TO_HAND_OVER` is handed over, and one it counts as `TO_ASK_THE_LEDGER` is raised, handed over or settled, with [`POST /payment/old-payouts/{paymentId}/handover`](../api-contract.md#post-paymentold-payoutspaymentidhandover), one payment at a time, with one `runId` for the whole cutover. Call payment-service directly as a staff member with the role `settlement-admin`: the gateway has no route.
+After the old sender is closed at the bank, the single grant is closed at the ledger and the staff stopped every payout, a payout the preview counts as `TO_HAND_OVER` is handed over, and one it counts as `TO_ASK_THE_LEDGER` is raised, handed over or settled, with [`POST /payment/old-payouts/{paymentId}/handover`](../api-contract.md#post-paymentold-payoutspaymentidhandover), one payment at a time, with one `runId` for the whole cutover. Send it [through the admin console](#the-requests-of-the-cutover-through-the-admin-console) as a staff member with the role `settlement-admin`.
 
 - `HANDED_OVER`: done. The payment leaves with the next batch of its merchant once the payouts run again.
 - `RAISED`: done, for a payment the old sender never tried. Nothing was written at the ledger, and the batches record its payout once the payouts run again. Raise only while the stop is in force: the answer of the ledger that it holds nothing lasts as long as the stop.
@@ -107,8 +185,8 @@ A refused handover stays in the table and is listed with `refused_as IS NOT NULL
 
 A merchant admitted before `PAYMENT_DESIGNATE_PAYOUT_ACCOUNTS` was on has no row of `first_payout_account`, so nothing designates its payout account and no batch pays it. The seed writes those rows from the funding account each merchant is paid to at that moment, see [the route](../api-contract.md#post-paymentpayout-accountsseed) and [the states](../flow-states.md#the-first-payout-account-of-a-merchant). Before the stop, [the preview](../api-contract.md#get-paymentpayout-accountspreview) says which merchants can be moved. The order:
 
-1. Stop the payouts and close the old sender at the bank, as above. Before the closure banking-service designates nothing, and a merchant could change its funding account between the seed and its last payout of the old sender.
-2. Switch `PAYMENT_DESIGNATE_PAYOUT_ACCOUNTS` on and roll payment-service out.
+1. Stop the payouts and [close the old payouts](#close-the-old-payouts). Before the closure banking-service designates nothing, and a merchant could change its funding account between the seed and its last payout of the old sender.
+2. Switch `BANKING_PAYOUT_ACCOUNTS` on and roll banking-service out, then `PAYMENT_DESIGNATE_PAYOUT_ACCOUNTS` and roll payment-service out, see [the order of the switches](#the-order-of-the-switches). An instance of banking-service with its switch off has no route for a payout account, so a designation that reaches it answers 404 and the row stays open for the next run of the job.
 3. Check that every instance has it on: send the first page to each pod. An instance that still has it off answers 409 `PAYOUT_ACCOUNT_SEED_SWITCHED_OFF`, and an admission it takes stores no row. Do not go on while one answers so.
 4. Send `POST /payment/payout-accounts/seed` with one `runId` page by page, each with the `nextAfter` of the page before, until `nextAfter` is null. Add up `fixed`, `refused`, `skipped` and `notedBefore`.
 5. Send every page once more. This run fixes what the first skipped and what was admitted by an instance that was still off. Repeat until a whole run answers `fixed` 0 and `skipped` 0 on every page.
@@ -139,6 +217,7 @@ FROM first_payout_account WHERE merchant_asks_open > 0 ORDER BY merchant_asked_a
 
 - A row that stays here over several runs is a merchant banking-service holds no payout account for, or does not answer about. Compare with [`GET /banking/payout-accounts/{merchantId}`](../api-contract.md#get-bankingpayout-accountsmerchantid): 404 `PAYOUT_ACCOUNT_NOT_DESIGNATED` means that the request was not kept, and the merchant sends an account again. Nothing is to be done for the row itself, and no account is named in the place of the merchant.
 - The row leaves the list when the merchant names an account that is kept.
+
 ### The two checks after the handovers
 
 Read both checks twice: once every payout of the old sender is handed over, raised or refused and no handover is open, and again two banking days later, before the stop of the payouts is lifted. Neither changes a payment.
@@ -151,7 +230,7 @@ A payment that was handed over or raised is no finding at any point the handover
 
 ### The closure of the single grant at the ledger
 
-money-service grants no payout of one payment once `single_payout_grant_closure` has its row, see [its states](../flow-states.md#the-closure-of-the-single-grant). Nothing writes the row yet. The command that does comes with the cutover, and the owner approves closing it each time.
+money-service grants no payout of one payment once `single_payout_grant_closure` has its row, see [its states](../flow-states.md#the-closure-of-the-single-grant). The row is written by [the closure of the old payouts](#close-the-old-payouts), as its first step and only while the staff stopped every payout, and the owner approves closing it each time.
 
 ```sql
 SELECT closed_at, staff, reason_code, reference, service, refused, last_refused_at, last_refused_attempt_key
@@ -228,7 +307,7 @@ Before enabling a sender, check that the statement matcher compares the bank tra
 
 A hold that reaches the ledger after the statement matcher closed the payout changes neither the match nor the result of its day. Decide again how the matcher treats such a hold before enabling a sender or the delivery of payout evidence.
 
-Keep `BANKING_DELIVER_PAYOUT_EVIDENCE=false` in Compose and all clusters. Test the worker only with synthetic evidence and a simulated ledger. It cannot ask a bank to move money. Verify that a new `LANDED` observation and its delivery record commit together. Inventory earlier observations without delivery records before any rollout. A migration does not authorize sending historical evidence. Check the receiving version and service identity on every replica first.
+Keep `BANKING_DELIVER_PAYOUT_EVIDENCE=false` in Compose and all clusters until the cutover reaches that switch in [the order of the switches](#the-order-of-the-switches). Before that, test the worker only with synthetic evidence and a simulated ledger. It cannot ask a bank to move money. Verify that a new `LANDED` observation and its delivery record commit together. Inventory earlier observations without delivery records before any rollout. A migration does not authorize sending historical evidence. Check the receiving version and service identity on every replica first.
 
 Read `payout_batch_delivery` by batch, see [its states](../flow-states.md#a-batch-of-payouts-at-the-bank). Another instance can claim a row without `acknowledged_at` once `due_at` has passed. Compare the original transaction and amount with the ledger after an unknown reply. An acknowledged row records acceptance at that time, and a later contradiction adds a `HOLD`. Leave a held batch unresolved and reconcile the original confirmation, bank observations, any return and the statement. A conflicting observation during delivery can arrive after the ledger committed. A hold cannot reverse that entry. Never delete a hold, create another attempt or release a limit to make a retry succeed.
 
