@@ -11,6 +11,7 @@ import sys
 from time import monotonic
 from unittest import TestCase
 
+from runtime_coverage_replay import synthetic
 from runtime_health import Slot, deliver, dispositions, observe, payload, reserve, sweep
 from runtime_health_cases import exercise
 from runtime_intake import binding, daily_snapshot, runtime_snapshot, target_key
@@ -140,6 +141,12 @@ def run():
         admin("CREATE DATABASE watch TEMPLATE postgres")
         watch = partial(query, container, "watch", stderr=subprocess.PIPE)
         watch_cases(watch, *schedule(), Simulated(), NOW)
+        for index, fault in enumerate((None, "missing", "copied", "replay", "expired", "gap")):
+            name = f"coverage{index}"
+            admin(f"CREATE DATABASE {name} TEMPLATE postgres")
+            coverage = partial(query, container, name, stderr=subprocess.PIPE)
+            coverage(Path(__file__).with_name("runtime_watch.sql").read_text())
+            synthetic(coverage, fault)
         exercise(admin)
         totals = rehearsal(container, admin)
         require("PRIVATE-CANARY" not in docker("logs", container, stderr=subprocess.STDOUT))

@@ -31,10 +31,14 @@ x-kafka-depends-on: &kafka-depends-on
   kafka:
     condition: service_healthy
 
+x-identity-depends-on: &identity-depends-on
+  compose-identity:
+    condition: service_healthy
+
 x-service-env: &service-env
   OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
   OTEL_RESOURCE_ATTRIBUTES: deployment.environment.name=compose
-  SERVICE_IDENTITY: declared
+  SERVICE_IDENTITY: proven
 
 x-realm-env: &realm-env
   STAFF_ADMIN_USERNAME: ${STAFF_ADMIN_USERNAME:?run scripts/stack/init-env.py}
@@ -442,6 +446,49 @@ services:
       start_period: 60s
       retries: 12
 
+  compose-identity:
+    labels:
+      jaypay.logs: component
+    build:
+      context: ../../backend
+      target: compose-identity
+    <<: *hardened
+    user: "10001:10001"
+    command: ["/run/jaypay", "0.0.0.0:443"]
+    init: true
+    restart: unless-stopped
+    mem_limit: 64m
+    logging: *logging
+    networks:
+      default:
+        aliases: [kubernetes.default.svc]
+    configs:
+      - source: identity-plan
+        target: /run/jaypay/plan.json
+    volumes:
+      - identity-state:/run/jaypay/state
+      - identity-gateway:/run/jaypay/gateway
+      - identity-banking-service:/run/jaypay/banking-service
+      - identity-event-flow-service:/run/jaypay/event-flow-service
+      - identity-membership-service:/run/jaypay/membership-service
+      - identity-money-aggregation-service:/run/jaypay/money-aggregation-service
+      - identity-money-query-service:/run/jaypay/money-query-service
+      - identity-money-service:/run/jaypay/money-service
+      - identity-money-service-jobs:/run/jaypay/money-service-jobs
+      - identity-payment-service:/run/jaypay/payment-service
+      - identity-payment-service-jobs:/run/jaypay/payment-service-jobs
+      - identity-remittance-service:/run/jaypay/remittance-service
+      - identity-remittance-service-jobs:/run/jaypay/remittance-service-jobs
+      - identity-traffic-generator:/run/jaypay/traffic-generator
+      - identity-wallet-service:/run/jaypay/wallet-service
+      - identity-wallet-service-jobs:/run/jaypay/wallet-service-jobs
+    healthcheck:
+      test: ["CMD", "/issuer", "check", "/run/jaypay", "127.0.0.1:443"]
+      interval: 10s
+      timeout: 3s
+      start_period: 10s
+      retries: 5
+
   membership-service:
     <<: *service
     extends:
@@ -457,9 +504,16 @@ services:
       CUSTOMER_ACCOUNTS_CLIENT_SECRET: ${CUSTOMER_ACCOUNTS_CLIENT_SECRET:?run scripts/stack/init-env.py}
       SERVICE_BANKING_URL: http://banking-service:8080
     depends_on:
-      <<: *database-depends-on
+      <<: [*database-depends-on, *identity-depends-on]
       vault:
         condition: service_healthy
+    volumes:
+      - type: volume
+        source: identity-membership-service
+        target: /var/run/jaypay
+        read_only: true
+        volume:
+          nocopy: true
 
   banking-service:
     <<: *service
@@ -479,7 +533,15 @@ services:
       BANKING_STATEMENT_RECONCILE_AT: "06:00"
       BANKING_STATEMENT_RECHECK_DAYS: "5"
       BUSINESS_TIME_ZONE: Asia/Tokyo
-    depends_on: *database-depends-on
+    depends_on:
+      <<: [*database-depends-on, *identity-depends-on]
+    volumes:
+      - type: volume
+        source: identity-banking-service
+        target: /var/run/jaypay
+        read_only: true
+        volume:
+          nocopy: true
 
   money-bootstrap:
     labels:
@@ -539,9 +601,16 @@ services:
       SERVICE_MEMBERSHIP_URL: http://membership-service:8080
       SERVICE_BANKING_URL: http://banking-service:8080
     depends_on:
-      <<: *kafka-depends-on
+      <<: [*kafka-depends-on, *identity-depends-on]
       money-migrate:
         condition: service_completed_successfully
+    volumes:
+      - type: volume
+        source: identity-money-service
+        target: /var/run/jaypay
+        read_only: true
+        volume:
+          nocopy: true
 
   money-service-jobs:
     <<: *service
@@ -555,9 +624,16 @@ services:
       DATABASE_URL: postgres://money_service@postgres:5432/money
       DATABASE_PASSWORD: ${MONEY_DATABASE_PASSWORD:?run scripts/stack/init-env.py}
     depends_on:
-      <<: *database-depends-on
+      <<: [*database-depends-on, *identity-depends-on]
       money-migrate:
         condition: service_completed_successfully
+    volumes:
+      - type: volume
+        source: identity-money-service-jobs
+        target: /var/run/jaypay
+        read_only: true
+        volume:
+          nocopy: true
 
   remittance-service:
     <<: *service
@@ -576,7 +652,15 @@ services:
       SERVICE_MEMBERSHIP_URL: http://membership-service:8080
       SERVICE_BANKING_URL: http://banking-service:8080
       SERVICE_MONEY_URL: http://money-service:8080
-    depends_on: *kafka-depends-on
+    depends_on:
+      <<: [*kafka-depends-on, *identity-depends-on]
+    volumes:
+      - type: volume
+        source: identity-remittance-service
+        target: /var/run/jaypay
+        read_only: true
+        volume:
+          nocopy: true
 
   remittance-service-jobs:
     <<: *service
@@ -590,7 +674,15 @@ services:
       DATABASE_URL: postgres://jaypay@postgres:5432/remittance
       DATABASE_PASSWORD: ${POSTGRES_PASSWORD:?run scripts/stack/init-env.py}
       SERVICE_MONEY_URL: http://money-service:8080
-    depends_on: *database-depends-on
+    depends_on:
+      <<: [*database-depends-on, *identity-depends-on]
+    volumes:
+      - type: volume
+        source: identity-remittance-service-jobs
+        target: /var/run/jaypay
+        read_only: true
+        volume:
+          nocopy: true
 
   payment-service:
     <<: *service
@@ -618,7 +710,15 @@ services:
       SERVICE_MONEY_URL: http://money-service:8080
       SETTLEMENT_READ_MODEL_PASSWORD: ${SETTLEMENT_READ_MODEL_PASSWORD:?run scripts/stack/init-env.py}
       SETTLEMENT_READ_MODEL_URL: http://settlement-clickhouse:8123
-    depends_on: *kafka-depends-on
+    depends_on:
+      <<: [*kafka-depends-on, *identity-depends-on]
+    volumes:
+      - type: volume
+        source: identity-payment-service
+        target: /var/run/jaypay
+        read_only: true
+        volume:
+          nocopy: true
 
   payment-service-jobs:
     <<: *service
@@ -632,7 +732,15 @@ services:
       DATABASE_URL: postgres://jaypay@postgres:5432/payment
       DATABASE_PASSWORD: ${POSTGRES_PASSWORD:?run scripts/stack/init-env.py}
       SERVICE_MONEY_URL: http://money-service:8080
-    depends_on: *database-depends-on
+    depends_on:
+      <<: [*database-depends-on, *identity-depends-on]
+    volumes:
+      - type: volume
+        source: identity-payment-service-jobs
+        target: /var/run/jaypay
+        read_only: true
+        volume:
+          nocopy: true
 
   money-aggregation-service:
     <<: *service
@@ -644,8 +752,16 @@ services:
       SERVICE_MEMBERSHIP_URL: http://membership-service:8080
       SERVICE_MONEY_URL: http://money-service:8080
     depends_on:
+      <<: *identity-depends-on
       otel-collector:
         condition: service_healthy
+    volumes:
+      - type: volume
+        source: identity-money-aggregation-service
+        target: /var/run/jaypay
+        read_only: true
+        volume:
+          nocopy: true
 
   traffic-generator:
     <<: *service
@@ -663,8 +779,16 @@ services:
       STAFF_OPERATOR_USERNAME: ${STAFF_OPERATOR_USERNAME:?run scripts/stack/init-env.py}
       STAFF_OPERATOR_PASSWORD: ${STAFF_OPERATOR_PASSWORD:?run scripts/stack/init-env.py}
     depends_on:
+      <<: *identity-depends-on
       otel-collector:
         condition: service_healthy
+    volumes:
+      - type: volume
+        source: identity-traffic-generator
+        target: /var/run/jaypay
+        read_only: true
+        volume:
+          nocopy: true
 
   shop-server:
     <<: *service
@@ -673,6 +797,7 @@ services:
       service: shop-server
     environment:
       <<: *service-env
+      SERVICE_IDENTITY: declared
       JAYPAY_API_URL: http://gateway:8090/api/payment
       JAYPAY_SITE_URL: http://localhost:8090
       SHOP_URL: http://localhost:8098
@@ -693,7 +818,15 @@ services:
       KAFKA_BOOTSTRAP_SERVERS: kafka:29092
       SERVICE_MEMBERSHIP_URL: http://membership-service:8080
       SCHEDULED_JOBS_HERE: "true"
-    depends_on: *kafka-depends-on
+    depends_on:
+      <<: [*kafka-depends-on, *identity-depends-on]
+    volumes:
+      - type: volume
+        source: identity-money-query-service
+        target: /var/run/jaypay
+        read_only: true
+        volume:
+          nocopy: true
 
   event-flow-service:
     <<: *service
@@ -705,7 +838,15 @@ services:
       DATABASE_URL: postgres://jaypay@postgres:5432/event_flow
       DATABASE_PASSWORD: ${POSTGRES_PASSWORD:?run scripts/stack/init-env.py}
       KAFKA_BOOTSTRAP_SERVERS: kafka:29092
-    depends_on: *kafka-depends-on
+    depends_on:
+      <<: [*kafka-depends-on, *identity-depends-on]
+    volumes:
+      - type: volume
+        source: identity-event-flow-service
+        target: /var/run/jaypay
+        read_only: true
+        volume:
+          nocopy: true
 
   wallet-service:
     <<: *service
@@ -723,7 +864,15 @@ services:
       SERVICE_MEMBERSHIP_URL: http://membership-service:8080
       SERVICE_MONEY_URL: http://money-service:8080
       DATABASE_PASSWORD: ${WALLET_DATABASE_PASSWORD:?run scripts/stack/init-env.py}
-    depends_on: *kafka-depends-on
+    depends_on:
+      <<: [*kafka-depends-on, *identity-depends-on]
+    volumes:
+      - type: volume
+        source: identity-wallet-service
+        target: /var/run/jaypay
+        read_only: true
+        volume:
+          nocopy: true
 
   wallet-service-jobs:
     <<: *service
@@ -737,7 +886,15 @@ services:
       DATABASE_URL: postgres://wallet@postgres:5432/wallet
       DATABASE_PASSWORD: ${WALLET_DATABASE_PASSWORD:?run scripts/stack/init-env.py}
       SERVICE_MONEY_URL: http://money-service:8080
-    depends_on: *database-depends-on
+    depends_on:
+      <<: [*database-depends-on, *identity-depends-on]
+    volumes:
+      - type: volume
+        source: identity-wallet-service-jobs
+        target: /var/run/jaypay
+        read_only: true
+        volume:
+          nocopy: true
 
   frontend-web:
     labels:
@@ -884,11 +1041,22 @@ services:
       - "127.0.0.1:8099:8099"
     volumes:
       - gateway-state:/home/nonroot
+      - type: volume
+        source: identity-gateway
+        target: /var/run/jaypay
+        read_only: true
+        volume:
+          nocopy: true
     depends_on:
+      <<: *identity-depends-on
       gateway-certificates:
         condition: service_completed_successfully
       keycloak-config:
         condition: service_completed_successfully
+
+configs:
+  identity-plan:
+    file: ./compose-identity/plan.json
 
 volumes:
   gateway-state:
@@ -900,3 +1068,19 @@ volumes:
   prometheus-data:
   alertmanager-data:
   grafana-data:
+  identity-state:
+  identity-gateway:
+  identity-banking-service:
+  identity-event-flow-service:
+  identity-membership-service:
+  identity-money-aggregation-service:
+  identity-money-query-service:
+  identity-money-service:
+  identity-money-service-jobs:
+  identity-payment-service:
+  identity-payment-service-jobs:
+  identity-remittance-service:
+  identity-remittance-service-jobs:
+  identity-traffic-generator:
+  identity-wallet-service:
+  identity-wallet-service-jobs:

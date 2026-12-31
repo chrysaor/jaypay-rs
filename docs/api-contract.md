@@ -2,7 +2,7 @@
 
 Change this file by hand, and only together with the service that changes the endpoint. It lists every HTTP endpoint with its query parameters and the fields of its request and response bodies, as a caller sees them in JSON. The names in braces in a path are path variables.
 
-The [Compose identity rehearsal](runbooks/compose-identity.md) adds two local HTTPS reads. With a discovery bearer token, `GET /.well-known/openid-configuration` returns `issuer` and `jwks_uri`, and `GET /openid/v1/jwks` returns the public signing keys in `keys`. Missing or invalid credentials return 401. The issuer exposes no signing endpoint.
+The [issuer of the Compose stack](runbooks/compose-identity.md) adds two local HTTPS reads. With a discovery bearer token, `GET /.well-known/openid-configuration` returns `issuer` and `jwks_uri`, and `GET /openid/v1/jwks` returns the public signing keys in `keys`. Missing or invalid credentials return 401. The issuer exposes no signing endpoint.
 
 [errors.md](errors.md) has every error code with its status, its meaning and what the caller does. This page names the codes of an endpoint and says only what differs there.
 
@@ -8145,6 +8145,7 @@ Request body: `object`
 
 | Field | Type |
 | --- | --- |
+| `commandKey` | `string` |
 | `merchantId` | `string` |
 | `reason` | `string` |
 | `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
@@ -8154,20 +8155,15 @@ Response body: `object`
 
 | Field | Type |
 | --- | --- |
+| `blockId` | `int64` |
 | `cause` | `one of LEDGER_DOES_NOT_RECONCILE, STAFF` |
-| `liftReason` | `string` |
-| `liftReasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
-| `liftReference` | `string` |
-| `liftedAt` | `instant` |
-| `liftedBy` | `string` |
+| `commandKey` | `string` |
+| `incarnation` | `string` |
 | `merchantId` | `string` |
-| `reason` | `string` |
-| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
-| `reference` | `string` |
-| `stopId` | `int64` |
+| `outcome` | `OPENED` |
+| `revision` | `int64` |
+| `scope` | `one of GLOBAL, MERCHANT` |
 | `stopped` | `boolean` |
-| `stoppedAt` | `instant` |
-| `stoppedBy` | `string` |
 
 ### POST `/settlement/payout-stop/lift`
 
@@ -8177,29 +8173,28 @@ Request body: `object`
 
 | Field | Type |
 | --- | --- |
+| `blockId` | `int64` |
+| `commandKey` | `string` |
+| `incarnation` | `string` |
 | `merchantId` | `string` |
 | `reason` | `string` |
 | `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
 | `reference` | `string` |
+| `revision` | `int64` |
 
 Response body: `object`
 
 | Field | Type |
 | --- | --- |
+| `blockId` | `int64` |
 | `cause` | `one of LEDGER_DOES_NOT_RECONCILE, STAFF` |
-| `liftReason` | `string` |
-| `liftReasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
-| `liftReference` | `string` |
-| `liftedAt` | `instant` |
-| `liftedBy` | `string` |
+| `commandKey` | `string` |
+| `incarnation` | `string` |
 | `merchantId` | `string` |
-| `reason` | `string` |
-| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
-| `reference` | `string` |
-| `stopId` | `int64` |
+| `outcome` | `LIFTED` |
+| `revision` | `int64` |
+| `scope` | `one of GLOBAL, MERCHANT` |
 | `stopped` | `boolean` |
-| `stoppedAt` | `instant` |
-| `stoppedBy` | `string` |
 
 ### POST `/settlement/payouts/{payoutId}/acknowledge`
 
