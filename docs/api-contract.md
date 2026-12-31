@@ -926,7 +926,7 @@ Request body: `object`
 | `reason` | `string` |
 | `reference` | `string` |
 
-- `runId` is the UUID of the run of the cutover. `staff`, `reasonCode` and `reason` are required and `reference` is optional. `staff` and `reference` are at most 200 characters, `reasonCode` 64 and `reason` 1000. A field that is not listed, a blank required field and a `runId` that is no UUID answer 400 without a body, and nothing changed.
+- `runId` is the UUID of the run of the cutover. `staff`, `reasonCode` and `reason` are required and `reference` is optional. `staff` and `reference` are at most 200 characters, `reasonCode` 64 and `reason` 1000. A body that is not sent as JSON answers 415, and one with a field that is not listed 400. A blank required field and a `runId` that is no UUID answer 400 without a body. Nothing changed after any of them.
 - The first request writes the row and waits for every booking of the old sender that is under way. Every later request writes nothing and is answered with the row of the first, also when another staff member sends it with another reason.
 - The answer is 200 with `decision` `CLOSED` and the values of the row. banking-service does not read the stop of the payouts: the ledger refused before, when there was none.
 - 500 when the row could not be written or read. The same request can be sent again.
