@@ -8,6 +8,7 @@ Unreleased decisions stay here until their release ships. The release column nam
 
 | # | Decision | Release | Status | Evidence |
 | --- | --- | --- | --- | --- |
+| [0313](0313-a-first-payout-account-that-was-asked-is-confirmed-and-a-refused-payout-account-is-told.md) | A first payout account that was asked is confirmed, and a refused payout account is told | 0.23.0 (unreleased) | accepted | [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073) |
 | [0312](0312-a-seed-fixes-the-first-payout-account-and-a-refused-merchant-names-its-own.md) | A seed fixes the first payout account and a refused merchant names its own | 0.23.0 (unreleased) | accepted | [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073) |
 | [0311](0311-a-payout-account-is-designated-only-after-the-old-sender-is-closed.md) | A payout account is designated only after the old sender is closed | 0.23.0 (unreleased) | accepted | [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073) |
 | [0310](0310-the-check-of-the-payments-compares-the-fee-of-a-payout-when-both-sides-keep-one.md) | The check of the payments compares the fee of a payout when both sides keep one | 0.23.0 (unreleased) | accepted | [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073) |

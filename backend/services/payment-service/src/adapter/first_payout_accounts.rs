@@ -11,8 +11,12 @@ use serde::{Deserialize, Serialize};
 use sqlx::{FromRow, PgConnection, PgPool};
 use tracing::{info, warn};
 
+use super::first_payout_account_named::ended_by_its_merchant;
+
 pub const JOB: &str = "designate-first-payout-accounts";
 const ROUTE: &str = "/banking/payout-accounts/{merchantId}/designation";
+const ACCOUNT: &str = "/banking/payout-accounts/{merchantId}";
+const NOT_DESIGNATED: &str = "PAYOUT_ACCOUNT_NOT_DESIGNATED";
 const UNREACHABLE: &str = "NO_ANSWER";
 const REFUSALS_THAT_STAY: [&str; 6] = [
     "BANK_ACCOUNT_HOLDER_MISMATCH",
@@ -30,6 +34,8 @@ const ANSWERED: &str = "UPDATE first_payout_account SET asked_at = clock_timesta
          asked_times = asked_times + 1, last_answer = $2, outcome = $3, \
          concluded_at = CASE WHEN $3::text IS NOT NULL THEN clock_timestamp() END \
      WHERE merchant_id = $1 AND outcome IS NULL";
+const NEXT_ASKED_BY_ITS_MERCHANT: &str = "SELECT merchant_id FROM first_payout_account \
+     WHERE merchant_asks_open > 0 AND merchant_id > $1 ORDER BY merchant_id LIMIT 1";
 
 #[derive(FromRow)]
 struct Waiting {
@@ -100,6 +106,31 @@ impl Answer {
     }
 }
 
+#[derive(Debug, PartialEq, Eq)]
+enum Holds {
+    AnAccount,
+    None,
+    NotKnown,
+}
+
+impl Holds {
+    fn read(merchant_id: i64, status: StatusCode, body: &[u8]) -> Self {
+        match status {
+            StatusCode::OK => match serde_json::from_slice::<Designated>(body) {
+                Ok(now) if now.merchant_id == merchant_id.to_string() && now.revision > 0 => {
+                    Self::AnAccount
+                }
+                _ => Self::NotKnown,
+            },
+            StatusCode::NOT_FOUND => match serde_json::from_slice::<Refused>(body) {
+                Ok(refused) if refused.error == NOT_DESIGNATED => Self::None,
+                _ => Self::NotKnown,
+            },
+            _ => Self::NotKnown,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct FirstPayoutAccounts {
     pool: PgPool,
@@ -150,7 +181,68 @@ impl FirstPayoutAccounts {
         }
     }
 
+    async fn held_at_banking(&self, merchant_id: i64) -> Holds {
+        match self
+            .client
+            .exchange(
+                Method::GET,
+                &self.banking,
+                ACCOUNT,
+                &[&merchant_id.to_string()],
+                |builder| builder,
+            )
+            .await
+        {
+            Ok(reply) => Holds::read(merchant_id, reply.status, &reply.body),
+            Err(unanswered) => {
+                warn!(merchant_id, error = %unanswered, "banking-service did not answer whether a merchant that named its first payout account has one");
+                Holds::NotKnown
+            }
+        }
+    }
+
     async fn work(&self, held: &HeldRun) -> Result<Option<Ending<'static>>, sqlx::Error> {
+        match self.hand_over(held).await? {
+            Some(Ending::Done) => self.confirm_what_merchants_asked(held).await,
+            ended => Ok(ended),
+        }
+    }
+
+    async fn confirm_what_merchants_asked(
+        &self,
+        held: &HeldRun,
+    ) -> Result<Option<Ending<'static>>, sqlx::Error> {
+        let mut last = 0;
+        let mut done = 0;
+        loop {
+            match self.runs.stop_asked_while_held(held, done).await? {
+                None => return Ok(None),
+                Some(true) => return Ok(Some(Ending::Stopped)),
+                Some(false) => {}
+            }
+            let next: Option<i64> = sqlx::query_scalar(NEXT_ASKED_BY_ITS_MERCHANT)
+                .bind(last)
+                .fetch_optional(&self.pool)
+                .await?;
+            let Some(merchant_id) = next else {
+                return Ok(Some(Ending::Done));
+            };
+            last = merchant_id;
+            let holds = self.held_at_banking(merchant_id).await;
+            done = if holds == Holds::AnAccount {
+                u64::from(ended_by_its_merchant(&self.pool, merchant_id).await?)
+            } else {
+                0
+            };
+            info!(
+                merchant_id,
+                holds = ?holds,
+                "Read at banking-service whether merchant {merchant_id}, whose request for a first payout account has no known end, has a payout account"
+            );
+        }
+    }
+
+    async fn hand_over(&self, held: &HeldRun) -> Result<Option<Ending<'static>>, sqlx::Error> {
         let mut last = 0;
         let mut done = 0;
         loop {
