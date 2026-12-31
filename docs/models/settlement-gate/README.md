@@ -125,7 +125,7 @@ Decision [0291](../../decisions/0291-a-merchant-is-paid-once-a-banking-day-by-on
 | A process that ends while it confirms a batch leaves no confirmation, and the repeat writes all of them once |
 | A returned batch and a batch without an answer keep their payments out of the next one |
 
-`SenderHandover` stands for this code, and the tests named beside it show the same rule on the real schema:
+`SenderHandover` stood for the code of the cutover, and the tests named beside it showed the same rule on the real schema. 0.23.0 deleted the closures, the proofs and the handover with their tests, decisions [0323](../../decisions/0323-the-sender-of-one-payout-for-each-payment-is-deleted.md) and [0325](../../decisions/0325-a-merchant-is-paid-by-batch-and-in-no-other-way.md), so the rows of those name what [the commit that handed payouts over](../../runbooks/old-payouts-before-0-23-0.md#a-payment-0220-cannot-pay) holds. The code and the tests of `MakeBatch`, `SendBatch`, `BookBatch`, `Backup` and `Restore` are in 0.23.0:
 
 | Action or rule of the model | Code | Test |
 |---|---|---|

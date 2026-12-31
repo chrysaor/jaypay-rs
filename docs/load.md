@@ -218,7 +218,7 @@ What grows with the ledger and is not changed is in [the limits](limitations.md#
 
 For [#734](https://github.com/chrysaor/jaypay-rs/issues/734), a local test stopped payouts while the reply to a bank permission request was delayed. The ledger had granted permission for one KRW 5,000 reservation. A second instance retried the request after the stop. Every run kept one reservation and sent no second permission request.
 
-This was a separate experiment on [91ddbd3c](https://github.com/chrysaor/jaypay-rs/commit/91ddbd3c) with temporary timing probes in the [payout tests](../backend/services/money-service/tests/payout_obligations/recovery_grant/dispatch.rs) and disposable PostgreSQL databases on Colima. The probe is outside the tree. `make load` does not reproduce these numbers.
+This was a separate experiment on [91ddbd3c](https://github.com/chrysaor/jaypay-rs/commit/91ddbd3c) with temporary timing probes in the [payout tests](https://github.com/chrysaor/jaypay-rs/blob/91ddbd3c/backend/services/money-service/tests/payout_obligations/recovery_grant/dispatch.rs) and disposable PostgreSQL databases on Colima. The probe is outside the tree. `make load` does not reproduce these numbers.
 
 ### Stop latency
 
@@ -253,7 +253,7 @@ Five logical restores of the committed ledger into a new database on the same se
 
 ### Unresolved payouts and pool contention
 
-A second experiment on [bc1ef5ce](https://github.com/chrysaor/jaypay-rs/commit/bc1ef5ce) used a temporary probe in the [grant tests](../backend/services/money-service/tests/payout_obligations/recovery_grant.rs). Each run used a fresh PostgreSQL container on a shared local Colima VM. For one merchant, prepare two equal batches and one spare attempt, each for KRW 10,000. Allow room for all of them in the test budgets. Grant each batch concurrently, finish the first before starting the second and leave both unresolved. Keep the spare ungranted.
+A second experiment on [bc1ef5ce](https://github.com/chrysaor/jaypay-rs/commit/bc1ef5ce) used a temporary probe in the [grant tests](https://github.com/chrysaor/jaypay-rs/blob/bc1ef5ce/backend/services/money-service/tests/payout_obligations/recovery_grant.rs). Each run used a fresh PostgreSQL container on a shared local Colima VM. For one merchant, prepare two equal batches and one spare attempt, each for KRW 10,000. Allow room for all of them in the test budgets. Grant each batch concurrently, finish the first before starting the second and leave both unresolved. Keep the spare ungranted.
 
 After both batches, check out all ten connections in the ledger pool. Either return them before timing the HTTP stop or hold them for at least the first 25 ms of the request. The stop time includes the hold and ends at the response. It does not isolate pool wait time. Measure age from the earliest reservation timestamp to the database clock at inspection after the response.
 
@@ -272,7 +272,7 @@ Retry every attempt with the pre-stop control, first through a fresh ledger pool
 
 ### Recovery checks and limits
 
-Three existing tests passed five times each on the same revision. The [lost reply test](../backend/services/money-service/tests/payout_obligations/recovery_grant/dispatch.rs) kept one reservation after a restart of the client and a stop. After the control incarnation changed, the [expired verification](../backend/services/money-service/tests/payout_obligations/verification.rs) could not resume and a [clean reconciliation](../backend/services/money-service/tests/reconciliation_runs.rs) could not lift a block even at the same revision.
+Three existing tests passed five times each on the same revision. The [lost reply test](https://github.com/chrysaor/jaypay-rs/blob/bc1ef5ce/backend/services/money-service/tests/payout_obligations/recovery_grant/dispatch.rs) kept one reservation after a restart of the client and a stop. After the control incarnation changed, the [expired verification](../backend/services/money-service/tests/payout_obligations/verification.rs) could not resume and a [clean reconciliation](../backend/services/money-service/tests/reconciliation_runs.rs) could not lift a block even at the same revision.
 
 These trials establish no operating limit. The batches finished before the stop. Sustained load, grants racing the stop, crashes around the other commits and reconciliation against bank evidence after restoring a snapshot from before the grant remain open. Changing the control incarnation in a test does not restore that snapshot.
 
@@ -484,13 +484,9 @@ The two judgements of the bank on made days run without the stack, from `backend
 CASH_DAYS=45 CASH_DAYS_SEEDS=20 cargo test -p money-service --test cash_pass seeded -- --test-threads 4
 ```
 
-The payouts of [#735](https://github.com/chrysaor/jaypay-rs/issues/735) are measured the same way, without the stack and with a PostgreSQL of their own, by tests that run short in every `cargo test` and long when these variables are set. Each prints lines that begin with `measured`. Run one at a time on a quiet machine, from `backend/`, with `-- --test-threads 1 --nocapture` after each command:
+The payouts of [#735](https://github.com/chrysaor/jaypay-rs/issues/735) are measured the same way, without the stack and with a PostgreSQL of their own, by tests that run short in every `cargo test` and long when these variables are set. Each prints lines that begin with `measured`. The four that measured the grant of a payout of one payment, `measured::every_grant`, `measured::no_grant`, `measured::a_payout_whose` and `measured::a_ledger_process_ended` of `payout_obligations`, were deleted with that grant, decision [0325](decisions/0325-a-merchant-is-paid-by-batch-and-in-no-other-way.md). Their numbers above stay as they were measured, they run at [a03c3fea](https://github.com/chrysaor/jaypay-rs/commit/a03c3fea), and the grant of a batch was not measured in their place. Run one at a time on a quiet machine, from `backend/`, with `-- --test-threads 1 --nocapture` after each command:
 
 ```
-PAYOUT_LOAD_RATES=5,10,20,40 PAYOUT_LOAD_SECONDS=120 PAYOUT_LOAD_MERCHANTS=50 cargo test -p money-service --test payout_obligations measured::every_grant
-PAYOUT_STOP_RATE=10 PAYOUT_STOPS=20 PAYOUT_STOP_APART_MS=7000 PAYOUT_STOP_HELD_MS=500 PAYOUT_LOAD_MERCHANTS=50 cargo test -p money-service --test payout_obligations measured::no_grant
-PAYOUT_LOAD_RATE=10 PAYOUT_LOAD_SECONDS=300 PAYOUT_LOST_EVERY=100 PAYOUT_UNRESOLVED_WAIT_SECONDS=60 PAYOUT_LOAD_MERCHANTS=50 cargo test -p money-service --test payout_obligations measured::a_payout_whose
-PAYOUT_PROCESS_ENDS=6 cargo test -p money-service --test payout_obligations measured::a_ledger_process_ended
 PAYOUT_PROCESS_ENDS=6 cargo test -p money-service --test reconciliation_runs a_ledger_process_ended
 RECONCILED_ENTRIES=1000000 cargo test -p money-service --test reconciliation_scope a_large_ledger
 CASH_JUDGED_DAYS=40 CASH_JUDGED_MATCHES=500000 CASH_JUDGED_OPEN=0 cargo test -p money-service --test cash_pass measured
@@ -498,11 +494,8 @@ CASH_JUDGED_DAYS=40 CASH_JUDGED_MATCHES=500000 CASH_JUDGED_OPEN=0 cargo test -p 
 
 | Test | What it does | What the long run changes |
 | --- | --- | --- |
-| `every_grant` | Asks two ledger instances for grants at a steady rate, each through the client of banking-service, and confirms each with its receipt | The rates, the seconds at each rate and the merchants |
-| `no_grant` | Stops one merchant and then everyone, again and again, while grants are asked, and counts the reservations whose revision lies inside a stop of their merchant or of everyone | The rate, the stops of each kind, how long one holds and how far apart they are |
-| `a_payout_whose` | Leaves the receipt of every `PAYOUT_LOST_EVERY`th payout out, counts the unresolved payouts twice with a wait between, and sets the limit of unresolved payouts to that count | The rate, the seconds, the share that is lost and the wait |
-| `a_ledger_process_ended` | Starts the ledger as a process of its own, pauses it by a trigger before or inside the commit of the record, the receipt or the lift by reconciliation, or holds its answer back after the commit, and kills it there | How often each commit is ended. The boundaries follow each other: inside the commit, before it, after it |
+| `a_ledger_process_ended` | Starts the ledger as a process of its own, pauses it by a trigger before or inside the commit of the lift by reconciliation, or holds its answer back after the commit, and kills it there | How often each commit is ended. The boundaries follow each other: inside the commit, before it, after it |
 | `a_large_ledger` | Reconciles a ledger made by SQL with 0, 1, 100 and 101 merchants that differ | The entries, of two lines each, and `RECONCILIATION_BUDGET_SECONDS` when the read takes longer than the 8 seconds of a read asked for |
 | `cash_pass measured` | Plays days from a seed, adds matches that close two items each and open lines by SQL, and looks until the days read are judged again, at most eight times, timing each look and the longest statement of its judgement, with the lease of 180 seconds | The days, the matches and the open lines |
 
-A lift that was ended before its commit answers `PAYOUT_LIFT_NOT_ENDED` for a minute, so each such end takes a minute. The bank is not called by any of these: a receipt is sent to the ledger as banking-service would send it. The matches of `cash_pass measured` are rows no flow wrote, placed behind the walk of the entries, and every tenth lies across two days.
+A lift that was ended before its commit answers `PAYOUT_LIFT_NOT_ENDED` for a minute, so each such end takes a minute. The bank is not called by any of these. The matches of `cash_pass measured` are rows no flow wrote, placed behind the walk of the entries, and every tenth lies across two days.
