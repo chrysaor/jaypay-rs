@@ -861,7 +861,7 @@ No step holds all payments of a merchant in memory or in one transaction. Every 
 
 ### The mark of a payment of the batches
 
-payment-service, `payout_preparation.batch_source`, payment migration `0080`, decision [0314](decisions/0314-a-payment-of-the-batches-is-marked-on-its-row-of-payout-preparation.md). A payment is of the batches when its row has no `claimed_at` and has a `batch_source`. A run reads this and neither `payout`, `payout_payment` nor `old_payout_handover` to choose its payments, to ask the ledger again, to count the payouts without an answer, to drop an amount the ledger no longer takes and to settle a payout that sends nothing. The reconciliation of the merchants, which a run waits for, still reads `payout` and `payout_payment`.
+payment-service, `payout_preparation.batch_source`, payment migrations `0080` and `0081`, decision [0314](decisions/0314-a-payment-of-the-batches-is-marked-on-its-row-of-payout-preparation.md). A payment is of the batches when its row has no `claimed_at` and has a `batch_source`. A run reads this and neither `payout`, `payout_payment` nor `old_payout_handover` to choose its payments, to ask the ledger again, to count the payouts without an answer, to drop an amount the ledger no longer takes and to settle a payout that sends nothing. The reconciliation of the merchants, which a run waits for, still reads `payout` and `payout_payment`.
 
 | `batch_source` | Written by | In the statement that | Final |
 | --- | --- | --- | --- |

@@ -41,11 +41,11 @@ For the rows of before:
 
 Options 4, 6 and 8.
 
-- Payment migration `0080` adds `payout_preparation.batch_source`, null or one of `QUOTE`, `RAISE` and `HANDOVER`.
+- Payment migration `0080` adds `payout_preparation.batch_source`, null or one of `QUOTE`, `RAISE` and `HANDOVER`. The rows of before are set by a migration of its own, so that no read of `payout_preparation` waits for that work behind the lock of the new column.
 - A payment is of the batches when its row has no `claimed_at` and has a `batch_source`. The run reads nothing else to choose, to ask again, to count the payouts without an answer and to drop a stale amount.
 - The quote writes `QUOTE` in the statement that sets the amount, under the row lock of the payment. The raise writes `RAISE` and the handover `HANDOVER` in the statement that sets `handed_over_at`, as before. So the mark of a handover and the row it belongs to cannot disagree, and no second write can be lost.
-- The migration sets the value of the rows without `claimed_at`: `QUOTE` for a payment without an attempt and without a row of `old_payout_handover`, `RAISE` or `HANDOVER` for a row that has `handed_over_at`, by whether it carries attempts. A row whose payment has an attempt and no handover, or whose handover is asked or refused, gets none.
-- A quote takes only a payment without `payout_started_at`. The old sender sets it when it starts, and the drop of an amount, which needs a payment without an attempt, clears it. The migration sets it for a paid payment that has an attempt and no amount, from the first attempt, so that no such payment of before is quoted.
+- Migration `0081` sets the value of the rows without `claimed_at`: `QUOTE` for a payment without an attempt and without a row of `old_payout_handover`, `RAISE` or `HANDOVER` for a row that has `handed_over_at`, by whether it carries attempts. A row whose payment has an attempt and no handover, or whose handover is asked or refused, gets none.
+- A quote takes only a payment without `payout_started_at`. The old sender sets it when it starts, and the drop of an amount, which needs a payment without an attempt, clears it. Migration `0081` sets it for a paid payment that has an attempt and no amount, from the first attempt, so that no such payment of before is quoted.
 - A quote that finds a row without `claimed_at` and without a value writes `QUOTE` on it. This is safe by the rule before: the payment has no amount and was not started, so it has no attempt.
 - The old sender writes no attempt for a payment whose row has a `batch_source`.
 - The check allows a `batch_source` on a claimed row. 0.22.0 claims with an `UPDATE` that does not know the column, and a check that refused it would end its run.

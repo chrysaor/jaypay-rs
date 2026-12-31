@@ -21,7 +21,7 @@ use uuid::Uuid;
 const SENT: i64 = 970;
 const THE_OLD_TABLES: [&str; 3] = ["payout", "payout_payment", "old_payout_handover"];
 const BEFORE_THE_MARK: i64 = 79;
-const WITH_THE_MARK: i64 = 80;
+const WITH_THE_MARK: i64 = 81;
 
 fn payout_day() -> Date {
     Date::from_calendar_date(2027, Month::January, 18).unwrap()
