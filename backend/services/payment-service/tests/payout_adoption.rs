@@ -53,6 +53,7 @@ impl Restored {
         let money = Arc::new(Money::beside(&postgres, ledger).await);
         let service = Payment::as_its_database_is_beside(postgres, money.clone(), true).await;
         money.is_adopted_by(&service.payments).await;
+        service.the_next_payout_day_begins().await;
         let mut restored = Self {
             service: Arc::new(service),
             money,
