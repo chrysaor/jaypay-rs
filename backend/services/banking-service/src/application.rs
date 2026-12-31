@@ -13,11 +13,11 @@ use crate::domain::{
     AccountChange, AccountCheck, AccountOfNow, AccountRefusal, BalanceOfADay, BankBalance,
     BankLookup, BankTransfer, BusinessNumber, ChangedBy, ChargeStatus, ClosedBy, Closing,
     CompanyAccount, Difference, DifferenceAction, DifferenceChange, DifferenceState, Evidence,
-    Finding, Inquiry, IssuesInForce, LinesInForce, OldTransferProof, RecordedTransfer, Refusal,
-    Registered, RegisteredBankAccount, Registration, RollbackOutcome, RunOutcome, Settlement,
-    StaffReason, Statement, StatementControls, StatementInForce, StatementIssue, StatementRevision,
-    StatementRun, TransferStatus, Voiding, charge_request_id, judge, last_due_day,
-    lists_each_day_once, refund_request_id,
+    Finding, Inquiry, IssuesInForce, LinesInForce, OldSenderClosure, OldTransferProof,
+    RecordedTransfer, Refusal, Registered, RegisteredBankAccount, Registration, RollbackOutcome,
+    RunOutcome, Settlement, StaffReason, Statement, StatementControls, StatementInForce,
+    StatementIssue, StatementRevision, StatementRun, TransferStatus, Voiding, charge_request_id,
+    judge, last_due_day, lists_each_day_once, refund_request_id,
 };
 
 #[derive(Debug, PartialEq, Eq)]
@@ -261,6 +261,16 @@ pub trait Transfers: Send + Sync {
         &self,
         request_ids: &[String],
     ) -> impl Future<Output = Result<KeptOfTheOldSender, StoreFailed>> + Send;
+
+    fn close_the_old_sender(
+        &self,
+        by: &StaffReason,
+        service: &str,
+    ) -> impl Future<Output = Result<OldSenderClosure, StoreFailed>> + Send;
+
+    fn closure_of_the_old_sender(
+        &self,
+    ) -> impl Future<Output = Result<Option<OldSenderClosure>, StoreFailed>> + Send;
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -610,6 +620,25 @@ impl<S: Accounts + Transfers, B: Bank, M: Members, R: Remittances> BankingServic
 
     pub async fn amount_of(&self, request_id: &str) -> Result<Option<i64>, StoreFailed> {
         self.store.amount_of(request_id).await
+    }
+
+    pub async fn close_the_old_sender(
+        &self,
+        by: &StaffReason,
+        service: &str,
+    ) -> Result<OldSenderClosure, StoreFailed> {
+        let kept = self.store.close_the_old_sender(by, service).await?;
+        warn!(
+            asked_by = by.staff,
+            closed_by = kept.staff,
+            closed_at = %kept.closed_at,
+            "The old payout sender is closed for good, and no payout of one payment is booked or sent again"
+        );
+        Ok(kept)
+    }
+
+    pub async fn closure_of_the_old_sender(&self) -> Result<Option<OldSenderClosure>, StoreFailed> {
+        self.store.closure_of_the_old_sender().await
     }
 
     pub async fn old_transfers(&self, request_ids: &[String]) -> Result<OldTransfers, StoreFailed> {

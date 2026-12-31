@@ -33,10 +33,10 @@ use crate::{
         AccountChange, AccountCheck, AccountOfNow, AccountRefusal, BalanceOfADay, BankDecision,
         BankTransfer, BusinessNumber, ChangedBy, ClosedBy, CompanyAccount, Difference,
         DifferenceAction, DifferenceChange, IssuesInForce, LinesInForce, ListedIssue,
-        OLD_PAYOUT_REQUEST_PREFIX, OpenDisagreement, RecordedTransfer, RegisteredBankAccount,
-        Registration, RevisionChanges, Settlement, StaffReason, StatementInForce, StatementLine,
-        StatementRevision, StatementRun, TransferStatus, day_named, day_text, masked,
-        revision_changes, well_formed_request_id,
+        OLD_PAYOUT_REQUEST_PREFIX, OldSenderClosure, OpenDisagreement, RecordedTransfer,
+        RegisteredBankAccount, Registration, RevisionChanges, Settlement, StaffReason,
+        StatementInForce, StatementLine, StatementRevision, StatementRun, TransferStatus,
+        day_named, day_text, masked, revision_changes, well_formed_request_id,
     },
 };
 
@@ -76,6 +76,10 @@ fn transfer_routes<B: Bank + 'static, const RESTRICTED: bool>(banking: Arc<Banki
         .route(
             "/banking/old-payout-sender/transfers",
             get(old_transfers::<B>),
+        )
+        .route(
+            "/banking/old-payout-sender/closure",
+            get(old_sender_closure::<B>).post(close_the_old_sender::<B>),
         )
         .route("/banking/firmbanking/recharge", post(charge::<B>))
         .route(
@@ -897,6 +901,103 @@ async fn old_transfers<B: Bank + 'static>(
     };
     match banking.old_transfers(&asked).await {
         Ok(read) => Json(OldTransfersRead::of(&read)).into_response(),
+        Err(StoreFailed) => store_failed(uri.path()),
+    }
+}
+
+const PAYMENT_SERVICE: &str = "payment-service";
+
+type Peer = Option<axum::Extension<service_identity::DirectPeer>>;
+
+fn is_payment_service(peer: &Peer) -> bool {
+    peer.as_ref()
+        .is_some_and(|peer| peer.matches(crate::NAME, PAYMENT_SERVICE))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct OldSenderClosing {
+    run_id: String,
+    staff: String,
+    reason_code: String,
+    reason: String,
+    #[serde(default)]
+    reference: Option<String>,
+}
+
+impl OldSenderClosing {
+    fn by(self) -> Option<StaffReason> {
+        let trimmed = |text: &str, longest: usize| {
+            let text = text.trim();
+            (!text.is_empty() && text.chars().count() <= longest).then(|| text.to_owned())
+        };
+        uuid::Uuid::parse_str(&self.run_id)
+            .ok()
+            .filter(|run| !run.is_nil() && run.to_string() == self.run_id)?;
+        let reference = match self.reference.as_deref().map(str::trim) {
+            None | Some("") => None,
+            Some(reference) => Some(trimmed(reference, staff::LONGEST_REFERENCE)?),
+        };
+        Some(StaffReason {
+            code: trimmed(&self.reason_code, 64)?,
+            note: trimmed(&self.reason, staff::LONGEST_REASON)?,
+            reference,
+            staff: trimmed(&self.staff, staff::LONGEST_STAFF)?,
+        })
+    }
+}
+
+fn old_sender_closure_shown(closure: &OldSenderClosure) -> serde_json::Value {
+    serde_json::json!({
+        "closedAt": instant::text(closure.closed_at), "staff": closure.staff,
+        "reasonCode": closure.reason_code, "reference": closure.reference,
+        "service": closure.service,
+    })
+}
+
+async fn close_the_old_sender<B: Bank + 'static>(
+    State(banking): Service<B>,
+    uri: Uri,
+    peer: Peer,
+    body: Bytes,
+) -> Response {
+    if !is_payment_service(&peer) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let Some(by) = serde_json::from_slice::<OldSenderClosing>(&body)
+        .ok()
+        .and_then(OldSenderClosing::by)
+    else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    match banking.close_the_old_sender(&by, PAYMENT_SERVICE).await {
+        Ok(kept) => {
+            let mut shown = old_sender_closure_shown(&kept);
+            shown["decision"] = "CLOSED".into();
+            Json(shown).into_response()
+        }
+        Err(StoreFailed) => store_failed(uri.path()),
+    }
+}
+
+async fn old_sender_closure<B: Bank + 'static>(
+    State(banking): Service<B>,
+    uri: Uri,
+    peer: Peer,
+) -> Response {
+    if !is_payment_service(&peer) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    match banking.closure_of_the_old_sender().await {
+        Ok(None) => Json(serde_json::json!({"closed": false})).into_response(),
+        Ok(Some(kept)) => {
+            let mut shown = old_sender_closure_shown(&kept);
+            shown["closed"] = true.into();
+            shown["refused"] = kept.refused.into();
+            shown["lastRefusedAt"] = kept.last_refused_at.map(instant::text).into();
+            shown["lastRefusedRequestId"] = kept.last_refused_request_id.clone().into();
+            Json(shown).into_response()
+        }
         Err(StoreFailed) => store_failed(uri.path()),
     }
 }

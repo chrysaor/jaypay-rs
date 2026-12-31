@@ -16,8 +16,8 @@ use crate::{
     },
     domain::{
         AccountChange, AccountOfNow, BankDecision, BankLookup, BankTransfer, ChangedBy, ClosedBy,
-        Closing, FailureReason, RecordedTransfer, Refusal, RefusalCode, Registered,
-        RegisteredBankAccount, Registration, Settlement, TransferStatus,
+        Closing, FailureReason, OldSenderClosure, RecordedTransfer, Refusal, RefusalCode,
+        Registered, RegisteredBankAccount, Registration, Settlement, StaffReason, TransferStatus,
     },
 };
 
@@ -789,6 +789,26 @@ impl Transfers for PgBanking {
         .await
         .map(drop)
         .map_err(failed)
+    }
+
+    async fn close_the_old_sender(
+        &self,
+        by: &StaffReason,
+        service: &str,
+    ) -> Result<OldSenderClosure, StoreFailed> {
+        old_payout_sender::close(&self.database, by, service)
+            .await
+            .map_err(failed)?;
+        old_payout_sender::kept(&self.database)
+            .await
+            .map_err(failed)?
+            .ok_or(StoreFailed)
+    }
+
+    async fn closure_of_the_old_sender(&self) -> Result<Option<OldSenderClosure>, StoreFailed> {
+        old_payout_sender::kept(&self.database)
+            .await
+            .map_err(failed)
     }
 
     async fn kept_of_the_old_sender(

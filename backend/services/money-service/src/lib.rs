@@ -558,7 +558,8 @@ pub fn ledger_facts(
 }
 
 pub fn payout_routes(database: Database, dispatch_grants: bool) -> Router {
-    let routes = web::movement_routes(database.clone());
+    let routes = web::movement_routes(database.clone())
+        .merge(web::single_grant_closure_routes(database.clone()));
     if dispatch_grants {
         routes.merge(web::dispatch_routes(database))
     } else {
