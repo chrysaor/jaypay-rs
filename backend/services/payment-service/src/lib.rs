@@ -253,6 +253,7 @@ use crate::{
         membership::MembershipService,
         metrics::{MerchantReconciliationGauges, PublicIdGauges, SettlementRuns, UnpaidGauges},
         money::MoneyService,
+        old_payout_forecast::OldPayoutForecast,
         old_payout_handover::OldPayoutHandovers,
         old_payout_preview::OldPayoutPreview,
         payout_account_preview::PayoutAccountPreview,
@@ -625,7 +626,7 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
     let gauges = SettlementGauges::new(&metrics);
     run_in_background(&payments, &metrics, &gauges, BACKGROUND);
     let workers = Workers::new(&metrics);
-    let payouts = batch_payouts(&payments, &database, zone, &gauges, Pace::default());
+    let payouts = batch_payouts(&payments, &database, zone.clone(), &gauges, Pace::default());
     pay_by_batch_in_background(&workers, payouts.clone(), database.pool().clone());
     let first_accounts = payouts_designated_first
         .then(|| {
@@ -695,7 +696,8 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
         )
     });
     let previewed = payout_account_preview(database.pool().clone(), banking.clone(), &metrics)?;
-    let old_payouts = old_payout_preview(database.pool().clone());
+    let old_payouts = old_payout_preview(database.pool().clone())
+        .merge(old_payout_forecast(database.pool().clone(), zone));
     let handovers = old_payout_handover(database.pool().clone(), money, banking, &metrics)?;
     Ok(App::with_database(
         router(
@@ -994,6 +996,10 @@ pub fn old_payout_handover(
         HttpClient::direct(NAME, metrics.clone(), REQUEST_TIMEOUT)?,
         banking,
     )))
+}
+
+pub fn old_payout_forecast(pool: sqlx::PgPool, zone: BusinessZone) -> Router {
+    web::old_payout_forecast::routes(OldPayoutForecast::new(pool, zone))
 }
 
 pub fn old_payout_preview(pool: sqlx::PgPool) -> Router {
