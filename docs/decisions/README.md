@@ -9,6 +9,7 @@ Unreleased decisions stay here until their release ships. The release column nam
 | # | Decision | Release | Status | Evidence |
 | --- | --- | --- | --- | --- |
 | [0318](0318-a-restore-of-the-bank-database-is-tested-with-a-real-backup-and-the-cutover-has-a-model.md) | A restore of the bank database is tested with a real backup, and the cutover has a model | 0.23.0 (unreleased) | accepted | [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073) |
+| [0316](0316-the-rehearsal-moves-the-clock-of-the-databases-and-approves-its-limits-as-two-logins.md) | The rehearsal moves the clock of the databases and approves its limits as two logins | 0.23.0 (unreleased) | accepted | [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073) |
 | [0315](0315-one-request-closes-the-old-payouts-at-the-ledger-first-and-only-under-the-stop.md) | One request closes the old payouts, at the ledger first and only under the stop | 0.23.0 (unreleased) | accepted | [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073) |
 | [0314](0314-a-payment-of-the-batches-is-marked-on-its-row-of-payout-preparation.md) | A payment of the batches is marked on its row of `payout_preparation` | 0.23.0 (unreleased) | accepted | [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073) |
 | [0313](0313-a-first-payout-account-that-was-asked-is-confirmed-and-a-refused-payout-account-is-told.md) | A first payout account that was asked is confirmed, and a refused payout account is told | 0.23.0 (unreleased) | accepted | [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073) |

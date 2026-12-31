@@ -11,7 +11,7 @@ ROOT = "/run/jaypay"
 ISSUER = "compose-identity"
 
 
-def overlay(services, receivers):
+def overlay(services, receivers, project="jaypay-proven"):
     if not receivers or not receivers <= services.keys() or "gateway" not in services:
         raise ValueError("missing identity workload")
     plan = {"gateway": sorted(receivers)}
@@ -57,7 +57,7 @@ def overlay(services, receivers):
             "interval": "10s", "timeout": "3s", "start_period": "10s", "retries": 5,
         },
     }
-    return dict(name="jaypay-proven", services=changes, volumes=volumes), plan
+    return dict(name=project, services=changes, volumes=volumes), plan
 
 
 def public_file(content, directory):
@@ -85,6 +85,6 @@ def configure(config, plan, gateway, directory):
 if __name__ == "__main__":
     services = json.load(sys.stdin)["services"]
     receivers = {name for name in services if name.endswith("-service")}
-    config, plan = overlay(services, receivers)
+    config, plan = overlay(services, receivers, *sys.argv[2:3])
     configure(config, plan, Path(sys.argv[1]).read_bytes(), Path("build"))
     print(json.dumps(config, indent=2))

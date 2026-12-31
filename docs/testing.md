@@ -68,6 +68,35 @@ The `payout_cutover` module in [money-service's role tests](../backend/services/
 
 After `NOLOGIN` is set, the old login fails with SQLSTATE `28000` before and after termination of the identified sessions. Termination rolls back an insert held open by the test. The protected tables stay empty and the current writer retains access. For evidence from the actual previous binary and bank access checks, follow the [stopped payout sender rehearsal](runbooks/payout-sender-cutover.md).
 
+### The rehearsal of the payouts by batch in Compose
+
+`make compose-rehearsal` starts the Compose project `jaypay-rehearsal` from nothing, with [proven identities](runbooks/compose-identity.md) and two instances each of payment-service, money-service and banking-service, drives it with `scripts/stack/rehearsal.py` and removes it. It is the one test that pays a merchant by batch through the released images, the gateway and real tokens. [How to run it](runbooks/compose-identity.md#rehearse-the-payouts-by-batch) and what it refuses are in the runbook, and [decision 0316](decisions/0316-the-rehearsal-moves-the-clock-of-the-databases-and-approves-its-limits-as-two-logins.md) says why the clock and the limits are done this way.
+
+| Step | What it holds |
+| --- | --- |
+| The closure | A staff member with `admin` and `settlement-admin`, created in the realm of the run, closes the old payouts through the admin listener. Without the stop it is 409, with `admin` alone 403, and each side keeps one row |
+| The switches | Each of [the seven](runbooks/payout-sender-cutover.md#the-order-of-the-switches) goes on under the stop in its order, in an overlay under `build/`, and every instance is asked, before and after |
+| The payout accounts | Merchants admitted after the closure get a first payout account, and one with a bank that is not listed names its own a day later. A merchant reads and changes its account through the customer site, and another member gets 403 |
+| The two banking days | The clock of the three databases moves to the day before, to the morning and past 09:00 of the day the account is eligible. Before 09:00, with the stop lifted, no batch exists |
+| The limits | Two logins approve 10,000,000 won in all and 1,000,000 won for one batch under the stop. The largest batch before the total and the approval by the login that asked are refused |
+| The batches | One transfer for the payments of a merchant, the evidence of the bank at the ledger, `confirmed:payout-batch:<batchId>` once and `confirmed:payout:<id>` for each payment, the payments `SETTLED` and the flow `SETTLEMENT_STARTED MERCHANT_PAID_OUT PAYMENT_SETTLED` |
+| What does not leave | A merchant whose batch is above 1,000,000 won waits as `OVER_THE_MAXIMUM`. A merchant whose account is not eligible yet has no transfer, its batch of that day ends `NOT_SENT` and the next banking day pays it. A payment that an offset takes whole is `SETTLED` without a transfer. On a Saturday no new batch is made |
+| A remittance | A transfer of a member to a bank account completes with the preparation of batches on |
+| The end | The counts below |
+
+At the end it counts, in the three databases:
+
+1. No payment is in more than one batch that moved, no batch has more than one answer of the bank, and the batches that moved are the same at payment-service, at the ledger and at the bank, with one transfer each.
+2. The old sender has no attempt, and no transfer has a request id that begins with `settlement-`.
+3. No batch was granted, and none was answered by the bank, before its payout account was eligible.
+4. No batch was at the bank or granted while the stop of every payout was open.
+5. The round used what the batches that moved add up to, within the total limit, and no batch above the limit of one batch has a grant.
+6. Every reconciliation of the ledger passed, the check of the payments against the ledger passed with no finding open, and the reconciliation of the merchants lists no mismatch.
+
+What it does not do: the states of the old sender and their handover, which the part of the cutover adds beside it until the old sender is deleted, evidence that is too old, see [0316](decisions/0316-the-rehearsal-moves-the-clock-of-the-databases-and-approves-its-limits-as-two-logins.md), and the many payments of [a day of many payments](#a-day-of-many-payments).
+
+`scripts/stack/test_rehearsal.py` breaks each refusal of the rehearsal once: a setting that names another place, a Docker daemon that is no local socket, another project, volumes of an earlier run, a held port, an argument that names an address, a volume or a container without the name and the label of the project, a script of the limits that does not read the moved clock first, a login with a password and a clock that goes back. It runs in `make verify STEPS=scripts`. CI runs the rehearsal in the job `rehearsal` of `smoke.yml`, on a push to `main` and when the workflow is started by hand.
+
 ## Models
 
 The [top-up claim models](models/top-up-claim/README.md) check the race between a bank charge and a competing balance change, and the switch from the previous wallet workers.

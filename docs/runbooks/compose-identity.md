@@ -50,6 +50,27 @@ Stop only the rehearsal project and retain its volumes. Before going back to the
 docker compose -p jaypay-proven --env-file build/compose-identity.env -f infra/docker/compose.yaml -f build/compose-identity.json down
 ```
 
+## Rehearse the payouts by batch
+
+`make compose-rehearsal` pays merchants by batch in a project of its own, `jaypay-rehearsal`, and removes it at the end. [What it holds](../testing.md#the-rehearsal-of-the-payouts-by-batch-in-compose) is in the test documentation. Finish the [local image build](../../CONTRIBUTING.md) for this checkout first, and stop every other JayPay stack: it publishes the usual local ports.
+
+```sh
+make images
+make compose-rehearsal
+```
+
+- It prepares the overlay of the identities as `build/rehearsal-identity.json`, creates `build/rehearsal.env` with new credentials, and writes the two instances and the switches into `build/rehearsal-shape.json`. Git ignores `build/`. No file of the repository gets a switch, and `infra/docker/.env` is not read.
+- It moves the clock of the databases banking, money and payment with the file the Rust tests use, see [decision 0316](../decisions/0316-the-rehearsal-moves-the-clock-of-the-databases-and-approves-its-limits-as-two-logins.md). The databases cannot be used afterwards, which is why the project is not `jaypay-proven`.
+- It takes no address. Start it in a shell without `DATABASE_URL`, `KUBECONFIG` and every variable that begins with `PG`, `AWS_` or `SMOKE_`, with Docker on a local socket and without volumes of `jaypay-rehearsal`. Otherwise it stops with `REFUSED` and the reason before it starts anything.
+- A step that fails prints what was expected and found, and the last lines of payment-service, money-service, banking-service and remittance-service with the values of `build/rehearsal.env` taken out. The project is removed then too.
+- `make compose-rehearsal REHEARSAL_ARGS=--keep` leaves the project running after the end or a failure. Read it, then remove it:
+
+```sh
+make compose-rehearsal-down
+```
+
+The removal asks Docker for the containers, the network and the volumes with the label of the project, checks the name of each, and removes them one by one. It never prunes.
+
 ## Replace the authority
 
 Stop the old issuer using the command above. Repeat the issuer-only rehearsal with a fresh project name, such as `jaypay-proven-next`, in each `-p` argument. The fresh project gets new identity volumes and independent trust material. Retain the old volumes and application data. Resume the old issuer with its original project and files if the replacement fails.

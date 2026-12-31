@@ -8,6 +8,8 @@ import sys
 CURL_IMAGE = "curlimages/curl:8.23.0@sha256:3fb7e13e5d179a845c97d78204f3f1064d1907037f26a3ebf91710571151fd93"
 
 
+PROJECT = "jaypay-proven"
+AUDIENCES = ("banking-service", "money-service", "wallet-service")
 PORTS = {
     "gateway": {port: port for port in (8090, 8091, 8094, 8097, 8098, 8099)},
     "keycloak": {8092: 8080},
@@ -18,31 +20,32 @@ PORTS = {
 }
 
 
-def container():
-    return ["docker", "run", "--rm", "-i", "--network", "jaypay-proven_default",
+def container(project=PROJECT):
+    return ["docker", "run", "--rm", "-i", "--network", f"{project}_default",
             "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges"]
 
 
-def check_ports(rows):
+def check_ports(rows, project=PROJECT):
     bindings = {(row["Service"], port["PublishedPort"], port["TargetPort"])
                 for row in rows for port in row.get("Publishers") or []
                 if port["URL"] == "127.0.0.1" and port["Protocol"] == "tcp"}
     for name, ports in PORTS.items():
         if any((name, host, target) not in bindings for host, target in ports.items()):
-            raise SystemExit(f"Expected the local ports of {name} in jaypay-proven")
+            raise SystemExit(f"Expected the local ports of {name} in {project}")
 
 
-def require_stack():
+def require_stack(project=PROJECT, env_file="build/compose-identity.env", overlays=("build/compose-identity.json",)):
     endpoint = os.environ.get("DOCKER_HOST")
     if not endpoint or os.environ.get("DOCKER_CONTEXT"):
         endpoint = subprocess.check_output(["docker", "context", "inspect", "--format", "{{.Endpoints.docker.Host}}"], text=True).strip()
     if not endpoint.startswith("unix://"):
         raise SystemExit("The rehearsal needs a local Docker socket")
-    project = ["docker", "compose", "-p", "jaypay-proven", "--env-file", "build/compose-identity.env",
-               "-f", "infra/docker/compose.yaml", "-f", "build/compose-identity.json"]
-    running = subprocess.check_output([*project, "ps", "--status", "running", "--format", "json"], text=True)
+    compose = ["docker", "compose", "-p", project, "--env-file", env_file, "-f", "infra/docker/compose.yaml"]
+    for overlay in overlays:
+        compose.extend(["-f", overlay])
+    running = subprocess.check_output([*compose, "ps", "--status", "running", "--format", "json"], text=True)
     rows = [json.loads(line) for line in running.splitlines()]
-    check_ports(rows)
+    check_ports(rows, project)
     if socket.has_ipv6:
         for ports in PORTS.values():
             for port in ports:
@@ -52,34 +55,38 @@ def require_stack():
                         raise SystemExit(f"Another listener owns IPv6 localhost port {port}")
     names = {row["Service"] for row in rows}
     if not {"compose-identity", "postgres", "money-service", "banking-service", "wallet-service"} <= names:
-        raise SystemExit("Start the complete jaypay-proven project first")
+        raise SystemExit(f"Start the complete {project} project first")
     ids = [row["ID"] for row in rows if row["Service"].removesuffix("-jobs").endswith("-service")]
     proof = '{{range .Config.Env}}{{if eq . "SERVICE_IDENTITY=proven"}}yes{{end}}{{end}}'
     modes = subprocess.check_output(["docker", "inspect", "--format", proof, *ids], text=True)
     if modes.splitlines() != ["yes"] * len(ids):
         raise SystemExit("Every service and job must verify its callers")
     os.environ.update(no_proxy="*", NO_PROXY="*")
-    require_refusal()
+    require_refusal(project)
 
 
-def require_refusal():
+def require_refusal(project=PROJECT):
     status = subprocess.check_output(
-        [*container(), CURL_IMAGE, "--noproxy", "*", "-sS", "--max-time", "10", "-o", "/dev/null", "-w", "%{http_code}",
+        [*container(project), CURL_IMAGE, "--noproxy", "*", "-sS", "--max-time", "10", "-o", "/dev/null", "-w", "%{http_code}",
          "-H", "X-JayPay-Service: gateway", "http://money-service:8080/ledger/reconciliation"],
         stdin=subprocess.DEVNULL, text=True)
     if status != "401":
         raise SystemExit("Expected HTTP 401 for a gateway name without a token")
 
 
-def command(url):
+def command(url, project=PROJECT, audiences=AUDIENCES, instance=None):
     target = re.fullmatch(r"http://([a-z0-9-]+-service):8080/[^\s]*", url)
     if not target:
         raise ValueError("expected a Compose service URL")
     service = target[1]
-    docker = container()
+    docker = container(project)
     curl = [CURL_IMAGE, "--noproxy", "*", "-sS", "--globoff", "--path-as-is", "--max-time", "90", "-w", "\n%{http_code}"]
-    if service in ("banking-service", "money-service", "wallet-service"):
-        docker.extend(["--mount", "type=volume,src=jaypay-proven_identity-gateway,dst=/run/proof,"
+    if instance is not None:
+        if not re.fullmatch(re.escape(f"{project}-{service}-") + "[0-9]+", instance):
+            raise ValueError("expected an instance of the service in the project")
+        curl.extend(["--connect-to", f"{service}:8080:{instance}:8080"])
+    if service in audiences:
+        docker.extend(["--mount", f"type=volume,src={project}_identity-gateway,dst=/run/proof,"
                        f"volume-subpath=service-tokens/{service},readonly"])
         curl.extend(["--variable", "proof@/run/proof", "--expand-header", "X-JayPay-Service-Token: {{proof}}",
                      "-H", "X-JayPay-Service: gateway"])
