@@ -40,6 +40,13 @@ fn alone_in_a_request(payout: &Value) -> Value {
     json!({"merchantId": merchant, "payments": [payment]})
 }
 
+pub fn assert_payout_refused(refused: &Value, asked: &Value, error: &str, message: &str) {
+    assert_eq!(
+        refused,
+        &json!({ "paymentId": asked["paymentId"], "error": error, "message": message })
+    );
+}
+
 pub fn answer_of_the_one(status: StatusCode, mut answer: Value) -> (StatusCode, Value) {
     if status != StatusCode::OK {
         return (status, answer);

@@ -70,6 +70,30 @@ async fn reconciles_as_in_production(paying: &Paying) {
         money_service::RECONCILIATION_TIMING,
     );
     tokio::spawn(money_service::reconcile_every(Arc::new(reconciliations)));
+    the_first_slot_decided_its_round(money.owner.pool()).await;
+}
+
+async fn the_first_slot_decided_its_round(owner: &PgPool) {
+    let waited = Instant::now();
+    loop {
+        let decided: bool = sqlx::query_scalar(
+            "SELECT deciding_run_id IS NULL AND EXISTS (
+                 SELECT 1 FROM ledger_reconciliation_run
+                 WHERE instance = 'measured' AND outcome <> 'RUNNING')
+             FROM payout_control",
+        )
+        .fetch_one(owner)
+        .await
+        .unwrap();
+        if decided {
+            return;
+        }
+        assert!(
+            waited.elapsed() < Duration::from_secs(60),
+            "the first slot of the reconciliation did not end"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
 }
 
 async fn ends_the_reconciliation_left_open(owner: &PgPool) {
@@ -99,8 +123,8 @@ async fn the_steps_that_pay_a_merchant_of_many_payments_are_timed() {
     let payments = payments();
     let paying = Paying::start().await;
     let merchant = paying.merchant("1042", "1001").await;
-    reconciles_as_in_production(&paying).await;
     pay(&paying, &merchant, payments).await;
+    reconciles_as_in_production(&paying).await;
     paying.shows(FRIDAY, TEN).await;
     paying.in_payment("ANALYZE").await;
     let instance = paying.instance_of(1_000, Pace::default()).await;

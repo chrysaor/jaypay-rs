@@ -94,7 +94,7 @@ impl Batches {
     async fn start() -> Self {
         let postgres = Postgres::start_used_before_the_handover().await;
         let clock = Clock::at_noon(&postgres.owner().await).await;
-        let money = Money::start_on(postgres).await;
+        let money = Money::start_with_rounds_left_to_the_test(postgres).await;
         let (status, read) = money.get("/ledger/reconciliation").await;
         assert_eq!(status, StatusCode::OK, "{read}");
         money

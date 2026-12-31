@@ -582,15 +582,15 @@ async fn refuses_to_keep_back_more_than_the_merchant_owes_or_more_than_the_payou
         .record_payout(&payout_body(&second, 970, 30, Some(-1)))
         .await;
     let third = another_sale(&money, &first, 10000, 300).await;
-    let (owed, too_much) = money
-        .record_payout(&payout_body(&third, 9700, 300, Some(3881)))
-        .await;
+    let over_the_receivable = payout_body(&third, 9700, 300, Some(3881));
+    let (owed, too_much) = money.record_payout(&over_the_receivable).await;
 
     assert_eq!(over_the_payout, StatusCode::BAD_REQUEST);
     assert_eq!(below_zero, StatusCode::BAD_REQUEST);
     assert_eq!(owed, StatusCode::CONFLICT);
-    assert_refused(
+    support::payouts::assert_payout_refused(
         &too_much,
+        &over_the_receivable,
         "OFFSET_OVER_THE_RECEIVABLE",
         "The merchant owes less than the offset, so the payout was not recorded.",
     );

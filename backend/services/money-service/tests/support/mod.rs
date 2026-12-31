@@ -72,6 +72,7 @@ pub const TEST_TIMEOUT: Duration = Duration::from_secs(1);
 const LONGER_THAN_A_REQUEST: Duration = Duration::from_millis(2500);
 pub const TEST_PORTS: RangeInclusive<u16> = 61000..=65535;
 pub const RECONCILE_EVERY: Duration = Duration::from_millis(200);
+pub const ONE_SLOT_FOR_THE_WHOLE_TEST: Duration = Duration::from_secs(50 * 365 * 24 * 60 * 60);
 pub const RECONCILIATION_TIMING: ReconciliationTiming = ReconciliationTiming {
     every: RECONCILE_EVERY,
     scheduled_budget: Duration::from_secs(5),
@@ -598,7 +599,34 @@ impl Money {
     }
 
     pub async fn start_wired(postgres: Postgres, members: Members, settings: Settings) -> Self {
-        Self::start_sized(postgres, members, settings, Pool::default()).await
+        Self::start_sized(
+            postgres,
+            members,
+            settings,
+            Pool::default(),
+            RECONCILIATION_TIMING,
+        )
+        .await
+    }
+
+    pub async fn start_with_rounds_left_to_the_test(postgres: Postgres) -> Self {
+        let members = Members::default();
+        let settings = Settings {
+            business_zone: crate::support::business_zone(),
+            membership: members.start().await,
+            banking: Url::parse(NOWHERE).unwrap(),
+            request_timeout: TEST_TIMEOUT,
+            tiers: owner_tiers(),
+            approval_waits_at_most: APPROVAL_WAITS_AT_MOST,
+            holds_open: true,
+            compares_bank_balances: true,
+            failpoints: Arc::default(),
+        };
+        let timing = ReconciliationTiming {
+            every: ONE_SLOT_FOR_THE_WHOLE_TEST,
+            ..RECONCILIATION_TIMING
+        };
+        Self::start_sized(postgres, members, settings, Pool::default(), timing).await
     }
 
     pub async fn start_waiting_for_locks_on(postgres: Postgres, lock_wait: Duration) -> Self {
@@ -618,7 +646,7 @@ impl Money {
             lock_wait,
             ..Pool::default()
         };
-        Self::start_sized(postgres, members, settings, pool).await
+        Self::start_sized(postgres, members, settings, pool, RECONCILIATION_TIMING).await
     }
 
     async fn start_sized(
@@ -626,6 +654,7 @@ impl Money {
         members: Members,
         settings: Settings,
         pool: Pool,
+        timing: ReconciliationTiming,
     ) -> Self {
         let warnings = WarningsOnFailure::default();
         let metrics = Metrics::default();
@@ -643,7 +672,7 @@ impl Money {
             &metrics,
             &format!("test-{}", Uuid::new_v4().simple()),
             money_service::adapter::reconciliation::RECONCILIATION_POOL,
-            RECONCILIATION_TIMING,
+            timing,
         ));
         let reconciling =
             tokio::spawn(money_service::reconcile_every(reconciliations.clone())).abort_handle();

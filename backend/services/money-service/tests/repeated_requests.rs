@@ -127,16 +127,14 @@ async fn counts_a_payout_and_the_confirmations_sent_again() {
     let metrics = money.metrics().await;
     assert_eq!(counted(&metrics, "PAYOUT", "SAME_REQUEST"), 1, "{metrics}");
     assert_eq!(counted(&metrics, "PAYOUT", "OTHER_CONTENT"), 1, "{metrics}");
-    for request in ["TRANSFER_CONFIRMATION"] {
-        assert_eq!(
-            counted(&metrics, request, "SAME_REQUEST"),
-            1,
-            "{request} {metrics}"
-        );
-        assert_eq!(
-            counted(&metrics, request, "OTHER_CONTENT"),
-            0,
-            "{request} {metrics}"
-        );
-    }
+    assert_eq!(
+        counted(&metrics, "TRANSFER_CONFIRMATION", "SAME_REQUEST"),
+        1,
+        "{metrics}"
+    );
+    assert_eq!(
+        counted(&metrics, "TRANSFER_CONFIRMATION", "OTHER_CONTENT"),
+        0,
+        "{metrics}"
+    );
 }

@@ -63,13 +63,6 @@ fn fact(payment_id: &str, debit: &str, merchant: &str, owed: i64, recorded: &str
     })
 }
 
-fn assert_payout_refused(refused: &Value, asked: &Value, error: &str, message: &str) {
-    assert_eq!(
-        refused,
-        &json!({ "paymentId": asked["paymentId"], "error": error, "message": message })
-    );
-}
-
 async fn payout(
     money: &Money,
     payment_id: &str,
@@ -486,7 +479,7 @@ async fn refuses_a_payout_whose_payment_has_no_debit_in_the_ledger_and_writes_no
         let body = payout_body(&payment_id, &debit, &merchant, 2910);
         let (status, refused) = money.record_payout(&body).await;
         assert_eq!(status, StatusCode::CONFLICT, "{debit}");
-        assert_payout_refused(
+        support::payouts::assert_payout_refused(
             &refused,
             &body,
             "PAYMENT_DEBIT_NOT_IN_LEDGER",
@@ -543,7 +536,7 @@ async fn refuses_a_payout_that_does_not_match_the_debit_of_its_payment_and_names
         }
         let (status, refused) = money.record_payout(&body).await;
         assert_eq!(status, StatusCode::CONFLICT, "{error}");
-        assert_payout_refused(&refused, &body, error, message);
+        support::payouts::assert_payout_refused(&refused, &body, error, message);
     }
 
     assert_eq!(change_since(&money, &before).await, changes(&[]));
@@ -597,7 +590,7 @@ async fn a_payout_recorded_with_an_opening_entry_before_this_release_is_recorded
     let asked = payout_body(&payment_id, &debit, &merchant, 2910);
     let (status, refused) = money.record_payout(&asked).await;
     assert_eq!(status, StatusCode::CONFLICT, "{refused}");
-    assert_payout_refused(
+    support::payouts::assert_payout_refused(
         &refused,
         &asked,
         "PAYOUT_RECORDED_OTHERWISE",
@@ -638,7 +631,7 @@ async fn refuses_a_payout_that_reuses_a_payment_for_another_merchant_or_amount()
     ] {
         let (status, refused) = money.record_payout(&body).await;
         assert_eq!(status, StatusCode::CONFLICT);
-        assert_payout_refused(
+        support::payouts::assert_payout_refused(
             &refused,
             &body,
             "PAYOUT_RECORDED_OTHERWISE",
