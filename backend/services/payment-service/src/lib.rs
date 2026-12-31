@@ -262,8 +262,9 @@ use crate::{
         payout_account_preview::PayoutAccountPreview,
         payout_account_seed::PayoutAccountSeed,
         persistence::{
-            PAYOUTS_STOPPED, PAYOUTS_STOPPED_HELP, PgStore, PublicIdFill, WebhookFanOut,
-            left_by_the_old_sender, left_for_the_release_before, migrations,
+            OldPayouts, PAYOUTS_STOPPED, PAYOUTS_STOPPED_HELP, PgStore, PublicIdFill,
+            WebhookFanOut, left_by_the_old_sender, left_for_the_release_before, migrations,
+            old_payouts_are_kept,
         },
         reports::{self, CopyGauges, ReadModel},
         scheduled::Scheduled,
@@ -551,27 +552,43 @@ enum Migrated {
     ByThisStart,
 }
 
-fn refused_by_the_old_sender(left: &OldSenderLeft, migrated: Migrated) -> String {
+fn refused_by_the_old_sender(
+    left: &OldSenderLeft,
+    migrated: Migrated,
+    old_payouts: OldPayouts,
+) -> String {
     let changed = match migrated {
         Migrated::NotYet => "Nothing was changed",
         Migrated::ByThisStart => {
             "The migrations of this release ran, and no payment or payout was changed"
         }
     };
+    let to_do = match old_payouts {
+        OldPayouts::NotKeptYet | OldPayouts::KeptByThisStart => format!(
+            "Stop every payout, end them with payment-service 0.22.0 as {OLD_PAYOUTS_BEFORE_THIS_RELEASE} says, stop every instance of 0.22.0, then start this release"
+        ),
+        OldPayouts::KeptBefore => format!(
+            "An instance of 0.22.0 wrote them after this release kept the old payouts. Stop every payout, stop every instance of 0.22.0 and do what {OLD_PAYOUTS_BEFORE_THIS_RELEASE} says of a database that was kept before"
+        ),
+    };
     format!(
-        "{OLD_PAYOUTS_NOT_ENDED}: this database holds payouts of the sender of 0.22.0 that are not ended, and this release does not start on it. {changed}. Left: {}. Stop every payout, end them with payment-service 0.22.0 as {OLD_PAYOUTS_BEFORE_THIS_RELEASE} says, stop every instance of 0.22.0, then start this release",
+        "{OLD_PAYOUTS_NOT_ENDED}: this database holds payouts of the sender of 0.22.0 that are not ended, and this release does not start on it. {changed}. Left: {}. {to_do}",
         left.named()
     )
 }
 
-async fn ended_by_the_old_sender(database: &Database, migrated: Migrated) -> Result<(), String> {
-    let left = left_by_the_old_sender(database.pool())
+async fn ended_by_the_old_sender(
+    database: &Database,
+    migrated: Migrated,
+    old_payouts: OldPayouts,
+) -> Result<(), String> {
+    let left = left_by_the_old_sender(database.pool(), old_payouts)
         .await
         .map_err(|StoreFailed| "the store failed while what the old sender left was read")?;
     if left.nothing() {
         Ok(())
     } else {
-        Err(refused_by_the_old_sender(&left, migrated))
+        Err(refused_by_the_old_sender(&left, migrated, old_payouts))
     }
 }
 
@@ -588,9 +605,17 @@ pub async fn upgrade(database: &Database) -> Result<(), Box<dyn Error>> {
     if let Some(left) = left {
         return Err(refused(left).into());
     }
-    ended_by_the_old_sender(database, Migrated::NotYet).await?;
+    let kept_before = old_payouts_are_kept(database.pool()).await.map_err(
+        |StoreFailed| "the store failed while the copy of the old payouts was looked for",
+    )?;
+    let (before, after) = if kept_before {
+        (OldPayouts::KeptBefore, OldPayouts::KeptBefore)
+    } else {
+        (OldPayouts::NotKeptYet, OldPayouts::KeptByThisStart)
+    };
+    ended_by_the_old_sender(database, Migrated::NotYet, before).await?;
     database.migrate(migrations()).await?;
-    ended_by_the_old_sender(database, Migrated::ByThisStart).await?;
+    ended_by_the_old_sender(database, Migrated::ByThisStart, after).await?;
     Ok(())
 }
 

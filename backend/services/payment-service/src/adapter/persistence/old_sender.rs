@@ -12,36 +12,45 @@ use crate::{
 const SCHEMA: &str = "\
 SELECT EXISTS (SELECT 1 FROM information_schema.columns \
                WHERE table_schema = current_schema() AND table_name = 'payout_preparation' \
-                 AND column_name = 'batch_source') AS knows_the_batches, \
-       to_regclass('old_payout') IS NOT NULL AS keeps_the_old_payouts";
+                 AND column_name = 'batch_source') AS knows_the_batches";
+const KEPT: &str = "\
+SELECT to_regclass('old_payout') IS NOT NULL \
+       AND EXISTS (SELECT 1 FROM _sqlx_migrations WHERE version = $1 AND success)";
+pub const OLD_PAYOUTS_KEPT_BY_MIGRATION: i64 = 84;
+
+macro_rules! payouts_left {
+    () => {
+        "SELECT \
+         (SELECT count(*) FROM payout WHERE payout_status = ANY($1)) AS old_payout_open, \
+         (SELECT count(*) FROM payout WHERE payout_status = 'CLOSED_AS_NOT_PAID' \
+            AND closed_without_the_bank AND bank_answered_after_close_at IS NULL) \
+           AS old_payout_closed_without_the_bank, \
+         (SELECT count(*) FROM payout \
+          WHERE payout_status IN ('CLOSED_BUT_PAID', 'PAID_DESPITE_REFUSAL') \
+            AND acknowledged_at IS NULL) AS old_payout_not_acknowledged, \
+         (SELECT count(*) FROM payout JOIN payout_payment ON payout_payment.payout_id = payout.payout_id \
+          WHERE payout.payout_status = 'CLOSED_BUT_PAID' AND payout.claim_booked_at IS NULL \
+            AND EXISTS (SELECT 1 FROM payout_payment other \
+                        JOIN payout landed ON landed.payout_id = other.payout_id \
+                        WHERE other.payment_id = payout_payment.payment_id \
+                          AND landed.payout_id <> payout.payout_id \
+                          AND (landed.payout_status IN ('PAID', 'PAID_DESPITE_REFUSAL', 'CLOSED_AS_PAID') \
+                               OR (landed.payout_status = 'CLOSED_BUT_PAID' \
+                                   AND landed.payout_id < payout.payout_id)))) \
+           AS old_payout_claim_not_booked, \
+         (SELECT count(*) FROM payout \
+          WHERE (SELECT count(*) FROM payout_payment \
+                 WHERE payout_payment.payout_id = payout.payout_id) <> 1) \
+           AS old_payout_not_of_one_payment, \
+         (SELECT count(*) FROM payout WHERE public_id IS NULL) AS old_payout_without_a_public_id"
+    };
+}
 
 macro_rules! left {
     ($of_the_batches:expr, $more:expr) => {
         concat!(
-            "SELECT \
-             (SELECT count(*) FROM payout WHERE payout_status = ANY($1)) AS old_payout_open, \
-             (SELECT count(*) FROM payout WHERE payout_status = 'CLOSED_AS_NOT_PAID' \
-                AND closed_without_the_bank AND bank_answered_after_close_at IS NULL) \
-               AS old_payout_closed_without_the_bank, \
-             (SELECT count(*) FROM payout \
-              WHERE payout_status IN ('CLOSED_BUT_PAID', 'PAID_DESPITE_REFUSAL') \
-                AND acknowledged_at IS NULL) AS old_payout_not_acknowledged, \
-             (SELECT count(*) FROM payout JOIN payout_payment ON payout_payment.payout_id = payout.payout_id \
-              WHERE payout.payout_status = 'CLOSED_BUT_PAID' AND payout.claim_booked_at IS NULL \
-                AND EXISTS (SELECT 1 FROM payout_payment other \
-                            JOIN payout landed ON landed.payout_id = other.payout_id \
-                            WHERE other.payment_id = payout_payment.payment_id \
-                              AND landed.payout_id <> payout.payout_id \
-                              AND (landed.payout_status IN ('PAID', 'PAID_DESPITE_REFUSAL', 'CLOSED_AS_PAID') \
-                                   OR (landed.payout_status = 'CLOSED_BUT_PAID' \
-                                       AND landed.payout_id < payout.payout_id)))) \
-               AS old_payout_claim_not_booked, \
-             (SELECT count(*) FROM payout \
-              WHERE (SELECT count(*) FROM payout_payment \
-                     WHERE payout_payment.payout_id = payout.payout_id) <> 1) \
-               AS old_payout_not_of_one_payment, \
-             (SELECT count(*) FROM payout WHERE public_id IS NULL) AS old_payout_without_a_public_id, \
-             count(*) FILTER (WHERE moved) AS payment_paid_out_not_settled, \
+            payouts_left!(),
+            ", count(*) FILTER (WHERE moved) AS payment_paid_out_not_settled, \
              count(*) FILTER (WHERE NOT moved) AS payment_not_paid_out",
             $more,
             " FROM (SELECT EXISTS (SELECT 1 FROM payout_payment tried \
@@ -81,12 +90,8 @@ macro_rules! handovers_not_ended {
     };
 }
 
-const LEFT_ON_THE_SCHEMA_OF_0_22_0: &str = left!("", "");
-const LEFT_BESIDE_THE_BATCHES: &str = left!(not_of_the_batches!(), handovers_not_ended!());
-const LEFT_BESIDE_WHAT_WAS_KEPT: &str = left!(
-    not_of_the_batches!(),
-    concat!(
-        handovers_not_ended!(),
+macro_rules! changed_since_it_was_kept {
+    () => {
         ", (SELECT count(*) FROM payout \
             WHERE NOT EXISTS (SELECT 1 FROM old_payout kept \
                               WHERE kept.payout_id = payout.payout_id \
@@ -100,8 +105,17 @@ const LEFT_BESIDE_WHAT_WAS_KEPT: &str = left!(
                                      payout.closed_without_the_bank, payout.bank_answered_after_close_at, \
                                      payout.claim_booked_at))) \
              AS old_payout_changed_since_it_was_kept"
-    )
+    };
+}
+
+const LEFT_ON_THE_SCHEMA_OF_0_22_0: &str = left!("", "");
+const LEFT_BESIDE_THE_BATCHES: &str = left!(not_of_the_batches!(), handovers_not_ended!());
+const LEFT_BESIDE_WHAT_THIS_START_KEPT: &str = left!(
+    not_of_the_batches!(),
+    concat!(handovers_not_ended!(), changed_since_it_was_kept!())
 );
+const WRITTEN_SINCE_THE_PAYOUTS_WERE_KEPT: &str =
+    concat!(payouts_left!(), changed_since_it_was_kept!());
 
 fn statuses(of: impl Fn(PayoutStatus) -> bool) -> Vec<&'static str> {
     PayoutStatus::ALL
@@ -111,20 +125,46 @@ fn statuses(of: impl Fn(PayoutStatus) -> bool) -> Vec<&'static str> {
         .collect()
 }
 
-pub async fn left_by_the_old_sender(pool: &PgPool) -> Result<OldSenderLeft, StoreFailed> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OldPayouts {
+    NotKeptYet,
+    KeptByThisStart,
+    KeptBefore,
+}
+
+async fn read_only(
+    pool: &PgPool,
+) -> Result<sqlx::Transaction<'static, sqlx::Postgres>, StoreFailed> {
     let mut read = pool.begin().await.map_err(failed)?;
     sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
         .execute(&mut *read)
         .await
         .map_err(failed)?;
-    let (knows_the_batches, keeps_the_old_payouts): (bool, bool) = sqlx::query_as(SCHEMA)
+    Ok(read)
+}
+
+pub async fn old_payouts_are_kept(pool: &PgPool) -> Result<bool, StoreFailed> {
+    sqlx::query_scalar(KEPT)
+        .bind(OLD_PAYOUTS_KEPT_BY_MIGRATION)
+        .fetch_one(pool)
+        .await
+        .map_err(failed)
+}
+
+pub async fn left_by_the_old_sender(
+    pool: &PgPool,
+    old_payouts: OldPayouts,
+) -> Result<OldSenderLeft, StoreFailed> {
+    let mut read = read_only(pool).await?;
+    let knows_the_batches: bool = sqlx::query_scalar(SCHEMA)
         .fetch_one(&mut *read)
         .await
         .map_err(failed)?;
-    let counted = sqlx::query(match (knows_the_batches, keeps_the_old_payouts) {
-        (false, _) => LEFT_ON_THE_SCHEMA_OF_0_22_0,
-        (true, false) => LEFT_BESIDE_THE_BATCHES,
-        (true, true) => LEFT_BESIDE_WHAT_WAS_KEPT,
+    let counted = sqlx::query(match (old_payouts, knows_the_batches) {
+        (OldPayouts::KeptBefore, _) => WRITTEN_SINCE_THE_PAYOUTS_WERE_KEPT,
+        (OldPayouts::KeptByThisStart, _) => LEFT_BESIDE_WHAT_THIS_START_KEPT,
+        (OldPayouts::NotKeptYet, true) => LEFT_BESIDE_THE_BATCHES,
+        (OldPayouts::NotKeptYet, false) => LEFT_ON_THE_SCHEMA_OF_0_22_0,
     })
     .bind(statuses(PayoutStatus::open))
     .bind(statuses(PayoutStatus::moved_money))
