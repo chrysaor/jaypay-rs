@@ -1,3 +1,4 @@
+import re
 from uuid import UUID
 
 from image_scan import canonical_image, findings
@@ -17,7 +18,7 @@ def target(repo, child, config, platform, variant):
 
 
 def plan_target(plan):
-    require(plan["batch"] == "lab" and type(plan["epoch"]) is int and plan["epoch"] == 1)
+    require(re.fullmatch(r"lab[0-9]*", plan["batch"]) and type(plan["epoch"]) is int and plan["epoch"] == 1)
     image = plan["repo"] + "@" + plan["child"]
     require(plan["scanner"] == SCANNER.split("@")[1])
     require(plan["profile"] == "sha256:" + revision(options("os")[:-1] + [image]))
@@ -33,7 +34,7 @@ def classify(scope, initial, reference, observed, ledger, marker, plans):
         configs = {}
         for plan in plans.values():
             require(plan["scope"] == revision(scope))
-            require(all(plan[key] == plans["A"][key] for key in ("starts", "deadline", "database", "db")))
+            require(all(plan[key] == plans["A"][key] for key in ("batch", "starts", "deadline", "database", "db")))
             require(configs.setdefault(plan["child"], plan["config"]) == plan["config"])
         running = set()
         for row in ledger:
@@ -71,7 +72,8 @@ def check_report(plan, source, report, receipt, now):
         if os.get("EOSL", False) is not False or any(row["Class"] != "os-pkgs" for row in report["Results"]):
             reason = "unsupported"
             raise ValueError
-        rows = sorted({(key, item["id"], item["package"]) for item in findings(report)})
-        return dict(findings=[list(row) for row in rows], metadata=metadata(report, plan["db"], "0.76.2"))
+        raw = findings(report)
+        rows = sorted({(key, item["id"], item["package"]) for item in raw})
+        return dict(raw=raw, findings=[list(row) for row in rows], metadata=metadata(report, plan["db"], "0.76.2"))
     except INVALID:
         raise ValueError(reason) from None
