@@ -140,8 +140,20 @@ class SmokeWorkflow(unittest.TestCase):
         self.assertIn("retention-days: 1", upload)
         self.assertNotIn("always()", upload)
 
+    def test_the_rehearsal_builds_for_itself_hides_no_failure_and_always_removes_its_stack(self):
+        smoke, found, rehearsal = (WORKFLOWS / "smoke.yml").read_text().partition("\n  rehearsal:\n")
+        self.assertTrue(found)
+        self.assertNotIn("compose-rehearsal", smoke)
+        steps = rehearsal.split("\n      - ")
+        self.assertEqual(len([step for step in steps if "run: make images" in step]), 1)
+        self.assertEqual(len([step for step in steps if step == "run: make compose-rehearsal"]), 1)
+        removal, = (step for step in steps if "make compose-rehearsal-down" in step)
+        self.assertIn("if: always()", removal)
+        for term in ("continue-on-error", "SMOKE_", "GH_TOKEN", "needs:"):
+            self.assertNotIn(term, rehearsal)
+
     def test_unavailable_tool_identity_uses_the_existing_build_and_never_hides_a_compile_failure(self):
-        steps = (WORKFLOWS / "smoke.yml").read_text().split("\n      - ")
+        steps = (WORKFLOWS / "smoke.yml").read_text().partition("\n  rehearsal:\n")[0].split("\n      - ")
         prepare, = (step for step in steps if "id: prepare" in step)
         self.assertIn("steps.enable.outputs.enabled == 'true'", prepare)
         original, = (step for step in steps if "run: make images" in step)

@@ -99,3 +99,18 @@ jobs:
 
       - if: always() && steps.prepare.outputs.key != ''
         run: bash scripts/verify/smoke_build.sh cleanup
+
+  rehearsal:
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: make images
+      - name: Memory before the stack
+        run: free -m | tee -a "$GITHUB_STEP_SUMMARY"
+      - run: make compose-rehearsal
+      - if: always()
+        run: make compose-rehearsal-down
