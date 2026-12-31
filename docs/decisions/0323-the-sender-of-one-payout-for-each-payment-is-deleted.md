@@ -50,6 +50,7 @@ Option 2.
 
 - A payment that is settled again is not paid at once any more. It waits for the next run and for the batch of its merchant, at the earliest the next banking day.
 - Nothing in 0.23.0 closes the old sender at the bank or the single grant at the ledger. After a restore of one of those databases to before its closure the row is missing, and only the absence of a sender holds.
+- A payment 0.22.0 cannot pay, such as one whose account the bank refuses, is handed over by the commit `dc5714fa9262d6055d16a29fc2fceb93e1cbfd02` before the upgrade and by no release, see [the runbook](../runbooks/old-payouts-before-0-23-0.md#a-payment-0220-cannot-pay).
 - An environment that ran a candidate of 0.23.0 and has a handover that was asked and not taken, or refused, cannot be finished by a release.
 - banking-service and money-service carry routes that nothing calls until they are cleaned up.
 - A payment named `PAYOUT_QUOTED_OUTSIDE_THE_BATCHES` is paid by no release until the owner decides on a request that hands it over.

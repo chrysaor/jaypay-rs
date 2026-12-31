@@ -58,13 +58,24 @@ WHERE payment_status = 'PAID'
 | `OLD_PAYOUT_NOT_ACKNOWLEDGED` | A `CLOSED_BUT_PAID` or `PAID_DESPITE_REFUSAL` payout no person acknowledged | A person acknowledges it on the Payouts page of the settlement site of 0.22.0, which the one of 0.23.0 no longer does |
 | `OLD_PAYOUT_CLAIM_NOT_BOOKED` | A payout the bank paid beside another paid attempt of its payment, and the claim on the bank is not in the ledger | 0.22.0 books the claim in its next run |
 | `PAYMENT_PAID_OUT_NOT_SETTLED` | A `PAID` payment with an attempt that moved money | 0.22.0 settles it in its next run |
-| `PAYMENT_NOT_PAID_OUT` | A `PAID` payment the old sender quoted, started, prepared or tried and did not pay | 0.22.0 pays it out while the payouts are not stopped. Let them end before step 1. No release hands one over to the batches |
+| `PAYMENT_NOT_PAID_OUT` | A `PAID` payment the old sender quoted, started, prepared or tried and did not pay | 0.22.0 pays it out while the payouts are not stopped. Let them end before step 1. One that 0.22.0 cannot pay, such as a payout the bank refused for its account, is [handed over by a commit before 0.23.0](#a-payment-0220-cannot-pay) |
 | `OLD_PAYOUT_HANDOVER_NOT_ENDED` | A handover to the batches that was asked and not taken, or was refused | End it with the build that asked it. This release holds no handover |
 | `OLD_PAYOUT_NOT_OF_ONE_PAYMENT` | A payout with no payment or with more than one | No release wrote such a row. Stop and tell the owner with the rows |
 | `OLD_PAYOUT_WITHOUT_A_PUBLIC_ID` | A payout of before 0.20.0 without a public id | 0.22.0 gives it one, watch `jaypay_payment_public_ids_missing` |
 | `OLD_PAYOUT_CHANGED_SINCE_IT_WAS_KEPT` | A row of `payout` that `old_payout` does not hold as it is | An instance of 0.22.0 wrote after the copy. See [a payout changed after it was kept](#a-payout-changed-after-it-was-kept) |
 
 A payment that is `PAID` and that no sender touched is not counted. The batches take it.
+
+## A payment 0.22.0 cannot pay
+
+0.22.0 cannot end every payment: a payout the bank refused for its account stays refused as long as the account of the merchant is wrong. No release hands such a payment over to the batches, because the code for it was deleted before 0.23.0, decision [0323](../decisions/0323-the-sender-of-one-payout-for-each-payment-is-deleted.md). One commit of `main` does, `dc5714fa9262d6055d16a29fc2fceb93e1cbfd02`, and the whole rehearsal of the cutover passed on it.
+
+1. Tell the owner. This is a cutover on images built from a commit and not from a release.
+2. Build and run that commit and follow [its own runbook](https://github.com/chrysaor/jaypay-rs/blob/dc5714fa9262d6055d16a29fc2fceb93e1cbfd02/docs/runbooks/payout-sender-cutover.md) under a stop of every payout: the closure, then a handover of each payment that is left. From that point no instance of 0.22.0 is started again.
+3. Read the numbers again. `OLD_PAYOUT_HANDOVER_NOT_ENDED` has to be 0 too, and only that commit ends a handover.
+4. Go on with step 4 of the order above, from that commit to 0.23.0. A payment that was handed over is paid by the batch of its merchant.
+
+A payout the bank keeps processing is ended first, as that runbook says under the preview: by the answer of the bank, or by a void once the bank said that the transfer did not arrive and will not.
 
 ## A payout changed after it was kept
 
