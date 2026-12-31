@@ -2212,5 +2212,232 @@
       "NoUngrantedPaid"
     ],
     "expected": "WITNESS"
+  },
+  {
+    "case": "handover_proof_while_open",
+    "module": "SenderHandover",
+    "constants": {
+      "Rule": "ProofWhileOpen"
+    },
+    "invariants": [
+      "NotBeforeTheClosure"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "handover_proof_while_open_pays_twice",
+    "module": "SenderHandover",
+    "constants": {
+      "Rule": "ProofWhileOpen"
+    },
+    "invariants": [
+      "PaidOnce"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "handover_record_only",
+    "module": "SenderHandover",
+    "constants": {
+      "Rule": "RecordOnly"
+    },
+    "invariants": [
+      "UnknownWaits"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "handover_record_only_pays_twice",
+    "module": "SenderHandover",
+    "constants": {
+      "Rule": "RecordOnly"
+    },
+    "invariants": [
+      "PaidOnce"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "handover_bank_only",
+    "module": "SenderHandover",
+    "constants": {
+      "Rule": "BankOnly"
+    },
+    "invariants": [
+      "UnknownWaits"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "handover_bank_only_pays_twice",
+    "module": "SenderHandover",
+    "constants": {
+      "Rule": "BankOnly"
+    },
+    "invariants": [
+      "PaidOnce"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "handover_send_beside",
+    "module": "SenderHandover",
+    "constants": {
+      "Rule": "SendBesideAHandover"
+    },
+    "invariants": [
+      "MovedStaysOut"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "handover_send_beside_pays_twice",
+    "module": "SenderHandover",
+    "constants": {
+      "Rule": "SendBesideAHandover"
+    },
+    "invariants": [
+      "PaidOnce"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "handover_bank_goes_back",
+    "module": "SenderHandover",
+    "constants": {
+      "Rule": "BankGoesBack"
+    },
+    "invariants": [
+      "PaidOnce"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "handover_bank_takes_a_key_twice",
+    "module": "SenderHandover",
+    "constants": {
+      "Rule": "BankTakesAKeyTwice"
+    },
+    "invariants": [
+      "PaidOnce"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "handover_without_the_stop",
+    "module": "SenderHandover",
+    "constants": {
+      "Rule": "WithoutTheStop"
+    },
+    "invariants": [
+      "LedgerClosedUnderTheStop"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "handover_bank_first",
+    "module": "SenderHandover",
+    "constants": {
+      "Rule": "BankFirst"
+    },
+    "invariants": [
+      "BankAfterLedger"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "handover_chosen",
+    "module": "SenderHandover",
+    "constants": {
+      "Rule": "Chosen"
+    },
+    "invariants": [
+      "PaidOnce",
+      "MovedStaysOut",
+      "NotBeforeTheClosure",
+      "UnknownWaits",
+      "RefusedOnlyWhenMoved",
+      "LedgerClosedUnderTheStop",
+      "BankAfterLedger"
+    ],
+    "expected": "PASS",
+    "distinct": 1144
+  },
+  {
+    "case": "handover_hands_over",
+    "module": "SenderHandover",
+    "constants": {
+      "Rule": "Chosen"
+    },
+    "invariants": [
+      "NoHandover"
+    ],
+    "expected": "WITNESS"
+  },
+  {
+    "case": "handover_raises",
+    "module": "SenderHandover",
+    "constants": {
+      "Rule": "Chosen"
+    },
+    "invariants": [
+      "NoRaise"
+    ],
+    "expected": "WITNESS"
+  },
+  {
+    "case": "handover_refuses",
+    "module": "SenderHandover",
+    "constants": {
+      "Rule": "Chosen"
+    },
+    "invariants": [
+      "NoRefusal"
+    ],
+    "expected": "WITNESS"
+  },
+  {
+    "case": "handover_batch_paid",
+    "module": "SenderHandover",
+    "constants": {
+      "Rule": "Chosen"
+    },
+    "invariants": [
+      "NoBatchPaid"
+    ],
+    "expected": "WITNESS"
+  },
+  {
+    "case": "handover_batch_paid_after_a_restore",
+    "module": "SenderHandover",
+    "constants": {
+      "Rule": "Chosen"
+    },
+    "invariants": [
+      "NoBatchPaidAfterARestore"
+    ],
+    "expected": "WITNESS"
+  },
+  {
+    "case": "handover_old_payout_after_a_restore",
+    "module": "SenderHandover",
+    "constants": {
+      "Rule": "Chosen"
+    },
+    "invariants": [
+      "NoOldPayoutAfterARestore"
+    ],
+    "expected": "WITNESS"
+  },
+  {
+    "case": "handover_waits_for_a_lost_record",
+    "module": "SenderHandover",
+    "constants": {
+      "Rule": "Chosen"
+    },
+    "invariants": [
+      "NoWaitForALostRecord"
+    ],
+    "expected": "WITNESS"
   }
 ]
