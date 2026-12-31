@@ -377,7 +377,7 @@ copies_are_current() {
   [ "$http_status" = 200 ] && python3 - "$work/body" <<'PY'
 import json, sys
 copies = json.load(open(sys.argv[1]))["copies"]
-sys.exit(0 if len(copies) == 4 and all(copy["state"] == "CURRENT" for copy in copies) else 1)
+sys.exit(0 if len(copies) == 5 and all(copy["state"] == "CURRENT" for copy in copies) else 1)
 PY
 }
 
@@ -726,7 +726,7 @@ membership_id=$signed_up
 log "member $membership_id"
 
 log "register a bank account"
-account='{"membershipId":"'$membership_id'","bankName":"Jay Bank","bankAccountNumber":"1002-'$run'","valid":true}'
+account='{"membershipId":"'$membership_id'","bankName":"Shinhan Bank","bankAccountNumber":"1002-'$run'","valid":true}'
 request "bank account registration" POST "$banking/banking/account/register" "$(hex 16)" "$account"
 eventually 60 "the bank account never got an aggregate" bank_account_registered "$membership_id"
 
@@ -787,7 +787,7 @@ remit "smoke-newcomer-out-$run" "$receiver" "$membership_id" 1000
 [ "$http_status" = 400 ] && [ "$(json_field error)" = INVALID_SENDER ] || fail "a remittance from a member without a bank account answered HTTP $http_status: $(response)"
 wallets_total_is 17000 "$membership_id" "$receiver" || fail "a refused remittance changed the total: $(cat "$work/last")"
 as_member "$receiver" request "bank account registration of the receiver" POST "$web/api/banking/banking/account/register" "$(hex 16)" \
-  '{"membershipId":"'$receiver'","bankName":"Jay Bank","bankAccountNumber":"6002-'$run'"}'
+  '{"membershipId":"'$receiver'","bankName":"Shinhan Bank","bankAccountNumber":"6002-'$run'"}'
 remit "smoke-remit-$run" "$membership_id" "$receiver" 5000
 [ "$http_status" = 200 ] || fail "remittance returned HTTP $http_status: $(response)"
 [ "$(json_field remittanceStatus)" = COMPLETED ] || fail "remittance returned $(response)"
@@ -819,17 +819,17 @@ wallet_balance_is "$membership_id" 12000 || fail "a refused remittance moved the
 log "the receiver sends 1000 to a bank account, and it leaves the receiver's wallet"
 remittance_trace=$(hex 16)
 as_member "$receiver" request "bank remittance" POST "$web/api/remittance/remittance/request" "$remittance_trace" \
-  '{"requestId":"smoke-bank-remit-'$run'","fromMembershipId":"'$receiver'","toBankName":"Jay Bank","toBankAccountNumber":"4002-'$run'","remittanceType":1,"amount":1000}'
+  '{"requestId":"smoke-bank-remit-'$run'","fromMembershipId":"'$receiver'","toBankName":"Shinhan Bank","toBankAccountNumber":"4002-'$run'","remittanceType":1,"amount":1000}'
 [ "$(json_field remittanceStatus)" = COMPLETED ] || fail "the bank remittance returned $(response)"
 first_bank_remittance=$(cat "$work/body")
 wallet_balance_is "$receiver" 4000 || fail "the bank remittance did not leave the receiver's wallet: $(cat "$work/last")"
 as_member "$receiver" request "repeated bank remittance" POST "$web/api/remittance/remittance/request" "$(hex 16)" \
-  '{"requestId":"smoke-bank-remit-'$run'","fromMembershipId":"'$receiver'","toBankName":"Jay Bank","toBankAccountNumber":"4002-'$run'","remittanceType":1,"amount":1000}'
+  '{"requestId":"smoke-bank-remit-'$run'","fromMembershipId":"'$receiver'","toBankName":"Shinhan Bank","toBankAccountNumber":"4002-'$run'","remittanceType":1,"amount":1000}'
 [ "$(cat "$work/body")" = "$first_bank_remittance" ] || fail "the repeated bank remittance answered $(response) instead of $first_bank_remittance"
 wallet_balance_is "$receiver" 4000 || fail "a repeated bank remittance moved the receiver's wallet: $(cat "$work/last")"
 
 log "banking-service sends a transfer once per request id and answers a repeat with the first result"
-bank_transfer='{"requestId":"smoke-transfer-'$run'","toBankName":"Jay Bank","toBankAccountNumber":"4002-'$run'","moneyAmount":700}'
+bank_transfer='{"requestId":"smoke-transfer-'$run'","toBankName":"Shinhan Bank","toBankAccountNumber":"4002-'$run'","moneyAmount":700}'
 request "bank transfer" POST "$banking/banking/firmbanking/request" "$(hex 16)" "$bank_transfer"
 [ "$(json_field transferStatus)" = SUCCEEDED ] || fail "the bank transfer answered $(response)"
 company_account=$(json_field fromBankAccountNumber)
@@ -838,17 +838,17 @@ first_transfer=$(cat "$work/body")
 request "repeated bank transfer" POST "$banking/banking/firmbanking/request" "$(hex 16)" "$bank_transfer"
 [ "$(cat "$work/body")" = "$first_transfer" ] || fail "the repeated bank transfer answered $(response) instead of $first_transfer"
 expect "a reused transfer request id for another amount" 409 POST "$banking/banking/firmbanking/request" "$(hex 16)" \
-  '{"requestId":"smoke-transfer-'$run'","toBankName":"Jay Bank","toBankAccountNumber":"4002-'$run'","moneyAmount":701}'
+  '{"requestId":"smoke-transfer-'$run'","toBankName":"Shinhan Bank","toBankAccountNumber":"4002-'$run'","moneyAmount":701}'
 [ "$(json_field error)" = REQUEST_ID_REUSED ] || fail "a reused transfer request id answered $(response)"
 request "transfer to an account the bank refuses" POST "$banking/banking/firmbanking/request" "$(hex 16)" \
-  '{"requestId":"smoke-refused-transfer-'$run'","toBankName":"Jay Bank","toBankAccountNumber":"4002-'$run'-refused","moneyAmount":700}'
+  '{"requestId":"smoke-refused-transfer-'$run'","toBankName":"Shinhan Bank","toBankAccountNumber":"4002-'$run'-refused","moneyAmount":700}'
 [ "$(json_field transferStatus)" = FAILED ] || fail "a refused transfer answered $(response)"
 
 log "register a second member's bank account synchronously, the way the web site does, and top it up through the saga"
 sign_up "Smoke Sync" "smoke-sync-$run@example.com"
 sync_member=$signed_up
 as_member "$sync_member" request "synchronous bank account registration" POST "$web/api/banking/banking/account/register" "$(hex 16)" \
-  '{"membershipId":"'$sync_member'","bankName":"Jay Bank","bankAccountNumber":"2002-'$run'","valid":true}'
+  '{"membershipId":"'$sync_member'","bankName":"Shinhan Bank","bankAccountNumber":"2002-'$run'","valid":true}'
 [ -n "$(json_field aggregateIdentifier)" ] || fail "synchronous registration stored no aggregate: $(response)"
 open_wallet "$sync_member"
 request "saga top-up of the synchronously registered account" POST "$wallet/money/increase-eda" "$(hex 16)" \
@@ -861,7 +861,7 @@ wallet_top_up_is() {
   [ "$http_status" = 200 ] && [ "$(json_field status)" = "$2" ]
 }
 
-wallet_top_up='{"requestId":"smoke-wallet-'$run'","membershipId":"'$sync_member'","amount":1500,"bankName":"Jay Bank","bankAccountNumber":"2002-'$run'"}'
+wallet_top_up='{"requestId":"smoke-wallet-'$run'","membershipId":"'$sync_member'","amount":1500,"bankName":"Shinhan Bank","bankAccountNumber":"2002-'$run'"}'
 call POST "$wallet/wallet/top-ups" "$(hex 16)" "$wallet_top_up"
 log "top the second member up 1500 more through the saga of wallet-service, which credits the wallet once"
 [ "$http_status" = 200 ] && [ "$(json_field status)" = PENDING ] || fail "the top-up through wallet-service returned HTTP $http_status: $(response)"
@@ -869,7 +869,7 @@ eventually 90 "the top-up through wallet-service never reached the wallet" walle
 eventually 30 "a repeated top-up through wallet-service never answered SUCCEEDED" wallet_top_up_is "$wallet_top_up" SUCCEEDED
 wallet_balance_is "$sync_member" 5500 || fail "a repeated top-up through wallet-service changed the wallet: $(cat "$work/last")"
 expect "the requestId of a top-up through wallet-service for another amount" 409 POST "$wallet/wallet/top-ups" "$(hex 16)" \
-  '{"requestId":"smoke-wallet-'$run'","membershipId":"'$sync_member'","amount":1501,"bankName":"Jay Bank","bankAccountNumber":"2002-'$run'"}'
+  '{"requestId":"smoke-wallet-'$run'","membershipId":"'$sync_member'","amount":1501,"bankName":"Shinhan Bank","bankAccountNumber":"2002-'$run'"}'
 [ "$(json_field error)" = REQUEST_ID_REUSED ] || fail "the reused requestId of wallet-service answered $(response)"
 
 recharge_failed() {
@@ -882,7 +882,7 @@ log "a saga top-up the bank refuses ends as FAILED and leaves the wallet and the
 sign_up "Smoke Refused" "smoke-refused-$run@example.com"
 refused_member=$signed_up
 as_member "$refused_member" request "bank account registration the bank will refuse" POST "$web/api/banking/banking/account/register" "$(hex 16)" \
-  '{"membershipId":"'$refused_member'","bankName":"Jay Bank","bankAccountNumber":"5002-'$run'-refused","valid":true}'
+  '{"membershipId":"'$refused_member'","bankName":"Shinhan Bank","bankAccountNumber":"5002-'$run'-refused","valid":true}'
 open_wallet "$refused_member"
 refused_top_up='{"requestId":"smoke-refused-'$run'","targetMembershipId":"'$refused_member'","amount":3000}'
 request "saga top-up the bank refuses" POST "$wallet/money/increase-eda" "$(hex 16)" "$refused_top_up"
@@ -900,7 +900,7 @@ log "pay a corporate merchant 3000 from the wallet of 12000, at the server's fee
 sign_up "Smoke Merchant" "smoke-merchant-$run@example.com" true
 merchant=$signed_up
 as_member "$merchant" request "merchant bank account registration" POST "$web/api/banking/banking/account/register" "$(hex 16)" \
-  '{"membershipId":"'$merchant'","bankName":"Jay Bank","bankAccountNumber":"3002-'$run'","valid":true}'
+  '{"membershipId":"'$merchant'","bankName":"Shinhan Bank","bankAccountNumber":"3002-'$run'","valid":true}'
 apply_as_merchant "$merchant"
 payment_trace=$(hex 16)
 payment='{"requestId":"smoke-pay-'$run'","requestMembershipId":"'$membership_id'","franchiseId":"'$merchant'","requestPrice":3000}'
@@ -1089,7 +1089,7 @@ not_yours() {
 not_yours "member lookup of another member" GET "$web/api/membership/memberships/$receiver" "$(hex 16)"
 not_yours "the bank account of another member" GET "$web/api/banking/banking/account/$receiver" "$(hex 16)"
 not_yours "a bank account for another member" POST "$web/api/banking/banking/account/register" "$(hex 16)" \
-  '{"membershipId":"'$receiver'","bankName":"Jay Bank","bankAccountNumber":"7002-'$run'","valid":true}'
+  '{"membershipId":"'$receiver'","bankName":"Shinhan Bank","bankAccountNumber":"7002-'$run'","valid":true}'
 not_yours "the balance of another member" POST "$web/api/money/money/member-money" "$(hex 16)" '{"targetMembershipIds":["'$receiver'"]}'
 not_yours "the balances of the member and another" POST "$web/api/money/money/member-money" "$(hex 16)" \
   '{"targetMembershipIds":["'$membership_id'","'$receiver'"]}'
@@ -1131,7 +1131,7 @@ as_member "$membership_id" request "the remittances of the member" GET "$web/api
 lists "requestId=smoke-remit-$run" "toMembershipId=$receiver" remittanceStatus=COMPLETED || fail "the remittances of the member lack the one sent: $(response)"
 as_member "$receiver" request "the remittances of the receiver" GET "$web/api/remittance/remittance/$receiver?size=200" "$(hex 16)"
 lists "requestId=smoke-remit-$run" "fromMembershipId=$membership_id" remittanceStatus=COMPLETED || fail "the remittances of the receiver lack the one received: $(response)"
-lists "requestId=smoke-bank-remit-$run" toBankName="Jay Bank" || fail "the remittances of the receiver lack the bank remittance: $(response)"
+lists "requestId=smoke-bank-remit-$run" toBankName="Shinhan Bank" || fail "the remittances of the receiver lack the bank remittance: $(response)"
 as_member "$membership_id" request "the payments of the member" GET "$web/api/payment/payment/history/$membership_id?size=200" "$(hex 16)"
 lists "requestId=smoke-pay-$run" "franchiseId=$merchant" paymentStatus=PAID || lists "requestId=smoke-pay-$run" "franchiseId=$merchant" paymentStatus=SETTLED ||
   fail "the payments of the member lack the payment: $(response)"
@@ -1259,7 +1259,7 @@ as_staff VIEWER eventually 60 "the saga top-up smoke-saga-$run never showed ever
 [ "$(json_field membershipId)" = "$membership_id" ] && [ "$(json_field amount)" = 10000 ] || fail "the flow smoke-saga-$run names $(response)"
 as_staff VIEWER eventually 60 "the top-up smoke-wallet-$run of wallet-service never showed every step as SUCCEEDED" flow_is RECHARGE "smoke-wallet-$run" SUCCEEDED "" \
   "RECHARGE_REQUESTED MEMBERSHIP_CHECKED BANK_ACCOUNT_CHECKED BANK_CHARGED WALLET_INCREASED"
-! grep -q -e "2002-$run" -e "Jay Bank" "$work/body" || fail "the flow smoke-wallet-$run shows the bank account: $(response)"
+! grep -q -e "2002-$run" -e "Shinhan Bank" "$work/body" || fail "the flow smoke-wallet-$run shows the bank account: $(response)"
 as_staff VIEWER eventually 60 "the saga top-up the bank refused never failed at the charge" flow_is RECHARGE "smoke-refused-$run" FAILED BANK_CHARGED \
   "RECHARGE_REQUESTED MEMBERSHIP_CHECKED BANK_ACCOUNT_CHECKED BANK_CHARGED RECHARGE_FAILED"
 ! grep -q -e "5002-$run" -e "smoke-refused-$run@" -e "Smoke Refused" "$work/body" || fail "the flow smoke-refused-$run shows personal data: $(response)"
@@ -1277,7 +1277,7 @@ as_staff VIEWER eventually 60 "the remittance above the balance never failed at 
   "REMITTANCE_REQUESTED SENDER_DEBITED"
 as_staff VIEWER eventually 60 "the bank remittance smoke-bank-remit-$run never showed the bank transfer" flow_is REMITTANCE "smoke-bank-remit-$run" SUCCEEDED "" \
   "REMITTANCE_REQUESTED SENDER_DEBITED BANK_TRANSFERRED"
-! grep -q -e "4002-$run" -e "Jay Bank" "$work/body" || fail "the flow smoke-bank-remit-$run shows the bank account: $(response)"
+! grep -q -e "4002-$run" -e "Shinhan Bank" "$work/body" || fail "the flow smoke-bank-remit-$run shows the bank account: $(response)"
 as_staff VIEWER eventually 60 "the payment smoke-pay-$run never showed every step as SUCCEEDED" flow_is PAYMENT "smoke-pay-$run" SUCCEEDED "" \
   "PAYMENT_REQUESTED PAYER_DEBITED"
 [ "$(json_field membershipId)" = "$membership_id" ] && [ "$(json_field amount)" = 3000 ] || fail "the flow smoke-pay-$run names $(response)"
@@ -1293,12 +1293,12 @@ as_staff VIEWER expect "the event flows of a type nobody knows" 400 GET "$flows?
 
 log "the settlement job settles the payment once the bank confirms its payout"
 as_staff VIEWER eventually 90 "the settlement job never settled payment $payment_id" payment_settled "$payment_id"
-payout='{"requestId":"settlement-'$payment_id'","toBankName":"Jay Bank","toBankAccountNumber":"3002-'$run'","moneyAmount":2910}'
+payout='{"requestId":"settlement-'$payment_id'","toBankName":"Shinhan Bank","toBankAccountNumber":"3002-'$run'","moneyAmount":2910}'
 request "the payout the settlement job sent, sent again" POST "$banking/banking/firmbanking/request" "$(hex 16)" "$payout"
 [ "$(json_field transferStatus)" = SUCCEEDED ] || fail "the bank holds no settled payout for payment $payment_id: $(response)"
 [ "$(json_field fromBankAccountNumber)" = "$company_account" ] || fail "the payout of payment $payment_id left another account than the bank transfer: $(response)"
 expect "the payout id of payment $payment_id for another amount" 409 POST "$banking/banking/firmbanking/request" "$(hex 16)" \
-  '{"requestId":"settlement-'$payment_id'","toBankName":"Jay Bank","toBankAccountNumber":"3002-'$run'","moneyAmount":2911}'
+  '{"requestId":"settlement-'$payment_id'","toBankName":"Shinhan Bank","toBankAccountNumber":"3002-'$run'","moneyAmount":2911}'
 as_staff VIEWER eventually 60 "the settlement of payment $payment_id never showed every step as SUCCEEDED" flow_is SETTLEMENT "settlement-$payment_id" SUCCEEDED "" \
   "SETTLEMENT_STARTED MERCHANT_PAID_OUT PAYMENT_SETTLED"
 [ "$(json_field membershipId)" = "$merchant" ] && [ "$(json_field amount)" = 2910 ] || fail "the flow settlement-$payment_id names $(response)"
@@ -1324,7 +1324,7 @@ as_member "$membership_id" expect "a payment to a merchant without a bank accoun
 as_member "$shop" expect "the admission of a member without a bank account" 400 PUT "$web/api/payment/merchants/$shop/admission" "$(hex 16)" "$(admission_of "$shop")"
 [ "$(json_field error)" = INVALID_MERCHANT ] || fail "the admission of a member without a bank account answered $(response)"
 as_member "$shop" request "bank account registration of the shop" POST "$web/api/banking/banking/account/register" "$(hex 16)" \
-  '{"membershipId":"'$shop'","bankName":"Jay Bank","bankAccountNumber":"3003-'$run'"}'
+  '{"membershipId":"'$shop'","bankName":"Shinhan Bank","bankAccountNumber":"3003-'$run'"}'
 as_member "$membership_id" expect "a payment to a corporate member that was not admitted" 400 POST "$web/api/payment/payment/request" "$(hex 16)" \
   "$(shop_payment first)"
 [ "$(json_field error)" = INVALID_MERCHANT ] || fail "a payment to a corporate member that was not admitted answered $(response)"

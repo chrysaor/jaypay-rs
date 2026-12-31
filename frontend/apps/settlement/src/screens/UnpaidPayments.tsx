@@ -25,8 +25,10 @@ const ledgerReasons = new Set([
 ])
 
 function lastPayoutOf(payment: UnpaidPayment): string {
-  if (payment.payoutId !== null) return `Payout ${String(payment.payoutId)}, ${payment.payoutStatus ?? ''}`
-  return payment.payoutPrepared === true ? `Prepared as settlement-${String(payment.paymentId)}, no outcome yet` : 'None'
+  const batched = payment.payoutPrepared === true
+  if (payment.payoutId === null) return batched ? 'In a batch without an outcome yet' : 'None'
+  const last = `Payout ${String(payment.payoutId)}, ${payment.payoutStatus ?? ''}`
+  return batched ? `${last}, now in a batch without an outcome yet` : last
 }
 
 function SettleAgain({ payment }: { payment: UnpaidPayment }) {
@@ -86,12 +88,12 @@ export function UnpaidPayments() {
       <h1>Unpaid payments</h1>
       <p className="summary">
         Every paid payment that no settlement run has paid out to its merchant, with the reason it waits. A payment
-        leaves this list once it is settled. The alert PaidPaymentNotPaidOut fires when one has waited an hour, except
-        for a merchant that is switched off, which waits here only. Once the cause of a refusal of the ledger is fixed,
-        a settlement manager settles the payment again with a reason. A prepared payout without an outcome waits for
-        the ledger to let it go, which a stop, a verification of the round or a limit that is missing or used up holds
-        back, or for the answer of the bank, or the ledger closed it on a refusal of the bank. This list cannot tell
-        which.
+        leaves this list once it is settled. The alert PaidPaymentNotPaidOut fires when a payout is an hour past
+        due, except for a merchant that is switched off, which waits here only. A payout is due once its payment is
+        paid, and while the payouts go out in batches it is due at 09:00 of the banking day after the payment. Once the cause of a refusal of the ledger is fixed,
+        a settlement manager settles the payment again with a reason. A batch without an outcome waits for the
+        ledger to let it go, which a stop, a verification of the round or a limit that is missing or used up holds back,
+        or for the answer of the bank. This list cannot tell which.
       </p>
       <ExportMenu what="the unpaid payments" path={withFilter(exportPaths.unpaidPayments, { reason })} />
       <ErrorNotice error={unpaid.error} />

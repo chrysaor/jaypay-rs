@@ -10,6 +10,8 @@ mod leaving;
 mod not_sent;
 #[path = "payout_batches/release_before.rs"]
 mod release_before;
+#[path = "payout_batches/restored.rs"]
+mod restored;
 #[path = "payout_batches/sending.rs"]
 mod sending;
 mod support;

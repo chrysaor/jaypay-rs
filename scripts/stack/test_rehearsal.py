@@ -1,3 +1,5 @@
+import json
+import sqlite3
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
@@ -117,6 +119,25 @@ class Removal(unittest.TestCase):
             return ""
         with tempfile.TemporaryDirectory() as root, self.assertRaises(guard.Refused):
             stack.Stack(run=run, root=Path(root)).remove()
+
+
+class Shape(unittest.TestCase):
+    def test_only_the_rehearsal_makes_payments_and_a_switch_does_not_bring_the_traffic_back(self):
+        with tempfile.TemporaryDirectory() as root:
+            (Path(root) / "build").mkdir()
+            rehearsed = stack.Stack(run=lambda command, text=None: "", root=Path(root))
+            rehearsed.shape()
+            self.services(root)
+            rehearsed.switch_on("payment-service", "PAYMENT_PREPARE_PAYOUTS")
+            services = self.services(root)
+            self.assertEqual(services["payment-service"]["environment"], {"PAYMENT_PREPARE_PAYOUTS": "true"})
+
+    def services(self, root):
+        services = json.loads((Path(root) / stack.SHAPE).read_text())["services"]
+        self.assertEqual(services["traffic-generator"], {"deploy": {"replicas": 0}})
+        self.assertEqual({name: services[name]["deploy"] for name in stack.TWICE},
+                         {name: {"replicas": 2} for name in stack.TWICE})
+        return services
 
 
 class Clock(unittest.TestCase):
@@ -252,6 +273,23 @@ class Cutover(unittest.TestCase):
             cutover.woven(kept.steps(), {"a_step_the_batches_do_not_have": [("more", kept.start)]}, {})
         with self.assertRaises(SystemExit):
             cutover.woven(kept.steps(), {}, {"a_step_the_batches_do_not_have": [("more", kept.start)]})
+
+
+class TheReconciliationsOfTheLedger(unittest.TestCase):
+    def ledger(self, *runs):
+        database = sqlite3.connect(":memory:")
+        database.execute("CREATE TABLE ledger_reconciliation_run (outcome text, result text, started_at integer)")
+        database.executemany("INSERT INTO ledger_reconciliation_run VALUES (?, ?, ?)",
+                             [(*run, at) for at, run in enumerate(runs)])
+        return (database.execute(batches.RECONCILIATIONS_THAT_DID_NOT_PASS).fetchone()[0],
+                database.execute(batches.LAST_RECONCILIATION).fetchone()[0])
+
+    def test_one_that_still_runs_is_no_failure_and_not_the_last_result(self):
+        self.assertEqual(self.ledger(("COMPLETED", "PASS"), ("RUNNING", None)), (0, "PASS"))
+
+    def test_one_that_ended_without_passing_is_counted(self):
+        self.assertEqual(self.ledger(("COMPLETED", "FAIL"), ("FAILED", None), ("COMPLETED", "PASS"))[0], 2)
+        self.assertEqual(self.ledger(("COMPLETED", "PASS"), ("COMPLETED", "FAIL"))[1], "FAIL")
 
 
 if __name__ == "__main__":

@@ -60,14 +60,14 @@ Money that was on its way goes on to an end. A remittance to the member that was
 
 membership-service logs one line for each page, `A page of the members of before was checked against their bank accounts`, with the staff member and the counts.
 
-## Before you take a service back
+## Before you turn members off
 
-Read this before a rollback of banking-service or membership-service to 0.22.0 in an environment where the check ran.
+Finish the rollout first. No service is taken back to 0.22.0, see [the oldest release to go back to](release-flow.md#the-oldest-release-to-go-back-to), but an instance of 0.22.0 that still runs beside this release treats these members differently.
 
-- Nothing turns the members on again. 0.22.0 has no notice of a confirmed account, and an edit never sets the flag.
-- A banking-service of 0.22.0 answers 409 `MEMBERSHIP_NOT_VALID` to the registration of a member that is not valid. So a member the check turned off cannot register an account, and stays off, until 0.23.0 runs again.
+- Nothing turns the members on again but a confirmed account. 0.22.0 has no notice of one, and an edit never sets the flag.
+- A banking-service of 0.22.0 answers 409 `MEMBERSHIP_NOT_VALID` to the registration of a member that is not valid. The member registers again at an instance of this release.
 - The balances stay in the ledger. The refund of a payment such a member made is recorded only by a money-service of 0.23.0, and waits as `NO_WALLET_TO_RECEIVE` at one of 0.22.0.
-- Do not set `is_valid` by hand to undo the check. The rows of `membership_change` are the record, and the next release reads the flag as the check left it.
+- Do not set `is_valid` by hand to undo the check. The rows of `membership_change` are the record.
 
 So the check is the last step of the upgrade of an environment, and not one of the first.
 

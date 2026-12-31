@@ -39,6 +39,7 @@ A case that changes sides fails the step: a counterexample that is no longer fou
 | [`CaseOrder`](CaseOrder.tla) | A caller reads an attempt before a bank case opens. | Order the ledger hold and the first grant under the same obligation lock. |
 | [`Inquiry`](Inquiry.tla) | Up to two bank inquiry observations for one attempt. | Append an observation whenever it differs from the one before and retain unresolved usage. |
 | [`Cutover`](Cutover.tla) | A stopped sender transition after payout authority reaches `MONEY`. A delayed permission can still cause a late movement. | `Stopped` requires evidence for every outstanding item and denies both new and established writer and sender paths. `AfterVerification` restricts the rollback witness to a completed first verification. |
+| [`SenderHandover`](SenderHandover.tla) | One payment across the cutover of [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073): the stop, the closure at the ledger and at the bank, the old transfer with the record of banking-service and with the bank, the handover, the raise and the refusal, one batch, and one restore of the database of banking-service from a backup of before the closure. | `Chosen` proves `NOT_SENT` only after the closure at the bank and only when the record and the bank agree, and starts no old payout for a payment whose handover was asked. `ProofWhileOpen`, `RecordOnly`, `BankOnly` and `SendBesideAHandover` each drop one of these. `WithoutTheStop` and `BankFirst` drop the order of the closure. `BankGoesBack` and `BankTakesAKeyTwice` drop a promise of the bank. |
 
 [`dispatch_policy.py`](dispatch_policy.py) is the table of what may follow each set of facts about one obligation: a first send, a next send, an inquiry only, a hold or a case. It decides all 131,072 inputs and 720 orders of six facts, and fails when a send is permitted without a fence or a movement is answered with anything but its evidence or a case. It decides a new send only, never a refund or an entry of the ledger. `issued` is true once banking-service committed that the key went to the bank. A reservation whose key the bank has no record of is not issued, so its next send is still the first one.
 
@@ -82,6 +83,7 @@ A case that changes sides fails the step: a counterexample that is no longer fou
 - `inquiry_safe` checks 13 states. The weaker rules overwrite an earlier observation or release usage after a cancellation response. The conflict witness keeps a cancellation followed by reported movement in the same history.
 
 - `cutover_stopped` covers 52 distinct states. The five weaker rules move rights with a delayed grant or an unresolved transfer, retain a pooled writer or a bank credential, reopen P2 or restore legacy authority. Each breaks its named invariant. Three witnesses reach verification, stopped rollback and rollback after verification. Rollback discards the previous probe results and requires all four denials again.
+- `handover_chosen` covers 1,144 distinct states. One payment is paid at most once, a payout whose old transfer the bank received is in no batch, nothing is handed over before the closure at the bank, and a handover whose transfer is not proved stays asked, also after a restore of the database of banking-service. A proof while the bank is open, a proof by the record alone and a proof by the bank alone each pay a payment twice: the first by a request that is still on its way, the second after a restore that took the record, the third while banking-service has booked a transfer that the bank has not received. An old payout beside a handover pays twice as soon as the bank is open, which it is between the two closures and after a restore. A bank that goes back with the database, as the stand-in of this repository does, and a bank that takes one request id twice both pay twice after a restore, and no rule of the services prevents either. Seven witnesses reach a handover, a raise, a refusal, a paid batch, a paid batch after a restore, an old payout of a restored bank that is open, and a handover that waits for a record the restore took.
 
 ## What the code has to reproduce
 
@@ -122,6 +124,33 @@ Decision [0291](../../decisions/0291-a-merchant-is-paid-once-a-banking-day-by-on
 | A payout recorded by 0.22.0, and one repeated on the new route, is in no batch |
 | A process that ends while it confirms a batch leaves no confirmation, and the repeat writes all of them once |
 | A returned batch and a batch without an answer keep their payments out of the next one |
+
+`SenderHandover` stands for this code, and the tests named beside it show the same rule on the real schema:
+
+| Action or rule of the model | Code | Test |
+|---|---|---|
+| `CloseLedger` under `stop`, `CloseBank` after it | `adapter/old_payout_closure.rs` of payment-service, `adapter/payout_reservation/closure.rs` of money-service, `adapter/old_payout_sender.rs` of banking-service | `tests/old_payout_closure.rs` of payment-service |
+| `Permit`, which needs no handover that was asked | `Payouts::pay` and `carry_on` in `application.rs` of payment-service, the mark `old_payout_handover` | `the_old_sender_makes_no_new_attempt_for_a_payout_whose_handover_was_asked` |
+| `Book`, refused once the bank is closed | `adapter/old_payout_sender.rs` and `adapter/persistence.rs` of banking-service | `a_new_payout_of_the_old_sender_is_refused_after_the_closure_and_leaves_no_row`, `a_bank_restored_from_before_the_closure_books_an_old_payout_until_it_is_closed_again` |
+| `Deliver`, `BankMoves`, `BankRefuses`, `Answer` | The bank and the inquiry of banking-service | `a_payout_the_bank_moved_whose_answer_was_lost_is_not_sent_again_and_the_inquiry_settles_it` |
+| `ProvedNotSent`, `ProvedMoved` | `OldTransferProof::of` in `domain/old_transfer.rs` of banking-service, `OldPayout::judged` in `domain/old_payout.rs` of payment-service | `the_transfers_of_the_old_sender_are_proved_by_the_record_and_the_bank_only_after_the_closure`, `a_payout_that_moved_after_the_backup_is_never_proved_not_sent_while_the_bank_remembers_it` |
+| `Ask`, `HandOver`, `Raise`, `Refuse` | `adapter/old_payout_handover.rs` of payment-service, `adapter/payout_batch/handover.rs` of money-service | `tests/old_payout_handover.rs` of payment-service |
+| `MakeBatch`, which takes a payout only by its handover or its raise | `payout_preparation.batch_source`, `merchants_due` of payment-service | `a_payout_with_attempts_goes_into_a_batch_only_by_the_mark_its_handover_writes` |
+| `SendBatch`, which asks the bank under the request id first, and `BookBatch` | `adapter/payout_attempt.rs` and `adapter/dispatch_grant.rs` of banking-service | `a_batch_that_moved_is_only_asked_about_after_a_restore_while_the_bank_keeps_what_it_received` |
+| `Backup`, `Restore` | `tests/support/backup.rs` of banking-service | The tests of banking-service whose names hold `restore` |
+| `BankGoesBack` | The stand-in of the bank, whose tables are in the database of banking-service | `a_batch_of_a_bank_that_went_back_with_the_database_leaves_again_only_by_a_grant_of_the_ledger` |
+| `BankTakesAKeyTwice` | No code. The services rely on the bank for it | `the_same_old_payout_sent_to_a_restored_bank_that_is_open_reaches_the_bank_again_under_its_key` |
+
+What `SenderHandover` leaves out:
+
+- More than one payment, merchant, attempt or request id. A payment with two attempts, of which one moved, is judged by the unit tests of `OldPayout::judged` alone.
+- The payout account, its two banking days and the refusal of a designation while the bank is open.
+- A restore of the database of money-service or of payment-service, a second restore, and a restore while a request is on its way: `Restore` waits until no permit and no transfer is under way.
+- A bank that says refused and moves the money later, a return of a batch, a hold and the release of a hold. [`PayoutBatch`](PayoutBatch.tla) and [`Return`](Return.tla) have the batch after it left.
+- The limits and the grant of the ledger for a batch, which `SendBatch` takes as given while no stop is open. [`Budget`](Budget.tla) and [`Dispatch`](Dispatch.tla) have them.
+- The lock that orders a closure and a booking under way. `Book` and `CloseBank` are one step each.
+- `Raise` asks for the closure at the ledger only. The code may ask for more, and the model then allows more than the code.
+- Time. Nothing in the model has to happen, so it shows no payment that is paid in the end.
 
 ## Running one case
 

@@ -37,16 +37,21 @@ const payout = {
   outcome: null,
   waitingSeconds: 120,
 }
-const preparedPayout = {
+const newerBatch = '019f0000-0000-7000-8000-000000000041'
+const olderBatch = '019f0000-0000-7000-8000-000000000040'
+const batchPayout = {
   ...payout,
   payoutId: null,
   publicId: null,
-  requestId: 'settlement-77',
-  paymentId: 77,
+  requestId: `payout-batch-${newerBatch}`,
+  paymentId: null,
+  attempt: null,
+  paymentStatus: null,
   bankName: null,
   bankAccountNumber: null,
-  prepared: true,
-  accountRegistration: 12,
+  batchId: newerBatch,
+  payoutDay: '2026-12-07',
+  paymentCount: 3,
   transactionNumber: null,
   returnNumber: null,
 }
@@ -348,17 +353,17 @@ describe('payouts', () => {
     ]))
   })
 
-  test('pages from the mark of a prepared payout to the payouts of the old sender, whose mark is a number', async () => {
+  test('pages from the mark of a batch to the payouts of the old sender, whose mark is a number', async () => {
     const received = fakeRoutes({
       ...signedInAs('settlement-operator'),
-      [unconfirmedRoute]: { body: { payouts: [payout], nextBefore: 'prepared-41' } },
-      [`${unconfirmedRoute}&before=prepared-41`]: { body: { payouts: [{ ...payout, payoutId: 4, requestId: 'settlement-41' }], nextBefore: 4 } },
+      [unconfirmedRoute]: { body: { payouts: [payout], nextBefore: `batch-${newerBatch}` } },
+      [`${unconfirmedRoute}&before=batch-${newerBatch}`]: { body: { payouts: [{ ...payout, payoutId: 4, requestId: 'settlement-41' }], nextBefore: 4 } },
       [`${unconfirmedRoute}&before=4`]: {
         body: { payouts: [{ ...payout, payoutId: 3, requestId: 'settlement-40' }], nextBefore: null },
       },
       [refusedRoute]: { body: { payouts: [refused], nextBefore: null } },
     })
-    renderApp('/payouts?status=UNCONFIRMED&trail=prepared-41')
+    renderApp(`/payouts?status=UNCONFIRMED&trail=batch-${newerBatch}`)
     const user = userEvent.setup()
 
     const pages = () => within(screen.getByRole('navigation', { name: 'Pages' }))
@@ -380,7 +385,7 @@ describe('payouts', () => {
     expect(await screen.findByRole('row', { name: /settlement-43/ })).toBeInTheDocument()
     expect(screen.queryByRole('navigation', { name: 'Pages' })).not.toBeInTheDocument()
     expect(new Set(received.map((request) => request.url).filter((url) => url.includes('/payouts?')))).toEqual(new Set([
-      '/api/payment/settlement/payouts?status=UNCONFIRMED&size=50&before=prepared-41',
+      `/api/payment/settlement/payouts?status=UNCONFIRMED&size=50&before=batch-${newerBatch}`,
       '/api/payment/settlement/payouts?status=UNCONFIRMED&size=50&before=4',
       '/api/payment/settlement/payouts?status=UNCONFIRMED&size=50',
       '/api/payment/settlement/payouts?status=REFUSED&size=50',
@@ -389,8 +394,8 @@ describe('payouts', () => {
 
   test.each([
     ['5,4', '4'],
-    ['prepared-41,prepared-40,5', '5'],
-    ['prepared-41,prepared-40', 'prepared-40'],
+    [`batch-${newerBatch},batch-${olderBatch},5`, '5'],
+    [`batch-${newerBatch},batch-${olderBatch}`, `batch-${olderBatch}`],
   ])('a link with the trail %s opens its third page or later', async (trail, before) => {
     const received = fakeRoutes({
       ...signedInAs('settlement-operator'),
@@ -411,7 +416,7 @@ describe('payouts', () => {
     expect(await screen.findByRole('row', { name: /settlement-42/ })).toBeInTheDocument()
   })
 
-  test.each(['5,x', 'prepared-', 'prepared-0', '05', 'x'])('a trail with %s, which is no mark of a payout, opens the newest page', async (mark) => {
+  test.each(['5,x', 'batch-', 'batch-0', 'prepared-1', newerBatch, '05', 'x'])('a trail with %s, which is no mark of a payout, opens the newest page', async (mark) => {
     const received = fakeRoutes({ ...signedInAs('settlement-operator'), [unconfirmedRoute]: { body: { payouts: [payout], nextBefore: null } } })
     renderApp(`/payouts?status=UNCONFIRMED&trail=4,${mark}`)
 
@@ -422,45 +427,49 @@ describe('payouts', () => {
     ])
   })
 
-  test('a prepared payout stands beside one of the old sender with its account registration and without an action', async () => {
+  test('a batch stands beside a payout of the old sender with its payout day, how many payments it pays and no action', async () => {
     fakeRoutes({
       ...signedInAs('settlement-manager'),
-      [unconfirmedRoute]: { body: { payouts: [preparedPayout, payout], nextBefore: null } },
+      [unconfirmedRoute]: { body: { payouts: [batchPayout, payout], nextBefore: null } },
     })
     renderApp('/payouts')
 
-    const row = within(await screen.findByRole('row', { name: /settlement-77/ }))
-    expect(row.getByText('Prepared')).toBeInTheDocument()
-    expect(row.getByText('#77, attempt 1')).toBeInTheDocument()
+    const row = within(await screen.findByRole('row', { name: new RegExp(newerBatch) }))
+    expect(row.getByText('Batch of 2026-12-07')).toBeInTheDocument()
+    expect(row.getByText('3 payments')).toBeInTheDocument()
     expect(row.getByText('₩9,700')).toBeInTheDocument()
-    expect(row.getByText('Account registration 12')).toBeInTheDocument()
+    expect(row.getByText('Registered payout account')).toBeInTheDocument()
     expect(row.getByText('Not yet, 2 min')).toBeInTheDocument()
     expect(row.getByText('None')).toBeInTheDocument()
-    expect(row.getByText('PAID')).toBeInTheDocument()
+    expect(row.queryByText(/null/)).not.toBeInTheDocument()
     expect(row.queryByRole('button', { name: 'Ask the bank again' })).not.toBeInTheDocument()
     expect(row.queryByRole('textbox')).not.toBeInTheDocument()
     const old = within(screen.getByRole('row', { name: /settlement-42/ }))
     expect(old.getByText('jaybank 100-1')).toBeInTheDocument()
-    expect(old.queryByText('Prepared')).not.toBeInTheDocument()
+    expect(old.getByText('#42, attempt 1')).toBeInTheDocument()
+    expect(old.queryByText(/^Batch of/)).not.toBeInTheDocument()
     expect(old.getByRole('button', { name: 'Ask the bank again' })).toBeInTheDocument()
-    expect(screen.getByText(/A prepared payout is sent by banking-service once the ledger lets it go/)).toBeInTheDocument()
+    expect(screen.getByText(/A batch pays the payments of one merchant for one payout day in one transfer/)).toBeInTheDocument()
   })
 
-  test('a prepared payout the ledger confirmed names the transaction of the bank and the return that followed', async () => {
-    const paid = { ...preparedPayout, payoutStatus: 'PAID', paymentStatus: 'SETTLED', answeredAt: '2026-12-06T01:00:05.000Z', transactionNumber: 101 }
+  test('a batch the ledger confirmed names the transaction of the bank and the return that followed', async () => {
+    const paid = { ...batchPayout, paymentCount: 1, payoutStatus: 'PAID', answeredAt: '2026-12-06T01:00:05.000Z', transactionNumber: 101 }
     fakeRoutes({
       ...signedInAs('settlement-manager'),
       [unconfirmedRoute]: { body: { payouts: [], nextBefore: null } },
       [paidRoute]: {
-        body: { payouts: [paid, { ...paid, paymentId: 78, requestId: 'settlement-78', returnNumber: 102 }], nextBefore: null },
+        body: {
+          payouts: [paid, { ...paid, batchId: olderBatch, requestId: `payout-batch-${olderBatch}`, returnNumber: 102 }],
+          nextBefore: null,
+        },
       },
     })
     renderApp('/payouts?status=PAID')
 
-    const row = within(await screen.findByRole('row', { name: /settlement-77/ }))
+    const row = within(await screen.findByRole('row', { name: new RegExp(newerBatch) }))
     expect(row.getByText(/bank transaction 101$/)).toBeInTheDocument()
-    expect(row.getByText('SETTLED')).toBeInTheDocument()
-    const returned = within(screen.getByRole('row', { name: /settlement-78/ }))
+    expect(row.getByText('1 payment')).toBeInTheDocument()
+    const returned = within(screen.getByRole('row', { name: new RegExp(olderBatch) }))
     expect(returned.getByText(/bank transaction 101, returned as 102$/)).toBeInTheDocument()
     expect(screen.queryByRole('columnheader', { name: 'Payout action' })).not.toBeInTheDocument()
   })

@@ -22,7 +22,7 @@ use crate::{
 
 const TOKEN_USED_FOR: Duration = Duration::from_secs(40);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
-const BANK: &str = "Jay Bank";
+const BANK: &str = "Shinhan Bank";
 const ADDRESS: &str = "Traffic";
 const MEMBER_CLAIM: &str = "membership_id";
 const REPRESENTATIVE: &str = "Traffic Representative";

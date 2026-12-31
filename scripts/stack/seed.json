@@ -1,5 +1,5 @@
 {
-  "bankName": "Jay Bank",
+  "bankName": "Shinhan Bank",
   "customers": [
     {"key": "alice", "name": "Alice Kim", "email": "alice@example.com", "address": "Seoul", "corp": false, "bankAccountNumber": "SEED-0000-0001"},
     {"key": "bob", "name": "Bob Lee", "email": "bob@example.com", "address": "Seoul", "corp": false, "bankAccountNumber": "SEED-0000-0002"},
