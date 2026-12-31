@@ -99,6 +99,7 @@ flowchart LR
 | 0.19.0 | 元帳のコードが仕訳を記録する前に検査する | [0138](../../decisions/archive/0.19.0/0138-the-code-of-the-ledger-checks-an-entry-before-it-is-recorded-and-no-function-or-trigger-of-the-database-does.md) |
 | 0.19.0 | hold がウォレットの金額を確保し、引き落としはそれに触れない | [0140](../../decisions/archive/0.19.0/0140-a-hold-sets-money-of-a-wallet-aside-and-names-where-its-capture-goes.md), [0142](../../decisions/archive/0.19.0/0142-a-hold-on-what-a-merchant-is-owed-is-released-or-expires-and-is-never-captured.md) |
 | 0.19.0 | 元帳が記録した仕訳ごとに outbox で事実を一つ知らせる | [0143](../../decisions/archive/0.19.0/0143-each-posted-entry-of-the-ledger-is-told-as-one-fact-through-the-outbox.md) |
+| 0.23.0 | 決済ごとの支払いのうち終わったものは、終わった状態だけを受け付けるテーブルに保管し、終わっていないものがあるデータベースでは起動しない | [0322](../../decisions/0322-a-database-with-old-payouts-that-are-not-ended-does-not-start-and-the-ended-ones-are-kept-in-a-table-of-their-own.md) |
 
 ## 次のステップ
 

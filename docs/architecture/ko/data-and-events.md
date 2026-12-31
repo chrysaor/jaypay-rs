@@ -99,6 +99,7 @@ flowchart LR
 | 0.19.0 | 원장의 코드가 항목을 기록하기 전에 검사함 | [0138](../../decisions/archive/0.19.0/0138-the-code-of-the-ledger-checks-an-entry-before-it-is-recorded-and-no-function-or-trigger-of-the-database-does.md) |
 | 0.19.0 | hold가 지갑의 돈을 따로 잡아 두고, 차감은 그 돈을 건드리지 않음 | [0140](../../decisions/archive/0.19.0/0140-a-hold-sets-money-of-a-wallet-aside-and-names-where-its-capture-goes.md), [0142](../../decisions/archive/0.19.0/0142-a-hold-on-what-a-merchant-is-owed-is-released-or-expires-and-is-never-captured.md) |
 | 0.19.0 | 원장이 기록한 분개마다 outbox로 사실 하나를 알림 | [0143](../../decisions/archive/0.19.0/0143-each-posted-entry-of-the-ledger-is-told-as-one-fact-through-the-outbox.md) |
+| 0.23.0 | 결제 건별 지급 가운데 끝난 것은 끝난 상태만 받는 표에 보관하고, 끝나지 않은 것이 있는 데이터베이스에서는 기동하지 않음 | [0322](../../decisions/0322-a-database-with-old-payouts-that-are-not-ended-does-not-start-and-the-ended-ones-are-kept-in-a-table-of-their-own.md) |
 
 ## 다음 단계
 
