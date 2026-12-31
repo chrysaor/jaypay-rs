@@ -740,13 +740,14 @@ payment-service, table `old_payout_handover`, one row for a payment. The row is 
 | State | Recorded as | Final | What it changes | How to find it |
 | --- | --- | --- | --- | --- |
 | Asked | A row with neither `handed_over_at` nor `refused_as` | No. The same values are sent to the ledger again | No new attempt is written for the payment, neither by the old sender nor by `POST /settlement/payouts/{id}/new-attempt`, which answers as for a payout that cannot be sent again | `SELECT payment_id, run_id, asked_at FROM old_payout_handover WHERE handed_over_at IS NULL AND refused_as IS NULL` |
-| Handed over | `handed_over_at` | Yes | As asked, and the payment goes into a batch although it has attempts, and the comparison with the ledger reads its transfer from the batch | `handed_over_at IS NOT NULL AND cardinality(attempts) > 0` |
-| Raised | `handed_over_at` on a row without attempts, for a payment with a row in `payout_preparation` | Yes | As asked, and the payment has its row in `payout_preparation`, so a batch records its payout and takes it | `handed_over_at IS NOT NULL AND cardinality(attempts) = 0 AND EXISTS (SELECT 1 FROM payout_preparation raised WHERE raised.payment_id = old_payout_handover.payment_id)` |
+| Handed over | `handed_over_at` | Yes | As asked, and the payment has its row in `payout_preparation` with the `batch_source` `HANDOVER` and goes into a batch although it has attempts, and the comparison with the ledger reads its transfer from the batch | `handed_over_at IS NOT NULL AND cardinality(attempts) > 0` |
+| Raised | `handed_over_at` on a row without attempts, for a payment with a row in `payout_preparation` | Yes | As asked, and the payment has its row in `payout_preparation` with the `batch_source` `RAISE`, so a batch records its payout and takes it | `handed_over_at IS NOT NULL AND cardinality(attempts) = 0 AND EXISTS (SELECT 1 FROM payout_preparation raised WHERE raised.payment_id = old_payout_handover.payment_id)` |
 | Settled | `handed_over_at` on a row without attempts and with the amount zero, for a payment without a row in `payout_preparation` | Yes | The payment is `SETTLED`. Nothing went to the bank or was written at the ledger | `handed_over_at IS NOT NULL AND sent = 0 AND NOT EXISTS (SELECT 1 FROM payout_preparation raised WHERE raised.payment_id = old_payout_handover.payment_id)` |
 | Refused | `refused_as` with the reason of the ledger or of the bank, and `refused_at` | Yes | As asked. The payment goes into no batch and waits for a person | `refused_as IS NOT NULL` |
 
 - The claim of an attempt and the new attempt of the staff take the row lock of the payment before they look for the row, so an attempt is either in the list the row carries or is never written.
-- A payment goes into a batch with attempts only when the row has `handed_over_at` and the payment has its row in `payout_preparation`. Both are written in one statement when the ledger answered that it took the payout.
+- A run of the old sender that reaches a payment with a row and no attempt writes none, sends nothing for it, logs a warning that names the payment and goes on with the next one. The row is not changed.
+- A payment goes into a batch with attempts only when its row in `payout_preparation` has the `batch_source` `HANDOVER`. That row and `handed_over_at` are written in one statement when the ledger answered that it took the payout. A run of the batches does not read `old_payout_handover`, see [the mark of a payment of the batches](#the-mark-of-a-payment-of-the-batches).
 - A row stays asked while the old sender is not closed at the bank, a transfer proves nothing, banking-service or the ledger did not answer, or the ledger refused for a reason that is not about the payout. The same request, with the same run, goes on from there, and the ledger is sent the values of the row each time.
 - A row ends as refused when the bank says a transfer of the row moved money, `OLD_TRANSFER_MOVED`, or when the ledger refuses for a reason about the payout.
 
@@ -848,7 +849,7 @@ No step holds all payments of a merchant in memory or in one transaction. Every 
 
 | State | Row | What moves it on | When recovery gives up | What a person can do | Missing |
 | --- | --- | --- | --- | --- | --- |
-| Quoted, no answer of the ledger | `payment.payout_owed` is set, `payout_posted_at` and `settlement_hold` are null, and a row of `payout_preparation` without `claimed_at` | The next run asks the ledger again with the same quote | Never. The merchant waits as `PAYOUTS_NOT_RECORDED` | Read why money-service does not answer | None |
+| Quoted, no answer of the ledger | `payment.payout_owed` is set, `payout_posted_at` and `settlement_hold` are null, and a row of `payout_preparation` without `claimed_at` and with a `batch_source` | The next run asks the ledger again with the same quote | Never. The merchant waits as `PAYOUTS_NOT_RECORDED` | Read why money-service does not answer | None |
 | Refused by the ledger | `payment.settlement_hold` | Nothing. The other payments of the merchant are paid without it | At once | Settle it again, which takes the hold away. The next run asks the ledger again | None |
 | Recorded, waits for a batch | `payout_posted_at` is set and no row of `payout_batch_payment` leads to a batch that is open or moved | The next batch of the merchant takes it, also when the draft that had it was dropped for a stop or because its day passed | Never | Read why the merchant waits, below | None |
 | Nothing to send | `payout_owed` equals `payout_offset` | The answer of the ledger settles it in the same step. No batch has it | Never | Nothing | None |
@@ -861,6 +862,21 @@ No step holds all payments of a merchant in memory or in one transaction. Every 
 | Settled | `settled_at` is set and every payment is `SETTLED` | Nothing. It is final | Never | Nothing | None |
 | Refused, cancelled or not sent | `outcome` `REFUSED`, `CANCELLED` or `NOT_SENT`. The payments stay `PAID` | The batch of the next banking day takes them, after a refusal for the account only once the merchant changed its payout account | Never | Nothing | None |
 | Returned | `return_number` is set beside `MOVED`. The payments that were settled stay `SETTLED`, the others stay `PAID`, and all read `payoutReturned`. With one of the others `settled_at` stays null, and every run reads the batch again | The batch of a later banking day takes them, once the ledger answers that [the money may leave again](#money-that-came-back-leaves-again). Until then `payout_batch_wait` keeps the reason the ledger gave | Never | The merchant changes its payout account, if the money came back from the one it has. Staff act only on a statement that does not agree or on a hold | None |
+
+### The mark of a payment of the batches
+
+payment-service, `payout_preparation.batch_source`, payment migration `0080`, decision [0314](decisions/0314-a-payment-of-the-batches-is-marked-on-its-row-of-payout-preparation.md). A payment is of the batches when its row has no `claimed_at` and has a `batch_source`. A run reads this and neither `payout`, `payout_payment` nor `old_payout_handover` to choose its payments, to ask the ledger again, to count the payouts without an answer, to drop an amount the ledger no longer takes and to settle a payout that sends nothing. The reconciliation of the merchants, which a run waits for, still reads `payout` and `payout_payment`.
+
+| `batch_source` | Written by | In the statement that | Final |
+| --- | --- | --- | --- |
+| `QUOTE` | The quote of a run, for a `PAID` payment without `payout_owed` and without `payout_started_at` | Sets the amount, under the row lock of the payment | Yes |
+| `RAISE` | [The raise](#the-mark-of-a-handover-at-the-payment) of a payment the old sender never tried | Sets `handed_over_at` | Yes |
+| `HANDOVER` | [The handover](#the-mark-of-a-handover-at-the-payment) the ledger took | Sets `handed_over_at` | Yes |
+| null, without `claimed_at` | 0.22.0, or the migration for a row whose payment has an attempt and no handover that ended | | No. The payment is in no batch. A quote writes `QUOTE` once the payment has no amount and was not started. Find it with [the query of the runbook](runbooks/payout-sender-cutover.md#before-the-switch) |
+| null, with `claimed_at` | 0.22.0, for a payout it prepared | | Yes. The payment is in no batch |
+
+- The old sender starts no payout for a payment with a row in `payout_preparation` and writes no attempt for one whose row has a `batch_source`.
+- A quote and the start of the old sender both take the row lock of the payment and both need a payment without `payout_owed`, so one payment is started by one of them.
 
 A run hears of a return from the entries the journal of the ledger got since its place, the row of `payout_return_walk`, with [`GET /ledger/payment-entries`](api-contract.md#get-ledgerpayment-entries). In one transaction it sets `payout_batch.return_told_at` for each batch whose return a page tells and moves the place, only from the place it read from, so two instances that read the same page move it once. It asks the ledger about that batch in every run until `return_number` is stored, and about no other batch that is settled whole. A page that is not answered, does not add up or tells no `payoutEntries` moves nothing and writes why into `held_by`, and the next run reads from the same place. After a 409 `LEDGER_WENT_BACK` or another `incarnation` the next run reads from the first entry. The pages take at most 30 seconds of a run, see [0290](decisions/0290-settlement-reads-the-journal-of-the-ledger-from-its-own-place-to-hear-of-a-return.md).
 

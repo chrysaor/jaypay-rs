@@ -133,7 +133,7 @@ After the closure, read `GET /banking/old-payout-sender/transfers` with the requ
 
 ### Before the switch
 
-Settlement and the batches do not share a payment: a payout that settlement started stays with settlement, and it sends no new attempt once the switch is on. Finish those first. Both queries have to answer no row.
+Settlement and the batches do not share a payment: a payout that settlement started stays with settlement, and it sends no new attempt once the switch is on. Finish those first. The three queries have to answer no row.
 
 ```sql
 SELECT payment_id, franchise_id, payout_started_at, settlement_hold FROM payment
@@ -142,9 +142,13 @@ WHERE payment_status = 'PAID' AND payout_owed IS NOT NULL
 
 SELECT payment_id, franchise_id, requested_at FROM payment
 WHERE payment_status = 'PAID' AND approved_at IS NULL;
+
+SELECT started.payment_id, payment.franchise_id, started.started_at FROM payout_preparation started
+JOIN payment ON payment.payment_id = started.payment_id
+WHERE started.claimed_at IS NULL AND started.batch_source IS NULL AND payment.payment_status = 'PAID';
 ```
 
-A row of the first is a payout that waits for the bank, for the ledger or for a person, see [Settlement and payout](../flow-states.md#settlement-and-payout). A row of the second has no day it was approved on, so no batch takes it.
+A row of the first is a payout that waits for the bank, for the ledger or for a person, see [Settlement and payout](../flow-states.md#settlement-and-payout). A row of the second has no day it was approved on, so no batch takes it. A row of the third was written by an instance of before payment migration `0080`, or its payment had an attempt of the old sender when the migration ran, so it has [no mark of the batches](../flow-states.md#the-mark-of-a-payment-of-the-batches) and no batch takes it. No route marks it. A quote marks it once the payment has no amount. Report any other such row in [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073) and leave the batches off.
 
 ### The preview of the payouts of the old sender
 
