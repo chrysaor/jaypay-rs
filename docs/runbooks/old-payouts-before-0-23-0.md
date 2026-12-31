@@ -16,17 +16,18 @@ Every later start reads again, so a row that an instance of 0.22.0 wrote after t
 ## The order of the upgrade
 
 1. [Stop every payout](payout-stop.md) with a block of every merchant. It stays until step 6.
-2. With 0.22.0 still running, wait until the query below answers no row. End each kind as the table says.
+2. With 0.22.0 still running, wait until every number of the query below is 0. End each kind as the table says. A payout the bank answers as cancelled under the stop leaves its payment `PAID` and tried, and 0.22.0 sends the next attempt only without the stop: lift the stop, wait for the payouts to end, stop every payout again and read the query again.
 3. Check that no instance of 0.22.0 holds a request of a person that is not answered: no close, acknowledgement or new attempt is in flight.
 4. Deploy 0.23.0. Instances of 0.22.0 run beside it until the last one is replaced. The stop keeps them from starting a payout, and nothing of step 2 is left for them to follow.
-5. Check that every instance runs 0.23.0 and that the query answers no row.
+5. Check that every instance runs 0.23.0 and that every number of the query is 0.
 6. Lift the stop.
+7. Tell the merchants of before that they apply again. Until a merchant [is admitted](../api-contract.md#put-merchantsmerchantidadmission), 0.23.0 answers 400 `INVALID_MERCHANT` to its payments and pays it nothing, and what it is owed stays in the ledger, see [the limits](../limitations.md#payment-service).
 
 Do not lift the stop while an instance of 0.22.0 runs. Nothing in the schema keeps that instance from writing a payout, see [the limits](../limitations.md).
 
 ## What is left
 
-Run it in the database of payment-service on the schema of 0.22.0. On a later schema the start of payment-service tells the same numbers.
+Run it in the database of payment-service on the schema of 0.22.0. It always answers one line for each kind. `OLD_PAYOUT_CLAIM_NOT_BOOKED` is not in it, because 0.22.0 books a claim within its next run, and only the start tells whether one is left. On a later schema the start of payment-service tells the same numbers.
 
 ```sql
 SELECT 'OLD_PAYOUT_OPEN' AS left_as, count(*) FROM payout
@@ -44,7 +45,7 @@ UNION ALL
 SELECT 'OLD_PAYOUT_NOT_OF_ONE_PAYMENT', count(*) FROM payout
 WHERE (SELECT count(*) FROM payout_payment WHERE payout_payment.payout_id = payout.payout_id) <> 1
 UNION ALL
-SELECT 'PAID_PAYMENT_OF_THE_OLD_SENDER', count(*) FROM payment
+SELECT 'PAYMENT_PAID_OUT_NOT_SETTLED or PAYMENT_NOT_PAID_OUT', count(*) FROM payment
 WHERE payment_status = 'PAID'
   AND (payout_owed IS NOT NULL OR payout_started_at IS NOT NULL
        OR EXISTS (SELECT 1 FROM payout_payment WHERE payout_payment.payment_id = payment.payment_id)
@@ -53,7 +54,7 @@ WHERE payment_status = 'PAID'
 
 | Code of the start | What it is | How it ends |
 | --- | --- | --- |
-| `OLD_PAYOUT_OPEN` | A payout that is `UNCONFIRMED`, `PROCESSING` or `NEEDS_REVIEW` | 0.22.0 asks the bank until it answers. A person closes one in `NEEDS_REVIEW` on the Payouts page of the settlement site of 0.22.0 |
+| `OLD_PAYOUT_OPEN` | A payout that is `UNCONFIRMED`, `PROCESSING` or `NEEDS_REVIEW` | 0.22.0 asks the bank until it answers. A person closes one in `NEEDS_REVIEW` on the Payouts page of the settlement site of 0.22.0. While the bank answers that it still processes a payout, it stays `PROCESSING` and no page of 0.22.0 ends it: wait for the bank, or go [the way of a payment 0.22.0 cannot pay](#a-payment-0220-cannot-pay) |
 | `OLD_PAYOUT_CLOSED_WITHOUT_THE_BANK` | A payout a person closed as not paid before the bank answered, and the bank has not answered since | 0.22.0 keeps asking the bank. The row ends when the bank answers that it did not pay, or as `CLOSED_BUT_PAID` |
 | `OLD_PAYOUT_NOT_ACKNOWLEDGED` | A `CLOSED_BUT_PAID` or `PAID_DESPITE_REFUSAL` payout no person acknowledged | A person acknowledges it on the Payouts page of the settlement site of 0.22.0, which the one of 0.23.0 no longer does |
 | `OLD_PAYOUT_CLAIM_NOT_BOOKED` | A payout the bank paid beside another paid attempt of its payment, and the claim on the bank is not in the ledger | 0.22.0 books the claim in its next run |
