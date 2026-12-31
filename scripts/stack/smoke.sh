@@ -821,21 +821,9 @@ as_member "$receiver" request "repeated bank remittance" POST "$web/api/remittan
 [ "$(cat "$work/body")" = "$first_bank_remittance" ] || fail "the repeated bank remittance answered $(response) instead of $first_bank_remittance"
 wallet_balance_is "$receiver" 4000 || fail "a repeated bank remittance moved the receiver's wallet: $(cat "$work/last")"
 
-log "banking-service sends a transfer once per request id and answers a repeat with the first result"
-bank_transfer='{"requestId":"smoke-transfer-'$run'","toBankName":"Shinhan Bank","toBankAccountNumber":"4002-'$run'","moneyAmount":700}'
-request "bank transfer" POST "$banking/banking/firmbanking/request" "$(hex 16)" "$bank_transfer"
-[ "$(json_field transferStatus)" = SUCCEEDED ] || fail "the bank transfer answered $(response)"
-company_account=$(json_field fromBankAccountNumber)
-[ -n "$company_account" ] || fail "the bank transfer names no company account: $(response)"
-first_transfer=$(cat "$work/body")
-request "repeated bank transfer" POST "$banking/banking/firmbanking/request" "$(hex 16)" "$bank_transfer"
-[ "$(cat "$work/body")" = "$first_transfer" ] || fail "the repeated bank transfer answered $(response) instead of $first_transfer"
-expect "a reused transfer request id for another amount" 409 POST "$banking/banking/firmbanking/request" "$(hex 16)" \
-  '{"requestId":"smoke-transfer-'$run'","toBankName":"Shinhan Bank","toBankAccountNumber":"4002-'$run'","moneyAmount":701}'
-[ "$(json_field error)" = REQUEST_ID_REUSED ] || fail "a reused transfer request id answered $(response)"
-request "transfer to an account the bank refuses" POST "$banking/banking/firmbanking/request" "$(hex 16)" \
-  '{"requestId":"smoke-refused-transfer-'$run'","toBankName":"Shinhan Bank","toBankAccountNumber":"4002-'$run'-refused","moneyAmount":700}'
-[ "$(json_field transferStatus)" = FAILED ] || fail "a refused transfer answered $(response)"
+log "banking-service sends a transfer to a bank for remittance-service alone, and refuses the same request of any other caller"
+expect "a bank transfer that remittance-service did not ask for" 403 POST "$banking/banking/firmbanking/request" "$(hex 16)" \
+  '{"requestId":"smoke-transfer-'$run'","toBankName":"Shinhan Bank","toBankAccountNumber":"4002-'$run'","moneyAmount":700}'
 
 log "register a second member's bank account synchronously, the way the web site does, and top it up through the saga"
 sign_up "Smoke Sync" "smoke-sync-$run@example.com"
@@ -1280,12 +1268,31 @@ python3 -c 'import json, sys; flows = json.load(open(sys.argv[1]))["flows"]; ids
 as_staff VIEWER expect "the event flows of a type nobody knows" 400 GET "$flows?flowType=TRANSFER" "$(hex 16)"
 [ "$(json_field error)" = INVALID_FLOW_TYPE ] || fail "the event flows of an unknown type answered $(response)"
 
-log "a paid payment waits for the batch of its merchant and no payout of one payment is sent for it"
-as_staff VIEWER request "the payments that wait for their payout" GET "$admin/api/payment/payment/normal-status?size=200" "$(hex 16)"
-lists "paymentId=$payment_id" paymentStatus=PAID || fail "payment $payment_id does not wait for the batch of its merchant: $(response)"
-as_staff VIEWER expect "the flow of a payout of one payment for payment $payment_id" 404 GET "$flows/SETTLEMENT/settlement-$payment_id" "$(hex 16)"
+log "the payouts leave in batches: the payment stays PAID for the batch of its payout day, and no payout of one payment is sent"
+as_staff VIEWER request "the job that pays the merchants by batch" GET "$admin/api/payment/payment/jobs/pay-merchants-by-batch" "$(hex 16)"
+as_staff VIEWER request "the merchants that wait for their batch" GET "$admin/api/payment/payment/payout-progress/waits?size=200" "$(hex 16)"
+! lists "merchantId=$merchant" || fail "merchant $merchant waits for a batch before the payout day of its first payment: $(response)"
+as_member "$membership_id" request "the payments of the member after the settlement job ran" GET "$web/api/payment/payment/history/$membership_id?size=200" "$(hex 16)"
+lists "paymentId=$payment_id" paymentStatus=PAID || fail "payment $payment_id did not stay PAID for its batch: $(response)"
+as_staff VIEWER expect "the flow of a payout of one payment" 404 GET "$admin/api/event-flow/flows/SETTLEMENT/settlement-$payment_id" "$(hex 16)"
+expect "the payout of one payment, asked of the bank the way the old sender did" 403 POST "$banking/banking/firmbanking/request" "$(hex 16)" \
+  '{"requestId":"settlement-'$payment_id'","toBankName":"Shinhan Bank","toBankAccountNumber":"3002-'$run'","moneyAmount":2910}'
 [ "$(postgres_number banking "SELECT count(*) FROM bank_transfer WHERE request_id = 'settlement-$payment_id' OR request_id LIKE 'settlement-$payment_id-%'")" = 0 ] ||
   fail "the bank holds a transfer of a payout of one payment for payment $payment_id"
+as_member "$merchant" request "the merchant and its first payout account" GET "$web/api/payment/merchants/$merchant" "$(hex 16)"
+case "$(json_field payoutAccount.state)" in
+  WAITING)
+    as_member "$merchant" expect "the payout account of a merchant that waits for one" 404 GET "$web/api/banking/banking/payout-accounts/$merchant" "$(hex 16)"
+    [ "$(json_field error)" = PAYOUT_ACCOUNT_NOT_DESIGNATED ] || fail "the payout account of a merchant that waits for one answered $(response)"
+    ;;
+  DESIGNATED)
+    as_member "$merchant" request "the payout account of the merchant" GET "$web/api/banking/banking/payout-accounts/$merchant" "$(hex 16)"
+    python3 -c 'import datetime, json, sys; sys.exit(0 if datetime.datetime.fromisoformat(json.load(open(sys.argv[1]))["eligibleAt"]) > datetime.datetime.now(datetime.timezone.utc) else 1)' "$work/body" ||
+      fail "the payout account of a merchant admitted in this run is paid to already: $(response)"
+    ! grep -q "3002-$run" "$work/body" || fail "the payout account of merchant $merchant shows its whole number: $(response)"
+    ;;
+  *) fail "merchant $merchant has neither a first payout account that waits nor one that is designated: $(response)" ;;
+esac
 
 log "a viewer reads the saga top-ups of region $region"
 as_staff VIEWER eventually 60 "the region total never reached 22500" region_total_is "22500"

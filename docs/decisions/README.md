@@ -8,6 +8,7 @@ Unreleased decisions stay here until their release ships. The release column nam
 
 | # | Decision | Release | Status | Evidence |
 | --- | --- | --- | --- | --- |
+| [0324](0324-the-value-files-switch-the-payouts-by-batch-on.md) | The value files switch the payouts by batch on | 0.23.0 (unreleased) | accepted | [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073) |
 | [0323](0323-the-sender-of-one-payout-for-each-payment-is-deleted.md) | The sender of one payout for each payment is deleted | 0.23.0 (unreleased) | accepted | [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073) |
 | [0322](0322-a-database-with-old-payouts-that-are-not-ended-does-not-start-and-the-ended-ones-are-kept-in-a-table-of-their-own.md) | A database with old payouts that are not ended does not start, and the ended ones are kept in a table of their own | 0.23.0 (unreleased) | accepted | [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073) |
 | [0321](0321-the-default-compose-stack-proves-service-identity.md) | The default Compose stack proves service identity | 0.23.0 (unreleased) | accepted | [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073) |

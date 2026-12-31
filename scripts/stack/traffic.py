@@ -14,6 +14,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import business_number
 import compose_probe
@@ -55,6 +56,11 @@ UNKNOWN_EFFECT = {"REQUESTED"}
 
 ANY = None
 PAGE_SIZE = 200
+PAYOUTS_START_AT_HOUR = 9
+SATURDAY = 5
+WAITS_FOR_ITS_FIRST_PAYOUT = "NOT_TRIED"
+PAYOUT_DAY_NOT_COME = "PAYOUT_DAY_NOT_COME"
+WAITS_THAT_HOLD = {"ACCOUNT_NOT_REGISTERED"}
 EXPLAINS = {
     "top_up_bank_refuses": {},
     "top_up_bank_no_answer": {"top_up": OPEN_TOP_UP},
@@ -247,6 +253,37 @@ def explain(leftovers, ops):
     return explained, unexplained
 
 
+def earliest_payout(paid_at, zone):
+    day = paid_at.astimezone(zone).date() + datetime.timedelta(days=1)
+    while day.weekday() >= SATURDAY:
+        day += datetime.timedelta(days=1)
+    return datetime.datetime.combine(day, datetime.time(PAYOUTS_START_AT_HOUR), zone)
+
+
+def paid_at(leftover):
+    try:
+        return datetime.datetime.fromisoformat(str(leftover.get("paid_at")).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+def held_for_a_batch(leftovers, waits, now, zone):
+    held, rest = [], []
+    for leftover in leftovers:
+        paid = paid_at(leftover) if waits is not None and leftover["kind"] == "unpaid_payment" and leftover.get("state") == WAITS_FOR_ITS_FIRST_PAYOUT else None
+        if paid is None:
+            rest.append(leftover)
+        elif now < earliest_payout(paid, zone):
+            held.append({**leftover, "wait": PAYOUT_DAY_NOT_COME})
+        elif waits.get(leftover.get("payee")) in WAITS_THAT_HOLD:
+            held.append({**leftover, "wait": waits[leftover["payee"]]})
+        elif leftover.get("payee") in waits:
+            rest.append({**leftover, "state": f"{leftover['state']}, {waits[leftover['payee']]}"})
+        else:
+            rest.append(leftover)
+    return held, rest
+
+
 def seen_at(mismatch):
     try:
         return datetime.datetime.fromisoformat(str(mismatch.get("firstSeenAt")).replace("Z", "+00:00"))
@@ -254,7 +291,7 @@ def seen_at(mismatch):
         return None
 
 
-def verdict(ledger, mismatches, wallets, expected, uncertain, explained, unexplained, injected, members, answers=(), since=None):
+def verdict(ledger, mismatches, wallets, expected, uncertain, explained, unexplained, injected, members, answers=(), since=None, for_a_batch=()):
     checks = []
     if ledger is None:
         checks.append({"name": "ledger", "ok": False, "detail": "the ledger reconciliation could not be read"})
@@ -279,10 +316,13 @@ def verdict(ledger, mismatches, wallets, expected, uncertain, explained, unexpla
     over = {fault: {"injected": injected.get(fault, 0), "leftOver": len(requests)} for fault, requests in by_fault.items() if len(requests) > injected.get(fault, 0)}
     checks.append({"name": "leftovers", "ok": not unexplained and not over, "detail": {"unexplained": unexplained, "more than injected": over}})
     checks.append({"name": "answers", "ok": not answers, "detail": list(answers)[:50]})
+    by_wait = {}
+    for item in for_a_batch:
+        by_wait[item["wait"]] = by_wait.get(item["wait"], 0) + 1
     return {
         "ok": all(check["ok"] for check in checks),
         "checks": checks,
-        "leftovers": {"explained": len(explained), "unexplained": len(unexplained), "injected": injected, "explainedByFault": {fault: len(requests) for fault, requests in by_fault.items()}},
+        "leftovers": {"explained": len(explained), "unexplained": len(unexplained), "injected": injected, "explainedByFault": {fault: len(requests) for fault, requests in by_fault.items()}, "heldForABatch": by_wait},
     }
 
 
@@ -313,6 +353,7 @@ def render(report):
     leftovers = report["leftovers"]
     lines.append(f"leftovers explained by an injected fault: {leftovers['explained']}, by fault {json.dumps(leftovers['explainedByFault'], sort_keys=True)}")
     lines.append(f"faults injected: {json.dumps(leftovers['injected'], sort_keys=True)}")
+    lines.append(f"paid payments held for a batch: {json.dumps(leftovers['heldForABatch'], sort_keys=True)}")
     lines.append("PASSED" if report["ok"] else "FAILED")
     return "\n".join(lines)
 
@@ -423,6 +464,10 @@ class Traffic:
         self.admin = args.admin.rstrip("/")
         self.money_url = args.money_url
         self.compose_project = args.compose_project
+        try:
+            self.zone = ZoneInfo(args.business_zone)
+        except (ZoneInfoNotFoundError, ValueError) as unknown:
+            raise ConfigError(f"--business-zone is {args.business_zone!r}, which names no time zone") from unknown
         self.run_id = f"{time.strftime('%Y%m%d%H%M%S')}-{secrets.token_hex(3)}"
         self.credential = generated_credential()
         sites = {"admin": self.admin, "settlement": args.settlement.rstrip("/")}
@@ -723,25 +768,34 @@ class Traffic:
                 leftovers.append({"kind": "payment_review", "id": str(item["paymentId"]), "request_id": item["requestId"], "state": item["state"]})
         for item in self.every("/payment/settlement/unpaid-payments", "payments", "after"):
             if item.get("franchiseId") in mine:
-                leftovers.append({"kind": "unpaid_payment", "id": str(item["paymentId"]), "request_id": item["requestId"], "state": item["reason"]})
+                leftovers.append({"kind": "unpaid_payment", "id": str(item["paymentId"]), "request_id": item["requestId"], "state": item["reason"],
+                                  "payee": item["franchiseId"], "paid_at": item.get("paidAt")})
         for op in self.ops:
             if op.request_id not in statuses and op.answer in STORED_STATES:
                 leftovers.append({"kind": "missing", "id": op.request_id, "request_id": op.request_id, "state": f"answered {op.answer}, not listed"})
         return statuses, leftovers
 
+    def batch_waits(self):
+        path = "/payment/payment/payout-progress/waits"
+        first = self.listed(f"{path}?size={PAGE_SIZE}")
+        if not isinstance(first, dict) or not isinstance(first.get("waits"), list):
+            return None
+        return {wait["merchantId"]: wait["reason"] for wait in self.every(path, "waits", "after")}
+
     def settle(self):
         deadline = time.monotonic() + self.config.settle_timeout
         while True:
             statuses, leftovers = self.gather()
+            held, leftovers = held_for_a_batch(leftovers, self.batch_waits(), datetime.datetime.now(datetime.timezone.utc), self.zone)
             explained, unexplained = explain(leftovers, self.ops)
             if not unexplained or time.monotonic() >= deadline:
-                self.log(f"{len(unexplained)} leftovers unexplained, {len(explained)} explained by an injected fault")
-                return statuses, explained, unexplained
+                self.log(f"{len(unexplained)} leftovers unexplained, {len(explained)} explained by an injected fault, {len(held)} paid payments held for a batch")
+                return statuses, explained, unexplained, held
             self.log(f"waits for {len(unexplained)} requests in flight")
             time.sleep(SETTLE_POLL_SECONDS)
 
     def check(self):
-        statuses, explained, unexplained = self.settle()
+        statuses, explained, unexplained, for_a_batch = self.settle()
         merchants = [member for member in self.members.values() if member.kind.startswith("merchant")]
         mismatches = None
         for merchant in merchants:
@@ -773,7 +827,7 @@ class Traffic:
         for op in self.ops:
             if op.fault:
                 injected[op.fault] = injected.get(op.fault, 0) + 1
-        report = verdict(ledger, mismatches, wallets, expected, {member: ids for member, ids in uncertain.items() if member in expected}, explained, unexplained, injected, set(self.members), self.answers, self.started_at)
+        report = verdict(ledger, mismatches, wallets, expected, {member: ids for member, ids in uncertain.items() if member in expected}, explained, unexplained, injected, set(self.members), self.answers, self.started_at, for_a_batch)
         report.update(run=self.run_id, config=self.config.__dict__, scenarios=self.counts, requests=len(self.ops), throttled=self.http.throttled, sentAgain=self.sent_again, members=len(self.members), explained=explained)
         return report
 
@@ -930,6 +984,7 @@ def arguments(argv):
     parser.add_argument("--settlement", default=os.environ.get("TRAFFIC_SETTLEMENT_URL", "http://localhost:8097"))
     parser.add_argument("--money-url", default=os.environ.get("TRAFFIC_MONEY_URL"))
     parser.add_argument("--compose-project", default=os.environ.get("TRAFFIC_COMPOSE_PROJECT", compose_probe.default_project()))
+    parser.add_argument("--business-zone", default=os.environ.get("TRAFFIC_BUSINESS_ZONE", "Asia/Tokyo"))
     parser.add_argument("--env-file")
     parser.add_argument("--out", default="build/traffic")
     parser.add_argument("--list", action="store_true")

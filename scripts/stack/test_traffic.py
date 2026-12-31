@@ -1,10 +1,13 @@
 import base64
+import datetime
 import json
 import os
 import random
 import tempfile
+import types
 import unittest
 from unittest import mock
+from zoneinfo import ZoneInfo
 
 import business_number
 from traffic import (
@@ -17,8 +20,10 @@ from traffic import (
     ConfigError,
     Op,
     Traffic,
+    earliest_payout,
     expected_balances,
     explain,
+    held_for_a_batch,
     load_config,
     named_answer,
     pick,
@@ -301,6 +306,133 @@ class VerdictTest(unittest.TestCase):
         text = render(self.passing(wallets={"1": 90, "2": 0}))
         self.assertRegex(text, r"FAIL\s+wallets")
         self.assertRegex(text, r"ok\s+ledger")
+
+
+TOKYO = ZoneInfo("Asia/Tokyo")
+
+
+def in_tokyo(day, hour, minute=0):
+    return datetime.datetime(2027, 1, day, hour, minute, tzinfo=TOKYO)
+
+
+def unpaid(paid_at, payee="9", state="NOT_TRIED", payment="41"):
+    return {"kind": "unpaid_payment", "id": payment, "request_id": f"r{payment}", "state": state, "payee": payee,
+            "paid_at": paid_at.astimezone(datetime.timezone.utc).isoformat().replace("+00:00", "Z")}
+
+
+class BatchWaitTest(unittest.TestCase):
+    def held(self, leftovers, waits, now):
+        return held_for_a_batch(leftovers, waits, now, TOKYO)
+
+    def test_a_payout_is_due_no_sooner_than_nine_of_the_next_weekday_where_the_business_is(self):
+        self.assertEqual(earliest_payout(in_tokyo(13, 23, 59), TOKYO), in_tokyo(14, 9))
+        self.assertEqual(earliest_payout(in_tokyo(14, 0, 1), TOKYO), in_tokyo(15, 9))
+        for friday_to_sunday in (15, 16, 17):
+            self.assertEqual(earliest_payout(in_tokyo(friday_to_sunday, 12), TOKYO), in_tokyo(18, 9))
+        utc = datetime.datetime(2027, 1, 13, 15, 30, tzinfo=datetime.timezone.utc)
+        self.assertEqual(earliest_payout(utc, TOKYO), in_tokyo(15, 9))
+
+    def test_a_payment_whose_payout_day_has_not_come_waits_for_it_and_is_no_leftover(self):
+        waiting = unpaid(in_tokyo(13, 12))
+        held, rest = self.held([waiting], {}, in_tokyo(14, 8, 59))
+        self.assertEqual((held, rest), ([{**waiting, "wait": "PAYOUT_DAY_NOT_COME"}], []))
+        held, rest = self.held([unpaid(in_tokyo(15, 12))], {}, in_tokyo(17, 20))
+        self.assertEqual(([item["wait"] for item in held], rest), (["PAYOUT_DAY_NOT_COME"], []))
+
+    def test_a_payment_past_its_day_is_held_only_while_its_merchant_waits_for_a_payout_account(self):
+        late = unpaid(in_tokyo(13, 12))
+        held, rest = self.held([late], {"9": "ACCOUNT_NOT_REGISTERED"}, in_tokyo(14, 9))
+        self.assertEqual((held, rest), ([{**late, "wait": "ACCOUNT_NOT_REGISTERED"}], []))
+
+    def test_a_payment_past_its_day_that_nothing_names_stays_a_leftover(self):
+        late = unpaid(in_tokyo(13, 12))
+        self.assertEqual(self.held([late], {}, in_tokyo(14, 9)), ([], [late]))
+        self.assertEqual(self.held([late], {"8": "ACCOUNT_NOT_REGISTERED"}, in_tokyo(14, 9)), ([], [late]))
+
+    def test_any_other_wait_of_a_merchant_stays_a_leftover_and_names_the_wait(self):
+        late = unpaid(in_tokyo(13, 12))
+        for reason in ("BLOCKED", "OVER_THE_MAXIMUM", "LEDGER_NOT_ANSWERED", "ACCOUNT_NOT_ANSWERED", "OPEN_BATCH", "HOLIDAYS_NOT_LISTED"):
+            with self.subTest(reason=reason):
+                self.assertEqual(self.held([late], {"9": reason}, in_tokyo(14, 9)), ([], [{**late, "state": f"NOT_TRIED, {reason}"}]))
+
+    def test_a_payment_that_waits_for_anything_but_its_first_payout_is_never_held_for_a_batch(self):
+        for state in ("MERCHANT_SWITCHED_OFF", "PAYOUT_UNCONFIRMED", "PAYOUT_REFUSED", "PAYMENT_DEBIT_NOT_IN_LEDGER", "MERCHANT_PAYOUTS_STOPPED"):
+            with self.subTest(state=state):
+                other = unpaid(in_tokyo(13, 12), state=state)
+                self.assertEqual(self.held([other], {"9": "ACCOUNT_NOT_REGISTERED"}, in_tokyo(13, 13)), ([], [other]))
+
+    def test_nothing_is_held_on_a_stack_that_does_not_pay_by_batch_and_other_leftovers_pass_through(self):
+        waiting = unpaid(in_tokyo(13, 12))
+        review = {"kind": "remittance_review", "id": "7", "request_id": "r7", "state": "BANK_STILL_PROCESSING"}
+        self.assertEqual(self.held([waiting, review], None, in_tokyo(13, 13)), ([], [waiting, review]))
+        self.assertEqual(self.held([review, waiting], {}, in_tokyo(13, 13)), ([{**waiting, "wait": "PAYOUT_DAY_NOT_COME"}], [review]))
+
+    def test_a_payment_whose_time_cannot_be_read_stays_a_leftover(self):
+        broken = {**unpaid(in_tokyo(13, 12)), "paid_at": None}
+        self.assertEqual(self.held([broken], {"9": "ACCOUNT_NOT_REGISTERED"}, in_tokyo(13, 13)), ([], [broken]))
+
+    def test_the_report_counts_the_held_payments_by_what_they_wait_for_and_still_fails_on_a_leftover(self):
+        held = [{**unpaid(in_tokyo(13, 12), payment=str(n)), "wait": wait}
+                for n, wait in enumerate(("PAYOUT_DAY_NOT_COME", "PAYOUT_DAY_NOT_COME", "ACCOUNT_NOT_REGISTERED"))]
+        report = verdict(LEDGER, [], {}, {}, {}, [], [], {}, set(), for_a_batch=held)
+        self.assertTrue(report["ok"])
+        self.assertEqual(report["leftovers"]["heldForABatch"], {"ACCOUNT_NOT_REGISTERED": 1, "PAYOUT_DAY_NOT_COME": 2})
+        self.assertIn('paid payments held for a batch: {"ACCOUNT_NOT_REGISTERED": 1, "PAYOUT_DAY_NOT_COME": 2}', render(report))
+        late = unpaid(in_tokyo(13, 12))
+        report = verdict(LEDGER, [], {}, {}, {}, [], [late], {}, set(), for_a_batch=held)
+        self.assertFalse(report["ok"])
+        self.assertEqual(verdict(LEDGER, [], {}, {}, {}, [], [], {}, set())["leftovers"]["heldForABatch"], {})
+
+
+class BatchWaitReadTest(unittest.TestCase):
+    def traffic(self, pages):
+        traffic = Traffic.__new__(Traffic)
+        traffic.listed = lambda path: pages.get(path)
+        return traffic
+
+    def test_reads_what_every_merchant_waits_for(self):
+        base = "/payment/payment/payout-progress/waits?size=200"
+        traffic = self.traffic({
+            base: {"waits": [{"merchantId": "9", "reason": "ACCOUNT_NOT_REGISTERED"}], "nextAfter": "5.9"},
+            f"{base}&after=5.9": {"waits": [{"merchantId": "8", "reason": "BLOCKED"}], "nextAfter": None},
+        })
+        self.assertEqual(traffic.batch_waits(), {"9": "ACCOUNT_NOT_REGISTERED", "8": "BLOCKED"})
+
+    def test_a_stack_that_does_not_answer_with_the_waits_holds_nothing_for_a_batch(self):
+        base = "/payment/payment/payout-progress/waits?size=200"
+        self.assertIsNone(self.traffic({base: {"error": "INTERNAL_SERVER_ERROR"}}).batch_waits())
+        self.assertIsNone(self.traffic({}).batch_waits())
+        self.assertEqual(self.traffic({base: {"waits": [], "nextAfter": None}}).batch_waits(), {})
+
+    def test_an_unpaid_payment_is_gathered_with_its_merchant_and_the_time_it_was_paid(self):
+        traffic = Traffic.__new__(Traffic)
+        traffic.members = {"9": None}
+        traffic.ops = []
+        rows = {"/payment/settlement/unpaid-payments": [
+            {"paymentId": 41, "requestId": "r41", "franchiseId": "9", "reason": "NOT_TRIED", "paidAt": "2027-01-13T03:00:00Z"},
+            {"paymentId": 42, "requestId": "r42", "franchiseId": "7", "reason": "NOT_TRIED", "paidAt": "2027-01-13T03:00:00Z"}]}
+        traffic.every = lambda path, name, cursor: rows.get(path, [])
+        _, leftovers = traffic.gather()
+        self.assertEqual(leftovers, [{"kind": "unpaid_payment", "id": "41", "request_id": "r41", "state": "NOT_TRIED",
+                                      "payee": "9", "paid_at": "2027-01-13T03:00:00Z"}])
+
+    def test_the_report_counts_what_is_held_for_a_batch_after_the_mismatches_of_the_merchants_were_read(self):
+        traffic = Traffic.__new__(Traffic)
+        held = [{"kind": "unpaid_payment", "id": "41", "request_id": "r41", "state": "NOT_TRIED", "wait": "PAYOUT_DAY_NOT_COME"}]
+        traffic.settle = lambda: ({}, [], [], held)
+        traffic.members = {}
+        traffic.ops = []
+        traffic.answers = []
+        traffic.started_at = None
+        traffic.run_id = "run"
+        traffic.config = types.SimpleNamespace()
+        traffic.counts = {}
+        traffic.sent_again = 0
+        traffic.http = types.SimpleNamespace(throttled=0)
+        traffic.listed = lambda path: {"mismatches": []}
+        traffic.internal = lambda path: (200, LEDGER)
+        traffic.as_staff = lambda method, path, body=None: (200, [])
+        self.assertEqual(traffic.check()["leftovers"]["heldForABatch"], {"PAYOUT_DAY_NOT_COME": 1})
 
 
 class ReportFileTest(unittest.TestCase):
