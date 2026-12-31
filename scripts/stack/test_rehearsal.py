@@ -4,6 +4,7 @@ import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest import mock
 
 from rehearsal import batches, clock, guard, limits, stack
 
@@ -189,6 +190,28 @@ class Clock(unittest.TestCase):
             clock.moved(timedelta(days=3), now + timedelta(days=2), now)
         self.assertIn("WHERE by <", clock.move_statement(moved))
         self.assertNotIn("now()", clock.move_statement(moved).replace("pg_catalog.", ""))
+
+
+class TheServicesOnTheClock(unittest.TestCase):
+    def test_every_service_that_reads_a_moved_database_starts_again_after_the_clock_is_installed(self):
+        done = []
+
+        class Recorded:
+            def switch_on(self, service, *_):
+                done.append(service)
+
+            def roll(self, *services):
+                done.extend(services)
+
+        step = batches.Batches(Recorded())
+        step.every_instance = lambda *_: None
+        step.stopped = lambda: {"stopped": True}
+        with mock.patch.object(clock, "install", lambda _: done.append("clock")):
+            step.switch_on_the_accounts()
+
+        after = set(done[done.index("clock") + 1:])
+        self.assertEqual({f"{database}-service" for database in clock.DATABASES} - after, set())
+        self.assertLessEqual({"money-service-jobs", "payment-service-jobs"}, after)
 
 
 class Limits(unittest.TestCase):

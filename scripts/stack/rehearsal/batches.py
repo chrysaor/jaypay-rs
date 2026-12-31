@@ -154,6 +154,7 @@ class Batches:
         self.every_instance("money-service", "does not have the grants", self.grants_answer(True))
         self.stack.switch_on("banking-service", "BANKING_PAYOUT_ACCOUNTS")
         self.every_instance("banking-service", "does not have the payout accounts", self.accounts_answer(True))
+        self.stack.roll("payment-service")
         self.every_instance("payment-service", "does not seed", self.seeds())
         self.stack.roll("money-service-jobs", "payment-service-jobs")
         expect(self.stopped()["stopped"], True, "the stop after the instances started again")
