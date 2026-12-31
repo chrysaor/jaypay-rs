@@ -115,21 +115,21 @@ class People:
         self.keycloak("POST", f"/users/{user}/role-mappings/realm", [self.keycloak("GET", f"/roles/{role}") for role in roles])
         return Person("staff", "jaypay-admin-console", name, credential)
 
-    def join(self, kind, bank=LISTED_BANK[0]):
+    def join(self, kind, bank=LISTED_BANK[0], ending=""):
         self.joined += 1
         email = f"rehearsal-{self.run}-{self.joined}@example.com"
         self.call(None, "POST", f"{WEB}/api/membership/memberships",
                   {"name": f"Rehearsal {kind} {self.joined}", "email": email, "password": self.credential,
                    "address": "Rehearsal", "corp": False}, what=f"the sign-up of {email}")
         person = Person("customer", "jaypay-customer-site", email, self.credential)
-        member = Member(person, claim(person.token(), "membership_id"), f"RHS-{self.run}-{self.joined}", bank)
+        member = Member(person, claim(person.token(), "membership_id"), f"RHS-{self.run}-{self.joined}{ending}", bank)
         self.call(person, "POST", f"{WEB}/api/banking/banking/account/register",
                   {"membershipId": member.id, "bankName": bank, "bankAccountNumber": member.account},
                   what=f"the bank account of {email}")
         return member
 
-    def merchant(self, bank=LISTED_BANK[0]):
-        member = self.join("merchant", bank)
+    def merchant(self, bank=LISTED_BANK[0], ending=""):
+        member = self.join("merchant", bank, ending)
         operator = self.staff("OPERATOR")
         path = f"{ADMIN}/api/membership/memberships/{member.id}"
         _, found = self.call(operator, "GET", path)

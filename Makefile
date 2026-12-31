@@ -441,7 +441,6 @@ dependency-images:
 .PHONY: compose-rehearsal compose-rehearsal-down
 compose-rehearsal:
 	@mkdir -p build
-	@echo '{}' >build/rehearsal-identity.json
 	python3 scripts/stack/rehearsal.py $(REHEARSAL_ARGS)
 
 compose-rehearsal-down:
