@@ -449,6 +449,10 @@ impl Payment {
             router
                 .merge(previewed)
                 .merge(payment_service::old_payout_preview(database.pool().clone()))
+                .merge(payment_service::old_payout_forecast(
+                    database.pool().clone(),
+                    BusinessZone::named("Asia/Tokyo").unwrap(),
+                ))
                 .merge(
                     payment_service::old_payout_handover(
                         payments.clone(),
