@@ -16,6 +16,7 @@ from runtime_health_cases import exercise
 from runtime_intake import binding, daily_snapshot, runtime_snapshot, target_key
 from runtime_inventory import require
 from runtime_notice_recovery import Provider, docker, postgres, query
+from runtime_watch_replay import watch_cases
 from test_runtime_inventory import AMD, ARM, REPO, fixture
 from test_runtime_reports import FIXED, NOW, scan
 
@@ -136,6 +137,9 @@ def run():
         for name in ("runtime_notice", "runtime_intake", "runtime_health", "runtime_health_delivery"):
             admin(Path(__file__).with_name(name + ".sql").read_text())
         admin("CREATE DATABASE health TEMPLATE postgres")
+        admin("CREATE DATABASE watch TEMPLATE postgres")
+        watch = partial(query, container, "watch", stderr=subprocess.PIPE)
+        watch_cases(watch, *schedule(), Simulated(), NOW)
         exercise(admin)
         totals = rehearsal(container, admin)
         require("PRIVATE-CANARY" not in docker("logs", container, stderr=subprocess.STDOUT))

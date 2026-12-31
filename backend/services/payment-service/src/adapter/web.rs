@@ -1381,6 +1381,11 @@ async fn close_review<S: PaymentUseCases>(
     }
 }
 
+fn run_of_the_cutover(sent: Sent<String>) -> Option<uuid::Uuid> {
+    let run = sent.read().ok().flatten()?;
+    uuid::Uuid::parse_str(&run).ok().filter(|run| !run.is_nil())
+}
+
 fn review_reason(sent: &ReasonSent, headers: &HeaderMap) -> Result<Reason, Box<Response>> {
     let reason = staff::staff_reason(sent.clone(), headers)?;
     let Some(code) = ReasonCode::parse(reason.code) else {

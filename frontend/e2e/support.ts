@@ -70,7 +70,7 @@ export async function applyAsMerchant(page: Page, name: string, membershipId: st
   await signInAtKeycloak(page, name)
   await page.getByRole('link', { name: 'Merchant', exact: true }).click()
   const form = page.getByRole('region', { name: 'Apply as a merchant' })
-  await expect(form.getByText('Payouts go to', { exact: true })).toBeVisible()
+  await expect(form.getByText('Linked bank account', { exact: true })).toBeVisible()
   await form.getByLabel('Business registration number').fill(businessNumberOf(membershipId))
   await form.getByLabel('Name of the representative').fill(`${name} Representative`)
   await form.getByLabel('I accept the merchant terms of JayPay').check()

@@ -15,9 +15,8 @@ use jaypay_common::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tracing::{error, warn};
-use uuid::Uuid;
 
-use super::{INVALID_REQUEST, read, review_reason};
+use super::{INVALID_REQUEST, read, review_reason, run_of_the_cutover};
 use crate::adapter::{
     old_payout_closure::{Closure, OldPayoutClosures, Side},
     settlement_site::{self, SettlementRole},
@@ -79,13 +78,7 @@ async fn close(
         Ok(fields) => fields,
         Err(refused) => return refused.answer(uri.path()),
     };
-    let Some(run_id) = fields
-        .run_id
-        .read()
-        .ok()
-        .flatten()
-        .and_then(|run| Uuid::parse_str(&run).ok())
-    else {
+    let Some(run_id) = run_of_the_cutover(fields.run_id) else {
         return INVALID_REQUEST.answer(StatusCode::BAD_REQUEST);
     };
     if fields.irreversible != Some(Value::Bool(true)) {

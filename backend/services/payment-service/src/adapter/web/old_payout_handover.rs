@@ -15,9 +15,8 @@ use jaypay_common::{
 use serde::Deserialize;
 use serde_json::json;
 use tracing::error;
-use uuid::Uuid;
 
-use super::{INVALID_REQUEST, instant, read, review_reason};
+use super::{INVALID_REQUEST, instant, read, review_reason, run_of_the_cutover};
 use crate::adapter::{
     old_payout_handover::{Handover, HandoverFailed, OldPayoutHandovers},
     settlement_site::{self, SettlementRole},
@@ -84,13 +83,7 @@ async fn hand_over(
         Ok(fields) => fields,
         Err(refused) => return refused.answer(uri.path()),
     };
-    let Some(run_id) = fields
-        .run_id
-        .read()
-        .ok()
-        .flatten()
-        .and_then(|run| Uuid::parse_str(&run).ok())
-    else {
+    let Some(run_id) = run_of_the_cutover(fields.run_id) else {
         return INVALID_REQUEST.answer(StatusCode::BAD_REQUEST);
     };
     let reason = match review_reason(&fields.reason, &headers) {

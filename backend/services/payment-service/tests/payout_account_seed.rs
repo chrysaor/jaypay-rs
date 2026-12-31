@@ -599,6 +599,12 @@ async fn only_an_admin_with_a_run_and_a_reason_seeds() {
             "INVALID_REQUEST",
         ),
         (
+            asking(&at, "", "admin-kim", "settlement-admin")
+                .json(&reasons("00000000-0000-0000-0000-000000000000")),
+            StatusCode::BAD_REQUEST,
+            "INVALID_REQUEST",
+        ),
+        (
             asking(&at, "", "admin-kim", "settlement-admin").json(&json!({ "runId": RUN })),
             StatusCode::BAD_REQUEST,
             "REVIEW_REASON_REQUIRED",

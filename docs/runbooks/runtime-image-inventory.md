@@ -186,6 +186,12 @@ The sweep checks each due batch against the expected schedule, including a batch
 
 Expect `issues` to be 1 and `alerts` to be 2. Two held batches share a simulated security issue and each receives one alert. The completed batch adds no alert. `detection_ms` measures the first sweep that recovers missing work. `recovery_ms` measures the subsequent replay and reconciliation exercise. Both durations describe the local fixture under test.
 
+### Rehearse Pod watch recovery
+
+The same command exercises a single watch reader with synthetic Pod events. Each batch starts at the resource version of a trusted list. Disposable PostgreSQL commits the checkpoint together with each observation, which contains only event type, Pod UID and resource version. A reconnect resumes from the committed version and assigns a new generation so the previous reader cannot write.
+
+The reader checks scope permission on open, at each event and when the caller polls while idle. A denied check closes the stream, including one that Kubernetes still allows to send events. The check and event processing occur separately, so revocation takes effect when the reader detects it. An expired resource version, denied permission or malformed event holds the batch. A new list can start a fresh batch. The earlier hold remains across restarts. This separate database has no proof of complete watch coverage. It holds even a batch with both scan reports if the reader never starts or coverage remains unverified.
+
 ## Rehearse unlisted images and private report access
 
 Run `make runtime-image-access` with Docker available. The command uses synthetic observations, a disposable PostgreSQL 18 database and a simulated notice provider. It checks the child digest and platform against trusted fixture evidence and both complete catalogs. A verified unlisted image counts as uncovered even when both sources finish the listed scans. An independent scan gap can still raise a health signal. Conflicting evidence or scope retirement blocks any inventory send that has yet to start.
