@@ -159,7 +159,7 @@ BEGIN
                          THEN 'sealed' ELSE 'collecting' END;
     UPDATE intakes SET state = intake.state, snapshots = intake.snapshots, findings = intake.findings,
         inventory = intake.inventory
-    WHERE batch = p_batch;
+    WHERE batch = p_batch RETURNING state INTO intake.state;
     RETURN intake.state;
 END;
 $$;

@@ -8146,6 +8146,7 @@ Request body: `object`
 
 | Field | Type |
 | --- | --- |
+| `commandKey` | `string` |
 | `merchantId` | `string` |
 | `reason` | `string` |
 | `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
@@ -8155,20 +8156,15 @@ Response body: `object`
 
 | Field | Type |
 | --- | --- |
+| `blockId` | `int64` |
 | `cause` | `one of LEDGER_DOES_NOT_RECONCILE, STAFF` |
-| `liftReason` | `string` |
-| `liftReasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
-| `liftReference` | `string` |
-| `liftedAt` | `instant` |
-| `liftedBy` | `string` |
+| `commandKey` | `string` |
+| `incarnation` | `string` |
 | `merchantId` | `string` |
-| `reason` | `string` |
-| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
-| `reference` | `string` |
-| `stopId` | `int64` |
+| `outcome` | `OPENED` |
+| `revision` | `int64` |
+| `scope` | `one of GLOBAL, MERCHANT` |
 | `stopped` | `boolean` |
-| `stoppedAt` | `instant` |
-| `stoppedBy` | `string` |
 
 ### POST `/settlement/payout-stop/lift`
 
@@ -8178,29 +8174,28 @@ Request body: `object`
 
 | Field | Type |
 | --- | --- |
+| `blockId` | `int64` |
+| `commandKey` | `string` |
+| `incarnation` | `string` |
 | `merchantId` | `string` |
 | `reason` | `string` |
 | `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
 | `reference` | `string` |
+| `revision` | `int64` |
 
 Response body: `object`
 
 | Field | Type |
 | --- | --- |
+| `blockId` | `int64` |
 | `cause` | `one of LEDGER_DOES_NOT_RECONCILE, STAFF` |
-| `liftReason` | `string` |
-| `liftReasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
-| `liftReference` | `string` |
-| `liftedAt` | `instant` |
-| `liftedBy` | `string` |
+| `commandKey` | `string` |
+| `incarnation` | `string` |
 | `merchantId` | `string` |
-| `reason` | `string` |
-| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
-| `reference` | `string` |
-| `stopId` | `int64` |
+| `outcome` | `LIFTED` |
+| `revision` | `int64` |
+| `scope` | `one of GLOBAL, MERCHANT` |
 | `stopped` | `boolean` |
-| `stoppedAt` | `instant` |
-| `stoppedBy` | `string` |
 
 ### POST `/settlement/payouts/{payoutId}/acknowledge`
 

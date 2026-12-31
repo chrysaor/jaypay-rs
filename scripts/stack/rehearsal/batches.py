@@ -15,6 +15,8 @@ FEE_BASIS_POINTS = 300
 RECONCILIATIONS_THAT_DID_NOT_PASS = (
     "SELECT count(*) FROM ledger_reconciliation_run WHERE outcome <> 'RUNNING' "
     "AND (outcome <> 'COMPLETED' OR result NOT IN ('PASS', 'NOT_APPLICABLE'))")
+ROUNDS_DECIDED = ("SELECT count(DISTINCT instance) FROM ledger_reconciliation_run WHERE reason = 'SCHEDULED' AND result = 'PASS' "
+                  "AND payout_round_id IS NOT NULL AND ended_at > '{lifted}'")
 LAST_RECONCILIATION = "SELECT result FROM ledger_reconciliation_run WHERE outcome <> 'RUNNING' ORDER BY started_at DESC LIMIT 1"
 SETTLEMENT_STEPS = ["SETTLEMENT_STARTED", "MERCHANT_PAID_OUT", "PAYMENT_SETTLED"]
 
@@ -40,6 +42,8 @@ class Batches:
         self.people = People(stack, self.run)
         self.zone = None
         self.closer = None
+        self.cutover_run = str(uuid.uuid4())
+        self.old_transfers = None
         self.payer = None
         self.plain = None
         self.large = None
@@ -55,7 +59,8 @@ class Batches:
     def steps(self):
         return [
             ("start the stack with two instances of payment, money and banking", self.start),
-            ("stop every payout and close the old payouts through the admin console", self.close_the_old_payouts),
+            ("stop every payout", self.stop_every_payout),
+            ("close the old payouts through the admin console", self.close_the_old_payouts),
             ("install the clock and switch on the grants, the payout accounts and the designation", self.switch_on_the_accounts),
             ("admit the merchants after the closure and read their payout accounts", self.admit_the_merchants),
             ("pay the merchants and move to the day before the first payout", self.pay_and_wait_a_day),
@@ -113,12 +118,17 @@ class Batches:
     def payouts_start(self):
         return self.stopped()["newPayoutsStart"]
 
-    def close_the_old_payouts(self):
+    def closure(self):
+        return {"runId": self.cutover_run, "irreversible": True, **self.people.reason("closes the old payouts")}
+
+    def stop_every_payout(self):
         self.closer = self.people.staff_with("admin", "settlement-admin")
-        body = {"runId": str(uuid.uuid4()), "irreversible": True, **self.people.reason("closes the old payouts")}
-        _, answer = self.people.call(self.closer, "POST", CLOSURE, body, expect=(409,))
+        _, answer = self.people.call(self.closer, "POST", CLOSURE, self.closure(), expect=(409,))
         expect(answer.get("error"), "OLD_PAYOUT_CLOSURE_NEEDS_THE_STOP", "a closure without the stop")
         self.stop()
+
+    def close_the_old_payouts(self):
+        body = self.closure()
         _, answer = self.people.call(self.people.staff("ADMIN"), "POST", CLOSURE, body, expect=(403,))
         expect(answer.get("error"), "FORBIDDEN", "what the gateway answers an admin without settlement-admin")
         expect(self.closed_sides(), (0, 0), "the sides that are closed before the closure")
@@ -132,6 +142,12 @@ class Batches:
         _, read = self.people.call(self.closer, "GET", CLOSURE)
         expect(read["closed"], True, "the closure as it is read")
         expect(self.closed_sides(), (1, 1), "the rows of the two closures")
+        self.old_transfers = self.transfers_of_the_old_sender()
+
+    def transfers_of_the_old_sender(self):
+        return self.stack.number(
+            "banking", "SELECT (SELECT count(*) FROM pretend_bank_received_transfer WHERE request_id LIKE 'settlement-%') "
+                       "+ (SELECT count(*) FROM bank_transfer WHERE request_id LIKE 'settlement-%')")
 
     def closed_sides(self):
         return (self.stack.number("money", "SELECT count(*) FROM single_payout_grant_closure"),
@@ -292,6 +308,7 @@ class Batches:
         self.stack.switch_on("banking-service", "BANKING_DELIVER_PAYOUT_EVIDENCE")
         self.stack.switch_on("payment-service", "PAYMENT_PREPARE_PAYOUTS")
         self.every_instance("payment-service", "does not pay by batch", self.pays_by_batch(True))
+        self.stack.switch_on("money-service", "PAYOUT_DECIDING_ROUNDS")
         self.job("payment", BY_BATCH)
         expect(self.batch_attempts(), 0, "the batches at the bank under the stop")
 
@@ -440,18 +457,17 @@ class Batches:
             "payment", "SELECT count(*) FROM (SELECT payment_id FROM payout_batch_payment JOIN payout_batch USING (batch_id) "
                        "WHERE outcome = 'MOVED' GROUP BY payment_id HAVING count(*) > 1) AS twice")
         counted["batches with more than one answer of the bank"] = self.stack.number(
-            "banking", "SELECT count(*) FROM (SELECT batch_id FROM payout_batch_bank_evidence GROUP BY batch_id HAVING count(*) > 1) AS twice")
+            "banking", "SELECT count(*) FROM (SELECT batch_id FROM payout_batch_bank_evidence WHERE answer NOT IN ('NO_ANSWER', 'STILL_PROCESSING') "
+                       "GROUP BY batch_id HAVING count(*) > 1) AS twice")
         expect(sorted(row[0] for row in self.rows("banking", "SELECT batch_id FROM payout_batch_bank_evidence WHERE answer = 'LANDED'")),
                moved, "the batches the bank paid against the batches payment-service moved")
         expect(sorted(row[0] for row in self.rows("money", "SELECT batch_id FROM payout_batch WHERE closed_as = 'MOVED'")),
                moved, "the batches the ledger moved against the batches payment-service moved")
         expect(sorted(row[0] for row in self.rows("banking", "SELECT request_id FROM pretend_bank_received_transfer "
-                                                             "WHERE request_id LIKE 'payout-batch-%'")),
+                                                             "WHERE request_id LIKE 'payout-batch-%' AND money_moved")),
                [f"payout-batch-{batch}" for batch in moved], "the transfers of batches at the bank")
         counted["attempts of the old sender"] = self.stack.number("banking", "SELECT count(*) FROM payout_attempt")
-        counted["transfers of the old sender after the closure"] = self.stack.number(
-            "banking", "SELECT (SELECT count(*) FROM pretend_bank_received_transfer WHERE request_id LIKE 'settlement-%') "
-                       "+ (SELECT count(*) FROM bank_transfer WHERE request_id LIKE 'settlement-%')")
+        counted["transfers of the old sender after the closure"] = self.transfers_of_the_old_sender() - self.old_transfers
         counted["batches the bank answered before the account was eligible"] = self.stack.number(
             "banking", "SELECT count(*) FROM payout_batch_bank_evidence AS evidence JOIN payout_batch_attempt AS attempt USING (batch_id) "
                        "JOIN payout_designation AS designation ON designation.merchant_id = attempt.merchant_id "
@@ -469,9 +485,15 @@ class Batches:
             "money", f"SELECT count(*) FROM payout_batch_reservation WHERE amount > {limits.ONE_BATCH}")
         counted["amounts above the total limit"] = self.stack.number(
             "money", f"SELECT count(*) FROM payout_usage WHERE round_amount > {limits.TOTAL} OR unresolved_amount > {limits.TOTAL}")
-        used = sum(int(row[0]) for row in self.rows("money", "SELECT amount FROM payout_batch WHERE closed_as = 'MOVED'"))
-        expect(self.rows("money", "SELECT round_amount, unresolved_amount FROM payout_usage"), [[str(used), "0"]],
-               "what the round used against the batches that moved")
+        granted = self.rows("money", "SELECT reservation.amount, batch.closed_as IS NULL, reservation.round_id = usage.round_id "
+                                     "FROM payout_batch_reservation AS reservation JOIN payout_batch AS batch USING (batch_id) "
+                                     "CROSS JOIN payout_usage AS usage")
+        expect(self.rows("money", "SELECT round_amount, unresolved_amount FROM payout_usage"),
+               [[str(sum(int(amount) for amount, _, of_the_round in granted if of_the_round == "t")),
+                 str(sum(int(amount) for amount, open, _ in granted if open == "t"))]],
+               "what the round used against the batches granted in it, and what is unresolved against those without an end")
+        counted["instances of the ledger that decided no round after the lift"] = 2 - self.stack.number("money", ROUNDS_DECIDED.format(
+            lifted=self.lifted_after.isoformat()))
         counted["reconciliations of the ledger that did not pass"] = self.stack.number(
             "money", RECONCILIATIONS_THAT_DID_NOT_PASS)
         expect(self.rows("money", LAST_RECONCILIATION), [["PASS"]],
