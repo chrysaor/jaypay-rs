@@ -215,6 +215,7 @@ async fn the_payout_of_each_debit_is_read_and_a_money_service_that_tells_none_is
         merchant: "8".to_owned(),
         amount: 97,
         offset: 7,
+        fee: None,
         confirmed: true,
         returned: false,
         sent_before: 0,
@@ -240,6 +241,36 @@ async fn the_payout_of_each_debit_is_read_and_a_money_service_that_tells_none_is
         serde_json::from_str::<Value>(&evidence.shown).unwrap(),
         json!({"entryKey": "payout-record:1", "entry": {"lines": 3}})
     );
+}
+
+fn with_the_fee(mut payout: Value, fee: Value) -> Value {
+    payout["fee"] = fee;
+    payout
+}
+
+#[tokio::test]
+async fn the_fee_of_a_payout_is_read_when_the_ledger_tells_it_and_is_none_when_it_tells_none() {
+    let payments = [
+        with_payout(DEBIT, paid_out()),
+        with_payout(OTHER, with_the_fee(paid_out(), Value::Null)),
+        with_payout(THIRD, with_the_fee(paid_out(), json!(3))),
+        with_payout(FOURTH, with_the_fee(paid_out(), json!(0))),
+        with_payout(FIFTH, with_the_fee(payout_disagrees(), Value::Null)),
+    ];
+
+    let read = told(answer(&payments), &[DEBIT, OTHER, THIRD, FOURTH, FIFTH])
+        .await
+        .unwrap();
+
+    let fee_of = |id: &str| match &read.payouts[id] {
+        PayoutTold::Kept(kept) => kept.fee,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(
+        [DEBIT, OTHER, THIRD, FOURTH].map(fee_of),
+        [None, None, Some(3), Some(0)]
+    );
+    assert!(matches!(read.payouts[FIFTH], PayoutTold::Disagrees(_)));
 }
 
 #[tokio::test]
@@ -285,6 +316,11 @@ async fn a_payout_that_breaks_the_contract_is_no_answer_and_not_a_finding() {
             with(paid_out(), "/records", json!("LOST")),
         ),
         ("a field left out", without(paid_out(), "", "confirmed")),
+        ("a fee below zero", with_the_fee(paid_out(), json!(-1))),
+        (
+            "a disagreement with a fee",
+            with_the_fee(payout_disagrees(), json!(3)),
+        ),
         (
             "no evidence",
             with(payout_disagrees(), "/evidence", Value::Null),

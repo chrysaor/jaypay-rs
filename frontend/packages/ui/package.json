@@ -3,6 +3,7 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./banks": "./src/banks.ts",
     "./Card": "./src/Card.tsx",
     "./console.css": "./src/console.css",
     "./CursorPager": "./src/CursorPager.tsx",

@@ -245,6 +245,7 @@ use crate::{
         banking::BankingService,
         batch_payouts::{BatchPayouts, Pace},
         encryption::Aes,
+        first_payout_account_named::FirstPayoutAccountNamed,
         first_payout_accounts::FirstPayoutAccounts,
         flow::Flow,
         ledger::Ledger,
@@ -257,6 +258,7 @@ use crate::{
         old_payout_handover::OldPayoutHandovers,
         old_payout_preview::OldPayoutPreview,
         payout_account_preview::PayoutAccountPreview,
+        payout_account_seed::PayoutAccountSeed,
         persistence::{
             PAYOUTS_STOPPED, PAYOUTS_STOPPED_HELP, PgStore, PublicIdFill, WebhookFanOut,
             left_for_the_release_before, migrations,
@@ -698,7 +700,20 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
     let previewed = payout_account_preview(database.pool().clone(), banking.clone(), &metrics)?;
     let old_payouts = old_payout_preview(database.pool().clone())
         .merge(old_payout_forecast(database.pool().clone(), zone));
-    let handovers = old_payout_handover(database.pool().clone(), money, banking, &metrics)?;
+    let seeded = payout_account_seed(
+        database.pool().clone(),
+        banking.clone(),
+        &metrics,
+        payouts_designated_first,
+    )?;
+    let named = first_payout_account_named(database.pool().clone(), banking.clone(), &metrics)?;
+    let handovers = old_payout_handover(
+        payments.clone(),
+        database.pool().clone(),
+        money,
+        banking,
+        &metrics,
+    )?;
     Ok(App::with_database(
         router(
             payments,
@@ -714,7 +729,9 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
         )
         .merge(previewed)
         .merge(old_payouts)
-        .merge(handovers),
+        .merge(handovers)
+        .merge(seeded)
+        .merge(named),
         metrics,
         database,
     ))
@@ -983,13 +1000,45 @@ pub fn payout_account_preview(
     ))
 }
 
+pub fn payout_account_seed(
+    pool: sqlx::PgPool,
+    banking: Url,
+    metrics: &Metrics,
+    switched_on: bool,
+) -> Result<Router, reqwest::Error> {
+    Ok(web::payout_account_seed::routes(PayoutAccountSeed::new(
+        pool,
+        BankingService::new(
+            HttpClient::direct(NAME, metrics.clone(), REQUEST_TIMEOUT)?,
+            banking,
+        ),
+        switched_on,
+    )))
+}
+
+pub fn first_payout_account_named(
+    pool: sqlx::PgPool,
+    banking: Url,
+    metrics: &Metrics,
+) -> Result<Router, reqwest::Error> {
+    Ok(web::first_payout_account_named::routes(
+        FirstPayoutAccountNamed::new(
+            pool,
+            HttpClient::direct(NAME, metrics.clone(), REQUEST_TIMEOUT)?,
+            banking,
+        ),
+    ))
+}
+
 pub fn old_payout_handover(
+    payments: Arc<Payments>,
     pool: sqlx::PgPool,
     money: Url,
     banking: Url,
     metrics: &Metrics,
 ) -> Result<Router, reqwest::Error> {
     Ok(web::old_payout_handover::routes(OldPayoutHandovers::new(
+        payments,
         pool,
         HttpClient::new(NAME, metrics.clone(), REQUEST_TIMEOUT)?,
         money,

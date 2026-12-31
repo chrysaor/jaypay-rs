@@ -69,6 +69,7 @@ fn recorded(owed: i64, offset: i64, transfer: Transfer) -> PayoutSeen {
     PayoutSeen::Recorded(Recorded {
         owed,
         offset,
+        fee: None,
         transfer,
         sent_before: 0,
     })
@@ -82,7 +83,45 @@ async fn payout_of(pool: &PgPool, id: i64) -> PayoutSeen {
     let mut read = read_these(pool, &[id]).await.unwrap();
     let of_the_range = read_after(pool, id - 1, id, 1).await.unwrap();
     assert_eq!(of_the_range, [(id, read[&id].clone())]);
-    read.remove(&id).unwrap().unwrap().payout
+    match read.remove(&id).unwrap().unwrap().payout {
+        PayoutSeen::Recorded(recorded) => PayoutSeen::Recorded(Recorded {
+            fee: None,
+            ..recorded
+        }),
+        other => other,
+    }
+}
+
+async fn payout_fee_of(pool: &PgPool, id: i64) -> Option<i64> {
+    let mut read = read_these(pool, &[id]).await.unwrap();
+    let of_the_range = read_after(pool, id - 1, id, 1).await.unwrap();
+    assert_eq!(of_the_range, [(id, read[&id].clone())]);
+    match read.remove(&id).unwrap().unwrap().payout {
+        PayoutSeen::Recorded(recorded) => recorded.fee,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn the_fee_of_a_payout_is_read_as_the_payment_keeps_it_and_as_none_when_it_keeps_none() {
+    let postgres = Postgres::start().await;
+    let pool = migrated(&postgres).await;
+    let id = stored(&pool, "SETTLED", 100, 3).await;
+    assert_eq!(payout_fee_of(&pool, id).await, None);
+
+    change(
+        &pool,
+        id,
+        "payout_started_at = now(), payout_owed = 97, payout_offset = 0, payout_posted_at = now()",
+    )
+    .await;
+    assert_eq!(payout_fee_of(&pool, id).await, None);
+
+    change(&pool, id, "payout_fee = 2").await;
+    assert_eq!(payout_fee_of(&pool, id).await, Some(2));
+
+    change(&pool, id, "payout_fee = 0").await;
+    assert_eq!(payout_fee_of(&pool, id).await, Some(0));
 }
 
 async fn attempted(pool: &PgPool, id: i64, attempt: i32, status: &str) {
@@ -439,6 +478,7 @@ async fn a_payout_that_a_later_batch_sends_again_is_read_with_how_often_it_came_
         PayoutSeen::Recorded(Recorded {
             owed: 97,
             offset: 0,
+            fee: None,
             transfer: Transfer::Prepared(transfer),
             sent_before: 1,
         })

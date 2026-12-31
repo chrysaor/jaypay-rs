@@ -17,6 +17,7 @@ macro_rules! payments_where {
              (payment.payout_posted_at IS NOT NULL OR payment.payment_status = 'SETTLED') AS payout_recorded, \
              coalesce(payment.payout_owed, payment.payout - payment.refunded_amount + payment.refunded_fee)::bigint AS payout_owed, \
              coalesce(payment.payout_offset, 0)::bigint AS payout_offset, \
+             payment.payout_fee::bigint AS payout_fee, \
              (attempts.made AND handed.payment_id IS NULL) AS payout_attempted, attempts.paid AS payout_paid, \
              prepared.payment_id IS NOT NULL AS payout_prepared, \
              batches.transaction_number, batches.return_number, \
@@ -79,6 +80,7 @@ struct Row {
     payout_recorded: bool,
     payout_owed: i64,
     payout_offset: i64,
+    payout_fee: Option<i64>,
     payout_attempted: bool,
     payout_paid: bool,
     payout_prepared: bool,
@@ -111,6 +113,7 @@ impl Row {
             (true, true) => PayoutSeen::Recorded(Recorded {
                 owed: self.payout_owed,
                 offset: self.payout_offset,
+                fee: self.payout_fee,
                 transfer: self.transfer(),
                 sent_before: usize::try_from(self.sent_before).unwrap_or(usize::MAX),
             }),

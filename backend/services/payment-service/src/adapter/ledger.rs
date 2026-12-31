@@ -105,6 +105,8 @@ struct PayoutRecordsTold {
     offset: Option<i64>,
     #[serde(deserialize_with = "sent_even_when_null")]
     sent: Option<i64>,
+    #[serde(default)]
+    fee: Option<i64>,
     #[serde(deserialize_with = "sent_even_when_null")]
     confirmed: Option<bool>,
     #[serde(deserialize_with = "sent_even_when_null")]
@@ -150,11 +152,13 @@ impl PayoutRecordsTold {
                 let holds = !merchant.is_empty()
                     && amount > 0
                     && (0..=amount).contains(&offset)
-                    && sent == amount - offset;
+                    && sent == amount - offset
+                    && self.fee.is_none_or(|fee| fee >= 0);
                 holds.then_some(PayoutTold::Kept(PayoutKept {
                     merchant,
                     amount,
                     offset,
+                    fee: self.fee,
                     confirmed,
                     returned,
                     sent_before: self.sent_before.unwrap_or(0),
@@ -164,7 +168,8 @@ impl PayoutRecordsTold {
             ("DISAGREES", None, None, None, None, None, None, Some(evidence)) => {
                 let names_it = !evidence.reason.is_empty()
                     && !evidence.entry_key.is_empty()
-                    && self.paid_again.is_empty();
+                    && self.paid_again.is_empty()
+                    && self.fee.is_none();
                 names_it.then(|| {
                     PayoutTold::Disagrees(Evidence {
                         reason: evidence.reason,

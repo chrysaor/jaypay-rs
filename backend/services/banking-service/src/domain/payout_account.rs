@@ -178,6 +178,11 @@ impl Designating {
     pub fn against(&self, current: Option<Designation>) -> Decided {
         match (self.expected, current) {
             (Expected::NoDesignation, None) => Decided::Designate { revision: 1 },
+            (Expected::NoDesignation, Some(first))
+                if self.source == Source::Merchant && first.destination != self.destination =>
+            {
+                Decided::ChangedMeanwhile(first)
+            }
             (Expected::NoDesignation, Some(first)) => Decided::Keep(first),
             (Expected::Revision(_), None) => Decided::NotDesignated,
             (Expected::Revision(_), Some(now)) if now.destination == self.destination => {

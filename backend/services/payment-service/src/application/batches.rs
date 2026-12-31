@@ -12,7 +12,8 @@ use super::{
     PayoutControl, RepeatedRequests, SettlementRun, Store, StoreFailed, Wallet, WebhookSender,
 };
 use crate::domain::{
-    LedgerAnswer, MembershipId, MoneyControl, Payment, PayoutAccountId, PayoutStatus,
+    LedgerAnswer, MembershipId, MoneyControl, Payment, PaymentStatus, PayoutAccountId,
+    PayoutStatus,
     payout_batch::{
         ACCOUNT_NOT_ANSWERED, ACCOUNT_NOT_REGISTERED, BALANCE_NEGATIVE, BLOCKED, BatchAnswer,
         BatchAsked, BatchFollowed, BatchKept, BatchOutcome, BatchStage, BatchTold, BatchWait,
@@ -473,6 +474,22 @@ where
             self.flow.settlement_started(payment);
             self.flow.paid_out(payment, PayoutStatus::Paid);
             self.flow.settled(payment);
+        }
+        Ok(())
+    }
+
+    pub async fn tell_the_flow_of_a_payout_the_offset_took_whole(
+        &self,
+        payment_id: i64,
+    ) -> Result<(), StoreFailed> {
+        if let Some(payment) = self.store.find(payment_id).await?
+            && payment.status == PaymentStatus::Settled
+            && payment.payout.is_some()
+            && payment.payout_sent() == 0
+        {
+            self.flow.settlement_started(&payment);
+            self.flow.paid_out(&payment, PayoutStatus::Paid);
+            self.flow.settled(&payment);
         }
         Ok(())
     }

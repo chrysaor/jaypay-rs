@@ -269,6 +269,7 @@ The two endpoints under `/banking/firmbanking/recharge` are the charge and the r
 | payment-service | POST | `/payment/ledger-findings/{findingId}/accept` |
 | payment-service | POST | `/payment/ledger-findings/{findingId}/withdraw` |
 | payment-service | POST | `/payment/old-payouts/{paymentId}/handover` |
+| payment-service | POST | `/payment/payout-accounts/seed` |
 | payment-service | POST | `/payment/request` |
 | payment-service | POST | `/payment/reviews/{paymentId}/close` |
 | payment-service | POST | `/payment/reviews/{paymentId}/retry` |
@@ -295,6 +296,7 @@ The two endpoints under `/banking/firmbanking/recharge` are the charge and the r
 | payment-service | POST | `/settlement/webhook-deliveries/{deliveryId}/resend` |
 | payment-service | PUT | `/merchants/{merchantId}` |
 | payment-service | PUT | `/merchants/{merchantId}/admission` |
+| payment-service | PUT | `/merchants/{merchantId}/payout-account` |
 | payment-service | PUT | `/merchants/{merchantId}/refund-controls` |
 | payment-service | PUT | `/settlement/merchant-reconciliation/schedule` |
 | remittance-service | GET | `/remittance/approvals` |
@@ -856,6 +858,7 @@ Response body: `object`
 - `expectedRevision` is the `revision` the merchant saw. Under the lock of the merchant it has to be the last one, or 409 `PAYOUT_ACCOUNT_CHANGED` with the account of now in `payoutAccount`. A request that names the account of now is answered with it whatever revision it sends, and starts no new wait.
 - The bank confirms the account and that the business number of the first designation holds it. A refusal answers as a [registration](#post-bankingaccountregister) does, and no answer is 503 `BANK_ACCOUNT_NOT_CONFIRMED`. The designation of before stays then, and nothing is applied later.
 - 409 `PAYOUT_ACCOUNT_NOT_DESIGNATED` for a merchant without a first designation. 503 `BANK_HOLIDAYS_NOT_LISTED` when the wait reaches a year whose bank holidays this release does not list.
+- 409 `OLD_PAYOUT_SENDER_NOT_CLOSED` while [the sender of one payout for each payment](flow-states.md#the-closure-of-the-old-payout-sender) is open. That sender pays to the funding account and does not wait, so no payout account changes before it is closed. The bank is not asked and nothing is written. The row of the closure is read again in the transaction that writes the revision, under the lock of the merchant. A request that names the account of now is still answered with it.
 
 One real account of a merchant keeps one id, also when the merchant comes back to it, and every change is a new revision with a wait of its own.
 
@@ -882,7 +885,9 @@ Response body: `object`
 
 ### POST `/banking/payout-accounts/{merchantId}/designation`
 
-`POST /banking/payout-accounts/{merchantId}/designation` makes the first designation of a merchant. Only payment-service with its proven name, or 403 `PAYOUT_ACCOUNT_CALLER_NOT_ALLOWED`. A merchant that has a designation keeps it, and the request is answered with it whatever it names, so a repeat and a second source change nothing. `source` says why it is made: `ADMISSION`, `SEED` for a merchant of before, or `MERCHANT` when the merchant named the account itself, or 400 `INVALID_DESIGNATION_SOURCE`. The account is named in one way, or 400 `INVALID_PAYOUT_ACCOUNT`: `accountRegistration`, the id of a [registration](#post-bankingaccountregister) of this member, or `bankCode` with `bankAccountNumber`. A registration is read by its id, so a later change of the funding account does not change what is designated. A registration of another member or of none is 404 `REGISTERED_ACCOUNT_NOT_FOUND`. A written bank name that is not known to mean one bank of the list is 409 `BANK_NAME_NOT_LISTED`, and nothing is guessed. The bank confirms the account for `holderBusinessNumber`, as in the `PUT`, and the number is kept with the designation for the changes after it. The first designation waits like every other.
+`POST /banking/payout-accounts/{merchantId}/designation` makes the first designation of a merchant. Only payment-service with its proven name, or 403 `PAYOUT_ACCOUNT_CALLER_NOT_ALLOWED`. A merchant that has a designation keeps it. A request with the source `ADMISSION` or `SEED` is answered with it whatever it names, so a repeat and a second source change nothing. A request with the source `MERCHANT` is answered with it only when it names the same account. When it names another, the answer is 409 `PAYOUT_ACCOUNT_CHANGED` with the account of now in `payoutAccount`, because the account number of an answer is masked and the merchant could not see otherwise that the account it named was not kept. Both hold under the lock of the merchant, so of two first designations at once one is kept. `source` says why it is made: `ADMISSION`, `SEED` for a merchant of before, or `MERCHANT` when the merchant named the account itself, or 400 `INVALID_DESIGNATION_SOURCE`. The designation keeps who made it: the member number of the merchant for `MERCHANT`, as a change does, and `payment-service` for the other two. The account is named in one way, or 400 `INVALID_PAYOUT_ACCOUNT`: `accountRegistration`, the id of a [registration](#post-bankingaccountregister) of this member, or `bankCode` with `bankAccountNumber`. A registration is read by its id, so a later change of the funding account does not change what is designated. A registration of another member or of none is 404 `REGISTERED_ACCOUNT_NOT_FOUND`. A written bank name that is not known to mean one bank of the list is 409 `BANK_NAME_NOT_LISTED`, and nothing is guessed. The bank confirms the account for `holderBusinessNumber`, as in the `PUT`, and the number is kept with the designation for the changes after it. The first designation waits like every other.
+
+No first designation is made while [the sender of one payout for each payment](flow-states.md#the-closure-of-the-old-payout-sender) is open, whatever the source: the answer is 409 `OLD_PAYOUT_SENDER_NOT_CLOSED`, the bank is not asked and nothing is written. The row of the closure is read again in the transaction that writes the designation. The same request designates after the closure, so the job of payment-service keeps its row open and asks again. A merchant that has a designation is answered as above also before the closure. The [preview](#post-bankingpayout-accountsmerchantiddesignationpreview) and the `GET` are not held back by the closure.
 
 Request body: `object`
 
@@ -3688,7 +3693,7 @@ Without a command nothing may tell whose debit it was. When no `wallet-paid` eve
 
 `payout` tells what the ledger keeps of the payout of the payment, whatever `records` says of the debit, and is `null` when it keeps nothing or the id is not `payment-<payment number>-decrease`. A stop, a cancellation and a hold of evidence are not in it. Its `records` is:
 
-- `KEPT` when every entry of the payout has the lines the payout gives it. `amount` is what the merchant was owed, `offset` the part that settled what the merchant owes, and `sent` the rest, which goes to the bank. `confirmed` tells whether the entry that confirms the transfer the payment is in now is there, and `returned` whether the entry that takes that one back is: `confirmed:payout:<payment number>` and `returned:payout:<payment number>` for the first transfer, and both with `:batch:<batchId>` at the end for a batch that sends the payment again after a return. `sentBefore` counts the earlier transfers of the payment that moved and came back, each of which has both of its entries, so a payment the bank returned once and that is in no later batch reads `confirmed` and `returned` with 0, and one that a later batch took reads 1. A payout with nothing to send is never confirmed. `paidAgain` names each further transfer the bank made for it, by its request id, and whether it was `recovered`.
+- `KEPT` when every entry of the payout has the lines the payout gives it. `amount` is what the merchant was owed, `offset` the part that settled what the merchant owes, and `sent` the rest, which goes to the bank. `fee` is the fee `payout_obligation` keeps for the payment, read in the same transaction as the entries, and `null` when it keeps no row for the payment or a row without a fee, as for a payout from before the ledger kept one. `confirmed` tells whether the entry that confirms the transfer the payment is in now is there, and `returned` whether the entry that takes that one back is: `confirmed:payout:<payment number>` and `returned:payout:<payment number>` for the first transfer, and both with `:batch:<batchId>` at the end for a batch that sends the payment again after a return. `sentBefore` counts the earlier transfers of the payment that moved and came back, each of which has both of its entries, so a payment the bank returned once and that is in no later batch reads `confirmed` and `returned` with 0, and one that a later batch took reads 1. A payout with nothing to send is never confirmed. `paidAgain` names each further transfer the bank made for it, by its request id, and whether it was `recovered`.
 - `DISAGREES` for anything else. `evidence` names the first entry that did not hold with `entryKey`, shows it when it exists, and the other fields are `null` and `paidAgain` is empty.
 
 | `payout.evidence.reason` | What did not hold |
@@ -3757,6 +3762,7 @@ Response body: `object`
 | `payments[].payout.evidence.entry.recordedAt` | `instant` |
 | `payments[].payout.evidence.entryKey` | `string` |
 | `payments[].payout.evidence.reason` | `string` |
+| `payments[].payout.fee` | `int64` |
 | `payments[].payout.merchantId` | `string` |
 | `payments[].payout.offset` | `int64` |
 | `payments[].payout.paidAgain` | `list of object` |
@@ -5283,7 +5289,7 @@ Response body: `object`
 
 `GET /merchants/{merchantId}` returns the fee rate and the status of a merchant to staff and to the merchant itself.
 
-`GET /merchants/{merchantId}` returns `merchantId`, `feeRateBasisPoints` and `merchantStatus` of a merchant, with `businessNumber` and `admittedAt` of its [admission](#put-merchantsmerchantidadmission), or 404 `MERCHANT_NOT_FOUND` when the member was not admitted. `representativeName` is personal data: the answer has it only for the merchant itself on the customer site and for a named staff member, and leaves the field out for every other caller, also for an API key of the merchant. A merchant that is switched off also answers `suspendedAt`, `suspensionReasonCode` and `suspensionReason`, from the last change of its status to `SUSPENDED`, and the three are null while it is `ACTIVE`. They never name the staff member.
+`GET /merchants/{merchantId}` returns `merchantId`, `feeRateBasisPoints` and `merchantStatus` of a merchant, with `businessNumber` and `admittedAt` of its [admission](#put-merchantsmerchantidadmission), or 404 `MERCHANT_NOT_FOUND` when the member was not admitted. `representativeName` is personal data: the answer has it only for the merchant itself on the customer site and for a named staff member, and leaves the field out for every other caller, also for an API key of the merchant. A merchant that is switched off also answers `suspendedAt`, `suspensionReasonCode` and `suspensionReason`, from the last change of its status to `SUSPENDED`, and the three are null while it is `ACTIVE`. They never name the staff member. `payoutAccount` says how far [the first payout account](flow-states.md#the-first-payout-account-of-a-merchant) of the merchant is, from the row of `first_payout_account`: `state` is `WAITING` while banking-service has not decided, `DESIGNATED` at the end, and `REFUSED` with `reason`, the error code banking-service refused the registered account with or `NO_FUNDING_ACCOUNT` of [the seed](#post-paymentpayout-accountsseed). A refused merchant [names its payout account itself](#put-merchantsmerchantidpayout-account). The field is left out for a merchant without a row, so every answer is as before while `PAYMENT_DESIGNATE_PAYOUT_ACCOUNTS` was never on. It is read from the row and banking-service is not asked: the account itself is read at [banking-service](#get-bankingpayout-accountsmerchantid). Every answer with the record of a merchant has the same field, also the answer of an admission.
 
 Request body: none
 
@@ -5296,6 +5302,7 @@ Response body: `object`
 | `feeRateBasisPoints` | `int32` |
 | `merchantId` | `string` |
 | `merchantStatus` | `one of ACTIVE, SUSPENDED` |
+| `payoutAccount` | `object` |
 | `representativeName` | `string` |
 | `suspendedAt` | `instant` |
 | `suspensionReason` | `string` |
@@ -7466,17 +7473,19 @@ Request body: `object`
 
 - `runId` is the UUID of the run of the cutover. `reasonCode` and `reason` are required as for every command of the staff, `reference` is optional. Anything else is 400 `INVALID_REQUEST`.
 - 404 `PAYMENT_NOT_FOUND` when no payment has the id.
-- 409 `OLD_PAYOUT_NOT_TO_HAND_OVER`, and nothing changed, when the attempts of the payment are not judged `TO_HAND_OVER` and the payment is not one to raise. A payment is raised when it has no attempt, the verdict `TO_ASK_THE_LEDGER`, and no `payout_posted_at`; with `payout_posted_at` it keeps the verdict and waits for a person. `verdict` is the [verdict](flow-states.md#the-verdict-on-a-payout-of-the-old-sender), or `NOT_A_PAYOUT_OF_THE_OLD_SENDER` for a payment that is not `PAID`, has no amount to send or already belongs to the batches, or `TOO_MANY_ATTEMPTS` above 100 attempts.
+- 409 `OLD_PAYOUT_NOT_TO_HAND_OVER`, and nothing changed, when the attempts of the payment are judged neither `TO_HAND_OVER` nor `TO_ASK_THE_LEDGER`. `verdict` is the [verdict](flow-states.md#the-verdict-on-a-payout-of-the-old-sender), or `NOT_A_PAYOUT_OF_THE_OLD_SENDER` for a payment that is not `PAID`, has no amount of a payout, has attempts and nothing to send, or already belongs to the batches, or `TOO_MANY_ATTEMPTS` above 100 attempts.
+- A payment without an attempt, the verdict `TO_ASK_THE_LEDGER`, goes one of three ways. Without `payout_posted_at` it is raised, whether it sends money or an offset takes all of it. With `payout_posted_at` and money to send it is handed over like a payment with attempts, with `settlement-<paymentId>`, the request id its first attempt would have had, as its one attempt. With `payout_posted_at` and nothing to send it is settled.
 - 409 `OLD_PAYOUT_HANDOVER_OF_ANOTHER_RUN`, and nothing changed, when another run asked first. `runId` names it.
-- 503 when the database could not be read or written. The same request can be sent again.
+- 503 when the database could not be read or written, or when a payment was settled and its flow could not be told. The same request can be sent again.
 
 Otherwise the answer is 200 with `paymentId`, `runId` and a `decision`. The same request sent again finishes what an earlier one left and answers the same once the handover ended.
 
 | `decision` | With | Meaning |
 | --- | --- | --- |
 | `HANDED_OVER` | `handedOverAt` | The ledger took the payout. The payment leaves in a batch |
-| `RAISED` | `raisedAt` | The payment had no attempt, the bank holds no transfer with `settlement-<paymentId>` and [the ledger holds nothing for it](#get-ledgerpayout-batchesrecordedpaymentid). It is put up for the batches, which record its payout once the stop is lifted. Nothing was written at the ledger |
-| `REFUSED` | `reason` | Final. `OLD_TRANSFER_MOVED` when the bank says a transfer moved money, or the reason of the ledger about the payout, see [the handover at the ledger](#post-ledgerpayout-batcheshandovers), or `LEDGER_HOLDS_THE_PAYOUT` when the ledger holds something for a payment that was to be raised. The payment waits for a person |
+| `SETTLED` | `settledAt` | The payment had no attempt, `payout_posted_at` and nothing to send, and [the ledger holds something for it](#get-ledgerpayout-batchesrecordedpaymentid). It is `SETTLED`, no request went to the bank or was written at the ledger, and the settlement flow got `SETTLEMENT_STARTED`, `MERCHANT_PAID_OUT` and `PAYMENT_SETTLED`, which the same request sends again. The stop of the payouts and the closures are not asked for, because nothing can leave |
+| `RAISED` | `raisedAt` | The payment had no attempt, no `payout_posted_at`, the bank holds no transfer with `settlement-<paymentId>` and [the ledger holds nothing for it](#get-ledgerpayout-batchesrecordedpaymentid). It is put up for the batches, which record its payout once the stop is lifted. Nothing was written at the ledger |
+| `REFUSED` | `reason` | Final. `OLD_TRANSFER_MOVED` when the bank says a transfer moved money, or the reason of the ledger about the payout, see [the handover at the ledger](#post-ledgerpayout-batcheshandovers), or `LEDGER_HOLDS_THE_PAYOUT` when the ledger holds something for a payment that was to be raised, or `LEDGER_HOLDS_NOTHING_OF_THE_PAYOUT` when the ledger holds nothing for a payment that was to be settled. The payment waits for a person |
 | `ASKED` | `waitsFor` | Not finished, and no new attempt is written for the payment meanwhile. `OLD_SENDER_NOT_CLOSED`, `TRANSFER_NOT_PROVED`, `BANKING_NOT_ANSWERED`, `LEDGER_NOT_ANSWERED`, or a reason of the ledger that is not about the payout, such as `PAYOUTS_NOT_STOPPED` or `SINGLE_GRANTS_NOT_CLOSED`. Send the same request again once the cause is gone |
 
 Response body: `object`
@@ -7489,7 +7498,49 @@ Response body: `object`
 | `raisedAt` | `string` |
 | `reason` | `string` |
 | `runId` | `string` |
+| `settledAt` | `string` |
 | `waitsFor` | `string` |
+
+### POST `/payment/payout-accounts/seed`
+
+`POST /payment/payout-accounts/seed` fixes, for one page of the merchants that were admitted before `PAYMENT_DESIGNATE_PAYOUT_ACCOUNTS` was on, the funding account each is paid to now as its first payout account, for the cutover of [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073). It writes rows of `first_payout_account` with the source `SEED` and asks banking-service to designate nothing: the job [`designate-first-payout-accounts`](flow-states.md#the-first-payout-account-of-a-merchant) hands each row over. Only a staff member with the role `settlement-admin`, or 403 `PAYOUT_ACCOUNT_SEED_NEEDS_AN_ADMIN`, and the gateway has no route to it. Decision [0312](decisions/0312-a-seed-fixes-the-first-payout-account-and-a-refused-merchant-names-its-own.md).
+
+Query parameters:
+
+| Parameter | Type |
+| --- | --- |
+| `after` | `string` |
+| `size` | `int32` |
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `runId` | `string` |
+| `reasonCode` | `string` |
+| `reason` | `string` |
+| `reference` | `string` |
+
+- `runId`, `reasonCode`, `reason` and `reference` are as for [the handover](#post-paymentold-payoutspaymentidhandover), and each row keeps them with the staff member. `size` is 1 to 200, 50 when it is not sent, and `after` the `nextAfter` of the page before, or 400 `INVALID_QUEUE_PAGE`.
+- 409 `PAYOUT_ACCOUNT_SEED_SWITCHED_OFF`, and nothing was read or written, on an instance whose `PAYMENT_DESIGNATE_PAYOUT_ACCOUNTS` is off, because an admission on that instance would still store no row.
+- The page is the admitted merchants by their number. A member that was not admitted is not in it. A merchant that has a row, of an admission, of a seed or one its merchant finished, is counted in `notedBefore` and is not written again, so the same request sent again changes nothing, and another run does not replace the run of a row.
+- For a merchant without a row, banking-service is asked for [its current account](#get-bankingaccountmembershipid), outside any transaction. A valid account with its registration is stored as the row and counted in `fixed`. The row is written only if no other row came first, so two instances, or an admission at the same time, leave one row with one source.
+- A merchant without a valid funding account gets a row that is `REFUSED` with `NO_FUNDING_ACCOUNT` and without a registration, and is counted in `refused` under that reason. Nothing replaces its account: the merchant names it itself.
+- A merchant banking-service did not answer about, or answered about without the id of the registration, is counted in `skipped` and gets no row. An answer that could not be read is never taken as a missing account. Send the page again.
+- 503 when the database could not be read or written. The rows written before it stay, and the same request is sent again.
+
+Send the next page with `nextAfter` until it is null.
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `fixed` | `int64` |
+| `nextAfter` | `string` |
+| `notedBefore` | `int64` |
+| `refused` | `object` |
+| `runId` | `string` |
+| `skipped` | `int64` |
 
 ### POST `/payment/request`
 
@@ -8379,6 +8430,7 @@ Response body: `object`
 | `feeRateBasisPoints` | `int32` |
 | `merchantId` | `string` |
 | `merchantStatus` | `one of ACTIVE, SUSPENDED` |
+| `payoutAccount` | `object` |
 | `representativeName` | `string` |
 | `suspendedAt` | `instant` |
 | `suspensionReason` | `string` |
@@ -8417,10 +8469,51 @@ Response body: `object`
 | `feeRateBasisPoints` | `int32` |
 | `merchantId` | `string` |
 | `merchantStatus` | `one of ACTIVE, SUSPENDED` |
+| `payoutAccount` | `object` |
 | `representativeName` | `string` |
 | `suspendedAt` | `instant` |
 | `suspensionReason` | `string` |
 | `suspensionReasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER, HISTORY_STARTED` |
+
+### PUT `/merchants/{merchantId}/payout-account`
+
+`PUT /merchants/{merchantId}/payout-account` takes the first payout account from a merchant whose registered account could not be designated.
+
+`PUT /merchants/{merchantId}/payout-account` takes `{"bankCode":...,"bankAccountNumber":...}`, asks banking-service for [the first designation](#post-bankingpayout-accountsmerchantiddesignation) with the source `MERCHANT` and the business number of the admission as the holder, and answers the payout account as banking-service does. It is only for a merchant whose row of [`first_payout_account`](flow-states.md#the-first-payout-account-of-a-merchant) is `REFUSED`. A change of an account that exists is [another request](#put-bankingpayout-accountsmerchantid). The gateway has no route to it yet. Decision [0312](decisions/0312-a-seed-fixes-the-first-payout-account-and-a-refused-merchant-names-its-own.md).
+
+- Only the merchant itself, signed in on the customer site and brought by a service that proved itself, or 403 `PAYOUT_ACCOUNT_ONLY_BY_ITS_MERCHANT`: a staff member, a service and a request with a staff header beside the member are refused. Another member, no member and two member headers answer 403 `NOT_YOUR_MEMBERSHIP`.
+- `bankCode` is three digits and `bankAccountNumber` 1 to 64 characters with a digit, or 400 `INVALID_PAYOUT_ACCOUNT`, before banking-service is asked.
+- 404 `MERCHANT_NOT_FOUND` for a member that was not admitted.
+- 409 `PAYOUT_ACCOUNT_BEING_DESIGNATED`, and banking-service is not asked, while the merchant has no row or its row is not decided. The account it registered is still being handed over, or the seed has not reached it.
+- 409 `PAYOUT_ACCOUNT_ALREADY_DESIGNATED`, and banking-service is not asked, when the row was designated from the registered account.
+- Otherwise banking-service is asked, with no transaction open. When it keeps the account, the row becomes `DESIGNATED` with `merchant_named_at`, `last_answer` keeps why the registered account was refused, and the answer is 200 with the account, its number masked.
+- When banking-service says that the merchant already has another payout account, the row becomes `DESIGNATED` as well and the answer is 409 `PAYOUT_ACCOUNT_ALREADY_DESIGNATED` with `payoutAccount`, the account that is kept, its number masked.
+- 409 `PAYOUT_ACCOUNTS_NOT_OPEN` while banking-service takes no payout account yet, which is until [the old payout sender is closed](flow-states.md#the-closure-of-the-old-payout-sender). The row stays `REFUSED`.
+- What the bank says about the account is answered with the code of banking-service and a sentence for the merchant: 400 `BANK_ACCOUNT_HOLDER_MISMATCH`, 400 `BANK_ACCOUNT_UNKNOWN_TO_THE_BANK`, 400 `BANK_ACCOUNT_SUSPENDED`, 400 `INVALID_BANK_ACCOUNT`, 400 `INVALID_PAYOUT_ACCOUNT` for a bank code that is not listed, and 503 `BANK_ACCOUNT_NOT_CONFIRMED`. The row stays `REFUSED`.
+- 503 `PAYOUT_ACCOUNT_NOT_ANSWERED` when banking-service gave no answer, an answer that cannot be read, an answer for another merchant or any other refusal. The row stays `REFUSED`, and it is not known whether the account was kept.
+- The same request sent again ends the same way, also after an answer that was lost and after payment-service stopped between the answer of banking-service and its own row: banking-service answers 200 for the account it kept, and the row is finished then. Another account sent after it answers 409 `PAYOUT_ACCOUNT_ALREADY_DESIGNATED` with the account that is kept. Of two accounts sent at once one is kept and the other is told so.
+- The account number is in no log line.
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `bankAccountNumber` | `string` |
+| `bankCode` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `accountId` | `string` |
+| `bankAccountNumber` | `string` |
+| `bankCode` | `string` |
+| `bankName` | `string` |
+| `designatedAt` | `instant` |
+| `eligibleAt` | `instant` |
+| `merchantId` | `string` |
+| `revision` | `int64` |
+| `source` | `string` |
 
 ### PUT `/settlement/merchant-reconciliation/schedule`
 

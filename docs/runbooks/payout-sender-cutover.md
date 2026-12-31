@@ -45,6 +45,8 @@ No row means the old sender is open. After the closure `refused` counts the payo
 
 Every instance of banking-service has to run a release with banking migration `0036` before the row is written. An instance of 0.22.0 neither takes the lock nor reads the row and would still send. Stop those instances and end their sessions first, as the Move rights step says. The row is never deleted: a rollback keeps it, and 0.22.0 ignores a table it does not know.
 
+A payout account is designated and changed only after the row is written. Before it, [the first designation](../api-contract.md#post-bankingpayout-accountsmerchantiddesignation) and [the change](../api-contract.md#put-bankingpayout-accountsmerchantid) answer 409 `OLD_PAYOUT_SENDER_NOT_CLOSED` and write nothing, because the old sender pays to the funding account and does not wait the two banking days. So close the old sender first and designate the merchants after it. A row of `first_payout_account` that was asked before the closure stays open with `last_answer` `HTTP_409` and is designated by the next run after it. The preview of the designations works before the closure.
+
 A payout that was `PENDING` at the closure keeps its row and is not sent again: the request answers 403 and counts as refused, also when the bank moved the money before and the answer was lost. Inquire with its request id. The inquiry settles it by what the bank holds, and the transfer moved at most once.
 
 ### What a transfer of the old sender proves
@@ -84,13 +86,13 @@ The read is of one moment. Read it again after the stop and before the closure, 
 
 ### The handover of a payout at the payment
 
-After the old sender is closed at the bank, the single grant is closed at the ledger and the staff stopped every payout, a payout the preview counts as `TO_HAND_OVER` is handed over, and one it counts as `TO_ASK_THE_LEDGER` is raised, with [`POST /payment/old-payouts/{paymentId}/handover`](../api-contract.md#post-paymentold-payoutspaymentidhandover), one payment at a time, with one `runId` for the whole cutover. Call payment-service directly as a staff member with the role `settlement-admin`: the gateway has no route.
+After the old sender is closed at the bank, the single grant is closed at the ledger and the staff stopped every payout, a payout the preview counts as `TO_HAND_OVER` is handed over, and one it counts as `TO_ASK_THE_LEDGER` is raised, handed over or settled, with [`POST /payment/old-payouts/{paymentId}/handover`](../api-contract.md#post-paymentold-payoutspaymentidhandover), one payment at a time, with one `runId` for the whole cutover. Call payment-service directly as a staff member with the role `settlement-admin`: the gateway has no route.
 
 - `HANDED_OVER`: done. The payment leaves with the next batch of its merchant once the payouts run again.
 - `RAISED`: done, for a payment the old sender never tried. Nothing was written at the ledger, and the batches record its payout once the payouts run again. Raise only while the stop is in force: the answer of the ledger that it holds nothing lasts as long as the stop.
-- 409 with the verdict `TO_ASK_THE_LEDGER`: the payment has no attempt and payment-service believes that the ledger recorded its payout. It is not raised and not handed over, and a person decides.
+- `SETTLED`: done, for a payment the old sender never tried whose payout the ledger recorded and an offset took whole. Nothing went to the bank. A payment of this kind that sends money answers `HANDED_OVER` instead, after the bank was asked about `settlement-<paymentId>`.
 - `ASKED`: `waitsFor` names what is missing. Remove the cause and send the same request with the same `runId`. Until then the payment is in no batch and gets no new attempt.
-- `REFUSED`: final, and the payment waits. `OLD_TRANSFER_MOVED` means that the bank holds a transfer that the records of payment-service call not sent or do not know. `LEDGER_HOLDS_THE_PAYOUT` means that the ledger holds a record, a command or a grant for a payment that payment-service calls never recorded. Compare with the statement of the bank before anything else is done for the payment.
+- `REFUSED`: final, and the payment waits. `OLD_TRANSFER_MOVED` means that the bank holds a transfer that the records of payment-service call not sent or do not know. `LEDGER_HOLDS_THE_PAYOUT` means that the ledger holds a record, a command or a grant for a payment that payment-service calls never recorded. `LEDGER_HOLDS_NOTHING_OF_THE_PAYOUT` means the opposite, for a payment that sends nothing: payment-service calls its payout recorded and the ledger holds nothing, so it is not settled. Compare with the statement of the bank before anything else is done for the payment.
 
 Before the stop of the payouts is lifted, no handover may be open:
 
@@ -100,6 +102,42 @@ WHERE handed_over_at IS NULL AND refused_as IS NULL;
 ```
 
 A refused handover stays in the table and is listed with `refused_as IS NOT NULL`.
+
+### The seed of the payout accounts
+
+A merchant admitted before `PAYMENT_DESIGNATE_PAYOUT_ACCOUNTS` was on has no row of `first_payout_account`, so nothing designates its payout account and no batch pays it. The seed writes those rows from the funding account each merchant is paid to at that moment, see [the route](../api-contract.md#post-paymentpayout-accountsseed) and [the states](../flow-states.md#the-first-payout-account-of-a-merchant). Before the stop, [the preview](../api-contract.md#get-paymentpayout-accountspreview) says which merchants can be moved. The order:
+
+1. Stop the payouts and close the old sender at the bank, as above. Before the closure banking-service designates nothing, and a merchant could change its funding account between the seed and its last payout of the old sender.
+2. Switch `PAYMENT_DESIGNATE_PAYOUT_ACCOUNTS` on and roll payment-service out.
+3. Check that every instance has it on: send the first page to each pod. An instance that still has it off answers 409 `PAYOUT_ACCOUNT_SEED_SWITCHED_OFF`, and an admission it takes stores no row. Do not go on while one answers so.
+4. Send `POST /payment/payout-accounts/seed` with one `runId` page by page, each with the `nextAfter` of the page before, until `nextAfter` is null. Add up `fixed`, `refused`, `skipped` and `notedBefore`.
+5. Send every page once more. This run fixes what the first skipped and what was admitted by an instance that was still off. Repeat until a whole run answers `fixed` 0 and `skipped` 0 on every page.
+6. Check that no admitted merchant is without a row. The query has to answer no row:
+
+```sql
+SELECT merchant_admission.merchant_id FROM merchant_admission
+WHERE NOT EXISTS (SELECT 1 FROM first_payout_account f WHERE f.merchant_id = merchant_admission.merchant_id);
+```
+
+The rows of the seed, and what became of them:
+
+```sql
+SELECT seed_run, staff, reason_code, reference, outcome, last_answer, count(*)
+FROM first_payout_account WHERE source = 'SEED' GROUP BY 1, 2, 3, 4, 5, 6;
+```
+
+- `outcome` null is a row the job `designate-first-payout-accounts` still hands to banking-service, once a minute. `last_answer` `HTTP_409` before the closure is expected.
+- `REFUSED` is final for the job. `NO_FUNDING_ACCOUNT` is a merchant without a valid funding account, and any other reason is what banking-service said about the registered account. Each of these merchants has to [name its payout account itself](../api-contract.md#put-merchantsmerchantidpayout-account), and is not paid by a batch until it did and the two banking days passed. Tell them before the payouts run again. The seed never takes another account in its place.
+- A payout account waits two banking days after it was designated, so the first batch of a seeded merchant leaves after them.
+### The two checks after the handovers
+
+Read both checks twice: once every payout of the old sender is handed over, raised or refused and no handover is open, and again two banking days later, before the stop of the payouts is lifted. Neither changes a payment.
+
+1. The payments of the old sender are old ones, and the [check of the payments against the ledger](payments-against-the-ledger.md) reads those [a lap at a time](payments-against-the-ledger.md#the-old-payments-are-read-again). Wait for a lap that began after the last handover and ended: `GET /payment/ledger-passes` shows it with `lapStartedAt` after the last `handed_over_at` and with `lapEndedAt`. Every pass that read from that lap has to have ended with `notCompared` 0, and the newest pass with `result` `PASS`. A pass that ended as `INCOMPLETE` judged nothing for the payments it left, and a lap with `lapHeldBy` judged no payout.
+2. `GET /payment/ledger-findings` has to list no finding of the kind `PAYOUT_DIFFERS`, `PAYOUT_WITHOUT_AN_ENTRY` or `ENTRY_OF_A_PAYOUT_NOT_MADE`, with `state=accepted` as well, and `state=not-compared` has to be empty. The pass compares the merchant, the amounts, the bank and, where both sides keep one, the fee of each payout, see [what it compares](../flow-states.md#check-of-the-payments-against-the-ledger) and [a payout differs](payments-against-the-ledger.md#a-payout-differs).
+3. Reconcile the merchants again, see [the merchant reconciliation](merchant-reconciliation.md). `GET /settlement/merchant-reconciliation` has to answer no mismatch with a `checkedAt` after the last handover. A payout that was handed over counts once, as an open payout, and one that was raised counts as in flight until the batches record it.
+
+A payment that was handed over or raised is no finding at any point the handover can stop at: after the mark, after the ledger committed and its answer was lost, and after the end. When one of the three reads is not empty, the stop stays in force and a person settles each row first.
 
 ### The closure of the single grant at the ledger
 

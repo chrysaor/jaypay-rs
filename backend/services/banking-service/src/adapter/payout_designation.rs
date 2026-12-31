@@ -4,7 +4,7 @@ use sqlx::{FromRow, PgConnection, Row as _};
 use time::OffsetDateTime;
 use tracing::error;
 
-use super::persistence::current_account;
+use super::{old_payout_sender, persistence::current_account};
 use crate::{
     COMPANY_BANK_ACCOUNT_NUMBER,
     application::{
@@ -126,6 +126,9 @@ impl PgDesignations {
             Decided::ChangedMeanwhile(now) => return Ok(Kept::ChangedMeanwhile(now)),
             Decided::NotDesignated => return Ok(Kept::NotDesignated),
         };
+        if !old_payout_sender::is_closed(&mut tx).await? {
+            return Ok(Kept::OldPayoutSenderOpen);
+        }
         let designated_at: OffsetDateTime = sqlx::query_scalar("SELECT clock_timestamp()")
             .fetch_one(&mut *tx)
             .await?;
@@ -202,6 +205,13 @@ impl Designations for PgDesignations {
     async fn current(&self, merchant_id: i64) -> Result<Option<Designation>, StoreFailed> {
         let mut connection = self.database.acquire().await.map_err(failed)?;
         last_of(&mut connection, merchant_id).await.map_err(failed)
+    }
+
+    async fn old_payout_sender_closed(&self) -> Result<bool, StoreFailed> {
+        let mut connection = self.database.acquire().await.map_err(failed)?;
+        old_payout_sender::is_closed(&mut connection)
+            .await
+            .map_err(failed)
     }
 
     async fn designate(&self, designating: &Designating) -> Result<Kept, StoreFailed> {
