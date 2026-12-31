@@ -20,6 +20,34 @@ class ComposeProbe(unittest.TestCase):
                 self.assertNotIn("--location", args)
                 self.assertEqual(args[args.index("--noproxy") + 1], "*")
 
+    def test_another_project_and_one_instance_are_named_by_the_caller(self):
+        args = command("http://payment-service:8080/payment/jobs/pay-merchants-by-batch", project="jaypay-rehearsal",
+                       audiences=("payment-service",), instance="jaypay-rehearsal-payment-service-2")
+        self.assertEqual(args[args.index("--network") + 1], "jaypay-rehearsal_default")
+        mount = args[args.index("--mount") + 1].split(",")
+        self.assertIn("src=jaypay-rehearsal_identity-gateway", mount)
+        self.assertIn("volume-subpath=service-tokens/payment-service", mount)
+        self.assertEqual(args[args.index("--connect-to") + 1],
+                         "payment-service:8080:jaypay-rehearsal-payment-service-2:8080")
+        self.assertNotIn("--mount", command("http://payment-service:8080/health"))
+        for instance in ("jaypay-proven-payment-service-1", "jaypay-rehearsal-money-service-1",
+                         "jaypay-rehearsal-payment-service-x", "evil:80"):
+            with self.subTest(instance=instance), self.assertRaises(ValueError):
+                command("http://payment-service:8080/health", project="jaypay-rehearsal", instance=instance)
+
+    def test_another_project_is_asked_with_its_own_files(self):
+        from compose_probe import require_stack
+        with patch.dict("os.environ", {}, clear=True), patch(
+            "compose_probe.subprocess.check_output", side_effect=["unix:///docker.sock", '{"Service": "compose-identity"}\n']
+        ) as ps:
+            with self.assertRaises(SystemExit):
+                require_stack("jaypay-rehearsal", "build/rehearsal.env", ("build/a.json", "build/b.json"))
+            asked = ps.call_args.args[0]
+            self.assertEqual(asked[asked.index("-p") + 1], "jaypay-rehearsal")
+            self.assertEqual(asked[asked.index("--env-file") + 1], "build/rehearsal.env")
+            self.assertEqual([asked[i + 1] for i, word in enumerate(asked) if word == "-f"],
+                             ["infra/docker/compose.yaml", "build/a.json", "build/b.json"])
+
     def test_other_services_receive_no_credentials(self):
         args = command("http://membership-service:8080/health")
         self.assertNotIn("--mount", args)
