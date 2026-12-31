@@ -966,7 +966,7 @@ python3 "$root/scripts/stack/realm_check.py" "$keycloak" "$work/keycloak-admin" 
 
 log "the customer site forwards only the requests its screens make"
 for refused in \
-  "POST $web/api/payment/payment/finish-settlement" \
+  "POST $web/api/payment/payment/payout-accounts/seed" \
   "POST $web/api/banking/banking/firmbanking/request" \
   "POST $web/api/money/money/increase" \
   "GET $web/api/money/metrics" \
@@ -1174,10 +1174,6 @@ member=$(python3 -c 'import json, sys; member = json.load(open(sys.argv[1])); me
 as_staff VIEWER request "settlement list for a viewer" GET "$admin/api/payment/payment/normal-status?size=200" "$(hex 16)"
 as_staff VIEWER expect "member edit by a viewer" 403 PUT "$member_url" "$(hex 16)" "$member"
 [ "$(json_field error)" = FORBIDDEN ] || fail "member edit by a viewer answered $(response)"
-for role in VIEWER OPERATOR; do
-  as_staff "$role" expect "settling a payment by hand as $role" 404 POST "$admin/api/payment/payment/finish-settlement" "$(hex 16)" \
-    '{"paymentId":"'$payment_id'"}'
-done
 
 log "a viewer finds a member in the member list and reads the wallet, the bank account and the history of the member"
 staff_members="$admin/api/membership/memberships"
@@ -1274,15 +1270,15 @@ as_staff VIEWER expect "the event flows of a type nobody knows" 400 GET "$flows?
 
 log "the payouts leave in batches: the payment stays PAID for the batch of its payout day, and no payout of one payment is sent"
 as_staff VIEWER request "the job that pays the merchants by batch" GET "$admin/api/payment/payment/jobs/pay-merchants-by-batch" "$(hex 16)"
-[ "$(json_field switchedOn)" = True ] || fail "the job that pays the merchants by batch is not switched on: $(response)"
 as_staff VIEWER request "the merchants that wait for their batch" GET "$admin/api/payment/payment/payout-progress/waits?size=200" "$(hex 16)"
-[ "$(json_field paysByBatch)" = True ] || fail "payment-service does not pay by batch: $(response)"
 ! lists "merchantId=$merchant" || fail "merchant $merchant waits for a batch before the payout day of its first payment: $(response)"
 as_member "$membership_id" request "the payments of the member after the settlement job ran" GET "$web/api/payment/payment/history/$membership_id?size=200" "$(hex 16)"
 lists "paymentId=$payment_id" paymentStatus=PAID || fail "payment $payment_id did not stay PAID for its batch: $(response)"
 as_staff VIEWER expect "the flow of a payout of one payment" 404 GET "$admin/api/event-flow/flows/SETTLEMENT/settlement-$payment_id" "$(hex 16)"
 expect "the payout of one payment, asked of the bank the way the old sender did" 403 POST "$banking/banking/firmbanking/request" "$(hex 16)" \
   '{"requestId":"settlement-'$payment_id'","toBankName":"Shinhan Bank","toBankAccountNumber":"3002-'$run'","moneyAmount":2910}'
+[ "$(postgres_number banking "SELECT count(*) FROM bank_transfer WHERE request_id = 'settlement-$payment_id' OR request_id LIKE 'settlement-$payment_id-%'")" = 0 ] ||
+  fail "the bank holds a transfer of a payout of one payment for payment $payment_id"
 as_member "$merchant" request "the merchant and its first payout account" GET "$web/api/payment/merchants/$merchant" "$(hex 16)"
 case "$(json_field payoutAccount.state)" in
   WAITING)

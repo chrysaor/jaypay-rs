@@ -12,43 +12,11 @@ use crate::{
     domain::{
         Activation, Asked, ControlBlock, ControlReceipt, ControlSeen, Debit, DebitVoiding,
         ENTRY_NOT_POSTABLE, JournalRead, LedgerAnswer, MembershipId, MerchantLedger, MoneyControl,
-        PaidTwice, Payment, Posted, Reason, Reconciliation, Refund, RefundDispatch,
-        RefundLedgerAnswer, RefundRefusal, RefundVoiding, ReturnsTold, SettlementHold,
+        Payment, Posted, Reason, Reconciliation, Refund, RefundDispatch, RefundLedgerAnswer,
+        RefundRefusal, RefundVoiding, ReturnsTold, SettlementHold,
         payout_batch::{BatchAnswer, BatchAsked, BatchPage, MerchantDue},
     },
 };
-
-const RECOVERABLE: &str = "RECOVERABLE";
-const RECOVERED: &str = "RECOVERED";
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct PaidTwiceClaim<'a> {
-    request_id: &'a str,
-    payment_id: String,
-    merchant_id: String,
-    amount: i64,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct ClaimRecovery<'a> {
-    request_id: &'a str,
-    staff: &'a str,
-    reason_code: &'a str,
-    reason: &'a str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    reference: Option<&'a str>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct ClaimAnswer {
-    #[serde(default)]
-    request_id: Option<String>,
-    #[serde(default)]
-    status: Option<String>,
-}
 
 const SUCCEEDED: i64 = 1;
 const FAILED: i64 = 2;
@@ -116,14 +84,6 @@ struct RefundVoidResult {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct PayoutRecord<'a> {
-    merchant_id: &'a str,
-    #[serde(flatten)]
-    terms: PayoutTerms,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
 struct PayoutTerms {
     payment_id: String,
     debit_request_id: String,
@@ -142,12 +102,6 @@ impl PayoutTerms {
             offset: payment.payout_offset(),
         }
     }
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct PayoutConfirmation<'a> {
-    payment_id: &'a str,
 }
 
 #[derive(Serialize)]
@@ -401,78 +355,9 @@ impl MoneyService {
             }
         }
     }
-
-    async fn ledger(
-        &self,
-        client: &HttpClient,
-        route: &'static str,
-        payment_id: &str,
-        request: &impl Serialize,
-        as_asked: impl Fn(&PayoutAnswer) -> bool,
-    ) -> LedgerAnswer {
-        let Some((status, answer)) = self.ledger_reply(client, route, payment_id, request).await
-        else {
-            return LedgerAnswer::NotAnswered;
-        };
-        if status.is_success()
-            && let Some(answer) = answer
-                .as_ref()
-                .filter(|answer| answer.of_payment(payment_id))
-        {
-            return answer.recorded_as_asked(payment_id, route, as_asked(answer));
-        }
-        warn!(
-            payment_id,
-            route,
-            status = status.as_u16(),
-            "money-service did not record the payout of a payment in the ledger"
-        );
-        if PayoutAnswer::not_postable(status, answer.as_ref(), payment_id) {
-            return LedgerAnswer::Refused(SettlementHold::EntryNotPostable);
-        }
-        let error = answer.and_then(|answer| answer.error);
-        match status {
-            StatusCode::CONFLICT => PayoutAnswer::refused_for(error.as_deref()),
-            StatusCode::BAD_REQUEST => {
-                LedgerAnswer::Refused(SettlementHold::of_the_ledger_refusal(error.as_deref()))
-            }
-            _ => LedgerAnswer::NotAnswered,
-        }
-    }
 }
 
-impl MoneyService {
-    async fn claim(
-        &self,
-        route: &'static str,
-        request_id: &str,
-        request: &impl Serialize,
-    ) -> Option<String> {
-        match self
-            .client
-            .post::<_, ClaimAnswer>(&self.base, route, &[], request)
-            .await
-        {
-            Ok(reply) if reply.status.is_success() => reply
-                .body
-                .filter(|answer| answer.request_id.as_deref() == Some(request_id))
-                .and_then(|answer| answer.status),
-            Ok(reply) => {
-                warn!(
-                    request_id,
-                    route,
-                    status = reply.status.as_u16(),
-                    "money-service refused a claim on a merchant"
-                );
-                None
-            }
-            Err(unanswered) => {
-                warn!(request_id, route, error = %unanswered, "money-service did not answer about a claim on a merchant");
-                None
-            }
-        }
-    }
-}
+impl MoneyService {}
 
 const NO_ENTRIES_OF_PAYOUTS: &str =
     "money-service tells no entries of payouts in its journal, as a ledger before 0.23.0 does";
@@ -590,21 +475,6 @@ impl Wallet for MoneyService {
             }
         }
         DebitVoiding::Unconfirmed
-    }
-
-    async fn record_payout(&self, payment: &Payment) -> LedgerAnswer {
-        let request = PayoutRecord {
-            merchant_id: payment.request.merchant.as_str(),
-            terms: PayoutTerms::of(payment),
-        };
-        self.ledger(
-            &self.client,
-            "/ledger/payouts",
-            &request.terms.payment_id,
-            &request,
-            |answer| answer.of_the_payout(request.merchant_id, &request.terms),
-        )
-        .await
     }
 
     async fn record_batch_payouts(
@@ -763,49 +633,6 @@ impl Wallet for MoneyService {
             }
         }
         RefundVoiding::Unconfirmed
-    }
-
-    async fn confirm_payout(&self, payment: &Payment) -> bool {
-        let payment_id = payment.id.to_string();
-        let request = PayoutConfirmation {
-            payment_id: &payment_id,
-        };
-        matches!(
-            self.ledger(
-                &self.client,
-                "/ledger/payouts/confirm",
-                &payment_id,
-                &request,
-                |_| true
-            )
-            .await,
-            LedgerAnswer::Recorded(..)
-        )
-    }
-
-    async fn claim_paid_twice(&self, paid: &PaidTwice) -> bool {
-        let request = PaidTwiceClaim {
-            request_id: &paid.request_id,
-            payment_id: paid.payment_id.to_string(),
-            merchant_id: paid.merchant_id.to_string(),
-            amount: paid.amount,
-        };
-        self.claim("/ledger/bank-claims/paid-twice", &paid.request_id, &request)
-            .await
-            .is_some_and(|status| status == RECOVERABLE || status == RECOVERED)
-    }
-
-    async fn recover_claim(&self, request_id: &str, reason: &Reason) -> bool {
-        let request = ClaimRecovery {
-            request_id,
-            staff: &reason.staff,
-            reason_code: reason.code.as_str(),
-            reason: &reason.note,
-            reference: reason.reference.as_deref(),
-        };
-        self.claim("/ledger/bank-claims/recover", request_id, &request)
-            .await
-            .is_some_and(|status| status == RECOVERED)
     }
 
     async fn reconcile(&self) -> Option<Reconciliation> {
@@ -1264,6 +1091,112 @@ impl PayoutControl for MoneyService {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn asked() -> PayoutTerms {
+        PayoutTerms {
+            payment_id: "41".to_owned(),
+            debit_request_id: "debit-41".to_owned(),
+            amount: 9409,
+            fee: 291,
+            offset: 400,
+        }
+    }
+
+    fn told(change: impl FnOnce(&mut serde_json::Value)) -> PayoutAnswer {
+        let mut reply = serde_json::json!({
+            "paymentId": "41",
+            "merchantId": "merchant-1",
+            "amount": 9409,
+            "recorded": "NOW",
+            "debitRequestId": "debit-41",
+            "entryKey": "payout:41",
+            "currency": "KRW",
+            "owed": 9409,
+            "offset": 400,
+            "sent": 9009,
+        });
+        change(&mut reply);
+        serde_json::from_value(reply).unwrap()
+    }
+
+    fn drops(field: &'static str) -> impl FnOnce(&mut serde_json::Value) {
+        move |reply| {
+            reply.as_object_mut().unwrap().remove(field);
+        }
+    }
+
+    #[test]
+    fn a_reply_to_a_payout_counts_only_with_the_facts_that_were_asked() {
+        assert!(told(|_| {}).of_the_payout("merchant-1", &asked()));
+        assert!(
+            told(|reply| reply["recorded"] = "BEFORE".into()).of_the_payout("merchant-1", &asked())
+        );
+        assert!(
+            told(|reply| {
+                reply["recorded"] = "BEFORE".into();
+                reply["debitRequestId"] = serde_json::Value::Null;
+            })
+            .of_the_payout("merchant-1", &asked())
+        );
+
+        type Change = Box<dyn FnOnce(&mut serde_json::Value)>;
+        let others: [(&str, Change); 11] = [
+            ("no outcome", Box::new(drops("recorded"))),
+            (
+                "no debit of a new record",
+                Box::new(drops("debitRequestId")),
+            ),
+            (
+                "another debit",
+                Box::new(|reply| reply["debitRequestId"] = "debit-42".into()),
+            ),
+            (
+                "another entry",
+                Box::new(|reply| reply["entryKey"] = "payout:999999999999999999".into()),
+            ),
+            (
+                "another merchant",
+                Box::new(|reply| reply["merchantId"] = "merchant-2".into()),
+            ),
+            (
+                "another currency",
+                Box::new(|reply| reply["currency"] = "JPY".into()),
+            ),
+            (
+                "another amount",
+                Box::new(|reply| reply["amount"] = 9410.into()),
+            ),
+            (
+                "more owed",
+                Box::new(|reply| {
+                    reply["amount"] = 9410.into();
+                    reply["owed"] = 9410.into();
+                    reply["sent"] = 9010.into();
+                }),
+            ),
+            (
+                "another offset",
+                Box::new(|reply| reply["offset"] = 0.into()),
+            ),
+            (
+                "another sum sent",
+                Box::new(|reply| reply["sent"] = 9409.into()),
+            ),
+            (
+                "only the payment",
+                Box::new(|reply| *reply = serde_json::json!({"paymentId": "41"})),
+            ),
+        ];
+        for (name, change) in others {
+            let reply = told(change);
+            assert!(!reply.of_the_payout("merchant-1", &asked()), "{name}");
+            assert_eq!(
+                reply.recorded_as_asked("41", "/ledger/payout-batches/payouts", false),
+                LedgerAnswer::Refused(SettlementHold::LedgerRefused),
+                "{name}"
+            );
+        }
+    }
 
     #[test]
     fn only_a_500_that_names_entry_not_postable_is_a_defect_of_the_ledger() {

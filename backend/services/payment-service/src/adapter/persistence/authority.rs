@@ -91,7 +91,7 @@ impl KeptActivation {
 const AUTHORITY: &str = "SELECT state, cutover_id, source::text AS source, source_digest, environment, \
      paused_at, paused_by, held_by, activation::text AS activation, \
      EXISTS (SELECT 1 FROM payout_effect_permit) \
-       OR EXISTS (SELECT 1 FROM payout_authority_change) OR EXISTS (SELECT 1 FROM payout) \
+       OR EXISTS (SELECT 1 FROM payout_authority_change) OR EXISTS (SELECT 1 FROM old_payout) \
        AS decided_a_payout \
      FROM payout_authority";
 
@@ -439,31 +439,6 @@ impl PayoutAuthority for PgStore {
             .ok_or_else(|| unreadable("permit_id"))
     }
 
-    async fn permit(
-        &self,
-        effect: PayoutEffect,
-        payment_id: i64,
-        request_id: &str,
-    ) -> Result<Option<i64>, StoreFailed> {
-        let mut transaction = self.database.begin().await.map_err(failed)?;
-        if state_held(&mut transaction, Held::Shared).await? != PayoutAuthorityState::Money {
-            return Ok(None);
-        }
-        let permit: i64 = sqlx::query_scalar(
-            "INSERT INTO payout_effect_permit (effect, payment_id, request_id, executor) \
-             VALUES ($1, $2, $3, $4) RETURNING permit_id",
-        )
-        .bind(effect.as_str())
-        .bind(payment_id)
-        .bind(request_id)
-        .bind(&self.executor)
-        .fetch_one(&mut *transaction)
-        .await
-        .map_err(failed)?;
-        transaction.commit().await.map_err(failed)?;
-        Ok(Some(permit))
-    }
-
     fn every_payout_stopped_by_money(&self, stopped: bool) {
         self.payouts_stopped.set(i64::from(stopped));
     }
@@ -542,23 +517,6 @@ impl PayoutAuthority for PgStore {
                    AND open.permit_id <= answered.permit_id",
             )
             .bind(permit),
-        )
-        .await?;
-        Ok(())
-    }
-
-    async fn permits_answered(
-        &self,
-        effect: PayoutEffect,
-        request_id: &str,
-    ) -> Result<(), StoreFailed> {
-        self.changed(
-            sqlx::query(
-                "UPDATE payout_effect_permit SET closed_at = now(), closed_as = 'ANSWERED_LATER' \
-                 WHERE effect = $1 AND request_id = $2 AND closed_at IS NULL",
-            )
-            .bind(effect.as_str())
-            .bind(request_id),
         )
         .await?;
         Ok(())

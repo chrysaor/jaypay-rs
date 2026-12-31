@@ -175,6 +175,9 @@
       "feeRateBasisPoints": 250,
       "merchantId": "9003",
       "merchantStatus": "ACTIVE",
+      "payoutAccount": {
+        "state": "WAITING"
+      },
       "suspendedAt": null,
       "suspensionReason": null,
       "suspensionReasonCode": null
@@ -189,6 +192,9 @@
       "feeRateBasisPoints": 120,
       "merchantId": "9004",
       "merchantStatus": "SUSPENDED",
+      "payoutAccount": {
+        "state": "WAITING"
+      },
       "suspendedAt": "{time}",
       "suspensionReason": "The merchant asked for it",
       "suspensionReasonCode": "CUSTOMER_REQUEST"
@@ -346,70 +352,6 @@
       "message": "Send a JSON body with the fields this endpoint documents."
     },
     "status": 400
-  },
-  {
-    "ask": "POST /payment/finish-settlement application/json ",
-    "body": {
-      "error": "INVALID_REQUEST",
-      "message": "Send a JSON body with the fields this endpoint documents."
-    },
-    "status": 400
-  },
-  {
-    "ask": "POST /payment/finish-settlement application/json {}",
-    "body": {
-      "error": "INVALID_PAYMENT_ID",
-      "message": "Send the paymentId as a number."
-    },
-    "status": 400
-  },
-  {
-    "ask": "POST /payment/finish-settlement application/json {\"paymentId\":\"one\"}",
-    "body": {
-      "error": "INVALID_PAYMENT_ID",
-      "message": "Send the paymentId as a number."
-    },
-    "status": 400
-  },
-  {
-    "ask": "POST /payment/finish-settlement application/json {\"paymentId\":null}",
-    "body": {
-      "error": "INVALID_PAYMENT_ID",
-      "message": "Send the paymentId as a number."
-    },
-    "status": 400
-  },
-  {
-    "ask": "POST /payment/finish-settlement application/json {\"paymentId\":\"-1\"}",
-    "body": {
-      "error": "INVALID_PAYMENT_ID",
-      "message": "Send the paymentId as a number."
-    },
-    "status": 400
-  },
-  {
-    "ask": "POST /payment/finish-settlement application/json {\"paymentId\":\"9999999999999999999\"}",
-    "body": {
-      "error": "INVALID_PAYMENT_ID",
-      "message": "Send the paymentId as a number."
-    },
-    "status": 400
-  },
-  {
-    "ask": "POST /payment/finish-settlement application/json {\"paymentId\":\"999999999\"}",
-    "body": {
-      "error": "PAYMENT_NOT_FOUND",
-      "message": "No payment has this paymentId."
-    },
-    "status": 404
-  },
-  {
-    "ask": "POST /payment/finish-settlement application/json {\"paymentId\":\"3\"}",
-    "body": {
-      "error": "PAYMENT_NOT_PAID",
-      "message": "Only a paid payment can be settled."
-    },
-    "status": 409
   },
   {
     "ask": "PUT /merchants/9003 application/json {\"feeRateBasisPoints\":-1,\"merchantStatus\":\"ACTIVE\"}",

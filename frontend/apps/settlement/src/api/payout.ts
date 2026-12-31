@@ -1,7 +1,6 @@
 import { evidenceReasonCodes, type EvidenceReasonCode } from '@jaypay/ui/words'
 import { call, postJson } from '@jaypay/api/client'
 import { z } from 'zod'
-import { approvalSchema } from './approval'
 
 export const reasonCodes = evidenceReasonCodes
 
@@ -16,8 +15,6 @@ const unpaidPaymentSchema = z.object({
   reason: z.string(),
   paidAt: z.string(),
   waitingSeconds: z.number(),
-  payoutId: z.number().nullable(),
-  payoutStatus: z.string().nullable(),
   payoutPrepared: z.boolean().optional(),
 })
 
@@ -140,8 +137,6 @@ export const reconcileEveryLimits = { shortest: 60, longest: 86400 } as const
 export const payoutStatuses = [
   'CLOSED_BUT_PAID',
   'UNCONFIRMED',
-  'PROCESSING',
-  'NEEDS_REVIEW',
   'REFUSED',
   'PAID_DESPITE_REFUSAL',
   'NOT_SENT',
@@ -150,22 +145,11 @@ export const payoutStatuses = [
   'CLOSED_AS_NOT_PAID',
 ] as const
 
-export const payoutActions = [
-  'ask-again',
-  'new-attempt',
-  'acknowledge',
-  'acknowledge-closed-but-paid',
-  'close-as-paid',
-  'close-as-not-paid',
-] as const
-
 export type PayoutStatus = (typeof payoutStatuses)[number]
 export type UnpaidPayment = z.output<typeof unpaidPaymentSchema>
 export type Payout = z.output<typeof payoutSchema>
-export type PayoutAction = (typeof payoutActions)[number]
 export type Mismatch = z.output<typeof mismatchSchema>
 export type Evidence = { reasonCode: ReasonCode; reason: string; reference: string }
-export type PayoutAct = Evidence & { payoutId: number; action: PayoutAction }
 export type SettleAgain = Evidence & { paymentId: number }
 export type ReconcileAgain = Evidence & { merchantId: string }
 export type ReconcileSchedule = z.output<typeof reconcileScheduleSchema>
@@ -208,15 +192,6 @@ export function isPayoutMark(mark: string) {
 export function findPayouts(status: PayoutStatus, before: string | null) {
   const page = before === null ? '' : `&before=${encodeURIComponent(before)}`
   return call('payment', `/settlement/payouts?status=${status}&size=50${page}`, payoutPageSchema)
-}
-
-export function actOnPayout({ payoutId, action, ...evidence }: PayoutAct) {
-  return call(
-    'payment',
-    `/settlement/payouts/${String(payoutId)}/${action}`,
-    z.union([payoutSchema, approvalSchema]),
-    postJson(bodyOf(evidence)),
-  )
 }
 
 export function settleAgain({ paymentId, ...evidence }: SettleAgain) {

@@ -82,10 +82,6 @@ pub struct Standing {
 pub trait Job: Send + Sync + 'static {
     fn definition(&self) -> Definition;
 
-    fn switched_on(&self) -> Option<bool> {
-        None
-    }
-
     fn standing(
         &self,
         holding_the_job: &mut PgConnection,

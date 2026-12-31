@@ -100,13 +100,9 @@ impl Exports for PgStore {
 
     async fn rows_selected(&self, selected: Selected) -> Result<i64, StoreFailed> {
         let query = match selected {
-            Selected::Payouts(status) => sqlx::query(
-                "SELECT (SELECT count(*) FROM payout WHERE payout_status = $1) \
-                          + (SELECT count(*) FROM payout_batch \
-                             WHERE coalesce(outcome, 'OPEN') = $2) AS found",
-            )
-            .bind(status.as_str())
-            .bind(BatchPayout::outcome_under(status)),
+            Selected::Payouts(status) => sqlx::query(PAYOUTS_SELECTED)
+                .bind(status.as_str())
+                .bind(BatchPayout::outcome_under(status)),
             Selected::Refunds(status) => {
                 sqlx::query("SELECT count(*) AS found FROM refund WHERE refund_status = $1")
                     .bind(status.as_str())
@@ -134,3 +130,7 @@ impl Exports for PgStore {
             .map_err(failed)
     }
 }
+
+pub const PAYOUTS_SELECTED: &str = "SELECT (SELECT count(*) FROM old_payout WHERE payout_status = $1) \
+                          + (SELECT count(*) FROM payout_batch \
+                             WHERE coalesce(outcome, 'OPEN') = $2) AS found";

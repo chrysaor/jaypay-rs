@@ -12,8 +12,7 @@ const ANOTHER_RUN: &str = "0198f6a0-0000-7000-8000-000000000012";
 type Kept = (i64, Option<i64>, String, Option<String>, Option<String>);
 
 async fn designating() -> Payment {
-    let mut policy = Policy::default();
-    policy.payouts.designate_first_accounts = true;
+    let policy = Policy::in_zone(support::batches::tokyo());
     Payment::start_with(Postgres::start().await, policy).await
 }
 
@@ -87,9 +86,9 @@ async fn merchant_of_before(service: &Payment) -> String {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_seed_fixes_the_funding_registration_of_each_admitted_merchant_once() {
     let service = Payment::start().await;
-    let one = service.merchant().await;
-    let two = service.merchant().await;
-    let three = service.merchant().await;
+    let one = service.merchant_admitted_by_0_22_0().await;
+    let two = service.merchant_admitted_by_0_22_0().await;
+    let three = service.merchant_admitted_by_0_22_0().await;
     let seeding = service.another_instance_that_seeds().await;
 
     let (status, first) = seed_at(&service, &seeding, "?size=2", RUN).await;
@@ -175,7 +174,7 @@ async fn two_instances_that_seed_at_once_leave_one_row_for_a_merchant() {
     let service = Payment::start().await;
     let mut merchants = Vec::new();
     for _ in 0..6 {
-        merchants.push(service.merchant().await);
+        merchants.push(service.merchant_admitted_by_0_22_0().await);
     }
     let one = service.another_instance_that_seeds().await;
     let other = service.another_instance_that_seeds().await;
@@ -209,7 +208,7 @@ async fn two_instances_that_seed_at_once_leave_one_row_for_a_merchant() {
 async fn a_funding_account_that_changes_while_two_instances_seed_leaves_the_registration_written_first()
  {
     let service = Payment::start().await;
-    let merchant = service.merchant().await;
+    let merchant = service.merchant_admitted_by_0_22_0().await;
     let one = service.another_instance_that_seeds().await;
     let other = service.another_instance_that_seeds().await;
     service.jaypay.with(|ledger| {
@@ -241,7 +240,7 @@ async fn a_funding_account_that_changes_while_two_instances_seed_leaves_the_regi
 #[tokio::test(flavor = "multi_thread")]
 async fn a_seed_that_is_sent_again_changes_no_row() {
     let service = Payment::start().await;
-    let merchant = service.merchant().await;
+    let merchant = service.merchant_admitted_by_0_22_0().await;
     let seeding = service.another_instance_that_seeds().await;
     seed_at(&service, &seeding, "", RUN).await;
     service
@@ -275,7 +274,8 @@ async fn a_seed_that_is_sent_again_changes_no_row() {
 async fn a_merchant_without_a_funding_account_is_refused_with_its_reason_and_no_registration() {
     let service = Payment::start().await;
     let lost = service.merchant_whose_account_banking_lost().await;
-    let unlinked = service.merchant().await;
+    service.as_admitted_by_0_22_0(&lost).await;
+    let unlinked = service.merchant_admitted_by_0_22_0().await;
     service
         .jaypay
         .with(|ledger| ledger.invalid_accounts.insert(unlinked.clone()));
@@ -311,7 +311,9 @@ async fn a_merchant_without_a_funding_account_is_refused_with_its_reason_and_no_
 async fn a_merchant_the_seed_found_no_funding_account_of_names_its_first_payout_account() {
     let service = Payment::start().await;
     let taken = service.merchant_whose_account_banking_lost().await;
+    service.as_admitted_by_0_22_0(&taken).await;
     let had_another = service.merchant_whose_account_banking_lost().await;
+    service.as_admitted_by_0_22_0(&had_another).await;
     let seeding = service.another_instance_that_seeds().await;
     seed_at(&service, &seeding, "", RUN).await;
     let account = |merchant: &str| {
@@ -380,10 +382,10 @@ async fn a_merchant_the_seed_found_no_funding_account_of_names_its_first_payout_
 #[tokio::test(flavor = "multi_thread")]
 async fn a_merchant_banking_does_not_answer_about_is_skipped_and_gets_no_row() {
     let service = Payment::start().await;
-    let failing = service.merchant().await;
-    let unreadable = service.merchant().await;
-    let without_an_account = service.merchant().await;
-    let answered = service.merchant().await;
+    let failing = service.merchant_admitted_by_0_22_0().await;
+    let unreadable = service.merchant_admitted_by_0_22_0().await;
+    let without_an_account = service.merchant_admitted_by_0_22_0().await;
+    let answered = service.merchant_admitted_by_0_22_0().await;
     let seeding = service.another_instance_that_seeds().await;
     service.jaypay.with(|ledger| {
         ledger.account_failing.insert(failing.clone(), 500);
@@ -472,7 +474,7 @@ async fn a_funding_account_that_changes_after_a_refusal_designates_nothing() {
 async fn a_merchant_that_was_never_admitted_is_not_seeded() {
     let service = Payment::start().await;
     let of_before = merchant_of_before(&service).await;
-    let admitted = service.merchant().await;
+    let admitted = service.merchant_admitted_by_0_22_0().await;
     let seeding = service.another_instance_that_seeds().await;
 
     let (status, answer) = seed_at(&service, &seeding, "", RUN).await;
@@ -527,13 +529,13 @@ async fn an_admission_while_a_seed_runs_leaves_one_row_with_one_source() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_merchant_an_instance_that_is_switched_off_admitted_is_seeded_by_the_next_seed() {
+async fn a_merchant_without_a_row_that_appears_after_a_seed_is_seeded_by_the_next_seed() {
     let service = Payment::start().await;
     let seeding = service.another_instance_that_seeds().await;
-    let first = service.merchant().await;
+    let first = service.merchant_admitted_by_0_22_0().await;
     seed_at(&service, &seeding, "", RUN).await;
 
-    let late = service.merchant().await;
+    let late = service.merchant_admitted_by_0_22_0().await;
     let without_a_row: i64 = service
         .count(
             "SELECT count(*) FROM merchant_admission \
@@ -550,22 +552,6 @@ async fn a_merchant_an_instance_that_is_switched_off_admitted_is_seeded_by_the_n
         (&json!(1), &json!(1))
     );
     assert_eq!(kept(&service).await, [fixed(&first, 1), fixed(&late, 1)]);
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn an_instance_that_is_switched_off_seeds_nothing() {
-    let service = Payment::start().await;
-    service.merchant().await;
-
-    let (status, answer) = seed(&service, "").await;
-
-    assert_eq!(status, StatusCode::CONFLICT, "{answer}");
-    assert_eq!(answer["error"], "PAYOUT_ACCOUNT_SEED_SWITCHED_OFF");
-    assert_eq!(kept(&service).await, []);
-    assert_eq!(
-        service.jaypay.with(|ledger| ledger.account_lookups.len()),
-        0
-    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -632,7 +618,7 @@ async fn only_an_admin_with_a_run_and_a_reason_seeds() {
 async fn a_row_of_a_seed_without_its_staff_member_or_of_an_admission_without_an_account_is_not_stored()
  {
     let service = Payment::start().await;
-    let merchant: i64 = service.merchant().await.parse().unwrap();
+    let merchant: i64 = service.merchant_admitted_by_0_22_0().await.parse().unwrap();
     let pool = service.database.pool();
 
     let without_staff = sqlx::query(

@@ -1138,7 +1138,7 @@ async fn one_payout_of_a_hundred_that_the_ledger_refuses_is_held_and_the_others_
     let (paying, merchant, ids) = paid_to("1001", &[PRICE; 100]).await;
     let refused = ids[41];
     records_alone(&paying, &merchant, refused).await;
-    let instance = paying.instance_of(true, 1_000, Pace::default()).await;
+    let instance = paying.instance_of(1_000, Pace::default()).await;
 
     assert_eq!(paying.runs_once(&instance).await, SettlementRun::PaidOut);
 
@@ -1279,7 +1279,7 @@ async fn a_stop_between_two_requests_leaves_the_payouts_after_it_for_the_run_aft
 
 #[test]
 fn payment_service_records_no_more_payouts_in_a_request_than_the_ledger_takes() {
-    let most = Policy::default().payouts.payouts_a_request;
+    let most = Policy::in_zone(business_zone()).payouts.payouts_a_request;
     assert_eq!(usize::from(most), MOST_PAYMENTS_OF_A_RECORDING);
 }
 
@@ -1322,14 +1322,15 @@ async fn a_day_over_the_limit_of_its_merchant_records_nothing_until_there_is_roo
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_payment_without_its_approval_and_one_the_old_way_started_are_in_no_batch() {
+async fn a_payment_without_its_approval_and_one_another_release_quoted_are_in_no_batch() {
     let (paying, merchant, ids) = paid_to("1001", &[PRICE]).await;
-    let old = paying.instance_that(false).await;
     paying
-        .bank
-        .fails("/banking/firmbanking/request", Fault::NotReached, 50);
-    old.payments.settle_paid_payments().await.unwrap();
-    paying.bank.works_again();
+        .in_payment(&format!(
+            "UPDATE payment SET payout_started_at = now(), payout_owed = payout, payout_offset = 0, \
+             payout_fee = fee, payout_quote = 1 WHERE payment_id = {}",
+            ids[0]
+        ))
+        .await;
     paying.shows(MONDAY, TEN).await;
     let without = paying.pays(&merchant, PRICE).await;
     let taken = paying.pays(&merchant, PRICE).await;
@@ -1352,20 +1353,6 @@ async fn a_payment_without_its_approval_and_one_the_old_way_started_are_in_no_ba
             (taken, "SETTLED".to_owned())
         ]
     );
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn with_the_switch_off_the_job_pays_nobody_and_0_22_0_pays_each_payment() {
-    let (paying, _, ids) = paid_to("1001", &[PRICE, PRICE]).await;
-    let instance = paying.instance_that(false).await;
-
-    assert_eq!(paying.runs(&instance).await, SettlementRun::NothingToPay);
-    assert_eq!(paying.ledger.asked(READINESS), 0);
-    assert_eq!(paying.waits().await, []);
-    instance.payments.settle_paid_payments().await.unwrap();
-
-    assert_eq!(paying.statuses().await, all(&ids, "SETTLED"));
-    assert_eq!(paying.kept().await, []);
 }
 
 #[tokio::test(flavor = "multi_thread")]

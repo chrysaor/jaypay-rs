@@ -8,12 +8,8 @@ use payment_service::{
         metrics::{MerchantReconciliationGauges, UnpaidGauges},
         persistence::{PgStore, migrations},
     },
-    application::{Payments, PayoutAuthority, PayoutBatches, Payouts, Refunds},
-    domain::{
-        BankAccount, BankAnswer, BankRefusal, Charge, FeeRate, MembershipId, NewPayment,
-        PaymentStatus, PayoutAttempt, PayoutEffect, PayoutStatus, Price, QuoteDiscard, RequestId,
-        SettlementHold,
-    },
+    application::{Payments, PayoutAuthority},
+    domain::{Charge, FeeRate, MembershipId, NewPayment, PaymentStatus, Price, RequestId},
 };
 use sqlx::Error;
 use support::Postgres;
@@ -31,6 +27,7 @@ async fn store(postgres: &Postgres) -> (Database, PgStore, Gauge) {
             gauge.clone(),
             UnpaidGauges::default(),
             MerchantReconciliationGauges::default(),
+            jaypay_business_zone::BusinessZone::named("Asia/Tokyo").unwrap(),
         ),
         gauge,
     )
@@ -202,101 +199,6 @@ async fn refuses_rows_the_schema_does_not_allow() {
     );
 }
 
-async fn quote_posted(store: &PgStore, id: i64) {
-    let started = store.start_payout(id).await.unwrap().unwrap();
-    assert!(
-        store
-            .payout_posted(id, started.payout_quote())
-            .await
-            .unwrap()
-    );
-}
-
-#[tokio::test]
-async fn settles_only_a_paid_payment_and_only_once() {
-    let postgres = Postgres::start().await;
-    let (_, store, _) = store(&postgres).await;
-    let id = claim(&store, "settle").await;
-
-    assert!(!store.settle(id).await.unwrap());
-    assert!(store.conclude(id, PaymentStatus::Paid).await.unwrap());
-    assert!(!store.conclude(id, PaymentStatus::Failed).await.unwrap());
-    let paid_out = PayoutAttempt {
-        payment_id: id,
-        attempt: 1,
-        account: BankAccount {
-            bank_name: "jaybank".to_owned(),
-            account_number: "100-1".to_owned(),
-        },
-    };
-    quote_posted(&store, id).await;
-    store
-        .attempt(&paid_out, &MembershipId::parse("2").unwrap(), 970)
-        .await
-        .unwrap();
-    store
-        .answered(&paid_out, &BankAnswer::Landed, Duration::from_secs(3600))
-        .await
-        .unwrap();
-    assert!(!store.settle_what_the_offset_took_whole(id).await.unwrap());
-    assert_eq!(
-        store.find(id).await.unwrap().unwrap().status,
-        PaymentStatus::Paid
-    );
-    assert!(store.settle(id).await.unwrap());
-    assert!(!store.settle(id).await.unwrap());
-    let settled = store.find(id).await.unwrap().unwrap();
-    assert_eq!(settled.status, PaymentStatus::Settled);
-    assert!(settled.approved_at.is_some());
-}
-
-#[tokio::test]
-async fn settles_a_paid_payment_only_when_its_last_payout_moved_money() {
-    let postgres = Postgres::start().await;
-    let (_, store, _) = store(&postgres).await;
-    let id = claim(&store, "settle-paid-out").await;
-    store.conclude(id, PaymentStatus::Paid).await.unwrap();
-    let merchant = MembershipId::parse("2").unwrap();
-    let attempt = |number: i32| PayoutAttempt {
-        payment_id: id,
-        attempt: number,
-        account: BankAccount {
-            bank_name: "jaybank".to_owned(),
-            account_number: format!("100-{number}"),
-        },
-    };
-    let wait = Duration::from_secs(3600);
-    let refusal = BankRefusal {
-        code: "NO_SUCH_ACCOUNT".to_owned(),
-        message: "No such account".to_owned(),
-    };
-
-    let without_a_payout = store.settle(id).await.unwrap();
-    quote_posted(&store, id).await;
-    store.attempt(&attempt(1), &merchant, 970).await.unwrap();
-    let unconfirmed = store.settle(id).await.unwrap();
-    store
-        .answered(&attempt(1), &BankAnswer::Refused(refusal), wait)
-        .await
-        .unwrap();
-    let refused = store.settle(id).await.unwrap();
-    store.attempt(&attempt(2), &merchant, 970).await.unwrap();
-    store
-        .answered(&attempt(2), &BankAnswer::Landed, wait)
-        .await
-        .unwrap();
-    let paid = store.settle(id).await.unwrap();
-
-    assert_eq!(
-        (without_a_payout, unconfirmed, refused, paid),
-        (false, false, false, true)
-    );
-    assert_eq!(
-        store.find(id).await.unwrap().unwrap().status,
-        PaymentStatus::Settled
-    );
-}
-
 #[tokio::test]
 async fn a_failed_payment_has_no_approval_time() {
     let postgres = Postgres::start().await;
@@ -367,135 +269,7 @@ async fn sweeps_at_once_pick_each_payment_once_in_one_wait() {
 }
 
 #[tokio::test]
-async fn keeps_one_payout_attempt_for_each_number_with_the_account_it_was_claimed_with() {
-    let postgres = Postgres::start().await;
-    let (database, store, _) = store(&postgres).await;
-    let id = claim(&store, "payout").await;
-    store.conclude(id, PaymentStatus::Paid).await.unwrap();
-    let merchant = MembershipId::parse("2").unwrap();
-    let account = |number: &str| BankAccount {
-        bank_name: "jaybank".to_owned(),
-        account_number: number.to_owned(),
-    };
-    let first = PayoutAttempt {
-        payment_id: id,
-        attempt: 1,
-        account: account("100-1"),
-    };
-
-    let refusal = BankRefusal {
-        code: "NO_SUCH_ACCOUNT".to_owned(),
-        message: "No such account".to_owned(),
-    };
-    let wait = Duration::from_secs(3600);
-
-    quote_posted(&store, id).await;
-    let (claimed, _, inserted) = store
-        .attempt(&first, &merchant, 970)
-        .await
-        .unwrap()
-        .unwrap();
-    let (again, _, inserted_again) = store
-        .attempt(
-            &PayoutAttempt {
-                account: account("300-1"),
-                ..first.clone()
-            },
-            &merchant,
-            970,
-        )
-        .await
-        .unwrap()
-        .unwrap();
-    let too_early = store
-        .attempt(
-            &PayoutAttempt {
-                payment_id: id,
-                attempt: 2,
-                account: account("300-1"),
-            },
-            &merchant,
-            970,
-        )
-        .await
-        .unwrap();
-    let refused = store
-        .answered(&claimed, &BankAnswer::Refused(refusal.clone()), wait)
-        .await
-        .unwrap();
-    let kept = store
-        .answered(&claimed, &BankAnswer::Landed, wait)
-        .await
-        .unwrap();
-    let (second, unconfirmed, second_inserted) = store
-        .attempt(
-            &PayoutAttempt {
-                payment_id: id,
-                attempt: 2,
-                account: account("300-1"),
-            },
-            &merchant,
-            970,
-        )
-        .await
-        .unwrap()
-        .unwrap();
-    let (current, _, current_inserted) = store
-        .attempt(&first, &merchant, 970)
-        .await
-        .unwrap()
-        .unwrap();
-
-    assert_eq!(claimed, first);
-    assert_eq!(again, first);
-    assert_eq!(
-        too_early,
-        Some((first.clone(), PayoutStatus::Unconfirmed, false))
-    );
-    assert_eq!(
-        (inserted, inserted_again, second_inserted, current_inserted),
-        (true, false, true, false)
-    );
-    assert_eq!(
-        (refused, kept),
-        (
-            (PayoutStatus::Refused, true),
-            (PayoutStatus::Refused, false)
-        )
-    );
-    assert_eq!(second.attempt, 2);
-    assert_eq!(second.account, account("300-1"));
-    assert_eq!(unconfirmed, PayoutStatus::Unconfirmed);
-    assert_eq!(current, second);
-    assert_eq!(
-        store.last_attempt(id).await.unwrap(),
-        Some((second.clone(), PayoutStatus::Unconfirmed.into()))
-    );
-    let payouts: Vec<(String, String, String)> = sqlx::query_as(
-        "SELECT request_id, bank_account_number, payout_status FROM payout ORDER BY payout_id",
-    )
-    .fetch_all(database.pool())
-    .await
-    .unwrap();
-    assert_eq!(
-        payouts,
-        [
-            (
-                format!("settlement-{id}"),
-                "100-1".to_owned(),
-                "REFUSED".to_owned()
-            ),
-            (
-                format!("settlement-{id}-2"),
-                "300-1".to_owned(),
-                "UNCONFIRMED".to_owned()
-            ),
-        ]
-    );
-}
-
-#[tokio::test]
-async fn no_permit_of_a_payout_is_given_while_the_authority_is_not_with_money() {
+async fn no_permit_to_record_a_payout_is_given_while_the_authority_is_not_with_money() {
     let postgres = Postgres::start().await;
     let (database, store, _) = store(&postgres).await;
     let payment = claim(&store, "not-with-money").await;
@@ -507,10 +281,9 @@ async fn no_permit_of_a_payout_is_given_while_the_authority_is_not_with_money() 
             .execute(database.pool())
             .await
             .unwrap();
-        for effect in [PayoutEffect::LedgerEntry, PayoutEffect::BankSend] {
-            let permit = store.permit(effect, payment, "payout-of-it").await.unwrap();
-            assert_eq!(permit, None, "{written}");
-        }
+        let paid = store.find(payment).await.unwrap().unwrap();
+        let permits = store.permits_to_record(&[paid]).await.unwrap();
+        assert_eq!(permits, None, "{written}");
     }
     let permits: i64 = sqlx::query_scalar("SELECT count(*) FROM payout_effect_permit")
         .fetch_one(database.pool())
@@ -632,51 +405,4 @@ async fn keeps_its_checks_on_amounts_and_puts_none_on_a_status() {
             .rows_affected();
         assert!(changed > 0, "{column}");
     }
-}
-
-#[tokio::test]
-async fn an_answer_about_an_earlier_quote_changes_nothing_of_the_quote_that_took_its_place() {
-    let postgres = Postgres::start().await;
-    let (database, store, _) = store(&postgres).await;
-    let id = claim(&store, "quotes").await;
-    store.conclude(id, PaymentStatus::Paid).await.unwrap();
-    let quote = |payment: Option<payment_service::domain::Payment>| payment.unwrap().payout_quote();
-
-    let first = quote(store.start_payout(id).await.unwrap());
-    let dropped = store.discard_quote(id, first).await.unwrap();
-    let late_without_a_quote = store.discard_quote(id, first).await.unwrap();
-    let posted_late = store.payout_posted(id, first).await.unwrap();
-    let second = quote(store.start_payout(id).await.unwrap());
-    let late_before_the_ledger = store.discard_quote(id, first).await.unwrap();
-    let held_late = store
-        .hold_the_quote(id, first, SettlementHold::LedgerRefused)
-        .await
-        .unwrap();
-    let held_by_the_refusal_of_another_quote: Option<String> =
-        sqlx::query_scalar("SELECT settlement_hold FROM payment WHERE payment_id = $1")
-            .bind(id)
-            .fetch_one(database.pool())
-            .await
-            .unwrap();
-    let posted = store.payout_posted(id, second).await.unwrap();
-    let late_after_the_ledger = store.discard_quote(id, first).await.unwrap();
-    let recorded = store.discard_quote(id, second).await.unwrap();
-
-    assert_eq!((first, second), (1, 3));
-    assert_eq!(dropped, QuoteDiscard::Discarded);
-    assert_eq!(late_without_a_quote, QuoteDiscard::Replaced);
-    assert!(!posted_late);
-    assert_eq!(late_before_the_ledger, QuoteDiscard::Replaced);
-    assert!(!held_late);
-    assert_eq!(held_by_the_refusal_of_another_quote, None);
-    assert!(
-        store
-            .hold_the_quote(id, second, SettlementHold::LedgerRefused)
-            .await
-            .unwrap()
-    );
-    assert!(posted);
-    assert_eq!(late_after_the_ledger, QuoteDiscard::Replaced);
-    assert_eq!(recorded, QuoteDiscard::Kept);
-    assert_eq!(quote(store.find(id).await.unwrap()), second);
 }

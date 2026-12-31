@@ -19,27 +19,15 @@ pub fn payout_day_of(
     banking_day_after(clock_at(zone, approved_at)?.date(), 1)
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub enum PayoutsDue {
-    #[default]
-    AtOnce,
-    OnPayoutDays(BusinessZone),
+pub fn due_at(zone: &BusinessZone, paid_at: OffsetDateTime) -> OffsetDateTime {
+    payout_day_of(zone, paid_at)
+        .ok()
+        .and_then(|day| zone.at_hour(day, PAYOUTS_START_AT_HOUR))
+        .unwrap_or(paid_at)
 }
 
-impl PayoutsDue {
-    pub fn due_at(&self, paid_at: OffsetDateTime) -> OffsetDateTime {
-        match self {
-            Self::AtOnce => paid_at,
-            Self::OnPayoutDays(zone) => payout_day_of(zone, paid_at)
-                .ok()
-                .and_then(|day| zone.at_hour(day, PAYOUTS_START_AT_HOUR))
-                .unwrap_or(paid_at),
-        }
-    }
-
-    pub fn overdue_seconds(&self, paid_at: OffsetDateTime, now: OffsetDateTime) -> i64 {
-        (now - self.due_at(paid_at)).whole_seconds().max(0)
-    }
+pub fn overdue_seconds(zone: &BusinessZone, paid_at: OffsetDateTime, now: OffsetDateTime) -> i64 {
+    (now - due_at(zone, paid_at)).whole_seconds().max(0)
 }
 
 fn clock_at(zone: &BusinessZone, at: OffsetDateTime) -> Result<OffsetDateTime, HolidaysNotListed> {
@@ -107,13 +95,11 @@ mod tests {
     }
 
     #[test]
-    fn a_payout_is_overdue_from_nine_of_its_payout_day_and_from_the_payment_while_the_batches_are_off()
-     {
+    fn a_payout_is_overdue_from_nine_of_its_payout_day() {
         let paid = in_tokyo(day(2027, January, 15), 12, 0, 0);
         let nine = in_tokyo(day(2027, January, 18), 9, 0, 0);
-        let on_payout_days = PayoutsDue::OnPayoutDays(tokyo());
         let hours = time::Duration::hours;
-        assert_eq!(on_payout_days.due_at(paid), nine);
+        assert_eq!(due_at(&tokyo(), paid), nine);
         for (now, overdue) in [
             (paid, 0),
             (paid + hours(48), 0),
@@ -121,22 +107,15 @@ mod tests {
             (nine + hours(1), 3600),
             (nine + hours(24), 86_400),
         ] {
-            assert_eq!(on_payout_days.overdue_seconds(paid, now), overdue, "{now}");
+            assert_eq!(overdue_seconds(&tokyo(), paid, now), overdue, "{now}");
         }
-        assert_eq!(PayoutsDue::default(), PayoutsDue::AtOnce);
-        assert_eq!(PayoutsDue::AtOnce.due_at(paid), paid);
-        assert_eq!(
-            PayoutsDue::AtOnce.overdue_seconds(paid, paid + hours(2)),
-            7200
-        );
-        assert_eq!(PayoutsDue::AtOnce.overdue_seconds(paid, paid - hours(1)), 0);
     }
 
     #[test]
     fn a_payout_of_a_year_without_listed_holidays_is_due_at_once() {
         let paid = in_tokyo(day(2090, January, 16), 12, 0, 0);
         assert!(payout_day_of(&tokyo(), paid).is_err());
-        assert_eq!(PayoutsDue::OnPayoutDays(tokyo()).due_at(paid), paid);
+        assert_eq!(due_at(&tokyo(), paid), paid);
     }
 
     #[test]

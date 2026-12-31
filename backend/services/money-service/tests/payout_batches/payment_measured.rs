@@ -15,7 +15,7 @@ use payment_service::{
         metrics::{MerchantReconciliationGauges, UnpaidGauges},
         persistence::PgStore,
     },
-    application::{PayoutBatches, Refunds, SettlementRun},
+    application::{PayoutBatches, SettlementRun},
     domain::{MembershipId, payout_batch::QuotedForBatch},
 };
 use sqlx::PgPool;
@@ -25,7 +25,6 @@ use crate::support::business_zone;
 
 const PRICE: i64 = 10_000;
 const NET: i64 = 9_700;
-const ALONE: usize = 20;
 const TOGETHER: usize = 100;
 const RECORD: &str = "/ledger/payout-batches/payouts";
 const READINESS: &str = "/ledger/payout-batches/readiness";
@@ -104,12 +103,13 @@ async fn the_steps_that_pay_a_merchant_of_many_payments_are_timed() {
     pay(&paying, &merchant, payments).await;
     paying.shows(FRIDAY, TEN).await;
     paying.in_payment("ANALYZE").await;
-    let instance = paying.instance_of(true, 1_000, Pace::default()).await;
+    let instance = paying.instance_of(1_000, Pace::default()).await;
     let store = PgStore::new(
         paying.pay.clone(),
         Gauge::default(),
         UnpaidGauges::default(),
         MerchantReconciliationGauges::default(),
+        business_zone(),
     );
 
     let began = Instant::now();
@@ -197,20 +197,8 @@ async fn the_steps_that_pay_a_merchant_of_many_payments_are_timed() {
         .await;
 
     paying.shows(FRIDAY, TEN).await;
-    pay(&paying, &merchant, ALONE + TOGETHER).await;
+    pay(&paying, &merchant, TOGETHER).await;
     paying.in_payment("ANALYZE").await;
-    let ids: Vec<i64> = sqlx::query_scalar(
-        "SELECT payment_id FROM payment WHERE payment_status = 'PAID' ORDER BY payment_id LIMIT $1",
-    )
-    .bind(i64::try_from(ALONE).unwrap())
-    .fetch_all(paying.pay.pool())
-    .await
-    .unwrap();
-    let began = Instant::now();
-    for id in ids {
-        assert!(store.start_payout(id).await.unwrap().is_some());
-    }
-    let alone = began.elapsed();
     paying.shows(MONDAY, TEN).await;
     let merchant = MembershipId::parse(&merchant).unwrap();
     let began = Instant::now();
@@ -229,8 +217,7 @@ async fn the_steps_that_pay_a_merchant_of_many_payments_are_timed() {
     };
     assert_eq!(quoted.len(), TOGETHER);
     println!(
-        "measured a history of {payments} payments: quote one {:?}, quote {TOGETHER} together {together:?}, {:?} each",
-        each(alone, ALONE),
+        "measured a history of {payments} payments: quote {TOGETHER} together {together:?}, {:?} each",
         each(together, TOGETHER)
     );
 }

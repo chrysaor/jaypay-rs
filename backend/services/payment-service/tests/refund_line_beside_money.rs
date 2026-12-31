@@ -64,14 +64,10 @@ impl Beside {
                 .unwrap();
         let mut sent: Vec<i64> = self.service.jaypay.with(|ledger| {
             ledger
-                .asked
+                .batches_prepared
                 .iter()
-                .filter(|transfer| {
-                    transfer
-                        .to_string()
-                        .contains(&format!("settlement-{payment_id}"))
-                })
-                .map(|transfer| transfer["moneyAmount"].as_i64().unwrap())
+                .filter(|batch| batch["merchantId"] == paid.merchant.as_str())
+                .map(|batch| batch["amount"].as_i64().unwrap())
                 .collect()
         });
         sent.dedup();
@@ -301,6 +297,7 @@ struct Suspended {
 
 impl Suspended {
     async fn before_the_ledger_is_asked(service: &Arc<Payment>) -> Self {
+        service.the_next_payout_day_begins().await;
         let reached = Arc::new(Barrier::new(2));
         let resumed = Arc::new(Barrier::new(2));
         let (reaches, waits) = (reached.clone(), resumed.clone());
@@ -316,7 +313,12 @@ impl Suspended {
         )
         .unwrap();
         let payments = service.payments.clone();
-        let run = tokio::spawn(async move { payments.settle_paid_payments().await.unwrap() });
+        let run = tokio::spawn(async move {
+            payments
+                .pay_merchants_by_batch(&support::batches::tokyo(), &support::Unleased)
+                .await
+                .unwrap()
+        });
         tokio::task::spawn_blocking(move || reached.wait())
             .await
             .unwrap();

@@ -10,6 +10,7 @@ use support::{
 };
 
 const THE_RELEASE_BEFORE: i64 = 56;
+const THE_LAST_BEFORE_THE_OLD_PAYOUTS_ARE_KEPT: i64 = 82;
 const NONE: [i64; 0] = [];
 const PAID_OUT: i64 = PRICE - FEE;
 const OWED_AFTER_A_REFUND: i64 = REFUNDED - REFUNDED * FEE / PRICE;
@@ -151,9 +152,15 @@ async fn a_payout_that_started_is_compared_again_although_nothing_moves_in_the_l
     let id = beside.paid_to(&beside.a_merchant().await).await;
     compared_without_a_finding(&stack, &worker, "before the payout").await;
 
+    beside.service.the_next_payout_day_begins().await;
     let payments = beside.service.payments.clone();
     fail_parallel::cfg(payments.failpoints(), SETTLEMENT_BEFORE_RECORD, "1*panic").unwrap();
-    let interrupted = tokio::spawn(async move { payments.settle_paid_payments().await }).await;
+    let interrupted = tokio::spawn(async move {
+        payments
+            .pay_merchants_by_batch(&support::batches::tokyo(), &support::Unleased)
+            .await
+    })
+    .await;
     assert!(interrupted.unwrap_err().is_panic());
     assert_eq!(waiting_for_their_payout(&stack).await, [id]);
     compared_without_a_finding(&stack, &worker, "before the ledger heard of the payout").await;
@@ -466,7 +473,11 @@ async fn the_payouts_under_way_at_the_migration_wait_to_be_compared() {
     .await
     .unwrap();
 
-    postgres.migrations().run(&mut connection).await.unwrap();
+    postgres
+        .migrations()
+        .run_to(THE_LAST_BEFORE_THE_OLD_PAYOUTS_ARE_KEPT, &mut connection)
+        .await
+        .unwrap();
 
     let waiting: Vec<i64> =
         sqlx::query_scalar("SELECT payment_id FROM payment_ledger_late_payout ORDER BY payment_id")

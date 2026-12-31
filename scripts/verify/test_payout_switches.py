@@ -8,7 +8,7 @@ EVERY = {
     "banking-service": {
         "BANKING_PAYOUT_ACCOUNTS": "true", "BANKING_PREPARE_PAYOUTS": "true", "BANKING_SIMULATE_PAYOUTS": "true",
         "BANKING_DELIVER_PAYOUT_EVIDENCE": "true", "SERVICE_REMITTANCE_URL": "http://remittance-service:8080"},
-    "payment-service": {"PAYMENT_DESIGNATE_PAYOUT_ACCOUNTS": "true", "PAYMENT_PREPARE_PAYOUTS": "true"},
+    "payment-service": {},
     "remittance-service": {"REMITTANCE_TRANSFER_PROOFS": "true"},
 }
 
@@ -43,28 +43,42 @@ class Problems(unittest.TestCase):
     def test_every_switch_on_where_the_callers_are_proven_is_no_problem(self):
         self.assertEqual(self.problems(environments()), [])
 
-    def test_no_switch_where_the_callers_are_declared_is_no_problem(self):
-        self.assertEqual(self.problems({service: {"SERVICE_IDENTITY": "declared"} for service in EVERY}), [])
+    def test_no_switch_where_the_callers_are_declared_is_no_problem_without_payment_service(self):
+        others = [service for service in EVERY if service != "payment-service"]
+        self.assertEqual(self.problems({service: {"SERVICE_IDENTITY": "declared"} for service in others}), [])
 
-    def test_every_switch_set_to_false_where_the_callers_are_declared_is_no_problem(self):
+    def test_every_switch_set_to_false_is_no_problem_without_payment_service(self):
         off = {service: {"SERVICE_IDENTITY": "declared", **{name: "false" for name in values if name.isupper() and "URL" not in name}}
-               for service, values in EVERY.items()}
+               for service, values in EVERY.items() if service != "payment-service"}
         self.assertEqual(self.problems(off), [])
+
+    def test_payment_service_beside_services_with_every_switch_off_is_a_problem_because_it_pays_by_batch_only(self):
+        off = {service: {"SERVICE_IDENTITY": "proven", **{name: "false" for name in values if name.isupper() and "URL" not in name}}
+               for service, values in EVERY.items()}
+        self.assert_one(off, "local/payment-service", "has no switch", "MONEY_PAYOUT_DISPATCH_GRANTS of money-service",
+                        "PAYOUT_DECIDING_ROUNDS of money-service", "BANKING_PAYOUT_ACCOUNTS of banking-service",
+                        "BANKING_PREPARE_PAYOUTS of banking-service", "BANKING_SIMULATE_PAYOUTS of banking-service",
+                        "BANKING_DELIVER_PAYOUT_EVIDENCE of banking-service", "no merchant is paid")
+
+    def test_payment_service_alone_is_a_problem(self):
+        self.assert_one({"payment-service": {"SERVICE_IDENTITY": "proven"}}, "local/payment-service", "no merchant is paid")
 
     def test_an_environment_without_the_services_is_no_problem(self):
         self.assertEqual(self.problems({}), [])
 
     def test_a_switch_that_is_neither_true_nor_false_is_a_problem(self):
-        found = environments(PAYOUT_DECIDING_ROUNDS="yes", PAYMENT_PREPARE_PAYOUTS="false")
+        found = environments(PAYOUT_DECIDING_ROUNDS="yes")
+        del found["payment-service"]
         self.assert_one(found, "local/money-service", "PAYOUT_DECIDING_ROUNDS is yes", "refuses to start")
 
     def test_the_simulated_bank_without_the_preparation_is_a_problem(self):
-        found = environments(BANKING_PREPARE_PAYOUTS="false", PAYMENT_PREPARE_PAYOUTS="false")
+        found = environments(BANKING_PREPARE_PAYOUTS="false")
+        del found["payment-service"]
         self.assert_one(found, "local/banking-service", "BANKING_SIMULATE_PAYOUTS", "BANKING_PREPARE_PAYOUTS")
 
     def test_the_preparation_without_the_payout_accounts_is_a_problem(self):
-        found = environments(BANKING_PAYOUT_ACCOUNTS="false", PAYMENT_DESIGNATE_PAYOUT_ACCOUNTS="false",
-                             PAYMENT_PREPARE_PAYOUTS="false")
+        found = environments(BANKING_PAYOUT_ACCOUNTS="false")
+        del found["payment-service"]
         self.assert_one(found, "local/banking-service", "BANKING_PREPARE_PAYOUTS", "BANKING_PAYOUT_ACCOUNTS")
 
     def test_the_preparation_without_the_address_of_the_remittances_is_a_problem(self):
@@ -76,24 +90,17 @@ class Problems(unittest.TestCase):
                         "local/banking-service", "BANKING_PREPARE_PAYOUTS", "REMITTANCE_TRANSFER_PROOFS of remittance-service",
                         "TRANSFERRING")
 
-    def test_the_designation_without_the_payout_accounts_of_the_bank_is_a_problem(self):
-        found = environments(BANKING_PAYOUT_ACCOUNTS="false", BANKING_PREPARE_PAYOUTS="false", BANKING_SIMULATE_PAYOUTS="false",
-                             PAYMENT_PREPARE_PAYOUTS="false")
-        self.assert_one(found, "local/payment-service", "PAYMENT_DESIGNATE_PAYOUT_ACCOUNTS",
-                        "BANKING_PAYOUT_ACCOUNTS of banking-service")
-
     def test_the_batches_without_any_one_of_what_they_need_are_a_problem(self):
         for service, name in (("money-service", "MONEY_PAYOUT_DISPATCH_GRANTS"), ("money-service", "PAYOUT_DECIDING_ROUNDS"),
                               ("banking-service", "BANKING_SIMULATE_PAYOUTS"),
-                              ("banking-service", "BANKING_DELIVER_PAYOUT_EVIDENCE"),
-                              ("payment-service", "PAYMENT_DESIGNATE_PAYOUT_ACCOUNTS")):
+                              ("banking-service", "BANKING_DELIVER_PAYOUT_EVIDENCE")):
             with self.subTest(name=name):
-                self.assert_one(environments(without=[(service, name)]), "local/payment-service", "PAYMENT_PREPARE_PAYOUTS",
+                self.assert_one(environments(without=[(service, name)]), "local/payment-service", "has no switch",
                                 f"{name} of {service}")
 
     def test_the_batches_without_the_preparation_at_the_bank_are_a_problem(self):
         found = environments(BANKING_PREPARE_PAYOUTS="false", BANKING_SIMULATE_PAYOUTS="false")
-        self.assert_one(found, "local/payment-service", "PAYMENT_PREPARE_PAYOUTS", "BANKING_PREPARE_PAYOUTS of banking-service")
+        self.assert_one(found, "local/payment-service", "has no switch", "BANKING_PREPARE_PAYOUTS of banking-service")
 
     def test_a_switch_on_where_the_service_takes_declared_names_is_a_problem(self):
         problems = self.problems(environments(identity="declared"))
@@ -106,7 +113,7 @@ class Problems(unittest.TestCase):
     def test_a_switch_on_a_service_that_another_calls_by_a_declared_name_is_a_problem(self):
         found = environments()
         found["payment-service"]["SERVICE_IDENTITY"] = "declared"
-        self.assert_one(found, "local/payment-service", "SERVICE_IDENTITY is declared", "PAYMENT_DESIGNATE_PAYOUT_ACCOUNTS")
+        self.assert_one(found, "local/payment-service", "SERVICE_IDENTITY is declared", "has no switch")
 
     def test_a_missing_service_whose_switch_is_needed_is_a_problem(self):
         found = environments()

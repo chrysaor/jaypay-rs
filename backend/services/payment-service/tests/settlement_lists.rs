@@ -27,17 +27,13 @@ fn ids(rows: &Value, field: &str) -> Vec<i64> {
         .collect()
 }
 
-async fn three_unconfirmed_payouts_and_three_succeeded_refunds(service: &Payment) {
-    service
-        .jaypay
-        .with(|ledger| ledger.silent_accounts.insert(ACCOUNT.1.to_owned()));
+async fn three_refused_payouts_of_the_old_sender_and_three_succeeded_refunds(service: &Payment) {
     let mut paid = Vec::new();
     for _ in 0..3 {
         let merchant = service.merchant_with_account(ACCOUNT.0, ACCOUNT.1).await;
-        let payment = service.paid(&merchant, 9700).await;
+        let payment = service.refused_by_the_old_sender(&merchant, ACCOUNT).await;
         paid.push((merchant, payment));
     }
-    service.settle().await;
     for (merchant, payment) in paid {
         execute(
             service,
@@ -83,11 +79,11 @@ async fn pages_newest_first(service: &Payment, list: &str, rows_under: &str, id:
 #[tokio::test]
 async fn the_payouts_of_a_status_page_newest_first_from_a_cursor_also_without_a_page_asked() {
     let service = Payment::start().await;
-    three_unconfirmed_payouts_and_three_succeeded_refunds(&service).await;
+    three_refused_payouts_of_the_old_sender_and_three_succeeded_refunds(&service).await;
 
     pages_newest_first(
         &service,
-        "/settlement/payouts?status=UNCONFIRMED",
+        "/settlement/payouts?status=REFUSED",
         "payouts",
         "payoutId",
     )
@@ -97,7 +93,7 @@ async fn the_payouts_of_a_status_page_newest_first_from_a_cursor_also_without_a_
 #[tokio::test]
 async fn the_refunds_of_a_status_page_newest_first_from_a_cursor_also_without_a_page_asked() {
     let service = Payment::start().await;
-    three_unconfirmed_payouts_and_three_succeeded_refunds(&service).await;
+    three_refused_payouts_of_the_old_sender_and_three_succeeded_refunds(&service).await;
 
     pages_newest_first(
         &service,
@@ -194,18 +190,15 @@ async fn a_request_without_a_page_gets_the_newest_fifty_of_a_settlement_list_and
     execute(
         &service,
         &format!(
-            "INSERT INTO payout (request_id, merchant_id, amount, bank_name, bank_account_number, \
-                 payout_status, requested_at, answered_at) \
-             SELECT 'settlement-' || number, {merchant}, 970, 'jaybank', '100-1', 'PAID', now(), now() \
-             FROM generate_series(1, 51) AS number; \
-             WITH paid AS (INSERT INTO payment (request_id, request_membership_id, franchise_id, \
+            "WITH paid AS (INSERT INTO payment (request_id, request_membership_id, franchise_id, \
                  request_price, fee_rate_basis_points, fee, payout, payment_status, requested_at, approved_at) \
                  SELECT 'paid-' || number, 1000007, {merchant}, 1000, 300, 30, 970, 'PAID', now(), now() \
                  FROM generate_series(1, 51) AS number RETURNING payment_id) \
-             INSERT INTO payout_payment (payout_id, payment_id, attempt) \
-             SELECT payout.payout_id, paid.payment_id, 1 \
-             FROM (SELECT payout_id, row_number() OVER (ORDER BY payout_id) AS place FROM payout) payout \
-             JOIN (SELECT payment_id, row_number() OVER (ORDER BY payment_id) AS place FROM paid) paid USING (place); \
+             INSERT INTO old_payout (payout_id, public_id, request_id, payment_id, attempt, merchant_id, \
+                 amount, bank_name, bank_account_number, payout_status, requested_at, answered_at, \
+                 closed_without_the_bank) \
+             SELECT payment_id, uuidv7(), 'settlement-' || payment_id, payment_id, 1, {merchant}, 970, \
+                 'jaybank', '100-1', 'PAID', now(), now(), false FROM paid; \
              INSERT INTO refund (payment_id, merchant_id, payer_id, idempotency_key, amount, fee_back, \
                  merchant_share, reason, requester_kind, requester, refund_status, requested_at, concluded_at) \
              SELECT payment_id, franchise_id, request_membership_id, 'refund-' || payment_id, 100, 3, 97, \

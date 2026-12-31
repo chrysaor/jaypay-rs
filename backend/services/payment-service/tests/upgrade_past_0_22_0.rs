@@ -20,6 +20,16 @@ INSERT INTO payout (request_id, merchant_id, amount, bank_name, bank_account_num
   requested_at, answered_at, public_id) \
 VALUES ('settlement-of-before', 7, 1, 'jaybank', '100-1', 'PAID', now() - interval '1 day', \
   now() - interval '1 day', gen_random_uuid())";
+const THE_SETTLED_PAYMENT_OF_THAT_PAYOUT: &str = "\
+WITH settled AS ( \
+  INSERT INTO payment (request_id, request_membership_id, franchise_id, request_price, \
+    fee_rate_basis_points, fee, payout, payment_status, requested_at, approved_at, settled_at, public_id) \
+  VALUES ('payment-of-before', 1, 7, 1, 0, 0, 1, 'SETTLED', now() - interval '2 days', \
+    now() - interval '2 days', now() - interval '1 day', gen_random_uuid()) \
+  RETURNING payment_id) \
+INSERT INTO payout_payment (payout_id, payment_id, attempt) \
+SELECT payout.payout_id, settled.payment_id, 1 FROM payout, settled \
+WHERE payout.request_id = 'settlement-of-before'";
 const IN_THE_MIDDLE_OF_THE_HANDOVER: &str = "\
 UPDATE payout_authority SET state = 'CUTOVER', cutover_id = gen_random_uuid(), source = '[]', \
   source_digest = md5('nothing in force'), environment = 'test', paused_at = now(), \
@@ -105,6 +115,10 @@ async fn a_database_that_was_handed_over_goes_on_with_its_stops_as_history() {
         .unwrap();
     }
     sqlx::raw_sql(A_PAYOUT_THAT_WAS_PAID)
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    sqlx::raw_sql(THE_SETTLED_PAYMENT_OF_THAT_PAYOUT)
         .execute(&mut connection)
         .await
         .unwrap();

@@ -568,14 +568,17 @@ async fn receivables_snapshot(service: &Payment) -> Vec<(String, i64, i64, i64, 
 async fn a_legacy_payout_attempt_without_a_quote_is_not_available_to_offset_debt() {
     let service = Payment::start().await;
     let paid = paid(&service).await;
-    service.settle().await;
+    assert_eq!(receivables_snapshot(&service).await, []);
     let changed = sqlx::query(
-        "UPDATE payment SET payment_status = 'PAID', payout_started_at = NULL,
-                payout_owed = NULL, payout_offset = NULL, payout_posted_at = NULL,
-                payout_fee = NULL, payout_quote = 0
-         WHERE payment_id = $1 AND EXISTS (SELECT 1 FROM payout_payment WHERE payment_id = $1)",
+        "INSERT INTO old_payout (payout_id, public_id, request_id, payment_id, attempt, merchant_id, \
+             amount, bank_name, bank_account_number, payout_status, requested_at, answered_at, \
+             acknowledged_at, closed_without_the_bank) \
+         SELECT payment_id, uuidv7(), 'settlement-' || payment_id, payment_id, 1, franchise_id, $2, \
+             'jaybank', '100-1', $3, now(), now(), now(), false FROM payment WHERE payment_id = $1",
     )
     .bind(paid.payment_id)
+    .bind(PRICE - FEE)
+    .bind("REFUSED")
     .execute(service.database.pool())
     .await
     .unwrap();
@@ -664,7 +667,7 @@ async fn a_balance_that_stays_negative_longer_than_allowed_is_overdue_and_counte
     let small = paid_again(&service, &paid, 5000).await;
     let (status, after) = refunded(&paid, &service, json!({"reason": "DUPLICATE"})).await;
     assert_eq!(status, StatusCode::CREATED, "{after}");
-    payment_service::settle_once(&service.payments, &service.gauges).await;
+    service.settle_once().await;
     let metrics = service.metrics().await;
     assert!(
         metrics.contains("jaypay_merchant_balances_negative 1\n"),
@@ -683,7 +686,7 @@ async fn a_balance_that_stays_negative_longer_than_allowed_is_overdue_and_counte
     .execute(service.database.pool())
     .await
     .unwrap();
-    payment_service::settle_once(&service.payments, &service.gauges).await;
+    service.settle_once().await;
 
     assert_eq!(negative_balances(&service).await[0]["overdue"], true);
     assert_eq!(service.status_of(small).await, "PAID");
@@ -763,15 +766,11 @@ async fn a_refund_while_the_payout_waits_for_the_bank_leaves_the_amount_sent_as_
 
     assert_eq!(service.status_of(paid.payment_id).await, "SETTLED");
     assert_eq!(succeeded_transfers(&service), ["9750 SUCCEEDED"]);
-    let asked: Vec<i64> = service.jaypay.with(|ledger| {
-        ledger
-            .asked
-            .iter()
-            .map(|transfer| transfer["moneyAmount"].as_i64().unwrap())
-            .collect()
-    });
-    assert_eq!(asked, [9750]);
-    assert_eq!(service.jaypay.inquired().len(), 1);
+    assert_eq!(service.jaypay.sent().len(), 1);
+    assert_eq!(
+        service.batches().await,
+        [format!("{} 9750 MOVED", paid.merchant)]
+    );
     let owing = summary(&service, &paid).await;
     assert_eq!(owing["receivable"], 9750, "{owing}");
     sales_add_up(&owing);
@@ -836,11 +835,6 @@ async fn a_payment_refunded_in_full_is_neither_paid_out_nor_listed_as_unpaid() {
     let (status, unpaid) = service.get("/settlement/unpaid-payments").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(unpaid["payments"], json!([]));
-    let (status, answer) = service.finish(paid.payment_id).await;
-    assert_eq!(
-        (status, &answer["error"]),
-        (StatusCode::CONFLICT, &json!("REFUND_IN_PROGRESS"))
-    );
 }
 
 #[tokio::test]
@@ -1812,7 +1806,7 @@ fn the_time_a_negative_balance_may_last_is_a_whole_number_of_seconds_from_a_minu
 }
 
 #[tokio::test]
-async fn refunds_before_and_after_the_payout_raise_no_mismatch_whichever_way_the_money_of_the_payout_moved()
+async fn refunds_before_and_after_the_payout_raise_no_mismatch_whether_a_batch_or_the_old_sender_moved_its_money_and_whichever_way()
  {
     let service = Payment::start().await;
     let paid = paid(&service).await;
@@ -1828,21 +1822,39 @@ async fn refunds_before_and_after_the_payout_raise_no_mismatch_whichever_way_the
     let (status, after) = refunded(&paid, &service, json!({"reason": "DUPLICATE"})).await;
     assert_eq!(status, StatusCode::CREATED, "{after}");
 
+    assert_eq!(mismatches(&service).await, json!([]));
+    assert_eq!(reconciliation_of(&service, &paid).await, "RECONCILED");
+    let by_the_old_sender = sqlx::query("DELETE FROM payout_batch_payment WHERE payment_id = $1")
+        .bind(paid.payment_id)
+        .execute(service.database.pool())
+        .await
+        .unwrap();
+    assert_eq!(by_the_old_sender.rows_affected(), 1);
+    sqlx::query(
+        "INSERT INTO old_payout (payout_id, public_id, request_id, payment_id, attempt, merchant_id, \
+             amount, bank_name, bank_account_number, payout_status, requested_at, answered_at, \
+             acknowledged_at, closed_without_the_bank) \
+         SELECT payment_id, uuidv7(), 'settlement-' || payment_id, payment_id, 1, franchise_id, $2, \
+             'jaybank', '100-1', $3, now(), now(), now(), false FROM payment WHERE payment_id = $1",
+    )
+    .bind(paid.payment_id)
+    .bind(5850)
+    .bind("PAID")
+    .execute(service.database.pool())
+    .await
+    .unwrap();
     for moved in [
         "PAID_DESPITE_REFUSAL",
         "CLOSED_AS_PAID",
         "CLOSED_BUT_PAID",
         "PAID",
     ] {
-        let changed = sqlx::query(
-            "UPDATE payout SET payout_status = $1 WHERE payout_id IN \
-             (SELECT payout_id FROM payout_payment WHERE payment_id = $2)",
-        )
-        .bind(moved)
-        .bind(paid.payment_id)
-        .execute(service.database.pool())
-        .await
-        .unwrap();
+        let changed = sqlx::query("UPDATE old_payout SET payout_status = $1 WHERE payment_id = $2")
+            .bind(moved)
+            .bind(paid.payment_id)
+            .execute(service.database.pool())
+            .await
+            .unwrap();
         assert_eq!(changed.rows_affected(), 1, "{moved}");
         assert_eq!(mismatches(&service).await, json!([]), "{moved}");
         assert_eq!(
@@ -1904,6 +1916,9 @@ async fn a_refunded_amount_the_ledger_does_not_hold_holds_the_payouts_of_that_me
         .execute(service.database.pool())
         .await
         .unwrap();
+    service.settle().await;
+    assert_eq!(service.status_of(paid.payment_id).await, "PAID");
+    assert_eq!(mismatches(&service).await, json!([]));
     service.settle().await;
 
     assert_eq!(service.status_of(paid.payment_id).await, "SETTLED");
@@ -1976,7 +1991,8 @@ async fn a_quote_the_ledger_answers_as_stale_is_dropped_without_a_hold_and_a_lat
             .insert(paid.merchant.clone(), "PAYOUT_QUOTE_STALE".to_owned())
     });
 
-    service.settle().await;
+    service.the_next_payout_day_begins().await;
+    service.run_the_batches().await;
 
     assert_eq!(quote_of(&service, paid.payment_id).await, (None, 2, false));
     assert_eq!(
@@ -2001,9 +2017,7 @@ async fn a_refund_that_waits_for_the_ledger_does_not_change_the_fee_of_the_quote
  {
     let service = Payment::start().await;
     let paid = paid(&service).await;
-    service
-        .jaypay
-        .with(|ledger| ledger.ledger_silent.insert(paid.merchant.clone()));
+    service.jaypay.with(|ledger| ledger.records_lost = i32::MAX);
     service.settle().await;
     service.jaypay.with(|ledger| ledger.refunds_lost = 1);
     let (status, refund) = refunded(
@@ -2014,9 +2028,7 @@ async fn a_refund_that_waits_for_the_ledger_does_not_change_the_fee_of_the_quote
     .await;
     assert_eq!(status, StatusCode::CREATED, "{refund}");
     assert_eq!(refund["refundStatus"], "REQUESTED", "{refund}");
-    service
-        .jaypay
-        .with(|ledger| ledger.ledger_silent.remove(&paid.merchant));
+    service.jaypay.with(|ledger| ledger.records_lost = 0);
 
     service.settle().await;
 
@@ -2043,10 +2055,11 @@ async fn a_quote_the_ledger_answers_as_stale_again_for_the_same_amount_is_kept_a
             .ledger_refusing_with
             .insert(paid.merchant.clone(), "PAYOUT_QUOTE_STALE".to_owned())
     });
-    service.settle().await;
+    service.the_next_payout_day_begins().await;
+    service.run_the_batches().await;
     assert_eq!(quote_of(&service, paid.payment_id).await, (None, 2, false));
 
-    service.settle().await;
+    service.run_the_batches().await;
 
     assert_eq!(
         quote_of(&service, paid.payment_id).await,
@@ -2101,9 +2114,7 @@ fn refunds_asked(service: &Payment) -> Vec<(String, bool)> {
 
 async fn a_payout_that_only_started(service: &Payment) -> Paid {
     let paid = paid(service).await;
-    service
-        .jaypay
-        .with(|ledger| ledger.ledger_silent.insert(paid.merchant.clone()));
+    service.jaypay.with(|ledger| ledger.records_lost = i32::MAX);
     service.settle().await;
     assert_eq!(
         quote_of(service, paid.payment_id).await,
@@ -2144,9 +2155,7 @@ async fn a_refund_the_ledger_decides_before_a_payout_that_only_started_drops_the
     );
     assert_eq!(quote_of(&service, paid.payment_id).await, (None, 2, false));
     assert_eq!(summary(&service, &paid).await["receivable"], 0);
-    service
-        .jaypay
-        .with(|ledger| ledger.ledger_silent.remove(&paid.merchant));
+    service.jaypay.with(|ledger| ledger.records_lost = 0);
     service.settle().await;
 
     assert_eq!(service.status_of(paid.payment_id).await, "SETTLED");
@@ -2330,7 +2339,7 @@ async fn a_stale_quote_is_kept_and_the_payment_held_while_a_refund_the_ledger_di
         "{refund}"
     );
     service.jaypay.with(|ledger| {
-        ledger.ledger_silent.remove(&paid.merchant);
+        ledger.records_lost = 0;
         ledger
             .ledger_refusing_with
             .insert(paid.merchant.clone(), "PAYOUT_QUOTE_STALE".to_owned())
@@ -2665,21 +2674,29 @@ async fn a_quote_dropped_for_a_refund_takes_the_refunds_that_wait_for_the_ledger
 }
 
 #[tokio::test]
-async fn a_quote_dropped_for_a_refund_leaves_a_payment_held_for_an_entry_that_was_not_postable_to_a_person()
+async fn a_quote_dropped_for_a_refund_leaves_a_payment_the_release_before_held_as_not_postable_to_a_person()
  {
     let service = Payment::start().await;
     let paid = paid(&service).await;
-    service
-        .jaypay
-        .with(|ledger| ledger.payouts_not_postable.insert(paid.merchant.clone()));
+    service.jaypay.with(|ledger| ledger.records_lost = i32::MAX);
     service.settle().await;
+    assert_eq!(
+        quote_of(&service, paid.payment_id).await,
+        (Some(PRICE - FEE), 1, false)
+    );
+    sqlx::query(
+        "UPDATE payment SET settlement_hold = 'ENTRY_NOT_POSTABLE', settlement_held_at = now() \
+         WHERE payment_id = $1",
+    )
+    .bind(paid.payment_id)
+    .execute(service.database.pool())
+    .await
+    .unwrap();
     assert_eq!(
         unpaid_reason_of(&service, paid.payment_id).await,
         json!("ENTRY_NOT_POSTABLE")
     );
-    service
-        .jaypay
-        .with(|ledger| ledger.payouts_not_postable.clear());
+    service.jaypay.with(|ledger| ledger.records_lost = 0);
 
     let (status, refund) = refunded(
         &paid,
@@ -2710,6 +2727,9 @@ async fn a_quote_dropped_for_a_refund_leaves_a_payment_held_for_an_entry_that_wa
         )
         .await;
     assert_eq!(asked, StatusCode::OK, "{settled}");
+    assert_eq!(settled["paymentStatus"], "PAID", "{settled}");
+    assert!(succeeded_transfers(&service).is_empty());
+    service.settle().await;
     assert_eq!(service.status_of(paid.payment_id).await, "SETTLED");
     assert_eq!(succeeded_transfers(&service), ["7800 SUCCEEDED"]);
 }

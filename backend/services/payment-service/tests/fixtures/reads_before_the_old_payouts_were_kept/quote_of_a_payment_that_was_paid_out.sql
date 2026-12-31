@@ -1,0 +1,1 @@
+UPDATE payment SET payout_owed = payout - refunded_amount + refunded_fee, payout_offset = 0, payout_fee = fee - refunded_fee, payout_quote = payout_quote + 1 WHERE payment_id = $1 AND payout_owed IS NULL AND (payout_started_at IS NOT NULL OR payment_status = 'SETTLED' OR EXISTS (SELECT 1 FROM payout_payment WHERE payout_payment.payment_id = payment.payment_id))

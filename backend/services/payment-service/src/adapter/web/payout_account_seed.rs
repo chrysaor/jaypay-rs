@@ -28,11 +28,6 @@ const NEEDS_AN_ADMIN: Answer = Answer {
     message: "Only a staff member with the role settlement-admin seeds the first payout accounts of the merchants of before.",
 };
 
-const SWITCHED_OFF: Answer = Answer {
-    error: "PAYOUT_ACCOUNT_SEED_SWITCHED_OFF",
-    message: "This instance does not designate first payout accounts, so nothing was seeded. Switch PAYMENT_DESIGNATE_PAYOUT_ACCOUNTS on in every instance first.",
-};
-
 #[derive(Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct SeedSent {
@@ -74,9 +69,6 @@ async fn page(
         Ok(reason) => reason,
         Err(refused) => return *refused,
     };
-    if !seed.switched_on() {
-        return SWITCHED_OFF.answer(StatusCode::CONFLICT);
-    }
     match seed.page(&asked, run_id, &reason).await {
         Ok(seeded) => Json(json!({
             "runId": run_id.to_string(),

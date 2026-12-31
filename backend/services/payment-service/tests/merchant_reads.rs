@@ -581,12 +581,9 @@ async fn a_merchant_lists_its_payouts_with_the_account_the_status_and_the_paymen
     let paid = pay(&service, &payer, &merchant, "10000").await;
     pay(&service, &payer, &other, "4000").await;
     service.settle().await;
-    service.jaypay.with(|ledger| {
-        ledger
-            .refusal_codes
-            .insert(ACCOUNT.1.to_owned(), "LIMIT_EXCEEDED".to_owned());
-        ledger.refused_accounts.insert(ACCOUNT.1.to_owned())
-    });
+    service
+        .jaypay
+        .with(|ledger| ledger.refused_accounts.insert(ACCOUNT.1.to_owned()));
     let refused_payment = pay(&service, &payer, &merchant, "3000").await;
     service.settle().await;
     service.jaypay.with(|ledger| {
@@ -603,7 +600,11 @@ async fn a_merchant_lists_its_payouts_with_the_account_the_status_and_the_paymen
     let covered = |payout: &Value| ids(&payout["payments"], "paymentId");
     assert_eq!(
         all.iter().map(covered).collect::<Vec<_>>(),
-        [vec![unconfirmed], vec![refused_payment], vec![paid]]
+        [
+            vec![refused_payment, unconfirmed],
+            vec![refused_payment],
+            vec![paid]
+        ]
     );
     for (payout, status, reason, refusal, amount) in [
         (
@@ -611,13 +612,13 @@ async fn a_merchant_lists_its_payouts_with_the_account_the_status_and_the_paymen
             "UNCONFIRMED",
             Value::from("PAYOUT_UNCONFIRMED"),
             Value::Null,
-            1950,
+            4875,
         ),
         (
             &all[1],
             "REFUSED",
             Value::from("PAYOUT_REFUSED"),
-            Value::from("LIMIT_EXCEEDED"),
+            Value::Null,
             2925,
         ),
         (&all[2], "PAID", Value::Null, Value::Null, 9750),
@@ -626,34 +627,40 @@ async fn a_merchant_lists_its_payouts_with_the_account_the_status_and_the_paymen
         assert_eq!(payout["notPaidReason"], reason, "{payout}");
         assert_eq!(payout["refusalCode"], refusal, "{payout}");
         assert_eq!(payout["amount"], amount, "{payout}");
-        assert_eq!(payout["bankName"], ACCOUNT.0, "{payout}");
-        assert_eq!(payout["bankAccountNumber"], ACCOUNT.1, "{payout}");
-        assert_eq!(payout["payments"][0]["attempt"], 1, "{payout}");
+        assert!(payout["payoutDay"].is_string(), "{payout}");
         assert!(payout["requestedAt"].is_string(), "{payout}");
-        assert!(payout["payoutId"].is_i64(), "{payout}");
+        assert_eq!(payout["payoutId"], Value::Null, "{payout}");
     }
-    assert_eq!(all[2]["requestId"], format!("settlement-{paid}"));
+    assert_eq!(
+        all[2]["requestId"],
+        format!("payout-batch-{}", service.batch_of(paid).await)
+    );
     assert_eq!(all[0]["answeredAt"], Value::Null);
     assert!(all[1]["answeredAt"].is_string());
     assert!(all[2]["answeredAt"].is_string());
 
-    let payout_ids = ids(&listed["payouts"], "payoutId");
+    let requests = |page: &Value| -> Vec<String> {
+        page["payouts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|payout| payout["requestId"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let batches = requests(&listed);
     let first = payouts(&service, &merchant, &[("size", "2")]).await;
-    assert_eq!(ids(&first["payouts"], "payoutId"), payout_ids[..2]);
-    assert_eq!(first["nextBefore"], payout_ids[1]);
-    let before = payout_ids[1].to_string();
+    assert_eq!(requests(&first), batches[..2]);
+    let before = batches[1].replacen("payout-", "", 1);
+    assert_eq!(first["nextBefore"], before.as_str());
     let rest = payouts(&service, &merchant, &[("size", "2"), ("before", &before)]).await;
-    assert_eq!(ids(&rest["payouts"], "payoutId"), payout_ids[2..]);
+    assert_eq!(requests(&rest), batches[2..]);
     assert_eq!(rest["nextBefore"], Value::Null);
 
     let at = |index: usize| all[index]["requestedAt"].as_str().unwrap().to_owned();
     let (from, to) = (at(1), at(0));
     assert_eq!(
-        ids(
-            &payouts(&service, &merchant, &[("from", &from), ("to", &to)]).await["payouts"],
-            "payoutId"
-        ),
-        [payout_ids[1]]
+        requests(&payouts(&service, &merchant, &[("from", &from), ("to", &to)]).await),
+        [batches[1].clone()]
     );
     assert_eq!(
         refused(

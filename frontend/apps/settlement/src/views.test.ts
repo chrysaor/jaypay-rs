@@ -20,7 +20,6 @@ const screenCalls: Record<string, (() => Promise<unknown>)[]> = {
     () => payout.findPayouts('PAID', null),
     () => payout.findPayouts('PAID', 'batch-019f0000-0000-7000-8000-000000000009'),
     () => exportCsv(withFilter(exportPaths.payouts, { status: 'PAID' })),
-    ...payout.payoutActions.map((action) => () => payout.actOnPayout({ ...evidence, payoutId: 5, action })),
   ],
   'unpaid-payments': [
     () => payout.findUnpaidPayments('', null),

@@ -58,7 +58,7 @@ The admin console signs staff in through Keycloak with the Authorization Code fl
 | Operator | Read and edit | Read |
 | Admin | Read and edit | Read |
 
-The Settlement screen only lists the payments awaiting payout. payment-service pays each merchant and settles a payment once the bank confirms the transfer, and the gateway has no route for `POST /payment/finish-settlement`, so it answers 404 to every staff role.
+The Settlement screen only lists the payments awaiting payout. A batch pays each merchant and settles its payments once the ledger confirms the transfer, and no screen settles a payment by hand.
 
 Staff change their password and add an authenticator app in the Keycloak account console, linked from My account. Admins manage staff accounts in the Keycloak admin console. The server decides every request on its own, so the console only hides what a role cannot do. On a running stack, the gateway checks the staff token and the role of every `/api` request before it forwards it.
 

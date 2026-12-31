@@ -43,10 +43,6 @@ const ALREADY_DESIGNATED: Answer = Answer {
     error: "PAYOUT_ACCOUNT_ALREADY_DESIGNATED",
     message: "This merchant already has a payout account, so no first one was taken and nothing changed. Read the payout account, and change it as a payout account is changed.",
 };
-const NOT_OPEN: Answer = Answer {
-    error: "PAYOUT_ACCOUNTS_NOT_OPEN",
-    message: "Payout accounts are not taken yet, so nothing changed. Send the same request again later.",
-};
 const NOT_ANSWERED: Answer = Answer {
     error: "PAYOUT_ACCOUNT_NOT_ANSWERED",
     message: "It is not known whether the payout account was kept, because banking-service gave no answer this service reads. Send the same request again, and the same account ends the same way.",
@@ -153,7 +149,6 @@ async fn name(
         Ok(Named::Kept(account)) => Json(account).into_response(),
         Ok(Named::AlreadyDesignated(account)) => already_designated(account),
         Ok(Named::BeingDesignated) => BEING_DESIGNATED.answer(StatusCode::CONFLICT),
-        Ok(Named::NotOpen) => NOT_OPEN.answer(StatusCode::CONFLICT),
         Ok(Named::AccountRefused(code)) => account_refused(code),
         Ok(Named::NotAnswered) => NOT_ANSWERED.answer(StatusCode::SERVICE_UNAVAILABLE),
         Ok(Named::NoMerchant) => NO_MERCHANT.answer(StatusCode::NOT_FOUND),

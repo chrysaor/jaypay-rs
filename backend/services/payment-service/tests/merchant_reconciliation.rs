@@ -130,6 +130,7 @@ impl Merchants {
     }
 
     async fn pays_out_once_it_reconciles_again(&self) {
+        self.service.payments.reconcile_merchants().await.unwrap();
         self.service.settle().await;
 
         assert_eq!(self.service.status_of(self.off_payment).await, "SETTLED");
@@ -254,30 +255,29 @@ async fn sales_that_are_not_the_payouts_and_the_fees_hold_only_that_merchant() {
 }
 
 #[tokio::test]
-async fn a_settled_payment_without_its_one_paid_payout_holds_only_that_merchant() {
+async fn a_settled_payment_without_its_one_batch_that_moved_holds_only_that_merchant() {
     let merchants = Merchants::paid().await;
     let settled = merchants.off_payment;
     let merchants = merchants.settled_and_paid_again().await;
-    let refused = |status: &'static str| {
-        sqlx::query(
-            "UPDATE payout SET payout_status = $1 WHERE payout_id IN \
-             (SELECT payout_id FROM payout_payment WHERE payment_id = $2)",
-        )
-        .bind(status)
+    let pool = merchants.service.database.pool();
+    sqlx::query("CREATE TABLE link_of_the_settled AS SELECT * FROM payout_batch_payment WHERE payment_id = $1")
         .bind(settled)
-    };
-    let changed = refused("REFUSED")
-        .execute(merchants.service.database.pool())
+        .execute(pool)
         .await
         .unwrap();
-    assert_eq!(changed.rows_affected(), 1);
+    let unlinked = sqlx::query("DELETE FROM payout_batch_payment WHERE payment_id = $1")
+        .bind(settled)
+        .execute(pool)
+        .await
+        .unwrap();
+    assert_eq!(unlinked.rows_affected(), 1);
 
     merchants
         .holds_only_the_merchant_that_is_off("SETTLED_PAYOUTS")
         .await;
 
-    refused("PAID")
-        .execute(merchants.service.database.pool())
+    sqlx::query("INSERT INTO payout_batch_payment SELECT * FROM link_of_the_settled")
+        .execute(pool)
         .await
         .unwrap();
     merchants.pays_out_once_it_reconciles_again().await;
@@ -355,7 +355,7 @@ async fn the_run_that_first_sees_a_mismatch_holds_the_payouts_of_that_merchant()
 }
 
 #[tokio::test]
-async fn a_merchant_off_for_one_run_only_is_paid_out_one_run_later() {
+async fn a_merchant_off_for_one_run_only_is_paid_out_by_the_run_after_the_next_check() {
     let merchants = Merchants::paid().await;
     merchants
         .service
@@ -373,6 +373,17 @@ async fn a_merchant_off_for_one_run_only_is_paid_out_one_run_later() {
         .jaypay
         .with(|ledger| ledger.merchant_ledger_shifts.clear());
 
+    merchants.service.settle().await;
+    assert_eq!(
+        merchants.service.status_of(merchants.off_payment).await,
+        "PAID"
+    );
+    merchants
+        .service
+        .payments
+        .reconcile_merchants()
+        .await
+        .unwrap();
     merchants.service.settle().await;
 
     assert_eq!(
@@ -637,6 +648,7 @@ async fn a_run_that_read_an_older_snapshot_and_commits_later_leaves_the_newer_ru
         Gauge::default(),
         UnpaidGauges::default(),
         MerchantReconciliationGauges::default(),
+        support::batches::tokyo(),
     );
     let older = store.payment_books(3).await.unwrap();
     merchants

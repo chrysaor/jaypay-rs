@@ -16,7 +16,6 @@ use banking_service::adapter::{
     bank::PretendBank, dispatch_grant::Client, payout_delivery::Delivery,
 };
 use jaypay_common::{
-    approval::Tiers,
     database::Database,
     flow::{FlowEvents, WaitingSteps},
     http_client::Url,
@@ -169,7 +168,6 @@ pub(super) struct Paying {
     pub(super) ledger: Line,
     pub(super) bank: Line,
     neighbours: Neighbours,
-    bank_of_0_22_0: Url,
     encryption: String,
     front: String,
     told: Delivery,
@@ -292,12 +290,6 @@ impl Paying {
             );
             Arc::new(banking.unwrap())
         };
-        let bank_of_0_22_0 = bank
-            .between(
-                banking_service::banking_routes(banking(), None),
-                "banking-service",
-            )
-            .await;
         let neighbours = Neighbours {
             membership: members.clone(),
             money: ledger.between(routes, "money-service").await,
@@ -321,7 +313,6 @@ impl Paying {
             ledger,
             bank,
             neighbours,
-            bank_of_0_22_0,
             encryption: Uuid::new_v4().simple().to_string(),
             front: String::new(),
             told,
@@ -340,19 +331,11 @@ impl Paying {
     async fn front_of(&self, of: &Instance) -> String {
         let metrics = Metrics::default();
         let approvals = payment_service::approvals(
-            of.payments.clone(),
             self.pay.pool().clone(),
             &metrics,
             Duration::from_secs(3600),
         );
         let money = self.neighbours.money.clone();
-        let gate = payment_service::staff_gate(
-            approvals.clone(),
-            Tiers::new(100_000, 1_000_000, 1_000_000).unwrap(),
-            money.clone(),
-            &metrics,
-        )
-        .unwrap();
         let checked = payment_service::ledger_pass(
             self.pay.pool().clone(),
             money,
@@ -379,7 +362,6 @@ impl Paying {
             of.payments.clone(),
             payment_service::AMOUNT_MAX,
             approvals,
-            gate,
             read,
             self.pay.pool().clone(),
             vec![checked.into(), payouts.into()],
@@ -389,28 +371,20 @@ impl Paying {
     }
 
     pub(super) async fn instance(&self) -> Instance {
-        self.instance_that(true).await
-    }
-
-    pub(super) async fn instance_that(&self, in_batches: bool) -> Instance {
         let pace = Pace {
             renewed_every: Duration::ZERO,
             ..Pace::default()
         };
-        self.instance_of(in_batches, 2, pace).await
+        self.instance_of(2, pace).await
     }
 
-    pub(super) async fn instance_of(&self, in_batches: bool, at_once: u16, pace: Pace) -> Instance {
+    pub(super) async fn instance_of(&self, at_once: u16, pace: Pace) -> Instance {
         let metrics = Metrics::default();
         let (flow, events) = FlowEvents::waiting_on(&metrics);
-        let mut policy = Policy::default();
-        policy.payouts.in_batches = in_batches;
+        let mut policy = Policy::in_zone(business_zone());
         policy.payouts.payments_a_page = at_once;
         policy.payouts.payouts_a_request = at_once.min(policy.payouts.payouts_a_request);
-        let mut neighbours = self.neighbours.clone();
-        if !in_batches {
-            neighbours.banking = self.bank_of_0_22_0.clone();
-        }
+        let neighbours = self.neighbours.clone();
         let database = payment_database(&self.joined).await;
         let payments = Arc::new(
             payment_service::payments(

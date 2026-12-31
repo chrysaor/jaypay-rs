@@ -2591,6 +2591,7 @@ dependencies = [
  "proptest",
  "proptest-state-machine",
  "reqwest",
+ "ring",
  "rustls",
  "rustls-native-certs",
  "serde",

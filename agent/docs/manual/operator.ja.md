@@ -36,9 +36,9 @@ Settlement の `Refunds` を開きます。画面は状態を指定して `GET /
 
 参照 · [Refunds.tsx](../../../frontend/apps/settlement/src/screens/Refunds.tsx) · [refund.ts](../../../frontend/apps/settlement/src/api/refund.ts)
 
-## operator-payouts | 出金に `The bank still has not answered.` と表示されたら？
+## operator-payouts | 出金に `Unconfirmed` と表示されたら？
 
-`Payouts` で出金、元の決済、`Payment status` をあわせて確認します。このメッセージは `UNCONFIRMED` の表示です。権限があり操作が表示されていれば、`Ask the bank again` で `POST /settlement/payouts/{payoutId}/ask-again` に再照会を送ります。銀行の根拠で確定するまでは未確認として扱います。新規試行を検討するときは、現在の状態で利用できる操作を確認します。銀行の回答なしで終了した場合、新規試行は銀行が未払いと確認するまで保留されます。
+`Payouts` で出金、その決済、`Payment status` をあわせて確認します。`Unconfirmed` は `UNCONFIRMED` の表示で、銀行が振込の実行可否をまだ回答していないことを示します。銀行の根拠で確定するまでは未確認として扱います。0.23.0 以降、この画面に出金への操作はありません。ジョブ `pay-merchants-by-batch` が実行のたびにバッチを銀行へ再照会し、資金が動かなかったバッチの決済は後の実行のバッチに引き継がれます。0.23.0 より前の決済ごとの出金はすでに終了した記録で、再送されません。
 
 参照 · [Payouts.tsx](../../../frontend/apps/settlement/src/screens/Payouts.tsx) · [payout.ts](../../../frontend/apps/settlement/src/api/payout.ts)
 

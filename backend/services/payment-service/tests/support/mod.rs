@@ -1,10 +1,11 @@
 #![allow(dead_code)]
 
+pub mod batches;
 pub mod beside;
 pub mod faults;
-pub mod handovers;
 pub mod jaypay;
 pub mod money;
+pub mod old_payouts;
 pub mod passes;
 pub mod refunds;
 
@@ -45,9 +46,7 @@ use payment_service::{
     },
     application::{HeldRun, SettlementRun, StoreFailed},
     application::{PayoutPolicy, SweepPolicy},
-    domain::{
-        FeeRate, ReconcileEvery, RefundPolicy, payout_day::PayoutsDue, webhook::WebhookPolicy,
-    },
+    domain::{FeeRate, ReconcileEvery, RefundPolicy, webhook::WebhookPolicy},
 };
 use reqwest::StatusCode;
 use serde_json::Value;
@@ -90,7 +89,7 @@ pub fn test_policy() -> Policy {
         sweep: TEST_SWEEP,
         refund: RefundPolicy::default(),
         negative_balance_overdue_after: payment_service::domain::NEGATIVE_BALANCE_OVERDUE_AFTER,
-        payouts_due: PayoutsDue::AtOnce,
+        zone: batches::tokyo(),
         payouts: PayoutPolicy {
             account_lookups: Duration::from_secs(3),
             ..PayoutPolicy::default()
@@ -247,12 +246,8 @@ pub fn staffed_router_reading(
     metrics: &Metrics,
     read_model: ReadModel,
 ) -> (Router, Arc<PaymentApprovals>) {
-    let approvals = payment_service::approvals(
-        payments.clone(),
-        pool.clone(),
-        metrics,
-        Duration::from_secs(7 * 24 * 60 * 60),
-    );
+    let approvals =
+        payment_service::approvals(pool.clone(), metrics, Duration::from_secs(7 * 24 * 60 * 60));
     let checked = payment_service::ledger_pass(
         pool.clone(),
         money.clone(),
@@ -269,14 +264,11 @@ pub fn staffed_router_reading(
         Pace::default(),
         SettlementRuns::default(),
     );
-    let gate =
-        payment_service::staff_gate(approvals.clone(), owner_tiers(), money, metrics).unwrap();
     (
         payment_service::router(
             payments,
             AMOUNT_MAX,
             approvals.clone(),
-            gate,
             read_model,
             pool,
             vec![checked.into(), payouts.into()],
@@ -410,12 +402,15 @@ impl Payment {
             .await
             .unwrap();
         database.migrate(postgres.migrations()).await.unwrap();
+        batches::clock_moves(database.pool()).await;
+        let database = Database::connect(&postgres.url, None, &metrics)
+            .await
+            .unwrap();
         jaypay.settles_through(database.pool().clone());
         if let Some(money) = &money {
             jaypay.keeps_the_payout_control_in(money.clone());
         }
         let (flow, steps) = FlowEvents::waiting_on(&metrics);
-        let designates_first_accounts = policy.payouts.designate_first_accounts;
         let payments = Arc::new(
             payment_service::payments(
                 database.clone(),
@@ -452,36 +447,11 @@ impl Payment {
         let app = App::with_database(
             router
                 .merge(previewed)
-                .merge(payment_service::old_payout_preview(database.pool().clone()))
-                .merge(payment_service::old_payout_forecast(
-                    database.pool().clone(),
-                    BusinessZone::named("Asia/Tokyo").unwrap(),
-                ))
-                .merge(
-                    payment_service::old_payout_handover(
-                        payments.clone(),
-                        database.pool().clone(),
-                        neighbours.money.clone(),
-                        neighbours.banking.clone(),
-                        &metrics,
-                    )
-                    .unwrap(),
-                )
-                .merge(
-                    payment_service::old_payout_closure(
-                        database.pool().clone(),
-                        neighbours.money.clone(),
-                        neighbours.banking.clone(),
-                        &metrics,
-                    )
-                    .unwrap(),
-                )
                 .merge(
                     payment_service::payout_account_seed(
                         database.pool().clone(),
                         neighbours.banking.clone(),
                         &metrics,
-                        designates_first_accounts,
                     )
                     .unwrap(),
                 )
@@ -538,12 +508,47 @@ impl Payment {
         .unwrap()
     }
 
+    pub async fn merchant_admitted_by_0_22_0(&self) -> String {
+        let merchant = self.merchant().await;
+        self.as_admitted_by_0_22_0(&merchant).await;
+        merchant
+    }
+
+    pub async fn as_admitted_by_0_22_0(&self, merchant: &str) {
+        sqlx::query("DELETE FROM first_payout_account WHERE merchant_id = $1")
+            .bind(merchant.parse::<i64>().unwrap())
+            .execute(self.database.pool())
+            .await
+            .unwrap();
+    }
+
+    pub async fn refused_by_the_old_sender(&self, merchant: &str, account: (&str, &str)) -> i64 {
+        let payment = self.paid(merchant, 9700).await;
+        let kept = sqlx::query(
+            "INSERT INTO old_payout (payout_id, public_id, request_id, payment_id, attempt, merchant_id, \
+                 amount, bank_name, bank_account_number, payout_status, requested_at, answered_at, \
+                 refusal_code, refusal_message, closed_without_the_bank) \
+             SELECT (SELECT coalesce(max(payout_id), 0) + 1 FROM old_payout), $4, \
+                 'settlement-' || payment_id, payment_id, 1, franchise_id, payout, $2, $3, 'REFUSED', \
+                 clock_timestamp(), clock_timestamp(), 'ACCOUNT_CLOSED', 'The account is closed', false \
+             FROM payment WHERE payment_id = $1",
+        )
+        .bind(payment)
+        .bind(account.0)
+        .bind(account.1)
+        .bind(Uuid::now_v7())
+        .execute(self.database.pool())
+        .await
+        .unwrap();
+        assert_eq!(kept.rows_affected(), 1);
+        payment
+    }
+
     pub async fn another_instance_that_seeds(&self) -> String {
         let router = payment_service::payout_account_seed(
             self.database.pool().clone(),
             self.neighbours.banking.clone(),
             &Metrics::default(),
-            true,
         )
         .unwrap();
         format!("http://{}", serve(router).await)
@@ -679,14 +684,6 @@ impl Payment {
         let (status, answer) = self.post(body).await;
         assert_eq!(status, StatusCode::OK, "{answer}");
         answer
-    }
-
-    pub async fn finish(&self, payment_id: i64) -> (StatusCode, Value) {
-        self.post_json(
-            "/payment/finish-settlement",
-            &format!(r#"{{"paymentId":"{payment_id}"}}"#),
-        )
-        .await
     }
 
     pub async fn payable_ids(&self) -> Vec<i64> {
@@ -825,15 +822,8 @@ impl Payment {
         waiting.commit().await.unwrap();
     }
 
-    pub async fn settle(&self) {
-        self.payments.settle_paid_payments().await.unwrap();
-    }
-
     pub async fn follow_batches(&self) -> SettlementRun {
-        self.payments
-            .pay_merchants_by_batch(&BusinessZone::named("Asia/Tokyo").unwrap(), &Unleased)
-            .await
-            .unwrap()
+        self.run_the_batches().await
     }
 
     pub async fn in_a_batch(&self, payment: i64, transaction: Option<i64>) -> Uuid {
@@ -909,10 +899,10 @@ impl Payment {
             .unwrap()
     }
 
-    pub async fn payouts(&self) -> Vec<String> {
+    pub async fn batches(&self) -> Vec<String> {
         sqlx::query_scalar(
-            "SELECT payout.request_id || ' ' || payout_payment.attempt || ' ' || payout.bank_account_number || ' ' || payout.payout_status \
-             FROM payout JOIN payout_payment ON payout_payment.payout_id = payout.payout_id ORDER BY payout.payout_id",
+            "SELECT merchant_id || ' ' || amount || ' ' || coalesce(outcome, 'OPEN') \
+             FROM payout_batch ORDER BY made_at, batch_id",
         )
         .fetch_all(self.database.pool())
         .await

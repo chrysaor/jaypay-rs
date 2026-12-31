@@ -18,7 +18,6 @@ SWITCHES = {
     "money-service": ("MONEY_PAYOUT_DISPATCH_GRANTS", "PAYOUT_DECIDING_ROUNDS"),
     "banking-service": ("BANKING_PAYOUT_ACCOUNTS", "BANKING_PREPARE_PAYOUTS", "BANKING_SIMULATE_PAYOUTS",
                         "BANKING_DELIVER_PAYOUT_EVIDENCE"),
-    "payment-service": ("PAYMENT_DESIGNATE_PAYOUT_ACCOUNTS", "PAYMENT_PREPARE_PAYOUTS"),
     "remittance-service": ("REMITTANCE_TRANSFER_PROOFS",),
 }
 AUDIENCES = (*compose_probe.AUDIENCES, "payment-service")

@@ -36,9 +36,9 @@ Open Settlement → `Refunds`. The list reads `GET /settlement/refunds` by statu
 
 Source · [Refunds.tsx](../../../frontend/apps/settlement/src/screens/Refunds.tsx) · [refund.ts](../../../frontend/apps/settlement/src/api/refund.ts)
 
-## operator-payouts | What does `The bank still has not answered.` mean on a payout?
+## operator-payouts | What does `Unconfirmed` mean on a payout?
 
-Open `Payouts` and read the payout, payment and `Payment status` together. The message is displayed for `UNCONFIRMED`. Where permitted, `Ask the bank again` sends an inquiry through `POST /settlement/payouts/{payoutId}/ask-again`. Treat the payout as uncertain until the bank evidence settles it. Check the action offered for the current state before considering a new attempt. When a payout was closed without a bank answer, a new attempt waits until the bank confirms it did not pay.
+Open `Payouts` and read the payout, its payments and `Payment status` together. `Unconfirmed` is displayed for `UNCONFIRMED`: the bank has not said yet whether the transfer moved. Treat the payout as uncertain until the bank evidence settles it. The page offers no action on a payout since 0.23.0: each run of the job `pay-merchants-by-batch` asks the bank about a batch again, and a batch that moved no money leaves its payments to the batch of a later run. A payout of one payment from before 0.23.0 is a record that already ended, and nothing sends it again.
 
 Source · [Payouts.tsx](../../../frontend/apps/settlement/src/screens/Payouts.tsx) · [payout.ts](../../../frontend/apps/settlement/src/api/payout.ts)
 

@@ -173,10 +173,6 @@ impl Job for BatchPayouts {
         }
     }
 
-    fn switched_on(&self) -> Option<bool> {
-        Some(self.payments.pays_by_batch())
-    }
-
     async fn standing(&self, holding_the_job: &mut PgConnection) -> Result<Standing, sqlx::Error> {
         self.runs.standing(holding_the_job).await
     }

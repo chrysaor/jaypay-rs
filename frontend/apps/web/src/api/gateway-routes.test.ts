@@ -143,7 +143,7 @@ describe('the customer site routes of the gateway', () => {
     expect(site).toContain('routes:')
     for (const closed of ['old-payout', 'payout-accounts/preview', 'payout-accounts/seed', 'single-grant-closure']) expect(site, closed).not.toContain(closed)
     const console = /^adminConsole:\n((?: .*\n)*)/m.exec(values)?.[1] ?? ''
-    expect(console).toContain('/payment/old-payouts/closure')
+    expect(console).toContain('/payment/payout-accounts/seed')
   })
 
   it('opens the checkout sessions to the server of a merchant on routes that no screen requests', async () => {

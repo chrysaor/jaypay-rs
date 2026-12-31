@@ -11,11 +11,6 @@ use axum::{
     routing::{delete, get, post, put},
 };
 use jaypay_common::{
-    approval::Tiers,
-    approval_book::{
-        APPROVAL_ALREADY_OPEN, AloneAction, EVIDENCE_REQUIRED, Gate, HttpAloneBook, NewApproval,
-        Opened, gate, waiting_answer,
-    },
     body::{self, Sent, Whole},
     customer::{MEMBER_HEADER, NotYourMembership, SITE_HEADER, may_act_for},
     error::{Refusal as Answer, default_error},
@@ -25,16 +20,15 @@ use jaypay_common::{
 };
 use jaypay_id::PaymentPublicId;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use serde_json::json;
 
 use crate::{
     PaymentApprovals,
-    adapter::{approvals, settlement_site},
+    adapter::settlement_site,
     application::{
-        ActionRefused, AdmissionRefused, ApprovalRefused, KeyRefused, LiftCommand, LiftRefused,
-        MerchantRefused, MoneyRefusal, PaymentRefused, PaymentUseCases, ReconcileRefused,
-        RefundRefused, ReviewRefused, ScheduleRefused, SessionRefused, SettlementRefused,
-        StaffRefundAction, StatisticsRefused, StopRefused, Swept,
+        AdmissionRefused, ApprovalRefused, KeyRefused, LiftCommand, LiftRefused, MerchantRefused,
+        MoneyRefusal, PaymentRefused, PaymentUseCases, ReconcileRefused, RefundRefused,
+        ReviewRefused, ScheduleRefused, SessionRefused, SettleAgainRefused, StaffRefundAction,
+        StatisticsRefused, StopRefused, Swept,
     },
     domain::{
         AccountRefusal, AdmissionRequest, AdmittedBy, ApiKey, BatchPayout, BusinessNumber,
@@ -62,10 +56,6 @@ use crate::{
 mod exports;
 pub mod first_payout_account_named;
 pub mod ledger_findings;
-pub mod old_payout_closure;
-pub mod old_payout_forecast;
-pub mod old_payout_handover;
-pub mod old_payout_preview;
 pub mod payout_account_preview;
 pub mod payout_account_seed;
 mod payout_authority;
@@ -108,19 +98,17 @@ const INVALID_REQUEST: Answer = Answer {
     message: "Send a JSON body with the fields this endpoint documents.",
 };
 
-pub struct StaffGate {
-    pub tiers: Tiers,
-    pub alone: HttpAloneBook,
-    pub approvals: Arc<PaymentApprovals>,
-}
-
 struct Web<S> {
     payments: Arc<S>,
     amount_max: i64,
-    gate: StaffGate,
+    approvals: Arc<PaymentApprovals>,
 }
 
-pub fn routes<S: PaymentUseCases>(payments: Arc<S>, amount_max: i64, gate: StaffGate) -> Router {
+pub fn routes<S: PaymentUseCases>(
+    payments: Arc<S>,
+    amount_max: i64,
+    approvals: Arc<PaymentApprovals>,
+) -> Router {
     Router::new()
         .route("/payment/request", post(request::<S>))
         .route(
@@ -161,7 +149,6 @@ pub fn routes<S: PaymentUseCases>(payments: Arc<S>, amount_max: i64, gate: Staff
             "/payment/reviews/{paymentId}/close",
             post(close_review::<S>),
         )
-        .route("/payment/finish-settlement", post(finish_settlement::<S>))
         .route("/payment/history/{membershipId}", get(history::<S>))
         .route(
             "/merchants/{merchantId}",
@@ -223,7 +210,7 @@ pub fn routes<S: PaymentUseCases>(payments: Arc<S>, amount_max: i64, gate: Staff
         .with_state(Arc::new(Web {
             payments,
             amount_max,
-            gate,
+            approvals,
         }))
 }
 
@@ -256,36 +243,12 @@ fn settlement_routes<S: PaymentUseCases>() -> Router<Arc<Web<S>>> {
         )
         .route("/settlement/payout-stop/lift", post(lift::<S>))
         .route("/settlement/unpaid-payments", get(unpaid::<S>))
-        .route("/settlement/negative-balances", get(negative_balances::<S>))
-        .route("/settlement/payouts", get(payouts::<S>))
-        .route(
-            "/settlement/payouts/{payoutId}/ask-again",
-            post(ask_bank_again::<S>),
-        )
-        .route(
-            "/settlement/payouts/{payoutId}/new-attempt",
-            post(send_new_attempt::<S>),
-        )
-        .route(
-            "/settlement/payouts/{payoutId}/acknowledge",
-            post(acknowledge::<S>),
-        )
-        .route(
-            "/settlement/payouts/{payoutId}/acknowledge-closed-but-paid",
-            post(acknowledge_closed_but_paid::<S>),
-        )
-        .route(
-            "/settlement/payouts/{payoutId}/close-as-paid",
-            post(close_as_paid::<S>),
-        )
-        .route(
-            "/settlement/payouts/{payoutId}/close-as-not-paid",
-            post(close_as_not_paid::<S>),
-        )
         .route(
             "/settlement/unpaid-payments/{paymentId}/settle-again",
             post(settle_again::<S>),
         )
+        .route("/settlement/negative-balances", get(negative_balances::<S>))
+        .route("/settlement/payouts", get(payouts::<S>))
         .route(
             "/settlement/merchant-reconciliation",
             get(merchant_mismatches::<S>),
@@ -419,14 +382,6 @@ fn refundable(payment: &Payment) -> i64 {
     } else {
         0
     }
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct SettlementResult {
-    payment_id: i64,
-    payment_status: &'static str,
-    already_settled: bool,
 }
 
 #[derive(Serialize)]
@@ -1414,8 +1369,6 @@ struct UnpaidDetail<'a> {
     reason: &'static str,
     paid_at: String,
     waiting_seconds: i64,
-    payout_id: Option<i64>,
-    payout_status: Option<&'static str>,
     payout_prepared: bool,
 }
 
@@ -1431,8 +1384,6 @@ impl<'a> From<&'a UnpaidPayment> for UnpaidDetail<'a> {
             reason: unpaid.reason.as_str(),
             paid_at: instant(&payment.paid_at()),
             waiting_seconds: payment.waiting_seconds(OffsetDateTime::now_utc()),
-            payout_id: unpaid.last_payout.map(|(id, _)| id),
-            payout_status: unpaid.last_payout.map(|(_, status)| status.as_str()),
             payout_prepared: unpaid.payout_prepared,
         }
     }
@@ -1628,7 +1579,7 @@ impl<'a> From<&'a BySender<Payout>> for PayoutDetail<'a> {
 fn payout_status_unknown() -> Rejected {
     rejected(
         "PAYOUT_STATUS_UNKNOWN",
-        "Send the status UNCONFIRMED, PROCESSING, PAID, NOT_SENT, REFUSED, PAID_DESPITE_REFUSAL, NEEDS_REVIEW, CLOSED_AS_PAID, CLOSED_AS_NOT_PAID or CLOSED_BUT_PAID as a query parameter.",
+        "Send the status UNCONFIRMED, PAID, NOT_SENT, REFUSED, PAID_DESPITE_REFUSAL, CLOSED_AS_PAID, CLOSED_AS_NOT_PAID or CLOSED_BUT_PAID as a query parameter.",
     )
 }
 
@@ -1683,262 +1634,10 @@ async fn payouts<S: PaymentUseCases>(
     }
 }
 
-enum PayoutAction {
-    AskAgain,
-    NewAttempt,
-    Acknowledge,
-    AcknowledgeClosedButPaid,
-    Close(PayoutStatus),
-}
-
-impl PayoutAction {
-    fn not_waiting(&self) -> Answer {
-        Answer {
-            error: "PAYOUT_NOT_WAITING",
-            message: match self {
-                Self::AskAgain => {
-                    "No payout with this id is the unconfirmed, processing or reviewed last attempt of a paid payment of a merchant that is switched on, so nothing changed."
-                }
-                Self::NewAttempt => {
-                    "No payout with this id is the refused last attempt of a paid payment of a merchant that is switched on, so nothing was sent."
-                }
-                Self::Acknowledge => {
-                    "No payout with this id was refused by the bank although its money moved and waits to be acknowledged, so nothing changed."
-                }
-                Self::AcknowledgeClosedButPaid => {
-                    "No payout with this id was closed as not paid without the bank, paid by the bank later and waits to be acknowledged, so nothing changed."
-                }
-                Self::Close(_) => {
-                    "No payout with this id is the last attempt of a paid payment that needs review, so nothing changed."
-                }
-            },
-        }
-    }
-}
-
-fn action_refused(refused: ActionRefused, not_waiting: Answer, path: &str) -> Response {
-    match refused {
-        ActionRefused::NotWaiting => not_waiting.answer(StatusCode::CONFLICT),
-        ActionRefused::NotHeld => Answer {
-            error: "PAYMENT_NOT_HELD_BY_THE_LEDGER",
-            message: "No paid payment with this id of a merchant that is switched on waits because the ledger refused its payout, so nothing changed.",
-        }
-        .answer(StatusCode::CONFLICT),
-        ActionRefused::PayoutsStopped => Answer {
-            error: "PAYOUTS_STOPPED",
-            message: "Settlement pays nothing out until a settlement manager lifts the payout stop, so nothing was sent to the bank.",
-        }
-        .answer(StatusCode::CONFLICT),
-        ActionRefused::ControlNotRead => CONTROL_NOT_READ.answer(StatusCode::SERVICE_UNAVAILABLE),
-        ActionRefused::LedgerNotRead => Answer {
-            error: "LEDGER_NOT_READ",
-            message: "The reconciliation of the ledger could not be read, so nothing was sent to the bank. Send the same request again.",
-        }
-        .answer(StatusCode::SERVICE_UNAVAILABLE),
-        ActionRefused::BankClaimNotRecovered => Answer {
-            error: "BANK_CLAIM_NOT_RECOVERED",
-            message: "The ledger did not record the claim for the payout paid twice as recovered, so the payout is not acknowledged. Send the same request again.",
-        }
-        .answer(StatusCode::SERVICE_UNAVAILABLE),
-        ActionRefused::BankAnswered => Answer {
-            error: "BANK_ANSWERED",
-            message: "The bank answered the inquiry made before the close, so the payout follows the bank and nothing was closed.",
-        }
-        .answer(StatusCode::CONFLICT),
-        ActionRefused::TransferNotCancelled => Answer {
-            error: "TRANSFER_NOT_CANCELLED",
-            message: "banking-service could not cancel the transfer of the payout or close it as not paid, so nothing was closed. Send the same request again.",
-        }
-        .answer(StatusCode::SERVICE_UNAVAILABLE),
-        ActionRefused::StoreFailed => default_error(StatusCode::INTERNAL_SERVER_ERROR, path),
-    }
-}
-
-async fn act_on_payout<S: PaymentUseCases>(
-    web: &Web<S>,
-    action: PayoutAction,
-    payout_id: &str,
-    uri: &Uri,
-    headers: &HeaderMap,
-    body: &Bytes,
-) -> Response {
-    let fields: ReasonSent = match read(headers, body) {
-        Ok(fields) => fields,
-        Err(refused) => return refused.answer(uri.path()),
-    };
-    let reason = match review_reason(&fields, headers) {
-        Ok(reason) => reason,
-        Err(refused) => return *refused,
-    };
-    if matches!(action, PayoutAction::Close(_)) && reason.reference.is_none() {
-        return EVIDENCE_REQUIRED.answer(StatusCode::BAD_REQUEST);
-    }
-    if matches!(action, PayoutAction::AcknowledgeClosedButPaid) && reason.reference.is_none() {
-        return rejected(
-            "REVIEW_REFERENCE_REQUIRED",
-            "Send the reference of the evidence from the bank, 1 to 200 characters.",
-        )
-        .into_response();
-    }
-    let not_waiting = action.not_waiting();
-    let Ok(id) = payout_id.parse::<i64>() else {
-        return not_waiting.answer(StatusCode::CONFLICT);
-    };
-    let acted = match action {
-        PayoutAction::AskAgain => web.payments.ask_bank_again(id, reason).await,
-        PayoutAction::NewAttempt => web.payments.send_new_attempt(id, reason).await,
-        PayoutAction::Acknowledge => {
-            web.payments
-                .acknowledge(id, PayoutStatus::PaidDespiteRefusal, reason)
-                .await
-        }
-        PayoutAction::AcknowledgeClosedButPaid => {
-            web.payments
-                .acknowledge(id, PayoutStatus::ClosedButPaid, reason)
-                .await
-        }
-        PayoutAction::Close(closed_as) => match gated(web, id, closed_as, &reason).await {
-            Ok(Some(waiting)) => return waiting,
-            Ok(None) => web.payments.close_payout(id, closed_as, reason, None).await,
-            Err(refused) => Err(refused),
-        },
-    };
-    match acted {
-        Ok(payout) => Json(PayoutDetail::from(&payout)).into_response(),
-        Err(refused) => action_refused(refused, not_waiting, uri.path()),
-    }
-}
-
-async fn gated<S: PaymentUseCases>(
-    web: &Web<S>,
-    payout_id: i64,
-    closed_as: PayoutStatus,
-    reason: &Reason,
-) -> Result<Option<Response>, ActionRefused> {
-    let payout = web
-        .payments
-        .payout_in_review(payout_id)
-        .await?
-        .ok_or(ActionRefused::NotWaiting)?;
-    let subject = approvals::subject(payout_id);
-    match web.gate.approvals.book.open_on(&subject).await {
-        Ok(None) => {}
-        Ok(Some(_)) => return Ok(Some(APPROVAL_ALREADY_OPEN.answer(StatusCode::CONFLICT))),
-        Err(_) => return Err(ActionRefused::StoreFailed),
-    }
-    let action = AloneAction {
-        staff: &reason.staff,
-        amount: payout.amount,
-        service: approvals::SERVICE,
-        action: approvals::action_of(closed_as),
-        subject: &subject,
-    };
-    let Gate::NeedsApproval(needed, why) = gate(web.gate.tiers, &web.gate.alone, &action).await
-    else {
-        return Ok(None);
-    };
-    let new = NewApproval {
-        action: approvals::action_of(closed_as),
-        subject: subject.clone(),
-        amount: payout.amount,
-        needed,
-        why,
-        reason: approvals::staff_reason(reason),
-        detail: json!({"payoutId": payout_id, "paymentId": payout.attempt.payment_id, "merchantId": payout.merchant.as_str()}),
-    };
-    Ok(Some(match web.gate.approvals.book.open(&new).await {
-        Ok(Opened::Waiting(request)) => waiting_answer(&request),
-        Ok(Opened::AlreadyOpen(_)) => APPROVAL_ALREADY_OPEN.answer(StatusCode::CONFLICT),
-        Err(_) => default_error(StatusCode::INTERNAL_SERVER_ERROR, "approvals"),
-    }))
-}
-
-async fn ask_bank_again<S: PaymentUseCases>(
-    State(web): State<Arc<Web<S>>>,
-    Path(payout_id): Path<String>,
-    uri: Uri,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    act_on_payout(
-        &web,
-        PayoutAction::AskAgain,
-        &payout_id,
-        &uri,
-        &headers,
-        &body,
-    )
-    .await
-}
-
-async fn send_new_attempt<S: PaymentUseCases>(
-    State(web): State<Arc<Web<S>>>,
-    Path(payout_id): Path<String>,
-    uri: Uri,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    act_on_payout(
-        &web,
-        PayoutAction::NewAttempt,
-        &payout_id,
-        &uri,
-        &headers,
-        &body,
-    )
-    .await
-}
-
-async fn acknowledge<S: PaymentUseCases>(
-    State(web): State<Arc<Web<S>>>,
-    Path(payout_id): Path<String>,
-    uri: Uri,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    act_on_payout(
-        &web,
-        PayoutAction::Acknowledge,
-        &payout_id,
-        &uri,
-        &headers,
-        &body,
-    )
-    .await
-}
-
-async fn acknowledge_closed_but_paid<S: PaymentUseCases>(
-    State(web): State<Arc<Web<S>>>,
-    Path(payout_id): Path<String>,
-    uri: Uri,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    let action = PayoutAction::AcknowledgeClosedButPaid;
-    act_on_payout(&web, action, &payout_id, &uri, &headers, &body).await
-}
-
-async fn close_as_paid<S: PaymentUseCases>(
-    State(web): State<Arc<Web<S>>>,
-    Path(payout_id): Path<String>,
-    uri: Uri,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    let action = PayoutAction::Close(PayoutStatus::ClosedAsPaid);
-    act_on_payout(&web, action, &payout_id, &uri, &headers, &body).await
-}
-
-async fn close_as_not_paid<S: PaymentUseCases>(
-    State(web): State<Arc<Web<S>>>,
-    Path(payout_id): Path<String>,
-    uri: Uri,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    let action = PayoutAction::Close(PayoutStatus::ClosedAsNotPaid);
-    act_on_payout(&web, action, &payout_id, &uri, &headers, &body).await
-}
+const NOT_HELD_BY_THE_LEDGER: Answer = Answer {
+    error: "PAYMENT_NOT_HELD_BY_THE_LEDGER",
+    message: "No paid payment with this id of a merchant that is switched on waits because the ledger refused its payout, so nothing changed.",
+};
 
 async fn settle_again<S: PaymentUseCases>(
     State(web): State<Arc<Web<S>>>,
@@ -1955,13 +1654,28 @@ async fn settle_again<S: PaymentUseCases>(
         Ok(reason) => reason,
         Err(refused) => return *refused,
     };
-    let not_waiting = PayoutAction::NewAttempt.not_waiting();
     let Ok(id) = payment_id.parse::<i64>() else {
-        return action_refused(ActionRefused::NotHeld, not_waiting, uri.path());
+        return NOT_HELD_BY_THE_LEDGER.answer(StatusCode::CONFLICT);
     };
     match web.payments.settle_again(id, reason).await {
         Ok(payment) => Json(web.detail(&payment)).into_response(),
-        Err(refused) => action_refused(refused, not_waiting, uri.path()),
+        Err(SettleAgainRefused::NotHeld) => NOT_HELD_BY_THE_LEDGER.answer(StatusCode::CONFLICT),
+        Err(SettleAgainRefused::PayoutsStopped) => Answer {
+            error: "PAYOUTS_STOPPED",
+            message: "Settlement pays nothing out until a settlement manager lifts the payout stop, so nothing was sent to the bank.",
+        }
+        .answer(StatusCode::CONFLICT),
+        Err(SettleAgainRefused::ControlNotRead) => {
+            CONTROL_NOT_READ.answer(StatusCode::SERVICE_UNAVAILABLE)
+        }
+        Err(SettleAgainRefused::LedgerNotRead) => Answer {
+            error: "LEDGER_NOT_READ",
+            message: "The reconciliation of the ledger could not be read, so nothing was sent to the bank. Send the same request again.",
+        }
+        .answer(StatusCode::SERVICE_UNAVAILABLE),
+        Err(SettleAgainRefused::StoreFailed) => {
+            default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path())
+        }
     }
 }
 
@@ -2257,65 +1971,6 @@ struct MerchantReconciledAgain {
     #[serde(flatten)]
     reconciliation: ReconciliationDetail,
     mismatches: Vec<MismatchDetail>,
-}
-
-async fn finish_settlement<S: PaymentUseCases>(
-    State(web): State<Arc<Web<S>>>,
-    uri: Uri,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    let fields: PaymentSent = match read(&headers, &body) {
-        Ok(fields) => fields,
-        Err(refused) => return refused.answer(uri.path()),
-    };
-    let Ok(payment_id) = fields.payment_id.read() else {
-        return INVALID_REQUEST.answer(StatusCode::BAD_REQUEST);
-    };
-    let Some(payment_id) = payment_id.as_deref().and_then(member_number) else {
-        return rejected("INVALID_PAYMENT_ID", "Send the paymentId as a number.").into_response();
-    };
-    match web.payments.finish_settlement(payment_id).await {
-        Ok(settled) => Json(SettlementResult {
-            payment_id: settled.payment.id,
-            payment_status: settled.payment.status.as_str(),
-            already_settled: settled.already_settled,
-        })
-        .into_response(),
-        Err(refused) => {
-            let (status, error, message) = match refused {
-                SettlementRefused::PaymentNotFound => (
-                    StatusCode::NOT_FOUND,
-                    "PAYMENT_NOT_FOUND",
-                    "No payment has this paymentId.",
-                ),
-                SettlementRefused::PaymentNotPaid => (
-                    StatusCode::CONFLICT,
-                    "PAYMENT_NOT_PAID",
-                    "Only a paid payment can be settled.",
-                ),
-                SettlementRefused::PayoutNotPaid => (
-                    StatusCode::CONFLICT,
-                    "PAYOUT_NOT_PAID",
-                    "The bank has not paid this payment out, so only the settlement run settles it.",
-                ),
-                SettlementRefused::RefundInProgress => (
-                    StatusCode::CONFLICT,
-                    "REFUND_IN_PROGRESS",
-                    "A refund of the payment is open or the payment is refunded in full, so it is not settled.",
-                ),
-                SettlementRefused::PayoutNotRecorded => (
-                    StatusCode::SERVICE_UNAVAILABLE,
-                    "PAYOUT_NOT_RECORDED",
-                    "The ledger did not record the payout, so the payment stays paid. Send the same request again.",
-                ),
-                SettlementRefused::StoreFailed => {
-                    return default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path());
-                }
-            };
-            Answer { error, message }.answer(status)
-        }
-    }
 }
 
 #[derive(Serialize)]
@@ -2846,7 +2501,7 @@ impl<'a> From<&'a MerchantPayout> for PaidOutDetail<'a> {
             bank_name: Some(&payout.account.bank_name),
             bank_account_number: Some(&payout.account.account_number),
             payout_status: payout.status.as_str(),
-            not_paid_reason: payout.not_paid_reason().map(|reason| reason.as_str()),
+            not_paid_reason: payout.status.unpaid_reason().map(|reason| reason.as_str()),
             returned: false,
             refusal_code: payout.refusal_code.as_deref(),
             requested_at: instant(&payout.requested_at),
@@ -4290,13 +3945,6 @@ struct KeySent {
 struct MemberSent {
     #[serde(default)]
     membership_id: Sent<String>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct PaymentSent {
-    #[serde(default)]
-    payment_id: Sent<String>,
 }
 
 #[derive(Deserialize)]

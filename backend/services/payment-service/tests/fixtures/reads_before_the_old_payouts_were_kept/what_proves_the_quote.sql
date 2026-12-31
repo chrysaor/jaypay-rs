@@ -1,0 +1,1 @@
+SELECT payment_status, payout_owed IS NOT NULL, payment_status = 'SETTLED' OR payout_posted_at IS NOT NULL OR EXISTS (SELECT 1 FROM payout_payment WHERE payout_payment.payment_id = payment.payment_id) OR EXISTS (SELECT 1 FROM refund WHERE refund.payment_id = payment.payment_id AND refund.after_payout AND refund.refund_status = 'SUCCEEDED') FROM payment WHERE payment_id = $1

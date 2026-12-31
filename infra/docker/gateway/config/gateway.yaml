@@ -546,9 +546,6 @@ spec:
       name: settlement-payout-stop-viewer
     - group: gateway.networking.k8s.io
       kind: HTTPRoute
-      name: settlement-payouts-manager
-    - group: gateway.networking.k8s.io
-      kind: HTTPRoute
       name: settlement-payouts-operator
     - group: gateway.networking.k8s.io
       kind: HTTPRoute
@@ -1023,9 +1020,6 @@ spec:
       name: settlement-payout-stop-viewer
     - group: gateway.networking.k8s.io
       kind: HTTPRoute
-      name: settlement-payouts-manager
-    - group: gateway.networking.k8s.io
-      kind: HTTPRoute
       name: settlement-payouts-operator
     - group: gateway.networking.k8s.io
       kind: HTTPRoute
@@ -1250,10 +1244,6 @@ spec:
           path:
             type: RegularExpression
             value: /api/banking/banking/jobs/[a-z-]+/pause
-        - method: GET
-          path:
-            type: RegularExpression
-            value: /api/banking/banking/old-payout-sender/transfers
       filters:
         - type: ExtensionRef
           extensionRef:
@@ -1428,18 +1418,6 @@ spec:
           path:
             type: RegularExpression
             value: /api/payment/payment/payout-accounts/preview
-        - method: GET
-          path:
-            type: RegularExpression
-            value: /api/payment/payment/old-payouts/preview
-        - method: GET
-          path:
-            type: RegularExpression
-            value: /api/payment/payment/old-payouts/forecast
-        - method: GET
-          path:
-            type: RegularExpression
-            value: /api/payment/payment/old-payouts/closure
       filters:
         - type: ExtensionRef
           extensionRef:
@@ -1470,14 +1448,6 @@ spec:
           path:
             type: RegularExpression
             value: /api/payment/payment/payout-accounts/seed
-        - method: POST
-          path:
-            type: RegularExpression
-            value: /api/payment/payment/old-payouts/closure
-        - method: POST
-          path:
-            type: RegularExpression
-            value: /api/payment/payment/old-payouts/[0-9]+/handover
       filters:
         - type: ExtensionRef
           extensionRef:
@@ -3581,56 +3551,6 @@ spec:
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
 metadata:
-  name: settlement-payouts-manager
-  labels:
-    app.kubernetes.io/name: gateway
-    app.kubernetes.io/part-of: jaypay
-spec:
-  parentRefs:
-    -
-      name: gateway
-      sectionName: settlement
-  rules:
-    - matches:
-        - method: POST
-          path:
-            type: RegularExpression
-            value: /api/payment/settlement/payouts/[0-9]+/ask-again
-        - method: POST
-          path:
-            type: RegularExpression
-            value: /api/payment/settlement/payouts/[0-9]+/new-attempt
-        - method: POST
-          path:
-            type: RegularExpression
-            value: /api/payment/settlement/payouts/[0-9]+/acknowledge
-        - method: POST
-          path:
-            type: RegularExpression
-            value: /api/payment/settlement/payouts/[0-9]+/acknowledge-closed-but-paid
-        - method: POST
-          path:
-            type: RegularExpression
-            value: /api/payment/settlement/payouts/[0-9]+/close-as-paid
-        - method: POST
-          path:
-            type: RegularExpression
-            value: /api/payment/settlement/payouts/[0-9]+/close-as-not-paid
-      filters:
-        - type: ExtensionRef
-          extensionRef:
-            group: gateway.envoyproxy.io
-            kind: HTTPRouteFilter
-            name: settlement-api-payment
-      backendRefs:
-        - group: gateway.envoyproxy.io
-          kind: Backend
-          name: payment-service
-
----
-apiVersion: gateway.networking.k8s.io/v1
-kind: HTTPRoute
-metadata:
   name: settlement-payouts-operator
   labels:
     app.kubernetes.io/name: gateway
@@ -5087,54 +5007,6 @@ spec:
                 values:
                   - finance
                   - risk
-
----
-apiVersion: gateway.envoyproxy.io/v1alpha1
-kind: SecurityPolicy
-metadata:
-  name: settlement-payouts-manager
-  labels:
-    app.kubernetes.io/name: gateway
-    app.kubernetes.io/part-of: jaypay
-spec:
-  targetRefs:
-    - group: gateway.networking.k8s.io
-      kind: HTTPRoute
-      name: settlement-payouts-manager
-  jwt:
-    providers:
-      - name: staff
-        issuer: http://localhost:8091/realms/staff
-        audiences:
-          - jaypay-settlement-site
-        remoteJWKS:
-          uri: http://keycloak:8080/realms/staff/protocol/openid-connect/certs
-        claimToHeaders:
-          - claim: preferred_username
-            header: X-JayPay-Staff
-          - claim: realm_access.roles
-            header: X-JayPay-Staff-Roles
-          - claim: groups
-            header: X-JayPay-Staff-Groups
-  authorization:
-    defaultAction: Deny
-    rules:
-      - name: settlement-manager-or-above-in-payouts
-        action: Allow
-        principal:
-          jwt:
-            provider: staff
-            claims:
-              - name: realm_access.roles
-                valueType: StringArray
-                values:
-                  - settlement-manager
-                  - settlement-admin
-              - name: groups
-                valueType: StringArray
-                values:
-                  - finance
-                  - merchant-operations
 
 ---
 apiVersion: gateway.envoyproxy.io/v1alpha1

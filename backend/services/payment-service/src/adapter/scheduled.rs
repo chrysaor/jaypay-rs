@@ -45,10 +45,6 @@ impl Job for Scheduled {
         of_the_job!(self, job => job.definition())
     }
 
-    fn switched_on(&self) -> Option<bool> {
-        of_the_job!(self, job => job.switched_on())
-    }
-
     async fn standing(&self, holding_the_job: &mut PgConnection) -> Result<Standing, sqlx::Error> {
         of_the_job!(self, job => job.standing(holding_the_job).await)
     }

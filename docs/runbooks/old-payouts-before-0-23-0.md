@@ -1,0 +1,136 @@
+# The old payouts before 0.23.0
+
+0.23.0 pays a merchant with one batch a banking day and holds no code that sends, follows or closes a payout of one payment. What the sender of 0.22.0 left has to be ended before the upgrade, decision [0322](../decisions/0322-a-database-with-old-payouts-that-are-not-ended-does-not-start-and-the-ended-ones-are-kept-in-a-table-of-their-own.md). The states are in [flow-states](../flow-states.md#the-payouts-the-old-sender-left).
+
+Read this page before the upgrade to 0.23.0, or when payment-service ended with `OLD_PAYOUTS_NOT_ENDED`.
+
+## What the start does
+
+1. payment-service brings the schema to that of 0.22.0 and checks [the handover of 0.21.0](payout-authority-cutover.md).
+2. It reads what the old sender left, in one read-only transaction. When anything is left it ends with `OLD_PAYOUTS_NOT_ENDED`, the number of each kind and the address of this page. A database on the schema of 0.22.0 is not changed by that start.
+3. It runs its own migrations. `0083` makes `old_payout` and `0084` copies every row of `payout` with its payment and attempt into it, value for value.
+4. It reads once more. A payout that opened between step 2 and step 4 fails the copy or ends this start.
+
+Every later start reads again, so a row that an instance of 0.22.0 wrote after the copy ends the next start with `OLD_PAYOUT_CHANGED_SINCE_IT_WAS_KEPT`.
+
+## The order of the upgrade
+
+1. [Stop every payout](payout-stop.md) with a block of every merchant. It stays until step 6.
+2. With 0.22.0 still running, wait until every number of the query below is 0. End each kind as the table says. A payout the bank answers as cancelled under the stop leaves its payment `PAID` and tried, and 0.22.0 sends the next attempt only without the stop: lift the stop, wait for the payouts to end, stop every payout again and read the query again.
+3. Check that no instance of 0.22.0 holds a request of a person that is not answered: no close, acknowledgement or new attempt is in flight.
+4. Deploy 0.23.0. Instances of 0.22.0 run beside it until the last one is replaced. The stop keeps them from starting a payout, and nothing of step 2 is left for them to follow.
+5. Check that every instance runs 0.23.0 and that every number of the query is 0.
+6. Lift the stop.
+7. Tell the merchants of before that they apply again. Until a merchant [is admitted](../api-contract.md#put-merchantsmerchantidadmission), 0.23.0 answers 400 `INVALID_MERCHANT` to its payments and pays it nothing, and what it is owed stays in the ledger, see [the limits](../limitations.md#payment-service).
+
+Do not lift the stop while an instance of 0.22.0 runs. Nothing in the schema keeps that instance from writing a payout, see [the limits](../limitations.md).
+
+## What is left
+
+Run it in the database of payment-service on the schema of 0.22.0. It always answers one line for each kind. `OLD_PAYOUT_CLAIM_NOT_BOOKED` is not in it, because 0.22.0 books a claim within its next run, and only the start tells whether one is left. On a later schema the start of payment-service tells the same numbers.
+
+```sql
+SELECT 'OLD_PAYOUT_OPEN' AS left_as, count(*) FROM payout
+WHERE payout_status IN ('UNCONFIRMED', 'PROCESSING', 'NEEDS_REVIEW')
+UNION ALL
+SELECT 'OLD_PAYOUT_CLOSED_WITHOUT_THE_BANK', count(*) FROM payout
+WHERE payout_status = 'CLOSED_AS_NOT_PAID' AND closed_without_the_bank
+  AND bank_answered_after_close_at IS NULL
+UNION ALL
+SELECT 'OLD_PAYOUT_NOT_ACKNOWLEDGED', count(*) FROM payout
+WHERE payout_status IN ('CLOSED_BUT_PAID', 'PAID_DESPITE_REFUSAL') AND acknowledged_at IS NULL
+UNION ALL
+SELECT 'OLD_PAYOUT_WITHOUT_A_PUBLIC_ID', count(*) FROM payout WHERE public_id IS NULL
+UNION ALL
+SELECT 'OLD_PAYOUT_NOT_OF_ONE_PAYMENT', count(*) FROM payout
+WHERE (SELECT count(*) FROM payout_payment WHERE payout_payment.payout_id = payout.payout_id) <> 1
+UNION ALL
+SELECT 'PAYMENT_PAID_OUT_NOT_SETTLED or PAYMENT_NOT_PAID_OUT', count(*) FROM payment
+WHERE payment_status = 'PAID'
+  AND (payout_owed IS NOT NULL OR payout_started_at IS NOT NULL
+       OR EXISTS (SELECT 1 FROM payout_payment WHERE payout_payment.payment_id = payment.payment_id)
+       OR EXISTS (SELECT 1 FROM payout_preparation WHERE payout_preparation.payment_id = payment.payment_id));
+```
+
+| Code of the start | What it is | How it ends |
+| --- | --- | --- |
+| `OLD_PAYOUT_OPEN` | A payout that is `UNCONFIRMED`, `PROCESSING` or `NEEDS_REVIEW` | 0.22.0 asks the bank until it answers. A person closes one in `NEEDS_REVIEW` on the Payouts page of the settlement site of 0.22.0. While the bank answers that it still processes a payout, it stays `PROCESSING` and no page of 0.22.0 ends it: wait for the bank, or go [the way of a payment 0.22.0 cannot pay](#a-payment-0220-cannot-pay) |
+| `OLD_PAYOUT_CLOSED_WITHOUT_THE_BANK` | A payout a person closed as not paid before the bank answered, and the bank has not answered since | 0.22.0 keeps asking the bank. The row ends when the bank answers that it did not pay, or as `CLOSED_BUT_PAID` |
+| `OLD_PAYOUT_NOT_ACKNOWLEDGED` | A `CLOSED_BUT_PAID` or `PAID_DESPITE_REFUSAL` payout no person acknowledged | A person acknowledges it on the Payouts page of the settlement site of 0.22.0, which the one of 0.23.0 no longer does |
+| `OLD_PAYOUT_CLAIM_NOT_BOOKED` | A payout the bank paid beside another paid attempt of its payment, and the claim on the bank is not in the ledger | 0.22.0 books the claim in its next run |
+| `PAYMENT_PAID_OUT_NOT_SETTLED` | A `PAID` payment with an attempt that moved money | 0.22.0 settles it in its next run |
+| `PAYMENT_NOT_PAID_OUT` | A `PAID` payment the old sender quoted, started, prepared or tried and did not pay | 0.22.0 pays it out while the payouts are not stopped. Let them end before step 1. One that 0.22.0 cannot pay, such as a payout the bank refused for its account, is [handed over by a commit before 0.23.0](#a-payment-0220-cannot-pay) |
+| `OLD_PAYOUT_HANDOVER_NOT_ENDED` | A handover to the batches that was asked and not taken, or was refused | End it with the build that asked it. This release holds no handover |
+| `OLD_PAYOUT_NOT_OF_ONE_PAYMENT` | A payout with no payment or with more than one | No release wrote such a row. Stop and tell the owner with the rows |
+| `OLD_PAYOUT_WITHOUT_A_PUBLIC_ID` | A payout of before 0.20.0 without a public id | 0.22.0 gives it one, watch `jaypay_payment_public_ids_missing` |
+| `OLD_PAYOUT_CHANGED_SINCE_IT_WAS_KEPT` | A row of `payout` that `old_payout` does not hold as it is | An instance of 0.22.0 wrote after the copy. See [a payout changed after it was kept](#a-payout-changed-after-it-was-kept) |
+
+A payment that is `PAID` and that no sender touched is not counted. The batches take it.
+
+## A payment 0.22.0 cannot pay
+
+0.22.0 cannot end every payment: a payout the bank refused for its account stays refused as long as the account of the merchant is wrong. No release hands such a payment over to the batches, because the code for it was deleted before 0.23.0, decision [0323](../decisions/0323-the-sender-of-one-payout-for-each-payment-is-deleted.md). One commit of `main` does, `dc5714fa9262d6055d16a29fc2fceb93e1cbfd02`, and the whole rehearsal of the cutover passed on it.
+
+1. Tell the owner. This is a cutover on images built from a commit and not from a release.
+2. Build and run that commit and follow [its own runbook](https://github.com/chrysaor/jaypay-rs/blob/dc5714fa9262d6055d16a29fc2fceb93e1cbfd02/docs/runbooks/payout-sender-cutover.md) under a stop of every payout: the closure, then a handover of each payment that is left. From that point no instance of 0.22.0 is started again.
+3. Read the numbers again. `OLD_PAYOUT_HANDOVER_NOT_ENDED` has to be 0 too, and only that commit ends a handover.
+4. Go on with step 4 of the order above, from that commit to 0.23.0. A payment that was handed over is paid by the batch of its merchant.
+
+A payout the bank keeps processing is ended first, as that runbook says under the preview: by the answer of the bank, or by a void once the bank said that the transfer did not arrive and will not.
+
+## A payout changed after it was kept
+
+`OLD_PAYOUT_CHANGED_SINCE_IT_WAS_KEPT` ends a start when `payout` has a row that `old_payout` does not hold value for value: a payout that an instance of 0.22.0 opened or changed after migration `0084` copied the table. Only a start reads this. The instances of 0.23.0 that already run go on, and their lists, exports and reconciliation show the payout as it was copied, or not at all.
+
+1. [Stop every payout](payout-stop.md) with a block of every merchant, if the stop of the upgrade was lifted.
+2. Stop every instance of payment-service 0.22.0 and end its sessions. Nothing else changes what the start compares.
+3. Do not start the instances of 0.23.0 that run again on purpose: each is refused until the rows agree. A pod that is started again waits with this code in its log.
+4. List the rows:
+
+```sql
+SELECT payout.payout_id, payout.payout_status, payout.requested_at, payout.answered_at,
+       kept.payout_id IS NOT NULL AS was_kept, kept.payout_status AS kept_status
+FROM payout LEFT JOIN old_payout kept ON kept.payout_id = payout.payout_id
+WHERE kept.payout_id IS NULL
+   OR (kept.payout_status, kept.answered_at, kept.refusal_code, kept.refusal_message,
+       kept.acknowledged_at, kept.closed_without_the_bank, kept.bank_answered_after_close_at,
+       kept.claim_booked_at)
+      IS DISTINCT FROM
+      (payout.payout_status::text, payout.answered_at, payout.refusal_code, payout.refusal_message,
+       payout.acknowledged_at, payout.closed_without_the_bank, payout.bank_answered_after_close_at,
+       payout.claim_booked_at)
+ORDER BY payout.payout_id;
+```
+
+5. Bring the rows to the owner, with the request id of each and what the bank says of its transfer.
+
+No request, setting or job of 0.23.0 copies a row a second time, and this page has no step that makes the next start pass. Do not edit `old_payout` or `payout` by hand, do not delete a row, and do not take the service back to 0.22.0, see [the oldest release to go back to](release-flow.md#the-oldest-release-to-go-back-to). The rows are corrected by a release the owner decides on, see [the limits](../limitations.md).
+
+## A payment 0.22.0 quoted after the upgrade
+
+An instance of payment-service 0.22.0 that runs after the payouts were kept can quote a paid payment and record its payout in the ledger without writing a row of `payout`, for example when it asks banking-service of 0.23.0 for a preparation, which that service no longer takes. No start reads that. The batches take a quoted payment only with the mark they write themselves, so the payment stays `PAID` and no run pays it.
+
+The Unpaid payments page of the settlement site and `GET /settlement/unpaid-payments` list it with the reason `PAYOUT_QUOTED_OUTSIDE_THE_BATCHES`, before any other reason, `jaypay_settlement_unpaid_payments` counts it under that reason and `PaidPaymentNotPaidOut` fires an hour after its payout was due.
+
+1. [Stop every payout](payout-stop.md) and stop every instance of payment-service 0.22.0.
+2. List the payments:
+
+```sql
+SELECT payment.payment_id, payment.franchise_id, payment.payout_owed, payment.payout_offset,
+       payment.payout_started_at, payment.payout_posted_at
+FROM payment
+WHERE payment.payment_status = 'PAID' AND payment.payout_owed IS NOT NULL
+  AND NOT EXISTS (SELECT 1 FROM payout_preparation started
+                  WHERE started.payment_id = payment.payment_id AND started.claimed_at IS NULL
+                    AND started.batch_source IS NOT NULL)
+  AND NOT EXISTS (SELECT 1 FROM payout_batch_payment linked WHERE linked.payment_id = payment.payment_id)
+ORDER BY payment.payment_id;
+```
+
+3. Bring the rows to the owner, with what the ledger holds for the payout of each and what the bank says of `settlement-<paymentId>`.
+
+No request of 0.23.0 hands such a payment to the batches. Do not change `payment` or `payout_preparation` by hand: a batch that takes a payment whose transfer of 0.22.0 left the bank pays the merchant twice.
+
+## After the upgrade
+
+`payout`, `payout_payment` and `old_payout_handover` stay as they are in 0.23.0, so that an instance of 0.22.0 does not fail during the rollout. After its start 0.23.0 reads `old_payout_handover` only in the check against the ledger, for a payout that a candidate of 0.23.0 handed over, and nothing else of them. 0.24.0 drops them.

@@ -72,34 +72,6 @@ groups:
         expr: max by (namespace, reason) (jaypay_settlement_most_overdue_payout_seconds{reason!="MERCHANT_SWITCHED_OFF"}) > 3600
         annotations:
           summary: The payout of a paid payment to its merchant is {{ $value | humanizeDuration }} past due, reason {{ $labels.reason }}, and the Unpaid payments page of the settlement site lists it
-      - alert: PayoutProcessingOverdue
-        labels:
-          severity: warning
-          service: payment-service
-        expr: max by (namespace) (jaypay_settlement_payouts_to_handle{situation="PROCESSING_OVERDUE"}) > 0
-        annotations:
-          summary: The bank has processed {{ $value }} payouts for longer than PAYOUT_PROCESSING_ALERT_SECONDS, every settlement run asks it again, and the Payouts page of the admin console lists them as Processing
-      - alert: PayoutNeedsReview
-        labels:
-          severity: warning
-          service: payment-service
-        expr: max by (namespace) (jaypay_settlement_payouts_to_handle{situation="NEEDS_REVIEW"}) > 0
-        annotations:
-          summary: Nobody could ask the bank about {{ $value }} payouts for longer than PAYOUT_UNANSWERED_REVIEW_SECONDS, so an operator closes each as paid or as not paid with its evidence on the Payouts page of the admin console
-      - alert: PayoutPaidDespiteRefusal
-        labels:
-          severity: warning
-          service: payment-service
-        expr: max by (namespace) (jaypay_settlement_payouts_to_handle{situation="PAID_DESPITE_REFUSAL"}) > 0
-        annotations:
-          summary: The bank refused {{ $value }} payouts and still moved their money, so they are settled and never sent again, and an operator acknowledges each on the Payouts page of the admin console
-      - alert: PayoutClosedButPaid
-        labels:
-          severity: critical
-          service: payment-service
-        expr: max by (namespace) (jaypay_settlement_payouts_to_handle{situation="CLOSED_BUT_PAID"}) > 0
-        annotations:
-          summary: The bank paid {{ $value }} payouts a person had closed as not paid without the bank, so no new attempt is sent for their payments, a merchant paid twice is held by the reconciliation, and an operator acknowledges each with the evidence on the Payouts page of the admin console
       - alert: PaymentDebitDoesNotMatchTheLedger
         labels:
           severity: critical

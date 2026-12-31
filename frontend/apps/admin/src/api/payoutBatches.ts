@@ -116,7 +116,7 @@ const waitSchema = z.object({
   stuck: z.boolean(),
 })
 
-const waitsSchema = z.object({ paysByBatch: z.boolean(), waits: z.array(waitSchema), nextAfter: z.string().nullable() })
+const waitsSchema = z.object({ waits: z.array(waitSchema), nextAfter: z.string().nullable() })
 
 const settlementSchema = z.object({
   batchId: z.string(),

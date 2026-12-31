@@ -112,9 +112,9 @@ async fn answers_every_read_and_every_refused_request_as_written() {
     service
         .pay(&payment("answers-paid", &payer, &merchant, "1000"))
         .await;
-    let failed = id(&service
+    service
         .pay(&payment("answers-failed", &poor, &merchant, "1000"))
-        .await);
+        .await;
     service
         .change_merchant(
             &format!("/merchants/{suspended}"),
@@ -140,7 +140,7 @@ async fn answers_every_read_and_every_refused_request_as_written() {
         get(format!("/merchants/{suspended}")),
     ];
     asks.extend(
-        refused_posts(&payer, &merchant, failed)
+        refused_posts(&payer, &merchant)
             .into_iter()
             .map(|(path, body)| sent(Method::POST, path, body)),
     );
@@ -179,14 +179,13 @@ async fn answers_every_read_and_every_refused_request_as_written() {
     );
 }
 
-fn refused_posts(payer: &str, merchant: &str, failed: i64) -> Vec<(&'static str, String)> {
+fn refused_posts(payer: &str, merchant: &str) -> Vec<(&'static str, String)> {
     let request = |fields: &str| ("/payment/request", format!("{{{fields}}}"));
     let priced = |price: &str| {
         request(&format!(
             r#""requestId":"refused-1","requestMembershipId":"{payer}","franchiseId":"{merchant}","requestPrice":{price}"#
         ))
     };
-    let finish = |body: &str| ("/payment/finish-settlement", body.to_owned());
     vec![
         ("/payment/request", String::new()),
         ("/payment/request", "null".into()),
@@ -216,14 +215,6 @@ fn refused_posts(payer: &str, merchant: &str, failed: i64) -> Vec<(&'static str,
         request(&format!(
             r#""requestId":["r"],"requestMembershipId":"{payer}","franchiseId":"{merchant}","requestPrice":1000"#
         )),
-        finish(""),
-        finish("{}"),
-        finish(r#"{"paymentId":"one"}"#),
-        finish(r#"{"paymentId":null}"#),
-        finish(r#"{"paymentId":"-1"}"#),
-        finish(r#"{"paymentId":"9999999999999999999"}"#),
-        finish(r#"{"paymentId":"999999999"}"#),
-        finish(&format!(r#"{{"paymentId":"{failed}"}}"#)),
     ]
 }
 

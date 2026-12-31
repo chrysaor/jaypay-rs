@@ -31,23 +31,10 @@ pub mod failpoints {
     pub const REVIEW_BEFORE_VOID: &str = "review-before-void";
     pub const SETTLEMENT_BEFORE_RECONCILIATION: &str = "settlement-before-reconciliation";
     pub const SETTLEMENT_AFTER_RECONCILIATION: &str = "settlement-after-reconciliation";
-    pub const SETTLEMENT_BEFORE_ACCOUNT: &str = "settlement-before-account";
-    pub const SETTLEMENT_AFTER_ACCOUNT: &str = "settlement-after-account";
     pub const SETTLEMENT_BEFORE_PERMIT_TO_RECORD: &str = "settlement-before-permit-to-record";
-    pub const SETTLEMENT_BEFORE_PERMIT_TO_SEND: &str = "settlement-before-permit-to-send";
     pub const SETTLEMENT_BEFORE_CONTROL_OF_THE_SEND: &str = "settlement-before-control-of-the-send";
     pub const SETTLEMENT_BEFORE_RECORD: &str = "settlement-before-record";
     pub const SETTLEMENT_AFTER_RECORD: &str = "settlement-after-record";
-    pub const SETTLEMENT_BEFORE_ATTEMPT: &str = "settlement-before-attempt";
-    pub const SETTLEMENT_AFTER_ATTEMPT: &str = "settlement-after-attempt";
-    pub const SETTLEMENT_BEFORE_TRANSFER: &str = "settlement-before-transfer";
-    pub const SETTLEMENT_AFTER_TRANSFER: &str = "settlement-after-transfer";
-    pub const SETTLEMENT_BEFORE_ANSWER: &str = "settlement-before-answer";
-    pub const SETTLEMENT_AFTER_ANSWER: &str = "settlement-after-answer";
-    pub const SETTLEMENT_BEFORE_CONFIRM: &str = "settlement-before-confirm";
-    pub const SETTLEMENT_AFTER_CONFIRM: &str = "settlement-after-confirm";
-    pub const SETTLEMENT_BEFORE_SETTLE: &str = "settlement-before-settle";
-    pub const SETTLEMENT_AFTER_SETTLE: &str = "settlement-after-settle";
     pub const SETTLEMENT_BEFORE_RETURNS_TOLD: &str = "settlement-before-returns-told";
     pub const SETTLEMENT_AFTER_RETURNS_TOLD: &str = "settlement-after-returns-told";
     pub const BATCH_AFTER_QUOTE: &str = "batch-after-quote";
@@ -62,14 +49,6 @@ pub mod failpoints {
     pub const BATCH_BEFORE_CONCLUDE: &str = "batch-before-conclude";
     pub const BATCH_AFTER_CONCLUDE: &str = "batch-after-conclude";
     pub const BATCH_AFTER_SETTLED_PAGE: &str = "batch-after-settled-page";
-    pub const SETTLEMENT_BEFORE_INQUIRY: &str = "settlement-before-inquiry";
-    pub const SETTLEMENT_AFTER_INQUIRY: &str = "settlement-after-inquiry";
-    pub const SETTLEMENT_BEFORE_VOID: &str = "settlement-before-void";
-    pub const SETTLEMENT_AFTER_VOID: &str = "settlement-after-void";
-    pub const SETTLEMENT_BEFORE_CLOSE_BY_HAND: &str = "settlement-before-close-by-hand";
-    pub const SETTLEMENT_AFTER_CLOSE_BY_HAND: &str = "settlement-after-close-by-hand";
-    pub const ASK_BEFORE_NOTE: &str = "ask-before-note";
-    pub const ASK_AFTER_NOTE: &str = "ask-after-note";
     pub const REFUND_BEFORE_ASK: &str = "refund-before-ask";
     pub const REFUND_AFTER_ASK: &str = "refund-after-ask";
     pub const REFUND_BEFORE_LEDGER: &str = "refund-before-ledger";
@@ -82,9 +61,6 @@ pub mod failpoints {
     pub const REFUND_AFTER_STAFF: &str = "refund-after-staff";
     pub const WEBHOOK_BEFORE_SEND: &str = "webhook-before-send";
     pub const WEBHOOK_AFTER_SEND: &str = "webhook-after-send";
-    pub const ACTION_BEFORE_NOTE: &str = "action-before-note";
-    pub const ACTION_AFTER_NOTE: &str = "action-after-note";
-    pub const APPROVAL_BEFORE_CARRY_OUT: &str = "approval-before-carry-out";
 
     pub const OF_A_REQUEST: &[&str] = &[
         PAYMENT_BEFORE_CLAIM,
@@ -126,54 +102,6 @@ pub mod failpoints {
         REFUND_BEFORE_CONCLUDE,
         REFUND_AFTER_CONCLUDE,
     ];
-    pub const OF_AN_ASK: &[&str] = &[
-        ASK_BEFORE_NOTE,
-        ASK_AFTER_NOTE,
-        SETTLEMENT_BEFORE_INQUIRY,
-        SETTLEMENT_AFTER_INQUIRY,
-        SETTLEMENT_BEFORE_ANSWER,
-        SETTLEMENT_AFTER_ANSWER,
-        SETTLEMENT_BEFORE_CONFIRM,
-        SETTLEMENT_AFTER_CONFIRM,
-        SETTLEMENT_BEFORE_SETTLE,
-        SETTLEMENT_AFTER_SETTLE,
-    ];
-    pub const OF_AN_INQUIRY: &[&str] = &[
-        SETTLEMENT_BEFORE_INQUIRY,
-        SETTLEMENT_AFTER_INQUIRY,
-        SETTLEMENT_BEFORE_ANSWER,
-        SETTLEMENT_AFTER_ANSWER,
-        SETTLEMENT_BEFORE_CONFIRM,
-        SETTLEMENT_AFTER_CONFIRM,
-        SETTLEMENT_BEFORE_SETTLE,
-        SETTLEMENT_AFTER_SETTLE,
-    ];
-    pub const OF_A_NEW_ATTEMPT: &[&str] = &[
-        SETTLEMENT_BEFORE_RECONCILIATION,
-        SETTLEMENT_AFTER_RECONCILIATION,
-        ACTION_BEFORE_NOTE,
-        ACTION_AFTER_NOTE,
-        SETTLEMENT_BEFORE_PERMIT_TO_SEND,
-        SETTLEMENT_BEFORE_CONTROL_OF_THE_SEND,
-        SETTLEMENT_BEFORE_TRANSFER,
-        SETTLEMENT_AFTER_TRANSFER,
-        SETTLEMENT_BEFORE_ANSWER,
-        SETTLEMENT_AFTER_ANSWER,
-        SETTLEMENT_BEFORE_CONFIRM,
-        SETTLEMENT_AFTER_CONFIRM,
-        SETTLEMENT_BEFORE_SETTLE,
-        SETTLEMENT_AFTER_SETTLE,
-    ];
-    pub const OF_A_CLOSE_AS_NOT_PAID: &[&str] = &[
-        SETTLEMENT_BEFORE_INQUIRY,
-        SETTLEMENT_AFTER_INQUIRY,
-        SETTLEMENT_BEFORE_VOID,
-        SETTLEMENT_AFTER_VOID,
-        SETTLEMENT_BEFORE_CLOSE_BY_HAND,
-        SETTLEMENT_AFTER_CLOSE_BY_HAND,
-        ACTION_BEFORE_NOTE,
-        ACTION_AFTER_NOTE,
-    ];
     pub const OF_A_BATCH: &[&str] = &[
         SETTLEMENT_BEFORE_RECONCILIATION,
         SETTLEMENT_AFTER_RECONCILIATION,
@@ -196,37 +124,14 @@ pub mod failpoints {
         BATCH_AFTER_CONCLUDE,
         BATCH_AFTER_SETTLED_PAGE,
     ];
-    pub const OF_A_SETTLEMENT: &[&str] = &[
-        SETTLEMENT_BEFORE_RECONCILIATION,
-        SETTLEMENT_AFTER_RECONCILIATION,
-        SETTLEMENT_BEFORE_ACCOUNT,
-        SETTLEMENT_AFTER_ACCOUNT,
-        SETTLEMENT_BEFORE_PERMIT_TO_RECORD,
-        SETTLEMENT_BEFORE_RECORD,
-        SETTLEMENT_AFTER_RECORD,
-        SETTLEMENT_BEFORE_ATTEMPT,
-        SETTLEMENT_AFTER_ATTEMPT,
-        SETTLEMENT_BEFORE_PERMIT_TO_SEND,
-        SETTLEMENT_BEFORE_CONTROL_OF_THE_SEND,
-        SETTLEMENT_BEFORE_TRANSFER,
-        SETTLEMENT_AFTER_TRANSFER,
-        SETTLEMENT_BEFORE_ANSWER,
-        SETTLEMENT_AFTER_ANSWER,
-        SETTLEMENT_BEFORE_CONFIRM,
-        SETTLEMENT_AFTER_CONFIRM,
-        SETTLEMENT_BEFORE_SETTLE,
-        SETTLEMENT_AFTER_SETTLE,
-    ];
 }
 
 use std::{error::Error, sync::Arc, time::Duration};
 
 use axum::Router;
-use domain::payout_day::PayoutsDue;
 use jaypay_business_zone::BusinessZone;
 use jaypay_common::{
-    approval::Tiers,
-    approval_book::{ApprovalBook, ApprovalGauges, Approvals, HttpAloneBook},
+    approval_book::{ApprovalBook, ApprovalGauges, Approvals},
     business_zone, config,
     database::Database,
     flow::FlowEvents,
@@ -242,7 +147,7 @@ use tracing::{error, warn};
 
 use crate::{
     adapter::{
-        approvals::PaymentCarry,
+        approvals::NoPayoutIsInReview,
         banking::BankingService,
         batch_payouts::{BatchPayouts, Pace},
         encryption::Aes,
@@ -255,15 +160,12 @@ use crate::{
         membership::MembershipService,
         metrics::{MerchantReconciliationGauges, PublicIdGauges, SettlementRuns, UnpaidGauges},
         money::MoneyService,
-        old_payout_closure::OldPayoutClosures,
-        old_payout_forecast::OldPayoutForecast,
-        old_payout_handover::OldPayoutHandovers,
-        old_payout_preview::OldPayoutPreview,
         payout_account_preview::PayoutAccountPreview,
         payout_account_seed::PayoutAccountSeed,
         persistence::{
-            PAYOUTS_STOPPED, PAYOUTS_STOPPED_HELP, PgStore, PublicIdFill, WebhookFanOut,
-            left_for_the_release_before, migrations,
+            OldPayouts, PAYOUTS_STOPPED, PAYOUTS_STOPPED_HELP, PgStore, PublicIdFill,
+            WebhookFanOut, left_by_the_old_sender, left_for_the_release_before, migrations,
+            old_payouts_are_kept,
         },
         reports::{self, CopyGauges, ReadModel},
         scheduled::Scheduled,
@@ -271,13 +173,14 @@ use crate::{
         webhook::HttpWebhookSender,
     },
     application::{
-        PaymentService, PaymentUseCases, PayoutPolicy, Rules, ScheduledReconciliation,
-        SettlementRun, StoreFailed, SweepPolicy,
+        PaymentService, PaymentUseCases, PayoutPolicy, Rules, ScheduledReconciliation, StoreFailed,
+        SweepPolicy,
     },
     domain::{
         FeeRate, LeftBeforeTheHandover, NEGATIVE_BALANCE_OVERDUE_AFTER, PayoutAuthorityNow,
         REFUND_LIMIT, REFUND_SENT_BEFORE_THE_TURN, REFUND_WINDOW_DAYS, REFUNDS_SENT_BEFORE_LISTED,
-        ReconcileEvery, RefundPolicy, webhook::WebhookPolicy,
+        ReconcileEvery, RefundPolicy, left_by_the_old_sender::OldSenderLeft,
+        webhook::WebhookPolicy,
     },
 };
 
@@ -291,7 +194,7 @@ pub const CLOSE_RULES_DISAGREE: &str = "jaypay_payment_close_rules_disagree";
 pub const CLOSE_RULES_DISAGREE_HELP: &str = "Payments in review whose last RETRY or CLOSE of review_action and close_requested_at disagree on whether a close is pending";
 pub const SWEEP_EVERY: Duration = Duration::from_secs(30);
 pub const APPROVAL_WAITS_AT_MOST_SECONDS: u32 = 7 * 24 * 60 * 60;
-pub const SETTLE_EVERY: Duration = Duration::from_secs(30);
+pub const WATCH_UNPAID_EVERY: Duration = Duration::from_secs(30);
 pub const LOOK_FOR_THE_BATCHES_EVERY: Duration = Duration::from_secs(10);
 pub const PUBLIC_ID_FILL_EVERY: Duration = Duration::from_secs(1);
 pub const PUBLIC_ID_FILL_BATCH: i64 = 500;
@@ -303,6 +206,9 @@ pub const HANDOVER_OF_THE_RELEASE_BEFORE: &str =
 pub const TURN_OF_THE_REFUND_LINE: &str =
     "https://github.com/chrysaor/jaypay-rs/blob/v0.21.0/docs/runbooks/refund-line-by-ledger.md";
 pub const LAST_MIGRATION_OF_0_22_0: i64 = 55;
+pub const OLD_PAYOUTS_NOT_ENDED: &str = "OLD_PAYOUTS_NOT_ENDED";
+pub const OLD_PAYOUTS_BEFORE_THIS_RELEASE: &str =
+    "https://github.com/chrysaor/jaypay-rs/blob/v0.23.0/docs/runbooks/old-payouts-before-0-23-0.md";
 pub const REFUND_WINDOW: &str = "PAYMENT_REFUND_WINDOW_DAYS";
 pub const REFUND_LIMIT_PER_PAYMENT: &str = "PAYMENT_REFUND_LIMIT_PER_PAYMENT";
 pub const NEGATIVE_BALANCE_OVERDUE: &str = "PAYMENT_NEGATIVE_BALANCE_OVERDUE_AFTER_SECONDS";
@@ -351,10 +257,6 @@ pub const SWEEP: SweepPolicy = SweepPolicy {
     attempts: 5,
 };
 
-pub const PROCESSING_ALERT_SECONDS: &str = "PAYOUT_PROCESSING_ALERT_SECONDS";
-pub const UNANSWERED_REVIEW_SECONDS: &str = "PAYOUT_UNANSWERED_REVIEW_SECONDS";
-const LONGEST_SECONDS: u64 = 604_800;
-
 pub type Payments = PaymentService<
     PgStore,
     MembershipService,
@@ -389,21 +291,21 @@ pub struct Policy {
     pub refund: RefundPolicy,
     pub negative_balance_overdue_after: Duration,
     pub payouts: PayoutPolicy,
-    pub payouts_due: PayoutsDue,
+    pub zone: BusinessZone,
     pub request_timeout: Duration,
     pub webhook: WebhookPolicy,
     pub merchant_reconcile_every: ReconcileEvery,
 }
 
-impl Default for Policy {
-    fn default() -> Self {
+impl Policy {
+    pub fn in_zone(zone: BusinessZone) -> Self {
         Self {
             fee_rate: FeeRate::new(FEE_RATE_BASIS_POINTS).expect("300 basis points is a fee rate"),
             sweep: SWEEP,
             refund: RefundPolicy::default(),
             negative_balance_overdue_after: NEGATIVE_BALANCE_OVERDUE_AFTER,
             payouts: PayoutPolicy::default(),
-            payouts_due: PayoutsDue::default(),
+            zone,
             request_timeout: REQUEST_TIMEOUT,
             webhook: WebhookPolicy::default(),
             merchant_reconcile_every: ReconcileEvery::of_seconds(MERCHANT_RECONCILE_EVERY_SECONDS)
@@ -433,44 +335,6 @@ pub fn negative_balance_overdue_after(value: &str) -> Option<Duration> {
         .ok()
         .filter(|seconds| NEGATIVE_BALANCE_OVERDUE_LIMITS.contains(seconds))
         .map(Duration::from_secs)
-}
-
-fn seconds(name: &str, set: Option<&str>, unset: Duration) -> Result<Duration, String> {
-    let Some(set) = set else {
-        return Ok(unset);
-    };
-    match set.parse::<u64>() {
-        Ok(seconds) if (1..=LONGEST_SECONDS).contains(&seconds) => Ok(Duration::from_secs(seconds)),
-        _ => Err(format!(
-            "{name} is {set}, not a whole number of seconds from 1 to {LONGEST_SECONDS}"
-        )),
-    }
-}
-
-pub fn payout_policy(
-    processing_alert: Option<&str>,
-    unanswered_review: Option<&str>,
-) -> Result<PayoutPolicy, String> {
-    let unset = PayoutPolicy::default();
-    Ok(PayoutPolicy {
-        processing_alert: seconds(
-            PROCESSING_ALERT_SECONDS,
-            processing_alert,
-            unset.processing_alert,
-        )?,
-        review_after: seconds(
-            UNANSWERED_REVIEW_SECONDS,
-            unanswered_review,
-            unset.review_after,
-        )?,
-        in_batches: unset.in_batches,
-        designate_first_accounts: unset.designate_first_accounts,
-        payments_a_page: unset.payments_a_page,
-        payouts_a_request: unset.payouts_a_request,
-        account_lookups: unset.account_lookups,
-        unanswered_inquiries: unset.unanswered_inquiries,
-        unanswered_confirmations: unset.unanswered_confirmations,
-    })
 }
 
 pub fn merchant_reconcile_every(value: &str) -> Option<ReconcileEvery> {
@@ -541,6 +405,52 @@ pub fn starts_under(authority: &PayoutAuthorityNow) -> Result<(), String> {
         .map_or(Ok(()), |left| Err(refused(left)))
 }
 
+#[derive(Clone, Copy)]
+enum Migrated {
+    NotYet,
+    ByThisStart,
+}
+
+fn refused_by_the_old_sender(
+    left: &OldSenderLeft,
+    migrated: Migrated,
+    old_payouts: OldPayouts,
+) -> String {
+    let changed = match migrated {
+        Migrated::NotYet => "Nothing was changed",
+        Migrated::ByThisStart => {
+            "The migrations of this release ran, and no payment or payout was changed"
+        }
+    };
+    let to_do = match old_payouts {
+        OldPayouts::NotKeptYet | OldPayouts::KeptByThisStart => format!(
+            "Stop every payout, end them with payment-service 0.22.0 as {OLD_PAYOUTS_BEFORE_THIS_RELEASE} says, stop every instance of 0.22.0, then start this release"
+        ),
+        OldPayouts::KeptBefore => format!(
+            "An instance of 0.22.0 wrote them after this release kept the old payouts. Stop every payout, stop every instance of 0.22.0 and do what {OLD_PAYOUTS_BEFORE_THIS_RELEASE} says of a database that was kept before"
+        ),
+    };
+    format!(
+        "{OLD_PAYOUTS_NOT_ENDED}: this database holds payouts of the sender of 0.22.0 that are not ended, and this release does not start on it. {changed}. Left: {}. {to_do}",
+        left.named()
+    )
+}
+
+async fn ended_by_the_old_sender(
+    database: &Database,
+    migrated: Migrated,
+    old_payouts: OldPayouts,
+) -> Result<(), String> {
+    let left = left_by_the_old_sender(database.pool(), old_payouts)
+        .await
+        .map_err(|StoreFailed| "the store failed while what the old sender left was read")?;
+    if left.nothing() {
+        Ok(())
+    } else {
+        Err(refused_by_the_old_sender(&left, migrated, old_payouts))
+    }
+}
+
 pub async fn upgrade(database: &Database) -> Result<(), Box<dyn Error>> {
     let mut of_0_22_0 = migrations();
     of_0_22_0
@@ -554,22 +464,25 @@ pub async fn upgrade(database: &Database) -> Result<(), Box<dyn Error>> {
     if let Some(left) = left {
         return Err(refused(left).into());
     }
+    let kept_before = old_payouts_are_kept(database.pool()).await.map_err(
+        |StoreFailed| "the store failed while the copy of the old payouts was looked for",
+    )?;
+    let (before, after) = if kept_before {
+        (OldPayouts::KeptBefore, OldPayouts::KeptBefore)
+    } else {
+        (OldPayouts::NotKeptYet, OldPayouts::KeptByThisStart)
+    };
+    ended_by_the_old_sender(database, Migrated::NotYet, before).await?;
     database.migrate(migrations()).await?;
+    ended_by_the_old_sender(database, Migrated::ByThisStart, after).await?;
     Ok(())
 }
 
 pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
     let zone = business_zone::from_env()?;
     let neighbours = Neighbours::from_env()?;
-    let tiers = config::approval_tiers()?;
     let money = neighbours.money.clone();
     let banking = neighbours.banking.clone();
-    let mut payouts = payout_policy(
-        std::env::var(PROCESSING_ALERT_SECONDS).ok().as_deref(),
-        std::env::var(UNANSWERED_REVIEW_SECONDS).ok().as_deref(),
-    )?;
-    payouts.in_batches = config::switch("PAYMENT_PREPARE_PAYOUTS")?;
-    payouts.designate_first_accounts = config::switch("PAYMENT_DESIGNATE_PAYOUT_ACCOUNTS")?;
     let reconcile_every = merchant_reconcile_every(&config::required(MERCHANT_RECONCILE_EVERY)?)
         .ok_or_else(|| {
             format!(
@@ -578,7 +491,6 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
                 ReconcileEvery::LONGEST_SECONDS
             )
         })?;
-    let payouts_designated_first = payouts.designate_first_accounts;
     let refund = refund_policy_from_env()?;
     let encryption = webhook_encryption_from_env()?;
     let private_addresses_allowed = webhook_private_addresses_allowed_from_env()?;
@@ -613,10 +525,8 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
                 private_addresses_allowed,
                 ..WebhookPolicy::default()
             },
-            payouts,
-            payouts_due: payouts_due(payouts.in_batches, &zone),
             merchant_reconcile_every: reconcile_every,
-            ..Policy::default()
+            ..Policy::in_zone(zone.clone())
         },
         encryption,
     )?);
@@ -635,19 +545,13 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
     let workers = Workers::new(&metrics);
     let payouts = batch_payouts(&payments, &database, zone.clone(), &gauges, Pace::default());
     pay_by_batch_in_background(&workers, payouts.clone(), database.pool().clone());
-    let first_accounts = payouts_designated_first
-        .then(|| {
-            first_payout_accounts(
-                database.pool().clone(),
-                banking.clone(),
-                &metrics,
-                instance(),
-            )
-        })
-        .transpose()?;
-    if let Some(accounts) = &first_accounts {
-        designate_in_background(&workers, accounts.clone(), database.pool().clone());
-    }
+    let first_accounts = first_payout_accounts(
+        database.pool().clone(),
+        banking.clone(),
+        &metrics,
+        instance(),
+    )?;
+    designate_in_background(&workers, first_accounts.clone(), database.pool().clone());
     let dispatcher = Arc::new(webhook_dispatcher(&database));
     workers.start_counted(
         "webhook-outbox",
@@ -672,7 +576,6 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
         LOOK_FOR_THE_PASS_EVERY,
     );
     let approving = approvals(
-        payments.clone(),
         database.pool().clone(),
         &metrics,
         Duration::from_secs(u64::from(config::count_or(
@@ -680,7 +583,6 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
             APPROVAL_WAITS_AT_MOST_SECONDS,
         )?)),
     );
-    let gate = staff_gate(approving.clone(), tiers, money.clone(), &metrics)?;
     let swept = approving.clone();
     workers.start("approvals", RESTART_AFTER, move || {
         approvals_every(swept.clone(), SWEEP_EVERY)
@@ -703,45 +605,21 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
         )
     });
     let previewed = payout_account_preview(database.pool().clone(), banking.clone(), &metrics)?;
-    let old_payouts = old_payout_preview(database.pool().clone())
-        .merge(old_payout_forecast(database.pool().clone(), zone));
-    let seeded = payout_account_seed(
-        database.pool().clone(),
-        banking.clone(),
-        &metrics,
-        payouts_designated_first,
-    )?;
+    let seeded = payout_account_seed(database.pool().clone(), banking.clone(), &metrics)?;
     let named = first_payout_account_named(database.pool().clone(), banking.clone(), &metrics)?;
-    let closure = old_payout_closure(
-        database.pool().clone(),
-        money.clone(),
-        banking.clone(),
-        &metrics,
-    )?;
-    let handovers = old_payout_handover(
-        payments.clone(),
-        database.pool().clone(),
-        money,
-        banking,
-        &metrics,
-    )?;
     Ok(App::with_database(
         router(
             payments,
             AMOUNT_MAX,
             approving,
-            gate,
             read_model,
             database.pool().clone(),
             [checked.into(), payouts.into()]
                 .into_iter()
-                .chain(first_accounts.map(Into::into))
+                .chain([first_accounts.into()])
                 .collect(),
         )
         .merge(previewed)
-        .merge(old_payouts)
-        .merge(closure)
-        .merge(handovers)
         .merge(seeded)
         .merge(named),
         metrics,
@@ -763,8 +641,13 @@ pub fn payments(
     let client = HttpClient::new(NAME, metrics.clone(), policy.request_timeout)?;
     let direct = HttpClient::direct(NAME, metrics, policy.request_timeout)?;
     Ok(PaymentService::new(
-        PgStore::new(database, payouts_stopped, unpaid, reconciliation)
-            .with_payouts_due(policy.payouts_due),
+        PgStore::new(
+            database,
+            payouts_stopped,
+            unpaid,
+            reconciliation,
+            policy.zone,
+        ),
         MembershipService::new(client.clone(), neighbours.membership),
         MoneyService::new(client, neighbours.money).with_direct_client(direct.clone()),
         BankingService::new(direct, neighbours.banking),
@@ -781,14 +664,6 @@ pub fn payments(
     .with_refund_policy(policy.refund)
     .with_negative_balance_overdue_after(policy.negative_balance_overdue_after)
     .with_payouts(policy.payouts))
-}
-
-fn payouts_due(in_batches: bool, zone: &BusinessZone) -> PayoutsDue {
-    if in_batches {
-        PayoutsDue::OnPayoutDays(zone.clone())
-    } else {
-        PayoutsDue::AtOnce
-    }
 }
 
 fn instance() -> String {
@@ -859,39 +734,18 @@ pub fn watch_the_check_of_the_payments(
     );
 }
 
-pub type PaymentApprovals = Approvals<PaymentCarry<Payments>>;
+pub type PaymentApprovals = Approvals<NoPayoutIsInReview>;
 
 pub fn approvals(
-    payments: Arc<Payments>,
     pool: sqlx::PgPool,
     metrics: &Metrics,
     waits_at_most: Duration,
 ) -> Arc<PaymentApprovals> {
     Arc::new(Approvals {
         book: ApprovalBook::new(pool),
-        carry: Arc::new(PaymentCarry {
-            #[cfg(feature = "failpoints")]
-            failpoints: payments.failpoints(),
-            payments,
-        }),
+        carry: Arc::new(NoPayoutIsInReview),
         gauges: ApprovalGauges::new(metrics),
         waits_at_most,
-    })
-}
-
-pub fn staff_gate(
-    approvals: Arc<PaymentApprovals>,
-    tiers: Tiers,
-    money: Url,
-    metrics: &Metrics,
-) -> Result<web::StaffGate, reqwest::Error> {
-    Ok(web::StaffGate {
-        tiers,
-        alone: HttpAloneBook::new(
-            HttpClient::new(NAME, metrics.clone(), REQUEST_TIMEOUT)?,
-            money,
-        ),
-        approvals,
     })
 }
 
@@ -899,17 +753,15 @@ pub fn router(
     payments: Arc<Payments>,
     amount_max: i64,
     approvals: Arc<PaymentApprovals>,
-    gate: web::StaffGate,
     read_model: ReadModel,
     pool: sqlx::PgPool,
     scheduled: Vec<Scheduled>,
 ) -> Router {
-    let pays_by_batch = payments.pays_by_batch();
-    web::routes(payments, amount_max, gate)
+    web::routes(payments, amount_max, approvals.clone())
         .merge(web::ledger_findings::routes(LedgerFindings::new(
             pool.clone(),
         )))
-        .merge(web::payout_progress::routes(pool.clone(), pays_by_batch))
+        .merge(web::payout_progress::routes(pool.clone()))
         .merge(jobs::routes_of_several("/payment", pool, scheduled))
         .merge(
             jaypay_common::approval_book::routes("/settlement", approvals)
@@ -966,7 +818,7 @@ pub async fn watch_close_rules(payments: &Payments, disagree: &Gauge) {
 
 pub struct Background {
     pub sweep_every: Duration,
-    pub settle_every: Duration,
+    pub watch_unpaid_every: Duration,
     pub merchant_reconcile_check_every: Duration,
     pub restart_after: Duration,
 }
@@ -979,7 +831,7 @@ const FIRST_ACCOUNTS_LEASE: Duration = Duration::from_secs(60);
 
 pub const BACKGROUND: Background = Background {
     sweep_every: SWEEP_EVERY,
-    settle_every: SETTLE_EVERY,
+    watch_unpaid_every: WATCH_UNPAID_EVERY,
     merchant_reconcile_check_every: MERCHANT_RECONCILE_DUE_CHECK_EVERY,
     restart_after: RESTART_AFTER,
 };
@@ -1025,7 +877,6 @@ pub fn payout_account_seed(
     pool: sqlx::PgPool,
     banking: Url,
     metrics: &Metrics,
-    switched_on: bool,
 ) -> Result<Router, reqwest::Error> {
     Ok(web::payout_account_seed::routes(PayoutAccountSeed::new(
         pool,
@@ -1033,7 +884,6 @@ pub fn payout_account_seed(
             HttpClient::direct(NAME, metrics.clone(), REQUEST_TIMEOUT)?,
             banking,
         ),
-        switched_on,
     )))
 }
 
@@ -1049,46 +899,6 @@ pub fn first_payout_account_named(
             banking,
         ),
     ))
-}
-
-pub fn old_payout_handover(
-    payments: Arc<Payments>,
-    pool: sqlx::PgPool,
-    money: Url,
-    banking: Url,
-    metrics: &Metrics,
-) -> Result<Router, reqwest::Error> {
-    Ok(web::old_payout_handover::routes(OldPayoutHandovers::new(
-        payments,
-        pool,
-        HttpClient::new(NAME, metrics.clone(), REQUEST_TIMEOUT)?,
-        money,
-        HttpClient::direct(NAME, metrics.clone(), REQUEST_TIMEOUT)?,
-        banking,
-    )))
-}
-
-pub fn old_payout_closure(
-    pool: sqlx::PgPool,
-    money: Url,
-    banking: Url,
-    metrics: &Metrics,
-) -> Result<Router, reqwest::Error> {
-    Ok(web::old_payout_closure::routes(OldPayoutClosures::new(
-        pool,
-        HttpClient::new(NAME, metrics.clone(), REQUEST_TIMEOUT)?,
-        money,
-        HttpClient::direct(NAME, metrics.clone(), REQUEST_TIMEOUT)?,
-        banking,
-    )))
-}
-
-pub fn old_payout_forecast(pool: sqlx::PgPool, zone: BusinessZone) -> Router {
-    web::old_payout_forecast::routes(OldPayoutForecast::new(pool, zone))
-}
-
-pub fn old_payout_preview(pool: sqlx::PgPool) -> Router {
-    web::old_payout_preview::routes(OldPayoutPreview::new(pool))
 }
 
 pub fn first_payout_accounts(
@@ -1135,8 +945,12 @@ pub fn run_in_background(
     });
     let settling = payments.clone();
     let gauges = gauges.clone();
-    workers.start("settle", background.restart_after, move || {
-        settle_every(settling.clone(), gauges.clone(), background.settle_every)
+    workers.start("unpaid", background.restart_after, move || {
+        watch_what_is_unpaid_every(
+            settling.clone(),
+            gauges.clone(),
+            background.watch_unpaid_every,
+        )
     });
     let refunding = payments.clone();
     let refunds = RefundGauges::new(metrics);
@@ -1292,15 +1106,7 @@ impl SettlementGauges {
     }
 }
 
-pub async fn settle_once(payments: &Payments, gauges: &SettlementGauges) {
-    let run = payments
-        .settle_paid_payments()
-        .await
-        .unwrap_or(SettlementRun::StoreFailed);
-    if run == SettlementRun::StoreFailed {
-        error!("Settlement stopped this run, because the payment store failed");
-    }
-    gauges.runs.count(run);
+pub async fn watch_what_is_unpaid_once(payments: &Payments, gauges: &SettlementGauges) {
     let _ = payments.unpaid().await;
     if let Ok(negative) = payments.negative_balances().await {
         let overdue = negative.iter().filter(|balance| balance.overdue).count();
@@ -1321,9 +1127,13 @@ pub async fn settle_once(payments: &Payments, gauges: &SettlementGauges) {
     }
 }
 
-async fn settle_every(payments: Arc<Payments>, gauges: SettlementGauges, every: Duration) {
+async fn watch_what_is_unpaid_every(
+    payments: Arc<Payments>,
+    gauges: SettlementGauges,
+    every: Duration,
+) {
     loop {
-        settle_once(&payments, &gauges).await;
+        watch_what_is_unpaid_once(&payments, &gauges).await;
         sleep(every).await;
     }
 }
@@ -1344,45 +1154,5 @@ async fn reconcile_merchants_on_schedule(payments: Arc<Payments>, check_every: D
     loop {
         reconcile_merchants_once(&payments).await;
         sleep(check_every).await;
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_payout_is_due_on_its_payout_day_only_while_the_batches_are_on() {
-        let zone = BusinessZone::named("Asia/Tokyo").unwrap();
-        assert_eq!(payouts_due(false, &zone), PayoutsDue::AtOnce);
-        assert_eq!(
-            payouts_due(true, &zone),
-            PayoutsDue::OnPayoutDays(zone.clone())
-        );
-    }
-
-    #[test]
-    fn a_payout_is_flagged_after_an_hour_of_processing_and_needs_review_after_an_hour_without_an_answer_when_nothing_is_set()
-     {
-        let policy = payout_policy(None, None).unwrap();
-
-        assert_eq!(policy.processing_alert, Duration::from_secs(3600));
-        assert_eq!(policy.review_after, Duration::from_secs(3600));
-    }
-
-    #[test]
-    fn the_payout_timings_are_read_as_whole_seconds_up_to_a_week() {
-        let policy = payout_policy(Some("600"), Some("604800")).unwrap();
-
-        assert_eq!(policy.processing_alert, Duration::from_secs(600));
-        assert_eq!(policy.review_after, Duration::from_secs(604_800));
-        for wrong in ["0", "604801", "1.5", "an hour", ""] {
-            assert_eq!(
-                payout_policy(None, Some(wrong)).unwrap_err(),
-                format!(
-                    "PAYOUT_UNANSWERED_REVIEW_SECONDS is {wrong}, not a whole number of seconds from 1 to 604800"
-                )
-            );
-        }
     }
 }

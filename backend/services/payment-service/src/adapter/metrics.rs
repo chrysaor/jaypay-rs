@@ -13,7 +13,7 @@ use prometheus_client::{
 
 use crate::{
     application::SettlementRun,
-    domain::{PayoutAuthorityState, PayoutsToHandle, ReconciliationGauges, UnpaidOfReason},
+    domain::{PayoutAuthorityState, ReconciliationGauges, UnpaidOfReason},
 };
 
 pub const SETTLEMENT_RUNS: &str = "jaypay_settlement_runs";
@@ -68,10 +68,7 @@ pub const UNPAID_PAYMENTS_HELP: &str =
 pub const OLDEST_UNPAID_PAYMENT_AGE: &str = "jaypay_settlement_oldest_unpaid_payment_age_seconds";
 pub const OLDEST_UNPAID_PAYMENT_AGE_HELP: &str = "Seconds since the oldest paid payment that no settlement run has paid out was paid, by the reason it waits, 0 when none waits";
 pub const MOST_OVERDUE_PAYOUT: &str = "jaypay_settlement_most_overdue_payout_seconds";
-pub const MOST_OVERDUE_PAYOUT_HELP: &str = "Seconds since the payout of a paid payment that no settlement run has paid out was due, of the one most past due, by the reason it waits, 0 when none is past due: due when it was paid, or at 09:00 of its payout day when the payouts go out in batches";
-
-pub const PAYOUTS_TO_HANDLE: &str = "jaypay_settlement_payouts_to_handle";
-pub const PAYOUTS_TO_HANDLE_HELP: &str = "Payouts a person has to look at, by situation: CLOSED_BUT_PAID a person closed it as not paid without the bank and the bank paid it later and nobody acknowledged it, PROCESSING_OVERDUE the bank has processed longer than PAYOUT_PROCESSING_ALERT_SECONDS, NEEDS_REVIEW nobody could ask the bank for longer than PAYOUT_UNANSWERED_REVIEW_SECONDS, PAID_DESPITE_REFUSAL the bank refused although the money moved and nobody acknowledged it";
+pub const MOST_OVERDUE_PAYOUT_HELP: &str = "Seconds since the payout of a paid payment that no settlement run has paid out was due, of the one most past due, by the reason it waits, 0 when none is past due: due at 09:00 of its payout day";
 
 pub const PAYOUT_AUTHORITY: &str = "jaypay_settlement_payout_authority";
 pub const PAYOUT_AUTHORITY_HELP: &str = "1 for the state of the payout authority at the last read and 0 for the others: MONEY the payout control of money-service decides, LEGACY no payout control was adopted and no new payout starts, CUTOVER a handover is paused and no new payout starts";
@@ -79,7 +76,6 @@ pub const PAYOUT_AUTHORITY_HELP: &str = "1 for the state of the payout authority
 #[derive(Clone, Debug, Default)]
 struct Read {
     unpaid: Vec<UnpaidOfReason>,
-    to_handle: Vec<PayoutsToHandle>,
     authority: Option<PayoutAuthorityState>,
 }
 
@@ -106,13 +102,6 @@ impl UnpaidGauges {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .authority = Some(state);
     }
-
-    pub fn report_to_handle(&self, to_handle: Vec<PayoutsToHandle>) {
-        self.0
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .to_handle = to_handle;
-    }
 }
 
 impl Collector for UnpaidGauges {
@@ -131,19 +120,6 @@ impl Collector for UnpaidGauges {
             for state in PayoutAuthorityState::ALL {
                 ConstGauge::new(i64::from(state == now))
                     .encode(authority.encode_family(&[("state", state.as_str())])?)?;
-            }
-        }
-        if !read.to_handle.is_empty() {
-            let mut payouts = encoder.encode_descriptor(
-                PAYOUTS_TO_HANDLE,
-                PAYOUTS_TO_HANDLE_HELP,
-                None,
-                MetricType::Gauge,
-            )?;
-            for of_situation in read.to_handle.iter() {
-                ConstGauge::new(of_situation.payouts).encode(
-                    payouts.encode_family(&[("situation", of_situation.situation.as_str())])?,
-                )?;
             }
         }
         let unpaid = &read.unpaid;

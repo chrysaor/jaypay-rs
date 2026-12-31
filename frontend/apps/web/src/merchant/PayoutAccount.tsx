@@ -23,8 +23,6 @@ const whatToDo: Record<string, string> = {
     'You already have a payout account, so the one you entered was not saved. Check the account on this page, and change it if you want to be paid to another one.',
   PAYOUT_ACCOUNT_BEING_DESIGNATED:
     'JayPay is still deciding your payout account from the bank account you registered, so the one you entered was not saved. Come back later.',
-  PAYOUT_ACCOUNTS_NOT_OPEN: notOpen,
-  OLD_PAYOUT_SENDER_NOT_CLOSED: notOpen,
   PAYOUT_ACCOUNT_NOT_ANSWERED: outcomeUnknown,
   PAYOUT_ACCOUNT_ONLY_BY_ITS_MERCHANT:
     'JayPay could not confirm that this request came from you, so nothing was saved. Sending it again does not help. Please contact JayPay.',

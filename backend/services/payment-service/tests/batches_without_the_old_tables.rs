@@ -7,9 +7,9 @@ use payment_service::{
         metrics::{MerchantReconciliationGauges, UnpaidGauges},
         persistence::PgStore,
     },
-    application::{Payments, PayoutBatches, Payouts, Refunds},
+    application::{Payments, PayoutBatches, Payouts},
     domain::{
-        BankAccount, MembershipId, PayoutAttempt, QuoteDiscard,
+        MembershipId, QuoteDiscard, SettlementHold,
         payout_batch::{BatchOutcome, PageSettled, PayoutBatch, QuotedForBatch},
     },
 };
@@ -41,6 +41,7 @@ fn store_of(database: Database) -> PgStore {
         Gauge::default(),
         UnpaidGauges::default(),
         MerchantReconciliationGauges::default(),
+        BusinessZone::named("Asia/Tokyo").unwrap(),
     )
 }
 
@@ -265,6 +266,82 @@ async fn an_amount_the_ledger_no_longer_takes_is_dropped_and_quoted_again_withou
 }
 
 #[tokio::test]
+async fn an_answer_about_an_earlier_quote_changes_nothing_of_the_quote_that_took_its_place() {
+    let service = Payment::start().await;
+    let merchant = service.merchant().await;
+    let payment = approved_before_the_day(&service, &merchant).await;
+    let store = without_the_old_tables(&service).await;
+    let merchant = MembershipId::parse(&merchant).unwrap();
+    let held = || async {
+        sqlx::query_scalar::<_, Option<String>>(
+            "SELECT settlement_hold FROM payment WHERE payment_id = $1",
+        )
+        .bind(payment)
+        .fetch_one(service.database.pool())
+        .await
+        .unwrap()
+    };
+
+    let first = quote(&store, &merchant).await.remove(0);
+    let dropped = store
+        .discard_quote(payment, first.payout_quote())
+        .await
+        .unwrap();
+    let late_without_a_quote = store
+        .discard_quote(payment, first.payout_quote())
+        .await
+        .unwrap();
+    let posted_late = store
+        .note_what_the_ledger_took(&[], &[&first])
+        .await
+        .unwrap();
+    let second = quote(&store, &merchant).await.remove(0);
+    let late_before_the_ledger = store
+        .discard_quote(payment, first.payout_quote())
+        .await
+        .unwrap();
+    let held_late = store
+        .hold_the_quote(payment, first.payout_quote(), SettlementHold::LedgerRefused)
+        .await
+        .unwrap();
+    let held_by_the_refusal_of_another_quote = held().await;
+    let posted_again_late = store
+        .note_what_the_ledger_took(&[], &[&first])
+        .await
+        .unwrap();
+    let posted = store
+        .note_what_the_ledger_took(&[], &[&second])
+        .await
+        .unwrap();
+    let late_after_the_ledger = store
+        .discard_quote(payment, first.payout_quote())
+        .await
+        .unwrap();
+    let recorded = store
+        .discard_quote(payment, second.payout_quote())
+        .await
+        .unwrap();
+
+    assert_eq!(second.payout_quote(), first.payout_quote() + 2);
+    assert_eq!(dropped, QuoteDiscard::Discarded);
+    assert_eq!(late_without_a_quote, QuoteDiscard::Replaced);
+    assert!(posted_late.is_empty());
+    assert_eq!(late_before_the_ledger, QuoteDiscard::Replaced);
+    assert!(!held_late);
+    assert_eq!(held_by_the_refusal_of_another_quote, None);
+    assert!(posted_again_late.is_empty());
+    assert_eq!(posted, [payment].into());
+    assert_eq!(late_after_the_ledger, QuoteDiscard::Replaced);
+    assert_eq!(recorded, QuoteDiscard::Kept);
+    let kept: i64 = sqlx::query_scalar("SELECT payout_quote FROM payment WHERE payment_id = $1")
+        .bind(payment)
+        .fetch_one(service.database.pool())
+        .await
+        .unwrap();
+    assert_eq!(kept, second.payout_quote());
+}
+
+#[tokio::test]
 async fn a_payout_an_offset_took_whole_is_settled_without_the_tables_of_the_old_sender() {
     let service = Payment::start().await;
     let merchant = service.merchant().await;
@@ -390,134 +467,6 @@ async fn a_quote_leaves_a_row_a_sender_of_before_claimed_as_it_is() {
 
     assert_eq!(mark_of(&service, payment).await, None);
     assert_eq!(started_amount(&store, &merchant).await, None);
-}
-
-#[tokio::test]
-async fn the_old_sender_writes_no_attempt_for_a_payment_of_the_batches() {
-    let service = Payment::start().await;
-    let merchant = service.merchant().await;
-    let payment = approved_before_the_day(&service, &merchant).await;
-    let store = store(&service);
-    let member = MembershipId::parse(&merchant).unwrap();
-    quote(&store, &member).await;
-    change(
-        &service,
-        "UPDATE payment SET payout_posted_at = now() WHERE payment_id = $1",
-        payment,
-    )
-    .await;
-    let first = PayoutAttempt {
-        payment_id: payment,
-        attempt: 1,
-        account: BankAccount {
-            bank_name: "jaybank".to_owned(),
-            account_number: "100-1".to_owned(),
-        },
-    };
-
-    let written = store.attempt(&first, &member, SENT).await.unwrap();
-
-    assert_eq!(written, None);
-    assert_eq!(
-        service.count("SELECT count(*) FROM payout_payment").await,
-        0
-    );
-    assert_eq!(started_amount(&store, &member).await, Some(SENT));
-}
-
-#[tokio::test]
-async fn a_quote_and_the_old_sender_at_once_leave_a_payment_to_one_of_them() {
-    let service = Payment::start().await;
-    let merchant = service.merchant().await;
-    let member = MembershipId::parse(&merchant).unwrap();
-    let mut payments = Vec::new();
-    for _ in 0..12 {
-        payments.push(approved_before_the_day(&service, &merchant).await);
-    }
-    let batches = store(&service);
-    let old = store(&service);
-    let (of_the_batches, of_the_old_sender) = (service.database.clone(), service.database.clone());
-    let quoting = {
-        let member = member.clone();
-        tokio::spawn(async move {
-            let mut quoted = 0;
-            loop {
-                match batches
-                    .quote_for_a_batch(&member, payout_day(), &tokyo(), 1)
-                    .await
-                    .unwrap()
-                {
-                    QuotedForBatch::Payouts(payouts) => {
-                        for payout in &payouts {
-                            sqlx::query(
-                                "UPDATE payment SET payout_posted_at = now() \
-                                 WHERE payment_id = $1 AND payout_quote = $2",
-                            )
-                            .bind(payout.id)
-                            .bind(payout.payout_quote())
-                            .execute(of_the_batches.pool())
-                            .await
-                            .unwrap();
-                        }
-                        quoted += payouts.len();
-                    }
-                    QuotedForBatch::NothingLeft => break,
-                    QuotedForBatch::AnotherRunQuotes => tokio::task::yield_now().await,
-                    other => panic!("{other:?}"),
-                }
-            }
-            quoted
-        })
-    };
-    let sending = {
-        let member = member.clone();
-        let payments = payments.clone();
-        tokio::spawn(async move {
-            let mut written = 0;
-            for payment in payments.into_iter().rev() {
-                if let Some(started) = old.start_payout(payment).await.unwrap() {
-                    sqlx::query(
-                        "UPDATE payment SET payout_posted_at = now() \
-                         WHERE payment_id = $1 AND payout_quote = $2",
-                    )
-                    .bind(started.id)
-                    .bind(started.payout_quote())
-                    .execute(of_the_old_sender.pool())
-                    .await
-                    .unwrap();
-                }
-                let first = PayoutAttempt {
-                    payment_id: payment,
-                    attempt: 1,
-                    account: BankAccount {
-                        bank_name: "jaybank".to_owned(),
-                        account_number: "100-1".to_owned(),
-                    },
-                };
-                if old.attempt(&first, &member, SENT).await.unwrap().is_some() {
-                    written += 1;
-                }
-            }
-            written
-        })
-    };
-    let (quoted, written) = (quoting.await.unwrap(), sending.await.unwrap());
-
-    assert_eq!(quoted + written, 12, "{quoted} quoted, {written} written");
-    assert_eq!(
-        service
-            .count(
-                "SELECT count(*) FROM payout_preparation marked \
-                 WHERE marked.batch_source IS NOT NULL \
-                   AND EXISTS (SELECT 1 FROM payout_payment tried WHERE tried.payment_id = marked.payment_id)"
-            )
-            .await,
-        0
-    );
-    assert_eq!(
-        started_amount(&store(&service), &member).await,
-        (quoted > 0).then_some(i64::try_from(quoted).unwrap() * SENT)
-    );
 }
 
 async fn payment_of_before(connection: &mut PgConnection) -> i64 {

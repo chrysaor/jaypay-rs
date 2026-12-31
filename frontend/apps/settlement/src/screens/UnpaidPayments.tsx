@@ -14,7 +14,6 @@ import { QueuePager } from '@jaypay/ui/QueuePager'
 import { useQueueMark } from '@jaypay/ui/queueMark'
 import { useAccess, useMemberId } from '../permissions'
 
-
 const ledgerReasons = new Set([
   'LEDGER_REFUSED',
   'PAYMENT_DEBIT_NOT_IN_LEDGER',
@@ -24,11 +23,8 @@ const ledgerReasons = new Set([
   'ENTRY_NOT_POSTABLE',
 ])
 
-function lastPayoutOf(payment: UnpaidPayment): string {
-  const batched = payment.payoutPrepared === true
-  if (payment.payoutId === null) return batched ? 'In a batch without an outcome yet' : 'None'
-  const last = `Payout ${String(payment.payoutId)}, ${payment.payoutStatus ?? ''}`
-  return batched ? `${last}, now in a batch without an outcome yet` : last
+function batchOf(payment: UnpaidPayment): string {
+  return payment.payoutPrepared === true ? 'In a batch without an outcome yet' : 'None'
 }
 
 function SettleAgain({ payment }: { payment: UnpaidPayment }) {
@@ -36,7 +32,6 @@ function SettleAgain({ payment }: { payment: UnpaidPayment }) {
   const settle = useMutation({
     mutationFn: settleAgain,
     onSettled: () => {
-      void queryClient.invalidateQueries({ queryKey: ['payouts'] })
       void queryClient.invalidateQueries({ queryKey: ['unpaid-payments'] })
     },
   })
@@ -52,7 +47,7 @@ function SettleAgain({ payment }: { payment: UnpaidPayment }) {
       />
       {settle.data ? (
         <p className="notice notice-success" role="status">
-          The payment is {settle.data.paymentStatus}.
+          The hold of the ledger is gone. The next payout run takes the payment.
         </p>
       ) : null}
       <ErrorNotice error={settle.error} />
@@ -87,13 +82,13 @@ export function UnpaidPayments() {
     <>
       <h1>Unpaid payments</h1>
       <p className="summary">
-        Every paid payment that no settlement run has paid out to its merchant, with the reason it waits. A payment
-        leaves this list once it is settled. The alert PaidPaymentNotPaidOut fires when a payout is an hour past
-        due, except for a merchant that is switched off, which waits here only. A payout is due once its payment is
-        paid, and while the payouts go out in batches it is due at 09:00 of the banking day after the payment. Once the cause of a refusal of the ledger is fixed,
-        a settlement manager settles the payment again with a reason. A batch without an outcome waits for the
-        ledger to let it go, which a stop, a verification of the round or a limit that is missing or used up holds back,
-        or for the answer of the bank. This list cannot tell which.
+        Every paid payment that no batch has paid out to its merchant, with the reason it waits. A payment leaves this
+        list once it is settled. The alert PaidPaymentNotPaidOut fires when a payout is an hour past due, except for a
+        merchant that is switched off, which waits here only. A payout is due at 09:00 of the banking day after the
+        payment. A batch without an outcome waits for the ledger to let it go, which a stop, a verification of the round
+        or a limit that is missing or used up holds back, or for the answer of the bank. This list cannot tell which.
+        Once the cause of a refusal of the ledger is fixed, a settlement manager settles the payment again with a
+        reason: that takes the hold away and moves no money, and the next payout run takes the payment.
       </p>
       <ExportMenu what="the unpaid payments" path={withFilter(exportPaths.unpaidPayments, { reason })} />
       <ErrorNotice error={unpaid.error} />
@@ -136,7 +131,7 @@ export function UnpaidPayments() {
                     <th>Paid at</th>
                     <th>Waiting</th>
                     <th>Reason</th>
-                    <th>Last payout</th>
+                    <th>Batch</th>
                     {acts ? <th>Payment action</th> : null}
                   </tr>
                 </thead>
@@ -151,7 +146,7 @@ export function UnpaidPayments() {
                       <td>{formatDateTime(payment.paidAt)}</td>
                       <td>{formatWaiting(payment.waitingSeconds)}</td>
                       <td>{wordsOf(unpaidReasons, payment.reason)}</td>
-                      <td>{lastPayoutOf(payment)}</td>
+                      <td>{batchOf(payment)}</td>
                       {acts ? (
                         <td>{ledgerReasons.has(payment.reason) ? <SettleAgain payment={payment} /> : null}</td>
                       ) : null}

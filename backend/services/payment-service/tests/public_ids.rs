@@ -1,6 +1,6 @@
 mod support;
 
-use jaypay_id::{PaymentPublicId, PayoutPublicId, RefundPublicId};
+use jaypay_id::{PaymentPublicId, RefundPublicId};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use support::{Payment, payment, request_id};
@@ -198,52 +198,6 @@ async fn a_new_refund_gets_a_public_id_and_keeps_it_when_it_is_asked_again() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_new_payout_gets_a_public_id_and_a_second_run_leaves_it() {
-    let service = Payment::start().await;
-    let payer = service.jaypay.member_with_balance(10_000);
-    let merchant = service.merchant_with_account("jaybank", "100-1").await;
-    let credential = key_of(&service, &merchant).await;
-    service
-        .pay(&payment(&request_id(), &payer, &merchant, "1000"))
-        .await;
-
-    service.settle().await;
-
-    let listed = read(&service, "/settlement/payouts?status=PAID").await;
-    let payout = &listed["payouts"][0];
-    let public_id: PayoutPublicId = text(&payout["publicId"]).parse().unwrap();
-    assert!(text(&payout["publicId"]).starts_with("po_"), "{payout}");
-    assert_eq!(
-        stored(
-            &service,
-            "SELECT public_id FROM payout WHERE payout_id = $1",
-            payout["payoutId"].as_i64().unwrap()
-        )
-        .await,
-        Some(public_id.as_uuid())
-    );
-    let of_merchant = as_merchant(
-        &service,
-        &credential,
-        &format!("/merchants/{merchant}/payouts"),
-    )
-    .await;
-    assert_eq!(
-        of_merchant["payouts"][0]["publicId"], payout["publicId"],
-        "{of_merchant}"
-    );
-
-    service.settle().await;
-
-    let again = read(&service, "/settlement/payouts?status=PAID").await;
-    assert_eq!(again["payouts"].as_array().unwrap().len(), 1, "{again}");
-    assert_eq!(
-        again["payouts"][0]["publicId"], payout["publicId"],
-        "{again}"
-    );
-}
-
-#[tokio::test(flavor = "multi_thread")]
 async fn rows_the_release_before_writes_without_a_public_id_are_answered_with_null() {
     let service = Payment::start().await;
     let payer = service.jaypay.member_with_balance(10_000);
@@ -269,18 +223,6 @@ async fn rows_the_release_before_writes_without_a_public_id_are_answered_with_nu
     .execute(service.database.pool())
     .await
     .unwrap();
-    sqlx::query(
-        "WITH old AS (INSERT INTO payout (request_id, merchant_id, amount, bank_name, \
-                      bank_account_number, payout_status, requested_at, answered_at) \
-                      SELECT 'settlement-' || payment_id, franchise_id, 970, 'jaybank', '100-1', \
-                             'PAID', now(), now() FROM payment RETURNING payout_id, request_id) \
-         INSERT INTO payout_payment (payout_id, payment_id, attempt) \
-         SELECT payout_id, replace(request_id, 'settlement-', '')::bigint, 1 FROM old",
-    )
-    .execute(service.database.pool())
-    .await
-    .unwrap();
-
     let history = read(&service, &format!("/payment/history/{payer}")).await;
     let received = as_merchant(
         &service,
@@ -294,20 +236,11 @@ async fn rows_the_release_before_writes_without_a_public_id_are_answered_with_nu
         &format!("/merchants/{merchant}/refunds"),
     )
     .await;
-    let payouts = read(&service, "/settlement/payouts?status=PAID").await;
-    let paid_out = as_merchant(
-        &service,
-        &credential,
-        &format!("/merchants/{merchant}/payouts"),
-    )
-    .await;
 
     for (rows, id) in [
         (&history["payments"], "paymentId"),
         (&received["payments"], "paymentId"),
         (&refunds["refunds"], "refundId"),
-        (&payouts["payouts"], "payoutId"),
-        (&paid_out["payouts"], "payoutId"),
     ] {
         let rows = rows.as_array().unwrap();
         assert_eq!(rows.len(), old_payments.len(), "{rows:?}");

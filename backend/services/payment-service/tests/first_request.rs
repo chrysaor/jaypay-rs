@@ -43,7 +43,7 @@ async fn answers_a_first_request_that_sends_a_flow_step_without_waiting_for_kafk
         },
         FlowEvents::start(&kafka_that_never_answers().await, &Metrics::default()),
         metrics,
-        Policy::default(),
+        Policy::in_zone(support::batches::tokyo()),
         support::test_encryption(),
     )
     .unwrap();

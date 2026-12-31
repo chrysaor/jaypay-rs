@@ -472,22 +472,12 @@ function JobCard({ place, job }: { place: JobPlace; job: ScheduledJob }) {
       <h2>{title}</h2>
       <p className="summary">{`${place.label}, ${scheduleOf(job)}`}</p>
       <ul className="badges" aria-label={`States of ${subject}`}>
-        {job.switchedOn === false ? (
-          <li>
-            <StatusBadge tone="off">Switched off</StatusBadge>
-          </li>
-        ) : null}
         {job.states.map((state) => (
           <li key={state}>
             <StatusBadge tone={states[state]?.tone}>{states[state]?.label ?? state}</StatusBadge>
           </li>
         ))}
       </ul>
-      {job.switchedOn === false ? (
-        <p className="notice notice-info">
-          {`The configuration of ${place.label} switches this job off. Its runs still follow the batches that were made before, and they pay no merchant. Run now does not change that.`}
-        </p>
-      ) : null}
       {job.states.map((state) => {
         const said = saidOf(job, state)
         return said === null ? null : <p key={state}>{said}</p>

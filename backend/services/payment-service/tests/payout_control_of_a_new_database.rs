@@ -31,10 +31,14 @@ const A_HANDOVER_THAT_WAS_RESUMED: &str = "\
 INSERT INTO payout_authority_change (cutover_id, change, staff, detail) \
 VALUES (gen_random_uuid(), 'RESUMED', 'admin-kim', '{}')";
 const A_PAYOUT_THAT_WAS_PAID: &str = "\
-INSERT INTO payout (request_id, merchant_id, amount, bank_name, bank_account_number, payout_status, \
-  requested_at, answered_at, public_id) \
-VALUES ('settlement-of-before', 7, 1, 'jaybank', '100-1', 'PAID', now() - interval '1 day', \
-  now() - interval '1 day', gen_random_uuid())";
+WITH settled AS (INSERT INTO payment (request_id, request_membership_id, franchise_id, request_price, \
+    fee_rate_basis_points, fee, payout, payment_status, requested_at, approved_at, settled_at) \
+  VALUES ('of-before', 6, 7, 1, 0, 0, 1, 'SETTLED', now() - interval '1 day', now() - interval '1 day', \
+    now() - interval '1 day') RETURNING payment_id) \
+INSERT INTO old_payout (payout_id, public_id, request_id, payment_id, attempt, merchant_id, amount, \
+  bank_name, bank_account_number, payout_status, requested_at, answered_at, closed_without_the_bank) \
+SELECT 1, uuidv7(), 'settlement-of-before', payment_id, 1, 7, 1, 'jaybank', '100-1', 'PAID', \
+  now() - interval '1 day', now() - interval '1 day', false FROM settled";
 const PAUSED_BY_THE_RELEASE_BEFORE: &str = "\
 UPDATE payout_authority SET state = 'CUTOVER', cutover_id = gen_random_uuid(), source = '[]', \
   source_digest = md5('nothing in force'), environment = 'test', paused_at = now(), \
@@ -94,6 +98,7 @@ impl New {
         let service = Arc::new(
             Payment::as_its_database_is_beside(postgres, money.clone(), control_answers).await,
         );
+        service.the_next_payout_day_begins().await;
         Self { service, money }
     }
 
@@ -114,11 +119,17 @@ impl New {
             .service
             .merchant_with_account(ACCOUNT.0, ACCOUNT.1)
             .await;
-        self.service.paid(&merchant, PAYOUT).await
+        let payment = self.service.paid(&merchant, PAYOUT).await;
+        self.service.the_next_payout_day_begins().await;
+        payment
     }
 
     async fn run(&self) -> SettlementRun {
-        self.service.payments.settle_paid_payments().await.unwrap()
+        self.service
+            .payments
+            .pay_merchants_by_batch(&support::batches::tokyo(), &support::Unleased)
+            .await
+            .unwrap()
     }
 
     async fn in_payment(&self, sql: &'static str) {
@@ -167,7 +178,12 @@ impl New {
     }
 
     async fn nothing_of_a_payout_started(&self) {
-        assert_eq!(self.service.count("SELECT count(*) FROM payout").await, 0);
+        assert_eq!(
+            self.service
+                .count("SELECT count(*) FROM payout_batch")
+                .await,
+            0
+        );
         assert_eq!(
             self.service
                 .count("SELECT count(*) FROM payout_effect_permit")
@@ -239,6 +255,8 @@ impl New {
     async fn written(&self) -> Vec<i64> {
         let mut written = Vec::new();
         for table in [
+            "SELECT count(*) FROM payout_batch",
+            "SELECT count(*) FROM payout_batch_payment",
             "SELECT count(*) FROM payout",
             "SELECT count(*) FROM payout_payment",
             "SELECT count(*) FROM payout_effect_permit",
@@ -264,11 +282,6 @@ impl New {
         for (asked, (status, refused)) in [
             ("stop", self.stop().await),
             ("lift", self.lift().await),
-            (
-                "new attempt",
-                self.asked_by_a_manager("/settlement/payouts/1/new-attempt")
-                    .await,
-            ),
             (
                 "settle again",
                 self.asked_by_a_manager(&format!(
@@ -363,7 +376,7 @@ async fn a_new_database_adopts_the_control_on_its_first_run_and_pays_out_under_i
     let new = New::database().await;
     let payment = new.something_to_pay().await;
 
-    assert_eq!(new.run().await, SettlementRun::PaidOut);
+    assert_eq!(new.service.settle_today().await, SettlementRun::PaidOut);
 
     assert_eq!(new.authority().await["state"], "MONEY");
     assert_eq!(new.adoptions().await, 1);

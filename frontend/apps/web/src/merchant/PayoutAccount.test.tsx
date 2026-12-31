@@ -291,7 +291,6 @@ describe('the payout account of a merchant', () => {
 
   test.each([
     [403, 'PAYOUT_ACCOUNT_ONLY_BY_ITS_MERCHANT', /could not confirm that this request came from you/],
-    [409, 'OLD_PAYOUT_SENDER_NOT_CLOSED', /does not take payout accounts yet/],
     [400, 'BANK_ACCOUNT_HOLDER_MISMATCH', /in the name of your business/],
     [400, 'BANK_ACCOUNT_SUSPENDED', /suspended/],
     [400, 'BANK_ACCOUNT_UNKNOWN_TO_THE_BANK', /Check the bank and the number/],
@@ -336,15 +335,6 @@ describe('the payout account of a merchant', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent(/could not confirm that this request came from you.*nothing was saved.*contact JayPay/)
   })
 
-  test('a first account sent before payout accounts are open says to send it later', async () => {
-    const { user } = open({ [accountRoute]: noAccount, [merchantRoute]: refusedFor('NO_FUNDING_ACCOUNT'), [firstRoute]: refusal(409, 'PAYOUT_ACCOUNTS_NOT_OPEN') })
-
-    const form = await enter(user, naming)
-    await user.click(form.getByRole('button', { name: 'Save payout account' }))
-
-    expect(await screen.findByRole('alert')).toHaveTextContent(/does not take payout accounts yet/)
-    expect(form.getByLabelText('Account number')).toHaveValue('987-654')
-  })
   const needed = (accountId: string) => ({ body: { ...merchant, newPayoutAccountNeeded: { accountId, since: '2026-12-29T00:10:00Z' } } })
   const refusedByTheBank = /The bank did not take the payouts JayPay sent to this account/
 
