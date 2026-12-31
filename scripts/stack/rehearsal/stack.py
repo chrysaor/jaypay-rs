@@ -14,6 +14,13 @@ SHAPE = "build/rehearsal-shape.json"
 BASE = "infra/docker/compose.yaml"
 TWICE = ("payment-service", "money-service", "banking-service")
 OFF = ("traffic-generator",)
+SWITCHES = {
+    "money-service": ("MONEY_PAYOUT_DISPATCH_GRANTS", "PAYOUT_DECIDING_ROUNDS"),
+    "banking-service": ("BANKING_PAYOUT_ACCOUNTS", "BANKING_PREPARE_PAYOUTS", "BANKING_SIMULATE_PAYOUTS",
+                        "BANKING_DELIVER_PAYOUT_EVIDENCE"),
+    "payment-service": ("PAYMENT_DESIGNATE_PAYOUT_ACCOUNTS", "PAYMENT_PREPARE_PAYOUTS"),
+    "remittance-service": ("REMITTANCE_TRANSFER_PROOFS",),
+}
 AUDIENCES = (*compose_probe.AUDIENCES, "payment-service")
 KEPT_SETTINGS = ("PATH", "HOME", "DOCKER_HOST", "DOCKER_CONTEXT", "DOCKER_CONFIG", "XDG_RUNTIME_DIR", "TMPDIR")
 SEPARATOR = "\x1f"
@@ -63,8 +70,9 @@ class Stack:
 
     def shape(self):
         services = {name: {"deploy": {"replicas": count}} for names, count in ((TWICE, 2), (OFF, 0)) for name in names}
-        for service, names in self.switches.items():
-            services.setdefault(service, {})["environment"] = {name: "true" for name in names}
+        for service, names in SWITCHES.items():
+            on = self.switches.get(service, ())
+            services.setdefault(service, {})["environment"] = {name: "true" if name in on else "false" for name in names}
         (self.root / SHAPE).write_text(json.dumps({"services": services}, indent=2) + "\n")
 
     def secrets(self):
@@ -84,6 +92,9 @@ class Stack:
         compose_probe.require_stack(self.project, ENV, (SHAPE,))
 
     def switch_on(self, service, *names):
+        unknown = [name for name in names if name not in SWITCHES.get(service, ())]
+        if unknown:
+            raise SystemExit(f"rehearsal: FAILED: {service} did not start without {' and '.join(unknown)}, name it in SWITCHES")
         self.switches.setdefault(service, []).extend(names)
         self.shape()
         self.roll(service)
