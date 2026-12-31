@@ -9,7 +9,7 @@ SETTING = "SHOP_JAYPAY_API_KEY"
 SCOPES = ["CHECKOUT"]
 SHOP = {"name": "Third Shelf Coffee Goods", "email": "third-shelf@example.com", "address": "Seoul", "corp": True,
         "bankAccountNumber": "SEED-0000-0100", "representativeName": "Example Representative"}
-BANK = "Jay Bank"
+BANK = "Shinhan Bank"
 PREFIX_LENGTH = 11
 
 
