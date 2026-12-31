@@ -411,6 +411,7 @@ impl Payment {
             jaypay.keeps_the_payout_control_in(money.clone());
         }
         let (flow, steps) = FlowEvents::waiting_on(&metrics);
+        let designates_first_accounts = policy.payouts.designate_first_accounts;
         let payments = Arc::new(
             payment_service::payments(
                 database.clone(),
@@ -461,6 +462,23 @@ impl Payment {
                         &metrics,
                     )
                     .unwrap(),
+                )
+                .merge(
+                    payment_service::payout_account_seed(
+                        database.pool().clone(),
+                        neighbours.banking.clone(),
+                        &metrics,
+                        designates_first_accounts,
+                    )
+                    .unwrap(),
+                )
+                .merge(
+                    payment_service::first_payout_account_named(
+                        database.pool().clone(),
+                        neighbours.banking.clone(),
+                        &metrics,
+                    )
+                    .unwrap(),
                 ),
             metrics,
             database.clone(),
@@ -505,6 +523,17 @@ impl Payment {
             instance.to_owned(),
         )
         .unwrap()
+    }
+
+    pub async fn another_instance_that_seeds(&self) -> String {
+        let router = payment_service::payout_account_seed(
+            self.database.pool().clone(),
+            self.neighbours.banking.clone(),
+            &Metrics::default(),
+            true,
+        )
+        .unwrap();
+        format!("http://{}", serve(router).await)
     }
 
     pub fn client(&self) -> &reqwest::Client {

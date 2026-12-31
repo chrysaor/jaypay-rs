@@ -2108,6 +2108,40 @@ pub struct MerchantStanding {
     pub merchant: Merchant,
     pub suspension: Option<RecordedChange>,
     pub admission: Admission,
+    pub first_payout_account: Option<FirstPayoutAccount>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FirstPayoutAccount {
+    Waiting,
+    Refused(String),
+    Designated,
+}
+
+impl FirstPayoutAccount {
+    pub fn noted(outcome: Option<&str>, last_answer: Option<String>) -> Option<Self> {
+        match (outcome, last_answer) {
+            (None, _) => Some(Self::Waiting),
+            (Some("DESIGNATED"), _) => Some(Self::Designated),
+            (Some("REFUSED"), Some(reason)) => Some(Self::Refused(reason)),
+            _ => None,
+        }
+    }
+
+    pub fn state(&self) -> &'static str {
+        match self {
+            Self::Waiting => "WAITING",
+            Self::Refused(_) => "REFUSED",
+            Self::Designated => "DESIGNATED",
+        }
+    }
+
+    pub fn reason(&self) -> Option<&str> {
+        match self {
+            Self::Refused(reason) => Some(reason),
+            Self::Waiting | Self::Designated => None,
+        }
+    }
 }
 
 fn hex(bytes: &[u8]) -> String {

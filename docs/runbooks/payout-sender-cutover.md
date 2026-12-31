@@ -103,6 +103,33 @@ WHERE handed_over_at IS NULL AND refused_as IS NULL;
 
 A refused handover stays in the table and is listed with `refused_as IS NOT NULL`.
 
+### The seed of the payout accounts
+
+A merchant admitted before `PAYMENT_DESIGNATE_PAYOUT_ACCOUNTS` was on has no row of `first_payout_account`, so nothing designates its payout account and no batch pays it. The seed writes those rows from the funding account each merchant is paid to at that moment, see [the route](../api-contract.md#post-paymentpayout-accountsseed) and [the states](../flow-states.md#the-first-payout-account-of-a-merchant). Before the stop, [the preview](../api-contract.md#get-paymentpayout-accountspreview) says which merchants can be moved. The order:
+
+1. Stop the payouts and close the old sender at the bank, as above. Before the closure banking-service designates nothing, and a merchant could change its funding account between the seed and its last payout of the old sender.
+2. Switch `PAYMENT_DESIGNATE_PAYOUT_ACCOUNTS` on and roll payment-service out.
+3. Check that every instance has it on: send the first page to each pod. An instance that still has it off answers 409 `PAYOUT_ACCOUNT_SEED_SWITCHED_OFF`, and an admission it takes stores no row. Do not go on while one answers so.
+4. Send `POST /payment/payout-accounts/seed` with one `runId` page by page, each with the `nextAfter` of the page before, until `nextAfter` is null. Add up `fixed`, `refused`, `skipped` and `notedBefore`.
+5. Send every page once more. This run fixes what the first skipped and what was admitted by an instance that was still off. Repeat until a whole run answers `fixed` 0 and `skipped` 0 on every page.
+6. Check that no admitted merchant is without a row. The query has to answer no row:
+
+```sql
+SELECT merchant_admission.merchant_id FROM merchant_admission
+WHERE NOT EXISTS (SELECT 1 FROM first_payout_account f WHERE f.merchant_id = merchant_admission.merchant_id);
+```
+
+The rows of the seed, and what became of them:
+
+```sql
+SELECT seed_run, staff, reason_code, reference, outcome, last_answer, count(*)
+FROM first_payout_account WHERE source = 'SEED' GROUP BY 1, 2, 3, 4, 5, 6;
+```
+
+- `outcome` null is a row the job `designate-first-payout-accounts` still hands to banking-service, once a minute. `last_answer` `HTTP_409` before the closure is expected.
+- `REFUSED` is final for the job. `NO_FUNDING_ACCOUNT` is a merchant without a valid funding account, and any other reason is what banking-service said about the registered account. Each of these merchants has to [name its payout account itself](../api-contract.md#put-merchantsmerchantidpayout-account), and is not paid by a batch until it did and the two banking days passed. Tell them before the payouts run again. The seed never takes another account in its place.
+- A payout account waits two banking days after it was designated, so the first batch of a seeded merchant leaves after them.
+
 ### The closure of the single grant at the ledger
 
 money-service grants no payout of one payment once `single_payout_grant_closure` has its row, see [its states](../flow-states.md#the-closure-of-the-single-grant). Nothing writes the row yet. The command that does comes with the cutover, and the owner approves closing it each time.

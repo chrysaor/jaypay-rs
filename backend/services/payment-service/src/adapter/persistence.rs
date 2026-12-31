@@ -16,15 +16,16 @@ use crate::{
     domain::{
         Admission, AdmissionRequest, BankAccount, BankAnswer, BankRefusal, Bucket, BusinessNumber,
         ChangedBy, Charge, CheckoutSession, CloseOutcome, CoveredPayment, ENROLLED,
-        ENROLLED_REASON, Equation, FeeRate, IssuedKey, KeyAction, KeyChange, KeyDigest, LastPayout,
-        MembershipId, Merchant, MerchantPayments, MerchantPayout, MerchantPayouts,
-        MerchantReconciliation, MerchantStanding, MerchantStatus, Mismatch, NewPayment, NewSession,
-        OrderId, PaidTwice, Payment, PaymentBooks, PaymentStatus, Payout, PayoutAttempt,
-        PayoutSituation, PayoutStatus, PayoutsToHandle, Period, PreparedPayout, Price,
-        QuoteDiscard, Reason, ReceivedFilter, ReceivedPayment, ReconcileEvery, ReconcileSchedule,
-        RecordedChange, RepresentativeName, RequestId, ReturnUrl, ReturnWalkPlace, ReturnsTold,
-        Sales, ScheduleChange, SessionId, SettlementHold, StatisticsUnit, StoredMismatch, Term,
-        TermChange, TimeZoneName, UnpaidPayment, UnpaidReason, ledger_check::cut, unpaid_by_reason,
+        ENROLLED_REASON, Equation, FeeRate, FirstPayoutAccount, IssuedKey, KeyAction, KeyChange,
+        KeyDigest, LastPayout, MembershipId, Merchant, MerchantPayments, MerchantPayout,
+        MerchantPayouts, MerchantReconciliation, MerchantStanding, MerchantStatus, Mismatch,
+        NewPayment, NewSession, OrderId, PaidTwice, Payment, PaymentBooks, PaymentStatus, Payout,
+        PayoutAttempt, PayoutSituation, PayoutStatus, PayoutsToHandle, Period, PreparedPayout,
+        Price, QuoteDiscard, Reason, ReceivedFilter, ReceivedPayment, ReconcileEvery,
+        ReconcileSchedule, RecordedChange, RepresentativeName, RequestId, ReturnUrl,
+        ReturnWalkPlace, ReturnsTold, Sales, ScheduleChange, SessionId, SettlementHold,
+        StatisticsUnit, StoredMismatch, Term, TermChange, TimeZoneName, UnpaidPayment,
+        UnpaidReason, ledger_check::cut, unpaid_by_reason,
     },
     domain::{
         ApprovalDecision, ApprovalReason, DebitVoiding, KeyHolder, KeyScope, ReasonCode,
@@ -2327,8 +2328,12 @@ impl Merchants for PgStore {
                      merchant_admission.business_number, merchant_admission.representative_name, \
                      merchant_admission.account_registration, merchant_admission.terms_accepted_at, \
                      merchant_admission.admitted_by, merchant_admission.admitted_at, \
+                     noted.merchant_id IS NOT NULL AS payout_account_noted, \
+                     noted.outcome AS payout_account_outcome, \
+                     noted.last_answer AS payout_account_answer, \
                      suspension.* FROM merchant \
                      JOIN merchant_admission USING (merchant_id) \
+                     LEFT JOIN first_payout_account noted USING (merchant_id) \
                      LEFT JOIN LATERAL (SELECT ",
                     change_columns!(),
                     " FROM merchant_term_change \
@@ -2345,7 +2350,19 @@ impl Merchants for PgStore {
             return Ok(None);
         };
         let suspended: Option<i64> = row.try_get("change_id").map_err(failed)?;
+        let noted: bool = row.try_get("payout_account_noted").map_err(failed)?;
+        let first_payout_account = if noted {
+            let outcome: Option<String> = row.try_get("payout_account_outcome").map_err(failed)?;
+            let answer: Option<String> = row.try_get("payout_account_answer").map_err(failed)?;
+            Some(
+                FirstPayoutAccount::noted(outcome.as_deref(), answer)
+                    .ok_or_else(|| unreadable("outcome"))?,
+            )
+        } else {
+            None
+        };
         Ok(Some(MerchantStanding {
+            first_payout_account,
             merchant: merchant(&row)?,
             suspension: suspended.map(|_| recorded_change(&row)).transpose()?,
             admission: admission(&row)?,
