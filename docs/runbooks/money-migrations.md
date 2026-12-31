@@ -74,13 +74,7 @@ Where there is a choice, restore a physical backup and not a dump: it keeps the 
 
 ## Rollback
 
-A rollback goes to 0.21.x, whose Jobs and service sign in as `money_migrator` and `money_service`. Where `jaypay` is not a superuser, the bootstrap of 0.21.x needs the membership of `money_owner` that the bootstrap of 0.22.0 took back, so grant it as `jaypay` before the Jobs of 0.21.x run, whether or not the Job `databases` rolls back with them:
-
-```sql
-GRANT money_owner TO CURRENT_USER WITH INHERIT TRUE, SET TRUE;
-```
-
-The next bootstrap of 0.22.0 or later takes it back. 0.20.x is no rollback target: it signs in as `jaypay`, which no longer acts as `money_owner` on a server where it is not a superuser, see decision [0198](../decisions/archive/0.22.0/0198-the-administrator-holds-the-owner-of-money-only-for-the-run-of-the-bootstrap.md).
+A rollback goes to no release before 0.23.0, see [the oldest release to go back to](release-flow.md#the-oldest-release-to-go-back-to). The Jobs and the service of every release from there on sign in as `money_migrator` and `money_service`, so a rollback changes no grant.
 
 ## Who may use the administrator
 

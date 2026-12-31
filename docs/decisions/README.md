@@ -8,6 +8,7 @@ Unreleased decisions stay here until their release ships. The release column nam
 
 | # | Decision | Release | Status | Evidence |
 | --- | --- | --- | --- | --- |
+| [0320](0320-an-environment-on-0-23-0-does-not-go-back-to-the-old-payouts.md) | An environment on 0.23.0 does not go back to the old payouts | 0.23.0 (unreleased) | accepted | [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073) |
 | [0315](0315-one-request-closes-the-old-payouts-at-the-ledger-first-and-only-under-the-stop.md) | One request closes the old payouts, at the ledger first and only under the stop | 0.23.0 (unreleased) | accepted | [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073) |
 | [0314](0314-a-payment-of-the-batches-is-marked-on-its-row-of-payout-preparation.md) | A payment of the batches is marked on its row of `payout_preparation` | 0.23.0 (unreleased) | accepted | [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073) |
 | [0313](0313-a-first-payout-account-that-was-asked-is-confirmed-and-a-refused-payout-account-is-told.md) | A first payout account that was asked is confirmed, and a refused payout account is told | 0.23.0 (unreleased) | accepted | [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073) |
