@@ -112,6 +112,11 @@ async fn hand_over(
             "handedOverAt": instant(&at),
         }))
         .into_response(),
+        Handover::Raised { run_id, at } => Json(json!({
+            "decision": "RAISED", "paymentId": payment_id, "runId": run_id.to_string(),
+            "raisedAt": instant(&at),
+        }))
+        .into_response(),
         Handover::Refused { run_id, reason } => Json(json!({
             "decision": "REFUSED", "paymentId": payment_id, "runId": run_id.to_string(), "reason": reason,
         }))

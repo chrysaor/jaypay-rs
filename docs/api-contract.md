@@ -7423,7 +7423,7 @@ Request body: `object`
 
 - `runId` is the UUID of the run of the cutover. `reasonCode` and `reason` are required as for every command of the staff, `reference` is optional. Anything else is 400 `INVALID_REQUEST`.
 - 404 `PAYMENT_NOT_FOUND` when no payment has the id.
-- 409 `OLD_PAYOUT_NOT_TO_HAND_OVER`, and nothing changed, when the attempts of the payment are not judged `TO_HAND_OVER`. `verdict` is the [verdict](flow-states.md#the-verdict-on-a-payout-of-the-old-sender), or `NOT_A_PAYOUT_OF_THE_OLD_SENDER` for a payment that is not `PAID`, has no amount to send or already belongs to the batches, or `TOO_MANY_ATTEMPTS` above 100 attempts.
+- 409 `OLD_PAYOUT_NOT_TO_HAND_OVER`, and nothing changed, when the attempts of the payment are not judged `TO_HAND_OVER` and the payment is not one to raise. A payment is raised when it has no attempt, the verdict `TO_ASK_THE_LEDGER`, and no `payout_posted_at`; with `payout_posted_at` it keeps the verdict and waits for a person. `verdict` is the [verdict](flow-states.md#the-verdict-on-a-payout-of-the-old-sender), or `NOT_A_PAYOUT_OF_THE_OLD_SENDER` for a payment that is not `PAID`, has no amount to send or already belongs to the batches, or `TOO_MANY_ATTEMPTS` above 100 attempts.
 - 409 `OLD_PAYOUT_HANDOVER_OF_ANOTHER_RUN`, and nothing changed, when another run asked first. `runId` names it.
 - 503 when the database could not be read or written. The same request can be sent again.
 
@@ -7432,8 +7432,9 @@ Otherwise the answer is 200 with `paymentId`, `runId` and a `decision`. The same
 | `decision` | With | Meaning |
 | --- | --- | --- |
 | `HANDED_OVER` | `handedOverAt` | The ledger took the payout. The payment leaves in a batch |
-| `REFUSED` | `reason` | Final. `OLD_TRANSFER_MOVED` when the bank says a transfer moved money, or the reason of the ledger about the payout, see [the handover at the ledger](#post-ledgerpayout-batcheshandovers). The payment waits for a person |
-| `ASKED` | `waitsFor` | Not finished, and no new attempt is written for the payment meanwhile. `OLD_SENDER_NOT_CLOSED`, `TRANSFER_NOT_PROVED`, `BANKING_NOT_ANSWERED`, `LEDGER_NOT_ANSWERED`, or a reason of the ledger that is not about the payout, such as `PAYOUTS_NOT_STOPPED`. Send the same request again once the cause is gone |
+| `RAISED` | `raisedAt` | The payment had no attempt, the bank holds no transfer with `settlement-<paymentId>` and [the ledger holds nothing for it](#get-ledgerpayout-batchesrecordedpaymentid). It is put up for the batches, which record its payout once the stop is lifted. Nothing was written at the ledger |
+| `REFUSED` | `reason` | Final. `OLD_TRANSFER_MOVED` when the bank says a transfer moved money, or the reason of the ledger about the payout, see [the handover at the ledger](#post-ledgerpayout-batcheshandovers), or `LEDGER_HOLDS_THE_PAYOUT` when the ledger holds something for a payment that was to be raised. The payment waits for a person |
+| `ASKED` | `waitsFor` | Not finished, and no new attempt is written for the payment meanwhile. `OLD_SENDER_NOT_CLOSED`, `TRANSFER_NOT_PROVED`, `BANKING_NOT_ANSWERED`, `LEDGER_NOT_ANSWERED`, or a reason of the ledger that is not about the payout, such as `PAYOUTS_NOT_STOPPED` or `SINGLE_GRANTS_NOT_CLOSED`. Send the same request again once the cause is gone |
 
 Response body: `object`
 
@@ -7442,6 +7443,7 @@ Response body: `object`
 | `decision` | `string` |
 | `handedOverAt` | `string` |
 | `paymentId` | `string` |
+| `raisedAt` | `string` |
 | `reason` | `string` |
 | `runId` | `string` |
 | `waitsFor` | `string` |
