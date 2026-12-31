@@ -38,6 +38,7 @@ The two endpoints under `/banking/firmbanking/recharge` are the charge and the r
 | banking-service | GET | `/banking/account/{membershipId}/changes` |
 | banking-service | GET | `/banking/statement-reconciliation/differences` |
 | banking-service | GET | `/banking/statement-reconciliation/differences/{differenceId}/changes` |
+| banking-service | GET | `/banking/old-payout-sender/closure` |
 | banking-service | GET | `/banking/old-payout-sender/transfers` |
 | banking-service | GET | `/banking/payout-accounts/{merchantId}` |
 | banking-service | GET | `/banking/payout-batches/{batchId}/cancel-requests` |
@@ -57,6 +58,7 @@ The two endpoints under `/banking/firmbanking/recharge` are the charge and the r
 | banking-service | POST | `/banking/firmbanking/recharge/rollback` |
 | banking-service | POST | `/banking/firmbanking/request` |
 | banking-service | POST | `/banking/firmbanking/void` |
+| banking-service | POST | `/banking/old-payout-sender/closure` |
 | banking-service | POST | `/banking/payout-accounts/{merchantId}/designation` |
 | banking-service | POST | `/banking/payout-accounts/{merchantId}/designation/preview` |
 | banking-service | PUT | `/banking/payout-accounts/{merchantId}` |
@@ -165,6 +167,8 @@ The two endpoints under `/banking/firmbanking/recharge` are the charge and the r
 | money-service | POST | `/ledger/payouts/movements` |
 | money-service | POST | `/ledger/payouts/outcome` |
 | money-service | POST | `/ledger/payouts/returns` |
+| money-service | GET | `/ledger/payouts/single-grant-closure` |
+| money-service | POST | `/ledger/payouts/single-grant-closure` |
 | money-service | POST | `/ledger/refund-decisions` |
 | money-service | POST | `/ledger/refund-records` |
 | money-service | POST | `/ledger/refunds/void` |
@@ -219,6 +223,7 @@ The two endpoints under `/banking/firmbanking/recharge` are the charge and the r
 | payment-service | GET | `/payment/ledger-findings/{findingId}/actions` |
 | payment-service | GET | `/payment/ledger-passes` |
 | payment-service | GET | `/payment/normal-status` |
+| payment-service | GET | `/payment/old-payouts/closure` |
 | payment-service | GET | `/payment/old-payouts/forecast` |
 | payment-service | GET | `/payment/old-payouts/preview` |
 | payment-service | GET | `/payment/payout-accounts/preview` |
@@ -268,6 +273,7 @@ The two endpoints under `/banking/firmbanking/recharge` are the charge and the r
 | payment-service | POST | `/payment/jobs/{name}/run-now` |
 | payment-service | POST | `/payment/ledger-findings/{findingId}/accept` |
 | payment-service | POST | `/payment/ledger-findings/{findingId}/withdraw` |
+| payment-service | POST | `/payment/old-payouts/closure` |
 | payment-service | POST | `/payment/old-payouts/{paymentId}/handover` |
 | payment-service | POST | `/payment/payout-accounts/seed` |
 | payment-service | POST | `/payment/request` |
@@ -422,9 +428,32 @@ Request body: none
 
 Request body: none
 
+### GET `/banking/old-payout-sender/closure`
+
+`GET /banking/old-payout-sender/closure` says whether [the old payout sender is closed](flow-states.md#the-closure-of-the-old-payout-sender), by whom and when. It changes nothing. Only payment-service with a proven identity reads it, for [the closure of the old payouts](#get-paymentold-payoutsclosure). Every other caller gets 403, the staff and a caller that only names itself too, and the gateway does not route it. When the database could not be read the answer is 500.
+
+- `closed` false comes alone: the old sender is open.
+- With `closed` true come the values of the row: when it was closed, the staff member, the reason code, the reference and the service that asked. `refused` counts the payouts of the old sender that were turned away since, and `lastRefusedAt` and `lastRefusedRequestId` name the last of them, null when none was.
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `closed` | `boolean` |
+| `closedAt` | `instant` |
+| `reasonCode` | `string` |
+| `reference` | `string or null` |
+| `service` | `string` |
+| `staff` | `string` |
+| `lastRefusedAt` | `instant or null` |
+| `lastRefusedRequestId` | `string or null` |
+| `refused` | `int64` |
+
 ### GET `/banking/old-payout-sender/transfers`
 
-`GET /banking/old-payout-sender/transfers?requestId=<id>&requestId=<id>` says what the record of banking-service and the bank together prove about transfers of the old payout sender, for the cutover of [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073). It changes nothing: unlike [the inquiry](#post-bankingfirmbankinginquire) it cancels no transfer and writes no answer. For the staff and for payment-service, the one service the list of callers names for it, so another service gets 403 `CALLER_NOT_ALLOWED` where the identity of a caller is proven. A member gets 403 `OLD_TRANSFERS_NOT_FOR_A_MEMBER`, and the gateway has no route to it. 1 to 100 `requestId`, each well formed and starting with `settlement-`, and no other parameter, otherwise 400 `INVALID_OLD_TRANSFERS_ASKED`. When the database could not be read the answer is 500.
+`GET /banking/old-payout-sender/transfers?requestId=<id>&requestId=<id>` says what the record of banking-service and the bank together prove about transfers of the old payout sender, for the cutover of [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073). It changes nothing: unlike [the inquiry](#post-bankingfirmbankinginquire) it cancels no transfer and writes no answer. For the staff and for payment-service, the one service the list of callers names for it, so another service gets 403 `CALLER_NOT_ALLOWED` where the identity of a caller is proven. A member gets 403 `OLD_TRANSFERS_NOT_FOR_A_MEMBER`. The admin console routes it for the role `admin`. 1 to 100 `requestId`, each well formed and starting with `settlement-`, and no other parameter, otherwise 400 `INVALID_OLD_TRANSFERS_ASKED`. When the database could not be read the answer is 500.
 
 - `closed` is whether [the old sender is closed](flow-states.md#the-closure-of-the-old-payout-sender). It is read in one snapshot with the records, and the bank is asked after that.
 - `transfers` has one entry for each `requestId`, in the order asked. `kept` is the status of the row of `bank_transfer` and null without a row. `bank` is what the bank answered, `LANDED`, `STILL_PROCESSING`, `REFUSED`, `REFUSED_BUT_MOVED`, `CANCELLED` or `NEVER_RECEIVED`, and null when it did not answer in time.
@@ -882,6 +911,36 @@ Response body: `object`
 | `merchantId` | `string` |
 | `revision` | `int64` |
 | `source` | `one of ADMISSION, SEED, MERCHANT` |
+
+### POST `/banking/old-payout-sender/closure`
+
+`POST /banking/old-payout-sender/closure` closes [the old payout sender](flow-states.md#the-closure-of-the-old-payout-sender) for good, for the cutover of [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073). Only payment-service with a proven identity sends it, as the second step of [the closure of the old payouts](#post-paymentold-payoutsclosure), after the ledger closed the single grant. Every other caller gets 403, the staff and a caller that only names itself too, and the gateway does not route it.
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `runId` | `string` |
+| `staff` | `string` |
+| `reasonCode` | `string` |
+| `reason` | `string` |
+| `reference` | `string` |
+
+- `runId` is the UUID of the run of the cutover. `staff`, `reasonCode` and `reason` are required and `reference` is optional. `staff` and `reference` are at most 200 characters, `reasonCode` 64 and `reason` 1000. A field that is not listed, a blank required field and a `runId` that is no UUID answer 400 without a body, and nothing changed.
+- The first request writes the row and waits for every booking of the old sender that is under way. Every later request writes nothing and is answered with the row of the first, also when another staff member sends it with another reason.
+- The answer is 200 with `decision` `CLOSED` and the values of the row. banking-service does not read the stop of the payouts: the ledger refused before, when there was none.
+- 500 when the row could not be written or read. The same request can be sent again.
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `closedAt` | `instant` |
+| `reasonCode` | `string` |
+| `reference` | `string or null` |
+| `service` | `string` |
+| `staff` | `string` |
+| `decision` | `string` |
 
 ### POST `/banking/payout-accounts/{merchantId}/designation`
 
@@ -2612,6 +2671,31 @@ Response body: `object`
 | `openItems[].ageSeconds` | integer | yes |
 | `nextAfter` | string | no |
 | `total` | integer | yes |
+
+### GET `/ledger/payouts/single-grant-closure`
+
+`GET /ledger/payouts/single-grant-closure` says whether [the single grant is closed](flow-states.md#the-closure-of-the-single-grant), by whom and when, and whether the staff stopped every payout. It changes nothing. Only payment-service with a proven identity reads it, for [the closure of the old payouts](#get-paymentold-payoutsclosure). Every other caller gets 403, and the gateway does not route it. It answers whether `MONEY_PAYOUT_DISPATCH_GRANTS` is on or off. When the database could not be read the answer is 503.
+
+- `closed` false comes without the values of a row: a grant for one payment can still be reserved.
+- With `closed` true come the values of the row. `refused` counts the requests for a single grant that were turned away since, and `lastRefusedAt` and `lastRefusedAttemptKey` name the last of them, null when none was.
+- `payoutsStoppedByTheStaff` is true while a block of the staff on every payout is open. A block of one merchant and a block the ledger opened itself do not count. It is read without a lock, so only the answer of [the closure](#post-ledgerpayoutssingle-grant-closure) decides.
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `closed` | `boolean` |
+| `closedAt` | `instant` |
+| `reasonCode` | `string` |
+| `reference` | `string or null` |
+| `service` | `string` |
+| `staff` | `string` |
+| `lastRefusedAt` | `instant or null` |
+| `lastRefusedAttemptKey` | `string or null` |
+| `payoutsStoppedByTheStaff` | `boolean` |
+| `refused` | `int64` |
 
 ### GET `/ledger/payment-entries`
 
@@ -4428,6 +4512,38 @@ Missing or conflicting proof, a closing beside a movement or a hold gives 409. M
 
 With `MONEY_PAYOUT_DISPATCH_GRANTS=true`, verified banking-service may submit the [movement fields](#post-ledgerpayoutsmovements) with outcome `RETURNED`, the original transaction number and a distinct `returnNumber` as a positive canonical decimal string. Only the full amount of a confirmed movement qualifies. One reversal and an exact repeat give an empty 200. Conflicting or unconfirmed evidence gives 409. Invalid input gives 400, an unverified peer gives 403 and unavailable storage gives 503. A lost reply permits a retry of the same proof only.
 
+### POST `/ledger/payouts/single-grant-closure`
+
+`POST /ledger/payouts/single-grant-closure` closes [the single grant](flow-states.md#the-closure-of-the-single-grant) for good, and only while the staff stopped every payout, for the cutover of [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073). Only payment-service with a proven identity sends it, as the first step of [the closure of the old payouts](#post-paymentold-payoutsclosure). Every other caller gets 403, and the gateway does not route it. It answers whether `MONEY_PAYOUT_DISPATCH_GRANTS` is on or off.
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `runId` | `string` |
+| `staff` | `string` |
+| `reasonCode` | `string` |
+| `reason` | `string` |
+| `reference` | `string` |
+
+- The fields are as for [the closure at the bank](#post-bankingold-payout-senderclosure). Anything else is 400 without a body, and nothing changed.
+- 200 with `decision` `REFUSED` and `reason` `PAYOUTS_NOT_STOPPED`, and nothing changed, while no block of the staff on every payout is open. A block of one merchant and a block the ledger opened itself are no stop here, because the ledger lifts its own block by itself.
+- The stop is read under the lock a lift of it needs. A lift that starts while the closure runs waits until the row is committed, and a closure that waited for a lift reads no stop and writes nothing.
+- 200 with `decision` `CLOSED` and the values of the row once the row is there. The first request writes it. Every later request writes nothing and is answered with the row of the first, also when another staff member sends it with another reason and when the stop was lifted meanwhile.
+- 503 when the control row of the payouts was not given in time or the database failed. Nothing changed, and the same request can be sent again.
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `closedAt` | `instant` |
+| `reasonCode` | `string` |
+| `reference` | `string or null` |
+| `service` | `string` |
+| `staff` | `string` |
+| `decision` | `string` |
+| `reason` | `string` |
+
 ### POST `/ledger/refund-decisions`
 
 `POST /ledger/refund-decisions` records the refund of a payment, from the merchant and the fee revenue to the wallet of the payer, on the side of its payout that the ledger decides. Only payment-service calls it, for every refund.
@@ -6204,9 +6320,46 @@ Response body: `object`
 | `payments[].sweepAttempts` | `int32` |
 | `total` | `int64` |
 
+### GET `/payment/old-payouts/closure`
+
+`GET /payment/old-payouts/closure` says whether the old way of paying a merchant is closed on both sides, by whom and when, and which side is left, for the cutover of [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073). It changes nothing: it reads [the ledger](#get-ledgerpayoutssingle-grant-closure) and [banking-service](#get-bankingold-payout-senderclosure). Only for the staff, or 403 `OLD_PAYOUT_CLOSURE_ONLY_FOR_STAFF`. The admin console routes it for the role `admin`.
+
+- `ledger.state` and `banking.state` are `CLOSED`, `OPEN` or `NOT_READ`, the last when that service did not answer. With `CLOSED` come the values of the row of that side, `refused`, what was turned away since, and `lastRefusedAt`.
+- `remaining` lists `LEDGER` and `BANKING` for each side that is not `CLOSED`, a side that was not read too. `closed` is true only when it is empty.
+- `payoutsStoppedByTheStaff` is what the ledger says about the stop of every payout, and null when the ledger was not read.
+- `remaining` with `BANKING` alone means that [the closure](#post-paymentold-payoutsclosure) stopped half way: send it again.
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `banking` | `object` |
+| `banking.closedAt` | `instant` |
+| `banking.reasonCode` | `string` |
+| `banking.reference` | `string or null` |
+| `banking.service` | `string` |
+| `banking.staff` | `string` |
+| `banking.lastRefusedAt` | `instant or null` |
+| `banking.refused` | `int64` |
+| `banking.state` | `one of CLOSED, OPEN, NOT_READ` |
+| `closed` | `boolean` |
+| `ledger` | `object` |
+| `ledger.closedAt` | `instant` |
+| `ledger.reasonCode` | `string` |
+| `ledger.reference` | `string or null` |
+| `ledger.service` | `string` |
+| `ledger.staff` | `string` |
+| `ledger.lastRefusedAt` | `instant or null` |
+| `ledger.refused` | `int64` |
+| `ledger.state` | `one of CLOSED, OPEN, NOT_READ` |
+| `payoutsStoppedByTheStaff` | `boolean or null` |
+| `remaining` | `list of string` |
+
 ### GET `/payment/old-payouts/forecast`
 
-`GET /payment/old-payouts/forecast?days=<n>` says for each merchant how many payments would wait for one batch after the payouts were stopped for `days` days, for the cutover of [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073), by the number of the merchant. It changes nothing and asks no other service. Only for the staff, or 403 `OLD_PAYOUT_FORECAST_ONLY_FOR_STAFF`, and the gateway has no route to it. When the database could not be read the answer is 503. The reason for the way it counts is in decision [0308](decisions/0308-the-forecast-of-a-merchant-adds-its-busiest-day-for-each-day-of-the-stop.md).
+`GET /payment/old-payouts/forecast?days=<n>` says for each merchant how many payments would wait for one batch after the payouts were stopped for `days` days, for the cutover of [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073), by the number of the merchant. It changes nothing and asks no other service. Only for the staff, or 403 `OLD_PAYOUT_FORECAST_ONLY_FOR_STAFF`. The admin console routes it for the role `admin`. When the database could not be read the answer is 503. The reason for the way it counts is in decision [0308](decisions/0308-the-forecast-of-a-merchant-adds-its-busiest-day-for-each-day-of-the-stop.md).
 
 - `days` is required, once, 1 to 31 calendar days, or 400 `INVALID_FORECAST_DAYS`. `size` is 1 to 200, 50 when it is not sent, and `after` the `nextAfter` of the page before, or 400 `INVALID_QUEUE_PAGE`.
 - A merchant is in it when it has a payment that is `PAID`, or one that is `SETTLED` and was approved in the last 28 days of the business zone.
@@ -6232,7 +6385,7 @@ Response body: `object`
 
 ### GET `/payment/old-payouts/preview`
 
-`GET /payment/old-payouts/preview` says for each merchant what the cutover of [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073) would do with its payouts of the old sender, the one that sends one transfer for each payment, by the number of the merchant. It changes nothing and asks no other service. Only for the staff, or 403 `OLD_PAYOUT_PREVIEW_ONLY_FOR_STAFF`, and the gateway has no route to it. When the database could not be read the answer is 503.
+`GET /payment/old-payouts/preview` says for each merchant what the cutover of [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073) would do with its payouts of the old sender, the one that sends one transfer for each payment, by the number of the merchant. It changes nothing and asks no other service. Only for the staff, or 403 `OLD_PAYOUT_PREVIEW_ONLY_FOR_STAFF`. The admin console routes it for the role `admin`. When the database could not be read the answer is 503.
 
 - A payment is in it when it has no row of `payout_preparation` and either is `PAID` with a payout amount, or has an attempt that proves nothing, whatever the state of the payment. A merchant without such a payment is not listed.
 - `size` is 1 to 200, 50 when it is not sent, and `after` the `nextAfter` of the page before, or 400 `INVALID_QUEUE_PAGE`.
@@ -6253,7 +6406,7 @@ Response body: `object`
 
 ### GET `/payment/payout-accounts/preview`
 
-`GET /payment/payout-accounts/preview` says for each admitted merchant whether it can be given a [payout account](#post-bankingpayout-accountsmerchantiddesignationpreview) from its current funding account, by the number of the merchant. It changes nothing. Only for the staff, or 403 `PAYOUT_ACCOUNT_PREVIEW_ONLY_FOR_STAFF`, and the gateway has no route to it. A merchant that was not admitted is not in it, because it is neither paid nor moved.
+`GET /payment/payout-accounts/preview` says for each admitted merchant whether it can be given a [payout account](#post-bankingpayout-accountsmerchantiddesignationpreview) from its current funding account, by the number of the merchant. It changes nothing. Only for the staff, or 403 `PAYOUT_ACCOUNT_PREVIEW_ONLY_FOR_STAFF`. The admin console routes it for the role `admin`. A merchant that was not admitted is not in it, because it is neither paid nor moved.
 
 - `size` is 1 to 200, 50 when it is not sent, and `after` the `nextAfter` of the page before, or 400 `INVALID_QUEUE_PAGE`.
 - `counts` counts the merchants of this page by `outcome`. The counts of all pages together are the counts of all merchants.
@@ -7459,9 +7612,59 @@ Response body: `object`
 | `refundId` | `int64` |
 | `state` | `one of OPEN, ACCEPTED, NOT_COMPARED, STILL_OPEN, CLEARED` |
 
+### POST `/payment/old-payouts/closure`
+
+`POST /payment/old-payouts/closure` closes the old way of paying a merchant for good: [the single grant](flow-states.md#the-closure-of-the-single-grant) at the ledger first, then [the old payout sender](flow-states.md#the-closure-of-the-old-payout-sender) at banking-service, for the cutover of [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073). It cannot be undone, and nothing reopens either side. Only a staff member with the role `settlement-admin`, or 403 `OLD_PAYOUT_CLOSURE_NEEDS_AN_ADMIN`. The admin console routes it for the role `admin` and passes the roles of the token, so the caller holds `admin` and `settlement-admin`. Decision [0315](decisions/0315-one-request-closes-the-old-payouts-at-the-ledger-first-and-only-under-the-stop.md) says why the order is this one.
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `runId` | `string` |
+| `irreversible` | `boolean` |
+| `reasonCode` | `string` |
+| `reason` | `string` |
+| `reference` | `string` |
+
+- `runId`, `reasonCode`, `reason` and `reference` are as for [the handover](#post-paymentold-payoutspaymentidhandover), and both rows keep the staff member with them.
+- `irreversible` has to be `true`, or 400 `OLD_PAYOUT_CLOSURE_NOT_CONFIRMED` and nothing changed. It keeps a body that was written for the handover from closing anything.
+- 409 `OLD_PAYOUT_CLOSURE_OVER_A_BATCH`, and nothing changed, while the ledger is open and a merchant has more `PAID` payments than the 10,000 one batch carries. `merchantIds` names the first 20. After the closure such a merchant would get no batch at all, so its payments are paid the old way first. [The forecast](#get-paymentold-payoutsforecast) says the same for the days ahead, which this request does not judge.
+- 409 `OLD_PAYOUT_CLOSURE_NEEDS_THE_STOP`, and nothing changed on either side, while the staff did not stop every payout. The ledger decides this under its own locks, see [its closure](#post-ledgerpayoutssingle-grant-closure), and banking-service is not asked.
+- 503 when the payments that wait could not be counted. Nothing changed.
+
+Otherwise the answer is 200 with `runId` and a `decision`.
+
+| `decision` | With | Meaning |
+| --- | --- | --- |
+| `CLOSED` | `ledger`, `banking` | Both sides are closed. Each object is the row that side keeps: `closedAt`, `staff`, `reasonCode`, `reference` and `service`. They name the first request that closed that side, which can be another person than the caller |
+| `ASKED` | `waitsFor`, and `ledger` once it is closed | Not finished. `LEDGER_NOT_ANSWERED`: the ledger did not answer, and banking-service was not asked. It may have closed or not, [the read](#get-paymentold-payoutsclosure) says which. `BANKING_NOT_ANSWERED`: the ledger is closed and banking-service did not answer. Send the same request again |
+
+- The same request sent again ends what an earlier one left, whoever sends it and with whatever reason: a side that is closed keeps its first row and is not written again.
+- Once the ledger is closed the request goes on to banking-service without the two checks above, also when the stop was lifted meanwhile. Between the two steps the old sender still runs but gets no grant, so no payout leaves the old way, and the batches wait for banking-service: nothing is paid twice, and nothing is paid until the request is sent again.
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `banking` | `object` |
+| `banking.closedAt` | `instant` |
+| `banking.reasonCode` | `string` |
+| `banking.reference` | `string or null` |
+| `banking.service` | `string` |
+| `banking.staff` | `string` |
+| `decision` | `one of CLOSED, ASKED` |
+| `ledger` | `object` |
+| `ledger.closedAt` | `instant` |
+| `ledger.reasonCode` | `string` |
+| `ledger.reference` | `string or null` |
+| `ledger.service` | `string` |
+| `ledger.staff` | `string` |
+| `runId` | `string` |
+| `waitsFor` | `string` |
+
 ### POST `/payment/old-payouts/{paymentId}/handover`
 
-`POST /payment/old-payouts/{paymentId}/handover` hands the payout of one payment over from the old sender, the one that sends one transfer for each payment, to the batches, for the cutover of [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073). Only a staff member with the role `settlement-admin`, or 403 `OLD_PAYOUT_HANDOVER_NEEDS_AN_ADMIN`, and the gateway has no route to it. The [states](flow-states.md#the-mark-of-a-handover-at-the-payment) say what each step keeps.
+`POST /payment/old-payouts/{paymentId}/handover` hands the payout of one payment over from the old sender, the one that sends one transfer for each payment, to the batches, for the cutover of [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073). Only a staff member with the role `settlement-admin`, or 403 `OLD_PAYOUT_HANDOVER_NEEDS_AN_ADMIN`. The admin console routes it for the role `admin` and passes the roles of the token, so the caller holds `admin` and `settlement-admin`. The [states](flow-states.md#the-mark-of-a-handover-at-the-payment) say what each step keeps.
 
 Request body: `object`
 
@@ -7504,7 +7707,7 @@ Response body: `object`
 
 ### POST `/payment/payout-accounts/seed`
 
-`POST /payment/payout-accounts/seed` fixes, for one page of the merchants that were admitted before `PAYMENT_DESIGNATE_PAYOUT_ACCOUNTS` was on, the funding account each is paid to now as its first payout account, for the cutover of [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073). It writes rows of `first_payout_account` with the source `SEED` and asks banking-service to designate nothing: the job [`designate-first-payout-accounts`](flow-states.md#the-first-payout-account-of-a-merchant) hands each row over. Only a staff member with the role `settlement-admin`, or 403 `PAYOUT_ACCOUNT_SEED_NEEDS_AN_ADMIN`, and the gateway has no route to it. Decision [0312](decisions/0312-a-seed-fixes-the-first-payout-account-and-a-refused-merchant-names-its-own.md).
+`POST /payment/payout-accounts/seed` fixes, for one page of the merchants that were admitted before `PAYMENT_DESIGNATE_PAYOUT_ACCOUNTS` was on, the funding account each is paid to now as its first payout account, for the cutover of [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073). It writes rows of `first_payout_account` with the source `SEED` and asks banking-service to designate nothing: the job [`designate-first-payout-accounts`](flow-states.md#the-first-payout-account-of-a-merchant) hands each row over. Only a staff member with the role `settlement-admin`, or 403 `PAYOUT_ACCOUNT_SEED_NEEDS_AN_ADMIN`. The admin console routes it for the role `admin` and passes the roles of the token, so the caller holds `admin` and `settlement-admin`. Decision [0312](decisions/0312-a-seed-fixes-the-first-payout-account-and-a-refused-merchant-names-its-own.md).
 
 Query parameters:
 

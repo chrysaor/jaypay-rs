@@ -8,6 +8,7 @@ Unreleased decisions stay here until their release ships. The release column nam
 
 | # | Decision | Release | Status | Evidence |
 | --- | --- | --- | --- | --- |
+| [0315](0315-one-request-closes-the-old-payouts-at-the-ledger-first-and-only-under-the-stop.md) | One request closes the old payouts, at the ledger first and only under the stop | 0.23.0 (unreleased) | accepted | [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073) |
 | [0313](0313-a-first-payout-account-that-was-asked-is-confirmed-and-a-refused-payout-account-is-told.md) | A first payout account that was asked is confirmed, and a refused payout account is told | 0.23.0 (unreleased) | accepted | [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073) |
 | [0312](0312-a-seed-fixes-the-first-payout-account-and-a-refused-merchant-names-its-own.md) | A seed fixes the first payout account and a refused merchant names its own | 0.23.0 (unreleased) | accepted | [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073) |
 | [0311](0311-a-payout-account-is-designated-only-after-the-old-sender-is-closed.md) | A payout account is designated only after the old sender is closed | 0.23.0 (unreleased) | accepted | [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073) |
