@@ -68,7 +68,7 @@ Then send the request with a new UUID as `runId`, the one of the whole cutover, 
 | --- | --- | --- |
 | 200 `CLOSED` | Both sides are closed. `ledger` and `banking` say who closed each and when, which is the first request that got there and can be another person | Go on with [the order of the switches](#the-order-of-the-switches) |
 | 200 `ASKED`, `waitsFor` `LEDGER_NOT_ANSWERED` | The ledger did not answer. It may have closed or not, and the bank was not asked | Read `GET /payment/old-payouts/closure`, then send the same request again |
-| 200 `ASKED`, `waitsFor` `BANKING_NOT_ANSWERED` | The ledger is closed and the bank is not. The old sender gets no grant, so nothing is paid the old way, and no payout account is designated yet | Send the same request again until it answers `CLOSED`. Do not lift the stop before |
+| 200 `ASKED`, `waitsFor` `BANKING_NOT_ANSWERED` | The ledger is closed and the bank is not. The old sender of this release asks the ledger for no grant, so only the stop holds it, and no payout account is designated yet | Send the same request again until it answers `CLOSED`. Do not lift the stop before |
 | 409 `OLD_PAYOUT_CLOSURE_NEEDS_THE_STOP` | No stop of the staff on every payout was open when the ledger looked. Nothing changed on either side | Stop every payout and send it again |
 | 409 `OLD_PAYOUT_CLOSURE_OVER_A_BATCH` | A merchant in `merchantIds` waits for more than the 10,000 payments of one batch. Nothing changed | Lift the stop, let the old sender pay those merchants, stop again and send it again |
 | 400 `OLD_PAYOUT_CLOSURE_NOT_CONFIRMED` | `irreversible` was not `true`. Nothing changed | Send it only when the closure is meant |
@@ -130,6 +130,30 @@ After the closure, read `GET /banking/old-payout-sender/transfers` with the requ
 - `NOT_SENT` for every attempt is the evidence that a payout can be handed over. It is given only while `closed` is true.
 - `MOVED` is a payout that ends the old way.
 - `NOTHING` is no evidence. A `PENDING` row is settled by `POST /banking/firmbanking/inquire` or by a person, a bank that did not answer is asked again, and a record that disagrees with the bank is compared with the statement. The cutover waits for each.
+
+### After a restore of a database
+
+A backup of banking-service from before the closure brings the old sender back open, while the ledger stays closed. `GET /payment/old-payouts/closure` then answers `closed` false with `remaining` `BANKING`, the same as a closure that never reached the bank. The restored database has no row of `old_payout_sender_closure`, no payout account, no attempt of a batch and no record of a transfer that was made after the backup.
+
+What holds meanwhile:
+
+- An old payout, a request id that starts with `settlement-`, is booked and sent again by a restored bank that is open, under the same request id. banking-service sends a transfer once by its own row, and the restore took that row. Whether the money moves a second time is then decided by the bank alone, which answers one request id once. The old sender of this release asks the ledger for no grant, so the closed single grant does not hold it. Only the stop of every payout does.
+- A batch that left before the restore is not sent again. `POST /banking/payout-batches/{batchId}/prepare` answers 409 and the inquiry 404 until an account is designated and its two banking days passed. After that banking-service asks the bank under the request id of the batch before it sends, finds the transfer and keeps it as a movement to book.
+- A payout that moved after the backup is never `NOT_SENT`: the record is gone, the bank still has the transfer, and the proof is `NOTHING` before and after the second closure. Its handover waits with `TRANSFER_NOT_PROVED`.
+- No payout account is designated or changed while the bank is open, 409 `OLD_PAYOUT_SENDER_NOT_CLOSED`. Every merchant waits with `ACCOUNT_NOT_REGISTERED`.
+
+The order:
+
+1. Stop every payout before banking-service takes traffic again, see [the stop](payout-stop.md), and read `GET /settlement/payout-stop`. Keep `PAYMENT_PREPARE_PAYOUTS` and the old sender as they were at the incident.
+2. Read `GET /payment/old-payouts/closure`. With `remaining` `BANKING`, send [the closure of the old payouts](#close-the-old-payouts) again with the `runId` of the cutover and the reference of the incident. The ledger keeps its first row and the bank writes a new one, with the time of now. Go on only after 200 `CLOSED`.
+3. List what the restore lost. For every payout of the old sender that payment-service keeps as sent or unconfirmed, read [what its transfers prove](#what-a-transfer-of-the-old-sender-proves). `NOTHING` for a request that payment-service sent after the backup is a transfer to compare with the statement of the bank by a person. The inquiry does not replace the comparison: banking-service answers `NO_TRANSFER` for a request whose row the restore took, which says nothing of the money.
+4. Designate the payout accounts again. A merchant whose row of `first_payout_account` is open is designated by the next run. A merchant whose row already ended as `DESIGNATED` is not asked again by the job, by the seed or by the route of the merchant, and the change at the bank needs a designation: such a merchant has no route in this release and waits, see [the limits](../limitations.md). Every new designation waits its two banking days again.
+5. Read the batches that were open at the incident on the Payout batches page. A batch whose transfer the bank holds is booked by the next run after its account is eligible. A batch the bank does not know leaves only by a new grant of the ledger.
+6. Lift the stop when the queries of [Before the switch](#before-the-switch) and [the two checks](#the-two-checks-after-the-handovers) agree, and no payout of step 3 is open.
+
+With the bank that this repository runs, the records of the bank are tables of the same database and go back with it. A transfer that left after the backup is then unknown to everyone, the proof says `NOT_SENT` after the second closure and a batch leaves again by a new grant. No test and no rehearsal with this bank shows what a real bank answers, so step 3 compares with the statement and not with the proof alone.
+
+A restore of money-service loses the closure of the single grant, the handovers and the batches of after the backup. Follow [a payout control after a recovery](payout-control-incarnation.md) first: nothing is paid before its adoption. Then send the closure of the old payouts again under the stop of its step 2. payment-service keeps `old_payout_handover` and answers a handover that ended from its own row, without asking the ledger again, so a payout that was handed over after the backup is in no batch of the restored ledger: list those rows by `handed_over_at` after the time of the backup and bring them to the owner. No test restores the database of money-service or of payment-service in the middle of a cutover.
 
 ### Before the switch
 
