@@ -28,20 +28,22 @@ def register(db, scope, initial, reference, ledger, marker, plans, receipts, unl
                    dependencies=sorted(targets.values()), catalog=[], references={}, policy=revision([]),
                    date=now.date().isoformat(), scope=scope, inputs=revision(plans), receipts=launches,
                    trace=revision([initial, reference, ledger, marker]), unlisted=unlisted)
-    slot = Slot("lab", context, expected, timestamp(plans["A"]["starts"]), timestamp(plans["A"]["deadline"]))
+    slot = Slot(plans["A"]["batch"], context, expected, timestamp(plans["A"]["starts"]), timestamp(plans["A"]["deadline"]))
     require(slot.register(db) == "t")
     db(f"""INSERT INTO coverage(batch, reference, reports, checkpoint)
-           VALUES ('lab', {literal(reference)}, '{{}}', {literal(initial)}::jsonb #>> '{{}}')""")
+           VALUES ('{slot.batch}', {literal(reference)}, '{{}}', {literal(initial)}::jsonb #>> '{{}}')""")
     return slot
 
 
 def record(source, plan, report, receipt, now):
+    batch = plan["batch"]
+    require(batch.isascii() and batch.isalnum())
     try:
         part = dict(check_report(plan, source, report, receipt, now), receipt=receipt)
     except ValueError as error:
         require(str(error) in ("invalid_reports", "unsupported", "scanner_errors", "db_errors"))
-        return f"SELECT record_part('lab',NULL,NULL,NULL,'{error}')"
-    return f"SELECT record_part('lab','{source}','{plan_target(plan)}',{literal(part)},NULL)"
+        return f"SELECT record_part('{batch}',NULL,NULL,NULL,'{error}')"
+    return f"SELECT record_part('{batch}','{source}','{plan_target(plan)}',{literal(part)},NULL)"
 
 
 def notices(db, categories):
@@ -62,29 +64,31 @@ def notices(db, categories):
 
 def exercise(db, scope, initial, reference, observed, ledger, marker, plans, reports, receipts, now,
              granted, fault=None):
-    for schema in ("runtime_coverage", "runtime_multi"):
-        db(Path(__file__).with_name(schema + ".sql").read_text())
+    if db("SELECT to_regclass('scan_parts') IS NULL") == "t":
+        for schema in ("runtime_coverage", "runtime_multi"):
+            db(Path(__file__).with_name(schema + ".sql").read_text())
     try:
         unlisted = classify(scope, initial, reference, observed, ledger, marker, plans)
     except INVALID:
         unlisted = None
     slot = register(db, scope, initial, reference, ledger, marker, plans, receipts, unlisted, now)
-    reader, _, cursor = json.loads(db("SELECT resume_trace('lab')"))
+    batch = slot.batch
+    reader, _, cursor = json.loads(db(f"SELECT resume_trace('{batch}')"))
 
     def finish(at=now):
-        return db(f"SELECT finish_multi('lab','{reader}',{allowed(granted)},'{at.isoformat()}')")
+        return db(f"SELECT finish_multi('{batch}','{reader}',{allowed(granted)},'{at.isoformat()}')")
 
     def append(index):
         event = observed[index]
-        return db(f"SELECT record_event('lab','{reader}',{index},{literal(cursor)}::jsonb #>> '{{}}',"
+        return db(f"SELECT record_event('{batch}','{reader}',{index},{literal(cursor)}::jsonb #>> '{{}}',"
                   f"{literal(event)},{allowed(granted)})")
 
     if unlisted is None:
-        db("SELECT record_part('lab',NULL,NULL,NULL,'unresolved')")
+        db(f"SELECT record_part('{batch}',NULL,NULL,NULL,'unresolved')")
     else:
         for index, item in enumerate(observed[:-1]):
             if append(index) != "t":
-                return db("SELECT state FROM intakes WHERE batch='lab'")
+                return db(f"SELECT state FROM intakes WHERE batch='{batch}'")
             if item["kind"] != "LIST":
                 cursor = item["version"]
         with ThreadPoolExecutor(max_workers=2) as pool:
@@ -92,7 +96,7 @@ def exercise(db, scope, initial, reference, observed, ledger, marker, plans, rep
             frozen = append(len(observed) - 1)
             require(early.result() in ("collecting", "held"))
         if frozen != "t":
-            return db("SELECT state FROM intakes WHERE batch='lab'")
+            return db(f"SELECT state FROM intakes WHERE batch='{batch}'")
 
     names = [source + ":" + key for source, keys in SOURCES.items() for key in keys]
     candidates = dict(reports)
@@ -115,7 +119,7 @@ def exercise(db, scope, initial, reference, observed, ledger, marker, plans, rep
     conflict = (not set(candidates) <= set(names) or not set(receipts) <= set(names)
                 or len(attempts) != len(receipts))
     if conflict:
-        db("SELECT record_part('lab',NULL,NULL,NULL,'conflict')")
+        db(f"SELECT record_part('{batch}',NULL,NULL,NULL,'conflict')")
     for name, statement in statements.items():
         if name == "runtime:C" and fault == "conflict":
             changed = deepcopy(reports[name])
@@ -134,12 +138,12 @@ def exercise(db, scope, initial, reference, observed, ledger, marker, plans, rep
             continue
         db(statement)
         if name == "daily:A" and fault is None:
-            saved = db("SELECT evidence FROM scan_parts WHERE batch='lab' AND source='daily'")
+            saved = db(f"SELECT evidence FROM scan_parts WHERE batch='{batch}' AND source='daily'")
             require(saved and json.loads(saved)["receipt"] == receipts[name])
             db(statement)
-            require(db("SELECT evidence FROM scan_parts WHERE batch='lab' AND source='daily'") == saved)
+            require(db(f"SELECT evidence FROM scan_parts WHERE batch='{batch}' AND source='daily'") == saved)
     if unlisted is None:
-        return db("SELECT state FROM intakes WHERE batch='lab'")
+        return db(f"SELECT state FROM intakes WHERE batch='{batch}'")
     state = finish()
     if state == "collecting":
         state = finish(slot.deadline)
