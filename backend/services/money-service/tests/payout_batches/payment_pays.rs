@@ -1439,11 +1439,18 @@ async fn money_the_bank_returned_leaves_again_to_another_account_and_not_to_the_
     waits_for(&paying, &instance, "RETURN_NOT_ON_THE_STATEMENT").await;
     the_return_is_on_a_statement(&paying).await;
     waits_for(&paying, &instance, "NEW_ACCOUNT_NEEDED").await;
+    let came_back_from = paying.payout_account_at_the_bank(&merchant).await;
+    assert_eq!(paying.wait_is_of_the_account().await, Some(came_back_from));
     assert_eq!(paying.kept().await, std::slice::from_ref(&returned));
     paying.books_agree(&instance).await;
     let first = paying.joined.register(&merchant, "1002").await;
-    assert_ne!(first, paying.joined.register(&merchant, "1001").await);
+    assert_ne!(first, came_back_from);
+    assert_eq!(
+        came_back_from,
+        paying.joined.register(&merchant, "1001").await
+    );
     waits_for(&paying, &instance, "NEW_ACCOUNT_NEEDED").await;
+    assert_eq!(paying.wait_is_of_the_account().await, Some(came_back_from));
     assert_eq!(first, paying.joined.register(&merchant, "1002").await);
 
     paying.runs(&instance).await;

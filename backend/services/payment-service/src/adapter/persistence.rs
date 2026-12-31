@@ -19,13 +19,13 @@ use crate::{
         ENROLLED_REASON, Equation, FeeRate, FirstPayoutAccount, IssuedKey, KeyAction, KeyChange,
         KeyDigest, LastPayout, MembershipId, Merchant, MerchantPayments, MerchantPayout,
         MerchantPayouts, MerchantReconciliation, MerchantStanding, MerchantStatus, Mismatch,
-        NewPayment, NewSession, OrderId, PaidTwice, Payment, PaymentBooks, PaymentStatus, Payout,
-        PayoutAttempt, PayoutSituation, PayoutStatus, PayoutsToHandle, Period, PreparedPayout,
-        Price, QuoteDiscard, Reason, ReceivedFilter, ReceivedPayment, ReconcileEvery,
-        ReconcileSchedule, RecordedChange, RepresentativeName, RequestId, ReturnUrl,
-        ReturnWalkPlace, ReturnsTold, Sales, ScheduleChange, SessionId, SettlementHold,
-        StatisticsUnit, StoredMismatch, Term, TermChange, TimeZoneName, UnpaidPayment,
-        UnpaidReason, ledger_check::cut, unpaid_by_reason,
+        NewPayment, NewPayoutAccountNeeded, NewSession, OrderId, PaidTwice, Payment, PaymentBooks,
+        PaymentStatus, Payout, PayoutAccountId, PayoutAttempt, PayoutSituation, PayoutStatus,
+        PayoutsToHandle, Period, PreparedPayout, Price, QuoteDiscard, Reason, ReceivedFilter,
+        ReceivedPayment, ReconcileEvery, ReconcileSchedule, RecordedChange, RepresentativeName,
+        RequestId, ReturnUrl, ReturnWalkPlace, ReturnsTold, Sales, ScheduleChange, SessionId,
+        SettlementHold, StatisticsUnit, StoredMismatch, Term, TermChange, TimeZoneName,
+        UnpaidPayment, UnpaidReason, ledger_check::cut, unpaid_by_reason,
     },
     domain::{
         ApprovalDecision, ApprovalReason, DebitVoiding, KeyHolder, KeyScope, ReasonCode,
@@ -2331,9 +2331,14 @@ impl Merchants for PgStore {
                      noted.merchant_id IS NOT NULL AS payout_account_noted, \
                      noted.outcome AS payout_account_outcome, \
                      noted.last_answer AS payout_account_answer, \
+                     refused.account_id AS new_account_needed_for, \
+                     refused.since AS new_account_needed_since, \
                      suspension.* FROM merchant \
                      JOIN merchant_admission USING (merchant_id) \
                      LEFT JOIN first_payout_account noted USING (merchant_id) \
+                     LEFT JOIN payout_batch_wait refused \
+                       ON refused.merchant_id = merchant.merchant_id \
+                         AND refused.reason = 'NEW_ACCOUNT_NEEDED' AND refused.account_id IS NOT NULL \
                      LEFT JOIN LATERAL (SELECT ",
                     change_columns!(),
                     " FROM merchant_term_change \
@@ -2361,7 +2366,16 @@ impl Merchants for PgStore {
         } else {
             None
         };
+        let refused_for: Option<i64> = row.try_get("new_account_needed_for").map_err(failed)?;
+        let refused_since: Option<OffsetDateTime> =
+            row.try_get("new_account_needed_since").map_err(failed)?;
         Ok(Some(MerchantStanding {
+            new_payout_account_needed: refused_for.zip(refused_since).map(|(account, since)| {
+                NewPayoutAccountNeeded {
+                    account: PayoutAccountId(account),
+                    since,
+                }
+            }),
             first_payout_account,
             merchant: merchant(&row)?,
             suspension: suspended.map(|_| recorded_change(&row)).transpose()?,

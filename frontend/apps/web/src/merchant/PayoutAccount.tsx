@@ -72,7 +72,16 @@ function withoutAnAccount(first: Merchant['payoutAccount']) {
   }
 }
 
-function Current({ account, readAt }: { account: PayoutAccountDetail; readAt: number }) {
+type Refusals = { read: true; since: string | null } | { read: false }
+
+function refusalsOf(account: PayoutAccountDetail, merchant: Merchant | null | undefined, failed: boolean): Refusals | null {
+  if (failed) return { read: false }
+  if (merchant === undefined) return null
+  const needed = merchant?.newPayoutAccountNeeded
+  return { read: true, since: needed?.accountId === account.accountId ? needed.since : null }
+}
+
+function Current({ account, readAt, refusals }: { account: PayoutAccountDetail; readAt: number; refusals: Refusals | null }) {
   const waits = Date.parse(account.eligibleAt) > readAt
   return (
     <Card title="Payout account">
@@ -93,6 +102,15 @@ function Current({ account, readAt }: { account: PayoutAccountDetail; readAt: nu
         ) : null}
       </dl>
       {waits ? <p className="notice notice-info">Nothing is paid out to you until {formatDateTime(account.eligibleAt)}.</p> : null}
+      {refusals?.read === true && refusals.since !== null ? (
+        <p className="notice notice-error">
+          The bank did not take the payouts JayPay sent to this account. Nothing is paid out to you until you change to another account below. Your payouts have
+          waited for it since {formatDateTime(refusals.since)}.
+        </p>
+      ) : null}
+      {refusals?.read === false ? (
+        <p className="notice notice-info">JayPay could not check whether the bank takes payouts to this account. Reload this page to check again.</p>
+      ) : null}
     </Card>
   )
 }
@@ -129,7 +147,7 @@ export function PayoutAccount() {
     <>
       {account.isPending || merchant.isPending ? <p className="muted">Loading...</p> : null}
       <ErrorNotice error={account.error ?? merchant.error} />
-      {now ? <Current account={now} readAt={account.dataUpdatedAt} /> : null}
+      {now ? <Current account={now} readAt={account.dataUpdatedAt} refusals={refusalsOf(now, merchant.data, merchant.isError)} /> : null}
       {known && now === null && !naming ? (
         <Card title="Payout account">
           <p className="muted">{withoutAnAccount(first)}</p>

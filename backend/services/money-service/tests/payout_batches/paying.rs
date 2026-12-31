@@ -580,6 +580,24 @@ impl Paying {
         .unwrap()
     }
 
+    pub(super) async fn wait_is_of_the_account(&self) -> Option<i64> {
+        sqlx::query_scalar("SELECT account_id FROM payout_batch_wait")
+            .fetch_one(self.pay.pool())
+            .await
+            .unwrap()
+    }
+
+    pub(super) async fn payout_account_at_the_bank(&self, merchant: &str) -> i64 {
+        sqlx::query_scalar(
+            "SELECT account_id FROM payout_designation WHERE merchant_id = $1 \
+             ORDER BY revision DESC LIMIT 1",
+        )
+        .bind(merchant.parse::<i64>().unwrap())
+        .fetch_one(self.joined.bank.pool())
+        .await
+        .unwrap()
+    }
+
     pub(super) async fn waits_for_the_batch(&self) -> Option<Uuid> {
         sqlx::query_scalar("SELECT waits_for FROM payout_batch_wait")
             .fetch_one(self.pay.pool())

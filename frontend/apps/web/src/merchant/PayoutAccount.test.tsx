@@ -41,7 +41,7 @@ const noAccount = { status: 404, body: { error: 'PAYOUT_ACCOUNT_NOT_DESIGNATED',
 const refusedFor = (reason?: string) => ({ body: { ...merchant, payoutAccount: { state: 'REFUSED', reason } } })
 const refusal = (status: number, error: string, more: object = {}) => ({ status, body: { error, message: 'The words of the server.', ...more } })
 
-type Served = Record<string, Reply>
+type Served = Record<string, Reply | Promise<Reply>>
 
 function open(routes: Served) {
   const requests = fakeServer((request) => routes[`${request.method} ${request.url}`] ?? { status: 500 })
@@ -288,5 +288,57 @@ describe('the payout account of a merchant', () => {
 
     expect(await screen.findByRole('alert')).toHaveTextContent(/does not take payout accounts yet/)
     expect(form.getByLabelText('Account number')).toHaveValue('987-654')
+  })
+  const needed = (accountId: string) => ({ body: { ...merchant, newPayoutAccountNeeded: { accountId, since: '2026-12-29T00:10:00Z' } } })
+  const refusedByTheBank = /The bank did not take the payouts JayPay sent to this account/
+
+  test('an account the bank takes no payout to says so, and that nothing is paid out until it is changed', async () => {
+    open({ [accountRoute]: { body: account }, [merchantRoute]: needed('7') })
+
+    const now = await region('Payout account')
+    expect(await now.findByText(refusedByTheBank)).toHaveTextContent(/Nothing is paid out to you until you change to another account below/)
+    expect((await region(changing)).getByLabelText('Account number')).toBeRequired()
+  })
+
+  test('a refusal that is about another account than the one shown says nothing', async () => {
+    open({ [accountRoute]: { body: account }, [merchantRoute]: needed('6') })
+
+    const now = await region('Payout account')
+    expect(await now.findByText('****3456')).toBeInTheDocument()
+    await screen.findByText(/top up from stays as it is/)
+    expect(now.queryByText(refusedByTheBank)).not.toBeInTheDocument()
+    expect(now.queryByText(/could not check/)).not.toBeInTheDocument()
+  })
+
+  test('the refusal is gone once the merchant changed to another account, without another read', async () => {
+    const { user } = open({ [accountRoute]: { body: account }, [merchantRoute]: needed('7'), [changeRoute]: { body: other } })
+
+    const form = await enter(user, changing)
+    expect(await (await region('Payout account')).findByText(refusedByTheBank)).toBeInTheDocument()
+    await user.click(form.getByLabelText(confirmation))
+    await user.click(form.getByRole('button', { name: 'Change account' }))
+
+    const now = await region('Payout account')
+    expect(await now.findByText('****7654')).toBeInTheDocument()
+    expect(now.queryByText(refusedByTheBank)).not.toBeInTheDocument()
+  })
+
+  test('when the refusals cannot be read, the account and the form stay and the page says that it does not know', async () => {
+    open({ [accountRoute]: { body: account }, [merchantRoute]: { status: 500 } })
+
+    const now = await region('Payout account')
+    expect(await now.findByText('****3456')).toBeInTheDocument()
+    expect(await now.findByText(/JayPay could not check whether the bank takes payouts to this account/)).toBeInTheDocument()
+    expect(now.queryByText(refusedByTheBank)).not.toBeInTheDocument()
+    expect((await region(changing)).getByLabelText('Account number')).toBeRequired()
+  })
+
+  test('while the refusals are still being read, the page says that it is loading and not that there is none', async () => {
+    open({ [accountRoute]: { body: account }, [merchantRoute]: new Promise<Reply>(() => {}) })
+
+    const now = await region('Payout account')
+    expect(await now.findByText('****3456')).toBeInTheDocument()
+    expect(screen.getByText('Loading...')).toBeInTheDocument()
+    expect(now.queryByText(refusedByTheBank)).not.toBeInTheDocument()
   })
 })

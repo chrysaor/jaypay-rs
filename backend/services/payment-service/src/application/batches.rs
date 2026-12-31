@@ -349,7 +349,7 @@ where
         let ready = self.wallet.batch_readiness(&asked, &of).await;
         if ready != BatchAnswer::Ready {
             return self
-                .answered_about_the_batch(&of, ready, today.run, silence)
+                .answered_about_the_batch(&of, account, ready, today.run, silence)
                 .await;
         }
         loop {
@@ -386,7 +386,7 @@ where
         failpoint!(self, BATCH_BEFORE_MAKE);
         let made = self.wallet.make_batch(&asked).await;
         failpoint!(self, BATCH_AFTER_MAKE);
-        self.answered_about_the_batch(&of, made, today.run, silence)
+        self.answered_about_the_batch(&of, account, made, today.run, silence)
             .await
     }
 
@@ -519,6 +519,7 @@ where
     async fn answered_about_the_batch(
         &self,
         of: &MerchantDue,
+        asked_for: PayoutAccountId,
         answer: BatchAnswer,
         run: &(impl HeldRun + Sync),
         silence: &mut Silence,
@@ -565,6 +566,10 @@ where
                 Ok(Went::On)
             }
             BatchAnswer::Waits(wait) => {
+                let wait = BatchWait {
+                    account: Some(asked_for),
+                    ..wait
+                };
                 self.waits_as(&of.merchant, &wait).await?;
                 Ok(Went::On)
             }

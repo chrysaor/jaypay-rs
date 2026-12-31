@@ -769,3 +769,52 @@ async fn only_the_merchant_and_staff_read_its_payments_payouts_and_status() {
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert_eq!(error(&body), "INVALID_MERCHANT_ID");
 }
+
+async fn waits(service: &Payment, merchant: &str, reason: &str, account: Option<i64>) {
+    sqlx::query(
+        "INSERT INTO payout_batch_wait (merchant_id, reason, since, amount, account_id) \
+         VALUES ($1, $2, '2027-01-05T00:01:00Z', 9700, $3) \
+         ON CONFLICT (merchant_id) DO UPDATE SET reason = EXCLUDED.reason, \
+           account_id = EXCLUDED.account_id",
+    )
+    .bind(merchant.parse::<i64>().unwrap())
+    .bind(reason)
+    .bind(account)
+    .execute(service.database.pool())
+    .await
+    .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_merchant_reads_which_payout_account_the_bank_takes_no_payout_to() {
+    let service = Payment::start().await;
+    let merchant = service.merchant().await;
+    let of_the_merchant = || {
+        get(&service, &format!("/merchants/{merchant}"))
+            .header(SITE, "1")
+            .header(MEMBER, &merchant)
+    };
+
+    let nothing_waits = read(&service, of_the_merchant()).await;
+    assert!(
+        nothing_waits.get("newPayoutAccountNeeded").is_none(),
+        "{nothing_waits}"
+    );
+
+    for (reason, account) in [
+        ("OVER_THE_MAXIMUM", Some(7)),
+        ("NEW_ACCOUNT_NEEDED", None),
+        ("A_REASON_OF_LATER", Some(7)),
+    ] {
+        waits(&service, &merchant, reason, account).await;
+        let shown = read(&service, of_the_merchant()).await;
+        assert!(shown.get("newPayoutAccountNeeded").is_none(), "{shown}");
+    }
+
+    waits(&service, &merchant, "NEW_ACCOUNT_NEEDED", Some(7)).await;
+
+    assert_eq!(
+        read(&service, of_the_merchant()).await["newPayoutAccountNeeded"],
+        serde_json::json!({ "accountId": "7", "since": "2027-01-05T00:01:00Z" })
+    );
+}
