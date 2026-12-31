@@ -248,6 +248,8 @@ customerSite:
     - { service: banking, method: GET, path: "/banking/account/[0-9]+" }
     - { service: banking, method: GET, path: "/banking/account/[0-9]+/changes" }
     - { service: banking, method: POST, path: /banking/account/register }
+    - { service: banking, method: GET, path: "/banking/payout-accounts/[0-9]+" }
+    - { service: banking, method: PUT, path: "/banking/payout-accounts/[0-9]+" }
     - { service: money, method: POST, path: /money/member-money }
     - { service: money, moved: wallet, method: POST, path: /money/increase-eda }
     - { service: money, moved: wallet, method: GET, path: "/money/top-ups/[0-9]+" }
@@ -257,6 +259,7 @@ customerSite:
     - { service: payment, method: GET, path: "/payment/history/[0-9]+" }
     - { service: payment, method: GET, path: "/merchants/[0-9]+" }
     - { service: payment, method: PUT, path: "/merchants/[0-9]+/admission" }
+    - { service: payment, method: PUT, path: "/merchants/[0-9]+/payout-account" }
     - { service: payment, method: GET, path: "/merchants/[0-9]+/payments" }
     - { service: payment, method: GET, path: "/merchants/[0-9]+/payments/summary" }
     - { service: payment, method: GET, path: "/merchants/[0-9]+/payouts" }

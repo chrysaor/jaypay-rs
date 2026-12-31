@@ -20,6 +20,15 @@ const account = { registeredBankAccountId: '7', membershipId: '1', bankName: 'Ko
 const admitted = merchant
 const application = { businessNumber: '1234567891', representativeName: 'Kim Daepyo', termsAccepted: true }
 
+const payoutAccount = {
+  accountId: '7',
+  revision: 1,
+  bankName: 'KB Kookmin Bank',
+  bankAccountNumber: '****3456',
+  designatedAt: '2026-12-28T01:02:03Z',
+  eligibleAt: '2026-12-30T00:00:00Z',
+}
+
 type Card = Awaited<ReturnType<typeof region>>
 
 async function fill(user: ReturnType<typeof renderApp>, card: Card, businessNumber = application.businessNumber) {
@@ -136,6 +145,7 @@ describe('the merchant console', () => {
     expect(within(menu).getAllByRole('link').map((link) => link.textContent)).toEqual([
       'Overview',
       'Payments and payouts',
+      'Payout account',
       'Statement',
       'Refunds',
       'Webhooks',
@@ -149,6 +159,14 @@ describe('the merchant console', () => {
     await user.click(screen.getByRole('link', { name: 'Back to wallet' }))
     expect(await screen.findByRole('heading', { name: 'Wallet' })).toBeInTheDocument()
     expect(screen.getByRole('navigation', { name: 'Main menu' })).toBeInTheDocument()
+  })
+
+  test('opens the payout account of the merchant from the menu', async () => {
+    serve({ 'GET /api/banking/banking/payout-accounts/1': { body: payoutAccount } })
+    const user = renderApp('/merchant', { signedIn: true })
+    const menu = await screen.findByRole('navigation', { name: 'Merchant menu' })
+    await user.click(within(menu).getByRole('link', { name: 'Payout account' }))
+    expect(await (await region('Payout account')).findByText('****3456')).toBeInTheDocument()
   })
 
   test('tells a member that is not corporate what it needs and shows no form', async () => {

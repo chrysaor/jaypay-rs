@@ -38,6 +38,10 @@ const other = { ...account, accountId: '8', revision: 4, bankCode: '088', bankNa
 const meanwhile = { ...account, accountId: '9', revision: 5, bankCode: '020', bankName: 'Woori Bank', bankAccountNumber: '****5000' }
 
 const noAccount = { status: 404, body: { error: 'PAYOUT_ACCOUNT_NOT_DESIGNATED', message: 'This merchant has no payout account.' } }
+const switchedOff = (path = '/banking/payout-accounts/1') => ({
+  status: 404,
+  body: { timestamp: '2026-12-31T00:00:00.000Z', status: 404, error: 'Not Found', path },
+})
 const refusedFor = (reason?: string) => ({ body: { ...merchant, payoutAccount: { state: 'REFUSED', reason } } })
 const refusal = (status: number, error: string, more: object = {}) => ({ status, body: { error, message: 'The words of the server.', ...more } })
 
@@ -118,6 +122,33 @@ describe('the payout account of a merchant', () => {
     open({ [accountRoute]: { status: 404 }, [merchantRoute]: refusedFor('NO_FUNDING_ACCOUNT') })
 
     expect(await screen.findByRole('alert')).toHaveTextContent('HTTP 404')
+    noForm()
+  })
+
+  test.each([
+    ['has no decision', merchant],
+    ['still waits for the decision', { ...merchant, payoutAccount: { state: 'WAITING' } }],
+    ['was refused', { ...merchant, payoutAccount: { state: 'REFUSED', reason: 'NO_FUNDING_ACCOUNT' } }],
+  ])('while banking-service keeps no payout accounts, a merchant that %s reads that they are not open, and no error', async (_, body) => {
+    open({ [accountRoute]: switchedOff(), [merchantRoute]: { body } })
+
+    expect(await (await region('Payout account')).findByText(/Payout accounts are not open yet/)).toBeInTheDocument()
+    await waitFor(() => {
+      expect(screen.queryByText('Loading...')).not.toBeInTheDocument()
+    })
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+    noForm()
+  })
+
+  test.each<[string, Reply]>([
+    ['the site, because the gateway has no route', { status: 404, text: '<html><h1>404 Not Found</h1></html>' }],
+    ['a service, about another path', switchedOff('/banking/something-else')],
+    ['a service, with a code', refusal(404, 'SOMETHING_NEW')],
+  ])('a 404 of %s, is an error and not that payout accounts are not open', async (_, reply) => {
+    open({ [accountRoute]: reply, [merchantRoute]: { body: merchant } })
+
+    expect(await screen.findByRole('alert')).toBeInTheDocument()
+    expect(screen.queryByText(/not open yet/)).not.toBeInTheDocument()
     noForm()
   })
 
@@ -259,6 +290,7 @@ describe('the payout account of a merchant', () => {
   })
 
   test.each([
+    [403, 'PAYOUT_ACCOUNT_ONLY_BY_ITS_MERCHANT', /could not confirm that this request came from you/],
     [409, 'OLD_PAYOUT_SENDER_NOT_CLOSED', /does not take payout accounts yet/],
     [400, 'BANK_ACCOUNT_HOLDER_MISMATCH', /in the name of your business/],
     [400, 'BANK_ACCOUNT_SUSPENDED', /suspended/],
@@ -278,6 +310,30 @@ describe('the payout account of a merchant', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent(words)
     expect((await region('Payout account')).getByText('****3456')).toBeInTheDocument()
     expect(form.getByLabelText('Account number')).toHaveValue('987-654')
+  })
+
+  test('a change sent after payout accounts were switched off says that nothing was saved', async () => {
+    const { user } = open({ [accountRoute]: { body: account }, [merchantRoute]: { body: merchant }, [changeRoute]: switchedOff() })
+
+    const form = await enter(user, changing)
+    await user.click(form.getByLabelText(confirmation))
+    await user.click(form.getByRole('button', { name: 'Change account' }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(/does not take payout accounts yet, so nothing was saved/)
+    expect(form.getByLabelText('Account number')).toHaveValue('987-654')
+  })
+
+  test('a first account the service cannot tell is from its merchant says that nothing was saved and whom to ask', async () => {
+    const { user } = open({
+      [accountRoute]: noAccount,
+      [merchantRoute]: refusedFor('NO_FUNDING_ACCOUNT'),
+      [firstRoute]: refusal(403, 'PAYOUT_ACCOUNT_ONLY_BY_ITS_MERCHANT'),
+    })
+
+    const form = await enter(user, naming)
+    await user.click(form.getByRole('button', { name: 'Save payout account' }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent(/could not confirm that this request came from you.*nothing was saved.*contact JayPay/)
   })
 
   test('a first account sent before payout accounts are open says to send it later', async () => {

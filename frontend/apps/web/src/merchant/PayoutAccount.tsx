@@ -8,14 +8,8 @@ import { StatusBadge } from '@jaypay/ui/StatusBadge'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import { findMerchantOf, type Merchant } from '../api/merchant'
-import {
-  changePayoutAccount,
-  findPayoutAccount,
-  keptAccountOf,
-  nameFirstPayoutAccount,
-  type NamedAccount,
-  type PayoutAccountDetail,
-} from '../api/payoutAccount'
+import { changePayoutAccount, findPayoutAccount, nameFirstPayoutAccount, type NamedAccount } from '../api/payoutAccount'
+import { keptAccountOf, payoutAccountsAreSwitchedOff, type PayoutAccountDetail } from '../api/payoutAccountAnswers'
 import { useMerchant } from './useMerchant'
 
 const notOpen = 'JayPay does not take payout accounts yet, so nothing was saved. Send it again later.'
@@ -32,6 +26,8 @@ const whatToDo: Record<string, string> = {
   PAYOUT_ACCOUNTS_NOT_OPEN: notOpen,
   OLD_PAYOUT_SENDER_NOT_CLOSED: notOpen,
   PAYOUT_ACCOUNT_NOT_ANSWERED: outcomeUnknown,
+  PAYOUT_ACCOUNT_ONLY_BY_ITS_MERCHANT:
+    'JayPay could not confirm that this request came from you, so nothing was saved. Sending it again does not help. Please contact JayPay.',
   BANK_ACCOUNT_HOLDER_MISMATCH: 'The bank says someone else holds this account, so it was not saved. Enter an account in the name of your business.',
   BANK_ACCOUNT_SUSPENDED: 'The bank has suspended this account, so it was not saved. Settle it with your bank, or enter another account.',
   BANK_ACCOUNT_UNKNOWN_TO_THE_BANK: 'The bank does not know this account, so it was not saved. Check the bank and the number.',
@@ -55,6 +51,7 @@ const refusedForAnotherReason = 'The bank account you registered could not be us
 
 function explained(error: Error | null) {
   if (error instanceof OutcomeUnknown) return new Error(outcomeUnknown)
+  if (payoutAccountsAreSwitchedOff(error)) return new Error(notOpen)
   if (!(error instanceof ServerError)) return error
   const words = whatToDo[error.code ?? '']
   if (words !== undefined) return new Error(words)
@@ -139,15 +136,21 @@ export function PayoutAccount() {
       await queryClient.invalidateQueries({ queryKey: merchantKey })
     },
   })
-  const now = account.data ?? null
+  const notOpenYet = account.data === 'NOT_OPEN'
+  const now = account.data === 'NOT_OPEN' ? null : (account.data ?? null)
   const first = merchant.data?.payoutAccount
-  const known = account.data !== undefined && (now !== null || merchant.data !== undefined)
+  const known = account.data !== undefined && !notOpenYet && (now !== null || merchant.data !== undefined)
   const naming = known && now === null && first?.state === 'REFUSED'
   return (
     <>
       {account.isPending || merchant.isPending ? <p className="muted">Loading...</p> : null}
       <ErrorNotice error={account.error ?? merchant.error} />
       {now ? <Current account={now} readAt={account.dataUpdatedAt} refusals={refusalsOf(now, merchant.data, merchant.isError)} /> : null}
+      {notOpenYet ? (
+        <Card title="Payout account">
+          <p className="muted">Payout accounts are not open yet, so there is none to show or to change here. You have nothing to do now. Come back later.</p>
+        </Card>
+      ) : null}
       {known && now === null && !naming ? (
         <Card title="Payout account">
           <p className="muted">{withoutAnAccount(first)}</p>

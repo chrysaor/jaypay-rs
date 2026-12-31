@@ -6,6 +6,7 @@ import { MerchantLayout } from './merchant/MerchantLayout'
 import { Overview } from './merchant/Overview'
 import { PaymentDetail } from './merchant/PaymentDetail'
 import { Payments } from './merchant/Payments'
+import { PayoutAccount } from './merchant/PayoutAccount'
 import { Refunds } from './merchant/Refunds'
 import { StatementScreen } from './merchant/StatementScreen'
 import { Webhooks } from './merchant/Webhooks'
@@ -48,6 +49,7 @@ export function App() {
           <Route index element={<Overview />} />
           <Route path="payments" element={<Payments />} />
           <Route path="payments/:publicId" element={<PaymentDetail />} />
+          <Route path="payout-account" element={<PayoutAccount />} />
           <Route path="statement" element={<StatementScreen />} />
           <Route path="refunds" element={<Refunds />} />
           <Route path="webhooks" element={<Webhooks />} />

@@ -10,6 +10,7 @@ import * as members from './members'
 import * as merchant from './merchant'
 import * as money from './money'
 import * as payment from './payment'
+import * as payoutAccount from './payoutAccount'
 import * as remittance from './remittance'
 
 const period = { from: '2026-11-01T00:00:00.000Z', to: '2026-12-01T00:00:00.000Z' }
@@ -61,6 +62,9 @@ const screenCalls: Record<string, () => Promise<unknown>> = {
   issueKey: () => merchant.issueKey('1', ['READ']),
   revokeKey: () => merchant.revokeKey('1', 5),
   findKeyChanges: () => merchant.findKeyChanges('1', {}),
+  findPayoutAccount: () => payoutAccount.findPayoutAccount('1'),
+  changePayoutAccount: () => payoutAccount.changePayoutAccount('1', { bankCode: '088', bankAccountNumber: '1' }, 1),
+  nameFirstPayoutAccount: () => payoutAccount.nameFirstPayoutAccount('1', { bankCode: '088', bankAccountNumber: '1' }),
   findCheckout: () => checkout.findCheckout(sessionId),
   approveCheckout: () => checkout.approveCheckout(sessionId, '1'),
 }
@@ -101,7 +105,7 @@ async function screenRequests() {
 
 describe('the customer site routes of the gateway', () => {
   it('lists every API call the screens make', () => {
-    expect(Object.keys(screenCalls).sort()).toEqual(functionsOf(auth, banking, checkout, members, membership, merchant, money, payment, remittance).sort())
+    expect(Object.keys(screenCalls).sort()).toEqual(functionsOf(auth, banking, checkout, members, membership, merchant, money, payment, payoutAccount, remittance).sort())
   })
 
   it('has exactly one route for each screen request, to the service its path names', async () => {
@@ -122,6 +126,15 @@ describe('the customer site routes of the gateway', () => {
     const table = [...routes(), ...routes('merchantRoutes')]
     expect(table.length).toBeGreaterThan(0)
     for (const { key } of table) expect(key.replaceAll(sessionIdPattern, '[0-9]+'), key).toMatch(/^[A-Z]+ (\/[a-z-]+|\/\[0-9\]\+)+$/)
+  })
+
+  it('opens of the payout accounts only what the merchant itself reads and sends', () => {
+    const opened = [...routes(), ...routes('merchantRoutes')].filter((route) => route.key.includes('payout-account'))
+    expect(opened.map((route) => `${route.service} ${route.key}`)).toEqual([
+      'banking GET /banking/payout-accounts/[0-9]+',
+      'banking PUT /banking/payout-accounts/[0-9]+',
+      'payment PUT /merchants/[0-9]+/payout-account',
+    ])
   })
 
   it('opens the checkout sessions to the server of a merchant on routes that no screen requests', async () => {
