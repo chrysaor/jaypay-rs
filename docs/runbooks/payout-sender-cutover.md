@@ -45,6 +45,8 @@ No row means the old sender is open. After the closure `refused` counts the payo
 
 Every instance of banking-service has to run a release with banking migration `0036` before the row is written. An instance of 0.22.0 neither takes the lock nor reads the row and would still send. Stop those instances and end their sessions first, as the Move rights step says. The row is never deleted: a rollback keeps it, and 0.22.0 ignores a table it does not know.
 
+A payout account is designated and changed only after the row is written. Before it, [the first designation](../api-contract.md#post-bankingpayout-accountsmerchantiddesignation) and [the change](../api-contract.md#put-bankingpayout-accountsmerchantid) answer 409 `OLD_PAYOUT_SENDER_NOT_CLOSED` and write nothing, because the old sender pays to the funding account and does not wait the two banking days. So close the old sender first and designate the merchants after it. A row of `first_payout_account` that was asked before the closure stays open with `last_answer` `HTTP_409` and is designated by the next run after it. The preview of the designations works before the closure.
+
 A payout that was `PENDING` at the closure keeps its row and is not sent again: the request answers 403 and counts as refused, also when the bank moved the money before and the answer was lost. Inquire with its request id. The inquiry settles it by what the bank holds, and the transfer moved at most once.
 
 ### What a transfer of the old sender proves
