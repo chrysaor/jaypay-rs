@@ -1,4 +1,4 @@
-{{- if and .Values.standalone .Values.composeIdentity }}
+{{- if .Values.standalone }}
 apiVersion: gateway.envoyproxy.io/v1alpha1
 kind: EnvoyProxy
 metadata:

@@ -748,6 +748,426 @@ spec:
         - X-JayPay-Service
 
 ---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: EnvoyExtensionPolicy
+metadata:
+  name: gateway-token-banking
+  labels:
+    app.kubernetes.io/name: gateway
+    app.kubernetes.io/part-of: jaypay
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: admin-admin-banking
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: admin-operator-banking
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: admin-viewer-banking
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: web-api-banking
+  lua:
+    - type: Inline
+      inline: |
+        function envoy_on_request(handle)
+          local headers = handle:headers()
+          headers:remove("x-jaypay-service-token")
+          local file = io.open("/var/run/jaypay/service-tokens/banking-service", "r")
+          if file == nil then
+            return
+          end
+          local token = string.gsub(file:read("*a") or "", "%s+$", "")
+          file:close()
+          if token ~= "" then
+            headers:replace("x-jaypay-service-token", token)
+          end
+        end
+
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: EnvoyExtensionPolicy
+metadata:
+  name: gateway-token-event-flow
+  labels:
+    app.kubernetes.io/name: gateway
+    app.kubernetes.io/part-of: jaypay
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: admin-operator-event-flow
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: admin-viewer-event-flow
+  lua:
+    - type: Inline
+      inline: |
+        function envoy_on_request(handle)
+          local headers = handle:headers()
+          headers:remove("x-jaypay-service-token")
+          local file = io.open("/var/run/jaypay/service-tokens/event-flow-service", "r")
+          if file == nil then
+            return
+          end
+          local token = string.gsub(file:read("*a") or "", "%s+$", "")
+          file:close()
+          if token ~= "" then
+            headers:replace("x-jaypay-service-token", token)
+          end
+        end
+
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: EnvoyExtensionPolicy
+metadata:
+  name: gateway-token-membership
+  labels:
+    app.kubernetes.io/name: gateway
+    app.kubernetes.io/part-of: jaypay
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: admin-admin-membership
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: admin-operator-membership
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: admin-viewer-membership
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: web-api-membership
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: web-open-membership
+  lua:
+    - type: Inline
+      inline: |
+        function envoy_on_request(handle)
+          local headers = handle:headers()
+          headers:remove("x-jaypay-service-token")
+          local file = io.open("/var/run/jaypay/service-tokens/membership-service", "r")
+          if file == nil then
+            return
+          end
+          local token = string.gsub(file:read("*a") or "", "%s+$", "")
+          file:close()
+          if token ~= "" then
+            headers:replace("x-jaypay-service-token", token)
+          end
+        end
+
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: EnvoyExtensionPolicy
+metadata:
+  name: gateway-token-money
+  labels:
+    app.kubernetes.io/name: gateway
+    app.kubernetes.io/part-of: jaypay
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: admin-admin-money
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: admin-admin-money-with-roles
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: admin-operator-money
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: admin-operator-money-with-roles
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: admin-viewer-money
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: web-api-money
+  lua:
+    - type: Inline
+      inline: |
+        function envoy_on_request(handle)
+          local headers = handle:headers()
+          headers:remove("x-jaypay-service-token")
+          local file = io.open("/var/run/jaypay/service-tokens/money-service", "r")
+          if file == nil then
+            return
+          end
+          local token = string.gsub(file:read("*a") or "", "%s+$", "")
+          file:close()
+          if token ~= "" then
+            headers:replace("x-jaypay-service-token", token)
+          end
+        end
+
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: EnvoyExtensionPolicy
+metadata:
+  name: gateway-token-money-aggregation
+  labels:
+    app.kubernetes.io/name: gateway
+    app.kubernetes.io/part-of: jaypay
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: admin-viewer-money-aggregation
+  lua:
+    - type: Inline
+      inline: |
+        function envoy_on_request(handle)
+          local headers = handle:headers()
+          headers:remove("x-jaypay-service-token")
+          local file = io.open("/var/run/jaypay/service-tokens/money-aggregation-service", "r")
+          if file == nil then
+            return
+          end
+          local token = string.gsub(file:read("*a") or "", "%s+$", "")
+          file:close()
+          if token ~= "" then
+            headers:replace("x-jaypay-service-token", token)
+          end
+        end
+
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: EnvoyExtensionPolicy
+metadata:
+  name: gateway-token-money-query
+  labels:
+    app.kubernetes.io/name: gateway
+    app.kubernetes.io/part-of: jaypay
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: admin-admin-money-query
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: admin-operator-money-query
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: admin-viewer-money-query
+  lua:
+    - type: Inline
+      inline: |
+        function envoy_on_request(handle)
+          local headers = handle:headers()
+          headers:remove("x-jaypay-service-token")
+          local file = io.open("/var/run/jaypay/service-tokens/money-query-service", "r")
+          if file == nil then
+            return
+          end
+          local token = string.gsub(file:read("*a") or "", "%s+$", "")
+          file:close()
+          if token ~= "" then
+            headers:replace("x-jaypay-service-token", token)
+          end
+        end
+
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: EnvoyExtensionPolicy
+metadata:
+  name: gateway-token-payment
+  labels:
+    app.kubernetes.io/name: gateway
+    app.kubernetes.io/part-of: jaypay
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: admin-admin-payment
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: admin-admin-payment-with-roles
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: admin-operator-payment
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: admin-viewer-payment
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: settlement-approvals-manager
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: settlement-approvals-operator
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: settlement-exports-manager
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: settlement-merchant-reconciliation-manager
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: settlement-merchant-reconciliation-operator
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: settlement-payout-stop-admin
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: settlement-payout-stop-manager
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: settlement-payout-stop-viewer
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: settlement-payouts-manager
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: settlement-payouts-operator
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: settlement-reconciliation-schedule-manager
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: settlement-reconciliation-schedule-viewer
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: settlement-refunds-manager
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: settlement-refunds-operator
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: settlement-reports-viewer
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: settlement-unpaid-payments-manager
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: settlement-unpaid-payments-operator
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: settlement-webhook-deliveries-manager
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: settlement-webhook-deliveries-operator
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: web-api-payment
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: web-merchant-payment
+  lua:
+    - type: Inline
+      inline: |
+        function envoy_on_request(handle)
+          local headers = handle:headers()
+          headers:remove("x-jaypay-service-token")
+          local file = io.open("/var/run/jaypay/service-tokens/payment-service", "r")
+          if file == nil then
+            return
+          end
+          local token = string.gsub(file:read("*a") or "", "%s+$", "")
+          file:close()
+          if token ~= "" then
+            headers:replace("x-jaypay-service-token", token)
+          end
+        end
+
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: EnvoyExtensionPolicy
+metadata:
+  name: gateway-token-remittance
+  labels:
+    app.kubernetes.io/name: gateway
+    app.kubernetes.io/part-of: jaypay
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: admin-admin-remittance
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: admin-operator-remittance
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: admin-viewer-remittance
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: web-api-remittance
+  lua:
+    - type: Inline
+      inline: |
+        function envoy_on_request(handle)
+          local headers = handle:headers()
+          headers:remove("x-jaypay-service-token")
+          local file = io.open("/var/run/jaypay/service-tokens/remittance-service", "r")
+          if file == nil then
+            return
+          end
+          local token = string.gsub(file:read("*a") or "", "%s+$", "")
+          file:close()
+          if token ~= "" then
+            headers:replace("x-jaypay-service-token", token)
+          end
+        end
+
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: EnvoyExtensionPolicy
+metadata:
+  name: gateway-token-wallet
+  labels:
+    app.kubernetes.io/name: gateway
+    app.kubernetes.io/part-of: jaypay
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: admin-admin-wallet
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: admin-operator-wallet
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: admin-viewer-money-to-wallet
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: admin-viewer-wallet
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: web-api-money-to-wallet
+  lua:
+    - type: Inline
+      inline: |
+        function envoy_on_request(handle)
+          local headers = handle:headers()
+          headers:remove("x-jaypay-service-token")
+          local file = io.open("/var/run/jaypay/service-tokens/wallet-service", "r")
+          if file == nil then
+            return
+          end
+          local token = string.gsub(file:read("*a") or "", "%s+$", "")
+          file:close()
+          if token ~= "" then
+            headers:replace("x-jaypay-service-token", token)
+          end
+        end
+
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: EnvoyProxy
+metadata:
+  name: gateway
+spec:
+  lua:
+    validationType: Strict
+    strictValidation:
+      allowedPaths:
+        - /var/run/jaypay/service-tokens
+
+---
 apiVersion: gateway.networking.k8s.io/v1
 kind: Gateway
 metadata:
@@ -757,6 +1177,11 @@ metadata:
     app.kubernetes.io/part-of: jaypay
 spec:
   gatewayClassName: envoy-gateway
+  infrastructure:
+    parametersRef:
+      group: gateway.envoyproxy.io
+      kind: EnvoyProxy
+      name: gateway
   listeners:
     - name: admin
       protocol: HTTP

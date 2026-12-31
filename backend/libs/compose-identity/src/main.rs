@@ -47,18 +47,21 @@ fn known_service(service: &str) -> bool {
     )
 }
 
+fn known_workload(name: &str) -> bool {
+    name == "traffic-generator" || known_service(name.strip_suffix("-jobs").unwrap_or(name))
+}
+
 fn read_plan(root: &Path) -> Result<Plan> {
     let plan: Plan = serde_json::from_slice(&fs::read(root.join("plan.json"))?)?;
     if !plan.keys().any(|name| receiver(name)) {
         return Err("missing receiver".into());
     }
     for (name, audiences) in &plan {
-        let service = name.strip_suffix("-jobs").unwrap_or(name);
-        if name != "gateway" && !known_service(service)
+        if name != "gateway" && !known_workload(name)
             || !fs::symlink_metadata(root.join(name))?.is_dir()
             || audiences
                 .iter()
-                .any(|a| !receiver(a) || !plan.contains_key(a))
+                .any(|a| !known_service(a) || !plan.contains_key(a))
         {
             return Err("invalid plan".into());
         }

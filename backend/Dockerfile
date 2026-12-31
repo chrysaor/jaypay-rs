@@ -14,7 +14,7 @@ FROM toolchain AS identity-files
 COPY --from=skeleton /skeleton/ ./
 COPY libs/compose-identity/ libs/compose-identity/
 RUN cargo auditable build --release --locked -p compose-identity
-RUN mkdir -p /mounts/state /mounts/gateway && for service in services/*-service; do \
+RUN mkdir -p /mounts/state /mounts/gateway /mounts/traffic-generator && for service in services/*-service; do \
       name=$(basename "$service"); mkdir -p "/mounts/$name" "/mounts/$name-jobs"; \
     done
 

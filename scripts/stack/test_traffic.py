@@ -438,5 +438,39 @@ class PagesTest(unittest.TestCase):
         self.assertEqual([row["remittanceId"] for row in traffic.every("/remittance/remittance/reviews", "reviews", "after")], ["a", "b"])
 
 
+
+class LedgerReadTest(unittest.TestCase):
+    def test_compose_is_asked_with_the_proof_of_the_gateway_and_no_longer_by_a_bare_name(self):
+        import traffic
+        args = traffic.arguments([])
+        self.assertEqual(args.compose_project, "jaypay")
+        reader = traffic.Traffic.__new__(traffic.Traffic)
+        reader.money_url, reader.compose_project = None, "jaypay"
+        done = mock.Mock(stdout='{"difference":0}\n200')
+        with mock.patch("traffic.subprocess.run", return_value=done) as run:
+            self.assertEqual(reader.internal("/ledger/reconciliation"), (200, {"difference": 0}))
+        command = run.call_args.args[0]
+        self.assertIn("X-JayPay-Service-Token: {{proof}}", command)
+        self.assertIn("src=jaypay_identity-gateway", command[command.index("--mount") + 1].split(","))
+        self.assertEqual(command[-2:], ["--url", "http://money-service:8080/ledger/reconciliation"])
+
+    def test_the_modes_of_before_are_gone(self):
+        import contextlib
+        import io
+        import traffic
+        for words in (["--compose-identity"], ["--compose-network", "other_default"]):
+            with self.subTest(words=words), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as refused:
+                traffic.arguments(words)
+            self.assertEqual(refused.exception.code, 2)
+
+    def test_without_a_project_and_without_an_address_nothing_is_asked(self):
+        import traffic
+        reader = traffic.Traffic.__new__(traffic.Traffic)
+        reader.money_url, reader.compose_project = None, ""
+        status, said = reader.internal("/ledger/reconciliation")
+        self.assertEqual(status, 0)
+        self.assertIn("--compose-project", said)
+
+
 if __name__ == "__main__":
     unittest.main()

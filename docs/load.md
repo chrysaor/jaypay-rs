@@ -116,7 +116,7 @@ The stack follows 160 remittances a second. At 320, remittance-service reached 9
 
 The tool uses the kubeconfig `build/k8s/kubeconfig` and the context `kind-jaypay` in every call, as `scripts/cluster/k8s.sh` does, and never the current context of the operator. Before anything else it reads the server of that context. It starts no load and exits with 2 when the kubeconfig has no such context or when the server is not at a loopback address of this machine.
 
-It then starts a port-forward to the listeners `web`, `admin` and `settlement` of the gateway, to Prometheus and to money-service, and stops them when the run ends. `--web`, `--admin`, `--settlement`, `--prometheus`, `--compose-file` and `--compose-network` are of the Compose stack and are not used. The staff accounts come from `--env-file` or the environment, as on Compose.
+It then starts a port-forward to the listeners `web`, `admin` and `settlement` of the gateway, to Prometheus and to money-service, and stops them when the run ends. `--web`, `--admin`, `--settlement`, `--prometheus`, `--compose-file` and `--compose-project` are of the Compose stack and are not used. The staff accounts come from `--env-file` or the environment, as on Compose.
 
 | What | Where it is read on the cluster | Where it is in the report |
 | --- | --- | --- |

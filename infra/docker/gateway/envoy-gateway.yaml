@@ -19,3 +19,4 @@ logging:
     default: info
 extensionApis:
   enableBackend: true
+  enableLua: true

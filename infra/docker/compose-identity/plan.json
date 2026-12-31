@@ -1,0 +1,59 @@
+{
+  "banking-service": [
+    "membership-service",
+    "money-service",
+    "remittance-service"
+  ],
+  "event-flow-service": [],
+  "gateway": [
+    "banking-service",
+    "event-flow-service",
+    "membership-service",
+    "money-aggregation-service",
+    "money-query-service",
+    "money-service",
+    "payment-service",
+    "remittance-service",
+    "wallet-service"
+  ],
+  "membership-service": [
+    "banking-service"
+  ],
+  "money-aggregation-service": [
+    "membership-service",
+    "money-service"
+  ],
+  "money-query-service": [
+    "membership-service"
+  ],
+  "money-service": [
+    "banking-service",
+    "membership-service"
+  ],
+  "money-service-jobs": [],
+  "payment-service": [
+    "banking-service",
+    "membership-service",
+    "money-service"
+  ],
+  "payment-service-jobs": [
+    "money-service"
+  ],
+  "remittance-service": [
+    "banking-service",
+    "membership-service",
+    "money-service"
+  ],
+  "remittance-service-jobs": [
+    "money-service"
+  ],
+  "traffic-generator": [],
+  "wallet-service": [
+    "banking-service",
+    "membership-service",
+    "money-service"
+  ],
+  "wallet-service-jobs": [
+    "money-service"
+  ]
+}

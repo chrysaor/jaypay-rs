@@ -14,6 +14,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+import compose_probe
 import local_cluster
 import samples as taken
 import traffic as base
@@ -534,7 +535,7 @@ def arguments(argv):
     parser.add_argument("--settlement", default=os.environ.get("TRAFFIC_SETTLEMENT_URL", "http://localhost:8097"))
     parser.add_argument("--prometheus", default="http://localhost:9090")
     parser.add_argument("--compose-file", dest="compose_file", default=os.path.join(here, "../../infra/docker/compose.yaml"))
-    parser.add_argument("--compose-network", dest="compose_network", default=os.environ.get("TRAFFIC_COMPOSE_NETWORK", "jaypay_default"))
+    parser.add_argument("--compose-project", dest="compose_project", default=os.environ.get("TRAFFIC_COMPOSE_PROJECT", compose_probe.default_project()))
     parser.add_argument("--env-file", dest="env_file")
     parser.add_argument("--out", default="build/load")
     args = parser.parse_args(argv)

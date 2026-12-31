@@ -198,6 +198,14 @@ The command also uses a separate disposable PostgreSQL database to rehearse comp
 
 In the completion rehearsal, the opening list and ordered events through a fixed marker must match a reference trace. Each container instance, including a restart or a deleted Pod, must match an independent fixture record before the rehearsal groups instances by scan target. The transaction seals the batch only after the watch evidence and both scan reports agree. Sealing retains the recorded findings. Missing or conflicting evidence holds the batch. A direct intake call returns the state stored after the coverage trigger runs. The result applies only to the fixture interval and the image under test.
 
+### Rehearse coverage for several images
+
+The same command adds a separate synthetic PostgreSQL trial alongside the watch recovery and single-image controls. It fixes the daily obligations at A and B and derives the runtime obligations A and C from the watch and container evidence. Each instance must match the reference before replicas can share a scan target. Each source and target pair needs its own verified scan receipt.
+
+A successful report with a fresh database and a supported OS package analysis can establish zero raw findings for C. A missing report, a report without analysis results or unsupported OS analysis leaves a coverage gap. Evidence from a valid sibling stays private and available for review even when another target fails. A verified unlisted image adds an inventory entry and holds the batch without requesting a pull.
+
+Expect four accepted scan receipts and two distinct findings in the sealed fixture. The shared finding from A counts once. The sealed batch sends one simulated third-party notice to each of the repository and alerts destinations. Held batches use the health category, and the unlisted case also uses the inventory category. Repeated receipt confirmation leaves those delivery counts unchanged. These results describe the synthetic fixture and its simulated destinations.
+
 ## Rehearse unlisted images and private report access
 
 Run `make runtime-image-access` with Docker available. The command uses synthetic observations, a disposable PostgreSQL 18 database and a simulated notice provider. It checks the child digest and platform against trusted fixture evidence and both complete catalogs. A verified unlisted image counts as uncovered even when both sources finish the listed scans. An independent scan gap can still raise a health signal. Conflicting evidence or scope retirement blocks any inventory send that has yet to start.

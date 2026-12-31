@@ -19,7 +19,6 @@ import business_number
 import compose_probe
 import sign_in
 
-CURL_IMAGE = "curlimages/curl:8.23.0@sha256:3fb7e13e5d179a845c97d78204f3f1064d1907037f26a3ebf91710571151fd93"
 BANK = "Shinhan Bank"
 SETTLE_POLL_SECONDS = 15
 TOKEN_REFRESH_SECONDS = 40
@@ -422,14 +421,13 @@ class Traffic:
         self.http = Http()
         self.web = args.web.rstrip("/")
         self.admin = args.admin.rstrip("/")
-        self.compose_identity = args.compose_identity
         self.money_url = args.money_url
-        self.compose_network = args.compose_network
+        self.compose_project = args.compose_project
         self.run_id = f"{time.strftime('%Y%m%d%H%M%S')}-{secrets.token_hex(3)}"
         self.credential = generated_credential()
         sites = {"admin": self.admin, "settlement": args.settlement.rstrip("/")}
         self.desks = {}
-        environment = {} if self.compose_identity else os.environ
+        environment = os.environ
         for desk, (client, account) in DESKS.items():
             name = environment.get(f"{account}_USERNAME") or args.env.get(f"{account}_USERNAME")
             credential = environment.get(f"{account}_PASSWORD") or args.env.get(f"{account}_PASSWORD")
@@ -667,13 +665,10 @@ class Traffic:
     def internal(self, path):
         if self.money_url:
             return self.http.call("GET", f"{self.money_url.rstrip('/')}{path}")
-        if not self.compose_network:
-            return 0, "neither --money-url nor --compose-network names how to reach money-service"
-        url = f"http://money-service:8080{path}"
-        command = (compose_probe.command(url) if self.compose_identity else
-                   ["docker", "run", "--rm", "--network", self.compose_network, CURL_IMAGE, "-sS", "--max-time", "60", "-w", "\n%{http_code}", url])
+        if not self.compose_project:
+            return 0, "neither --money-url nor --compose-project names how to reach money-service"
         out = subprocess.run(
-            command,
+            compose_probe.command(f"http://money-service:8080{path}", self.compose_project),
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
@@ -934,19 +929,11 @@ def arguments(argv):
     parser.add_argument("--admin", default=os.environ.get("TRAFFIC_ADMIN_URL", "http://localhost:8091"))
     parser.add_argument("--settlement", default=os.environ.get("TRAFFIC_SETTLEMENT_URL", "http://localhost:8097"))
     parser.add_argument("--money-url", default=os.environ.get("TRAFFIC_MONEY_URL"))
-    parser.add_argument("--compose-network", default=os.environ.get("TRAFFIC_COMPOSE_NETWORK", "jaypay_default"))
-    parser.add_argument("--compose-identity", action="store_true")
+    parser.add_argument("--compose-project", default=os.environ.get("TRAFFIC_COMPOSE_PROJECT", compose_probe.default_project()))
     parser.add_argument("--env-file")
     parser.add_argument("--out", default="build/traffic")
     parser.add_argument("--list", action="store_true")
     args = parser.parse_args(argv)
-    if args.compose_identity:
-        if args.money_url or args.compose_network != "jaypay_default" or args.env_file:
-            parser.error("use the isolated project without money, network or environment overrides")
-        if (args.web, args.admin, args.settlement) != ("http://localhost:8090", "http://localhost:8091", "http://localhost:8097"):
-            parser.error("use the local gateway ports for the isolated project")
-        compose_probe.require_stack()
-        args.env_file = "build/compose-identity.env"
     args.env = read_env_file(args.env_file)
     return args
 
