@@ -2,6 +2,7 @@
 
 pub mod beside;
 pub mod faults;
+pub mod handovers;
 pub mod jaypay;
 pub mod money;
 pub mod passes;
@@ -454,6 +455,7 @@ impl Payment {
                 ))
                 .merge(
                     payment_service::old_payout_handover(
+                        payments.clone(),
                         database.pool().clone(),
                         neighbours.money.clone(),
                         neighbours.banking.clone(),

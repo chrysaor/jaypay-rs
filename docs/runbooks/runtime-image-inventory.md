@@ -226,3 +226,44 @@ Across the twelve scans, each used 203–269 ms of CPU time and peaked at 31–3
 In a separate 102.7 s rollout, the observer verified all 11 instances across five overlapping replacements and five restarts. After each watch timed out, a fresh list recovered the running replacement. The checks rejected ten stale observations. The rollout harness issued 229 API commands, including three denied reads. A new list alone cannot recover a deleted Job. Keep a gap open if the independent record contains an instance that the watch missed.
 
 The admission probe denied a reproduction of the Operator's default configuration whether the pinned ConfigMap was present or absent, so the Operator trial stopped at the bootstrap gate. The admission and access probes used fixture resources. They cannot establish the permissions or cost of a running Operator. The observed scan timings and findings are from the CLI. The trial used public ARM64 fixtures and simulated receipts. JayPay release provenance, live collection, provider delivery and Dev rollout remain outside this evidence. See the [reviewed experiment plan](https://github.com/chrysaor/jaypay-rs/issues/1021).
+
+## Compare shared and independent scans
+
+Run `make runtime-image-plan` with Docker available. The command uses synthetic receipts and disposable PostgreSQL to rehearse concurrent claims, restart recovery and the rejection of late attempts. Expect one launch when the two sources request the same work, two launches when the scan profiles or platforms differ, and one recovered report. The fixture supplies source receipts and confirms worker termination for the retry case.
+
+Prepare the public ARM64 Alpine child pinned in `scripts/verify/runtime_shared.py`. Save the exact 528-byte manifest, the 1,487-byte config and the compressed layer named in the manifest as three files. Retain their original bytes. The archive target checks the child, config, compressed layer and uncompressed layer before writing the Docker archive to stdout.
+
+```sh
+cat "$MANIFEST" "$CONFIG" "$COMPRESSED_LAYER" | make runtime-image-archive > "$ARCHIVE"
+```
+
+Use a dedicated local Docker volume with a fresh name matching `jp1021-[a-z0-9]{6}`. Set `LAB_VOLUME` to that name. Keep the volume exclusive to the trial and free of local scanner configuration or ignore files. Use the pinned `SCANNER` reference from `scripts/verify/runtime_shared.py` for `TRIVY_REF`. Stage a fresh Trivy vulnerability database from a trusted source under `/lab/cache` and put the archive at the exact image path on the same volume. For the public trial, the staging commands were equivalent to the following.
+
+```sh
+docker run --rm -v "$LAB_VOLUME:/lab" "$TRIVY_REF" \
+  image --cache-dir /lab/cache --download-db-only
+image='docker.io/library/alpine@sha256:30e6d35703c578ee703230b9dc87ada2ba958c1928615ac8a674fcbbcbb0f281'
+docker run --rm --network none -i -v "$LAB_VOLUME:/lab" --entrypoint sh "$TRIVY_REF" \
+  -ec 'mkdir -p /lab/docker.io/library && cat > "/lab/$1"' sh "$image" < "$ARCHIVE"
+printf '%s\n' "$LAB_VOLUME" | make runtime-image-shared
+```
+
+The comparison mounts the staged volume read-only, runs the scanner with its network disabled and checks the archive and database before and after each scan. It compares two independent OS package scans with one shared scan. It also tests two scans with different package profiles even when their findings match. It prints counts and scanner resource measurements and rehearses UTC exception expiry with simulated delivery. Remove the dedicated volume and private evidence after recording the results. The trial uses generated source receipts. Live collection, registry provenance and production deduplication require separate evidence.
+
+### Measurements on the public Alpine fixture
+
+Five rounds each produced 49 matching findings and one simulated alert after a UTC exception expired. The independent and shared cases gave the same simulated result. A different platform also required two launches in the synthetic plan. The real scans all used ARM64.
+
+| Case | Launches per round | Median scanner elapsed (ms) | Median CPU (ms) | Peak memory range (MiB) |
+| --- | ---: | ---: | ---: | ---: |
+| Independent OS scans | 2 | 457 | 162 | 30–34 |
+| Shared OS scan | 1 | 217 | 82 | 29–34 |
+| OS and combined package profiles | 2 | 500 | 167 | 33–110 |
+
+Elapsed time covers the scanner containers, including startup. CPU and elapsed time are summed within each case. Memory is the largest container peak. These numbers exclude staging, digest checks, PostgreSQL and delivery. They cannot predict end-to-end savings. The current daily jobs and the independent kind replay are unchanged.
+
+## Rehearse Operator admission and access
+
+Run `make runtime-image-guards` to check the local definitions for five policies and their bindings. In a fresh disposable ARM64 kind cluster running Kubernetes 1.36.4, the `policies`, `check` and `cases` modes of `scripts/verify/operator_guard.py` emit the policy list, verify installed objects and emit the request fixtures. Use the cluster's private kubeconfig and the dedicated `jp-operator-guard` namespace. Install and verify the policies and bindings before granting fixture identities access. Submit each listed request with its recorded identity and server-side dry run. Check five accepts, including replacement of the exact 14 bootstrap defaults with 24 pinned values, and 43 policy denials. Revoke fixture grants before removing the policies.
+
+All five server dry-run rounds matched those counts. A separate authorization probe returned two allowed Pod list and watch checks and 100 denials. Live requests also confirmed two allowed observer Pod reads and nine denied report reads. The admission fixtures deny live creates and updates. The controller comparison used a separate namespace with scan Jobs blocked. The Operator reported ready with optional metrics disabled, but cache reads of SBOM and exposed-secret reports failed with those grants withheld. No workers or scan Jobs started. Keep the Operator inactive until the required cache access can be reconciled with least privilege.

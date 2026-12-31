@@ -3691,7 +3691,7 @@ Without a command nothing may tell whose debit it was. When no `wallet-paid` eve
 
 `payout` tells what the ledger keeps of the payout of the payment, whatever `records` says of the debit, and is `null` when it keeps nothing or the id is not `payment-<payment number>-decrease`. A stop, a cancellation and a hold of evidence are not in it. Its `records` is:
 
-- `KEPT` when every entry of the payout has the lines the payout gives it. `amount` is what the merchant was owed, `offset` the part that settled what the merchant owes, and `sent` the rest, which goes to the bank. `confirmed` tells whether the entry that confirms the transfer the payment is in now is there, and `returned` whether the entry that takes that one back is: `confirmed:payout:<payment number>` and `returned:payout:<payment number>` for the first transfer, and both with `:batch:<batchId>` at the end for a batch that sends the payment again after a return. `sentBefore` counts the earlier transfers of the payment that moved and came back, each of which has both of its entries, so a payment the bank returned once and that is in no later batch reads `confirmed` and `returned` with 0, and one that a later batch took reads 1. A payout with nothing to send is never confirmed. `paidAgain` names each further transfer the bank made for it, by its request id, and whether it was `recovered`.
+- `KEPT` when every entry of the payout has the lines the payout gives it. `amount` is what the merchant was owed, `offset` the part that settled what the merchant owes, and `sent` the rest, which goes to the bank. `fee` is the fee `payout_obligation` keeps for the payment, read in the same transaction as the entries, and `null` when it keeps no row for the payment or a row without a fee, as for a payout from before the ledger kept one. `confirmed` tells whether the entry that confirms the transfer the payment is in now is there, and `returned` whether the entry that takes that one back is: `confirmed:payout:<payment number>` and `returned:payout:<payment number>` for the first transfer, and both with `:batch:<batchId>` at the end for a batch that sends the payment again after a return. `sentBefore` counts the earlier transfers of the payment that moved and came back, each of which has both of its entries, so a payment the bank returned once and that is in no later batch reads `confirmed` and `returned` with 0, and one that a later batch took reads 1. A payout with nothing to send is never confirmed. `paidAgain` names each further transfer the bank made for it, by its request id, and whether it was `recovered`.
 - `DISAGREES` for anything else. `evidence` names the first entry that did not hold with `entryKey`, shows it when it exists, and the other fields are `null` and `paidAgain` is empty.
 
 | `payout.evidence.reason` | What did not hold |
@@ -3760,6 +3760,7 @@ Response body: `object`
 | `payments[].payout.evidence.entry.recordedAt` | `instant` |
 | `payments[].payout.evidence.entryKey` | `string` |
 | `payments[].payout.evidence.reason` | `string` |
+| `payments[].payout.fee` | `int64` |
 | `payments[].payout.merchantId` | `string` |
 | `payments[].payout.offset` | `int64` |
 | `payments[].payout.paidAgain` | `list of object` |
@@ -7469,17 +7470,19 @@ Request body: `object`
 
 - `runId` is the UUID of the run of the cutover. `reasonCode` and `reason` are required as for every command of the staff, `reference` is optional. Anything else is 400 `INVALID_REQUEST`.
 - 404 `PAYMENT_NOT_FOUND` when no payment has the id.
-- 409 `OLD_PAYOUT_NOT_TO_HAND_OVER`, and nothing changed, when the attempts of the payment are not judged `TO_HAND_OVER` and the payment is not one to raise. A payment is raised when it has no attempt, the verdict `TO_ASK_THE_LEDGER`, and no `payout_posted_at`; with `payout_posted_at` it keeps the verdict and waits for a person. `verdict` is the [verdict](flow-states.md#the-verdict-on-a-payout-of-the-old-sender), or `NOT_A_PAYOUT_OF_THE_OLD_SENDER` for a payment that is not `PAID`, has no amount to send or already belongs to the batches, or `TOO_MANY_ATTEMPTS` above 100 attempts.
+- 409 `OLD_PAYOUT_NOT_TO_HAND_OVER`, and nothing changed, when the attempts of the payment are judged neither `TO_HAND_OVER` nor `TO_ASK_THE_LEDGER`. `verdict` is the [verdict](flow-states.md#the-verdict-on-a-payout-of-the-old-sender), or `NOT_A_PAYOUT_OF_THE_OLD_SENDER` for a payment that is not `PAID`, has no amount of a payout, has attempts and nothing to send, or already belongs to the batches, or `TOO_MANY_ATTEMPTS` above 100 attempts.
+- A payment without an attempt, the verdict `TO_ASK_THE_LEDGER`, goes one of three ways. Without `payout_posted_at` it is raised, whether it sends money or an offset takes all of it. With `payout_posted_at` and money to send it is handed over like a payment with attempts, with `settlement-<paymentId>`, the request id its first attempt would have had, as its one attempt. With `payout_posted_at` and nothing to send it is settled.
 - 409 `OLD_PAYOUT_HANDOVER_OF_ANOTHER_RUN`, and nothing changed, when another run asked first. `runId` names it.
-- 503 when the database could not be read or written. The same request can be sent again.
+- 503 when the database could not be read or written, or when a payment was settled and its flow could not be told. The same request can be sent again.
 
 Otherwise the answer is 200 with `paymentId`, `runId` and a `decision`. The same request sent again finishes what an earlier one left and answers the same once the handover ended.
 
 | `decision` | With | Meaning |
 | --- | --- | --- |
 | `HANDED_OVER` | `handedOverAt` | The ledger took the payout. The payment leaves in a batch |
-| `RAISED` | `raisedAt` | The payment had no attempt, the bank holds no transfer with `settlement-<paymentId>` and [the ledger holds nothing for it](#get-ledgerpayout-batchesrecordedpaymentid). It is put up for the batches, which record its payout once the stop is lifted. Nothing was written at the ledger |
-| `REFUSED` | `reason` | Final. `OLD_TRANSFER_MOVED` when the bank says a transfer moved money, or the reason of the ledger about the payout, see [the handover at the ledger](#post-ledgerpayout-batcheshandovers), or `LEDGER_HOLDS_THE_PAYOUT` when the ledger holds something for a payment that was to be raised. The payment waits for a person |
+| `SETTLED` | `settledAt` | The payment had no attempt, `payout_posted_at` and nothing to send, and [the ledger holds something for it](#get-ledgerpayout-batchesrecordedpaymentid). It is `SETTLED`, no request went to the bank or was written at the ledger, and the settlement flow got `SETTLEMENT_STARTED`, `MERCHANT_PAID_OUT` and `PAYMENT_SETTLED`, which the same request sends again. The stop of the payouts and the closures are not asked for, because nothing can leave |
+| `RAISED` | `raisedAt` | The payment had no attempt, no `payout_posted_at`, the bank holds no transfer with `settlement-<paymentId>` and [the ledger holds nothing for it](#get-ledgerpayout-batchesrecordedpaymentid). It is put up for the batches, which record its payout once the stop is lifted. Nothing was written at the ledger |
+| `REFUSED` | `reason` | Final. `OLD_TRANSFER_MOVED` when the bank says a transfer moved money, or the reason of the ledger about the payout, see [the handover at the ledger](#post-ledgerpayout-batcheshandovers), or `LEDGER_HOLDS_THE_PAYOUT` when the ledger holds something for a payment that was to be raised, or `LEDGER_HOLDS_NOTHING_OF_THE_PAYOUT` when the ledger holds nothing for a payment that was to be settled. The payment waits for a person |
 | `ASKED` | `waitsFor` | Not finished, and no new attempt is written for the payment meanwhile. `OLD_SENDER_NOT_CLOSED`, `TRANSFER_NOT_PROVED`, `BANKING_NOT_ANSWERED`, `LEDGER_NOT_ANSWERED`, or a reason of the ledger that is not about the payout, such as `PAYOUTS_NOT_STOPPED` or `SINGLE_GRANTS_NOT_CLOSED`. Send the same request again once the cause is gone |
 
 Response body: `object`
@@ -7492,6 +7495,7 @@ Response body: `object`
 | `raisedAt` | `string` |
 | `reason` | `string` |
 | `runId` | `string` |
+| `settledAt` | `string` |
 | `waitsFor` | `string` |
 
 ### POST `/payment/request`

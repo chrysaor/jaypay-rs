@@ -2455,10 +2455,14 @@ pub struct PayoutAttempt {
 impl PayoutAttempt {
     pub fn request_id(&self) -> String {
         if self.attempt == 1 {
-            format!("settlement-{}", self.payment_id)
+            Self::first_request_id(self.payment_id)
         } else {
             format!("settlement-{}-{}", self.payment_id, self.attempt)
         }
+    }
+
+    pub fn first_request_id(payment_id: i64) -> String {
+        format!("settlement-{payment_id}")
     }
 }
 

@@ -86,13 +86,13 @@ The read is of one moment. Read it again after the stop and before the closure, 
 
 ### The handover of a payout at the payment
 
-After the old sender is closed at the bank, the single grant is closed at the ledger and the staff stopped every payout, a payout the preview counts as `TO_HAND_OVER` is handed over, and one it counts as `TO_ASK_THE_LEDGER` is raised, with [`POST /payment/old-payouts/{paymentId}/handover`](../api-contract.md#post-paymentold-payoutspaymentidhandover), one payment at a time, with one `runId` for the whole cutover. Call payment-service directly as a staff member with the role `settlement-admin`: the gateway has no route.
+After the old sender is closed at the bank, the single grant is closed at the ledger and the staff stopped every payout, a payout the preview counts as `TO_HAND_OVER` is handed over, and one it counts as `TO_ASK_THE_LEDGER` is raised, handed over or settled, with [`POST /payment/old-payouts/{paymentId}/handover`](../api-contract.md#post-paymentold-payoutspaymentidhandover), one payment at a time, with one `runId` for the whole cutover. Call payment-service directly as a staff member with the role `settlement-admin`: the gateway has no route.
 
 - `HANDED_OVER`: done. The payment leaves with the next batch of its merchant once the payouts run again.
 - `RAISED`: done, for a payment the old sender never tried. Nothing was written at the ledger, and the batches record its payout once the payouts run again. Raise only while the stop is in force: the answer of the ledger that it holds nothing lasts as long as the stop.
-- 409 with the verdict `TO_ASK_THE_LEDGER`: the payment has no attempt and payment-service believes that the ledger recorded its payout. It is not raised and not handed over, and a person decides.
+- `SETTLED`: done, for a payment the old sender never tried whose payout the ledger recorded and an offset took whole. Nothing went to the bank. A payment of this kind that sends money answers `HANDED_OVER` instead, after the bank was asked about `settlement-<paymentId>`.
 - `ASKED`: `waitsFor` names what is missing. Remove the cause and send the same request with the same `runId`. Until then the payment is in no batch and gets no new attempt.
-- `REFUSED`: final, and the payment waits. `OLD_TRANSFER_MOVED` means that the bank holds a transfer that the records of payment-service call not sent or do not know. `LEDGER_HOLDS_THE_PAYOUT` means that the ledger holds a record, a command or a grant for a payment that payment-service calls never recorded. Compare with the statement of the bank before anything else is done for the payment.
+- `REFUSED`: final, and the payment waits. `OLD_TRANSFER_MOVED` means that the bank holds a transfer that the records of payment-service call not sent or do not know. `LEDGER_HOLDS_THE_PAYOUT` means that the ledger holds a record, a command or a grant for a payment that payment-service calls never recorded. `LEDGER_HOLDS_NOTHING_OF_THE_PAYOUT` means the opposite, for a payment that sends nothing: payment-service calls its payout recorded and the ledger holds nothing, so it is not settled. Compare with the statement of the bank before anything else is done for the payment.
 
 Before the stop of the payouts is lifted, no handover may be open:
 
@@ -102,6 +102,16 @@ WHERE handed_over_at IS NULL AND refused_as IS NULL;
 ```
 
 A refused handover stays in the table and is listed with `refused_as IS NOT NULL`.
+
+### The two checks after the handovers
+
+Read both checks twice: once every payout of the old sender is handed over, raised or refused and no handover is open, and again two banking days later, before the stop of the payouts is lifted. Neither changes a payment.
+
+1. The payments of the old sender are old ones, and the [check of the payments against the ledger](payments-against-the-ledger.md) reads those [a lap at a time](payments-against-the-ledger.md#the-old-payments-are-read-again). Wait for a lap that began after the last handover and ended: `GET /payment/ledger-passes` shows it with `lapStartedAt` after the last `handed_over_at` and with `lapEndedAt`. Every pass that read from that lap has to have ended with `notCompared` 0, and the newest pass with `result` `PASS`. A pass that ended as `INCOMPLETE` judged nothing for the payments it left, and a lap with `lapHeldBy` judged no payout.
+2. `GET /payment/ledger-findings` has to list no finding of the kind `PAYOUT_DIFFERS`, `PAYOUT_WITHOUT_AN_ENTRY` or `ENTRY_OF_A_PAYOUT_NOT_MADE`, with `state=accepted` as well, and `state=not-compared` has to be empty. The pass compares the merchant, the amounts, the bank and, where both sides keep one, the fee of each payout, see [what it compares](../flow-states.md#check-of-the-payments-against-the-ledger) and [a payout differs](payments-against-the-ledger.md#a-payout-differs).
+3. Reconcile the merchants again, see [the merchant reconciliation](merchant-reconciliation.md). `GET /settlement/merchant-reconciliation` has to answer no mismatch with a `checkedAt` after the last handover. A payout that was handed over counts once, as an open payout, and one that was raised counts as in flight until the batches record it.
+
+A payment that was handed over or raised is no finding at any point the handover can stop at: after the mark, after the ledger committed and its answer was lost, and after the end. When one of the three reads is not empty, the stop stays in force and a person settles each row first.
 
 ### The closure of the single grant at the ledger
 

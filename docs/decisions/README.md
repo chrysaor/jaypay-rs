@@ -9,6 +9,8 @@ Unreleased decisions stay here until their release ships. The release column nam
 | # | Decision | Release | Status | Evidence |
 | --- | --- | --- | --- | --- |
 | [0311](0311-a-payout-account-is-designated-only-after-the-old-sender-is-closed.md) | A payout account is designated only after the old sender is closed | 0.23.0 (unreleased) | accepted | [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073) |
+| [0310](0310-the-check-of-the-payments-compares-the-fee-of-a-payout-when-both-sides-keep-one.md) | The check of the payments compares the fee of a payout when both sides keep one | 0.23.0 (unreleased) | accepted | [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073) |
+| [0309](0309-a-recorded-payout-the-old-sender-never-tried-is-handed-over-or-settled.md) | A recorded payout the old sender never tried is handed over or settled | 0.23.0 (unreleased) | accepted | [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073) |
 | [0308](0308-the-forecast-of-a-merchant-adds-its-busiest-day-for-each-day-of-the-stop.md) | The forecast of a merchant adds its busiest day for each day of the stop | 0.23.0 (unreleased) | accepted | [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073) |
 | [0307](0307-a-payout-the-old-sender-never-tried-is-raised-with-the-mark-of-a-handover.md) | A payout the old sender never tried is raised with the mark of a handover | 0.23.0 (unreleased) | accepted | [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073) |
 | [0306](0306-one-request-of-the-staff-hands-one-payout-of-the-old-sender-over.md) | One request of the staff hands one payout of the old sender over | 0.23.0 (unreleased) | accepted | [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073) |

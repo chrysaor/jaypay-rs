@@ -35,6 +35,7 @@ pub struct PayoutKept {
     pub merchant: String,
     pub amount: i64,
     pub offset: i64,
+    pub fee: Option<i64>,
     pub confirmed: bool,
     pub returned: bool,
     pub sent_before: usize,
@@ -59,6 +60,9 @@ const ENTRIES: &str = "SELECT entry.entry_key, entry.recorded_at, \
          SELECT account_type AS \"accountType\", account_owner AS \"accountOwner\", currency, amount \
          FROM ledger_line WHERE entry_key = entry.entry_key ORDER BY line_id LIMIT $2) line) AS lines \
      FROM ledger_entry entry WHERE entry.entry_key = ANY($1)";
+
+const FEES: &str = "SELECT payment_id::text, fee FROM payout_obligation \
+     WHERE payment_id = ANY($1) AND fee IS NOT NULL";
 
 #[derive(FromRow)]
 struct ClaimRow {
@@ -215,6 +219,7 @@ impl Entries {
                 merchant,
                 amount,
                 offset,
+                fee: None,
                 confirmed: false,
                 returned: false,
                 sent_before: 0,
@@ -339,13 +344,19 @@ async fn payouts(
         .fetch_all(&mut *snapshot)
         .await
         .map_err(failed)?;
+    let numbers: Vec<i64> = payment_ids
+        .iter()
+        .filter_map(|payment_id| payment_id.parse().ok())
+        .collect();
+    let fees: BTreeMap<String, i64> = sqlx::query_as(FEES)
+        .bind(&numbers)
+        .fetch_all(&mut *snapshot)
+        .await
+        .map_err(failed)?
+        .into_iter()
+        .collect();
     let rows: Vec<SentRow> = sqlx::query_as(SENDINGS)
-        .bind(
-            payment_ids
-                .iter()
-                .filter_map(|payment_id| payment_id.parse().ok())
-                .collect::<Vec<i64>>(),
-        )
+        .bind(&numbers)
         .bind(in_batch)
         .fetch_all(&mut *snapshot)
         .await
@@ -417,8 +428,10 @@ async fn payouts(
         .iter()
         .filter_map(|payment_id| {
             let claimed = claimed.remove(*payment_id).unwrap_or_default();
+            let fee = fees.get(*payment_id).copied();
             entries
                 .told(payment_id, &sent[*payment_id], claimed)
+                .map(|told| told.map(|kept| PayoutKept { fee, ..kept }))
                 .map(|told| ((*payment_id).to_owned(), told))
         })
         .collect())

@@ -698,7 +698,13 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
     let previewed = payout_account_preview(database.pool().clone(), banking.clone(), &metrics)?;
     let old_payouts = old_payout_preview(database.pool().clone())
         .merge(old_payout_forecast(database.pool().clone(), zone));
-    let handovers = old_payout_handover(database.pool().clone(), money, banking, &metrics)?;
+    let handovers = old_payout_handover(
+        payments.clone(),
+        database.pool().clone(),
+        money,
+        banking,
+        &metrics,
+    )?;
     Ok(App::with_database(
         router(
             payments,
@@ -984,12 +990,14 @@ pub fn payout_account_preview(
 }
 
 pub fn old_payout_handover(
+    payments: Arc<Payments>,
     pool: sqlx::PgPool,
     money: Url,
     banking: Url,
     metrics: &Metrics,
 ) -> Result<Router, reqwest::Error> {
     Ok(web::old_payout_handover::routes(OldPayoutHandovers::new(
+        payments,
         pool,
         HttpClient::new(NAME, metrics.clone(), REQUEST_TIMEOUT)?,
         money,
