@@ -17,6 +17,10 @@ pub(super) async fn closed_to(
         .bind(BOOKINGS_AND_THE_CLOSURE)
         .execute(&mut *db)
         .await?;
+    is_closed(db).await
+}
+
+pub(super) async fn is_closed(db: &mut PgConnection) -> Result<bool, sqlx::Error> {
     sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM old_payout_sender_closure)")
         .fetch_one(db)
         .await
