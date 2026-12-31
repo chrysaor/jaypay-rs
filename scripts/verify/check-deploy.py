@@ -14,7 +14,7 @@ import compose_identity
 import database_connections
 import image_scan
 import network_policy
-import payout_switches
+import payouts_by_batch
 import scheduled_jobs
 import service_images
 from workload import WITH_PODS, pod_template
@@ -955,9 +955,9 @@ def main():
                  for problem in scheduled_jobs.problems(root, os.path.splitext(os.path.basename(path))[0], [json.loads(line) for line in read(path).splitlines()])]
     problems += scheduled_jobs.compose_problems(services)
     problems += [problem for path in every_env
-                 for problem in payout_switches.problems(os.path.splitext(os.path.basename(path))[0],
-                                                         payout_switches.of_manifests([json.loads(line) for line in read(path).splitlines()]))]
-    problems += payout_switches.problems("compose.yaml", payout_switches.of_compose(services))
+                 for problem in payouts_by_batch.problems(os.path.splitext(os.path.basename(path))[0],
+                                                         payouts_by_batch.of_manifests([json.loads(line) for line in read(path).splitlines()]))]
+    problems += payouts_by_batch.problems("compose.yaml", payouts_by_batch.of_compose(services))
     problems += unpulled_images(root, rendered_dir)
     problems += rendered_secrets(root, rendered_dir)
     problems += authorities_named_and_not_mounted(rendered_dir)

@@ -123,50 +123,18 @@ class Removal(unittest.TestCase):
 
 
 class Shape(unittest.TestCase):
-    def test_only_the_rehearsal_makes_payments_and_a_switch_does_not_bring_the_traffic_back(self):
+    def test_only_the_rehearsal_makes_payments(self):
         with tempfile.TemporaryDirectory() as root:
             (Path(root) / "build").mkdir()
-            rehearsed = stack.Stack(run=lambda command, text=None: "", root=Path(root))
-            rehearsed.shape()
+            stack.Stack(run=lambda command, text=None: "", root=Path(root)).shape()
             self.services(root)
-            rehearsed.switch_on("banking-service", "BANKING_PREPARE_PAYOUTS")
-            services = self.services(root)
-            self.assertEqual(services["banking-service"]["environment"], {
-                "BANKING_PAYOUT_ACCOUNTS": "false", "BANKING_PREPARE_PAYOUTS": "true", "BANKING_SIMULATE_PAYOUTS": "false",
-                "BANKING_DELIVER_PAYOUT_EVIDENCE": "false"})
 
-    def test_the_stack_starts_with_every_payout_switch_off_whatever_the_compose_file_holds(self):
+    def test_the_stack_sets_nothing_of_a_service_but_how_many_run(self):
         with tempfile.TemporaryDirectory() as root:
             (Path(root) / "build").mkdir()
-            rehearsed = stack.Stack(run=lambda command, text=None: "", root=Path(root))
-            rehearsed.shape()
-            services = self.services(root)
-            self.assertEqual({name: services[name]["environment"] for name in stack.SWITCHES},
-                             {name: dict.fromkeys(switches, "false") for name, switches in stack.SWITCHES.items()})
-            rehearsed.switch_on("banking-service", "BANKING_PAYOUT_ACCOUNTS")
-            rehearsed.switch_on("banking-service", "BANKING_PREPARE_PAYOUTS", "BANKING_SIMULATE_PAYOUTS")
-            self.assertEqual(self.services(root)["banking-service"]["environment"], {
-                "BANKING_PAYOUT_ACCOUNTS": "true", "BANKING_PREPARE_PAYOUTS": "true", "BANKING_SIMULATE_PAYOUTS": "true",
-                "BANKING_DELIVER_PAYOUT_EVIDENCE": "false"})
-            self.assertEqual(self.services(root)["money-service"]["environment"],
-                             {"MONEY_PAYOUT_DISPATCH_GRANTS": "false", "PAYOUT_DECIDING_ROUNDS": "false"})
-
-    def test_a_switch_the_stack_did_not_start_without_is_not_switched_on(self):
-        with tempfile.TemporaryDirectory() as root:
-            (Path(root) / "build").mkdir()
-            rehearsed = stack.Stack(run=lambda command, text=None: "", root=Path(root))
-            with self.assertRaises(SystemExit) as refused:
-                rehearsed.switch_on("payment-service", "PAYMENT_PAYS_SOME_OTHER_WAY")
-            self.assertIn("PAYMENT_PAYS_SOME_OTHER_WAY", str(refused.exception))
-
-    def test_every_switch_the_compose_file_turns_on_for_a_service_of_the_payouts_is_one_the_stack_starts_without(self):
-        services, name = {}, None
-        for line in (stack.ROOT / stack.BASE).read_text().splitlines():
-            if line.startswith("  ") and not line.startswith("   ") and line.endswith(":"):
-                name = line.strip()[:-1]
-            elif name in stack.SWITCHES and line.strip().endswith(': "true"'):
-                services.setdefault(name, set()).add(line.strip().split(":")[0])
-        self.assertEqual(services, {name: set(switches) for name, switches in stack.SWITCHES.items()})
+            stack.Stack(run=lambda command, text=None: "", root=Path(root)).shape()
+            services = json.loads((Path(root) / stack.SHAPE).read_text())["services"]
+            self.assertEqual({key for service in services.values() for key in service}, {"deploy"})
 
     def services(self, root):
         services = json.loads((Path(root) / stack.SHAPE).read_text())["services"]
@@ -197,9 +165,6 @@ class TheServicesOnTheClock(unittest.TestCase):
         done = []
 
         class Recorded:
-            def switch_on(self, service, *_):
-                done.append(service)
-
             def roll(self, *services):
                 done.extend(services)
 
@@ -207,7 +172,7 @@ class TheServicesOnTheClock(unittest.TestCase):
         step.every_instance = lambda *_: None
         step.stopped = lambda: {"stopped": True}
         with mock.patch.object(clock, "install", lambda _: done.append("clock")):
-            step.switch_on_the_accounts()
+            step.start_again_on_the_clock()
 
         after = set(done[done.index("clock") + 1:])
         self.assertEqual({f"{database}-service" for database in clock.DATABASES} - after, set())

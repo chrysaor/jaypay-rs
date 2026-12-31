@@ -56,10 +56,10 @@ class Batches:
         return [
             ("start the stack with two instances of payment, money and banking", self.start),
             ("stop every payout", self.stop),
-            ("install the clock and switch on the grants and the payout accounts", self.switch_on_the_accounts),
+            ("install the clock and start the services again on it", self.start_again_on_the_clock),
             ("admit the merchants and read their payout accounts", self.admit_the_merchants),
             ("pay the merchants and move to the day before the first payout", self.pay_and_wait_a_day),
-            ("move to the morning of the payout and switch on the batches of the bank under the stop", self.switch_on_the_batches),
+            ("move to the morning of the payout and remit under the stop", self.reach_the_morning_under_the_stop),
             ("approve the limits with two logins under the stop", self.approve_the_limits),
             ("lift the stop before 09:00 and find no batch", self.lift_before_nine),
             ("pay the eligible merchants by batch after 09:00", self.pay_by_batch),
@@ -99,7 +99,7 @@ class Batches:
 
     def stop(self):
         self.people.call(self.manager(), "POST", STOP,
-                         {**self.people.reason("stops every payout before the batches are switched on"), "commandKey": f"rehearsal-stop-{self.run}"})
+                         {**self.people.reason("stops every payout before the clock is moved"), "commandKey": f"rehearsal-stop-{self.run}"})
         read = self.stopped()
         expect((read["stopped"], read["cause"], read["newPayoutsStart"]), (True, "STAFF", False), "the stop of every payout")
 
@@ -107,7 +107,7 @@ class Batches:
         read = self.stopped()
         control = read["control"]
         self.people.call(self.manager(), "POST", f"{STOP}/lift", {
-            **self.people.reason("lifts the stop after the batches are switched on"), "commandKey": f"rehearsal-lift-{self.run}",
+            **self.people.reason("lifts the stop on the morning of the payout"), "commandKey": f"rehearsal-lift-{self.run}",
             "blockId": read["blockId"], "revision": control["revision"], "incarnation": control["incarnation"]})
 
     def payouts_start(self):
@@ -124,17 +124,11 @@ class Batches:
             if status is not None:
                 raise Failed(f"{instance} {what}: {status} {answer}")
 
-    def grants_answer(self, on):
-        def asked(instance):
-            status, answer = self.stack.ask("http://money-service:8080/ledger/payout-batches/recorded/1?merchantId=1", instance)
-            return (None, None) if (status != 404) == on and status < 500 else (status, answer)
-        return asked
-
-    def accounts_answer(self, on):
+    def accounts_answer(self):
         def asked(instance):
             status, answer = self.stack.ask("http://banking-service:8080/banking/payout-accounts/1", instance)
             routed = not (status == 404 and isinstance(answer, dict) and answer.get("error") == "Not Found")
-            return (None, None) if routed == on and status < 500 else (status, answer)
+            return (None, None) if routed and status < 500 else (status, answer)
         return asked
 
     def seeds(self):
@@ -146,15 +140,10 @@ class Batches:
             return (None, None) if status == 200 else (status, answer)
         return asked
 
-    def switch_on_the_accounts(self):
-        self.every_instance("money-service", "has the grants before the switch", self.grants_answer(False))
-        self.every_instance("banking-service", "has the payout accounts before the switch", self.accounts_answer(False))
+    def start_again_on_the_clock(self):
         clock.install(self.stack)
-        self.stack.switch_on("money-service", "MONEY_PAYOUT_DISPATCH_GRANTS")
-        self.every_instance("money-service", "does not have the grants", self.grants_answer(True))
-        self.stack.switch_on("banking-service", "BANKING_PAYOUT_ACCOUNTS")
-        self.every_instance("banking-service", "does not have the payout accounts", self.accounts_answer(True))
-        self.stack.roll("payment-service")
+        self.stack.roll(*(f"{database}-service" for database in clock.DATABASES))
+        self.every_instance("banking-service", "does not have the payout accounts", self.accounts_answer())
         self.every_instance("payment-service", "does not seed", self.seeds())
         self.stack.roll("money-service-jobs", "payment-service-jobs")
         expect(self.stopped()["stopped"], True, "the stop after the instances started again")
@@ -253,15 +242,10 @@ class Batches:
     def batch_attempts(self):
         return self.stack.number("banking", "SELECT count(*) FROM payout_batch_attempt")
 
-    def switch_on_the_batches(self):
+    def reach_the_morning_under_the_stop(self):
         self.move(self.eligible_at - timedelta(minutes=30))
         expect(self.stopped()["stopped"], True, "the stop on the morning of the payout")
-        self.stack.switch_on("remittance-service", "REMITTANCE_TRANSFER_PROOFS")
-        self.stack.switch_on("banking-service", "BANKING_PREPARE_PAYOUTS", "BANKING_SIMULATE_PAYOUTS")
-        self.every_instance("banking-service", "lost the payout accounts", self.accounts_answer(True))
         self.remit()
-        self.stack.switch_on("banking-service", "BANKING_DELIVER_PAYOUT_EVIDENCE")
-        self.stack.switch_on("money-service", "PAYOUT_DECIDING_ROUNDS")
         self.job("payment", BY_BATCH)
         expect(self.batch_attempts(), 0, "the batches at the bank under the stop")
 
@@ -269,7 +253,7 @@ class Batches:
         _, answer = self.people.call(self.payer.person, "POST", f"{WEB}/api/remittance/remittance/request", {
             "requestId": f"rehearsal-{secrets.token_hex(8)}", "fromMembershipId": self.payer.id, "amount": 10_000,
             "toBankName": LISTED_BANK[0], "toBankAccountNumber": f"RHS-{self.run}-out", "remittanceType": 1})
-        expect(answer.get("remittanceStatus"), "COMPLETED", "a remittance of a member with the preparation of batches on")
+        expect(answer.get("remittanceStatus"), "COMPLETED", "a remittance of a member that banking-service takes with the proof of remittance-service")
 
     def approve_the_limits(self):
         expect(self.stopped()["stopped"], True, "the stop while the limits are approved")
@@ -286,7 +270,7 @@ class Batches:
         self.wait("new payouts to start after the lift", self.payouts_start, 180)
         self.job("payment", BY_BATCH)
         if self.now() >= self.eligible_at:
-            raise Failed("the switches took so long that 09:00 passed before the run under the lifted stop")
+            raise Failed("the steps took so long that 09:00 passed before the run under the lifted stop")
         expect(self.batch_attempts(), 0, "the batches at the bank before 09:00 and before the account is eligible")
         expect(self.stack.number("money", "SELECT count(*) FROM payout_batch"), 0, "the batches of the ledger before 09:00")
 
