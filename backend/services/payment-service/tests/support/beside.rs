@@ -1,11 +1,25 @@
 use std::sync::Arc;
 
-use axum::middleware::from_fn_with_state;
+use axum::{
+    Json, Router,
+    extract::{Path, Query, State},
+    http::StatusCode as Answered,
+    middleware::from_fn_with_state,
+    response::{IntoResponse, Response},
+    routing::{get, post},
+};
 use jaypay_common::{database::Database, flow::FlowEvents, http_client::Url, metrics::Metrics};
-use money_service::adapter::web::reconciliation_routes;
+use money_service::{
+    adapter::{
+        payout_batch::{HandoverAnswer, HandoverAsked, hand_over, recorded_for},
+        web::reconciliation_routes,
+    },
+    application::PayoutRequest,
+};
 use payment_service::{Neighbours, domain::debit_request_id, failpoints::PAYMENT_BEFORE_DEBIT};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
+use time::format_description::well_known::Rfc3339;
 use uuid::Uuid;
 
 use super::{
@@ -30,8 +44,71 @@ pub struct Terms {
 pub struct Beside {
     pub service: Arc<Payment>,
     pub money: Database,
+    books: Arc<money_service::Money>,
     pub ledger: Url,
     pub faults: Faults,
+}
+
+fn handovers_told_by(money: Database) -> Router {
+    Router::new()
+        .route("/ledger/payout-batches/handovers", post(handed_over))
+        .route("/ledger/payout-batches/recorded/{paymentId}", get(recorded))
+        .with_state(money)
+}
+
+async fn handed_over(State(money): State<Database>, Json(sent): Json<Value>) -> Response {
+    let text = |field: &str| sent[field].as_str().unwrap().to_owned();
+    let asked = HandoverAsked {
+        run_id: text("runId").parse().unwrap(),
+        payment_id: text("paymentId").parse().unwrap(),
+        merchant_id: text("merchantId").parse().unwrap(),
+        sent: sent["sent"].as_i64().unwrap(),
+        attempts: sent["attempts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|attempt| attempt.as_str().unwrap().to_owned())
+            .collect(),
+        staff: text("staff"),
+        reason_code: text("reasonCode"),
+        reason: text("reason"),
+        reference: sent["reference"].as_str().map(str::to_owned),
+        service: "payment-service",
+    };
+    match hand_over(&money, &asked).await.unwrap() {
+        HandoverAnswer::HandedOver { run_id, at } => Json(json!({
+            "decision": "HANDED_OVER", "runId": run_id.to_string(),
+            "handedOverAt": at.format(&Rfc3339).unwrap(),
+        }))
+        .into_response(),
+        HandoverAnswer::Refused(why) => {
+            Json(json!({"decision": "REFUSED", "reason": why.name()})).into_response()
+        }
+        HandoverAnswer::ControlNotRead => Answered::SERVICE_UNAVAILABLE.into_response(),
+    }
+}
+
+async fn recorded(
+    State(money): State<Database>,
+    Path(payment): Path<i64>,
+    Query(asked): Query<Vec<(String, String)>>,
+) -> Response {
+    let merchant: i64 = asked
+        .iter()
+        .find(|(name, _)| name == "merchantId")
+        .unwrap()
+        .1
+        .parse()
+        .unwrap();
+    match recorded_for(&money, payment, merchant).await.unwrap() {
+        Some(read) => Json(json!({
+            "paymentId": payment.to_string(), "nothingRecorded": read.nothing,
+            "singleGrantsClosed": read.single_grants_closed,
+            "payoutsStopped": read.payouts_stopped,
+        }))
+        .into_response(),
+        None => Answered::SERVICE_UNAVAILABLE.into_response(),
+    }
 }
 
 pub struct Paid {
@@ -59,12 +136,14 @@ impl Beside {
             .unwrap(),
         );
         let approvals = money_service::approvals(books.clone(), &settings, &metrics);
+        let recording = books.clone();
         let faults = Faults::default();
         let ledger = Url::parse(&format!(
             "http://{}",
             serve(
                 money_service::router(books, approvals, &settings)
                     .merge(reconciliation_routes(control.reconciliations()))
+                    .merge(handovers_told_by(money.clone()))
                     .layer(from_fn_with_state(faults.clone(), with_faults))
             )
             .await
@@ -80,9 +159,30 @@ impl Beside {
         Self {
             service: Arc::new(service),
             money,
+            books: recording,
             ledger,
             faults,
         }
+    }
+
+    pub async fn records_for_a_batch(&self, merchant: &str, id: i64, fee: i64) -> &'static str {
+        let request = PayoutRequest {
+            payment_id: id.to_string(),
+            debit_request_id: debit_request_id(id),
+            merchant_id: merchant.to_owned(),
+            amount: PRICE - fee,
+            fee: Some(fee),
+            offset: 0,
+        };
+        let answers = self
+            .books
+            .record_payouts_for_a_batch("payment-service", merchant, &[request])
+            .await
+            .unwrap();
+        let [Ok(fact)] = &answers[..] else {
+            panic!("{answers:?}");
+        };
+        fact.recorded.name()
     }
 
     pub async fn ledger(&self, path: &str, body: Value) -> Value {

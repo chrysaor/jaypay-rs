@@ -6,6 +6,7 @@ use crate::domain::{
 
 const MERCHANT: &str = "8";
 const OWED: i64 = 9_700;
+const FEE: i64 = 300;
 
 fn payment(status: PaymentStatus, payout: PayoutSeen) -> PaymentSeen {
     PaymentSeen {
@@ -15,7 +16,7 @@ fn payment(status: PaymentStatus, payout: PayoutSeen) -> PaymentSeen {
             "7".to_owned(),
             MERCHANT.to_owned(),
             Price::new(10_000).unwrap(),
-            300,
+            FEE,
             CURRENCY.to_owned(),
         )
         .unwrap(),
@@ -27,6 +28,7 @@ fn recorded(offset: i64, transfer: Transfer) -> PayoutSeen {
     PayoutSeen::Recorded(Recorded {
         owed: OWED,
         offset,
+        fee: Some(FEE),
         transfer,
         sent_before: 0,
     })
@@ -54,6 +56,7 @@ fn kept(offset: i64) -> PayoutKept {
         merchant: MERCHANT.to_owned(),
         amount: OWED,
         offset,
+        fee: Some(FEE),
         confirmed: false,
         returned: false,
         sent_before: 0,
@@ -600,6 +603,99 @@ fn a_payout_of_another_merchant_another_amount_or_another_offset_alone_is_found(
     }
 }
 
+fn with_the_fee(fee: Option<i64>, payout: PayoutSeen) -> PayoutSeen {
+    match payout {
+        PayoutSeen::Recorded(recorded) => PayoutSeen::Recorded(Recorded { fee, ..recorded }),
+        other => other,
+    }
+}
+
+fn told_the_fee(fee: Option<i64>, told: PayoutKept) -> PayoutTold {
+    PayoutTold::Kept(PayoutKept { fee, ..told })
+}
+
+#[test]
+fn a_payout_of_another_fee_alone_is_found_at_every_step_and_shows_both_fees() {
+    for (status, transfer, told) in [
+        (Paid, by_attempts(false), kept(0)),
+        (Paid, by_attempts(true), confirmed(0)),
+        (Settled, by_attempts(true), confirmed(0)),
+        (Paid, Transfer::Prepared(Prepared::Waiting), kept(0)),
+        (Settled, moved(), confirmed(0)),
+        (Settled, given_back(), returned()),
+    ] {
+        assert_eq!(
+            found(judged(
+                status,
+                recorded(0, transfer),
+                told_the_fee(Some(FEE - 1), told)
+            )),
+            (
+                Finding::PayoutDiffers,
+                "merchant 8, owed 9700, offset 0, sent 9700, fee 300".to_owned(),
+                "KEPT, merchant 8, owed 9700, offset 0, sent 9700, fee 299".to_owned()
+            ),
+            "{status:?} {transfer:?}"
+        );
+    }
+}
+
+#[test]
+fn a_payout_of_another_amount_and_another_fee_shows_the_fees_beside_the_amounts() {
+    let other = PayoutKept {
+        amount: OWED + 1,
+        fee: Some(FEE - 1),
+        ..confirmed(0)
+    };
+    assert_eq!(
+        found(judged(
+            Settled,
+            recorded(0, by_attempts(true)),
+            PayoutTold::Kept(other)
+        )),
+        (
+            Finding::PayoutDiffers,
+            "merchant 8, owed 9700, offset 0, sent 9700, fee 300".to_owned(),
+            "KEPT, merchant 8, owed 9701, offset 0, sent 9701, fee 299".to_owned()
+        )
+    );
+}
+
+#[test]
+fn a_fee_that_only_one_side_keeps_is_not_compared_and_changes_nothing_that_is_judged_or_shown() {
+    let cases = [
+        (Paid, recorded(0, by_attempts(false)), kept(0)),
+        (Paid, recorded(0, by_attempts(false)), confirmed(0)),
+        (Paid, recorded(0, by_attempts(true)), kept(0)),
+        (Settled, recorded(0, by_attempts(true)), kept(0)),
+        (Settled, recorded(0, by_attempts(true)), confirmed(0)),
+        (Settled, recorded(700, by_attempts(true)), confirmed(0)),
+        (Settled, recorded(0, moved()), kept(0)),
+        (Settled, recorded(0, moved()), confirmed(0)),
+        (Settled, recorded(0, given_back()), returned()),
+        (Settled, recorded(OWED, by_attempts(false)), confirmed(OWED)),
+    ];
+    for (status, payout, told) in cases {
+        let with_both = judged(status, payout, PayoutTold::Kept(told.clone()));
+        for (ours, theirs) in [
+            (None, Some(FEE - 1)),
+            (Some(FEE), None),
+            (None, None),
+            (None, Some(FEE)),
+        ] {
+            assert_eq!(
+                judged(
+                    status,
+                    with_the_fee(ours, payout),
+                    told_the_fee(theirs, told.clone())
+                ),
+                with_both,
+                "{status:?} {payout:?} {told:?} {ours:?} {theirs:?}"
+            );
+        }
+    }
+}
+
 #[test]
 fn what_is_shown_of_a_payout_that_differs_does_not_change_while_the_payout_goes_on() {
     let other = PayoutKept {
@@ -678,6 +774,7 @@ fn sent_again(transfer: Transfer, sent_before: usize) -> PayoutSeen {
     PayoutSeen::Recorded(Recorded {
         owed: OWED,
         offset: 0,
+        fee: Some(FEE),
         transfer,
         sent_before,
     })

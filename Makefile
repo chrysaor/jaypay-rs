@@ -53,6 +53,10 @@ help:
 	@echo "make third-party-images        list the images that Compose and the charts run and this repository does not build"
 	@echo "make runtime-image-evidence    compare synthetic Dev provenance and SBOM checks on stdin"
 	@echo "make runtime-image-reports     compare offline Trivy reports for synthetic Dev observations"
+	@echo "make runtime-image-plan        rehearse shared claims and recovery in disposable PostgreSQL"
+	@echo "make runtime-image-archive     build the fixed Alpine archive from verified fixture bytes"
+	@echo "make runtime-image-shared      compare offline scans with the staged volume name on stdin"
+	@echo "make runtime-image-guards      check the dry-run Operator admission fixtures"
 	@echo "make runtime-image-kind        replay private evidence from the isolated ARM64 kind trial on stdin"
 	@echo "make runtime-image-access      rehearse unlisted images and restricted report reads"
 	@echo "make runtime-image-health      rehearse alerts for missing or incomplete image scans"
@@ -196,6 +200,19 @@ runtime-image-evidence:
 .PHONY: runtime-image-reports
 runtime-image-reports:
 	@python3 scripts/verify/runtime_reports.py "$(TRIVY_IMAGE)"
+
+.PHONY: runtime-image-plan runtime-image-archive runtime-image-shared runtime-image-guards
+runtime-image-plan:
+	@python3 -B scripts/verify/runtime_plan.py
+
+runtime-image-archive:
+	@python3 -B scripts/verify/runtime_shared.py archive
+
+runtime-image-shared:
+	@python3 -B scripts/verify/runtime_shared.py
+
+runtime-image-guards:
+	@python3 -B scripts/verify/operator_guard.py
 
 .PHONY: runtime-image-kind
 runtime-image-kind:

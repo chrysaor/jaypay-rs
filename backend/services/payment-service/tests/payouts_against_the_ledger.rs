@@ -254,6 +254,94 @@ async fn two_payouts_the_ledger_exchanged_are_both_found() {
     assert_eq!(waiting_for_their_payout(&stack).await, NONE);
 }
 
+async fn the_ledger_keeps_the_fee(stack: &Stack, id: i64, fee: Option<i64>) {
+    let changed =
+        sqlx::query("UPDATE payout_obligation SET fee = $2 WHERE payment_id = $1 AND fee = $3")
+            .bind(id)
+            .bind(fee)
+            .bind(FEE)
+            .execute(stack.beside.money.pool())
+            .await
+            .unwrap();
+    assert_eq!(changed.rows_affected(), 1);
+}
+
+async fn the_payment_keeps_the_fee(stack: &Stack, id: i64, fee: Option<i64>) {
+    let changed =
+        sqlx::query("UPDATE payment SET payout_fee = $2 WHERE payment_id = $1 AND payout_fee = $3")
+            .bind(id)
+            .bind(fee)
+            .bind(FEE)
+            .execute(stack.pool())
+            .await
+            .unwrap();
+    assert_eq!(changed.rows_affected(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_payout_of_another_fee_is_found_and_a_fee_that_one_side_does_not_keep_is_not() {
+    let stack = Stack::start().await;
+    let worker = stack.worker("a");
+    let mut ids = Vec::new();
+    for _ in 0..5 {
+        ids.push(a_settled_payment(&stack).await);
+    }
+    let [
+        other_fee,
+        _,
+        not_in_the_ledger,
+        not_in_the_payment,
+        in_neither,
+    ] = ids[..]
+    else {
+        panic!("{ids:?}");
+    };
+    the_ledger_keeps_the_fee(&stack, other_fee, Some(FEE + 1)).await;
+    the_ledger_keeps_the_fee(&stack, not_in_the_ledger, None).await;
+    the_payment_keeps_the_fee(&stack, not_in_the_ledger, Some(FEE + 1)).await;
+    the_payment_keeps_the_fee(&stack, not_in_the_payment, None).await;
+    the_ledger_keeps_the_fee(&stack, in_neither, None).await;
+    the_payment_keeps_the_fee(&stack, in_neither, None).await;
+
+    let pass = stack.compared(&worker).await;
+
+    assert_eq!(
+        stack.open_payments().await,
+        named(&[(other_fee, "PAYOUT_DIFFERS")]),
+        "{pass}"
+    );
+    assert_eq!(counts(&pass), [5, 4, 0, 1, 0], "{pass}");
+    assert_eq!(pass["result"], "MISMATCH", "{pass}");
+    let merchant: i64 =
+        sqlx::query_scalar("SELECT franchise_id FROM payment WHERE payment_id = $1")
+            .bind(other_fee)
+            .fetch_one(stack.pool())
+            .await
+            .unwrap();
+    assert_eq!(
+        stack.evidence(other_fee).await,
+        (
+            format!("merchant {merchant}, owed {PAID_OUT}, offset 0, sent {PAID_OUT}, fee {FEE}"),
+            format!(
+                "KEPT, merchant {merchant}, owed {PAID_OUT}, offset 0, sent {PAID_OUT}, fee {}",
+                FEE + 1
+            )
+        )
+    );
+    assert_eq!(waiting_for_their_payout(&stack).await, [other_fee]);
+
+    sqlx::query("UPDATE payout_obligation SET fee = $2 WHERE payment_id = $1")
+        .bind(other_fee)
+        .bind(FEE)
+        .execute(stack.beside.money.pool())
+        .await
+        .unwrap();
+    let pass = stack.ended(&worker).await;
+    assert_eq!(stack.open_payments().await, [], "{pass}");
+    assert_eq!(pass["result"], "PASS", "{pass}");
+    assert_eq!(waiting_for_their_payout(&stack).await, NONE);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_payout_the_ledger_keeps_of_a_payment_that_started_none_is_found_and_one_it_cannot_tell_is_too()
  {
