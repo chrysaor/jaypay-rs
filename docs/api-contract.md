@@ -3974,7 +3974,7 @@ Says whether the ledger holds anything for the payout of one payment, for the cu
 | `singleGrantsClosed` | `boolean` | [The single grant](flow-states.md#the-closure-of-the-single-grant) is closed |
 | `payoutsStopped` | `boolean` | A block of the staff stops the payouts of the merchant |
 
-The three are read in one transaction that holds the control row shared. `nothingRecorded` is evidence that lasts only while the other two are `true`: the old sender can record a payout until the single grant is closed, and the batches record one once the stop is lifted.
+The three are read in one transaction that holds the control row shared. `nothingRecorded` is evidence that lasts only while `payoutsStopped` is `true`: the ledger refuses to record a new payout of a merchant whose payouts are stopped, for the old sender and for a batch alike, and records one again once the stop is lifted. `singleGrantsClosed` says that the cutover has closed the single grant, which is not what keeps a payout from being recorded.
 
 ### POST `/ledger/payout-batches/handovers`
 
