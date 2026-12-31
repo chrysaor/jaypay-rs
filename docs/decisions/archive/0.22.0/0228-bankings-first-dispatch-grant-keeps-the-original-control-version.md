@@ -37,4 +37,4 @@ Review production use after the stopped cutover rehearsal and the load and recov
 - [#732](https://github.com/chrysaor/jaypay-rs/issues/732)
 - [#733](https://github.com/chrysaor/jaypay-rs/issues/733)
 - [#734](https://github.com/chrysaor/jaypay-rs/issues/734)
-- [Dispatch grant contract](../../../api-contract.md#post-ledgerpayoutsdispatch-grants)
+- [Dispatch grant contract](https://github.com/chrysaor/jaypay-rs/blob/v0.22.0/docs/api-contract.md#post-ledgerpayoutsdispatch-grants)

@@ -51,5 +51,5 @@ When a refused payout is sent again under a new key, when the ledger has to answ
 ## Links
 
 - [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073)
-- [The closing](../api-contract.md#post-ledgerpayoutscancellations) and [the outcome](../api-contract.md#post-ledgerpayoutsoutcome)
-- [Final cancellation or refusal of a reserved payout](../flow-states.md#final-cancellation-or-refusal-of-a-reserved-payout)
+- [The closing](https://github.com/chrysaor/jaypay-rs/blob/dc5714fa9262d6055d16a29fc2fceb93e1cbfd02/docs/api-contract.md#post-ledgerpayoutscancellations) and [the outcome](https://github.com/chrysaor/jaypay-rs/blob/dc5714fa9262d6055d16a29fc2fceb93e1cbfd02/docs/api-contract.md#post-ledgerpayoutsoutcome)
+- [Final cancellation or refusal of a reserved payout](https://github.com/chrysaor/jaypay-rs/blob/dc5714fa9262d6055d16a29fc2fceb93e1cbfd02/docs/flow-states.md#final-cancellation-or-refusal-of-a-reserved-payout)

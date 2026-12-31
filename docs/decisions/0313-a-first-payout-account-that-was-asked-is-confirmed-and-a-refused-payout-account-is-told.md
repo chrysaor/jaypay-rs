@@ -97,4 +97,4 @@ When the rows that keep a count become many, which the query of the runbook show
 ## Links
 
 - [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073)
-- [The first account a merchant names](../api-contract.md#put-merchantsmerchantidpayout-account), [the read of a merchant](../api-contract.md#get-merchantsmerchantid), [why a merchant waits](../runbooks/payout-sender-cutover.md#why-a-merchant-waits), [the states](../flow-states.md#the-first-payout-account-of-a-merchant), [the runbook](../runbooks/payout-sender-cutover.md#the-seed-of-the-payout-accounts)
+- [The first account a merchant names](../api-contract.md#put-merchantsmerchantidpayout-account), [the read of a merchant](../api-contract.md#get-merchantsmerchantid), [why a merchant waits](../runbooks/payouts-by-batch.md#why-a-merchant-waits), [the states](../flow-states.md#the-first-payout-account-of-a-merchant), [the runbook](../runbooks/payouts-by-batch.md#the-seed-of-the-payout-accounts)

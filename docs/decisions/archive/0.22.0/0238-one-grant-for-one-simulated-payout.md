@@ -22,7 +22,7 @@ Payment records its choice before the payout posting and claims preparation befo
 
 ## What we gave up
 
-A crash after the claim can leave an unpaid item for review. An acknowledgement from banking cannot close the payment. Old writers must stay isolated because they cannot see the claim. All switches default to off. The [cutover runbook](../../../runbooks/payout-sender-cutover.md) covers rollback.
+A crash after the claim can leave an unpaid item for review. An acknowledgement from banking cannot close the payment. Old writers must stay isolated because they cannot see the claim. All switches default to off. The [cutover runbook](https://github.com/chrysaor/jaypay-rs/blob/v0.22.0/docs/runbooks/payout-sender-cutover.md) covers rollback.
 
 ## When to decide again
 

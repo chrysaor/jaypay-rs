@@ -54,7 +54,7 @@ Option 3 fails open: an instance of before writes an attempt and no copy, and th
 
 ## What we gave up
 
-- A row that an instance of before writes after the migration, for a payment with an amount, has no value and is in no batch. Before this change a run took it. It is found with [the query of the runbook](../runbooks/payout-sender-cutover.md#before-the-switch) and has to answer no row before the batches are turned on. The release that drops the old tables has to mark such rows once more before the drop, while it can still read them.
+- A row that an instance of before writes after the migration, for a payment with an amount, has no value and is in no batch. Before this change a run took it. It is found with [the query of the runbook](https://github.com/chrysaor/jaypay-rs/blob/dc5714fa9262d6055d16a29fc2fceb93e1cbfd02/docs/runbooks/payout-sender-cutover.md#before-the-switch) and has to answer no row before the batches are turned on. The release that drops the old tables has to mark such rows once more before the drop, while it can still read them.
 - `HANDOVER` and `RAISE` repeat what `old_payout_handover` says while that table exists. They are written in one statement with it, and after the drop the column is the only place.
 - The reconciliation of the merchants, which a run of the batches waits for, still counts the payouts of the old sender in `payout` and `payout_payment`. A run as a whole therefore still needs to read them. That is for the release that drops the tables, with a place that stays for what the old sender paid.
 - The refunds, the reads of the payments and the lists of the payouts read the old tables as before.
@@ -67,4 +67,4 @@ With the design of the release that drops the old tables: what the reconciliatio
 ## Links
 
 - [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073)
-- [The batches in payment-service](../flow-states.md#batches-of-the-payouts-in-payment-service), [the mark of a handover](../flow-states.md#the-mark-of-a-handover-at-the-payment), [before the switch](../runbooks/payout-sender-cutover.md#before-the-switch)
+- [The batches in payment-service](../flow-states.md#batches-of-the-payouts-in-payment-service), [the mark of a handover](../flow-states.md#the-mark-of-a-handover-at-the-payment), [before the switch](https://github.com/chrysaor/jaypay-rs/blob/dc5714fa9262d6055d16a29fc2fceb93e1cbfd02/docs/runbooks/payout-sender-cutover.md#before-the-switch)

@@ -27,9 +27,9 @@ The ledger can commit before the sending instance sees a contradiction. The send
 
 ## When to decide again
 
-Before enabling delivery, account for observations by older writers and verify the [stopped cutover](../../../runbooks/payout-sender-cutover.md).
+Before enabling delivery, account for observations by older writers and verify the [stopped cutover](https://github.com/chrysaor/jaypay-rs/blob/v0.22.0/docs/runbooks/payout-sender-cutover.md).
 
 ## Links
 
 - [#731](https://github.com/chrysaor/jaypay-rs/issues/731)
-- [Receipt contract](../../../api-contract.md#post-ledgerpayoutsmovements)
+- [Receipt contract](https://github.com/chrysaor/jaypay-rs/blob/v0.22.0/docs/api-contract.md#post-ledgerpayoutsmovements)

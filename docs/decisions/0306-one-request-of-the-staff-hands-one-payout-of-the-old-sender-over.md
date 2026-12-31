@@ -47,4 +47,4 @@ When the cutover gets its run over every merchant, and when the old sender is re
 ## Links
 
 - [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073)
-- [The route](../api-contract.md#post-paymentold-payoutspaymentidhandover), [the states](../flow-states.md#the-mark-of-a-handover-at-the-payment), [the runbook](../runbooks/payout-sender-cutover.md#the-handover-of-a-payout-at-the-payment)
+- [The route](https://github.com/chrysaor/jaypay-rs/blob/dc5714fa9262d6055d16a29fc2fceb93e1cbfd02/docs/api-contract.md#post-paymentold-payoutspaymentidhandover), [the states](../flow-states.md#the-mark-of-a-handover-at-the-payment), [the runbook](https://github.com/chrysaor/jaypay-rs/blob/dc5714fa9262d6055d16a29fc2fceb93e1cbfd02/docs/runbooks/payout-sender-cutover.md#the-handover-of-a-payout-at-the-payment)

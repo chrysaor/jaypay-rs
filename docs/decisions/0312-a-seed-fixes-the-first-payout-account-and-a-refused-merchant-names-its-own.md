@@ -63,4 +63,4 @@ When a merchant has to name its first account before the job decided, for exampl
 ## Links
 
 - [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073)
-- [The seed](../api-contract.md#post-paymentpayout-accountsseed), [the first account a merchant names](../api-contract.md#put-merchantsmerchantidpayout-account), [the read of a merchant](../api-contract.md#get-merchantsmerchantid), [the states](../flow-states.md#the-first-payout-account-of-a-merchant), [the runbook](../runbooks/payout-sender-cutover.md#the-seed-of-the-payout-accounts)
+- [The seed](../api-contract.md#post-paymentpayout-accountsseed), [the first account a merchant names](../api-contract.md#put-merchantsmerchantidpayout-account), [the read of a merchant](../api-contract.md#get-merchantsmerchantid), [the states](../flow-states.md#the-first-payout-account-of-a-merchant), [the runbook](../runbooks/payouts-by-batch.md#the-seed-of-the-payout-accounts)

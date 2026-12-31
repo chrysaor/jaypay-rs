@@ -43,4 +43,4 @@ When a batch can take more than 10,000 payments or a merchant can get more than 
 ## Links
 
 - [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073)
-- [The route](../api-contract.md#get-paymentold-payoutsforecast), [the runbook](../runbooks/payout-sender-cutover.md)
+- [The route](https://github.com/chrysaor/jaypay-rs/blob/dc5714fa9262d6055d16a29fc2fceb93e1cbfd02/docs/api-contract.md#get-paymentold-payoutsforecast), [the runbook](https://github.com/chrysaor/jaypay-rs/blob/dc5714fa9262d6055d16a29fc2fceb93e1cbfd02/docs/runbooks/payout-sender-cutover.md)

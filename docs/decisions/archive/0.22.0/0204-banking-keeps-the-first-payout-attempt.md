@@ -29,7 +29,7 @@ A disagreement between the account records delays a first attempt until the reco
 
 The owner approved a follow-up forward migration under [0206](0206-recover-a-prepared-payout-without-repeating-permission-to-send.md) to remove the `payout_attempt_is_kept` trigger and its function. Keep migration 0012 and existing attempt records as history. After that migration a database role with write privileges can change the row directly. The service must preserve the attempt identity and destination.
 
-The #731 follow-up serializes both writers on the request ID before taking the member lock or checking the other table. PostgreSQL releases the advisory lock on commit or rollback. A separate statement at read committed sees the preceding winner. Hash collisions cause waiting only. The full ID decides ownership. An existing overlap blocks both the attempt and ordinary inquiry, which can otherwise cancel a bank request. Older writers bypass this protection. Follow the [stopped cutover](../../../runbooks/payout-sender-cutover.md) before relying on it.
+The #731 follow-up serializes both writers on the request ID before taking the member lock or checking the other table. PostgreSQL releases the advisory lock on commit or rollback. A separate statement at read committed sees the preceding winner. Hash collisions cause waiting only. The full ID decides ownership. An existing overlap blocks both the attempt and ordinary inquiry, which can otherwise cancel a bank request. Older writers bypass this protection. Follow the [stopped cutover](https://github.com/chrysaor/jaypay-rs/blob/v0.22.0/docs/runbooks/payout-sender-cutover.md) before relying on it.
 
 ## When to decide again
 

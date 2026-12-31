@@ -49,4 +49,4 @@ When every payout has a fee on both sides, so that a missing one can be a findin
 ## Links
 
 - [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073)
-- [The route](../api-contract.md#post-ledgerpayment-records), [the states](../flow-states.md#check-of-the-payments-against-the-ledger), [the runbook](../runbooks/payout-sender-cutover.md#the-two-checks-after-the-handovers)
+- [The route](../api-contract.md#post-ledgerpayment-records), [the states](../flow-states.md#check-of-the-payments-against-the-ledger), [the runbook](https://github.com/chrysaor/jaypay-rs/blob/dc5714fa9262d6055d16a29fc2fceb93e1cbfd02/docs/runbooks/payout-sender-cutover.md#the-two-checks-after-the-handovers)

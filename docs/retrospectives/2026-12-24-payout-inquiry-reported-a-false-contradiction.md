@@ -18,4 +18,4 @@ The tests covered missing evidence and conflicting observations. They did not in
 
 ## What changed so it is caught next time
 
-The [database tests](../../backend/services/banking-service/tests/payout_attempts/evidence_case.rs) reproduce both sequences and verify that they open no evidence case. They also verify that competing submissions keep one committed assignment and deadline.
+The [database tests](https://github.com/chrysaor/jaypay-rs/blob/v0.22.0/backend/services/banking-service/tests/payout_attempts/evidence_case.rs) reproduce both sequences and verify that they open no evidence case. They also verify that competing submissions keep one committed assignment and deadline.

@@ -59,5 +59,5 @@ When the batches are the only way a merchant is paid and the switches are gone: 
 ## Links
 
 - [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073)
-- [The rehearsal](../testing.md#the-rehearsal-of-the-payouts-by-batch-in-compose), [how to run it](../runbooks/compose-identity.md#rehearse-the-payouts-by-batch), [the limits](../runbooks/payout-budget-limits.md#the-limits-of-a-batch), [the order of the switches](../runbooks/payout-sender-cutover.md#the-order-of-the-switches)
+- [The rehearsal](../testing.md#the-rehearsal-of-the-payouts-by-batch-in-compose), [how to run it](../runbooks/compose-identity.md#rehearse-the-payouts-by-batch), [the limits](../runbooks/payout-budget-limits.md#the-limits-of-a-batch), [the order of the switches](https://github.com/chrysaor/jaypay-rs/blob/dc5714fa9262d6055d16a29fc2fceb93e1cbfd02/docs/runbooks/payout-sender-cutover.md#the-order-of-the-switches)
 - [0269](0269-rehearse-proven-service-identity-in-compose.md), [0244](0244-two-logins-for-a-payout-limit.md), [0291](0291-a-merchant-is-paid-once-a-banking-day-by-one-transfer-for-many-payments.md), [0315](0315-one-request-closes-the-old-payouts-at-the-ledger-first-and-only-under-the-stop.md)

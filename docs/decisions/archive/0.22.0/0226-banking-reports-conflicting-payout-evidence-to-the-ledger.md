@@ -32,5 +32,5 @@ Before enabling delivery, review older rows, mixed versions and the time between
 ## Links
 
 - [#732](https://github.com/chrysaor/jaypay-rs/issues/732)
-- [Hold contract](../../../api-contract.md#post-ledgerpayoutsevidence-holds)
-- [Stopped cutover](../../../runbooks/payout-sender-cutover.md)
+- [Hold contract](https://github.com/chrysaor/jaypay-rs/blob/v0.22.0/docs/api-contract.md#post-ledgerpayoutsevidence-holds)
+- [Stopped cutover](https://github.com/chrysaor/jaypay-rs/blob/v0.22.0/docs/runbooks/payout-sender-cutover.md)
