@@ -6,18 +6,15 @@ use jaypay_common::{
 };
 use sqlx::{FromRow, migrate::Migrator};
 use time::OffsetDateTime;
-use tracing::{error, warn};
+use tracing::error;
 
-use super::old_payout_sender;
 use crate::{
     COMPANY_BANK_ACCOUNT_NUMBER,
-    application::{
-        Accounts, Admission, KeptOfTheOldSender, Lease, NotSent, StoreFailed, Taken, Transfers,
-    },
+    application::{Accounts, Admission, Lease, StoreFailed, Taken, Transfers},
     domain::{
         AccountChange, AccountOfNow, BankDecision, BankLookup, BankTransfer, ChangedBy, ClosedBy,
-        Closing, FailureReason, OldSenderClosure, RecordedTransfer, Refusal, RefusalCode,
-        Registered, RegisteredBankAccount, Registration, Settlement, StaffReason, TransferStatus,
+        Closing, FailureReason, RecordedTransfer, Refusal, RefusalCode, Registered,
+        RegisteredBankAccount, Registration, Settlement, TransferStatus,
     },
 };
 
@@ -419,18 +416,6 @@ pub(super) async fn lock_request(
 }
 
 impl PgBanking {
-    async fn kept(
-        &self,
-        connection: &mut sqlx::PgConnection,
-        request_id: &str,
-    ) -> Result<bool, StoreFailed> {
-        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM bank_transfer WHERE request_id = $1)")
-            .bind(request_id)
-            .fetch_one(connection)
-            .await
-            .map_err(failed)
-    }
-
     async fn transfer_request(
         &self,
         key: &str,
@@ -553,23 +538,8 @@ impl Transfers for PgBanking {
         transfer: &BankTransfer,
         status: TransferStatus,
         admission: Admission,
-    ) -> Result<RecordedTransfer, NotSent> {
+    ) -> Result<RecordedTransfer, StoreFailed> {
         let mut connection = self.transfer_request(&transfer.request_id).await?;
-        if old_payout_sender::closed_to(&mut connection, transfer)
-            .await
-            .map_err(failed)?
-            && !self.kept(&mut connection, &transfer.request_id).await?
-        {
-            old_payout_sender::refused(&mut connection, &transfer.request_id)
-                .await
-                .map_err(failed)?;
-            connection.commit().await.map_err(failed)?;
-            warn!(
-                request_id = transfer.request_id,
-                "a payout of the old sender was not recorded, because the old sender is closed"
-            );
-            return Err(NotSent::OldPayoutSenderClosed);
-        }
         let inserted = sqlx::query(
             "INSERT INTO bank_transfer (request_id, from_bank_name, from_bank_account_number, to_bank_name, \
              to_bank_account_number, amount, status, requested_at) \
@@ -591,7 +561,7 @@ impl Transfers for PgBanking {
                 admit_remittance(&mut connection, transfer, id).await?;
             }
             (_, 0) => require_approval(&mut connection, transfer, true).await?,
-            _ => return Err(NotSent::StoreFailed),
+            _ => return Err(StoreFailed),
         }
         let row = sqlx::query_as::<_, TransferRow>(
             "SELECT request_id, from_bank_name, from_bank_account_number, to_bank_name, \
@@ -603,7 +573,7 @@ impl Transfers for PgBanking {
         .await
         .map_err(failed)?;
         connection.commit().await.map_err(failed)?;
-        Ok(row.try_into()?)
+        row.try_into()
     }
 
     async fn take(
@@ -789,58 +759,6 @@ impl Transfers for PgBanking {
         .await
         .map(drop)
         .map_err(failed)
-    }
-
-    async fn close_the_old_sender(
-        &self,
-        by: &StaffReason,
-        service: &str,
-    ) -> Result<OldSenderClosure, StoreFailed> {
-        old_payout_sender::close(&self.database, by, service)
-            .await
-            .map_err(failed)?;
-        old_payout_sender::kept(&self.database)
-            .await
-            .map_err(failed)?
-            .ok_or(StoreFailed)
-    }
-
-    async fn closure_of_the_old_sender(&self) -> Result<Option<OldSenderClosure>, StoreFailed> {
-        old_payout_sender::kept(&self.database)
-            .await
-            .map_err(failed)
-    }
-
-    async fn kept_of_the_old_sender(
-        &self,
-        request_ids: &[String],
-    ) -> Result<KeptOfTheOldSender, StoreFailed> {
-        let mut read = self.database.begin().await.map_err(failed)?;
-        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-            .execute(&mut *read)
-            .await
-            .map_err(failed)?;
-        let closed = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM old_payout_sender_closure)")
-            .fetch_one(&mut *read)
-            .await
-            .map_err(failed)?;
-        let kept: Vec<(String, String)> = sqlx::query_as(
-            "SELECT request_id, status FROM bank_transfer WHERE request_id = ANY($1)",
-        )
-        .bind(request_ids)
-        .fetch_all(&mut *read)
-        .await
-        .map_err(failed)?;
-        read.commit().await.map_err(failed)?;
-        let transfers = kept
-            .into_iter()
-            .map(|(request_id, status)| {
-                TransferStatus::named(&status)
-                    .ok_or_else(|| unknown(&request_id, "status", &status))
-                    .map(|status| (request_id, status))
-            })
-            .collect::<Result<_, _>>()?;
-        Ok(KeptOfTheOldSender { closed, transfers })
     }
 
     async fn amount_of(&self, request_id: &str) -> Result<Option<i64>, StoreFailed> {

@@ -15,8 +15,8 @@ use jaypay_common::{database::Database, http_client::Url, metrics::Metrics};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use support::{
-    COMPANY_BANK_ACCOUNT_NUMBER, COMPANY_BANK_NAME, Postgres, TEST_TIMEOUT, named_client,
-    new_request_id, serve, transfer_body,
+    COMPANY_BANK_ACCOUNT_NUMBER, COMPANY_BANK_NAME, Postgres, Remittance, TEST_TIMEOUT, TRANSFER,
+    admit, named_client, new_request_id, new_transfer_id, serve, transfer_body,
 };
 
 const STAFF: &str = "operator-kim";
@@ -46,15 +46,17 @@ struct Stack {
 impl Stack {
     async fn start(postgres: &Postgres) -> Self {
         let database = migrated(postgres).await;
+        let remittance = Remittance::start().await;
         let banking = banking_service::banking(
             database.clone(),
             Url::parse("http://127.0.0.1:9").unwrap(),
-            PretendBank::new(database, crate::support::business_zone()),
+            PretendBank::new(database.clone(), crate::support::business_zone()),
             Metrics::default(),
             TEST_TIMEOUT,
+            remittance.proofs.clone(),
         )
         .unwrap();
-        let address = serve(banking_service::router(Arc::new(banking))).await;
+        let address = serve(remittance.routes(Arc::new(banking), &database).await).await;
         Self {
             service: format!("http://{address}"),
             client: named_client(),
@@ -62,21 +64,24 @@ impl Stack {
     }
 
     async fn post(&self, path: &str, body: Value) -> (StatusCode, Value) {
-        let response = self
-            .client
-            .post(format!("{}{path}", self.service))
-            .header("x-jaypay-staff", STAFF)
-            .json(&body)
-            .send()
-            .await
-            .unwrap();
+        let asked = self.client.post(format!("{}{path}", self.service));
+        Self::answered(asked.header("x-jaypay-staff", STAFF).json(&body)).await
+    }
+
+    async fn answered(asked: reqwest::RequestBuilder) -> (StatusCode, Value) {
+        let response = asked.send().await.unwrap();
         let status = response.status();
         (status, response.json().await.unwrap_or(Value::Null))
     }
 
+    async fn sends(&self, transfer: Value) -> (StatusCode, Value) {
+        let asked = self.client.post(format!("{}{TRANSFER}", self.service));
+        Self::answered(asked.json(&transfer)).await
+    }
+
     async fn transfer(&self, request_id: &str, account: &str) -> (StatusCode, Value) {
-        let body: Value = serde_json::from_str(&transfer_body(request_id, account, "700")).unwrap();
-        self.post("/banking/firmbanking/request", body).await
+        self.sends(serde_json::from_str(&transfer_body(request_id, account, "700")).unwrap())
+            .await
     }
 
     async fn inquired(&self, request_id: &str) -> Value {
@@ -114,7 +119,7 @@ async fn an_account_named_for_a_refusal_code_is_refused_with_that_code() {
     let bank = PretendBank::new(migrated(&postgres).await, crate::support::business_zone());
 
     for code in RefusalCode::ALL {
-        let request_id = new_request_id();
+        let request_id = new_transfer_id();
         let refusal = Refusal {
             code,
             message: REFUSAL_MESSAGE.to_owned(),
@@ -144,7 +149,7 @@ async fn an_account_that_is_refused_but_moved_stays_unanswered_until_the_inquiry
  {
     let postgres = Postgres::start().await;
     let stack = Stack::start(&postgres).await;
-    let request_id = new_request_id();
+    let request_id = new_transfer_id();
     let account = format!("7{REFUSED_BUT_MOVED_ACCOUNT_SUFFIX}");
 
     let (_, sent) = stack.transfer(&request_id, &account).await;
@@ -190,7 +195,7 @@ async fn a_charge_the_bank_refused_although_the_money_moved_says_so_in_its_answe
 async fn an_account_that_pays_late_ignores_the_cancel_and_lands_after_a_person_closed_it() {
     let postgres = Postgres::start().await;
     let stack = Stack::start(&postgres).await;
-    let request_id = new_request_id();
+    let request_id = new_transfer_id();
     let account = format!("8{PAYS_LATE_ACCOUNT_SUFFIX}");
 
     stack.transfer(&request_id, &account).await;
@@ -214,8 +219,8 @@ async fn an_account_that_pays_late_ignores_the_cancel_and_lands_after_a_person_c
 async fn the_accounts_that_existed_keep_their_answers() {
     let postgres = Postgres::start().await;
     let bank = PretendBank::new(migrated(&postgres).await, crate::support::business_zone());
-    let refused = new_request_id();
-    let uncancellable = new_request_id();
+    let refused = new_transfer_id();
+    let uncancellable = new_transfer_id();
 
     bank.send(&to(&refused, "5-refused")).await;
     bank.send(&to(&uncancellable, "6-uncancellable")).await;
@@ -265,7 +270,7 @@ async fn the_check_of_an_account_refuses_what_a_transfer_to_it_is_refused_for() 
         let account = format!("9{}", refused_as_account_suffix(code));
 
         let (status, check) = checked(&stack, &account).await;
-        let (_, sent) = stack.transfer(&new_request_id(), &account).await;
+        let (_, sent) = stack.transfer(&new_transfer_id(), &account).await;
 
         assert_eq!(status, StatusCode::OK, "{code:?} {check}");
         assert_eq!(check["valid"], !refused_by_the_check, "{code:?}");
@@ -288,7 +293,7 @@ async fn an_account_suspended_after_the_check_passes_the_check_and_refuses_the_t
     let postgres = Postgres::start().await;
     let stack = Stack::start(&postgres).await;
     let account = format!("9{SUSPENDED_LATER_ACCOUNT_SUFFIX}");
-    let request_id = new_request_id();
+    let request_id = new_transfer_id();
 
     let (status, check) = checked(&stack, &account).await;
     let (_, sent) = stack.transfer(&request_id, &account).await;
@@ -330,7 +335,7 @@ async fn no_transfer_is_made_between_the_company_account_and_itself() {
         )
         .await;
     let (sent, transfer) = stack
-        .transfer(&new_request_id(), COMPANY_BANK_ACCOUNT_NUMBER)
+        .transfer(&new_transfer_id(), COMPANY_BANK_ACCOUNT_NUMBER)
         .await;
 
     assert_eq!(charged, StatusCode::BAD_REQUEST, "{charge}");
@@ -368,7 +373,7 @@ async fn a_transfer_between_the_company_account_and_itself_from_before_keeps_its
     let postgres = Postgres::start().await;
     let stack = Stack::start(&postgres).await;
     let recharge = new_request_id();
-    let sent = new_request_id();
+    let sent = new_transfer_id();
     for (request_id, status) in [
         (format!("recharge-{recharge}"), "SUCCEEDED"),
         (sent.clone(), "FAILED"),
@@ -387,6 +392,14 @@ async fn a_transfer_between_the_company_account_and_itself_from_before_keeps_its
         .unwrap();
     }
 
+    admit(
+        &postgres.database().await,
+        &sent,
+        COMPANY_BANK_NAME,
+        COMPANY_BANK_ACCOUNT_NUMBER,
+        "700",
+    )
+    .await;
     let (charged, charge) = stack
         .post(
             "/banking/firmbanking/recharge",
@@ -399,15 +412,12 @@ async fn a_transfer_between_the_company_account_and_itself_from_before_keeps_its
         )
         .await;
     let (repeated, transfer) = stack
-        .post(
-            "/banking/firmbanking/request",
-            json!({
+        .sends(json!({
                 "requestId": sent,
                 "toBankName": COMPANY_BANK_NAME,
                 "toBankAccountNumber": COMPANY_BANK_ACCOUNT_NUMBER,
                 "moneyAmount": 700,
-            }),
-        )
+        }))
         .await;
 
     assert_eq!(charged, StatusCode::OK, "{charge}");
@@ -473,7 +483,7 @@ async fn the_bank_says_whether_a_business_holds_an_account_and_a_transfer_to_it_
     assert_eq!(check["holderConfirmed"], false);
 
     let (_, sent) = stack
-        .transfer(&new_request_id(), &format!("9{HELD_BY}{holder}"))
+        .transfer(&new_transfer_id(), &format!("9{HELD_BY}{holder}"))
         .await;
     assert_eq!(sent["transferStatus"], "SUCCEEDED", "{sent}");
 }

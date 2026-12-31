@@ -25,11 +25,12 @@ async fn another_instance(banking: &Banking) -> String {
         banking.bank.clone(),
         Metrics::default(),
         TEST_TIMEOUT,
+        banking.remittance.proofs.clone(),
     )
     .unwrap();
     format!(
         "http://{}",
-        serve(banking_service::router(Arc::new(instance))).await
+        serve(banking_service::adapter::web::routes(Arc::new(instance))).await
     )
 }
 

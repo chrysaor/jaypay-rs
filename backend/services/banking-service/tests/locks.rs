@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use reqwest::StatusCode;
 use serde_json::json;
-use support::{Banking, Reply, new_request_id, registration, transfer_body};
+use support::{Banking, Reply, new_transfer_id, registration, transfer_body};
 
 const ANSWERS_WITHIN: Duration = Duration::from_secs(5);
 
@@ -48,7 +48,7 @@ async fn a_registration_that_waits_too_long_for_the_lock_of_a_member_is_told_to_
 #[tokio::test]
 async fn a_transfer_that_waits_too_long_for_a_lock_is_told_to_try_again_and_is_sent_later() {
     let service = Banking::start().await;
-    let body = transfer_body(&new_request_id(), "771", "4000");
+    let body = transfer_body(&new_transfer_id(), "771", "4000");
     let mut held = service.database.begin().await.unwrap();
     sqlx::query("LOCK TABLE bank_transfer IN SHARE MODE")
         .execute(&mut *held)

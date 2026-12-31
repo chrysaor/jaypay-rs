@@ -5,8 +5,8 @@ use std::{sync::Arc, time::Duration};
 use reqwest::StatusCode;
 use serde_json::json;
 use support::{
-    Banking, COMPANY_BANK_ACCOUNT_NUMBER, COMPANY_BANK_NAME, assert_default_error, assert_refused,
-    company_sends, new_request_id, transfer_body,
+    Banking, COMPANY_BANK_ACCOUNT_NUMBER, COMPANY_BANK_NAME, admit, assert_default_error,
+    assert_refused, company_sends, new_transfer_id, transfer_body,
 };
 use tokio::sync::Barrier;
 
@@ -16,7 +16,7 @@ const PATH: &str = "/banking/firmbanking/request";
 #[tokio::test]
 async fn a_repeated_transfer_is_sent_once_and_answers_the_first_result() {
     let banking = Banking::start().await;
-    let request_id = new_request_id();
+    let request_id = new_transfer_id();
 
     for _ in 0..3 {
         assert_eq!(
@@ -51,7 +51,7 @@ async fn a_repeated_transfer_is_sent_once_and_answers_the_first_result() {
 async fn concurrent_copies_of_one_transfer_send_it_once() {
     let banking = Arc::new(Banking::start().await);
     banking.bank.slow_down(Duration::from_millis(50));
-    let request_id = Arc::new(new_request_id());
+    let request_id = Arc::new(new_transfer_id());
     let start = Arc::new(Barrier::new(CONCURRENT_REQUESTS));
 
     let copies: Vec<_> = (0..CONCURRENT_REQUESTS)
@@ -79,22 +79,19 @@ async fn concurrent_copies_of_one_transfer_send_it_once() {
 #[tokio::test]
 async fn a_request_id_reused_for_a_different_transfer_is_refused_and_not_sent() {
     let banking = Banking::start().await;
-    let request_id = new_request_id();
+    let request_id = new_transfer_id();
     assert_eq!(
         banking.transfer(&request_id, "444", "1000").await.0,
         StatusCode::OK
     );
 
-    let (status, answer) = banking.transfer(&request_id, "444", "1001").await;
-    assert_eq!(status, StatusCode::CONFLICT);
-    assert_refused(
-        &answer,
-        "REQUEST_ID_REUSED",
-        "This requestId was already used for a different transfer.",
-    );
+    for (account, amount) in [("444", "1001"), ("445", "1000")] {
+        let (status, _) = banking.transfer(&request_id, account, amount).await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    }
     assert_eq!(
-        banking.transfer(&request_id, "445", "1000").await.0,
-        StatusCode::CONFLICT
+        banking.transfer_row(&request_id).await.unwrap(),
+        format!("SUCCEEDED {COMPANY_BANK_NAME} {COMPANY_BANK_ACCOUNT_NUMBER} KB bank 444 1000")
     );
 
     assert_eq!(banking.bank.sent(&request_id), 1);
@@ -103,7 +100,7 @@ async fn a_request_id_reused_for_a_different_transfer_is_refused_and_not_sent() 
 #[tokio::test]
 async fn a_transfer_the_bank_did_not_answer_is_asked_again_under_the_same_id_and_lands_once() {
     let banking = Banking::start().await;
-    let request_id = new_request_id();
+    let request_id = new_transfer_id();
     banking.bank.silence("555");
 
     let (status, answer) = banking.transfer(&request_id, "555", "3000").await;
@@ -143,7 +140,7 @@ async fn a_transfer_the_bank_did_not_answer_is_asked_again_under_the_same_id_and
 #[tokio::test]
 async fn a_refused_transfer_stays_refused_without_asking_the_bank_again() {
     let banking = Banking::start().await;
-    let request_id = new_request_id();
+    let request_id = new_transfer_id();
     banking.bank.refuse("666");
 
     let (status, answer) = banking.transfer(&request_id, "666", "3000").await;
@@ -161,7 +158,7 @@ async fn a_refused_transfer_stays_refused_without_asking_the_bank_again() {
 #[tokio::test]
 async fn a_transfer_leaves_the_company_account_whatever_source_the_caller_names() {
     let banking = Banking::start().await;
-    let request_id = new_request_id();
+    let request_id = new_transfer_id();
 
     let (status, answer) = banking
         .post_json(
@@ -191,7 +188,7 @@ async fn a_transfer_leaves_the_company_account_whatever_source_the_caller_names(
 async fn a_transfer_stored_with_another_source_account_is_answered_as_a_repeat_of_the_same_request()
 {
     let banking = Banking::start().await;
-    let request_id = new_request_id();
+    let request_id = new_transfer_id();
     sqlx::query(
         "INSERT INTO bank_transfer (request_id, from_bank_name, from_bank_account_number, to_bank_name, \
          to_bank_account_number, amount, status, requested_at) VALUES ($1, 'jaypay', 'an-older-company-account', \
@@ -201,6 +198,7 @@ async fn a_transfer_stored_with_another_source_account_is_answered_as_a_repeat_o
     .execute(banking.database.pool())
     .await
     .unwrap();
+    admit(&banking.database, &request_id, "KB bank", "779", "2000").await;
 
     let (status, answer) = banking.transfer(&request_id, "779", "2000").await;
     assert_eq!(status, StatusCode::OK);
@@ -208,7 +206,7 @@ async fn a_transfer_stored_with_another_source_account_is_answered_as_a_repeat_o
     assert_eq!(answer["fromBankAccountNumber"], "an-older-company-account");
     assert_eq!(
         banking.transfer(&request_id, "779", "2001").await.0,
-        StatusCode::CONFLICT
+        StatusCode::INTERNAL_SERVER_ERROR
     );
 
     assert_eq!(banking.bank.asked(&request_id), 0);
@@ -219,7 +217,7 @@ async fn refuses_an_amount_outside_one_won_to_the_limit() {
     let banking = Banking::start().await;
 
     for amount in ["0", "-1", "10000001", "1.5", "1.0", "1e2", "null"] {
-        let request_id = new_request_id();
+        let request_id = new_transfer_id();
         let (status, answer) = banking.transfer(&request_id, "777", amount).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{amount}");
         assert_refused(
@@ -236,7 +234,7 @@ async fn refuses_an_amount_that_is_not_a_json_number() {
     let banking = Banking::start().await;
 
     for amount in ["\"\"", "\"100\"", "\" 1e2 \"", "\"+7\"", "true", "[100]"] {
-        let request_id = new_request_id();
+        let request_id = new_transfer_id();
         let (status, answer) = banking.transfer(&request_id, "777", amount).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{amount}");
         assert_refused(
@@ -253,7 +251,7 @@ async fn takes_an_amount_that_is_a_json_integer_within_the_limit() {
     let banking = Banking::start().await;
 
     for (amount, read) in [("1", 1), ("100", 100), ("10000000", 10_000_000)] {
-        let (status, answer) = banking.transfer(&new_request_id(), "777", amount).await;
+        let (status, answer) = banking.transfer(&new_transfer_id(), "777", amount).await;
         assert_eq!(status, StatusCode::OK, "{amount}: {answer}");
         assert_eq!(answer["moneyAmount"], read, "{amount}");
     }

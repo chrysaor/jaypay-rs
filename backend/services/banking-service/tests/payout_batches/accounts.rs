@@ -103,7 +103,7 @@ async fn a_batch_and_a_transfer_that_race_for_one_key_leave_only_the_first() {
         .await
         .unwrap();
         let payout = sender.prepare(&body);
-        let transfer = banking.transfer(&key, "771", "5000");
+        let transfer = banking.transfer_past_the_route(&key, "771", 5000);
         tokio::pin!(payout, transfer);
         let race = async {
             if batch_first {
@@ -123,15 +123,15 @@ async fn a_batch_and_a_transfer_that_race_for_one_key_leave_only_the_first() {
             };
             tokio::join!(payout, transfer, release)
         };
-        let (payout, (transfer, _), ()) = timeout(Duration::from_secs(10), race).await.unwrap();
+        let (payout, transfer, ()) = timeout(Duration::from_secs(10), race).await.unwrap();
         if batch_first {
             assert_eq!(payout, StatusCode::ACCEPTED);
-            assert_eq!(transfer, StatusCode::INTERNAL_SERVER_ERROR);
+            assert!(!transfer);
             assert!(banking.transfer_row(&key).await.is_none());
             assert_eq!(banking.bank.reached(&key), 0);
         } else {
             assert_eq!(payout, StatusCode::CONFLICT);
-            assert_eq!(transfer, StatusCode::OK);
+            assert!(transfer);
             assert_eq!(attempts(&banking).await, []);
             assert_eq!(banking.bank.sent(&key), 1);
         }

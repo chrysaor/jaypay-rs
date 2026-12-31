@@ -26,17 +26,16 @@ use crate::{
         statements::PgStatements,
     },
     application::{
-        ActFailed, Admission, Bank, BankingService, Inquired, OldTransfers, Recharge,
-        RegisterFailed, StatementReconciliation, Statements, StoreFailed, TransferFailed,
+        ActFailed, Bank, BankingService, Inquired, Recharge, RegisterFailed,
+        StatementReconciliation, Statements, StoreFailed, TransferFailed,
     },
     domain::{
         AccountChange, AccountCheck, AccountOfNow, AccountRefusal, BalanceOfADay, BankDecision,
         BankTransfer, BusinessNumber, ChangedBy, ClosedBy, CompanyAccount, Difference,
         DifferenceAction, DifferenceChange, IssuesInForce, LinesInForce, ListedIssue,
-        OLD_PAYOUT_REQUEST_PREFIX, OldSenderClosure, OpenDisagreement, RecordedTransfer,
-        RegisteredBankAccount, Registration, RevisionChanges, Settlement, StaffReason,
-        StatementInForce, StatementLine, StatementRevision, StatementRun, TransferStatus,
-        day_named, day_text, masked, revision_changes, well_formed_request_id,
+        OpenDisagreement, RecordedTransfer, RegisteredBankAccount, Registration, RevisionChanges,
+        Settlement, StaffReason, StatementInForce, StatementLine, StatementRevision, StatementRun,
+        TransferStatus, day_named, day_text, masked, revision_changes, well_formed_request_id,
     },
 };
 
@@ -47,14 +46,6 @@ pub type Banking<B> = BankingService<PgBanking, B, MembershipService, Remittance
 type Service<B> = State<Arc<Banking<B>>>;
 
 pub fn routes<B: Bank + 'static>(banking: Arc<Banking<B>>) -> Router {
-    transfer_routes::<B, false>(banking)
-}
-
-pub fn remittance_router<B: Bank + 'static>(banking: Arc<Banking<B>>) -> Router {
-    transfer_routes::<B, true>(banking)
-}
-
-fn transfer_routes<B: Bank + 'static, const RESTRICTED: bool>(banking: Arc<Banking<B>>) -> Router {
     Router::new()
         .route("/banking/account/{membershipId}", get(account::<B>))
         .route(
@@ -63,24 +54,13 @@ fn transfer_routes<B: Bank + 'static, const RESTRICTED: bool>(banking: Arc<Banki
         )
         .route("/banking/account/register", post(register::<B>))
         .route("/banking/info", post(info::<B>))
-        .route(
-            "/banking/firmbanking/request",
-            post(firm_banking::<B, RESTRICTED>),
-        )
+        .route("/banking/firmbanking/request", post(firm_banking::<B>))
         .route("/banking/firmbanking/void", post(void::<B>))
         .route(
             "/banking/firmbanking/close-as-not-paid",
             post(close_as_not_paid::<B>),
         )
         .route("/banking/firmbanking/inquire", post(inquire::<B>))
-        .route(
-            "/banking/old-payout-sender/transfers",
-            get(old_transfers::<B>),
-        )
-        .route(
-            "/banking/old-payout-sender/closure",
-            get(old_sender_closure::<B>).post(close_the_old_sender::<B>),
-        )
         .route("/banking/firmbanking/recharge", post(charge::<B>))
         .route(
             "/banking/firmbanking/recharge/rollback",
@@ -662,7 +642,9 @@ impl TransferRequest {
     }
 }
 
-async fn firm_banking<B: Bank + 'static, const RESTRICTED: bool>(
+const REMITTANCE_SERVICE: &str = "remittance-service";
+
+async fn firm_banking<B: Bank + 'static>(
     peer: Option<axum::Extension<service_identity::DirectPeer>>,
     State(banking): Service<B>,
     uri: Uri,
@@ -670,14 +652,9 @@ async fn firm_banking<B: Bank + 'static, const RESTRICTED: bool>(
     body: Bytes,
 ) -> Response {
     let path = uri.path();
-    let admission = if RESTRICTED {
-        if !peer.is_some_and(|peer| peer.matches(crate::NAME, "remittance-service")) {
-            return StatusCode::FORBIDDEN.into_response();
-        }
-        Admission::ApprovedRemittance
-    } else {
-        Admission::Standard
-    };
+    if !peer.is_some_and(|peer| peer.matches(crate::NAME, REMITTANCE_SERVICE)) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
     let request: TransferRequest = match body::read(&headers, &body) {
         Ok(request) => request,
         Err(BodyRefused::Unreadable) => return invalid_request(),
@@ -687,7 +664,7 @@ async fn firm_banking<B: Bank + 'static, const RESTRICTED: bool>(
         Ok(transfer) => transfer,
         Err(rejected) => return rejected.answer(StatusCode::BAD_REQUEST),
     };
-    match outliving_its_caller(async move { banking.transfer_with(&transfer, admission).await })
+    match outliving_its_caller(async move { banking.transfer_of_a_remittance(&transfer).await })
         .await
     {
         Ok(recorded) if recorded.is_final() => {
@@ -829,178 +806,6 @@ impl<'a> InquiryDetail<'a> {
             money_amount,
             answer: BankAnswerDetail::from(inquired.settlement.as_ref()),
         }
-    }
-}
-
-const MOST_OLD_TRANSFERS_ASKED: usize = 100;
-
-fn old_transfers_asked(pairs: Vec<(String, String)>) -> Option<Vec<String>> {
-    let asked: Vec<String> = pairs
-        .into_iter()
-        .map(|(name, value)| (name == "requestId").then_some(value))
-        .collect::<Option<_>>()?;
-    let all_of_the_old_sender = asked.iter().all(|request_id| {
-        well_formed_request_id(request_id) && request_id.starts_with(OLD_PAYOUT_REQUEST_PREFIX)
-    });
-    ((1..=MOST_OLD_TRANSFERS_ASKED).contains(&asked.len()) && all_of_the_old_sender)
-        .then_some(asked)
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct OldTransferRead<'a> {
-    request_id: &'a str,
-    kept: Option<&'static str>,
-    bank: Option<&'static str>,
-    proved: &'static str,
-}
-
-#[derive(Serialize)]
-struct OldTransfersRead<'a> {
-    closed: bool,
-    transfers: Vec<OldTransferRead<'a>>,
-}
-
-impl<'a> OldTransfersRead<'a> {
-    fn of(read: &'a OldTransfers) -> Self {
-        Self {
-            closed: read.closed,
-            transfers: read
-                .transfers
-                .iter()
-                .map(|transfer| OldTransferRead {
-                    request_id: &transfer.request_id,
-                    kept: transfer.kept.map(TransferStatus::name),
-                    bank: transfer.bank.as_ref().map(|bank| bank.name()),
-                    proved: transfer.proved.name(),
-                })
-                .collect(),
-        }
-    }
-}
-
-async fn old_transfers<B: Bank + 'static>(
-    State(banking): Service<B>,
-    uri: Uri,
-    headers: HeaderMap,
-    Query(pairs): Query<Vec<(String, String)>>,
-) -> Response {
-    if staff::requester(&headers) == Requester::CustomerSite {
-        return Rejection::new(
-            "OLD_TRANSFERS_NOT_FOR_A_MEMBER",
-            "Only the staff and the services read what the transfers of the old payout sender prove.",
-        )
-        .answer(StatusCode::FORBIDDEN);
-    }
-    let Some(asked) = old_transfers_asked(pairs) else {
-        return Rejection::new(
-            "INVALID_OLD_TRANSFERS_ASKED",
-            "Send 1 to 100 requestId, each the request id of a payout of the old sender.",
-        )
-        .answer(StatusCode::BAD_REQUEST);
-    };
-    match banking.old_transfers(&asked).await {
-        Ok(read) => Json(OldTransfersRead::of(&read)).into_response(),
-        Err(StoreFailed) => store_failed(uri.path()),
-    }
-}
-
-const PAYMENT_SERVICE: &str = "payment-service";
-
-type Peer = Option<axum::Extension<service_identity::DirectPeer>>;
-
-fn is_payment_service(peer: &Peer) -> bool {
-    peer.as_ref()
-        .is_some_and(|peer| peer.matches(crate::NAME, PAYMENT_SERVICE))
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct OldSenderClosing {
-    run_id: String,
-    staff: String,
-    reason_code: String,
-    reason: String,
-    #[serde(default)]
-    reference: Option<String>,
-}
-
-impl OldSenderClosing {
-    fn by(self) -> Option<StaffReason> {
-        let trimmed = |text: &str, longest: usize| {
-            let text = text.trim();
-            (!text.is_empty() && text.chars().count() <= longest).then(|| text.to_owned())
-        };
-        uuid::Uuid::parse_str(&self.run_id)
-            .ok()
-            .filter(|run| !run.is_nil() && run.to_string() == self.run_id)?;
-        let reference = match self.reference.as_deref().map(str::trim) {
-            None | Some("") => None,
-            Some(reference) => Some(trimmed(reference, staff::LONGEST_REFERENCE)?),
-        };
-        Some(StaffReason {
-            code: trimmed(&self.reason_code, 64)?,
-            note: trimmed(&self.reason, staff::LONGEST_REASON)?,
-            reference,
-            staff: trimmed(&self.staff, staff::LONGEST_STAFF)?,
-        })
-    }
-}
-
-fn old_sender_closure_shown(closure: &OldSenderClosure) -> serde_json::Value {
-    serde_json::json!({
-        "closedAt": instant::text(closure.closed_at), "staff": closure.staff,
-        "reasonCode": closure.reason_code, "reference": closure.reference,
-        "service": closure.service,
-    })
-}
-
-async fn close_the_old_sender<B: Bank + 'static>(
-    State(banking): Service<B>,
-    uri: Uri,
-    peer: Peer,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    if !is_payment_service(&peer) {
-        return StatusCode::FORBIDDEN.into_response();
-    }
-    let closing: OldSenderClosing = match body::read(&headers, &body) {
-        Ok(closing) => closing,
-        Err(refused) => return refused.answer(uri.path()),
-    };
-    let Some(by) = closing.by() else {
-        return StatusCode::BAD_REQUEST.into_response();
-    };
-    match banking.close_the_old_sender(&by, PAYMENT_SERVICE).await {
-        Ok(kept) => {
-            let mut shown = old_sender_closure_shown(&kept);
-            shown["decision"] = "CLOSED".into();
-            Json(shown).into_response()
-        }
-        Err(StoreFailed) => store_failed(uri.path()),
-    }
-}
-
-async fn old_sender_closure<B: Bank + 'static>(
-    State(banking): Service<B>,
-    uri: Uri,
-    peer: Peer,
-) -> Response {
-    if !is_payment_service(&peer) {
-        return StatusCode::FORBIDDEN.into_response();
-    }
-    match banking.closure_of_the_old_sender().await {
-        Ok(None) => Json(serde_json::json!({"closed": false})).into_response(),
-        Ok(Some(kept)) => {
-            let mut shown = old_sender_closure_shown(&kept);
-            shown["closed"] = true.into();
-            shown["refused"] = kept.refused.into();
-            shown["lastRefusedAt"] = kept.last_refused_at.map(instant::text).into();
-            shown["lastRefusedRequestId"] = kept.last_refused_request_id.clone().into();
-            Json(shown).into_response()
-        }
-        Err(StoreFailed) => store_failed(uri.path()),
     }
 }
 
@@ -1161,11 +966,6 @@ fn transfer_failed(failed: TransferFailed, side: &str, path: &str) -> Response {
             "This requestId was already used for a different transfer.",
         )
         .answer(StatusCode::CONFLICT),
-        TransferFailed::OldPayoutSenderClosed => Rejection::new(
-            "OLD_PAYOUT_SENDER_CLOSED",
-            "The sender of one payout for each payment is closed. Nothing was sent to the bank.",
-        )
-        .answer(StatusCode::FORBIDDEN),
         TransferFailed::StoreFailed => store_failed(path),
     }
 }

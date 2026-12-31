@@ -59,7 +59,6 @@ pub(super) struct CancelRequests {
 pub struct Client {
     database: Database,
     ledger: Ledger,
-    simulate_payouts: bool,
     zone: BusinessZone,
 }
 
@@ -94,15 +93,8 @@ impl Client {
         Ok(Self {
             database,
             ledger: Ledger::new(money, metrics)?,
-            simulate_payouts: false,
             zone,
         })
-    }
-
-    #[must_use]
-    pub fn with_simulated_payouts(mut self) -> Self {
-        self.simulate_payouts = true;
-        self
     }
 
     pub(super) async fn prepare(&self, batch: &Batch) -> Result<Prepared, sqlx::Error> {
@@ -124,11 +116,7 @@ impl Client {
             }
             Decision::Granted {
                 reservation_revision,
-            } => {
-                if self.simulate_payouts {
-                    self.book(batch.batch_id, reservation_revision).await?;
-                }
-            }
+            } => self.book(batch.batch_id, reservation_revision).await?,
             Decision::InquireOnly => {
                 self.inquired_about_a_record(batch.batch_id).await?;
             }

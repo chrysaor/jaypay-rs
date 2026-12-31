@@ -40,12 +40,6 @@ struct Accounts {
 
 impl Accounts {
     async fn start() -> Self {
-        let accounts = Self::start_while_the_old_sender_is_open().await;
-        accounts.banking.closes_the_old_payout_sender().await;
-        accounts
-    }
-
-    async fn start_while_the_old_sender_is_open() -> Self {
         let banking = Banking::start().await;
         let (verifier, [gateway, payment, remittance]) = proven(
             NAME,
@@ -559,7 +553,7 @@ async fn two_instances_at_once_make_one_first_designation_and_let_one_change_thr
 
 #[tokio::test]
 async fn a_payout_account_is_designated_and_changed_without_a_closure_of_the_old_sender() {
-    let accounts = Accounts::start_while_the_old_sender_is_open().await;
+    let accounts = Accounts::start().await;
     let firsts = [
         ("7", first_from("ADMISSION", "110-1")),
         ("8", first_from("SEED", "110-2")),
@@ -840,7 +834,7 @@ async fn a_preview_says_what_a_designation_from_the_current_account_would_do_and
 
 #[tokio::test]
 async fn a_preview_alone_leaves_every_table_as_it_was_and_answers_only_payment_service() {
-    let accounts = Accounts::start_while_the_old_sender_is_open().await;
+    let accounts = Accounts::start().await;
     registered(&accounts, "1", "KB bank", "110-1").await;
 
     let (status, answer) = accounts.preview("1", HOLDER).await;
@@ -875,16 +869,15 @@ async fn a_preview_alone_leaves_every_table_as_it_was_and_answers_only_payment_s
 #[tokio::test]
 async fn a_bank_restored_from_before_a_designation_keeps_no_payout_account_until_one_is_designated_again()
  {
-    let accounts = Accounts::start_while_the_old_sender_is_open().await;
-    let before_the_closure = Backup::of(&accounts.banking.postgres).await;
-    accounts.banking.closes_the_old_payout_sender().await;
+    let accounts = Accounts::start().await;
+    let before_the_designation = Backup::of(&accounts.banking.postgres).await;
     let designated = accounts.first("7", "110-1").await;
     assert_eq!(
         accounts.read("7").await,
         (StatusCode::OK, designated.clone())
     );
 
-    before_the_closure
+    before_the_designation
         .restore(&accounts.banking.postgres, Bank::KeepsWhatItReceived)
         .await;
 
