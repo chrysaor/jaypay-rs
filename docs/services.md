@@ -381,6 +381,8 @@ On the listener `web`, port 8090:
 | `GET /api/membership/memberships/merchants` | |
 | `GET /api/banking/banking/account/{id}` | |
 | `POST /api/banking/banking/account/register` | |
+| `GET /api/banking/banking/payout-accounts/{id}` | |
+| `PUT /api/banking/banking/payout-accounts/{id}` | |
 | `POST /api/money/money/member-money` | |
 | `POST /api/money/money/increase-eda` | |
 | `GET /api/money/money/top-ups/{id}` | |
@@ -388,6 +390,7 @@ On the listener `web`, port 8090:
 | `GET /api/remittance/remittance/{id}` | |
 | `POST /api/payment/payment/request` | |
 | `GET /api/payment/payment/history/{id}` | |
+| `PUT /api/payment/merchants/{id}/payout-account` | |
 | `GET /api/payment/payment/checkout/{sessionId}` | |
 | `POST /api/payment/payment/checkout/{sessionId}/approve` | |
 | `POST /api/payment/checkout/sessions`, without a token, with an API key | merchant |

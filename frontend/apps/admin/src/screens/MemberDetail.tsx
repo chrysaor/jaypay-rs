@@ -11,7 +11,7 @@ import { useState } from 'react'
 import { Link, useParams } from 'react-router'
 import { findBankAccount, findBankAccountChanges, findWallet } from '../api/member'
 import { findMembershipChanges, modifyMembership } from '../api/membership'
-import { changeMerchant, findApiKeyChanges, findApiKeys, findMerchant, findMerchantChanges, revokeApiKey, type ApiKey } from '../api/merchant'
+import { changeMerchant, findApiKeyChanges, findApiKeys, findMerchant, findMerchantChanges, revokeApiKey, type ApiKey, type Merchant } from '../api/merchant'
 import { reasonCodes, type ReasonCode } from '../api/remittanceReview'
 import { useAccess } from '../permissions'
 import { ChangeHistory } from './ChangeHistory'
@@ -264,6 +264,32 @@ function MerchantChanges({ membershipId }: { membershipId: string }) {
   )
 }
 
+const firstAccountStates: Record<string, string> = {
+  WAITING: 'Waiting for the decision',
+  DESIGNATED: 'Designated',
+  REFUSED: 'Refused',
+}
+
+const whyRefused: Record<string, string> = {
+  BANK_ACCOUNT_HOLDER_MISMATCH: 'Someone other than the business holds the registered account.',
+  BANK_ACCOUNT_SUSPENDED: 'The bank has suspended the registered account.',
+  BANK_ACCOUNT_UNKNOWN_TO_THE_BANK: 'The bank does not know the registered account.',
+  BANK_NAME_NOT_LISTED: 'The bank name of the registered account names no listed bank for sure.',
+  INVALID_BANK_ACCOUNT: 'The registered account belongs to JayPay.',
+  REGISTERED_ACCOUNT_NOT_FOUND: 'The registered account could not be found.',
+  NO_FUNDING_ACCOUNT: 'The merchant had no valid bank account registered.',
+}
+
+function FirstPayoutAccount({ first }: { first: Merchant['payoutAccount'] }) {
+  if (!first) return 'Not recorded'
+  return (
+    <>
+      <StatusBadge tone={first.state === 'DESIGNATED' ? 'ok' : 'warn'}>{firstAccountStates[first.state] ?? first.state}</StatusBadge>
+      {first.reason ? <> {whyRefused[first.reason] ?? first.reason}</> : null}
+    </>
+  )
+}
+
 function MerchantTerms({ membershipId }: { membershipId: string }) {
   const { editMembers } = useAccess()
   const queryClient = useQueryClient()
@@ -294,7 +320,18 @@ function MerchantTerms({ membershipId }: { membershipId: string }) {
           ) : null}
           <dt>Admitted</dt>
           <dd>{formatDateTime(merchant.data.admittedAt)}</dd>
+          <dt>First payout account</dt>
+          <dd>
+            <FirstPayoutAccount first={merchant.data.payoutAccount} />
+          </dd>
         </dl>
+      ) : null}
+      {merchant.data?.newPayoutAccountNeeded ? (
+        <p className="notice" role="note">
+          The bank did not take the payouts sent to payout account #{merchant.data.newPayoutAccountNeeded.accountId}, and the payouts of the merchant have waited
+          since {formatDateTime(merchant.data.newPayoutAccountNeeded.since)}. This was found by the last run of the batches, so the merchant may have changed its
+          account since. Only the merchant changes it, in its merchant console.
+        </p>
       ) : null}
       {merchant.data?.suspendedAt ? (
         <p className="notice" role="note">

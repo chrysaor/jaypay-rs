@@ -1,4 +1,5 @@
 import { fakeRoutes, jsonBody } from '@jaypay/api/testing'
+import { formatDateTime } from '@jaypay/ui/format'
 import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, test } from 'vitest'
@@ -503,6 +504,50 @@ describe('member detail', () => {
       reason: 'Chargebacks under review',
       reference: 'RISK-3',
     })
+  })
+
+  test.each([
+    ['is still decided', { state: 'WAITING' }, 'Waiting for the decision', null],
+    ['was designated', { state: 'DESIGNATED' }, 'Designated', null],
+    ['was refused', { state: 'REFUSED', reason: 'BANK_ACCOUNT_SUSPENDED' }, 'Refused', 'The bank has suspended the registered account.'],
+    ['was refused for a reason a later version adds', { state: 'REFUSED', reason: 'SOMETHING_NEW' }, 'Refused', 'SOMETHING_NEW'],
+    ['has a state a later version adds', { state: 'SOMETHING_ELSE' }, 'SOMETHING_ELSE', null],
+    ['has no row', undefined, 'Not recorded', null],
+  ])('the merchant card says when the first payout account %s', async (_, payoutAccount, state, reason) => {
+    fakeRoutes({
+      ...signedInAs('VIEWER'),
+      [findRoute]: { body: { ...member, corp: true } },
+      [merchantRoute]: { body: { merchantId: '1', feeRateBasisPoints: 300, merchantStatus: 'ACTIVE', ...admission, payoutAccount } },
+    })
+    renderApp('/members/1')
+
+    const card = await region('Merchant')
+    const shown = (await card.findByText('First payout account')).nextElementSibling
+    expect(shown).toHaveTextContent(reason === null ? state : `${state} ${reason}`)
+    expect(card.queryByRole('note')).not.toBeInTheDocument()
+  })
+
+  test('the merchant card says that the bank takes no payout to an account, and that this is as old as the last run', async () => {
+    fakeRoutes({
+      ...signedInAs('VIEWER'),
+      [findRoute]: { body: { ...member, corp: true } },
+      [merchantRoute]: {
+        body: {
+          merchantId: '1',
+          feeRateBasisPoints: 300,
+          merchantStatus: 'ACTIVE',
+          ...admission,
+          payoutAccount: { state: 'DESIGNATED' },
+          newPayoutAccountNeeded: { accountId: '7', since: '2026-12-29T00:10:00Z' },
+        },
+      },
+    })
+    renderApp('/members/1')
+
+    const note = await (await region('Merchant')).findByRole('note')
+    expect(note).toHaveTextContent(/did not take the payouts sent to payout account #7/)
+    expect(note).toHaveTextContent(formatDateTime('2026-12-29T00:10:00Z'))
+    expect(note).toHaveTextContent(/last run of the batches.*may have changed its account since/)
   })
 
   test('an operator cannot save the merchant terms without a reason', async () => {

@@ -9,6 +9,7 @@ import { useMember, useSignOut } from '../session'
 const menu = [
   { to: '/merchant', label: 'Overview' },
   { to: '/merchant/payments', label: 'Payments and payouts' },
+  { to: '/merchant/payout-account', label: 'Payout account' },
   { to: '/merchant/statement', label: 'Statement' },
   { to: '/merchant/refunds', label: 'Refunds' },
   { to: '/merchant/webhooks', label: 'Webhooks' },
