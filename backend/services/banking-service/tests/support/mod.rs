@@ -1,5 +1,6 @@
 #![allow(dead_code)]
 
+pub mod backup;
 pub mod clock;
 pub mod identity;
 pub mod payout_sender;

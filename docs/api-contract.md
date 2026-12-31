@@ -7650,7 +7650,7 @@ Otherwise the answer is 200 with `runId` and a `decision`.
 | `ASKED` | `waitsFor`, and `ledger` once it is closed | Not finished. `LEDGER_NOT_ANSWERED`: the ledger did not answer, and banking-service was not asked. It may have closed or not, [the read](#get-paymentold-payoutsclosure) says which. `BANKING_NOT_ANSWERED`: the ledger is closed and banking-service did not answer. Send the same request again |
 
 - The same request sent again ends what an earlier one left, whoever sends it and with whatever reason: a side that is closed keeps its first row and is not written again.
-- Once the ledger is closed the request goes on to banking-service without the two checks above, also when the stop was lifted meanwhile. Between the two steps the old sender still runs but gets no grant, so no payout leaves the old way, and the batches wait for banking-service: nothing is paid twice, and nothing is paid until the request is sent again.
+- Once the ledger is closed the request goes on to banking-service without the two checks above, also when the stop was lifted meanwhile. Between the two steps only the stop holds the old sender, which asks the ledger for no grant. When the stop was lifted, it pays the old way. The batches wait for banking-service, so nothing is paid twice.
 
 Response body: `object`
 

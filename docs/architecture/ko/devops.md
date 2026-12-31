@@ -27,7 +27,7 @@ flowchart LR
 
 - **브랜치**: 장기 브랜치는 `main` 하나이고, 모든 변경은 pull request로 들어옵니다. 릴리스 브랜치는 `main`에서 잘라 내고, 백포트만 받으며, 다시 머지하지 않습니다. 태그는 소유자의 확인을 기다립니다. 절차는 [Release Flow](../../runbooks/release-flow.md)에 있습니다.
 - **배포**: Argo CD가 환경 저장소를 읽어 스스로 맞추고, 사라진 것은 지우고, 달라진 것은 되돌립니다. 배포는 환경 저장소의 pull request 하나이고, 차트 버전과 workload마다의 digest를 고정합니다. `make deploy-dev`가 후보에서 그 내용을 써 주고, `make promote-prod`는 그 버전이 정식으로 나온 뒤에 `dev`가 실행 중인 것을 복사합니다. Dev 명령은 변경을 쓰기 전에 렌더링한 매니페스트로 서비스 ID 호환성을 검사합니다. [배포, 승격 및 롤백](../../../deploy/README.md#deploy-promote-and-roll-back)을 참고하세요.
-- **릴리스 되돌리기**: 그 pull request를 revert합니다. 스키마는 되돌리지 않습니다. 이전 릴리스가 새 스키마에서 돌아야 하는 이유입니다.
+- **릴리스 되돌리기**: 그 pull request를 revert합니다. 스키마는 되돌리지 않습니다. 이전 릴리스가 새 스키마에서 돌아야 하는 이유입니다. [되돌아갈 수 있는 가장 오래된 릴리스](../../runbooks/release-flow.md#the-oldest-release-to-go-back-to)인 0.23.0보다 앞으로는 되돌리지 않습니다.
 - **환경**: 클러스터마다 `platform`과 업무 환경 하나를 실행합니다. [kind](../../../deploy/README.md#local-cluster)는 작업 폴더의 `local` 또는 환경 저장소의 `dev`를 선택합니다. [외부 클러스터](../../../deploy/README.md#a-cluster-that-exists)는 `K8S_ENVIRONMENT`를 `dev` 또는 `prod`로 지정해야 합니다.
 
 로컬 Dev 호환성 검사는 제안된 차트 버전과 환경 스냅샷으로 매니페스트를 렌더링해 서비스 인증과 플랫폼 경보 경로를 확인합니다. [배포 안내](../../../deploy/README.md#check-dev-compatibility-with-a-proposed-chart-revision).

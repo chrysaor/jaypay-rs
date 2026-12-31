@@ -93,7 +93,7 @@ A schema change only goes forward, and the previous release must run on the sche
 
 The application goes back, the database only goes forward. A change that reached a database is never reverted: dropped data does not return, and data written since would be lost. When a release fails, the previous application version runs again on the schema as it is. A wrong schema change is corrected by a new change.
 
-So the previous release must run on the schema that a release leaves.
+So the previous release must run on the schema that a release leaves. A release can still name a version that no environment goes back past, for a reason other than the schema, see [the oldest release to go back to](docs/runbooks/release-flow.md#the-oldest-release-to-go-back-to).
 
 - Safe in one release: a new table, and a new column that is nullable or has a default. The previous release ignores what it does not know.
 - Split over releases: dropping or renaming a column or a table, narrowing a type, and adding NOT NULL or a constraint to a column that exists.
