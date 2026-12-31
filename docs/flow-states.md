@@ -114,7 +114,7 @@ Since 0.22.0 money-service starts only on a retired database, decision [0233](de
 
 wallet-service neither reads nor asks about the retirement any more. What keeps an old top-up from being charged again is its row in `top_up`, which answers a repeated `requestId`, and the use of the `requestId` that the ledger names before the bank is asked. The one row of `old_top_up_copy` in the database `wallet` is there for wallet-service 0.22.0, which starts a top-up only when `certified_at` is set, decision [0234](decisions/archive/0.22.0/0234-wallet-service-keeps-the-retirement-money-service-names-once-and-neither-copies-nor-compares-the-old-top-ups.md).
 
-| State | Where it shows | What it means after going back to 0.22.0 |
+| State | Where it shows | What it means for an instance of 0.22.0 during the rollout |
 | --- | --- | --- |
 | Certified by 0.21.0 or kept by 0.22.0 | `retirement_id`, `certified_at` and `final_comparison_id` are set | Top-ups start |
 | Certified as never used | Migration `0014` of this release found no top-up, running or listed, no copy that began and no comparison. `retirement_id` is all zeros, because it names no retirement of money-service, and the row of `handover_comparison` has `asked_by` `migration 0014` and no count | Top-ups start |
