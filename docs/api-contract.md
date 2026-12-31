@@ -3687,7 +3687,7 @@ Without a command nothing may tell whose debit it was. When no `wallet-paid` eve
 
 `payout` tells what the ledger keeps of the payout of the payment, whatever `records` says of the debit, and is `null` when it keeps nothing or the id is not `payment-<payment number>-decrease`. A stop, a cancellation and a hold of evidence are not in it. Its `records` is:
 
-- `KEPT` when every entry of the payout has the lines the payout gives it. `amount` is what the merchant was owed, `offset` the part that settled what the merchant owes, and `sent` the rest, which goes to the bank. `confirmed` tells whether the entry that confirms the transfer the payment is in now is there, and `returned` whether the entry that takes that one back is: `confirmed:payout:<payment number>` and `returned:payout:<payment number>` for the first transfer, and both with `:batch:<batchId>` at the end for a batch that sends the payment again after a return. `sentBefore` counts the earlier transfers of the payment that moved and came back, each of which has both of its entries, so a payment the bank returned once and that is in no later batch reads `confirmed` and `returned` with 0, and one that a later batch took reads 1. A payout with nothing to send is never confirmed. `paidAgain` names each further transfer the bank made for it, by its request id, and whether it was `recovered`.
+- `KEPT` when every entry of the payout has the lines the payout gives it. `amount` is what the merchant was owed, `offset` the part that settled what the merchant owes, and `sent` the rest, which goes to the bank. `fee` is the fee `payout_obligation` keeps for the payment, read in the same transaction as the entries, and `null` when it keeps no row for the payment or a row without a fee, as for a payout from before the ledger kept one. `confirmed` tells whether the entry that confirms the transfer the payment is in now is there, and `returned` whether the entry that takes that one back is: `confirmed:payout:<payment number>` and `returned:payout:<payment number>` for the first transfer, and both with `:batch:<batchId>` at the end for a batch that sends the payment again after a return. `sentBefore` counts the earlier transfers of the payment that moved and came back, each of which has both of its entries, so a payment the bank returned once and that is in no later batch reads `confirmed` and `returned` with 0, and one that a later batch took reads 1. A payout with nothing to send is never confirmed. `paidAgain` names each further transfer the bank made for it, by its request id, and whether it was `recovered`.
 - `DISAGREES` for anything else. `evidence` names the first entry that did not hold with `entryKey`, shows it when it exists, and the other fields are `null` and `paidAgain` is empty.
 
 | `payout.evidence.reason` | What did not hold |
@@ -3756,6 +3756,7 @@ Response body: `object`
 | `payments[].payout.evidence.entry.recordedAt` | `instant` |
 | `payments[].payout.evidence.entryKey` | `string` |
 | `payments[].payout.evidence.reason` | `string` |
+| `payments[].payout.fee` | `int64` |
 | `payments[].payout.merchantId` | `string` |
 | `payments[].payout.offset` | `int64` |
 | `payments[].payout.paidAgain` | `list of object` |

@@ -99,6 +99,16 @@ WHERE handed_over_at IS NULL AND refused_as IS NULL;
 
 A refused handover stays in the table and is listed with `refused_as IS NOT NULL`.
 
+### The two checks after the handovers
+
+Read both checks twice: once every payout of the old sender is handed over, raised or refused and no handover is open, and again two banking days later, before the stop of the payouts is lifted. Neither changes a payment.
+
+1. The payments of the old sender are old ones, and the [check of the payments against the ledger](payments-against-the-ledger.md) reads those [a lap at a time](payments-against-the-ledger.md#the-old-payments-are-read-again). Wait for a lap that began after the last handover and ended: `GET /payment/ledger-passes` shows it with `lapStartedAt` after the last `handed_over_at` and with `lapEndedAt`. Every pass that read from that lap has to have ended with `notCompared` 0, and the newest pass with `result` `PASS`. A pass that ended as `INCOMPLETE` judged nothing for the payments it left, and a lap with `lapHeldBy` judged no payout.
+2. `GET /payment/ledger-findings` has to list no finding of the kind `PAYOUT_DIFFERS`, `PAYOUT_WITHOUT_AN_ENTRY` or `ENTRY_OF_A_PAYOUT_NOT_MADE`, with `state=accepted` as well, and `state=not-compared` has to be empty. The pass compares the merchant, the amounts, the bank and, where both sides keep one, the fee of each payout, see [what it compares](../flow-states.md#check-of-the-payments-against-the-ledger) and [a payout differs](payments-against-the-ledger.md#a-payout-differs).
+3. Reconcile the merchants again, see [the merchant reconciliation](merchant-reconciliation.md). `GET /settlement/merchant-reconciliation` has to answer no mismatch with a `checkedAt` after the last handover. A payout that was handed over counts once, as an open payout, and one that was raised counts as in flight until the batches record it.
+
+A payment that was handed over or raised is no finding at any point the handover can stop at: after the mark, after the ledger committed and its answer was lost, and after the end. When one of the three reads is not empty, the stop stays in force and a person settles each row first.
+
 ### The closure of the single grant at the ledger
 
 money-service grants no payout of one payment once `single_payout_grant_closure` has its row, see [its states](../flow-states.md#the-closure-of-the-single-grant). Nothing writes the row yet. The command that does comes with the cutover, and the owner approves closing it each time.

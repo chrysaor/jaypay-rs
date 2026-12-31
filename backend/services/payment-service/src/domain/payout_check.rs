@@ -27,6 +27,7 @@ pub enum Transfer {
 pub struct Recorded {
     pub owed: i64,
     pub offset: i64,
+    pub fee: Option<i64>,
     pub transfer: Transfer,
     pub sent_before: usize,
 }
@@ -43,6 +44,7 @@ pub struct PayoutKept {
     pub merchant: String,
     pub amount: i64,
     pub offset: i64,
+    pub fee: Option<i64>,
     pub confirmed: bool,
     pub returned: bool,
     pub sent_before: usize,
@@ -89,10 +91,21 @@ enum Entries {
     Compared,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct OtherFees {
+    of_the_payment: i64,
+    of_the_ledger: i64,
+}
+
 struct Differing {
     finding: Finding,
     bank: Bank,
     entries: Entries,
+    fees: Option<OtherFees>,
+}
+
+fn shown(fee: Option<i64>) -> String {
+    fee.map_or_else(String::new, |fee| format!(", fee {fee}"))
 }
 
 const NO_PAYMENT: &str = "no payment";
@@ -103,7 +116,7 @@ impl Recorded {
         self.owed - self.offset
     }
 
-    fn evidence(&self, merchant: &str, bank: Bank) -> String {
+    fn evidence(&self, merchant: &str, bank: Bank, fee: Option<i64>) -> String {
         let bank = match bank {
             Bank::NotCompared => "",
             Bank::HasNothingToSend => ", nothing for the bank to pay",
@@ -112,11 +125,22 @@ impl Recorded {
             Bank::PaidAndGotItBack => ", paid by the bank and returned to it",
         };
         format!(
-            "merchant {merchant}, owed {}, offset {}, sent {}{bank}",
+            "merchant {merchant}, owed {}, offset {}, sent {}{}{bank}",
             self.owed,
             self.offset,
-            self.sent()
+            self.sent(),
+            shown(fee)
         )
+    }
+
+    fn other_fees(&self, kept: &PayoutKept) -> Option<OtherFees> {
+        self.fee
+            .zip(kept.fee)
+            .filter(|(of_the_payment, of_the_ledger)| of_the_payment != of_the_ledger)
+            .map(|(of_the_payment, of_the_ledger)| OtherFees {
+                of_the_payment,
+                of_the_ledger,
+            })
     }
 
     fn is_the_one(&self, merchant: &str, kept: &PayoutKept) -> bool {
@@ -133,6 +157,7 @@ impl Recorded {
             finding,
             bank,
             entries: Entries::Compared,
+            fees: None,
         };
         let moved = kept.confirmed || kept.returned;
         if settled && self.sent() == 0 {
@@ -213,13 +238,14 @@ impl PayoutSeen {
 }
 
 impl PayoutKept {
-    fn evidence(&self, entries: Entries) -> String {
+    fn evidence(&self, entries: Entries, fee: Option<i64>) -> String {
         let amounts = format!(
-            "KEPT, merchant {}, owed {}, offset {}, sent {}",
+            "KEPT, merchant {}, owed {}, offset {}, sent {}{}",
             self.merchant,
             self.amount,
             self.offset,
-            self.amount - self.offset
+            self.amount - self.offset,
+            shown(fee)
         );
         if entries == Entries::NotCompared {
             return amounts;
@@ -245,11 +271,11 @@ impl PayoutKept {
 }
 
 impl PayoutTold {
-    fn evidence(&self, entries: Entries) -> String {
+    fn evidence(&self, entries: Entries, fee: Option<i64>) -> String {
         cut(match self {
             Self::NotTold => "NOT TOLD".to_owned(),
             Self::Nothing => "NOTHING".to_owned(),
-            Self::Kept(kept) => kept.evidence(entries),
+            Self::Kept(kept) => kept.evidence(entries, fee),
             Self::Disagrees(Evidence { reason, shown }) => format!("DISAGREES, {reason}, {shown}"),
         })
     }
@@ -287,13 +313,13 @@ impl<'a> Held<'a> {
         }
     }
 
-    fn evidence(&self, bank: Bank) -> String {
+    fn evidence(&self, bank: Bank, fee: Option<i64>) -> String {
         match self {
             Self::NoPayment => NO_PAYMENT.to_owned(),
             Self::NoPayout { .. } | Self::Quoted => NO_PAYOUT.to_owned(),
             Self::Recorded {
                 merchant, payout, ..
-            } => payout.evidence(merchant, bank),
+            } => payout.evidence(merchant, bank, fee),
         }
     }
 
@@ -302,11 +328,13 @@ impl<'a> Held<'a> {
             finding,
             bank: Bank::NotCompared,
             entries: Entries::NotCompared,
+            fees: None,
         };
         let entries = |finding: Finding| Differing {
             finding,
             bank: Bank::NotCompared,
             entries: Entries::Compared,
+            fees: None,
         };
         let kept = match told {
             PayoutTold::NotTold => return Ok(PayoutVerdict::NotJudged),
@@ -335,8 +363,12 @@ impl<'a> Held<'a> {
                 },
                 Some(kept),
             ) => {
-                if !payout.is_the_one(merchant, kept) {
-                    return Err(amounts(Finding::PayoutDiffers));
+                let fees = payout.other_fees(kept);
+                if fees.is_some() || !payout.is_the_one(merchant, kept) {
+                    return Err(Differing {
+                        fees,
+                        ..amounts(Finding::PayoutDiffers)
+                    });
                 }
                 if kept.paid_again > 0 && !kept.confirmed {
                     return Err(entries(Finding::PayoutDiffers));
@@ -360,8 +392,14 @@ pub fn judge(
     held.against(told, entry).unwrap_or_else(|differing| {
         PayoutVerdict::Differs(Found {
             finding: differing.finding,
-            payment_service: held.evidence(differing.bank),
-            ledger: told.evidence(differing.entries),
+            payment_service: held.evidence(
+                differing.bank,
+                differing.fees.map(|fees| fees.of_the_payment),
+            ),
+            ledger: told.evidence(
+                differing.entries,
+                differing.fees.map(|fees| fees.of_the_ledger),
+            ),
         })
     })
 }

@@ -8,6 +8,7 @@ Unreleased decisions stay here until their release ships. The release column nam
 
 | # | Decision | Release | Status | Evidence |
 | --- | --- | --- | --- | --- |
+| [0310](0310-the-check-of-the-payments-compares-the-fee-of-a-payout-when-both-sides-keep-one.md) | The check of the payments compares the fee of a payout when both sides keep one | 0.23.0 (unreleased) | accepted | [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073) |
 | [0307](0307-a-payout-the-old-sender-never-tried-is-raised-with-the-mark-of-a-handover.md) | A payout the old sender never tried is raised with the mark of a handover | 0.23.0 (unreleased) | accepted | [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073) |
 | [0306](0306-one-request-of-the-staff-hands-one-payout-of-the-old-sender-over.md) | One request of the staff hands one payout of the old sender over | 0.23.0 (unreleased) | accepted | [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073) |
 | [0305](0305-a-handover-is-marked-at-the-payment-before-the-ledger-is-asked.md) | A handover is marked at the payment before the ledger is asked | 0.23.0 (unreleased) | accepted | [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073) |

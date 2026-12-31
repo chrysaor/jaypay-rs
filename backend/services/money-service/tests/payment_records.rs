@@ -867,6 +867,7 @@ fn kept(merchant: &str, offset: i64, confirmed: bool, returned: bool, again: Val
         "amount": SENT,
         "offset": offset,
         "sent": SENT - offset,
+        "fee": null,
         "sentBefore": 0,
         "confirmed": confirmed,
         "returned": returned,
@@ -885,6 +886,7 @@ async fn payout_disagrees(money: &Money, reason: &str, key: &str) -> Value {
         "amount",
         "offset",
         "sent",
+        "fee",
         "confirmed",
         "returned",
     ] {
@@ -953,6 +955,21 @@ async fn a_payout_is_told_as_it_is_recorded_confirmed_paid_again_recovered_and_r
             json!([{"requestId": transfer, "recovered": true}])
         )
     );
+}
+
+#[tokio::test]
+async fn a_payout_is_told_with_the_fee_its_obligation_keeps() {
+    let money = Money::start().await;
+    let merchant = paid_to(&money).await;
+    let body = json!({
+        "paymentId": "71", "debitRequestId": ID, "merchantId": merchant, "amount": SENT,
+        "fee": FEE,
+    });
+    done(&money, CALLER, "/ledger/payouts", &body).await;
+
+    let mut with_the_fee = kept(&merchant, 0, false, false, json!([]));
+    with_the_fee["fee"] = json!(FEE);
+    assert_eq!(payout(&money).await, with_the_fee);
 }
 
 #[tokio::test]
