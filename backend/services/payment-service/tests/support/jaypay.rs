@@ -982,7 +982,6 @@ async fn payout_account(State(jaypay): State<JayPay>, Path(member): Path<String>
     })
 }
 
-
 fn once(waiting: &mut Vec<&'static str>, side: &str) -> bool {
     let found = waiting.iter().position(|waits| *waits == side);
     found.map(|at| waiting.remove(at)).is_some()

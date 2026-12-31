@@ -12,7 +12,7 @@ use jaypay_common::{
     metrics::Metrics,
     service_identity::{Guard, TOKEN_HEADER, guard},
 };
-use money_service::{adapter::web::reconciliation_routes, application::PayoutRequest};
+use money_service::adapter::web::reconciliation_routes;
 use payment_service::{Neighbours, domain::debit_request_id, failpoints::PAYMENT_BEFORE_DEBIT};
 use reqwest::StatusCode;
 use serde_json::{Value, json};

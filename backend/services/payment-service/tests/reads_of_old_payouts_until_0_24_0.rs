@@ -165,6 +165,12 @@ fn without_the_last_payout(rows: Vec<String>) -> Vec<String> {
     without(&THE_LAST_PAYOUT_OF_THE_OLD_SENDER, rows)
 }
 
+const NAMED_SINCE_THE_OLD_SENDER_IS_GONE: [&str; 1] = ["quoted_outside_the_batches"];
+
+fn without_what_is_named_since(rows: Vec<String>) -> Vec<String> {
+    without(&NAMED_SINCE_THE_OLD_SENDER_IS_GONE, rows)
+}
+
 fn without(dropped: &[&str], rows: Vec<String>) -> Vec<String> {
     rows.into_iter()
         .map(|row| {
@@ -244,12 +250,12 @@ async fn the_payments_and_the_payouts_are_listed_as_before() {
         the_same(
             "PAID_AND_NOT_PAID_OUT",
             &without_the_last_payout(rows!(kept.as_before, PAID_AND_NOT_PAID_OUT, after, limit)),
-            &rows!(
+            &without_what_is_named_since(rows!(
                 kept.as_now,
                 persistence::PAID_AND_NOT_PAID_OUT,
                 after,
                 limit
-            ),
+            )),
         );
     }
     let mut listed = 0;
@@ -276,7 +282,7 @@ async fn the_payments_and_the_payouts_are_listed_as_before() {
             the_same(
                 "RECEIVED_BY_A_MERCHANT",
                 &without_the_last_payout(as_before),
-                &rows!(
+                &without_what_is_named_since(rows!(
                     kept.as_now,
                     persistence::RECEIVED_BY_A_MERCHANT,
                     merchant,
@@ -287,7 +293,7 @@ async fn the_payments_and_the_payouts_are_listed_as_before() {
                     None::<uuid::Uuid>,
                     before,
                     limit
-                ),
+                )),
             );
         }
         for (before, limit) in [(None, 1_000_i64), (Some(8_i64), 2)] {
