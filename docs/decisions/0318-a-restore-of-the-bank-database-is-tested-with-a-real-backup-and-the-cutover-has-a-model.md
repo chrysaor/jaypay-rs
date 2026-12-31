@@ -49,4 +49,4 @@ When the old sender is removed, the tests of an old payout and the model go with
 ## Links
 
 - [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073)
-- [After a restore of a database](../runbooks/payout-sender-cutover.md#after-a-restore-of-a-database), [the model](../models/settlement-gate/README.md), [the limits](../limitations.md)
+- [After a restore of a database](../runbooks/payouts-by-batch.md#after-a-restore-of-a-database), [the model](../models/settlement-gate/README.md), [the limits](../limitations.md)

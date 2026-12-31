@@ -111,7 +111,7 @@ The review that came with the models ran 19 checks on a throwaway PostgreSQL 18 
 | Protecting the held amount alone is weaker than checking that the payable covers the payout | #730 |
 | A payout that waited behind a stop reads the new revision once the stop commits | #729 |
 | A grant that did not commit leaves nothing, and after a lost answer the next request is granted the open reservation again and sends it once while the bank has no record of the key | #731, #1073 |
-| The old binary can neither write a payout nor send it, including through an established connection after rollback | [#733](https://github.com/chrysaor/jaypay-rs/issues/733), [stopped sender rehearsal](../../runbooks/payout-sender-cutover.md) |
+| The old binary can neither write a payout nor send it, including through an established connection after rollback | [#733](https://github.com/chrysaor/jaypay-rs/issues/733), [the stopped sender rehearsal of before 0.23.0](https://github.com/chrysaor/jaypay-rs/blob/dc5714fa9262d6055d16a29fc2fceb93e1cbfd02/docs/runbooks/payout-sender-cutover.md) |
 
 Decision [0272](../../decisions/0272-an-open-reservation-is-granted-again-and-a-key-is-sent-only-while-the-bank-has-no-record-of-it.md) changes two of these rows for #1073. The ledger and banking-service follow it: two requests for one permission are both granted the one reservation with one charge, under the control in force, and the lock of the key and the record of the bank leave one send. A lost answer after the commit allows the next request to send while the bank has no record of the key. Payment-service sends the preparation of a claimed payment again in every run until the ledger shows an outcome, so a lost answer, a stop and a full round end in one send once the control allows it.
 

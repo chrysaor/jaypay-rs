@@ -18,7 +18,7 @@ JayPay is not safe to run with real money: the bank is a stand-in inside banking
 | Flow steps are best effort | The Event flow page misses steps while Kafka is down. No money depends on it | [#38](https://github.com/chrysaor/jaypay-rs/issues/38) |
 | A merchant owes more than it is owed | It waits for new sales, with no action to collect or write off | [#425](https://github.com/chrysaor/jaypay-rs/issues/425) |
 | The handover of the payout authority has no way back | A fault after it is fixed forward, and the release before it is not deployed again | [0175](../decisions/archive/0.21.0/0175-the-stops-of-the-payouts-are-handed-to-money-service-once-and-never-back.md) |
-| A payout that passed its checks before a stop still reaches the bank | A stop keeps new payouts from starting and recalls none | [#731](https://github.com/chrysaor/jaypay-rs/issues/731) |
+| A batch whose grant committed before a stop still reaches the bank | A stop keeps new grants from being given and recalls none | [#731](https://github.com/chrysaor/jaypay-rs/issues/731) |
 | A refund of a payment whose earlier payout the ledger cannot prove waits for a person | The ledger records no side it has to guess, and the payer waits | [0177](../decisions/archive/0.21.0/0177-the-ledger-decides-whether-a-refund-is-before-or-after-the-payout-behind-a-switch-that-is-turned-on-once.md) |
 | payment-service holds three concerns | A change of one touches files of several thousand lines | [#483](https://github.com/chrysaor/jaypay-rs/issues/483), [#506](https://github.com/chrysaor/jaypay-rs/issues/506) |
 | The release workflow runs only on a release branch | A change of it is first tried at the next release | No issue yet |

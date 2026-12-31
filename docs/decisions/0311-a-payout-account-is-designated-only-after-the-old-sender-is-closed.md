@@ -47,4 +47,4 @@ When the old sender and its tables are removed: the check goes with them. Or whe
 ## Links
 
 - [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073)
-- [The first designation](../api-contract.md#post-bankingpayout-accountsmerchantiddesignation), [the change](../api-contract.md#put-bankingpayout-accountsmerchantid), [the states](../flow-states.md#the-closure-of-the-old-payout-sender), [the runbook](../runbooks/payout-sender-cutover.md#the-closure-of-the-old-sender-at-the-bank)
+- [The first designation](../api-contract.md#post-bankingpayout-accountsmerchantiddesignation), [the change](../api-contract.md#put-bankingpayout-accountsmerchantid), [the states](https://github.com/chrysaor/jaypay-rs/blob/dc5714fa9262d6055d16a29fc2fceb93e1cbfd02/docs/flow-states.md#the-closure-of-the-old-payout-sender), [the runbook](https://github.com/chrysaor/jaypay-rs/blob/dc5714fa9262d6055d16a29fc2fceb93e1cbfd02/docs/runbooks/payout-sender-cutover.md#the-closure-of-the-old-sender-at-the-bank)

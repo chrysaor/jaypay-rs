@@ -18,7 +18,7 @@ Using the bank response would settle some unconfirmed transfers. Recording an or
 
 ## Decision
 
-A verified payment-service peer reads the [outcome](../api-contract.md#post-ledgerpayoutsoutcome) in one ledger snapshot. A confirmation uses the existing movement reader. A return requires both the original confirmation and its exact reversal. Missing or conflicting evidence leaves the claim open.
+A verified payment-service peer reads the [outcome](https://github.com/chrysaor/jaypay-rs/blob/dc5714fa9262d6055d16a29fc2fceb93e1cbfd02/docs/api-contract.md#post-ledgerpayoutsoutcome) in one ledger snapshot. A confirmation uses the existing movement reader. A return requires both the original confirmation and its exact reversal. Missing or conflicting evidence leaves the claim open.
 
 Payment-service locks the payment and checks the posted amount, merchant, destination, attempt, currency and original control version. It commits the movement number and the first transition to `SETTLED` together. A full return adds its distinct number in that commit or a later one. The merchant sees the return beside the original settlement. Reconciliation counts one payout and subtracts a return from confirmed funds. A repeated reply cannot change the first settlement time or clear a return.
 
@@ -28,7 +28,7 @@ A lost reply delays settlement until the next successful read. Confirmed claims 
 
 ## When to decide again
 
-Measure the cost of reading past claims before enabling the sender. Keep 0.22.0 disabled. The [rehearsal](../runbooks/payout-sender-cutover.md) uses synthetic accounts only.
+Measure the cost of reading past claims before enabling the sender. Keep 0.22.0 disabled. The [rehearsal](https://github.com/chrysaor/jaypay-rs/blob/dc5714fa9262d6055d16a29fc2fceb93e1cbfd02/docs/runbooks/payout-sender-cutover.md) uses synthetic accounts only.
 
 ## Links
 

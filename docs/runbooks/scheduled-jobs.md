@@ -136,7 +136,7 @@ WHERE sealed_at IS NULL AND emptied_at IS NULL ORDER BY queued_at;
 4. The job starts from the first payment, a minute later at most, and writes no payment twice. While the job is paused the check waits.
 5. Read the result under Checks asked for by staff. `All as recorded` ended the work, and the hold that this stop made. `Stopped again` names a payment that still differs. `Making given up` means that the day passed or something else changed, and the payments go into a later batch.
 
-A hold for what the bank said stays after the check, see [held batches](payout-sender-cutover.md#held-batches). Every check stays in `payout_batch_recheck`:
+A hold for what the bank said stays after the check, see [held batches](payouts-by-batch.md#held-batches). Every check stays in `payout_batch_recheck`:
 
 ```sql
 SELECT recheck_id, kind, staff, reason_code, reason, reference, asked_at, stopped_at, stopped_because, stopped_at_payment, payments
@@ -147,7 +147,7 @@ FROM payout_batch_recheck WHERE batch_id = '<batch id>' ORDER BY recheck_id;
 
 `pay-merchants-by-batch` of payment-service is a scheduled job too, decision [0291](../decisions/0291-a-merchant-is-paid-once-a-banking-day-by-one-transfer-for-many-payments.md). Every 5 minutes it pays the merchants of the day and reads how their batches ended, see [the steps](../flow-states.md#batches-of-the-payouts-in-payment-service). payment-service starts it itself in every environment and looks every 10 seconds. No switch of payment-service turns it off since 0.23.0, decision [0323](../decisions/0323-the-sender-of-one-payout-for-each-payment-is-deleted.md).
 
-- **Read, pause and start it** with `/payment/jobs/pay-merchants-by-batch` or on the Scheduled jobs page, as the checks. While the job is paused no merchant is paid and no payment of a moved batch is settled, and what is at the bank already goes on. A pause has no alert. The [Payout batches page](payout-sender-cutover.md#why-a-merchant-waits) shows how far each batch is and why a merchant waits. A [stop of the payouts](../flow-states.md#blocks-of-the-payouts) keeps it from sending.
+- **Read, pause and start it** with `/payment/jobs/pay-merchants-by-batch` or on the Scheduled jobs page, as the checks. While the job is paused no merchant is paid and no payment of a moved batch is settled, and what is at the bank already goes on. A pause has no alert. The [Payout batches page](payouts-by-batch.md#why-a-merchant-waits) shows how far each batch is and why a merchant waits. A [stop of the payouts](../flow-states.md#blocks-of-the-payouts) keeps it from sending.
 - **The runs** are the rows of `scheduled_job_run` in the database `payment`: `SELECT run_id, slot_start, started_at, moved_at, leased_by, done, result, failure, slots_passed_over, ended_at FROM scheduled_job_run WHERE job_name = 'pay-merchants-by-batch' ORDER BY run_id DESC LIMIT 24`. `done` is the number of payouts the ledger recorded. It grows while the run goes on.
 
 | What you see | What it means | What to do |
@@ -155,7 +155,7 @@ FROM payout_batch_recheck WHERE batch_id = '<batch id>' ORDER BY recheck_id;
 | `result` `FAILED` | `failure` is the outcome of the run, such as `LEDGER_NOT_RECONCILED` or `HOLIDAYS_NOT_LISTED`, see [the outcomes](../observability.md) | Mend the cause. The next run goes on from the rows |
 | `leased_by` is set and `leased_until` is over | The instance died in the run | Nothing. The next look of any instance takes the same run |
 | `slots_passed_over` above 0 | A run took longer than its slot, as with a merchant of many payments, or no instance ran | Nothing is run again for a slot |
-| The run is `DONE` and a merchant was not paid | It waits | Read [why](payout-sender-cutover.md#why-a-merchant-waits) |
+| The run is `DONE` and a merchant was not paid | It waits | Read [why](payouts-by-batch.md#why-a-merchant-waits) |
 
 ## What this does not do
 

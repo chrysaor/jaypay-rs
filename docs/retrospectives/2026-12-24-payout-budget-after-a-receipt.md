@@ -18,4 +18,4 @@ The test dependency of money-service enables `failpoints`. The tests also ended 
 
 ## What changed so it is caught next time
 
-The [receipt tests](../../backend/services/money-service/tests/payout_obligations/recovery_grant/receipt.rs) compare the next grant with and without a ledger hold and require inquiry on a repeat. For this review a second copy of the grant library compiled without `failpoints` reproduced the refusal against the same database. That separate build check is local and does not run in CI.
+The [receipt tests](https://github.com/chrysaor/jaypay-rs/blob/dc5714fa9262d6055d16a29fc2fceb93e1cbfd02/backend/services/money-service/tests/payout_obligations/recovery_grant/receipt.rs) compare the next grant with and without a ledger hold and require inquiry on a repeat. For this review a second copy of the grant library compiled without `failpoints` reproduced the refusal against the same database. That separate build check is local and does not run in CI.

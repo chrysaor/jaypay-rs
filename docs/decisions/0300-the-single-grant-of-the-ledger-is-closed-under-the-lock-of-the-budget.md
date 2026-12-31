@@ -48,4 +48,4 @@ When the route and the reservation of one payment are removed.
 ## Links
 
 - [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073)
-- [The states](../flow-states.md#the-closure-of-the-single-grant), [the runbook](../runbooks/payout-sender-cutover.md#the-closure-of-the-single-grant-at-the-ledger), [the route](../api-contract.md#post-ledgerpayoutsdispatch-grants)
+- [The states](https://github.com/chrysaor/jaypay-rs/blob/dc5714fa9262d6055d16a29fc2fceb93e1cbfd02/docs/flow-states.md#the-closure-of-the-single-grant), [the runbook](https://github.com/chrysaor/jaypay-rs/blob/dc5714fa9262d6055d16a29fc2fceb93e1cbfd02/docs/runbooks/payout-sender-cutover.md#the-closure-of-the-single-grant-at-the-ledger), [the route](https://github.com/chrysaor/jaypay-rs/blob/dc5714fa9262d6055d16a29fc2fceb93e1cbfd02/docs/api-contract.md#post-ledgerpayoutsdispatch-grants)

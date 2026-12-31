@@ -58,4 +58,4 @@ Option 2.
 ## Links
 
 - [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073)
-- [The states](../flow-states.md#settlement-and-payout), [the runbook of what stays](../runbooks/payout-sender-cutover.md), [the old payouts before 0.23.0](../runbooks/old-payouts-before-0-23-0.md), [the limits](../limitations.md#payment-service)
+- [The states](../flow-states.md#settlement-and-payout), [the runbook of what stays](../runbooks/payouts-by-batch.md), [the old payouts before 0.23.0](../runbooks/old-payouts-before-0-23-0.md), [the limits](../limitations.md#payment-service)

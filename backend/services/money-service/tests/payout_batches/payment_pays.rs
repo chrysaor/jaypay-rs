@@ -310,7 +310,7 @@ async fn a_run_that_dies_after_its_batch_is_made_is_finished_by_the_next() {
 fn query_of_the_runbook(naming: &str) -> String {
     let runbook = std::fs::read_to_string(concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/../../../docs/runbooks/payout-sender-cutover.md"
+        "/../../../docs/runbooks/payouts-by-batch.md"
     ))
     .unwrap();
     runbook

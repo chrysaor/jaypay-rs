@@ -50,7 +50,7 @@ Current. The generated pictures of every call, topic and store are in the [syste
 | Several instances of a service run at once | Implemented | Leases, advisory locks and `SKIP LOCKED` in the code, and tests that run workers at once. Every load measurement used one instance |
 | The direction of the dependencies inside a service | Implemented | No check of the gate holds it. [#506](https://github.com/chrysaor/jaypay-rs/issues/506) inspects it |
 | A caller stops calling a service that fails | Planned | [#220](https://github.com/chrysaor/jaypay-rs/issues/220) |
-| A stop of the payouts holds where the payout is written and where it is sent | Planned | payment-service decides and money-service writes, so a stop committed between the two stops nothing. [#729](https://github.com/chrysaor/jaypay-rs/issues/729), [#730](https://github.com/chrysaor/jaypay-rs/issues/730) and [#731](https://github.com/chrysaor/jaypay-rs/issues/731) move the decision to money-service |
+| A stop of the payouts holds where the payout is written and where it is sent | Verified | money-service decides. Under a stop it records no new payout, [`recording.rs`](../../backend/services/money-service/tests/payout_batches/recording.rs), and grants no batch, [`grants.rs`](../../backend/services/money-service/tests/payout_batches/grants.rs). A batch whose grant committed before the stop can still leave |
 | payment-service holds payments, merchants and settlement in one service | Partial | It works and is large. [#483](https://github.com/chrysaor/jaypay-rs/issues/483) decides what leaves it |
 
 ## Target Architecture

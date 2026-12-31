@@ -50,4 +50,4 @@ When the old sender is removed: the routes, the two inner requests and the route
 ## Links
 
 - [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073)
-- [The route](../api-contract.md#post-paymentold-payoutsclosure), [the closure at the ledger](../flow-states.md#the-closure-of-the-single-grant), [the closure at the bank](../flow-states.md#the-closure-of-the-old-payout-sender), [the runbook](../runbooks/payout-sender-cutover.md#close-the-old-payouts)
+- [The route](https://github.com/chrysaor/jaypay-rs/blob/dc5714fa9262d6055d16a29fc2fceb93e1cbfd02/docs/api-contract.md#post-paymentold-payoutsclosure), [the closure at the ledger](https://github.com/chrysaor/jaypay-rs/blob/dc5714fa9262d6055d16a29fc2fceb93e1cbfd02/docs/flow-states.md#the-closure-of-the-single-grant), [the closure at the bank](https://github.com/chrysaor/jaypay-rs/blob/dc5714fa9262d6055d16a29fc2fceb93e1cbfd02/docs/flow-states.md#the-closure-of-the-old-payout-sender), [the runbook](https://github.com/chrysaor/jaypay-rs/blob/dc5714fa9262d6055d16a29fc2fceb93e1cbfd02/docs/runbooks/payout-sender-cutover.md#close-the-old-payouts)

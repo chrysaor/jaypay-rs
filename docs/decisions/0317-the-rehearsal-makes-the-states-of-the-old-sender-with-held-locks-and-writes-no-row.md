@@ -39,7 +39,7 @@ Option 1 tests the handover against rows the rehearsal believes the old sender w
 ## What we gave up
 
 - A payout whose money moved twice. No request makes one. `MOVED_MORE_THAN_ONCE` stays a case of the tests of payment-service.
-- A crash of payment-service between the rows of a handover, and the binary of 0.22.0 beside this release. The tests of the services and [the runbook](../runbooks/payout-sender-cutover.md) hold them.
+- A crash of payment-service between the rows of a handover, and the binary of 0.22.0 beside this release. The tests of the services and [the runbook](https://github.com/chrysaor/jaypay-rs/blob/dc5714fa9262d6055d16a29fc2fceb93e1cbfd02/docs/runbooks/payout-sender-cutover.md) hold them.
 - A lock is not the fault itself. The old sender sees a statement that fails after a second, not a connection that is gone.
 - About three minutes of a run for the first check, because three passes are needed.
 
@@ -50,5 +50,5 @@ When the old sender is deleted: `cutover.py`, its tests and its part of [the reh
 ## Links
 
 - [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073)
-- [The rehearsal](../testing.md#the-rehearsal-of-the-payouts-by-batch-in-compose), [the cutover](../runbooks/payout-sender-cutover.md)
+- [The rehearsal](../testing.md#the-rehearsal-of-the-payouts-by-batch-in-compose), [the cutover](https://github.com/chrysaor/jaypay-rs/blob/dc5714fa9262d6055d16a29fc2fceb93e1cbfd02/docs/runbooks/payout-sender-cutover.md)
 - [0316](0316-the-rehearsal-moves-the-clock-of-the-databases-and-approves-its-limits-as-two-logins.md), [0315](0315-one-request-closes-the-old-payouts-at-the-ledger-first-and-only-under-the-stop.md)

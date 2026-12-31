@@ -52,5 +52,5 @@ Before a real bank is connected. A refusal of a real bank is final only when its
 ## Links
 
 - [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073)
-- [Final cancellation or refusal of a reserved payout](../flow-states.md#final-cancellation-or-refusal-of-a-reserved-payout)
+- [Final cancellation or refusal of a reserved payout](https://github.com/chrysaor/jaypay-rs/blob/dc5714fa9262d6055d16a29fc2fceb93e1cbfd02/docs/flow-states.md#final-cancellation-or-refusal-of-a-reserved-payout)
 - [The model `Inquiry`](../models/settlement-gate/README.md)

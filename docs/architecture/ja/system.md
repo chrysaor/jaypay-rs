@@ -50,7 +50,7 @@ flowchart LR
 | 一つのサービスの複数インスタンスが同時に動く | Implemented | コードの lease、advisory lock、`SKIP LOCKED`、そして worker を並行に動かすテスト。負荷の測定はすべてインスタンス一つで行いました |
 | サービス内部の依存の向き | Implemented | これを捕まえる検査はありません。[#506](https://github.com/chrysaor/jaypay-rs/issues/506) で点検します |
 | 失敗しているサービスを呼び出し側が呼ぶのをやめる | Planned | [#220](https://github.com/chrysaor/jaypay-rs/issues/220) |
-| 支払い停止が、支払いを記録する場所と送る場所で守られる | Planned | payment-service が判断し money-service が記録するため、その間にコミットされた停止は何も止めません。[#729](https://github.com/chrysaor/jaypay-rs/issues/729)、[#730](https://github.com/chrysaor/jaypay-rs/issues/730)、[#731](https://github.com/chrysaor/jaypay-rs/issues/731) で判断を money-service へ移します |
+| 支払い停止が、支払いを記録する場所と送る場所で守られる | Verified | money-service が判断します。停止中は新しい支払いを記録せず [`recording.rs`](../../../backend/services/money-service/tests/payout_batches/recording.rs)、一括送金の許可も与えません [`grants.rs`](../../../backend/services/money-service/tests/payout_batches/grants.rs)。停止の前に許可がコミットされた一括送金は出ていくことがあります |
 | payment-service が決済、加盟店、精算を一つのサービスに持つ | Partial | 動いていますが大きいです。何を切り出すかは [#483](https://github.com/chrysaor/jaypay-rs/issues/483) で決めます |
 
 ## 目標アーキテクチャ

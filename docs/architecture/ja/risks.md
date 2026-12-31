@@ -18,7 +18,7 @@ JayPay は実際のお金で運用するには安全ではありません。銀�
 | フローのステップはベストエフォートで送るだけ | Kafka が落ちている間、Event flow の画面にステップが抜けます。お金はこれに頼りません | [#38](https://github.com/chrysaor/jaypay-rs/issues/38) |
 | 加盟店の支払うべき額が受け取る額より多い | 新しい売上を待つだけで、回収や損失処理の操作がありません | [#425](https://github.com/chrysaor/jaypay-rs/issues/425) |
 | 支払い権限の引き継ぎは元に戻せない | 引き継ぎ後の不具合は前に直し、その前のリリースは再びデプロイしません | [0175](../../decisions/archive/0.21.0/0175-the-stops-of-the-payouts-are-handed-to-money-service-once-and-never-back.md) |
-| 停止の前に検査を通った支払いは銀行に届く | 停止は新しい支払いの開始だけを止め、すでに出たものは取り消しません | [#731](https://github.com/chrysaor/jaypay-rs/issues/731) |
+| 停止の前に許可がコミットされた一括送金は銀行に届く | 停止は新しい許可だけを止め、すでに与えた許可は取り消しません | [#731](https://github.com/chrysaor/jaypay-rs/issues/731) |
 | 台帳が証明できない以前の支払いがある決済の返金は人を待つ | 台帳は推測が必要な側には記録せず、支払った人は待ちます | [0177](../../decisions/archive/0.21.0/0177-the-ledger-decides-whether-a-refund-is-before-or-after-the-payout-behind-a-switch-that-is-turned-on-once.md) |
 | payment-service が三つの仕事を受け持っている | 一つを変えると数千行のファイルに触れます | [#483](https://github.com/chrysaor/jaypay-rs/issues/483)、[#506](https://github.com/chrysaor/jaypay-rs/issues/506) |
 | リリースの workflow がリリースブランチでしか動かない | 直した内容が次のリリースで初めて実行されます | まだ issue がありません |

@@ -45,4 +45,4 @@ When the old sender and its tables are removed, or when a payout with a cancelle
 ## Links
 
 - [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073)
-- [The route](../api-contract.md#post-ledgerpayout-batcheshandovers), [the states](../flow-states.md#the-handover-of-a-payout-to-the-batches), [the runbook](../runbooks/payout-sender-cutover.md#the-handover-of-a-payout-at-the-ledger)
+- [The route](https://github.com/chrysaor/jaypay-rs/blob/dc5714fa9262d6055d16a29fc2fceb93e1cbfd02/docs/api-contract.md#post-ledgerpayout-batcheshandovers), [the states](https://github.com/chrysaor/jaypay-rs/blob/dc5714fa9262d6055d16a29fc2fceb93e1cbfd02/docs/flow-states.md#the-handover-of-a-payout-to-the-batches), [the runbook](https://github.com/chrysaor/jaypay-rs/blob/dc5714fa9262d6055d16a29fc2fceb93e1cbfd02/docs/runbooks/payout-sender-cutover.md#the-handover-of-a-payout-at-the-ledger)

@@ -24,7 +24,7 @@ A void that wins the lock prevents a late proof from admitting a transfer. If th
 
 ## What we gave up
 
-A new transfer depends on a second service call. An unavailable reader leaves the outcome unresolved. The reader shares capacity with the original request. If all slots are taken, proof reads can fail until traffic eases. Preparation and proof reading stay off by default. Follow the [cutover runbook](../runbooks/payout-sender-cutover.md) to isolate older writers and preserve evidence during rollback.
+A new transfer depends on a second service call. An unavailable reader leaves the outcome unresolved. The reader shares capacity with the original request. If all slots are taken, proof reads can fail until traffic eases. Preparation and proof reading stay off by default. Follow the [cutover runbook](https://github.com/chrysaor/jaypay-rs/blob/dc5714fa9262d6055d16a29fc2fceb93e1cbfd02/docs/runbooks/payout-sender-cutover.md) to isolate older writers and preserve evidence during rollback.
 
 ## When to decide again
 

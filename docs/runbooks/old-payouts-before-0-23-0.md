@@ -15,13 +15,15 @@ Every later start reads again, so a row that an instance of 0.22.0 wrote after t
 
 ## The order of the upgrade
 
-1. [Stop every payout](payout-stop.md) with a block of every merchant. It stays until step 6.
-2. With 0.22.0 still running, wait until every number of the query below is 0. End each kind as the table says. A payout the bank answers as cancelled under the stop leaves its payment `PAID` and tried, and 0.22.0 sends the next attempt only without the stop: lift the stop, wait for the payouts to end, stop every payout again and read the query again.
+1. [Stop every payout](payout-stop.md) with a block of every merchant. It stays until step 9.
+2. With 0.22.0 still running, wait until every number of the query below is 0. End each kind as the table says. Under the stop 0.22.0 starts no payout and makes no next attempt, so a payment it quoted or whose attempt the bank cancelled does not end: lift the stop, wait for the payouts to end, stop every payout again and read the query again.
 3. Check that no instance of 0.22.0 holds a request of a person that is not answered: no close, acknowledgement or new attempt is in flight.
-4. Deploy 0.23.0. Instances of 0.22.0 run beside it until the last one is replaced. The stop keeps them from starting a payout, and nothing of step 2 is left for them to follow.
-5. Check that every instance runs 0.23.0 and that every number of the query is 0.
-6. Lift the stop.
-7. Tell the merchants of before that they apply again. Until a merchant [is admitted](../api-contract.md#put-merchantsmerchantidadmission), 0.23.0 answers 400 `INVALID_MERCHANT` to its payments and pays it nothing, and what it is owed stays in the ledger, see [the limits](../limitations.md#payment-service).
+4. Deploy 0.23.0 one service after the other in [the order of the rollout](payouts-by-batch.md#the-order-of-the-rollout): remittance-service, money-service, banking-service, payment-service. wallet-service comes after money-service, because its check of the top-ups ends `INCOMPLETE` beside an older one. Instances of 0.22.0 run beside it until the last one is replaced. The stop keeps them from starting a payout, and nothing of step 2 is left for them to follow.
+5. Check that every instance of every service, and of each process that runs its jobs, runs 0.23.0. payment-service started, so nothing of step 2 is left.
+6. Tell the merchants of before at once that they apply again. Until a merchant [is admitted](../api-contract.md#put-merchantsmerchantidadmission), 0.23.0 answers 400 `INVALID_MERCHANT` to its payments and pays it nothing, and what it is owed stays in the ledger, see [the limits](../limitations.md#payment-service). The admission has the payout account designated within about a minute, and the account is paid to after two banking days. A refused merchant [names its payout account itself](../api-contract.md#put-merchantsmerchantidpayout-account). The steps below do not wait for the merchants.
+7. Have [the limits of the batches](payout-budget-limits.md) approved, the total first and the largest batch after it. The owner decides the amounts, and the database takes them only while the stop is in force. Without them no batch leaves after the lift, and approving them later needs another stop of every payout.
+8. Read [the merchant reconciliation](merchant-reconciliation.md) and the [check of the payments against the ledger](payments-against-the-ledger.md) once more. Neither shows a difference.
+9. Lift the stop, and follow [the first batches](payouts-by-batch.md#the-first-batches-after-a-lift).
 
 Do not lift the stop while an instance of 0.22.0 runs. Nothing in the schema keeps that instance from writing a payout, see [the limits](../limitations.md).
 
@@ -59,7 +61,7 @@ WHERE payment_status = 'PAID'
 | `OLD_PAYOUT_NOT_ACKNOWLEDGED` | A `CLOSED_BUT_PAID` or `PAID_DESPITE_REFUSAL` payout no person acknowledged | A person acknowledges it on the Payouts page of the settlement site of 0.22.0, which the one of 0.23.0 no longer does |
 | `OLD_PAYOUT_CLAIM_NOT_BOOKED` | A payout the bank paid beside another paid attempt of its payment, and the claim on the bank is not in the ledger | 0.22.0 books the claim in its next run |
 | `PAYMENT_PAID_OUT_NOT_SETTLED` | A `PAID` payment with an attempt that moved money | 0.22.0 settles it in its next run |
-| `PAYMENT_NOT_PAID_OUT` | A `PAID` payment the old sender quoted, started, prepared or tried and did not pay | 0.22.0 pays it out while the payouts are not stopped. Let them end before step 1. One that 0.22.0 cannot pay, such as a payout the bank refused for its account, is [handed over by a commit before 0.23.0](#a-payment-0220-cannot-pay) |
+| `PAYMENT_NOT_PAID_OUT` | A `PAID` payment the old sender quoted, started, prepared or tried and did not pay | 0.22.0 pays it out while the payouts are not stopped. Let them end as step 2 says. One that 0.22.0 cannot pay, such as a payout the bank refused for its account, is [handed over by a commit before 0.23.0](#a-payment-0220-cannot-pay) |
 | `OLD_PAYOUT_HANDOVER_NOT_ENDED` | A handover to the batches that was asked and not taken, or was refused | End it with the build that asked it. This release holds no handover |
 | `OLD_PAYOUT_NOT_OF_ONE_PAYMENT` | A payout with no payment or with more than one | No release wrote such a row. Stop and tell the owner with the rows |
 | `OLD_PAYOUT_WITHOUT_A_PUBLIC_ID` | A payout of before 0.20.0 without a public id | 0.22.0 gives it one, watch `jaypay_payment_public_ids_missing` |
@@ -74,7 +76,7 @@ A payment that is `PAID` and that no sender touched is not counted. The batches 
 1. Tell the owner. This is a cutover on images built from a commit and not from a release.
 2. Build and run that commit and follow [its own runbook](https://github.com/chrysaor/jaypay-rs/blob/dc5714fa9262d6055d16a29fc2fceb93e1cbfd02/docs/runbooks/payout-sender-cutover.md) under a stop of every payout: the closure, then a handover of each payment that is left. From that point no instance of 0.22.0 is started again.
 3. Read the numbers again. `OLD_PAYOUT_HANDOVER_NOT_ENDED` has to be 0 too, and only that commit ends a handover.
-4. Go on with step 4 of the order above, from that commit to 0.23.0. A payment that was handed over is paid by the batch of its merchant.
+4. Go on with step 4 of the order above, from that commit to 0.23.0. A payment that was handed over is paid by the batch of its merchant, once the merchant was admitted.
 
 A payout the bank keeps processing is ended first, as that runbook says under the preview: by the answer of the bank, or by a void once the bank said that the transfer did not arrive and will not.
 
