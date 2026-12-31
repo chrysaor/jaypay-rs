@@ -2417,7 +2417,7 @@ where
             warn!(
                 payment_id = payment.id,
                 merchant_id = payment.request.merchant.as_str(),
-                "The payout of payment {} is not sent, because its handover from the old sender to the batches was asked or the ledger did not record the quote in force, so no attempt is written for it and this run goes on with the next payment",
+                "The payout of payment {} is not sent, because its handover from the old sender to the batches was asked, it is of the batches or the ledger did not record the quote in force, so no attempt is written for it and this run goes on with the next payment",
                 payment.id
             );
             return Ok(PayoutStatus::Unconfirmed);

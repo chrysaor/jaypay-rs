@@ -12,6 +12,10 @@ use payment_service::{
 };
 use reqwest::StatusCode;
 use serde_json::{Value, json};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 use support::{
     Payment,
     handovers::{RUN, asking, closed, hand_over, hand_over_in, kept},
@@ -79,7 +83,7 @@ async fn started_amount_due(service: &Payment, merchant: &str) -> Option<i64> {
 }
 
 #[tokio::test]
-async fn a_payout_with_attempts_goes_into_a_batch_only_once_the_ledger_took_its_handover() {
+async fn a_payout_with_attempts_goes_into_a_batch_only_by_the_mark_its_handover_writes() {
     let service = Payment::start().await;
     let merchant = service.merchant().await;
     let payment = refused_once_by_the_old_sender(&service, &merchant).await;
@@ -100,7 +104,86 @@ async fn a_payout_with_attempts_goes_into_a_batch_only_once_the_ledger_took_its_
         payment,
     )
     .await;
+    assert_eq!(started_amount_due(&service, &merchant).await, None);
+
+    execute(
+        &service,
+        "UPDATE payout_preparation SET batch_source = 'HANDOVER' WHERE payment_id = $1",
+        payment,
+    )
+    .await;
     assert_eq!(started_amount_due(&service, &merchant).await, Some(SENT));
+}
+
+#[tokio::test]
+async fn a_run_of_the_batches_beside_a_handover_takes_the_payout_only_once_the_ledger_took_it() {
+    let service = Payment::start().await;
+    let merchant = service.merchant().await;
+    let mut payments = Vec::new();
+    for _ in 0..6 {
+        payments.push(refused_once_by_the_old_sender(&service, &merchant).await);
+    }
+    closed(&service);
+    let reading = store(&service);
+    let database = service.database.clone();
+    let handed_over = Arc::new(AtomicBool::new(false));
+    let run = {
+        let (merchant, handed_over) = (merchant.clone(), Arc::clone(&handed_over));
+        tokio::spawn(async move {
+            let day = Date::from_calendar_date(2027, Month::January, 18).unwrap();
+            let zone = BusinessZone::named("Asia/Tokyo").unwrap();
+            let mut reads = 0;
+            loop {
+                let ended = handed_over.load(Ordering::SeqCst);
+                let due = reading
+                    .merchants_due(day, &zone)
+                    .await
+                    .unwrap()
+                    .into_iter()
+                    .find(|due| due.merchant.as_str() == merchant)
+                    .map_or(0, |due| due.started_amount);
+                let (taken, marked, torn): (i64, i64, i64) = sqlx::query_as(
+                    "SELECT count(*) FILTER (WHERE handover.handed_over_at IS NOT NULL), \
+                            count(*) FILTER (WHERE started.batch_source = 'HANDOVER'), \
+                            count(*) FILTER (WHERE (handover.handed_over_at IS NOT NULL) \
+                                                   <> (started.batch_source IS NOT NULL)) \
+                     FROM old_payout_handover handover \
+                     LEFT JOIN payout_preparation started USING (payment_id)",
+                )
+                .fetch_one(database.pool())
+                .await
+                .unwrap();
+                assert_eq!(torn, 0);
+                assert_eq!(taken, marked);
+                assert!(due <= taken * SENT, "{due} is due and {taken} were taken");
+                reads += 1;
+                if ended {
+                    return (reads, due);
+                }
+            }
+        })
+    };
+
+    for payment in &payments {
+        let (status, answer) = hand_over(&service, *payment).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(answer["decision"], "HANDED_OVER", "{answer}");
+    }
+    handed_over.store(true, Ordering::SeqCst);
+    let (reads, due) = run.await.unwrap();
+
+    assert!(reads > 0);
+    assert_eq!(due, 6 * SENT);
+    assert_eq!(
+        service.count("SELECT count(*) FROM payout_payment").await,
+        6
+    );
+    assert_eq!(
+        service
+            .count("SELECT count(*) FROM payout_preparation WHERE batch_source = 'HANDOVER'")
+            .await,
+        6
+    );
 }
 
 #[tokio::test]

@@ -51,10 +51,8 @@ macro_rules! started_for_a_batch {
         concat!(
             "payment.payment_status = 'PAID' AND payment.payout_owed IS NOT NULL \
              AND EXISTS (SELECT 1 FROM payout_preparation started \
-                         WHERE started.payment_id = payment.payment_id AND started.claimed_at IS NULL) \
-             AND (NOT EXISTS (SELECT 1 FROM payout_payment sent WHERE sent.payment_id = payment.payment_id) \
-                  OR EXISTS (SELECT 1 FROM old_payout_handover handed \
-                             WHERE handed.payment_id = payment.payment_id AND handed.handed_over_at IS NOT NULL)) \
+                         WHERE started.payment_id = payment.payment_id AND started.claimed_at IS NULL \
+                           AND started.batch_source IS NOT NULL) \
              AND NOT ",
             in_a_batch_that_counts!()
         )
@@ -64,7 +62,7 @@ macro_rules! started_for_a_batch {
 macro_rules! new_on_the_day {
     ($day:literal, $zone:literal) => {
         concat!(
-            "(payment.payout_owed IS NULL AND payment.approved_at < (",
+            "(payment.payout_owed IS NULL AND payment.payout_started_at IS NULL AND payment.approved_at < (",
             $day,
             "::date::timestamp AT TIME ZONE ",
             $zone,
@@ -287,7 +285,7 @@ impl PayoutBatches for PgStore {
         let still_payable: Vec<Payment> = sqlx::query(concat!(
             "SELECT ",
             columns!(),
-            " FROM payment WHERE payment_id = ANY($1) AND payout_owed IS NULL AND ",
+            " FROM payment WHERE payment_id = ANY($1) AND payout_owed IS NULL AND payout_started_at IS NULL AND ",
             payable_where!(),
             " ORDER BY payment_id"
         ))
@@ -319,8 +317,9 @@ impl PayoutBatches for PgStore {
                  INSERT INTO payment_ledger_late_payout (payment_id) SELECT payment_id FROM quoted \
                  ON CONFLICT DO NOTHING), \
              started AS ( \
-                 INSERT INTO payout_preparation (payment_id) SELECT payment_id FROM quoted \
-                 ON CONFLICT DO NOTHING) \
+                 INSERT INTO payout_preparation (payment_id, batch_source) SELECT payment_id, 'QUOTE' FROM quoted \
+                 ON CONFLICT (payment_id) DO UPDATE SET batch_source = 'QUOTE' \
+                 WHERE payout_preparation.claimed_at IS NULL AND payout_preparation.batch_source IS NULL) \
              SELECT payment_id, payout_quote FROM quoted ORDER BY payment_id",
         )
         .bind(&ids)

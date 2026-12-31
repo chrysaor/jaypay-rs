@@ -856,7 +856,8 @@ impl Payment {
             assert_eq!(changed.rows_affected(), 1, "{sql}");
         }
         sqlx::query(
-            "INSERT INTO payout_preparation (payment_id) VALUES ($1) ON CONFLICT DO NOTHING",
+            "INSERT INTO payout_preparation (payment_id, batch_source) VALUES ($1, 'QUOTE') \
+             ON CONFLICT DO NOTHING",
         )
         .bind(payment)
         .execute(&mut *together)
