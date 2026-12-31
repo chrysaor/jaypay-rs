@@ -7,9 +7,8 @@ from datetime import datetime, timedelta
 
 import compose_probe
 from rehearsal.batches import BY_BATCH, STOP, Failed, expect, payout_of
-from rehearsal.people import ADMIN, BANK_NOT_LISTED, LISTED_BANK, SETTLEMENT, WEB, Member, Person
+from rehearsal.people import ADMIN, BANK_NOT_LISTED, LISTED_BANK, SETTLEMENT, WEB
 from rehearsal.stack import ROOT, settings
-from traffic import claim
 
 OLD = f"{ADMIN}/api/payment/payment/old-payouts"
 ACCOUNTS = f"{ADMIN}/api/payment/payment/payout-accounts"
@@ -21,8 +20,6 @@ RECONCILIATION = f"{SETTLEMENT}/api/payment/settlement/merchant-reconciliation"
 BANKING = "http://banking-service:8080/banking"
 CHECK = "check-payments-against-the-ledger"
 DESIGNATE = "designate-first-payout-accounts"
-SHOP_EMAIL = "traffic-shop@example.com"
-SHOP_ACCOUNT = "TRAFFIC-shop"
 SERVICE_USER = "10001:10001"
 A_CEILING_WAITS = timedelta(minutes=7)
 A_LOCK_IS_WAITED_FOR = 3
@@ -48,6 +45,7 @@ MEANT = {
     "recorded": Ending("SETTLED", 0, 1, 0),
     "quoted": Ending("SETTLED", 0, 1, 0),
     "stopped": Ending("SETTLED", 0, 1, 0),
+    "named": Ending("SETTLED", 0, 1, 0),
     "voided": Ending("PAID", 0, 0, 1),
     "refused": Ending("PAID", 0, 0, 0),
     "unproved": Ending("PAID", 0, 0, 0),
@@ -143,12 +141,10 @@ class Cutover:
         self.people = batches.people
         self.run = batches.run
         self.payer = None
-        self.shop = None
         self.at = {}
         self.paid = {}
         self.blocks = {}
         self.old = []
-        self.strays = []
         self.answers = {}
         self.refused_at_the_closure = None
 
@@ -226,16 +222,6 @@ class Cutover:
         answer, _, status = out.rpartition("\n")
         return int(status), json.loads(answer or "null")
 
-    def shop_of_the_traffic(self):
-        paid = self.until("a payment of the traffic generator that the old sender paid",
-                          lambda: self.column("payment", "SELECT DISTINCT franchise_id FROM payment WHERE payment_status = 'SETTLED'"), 300)
-        person = Person("customer", "jaypay-customer-site", SHOP_EMAIL, self.stack.setting("SEED_CUSTOMER_PASSWORD"))
-        shop = Member(person, claim(person.token(), "membership_id"), SHOP_ACCOUNT, BANK_NOT_LISTED)
-        expect(paid, [shop.id], "the merchants the old sender paid before the rehearsal paid anything")
-        expect(self.column("payment", "SELECT merchant_id FROM merchant_admission"), [shop.id],
-               "the merchants admitted before the rehearsal admitted one")
-        return shop
-
     def refund(self, payment, amount, paid):
         _, refund = self.people.call(self.batches.operator(), "POST", f"{ADMIN}/api/payment/payments/{payment}/refunds", {
             "amount": amount, "expectedRefundableAmount": paid, "memo": f"rehearsal {self.run}",
@@ -245,11 +231,11 @@ class Cutover:
                "a refund after a payout of the old sender")
 
     def make_the_old_states(self):
-        self.shop = self.shop_of_the_traffic()
         self.payer = self.people.join("customer")
         self.people.top_up(self.payer, 2_000_000)
         self.at = {"plain": self.people.merchant(), "recorded": self.people.merchant(), "quoted": self.people.merchant(),
-                   "processing": self.people.merchant(ending="-processing"), "refusing": self.people.merchant(ending="-refused")}
+                   "processing": self.people.merchant(ending="-processing"), "refusing": self.people.merchant(ending="-refused"),
+                   "unlisted": self.people.merchant(BANK_NOT_LISTED)}
         self.pay("sent", "plain", 300_000)
         self.pay("voided", "processing", 40_000)
         self.pay("unproved", "processing", 60_000)
@@ -258,7 +244,6 @@ class Cutover:
         self.refund(self.paid["sent"], 50_000, 300_000)
         self.pay("offset", "plain", 50_000)
         self.until("the old sender to settle a payment that an offset takes whole", lambda: self.status("offset") == "SETTLED")
-        self.stop_merchant(self.shop)
         with Held(self.stack, "payment", "payout_payment"):
             self.pay("recorded", "recorded", 110_000)
             self.until("the ledger to record a payout that gets no attempt", lambda: self.stands("recorded") == "RECORDED")
@@ -271,7 +256,6 @@ class Cutover:
                        lambda: (self.stands("quoted"), self.stands("moved")) == ("QUOTED", "QUOTED"))
             self.stop_merchant(self.at["quoted"])
             self.stack.sleep(A_LOCK_IS_WAITED_FOR)
-        self.lift_merchant(self.shop)
         self.until("the bank to refuse one payout and to keep two",
                    lambda: [self.stands(name) for name in ("voided", "unproved", "refused")] == ["UNPROVED", "UNPROVED", "NOT_SENT"])
         expect({name: self.stands(name) for name in self.paid},
@@ -323,6 +307,7 @@ class Cutover:
             self.lift_merchant(self.at[name])
         expect(self.batches.stopped()["stopped"], True, "the stop of every payout after the stops of one merchant were lifted")
         self.pay("stopped", "plain", 25_000)
+        self.pay("named", "unlisted", 30_000)
         moved = {"requestId": f"settlement-{self.paid['moved']}", "toBankName": self.at["quoted"].bank,
                  "toBankAccountNumber": self.at["quoted"].account, "moneyAmount": payout_of(90_000)}
         status, sent = self.as_payment_service("/firmbanking/request", moved)
@@ -334,8 +319,8 @@ class Cutover:
                     "requestId": request, **self.people.reason("voids a payout the bank keeps processing"), "staff": f"rehearsal-{self.run}"})
                 expect((status, voided.get("outcome")), (200, "VOIDED"), f"the void of {request}")
         self.until("the old sender to read the void of the bank", lambda: self.stands("voided") == "NOT_SENT")
-        expect({name: self.stands(name) for name in ("stopped", "unproved", "recorded", "quoted", "moved")},
-               {"stopped": "NOT_STARTED", "unproved": "UNPROVED", "recorded": "RECORDED", "quoted": "QUOTED", "moved": "QUOTED"},
+        expect({name: self.stands(name) for name in ("stopped", "named", "unproved", "recorded", "quoted", "moved")},
+               {"stopped": "NOT_STARTED", "named": "NOT_STARTED", "unproved": "UNPROVED", "recorded": "RECORDED", "quoted": "QUOTED", "moved": "QUOTED"},
                "the payouts a run of the old sender leaves as they are under the stop")
         expect(self.preview(), {
             "processing": (True, {"ATTEMPT_NOT_PROVED": (1, payout_of(60_000)), "TO_HAND_OVER": (1, payout_of(40_000))}),
@@ -345,12 +330,8 @@ class Cutover:
         }, "the preview under the stop")
         self.forecast()
         self.old = self.column("payment", WAITS_FOR_THE_OLD_SENDER)
-        ours = [self.paid[name] for name in ("recorded", "quoted", "moved", "voided", "unproved", "refused")]
-        self.strays = sorted(set(self.old) - set(ours), key=int)
-        expect(sorted(set(ours) - set(self.old)), [], "the payouts of the old sender that the first query of Before the switch misses")
-        expect(self.column("payment", "SELECT DISTINCT franchise_id FROM payment "
-                                      f"WHERE payment_id IN ({', '.join(self.strays) or 'NULL'})"),
-               [self.shop.id] if self.strays else [], "the merchants of the payouts the stop caught under way")
+        expect(self.old, sorted((self.paid[name] for name in ("recorded", "quoted", "moved", "voided", "unproved", "refused")), key=int),
+               "the payments the first query of Before the switch lists")
         expect(self.column("payment", NOT_APPROVED), [], "the paid payments without the day they were approved on")
         expect(self.column("payment", WITHOUT_A_MARK), [], "the payments without the mark of the batches")
 
@@ -392,13 +373,11 @@ class Cutover:
         wanted = {"voided": (200, "HANDED_OVER", None), "refused": (200, "HANDED_OVER", None), "recorded": (200, "HANDED_OVER", None),
                   "quoted": (200, "RAISED", None), "moved": (200, "REFUSED", "OLD_TRANSFER_MOVED"),
                   "unproved": refusal("ATTEMPT_NOT_PROVED"), "sent": refusal("NOT_A_PAYOUT_OF_THE_OLD_SENDER"),
-                  "offset": refusal("NOT_A_PAYOUT_OF_THE_OLD_SENDER"), "stopped": refusal("NOT_A_PAYOUT_OF_THE_OLD_SENDER")}
+                  "offset": refusal("NOT_A_PAYOUT_OF_THE_OLD_SENDER"), "stopped": refusal("NOT_A_PAYOUT_OF_THE_OLD_SENDER"),
+                  "named": refusal("NOT_A_PAYOUT_OF_THE_OLD_SENDER")}
         brief = lambda status, answer: (status, answer.get("decision") or answer.get("error"), answer.get("reason") or answer.get("verdict"))
         self.answers = {payment: self.hand_over(payment) for payment in sorted({*self.old, *self.paid.values()}, key=int)}
         expect({name: brief(*self.answers[self.paid[name]]) for name in wanted}, wanted, "the answers to the handovers")
-        for payment in self.strays:
-            if self.answers[payment][1].get("decision") not in TAKEN_OVER:
-                raise Failed(f"the payout of payment {payment}, which the stop caught under way, was not taken over: {self.answers[payment]}")
         expect({payment: self.hand_over(payment) for payment in self.answers}, self.answers, "the answers to the same handovers sent again")
         status, another = self.hand_over(self.paid["voided"], run=str(uuid.uuid4()))
         expect((status, another.get("error"), another.get("runId")), (409, "OLD_PAYOUT_HANDOVER_OF_ANOTHER_RUN", self.batches.cutover_run),
@@ -430,31 +409,37 @@ class Cutover:
             "payment", "SELECT merchant_id, coalesce(outcome, ''), coalesce(last_answer, '') FROM first_payout_account")}
 
     def seed_the_payout_accounts(self):
-        ours = [merchant.id for merchant in self.at.values()]
+        unlisted = self.at["unlisted"]
+        listed = [merchant.id for merchant in self.at.values() if merchant is not unlisted]
+        noted = min(listed, key=int)
+        before = self.first_accounts()
+        expect(sorted(before), [noted], "the merchants the first page sent to each instance fixed")
         outcomes = {merchant["merchantId"]: merchant["outcome"] for merchant in self.pages(f"{ACCOUNTS}/preview", "merchants")}
-        expect(outcomes, {self.shop.id: "BANK_NAME_NOT_LISTED", **{merchant: "READY" for merchant in ours}},
+        if outcomes.pop(noted) not in {rows[noted][0] or "READY" for rows in (before, self.first_accounts())}:
+            raise Failed(f"the preview does not show the merchant that was fixed before the seed as its row does: {before}")
+        expect(outcomes, {unlisted.id: "BANK_NAME_NOT_LISTED", **{merchant: "READY" for merchant in listed if merchant != noted}},
                "the preview of the payout accounts")
-        expect(sorted(self.first_accounts()), [self.shop.id], "the merchants the first page sent to each instance fixed")
-        expect(self.seed(), {"fixed": len(ours), "refused": 0, "skipped": 0, "notedBefore": 1}, "the first run of the seed")
-        expect(self.seed(), {"fixed": 0, "refused": 0, "skipped": 0, "notedBefore": len(ours) + 1}, "the second run of the seed")
+        expect(self.seed(), {"fixed": len(listed), "refused": 0, "skipped": 0, "notedBefore": 1}, "the first run of the seed")
+        expect(self.seed(), {"fixed": 0, "refused": 0, "skipped": 0, "notedBefore": len(listed) + 1}, "the second run of the seed")
         expect(self.column("payment", WITHOUT_A_ROW), [], "the admitted merchants without a row of the first payout account")
 
         def designated():
             self.batches.job("payment", DESIGNATE)
-            return self.first_accounts() == {self.shop.id: ("REFUSED", "BANK_NAME_NOT_LISTED"),
-                                             **{merchant: ("DESIGNATED", "") for merchant in ours}}
+            return self.first_accounts() == {unlisted.id: ("REFUSED", "BANK_NAME_NOT_LISTED"),
+                                             **{merchant: ("DESIGNATED", "") for merchant in listed}}
         self.until("the payout accounts of the seed", designated)
-        expect(self.batches.merchant_read(self.shop)["payoutAccount"], {"state": "REFUSED", "reason": "BANK_NAME_NOT_LISTED"},
+        expect(self.batches.merchant_read(unlisted)["payoutAccount"], {"state": "REFUSED", "reason": "BANK_NAME_NOT_LISTED"},
                "what the merchant the seed refused reads")
-        eligible = {self.batches.payout_account(merchant)[1]["eligibleAt"] for merchant in self.at.values()}
+        self.batches.payout_account(unlisted, expect_status=(404,))
+        eligible = {self.batches.payout_account(self.at[name])[1]["eligibleAt"] for name in self.at if name != "unlisted"}
         expect(len(eligible), 1, "the days the seeded payout accounts are eligible from")
-        own = {"bankCode": LISTED_BANK[1], "bankAccountNumber": f"{SHOP_ACCOUNT}-1"}
-        self.people.call(self.shop.person, "PUT", f"{WEB}/api/payment/merchants/{self.shop.id}/payout-account", own)
-        self.shop.account = own["bankAccountNumber"]
+        own = {"bankCode": LISTED_BANK[1], "bankAccountNumber": f"{unlisted.account}-own"}
+        self.people.call(unlisted.person, "PUT", f"{WEB}/api/payment/merchants/{unlisted.id}/payout-account", own)
+        unlisted.account = own["bankAccountNumber"]
 
         def named():
             self.batches.job("payment", DESIGNATE)
-            status, account = self.batches.payout_account(self.shop, expect_status=(200, 404))
+            status, account = self.batches.payout_account(unlisted, expect_status=(200, 404))
             return account if status == 200 else None
         account = self.until("the payout account the refused merchant named itself", named)
         expect((account["source"], account["eligibleAt"]), ("MERCHANT", eligible.pop()), "the payout account the refused merchant named")
@@ -477,7 +462,7 @@ class Cutover:
                    f"the findings about a payout {state}")
         expect(self.people.call(self.batches.operator(), "GET", f"{FINDINGS}?state=not-compared")[1]["findings"], [],
                "the payments the check could not compare")
-        for merchant in (self.shop, *self.at.values()):
+        for merchant in self.at.values():
             _, again = self.people.call(self.batches.manager(), "POST", f"{RECONCILIATION}/{merchant.id}/reconcile-again",
                                         self.people.reason("reconciles the merchant after the handovers"))
             expect((again["status"], again["mismatches"]), ("RECONCILED", []), f"the reconciliation of merchant {merchant.id}")
@@ -507,15 +492,15 @@ class Cutover:
         return sorted({(batch, outcome) for batch, payment, outcome in self.batch_rows() if payment == self.paid[name]})
 
     def find_the_old_payouts_at_their_end(self):
-        taken = ("recorded", "quoted", "stopped")
+        taken = ("recorded", "quoted", "stopped", "named")
 
         def settled():
             self.batches.job("payment", BY_BATCH)
             return ({self.status(name) for name in taken} == {"SETTLED"}
-                    and [batch[2] for batch in self.batches.batches_of(self.shop)[:1]] == ["MOVED"]
                     and [outcome for _, outcome in self.batches_with("refused")] == ["REFUSED"])
         self.until("the batches to pay what the cutover took over", settled, 300)
-        for name, merchant, price in (("recorded", "recorded", 110_000), ("quoted", "quoted", 80_000), ("stopped", "plain", 25_000)):
+        for name, merchant, price in (("recorded", "recorded", 110_000), ("quoted", "quoted", 80_000), ("stopped", "plain", 25_000),
+                                      ("named", "unlisted", 30_000)):
             (batch, outcome), = self.batches_with(name)
             expect(outcome, "MOVED", f"the batch of the payment {name}")
             self.batches.paid_by(batch, payout_of(price), self.at[merchant].account, [self.paid[name]])
@@ -532,10 +517,8 @@ class Cutover:
         expect(self.rows("banking", "SELECT DISTINCT answer FROM payout_batch_bank_evidence "
                                     f"WHERE batch_id = '{open_batch}' AND answer NOT IN ('NO_ANSWER', 'STILL_PROCESSING')"), [],
                "the answers of the bank that would end the open batch")
-        shop_batch, amount, _ = self.batches.batches_of(self.shop)[0]
-        expect(self.rows("banking", "SELECT amount, money_moved FROM pretend_bank_received_transfer "
-                                    f"WHERE request_id = 'payout-batch-{shop_batch}' AND to_account = '{self.shop.account}'"),
-               [[amount, "t"]], "the transfer to the account the merchant of the traffic named itself")
+        expect([row[1] for row in self.batches.transfers_to(self.at["unlisted"].account)], [str(payout_of(30_000))],
+               "the transfers to the account the refused merchant named itself")
         expect({name: self.batches_with(name) for name in ("sent", "offset", "unproved", "moved")},
                {"sent": [], "offset": [], "unproved": [], "moved": []}, "the batches of the payments no batch may take")
         expect(self.column("money", f"SELECT count(*) FROM payout_obligation WHERE payment_id = {self.paid['quoted']}"), ["1"],
@@ -566,7 +549,7 @@ class Cutover:
         expect(self.column("banking", f"SELECT status FROM bank_transfer WHERE request_id = 'settlement-{self.paid['unproved']}'"),
                ["PENDING"],
                "the transfer the bank never answered for")
-        for merchant in (self.shop, *self.at.values()):
+        for merchant in self.at.values():
             _, again = self.people.call(self.batches.manager(), "POST", f"{RECONCILIATION}/{merchant.id}/reconcile-again",
                                         self.people.reason("reconciles the merchant at the end"))
             expect((again["status"], again["mismatches"]), ("RECONCILED", []), f"the reconciliation of merchant {merchant.id}")

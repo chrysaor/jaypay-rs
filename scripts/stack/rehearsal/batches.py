@@ -15,6 +15,8 @@ FEE_BASIS_POINTS = 300
 RECONCILIATIONS_THAT_DID_NOT_PASS = (
     "SELECT count(*) FROM ledger_reconciliation_run WHERE outcome <> 'RUNNING' "
     "AND (outcome <> 'COMPLETED' OR result NOT IN ('PASS', 'NOT_APPLICABLE'))")
+ROUNDS_DECIDED = ("SELECT count(DISTINCT instance) FROM ledger_reconciliation_run WHERE reason = 'SCHEDULED' AND result = 'PASS' "
+                  "AND payout_round_id IS NOT NULL AND ended_at > '{lifted}'")
 LAST_RECONCILIATION = "SELECT result FROM ledger_reconciliation_run WHERE outcome <> 'RUNNING' ORDER BY started_at DESC LIMIT 1"
 SETTLEMENT_STEPS = ["SETTLEMENT_STARTED", "MERCHANT_PAID_OUT", "PAYMENT_SETTLED"]
 
@@ -306,6 +308,7 @@ class Batches:
         self.stack.switch_on("banking-service", "BANKING_DELIVER_PAYOUT_EVIDENCE")
         self.stack.switch_on("payment-service", "PAYMENT_PREPARE_PAYOUTS")
         self.every_instance("payment-service", "does not pay by batch", self.pays_by_batch(True))
+        self.stack.switch_on("money-service", "PAYOUT_DECIDING_ROUNDS")
         self.job("payment", BY_BATCH)
         expect(self.batch_attempts(), 0, "the batches at the bank under the stop")
 
@@ -482,11 +485,15 @@ class Batches:
             "money", f"SELECT count(*) FROM payout_batch_reservation WHERE amount > {limits.ONE_BATCH}")
         counted["amounts above the total limit"] = self.stack.number(
             "money", f"SELECT count(*) FROM payout_usage WHERE round_amount > {limits.TOTAL} OR unresolved_amount > {limits.TOTAL}")
-        granted = self.rows("money", "SELECT reservation.amount, batch.closed_as IS NULL FROM payout_batch_reservation AS reservation "
-                                     "JOIN payout_batch AS batch USING (batch_id)")
+        granted = self.rows("money", "SELECT reservation.amount, batch.closed_as IS NULL, reservation.round_id = usage.round_id "
+                                     "FROM payout_batch_reservation AS reservation JOIN payout_batch AS batch USING (batch_id) "
+                                     "CROSS JOIN payout_usage AS usage")
         expect(self.rows("money", "SELECT round_amount, unresolved_amount FROM payout_usage"),
-               [[str(sum(int(amount) for amount, _ in granted)), str(sum(int(amount) for amount, open in granted if open == "t"))]],
-               "what the round used against the batches that were granted, and what is unresolved against those without an end")
+               [[str(sum(int(amount) for amount, _, of_the_round in granted if of_the_round == "t")),
+                 str(sum(int(amount) for amount, open, _ in granted if open == "t"))]],
+               "what the round used against the batches granted in it, and what is unresolved against those without an end")
+        counted["instances of the ledger that decided no round after the lift"] = 2 - self.stack.number("money", ROUNDS_DECIDED.format(
+            lifted=self.lifted_after.isoformat()))
         counted["reconciliations of the ledger that did not pass"] = self.stack.number(
             "money", RECONCILIATIONS_THAT_DID_NOT_PASS)
         expect(self.rows("money", LAST_RECONCILIATION), [["PASS"]],

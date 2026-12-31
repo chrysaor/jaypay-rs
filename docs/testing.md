@@ -70,7 +70,7 @@ After `NOLOGIN` is set, the old login fails with SQLSTATE `28000` before and aft
 
 ### The rehearsal of the payouts by batch in Compose
 
-`make compose-rehearsal` starts the Compose project `jaypay-rehearsal` from nothing, with [proven identities](runbooks/compose-identity.md) and two instances each of payment-service, money-service and banking-service and without the traffic generator, whose payments the old sender would pay before the closure, drives it with `scripts/stack/rehearsal.py` and removes it. It is the one test that pays a merchant by batch through the released images, the gateway and real tokens. [How to run it](runbooks/compose-identity.md#rehearse-the-payouts-by-batch) and what it refuses are in the runbook, and [decision 0316](decisions/0316-the-rehearsal-moves-the-clock-of-the-databases-and-approves-its-limits-as-two-logins.md) says why the clock and the limits are done this way.
+`make compose-rehearsal` starts the Compose project `jaypay-rehearsal` from nothing, with [proven identities](runbooks/compose-identity.md) and two instances each of payment-service, money-service and banking-service and without the traffic generator, so that every payout of the old sender in the run is one the rehearsal made and can find at its end, drives it with `scripts/stack/rehearsal.py` and removes it. It is the one test that pays a merchant by batch through the released images, the gateway and real tokens. [How to run it](runbooks/compose-identity.md#rehearse-the-payouts-by-batch) and what it refuses are in the runbook, and [decision 0316](decisions/0316-the-rehearsal-moves-the-clock-of-the-databases-and-approves-its-limits-as-two-logins.md) says why the clock and the limits are done this way.
 
 | Step | What it holds |
 | --- | --- |
@@ -78,9 +78,9 @@ After `NOLOGIN` is set, the old login fails with SQLSTATE `28000` before and aft
 | The stop | Under the stop of every payout the stops of one merchant are lifted and nothing starts, one attempt the bank keeps processing is voided and read as `NOT_SENT`, and the first query of [Before the switch](runbooks/payout-sender-cutover.md#before-the-switch) lists the payments to hand over |
 | The closure | A staff member with `admin` and `settlement-admin`, created in the realm of the run, closes the old payouts through the admin listener. Without the stop it is 409, with `admin` alone 403, and each side keeps one row |
 | The closed sender | A payout with a request id of the old sender, sent as payment-service after the closure, is 403 `OLD_PAYOUT_SENDER_CLOSED`, the closure counts it once and the bank has no row of it |
-| The switches | Each of [the seven](runbooks/payout-sender-cutover.md#the-order-of-the-switches) goes on under the stop in its order, in an overlay under `build/`, and every instance is asked, before and after |
+| The switches | Each of [the eight](runbooks/payout-sender-cutover.md#the-order-of-the-switches) goes on under the stop in its order, in an overlay under `build/`, and every instance is asked, before and after |
 | The handovers | What the transfers of each attempt prove is read, and one request for each payment of the list answers `HANDED_OVER`, `RAISED`, `REFUSED` or 409 as the table below says. The same requests sent again answer the same, another `runId` is 409, `admin` alone is 403, no handover stays open and the ledger has one row for each payment handed over |
-| The seed | The merchant of the traffic generator, admitted before the closure, has no first payout account. The preview names its bank as not listed, two runs of the seed in pages of two fix every merchant once, and the merchant names its own account |
+| The seed | The merchants admitted before the closure have no first payout account, and one of them has a bank that is not listed. The preview names that bank, two runs of the seed in pages of two fix every merchant once, the designation refuses that one as `BANK_NAME_NOT_LISTED`, and it names its own account and is paid by a batch to it |
 | The two checks | After the last handover a lap of the check of the payments against the ledger begins and ends with every payment compared, no finding about a payout is open or accepted, and every merchant reconciles. They are read again after the two banking days, before the stop is lifted |
 | The payout accounts | Merchants admitted after the closure get a first payout account, and one with a bank that is not listed names its own a day later. A merchant reads and changes its account through the customer site, and another member gets 403 |
 | The two banking days | The clock of the three databases moves to the day before, to the morning and past 09:00 of the day the account is eligible. Before 09:00, with the stop lifted, no batch exists |
@@ -102,7 +102,7 @@ The part of the cutover is `scripts/stack/rehearsal/cutover.py`, which adds its 
 | The bank refused | An account the pretend bank refuses | `HANDED_OVER`. Its batch ends `REFUSED` and the payment stays `PAID` |
 | The bank keeps processing, voided | An account the pretend bank never answers for, and a void under the stop | `HANDED_OVER`. Its batch stays open at the same bank and no money moved |
 | The bank keeps processing | The same account, left as it is | 409 `ATTEMPT_NOT_PROVED` before and after the closure, stays `PAID`, in no batch, and the preview goes on showing it |
-| Not started | A payment under the stop of every payout | No handover is needed, paid by a batch once |
+| Not started | Two payments under the stop of every payout, one of them to the merchant the seed refuses | No handover is needed, paid by a batch once |
 
 The payment the bank keeps processing passes the closure on purpose, against the runbook, which starts no cutover while an attempt is not proved: it shows that such a payment is not paid by anything and stays visible. The rehearsal does not make a payout whose money moved twice, which no request makes, kill payment-service during a handover, or run the binary of 0.22.0 beside this one. The tests of payment-service, money-service and banking-service hold those.
 
@@ -112,7 +112,7 @@ At the end it counts, in the three databases:
 2. banking-service holds no attempt of a payout, and after the closure the bank holds the same transfers of the old sender, those with a request id that begins with `settlement-`, as it did at the closure.
 3. No batch was granted, and none was answered by the bank, before its payout account was eligible.
 4. No batch was at the bank or granted while the stop of every payout was open.
-5. The round used what the grants of its batches add up to, within the total limit, the part of it that is not resolved is what the batches without an end add up to, and no batch above the limit of one batch has a grant.
+5. The round used what the batches granted in it add up to, within the total limit, the part that is not resolved is what the batches without an end add up to, no batch above the limit of one batch has a grant, and each instance of money-service decided a round after the lift.
 6. Every reconciliation of the ledger passed, the check of the payments against the ledger passed with no finding open, and the reconciliation of the merchants lists no mismatch.
 7. For every payment, the transfers of the old sender that moved and the batches that moved are one at most.
 8. Each payout of the old sender ended as the table above says, by the status of the payment, the transfers at the bank and the batches. The payments that still wait are the four the table leaves `PAID`, and none of them was paid.
