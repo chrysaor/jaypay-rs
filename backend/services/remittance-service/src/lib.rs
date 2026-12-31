@@ -263,7 +263,6 @@ impl Neighbours {
 }
 
 pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
-    let transfer_proofs = config::switch("REMITTANCE_TRANSFER_PROOFS")?;
     let neighbours = Neighbours::from_env()?;
     let tiers = config::approval_tiers()?;
     let money = neighbours.money.clone();
@@ -301,7 +300,6 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
             AMOUNT_MAX,
             approving,
             gate,
-            transfer_proofs,
             database.pool().clone(),
             checked,
         ),
@@ -370,11 +368,10 @@ pub fn router(
     amount_max: i64,
     approvals: Arc<RemittanceApprovals>,
     gate: web::StaffGate,
-    transfer_proofs: bool,
     pool: PgPool,
     checked: LedgerPass,
 ) -> Router {
-    web::routes(remittances, amount_max, gate, transfer_proofs)
+    web::routes(remittances, amount_max, gate)
         .merge(jaypay_common::approval_book::routes(
             "/remittance",
             approvals,
