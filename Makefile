@@ -27,7 +27,7 @@ FRONTEND_DEPS := frontend/node_modules/.package-lock.json
 GIT_COMMON_DIR :=$(shell git rev-parse --path-format=absolute --git-common-dir)
 
 .DEFAULT_GOAL := help
-.PHONY: runtime-image-inventory runtime-image-notices rollout-dev-observe rollout-dev-rollback rollout-dev rollout-dev-stage rollout-dev-stage-pods help events build test coverage verify verify-selftest image images scan scan-images third-party-images scan-third-party-images scan-release-images image-fingerprint save-images load-images scan-notice push push-manifest subjects sboms push-charts release-manifest approved-manifest promote publish-release deploy-dev promote-prod up up-prebuilt seed smoke zap e2e down k8s-up k8s-smoke k8s-argocd-ui k8s-oidc-check k8s-gitops-check k8s-policy-check k8s-down network-policy dependency-images gateway-config diagrams terraform-docs lock release-branch cluster-up cluster-down traffic load shop-key k8s-admission-check
+.PHONY: runtime-image-inventory runtime-image-notices rollout-dev-observe rollout-dev-rollback rollout-dev rollout-dev-stage rollout-dev-stage-pods help events build test coverage verify verify-selftest image images scan scan-images third-party-images scan-third-party-images scan-release-images image-fingerprint save-images load-images scan-notice push push-manifest subjects sboms push-charts release-manifest approved-manifest promote publish-release deploy-dev promote-prod up up-prebuilt seed smoke zap e2e down k8s-up k8s-smoke k8s-argocd-ui k8s-oidc-check k8s-gitops-check k8s-policy-check k8s-down network-policy dependency-images gateway-config identity-plan diagrams terraform-docs lock release-branch cluster-up cluster-down traffic load shop-key k8s-admission-check
 
 help:
 	@echo "make build                     compile the backend and build the frontend"
@@ -104,12 +104,10 @@ help:
 	@echo "make cluster-down              delete what JayPay runs in the cluster in K8S_CONTEXT, its load balancers and volumes"
 	@echo "make network-policy            regenerate deploy/envs/*/network-policy/calls.yaml from the calls the workloads make"
 	@echo "make dependency-images         write the image of each dependency in compose.yaml into deploy/envs/*/dependency"
-	@echo "make compose-identity-config  prepare the local service identity rehearsal without starting it"
-	@echo "make compose-identity-smoke   check the isolated jaypay-proven stack"
-	@echo "make compose-identity-traffic drive the isolated jaypay-proven stack and check its ledger"
 	@echo "make compose-rehearsal         start the isolated jaypay-rehearsal stack from nothing, pay merchants by batch on a moved clock, and remove it"
 	@echo "make compose-rehearsal-down    remove the containers and the volumes of jaypay-rehearsal that a stopped run left"
 	@echo "make gateway-config            regenerate infra/docker/gateway/config/gateway.yaml from the gateway chart"
+	@echo "make identity-plan             regenerate infra/docker/compose-identity/plan.json from the services each workload of compose.yaml calls"
 	@echo "make diagrams                  redraw docs/diagrams/*.svg from the calls, compose.yaml and the code"
 	@echo "make events                    write the events table of docs/events.md again from docs/events/asyncapi.json"
 	@echo "make terraform-docs            rewrite the table of inputs and outputs in the README.md of each module of infra/terraform/modules"
@@ -355,7 +353,7 @@ STACK_top-up := gateway membership-service banking-service money-service wallet-
 STACK_NAMES := top-up
 
 up-prebuilt: infra/docker/.env
-	cd infra/docker && docker compose build otel-collector && docker compose up -d --no-build --wait --remove-orphans
+	cd infra/docker && docker compose build otel-collector compose-identity && docker compose up -d --no-build --wait --remove-orphans
 	scripts/stack/wait-for-gateway.sh
 
 up: infra/docker/.env
@@ -440,32 +438,20 @@ network-policy:
 dependency-images:
 	python3 scripts/verify/check-deploy.py . build/charts --write-dependency-images
 
-.PHONY: compose-identity-config compose-identity-smoke compose-identity-traffic compose-rehearsal compose-rehearsal-down
-COMPOSE_IDENTITY_PROJECT := jaypay-proven
-COMPOSE_IDENTITY_OVERLAY := build/compose-identity.json
-compose-rehearsal: override COMPOSE_IDENTITY_PROJECT := jaypay-rehearsal
-compose-rehearsal: override COMPOSE_IDENTITY_OVERLAY := build/rehearsal-identity.json
-compose-identity-config compose-rehearsal:
+.PHONY: compose-rehearsal compose-rehearsal-down
+compose-rehearsal:
 	@mkdir -p build
-	@set -e; tmp=$$(mktemp build/compose-identity.XXXXXX); trap 'rm -f "$$tmp" "$$tmp.yaml"' EXIT; \
-		docker run --rm --network none -v "$(CURDIR)/deploy/charts/gateway:/chart:ro" -v "$(CURDIR)/infra/docker/gateway/values.yaml:/values.yaml:ro" "$$(sed -n 's/^HELM_IMAGE=//p' scripts/verify/verify.sh)" template gateway /chart -f /values.yaml --set composeIdentity=true >"$$tmp.yaml"; \
-		docker compose --env-file infra/docker/.env.example -p $(COMPOSE_IDENTITY_PROJECT) -f infra/docker/compose.yaml config --format json | python3 scripts/stack/compose_identity.py "$$tmp.yaml" $(COMPOSE_IDENTITY_PROJECT) >"$$tmp"; \
-		docker compose --env-file infra/docker/.env.example -p $(COMPOSE_IDENTITY_PROJECT) -f infra/docker/compose.yaml -f "$$tmp" config --quiet; \
-		mv "$$tmp" $(COMPOSE_IDENTITY_OVERLAY)
-	@$(if $(filter compose-rehearsal,$@),python3 scripts/stack/rehearsal.py $(REHEARSAL_ARGS))
+	python3 scripts/stack/rehearsal.py $(REHEARSAL_ARGS)
 
 compose-rehearsal-down:
 	python3 scripts/stack/rehearsal.py --down
 
-compose-identity-smoke:
-	scripts/stack/smoke.sh --compose-identity
-
-compose-identity-traffic:
-	python3 scripts/stack/traffic.py --compose-identity $(TRAFFIC_ARGS)
-
 gateway-config:
 	scripts/verify/verify.sh render
 	python3 scripts/verify/check-deploy.py . build/charts --write-gateway-config
+
+identity-plan:
+	python3 scripts/verify/check-deploy.py . build/charts --write-identity-plan
 
 diagrams:
 	python3 scripts/verify/check-docs.py . --write-diagrams

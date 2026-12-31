@@ -17,6 +17,7 @@ impl Volume {
             "payment-service",
             "payment-service-jobs",
             "money-service",
+            "traffic-generator",
         ] {
             fs::create_dir(root.join(name)).unwrap();
         }
@@ -76,6 +77,36 @@ fn renewal_replaces_files_and_preserves_the_authority_on_restart() {
     assert!(text != fs::read_to_string(&service).unwrap());
     assert_eq!(claims(&service)["exp"], 1900);
     assert_eq!(fs::read(&ca).unwrap(), certificate);
+}
+
+#[test]
+fn the_traffic_generator_checks_its_callers_and_is_no_audience() {
+    let volume = Volume::new(json!({
+        "traffic-generator": [],
+        "money-service": [],
+        "gateway": ["money-service"]
+    }));
+    let root = &volume.0;
+    publish(root, 1000).unwrap();
+    assert_eq!(
+        claims(&root.join("traffic-generator/identity/token"))["sub"],
+        "system:serviceaccount:local:traffic-generator"
+    );
+    assert!(root.join("traffic-generator/identity/ca.crt").is_file());
+    assert_eq!(
+        fs::read_dir(root.join("traffic-generator/service-tokens"))
+            .unwrap()
+            .count(),
+        0
+    );
+    for plan in [
+        json!({"traffic-generator": [], "gateway": ["traffic-generator"]}),
+        json!({"traffic-generator": [], "money-service": ["traffic-generator"]}),
+        json!({"traffic-generator-jobs": [], "money-service": []}),
+    ] {
+        let refused = Volume::new(plan);
+        assert!(publish(&refused.0, 1000).is_err());
+    }
 }
 
 #[test]

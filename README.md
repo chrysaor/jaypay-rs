@@ -92,7 +92,7 @@ Open the [customer site](http://localhost:8090), the [admin console](http://loca
 
 ## Scope and limitations
 
-Use synthetic data only. The simulated bank accepts almost every transfer. JayPay has no connection to a bank or card network. Recovery after the loss of a database volume remains untested. On Compose a service trusts a request from inside the Compose network without a token, while on Kubernetes a service takes a call only from a service that proves its name. [docs/limitations.md](docs/limitations.md) has the full list, and [SECURITY.md](SECURITY.md) explains how to report a vulnerability.
+Use synthetic data only. The simulated bank accepts almost every transfer. JayPay has no connection to a bank or card network. Recovery after the loss of a database volume remains untested. A service takes a call only from a service that proves its name, on Kubernetes with a token of the cluster and on Compose with a token of a local issuer whose key anyone with the Docker socket of the host can read. [docs/limitations.md](docs/limitations.md) has the full list, and [SECURITY.md](SECURITY.md) explains how to report a vulnerability.
 
 ## Product walkthrough
 
