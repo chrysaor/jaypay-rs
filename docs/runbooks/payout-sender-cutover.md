@@ -148,7 +148,7 @@ JOIN payment ON payment.payment_id = started.payment_id
 WHERE started.claimed_at IS NULL AND started.batch_source IS NULL AND payment.payment_status = 'PAID';
 ```
 
-A row of the first is a payout that waits for the bank, for the ledger or for a person, see [Settlement and payout](../flow-states.md#settlement-and-payout). A row of the second has no day it was approved on, so no batch takes it. A row of the third was written by an instance of before payment migration `0080`, or its payment had an attempt of the old sender when the migration ran, so it has [no mark of the batches](../flow-states.md#the-mark-of-a-payment-of-the-batches) and no batch takes it. No route marks it. A quote marks it once the payment has no amount. Report any other such row in [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073) and leave the batches off.
+A row of the first is a payout that waits for the bank, for the ledger or for a person, see [Settlement and payout](../flow-states.md#settlement-and-payout). A row of the second has no day it was approved on, so no batch takes it. A row of the third was written by an instance of before payment migration `0081`, or its payment had an attempt of the old sender when the migration ran, so it has [no mark of the batches](../flow-states.md#the-mark-of-a-payment-of-the-batches) and no batch takes it. No route marks it. A quote marks it once the payment has no amount. Report any other such row in [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073) and leave the batches off.
 
 ### The preview of the payouts of the old sender
 
