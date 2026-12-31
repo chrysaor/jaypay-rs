@@ -1,16 +1,16 @@
 SET LOCAL lock_timeout = '5s';
 
+UPDATE payment
+   SET payout_started_at = (SELECT min(payout.requested_at)
+                              FROM payout_payment JOIN payout ON payout.payout_id = payout_payment.payout_id
+                             WHERE payout_payment.payment_id = payment.payment_id)
+ WHERE payment.payment_status = 'PAID'
+   AND payment.payout_owed IS NULL
+   AND payment.payout_started_at IS NULL
+   AND EXISTS (SELECT 1 FROM payout_payment tried WHERE tried.payment_id = payment.payment_id);
+
 ALTER TABLE payout_preparation
     ADD COLUMN batch_source text CHECK (batch_source IN ('QUOTE', 'RAISE', 'HANDOVER'));
-
-UPDATE payment
-   SET payout_started_at = tried.first_requested_at
-  FROM (SELECT payout_payment.payment_id, min(payout.requested_at) AS first_requested_at
-          FROM payout_payment JOIN payout ON payout.payout_id = payout_payment.payout_id
-         GROUP BY payout_payment.payment_id) tried
- WHERE payment.payment_id = tried.payment_id
-   AND payment.payout_owed IS NULL
-   AND payment.payout_started_at IS NULL;
 
 UPDATE payout_preparation
    SET batch_source = CASE
