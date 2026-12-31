@@ -1,9 +1,10 @@
+import sqlite3
 import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from rehearsal import clock, guard, limits, stack
+from rehearsal import batches, clock, guard, limits, stack
 
 
 def docker(endpoint="unix:///var/run/docker.sock", volumes=""):
@@ -166,6 +167,23 @@ class Limits(unittest.TestCase):
         last = limits.scripts("key")[-1].sql
         for login in (limits.REQUESTER, limits.APPROVER):
             self.assertIn(f"ALTER ROLE {login} NOLOGIN", last)
+
+
+class TheReconciliationsOfTheLedger(unittest.TestCase):
+    def ledger(self, *runs):
+        database = sqlite3.connect(":memory:")
+        database.execute("CREATE TABLE ledger_reconciliation_run (outcome text, result text, started_at integer)")
+        database.executemany("INSERT INTO ledger_reconciliation_run VALUES (?, ?, ?)",
+                             [(*run, at) for at, run in enumerate(runs)])
+        return (database.execute(batches.RECONCILIATIONS_THAT_DID_NOT_PASS).fetchone()[0],
+                database.execute(batches.LAST_RECONCILIATION).fetchone()[0])
+
+    def test_one_that_still_runs_is_no_failure_and_not_the_last_result(self):
+        self.assertEqual(self.ledger(("COMPLETED", "PASS"), ("RUNNING", None)), (0, "PASS"))
+
+    def test_one_that_ended_without_passing_is_counted(self):
+        self.assertEqual(self.ledger(("COMPLETED", "FAIL"), ("FAILED", None), ("COMPLETED", "PASS"))[0], 2)
+        self.assertEqual(self.ledger(("COMPLETED", "PASS"), ("COMPLETED", "FAIL"))[1], "FAIL")
 
 
 if __name__ == "__main__":

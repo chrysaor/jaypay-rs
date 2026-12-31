@@ -12,6 +12,10 @@ STOP = f"{SETTLEMENT}/api/payment/settlement/payout-stop"
 BY_BATCH = "pay-merchants-by-batch"
 SATURDAY = 5
 FEE_BASIS_POINTS = 300
+RECONCILIATIONS_THAT_DID_NOT_PASS = (
+    "SELECT count(*) FROM ledger_reconciliation_run WHERE outcome <> 'RUNNING' "
+    "AND (outcome <> 'COMPLETED' OR result NOT IN ('PASS', 'NOT_APPLICABLE'))")
+LAST_RECONCILIATION = "SELECT result FROM ledger_reconciliation_run WHERE outcome <> 'RUNNING' ORDER BY started_at DESC LIMIT 1"
 SETTLEMENT_STEPS = ["SETTLEMENT_STARTED", "MERCHANT_PAID_OUT", "PAYMENT_SETTLED"]
 
 
@@ -469,9 +473,8 @@ class Batches:
         expect(self.rows("money", "SELECT round_amount, unresolved_amount FROM payout_usage"), [[str(used), "0"]],
                "what the round used against the batches that moved")
         counted["reconciliations of the ledger that did not pass"] = self.stack.number(
-            "money", "SELECT count(*) FROM ledger_reconciliation_run WHERE outcome <> 'COMPLETED' "
-                     "OR result NOT IN ('PASS', 'NOT_APPLICABLE')")
-        expect(self.rows("money", "SELECT result FROM ledger_reconciliation_run ORDER BY started_at DESC LIMIT 1"), [["PASS"]],
+            "money", RECONCILIATIONS_THAT_DID_NOT_PASS)
+        expect(self.rows("money", LAST_RECONCILIATION), [["PASS"]],
                "the last reconciliation of the ledger")
         expect(self.job("payment", "check-payments-against-the-ledger")["result"], "PASS", "the check of the payments against the ledger")
         counted["findings of the check of the payments that are open"] = self.stack.number(
