@@ -4,6 +4,8 @@ What each release adds and changes, newest first. Every PR into `main` that chan
 
 ## [Unreleased]
 
+## [0.23.0] - 2027-01-01
+
 ### Added
 
 - The lists of the payouts for the staff and for the merchant and the export show a batch as one payout with its payout day and the number of its payments, beside the payouts of the old sender. A batch that was not sent or was cancelled is shown to the staff only, and one the bank sent back says so. `before` of `GET /merchants/{merchantId}/payouts` and `GET /settlement/payouts` takes a `payoutId`, as before, or `batch-` and the id of a batch, and `payoutId`, `bankName` and `bankAccountNumber` are null for a batch only. The Unpaid payments page says with `payoutPrepared` that a payment is in a batch without an outcome, and names what the batch can wait for. Migration 0066 of payment-service adds an index. See decisions [0289](docs/decisions/0289-the-lists-of-the-payouts-show-a-prepared-payout-beside-one-of-the-old-sender.md) and [0319](docs/decisions/0319-a-batch-is-one-payout-in-the-lists-the-report-and-the-alert.md) ([#1073](https://github.com/chrysaor/jaypay-rs/issues/1073))
