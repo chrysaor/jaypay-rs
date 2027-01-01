@@ -149,6 +149,7 @@ async fn registered_account(State(world): State<World>, Path(member): Path<Strin
     answer
 }
 
+const DROPS_THE_TABLES_OF_THE_COPY: i64 = 20;
 const ADDS_THE_LIST_OF_TOP_UPS: i64 = 3;
 fn asked_by_wallet_service(headers: &HeaderMap) {
     assert_eq!(
@@ -2659,8 +2660,8 @@ async fn history_repair_recovers_the_original_order_once_and_concurrent_retries_
     );
     let db = stack.postgres.database(&Metrics::default()).await;
     let (first, second) = tokio::join!(
-        db.migrate(wallet_service::migrations()),
-        db.migrate(wallet_service::migrations())
+        db.migrate(migrations_before(DROPS_THE_TABLES_OF_THE_COPY)),
+        db.migrate(migrations_before(DROPS_THE_TABLES_OF_THE_COPY))
     );
     first.unwrap();
     second.unwrap();
@@ -2779,7 +2780,7 @@ async fn the_first_history_migration_lists_earlier_top_ups() {
         .unwrap();
 
     database
-        .migrate(wallet_service::migrations())
+        .migrate(migrations_before(DROPS_THE_TABLES_OF_THE_COPY))
         .await
         .unwrap();
 
