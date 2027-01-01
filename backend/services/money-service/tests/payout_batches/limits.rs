@@ -4,8 +4,9 @@ use sqlx::{Connection, PgConnection};
 
 use super::support::{Postgres, THE_OLD_PAYOUT_TABLES_ARE_DROPPED, generated};
 
-const REQUEST: &str = "public.request_payout_batch_limit(text,text,bigint,bigint[],text,text)";
-const APPROVE: &str = "public.approve_payout_batch_limit(text)";
+pub(super) const REQUEST: &str =
+    "public.request_payout_batch_limit(text,text,bigint,bigint[],text,text)";
+pub(super) const APPROVE: &str = "public.approve_payout_batch_limit(text)";
 const STOP: &str = "INSERT INTO payout_block
     (scope, cause, opened_incarnation, opened_at, opened_revision,
      last_observed_incarnation, last_observed_revision)
@@ -13,6 +14,7 @@ const STOP: &str = "INSERT INTO payout_block
 const TOTAL: (&str, Option<i64>) = ("TOTAL", None);
 const DEFAULT: (&str, Option<i64>) = ("DEFAULT", None);
 const MERCHANT: (&str, Option<i64>) = ("MERCHANT", Some(42));
+const ONE_PERSON: (&str, Option<i64>) = ("ONE_PERSON", None);
 
 struct Operators {
     postgres: Postgres,
@@ -88,7 +90,7 @@ impl Operators {
     }
 }
 
-async fn request(
+pub(super) async fn request(
     connection: &mut PgConnection,
     key: &str,
     (scope, merchant): (&str, Option<i64>),
@@ -105,14 +107,17 @@ async fn request(
     .await
 }
 
-async fn approve(connection: &mut PgConnection, key: &str) -> Result<Value, sqlx::Error> {
+pub(super) async fn approve(
+    connection: &mut PgConnection,
+    key: &str,
+) -> Result<Value, sqlx::Error> {
     sqlx::query_scalar("SELECT public.approve_payout_batch_limit($1)")
         .bind(key)
         .fetch_one(connection)
         .await
 }
 
-fn refusal<T: std::fmt::Debug>(answer: Result<T, sqlx::Error>) -> String {
+pub(super) fn refusal<T: std::fmt::Debug>(answer: Result<T, sqlx::Error>) -> String {
     answer
         .unwrap_err()
         .as_database_error()
@@ -309,4 +314,85 @@ async fn batches_get_their_limits_once_the_tables_of_the_payouts_sent_alone_are_
     ops.agreed(DEFAULT, &[1]).await.unwrap();
 
     assert_eq!(ops.kept().await[0], json!([2, 2]));
+}
+
+#[tokio::test]
+async fn the_most_one_person_may_set_is_changed_by_two_people_under_the_stop_like_a_total() {
+    let mut ops = Operators::start().await;
+    let one_person = "SELECT jsonb_agg(jsonb_build_array(round_amount, unresolved_amount, largest_by_one_person))
+        FROM payout_total_limit";
+    assert_eq!(
+        refusal(ops.agreed(ONE_PERSON, &[700]).await),
+        "Payout limits require enforcement, a global staff stop and no deciding run"
+    );
+    ops.run(STOP).await;
+    let key = generated(32);
+    let proposal = request(&mut ops.maker, &key, ONE_PERSON, &[700])
+        .await
+        .unwrap();
+    assert_eq!(
+        json!([
+            proposal["scope"],
+            proposal["merchant_id"],
+            proposal["limits"],
+            proposal["previous"]
+        ]),
+        json!(["ONE_PERSON", null, [700], null])
+    );
+    assert_eq!(
+        refusal(approve(&mut ops.maker, &key).await),
+        "A different person must approve the request"
+    );
+    let kept: Option<Value> = sqlx::query_scalar(one_person)
+        .fetch_one(&mut ops.owner)
+        .await
+        .unwrap();
+    assert_eq!(kept, None);
+    let receipt = approve(&mut ops.checker, &key).await.unwrap();
+    assert_eq!(receipt["version"], 1);
+    let kept: Value = sqlx::query_scalar(one_person)
+        .fetch_one(&mut ops.owner)
+        .await
+        .unwrap();
+    assert_eq!(kept, json!([[0, 0, 700]]));
+
+    ops.agreed(TOTAL, &[500, 900]).await.unwrap();
+    let again = request(&mut ops.maker, &generated(32), ONE_PERSON, &[300])
+        .await
+        .unwrap();
+    assert_eq!(again["previous"], json!([700]));
+    ops.agreed(ONE_PERSON, &[0]).await.unwrap();
+    assert_eq!(
+        refusal(approve(&mut ops.checker, again["request_key"].as_str().unwrap()).await),
+        "Stale payout limit request"
+    );
+    ops.agreed(ONE_PERSON, &[PAYOUT_BATCH_AMOUNT_MAX])
+        .await
+        .unwrap();
+    let kept: Value = sqlx::query_scalar(one_person)
+        .fetch_one(&mut ops.owner)
+        .await
+        .unwrap();
+    assert_eq!(kept, json!([[500, 900, PAYOUT_BATCH_AMOUNT_MAX]]));
+    for refused in [&[PAYOUT_BATCH_AMOUNT_MAX + 1][..], &[-1], &[1, 2], &[]] {
+        assert!(
+            ops.agreed(ONE_PERSON, refused).await.is_err(),
+            "{refused:?}"
+        );
+    }
+    assert!(
+        request(
+            &mut ops.maker,
+            &generated(32),
+            ("ONE_PERSON", Some(42)),
+            &[1]
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(
+        ops.kept().await[1],
+        Value::Null,
+        "the most of one person is no limit of a merchant"
+    );
 }
