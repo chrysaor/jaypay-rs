@@ -45,7 +45,7 @@ With PostgreSQL stopped by `docker pause` for 5 seconds during a step of 160 top
 
 The time of the claim of an outbox row is not measured, because the stack does not load `pg_stat_statements`.
 
-After the last step it asks `GET /ledger/reconciliation` of money-service. The run fails when the ledger and the wallets differ.
+After the last step it asks `GET /ledger/reconciliation?freshness=strict` of money-service. The run fails when the ledger and the wallets differ.
 
 The gateway limits the requests of one address only on Kubernetes, so the numbers below are without a rate limit.
 
@@ -141,7 +141,7 @@ It then starts a port-forward to the listeners `web`, `admin` and `settlement` o
 | CPU and memory of a pod | `cpu.usageNanoCores` and `memory.workingSetBytes` of each pod in `stats/summary` of the kubelet of each node, every three seconds | `evidence.containers` of a step: `cpu` in percent of one core, `cores` and `memory` in percent against the limits of the pod, `memoryBytes` the highest working set. `samples.podSamples` counts the reads and the ones that failed |
 | Restarts of a pod | `restartCount` and `lastState.terminated.reason` of its containers, before and after the step | `restarts`, and `oomKilled` when a container that started again was killed for its memory. Either names the pod in the text report |
 | Connections of PostgreSQL by address | `pg_stat_activity` grouped by `client_addr`, every second | `samples.connections`: `open` and `busy`, the most connections at once and the most that were not idle, for all and in `byAddress` for each pod, or for its address when no pod of the namespace has it |
-| Ledger after the run | `GET /ledger/reconciliation` of money-service through the port-forward, as the gateway, with a token of its service account that lasts 10 minutes | As on Compose |
+| Ledger after the run | `GET /ledger/reconciliation?freshness=strict` of money-service through the port-forward, as the gateway, with a token of its service account that lasts 10 minutes | As on Compose |
 
 The pool of a service, the outbox, the oldest transaction and the work of a service come from Prometheus as on Compose. The cgroup files of a container and the pressure of the virtual machine are not read on the cluster, so `samples.memory` and `samples.pressureMs` are empty. A pod without a limit of memory reports `memory` 0, and one without a limit of CPU is measured against the CPUs of the nodes.
 
