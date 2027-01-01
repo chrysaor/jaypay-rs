@@ -99,26 +99,20 @@ One pass at a time checks the top-ups of wallet-service that can still change ag
 
 ### Retiring the old top-ups
 
-The top-ups that money-service started before the handover are retired once, by a person, with 0.21.0, see decision [0170](decisions/archive/0.20.0/0170-money-service-retires-its-old-top-ups-once-under-a-record-and-wallet-service-certifies-its-copy-against-it.md) and the [runbook](runbooks/wallet-top-ups.md#retiring-the-old-top-ups). The retirement is one row of `top_up_retirement` in the database `money` that nothing changes or deletes. No release since 0.22.0 has code that starts, runs, settles or retires an old top-up, decision [0239](decisions/archive/0.22.0/0239-money-service-loses-the-saga-of-its-old-top-ups-and-keeps-two-reads-and-the-tables-until-0-23-0.md). This one reads at its start only whether the row is there.
+The top-ups that money-service started before the handover are retired once, by a person, with 0.21.0, see decision [0170](decisions/archive/0.20.0/0170-money-service-retires-its-old-top-ups-once-under-a-record-and-wallet-service-certifies-its-copy-against-it.md) and the [runbook](runbooks/wallet-top-ups.md#retiring-the-old-top-ups). The retirement is one row of `top_up_retirement` in the database `money` that nothing changes or deletes. No release since 0.22.0 has code that starts, runs, settles or retires an old top-up, decision [0239](decisions/archive/0.22.0/0239-money-service-loses-the-saga-of-its-old-top-ups-and-keeps-two-reads-and-the-tables-until-0-23-0.md). The migration `0115` of this one refuses a database without the row.
 
 | State | Where it shows | What moves it on |
 | --- | --- | --- |
-| Admitted | `closed_at` of `top_up_admission` is empty | The handover of 0.20.0 or 0.21.0 closes `top_up_admission`, step 6 of [its runbook](https://github.com/chrysaor/jaypay-rs/blob/v0.21.0/docs/runbooks/wallet-top-ups.md#the-handover) |
+| Admitted | On the schema of 0.23.0, `closed_at` of `top_up_admission` is empty | The handover of 0.20.0 or 0.21.0 closes `top_up_admission`, step 6 of [its runbook](https://github.com/chrysaor/jaypay-rs/blob/v0.21.0/docs/runbooks/wallet-top-ups.md#the-handover) |
 | Closed, work left | `closed_at` is set, `top_up_retirement` is empty and work of an old top-up is left | 0.21.0 ends each saga, review, message, deadline, approval and set-aside notice |
 | Drained, not retired | `closed_at` is set, `top_up_retirement` is empty and no work of an old top-up is left | A person retires them with 0.21.0 |
 | Retired | `top_up_retirement` holds its row | Nothing: the row is never removed |
 | Retired from the start | The row has the `method` `FRESH_INSTALL`: money migration `0083` found no old top-up, closed `top_up_admission` and wrote the row | Nothing. No person retires such a database |
 | Retired, work found again | The row exists and work of an old top-up is there again, from a restored database or a release before 0.20.0 | Nothing. This release starts and does not look for it, see [limitations](limitations.md#wallet-service) |
 
-Since 0.22.0 money-service starts only on a retired database, decision [0233](decisions/archive/0.22.0/0233-a-new-database-starts-with-the-old-top-ups-retired-and-money-service-does-not-start-on-one-that-is-not.md). Money migration `0083` retires a database that holds no trace of an old top-up and leaves every other one as it is. In the states Admitted, Closed and Drained money-service ends with `OLD_TOP_UPS_NOT_RETIRED` before it starts a worker and changes nothing: 0.22.0 never started on such a database, and an old top-up that still runs there would be ended by no code. See the [runbook](runbooks/wallet-top-ups.md#before-the-upgrade-to-0220).
+Money migration `0083` retires a database that holds no trace of an old top-up and leaves every other one as it is, decision [0233](decisions/archive/0.22.0/0233-a-new-database-starts-with-the-old-top-ups-retired-and-money-service-does-not-start-on-one-that-is-not.md). In the states Admitted, Closed and Drained migration `0115` ends with `OLD_TOP_UPS_NOT_RETIRED`, drops nothing, and money-service does not start, because its schema is not at the migrations of this release, decision [0327](decisions/0327-the-old-tables-go-in-two-releases-and-each-drop-refuses-a-database-with-open-work.md). See the [runbook](runbooks/wallet-top-ups.md#before-the-upgrade-to-0220).
 
-wallet-service neither reads nor asks about the retirement any more. What keeps an old top-up from being charged again is its row in `top_up`, which answers a repeated `requestId`, and the use of the `requestId` that the ledger names before the bank is asked. The one row of `old_top_up_copy` in the database `wallet` is there for wallet-service 0.22.0, which starts a top-up only when `certified_at` is set, decision [0234](decisions/archive/0.22.0/0234-wallet-service-keeps-the-retirement-money-service-names-once-and-neither-copies-nor-compares-the-old-top-ups.md).
-
-| State | Where it shows | What it means for an instance of 0.22.0 during the rollout |
-| --- | --- | --- |
-| Certified by 0.21.0 or kept by 0.22.0 | `retirement_id`, `certified_at` and `final_comparison_id` are set | Top-ups start |
-| Certified as never used | Migration `0014` of this release found no top-up, running or listed, no copy that began and no comparison. `retirement_id` is all zeros, because it names no retirement of money-service, and the row of `handover_comparison` has `asked_by` `migration 0014` and no count | Top-ups start |
-| Not certified | `certified_at` is empty. The migration left the row as it was, because the database held a top-up, a copy or a comparison | Every new top-up answers 503 `OLD_TOP_UP_NOT_CONFIRMED`. In this release they start |
+wallet-service neither reads nor asks about the retirement. What keeps an old top-up from being charged again is its row in `top_up`, which answers a repeated `requestId`, and the use of the `requestId` that the ledger names before the bank is asked. Its migration `0020` drops the table of the copy, `old_top_up_copy`, and its comparisons. It ends with `OLD_TOP_UPS_NOT_CERTIFIED` and drops nothing when `certified_at` is empty.
 
 ## Direct change of a wallet
 
@@ -655,15 +649,13 @@ A read checks each currency by itself, decision [0164](decisions/archive/0.20.0/
 
 ### What the payout of one payment left at the ledger and at the bank
 
-money-service and banking-service. Since 0.23.0 a merchant is paid by batch and in no other way, decision [0325](decisions/archive/0.23.0/0325-a-merchant-is-paid-by-batch-and-in-no-other-way.md): the ledger grants no payout of one payment, takes no evidence of one, confirms none and hands none over, and banking-service closes no sender. The tables stay as the release before left them, no code writes them, and 0.24.0 drops them.
+money-service and banking-service. Since 0.23.0 a merchant is paid by batch and in no other way, decision [0325](decisions/archive/0.23.0/0325-a-merchant-is-paid-by-batch-and-in-no-other-way.md): the ledger grants no payout of one payment, takes no evidence of one, confirms none and hands none over, and banking-service closes no sender. The tables below stay as the release before left them, no code writes them, and 0.25.0 drops them. 0.24.0 dropped the ones 0.23.0 did not read: `single_payout_grant_closure` and `payout_handover` of money-service, and `old_payout_sender_closure`, `payout_evidence_case`, `payout_movement_delivery` and `payout_cancellation_delivery` of banking-service. The migration of banking-service ends with `OLD_PAYOUT_EVIDENCE_NOT_TOLD` and drops nothing while the ledger did not take an answer of the bank.
 
 | Table | Service | Who reads it in 0.23.0 |
 | --- | --- | --- |
 | `payout_obligation` without a row in `payout_batch_input` | money-service | [The recording for a batch](api-contract.md#post-ledgerpayout-batchespayouts), which refuses the payment, so no batch pays what 0.22.0 recorded |
 | `payout_reservation`, `payout_movement`, `payout_return`, `payout_cancellation`, `payout_evidence_hold` | money-service | [The matching of the bank lines](#lines-of-the-bank-and-entries-of-the-ledger-matched-by-request) and the pass over the entries of the bank. No release wrote a row |
 | `payout_budget_limit` | money-service | The reconciliation that decides a round keeps the number of the round there. Its limits permit nothing |
-| `single_payout_grant_closure`, `payout_handover` | money-service | Nothing |
-| `old_payout_sender_closure` | banking-service | Nothing |
 
 - A transfer of 0.22.0 under a request id that starts with `settlement-` stays in `bank_transfer`. Its inquiry, its void and its closing as not paid work as before, and its line on a statement is still matched as a payout.
 - banking-service takes a new transfer [from remittance-service only](api-contract.md#post-bankingfirmbankingrequest), so a payment-service of 0.22.0 that still runs gets 403 and no row. It reads that as not confirmed, inquires under the same id and hears `NO_TRANSFER`, so its payment keeps one attempt that stays `UNCONFIRMED`.
@@ -671,7 +663,7 @@ money-service and banking-service. Since 0.23.0 a merchant is paid by batch and 
 
 ## The mark of a handover at the payment
 
-payment-service, table `old_payout_handover`, one row for a payment. An earlier candidate of 0.23.0 wrote the row before it asked the ledger to take the payout of the old sender over, with the run, the amount, the request ids of the attempts that were proved not sent, the staff member and the reason. Nothing writes or changes the table since 0.23.0, decision [0323](decisions/archive/0.23.0/0323-the-sender-of-one-payout-for-each-payment-is-deleted.md): the route that handed a payout over is gone. The start reads the table, and so does the check of the payments against the ledger, for a payout that was handed over. 0.24.0 drops it. The reasons of the rows are in decisions [0305](decisions/archive/0.23.0/0305-a-handover-is-marked-at-the-payment-before-the-ledger-is-asked.md), [0306](decisions/archive/0.23.0/0306-one-request-of-the-staff-hands-one-payout-of-the-old-sender-over.md), [0307](decisions/archive/0.23.0/0307-a-payout-the-old-sender-never-tried-is-raised-with-the-mark-of-a-handover.md) and [0309](decisions/archive/0.23.0/0309-a-recorded-payout-the-old-sender-never-tried-is-handed-over-or-settled.md).
+payment-service, table `old_payout_handover`, one row for a payment. An earlier candidate of 0.23.0 wrote the row before it asked the ledger to take the payout of the old sender over, with the run, the amount, the request ids of the attempts that were proved not sent, the staff member and the reason. Nothing writes or changes the table since 0.23.0, decision [0323](decisions/archive/0.23.0/0323-the-sender-of-one-payout-for-each-payment-is-deleted.md): the route that handed a payout over is gone. The start reads the table, and so does the check of the payments against the ledger, for a payout that was handed over. 0.25.0 drops it. The reasons of the rows are in decisions [0305](decisions/archive/0.23.0/0305-a-handover-is-marked-at-the-payment-before-the-ledger-is-asked.md), [0306](decisions/archive/0.23.0/0306-one-request-of-the-staff-hands-one-payout-of-the-old-sender-over.md), [0307](decisions/archive/0.23.0/0307-a-payout-the-old-sender-never-tried-is-raised-with-the-mark-of-a-handover.md) and [0309](decisions/archive/0.23.0/0309-a-recorded-payout-the-old-sender-never-tried-is-handed-over-or-settled.md).
 
 | State | Recorded as | Final | What it changes | How to find it |
 | --- | --- | --- | --- | --- |
@@ -696,7 +688,7 @@ payment-service, at each start, decision [0322](decisions/archive/0.23.0/0322-a-
 | Written after the copy | A row of `payout` that `old_payout` does not hold as it is | Nothing | Never. The next start ends with `OLD_PAYOUT_CHANGED_SINCE_IT_WAS_KEPT` | Stop every payout and the instance of 0.22.0 that wrote it, and tell the owner | While the instances of 0.23.0 run, only the reconciliation of the merchant can show it, and an open payout it does not show, see [the limits](limitations.md) |
 
 - The reconciliation of each merchant, the check of the payments against the ledger, the refunds, the lists of the payments and of the payouts, the export and the sales report read `old_payout`. `tests/reads_of_old_payouts_until_0_24_0.rs` compares each of them with the read of before on one database.
-- `payout` and `payout_payment` are not read after the start. `old_payout_handover` is read by the check of the payments against the ledger too. 0.24.0 drops the three.
+- `payout` and `payout_payment` are not read after the start. `old_payout_handover` is read by the check of the payments against the ledger too. 0.25.0 drops the three.
 
 ## Batches of the payouts
 
