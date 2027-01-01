@@ -53,6 +53,17 @@ class GitopsParityTest(unittest.TestCase):
             with self.subTest(files=files), self.assertRaises(ValueError):
                 gitops_parity.inventory(files, "dev")
 
+    def test_review_rejects_missing_added_or_moved_workloads_even_with_the_same_name(self):
+        files = self.files + ["dev/dependency.yaml"]
+        self.assertEqual(gitops_parity.application_paths(files, "dev"),
+                         {"dev-payment": "deploy/charts/service", "dev-wallet": "deploy/charts/service"})
+        gitops_parity.compare_inventory(files, list(reversed(files)), "dev")
+        without = [path for path in files if path != "dev/service/wallet.yaml"]
+        for candidate in (without, files + ["dev/service/other.yaml"],
+                          without + ["dev/dependency/wallet.yaml"]):
+            with self.subTest(files=candidate), self.assertRaisesRegex(ValueError, "application paths"):
+                gitops_parity.compare_inventory(files, candidate, "dev")
+
     def test_a_commented_separator_cannot_hide_an_additional_manifest(self):
         pair = "kind: AppProject\n---\nkind: ApplicationSet\n"
         gitops_parity.check_documents(pair)

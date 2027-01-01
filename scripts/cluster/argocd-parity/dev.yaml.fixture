@@ -29,6 +29,8 @@ metadata:
   labels:
     app.kubernetes.io/part-of: jaypay
 spec:
+  syncPolicy:
+    applicationsSync: create-update
   goTemplate: true
   goTemplateOptions: [missingkey=error]
   generators:
