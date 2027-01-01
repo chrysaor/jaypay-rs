@@ -167,7 +167,9 @@ fn rust(file: &str, text: &str) -> Vec<Rust> {
                                         at += 1;
                                     }
                                 }
-                                'n' | 'r' | 't' => value.push(' '),
+                                'n' => value.push('\n'),
+                                'r' => value.push('\r'),
+                                't' => value.push('\t'),
                                 'u' => {
                                     let from = at + 2;
                                     while see(at) != Some('}') {
@@ -485,7 +487,7 @@ impl Reader<'_> {
         }
     }
 
-    fn join(&self, tree: &[Rust], file: &str, unit: &mut Unit) {
+    fn join(&mut self, tree: &[Rust], file: &str, unit: &mut Unit) {
         for part in parted(tree) {
             match part {
                 [Rust::Text { value, at }] => unit.add(value, at),
@@ -499,7 +501,10 @@ impl Reader<'_> {
                     let (home, full) = self.expanded(word, given, file).unwrap();
                     self.join(&full, &home, unit);
                 }
-                _ => unit.text.push(UNKNOWN),
+                _ => {
+                    unit.text.push(UNKNOWN);
+                    self.unread.push("concat".to_owned());
+                }
             }
         }
     }
@@ -542,7 +547,7 @@ fn sql(text: &str) -> Tokens<'_> {
         let (token, to) = if character.is_whitespace() {
             (None, after)
         } else if rest.starts_with("--") {
-            (None, at + rest.find('\n').unwrap_or(rest.len()))
+            (None, at + rest.find(['\n', '\r']).unwrap_or(rest.len()))
         } else if rest.starts_with("/*") {
             (None, at + rest.find("*/").map_or(rest.len(), |end| end + 2))
         } else if let Some(to) = Some(character).filter(|one| *one == '\'').and_then(&quoted) {
@@ -795,9 +800,14 @@ fn statements(text: &str) -> Result<Vec<Statement>, String> {
                     let (table, after) = read.name(next)?;
                     keep(table, vec![row("removed")]);
                     if !read.mark(after, ',') {
+                        next = after;
                         break;
                     }
                     next = after + 1;
+                }
+                let whole = read.end(next, |_| false);
+                if (next..whole).any(|at| read.is(at, &["cascade"])) {
+                    return Err("it also empties the tables that refer to it".to_owned());
                 }
             }
             "insert" | "delete" if read.open_ended(at + 1) => {
