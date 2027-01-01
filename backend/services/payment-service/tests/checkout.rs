@@ -958,6 +958,46 @@ async fn a_debit_without_an_answer_leaves_the_session_open_until_the_sweep_finis
 }
 
 #[tokio::test]
+async fn an_approval_of_a_session_whose_payment_is_being_closed_takes_nothing() {
+    let service = Payment::start().await;
+    let merchant = service.merchant().await;
+    let payer = service.jaypay.member_with_balance(10000);
+    let credential = credential(&service, &merchant).await;
+    let session = open(&service, &credential, "3000").await;
+    let id = session_id(&session);
+    service
+        .jaypay
+        .with(|ledger| ledger.money_silent.insert(payer.clone()));
+    approve(&service, id, &payer).await;
+    for _ in 0..3 {
+        service.sweep().await;
+    }
+    let pending = status_for_merchant(&service, &credential, id).await;
+    let (_, closed) = service
+        .send(
+            service
+                .client()
+                .post(format!(
+                    "{}/payment/reviews/{}/close",
+                    service.service, pending["paymentId"]
+                ))
+                .header("x-jaypay-staff", "operator-1")
+                .json(&json!({"reasonCode": "OTHER", "reason": "Looked at it"})),
+        )
+        .await;
+    service
+        .jaypay
+        .with(|ledger| ledger.money_silent.remove(&payer));
+
+    let (status, answer) = approve(&service, id, &payer).await;
+
+    assert_eq!(error(&closed), "VOID_NOT_CONFIRMED");
+    assert_eq!(status, StatusCode::CONFLICT, "{answer}");
+    assert_eq!(error(&answer), "PAYMENT_BEING_CLOSED");
+    assert_eq!(service.jaypay.balance(&payer), 10000);
+}
+
+#[tokio::test]
 async fn only_the_member_who_is_signed_in_approves_and_only_one_member_pays() {
     let service = Payment::start().await;
     let merchant = service.merchant().await;

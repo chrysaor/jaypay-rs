@@ -24,6 +24,7 @@ const nothingWaits = {
   [directRoute]: { body: { directTopUps: [], nextAfter: null, total: 0 } },
   'GET /api/remittance/remittance/reviews?size=50': { body: queued([]) },
   'GET /api/payment/payment/reviews?size=50': { body: queued([]) },
+  'GET /api/payment/payment/reviews/paid-despite-close?size=50': { body: { payments: [], nextAfter: null, total: 0 } },
   'GET /api/membership/memberships/pending-accounts?size=50': { body: { pendingAccounts: [], nextAfter: null, total: 0 } },
 }
 
