@@ -8,6 +8,10 @@ What each release adds and changes, newest first. Every PR into `main` that chan
 
 - The membership service can rehearse an injected key for AWS. It verifies a fixture from the original writer before opening the database. Deployed environments continue to use Vault ([#1232](https://github.com/chrysaor/jaypay-rs/issues/1232))
 
+### Changed
+
+- The check of the members of before 0.23.0 against the bank is gone: its two requests, their routes of the gateway and the calls of membership-service to banking-service. A member that 0.22.0 stored and the check did not turn off stays valid, so an environment that wants it checked runs it on 0.23.0 before this release ([#963](https://github.com/chrysaor/jaypay-rs/issues/963))
+
 ## [0.23.0] - 2027-01-01
 
 ### Added

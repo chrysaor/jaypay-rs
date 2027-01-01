@@ -34,7 +34,6 @@ Start with the [alert catalog](../alerts.md) for severity and routing. Search th
 
 - [Verify or restore environment-specific observability](observability-isolation.md)
 
-- [Check the members of before 0.23.0 against the bank](members-of-before.md), once for an environment and after everything else of the upgrade
 - [Release branches and fixes](release-flow.md) · [Bootstrap, migrate or restore money-service](money-migrations.md)
 - Upgrading from 0.22.0? End [the old payouts](old-payouts-before-0-23-0.md) first, or payment-service ends with `OLD_PAYOUTS_NOT_ENDED`.
 - Upgrading from before 0.22.0? Check [top-up retirement](wallet-top-ups.md#before-the-upgrade-to-0220) for `OLD_TOP_UPS_NOT_RETIRED` and [payout handover](payout-authority-cutover.md) for `NOT_HANDED_OVER`, `HANDOVER_NOT_ENDED` or `REFUND_LINE_NOT_TURNED`.
