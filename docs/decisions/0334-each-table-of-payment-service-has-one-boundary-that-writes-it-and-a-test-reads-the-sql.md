@@ -41,11 +41,12 @@ The owner of a table is the boundary whose code writes it today. A boundary is a
 
 Every boundary adds to `review_action` and none changes it. Six tables are written by shared libraries only, and six by nobody.
 
-The test expands the macros and `concat!`, reads every string, and takes each `INSERT`, `UPDATE`, `DELETE`, `MERGE`, `TRUNCATE` and `COPY`, also in a common table expression and after `ON CONFLICT`. It fails for:
+The test expands the macros and `concat!`, reads every string, and takes each `INSERT`, `UPDATE`, `DELETE`, `TRUNCATE` and `COPY`, also in a common table expression and after `ON CONFLICT`. It fails for:
 
 - a write of a table or column the boundary of the file does not own,
 - a table or a column of a split table that the migrations leave and the list does not name, and the reverse,
-- a write it cannot read whole, such as one without a list of columns or with a name that is put in at run time.
+- a write it cannot read whole, such as one without a list of columns or with a name that is put in at run time,
+- a `MERGE`. Its actions write columns of their own, and no statement here uses one.
 
 ### The statements left to cross
 
