@@ -9,7 +9,10 @@ use payment_service::{
         persistence::{PgStore, migrations},
     },
     application::{Payments, PayoutAuthority},
-    domain::{Charge, FeeRate, MembershipId, NewPayment, PaymentStatus, Price, RequestId},
+    domain::{
+        Charge, Currency, FeeRate, MembershipId, NewPayment, PaymentMethod, PaymentStatus, Price,
+        RequestId,
+    },
 };
 use sqlx::Error;
 use support::Postgres;
@@ -39,6 +42,8 @@ fn request(request_id: &str, price: i64) -> NewPayment {
         payer: MembershipId::parse("1").unwrap(),
         merchant: MembershipId::parse("2").unwrap(),
         price: Price::new(price).unwrap(),
+        currency: Currency::Krw,
+        method: PaymentMethod::Wallet,
     }
 }
 

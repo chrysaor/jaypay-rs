@@ -8,6 +8,7 @@ Unreleased decisions stay here until their release ships. The release column nam
 
 | # | Decision | Release | Status | Evidence |
 | --- | --- | --- | --- | --- |
+| [0332](0332-a-payment-keeps-its-method-and-its-currency-and-only-the-wallet-takes-the-money-of-the-customer.md) | A payment keeps its method and its currency, and only the wallet takes the money of the customer | 0.24.0 (unreleased) | accepted | [#291](https://github.com/chrysaor/jaypay-rs/issues/291) |
 | [0331](0331-the-payment-of-the-customer-and-the-payout-of-the-merchant-are-read-apart.md) | The payment of the customer and the payout of the merchant are read apart | 0.24.0 (unreleased) | accepted | [#291](https://github.com/chrysaor/jaypay-rs/issues/291) |
 | [0328](0328-payment-service-checks-the-old-payouts-once-in-a-migration-and-refuses-a-database-that-skipped-0-23-0-before-it-migrates.md) | payment-service checks the old payouts once in a migration, and refuses a database that skipped 0.23.0 before it migrates | 0.24.0 (unreleased) | accepted | [#963](https://github.com/chrysaor/jaypay-rs/issues/963) |
 | [0327](0327-the-old-tables-go-in-two-releases-and-each-drop-refuses-a-database-with-open-work.md) | The old tables go in two releases, and each drop refuses a database with open work | 0.24.0 (unreleased) | accepted | [#963](https://github.com/chrysaor/jaypay-rs/issues/963) |

@@ -32,11 +32,11 @@ use crate::{
     },
     domain::{
         AccountRefusal, AdmissionRequest, AdmittedBy, ApiKey, BatchPayout, BusinessNumber,
-        BySender, CLOSE_NOT_FINISHED, ChangedBy, Checkout, CloseOutcome, Confirmation,
+        BySender, CLOSE_NOT_FINISHED, ChangedBy, Checkout, CloseOutcome, Confirmation, Currency,
         DEBIT_NOT_CONFIRMED, FeeRate, IssuedKey, KeyChange, Listed, MembershipId, Merchant,
         MerchantPayout, MerchantReconciliation, MerchantStanding, MerchantStatus, NewPayment,
-        NewSession, OrderId, Page, Payment, PaymentStatus, Payout, PayoutMark, PayoutPage,
-        PayoutStatus, PayoutsListed, Period, Price, Reason, ReasonCode, ReceivedFilter,
+        NewSession, OrderId, Page, Payment, PaymentMethod, PaymentStatus, Payout, PayoutMark,
+        PayoutPage, PayoutStatus, PayoutsListed, Period, Price, Reason, ReasonCode, ReceivedFilter,
         ReceivedPayment, ReconcileEvery, ReconcileSchedule, RecordedChange, Refusal,
         RepresentativeName, RequestId, ReturnUrl, Sales, ScheduleChange, SessionId, StoredMismatch,
         UnpaidPayment, UnpaidReason,
@@ -4069,6 +4069,8 @@ impl PaymentBody {
             payer,
             merchant,
             price,
+            currency: Currency::Krw,
+            method: PaymentMethod::Wallet,
         })
     }
 }

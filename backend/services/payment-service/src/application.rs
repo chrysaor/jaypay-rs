@@ -28,14 +28,15 @@ use crate::domain::{
     LedgerAnswer, LedgerBooks, Listed, Membership, MembershipId, Merchant, MerchantLedger,
     MerchantPayout, MerchantReconciliation, MerchantStanding, Mismatch, MoneyControl,
     NEGATIVE_BALANCE_OVERDUE_AFTER, NegativeBalance, NewPayment, NewPayoutsHeldBy, NewSession,
-    OpenPermit, OpenRefunds, Page, Payment, PaymentBooks, PaymentStatus, Payout, PayoutAccountId,
-    PayoutAuthorityNow, PayoutPage, PayoutStatus, PayoutsListed, Period, Posted, QuoteDiscard,
-    RECONCILIATION_UNREAD, REFUND_SENT_BEFORE_THE_TURN, Reason, ReceivedFilter, ReceivedPayment,
-    ReconcileEvery, ReconcileSchedule, Reconciliation, RecordedChange, Refund, RefundAsked,
-    RefundAttempt, RefundControlChange, RefundControls, RefundDispatch, RefundLedgerAnswer,
-    RefundPolicy, RefundStatus, RefundVoiding, Refusal, RequestId, ReturnWalkPlace, ReturnsTold,
-    SESSION_RANDOM_BYTES, Sales, ScheduleChange, SessionId, SettlementHold, Statistics,
-    StatisticsUnit, TimeZoneName, UnpaidOfReason, UnpaidPayment, UnpaidReason, mismatches,
+    OpenPermit, OpenRefunds, Page, Payment, PaymentBooks, PaymentMethod, PaymentStatus, Payout,
+    PayoutAccountId, PayoutAuthorityNow, PayoutPage, PayoutStatus, PayoutsListed, Period, Posted,
+    QuoteDiscard, RECONCILIATION_UNREAD, REFUND_SENT_BEFORE_THE_TURN, Reason, ReceivedFilter,
+    ReceivedPayment, ReconcileEvery, ReconcileSchedule, Reconciliation, RecordedChange, Refund,
+    RefundAsked, RefundAttempt, RefundControlChange, RefundControls, RefundDispatch,
+    RefundLedgerAnswer, RefundPolicy, RefundStatus, RefundVoiding, Refusal, RequestId,
+    ReturnWalkPlace, ReturnsTold, SESSION_RANDOM_BYTES, Sales, ScheduleChange, SessionId,
+    SettlementHold, Statistics, StatisticsUnit, TimeZoneName, UnpaidOfReason, UnpaidPayment,
+    UnpaidReason, mismatches,
     payout_batch::{BatchAnswer, BatchAsked, BatchPage, MerchantDue, PayoutBatch},
     webhook::WebhookPolicy,
 };
@@ -874,15 +875,17 @@ pub trait Members {
 }
 
 pub trait Wallet {
+    fn debit(&self, payment: &Payment) -> impl Future<Output = Debit> + Send;
+
+    fn void_debit(&self, payment: &Payment) -> impl Future<Output = DebitVoiding> + Send;
+}
+
+pub trait MoneyLedger {
     fn returns_told(
         &self,
         after: Option<&str>,
         until: Option<&str>,
     ) -> impl Future<Output = JournalRead> + Send;
-
-    fn debit(&self, payment: &Payment) -> impl Future<Output = Debit> + Send;
-
-    fn void_debit(&self, payment: &Payment) -> impl Future<Output = DebitVoiding> + Send;
 
     fn record_batch_payouts(
         &self,
@@ -1384,7 +1387,7 @@ fn random<const N: usize>() -> [u8; N] {
 pub struct PaymentService<S, M, W, B, F, H, E> {
     store: S,
     members: M,
-    wallet: W,
+    money: W,
     bank: B,
     flow: F,
     sender: H,
@@ -1404,7 +1407,7 @@ impl<S, M, W, B, F, H, E> PaymentService<S, M, W, B, F, H, E>
 where
     S: Store + Sync,
     M: Members + Sync,
-    W: Wallet + PayoutControl + Sync,
+    W: Wallet + MoneyLedger + PayoutControl + Sync,
     B: Bank + Sync,
     F: FlowSteps + RepeatedRequests + Sync,
     H: WebhookSender + Sync,
@@ -1414,7 +1417,7 @@ where
     pub fn new(
         store: S,
         members: M,
-        wallet: W,
+        money: W,
         bank: B,
         flow: F,
         sender: H,
@@ -1424,7 +1427,7 @@ where
         Self {
             store,
             members,
-            wallet,
+            money,
             bank,
             flow,
             sender,
@@ -1613,7 +1616,7 @@ where
         reason: &Reason,
     ) -> Result<(), RefundRefused> {
         let refund = acted(self.store.start_refund_close(id, reason).await?)?;
-        match self.wallet.void_refund(&refund).await {
+        match self.money.void_refund(&refund).await {
             RefundVoiding::Voided => Ok(()),
             RefundVoiding::Recorded => {
                 error!(
@@ -1665,7 +1668,7 @@ where
         };
         let attempt = dispatch.attempt;
         failpoint!(self, REFUND_BEFORE_LEDGER);
-        let answer = self.wallet.record_refund(&refund, &dispatch).await;
+        let answer = self.money.record_refund(&refund, &dispatch).await;
         failpoint!(self, REFUND_AFTER_LEDGER);
         failpoint!(self, REFUND_BEFORE_CONCLUDE);
         let concluded = self
@@ -1729,7 +1732,7 @@ where
         let mut after: Option<String> = None;
         loop {
             let Some(page) = self
-                .wallet
+                .money
                 .merchant_ledgers(payments.up_to, after.as_deref())
                 .await
             else {
@@ -1775,7 +1778,7 @@ where
 
     async fn ledger_reconciles(&self) -> Result<Option<bool>, StoreFailed> {
         failpoint!(self, SETTLEMENT_BEFORE_RECONCILIATION);
-        let reconciliation = self.wallet.reconcile().await;
+        let reconciliation = self.money.reconcile().await;
         failpoint!(self, SETTLEMENT_AFTER_RECONCILIATION);
         let Some(reconciliation) = reconciliation else {
             return Ok(None);
@@ -1911,7 +1914,7 @@ where
     async fn read_a_page_of_returns(&self) -> Result<bool, StoreFailed> {
         let place = self.store.return_walk_place().await?;
         let read = self
-            .wallet
+            .money
             .returns_told(place.after.as_deref(), place.until.as_deref())
             .await;
         let told = match read {
@@ -1984,7 +1987,7 @@ where
     }
 
     async fn first_control(&self) -> Option<FirstControl> {
-        match self.wallet.control().await {
+        match self.money.control().await {
             Asked::Answered(control) => match control.of_a_new_database() {
                 Ok(first) => Some(first),
                 Err(why) => {
@@ -2055,7 +2058,7 @@ where
 
     async fn control_read(&self, authority: &PayoutAuthorityNow) -> Option<MoneyControl> {
         let activation = authority.adopted()?;
-        match self.wallet.control().await {
+        match self.money.control().await {
             Asked::Answered(control) if control.in_force(activation) => Some(control),
             Asked::Answered(control) => {
                 error!(
@@ -2077,7 +2080,9 @@ where
 
     async fn resume(&self, payment: &Payment) -> Result<Option<Payment>, StoreFailed> {
         failpoint!(self, PAYMENT_BEFORE_DEBIT);
-        let debit = self.wallet.debit(payment).await;
+        let debit = match payment.request.method {
+            PaymentMethod::Wallet => self.money.debit(payment).await,
+        };
         failpoint!(self, PAYMENT_AFTER_DEBIT);
         let concluded = match debit {
             Debit::NotPostable => self.void_debit_not_postable(payment).await,
@@ -2096,8 +2101,14 @@ where
         Ok(Some(concluded))
     }
 
+    async fn void_the_debit(&self, payment: &Payment) -> DebitVoiding {
+        match payment.request.method {
+            PaymentMethod::Wallet => self.money.void_debit(payment).await,
+        }
+    }
+
     async fn void_debit_not_postable(&self, payment: &Payment) -> Option<PaymentStatus> {
-        let voiding = self.wallet.void_debit(payment).await;
+        let voiding = self.void_the_debit(payment).await;
         error!(
             payment_id = payment.id,
             debit_request_id = payment.debit_request_id(),
@@ -2218,7 +2229,7 @@ impl<S, M, W, B, F, H, E> PaymentUseCases for PaymentService<S, M, W, B, F, H, E
 where
     S: Store + Send + Sync + 'static,
     M: Members + Send + Sync + 'static,
-    W: Wallet + PayoutControl + Send + Sync + 'static,
+    W: Wallet + MoneyLedger + PayoutControl + Send + Sync + 'static,
     B: Bank + Send + Sync + 'static,
     F: FlowSteps + RepeatedRequests + Send + Sync + 'static,
     H: WebhookSender + Send + Sync + 'static,
@@ -2318,7 +2329,7 @@ where
             .await?;
         let payment = noted.ok_or(ReviewRefused::NotInReview)?;
         failpoint!(self, REVIEW_BEFORE_VOID);
-        let debit = self.wallet.void_debit(&payment).await;
+        let debit = self.void_the_debit(&payment).await;
         let moved = self.store.close_review(&payment, debit, &reason).await?;
         info!(
             payment_id = id,
@@ -2850,7 +2861,7 @@ where
             return Err(StopRefused::ControlNotRead);
         }
         let key = command_key.ok_or(StopRefused::CommandNotNamed)?;
-        match self.wallet.stop(&key, merchant.as_ref(), &reason).await {
+        match self.money.stop(&key, merchant.as_ref(), &reason).await {
             Asked::Answered(receipt) if receipt.outcome == "OPENED" => {
                 warn!(
                     merchant_id = merchant.as_ref().map(MembershipId::as_str),
@@ -3014,7 +3025,7 @@ where
                     None => block.of_every_merchant(),
                 }
         }) else {
-            return match self.wallet.receipt(&key).await {
+            return match self.money.receipt(&key).await {
                 Asked::Answered(Some(receipt))
                     if receipt.block_id == block_id && receipt.outcome == "LIFTED" =>
                 {
@@ -3030,7 +3041,7 @@ where
             (false, _) => None,
         };
         match self
-            .wallet
+            .money
             .lift(&key, block_id, seen.as_ref(), &reason)
             .await
         {

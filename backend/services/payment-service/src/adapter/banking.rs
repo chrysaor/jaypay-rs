@@ -7,8 +7,8 @@ use uuid::Uuid;
 use crate::{
     application::{Bank, BankNotAnswered},
     domain::{
-        AccountCheck, AccountOnFile, AccountRefusal, BankAccount, BusinessNumber, MembershipId,
-        MoneyControl, PayoutAccountId, payout_batch::PayoutBatch,
+        AccountCheck, AccountOnFile, AccountRefusal, BankAccount, BusinessNumber, Currency,
+        MembershipId, MoneyControl, PayoutAccountId, payout_batch::PayoutBatch,
     },
 };
 
@@ -284,7 +284,7 @@ impl Bank for BankingService {
                 merchant_id: batch.merchant.as_str(),
                 payout_day: batch.payout_day.to_string(),
                 amount: batch.amount,
-                currency: "KRW",
+                currency: Currency::Krw.as_str(),
                 control_incarnation: &control.incarnation,
                 control_revision: control.revision,
             },

@@ -8,7 +8,7 @@ use time::{Date, OffsetDateTime};
 use tracing::{error, info, warn};
 
 use super::{
-    Bank, BankNotAnswered, Encryption, FlowSteps, LedgerTook, Members, PaymentService,
+    Bank, BankNotAnswered, Encryption, FlowSteps, LedgerTook, Members, MoneyLedger, PaymentService,
     PayoutControl, RepeatedRequests, SettlementRun, Store, StoreFailed, Wallet, WebhookSender,
 };
 use crate::domain::{
@@ -169,7 +169,7 @@ impl<S, M, W, B, F, H, E> PaymentService<S, M, W, B, F, H, E>
 where
     S: Store + Sync,
     M: Members + Sync,
-    W: Wallet + PayoutControl + Sync,
+    W: Wallet + MoneyLedger + PayoutControl + Sync,
     B: Bank + Sync,
     F: FlowSteps + RepeatedRequests + Sync,
     H: WebhookSender + Sync,
@@ -348,7 +348,7 @@ where
             payout_day: today.day,
             account,
         };
-        let ready = self.wallet.batch_readiness(&asked, &of).await;
+        let ready = self.money.batch_readiness(&asked, &of).await;
         if ready != BatchAnswer::Ready {
             return self
                 .answered_about_the_batch(&of, account, ready, today.run, silence)
@@ -386,7 +386,7 @@ where
             return Ok(Went::Stopped);
         }
         failpoint!(self, BATCH_BEFORE_MAKE);
-        let made = self.wallet.make_batch(&asked).await;
+        let made = self.money.make_batch(&asked).await;
         failpoint!(self, BATCH_AFTER_MAKE);
         self.answered_about_the_batch(&of, account, made, today.run, silence)
             .await
@@ -411,10 +411,7 @@ where
             return self.payouts_not_recorded(of, Went::WithoutTheLedger).await;
         };
         failpoint!(self, SETTLEMENT_BEFORE_RECORD);
-        let answers = self
-            .wallet
-            .record_batch_payouts(&of.merchant, payouts)
-            .await;
+        let answers = self.money.record_batch_payouts(&of.merchant, payouts).await;
         failpoint!(self, SETTLEMENT_AFTER_RECORD);
         let Some(answers) = answers else {
             return self.payouts_not_recorded(of, Went::WithoutTheLedger).await;
@@ -659,7 +656,7 @@ where
                 return Ok(Some(Followed::Stopped));
             }
             let Some(page) = self
-                .wallet
+                .money
                 .batch(batch.batch_id, after, self.payouts.payments_a_page)
                 .await
             else {
@@ -768,7 +765,7 @@ where
         silence: &mut Silence,
     ) -> Result<Followed, StoreFailed> {
         let batch = &followed.batch;
-        let Some(page) = self.wallet.batch(batch.batch_id, None, 1).await else {
+        let Some(page) = self.money.batch(batch.batch_id, None, 1).await else {
             return Ok(Followed::NotAnswered);
         };
         let may_settle = page.told.payments_may_settle();

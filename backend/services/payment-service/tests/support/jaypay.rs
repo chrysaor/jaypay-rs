@@ -134,6 +134,8 @@ pub struct Ledger {
     pub refunds_not_postable: bool,
     pub refund_answer_held: Option<Arc<Notify>>,
     pub payers_without_wallet: HashSet<String>,
+    pub debits_told_in: Option<Value>,
+    pub refunds_told_in: Option<Value>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -712,6 +714,14 @@ fn not_postable(entry_key: &str) -> Response {
     )
 }
 
+fn in_the_currency(answer: &str, currency: Option<&Value>) -> String {
+    let mut answer: Value = serde_json::from_str(answer).unwrap();
+    if let Some(currency) = currency {
+        answer["currency"] = currency.clone();
+    }
+    answer.to_string()
+}
+
 fn read(body: &Bytes) -> Value {
     serde_json::from_slice(body).unwrap()
 }
@@ -778,7 +788,7 @@ async fn decrease(State(jaypay): State<JayPay>, body: Bytes) -> Response {
         if ledger.debits_applied_then_not_postable.remove(&member) {
             return not_postable(&request_id);
         }
-        respond(200, result)
+        respond(200, in_the_currency(&result, ledger.debits_told_in.as_ref()))
     })
 }
 
@@ -808,10 +818,8 @@ async fn void_decrease(State(jaypay): State<JayPay>, body: Bytes) -> Response {
             Some(2) => "FAILED",
             _ => "VOIDED",
         };
-        respond(
-            200,
-            json!({"requestId": request_id, "outcome": outcome}).to_string(),
-        )
+        let answer = json!({"requestId": request_id, "outcome": outcome}).to_string();
+        respond(200, in_the_currency(&answer, ledger.debits_told_in.as_ref()))
     })
 }
 
@@ -876,7 +884,10 @@ async fn record_refund_decided(State(jaypay): State<JayPay>, body: Bytes) -> Res
         if ledger.refund_answers_of_another_refund {
             answer["refundId"] = json!("0");
         }
-        respond(200, answer.to_string())
+        respond(
+            200,
+            in_the_currency(&answer.to_string(), ledger.refunds_told_in.as_ref()),
+        )
     });
     if let Some(held) = held {
         held.notified().await;

@@ -4,8 +4,7 @@ use sqlx::{FromRow, PgPool};
 
 use super::payment_reads::Unreadable;
 use crate::domain::{
-    Price, RefundStatus,
-    ledger_check::CURRENCY,
+    Currency, Price, RefundStatus,
     refund_check::{PaymentTerms, RefundNamed, RefundSeen, RefundTerms},
 };
 
@@ -15,7 +14,7 @@ macro_rules! refunds_where {
             "SELECT refund.refund_id, refund.payment_id, refund.refund_status, refund.payer_id::text AS payer, \
              refund.merchant_id::text AS merchant, refund.amount, refund.fee_back, refund.ledger_entry_key, \
              refund.after_payout, refund.asked_after_payout, refund.ledger_attempts, \
-             payment.request_price, payment.fee \
+             payment.request_price, payment.fee, payment.currency \
              FROM refund JOIN payment USING (payment_id) WHERE ",
             $condition
         )
@@ -39,6 +38,7 @@ struct Row {
     ledger_attempts: i32,
     request_price: i64,
     fee: i64,
+    currency: String,
 }
 
 impl Row {
@@ -58,12 +58,18 @@ impl Row {
                 self.refund_status
             ))
         })?;
+        let currency = Currency::parse(&self.currency).ok_or_else(|| {
+            Unreadable(format!(
+                "the payment {} of the refund {id} has the currency {:?}, which this build does not know",
+                named.payment_id, self.currency
+            ))
+        })?;
         let terms = RefundTerms::new(
             self.payer,
             self.merchant,
             self.amount,
             self.fee_back,
-            CURRENCY.to_owned(),
+            currency.as_str().to_owned(),
         )
         .ok_or_else(|| {
             Unreadable(format!(

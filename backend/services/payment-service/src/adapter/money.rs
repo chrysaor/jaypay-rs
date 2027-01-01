@@ -8,12 +8,12 @@ mod batches;
 
 use super::ledger::{ENTRIES_READ_AT_ONCE, EntriesRead, Ledger, NotWalked, Walk};
 use crate::{
-    application::{LedgerPage, PayoutControl, Wallet},
+    application::{LedgerPage, MoneyLedger, PayoutControl, Wallet},
     domain::{
-        Activation, Asked, ControlBlock, ControlReceipt, ControlSeen, Debit, DebitVoiding,
-        ENTRY_NOT_POSTABLE, JournalRead, LedgerAnswer, MembershipId, MerchantLedger, MoneyControl,
-        Payment, Posted, Reason, Reconciliation, Refund, RefundDispatch, RefundLedgerAnswer,
-        RefundRefusal, RefundVoiding, ReturnsTold, SettlementHold,
+        Activation, Asked, ControlBlock, ControlReceipt, ControlSeen, Currency, Debit,
+        DebitVoiding, ENTRY_NOT_POSTABLE, JournalRead, LedgerAnswer, MembershipId, MerchantLedger,
+        MoneyControl, Payment, Posted, Reason, Reconciliation, Refund, RefundDispatch,
+        RefundLedgerAnswer, RefundRefusal, RefundVoiding, ReturnsTold, SettlementHold,
         payout_batch::{BatchAnswer, BatchAsked, BatchPage, MerchantDue},
     },
 };
@@ -21,6 +21,10 @@ use crate::{
 const SUCCEEDED: i64 = 1;
 const FAILED: i64 = 2;
 const VOIDED: i64 = 4;
+
+fn told_in(currency: Option<&str>, asked: Currency) -> bool {
+    currency.is_none_or(|told| Currency::parse(told) == Some(asked))
+}
 
 pub struct MoneyService {
     client: HttpClient,
@@ -45,6 +49,8 @@ struct MoneyChangingResult {
     money_changing_request_id: Option<String>,
     #[serde(default)]
     money_changing_result_status: i64,
+    #[serde(default)]
+    currency: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -62,6 +68,8 @@ struct VoidResult {
     request_id: Option<String>,
     #[serde(default)]
     outcome: Option<String>,
+    #[serde(default)]
+    currency: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -90,6 +98,8 @@ struct PayoutTerms {
     amount: i64,
     fee: i64,
     offset: i64,
+    #[serde(skip)]
+    currency: Currency,
 }
 
 impl PayoutTerms {
@@ -100,6 +110,7 @@ impl PayoutTerms {
             amount: payment.payout_owed(),
             fee: payment.payout_fee(),
             offset: payment.payout_offset(),
+            currency: payment.request.currency,
         }
     }
 }
@@ -170,7 +181,7 @@ impl PayoutAnswer {
                 .and_then(|key| key.strip_prefix("payout:"))
                 == Some(asked.payment_id.as_str())
             && self.merchant_id.as_deref() == Some(merchant_id)
-            && self.currency.as_deref() == Some("KRW")
+            && self.currency.as_deref().and_then(Currency::parse) == Some(asked.currency)
             && self.amount == Some(asked.amount)
             && self.owed == Some(asked.amount)
             && self.offset == Some(asked.offset)
@@ -357,12 +368,99 @@ impl MoneyService {
     }
 }
 
-impl MoneyService {}
-
 const NO_ENTRIES_OF_PAYOUTS: &str =
     "money-service tells no entries of payouts in its journal, as a ledger before 0.23.0 does";
 
 impl Wallet for MoneyService {
+    async fn debit(&self, payment: &Payment) -> Debit {
+        let request_id = payment.debit_request_id();
+        let request = MoneyChangingRequest {
+            request_id: &request_id,
+            target_membership_id: payment.request.payer.as_str(),
+            amount: payment.request.price.amount(),
+            merchant_id: payment.request.merchant.as_str(),
+            fee: payment.charge.fee,
+        };
+        match self
+            .client
+            .exchange(
+                Method::POST,
+                &self.base,
+                "/money/decrease",
+                &[],
+                |builder| builder.json(&request),
+            )
+            .await
+        {
+            Ok(reply) => {
+                if not_postable(reply.status, &reply.body, &request_id) {
+                    return Debit::NotPostable;
+                }
+                let result = serde_json::from_slice::<MoneyChangingResult>(&reply.body).ok();
+                if reply.status.is_success()
+                    && let Some(result) = &result
+                    && result.money_changing_request_id.as_deref() == Some(request_id.as_str())
+                    && told_in(result.currency.as_deref(), payment.request.currency)
+                {
+                    match result.money_changing_result_status {
+                        SUCCEEDED => return Debit::Succeeded,
+                        FAILED | VOIDED => return Debit::Failed,
+                        _ => {}
+                    }
+                }
+                warn!(
+                    request_id,
+                    status = reply.status.as_u16(),
+                    currency = result.and_then(|result| result.currency),
+                    "money-service did not confirm the debit"
+                );
+            }
+            Err(unanswered) => {
+                warn!(request_id, error = %unanswered, "money-service did not answer the debit");
+            }
+        }
+        Debit::Unconfirmed
+    }
+
+    async fn void_debit(&self, payment: &Payment) -> DebitVoiding {
+        let request_id = payment.debit_request_id();
+        let request = VoidRequest {
+            request_id: &request_id,
+            target_membership_id: payment.request.payer.as_str(),
+            amount: payment.request.price.amount(),
+        };
+        match self
+            .client
+            .post::<_, VoidResult>(&self.base, "/money/decrease/void", &[], &request)
+            .await
+        {
+            Ok(reply) => {
+                if let Some(result) = &reply.body
+                    && result.request_id.as_deref() == Some(request_id.as_str())
+                    && told_in(result.currency.as_deref(), payment.request.currency)
+                {
+                    let voiding =
+                        DebitVoiding::named(result.outcome.as_deref().unwrap_or_default());
+                    if voiding != DebitVoiding::Unconfirmed {
+                        return voiding;
+                    }
+                }
+                warn!(
+                    request_id,
+                    status = reply.status.as_u16(),
+                    currency = reply.body.and_then(|result| result.currency),
+                    "money-service did not confirm what became of the debit"
+                );
+            }
+            Err(unanswered) => {
+                warn!(request_id, error = %unanswered, "money-service did not answer the void of the debit");
+            }
+        }
+        DebitVoiding::Unconfirmed
+    }
+}
+
+impl MoneyLedger for MoneyService {
     async fn returns_told(&self, after: Option<&str>, until: Option<&str>) -> JournalRead {
         let walk = Walk {
             after,
@@ -393,88 +491,6 @@ impl Wallet for MoneyService {
             Err(why @ NotWalked::WentBack) => JournalRead::WentBack(why.to_string()),
             Err(why) => JournalRead::NotRead(why.to_string()),
         }
-    }
-
-    async fn debit(&self, payment: &Payment) -> Debit {
-        let request_id = payment.debit_request_id();
-        let request = MoneyChangingRequest {
-            request_id: &request_id,
-            target_membership_id: payment.request.payer.as_str(),
-            amount: payment.request.price.amount(),
-            merchant_id: payment.request.merchant.as_str(),
-            fee: payment.charge.fee,
-        };
-        match self
-            .client
-            .exchange(
-                Method::POST,
-                &self.base,
-                "/money/decrease",
-                &[],
-                |builder| builder.json(&request),
-            )
-            .await
-        {
-            Ok(reply) => {
-                if not_postable(reply.status, &reply.body, &request_id) {
-                    return Debit::NotPostable;
-                }
-                if reply.status.is_success()
-                    && let Ok(result) = serde_json::from_slice::<MoneyChangingResult>(&reply.body)
-                    && result.money_changing_request_id.as_deref() == Some(request_id.as_str())
-                {
-                    match result.money_changing_result_status {
-                        SUCCEEDED => return Debit::Succeeded,
-                        FAILED | VOIDED => return Debit::Failed,
-                        _ => {}
-                    }
-                }
-                warn!(
-                    request_id,
-                    status = reply.status.as_u16(),
-                    "money-service did not confirm the debit"
-                );
-            }
-            Err(unanswered) => {
-                warn!(request_id, error = %unanswered, "money-service did not answer the debit");
-            }
-        }
-        Debit::Unconfirmed
-    }
-
-    async fn void_debit(&self, payment: &Payment) -> DebitVoiding {
-        let request_id = payment.debit_request_id();
-        let request = VoidRequest {
-            request_id: &request_id,
-            target_membership_id: payment.request.payer.as_str(),
-            amount: payment.request.price.amount(),
-        };
-        match self
-            .client
-            .post::<_, VoidResult>(&self.base, "/money/decrease/void", &[], &request)
-            .await
-        {
-            Ok(reply) => {
-                if let Some(result) = &reply.body
-                    && result.request_id.as_deref() == Some(request_id.as_str())
-                {
-                    let voiding =
-                        DebitVoiding::named(result.outcome.as_deref().unwrap_or_default());
-                    if voiding != DebitVoiding::Unconfirmed {
-                        return voiding;
-                    }
-                }
-                warn!(
-                    request_id,
-                    status = reply.status.as_u16(),
-                    "money-service did not confirm what became of the debit"
-                );
-            }
-            Err(unanswered) => {
-                warn!(request_id, error = %unanswered, "money-service did not answer the void of the debit");
-            }
-        }
-        DebitVoiding::Unconfirmed
     }
 
     async fn record_batch_payouts(
@@ -534,8 +550,10 @@ impl Wallet for MoneyService {
                     amount: Some(amount),
                     fee: Some(fee),
                     after_payout: Some(after_payout),
+                    currency,
                     ..
                 }) if of_payment == payment_id
+                    && told_in(currency.as_deref(), refund.currency)
                     && of_refund == refund_id
                     && amount == refund.split.amount
                     && fee == refund.split.fee_back =>
@@ -1099,6 +1117,7 @@ mod tests {
             amount: 9409,
             fee: 291,
             offset: 400,
+            currency: Currency::Krw,
         }
     }
 

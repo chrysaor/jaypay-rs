@@ -9,11 +9,16 @@ use jaypay_id::{PaymentPublicId, PayoutPublicId, RefundPublicId};
 use sha2::{Digest, Sha256};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
+pub use currency::Currency;
+pub use payment_method::PaymentMethod;
+
 use payout_batch::{BatchOutcome, PayoutBatch};
 
 pub mod adoption;
+mod currency;
 pub mod export;
 pub mod ledger_check;
+mod payment_method;
 pub mod payout_batch;
 pub mod payout_check;
 pub mod payout_day;
@@ -902,6 +907,8 @@ pub struct NewPayment {
     pub payer: MembershipId,
     pub merchant: MembershipId,
     pub price: Price,
+    pub currency: Currency,
+    pub method: PaymentMethod,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1551,6 +1558,7 @@ pub struct Refund {
     pub asked_amount: Option<i64>,
     pub expected_refundable: Option<i64>,
     pub split: RefundSplit,
+    pub currency: Currency,
     pub reason: RefundReason,
     pub memo: Option<String>,
     pub requester: Requester,
@@ -2232,6 +2240,8 @@ impl CheckoutSession {
             payer,
             merchant: self.order.merchant.clone(),
             price: self.order.price,
+            currency: Currency::Krw,
+            method: PaymentMethod::Wallet,
         }
     }
 }
@@ -3863,6 +3873,8 @@ mod tests {
                 payer: MembershipId::parse("7").unwrap(),
                 merchant: MembershipId::parse("8").unwrap(),
                 price: Price::new(price).unwrap(),
+                currency: Currency::Krw,
+                method: PaymentMethod::Wallet,
             },
             fee_rate: FeeRate::new(300).unwrap(),
             charge: Charge {

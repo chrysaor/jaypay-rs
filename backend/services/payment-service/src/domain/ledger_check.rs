@@ -2,7 +2,6 @@ use super::{
     CustomerPayment, PaymentStatus, Price, debit_request_id, payout_progress::PayoutProgress,
 };
 
-pub const CURRENCY: &str = "KRW";
 pub const LONGEST_LEDGER_EVIDENCE: usize = 4_000;
 
 pub fn cut(evidence: String) -> String {
