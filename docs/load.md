@@ -216,6 +216,8 @@ What grows with the ledger and is not changed is in [the limits](limitations.md#
 
 ## Payout stops and recovery, measured on 2026-12-27
 
+This measured the grant of a payout of one payment, which was deleted. The grant of a batch is in [Grants of payout batches](#grants-of-payout-batches-measured-on-2027-01-01).
+
 For [#734](https://github.com/chrysaor/jaypay-rs/issues/734), a local test stopped payouts while the reply to a bank permission request was delayed. The ledger had granted permission for one KRW 5,000 reservation. A second instance retried the request after the stop. Every run kept one reservation and sent no second permission request.
 
 This was a separate experiment on [91ddbd3c](https://github.com/chrysaor/jaypay-rs/commit/91ddbd3c) with temporary timing probes in the [payout tests](https://github.com/chrysaor/jaypay-rs/blob/91ddbd3c/backend/services/money-service/tests/payout_obligations/recovery_grant/dispatch.rs) and disposable PostgreSQL databases on Colima. The probe is outside the tree. `make load` does not reproduce these numbers.
@@ -316,6 +318,8 @@ No item of a payout that was sent back or held closed, in any seed. A payout hel
 The four tests ran together in 24 minutes 59 seconds with four test threads, and one seed took 10 to 15 seconds. The run of the payouts sent back or held is a second run, after its expectation of a return on a later day was corrected.
 
 ## Payouts under load, stops, lost receipts and ended processes, measured on 2026-12-27
+
+The grants, the stops, the receipts and the ended processes here are those of a payout of one payment, which was deleted. Those of a batch are in [Grants of payout batches](#grants-of-payout-batches-measured-on-2027-01-01).
 
 For [#735](https://github.com/chrysaor/jaypay-rs/issues/735), six tests measured what the ledger does with payouts before the stop of one merchant is switched on: grants at a steady rate, stops while grants are asked, receipts that never come, a ledger process that ends around a commit, the reconciliation of a large ledger and the look that judges the days read again. The limits each number was compared with were written down before the run and were not changed after it.
 
@@ -459,6 +463,167 @@ The measured side of this is that 40 a second, four times the rate of the exampl
 - Open lines in the look that judges again. Every item added was closed by a match.
 - A build with optimisation. The services ran as the tests build them.
 
+## Grants of payout batches, measured on 2027-01-01
+
+For [#734](https://github.com/chrysaor/jaypay-rs/issues/734), measured again after a merchant is paid by batch and in no other way, decision [0325](decisions/0325-a-merchant-is-paid-by-batch-and-in-no-other-way.md). The two sections of 2026-12-27 above measured the grant of a payout of one payment, which no longer exists.
+
+### What each number is compared with
+
+These were written and committed before the long runs and were not changed after them.
+
+| Measurement | Compared with |
+| --- | --- |
+| Grants at 10 batches a second | The p99 of the grant at the ledger is at most 250 ms, no grant takes longer than 2 seconds and every request is accepted |
+| 500 batches asked together, 32 in flight | All are asked within 60 seconds, no grant takes longer than 2 seconds and nothing is unresolved 120 seconds after the first was asked |
+| Every batch, in every test | One reservation, a charge of the round and of the unresolved amount equal to the reservations, and one transfer at the bank |
+| A stop of everyone while grants are asked | No reservation is committed between the commit of the stop and the commit of its lift, by the commit times of PostgreSQL and by the revisions. The p99 of the request of a stop is at most 1 second and none takes longer than 5 |
+| A reconciliation that decides a round | A ledger of one million entries is reconciled inside the budget of 25 seconds. A batch refused while it runs leaves once when it is asked again. How long it waits has no limit of its own and is compared with the time of the reconciliation |
+| Batches the bank did not answer for | After every other batch was told, the unresolved amount is the sum of exactly these batches, and it is the same 30 seconds later. At the limit the next batch is refused. The evidence of one batch frees its amount once, and asking again frees nothing more |
+| A ledger process ended around the commit of a grant | Before the commit nothing is reserved or charged, after it one reservation and one charge, inside it one of the two. The bank has no transfer until the batch is sent again, and then one |
+| A ledger restored into a new database | After its incarnation is replaced no batch is granted, with the control read before the restore and with the new one. The times have nothing to be compared with |
+
+### How it was measured
+
+The product is `main` at [cf9aed4c](https://github.com/chrysaor/jaypay-rs/commit/cf9aed4c). The tests are those of `grant_measured` under [Running it again](#running-it-again), built without optimisation as every test is, with one test thread and one test at a time. Each test had a disposable PostgreSQL 18.7 on Colima, on a shared machine of 14 cores and 36 GiB on which other sessions kept about twenty idle PostgreSQL containers. Its load average of one minute was between 3.0 and 3.9 at the start and at the end of every run. The runs took 12 minutes together. After them the tests were changed only so that a test that fails ends: no task it starts owns the container of its PostgreSQL. `make load` does not reproduce these numbers.
+
+A batch is asked as payment-service asks it: `POST /banking/payout-batches/prepare` of banking-service, which keeps the attempt, asks the ledger for the grant and books the transfer at the simulated bank. Two instances of banking-service each ask an instance of the ledger of their own, and the four share one PostgreSQL with the databases of both services. Each batch is the batch of a day of a merchant of its own, two payments and KRW 20,000 unless a table says otherwise, recorded and made over the routes of the ledger. Where evidence is told, two delivery workers of banking-service tell the ledger as the product does. The three limits of the ledger were KRW 10,000,000,000, so no limit refused a batch except where the test lowered one. Times are milliseconds unless a column says otherwise. The p99 is the value at rank 0.99 times the sample count rounded up in ascending order. "At the ledger" is the time of `POST /ledger/payout-batches/dispatch-grants` seen in the process of the ledger, and "prepare" the whole request as its caller saw it.
+
+### Grants at a steady rate and all together
+
+30 seconds at each rate, with the control read once before, then 500 batches asked together with 32 requests in flight. The delivery workers ran beside them.
+
+| Asked | Batches | Accepted | At the ledger p50 | p95 | p99 | Maximum | Prepare p50 | p95 | p99 | Maximum | Slower than 2 s | Most batches unresolved at once |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 5 a second | 150 | 150 | 14.847 | 17.951 | 32.011 | 34.135 | 33.684 | 39.525 | 51.286 | 64.844 | 0 | 5 |
+| 10 a second | 300 | 300 | 12.356 | 14.374 | 15.164 | 16.565 | 27.986 | 31.576 | 33.111 | 41.317 | 0 | 10 |
+| 20 a second | 600 | 600 | 9.029 | 10.815 | 11.799 | 13.284 | 21.450 | 25.500 | 27.118 | 33.296 | 0 | 20 |
+| 500 together | 500 | 500 | 82.080 | 164.933 | 192.399 | 213.965 | 102.102 | 193.910 | 237.883 | 273.890 | 0 | 487 |
+
+Every limit held. The 500 were all asked after 1.729 seconds, 289 a second, and nothing was unresolved 6.368 seconds after the first. The 1,550 batches left 1,550 reservations and 1,550 transfers of KRW 31,000,000, which is also what the round was charged with. The rate at which a grant slows down was not found: it was faster at 20 a second than at 5, and why was not looked for.
+
+The unresolved amount is charged at the grant and freed when the ledger has the evidence, so it counts every batch that is on its way and not only those that went wrong. At a steady rate that was one second of batches, because a delivery worker looks for work each second. Asked together, 487 of the 500 batches, KRW 9,740,000, were unresolved at once: the grants were faster than the evidence, which reached the ledger at about 100 batches a second.
+
+The grant reads the payments of its batch. Ten batches of each size, asked one after another:
+
+| Payments in the batch | At the ledger p50 | Maximum | Prepare p50 | Maximum |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 8.267 | 23.318 | 19.339 | 49.254 |
+| 100 | 8.588 | 23.181 | 20.010 | 49.438 |
+| 1,000 | 13.025 | 27.816 | 24.998 | 54.910 |
+| 10,000 | 59.752 | 76.014 | 74.005 | 108.108 |
+
+The maximum of the first three is the first request of its run.
+
+### A stop of everyone while grants are asked
+
+Batches were asked at 20 a second for 111 seconds, each with the control read just before. 100 times a stop of everyone was set over `POST /ledger/payout-blocks` and lifted 400 ms later, with 600 ms to the next. Before that, 100 stops were set and lifted with no grant beside them. PostgreSQL kept the time of every commit, `track_commit_timestamp`.
+
+| Measurement | Samples | p50 | p99 | Maximum |
+| --- | ---: | ---: | ---: | ---: |
+| Request of a stop, nothing beside it | 100 | 4.419 | 8.479 | 9.164 |
+| Its transaction, from its start to its commit | 100 | 3.555 | 7.430 | 7.829 |
+| Request of a stop, beside grants | 100 | 7.283 | 13.028 | 13.386 |
+| Its transaction, from its start to its commit | 100 | 5.931 | 11.588 | 11.732 |
+| A stop or a lift seen waiting for the control | 17 | 2.978 | 6.183 | 6.183 |
+| A grant seen waiting for the control | 13 | 2.051 | 4.192 | 4.192 |
+| Grant at the ledger, all 2,220 | 2,220 | 7.570 | 9.868 | 23.927 |
+
+| Count | Value |
+| --- | ---: |
+| Batches asked, and accepted at once | 2,220 and 1,373 |
+| Refused, and accepted when asked again after the last lift | 847 and 847 |
+| Requests that began after the answer of a stop and ended before its lift was asked, and accepted | 776 and 0 |
+| Reservations committed between the commit of a stop and the commit of its lift | 0 |
+| Reservations whose revision lies under a stop | 0 |
+| Batches granted before the commit of a stop and booked at the bank after it, and their amount | 14 and KRW 280,000 |
+| Stops that took longer than 5 seconds | 0 |
+
+Every limit held. The waits are what a look at `pg_stat_activity` each millisecond saw, so a wait shorter than that is mostly not in them, and their count is not the count of the waits. The commit of a stop was not timed alone: the product has no probe there, and the row above is the transaction from its first statement to the time PostgreSQL gives its commit. The 14 batches are what a stop does not take back: they had their grant when it committed, 0.14 for each stop at 20 a second. The test that counts the reservations between the commits was given two such rows by SQL and saw both, and the count by revision saw one.
+
+### A reconciliation that decides a round
+
+The ledger had one million entries of two lines each for 1,000 merchants, made by SQL. Batches were asked at 10 a second for 72 seconds, and a batch that was refused was asked again every 50 ms with the control read anew. Every 12 seconds both instances ran the step of the schedule at once, with the timing of the product except for the 60 seconds between two slots.
+
+| Measurement | Value |
+| --- | ---: |
+| Rounds decided, and slots in which both instances decided | 5 and 0 |
+| Reconciliation, p50 and maximum | 1,101 and 1,305 |
+| From the claim of the slot to the round, p50 and maximum | 1,120 and 1,354 |
+| Batches asked, and refused at first | 720 and 60 |
+| Refusals of the ledger in all, and the most for one batch | 536 and 17 |
+| From the first request of a refused batch until it left, p50, p99 and maximum | 646, 1,354 and 1,354 |
+| Grant at the ledger, p99 and maximum, refusals among them | 29.852 and 82.743 |
+| Batches that left once | 720 |
+
+The limit held: 1.3 seconds of the 25. A batch waits as long as the reconciliation runs, and no longer. The 60 are the batches of 10 a second that were asked in the 1.1 seconds of five reconciliations. Here the test asked again after 50 ms. In the product a refused batch is asked again by the next run of `pay-merchants-by-batch`, so a batch that meets the reconciliation of its minute leaves a run later, and how long that is was not measured.
+
+### Batches the bank did not answer for
+
+600 batches at 10 a second for 60 seconds. Every twentieth was for an account that the simulated bank leaves without an answer, 30 batches and KRW 600,000.
+
+| Moment | Unresolved batches | Unresolved amount, KRW | Age of the oldest, seconds |
+| --- | ---: | ---: | ---: |
+| After 10 seconds | 6 to 11 | 120,000 to 220,000 | 10.0 |
+| After 30 seconds | 20 to 25 | 400,000 to 500,000 | 30.1 |
+| The most, after 59 seconds | 39 | 780,000 | 59.3 |
+| At the last grant | 35 | 700,000 | 59.9 |
+| 0.6 seconds later, every other batch told | 30 | 600,000 | 60.5 |
+| 30 seconds later | 30 | 600,000 | 90.6 |
+| After the evidence of one batch | 29 | 580,000 | 91.0 |
+
+Every limit held. The amount grew by KRW 10,000 a second, the rate times the share times the amount of a batch, above the 5 to 10 batches on their way, and it did not fall by itself. The 570 batches the bank answered for were ended at the ledger 0.537 seconds after their grant at p50, 1.010 at p99 and 1.016 at the most. With the limit of the unresolved amount at KRW 600,000 the next batch was refused. One transfer was then marked as moved at the bank and asked about: its KRW 20,000 were free 0.279 seconds after the inquiry, two more inquiries and two more requests to prepare freed nothing, and the batch that had been refused was granted.
+
+### A ledger process ended around the commit of a grant
+
+The ledger ran as a process of its own, was paused by a trigger on `payout_batch_reservation` before or inside the commit of the grant, or had its answer held back after it, and was killed there. Three times each:
+
+| Ended | Reservations | Charges of the round and of the unresolved amount | Transfers at the bank | Answer of banking-service | After it was sent again by three instances |
+| --- | ---: | ---: | ---: | --- | --- |
+| Before the commit | 0, 0, 0 | 0, 0, 0 | 0, 0, 0 | 202 | One reservation, one charge, one transfer |
+| Inside the commit | 1, 1, 1 | 1, 1, 1 | 0, 0, 0 | 202 | One reservation, one charge, one transfer |
+| After the commit, before the answer | 1, 1, 1 | 1, 1, 1 | 0, 0, 0 | 202 | One reservation, one charge, one transfer |
+
+The limit held in all nine. PostgreSQL finished each of the three commits that the process was killed in. banking-service answers 202 for a grant whose answer it lost and sends nothing, so the batch waits for the next request.
+
+### A ledger restored into a new database
+
+A ledger of one million entries with one granted batch, 458 MB, was dumped and loaded into a new database of the same PostgreSQL with `pg_dump` and `psql`, three times, and a ledger was started on the copy.
+
+| Measurement | First | Second | Third |
+| --- | ---: | ---: | ---: |
+| Dump, create and load, seconds | 11.654 | 11.581 | 12.222 |
+| Until a ledger served on the copy, seconds | 11.669 | 11.596 | 12.237 |
+| Before the incarnation was replaced: the granted batch asked again | Granted | Granted | Granted |
+| Before the incarnation was replaced: a batch made before the dump | Granted, a new reservation | Granted, a new reservation | Granted, a new reservation |
+| Replacing the incarnation, [step 1 of the runbook](runbooks/payout-control-incarnation.md#1-replace-the-incarnation-in-money-service) | 1.349 | 1.414 | 1.387 |
+| After it: three batches, each with the old control and the new | 6 of 6 refused | 6 of 6 refused | 6 of 6 refused |
+| Each refusal | 9.139 | 8.571 | 7.884 |
+| Reservations and charges after the refusals | Unchanged | Unchanged | Unchanged |
+
+The limit held. What the second and third rows show has no limit and is what the runbook says: a restored ledger has the control of its backup, and it grants as before until a person replaces the incarnation. Nothing refuses in the time between the start of money-service on a restored database and that statement.
+
+### A proposal for the three limits
+
+None of these is a limit of real money, and none is decided here. The ledger has [three limits](runbooks/payout-budget-limits.md): the amount of all batches in one round, the unresolved amount, and the largest batch of a merchant. As a proposal, with the inputs someone has to choose:
+
+| Limit | What was measured | How it follows | With 500 merchants, KRW 1,000,000 a batch at most, 1 in 100 not answered and a person who looks the same day |
+| --- | --- | --- | ---: |
+| Amount of all batches in one round | A round is decided each minute, and 500 batches asked together are granted in 2 seconds | The batches of one morning, divided by the minutes the morning may take. Below the sum of a morning, the rest is refused until the next round and leaves a run later | KRW 500,000,000 for one minute, 100,000,000 for five |
+| Unresolved amount | Every batch is unresolved from its grant to its evidence, 0.5 to 1.0 seconds, and 487 of 500 asked together were unresolved at once. Unanswered batches stay until a person acts | The batches on their way at once, plus the share not answered × the batches × the amount, for as many days as nobody looks | KRW 500,000,000 for the morning, of which 5,000,000 stay |
+| Largest batch of a merchant | The grant of 10,000 payments took 60 ms. No amount changes its time | The most a merchant whose books are wrong can be sent before a stop holds, since a stop does not take back a grant | KRW 1,000,000 |
+
+An unresolved limit below the sum of a morning does not lose a batch. It refuses the later ones until the evidence of the earlier ones arrives, 6 seconds for 500 here, and they leave with the next run of payment-service.
+
+### What these runs did not measure
+
+- A bank. The simulated bank books in the transaction of banking-service and answers at once, so the time from a grant to its evidence is that of the delivery worker alone.
+- payment-service. Its run `pay-merchants-by-batch` decides when a refused batch is asked again, and the tests asked in its place.
+- The commit of a stop alone, see above, and the stop of one merchant.
+- The rate at which grants slow down. 20 a second for 30 seconds and 289 a second for 2 seconds were the most.
+- Rounds 60 seconds apart, a ledger of more than a million entries, and more than 500 batches together.
+- A restore from a base backup or to a point in time, a restore of the database of banking-service, and the steps of the runbook after the first.
+- More than two instances of each service, a build with optimisation, and AWS.
+
 ## What is open
 
 - The look that judges the days read again takes 30.5 seconds for four million items, with the row of `cash_pass` held, and has 180. It was not measured above that size, with open lines, or with one day of more than 54,000 matches, see [the look that judges the days read again](#the-look-that-judges-the-days-read-again).
@@ -484,9 +649,16 @@ The two judgements of the bank on made days run without the stack, from `backend
 CASH_DAYS=45 CASH_DAYS_SEEDS=20 cargo test -p money-service --test cash_pass seeded -- --test-threads 4
 ```
 
-The payouts of [#735](https://github.com/chrysaor/jaypay-rs/issues/735) are measured the same way, without the stack and with a PostgreSQL of their own, by tests that run short in every `cargo test` and long when these variables are set. Each prints lines that begin with `measured`. The four that measured the grant of a payout of one payment, `measured::every_grant`, `measured::no_grant`, `measured::a_payout_whose` and `measured::a_ledger_process_ended` of `payout_obligations`, were deleted with that grant, decision [0325](decisions/0325-a-merchant-is-paid-by-batch-and-in-no-other-way.md). Their numbers above stay as they were measured, they run at [a03c3fea](https://github.com/chrysaor/jaypay-rs/commit/a03c3fea), and the grant of a batch was not measured in their place. Run one at a time on a quiet machine, from `backend/`, with `-- --test-threads 1 --nocapture` after each command:
+The payouts of [#735](https://github.com/chrysaor/jaypay-rs/issues/735) are measured the same way, without the stack and with a PostgreSQL of their own, by tests that run short in every `cargo test` and long when these variables are set. Each prints lines that begin with `measured`. The four that measured the grant of a payout of one payment, `measured::every_grant`, `measured::no_grant`, `measured::a_payout_whose` and `measured::a_ledger_process_ended` of `payout_obligations`, were deleted with that grant, decision [0325](decisions/0325-a-merchant-is-paid-by-batch-and-in-no-other-way.md). Their numbers above stay as they were measured, and they run at [a03c3fea](https://github.com/chrysaor/jaypay-rs/commit/a03c3fea). The grant of a batch is measured in their place by `grant_measured` of `payout_batches`, [#734](https://github.com/chrysaor/jaypay-rs/issues/734). Run one at a time on a quiet machine, from `backend/`, with `-- --test-threads 1 --nocapture` after each command:
 
 ```
+PAYOUT_BATCH_RATES=5,10,20 PAYOUT_BATCH_SECONDS=30 PAYOUT_BATCH_TOGETHER=500 PAYOUT_BATCH_IN_FLIGHT=32 cargo test -p money-service --test payout_batches grant_measured::every_batch
+PAYOUT_BATCH_SIZES=1,100,1000,10000 PAYOUT_BATCH_OF_EACH_SIZE=10 cargo test -p money-service --test payout_batches grant_measured::the_grant_of_a_batch
+PAYOUT_BATCH_STOP_RATE=20 PAYOUT_BATCH_STOPS=100 cargo test -p money-service --test payout_batches grant_measured::no_batch_is
+PAYOUT_BATCH_ROUND_RATE=10 PAYOUT_BATCH_ROUNDS=5 PAYOUT_BATCH_ROUND_EVERY_SECONDS=12 PAYOUT_BATCH_LEDGER_ENTRIES=1000000 cargo test -p money-service --test payout_batches grant_measured::a_batch_refused
+PAYOUT_BATCH_RATE=10 PAYOUT_BATCH_SECONDS=60 PAYOUT_BATCH_UNANSWERED_EVERY=20 PAYOUT_BATCH_UNRESOLVED_WAIT_SECONDS=30 cargo test -p money-service --test payout_batches grant_measured::a_batch_the_bank
+PAYOUT_BATCH_PROCESS_ENDS=9 cargo test -p money-service --test payout_batches grant_measured::a_ledger_process_ended
+PAYOUT_BATCH_RESTORES=3 PAYOUT_BATCH_LEDGER_ENTRIES=1000000 cargo test -p money-service --test payout_batches grant_measured::a_ledger_restored
 PAYOUT_PROCESS_ENDS=6 cargo test -p money-service --test reconciliation_runs a_ledger_process_ended
 RECONCILED_ENTRIES=1000000 cargo test -p money-service --test reconciliation_scope a_large_ledger
 CASH_JUDGED_DAYS=40 CASH_JUDGED_MATCHES=500000 CASH_JUDGED_OPEN=0 cargo test -p money-service --test cash_pass measured
@@ -494,7 +666,14 @@ CASH_JUDGED_DAYS=40 CASH_JUDGED_MATCHES=500000 CASH_JUDGED_OPEN=0 cargo test -p 
 
 | Test | What it does | What the long run changes |
 | --- | --- | --- |
-| `a_ledger_process_ended` | Starts the ledger as a process of its own, pauses it by a trigger before or inside the commit of the lift by reconciliation, or holds its answer back after the commit, and kills it there | How often each commit is ended. The boundaries follow each other: inside the commit, before it, after it |
+| `grant_measured::every_batch` | Asks batches through two instances of banking-service and of the ledger at each rate and then together, with the delivery workers of banking-service beside them, and compares the reservations, the charges and the transfers | The rates, the seconds at each, the batches asked together, the requests in flight and `PAYOUT_BATCH_PAYMENTS` in a batch |
+| `grant_measured::the_grant_of_a_batch` | Asks batches of each size one after another | The sizes and the batches of each |
+| `grant_measured::no_batch_is` | Stops and lifts everyone over HTTP beside grants and counts the reservations between the two commits by `track_commit_timestamp` and by revision | The rate, the stops, `PAYOUT_BATCH_STOP_HELD_MS` and `PAYOUT_BATCH_STOP_APART_MS` |
+| `grant_measured::a_batch_refused` | Runs the scheduled reconciliation of two instances beside grants and asks a refused batch again | The rate, the rounds, the seconds between them and the entries of the ledger |
+| `grant_measured::a_batch_the_bank` | Leaves every nth batch without an answer of the bank, watches the unresolved amount, fills the limit and frees one batch by its evidence | The rate, the seconds, the share and the wait |
+| `grant_measured::a_ledger_process_ended` | Kills a ledger process before, inside and after the commit of a grant that banking-service asked for | How often |
+| `grant_measured::a_ledger_restored` | Copies the database of the ledger by a dump, starts a ledger on it and asks for grants before and after the incarnation is replaced | How often, and the entries of the ledger |
+| `a_ledger_process_ended` of `reconciliation_runs` | Starts the ledger as a process of its own, pauses it by a trigger before or inside the commit of the lift by reconciliation, or holds its answer back after the commit, and kills it there | How often each commit is ended. The boundaries follow each other: inside the commit, before it, after it |
 | `a_large_ledger` | Reconciles a ledger made by SQL with 0, 1, 100 and 101 merchants that differ | The entries, of two lines each, and `RECONCILIATION_BUDGET_SECONDS` when the read takes longer than the 8 seconds of a read asked for |
 | `cash_pass measured` | Plays days from a seed, adds matches that close two items each and open lines by SQL, and looks until the days read are judged again, at most eight times, timing each look and the longest statement of its judgement, with the lease of 180 seconds | The days, the matches and the open lines |
 
