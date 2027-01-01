@@ -175,13 +175,6 @@ groups:
         expr: max by (namespace) (jaypay_refunds_awaiting_approval_oldest_age_seconds) > 3600
         annotations:
           summary: A refund over the limit of a day of its merchant has waited {{ $value | humanizeDuration }} for an operator, who approves or refuses it from GET /settlement/refunds?status=AWAITING_APPROVAL
-      - alert: RefundHasNoWalletToReceiveIt
-        labels:
-          severity: warning
-          service: payment-service
-        expr: max by (namespace) (jaypay_refunds_no_wallet_to_receive) > 0
-        annotations:
-          summary: '{{ $value }} refunds wait because the payer has no wallet to receive them, and an operator asks again or closes them from GET /settlement/refunds?status=NO_WALLET_TO_RECEIVE'
       - alert: MerchantBalanceNegativeTooLong
         labels:
           severity: warning
@@ -413,12 +406,6 @@ groups:
         expr: max by (namespace, service) (jaypay_entries_not_posted) > 0
         annotations:
           summary: '{{ $value }} entries of {{ $labels.service }} could not be posted because the code built them wrongly, and what they stand for is not in the ledger'
-      - alert: PayoutObligationUnproven
-        labels:
-          severity: warning
-        expr: max by (namespace, service) (jaypay_payout_obligations_unproven) > 0
-        annotations:
-          summary: '{{ $value }} payouts of {{ $labels.service }} are recorded without a proof that each is the one payout of its payment, and a refund of such a payment is not recorded until a person proves it'
       - alert: RefundLineUnproven
         labels:
           severity: warning

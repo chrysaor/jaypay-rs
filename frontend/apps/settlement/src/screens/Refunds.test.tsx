@@ -89,6 +89,26 @@ describe('refunds of the settlement site', () => {
     const waiting = within(screen.getByRole('row', { name: /#32 of payment #42/ }))
     expect(waiting.queryByText(/The ledger cannot post it since/)).not.toBeInTheDocument()
   })
+
+  test('a refund that waits for the ledger is only asked again, and no state of a refund waits for a wallet', async () => {
+    fakeRoutes({
+      ...signedInAs('settlement-manager'),
+      [requestedRoute]: { body: { refunds: [refund], nextBefore: null } },
+      [negativeRoute]: { body: { merchants: [] } },
+    })
+    renderApp('/refunds')
+
+    expect(await screen.findByRole('button', { name: 'Ask the ledger again' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Close without a refund' })).not.toBeInTheDocument()
+    const states = within(screen.getByLabelText('State'))
+    expect(states.getAllByRole('option').map((option) => option.textContent)).toEqual([
+      'Waiting for the ledger',
+      'Over the limit of a day of the merchant',
+      'Refunded',
+      'Refused',
+    ])
+  })
+
   test('a settlement manager approves a refund over the limit of a day with a reason', async () => {
     const awaiting = { ...refund, refundStatus: 'AWAITING_APPROVAL', approvalReason: 'DAILY_AMOUNT_LIMIT' }
     const received = fakeRoutes({

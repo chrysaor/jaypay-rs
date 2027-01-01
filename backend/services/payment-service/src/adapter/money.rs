@@ -13,7 +13,7 @@ use crate::{
         Activation, Asked, ControlBlock, ControlReceipt, ControlSeen, Debit, DebitVoiding,
         ENTRY_NOT_POSTABLE, JournalRead, LedgerAnswer, MembershipId, MerchantLedger, MoneyControl,
         Payment, Posted, Reason, Reconciliation, Refund, RefundDispatch, RefundLedgerAnswer,
-        RefundRefusal, RefundVoiding, ReturnsTold, SettlementHold,
+        RefundRefusal, ReturnsTold, SettlementHold,
         payout_batch::{BatchAnswer, BatchAsked, BatchPage, MerchantDue},
     },
 };
@@ -60,24 +60,6 @@ struct VoidRequest<'a> {
 struct VoidResult {
     #[serde(default)]
     request_id: Option<String>,
-    #[serde(default)]
-    outcome: Option<String>,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct RefundVoidRequest<'a> {
-    payment_id: &'a str,
-    refund_id: &'a str,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct RefundVoidResult {
-    #[serde(default)]
-    payment_id: Option<String>,
-    #[serde(default)]
-    refund_id: Option<String>,
     #[serde(default)]
     outcome: Option<String>,
 }
@@ -252,7 +234,6 @@ fn not_postable(status: StatusCode, body: &[u8], request: &str) -> bool {
     PayoutAnswer::not_postable(status, answer.as_ref(), request)
 }
 
-const NO_WALLET_TO_RECEIVE: &str = "NO_WALLET_TO_RECEIVE";
 const MERCHANT_MONEY_HELD: &str = "MERCHANT_MONEY_HELD";
 const PAYOUTS_BLOCKED: &str = "PAYOUTS_BLOCKED";
 const PAYOUT_QUOTE_STALE: &str = "PAYOUT_QUOTE_STALE";
@@ -570,9 +551,6 @@ impl Wallet for MoneyService {
             "money-service did not record the refund of a payment in the ledger"
         );
         match status {
-            StatusCode::CONFLICT if error.as_deref() == Some(NO_WALLET_TO_RECEIVE) => {
-                RefundLedgerAnswer::NoWalletToReceive
-            }
             StatusCode::CONFLICT if error.as_deref() == Some(MERCHANT_MONEY_HELD) => {
                 RefundLedgerAnswer::NotAnswered
             }
@@ -595,44 +573,6 @@ impl Wallet for MoneyService {
             }
             _ => RefundLedgerAnswer::NotAnswered,
         }
-    }
-
-    async fn void_refund(&self, refund: &Refund) -> RefundVoiding {
-        let payment_id = refund.payment_id.to_string();
-        let refund_id = refund.id.to_string();
-        let request = RefundVoidRequest {
-            payment_id: &payment_id,
-            refund_id: &refund_id,
-        };
-        match self
-            .client
-            .post::<_, RefundVoidResult>(&self.base, "/ledger/refunds/void", &[], &request)
-            .await
-        {
-            Ok(reply) => {
-                if reply.status.is_success()
-                    && let Some(result) = &reply.body
-                    && result.payment_id.as_deref() == Some(payment_id.as_str())
-                    && result.refund_id.as_deref() == Some(refund_id.as_str())
-                {
-                    let voiding =
-                        RefundVoiding::named(result.outcome.as_deref().unwrap_or_default());
-                    if voiding != RefundVoiding::Unconfirmed {
-                        return voiding;
-                    }
-                }
-                warn!(
-                    refund_id = refund.id,
-                    payment_id = refund.payment_id,
-                    status = reply.status.as_u16(),
-                    "money-service did not confirm that a refund is void"
-                );
-            }
-            Err(unanswered) => {
-                warn!(refund_id = refund.id, payment_id = refund.payment_id, error = %unanswered, "money-service did not answer the void of a refund");
-            }
-        }
-        RefundVoiding::Unconfirmed
     }
 
     async fn reconcile(&self) -> Option<Reconciliation> {

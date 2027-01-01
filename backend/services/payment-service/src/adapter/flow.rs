@@ -159,12 +159,6 @@ impl FlowSteps for Flow {
                 FlowOutcome::Failed,
                 refund.refusal.map(|refusal| refusal.as_str()),
             ),
-            RefundStatus::NoWalletToReceive => self.refund(
-                refund,
-                "PAYER_REFUNDED",
-                FlowOutcome::InProgress,
-                Some("The payer has no wallet to receive the refund, so it waits for staff"),
-            ),
             RefundStatus::Requested | RefundStatus::AwaitingApproval => {}
         }
     }

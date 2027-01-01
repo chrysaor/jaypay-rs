@@ -19,6 +19,7 @@ Its log names the failed check and exits. The pod restarts and stays out of traf
 | `failed` or `was applied with another checksum` | A migration failed half way, or one was changed after it ran | Stop. A person compares `_sqlx_migrations` with the files of the release before anything runs again |
 | `OLD_TOP_UPS_NOT_RETIRED`, in the log of `money-migrate` | The database holds top-ups that money-service started and that were not retired. Migration `0115` dropped nothing | See [wallet-top-ups.md](wallet-top-ups.md#before-the-upgrade-to-0220). No setting turns the check off |
 | `OLD_PAYOUT_LIMITS_ABOVE_ZERO`, in the log of `money-migrate` | A limit of the payouts sent one by one is above zero. Migration `0115` dropped nothing | Lower it with 0.23.0, see [the limits](payout-budget-limits.md#the-limits-of-payouts-that-were-sent-one-by-one) |
+| `OLD_PAYOUT_NOT_RESOLVED` or `OLD_PAYOUT_NOT_COMPARED_WITH_THE_BANK`, in the log of `money-migrate` | A payout of one payment is held or without an answer of the bank, or the cash comparison of 0.23.0 has not walked or matched its entry. Migration `0116` changed nothing | Keep money-service on 0.23.0, see [the old payouts](old-payouts-before-0-23-0.md#the-migration-of-money-service-0240) |
 | `is unknown to this release and older than its newest` | The database holds a migration that no release made | Stop. A person finds where it came from |
 
 A migration of a release after this one, newer than every one this release knows, is allowed: that is the release before running after a rollback.

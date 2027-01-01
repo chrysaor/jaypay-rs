@@ -1133,16 +1133,14 @@ pub enum RefundStatus {
     AwaitingApproval,
     Succeeded,
     Refused,
-    NoWalletToReceive,
 }
 
 impl RefundStatus {
-    pub const ALL: [RefundStatus; 5] = [
+    pub const ALL: [RefundStatus; 4] = [
         RefundStatus::Requested,
         RefundStatus::AwaitingApproval,
         RefundStatus::Succeeded,
         RefundStatus::Refused,
-        RefundStatus::NoWalletToReceive,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -1151,7 +1149,6 @@ impl RefundStatus {
             Self::AwaitingApproval => "AWAITING_APPROVAL",
             Self::Succeeded => "SUCCEEDED",
             Self::Refused => "REFUSED",
-            Self::NoWalletToReceive => "NO_WALLET_TO_RECEIVE",
         }
     }
 
@@ -1614,7 +1611,6 @@ pub enum RefundLedgerAnswer {
         after_payout: bool,
     },
     Refused(RefundRefusal),
-    NoWalletToReceive,
     NotPostable,
     NotAnswered,
 }
@@ -1638,8 +1634,6 @@ impl NegativeBalance {
 pub struct OpenRefunds {
     pub requested: i64,
     pub oldest_requested_age_seconds: i64,
-    pub no_wallet_to_receive: i64,
-    pub oldest_no_wallet_age_seconds: i64,
     pub awaiting_approval: i64,
     pub oldest_awaiting_approval_age_seconds: i64,
 }
@@ -1658,23 +1652,6 @@ impl Debit {
             Debit::Succeeded => Some(PaymentStatus::Paid),
             Debit::Failed => Some(PaymentStatus::Failed),
             Debit::Unconfirmed | Debit::NotPostable => None,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RefundVoiding {
-    Voided,
-    Recorded,
-    Unconfirmed,
-}
-
-impl RefundVoiding {
-    pub fn named(outcome: &str) -> Self {
-        match outcome {
-            "VOIDED" => Self::Voided,
-            "RECORDED" => Self::Recorded,
-            _ => Self::Unconfirmed,
         }
     }
 }

@@ -168,7 +168,6 @@ async fn the_service_beside_open_refunds_that_were_sent_the_earlier_way_starts_a
     let refunds = [
         refund_sent(&postgres, "REQUESTED", Some("LEGACY")).await,
         refund_sent(&postgres, "REQUESTED", None).await,
-        refund_sent(&postgres, "NO_WALLET_TO_RECEIVE", Some("LEGACY")).await,
     ];
     refund_sent(&postgres, "REQUESTED", Some("LEDGER")).await;
     refund_sent(&postgres, "SUCCEEDED", Some("LEGACY")).await;

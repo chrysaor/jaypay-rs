@@ -8364,10 +8364,10 @@ async fn a_deciding_slot_keeps_bank_statement_inquiry_and_recording_open() {
         support::RECONCILIATION_TIMING,
     );
     sqlx::query(
-        "INSERT INTO payout_budget_limit (incarnation, round_id, currency, merchant_id, round_count,
-              round_amount, unresolved_count, unresolved_amount)
-         SELECT incarnation, 1, 'KRW', merchant, 0, 0, 0, 0 FROM payout_control
-         CROSS JOIN (VALUES (NULL::bigint), (1)) AS merchants(merchant)",
+        "WITH used AS (
+             INSERT INTO payout_usage (currency, incarnation, round_id, round_amount, unresolved_amount)
+             SELECT 'KRW', incarnation, 1, 0, 0 FROM payout_control)
+         INSERT INTO payout_total_limit (currency, round_amount, unresolved_amount) VALUES ('KRW', 0, 0)",
     )
     .execute(books.owner.pool())
     .await

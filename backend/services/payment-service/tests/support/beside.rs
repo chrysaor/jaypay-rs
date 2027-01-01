@@ -171,6 +171,24 @@ impl Beside {
         as_0_22_0::confirmed_by_the_bank(&self.books, &payment).await;
     }
 
+    pub async fn paid_twice_as_0_23_0_booked_it(
+        &self,
+        payment_id: &str,
+        merchant_id: &str,
+        transfer: &str,
+        amount: i64,
+    ) {
+        as_0_22_0::paid_twice(
+            &self.books,
+            self.money.pool(),
+            payment_id,
+            merchant_id,
+            transfer,
+            amount,
+        )
+        .await;
+    }
+
     pub async fn asks(&self, path: &str, body: Value) -> Value {
         self.asks_as(Some("operator-kim"), path, body).await
     }

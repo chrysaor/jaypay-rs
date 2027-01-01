@@ -59,7 +59,7 @@ async fn an_entry_that_arrives_after_its_refund_was_refused_and_agreed_is_found(
     let stack = Stack::start().await;
     let worker = stack.worker("a");
     let payment = stack.debited("PAID").await;
-    let refund = stack.refund(payment, "NO_WALLET_TO_RECEIVE").await;
+    let refund = stack.refund(payment, "AWAITING_APPROVAL").await;
     stack.compared(&worker).await;
     stack.refund_becomes(refund, "REFUSED").await;
     let agreed = stack.ended(&worker).await;

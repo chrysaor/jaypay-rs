@@ -156,17 +156,15 @@ async fn a_second_transfer_booked_after_the_payout_agreed_is_read_again_and_is_n
     let id = a_settled_payment(&stack).await;
     agreed_to_its_end(&stack, &worker).await;
 
-    let claimed = stack
+    stack
         .beside
-        .asks(
-            "/ledger/bank-claims/paid-twice",
-            json!({
-                "requestId": "second-transfer", "paymentId": id.to_string(),
-                "merchantId": merchant_of(&stack, id).await, "amount": PAID_OUT,
-            }),
+        .paid_twice_as_0_23_0_booked_it(
+            &id.to_string(),
+            &merchant_of(&stack, id).await,
+            "second-transfer",
+            PAID_OUT,
         )
         .await;
-    assert_eq!(claimed["status"], "RECOVERABLE", "{claimed}");
     stack.every_entry_is_behind_the_bound().await;
     let pass = stack.ended(&worker).await;
 

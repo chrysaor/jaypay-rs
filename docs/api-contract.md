@@ -130,7 +130,6 @@ The two endpoints under `/banking/firmbanking/recharge` are the charge and the r
 | money-service | POST | `/ledger/adjustment-requests` |
 | money-service | POST | `/ledger/account-balances/recount` |
 | money-service | POST | `/ledger/bank-claims/answer` |
-| money-service | POST | `/ledger/bank-claims/paid-twice` |
 | money-service | POST | `/ledger/bank-claims/recover` |
 | money-service | POST | `/ledger/clearing/direct-top-ups/{requestId}/settle` |
 | money-service | POST | `/ledger/entries-not-posted/{defectId}/close` |
@@ -267,7 +266,6 @@ The two endpoints under `/banking/firmbanking/recharge` are the charge and the r
 | payment-service | POST | `/settlement/payout-stop/lift` |
 | payment-service | POST | `/settlement/refunds/{refundId}/approve` |
 | payment-service | POST | `/settlement/refunds/{refundId}/ask-again` |
-| payment-service | POST | `/settlement/refunds/{refundId}/close` |
 | payment-service | POST | `/settlement/refunds/{refundId}/refuse` |
 | payment-service | POST | `/settlement/unpaid-payments/{paymentId}/settle-again` |
 | payment-service | POST | `/settlement/webhook-deliveries/{deliveryId}/resend` |
@@ -3143,26 +3141,6 @@ Response body: `object`
 | `requestId` | `string` |
 | `status` | `one of SETTLED, RECOVERABLE` |
 
-### POST `/ledger/bank-claims/paid-twice`
-
-`POST /ledger/bank-claims/paid-twice` books the second transfer of a payout the bank paid twice as a claim on its merchant, once: `requestId` is the request id of the payout a person closed as not paid, and `paymentId`, `merchantId` and `amount` are those of the payout the ledger confirmed. It answers 409 `PAYOUT_NOT_CONFIRMED`, `NOT_THE_AMOUNT_OF_THE_PAYOUT` or `NOT_THE_MERCHANT_OF_THE_PAYOUT` otherwise, and 409 `REQUEST_ID_REUSED` when the claim of that `requestId` was booked for another payment, merchant or amount. Only payment-service of 0.22.0 calls it while finishing payouts of the old sender. The ledger retains the route during the upgrade.
-
-Request body: `object`
-
-| Field | Type |
-| --- | --- |
-| `amount` | `int64` |
-| `merchantId` | `string` |
-| `paymentId` | `string` |
-| `requestId` | `string` |
-
-Response body: `object`
-
-| Field | Type |
-| --- | --- |
-| `requestId` | `string` |
-| `status` | `one of RECOVERABLE, RECOVERED` |
-
 ### POST `/ledger/bank-claims/recover`
 
 `POST /ledger/bank-claims/recover` marks a `RECOVERABLE` claim as `RECOVERED`, once, with an entry that moves its amount from `PAID_AHEAD_OF_BANK` to `BANK`, and keeps the staff member, the reason and the evidence in `reference`, which it requires. It answers 409 `NO_BANK_CLAIM` without a claim and `BANK_CLAIM_NOT_RECOVERABLE` for a claim the bank did not pay. payment-service and remittance-service call it.
@@ -3916,7 +3894,7 @@ A payout is recorded only when the entry under `debitRequestId` is the debit of 
 
 The payout is recorded together with one row of `payout_obligation`, money migration `0053`, unique by the payment and by the debit, and one row of `payout_batch_input`, so one payment and one debit back one payout, and a batch takes it once. A payout that is recorded is answered as before under a block, because the answer is a fact of the ledger and permits no transfer, see decision 0174. The order of a new payout is the shared lock of the control row, the order of the merchant, the lock of the debits, a second read of what is recorded in a statement after that lock, the debits that back another payment, the blocks, the debit less its refunds before the payout, the offset, and what the merchant is owed.
 
-A payout that 0.22.0 recorded for its sender of one payout for each payment has no row in `payout_batch_input`, and gets `PAYOUT_RECORDED_OTHERWISE` here whether it has an obligation or not, so no batch pays it again. A new payout under the debit `payment-<n>-decrease` of another payment `n` whose payout is recorded gets `PAYOUT_RECORDED_OTHERWISE` too, also while that payout has no obligation yet. money-service looks at the payouts recorded before the obligations by itself every minute, under the debit `payment-<paymentId>-decrease`: one the ledger proves gets an obligation with the provenance `VERIFIED_LEGACY`, and one it does not is kept in `payout_obligation_unproven` with the reason and logged at `WARN`, and changes nothing else. One whose debit backs the obligation of another payment is kept there with `DEBIT_OF_ANOTHER_OBLIGATION`. An entry key `payout:<n>` whose `n` is written with a leading zero or a sign is no payment and is kept with `KEY_NOT_OF_A_PAYMENT`. One the worker could not read is logged at `WARN` with its `entry_key`, and the round goes on with the next.
+A payout that 0.22.0 recorded for its sender of one payout for each payment has no row in `payout_batch_input`, and gets `PAYOUT_RECORDED_OTHERWISE` here, so no batch pays it again. A new payout under the debit `payment-<n>-decrease` of another payment `n` whose payout is recorded gets `PAYOUT_RECORDED_OTHERWISE` too. Since 0.24.0 money-service proves no payout that was recorded before the obligations: money migration `0117` refuses a database that holds one without an obligation, decision [0333](decisions/0333-the-proof-of-old-obligations-and-the-refund-without-a-wallet-are-removed.md), and an obligation 0.23.0 proved keeps the provenance `VERIFIED_LEGACY`.
 
 - The payments are looked at in the order of the request and share what the merchant owes and is owed. An `offset` over what the ones before it left of the debt gets `OFFSET_OVER_THE_RECEIVABLE`, and a later payment that fits is recorded.
 - The same payments can be sent again, also grouped in another way. What is recorded answers `BEFORE` with the same values, and what is not is looked at anew.
@@ -4282,7 +4260,7 @@ Response body: `object`
 
 ### POST `/ledger/refunds/void`
 
-`POST /ledger/refunds/void` makes a refund of a payment void before the ledger recorded it, and says whether it could. Only payment-service calls it, before a staff member closes a refund.
+`POST /ledger/refunds/void` makes a refund of a payment void before the ledger recorded it, and says whether it could. Only payment-service of 0.23.0 calls it, before a staff member closes a refund that waits for a wallet. payment-service of 0.24.0 closes no refund and does not call it, and the ledger keeps the route while 0.23.0 may still run.
 
 `POST /ledger/refunds/void` takes `{"paymentId":"<payment number>","refundId":"<refund number>"}` and answers 200 with both and `outcome`. `VOIDED` means that the ledger has no entry `refund:<paymentId>:<refundId>` and never will: a command `PAYMENT_REFUND_VOID` in `ledger_command` keeps the void, and every later attempt of that refund, also one that was under way, answers 409 `REFUND_VOIDED` and records nothing. `RECORDED` means that the entry is there, and nothing changes. The void takes the lock of the debit of the payment that a refund takes, so of a refund and its void at the same time the first wins and the second sees it. Sent again it answers the same. A payment without a debit in the ledger answers 409 `PAYMENT_DEBIT_NOT_IN_LEDGER` and keeps no void. A bad id answers 400 `INVALID_PAYMENT_ID` or `INVALID_REFUND_ID`, a caller other than payment-service 403 `PAYMENTS_NOT_FOR_THIS_SERVICE`, and one that names no service 403 `SERVICE_NOT_NAMED`. The gateway does not route it. See decision [0219](decisions/archive/0.22.0/0219-a-refund-is-closed-only-after-the-ledger-made-it-void.md).
 
@@ -5322,7 +5300,7 @@ Response body: `object`
 | `refunds[].reason` | `one of REQUESTED_BY_CUSTOMER, DUPLICATE, FRAUDULENT, MERCHANT_REQUEST` |
 | `refunds[].reference` | `string` |
 | `refunds[].refundId` | `int64` |
-| `refunds[].refundStatus` | `one of REQUESTED, AWAITING_APPROVAL, SUCCEEDED, REFUSED, NO_WALLET_TO_RECEIVE` |
+| `refunds[].refundStatus` | `one of REQUESTED, AWAITING_APPROVAL, SUCCEEDED, REFUSED` |
 | `refunds[].refusalReason` | `one of PAYMENT_NOT_PAID, PAYOUT_STARTED, REFUND_WINDOW_EXPIRED, REFUND_LIMIT_REACHED, REFUND_OVER_THE_PAYMENT, REFUNDABLE_AMOUNT_CHANGED, PAYMENT_DEBIT_NOT_IN_LEDGER, PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT, PAYMENT_DEBIT_OF_ANOTHER_PAYER, PAYMENT_REFUNDED_OTHERWISE, LEDGER_REFUSED, CLOSED_BY_STAFF, REFUNDS_DISABLED, REFUND_EVIDENCE_REQUIRED, REFUSED_BY_APPROVER` |
 | `refunds[].requestedAt` | `instant` |
 | `refunds[].requester` | `string` |
@@ -6068,7 +6046,7 @@ Response body: `object`
 | `refunds[].reason` | `one of REQUESTED_BY_CUSTOMER, DUPLICATE, FRAUDULENT, MERCHANT_REQUEST` |
 | `refunds[].reference` | `string` |
 | `refunds[].refundId` | `int64` |
-| `refunds[].refundStatus` | `one of REQUESTED, AWAITING_APPROVAL, SUCCEEDED, REFUSED, NO_WALLET_TO_RECEIVE` |
+| `refunds[].refundStatus` | `one of REQUESTED, AWAITING_APPROVAL, SUCCEEDED, REFUSED` |
 | `refunds[].refusalReason` | `one of PAYMENT_NOT_PAID, PAYOUT_STARTED, REFUND_WINDOW_EXPIRED, REFUND_LIMIT_REACHED, REFUND_OVER_THE_PAYMENT, REFUNDABLE_AMOUNT_CHANGED, PAYMENT_DEBIT_NOT_IN_LEDGER, PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT, PAYMENT_DEBIT_OF_ANOTHER_PAYER, PAYMENT_REFUNDED_OTHERWISE, LEDGER_REFUSED, CLOSED_BY_STAFF, REFUNDS_DISABLED, REFUND_EVIDENCE_REQUIRED, REFUSED_BY_APPROVER` |
 | `refunds[].requestedAt` | `instant` |
 | `refunds[].requester` | `string` |
@@ -6457,7 +6435,7 @@ Query parameters:
 | --- | --- | --- |
 | `before` | `int64` | no |
 | `size` | `int32` | no |
-| `status` | `one of REQUESTED, AWAITING_APPROVAL, SUCCEEDED, REFUSED, NO_WALLET_TO_RECEIVE` | yes |
+| `status` | `one of REQUESTED, AWAITING_APPROVAL, SUCCEEDED, REFUSED` | yes |
 
 Request body: none
 
@@ -6485,7 +6463,7 @@ Response body: `object`
 | `refunds[].reason` | `one of REQUESTED_BY_CUSTOMER, DUPLICATE, FRAUDULENT, MERCHANT_REQUEST` |
 | `refunds[].reference` | `string` |
 | `refunds[].refundId` | `int64` |
-| `refunds[].refundStatus` | `one of REQUESTED, AWAITING_APPROVAL, SUCCEEDED, REFUSED, NO_WALLET_TO_RECEIVE` |
+| `refunds[].refundStatus` | `one of REQUESTED, AWAITING_APPROVAL, SUCCEEDED, REFUSED` |
 | `refunds[].refusalReason` | `one of PAYMENT_NOT_PAID, PAYOUT_STARTED, REFUND_WINDOW_EXPIRED, REFUND_LIMIT_REACHED, REFUND_OVER_THE_PAYMENT, REFUNDABLE_AMOUNT_CHANGED, PAYMENT_DEBIT_NOT_IN_LEDGER, PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT, PAYMENT_DEBIT_OF_ANOTHER_PAYER, PAYMENT_REFUNDED_OTHERWISE, LEDGER_REFUSED, CLOSED_BY_STAFF, REFUNDS_DISABLED, REFUND_EVIDENCE_REQUIRED, REFUSED_BY_APPROVER` |
 | `refunds[].requestedAt` | `instant` |
 | `refunds[].requester` | `string` |
@@ -6497,7 +6475,7 @@ Query parameters:
 
 | Name | Type | Required |
 | --- | --- | --- |
-| `status` | `one of REQUESTED, AWAITING_APPROVAL, SUCCEEDED, REFUSED, NO_WALLET_TO_RECEIVE` | yes |
+| `status` | `one of REQUESTED, AWAITING_APPROVAL, SUCCEEDED, REFUSED` | yes |
 
 Request body: none
 
@@ -7305,7 +7283,7 @@ Response body: `object`
 | `reason` | `one of REQUESTED_BY_CUSTOMER, DUPLICATE, FRAUDULENT, MERCHANT_REQUEST` |
 | `reference` | `string` |
 | `refundId` | `int64` |
-| `refundStatus` | `one of REQUESTED, AWAITING_APPROVAL, SUCCEEDED, REFUSED, NO_WALLET_TO_RECEIVE` |
+| `refundStatus` | `one of REQUESTED, AWAITING_APPROVAL, SUCCEEDED, REFUSED` |
 | `refusalReason` | `one of PAYMENT_NOT_PAID, PAYOUT_STARTED, REFUND_WINDOW_EXPIRED, REFUND_LIMIT_REACHED, REFUND_OVER_THE_PAYMENT, REFUNDABLE_AMOUNT_CHANGED, PAYMENT_DEBIT_NOT_IN_LEDGER, PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT, PAYMENT_DEBIT_OF_ANOTHER_PAYER, PAYMENT_REFUNDED_OTHERWISE, LEDGER_REFUSED, CLOSED_BY_STAFF, REFUNDS_DISABLED, REFUND_EVIDENCE_REQUIRED, REFUSED_BY_APPROVER` |
 | `requestedAt` | `instant` |
 | `requester` | `string` |
@@ -7659,7 +7637,7 @@ Response body: `object`
 | `reason` | `one of REQUESTED_BY_CUSTOMER, DUPLICATE, FRAUDULENT, MERCHANT_REQUEST` |
 | `reference` | `string` |
 | `refundId` | `int64` |
-| `refundStatus` | `one of REQUESTED, AWAITING_APPROVAL, SUCCEEDED, REFUSED, NO_WALLET_TO_RECEIVE` |
+| `refundStatus` | `one of REQUESTED, AWAITING_APPROVAL, SUCCEEDED, REFUSED` |
 | `refusalReason` | `one of PAYMENT_NOT_PAID, PAYOUT_STARTED, REFUND_WINDOW_EXPIRED, REFUND_LIMIT_REACHED, REFUND_OVER_THE_PAYMENT, REFUNDABLE_AMOUNT_CHANGED, PAYMENT_DEBIT_NOT_IN_LEDGER, PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT, PAYMENT_DEBIT_OF_ANOTHER_PAYER, PAYMENT_REFUNDED_OTHERWISE, LEDGER_REFUSED, CLOSED_BY_STAFF, REFUNDS_DISABLED, REFUND_EVIDENCE_REQUIRED, REFUSED_BY_APPROVER` |
 | `requestedAt` | `instant` |
 | `requester` | `string` |
@@ -7697,47 +7675,7 @@ Response body: `object`
 | `reason` | `one of REQUESTED_BY_CUSTOMER, DUPLICATE, FRAUDULENT, MERCHANT_REQUEST` |
 | `reference` | `string` |
 | `refundId` | `int64` |
-| `refundStatus` | `one of REQUESTED, AWAITING_APPROVAL, SUCCEEDED, REFUSED, NO_WALLET_TO_RECEIVE` |
-| `refusalReason` | `one of PAYMENT_NOT_PAID, PAYOUT_STARTED, REFUND_WINDOW_EXPIRED, REFUND_LIMIT_REACHED, REFUND_OVER_THE_PAYMENT, REFUNDABLE_AMOUNT_CHANGED, PAYMENT_DEBIT_NOT_IN_LEDGER, PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT, PAYMENT_DEBIT_OF_ANOTHER_PAYER, PAYMENT_REFUNDED_OTHERWISE, LEDGER_REFUSED, CLOSED_BY_STAFF, REFUNDS_DISABLED, REFUND_EVIDENCE_REQUIRED, REFUSED_BY_APPROVER` |
-| `requestedAt` | `instant` |
-| `requester` | `string` |
-| `requesterKind` | `one of MERCHANT_KEY, MEMBER, STAFF` |
-
-### POST `/settlement/refunds/{refundId}/close`
-
-`POST /settlement/refunds/{refundId}/close` ends a `NO_WALLET_TO_RECEIVE` refund as `REFUSED` with `CLOSED_BY_STAFF`. It first keeps the reason and the reference in `review_action` as `REFUND_CLOSE_STARTED`. Then it asks the ledger to make the refund void with [`POST /ledger/refunds/void`](#post-ledgerrefundsvoid). A refund the ledger recorded is not closed and answers 409 `REFUND_IN_THE_LEDGER`: ask again finishes it as `SUCCEEDED`, except one sent before the ledger decided refunds. When the ledger does not say that the refund is void, the close answers 503 `REFUND_NOT_VOIDED` and the refund stays as it is. The same request can be sent again.
-
-Request body: `object`
-
-| Field | Type |
-| --- | --- |
-| `reason` | `string` |
-| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
-| `reference` | `string` |
-
-Response body: `object`
-
-| Field | Type |
-| --- | --- |
-| `afterPayout` | `boolean` |
-| `amount` | `int64` |
-| `approvalReason` | `one of DAILY_AMOUNT_LIMIT, DAILY_COUNT_LIMIT` |
-| `concludedAt` | `instant` |
-| `ledgerDefectAt` | `instant` |
-| `feeBack` | `int64` |
-| `ledgerEntryKey` | `string` |
-| `memo` | `string` |
-| `merchantId` | `string` |
-| `merchantShare` | `int64` |
-| `orderId` | `string` |
-| `payerId` | `string` |
-| `paymentId` | `int64` |
-| `paymentPublicId` | `string` |
-| `publicId` | `string` |
-| `reason` | `one of REQUESTED_BY_CUSTOMER, DUPLICATE, FRAUDULENT, MERCHANT_REQUEST` |
-| `reference` | `string` |
-| `refundId` | `int64` |
-| `refundStatus` | `one of REQUESTED, AWAITING_APPROVAL, SUCCEEDED, REFUSED, NO_WALLET_TO_RECEIVE` |
+| `refundStatus` | `one of REQUESTED, AWAITING_APPROVAL, SUCCEEDED, REFUSED` |
 | `refusalReason` | `one of PAYMENT_NOT_PAID, PAYOUT_STARTED, REFUND_WINDOW_EXPIRED, REFUND_LIMIT_REACHED, REFUND_OVER_THE_PAYMENT, REFUNDABLE_AMOUNT_CHANGED, PAYMENT_DEBIT_NOT_IN_LEDGER, PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT, PAYMENT_DEBIT_OF_ANOTHER_PAYER, PAYMENT_REFUNDED_OTHERWISE, LEDGER_REFUSED, CLOSED_BY_STAFF, REFUNDS_DISABLED, REFUND_EVIDENCE_REQUIRED, REFUSED_BY_APPROVER` |
 | `requestedAt` | `instant` |
 | `requester` | `string` |
@@ -7775,7 +7713,7 @@ Response body: `object`
 | `reason` | `one of REQUESTED_BY_CUSTOMER, DUPLICATE, FRAUDULENT, MERCHANT_REQUEST` |
 | `reference` | `string` |
 | `refundId` | `int64` |
-| `refundStatus` | `one of REQUESTED, AWAITING_APPROVAL, SUCCEEDED, REFUSED, NO_WALLET_TO_RECEIVE` |
+| `refundStatus` | `one of REQUESTED, AWAITING_APPROVAL, SUCCEEDED, REFUSED` |
 | `refusalReason` | `one of PAYMENT_NOT_PAID, PAYOUT_STARTED, REFUND_WINDOW_EXPIRED, REFUND_LIMIT_REACHED, REFUND_OVER_THE_PAYMENT, REFUNDABLE_AMOUNT_CHANGED, PAYMENT_DEBIT_NOT_IN_LEDGER, PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT, PAYMENT_DEBIT_OF_ANOTHER_PAYER, PAYMENT_REFUNDED_OTHERWISE, LEDGER_REFUSED, CLOSED_BY_STAFF, REFUNDS_DISABLED, REFUND_EVIDENCE_REQUIRED, REFUSED_BY_APPROVER` |
 | `requestedAt` | `instant` |
 | `requester` | `string` |

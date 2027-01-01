@@ -11,8 +11,7 @@ use crate::{
     adapter::metrics::{MerchantReconciliationGauges, UnpaidGauges},
     application::{
         Admitted, ApiKeys, Claimed, MerchantReconciliations, Merchants, Payments, Payouts,
-        REFUND_CLOSE_STARTED, RefundActed, Refunds, Sessions, StaffRefundAction, StoreFailed,
-        Swept, UnpaidPage,
+        REFUND_ASK_AGAIN, RefundActed, Refunds, Sessions, StoreFailed, Swept, UnpaidPage,
     },
     domain::{
         Admission, AdmissionRequest, BankAccount, BankRefusal, BatchPayout, Bucket, BusinessNumber,
@@ -147,9 +146,9 @@ macro_rules! refund_open {
     () => {
         "(payment.payout_owed IS NULL AND (EXISTS (SELECT 1 FROM refund \
          WHERE refund.payment_id = payment.payment_id \
-           AND refund.refund_status IN ('REQUESTED', 'AWAITING_APPROVAL', 'NO_WALLET_TO_RECEIVE')) \
+           AND refund.refund_status IN ('REQUESTED', 'AWAITING_APPROVAL')) \
          OR EXISTS (SELECT 1 FROM refund WHERE refund.merchant_id = payment.franchise_id AND refund.after_payout \
-           AND refund.refund_status IN ('REQUESTED', 'AWAITING_APPROVAL', 'NO_WALLET_TO_RECEIVE'))))"
+           AND refund.refund_status IN ('REQUESTED', 'AWAITING_APPROVAL'))))"
     };
 }
 
@@ -214,12 +213,12 @@ macro_rules! balance_negative_of_an_unpaid_payment {
               HAVING CASE WHEN sum(waiting.payout - waiting.refunded_amount + waiting.refunded_fee) < ",
             refunded_after_payout!(
                 "waiting.franchise_id",
-                "('REQUESTED', 'AWAITING_APPROVAL', 'SUCCEEDED', 'NO_WALLET_TO_RECEIVE')"
+                "('REQUESTED', 'AWAITING_APPROVAL', 'SUCCEEDED')"
             ),
             " THEN sum(waiting.payout - waiting.refunded_amount + waiting.refunded_fee) < ",
             owed_by_merchant!(
                 "waiting.franchise_id",
-                "('REQUESTED', 'AWAITING_APPROVAL', 'SUCCEEDED', 'NO_WALLET_TO_RECEIVE')"
+                "('REQUESTED', 'AWAITING_APPROVAL', 'SUCCEEDED')"
             ),
             " ELSE false END))"
         )
@@ -235,10 +234,7 @@ macro_rules! balance_negative_of_the_merchant {
             " AND refund.after_payout) THEN ",
             owed_to_merchant!($merchant),
             " < ",
-            owed_by_merchant!(
-                $merchant,
-                "('REQUESTED', 'AWAITING_APPROVAL', 'SUCCEEDED', 'NO_WALLET_TO_RECEIVE')"
-            ),
+            owed_by_merchant!($merchant, "('REQUESTED', 'AWAITING_APPROVAL', 'SUCCEEDED')"),
             " ELSE false END))"
         )
     };
@@ -269,7 +265,7 @@ macro_rules! discard_the_quote_where {
             $never_tried,
             " AND NOT EXISTS (SELECT 1 FROM refund WHERE refund.payment_id = payment.payment_id \
                                 AND refund.after_payout \
-                                AND refund.refund_status IN ('REQUESTED', 'AWAITING_APPROVAL', 'SUCCEEDED', 'NO_WALLET_TO_RECEIVE') \
+                                AND refund.refund_status IN ('REQUESTED', 'AWAITING_APPROVAL', 'SUCCEEDED') \
                                 AND (NOT $2 OR refund.refund_status = 'SUCCEEDED' \
                                      OR refund.line_mode = 'LEGACY' \
                                      OR (refund.line_mode IS NULL AND refund.ledger_attempts > 0)))"
@@ -565,10 +561,10 @@ pub const PAYMENT_BOOKS: &str = "SELECT franchise_id, \
                        FROM payout_batch_payment linked JOIN payout_batch USING (batch_id) \
                        GROUP BY linked.payment_id) batches USING (payment_id) LEFT JOIN LATERAL ( \
                        SELECT sum(merchant_share) FILTER (WHERE refund_status = 'REQUESTED' AND NOT after_payout) AS shares_in_flight, \
-                              sum(merchant_share) FILTER (WHERE refund_status IN ('AWAITING_APPROVAL', 'NO_WALLET_TO_RECEIVE') \
+                              sum(merchant_share) FILTER (WHERE refund_status = 'AWAITING_APPROVAL' \
                                                             AND NOT after_payout) AS shares_unrecorded, \
                               sum(fee_back) FILTER (WHERE refund_status = 'REQUESTED') AS fees_back_in_flight, \
-                              sum(fee_back) FILTER (WHERE refund_status IN ('AWAITING_APPROVAL', 'NO_WALLET_TO_RECEIVE')) AS fees_back_unrecorded, \
+                              sum(fee_back) FILTER (WHERE refund_status = 'AWAITING_APPROVAL') AS fees_back_unrecorded, \
                               count(*) FILTER (WHERE refund_status = 'SUCCEEDED' AND merchant_share > 0) AS refund_entries, \
                               count(*) FILTER (WHERE refund_status = 'REQUESTED' AND merchant_share > 0) AS refund_entries_in_flight, \
                               sum(merchant_share) FILTER (WHERE refund_status <> 'REFUSED' AND after_payout) AS after_shares, \
@@ -666,7 +662,7 @@ impl PgStore {
             " < ",
             owed_by_merchant!(
                 "merchant.merchant_id",
-                "('REQUESTED', 'AWAITING_APPROVAL', 'SUCCEEDED', 'NO_WALLET_TO_RECEIVE')"
+                "('REQUESTED', 'AWAITING_APPROVAL', 'SUCCEEDED')"
             ),
             " AS negative FROM merchant \
              WHERE merchant.negative_balance_since IS NOT NULL \
@@ -685,7 +681,7 @@ impl PgStore {
             "::bigint AS owed, ",
             owed_by_merchant!(
                 "merchant.merchant_id",
-                "('REQUESTED', 'AWAITING_APPROVAL', 'SUCCEEDED', 'NO_WALLET_TO_RECEIVE')"
+                "('REQUESTED', 'AWAITING_APPROVAL', 'SUCCEEDED')"
             ),
             "::bigint AS receivable, \
              merchant.negative_balance_since < now() - make_interval(secs => $1) AS overdue \
@@ -966,7 +962,7 @@ async fn discard_the_quote(
         sqlx::query(
             "UPDATE refund SET after_payout = false \
              WHERE payment_id = $1 AND after_payout \
-               AND refund_status IN ('REQUESTED', 'AWAITING_APPROVAL', 'NO_WALLET_TO_RECEIVE')",
+               AND refund_status IN ('REQUESTED', 'AWAITING_APPROVAL')",
         )
         .bind(payment_id)
         .execute(&mut **transaction)
@@ -1452,7 +1448,7 @@ async fn used_in_a_day(
     let row = sqlx::query(
         "SELECT coalesce(sum(amount), 0)::bigint AS amount, count(*) AS count FROM refund \
          WHERE merchant_id = $1 AND requested_at > now() - interval '24 hours' \
-           AND refund_status IN ('REQUESTED', 'SUCCEEDED', 'NO_WALLET_TO_RECEIVE')",
+           AND refund_status IN ('REQUESTED', 'SUCCEEDED')",
     )
     .bind(merchant)
     .fetch_one(&mut **transaction)
@@ -3266,7 +3262,7 @@ impl Refunds for PgStore {
     async fn refunds_sent_before(&self) -> Result<Vec<i64>, StoreFailed> {
         sqlx::query_scalar(
             "SELECT refund_id FROM refund \
-             WHERE refund_status IN ('REQUESTED', 'NO_WALLET_TO_RECEIVE') AND ledger_attempts > 0 \
+             WHERE refund_status = 'REQUESTED' AND ledger_attempts > 0 \
                AND line_mode IS DISTINCT FROM 'LEDGER' \
              ORDER BY refund_id LIMIT $1",
         )
@@ -3350,18 +3346,6 @@ impl Refunds for PgStore {
                     ))
                     .bind(id)
                     .bind(refusal.as_str()),
-                )
-                .await?
-            }
-            RefundLedgerAnswer::NoWalletToReceive => {
-                refund_moved(
-                    &mut transaction,
-                    sqlx::query(concat!(
-                        "UPDATE refund SET refund_status = 'NO_WALLET_TO_RECEIVE', \
-                         ledger_defect_at = NULL WHERE refund_id = $1 RETURNING ",
-                        refund_columns!()
-                    ))
-                    .bind(id),
                 )
                 .await?
             }
@@ -3479,11 +3463,9 @@ impl Refunds for PgStore {
             .row(sqlx::query(
                 "SELECT count(*) FILTER (WHERE refund_status = 'REQUESTED') AS requested, \
                  coalesce(extract(epoch FROM now() - min(requested_at) FILTER (WHERE refund_status = 'REQUESTED')), 0)::bigint AS requested_age, \
-                 count(*) FILTER (WHERE refund_status = 'NO_WALLET_TO_RECEIVE') AS no_wallet, \
-                 coalesce(extract(epoch FROM now() - min(requested_at) FILTER (WHERE refund_status = 'NO_WALLET_TO_RECEIVE')), 0)::bigint AS no_wallet_age, \
                  count(*) FILTER (WHERE refund_status = 'AWAITING_APPROVAL') AS awaiting, \
                  coalesce(extract(epoch FROM now() - min(requested_at) FILTER (WHERE refund_status = 'AWAITING_APPROVAL')), 0)::bigint AS awaiting_age \
-                 FROM refund WHERE refund_status IN ('REQUESTED', 'NO_WALLET_TO_RECEIVE', 'AWAITING_APPROVAL')",
+                 FROM refund WHERE refund_status IN ('REQUESTED', 'AWAITING_APPROVAL')",
             ))
             .await?
             .ok_or_else(|| unreadable("refund_status"))?;
@@ -3491,84 +3473,32 @@ impl Refunds for PgStore {
         Ok(OpenRefunds {
             requested: whole("requested")?,
             oldest_requested_age_seconds: whole("requested_age")?,
-            no_wallet_to_receive: whole("no_wallet")?,
-            oldest_no_wallet_age_seconds: whole("no_wallet_age")?,
             awaiting_approval: whole("awaiting")?,
             oldest_awaiting_approval_age_seconds: whole("awaiting_age")?,
         })
     }
 
-    async fn start_refund_close(
-        &self,
-        id: i64,
-        reason: &Reason,
-    ) -> Result<RefundActed, StoreFailed> {
+    async fn ask_refund_again(&self, id: i64, reason: &Reason) -> Result<RefundActed, StoreFailed> {
         let mut transaction = self.database.begin().await.map_err(failed)?;
         let Some(held) = lock_payment_of_refund(&mut transaction, id).await? else {
             return Ok(RefundActed::NotWaiting);
         };
-        if held.status != RefundStatus::NoWalletToReceive {
-            return Ok(RefundActed::NotWaiting);
-        }
-        if reason.reference.is_none() {
-            return Ok(RefundActed::EvidenceRequired);
-        }
-        keep_refund_action(&mut transaction, &held, REFUND_CLOSE_STARTED, reason).await?;
-        transaction.commit().await.map_err(failed)?;
-        Ok(RefundActed::Acted(Box::new(held)))
-    }
-
-    async fn note_refund_action(
-        &self,
-        id: i64,
-        action: StaffRefundAction,
-        reason: &Reason,
-    ) -> Result<RefundActed, StoreFailed> {
-        let mut transaction = self.database.begin().await.map_err(failed)?;
-        let Some(held) = lock_payment_of_refund(&mut transaction, id).await? else {
-            return Ok(RefundActed::NotWaiting);
-        };
-        if held.status == RefundStatus::NoWalletToReceive && reason.reference.is_none() {
-            return Ok(RefundActed::EvidenceRequired);
-        }
-        if action == StaffRefundAction::AskAgain
-            && sent_before_the_turn(&mut transaction, id).await?
+        if held.status != RefundStatus::Requested
+            || sent_before_the_turn(&mut transaction, id).await?
         {
             return Ok(RefundActed::NotWaiting);
         }
-        let acted = match (action, held.status) {
-            (
-                StaffRefundAction::AskAgain,
-                RefundStatus::NoWalletToReceive | RefundStatus::Requested,
-            ) => {
-                refund_moved(
-                    &mut transaction,
-                    sqlx::query(concat!(
-                        "UPDATE refund SET refund_status = 'REQUESTED', last_tried_at = now(), \
-                         ledger_defect_at = NULL WHERE refund_id = $1 RETURNING ",
-                        refund_columns!()
-                    ))
-                    .bind(id),
-                )
-                .await?
-            }
-            (StaffRefundAction::Close, RefundStatus::NoWalletToReceive) => {
-                give_back(&mut transaction, &held).await?;
-                refund_moved(
-                    &mut transaction,
-                    sqlx::query(concat!(
-                        "UPDATE refund SET refund_status = 'REFUSED', refusal_reason = $2, \
-                         concluded_at = now() WHERE refund_id = $1 RETURNING ",
-                        refund_columns!()
-                    ))
-                    .bind(id)
-                    .bind(RefundRefusal::ClosedByStaff.as_str()),
-                )
-                .await?
-            }
-            _ => return Ok(RefundActed::NotWaiting),
-        };
-        keep_refund_action(&mut transaction, &held, action.as_str(), reason).await?;
+        let acted = refund_moved(
+            &mut transaction,
+            sqlx::query(concat!(
+                "UPDATE refund SET last_tried_at = now(), ledger_defect_at = NULL \
+                 WHERE refund_id = $1 RETURNING ",
+                refund_columns!()
+            ))
+            .bind(id),
+        )
+        .await?;
+        keep_refund_action(&mut transaction, &held, REFUND_ASK_AGAIN, reason).await?;
         webhooks::publish_refund_event(&mut transaction, Some(held.status), &acted).await?;
         transaction.commit().await.map_err(failed)?;
         Ok(RefundActed::Acted(Box::new(acted)))

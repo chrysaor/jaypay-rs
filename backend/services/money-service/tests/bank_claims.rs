@@ -20,11 +20,6 @@ async fn paid_out(money: &Money) -> (String, String) {
     (payment.to_owned(), merchant)
 }
 
-fn paid_twice(payment: &str, merchant: &str, transfer: &str, amount: i64) -> String {
-    json!({"requestId": transfer, "paymentId": payment, "merchantId": merchant, "amount": amount})
-        .to_string()
-}
-
 fn recovered(transfer: &str, staff: &str) -> String {
     json!({
         "requestId": transfer,
@@ -48,28 +43,16 @@ fn claims(reconciled: &Value) -> (i64, i64, i64, i64, i64) {
 }
 
 #[tokio::test]
-async fn a_second_transfer_of_a_payout_is_booked_once_as_a_claim_on_the_merchant() {
+async fn a_second_transfer_of_a_payout_that_0_23_0_booked_is_counted_as_a_claim_on_the_merchant() {
     let money = Money::start().await;
     let (payment, merchant) = paid_out(&money).await;
     let transfer = format!("payout-{}", new_request_id());
     let (bank, ..) = claims(&money.reconciliation().await);
 
-    let (status, first) = money
-        .post_json(
-            "/ledger/bank-claims/paid-twice",
-            &paid_twice(&payment, &merchant, &transfer, SENT),
-        )
-        .await;
-    let (_, again) = money
-        .post_json(
-            "/ledger/bank-claims/paid-twice",
-            &paid_twice(&payment, &merchant, &transfer, SENT),
-        )
+    money
+        .paid_twice_as_0_23_0_booked_it(&payment, &merchant, &transfer, SENT)
         .await;
 
-    assert_eq!(status, StatusCode::OK, "{first}");
-    assert_eq!(first["status"], "RECOVERABLE", "{first}");
-    assert_eq!(again["status"], "RECOVERABLE", "{again}");
     assert_eq!(
         claims(&money.reconciliation().await),
         (bank - SENT, SENT, SENT, 0, 0)
@@ -87,47 +70,13 @@ async fn a_second_transfer_of_a_payout_is_booked_once_as_a_claim_on_the_merchant
 }
 
 #[tokio::test]
-async fn a_second_transfer_is_refused_for_a_payout_the_ledger_has_not_confirmed_or_for_another_amount()
- {
-    let money = Money::start().await;
-    let (payment, merchant) = paid_out(&money).await;
-    let before = claims(&money.reconciliation().await);
-
-    for (body, error) in [
-        (
-            paid_twice("72", &merchant, "payout-a", SENT),
-            "PAYOUT_NOT_CONFIRMED",
-        ),
-        (
-            paid_twice(&payment, &merchant, "payout-b", SENT + 1),
-            "NOT_THE_AMOUNT_OF_THE_PAYOUT",
-        ),
-        (
-            paid_twice(&payment, "999999", "payout-c", SENT),
-            "NOT_THE_MERCHANT_OF_THE_PAYOUT",
-        ),
-    ] {
-        let (status, refused) = money
-            .post_json("/ledger/bank-claims/paid-twice", &body)
-            .await;
-        assert_eq!(status, StatusCode::CONFLICT, "{refused}");
-        assert_eq!(refused["error"], error, "{refused}");
-    }
-
-    assert_eq!(claims(&money.reconciliation().await), before);
-}
-
-#[tokio::test]
 async fn a_claim_marked_as_recovered_books_the_money_back_once_and_keeps_who_said_so() {
     let money = Money::start().await;
     let (payment, merchant) = paid_out(&money).await;
     let transfer = format!("payout-{}", new_request_id());
     let (bank, ..) = claims(&money.reconciliation().await);
     money
-        .post_json(
-            "/ledger/bank-claims/paid-twice",
-            &paid_twice(&payment, &merchant, &transfer, SENT),
-        )
+        .paid_twice_as_0_23_0_booked_it(&payment, &merchant, &transfer, SENT)
         .await;
 
     let (status, first) = money

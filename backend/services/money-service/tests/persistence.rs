@@ -198,6 +198,9 @@ INSERT INTO cash_item (account, currency, side, transaction_number, statement_da
 SELECT 'settlement', 'KRW', 'BANK', number, '2026-01-11', 1, request_id, 500, now(), '2026-01-11', 'UNMATCHED' \
 FROM unnest(ARRAY['recharge-x', 'recharge-x-refund', 'recharge-', 'recharge--refund', 'payout-12']) \
   WITH ORDINALITY AS line (request_id, number); \
+INSERT INTO payout_obligation (payment_id, debit_request_id, entry_key, merchant_id, owed, \
+  offset_kept, sent, provenance) \
+VALUES (12, 'payment-12-decrease', 'payout:12', 5, 500, 0, 500, 'VERIFIED_LEGACY'); \
 SET session_replication_role = origin";
 
 #[tokio::test]

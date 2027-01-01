@@ -1,7 +1,7 @@
 use std::time::Instant;
 
 use money_service::domain::Entry;
-use support::{asked, sealed_draft};
+use support::{THE_OLD_PAYOUT_TABLES_ARE_DROPPED, asked, sealed_draft};
 
 use super::{
     days::{KEPT_AS_THE_FIRST, balanced},
@@ -18,7 +18,7 @@ const HOLD: &str = "INSERT INTO payout_batch_evidence (batch_id, kind, held_beca
      SELECT batch_id, 'HOLD', 'TOLD_BY_BANKING', 'HOLD', 1, 1, 'NOTHING' FROM payout_batch";
 
 fn request() -> String {
-    format!("payout-batch-{BATCH}")
+    request_of_the_batch(BATCH)
 }
 
 fn moved() -> String {
@@ -37,20 +37,54 @@ fn the_return() -> (String, i64, String) {
     (RETURN_REQUEST.to_owned(), RETURN_NUMBER, returned())
 }
 
+pub(super) fn batch_of(payment: i64) -> String {
+    format!("0198a000-0000-7000-8000-{payment:012}")
+}
+
+pub(super) fn request_of_the_batch(batch: &str) -> String {
+    format!("payout-batch-{batch}")
+}
+
+pub(super) struct Moved<'a> {
+    pub(super) batch: &'a str,
+    pub(super) merchant: i64,
+    pub(super) sent: i64,
+    pub(super) number: i64,
+    pub(super) at: &'a str,
+}
+
 impl Books {
-    async fn batch_moved(&self, at: &str) {
+    pub(super) async fn batch_moved_as(&self, moved: &Moved<'_>) {
+        let Moved {
+            batch,
+            merchant,
+            sent,
+            number,
+            at,
+        } = *moved;
         self.sql(&format!(
             "{}; \
              INSERT INTO payout_batch (batch_id, merchant_id, currency, payout_day, amount, payments, \
-               closed_at, closed_as) VALUES ('{BATCH}', 5, 'KRW', '2026-01-01', {SENT}, 3, now(), 'MOVED'); \
+               closed_at, closed_as) VALUES ('{batch}', {merchant}, 'KRW', '2026-01-01', {sent}, 3, now(), 'MOVED'); \
              INSERT INTO payout_batch_reservation (batch_id, attempt_key, account_id, amount, incarnation, \
-               control_revision, round_id) VALUES ('{BATCH}', '{}', 9, {SENT}, '{BATCH}', 1, 1); \
+               control_revision, round_id) VALUES ('{batch}', '{}', 9, {sent}, '{batch}', 1, 1); \
              INSERT INTO payout_batch_evidence (batch_id, kind, transaction_number) \
-               VALUES ('{BATCH}', 'MOVEMENT', {NUMBER}); {}",
-            sealed_draft(BATCH, 5, "2026-01-01", SENT, 3),
-            request(),
-            pairing::posting(&Entry::batch_moved(BATCH, SENT), at, "KRW"),
+               VALUES ('{batch}', 'MOVEMENT', {number}); {}",
+            sealed_draft(batch, merchant, "2026-01-01", sent, 3),
+            request_of_the_batch(batch),
+            pairing::posting(&Entry::batch_moved(batch, sent), at, "KRW"),
         ))
+        .await;
+    }
+
+    async fn batch_moved(&self, at: &str) {
+        self.batch_moved_as(&Moved {
+            batch: BATCH,
+            merchant: 5,
+            sent: SENT,
+            number: NUMBER,
+            at,
+        })
         .await;
     }
 
@@ -105,6 +139,35 @@ async fn the_entry_of_a_batch_closes_with_the_one_line_that_sent_it_also_when_it
         assert_eq!(turned(&pass).await, WHOLE);
         assert_eq!(books.written().await, written);
     }
+}
+
+#[tokio::test]
+async fn a_top_up_and_a_batch_are_matched_once_the_tables_of_the_payouts_sent_alone_are_dropped() {
+    let (books, pass) = Books::pinned_on(&[]).await;
+    books.sql(THE_OLD_PAYOUT_TABLES_ARE_DROPPED).await;
+    books.bank.issue_lines(
+        D1,
+        1,
+        OPENING,
+        &[(NUMBER, &request(), -SENT), (NUMBER + 1, "recharge-a", 300)],
+    );
+    books.batch_moved(NOON_OF_D1).await;
+    books.top_up("a", 300, NOON_OF_D1).await;
+    books
+        .compared_with(D1, 300 - SENT, [0, -SENT, 300], KEPT_AS_THE_FIRST)
+        .await;
+
+    looked(&pass).await;
+
+    assert_eq!(books.open_items().await, []);
+    assert_eq!(
+        books.matched().await,
+        [
+            the_movement(),
+            ("recharge-a".to_owned(), NUMBER + 1, "a".to_owned())
+        ]
+    );
+    assert_eq!(books.results().await, [balanced(D1, 1, "SAME")]);
 }
 
 #[tokio::test]

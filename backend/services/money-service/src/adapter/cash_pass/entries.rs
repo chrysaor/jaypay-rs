@@ -12,7 +12,7 @@ use crate::{
     domain::{
         Account, AccountType, BatchStep, Entry, Line,
         cash_match::{
-            expected::{Posted, Unnamed, payout_confirmed_by, request_of},
+            expected::{Posted, Unnamed, request_of},
             inside::key_of_an_entry,
         },
         checkpoint::PostingXid,
@@ -60,9 +60,6 @@ const LINES_OF_THE_BANK_ENTRIES: &str = "SELECT entry.entry_key, entry.recorded_
      WHERE entry.entry_key = ANY($1) AND EXISTS (SELECT 1 FROM ledger_line bank \
        WHERE bank.entry_key = entry.entry_key AND bank.account_type = 'BANK') \
      ORDER BY line.line_id";
-
-const RESERVED: &str = "SELECT payment_id::text AS payment_id, attempt_key FROM payout_reservation \
-     WHERE payment_id = ANY($1)";
 
 const RETURNED: &str = "SELECT batch_id, return_request_id FROM payout_batch_evidence \
      WHERE batch_id = ANY($1) AND kind = 'RETURN'";
@@ -112,16 +109,6 @@ pub async fn bank_movements(
             }),
         );
     }
-    let payments: Vec<i64> = entries
-        .keys()
-        .filter_map(|key| payout_confirmed_by(key)?.parse().ok())
-        .collect();
-    let reserved: HashMap<String, String> = sqlx::query_as(RESERVED)
-        .bind(&payments)
-        .fetch_all(&mut *connection)
-        .await?
-        .into_iter()
-        .collect();
     let batches: Vec<Uuid> = entries
         .keys()
         .filter_map(|key| Entry::bank_step_of_a_batch(key))
@@ -150,9 +137,6 @@ pub async fn bank_movements(
             let found = entry.map_or((Err(Unnamed::FamilyNamesNoRequest), None), |entry| {
                 let posted = Posted {
                     entry: &entry,
-                    reserved_as: payout_confirmed_by(key)
-                        .and_then(|payment_id| reserved.get(payment_id))
-                        .map(String::as_str),
                     refunds: refunds.get(key).map(String::as_str),
                     returned_as: Entry::bank_step_of_a_batch(key)
                         .and_then(|(_, batch_id)| returned.get(&batch_id))

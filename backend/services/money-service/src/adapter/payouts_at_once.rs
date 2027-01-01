@@ -11,7 +11,7 @@ use super::{
 };
 use crate::{
     application::{DebitKept, KeptPayout, NewPayout, PayoutsAtOnce, RECORDED, StoreFailed},
-    domain::{Entry, ObligationProvenance, PayoutObligation},
+    domain::{Entry, PayoutObligation},
     ledger::{Recorded, Scope},
 };
 
@@ -32,6 +32,7 @@ const PAID_UNDER: &str =
 const REFUNDS_BEFORE_THE_PAYOUT: &str = "SELECT debit_request_id, entry_key FROM payment_refund \
      WHERE debit_request_id = ANY($1) AND NOT after_payout ORDER BY entry_key";
 
+const RECORDED_WITH_ITS_OBLIGATION: &str = "LIVE";
 const NOTE_OBLIGATIONS: &str = "WITH noted AS ( \
        INSERT INTO payout_obligation \
            (payment_id, debit_request_id, entry_key, merchant_id, owed, offset_kept, sent, fee, provenance, \
@@ -232,7 +233,7 @@ async fn note_obligations(
         .collect::<Result<Vec<_>, _>>()?;
     let keys = of(payouts, |kept| kept.entry_key.as_str());
     let noted: Vec<ObligationRow> = sqlx::query_as(NOTE_OBLIGATIONS)
-        .bind(ObligationProvenance::Live.name())
+        .bind(RECORDED_WITH_ITS_OBLIGATION)
         .bind(payments)
         .bind(of(payouts, |kept| kept.debit_request_id.as_str()))
         .bind(&keys)
@@ -241,11 +242,6 @@ async fn note_obligations(
         .bind(of(payouts, |kept| kept.offset))
         .bind(payouts.iter().map(|payout| payout.fee).collect::<Vec<_>>())
         .fetch_all(&mut *connection)
-        .await
-        .map_err(failed)?;
-    sqlx::query("DELETE FROM payout_obligation_unproven WHERE entry_key = ANY($1)")
-        .bind(&keys)
-        .execute(connection)
         .await
         .map_err(failed)?;
     Ok(noted
