@@ -14,8 +14,8 @@ FEE_BASIS_POINTS = 300
 RECONCILIATIONS_THAT_DID_NOT_PASS = (
     "SELECT count(*) FROM ledger_reconciliation_run WHERE outcome <> 'RUNNING' "
     "AND (outcome <> 'COMPLETED' OR result NOT IN ('PASS', 'NOT_APPLICABLE'))")
-ROUNDS_DECIDED = ("SELECT count(DISTINCT instance) FROM ledger_reconciliation_run WHERE reason = 'SCHEDULED' AND result = 'PASS' "
-                  "AND payout_round_id IS NOT NULL AND ended_at > '{lifted}'")
+ROUNDS_DECIDED = ("SELECT instance, count(*) FROM ledger_reconciliation_run WHERE reason = 'SCHEDULED' AND result = 'PASS' "
+                  "AND payout_round_id IS NOT NULL AND ended_at > '{lifted}' GROUP BY instance")
 LAST_RECONCILIATION = "SELECT result FROM ledger_reconciliation_run WHERE outcome <> 'RUNNING' ORDER BY started_at DESC LIMIT 1"
 SETTLEMENT_STEPS = ["SETTLEMENT_STARTED", "MERCHANT_PAID_OUT", "PAYMENT_SETTLED"]
 
@@ -65,6 +65,7 @@ class Batches:
             ("pay the eligible merchants by batch after 09:00", self.pay_by_batch),
             ("settle a payment that an offset takes whole without the bank", self.settle_without_a_transfer),
             ("find no new batch on a Saturday", self.find_no_batch_on_a_saturday),
+            ("let each instance of the ledger decide a round", self.each_ledger_decides_a_round),
             ("count the invariants", self.count_the_invariants),
         ]
 
@@ -386,6 +387,26 @@ class Batches:
         expect(made(), before, "the batches after two runs on a Saturday")
         expect(self.statuses("saturday"), ["PAID"], "a payment that waits for Monday")
 
+    def rounds_decided(self):
+        return {instance: int(rounds) for instance, rounds in
+                self.rows("money", ROUNDS_DECIDED.format(lifted=self.lifted_after.isoformat()))}
+
+    def each_ledger_decides_a_round(self):
+        instances = {self.stack.hostname(name): name for name in self.stack.instances("money-service")}
+        before = self.rounds_decided()
+        idle = set(instances) - set(before)
+        if len(idle) != 1:
+            return
+        self.wait("a new round of the ledger", lambda: self.rounds_decided() != before, 180)
+        idle -= set(self.rounds_decided())
+        if not idle:
+            return
+        for hostname in set(instances) - idle:
+            self.stack.stop(instances[hostname])
+        self.wait("a round of the instance of the ledger that decided none", lambda: idle <= set(self.rounds_decided()), 180)
+        self.stack.start_again("money-service")
+        self.stack.instances("money-service")
+
     def count_the_invariants(self):
         counted = {}
         moved = sorted(row[0] for row in self.rows("payment", "SELECT batch_id FROM payout_batch WHERE outcome = 'MOVED'"))
@@ -428,8 +449,7 @@ class Batches:
                [[str(sum(int(amount) for amount, _, of_the_round in granted if of_the_round == "t")),
                  str(sum(int(amount) for amount, open, _ in granted if open == "t"))]],
                "what the round used against the batches granted in it, and what is unresolved against those without an end")
-        counted["instances of the ledger that decided no round after the lift"] = 2 - self.stack.number("money", ROUNDS_DECIDED.format(
-            lifted=self.lifted_after.isoformat()))
+        counted["instances of the ledger that decided no round after the lift"] = 2 - len(self.rounds_decided())
         counted["reconciliations of the ledger that did not pass"] = self.stack.number(
             "money", RECONCILIATIONS_THAT_DID_NOT_PASS)
         expect(self.rows("money", LAST_RECONCILIATION), [["PASS"]],

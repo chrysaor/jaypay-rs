@@ -129,3 +129,4 @@ One file for each bug that was worth learning from, in the format of [the Java v
 | 2027-01-01 | [The test of a void and a transfer at once left out one order](2027-01-01-the-void-race-test-left-out-one-order.md) | [#1237](https://github.com/chrysaor/jaypay-rs/pull/1237) |
 | 2027-01-01 | [The watch of the unpaid payments read every one of them into memory](2027-01-01-the-watch-read-every-unpaid-payment-into-memory.md) | [#449](https://github.com/chrysaor/jaypay-rs/issues/449) |
 | 2027-01-01 | [A revoked API key opened a checkout session](2027-01-01-a-revoked-key-opened-a-session.md) | [#1241](https://github.com/chrysaor/jaypay-rs/issues/1241) |
+| 2027-01-01 | [The rehearsal failed when one ledger won every round](2027-01-01-the-rehearsal-failed-when-one-ledger-won-every-round.md) | [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073) |
