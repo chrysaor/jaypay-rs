@@ -508,13 +508,13 @@ impl Payment {
         .unwrap()
     }
 
-    pub async fn merchant_admitted_by_0_22_0(&self) -> String {
+    pub async fn merchant_left_by_a_candidate(&self) -> String {
         let merchant = self.merchant().await;
-        self.as_admitted_by_0_22_0(&merchant).await;
+        self.as_left_by_a_candidate(&merchant).await;
         merchant
     }
 
-    pub async fn as_admitted_by_0_22_0(&self, merchant: &str) {
+    pub async fn as_left_by_a_candidate(&self, merchant: &str) {
         sqlx::query("DELETE FROM first_payout_account WHERE merchant_id = $1")
             .bind(merchant.parse::<i64>().unwrap())
             .execute(self.database.pool())

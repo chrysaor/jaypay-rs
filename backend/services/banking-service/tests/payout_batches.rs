@@ -2,6 +2,8 @@
 mod accounts;
 #[path = "payout_batches/cancel_requests.rs"]
 mod cancel_requests;
+#[path = "payout_batches/changes.rs"]
+mod changes;
 #[path = "payout_batches/evidence.rs"]
 mod evidence;
 #[path = "payout_batches/leaving.rs"]

@@ -6,7 +6,7 @@
 
 ## Status
 
-accepted, one attempt for one payment superseded by [0291](0291-a-merchant-is-paid-once-a-banking-day-by-one-transfer-for-many-payments.md)
+accepted, one attempt for one payment superseded by [0291](0291-a-merchant-is-paid-once-a-banking-day-by-one-transfer-for-many-payments.md), an attempt that keeps its account whatever comes and the current account of the member as the account of a payout superseded by [0296](0296-a-merchant-has-a-payout-account-of-its-own-checked-where-the-money-leaves.md)
 
 ## Context
 

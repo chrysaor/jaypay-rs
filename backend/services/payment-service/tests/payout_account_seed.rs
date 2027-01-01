@@ -86,9 +86,9 @@ async fn merchant_of_before(service: &Payment) -> String {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_seed_fixes_the_funding_registration_of_each_admitted_merchant_once() {
     let service = Payment::start().await;
-    let one = service.merchant_admitted_by_0_22_0().await;
-    let two = service.merchant_admitted_by_0_22_0().await;
-    let three = service.merchant_admitted_by_0_22_0().await;
+    let one = service.merchant_left_by_a_candidate().await;
+    let two = service.merchant_left_by_a_candidate().await;
+    let three = service.merchant_left_by_a_candidate().await;
     let seeding = service.another_instance_that_seeds().await;
 
     let (status, first) = seed_at(&service, &seeding, "?size=2", RUN).await;
@@ -174,7 +174,7 @@ async fn two_instances_that_seed_at_once_leave_one_row_for_a_merchant() {
     let service = Payment::start().await;
     let mut merchants = Vec::new();
     for _ in 0..6 {
-        merchants.push(service.merchant_admitted_by_0_22_0().await);
+        merchants.push(service.merchant_left_by_a_candidate().await);
     }
     let one = service.another_instance_that_seeds().await;
     let other = service.another_instance_that_seeds().await;
@@ -208,7 +208,7 @@ async fn two_instances_that_seed_at_once_leave_one_row_for_a_merchant() {
 async fn a_funding_account_that_changes_while_two_instances_seed_leaves_the_registration_written_first()
  {
     let service = Payment::start().await;
-    let merchant = service.merchant_admitted_by_0_22_0().await;
+    let merchant = service.merchant_left_by_a_candidate().await;
     let one = service.another_instance_that_seeds().await;
     let other = service.another_instance_that_seeds().await;
     service.jaypay.with(|ledger| {
@@ -240,7 +240,7 @@ async fn a_funding_account_that_changes_while_two_instances_seed_leaves_the_regi
 #[tokio::test(flavor = "multi_thread")]
 async fn a_seed_that_is_sent_again_changes_no_row() {
     let service = Payment::start().await;
-    let merchant = service.merchant_admitted_by_0_22_0().await;
+    let merchant = service.merchant_left_by_a_candidate().await;
     let seeding = service.another_instance_that_seeds().await;
     seed_at(&service, &seeding, "", RUN).await;
     service
@@ -274,8 +274,8 @@ async fn a_seed_that_is_sent_again_changes_no_row() {
 async fn a_merchant_without_a_funding_account_is_refused_with_its_reason_and_no_registration() {
     let service = Payment::start().await;
     let lost = service.merchant_whose_account_banking_lost().await;
-    service.as_admitted_by_0_22_0(&lost).await;
-    let unlinked = service.merchant_admitted_by_0_22_0().await;
+    service.as_left_by_a_candidate(&lost).await;
+    let unlinked = service.merchant_left_by_a_candidate().await;
     service
         .jaypay
         .with(|ledger| ledger.invalid_accounts.insert(unlinked.clone()));
@@ -311,9 +311,9 @@ async fn a_merchant_without_a_funding_account_is_refused_with_its_reason_and_no_
 async fn a_merchant_the_seed_found_no_funding_account_of_names_its_first_payout_account() {
     let service = Payment::start().await;
     let taken = service.merchant_whose_account_banking_lost().await;
-    service.as_admitted_by_0_22_0(&taken).await;
+    service.as_left_by_a_candidate(&taken).await;
     let had_another = service.merchant_whose_account_banking_lost().await;
-    service.as_admitted_by_0_22_0(&had_another).await;
+    service.as_left_by_a_candidate(&had_another).await;
     let seeding = service.another_instance_that_seeds().await;
     seed_at(&service, &seeding, "", RUN).await;
     let account = |merchant: &str| {
@@ -382,10 +382,10 @@ async fn a_merchant_the_seed_found_no_funding_account_of_names_its_first_payout_
 #[tokio::test(flavor = "multi_thread")]
 async fn a_merchant_banking_does_not_answer_about_is_skipped_and_gets_no_row() {
     let service = Payment::start().await;
-    let failing = service.merchant_admitted_by_0_22_0().await;
-    let unreadable = service.merchant_admitted_by_0_22_0().await;
-    let without_an_account = service.merchant_admitted_by_0_22_0().await;
-    let answered = service.merchant_admitted_by_0_22_0().await;
+    let failing = service.merchant_left_by_a_candidate().await;
+    let unreadable = service.merchant_left_by_a_candidate().await;
+    let without_an_account = service.merchant_left_by_a_candidate().await;
+    let answered = service.merchant_left_by_a_candidate().await;
     let seeding = service.another_instance_that_seeds().await;
     service.jaypay.with(|ledger| {
         ledger.account_failing.insert(failing.clone(), 500);
@@ -474,7 +474,7 @@ async fn a_funding_account_that_changes_after_a_refusal_designates_nothing() {
 async fn a_merchant_that_was_never_admitted_is_not_seeded() {
     let service = Payment::start().await;
     let of_before = merchant_of_before(&service).await;
-    let admitted = service.merchant_admitted_by_0_22_0().await;
+    let admitted = service.merchant_left_by_a_candidate().await;
     let seeding = service.another_instance_that_seeds().await;
 
     let (status, answer) = seed_at(&service, &seeding, "", RUN).await;
@@ -532,10 +532,10 @@ async fn an_admission_while_a_seed_runs_leaves_one_row_with_one_source() {
 async fn a_merchant_without_a_row_that_appears_after_a_seed_is_seeded_by_the_next_seed() {
     let service = Payment::start().await;
     let seeding = service.another_instance_that_seeds().await;
-    let first = service.merchant_admitted_by_0_22_0().await;
+    let first = service.merchant_left_by_a_candidate().await;
     seed_at(&service, &seeding, "", RUN).await;
 
-    let late = service.merchant_admitted_by_0_22_0().await;
+    let late = service.merchant_left_by_a_candidate().await;
     let without_a_row: i64 = service
         .count(
             "SELECT count(*) FROM merchant_admission \
@@ -618,7 +618,11 @@ async fn only_an_admin_with_a_run_and_a_reason_seeds() {
 async fn a_row_of_a_seed_without_its_staff_member_or_of_an_admission_without_an_account_is_not_stored()
  {
     let service = Payment::start().await;
-    let merchant: i64 = service.merchant_admitted_by_0_22_0().await.parse().unwrap();
+    let merchant: i64 = service
+        .merchant_left_by_a_candidate()
+        .await
+        .parse()
+        .unwrap();
     let pool = service.database.pool();
 
     let without_staff = sqlx::query(
