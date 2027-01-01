@@ -379,6 +379,10 @@ pub struct Claimed {
     pub stored_by_this_claim: bool,
 }
 
+pub trait PaymentById {
+    fn find(&self, id: i64) -> impl Future<Output = Result<Option<Payment>, StoreFailed>> + Send;
+}
+
 pub trait Payments {
     fn find_by_request_id(
         &self,
@@ -397,8 +401,6 @@ pub trait Payments {
         id: i64,
         outcome: PaymentStatus,
     ) -> impl Future<Output = Result<bool, StoreFailed>> + Send;
-
-    fn find(&self, id: i64) -> impl Future<Output = Result<Option<Payment>, StoreFailed>> + Send;
 
     fn paid_by(
         &self,
@@ -881,12 +883,6 @@ pub trait MoneyLedger {
         limit: u16,
     ) -> impl Future<Output = Option<BatchPage>> + Send;
 
-    fn record_refund(
-        &self,
-        refund: &Refund,
-        dispatch: &RefundDispatch,
-    ) -> impl Future<Output = RefundLedgerAnswer> + Send;
-
     fn reconcile(&self) -> impl Future<Output = Option<Reconciliation>> + Send;
 
     fn merchant_ledgers(
@@ -896,7 +892,15 @@ pub trait MoneyLedger {
     ) -> impl Future<Output = Option<LedgerPage>> + Send;
 }
 
-pub trait Bank {
+pub trait RefundLedger {
+    fn record_refund(
+        &self,
+        refund: &Refund,
+        dispatch: &RefundDispatch,
+    ) -> impl Future<Output = RefundLedgerAnswer> + Send;
+}
+
+pub trait PayoutBank {
     fn prepare_batch(
         &self,
         batch: &PayoutBatch,
@@ -905,15 +909,17 @@ pub trait Bank {
 
     fn inquire_batch(&self, batch_id: Uuid) -> impl Future<Output = bool> + Send;
 
-    fn registered_account(
-        &self,
-        merchant: &MembershipId,
-    ) -> impl Future<Output = Result<AccountOnFile, BankNotAnswered>> + Send;
-
     fn payout_account(
         &self,
         merchant: &MembershipId,
     ) -> impl Future<Output = Result<Option<PayoutAccountId>, BankNotAnswered>> + Send;
+}
+
+pub trait Bank {
+    fn registered_account(
+        &self,
+        merchant: &MembershipId,
+    ) -> impl Future<Output = Result<AccountOnFile, BankNotAnswered>> + Send;
 
     fn check_account(
         &self,
@@ -1317,6 +1323,7 @@ pub struct Rules {
 
 pub trait Store:
     Payments
+    + PaymentById
     + Merchants
     + Payouts
     + PayoutBatches
@@ -1333,6 +1340,7 @@ pub trait Store:
 
 impl<
     T: Payments
+        + PaymentById
         + Merchants
         + Payouts
         + PayoutBatches
@@ -1377,8 +1385,8 @@ impl<S, M, W, B, F, H, E> PaymentService<S, M, W, B, F, H, E>
 where
     S: Store + Sync,
     M: Members + Sync,
-    W: Wallet + MoneyLedger + PayoutControl + Sync,
-    B: Bank + Sync,
+    W: Wallet + MoneyLedger + RefundLedger + PayoutControl + Sync,
+    B: Bank + PayoutBank + Sync,
     F: FlowSteps + RepeatedRequests + Sync,
     H: WebhookSender + Sync,
     E: Encryption + Sync,
@@ -2165,8 +2173,8 @@ impl<S, M, W, B, F, H, E> PaymentUseCases for PaymentService<S, M, W, B, F, H, E
 where
     S: Store + Send + Sync + 'static,
     M: Members + Send + Sync + 'static,
-    W: Wallet + MoneyLedger + PayoutControl + Send + Sync + 'static,
-    B: Bank + Send + Sync + 'static,
+    W: Wallet + MoneyLedger + RefundLedger + PayoutControl + Send + Sync + 'static,
+    B: Bank + PayoutBank + Send + Sync + 'static,
     F: FlowSteps + RepeatedRequests + Send + Sync + 'static,
     H: WebhookSender + Send + Sync + 'static,
     E: Encryption + Send + Sync + 'static,

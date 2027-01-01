@@ -9,7 +9,8 @@ use tracing::{error, info, warn};
 
 use super::{
     Bank, BankNotAnswered, Encryption, FlowSteps, LedgerTook, Members, MoneyLedger, PaymentService,
-    PayoutControl, RepeatedRequests, SettlementRun, Store, StoreFailed, Wallet, WebhookSender,
+    PayoutBank, PayoutControl, RefundLedger, RepeatedRequests, SettlementRun, Store, StoreFailed,
+    Wallet, WebhookSender,
 };
 use crate::domain::{
     LedgerAnswer, MembershipId, MoneyControl, Payment, PayoutAccountId, PayoutStatus,
@@ -169,8 +170,8 @@ impl<S, M, W, B, F, H, E> PaymentService<S, M, W, B, F, H, E>
 where
     S: Store + Sync,
     M: Members + Sync,
-    W: Wallet + MoneyLedger + PayoutControl + Sync,
-    B: Bank + Sync,
+    W: Wallet + MoneyLedger + RefundLedger + PayoutControl + Sync,
+    B: Bank + PayoutBank + Sync,
     F: FlowSteps + RepeatedRequests + Sync,
     H: WebhookSender + Sync,
     E: Encryption + Sync,
@@ -473,20 +474,6 @@ where
             self.flow.settlement_started(payment);
             self.flow.paid_out(payment, PayoutStatus::Paid);
             self.flow.settled(payment);
-        }
-        Ok(())
-    }
-
-    pub async fn tell_the_flow_of_a_payout_the_offset_took_whole(
-        &self,
-        payment_id: i64,
-    ) -> Result<(), StoreFailed> {
-        if let Some(payment) = self.store.find(payment_id).await?
-            && payment.offset_took_the_payout_whole()
-        {
-            self.flow.settlement_started(&payment);
-            self.flow.paid_out(&payment, PayoutStatus::Paid);
-            self.flow.settled(&payment);
         }
         Ok(())
     }
