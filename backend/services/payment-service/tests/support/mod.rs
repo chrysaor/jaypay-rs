@@ -36,7 +36,8 @@ use jaypay_common::{
     server::App,
 };
 use payment_service::{
-    AMOUNT_MAX, Neighbours, PaymentApprovals, Payments, Policy, Settlement,
+    AMOUNT_MAX, Neighbours, PaymentApprovals, Payments, PayoutNeighbours, PayoutsRunIn, Policy,
+    Settlement,
     adapter::{
         batch_payouts::{BatchPayouts, Pace},
         encryption::Aes,
@@ -310,6 +311,7 @@ pub struct Payment {
     pub settlement: Arc<Settlement>,
     pub approvals: Arc<PaymentApprovals>,
     pub gauges: payment_service::SettlementGauges,
+    pub payout_runs: SettlementRuns,
     pub database: Database,
     pub jaypay: JayPay,
     pub postgres: Postgres,
@@ -421,7 +423,12 @@ impl Payment {
             jaypay.keeps_the_payout_control_in(money.clone());
         }
         let (flow, steps) = FlowEvents::waiting_on(&metrics);
-        let store = payment_service::store(database.clone(), &metrics, policy.zone.clone());
+        let store = payment_service::store(
+            database.clone(),
+            &metrics,
+            policy.zone.clone(),
+            PayoutsRunIn::Service,
+        );
         let settlement = Arc::new(
             payment_service::settlement(
                 store.clone(),
@@ -453,6 +460,7 @@ impl Payment {
             Begins::AsItsDatabaseIs => {}
         }
         let gauges = payment_service::SettlementGauges::new(&metrics);
+        let payout_runs = SettlementRuns::new(&metrics);
         let (router, approvals) = staffed_router(
             payments.clone(),
             settlement.clone(),
@@ -495,6 +503,7 @@ impl Payment {
             settlement,
             approvals,
             gauges,
+            payout_runs,
             database,
             jaypay,
             postgres,
@@ -505,10 +514,19 @@ impl Payment {
         }
     }
 
+    pub fn payout_neighbours(&self) -> PayoutNeighbours {
+        self.neighbours.of_the_payouts()
+    }
+
     pub fn settlement_of_another_instance(&self, policy: Policy) -> Settlement {
         let metrics = Metrics::default();
         payment_service::settlement(
-            payment_service::store(self.database.clone(), &metrics, policy.zone.clone()),
+            payment_service::store(
+                self.database.clone(),
+                &metrics,
+                policy.zone.clone(),
+                PayoutsRunIn::Service,
+            ),
             self.neighbours.of_the_payouts(),
             FlowEvents::waiting().0,
             metrics,
@@ -520,7 +538,12 @@ impl Payment {
     pub fn instance(&self, policy: Policy) -> Payments {
         let metrics = Metrics::default();
         payment_service::payments(
-            payment_service::store(self.database.clone(), &metrics, policy.zone.clone()),
+            payment_service::store(
+                self.database.clone(),
+                &metrics,
+                policy.zone.clone(),
+                PayoutsRunIn::Service,
+            ),
             self.neighbours.clone(),
             FlowEvents::waiting().0,
             metrics,

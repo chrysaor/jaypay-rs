@@ -156,6 +156,17 @@ impl<S, L, B, F> SettlementService<S, L, B, F> {
     }
 }
 
+impl<S, L, B, F> SettlementService<S, L, B, F>
+where
+    S: Payouts + PayoutAuthority + MerchantReconciliations,
+{
+    pub async fn read_what_the_gauges_show(&self) {
+        let _ = self.store.unpaid_by_reason().await;
+        let _ = self.store.authority().await;
+        let _ = self.store.merchant_reconciliation(None).await;
+    }
+}
+
 impl<S, L, B, F> SettlementUseCases for SettlementService<S, L, B, F>
 where
     S: PaymentById

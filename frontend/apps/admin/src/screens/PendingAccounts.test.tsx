@@ -13,6 +13,7 @@ const others = {
   'GET /api/money/ledger/clearing/direct-top-ups?size=50': { body: { directTopUps: [], nextAfter: null, total: 0 } },
   'GET /api/remittance/remittance/reviews?size=50': { body: reviewQueue([]) },
   'GET /api/payment/payment/reviews?size=50': { body: reviewQueue([]) },
+  'GET /api/payment/payment/reviews/paid-despite-close?size=50': { body: { payments: [], nextAfter: null, total: 0 } },
 }
 const listRoute = 'GET /api/membership/memberships/pending-accounts?size=50'
 const queued = (rows: object[], nextAfter: string | null = null) => ({ body: { pendingAccounts: rows, nextAfter, total: rows.length } })
