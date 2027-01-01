@@ -283,6 +283,27 @@ def rendered_secrets(root, rendered_dir):
     return problems
 
 
+def bootstrap_selectors(rendered_dir):
+    problems = []
+    revision = "a" * 40
+    for env in ("dev", "platform", "prod"):
+        objects = network_policy.load(os.path.join(rendered_dir, "config", f"bootstrap-{env}.json"))
+        sets = [m["spec"] for m in objects if m["kind"] == "ApplicationSet"]
+        valid = False
+        if len(sets) == 1 and len(sets[0]["generators"]) == 1:
+            generators = sets[0]["generators"][0].get("matrix", {}).get("generators", [])
+            sources = sets[0]["template"]["spec"].get("sources", [])
+            paths = [f"{env}/charts.yaml", f"{env}/admission-policy/pods.yaml"]
+            valid = (len(generators) == 2 and len(sources) == 2 and
+                     sources[1].get("targetRevision") == revision and sources[1].get("ref") == "values" and
+                     all(set(item) == {"git"} and item["git"].get("revision") == revision and
+                         item["git"].get("files") == [{"path": path}] and not item["git"].get("directories")
+                         for item, path in zip(generators, paths)))
+        if not valid:
+            problems.append(f"{env}: bootstrap must select only native policies at the pinned commit")
+    return problems
+
+
 def gitops_boundaries(root, rendered_dir):
     problems = []
     inputs = {entry["group"]: entry["values"] for entry in
@@ -970,6 +991,7 @@ def main():
     problems += rendered_secrets(root, rendered_dir)
     problems += authorities_named_and_not_mounted(rendered_dir)
     problems += gitops_boundaries(root, rendered_dir)
+    problems += bootstrap_selectors(rendered_dir)
     problems += repo_server_mount(rendered_dir)
     problems += network_policies(root, rendered_dir, write=False)
     problems += admission_policies(root, rendered_dir)

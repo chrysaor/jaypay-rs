@@ -6,3 +6,4 @@ pollSeconds: 180
 chartRepoURL: ""
 environmentRepoURL: ""
 environmentRevision: ""
+policyOnly: false
