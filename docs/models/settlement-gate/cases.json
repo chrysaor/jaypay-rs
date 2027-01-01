@@ -965,43 +965,84 @@
     "expected": "WITNESS"
   },
   {
-    "case": "verification_unheld",
-    "module": "Verification",
+    "case": "round_zero",
+    "module": "Round",
     "constants": {
-      "Rule": "Unheld"
+      "Rule": "Zero",
+      "End": 1,
+      "Readings": 3,
+      "Payouts": 4,
+      "StaffStops": 1,
+      "Faults": 1,
+      "Approved": 2
     },
     "invariants": [
-      "Hold"
+      "Limit"
     ],
     "expected": "FAIL"
   },
   {
-    "case": "verification_early",
-    "module": "Verification",
+    "case": "round_zero_harm",
+    "module": "Round",
     "constants": {
-      "Rule": "Early"
+      "Rule": "Zero",
+      "End": 1,
+      "Readings": 3,
+      "Payouts": 4,
+      "StaffStops": 1,
+      "Faults": 1,
+      "Approved": 2
     },
     "invariants": [
-      "Hold"
+      "Harm"
     ],
     "expected": "FAIL"
   },
   {
-    "case": "verification_stale",
-    "module": "Verification",
+    "case": "round_mixed_with_0_23_0",
+    "module": "Round",
     "constants": {
-      "Rule": "Stale"
+      "Rule": "Mixed",
+      "End": 1,
+      "Readings": 3,
+      "Payouts": 4,
+      "StaffStops": 1,
+      "Faults": 1,
+      "Approved": 2
     },
     "invariants": [
-      "Fresh"
+      "Limit"
     ],
     "expected": "FAIL"
   },
   {
-    "case": "verification_replay",
-    "module": "Verification",
+    "case": "round_without_round_id",
+    "module": "Round",
     "constants": {
-      "Rule": "Replay"
+      "Rule": "NoRound",
+      "End": 1,
+      "Readings": 3,
+      "Payouts": 4,
+      "StaffStops": 1,
+      "Faults": 1,
+      "Approved": 2
+    },
+    "invariants": [
+      "Limit"
+    ],
+    "expected": "FAIL"
+  },
+  {
+    "case": "round_twice",
+    "module": "Round",
+    "constants": {
+      "Rule": "NoRound",
+      "End": 1,
+      "Readings": 3,
+      "Payouts": 4,
+      "StaffStops": 1,
+      "Faults": 1,
+      "Approved": 2
     },
     "invariants": [
       "Once"
@@ -1009,10 +1050,16 @@
     "expected": "FAIL"
   },
   {
-    "case": "verification_without_limits",
-    "module": "Verification",
+    "case": "round_under_stop",
+    "module": "Round",
     "constants": {
-      "Rule": "DecideWithoutLimits"
+      "Rule": "UnderStop",
+      "End": 1,
+      "Readings": 3,
+      "Payouts": 4,
+      "StaffStops": 1,
+      "Faults": 1,
+      "Approved": 2
     },
     "invariants": [
       "Approvable"
@@ -1020,102 +1067,84 @@
     "expected": "FAIL"
   },
   {
-    "case": "verification_under_stop",
-    "module": "Verification",
+    "case": "round_stale",
+    "module": "Round",
     "constants": {
-      "Rule": "DecideUnderStop"
+      "Rule": "Stale",
+      "End": 1,
+      "Readings": 3,
+      "Payouts": 4,
+      "StaffStops": 1,
+      "Faults": 1,
+      "Approved": 2
     },
     "invariants": [
-      "Approvable"
+      "Current"
     ],
     "expected": "FAIL"
   },
   {
-    "case": "verification_safe",
-    "module": "Verification",
+    "case": "round_unfinished",
+    "module": "Round",
     "constants": {
-      "Rule": "Checked"
+      "Rule": "Unfinished",
+      "End": 3,
+      "Readings": 3,
+      "Payouts": 3,
+      "StaffStops": 0,
+      "Faults": 1,
+      "Approved": 2
     },
     "invariants": [
-      "Hold",
-      "Fresh",
-      "Once",
-      "Approvable"
-    ],
-    "expected": "PASS",
-    "distinct": 61
-  },
-  {
-    "case": "verification_resume",
-    "module": "Verification",
-    "constants": {
-      "Rule": "Checked"
-    },
-    "invariants": [
-      "NoResume"
-    ],
-    "expected": "WITNESS"
-  },
-  {
-    "case": "recovery_duplicate",
-    "module": "Recovery",
-    "constants": {
-      "Rule": "Duplicate"
-    },
-    "invariants": [
-      "SingleReplacement"
+      "Evidence"
     ],
     "expected": "FAIL"
   },
   {
-    "case": "recovery_drop",
-    "module": "Recovery",
+    "case": "round_without_age",
+    "module": "Round",
     "constants": {
-      "Rule": "Drop"
+      "Rule": "NoAge",
+      "End": 3,
+      "Readings": 3,
+      "Payouts": 3,
+      "StaffStops": 0,
+      "Faults": 1,
+      "Approved": 2
     },
     "invariants": [
-      "ContinuousHold"
+      "Evidence"
     ],
     "expected": "FAIL"
   },
   {
-    "case": "recovery_late",
-    "module": "Recovery",
+    "case": "round_lagging",
+    "module": "Round",
     "constants": {
-      "Rule": "Late"
+      "Rule": "Lagging",
+      "End": 3,
+      "Readings": 2,
+      "Payouts": 2,
+      "StaffStops": 0,
+      "Faults": 1,
+      "Approved": 2
     },
     "invariants": [
-      "CurrentProof"
+      "Evidence"
     ],
     "expected": "FAIL"
   },
   {
-    "case": "recovery_split",
-    "module": "Recovery",
+    "case": "round_hold",
+    "module": "Round",
     "constants": {
-      "Rule": "Split"
-    },
-    "invariants": [
-      "Atomic"
-    ],
-    "expected": "FAIL"
-  },
-  {
-    "case": "recovery_repeat",
-    "module": "Recovery",
-    "constants": {
-      "Rule": "Repeat"
-    },
-    "invariants": [
-      "Once"
-    ],
-    "expected": "FAIL"
-  },
-  {
-    "case": "recovery_no_successor_under_stop",
-    "module": "Recovery",
-    "constants": {
-      "Rule": "NoSuccessorUnderStop"
+      "Rule": "Hold",
+      "End": 1,
+      "Readings": 3,
+      "Payouts": 4,
+      "StaffStops": 1,
+      "Faults": 1,
+      "Approved": 2
     },
     "invariants": [
       "Endable"
@@ -1123,41 +1152,216 @@
     "expected": "FAIL"
   },
   {
-    "case": "recovery_safe",
-    "module": "Recovery",
+    "case": "round_safe",
+    "module": "Round",
     "constants": {
-      "Rule": "Checked"
+      "Rule": "Checked",
+      "End": 1,
+      "Readings": 3,
+      "Payouts": 4,
+      "StaffStops": 1,
+      "Faults": 1,
+      "Approved": 2
     },
     "invariants": [
-      "ContinuousHold",
-      "CurrentProof",
-      "Atomic",
+      "Evidence",
+      "Limit",
+      "Harm",
       "Once",
-      "SingleReplacement",
+      "Current",
+      "Approvable",
       "Endable"
     ],
     "expected": "PASS",
-    "distinct": 32
+    "distinct": 707604
   },
   {
-    "case": "recovery_resume",
-    "module": "Recovery",
+    "case": "round_first_limits_safe",
+    "module": "Round",
     "constants": {
-      "Rule": "Checked"
+      "Rule": "Checked",
+      "End": 1,
+      "Readings": 3,
+      "Payouts": 4,
+      "StaffStops": 1,
+      "Faults": 1,
+      "Approved": 0
     },
     "invariants": [
-      "NoRecovery"
+      "Evidence",
+      "Limit",
+      "Harm",
+      "Once",
+      "Current",
+      "Approvable",
+      "Endable"
+    ],
+    "expected": "PASS",
+    "distinct": 184723
+  },
+  {
+    "case": "round_in_time_safe",
+    "module": "Round",
+    "constants": {
+      "Rule": "Checked",
+      "End": 3,
+      "Readings": 3,
+      "Payouts": 3,
+      "StaffStops": 0,
+      "Faults": 1,
+      "Approved": 2
+    },
+    "invariants": [
+      "Evidence",
+      "Limit",
+      "Harm",
+      "Once",
+      "Current",
+      "Approvable",
+      "Endable"
+    ],
+    "expected": "PASS",
+    "distinct": 283358
+  },
+  {
+    "case": "round_two_faults_safe",
+    "module": "Round",
+    "constants": {
+      "Rule": "Checked",
+      "End": 3,
+      "Readings": 2,
+      "Payouts": 2,
+      "StaffStops": 1,
+      "Faults": 2,
+      "Approved": 1
+    },
+    "invariants": [
+      "Evidence",
+      "Limit",
+      "Harm",
+      "Once",
+      "Current",
+      "Approvable",
+      "Endable"
+    ],
+    "expected": "PASS",
+    "distinct": 935691
+  },
+  {
+    "case": "round_stale_keeps_the_limit",
+    "module": "Round",
+    "constants": {
+      "Rule": "Stale",
+      "End": 1,
+      "Readings": 3,
+      "Payouts": 4,
+      "StaffStops": 1,
+      "Faults": 1,
+      "Approved": 0
+    },
+    "invariants": [
+      "Evidence",
+      "Limit",
+      "Harm",
+      "Once",
+      "Approvable",
+      "Endable"
+    ],
+    "expected": "PASS",
+    "distinct": 269575
+  },
+  {
+    "case": "round_lagging_keeps_the_limit",
+    "module": "Round",
+    "constants": {
+      "Rule": "Lagging",
+      "End": 3,
+      "Readings": 2,
+      "Payouts": 2,
+      "StaffStops": 0,
+      "Faults": 1,
+      "Approved": 2
+    },
+    "invariants": [
+      "Limit",
+      "Harm",
+      "Once",
+      "Approvable"
+    ],
+    "expected": "PASS",
+    "distinct": 257897
+  },
+  {
+    "case": "round_hold_keeps_the_limit",
+    "module": "Round",
+    "constants": {
+      "Rule": "Hold",
+      "End": 1,
+      "Readings": 3,
+      "Payouts": 4,
+      "StaffStops": 1,
+      "Faults": 1,
+      "Approved": 2
+    },
+    "invariants": [
+      "Evidence",
+      "Limit",
+      "Harm",
+      "Once",
+      "Current",
+      "Approvable"
+    ],
+    "expected": "PASS",
+    "distinct": 407089
+  },
+  {
+    "case": "round_pays_after_a_failed_reading",
+    "module": "Round",
+    "constants": {
+      "Rule": "Checked",
+      "End": 1,
+      "Readings": 3,
+      "Payouts": 4,
+      "StaffStops": 1,
+      "Faults": 1,
+      "Approved": 2
+    },
+    "invariants": [
+      "NoPayoutAfterAMishap"
     ],
     "expected": "WITNESS"
   },
   {
-    "case": "recovery_ends_under_stop",
-    "module": "Recovery",
+    "case": "round_carries",
+    "module": "Round",
     "constants": {
-      "Rule": "Checked"
+      "Rule": "Checked",
+      "End": 1,
+      "Readings": 3,
+      "Payouts": 4,
+      "StaffStops": 1,
+      "Faults": 1,
+      "Approved": 2
     },
     "invariants": [
-      "NoEndUnderStop"
+      "NothingCarried"
+    ],
+    "expected": "WITNESS"
+  },
+  {
+    "case": "round_harm_of_one_limit",
+    "module": "Round",
+    "constants": {
+      "Rule": "Checked",
+      "End": 1,
+      "Readings": 3,
+      "Payouts": 4,
+      "StaffStops": 1,
+      "Faults": 1,
+      "Approved": 2
+    },
+    "invariants": [
+      "Harmless"
     ],
     "expected": "WITNESS"
   },
@@ -1298,157 +1502,6 @@
       "Exclusive"
     ],
     "expected": "FAIL"
-  },
-  {
-    "case": "fresh_early",
-    "module": "FreshVerification",
-    "constants": {
-      "Rule": "Early"
-    },
-    "invariants": [
-      "OnlyStale"
-    ],
-    "expected": "FAIL"
-  },
-  {
-    "case": "fresh_restore",
-    "module": "FreshVerification",
-    "constants": {
-      "Rule": "Restore"
-    },
-    "invariants": [
-      "OnlyStale"
-    ],
-    "expected": "FAIL"
-  },
-  {
-    "case": "fresh_drop",
-    "module": "FreshVerification",
-    "constants": {
-      "Rule": "Drop"
-    },
-    "invariants": [
-      "ContinuousHold"
-    ],
-    "expected": "FAIL"
-  },
-  {
-    "case": "fresh_duplicate",
-    "module": "FreshVerification",
-    "constants": {
-      "Rule": "Duplicate"
-    },
-    "invariants": [
-      "SingleReplacement"
-    ],
-    "expected": "FAIL"
-  },
-  {
-    "case": "fresh_late",
-    "module": "FreshVerification",
-    "constants": {
-      "Rule": "Late"
-    },
-    "invariants": [
-      "CurrentOwner"
-    ],
-    "expected": "FAIL"
-  },
-  {
-    "case": "fresh_stale",
-    "module": "FreshVerification",
-    "constants": {
-      "Rule": "Stale"
-    },
-    "invariants": [
-      "CurrentProof"
-    ],
-    "expected": "FAIL"
-  },
-  {
-    "case": "fresh_reuse",
-    "module": "FreshVerification",
-    "constants": {
-      "Rule": "Reuse"
-    },
-    "invariants": [
-      "FreshRead"
-    ],
-    "expected": "FAIL"
-  },
-  {
-    "case": "fresh_repeat",
-    "module": "FreshVerification",
-    "constants": {
-      "Rule": "Repeat"
-    },
-    "invariants": [
-      "Once"
-    ],
-    "expected": "FAIL"
-  },
-  {
-    "case": "fresh_foreign",
-    "module": "FreshVerification",
-    "constants": {
-      "Rule": "Foreign"
-    },
-    "invariants": [
-      "OwnRead"
-    ],
-    "expected": "FAIL"
-  },
-  {
-    "case": "fresh_safe",
-    "module": "FreshVerification",
-    "constants": {
-      "Rule": "Checked"
-    },
-    "invariants": [
-      "OnlyStale",
-      "ContinuousHold",
-      "SingleReplacement",
-      "CurrentOwner",
-      "CurrentProof",
-      "FreshRead",
-      "Once",
-      "OwnRead"
-    ],
-    "expected": "PASS",
-    "distinct": 30
-  },
-  {
-    "case": "fresh_renewal",
-    "module": "FreshVerification",
-    "constants": {
-      "Rule": "Checked"
-    },
-    "invariants": [
-      "NoRenewal"
-    ],
-    "expected": "WITNESS"
-  },
-  {
-    "case": "fresh_retry",
-    "module": "FreshVerification",
-    "constants": {
-      "Rule": "Checked"
-    },
-    "invariants": [
-      "NoRetry"
-    ],
-    "expected": "WITNESS"
-  },
-  {
-    "case": "fresh_revision",
-    "module": "FreshVerification",
-    "constants": {
-      "Rule": "Checked"
-    },
-    "invariants": [
-      "NoRevision"
-    ],
-    "expected": "WITNESS"
   },
   {
     "case": "inquiry_safe",

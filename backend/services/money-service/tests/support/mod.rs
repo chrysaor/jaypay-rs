@@ -111,6 +111,21 @@ impl Postgres {
         Self::start_with_settings(&["-c", "max_prepared_transactions=4"]).await
     }
 
+    pub async fn start_with_statements_timed() -> Self {
+        let postgres = Self::start_with_settings(&[
+            "-c",
+            "shared_preload_libraries=pg_stat_statements",
+            "-c",
+            "pg_stat_statements.track=all",
+        ])
+        .await;
+        sqlx::raw_sql("CREATE EXTENSION pg_stat_statements")
+            .execute(postgres.owner().await.pool())
+            .await
+            .unwrap();
+        postgres
+    }
+
     pub async fn start_unmigrated() -> Self {
         let postgres = Self::bare(&[]).await;
         postgres.roles_made().await;

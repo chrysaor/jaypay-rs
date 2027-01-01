@@ -643,6 +643,81 @@ An unresolved limit below the sum of a morning does not lose a batch. It refuses
 - A restore from a base backup or to a point in time, a restore of the database of banking-service, and the steps of the runbook after the first.
 - More than two instances of each service, a build with optimisation, and AWS.
 
+## The reading of a large ledger, statement by statement, measured on 2027-01-02
+
+For [#1262](https://github.com/chrysaor/jaypay-rs/issues/1262), after which a payout asks for the reading of the ledger that it needs, decision [0339](decisions/0339-a-round-opens-at-the-end-of-a-clean-reading-less-what-the-reading-saw-and-nothing-holds-the-payouts-while-it-reads.md). The time limit of that reading then decides whether a merchant is paid, so it was measured on ledgers larger than the million entries of [2026-12-27](#reconciliation-of-a-large-ledger). No constant was changed by these runs.
+
+### How it was measured
+
+The test is `the_statements_of_a_reading` under [Running it again](#running-it-again), on the branch of #1262, whose product code is that of commit `eb68a7de`, built with optimisation. It had a disposable PostgreSQL 18.7 with `pg_stat_statements` and the settings of the image, 128 MB of shared buffers and 4 MB of working memory, on Colima with 6 cores and 15.6 GiB, on a shared machine of 14 cores.
+
+The ledger is made by SQL in groups of four entries of two lines each: a top-up that is claimed, its settlement at the bank, and two payments from a wallet to a merchant. Each top-up has a clearing account of its own that nets to zero, as in the product. `wallet` and `account_balance` are filled from the lines, so every reading is `PASS` and `CLEAN`, and the test fails on any other. A reading is asked over `GET /ledger/reconciliation`, one after another. Its time is that of the kept run, and the time of each statement is what `pg_stat_statements` counted for it after a reset before the reading, each called once. Then the readings are repeated beside 50 payments a second, each one entry, two lines, one row of `wallet` and one of `account_balance` in a transaction of its own.
+
+The first runs of one and five million entries had a load average of one minute between 7.6 and 8.8 from other sessions, the later runs between 3.9 and 5.9. Both are given, because the difference is as large as the one between the sizes. 20 million entries were not run: the disk of the Colima machine had 17 GiB free and the ledger of ten million took 4.7 GiB before the sorts of the reading. The ledger of ten million was read 12 times for each row, and so was that of five million in its second run, so their p99 is their longest reading.
+
+### The reading
+
+| Entries | Lines | Wallets | Merchants | Ledger, MiB | Beside payments | Load average | Readings | p50, seconds | p99, seconds | Longest, seconds |
+| ---: | ---: | ---: | ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| 1,000,000 | 2,000,002 | 100,000 | 1,000 | 470 | no | 3.9 | 30 | 1.851 | 1.950 | 1.950 |
+| 1,000,000 | 2,000,002 | 100,000 | 1,000 | 470 | 50 a second | 3.9 to 4.1 | 30 | 1.860 | 1.884 | 1.884 |
+| 1,000,000 | 2,000,002 | 100,000 | 1,000 | 470 | no | 7.6 to 8.8 | 30 | 2.750 | 3.127 | 3.127 |
+| 1,000,000 | 2,000,002 | 100,000 | 1,000 | 470 | 50 a second | 7.6 to 8.8 | 30 | 3.128 | 4.294 | 4.294 |
+| 5,000,000 | 10,000,002 | 1,000,000 | 10,000 | 2,396 | no | 4.2 | 12 | 11.920 | 12.112 | 12.112 |
+| 5,000,000 | 10,000,002 | 1,000,000 | 10,000 | 2,396 | 50 a second | 4.2 | 12 | 12.241 | 12.419 | 12.419 |
+| 5,000,000 | 10,000,002 | 1,000,000 | 10,000 | 2,396 | no | 8.1 to 8.7 | 30 | 16.260 | 46.818 | 46.818 |
+| 5,000,000 | 10,000,002 | 1,000,000 | 10,000 | 2,396 | 50 a second | 8.1 to 8.7 | 30 | 15.764 | 19.415 | 19.415 |
+| 10,000,000 | 20,000,002 | 1,000,000 | 10,000 | 4,708 | no | 5.9 falling to 4.0 | 12 | 25.451 | 27.398 | 27.398 |
+| 10,000,000 | 20,000,002 | 1,000,000 | 10,000 | 4,708 | 50 a second | 5.9 falling to 4.0 | 12 | 20.413 | 20.537 | 20.537 |
+
+The time the caller waited was within 0.1 seconds of the run in every row. 50 payments a second beside the reading changed nothing that the load of the machine did not change more: at ten million the readings beside payments were the faster ones, run later on a quieter machine. The 46.8 seconds at five million were one reading among the first after the ledger was made, on the loaded machine, and the next longest of that row was below 20 seconds. It is kept as measured and is why a limit is not set from one run.
+
+A reading took 1.9 seconds for each million entries at one million and 2.0 to 2.5 at five and ten million, on the quieter machine. The run of 2026-12-27 took 1.2 seconds for a million entries of one shape with no wallet, which is why these are not compared with it.
+
+### The statements
+
+The p50 of each statement on the quieter machine with no payment beside it, in seconds. The nine are all a reading asks of the ledger after its snapshot.
+
+| Statement | What it reads | 1,000,000 | 5,000,000 | 10,000,000 |
+| --- | --- | ---: | ---: | ---: |
+| `OPEN_ITEMS` | Every line of an account that is cleared, grouped by its owner | 0.650 | 3.317 | 8.271 |
+| `UNBALANCED_ENTRIES` | Every line, summed by entry and currency | 0.588 | 3.011 | 5.908 |
+| `ENTRIES` | Every entry, joined to its lines | 0.171 | 1.968 | 5.238 |
+| `WALLETS_DIFFERING` | Every line of a wallet, summed by member and joined to `wallet` | 0.180 | 1.612 | 3.128 |
+| `DEBITS` | Every line, summed by currency | 0.096 | 0.488 | 1.143 |
+| `ACCOUNT_BALANCES_DIFFERING` | Every line of an account with a kept balance | 0.133 | 1.403 | 0.965 |
+| `WALLET_BALANCES` | `wallet` alone | 0.004 | 0.024 | 0.027 |
+| `RESERVED_DIFFERING` | `wallet` and the open holds | 0.004 | 0.022 | 0.025 |
+| `BANK_CLAIMS` | The open claims, none here | 0.000 | 0.000 | 0.000 |
+| All nine | | 1.826 | 11.845 | 24.705 |
+| The run | | 1.851 | 11.920 | 25.451 |
+
+PostgreSQL has 97 to 99 per cent of a reading, so a build without optimisation was not measured beside it: at a million entries the service has 0.03 seconds of 1.85. Six statements walk `ledger_line` and grow with it, and the first three have three quarters of the time. `ENTRIES` grew 31 times for ten times the entries, and `WALLETS_DIFFERING` 17 times for ten times the wallets, which is what 4 MB of working memory does to a sort that no longer fits. The settings of PostgreSQL were not varied.
+
+### What the numbers say about the time limit
+
+The rule of the design of #1262 is three times the p99 at the size the reading has to reach, rounded up, and at most 60 seconds, so that four of the 300 seconds of a proof are left to the run that pays.
+
+| Entries | p99 on the quieter machine | Three times | Longest p99 of any run | Three times |
+| ---: | ---: | ---: | ---: | ---: |
+| 1,000,000 | 1.950 | 6 | 4.294 | 13 |
+| 5,000,000 | 12.419 | 38 | 46.818 | above 60 |
+| 10,000,000 | 27.398 | above 60 | 27.398 | above 60 |
+
+- **The limits of today**, 8 seconds for a reading that is asked for and 25 for a scheduled one, were not changed. A reading of this shape passes 8 seconds between three and four million entries on the quieter machine and near two million on the loaded one. By the rule, 8 seconds are enough for a p99 of 2.6 seconds, which is 1.3 million entries on the quieter machine and fewer than one million on the loaded one.
+- **Proposed: 13 seconds for both readings, for a ledger of up to a million entries**, three times the longest p99 measured at that size. It is a proposal until the size is chosen and a run on AWS is compared with it.
+- **The reading of the whole ledger ends where three times its p99 pass 60 seconds**, a p99 of 20 seconds. That was between five and ten million entries on the quieter machine, seven to ten million by a straight line between the two, and five million on the loaded one. Past it a payout waits for a reading that checks only what changed, [#687](https://github.com/chrysaor/jaypay-rs/issues/687) to [#690](https://github.com/chrysaor/jaypay-rs/issues/690).
+- **Two more numbers bound a reading that is asked for.** `ASKED_RECONCILIATIONS.caller_deadline` is 15 seconds and a reading whose budget with two seconds of headroom does not fit in it is refused with 429 before it starts, which the first run of this test met. The HTTP client between the services waits 10 seconds. A limit of 13 seconds needs a deadline of 15 and a client that waits as long, and a limit above 13 needs both raised.
+
+### What these runs did not measure
+
+- 20 million entries, for the disk, and any size between those in the table.
+- A cache that was emptied. Every reading followed another or the making of the ledger.
+- PostgreSQL with more working memory or shared buffers, Aurora, and AWS.
+- A ledger with open clearing items, holds, claims of the bank, or a mismatch. A reading that finds one builds its findings too.
+- Payments that lock what a reading needs. A reading takes no lock, and the payments here wrote rows no other payment wrote.
+- More than one reading at a time, and the scheduled reading.
+
 ## What is open
 
 - The look that judges the days read again takes 30.5 seconds for four million items, with the row of `cash_pass` held, and has 180. It was not measured above that size, with open lines, or with one day of more than 54,000 matches, see [the look that judges the days read again](#the-look-that-judges-the-days-read-again).
@@ -680,6 +755,7 @@ PAYOUT_BATCH_PROCESS_ENDS=9 cargo test -p money-service --test payout_batches gr
 PAYOUT_BATCH_RESTORES=3 PAYOUT_BATCH_LEDGER_ENTRIES=1000000 cargo test -p money-service --test payout_batches grant_measured::a_ledger_restored
 PAYOUT_PROCESS_ENDS=6 cargo test -p money-service --test reconciliation_runs a_ledger_process_ended
 RECONCILED_ENTRIES=1000000 cargo test -p money-service --test reconciliation_scope a_large_ledger
+RECONCILED_ENTRIES=5000000 RECONCILED_WALLETS=1000000 RECONCILED_MERCHANTS=10000 RECONCILED_READS=30 RECONCILED_PAYMENTS_A_SECOND=50 RECONCILIATION_BUDGET_SECONDS=900 cargo test --release -p money-service --test reconciliation_scope the_statements_of_a_reading -- --nocapture
 CASH_JUDGED_DAYS=40 CASH_JUDGED_MATCHES=500000 CASH_JUDGED_OPEN=0 cargo test -p money-service --test cash_pass measured
 ```
 
@@ -694,6 +770,7 @@ CASH_JUDGED_DAYS=40 CASH_JUDGED_MATCHES=500000 CASH_JUDGED_OPEN=0 cargo test -p 
 | `grant_measured::a_ledger_restored` | Copies the database of the ledger by a dump, starts a ledger on it and asks for grants before and after the incarnation is replaced | How often, and the entries of the ledger |
 | `a_ledger_process_ended` of `reconciliation_runs` | Starts the ledger as a process of its own, pauses it by a trigger before or inside the commit of the lift by reconciliation, or holds its answer back after the commit, and kills it there | How often each commit is ended. The boundaries follow each other: inside the commit, before it, after it |
 | `a_large_ledger` | Reconciles a ledger made by SQL with 0, 1, 100 and 101 merchants that differ | The entries, of two lines each, and `RECONCILIATION_BUDGET_SECONDS` when the read takes longer than the 8 seconds of a read asked for |
+| `the_statements_of_a_reading` | Makes a ledger of top-ups, their settlements and payments from wallets by SQL, a million entries in a transaction, reads it over the endpoint one reading after another and takes the time of each statement from `pg_stat_statements`, alone and then beside payments written at a steady rate | The entries, the wallets, the merchants, the readings, the payments a second and `RECONCILIATION_BUDGET_SECONDS`, which also becomes the deadline of the caller |
 | `cash_pass measured` | Plays days from a seed, adds matches that close two items each and open lines by SQL, and looks until the days read are judged again, at most eight times, timing each look and the longest statement of its judgement, with the lease of 180 seconds | The days, the matches and the open lines |
 
 A lift that was ended before its commit answers `PAYOUT_LIFT_NOT_ENDED` for a minute, so each such end takes a minute. The bank is not called by any of these. The matches of `cash_pass measured` are rows no flow wrote, placed behind the walk of the entries, and every tenth lies across two days.
