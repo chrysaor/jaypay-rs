@@ -207,4 +207,19 @@ mod tests {
             Err(HolidaysNotListed { year: 2099 })
         );
     }
+
+    #[test]
+    fn of_the_payments_that_wait_the_oldest_is_the_most_overdue() {
+        let hours = time::Duration::hours;
+        let first = in_tokyo(day(2026, January, 1), 0, 0, 0);
+        let last = in_tokyo(day(2027, December, 29), 0, 0, 0);
+        let mut paid = first;
+        while paid < last {
+            assert!(
+                due_at(&tokyo(), paid) <= due_at(&tokyo(), paid + hours(1)),
+                "{paid}"
+            );
+            paid += hours(1);
+        }
+    }
 }

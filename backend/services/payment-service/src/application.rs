@@ -35,7 +35,7 @@ use crate::domain::{
     RefundAttempt, RefundControlChange, RefundControls, RefundDispatch, RefundLedgerAnswer,
     RefundPolicy, RefundStatus, RefundVoiding, Refusal, RequestId, ReturnWalkPlace, ReturnsTold,
     SESSION_RANDOM_BYTES, Sales, ScheduleChange, SessionId, SettlementHold, Statistics,
-    StatisticsUnit, TimeZoneName, UnpaidPayment, UnpaidReason, mismatches,
+    StatisticsUnit, TimeZoneName, UnpaidOfReason, UnpaidPayment, UnpaidReason, mismatches,
     payout_batch::{BatchAnswer, BatchAsked, BatchPage, MerchantDue, PayoutBatch},
     webhook::WebhookPolicy,
 };
@@ -576,7 +576,16 @@ pub trait Payouts {
         reason: &Reason,
     ) -> impl Future<Output = Result<Option<Payment>, StoreFailed>> + Send;
 
-    fn unpaid(&self) -> impl Future<Output = Result<Vec<UnpaidPayment>, StoreFailed>> + Send;
+    fn unpaid_by_reason(
+        &self,
+    ) -> impl Future<Output = Result<Vec<UnpaidOfReason>, StoreFailed>> + Send;
+
+    fn unpaid_page(
+        &self,
+        reason: Option<UnpaidReason>,
+        after: Option<(OffsetDateTime, i64)>,
+        limit: i64,
+    ) -> impl Future<Output = Result<UnpaidPage, StoreFailed>> + Send;
 
     fn payouts(
         &self,
@@ -984,35 +993,23 @@ pub struct UnpaidPage {
 }
 
 impl UnpaidPage {
-    fn of(
-        mut unpaid: Vec<UnpaidPayment>,
+    pub fn of(
+        payments: Vec<UnpaidPayment>,
         reason: Option<UnpaidReason>,
-        after: Option<(OffsetDateTime, i64)>,
-        limit: i64,
+        counted: &[UnpaidOfReason],
     ) -> Self {
-        let count = |of: UnpaidReason, unpaid: &[UnpaidPayment]| {
-            i64::try_from(unpaid.iter().filter(|payment| payment.reason == of).count())
-                .unwrap_or(i64::MAX)
-        };
-        let by_reason = UnpaidReason::ALL
-            .into_iter()
-            .map(|of| (of, count(of, &unpaid)))
-            .filter(|(_, payments)| *payments > 0)
-            .collect();
-        unpaid.retain(|payment| reason.is_none_or(|reason| payment.reason == reason));
-        unpaid.sort_by_key(|unpaid| (unpaid.payment.requested_at, unpaid.payment.id));
-        let total = i64::try_from(unpaid.len()).unwrap_or(i64::MAX);
-        let payments = unpaid
-            .into_iter()
-            .filter(|unpaid| {
-                after.is_none_or(|after| (unpaid.payment.requested_at, unpaid.payment.id) > after)
-            })
-            .take(usize::try_from(limit).unwrap_or(usize::MAX))
-            .collect();
         Self {
             payments,
-            total,
-            by_reason,
+            total: counted
+                .iter()
+                .filter(|counted| reason.is_none_or(|reason| counted.reason == reason))
+                .map(|counted| counted.payments)
+                .sum(),
+            by_reason: counted
+                .iter()
+                .filter(|counted| counted.payments > 0)
+                .map(|counted| (counted.reason, counted.payments))
+                .collect(),
         }
     }
 }
@@ -1058,7 +1055,9 @@ pub trait PaymentUseCases:
         reason: Reason,
     ) -> impl Future<Output = Result<ClosedReview, ReviewRefused>> + Send;
 
-    fn unpaid(&self) -> impl Future<Output = Result<Vec<UnpaidPayment>, StoreFailed>> + Send;
+    fn unpaid_by_reason(
+        &self,
+    ) -> impl Future<Output = Result<Vec<UnpaidOfReason>, StoreFailed>> + Send;
 
     fn unpaid_page(
         &self,
@@ -2340,9 +2339,8 @@ where
         Ok(ClosedReview { payment, debit })
     }
 
-    async fn unpaid(&self) -> Result<Vec<UnpaidPayment>, StoreFailed> {
-        let unpaid = self.store.unpaid().await?;
-        Ok(unpaid)
+    async fn unpaid_by_reason(&self) -> Result<Vec<UnpaidOfReason>, StoreFailed> {
+        self.store.unpaid_by_reason().await
     }
 
     async fn unpaid_page(
@@ -2351,7 +2349,7 @@ where
         after: Option<(OffsetDateTime, i64)>,
         limit: i64,
     ) -> Result<UnpaidPage, StoreFailed> {
-        Ok(UnpaidPage::of(self.unpaid().await?, reason, after, limit))
+        self.store.unpaid_page(reason, after, limit).await
     }
 
     async fn payouts(

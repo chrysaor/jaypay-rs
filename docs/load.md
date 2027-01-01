@@ -646,7 +646,7 @@ An unresolved limit below the sum of a morning does not lose a batch. It refuses
 ## What is open
 
 - The look that judges the days read again takes 30.5 seconds for four million items, with the row of `cash_pass` held, and has 180. It was not measured above that size, with open lines, or with one day of more than 54,000 matches, see [the look that judges the days read again](#the-look-that-judges-the-days-read-again).
-- payment-service reads every unpaid payment into memory each 30 seconds. With 56,452 of them and no request it held 64 MiB, and with 84,452 it started again eight times, [#449](https://github.com/chrysaor/jaypay-rs/issues/449).
+- The database still walks every unpaid payment for the counts, each 30 seconds and for each page of the list, 0.7 to 1.2 seconds for 94,000 of them in a debug build. What payment-service holds of them no longer grows with their number, [#449](https://github.com/chrysaor/jaypay-rs/issues/449). It was not measured in a container of 64 MiB.
 - What stops the top-ups at 600 a second was not looked for. A pool of 30 connections in place of 10 changed nothing at 400 a second, [#450](https://github.com/chrysaor/jaypay-rs/issues/450) and [#461](https://github.com/chrysaor/jaypay-rs/issues/461).
 
 ## Running it again

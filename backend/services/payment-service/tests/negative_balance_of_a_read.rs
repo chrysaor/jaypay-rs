@@ -9,7 +9,7 @@ use payment_service::{
         metrics::{MerchantReconciliationGauges, UnpaidGauges},
         persistence::{PgStore, migrations},
     },
-    application::{Payments, PayoutBatches, Payouts},
+    application::{Exports, Payments, PayoutBatches, Payouts},
     domain::{MembershipId, Period, ReceivedFilter, UnpaidReason},
 };
 use sqlx::{Connection, PgConnection};
@@ -160,7 +160,7 @@ async fn every_read_agrees_with_the_sums_of_each_payment(
     assert_eq!(paged, payable);
 
     let unpaid: BTreeSet<i64> = store
-        .unpaid()
+        .unpaid_after(None, MANY)
         .await
         .unwrap()
         .iter()
@@ -319,7 +319,15 @@ async fn a_read_adds_up_the_payments_of_a_merchant_once_however_many_of_them_wai
     database.pool().close().await;
     let mut watch = PgConnection::connect(&postgres.url).await.unwrap();
 
-    for read in ["a page", "the count", "a day", "unpaid", "received"] {
+    for read in [
+        "a page",
+        "the count",
+        "a day",
+        "unpaid",
+        "unpaid counted",
+        "unpaid page",
+        "received",
+    ] {
         let before = payments_read(&mut watch).await;
         let (database, store) = store(&postgres).await;
         let found = match read {
@@ -332,7 +340,18 @@ async fn a_read_adds_up_the_payments_of_a_merchant_once_however_many_of_them_wai
                 .iter()
                 .map(|due| due.new_payments)
                 .sum(),
-            "unpaid" => store.unpaid().await.unwrap().len() as i64,
+            "unpaid" => store.unpaid_after(None, MANY).await.unwrap().len() as i64,
+            "unpaid counted" => store
+                .unpaid_by_reason()
+                .await
+                .unwrap()
+                .iter()
+                .map(|counted| counted.payments)
+                .sum(),
+            "unpaid page" => {
+                let page = store.unpaid_page(None, None, MANY).await.unwrap();
+                page.payments.len() as i64
+            }
             _ => {
                 2 * store
                     .received(&received_by(1), None, MANY)
