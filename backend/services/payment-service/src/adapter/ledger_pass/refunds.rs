@@ -115,6 +115,7 @@ impl RefundsLooked {
             kind: Kind::RefundNotCompared,
             payment_service,
             ledger,
+            ledger_merchant: None,
         });
     }
 
@@ -158,6 +159,7 @@ impl RefundsLooked {
                     kind: Kind::RefundStillOpen,
                     payment_service: evidence_of_refund(before.as_ref()),
                     ledger: kept.evidence(),
+                    ledger_merchant: None,
                 },
             ),
             RefundVerdict::Differs(found) => self.differs(named, found),

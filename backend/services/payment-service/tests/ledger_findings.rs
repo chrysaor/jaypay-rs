@@ -320,6 +320,41 @@ impl Desk {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_difference_of_a_payout_is_accepted_only_with_the_role_of_a_settlement_manager() {
+    let desk = Desk::open().await;
+    let (_, finding) = desk.missing().await;
+    desk.is_changed(
+        "UPDATE payment_ledger_finding SET kind = 'PAYOUT_DIFFERS' WHERE finding_id = $1",
+        &finding,
+    )
+    .await;
+    let as_a = |roles: &str| {
+        desk.acting(id_of(&finding), "accept", &accepting(&finding))
+            .header("x-jaypay-staff-roles", roles)
+    };
+
+    let needs = "FINDING_NEEDS_A_SETTLEMENT_MANAGER";
+    refused(desk.accept(&finding).await, StatusCode::FORBIDDEN, needs);
+    for roles in [
+        "operator",
+        "admin,settlement-viewer",
+        "operator,settlement-operator",
+    ] {
+        refused(sent(as_a(roles)).await, StatusCode::FORBIDDEN, needs);
+    }
+    assert_eq!(desk.taken().await, 0);
+
+    for roles in ["operator,settlement-manager", "operator,settlement-admin"] {
+        let (status, accepted) = sent(as_a(roles)).await;
+        assert_eq!(status, StatusCode::OK, "{accepted}");
+        assert_eq!(accepted["state"], "ACCEPTED", "{accepted}");
+        let (status, withdrawn) = desk.withdraw(&finding).await;
+        assert_eq!(status, StatusCode::OK, "{withdrawn}");
+        assert_eq!(withdrawn["state"], "OPEN", "{withdrawn}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn accepting_keeps_who_why_and_what_was_shown_and_changes_nothing_else() {
     let desk = Desk::open().await;
     let (id, finding) = desk.missing().await;

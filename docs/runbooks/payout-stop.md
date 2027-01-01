@@ -19,6 +19,7 @@ The Payout stop page lists every open block, of every merchant and of one mercha
 | `STAFF` | A settlement manager, for every merchant or for one | A settlement manager, on the page |
 | `LEDGER` | A reconciliation of the ledger that found a mismatch, for every merchant | A reconciliation of the ledger that passes, which a settlement manager asks for on the page |
 | `EVIDENCE_GAP` | A scheduled reconciliation of the ledger that did not complete, for every merchant | The next reconciliation that completes. No person lifts it |
+| `PAYMENT_CHECK` | A run that pays the merchants and read an open finding about a payout of the [check of the payments](payments-against-the-ledger.md#a-payout-differs), for the merchants the finding names, or for every merchant when it names none | The next run after no such finding is open. No person lifts it |
 
 Blocks of different causes are open side by side, and lifting one leaves the others. New payouts start for a merchant only when no block of every merchant and no block of that merchant is open, no scheduled reconciliation is past its deadline and the last completed read of the ledger is not older than it may be. The last two are no block and are not lifted: the page names them as `RUN_PAST_ITS_DEADLINE` and `EVIDENCE_TOO_OLD`, and they end when a reconciliation completes.
 
@@ -45,6 +46,10 @@ A payment of a merchant that a block holds waits as `MERCHANT_PAYOUTS_STOPPED` o
 ### An evidence gap
 
 No button lifts it. Follow [the reconciliation of the ledger](ledger-reconciliation.md) until a scheduled run completes, which closes the gap whatever it finds, and opens the block of the ledger instead when it finds a mismatch. `PayoutEvidenceGapOpen` fires once a gap is older than 5 minutes.
+
+### A difference of a payout
+
+No button lifts it. The reference of the block names the finding, `payment-ledger-finding-<id>`. Resolve or accept it on the Payment ledger check page of the admin console, see [a payout differs](payments-against-the-ledger.md#a-payout-differs), and the next run, within 5 minutes, lifts the block. A stop of staff for the same merchant stays open beside it. Every other merchant is paid meanwhile, unless the block is of every merchant.
 
 ### The control is not read
 

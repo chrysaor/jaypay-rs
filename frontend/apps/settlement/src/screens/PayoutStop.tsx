@@ -27,6 +27,7 @@ const stopOfBlock: Record<string, string> = {
   STAFF: 'STAFF',
   LEDGER: 'LEDGER_DOES_NOT_RECONCILE',
   EVIDENCE_GAP: 'EVIDENCE_GAP',
+  PAYMENT_CHECK: 'PAYMENT_CHECK',
 }
 
 const blockOfStop: Record<string, string> = Object.fromEntries(
@@ -39,6 +40,8 @@ const liftedByAReconciliation =
   'A settlement manager asks money-service to read the ledger again, and the block is lifted only when that read balances.'
 const closedByTheNextReconciliation =
   'No staff member lifts this block. The next completed reconciliation of the ledger in money-service closes it.'
+const liftedOnceItsFindingsAreResolved =
+  'A person resolves or accepts the differences of a payout on the Payment ledger check page of the admin console. Once none is open, the next settlement run lifts this block. Nobody lifts it here.'
 
 function labelOf(labels: Record<string, string>, code: string | null) {
   return code === null ? '-' : (labels[code] ?? code)
@@ -254,6 +257,7 @@ function ActionOnBlock({
       </div>
     )
   }
+  if (cause === 'PAYMENT_CHECK') return <p>{liftedOnceItsFindingsAreResolved}</p>
   return <p>{closedByTheNextReconciliation}</p>
 }
 

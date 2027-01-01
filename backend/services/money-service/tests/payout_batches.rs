@@ -8,6 +8,8 @@ mod closes;
 mod drafts;
 #[path = "payout_batches/evidence.rs"]
 mod evidence;
+#[path = "payout_batches/findings.rs"]
+mod findings;
 #[path = "payout_batches/grant_measured.rs"]
 mod grant_measured;
 #[path = "payout_batches/grants.rs"]

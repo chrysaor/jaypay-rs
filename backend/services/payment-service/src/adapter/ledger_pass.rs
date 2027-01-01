@@ -339,6 +339,7 @@ struct Shown {
     kind: Kind,
     payment_service: String,
     ledger: String,
+    ledger_merchant: Option<i64>,
 }
 
 impl Shown {
@@ -349,6 +350,14 @@ impl Shown {
             kind: Kind::Differs(found.finding),
             payment_service: found.payment_service,
             ledger: found.ledger,
+            ledger_merchant: None,
+        }
+    }
+
+    fn payout(payment_id: i64, ledger_merchant: Option<i64>, found: Found) -> Self {
+        Self {
+            ledger_merchant,
+            ..Self::found(payment_id, None, found)
         }
     }
 
@@ -425,6 +434,7 @@ struct SeenByTheStep<'a> {
     payment_service: Vec<&'a str>,
     ledger: Vec<&'a str>,
     entry_keys: Vec<Option<String>>,
+    ledger_merchants: Vec<Option<i64>>,
 }
 
 impl Looked {
@@ -456,7 +466,7 @@ impl Looked {
             PayoutVerdict::Differs(found) => {
                 self.payouts_judged.push(payment_id);
                 self.payouts_differing.push(payment_id);
-                Some(Shown::found(payment_id, None, found))
+                Some(Shown::payout(payment_id, compared.ledger_merchant, found))
             }
         };
         match (compared.payment, differing) {
@@ -499,6 +509,7 @@ impl Looked {
                 .collect(),
             ledger: shown().map(|shown| shown.ledger.as_str()).collect(),
             entry_keys: shown().map(Shown::entry_key).collect(),
+            ledger_merchants: shown().map(|shown| shown.ledger_merchant).collect(),
         }
     }
 }
@@ -534,8 +545,10 @@ fn compared(
             kind: Kind::NotCompared,
             payment_service,
             ledger,
+            ledger_merchant: None,
         }),
         payout: PayoutVerdict::NotJudged,
+        ledger_merchant: None,
     };
     let (before, after) = match (before.transpose(), after.transpose()) {
         (Ok(before), Ok(after)) => (before, after),
@@ -559,18 +572,21 @@ fn compared(
             kind: Kind::StillOpen,
             payment_service: evidence_of(before.as_ref()),
             ledger: kept.evidence(),
+            ledger_merchant: None,
         }),
         Verdict::Differs(found) => Some(Shown::found(payment_id, None, found)),
     };
     Compared {
         payment,
         payout: payout_check::judge(before.as_ref(), payout, entry, after.as_ref()),
+        ledger_merchant: payout.merchant(),
     }
 }
 
 struct Compared {
     payment: Option<Shown>,
     payout: PayoutVerdict,
+    ledger_merchant: Option<i64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, FromRow)]
@@ -760,15 +776,16 @@ const LEFT_BY_THE_PASS: &str = "SELECT payment_id FROM payment_ledger_finding \
      ORDER BY payment_id LIMIT $3";
 
 const SEEN: &str = "INSERT INTO payment_ledger_finding \
-         (payment_id, refund_id, entry_key, kind, first_pass_id, last_pass_id, payment_service, ledger) \
-     SELECT shown.payment_id, shown.refund_id, shown.entry_key, shown.kind, $1, $1, shown.payment_service, shown.ledger \
-     FROM unnest($2::bigint[], $3::bigint[], $4::text[], $5::text[], $6::text[], $7::text[]) \
-         AS shown (payment_id, refund_id, kind, payment_service, ledger, entry_key) \
+         (payment_id, refund_id, entry_key, kind, first_pass_id, last_pass_id, payment_service, ledger, ledger_merchant) \
+     SELECT shown.payment_id, shown.refund_id, shown.entry_key, shown.kind, $1, $1, shown.payment_service, shown.ledger, shown.ledger_merchant \
+     FROM unnest($2::bigint[], $3::bigint[], $4::text[], $5::text[], $6::text[], $7::text[], $8::bigint[]) \
+         AS shown (payment_id, refund_id, kind, payment_service, ledger, entry_key, ledger_merchant) \
      ON CONFLICT (payment_id, refund_id, kind) WHERE cleared_at IS NULL AND payment_id IS NOT NULL DO UPDATE SET \
          passes_seen = payment_ledger_finding.passes_seen \
              + (payment_ledger_finding.last_pass_id < EXCLUDED.last_pass_id)::int, \
          last_pass_id = EXCLUDED.last_pass_id, last_seen_at = now(), \
-         payment_service = EXCLUDED.payment_service, ledger = EXCLUDED.ledger \
+         payment_service = EXCLUDED.payment_service, ledger = EXCLUDED.ledger, \
+         ledger_merchant = EXCLUDED.ledger_merchant \
      RETURNING payment_id, refund_id, kind, (xmax = 0) AS first_seen";
 
 const CLEAR_WHAT_A_JUDGED_PAYMENT_NO_LONGER_SHOWS: &str = "UPDATE payment_ledger_finding SET cleared_pass_id = $1, cleared_at = now() \
@@ -899,6 +916,7 @@ impl LedgerPass {
                 .bind(&seen.payment_service)
                 .bind(&seen.ledger)
                 .bind(&seen.entry_keys)
+                .bind(&seen.ledger_merchants)
                 .fetch_all(&mut *transaction)
                 .await?;
         }
@@ -1042,6 +1060,7 @@ impl LedgerPass {
                         .and_then(Result::err)
                         .map_or_else(String::new, |why| why.to_string()),
                     ledger: NOT_ASKED.to_owned(),
+                    ledger_merchant: None,
                 });
                 continue;
             };
@@ -1120,6 +1139,7 @@ impl LedgerPass {
             kind: Kind::NotCompared,
             payment_service: evidence_of(look.as_ref().and_then(|look| look.as_ref().ok())),
             ledger: cut(why),
+            ledger_merchant: None,
         });
         self.commit_payments(pass, (*alone, pass.asks_failed), looked, lap)
             .await

@@ -684,7 +684,7 @@ tests:
               service: payment-service
               kind: DEBIT_DIFFERS
             exp_annotations:
-              summary: 2 payments, refunds or entries differ between payment-service and the ledger and are not accepted as they are now, kind DEBIT_DIFFERS, the check stops and mends nothing, and GET /payment/ledger-findings lists them with what both sides showed
+              summary: 2 payments, refunds or entries differ between payment-service and the ledger and are not accepted as they are now, kind DEBIT_DIFFERS, the check mends nothing, and GET /payment/ledger-findings lists them with what both sides showed
       - eval_time: 8m
         alertname: FailedPaymentWasDebited
         exp_alerts: []
@@ -770,7 +770,7 @@ tests:
               service: payment-service
               kind: REFUND_DIFFERS
             exp_annotations:
-              summary: 3 payments, refunds or entries differ between payment-service and the ledger and are not accepted as they are now, kind REFUND_DIFFERS, the check stops and mends nothing, and GET /payment/ledger-findings lists them with what both sides showed
+              summary: 3 payments, refunds or entries differ between payment-service and the ledger and are not accepted as they are now, kind REFUND_DIFFERS, the check mends nothing, and GET /payment/ledger-findings lists them with what both sides showed
       - eval_time: 18m
         alertname: RefundDiffersFromTheLedger
         exp_alerts: []

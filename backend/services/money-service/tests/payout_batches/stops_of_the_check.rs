@@ -29,9 +29,13 @@ fn by_the_check(batches: &Batches, path: &str, body: &Value) -> RequestBuilder {
 }
 
 fn stopping(batches: &Batches, merchant: &str, key: &str) -> RequestBuilder {
+    stopping_by(batches, "/by-payment-check", merchant, key)
+}
+
+fn stopping_by(batches: &Batches, by: &str, merchant: &str, key: &str) -> RequestBuilder {
     by_the_check(
         batches,
-        "/ledger/payout-blocks/by-payment-check",
+        &format!("/ledger/payout-blocks{by}"),
         &json!({
             "commandKey": key, "merchantId": merchant, "staff": "payment-service",
             "reasonCode": "OTHER", "reason": "Finding 7 is open.",
@@ -40,13 +44,14 @@ fn stopping(batches: &Batches, merchant: &str, key: &str) -> RequestBuilder {
 }
 
 async fn lifting(batches: &Batches, stopped: &Value, key: &str) -> RequestBuilder {
+    lifting_by(batches, "lift-by-payment-check", stopped, key).await
+}
+
+async fn lifting_by(batches: &Batches, by: &str, stopped: &Value, key: &str) -> RequestBuilder {
     let (incarnation, revision) = batches.control().await;
     by_the_check(
         batches,
-        &format!(
-            "/ledger/payout-blocks/{}/lift-by-payment-check",
-            stopped["blockId"]
-        ),
+        &format!("/ledger/payout-blocks/{}/{by}", stopped["blockId"]),
         &json!({
             "commandKey": key, "revision": revision, "incarnation": incarnation.to_string(),
             "staff": "payment-service", "reasonCode": "OTHER", "reason": "No finding is open.",
@@ -122,7 +127,8 @@ async fn what_0_23_0_reads_refuses_the_merchant_the_check_stopped_and_its_own_st
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn stops_and_lifts_by_the_check_beside_grants_evidence_refunds_and_payouts_never_deadlock() {
+async fn stops_and_lifts_by_the_check_beside_staff_grants_evidence_refunds_and_payouts_never_deadlock()
+ {
     let batches = Batches::with_limits(MANY, MANY, MANY).await;
     let mut granted: Vec<(Vec<Paid>, Value)> = Vec::new();
     for _ in 0..4 {
@@ -130,16 +136,23 @@ async fn stops_and_lifts_by_the_check_beside_grants_evidence_refunds_and_payouts
     }
     let merchant = |nth: usize| granted[nth].1["merchantId"].as_str().unwrap();
     let lifted = AtomicUsize::new(0);
-    let commands = async |nth: usize| {
+    let commands = async |nth: usize, stop: &str, lift: &str| {
         for turn in 0..10 {
             let asked = Instant::now();
-            let request = stopping(&batches, merchant(nth), &format!("stop-{nth}-{turn}"));
+            let request = stopping_by(
+                &batches,
+                stop,
+                merchant(nth),
+                &format!("stop{stop}-{nth}-{turn}").replace('/', "-"),
+            );
             let (status, stopped) = sent(request).await.unwrap();
             assert!(asked.elapsed() < LONGEST_WAIT_OF_A_COMMAND, "{stopped}");
             assert_eq!(status, StatusCode::OK, "{stopped}");
             for again in 0..50 {
-                let key = format!("lift-{nth}-{turn}-{again}");
-                let (status, answer) = sent(lifting(&batches, &stopped, &key).await).await.unwrap();
+                let key = format!("{lift}-{nth}-{turn}-{again}");
+                let (status, answer) = sent(lifting_by(&batches, lift, &stopped, &key).await)
+                    .await
+                    .unwrap();
                 if status == StatusCode::OK {
                     lifted.fetch_add(1, Ordering::SeqCst);
                     break;
@@ -171,9 +184,9 @@ async fn stops_and_lifts_by_the_check_beside_grants_evidence_refunds_and_payouts
     };
 
     tokio::join!(
-        commands(0),
-        commands(1),
-        commands(2),
+        commands(0, "/by-payment-check", "lift-by-payment-check"),
+        commands(1, "/by-payment-check", "lift-by-payment-check"),
+        commands(1, "", "lift"),
         money(0),
         money(1),
         money(2),

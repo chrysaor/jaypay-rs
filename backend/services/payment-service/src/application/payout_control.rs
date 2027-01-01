@@ -1,10 +1,33 @@
 use time::OffsetDateTime;
 use tracing::{error, info, warn};
 
-use super::{Adopted, PayoutAuthority, PayoutControl, SettlementService, StoreFailed};
-use crate::domain::{
-    Asked, FirstControl, MembershipId, MoneyControl, NewPayoutsHeldBy, PayoutAuthorityNow,
+use super::{
+    Adopted, PayoutAuthority, PayoutControl, PayoutFindings, SettlementService, StoreFailed,
 };
+use crate::domain::{
+    Asked, ControlReceipt, ControlSeen, FirstControl, MembershipId, MoneyControl, NewPayoutsHeldBy,
+    PayoutAuthorityNow, Reason, ReasonCode, payout_doubt::PayoutsInDoubt,
+};
+
+const THIS_SERVICE: &str = "payment-service";
+
+fn by_the_payment_check(note: String, finding: Option<i64>) -> Reason {
+    Reason {
+        code: ReasonCode::Other,
+        note,
+        reference: finding.map(|finding| format!("payment-ledger-finding-{finding}")),
+        staff: THIS_SERVICE.to_owned(),
+    }
+}
+
+fn seen_after(seen: ControlSeen, receipt: &ControlReceipt) -> ControlSeen {
+    let only_this_command_since =
+        receipt.incarnation == seen.incarnation && receipt.revision == seen.revision + 1;
+    ControlSeen {
+        revision: seen.revision + i64::from(only_this_command_since),
+        ..seen
+    }
+}
 
 pub(super) struct SendHeld {
     pub(super) by: NewPayoutsHeldBy,
@@ -140,6 +163,102 @@ where
                     "money-service did not answer the payout control in a form that is read, so nothing new of a payout starts here"
                 );
                 None
+            }
+        }
+    }
+}
+
+impl<S, L, B, F> SettlementService<S, L, B, F>
+where
+    S: PayoutAuthority + PayoutFindings + Sync,
+    L: PayoutControl + Sync,
+    B: Sync,
+    F: Sync,
+{
+    pub(super) async fn stop_the_merchants_in_doubt(&self) -> Result<PayoutsInDoubt, StoreFailed> {
+        let control = self.control_now().await?;
+        let in_doubt = self.store.payouts_in_doubt().await?;
+        if let Some(control) = control {
+            self.match_the_stops(&in_doubt, &control).await;
+        }
+        Ok(in_doubt)
+    }
+
+    async fn match_the_stops(&self, in_doubt: &PayoutsInDoubt, control: &MoneyControl) {
+        let mut seen = ControlSeen {
+            incarnation: control.incarnation.clone(),
+            revision: control.revision,
+        };
+        for due in in_doubt.stops_due(control) {
+            let of = due
+                .merchant
+                .map_or_else(|| "all".to_owned(), |merchant| merchant.to_string());
+            let key = format!("payment-check-stop-{}-{of}", seen.revision);
+            let by = by_the_payment_check(
+                format!(
+                    "Finding {} of the check of the payments against the ledger is open",
+                    due.finding
+                ),
+                Some(due.finding),
+            );
+            match self
+                .money
+                .stop_for_the_payment_check(&key, due.merchant, &by)
+                .await
+            {
+                Asked::Answered(receipt) => {
+                    warn!(
+                        merchant_id = due.merchant,
+                        finding_id = due.finding,
+                        block_id = receipt.block_id,
+                        outcome = receipt.outcome,
+                        "The payouts of this merchant, or of every merchant when none is named, are stopped until no open finding of a payout names it"
+                    );
+                    seen = seen_after(seen, &receipt);
+                }
+                Asked::Refused { status, error, .. } => warn!(
+                    merchant_id = due.merchant,
+                    finding_id = due.finding,
+                    status,
+                    error,
+                    "money-service refused to stop a merchant that a finding names, so this run pays it nothing and the next run asks again"
+                ),
+                Asked::NotAnswered => {
+                    warn!(
+                        merchant_id = due.merchant,
+                        finding_id = due.finding,
+                        "money-service did not answer whether it stopped a merchant that a finding names, so this run pays it nothing and the next run asks again"
+                    );
+                    return;
+                }
+            }
+        }
+        for block_id in in_doubt.lifts_due(control) {
+            let key = format!("payment-check-lift-{}-{block_id}", seen.revision);
+            let by = by_the_payment_check(
+                "No open finding of the check of the payments against the ledger names this merchant any more".to_owned(),
+                None,
+            );
+            match self
+                .money
+                .lift_for_the_payment_check(&key, block_id, &seen, &by)
+                .await
+            {
+                Asked::Answered(receipt) => {
+                    info!(
+                        block_id,
+                        merchant_id = receipt.merchant_id,
+                        "The stop of the payment check is lifted, because its findings are resolved or accepted"
+                    );
+                    seen = seen_after(seen, &receipt);
+                }
+                Asked::Refused { .. } | Asked::NotAnswered => {
+                    warn!(
+                        block_id,
+                        "money-service did not lift a stop of the payment check, so the next run reads its control and asks again"
+                    );
+                    return;
+                }
             }
         }
     }
