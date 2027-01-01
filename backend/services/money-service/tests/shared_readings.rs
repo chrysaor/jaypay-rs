@@ -94,6 +94,15 @@ INSERT INTO ledger_reconciliation_run (reason, algorithm_version, instance, outc
 VALUES ('ON_DEMAND', 3, 'another', 'RUNNING', clock_timestamp(), clock_timestamp() + make_interval(secs => $1)) \
 RETURNING run_id";
 
+const THE_READING_OF_ANOTHER_INSTANCE_PASSES: &str = "\
+UPDATE ledger_reconciliation_run run SET outcome = 'COMPLETED', result = passed.result, scope = passed.scope, \
+  merchant_overflow = passed.merchant_overflow, merchant_differences = passed.merchant_differences, \
+  read_at = run.started_at, snapshot_xmin = passed.snapshot_xmin, ended_at = clock_timestamp(), \
+  entries_counted = passed.entries_counted, lines_counted = passed.lines_counted, \
+  wallet_balances = passed.wallet_balances, bank_claims = passed.bank_claims, \
+  observed_incarnation = passed.observed_incarnation, observed_revision = passed.observed_revision \
+FROM ledger_reconciliation_run passed WHERE run.instance = 'another' AND passed.instance = 'before'";
+
 const READINGS_AT_THE_SAME_TIME: &str = "\
 SELECT count(*) FROM ledger_reconciliation_run one JOIN ledger_reconciliation_run next \
   ON next.run_id > one.run_id AND next.started_at < one.ended_at";
@@ -816,6 +825,38 @@ async fn a_newer_reading_that_cannot_be_shared_does_not_bring_back_an_older_one(
     assert_eq!(clean["result"], "PASS");
     assert_eq!(shared["result"], "MISMATCH");
     assert!(shared["runId"].as_i64() > differs["runId"].as_i64());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_that_waited_for_a_pass_is_answered_by_the_newer_reading_that_ended_meanwhile() {
+    for newer_result in ["MISMATCH", "PASS"] {
+        let ledger = Ledger::holding(BALANCED_IN_WON).await;
+        ledger.instance("before").await.answered(STRICT).await;
+        ledger.ended(61.0).await;
+        let waited_for = ledger.read_by_another_instance_for(4.0).await;
+        let waiting = ledger.instance("waits").await.asks(SHARED);
+        sleep(Duration::from_millis(500)).await;
+        assert_eq!(ledger.runs().await, 2);
+        if newer_result == "MISMATCH" {
+            ledger.sql(MERCHANTS_DIFFER_AND_NOTHING_ELSE).await;
+        }
+        let newer = ledger.instance("newer").await.answered(STRICT).await;
+        assert_eq!(newer["result"], newer_result);
+
+        ledger.sql(THE_READING_OF_ANOTHER_INSTANCE_PASSES).await;
+        let (status, answer) = waiting.await.unwrap();
+
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(ledger.outcome(waited_for).await, "COMPLETED");
+        assert_eq!(answer["result"], newer_result);
+        if newer_result == "PASS" {
+            assert_eq!(answer["runId"], newer["runId"]);
+            assert_eq!(ledger.runs().await, 3);
+        } else {
+            assert!(answer["runId"].as_i64() > newer["runId"].as_i64());
+            assert_eq!(ledger.runs().await, 4);
+        }
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
