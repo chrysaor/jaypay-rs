@@ -31,6 +31,19 @@ case "$*" in
     set_name=${set_name#*get applicationsets.argoproj.io }
     python3 "$FAKE_STATE/apps.py" "${set_name%% *}" ;;
   *"get applicationsets.argoproj.io "*) echo "$FAKE_SET" ;;
+  *"patch applicationsets.argoproj.io "*" --type=json --patch-file build/cluster/"*)
+    patch=${*: -1}
+    name=${patch##*/}
+    env=${name%%-*}
+    [ "${FAKE_CRASH}" != "${name%.json}" ] || exit 1
+    [ -s "$patch" ] || exit 1
+    case "$name" in
+      *-pinned.json) [ "$(cat "$FAKE_STATE/$env.phase")" = policy ] || exit 1
+                     echo pinned >"$FAKE_STATE/$env.phase" ;;
+      *-tracking.json) [ "$(cat "$FAKE_STATE/$env.phase")" = pinned ] || exit 1
+                       echo tracking >"$FAKE_STATE/$env.phase" ;;
+      *) exit 1 ;;
+    esac ;;
   *"--filename build/cluster/"*)
     file=${*: -1}
     case "${file##*/}" in
@@ -42,9 +55,8 @@ case "$*" in
           *-project) ;;
           *-policy) [ "$FAKE_COMPETING" != "$env" ] || exit 1
                     echo policy >"$FAKE_STATE/$env.phase" ;;
-          *-pinned) [ "$FAKE_CRASH" != "$env" ] || exit 1
-                    echo pinned >"$FAKE_STATE/$env.phase" ;;
-          *) echo tracking >"$FAKE_STATE/$env.phase" ;;
+          *-pinned) exit 1 ;;
+          *) [ "$(cat "$FAKE_STATE/$env.phase")" = tracking ] || exit 1 ;;
         esac ;;
     esac ;;
   *"create --filename -"*) cat >"$FAKE_STATE/binding"; exit "${FAKE_RACE:-0}" ;;
@@ -82,7 +94,10 @@ if len(sys.argv) == 2:
         paths = ["charts.yaml", "admission-policy/pods.yaml" if stage == "policy" else "*/*.yaml"]
         generators = [{"git": {"repoURL": os.environ["K8S_ENV_REPO"], "revision": target,
                                "files": [{"path": f"{env}/{path}"}]}} for path in paths]
-        print(json.dumps({"metadata": {"name": env}, "spec": {"syncPolicy": {"applicationsSync": "create-update"},
+        values = {"repoURL": os.environ["K8S_ENV_REPO"], "targetRevision": target, "ref": "values"}
+        print(json.dumps({"metadata": {"name": env, "uid": f"uid-{env}"}, "spec": {
+                          "syncPolicy": {"applicationsSync": "create-update"},
+                          "template": {"spec": {"sources": [{}, values]}},
                           "generators": [{"matrix": {"generators": generators}}]}}))
 else:
     apps = []
@@ -116,6 +131,7 @@ if os.environ.get("FAKE_BLOCK") == env:
 DOCKER = """#!/usr/bin/env bash
 echo "docker $*" >>"$FAKE_STATE/calls"
 case "$*" in
+  *"template pods "*" -f /"*) exit 1 ;;
   *"template pods "*" -f "*) if [ -n "$FAKE_WEAK" ]; then echo "kind: Warn"; exit; fi ;;
 esac
 echo "kind: ApplicationSet"
@@ -280,7 +296,7 @@ class AClusterThatExists(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("create --field-manager=kubectl --filename build/cluster/platform-policy.yaml", calls)
         self.assertNotIn("apply --server-side --filename build/cluster/platform-policy.yaml", calls)
-        self.assertNotIn("--filename build/cluster/platform-pinned.yaml", calls)
+        self.assertNotIn("--patch-file build/cluster/platform-pinned.json", calls)
         self.assertNotIn("--filename build/cluster/platform.yaml", calls)
 
     def test_both_native_checks_precede_expansion_and_tracking(self):
@@ -290,9 +306,11 @@ class AClusterThatExists(unittest.TestCase):
             check = calls.index(f"native gate {CONTEXT} {env}")
             for other in ("dev", "platform"):
                 self.assertLess(calls.index(f"--filename build/cluster/{other}-policy.yaml"), check)
-                self.assertLess(check, calls.index(f"--filename build/cluster/{other}-pinned.yaml"))
-                self.assertLess(calls.index(f"--filename build/cluster/{env}-pinned.yaml"),
-                                calls.index(f"--filename build/cluster/{other}.yaml"))
+                self.assertLess(check, calls.index(f"--patch-file build/cluster/{other}-pinned.json"))
+                self.assertLess(calls.index(f"--patch-file build/cluster/{env}-pinned.json"),
+                                calls.index(f"--patch-file build/cluster/{other}-tracking.json"))
+            self.assertLess(calls.index(f"--patch-file build/cluster/{env}-tracking.json"),
+                            calls.index(f"--filename build/cluster/{env}.yaml"))
 
     def test_failed_native_check_or_new_commit_keeps_both_sets_restricted(self):
         for failure in ("FAKE_BLOCK", "FAKE_MOVE"):
@@ -302,27 +320,34 @@ class AClusterThatExists(unittest.TestCase):
                 self.assertIn(f"native gate {CONTEXT} dev", calls)
                 self.assertIn("environment branch changed" if failure == "FAKE_MOVE" else "native Pod rules", result.stderr)
                 for env in ("dev", "platform"):
-                    self.assertNotIn(f"--filename build/cluster/{env}-pinned.yaml", calls)
+                    self.assertNotIn(f"--patch-file build/cluster/{env}-pinned.json", calls)
                     self.assertNotIn(f"--filename build/cluster/{env}.yaml", calls)
                     self.assertEqual((self.work / f"{env}.phase").read_text().strip(), "policy")
                 (self.work / "calls").unlink()
 
     def test_a_retry_preserves_the_first_expansion_and_never_shrinks_tracking_sets(self):
-        result, _ = self.handed_over(FAKE_CRASH="dev", K8S_TIMEOUT="0")
+        result, _ = self.handed_over(FAKE_CRASH="dev-pinned", K8S_TIMEOUT="0")
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual((self.work / "platform.phase").read_text().strip(), "pinned")
         self.assertEqual((self.work / "dev.phase").read_text().strip(), "policy")
+        (self.work / "calls").unlink()
+        result, calls = self.handed_over(FAKE_CRASH="dev-tracking", K8S_TIMEOUT="0")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn("--patch-file build/cluster/platform-pinned.json", calls)
+        self.assertEqual((self.work / "platform.phase").read_text().strip(), "tracking")
+        self.assertEqual((self.work / "dev.phase").read_text().strip(), "pinned")
         for stage in ("pinned", "tracking"):
             (self.work / "calls").unlink()
             result, calls = self.handed_over(K8S_TIMEOUT="0")
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertNotIn("--filename build/cluster/platform-policy.yaml", calls)
+            self.assertNotIn("--patch-file build/cluster/platform-tracking.json", calls)
             for env in ("dev", "platform"):
                 self.assertIn(f"native gate {CONTEXT} {env}", calls)
                 self.assertEqual((self.work / f"{env}.phase").read_text().strip(), "tracking")
+                self.assertNotIn(f"--filename build/cluster/{env}-policy.yaml", calls)
+                self.assertNotIn(f"--patch-file build/cluster/{env}-pinned.json", calls)
                 if stage == "tracking":
-                    self.assertNotIn(f"--filename build/cluster/{env}-policy.yaml", calls)
-                    self.assertNotIn(f"--filename build/cluster/{env}-pinned.yaml", calls)
+                    self.assertNotIn(f"--patch-file build/cluster/{env}-tracking.json", calls)
 
     def test_without_a_context_nothing_is_touched(self):
         result, calls = self.handed_over(K8S_CONTEXT=None)
@@ -419,8 +444,6 @@ class AClusterThatExists(unittest.TestCase):
         for env in ("platform", "dev"):
             selected = [line for line in renders if f"environment={env} " in line]
             self.assertTrue(any("policyOnly=true" in line and f"environmentRevision={revision}" in line for line in selected))
-            self.assertTrue(any("policyOnly=true" not in line and f"environmentRevision={revision}" in line
-                                and "--show-only" not in line for line in selected))
             self.assertTrue(any("environmentRevision=" not in line and "--show-only" not in line for line in selected))
         self.assertIn(f"environmentRepoURL=file://{self.environments}", renders[0])
         self.assertIn("pollSeconds=180", renders[0])

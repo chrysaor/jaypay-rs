@@ -109,14 +109,13 @@ render_application_sets() {
     if [ "$env" = platform ]; then options+=(--set-string "clusterEnvironment=$app_env"); fi
     helm_template "${options[@]}" >"$state/$env.yaml"
     options+=(--set-string "environmentRevision=$revision")
-    helm_template "${options[@]}" >"$state/$env-pinned.yaml"
     helm_template "${options[@]}" --show-only templates/appproject.yaml >"$state/$env-project.yaml"
     helm_template "${options[@]}" --show-only templates/applicationset.yaml --set policyOnly=true >"$state/$env-policy.yaml"
 
     options=(pods deploy/charts/admission-policy --namespace "$(env_namespace "$env")")
     helm_template "${options[@]}" --set-json 'validationActions=["Deny","Audit"]' --set-json 'unpinnedImages=[]' >"$state/$env-native.yaml"
-    helm_template "${options[@]}" -f "$environments/$env/$env/admission-policy.yaml" \
-      -f "$environments/$env/$env/admission-policy/pods.yaml" >"$state/$env-proposed.yaml"
+    helm_template "${options[@]}" -f "$state/environments/$env/$env/admission-policy.yaml" \
+      -f "$state/environments/$env/$env/admission-policy/pods.yaml" >"$state/$env-proposed.yaml"
     cmp -s "$state/$env-native.yaml" "$state/$env-proposed.yaml" ||
       fail "$env must enforce the native Pod rules with Deny and Audit and no image exceptions"
   done
@@ -208,6 +207,14 @@ policies_ready() {
   done
 }
 
+advance_set() {
+  local env=$1 target=$2
+  argocd get applicationsets.argoproj.io "$env" --ignore-not-found -o json |
+    python3 scripts/cluster/set_stage.py "$env" "$K8S_ENV_REPO" "$revision" "$branch" "$target" >"$state/$env-$target.json"
+  check_branch
+  argocd patch applicationsets.argoproj.io "$env" --type=json --patch-file "$state/$env-$target.json" >/dev/null
+}
+
 start_applications() {
   local env current i
   local -a stages
@@ -227,12 +234,15 @@ start_applications() {
   for i in "${!envs[@]}"; do
     env=${envs[$i]}
     [ "${stages[$i]}" = "$env=policy" ] || continue
-    check_branch
-    cluster apply --server-side --filename "$state/$env-pinned.yaml" >/dev/null
+    advance_set "$env" pinned
     stages[$i]="$env=pinned"
   done
   until_true "the full inventory is healthy before following $branch" stage_ready
-  for env in "${envs[@]}"; do
+  for i in "${!envs[@]}"; do
+    env=${envs[$i]}
+    if [ "${stages[$i]}" = "$env=pinned" ]; then
+      advance_set "$env" tracking
+    fi
     check_branch
     cluster apply --server-side --filename "$state/$env.yaml" >/dev/null
   done

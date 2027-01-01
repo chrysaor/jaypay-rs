@@ -12,6 +12,8 @@ Cluster handover waited for Kyverno and then released both full ApplicationSets.
 
 New sets start with the policy files at a single environment commit. Check the live rules and exercise admission in both namespaces before expanding the sets. Restore branch tracking after the complete inventory converges.
 
+The integrated rehearsal exposed two more problems. Helm could not read absolute paths on the host from its container. The API server also rejected a server-side apply after creation because the existing field manager owned the selector. Pass paths relative to the mounted checkout and use JSON Patch to change only the selector or the three revisions after testing the UID and spec.
+
 ## Why the checks missed it
 
 Rendered charts and tests of an already configured cluster assumed that the bindings were present. They could not show which resource arrived first.

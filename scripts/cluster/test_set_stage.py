@@ -37,3 +37,23 @@ class ExistingSet(unittest.TestCase):
             mutate()
             with self.assertRaises(ValueError):
                 self.current()
+
+    def test_expansion_and_tracking_change_only_the_reviewed_fields(self):
+        from set_stage import transition
+        self.obj["metadata"]["uid"] = "original"
+        values = {"repoURL": "source", "targetRevision": self.commit, "ref": "values"}
+        self.obj["spec"]["template"] = {"spec": {"sources": [{}, values]}}
+        def patch(target):
+            return transition(self.obj, "dev", "source", self.commit, "main", target)
+
+        with self.assertRaises(ValueError):
+            patch("tracking")
+        expand = patch("pinned")
+        self.assertEqual(expand[:2], [{"op": "test", "path": "/metadata/uid", "value": "original"},
+                                     {"op": "test", "path": "/spec", "value": self.obj["spec"]}])
+        self.assertEqual([item["value"] for item in expand[2:]], ["dev/*/*.yaml"])
+        self.inputs[1]["git"]["files"][0]["path"] = "dev/*/*.yaml"
+        self.assertEqual([item["value"] for item in patch("tracking")[2:]], ["main"] * 3)
+        values["targetRevision"] = "other"
+        with self.assertRaises(ValueError):
+            patch("tracking")
