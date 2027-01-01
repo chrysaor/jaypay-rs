@@ -96,7 +96,10 @@ pub(super) struct Joined {
 
 impl Joined {
     pub(super) async fn start() -> Self {
-        let batches = Batches::start().await;
+        Self::start_on(Batches::start().await).await
+    }
+
+    pub(super) async fn start_on(batches: Batches) -> Self {
         shows_between_two_reconciliations(&batches, THURSDAY, TEN).await;
         let clock_of_the_bank = Clock::showing(
             &batches.money.postgres.banking_database().await,
@@ -125,34 +128,14 @@ impl Joined {
         reply: Arc<Mutex<Reply>>,
     ) -> jaypay_common::http_client::Url {
         let money = &self.batches.money;
-        let (verifier, headers) = identity_for("money-service", "banking-service").await;
-        let routes = guard(
-            money_service::adapter::web::batch_routes(
-                money.postgres.database().await,
-                money.ledger.clone(),
-                business_zone(),
-            ),
-            Guard::proven("money-service", &Metrics::default(), verifier),
-        );
-        let token = headers[TOKEN_HEADER].clone();
-        let between = from_fn(move |mut request: Request, next: Next| {
-            asked.fetch_add(1, Ordering::SeqCst);
-            request.headers_mut().insert(TOKEN_HEADER, token.clone());
-            let reply = reply.lock().unwrap().clone();
-            async move {
-                let answer = next.run(request).await;
-                match reply {
-                    Reply::Delivered => answer,
-                    Reply::Lost => StatusCode::BAD_GATEWAY.into_response(),
-                    Reply::Held(gate) => {
-                        meet(&gate).await;
-                        meet(&gate).await;
-                        answer
-                    }
-                }
-            }
-        });
-        url(serve(routes.layer(between)).await)
+        let routes = ledger_asked_by_banking(
+            money.postgres.database().await,
+            money.ledger.clone(),
+            asked,
+            reply,
+        )
+        .await;
+        url(serve(routes).await)
     }
 
     pub(super) async fn instance(&self) -> Instance {
@@ -170,6 +153,17 @@ impl Joined {
     async fn instance_with(&self, pool: Pool) -> Instance {
         let asked = Arc::new(AtomicUsize::new(0));
         let reply = Arc::new(Mutex::new(Reply::Delivered));
+        let ledger = self.ledger(asked.clone(), reply.clone()).await;
+        self.instance_asking(ledger, asked, reply, pool).await
+    }
+
+    pub(super) async fn instance_asking(
+        &self,
+        ledger: jaypay_common::http_client::Url,
+        asked: Arc<AtomicUsize>,
+        reply: Arc<Mutex<Reply>>,
+        pool: Pool,
+    ) -> Instance {
         let metrics = Metrics::default();
         let database = self
             .batches
@@ -177,13 +171,8 @@ impl Joined {
             .postgres
             .banking_database_with(pool)
             .await;
-        let client = Client::new(
-            database.clone(),
-            metrics.clone(),
-            self.ledger(asked.clone(), reply.clone()).await,
-            business_zone(),
-        )
-        .unwrap();
+        let client =
+            Client::new(database.clone(), metrics.clone(), ledger, business_zone()).unwrap();
         let service = banking_service::banking(
             database.clone(),
             "http://127.0.0.1:9".parse().unwrap(),
@@ -363,6 +352,38 @@ impl Joined {
         let (_, round, unresolved) = self.batches.usage().await;
         (round, unresolved)
     }
+}
+
+pub(super) async fn ledger_asked_by_banking(
+    database: Database,
+    ledger: Arc<money_service::Money>,
+    asked: Arc<AtomicUsize>,
+    reply: Arc<Mutex<Reply>>,
+) -> axum::Router {
+    let (verifier, headers) = identity_for("money-service", "banking-service").await;
+    let routes = guard(
+        money_service::adapter::web::batch_routes(database, ledger, business_zone()),
+        Guard::proven("money-service", &Metrics::default(), verifier),
+    );
+    let token = headers[TOKEN_HEADER].clone();
+    let between = from_fn(move |mut request: Request, next: Next| {
+        asked.fetch_add(1, Ordering::SeqCst);
+        request.headers_mut().insert(TOKEN_HEADER, token.clone());
+        let reply = reply.lock().unwrap().clone();
+        async move {
+            let answer = next.run(request).await;
+            match reply {
+                Reply::Delivered => answer,
+                Reply::Lost => StatusCode::BAD_GATEWAY.into_response(),
+                Reply::Held(gate) => {
+                    meet(&gate).await;
+                    meet(&gate).await;
+                    answer
+                }
+            }
+        }
+    });
+    routes.layer(between)
 }
 
 pub(super) fn amount(batch: &Value) -> i64 {

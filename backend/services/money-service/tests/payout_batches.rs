@@ -8,6 +8,8 @@ mod closes;
 mod drafts;
 #[path = "payout_batches/evidence.rs"]
 mod evidence;
+#[path = "payout_batches/grant_measured.rs"]
+mod grant_measured;
 #[path = "payout_batches/grants.rs"]
 mod grants;
 #[path = "payout_batches/limits.rs"]
@@ -92,7 +94,10 @@ impl Paid {
 
 impl Batches {
     async fn start() -> Self {
-        let postgres = Postgres::start_used_before_the_handover().await;
+        Self::start_on(Postgres::start_used_before_the_handover().await).await
+    }
+
+    async fn start_on(postgres: Postgres) -> Self {
         let clock = Clock::at_noon(&postgres.owner().await).await;
         let money = Money::start_with_rounds_left_to_the_test(postgres).await;
         let (status, read) = money.get("/ledger/reconciliation").await;
