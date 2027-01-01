@@ -623,6 +623,18 @@ fn a_write_over_a_boundary_is_found_however_it_is_spelled() {
             "payment",
         ),
         (
+            "a line after a comment",
+            PAYMENTS,
+            r#"sqlx::query("-- the write\nUPDATE payment SET payout_owed = 1")"#,
+            "payment",
+        ),
+        (
+            "a comment that a carriage return ends",
+            PAYMENTS,
+            r#"sqlx::query("-- the write\rUPDATE payment SET payout_owed = 1")"#,
+            "payment",
+        ),
+        (
             "columns set together",
             REFUNDS,
             r#"sqlx::query("UPDATE payment SET (refund_count, payout_fee) = (1, 2)")"#,
@@ -913,6 +925,11 @@ fn a_write_that_cannot_be_read_whole_is_reported_and_not_passed_over() {
         r#""INSERT INTO payment SELECT * FROM payment""#,
         r#""INSERT INTO payment ({columns}) VALUES (1)""#,
         r#""TRUNCATE ""#,
+        r#""TRUNCATE payment CASCADE""#,
+        r#""TRUNCATE TABLE payment_sweep, payment RESTART IDENTITY CASCADE""#,
+        r#"sqlx::query(concat!(include_str!("one.sql")))"#,
+        r#"sqlx::query(concat!("SELECT 1; ", include_str!("one.sql")))"#,
+        r#"sqlx::query(concat!("SELECT 1; ", stringify!(more)))"#,
         r#""MERGE INTO ""#,
         r#""MERGE INTO payment USING given ON true WHEN MATCHED THEN UPDATE SET payout_owed = 1""#,
         r#""MERGE INTO payment USING given ON true WHEN MATCHED THEN DELETE""#,
@@ -941,14 +958,15 @@ fn a_write_that_cannot_be_read_whole_is_reported_and_not_passed_over() {
         r#"sqlx::query(include_str!("one.sql"))"#,
     ] {
         let found = written_by(&[(PAYMENTS, source)]);
-        assert_eq!(
-            found.unread.len(),
-            1,
-            "{source}: {:?} {:?}",
-            found.unread,
-            found.writes
+        assert!(!found.unread.is_empty(), "{source}: {:?}", found.writes);
+        assert!(
+            found
+                .unread
+                .iter()
+                .all(|unread| unread.starts_with(PAYMENTS)),
+            "{:?}",
+            found.unread
         );
-        assert!(found.unread[0].starts_with(PAYMENTS), "{:?}", found.unread);
     }
 }
 
