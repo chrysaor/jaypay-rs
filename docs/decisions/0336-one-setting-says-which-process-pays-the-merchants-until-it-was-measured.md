@@ -33,7 +33,7 @@ Nobody has measured whether a run of the payouts harms the requests. The next me
 
 - The routes of the job stay with the service in both places. A pause, a resume and a request to run reach the process of the jobs as rows of `scheduled_job`.
 - The process of the jobs refuses a database whose payout stops were not handed over, as the service does, when it is to pay.
-- `jaypay_settlement_payouts_stopped` is served by the process that pays and by no other. Nothing stores it, so the service would serve the 0 of its start and `SettlementPayoutsStopped` would stay silent during a stop.
+- `jaypay_settlement_payouts_stopped` is served by the process that pays and by no other. Nothing stores it, so the service would serve the 0 of its start and `SettlementPayoutsStopped` would stay silent during a stop. That process reads the control of money-service for it every 30 seconds beside its runs, so a stop and its lift are served while the job is paused. A read that fails there changes nothing, and a run that cannot read the control still says that the payouts are stopped.
 - The unpaid payments, the payout authority and the reconciliation of each merchant are in the database. The service serves their gauges in both places and reads them again every 30 seconds. Before, an instance knew the result of a reconciliation only when it had run it itself, and a run of the payouts reconciles every merchant before it pays.
 - The rules, the SQL and the lease of a run do not change.
 
