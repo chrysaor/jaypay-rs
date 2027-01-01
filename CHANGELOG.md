@@ -23,6 +23,7 @@ What each release adds and changes, newest first. Every PR into `main` that chan
 
 ### Fixed
 
+- A late answer of a close no longer blocks a payment that a staff member tried again since. Whether a close is pending is read from `payment.close_requested_at` and no longer from the last action of `review_action`. Payment migration `0089` fills it for the closes that were asked before 0.20.0 and still wait, 0.23.0 runs on the schema, and the gauge `jaypay_payment_close_rules_disagree` is gone ([#666](https://github.com/chrysaor/jaypay-rs/issues/666))
 - Dev readiness now checks the environment commit requested with `PARITY_CANDIDATE`. Both readiness and GitOps comparison reject annotated tag objects in place of commits ([#194](https://github.com/chrysaor/jaypay-rs/issues/194))
 
 - Argo CD keeps Applications when inputs disappear from an external environment repository. Cluster handover checks the expected Applications and their sources before reporting success ([#194](https://github.com/chrysaor/jaypay-rs/issues/194))

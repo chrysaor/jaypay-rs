@@ -626,3 +626,62 @@ async fn a_close_that_dies_before_its_void_keeps_a_repeated_request_from_paying_
     assert_eq!(left.balance, PRICE + 500);
     assert!(!stack.in_review().await.contains(&payment_id));
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_late_answer_of_a_close_does_not_block_a_payment_a_staff_member_tried_again_since() {
+    let stack = Stack::start().await;
+    let asked = stack.asked_with_balance(PRICE + 500).await;
+    let payment_id = stack.waits_in_review(&asked).await;
+    let silence = |silent: bool| {
+        stack.payment.jaypay.with(|ledger| {
+            if silent {
+                ledger.money_silent.insert(asked.payer.clone());
+            } else {
+                ledger.money_silent.remove(&asked.payer);
+            }
+        });
+    };
+    silence(true);
+    let started = Arc::new(Barrier::new(2));
+    let goes_on = Arc::new(Barrier::new(2));
+    let (reached, released) = (started.clone(), goes_on.clone());
+    fail_parallel::cfg_callback(stack.failpoints.clone(), REVIEW_BEFORE_VOID, move || {
+        tokio::task::block_in_place(|| {
+            reached.wait();
+            released.wait();
+        });
+    })
+    .unwrap();
+
+    let (closed, retried) = tokio::join!(stack.close(payment_id), async {
+        tokio::task::block_in_place(|| started.wait());
+        let retried = stack.retry(payment_id).await;
+        tokio::task::block_in_place(|| goes_on.wait());
+        retried
+    });
+    fail_parallel::remove(stack.failpoints.clone(), REVIEW_BEFORE_VOID);
+    silence(false);
+    let repeated = stack.ask(&asked).await.unwrap();
+
+    let (status, closed) = closed.unwrap();
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{closed}");
+    assert_eq!(closed["error"], "VOID_NOT_CONFIRMED");
+    assert_eq!(retried, Some(StatusCode::OK));
+    assert_eq!(repeated.0, StatusCode::OK, "{}", repeated.1);
+    assert_eq!(repeated.1["paymentStatus"], "PAID");
+    let left = stack.left(&asked).await;
+    assert_eq!(left.debits_applied, 1);
+    assert_eq!(left.balance, 500);
+    let kept: Vec<String> = sqlx::query_scalar(
+        "SELECT action || ' ' || coalesce(outcome, '-') FROM review_action \
+         WHERE payment_id = $1 ORDER BY action_id",
+    )
+    .bind(payment_id)
+    .fetch_all(stack.payment.database.pool())
+    .await
+    .unwrap();
+    assert_eq!(
+        kept,
+        ["CLOSE STARTED", "RETRY -", "CLOSE VOID_NOT_CONFIRMED"]
+    );
+}

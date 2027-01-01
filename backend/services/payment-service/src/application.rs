@@ -444,8 +444,6 @@ pub trait Payments {
 
     fn close_unfinished(&self, id: i64) -> impl Future<Output = Result<bool, StoreFailed>> + Send;
 
-    fn close_rules_disagree(&self) -> impl Future<Output = Result<i64, StoreFailed>> + Send;
-
     fn close_review(
         &self,
         payment: &Payment,
@@ -1328,10 +1326,6 @@ where
 
     pub async fn given_up(&self) -> Result<i64, StoreFailed> {
         self.store.given_up(self.sweep.attempts).await
-    }
-
-    pub async fn close_rules_disagree(&self) -> Result<i64, StoreFailed> {
-        self.store.close_rules_disagree().await
     }
 
     pub async fn sweep(&self) -> Result<(), StoreFailed> {

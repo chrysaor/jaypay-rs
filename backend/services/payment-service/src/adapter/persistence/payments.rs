@@ -69,11 +69,13 @@ fn sales_of(row: &PgRow) -> Result<Sales, StoreFailed> {
     })
 }
 
-macro_rules! close_unfinished {
-    () => {
-        "coalesce((SELECT last.action = 'CLOSE' FROM review_action last \
-                   WHERE last.payment_id = payment.payment_id AND last.action IN ('RETRY', 'CLOSE') \
-                   ORDER BY last.action_id DESC LIMIT 1), false)"
+macro_rules! given_up {
+    ($attempts:literal) => {
+        concat!(
+            "(payment_status = 'REQUESTED' AND (sweep_attempts >= ",
+            $attempts,
+            " OR close_requested_at IS NOT NULL))"
+        )
     };
 }
 
@@ -241,9 +243,8 @@ impl PgStore {
     ) -> Result<Option<Payment>, StoreFailed> {
         let mut transaction = self.database.begin().await.map_err(failed)?;
         let Some(row) = sqlx::query(concat!(
-            select_where!(
-                "payment_id = $1 AND payment_status = 'REQUESTED' AND sweep_attempts >= $2"
-            ),
+            select_where!("payment_id = $1 AND "),
+            given_up!("$2"),
             " FOR UPDATE"
         ))
         .bind(id)
@@ -374,10 +375,10 @@ impl Payments for PgStore {
 
     async fn given_up(&self, attempts: i32) -> Result<i64, StoreFailed> {
         let mut connection = self.database.acquire().await.map_err(failed)?;
-        sqlx::query_scalar(
-            "SELECT count(*) FROM payment \
-             WHERE payment_status = 'REQUESTED' AND sweep_attempts >= $1",
-        )
+        sqlx::query_scalar(concat!(
+            "SELECT count(*) FROM payment WHERE ",
+            given_up!("$1")
+        ))
         .bind(attempts)
         .fetch_one(&mut *connection)
         .await
@@ -395,11 +396,9 @@ impl Payments for PgStore {
                 sqlx::query(concat!(
                     "SELECT ",
                     columns!(),
-                    ", ",
-                    close_unfinished!(),
-                    " AS close_unfinished FROM payment \
-                     WHERE payment_status = 'REQUESTED' AND sweep_attempts >= $1 \
-                     AND ($2::timestamptz IS NULL OR (requested_at, payment_id) > ($2, $3)) \
+                    ", close_requested_at IS NOT NULL AS close_unfinished FROM payment WHERE ",
+                    given_up!("$1"),
+                    " AND ($2::timestamptz IS NULL OR (requested_at, payment_id) > ($2, $3)) \
                      ORDER BY requested_at, payment_id LIMIT $4"
                 ))
                 .bind(attempts)
@@ -412,9 +411,10 @@ impl Payments for PgStore {
     }
 
     async fn reviews_count(&self, attempts: i32) -> Result<i64, StoreFailed> {
-        sqlx::query_scalar(
-            "SELECT count(*) FROM payment WHERE payment_status = 'REQUESTED' AND sweep_attempts >= $1",
-        )
+        sqlx::query_scalar(concat!(
+            "SELECT count(*) FROM payment WHERE ",
+            given_up!("$1")
+        ))
         .bind(attempts)
         .fetch_one(self.database.pool())
         .await
@@ -440,23 +440,10 @@ impl Payments for PgStore {
             .await
     }
 
-    async fn close_rules_disagree(&self) -> Result<i64, StoreFailed> {
-        sqlx::query_scalar(concat!(
-            "SELECT count(*) FROM payment WHERE payment_status = 'REQUESTED' AND ",
-            close_unfinished!(),
-            " <> (close_requested_at IS NOT NULL)"
-        ))
-        .fetch_one(self.database.pool())
-        .await
-        .map_err(failed)
-    }
-
     async fn close_unfinished(&self, id: i64) -> Result<bool, StoreFailed> {
-        sqlx::query_scalar(concat!(
-            "SELECT ",
-            close_unfinished!(),
-            " FROM payment WHERE payment_id = $1"
-        ))
+        sqlx::query_scalar(
+            "SELECT close_requested_at IS NOT NULL FROM payment WHERE payment_id = $1",
+        )
         .bind(id)
         .fetch_one(self.database.pool())
         .await
@@ -519,14 +506,13 @@ impl Payments for PgStore {
                     "UPDATE payment SET sweep_attempts = sweep_attempts + 1 \
                      WHERE payment_id = (SELECT payment_id FROM payment \
                                          WHERE payment_status = 'REQUESTED' AND sweep_attempts < $1 \
+                                           AND close_requested_at IS NULL \
                                            AND requested_at < now() - make_interval(secs => $2 * (sweep_attempts + 1)) \
                                            AND payment_id <> ALL($3) \
                                          LIMIT 1 FOR UPDATE SKIP LOCKED) \
                      RETURNING ",
                     columns!(),
-                    ", ",
-                    close_unfinished!(),
-                    " AS close_unfinished"
+                    ", close_requested_at IS NOT NULL AS close_unfinished"
                 ))
                 .bind(attempts)
                 .bind(retry_after.as_secs_f64())

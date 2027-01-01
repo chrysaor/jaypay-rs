@@ -187,8 +187,6 @@ pub const FEE_RATE_BASIS_POINTS: i64 = 300;
 pub const SWEEPS_GIVEN_UP: &str = "jaypay_payment_sweeps_given_up";
 pub const SWEEPS_GIVEN_UP_HELP: &str =
     "Unfinished payments that the sweep tried as often as it may and no longer tries";
-pub const CLOSE_RULES_DISAGREE: &str = "jaypay_payment_close_rules_disagree";
-pub const CLOSE_RULES_DISAGREE_HELP: &str = "Payments in review whose last RETRY or CLOSE of review_action and close_requested_at disagree on whether a close is pending";
 pub const SWEEP_EVERY: Duration = Duration::from_secs(30);
 pub const APPROVAL_WAITS_AT_MOST_SECONDS: u32 = 7 * 24 * 60 * 60;
 pub const WATCH_UNPAID_EVERY: Duration = Duration::from_secs(30);
@@ -784,12 +782,6 @@ pub async fn sweep_once(payments: &Payments, given_up: &Gauge) {
     }
 }
 
-pub async fn watch_close_rules(payments: &Payments, disagree: &Gauge) {
-    if let Ok(count) = payments.close_rules_disagree().await {
-        disagree.set(count);
-    }
-}
-
 pub struct Background {
     pub sweep_every: Duration,
     pub watch_unpaid_every: Duration,
@@ -908,15 +900,9 @@ pub fn run_in_background(
 ) {
     let workers = Workers::new(metrics);
     let given_up = metrics.gauge(SWEEPS_GIVEN_UP, SWEEPS_GIVEN_UP_HELP);
-    let disagree = metrics.gauge(CLOSE_RULES_DISAGREE, CLOSE_RULES_DISAGREE_HELP);
     let sweeping = payments.clone();
     workers.start("sweep", background.restart_after, move || {
-        sweep_every(
-            sweeping.clone(),
-            given_up.clone(),
-            disagree.clone(),
-            background.sweep_every,
-        )
+        sweep_every(sweeping.clone(), given_up.clone(), background.sweep_every)
     });
     let settling = settlement.clone();
     let gauges = gauges.clone();
@@ -946,10 +932,9 @@ pub fn run_in_background(
     });
 }
 
-async fn sweep_every(payments: Arc<Payments>, given_up: Gauge, disagree: Gauge, every: Duration) {
+async fn sweep_every(payments: Arc<Payments>, given_up: Gauge, every: Duration) {
     loop {
         sweep_once(&payments, &given_up).await;
-        watch_close_rules(&payments, &disagree).await;
         sleep(every).await;
     }
 }
