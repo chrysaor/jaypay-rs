@@ -12,6 +12,11 @@ What each release adds and changes, newest first. Every PR into `main` that chan
 
 - Cluster checks require a working control connection during a network policy denial and recovery afterwards. The policy check fails when it cannot test an allowed caller or port ([#202](https://github.com/chrysaor/jaypay-rs/issues/202))
 
+### Fixed
+
+- An open connection no longer copies every route of its service. 320 idle connections filled the 64 MiB of payment-service and it started again, and they now take 8 MiB. Every service had it ([#449](https://github.com/chrysaor/jaypay-rs/issues/449))
+- `make load` starts again. It ended with an error since the traffic script reads a time zone ([#449](https://github.com/chrysaor/jaypay-rs/issues/449))
+
 ## [0.23.0] - 2027-01-01
 
 ### Added

@@ -536,6 +536,7 @@ def arguments(argv):
     parser.add_argument("--prometheus", default="http://localhost:9090")
     parser.add_argument("--compose-file", dest="compose_file", default=os.path.join(here, "../../infra/docker/compose.yaml"))
     parser.add_argument("--compose-project", dest="compose_project", default=os.environ.get("TRAFFIC_COMPOSE_PROJECT", compose_probe.default_project()))
+    parser.add_argument("--business-zone", dest="business_zone", default=os.environ.get("TRAFFIC_BUSINESS_ZONE", "Asia/Tokyo"))
     parser.add_argument("--env-file", dest="env_file")
     parser.add_argument("--out", default="build/load")
     args = parser.parse_args(argv)
