@@ -8,7 +8,7 @@ use axum::Router;
 use jaypay_common::{
     config,
     database::{Database, START_WAIT},
-    http_client::{HttpClient, REQUEST_TIMEOUT, Url},
+    http_client::{HttpClient, REQUEST_TIMEOUT},
     metrics::{Gauge, Metrics},
     server::App,
 };
@@ -17,14 +17,12 @@ use tokio::time::sleep;
 pub use crate::adapter::{keycloak::AccountSettings, vault::VaultSettings};
 use crate::{
     adapter::{
-        banking::BankingService,
         keycloak::Keycloak,
-        members_of_before::{self, PgValidMembers},
         persistence::{PgMembers, migrations},
         vault::{Aes, read_key_within},
         web,
     },
-    application::{MembershipService, members_of_before::MembersOfBefore},
+    application::MembershipService,
     domain::ACCOUNT_CHECK_ATTEMPTS,
 };
 
@@ -106,21 +104,12 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
         REQUEST_TIMEOUT,
     )?;
     let memberships = Arc::new(memberships);
-    let members_of_before = members_of_before(
-        database.clone(),
-        HttpClient::new(NAME, metrics.clone(), REQUEST_TIMEOUT)?,
-        config::url("SERVICE_BANKING_URL")?,
-    );
     tokio::spawn(check_pending_accounts_every(
         memberships.clone(),
         metrics.gauge(ACCOUNTS_GIVEN_UP, ACCOUNTS_GIVEN_UP_HELP),
         ACCOUNT_CHECK_EVERY,
     ));
-    Ok(App::with_database(
-        router(memberships).merge(members_of_before),
-        metrics,
-        database,
-    ))
+    Ok(App::with_database(router(memberships), metrics, database))
 }
 
 pub async fn memberships(
@@ -163,13 +152,6 @@ async fn check_pending_accounts_every(
         }
         sleep(every).await;
     }
-}
-
-pub fn members_of_before(database: Database, client: HttpClient, banking: Url) -> Router {
-    members_of_before::routes(Arc::new(MembersOfBefore::new(
-        PgValidMembers::new(database),
-        BankingService::new(client, banking),
-    )))
 }
 
 pub fn router(memberships: Arc<Memberships>) -> Router {
