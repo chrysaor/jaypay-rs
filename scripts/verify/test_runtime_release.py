@@ -26,7 +26,7 @@ class ReleaseProof(unittest.TestCase):
 
     def test_matching_tuples_cannot_substitute_for_approval_and_verified_subjects(self):
         for fault in ("legacy", "commit", "bytes", "ambiguous", "source", "missing", "provenance",
-                      "duplicate", "platform", "index", "repository", "spdx"):
+                      "duplicate", "platform", "index", "truncated", "repository", "spdx"):
             with self.subTest(fault=fault):
                 self.assertIsNone(approved_proof(self.target, self.evidence, fault))
 
