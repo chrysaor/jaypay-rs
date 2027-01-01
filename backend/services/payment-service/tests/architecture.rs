@@ -133,6 +133,59 @@ fn the_use_cases_of_settlement_name_no_port_of_the_members_the_webhooks_and_the_
     }
 }
 
+const SETTLEMENT_WEB: [(&str, &[&str]); 4] = [
+    ("adapter/web/payout_authority.rs", &["routes"]),
+    ("adapter/web/payout_limits.rs", &["routes"]),
+    ("adapter/web/payout_progress.rs", &[]),
+    (
+        "adapter/web/settlement.rs",
+        &["payable", "payouts_of", "reconciliation_of", "settle_again"],
+    ),
+];
+
+const THE_PAYMENTS_IN_THE_WEB: [&str; 3] = ["PaymentUseCases", "Served", "Web"];
+
+fn items(source: &str) -> Vec<String> {
+    let mut items: Vec<String> = Vec::new();
+    for line in source.lines() {
+        let starts = line.starts_with(|letter: char| letter.is_ascii_lowercase())
+            && !line.starts_with("where");
+        match items.last_mut() {
+            Some(item) if !starts => {
+                item.push('\n');
+                item.push_str(line);
+            }
+            _ => items.push(line.to_owned()),
+        }
+    }
+    items
+}
+
+fn named(item: &str) -> &str {
+    let first = item.lines().next().unwrap();
+    first
+        .split_once("fn ")
+        .map_or(first, |(_, after)| after.split(['<', '(']).next().unwrap())
+}
+
+#[test]
+fn the_web_of_settlement_calls_the_payments_only_where_it_is_listed() {
+    for (file, listed) in SETTLEMENT_WEB {
+        let text = source(file);
+        let mut reaching: Vec<String> = items(&text)
+            .iter()
+            .filter(|item| !item.starts_with("use "))
+            .filter(|item| {
+                item.split(|letter: char| !letter.is_alphanumeric() && letter != '_')
+                    .any(|word| THE_PAYMENTS_IN_THE_WEB.contains(&word))
+            })
+            .map(|item| named(item).to_owned())
+            .collect();
+        reaching.sort();
+        assert_eq!(reaching, listed, "{file}");
+    }
+}
+
 #[test]
 fn the_reason_of_an_action_of_staff_is_read_by_the_one_reader_of_jaypay_common() {
     for file in ["adapter/web.rs", "adapter/approvals.rs"] {
