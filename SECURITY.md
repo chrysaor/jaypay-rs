@@ -91,13 +91,15 @@ image=ghcr.io/chrysaor/jaypay-rs-money-service
 gh attestation verify "oci://$image@$index" --repo chrysaor/jaypay-rs \
   --signer-workflow chrysaor/jaypay-rs/.github/workflows/release.yml \
   --source-ref "refs/heads/release/$version" --source-digest "$commit" \
-  --predicate-type https://slsa.dev/provenance/v1
+  --predicate-type https://slsa.dev/provenance/v1 || exit 1
 ```
+
+Keep the image index digest in the workload reference. A platform digest can have both SBOMs and still fail the provenance check because the workflow signs provenance for the index.
 
 Each platform has two signed software bills of materials (SBOMs). Trivy writes both lists. Services built with `cargo auditable build` include crate information in the binary. Compare the registry index with the manifest and set `platform` to the matching platform digest including `sha256:`. Repeat the checks for both `linux/amd64` and `linux/arm64`.
 
 ```sh
-docker buildx imagetools inspect "$image@$index"
+docker manifest inspect "$image@$index" || exit 1
 for predicate in https://cyclonedx.org/bom https://spdx.dev/Document/v2.3
 do
   gh attestation verify "oci://$image@$platform" --repo chrysaor/jaypay-rs \
