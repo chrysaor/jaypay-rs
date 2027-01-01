@@ -62,11 +62,14 @@ def identity(deployment):
     targets = {}
     for key, value in variables.items():
         try:
+            require(isinstance(value, str) and not re.search(r"[\s\\?#]", value), name, key)
             url = urllib.parse.urlsplit(value)
+            require(url.username is None, name, key)
             require(url.scheme in ("http", "https") and url.hostname and url.port != 0, name, key)
         except ValueError:
             raise Incompatible(f"Dev {name}: check {key} URL") from None
-        targets[key] = url.hostname
+        port = url.port or (443 if url.scheme == "https" else 80)
+        targets[key] = (url.scheme, url.hostname, port, url.path.removesuffix("/"))
     mounts = {m["name"]: m["mountPath"] for m in container.get("volumeMounts", []) if m.get("readOnly")}
     volumes = {v["name"]: v.get("projected", {}).get("sources", []) for v in pod.get("volumes", [])}
     account = template["metadata"].get("annotations", {}).get("jaypay.io/gateway-account")
@@ -74,7 +77,7 @@ def identity(deployment):
         require(account, name, "gatewayAccount")
         require(mounts.get("identity") == "/var/run/jaypay/identity" and volumes.get("identity"), name, "identity mount")
     tokens = [source["serviceAccountToken"] for source in volumes.get("service-tokens", [])]
-    expected = {(host, host) for host in targets.values()}
+    expected = {(host, host) for _, host, _, _ in targets.values()}
     require(len(tokens) == len(expected) and {(t["audience"], t["path"]) for t in tokens} == expected,
             name, "projected token audiences and paths")
     require(all(t.get("expirationSeconds") == 600 for t in tokens), name, "service token lifetime")

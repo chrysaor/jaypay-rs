@@ -1,4 +1,5 @@
 from hashlib import sha256
+from http.client import IncompleteRead
 import json
 
 from runtime_intake import revision
@@ -37,6 +38,8 @@ def approved_proof(target, evidence, fault=None):
                     message="release-manifest sha256:" + approved)
 
     def manifest(repository, digest):
+        if fault == "truncated":
+            raise IncompleteRead(body[:-1], 1)
         return digest, body + (b" " if fault == "index" else b"")
 
     class Verified:
