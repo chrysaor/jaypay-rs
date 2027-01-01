@@ -66,6 +66,7 @@ impl<'a> PayoutStopDetail<'a> {
                 "STAFF" => "STAFF",
                 "LEDGER" => "LEDGER_DOES_NOT_RECONCILE",
                 "EVIDENCE_GAP" => "EVIDENCE_GAP",
+                "PAYMENT_CHECK" => "PAYMENT_CHECK",
                 _ => "UNKNOWN",
             }),
             merchant_id: block.merchant_id.as_deref(),

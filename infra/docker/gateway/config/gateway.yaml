@@ -293,6 +293,9 @@ spec:
       name: admin-operator-payment
     - group: gateway.networking.k8s.io
       kind: HTTPRoute
+      name: admin-operator-payment-with-roles
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
       name: admin-operator-remittance
     - group: gateway.networking.k8s.io
       kind: HTTPRoute
@@ -995,6 +998,9 @@ spec:
     - group: gateway.networking.k8s.io
       kind: HTTPRoute
       name: admin-operator-payment
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: admin-operator-payment-with-roles
     - group: gateway.networking.k8s.io
       kind: HTTPRoute
       name: admin-viewer-payment
@@ -1809,10 +1815,6 @@ spec:
         - method: POST
           path:
             type: RegularExpression
-            value: /api/payment/payment/ledger-findings/[0-9]+/accept
-        - method: POST
-          path:
-            type: RegularExpression
             value: /api/payment/payment/ledger-findings/[0-9]+/withdraw
         - method: POST
           path:
@@ -1846,6 +1848,36 @@ spec:
           path:
             type: RegularExpression
             value: /api/payment/merchants/[0-9]+/webhook-endpoints/[0-9]+/disable
+      filters:
+        - type: ExtensionRef
+          extensionRef:
+            group: gateway.envoyproxy.io
+            kind: HTTPRouteFilter
+            name: admin-api-payment
+      backendRefs:
+        - group: gateway.envoyproxy.io
+          kind: Backend
+          name: payment-service
+
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: admin-operator-payment-with-roles
+  labels:
+    app.kubernetes.io/name: gateway
+    app.kubernetes.io/part-of: jaypay
+spec:
+  parentRefs:
+    -
+      name: gateway
+      sectionName: admin
+  rules:
+    - matches:
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/payment/payment/ledger-findings/[0-9]+/accept
       filters:
         - type: ExtensionRef
           extensionRef:
@@ -4507,6 +4539,9 @@ spec:
     - group: gateway.networking.k8s.io
       kind: HTTPRoute
       name: admin-operator-money-with-roles
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: admin-operator-payment-with-roles
   jwt:
     providers:
       - name: staff

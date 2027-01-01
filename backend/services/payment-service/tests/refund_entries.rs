@@ -141,6 +141,7 @@ async fn an_entry_whose_refund_does_not_exist_is_one_finding_that_is_accepted_on
                 reference: Some("INC-7".to_owned()),
                 staff: "operator-kim".to_owned(),
             },
+            None,
         )
         .await
         .unwrap();

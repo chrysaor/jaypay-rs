@@ -6,13 +6,15 @@ use time::{Date, OffsetDateTime};
 
 use super::{PgStore, failed, member, payment, unreadable};
 use crate::{
-    application::{PayoutBatches, PayoutStanding, PayoutStandings, StoreFailed},
+    adapter::ledger_findings,
+    application::{PayoutBatches, PayoutFindings, PayoutStanding, PayoutStandings, StoreFailed},
     domain::{
         MembershipId, Payment, StartedPayout,
         payout_batch::{
             BatchFollowed, BatchKept, BatchOutcome, BatchStage, BatchWait, MerchantDue,
             PageSettled, PayoutBatch, QuotedForBatch,
         },
+        payout_doubt::PayoutsInDoubt,
         payout_limit::PayoutWait,
     },
 };
@@ -151,6 +153,14 @@ fn stage(row: &PgRow) -> Result<BatchStage, StoreFailed> {
             after: row.try_get("linked_to").map_err(failed)?,
         }
     })
+}
+
+impl PayoutFindings for PgStore {
+    async fn payouts_in_doubt(&self) -> Result<PayoutsInDoubt, StoreFailed> {
+        ledger_findings::payouts_in_doubt(self.database.pool())
+            .await
+            .map_err(failed)
+    }
 }
 
 impl PayoutBatches for PgStore {

@@ -107,7 +107,7 @@ groups:
           service: payment-service
         expr: max by (namespace, kind) (jaypay_payment_ledger_findings{kind!~"DEBIT_OF_A_FAILED_PAYMENT|REFUND_WITHOUT_AN_ENTRY|ENTRY_OF_A_REFUND_NOT_MADE|REFUND_ENTRY_WITHOUT_A_REFUND|REFUNDS_OVER_THE_PAYMENT"}) > 0
         annotations:
-          summary: '{{ $value }} payments, refunds or entries differ between payment-service and the ledger and are not accepted as they are now, kind {{ $labels.kind }}, the check stops and mends nothing, and GET /payment/ledger-findings lists them with what both sides showed'
+          summary: '{{ $value }} payments, refunds or entries differ between payment-service and the ledger and are not accepted as they are now, kind {{ $labels.kind }}, the check mends nothing, and GET /payment/ledger-findings lists them with what both sides showed'
       - alert: FailedPaymentWasDebited
         labels:
           severity: critical

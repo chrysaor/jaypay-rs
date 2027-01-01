@@ -9,7 +9,7 @@ use tracing::{error, info, warn};
 
 use super::{
     BankNotAnswered, FlowSteps, MerchantReconciliations, MoneyLedger, PayoutAuthority, PayoutBank,
-    PayoutControl, Payouts, SettlementRun, SettlementService, StoreFailed,
+    PayoutControl, PayoutFindings, Payouts, SettlementRun, SettlementService, StoreFailed,
     ledger_answers::LedgerTook,
 };
 use crate::domain::{
@@ -22,6 +22,7 @@ use crate::domain::{
         PageSettled, PayoutBatch, QuotedForBatch,
     },
     payout_day::payout_day_at,
+    payout_doubt::PayoutsInDoubt,
 };
 
 pub trait HeldRun {
@@ -141,6 +142,7 @@ struct PayoutDay<'a, R> {
     day: Date,
     zone: &'a BusinessZone,
     control: MoneyControl,
+    in_doubt: &'a PayoutsInDoubt,
     run: &'a R,
 }
 
@@ -169,7 +171,7 @@ enum Followed {
 
 impl<S, L, B, F> SettlementService<S, L, B, F>
 where
-    S: Payouts + PayoutBatches + PayoutAuthority + MerchantReconciliations + Sync,
+    S: Payouts + PayoutBatches + PayoutAuthority + PayoutFindings + MerchantReconciliations + Sync,
     L: MoneyLedger + PayoutControl + Sync,
     B: PayoutBank + Sync,
     F: FlowSteps + Sync,
@@ -180,10 +182,11 @@ where
         run: &(impl HeldRun + Sync),
     ) -> Result<SettlementRun, StoreFailed> {
         let mut silence = Silence::default();
-        if !self.follow_batches(run, &mut silence).await? {
+        let in_doubt = self.stop_the_merchants_in_doubt().await?;
+        if !self.follow_batches(&in_doubt, run, &mut silence).await? {
             return Ok(SettlementRun::Stopped);
         }
-        let paid = self.pay_the_day(zone, run, &mut silence).await?;
+        let paid = self.pay_the_day(zone, &in_doubt, run, &mut silence).await?;
         let quiet = matches!(
             paid,
             SettlementRun::NothingToPay | SettlementRun::NotAPayoutTime | SettlementRun::PaidOut
@@ -205,6 +208,7 @@ where
     async fn pay_the_day(
         &self,
         zone: &BusinessZone,
+        in_doubt: &PayoutsInDoubt,
         run: &(impl HeldRun + Sync),
         silence: &mut Silence,
     ) -> Result<SettlementRun, StoreFailed> {
@@ -231,7 +235,7 @@ where
         let Some(control) = self.control_now().await? else {
             return Ok(SettlementRun::ControlUnread);
         };
-        if control.stops_every_merchant() {
+        if control.stops_every_merchant() || in_doubt.of_every_merchant() {
             return Ok(SettlementRun::PayoutsStopped);
         }
         if self.store.merchants_due(day, zone).await?.is_empty()
@@ -252,6 +256,7 @@ where
             day,
             zone,
             control,
+            in_doubt,
             run,
         };
         let mut accounts_unanswered = false;
@@ -320,7 +325,7 @@ where
         silence: &mut Silence,
     ) -> Result<Went, StoreFailed> {
         let merchant = &of.merchant;
-        if today.control.stops(merchant) {
+        if today.control.stops(merchant) || today.in_doubt.of_merchant(merchant) {
             self.waits(of, BLOCKED).await?;
             return Ok(Went::On);
         }
@@ -586,6 +591,7 @@ where
 
     async fn follow_batches(
         &self,
+        in_doubt: &PayoutsInDoubt,
         run: &(impl HeldRun + Sync),
         silence: &mut Silence,
     ) -> Result<bool, StoreFailed> {
@@ -596,7 +602,8 @@ where
         self.read_the_returns_the_journal_tells(&mut returns)
             .await?;
         let mut held_for_every_merchant = false;
-        for followed in self.store.batches_to_follow().await? {
+        for mut followed in self.store.batches_to_follow().await? {
+            followed.may_be_sent &= !in_doubt.of_merchant(&followed.batch.merchant);
             if !run.goes_on().await? {
                 return Ok(false);
             }

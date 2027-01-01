@@ -537,6 +537,14 @@ describe('the check of the payments against the ledger', () => {
     expect(screen.getByLabelText('Reason for finding 7')).toHaveValue(' Given back ')
   })
 
+  test('says which difference stops payouts and who may accept it', async () => {
+    fakeRoutes(routesOf())
+    renderApp(page)
+
+    expect(await screen.findByText(/the next settlement run stops the payouts of each merchant it names/)).toBeInTheDocument()
+    expect(screen.getByText(/only an operator who is also a settlement manager accepts a difference of a payout/)).toBeInTheDocument()
+  })
+
   test('a refusal stays on the page when the finding moved to the accepted ones or left the lists', async () => {
     const { change } = changingRoutes({ ...routesOf(), [acceptRoute]: refusal(409, 'FINDING_ALREADY_ACCEPTED') })
     const user = renderApp(page)

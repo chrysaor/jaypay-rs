@@ -229,6 +229,17 @@ const control = {
       reason: null,
       reference: null,
     },
+    {
+      blockId: 10,
+      scope: 'GLOBAL',
+      merchantId: null,
+      cause: 'PAYMENT_CHECK',
+      openedAt: '2026-12-18T00:55:00.000Z',
+      staff: 'payment-service',
+      reasonCode: 'OTHER',
+      reason: 'Finding 9 of the check of the payments against the ledger names no merchant.',
+      reference: 'payment-ledger-finding-9',
+    },
   ],
 }
 
@@ -272,6 +283,9 @@ describe('the payout control of money-service', () => {
     expect(within(blocks).getByText('The ledger does not reconcile')).toBeInTheDocument()
     expect(within(blocks).getByText('The record of the ledger reads has a gap')).toBeInTheDocument()
     expect(within(blocks).getByText(/No staff member lifts this block/)).toBeInTheDocument()
+    expect(within(blocks).getByText('A payout differs from the ledger')).toBeInTheDocument()
+    expect(within(blocks).getByText(/the next settlement run lifts this block/)).toBeInTheDocument()
+    expect(within(blocks).queryByRole('button', { name: /Lift block 10/ })).not.toBeInTheDocument()
     expect(within(blocks).getByRole('button', { name: 'Lift block 8 of every merchant by a reconciliation' })).toBeDisabled()
     expect(screen.queryByRole('button', { name: 'Stop every payout' })).not.toBeInTheDocument()
 

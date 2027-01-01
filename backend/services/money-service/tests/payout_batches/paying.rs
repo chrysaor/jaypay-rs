@@ -429,6 +429,10 @@ impl Paying {
         }
     }
 
+    pub(super) fn front(&self) -> &str {
+        &self.front
+    }
+
     pub(super) fn batches(&self) -> &Batches {
         &self.joined.batches
     }

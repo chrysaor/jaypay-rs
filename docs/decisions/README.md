@@ -8,6 +8,7 @@ Unreleased decisions stay here until their release ships. The release column nam
 
 | # | Decision | Release | Status | Evidence |
 | --- | --- | --- | --- | --- |
+| [0338](0338-an-open-finding-about-a-payout-stops-the-payouts-of-its-merchant-from-the-next-run.md) | An open finding about a payout stops the payouts of its merchant from the next run | 0.24.0 (unreleased) | accepted | [#735](https://github.com/chrysaor/jaypay-rs/issues/735) |
 | [0337](0337-the-payment-row-decides-whether-a-close-is-pending.md) | The payment row decides whether a close is pending, and a payment paid despite it waits for a person | 0.24.0 (unreleased) | accepted | [#666](https://github.com/chrysaor/jaypay-rs/issues/666), [#669](https://github.com/chrysaor/jaypay-rs/issues/669) |
 | [0336](0336-one-setting-says-which-process-pays-the-merchants-until-it-was-measured.md) | One setting says which process pays the merchants until it was measured | 0.24.0 (unreleased) | accepted | [#483](https://github.com/chrysaor/jaypay-rs/issues/483) |
 | [0335](0335-one-person-changes-the-largest-batch-of-one-merchant-up-to-an-amount-two-people-set.md) | One person changes the largest batch of one merchant, up to an amount two people set | 0.24.0 (unreleased) | accepted | [#1231](https://github.com/chrysaor/jaypay-rs/issues/1231) |

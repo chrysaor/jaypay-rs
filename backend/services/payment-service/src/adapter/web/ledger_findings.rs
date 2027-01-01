@@ -19,7 +19,10 @@ use serde::Deserialize;
 use serde_json::json;
 use tracing::{error, info};
 
-use crate::adapter::ledger_findings::{Finding, LedgerFindings, Refused, Shown, Sides};
+use crate::adapter::{
+    ledger_findings::{Finding, LedgerFindings, Refused, Shown, Sides},
+    settlement_site,
+};
 
 const INVALID_STATE: Refusal = Refusal {
     error: "INVALID_STATE",
@@ -58,6 +61,13 @@ fn refused(refused: Refused, path: &str) -> Response {
                 message: "No finding of the check of the payments against the ledger has this id.",
             }
             .answer(StatusCode::NOT_FOUND);
+        }
+        Refused::NeedsASettlementManager => {
+            return Refusal {
+                error: "FINDING_NEEDS_A_SETTLEMENT_MANAGER",
+                message: "This finding stops payouts, so only an operator who also has the role settlement-manager or settlement-admin accepts it. Nothing changed.",
+            }
+            .answer(StatusCode::FORBIDDEN);
         }
         Refused::Database(failure) => return unavailable(failure, path),
         Refused::Cleared => (
@@ -213,7 +223,8 @@ async fn accept(
         payment_service,
         ledger,
     };
-    let accepting = async { findings.accept(finding_id(&id)?, &shown, &by).await };
+    let role = settlement_site::highest_role(&headers);
+    let accepting = async { findings.accept(finding_id(&id)?, &shown, &by, role).await };
     acted_on(accepting.await, &headers, path)
 }
 
