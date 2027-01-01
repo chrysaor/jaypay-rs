@@ -24,7 +24,7 @@ use payment_service::{
         BATCH_AFTER_QUOTE, BATCH_BEFORE_MAKE, BATCH_BEFORE_SEND, FailPointRegistry,
         SETTLEMENT_BEFORE_PERMIT_TO_RECORD,
     },
-    pay_by_batch_in_the_service,
+    pay_by_batch_in_the_service, watch_the_payout_stops,
 };
 use reqwest::StatusCode;
 use serde_json::{Value, json};
@@ -395,6 +395,7 @@ async fn the_service_takes_no_run_while_the_jobs_pay_and_still_hears_a_pause_and
         pay_by_batch_in_the_service(
             &Workers::new(&metrics),
             run_in,
+            &in_the_service.settlement,
             in_the_service.payouts.clone(),
             pool.clone(),
         );
@@ -498,6 +499,79 @@ async fn only_the_process_that_pays_says_whether_the_payouts_are_stopped() {
         assert!(served.lines().any(|served| served == line), "{served}");
     }
     assert!(!settled(&service, &payments).await);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_and_its_lift_are_served_while_the_job_that_pays_is_paused() {
+    let service = Payment::start().await;
+    let process = Executor::of_the_jobs(&service).await;
+    let served = async |line: &str| {
+        for _ in 0..300 {
+            if process
+                .metrics
+                .encode()
+                .lines()
+                .any(|served| served == line)
+            {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        false
+    };
+    let stops = async || {
+        let (status, answer) = service
+            .send(
+                service
+                    .client()
+                    .post(format!("{}/settlement/payout-stop", service.service))
+                    .header("x-jaypay-staff", "manager-kim")
+                    .json(&json!({
+                        "commandKey": format!("stop-{}", Uuid::new_v4()),
+                        "reasonCode": "OTHER",
+                        "reason": "the bank asked for it",
+                    })),
+            )
+            .await;
+        assert!(status.is_success(), "{answer}");
+    };
+    let until: String = sqlx::query_scalar(
+        "SELECT to_char((clock_timestamp() + interval '1 hour') AT TIME ZONE 'UTC', \
+         'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"')",
+    )
+    .fetch_one(service.database.pool())
+    .await
+    .unwrap();
+    let (status, answer) = staff_asks(&service, "pause", Some(until)).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(process.looks().await, Admitted::Paused);
+    watch_the_payout_stops(
+        &Workers::new(&process.metrics),
+        &process.settlement,
+        Duration::from_millis(20),
+    );
+    assert!(served("jaypay_settlement_payouts_stopped 0").await);
+
+    service
+        .jaypay
+        .with(|ledger| ledger.payout_control_unread = true);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert!(served("jaypay_settlement_payouts_stopped 0").await);
+    service
+        .jaypay
+        .with(|ledger| ledger.payout_control_unread = false);
+
+    stops().await;
+    assert!(served("jaypay_settlement_payouts_stopped 1").await);
+
+    let (status, answer) = service
+        .lift(
+            Some("manager-kim"),
+            r#"{"reasonCode":"OTHER","reason":"the bank is back"}"#,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert!(served("jaypay_settlement_payouts_stopped 0").await);
 }
 
 #[tokio::test(flavor = "multi_thread")]
