@@ -1,6 +1,6 @@
 use std::{
     collections::HashMap,
-    ops::Range,
+    ops::{Deref, Range},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -18,10 +18,12 @@ use jaypay_common::{
     database::{Database, Pool},
     flow::FlowEvents,
     http_client::Url,
+    jobs,
     metrics::Metrics,
     service_identity::{Guard, guard},
 };
 use money_service::{
+    adapter::payout_batch::posting::BatchPosting,
     adapter::reconciliation::RECONCILIATION_POOL,
     application::{ReconciliationTiming, SlotRun},
 };
@@ -97,13 +99,7 @@ async fn ledger_of_its_own(money: &Money, hearing: Hearing) -> Url {
     let database = money.postgres.database().await;
     let (flow, _) = FlowEvents::waiting_on(&Metrics::default());
     let ledger = Arc::new(
-        money_service::money(
-            database.clone(),
-            &money.settings,
-            flow,
-            Metrics::default(),
-        )
-        .unwrap(),
+        money_service::money(database.clone(), &money.settings, flow, Metrics::default()).unwrap(),
     );
     let routes = ledger_asked_by_banking(
         database,
@@ -154,10 +150,23 @@ struct Job {
 
 struct Fleet {
     joined: Joined,
-    bankings: Vec<Instance>,
     ledgers: Vec<Url>,
     hearing: Hearing,
+    hands: Arc<Hands>,
+}
+
+struct Hands {
+    bankings: Vec<Instance>,
     jobs: Vec<Job>,
+    owner: Database,
+}
+
+impl Deref for Fleet {
+    type Target = Hands;
+
+    fn deref(&self) -> &Hands {
+        &self.hands
+    }
 }
 
 type Seen = (Uuid, i64);
@@ -204,9 +213,7 @@ impl Books {
     }
 
     fn charged_as_reserved(&self) -> Result<(), String> {
-        if self.used_of_the_round == self.of_the_round
-            && self.unresolved == self.open_amount
-        {
+        if self.used_of_the_round == self.of_the_round && self.unresolved == self.open_amount {
             Ok(())
         } else {
             Err(format!("{self:?}"))
@@ -215,7 +222,7 @@ impl Books {
 }
 
 impl Fleet {
-    async fn start(seed: Seed) -> Arc<Self> {
+    async fn start(seed: Seed) -> Self {
         let postgres = Postgres::start_used_before_the_handover_with(seed.postgres).await;
         let joined = Joined::start_on(Batches::start_on(postgres).await).await;
         joined.batches.limits(ROOM, ROOM, ROOM).await;
@@ -224,7 +231,16 @@ impl Fleet {
         let mut bankings = Vec::new();
         for _ in 0..INSTANCES {
             let ledger = ledger_of_its_own(&joined.batches.money, hearing.clone()).await;
-            bankings.push(joined.instance_asking(ledger.clone(), Arc::default(), Arc::new(Mutex::new(Reply::Delivered)), Pool::default()).await);
+            bankings.push(
+                joined
+                    .instance_asking(
+                        ledger.clone(),
+                        Arc::default(),
+                        Arc::new(Mutex::new(Reply::Delivered)),
+                        Pool::default(),
+                    )
+                    .await,
+            );
             ledgers.push(ledger);
         }
         let prepared = Instant::now();
@@ -236,13 +252,17 @@ impl Fleet {
             prepared.elapsed().as_secs_f64()
         );
         hearing.taken();
-        Arc::new(Self {
+        let owner = joined.batches.money.owner.clone();
+        Self {
             joined,
-            bankings,
             ledgers,
             hearing,
-            jobs,
-        })
+            hands: Arc::new(Hands {
+                bankings,
+                jobs,
+                owner,
+            }),
+        }
     }
 
     fn batches(&self) -> &Batches {
@@ -252,9 +272,14 @@ impl Fleet {
     fn money(&self) -> &Money {
         &self.joined.batches.money
     }
+}
 
+impl Hands {
     async fn seen(&self) -> Seen {
-        self.batches().control().await
+        sqlx::query_as("SELECT incarnation, revision FROM payout_control")
+            .fetch_one(self.owner.pool())
+            .await
+            .unwrap()
     }
 
     fn body(&self, job: usize, seen: Seen) -> Value {
@@ -302,7 +327,9 @@ impl Fleet {
         }
         sample
     }
+}
 
+impl Fleet {
     async fn books(&self) -> Books {
         let (reserved, reserved_amount, open_amount, of_the_round, used_of_the_round, unresolved) =
             sqlx::query_as(
@@ -341,7 +368,9 @@ impl Fleet {
         assert_eq!(books.left_once(batches), Ok(()));
         books
     }
+}
 
+impl Hands {
     async fn unresolved(&self) -> (i64, i64, Option<f64>) {
         sqlx::query_as(
             "SELECT (SELECT unresolved_amount FROM payout_usage), count(*), \
@@ -349,7 +378,7 @@ impl Fleet {
              FROM payout_batch_reservation r JOIN payout_batch b USING (batch_id) \
              WHERE b.closed_at IS NULL",
         )
-        .fetch_one(self.money().owner.pool())
+        .fetch_one(self.owner.pool())
         .await
         .unwrap()
     }
@@ -368,22 +397,29 @@ impl Fleet {
             sleep(Duration::from_millis(20)).await;
         }
     }
+}
 
-    async fn tells_the_ledger_as_banking_does(self: &Arc<Self>) -> Vec<JoinHandle<()>> {
+impl Fleet {
+    async fn tells_the_ledger_as_banking_does(&self) -> Vec<JoinHandle<()>> {
         let mut running = Vec::new();
         for ledger in &self.ledgers {
             let database = self.money().postgres.banking_database().await;
-            let told =
-                Delivery::new(database, Metrics::default(), ledger.clone(), business_zone())
-                    .unwrap();
+            let told = Delivery::new(
+                database,
+                Metrics::default(),
+                ledger.clone(),
+                business_zone(),
+            )
+            .unwrap();
             running.push(tokio::spawn(async move {
                 told.run().await;
             }));
         }
-        let fleet = self.clone();
+        let database = self.money().database.clone();
         let posting = tokio::spawn(async move {
-            loop {
-                if !fleet.batches().look(pace(1_000)).await {
+            let posting = BatchPosting::new(database.clone(), "an-instance".into(), pace(1_000));
+            while let Ok(looked) = jobs::look(database.pool(), &posting).await {
+                if !looked.has_an_open_run() {
                     sleep(Duration::from_millis(200)).await;
                 }
             }
@@ -399,7 +435,7 @@ struct Watched {
     series: Arc<Mutex<Vec<String>>>,
 }
 
-fn watched(fleet: &Arc<Fleet>, every: Duration) -> Watched {
+fn watched(fleet: &Arc<Hands>, every: Duration) -> Watched {
     let most = Arc::new(Mutex::new((0, 0)));
     let series = Arc::new(Mutex::new(Vec::new()));
     let began = Instant::now();
@@ -461,7 +497,7 @@ async fn made(joined: &Joined, seed: &Seed) -> Vec<Job> {
     let batches = &joined.batches;
     let merchants: Vec<String> = (0..seed.batches).map(|_| new_member()).collect();
     let unanswered =
-        |nth: usize| seed.unanswered_every > 0 && nth % seed.unanswered_every == 0;
+        |nth: usize| seed.unanswered_every > 0 && nth.is_multiple_of(seed.unanswered_every);
     let accounts = Mutex::new(vec![0_i64; seed.batches]);
     at_once(seed.batches, async |nth| {
         let number = number_of(nth, unanswered(nth));
@@ -507,7 +543,7 @@ async fn made(joined: &Joined, seed: &Seed) -> Vec<Job> {
 }
 
 async fn paced(
-    fleet: &Arc<Fleet>,
+    fleet: &Arc<Hands>,
     jobs: Range<usize>,
     rate: u64,
     control: Control,
@@ -535,7 +571,7 @@ async fn paced(
     running.join_all().await
 }
 
-async fn all_together(fleet: &Arc<Fleet>, jobs: Range<usize>, in_flight: usize) -> Vec<Sample> {
+async fn all_together(fleet: &Arc<Hands>, jobs: Range<usize>, in_flight: usize) -> Vec<Sample> {
     let room = Arc::new(Semaphore::new(in_flight));
     let seen = fleet.seen().await;
     let mut running = JoinSet::new();
@@ -625,9 +661,9 @@ async fn every_batch_asked_at_a_steady_rate_and_all_together_is_charged_and_book
     for rate in rates {
         let count = usize::try_from(rate * seconds).unwrap();
         let seen = Control::ReadOnce(fleet.seen().await);
-        let watching = watched(&fleet, Duration::from_millis(100));
+        let watching = watched(&fleet.hands, Duration::from_millis(100));
         let began = Instant::now();
-        let samples = paced(&fleet, next..next + count, rate, seen, false).await;
+        let samples = paced(&fleet.hands, next..next + count, rate, seen, false).await;
         let heard = fleet.hearing.taken();
         let told_in = fleet.settles_at(0).await;
         println!(
@@ -646,9 +682,9 @@ async fn every_batch_asked_at_a_steady_rate_and_all_together_is_charged_and_book
         next += count;
     }
     fleet.every_batch_left_once(steady).await;
-    let watching = watched(&fleet, Duration::from_millis(100));
+    let watching = watched(&fleet.hands, Duration::from_millis(100));
     let began = Instant::now();
-    let samples = all_together(&fleet, steady..steady + together, in_flight).await;
+    let samples = all_together(&fleet.hands, steady..steady + together, in_flight).await;
     let heard = fleet.hearing.taken();
     let asked_in = began.elapsed();
     fleet.settles_at(0).await;
@@ -910,10 +946,9 @@ async fn waits_for_the_control(owner: Database, ended: Arc<AtomicBool>) -> Vec<W
         .await
         .unwrap();
         for (pid, started, alone, millis) in waiting {
-            let waited = seen.entry((pid, started)).or_insert(Waited {
-                alone,
-                millis: 0.0,
-            });
+            let waited = seen
+                .entry((pid, started))
+                .or_insert(Waited { alone, millis: 0.0 });
             waited.millis = waited.millis.max(millis);
         }
         sleep(Duration::from_millis(1)).await;
@@ -922,8 +957,7 @@ async fn waits_for_the_control(owner: Database, ended: Arc<AtomicBool>) -> Vec<W
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn no_batch_is_granted_between_the_commit_of_a_stop_of_everyone_and_the_commit_of_its_lift()
-{
+async fn no_batch_is_granted_between_the_commit_of_a_stop_of_everyone_and_the_commit_of_its_lift() {
     let rate: u64 = asked("PAYOUT_BATCH_STOP_RATE", 10);
     let stops: usize = asked("PAYOUT_BATCH_STOPS", 2);
     let held = Duration::from_millis(asked("PAYOUT_BATCH_STOP_HELD_MS", 400));
@@ -950,8 +984,8 @@ async fn no_batch_is_granted_between_the_commit_of_a_stop_of_everyone_and_the_co
     ));
     let began = Instant::now();
     let load = tokio::spawn({
-        let fleet = fleet.clone();
-        async move { paced(&fleet, 0..steady, rate, Control::ReadForEach, false).await }
+        let hands = fleet.hands.clone();
+        async move { paced(&hands, 0..steady, rate, Control::ReadForEach, false).await }
     });
     let mut busy = Vec::new();
     let mut windows = Vec::new();
@@ -1030,10 +1064,8 @@ async fn no_batch_is_granted_between_the_commit_of_a_stop_of_everyone_and_the_co
     assert_eq!(fleet.granted_under_a_stop().await, 0);
     for left in &left_inside {
         assert!(
-            windows
-                .iter()
-                .any(|window| left.granted < window.committed
-                    && left.booked.is_some_and(|booked| inside(window, booked))),
+            windows.iter().any(|window| left.granted < window.committed
+                && left.booked.is_some_and(|booked| inside(window, booked))),
             "{} was booked in a stop it was not granted before",
             left.key
         );
@@ -1110,9 +1142,8 @@ async fn a_batch_refused_while_a_reconciliation_decides_a_round_leaves_once_when
     let rounds: usize = asked("PAYOUT_BATCH_ROUNDS", 2);
     let every = Duration::from_secs(asked("PAYOUT_BATCH_ROUND_EVERY_SECONDS", 1));
     let entries: u64 = asked("PAYOUT_BATCH_LEDGER_ENTRIES", 2_000);
-    let steady = usize::try_from(rate).unwrap()
-        * usize::try_from(every.as_secs()).unwrap()
-        * (rounds + 1);
+    let steady =
+        usize::try_from(rate).unwrap() * usize::try_from(every.as_secs()).unwrap() * (rounds + 1);
     let fleet = Fleet::start(Seed::of(steady)).await;
     let filled = Instant::now();
     fleet.money().execute(&ledger_of(entries, 1_000)).await;
@@ -1137,8 +1168,8 @@ async fn a_batch_refused_while_a_reconciliation_decides_a_round_leaves_once_when
     }
     let began = Instant::now();
     let load = tokio::spawn({
-        let fleet = fleet.clone();
-        async move { paced(&fleet, 0..steady, rate, Control::ReadForEach, true).await }
+        let hands = fleet.hands.clone();
+        async move { paced(&hands, 0..steady, rate, Control::ReadForEach, true).await }
     });
     let mut slots = Vec::new();
     let mut published = 0;
@@ -1198,9 +1229,7 @@ async fn a_batch_refused_while_a_reconciliation_decides_a_round_leaves_once_when
     );
     assert_eq!(published, rounds);
     assert_eq!(
-        runs.iter()
-            .filter(|(round, ..)| round.is_some())
-            .count(),
+        runs.iter().filter(|(round, ..)| round.is_some()).count(),
         rounds
     );
     assert_eq!(answered(&samples, StatusCode::ACCEPTED), steady);
@@ -1225,8 +1254,8 @@ async fn a_batch_the_bank_did_not_answer_for_stays_unresolved_and_its_evidence_f
     let telling = fleet.tells_the_ledger_as_banking_does().await;
     let seen = fleet.seen().await;
     let began = Instant::now();
-    let watching = watched(&fleet, Duration::from_millis(500));
-    let samples = paced(&fleet, 0..count, rate, Control::ReadOnce(seen), false).await;
+    let watching = watched(&fleet.hands, Duration::from_millis(500));
+    let samples = paced(&fleet.hands, 0..count, rate, Control::ReadOnce(seen), false).await;
     let heard = fleet.hearing.taken();
     report(
         "grants with batches the bank did not answer for",
@@ -1235,7 +1264,9 @@ async fn a_batch_the_bank_did_not_answer_for_stays_unresolved_and_its_evidence_f
         &heard,
     );
     assert_eq!(answered(&samples, StatusCode::ACCEPTED), count);
-    let lost: Vec<usize> = (0..count).filter(|job| fleet.jobs[*job].unanswered).collect();
+    let lost: Vec<usize> = (0..count)
+        .filter(|job| fleet.jobs[*job].unanswered)
+        .collect();
     let lost_amount: i64 = lost.iter().map(|job| fleet.amount(*job)).sum();
     let at_the_end = fleet.unresolved().await;
     let settled_in = fleet.settles_at(lost_amount).await;
@@ -1361,7 +1392,10 @@ impl Fleet {
         assert_eq!(books.charged_as_reserved(), Ok(()));
         let amount = self.amount(job);
         assert_eq!((books.unresolved - before.unresolved) % amount, 0);
-        assert_eq!((books.used_of_the_round - before.used_of_the_round) % amount, 0);
+        assert_eq!(
+            (books.used_of_the_round - before.used_of_the_round) % amount,
+            0
+        );
         (
             vec![
                 reserved,
@@ -1392,7 +1426,15 @@ async fn a_ledger_process_ended_around_the_grant_of_a_batch_leaves_it_charged_on
         .await;
         let process = Process::started(PROCESS, &postgres.url, boundary).await;
         let ledger = Url::parse(&format!("http://{}", process.serves[0])).unwrap();
-        let banking = fleet.joined.instance_asking(ledger, Arc::default(), Arc::new(Mutex::new(Reply::Delivered)), Pool::default()).await;
+        let banking = fleet
+            .joined
+            .instance_asking(
+                ledger,
+                Arc::default(),
+                Arc::new(Mutex::new(Reply::Delivered)),
+                Pool::default(),
+            )
+            .await;
         let body = fleet.body(job, fleet.seen().await);
         let reply = tokio::spawn({
             let (banking, body) = (banking.clone(), body.clone());
@@ -1420,7 +1462,11 @@ async fn a_ledger_process_ended_around_the_grant_of_a_batch_leaves_it_charged_on
         let answered_in = ended.elapsed();
         let (after, booked_after) = fleet.counted(job, &before).await;
         let mut again = Vec::new();
-        for sender in [&fleet.bankings[job % INSTANCES], &banking, &fleet.bankings[(job + 1) % INSTANCES]] {
+        for sender in [
+            &fleet.bankings[job % INSTANCES],
+            &banking,
+            &fleet.bankings[(job + 1) % INSTANCES],
+        ] {
             again.push(sender.prepare(&body).await);
         }
         let (then, booked_then) = fleet.counted(job, &before).await;
@@ -1465,11 +1511,11 @@ async fn granted_by(caller: &Caller, fleet: &Fleet, job: usize, seen: Seen) -> (
     });
     fleet
         .money()
-        .send_once(fleet.batches().post(
-            caller,
-            "/ledger/payout-batches/dispatch-grants",
-            &body,
-        ))
+        .send_once(
+            fleet
+                .batches()
+                .post(caller, "/ledger/payout-batches/dispatch-grants", &body),
+        )
         .await
 }
 

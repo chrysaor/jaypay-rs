@@ -171,13 +171,8 @@ impl Joined {
             .postgres
             .banking_database_with(pool)
             .await;
-        let client = Client::new(
-            database.clone(),
-            metrics.clone(),
-            ledger,
-            business_zone(),
-        )
-        .unwrap();
+        let client =
+            Client::new(database.clone(), metrics.clone(), ledger, business_zone()).unwrap();
         let service = banking_service::banking(
             database.clone(),
             "http://127.0.0.1:9".parse().unwrap(),

@@ -152,6 +152,21 @@ A request records 100 payouts, and the slowest of the 10,000 took 0.14 seconds. 
 
 The test refreshes the statistics of the ledger with `ANALYZE` after the payouts are recorded. Without it the next run read `GET /ledger/merchants` for 10 seconds and got no answer, see [the limits](limitations.md). With it the read took 0.06 seconds.
 
+### The grant of a batch under load
+
+[`grant_measured.rs`](../backend/services/money-service/tests/payout_batches/grant_measured.rs) asks for batches through two instances of banking-service, each with a ledger of its own, on one PostgreSQL. Each of its tests runs short in every `cargo test` and long with the variables in [Running it again](load.md#running-it-again), prints lines that begin with `measured`, and fails when a batch is not reserved, charged and booked once. The numbers and what they were compared with are in [Grants of payout batches](load.md#grants-of-payout-batches-measured-on-2027-01-01).
+
+| Test | What must hold |
+| --- | --- |
+| `every_batch_asked_at_a_steady_rate_and_all_together…` and `the_grant_of_a_batch_is_timed_by_the_payments_it_holds` | Every request is accepted, and the reservations, the charge of the round, the unresolved amount and the transfers of the bank agree |
+| `no_batch_is_granted_between_the_commit_of_a_stop_of_everyone_and_the_commit_of_its_lift` | No reservation is committed between the two commits, by `track_commit_timestamp` and by revision, and a batch booked in a stop was granted before it |
+| `a_batch_refused_while_a_reconciliation_decides_a_round…` | At most one of two instances decides a slot, and a refused batch leaves once |
+| `a_batch_the_bank_did_not_answer_for_stays_unresolved…` | The unresolved amount is that of the unanswered batches, stays, fills the limit and is freed once by evidence |
+| `a_ledger_process_ended_around_the_grant_of_a_batch…` | A process killed before, inside or after the commit leaves no charge or one, no transfer, and one of each after the batch is sent again |
+| `a_ledger_restored_into_a_new_database…` | After the incarnation is replaced nothing is granted or charged |
+
+`the_books_see_a_batch_charged_or_booked_a_second_time` and `the_count_between_the_commits_sees_a_reservation_that_the_count_by_revision_misses` give those checks a wrong row by SQL and expect them to see it. Each invariant was also broken once in the product on 2027-01-01 and the change taken back: a grant that ignores the stop, a charge of one won too many, evidence that frees twice, and a grant that ignores the incarnation each failed the test of that invariant. The tests passed five times in a row.
+
 The [transfer boundary](../backend/services/banking-service/tests/transfer_boundary.rs) tests take a transfer the only way there is. The test supplies a trusted remittance ID, both bank accounts and an amount. A new pending transfer must match all of them. Only the insert can record admission. Taking a sending lease checks both the admission and the terms. An earlier pending transfer stays ineligible even if matching approval arrives later. After a lost answer, inquiry can settle the earlier transfer without another send.
 
 The [caller test](../backend/services/banking-service/tests/transfer_boundary/remittance_caller.rs) runs the router of the service. The same approved transfer returns 401 without a token and 403 with a signed payment-service token, even when the header names remittance-service. A signed remittance-service request reaches the simulated bank once. Changed terms and a pending request from before admission reach no new send. A transfer of the sender of 0.22.0, under a request id that starts with `settlement-`, gets the same 403 from payment-service, and no setting of the environment opens the route to it, decision [0325](decisions/0325-a-merchant-is-paid-by-batch-and-in-no-other-way.md).
