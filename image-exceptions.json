@@ -92,9 +92,9 @@
     {
       "image": "apache/kafka",
       "severity": "CRITICAL",
-      "reason": "apache/kafka 4.4.0 is the newest Kafka release and no later 4.x tag exists, so the Alpine packages and Java libraries of its image stay until upstream publishes a rebuild.",
-      "issue": "https://github.com/chrysaor/jaypay-rs/issues/21",
-      "expires": "2027-01-06",
+      "reason": "Kafka 4.4.0 still ships brotli-libs 1.2.0-r1. The native decoder is not a Kafka record codec. No broker path to it was identified. Recheck on the next stable build.",
+      "issue": "https://github.com/chrysaor/jaypay-rs/issues/1226",
+      "expires": "2027-01-13",
       "findings": [
         {
           "id": "CVE-2026-111497",
@@ -204,9 +204,9 @@
     {
       "image": "kafbat/kafka-ui",
       "severity": "CRITICAL",
-      "reason": "kafbat/kafka-ui v1.5.1 is the newest release and no later 1.x tag exists, so the Alpine packages and Java libraries of its image stay until upstream publishes a rebuild. It runs only in Compose, on 127.0.0.1.",
-      "issue": "https://github.com/chrysaor/jaypay-rs/issues/21",
-      "expires": "2027-01-06",
+      "reason": "Kafka UI v1.5.1 is reachable on host loopback and from Compose peers. Its reactive controllers stream data. No affected view-fragment rendering or servlet header matching was found. Recheck the next stable WebFlux build.",
+      "issue": "https://github.com/chrysaor/jaypay-rs/issues/1226",
+      "expires": "2027-01-13",
       "findings": [
         {
           "id": "CVE-2026-47890",
@@ -221,7 +221,7 @@
     {
       "image": "postgres",
       "severity": "HIGH",
-      "reason": "postgres 18.7-alpine3.24 is the newest PostgreSQL 18 image, and the major stays 18 because Aurora runs 18. The findings are Alpine packages and the gosu binary, built with Go 1.24.6, that the official image ships.",
+      "reason": "PostgreSQL 18.7 on Alpine 3.25 still bundles gosu built with Go 1.24.6. Compose and the chart start as UID 70 without the root privilege drop. Recheck with the next PostgreSQL 18 image.",
       "issue": "https://github.com/chrysaor/jaypay-rs/issues/21",
       "expires": "2027-03-01",
       "findings": [
@@ -236,18 +236,6 @@
         {
           "id": "CVE-2026-111943",
           "package": "stdlib"
-        },
-        {
-          "id": "CVE-2026-140044",
-          "package": "busybox"
-        },
-        {
-          "id": "CVE-2026-140044",
-          "package": "busybox-binsh"
-        },
-        {
-          "id": "CVE-2026-140044",
-          "package": "ssl_client"
         },
         {
           "id": "CVE-2026-25679",
@@ -342,9 +330,9 @@
     {
       "image": "postgres",
       "severity": "CRITICAL",
-      "reason": "postgres 18.7-alpine3.24 is the newest PostgreSQL 18 image, and the major stays 18 because Aurora runs 18. The findings are Alpine packages and the gosu binary, built with Go 1.24.6, that the official image ships.",
-      "issue": "https://github.com/chrysaor/jaypay-rs/issues/21",
-      "expires": "2027-01-06",
+      "reason": "PostgreSQL 18.7 on Alpine 3.25 still bundles gosu built with Go 1.24.6. The container starts as UID 70. It does not need the root privilege drop or Go TLS session resumption. Stay on 18 for Aurora.",
+      "issue": "https://github.com/chrysaor/jaypay-rs/issues/1226",
+      "expires": "2027-01-13",
       "findings": [
         {
           "id": "CVE-2025-68121",
@@ -355,7 +343,7 @@
     {
       "image": "postgres",
       "severity": "HIGH",
-      "reason": "gosu in postgres 18.7-alpine3.24, at its newest rebuild, is built with Go 1.24.6. Go 1.27.5 and golang.org/x/net 0.64.0 fix these findings, and no release of it built with them exists on 2026-12-17, so they stay until upstream publishes one.",
+      "reason": "PostgreSQL 18.7 on Alpine 3.25 still bundles gosu built with Go 1.24.6. Compose and the chart start as UID 70 without the root privilege drop. Recheck with the next PostgreSQL 18 image.",
       "issue": "https://github.com/chrysaor/jaypay-rs/issues/704",
       "expires": "2027-01-31",
       "findings": [
@@ -815,9 +803,9 @@
     {
       "image": "adorsys/keycloak-config-cli",
       "severity": "HIGH",
-      "reason": "The latest CLI for Keycloak 26.8, 6.6.0-26.8.1, ships login.defs and passwd from Ubuntu before 1:4.17.4-2ubuntu3.2. A fixed realm import image awaits an upstream rebuild.",
-      "issue": "https://github.com/chrysaor/jaypay-rs/issues/742",
-      "expires": "2027-01-03",
+      "reason": "The latest stable 6.6.0-26.8.1 importer runs as UID 65534 with read-only realm input. Its normal import does not run privileged local account changes.",
+      "issue": "https://github.com/chrysaor/jaypay-rs/issues/1226",
+      "expires": "2027-01-17",
       "findings": [
         {
           "id": "CVE-2026-150246",
@@ -832,9 +820,9 @@
     {
       "image": "apache/kafka",
       "severity": "HIGH",
-      "reason": "Kafka 4.4.0 is the latest 4.x image. Its Alpine BusyBox packages are at 1.37.0-r31 and both fixes require a rebuild with r35 or later.",
-      "issue": "https://github.com/chrysaor/jaypay-rs/issues/742",
-      "expires": "2027-01-03",
+      "reason": "Kafka 4.4.0 is the latest stable broker. Its probe has fixed arguments. No FTP resume or untrusted shell expansion was found on the configured path.",
+      "issue": "https://github.com/chrysaor/jaypay-rs/issues/1226",
+      "expires": "2027-01-17",
       "findings": [
         {
           "id": "CVE-2026-124747",
@@ -865,9 +853,9 @@
     {
       "image": "kafbat/kafka-ui",
       "severity": "HIGH",
-      "reason": "Kafka UI v1.5.1 is the latest 1.x image. Its Alpine BusyBox packages are at 1.37.0-r30 and both fixes require a rebuild with r34 or later.",
-      "issue": "https://github.com/chrysaor/jaypay-rs/issues/742",
-      "expires": "2027-01-03",
+      "reason": "Kafka UI v1.5.1 is the latest stable image. Its health probe uses a fixed local HTTP URL. No FTP resume or untrusted shell expansion was found.",
+      "issue": "https://github.com/chrysaor/jaypay-rs/issues/1226",
+      "expires": "2027-01-17",
       "findings": [
         {
           "id": "CVE-2026-124747",
@@ -898,42 +886,9 @@
     {
       "image": "postgres",
       "severity": "HIGH",
-      "reason": "The latest PostgreSQL 18.7 image for Alpine 3.24 ships BusyBox 1.37.0-r31. Both fixes require a rebuild with r35 or later.",
-      "issue": "https://github.com/chrysaor/jaypay-rs/issues/742",
-      "expires": "2027-01-03",
-      "findings": [
-        {
-          "id": "CVE-2026-124747",
-          "package": "busybox"
-        },
-        {
-          "id": "CVE-2026-124747",
-          "package": "busybox-binsh"
-        },
-        {
-          "id": "CVE-2026-124747",
-          "package": "ssl_client"
-        },
-        {
-          "id": "CVE-2026-38754",
-          "package": "busybox"
-        },
-        {
-          "id": "CVE-2026-38754",
-          "package": "busybox-binsh"
-        },
-        {
-          "id": "CVE-2026-38754",
-          "package": "ssl_client"
-        }
-      ]
-    },
-    {
-      "image": "valkey/valkey",
-      "severity": "HIGH",
-      "reason": "The Envoy Gateway rate limiter uses Valkey 8.1.13-alpine. This update fixes the earlier BusyBox findings but still ships 1.38.0-r9. The latest 8.1 Alpine image needs a rebuild with r12 or later.",
-      "issue": "https://github.com/chrysaor/jaypay-rs/issues/742",
-      "expires": "2027-01-03",
+      "reason": "PostgreSQL 18.7 on Alpine 3.25 ships BusyBox 1.38.0-r9. The fix needs r12. The database uses fixed readiness commands and no FTP resume. Aurora requires major 18.",
+      "issue": "https://github.com/chrysaor/jaypay-rs/issues/1226",
+      "expires": "2027-01-17",
       "findings": [
         {
           "id": "CVE-2026-124747",
@@ -952,9 +907,9 @@
     {
       "image": "public.ecr.aws/docker/library/redis",
       "severity": "HIGH",
-      "reason": "Argo CD pins Redis 8.10.1-alpine in its install manifest. Redis 8.10.5-alpine also ships BusyBox 1.37.0-r30. Both fixes require r34 or later.",
-      "issue": "https://github.com/chrysaor/jaypay-rs/issues/742",
-      "expires": "2027-01-03",
+      "reason": "Argo CD v3.6.7 pins 8.10.1-alpine. Both 8.10.5-alpine and 8.12.2-alpine retain these findings. The Redis server has fixed arguments. No FTP resume or untrusted shell expansion was found.",
+      "issue": "https://github.com/chrysaor/jaypay-rs/issues/1226",
+      "expires": "2027-01-17",
       "findings": [
         {
           "id": "CVE-2026-124747",
@@ -985,9 +940,9 @@
     {
       "image": "quay.io/argoproj/argocd",
       "severity": "HIGH",
-      "reason": "Argo CD v3.6.6 and v3.6.7 both ship login.defs and passwd from Ubuntu 1:4.17.4-2ubuntu3.1. The 3.6 image needs a rebuild with 1:4.17.4-2ubuntu3.2 or later.",
-      "issue": "https://github.com/chrysaor/jaypay-rs/issues/742",
-      "expires": "2027-01-03",
+      "reason": "Argo CD v3.6.7 still ships the affected Ubuntu account tools. The non-root core controllers have no privileged account modification step.",
+      "issue": "https://github.com/chrysaor/jaypay-rs/issues/1226",
+      "expires": "2027-01-17",
       "findings": [
         {
           "id": "CVE-2026-150246",
