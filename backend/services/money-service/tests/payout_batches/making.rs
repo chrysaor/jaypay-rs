@@ -402,6 +402,73 @@ async fn a_stop_makes_no_batch_and_leaves_no_reason_of_its_own() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn readiness_names_the_wait_that_no_reading_ends_while_the_evidence_is_too_old_and_the_gates_stay_shut()
+ {
+    let batches = Batches::with_limits(MANY, MANY, MANY).await;
+    let merchant = new_member();
+    let others = new_member();
+    batches.recorded(&merchant, PRICE).await;
+    let sealed = batches.made(&merchant).await;
+    let waiting = new_member();
+    batches.recorded(&waiting, PRICE).await;
+    batches.limits(MANY, MANY, PRICE - 1).await;
+    assert_eq!(
+        batches.ready(&waiting, 0).await["reason"],
+        "OVER_THE_MAXIMUM"
+    );
+    let waits = async || {
+        batches
+            .total("SELECT count(*) FROM payout_batch_wait")
+            .await
+    };
+    assert_eq!(waits().await, 1);
+    batches
+        .money
+        .execute(
+            "UPDATE ledger_reconciliation_run SET started_at = started_at - interval '301 seconds', \
+                 deadline_at = deadline_at - interval '301 seconds', \
+                 read_at = read_at - interval '301 seconds', ended_at = ended_at - interval '301 seconds'; \
+             UPDATE payout_control SET evidence_max_age_seconds = 300",
+        )
+        .await;
+    let blocked = json!({"decision": "BLOCKED"});
+
+    let told = batches.ready(&waiting, 0).await;
+    assert_eq!(told["decision"], "WAITS", "{told}");
+    assert_eq!(told["reason"], "OVER_THE_MAXIMUM", "{told}");
+    assert_eq!(
+        batches.ready(&others, 0).await,
+        json!({"decision": "NOTHING_TO_SEND"})
+    );
+    assert_eq!(batches.make(&waiting, ACCOUNT).await, blocked);
+    assert_eq!(batches.make(&others, ACCOUNT).await, blocked);
+
+    batches.limits(MANY, MANY, MANY).await;
+    assert_eq!(batches.ready(&waiting, 0).await, blocked);
+    assert_eq!(batches.ready(&others, PRICE).await, blocked);
+    assert_eq!(waits().await, 1);
+    assert_eq!(batches.make(&waiting, ACCOUNT).await, blocked);
+    let (_, refused) = batches
+        .record(&batches.paid(&others, PRICE).await, PRICE, 0)
+        .await;
+    assert_eq!(refused["error"], "PAYOUTS_BLOCKED", "{refused}");
+    let (_, refused) = batches.dispatch(&sealed).await;
+    assert_ne!(refused["decision"], "GRANTED_NOW", "{refused}");
+    assert_eq!(batches.usage().await.2, 0);
+    assert_eq!(
+        batches
+            .total("SELECT count(*) FROM payout_batch_draft WHERE sealed_at IS NULL")
+            .await,
+        0
+    );
+
+    batches.limits(MANY, MANY, PRICE - 1).await;
+    batches.stop().await;
+    assert_eq!(batches.ready(&waiting, 0).await, blocked);
+    assert_eq!(batches.make(&waiting, ACCOUNT).await, blocked);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn only_today_makes_a_batch() {
     let batches = Batches::with_limits(MANY, MANY, MANY).await;
     let merchant = new_member();

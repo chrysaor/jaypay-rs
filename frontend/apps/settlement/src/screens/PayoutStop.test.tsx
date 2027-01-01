@@ -395,7 +395,7 @@ describe('the payout control of money-service', () => {
     expect(screen.queryByRole('button', { name: 'Send the same command again' })).not.toBeInTheDocument()
   })
 
-  test('says what keeps new payouts from starting when no block does', async () => {
+  test('shows a ledger read of a while ago as what it is when nobody is paid, and not as a fault', async () => {
     fakeRoutes({
       ...signedInAs('settlement-viewer', ['finance']),
       [stopRoute]: {
@@ -413,7 +413,13 @@ describe('the payout control of money-service', () => {
     })
     renderApp('/payout-stop')
 
-    expect(await screen.findByText(/the last completed read of the ledger is older than it may be/)).toBeInTheDocument()
+    expect(
+      await screen.findByText('Start once the ledger is read again, which the run that pays the merchants asks for when it has money to send'),
+    ).toBeInTheDocument()
+    expect(screen.getByText('Ledger last read at')).toBeInTheDocument()
+    expect(screen.getByText('Longest time a payout may follow a ledger read')).toBeInTheDocument()
+    expect(screen.queryByText(/Do not start/)).not.toBeInTheDocument()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
     expect(screen.getByText('No block of every merchant is open.')).toBeInTheDocument()
     expect(screen.queryByText('Start for every merchant without a block of its own')).not.toBeInTheDocument()
   })
@@ -433,7 +439,6 @@ describe('the payout control of money-service', () => {
             revision: null,
             evidenceReadAt: null,
             evidenceMaxAgeSeconds: null,
-            runsPastTheirDeadline: null,
             blocks: [],
           },
         },

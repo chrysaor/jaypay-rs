@@ -100,7 +100,7 @@ use crate::{
 
 pub const NAME: &str = "money-service";
 pub const AMOUNT_MAX: i64 = 10_000_000;
-pub const RECONCILE_EVERY: Duration = Duration::from_secs(60);
+pub const RECONCILE_EVERY: Duration = Duration::from_secs(30 * 60);
 pub const RECOUNT_RECONCILIATIONS_EVERY: Duration = Duration::from_secs(60);
 pub const SCHEDULED_RECONCILIATION_BUDGET: Duration = Duration::from_secs(25);
 pub const ON_DEMAND_RECONCILIATION_BUDGET: Duration = Duration::from_secs(8);

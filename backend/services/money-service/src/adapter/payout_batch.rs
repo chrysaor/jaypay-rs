@@ -10,7 +10,7 @@ use super::payout_control::{Control, WAIT_OF_A_PAYOUT, hold_for_a_batch, wait_at
 use crate::{
     application::Books,
     domain::{
-        CURRENCY, PayoutGate,
+        CURRENCY, PayoutBlockedBy, PayoutGate,
         payout_batch::{
             BatchStanding, BatchVerdict, BatchWaits, Exposure, ReturnedBatch, attempt_key,
             first_wait,
@@ -173,7 +173,7 @@ pub async fn readiness(
     coming: Coming,
 ) -> Result<BatchAnswer, sqlx::Error> {
     let mut tx = begin(database).await?;
-    let answer = match standing(&mut tx, zone, asked, coming).await? {
+    let answer = match standing(&mut tx, zone, asked, Asks::Readiness(coming)).await? {
         Stands::Answered(answer) => *answer,
         Stands::Ready { amount, .. } => BatchAnswer::Ready { amount },
     };
@@ -187,7 +187,7 @@ pub async fn make(
     asked: &BatchAsked,
 ) -> Result<BatchAnswer, sqlx::Error> {
     let mut tx = begin(database).await?;
-    let answer = match standing(&mut tx, zone, asked, Coming::default()).await? {
+    let answer = match standing(&mut tx, zone, asked, Asks::TheBatch).await? {
         Stands::Answered(answer) => *answer,
         Stands::Ready {
             recorded,
@@ -210,6 +210,12 @@ pub async fn make(
     };
     tx.commit().await?;
     Ok(answer)
+}
+
+#[derive(Clone, Copy)]
+enum Asks {
+    Readiness(Coming),
+    TheBatch,
 }
 
 enum Stands {
@@ -239,7 +245,7 @@ async fn standing(
     tx: &mut PgConnection,
     zone: &BusinessZone,
     asked: &BatchAsked,
-    coming: Coming,
+    asks: Asks,
 ) -> Result<Stands, sqlx::Error> {
     let merchant = asked.merchant_id.to_string();
     let Some((control, gate)) = hold_for_a_batch(tx, &merchant).await? else {
@@ -267,9 +273,16 @@ async fn standing(
             BatchAnswer::Making(draft)
         }));
     }
-    if gate != PayoutGate::Open {
-        return Ok(Stands::answered(BatchAnswer::Blocked));
-    }
+    let (coming, needs_a_reading) = match (asks, gate) {
+        (Asks::Readiness(coming), PayoutGate::Open) => (coming, false),
+        (Asks::Readiness(coming), PayoutGate::Blocked(PayoutBlockedBy::EvidenceTooOld)) => {
+            (coming, true)
+        }
+        (Asks::TheBatch, PayoutGate::Open) => (Coming::default(), false),
+        (_, PayoutGate::Blocked(_) | PayoutGate::NotRead) => {
+            return Ok(Stands::answered(BatchAnswer::Blocked));
+        }
+    };
     let today: bool = sqlx::query_scalar("SELECT (now() AT TIME ZONE $1)::date = $2")
         .bind(zone.name())
         .bind(asked.payout_day)
@@ -300,6 +313,7 @@ async fn standing(
             stop_waiting(tx, asked.merchant_id).await?;
             Stands::answered(BatchAnswer::NothingToSend)
         }
+        BatchVerdict::Ready { .. } if needs_a_reading => Stands::answered(BatchAnswer::Blocked),
         BatchVerdict::Ready { amount } => {
             stop_waiting(tx, asked.merchant_id).await?;
             Stands::Ready {

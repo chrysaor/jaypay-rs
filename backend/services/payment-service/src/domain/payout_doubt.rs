@@ -93,7 +93,6 @@ mod tests {
             activation: None,
             evidence_max_age_seconds: None,
             evidence_read_at: None,
-            runs_past_their_deadline: 0,
             blocks,
         }
     }
