@@ -23,6 +23,8 @@ What each release adds and changes, newest first. Every PR into `main` that chan
 
 ### Fixed
 
+- `make cluster-up` now requires native Pod policies in both environments. On a new cluster it verifies enforcement before synchronizing workloads ([#194](https://github.com/chrysaor/jaypay-rs/issues/194))
+
 - Dev readiness now checks the environment commit requested with `PARITY_CANDIDATE`. Both readiness and GitOps comparison reject annotated tag objects in place of commits ([#194](https://github.com/chrysaor/jaypay-rs/issues/194))
 
 - Argo CD keeps Applications when inputs disappear from an external environment repository. Cluster handover checks the expected Applications and their sources before reporting success ([#194](https://github.com/chrysaor/jaypay-rs/issues/194))
