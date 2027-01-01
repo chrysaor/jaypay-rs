@@ -2,7 +2,7 @@
 
 ## What happened
 
-payment-service, remittance-service and money-service reached their memory limit of 64 MiB under load and started again, on 2026-12-09 at 160 payments and 320 remittances a second. The requests they held got no answer. The limit of 64 requests at once hid it from 2026-12-11 on, and the cause stayed: 320 idle connections and no request made payment-service start again.
+payment-service and remittance-service reached their memory limit of 64 MiB under load and started again, on 2026-12-09 at 160 payments and 320 remittances a second. The requests they held got no answer. The limit of 64 requests at once hid it from 2026-12-11 on, and the cause stayed: 320 idle connections and no request made payment-service start again.
 
 ## Cause
 

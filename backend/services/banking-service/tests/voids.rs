@@ -397,7 +397,13 @@ async fn a_void_and_a_transfer_at_once(banking: &Arc<Banking>, stored_before: bo
             assert_eq!(stored.as_deref(), Some("SUCCEEDED"), "{said}");
             landed += 1;
         } else {
-            if stored_before {
+            let recorded_first = banking
+                .transfer_row(&request_id)
+                .await
+                .unwrap()
+                .ends_with(&format!("{ACCOUNT} {AMOUNT}"));
+            assert!(recorded_first || !stored_before, "{said}");
+            if recorded_first {
                 assert_eq!(transfer.0, StatusCode::OK, "{said}");
                 assert_eq!(transfer.1["transferStatus"], "FAILED", "{said}");
             } else {

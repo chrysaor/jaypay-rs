@@ -21,7 +21,7 @@ flowchart LR
 - **가맹점**: 가맹점 서버는 API 키로 호출하고, JayPay는 보내는 webhook에 서명합니다.
 - **서비스**: Kubernetes에서 서비스는 service account 토큰으로 자기 이름을 증명하고, 받는 쪽은 서명, 대상, 그리고 그 호출자가 그 경로를 불러도 되는지를 확인합니다. NetworkPolicy도 같은 호출만 허용합니다. Compose 스택도 같은 증명을 확인하며, 토큰은 로컬 발급기가 워크로드마다 따로 둔 볼륨에 써 줍니다. [Compose 신원 증명 운영 안내](../../runbooks/compose-identity.md)
 - money-service는 banking-service가 직접 보낸 것으로 검증된 요청에만 묶음의 송금 허가를 주고, 은행이 묶음을 처리한 결과도 그 요청으로만 받습니다. 인증 미들웨어는 토큰을 제거하고 검증한 호출자와 수신 서비스만 요청 내부에 남깁니다. 게이트웨이 경유 요청이나 이름만 선언한 요청에는 이 증명이 없습니다.
-- 데이터베이스 소유자 함수 `request_payout_limit`과 `approve_payout_limit`, 묶음용 `request_payout_batch_limit`과 `approve_payout_batch_limit`을 사용하는 요청자와 승인자는 서로 다른 개인 데이터베이스 로그인으로 접속해야 합니다. 마이그레이션은 이 함수의 실행 권한을 새로 부여하지 않습니다.
+- 데이터베이스 소유자 함수 `request_payout_batch_limit`과 `approve_payout_batch_limit`을 사용하는 요청자와 승인자는 서로 다른 개인 데이터베이스 로그인으로 접속해야 합니다. 마이그레이션은 이 함수의 실행 권한을 새로 부여하지 않습니다.
 - **사람이 하는 돈 관련 조치**: 사람, 사유, 증거와 함께 저장되고, 금액이 일정 이상이면 두 번째 사람을 기다립니다.
 - **데이터**: 현재 배포 설정은 Vault의 키로 회원의 이메일을 봉인합니다. AWS 전환을 위한 오프라인 검증에서는 별도로 주입한 키를 기존 서비스가 만든 독립 검증 자료와 대조한 뒤 데이터베이스에 연결합니다. 클러스터 밖의 데이터베이스에는 인증서를 확인하는 TLS로 연결합니다.
 - **비밀 값**: 환경 변수로만 받고 git에는 넣지 않습니다. AWS에서는 External Secrets Operator가 Secrets Manager에서 채웁니다.

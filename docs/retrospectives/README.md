@@ -125,3 +125,4 @@ One file for each bug that was worth learning from, in the format of [the Java v
 | 2027-01-01 | [The ZAP scan took a sentence of the developer guide for a comment](2027-01-01-the-zap-scan-took-a-sentence-of-the-guide-for-a-comment.md) | [#1222](https://github.com/chrysaor/jaypay-rs/issues/1222) |
 | 2027-01-01 | [The developer site described a checkout limit on Compose](2027-01-01-checkout-limit-on-compose.md) | [#1222](https://github.com/chrysaor/jaypay-rs/issues/1222) |
 | 2027-01-01 | [Every connection copied the routes of its service](2027-01-01-every-connection-copied-the-routes.md) | [#449](https://github.com/chrysaor/jaypay-rs/issues/449) |
+| 2027-01-01 | [The test of a void and a transfer at once left out one order](2027-01-01-the-void-race-test-left-out-one-order.md) | [#1237](https://github.com/chrysaor/jaypay-rs/pull/1237) |

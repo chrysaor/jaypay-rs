@@ -8,7 +8,7 @@ use money_service::{
 };
 
 use super::{
-    Money, PRICE, StatusCode, approve_limit, blocked_by, control, enforcing, entries_of, generated,
+    Money, PRICE, StatusCode, approve_limit, blocked_by, control, enforcing, entries_of,
     lift_the_stop, new_member, paid_by, payout, posted, stop_every_payout,
 };
 
@@ -1069,44 +1069,4 @@ async fn fresh_verification_a_pass_finished_just_after_deadline_only_allows_a_ne
     checked_pass(store, &fresh).await;
     assert!(store.publish_deciding_round(fresh.run_id).await.unwrap());
     assert_eq!(rounds(&money).await, [2, 2]);
-}
-
-async fn budget_logins(money: &Money) {
-    sqlx::raw_sql("CREATE ROLE budget_proposer LOGIN;
-         CREATE ROLE budget_reviewer LOGIN;
-         GRANT CONNECT ON DATABASE money TO budget_proposer, budget_reviewer;
-         GRANT EXECUTE ON FUNCTION request_payout_limit(text,bigint,bigint[],bigint[],text,text) TO budget_proposer;
-         GRANT EXECUTE ON FUNCTION approve_payout_limit(text) TO budget_reviewer;")
-        .execute(money.owner.pool()).await.unwrap();
-}
-
-async fn request_budget(money: &Money, merchant: &str, count: i64) -> String {
-    let key = generated(12);
-    let requested = money.postgres.signed_in_as("budget_proposer").await;
-    sqlx::query(
-        "SELECT request_payout_limit($1, $2, $3, $3, 'Check reservation capacity', 'CASE-1')",
-    )
-    .bind(&key)
-    .bind(merchant.parse::<i64>().unwrap())
-    .bind(vec![count, count * PRICE, count, count * PRICE])
-    .execute(requested.pool())
-    .await
-    .unwrap();
-    key
-}
-
-async fn approve_budget(money: &Money, key: &str) -> Result<(), sqlx::Error> {
-    let approved = money.postgres.signed_in_as("budget_reviewer").await;
-    sqlx::query("SELECT approve_payout_limit($1)")
-        .bind(key)
-        .execute(approved.pool())
-        .await
-        .map(|_| ())
-}
-
-async fn apply_budget(money: &Money, merchant: &str, count: i64) {
-    let stopped = stop_every_payout(money).await;
-    let key = request_budget(money, merchant, count).await;
-    approve_budget(money, &key).await.unwrap();
-    lift_the_stop(money, &stopped).await;
 }

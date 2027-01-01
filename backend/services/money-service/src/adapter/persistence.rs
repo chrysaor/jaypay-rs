@@ -624,12 +624,6 @@ fn account_type(name: &str) -> Result<AccountType, StoreFailed> {
 
 pub const SAGA_OF_AN_OLD_TOP_UP: &str = "recharge";
 
-pub async fn old_top_ups_are_retired(pool: &sqlx::PgPool) -> Result<bool, sqlx::Error> {
-    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM top_up_retirement)")
-        .fetch_one(pool)
-        .await
-}
-
 impl Store for PgMoney {
     type Work = PgWork;
 
