@@ -34,18 +34,16 @@ fn the_domain_depends_on_neither_the_application_nor_an_adapter_nor_a_framework(
 
 #[test]
 fn the_application_depends_on_no_adapter_and_no_framework() {
-    for file in ["application.rs", "application/members_of_before.rs"] {
-        for line in uses(&source(file)) {
-            for outside in [
-                "adapter",
-                "axum",
-                "reqwest",
-                "jaypay_common",
-                "serde",
-                "sqlx",
-            ] {
-                assert!(!line.contains(outside), "{file}: {line}");
-            }
+    for line in uses(&source("application.rs")) {
+        for outside in [
+            "adapter",
+            "axum",
+            "reqwest",
+            "jaypay_common",
+            "serde",
+            "sqlx",
+        ] {
+            assert!(!line.contains(outside), "application.rs: {line}");
         }
     }
 }

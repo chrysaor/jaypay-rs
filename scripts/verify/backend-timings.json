@@ -106,6 +106,7 @@
     "persistence": 13,
     "public_id_fill": 12,
     "public_ids": 15,
+    "reads_without_the_handover_table_until_0_25_0": 3,
     "refund_controls": 11,
     "refund_entries": 29,
     "refund_line_beside_money": 37,
@@ -116,7 +117,6 @@
     "returns_told_by_the_journal": 22,
     "reviews": 34,
     "scheduled_job": 27,
-    "scheduled_job_beside_0_22_0": 14,
     "scheduled_job_routes": 6,
     "settlement": 98,
     "settlement_lists": 10,
@@ -125,7 +125,7 @@
     "settlement_site": 13,
     "start_before_the_handover": 9,
     "unpaid": 44,
-    "upgrade_past_0_22_0": 15,
+    "upgrade_from_0_23_0": 20,
     "webhooks": 21
   }
 }

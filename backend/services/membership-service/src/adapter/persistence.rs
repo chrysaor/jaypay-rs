@@ -114,7 +114,7 @@ struct ChangeRow {
     changed_at: OffsetDateTime,
 }
 
-pub(super) async fn record(
+async fn record(
     connection: &mut PgConnection,
     id: MembershipId,
     changes: &[FieldChange],
@@ -605,7 +605,7 @@ impl Members for PgMembers {
     }
 }
 
-pub(super) fn failed(failure: sqlx::Error) -> StoreFailed {
+fn failed(failure: sqlx::Error) -> StoreFailed {
     jaypay_common::database::noted(&failure);
     error!(error = %failure, "The membership store failed");
     StoreFailed

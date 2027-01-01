@@ -193,28 +193,30 @@ async fn serve(
         management_port = MANAGEMENT_PORT,
         "{service} started"
     );
-    let until = |mut stopping: watch::Receiver<bool>| async move {
-        let _ = stopping.wait_for(|stopped| *stopped).await;
-    };
-    let answering = until(stopping.clone());
+    let answering = stopping.clone();
     let served = async move {
         match requests {
-            Some((listener, requests)) => {
-                axum::serve(listener, requests)
-                    .with_graceful_shutdown(answering)
-                    .await
-            }
+            Some((listener, requests)) => answer(listener, requests, answering).await,
             None => Ok(()),
         }
     };
-    let (served, managed) = tokio::join!(
-        served,
-        axum::serve(managed, management).with_graceful_shutdown(until(stopping)),
-    );
+    let (served, managed) = tokio::join!(served, answer(managed, management, stopping));
     served?;
     managed?;
     info!("{service} stopped");
     Ok(())
+}
+
+pub async fn answer(
+    listener: TcpListener,
+    routes: Router,
+    mut stopping: watch::Receiver<bool>,
+) -> std::io::Result<()> {
+    axum::serve(listener, routes.into_make_service())
+        .with_graceful_shutdown(async move {
+            let _ = stopping.wait_for(|stopped| *stopped).await;
+        })
+        .await
 }
 
 async fn listen_on(port: u16) -> std::io::Result<TcpListener> {

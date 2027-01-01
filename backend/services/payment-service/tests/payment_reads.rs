@@ -748,6 +748,12 @@ async fn a_payout_whose_attempts_were_handed_over_is_read_as_prepared_only_once_
         id,
     )
     .await;
+    execute(
+        &pool,
+        "UPDATE payout_preparation SET batch_source = 'HANDOVER' WHERE payment_id = $1",
+        id,
+    )
+    .await;
     assert_eq!(
         payout_of(&pool, id).await,
         recorded(97, 0, Transfer::Prepared(Prepared::Waiting))
