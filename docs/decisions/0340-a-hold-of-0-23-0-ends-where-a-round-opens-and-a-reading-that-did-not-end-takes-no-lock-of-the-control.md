@@ -32,7 +32,7 @@ Option A, and the rest as 0339 said it. What the code does now:
 2. **A reading of any reason opens a round.** Migration `0121` replaces `payout_round_follows_a_clean_pass` without the reason and adds `payout_round_carried_is_of_a_round`, both not validated under a lock wait of 5 seconds, and migration `0122` validates them, so no release starts with a constraint that is not checked. 0.23.0 runs on that schema: it writes a round only on a scheduled run and never the new column.
 3. **The locks.** The end of a reading takes the control exclusive and then the row of `payout_usage`, and never the lock `payout-budget`. The claim of a slot, the sweep and the end of a run that was not read take no lock of the control. A slot is therefore claimed and read while the row of the control is missing, and its run is kept without a block.
 4. **What 0.23.0 left.** Migration `0121` empties `deciding_run_id`, `deciding_incarnation` and `deciding_revision`, and the commit that opens a round empties them again. No code of 0.24.0 reads them. The gate no longer asks for a hold or for a run past its deadline. A block `EVIDENCE_GAP` is opened by no code, and one that is open is still read by the gate and closed by the next completed run that saw it. The columns and the cause are dropped in 0.25.0.
-5. **payment-service** no longer holds new payouts for `runsPastTheirDeadline`. The field and the gauge stay until change 6.
+5. **payment-service** no longer holds new payouts for `runsPastTheirDeadline`. The field and the gauge stayed until change 6, which removed them.
 6. **A subtraction below zero is not guarded in the statement.** The `CHECK` of `round_amount` refuses the commit, the reading is not kept and the sweep abandons it, so a change that lets the amount of a round fall is seen as readings that do not complete and not as a round that silently stays.
 
 What the old publication asked and this rule does not: that the pass was read within the age of the evidence, and that the run was scheduled. The end of a reading is the publication, so there is no stored pass that could grow old, and a pass that is kept late still subtracts what it saw.
@@ -42,7 +42,7 @@ What the old publication asked and this rule does not: that the pass was read wi
 - A hold that an instance of 0.23.0 writes under a stop of a staff member for every payout refuses the approval of the limits until the stop is lifted, a clean reading ends and the stop is set again. A test fixes it. Limits are approved only when no instance of 0.23.0 is left, as 0339 said.
 - While the row of the control is missing, the ledger is read each slot although no payout can be recorded.
 - The four fixtures of the hold in `tests/payout_obligations/verification.rs` test SQL that only the tests hold. They stay until the columns are dropped.
-- The alert `PayoutReconciliationPastItsDeadline`, the alert `PayoutEvidenceGapOpen` and the word `RUN_PAST_ITS_DEADLINE` of the Payout stop page say more than the code does until change 6.
+- The alert `PayoutReconciliationPastItsDeadline`, the alert `PayoutEvidenceGapOpen` and the word `RUN_PAST_ITS_DEADLINE` of the Payout stop page said more than the code did until change 6, which removed them.
 
 ## When to decide again
 

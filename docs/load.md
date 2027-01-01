@@ -229,7 +229,7 @@ So the memory does not grow without an end. It stops at the limit, and the part 
 
 The tool added to the anonymous memory. `make load --stack kubernetes` left two `psql` processes with an idle connection in the pod of PostgreSQL after every step, 30 after 15 steps, with 52 MiB of private memory. They ended with the cluster. PostgreSQL allows 200 connections, so about 70 steps on one cluster would have used them up. Ending the `kubectl` of the tool on this machine did not end the `psql` in the pod. After this measurement the tool names the session of each `psql` it starts, on the cluster and on Compose, and ends the backend of that name when the step ends, fails or is interrupted, and `psql` then leaves because its statement failed.
 
-What grows with the ledger and is not changed is in [the limits](limitations.md#money-service): the reconciliation of every minute and the rows of `outlast_inbox` of the last 14 days.
+What grows with the ledger and is not changed is in [the limits](limitations.md#money-service): the reconciliation, which ran every minute until 0.24.0 and runs every 30 minutes since, and the rows of `outlast_inbox` of the last 14 days.
 
 ## Payout stops and recovery, measured on 2026-12-27
 
