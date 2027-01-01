@@ -8,6 +8,7 @@ use serde::Deserialize;
 use crate::{body::Sent, customer::SITE_HEADER, error::Refusal};
 
 pub const STAFF_HEADER: &str = "x-jaypay-staff";
+pub const SIGNED_IN_HEADER: &str = "x-jaypay-staff-auth-time";
 pub const SERVICE_HEADER: &str = "x-jaypay-service";
 const LONGEST_SERVICE: usize = 64;
 pub const REASON_CODES: [&str; 4] = [
@@ -61,6 +62,18 @@ pub fn staff_named(headers: &HeaderMap) -> Option<&str> {
         .and_then(|staff| staff.to_str().ok())
         .map(str::trim)
         .filter(|staff| !staff.is_empty())
+}
+
+pub fn signed_in_at(headers: &HeaderMap) -> Option<i64> {
+    let mut told = headers.get_all(SIGNED_IN_HEADER).iter();
+    let (Some(second), None) = (told.next(), told.next()) else {
+        return None;
+    };
+    let second = second.to_str().ok()?;
+    if second.is_empty() || !second.bytes().all(|digit| digit.is_ascii_digit()) {
+        return None;
+    }
+    second.parse().ok()
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -172,6 +185,38 @@ mod tests {
             (SITE_HEADER, "true"),
             (STAFF_HEADER, "kim")
         ])));
+    }
+
+    #[test]
+    fn the_second_of_the_sign_in_is_read_only_as_the_digits_the_gateway_writes() {
+        let told = |values: &[&'static str]| {
+            signed_in_at(&headers(
+                &values
+                    .iter()
+                    .map(|value| (SIGNED_IN_HEADER, *value))
+                    .collect::<Vec<_>>(),
+            ))
+        };
+
+        assert_eq!(told(&["1798813390"]), Some(1_798_813_390));
+        assert_eq!(told(&["0"]), Some(0));
+        assert_eq!(told(&["9223372036854775807"]), Some(i64::MAX));
+        for unread in [
+            &[][..],
+            &[""],
+            &["9223372036854775808"],
+            &["1798813390.0"],
+            &["1.79881339e+09"],
+            &["+1798813390"],
+            &["-1798813390"],
+            &[" 1798813390"],
+            &["1798813390 "],
+            &["1798813390,1798813390"],
+            &["MTc5ODgxMzM5MA=="],
+            &["1798813390", "1798813390"],
+        ] {
+            assert_eq!(told(unread), None, "{unread:?}");
+        }
     }
 
     #[test]

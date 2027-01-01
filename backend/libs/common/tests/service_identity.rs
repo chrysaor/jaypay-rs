@@ -21,7 +21,7 @@ use jaypay_common::{
     service_identity::{
         self, GATEWAY, Guard, PROOF_HEADER, Settings, TOKEN_HEADER, Verifier, proof,
     },
-    staff::{SERVICE_HEADER, STAFF_HEADER},
+    staff::{SERVICE_HEADER, SIGNED_IN_HEADER, STAFF_HEADER},
 };
 use ring::{
     rand::{SecureRandom, SystemRandom},
@@ -564,6 +564,37 @@ async fn only_the_gateway_may_name_a_staff_member() {
         from_the_gateway.body,
         json!({"service": null, "staff": "operator-kim", "proof": "PROVEN", "token": null})
     );
+}
+
+#[tokio::test]
+async fn only_the_gateway_may_tell_when_a_staff_member_signed_in() {
+    let signer = Signer::generated();
+    let cluster = cluster(&[&signer]).await;
+    let callee = proven_callee(&cluster, &Metrics::default()).await;
+    let service = cluster.token(&signer, &account("remittance-service"), CALLEE, 600);
+    let gateway = cluster.token(&signer, &gateway_account(), CALLEE, 600);
+
+    let from_a_service = send(
+        &callee,
+        Method::POST,
+        "/banking/info",
+        &[(TOKEN_HEADER, &service), (SIGNED_IN_HEADER, "1798813390")],
+    )
+    .await;
+    let from_the_gateway = send(
+        &callee,
+        Method::POST,
+        "/banking/info",
+        &[(TOKEN_HEADER, &gateway), (SIGNED_IN_HEADER, "1798813390")],
+    )
+    .await;
+
+    assert_eq!(from_a_service.status, StatusCode::FORBIDDEN);
+    assert_eq!(
+        from_a_service.body["error"],
+        "STAFF_HEADER_NOT_FROM_GATEWAY"
+    );
+    assert_eq!(from_the_gateway.status, StatusCode::OK);
 }
 
 #[tokio::test]

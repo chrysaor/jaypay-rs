@@ -5,7 +5,7 @@ import { formatDateTime, formatWon } from '@jaypay/ui/format'
 import { useState } from 'react'
 import { reasonCodes, type ReasonCode } from '../api/payout'
 import type { PayoutLimit } from '../api/payoutLimit'
-import { attemptOf, useLimitChange } from './command'
+import { attemptOf, useKeptChange, useLimitChange } from './command'
 import { readMaximum, saidOf, waitsAboveOnePerson, waitsForALimit } from './limits'
 import { ProgressNotice } from './ProgressNotice'
 import { TwoPeople } from './TwoPeople'
@@ -31,10 +31,12 @@ function Preview({ limit, after }: { limit: PayoutLimit; after: number | null })
 }
 
 export function ChangeLimit({ merchantId, limit: read, current }: { merchantId: string; limit: PayoutLimit; current: boolean }) {
-  const [amount, setAmount] = useState('')
-  const [chosen, setChosen] = useState<'own' | 'default'>('own')
-  const evidence = useEvidence<ReasonCode>('CUSTOMER_REQUEST')
-  const { progress, start, again, edited } = useLimitChange(() => {
+  const found = useKeptChange(merchantId)
+  const back = found.found === 'attempt' ? found.attempt.command : null
+  const [amount, setAmount] = useState(back !== null && 'maximum' in back.to ? String(back.to.maximum) : '')
+  const [chosen, setChosen] = useState<'own' | 'default'>(back !== null && 'toDefault' in back.to ? 'default' : 'own')
+  const evidence = useEvidence<ReasonCode>('CUSTOMER_REQUEST', back ?? undefined)
+  const { progress, start, again, signInAgain, edited } = useLimitChange(found, () => {
     setAmount('')
     setChosen('own')
     evidence.clear()
@@ -131,9 +133,13 @@ export function ChangeLimit({ merchantId, limit: read, current }: { merchantId: 
           {attempt === null && !current ? (
             <p className="hint">Read the limit again before you send a new change.</p>
           ) : null}
-          {progress.step === 'open' ? (
+          {progress.step === 'sign-in' ? (
+            <button type="button" onClick={signInAgain}>
+              Sign in again
+            </button>
+          ) : progress.step === 'open' || progress.step === 'back' ? (
             <button type="button" onClick={again}>
-              Send the same change again
+              {progress.step === 'open' ? 'Send the same change again' : 'Send this change'}
             </button>
           ) : (
             <button

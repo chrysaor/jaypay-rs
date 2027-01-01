@@ -49,6 +49,16 @@ money-service answers three requests of payment-service alone: [read the limit o
 - A batch that waits with `OVER_THE_MAXIMUM` leaves with the next request of the day after the raise. A lower limit leaves a granted batch with its grant and refuses the next.
 - No trigger and no function of the database judges. The migration only adds.
 
+### A raise needs a fresh sign-in
+
+payment-service sends a change that raises the limit only for a sign-in of the last 5 minutes, and answers 403 `FRESH_SIGN_IN_REQUIRED` otherwise, before anything reaches the ledger. A lowering is never asked, because it is what a person does in an incident.
+
+- The token of the realm `staff` carries `auth_time` without a change of the realm: the mapper of the default client scope `basic` of Keycloak 26 writes it, as a number. It is the second the person last gave the password, it stays through a refresh and through a sign-in that the session answers without a form, and a request with `max_age=0` makes Keycloak ask for the password again and moves it for the whole session. The gateway writes the claim as digits into `X-JayPay-Staff-Auth-Time` the way it writes the name of the staff member, removes what the client sent, and writes no header for a token without the claim. A service refuses the header from any caller but the gateway, with the other staff headers. This was observed on Keycloak 26.8.4 and Envoy Gateway 1.10.1 with the configuration of this repository before the code was written.
+- Fresh is an age of 0 to 300 seconds by the clock of payment-service. A second up to 5 ahead of that clock is fresh as well: Keycloak and payment-service cut the time to whole seconds on two hosts that keep their clocks with NTP, which differ by less than a second, so 5 covers it with room, and a larger difference fails closed, as no header, two headers and a value that is not only digits do.
+- A raise is judged by what the request expects and not by what applies at that moment: the new limit, or the default, is larger than the `expectedMaximum`, or the default without one. The ledger makes a change only while the own limit is the `expectedMaximum`, under its lock, so whatever changed between the read of payment-service and the change, a change that is made was judged against the limit it replaces. Judging by the limit that payment-service read would let a request with an old sign-in and an `expectedMaximum` of `null` wait for the moment someone takes the merchant back to the default. Only the default is read, and only when the sign-in is not fresh.
+- Therefore a body with an old `expectedMaximum` answers `FRESH_SIGN_IN_REQUIRED` when it is a raise from what it names, and goes to the ledger otherwise, which answers `PAYOUT_LIMIT_CHANGED_MEANWHILE` or, for a `commandKey` it kept, what it kept. payment-service cannot tell the two apart without the ledger, and a refusal of its own would tell a person whose change was kept that nothing changed. A kept raise is answered again only after a fresh sign-in, which costs one sign-in and shows nothing to an old one.
+- The Payout limits page does not sign in by itself and sends nothing by itself after it. It keeps the change, its key, the limit it was entered against and whether an earlier send got no clear answer in the session storage of the tab, for 10 minutes, for the same staff member and without a token, and a person sends it after the return.
+
 `tests/privileges.rs` holds what the login may write, and `tests/payout_batches/limit_changes.rs` holds both orders of a change and a grant, and of a change and an approval of a lower total, each with one side stopped while it holds its lock.
 
 ## What we gave up
@@ -63,9 +73,11 @@ The two logins still change the limit of a merchant. Such a change is in the req
 
 A change that answered 503 and is sent again after another change of the same merchant is refused with `PAYOUT_LIMIT_CHANGED_MEANWHILE`.
 
+The fresh sign-in is the password once more, because the realm `staff` requires no second factor. It stops a tab that was left open, and not someone who knows the password or holds payment-service. The ledger does not ask for it. A change back to the default is judged by the default payment-service read, so when two people raise the default between that read and the change, the merchant reaches it without a sign-in. A person whose sign-in is not fresh and who lowers a limit costs one more read of the ledger.
+
 ## When to decide again
 
-When the owner wants a fresh sign-in before a raise at the ledger as well as at payment-service, when the first limit of a merchant is to follow from what it declared at onboarding, and when the login of the service is narrowed for the ledger as a whole.
+When the owner wants a fresh sign-in before a raise at the ledger as well as at payment-service, when the realm `staff` requires a second factor and the sign-in before a raise should ask for it, when the first limit of a merchant is to follow from what it declared at onboarding, and when the login of the service is narrowed for the ledger as a whole.
 
 ## Links
 

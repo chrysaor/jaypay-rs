@@ -53,7 +53,8 @@ money-service takes [a change of the largest batch of one merchant](../api-contr
 1. Open the Payout limits page of the settlement site, or follow the link Payout limit of a merchant that waits with `OVER_THE_MAXIMUM` or `LIMIT_NOT_APPROVED` on the Payout batches page of the admin console. Find the merchant by its number.
 2. Read the limit and what the payout waits for. The amount is from the last run, at the time beside it, and grows with later sales. When it is above the most one person may set, the page has no form and the two logins change the limit.
 3. Enter the new limit or choose the way back to the default, with a reason code, a reason and a reference. Compare Before and After and send it.
-4. A raise sends nothing at once. The payout leaves after the next runs of `pay-merchants-by-batch` of a payout day.
+4. A raise needs a sign-in of the last 5 minutes. When the page says so, nothing changed: choose Sign in again, give the password, look at the change the page shows again and send it with Send this change. The page sends nothing by itself.
+5. A raise sends nothing at once. The payout leaves after the next runs of `pay-merchants-by-batch` of a payout day.
 
 Recent changes on the same page lists the changes of every merchant for a review afterwards.
 
@@ -63,6 +64,8 @@ Recent changes on the same page lists the changes of every merchant for a review
 - A request of the two logins for a merchant is stale once one person changed that limit, because `previous` no longer fits. Make a new request.
 - A lower total is refused while a merchant has a limit above it, whoever set that limit. Lower the limit of the merchant first.
 - After 503 `PAYOUT_LIMIT_NOT_CONFIRMED` the limit may have changed. The page keeps what was entered and offers Send the same change again, which goes under the same `commandKey`. Or look for the key it shows in the changes of the merchant. Another input is a new change, and the page forgets the key when it is closed or shows another merchant.
+- 403 `FRESH_SIGN_IN_REQUIRED` means that payment-service sent nothing to the ledger. The page keeps the change, its `commandKey` and whether an earlier send got no clear answer in the session storage of the tab, for 10 minutes and for the same staff member, and removes it when it is sent, changed, older or of another person. It keeps no token. A lowering is never asked for a sign-in, so a limit can be lowered at once in an incident. A sign-in that took more than 5 minutes is asked for again.
+- The 5 minutes are counted from `auth_time` of the token by the clock of payment-service. A host of payment-service whose clock runs more than 5 seconds behind Keycloak refuses every raise, and one that runs ahead shortens the 5 minutes: check the clocks when every raise answers `FRESH_SIGN_IN_REQUIRED` right after a sign-in.
 - To stop what one person may do, have the two logins set `ONE_PERSON` to zero. The limits that are stored stay.
 
 ## The limits of payouts that were sent one by one

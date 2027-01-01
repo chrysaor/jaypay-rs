@@ -239,6 +239,7 @@ spec:
         - {{ $site.memberHeader }}
         - {{ $.Values.staff.rolesHeader }}
         - {{ $.Values.staff.groupsHeader }}
+        - {{ $.Values.staff.signedInHeader }}
         - {{ $.Values.serviceHeader }}
         - {{ $.Values.staff.nameHeader }}
       set:

@@ -8,6 +8,7 @@ use support::{
     faults::LimitFault,
     request_id,
 };
+use time::OffsetDateTime;
 
 const MANAGER: &str = "manager-kim";
 const LIMITS: &str = "/settlement/payout-limits";
@@ -16,6 +17,9 @@ const DEFAULT: i64 = 5_000;
 const ONE_PERSON: i64 = 1_000_000;
 const TOTAL: i64 = 100_000_000_000;
 const NOBODY: &str = "999999999";
+const SIGNED_IN: &str = "x-jaypay-staff-auth-time";
+const JUST_NOW: i64 = 10;
+const LONG_AGO: i64 = 400;
 
 type Headers<'a> = &'a [(&'a str, &'a str)];
 
@@ -60,8 +64,13 @@ impl Site {
     }
 
     async fn change(&self, body: &Value) -> (StatusCode, Value) {
-        self.sent(Method::POST, LIMITS, &manager(), Some(body))
-            .await
+        self.change_signed_in(&[&signed_in(JUST_NOW)], body).await
+    }
+
+    async fn change_signed_in(&self, told: &[&str], body: &Value) -> (StatusCode, Value) {
+        let mut headers = manager().to_vec();
+        headers.extend(told.iter().map(|at| (SIGNED_IN, *at)));
+        self.sent(Method::POST, LIMITS, &headers, Some(body)).await
     }
 
     async fn read(&self, path: &str, role: &str) -> (StatusCode, Value) {
@@ -93,6 +102,17 @@ impl Site {
     fn asked_of_the_ledger(&self) -> Vec<(String, Value)> {
         self.0.faults.limits.called()
     }
+
+    fn changes_sent_to_the_ledger(&self) -> usize {
+        self.asked_of_the_ledger()
+            .iter()
+            .filter(|(route, _)| route.starts_with("POST "))
+            .count()
+    }
+}
+
+fn signed_in(seconds_ago: i64) -> String {
+    (OffsetDateTime::now_utc().unix_timestamp() - seconds_ago).to_string()
 }
 
 fn staff<'a>(role: &'a str, group: &'a str) -> [(&'a str, &'a str); 3] {
@@ -105,6 +125,14 @@ fn staff<'a>(role: &'a str, group: &'a str) -> [(&'a str, &'a str); 3] {
 
 fn manager() -> [(&'static str, &'static str); 3] {
     staff("settlement-manager", "finance")
+}
+
+fn back_to_the_default(merchant: &str, seen: i64) -> Value {
+    with(
+        without(raise(merchant, 0, Some(seen)), "maximum"),
+        "toDefault",
+        json!(true),
+    )
 }
 
 fn raise(merchant: &str, maximum: i64, seen: Option<i64>) -> Value {
@@ -188,11 +216,17 @@ async fn only_a_named_settlement_manager_of_finance_or_risk_changes_a_limit() {
     assert_eq!(site.asked_of_the_ledger(), []);
     assert_eq!(site.kept().await, []);
 
+    let now = signed_in(JUST_NOW);
+    let signed_in_now = |role: &'static str, group: &'static str| {
+        let mut headers = staff(role, group).to_vec();
+        headers.push((SIGNED_IN, now.as_str()));
+        headers
+    };
     let (status, answer) = site
         .sent(
             Method::POST,
             LIMITS,
-            &staff("settlement-manager", "risk"),
+            &signed_in_now("settlement-manager", "risk"),
             Some(&change),
         )
         .await;
@@ -202,7 +236,7 @@ async fn only_a_named_settlement_manager_of_finance_or_risk_changes_a_limit() {
         .sent(
             Method::POST,
             LIMITS,
-            &staff("settlement-admin", "finance"),
+            &signed_in_now("settlement-admin", "finance"),
             Some(&next),
         )
         .await;
@@ -737,4 +771,194 @@ async fn a_read_that_the_ledger_does_not_answer_says_so_and_a_page_that_is_wrong
         );
     }
     assert_eq!(site.asked_of_the_ledger(), []);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_raise_without_a_sign_in_of_the_last_five_minutes_is_refused_and_never_reaches_the_ledger()
+ {
+    let site = Site::start().await;
+    let merchant = site.0.a_merchant().await;
+    let change = raise(&merchant, 20_000, None);
+    let now = OffsetDateTime::now_utc().unix_timestamp();
+    let long_ago = signed_in(LONG_AGO);
+    let later = signed_in(-3_600);
+    let just_now = signed_in(JUST_NOW);
+    let with_a_fraction = format!("{now}.0");
+    let as_a_power = format!("{}e9", now / 1_000_000_000);
+    let signed = format!("+{now}");
+    let padded = format!("{now} {now}");
+    let told: [&[&str]; 12] = [
+        &[],
+        &[&long_ago],
+        &[&later],
+        &[""],
+        &["just now"],
+        &["-1"],
+        &[&with_a_fraction],
+        &[&as_a_power],
+        &[&signed],
+        &[&padded],
+        &["99999999999999999999999999"],
+        &[&just_now, &just_now],
+    ];
+
+    for told in told {
+        let (status, answer) = site.change_signed_in(told, &change).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{told:?}: {answer}");
+        assert_eq!(error(&answer), "FRESH_SIGN_IN_REQUIRED", "{told:?}");
+        let message = answer["message"].as_str().unwrap();
+        assert!(message.contains("was not sent to the ledger"), "{message}");
+    }
+    assert_eq!(site.changes_sent_to_the_ledger(), 0);
+    assert_eq!(site.kept().await, []);
+
+    let (status, answer) = site.change_signed_in(&[&just_now], &change).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(site.kept().await, [kept_by(&change, MANAGER)]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_that_lowers_what_applies_is_never_asked_for_a_sign_in() {
+    let site = Site::start().await;
+    let merchant = site.0.a_merchant().await;
+    let long_ago = signed_in(LONG_AGO);
+    let first = raise(&merchant, 20_000, None);
+    let (status, answer) = site.change(&first).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+
+    let lower = raise(&merchant, 10_000, Some(20_000));
+    let (status, answer) = site.change_signed_in(&[], &lower).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let to_the_default = back_to_the_default(&merchant, 10_000);
+    let (status, answer) = site
+        .change_signed_in(&["not a time"], &to_the_default)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let below_the_default = raise(&merchant, DEFAULT - 1, None);
+    let (status, answer) = site
+        .change_signed_in(&[&long_ago], &below_the_default)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let lower_still = raise(&merchant, 1_000, Some(DEFAULT - 1));
+    let (status, answer) = site.change_signed_in(&[], &lower_still).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let kept = [
+        kept_by(&first, MANAGER),
+        kept_by(&lower, MANAGER),
+        kept_by(&to_the_default, MANAGER),
+        kept_by(&below_the_default, MANAGER),
+        kept_by(&lower_still, MANAGER),
+    ];
+    assert_eq!(site.kept().await, kept);
+
+    site.asked_of_the_ledger();
+    let up_to_the_default = back_to_the_default(&merchant, 1_000);
+    let a_little_more = raise(&merchant, 1_001, Some(1_000));
+    for (told, change) in [
+        (&[][..], &up_to_the_default),
+        (&[long_ago.as_str()][..], &up_to_the_default),
+        (&[][..], &a_little_more),
+    ] {
+        let (status, answer) = site.change_signed_in(told, change).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{change}: {answer}");
+        assert_eq!(error(&answer), "FRESH_SIGN_IN_REQUIRED", "{change}");
+    }
+    assert_eq!(site.changes_sent_to_the_ledger(), 0);
+    assert_eq!(site.kept().await, kept);
+
+    let (status, answer) = site.change(&up_to_the_default).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(
+        (&answer["ownBefore"], &answer["ownAfter"]),
+        (&json!(1_000), &Value::Null)
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_is_judged_by_what_it_expects_so_an_old_page_never_turns_a_raise_into_a_lowering()
+{
+    let site = Site::start().await;
+    let merchant = site.0.a_merchant().await;
+    let first = raise(&merchant, 20_000, None);
+    let (status, answer) = site.change(&first).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    site.asked_of_the_ledger();
+
+    let lower_than_the_page_saw = raise(&merchant, 30_000, Some(50_000));
+    let (status, answer) = site.change_signed_in(&[], &lower_than_the_page_saw).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{answer}");
+    assert_eq!(error(&answer), "PAYOUT_LIMIT_CHANGED_MEANWHILE");
+    assert_eq!(site.changes_sent_to_the_ledger(), 1);
+
+    let higher_than_the_page_saw = raise(&merchant, 30_000, None);
+    let (status, answer) = site.change_signed_in(&[], &higher_than_the_page_saw).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{answer}");
+    assert_eq!(error(&answer), "FRESH_SIGN_IN_REQUIRED");
+    assert_eq!(site.changes_sent_to_the_ledger(), 0);
+
+    let (status, answer) = site.change(&higher_than_the_page_saw).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{answer}");
+    assert_eq!(error(&answer), "PAYOUT_LIMIT_CHANGED_MEANWHILE");
+    assert_eq!(site.kept().await, [kept_by(&first, MANAGER)]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_kept_lowering_is_told_again_without_a_sign_in_and_a_kept_raise_after_a_fresh_one() {
+    let site = Site::start().await;
+    let merchant = site.0.a_merchant().await;
+    let long_ago = signed_in(LONG_AGO);
+    let raised = raise(&merchant, 20_000, None);
+    let (status, kept_raise) = site.change(&raised).await;
+    assert_eq!(status, StatusCode::OK, "{kept_raise}");
+    site.asked_of_the_ledger();
+
+    let (status, answer) = site.change_signed_in(&[&long_ago], &raised).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{answer}");
+    assert_eq!(error(&answer), "FRESH_SIGN_IN_REQUIRED");
+    assert_eq!(site.changes_sent_to_the_ledger(), 0);
+    assert_eq!(
+        site.change(&raised).await,
+        (StatusCode::OK, kept_raise.clone())
+    );
+
+    let lowered = raise(&merchant, 10_000, Some(20_000));
+    let (status, kept_lowering) = site.change_signed_in(&[], &lowered).await;
+    assert_eq!(status, StatusCode::OK, "{kept_lowering}");
+    assert_eq!(
+        site.change_signed_in(&[&long_ago], &lowered).await,
+        (StatusCode::OK, kept_lowering)
+    );
+    assert_eq!(
+        site.kept().await,
+        [kept_by(&raised, MANAGER), kept_by(&lowered, MANAGER)]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_whose_default_cannot_be_read_is_not_sent_and_says_that_nothing_changed() {
+    let site = Site::start().await;
+    let merchant = site.0.a_merchant().await;
+    let first = raise(&merchant, 20_000, None);
+    let (status, answer) = site.change(&first).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    site.asked_of_the_ledger();
+    let lower = raise(&merchant, 10_000, Some(20_000));
+
+    for fault in [
+        LimitFault::LosesItsAnswer,
+        LimitFault::AnswersInstead(StatusCode::INTERNAL_SERVER_ERROR, Value::Null),
+        LimitFault::AnswersInstead(StatusCode::OK, json!({"merchantId": NOBODY})),
+    ] {
+        site.0.faults.limits.the_next(fault);
+        let (status, answer) = site.change_signed_in(&[], &lower).await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{answer}");
+        assert_eq!(error(&answer), "PAYOUT_LIMIT_NOT_JUDGED");
+        let message = answer["message"].as_str().unwrap();
+        assert!(message.contains("was not sent to the ledger"), "{message}");
+    }
+    assert_eq!(site.changes_sent_to_the_ledger(), 0);
+    assert_eq!(site.kept().await, [kept_by(&first, MANAGER)]);
+
+    let (status, answer) = site.change_signed_in(&[], &lower).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
 }

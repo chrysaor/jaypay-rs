@@ -41,6 +41,34 @@ export function ProgressNotice({ progress }: { progress: Progress }) {
           Nothing changed. {refusals[progress.error.code ?? ''] ?? progress.error.message}
         </p>
       )
+    case 'sign-in':
+      return progress.doubt === 'MAY_HAVE_CHANGED' ? (
+        <p className="notice notice-error" role="alert">
+          This time the change was not sent to the ledger, because a raise needs a sign-in of the last 5 minutes. The send
+          before got no clear answer, so the limit may have changed {wanted(progress.command)}. Sign in again and send the same
+          change, it is made only once, or look for its key {progress.command.commandKey} in the changes of this merchant.
+          What you entered is kept in this tab for 10 minutes.
+        </p>
+      ) : (
+        <p className="notice notice-error" role="alert">
+          Nothing changed. The change {wanted(progress.command)} raises the limit, which needs a sign-in of the last 5 minutes,
+          so it was not sent to the ledger. Sign in again: what you entered is kept in this tab for 10 minutes, and after the
+          sign-in you send it yourself.
+        </p>
+      )
+    case 'back':
+      return progress.doubt === 'MAY_HAVE_CHANGED' ? (
+        <p className="notice notice-error" role="alert">
+          You are back from the sign-in. Nothing was sent by itself. A send before the sign-in got no clear answer, so the
+          limit may have changed {wanted(progress.command)}. Send the same change, it is made only once, or look for its key{' '}
+          {progress.command.commandKey} in the changes of this merchant.
+        </p>
+      ) : (
+        <p className="notice notice-info" role="status">
+          You are back from the sign-in. Nothing was sent by itself: look at the change {wanted(progress.command)} and send
+          it.
+        </p>
+      )
     case 'left':
       return (
         <p className="notice notice-info" role="status">

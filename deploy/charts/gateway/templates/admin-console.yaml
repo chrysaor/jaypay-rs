@@ -156,6 +156,7 @@ spec:
         - {{ .Values.staff.nameHeader }}
         - {{ .Values.staff.rolesHeader }}
         - {{ .Values.staff.groupsHeader }}
+        - {{ .Values.staff.signedInHeader }}
         - {{ $.Values.serviceHeader }}
 ---
 apiVersion: gateway.envoyproxy.io/v1alpha1

@@ -201,7 +201,8 @@
         "nameHeader",
         "roles",
         "rolesHeader",
-        "groupsHeader"
+        "groupsHeader",
+        "signedInHeader"
       ],
       "properties": {
         "issuer": {
@@ -240,6 +241,10 @@
           "pattern": "^X-[A-Za-z0-9-]+$"
         },
         "groupsHeader": {
+          "type": "string",
+          "pattern": "^X-[A-Za-z0-9-]+$"
+        },
+        "signedInHeader": {
           "type": "string",
           "pattern": "^X-[A-Za-z0-9-]+$"
         }

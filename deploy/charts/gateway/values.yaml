@@ -30,6 +30,7 @@ staff:
   nameHeader: X-JayPay-Staff
   rolesHeader: X-JayPay-Staff-Roles
   groupsHeader: X-JayPay-Staff-Groups
+  signedInHeader: X-JayPay-Staff-Auth-Time
   roles:
     viewer: [viewer, operator, admin]
     operator: [operator, admin]
