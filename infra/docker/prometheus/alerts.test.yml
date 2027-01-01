@@ -96,6 +96,29 @@ tests:
         alertname: SettlementPayoutsStopped
         exp_alerts: []
 
+  - name: the payout stop raises the alert from the process of the jobs while the payouts run there
+    interval: 10s
+    input_series:
+      - series: 'jaypay_settlement_payouts_stopped{instance="payment-service-jobs:9080", job="jaypay", service="payment-service-jobs"}'
+        values: '0x30 1x60 0x30'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: SettlementPayoutsStopped
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: SettlementPayoutsStopped
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              instance: payment-service-jobs:9080
+              job: jaypay
+              service: payment-service
+            exp_annotations:
+              summary: Settlement on payment-service-jobs:9080 starts no new payout for any merchant, because a stop of every merchant is open or the payout control of money-service was not read, and the Payout stop page of the settlement site names which
+      - eval_time: 16m
+        alertname: SettlementPayoutsStopped
+        exp_alerts: []
+
   - name: a block of the ledger raises the alert until a reconciliation lifts it, and a gap only after five minutes
     interval: 1m
     input_series:

@@ -192,6 +192,8 @@ pub const PAID_DESPITE_CLOSE_HELP: &str = "Payments that were paid although a st
 pub const SWEEP_EVERY: Duration = Duration::from_secs(30);
 pub const APPROVAL_WAITS_AT_MOST_SECONDS: u32 = 7 * 24 * 60 * 60;
 pub const WATCH_UNPAID_EVERY: Duration = Duration::from_secs(30);
+
+pub const WATCH_THE_PAYOUT_STOPS_EVERY: Duration = Duration::from_secs(30);
 pub const LOOK_FOR_THE_BATCHES_EVERY: Duration = Duration::from_secs(10);
 pub const PUBLIC_ID_FILL_EVERY: Duration = Duration::from_secs(1);
 pub const PUBLIC_ID_FILL_BATCH: i64 = 500;
@@ -224,6 +226,7 @@ pub const REFUNDS_AWAITING_APPROVAL_OLDEST: &str =
     "jaypay_refunds_awaiting_approval_oldest_age_seconds";
 pub const REFUNDS_AWAITING_APPROVAL_OLDEST_HELP: &str =
     "How long the oldest refund that waits for an operator to approve it has waited, in seconds";
+pub const PAYOUTS_RUN_IN: &str = "PAYMENT_PAYOUTS_RUN_IN";
 pub const WEBHOOK_ENCRYPTION_KEY: &str = "PAYMENT_WEBHOOK_ENCRYPTION_KEY";
 pub const WEBHOOK_PRIVATE_ADDRESSES_ALLOWED: &str = "PAYMENT_WEBHOOK_PRIVATE_ADDRESSES_ALLOWED";
 pub const WEBHOOK_DELIVER_EVERY: Duration = Duration::from_secs(1);
@@ -258,10 +261,51 @@ pub type Payments = PaymentService<
 
 pub type Settlement = SettlementService<PgStore, MoneyService, BankingService, Flow>;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PayoutsRunIn {
+    Service,
+    Jobs,
+}
+
+impl PayoutsRunIn {
+    pub fn named(value: Option<&str>) -> Option<Self> {
+        match value {
+            None | Some("service") => Some(Self::Service),
+            Some("jobs") => Some(Self::Jobs),
+            Some(_) => None,
+        }
+    }
+
+    fn from_env() -> Result<Self, Box<dyn Error>> {
+        let value = std::env::var_os(PAYOUTS_RUN_IN);
+        Self::named(
+            value
+                .as_ref()
+                .map(|value| value.to_string_lossy())
+                .as_deref(),
+        )
+        .ok_or_else(|| {
+            format!(
+                "{PAYOUTS_RUN_IN} must be service or jobs, and it is service when it is not set"
+            )
+            .into()
+        })
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct PayoutNeighbours {
     pub banking: Url,
     pub money: Url,
+}
+
+impl PayoutNeighbours {
+    pub fn from_env() -> Result<Self, config::ConfigError> {
+        Ok(Self {
+            banking: config::url("SERVICE_BANKING_URL")?,
+            money: config::url("SERVICE_MONEY_URL")?,
+        })
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -413,7 +457,16 @@ pub async fn upgrade(database: &Database) -> Result<(), Box<dyn Error>> {
     }
 }
 
+async fn adopts_what_it_starts_under(settlement: &Settlement) -> Result<(), Box<dyn Error>> {
+    let authority = settlement
+        .authority_after_its_first_control()
+        .await
+        .map_err(|StoreFailed| "the store failed while the authority over the payouts was read")?;
+    Ok(starts_under(&authority)?)
+}
+
 pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
+    let payouts_run_in = PayoutsRunIn::from_env()?;
     let zone = business_zone::from_env()?;
     let neighbours = Neighbours::from_env()?;
     let money = neighbours.money.clone();
@@ -458,7 +511,7 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
         merchant_reconcile_every: reconcile_every,
         ..Policy::in_zone(zone.clone())
     };
-    let store = store(database.clone(), &metrics, zone.clone());
+    let store = store(database.clone(), &metrics, zone.clone(), payouts_run_in);
     let settlement = Arc::new(settlement(
         store.clone(),
         neighbours.of_the_payouts(),
@@ -479,11 +532,7 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
         .await
         .map_err(|StoreFailed| "the store failed while the refunds sent before were read")?;
     name_the_refunds_sent_before(&sent_before);
-    let authority = settlement
-        .authority_after_its_first_control()
-        .await
-        .map_err(|StoreFailed| "the store failed while the authority over the payouts was read")?;
-    starts_under(&authority)?;
+    adopts_what_it_starts_under(&settlement).await?;
     let gauges = SettlementGauges::new(&metrics);
     run_in_background(&payments, &settlement, &metrics, &gauges, BACKGROUND);
     let workers = Workers::new(&metrics);
@@ -491,10 +540,16 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
         &settlement,
         &database,
         zone.clone(),
-        &gauges,
+        SettlementRuns::new(&metrics),
         Pace::default(),
     );
-    pay_by_batch_in_background(&workers, payouts.clone(), database.pool().clone());
+    pay_by_batch_in_the_service(
+        &workers,
+        payouts_run_in,
+        &settlement,
+        payouts.clone(),
+        database.pool().clone(),
+    );
     let first_accounts = first_payout_accounts(
         database.pool().clone(),
         banking.clone(),
@@ -578,12 +633,30 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
     ))
 }
 
-pub fn store(database: Database, metrics: &Metrics, zone: BusinessZone) -> PgStore {
+pub fn store(
+    database: Database,
+    metrics: &Metrics,
+    zone: BusinessZone,
+    payouts_run_in: PayoutsRunIn,
+) -> PgStore {
+    PgStore::new(
+        database,
+        match payouts_run_in {
+            PayoutsRunIn::Service => metrics.gauge(PAYOUTS_STOPPED, PAYOUTS_STOPPED_HELP),
+            PayoutsRunIn::Jobs => Gauge::default(),
+        },
+        UnpaidGauges::new(metrics),
+        MerchantReconciliationGauges::new(metrics),
+        zone,
+    )
+}
+
+pub fn store_of_the_jobs(database: Database, metrics: &Metrics, zone: BusinessZone) -> PgStore {
     PgStore::new(
         database,
         metrics.gauge(PAYOUTS_STOPPED, PAYOUTS_STOPPED_HELP),
-        UnpaidGauges::new(metrics),
-        MerchantReconciliationGauges::new(metrics),
+        UnpaidGauges::default(),
+        MerchantReconciliationGauges::default(),
         zone,
     )
 }
@@ -663,8 +736,53 @@ pub fn ledger_pass(
     ))
 }
 
+pub struct PayoutsOfTheJobs {
+    pub zone: BusinessZone,
+    pub neighbours: PayoutNeighbours,
+    pub flow: FlowEvents,
+}
+
+impl PayoutsOfTheJobs {
+    fn from_env(metrics: &Metrics) -> Result<Self, Box<dyn Error>> {
+        Ok(Self {
+            zone: business_zone::from_env()?,
+            neighbours: PayoutNeighbours::from_env()?,
+            flow: FlowEvents::start(&config::required("KAFKA_BOOTSTRAP_SERVERS")?, metrics),
+        })
+    }
+
+    pub async fn starts_on(
+        self,
+        database: &Database,
+        metrics: &Metrics,
+        pace: Pace,
+    ) -> Result<(Arc<Settlement>, BatchPayouts), Box<dyn Error>> {
+        business_zone::known_to(database.pool(), &self.zone).await?;
+        let settlement = Arc::new(settlement(
+            store_of_the_jobs(database.clone(), metrics, self.zone.clone()),
+            self.neighbours,
+            self.flow,
+            metrics.clone(),
+            &Policy::in_zone(self.zone.clone()),
+        )?);
+        adopts_what_it_starts_under(&settlement).await?;
+        let payouts = batch_payouts(
+            &settlement,
+            database,
+            self.zone,
+            SettlementRuns::new(metrics),
+            pace,
+        );
+        Ok((settlement, payouts))
+    }
+}
+
 pub async fn jobs(metrics: Metrics) -> Result<Database, Box<dyn Error>> {
     let money = config::url("SERVICE_MONEY_URL")?;
+    let payouts = match PayoutsRunIn::from_env()? {
+        PayoutsRunIn::Service => None,
+        PayoutsRunIn::Jobs => Some(PayoutsOfTheJobs::from_env(&metrics)?),
+    };
     let database = Database::from_env(&metrics).await?;
     upgrade(&database).await?;
     let pass = ledger_pass(
@@ -674,12 +792,24 @@ pub async fn jobs(metrics: Metrics) -> Result<Database, Box<dyn Error>> {
         instance(),
         PassTiming::default(),
     )?;
+    let payouts = match payouts {
+        Some(payouts) => Some(
+            payouts
+                .starts_on(&database, &metrics, Pace::default())
+                .await?,
+        ),
+        None => None,
+    };
+    let workers = Workers::new(&metrics);
     check_the_payments(
-        &Workers::new(&metrics),
+        &workers,
         pass,
         database.pool().clone(),
         LOOK_FOR_THE_PASS_EVERY,
     );
+    if let Some((settlement, payouts)) = payouts {
+        pay_by_batch_in_background(&workers, &settlement, payouts, database.pool().clone());
+    }
     Ok(database)
 }
 
@@ -814,7 +944,7 @@ pub fn batch_payouts(
     settlement: &Arc<Settlement>,
     database: &Database,
     zone: BusinessZone,
-    gauges: &SettlementGauges,
+    outcomes: SettlementRuns,
     pace: Pace,
 ) -> BatchPayouts {
     BatchPayouts::new(
@@ -823,14 +953,50 @@ pub fn batch_payouts(
         zone,
         instance(),
         pace,
-        gauges.runs.clone(),
+        outcomes,
     )
 }
 
-pub fn pay_by_batch_in_background(workers: &Workers, payouts: BatchPayouts, pool: sqlx::PgPool) {
+pub fn pay_by_batch_in_the_service(
+    workers: &Workers,
+    payouts_run_in: PayoutsRunIn,
+    settlement: &Arc<Settlement>,
+    payouts: BatchPayouts,
+    pool: sqlx::PgPool,
+) {
+    if payouts_run_in == PayoutsRunIn::Service {
+        pay_by_batch_in_background(workers, settlement, payouts, pool);
+    }
+}
+
+pub fn pay_by_batch_in_background(
+    workers: &Workers,
+    settlement: &Arc<Settlement>,
+    payouts: BatchPayouts,
+    pool: sqlx::PgPool,
+) {
+    watch_the_payout_stops(workers, settlement, WATCH_THE_PAYOUT_STOPS_EVERY);
     workers.start(adapter::batch_payouts::JOB, RESTART_AFTER, move || {
         jobs::look_every(pool.clone(), payouts.clone(), LOOK_FOR_THE_BATCHES_EVERY)
     });
+}
+
+pub fn watch_the_payout_stops(workers: &Workers, settlement: &Arc<Settlement>, every: Duration) {
+    let settlement = settlement.clone();
+    workers.start("watch-the-payout-stops", RESTART_AFTER, move || {
+        watch_the_payout_stops_every(settlement.clone(), every)
+    });
+}
+
+async fn watch_the_payout_stops_every(settlement: Arc<Settlement>, every: Duration) {
+    loop {
+        if settlement.watch_the_payout_stops().await.is_err() {
+            warn!(
+                "Whether the payouts are stopped was not read, because the payment store failed, so the gauge keeps what was read before"
+            );
+        }
+        sleep(every).await;
+    }
 }
 
 pub fn payout_account_preview(
@@ -1064,7 +1230,6 @@ async fn deliver_webhooks_every(payments: Arc<Payments>, gauges: WebhookGauges, 
 pub struct SettlementGauges {
     negative: Gauge,
     overdue: Gauge,
-    runs: SettlementRuns,
 }
 
 impl SettlementGauges {
@@ -1072,13 +1237,12 @@ impl SettlementGauges {
         Self {
             negative: metrics.gauge(BALANCES_NEGATIVE, BALANCES_NEGATIVE_HELP),
             overdue: metrics.gauge(BALANCES_NEGATIVE_OVERDUE, BALANCES_NEGATIVE_OVERDUE_HELP),
-            runs: SettlementRuns::new(metrics),
         }
     }
 }
 
 pub async fn watch_what_is_unpaid_once(settlement: &Settlement, gauges: &SettlementGauges) {
-    let _ = settlement.unpaid_by_reason().await;
+    settlement.read_what_the_gauges_show().await;
     if let Ok(negative) = settlement.negative_balances().await {
         let overdue = negative.iter().filter(|balance| balance.overdue).count();
         for balance in negative.iter().filter(|balance| balance.overdue) {
