@@ -7,7 +7,7 @@ const path = '/settlement/payout-limits'
 const won = z.number().int()
 const ownLimit = won.nullish().transform((own) => own ?? null)
 
-const payoutLimitSchema = z.object({
+export const payoutLimitSchema = z.object({
   applied: won,
   own: ownLimit,
   default: won,

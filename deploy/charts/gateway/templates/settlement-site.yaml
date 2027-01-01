@@ -72,6 +72,8 @@ spec:
             header: {{ $.Values.staff.rolesHeader }}
           - claim: {{ $site.groupsClaim }}
             header: {{ $.Values.staff.groupsHeader }}
+          - claim: auth_time
+            header: {{ $.Values.staff.signedInHeader }}
   authorization:
     defaultAction: Deny
     rules:
@@ -146,6 +148,7 @@ spec:
         - {{ .Values.staff.nameHeader }}
         - {{ .Values.staff.rolesHeader }}
         - {{ .Values.staff.groupsHeader }}
+        - {{ .Values.staff.signedInHeader }}
         - {{ $.Values.serviceHeader }}
 ---
 apiVersion: gateway.envoyproxy.io/v1alpha1

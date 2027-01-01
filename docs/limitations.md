@@ -20,6 +20,7 @@ JayPay is not safe to run with real money or real users: the bank is a fake insi
 **Staff sign-in**
 
 - Keycloak offers an authenticator app to every staff account but does not require one.
+- The sign-in of the last 5 minutes that [a raise of the payout limit of a merchant](api-contract.md#post-settlementpayout-limits) needs is the password once more for an account without an authenticator app, so it stops a tab that was left open and not someone who knows the password. Only payment-service asks for it: money-service takes the change from payment-service without the time of the sign-in. The 5 minutes are whole seconds by the clock of payment-service, so a sign-in can be a second older, and a change back to the default is judged by the default that payment-service read, so a default that two people raise between that read and the change is reached without a sign-in.
 - Disabling a staff account in Keycloak stops its next sign-in at once, but an access token it already holds keeps working for up to 3 minutes.
 - The local stack runs Keycloak over plain HTTP.
 

@@ -15,10 +15,10 @@ export type EvidenceState<Code extends string> = {
   clear: () => void
 }
 
-export function useEvidence<Code extends string>(first: Code): EvidenceState<Code> {
-  const [reasonCode, setReasonCode] = useState<Code>(first)
-  const [reason, setReason] = useState('')
-  const [reference, setReference] = useState('')
+export function useEvidence<Code extends string>(first: Code, given?: Evidence<Code>): EvidenceState<Code> {
+  const [reasonCode, setReasonCode] = useState<Code>(given?.reasonCode ?? first)
+  const [reason, setReason] = useState(given?.reason ?? '')
+  const [reference, setReference] = useState(given?.reference ?? '')
   return {
     reasonCode,
     reason,

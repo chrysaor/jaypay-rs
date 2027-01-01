@@ -33,7 +33,7 @@ use crate::{
     customer::{MEMBER_HEADER, SITE_HEADER},
     error::Refusal,
     metrics::Metrics,
-    staff::{SERVICE_HEADER, STAFF_HEADER},
+    staff::{SERVICE_HEADER, SIGNED_IN_HEADER, STAFF_HEADER},
 };
 
 pub const TOKEN_HEADER: &str = "x-jaypay-service-token";
@@ -44,10 +44,11 @@ pub const TOKEN_DIRECTORY: &str = "/var/run/jaypay/service-tokens";
 pub const IDENTITY_DIRECTORY: &str = "/var/run/jaypay/identity";
 const CLUSTER_API: &str = "https://kubernetes.default.svc";
 const SERVICE_ACCOUNT: &str = "system:serviceaccount:";
-const STAFF_HEADERS: [&str; 3] = [
+const STAFF_HEADERS: [&str; 4] = [
     STAFF_HEADER,
     "x-jaypay-staff-roles",
     "x-jaypay-staff-groups",
+    SIGNED_IN_HEADER,
 ];
 const SITE_HEADERS: [&str; 2] = [SITE_HEADER, MEMBER_HEADER];
 const FETCH_TIMEOUT: Duration = Duration::from_secs(5);

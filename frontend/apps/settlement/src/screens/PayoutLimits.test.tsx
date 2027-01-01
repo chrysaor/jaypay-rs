@@ -1,8 +1,9 @@
 import { fakeServer, heldReply, jsonBody, type ReceivedRequest, type Reply } from '@jaypay/api/testing'
 import { onlineManager } from '@tanstack/react-query'
-import { screen, waitFor, within } from '@testing-library/react'
-import { afterEach, describe, expect, test } from 'vitest'
-import { region, renderApp, signedInAs, type TestRole } from '../test/render'
+import { cleanup, screen, waitFor, within } from '@testing-library/react'
+import { afterEach, describe, expect, test, vi } from 'vitest'
+import { leaveFor } from '../leave'
+import { pendingKey, region, renderApp, signedInAs, type TestRole } from '../test/render'
 
 const merchant = '1009001'
 const path = '/api/payment/settlement/payout-limits'
@@ -569,6 +570,265 @@ describe('a refused change', () => {
     expect(await screen.findByText('Could not reach the server.')).toBeInTheDocument()
     expect(change()).toBeDisabled()
     expect(screen.getByText(/Read the limit again before/)).toBeInTheDocument()
+  })
+})
+
+describe('a raise with a sign-in that is not of the last 5 minutes', () => {
+  const keptKey = 'jaypay.settlement.payout-limit-change'
+  const tenMinutes = 600_000
+  const notFresh = refusal(403, 'FRESH_SIGN_IN_REQUIRED')
+  const signInAgain = () => screen.findByRole('button', { name: 'Sign in again' })
+  const sendThis = () => screen.findByRole('button', { name: 'Send this change' })
+  const keptCommand = {
+    commandKey: 'key-from-before-the-sign-in',
+    merchantId: merchant,
+    expectedMaximum: null,
+    to: { maximum: 20_000_000 },
+    reasonCode: 'SYSTEM_FAULT',
+    reason: 'Sales of the new season',
+    reference: 'CASE-7',
+  }
+  const sentBody = {
+    commandKey: keptCommand.commandKey,
+    merchantId: merchant,
+    expectedMaximum: null,
+    maximum: 20_000_000,
+    reasonCode: 'SYSTEM_FAULT',
+    reason: 'Sales of the new season',
+    reference: 'CASE-7',
+  }
+
+  function keep(changed: object = {}) {
+    sessionStorage.setItem(
+      keptKey,
+      JSON.stringify({ staff: 'jay', keptAt: Date.now(), doubt: null, command: keptCommand, seen: limit, ...changed }),
+    )
+  }
+
+  const kept = () => JSON.parse(sessionStorage.getItem(keptKey) ?? 'null') as Record<string, unknown> | null
+
+  async function readOnce(received: ReceivedRequest[]) {
+    await waitFor(() => {
+      expect(readsOf(received, readRoute)).toBeGreaterThan(0)
+    })
+    await screen.findByText('Largest batch now')
+  }
+
+  test('says that nothing changed, keeps what was entered and offers the sign-in without leaving by itself', async () => {
+    const received = serve({ [changeRoute]: notFresh })
+    const user = renderApp(page)
+    await fillIn(user)
+    await user.click(change())
+
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('Nothing changed')
+    expect(alert).toHaveTextContent('was not sent to the ledger')
+    expect(alert).toHaveTextContent('sign-in of the last 5 minutes')
+    expect(await signInAgain()).toBeEnabled()
+    expect(screen.queryByRole('button', { name: 'Change the limit' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Send the same change again' })).not.toBeInTheDocument()
+    expect(await amountField()).toHaveValue('20000000')
+    expect(reasonField()).toHaveValue('Sales of the new season')
+    expect(sentTo(received)).toHaveLength(1)
+    expect(leaveFor).not.toHaveBeenCalled()
+    expect(kept()).toBeNull()
+  })
+
+  test('the sign-in asks Keycloak for the password with max_age=0 and keeps the change in the tab without a token', async () => {
+    const received = serve({ [changeRoute]: notFresh })
+    const user = renderApp(page)
+    await fillIn(user)
+    await user.type(screen.getByLabelText(/Reference/), 'CASE-7')
+    await user.click(change())
+    const before = Date.now()
+    await user.click(await signInAgain())
+
+    await waitFor(() => {
+      expect(leaveFor).toHaveBeenCalledOnce()
+    })
+    const [url, departure] = vi.mocked(leaveFor).mock.lastCall ?? ['', '']
+    const query = new URLSearchParams(url.split('?')[1])
+    expect(url.split('?')[0]).toBe('/realms/staff/protocol/openid-connect/auth')
+    expect(query.get('max_age')).toBe('0')
+    expect(query.get('client_id')).toBe('jaypay-settlement-site')
+    expect(departure).toBe('push')
+    expect(JSON.parse(sessionStorage.getItem(pendingKey) ?? 'null')).toMatchObject({ returnTo: page })
+    const [sent] = sentTo(received)
+    const stored = kept()
+    expect(stored).toEqual({
+      staff: 'jay',
+      keptAt: expect.any(Number) as number,
+      doubt: null,
+      command: {
+        commandKey: sent?.commandKey,
+        merchantId: merchant,
+        expectedMaximum: null,
+        to: { maximum: 20_000_000 },
+        reasonCode: 'CUSTOMER_REQUEST',
+        reason: 'Sales of the new season',
+        reference: 'CASE-7',
+      },
+      seen: { applied: 1_000_000, own: null, default: 1_000_000, largestByOnePerson: 50_000_000, smallerTotal: 80_000_000, wait: null },
+    })
+    expect(stored?.keptAt).toBeGreaterThanOrEqual(before)
+    expect(sessionStorage.getItem(keptKey)).not.toMatch(/token|eyJ|refresh-|verifier/i)
+    expect(sentTo(received)).toHaveLength(1)
+  })
+
+  test('back from the sign-in the change is shown again and goes only when a person sends it, under the same key', async () => {
+    keep()
+    const received = serve({
+      [readRoute]: { body: { ...limit, applied: 9_000_000, own: 9_000_000 } },
+      [changeRoute]: { body: { ...byOnePerson, commandKey: keptCommand.commandKey } },
+    })
+    const user = renderApp(page)
+
+    expect(await amountField()).toHaveValue('20000000')
+    expect(reasonField()).toHaveValue('Sales of the new season')
+    expect(screen.getByLabelText(/Reference/)).toHaveValue('CASE-7')
+    expect(screen.getByLabelText('Reason code for this change')).toHaveValue('SYSTEM_FAULT')
+    expect(screen.getByText('Before').nextElementSibling).toHaveTextContent('₩1,000,000, the default')
+    const notice = await screen.findByText(/back from the sign-in/)
+    expect(notice).toHaveTextContent('Nothing was sent by itself')
+    await readOnce(received)
+    expect(sentTo(received)).toHaveLength(0)
+    expect(kept()).not.toBeNull()
+    expect(screen.queryByRole('button', { name: 'Change the limit' })).not.toBeInTheDocument()
+
+    await user.click(await sendThis())
+    expect(await screen.findByText(/The change is kept/)).toBeInTheDocument()
+    expect(sentTo(received)).toEqual([sentBody])
+    expect(kept()).toBeNull()
+  })
+
+  test('a change back to the default comes back as one', async () => {
+    keep({ command: { ...keptCommand, expectedMaximum: 7_000_000, to: { toDefault: true } }, seen: ownLimit })
+    const received = serve({ [readRoute]: { body: ownLimit }, [changeRoute]: { body: byOnePerson } })
+    const user = renderApp(page)
+
+    expect(await screen.findByLabelText(/Back to the default/)).toBeChecked()
+    await user.click(await sendThis())
+    await screen.findByText(/The change is kept/)
+    expect(sentTo(received)).toEqual([{ ...sentBody, maximum: undefined, expectedMaximum: 7_000_000, toDefault: true }])
+  })
+
+  test('what was kept up to 10 minutes ago comes back, and what is older is removed', async () => {
+    keep({ keptAt: Date.now() - tenMinutes + 5_000 })
+    serve({})
+    renderApp(page)
+    expect(await sendThis()).toBeEnabled()
+    cleanup()
+
+    keep({ keptAt: Date.now() - tenMinutes - 1 })
+    const received = serve({})
+    renderApp(page)
+    expect(await amountField()).toHaveValue('')
+    await readOnce(received)
+    expect(change()).toBeDisabled()
+    expect(screen.queryByText(/back from the sign-in/)).not.toBeInTheDocument()
+    await waitFor(() => {
+      expect(kept()).toBeNull()
+    })
+    expect(sentTo(received)).toHaveLength(0)
+  })
+
+  test.each<[string, () => void]>([
+    ['what another person kept', () => { keep({ staff: 'kim' }) }],
+    ['what is dated after now', () => { keep({ keptAt: Date.now() + 60_000 }) }],
+    ['what cannot be read', () => { sessionStorage.setItem(keptKey, '{"staff":"jay"') }],
+    ['what has a field too many in its change', () => { keep({ command: { ...keptCommand, to: { maximum: 20_000_000, toDefault: true } } }) }],
+  ])('%s is removed and not shown', async (_, plant) => {
+    plant()
+    const received = serve({})
+    renderApp(page)
+    expect(await amountField()).toHaveValue('')
+    expect(reasonField()).toHaveValue('')
+    await readOnce(received)
+    await waitFor(() => {
+      expect(kept()).toBeNull()
+    })
+    expect(document.body).not.toHaveTextContent(keptCommand.commandKey)
+    expect(sentTo(received)).toHaveLength(0)
+  })
+
+  test('what was kept for another merchant is neither shown nor removed here', async () => {
+    keep({ command: { ...keptCommand, merchantId: '1009002' } })
+    const received = serve({})
+    renderApp(page)
+    expect(await amountField()).toHaveValue('')
+    await readOnce(received)
+    expect(change()).toBeDisabled()
+    expect(kept()).not.toBeNull()
+  })
+
+  test('an edit after the return makes a new change and removes what was kept', async () => {
+    keep({ command: { ...keptCommand, to: { maximum: 2_000_000 } } })
+    const received = serve({ [changeRoute]: { body: byOnePerson } })
+    const user = renderApp(page)
+    await sendThis()
+    await user.type(await amountField(), '0')
+    expect(kept()).toBeNull()
+    await user.click(change())
+    await screen.findByText(/The change is kept/)
+    expect(sentTo(received)).toHaveLength(1)
+    expect(sentTo(received)[0]).toMatchObject({ maximum: 20_000_000, expectedMaximum: null })
+    expect(sentTo(received)[0]?.commandKey).not.toBe(keptCommand.commandKey)
+  })
+
+  test('a sign-in that took too long is asked once more, and the change is kept again only for the next sign-in', async () => {
+    keep()
+    const received = serve({ [changeRoute]: notFresh })
+    const user = renderApp(page)
+    await user.click(await sendThis())
+    expect(await screen.findByRole('alert')).toHaveTextContent('Nothing changed')
+    expect(kept()).toBeNull()
+    await user.click(await signInAgain())
+    await waitFor(() => {
+      expect(kept()).toMatchObject({ command: keptCommand, doubt: null })
+    })
+    expect(sentTo(received)).toEqual([sentBody])
+  })
+
+  test('a change that may have been made stays so, through the refusal, the sign-in and the return', async () => {
+    const received = serve({ [changeRoute]: [refusal(503, 'PAYOUT_LIMIT_NOT_CONFIRMED'), notFresh] })
+    const user = renderApp(page)
+    await fillIn(user)
+    await user.click(change())
+    await user.click(await again())
+
+    const alert = await screen.findByText(/was not sent to the ledger/)
+    const key = String(sentTo(received)[0]?.commandKey)
+    expect(alert).toHaveTextContent('may have changed')
+    expect(alert).toHaveTextContent(key)
+    expect(document.body).not.toHaveTextContent(/nothing changed|not changed/i)
+    await user.click(await signInAgain())
+    await waitFor(() => {
+      expect(kept()).toMatchObject({ doubt: 'MAY_HAVE_CHANGED', command: { commandKey: key } })
+    })
+    cleanup()
+
+    const again2 = serve({ [changeRoute]: { body: { ...byOnePerson, commandKey: key } } })
+    const back = renderApp(page)
+    const notice = await screen.findByText(/back from the sign-in/)
+    expect(notice).toHaveTextContent('may have changed')
+    expect(notice).toHaveTextContent(key)
+    expect(document.body).not.toHaveTextContent(/nothing changed|not changed/i)
+    await back.click(await sendThis())
+    await screen.findByText(/The change is kept/)
+    expect(sentTo(again2)[0]).toEqual(sentTo(received)[0])
+  })
+
+  test('a change that may have been made and was kept too long leaves its key to look for', async () => {
+    keep({ doubt: 'MAY_HAVE_CHANGED', keptAt: Date.now() - tenMinutes - 1 })
+    const received = serve({})
+    renderApp(page)
+    const notice = await screen.findByText(/may still have been made/)
+    expect(notice).toHaveTextContent(keptCommand.commandKey)
+    expect(await amountField()).toHaveValue('')
+    await waitFor(() => {
+      expect(kept()).toBeNull()
+    })
+    expect(sentTo(received)).toHaveLength(0)
   })
 })
 

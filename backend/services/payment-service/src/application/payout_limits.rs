@@ -5,6 +5,7 @@ use crate::domain::{
     Asked, MembershipId,
     payout_limit::{
         ChangeByOnePerson, LimitChanges, LimitChangesAsked, LimitCommand, PayoutLimit, PayoutWait,
+        SignIn,
     },
 };
 
@@ -40,7 +41,9 @@ pub trait PayoutStandings {
 pub enum LimitRefused {
     NoMerchant,
     NotAnswered,
+    NotJudged,
     RefusedByMoney(MoneyRefusal),
+    SignInNotFresh,
     StoreFailed,
 }
 
@@ -108,6 +111,20 @@ where
     ) -> Result<ChangeByOnePerson, LimitRefused> {
         if self.store.payout_standing(&command.merchant).await? == PayoutStanding::NoMerchant {
             return Err(LimitRefused::NoMerchant);
+        }
+        if command.sign_in == SignIn::NotFresh {
+            let Asked::Answered(limit) = self.money.limit_of(&command.merchant).await else {
+                return Err(LimitRefused::NotJudged);
+            };
+            if command.raises_what_applies(limit.default) {
+                warn!(
+                    merchant_id = command.merchant.as_str(),
+                    staff = command.by.staff,
+                    command_key = command.key.as_str(),
+                    "a raise of the payout limit of a merchant was not sent to the ledger, because the sign-in is not of the last 5 minutes"
+                );
+                return Err(LimitRefused::SignInNotFresh);
+            }
         }
         let changed = answered(self.money.change_limit(&command).await);
         match &changed {

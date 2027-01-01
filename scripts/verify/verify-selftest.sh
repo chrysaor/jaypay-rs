@@ -630,6 +630,18 @@ dir=$(copy_repo charts-site-staff-header)
 perl -ni -e 'print unless /- \{\{ \$\.Values\.staff\.nameHeader \}\}/' "$dir/deploy/charts/gateway/templates/customer-site.yaml"
 expect_later charts fail "$dir" "the listener web passes X-JayPay-Staff from the client"
 
+dir=$(copy_repo charts-site-sign-in-header)
+perl -ni -e 'print unless /- \{\{ \$\.Values\.staff\.signedInHeader \}\}/' "$dir/deploy/charts/gateway/templates/customer-site.yaml"
+expect_later charts fail "$dir" "the listener web passes X-JayPay-Staff-Auth-Time from the client"
+
+dir=$(copy_repo charts-settlement-sign-in-claim)
+perl -0pi -e 's/          - claim: auth_time\n            header: \{\{ \$\.Values\.staff\.signedInHeader \}\}\n//' "$dir/deploy/charts/gateway/templates/settlement-site.yaml"
+expect_later charts fail "$dir" "does not write the claim auth_time into X-JayPay-Staff-Auth-Time"
+
+dir=$(copy_repo charts-admin-sign-in-claim)
+perl -0pi -e 's/(            header: \{\{ \$\.Values\.staff\.nameHeader \}\}\n)/$1          - claim: iat\n            header: {{ \$.Values.staff.signedInHeader }}\n/' "$dir/deploy/charts/gateway/templates/admin-console.yaml"
+expect_later charts fail "$dir" "writes the claim iat into X-JayPay-Staff-Auth-Time"
+
 dir=$(copy_repo charts-site-url)
 perl -pi -e "s{'http://localhost:8090'}{'http://localhost:8095'}" "$dir/frontend/apps/partner/src/keycloak.ts"
 expect_later charts fail "$dir" "jayPayUrl is http://localhost:8095, but the gateway listener web is http://localhost:8090"

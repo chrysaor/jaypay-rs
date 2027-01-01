@@ -95,13 +95,14 @@ export function oidcClient({ realm, clientId, pendingKey, leave, callbackPath = 
     }
   }
 
-  async function beginSignIn(returnTo: string, departure: Departure = 'push') {
+  async function beginSignIn(returnTo: string, departure: Departure = 'push', asked: Record<string, string> = {}) {
     const state = randomValue()
     const verifier = randomValue()
     const challenge = await challengeOf(verifier)
     sessionStorage.setItem(pendingKey, JSON.stringify({ state, verifier, returnTo }))
     const query = new URLSearchParams({
       ...authParams,
+      ...asked,
       client_id: clientId,
       response_type: 'code',
       scope: 'openid',

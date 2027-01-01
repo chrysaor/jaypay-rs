@@ -15,6 +15,7 @@ use jaypay_common::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
+use time::OffsetDateTime;
 
 use super::{Asked, Served, Settling, instant, merchant_id, merchant_refused, read, review_reason};
 use crate::{
@@ -24,7 +25,7 @@ use crate::{
         MembershipId, RequestId,
         payout_limit::{
             ChangeByOnePerson, ChangeByTwoLogins, LimitChange, LimitChangesAsked, LimitCommand,
-            PayoutLimit, PayoutWait,
+            PayoutLimit, PayoutWait, SignIn,
         },
     },
 };
@@ -49,6 +50,16 @@ const LIMIT_NOT_CONFIRMED: Answer = Answer {
     message: "money-service did not answer whether it changed the limit, so it may have changed. Send the same request again under the same commandKey: a change that was made is answered and not made twice.",
 };
 
+const LIMIT_NOT_JUDGED: Answer = Answer {
+    error: "PAYOUT_LIMIT_NOT_JUDGED",
+    message: "Your sign-in is older than 5 minutes, and money-service did not answer the default limit that tells whether this change raises what applies. The change was not sent to the ledger, so nothing changed. Send it again.",
+};
+
+const FRESH_SIGN_IN_REQUIRED: Answer = Answer {
+    error: "FRESH_SIGN_IN_REQUIRED",
+    message: "This change raises the limit that applies, which needs a sign-in of the last 5 minutes. It was not sent to the ledger, so it changed nothing. Sign in again and send it again.",
+};
+
 pub(super) fn routes<S: PaymentUseCases, P: SettlementUseCases>() -> Router<Served<S, P>> {
     Router::new()
         .route(
@@ -63,6 +74,8 @@ fn refused(refused: LimitRefused, not_answered: Answer, path: &str) -> Response 
     match refused {
         LimitRefused::NoMerchant => merchant_refused(MerchantRefused::NotFound, path),
         LimitRefused::NotAnswered => not_answered.answer(StatusCode::SERVICE_UNAVAILABLE),
+        LimitRefused::NotJudged => LIMIT_NOT_JUDGED.answer(StatusCode::SERVICE_UNAVAILABLE),
+        LimitRefused::SignInNotFresh => FRESH_SIGN_IN_REQUIRED.answer(StatusCode::FORBIDDEN),
         LimitRefused::RefusedByMoney(refusal) => (
             StatusCode::from_u16(refusal.status).unwrap_or(StatusCode::CONFLICT),
             Json(json!({"error": refusal.error, "message": refusal.message})),
@@ -240,6 +253,7 @@ fn commanded(sent: LimitSent, headers: &HeaderMap) -> Result<LimitCommand, Box<R
         own,
         seen,
         by: review_reason(&sent.reason, headers)?,
+        sign_in: SignIn::judged(staff::signed_in_at(headers), OffsetDateTime::now_utc()),
     })
 }
 

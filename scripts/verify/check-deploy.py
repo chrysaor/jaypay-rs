@@ -23,7 +23,8 @@ SECRET_REFERENCE = re.compile(r"^\$\{([A-Z][A-Z0-9_]*)(?::\?|\}$)")
 QUANTITY = re.compile(r"^(\d+)([a-zA-Z]*)$")
 PASSWORD_LIST = re.compile(r"passwordBlacklist\(([^)]*)\)")
 PASSWORD_LIST_LINES = 10000
-IDENTITY_HEADERS = ("X-JayPay-Staff", "X-JayPay-Service")
+IDENTITY_HEADERS = ("X-JayPay-Staff", "X-JayPay-Service", "X-JayPay-Staff-Auth-Time")
+SIGN_IN_CLAIM, SIGN_IN_HEADER, STAFF_GROUPS_HEADER = "auth_time", "X-JayPay-Staff-Auth-Time", "X-JayPay-Staff-Groups"
 SITE_URLS = {"CUSTOMER_SITE_URL": "web", "KC_HOSTNAME": "admin", "PARTNER_SITE_URL": "partner", "SETTLEMENT_SITE_URL": "settlement"}
 SHOP_URLS = {"JAYPAY_SITE_URL": "web", "SHOP_URL": "shop"}
 ENVIRONMENT_VARIABLE = {"name": "env", "multi": False, "includeAll": True, "allValue": ".*"}
@@ -753,7 +754,22 @@ def listeners_that_keep_identity_headers(local):
         for target in policy["spec"].get("targetRefs", []):
             for header in IDENTITY_HEADERS:
                 if header.lower() not in removed:
-                    problems.append(f"{policy['metadata']['name']}: the listener {target.get('sectionName')} passes {header} from the client, so a request could name who acts")
+                    problems.append(f"{policy['metadata']['name']}: the listener {target.get('sectionName')} passes {header} from the client, so a request could name who acts or when they signed in")
+    return problems
+
+
+def sign_in_times_the_gateway_writes(local):
+    problems = []
+    for policy in network_policy.load(local):
+        if policy.get("kind") != "SecurityPolicy":
+            continue
+        for provider in policy["spec"].get("jwt", {}).get("providers", []):
+            written = {entry["header"]: entry["claim"] for entry in provider.get("claimToHeaders", [])}
+            claim = written.get(SIGN_IN_HEADER)
+            if claim not in (None, SIGN_IN_CLAIM):
+                problems.append(f"{policy['metadata']['name']}: writes the claim {claim} into {SIGN_IN_HEADER}, which tells payment-service when the staff member signed in")
+            if STAFF_GROUPS_HEADER in written and claim is None:
+                problems.append(f"{policy['metadata']['name']}: does not write the claim {SIGN_IN_CLAIM} into {SIGN_IN_HEADER}, so payment-service refuses every raise of a payout limit")
     return problems
 
 
@@ -1001,6 +1017,7 @@ def main():
     problems += site_ports(root, services, local)
     problems += limits_that_miss_query_strings(local)
     problems += listeners_that_keep_identity_headers(local)
+    problems += sign_in_times_the_gateway_writes(local)
     problems += compose_gateway_identity(root, rendered_dir)
     problems += compose_identities(root, services, deployed)
     problems += lua_policies_the_gateway_skips(root, local)

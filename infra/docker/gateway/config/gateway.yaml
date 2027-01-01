@@ -678,6 +678,7 @@ spec:
         - X-JayPay-Staff
         - X-JayPay-Staff-Roles
         - X-JayPay-Staff-Groups
+        - X-JayPay-Staff-Auth-Time
         - X-JayPay-Service
 
 ---
@@ -700,6 +701,7 @@ spec:
         - X-JayPay-Member-Id
         - X-JayPay-Staff-Roles
         - X-JayPay-Staff-Groups
+        - X-JayPay-Staff-Auth-Time
         - X-JayPay-Service
         - X-JayPay-Staff
       set:
@@ -726,6 +728,7 @@ spec:
         - X-JayPay-Staff
         - X-JayPay-Staff-Roles
         - X-JayPay-Staff-Groups
+        - X-JayPay-Staff-Auth-Time
         - X-JayPay-Service
 
 ---
@@ -748,6 +751,7 @@ spec:
         - X-JayPay-Staff
         - X-JayPay-Staff-Roles
         - X-JayPay-Staff-Groups
+        - X-JayPay-Staff-Auth-Time
         - X-JayPay-Service
 
 ---
@@ -4681,6 +4685,8 @@ spec:
             header: X-JayPay-Staff-Roles
           - claim: groups
             header: X-JayPay-Staff-Groups
+          - claim: auth_time
+            header: X-JayPay-Staff-Auth-Time
   authorization:
     defaultAction: Deny
     rules:
@@ -4730,6 +4736,8 @@ spec:
             header: X-JayPay-Staff-Roles
           - claim: groups
             header: X-JayPay-Staff-Groups
+          - claim: auth_time
+            header: X-JayPay-Staff-Auth-Time
   authorization:
     defaultAction: Deny
     rules:
@@ -4780,6 +4788,8 @@ spec:
             header: X-JayPay-Staff-Roles
           - claim: groups
             header: X-JayPay-Staff-Groups
+          - claim: auth_time
+            header: X-JayPay-Staff-Auth-Time
   authorization:
     defaultAction: Deny
     rules:
@@ -4829,6 +4839,8 @@ spec:
             header: X-JayPay-Staff-Roles
           - claim: groups
             header: X-JayPay-Staff-Groups
+          - claim: auth_time
+            header: X-JayPay-Staff-Auth-Time
   authorization:
     defaultAction: Deny
     rules:
@@ -4878,6 +4890,8 @@ spec:
             header: X-JayPay-Staff-Roles
           - claim: groups
             header: X-JayPay-Staff-Groups
+          - claim: auth_time
+            header: X-JayPay-Staff-Auth-Time
   authorization:
     defaultAction: Deny
     rules:
@@ -4928,6 +4942,8 @@ spec:
             header: X-JayPay-Staff-Roles
           - claim: groups
             header: X-JayPay-Staff-Groups
+          - claim: auth_time
+            header: X-JayPay-Staff-Auth-Time
   authorization:
     defaultAction: Deny
     rules:
@@ -4976,6 +4992,8 @@ spec:
             header: X-JayPay-Staff-Roles
           - claim: groups
             header: X-JayPay-Staff-Groups
+          - claim: auth_time
+            header: X-JayPay-Staff-Auth-Time
   authorization:
     defaultAction: Deny
     rules:
@@ -5026,6 +5044,8 @@ spec:
             header: X-JayPay-Staff-Roles
           - claim: groups
             header: X-JayPay-Staff-Groups
+          - claim: auth_time
+            header: X-JayPay-Staff-Auth-Time
   authorization:
     defaultAction: Deny
     rules:
@@ -5073,6 +5093,8 @@ spec:
             header: X-JayPay-Staff-Roles
           - claim: groups
             header: X-JayPay-Staff-Groups
+          - claim: auth_time
+            header: X-JayPay-Staff-Auth-Time
   authorization:
     defaultAction: Deny
     rules:
@@ -5121,6 +5143,8 @@ spec:
             header: X-JayPay-Staff-Roles
           - claim: groups
             header: X-JayPay-Staff-Groups
+          - claim: auth_time
+            header: X-JayPay-Staff-Auth-Time
   authorization:
     defaultAction: Deny
     rules:
@@ -5171,6 +5195,8 @@ spec:
             header: X-JayPay-Staff-Roles
           - claim: groups
             header: X-JayPay-Staff-Groups
+          - claim: auth_time
+            header: X-JayPay-Staff-Auth-Time
   authorization:
     defaultAction: Deny
     rules:
@@ -5220,6 +5246,8 @@ spec:
             header: X-JayPay-Staff-Roles
           - claim: groups
             header: X-JayPay-Staff-Groups
+          - claim: auth_time
+            header: X-JayPay-Staff-Auth-Time
   authorization:
     defaultAction: Deny
     rules:
@@ -5267,6 +5295,8 @@ spec:
             header: X-JayPay-Staff-Roles
           - claim: groups
             header: X-JayPay-Staff-Groups
+          - claim: auth_time
+            header: X-JayPay-Staff-Auth-Time
   authorization:
     defaultAction: Deny
     rules:
@@ -5316,6 +5346,8 @@ spec:
             header: X-JayPay-Staff-Roles
           - claim: groups
             header: X-JayPay-Staff-Groups
+          - claim: auth_time
+            header: X-JayPay-Staff-Auth-Time
   authorization:
     defaultAction: Deny
     rules:
@@ -5365,6 +5397,8 @@ spec:
             header: X-JayPay-Staff-Roles
           - claim: groups
             header: X-JayPay-Staff-Groups
+          - claim: auth_time
+            header: X-JayPay-Staff-Auth-Time
   authorization:
     defaultAction: Deny
     rules:
@@ -5415,6 +5449,8 @@ spec:
             header: X-JayPay-Staff-Roles
           - claim: groups
             header: X-JayPay-Staff-Groups
+          - claim: auth_time
+            header: X-JayPay-Staff-Auth-Time
   authorization:
     defaultAction: Deny
     rules:
@@ -5466,6 +5502,8 @@ spec:
             header: X-JayPay-Staff-Roles
           - claim: groups
             header: X-JayPay-Staff-Groups
+          - claim: auth_time
+            header: X-JayPay-Staff-Auth-Time
   authorization:
     defaultAction: Deny
     rules:
@@ -5514,6 +5552,8 @@ spec:
             header: X-JayPay-Staff-Roles
           - claim: groups
             header: X-JayPay-Staff-Groups
+          - claim: auth_time
+            header: X-JayPay-Staff-Auth-Time
   authorization:
     defaultAction: Deny
     rules:
@@ -5563,6 +5603,8 @@ spec:
             header: X-JayPay-Staff-Roles
           - claim: groups
             header: X-JayPay-Staff-Groups
+          - claim: auth_time
+            header: X-JayPay-Staff-Auth-Time
   authorization:
     defaultAction: Deny
     rules:
@@ -5610,6 +5652,8 @@ spec:
             header: X-JayPay-Staff-Roles
           - claim: groups
             header: X-JayPay-Staff-Groups
+          - claim: auth_time
+            header: X-JayPay-Staff-Auth-Time
   authorization:
     defaultAction: Deny
     rules:
