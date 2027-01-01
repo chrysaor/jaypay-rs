@@ -1,9 +1,9 @@
 use std::{collections::BTreeMap, fmt::Write, time::Instant};
 
 use super::{
+    batches::{batch_of, request_of_the_batch},
     both::{Day, NOON, Posted},
     pairing::turned,
-    payouts::attempt_of,
     *,
 };
 
@@ -34,12 +34,6 @@ impl Seeded {
     fn amount(&mut self) -> i64 {
         i64::try_from(100 + self.below(9000)).unwrap()
     }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Flows {
-    ThatSettle,
-    WithPayoutsSentBackOrHeld,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -87,8 +81,6 @@ pub(super) struct Played {
     days: Vec<Day>,
     late: Vec<bool>,
     fault: Option<(Fault, usize)>,
-    stay_open: Vec<String>,
-    first_that_stays_open: Option<usize>,
     listed_later: Vec<bool>,
 }
 
@@ -97,18 +89,7 @@ struct Making {
     days: Vec<Day>,
     numbers: i64,
     payments: i64,
-    stay_open: Vec<String>,
-    first_that_stays_open: Option<usize>,
     listed_later: Vec<bool>,
-    sent_back: Vec<SentBack>,
-}
-
-struct SentBack {
-    day: usize,
-    returned_on: usize,
-    payment: i64,
-    receipt: i64,
-    return_number: i64,
 }
 
 impl Making {
@@ -145,7 +126,12 @@ impl Making {
 
     fn paid_out_of(&mut self, day: usize, listed_on: usize, sent: i64) -> (i64, i64, i64) {
         let (payment, receipt) = (self.payment(), self.number());
-        self.lists(listed_on, receipt, attempt_of(payment), -sent);
+        self.lists(
+            listed_on,
+            receipt,
+            request_of_the_batch(&batch_of(payment)),
+            -sent,
+        );
         let paid_out = Posted::PaidOut {
             payment,
             sent,
@@ -155,69 +141,7 @@ impl Making {
         (payment, sent, receipt)
     }
 
-    fn stays_open(&mut self, day: usize, named: &[String]) {
-        self.stay_open.extend_from_slice(named);
-        let first = self.first_that_stays_open.get_or_insert(day);
-        *first = day.min(*first);
-    }
-
-    fn sent_back(&mut self, day: usize, returned_on: usize) {
-        let (payment, sent, receipt) = self.paid_out(day, day);
-        let return_number = self.number();
-        self.lists(
-            returned_on,
-            return_number,
-            format!("return-of-{receipt}"),
-            sent,
-        );
-        self.days[returned_on].posted.push((
-            NOON,
-            Posted::SentBack {
-                payment,
-                sent,
-                return_number,
-            },
-        ));
-        self.sent_back.push(SentBack {
-            day,
-            returned_on,
-            payment,
-            receipt,
-            return_number,
-        });
-    }
-
-    fn what_of_the_payouts_sent_back_stays_open(&mut self, late: &[bool]) {
-        for sent_back in std::mem::take(&mut self.sent_back) {
-            let of_the_return = [
-                sent_back.return_number.to_string(),
-                format!("returned:payout:{}", sent_back.payment),
-            ];
-            if sent_back.returned_on != sent_back.day && !late[sent_back.day] {
-                self.stays_open(sent_back.returned_on, &of_the_return);
-            } else {
-                self.stays_open(sent_back.day, &of_the_return);
-                self.stays_open(
-                    sent_back.day,
-                    &[
-                        sent_back.receipt.to_string(),
-                        format!("confirmed:payout:{}", sent_back.payment),
-                    ],
-                );
-            }
-        }
-    }
-
-    fn held(&mut self, day: usize) {
-        let (payment, _, receipt) = self.paid_out(day, day);
-        self.days[day].posted.push((NOON, Posted::Held(payment)));
-        self.stays_open(
-            day,
-            &[receipt.to_string(), format!("confirmed:payout:{payment}")],
-        );
-    }
-
-    fn flows_of(&mut self, day: usize, flows: Flows, next: usize) {
+    fn flows_of(&mut self, day: usize, next: usize) {
         for _ in 0..self.random.below(3) {
             match self.random.below(6) {
                 0 => self.topped_up(day, NOON, next),
@@ -235,14 +159,6 @@ impl Making {
         if self.random.one_in(2) {
             let listed_on = if self.random.one_in(4) { next } else { day };
             self.paid_out(day, listed_on);
-        }
-        if flows == Flows::WithPayoutsSentBackOrHeld {
-            match self.random.below(6) {
-                0 => self.sent_back(day, day),
-                1 => self.sent_back(day, next),
-                2 => self.held(day),
-                _ => {}
-            }
         }
     }
 
@@ -271,7 +187,7 @@ impl Making {
             Fault::APayoutPaidTwice => {
                 let (payment, sent, _) = self.paid_out(day, day);
                 let number = self.number();
-                self.lists(day, number, attempt_of(payment), -sent);
+                self.lists(day, number, request_of_the_batch(&batch_of(payment)), -sent);
             }
             Fault::TwoPayoutsWithEachOthersAmounts => {
                 let (_, one, _) = self.paid_out(day, day);
@@ -305,14 +221,14 @@ impl Making {
 }
 
 fn moved_as(request: &str) -> usize {
-    if request.starts_with("settlement-") || request.starts_with("return-of-") {
+    if request.starts_with("payout-batch-") {
         1
     } else {
         2
     }
 }
 
-pub(super) fn made(seed: u64, days: usize, flows: Flows, fault: Option<Fault>) -> Played {
+pub(super) fn made(seed: u64, days: usize, fault: Option<Fault>) -> Played {
     let named = days_after_the_start(i64::try_from(days + QUIET_DAYS).unwrap());
     let mut making = Making {
         random: Seeded(seed),
@@ -325,22 +241,18 @@ pub(super) fn made(seed: u64, days: usize, flows: Flows, fault: Option<Fault>) -
             .collect(),
         numbers: 0,
         payments: FIRST_PAYMENT,
-        stay_open: Vec::new(),
-        first_that_stays_open: None,
         listed_later: vec![false; days + QUIET_DAYS],
-        sent_back: Vec::new(),
     };
     let fault = fault.map(|fault| (fault, days / 2));
     let mut late = vec![false; days + QUIET_DAYS];
     for (day, late) in late.iter_mut().enumerate().take(days) {
         let of_the_fault = fault.is_some_and(|(_, faulty)| faulty == day);
-        making.flows_of(day, flows, if of_the_fault { day } else { day + 1 });
+        making.flows_of(day, if of_the_fault { day } else { day + 1 });
         *late = making.random.one_in(6);
     }
     if let Some((fault, day)) = fault {
         making.fault(fault, day);
     }
-    making.what_of_the_payouts_sent_back_stays_open(&late);
     let (mut closed_at, mut moved) = (0, [0; 3]);
     for day in &mut making.days {
         for (_, request, amount) in &day.lines {
@@ -350,14 +262,11 @@ pub(super) fn made(seed: u64, days: usize, flows: Flows, fault: Option<Fault>) -
         day.bank_closed_at = closed_at;
         day.bank_moved = moved;
     }
-    making.stay_open.sort_unstable();
     Played {
         seed,
         days: making.days,
         late,
         fault,
-        stay_open: making.stay_open,
-        first_that_stays_open: making.first_that_stays_open,
         listed_later: making.listed_later,
     }
 }
@@ -519,7 +428,7 @@ async fn seeded_days_of_flows_that_settle_end_balanced_with_nothing_open_and_not
     println!("seed days results same stricter missed not-comparable open seconds");
     for seed in seeds(2) {
         let began = Instant::now();
-        let played = made(seed, days(7), Flows::ThatSettle, None);
+        let played = made(seed, days(7), None);
         let ended = played.ended().await;
         let told = played.told(played.days.len());
 
@@ -543,41 +452,11 @@ async fn seeded_days_of_flows_that_settle_end_balanced_with_nothing_open_and_not
     }
 }
 
-#[tokio::test]
-async fn seeded_days_with_a_payout_sent_back_or_held_stay_a_difference_from_its_day_on() {
-    println!("seed days first-open open stricter missed seconds");
-    for seed in seeds(2) {
-        let began = Instant::now();
-        let played = made(seed, days(7), Flows::WithPayoutsSentBackOrHeld, None);
-        let ended = played.ended().await;
-        let told = played.told(played.days.len());
-        let first = played.first_that_stays_open.unwrap_or(played.days.len());
-
-        println!(
-            "{seed} {} {:?} {} {} {} {}",
-            played.days.len() - QUIET_DAYS,
-            played.first_that_stays_open,
-            ended.open.len(),
-            ended.counted("STRICTER"),
-            ended.counted("MISSED"),
-            began.elapsed().as_secs()
-        );
-        let mut open = ended.open.clone();
-        open.sort_unstable();
-        assert_eq!(open, played.stay_open, "{told}");
-        for (day, shown) in ended.shown.iter().enumerate() {
-            assert_eq!(not_balanced(shown), day >= first, "{shown:?}\n{told}");
-        }
-        let missed = played.missed_only_where_a_line_came_later(&ended);
-        assert_eq!(missed, Ok(()), "{told}");
-    }
-}
-
 async fn each_fault_is_found(faults: &[Fault]) {
     let mut found: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for &fault in faults {
         for seed in seeds(1) {
-            let played = made(seed, days(5), Flows::ThatSettle, Some(fault));
+            let played = made(seed, days(5), Some(fault));
             let day = played.fault.unwrap().1;
             let ended = played.ended().await;
             let told = played.told(day);
@@ -627,7 +506,7 @@ async fn each_fault_the_sums_cannot_see_in_seeded_days_leaves_its_day_not_balanc
 
 #[test]
 fn a_seed_makes_the_same_days_each_time_and_another_seed_other_days() {
-    let told = |seed| made(seed, 9, Flows::WithPayoutsSentBackOrHeld, None).told(11);
+    let told = |seed| made(seed, 9, None).told(11);
     assert_eq!(told(3), told(3));
     assert_ne!(told(3), told(4));
 }

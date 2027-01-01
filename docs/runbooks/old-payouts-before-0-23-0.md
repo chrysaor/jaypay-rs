@@ -138,3 +138,52 @@ No request of 0.23.0 hands such a payment to the batches. Do not change `payment
 `payout`, `payout_payment` and `old_payout_handover` stay as they are in 0.23.0, so that an instance of 0.22.0 does not fail during the rollout. After its start 0.23.0 reads `old_payout_handover` only in the check against the ledger, for a payout that a candidate of 0.23.0 handed over, and nothing else of them. 0.25.0 drops them.
 
 `OLD_PAYOUT_EVIDENCE_NOT_TOLD` in the log of banking-service 0.24.0: its migration `0037` found an answer of the bank in `payout_movement_delivery` or `payout_cancellation_delivery` that the ledger did not take, and dropped nothing. No release after 0.22.0 delivers one. Keep banking-service on 0.23.0, read the rows and what the bank says of `attempt_key`, and bring them to the owner. Do not delete a row to make the migration pass.
+
+## The migration of money-service 0.24.0
+
+money-service 0.24.0 reads no table of the payouts of one payment, decision [0329](../decisions/0329-money-service-reads-no-table-of-the-payouts-of-one-payment-and-refuses-a-database-where-one-still-decides.md). Its migration `0116` looks once, under the lock of the payout limits and with the five tables locked against a write, whether one of those payouts still decides something, and changes nothing when one does. The states are in [flow-states](../flow-states.md#what-the-payout-of-one-payment-left-at-the-ledger-and-at-the-bank). 0.23.0 goes on running on the database as it is.
+
+| The log of `money-migrate` says | What it is | What to do |
+| --- | --- | --- |
+| `OLD_PAYOUT_NOT_RESOLVED` | A row of `payout_reservation` has a row in `payout_evidence_hold`, or has neither a movement nor a cancellation | No release after 0.22.0 ends it. Keep money-service on 0.23.0 and bring the rows of the first query to the owner, with what the bank says of each `attempt_key`. Do not delete or add a row to make the migration pass |
+| `OLD_PAYOUT_NOT_COMPARED_WITH_THE_BANK` | The cash comparison of 0.23.0 has not walked the entry `confirmed:payout:<payment>` of a reserved payout, or walked it and has not matched it although the payout moved and neither came back nor was cancelled, or an open item of another entry carries its `attempt_key` | Keep money-service on 0.23.0 and let its cash comparison run, see [the matching](../flow-states.md#lines-of-the-bank-and-entries-of-the-ledger-matched-by-request). It walks an entry at its next look and matches it once the statement of its day is pinned and the day was compared. Run the migration again when the second query answers no row. A row that stays is a difference between the ledger and the bank: bring it to the owner |
+
+```sql
+SELECT reserved.payment_id, reserved.attempt_key,
+       EXISTS (SELECT FROM payout_evidence_hold held WHERE held.payment_id = reserved.payment_id) AS held,
+       EXISTS (SELECT FROM payout_movement moved WHERE moved.payment_id = reserved.payment_id) AS moved,
+       EXISTS (SELECT FROM payout_cancellation cancelled WHERE cancelled.payment_id = reserved.payment_id) AS cancelled
+FROM payout_reservation reserved
+WHERE EXISTS (SELECT FROM payout_evidence_hold held WHERE held.payment_id = reserved.payment_id)
+   OR (NOT EXISTS (SELECT FROM payout_movement moved WHERE moved.payment_id = reserved.payment_id)
+       AND NOT EXISTS (SELECT FROM payout_cancellation cancelled WHERE cancelled.payment_id = reserved.payment_id))
+ORDER BY reserved.payment_id;
+```
+
+```sql
+SELECT reserved.payment_id, reserved.attempt_key, line.line_id, entry.recorded_at,
+       item.item_id, item.state, item.detail, item.closed_at
+FROM payout_reservation reserved
+JOIN ledger_entry entry ON entry.entry_key = 'confirmed:payout:' || reserved.payment_id
+JOIN ledger_line line ON line.entry_key = entry.entry_key AND line.account_type = 'BANK'
+LEFT JOIN cash_item item ON item.line_id = line.line_id
+WHERE entry.posting_xid IS NOT NULL
+  AND NOT EXISTS (SELECT FROM cash_genesis genesis
+                  WHERE entry.recorded_at < genesis.ledger_cut_off
+                    AND entry.posting_xid < genesis.ledger_watermark)
+  AND (item.item_id IS NULL
+       OR (item.closed_at IS NULL
+           AND EXISTS (SELECT FROM payout_movement moved WHERE moved.payment_id = reserved.payment_id)
+           AND NOT EXISTS (SELECT FROM payout_return returned WHERE returned.payment_id = reserved.payment_id)
+           AND NOT EXISTS (SELECT FROM payout_cancellation cancelled WHERE cancelled.payment_id = reserved.payment_id)))
+UNION ALL
+SELECT reserved.payment_id, reserved.attempt_key, item.line_id, item.occurred_at,
+       item.item_id, item.state, item.detail, item.closed_at
+FROM payout_reservation reserved
+JOIN cash_item item ON item.request_id = reserved.attempt_key
+WHERE item.side = 'LEDGER' AND item.closed_at IS NULL
+  AND item.entry_key <> 'confirmed:payout:' || reserved.payment_id
+ORDER BY payment_id;
+```
+
+A database whose cash comparison never began has no row in `cash_genesis`, and the second query then lists every reserved payout with an entry. The comparison begins with [the first statement and compared day](../flow-states.md#lines-of-the-bank-and-entries-of-the-ledger-matched-by-request), under 0.23.0.

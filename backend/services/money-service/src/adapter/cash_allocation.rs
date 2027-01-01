@@ -9,9 +9,8 @@ use crate::domain::{
     cash_match::{Allocation, Expected, expected::payout_confirmed_by},
 };
 
-const A_RESERVED_PAYOUT_ASKED_FOR_IT: &str = "\
-    SELECT EXISTS (SELECT 1 FROM payout_reservation WHERE attempt_key = $1) \
-      OR EXISTS (SELECT 1 FROM payout_batch_reservation WHERE attempt_key = $1) \
+const A_BATCH_ASKED_FOR_IT: &str = "\
+    SELECT EXISTS (SELECT 1 FROM payout_batch_reservation WHERE attempt_key = $1) \
       OR EXISTS (SELECT 1 FROM payout_batch_evidence WHERE return_request_id = $1)";
 
 const RECEIPT_OF_A_BATCH: &str = "\
@@ -21,78 +20,12 @@ const RECEIPT_OF_A_BATCH: &str = "\
     JOIN payout_batch_evidence told USING (batch_id) \
     WHERE batch.batch_id = $1 AND told.kind = $2";
 
-#[derive(FromRow, PartialEq, Eq)]
-pub struct ConfirmedMovement {
-    pub payment_id: i64,
-    pub merchant_id: i64,
-    pub account_id: i64,
-    pub attempt_key: String,
-    pub amount: i64,
-    pub currency: String,
-    pub transaction_number: i64,
-}
-
-pub async fn confirmed_movement(
-    db: &mut PgConnection,
-    confirmation_entry_key: &str,
-) -> Result<Option<ConfirmedMovement>, sqlx::Error> {
-    let Some(payout_key) = confirmation_entry_key.strip_prefix("confirmed:") else {
-        return Ok(None);
-    };
-    let Some(payment_id) = Entry::payment_of_the_payout(payout_key) else {
-        return Ok(None);
-    };
-    sqlx::query_as(
-        "SELECT r.payment_id, r.merchant_id, r.account_id, r.attempt_key,
-                r.sent AS amount, r.currency, m.transaction_number
-         FROM payout_obligation p
-         JOIN payout_reservation r USING (payment_id)
-         JOIN payout_movement m USING (payment_id)
-         JOIN ledger_command c ON c.scope = 'PAYOUT_CONFIRMATION' AND c.business_id = $1
-         WHERE p.entry_key = $2 AND p.payment_id::text = $1 AND p.payment_id > 0
-           AND p.provenance = 'LIVE' AND p.control_incarnation = r.incarnation
-           AND p.control_revision BETWEEN 1 AND r.control_revision
-           AND p.merchant_id = r.merchant_id AND r.merchant_id > 0 AND r.account_id > 0
-           AND p.sent = r.sent AND p.currency = r.currency
-           AND c.operation = 'PAYOUT_CONFIRMATION' AND c.caller = 'banking-service'
-           AND c.result = 'CONFIRMED' AND c.entry_keys = ARRAY[$3]::text[]
-           AND (SELECT count(*) FROM ledger_line WHERE entry_key = $3) = 2
-           AND EXISTS (SELECT 1 FROM ledger_line WHERE entry_key = $3
-                       AND account_type = 'BANK' AND account_owner = '' AND amount = -r.sent)
-           AND EXISTS (SELECT 1 FROM ledger_line WHERE entry_key = $3
-                       AND account_type = 'BANK_TRANSFER_CLEARING' AND account_owner = p.entry_key
-                       AND amount = r.sent)
-           AND NOT EXISTS (SELECT 1 FROM payout_evidence_hold
-                           WHERE payment_id = r.payment_id OR attempt_key = r.attempt_key)
-           AND NOT EXISTS (SELECT 1 FROM payout_return
-                           WHERE payment_id = r.payment_id OR return_number = m.transaction_number)
-           AND NOT EXISTS (SELECT 1 FROM payout_cancellation
-                           WHERE payment_id = r.payment_id OR transaction_number = m.transaction_number)",
-    )
-    .bind(payment_id)
-    .bind(payout_key)
-    .bind(confirmation_entry_key)
-    .fetch_optional(db)
-    .await
-}
-
 #[derive(FromRow)]
 struct Receipt {
     request_id: String,
     currency: String,
     amount: Option<i64>,
     transaction_number: i64,
-}
-
-impl From<ConfirmedMovement> for Receipt {
-    fn from(movement: ConfirmedMovement) -> Self {
-        Self {
-            request_id: movement.attempt_key,
-            currency: movement.currency,
-            amount: movement.amount.checked_neg(),
-            transaction_number: movement.transaction_number,
-        }
-    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -272,17 +205,14 @@ async fn agrees_with_the_receipt_of_a_payout(
             .await?;
         return Ok(receipt.is_some_and(|receipt| names(&receipt, group, item)));
     }
-    if let Some(movement) = confirmed_movement(db, &item.entry_key).await? {
-        return Ok(names(&movement.into(), group, item));
-    }
     if payout_confirmed_by(&item.entry_key).is_some() {
         return Ok(false);
     }
-    let a_reserved_payout_asked_for_it: bool = sqlx::query_scalar(A_RESERVED_PAYOUT_ASKED_FOR_IT)
+    let a_batch_asked_for_it: bool = sqlx::query_scalar(A_BATCH_ASKED_FOR_IT)
         .bind(group.request)
         .fetch_one(db)
         .await?;
-    Ok(!a_reserved_payout_asked_for_it)
+    Ok(!a_batch_asked_for_it)
 }
 
 fn names(receipt: &Receipt, group: &Allocation<'_>, item: &Expected) -> bool {
@@ -381,7 +311,7 @@ mod tests {
             entry_key: "confirmed:payout:71".into(),
             amount,
         };
-        let whole = receipt().into();
+        let whole = receipt("KRW", Some(-3000));
         let named = |receipt: &Receipt, request: &str, bank: &[Line], amount| {
             let item = entry(amount);
             let group = Allocation {
@@ -427,36 +357,25 @@ mod tests {
             &[line(100, -3000), line(101, -3000)],
             -3000
         ));
-        let dollars = ConfirmedMovement {
-            currency: "USD".into(),
-            ..receipt()
-        };
         assert!(!named(
-            &dollars.into(),
+            &receipt("USD", Some(-3000)),
             "settlement-71-2",
             &[line(100, -3000)],
             -3000
         ));
-        let least = ConfirmedMovement {
-            amount: i64::MIN,
-            ..receipt()
-        };
         assert!(!named(
-            &least.into(),
+            &receipt("KRW", None),
             "settlement-71-2",
             &[line(100, i64::MIN)],
             i64::MIN
         ));
     }
 
-    fn receipt() -> ConfirmedMovement {
-        ConfirmedMovement {
-            payment_id: 71,
-            merchant_id: 5,
-            account_id: 9,
-            attempt_key: "settlement-71-2".into(),
-            amount: 3000,
-            currency: "KRW".into(),
+    fn receipt(currency: &str, amount: Option<i64>) -> Receipt {
+        Receipt {
+            request_id: "settlement-71-2".into(),
+            currency: currency.into(),
+            amount,
             transaction_number: 100,
         }
     }

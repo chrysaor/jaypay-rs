@@ -1,10 +1,10 @@
 use money_service::domain::Entry;
 
 use super::{
+    batches::{Moved, batch_of},
     days::{Judged, KEPT_AS_THE_FIRST, balanced, judged, shown_as, waiting},
     inside::transfer,
-    pairing::{posting, turned},
-    payouts::{Sent, attempt_of},
+    pairing::turned,
     *,
 };
 
@@ -21,12 +21,6 @@ pub(super) enum Posted {
         sent: i64,
         receipt: i64,
     },
-    SentBack {
-        payment: i64,
-        sent: i64,
-        return_number: i64,
-    },
-    Held(i64),
 }
 
 use Posted::{PayoutConfirmed, PayoutOwed, ToppedUp};
@@ -251,31 +245,15 @@ impl Books {
                     sent,
                     receipt,
                 } => {
-                    let sent = Sent {
-                        payment: *payment,
-                        attempt: &attempt_of(*payment),
-                        amount: *sent,
+                    self.batch_moved_as(&Moved {
+                        batch: &batch_of(*payment),
+                        merchant: *payment,
+                        sent: *sent,
+                        number: *receipt,
                         at: &at,
-                    };
-                    self.paid_out_as(&sent, *receipt).await;
-                }
-                Posted::SentBack {
-                    payment,
-                    sent,
-                    return_number,
-                } => {
-                    let sent_back = Entry::payout(&payment.to_string(), "5", *sent, 0)
-                        .confirmed_by_the_bank()
-                        .unwrap()
-                        .reversed_as(&Entry::returned_payout_key(&payment.to_string()));
-                    self.sql(&format!(
-                        "INSERT INTO payout_return (payment_id, return_number) \
-                         VALUES ({payment}, {return_number}); {}",
-                        posting(&sent_back, &at, "KRW")
-                    ))
+                    })
                     .await;
                 }
-                Posted::Held(payment) => self.held(*payment, &attempt_of(*payment)).await,
             }
         }
     }

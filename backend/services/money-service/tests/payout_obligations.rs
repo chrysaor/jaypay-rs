@@ -931,17 +931,21 @@ async fn offset_payout(money: &Money, offset: i64) -> PayoutObligation {
 }
 
 async fn approve_limit(money: &Money, merchant: Option<&str>, count: i64) {
-    sqlx::query(
-        "INSERT INTO payout_budget_limit (incarnation, round_id, currency, merchant_id, \
-         round_count, round_amount, unresolved_count, unresolved_amount) \
-         SELECT incarnation, 1, 'KRW', $1, $2, $3, $2, $3 FROM payout_control",
-    )
-    .bind(merchant.map(|m| m.parse::<i64>().unwrap()))
-    .bind(count)
-    .bind(count * PRICE)
-    .execute(money.owner.pool())
-    .await
-    .unwrap();
+    let approved = if merchant.is_some() {
+        "INSERT INTO payout_merchant_limit (currency, merchant_id, maximum) VALUES ('KRW', $1, $2)"
+    } else {
+        "WITH used AS (
+             INSERT INTO payout_usage (currency, incarnation, round_id, round_amount, unresolved_amount)
+             SELECT 'KRW', incarnation, 1, 0, 0 FROM payout_control)
+         INSERT INTO payout_total_limit (currency, round_amount, unresolved_amount)
+         SELECT 'KRW', $2, $2 WHERE $1::bigint IS NULL"
+    };
+    sqlx::query(approved)
+        .bind(merchant.map(|m| m.parse::<i64>().unwrap()))
+        .bind(count * PRICE)
+        .execute(money.owner.pool())
+        .await
+        .unwrap();
 }
 
 async fn blocked_by(pool: &sqlx::PgPool, blocker: i32) -> i32 {

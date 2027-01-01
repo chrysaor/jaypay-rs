@@ -382,6 +382,9 @@ pub async fn ledger_service_on(database: Database) -> Router {
     .service
 }
 
+pub const THE_OLD_PAYOUT_TABLES_ARE_DROPPED: &str = "DROP TABLE payout_evidence_hold, payout_cancellation, \
+     payout_return, payout_movement, payout_reservation, payout_budget_limit";
+
 pub fn sealed_draft(batch: &str, merchant: i64, day: &str, amount: i64, payments: i64) -> String {
     format!(
         "INSERT INTO payout_batch_draft (batch_id, merchant_id, currency, payout_day, day_ends_at, account_id, \
