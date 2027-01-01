@@ -738,6 +738,10 @@ dir=$(copy_repo charts-applicationset-environment-repository)
 perl -pi -e 's/pathParamPrefix:/pathParamPrefixes:/' "$dir/deploy/charts/gitops/templates/applicationset.yaml"
 expect_later charts fail "$dir" "additional properties 'pathParamPrefixes' not allowed"
 
+dir=$(copy_repo charts-argocd-delete-applications)
+perl -pi -e 's/applicationsSync: create-update/applicationsSync: sync/' "$dir/deploy/charts/gitops/templates/applicationset.yaml"
+expect_later charts fail "$dir" "must retain Applications when generator inputs disappear"
+
 dir=$(copy_repo charts-argocd-sources)
 perl -pi -e 's/- \{\{ \.Values\.environmentRepoURL \}\}/- "*"/' "$dir/deploy/charts/gitops/templates/appproject.yaml"
 expect_later charts fail "$dir" "AppProject dev must allow only the configured repositories"
