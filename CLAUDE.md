@@ -50,7 +50,7 @@ Change the approach after it failed twice. After three approaches failed, stop a
 - SOLID, applied with judgment. A trait with one implementation that is not a boundary, and a layer that only passes calls through, are anti-patterns. Delete them.
 - Hexagonal dependency direction inside each service: `domain` ← `application` ← `adapter`. `domain` uses neither of the others. `application` talks to the outside only through its inbound and outbound port traits.
 - A schema change only goes forward, and the previous release must run on the schema a release leaves. Dropping or renaming a column, narrowing a type or adding NOT NULL to a column that exists is split over releases. See [CONTRIBUTING.md](CONTRIBUTING.md#schema-changes).
-- Secrets come from environment variables only. Never commit them, never give them defaults. Local values live in `infra/docker/.env`, which git ignores. A name that reads like a secret, such as key, password, secret or token, never gets a literal, not even a fake one in a test, because GitGuardian fails the PR. Generate the value.
+- Secrets come from environment variables. The only exception is the AWS membership encryption key at startup. The membership service may read one approved immutable Kubernetes Secret by name and verify its UID and the original writer fixture before database access. See [the review rules](AGENTS.md#environment-variables-and-secrets). Never commit them, never give them defaults. Local values live in `infra/docker/.env`, which git ignores. A name that reads like a secret, such as key, password, secret or token, never gets a literal, not even a fake one in a test, because GitGuardian fails the PR. Generate the value.
 
 ## Documents
 
