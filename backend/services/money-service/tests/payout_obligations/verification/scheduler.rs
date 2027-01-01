@@ -34,15 +34,13 @@ async fn published(worker: &Reconciliations) -> bool {
 }
 
 async fn check(store: &PgReconciliations, runs: i64, published: bool) {
-    let limits: Vec<(i64, i64, i64, i64, i64)> = sqlx::query_as(
-        "SELECT round_id, round_count, round_amount, unresolved_count, unresolved_amount
-         FROM payout_budget_limit",
-    )
-    .fetch_all(store.writes())
-    .await
-    .unwrap();
+    let used: Vec<(i64, i64, i64)> =
+        sqlx::query_as("SELECT round_id, round_amount, unresolved_amount FROM payout_usage")
+            .fetch_all(store.writes())
+            .await
+            .unwrap();
     let expected = i64::from(published);
-    assert_eq!(limits, [(1 + expected, 0, 0, 0, 0); 2]);
+    assert_eq!(used, [(1 + expected, 0, 0)]);
     let audit: (i64, i64, Option<i64>) = sqlx::query_as(
         "SELECT count(*), count(payout_round_id), max(payout_round_id)
          FROM ledger_reconciliation_run WHERE reason = 'SCHEDULED'",
@@ -245,9 +243,9 @@ async fn without_limits_three_slots_reconcile_and_a_slot_with_limits_then_publis
     assert_eq!(control(&money).await, before);
     approve_limit(&money, None, 1).await;
     approve_limit(&money, Some(&merchant), 1).await;
-    assert_eq!(rounds(&money).await, [1, 1]);
+    assert_eq!(rounds(&money).await, [1]);
     assert!(matches!(slot(&money, 30).await, SlotRun::Published(_)));
-    assert_eq!(rounds(&money).await, [2, 2]);
+    assert_eq!(rounds(&money).await, [2]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -268,7 +266,7 @@ async fn a_stop_during_a_deciding_read_is_followed_by_a_successor_that_ends_the_
     assert_eq!(deciding_owner(&money).await, Some(old.run_id));
     assert!(matches!(slot(&money, 10).await, SlotRun::Published(_)));
     assert_eq!(deciding_owner(&money).await, None);
-    assert_eq!(rounds(&money).await, [2, 2]);
+    assert_eq!(rounds(&money).await, [2]);
     let published = control(&money).await;
     assert_eq!(slot(&money, 40).await, CLEAN);
     assert_eq!(deciding_owner(&money).await, None);
@@ -287,11 +285,11 @@ async fn under_a_stop_three_slots_leave_the_control_and_the_rounds_and_the_lift_
         assert_eq!(deciding_owner(&money).await, None);
     }
     assert_eq!(control(&money).await, under_the_stop);
-    assert_eq!(rounds(&money).await, [1, 1]);
+    assert_eq!(rounds(&money).await, [1]);
     lift_the_stop(&money, &stopped).await;
     assert!(matches!(slot(&money, 30).await, SlotRun::Published(_)));
     assert_eq!(deciding_owner(&money).await, None);
-    assert_eq!(rounds(&money).await, [2, 2]);
+    assert_eq!(rounds(&money).await, [2]);
 }
 
 #[tokio::test(flavor = "multi_thread")]

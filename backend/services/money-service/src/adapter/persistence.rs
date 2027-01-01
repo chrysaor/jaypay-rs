@@ -27,9 +27,9 @@ use crate::{
     domain::{
         Account, AccountType, BalanceRow, BankClaim, ChangeStatus, ChangeType, ClaimOf,
         ClaimStatus, Entry, EventsAndJournal, Line, MerchantLedger, MerchantLedgerPage,
-        MerchantLedgers, MerchantRoom, ObligationProvenance, ObligationUnproven, OpenedTopUp,
-        PaymentRefund, PayoutGate, PayoutObligation, Posting, ReviewAction, Wallet, WalletChange,
-        WalletEvent, WalletEventMismatches, holds_the_recharge_of,
+        MerchantLedgers, MerchantRoom, OpenedTopUp, PaymentRefund, PayoutGate, PayoutObligation,
+        Posting, RefundLineUnproven, ReviewAction, Wallet, WalletChange, WalletEvent,
+        WalletEventMismatches, holds_the_recharge_of,
     },
     ledger::{Command, FINGERPRINT_VERSION, Recorded, Scope},
 };
@@ -634,23 +634,6 @@ impl Store for PgMoney {
             #[cfg(feature = "failpoints")]
             failpoints: self.failpoints.clone(),
         })
-    }
-
-    async fn payouts_without_an_obligation(
-        &self,
-        at_most: i64,
-    ) -> Result<Vec<String>, StoreFailed> {
-        sqlx::query_scalar(
-            "SELECT entry.entry_key FROM ledger_entry entry \
-             WHERE entry.entry_key LIKE 'payout:%' \
-               AND NOT EXISTS (SELECT 1 FROM payout_obligation obligation WHERE obligation.entry_key = entry.entry_key) \
-               AND NOT EXISTS (SELECT 1 FROM payout_obligation_unproven unproven WHERE unproven.entry_key = entry.entry_key) \
-             ORDER BY entry.entry_key LIMIT $1",
-        )
-        .bind(at_most)
-        .fetch_all(self.database.pool())
-        .await
-        .map_err(failed)
     }
 
     async fn find_change(&self, request_id: &str) -> Result<Option<WalletChange>, StoreFailed> {
@@ -1438,61 +1421,6 @@ impl Books for PgConnection {
         .map_err(failed)
     }
 
-    async fn note_obligation(
-        &mut self,
-        obligation: &PayoutObligation,
-        provenance: ObligationProvenance,
-        fee: Option<i64>,
-    ) -> Result<bool, StoreFailed> {
-        let noted = sqlx::query(
-            "INSERT INTO payout_obligation \
-             (payment_id, debit_request_id, entry_key, merchant_id, owed, offset_kept, sent, fee, provenance, \
-              control_incarnation, control_revision) \
-             SELECT $1::bigint, $2::varchar, $3::varchar, $4::bigint, $5::bigint, $6::bigint, $7::bigint, \
-                    $8::bigint, $9::text, control.incarnation, control.revision \
-             FROM (SELECT 1) one LEFT JOIN payout_control control ON $9 = 'LIVE' \
-             ON CONFLICT DO NOTHING",
-        )
-        .bind(number(&obligation.payment_id)?)
-        .bind(&obligation.debit_request_id)
-        .bind(&obligation.entry_key)
-        .bind(member_number(&obligation.merchant_id)?)
-        .bind(obligation.owed)
-        .bind(obligation.offset)
-        .bind(obligation.sent())
-        .bind(fee)
-        .bind(provenance.name())
-        .execute(&mut *self)
-        .await
-        .map_err(failed)?;
-        if noted.rows_affected() == 0 {
-            return Ok(false);
-        }
-        sqlx::query("DELETE FROM payout_obligation_unproven WHERE entry_key = $1")
-            .bind(&obligation.entry_key)
-            .execute(&mut *self)
-            .await
-            .map_err(failed)?;
-        Ok(true)
-    }
-
-    async fn note_obligation_unproven(
-        &mut self,
-        entry_key: &str,
-        reason: ObligationUnproven,
-    ) -> Result<(), StoreFailed> {
-        sqlx::query(
-            "INSERT INTO payout_obligation_unproven (entry_key, reason) VALUES ($1, $2) \
-             ON CONFLICT (entry_key) DO UPDATE SET reason = EXCLUDED.reason, seen_at = now()",
-        )
-        .bind(entry_key)
-        .bind(reason.name())
-        .execute(&mut *self)
-        .await
-        .map_err(failed)?;
-        Ok(())
-    }
-
     async fn room_of(
         &mut self,
         merchant_id: &str,
@@ -1550,7 +1478,7 @@ impl Books for PgConnection {
         &mut self,
         entry_key: &str,
         payment_id: &str,
-        reason: ObligationUnproven,
+        reason: RefundLineUnproven,
     ) -> Result<(), StoreFailed> {
         sqlx::query(
             "INSERT INTO refund_line_unproven (entry_key, payment_id, reason) VALUES ($1, $2::bigint, $3) \

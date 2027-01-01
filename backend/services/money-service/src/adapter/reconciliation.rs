@@ -618,19 +618,9 @@ impl PgReconciliations {
 
 async fn next_round(tx: &mut PgConnection) -> Result<Option<i64>, StoreFailed> {
     sqlx::query_scalar(
-        "SELECT max(round_id) + 1 FROM (
-           SELECT min(round_id) AS round_id FROM payout_budget_limit
-           WHERE currency = $1
-           HAVING count(*) > 1 AND count(*) FILTER (WHERE merchant_id IS NULL) = 1
-             AND bool_and(incarnation = (SELECT incarnation FROM payout_control))
-             AND min(round_id) = max(round_id)
-           UNION ALL
-           SELECT round_id FROM payout_usage JOIN payout_total_limit USING (currency)
-           WHERE currency = $1 AND incarnation = (SELECT incarnation FROM payout_control)
-         ) limits
-         HAVING max(round_id) < 9223372036854775807
-           AND count(*) = (SELECT count(DISTINCT currency) FROM payout_budget_limit WHERE currency = $1)
-                        + (SELECT count(*) FROM payout_usage WHERE currency = $1)",
+        "SELECT round_id + 1 FROM payout_usage JOIN payout_total_limit USING (currency)
+         WHERE currency = $1 AND incarnation = (SELECT incarnation FROM payout_control)
+           AND round_id < 9223372036854775807",
     )
     .bind(crate::domain::CURRENCY)
     .fetch_optional(tx)
@@ -707,17 +697,12 @@ impl PayoutRounds for PgReconciliations {
         let Some(round) = next_round(&mut tx).await? else {
             return Ok(false);
         };
-        for advance in [
-            "UPDATE payout_budget_limit SET round_id = $2 WHERE currency = $1",
-            "UPDATE payout_usage SET round_id = $2, round_amount = 0 WHERE currency = $1",
-        ] {
-            sqlx::query(advance)
-                .bind(crate::domain::CURRENCY)
-                .bind(round)
-                .execute(&mut *tx)
-                .await
-                .map_err(failed)?;
-        }
+        sqlx::query("UPDATE payout_usage SET round_id = $2, round_amount = 0 WHERE currency = $1")
+            .bind(crate::domain::CURRENCY)
+            .bind(round)
+            .execute(&mut *tx)
+            .await
+            .map_err(failed)?;
         let recorded = sqlx::query(
             "UPDATE ledger_reconciliation_run r SET payout_round_id = $2
              FROM payout_control c WHERE r.run_id = $1 AND r.run_id = c.deciding_run_id

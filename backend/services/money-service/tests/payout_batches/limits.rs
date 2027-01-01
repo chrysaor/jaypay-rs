@@ -2,7 +2,7 @@ use banking_service::PAYOUT_BATCH_AMOUNT_MAX;
 use serde_json::{Value, json};
 use sqlx::{Connection, PgConnection};
 
-use super::support::{Postgres, generated};
+use super::support::{Postgres, THE_OLD_PAYOUT_TABLES_ARE_DROPPED, generated};
 
 const REQUEST: &str = "public.request_payout_batch_limit(text,text,bigint,bigint[],text,text)";
 const APPROVE: &str = "public.approve_payout_batch_limit(text)";
@@ -301,23 +301,12 @@ async fn both_steps_need_a_global_staff_stop_and_values_of_their_scope() {
 }
 
 #[tokio::test]
-async fn batches_get_no_limit_above_zero_while_payouts_sent_alone_have_one() {
+async fn batches_get_their_limits_once_the_tables_of_the_payouts_sent_alone_are_dropped() {
     let mut ops = Operators::stopped().await;
-    ops.run(
-        "INSERT INTO payout_budget_limit
-         SELECT incarnation, 1, 'KRW', merchant, 1, 1, 1, 1
-         FROM payout_control, (VALUES (NULL::bigint), (42)) AS scope(merchant)",
-    )
-    .await;
-    assert!(
-        refusal(ops.agreed(TOTAL, &[1, 1]).await)
-            .starts_with("The limits of payouts sent one by one")
-    );
-    ops.agreed(TOTAL, &[0, 0]).await.unwrap();
-    ops.run(
-        "UPDATE payout_budget_limit
-         SET round_count = 0, round_amount = 0, unresolved_count = 0, unresolved_amount = 0",
-    )
-    .await;
-    ops.agreed(TOTAL, &[1, 1]).await.unwrap();
+    ops.run(THE_OLD_PAYOUT_TABLES_ARE_DROPPED).await;
+
+    ops.agreed(TOTAL, &[2, 2]).await.unwrap();
+    ops.agreed(DEFAULT, &[1]).await.unwrap();
+
+    assert_eq!(ops.kept().await[0], json!([2, 2]));
 }

@@ -78,7 +78,7 @@ export const refundRefusalReasons: Words = {
   LEDGER_REFUSED: 'The ledger refused the refund',
   CLOSED_BY_STAFF: 'A staff member closed the refund',
   REFUNDS_DISABLED: 'Refunds are switched off for the merchant',
-  REFUND_EVIDENCE_REQUIRED: 'A refund to a payer without a wallet needs a reference to its evidence',
+  REFUND_EVIDENCE_REQUIRED: 'A refund past the window or the count of refunds of a payment needs a reference to its evidence',
   REFUSED_BY_APPROVER: 'The approver refused the refund',
 }
 

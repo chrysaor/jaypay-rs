@@ -1322,3 +1322,56 @@ async fn an_entry_alone_is_not_accepted_before_a_step_asked_the_ledger_for_all_i
     stack.finished(pass).await;
     assert_eq!(stack.counted().await, [0, 1]);
 }
+
+const ADDS_THE_CHECK_OF_A_FINDING: i64 = 15;
+
+async fn on_schema(postgres: &Postgres, name: &str, version: i64) -> PgPool {
+    let maker = PgPool::connect(&postgres.url("wallet")).await.unwrap();
+    sqlx::raw_sql(AssertSqlSafe(format!("CREATE DATABASE {name}")))
+        .execute(&maker)
+        .await
+        .unwrap();
+    let pool = PgPool::connect(&postgres.url(name)).await.unwrap();
+    let mut connection = pool.acquire().await.unwrap();
+    wallet_service::migrations()
+        .run_to(version, &mut *connection)
+        .await
+        .unwrap();
+    drop(connection);
+    pool
+}
+
+async fn check_of_the_id_of_a_finding(pool: &PgPool) -> (bool, bool) {
+    let validated = sqlx::query_scalar(
+        "SELECT convalidated FROM pg_constraint \
+         WHERE conname = 'top_up_ledger_finding_names_what_an_entry_names'",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let refused = sqlx::query(
+        "WITH pass AS (INSERT INTO top_up_ledger_pass DEFAULT VALUES RETURNING pass_id) \
+         INSERT INTO top_up_ledger_finding \
+             (request_id, kind, first_pass_id, last_pass_id, wallet_service, ledger) \
+         SELECT repeat('r', 256), 'MISSING', pass_id, pass_id, 'one', 'other' FROM pass",
+    )
+    .execute(pool)
+    .await
+    .unwrap_err();
+    let refused_by_the_check = refused.as_database_error().unwrap().constraint()
+        == Some("top_up_ledger_finding_names_what_an_entry_names");
+    (validated, refused_by_the_check)
+}
+
+#[tokio::test]
+async fn the_check_of_the_id_of_a_finding_holds_for_new_rows_before_a_later_migration_reads_the_old_ones()
+ {
+    let postgres = Postgres::start().await;
+    let pool = on_schema(&postgres, "findings", ADDS_THE_CHECK_OF_A_FINDING).await;
+    assert_eq!(check_of_the_id_of_a_finding(&pool).await, (false, true));
+
+    wallet_service::migrations().run(&pool).await.unwrap();
+
+    assert_eq!(check_of_the_id_of_a_finding(&pool).await, (true, true));
+    postgres.container.stop().await.unwrap();
+}

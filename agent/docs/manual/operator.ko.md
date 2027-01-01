@@ -32,7 +32,7 @@ Admin의 Reviews에서 요청 ID로 충전을 찾고 Look into it을 눌러 은�
 
 ## operator-refunds | 승인 대기나 수취 지갑이 없는 환불은 어디서 보나요?
 
-Settlement의 `Refunds`를 엽니다. 목록은 상태별로 `GET /settlement/refunds`를 조회합니다. `Waiting for the ledger`는 `REQUESTED`, `The payer has no wallet to receive it`는 `NO_WALLET_TO_RECEIVE`입니다. 두 상태 모두 `Ask the ledger again`이나 `Close without a refund`가 표시될 수 있습니다. 수취 지갑이 없는 건에는 근거 참조가 필요합니다. `Over the limit of a day of the merchant`는 `AWAITING_APPROVAL`이며 환불을 승인하거나 거절할 수 있습니다. 결정 전에 권한과 근거를 확인하세요.
+Settlement의 `Refunds`를 엽니다. 목록은 상태별로 `GET /settlement/refunds`를 조회합니다. `Waiting for the ledger`는 `REQUESTED`이며 `Ask the ledger again`이 표시됩니다. `Over the limit of a day of the merchant`는 `AWAITING_APPROVAL`이며 환불을 승인하거나 거절할 수 있습니다. 결정 전에 권한과 근거를 확인하세요.
 
 근거 · [Refunds.tsx](../../../frontend/apps/settlement/src/screens/Refunds.tsx) · [refund.ts](../../../frontend/apps/settlement/src/api/refund.ts)
 

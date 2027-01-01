@@ -45,7 +45,7 @@ Approval writes the limit and one receipt together. It leaves reservations, unre
 
 ## The limits of payouts that were sent one by one
 
-`payout_budget_limit` holds limits for payouts of one payment. This release sends nothing under them and no release wrote a row. A limit of a batch goes above zero only while all of them are zero and none of those payouts is unresolved, or the database answers `The limits of payouts sent one by one are above zero or one of those payouts is unresolved`.
+`payout_budget_limit` holds limits for payouts of one payment. This release sends nothing under them, reads none of them and no release wrote a row. 0.23.0 let a limit of a batch go above zero only while all of them were zero and none of those payouts was unresolved. Since migration `0116` the approval of a limit of a batch asks neither: migration `0115` refuses a database with one of them above zero and drops what could raise it, and migration `0116` refuses one with [an unresolved payout](old-payouts-before-0-23-0.md#the-migration-of-money-service-0240).
 
 Migration `0115` dropped the two functions that changed them. It ends with `OLD_PAYOUT_LIMITS_ABOVE_ZERO` and drops nothing while one is above zero. Keep money-service on 0.23.0, lower the limit by [the page of 0.23.0](https://github.com/chrysaor/jaypay-rs/blob/v0.23.0/docs/runbooks/payout-budget-limits.md#the-limits-of-payouts-that-were-sent-one-by-one), and run the migration again.
 

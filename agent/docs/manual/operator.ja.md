@@ -32,7 +32,7 @@ Admin の Reviews でリクエスト ID からチャージを探し、Look into 
 
 ## operator-refunds | 承認待ちやウォレット未登録の返金はどこで確認できますか？
 
-Settlement の `Refunds` を開きます。画面は状態を指定して `GET /settlement/refunds` を呼びます。`Waiting for the ledger` は `REQUESTED`、`The payer has no wallet to receive it` は `NO_WALLET_TO_RECEIVE` です。どちらも `Ask the ledger again` または `Close without a refund` が表示される場合があります。受取ウォレットがない場合は参照情報が必須です。`Over the limit of a day of the merchant` は `AWAITING_APPROVAL` で、返金の承認または拒否を選べます。判断前に権限と根拠を確認します。
+Settlement の `Refunds` を開きます。画面は状態を指定して `GET /settlement/refunds` を呼びます。`Waiting for the ledger` は `REQUESTED` で、`Ask the ledger again` が表示されます。`Over the limit of a day of the merchant` は `AWAITING_APPROVAL` で、返金の承認または拒否を選べます。判断前に権限と根拠を確認します。
 
 参照 · [Refunds.tsx](../../../frontend/apps/settlement/src/screens/Refunds.tsx) · [refund.ts](../../../frontend/apps/settlement/src/api/refund.ts)
 

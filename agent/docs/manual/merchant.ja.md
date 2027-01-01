@@ -38,7 +38,7 @@ Node 24 以降のサーバーで `@jaypay/checkout/server` から `createSession
 
 ## merchant-refund-states | 返金が AWAITING_APPROVAL や REFUSED になるのはなぜ？
 
-**Refunds** で状態を読み取ります。`REQUESTED` は依頼の受付、`AWAITING_APPROVAL` は JayPay の担当者による承認待ちです。承認が必要な理由として API が `DAILY_AMOUNT_LIMIT` または `DAILY_COUNT_LIMIT` を返す場合があります。`REFUSED` では `REFUND_WINDOW_EXPIRED`、`REFUNDS_DISABLED`、`REFUNDABLE_AMOUNT_CHANGED` などの拒否理由を確認します。再度依頼する前に理由と支払い詳細を確認してください。`NO_WALLET_TO_RECEIVE` は購入者のウォレットへ返金できていない状態です。支払い ID と返金 ID を添えて JayPay に問い合わせてください。`SUCCEEDED` が完了です。 [返金画面](../../../frontend/apps/web/src/merchant/Refunds.tsx) · [返金 API 契約](../../../docs/api-contract.md) · [返金の状態](../../../docs/flow-states.md)
+**Refunds** で状態を読み取ります。`REQUESTED` は依頼の受付、`AWAITING_APPROVAL` は JayPay の担当者による承認待ちです。承認が必要な理由として API が `DAILY_AMOUNT_LIMIT` または `DAILY_COUNT_LIMIT` を返す場合があります。`REFUSED` では `REFUND_WINDOW_EXPIRED`、`REFUNDS_DISABLED`、`REFUNDABLE_AMOUNT_CHANGED` などの拒否理由を確認します。再度依頼する前に理由と支払い詳細を確認してください。`SUCCEEDED` が完了です。 [返金画面](../../../frontend/apps/web/src/merchant/Refunds.tsx) · [返金 API 契約](../../../docs/api-contract.md) · [返金の状態](../../../docs/flow-states.md)
 
 ## merchant-webhook-setup | 返金 Webhook を安全に受け取るには？
 

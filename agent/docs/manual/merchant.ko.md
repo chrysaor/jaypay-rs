@@ -38,7 +38,7 @@ Node 24 이상인 서버에서 `@jaypay/checkout/server`의 `createSession`, `fi
 
 ## merchant-refund-states | 환불이 AWAITING_APPROVAL 또는 REFUSED로 표시되는 이유는?
 
-**Refunds**에서 상태를 확인하세요. `REQUESTED`는 환불 요청이 접수됐고, `AWAITING_APPROVAL`은 JayPay 운영자의 결정을 기다린다는 뜻입니다. API는 승인 필요 사유로 `DAILY_AMOUNT_LIMIT` 또는 `DAILY_COUNT_LIMIT`를 반환할 수 있습니다. `REFUSED`인 경우 `REFUND_WINDOW_EXPIRED`, `REFUNDS_DISABLED`, `REFUNDABLE_AMOUNT_CHANGED` 같은 거절 사유를 살펴보세요. 다시 요청하기 전에 거절 이유와 결제 내역을 확인하세요. `NO_WALLET_TO_RECEIVE`는 구매자의 지갑에 환불 금액을 넣지 못한 상태입니다. 결제 ID와 환불 ID를 준비해 JayPay에 문의하세요. `SUCCEEDED`는 완료 상태입니다. [환불 화면](../../../frontend/apps/web/src/merchant/Refunds.tsx) · [환불 API 계약](../../../docs/api-contract.md) · [환불 상태](../../../docs/flow-states.md)
+**Refunds**에서 상태를 확인하세요. `REQUESTED`는 환불 요청이 접수됐고, `AWAITING_APPROVAL`은 JayPay 운영자의 결정을 기다린다는 뜻입니다. API는 승인 필요 사유로 `DAILY_AMOUNT_LIMIT` 또는 `DAILY_COUNT_LIMIT`를 반환할 수 있습니다. `REFUSED`인 경우 `REFUND_WINDOW_EXPIRED`, `REFUNDS_DISABLED`, `REFUNDABLE_AMOUNT_CHANGED` 같은 거절 사유를 살펴보세요. 다시 요청하기 전에 거절 이유와 결제 내역을 확인하세요. `SUCCEEDED`는 완료 상태입니다. [환불 화면](../../../frontend/apps/web/src/merchant/Refunds.tsx) · [환불 API 계약](../../../docs/api-contract.md) · [환불 상태](../../../docs/flow-states.md)
 
 ## merchant-webhook-setup | 환불 웹훅을 안전하게 받으려면?
 

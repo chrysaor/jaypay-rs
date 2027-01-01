@@ -382,6 +382,9 @@ pub async fn ledger_service_on(database: Database) -> Router {
     .service
 }
 
+pub const THE_OLD_PAYOUT_TABLES_ARE_DROPPED: &str = "DROP TABLE payout_evidence_hold, payout_cancellation, \
+     payout_return, payout_movement, payout_reservation, payout_budget_limit";
+
 pub fn sealed_draft(batch: &str, merchant: i64, day: &str, amount: i64, payments: i64) -> String {
     format!(
         "INSERT INTO payout_batch_draft (batch_id, merchant_id, currency, payout_day, day_ends_at, account_id, \
@@ -890,15 +893,6 @@ impl Money {
         let (status, body) = self.get("/ledger/reconciliation").await;
         assert_eq!(status, StatusCode::OK, "{body}");
         body
-    }
-
-    pub async fn prove_the_payouts_recorded_before(&self) -> (u64, u64) {
-        let round = self
-            .ledger
-            .prove_the_payouts_recorded_before(100)
-            .await
-            .unwrap();
-        (round.proved, round.unproven)
     }
 
     pub async fn count(&self, sql: &'static str, bound: &str) -> i64 {

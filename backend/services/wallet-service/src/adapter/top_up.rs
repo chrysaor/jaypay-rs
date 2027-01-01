@@ -121,7 +121,6 @@ impl TopUpOrder {
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Failure {
     MemberNotConfirmed,
-    #[serde(alias = "NoBankAccount")]
     BankAccountNotConfirmed,
     RequestIdReused,
     ChargeRefused,

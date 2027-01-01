@@ -472,27 +472,20 @@ async fn a_payout_names_a_request_only_when_it_was_paid_again_and_its_recovery_n
         }))
         .await;
     stack.money.payout_confirmed_as_0_22_0_did("71").await;
-    for (path, body) in [
-        (
-            "/ledger/bank-claims/paid-twice",
-            json!({
-                "requestId": requested(2),
-                "paymentId": "71",
-                "merchantId": merchant,
-                "amount": 2910,
-            }),
-        ),
-        (
-            "/ledger/bank-claims/recover",
-            json!({
-                "requestId": requested(2),
-                "staff": "kim",
-                "reasonCode": "CONFIRMED_WITH_THE_OTHER_SIDE",
-                "reason": "The merchant sent the second payout back",
-                "reference": "BANK-STATEMENT-1209",
-            }),
-        ),
-    ] {
+    stack
+        .money
+        .paid_twice_as_0_23_0_booked_it("71", &merchant, &requested(2), 2910)
+        .await;
+    for (path, body) in [(
+        "/ledger/bank-claims/recover",
+        json!({
+            "requestId": requested(2),
+            "staff": "kim",
+            "reasonCode": "CONFIRMED_WITH_THE_OTHER_SIDE",
+            "reason": "The merchant sent the second payout back",
+            "reference": "BANK-STATEMENT-1209",
+        }),
+    )] {
         stack.told_to_money(path, &body.to_string()).await;
     }
 

@@ -998,7 +998,6 @@ fn a_late_hold_stays_open_when_one_thing_is_not_as_recorded() {
 fn posted(entry: &Entry) -> Posted<'_> {
     Posted {
         entry,
-        reserved_as: None,
         refunds: None,
         returned_as: None,
     }

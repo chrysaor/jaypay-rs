@@ -3,7 +3,7 @@ use super::{
     days::KEPT_AS_THE_FIRST,
     inside::given_up,
     pairing::{turned, until},
-    seeded::{Flows, days, made, seeds},
+    seeded::{days, made, seeds},
     *,
 };
 
@@ -138,18 +138,16 @@ async fn days_judged_one_two_or_three_items_at_once_get_the_results_of_days_judg
 #[tokio::test]
 async fn seeded_days_judged_one_item_at_once_get_the_results_of_days_judged_at_once() {
     for seed in seeds(2) {
-        for flows in [Flows::ThatSettle, Flows::WithPayoutsSentBackOrHeld] {
-            let played = made(seed, days(7), flows, None);
-            let told = format!("seed {seed} {flows:?}");
-            let ((at_once, _), (one_by_one, _)) =
-                tokio::join!(played.played_out(QUICK), played.played_out(reading(1)));
-            let expected = at_once.every_result().await;
-            assert!(!expected.is_empty(), "{told}");
-            assert_eq!(one_by_one.every_result().await, expected, "{told}");
-            at_once
-                .reading_another_number_at_once_adds_no_result(&told)
-                .await;
-        }
+        let played = made(seed, days(7), None);
+        let told = format!("seed {seed}");
+        let ((at_once, _), (one_by_one, _)) =
+            tokio::join!(played.played_out(QUICK), played.played_out(reading(1)));
+        let expected = at_once.every_result().await;
+        assert!(!expected.is_empty(), "{told}");
+        assert_eq!(one_by_one.every_result().await, expected, "{told}");
+        at_once
+            .reading_another_number_at_once_adds_no_result(&told)
+            .await;
     }
 }
 

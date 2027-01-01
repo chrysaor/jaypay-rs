@@ -40,6 +40,7 @@
     "payout_control": 85,
     "payout_control_of_a_new_database": 20,
     "payout_obligations": 305,
+    "payout_proof_removed_in_0_24_0": 5,
     "persistence": 9,
     "posting_xid": 29,
     "privileges": 15,

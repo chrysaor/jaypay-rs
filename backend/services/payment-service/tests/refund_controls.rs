@@ -14,7 +14,6 @@ const OPERATOR: &str = "operator-1";
 const SECOND_OPERATOR: &str = "operator-2";
 
 struct Paid {
-    payer: String,
     merchant: String,
     credential: String,
     payment_id: i64,
@@ -69,7 +68,6 @@ async fn paid_to(service: &Payment, merchant: &str) -> Paid {
     let (status, key) = issued(service, merchant, None).await;
     assert_eq!(status, StatusCode::OK, "{key}");
     Paid {
-        payer,
         merchant: merchant.to_owned(),
         credential: key["key"].as_str().unwrap().to_owned(),
         payment_id: answer["paymentId"].as_i64().unwrap(),
@@ -653,8 +651,7 @@ async fn a_key_refunds_only_with_the_refund_scope_and_a_key_issued_before_scopes
 }
 
 #[tokio::test]
-async fn an_operator_refunds_past_the_window_or_to_a_payer_without_a_wallet_only_with_a_reference()
-{
+async fn an_operator_refunds_past_the_window_only_with_a_reference() {
     let service = Payment::start().await;
     let paid = paid(&service).await;
     sqlx::query(
@@ -699,44 +696,6 @@ async fn an_operator_refunds_past_the_window_or_to_a_payer_without_a_wallet_only
         (&answer["refundStatus"], &answer["reference"]),
         (&json!("SUCCEEDED"), &json!("police-report-9"))
     );
-
-    let later = paid_to(&service, &paid.merchant).await;
-    service.jaypay.with(|ledger| {
-        ledger.payers_without_wallet.insert(later.payer.clone());
-    });
-    let (status, answer) = refund_by_key(
-        &service,
-        &later.credential,
-        later.payment_id,
-        json!({"amount": 1000, "reason": "DUPLICATE"}),
-    )
-    .await;
-    assert_eq!(status, StatusCode::CREATED, "{answer}");
-    assert_eq!(answer["refundStatus"], "NO_WALLET_TO_RECEIVE");
-    let refund_id = answer["refundId"].as_i64().unwrap();
-    for action in ["close", "ask-again"] {
-        let (status, answer) = staff_posts(
-            &service,
-            Some(OPERATOR),
-            &format!("/settlement/refunds/{refund_id}/{action}"),
-            json!({"reasonCode": "CUSTOMER_REQUEST", "reason": "the payer closed the account"}),
-        )
-        .await;
-        assert_eq!(
-            (status, &answer["error"]),
-            (StatusCode::CONFLICT, &json!("REFUND_EVIDENCE_REQUIRED")),
-            "{action}"
-        );
-    }
-    let (status, closed) = staff_posts(
-        &service,
-        Some(OPERATOR),
-        &format!("/settlement/refunds/{refund_id}/close"),
-        json!({"reasonCode": "CUSTOMER_REQUEST", "reason": "the payer closed the account", "reference": "call-2026-12-07"}),
-    )
-    .await;
-    assert_eq!(status, StatusCode::OK, "{closed}");
-    assert_eq!(closed["refusalReason"], "CLOSED_BY_STAFF");
 }
 
 async fn status_of_refund(service: &Payment, refund_id: i64) -> String {

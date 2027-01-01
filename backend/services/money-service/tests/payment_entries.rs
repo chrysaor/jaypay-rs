@@ -1111,11 +1111,9 @@ async fn the_entries_of_a_payout_are_told_with_their_payment_and_change_nothing_
     money.payout_recorded(&payout).await;
     money.payout_confirmed_as_0_22_0_did("1").await;
     for transfer in ["second-transfer", "third-transfer"] {
-        let twice = json!({"requestId": transfer, "paymentId": "1", "merchantId": merchant, "amount": sent});
-        let (status, claimed) = money
-            .post_json("/ledger/bank-claims/paid-twice", &twice.to_string())
+        money
+            .paid_twice_as_0_23_0_booked_it("1", &merchant, transfer, sent)
             .await;
-        assert_eq!(status, StatusCode::OK, "{claimed}");
     }
     let recovery = json!({
         "requestId": "second-transfer", "staff": "operator-kim",

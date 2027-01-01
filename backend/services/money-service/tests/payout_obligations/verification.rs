@@ -160,18 +160,18 @@ async fn try_publish(money: &Money, run: &Run) -> Result<bool, sqlx::Error> {
         .execute(&mut *tx)
         .await?;
     let limits = sqlx::query(
-        "UPDATE payout_budget_limit SET round_id = round_id + 1
+        "UPDATE payout_usage SET round_id = round_id + 1
          WHERE incarnation = (SELECT incarnation FROM payout_control) AND currency = 'KRW'",
     )
     .execute(&mut *tx)
     .await?;
-    assert_eq!(limits.rows_affected(), 2);
+    assert_eq!(limits.rows_affected(), 1);
     tx.commit().await?;
     Ok(true)
 }
 
 pub(super) async fn rounds(money: &Money) -> Vec<i64> {
-    sqlx::query_scalar("SELECT round_id FROM payout_budget_limit ORDER BY merchant_id")
+    sqlx::query_scalar("SELECT round_id FROM payout_usage")
         .fetch_all(money.owner.pool())
         .await
         .unwrap()
@@ -187,14 +187,14 @@ async fn a_deciding_run_holds_new_entries_before_the_deadline() {
     approve_limit(&money, Some(&merchant), 1).await;
     let run = begin_run(&money).await;
     assert!(!publish(&money, &run).await);
-    assert_eq!(rounds(&money).await, [1, 1]);
+    assert_eq!(rounds(&money).await, [1]);
     let (status, body) = payout(&money, &second, PRICE).await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     assert_eq!(body["error"], "PAYOUTS_BLOCKED");
     assert_eq!(entries_of(&money, &second).await, 0);
     complete(&money, &run, "PASS").await;
     assert!(publish(&money, &run).await);
-    assert_eq!(rounds(&money).await, [2, 2]);
+    assert_eq!(rounds(&money).await, [2]);
     assert_eq!(payout(&money, &second, PRICE).await.0, StatusCode::OK);
 }
 
@@ -213,7 +213,7 @@ async fn a_mismatch_or_a_stale_pass_keeps_the_hold_and_both_limits() {
         let before = control(&money).await;
         assert!(!publish(&money, &run).await);
         assert_eq!(control(&money).await, before);
-        assert_eq!(rounds(&money).await, [1, 1]);
+        assert_eq!(rounds(&money).await, [1]);
         let open: bool =
             sqlx::query_scalar("SELECT closed_at IS NULL FROM payout_block WHERE block_id = $1")
                 .bind(run.block)
@@ -243,7 +243,7 @@ async fn an_interrupted_run_keeps_the_gate_until_a_fresh_verification_publishes_
     .unwrap();
     assert_eq!(abandoned.rows_affected(), 1);
     assert!(!publish(&money, &old).await);
-    assert_eq!(rounds(&money).await, [1, 1]);
+    assert_eq!(rounds(&money).await, [1]);
     let mut hold = money.owner.begin().await.unwrap();
     sqlx::query("LOCK TABLE verification_owner IN SHARE MODE")
         .execute(&mut *hold)
@@ -287,7 +287,7 @@ async fn an_interrupted_run_keeps_the_gate_until_a_fresh_verification_publishes_
     assert!(publish(&money, &next).await);
     assert!(!publish(&money, &old).await);
     assert!(!publish(&money, &next).await);
-    assert_eq!(rounds(&money).await, [2, 2]);
+    assert_eq!(rounds(&money).await, [2]);
     assert_eq!(payout(&money, &second, PRICE).await.0, StatusCode::OK);
 }
 
@@ -309,7 +309,7 @@ async fn a_matching_pass_from_another_run_cannot_release_the_owners_hold() {
     assert_ne!(other.id, owner.id);
     complete(&money, &other, "PASS").await;
     assert!(!publish(&money, &other).await);
-    assert_eq!(rounds(&money).await, [1, 1]);
+    assert_eq!(rounds(&money).await, [1]);
     assert_eq!(control(&money).await, before);
     let open: bool =
         sqlx::query_scalar("SELECT closed_at IS NULL FROM payout_block WHERE block_id = $1")
@@ -319,7 +319,7 @@ async fn a_matching_pass_from_another_run_cannot_release_the_owners_hold() {
             .unwrap();
     assert!(open);
     assert!(publish(&money, &owner).await);
-    assert_eq!(rounds(&money).await, [2, 2]);
+    assert_eq!(rounds(&money).await, [2]);
 }
 
 const YEAR: u64 = 365 * 24 * 60 * 60;
@@ -359,7 +359,7 @@ async fn deciding_slot_holds_new_writes_but_keeps_ledger_reads() {
     assert_eq!(entries_of(&money, &fresh).await, 0);
     assert_eq!(money.get("/ledger/reconciliation").await.0, StatusCode::OK);
     assert_eq!(deciding_owner(&money).await, Some(claim.run_id));
-    assert_eq!(rounds(&money).await, [1, 1]);
+    assert_eq!(rounds(&money).await, [1]);
     assert!(claim.left() > Duration::ZERO);
 }
 
@@ -428,7 +428,7 @@ async fn deciding_slots_compete_for_one_owner_and_a_failed_read_keeps_the_hold()
             .is_none()
     );
     assert_eq!(deciding_owner(&money).await, Some(winner.run_id));
-    assert_eq!(rounds(&money).await, [1, 1]);
+    assert_eq!(rounds(&money).await, [1]);
     assert_eq!(payout(&money, &fresh, PRICE).await.0, StatusCode::CONFLICT);
     assert_eq!(entries_of(&money, &fresh).await, 0);
     assert!(
@@ -462,7 +462,7 @@ async fn deciding_slot_commit_failure_rolls_back_the_owner_control_and_run() {
     assert!(store.claim_deciding_slot(SLOT, BUDGET).await.is_err());
     assert_eq!(deciding_owner(&money).await, None);
     assert_eq!(control(&money).await, before);
-    assert_eq!(rounds(&money).await, [1, 1]);
+    assert_eq!(rounds(&money).await, [1]);
     sqlx::query("DROP TRIGGER fail_claim ON payout_control")
         .execute(money.owner.pool())
         .await
@@ -593,7 +593,7 @@ async fn verified_round_a_clean_owner_advances_both_limits_once() {
     let held = control(&money).await;
     assert!(!store.publish_deciding_round(claim.run_id).await.unwrap());
     checked_pass(store, &claim).await;
-    assert_eq!(rounds(&money).await, [1, 1]);
+    assert_eq!(rounds(&money).await, [1]);
     let (one, two) = tokio::join!(
         store.publish_deciding_round(claim.run_id),
         peer.store().publish_deciding_round(claim.run_id)
@@ -603,7 +603,7 @@ async fn verified_round_a_clean_owner_advances_both_limits_once() {
     assert_eq!(deciding_owner(&money).await, None);
     assert_eq!(control(&money).await.revision, held.revision + 1);
     assert_eq!(published_round(store, claim.run_id).await, Some(2));
-    assert_eq!(rounds(&money).await, [2, 2]);
+    assert_eq!(rounds(&money).await, [2]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -657,10 +657,9 @@ async fn limits_without_entries() -> (
     let store = instance(&postgres.database().await);
     let peer = instance(&postgres.database().await);
     sqlx::raw_sql(
-        "INSERT INTO payout_budget_limit (incarnation, round_id, currency, merchant_id, round_count,
-              round_amount, unresolved_count, unresolved_amount)
-         SELECT incarnation, 1, 'KRW', merchant, 0, 0, 0, 0 FROM payout_control
-         CROSS JOIN (VALUES (NULL::bigint), (1)) AS merchants(merchant)",
+        "INSERT INTO payout_usage (currency, incarnation, round_id, round_amount, unresolved_amount)
+         SELECT 'KRW', incarnation, 1, 0, 0 FROM payout_control;
+         INSERT INTO payout_total_limit (currency, round_amount, unresolved_amount) VALUES ('KRW', 0, 0)",
     )
     .execute(owner.pool())
     .await
@@ -743,9 +742,12 @@ async fn recover_with_gap(another_closes: bool) {
     assert!(peer.publish_deciding_round(fresh.run_id).await.unwrap());
     assert_eq!(held().await, None);
     assert_eq!(published_round(&store, fresh.run_id).await, Some(2));
-    let limits: Vec<(i64,i64,i64,i64,i64)> = sqlx::query_as("SELECT round_id, round_count, round_amount, unresolved_count, unresolved_amount FROM payout_budget_limit")
-        .fetch_all(owner.pool()).await.unwrap();
-    assert_eq!(limits, [(2, 0, 0, 0, 0); 2]);
+    let used: Vec<(i64, i64, i64)> =
+        sqlx::query_as("SELECT round_id, round_amount, unresolved_amount FROM payout_usage")
+            .fetch_all(owner.pool())
+            .await
+            .unwrap();
+    assert_eq!(used, [(2, 0, 0)]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -761,22 +763,22 @@ async fn verified_round_an_unrelated_pass_or_a_later_stop_cannot_publish() {
     assert!(!store.publish_deciding_round(claim.run_id).await.unwrap());
     assert_eq!(published_round(store, claim.run_id).await, None);
     assert_eq!(deciding_owner(&money).await, Some(claim.run_id));
-    assert_eq!(rounds(&money).await, [1, 1]);
+    assert_eq!(rounds(&money).await, [1]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn verified_round_a_split_round_or_expired_pass_keeps_the_hold() {
+async fn verified_round_a_round_of_another_restore_or_an_expired_pass_keeps_the_hold() {
     let money = enforcing().await;
     let claim = ready_to_publish(&money).await;
     let store = money.reconciliations.store();
-    sqlx::query("UPDATE payout_budget_limit SET round_id = 2 WHERE merchant_id IS NOT NULL")
+    sqlx::query("UPDATE payout_usage SET incarnation = gen_random_uuid()")
         .execute(money.owner.pool())
         .await
         .unwrap();
     assert!(!store.publish_deciding_round(claim.run_id).await.unwrap());
-    assert_eq!(rounds(&money).await, [2, 1]);
+    assert_eq!(rounds(&money).await, [1]);
     assert_eq!(published_round(store, claim.run_id).await, None);
-    sqlx::query("UPDATE payout_budget_limit SET round_id = 1")
+    sqlx::query("UPDATE payout_usage SET incarnation = (SELECT incarnation FROM payout_control)")
         .execute(money.owner.pool())
         .await
         .unwrap();
@@ -785,11 +787,11 @@ async fn verified_round_a_split_round_or_expired_pass_keeps_the_hold() {
     assert!(!store.publish_deciding_round(claim.run_id).await.unwrap());
     assert_eq!(deciding_owner(&money).await, Some(claim.run_id));
     assert_eq!(published_round(store, claim.run_id).await, None);
-    assert_eq!(rounds(&money).await, [1, 1]);
+    assert_eq!(rounds(&money).await, [1]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn verified_round_publication_commit_failure_rolls_back_the_audit_and_both_limits() {
+async fn verified_round_publication_commit_failure_rolls_back_the_audit_and_the_round() {
     let money = enforcing().await;
     let claim = ready_to_publish(&money).await;
     let store = money.reconciliations.store();
@@ -797,7 +799,7 @@ async fn verified_round_publication_commit_failure_rolls_back_the_audit_and_both
     sqlx::raw_sql(
         "CREATE FUNCTION fail_round() RETURNS trigger LANGUAGE plpgsql AS $$
          BEGIN RAISE EXCEPTION 'round commit failed'; END; $$;
-         CREATE CONSTRAINT TRIGGER fail_round AFTER UPDATE ON payout_budget_limit
+         CREATE CONSTRAINT TRIGGER fail_round AFTER UPDATE ON payout_usage
          DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION fail_round()",
     )
     .execute(money.owner.pool())
@@ -807,19 +809,19 @@ async fn verified_round_publication_commit_failure_rolls_back_the_audit_and_both
     assert_eq!(deciding_owner(&money).await, Some(claim.run_id));
     assert_eq!(control(&money).await, before);
     assert_eq!(published_round(store, claim.run_id).await, None);
-    assert_eq!(rounds(&money).await, [1, 1]);
-    sqlx::query("DROP TRIGGER fail_round ON payout_budget_limit")
+    assert_eq!(rounds(&money).await, [1]);
+    sqlx::query("DROP TRIGGER fail_round ON payout_usage")
         .execute(money.owner.pool())
         .await
         .unwrap();
     assert!(store.publish_deciding_round(claim.run_id).await.unwrap());
     assert!(!store.publish_deciding_round(claim.run_id).await.unwrap());
-    assert_eq!(rounds(&money).await, [2, 2]);
+    assert_eq!(rounds(&money).await, [2]);
     assert_eq!(published_round(store, claim.run_id).await, Some(2));
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn verified_round_a_real_ledger_mismatch_keeps_the_hold_and_both_limits() {
+async fn verified_round_a_real_ledger_mismatch_keeps_the_hold_and_the_round() {
     let money = enforcing().await;
     approve_limit(&money, None, 1).await;
     approve_limit(&money, Some(&new_member()), 1).await;
@@ -852,7 +854,7 @@ async fn verified_round_a_real_ledger_mismatch_keeps_the_hold_and_both_limits() 
     assert!(!store.publish_deciding_round(claim.run_id).await.unwrap());
     assert_eq!(published_round(store, claim.run_id).await, None);
     assert_eq!(deciding_owner(&money).await, Some(claim.run_id));
-    assert_eq!(rounds(&money).await, [1, 1]);
+    assert_eq!(rounds(&money).await, [1]);
 }
 
 async fn expire_pass(money: &Money, run: i64, deadline: bool) {
@@ -902,7 +904,7 @@ async fn fresh_verification_one_successor_of_an_expired_pass_must_read_again() {
     assert_eq!(deciding_owner(&money).await, Some(fresh.run_id));
     assert_eq!(control(&money).await.revision, held.revision + 1);
     assert!(!store.publish_deciding_round(fresh.run_id).await.unwrap());
-    assert_eq!(rounds(&money).await, [1, 1]);
+    assert_eq!(rounds(&money).await, [1]);
     let pending = paid_by(&money, &new_member(), PRICE).await;
     assert_eq!(
         payout(&money, &pending, PRICE).await.0,
@@ -917,7 +919,7 @@ async fn fresh_verification_one_successor_of_an_expired_pass_must_read_again() {
     assert!(!store.publish_deciding_round(old.run_id).await.unwrap());
     assert_eq!(published_round(store, old.run_id).await, None);
     assert_eq!(published_round(store, fresh.run_id).await, Some(2));
-    assert_eq!(rounds(&money).await, [2, 2]);
+    assert_eq!(rounds(&money).await, [2]);
     assert_eq!(deciding_owner(&money).await, None);
 }
 
@@ -944,7 +946,7 @@ async fn fresh_verification_old_evidence_before_the_deadline_survives_a_failed_t
     );
     assert_eq!(control(&money).await, held);
     assert_eq!(deciding_owner(&money).await, Some(old.run_id));
-    assert_eq!(rounds(&money).await, [1, 1]);
+    assert_eq!(rounds(&money).await, [1]);
     sqlx::query("DROP TRIGGER fail_takeover ON payout_control")
         .execute(money.owner.pool())
         .await
@@ -956,7 +958,7 @@ async fn fresh_verification_old_evidence_before_the_deadline_survives_a_failed_t
         .unwrap();
     checked_pass(store, &fresh).await;
     assert!(store.publish_deciding_round(fresh.run_id).await.unwrap());
-    assert_eq!(rounds(&money).await, [2, 2]);
+    assert_eq!(rounds(&money).await, [2]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -977,7 +979,7 @@ async fn fresh_verification_an_expired_pass_cannot_cross_a_restore() {
             .is_none()
     );
     assert_eq!(deciding_owner(&money).await, Some(old.run_id));
-    assert_eq!(rounds(&money).await, [1, 1]);
+    assert_eq!(rounds(&money).await, [1]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1043,7 +1045,7 @@ async fn fresh_verification_a_future_completion_is_not_a_reason_to_replace_the_o
             .is_none()
     );
     assert_eq!(deciding_owner(&money).await, Some(old.run_id));
-    assert_eq!(rounds(&money).await, [1, 1]);
+    assert_eq!(rounds(&money).await, [1]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1064,9 +1066,9 @@ async fn fresh_verification_a_pass_finished_just_after_deadline_only_allows_a_ne
         .unwrap()
         .expect("A late finish needs fresh verification");
     assert_eq!(deciding_owner(&money).await, Some(fresh.run_id));
-    assert_eq!(rounds(&money).await, [1, 1]);
+    assert_eq!(rounds(&money).await, [1]);
     assert!(!store.publish_deciding_round(fresh.run_id).await.unwrap());
     checked_pass(store, &fresh).await;
     assert!(store.publish_deciding_round(fresh.run_id).await.unwrap());
-    assert_eq!(rounds(&money).await, [2, 2]);
+    assert_eq!(rounds(&money).await, [2]);
 }
