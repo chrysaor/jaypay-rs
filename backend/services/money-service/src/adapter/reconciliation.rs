@@ -63,13 +63,13 @@ const ONE_REQUEST_STARTS_AT_A_TIME: &str =
 const SHARED_RUN: &str = "\
 SELECT newest.run_id FROM ( \
   SELECT run_id, result, scope, algorithm_version, observed_incarnation, ended_at FROM ledger_reconciliation_run \
-  WHERE outcome = 'COMPLETED' AND ($1::bigint IS NULL OR run_id = $1) \
+  WHERE outcome = 'COMPLETED' \
   ORDER BY read_at DESC, run_id DESC LIMIT 1 \
 ) newest JOIN payout_control control ON control.incarnation = newest.observed_incarnation \
-WHERE newest.result = 'PASS' AND newest.scope = 'CLEAN' AND newest.algorithm_version = $2 \
-  AND newest.ended_at BETWEEN clock_timestamp() - make_interval(secs => $3) AND clock_timestamp() \
+WHERE newest.result = 'PASS' AND newest.scope = 'CLEAN' AND newest.algorithm_version = $1 \
+  AND newest.ended_at BETWEEN clock_timestamp() - make_interval(secs => $2) AND clock_timestamp() \
   AND NOT EXISTS (SELECT 1 FROM ledger_reconciliation_finding finding \
-    WHERE finding.run_id = newest.run_id AND finding.invariant = $4)";
+    WHERE finding.run_id = newest.run_id AND finding.invariant = $3)";
 
 const RUNNING_RUN: &str = "\
 SELECT run_id, extract(epoch FROM deadline_at - clock_timestamp())::float8 AS ends_within \
@@ -985,11 +985,9 @@ impl PgReconciliations {
     async fn shared_by(
         &self,
         connection: &mut PgConnection,
-        run_id: Option<i64>,
         shared_for: Duration,
     ) -> Result<Option<i64>, StoreFailed> {
         sqlx::query_scalar(SHARED_RUN)
-            .bind(run_id)
             .bind(RECONCILIATION_ALGORITHM)
             .bind(seconds(shared_for))
             .bind(Invariant::ReservedDiffers.name())
@@ -1636,7 +1634,7 @@ impl ReconciliationBooks for PgReconciliations {
             .execute(&mut *transaction)
             .await
             .map_err(failed)?;
-        if let Some(run_id) = self.shared_by(&mut transaction, None, shared_for).await? {
+        if let Some(run_id) = self.shared_by(&mut transaction, shared_for).await? {
             transaction.commit().await.map_err(failed)?;
             return Ok(Begun::Kept(Box::new(self.answer_of(run_id).await?)));
         }
@@ -1658,13 +1656,9 @@ impl ReconciliationBooks for PgReconciliations {
         Ok(Begun::Claimed(self.claimed(run_id, started, budget)))
     }
 
-    async fn shared(
-        &self,
-        run_id: Option<i64>,
-        shared_for: Duration,
-    ) -> Result<Option<OnDemand>, StoreFailed> {
+    async fn shared(&self, shared_for: Duration) -> Result<Option<OnDemand>, StoreFailed> {
         let mut connection = self.writes.acquire().await.map_err(failed)?;
-        let shared = self.shared_by(&mut connection, run_id, shared_for).await?;
+        let shared = self.shared_by(&mut connection, shared_for).await?;
         drop(connection);
         match shared {
             Some(run_id) => self.answer_of(run_id).await.map(Some),

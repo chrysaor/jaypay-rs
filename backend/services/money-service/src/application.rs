@@ -2557,7 +2557,6 @@ pub trait ReconciliationBooks: PayoutRounds + Send + Sync + 'static {
 
     fn shared(
         &self,
-        run_id: Option<i64>,
         shared_for: Duration,
     ) -> impl Future<Output = Result<Option<OnDemand>, StoreFailed>> + Send;
 
@@ -2873,8 +2872,7 @@ impl<S: ReconciliationBooks> LedgerReconciliations<S> {
         if freshness == Freshness::Shared && self.nothing_read_here() {
             let shared_for = self.timing.asked.shared_for;
             let answer =
-                match tokio::time::timeout_at(deadline.into(), self.store.shared(None, shared_for))
-                    .await
+                match tokio::time::timeout_at(deadline.into(), self.store.shared(shared_for)).await
                 {
                     Ok(Ok(newest)) => newest.map(Ok),
                     Ok(Err(StoreFailed)) => Some(Err(ReadRefused::Failed)),
@@ -3125,7 +3123,7 @@ impl<S: ReconciliationBooks> LedgerReconciliations<S> {
                 RunOutcome::Completed => {
                     return self
                         .store
-                        .shared(Some(run.run_id), self.timing.asked.shared_for)
+                        .shared(self.timing.asked.shared_for)
                         .await
                         .map_err(|StoreFailed| ReadRefused::Failed);
                 }
