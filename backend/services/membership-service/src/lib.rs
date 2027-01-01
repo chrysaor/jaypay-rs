@@ -61,15 +61,26 @@ async fn membership_cipher(metrics: &Metrics) -> Result<Aes, Box<dyn Error>> {
     const KEY: &str = "MEMBERSHIP_ENCRYPTION_KEY";
     const ENVIRONMENT: &str = "MEMBERSHIP_KEY_ENVIRONMENT";
     const FIXTURE: &str = "MEMBERSHIP_KEY_FIXTURE";
+    const SECRET_NAME: &str = "MEMBERSHIP_KEY_NAME";
+    const SECRET_UID: &str = "MEMBERSHIP_KEY_UID";
     let present = |name| env::var_os(name).is_some();
+    let vault = present("VAULT_ADDR") || present("VAULT_TOKEN");
+    let named = present(SECRET_NAME) || present(SECRET_UID);
     match env::var("MEMBERSHIP_KEY_SOURCE").as_deref() {
-        Ok("aws") if !present("VAULT_ADDR") && !present("VAULT_TOKEN") => Ok(Aes::verified(
+        Ok("kubernetes") if !vault && !present(KEY) => Ok(adapter::secret::verified(
+            &config::required(ENVIRONMENT)?,
+            &config::required(SECRET_NAME)?,
+            &config::required(SECRET_UID)?,
+            &config::required(FIXTURE)?,
+        )
+        .await?),
+        Ok("aws") if !vault && !named => Ok(Aes::verified(
             &config::required(KEY)?,
             &config::required(ENVIRONMENT)?,
             &config::required(FIXTURE)?,
         )?),
         Ok("vault") | Err(env::VarError::NotPresent)
-            if ![KEY, ENVIRONMENT, FIXTURE].into_iter().any(present) =>
+            if !named && ![KEY, ENVIRONMENT, FIXTURE].into_iter().any(present) =>
         {
             let vault = VaultSettings::from_env()?;
             vault_cipher(&vault, metrics.clone(), REQUEST_TIMEOUT).await
