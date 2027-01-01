@@ -122,4 +122,5 @@ One file for each bug that was worth learning from, in the format of [the Java v
 | 2026-12-31 | [A run without a number left a handover asked for good](2026-12-31-a-run-without-a-number-left-a-handover-asked-for-good.md) | [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073) |
 | 2026-12-31 | [Image intake returned the state before the watch trigger](2026-12-31-image-intake-returned-the-state-before-the-watch-trigger.md) | [#1021](https://github.com/chrysaor/jaypay-rs/issues/1021) |
 | 2026-12-31 | [The rehearsal took the first attempt for the one that paid](2026-12-31-the-rehearsal-took-the-first-attempt-for-the-one-that-paid.md) | [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073) |
+| 2027-01-01 | [The ZAP scan took a sentence of the developer guide for a comment](2027-01-01-the-zap-scan-took-a-sentence-of-the-guide-for-a-comment.md) | [#1222](https://github.com/chrysaor/jaypay-rs/issues/1222) |
 | 2027-01-01 | [The developer site described a checkout limit on Compose](2027-01-01-checkout-limit-on-compose.md) | [#1222](https://github.com/chrysaor/jaypay-rs/issues/1222) |
