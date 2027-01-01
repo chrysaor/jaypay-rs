@@ -61,6 +61,8 @@ A command to money-service can be committed and its answer lost, when the proces
 
 Each entry the ledger posts writes its fact to `outlast_outbox` and the id of the event to `ledger_fact` in the transaction that posts it, decision [0143](decisions/archive/0.19.0/0143-each-posted-entry-of-the-ledger-is-told-as-one-fact-through-the-outbox.md). A command is posted and answered while Kafka is down, and its fact is sent once Kafka is back. A fact can arrive twice with the same id, and `ledger_fact` keeps the id after the outbox row is deleted, for the check of decision 0116. `commands_are_posted_and_answered_while_kafka_is_unreachable_and_their_facts_arrive_once_it_is_back` in the tests of money-service holds this. `postedAt` is when the transaction of the entry began and does not order the facts. An entry that an instance of the previous release posts during a rollout has no fact.
 
+See [the outbox worker and Debezium](outbox-and-change-data-capture.md) for a comparison of delivery, failure recovery and cost.
+
 ## Choosing a guarantee for a new message
 
 A message goes through `outlast_outbox` when its loss changes money, a balance, a right, or what another service does next. A message is best effort when it only shows what happened and the tables it describes can show it again.
