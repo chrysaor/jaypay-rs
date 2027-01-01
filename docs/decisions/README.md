@@ -8,6 +8,7 @@ Unreleased decisions stay here until their release ships. The release column nam
 
 | # | Decision | Release | Status | Evidence |
 | --- | --- | --- | --- | --- |
+| [0327](0327-the-old-tables-go-in-two-releases-and-each-drop-refuses-a-database-with-open-work.md) | The old tables go in two releases, and each drop refuses a database with open work | 0.24.0 (unreleased) | accepted | [#963](https://github.com/chrysaor/jaypay-rs/issues/963) |
 | [0326](0326-membership-verifies-the-injected-key-before-starting.md) | Membership verifies the injected key before starting | 0.24.0 (unreleased) | proposed | [#1232](https://github.com/chrysaor/jaypay-rs/issues/1232) |
 | [0293](0293-main-smoke-can-reuse-verified-build-dependencies.md) | Main Smoke can reuse verified build dependencies | 0.24.0 (unreleased) | accepted | [#396](https://github.com/chrysaor/jaypay-rs/issues/396) |
 | [0292](0292-settlement-verifies-external-postgresql-over-tls.md) | Settlement verifies external PostgreSQL over TLS | 0.24.0 (unreleased) | accepted | [#194](https://github.com/chrysaor/jaypay-rs/issues/194) |

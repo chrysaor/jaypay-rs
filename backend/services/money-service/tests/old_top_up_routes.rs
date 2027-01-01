@@ -9,7 +9,7 @@ use support::{
 use uuid::Uuid;
 
 const STAFF: &str = "operator-kim";
-const WRITTEN_BY_AN_OLD_TOP_UP: [&str; 14] = [
+const WRITTEN_BY_AN_OLD_TOP_UP: [&str; 12] = [
     "wallet",
     "wallet_change",
     "ledger_entry",
@@ -21,9 +21,7 @@ const WRITTEN_BY_AN_OLD_TOP_UP: [&str; 14] = [
     "outlast_deadline",
     "review_action",
     "approval_request",
-    "top_up_admission",
     "top_up_retirement",
-    "wallet_recharged_set_aside",
 ];
 
 async fn kept(money: &Money) -> Vec<(String, i64, String)> {

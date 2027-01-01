@@ -53,14 +53,12 @@ const INSERT_ONLY: &[&str] = &[
     "payout_cancellation",
     "payout_control_activation",
     "payout_evidence_hold",
-    "payout_handover",
     "payout_movement",
     "payout_obligation",
     "payout_reservation",
     "payout_return",
     "review_action",
     "scheduled_job_change",
-    "single_payout_grant_closure",
     "staff_alone_action",
     "top_up_retirement",
     "wallet_reserved_recount",
@@ -87,15 +85,12 @@ const CHANGED: &[&str] = &[
     "scheduled_job_run",
     "wallet",
     "wallet_change",
-    "wallet_recharged_set_aside",
 ];
 
 const CHANGED_NEVER_ADDED: &[&str] = &[
     "bank_balance_checkpoint_state",
     "payout_control",
-    "refund_line_authority",
     "scheduled_job",
-    "top_up_admission",
 ];
 
 const DELETED_FROM: &[&str] = &[
@@ -181,11 +176,6 @@ const COLUMNS: &[(&str, &str, &[&str])] = &[
         ],
     ),
     ("payout_batch_item", "UPDATE", &["released_at"]),
-    (
-        "single_payout_grant_closure",
-        "UPDATE",
-        &["refused", "last_refused_at", "last_refused_attempt_key"],
-    ),
     (
         "payout_batch_work",
         "UPDATE",
@@ -304,12 +294,7 @@ fn listed() -> BTreeSet<String> {
             DELETED_FROM,
             READ_ONLY,
             SELECTED_WITH_COLUMNS,
-            &[
-                "payout_batch_limit_receipt",
-                "payout_batch_limit_request",
-                "payout_limit_receipt",
-                "payout_limit_request",
-            ],
+            &["payout_batch_limit_receipt", "payout_batch_limit_request"],
         ]
         .concat()
         .iter()
