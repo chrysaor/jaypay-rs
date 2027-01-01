@@ -181,6 +181,15 @@ for env_dir in "$out"/*/; do
   grep '^{"configMap":' "$converter.json" >"$out/config/$env.json" || true
 done
 
+for namespace in dev platform prod; do
+  rm -rf "$converter/rendered"
+  mkdir "$converter/rendered"
+  render gitops deploy/charts/gitops "$converter/rendered/policy.yaml" -f deploy/charts/gitops/ci/environment-repository.yaml \
+    --set-string "environment=$namespace,namespace=$namespace,clusterEnvironment=dev" \
+    --set policyOnly=true --set-string environmentRevision=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+  helm template to-json "$converter" --show-only templates/manifests.yaml | grep '^{' >"$out/config/bootstrap-$namespace.json"
+done
+
 rm -rf "$converter/rendered"
 mkdir "$converter/rendered"
 cp "$out/compose/gateway.yaml" "$converter/rendered/gateway.yaml"
