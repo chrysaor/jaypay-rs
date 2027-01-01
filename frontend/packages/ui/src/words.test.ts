@@ -5,6 +5,7 @@ import {
   evidenceReasonCodes,
   merchantUnpaidReasons,
   payoutStopCauses,
+  payoutWaits,
   unpaidReasons,
   bankAnswers,
   bankRefusalOf,
@@ -42,6 +43,7 @@ const fields: [string, Words][] = [
   ['reasonCode', evidenceReasonCodes],
   ['payments[].unpaidReason', unpaidReasons],
   ['stops[].cause', payoutStopCauses],
+  ['waits[].reason', payoutWaits],
 ]
 
 describe('the words of the codes the API answers', () => {

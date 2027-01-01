@@ -39,7 +39,7 @@ What keeps one person within bounds:
 
 ## Decision
 
-money-service answers three requests of payment-service alone: [read the limit of a merchant](../api-contract.md#get-ledgerpayout-limitsmerchantsmerchantid), [change it](../api-contract.md#post-ledgerpayout-limitsmerchantsmerchantid) and [list the changes](../api-contract.md#get-ledgerpayout-limitschanges). No page calls them yet.
+money-service answers three requests of payment-service alone: [read the limit of a merchant](../api-contract.md#get-ledgerpayout-limitsmerchantsmerchantid), [change it](../api-contract.md#post-ledgerpayout-limitsmerchantsmerchantid) and [list the changes](../api-contract.md#get-ledgerpayout-limitschanges). The Payout limits page of the settlement site reaches them through payment-service.
 
 - Migration `0118` adds the view `payout_limit_of_one_merchant` over the rows of `payout_merchant_limit` with a merchant, `WITH CHECK OPTION`, and grants `money_service` select, insert, delete and the update of `maximum` on it. The login still has no write on the table, on the default or on `payout_total_limit`. The table `payout_merchant_limit_change` keeps each change, and the login may insert and read it and nothing else.
 - `payout_total_limit.largest_by_one_person` is the most one person may set. It starts at zero, so a new database lets one person set nothing, and the two logins change it under the scope `ONE_PERSON`, as they change a total. A limit above it still takes the two logins and the scope `MERCHANT`: a small amount takes one person and a large one two.
