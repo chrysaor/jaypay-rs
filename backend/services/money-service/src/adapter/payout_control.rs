@@ -122,7 +122,7 @@ pub(super) async fn wait_at_most(
     Ok(())
 }
 
-fn not_given<T>(answer: &Result<T, sqlx::Error>) -> bool {
+pub(super) fn not_given<T>(answer: &Result<T, sqlx::Error>) -> bool {
     matches!(answer, Err(sqlx::Error::Database(refused)) if refused.code().as_deref() == Some(LOCK_NOT_GIVEN))
 }
 

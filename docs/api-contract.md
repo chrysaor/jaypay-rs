@@ -2220,6 +2220,50 @@ Response body: `object`
 | `revision` | integer | yes |
 | `runId` | integer | no |
 
+### GET `/ledger/payout-limits/changes`
+
+`GET /ledger/payout-limits/changes` lists the changes of the largest batch of the merchants, the newest first: those one person made, and the approvals of the [two logins](runbooks/payout-budget-limits.md) for a merchant. Only payment-service calls it, the gateway does not route it, and any other caller is answered 403. `merchantId` keeps the changes of one merchant, and one that is not a member number answers 400 `INVALID_MEMBERSHIP_ID`. It pages by `size`, 1 to 200 and 50 when it is not sent, and `before`, the `nextBefore` of the page before, and a bad one answers 400 `INVALID_PAGE`. `nextBefore` is null on the last page. A change of the default or of a total is not listed.
+
+Response body: `object`
+
+| Field | Type | Required |
+| --- | --- | --- |
+| `changes` | array of changes | yes |
+| `nextBefore` | string | no |
+
+A change with `by` `ONE_PERSON` has the fields of the answer of [`POST /ledger/payout-limits/merchants/{merchantId}`](#post-ledgerpayout-limitsmerchantsmerchantid). One with `by` `TWO_LOGINS`:
+
+| Field | Type | Required |
+| --- | --- | --- |
+| `by` | TWO_LOGINS | yes |
+| `requestKey` | string | yes |
+| `version` | integer | yes |
+| `merchantId` | string | yes |
+| `currency` | string | yes |
+| `ownBefore` | integer | no |
+| `ownAfter` | integer | yes |
+| `requestedBy` | string | yes |
+| `approvedBy` | string | yes |
+| `reason` | string | yes |
+| `reference` | string | yes |
+| `changedAt` | string | yes |
+
+### GET `/ledger/payout-limits/merchants/{merchantId}`
+
+`GET /ledger/payout-limits/merchants/{merchantId}` answers the largest batch of one merchant and what bounds a change of it. Only payment-service calls it, the gateway does not route it, and any other caller is answered 403. It does not ask whether the merchant exists: a member number without a limit of its own follows the default. An id that is not a member number answers 400 `INVALID_MEMBERSHIP_ID`. `applied` is what a batch is judged by, `own` when the merchant has one and `default` otherwise. `largestByOnePerson` is the most one person may set, and `smallerTotal` the smaller of the two total limits. An amount nobody approved is 0.
+
+Response body: `object`
+
+| Field | Type | Required |
+| --- | --- | --- |
+| `merchantId` | string | yes |
+| `currency` | string | yes |
+| `applied` | integer | yes |
+| `own` | integer | no |
+| `default` | integer | yes |
+| `largestByOnePerson` | integer | yes |
+| `smallerTotal` | integer | yes |
+
 ### GET `/ledger/payout-progress/batches`
 
 `GET /ledger/payout-progress/batches` lists the [batches of the payouts](flow-states.md#batches-of-the-payouts) and the [drafts](flow-states.md#the-draft-of-a-batch) that are not made yet, the newest first, with how far each is. The Payout batches page of the admin console reads it. Every staff role may, the gateway checks the role, and the list is empty before the first batch. A draft that was dropped leaves the list once its payments are released.
@@ -3915,6 +3959,43 @@ Request body: `object`
 | `currency` | `string` |
 | `payments` | `integer` |
 | `amount` | `integer` |
+
+### POST `/ledger/payout-limits/merchants/{merchantId}`
+
+`POST /ledger/payout-limits/merchants/{merchantId}` changes the largest batch of one merchant for one staff member, without a stop of the payouts, decision [0335](decisions/0335-one-person-changes-the-largest-batch-of-one-merchant-up-to-an-amount-two-people-set.md). Only payment-service calls it, the gateway does not route it, and any other caller is answered 403. It takes `{"commandKey":"<key>","maximum":<won>,"expectedMaximum":<won or null>,"staff":"<staff member>","reasonCode":"<code>","reason":"<reason>","reference":"<reference>"}`, or `"toDefault":true` in place of `maximum` to delete the own limit. A body with both, with neither, with a `maximum` that is not a whole number from 1 to 100,000,000,000 or with an `expectedMaximum` that is not null or a whole number answers 400 `INVALID_PAYOUT_LIMIT`. `expectedMaximum` is the `own` the caller read with [`GET /ledger/payout-limits/merchants/{merchantId}`](#get-ledgerpayout-limitsmerchantsmerchantid), null when the merchant had none. `staff`, `reasonCode` and `reason` are required as for [`POST /ledger/payout-blocks`](#post-ledgerpayout-blocks). It does not ask whether the merchant exists, which is for payment-service to check.
+
+The change answers 409 and changes nothing with `PAYOUT_LIMIT_CHANGED_MEANWHILE` when the own limit is no longer `expectedMaximum`, `PAYOUT_LIMIT_NOT_CHANGED` when the merchant already has the limit, `PAYOUT_LIMIT_ABOVE_ONE_PERSON` when `maximum` is above the most one person may set, and `PAYOUT_LIMIT_ABOVE_THE_TOTAL` when it is above a total limit, in this order. `toDefault` is refused by the first two only. The same `commandKey` with the same content answers what the first answered and changes nothing, also after a later change, and another content under the key answers 409 `COMMAND_KEY_REUSED`. A change that is not given its locks within five seconds answers 503 `PAYOUT_LIMIT_NOT_COMMITTED` and kept nothing, so the same body is sent again. The limit and the row of the change are written in one transaction. A grant of the merchant that runs beside the change is judged by the limit before it or by the one after it.
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `commandKey` | `string` |
+| `expectedMaximum` | `integer` |
+| `maximum` | `integer` |
+| `reason` | `string` |
+| `reasonCode` | `string` |
+| `reference` | `string` |
+| `staff` | `string` |
+| `toDefault` | `boolean` |
+
+Response body: `object`
+
+| Field | Type | Required |
+| --- | --- | --- |
+| `by` | ONE_PERSON | yes |
+| `changeNumber` | integer | yes |
+| `commandKey` | string | yes |
+| `merchantId` | string | yes |
+| `currency` | string | yes |
+| `ownBefore` | integer | no |
+| `ownAfter` | integer | no |
+| `defaultThen` | integer | yes |
+| `staff` | string | yes |
+| `reasonCode` | string | yes |
+| `reason` | string | yes |
+| `reference` | string | no |
+| `changedAt` | string | yes |
 
 ### POST `/ledger/payout-progress/batches/{batchId}/hold-release`
 

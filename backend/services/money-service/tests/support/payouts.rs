@@ -1,5 +1,6 @@
 use axum::http::{HeaderMap, StatusCode};
 use jaypay_common::{
+    database::Database,
     metrics::Metrics,
     service_identity::{Guard, guard},
 };
@@ -16,10 +17,14 @@ pub struct Proven {
 
 impl Proven {
     pub async fn of(money: &Money, service: &str) -> Self {
+        Self::of_an_instance_on(money, service, money.database.clone()).await
+    }
+
+    pub async fn of_an_instance_on(money: &Money, service: &str, database: Database) -> Self {
         let (verifier, headers) = identity_for("money-service", service).await;
         let direct = Guard::proven("money-service", &Metrics::default(), verifier);
         let routes = money_service::adapter::web::batch_routes(
-            money.database.clone(),
+            database,
             money.ledger.clone(),
             business_zone(),
         );
