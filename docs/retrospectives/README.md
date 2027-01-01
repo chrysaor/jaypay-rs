@@ -133,4 +133,5 @@ One file for each bug that was worth learning from, in the format of [the Java v
 | 2027-01-01 | [The rehearsal failed when one ledger won every round](2027-01-01-the-rehearsal-failed-when-one-ledger-won-every-round.md) | [#1073](https://github.com/chrysaor/jaypay-rs/issues/1073) |
 | 2027-01-01 | [A missing chart index requested deletion of the applications](2027-01-01-a-missing-chart-index-requested-deletion.md) | [#194](https://github.com/chrysaor/jaypay-rs/issues/194) |
 | 2027-01-01 | [Dev readiness checked the base instead of the proposed values](2027-01-01-dev-readiness-checked-the-base.md) | [#194](https://github.com/chrysaor/jaypay-rs/issues/194) |
+| 2027-01-02 | [The right service name hid the wrong port](2027-01-02-the-right-service-name-hid-the-wrong-port.md) | [#194](https://github.com/chrysaor/jaypay-rs/issues/194) |
 | 2027-01-02 | [Pods could start before admission rules took effect](2027-01-02-pods-could-start-before-admission.md) | [#194](https://github.com/chrysaor/jaypay-rs/issues/194) |

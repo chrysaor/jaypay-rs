@@ -595,7 +595,7 @@ Before writing any environment files or the pull request body, `make deploy-dev`
 
 Run `make verify STEPS=charts` to cache the pinned Helm image. Use a dedicated clone of the environment repository and keep it unchanged while the command runs. Restore any files left by an interrupted write from Git before retrying.
 
-For a candidate that requires proven service identity, the render must contain every required `*-service` workload and job. It checks proven mode, the expected gateway service account, matching service and job audiences from the candidate, valid HTTP or HTTPS destinations, ten-minute service tokens, and the required service accounts and read-only identity mounts. An incompatible render stops the command before it writes and identifies the affected workload or setting by name. Older candidates that predate service identity can still use older charts. This check runs on local manifests and applies to Dev.
+For a candidate that requires proven service identity, the render must contain every required `*-service` workload and job. It checks proven mode, the expected gateway service account, matching service and job audiences from the candidate, the same HTTP or HTTPS scheme, host, effective port and base path as the candidate, ten-minute service tokens, and the required service accounts and read-only identity mounts. Service URLs must omit credentials, queries and fragments. An incompatible render stops the command before it writes and identifies the affected workload or setting by name. Older candidates that predate service identity can still use older charts. This check runs on local manifests and applies to Dev.
 
 After the merge, in this repository with the two variables set, wait until `dev` runs it and test it:
 
