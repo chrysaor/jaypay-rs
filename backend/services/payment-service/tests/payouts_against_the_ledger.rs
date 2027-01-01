@@ -153,10 +153,10 @@ async fn a_payout_that_started_is_compared_again_although_nothing_moves_in_the_l
     compared_without_a_finding(&stack, &worker, "before the payout").await;
 
     beside.service.the_next_payout_day_begins().await;
-    let payments = beside.service.payments.clone();
-    fail_parallel::cfg(payments.failpoints(), SETTLEMENT_BEFORE_RECORD, "1*panic").unwrap();
+    let settlement = beside.service.settlement.clone();
+    fail_parallel::cfg(settlement.failpoints(), SETTLEMENT_BEFORE_RECORD, "1*panic").unwrap();
     let interrupted = tokio::spawn(async move {
-        payments
+        settlement
             .pay_merchants_by_batch(&support::batches::tokyo(), &support::Unleased)
             .await
     })

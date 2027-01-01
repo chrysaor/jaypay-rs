@@ -186,7 +186,12 @@ async fn two_payments_whose_amounts_the_ledger_exchanged_are_both_found_while_th
     .unwrap();
     assert_eq!(of_payment, (2, 29_250, 750));
     assert_eq!(of_the_ledger, of_payment);
-    beside.service.payments.reconcile_merchants().await.unwrap();
+    beside
+        .service
+        .settlement
+        .reconcile_merchants()
+        .await
+        .unwrap();
     let (status, totals) = beside
         .service
         .get("/settlement/merchant-reconciliation")

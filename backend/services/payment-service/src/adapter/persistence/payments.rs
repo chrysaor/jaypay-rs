@@ -6,7 +6,7 @@ use time::OffsetDateTime;
 
 use super::{PgStore, failed, member, payment, swept, unreadable, waiting};
 use crate::{
-    application::{Claimed, Payments, Sessions, StoreFailed, Swept},
+    application::{Claimed, PaymentById, Payments, Sessions, StoreFailed, Swept},
     domain::{
         Bucket, Charge, CheckoutSession, DebitVoiding, FeeRate, KeyDigest, KeyScope, MembershipId,
         NewPayment, NewSession, OrderId, Payment, PaymentStatus, Period, Price, Reason,
@@ -283,6 +283,13 @@ impl PgStore {
     }
 }
 
+impl PaymentById for PgStore {
+    async fn find(&self, id: i64) -> Result<Option<Payment>, StoreFailed> {
+        self.payment(sqlx::query(select_where!("payment_id = $1")).bind(id))
+            .await
+    }
+}
+
 impl Payments for PgStore {
     async fn find_by_request_id(
         &self,
@@ -342,11 +349,6 @@ impl Payments for PgStore {
             .bind(outcome.as_str()),
         )
         .await
-    }
-
-    async fn find(&self, id: i64) -> Result<Option<Payment>, StoreFailed> {
-        self.payment(sqlx::query(select_where!("payment_id = $1")).bind(id))
-            .await
     }
 
     async fn paid_by(

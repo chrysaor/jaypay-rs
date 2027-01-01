@@ -134,7 +134,7 @@ async fn run_concurrently(service: &Arc<Payment>) {
         let service = service.clone();
         runs.push(tokio::spawn(async move {
             service
-                .payments
+                .settlement
                 .pay_merchants_by_batch(&support::batches::tokyo(), &support::Unleased)
                 .await
         }));
@@ -146,7 +146,7 @@ async fn run_concurrently(service: &Arc<Payment>) {
     for run in finished {
         if run.unwrap().is_err() {
             service
-                .payments
+                .settlement
                 .pay_merchants_by_batch(&support::batches::tokyo(), &support::Unleased)
                 .await
                 .unwrap();
@@ -1233,7 +1233,7 @@ async fn a_payment_whose_merchant_another_run_is_starting_a_payout_for_waits_and
 async fn each_run_of_the_job_counts_its_outcome_and_a_run_the_store_stops_counts_as_failed() {
     let service = Payment::start().await;
     let job = payment_service::batch_payouts(
-        &service.payments,
+        &service.settlement,
         &service.database,
         support::batches::tokyo(),
         &service.gauges,

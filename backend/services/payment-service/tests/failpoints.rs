@@ -42,6 +42,18 @@ struct Left {
     retries_noted: i64,
 }
 
+async fn dying_at<T>(
+    failpoints: &Arc<FailPointRegistry>,
+    point: &str,
+    how: &str,
+    work: impl Future<Output = T>,
+) -> T {
+    fail_parallel::cfg(failpoints.clone(), point, how).unwrap();
+    let done = work.await;
+    fail_parallel::remove(failpoints.clone(), point);
+    done
+}
+
 impl Stack {
     async fn start() -> Self {
         let payment = Payment::start().await;
@@ -114,10 +126,7 @@ impl Stack {
     }
 
     async fn dying_at<T>(&self, point: &str, how: &str, work: impl Future<Output = T>) -> T {
-        fail_parallel::cfg(self.failpoints.clone(), point, how).unwrap();
-        let done = work.await;
-        fail_parallel::remove(self.failpoints.clone(), point);
-        done
+        dying_at(&self.failpoints, point, how, work).await
     }
 
     async fn the_sweep_dies_at(&self, point: &str) {
@@ -136,17 +145,16 @@ impl Stack {
 
     async fn the_settlement_dies_at(&self, point: &str, how: &str) {
         self.payment.the_next_payout_day_begins().await;
-        let payments = self.payment.payments.clone();
-        let died = self
-            .dying_at(point, how, async move {
-                tokio::spawn(async move {
-                    payments
-                        .pay_merchants_by_batch(&support::batches::tokyo(), &support::Unleased)
-                        .await
-                })
-                .await
+        let settlement = self.payment.settlement.clone();
+        let died = dying_at(&settlement.failpoints(), point, how, async move {
+            tokio::spawn(async move {
+                settlement
+                    .pay_merchants_by_batch(&support::batches::tokyo(), &support::Unleased)
+                    .await
             })
-            .await;
+            .await
+        })
+        .await;
         assert!(
             died.is_err_and(|death| death.is_panic()),
             "the settlement did not die at {point} with {how}"
@@ -559,6 +567,7 @@ async fn the_sweep_that_panics_once_runs_again_and_is_counted() {
 
     run_in_background(
         &stack.payment.payments,
+        &stack.payment.settlement,
         &metrics,
         &payment_service::SettlementGauges::new(&metrics),
         Background {

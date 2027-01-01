@@ -197,7 +197,7 @@ async fn two_payments_whose_amounts_the_ledger_exchanged_are_found_by_a_pass_whi
     ];
     let agreeing = stack.debited("PAID").await;
     let service = &stack.beside.service;
-    service.payments.reconcile_merchants().await.unwrap();
+    service.settlement.reconcile_merchants().await.unwrap();
     let (status, totals) = service.get("/settlement/merchant-reconciliation").await;
     assert_eq!(status, StatusCode::OK, "{totals}");
     assert_eq!(totals["mismatches"], json!([]), "{totals}");
