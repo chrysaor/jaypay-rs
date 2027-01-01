@@ -606,7 +606,7 @@ The limit held. What the second and third rows show has no limit and is what the
 
 None of these is a limit of real money, and none is decided here. The ledger has [three limits](runbooks/payout-budget-limits.md): the amount of all batches in one round, the unresolved amount, and the largest batch of a merchant. As a proposal, with the inputs someone has to choose:
 
-| Limit | What was measured | How it follows | With 500 merchants, KRW 1,000,000 a batch at most, 1 in 100 not answered and an hour until a person looks |
+| Limit | What was measured | How it follows | With 500 merchants, KRW 1,000,000 a batch at most, 1 in 100 not answered and a person who looks the same day |
 | --- | --- | --- | ---: |
 | Amount of all batches in one round | A round is decided each minute, and 500 batches asked together are granted in 2 seconds | The batches of one morning, divided by the minutes the morning may take. Below the sum of a morning, the rest is refused until the next round and leaves a run later | KRW 500,000,000 for one minute, 100,000,000 for five |
 | Unresolved amount | Every batch is unresolved from its grant to its evidence, 0.5 to 1.0 seconds, and 487 of 500 asked together were unresolved at once. Unanswered batches stay until a person acts | The batches on their way at once, plus the share not answered × the batches × the amount, for as many days as nobody looks | KRW 500,000,000 for the morning, of which 5,000,000 stay |
