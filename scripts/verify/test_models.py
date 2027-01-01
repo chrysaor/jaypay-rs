@@ -1,4 +1,6 @@
 import json
+import os
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -73,6 +75,50 @@ class Suites(unittest.TestCase):
         models.prepare(root, work)
         (work / "gate" / "c" / "log.txt").write_text(VIOLATED)
         self.assertEqual(models.judge(root, work), [])
+
+    def run_models(self, jobs=None, script=""):
+        root, work = self.suite([case("FAIL", case=name) for name in ("a", "b", "c")])
+        self.assertEqual(models.prepare(root, work), [])
+        java = work / "java"
+        java.write_text('#!/bin/sh\necho "$*"\n' + script + "\n" + f"echo '{VIOLATED}'\nexit 12\n")
+        java.chmod(0o755)
+        env = {"PATH": f"{work}:{os.environ['PATH']}", "TMPDIR": str(work.parent)}
+        if jobs is not None:
+            env["MODEL_JOBS"] = jobs
+        result = subprocess.run(["sh", Path(__file__).with_name("run-models.sh")],
+                                cwd=work, env=env, capture_output=True, text=True, timeout=15)
+        return result, root, work
+
+    def test_two_cases_start_together_and_use_separate_files_with_one_worker_each(self):
+        result, root, work = self.run_models(script="""
+if [ "$(basename "$PWD")" = a ]; then
+  for i in 1 2 3 4 5 6 7 8 9 10; do
+    [ -f ../b/log.txt ] && break
+    sleep 0.1
+  done
+  [ -f ../b/log.txt ] || exit 1
+fi
+""")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(models.judge(root, work), [])
+        for name in ("a", "b", "c"):
+            log = (work / "gate" / name / "log.txt").read_text()
+            self.assertIn("-workers 1 ", log)
+            self.assertIn(f"-Djava.io.tmpdir={work.parent}/tlc/gate/{name} ", log)
+            self.assertIn(f"-metadir {work.parent}/tlc/gate/{name}/states", log)
+
+    def test_one_job_keeps_running_after_a_crash_and_the_judge_rejects_only_the_incomplete_case(self):
+        result, root, work = self.run_models("1", '[ "$(basename "$PWD")" = a ] && exit 255')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        problems = models.judge(root, work)
+        self.assertEqual(len(problems), 1)
+        self.assertIn("gate/a: was to violate an invariant and the check did not complete", problems[0])
+
+    def test_refuse_unbounded_or_excessive_jobs_before_starting_tlc(self):
+        for jobs in ("0", "3"):
+            result, _, work = self.run_models(jobs)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(list(work.glob("*/*/log.txt")), [])
 
     def test_a_folder_without_a_suite_is_refused(self):
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
