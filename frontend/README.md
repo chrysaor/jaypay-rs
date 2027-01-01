@@ -7,7 +7,7 @@ Six sites and three packages in one npm workspace:
 | `@jaypay/web` | `apps/web` | Customer site: sign up, sign in, wallet balance and top-up, bank account, sending money, paying a merchant |
 | `@jaypay/admin` | `apps/admin` | Admin console for staff: Keycloak sign-in, member search and edits, regional money totals, settlement queue |
 | `@jaypay/partner` | `apps/partner` | Partner test site: signs a visitor in with their JayPay account over OIDC or over SAML and shows the claims it received |
-| `@jaypay/settlement` | `apps/settlement` | Settlement site for staff: Keycloak sign-in, payouts, unpaid payments, merchant reconciliation and its schedule, and the payout stop, each view open by role and group |
+| `@jaypay/settlement` | `apps/settlement` | Settlement site for staff: Keycloak sign-in, payouts, unpaid payments, merchant reconciliation and its schedule, the payout stop and the payout limits, each view open by role and group |
 | `@jaypay/shop` | `apps/shop` | Demo shop: a shelf, a basket, a Pay with JayPay button, the return from the checkout and the orders. It stands for a company outside JayPay, see [Demo shop](#demo-shop) |
 | `@jaypay/developers` | `apps/developers` | Developer site: how a shop takes a payment, API keys, checkout sessions, webhooks, errors and the SDK. It only explains, see [Developer site](#developer-site) |
 | `@jaypay/api` | `packages/api` | Typed fetch client that parses responses with zod, the schemas the sites read, the Keycloak sign-in flow, and the fake server tests use |

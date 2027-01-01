@@ -3807,7 +3807,7 @@ A 200 carries `decision`:
 | `NEW_ACCOUNT_NEEDED` | The merchant changes its payout account to another one than the bank refused. After a return the payout account has to be another one than the money came back from, whenever it was designated |
 | `RETURN_NOT_ON_THE_STATEMENT` | The bank sent a batch of the merchant back, its payments are in no later batch, and no line of a bank statement agrees with the return, or the line that agreed was changed. The statement of that day ends it. See [money that came back](flow-states.md#money-that-came-back-leaves-again) |
 | `OWES_MORE` | Later sales bring what is sent up to what the merchant owes |
-| `LIMIT_NOT_APPROVED`, `OVER_THE_MAXIMUM` | Two people approve a larger batch, see [the runbook](runbooks/payout-budget-limits.md#the-limits-of-a-batch) |
+| `LIMIT_NOT_APPROVED`, `OVER_THE_MAXIMUM` | [One person](#post-settlementpayout-limits) sets a larger limit for the merchant up to the most one person may set, or two people approve one, see [the runbook](runbooks/payout-budget-limits.md) |
 | `OF_ANOTHER_INCARNATION` | A payout was recorded before the ledger was restored. Nothing yet, see [#911](https://github.com/chrysaor/jaypay-rs/issues/911) |
 
 `draft` has `batchId`, the number the batch will have, `merchantId`, `currency`, `payoutDay`, `state`, `payments` and `amount` as far as they are in, `ofPayments` and `ofAmount`, the target, `queuedAt`, `servedAt`, when the job last worked on it, and `droppedBecause`. `state` is `FILLING`, or `EMPTYING` after the draft was dropped for the reason in `droppedBecause`. A dropped draft is emptied, and the request after that closes a new target or says why the merchant waits.

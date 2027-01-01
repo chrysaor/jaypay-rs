@@ -1,6 +1,6 @@
 import { formatDateTime } from '@jaypay/ui/format'
 import type { Tone } from '@jaypay/ui/tones'
-import { wordsOf, type Words } from '@jaypay/ui/words'
+import { payoutWaits, wordsOf, type Words } from '@jaypay/ui/words'
 import type { BatchDetail, BatchSettlement, BatchWork, MerchantWait, OnTheStatement, PayoutBatch } from '../api/payoutBatches'
 
 export type Badge = { label: string; tone?: Tone }
@@ -49,139 +49,124 @@ export function stageOf(batch: PayoutBatch, settlement: Settlement): Badge & { s
 
 type Reason = { label: string; tone: Tone; title: string; why: string; todo: string }
 
-const reasons: Record<string, Reason> = {
+export const limitReasons: readonly string[] = ['LIMIT_NOT_APPROVED', 'OVER_THE_MAXIMUM']
+
+const aboveOnePerson = 'Above the most one person may set, two people do it: one asks and another approves.'
+
+const reasons: Record<string, Omit<Reason, 'title'> & { title?: string }> = {
   PAYOUTS_NOT_RECORDED: {
     label: 'Not all recorded',
     tone: 'warn',
-    title: 'Some payouts got no answer from the ledger',
     why: 'money-service has not answered for every payout of this merchant, and no batch is made without one of them.',
     todo: 'Each run asks again by itself. If the reason stays for more than two runs, read the log of money-service.',
   },
   HOLIDAYS_NOT_LISTED: {
     label: 'No holiday list',
     tone: 'danger',
-    title: 'The bank holidays of this year are not listed',
     why: 'JayPay does not know which days the banks are open, so it cannot say on which day this merchant is paid.',
     todo: 'A developer releases payment-service with the holidays of the year. Until then no merchant this concerns is paid.',
   },
   ACCOUNT_NOT_REGISTERED: {
     label: 'No payout account',
     tone: 'warn',
-    title: 'The merchant has no payout account',
     why: 'No account is designated to send the money to. The bank account the merchant registered for its top-ups is not used in its place.',
     todo: 'A payout account is designated for the merchant. It is paid by itself once that account has waited two banking days.',
   },
   ACCOUNT_NOT_ANSWERED: {
     label: 'Account not read',
     tone: 'warn',
-    title: 'The bank account of the merchant could not be read',
     why: 'banking-service did not answer which account the merchant has.',
     todo: 'Each run asks again by itself. If the reason stays for more than two runs, read the log of banking-service.',
   },
   LEDGER_NOT_ANSWERED: {
     label: 'Ledger not answered',
     tone: 'warn',
-    title: 'The ledger did not answer about the batch',
     why: 'money-service did not answer, or its answer does not agree with the batch that payment-service keeps.',
     todo: 'Each run asks again by itself. An ERROR in the log of payment-service means that the two do not agree: an operator compares them.',
   },
   BALANCE_NEGATIVE: {
     label: 'Merchant owes money',
     tone: 'warn',
-    title: 'The merchant owes more than it earned',
     why: 'Refunds took more than the sales that are to be paid, so there is nothing to send.',
     todo: 'Later sales cover what the merchant owes. Staff have nothing to do.',
   },
   BLOCKED: {
     label: 'Payouts stopped',
     tone: 'warn',
-    title: 'A stop of the payouts is in force',
     why: 'Staff or a check of the system stopped the payouts of this merchant or of all merchants.',
     todo: 'A settlement manager lifts a stop of staff on the Payout stop page of the settlement site. A stop of the system ends with a check that passes.',
   },
   OPEN_BATCH: {
     label: 'Earlier batch open',
     tone: 'warn',
-    title: 'The bank has not proven how the earlier batch ended',
     why: 'A second transfer before that could pay the merchant twice.',
     todo: 'JayPay keeps asking the bank. If it takes long, an operator asks the bank about the earlier batch.',
   },
   BATCH_BEING_MADE: {
     label: 'Being made',
     tone: 'ok',
-    title: 'The batch of this merchant is being made',
     why: 'Nothing is wrong. The next run sends the batch.',
     todo: 'If this stays for more than two runs, look at the job that posts the payments of the batches on the Scheduled jobs page.',
   },
   DRAFT_STOPPED: {
     label: 'Making stopped',
     tone: 'danger',
-    title: 'The making of the batch stopped',
     why: 'A payment is not as the ledger recorded it, or the sum is not.',
     todo: 'An operator compares the payment with the ledger and has the cause put right. The operator then opens this merchant under Batches and has it checked again.',
   },
   HELD_BY_EVIDENCE: {
     label: 'Earlier batch held',
     tone: 'danger',
-    title: 'An earlier batch of this merchant is held',
     why: 'What the bank said about the earlier batch does not agree, or a payment of it is not as the ledger recorded it. Nothing more is sent to this merchant.',
     todo: 'An operator opens the held batch under Batches. It says what keeps it and what can be done.',
   },
   LAST_BATCH_UNFINISHED: {
     label: 'Earlier batch unfinished',
     tone: 'warn',
-    title: 'The payments of the earlier batch are still being written',
     why: 'The ledger has to finish each payment of the earlier batch first.',
     todo: 'It goes on by itself. If it stays for more than two runs, look at the job that posts the payments of the batches on the Scheduled jobs page.',
   },
   OF_ANOTHER_INCARNATION: {
     label: 'Ledger was restored',
     tone: 'danger',
-    title: 'The earlier batch is from before the ledger was restored',
     why: 'The ledger cannot tell from its own records what the bank did with that batch.',
     todo: 'An operator reconciles the earlier batch with the bank before anything else is sent.',
   },
   TOO_MANY_PAYMENTS: {
     label: 'Too many payments',
     tone: 'danger',
-    title: 'The merchant has more payments than one batch may hold',
     why: 'A batch holds at most 10,000 payments, and JayPay does not split one.',
     todo: 'There is no action for this yet. Tell a developer: each later payment adds one more.',
   },
   NEW_ACCOUNT_NEEDED: {
     label: 'New account needed',
     tone: 'warn',
-    title: 'The merchant has to change its payout account',
     why: 'The bank refused the account that JayPay last sent to, or sent the money back from it. Money that came back leaves again only to another account.',
     todo: 'The merchant changes its payout account. The next batch goes to it by itself once that account has waited two banking days.',
   },
   RETURN_NOT_ON_THE_STATEMENT: {
     label: 'Return not on a statement',
     tone: 'warn',
-    title: 'No bank statement shows yet that the money came back',
     why: 'The bank sent a batch of this merchant back. JayPay sends that money again only after one line of a bank statement agrees with the return.',
     todo: 'It goes on by itself once the statement of that day is taken. If the line was changed by the bank or does not agree, an operator looks at the returned batch under Batches and at the cash differences.',
   },
   OWES_MORE: {
     label: 'Merchant owes more',
     tone: 'warn',
-    title: 'The merchant owes more than would be sent',
     why: 'What the merchant owes grew above the amount of the batch.',
     todo: 'Later sales bring the amount above it. Staff have nothing to do.',
   },
   LIMIT_NOT_APPROVED: {
     label: 'Waits for a limit',
     tone: 'warn',
-    title: 'No largest amount of a batch is approved',
-    why: 'Nothing is sent until two people have approved how large one batch may be.',
-    todo: 'One admin asks for the limit and another approves it.',
+    why: 'Nothing is sent until it is approved how large one batch may be.',
+    todo: `A settlement manager sets a limit for this merchant on the Payout limits page of the settlement site. ${aboveOnePerson}`,
   },
   OVER_THE_MAXIMUM: {
     label: 'Over the limit',
     tone: 'warn',
-    title: 'The amount is over the largest that one batch may send',
     why: 'JayPay does not split a batch. New payments are added while it waits, so the amount grows.',
-    todo: 'Two people approve a larger batch: one asks for the limit and another approves it.',
+    todo: `A settlement manager raises the limit of this merchant on the Payout limits page of the settlement site. ${aboveOnePerson}`,
   },
   DAY_PASSED: {
     label: 'Day passed',
@@ -193,15 +178,15 @@ const reasons: Record<string, Reason> = {
 }
 
 export function reasonOf(code: string): Reason {
-  return (
-    reasons[code] ?? {
-      label: code,
-      tone: 'warn',
-      title: `The merchant waits for a reason this page does not know: ${code}`,
-      why: 'A newer version of the service answered it.',
-      todo: 'Refresh the page. If it stays, look the reason up in the runbook of the payouts.',
-    }
-  )
+  const known = reasons[code]
+  if (known !== undefined) return { ...known, title: known.title ?? wordsOf(payoutWaits, code) }
+  return {
+    label: code,
+    tone: 'warn',
+    title: `The merchant waits for a reason this page does not know: ${code}`,
+    why: 'A newer version of the service answered it.',
+    todo: 'Refresh the page. If it stays, look the reason up in the runbook of the payouts.',
+  }
 }
 
 export function troubleOfWait(wait: MerchantWait): Trouble {

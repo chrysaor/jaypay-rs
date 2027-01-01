@@ -1,6 +1,6 @@
 # Change the limits of the payouts
 
-A merchant is paid by batch, and no batch is granted without a total limit and a largest batch above zero. Both start at zero, on a new database and after an upgrade from 0.22.0. Two people change them in the database money, and only under a stop of every payout. Every amount above zero needs the approval of the owner in each environment, before the request. One person changes the largest batch of one merchant without a stop, up to the amount of the scope `ONE_PERSON`, see [one person changes the limit of a merchant](#one-person-changes-the-limit-of-a-merchant). No page changes a limit yet.
+A merchant is paid by batch, and no batch is granted without a total limit and a largest batch above zero. Both start at zero, on a new database and after an upgrade from 0.22.0. Two people change them in the database money, and only under a stop of every payout. Every amount above zero needs the approval of the owner in each environment, before the request. One person changes the largest batch of one merchant without a stop, up to the amount of the scope `ONE_PERSON`, on the Payout limits page of the settlement site, see [one person changes the limit of a merchant](#one-person-changes-the-limit-of-a-merchant). No page changes another limit.
 
 In [the upgrade to 0.23.0](old-payouts-before-0-23-0.md#the-order-of-the-upgrade) this is the step after every service was replaced and before the stop is lifted. The migrations create no limit, no login and no access for an operator.
 
@@ -48,13 +48,21 @@ Approval writes the limit and one receipt together. It leaves reservations, unre
 
 ## One person changes the limit of a merchant
 
-money-service takes [a change of the largest batch of one merchant](../api-contract.md#post-ledgerpayout-limitsmerchantsmerchantid) from payment-service, for one staff member and without a stop. payment-service takes it from a settlement manager in the group `finance` or `risk` on [`POST /settlement/payout-limits`](../api-contract.md#post-settlementpayout-limits). No page sends it yet.
+money-service takes [a change of the largest batch of one merchant](../api-contract.md#post-ledgerpayout-limitsmerchantsmerchantid) from payment-service, for one staff member and without a stop. payment-service takes it from a settlement manager in the group `finance` or `risk` on [`POST /settlement/payout-limits`](../api-contract.md#post-settlementpayout-limits).
+
+1. Open the Payout limits page of the settlement site, or follow the link Payout limit of a merchant that waits with `OVER_THE_MAXIMUM` or `LIMIT_NOT_APPROVED` on the Payout batches page of the admin console. Find the merchant by its number.
+2. Read the limit and what the payout waits for. The amount is from the last run, at the time beside it, and grows with later sales. When it is above the most one person may set, the page has no form and the two logins change the limit.
+3. Enter the new limit or choose the way back to the default, with a reason code, a reason and a reference. Compare Before and After and send it.
+4. A raise sends nothing at once. The payout leaves after the next runs of `pay-merchants-by-batch` of a payout day.
+
+Recent changes on the same page lists the changes of every merchant for a review afterwards.
+
 
 - The new limit is at most `ONE_PERSON` and at most the smaller total. Back to the default is always taken. A limit above `ONE_PERSON` takes the two logins and the scope `MERCHANT`.
 - Each change is a row of `payout_merchant_limit_change` with the staff member, the reason and the limit before and after. [The list of the changes](../api-contract.md#get-ledgerpayout-limitschanges) shows them together with the approvals of the two logins for a merchant, the newest first.
 - A request of the two logins for a merchant is stale once one person changed that limit, because `previous` no longer fits. Make a new request.
 - A lower total is refused while a merchant has a limit above it, whoever set that limit. Lower the limit of the merchant first.
-- After 503 `PAYOUT_LIMIT_NOT_CONFIRMED` the limit may have changed. Send the same request again under the same `commandKey`, or look for that key in the list of the changes.
+- After 503 `PAYOUT_LIMIT_NOT_CONFIRMED` the limit may have changed. The page keeps what was entered and offers Send the same change again, which goes under the same `commandKey`. Or look for the key it shows in the changes of the merchant. Another input is a new change, and the page forgets the key when it is closed or shows another merchant.
 - To stop what one person may do, have the two logins set `ONE_PERSON` to zero. The limits that are stored stay.
 
 ## The limits of payouts that were sent one by one

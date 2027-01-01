@@ -72,7 +72,7 @@ describe('signing in', () => {
 
 describe('the menu that the registry draws', () => {
   test.each<[TestRole, string[], string[]]>([
-    ['settlement-viewer', ['finance'], ['Reconciliation schedule', 'Payout stop', 'Reports']],
+    ['settlement-viewer', ['finance'], ['Reconciliation schedule', 'Payout stop', 'Payout limits', 'Reports']],
     [
       'settlement-operator',
       ['finance'],
@@ -82,6 +82,7 @@ describe('the menu that the registry draws', () => {
         'Merchant reconciliation',
         'Reconciliation schedule',
         'Payout stop',
+        'Payout limits',
         'Approvals',
         'Refunds',
         'Reports',
@@ -96,6 +97,7 @@ describe('the menu that the registry draws', () => {
         'Merchant reconciliation',
         'Reconciliation schedule',
         'Payout stop',
+        'Payout limits',
         'Approvals',
         'Refunds',
         'Reports',
@@ -107,9 +109,9 @@ describe('the menu that the registry draws', () => {
       ['merchant-operations'],
       ['Payouts', 'Unpaid payments', 'Merchant reconciliation', 'Approvals', 'Refunds', 'Webhook deliveries', 'Reports'],
     ],
-    ['settlement-operator', ['risk'], ['Merchant reconciliation', 'Payout stop', 'Approvals', 'Refunds', 'Reports']],
+    ['settlement-operator', ['risk'], ['Merchant reconciliation', 'Payout stop', 'Payout limits', 'Approvals', 'Refunds', 'Reports']],
     ['settlement-viewer', ['merchant-operations'], ['Reports']],
-    ['settlement-viewer', ['risk', 'merchant-operations'], ['Payout stop', 'Reports']],
+    ['settlement-viewer', ['risk', 'merchant-operations'], ['Payout stop', 'Payout limits', 'Reports']],
   ])('a %s in %j sees %j', async (role, held, labels) => {
     fakeRoutes({ ...signedInAs(role, held), ...answers })
     renderApp('/')

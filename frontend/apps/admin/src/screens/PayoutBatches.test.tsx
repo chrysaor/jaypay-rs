@@ -356,6 +356,23 @@ describe('the payout batches', () => {
     expect(await steps()).toHaveLength(7)
   })
 
+  test.each(['OVER_THE_MAXIMUM', 'LIMIT_NOT_APPROVED'])('leads from a merchant that waits with %s to its payout limit', async (reason) => {
+    serve(routesOf({ waits: [{ ...wait, reason }] }))
+    const user = renderApp(page)
+    const inTheList = await screen.findByRole('link', { name: 'Payout limit of merchant 4405' })
+    expect(inTheList).toHaveAttribute('href', 'http://localhost:8097/payout-limits?merchant=4405')
+    await user.click(screen.getByRole('link', { name: '4405' }))
+    expect(await screen.findByRole('note')).toHaveTextContent('Payout limits page of the settlement site')
+    expect(screen.getAllByRole('link', { name: 'Payout limit of merchant 4405' })).toHaveLength(2)
+  })
+
+  test('leads from no other reason to a payout limit', async () => {
+    serve(routesOf({ waits: [{ ...wait, reason: 'BLOCKED' }] }))
+    renderApp(`${page}?merchant=4405`)
+    expect(await screen.findByRole('note')).toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: /Payout limit/ })).not.toBeInTheDocument()
+  })
+
   test('shows a reason, a stage, a hold and a state this version does not know as they are', async () => {
     const later = {
       ...batch,

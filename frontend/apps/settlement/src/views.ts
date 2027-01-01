@@ -2,6 +2,7 @@ import type { ComponentType } from 'react'
 import { Approvals } from './screens/Approvals'
 import { Exports } from './screens/Exports'
 import { MerchantReconciliation } from './screens/MerchantReconciliation'
+import { PayoutLimits } from './screens/PayoutLimits'
 import { PayoutStop } from './screens/PayoutStop'
 import { Payouts } from './screens/Payouts'
 import { ReconciliationSchedule } from './screens/ReconciliationSchedule'
@@ -45,6 +46,7 @@ export const views: readonly View[] = [
     screen: ReconciliationSchedule,
   },
   { name: 'payout-stop', label: 'Payout stop', groups: ['finance', 'risk'], role: 'settlement-viewer', screen: PayoutStop },
+  { name: 'payout-limits', label: 'Payout limits', groups: ['finance', 'risk'], role: 'settlement-viewer', screen: PayoutLimits },
   { name: 'approvals', label: 'Approvals', groups: ['finance', 'merchant-operations', 'risk'], role: 'settlement-operator', screen: Approvals },
   { name: 'refunds', label: 'Refunds', groups: ['finance', 'merchant-operations', 'risk'], role: 'settlement-operator', screen: Refunds },
   {

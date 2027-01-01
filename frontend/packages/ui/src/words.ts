@@ -177,3 +177,25 @@ export const payoutStopCauses: Words = {
   STAFF: 'Stopped by a person',
   UNKNOWN: 'A cause this release does not know',
 }
+
+export const payoutWaits: Words = {
+  PAYOUTS_NOT_RECORDED: 'Some payouts got no answer from the ledger',
+  HOLIDAYS_NOT_LISTED: 'The bank holidays of this year are not listed',
+  ACCOUNT_NOT_REGISTERED: 'The merchant has no payout account',
+  ACCOUNT_NOT_ANSWERED: 'The bank account of the merchant could not be read',
+  LEDGER_NOT_ANSWERED: 'The ledger did not answer about the batch',
+  BALANCE_NEGATIVE: 'The merchant owes more than it earned',
+  BLOCKED: 'A stop of the payouts is in force',
+  OPEN_BATCH: 'The bank has not proven how the earlier batch ended',
+  BATCH_BEING_MADE: 'The batch of this merchant is being made',
+  DRAFT_STOPPED: 'The making of the batch stopped',
+  HELD_BY_EVIDENCE: 'An earlier batch of this merchant is held',
+  LAST_BATCH_UNFINISHED: 'The payments of the earlier batch are still being written',
+  OF_ANOTHER_INCARNATION: 'The earlier batch is from before the ledger was restored',
+  TOO_MANY_PAYMENTS: 'The merchant has more payments than one batch may hold',
+  NEW_ACCOUNT_NEEDED: 'The merchant has to change its payout account',
+  RETURN_NOT_ON_THE_STATEMENT: 'No bank statement shows yet that the money came back',
+  OWES_MORE: 'The merchant owes more than would be sent',
+  LIMIT_NOT_APPROVED: 'No largest amount of a batch is approved',
+  OVER_THE_MAXIMUM: 'The amount is over the largest that one batch may send',
+}
