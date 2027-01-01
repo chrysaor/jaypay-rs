@@ -115,6 +115,11 @@ The Payout batches page of the admin console lists the merchants that wait with 
 
 The stop of every merchant writes no row. The run ends as `PAYOUTS_STOPPED` then.
 
+A run that ends as `LEDGER_UNREAD` or `LEDGER_NOT_RECONCILED` writes no row for it either, and a merchant keeps the reason of the run before. The [reading of the ledger before the money moves](../flow-states.md#the-reading-before-the-money-moves) did not end or found a mismatch, so that run recorded nothing, made no batch and sent none:
+
+- `LEDGER_UNREAD`: do nothing for one run. The next one reads again and pays. When it goes on, follow [the reconciliation of the ledger](ledger-reconciliation.md): money-service does not complete a reading.
+- `LEDGER_NOT_RECONCILED`: money-service stopped the payouts. Follow [the block of the ledger](payout-stop.md).
+
 ## How far a merchant is
 
 Every step is in the rows, also while a run goes on and after one died. This counts the payments of today for each merchant that has no batch for them yet:

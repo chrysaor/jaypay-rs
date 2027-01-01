@@ -196,6 +196,20 @@ pub enum BatchAnswer {
     NotAnswered,
 }
 
+impl BatchAnswer {
+    pub fn a_reading_may_release(&self) -> bool {
+        match self {
+            Self::Blocked => true,
+            Self::Making(_)
+            | Self::Ready
+            | Self::Batch(_)
+            | Self::NothingToSend
+            | Self::Waits(_)
+            | Self::NotAnswered => false,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MerchantDue {
     pub merchant: MembershipId,
@@ -274,6 +288,22 @@ mod tests {
                     assert_eq!(told.payments_may_settle(), settles, "{told:?}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn a_reading_of_the_ledger_releases_a_blocked_answer_and_no_wait_that_the_ledger_named() {
+        let wait = |reason| BatchWait::because(reason, 1);
+        assert!(BatchAnswer::Blocked.a_reading_may_release());
+        for answer in [
+            BatchAnswer::Making(wait(BATCH_BEING_MADE)),
+            BatchAnswer::Ready,
+            BatchAnswer::NothingToSend,
+            BatchAnswer::NotAnswered,
+            BatchAnswer::Waits(wait("LIMIT_NOT_APPROVED")),
+            BatchAnswer::Waits(wait("HELD_BY_EVIDENCE")),
+        ] {
+            assert!(!answer.a_reading_may_release(), "{answer:?}");
         }
     }
 

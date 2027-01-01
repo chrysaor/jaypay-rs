@@ -121,10 +121,7 @@ async fn a_stop_committed_after_the_run_read_the_control_keeps_a_recorded_payout
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_recorded_payout_is_not_sent_while_a_reconciliation_of_money_is_past_its_deadline() {
     let controlled = Controlled::beside_money_holding(BALANCED).await;
-    let paid = controlled
-        .service
-        .paid(&controlled.merchant().await, 9700)
-        .await;
+    let paid = controlled.recorded_and_not_sent().await;
     sqlx::query(
         "INSERT INTO ledger_reconciliation_run \
            (reason, slot, algorithm_version, instance, outcome, started_at, deadline_at) \
@@ -135,9 +132,22 @@ async fn a_recorded_payout_is_not_sent_while_a_reconciliation_of_money_is_past_i
     .await
     .unwrap();
 
-    controlled.run().await;
+    let not_recorded = controlled
+        .service
+        .paid(&controlled.merchant().await, 9700)
+        .await;
 
-    assert_eq!(controlled.service.jaypay.recorded(), [paid.to_string()]);
+    let recorded = || {
+        controlled
+            .service
+            .jaypay
+            .with(|ledger| ledger.recorded_payouts.keys().cloned().collect::<Vec<_>>())
+    };
+    assert_eq!(recorded(), [paid.to_string()]);
+
+    assert_eq!(controlled.run().await, SettlementRun::LedgerUnread);
+
+    assert_eq!(recorded(), [paid.to_string()]);
     assert_eq!(controlled.sent().await, Vec::<i64>::new());
 
     sqlx::query("DELETE FROM ledger_reconciliation_run WHERE outcome = 'RUNNING'")
@@ -146,37 +156,39 @@ async fn a_recorded_payout_is_not_sent_while_a_reconciliation_of_money_is_past_i
         .unwrap();
     controlled.run().await;
 
-    assert_eq!(controlled.sent().await, [paid]);
+    assert_eq!(controlled.sent().await, [paid, not_recorded]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_payout_the_ledger_recorded_before_is_sent_once_the_control_lets_it() {
     let controlled = Controlled::beside_money_holding(BALANCED).await;
-    let merchant = controlled.merchant().await;
-    let paid = controlled.service.paid(&merchant, 9700).await;
-    controlled
-        .service
-        .jaypay
-        .with(|ledger| ledger.records_lost = 1);
+    let paid = controlled.recorded_and_not_sent().await;
 
-    controlled.run().await;
-    assert_eq!(controlled.sent().await, Vec::<i64>::new());
-    controlled.service.jaypay.with(|ledger| {
-        let asked = json!({
-            "paymentId": paid.to_string(),
-            "debitRequestId": format!("payment-{paid}-decrease"),
-            "merchantId": merchant,
-            "amount": 9700,
-            "offset": 0,
-        });
-        ledger.recorded_payouts.insert(paid.to_string(), asked);
-    });
     controlled.run().await;
 
     assert_eq!(controlled.sent().await, [paid]);
 }
 
 impl Controlled {
+    async fn recorded_and_not_sent(&self) -> i64 {
+        let merchant = self.merchant().await;
+        let paid = self.service.paid(&merchant, 9700).await;
+        self.service.jaypay.with(|ledger| ledger.records_lost = 1);
+        self.run().await;
+        assert_eq!(self.sent().await, Vec::<i64>::new());
+        self.service.jaypay.with(|ledger| {
+            let asked = json!({
+                "paymentId": paid.to_string(),
+                "debitRequestId": format!("payment-{paid}-decrease"),
+                "merchantId": merchant,
+                "amount": 9700,
+                "offset": 0,
+            });
+            ledger.recorded_payouts.insert(paid.to_string(), asked);
+        });
+        paid
+    }
+
     async fn manager(&self, path: &str, body: Value) -> (StatusCode, Value) {
         self.service
             .send_once(
